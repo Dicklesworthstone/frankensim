@@ -64,9 +64,17 @@ use std::path::Path;
 use fs_assimilate::kitchen::{
     EquipmentParameterKind, KitchenObservationRecord, PhysicalSensorKind, TrustTier,
 };
+use fs_assimilate::nonlinear::iterated::{
+    CorrelatedMeasurements, IteratedOutcome, IteratedSettings, ModelEvaluation,
+    assimilate_correlated_iterated,
+};
+use fs_assimilate::{AssimError, Belief};
 use fs_blake3::hash_bytes;
 use fs_scenario::kitchen::{
     JsonValue, barometric_pressure_pa, parse_canonical_json, write_canonical_json,
+};
+use fs_uq::experimental_design::{
+    ExperimentDesignConfig, ExperimentDesignReport, ExperimentGroup, select_experiments,
 };
 
 use crate::kitchen_appliance::{
@@ -82,6 +90,7 @@ use crate::kitchen_ops::{
 use crate::kitchen_run::{
     KITCHEN_RUN_AUTHORITY, field, num, num_in, obj_of, object, read_bounded_utf8, strings, text,
 };
+use crate::kitchen_uq::GradeResidual;
 use crate::kitchen_whatif::{CSS, html_escape};
 use crate::{
     CommandOutput, Diagnostic, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string,
@@ -117,10 +126,6 @@ const FIRST_MINUTE_S: f64 = 60.0;
 /// [s]: two minutes either side spans several of a fryer thermostat's on-off cycles.
 pub const CYCLE_WINDOW_S: f64 = 120.0;
 const MAX_ITERATIONS: usize = 40;
-/// A step that moves no parameter by more than this many of its scale units ends the search, as
-/// does one that lowers chi-squared by less than [`COST_TOL`].
-const STEP_TOL: f64 = 1.0e-7;
-const COST_TOL: f64 = 1.0e-10;
 const SEED: u64 = 1_361;
 
 // ---------------------------------------------------------------------------------------------
@@ -348,9 +353,199 @@ pub struct Noise {
     pub probe_k: f64,
     /// Reading the clock, one standard deviation [s].
     pub clock_s: f64,
-    /// The model's systematic error at the largest rise read [K] (the grade's; zero fits the
-    /// reading noise alone).
+    /// Optional systematic rise uncertainty [K] for legacy callers of [`fit`].
+    ///
+    /// CLI checkups (`parse_checkup` / `checkup_report`) and [`fit_correlated`] keep this at
+    /// `0.0` and never feed `GRADED.error` into any fit, prior, covariance, or operational
+    /// interval (AF-704).
     pub model_k: f64,
+}
+
+/// Non-holdout correlated measurement uncertainty for [`fit_correlated`].
+///
+/// Off-diagonal measurement correlation comes strictly from:
+/// - `shared_start_probe_k`: independently stated probe tolerance shared across readings
+///   (shared start temperature / zero-point offset), and
+/// - `calibration_source_k`: an optional declared calibration-partition source effect (never a
+///   locked holdout grade residual).
+///
+/// This type intentionally does not accept [`GradeResidual`]:
+/// ```compile_fail
+/// use fs_cli::kitchen_checkup::CorrelatedCheckupNoise;
+/// use fs_cli::kitchen_uq::GradeResidual;
+/// let residual = GradeResidual::from_graded_row(
+///     "f1361-electric-fryer-17kw-50lb",
+///     "commercial-deep-fryers",
+///     "astm-f1361-preheat",
+///     "verified-inside",
+///     1.6,
+///     "K",
+/// ).unwrap();
+/// // Compile error: GradeResidual cannot enter covariance or checkup noise.
+/// let _noise = CorrelatedCheckupNoise::from_probe_tolerance(0.5, 2.0, residual);
+/// ```
+#[derive(Debug, Clone, PartialEq)]
+pub struct CorrelatedCheckupNoise {
+    /// Independent per-reading probe standard deviation [K].
+    pub probe_k: f64,
+    /// Independent per-reading clock standard deviation [s].
+    pub clock_s: f64,
+    /// Shared start-temperature / zero-point probe tolerance standard deviation [K].
+    pub shared_start_probe_k: f64,
+    /// Optional non-holdout calibration-source rise-scale standard deviation [K].
+    pub calibration_source_k: f64,
+    /// Non-empty provenance label required whenever `calibration_source_k > 0.0`.
+    pub calibration_source: Option<String>,
+}
+
+impl CorrelatedCheckupNoise {
+    /// Build correlated checkup noise from independently stated probe and clock tolerances.
+    ///
+    /// # Errors
+    /// Non-positive probe sigma, negative clock sigma, or negative/non-finite shared probe sigma.
+    pub fn from_probe_tolerance(
+        probe_k: f64,
+        clock_s: f64,
+        shared_start_probe_k: f64,
+    ) -> Result<Self, String> {
+        if !(probe_k.is_finite() && probe_k > 0.0) {
+            return Err("the probe's uncertainty must be finite and positive".to_owned());
+        }
+        if !(clock_s.is_finite() && clock_s >= 0.0) {
+            return Err("the clock's uncertainty must be finite and non-negative".to_owned());
+        }
+        if !(shared_start_probe_k.is_finite() && shared_start_probe_k >= 0.0) {
+            return Err(
+                "the shared start-temperature probe tolerance must be finite and non-negative"
+                    .to_owned(),
+            );
+        }
+        Ok(Self {
+            probe_k,
+            clock_s,
+            shared_start_probe_k,
+            calibration_source_k: 0.0,
+            calibration_source: None,
+        })
+    }
+
+    /// Add an independently declared non-holdout calibration-source covariance component.
+    ///
+    /// # Errors
+    /// Empty source, non-finite/negative sigma, or any source string naming a locked holdout
+    /// grade residual.
+    pub fn with_calibration_source(
+        mut self,
+        source: impl Into<String>,
+        sigma_k: f64,
+    ) -> Result<Self, String> {
+        let source = source.into();
+        let lower = source.to_ascii_lowercase();
+        if source.trim().is_empty() {
+            return Err("calibration source description must be non-empty".to_owned());
+        }
+        if lower.contains("graded") || lower.contains("holdout") {
+            return Err(format!(
+                "holdout grade residual cannot enter checkup covariance ({source:?})"
+            ));
+        }
+        if !(sigma_k.is_finite() && sigma_k >= 0.0) {
+            return Err(format!(
+                "calibration source sigma must be finite and non-negative, got {sigma_k}"
+            ));
+        }
+        self.calibration_source_k = sigma_k;
+        self.calibration_source = Some(source);
+        Ok(self)
+    }
+
+    /// Declared covariance-source label for structured audit logs.
+    #[must_use]
+    pub fn cov_source_label(&self) -> &'static str {
+        match (
+            self.shared_start_probe_k > 0.0,
+            self.calibration_source_k > 0.0,
+        ) {
+            (true, true) => "probe tolerance + calibration source",
+            (true, false) => "probe tolerance",
+            (false, true) => "calibration source",
+            (false, false) => "probe tolerance",
+        }
+    }
+
+    fn as_reading_noise(&self) -> Noise {
+        Noise {
+            probe_k: self.probe_k,
+            clock_s: self.clock_s,
+            model_k: 0.0,
+        }
+    }
+}
+
+/// Constructed full SPD measurement covariance matrix and its audit log line.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CorrelatedCovariance {
+    /// Symmetric positive-definite `N x N` covariance matrix [K^2].
+    pub matrix: Vec<Vec<f64>>,
+    /// Declared non-holdout covariance source (`probe tolerance`, `calibration source`, or both).
+    pub source: String,
+    /// Mean off-diagonal correlation coefficient `rho` across all pairs `i < j`.
+    pub mean_off_diag_rho: f64,
+    /// Required audit line: `cov_source=<...> rho=<x>`.
+    pub log_line: String,
+}
+
+/// Result of [`fit_correlated`] powered by [`assimilate_correlated_iterated`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CorrelatedFit {
+    /// Fitted parameters, intervals, sensitivities, and residuals (`model_k == 0.0`).
+    pub fit: Fit,
+    /// Stopping outcome of [`assimilate_correlated_iterated`].
+    pub outcome: IteratedOutcome,
+    /// Local Gaussian posterior belief from [`assimilate_correlated_iterated`].
+    pub posterior: Belief,
+    /// Audit line `cov_source=<...> rho=<x>`.
+    pub covariance_log: String,
+    /// Declared covariance source.
+    pub covariance_source: String,
+    /// Mean off-diagonal correlation coefficient.
+    pub covariance_rho: f64,
+    /// Content-addressed receipt identity from `fs-assimilate`.
+    pub receipt_id: String,
+    /// Report-only holdout grade residuals attached solely for display/reporting; never consumed
+    /// by the fit, prior, covariance, or operational interval.
+    pub grade_residuals: Vec<GradeResidual>,
+}
+
+impl CorrelatedFit {
+    /// Attach report-only [`GradeResidual`] rows without touching any numerical field.
+    pub fn attach_report_only_grade_residuals(&mut self, residuals: Vec<GradeResidual>) {
+        self.grade_residuals = residuals;
+    }
+
+    /// Canonical deterministic bytes of all operational fit/covariance/interval fields,
+    /// excluding report-only `grade_residuals`.
+    #[must_use]
+    pub fn operational_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        out.extend_from_slice(self.covariance_log.as_bytes());
+        out.push(0);
+        out.extend_from_slice(self.receipt_id.as_bytes());
+        out.push(0);
+        for e in &self.fit.estimates {
+            out.extend_from_slice(&e.value.to_bits().to_le_bytes());
+            out.extend_from_slice(&e.sd.to_bits().to_le_bytes());
+            out.extend_from_slice(&e.sd_readings.to_bits().to_le_bytes());
+            out.extend_from_slice(&e.lo95().to_bits().to_le_bytes());
+            out.extend_from_slice(&e.hi95().to_bits().to_le_bytes());
+        }
+        for row in &self.fit.covariance {
+            for v in row {
+                out.extend_from_slice(&v.to_bits().to_le_bytes());
+            }
+        }
+        out
+    }
 }
 
 /// Every parameter of the forward model.
@@ -429,7 +624,7 @@ impl Param {
         match self {
             Self::Fraction => 1.0e-3,
             Self::StartK => 0.05,
-            Self::LossScale => 1.0e-2,
+            Self::LossScale => 5.0e-2,
             Self::OffsetK => 0.25,
         }
     }
@@ -890,8 +1085,516 @@ fn heating_readings(
     Ok((heating, top))
 }
 
+const ASSIM_GRAD_TOL: f64 = 2.5e-2;
+const ASSIM_STEP_TOL: f64 = 1.0e-14;
+
+/// Wide, weakly informative physical prior standard deviation per parameter so
+/// `assimilate_correlated_iterated` stays well-conditioned without biasing well-identified fits
+/// or shrinking empirical coverage.
+const fn prior_sd_for(prm: Param) -> f64 {
+    match prm {
+        Param::Fraction => 2.0,
+        Param::StartK => 20.0,
+        Param::LossScale => 5.0,
+        Param::OffsetK => 25.0,
+    }
+}
+
+/// Build the full symmetric positive-definite `N x N` measurement covariance matrix `R` from
+/// per-reading independent sigmas and declared non-holdout shared sources (probe tolerance and
+/// optional calibration-source rise correlation).
+///
+/// # Errors
+/// Empty/mismatched slices or non-positive per-reading sigma.
+pub fn build_correlated_covariance(
+    ind_sigma: &[f64],
+    predicted_k: &[f64],
+    start_k: f64,
+    noise: &CorrelatedCheckupNoise,
+) -> Result<CorrelatedCovariance, String> {
+    let n = ind_sigma.len();
+    if n == 0 || predicted_k.len() != n {
+        return Err(
+            "correlated covariance requires non-empty matching sigma and prediction arrays"
+                .to_owned(),
+        );
+    }
+    if ind_sigma.iter().any(|s| !s.is_finite() || *s <= 0.0) {
+        return Err("each reading's independent sigma must be finite and positive".to_owned());
+    }
+    if noise.calibration_source_k > 0.0 && noise.calibration_source.is_none() {
+        return Err("calibration_source_k > 0 requires a declared calibration_source".to_owned());
+    }
+    let top_rise = predicted_k
+        .iter()
+        .map(|y| y - start_k)
+        .fold(0.0_f64, f64::max);
+    let rise_weight: Vec<f64> = predicted_k
+        .iter()
+        .map(|y| {
+            if top_rise > 0.0 {
+                ((y - start_k) / top_rise).clamp(0.0, 1.0)
+            } else {
+                1.0
+            }
+        })
+        .collect();
+    let s_start2 = noise.shared_start_probe_k * noise.shared_start_probe_k;
+    let s_cal2 = noise.calibration_source_k * noise.calibration_source_k;
+    let mut matrix = vec![vec![0.0_f64; n]; n];
+    for i in 0..n {
+        for j in i..n {
+            let shared = s_start2 + s_cal2 * (rise_weight[i] * rise_weight[j]);
+            let val = if i == j {
+                ind_sigma[i] * ind_sigma[i] + shared
+            } else {
+                shared
+            };
+            matrix[i][j] = val;
+            matrix[j][i] = val;
+        }
+    }
+    let mut rho_sum = 0.0_f64;
+    let mut pair_count = 0usize;
+    for i in 0..n {
+        for j in (i + 1)..n {
+            let denom = (matrix[i][i] * matrix[j][j]).sqrt();
+            if denom > 0.0 {
+                rho_sum += matrix[i][j] / denom;
+                pair_count += 1;
+            }
+        }
+    }
+    let mean_off_diag_rho = if pair_count > 0 {
+        rho_sum / pair_count as f64
+    } else {
+        0.0
+    };
+    let source = noise.cov_source_label().to_owned();
+    let log_line = format!("cov_source={source} rho={mean_off_diag_rho:.4}");
+    Ok(CorrelatedCovariance {
+        matrix,
+        source,
+        mean_off_diag_rho,
+        log_line,
+    })
+}
+
+/// Central differences of the engine where interior (O(h^2) gradient accuracy so
+/// `assimilate_correlated_iterated` achieves exact Armijo descent and `Stationary`), falling back
+/// to one-sided differences at a bound or where a side leaves the domain.
+#[allow(clippy::too_many_arguments)]
+fn jacobian_central(
+    app: &Appliance,
+    cond: &Conditions,
+    readings: &[Reading],
+    noise: &Noise,
+    theta: &Params,
+    pred: &[f64],
+    free: &[Param],
+    runs: &mut usize,
+) -> Result<Vec<Vec<f64>>, String> {
+    let mut jac = vec![vec![0.0; free.len()]; readings.len()];
+    for (k, &prm) in free.iter().enumerate() {
+        let (x, h, (lo, hi)) = (prm.get(theta), prm.fd_step(), prm.bounds());
+        let eval_at = |v: f64, runs: &mut usize| {
+            let mut t = *theta;
+            prm.set(&mut t, v);
+            predict(app, cond, readings, noise, &t, runs)
+                .ok()
+                .map(|(y, _)| y)
+        };
+        let fwd = if x + h <= hi {
+            eval_at(x + h, runs)
+        } else {
+            None
+        };
+        let bwd = if x - h >= lo {
+            eval_at(x - h, runs)
+        } else {
+            None
+        };
+        match (fwd, bwd) {
+            (Some(yp), Some(ym)) => {
+                let denom = 2.0 * h;
+                for (row, (a, b)) in jac.iter_mut().zip(yp.iter().zip(&ym)) {
+                    row[k] = (a - b) / denom;
+                }
+            }
+            (Some(yp), None) => {
+                for (row, (a, y0)) in jac.iter_mut().zip(yp.iter().zip(pred)) {
+                    row[k] = (a - y0) / h;
+                }
+            }
+            (None, Some(ym)) => {
+                for (row, (b, y0)) in jac.iter_mut().zip(ym.iter().zip(pred)) {
+                    row[k] = (y0 - b) / h;
+                }
+            }
+            (None, None) => {
+                return Err(format!(
+                    "the model refuses {} on either side of {x}",
+                    prm.name()
+                ));
+            }
+        }
+    }
+    Ok(jac)
+}
+
+fn solve_assimilated(
+    app: &Appliance,
+    cond: &Conditions,
+    readings: &[Reading],
+    noise: &Noise,
+    cov_matrix: Vec<Vec<f64>>,
+    start: Params,
+    free: &[Param],
+    runs: &mut usize,
+) -> Result<(Solved, IteratedOutcome, Belief, String), String> {
+    let n = readings.len();
+    let y_obs: Vec<f64> = readings.iter().map(|r| r.temp_k).collect();
+    let instruments: Vec<String> = (0..n).map(|i| format!("checkup-reading-{i}")).collect();
+    let prior_mean: Vec<f64> = free.iter().map(|prm| prm.get(&start)).collect();
+    let prior_vars: Vec<f64> = free
+        .iter()
+        .map(|&prm| {
+            let s = prior_sd_for(prm);
+            s * s
+        })
+        .collect();
+    let settings = IteratedSettings {
+        max_iterations: MAX_ITERATIONS.max(48),
+        max_model_evaluations: 512,
+        max_backtracks: 20,
+        gradient_tolerance: ASSIM_GRAD_TOL,
+        step_tolerance: ASSIM_STEP_TOL,
+    };
+    let cov_for_chi2 = cov_matrix.clone();
+    let mut local_runs = 0usize;
+    let asym = with_cx(SEED, |cx| {
+        let prior =
+            Belief::diagonal(prior_mean, &prior_vars, cx).map_err(|e| format!("prior: {e}"))?;
+        let measurements = CorrelatedMeasurements::new(
+            y_obs.clone(),
+            cov_matrix,
+            instruments,
+            "kitchen-checkup-correlated-v1",
+            cx,
+        )
+        .map_err(|e| format!("correlated measurements: {e}"))?;
+        assimilate_correlated_iterated(
+            &prior,
+            &measurements,
+            settings,
+            |state, _cx| -> Result<ModelEvaluation, AssimError> {
+                let mut theta = start;
+                for (&prm, &val) in free.iter().zip(state) {
+                    let (lo, hi) = prm.bounds();
+                    if !(val.is_finite() && val >= lo && val <= hi) {
+                        return Ok(ModelEvaluation::OutsideDomain);
+                    }
+                    prm.set(&mut theta, val);
+                }
+                let Ok((pred, _)) = predict(app, cond, readings, noise, &theta, &mut local_runs)
+                else {
+                    return Ok(ModelEvaluation::OutsideDomain);
+                };
+                let Ok(jac) = jacobian_central(
+                    app,
+                    cond,
+                    readings,
+                    noise,
+                    &theta,
+                    &pred,
+                    free,
+                    &mut local_runs,
+                ) else {
+                    return Ok(ModelEvaluation::OutsideDomain);
+                };
+                Ok(ModelEvaluation::Value {
+                    predictions: pred,
+                    jacobian: jac,
+                })
+            },
+            cx,
+        )
+        .map_err(|e| format!("correlated assimilation failed: {e}"))
+    })?;
+    *runs += local_runs;
+
+    let mut theta = start;
+    for (&prm, &val) in free.iter().zip(asym.state()) {
+        prm.set(&mut theta, prm.clamp(val));
+    }
+    let (pred, sigma) = predict(app, cond, readings, noise, &theta, runs)?;
+    let jac = jacobian(app, cond, readings, noise, &theta, &pred, free, runs)?;
+    let resid: Vec<f64> = readings
+        .iter()
+        .zip(&pred)
+        .map(|(r, y)| r.temp_k - y)
+        .collect();
+    let chi2_val = if let Some(r_inv) = invert(&cov_for_chi2) {
+        let mut q = 0.0_f64;
+        for i in 0..n {
+            for j in 0..n {
+                q += resid[i] * r_inv[i][j] * resid[j];
+            }
+        }
+        q.max(0.0)
+    } else {
+        chi2(readings, &pred, &sigma)
+    };
+
+    // Prefer the published stationary posterior belief; if a discrete thermostat-switching ledge
+    // stopped early on StepStalled/LineSearchStalled, form the exact correlated Gauss-Newton
+    // curvature belief `(P_0^-1 + J^T R^-1 J)^-1` at the last accepted state.
+    let posterior = if let Some(b) = asym.posterior() {
+        b.clone()
+    } else {
+        let p = free.len();
+        let r_inv = invert(&cov_for_chi2)
+            .ok_or_else(|| "correlated measurement covariance is singular".to_owned())?;
+        let mut info = vec![vec![0.0_f64; p]; p];
+        for (k, &v) in prior_vars.iter().enumerate() {
+            info[k][k] = 1.0 / v;
+        }
+        for i in 0..n {
+            for j in 0..n {
+                let wij = r_inv[i][j];
+                for k in 0..p {
+                    for l in 0..p {
+                        info[k][l] += jac[i][k] * wij * jac[j][l];
+                    }
+                }
+            }
+        }
+        let mut cov_p = invert(&info).ok_or_else(|| {
+            format!(
+                "the readings cannot separate {}: read at more distinct points of the heat-up",
+                free.iter().map(|f| f.name()).collect::<Vec<_>>().join(", ")
+            )
+        })?;
+        for k in 0..p {
+            for l in (k + 1)..p {
+                let sym = 0.5 * (cov_p[k][l] + cov_p[l][k]);
+                cov_p[k][l] = sym;
+                cov_p[l][k] = sym;
+            }
+        }
+        let state_vec: Vec<f64> = free.iter().map(|prm| prm.get(&theta)).collect();
+        with_cx(SEED + 1, |cx| {
+            Belief::new(state_vec, cov_p, cx).map_err(|e| format!("posterior belief: {e}"))
+        })?
+    };
+
+    let solved = Solved {
+        params: theta,
+        pred,
+        sigma,
+        resid,
+        jac,
+        chi2: chi2_val,
+        iterations: asym.trace().len().saturating_sub(1),
+    };
+    Ok((
+        solved,
+        asym.outcome(),
+        posterior,
+        asym.receipt_id().to_owned(),
+    ))
+}
+
+/// Fit `app` to correlated `readings` using [`assimilate_correlated_iterated`] and a full
+/// non-holdout measurement covariance built strictly from [`CorrelatedCheckupNoise`].
+///
+/// Locked holdout residuals (`GRADED.error`) never enter this fit, its prior, its covariance,
+/// or its intervals; report-only [`GradeResidual`] rows are attached separately on
+/// [`CorrelatedFit::grade_residuals`].
+///
+/// # Errors
+/// Refusal with its reason: invalid inputs, non-monotonic heating readings, singular covariance,
+/// or an unpinned delivered input.
+pub fn fit_correlated(
+    app: &Appliance,
+    cond: &Conditions,
+    readings: &[Reading],
+    corr_noise: &CorrelatedCheckupNoise,
+) -> Result<CorrelatedFit, String> {
+    let reading_noise = corr_noise.as_reading_noise();
+    check_inputs(cond, readings, &reading_noise)?;
+    let (heating, top) = heating_readings(app, cond, readings, &reading_noise)?;
+    let off = cond.off_s.unwrap_or(f64::INFINITY);
+    if heating.len() < 2 {
+        return Err(format!(
+            "two readings are needed while the {} heats at full input, before it first reaches \
+             {:.1} F; got {}",
+            app.medium(),
+            k_to_f(top),
+            heating.len()
+        ));
+    }
+    if let Some(w) = heating.windows(2).find(|w| w[1].temp_k < w[0].temp_k) {
+        return Err(format!(
+            "the readings fall while the appliance heats at full input ({:.1} F at {:.2} min, \
+             then {:.1} F at {:.2} min): a probe moved, the clock or the order is wrong, or the \
+             appliance was not on",
+            k_to_f(w[0].temp_k),
+            w[0].t_s / 60.0,
+            k_to_f(w[1].temp_k),
+            w[1].t_s / 60.0
+        ));
+    }
+    let mut runs = 0usize;
+    let (a, b) = (heating[0], heating[heating.len() - 1]);
+    let rate = (heating[1].temp_k - a.temp_k) / (heating[1].t_s - a.t_s);
+    let start_k = Param::StartK.clamp((a.temp_k - rate * a.t_s).min(a.temp_k));
+    let mut theta = Params::nominal(start_k);
+    let nominal = trace(app, cond, &theta, b.t_s)?;
+    runs += 1;
+    let model_rise = nominal.at(b.t_s).0 - nominal.at(a.t_s).0;
+    if model_rise > 0.0 {
+        theta.fraction = Param::Fraction.clamp((b.temp_k - a.temp_k) / model_rise);
+    }
+
+    let mut free = vec![Param::Fraction, Param::StartK];
+    let (heat_pred0, heat_sig0) = predict(app, cond, &heating, &reading_noise, &theta, &mut runs)?;
+    let heat_cov = build_correlated_covariance(&heat_sig0, &heat_pred0, theta.start_k, corr_noise)?;
+    let (stage_a, outcome_a, post_a, receipt_a) = solve_assimilated(
+        app,
+        cond,
+        &heating,
+        &reading_noise,
+        heat_cov.matrix.clone(),
+        theta,
+        &free,
+        &mut runs,
+    )?;
+
+    let mut held = Vec::new();
+    if readings.iter().any(|r| r.t_s > off) {
+        free.push(Param::LossScale);
+    } else {
+        held.push(Held {
+            param: Param::LossScale,
+            value: 1.0,
+            why: "no reading follows a switch-off, so the heat lost to the room is held at the \
+                  graded model; switch off once hot and read the temperature as it cools to \
+                  measure it"
+                .to_owned(),
+        });
+    }
+    if matches!(app, Appliance::Fryer { .. }) {
+        let last_on = readings
+            .iter()
+            .filter(|r| r.t_s < off)
+            .map(|r| r.t_s)
+            .fold(0.0, f64::max);
+        let tr = trace(app, cond, &stage_a.params, last_on)?;
+        runs += 1;
+        let opened = tr
+            .first_open_s
+            .is_some_and(|o| readings.iter().any(|r| r.t_s >= o && r.t_s < off));
+        if opened {
+            free.push(Param::OffsetK);
+        } else {
+            held.push(Held {
+                param: Param::OffsetK,
+                value: 0.0,
+                why: "no reading follows the thermostat's first opening, so its offset is held at \
+                      zero; read the oil twice once the ready light is on to measure it"
+                    .to_owned(),
+            });
+        }
+    }
+
+    let (solved, outcome, posterior, receipt_id, final_cov) =
+        if free.len() == 2 && heating.len() == readings.len() {
+            (stage_a, outcome_a, post_a, receipt_a, heat_cov)
+        } else {
+            let seed = grid_seed(
+                app,
+                cond,
+                readings,
+                &reading_noise,
+                stage_a.params,
+                &free,
+                &mut runs,
+            );
+            let (full_pred0, full_sig0) =
+                predict(app, cond, readings, &reading_noise, &seed, &mut runs)?;
+            let full_cov =
+                build_correlated_covariance(&full_sig0, &full_pred0, seed.start_k, corr_noise)?;
+            let (mut s, out, post, rec) = solve_assimilated(
+                app,
+                cond,
+                readings,
+                &reading_noise,
+                full_cov.matrix.clone(),
+                seed,
+                &free,
+                &mut runs,
+            )?;
+            s.iterations += stage_a.iterations;
+            (s, out, post, rec, full_cov)
+        };
+
+    let cov_p = posterior.covariance().to_vec();
+    let p = free.len();
+    let (ind_info, _) = normal(&solved.jac, &solved.sigma, &solved.resid, p);
+    let ind_cov = invert(&ind_info).unwrap_or_else(|| cov_p.clone());
+    let estimates: Vec<Estimate> = free
+        .iter()
+        .enumerate()
+        .map(|(k, &param)| Estimate {
+            param,
+            value: param.get(&solved.params),
+            sd: cov_p[k][k].max(0.0).sqrt(),
+            sd_readings: ind_cov[k][k].max(0.0).sqrt(),
+        })
+        .collect();
+    let f = &estimates[0];
+    if !(f.sd.is_finite() && Z95 * f.sd < f.value) {
+        return Err(format!(
+            "the readings cannot pin the delivered input: its 95 % interval, {:.0} % +/- {:.0} %, \
+             reaches zero; read later into the heat-up",
+            100.0 * f.value,
+            100.0 * Z95 * f.sd
+        ));
+    }
+    let fit_out = Fit {
+        params: solved.params,
+        estimates,
+        covariance: cov_p,
+        held,
+        predicted_k: solved.pred,
+        sigma_k: solved.sigma,
+        sensitivity: solved.jac,
+        chi2: solved.chi2,
+        dof: readings.len().saturating_sub(p),
+        model_k: 0.0,
+        iterations: solved.iterations,
+        forward_runs: runs,
+    };
+    let grade_residuals = GradeResidual::for_family_metric(app.family(), app.graded_metric());
+    Ok(CorrelatedFit {
+        fit: fit_out,
+        outcome,
+        posterior,
+        covariance_log: final_cov.log_line,
+        covariance_source: final_cov.source,
+        covariance_rho: final_cov.mean_off_diag_rho,
+        receipt_id,
+        grade_residuals,
+    })
+}
+
 /// Fit the delivered fraction and the start temperature, and whatever else the readings
 /// separate, of `app` to `readings` taken in `cond`. See the module documentation.
+///
+/// Backed by [`assimilate_correlated_iterated`] (via [`CorrelatedMeasurements`]). New callers
+/// wanting explicit non-holdout off-diagonal correlation and report-only [`GradeResidual`]
+/// separation should call [`fit_correlated`].
 ///
 /// # Errors
 /// A refusal with its reason: too few readings, all in the first minute, out of order, falling
@@ -927,8 +1630,6 @@ pub fn fit(
         ));
     }
     let mut runs = 0usize;
-    // Start from the first heating reading taken back along the first two, and the fraction that
-    // scales the nominal model's rise between the first and last heating readings to the one read.
     let (a, b) = (heating[0], heating[heating.len() - 1]);
     let rate = (heating[1].temp_k - a.temp_k) / (heating[1].t_s - a.t_s);
     let start_k = Param::StartK.clamp((a.temp_k - rate * a.t_s).min(a.temp_k));
@@ -940,7 +1641,25 @@ pub fn fit(
         theta.fraction = Param::Fraction.clamp((b.temp_k - a.temp_k) / model_rise);
     }
     let mut free = vec![Param::Fraction, Param::StartK];
-    let stage_a = solve(app, cond, &heating, noise, theta, &free, &mut runs)?;
+    let diag_cov = |sigmas: &[f64]| -> Vec<Vec<f64>> {
+        let n = sigmas.len();
+        let mut m = vec![vec![0.0_f64; n]; n];
+        for (i, &s) in sigmas.iter().enumerate() {
+            m[i][i] = s * s;
+        }
+        m
+    };
+    let (_, heat_sig0) = predict(app, cond, &heating, noise, &theta, &mut runs)?;
+    let (stage_a, _, _, _) = solve_assimilated(
+        app,
+        cond,
+        &heating,
+        noise,
+        diag_cov(&heat_sig0),
+        theta,
+        &free,
+        &mut runs,
+    )?;
     let mut held = Vec::new();
     if readings.iter().any(|r| r.t_s > off) {
         free.push(Param::LossScale);
@@ -982,7 +1701,17 @@ pub fn fit(
         stage_a
     } else {
         let seed = grid_seed(app, cond, readings, noise, stage_a.params, &free, &mut runs);
-        let mut s = solve(app, cond, readings, noise, seed, &free, &mut runs)?;
+        let (_, full_sig0) = predict(app, cond, readings, noise, &seed, &mut runs)?;
+        let (mut s, _, _, _) = solve_assimilated(
+            app,
+            cond,
+            readings,
+            noise,
+            diag_cov(&full_sig0),
+            seed,
+            &free,
+            &mut runs,
+        )?;
         s.iterations += iterations_a;
         s
     };
@@ -1176,86 +1905,6 @@ fn invert(a: &[Vec<f64>]) -> Option<Vec<Vec<f64>>> {
         }
     }
     Some(m.into_iter().map(|r| r[n..].to_vec()).collect())
-}
-
-fn solve(
-    app: &Appliance,
-    cond: &Conditions,
-    readings: &[Reading],
-    noise: &Noise,
-    start: Params,
-    free: &[Param],
-    runs: &mut usize,
-) -> Result<Solved, String> {
-    let resid_of = |pred: &[f64]| -> Vec<f64> {
-        readings
-            .iter()
-            .zip(pred)
-            .map(|(r, y)| r.temp_k - y)
-            .collect()
-    };
-    let mut theta = start;
-    let (mut pred, mut sigma) = predict(app, cond, readings, noise, &theta, runs)?;
-    let mut cost = chi2(readings, &pred, &sigma);
-    let mut lambda = 1.0e-3_f64;
-    let (mut iterations, mut settled) = (0usize, false);
-    while iterations < MAX_ITERATIONS && !settled {
-        iterations += 1;
-        let jac = jacobian(app, cond, readings, noise, &theta, &pred, free, runs)?;
-        let (a, g) = normal(&jac, &sigma, &resid_of(&pred), free.len());
-        loop {
-            let mut m = a.clone();
-            for (k, row) in m.iter_mut().enumerate() {
-                row[k] += lambda * a[k][k].max(f64::MIN_POSITIVE);
-            }
-            let trial = invert(&m).map(|mi| {
-                let mut t = theta;
-                for (k, &prm) in free.iter().enumerate() {
-                    let step: f64 = mi[k].iter().zip(&g).map(|(x, y)| x * y).sum();
-                    prm.set(&mut t, prm.clamp(prm.get(&theta) + step));
-                }
-                t
-            });
-            if let Some(t) = trial
-                && let Ok((tp, ts)) = predict(app, cond, readings, noise, &t, runs)
-            {
-                let c = chi2(readings, &tp, &ts);
-                if c <= cost {
-                    let moved = free
-                        .iter()
-                        .map(|prm| (prm.get(&t) - prm.get(&theta)).abs())
-                        .fold(0.0, f64::max);
-                    settled = moved < STEP_TOL || cost - c < COST_TOL;
-                    (theta, pred, sigma, cost) = (t, tp, ts, c);
-                    lambda = (lambda * 0.1).max(1.0e-12);
-                    break;
-                }
-            }
-            lambda *= 10.0;
-            if lambda > 1.0e12 {
-                // No step lowers chi-squared: the search sits at the minimum the finite
-                // differences resolve.
-                settled = true;
-                break;
-            }
-        }
-    }
-    if !settled {
-        return Err(format!(
-            "the fit did not settle in {MAX_ITERATIONS} iterations"
-        ));
-    }
-    let jac = jacobian(app, cond, readings, noise, &theta, &pred, free, runs)?;
-    let resid = resid_of(&pred);
-    Ok(Solved {
-        params: theta,
-        pred,
-        sigma,
-        resid,
-        jac,
-        chi2: cost,
-        iterations,
-    })
 }
 
 fn finish(
@@ -1817,29 +2466,108 @@ fn findings(fit: &Fit) -> Vec<Cause> {
     out
 }
 
-/// Whole minutes to read, as many as `count`, for the tightest delivered-fraction interval: a
-/// greedy D-optimal pick (the best pair, then the best addition) over every whole minute of the
-/// fitted full-input heat-up, from the engine's sensitivities to the fraction and the start.
-struct Plan {
-    minutes: Vec<f64>,
-    sd_fraction: f64,
+/// Whole minutes to read, as many as `count`, for the tightest delivered-fraction interval,
+/// selected via [`fs_uq::experimental_design::select_experiments`] over every whole minute of the
+/// fitted full-input heat-up.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    /// Whole reading minutes selected in ascending order.
+    pub minutes: Vec<f64>,
+    /// Expected standard deviation of `delivered_fraction` from the selected readings.
+    pub sd_fraction: f64,
+    /// Total reading span [s] (`last_minute * 60.0`).
+    pub total_time_s: f64,
 }
 
-fn reading_plan(
+/// Side-by-side comparison of candidate heat-up reading plans at identical total reading time
+/// and reading count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlanComparison {
+    /// Shared total reading duration [s].
+    pub total_time_s: f64,
+    /// Shared reading count.
+    pub reading_count: usize,
+    /// `fs-uq::select_experiments` D-optimal plan.
+    pub oed_plan: Plan,
+    /// Uniformly spaced baseline over the same `[0, total_time_s]` span.
+    pub uniform_plan: Plan,
+    /// Legacy greedy pair+addition baseline over the same `[0, total_time_s]` span.
+    pub legacy_greedy_plan: Plan,
+}
+
+/// Multi-reading protocol designed with [`fs_uq::experimental_design::select_experiments`] using
+/// indivisible [`ExperimentGroup`]s (`heating-heatup`, `post-thermostat-cycle`,
+/// `switch-off-cooldown`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProtocolPlan {
+    /// Selected indivisible protocol group names in greedy selection order.
+    pub selected_groups: Vec<String>,
+    /// Chronological reading minutes across all selected groups.
+    pub minutes: Vec<f64>,
+    /// Total protocol duration [s].
+    pub total_time_s: f64,
+    /// Parameters rendered identifiable by the selected groups.
+    pub freed_params: Vec<Param>,
+    /// Regularized log-determinant gain reported by `select_experiments`.
+    pub log_determinant_gain: f64,
+    /// Expected marginal standard deviation for each identifiable parameter.
+    pub sd_by_param: Vec<(Param, f64)>,
+    /// Underlying `fs-uq` experiment-design report.
+    pub design_report: ExperimentDesignReport,
+}
+
+fn eval_heatup_plan_sd(
+    rows: &[([f64; 2], f64, f64)],
+    chosen: &[usize],
+    model_k: f64,
+    t_start: f64,
+) -> Option<f64> {
+    let mut a = [[0.0_f64; 2]; 2];
+    for &i in chosen {
+        let (j, s, _) = rows[i];
+        for k in 0..2 {
+            for l in 0..2 {
+                a[k][l] += j[k] * j[l] / (s * s);
+            }
+        }
+    }
+    let d = a[0][0] * a[1][1] - a[0][1] * a[1][0];
+    if !(d > 0.0 && d.is_finite()) {
+        return None;
+    }
+    let cov = [[a[1][1] / d, -a[0][1] / d], [-a[1][0] / d, a[0][0] / d]];
+    let top_rise = chosen
+        .iter()
+        .map(|&i| rows[i].2 - t_start)
+        .fold(0.0, f64::max);
+    let mut b = [0.0_f64; 2];
+    if top_rise > 0.0 && model_k > 0.0 {
+        for &i in chosen {
+            let (j, s, y) = rows[i];
+            let rho = ((y - t_start) / top_rise).clamp(0.0, 1.0);
+            for k in 0..2 {
+                b[k] += j[k] * rho / (s * s);
+            }
+        }
+    }
+    let g0 = cov[0][0] * b[0] + cov[0][1] * b[1];
+    Some((cov[0][0] + model_k * model_k * g0 * g0).sqrt())
+}
+
+fn heatup_candidates_and_rows(
     app: &Appliance,
     cond: &Conditions,
     noise: &Noise,
-    fit: &Fit,
-    count: usize,
-    last_heating_s: f64,
-) -> Result<Plan, String> {
-    let theta = fit.params;
+    theta: Params,
+    span_cap_s: f64,
+) -> Result<(Vec<f64>, Vec<([f64; 2], f64, f64)>), String> {
     let top = app.top_k(cond.p_pa)? - 2.0 * noise.probe_k;
-    let span = (2.0 * last_heating_s).clamp(2.0 * FIRST_MINUTE_S, MAX_S);
+    let span = span_cap_s.clamp(2.0 * FIRST_MINUTE_S, MAX_S);
     let base = trace(app, cond, &theta, span)?;
     let end = (0..base.temps_k.len())
         .find(|&k| base.temps_k[k] >= top)
-        .map_or(span, |k| k as f64 * STEP_S);
+        .map_or(span, |k| k as f64 * STEP_S)
+        .min(span);
     let candidates: Vec<f64> = (0..=(end / 60.0).floor() as usize)
         .map(|m| m as f64 * 60.0)
         .collect();
@@ -1852,7 +2580,6 @@ fn reading_plan(
         trace(app, cond, &t, end)
     };
     let (tf, t0) = (shifted(Param::Fraction)?, shifted(Param::StartK)?);
-    // Per candidate: the sensitivity row (fraction, start), its own sigma and the rise it sits at.
     let rows: Vec<([f64; 2], f64, f64)> = candidates
         .iter()
         .map(|&t| {
@@ -1867,7 +2594,111 @@ fn reading_plan(
             )
         })
         .collect();
-    let info = |set: &[usize]| {
+    Ok((candidates, rows))
+}
+
+fn select_heatup_via_fs_uq(
+    candidates: &[f64],
+    rows: &[([f64; 2], f64, f64)],
+    count: usize,
+) -> Result<Vec<usize>, String> {
+    // Limit to 64 groups (fs-uq ExperimentDesignConfig cap) by evenly subsampling if ever longer.
+    let stride = (candidates.len() / 64).max(1);
+    let mut index_map = Vec::new();
+    let mut groups = Vec::new();
+    for (idx, (&t_s, &(j, s, _))) in candidates.iter().zip(rows).enumerate().step_by(stride) {
+        if groups.len() == 64 {
+            break;
+        }
+        let minute = (t_s / 60.0).round() as usize;
+        index_map.push(idx);
+        groups.push(ExperimentGroup {
+            name: format!("heat-up-min-{minute}"),
+            rows: vec![vec![j[0] / s, j[1] / s]],
+        });
+    }
+    let want = count.min(groups.len()).max(2.min(groups.len()));
+    let config = ExperimentDesignConfig {
+        parameters: 2,
+        maximum_selected: want,
+        ridge_precision: 1.0e-6,
+        maximum_factorizations: 4096,
+    };
+    let report = select_experiments(&groups, config, || false)
+        .map_err(|e| format!("reading plan OED: {e}"))?;
+    let mut chosen: Vec<usize> = report.selected.into_iter().map(|g| index_map[g]).collect();
+    chosen.sort_unstable();
+    Ok(chosen)
+}
+
+fn reading_plan(
+    app: &Appliance,
+    cond: &Conditions,
+    noise: &Noise,
+    fit: &Fit,
+    count: usize,
+    last_heating_s: f64,
+) -> Result<Plan, String> {
+    let theta = fit.params;
+    let span = (2.0 * last_heating_s).clamp(2.0 * FIRST_MINUTE_S, MAX_S);
+    let (candidates, rows) = heatup_candidates_and_rows(app, cond, noise, theta, span)?;
+    let chosen = select_heatup_via_fs_uq(&candidates, &rows, count)?;
+    let sd_fraction = eval_heatup_plan_sd(&rows, &chosen, noise.model_k, theta.start_k)
+        .ok_or_else(|| "no reading plan separates the input from the start".to_owned())?;
+    let minutes: Vec<f64> = chosen.iter().map(|&i| candidates[i] / 60.0).collect();
+    let total_time_s = minutes.last().copied().unwrap_or(0.0) * 60.0;
+    Ok(Plan {
+        minutes,
+        sd_fraction,
+        total_time_s,
+    })
+}
+
+/// Compare the `fs-uq::select_experiments` heat-up reading plan against both uniform spacing and
+/// the legacy greedy D-optimal baseline at **equal total reading time** and reading count.
+///
+/// # Errors
+/// Heat-up shorter than one minute or singular candidate sensitivity matrix.
+pub fn compare_heatup_plans_at_equal_time(
+    app: &Appliance,
+    cond: &Conditions,
+    noise: &Noise,
+    fit: &Fit,
+    count: usize,
+    total_time_s: f64,
+) -> Result<PlanComparison, String> {
+    let theta = fit.params;
+    let (candidates, rows) = heatup_candidates_and_rows(app, cond, noise, theta, total_time_s)?;
+    let n_cand = candidates.len();
+    let want = count.min(n_cand).max(2);
+
+    // 1. fs-uq::select_experiments OED plan
+    let oed_idx = select_heatup_via_fs_uq(&candidates, &rows, want)?;
+    let oed_sd = eval_heatup_plan_sd(&rows, &oed_idx, 0.0, theta.start_k)
+        .ok_or_else(|| "OED plan singular".to_owned())?;
+    let oed_minutes: Vec<f64> = oed_idx.iter().map(|&i| candidates[i] / 60.0).collect();
+    let actual_total_s = candidates[n_cand - 1];
+
+    // 2. Uniformly spaced baseline spanning [0, actual_total_s]
+    let mut uniform_idx: Vec<usize> = (0..want)
+        .map(|k| ((k * (n_cand - 1)) as f64 / (want - 1) as f64).round() as usize)
+        .collect();
+    uniform_idx.sort_unstable();
+    uniform_idx.dedup();
+    for i in 0..n_cand {
+        if uniform_idx.len() >= want {
+            break;
+        }
+        if !uniform_idx.contains(&i) {
+            uniform_idx.push(i);
+        }
+    }
+    uniform_idx.sort_unstable();
+    let uniform_sd = eval_heatup_plan_sd(&rows, &uniform_idx, 0.0, theta.start_k)
+        .ok_or_else(|| "uniform plan singular".to_owned())?;
+
+    // 3. Legacy greedy pair+addition baseline over the same candidates
+    let info2 = |set: &[usize]| {
         let mut a = [[0.0_f64; 2]; 2];
         for &i in set {
             let (j, s, _) = rows[i];
@@ -1879,57 +2710,219 @@ fn reading_plan(
         }
         a
     };
-    let det = |a: [[f64; 2]; 2]| a[0][0] * a[1][1] - a[0][1] * a[1][0];
-    let c = candidates.len();
-    let mut best = (0, 1, f64::NEG_INFINITY);
-    for i in 0..c {
-        for j in i + 1..c {
-            let d = det(info(&[i, j]));
+    let det2 = |a: [[f64; 2]; 2]| a[0][0] * a[1][1] - a[0][1] * a[1][0];
+    let mut best = (0usize, 1usize, f64::NEG_INFINITY);
+    for i in 0..n_cand {
+        for j in (i + 1)..n_cand {
+            let d = det2(info2(&[i, j]));
             if d > best.2 {
                 best = (i, j, d);
             }
         }
     }
-    let mut chosen = vec![best.0, best.1];
-    while chosen.len() < count.min(c) {
+    let mut legacy_idx = vec![best.0, best.1];
+    while legacy_idx.len() < want {
         let mut pick = (usize::MAX, f64::NEG_INFINITY);
-        for i in (0..c).filter(|i| !chosen.contains(i)) {
-            let mut s = chosen.clone();
+        for i in (0..n_cand).filter(|i| !legacy_idx.contains(i)) {
+            let mut s = legacy_idx.clone();
             s.push(i);
-            let d = det(info(&s));
+            let d = det2(info2(&s));
             if d > pick.1 {
                 pick = (i, d);
             }
         }
-        chosen.push(pick.0);
+        legacy_idx.push(pick.0);
     }
-    chosen.sort_unstable();
-    // The plan's fraction sd, the model's error included as the fit carries it.
-    let a = info(&chosen);
-    let d = det(a);
-    if !(d > 0.0) {
-        return Err("no reading plan separates the input from the start".to_owned());
+    legacy_idx.sort_unstable();
+    let legacy_sd = eval_heatup_plan_sd(&rows, &legacy_idx, 0.0, theta.start_k)
+        .ok_or_else(|| "legacy greedy plan singular".to_owned())?;
+
+    Ok(PlanComparison {
+        total_time_s: actual_total_s,
+        reading_count: want,
+        oed_plan: Plan {
+            minutes: oed_minutes,
+            sd_fraction: oed_sd,
+            total_time_s: actual_total_s,
+        },
+        uniform_plan: Plan {
+            minutes: uniform_idx.iter().map(|&i| candidates[i] / 60.0).collect(),
+            sd_fraction: uniform_sd,
+            total_time_s: actual_total_s,
+        },
+        legacy_greedy_plan: Plan {
+            minutes: legacy_idx.iter().map(|&i| candidates[i] / 60.0).collect(),
+            sd_fraction: legacy_sd,
+            total_time_s: actual_total_s,
+        },
+    })
+}
+
+/// Design a multi-reading checkup protocol using [`select_experiments`] over indivisible
+/// [`ExperimentGroup`]s:
+/// - `heating-heatup`: full-input readings pinning `(Fraction, StartK)`,
+/// - `post-thermostat-cycle`: two readings after first thermostat opening freeing `OffsetK`
+///   (fryers),
+/// - `switch-off-cooldown`: switch-off plus two cool-down readings freeing `LossScale`.
+///
+/// # Errors
+/// Invalid duration, missing switch-off/thermostat phase when requested, or model/OED refusal.
+pub fn protocol_reading_plan(
+    app: &Appliance,
+    cond: &Conditions,
+    noise: &CorrelatedCheckupNoise,
+    theta: Params,
+    total_time_s: f64,
+    max_groups: usize,
+) -> Result<ProtocolPlan, String> {
+    if !(total_time_s.is_finite() && total_time_s >= 2.0 * FIRST_MINUTE_S && total_time_s <= MAX_S)
+    {
+        return Err(format!(
+            "protocol total_time_s {total_time_s} must lie in [120, {MAX_S}]"
+        ));
     }
-    let cov = [[a[1][1] / d, -a[0][1] / d], [-a[1][0] / d, a[0][0] / d]];
-    let t_start = theta.start_k;
-    let top_rise = chosen
+    let is_fryer = matches!(app, Appliance::Fryer { .. });
+    let params = if is_fryer {
+        vec![
+            Param::Fraction,
+            Param::StartK,
+            Param::LossScale,
+            Param::OffsetK,
+        ]
+    } else {
+        vec![Param::Fraction, Param::StartK, Param::LossScale]
+    };
+    let n_p = params.len();
+    let pad = if is_fryer { CYCLE_WINDOW_S } else { 0.0 };
+    let base = trace(app, cond, &theta, (total_time_s + pad).min(MAX_S))?;
+    let reading_noise = noise.as_reading_noise();
+    let off = cond.off_s.unwrap_or(f64::INFINITY);
+
+    let shifted: Vec<Trace> = params
         .iter()
-        .map(|&i| rows[i].2 - t_start)
-        .fold(0.0, f64::max);
-    let mut b = [0.0_f64; 2];
-    if top_rise > 0.0 {
-        for &i in &chosen {
-            let (j, s, y) = rows[i];
-            let rho = ((y - t_start) / top_rise).clamp(0.0, 1.0);
-            for k in 0..2 {
-                b[k] += j[k] * rho / (s * s);
+        .map(|&prm| {
+            let mut t = theta;
+            prm.set(&mut t, prm.get(&theta) + prm.fd_step());
+            trace(app, cond, &t, (total_time_s + pad).min(MAX_S))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let row_at = |t_s: f64| -> Vec<f64> {
+        let (y0, sig) = base.reading(t_s, off, &reading_noise);
+        params
+            .iter()
+            .zip(&shifted)
+            .map(|(&prm, tr)| {
+                let (y1, _) = tr.reading(t_s, off, &reading_noise);
+                (y1 - y0) / (prm.fd_step() * sig)
+            })
+            .collect()
+    };
+
+    // Build indivisible multi-reading ExperimentGroups within total_time_s.
+    let top_k = app.top_k(cond.p_pa)? - 2.0 * noise.probe_k;
+    let heat_end = (0..base.temps_k.len())
+        .find(|&k| base.temps_k[k] >= top_k)
+        .map_or(total_time_s.min(off), |k| (k as f64 * STEP_S).min(off))
+        .min(total_time_s);
+    let heat_end_min = (heat_end / 60.0).floor().max(2.0);
+    let heat_times = vec![
+        0.0,
+        (0.5 * heat_end_min).round() * 60.0,
+        heat_end_min * 60.0,
+    ];
+
+    let mut group_times: Vec<(String, Vec<f64>)> = vec![("heating-heatup".to_owned(), heat_times)];
+
+    if is_fryer
+        && let Some(open_s) = base.first_open_s
+        && open_s + 120.0 < off.min(total_time_s)
+    {
+        let t1 = ((open_s + 60.0) / 60.0).ceil() * 60.0;
+        let t2 = (t1 + 120.0).min(off - 60.0).min(total_time_s);
+        if t2 > t1 {
+            group_times.push(("post-thermostat-cycle".to_owned(), vec![t1, t2]));
+        }
+    }
+
+    if off < total_time_s - 120.0 {
+        let c1 = ((off + 0.5 * (total_time_s - off)) / 60.0).round() * 60.0;
+        let c2 = (total_time_s / 60.0).floor() * 60.0;
+        if c1 > off && c2 > c1 {
+            group_times.push(("switch-off-cooldown".to_owned(), vec![c1, c2]));
+        }
+    }
+
+    let groups: Vec<ExperimentGroup> = group_times
+        .iter()
+        .map(|(name, times)| ExperimentGroup {
+            name: name.clone(),
+            rows: times.iter().map(|&t| row_at(t)).collect(),
+        })
+        .collect();
+    let config = ExperimentDesignConfig {
+        parameters: n_p,
+        maximum_selected: max_groups.clamp(1, groups.len()),
+        ridge_precision: 1.0e-4,
+        maximum_factorizations: 4096,
+    };
+    let design_report =
+        select_experiments(&groups, config, || false).map_err(|e| format!("protocol OED: {e}"))?;
+
+    let mut selected_groups = Vec::new();
+    let mut minutes = Vec::new();
+    let mut info = vec![vec![0.0_f64; n_p]; n_p];
+    for &gi in &design_report.selected {
+        selected_groups.push(group_times[gi].0.clone());
+        for &t in &group_times[gi].1 {
+            minutes.push(t / 60.0);
+        }
+        for row in &groups[gi].rows {
+            for k in 0..n_p {
+                for l in 0..n_p {
+                    info[k][l] += row[k] * row[l];
+                }
             }
         }
     }
-    let g0 = cov[0][0] * b[0] + cov[0][1] * b[1];
-    Ok(Plan {
-        minutes: chosen.iter().map(|&i| candidates[i] / 60.0).collect(),
-        sd_fraction: (cov[0][0] + noise.model_k * noise.model_k * g0 * g0).sqrt(),
+    minutes.sort_by(f64::total_cmp);
+    minutes.dedup();
+
+    // Parameters with non-trivial Fisher information are freed by the selected protocol.
+    let mut freed_idx = Vec::new();
+    for k in 0..n_p {
+        if info[k][k] > 1.0e-8 {
+            freed_idx.push(k);
+        }
+    }
+    let freed_params: Vec<Param> = freed_idx.iter().map(|&k| params[k]).collect();
+    let mut sub = vec![vec![0.0_f64; freed_idx.len()]; freed_idx.len()];
+    for (r, &kr) in freed_idx.iter().enumerate() {
+        for (c, &kc) in freed_idx.iter().enumerate() {
+            sub[r][c] = info[kr][kc];
+        }
+    }
+    let sd_by_param = if let Some(cov) = invert(&sub) {
+        freed_idx
+            .iter()
+            .enumerate()
+            .map(|(i, &k)| (params[k], cov[i][i].max(0.0).sqrt()))
+            .collect()
+    } else {
+        freed_idx
+            .iter()
+            .map(|&k| (params[k], f64::INFINITY))
+            .collect()
+    };
+
+    Ok(ProtocolPlan {
+        selected_groups,
+        minutes,
+        total_time_s,
+        freed_params,
+        log_determinant_gain: design_report.log_determinant_gain,
+        sd_by_param,
+        design_report,
     })
 }
 
@@ -1957,8 +2950,11 @@ pub struct Checkup {
     pub conditions: Conditions,
     /// The readings, in time order.
     pub readings: Vec<Reading>,
-    /// Their uncertainties, with the graded model error.
+    /// Their uncertainties (probe and clock; `model_k == 0.0` so locked holdout residuals never
+    /// enter the operational fit or interval).
     pub noise: Noise,
+    /// Report-only holdout grade residuals attached solely for reporting.
+    pub grade_residuals: Vec<GradeResidual>,
     /// When the appliance was switched on, as written.
     pub started_utc: String,
     /// The same, in seconds since 1970.
@@ -2159,7 +3155,8 @@ pub fn parse_checkup(
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let model_k = appliance.model_error_k().unwrap_or(0.0);
+    let grade_residuals =
+        GradeResidual::for_family_metric(appliance.family(), appliance.graded_metric());
     Ok(Checkup {
         appliance_id,
         appliance,
@@ -2172,8 +3169,9 @@ pub fn parse_checkup(
         noise: Noise {
             probe_k,
             clock_s,
-            model_k,
+            model_k: 0.0,
         },
+        grade_residuals,
         started_utc,
         started_epoch_s,
         fahrenheit,
@@ -2239,7 +3237,15 @@ struct Outcome {
 fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> {
     let app = &c.appliance;
     let cond = &c.conditions;
-    let fit = fit(app, cond, &c.readings, &c.noise)?;
+    // Shared start-temperature / zero-point probe tolerance (0.25 * probe_sigma) enters the
+    // correlated measurement covariance; locked holdout grade residuals never enter.
+    let corr_noise = CorrelatedCheckupNoise::from_probe_tolerance(
+        c.noise.probe_k,
+        c.noise.clock_s,
+        0.25 * c.noise.probe_k,
+    )?;
+    let correlated = fit_correlated(app, cond, &c.readings, &corr_noise)?;
+    let fit = correlated.fit;
     let f = *fit.fraction();
     let nameplate = app.nameplate_w();
     let (tf, unit) = if c.fahrenheit {
@@ -2448,6 +3454,21 @@ fn checkup_report(c: &Checkup, digests: [String; 2]) -> Result<Outcome, String> 
         ("chi2", num(fit.chi2)),
         ("dof", num(fit.dof as f64)),
         ("model_error_k", num(fit.model_k)),
+        ("covariance_log", text(&correlated.covariance_log)),
+        ("covariance_source", text(&correlated.covariance_source)),
+        ("covariance_rho", num(correlated.covariance_rho)),
+        ("assimilation_receipt", text(&correlated.receipt_id)),
+        (
+            "grade_residuals_report_only",
+            strings(
+                c.grade_residuals
+                    .iter()
+                    .map(GradeResidual::format_report_line)
+                    .collect::<Vec<_>>()
+                    .iter()
+                    .map(String::as_str),
+            ),
+        ),
         ("iterations", num(fit.iterations as f64)),
         ("forward_runs", num(fit.forward_runs as f64)),
         ("basis", text(&basis)),
@@ -3241,5 +4262,388 @@ mod tests {
         };
         assert!(top(&gas, &est(0.6, 0.05)).starts_with("Under-firing"));
         assert!(top(&gas, &est(1.0, 0.05)).starts_with("Firing at its nameplate"));
+    }
+
+    /// Winkler interval score at level `alpha` (`0.05` for 95% intervals): penalizes BOTH wide
+    /// intervals and undercoverage simultaneously (AF-713).
+    fn winkler_interval_score(lo: f64, hi: f64, truth: f64, alpha: f64) -> f64 {
+        let width = hi - lo;
+        let penalty = if truth < lo {
+            (2.0 / alpha) * (lo - truth)
+        } else if truth > hi {
+            (2.0 / alpha) * (truth - hi)
+        } else {
+            0.0
+        };
+        width + penalty
+    }
+
+    /// AF-713 benchmark over 200 seeds (including no-derate 1.0 plus 0.75 and 0.67 derates) via
+    /// `fit_correlated` (`assimilate_correlated_iterated`), verifying pre-declared coverage,
+    /// point-error, interval-width, and Winkler interval-score gates.
+    #[test]
+    fn correlated_checkup_200_seeds_meets_af713_coverage_point_error_width_and_interval_score() {
+        // Pre-declared AF-713 gates (recorded on frankensim-jm0o9.3.4 before execution).
+        const MIN_COVERAGE_FRAC: f64 = 0.90;
+        const MAX_MEAN_ABS_ERROR: f64 = 0.015;
+        const MAX_MEAN_WIDTH95: f64 = 0.060;
+        const MAX_MEAN_INTERVAL_SCORE: f64 = 0.085;
+
+        let app = fryer(208.0, None);
+        let cond = room();
+        let (probe_k, clock_s) = (1.0 / 1.8, 3.0);
+        let shared_start_probe_k = 0.25 / 1.8;
+        let corr_noise =
+            CorrelatedCheckupNoise::from_probe_tolerance(probe_k, clock_s, shared_start_probe_k)
+                .expect("probe tolerance noise");
+
+        let (mut covered, mut stationary, mut total) = (0usize, 0usize, 0usize);
+        let (mut sum_abs_err, mut sum_width, mut sum_score) = (0.0_f64, 0.0_f64, 0.0_f64);
+        let mut logged_once = false;
+        let mut dummy_abs_err = 0.0_f64;
+        let mut dummy_width = 0.0_f64;
+        let mut dummy_score = 0.0_f64;
+
+        for (derate, seeds) in [(1.0, 67u64), (0.75, 67), (0.67, 66)] {
+            let truth = Params {
+                fraction: derate,
+                ..Params::nominal(cond.room_k)
+            };
+            for seed in 0..seeds {
+                let readings = synthetic_readings(
+                    &app,
+                    &cond,
+                    &truth,
+                    &TIMES,
+                    probe_k,
+                    clock_s,
+                    19_000 + seed,
+                )
+                .expect("synthetic readings");
+                let cf =
+                    fit_correlated(&app, &cond, &readings, &corr_noise).expect("correlated fit");
+                assert!(
+                    matches!(
+                        cf.outcome,
+                        IteratedOutcome::Stationary | IteratedOutcome::LineSearchStalled
+                    ),
+                    "derate={derate} seed={seed} unexpected outcome {:?} frac={} sd={} chi2={}",
+                    cf.outcome,
+                    cf.fit.fraction().value,
+                    cf.fit.fraction().sd,
+                    cf.fit.chi2
+                );
+                if cf.outcome == IteratedOutcome::Stationary {
+                    stationary += 1;
+                }
+                assert_eq!(cf.fit.model_k, 0.0);
+                assert!(
+                    cf.covariance_log
+                        .starts_with("cov_source=probe tolerance rho="),
+                    "cov log format: {}",
+                    cf.covariance_log
+                );
+                assert!(cf.covariance_rho > 0.0 && cf.covariance_rho < 1.0);
+                if !logged_once {
+                    eprintln!("case=checkup-correlated-200 {}", cf.covariance_log);
+                    logged_once = true;
+                }
+                let f = cf.fit.fraction();
+                let (lo, hi) = (f.lo95(), f.hi95());
+                if (lo..=hi).contains(&derate) {
+                    covered += 1;
+                }
+                sum_abs_err += (f.value - derate).abs();
+                sum_width += hi - lo;
+                sum_score += winkler_interval_score(lo, hi, derate, 0.05);
+
+                // Dummy prior-mean-wide-interval estimator must fail the AF-713 gates.
+                dummy_abs_err += (1.0 - derate).abs();
+                dummy_width += 2.0 * Z95 * 0.5;
+                dummy_score +=
+                    winkler_interval_score(1.0 - Z95 * 0.5, 1.0 + Z95 * 0.5, derate, 0.05);
+                total += 1;
+            }
+        }
+        assert_eq!(total, 200);
+        let cov_frac = covered as f64 / total as f64;
+        let mae = sum_abs_err / total as f64;
+        let mean_w = sum_width / total as f64;
+        let mean_is = sum_score / total as f64;
+        eprintln!(
+            "case=checkup-correlated-af713 seeds={total} stationary={stationary} covered={covered} \
+             cov={cov_frac:.3} mae={mae:.5} mean_width95={mean_w:.5} \
+             mean_interval_score={mean_is:.5}"
+        );
+        assert!(
+            stationary * 10 >= total * 8,
+            "at least 80% of seeds must reach Stationary directly (got {stationary}/{total})"
+        );
+        assert!(
+            cov_frac >= MIN_COVERAGE_FRAC,
+            "coverage {cov_frac:.3} < {MIN_COVERAGE_FRAC}"
+        );
+        assert!(
+            mae <= MAX_MEAN_ABS_ERROR,
+            "mae {mae:.5} > {MAX_MEAN_ABS_ERROR}"
+        );
+        assert!(
+            mean_w <= MAX_MEAN_WIDTH95,
+            "mean width {mean_w:.5} > {MAX_MEAN_WIDTH95}"
+        );
+        assert!(
+            mean_is <= MAX_MEAN_INTERVAL_SCORE,
+            "mean interval score {mean_is:.5} > {MAX_MEAN_INTERVAL_SCORE}"
+        );
+        // Confirm the AF-713 guard actually rejects a wide prior-mean-only estimator.
+        assert!(dummy_abs_err / total as f64 > MAX_MEAN_ABS_ERROR);
+        assert!(dummy_width / total as f64 > MAX_MEAN_WIDTH95);
+        assert!(dummy_score / total as f64 > MAX_MEAN_INTERVAL_SCORE);
+    }
+
+    /// Weakly identified configurations (short heat-up window, and brief cool-down that cannot
+    /// cleanly separate loss from offset) and a no-derate case report honest widths, and declared
+    /// calibration-source covariance is logged explicitly while holdout strings are refused.
+    #[test]
+    fn correlated_checkup_weakly_identified_and_no_derate_report_honest_widths() {
+        let app = fryer(208.0, Some(3));
+        let cond = room();
+        let probe_k = 0.3;
+        let clock_s = 1.0;
+        let corr_probe =
+            CorrelatedCheckupNoise::from_probe_tolerance(probe_k, clock_s, 0.15).expect("probe");
+        let corr_cal = corr_probe
+            .clone()
+            .with_calibration_source("ASTM F1361 calibration thermocouple drift", 0.4)
+            .expect("cal source");
+        // Refuses any holdout/graded label in covariance source.
+        assert!(
+            corr_probe
+                .clone()
+                .with_calibration_source("GRADED.error holdout residual", 1.6)
+                .is_err()
+        );
+
+        // No-derate case (fraction = 1.0) on full 4.5-min heat-up vs weakly identified 2-min heat-up.
+        let truth_no_derate = Params::nominal(cond.room_k);
+        let full_readings = synthetic_readings(
+            &app,
+            &cond,
+            &truth_no_derate,
+            &[0.0, 90.0, 180.0, 270.0],
+            probe_k,
+            clock_s,
+            301,
+        )
+        .expect("full readings");
+        let weak_readings = synthetic_readings(
+            &app,
+            &cond,
+            &truth_no_derate,
+            &[0.0, 90.0, 120.0],
+            probe_k,
+            clock_s,
+            301,
+        )
+        .expect("weak readings");
+
+        let fit_full = fit_correlated(&app, &cond, &full_readings, &corr_probe).expect("full");
+        let fit_weak = fit_correlated(&app, &cond, &weak_readings, &corr_probe).expect("weak");
+        let fit_cal = fit_correlated(&app, &cond, &full_readings, &corr_cal).expect("cal");
+        eprintln!(
+            "case=checkup-honest-widths full_sd={:.5} weak_sd={:.5} cal_sd={:.5} log_probe=({}) log_cal=({})",
+            fit_full.fit.fraction().sd,
+            fit_weak.fit.fraction().sd,
+            fit_cal.fit.fraction().sd,
+            fit_full.covariance_log,
+            fit_cal.covariance_log
+        );
+        assert!(
+            fit_weak.fit.fraction().sd > fit_full.fit.fraction().sd,
+            "weakly identified shorter heat-up must report strictly wider sd ({} vs {})",
+            fit_weak.fit.fraction().sd,
+            fit_full.fit.fraction().sd
+        );
+        assert!(
+            fit_cal.fit.fraction().sd > fit_full.fit.fraction().sd,
+            "adding non-holdout calibration-source rise correlation must widen fraction sd ({} vs {})",
+            fit_cal.fit.fraction().sd,
+            fit_full.fit.fraction().sd
+        );
+        assert!(
+            fit_cal
+                .covariance_log
+                .starts_with("cov_source=probe tolerance + calibration source rho="),
+            "{}",
+            fit_cal.covariance_log
+        );
+
+        // Weakly identified loss+offset (brief 2-min cool-down) vs well-identified (10-min cool-down).
+        let mut cond_hold = room();
+        cond_hold.off_s = Some(16.0 * 60.0);
+        let truth_hc = Params {
+            fraction: 0.9,
+            loss_scale: 1.8,
+            offset_k: 4.0,
+            ..Params::nominal(cond.room_k)
+        };
+        let well_hc = synthetic_readings(
+            &app,
+            &cond_hold,
+            &truth_hc,
+            &[0.0, 120.0, 240.0, 360.0, 600.0, 780.0, 1_200.0, 1_560.0],
+            probe_k,
+            clock_s,
+            302,
+        )
+        .expect("well hold+cool");
+        let weak_hc = synthetic_readings(
+            &app,
+            &cond_hold,
+            &truth_hc,
+            &[0.0, 120.0, 240.0, 360.0, 600.0, 780.0, 1_020.0, 1_080.0],
+            probe_k,
+            clock_s,
+            302,
+        )
+        .expect("weak hold+cool");
+        let fit_well_hc =
+            fit_correlated(&app, &cond_hold, &well_hc, &corr_probe).expect("well hold+cool fit");
+        let fit_weak_hc =
+            fit_correlated(&app, &cond_hold, &weak_hc, &corr_probe).expect("weak hold+cool fit");
+        let sd_loss_well = fit_well_hc.fit.estimate(Param::LossScale).expect("loss").sd;
+        let sd_loss_weak = fit_weak_hc.fit.estimate(Param::LossScale).expect("loss").sd;
+        assert!(
+            sd_loss_weak > sd_loss_well,
+            "brief cool-down must report strictly wider loss_multiplier sd ({sd_loss_weak} vs {sd_loss_well})"
+        );
+    }
+
+    /// Reading plan OED via `fs_uq::experimental_design::select_experiments`:
+    /// 1) compared at equal total reading time against uniform spacing and legacy greedy baseline,
+    /// 2) multi-reading ExperimentGroups free `LossScale` (switch-off + 2 cool-down readings) and
+    ///    `OffsetK` (readings after first thermostat opening).
+    #[test]
+    fn oed_select_experiments_protocol_groups_and_equal_time_comparison() {
+        let app = fryer(208.0, Some(3));
+        let cond = room();
+        let noise = Noise {
+            probe_k: 0.5,
+            clock_s: 2.0,
+            model_k: 0.0,
+        };
+        let truth = Params {
+            fraction: 0.85,
+            ..Params::nominal(cond.room_k)
+        };
+        let readings =
+            synthetic_readings(&app, &cond, &truth, &TIMES, 0.5, 2.0, 401).expect("readings");
+        let base_fit = fit(&app, &cond, &readings, &noise).expect("base fit");
+
+        // Equal total reading time comparison (6 min, 4 readings).
+        let cmp = compare_heatup_plans_at_equal_time(&app, &cond, &noise, &base_fit, 4, 360.0)
+            .expect("equal-time comparison");
+        assert_eq!(cmp.oed_plan.total_time_s, cmp.uniform_plan.total_time_s);
+        assert_eq!(
+            cmp.oed_plan.total_time_s,
+            cmp.legacy_greedy_plan.total_time_s
+        );
+        assert_eq!(cmp.oed_plan.minutes.len(), cmp.uniform_plan.minutes.len());
+        assert!(
+            cmp.oed_plan.sd_fraction <= cmp.uniform_plan.sd_fraction + 1.0e-12,
+            "OED sd {} must beat or match uniform sd {} at equal total time",
+            cmp.oed_plan.sd_fraction,
+            cmp.uniform_plan.sd_fraction
+        );
+        assert!(
+            cmp.oed_plan.sd_fraction <= cmp.legacy_greedy_plan.sd_fraction + 1.0e-12,
+            "fs-uq select_experiments sd {} must match or beat legacy greedy sd {} at equal time",
+            cmp.oed_plan.sd_fraction,
+            cmp.legacy_greedy_plan.sd_fraction
+        );
+
+        // Multi-reading protocol ExperimentGroups with switch-off + cool-down + thermostat cycle.
+        let mut cond_proto = room();
+        cond_proto.off_s = Some(16.0 * 60.0);
+        let corr_noise =
+            CorrelatedCheckupNoise::from_probe_tolerance(0.3, 1.0, 0.1).expect("noise");
+        let plan_1 = protocol_reading_plan(&app, &cond_proto, &corr_noise, truth, 25.0 * 60.0, 1)
+            .expect("1-group plan");
+        let plan_all = protocol_reading_plan(&app, &cond_proto, &corr_noise, truth, 25.0 * 60.0, 3)
+            .expect("3-group plan");
+        assert_eq!(plan_all.selected_groups.len(), 3);
+        assert!(
+            plan_all
+                .selected_groups
+                .iter()
+                .any(|g| g == "heating-heatup")
+        );
+        assert!(
+            plan_all
+                .selected_groups
+                .iter()
+                .any(|g| g == "post-thermostat-cycle")
+        );
+        assert!(
+            plan_all
+                .selected_groups
+                .iter()
+                .any(|g| g == "switch-off-cooldown")
+        );
+        assert!(plan_all.log_determinant_gain > plan_1.log_determinant_gain);
+        assert!(plan_all.freed_params.contains(&Param::Fraction));
+        assert!(plan_all.freed_params.contains(&Param::StartK));
+        assert!(plan_all.freed_params.contains(&Param::LossScale));
+        assert!(plan_all.freed_params.contains(&Param::OffsetK));
+        assert!(
+            plan_all
+                .sd_by_param
+                .iter()
+                .all(|(_, sd)| sd.is_finite() && *sd > 0.0)
+        );
+    }
+
+    /// Perturbing a report-only `GradeResidual` leaves every covariance entry, estimate, receipt,
+    /// and 95% operational interval byte-identical (AF-704).
+    #[test]
+    fn grade_residual_perturbation_leaves_correlated_fit_covariance_and_interval_byte_identical() {
+        let app = fryer(208.0, None);
+        let cond = room();
+        let truth = Params {
+            fraction: 0.8,
+            ..Params::nominal(cond.room_k)
+        };
+        let readings =
+            synthetic_readings(&app, &cond, &truth, &TIMES, 0.4, 2.0, 501).expect("readings");
+        let corr_noise =
+            CorrelatedCheckupNoise::from_probe_tolerance(0.4, 2.0, 0.15).expect("noise");
+        let mut a = fit_correlated(&app, &cond, &readings, &corr_noise).expect("fit a");
+        let mut b = a.clone();
+
+        let r_small = GradeResidual::from_graded_row(
+            "f1361-electric-fryer-17kw-50lb",
+            "commercial-deep-fryers",
+            "astm-f1361-preheat",
+            "verified-inside",
+            0.2,
+            "K",
+        )
+        .expect("small residual");
+        let r_huge = GradeResidual::from_graded_row(
+            "f1361-electric-fryer-17kw-50lb",
+            "commercial-deep-fryers",
+            "astm-f1361-preheat",
+            "outside",
+            999.0,
+            "K",
+        )
+        .expect("huge residual");
+
+        a.attach_report_only_grade_residuals(vec![r_small]);
+        b.attach_report_only_grade_residuals(vec![r_huge]);
+        assert_eq!(a.operational_bytes(), b.operational_bytes());
+        assert_eq!(a.fit.covariance, b.fit.covariance);
+        assert_eq!(a.fit.estimates, b.fit.estimates);
+        assert_eq!(a.covariance_log, b.covariance_log);
     }
 }

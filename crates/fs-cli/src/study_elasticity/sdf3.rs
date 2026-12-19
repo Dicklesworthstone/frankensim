@@ -1,8 +1,8 @@
 //! Real 3-D implicit-domain SIMP study through the canonical CLI/ledger surface.
 //! The background adapts; the declared implicit boundary remains fixed.
 use super::*;
-use std::ops::ControlFlow;
 use std::cell::Cell;
+use std::ops::ControlFlow;
 
 use fs_cutfem::elastic3::adaptive::AdaptiveElasticity3;
 use fs_cutfem::elastic3::adaptive::enrichment::precondition::{
@@ -49,12 +49,12 @@ mod output;
 #[path = "sdf3/spec.rs"]
 mod spec;
 use spec::Spec;
-#[path = "sdf3/stress.rs"]
-mod stress;
-#[path = "sdf3/load_space.rs"]
-mod load_space;
 #[path = "sdf3/affine_load_space.rs"]
 mod affine_load_space;
+#[path = "sdf3/load_space.rs"]
+mod load_space;
+#[path = "sdf3/stress.rs"]
+mod stress;
 
 const SCOPE: &str = "Estimated 3-D linear-elastic SIMP compliance on a fixed raw implicit domain. The octree background is refined by numerical two-grid goal residuals; raw densities are transferred, physical-volume feasibility restored, and compliance/volume directional derivatives checked before every stage. Declared whole-cell solid/void density constraints survive projection and refinement; void retains the declared ersatz stiffness and is not a geometric hole. These are discrete numerical comparisons, not continuum error enclosures, moving-boundary optimization, mesh-independent optima, manufacturing guarantees or physical validation. Compliance descent applies within each stage. Memory admission is an envelope, not measured RSS. Cancellation and wall time are checked at cooperative quadrature/solver boundaries; individual kernels and ledger I/O are indivisible. Every completed stage is durably retained before more physics. Resume verifies the retained stage prefix by replay under the same executable; replay spends the original wall, Krylov and geometry allowances. This is not direct optimizer-state restoration. Failed replay or a process crash preserves previous checkpoints but cannot durably charge later uncheckpointed work. The final ledger write is outside its own recorded wall measurement.";
 
@@ -111,9 +111,13 @@ struct View<'a> {
 impl Computation {
     fn view(&self) -> View<'_> {
         View {
-            study: &self.study, report: &self.report, tree: &self.tree,
-            spent: self.spent, completed_stages: self.completed_stages,
-            requested_stages: self.requested_stages, status: self.status,
+            study: &self.study,
+            report: &self.report,
+            tree: &self.tree,
+            spent: self.spent,
+            completed_stages: self.completed_stages,
+            requested_stages: self.requested_stages,
+            status: self.status,
             cause: self.cause.as_deref(),
         }
     }
@@ -133,7 +137,9 @@ fn refinement_budget(error: &AdaptiveContinuationError3) -> bool {
         AdaptiveContinuationError3::Background(
             OctreeError3::LeafBudget | OctreeError3::LevelBudget,
         ) => true,
-        AdaptiveContinuationError3::Goal(error) => geometry_budget(error) || solver::setup_budget(error),
+        AdaptiveContinuationError3::Goal(error) => {
+            geometry_budget(error) || solver::setup_budget(error)
+        }
         _ => false,
     }
 }
@@ -155,7 +161,13 @@ fn wall_budget_exhausted(
 
 #[cfg(test)]
 fn compute(spec: &Spec, gate: &CancelGate) -> Result<Computation> {
-    compute_observed(spec, gate, Spent::default(), spec.schedule.len(), |_| Ok(()))
+    compute_observed(
+        spec,
+        gate,
+        Spent::default(),
+        spec.schedule.len(),
+        |_| Ok(()),
+    )
 }
 
 fn compute_observed(
@@ -200,9 +212,15 @@ fn compute_observed(
         curvature: spec.curvature,
     };
     let physical_domain = PhysicalDomain {
-        bounds: spec.bounds, height: spec.height, curvature: spec.curvature,
+        bounds: spec.bounds,
+        height: spec.height,
+        curvature: spec.curvature,
     };
-    let domain: &dyn CutSdf3 = if spec.physical { &physical_domain } else { &legacy_domain };
+    let domain: &dyn CutSdf3 = if spec.physical {
+        &physical_domain
+    } else {
+        &legacy_domain
+    };
     let bounds = HexCell::try_new(spec.bounds.0, spec.bounds.1)
         .map_err(|e| fail("cli-study-sdf3-domain", e.to_string()))?;
     let material = loading::material(spec)?;
@@ -224,11 +242,15 @@ fn compute_observed(
         };
         let mut quadrature =
             QuadratureControl3::new(limits, &mut gate).map_err(ElasticityError3::from)?;
-        let result = loading::build_operator(spec, bounds, tree, domain, &material, &mut quadrature);
+        let result =
+            loading::build_operator(spec, bounds, tree, domain, &material, &mut quadrature);
         let spent = quadrature.work();
         let old = geometry.get();
-        let add = |a: usize, b: usize| a.checked_add(b)
-            .ok_or(GoalRefinementError3::Invalid("geometry work counter overflow"));
+        let add = |a: usize, b: usize| {
+            a.checked_add(b).ok_or(GoalRefinementError3::Invalid(
+                "geometry work counter overflow",
+            ))
+        };
         geometry.set(QuadratureWork3 {
             boxes: add(old.boxes, spent.boxes)?,
             points: add(old.points, spent.points)?,
@@ -249,20 +271,29 @@ fn compute_observed(
         Failure {
             code,
             exit,
-            message: format!("initial 3-D geometry/solver preparation could not complete: {e}; no displacement or optimized design is available"),
+            message: format!(
+                "initial 3-D geometry/solver preparation could not complete: {e}; no displacement or optimized design is available"
+            ),
         }
     };
-    let corrections = solver::correction_spaces(spec, &mut build_raw, &mut || poll())
-        .map_err(&setup_failure)?;
+    let corrections =
+        solver::correction_spaces(spec, &mut build_raw, &mut || poll()).map_err(&setup_failure)?;
     let correction_refs: Vec<_> = corrections.iter().collect();
     let mut build = |tree: &Octree3, checkpoint: &mut dyn FnMut() -> ControlFlow<()>| {
         let operator = build_raw(tree, checkpoint)?;
         spec.solver.wrap(operator, &correction_refs, || {
-            if poll().is_break() { ControlFlow::Break(()) } else { checkpoint() }
+            if poll().is_break() {
+                ControlFlow::Break(())
+            } else {
+                checkpoint()
+            }
         })
     };
     let operator = build(&tree, &mut || ControlFlow::Continue(())).map_err(setup_failure)?;
-    let study = regions::bind(CutDensityStudy3::new(operator, spec.radius, spec.schedule[0]), spec)?;
+    let study = regions::bind(
+        CutDensityStudy3::new(operator, spec.radius, spec.schedule[0]),
+        spec,
+    )?;
     let mut study = loading::bind_material_acceleration(study, spec, gate, || poll())?;
     let raw = vec![spec.density; study.cells()];
     let mut checkpoint = |_| poll();
@@ -274,43 +305,58 @@ fn compute_observed(
         &mut checkpoint,
     );
     let mut completed_stages = 0;
-    let report = loading::with_laws(spec, |loads| controlled_adaptive_sdf3_continuation_with_coarse_levels_observed(
-        &mut study,
-        &mut tree,
-        &correction_refs,
-        loads,
-        &raw,
-        &spec.schedule[..requested_stages],
-        AdaptiveContinuationOptions3 {
-            optimization: MultiLoadOcOptions {
-                volume_fraction: spec.volume,
-                move_limit: spec.move_limit,
-                max_iterations: spec.updates,
+    let report = loading::with_laws(spec, |loads| {
+        controlled_adaptive_sdf3_continuation_with_coarse_levels_observed(
+            &mut study,
+            &mut tree,
+            &correction_refs,
+            loads,
+            &raw,
+            &spec.schedule[..requested_stages],
+            AdaptiveContinuationOptions3 {
+                optimization: MultiLoadOcOptions {
+                    volume_fraction: spec.volume,
+                    move_limit: spec.move_limit,
+                    max_iterations: spec.updates,
+                    ..Default::default()
+                },
+                enrichment: GoalRefinementOptions3 {
+                    max_load_cases: 4,
+                    preconditioner: spec.solver.enrichment(),
+                    ..Default::default()
+                },
+                marking_fraction: spec.marking,
+                max_marks: spec.max_marks,
                 ..Default::default()
             },
-            enrichment: GoalRefinementOptions3 {
-                max_load_cases: 4,
-                preconditioner: spec.solver.enrichment(),
-                ..Default::default()
+            &mut control,
+            &mut build,
+            |study, tree, report| {
+                completed_stages = report.continuation.stages.len();
+                let status = if completed_stages == spec.schedule.len() {
+                    "completed"
+                } else if completed_stages == requested_stages {
+                    "budget-exhausted"
+                } else {
+                    "checkpointed"
+                };
+                accepted(&View {
+                    study,
+                    tree,
+                    report,
+                    spent: prior.add(
+                        report.continuation.work,
+                        geometry.get(),
+                        start.elapsed().as_secs_f64(),
+                    )?,
+                    completed_stages,
+                    requested_stages,
+                    status,
+                    cause: None,
+                })
             },
-            marking_fraction: spec.marking,
-            max_marks: spec.max_marks,
-            ..Default::default()
-        },
-        &mut control,
-        &mut build,
-        |study, tree, report| {
-            completed_stages = report.continuation.stages.len();
-            let status = if completed_stages == spec.schedule.len() { "completed" }
-                else if completed_stages == requested_stages { "budget-exhausted" }
-                else { "checkpointed" };
-            accepted(&View {
-                study, tree, report,
-                spent: prior.add(report.continuation.work, geometry.get(), start.elapsed().as_secs_f64())?,
-                completed_stages, requested_stages, status, cause: None,
-            })
-        },
-    ))?;
+        )
+    })?;
     let result = &report.continuation;
     let cause = match &result.evaluation_stop {
         Some(EvaluationStop::Breakdown { stage }) => control
@@ -320,7 +366,11 @@ fn compute_observed(
         _ => None,
     };
     let status = if result.termination == ContinuationTermination::ScheduleComplete {
-        if completed_stages == spec.schedule.len() { "completed" } else { "budget-exhausted" }
+        if completed_stages == spec.schedule.len() {
+            "completed"
+        } else {
+            "budget-exhausted"
+        }
     } else if gate.is_requested() {
         "cancelled"
     } else if wall_exhausted()
@@ -328,15 +378,28 @@ fn compute_observed(
             result.evaluation_stop,
             Some(EvaluationStop::LinearBudget { .. } | EvaluationStop::TotalBudget { .. })
         )
-        || report.refinement_error.as_ref().is_some_and(refinement_budget)
+        || report
+            .refinement_error
+            .as_ref()
+            .is_some_and(refinement_budget)
     {
         "budget-exhausted"
     } else {
         "numerical-failure"
     };
     Ok(Computation {
-        spent: prior.add(report.continuation.work, geometry.get(), start.elapsed().as_secs_f64())?,
-        study, report, tree, completed_stages, requested_stages, status, cause,
+        spent: prior.add(
+            report.continuation.work,
+            geometry.get(),
+            start.elapsed().as_secs_f64(),
+        )?,
+        study,
+        report,
+        tree,
+        completed_stages,
+        requested_stages,
+        status,
+        cause,
     })
 }
 
@@ -348,23 +411,39 @@ impl PreparedStudy {
         spec::parse(source).map(Self)
     }
 
-    pub(super) fn source(&self) -> &str { &self.0.canonical }
+    pub(super) fn source(&self) -> &str {
+        &self.0.canonical
+    }
 
-    pub(super) fn seed(&self) -> u64 { self.0.seed }
+    pub(super) fn seed(&self) -> u64 {
+        self.0.seed
+    }
 
     pub(super) fn budget_limits(&self) -> (f64, u64) {
         (self.0.wall_s, self.0.memory as u64)
     }
 
     pub(super) fn run(
-        &self, ledger_path: &Path, cap: Option<usize>, gate: &CancelGate,
+        &self,
+        ledger_path: &Path,
+        cap: Option<usize>,
+        gate: &CancelGate,
     ) -> Result<Outcome> {
         let spec = &self.0;
-        let ledger = Ledger::open(ledger_path.to_str()
-            .ok_or_else(|| fail("cli-study-sdf3-ledger", "ledger path is not UTF-8"))?)?;
-        if spec.stress.is_some() { return stress::drive(spec, &ledger, cap, gate); }
-        if spec.load_space.is_some() { return load_space::drive(spec, &ledger, cap, gate); }
-        if spec.affine_load_space.is_some() { return affine_load_space::drive(spec, &ledger, cap, gate); }
+        let ledger = Ledger::open(
+            ledger_path
+                .to_str()
+                .ok_or_else(|| fail("cli-study-sdf3-ledger", "ledger path is not UTF-8"))?,
+        )?;
+        if spec.stress.is_some() {
+            return stress::drive(spec, &ledger, cap, gate);
+        }
+        if spec.load_space.is_some() {
+            return load_space::drive(spec, &ledger, cap, gate);
+        }
+        if spec.affine_load_space.is_some() {
+            return affine_load_space::drive(spec, &ledger, cap, gate);
+        }
         checkpoint::drive(spec, &ledger, cap, gate, None, checkpoint::announce)
     }
 }

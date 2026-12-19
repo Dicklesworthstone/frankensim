@@ -39,7 +39,11 @@ pub(super) fn parse(
         Some("smagorinsky") => SgsModel::Smagorinsky { cs: coefficient },
         Some("wale") => SgsModel::Wale { cw: coefficient },
         Some("vreman") => SgsModel::Vreman { cv: coefficient },
-        _ => return Err(bad("solver.sgs.model must be \"smagorinsky\", \"wale\" or \"vreman\"")),
+        _ => {
+            return Err(bad(
+                "solver.sgs.model must be \"smagorinsky\", \"wale\" or \"vreman\"",
+            ));
+        }
     };
     let usage = match value.str_field("usage") {
         Some("exploration") => SgsUse::Exploration,
@@ -189,9 +193,16 @@ impl Summary {
         if matches!(self.config.model, SgsModel::Vreman { .. }) {
             let lo = self.min_filter_by_axis_m;
             let hi = self.max_filter_by_axis_m;
-            let _ = write!(out,
+            let _ = write!(
+                out,
                 ",\"filter_width_definition\":\"directional-cell-widths\",\"min_filter_width_by_axis_m\":[{},{},{}],\"max_filter_width_by_axis_m\":[{},{},{}]",
-                num(lo[0])?, num(lo[1])?, num(lo[2])?, num(hi[0])?, num(hi[1])?, num(hi[2])?);
+                num(lo[0])?,
+                num(lo[1])?,
+                num(lo[2])?,
+                num(hi[0])?,
+                num(hi[1])?,
+                num(hi[2])?
+            );
         }
         if let Some(source_caloric) = self.material_heat {
             let _ = write!(
@@ -224,9 +235,11 @@ impl Summary {
             self.max_conductivity
         );
         if matches!(self.config.model, SgsModel::Vreman { .. }) {
-            let _ = writeln!(out,
+            let _ = writeln!(
+                out,
                 "sgs_filter_width_definition=directional-cell-widths\nsgs_min_filter_width_by_axis_m={:?}\nsgs_max_filter_width_by_axis_m={:?}",
-                self.min_filter_by_axis_m, self.max_filter_by_axis_m);
+                self.min_filter_by_axis_m, self.max_filter_by_axis_m
+            );
         }
         if let Some(source_caloric) = self.material_heat {
             let _ = writeln!(

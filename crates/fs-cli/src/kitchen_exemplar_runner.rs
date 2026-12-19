@@ -2728,28 +2728,28 @@ pub fn run_causal_falsifier_mall_narrow_aisle() -> Result<MallNarrowAisleFalsifi
 
     let aisle_min_clearance_mm =
         |out: &fs_mbd::kitchen_human::KitchenHumanOutcome, island_x0_m: f64| -> f64 {
-        let west_line_x_mm = 813.0_f64;
-        let east_island_x_mm = island_x0_m * 1_000.0;
-        let mut min_mm = f64::INFINITY;
-        for frame in &out.replay_v2.frames {
-            for pose in &frame.staff_poses {
-                let half_shoulder_mm = if pose.percentile == "p05" {
-                    191.0
-                } else {
-                    220.0
-                };
-                let x = f64::from(pose.root_x_mm);
-                let west_clr = (x - half_shoulder_mm - west_line_x_mm).max(0.0);
-                let east_clr = (east_island_x_mm - (x + half_shoulder_mm)).max(0.0);
-                min_mm = min_mm.min(west_clr.min(east_clr));
+            let west_line_x_mm = 813.0_f64;
+            let east_island_x_mm = island_x0_m * 1_000.0;
+            let mut min_mm = f64::INFINITY;
+            for frame in &out.replay_v2.frames {
+                for pose in &frame.staff_poses {
+                    let half_shoulder_mm = if pose.percentile == "p05" {
+                        191.0
+                    } else {
+                        220.0
+                    };
+                    let x = f64::from(pose.root_x_mm);
+                    let west_clr = (x - half_shoulder_mm - west_line_x_mm).max(0.0);
+                    let east_clr = (east_island_x_mm - (x + half_shoulder_mm)).max(0.0);
+                    min_mm = min_mm.min(west_clr.min(east_clr));
+                }
             }
-        }
-        if min_mm.is_finite() {
-            min_mm
-        } else {
-            out.replay_v2.collision_audit.min_clearance_mm
-        }
-    };
+            if min_mm.is_finite() {
+                min_mm
+            } else {
+                out.replay_v2.collision_audit.min_clearance_mm
+            }
+        };
     let base_clr = aisle_min_clearance_mm(&out_base, 1.778);
     let narrow_clr = aisle_min_clearance_mm(&out_narrow, 1.778 - 0.203);
 

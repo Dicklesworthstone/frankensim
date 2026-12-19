@@ -3,17 +3,34 @@ use super::*;
 use fs_project::uncertainty::Target;
 
 fn policy() -> DesignPolicy {
-    DesignPolicy { control: DesignControl::PowerScheduleScale { tolerance: 0.001 },
-        temperature_tolerance_k: 0.001 }
+    DesignPolicy {
+        control: DesignControl::PowerScheduleScale { tolerance: 0.001 },
+        temperature_tolerance_k: 0.001,
+    }
 }
 fn control() -> UniformParameter {
-    UniformParameter { name: "pulse".into(), entity: "chip".into(),
-        target: Target::PowerScheduleScale, low: 0.0, high: 10.0 }
+    UniformParameter {
+        name: "pulse".into(),
+        entity: "chip".into(),
+        target: Target::PowerScheduleScale,
+        low: 0.0,
+        high: 10.0,
+    }
 }
 fn trial(amplitude: f64, peak: f64, final_k: f64) -> Trial {
-    Trial { sample: Sample { run: "physical-reference".into(), project_hash: String::new(),
-        qoi_receipt: hash_bytes(b"qoi"), value_k: final_k, parameters: vec![amplitude] },
-        temperature_k: peak, time_s: Some(0.25), state: Some(2), conduction: hash_bytes(b"conduction") }
+    Trial {
+        sample: Sample {
+            run: "physical-reference".into(),
+            project_hash: String::new(),
+            qoi_receipt: hash_bytes(b"qoi"),
+            value_k: final_k,
+            parameters: vec![amplitude],
+        },
+        temperature_k: peak,
+        time_s: Some(0.25),
+        state: Some(2),
+        conduction: hash_bytes(b"conduction"),
+    }
 }
 fn pulse(amplitude: f64, initial: f64) -> Trial {
     let mut t = initial;
@@ -40,15 +57,23 @@ fn g1_pulse_search_resolves_the_independent_peak_limit_not_the_final_limit() {
             other => panic!("unexpected pulse search {other:?}"),
         }
     }
-    assert_eq!(next(&control(), policy(), 303.0, &rows), Next::Complete("target-bracketed"));
+    assert_eq!(
+        next(&control(), policy(), 303.0, &rows),
+        Next::Complete("target-bracketed")
+    );
     let exact = 3.0 / (10.0 * (1.0 - (10.0_f64 / 10.25).powi(2)));
     let chosen = selected(&rows, policy(), 303.0).unwrap();
     assert!(chosen.coordinate() <= exact + 1e-10);
     assert!((chosen.coordinate() - exact).abs() <= 0.001);
     assert!(chosen.temperature_k <= 303.0);
-    assert!(chosen.sample.value_k < 302.5, "the cooled endpoint would admit an excessive pulse");
-    assert_eq!(next(&control(), policy(), 303.0, &[pulse(0.0, 310.0)]),
-        Next::Refuse("minimum-schedule-amplitude-infeasible"));
+    assert!(
+        chosen.sample.value_k < 302.5,
+        "the cooled endpoint would admit an excessive pulse"
+    );
+    assert_eq!(
+        next(&control(), policy(), 303.0, &[pulse(0.0, 310.0)]),
+        Next::Refuse("minimum-schedule-amplitude-infeasible")
+    );
 }
 
 #[test]
@@ -63,7 +88,11 @@ fn g3_partial_operating_cases_and_repeated_continuation_do_not_relax_feasibility
         match decision {
             Next::Evaluate(a) => {
                 let odd = rows.len() % 2 == 1;
-                let t = if odd { 301.0 + 0.5 * a } else { 300.0 + 0.8 * a };
+                let t = if odd {
+                    301.0 + 0.5 * a
+                } else {
+                    300.0 + 0.8 * a
+                };
                 rows.push(trial(a, t, 300.0));
                 resumed = rows.clone();
                 assert_eq!(cases::completed(&rows, 2).len(), rows.len() / 2);
@@ -73,7 +102,10 @@ fn g3_partial_operating_cases_and_repeated_continuation_do_not_relax_feasibility
         }
     }
     let full = cases::completed(&rows, 2);
-    assert_eq!(next(&control(), policy(), 303.0, &full), Next::Complete("target-bracketed"));
+    assert_eq!(
+        next(&control(), policy(), 303.0, &full),
+        Next::Complete("target-bracketed")
+    );
     let chosen = selected(&full, policy(), 303.0).unwrap();
     assert!((3.749..=3.75).contains(&chosen.coordinate()));
     assert!(300.0 + 0.8 * chosen.coordinate() <= 303.0);
@@ -90,7 +122,10 @@ fn g0_schedule_identity_and_units_cannot_alias_static_watts_or_fan_speed() {
         assert!(is_driver(Some(name)));
         assert_ne!(observations_kind(name), OBSERVATIONS);
         assert_ne!(observations_kind(name), FAN_OBSERVATIONS);
-        assert_ne!(ir(name, hash_bytes(b"model"), 1), ir(DRIVER, hash_bytes(b"model"), 1));
+        assert_ne!(
+            ir(name, hash_bytes(b"model"), 1),
+            ir(DRIVER, hash_bytes(b"model"), 1)
+        );
     }
     let metadata = coordinate::presentation(policy());
     assert_eq!(metadata.bracket_width, "bracket_width_scale");

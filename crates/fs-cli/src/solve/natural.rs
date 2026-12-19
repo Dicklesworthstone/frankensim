@@ -155,8 +155,15 @@ pub(super) fn coefficient(
         ));
     }
     let film_k = law.ambient_k + 0.5 * delta_t_k;
-    if ![law.length_m, law.ambient_k, law.ambient_k + delta_t_k, film_k, pressure_pa]
-        .iter().all(|v| v.is_finite() && *v > 0.0)
+    if ![
+        law.length_m,
+        law.ambient_k,
+        law.ambient_k + delta_t_k,
+        film_k,
+        pressure_pa,
+    ]
+    .iter()
+    .all(|v| v.is_finite() && *v > 0.0)
     {
         return Err(conduction_error(
             "cli-solve-conduction-natural-input",
@@ -168,14 +175,20 @@ pub(super) fn coefficient(
     let kinematic = AIR_DYNAMIC_VISCOSITY_PA_S / density;
     let diffusivity = kinematic / AIR_PRANDTL;
     let length3 = law.length_m * law.length_m * law.length_m;
-    let rayleigh = GRAVITY_M_S2 * (1.0 / film_k) * delta_t_k.abs() * length3 / (kinematic * diffusivity);
-    let nusselt = evaluate(law.card, CorrelationInputs::natural(rayleigh, AIR_PRANDTL)).map_err(|error| {
-        conduction_error(
-            "cli-solve-conduction-natural-card",
-            format!("card `{}` refused Ra {rayleigh:e} on `{}`: {error}", law.card.name(), law.target),
-            "report the card defect or pick a card whose inputs cover this point",
-        )
-    })?;
+    let rayleigh =
+        GRAVITY_M_S2 * (1.0 / film_k) * delta_t_k.abs() * length3 / (kinematic * diffusivity);
+    let nusselt =
+        evaluate(law.card, CorrelationInputs::natural(rayleigh, AIR_PRANDTL)).map_err(|error| {
+            conduction_error(
+                "cli-solve-conduction-natural-card",
+                format!(
+                    "card `{}` refused Ra {rayleigh:e} on `{}`: {error}",
+                    law.card.name(),
+                    law.target
+                ),
+                "report the card defect or pick a card whose inputs cover this point",
+            )
+        })?;
     if !nusselt.evidence().model.in_domain {
         return Err(conduction_error(
             "cli-solve-conduction-natural-card-domain",
@@ -196,46 +209,76 @@ pub(super) fn coefficient(
         .map_err(|error| {
             conduction_error(
                 "cli-solve-conduction-natural-card",
-                format!("card `{}` cannot lower Nu to a coefficient on `{}`: {error}", law.card.name(), law.target),
+                format!(
+                    "card `{}` cannot lower Nu to a coefficient on `{}`: {error}",
+                    law.card.name(),
+                    law.target
+                ),
                 "report the card defect",
             )
         })?
         .value
-        .value() * law.htc_multiplier;
+        .value()
+        * law.htc_multiplier;
     if !(htc.is_finite() && htc > 0.0) {
         return Err(conduction_error(
             "cli-solve-conduction-natural-card",
-            format!("card `{}` with multiplier {} produced coefficient {htc} on `{}`", law.card.name(), law.htc_multiplier, law.target),
+            format!(
+                "card `{}` with multiplier {} produced coefficient {htc} on `{}`",
+                law.card.name(),
+                law.htc_multiplier,
+                law.target
+            ),
             "report the card defect",
         ));
     }
-    Ok(Coefficient { htc_w_m2_k: htc, rayleigh, nusselt: nu_value })
+    Ok(Coefficient {
+        htc_w_m2_k: htc,
+        rayleigh,
+        nusselt: nu_value,
+    })
 }
 
 /// Complete wall and reservoir partials of the declared vertical-plate law.
 /// Ra is proportional to |Tw-Ta|/Tfilm^3 at fixed pressure and transport data.
 /// Its signed difference and BOTH film-density derivatives remain active.
 pub(super) fn coefficient_partials(
-    length: f64, wall: f64, ambient: f64, h: f64,
+    length: f64,
+    wall: f64,
+    ambient: f64,
+    h: f64,
 ) -> Result<[f64; 2], SolveRefusal> {
-    let bad = |message| conduction_error(
-        "cli-solve-conduction-natural-derivative", message,
-        "use an interior, non-equilibrium Churchill-Chu state with positive physical law values",
-    );
-    let finite = |value: f64| if value.is_finite() { Ok(value) } else {
-        Err(bad("natural-convection derivative arithmetic is nonfinite"))
+    let bad = |message| {
+        conduction_error(
+            "cli-solve-conduction-natural-derivative",
+            message,
+            "use an interior, non-equilibrium Churchill-Chu state with positive physical law values",
+        )
     };
-    if ![length, wall, ambient, h].iter().all(|v| v.is_finite() && *v > 0.0)
+    let finite = |value: f64| {
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(bad("natural-convection derivative arithmetic is nonfinite"))
+        }
+    };
+    if ![length, wall, ambient, h]
+        .iter()
+        .all(|v| v.is_finite() && *v > 0.0)
         || wall == ambient
     {
-        return Err(bad("natural adjoint needs a finite non-equilibrium wall and positive retained law values"));
+        return Err(bad(
+            "natural adjoint needs a finite non-equilibrium wall and positive retained law values",
+        ));
     }
     let delta = finite(wall - ambient)?;
     let film = finite(ambient + 0.5 * delta)?;
     let nu = finite(h * length / AIR_THERMAL_CONDUCTIVITY_W_M_K)?;
     let exponent = finite((1.0 - 0.825 / fs_math::det::sqrt(nu)) / 3.0)?;
     if !(exponent > 0.0 && exponent < 1.0 / 3.0) {
-        return Err(bad("retained natural coefficient is outside the Churchill-Chu differential branch"));
+        return Err(bad(
+            "retained natural coefficient is outside the Churchill-Chu differential branch",
+        ));
     }
     Ok([
         finite(h * exponent * (1.0 / delta - 1.5 / film))?,
@@ -248,7 +291,9 @@ pub(super) fn coefficient_partials(
 /// Both controls require admitted adjacent representable temperatures: five
 /// bounded card queries on success, with the other temperature held fixed.
 pub(super) fn differentiated_coefficient(
-    law: &NaturalLaw, wall_k: f64, pressure_pa: f64,
+    law: &NaturalLaw,
+    wall_k: f64,
+    pressure_pa: f64,
 ) -> Result<(Coefficient, [f64; 2]), SolveRefusal> {
     if law.card != CorrelationId::ChurchillChuVerticalPlate || law.htc_multiplier != 1.0 {
         return Err(conduction_error(
@@ -279,7 +324,12 @@ pub(super) fn initial_coefficients(
     pressure_pa: f64,
 ) -> Result<BTreeMap<String, f64>, SolveRefusal> {
     laws.iter()
-        .map(|law| Ok((law.target.clone(), coefficient(law, INITIAL_DELTA_T_K, pressure_pa)?.htc_w_m2_k)))
+        .map(|law| {
+            Ok((
+                law.target.clone(),
+                coefficient(law, INITIAL_DELTA_T_K, pressure_pa)?.htc_w_m2_k,
+            ))
+        })
         .collect()
 }
 
@@ -292,7 +342,10 @@ pub(super) struct Converged {
 }
 
 /// Receipt fragment of a converged natural-convection fixed point.
-pub(super) fn receipt_fragment(converged: &[Converged], iterations: usize) -> Result<String, SolveRefusal> {
+pub(super) fn receipt_fragment(
+    converged: &[Converged],
+    iterations: usize,
+) -> Result<String, SolveRefusal> {
     let num = |name: &str, value: f64| {
         canonical_f64(value).ok_or_else(|| {
             conduction_error(
@@ -307,7 +360,10 @@ pub(super) fn receipt_fragment(converged: &[Converged], iterations: usize) -> Re
         let multiplier = if row.law.htc_multiplier == 1.0 {
             String::new()
         } else {
-            format!(",\"htc_multiplier\":{}", num("htc_multiplier", row.law.htc_multiplier)?)
+            format!(
+                ",\"htc_multiplier\":{}",
+                num("htc_multiplier", row.law.htc_multiplier)?
+            )
         };
         rows.push(format!(
             "{{\"target\":{},\"card\":{},\"characteristic_length_m\":{},\"ambient_k\":{},\"htc_w_m2_k\":{},\"mean_wall_k\":{},\"delta_t_k\":{},\"rayleigh\":{},\"nusselt\":{},\"heat_rate_w\":{},\"in_domain\":true{multiplier}}}",
@@ -337,10 +393,17 @@ pub(super) fn receipt_fragment(converged: &[Converged], iterations: usize) -> Re
 }
 
 pub(super) fn has_mixed_boundaries(setup: &ConductionSetup) -> bool {
-    setup.boundaries.iter().any(|row|
-        matches!(row.condition, ThermalBoundaryCondition::NaturalConvection { .. }))
-        && setup.boundaries.iter().any(|row|
-            matches!(row.condition, ThermalBoundaryCondition::AirflowConvection { .. }))
+    setup.boundaries.iter().any(|row| {
+        matches!(
+            row.condition,
+            ThermalBoundaryCondition::NaturalConvection { .. }
+        )
+    }) && setup.boundaries.iter().any(|row| {
+        matches!(
+            row.condition,
+            ThermalBoundaryCondition::AirflowConvection { .. }
+        )
+    })
 }
 
 pub(super) struct MixedSteady {
@@ -362,21 +425,29 @@ pub(super) fn solve_mixed_steady(
         &BTreeMap<String, (f64, f64)>,
     ) -> Result<super::radiation::SolidSolution, SolveRefusal>,
 ) -> Result<MixedSteady, SolveRefusal> {
-    let poll = || cx.checkpoint().map_err(|_| conduction_error(
-        "cli-solve-conduction-mixed-cancelled",
-        "the mixed natural/airflow steady solve was cancelled",
-        "resume the accepted pipeline prefix",
-    ));
+    let poll = || {
+        cx.checkpoint().map_err(|_| {
+            conduction_error(
+                "cli-solve-conduction-mixed-cancelled",
+                "the mixed natural/airflow steady solve was cancelled",
+                "resume the accepted pipeline prefix",
+            )
+        })
+    };
     let finite = |value: f64| -> Result<f64, SolveRefusal> {
-        if value.is_finite() { Ok(value) } else { Err(conduction_error(
-            "cli-solve-conduction-nonfinite",
-            "mixed natural/airflow feedback produced nonfinite arithmetic",
-            "inspect the declared wall laws and applied heat rates",
-        )) }
+        if value.is_finite() {
+            Ok(value)
+        } else {
+            Err(conduction_error(
+                "cli-solve-conduction-nonfinite",
+                "mixed natural/airflow feedback produced nonfinite arithmetic",
+                "inspect the declared wall laws and applied heat rates",
+            ))
+        }
     };
     poll()?;
-    if adaptive_goal_tolerance.is_some_and(|tolerance|
-        !tolerance.is_finite() || tolerance <= 0.0 || tolerance >= 1.0)
+    if adaptive_goal_tolerance
+        .is_some_and(|tolerance| !tolerance.is_finite() || tolerance <= 0.0 || tolerance >= 1.0)
     {
         return Err(conduction_error(
             "cli-solve-conduction-mixed-adaptive",
@@ -384,8 +455,13 @@ pub(super) fn solve_mixed_steady(
             "declare an admitted positive solver tolerance",
         ));
     }
-    if laws.is_empty() || path.segments.is_empty()
-        || laws.iter().any(|law| path.segments.iter().any(|segment| segment.target == law.target))
+    if laws.is_empty()
+        || path.segments.is_empty()
+        || laws.iter().any(|law| {
+            path.segments
+                .iter()
+                .any(|segment| segment.target == law.target)
+        })
     {
         return Err(conduction_error(
             "cli-solve-conduction-mixed-targets",
@@ -403,26 +479,40 @@ pub(super) fn solve_mixed_steady(
             ));
         }
         Some(per_law_w)
-    } else { None };
+    } else {
+        None
+    };
     let adaptive = adaptive_goal_tolerance.is_some();
     let config = super::conjugate::exchange_config(adaptive);
     // The comparison independently rebuilds the complete physical residual.
     // Leave room below its gate for both the solid solve and changed wall laws.
-    let coefficient_tolerance = adaptive_goal_tolerance.map_or(TOLERANCE_REL,
-        |tolerance| TOLERANCE_REL.min(tolerance * 0.1));
+    let coefficient_tolerance = adaptive_goal_tolerance.map_or(TOLERANCE_REL, |tolerance| {
+        TOLERANCE_REL.min(tolerance * 0.1)
+    });
     let mut htc = initial_coefficients(laws, pressure_pa)?;
     let mut total_air_iterations = 0usize;
     let mut total_solid_responses = 0usize;
     for iteration in 1..=MAX_ITERATIONS {
         poll()?;
-        let natural_rows: BTreeMap<String, (f64, f64)> = laws.iter()
+        let natural_rows: BTreeMap<String, (f64, f64)> = laws
+            .iter()
             .map(|law| (law.target.clone(), (htc[&law.target], law.ambient_k)))
             .collect();
-        let mut exchange = super::conjugate::solve_steady_exchange(cx, path, adaptive, contact_tolerance_w, |air_rows| {
-            let mut derived = natural_rows.clone();
-            derived.extend(air_rows.iter().map(|(target, values)| (target.clone(), *values)));
-            solve(&derived)
-        })?;
+        let mut exchange = super::conjugate::solve_steady_exchange(
+            cx,
+            path,
+            adaptive,
+            contact_tolerance_w,
+            |air_rows| {
+                let mut derived = natural_rows.clone();
+                derived.extend(
+                    air_rows
+                        .iter()
+                        .map(|(target, values)| (target.clone(), *values)),
+                );
+                solve(&derived)
+            },
+        )?;
         total_air_iterations += exchange.outcome.solution.iterations;
         total_solid_responses += exchange.solid_solves;
         let mut next = BTreeMap::new();
@@ -439,9 +529,14 @@ pub(super) fn solve_mixed_steady(
                     format!("the conduction report has no Robin decomposition for `{}`", law.target),
                     "report the driver defect; every natural-convection target lowers to a Robin region",
                 ))?;
-            let point = coefficient(law, flux.mean_wall_temperature_k - law.ambient_k, pressure_pa)?;
+            let point = coefficient(
+                law,
+                flux.mean_wall_temperature_k - law.ambient_k,
+                pressure_pa,
+            )?;
             let applied = htc[&law.target];
-            worst_relative = worst_relative.max(finite((point.htc_w_m2_k - applied).abs() / applied)?);
+            worst_relative =
+                worst_relative.max(finite((point.htc_w_m2_k - applied).abs() / applied)?);
             let physical_heat_w = finite(
                 point.htc_w_m2_k * flux.area_m2 * (flux.mean_wall_temperature_k - law.ambient_k),
             )?;
@@ -449,18 +544,21 @@ pub(super) fn solve_mixed_steady(
             // Each natural reservoir has its own scale: a large forced-air
             // load cannot hide a failed passive-boundary heat gate.
             let tolerance_w = config.balance_tolerance_w.max(
-                config.balance_relative_tolerance * physical_heat_w.abs().max(flux.heat_rate_w.abs()),
+                config.balance_relative_tolerance
+                    * physical_heat_w.abs().max(flux.heat_rate_w.abs()),
             );
             // Distinct reservoir temperatures cannot cancel each other's
             // constitutive defects in the complete contact residual.
-            let tolerance_w = contact_heat_tolerance_w.map_or(tolerance_w,
-                |physical| tolerance_w.min(physical));
+            let tolerance_w =
+                contact_heat_tolerance_w.map_or(tolerance_w, |physical| tolerance_w.min(physical));
             worst_heat_w = worst_heat_w.max(mismatch_w);
             worst_heat_ratio = worst_heat_ratio.max(finite(mismatch_w / tolerance_w)?);
             next.insert(law.target.clone(), point.htc_w_m2_k);
             converged.push(Converged {
-                law: law.clone(), coefficient: point,
-                mean_wall_k: flux.mean_wall_temperature_k, heat_rate_w: flux.heat_rate_w,
+                law: law.clone(),
+                coefficient: point,
+                mean_wall_k: flux.mean_wall_temperature_k,
+                heat_rate_w: flux.heat_rate_w,
             });
         }
         if worst_relative <= coefficient_tolerance && worst_heat_ratio <= 1.0 {
@@ -478,12 +576,17 @@ pub(super) fn solve_mixed_steady(
                 json_string("Steady natural reservoirs and forced-air surfaces exchange through the complete shared solid. Each outer iteration closes every air branch; natural heat and radiation remain outside air transport. Counts cover solid responses; inner material/radiation work retains its existing separate caps. Adaptive goals, when requested, separately check the complete physical residual and transpose; this heat balance alone is not a spatial error estimate."),
             ));
             poll()?;
-            return Ok(MixedSteady { exchange, natural_receipt });
+            return Ok(MixedSteady {
+                exchange,
+                natural_receipt,
+            });
         }
         if iteration == MAX_ITERATIONS {
             return Err(conduction_error(
                 "cli-solve-conduction-mixed-unconverged",
-                format!("mixed steady feedback exhausted {MAX_ITERATIONS} outer iterations; relative h change {worst_relative:e}, natural heat mismatch {worst_heat_w:e} W, heat gate ratio {worst_heat_ratio:e}"),
+                format!(
+                    "mixed steady feedback exhausted {MAX_ITERATIONS} outer iterations; relative h change {worst_relative:e}, natural heat mismatch {worst_heat_w:e} W, heat gate ratio {worst_heat_ratio:e}"
+                ),
                 "inspect the separate reservoir temperatures, convection cards and solver tolerance; no partial field was published",
             ));
         }
@@ -499,14 +602,18 @@ pub(super) fn admit_fidelity(
     spec: &fs_project::ProjectSpec,
     setup: &ConductionSetup,
 ) -> Result<(), SolveRefusal> {
-    if !spec.solver.as_ref().is_some_and(|solver|
-        solver.fidelity == super::SOLVER_FIDELITY_ADAPTIVE)
+    if !spec
+        .solver
+        .as_ref()
+        .is_some_and(|solver| solver.fidelity == super::SOLVER_FIDELITY_ADAPTIVE)
     {
         return Ok(());
     }
     let laws = natural_laws(setup)?;
-    if laws.len() > 64 || laws.iter().any(|law|
-        law.card != CorrelationId::ChurchillChuVerticalPlate)
+    if laws.len() > 64
+        || laws
+            .iter()
+            .any(|law| law.card != CorrelationId::ChurchillChuVerticalPlate)
     {
         return Err(conduction_error(
             "cli-solve-conduction-natural-adaptive",
@@ -526,7 +633,9 @@ mod tests {
 
     fn law(ambient_k: f64) -> NaturalLaw {
         NaturalLaw {
-            target: "wall".into(), length_m: 0.06, ambient_k,
+            target: "wall".into(),
+            length_m: 0.06,
+            ambient_k,
             card: CorrelationId::ChurchillChuVerticalPlate,
             htc_multiplier: 1.0,
         }
@@ -561,20 +670,28 @@ mod tests {
                         nearby.ambient_k = ta;
                         coefficient(&nearby, tw - ta, pressure).unwrap().htc_w_m2_k
                     };
-                    assert_eq!(point.htc_w_m2_k.to_bits(), evaluate(wall, ambient).to_bits());
+                    assert_eq!(
+                        point.htc_w_m2_k.to_bits(),
+                        evaluate(wall, ambient).to_bits()
+                    );
                     let step = 1e-3;
-                    let expected_w =
-                        (evaluate(wall + step, ambient) - evaluate(wall - step, ambient))
-                            / (2.0 * step);
-                    let expected_a =
-                        (evaluate(wall, ambient + step) - evaluate(wall, ambient - step))
-                            / (2.0 * step);
+                    let expected_w = (evaluate(wall + step, ambient)
+                        - evaluate(wall - step, ambient))
+                        / (2.0 * step);
+                    let expected_a = (evaluate(wall, ambient + step)
+                        - evaluate(wall, ambient - step))
+                        / (2.0 * step);
                     for (actual, expected) in [(dw, expected_w), (da, expected_a)] {
-                        assert!((actual - expected).abs() < 2e-6 * expected.abs().max(1e-3),
-                            "{actual:e} vs {expected:e}; wall {wall}, ambient {ambient}, pressure {pressure}");
+                        assert!(
+                            (actual - expected).abs() < 2e-6 * expected.abs().max(1e-3),
+                            "{actual:e} vs {expected:e}; wall {wall}, ambient {ambient}, pressure {pressure}"
+                        );
                     }
                     // Freezing film density would incorrectly make da = -dw.
-                    assert!(dw + da < 0.0, "both partials must retain film-density feedback");
+                    assert!(
+                        dw + da < 0.0,
+                        "both partials must retain film-density feedback"
+                    );
                 }
             }
         }
@@ -614,7 +731,9 @@ mod tests {
         assert!(coefficient(&other, -10.0, 101325.0).is_err());
         other = law(305.0);
         other.length_m = 1.0e9;
-        assert!(coefficient(&other, -10.0, 101325.0).is_err(),
-            "a cold wall cannot bypass the actual Rayleigh domain");
+        assert!(
+            coefficient(&other, -10.0, 101325.0).is_err(),
+            "a cold wall cannot bypass the actual Rayleigh domain"
+        );
     }
 }

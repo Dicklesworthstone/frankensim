@@ -461,7 +461,10 @@ mod tests {
     #[test]
     fn compact_removes_only_insignificant_whitespace() {
         let pretty = "{\n  \"a\": [1, 2],\n  \"s\": \"x y\\\" z\\n\"\n}\n";
-        assert_eq!(super::compact(pretty), "{\"a\":[1,2],\"s\":\"x y\\\" z\\n\"}");
+        assert_eq!(
+            super::compact(pretty),
+            "{\"a\":[1,2],\"s\":\"x y\\\" z\\n\"}"
+        );
         assert_eq!(
             JsonValue::parse(&super::compact(pretty)).unwrap(),
             JsonValue::parse(pretty).unwrap()

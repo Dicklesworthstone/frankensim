@@ -334,14 +334,10 @@ fn g1_affine_grid_assessment_rebuilds_full_models_and_keeps_fine_physical_caps_s
 
     let loose_spec = loose(spec, r);
     let admitted = compute(&loose_spec);
-    assert!(
-        admitted
-            .state
-            .assessment
-            .as_ref()
-            .unwrap()
-            .passed(loose_spec.affine_grid_assessment.unwrap(), loose_spec.affine_load_space.unwrap().goal)
-    );
+    assert!(admitted.state.assessment.as_ref().unwrap().passed(
+        loose_spec.affine_grid_assessment.unwrap(),
+        loose_spec.affine_load_space.unwrap().goal
+    ));
     let mut strict_stress = loose_spec.clone();
     strict_stress
         .affine_load_space
@@ -360,14 +356,10 @@ fn g1_affine_grid_assessment_rebuilds_full_models_and_keeps_fine_physical_caps_s
             .fine
             .physically_feasible()
     );
-    assert!(
-        !rejected
-            .state
-            .assessment
-            .as_ref()
-            .unwrap()
-            .passed(strict_stress.affine_grid_assessment.unwrap(), strict_stress.affine_load_space.unwrap().goal)
-    );
+    assert!(!rejected.state.assessment.as_ref().unwrap().passed(
+        strict_stress.affine_grid_assessment.unwrap(),
+        strict_stress.affine_load_space.unwrap().goal
+    ));
     let mut strict_response = loose_spec.clone();
     let witness = &responses.fine.witnesses[0];
     let limit = &mut strict_response.affine_responses.as_mut().unwrap().limits[0];
@@ -380,14 +372,10 @@ fn g1_affine_grid_assessment_rebuilds_full_models_and_keeps_fine_physical_caps_s
         0.5,
     );
     assert!(checked.stress.as_ref().unwrap().fine.physically_feasible());
-    assert!(
-        !rejected
-            .state
-            .assessment
-            .as_ref()
-            .unwrap()
-            .passed(strict_response.affine_grid_assessment.unwrap(), strict_response.affine_load_space.unwrap().goal)
-    );
+    assert!(!rejected.state.assessment.as_ref().unwrap().passed(
+        strict_response.affine_grid_assessment.unwrap(),
+        strict_response.affine_load_space.unwrap().goal
+    ));
 }
 
 #[test]

@@ -106,14 +106,9 @@ pub(super) fn extract(
 mod enabled {
     use super::super::{canonical_f64, json_string};
     use super::*;
-    use fs_conduction::verification::region::{
-        GoalResidualLimits, RegionMeanConfig,
-    };
+    use fs_conduction::verification::region::{GoalResidualLimits, RegionMeanConfig};
     use fs_conduction::verification::{ConductionBoundError, FluxBudget, TetError};
-    use fs_conduction::{
-        ConductionProblem, ElementMaterials, MaterialId,
-        MaterialTable,
-    };
+    use fs_conduction::{ConductionProblem, ElementMaterials, MaterialId, MaterialTable};
 
     fn poll(cx: &Cx<'_>, work: EvidenceWork<'_>) -> Result<(), SolveRefusal> {
         if work.is_requested() || cx.checkpoint().is_err() {
@@ -288,7 +283,8 @@ mod enabled {
                 json_string(&receipt.content_hash().to_hex()),
                 json_string(&receipt_hex),
                 number(resistance.value_m2_k_per_w())?,
-                pairs, span_json(domain)?,
+                pairs,
+                span_json(domain)?,
             ));
         }
         let mut models = Vec::with_capacity(ids.len());
@@ -323,7 +319,10 @@ mod enabled {
                 ));
             }
             let (model, receipt) = material_range::constant_model(
-                card.claims(), native, binding.temp_lo.value, selected,
+                card.claims(),
+                native,
+                binding.temp_lo.value,
+                selected,
             )?;
             let receipt_bytes = receipt
                 .to_bytes()
@@ -333,7 +332,10 @@ mod enabled {
                 .map(|b| format!("{b:02x}"))
                 .collect::<String>();
             let conductivity = model.tensor_at(binding.temp_lo.value).map_err(lower)?[0][0];
-            finite_material |= matches!(model.temperature_span(), fs_conduction::TemperatureSpan::Sampled { .. });
+            finite_material |= matches!(
+                model.temperature_span(),
+                fs_conduction::TemperatureSpan::Sampled { .. }
+            );
             let temperature_domain = match model.temperature_span() {
                 fs_conduction::TemperatureSpan::Unbounded => "null".to_string(),
                 fs_conduction::TemperatureSpan::Sampled { low, high } => interval(low, high)?,
@@ -401,10 +403,14 @@ mod enabled {
                 max_rows: n,
                 max_nonzeros: usize::try_from(memory / 64).unwrap_or(usize::MAX),
             },
-            flux: FluxBudget { max_cells: ne, max_iterations: 128 },
+            flux: FluxBudget {
+                max_cells: ne,
+                max_iterations: 128,
+            },
         };
         let needs_contact_proof = !data.interface_surfaces.is_empty()
-            && (finite_material || matches!(contact_span, fs_conduction::TemperatureSpan::Sampled { .. }));
+            && (finite_material
+                || matches!(contact_span, fs_conduction::TemperatureSpan::Sampled { .. }));
         let (result, material_domain, contact_proof) = if needs_contact_proof {
             fs_conduction::verification::region::material_range::
                 bound_temperature_region_mean_with_contact_slab_validity(
@@ -432,20 +438,32 @@ mod enabled {
             error => bad(format!("continuum region-mean producer refused: {error}")),
         })?;
         poll(cx, work)?;
-        let material_validity = if let Some((range, materials, contacts, axis, reverse, attempts)) = contact_proof {
+        let material_validity = if let Some((range, materials, contacts, axis, reverse, attempts)) =
+            contact_proof
+        {
             format!(
                 "{{\"method\":\"continuum-layered-contact-comparison\",\"continuum_temperature_range_k\":{},\"retained_material_domain_k\":{},\"retained_contact_domain_k\":{},\"axis\":{},\"reverse\":{},\"comparison_attempts\":{}}}",
-                interval(range[0], range[1])?, span_json(materials)?, span_json(contacts)?,
-                axis, reverse, attempts,
+                interval(range[0], range[1])?,
+                span_json(materials)?,
+                span_json(contacts)?,
+                axis,
+                reverse,
+                attempts,
             )
-        } else { match material_domain {
-            None => "{\"method\":\"global-constant-source\"}".to_string(),
-            Some(proof) => format!(
-                "{{\"method\":\"continuum-slab-comparison\",\"continuum_temperature_range_k\":{},\"retained_material_domain_k\":{},\"axis\":{},\"reverse\":{},\"two_sided\":{},\"comparison_attempts\":{}}}",
-                interval(proof.range[0], proof.range[1])?, interval(proof.span[0], proof.span[1])?,
-                proof.axis, proof.reverse, proof.two_sided, proof.attempts,
-            ),
-        }};
+        } else {
+            match material_domain {
+                None => "{\"method\":\"global-constant-source\"}".to_string(),
+                Some(proof) => format!(
+                    "{{\"method\":\"continuum-slab-comparison\",\"continuum_temperature_range_k\":{},\"retained_material_domain_k\":{},\"axis\":{},\"reverse\":{},\"two_sided\":{},\"comparison_attempts\":{}}}",
+                    interval(proof.range[0], proof.range[1])?,
+                    interval(proof.span[0], proof.span[1])?,
+                    proof.axis,
+                    proof.reverse,
+                    proof.two_sided,
+                    proof.attempts,
+                ),
+            }
+        };
         let bound = &result.bound;
         let difference = bound.enclosure.sub(bound.candidate_mean);
         let error_upper = difference.lo.abs().max(difference.hi.abs());
@@ -488,25 +506,38 @@ mod enabled {
 
 #[cfg(feature = "thermal-verification")]
 fn contact_domain(
-    claim: &fs_matdb::PropertyClaim, actual_resistance: f64,
+    claim: &fs_matdb::PropertyClaim,
+    actual_resistance: f64,
 ) -> Result<fs_conduction::TemperatureSpan, SolveRefusal> {
-    use fs_conduction::{TemperatureSpan, AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS};
+    use fs_conduction::{AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS, TemperatureSpan};
     let fs_matdb::PropertyValue::Scalar { value, dims } = &claim.value else {
-        return Err(bad("contact bounds require the original scalar resistance claim"));
+        return Err(bad(
+            "contact bounds require the original scalar resistance claim",
+        ));
     };
-    if *dims != AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS || *value != actual_resistance
-        || !value.is_finite() || *value <= 0.0
+    if *dims != AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS
+        || *value != actual_resistance
+        || !value.is_finite()
+        || *value <= 0.0
         || claim.interpolation != fs_matdb::InterpolationPolicy::ConstantWithinValidity
         || claim.validity.has_typed_axes()
     {
-        return Err(bad("contact bound does not match an original constant scalar resistance law"));
+        return Err(bad(
+            "contact bound does not match an original constant scalar resistance law",
+        ));
     }
-    if claim.validity.bounds().is_empty() { return Ok(TemperatureSpan::Unbounded); }
+    if claim.validity.bounds().is_empty() {
+        return Ok(TemperatureSpan::Unbounded);
+    }
     let Some((low, high)) = claim.validity.bound("T") else {
-        return Err(bad("finite contact validity requires a temperature-only source domain"));
+        return Err(bad(
+            "finite contact validity requires a temperature-only source domain",
+        ));
     };
     if claim.validity.bounds().len() != 1 || !low.is_finite() || !high.is_finite() || low > high {
-        return Err(bad("finite contact validity requires one finite nonempty temperature domain"));
+        return Err(bad(
+            "finite contact validity requires one finite nonempty temperature domain",
+        ));
     }
     Ok(TemperatureSpan::Sampled { low, high })
 }
@@ -515,41 +546,72 @@ fn contact_domain(
 mod contact_domain_tests {
     use super::*;
     use fs_evidence::ValidityDomain;
-    use fs_matdb::{InterpolationPolicy, PropertyClaim, PropertyKey, PropertyValue, Provenance, UncertaintyModel};
+    use fs_matdb::{
+        InterpolationPolicy, PropertyClaim, PropertyKey, PropertyValue, Provenance,
+        UncertaintyModel,
+    };
 
     fn claim(validity: ValidityDomain) -> PropertyClaim {
         let dims = fs_conduction::AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS;
         PropertyClaim {
-            key: PropertyKey::new(fs_conduction::AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY, dims),
-            value: PropertyValue::Scalar { value: 0.2, dims }, validity,
+            key: PropertyKey::new(
+                fs_conduction::AREA_SPECIFIC_THERMAL_RESISTANCE_PROPERTY,
+                dims,
+            ),
+            value: PropertyValue::Scalar { value: 0.2, dims },
+            validity,
             interpolation: InterpolationPolicy::ConstantWithinValidity,
-            uncertainty: UncertaintyModel::Unstated, observations: Vec::new(),
-            provenance: Provenance { source: "synthetic contact domain fixture".into(),
-                license: "internal-test-use".into(), artifact: None },
+            uncertainty: UncertaintyModel::Unstated,
+            observations: Vec::new(),
+            provenance: Provenance {
+                source: "synthetic contact domain fixture".into(),
+                license: "internal-test-use".into(),
+                artifact: None,
+            },
         }
     }
     #[test]
     fn exact_contact_source_keeps_its_finite_domain_or_global_declaration() {
         let source = claim(ValidityDomain::unconstrained().with("T", 250.0, 350.0));
-        assert_eq!(contact_domain(&source, 0.2).unwrap(),
-            fs_conduction::TemperatureSpan::Sampled { low: 250.0, high: 350.0 });
-        assert_eq!(source.validity.bound("T"), Some((250.0,350.0)));
-        assert_eq!(contact_domain(&claim(ValidityDomain::unconstrained()), 0.2).unwrap(),
-            fs_conduction::TemperatureSpan::Unbounded);
-        assert!(contact_domain(&source, 0.3).is_err(), "a changed numerical resistance is not the selected claim");
+        assert_eq!(
+            contact_domain(&source, 0.2).unwrap(),
+            fs_conduction::TemperatureSpan::Sampled {
+                low: 250.0,
+                high: 350.0
+            }
+        );
+        assert_eq!(source.validity.bound("T"), Some((250.0, 350.0)));
+        assert_eq!(
+            contact_domain(&claim(ValidityDomain::unconstrained()), 0.2).unwrap(),
+            fs_conduction::TemperatureSpan::Unbounded
+        );
+        assert!(
+            contact_domain(&source, 0.3).is_err(),
+            "a changed numerical resistance is not the selected claim"
+        );
     }
     #[test]
     fn other_state_axes_flat_curves_and_wrong_dimensions_do_not_become_contact_proofs() {
-        for domain in [ValidityDomain::unconstrained().with("pressure", 0.0, 1.0),
-            ValidityDomain::unconstrained().with("T",250.0,350.0).with("pressure",0.0,1.0)] {
-            assert!(contact_domain(&claim(domain),0.2).is_err());
+        for domain in [
+            ValidityDomain::unconstrained().with("pressure", 0.0, 1.0),
+            ValidityDomain::unconstrained()
+                .with("T", 250.0, 350.0)
+                .with("pressure", 0.0, 1.0),
+        ] {
+            assert!(contact_domain(&claim(domain), 0.2).is_err());
         }
-        let mut source = claim(ValidityDomain::unconstrained().with("T",250.0,350.0));
-        source.value = PropertyValue::Curve { abscissa:"T".into(),
-            abscissa_dims:fs_qty::Dims([0,0,0,1,0,0]), knots:vec![(250.0,0.2),(350.0,0.2)],
-            dims:fs_conduction::AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS };
-        assert!(contact_domain(&source,0.2).is_err());
-        source.value = PropertyValue::Scalar { value:0.2, dims:fs_qty::Dims::NONE };
-        assert!(contact_domain(&source,0.2).is_err());
+        let mut source = claim(ValidityDomain::unconstrained().with("T", 250.0, 350.0));
+        source.value = PropertyValue::Curve {
+            abscissa: "T".into(),
+            abscissa_dims: fs_qty::Dims([0, 0, 0, 1, 0, 0]),
+            knots: vec![(250.0, 0.2), (350.0, 0.2)],
+            dims: fs_conduction::AREA_SPECIFIC_THERMAL_RESISTANCE_DIMS,
+        };
+        assert!(contact_domain(&source, 0.2).is_err());
+        source.value = PropertyValue::Scalar {
+            value: 0.2,
+            dims: fs_qty::Dims::NONE,
+        };
+        assert!(contact_domain(&source, 0.2).is_err());
     }
 }

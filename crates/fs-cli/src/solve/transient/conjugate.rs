@@ -16,7 +16,9 @@ use fs_conduction::{ConductionProblem, ThermalBoundary, ThermalInterfaces};
 use fs_exec::Cx;
 
 use super::super::{SolveRefusal, conduction_error, conjugate as exchange, radiation};
-use super::{PhysicalEnergy, RadiativeEndpoint, bad, contact, lower, nonlinear_row, poll, radiative};
+use super::{
+    PhysicalEnergy, RadiativeEndpoint, bad, contact, lower, nonlinear_row, poll, radiative,
+};
 
 pub(super) struct AirflowStep {
     pub(super) endpoint: StepSolution,
@@ -234,7 +236,9 @@ pub(super) fn advance(
     if temperature_contacts.is_some() != contact_config.is_some()
         || (temperature_contacts.is_some() && interfaces.is_some())
     {
-        return Err(bad("transient airflow requires matching live contacts and controls without duplicate frozen interfaces"));
+        return Err(bad(
+            "transient airflow requires matching live contacts and controls without duplicate frozen interfaces",
+        ));
     }
     if temperature_contacts.is_some() {
         contact::admit_radiation(radiation, enclosure)?;
@@ -242,7 +246,9 @@ pub(super) fn advance(
     if contact_config.is_some_and(|controls| {
         !(controls.residual_tolerance_j.is_finite() && controls.residual_tolerance_j > 0.0)
     }) {
-        return Err(bad("transient airflow needs a positive finite contact residual allowance"));
+        return Err(bad(
+            "transient airflow needs a positive finite contact residual allowance",
+        ));
     }
     if path.segments.is_empty() {
         return Err(bad("transient airflow has no lowered air segments"));
@@ -291,13 +297,16 @@ pub(super) fn advance(
     }
     let max_endpoint_evaluations = 2usize;
     let mut endpoint_evaluations = 0usize;
-    let max_radiation_trials = config.max_iterations
+    let max_radiation_trials = config
+        .max_iterations
         .checked_mul(radiation.map_or(0, radiation::LoweredRadiation::max_solid_solves))
         .ok_or_else(|| bad("transient airflow radiation callback allowance overflows"))?;
     let max_solid_solves = config
         .max_iterations
         .checked_mul(radiation_factor)
-        .and_then(|count| count.checked_mul(contact_config.map_or(1, contact::Config::max_responses)))
+        .and_then(|count| {
+            count.checked_mul(contact_config.map_or(1, contact::Config::max_responses))
+        })
         .ok_or_else(|| bad("transient airflow/contact/radiation trial allowance overflows"))?;
     let max_krylov = max_solid_solves
         .checked_mul(step_config.linear.max_iterations)
@@ -330,16 +339,38 @@ pub(super) fn advance(
         let (boundary, references) =
             predictor_air_boundary(cx, problem, &predictor, path, &regions, deadline)?;
         count(&mut endpoint_evaluations, 1, max_endpoint_evaluations)?;
-        let initial_problem = ConductionProblem { boundary: &boundary, ..problem };
+        let initial_problem = ConductionProblem {
+            boundary: &boundary,
+            ..problem
+        };
         let initial = if let Some(contacts) = temperature_contacts {
             contact::evaluate(
-                cx, engine, initial_problem, contacts, old, &predictor,
-                dt_s, step_config, radiation, enclosure, deadline,
-            )?.0
+                cx,
+                engine,
+                initial_problem,
+                contacts,
+                old,
+                &predictor,
+                dt_s,
+                step_config,
+                radiation,
+                enclosure,
+                deadline,
+            )?
+            .0
         } else {
             radiative::evaluate(
-                cx, engine, initial_problem, interfaces, old, &predictor,
-                dt_s, step_config, radiation, enclosure, deadline,
+                cx,
+                engine,
+                initial_problem,
+                interfaces,
+                old,
+                &predictor,
+                dt_s,
+                step_config,
+                radiation,
+                enclosure,
+                deadline,
             )?
         };
         (initial.residual_norm_j, initial.free_dofs, references)
@@ -350,23 +381,30 @@ pub(super) fn advance(
         absolute + relative * initial_physical_residual_norm_j,
         "physical residual target",
     )?;
-    let physical_residual_tolerance_j = contact_config.map_or(physical_residual_tolerance_j,
-        |controls| physical_residual_tolerance_j.min(controls.residual_tolerance_j));
+    let physical_residual_tolerance_j = contact_config
+        .map_or(physical_residual_tolerance_j, |controls| {
+            physical_residual_tolerance_j.min(controls.residual_tolerance_j)
+        });
     if physical_residual_tolerance_j <= 0.0 {
         return Err(bad(
             "transient airflow physical residual target is not representable",
         ));
     }
     let inner_residual_allowance_j = finite(
-        0.125 * physical_residual_tolerance_j, "inner physical residual allowance",
+        0.125 * physical_residual_tolerance_j,
+        "inner physical residual allowance",
     )?;
     // The capacity Newton stop adds its absolute and relative terms. Keep
     // their sum below the contact owner's separate physical acceptance gate.
     let numerical_allowance_j = if temperature_contacts.is_some() {
         inner_residual_allowance_j * 0.5
-    } else { inner_residual_allowance_j };
+    } else {
+        inner_residual_allowance_j
+    };
     if numerical_allowance_j <= 0.0 {
-        return Err(bad("transient airflow inner residual allowance is not representable"));
+        return Err(bad(
+            "transient airflow inner residual allowance is not representable",
+        ));
     }
     // The Euclidean nodal change from reference mismatch is bounded by
     // dt*sum(hA)*max(dT_ref). Keep one eighth of the fixed physical target and
@@ -432,13 +470,13 @@ pub(super) fn advance(
         let mut inner_step = step_config;
         let mut inner_nonlinear = nonlinear;
         let inner_contact = contact_config.map(|mut controls| {
-            controls.residual_tolerance_j = controls.residual_tolerance_j.min(inner_residual_allowance_j);
+            controls.residual_tolerance_j = controls
+                .residual_tolerance_j
+                .min(inner_residual_allowance_j);
             controls
         });
         if let Some(policy) = inner_nonlinear.as_mut() {
-            policy.residual_atol_j = policy
-                .residual_atol_j
-                .min(numerical_allowance_j);
+            policy.residual_atol_j = policy.residual_atol_j.min(numerical_allowance_j);
             policy.residual_rtol = tighter_relative(
                 policy.residual_rtol,
                 numerical_allowance_j,
@@ -471,26 +509,70 @@ pub(super) fn advance(
             let controls = inner_contact
                 .ok_or_else(|| bad("transient airflow lost its live contact controls"))?;
             let solved = contact::advance(
-                cx, engine, trial_problem, contacts, controls, old, dt_s,
-                inner_step, inner_nonlinear, deadline,
+                cx,
+                engine,
+                trial_problem,
+                contacts,
+                controls,
+                old,
+                dt_s,
+                inner_step,
+                inner_nonlinear,
+                deadline,
             )?;
             count(&mut solid_solves, solved.responses, max_solid_solves)?;
             count(&mut krylov_iterations, solved.krylov_iterations, max_krylov)?;
-            count(&mut nonlinear_updates, solved.nonlinear_updates, max_updates)?;
-            count(&mut nonlinear_backtracks, solved.nonlinear_backtracks, max_backtracks)?;
+            count(
+                &mut nonlinear_updates,
+                solved.nonlinear_updates,
+                max_updates,
+            )?;
+            count(
+                &mut nonlinear_backtracks,
+                solved.nonlinear_backtracks,
+                max_backtracks,
+            )?;
             let energy = solved.conduction.energy_residual_j;
-            (solved.conduction, "null".to_string(), "null".to_string(), None, energy)
+            (
+                solved.conduction,
+                "null".to_string(),
+                "null".to_string(),
+                None,
+                energy,
+            )
         } else if let Some(lowering) = radiation {
             let solved = radiative::advance(
-                cx, engine, trial_problem, interfaces, temperature_contacts, inner_contact,
-                old, dt_s, inner_step,
-                inner_nonlinear, lowering, enclosure, deadline,
+                cx,
+                engine,
+                trial_problem,
+                interfaces,
+                temperature_contacts,
+                inner_contact,
+                old,
+                dt_s,
+                inner_step,
+                inner_nonlinear,
+                lowering,
+                enclosure,
+                deadline,
             )?;
             count(&mut solid_solves, solved.solid_solves, max_solid_solves)?;
-            count(&mut radiation_trials, solved.radiation_trials, max_radiation_trials)?;
+            count(
+                &mut radiation_trials,
+                solved.radiation_trials,
+                max_radiation_trials,
+            )?;
             count(&mut krylov_iterations, solved.krylov_iterations, max_krylov)?;
-            count(&mut nonlinear_updates, solved.nonlinear_updates, max_updates)?;
-            count(&mut nonlinear_backtracks, solved.nonlinear_backtracks, max_backtracks)?;
+            count(
+                &mut nonlinear_updates,
+                solved.nonlinear_updates,
+                max_updates,
+            )?;
+            count(
+                &mut nonlinear_backtracks,
+                solved.nonlinear_backtracks,
+                max_backtracks,
+            )?;
             (
                 solved.conduction,
                 solved.nonlinear_evidence,
@@ -549,12 +631,7 @@ pub(super) fn advance(
             maximum_physical_energy_residual_j.max(physical_energy_residual_j.abs());
         let (fluxes, convective_out_w) = radiative.as_ref().map_or(
             (endpoint.robin_fluxes.as_slice(), endpoint.robin_out_w),
-            |result| {
-                (
-                    result.convective_robin_fluxes(),
-                    result.convective_out_w(),
-                )
-            },
+            |result| (result.convective_robin_fluxes(), result.convective_out_w()),
         );
         // Only original convection reaches the air marcher. Ambient radiation
         // exchanges with its own reservoir even on a shared exterior trace.
@@ -616,18 +693,42 @@ pub(super) fn advance(
         .with_uniform_robin_replacements(&physical_rows)
         .map_err(lower)?;
     count(&mut endpoint_evaluations, 1, max_endpoint_evaluations)?;
-    let physical_problem = ConductionProblem { boundary: &physical_boundary, ..problem };
+    let physical_problem = ConductionProblem {
+        boundary: &physical_boundary,
+        ..problem
+    };
     let (physical, physical_contacts) = if let Some(contacts) = temperature_contacts {
         let (evaluation, states) = contact::evaluate(
-            cx, engine, physical_problem, contacts, old, &last.endpoint.temperature,
-            dt_s, step_config, radiation, enclosure, deadline,
+            cx,
+            engine,
+            physical_problem,
+            contacts,
+            old,
+            &last.endpoint.temperature,
+            dt_s,
+            step_config,
+            radiation,
+            enclosure,
+            deadline,
         )?;
         (evaluation, Some(states))
     } else {
-        (radiative::evaluate(
-            cx, engine, physical_problem, interfaces, old, &last.endpoint.temperature,
-            dt_s, step_config, radiation, enclosure, deadline,
-        )?, None)
+        (
+            radiative::evaluate(
+                cx,
+                engine,
+                physical_problem,
+                interfaces,
+                old,
+                &last.endpoint.temperature,
+                dt_s,
+                step_config,
+                radiation,
+                enclosure,
+                deadline,
+            )?,
+            None,
+        )
     };
     let off_path_convective_out_w = total(
         physical
@@ -681,21 +782,42 @@ pub(super) fn advance(
         contact::publish_physical(&mut last.endpoint, &physical, states)?;
         if let Some(endpoint) = last.radiation.as_mut() {
             last.radiation_evidence = radiative::refresh(
-                cx, endpoint, radiation, enclosure, &physical, physical_residual_tolerance_j, deadline,
+                cx,
+                endpoint,
+                radiation,
+                enclosure,
+                &physical,
+                physical_residual_tolerance_j,
+                deadline,
             )?;
         }
     } else if radiation.is_some_and(radiation::LoweredRadiation::is_pointwise) {
-        let radiative = last.radiation.as_mut()
+        let radiative = last
+            .radiation
+            .as_mut()
             .ok_or_else(|| bad("accepted airflow endpoint lost its pointwise radiation"))?;
         last.radiation_evidence = radiative::refresh(
-            cx, radiative, radiation, enclosure, &physical, physical_residual_tolerance_j, deadline,
+            cx,
+            radiative,
+            radiation,
+            enclosure,
+            &physical,
+            physical_residual_tolerance_j,
+            deadline,
         )?;
         radiative::publish_pointwise_physical(&mut last.endpoint, &physical);
     }
     let contact_evidence = match (contact_config, physical_contacts.as_ref()) {
         (Some(controls), Some(states)) => Some(contact::step_receipt(
-            cx, controls, &physical, states, solid_solves, krylov_iterations,
-            nonlinear_updates, nonlinear_backtracks, step_config.energy_tolerance_j,
+            cx,
+            controls,
+            &physical,
+            states,
+            solid_solves,
+            krylov_iterations,
+            nonlinear_updates,
+            nonlinear_backtracks,
+            step_config.energy_tolerance_j,
             deadline,
         )?),
         (None, None) => None,
@@ -730,4 +852,3 @@ pub(super) fn advance(
         coupled_energy_residual_j,
     })
 }
-

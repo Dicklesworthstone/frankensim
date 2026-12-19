@@ -77,8 +77,12 @@ fn temperature_axis(value: &J) -> Result<Option<String>> {
     match string(value, "mode")? {
         "frozen" if value.get("temperature_axis").is_none() => Ok(None),
         "temperature-dependent" => Ok(Some(string(value, "temperature_axis")?.into())),
-        "frozen" => Err(bad("temperature_axis belongs to temperature-dependent material mode")),
-        _ => Err(bad("material mode must explicitly be frozen or temperature-dependent")),
+        "frozen" => Err(bad(
+            "temperature_axis belongs to temperature-dependent material mode",
+        )),
+        _ => Err(bad(
+            "material mode must explicitly be frozen or temperature-dependent",
+        )),
     }
 }
 
@@ -107,8 +111,7 @@ fn load_card(
         .map_err(|error| bad(format!("material-card pack: {error}")))?;
     // Every physics command preserves the same explicit source coordinates;
     // the cold loader does not serialize/reparse a second command's JSON type.
-    let point = crate::material_state_input::state_point(value)
-        .map_err(bad)?;
+    let point = crate::material_state_input::state_point(value).map_err(bad)?;
     Ok((pack, point))
 }
 
@@ -122,7 +125,11 @@ pub(super) fn fluid(
         let evolving = match string(value, "mode")? {
             "frozen" => false,
             "temperature-dependent" => true,
-            _ => return Err(bad("material mode must explicitly be frozen or temperature-dependent")),
+            _ => {
+                return Err(bad(
+                    "material mode must explicitly be frozen or temperature-dependent",
+                ));
+            }
         };
         let declaration = string(value, "gas")?;
         if declaration.len() > MAX_RECORD_BYTES {
@@ -187,8 +194,10 @@ pub(super) fn fluid(
                     return Err(bad("unexpected fields after gas declaration"));
                 }
                 if evolving {
-                    temperature_law = Some(IsobaricGasLaw::try_from_record(record.clone())
-                        .map_err(|error| bad(error.to_string()))?);
+                    temperature_law = Some(
+                        IsobaricGasLaw::try_from_record(record.clone())
+                            .map_err(|error| bad(error.to_string()))?,
+                    );
                 }
                 record
             }
@@ -207,12 +216,19 @@ pub(super) fn fluid(
         ))
     } else {
         let temperature_axis = temperature_axis(value)?;
-        fields(value, &["mode", "pack", "state", "viscosity", "temperature_axis"])?;
+        fields(
+            value,
+            &["mode", "pack", "state", "viscosity", "temperature_axis"],
+        )?;
         let (pack, point) = load_card(value, base, total)?;
         let viscosity_basis = match string(value, "viscosity")? {
             "dynamic" => LiquidViscosityBasis::Dynamic,
             "kinematic" => LiquidViscosityBasis::Kinematic,
-            _ => return Err(bad("liquid source viscosity must explicitly be dynamic or kinematic")),
+            _ => {
+                return Err(bad(
+                    "liquid source viscosity must explicitly be dynamic or kinematic",
+                ));
+            }
         };
         let state = match viscosity_basis {
             LiquidViscosityBasis::Dynamic => resolve_liquid_state(
@@ -230,8 +246,12 @@ pub(super) fn fluid(
         admit_static(state.material())?;
         if let Some(axis) = &temperature_axis {
             LiquidTemperatureLaw::try_from_material(
-                pack.card(), state.material().clone(), axis, viscosity_basis,
-            ).map_err(|error| bad(error.to_string()))?;
+                pack.card(),
+                state.material().clone(),
+                axis,
+                viscosity_basis,
+            )
+            .map_err(|error| bad(error.to_string()))?;
         }
         let properties = MaterialChtFluid::try_new(&state)
             .map_err(|error| bad(error.to_string()))?
@@ -256,26 +276,43 @@ pub(super) fn solid(
     name: &str,
     index: usize,
 ) -> Result<(SolidMaterial, SolidSource)> {
-    fields(value, &[
-        "mode", "pack", "state", "temperature_axis", "storage_temperature_range_k",
-    ])?;
+    fields(
+        value,
+        &[
+            "mode",
+            "pack",
+            "state",
+            "temperature_axis",
+            "storage_temperature_range_k",
+        ],
+    )?;
     let temperature_axis = temperature_axis(value)?;
-    let storage_temperature_range_k = value.get("storage_temperature_range_k")
+    let storage_temperature_range_k = value
+        .get("storage_temperature_range_k")
         .map(|range| {
             if temperature_axis.is_none() {
-                return Err(bad("storage_temperature_range_k belongs to temperature-dependent solid sources"));
+                return Err(bad(
+                    "storage_temperature_range_k belongs to temperature-dependent solid sources",
+                ));
             }
-            let pair = range.as_array().filter(|pair| pair.len() == 2)
-                .ok_or_else(|| bad("storage_temperature_range_k must be [lower_kelvin, upper_kelvin]"))?;
+            let pair = range
+                .as_array()
+                .filter(|pair| pair.len() == 2)
+                .ok_or_else(|| {
+                    bad("storage_temperature_range_k must be [lower_kelvin, upper_kelvin]")
+                })?;
             let lo = pair[0].as_f64();
             let hi = pair[1].as_f64();
             match (lo, hi) {
                 (Some(lo), Some(hi)) if lo.is_finite() && hi.is_finite() && lo > 0.0 && lo < hi => {
                     Ok([lo, hi])
                 }
-                _ => Err(bad("storage_temperature_range_k needs positive, finite, increasing bounds")),
+                _ => Err(bad(
+                    "storage_temperature_range_k needs positive, finite, increasing bounds",
+                )),
             }
-        }).transpose()?;
+        })
+        .transpose()?;
     let (pack, point) = load_card(value, base, total)?;
     let positive = ScalarAdmissibility::StrictlyPositive;
     let conductivity_quantity = if pack
@@ -317,8 +354,12 @@ pub(super) fn solid(
     admit_static(&state)?;
     if let Some(axis) = &temperature_axis {
         SolidConductivityLaw::try_new(
-            pack.card(), state.clone(), axis, [THERMAL_CONDUCTIVITY_PROPERTY; 3],
-        ).map_err(|error| bad(error.to_string()))?;
+            pack.card(),
+            state.clone(),
+            axis,
+            [THERMAL_CONDUCTIVITY_PROPERTY; 3],
+        )
+        .map_err(|error| bad(error.to_string()))?;
     }
     let coefficient = |name| {
         state
@@ -360,7 +401,13 @@ fn admit_static(state: &ResolvedMaterialStatePoint) -> Result<()> {
 impl FluidSource {
     /// A liquid must never inherit the legacy ideal-gas expansion coefficient.
     pub(super) fn requires_expansion(&self) -> bool {
-        matches!(self, Self::Liquid { temperature_axis: None, .. })
+        matches!(
+            self,
+            Self::Liquid {
+                temperature_axis: None,
+                ..
+            }
+        )
     }
 
     pub(super) fn temperature_dependent(&self) -> bool {
@@ -378,10 +425,16 @@ impl FluidSource {
 
     pub(super) fn evolving_reference_temperature(&self) -> Option<f64> {
         match self {
-            Self::Gas { record, temperature_law: Some(_), .. } => Some(record.state().temperature),
-            Self::Liquid { state, temperature_axis: Some(axis), .. } => {
-                Some(state.material().query().axes()[axis])
-            }
+            Self::Gas {
+                record,
+                temperature_law: Some(_),
+                ..
+            } => Some(record.state().temperature),
+            Self::Liquid {
+                state,
+                temperature_axis: Some(axis),
+                ..
+            } => Some(state.material().query().axes()[axis]),
             _ => None,
         }
     }
@@ -413,7 +466,11 @@ impl FluidSource {
 
     pub(super) fn gas_reference_temperature(&self) -> Option<f64> {
         match self {
-            Self::Gas { record, temperature_law: None, .. } => Some(record.state().temperature),
+            Self::Gas {
+                record,
+                temperature_law: None,
+                ..
+            } => Some(record.state().temperature),
             _ => None,
         }
     }
@@ -436,7 +493,11 @@ impl FluidSource {
                 };
                 format!(
                     "{{\"kind\":\"gas\",\"mode\":{},\"declaration\":{},\"temperature_k\":{},\"pressure_pa\":{},\"sound_speed_m_s\":{},\"packs\":[{}]}}",
-                    quote(if temperature_law.is_some() { "temperature-dependent" } else { "frozen" }),
+                    quote(if temperature_law.is_some() {
+                        "temperature-dependent"
+                    } else {
+                        "frozen"
+                    }),
                     quote(declaration),
                     gas.temperature,
                     gas.pressure,
@@ -444,7 +505,12 @@ impl FluidSource {
                     packs
                 )
             }
-            Self::Liquid { state, pack, temperature_axis, .. } => format!(
+            Self::Liquid {
+                state,
+                pack,
+                temperature_axis,
+                ..
+            } => format!(
                 "{{\"kind\":\"liquid\",{},\"pack_identity\":{},\"material_state\":{}}}",
                 mode_json(temperature_axis.as_deref()),
                 quote(&pack.content_hash().to_hex()),
@@ -510,20 +576,25 @@ impl SolidSource {
     }
 
     fn law(&self) -> Result<SolidConductivityLaw<'_>> {
-        let axis = self.temperature_axis.as_deref()
-            .ok_or_else(|| bad("temperature-dependent CHT needs every solid source in the same mode"))?;
+        let axis = self.temperature_axis.as_deref().ok_or_else(|| {
+            bad("temperature-dependent CHT needs every solid source in the same mode")
+        })?;
         SolidConductivityLaw::try_new(
-            self.pack.card(), self.state.clone(), axis, [THERMAL_CONDUCTIVITY_PROPERTY; 3],
-        ).map_err(|error| bad(error.to_string()))
+            self.pack.card(),
+            self.state.clone(),
+            axis,
+            [THERMAL_CONDUCTIVITY_PROPERTY; 3],
+        )
+        .map_err(|error| bad(error.to_string()))
     }
 
     fn thermal_law(&self) -> Result<fs_lbm::material::conjugate::solid::SolidThermalLaw<'_>> {
         let span = self.storage_temperature_range_k.ok_or_else(|| {
             bad("temperature-dependent unsteady solids require storage_temperature_range_k")
         })?;
-        self.law()?.with_heat_storage(
-            DENSITY_PROPERTY, SPECIFIC_HEAT_CAPACITY_PROPERTY, span,
-        ).map_err(|error| bad(error.to_string()))
+        self.law()?
+            .with_heat_storage(DENSITY_PROPERTY, SPECIFIC_HEAT_CAPACITY_PROPERTY, span)
+            .map_err(|error| bad(error.to_string()))
     }
 
     pub(super) fn json(&self) -> String {
@@ -533,9 +604,11 @@ impl SolidSource {
                 .expect("required source property resolved")
                 .value_si()
         };
-        let storage = self.storage_temperature_range_k.map_or_else(String::new, |[lo, hi]| {
-            format!(",\"storage_temperature_range_k\":[{lo},{hi}]")
-        });
+        let storage = self
+            .storage_temperature_range_k
+            .map_or_else(String::new, |[lo, hi]| {
+                format!(",\"storage_temperature_range_k\":[{lo},{hi}]")
+            });
         format!(
             "{{\"index\":{},{},\"pack_identity\":{},\"material_state\":{},\"conductivity_w_m_k\":{},\"density_kg_m3\":{},\"specific_heat_j_kg_k\":{}{storage}}}",
             self.index,
@@ -550,9 +623,15 @@ impl SolidSource {
 }
 
 fn mode_json(axis: Option<&str>) -> String {
-    axis.map_or_else(|| "\"mode\":\"frozen\"".into(), |axis| {
-        format!("\"mode\":\"temperature-dependent\",\"temperature_axis\":{}", quote(axis))
-    })
+    axis.map_or_else(
+        || "\"mode\":\"frozen\"".into(),
+        |axis| {
+            format!(
+                "\"mode\":\"temperature-dependent\",\"temperature_axis\":{}",
+                quote(axis)
+            )
+        },
+    )
 }
 
 pub(super) const EVOLVING_NO_CLAIM: &str = "steady laminar fixed-geometry Boussinesq flow and conservative conjugate heat transfer; original gas or liquid density, viscosity and conductivity and solid conductivity reevaluated at local temperature with source claims pinned; reference fluid density retained in inertia and continuity; heat advection uses reference Cp unless fluid_enthalpy selects original source h(T), with the reported native upwind or limited reconstruction; source density and Cp departures remain at most 5 percent; fixed thermodynamic pressure and composition; isotropic source solids; optional gray diffuse solid-surface radiation uses fixed authored emissivity and shared Monte Carlo exchange factors, with physical radiative power closure at the material endpoint; original energy rows retain their solved radiation linearization and material_feedback.radiation reports its physical correction; no compressibility, solid storage, melting, deformation, participating-medium radiation, turbulence closure or phase-stability claim; staircase geometry and one declared resolution unless grid_convergence is requested; Estimated numerical evidence, not experimental validation";
@@ -562,10 +641,16 @@ pub(super) fn storage_controls(
     value: &J,
 ) -> Result<fs_lbm::material::conjugate::buoyant::SolidThermalConfig> {
     use fs_lbm::material::conjugate::buoyant::SolidThermalConfig;
-    fields(value, &[
-        "maximum_iterations", "temperature_tolerance_k", "conductivity_relative_tolerance",
-        "storage_tolerance_j", "temperature_relaxation",
-    ])?;
+    fields(
+        value,
+        &[
+            "maximum_iterations",
+            "temperature_tolerance_k",
+            "conductivity_relative_tolerance",
+            "storage_tolerance_j",
+            "temperature_relaxation",
+        ],
+    )?;
     let defaults = SolidThermalConfig::default();
     let at = "transient.solid_storage";
     let maximum_iterations = super::optional_number(value, "maximum_iterations", at)?
@@ -574,7 +659,9 @@ pub(super) fn storage_controls(
         || !(1.0..=100_000.0).contains(&maximum_iterations)
         || maximum_iterations.fract() != 0.0
     {
-        return Err(bad("transient.solid_storage.maximum_iterations must be an integer in 1..=100000"));
+        return Err(bad(
+            "transient.solid_storage.maximum_iterations must be an integer in 1..=100000",
+        ));
     }
     let positive = |name, default| {
         let number = super::optional_number(value, name, at)?.unwrap_or(default);
@@ -585,15 +672,24 @@ pub(super) fn storage_controls(
     };
     let controls = SolidThermalConfig {
         maximum_iterations: maximum_iterations as usize,
-        temperature_tolerance_k: positive("temperature_tolerance_k", defaults.temperature_tolerance_k)?,
+        temperature_tolerance_k: positive(
+            "temperature_tolerance_k",
+            defaults.temperature_tolerance_k,
+        )?,
         conductivity_relative_tolerance: positive(
-            "conductivity_relative_tolerance", defaults.conductivity_relative_tolerance,
+            "conductivity_relative_tolerance",
+            defaults.conductivity_relative_tolerance,
         )?,
         storage_tolerance_j: positive("storage_tolerance_j", defaults.storage_tolerance_j)?,
-        temperature_relaxation: positive("temperature_relaxation", defaults.temperature_relaxation)?,
+        temperature_relaxation: positive(
+            "temperature_relaxation",
+            defaults.temperature_relaxation,
+        )?,
     };
     if controls.temperature_relaxation > 1.0 {
-        return Err(bad("transient.solid_storage.temperature_relaxation must lie in (0,1]"));
+        return Err(bad(
+            "transient.solid_storage.temperature_relaxation must lie in (0,1]",
+        ));
     }
     Ok(controls)
 }
@@ -620,29 +716,42 @@ pub(super) fn solve(
         .as_ref()
         .ok_or_else(|| bad("temperature-dependent CHT requires a fluid source"))?;
     let fluid = source.law()?;
-    let solids = scene.solid_sources.iter().map(SolidSource::law).collect::<Result<Vec<_>>>()?;
+    let solids = scene
+        .solid_sources
+        .iter()
+        .map(SolidSource::law)
+        .collect::<Result<Vec<_>>>()?;
     let reference_temperature = source
         .evolving_reference_temperature()
         .expect("evolving fluid admitted");
-    let solid_initial: Vec<_> = scene.solid_sources.iter().map(|source| {
-        let axis = source.temperature_axis.as_ref().expect("evolving scene admitted");
-        source.state.query().axes()[axis]
-    }).collect();
+    let solid_initial: Vec<_> = scene
+        .solid_sources
+        .iter()
+        .map(|source| {
+            let axis = source
+                .temperature_axis
+                .as_ref()
+                .expect("evolving scene admitted");
+            source.state.query().axes()[axis]
+        })
+        .collect();
     let mut initial = vec![reference_temperature; domain.cell_count()];
     for (cell, temperature) in initial.iter_mut().enumerate() {
         if gate.is_requested() {
-            return Err(super::solver_failure(&fs_lbm::conjugate::ChtError::Cancelled));
+            return Err(super::solver_failure(
+                &fs_lbm::conjugate::ChtError::Cancelled,
+            ));
         }
         if let fs_lbm::conjugate::Voxel::Solid(index) = domain.voxel_at(cell) {
             *temperature = solid_initial[usize::from(index)];
         }
     }
-    let bound = MaterialChtFluid::try_new(fluid.reference())
-        .map_err(|error| bad(error.to_string()))?;
+    let bound =
+        MaterialChtFluid::try_new(fluid.reference()).map_err(|error| bad(error.to_string()))?;
     let relative = scene.tolerance.min(1e-6);
     let gravity = scene.gravity.unwrap_or([0.0; 3]);
-    let force_scale = scene.fluid.density_kg_m3
-        * gravity.into_iter().map(f64::abs).fold(1.0, f64::max);
+    let force_scale =
+        scene.fluid.density_kg_m3 * gravity.into_iter().map(f64::abs).fold(1.0, f64::max);
     let controls = MaterialBuoyancyConfig {
         boussinesq: BoussinesqConfig {
             gravity_m_s2: gravity,
@@ -659,57 +768,98 @@ pub(super) fn solve(
     let failure = |error: MaterialBuoyancyError| match &error {
         MaterialBuoyancyError::Solver(source) => super::solver_failure(source),
         MaterialBuoyancyError::NotConverged(_)
-            | MaterialBuoyancyError::EnthalpyNotConverged { .. } => super::Failure {
-            code: "cooling-cht-not-steady", message: error.to_string(),
+        | MaterialBuoyancyError::EnthalpyNotConverged { .. } => super::Failure {
+            code: "cooling-cht-not-steady",
+            message: error.to_string(),
         },
         _ => bad(error.to_string()),
     };
     let (run, caloric_report) = if let Some(input) = scene.fluid_enthalpy.as_ref() {
         let caloric = input.bind(source)?;
         let energy = scene.convection.energy_config();
-        let run = bound.solve_natural_convection_with_material_solids_and_enthalpy(
-            domain, &solids, flow, thermal, &energy, &initial, controls,
-            &caloric, input.controls(reference_temperature), gate,
-            |_, temperature, _| fluid.at_temperature(temperature),
-        ).map_err(failure)?;
+        let run = bound
+            .solve_natural_convection_with_material_solids_and_enthalpy(
+                domain,
+                &solids,
+                flow,
+                thermal,
+                &energy,
+                &initial,
+                controls,
+                &caloric,
+                input.controls(reference_temperature),
+                gate,
+                |_, temperature, _| fluid.at_temperature(temperature),
+            )
+            .map_err(failure)?;
         let report = caloric.report(reference_temperature, &run.enthalpy, energy.scheme)?;
         (run.convection, report)
     } else {
-        let run = bound.solve_natural_convection_with_material_solids(
-            domain, &solids, flow, thermal, &scene.convection.energy_config(),
-            &initial, controls, gate, |_, temperature, _| fluid.at_temperature(temperature),
-        ).map_err(failure)?;
+        let run = bound
+            .solve_natural_convection_with_material_solids(
+                domain,
+                &solids,
+                flow,
+                thermal,
+                &scene.convection.energy_config(),
+                &initial,
+                controls,
+                gate,
+                |_, temperature, _| fluid.at_temperature(temperature),
+            )
+            .map_err(failure)?;
         (run, "null".into())
     };
     let fluid = fluid_endpoint_json(&run.endpoint, gate)?;
-    let solid = endpoint_json(run.solid_endpoint.iter().map(|sample| (
-        sample.cell, sample.temperature_k, sample.conductivity_w_m_k[0], &sample.material,
-    )), gate)?;
+    let solid = endpoint_json(
+        run.solid_endpoint.iter().map(|sample| {
+            (
+                sample.cell,
+                sample.temperature_k,
+                sample.conductivity_w_m_k[0],
+                &sample.material,
+            )
+        }),
+        gate,
+    )?;
     let report = run.report;
     let radiation_report = match report.radiation {
-        Some(radiation) => format!(concat!(
-            "{{\"radiated_w\":{},\"exposed_faces\":{},\"maximum_cell_power_defect_w\":{},",
-            "\"relative_power_defect\":{},\"net_outflow_correction_w\":{},",
-            "\"physical_energy_residual_w\":{}}}"),
-            super::num(radiation.radiated_w)?, radiation.exposed_faces,
+        Some(radiation) => format!(
+            concat!(
+                "{{\"radiated_w\":{},\"exposed_faces\":{},\"maximum_cell_power_defect_w\":{},",
+                "\"relative_power_defect\":{},\"net_outflow_correction_w\":{},",
+                "\"physical_energy_residual_w\":{}}}"
+            ),
+            super::num(radiation.radiated_w)?,
+            radiation.exposed_faces,
             super::num(radiation.maximum_cell_power_defect_w)?,
             super::num(radiation.relative_power_defect)?,
             super::num(radiation.net_outflow_correction_w)?,
-            super::num(radiation.physical_energy_residual_w)?),
+            super::num(radiation.physical_energy_residual_w)?
+        ),
         None => "null".into(),
     };
-    let evidence = format!(concat!(
-        "{{\"mode\":\"temperature-dependent\",\"passes\":{},",
-        "\"temperature_defect_k\":{},\"transport_relative_defect\":{},\"force_defect_n_m3\":{},",
-        "\"temperature_tolerance_k\":{},\"transport_relative_tolerance\":{},\"force_tolerance_n_m3\":{},",
-        "\"max_relative_density_departure\":0.05,\"max_relative_specific_heat_departure\":0.05,\"solid_to_fluid_heat_w\":{},",
-        "\"fluid_endpoint\":{},\"solid_endpoint\":{},\"fluid_enthalpy\":{},\"radiation\":{}}}"),
-        report.passes, super::num(report.temperature_defect_k)?,
-        super::num(report.transport_relative_defect)?, super::num(report.force_defect_n_m3)?,
-        super::num(controls.temperature_tolerance_k)?, super::num(controls.transport_relative_tolerance)?,
+    let evidence = format!(
+        concat!(
+            "{{\"mode\":\"temperature-dependent\",\"passes\":{},",
+            "\"temperature_defect_k\":{},\"transport_relative_defect\":{},\"force_defect_n_m3\":{},",
+            "\"temperature_tolerance_k\":{},\"transport_relative_tolerance\":{},\"force_tolerance_n_m3\":{},",
+            "\"max_relative_density_departure\":0.05,\"max_relative_specific_heat_departure\":0.05,\"solid_to_fluid_heat_w\":{},",
+            "\"fluid_endpoint\":{},\"solid_endpoint\":{},\"fluid_enthalpy\":{},\"radiation\":{}}}"
+        ),
+        report.passes,
+        super::num(report.temperature_defect_k)?,
+        super::num(report.transport_relative_defect)?,
+        super::num(report.force_defect_n_m3)?,
+        super::num(controls.temperature_tolerance_k)?,
+        super::num(controls.transport_relative_tolerance)?,
         super::num(controls.force_tolerance_n_m3)?,
-        super::num(run.energy.solid_to_fluid_heat_w(domain))?, fluid, solid, caloric_report,
-        radiation_report);
+        super::num(run.energy.solid_to_fluid_heat_w(domain))?,
+        fluid,
+        solid,
+        caloric_report,
+        radiation_report
+    );
     Ok((run.flow, run.energy, report, evidence))
 }
 
@@ -722,24 +872,41 @@ fn endpoint_json<'a>(
 ) -> Result<String> {
     let mut digest = fs_blake3::DomainHasher::new("frankensim.cooling-cht.material-endpoint.v1");
     let mut count = 0;
-    let (mut t_min, mut t_max, mut k_min, mut k_max) =
-        (f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY);
+    let (mut t_min, mut t_max, mut k_min, mut k_max) = (
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    );
     for (cell, temperature, conductivity, state) in samples {
         if gate.is_requested() {
-            return Err(super::solver_failure(&fs_lbm::conjugate::ChtError::Cancelled));
+            return Err(super::solver_failure(
+                &fs_lbm::conjugate::ChtError::Cancelled,
+            ));
         }
         count += 1;
         digest.update(&(cell as u64).to_le_bytes());
         digest.update(state.identity().as_bytes());
-        t_min = t_min.min(temperature); t_max = t_max.max(temperature);
-        k_min = k_min.min(conductivity); k_max = k_max.max(conductivity);
+        t_min = t_min.min(temperature);
+        t_max = t_max.max(temperature);
+        k_min = k_min.min(conductivity);
+        k_max = k_max.max(conductivity);
     }
-    if count == 0 { return Ok("{\"cells\":0}".into()); }
-    Ok(format!(concat!(
-        "{{\"cells\":{},\"states_identity\":{},\"minimum_temperature_k\":{},\"maximum_temperature_k\":{},",
-        "\"minimum_conductivity_w_m_k\":{},\"maximum_conductivity_w_m_k\":{}}}"),
-        count, quote(&digest.finalize().to_hex()), super::num(t_min)?, super::num(t_max)?,
-        super::num(k_min)?, super::num(k_max)?))
+    if count == 0 {
+        return Ok("{\"cells\":0}".into());
+    }
+    Ok(format!(
+        concat!(
+            "{{\"cells\":{},\"states_identity\":{},\"minimum_temperature_k\":{},\"maximum_temperature_k\":{},",
+            "\"minimum_conductivity_w_m_k\":{},\"maximum_conductivity_w_m_k\":{}}}"
+        ),
+        count,
+        quote(&digest.finalize().to_hex()),
+        super::num(t_min)?,
+        super::num(t_max)?,
+        super::num(k_min)?,
+        super::num(k_max)?
+    ))
 }
 
 /// Report the actual gas EOS and transport samples, not a frozen reference.
@@ -821,7 +988,6 @@ fn gas_endpoint_json<'a>(
     Ok(fields)
 }
 
-
 /// Advance the original unsteady momentum and storage owners with actual
 /// fluid coefficients, retaining the same source law as the steady adapter.
 #[allow(clippy::too_many_arguments)]
@@ -845,11 +1011,13 @@ pub(super) fn march(
     use fs_lbm::material::conjugate::buoyant::MaterialBuoyancyError;
     use fs_lbm::material::transport::boussinesq::BoussinesqConfig;
 
-    let source = scene.fluid_source.as_ref()
+    let source = scene
+        .fluid_source
+        .as_ref()
         .ok_or_else(|| bad("unsteady material CHT requires a fluid source"))?;
     let fluid = source.law()?;
-    let bound = MaterialChtFluid::try_new(fluid.reference())
-        .map_err(|error| bad(error.to_string()))?;
+    let bound =
+        MaterialChtFluid::try_new(fluid.reference()).map_err(|error| bad(error.to_string()))?;
     let bounds = BoussinesqConfig {
         gravity_m_s2: scene.gravity.unwrap_or([0.0; 3]),
         max_relative_density_departure: 0.05,
@@ -857,25 +1025,43 @@ pub(super) fn march(
     };
     let failure = |error: MaterialBuoyancyError| match &error {
         MaterialBuoyancyError::Solver(fs_lbm::conjugate::ChtError::InvalidInput {
-            field: "unsteady.material_energy_solves", ..
-        }) => super::Failure { code: "cooling-cht-budget", message: error.to_string() },
+            field: "unsteady.material_energy_solves",
+            ..
+        }) => super::Failure {
+            code: "cooling-cht-budget",
+            message: error.to_string(),
+        },
         MaterialBuoyancyError::Solver(source) => super::solver_failure(source),
         MaterialBuoyancyError::EnthalpyStepNotConverged { .. } => super::Failure {
-            code: "cooling-cht-not-steady", message: error.to_string(),
+            code: "cooling-cht-not-steady",
+            message: error.to_string(),
         },
         _ => bad(error.to_string()),
     };
     let endpoint_controls = scene.transient.as_ref().and_then(|t| t.endpoint_coupling);
     let mut endpoint_report = None;
-    let (run, caloric_report, solid_feedback, caloric_endpoint) = if let Some(input) = scene.fluid_enthalpy.as_ref() {
+    let (run, caloric_report, solid_feedback, caloric_endpoint) = if let Some(input) =
+        scene.fluid_enthalpy.as_ref()
+    {
         let caloric = input.bind(source)?;
-        let reference_temperature = source.evolving_reference_temperature()
+        let reference_temperature = source
+            .evolving_reference_temperature()
             .expect("evolving fluid admitted");
         let energy = scene.convection.energy_config();
-        if scene.solid_sources.iter().any(SolidSource::temperature_dependent) {
-            let solids = scene.solid_sources.iter().map(SolidSource::thermal_law)
+        if scene
+            .solid_sources
+            .iter()
+            .any(SolidSource::temperature_dependent)
+        {
+            let solids = scene
+                .solid_sources
+                .iter()
+                .map(SolidSource::thermal_law)
                 .collect::<Result<Vec<_>>>()?;
-            let solid_controls = scene.transient.as_ref().and_then(|t| t.solid_storage)
+            let solid_controls = scene
+                .transient
+                .as_ref()
+                .and_then(|t| t.solid_storage)
                 .unwrap_or_default();
             let result = if let Some(endpoint) = endpoint_controls {
                 let coupled = match scene.sgs {
@@ -897,186 +1083,396 @@ pub(super) fn march(
                 solution
             } else {
                 match scene.sgs {
-                Some(sgs) => bound.march_natural_convection_with_enthalpy_and_material_solids_and_sgs(
-                    domain, &solids, flow, thermal, &energy, initial_temperature,
-                    bounds, &caloric, input.transient_controls(reference_temperature)?,
-                    solid_controls, unsteady, sgs, inlet_schedule, power_schedule, radiation, gate,
-                    |_, temperature, _| fluid.at_temperature(temperature),
-                ),
-                None => bound.march_natural_convection_with_enthalpy_and_material_solids(
-                domain, &solids, flow, thermal, &energy, initial_temperature,
-                bounds, &caloric, input.transient_controls(reference_temperature)?,
-                solid_controls, unsteady, inlet_schedule, power_schedule, radiation, gate,
-                |_, temperature, _| fluid.at_temperature(temperature),
-                ),
-            }.map_err(failure)?
+                    Some(sgs) => bound
+                        .march_natural_convection_with_enthalpy_and_material_solids_and_sgs(
+                            domain,
+                            &solids,
+                            flow,
+                            thermal,
+                            &energy,
+                            initial_temperature,
+                            bounds,
+                            &caloric,
+                            input.transient_controls(reference_temperature)?,
+                            solid_controls,
+                            unsteady,
+                            sgs,
+                            inlet_schedule,
+                            power_schedule,
+                            radiation,
+                            gate,
+                            |_, temperature, _| fluid.at_temperature(temperature),
+                        ),
+                    None => bound.march_natural_convection_with_enthalpy_and_material_solids(
+                        domain,
+                        &solids,
+                        flow,
+                        thermal,
+                        &energy,
+                        initial_temperature,
+                        bounds,
+                        &caloric,
+                        input.transient_controls(reference_temperature)?,
+                        solid_controls,
+                        unsteady,
+                        inlet_schedule,
+                        power_schedule,
+                        radiation,
+                        gate,
+                        |_, temperature, _| fluid.at_temperature(temperature),
+                    ),
+                }
+                .map_err(failure)?
             };
             let report = caloric.transient_report(
-                reference_temperature, &result.fluid.enthalpy, &result.fluid.records, energy.scheme,
+                reference_temperature,
+                &result.fluid.enthalpy,
+                &result.fluid.records,
+                energy.scheme,
             )?;
-            let endpoint = endpoint_json(result.solid_endpoint.iter().map(|sample| (
-                sample.cell, sample.temperature_k, sample.conductivity_w_m_k[0], &sample.material,
-            )), gate)?;
-            let mut storage = format!(concat!(
-                ",\"solid_coupling\":\"joint-implicit-endpoint\",\"solid_endpoint\":{},",
-                "\"solid_storage\":{{\"model\":\"fixed-reference-mass-integral-cp\",",
-                "\"maximum_iterations\":{},\"temperature_tolerance_k\":{},",
-                "\"conductivity_relative_tolerance\":{},\"storage_tolerance_j\":{},",
-                "\"temperature_relaxation\":{},\"sources\":["),
-                endpoint, solid_controls.maximum_iterations,
+            let endpoint = endpoint_json(
+                result.solid_endpoint.iter().map(|sample| {
+                    (
+                        sample.cell,
+                        sample.temperature_k,
+                        sample.conductivity_w_m_k[0],
+                        &sample.material,
+                    )
+                }),
+                gate,
+            )?;
+            let mut storage = format!(
+                concat!(
+                    ",\"solid_coupling\":\"joint-implicit-endpoint\",\"solid_endpoint\":{},",
+                    "\"solid_storage\":{{\"model\":\"fixed-reference-mass-integral-cp\",",
+                    "\"maximum_iterations\":{},\"temperature_tolerance_k\":{},",
+                    "\"conductivity_relative_tolerance\":{},\"storage_tolerance_j\":{},",
+                    "\"temperature_relaxation\":{},\"sources\":["
+                ),
+                endpoint,
+                solid_controls.maximum_iterations,
                 super::num(solid_controls.temperature_tolerance_k)?,
                 super::num(solid_controls.conductivity_relative_tolerance)?,
                 super::num(solid_controls.storage_tolerance_j)?,
-                super::num(solid_controls.temperature_relaxation)?);
+                super::num(solid_controls.temperature_relaxation)?
+            );
             for (index, solid) in solids.iter().enumerate() {
                 if gate.is_requested() {
-                    return Err(super::solver_failure(&fs_lbm::conjugate::ChtError::Cancelled));
+                    return Err(super::solver_failure(
+                        &fs_lbm::conjugate::ChtError::Cancelled,
+                    ));
                 }
-                if index > 0 { storage.push(','); }
+                if index > 0 {
+                    storage.push(',');
+                }
                 let [lo, hi] = solid.storage().temperature_span_k();
-                storage.push_str(&format!(concat!(
-                    "{{\"index\":{},\"storage_identity\":{},\"reference_density_kg_m3\":{},",
-                    "\"temperature_range_k\":[{},{}]}}"),
-                    index, quote(&solid.storage().identity().to_hex()),
+                storage.push_str(&format!(
+                    concat!(
+                        "{{\"index\":{},\"storage_identity\":{},\"reference_density_kg_m3\":{},",
+                        "\"temperature_range_k\":[{},{}]}}"
+                    ),
+                    index,
+                    quote(&solid.storage().identity().to_hex()),
                     super::num(solid.reference_density_kg_m3())?,
-                    super::num(lo)?, super::num(hi)?));
+                    super::num(lo)?,
+                    super::num(hi)?
+                ));
             }
             storage.push_str("],\"records\":[");
             for (index, record) in result.solid_records.iter().enumerate() {
                 if gate.is_requested() {
-                    return Err(super::solver_failure(&fs_lbm::conjugate::ChtError::Cancelled));
+                    return Err(super::solver_failure(
+                        &fs_lbm::conjugate::ChtError::Cancelled,
+                    ));
                 }
-                if index > 0 { storage.push(','); }
-                storage.push_str(&format!(concat!(
-                    "{{\"time_s\":{},\"iterations\":{},\"temperature_defect_k\":{},",
-                    "\"conductivity_relative_defect\":{},\"storage_defect_j\":{},",
-                    "\"solid_stored_energy_change_j\":{}}}"),
-                    super::num(record.time_s)?, record.iterations,
+                if index > 0 {
+                    storage.push(',');
+                }
+                storage.push_str(&format!(
+                    concat!(
+                        "{{\"time_s\":{},\"iterations\":{},\"temperature_defect_k\":{},",
+                        "\"conductivity_relative_defect\":{},\"storage_defect_j\":{},",
+                        "\"solid_stored_energy_change_j\":{}}}"
+                    ),
+                    super::num(record.time_s)?,
+                    record.iterations,
                     super::num(record.temperature_defect_k)?,
                     super::num(record.conductivity_relative_defect)?,
                     super::num(record.storage_defect_j)?,
-                    super::num(record.solid_stored_energy_change_j)?));
+                    super::num(record.solid_stored_energy_change_j)?
+                ));
             }
             storage.push_str("]}");
-            (result.fluid.convection, report, storage, Some(result.fluid.enthalpy.endpoint))
+            (
+                result.fluid.convection,
+                report,
+                storage,
+                Some(result.fluid.enthalpy.endpoint),
+            )
         } else {
             let run = if let Some(endpoint) = endpoint_controls {
                 let coupled = match scene.sgs {
                     Some(sgs) => bound.march_natural_convection_with_enthalpy_and_sgs_implicit(
-                        domain, &scene.materials, flow, thermal, &energy, initial_temperature,
-                        bounds, &caloric, input.transient_controls(reference_temperature)?,
-                        unsteady, sgs, endpoint, inlet_schedule, power_schedule, radiation, gate,
+                        domain,
+                        &scene.materials,
+                        flow,
+                        thermal,
+                        &energy,
+                        initial_temperature,
+                        bounds,
+                        &caloric,
+                        input.transient_controls(reference_temperature)?,
+                        unsteady,
+                        sgs,
+                        endpoint,
+                        inlet_schedule,
+                        power_schedule,
+                        radiation,
+                        gate,
                         |_, temperature, _| fluid.at_temperature(temperature),
                     ),
                     None => bound.march_natural_convection_with_enthalpy_implicit(
-                        domain, &scene.materials, flow, thermal, &energy, initial_temperature,
-                        bounds, &caloric, input.transient_controls(reference_temperature)?,
-                        unsteady, endpoint, inlet_schedule, power_schedule, radiation, gate,
+                        domain,
+                        &scene.materials,
+                        flow,
+                        thermal,
+                        &energy,
+                        initial_temperature,
+                        bounds,
+                        &caloric,
+                        input.transient_controls(reference_temperature)?,
+                        unsteady,
+                        endpoint,
+                        inlet_schedule,
+                        power_schedule,
+                        radiation,
+                        gate,
                         |_, temperature, _| fluid.at_temperature(temperature),
                     ),
-                }.map_err(failure)?;
+                }
+                .map_err(failure)?;
                 let (solution, report) = super::endpoint::take(coupled, gate)?;
                 endpoint_report = Some(report);
                 solution
             } else {
                 match scene.sgs {
-                Some(sgs) => bound.march_natural_convection_with_enthalpy_and_sgs(
-                    domain, &scene.materials, flow, thermal, &energy, initial_temperature,
-                    bounds, &caloric, input.transient_controls(reference_temperature)?,
-                    unsteady, sgs, inlet_schedule, power_schedule, radiation, gate,
-                    |_, temperature, _| fluid.at_temperature(temperature),
-                ),
-                None => bound.march_natural_convection_with_enthalpy(
-                domain, &scene.materials, flow, thermal, &energy, initial_temperature,
-                bounds, &caloric, input.transient_controls(reference_temperature)?,
-                unsteady, inlet_schedule, power_schedule, radiation, gate,
-                |_, temperature, _| fluid.at_temperature(temperature),
-                ),
-            }.map_err(failure)?
+                    Some(sgs) => bound.march_natural_convection_with_enthalpy_and_sgs(
+                        domain,
+                        &scene.materials,
+                        flow,
+                        thermal,
+                        &energy,
+                        initial_temperature,
+                        bounds,
+                        &caloric,
+                        input.transient_controls(reference_temperature)?,
+                        unsteady,
+                        sgs,
+                        inlet_schedule,
+                        power_schedule,
+                        radiation,
+                        gate,
+                        |_, temperature, _| fluid.at_temperature(temperature),
+                    ),
+                    None => bound.march_natural_convection_with_enthalpy(
+                        domain,
+                        &scene.materials,
+                        flow,
+                        thermal,
+                        &energy,
+                        initial_temperature,
+                        bounds,
+                        &caloric,
+                        input.transient_controls(reference_temperature)?,
+                        unsteady,
+                        inlet_schedule,
+                        power_schedule,
+                        radiation,
+                        gate,
+                        |_, temperature, _| fluid.at_temperature(temperature),
+                    ),
+                }
+                .map_err(failure)?
             };
             let report = caloric.transient_report(
-                reference_temperature, &run.enthalpy, &run.records, energy.scheme,
+                reference_temperature,
+                &run.enthalpy,
+                &run.records,
+                energy.scheme,
             )?;
-            (run.convection, report, String::new(), Some(run.enthalpy.endpoint))
+            (
+                run.convection,
+                report,
+                String::new(),
+                Some(run.enthalpy.endpoint),
+            )
         }
-    } else if scene.solid_sources.iter().any(SolidSource::temperature_dependent) {
-        let solids = scene.solid_sources.iter().map(SolidSource::thermal_law)
+    } else if scene
+        .solid_sources
+        .iter()
+        .any(SolidSource::temperature_dependent)
+    {
+        let solids = scene
+            .solid_sources
+            .iter()
+            .map(SolidSource::thermal_law)
             .collect::<Result<Vec<_>>>()?;
-        let controls = scene.transient.as_ref().and_then(|t| t.solid_storage)
+        let controls = scene
+            .transient
+            .as_ref()
+            .and_then(|t| t.solid_storage)
             .unwrap_or_default();
         let result = if let Some(endpoint) = endpoint_controls {
             let coupled = match scene.sgs {
                 Some(sgs) => bound.march_natural_convection_with_material_solids_and_sgs_implicit(
-                    domain, &solids, flow, thermal, &scene.convection.energy_config(),
-                    initial_temperature, bounds, unsteady, controls, sgs, endpoint,
-                    inlet_schedule, power_schedule, radiation, gate,
+                    domain,
+                    &solids,
+                    flow,
+                    thermal,
+                    &scene.convection.energy_config(),
+                    initial_temperature,
+                    bounds,
+                    unsteady,
+                    controls,
+                    sgs,
+                    endpoint,
+                    inlet_schedule,
+                    power_schedule,
+                    radiation,
+                    gate,
                     |_, temperature, _| fluid.at_temperature(temperature),
                 ),
                 None => bound.march_natural_convection_with_material_solids_implicit(
-                    domain, &solids, flow, thermal, &scene.convection.energy_config(),
-                    initial_temperature, bounds, unsteady, controls, endpoint,
-                    inlet_schedule, power_schedule, radiation, gate,
+                    domain,
+                    &solids,
+                    flow,
+                    thermal,
+                    &scene.convection.energy_config(),
+                    initial_temperature,
+                    bounds,
+                    unsteady,
+                    controls,
+                    endpoint,
+                    inlet_schedule,
+                    power_schedule,
+                    radiation,
+                    gate,
                     |_, temperature, _| fluid.at_temperature(temperature),
                 ),
-            }.map_err(failure)?;
+            }
+            .map_err(failure)?;
             let (solution, report) = super::endpoint::take(coupled, gate)?;
             endpoint_report = Some(report);
             solution
         } else {
             match scene.sgs {
-            Some(sgs) => bound.march_natural_convection_with_material_solids_and_sgs(
-                domain, &solids, flow, thermal,
-                &scene.convection.energy_config(), initial_temperature,
-                bounds, unsteady, controls, sgs, inlet_schedule, power_schedule, radiation, gate,
-                |_, temperature, _| fluid.at_temperature(temperature),
-            ),
-            None => bound.march_natural_convection_with_material_solids(
-            domain, &solids, flow, thermal,
-            &scene.convection.energy_config(), initial_temperature,
-            bounds, unsteady, controls, inlet_schedule, power_schedule, radiation, gate,
-            |_, temperature, _| fluid.at_temperature(temperature),
-            ),
-        }.map_err(failure)?
+                Some(sgs) => bound.march_natural_convection_with_material_solids_and_sgs(
+                    domain,
+                    &solids,
+                    flow,
+                    thermal,
+                    &scene.convection.energy_config(),
+                    initial_temperature,
+                    bounds,
+                    unsteady,
+                    controls,
+                    sgs,
+                    inlet_schedule,
+                    power_schedule,
+                    radiation,
+                    gate,
+                    |_, temperature, _| fluid.at_temperature(temperature),
+                ),
+                None => bound.march_natural_convection_with_material_solids(
+                    domain,
+                    &solids,
+                    flow,
+                    thermal,
+                    &scene.convection.energy_config(),
+                    initial_temperature,
+                    bounds,
+                    unsteady,
+                    controls,
+                    inlet_schedule,
+                    power_schedule,
+                    radiation,
+                    gate,
+                    |_, temperature, _| fluid.at_temperature(temperature),
+                ),
+            }
+            .map_err(failure)?
         };
-        let endpoint = endpoint_json(result.solid_endpoint.iter().map(|sample| (
-            sample.cell, sample.temperature_k, sample.conductivity_w_m_k[0], &sample.material,
-        )), gate)?;
-        let mut storage = format!(concat!(
-            ",\"solid_coupling\":\"implicit-endpoint\",\"solid_endpoint\":{},",
-            "\"solid_storage\":{{\"model\":\"fixed-reference-mass-integral-cp\",",
-            "\"maximum_iterations\":{},\"temperature_tolerance_k\":{},",
-            "\"conductivity_relative_tolerance\":{},\"storage_tolerance_j\":{},",
-            "\"temperature_relaxation\":{},\"sources\":["),
-            endpoint, controls.maximum_iterations, super::num(controls.temperature_tolerance_k)?,
+        let endpoint = endpoint_json(
+            result.solid_endpoint.iter().map(|sample| {
+                (
+                    sample.cell,
+                    sample.temperature_k,
+                    sample.conductivity_w_m_k[0],
+                    &sample.material,
+                )
+            }),
+            gate,
+        )?;
+        let mut storage = format!(
+            concat!(
+                ",\"solid_coupling\":\"implicit-endpoint\",\"solid_endpoint\":{},",
+                "\"solid_storage\":{{\"model\":\"fixed-reference-mass-integral-cp\",",
+                "\"maximum_iterations\":{},\"temperature_tolerance_k\":{},",
+                "\"conductivity_relative_tolerance\":{},\"storage_tolerance_j\":{},",
+                "\"temperature_relaxation\":{},\"sources\":["
+            ),
+            endpoint,
+            controls.maximum_iterations,
+            super::num(controls.temperature_tolerance_k)?,
             super::num(controls.conductivity_relative_tolerance)?,
-            super::num(controls.storage_tolerance_j)?, super::num(controls.temperature_relaxation)?);
+            super::num(controls.storage_tolerance_j)?,
+            super::num(controls.temperature_relaxation)?
+        );
         for (index, solid) in solids.iter().enumerate() {
             if gate.is_requested() {
-                return Err(super::solver_failure(&fs_lbm::conjugate::ChtError::Cancelled));
+                return Err(super::solver_failure(
+                    &fs_lbm::conjugate::ChtError::Cancelled,
+                ));
             }
-            if index > 0 { storage.push(','); }
+            if index > 0 {
+                storage.push(',');
+            }
             let [lo, hi] = solid.storage().temperature_span_k();
-            storage.push_str(&format!(concat!(
-                "{{\"index\":{},\"storage_identity\":{},\"reference_density_kg_m3\":{},",
-                "\"temperature_range_k\":[{},{}]}}"),
-                index, quote(&solid.storage().identity().to_hex()),
-                super::num(solid.reference_density_kg_m3())?, super::num(lo)?, super::num(hi)?));
+            storage.push_str(&format!(
+                concat!(
+                    "{{\"index\":{},\"storage_identity\":{},\"reference_density_kg_m3\":{},",
+                    "\"temperature_range_k\":[{},{}]}}"
+                ),
+                index,
+                quote(&solid.storage().identity().to_hex()),
+                super::num(solid.reference_density_kg_m3())?,
+                super::num(lo)?,
+                super::num(hi)?
+            ));
         }
         storage.push_str("],\"records\":[");
         for (index, record) in result.solid_records.iter().enumerate() {
             if gate.is_requested() {
-                return Err(super::solver_failure(&fs_lbm::conjugate::ChtError::Cancelled));
+                return Err(super::solver_failure(
+                    &fs_lbm::conjugate::ChtError::Cancelled,
+                ));
             }
-            if index > 0 { storage.push(','); }
-            storage.push_str(&format!(concat!(
-                "{{\"time_s\":{},\"iterations\":{},\"temperature_defect_k\":{},",
-                "\"conductivity_relative_defect\":{},\"storage_defect_j\":{},",
-                "\"solid_stored_energy_change_j\":{}}}"),
-                super::num(record.time_s)?, record.iterations,
+            if index > 0 {
+                storage.push(',');
+            }
+            storage.push_str(&format!(
+                concat!(
+                    "{{\"time_s\":{},\"iterations\":{},\"temperature_defect_k\":{},",
+                    "\"conductivity_relative_defect\":{},\"storage_defect_j\":{},",
+                    "\"solid_stored_energy_change_j\":{}}}"
+                ),
+                super::num(record.time_s)?,
+                record.iterations,
                 super::num(record.temperature_defect_k)?,
                 super::num(record.conductivity_relative_defect)?,
                 super::num(record.storage_defect_j)?,
-                super::num(record.solid_stored_energy_change_j)?));
+                super::num(record.solid_stored_energy_change_j)?
+            ));
         }
         storage.push_str("]}");
         (result.fluid, "null".into(), storage, None)
@@ -1084,49 +1480,103 @@ pub(super) fn march(
         let run = if let Some(endpoint) = endpoint_controls {
             let coupled = match scene.sgs {
                 Some(sgs) => bound.march_natural_convection_with_sgs_implicit(
-                    domain, &scene.materials, flow, thermal,
-                    &scene.convection.energy_config(), initial_temperature,
-                    bounds, unsteady, sgs, endpoint, inlet_schedule, power_schedule, radiation, gate,
+                    domain,
+                    &scene.materials,
+                    flow,
+                    thermal,
+                    &scene.convection.energy_config(),
+                    initial_temperature,
+                    bounds,
+                    unsteady,
+                    sgs,
+                    endpoint,
+                    inlet_schedule,
+                    power_schedule,
+                    radiation,
+                    gate,
                     |_, temperature, _| fluid.at_temperature(temperature),
                 ),
                 None => bound.march_natural_convection_implicit(
-                    domain, &scene.materials, flow, thermal,
-                    &scene.convection.energy_config(), initial_temperature,
-                    bounds, unsteady, endpoint, inlet_schedule, power_schedule, radiation, gate,
+                    domain,
+                    &scene.materials,
+                    flow,
+                    thermal,
+                    &scene.convection.energy_config(),
+                    initial_temperature,
+                    bounds,
+                    unsteady,
+                    endpoint,
+                    inlet_schedule,
+                    power_schedule,
+                    radiation,
+                    gate,
                     |_, temperature, _| fluid.at_temperature(temperature),
                 ),
-            }.map_err(failure)?;
+            }
+            .map_err(failure)?;
             let (solution, report) = super::endpoint::take(coupled, gate)?;
             endpoint_report = Some(report);
             solution
         } else {
             match scene.sgs {
-            Some(sgs) => bound.march_natural_convection_with_sgs(
-                domain, &scene.materials, flow, thermal,
-                &scene.convection.energy_config(), initial_temperature,
-                bounds, unsteady, sgs, inlet_schedule, power_schedule, radiation, gate,
-                |_, temperature, _| fluid.at_temperature(temperature),
-            ),
-            None => bound.march_natural_convection(
-            domain, &scene.materials, flow, thermal,
-            &scene.convection.energy_config(), initial_temperature,
-            bounds, unsteady, inlet_schedule, power_schedule, radiation, gate,
-            |_, temperature, _| fluid.at_temperature(temperature),
-            ),
-        }.map_err(failure)?
+                Some(sgs) => bound.march_natural_convection_with_sgs(
+                    domain,
+                    &scene.materials,
+                    flow,
+                    thermal,
+                    &scene.convection.energy_config(),
+                    initial_temperature,
+                    bounds,
+                    unsteady,
+                    sgs,
+                    inlet_schedule,
+                    power_schedule,
+                    radiation,
+                    gate,
+                    |_, temperature, _| fluid.at_temperature(temperature),
+                ),
+                None => bound.march_natural_convection(
+                    domain,
+                    &scene.materials,
+                    flow,
+                    thermal,
+                    &scene.convection.energy_config(),
+                    initial_temperature,
+                    bounds,
+                    unsteady,
+                    inlet_schedule,
+                    power_schedule,
+                    radiation,
+                    gate,
+                    |_, temperature, _| fluid.at_temperature(temperature),
+                ),
+            }
+            .map_err(failure)?
         };
         (run, "null".into(), String::new(), None)
     };
     let applied = fluid_endpoint_json(&run.applied, gate)?;
     let endpoint = fluid_endpoint_json(&run.endpoint, gate)?;
-    let coupling = if endpoint_report.is_some() { "implicit-endpoint" } else { "explicit-first-order" };
-    let feedback = format!(concat!(
-        "{{\"mode\":\"temperature-dependent\",\"coupling\":{},",
-        "\"max_relative_density_departure\":0.05,\"max_relative_specific_heat_departure\":0.05,",
-        "\"applied_time_s\":{},\"endpoint_time_s\":{},",
-        "\"fluid_applied\":{},\"fluid_endpoint\":{},\"fluid_enthalpy\":{}{}}}"),
-        quote(coupling), super::num(run.applied_time_s)?, super::num(run.endpoint_time_s)?,
-        applied, endpoint, caloric_report, solid_feedback);
+    let coupling = if endpoint_report.is_some() {
+        "implicit-endpoint"
+    } else {
+        "explicit-first-order"
+    };
+    let feedback = format!(
+        concat!(
+            "{{\"mode\":\"temperature-dependent\",\"coupling\":{},",
+            "\"max_relative_density_departure\":0.05,\"max_relative_specific_heat_departure\":0.05,",
+            "\"applied_time_s\":{},\"endpoint_time_s\":{},",
+            "\"fluid_applied\":{},\"fluid_endpoint\":{},\"fluid_enthalpy\":{}{}}}"
+        ),
+        quote(coupling),
+        super::num(run.applied_time_s)?,
+        super::num(run.endpoint_time_s)?,
+        applied,
+        endpoint,
+        caloric_report,
+        solid_feedback
+    );
     // These are observations of the actual accepted solve, not fresh source
     // queries. Momentum used the retained applied mu(T) at reference density;
     // source-caloric heat uses the retained endpoint Cp from the same h(T).
@@ -1183,8 +1633,12 @@ fn fluid_endpoint_json(
                     unreachable!("one fluid source owns every cell")
                 };
                 (
-                    sample.cell, sample.temperature_k,
-                    sample.material.resolved_transport().thermal_conductivity_w_m_k(),
+                    sample.cell,
+                    sample.temperature_k,
+                    sample
+                        .material
+                        .resolved_transport()
+                        .thermal_conductivity_w_m_k(),
                     state.material(),
                 )
             }),

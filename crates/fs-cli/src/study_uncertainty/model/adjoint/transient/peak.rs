@@ -1,8 +1,8 @@
 //! Bind a frozen nominal control to the native selected sampled-peak branch.
 //! Ties remain usable fixed controls; they are not unique maximum derivatives.
 
-use crate::json_read::JsonValue as J;
 use super::super::super::peak as observation;
+use crate::json_read::JsonValue as J;
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct SelectedPeak {
@@ -18,19 +18,28 @@ impl SelectedPeak {
     pub(super) fn json(&self) -> String {
         format!(
             "{{\"objective\":\"temperature-peak\",\"value_k\":{},\"time_s\":{},\"state_index\":{},\"active_vertex\":{},\"active_ties\":{},\"unique_sampled_maximum\":{},\"control_prefix_steps\":{},\"fine_steps\":{},\"coefficient_semantics\":\"frozen-selected-branch\",\"unique_maximum_derivative_claim\":false}}",
-            self.value_k, self.time_s, self.state, self.vertex, self.ties,
-            self.ties == 1, self.state, self.fine_steps,
+            self.value_k,
+            self.time_s,
+            self.state,
+            self.vertex,
+            self.ties,
+            self.ties == 1,
+            self.state,
+            self.fine_steps,
         )
     }
 }
 
 fn count(row: &J, key: &str) -> Result<usize, &'static str> {
-    row.get(key).and_then(J::number_raw).and_then(|value| value.parse().ok())
+    row.get(key)
+        .and_then(J::number_raw)
+        .and_then(|value| value.parse().ok())
         .ok_or("peak calibration has an invalid integer index or work count")
 }
 
 fn number(row: &J, key: &str) -> Result<f64, &'static str> {
-    row.f64_field(key).filter(|value| value.is_finite())
+    row.f64_field(key)
+        .filter(|value| value.is_finite())
         .ok_or("peak calibration has a missing or nonfinite physical value")
 }
 
@@ -38,16 +47,28 @@ fn number(row: &J, key: &str) -> Result<f64, &'static str> {
 /// Bind its branch to the same complete forward observation, fine row and
 /// reverse prefix. Only metadata is copied; no field or trajectory is cloned.
 pub(super) fn bind(
-    receipt: &J, nominal: f64, region: &str, fine_steps: usize, enthalpy: bool,
+    receipt: &J,
+    nominal: f64,
+    region: &str,
+    fine_steps: usize,
+    enthalpy: bool,
 ) -> Result<SelectedPeak, &'static str> {
-    let run = receipt.str_field("run").filter(|value| !value.is_empty())
+    let run = receipt
+        .str_field("run")
+        .filter(|value| !value.is_empty())
         .ok_or("peak calibration has no sealed child identity")?;
-    let time = receipt.get("transient").ok_or("peak calibration has no trajectory")?;
-    let goal = time.get("temporal_error").ok_or("peak calibration has no final observation")?;
+    let time = receipt
+        .get("transient")
+        .ok_or("peak calibration has no trajectory")?;
+    let goal = time
+        .get("temporal_error")
+        .ok_or("peak calibration has no final observation")?;
     let final_k = number(goal, "fine_final_k")?;
     let selected = observation::selection(receipt, run, region, final_k)?;
     let (state, time_s, value_k) = (selected.state, selected.time_s, selected.value_k);
-    let report = time.get("adjoint").ok_or("peak calibration has no native branch adjoint")?;
+    let report = time
+        .get("adjoint")
+        .ok_or("peak calibration has no native branch adjoint")?;
     let vertex = count(report, "active_vertex")?;
     let ties = count(report, "active_ties")?;
     let initial_key = if enthalpy {
@@ -55,7 +76,9 @@ pub(super) fn bind(
     } else {
         "dtemperature_dinitial_temperatures"
     };
-    let initial = report.get(initial_key).and_then(J::as_array)
+    let initial = report
+        .get(initial_key)
+        .and_then(J::as_array)
         .ok_or("peak branch has no native vertex layout")?;
     if value_k.to_bits() != nominal.to_bits()
         || count(time, "fine_steps")? != fine_steps
@@ -63,28 +86,50 @@ pub(super) fn bind(
         || number(report, "time_s")?.to_bits() != time_s.to_bits()
         || number(report, "value_k")?.to_bits() != value_k.to_bits()
         || count(report, "max_reverse_steps")? != fine_steps
-        || ties == 0 || vertex >= initial.len()
+        || ties == 0
+        || vertex >= initial.len()
         || report.get("unique_sampled_maximum") != Some(&J::Bool(ties == 1))
     {
         return Err("nominal branch differs from the selected forward peak or its vertex layout");
     }
     let revalidated = count(report, "revalidated_solid_endpoints")?;
-    let reconstructed = if enthalpy { 0 } else { count(report, "reconstructed_solid_endpoints")? };
+    let reconstructed = if enthalpy {
+        0
+    } else {
+        count(report, "reconstructed_solid_endpoints")?
+    };
     if revalidated.checked_add(reconstructed) != Some(state) {
         return Err("peak adjoint did not reverse the selected physical prefix");
     }
-    for name in ["material_controls", "prescribed_temperature", "prescribed_heat_flux",
-        "prescribed_convection", "convection", "radiation"] {
+    for name in [
+        "material_controls",
+        "prescribed_temperature",
+        "prescribed_heat_flux",
+        "prescribed_convection",
+        "convection",
+        "radiation",
+    ] {
         if let Some(controls) = report.get(name) {
-            for key in ["control_steps", "air_control_steps", "natural_control_steps",
-                "physical_endpoint_rechecks"] {
+            for key in [
+                "control_steps",
+                "air_control_steps",
+                "natural_control_steps",
+                "physical_endpoint_rechecks",
+            ] {
                 if controls.get(key).is_some() && count(controls, key)? != state {
                     return Err("peak control family belongs to another trajectory prefix");
                 }
             }
         }
     }
-    Ok(SelectedPeak { state, time_s, value_k, vertex, ties, fine_steps })
+    Ok(SelectedPeak {
+        state,
+        time_s,
+        value_k,
+        vertex,
+        ties,
+        fine_steps,
+    })
 }
 
 #[cfg(test)]
@@ -123,31 +168,60 @@ mod tests {
 
     #[test]
     fn g0_tied_branch_remains_an_explicit_frozen_control_without_unique_derivative_claim() {
-        let source = SOURCE.replace("\"active_ties\":1", "\"active_ties\":2")
-            .replace("\"unique_sampled_maximum\":true", "\"unique_sampled_maximum\":false");
+        let source = SOURCE
+            .replace("\"active_ties\":1", "\"active_ties\":2")
+            .replace(
+                "\"unique_sampled_maximum\":true",
+                "\"unique_sampled_maximum\":false",
+            );
         let selected = read(&source).unwrap();
         let encoded = J::parse(&selected.json()).unwrap();
         assert_eq!(encoded.f64_field("active_ties"), Some(2.0));
-        assert_eq!(encoded.str_field("coefficient_semantics"), Some("frozen-selected-branch"));
-        assert_eq!(encoded.get("unique_maximum_derivative_claim"), Some(&J::Bool(false)));
-        assert!(read(&source.replace("\"unique_sampled_maximum\":false",
-            "\"unique_sampled_maximum\":true")).is_err());
+        assert_eq!(
+            encoded.str_field("coefficient_semantics"),
+            Some("frozen-selected-branch")
+        );
+        assert_eq!(
+            encoded.get("unique_maximum_derivative_claim"),
+            Some(&J::Bool(false))
+        );
+        assert!(
+            read(&source.replace(
+                "\"unique_sampled_maximum\":false",
+                "\"unique_sampled_maximum\":true"
+            ))
+            .is_err()
+        );
     }
 
     #[test]
     fn g0_initial_tied_peak_has_an_empty_reverse_prefix_for_both_storage_laws() {
-        let source = SOURCE.replace("\"value_k\":320,\"time_s\":1", "\"value_k\":320,\"time_s\":0")
+        let source = SOURCE
+            .replace(
+                "\"value_k\":320,\"time_s\":1",
+                "\"value_k\":320,\"time_s\":0",
+            )
             .replace("\"state\":2", "\"state\":0")
             .replace("\"state_index\":2", "\"state_index\":0")
-            .replace("\"revalidated_solid_endpoints\":2", "\"revalidated_solid_endpoints\":0")
+            .replace(
+                "\"revalidated_solid_endpoints\":2",
+                "\"revalidated_solid_endpoints\":0",
+            )
             .replace("\"control_steps\":2", "\"control_steps\":0")
             .replace("\"active_ties\":1", "\"active_ties\":3")
-            .replace("\"unique_sampled_maximum\":true", "\"unique_sampled_maximum\":false");
+            .replace(
+                "\"unique_sampled_maximum\":true",
+                "\"unique_sampled_maximum\":false",
+            );
         for enthalpy in [false, true] {
             let source = if enthalpy {
-                source.replace("dtemperature_dinitial_temperatures",
-                    "dtemperature_dinitial_specific_enthalpy_k_kg_per_j")
-            } else { source.clone() };
+                source.replace(
+                    "dtemperature_dinitial_temperatures",
+                    "dtemperature_dinitial_specific_enthalpy_k_kg_per_j",
+                )
+            } else {
+                source.clone()
+            };
             let selected = bind(&J::parse(&source).unwrap(), 320.0, "solid", 4, enthalpy).unwrap();
             assert_eq!(selected.state, 0);
             assert_eq!(selected.time_s, 0.0);
@@ -163,10 +237,19 @@ mod tests {
             ("\"active_vertex\":1", "\"active_vertex\":2"),
             ("\"active_ties\":1", "\"active_ties\":0"),
             ("\"control_steps\":2", "\"control_steps\":4"),
-            ("\"revalidated_solid_endpoints\":2", "\"revalidated_solid_endpoints\":4"),
+            (
+                "\"revalidated_solid_endpoints\":2",
+                "\"revalidated_solid_endpoints\":4",
+            ),
             ("\"max_reverse_steps\":4", "\"max_reverse_steps\":2"),
-            ("\"time_s\":1,\"state_index\"", "\"time_s\":1.5,\"state_index\""),
-            ("\"value_k\":320,\"time_s\":1,\"state_index\"", "\"value_k\":319,\"time_s\":1,\"state_index\""),
+            (
+                "\"time_s\":1,\"state_index\"",
+                "\"time_s\":1.5,\"state_index\"",
+            ),
+            (
+                "\"value_k\":320,\"time_s\":1,\"state_index\"",
+                "\"value_k\":319,\"time_s\":1,\"state_index\"",
+            ),
             ("\"final_region_max_k\":310", "\"final_region_max_k\":320"),
             ("\"final_region_max_k\":315", "\"final_region_max_k\":321"),
             ("\"step\":3", "\"step\":4"),

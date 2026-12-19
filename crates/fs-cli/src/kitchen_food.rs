@@ -1173,11 +1173,7 @@ impl FoodBody {
     ///
     /// # Errors
     /// Invalid surface humidity, non-finite radiative flux, or out-of-range air properties.
-    pub fn resolved_face_mode(
-        &self,
-        surface: Surface,
-        p_pa: f64,
-    ) -> FoodResult<FaceFluxMode> {
+    pub fn resolved_face_mode(&self, surface: Surface, p_pa: f64) -> FoodResult<FaceFluxMode> {
         let mode = self.face(surface, p_pa, 0.0)?;
         Ok(match self.skin {
             Some(skin) => skin.through(mode, self.surface_k()),
@@ -1246,7 +1242,9 @@ impl FoodBody {
                     return Err(format!("relative humidity {rh} is not in [0, 1]"));
                 }
                 if !q_rad_w_m2.is_finite() {
-                    return Err(format!("absorbed radiative flux {q_rad_w_m2} must be finite"));
+                    return Err(format!(
+                        "absorbed radiative flux {q_rad_w_m2} must be finite"
+                    ));
                 }
                 FaceFluxMode::Convective {
                     h_conv_w_m2_k: h_w_m2_k,

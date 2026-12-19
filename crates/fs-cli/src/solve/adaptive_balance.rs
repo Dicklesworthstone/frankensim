@@ -85,14 +85,20 @@ pub(super) fn probe_pair(
     let probe_current = |coarse: &RungSolved, fine: &RungSolved| {
         adaptive_deadline(deadline)?;
         let approximate = adaptive_prolongation(cx, complex, coarse, split, fine)?;
-        let radiating = fine.adjoint_data.as_ref().is_some_and(|data|
-            data.radiating_boundary.is_some() || !data.radiation_patches.is_empty()
-                || data.enclosure.is_some() || data.open_enclosure.is_some());
-        let mixed = fine.adjoint_data.as_ref().is_some_and(|data|
-            data.natural_goal.is_some() && !data.air_paths.is_empty());
-        let contact_feedback = fine.adjoint_data.as_ref().is_some_and(|data|
+        let radiating = fine.adjoint_data.as_ref().is_some_and(|data| {
+            data.radiating_boundary.is_some()
+                || !data.radiation_patches.is_empty()
+                || data.enclosure.is_some()
+                || data.open_enclosure.is_some()
+        });
+        let mixed = fine
+            .adjoint_data
+            .as_ref()
+            .is_some_and(|data| data.natural_goal.is_some() && !data.air_paths.is_empty());
+        let contact_feedback = fine.adjoint_data.as_ref().is_some_and(|data| {
             data.temperature_contact.is_some()
-                && (data.natural_goal.is_some() || !data.air_paths.is_empty()));
+                && (data.natural_goal.is_some() || !data.air_paths.is_empty())
+        });
         let probe = if radiating || mixed || contact_feedback {
             super::radiation::adaptive::probe(cx, coarse, fine, &approximate, region, memory_bytes)?
         } else {
@@ -205,21 +211,37 @@ pub(super) fn probe_pair(
     let comparison = match fine.adjoint_data.as_ref() {
         Some(data) if data.enclosure.is_some() || data.open_enclosure.is_some() => format!(
             ",\"comparison_model\":{},\"radiation_feedback\":true,\"enclosure_feedback\":true,\"open_enclosure\":{},\"air_reference_feedback\":{}{}",
-            json_string(if data.temperature_contact.is_some() { "source-contact-enclosure-full-transpose" }
-                else { "enclosure-full-transpose" }),
-            data.open_enclosure.is_some(), !data.air_paths.is_empty(),
-            if data.temperature_contact.is_some() { ",\"contact_temperature_feedback\":true" } else { "" }),
-        Some(data) if data.temperature_contact.is_some() && data.radiating_boundary.is_some() => format!(
-            ",\"comparison_model\":\"source-contact-radiation-full-transpose\",\"contact_temperature_feedback\":true,\"radiation_feedback\":true,\"air_reference_feedback\":{}",
-            !data.air_paths.is_empty()),
+            json_string(if data.temperature_contact.is_some() {
+                "source-contact-enclosure-full-transpose"
+            } else {
+                "enclosure-full-transpose"
+            }),
+            data.open_enclosure.is_some(),
+            !data.air_paths.is_empty(),
+            if data.temperature_contact.is_some() {
+                ",\"contact_temperature_feedback\":true"
+            } else {
+                ""
+            }
+        ),
+        Some(data) if data.temperature_contact.is_some() && data.radiating_boundary.is_some() => {
+            format!(
+                ",\"comparison_model\":\"source-contact-radiation-full-transpose\",\"contact_temperature_feedback\":true,\"radiation_feedback\":true,\"air_reference_feedback\":{}",
+                !data.air_paths.is_empty()
+            )
+        }
         Some(data) if data.temperature_contact.is_some() => format!(
             ",\"comparison_model\":\"source-contact-full-transpose\",\"contact_temperature_feedback\":true,\"air_reference_feedback\":{}",
-            !data.air_paths.is_empty()),
+            !data.air_paths.is_empty()
+        ),
         Some(data) if data.radiating_boundary.is_some() => format!(
             ",\"comparison_model\":\"area-mean-radiation-full-transpose\",\"air_reference_feedback\":{}",
-            !data.air_paths.is_empty()),
-        Some(data) if data.natural_goal.is_some() && !data.air_paths.is_empty() =>
-            ",\"comparison_model\":\"natural-air-full-transpose\",\"air_reference_feedback\":true".to_string(),
+            !data.air_paths.is_empty()
+        ),
+        Some(data) if data.natural_goal.is_some() && !data.air_paths.is_empty() => {
+            ",\"comparison_model\":\"natural-air-full-transpose\",\"air_reference_feedback\":true"
+                .to_string()
+        }
         _ => String::new(),
     };
     let receipt = format!(

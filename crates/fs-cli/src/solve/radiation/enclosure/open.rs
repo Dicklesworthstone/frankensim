@@ -77,7 +77,12 @@ pub(super) fn solve(
         - solved.convective_out_w
         - solved.prescribed_neumann_out_w
         - applied_out;
-    check_steady(&model, &solved.radiation, declaration.heat_tolerance.value, decomposition)?;
+    check_steady(
+        &model,
+        &solved.radiation,
+        declaration.heat_tolerance.value,
+        decomposition,
+    )?;
     let energy = &mut solved.conduction.report.energy;
     energy.neumann_out_w = solved.prescribed_neumann_out_w;
     energy.robin_out_w = solved.convective_out_w + applied_out;
@@ -110,16 +115,28 @@ pub(super) fn solve(
 }
 
 fn check_steady(
-    model: &OpenDiffuseEnclosure, radiation: &CoupledRadiationReport,
-    tolerance: f64, decomposition: f64,
+    model: &OpenDiffuseEnclosure,
+    radiation: &CoupledRadiationReport,
+    tolerance: f64,
+    decomposition: f64,
 ) -> Result<(), ConductionError> {
     let n = model.surfaces().len();
     let applied = &radiation.radiosity;
     let actual = &radiation.equilibrium.nonlinear_radiosity;
-    let largest_area = model.view_factors().areas_m2().iter().copied().fold(0.0_f64, f64::max);
-    if !tolerance.is_finite() || tolerance <= 0.0
-        || !applied.net_outward_heat_w[..n].iter().sum::<f64>().is_finite()
-        || !decomposition.is_finite() || decomposition.abs() > tolerance
+    let largest_area = model
+        .view_factors()
+        .areas_m2()
+        .iter()
+        .copied()
+        .fold(0.0_f64, f64::max);
+    if !tolerance.is_finite()
+        || tolerance <= 0.0
+        || !applied.net_outward_heat_w[..n]
+            .iter()
+            .sum::<f64>()
+            .is_finite()
+        || !decomposition.is_finite()
+        || decomposition.abs() > tolerance
         || !radiation.equilibrium.max_patch_heat_mismatch_w.is_finite()
         || radiation.equilibrium.max_patch_heat_mismatch_w > tolerance
         || [applied, actual].iter().any(|report| {
@@ -141,21 +158,37 @@ impl SolidSolution {
     /// the final radiosity row, never part of the solid's outward heat sum.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::solve) fn from_contact_open_enclosure(
-        conduction: ConductionSolution, model: OpenDiffuseEnclosure, ambient_temperature_k: f64,
-        radiation: CoupledRadiationReport, applied_boundary: ThermalBoundary,
-        convective_fluxes: Vec<RobinFlux>, convective_out_w: f64,
-        work: ContactEnclosureWork, heat_tolerance_w: f64,
+        conduction: ConductionSolution,
+        model: OpenDiffuseEnclosure,
+        ambient_temperature_k: f64,
+        radiation: CoupledRadiationReport,
+        applied_boundary: ThermalBoundary,
+        convective_fluxes: Vec<RobinFlux>,
+        convective_out_w: f64,
+        work: ContactEnclosureWork,
+        heat_tolerance_w: f64,
     ) -> Result<Self, ConductionError> {
         let actual = &radiation.equilibrium.nonlinear_radiosity;
-        let decomposition = conduction.report.energy.robin_out_w - convective_out_w
-            - actual.net_outward_heat_w[..model.surfaces().len()].iter().sum::<f64>();
+        let decomposition = conduction.report.energy.robin_out_w
+            - convective_out_w
+            - actual.net_outward_heat_w[..model.surfaces().len()]
+                .iter()
+                .sum::<f64>();
         check_steady(&model, &radiation, heat_tolerance_w, decomposition)?;
-        Ok(Self { conduction, convective_fluxes: Some(convective_fluxes),
-            convective_out: Some(convective_out_w), radiation: None, pointwise: None,
+        Ok(Self {
+            conduction,
+            convective_fluxes: Some(convective_fluxes),
+            convective_out: Some(convective_out_w),
+            radiation: None,
+            pointwise: None,
             radiation_thermal_responses: Some(work.thermal_responses),
             combined_boundary: Some(applied_boundary),
-            enclosure: Some(EnclosureResult::Open(OpenResult { model, ambient_temperature_k,
-                report: EnclosureReport::Steady(radiation), decomposition_residual_w: decomposition, contact_work: Some(work),
+            enclosure: Some(EnclosureResult::Open(OpenResult {
+                model,
+                ambient_temperature_k,
+                report: EnclosureReport::Steady(radiation),
+                decomposition_residual_w: decomposition,
+                contact_work: Some(work),
             })),
         })
     }
@@ -163,22 +196,32 @@ impl SolidSolution {
     /// Retain the original capacity endpoint without re-solving or substituting
     /// a steady balance. Storage and prescribed reactions stay with its time owner.
     pub(in crate::solve) fn from_open_enclosure_endpoint(
-        conduction: ConductionSolution, model: OpenDiffuseEnclosure,
-        ambient_temperature_k: f64, endpoint: super::super::EnclosureEndpoint,
+        conduction: ConductionSolution,
+        model: OpenDiffuseEnclosure,
+        ambient_temperature_k: f64,
+        endpoint: super::super::EnclosureEndpoint,
     ) -> Self {
         Self {
-            conduction, convective_fluxes: Some(endpoint.convective_robin_fluxes),
-            convective_out: Some(endpoint.convective_out_w), radiation: None, pointwise: None,
-            radiation_thermal_responses: None, combined_boundary: Some(endpoint.combined_boundary),
+            conduction,
+            convective_fluxes: Some(endpoint.convective_robin_fluxes),
+            convective_out: Some(endpoint.convective_out_w),
+            radiation: None,
+            pointwise: None,
+            radiation_thermal_responses: None,
+            combined_boundary: Some(endpoint.combined_boundary),
             enclosure: Some(EnclosureResult::Open(OpenResult {
-                model, ambient_temperature_k,
+                model,
+                ambient_temperature_k,
                 report: EnclosureReport::Transient {
-                    radiation: endpoint.report, time_integration: endpoint.time_integration,
-                    dt_s: endpoint.dt_s, residual_j: endpoint.physical_residual_norm_j,
+                    radiation: endpoint.report,
+                    time_integration: endpoint.time_integration,
+                    dt_s: endpoint.dt_s,
+                    residual_j: endpoint.physical_residual_norm_j,
                     threshold_j: endpoint.physical_residual_tolerance_j,
                     energy_residual_j: endpoint.physical_energy_residual_j,
                 },
-                decomposition_residual_w: endpoint.decomposition_residual_w, contact_work: None,
+                decomposition_residual_w: endpoint.decomposition_residual_w,
+                contact_work: None,
             })),
         }
     }
@@ -207,31 +250,60 @@ impl OpenResult {
         let n = self.model.surfaces().len();
         let (actual, applied_heat, mut detail, scope) = match &self.report {
             EnclosureReport::Steady(report) => (
-                &report.equilibrium.nonlinear_radiosity, report.radiosity.net_outward_heat_w.as_slice(),
-                format!("\"solid_solves\":{},\"surface_iterations\":{},\"max_heat_mismatch_w\":{},\"nonlinear_residual_w\":{},\"nonlinear_residual_threshold_w\":{}",
-                    thermal_responses.unwrap_or(report.iterations + 1), report.iterations,
-                    num(report.equilibrium.max_patch_heat_mismatch_w)?, num(report.equilibrium.residual_w)?,
-                    num(report.equilibrium.residual_threshold_w)?),
-                if self.contact_work.is_some() { CONTACT_SCOPE } else { SCOPE },
+                &report.equilibrium.nonlinear_radiosity,
+                report.radiosity.net_outward_heat_w.as_slice(),
+                format!(
+                    "\"solid_solves\":{},\"surface_iterations\":{},\"max_heat_mismatch_w\":{},\"nonlinear_residual_w\":{},\"nonlinear_residual_threshold_w\":{}",
+                    thermal_responses.unwrap_or(report.iterations + 1),
+                    report.iterations,
+                    num(report.equilibrium.max_patch_heat_mismatch_w)?,
+                    num(report.equilibrium.residual_w)?,
+                    num(report.equilibrium.residual_threshold_w)?
+                ),
+                if self.contact_work.is_some() {
+                    CONTACT_SCOPE
+                } else {
+                    SCOPE
+                },
             ),
             EnclosureReport::Transient {
-                radiation, time_integration, dt_s, residual_j, threshold_j, energy_residual_j,
+                radiation,
+                time_integration,
+                dt_s,
+                residual_j,
+                threshold_j,
+                energy_residual_j,
             } => (
-                &radiation.radiosity, radiation.applied_heat_w.as_slice(),
-                format!("\"time_integration\":{},\"time_step_s\":{},\"solid_solves\":{},\"radiation_trials\":{},\"solid_iterations\":{},\"krylov_iterations\":{},\"max_heat_mismatch_w\":{},\"nonlinear_residual_j\":{},\"nonlinear_residual_threshold_j\":{},\"nonlinear_residual_w\":{},\"nonlinear_residual_threshold_w\":{},\"physical_energy_residual_j\":{}",
-                    json_string(time_integration), num(*dt_s)?, thermal_responses.unwrap_or(radiation.iterations),
-                    radiation.iterations, radiation.solid_iterations, radiation.krylov_iterations,
-                    num(radiation.max_heat_mismatch_w)?, num(*residual_j)?, num(*threshold_j)?,
-                    num(*residual_j / *dt_s)?, num(*threshold_j / *dt_s)?, num(*energy_residual_j)?),
+                &radiation.radiosity,
+                radiation.applied_heat_w.as_slice(),
+                format!(
+                    "\"time_integration\":{},\"time_step_s\":{},\"solid_solves\":{},\"radiation_trials\":{},\"solid_iterations\":{},\"krylov_iterations\":{},\"max_heat_mismatch_w\":{},\"nonlinear_residual_j\":{},\"nonlinear_residual_threshold_j\":{},\"nonlinear_residual_w\":{},\"nonlinear_residual_threshold_w\":{},\"physical_energy_residual_j\":{}",
+                    json_string(time_integration),
+                    num(*dt_s)?,
+                    thermal_responses.unwrap_or(radiation.iterations),
+                    radiation.iterations,
+                    radiation.solid_iterations,
+                    radiation.krylov_iterations,
+                    num(radiation.max_heat_mismatch_w)?,
+                    num(*residual_j)?,
+                    num(*threshold_j)?,
+                    num(*residual_j / *dt_s)?,
+                    num(*threshold_j / *dt_s)?,
+                    num(*energy_residual_j)?
+                ),
                 CAPACITY_SCOPE,
             ),
         };
         if actual.net_outward_heat_w.len() != n + 1 || applied_heat.len() < n {
-            return Err(bad("open enclosure receipt lost its original surface and black-reservoir rows"));
+            return Err(bad(
+                "open enclosure receipt lost its original surface and black-reservoir rows",
+            ));
         }
         if let Some(work) = self.contact_work {
             let EnclosureReport::Steady(report) = &self.report else {
-                return Err(bad("steady contact work cannot replace capacity trajectory counts"));
+                return Err(bad(
+                    "steady contact work cannot replace capacity trajectory counts",
+                ));
             };
             detail.push_str(&format!(
                 ",\"radiation_responses\":{},\"solid_iterations\":{},\"krylov_iterations\":{},\"residual_evaluations\":{},\"jacobian_assemblies\":{}",

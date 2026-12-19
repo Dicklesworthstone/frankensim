@@ -12,7 +12,10 @@ use super::{Model, Result, fail, input_law, optional, quoted};
 const SCOPE: &str = "The predeclared Beta(1/2,1/2) Bernoulli likelihood mixture gives a time-uniform mathematical confidence sequence under a fixed conditional success probability. Alpha, threshold, input laws and stopping policy remain fixed across resume. Floating-point inversion is not an outward-rounded certificate. No fixed-count temperature distribution is claimed from a policy-stopped sample. Child engineering uncertainty budgets and verdicts remain unchanged; numerical, geometric, material and physical-model errors are not bounded by this sampling interval. Refused observations are never replaced or skipped, and a refused execution has no probability-confidence claim.";
 
 pub(super) fn scope(model: &Model) -> String {
-    format!("Estimated probability of the declared native numerical temperature event under {}. {SCOPE}", input_law(model))
+    format!(
+        "Estimated probability of the declared native numerical temperature event under {}. {SCOPE}",
+        input_law(model)
+    )
 }
 
 pub(super) struct Assessment {

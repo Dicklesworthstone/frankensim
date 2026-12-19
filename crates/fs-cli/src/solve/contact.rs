@@ -63,9 +63,15 @@ impl Retained {
         tolerance_w: f64,
     ) -> Result<Self, SolveRefusal> {
         if !resolution.admissible() || !(tolerance_w.is_finite() && tolerance_w > 0.0) {
-            return Err(bad("retained contact needs admitted traces and its accepted watt tolerance"));
+            return Err(bad(
+                "retained contact needs admitted traces and its accepted watt tolerance",
+            ));
         }
-        Ok(Self { prepared, resolution, tolerance_w })
+        Ok(Self {
+            prepared,
+            resolution,
+            tolerance_w,
+        })
     }
 
     pub(super) fn linearize<'a>(
@@ -76,14 +82,29 @@ impl Retained {
         linear: fs_conduction::LinearConfig,
         regions: &[&str],
         max_pairs: usize,
-    ) -> Result<fs_conduction::interface::temperature::steady::ContactSteadyLinearization<'a>, SolveRefusal> {
+    ) -> Result<
+        fs_conduction::interface::temperature::steady::ContactSteadyLinearization<'a>,
+        SolveRefusal,
+    > {
         let contacts = self.prepared.bind(
-            cx, problem.mesh, problem.boundary, &self.resolution, max_pairs,
+            cx,
+            problem.mesh,
+            problem.boundary,
+            &self.resolution,
+            max_pairs,
         )?;
-        contacts.linearize_steady_endpoint(
-            cx, problem, temperature, linear, self.tolerance_w, self.tolerance_w,
-            regions, max_pairs,
-        ).map_err(lower)
+        contacts
+            .linearize_steady_endpoint(
+                cx,
+                problem,
+                temperature,
+                linear,
+                self.tolerance_w,
+                self.tolerance_w,
+                regions,
+                max_pairs,
+            )
+            .map_err(lower)
     }
 
     /// Compare an enriched field with the prolonged coarse field under the
@@ -102,12 +123,25 @@ impl Retained {
         // refined-interface budgets. The comparison may not add another pair.
         let max_pairs = self.resolution.pairs.len();
         let contacts = self.prepared.bind(
-            cx, problem.mesh, problem.boundary, &self.resolution, max_pairs,
+            cx,
+            problem.mesh,
+            problem.boundary,
+            &self.resolution,
+            max_pairs,
         )?;
-        contacts.compare_steady_goal(
-            cx, problem, reference, approximate, linear, self.tolerance_w,
-            self.tolerance_w, weights, max_pairs,
-        ).map_err(lower)
+        contacts
+            .compare_steady_goal(
+                cx,
+                problem,
+                reference,
+                approximate,
+                linear,
+                self.tolerance_w,
+                self.tolerance_w,
+                weights,
+                max_pairs,
+            )
+            .map_err(lower)
     }
 
     /// The original boundary owners evaluate both physical fields and supply
@@ -130,13 +164,30 @@ impl Retained {
     ) -> Result<fs_conduction::adjoint::DiscreteGoalComparison, SolveRefusal> {
         let max_pairs = self.resolution.pairs.len();
         let contacts = self.prepared.bind(
-            cx, problem.mesh, problem.boundary, &self.resolution, max_pairs,
+            cx,
+            problem.mesh,
+            problem.boundary,
+            &self.resolution,
+            max_pairs,
         )?;
-        contacts.compare_steady_goal_with_robin_feedback(
-            cx, problem, reference, approximate, linear, self.tolerance_w,
-            self.tolerance_w, regions, reference_points, approximate_values,
-            reference_feedback, weights, max_feedback_entries, max_pairs,
-        ).map_err(lower)
+        contacts
+            .compare_steady_goal_with_robin_feedback(
+                cx,
+                problem,
+                reference,
+                approximate,
+                linear,
+                self.tolerance_w,
+                self.tolerance_w,
+                regions,
+                reference_points,
+                approximate_values,
+                reference_feedback,
+                weights,
+                max_feedback_entries,
+                max_pairs,
+            )
+            .map_err(lower)
     }
 
     /// Preserve the original convection and radiation owners at both fields,
@@ -159,13 +210,31 @@ impl Retained {
     ) -> Result<fs_conduction::adjoint::DiscreteGoalComparison, SolveRefusal> {
         let max_pairs = self.resolution.pairs.len();
         let contacts = self.prepared.bind(
-            cx, problem.mesh, problem.boundary, &self.resolution, max_pairs,
+            cx,
+            problem.mesh,
+            problem.boundary,
+            &self.resolution,
+            max_pairs,
         )?;
-        contacts.compare_steady_goal_with_ambient_radiation(
-            cx, problem, reference, approximate, linear, self.tolerance_w,
-            self.tolerance_w, regions, reference_points, approximate_values,
-            reference_feedback, patches, weights, max_feedback_entries, max_pairs,
-        ).map_err(lower)
+        contacts
+            .compare_steady_goal_with_ambient_radiation(
+                cx,
+                problem,
+                reference,
+                approximate,
+                linear,
+                self.tolerance_w,
+                self.tolerance_w,
+                regions,
+                reference_points,
+                approximate_values,
+                reference_feedback,
+                patches,
+                weights,
+                max_feedback_entries,
+                max_pairs,
+            )
+            .map_err(lower)
     }
 
     /// Re-solve reflected exchange at both fields and keep its complete flux
@@ -189,14 +258,32 @@ impl Retained {
     ) -> Result<fs_conduction::adjoint::DiscreteGoalComparison, SolveRefusal> {
         let max_pairs = self.resolution.pairs.len();
         let contacts = self.prepared.bind(
-            cx, problem.mesh, problem.boundary, &self.resolution, max_pairs,
+            cx,
+            problem.mesh,
+            problem.boundary,
+            &self.resolution,
+            max_pairs,
         )?;
-        contacts.compare_steady_goal_with_gray_diffuse_enclosure(
-            cx, problem, reference, approximate, linear, self.tolerance_w,
-            self.tolerance_w, regions, reference_points, approximate_values,
-            reference_feedback, enclosure, heat_tolerance_w, weights,
-            max_feedback_entries, max_pairs,
-        ).map_err(lower)
+        contacts
+            .compare_steady_goal_with_gray_diffuse_enclosure(
+                cx,
+                problem,
+                reference,
+                approximate,
+                linear,
+                self.tolerance_w,
+                self.tolerance_w,
+                regions,
+                reference_points,
+                approximate_values,
+                reference_feedback,
+                enclosure,
+                heat_tolerance_w,
+                weights,
+                max_feedback_entries,
+                max_pairs,
+            )
+            .map_err(lower)
     }
 
     /// The external black bath has no solid node; only physical-surface loads
@@ -221,14 +308,33 @@ impl Retained {
     ) -> Result<fs_conduction::adjoint::DiscreteGoalComparison, SolveRefusal> {
         let max_pairs = self.resolution.pairs.len();
         let contacts = self.prepared.bind(
-            cx, problem.mesh, problem.boundary, &self.resolution, max_pairs,
+            cx,
+            problem.mesh,
+            problem.boundary,
+            &self.resolution,
+            max_pairs,
         )?;
-        contacts.compare_steady_goal_with_open_gray_diffuse_enclosure(
-            cx, problem, reference, approximate, linear, self.tolerance_w,
-            self.tolerance_w, regions, reference_points, approximate_values,
-            reference_feedback, enclosure, ambient_temperature_k, heat_tolerance_w,
-            weights, max_feedback_entries, max_pairs,
-        ).map_err(lower)
+        contacts
+            .compare_steady_goal_with_open_gray_diffuse_enclosure(
+                cx,
+                problem,
+                reference,
+                approximate,
+                linear,
+                self.tolerance_w,
+                self.tolerance_w,
+                regions,
+                reference_points,
+                approximate_values,
+                reference_feedback,
+                enclosure,
+                ambient_temperature_k,
+                heat_tolerance_w,
+                weights,
+                max_feedback_entries,
+                max_pairs,
+            )
+            .map_err(lower)
     }
 }
 
@@ -522,8 +628,10 @@ mod tests {
                 "globally flat tables keep constant-contact compositions; other T tables stay conservative"
             );
             if let Some(prepared) = prepared {
-                assert!(!prepared.supports_coupled_newton(),
-                    "source surfaces must retain their fixed-point path");
+                assert!(
+                    !prepared.supports_coupled_newton(),
+                    "source surfaces must retain their fixed-point path"
+                );
             }
         }
     }
@@ -545,22 +653,36 @@ pub(super) fn admit(
     // The capacity owner differentiates the unchanged accepted R(T) endpoint.
     // Natural, air and mean-radiation feedback compose with that same owner.
     // Total enthalpy retains its own energetic history and full h tangent.
-    let trajectory_outputs = spec.outputs.iter().flatten()
+    let trajectory_outputs = spec
+        .outputs
+        .iter()
+        .flatten()
         .filter(|output| output.name.contains("adjoint"))
-        .all(|output| matches!(output.name.as_str(),
-            "temperature-final-adjoint" | "temperature-sampled-peak-adjoint"
-                | "temperature-final-material-adjoint" | "temperature-sampled-peak-material-adjoint"));
+        .all(|output| {
+            matches!(
+                output.name.as_str(),
+                "temperature-final-adjoint"
+                    | "temperature-sampled-peak-adjoint"
+                    | "temperature-final-material-adjoint"
+                    | "temperature-sampled-peak-material-adjoint"
+            )
+        });
     let capacity_adjoint = capacity_contact
-        && setup.radiation.as_ref().is_none_or(|row|
-            row.spatial_model != Some(fs_project::RadiationSpatialModel::Pointwise))
-        && setup.enclosure_radiation.as_ref().is_none_or(|row|
-            row.spatial_model != Some(fs_project::RadiationSpatialModel::Pointwise))
+        && setup.radiation.as_ref().is_none_or(|row| {
+            row.spatial_model != Some(fs_project::RadiationSpatialModel::Pointwise)
+        })
+        && setup.enclosure_radiation.as_ref().is_none_or(|row| {
+            row.spatial_model != Some(fs_project::RadiationSpatialModel::Pointwise)
+        })
         && trajectory_outputs;
-    let enthalpy_adjoint = enthalpy_contact && trajectory_outputs
-        && setup.radiation.as_ref().is_none_or(|row|
-            row.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise))
-        && setup.enclosure_radiation.as_ref().is_none_or(|row|
-            row.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise));
+    let enthalpy_adjoint = enthalpy_contact
+        && trajectory_outputs
+        && setup.radiation.as_ref().is_none_or(|row| {
+            row.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise)
+        })
+        && setup.enclosure_radiation.as_ref().is_none_or(|row| {
+            row.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise)
+        });
     let trajectory_adjoint = capacity_adjoint || enthalpy_adjoint;
     let unsupported_transient = transient.is_some()
         && !trajectory_adjoint
@@ -575,21 +697,30 @@ pub(super) fn admit(
     // Total enthalpy has a distinct owner that differentiates local P1
     // emission and enclosure reflection inside the same contact/storage state.
     let unsupported_radiation = setup.radiation.as_ref().is_some_and(|declaration| {
-        let pointwise = declaration.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise);
+        let pointwise =
+            declaration.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise);
         pointwise != enthalpy_contact
-    }) || setup.enclosure_radiation.as_ref().is_some_and(|declaration| {
-        let pointwise = declaration.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise);
-        !((enthalpy_contact && pointwise)
-            || (!pointwise && (transient.is_none() || capacity_contact)))
-    });
+    }) || setup.enclosure_radiation.as_ref().is_some_and(
+        |declaration| {
+            let pointwise =
+                declaration.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise);
+            !((enthalpy_contact && pointwise)
+                || (!pointwise && (transient.is_none() || capacity_contact)))
+        },
+    );
     let unsupported_adjoint = adjoint && transient.is_some() && !trajectory_adjoint;
-    let adaptive = spec.solver.as_ref()
+    let adaptive = spec
+        .solver
+        .as_ref()
         .is_some_and(|solver| solver.fidelity == super::SOLVER_FIDELITY_ADAPTIVE);
-    let unsupported_adaptive = adaptive && (transient.is_some()
-        || setup.enclosure_radiation.as_ref().is_some_and(|row|
-            row.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise))
-        || setup.radiation.as_ref().is_some_and(|row|
-            row.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise)));
+    let unsupported_adaptive = adaptive
+        && (transient.is_some()
+            || setup.enclosure_radiation.as_ref().is_some_and(|row| {
+                row.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise)
+            })
+            || setup.radiation.as_ref().is_some_and(|row| {
+                row.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise)
+            }));
     if unsupported_adaptive {
         return Err(conduction_error(
             "cli-solve-conduction-contact-composition",
@@ -597,11 +728,7 @@ pub(super) fn admit(
             "use an admitted steady boundary composition or base/uniform-ladder fidelity for transient storage; do not freeze the contact or boundary laws",
         ));
     }
-    if unsupported_transient
-        || unsupported_radiation
-        || unsupported_adjoint
-        || mean_bound
-    {
+    if unsupported_transient || unsupported_radiation || unsupported_adjoint || mean_bound {
         return Err(conduction_error(
             "cli-solve-conduction-contact-composition",
             "temperature-varying native contact admits steady base/uniform-ladder solves with prescribed, natural or airflow convection and optional area-mean ambient or closed/open enclosure radiation, or capacity/total-enthalpy transient solves with prescribed, scheduled, natural or transported-air boundaries; capacity also admits area-mean ambient and closed/open enclosure radiation, while total enthalpy admits pointwise ambient/enclosure radiation. Selected-node and regional volume-mean adjoints admit steady prescribed, natural or transported-air boundaries with optional area-mean ambient or closed/open enclosure radiation, whole-law contact controls and prescribed-temperature controls. Capacity final/sampled-peak adjoints and their explicit material-control reports admit prescribed, scheduled, natural and transported-air boundaries with optional area-mean ambient or closed/open enclosure radiation. Total-enthalpy final/sampled-peak adjoints admit prescribed, scheduled, natural or transported-air boundaries with optional pointwise ambient or closed/open enclosure radiation; this requested composition needs additional complete contact feedback",
@@ -676,15 +803,7 @@ impl Prepared {
                 .map_err(lower)?,
             );
         }
-        TemperatureContacts::new(
-            cx,
-            mesh,
-            boundary,
-            Vec::new(),
-            laws,
-            max_pairs,
-        )
-        .map_err(lower)
+        TemperatureContacts::new(cx, mesh, boundary, Vec::new(), laws, max_pairs).map_err(lower)
     }
 
     pub(super) fn solve(
@@ -704,8 +823,8 @@ impl Prepared {
         let tolerance = watt_tolerance(cx, problem.mesh, problem.source, &config)?;
         if let Some(radiation) = radiation {
             return radiation::solve(
-                cx, self, problem, &contacts, &initial, &config,
-                tolerance, max_pairs, radiation, work,
+                cx, self, problem, &contacts, &initial, &config, tolerance, max_pairs, radiation,
+                work,
             );
         }
         if newton::supported(self, &config) {
@@ -734,17 +853,24 @@ impl Prepared {
 /// This performs the same bounded source integration as the primal and does
 /// not execute a thermal response or replace the final physical residual gate.
 pub(super) fn watt_tolerance(
-    cx: &Cx<'_>, mesh: &ConductionMesh, source: &fs_conduction::ScalarField,
+    cx: &Cx<'_>,
+    mesh: &ConductionMesh,
+    source: &fs_conduction::ScalarField,
     config: &SolveConfig,
 ) -> Result<f64, SolveRefusal> {
     let mut power_scale = 0.0;
     for (element, tet) in mesh.complex().tets.iter().enumerate() {
-        if element % 256 == 0 { poll(cx)?; }
-        let nodal = tet.iter().map(|&vertex| source.at(vertex as usize).abs()).sum::<f64>();
+        if element % 256 == 0 {
+            poll(cx)?;
+        }
+        let nodal = tet
+            .iter()
+            .map(|&vertex| source.at(vertex as usize).abs())
+            .sum::<f64>();
         power_scale += mesh.element_volume(element) * nodal / 4.0;
     }
-    let tolerance = (config.stop.residual_rtol * power_scale.max(1.0))
-        .max(config.stop.residual_atol);
+    let tolerance =
+        (config.stop.residual_rtol * power_scale.max(1.0)).max(config.stop.residual_atol);
     if !tolerance.is_finite() || tolerance <= 0.0 {
         return Err(bad("contact watt allowance is not positive and finite"));
     }
@@ -759,12 +885,15 @@ fn picard_controls(mut config: SolveConfig, tolerance: f64) -> (SolveConfig, Ste
     config.stop.residual_rtol = config.stop.residual_rtol.min(1e-13);
     config.stop.residual_atol = tolerance * 0.01;
     config.linear.tolerance = config.linear.tolerance.min(1e-13);
-    (config, SteadyContactConfig {
-        max_iterations: MAX_RESPONSES,
-        relaxation: 0.5,
-        residual_tolerance_w: tolerance,
-        energy_tolerance_w: tolerance,
-    })
+    (
+        config,
+        SteadyContactConfig {
+            max_iterations: MAX_RESPONSES,
+            relaxation: 0.5,
+            residual_tolerance_w: tolerance,
+            energy_tolerance_w: tolerance,
+        },
+    )
 }
 
 /// Publish the original bounded contact response after the physical owner has

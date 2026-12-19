@@ -72,7 +72,9 @@ pub(in crate::cht_command) fn parse(
     let basis = match value.get("basis") {
         None => {
             if value.get("pressure_axis").is_some() {
-                return Err(bad("fluid_enthalpy.pressure_axis requires basis isobaric-cp"));
+                return Err(bad(
+                    "fluid_enthalpy.pressure_axis requires basis isobaric-cp",
+                ));
             }
             Basis::Existing
         }
@@ -81,14 +83,20 @@ pub(in crate::cht_command) fn parse(
                 FluidSource::Liquid { .. } => Some(super::string(value, "pressure_axis")?.into()),
                 FluidSource::Gas { .. } => {
                     if value.get("pressure_axis").is_some() {
-                        return Err(bad("gas isobaric-cp retains its original pressure; pressure_axis is only for liquid cards"));
+                        return Err(bad(
+                            "gas isobaric-cp retains its original pressure; pressure_axis is only for liquid cards",
+                        ));
                     }
                     None
                 }
             };
             Basis::IsobaricCp { pressure_axis }
         }
-        Some(_) => return Err(bad("fluid_enthalpy.basis must be isobaric-cp when specified")),
+        Some(_) => {
+            return Err(bad(
+                "fluid_enthalpy.basis must be isobaric-cp when specified",
+            ));
+        }
     };
     let number = |name| super::super::number(value, name, "fluid_enthalpy");
     let minimum_temperature_k = number("minimum_temperature_k")?;
@@ -96,21 +104,27 @@ pub(in crate::cht_command) fn parse(
     let maximum_flux_defect_w = number("maximum_flux_defect_w")?;
     let maximum_interpolation_error_j_kg = if matches!(basis, Basis::IsobaricCp { .. }) {
         if value.get("maximum_interpolation_error_j_kg").is_some() {
-            return Err(bad("isobaric-cp uses the exact original Cp integral; no interpolation-error field applies"));
+            return Err(bad(
+                "isobaric-cp uses the exact original Cp integral; no interpolation-error field applies",
+            ));
         }
         None
-    } else { match source {
-        FluidSource::Liquid { .. } => value.get("maximum_interpolation_error_j_kg")
-            .map(|_| number("maximum_interpolation_error_j_kg")).transpose()?,
-        FluidSource::Gas { .. } => {
-            if value.get("maximum_interpolation_error_j_kg").is_some() {
-                return Err(bad(
-                    "gas fluid_enthalpy uses its original analytic caloric law; no interpolation-error field applies",
-                ));
+    } else {
+        match source {
+            FluidSource::Liquid { .. } => value
+                .get("maximum_interpolation_error_j_kg")
+                .map(|_| number("maximum_interpolation_error_j_kg"))
+                .transpose()?,
+            FluidSource::Gas { .. } => {
+                if value.get("maximum_interpolation_error_j_kg").is_some() {
+                    return Err(bad(
+                        "gas fluid_enthalpy uses its original analytic caloric law; no interpolation-error field applies",
+                    ));
+                }
+                None
             }
-            None
         }
-    }};
+    };
     let reference = source
         .evolving_reference_temperature()
         .expect("evolving source admitted");
@@ -246,7 +260,8 @@ impl Input {
                     law.admit_caloric_interval(
                         Temperature::new(self.minimum_temperature_k),
                         Temperature::new(self.maximum_temperature_k),
-                    ).map_err(|error| bad(error.to_string()))?;
+                    )
+                    .map_err(|error| bad(error.to_string()))?;
                 }
                 Source::Gas(law)
             }
@@ -264,43 +279,68 @@ impl Input {
                 let upper = point
                     .with(axis, self.maximum_temperature_k)
                     .map_err(|error| bad(error.to_string()))?;
-                if let Basis::IsobaricCp { pressure_axis: Some(pressure_axis) } = &self.basis {
-                    let cp = state.material().property(SPECIFIC_HEAT_CAPACITY_PROPERTY)
-                        .ok_or_else(|| bad("isobaric-cp requires the original resolved fluid Cp claim"))?;
+                if let Basis::IsobaricCp {
+                    pressure_axis: Some(pressure_axis),
+                } = &self.basis
+                {
+                    let cp = state
+                        .material()
+                        .property(SPECIFIC_HEAT_CAPACITY_PROPERTY)
+                        .ok_or_else(|| {
+                            bad("isobaric-cp requires the original resolved fluid Cp claim")
+                        })?;
                     let selected = cp.answer().receipt.selected;
-                    let claim = pack.card().claims().claim(selected)
-                        .ok_or_else(|| bad("original fluid Cp claim is missing from its retained card"))?;
-                    Source::IsobaricCp(IsobaricHeatCapacityLaw::try_new(
-                        pack.card(),
-                        IsobaricHeatCapacityQuery {
-                            specific_heat_cp: &claim.key,
-                            temperature_axis: axis,
-                            pressure_axis,
-                            lower: &lower,
-                            upper: &upper,
-                            selection: ClaimSelection::Pinned(selected),
-                        },
-                        fluid.evolving_reference_temperature().expect("evolving fluid admitted"),
-                    ).map_err(|error| bad(error.to_string()))?)
+                    let claim = pack.card().claims().claim(selected).ok_or_else(|| {
+                        bad("original fluid Cp claim is missing from its retained card")
+                    })?;
+                    Source::IsobaricCp(
+                        IsobaricHeatCapacityLaw::try_new(
+                            pack.card(),
+                            IsobaricHeatCapacityQuery {
+                                specific_heat_cp: &claim.key,
+                                temperature_axis: axis,
+                                pressure_axis,
+                                lower: &lower,
+                                upper: &upper,
+                                selection: ClaimSelection::Pinned(selected),
+                            },
+                            fluid
+                                .evolving_reference_temperature()
+                                .expect("evolving fluid admitted"),
+                        )
+                        .map_err(|error| bad(error.to_string()))?,
+                    )
                 } else {
-                let heat_capacity = PropertyKey::new(
-                    SPECIFIC_HEAT_CAPACITY_PROPERTY, SPECIFIC_HEAT_CAPACITY_DIMS,
-                );
-                let density = PropertyKey::new(DENSITY_PROPERTY, Density::DIMS);
-                let query = HeatCapacitySourceQuery {
-                    heat_capacity: &heat_capacity, density: &density,
-                    temperature_axis: axis, lower: &lower, upper: &upper,
-                    selection: SelectionPolicy::SingleClaimOnly,
-                };
-                let curve = match self.maximum_interpolation_error_j_kg {
-                    Some(tolerance) => ResolvedHeatCapacityCurve::try_new(
-                        pack.card(), query, SolidLiquidPhase::Liquid, 0.0, tolerance,
-                    ),
-                    None => ResolvedHeatCapacityCurve::try_new_exact(
-                        pack.card(), query, SolidLiquidPhase::Liquid, 0.0,
-                    ),
-                }.map_err(|error| bad(error.to_string()))?;
-                Source::Liquid(curve)
+                    let heat_capacity = PropertyKey::new(
+                        SPECIFIC_HEAT_CAPACITY_PROPERTY,
+                        SPECIFIC_HEAT_CAPACITY_DIMS,
+                    );
+                    let density = PropertyKey::new(DENSITY_PROPERTY, Density::DIMS);
+                    let query = HeatCapacitySourceQuery {
+                        heat_capacity: &heat_capacity,
+                        density: &density,
+                        temperature_axis: axis,
+                        lower: &lower,
+                        upper: &upper,
+                        selection: SelectionPolicy::SingleClaimOnly,
+                    };
+                    let curve = match self.maximum_interpolation_error_j_kg {
+                        Some(tolerance) => ResolvedHeatCapacityCurve::try_new(
+                            pack.card(),
+                            query,
+                            SolidLiquidPhase::Liquid,
+                            0.0,
+                            tolerance,
+                        ),
+                        None => ResolvedHeatCapacityCurve::try_new_exact(
+                            pack.card(),
+                            query,
+                            SolidLiquidPhase::Liquid,
+                            0.0,
+                        ),
+                    }
+                    .map_err(|error| bad(error.to_string()))?;
+                    Source::Liquid(curve)
                 }
             }
             _ => {
@@ -389,15 +429,23 @@ impl Bound<'_> {
         let advection = match scheme {
             ConvectionScheme::Upwind => "source-enthalpy-first-order-upwind",
             ConvectionScheme::EnthalpyMinmod => "source-enthalpy-minmod",
-            _ => return Err(bad("source-caloric report requires upwind or enthalpy-minmod transport")),
+            _ => {
+                return Err(bad(
+                    "source-caloric report requires upwind or enthalpy-minmod transport",
+                ));
+            }
         };
         let (identity, exact) = match &self.source {
             Source::Gas(law) => (
                 "null".into(), // Original gas receipts remain in material_inputs.
                 if matches!(self.input.basis, Basis::IsobaricCp { .. }) {
-                    format!(",\"basis\":\"isobaric-cp\",\"pressure_pa\":{}",
-                        number(law.reference().state().pressure)?)
-                } else { String::new() },
+                    format!(
+                        ",\"basis\":\"isobaric-cp\",\"pressure_pa\":{}",
+                        number(law.reference().state().pressure)?
+                    )
+                } else {
+                    String::new()
+                },
             ),
             Source::Liquid(law) => (
                 super::super::quote(&law.curve().identity().to_hex()),
@@ -405,8 +453,11 @@ impl Bound<'_> {
             ),
             Source::IsobaricCp(law) => (
                 "null".into(),
-                format!(",\"basis\":\"isobaric-cp\",\"caloric_identity\":{},\"pressure_pa\":{}",
-                    super::super::quote(&law.identity().to_hex()), number(law.pressure_pa())?),
+                format!(
+                    ",\"basis\":\"isobaric-cp\",\"caloric_identity\":{},\"pressure_pa\":{}",
+                    super::super::quote(&law.identity().to_hex()),
+                    number(law.pressure_pa())?
+                ),
             ),
         };
         let interpolation = self

@@ -132,7 +132,12 @@ pub(super) fn maximum_term(
     let requested_k = ALGEBRAIC_ACCURACY_FRACTION * accuracy_rel * scale_k;
     if !data.air_paths.is_empty() {
         return coupled::publication::polish_rung(
-            cx, solved, &vertices, memory_bytes, config, requested_k,
+            cx,
+            solved,
+            &vertices,
+            memory_bytes,
+            config,
+            requested_k,
         );
     }
     let (analysis, control_json, primal_iterations, control_summary, linear_work) = if requested_k

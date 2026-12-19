@@ -262,10 +262,13 @@ impl Config {
             newton,
             max_iterations,
             max_backtracks,
-            adaptive: schedule.get("adaptive").map(|value| {
-                let max_step_s = positive(get(schedule, "max_step_s")?, "max_step_s")?;
-                adaptive::Config::parse(value, max_step_s)
-            }).transpose()?,
+            adaptive: schedule
+                .get("adaptive")
+                .map(|value| {
+                    let max_step_s = positive(get(schedule, "max_step_s")?, "max_step_s")?;
+                    adaptive::Config::parse(value, max_step_s)
+                })
+                .transpose()?,
         };
         config.initial_temperatures()?;
         Ok(config)
@@ -589,98 +592,114 @@ fn advance(
             };
             let interfaces = request.contacts.as_ref().map(|c| &c.interfaces);
             // Neither a changed air reference nor a radiative trial advances h.
-            let (solid, states, heat, residual, energy) = if let Some(
-                radiation::EnthalpyControls::Ambient { patches, policy },
-            ) = &controls
-            {
-                let solved = engine
-                    .advance_with_ambient_radiation(
-                        cx,
-                        problem,
-                        interfaces,
-                        old_h,
-                        dt,
-                        step_config,
-                        patches,
-                        *policy,
+            let (solid, states, heat, residual, energy) =
+                if let Some(radiation::EnthalpyControls::Ambient { patches, policy }) = &controls {
+                    let solved = engine
+                        .advance_with_ambient_radiation(
+                            cx,
+                            problem,
+                            interfaces,
+                            old_h,
+                            dt,
+                            step_config,
+                            patches,
+                            *policy,
+                        )
+                        .map_err(producer)?;
+                    work.add(
+                        solved.radiation.iterations,
+                        solved.radiation.solid_iterations,
+                        solved.radiation.krylov_iterations,
+                    )?;
+                    let heat = radiation::EndpointHeat::from_enthalpy(&solved.radiation)?;
+                    let states = names
+                        .iter()
+                        .map(|name| {
+                            solved
+                                .convective_robin_fluxes
+                                .iter()
+                                .find(|row| row.region == *name)
+                                .map(SolidRegionState::from_robin_flux)
+                                .ok_or_else(|| bad("enthalpy lacks a network convection region"))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    (
+                        solved.conduction,
+                        states,
+                        Some(heat),
+                        solved.physical_residual_norm_j,
+                        solved.physical_energy_residual_j,
                     )
-                    .map_err(producer)?;
-                work.add(
-                    solved.radiation.iterations,
-                    solved.radiation.solid_iterations,
-                    solved.radiation.krylov_iterations,
-                )?;
-                let heat = radiation::EndpointHeat::from_enthalpy(&solved.radiation)?;
-                let states = names
-                    .iter()
-                    .map(|name| {
-                        solved
-                            .convective_robin_fluxes
-                            .iter()
-                            .find(|row| row.region == *name)
-                            .map(SolidRegionState::from_robin_flux)
-                            .ok_or_else(|| bad("enthalpy lacks a network convection region"))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                (
-                    solved.conduction,
-                    states,
-                    Some(heat),
-                    solved.physical_residual_norm_j,
-                    solved.physical_energy_residual_j,
-                )
-            } else if let Some(radiation::EnthalpyControls::Enclosure { model, policy }) = &controls {
-                let solved = engine
-                    .advance_with_enclosure_radiation(
-                        cx, problem, interfaces, old_h, dt, step_config, model, *policy,
+                } else if let Some(radiation::EnthalpyControls::Enclosure { model, policy }) =
+                    &controls
+                {
+                    let solved = engine
+                        .advance_with_enclosure_radiation(
+                            cx,
+                            problem,
+                            interfaces,
+                            old_h,
+                            dt,
+                            step_config,
+                            model,
+                            *policy,
+                        )
+                        .map_err(producer)?;
+                    work.add(
+                        solved.radiation.iterations,
+                        solved.radiation.solid_iterations,
+                        solved.radiation.krylov_iterations,
+                    )?;
+                    let heat = request
+                        .radiation
+                        .as_ref()
+                        .ok_or_else(|| bad("missing enthalpy enclosure policy"))?
+                        .enthalpy_enclosure_heat(&solved.radiation)?;
+                    let states = names
+                        .iter()
+                        .map(|name| {
+                            solved
+                                .convective_robin_fluxes
+                                .iter()
+                                .find(|row| row.region == *name)
+                                .map(SolidRegionState::from_robin_flux)
+                                .ok_or_else(|| {
+                                    bad("enthalpy enclosure lacks a network convection region")
+                                })
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    (
+                        solved.conduction,
+                        states,
+                        Some(heat),
+                        solved.physical_residual_norm_j,
+                        solved.physical_energy_residual_j,
                     )
-                    .map_err(producer)?;
-                work.add(
-                    solved.radiation.iterations,
-                    solved.radiation.solid_iterations,
-                    solved.radiation.krylov_iterations,
-                )?;
-                let heat = request.radiation.as_ref()
-                    .ok_or_else(|| bad("missing enthalpy enclosure policy"))?
-                    .enthalpy_enclosure_heat(&solved.radiation)?;
-                let states = names.iter().map(|name| {
-                    solved.convective_robin_fluxes.iter()
-                        .find(|row| row.region == *name)
-                        .map(SolidRegionState::from_robin_flux)
-                        .ok_or_else(|| bad("enthalpy enclosure lacks a network convection region"))
-                }).collect::<Result<Vec<_>>>()?;
-                (
-                    solved.conduction,
-                    states,
-                    Some(heat),
-                    solved.physical_residual_norm_j,
-                    solved.physical_energy_residual_j,
-                )
-            } else {
-                let solid = engine
-                    .advance(cx, problem, interfaces, old_h, dt, step_config)
-                    .map_err(producer)?;
-                let krylov = solid
-                    .newton
-                    .history
-                    .iter()
-                    .try_fold(0_usize, |sum, row| sum.checked_add(row.linear_iterations))
-                    .ok_or_else(|| budget("enthalpy Krylov work overflow"))?;
-                work.add(1, solid.newton.iterations, krylov)?;
-                let states = names
-                    .iter()
-                    .map(|name| {
-                        solid
-                            .robin_fluxes
-                            .iter()
-                            .find(|row| row.region == *name)
-                            .map(SolidRegionState::from_robin_flux)
-                            .ok_or_else(|| bad("enthalpy lacks a network convection region"))
-                    })
-                    .collect::<Result<Vec<_>>>()?;
-                let (residual, energy) = (solid.newton.residual_norm, solid.energy_residual_j);
-                (solid, states, None, residual, energy)
-            };
+                } else {
+                    let solid = engine
+                        .advance(cx, problem, interfaces, old_h, dt, step_config)
+                        .map_err(producer)?;
+                    let krylov = solid
+                        .newton
+                        .history
+                        .iter()
+                        .try_fold(0_usize, |sum, row| sum.checked_add(row.linear_iterations))
+                        .ok_or_else(|| budget("enthalpy Krylov work overflow"))?;
+                    work.add(1, solid.newton.iterations, krylov)?;
+                    let states = names
+                        .iter()
+                        .map(|name| {
+                            solid
+                                .robin_fluxes
+                                .iter()
+                                .find(|row| row.region == *name)
+                                .map(SolidRegionState::from_robin_flux)
+                                .ok_or_else(|| bad("enthalpy lacks a network convection region"))
+                        })
+                        .collect::<Result<Vec<_>>>()?;
+                    let (residual, energy) = (solid.newton.residual_norm, solid.energy_residual_j);
+                    (solid, states, None, residual, energy)
+                };
             last = Some((solid, heat, residual, energy));
             Ok(states)
         })();
@@ -826,13 +845,16 @@ fn simulate_cycle(
     let masses = engine.reference_nodal_masses_kg();
     // Schedule owns the active time controls, including immutable sizing
     // candidates. The storage owner supplies the required enthalpy tolerance.
-    let adaptive_policy = schedule.adaptive.map(|time| -> Result<adaptive::Config> {
-        let mut policy = config.adaptive.ok_or_else(|| bad(
-            "adaptive enthalpy requires absolute_specific_enthalpy_tolerance_j_kg",
-        ))?;
-        policy.time = time;
-        Ok(policy)
-    }).transpose()?;
+    let adaptive_policy = schedule
+        .adaptive
+        .map(|time| -> Result<adaptive::Config> {
+            let mut policy = config.adaptive.ok_or_else(|| {
+                bad("adaptive enthalpy requires absolute_specific_enthalpy_tolerance_j_kg")
+            })?;
+            policy.time = time;
+            Ok(policy)
+        })
+        .transpose()?;
     let mut h = initial_h.to_vec();
     let initial_temperature = config.temperatures(initial_h)?;
     let (initial, initial_vertex) = initial_objective(request, cx, &initial_temperature)?;
@@ -883,7 +905,9 @@ fn simulate_cycle(
         let mut step = 0_usize;
         // Explicit interval counts can refine the trial ceiling. A later
         // controller suggestion cannot silently coarsen that requested scale.
-        let trial_ceiling = schedule.max_step_s.min(interval.duration / interval.steps as f64);
+        let trial_ceiling = schedule
+            .max_step_s
+            .min(interval.duration / interval.steps as f64);
         let mut suggested = trial_ceiling;
         while time < end {
             poll(cx)?;
@@ -896,15 +920,25 @@ fn simulate_cycle(
                     return Err(bad("enthalpy endpoint time is not representable"));
                 }
                 let solved = advance(
-                    request, cx, config, engine, &network, &coefficients,
-                    old_h, &load.source, dt, &mut work,
+                    request,
+                    cx,
+                    config,
+                    engine,
+                    &network,
+                    &coefficients,
+                    old_h,
+                    &load.source,
+                    dt,
+                    &mut work,
                 )?;
                 for c in &derived {
                     c.check_direction(&solved.coupled.solid, request.limits.heat)?;
                 }
                 if let Some(expected) = load.expected_power_w {
                     if (solved.solid.source_w - expected).abs() > request.limits.heat {
-                        return Err(producer("enthalpy source disagrees with component workload"));
+                        return Err(producer(
+                            "enthalpy source disagrees with component workload",
+                        ));
                     }
                 }
                 Ok(solved)
@@ -912,8 +946,16 @@ fn simulate_cycle(
             let (samples, estimate) = if let Some(policy) = adaptive_policy {
                 let old_temperature = config.temperatures(&h)?;
                 let accepted = adaptive::step(
-                    cx, &h, &old_temperature, time, end, suggested, trial_ceiling,
-                    policy, &mut adaptive_stats, &mut trial,
+                    cx,
+                    &h,
+                    &old_temperature,
+                    time,
+                    end,
+                    suggested,
+                    trial_ceiling,
+                    policy,
+                    &mut adaptive_stats,
+                    &mut trial,
                 )?;
                 suggested = accepted.next_trial_s;
                 (Vec::from(accepted.samples), Some(accepted.error_ratio))
@@ -930,10 +972,11 @@ fn simulate_cycle(
             for (sample_index, (endpoint, solved)) in samples.into_iter().enumerate() {
                 let dt = finite(endpoint - time)?;
                 let radiation_w = solved.radiation.as_ref().map_or(0.0, |heat| heat.outward_w);
-                let state =
-                    request
-                        .objective
-                        .evaluate(cx, &solved.solid.temperature, &solved.coupled.solid)?;
+                let state = request.objective.evaluate(
+                    cx,
+                    &solved.solid.temperature,
+                    &solved.coupled.solid,
+                )?;
                 let active_tape = match recording.as_mut() {
                     Some((tape, offset)) => Some((&mut **tape, *offset)),
                     None => tape.as_mut().map(|tape| (tape, 0.0)),
@@ -954,7 +997,8 @@ fn simulate_cycle(
                     peak = state.value;
                     peak_time = endpoint;
                 }
-                if first_violation.is_none() && schedule.limit.is_some_and(|limit| state.value > limit)
+                if first_violation.is_none()
+                    && schedule.limit.is_some_and(|limit| state.value > limit)
                 {
                     first_violation = Some(endpoint);
                 }
@@ -1032,10 +1076,10 @@ fn simulate_cycle(
         return Err(producer("whole-window enthalpy energy gate failed"));
     }
     let fresh_defect = finite(stored - input + fresh_exhaust + radiative)?;
-    if request.recirculation.is_some()
-        && fresh_defect.abs() > finite(request.limits.heat * time)?
-    {
-        return Err(producer("whole-window enthalpy fresh/exhaust energy gate failed"));
+    if request.recirculation.is_some() && fresh_defect.abs() > finite(request.limits.heat * time)? {
+        return Err(producer(
+            "whole-window enthalpy fresh/exhaust energy gate failed",
+        ));
     }
     let (_, final_total) = summary(cx, config, masses, &h)?;
     let (adjoint, reconstruction_solves, design_gradient) = match tape {

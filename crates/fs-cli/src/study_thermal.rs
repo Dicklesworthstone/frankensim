@@ -286,7 +286,9 @@ impl PreparedStudy {
             .map_err(|error| format!("{}: {}", error.code, error.message))
     }
 
-    pub(super) fn source(&self) -> &str { &self.0.source }
+    pub(super) fn source(&self) -> &str {
+        &self.0.source
+    }
 
     pub(super) fn budget_limits(&self) -> (f64, u64) {
         (self.0.wall_s, self.0.memory_bytes)
@@ -297,11 +299,16 @@ impl PreparedStudy {
     }
 
     pub(super) fn check_budget(&self, text: Option<&str>) -> std::result::Result<(), String> {
-        budget(text).map(|_| ()).map_err(|error| format!("{}: {}", error.code, error.message))
+        budget(text)
+            .map(|_| ())
+            .map_err(|error| format!("{}: {}", error.code, error.message))
     }
 
     pub(super) fn run(
-        &self, ledger_path: &Path, override_text: Option<&str>, mode: OutputMode,
+        &self,
+        ledger_path: &Path,
+        override_text: Option<&str>,
+        mode: OutputMode,
     ) -> CommandOutput {
         match budget(override_text).and_then(|cap| start(&self.0, ledger_path, cap)) {
             Ok(out) => render_output(out, mode),
@@ -312,11 +319,19 @@ impl PreparedStudy {
 
 fn start(admitted: &Admitted, ledger_path: &Path, cap: Option<usize>) -> Result<Outcome> {
     let ledger = Ledger::open(
-        ledger_path.to_str()
+        ledger_path
+            .to_str()
             .ok_or_else(|| fail("cli-study-ledger-path", "ledger path is not UTF-8"))?,
     )?;
     let start = Instant::now();
-    drive(admitted, &ledger, cap, &CancelGate::new(), &|| start.elapsed().as_secs_f64(), None)
+    drive(
+        admitted,
+        &ledger,
+        cap,
+        &CancelGate::new(),
+        &|| start.elapsed().as_secs_f64(),
+        None,
+    )
 }
 
 pub(crate) fn study_path(
@@ -614,7 +629,10 @@ fn drive(
         }
         if advanced == StudyAdvance::Interrupted {
             let (wall, reason) = stopped.ok_or_else(|| {
-                fail("cli-study-control", "interrupted study has no terminal reason")
+                fail(
+                    "cli-study-control",
+                    "interrupted study has no terminal reason",
+                )
             })?;
             // The runner retained its previous accepted state. Publish that
             // state with the real terminal reason and charge, not a partial step.
@@ -1476,7 +1494,8 @@ mod tests {
             &CancelGate::new_clock_free(),
             &clock,
             None,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(out.status, "budget-exhausted");
         assert_eq!(ticks.get(), 4, "deadline is checked after the state solve");
         let saved = load(&ledger, &out.pointer).unwrap();
@@ -1497,8 +1516,13 @@ mod tests {
         .unwrap_err();
         assert_eq!(exhausted_resume.code, "cli-study-resume-budget");
         assert_eq!(exhausted_resume.exit, exit::BUDGET);
-        let initial = StudyRunner::new(design(&a.spec), a.config.clone()).unwrap().report();
-        assert_eq!(saved.value.str_field("trace_hash"), Some(initial.trace_hash.as_str()));
+        let initial = StudyRunner::new(design(&a.spec), a.config.clone())
+            .unwrap()
+            .report();
+        assert_eq!(
+            saved.value.str_field("trace_hash"),
+            Some(initial.trace_hash.as_str())
+        );
         let bytes = linked(&ledger, &saved.value, "report_json", "study-report-json").unwrap();
         let summary = JsonValue::parse(std::str::from_utf8(&bytes).unwrap()).unwrap();
         assert_eq!(summary.get("temperature_field"), Some(&JsonValue::Null));
@@ -1579,7 +1603,8 @@ mod tests {
                 &CancelGate::new_clock_free(),
                 &clock,
                 None,
-            ).unwrap_err();
+            )
+            .unwrap_err();
             assert_eq!(e.code, "cli-study-clock");
             assert!(e.message.contains("last durable checkpoint: study-"));
             assert_eq!(ledger.table_count("ops").unwrap(), 1);
@@ -1597,7 +1622,8 @@ mod tests {
             &CancelGate::new_clock_free(),
             &|| 0.0,
             None,
-        ).unwrap();
+        )
+        .unwrap();
         let checkpoint = load(&ledger, &partial.pointer).unwrap();
         let before = ledger.table_count("ops").unwrap();
         let ticks = Cell::new(0);
@@ -1613,7 +1639,8 @@ mod tests {
             &CancelGate::new_clock_free(),
             &clock,
             Some(&checkpoint),
-        ).unwrap_err();
+        )
+        .unwrap_err();
         assert_eq!(e.code, "cli-study-resume-budget");
         assert_eq!(e.exit, exit::BUDGET);
         assert!(e.message.contains(&partial.pointer));

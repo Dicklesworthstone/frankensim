@@ -17,10 +17,10 @@ use super::{Result, artifact, fail, quoted};
 // resolve beside model.rs, not under model/.
 #[path = "model/adjoint.rs"]
 mod adjoint;
-#[path = "model/prepared.rs"]
-mod prepared;
 #[path = "model/peak.rs"]
 pub(super) mod peak;
+#[path = "model/prepared.rs"]
+mod prepared;
 use crate::json_read::JsonValue as J;
 use crate::{
     CardPackKind, CardPackSet, GeometryImportLimits, RawCardPack, RawGeometryLibrary,
@@ -612,7 +612,10 @@ impl Model {
         // run's complete transient, never from another solve or the final QoI.
         let final_k = temperature_observation(&receipt, "temperature-max", region, scalar_outputs)?;
         let value_k = if self.bound.study().uses_sampled_peak() {
-            let conduction = sealed.stages.iter().find(|row| row.0 == "conduction")
+            let conduction = sealed
+                .stages
+                .iter()
+                .find(|row| row.0 == "conduction")
                 .and_then(|row| ContentHash::from_hex(&row.2))
                 .ok_or_else(|| invalid("peak sample lacks its sealed conduction receipt"))?;
             let bytes = artifact(ledger, conduction, "solve-stage-receipt", 4 * 1024 * 1024)?;

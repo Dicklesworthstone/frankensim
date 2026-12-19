@@ -17,8 +17,10 @@ pub(super) struct Recovery {
 }
 impl Recovery {
     pub(super) fn optimizer_finished(&self, spec: &Spec) -> bool {
-        matches!(self.optimization_status, "completed" | "no-feasible-descent")
-            || self.checkpoint.optimizer.work.iterations == spec.updates
+        matches!(
+            self.optimization_status,
+            "completed" | "no-feasible-descent"
+        ) || self.checkpoint.optimizer.work.iterations == spec.updates
     }
 }
 
@@ -93,8 +95,12 @@ pub(super) fn encode(
         .best_feasible_density
         .as_ref()
         .map_or_else(|| "null".into(), |v| format!("{v:?}"));
-    let refinement = state.refinement.as_ref().map_or_else(String::new,
-        |context| format!(",\"grid_refinement\":{}", context.json()));
+    let refinement = state
+        .refinement
+        .as_ref()
+        .map_or_else(String::new, |context| {
+            format!(",\"grid_refinement\":{}", context.json())
+        });
     format!(
         "{{\"schema\":{SCHEMA:?},\"study_id\":{:?},\"producer\":{:?},\"binding\":{:?},\"design\":{:?},\"iterations\":{:?},\"restoration_evaluations\":{},\"point\":{:?},\"best_feasible_density\":{best},\"sample\":{{\"objective\":{:.17e},\"constraint\":{:.17e},\"gradient\":{:?},\"constraint_gradient\":{:?}}},\"work\":{{\"iterations\":{},\"evaluations\":{},\"multiplier_updates\":{},\"rejected_trials\":{}}},\"multiplier\":{:.17e},\"penalty\":{:.17e},\"spectral_step\":{:.17e},\"inner_tolerance\":{:.17e},\"previous_violation\":{previous}{refinement}}}",
         spec.id.to_hex(),
@@ -164,45 +170,68 @@ fn gradient(report: &JsonValue, spec: &Spec) -> Result<AffineLoadSpaceGradientCh
 /// history. This prevents a retained mark list from silently changing which
 /// cells the resumed candidate enriches.
 fn verify_refinement_source(
-    spec: &Spec, ledger: &Ledger, old: &Loaded, producer: ContentHash,
+    spec: &Spec,
+    ledger: &Ledger,
+    old: &Loaded,
+    producer: ContentHash,
     context: &grid_refinement::Context,
 ) -> Result<()> {
-    let source = load(ledger, &format!("study-{}", context.source_receipt.to_hex()))?;
+    let source = load(
+        ledger,
+        &format!("study-{}", context.source_receipt.to_hex()),
+    )?;
     let receipt = &source.value;
-    let op = ledger.artifact_output_seal(&old.hash)?
+    let op = ledger
+        .artifact_output_seal(&old.hash)?
         .ok_or_else(|| invalid("unsealed refinement receipt"))?;
-    if source.hash == old.hash || !ledger.edge_exists(op, &source.hash, EdgeRole::In)?
+    if source.hash == old.hash
+        || !ledger.edge_exists(op, &source.hash, EdgeRole::In)?
         || receipt.str_field("driver") != Some(AFFINE_LOAD_SPACE3_DRIVER)
         || receipt.str_field("study_id") != Some(spec.id.to_hex().as_str())
         || receipt.str_field("producer") != Some(producer.to_hex().as_str())
-        || receipt.str_field("source") != Some(hash_bytes(spec.canonical.as_bytes()).to_hex().as_str())
+        || receipt.str_field("source")
+            != Some(hash_bytes(spec.canonical.as_bytes()).to_hex().as_str())
         || receipt.get("grid_refinement").is_some()
         || integer(receipt, "target_iterations")? != spec.updates
         || receipt.get("selected_feasible") != Some(&JsonValue::Bool(true))
-        || (context.uses_source_selection() && old.value.str_field("design") != receipt.str_field("design"))
+        || (context.uses_source_selection()
+            && old.value.str_field("design") != receipt.str_field("design"))
         || (!context.uses_source_selection()
             && old.value.str_field("design") != old.value.str_field("working_design"))
     {
-        return Err(invalid("refinement source, selection or original grid identity changed"));
+        return Err(invalid(
+            "refinement source, selection or original grid identity changed",
+        ));
     }
-    let report = document(&linked(ledger, receipt, "report_json", "study-report-json")?)?;
+    let report = document(&linked(
+        ledger,
+        receipt,
+        "report_json",
+        "study-report-json",
+    )?)?;
     let assessment = field(&report, "grid_assessment")?;
     let finished = match field(&report, "stop")?.str_field("reason") {
         Some("Converged") => true,
         Some("IterationLimit") => integer(receipt, "iterations_completed")? == spec.updates,
         _ => false,
     };
-    if !finished || report.get("selected_feasible") != Some(&JsonValue::Bool(true))
+    if !finished
+        || report.get("selected_feasible") != Some(&JsonValue::Bool(true))
         || assessment.str_field("status") != Some("checked")
         || assessment.get("passed") != Some(&JsonValue::Bool(false))
     {
-        return Err(invalid("refinement source is not a completed feasible unresolved grid endpoint"));
+        return Err(invalid(
+            "refinement source is not a completed feasible unresolved grid endpoint",
+        ));
     }
     let design = document(&linked(ledger, receipt, "design", "study-design")?)?;
-    let cells = field(field(&design, "selected")?, "cells")?.as_array()
+    let cells = field(field(&design, "selected")?, "cells")?
+        .as_array()
         .ok_or_else(|| invalid("missing source active cells"))?;
     if cells.is_empty() || cells.len() != context.source_marks.len() {
-        return Err(invalid("refinement marks do not cover the source active cells"));
+        return Err(invalid(
+            "refinement marks do not cover the source active cells",
+        ));
     }
     let tree = Octree3::uniform(spec.level as u8, spec.max_level as u8, spec.leaves)
         .map_err(|e| invalid(e.to_string()))?;
@@ -210,32 +239,58 @@ fn verify_refinement_source(
     let mut marks = Vec::with_capacity(cells.len());
     for cell in cells {
         if integer(cell, "level")? != spec.level as usize {
-            return Err(invalid("refinement source is not the original uniform grid"));
+            return Err(invalid(
+                "refinement source is not the original uniform grid",
+            ));
         }
-        let index = field(cell, "index")?.as_array()
-            .filter(|v| v.len() == 3).ok_or_else(|| invalid("invalid source cell index"))?;
+        let index = field(cell, "index")?
+            .as_array()
+            .filter(|v| v.len() == 3)
+            .ok_or_else(|| invalid("invalid source cell index"))?;
         let mut coordinates = [0u32; 3];
         for (coordinate, value) in coordinates.iter_mut().zip(index) {
-            *coordinate = value.as_f64().filter(|v| v.is_finite() && *v >= 0.0
-                && *v < (1u32 << spec.level) as f64 && v.fract() == 0.0)
-                .ok_or_else(|| invalid("invalid source cell coordinate"))? as u32;
+            *coordinate = value
+                .as_f64()
+                .filter(|v| {
+                    v.is_finite()
+                        && *v >= 0.0
+                        && *v < (1u32 << spec.level) as f64
+                        && v.fract() == 0.0
+                })
+                .ok_or_else(|| invalid("invalid source cell coordinate"))?
+                as u32;
         }
-        marks.push(background.iter().position(|leaf| leaf.index() == coordinates)
-            .ok_or_else(|| invalid("source cell is absent from original background"))?);
+        marks.push(
+            background
+                .iter()
+                .position(|leaf| leaf.index() == coordinates)
+                .ok_or_else(|| invalid("source cell is absent from original background"))?,
+        );
     }
     marks.sort_unstable();
     if marks != context.source_marks {
-        return Err(invalid("retained refinement marks changed the source topology"));
+        return Err(invalid(
+            "retained refinement marks changed the source topology",
+        ));
     }
     Ok(())
 }
 
-pub(super) fn recover(original: &Spec, ledger: &Ledger, old: &Loaded, producer: ContentHash) -> Result<Recovery> {
+pub(super) fn recover(
+    original: &Spec,
+    ledger: &Ledger,
+    old: &Loaded,
+    producer: ContentHash,
+) -> Result<Recovery> {
     let receipt = &old.value;
     let refinement = grid_refinement::Context::read(original, receipt)?;
     let effective = grid_refinement::effective_spec(original, refinement.as_ref())?;
     let spec = &effective;
-    let design_key = if refinement.is_some() { "working_design" } else { "design" };
+    let design_key = if refinement.is_some() {
+        "working_design"
+    } else {
+        "design"
+    };
     if receipt.str_field("resume_mode") != Some(MODE)
         || receipt.get("resume_supported") != Some(&JsonValue::Bool(true))
     {
@@ -277,10 +332,14 @@ pub(super) fn recover(original: &Spec, ledger: &Ledger, old: &Loaded, producer: 
     }
     // Validate the same sealed working artifact that the native checkpoint
     // binds. The public source design may belong to a different grid.
-    let design_hash = receipt.str_field(design_key).and_then(ContentHash::from_hex)
+    let design_hash = receipt
+        .str_field(design_key)
+        .and_then(ContentHash::from_hex)
         .ok_or_else(|| invalid("missing retained working design"))?;
     if !ledger.edge_exists(op, &design_hash, EdgeRole::Out)? {
-        return Err(invalid("working design is not an output of the checkpoint operation"));
+        return Err(invalid(
+            "working design is not an output of the checkpoint operation",
+        ));
     }
     linked(ledger, receipt, design_key, "study-design")?;
     if let Some(context) = &refinement {
@@ -345,10 +404,15 @@ pub(super) fn recover(original: &Spec, ledger: &Ledger, old: &Loaded, producer: 
         "study-report-json",
     )?)?;
     if grid_refinement::Context::read(original, &report)? != refinement {
-        return Err(invalid("retained report and checkpoint grid contexts disagree"));
+        return Err(invalid(
+            "retained report and checkpoint grid contexts disagree",
+        ));
     }
-    let optimization_status = status(receipt.str_field("optimization_status")
-        .or_else(|| receipt.str_field("status")))?;
+    let optimization_status = status(
+        receipt
+            .str_field("optimization_status")
+            .or_else(|| receipt.str_field("status")),
+    )?;
     let optimizer_stop = match field(&report, "stop")?.str_field("reason") {
         Some("Converged") => Some(ProjectedAlStop::Converged),
         Some("IterationLimit") => Some(ProjectedAlStop::IterationLimit),
@@ -360,9 +424,13 @@ pub(super) fn recover(original: &Spec, ledger: &Ledger, old: &Loaded, producer: 
         _ => return Err(invalid("unknown retained optimizer stop")),
     };
     if optimization_status == "grid-unresolved"
-        || report.str_field("optimization_status").is_some_and(|s| s != optimization_status)
+        || report
+            .str_field("optimization_status")
+            .is_some_and(|s| s != optimization_status)
     {
-        return Err(invalid("retained optimizer and assessment termination disagree"));
+        return Err(invalid(
+            "retained optimizer and assessment termination disagree",
+        ));
     }
     let assessment_checked = if spec.affine_grid_assessment.is_some() {
         match field(&report, "grid_assessment")?.str_field("status") {
@@ -370,7 +438,9 @@ pub(super) fn recover(original: &Spec, ledger: &Ledger, old: &Loaded, producer: 
             Some("pending" | "budget-exhausted" | "cancelled" | "numerical-failure") => false,
             _ => return Err(invalid("missing or unknown grid-assessment status")),
         }
-    } else { false };
+    } else {
+        false
+    };
     let gradient_check = gradient(&report, spec)?;
     let rows = document(&linked(ledger, receipt, "iterations", "study-iterations")?)?;
     if rows.str_field("schema") != Some("sdf3-affine-load-space-iterations.v1") {
@@ -413,7 +483,14 @@ pub(super) fn recover(original: &Spec, ledger: &Ledger, old: &Loaded, producer: 
     };
     let spent = Spent::read_attested(ledger, &old.hash, receipt)?;
     spent.validate(spec)?;
-    Ok(Recovery { checkpoint, spent, optimization_status, optimizer_stop, assessment_checked, refinement })
+    Ok(Recovery {
+        checkpoint,
+        spent,
+        optimization_status,
+        optimizer_stop,
+        assessment_checked,
+        refinement,
+    })
 }
 
 pub(super) fn drive(

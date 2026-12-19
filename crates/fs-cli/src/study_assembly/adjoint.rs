@@ -1157,10 +1157,7 @@ impl fs_ad::revolve::SnapshotStore<Vec<f64>> for LedgerSnapshotStore<'_> {
     }
 
     fn read(&mut self, key: u64) -> Vec<f64> {
-        let hash = self
-            .keys
-            .get(&key)
-            .expect("ledger snapshot key present");
+        let hash = self.keys.get(&key).expect("ledger snapshot key present");
         let bytes = self
             .ledger
             .get_artifact(hash)

@@ -22,8 +22,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fs_airflow::conjugate::{
-    AirPath, AirSegment, ConjugateConfig, ConjugateSolution, IqnIlsConfig,
-    Relaxation, SolidRegionState,
+    AirPath, AirSegment, ConjugateConfig, ConjugateSolution, IqnIlsConfig, Relaxation,
+    SolidRegionState,
 };
 use fs_airflow::graph::thermal::{ConjugateBranchesSolution, solve_conjugate_branches_iqn};
 use fs_airflow::{AirflowError, OperatingPoint};
@@ -136,7 +136,10 @@ fn order_laws(laws: &mut [AirflowLaw]) -> Result<(), SolveRefusal> {
         if !targets.insert(law.target.as_str()) {
             return Err(conduction_error(
                 "cli-solve-conduction-airflow-target",
-                format!("airflow target `{}` is owned by more than one law", law.target),
+                format!(
+                    "airflow target `{}` is owned by more than one law",
+                    law.target
+                ),
                 "assign each solid Robin target to exactly one branch and segment",
             ));
         }
@@ -164,8 +167,10 @@ fn order_laws(laws: &mut [AirflowLaw]) -> Result<(), SolveRefusal> {
                 "cli-solve-conduction-airflow-inlet",
                 format!(
                     "airflow convection on `{}` declares inlet {} K while `{}` declares {} K on the same branch",
-                    pair[0].target, pair[0].inlet_temperature_k,
-                    pair[1].target, pair[1].inlet_temperature_k
+                    pair[0].target,
+                    pair[0].inlet_temperature_k,
+                    pair[1].target,
+                    pair[1].inlet_temperature_k
                 ),
                 "one branch has one inlet temperature; declare it identically on every law of the branch",
             ));
@@ -224,19 +229,27 @@ pub(super) struct ConjugatePath {
 impl ConjugatePath {
     /// Physical branch identities in the same order as `air_paths`.
     pub(super) fn branch_names(&self) -> Vec<&str> {
-        self.branches.iter().map(|branch| branch.branch.as_str()).collect()
+        self.branches
+            .iter()
+            .map(|branch| branch.branch.as_str())
+            .collect()
     }
 
     /// Preserve the independently supplied paths in the same branch-major
     /// order as the solid's Robin rows for the coupled goal linearization.
     pub(super) fn air_paths(&self) -> Vec<AirPath> {
-        self.branches.iter().map(|branch| branch.air_path.clone()).collect()
+        self.branches
+            .iter()
+            .map(|branch| branch.air_path.clone())
+            .collect()
     }
 }
 
 pub(super) fn exchange_config(adaptive: bool) -> ConjugateConfig {
     let mut config = ConjugateConfig {
-        relaxation: Relaxation::Fixed { omega: CONJUGATE_STARTUP_OMEGA },
+        relaxation: Relaxation::Fixed {
+            omega: CONJUGATE_STARTUP_OMEGA,
+        },
         ..ConjugateConfig::default()
     };
     if adaptive {
@@ -247,9 +260,9 @@ pub(super) fn exchange_config(adaptive: bool) -> ConjugateConfig {
     config
 }
 
-pub(super) fn goal_config(linear: fs_conduction::LinearConfig)
-    -> fs_airflow::conjugate::goal::CoupledGoalConfig
-{
+pub(super) fn goal_config(
+    linear: fs_conduction::LinearConfig,
+) -> fs_airflow::conjugate::goal::CoupledGoalConfig {
     use fs_airflow::conjugate::goal::{CoupledGoalConfig, InterfaceSolveConfig};
     CoupledGoalConfig {
         solid: linear,
@@ -295,7 +308,11 @@ pub(super) fn derive_air_path(
             end += 1;
         }
         let branch = derive_branch(
-            &laws[start..end], operating, air_density_kg_m3, &wetted_area_m2, htc_scale,
+            &laws[start..end],
+            operating,
+            air_density_kg_m3,
+            &wetted_area_m2,
+            htc_scale,
         )?;
         segments.extend(branch.segments.iter().cloned());
         branches.push(branch);
@@ -363,7 +380,8 @@ fn derive_branch(
                 "cli-solve-conduction-airflow-card-domain",
                 format!(
                     "card `{}` evaluated outside its declared domain on `{}`",
-                    law.correlation.name(), law.target
+                    law.correlation.name(),
+                    law.target
                 ),
                 "the derivation never extrapolates a card; pick one whose domain covers the point",
             ));
@@ -378,7 +396,8 @@ fn derive_branch(
                     "cli-solve-conduction-airflow-card",
                     format!(
                         "card `{}` cannot lower Nu to a coefficient on `{}`: {error}",
-                        law.correlation.name(), law.target
+                        law.correlation.name(),
+                        law.target
                     ),
                     "report the card defect",
                 )
@@ -389,14 +408,20 @@ fn derive_branch(
         let wetted = wetted_area_m2(&law.target).ok_or_else(|| {
             conduction_error(
                 "cli-solve-conduction-airflow-area",
-                format!("airflow convection target `{}` owns no exterior face area", law.target),
+                format!(
+                    "airflow convection target `{}` owns no exterior face area",
+                    law.target
+                ),
                 "select a nonempty exterior face set for every airflow-convection target",
             )
         })?;
         if !(wetted.is_finite() && wetted > 0.0) {
             return Err(conduction_error(
                 "cli-solve-conduction-airflow-area",
-                format!("airflow convection target `{}` has wetted area {wetted} m^2", law.target),
+                format!(
+                    "airflow convection target `{}` has wetted area {wetted} m^2",
+                    law.target
+                ),
                 "the retained mesh must give every airflow target positive exterior area",
             ));
         }
@@ -414,7 +439,10 @@ fn derive_branch(
             Some(previous) if previous.to_bits() != this_mass_flow.to_bits() => {
                 return Err(conduction_error(
                     "cli-solve-conduction-airflow-handoff",
-                    format!("branch `{}` handed off two different flows to laws on the same path", law.branch),
+                    format!(
+                        "branch `{}` handed off two different flows to laws on the same path",
+                        law.branch
+                    ),
                     "report the driver defect; one branch has one solved flow",
                 ));
             }
@@ -423,7 +451,10 @@ fn derive_branch(
         air_segments.push(AirSegment::new(&law.target, wetted, htc).map_err(|error| {
             conduction_error(
                 "cli-solve-conduction-airflow-segment",
-                format!("air segment `{}` refused (area {wetted} m^2, h {htc} W/m^2K): {error}", law.target),
+                format!(
+                    "air segment `{}` refused (area {wetted} m^2, h {htc} W/m^2K): {error}",
+                    law.target
+                ),
                 "check the derived coefficient and the target's exterior area",
             )
         })?);
@@ -471,7 +502,8 @@ fn derive_branch(
 
 /// The solid callback consumes one coefficient/reference pair per target.
 pub(super) fn derived_coefficients(path: &ConjugatePath) -> BTreeMap<String, f64> {
-    path.segments.iter()
+    path.segments
+        .iter()
         .map(|segment| (segment.target.clone(), segment.htc_w_m2_k))
         .collect()
 }
@@ -504,20 +536,29 @@ pub(super) fn solve_steady_exchange(
 ) -> Result<SteadyExchange, SolveRefusal> {
     let mut config = exchange_config(adaptive);
     if let Some(watts) = contact_tolerance_w {
-        let invalid = || conduction_error(
-            "cli-solve-conduction-airflow-contact-tolerance",
-            "the contact watt target and airflow wall conductances must yield a finite positive reference-temperature tolerance",
-            "retain a positive physical contact target and finite positive coefficients and wetted areas",
-        );
-        if !(watts.is_finite() && watts > 0.0) { return Err(invalid()); }
+        let invalid = || {
+            conduction_error(
+                "cli-solve-conduction-airflow-contact-tolerance",
+                "the contact watt target and airflow wall conductances must yield a finite positive reference-temperature tolerance",
+                "retain a positive physical contact target and finite positive coefficients and wetted areas",
+            )
+        };
+        if !(watts.is_finite() && watts > 0.0) {
+            return Err(invalid());
+        }
         let conductance = path.segments.iter().try_fold(0.0_f64, |total, segment| {
             let h = segment.htc_w_m2_k;
             let area = segment.wetted_area_m2;
             let local = h * area;
             let next = total + local;
-            if [h, area, local, next].iter().all(|value| value.is_finite() && *value > 0.0) {
+            if [h, area, local, next]
+                .iter()
+                .all(|value| value.is_finite() && *value > 0.0)
+            {
                 Ok(next)
-            } else { Err(invalid()) }
+            } else {
+                Err(invalid())
+            }
         })?;
         // A reference change contributes at most sum(h*A)*delta_T to the
         // original solid load. Reserve one quarter of the physical watt gate
@@ -526,16 +567,29 @@ pub(super) fn solve_steady_exchange(
         if !(temperature_tolerance_k.is_finite() && temperature_tolerance_k > 0.0) {
             return Err(invalid());
         }
-        config.temperature_tolerance_k = config.temperature_tolerance_k.min(temperature_tolerance_k);
+        config.temperature_tolerance_k =
+            config.temperature_tolerance_k.min(temperature_tolerance_k);
     }
     let coefficients = derived_coefficients(path);
-    let path_targets: BTreeSet<&str> = path.segments.iter()
-        .map(|segment| segment.target.as_str()).collect();
+    let path_targets: BTreeSet<&str> = path
+        .segments
+        .iter()
+        .map(|segment| segment.target.as_str())
+        .collect();
     let mut solid_solves = 0usize;
     let outcome = run_exchange_with_config(cx, path, config, |_, references| {
-        let derived = references.iter().map(|(target, reference)| {
-            (target.clone(), (coefficients.get(target).copied().unwrap_or(f64::NAN), *reference))
-        }).collect();
+        let derived = references
+            .iter()
+            .map(|(target, reference)| {
+                (
+                    target.clone(),
+                    (
+                        coefficients.get(target).copied().unwrap_or(f64::NAN),
+                        *reference,
+                    ),
+                )
+            })
+            .collect();
         let solution = solve(&derived)?;
         solid_solves += 1;
         path.segments.iter().map(|segment| {
@@ -549,20 +603,27 @@ pub(super) fn solve_steady_exchange(
                 ))
         }).collect()
     })?;
-    let derived = path.segments.iter()
+    let derived = path
+        .segments
+        .iter()
         .zip(outcome.solution.reference_temperatures_k.iter())
-        .map(|(segment, reference)| {
-            (segment.target.clone(), (segment.htc_w_m2_k, *reference))
-        }).collect();
+        .map(|(segment, reference)| (segment.target.clone(), (segment.htc_w_m2_k, *reference)))
+        .collect();
     let solid = solve(&derived)?;
     solid_solves += 1;
-    let off_path_w = solid.convective_robin_fluxes().iter()
+    let off_path_w = solid
+        .convective_robin_fluxes()
+        .iter()
         .filter(|flux| !path_targets.contains(flux.region.as_str()))
-        .map(|flux| flux.heat_rate_w).sum();
-    let outcome = cross_check_decomposition(
-        outcome, solid.convective_out_w(), off_path_w,
-    )?;
-    Ok(SteadyExchange { solid, outcome, derived, solid_solves })
+        .map(|flux| flux.heat_rate_w)
+        .sum();
+    let outcome = cross_check_decomposition(outcome, solid.convective_out_w(), off_path_w)?;
+    Ok(SteadyExchange {
+        solid,
+        outcome,
+        derived,
+        solid_solves,
+    })
 }
 
 /// One common solid callback per iteration, with every branch's Robin rows.
@@ -572,9 +633,7 @@ pub(super) fn run_exchange(
     cx: &Cx<'_>,
     path: &ConjugatePath,
     adaptive: bool,
-    solid: impl FnMut(
-        &Cx<'_>, &BTreeMap<String, f64>,
-    ) -> Result<Vec<SolidRegionState>, SolveRefusal>,
+    solid: impl FnMut(&Cx<'_>, &BTreeMap<String, f64>) -> Result<Vec<SolidRegionState>, SolveRefusal>,
 ) -> Result<ConjugateOutcome, SolveRefusal> {
     run_exchange_with_config(cx, path, exchange_config(adaptive), solid)
 }
@@ -586,25 +645,36 @@ pub(super) fn run_exchange_with_config(
     path: &ConjugatePath,
     config: ConjugateConfig,
     mut solid: impl FnMut(
-        &Cx<'_>, &BTreeMap<String, f64>,
+        &Cx<'_>,
+        &BTreeMap<String, f64>,
     ) -> Result<Vec<SolidRegionState>, SolveRefusal>,
 ) -> Result<ConjugateOutcome, SolveRefusal> {
     let mut stashed: Option<SolveRefusal> = None;
     let targets: Vec<String> = path.segments.iter().map(|s| s.target.clone()).collect();
     let air_paths = path.air_paths();
-    let result = solve_conjugate_branches_iqn(cx, &air_paths, &config, CONJUGATE_IQN_CONFIG, |cx, references| {
-        let by_target: BTreeMap<String, f64> = targets.iter().cloned()
-            .zip(references.iter().copied()).collect();
-        match solid(cx, &by_target) {
-            Ok(states) => Ok(states),
-            Err(refusal) => {
-                stashed = Some(refusal);
-                Err(AirflowError::Cancelled {
-                    iteration: 0, references_k: references.to_vec(),
-                })
+    let result = solve_conjugate_branches_iqn(
+        cx,
+        &air_paths,
+        &config,
+        CONJUGATE_IQN_CONFIG,
+        |cx, references| {
+            let by_target: BTreeMap<String, f64> = targets
+                .iter()
+                .cloned()
+                .zip(references.iter().copied())
+                .collect();
+            match solid(cx, &by_target) {
+                Ok(states) => Ok(states),
+                Err(refusal) => {
+                    stashed = Some(refusal);
+                    Err(AirflowError::Cancelled {
+                        iteration: 0,
+                        references_k: references.to_vec(),
+                    })
+                }
             }
-        }
-    });
+        },
+    );
     if let Some(refusal) = stashed {
         return Err(refusal);
     }
@@ -639,15 +709,29 @@ pub(super) fn run_exchange_with_config(
     // Signed heat cancellation must not make this threshold spuriously tiny.
     // The solver already enforced each branch's OWN region-level watt gate.
     let balance_tolerance_w = finite_total(
-        solution.branches.iter().map(|branch| branch_balance_tolerance(branch, &config)),
+        solution
+            .branches
+            .iter()
+            .map(|branch| branch_balance_tolerance(branch, &config)),
         "aggregate balance tolerance",
     )?;
-    Ok(ConjugateOutcome { solution, balance_tolerance_w, decomposition_residual_w: None, config })
+    Ok(ConjugateOutcome {
+        solution,
+        balance_tolerance_w,
+        decomposition_residual_w: None,
+        config,
+    })
 }
 
 fn branch_balance_tolerance(solution: &ConjugateSolution, config: &ConjugateConfig) -> f64 {
-    let scale = solution.balance.solid_total_w.abs().max(solution.balance.air_total_w.abs());
-    config.balance_tolerance_w.max(config.balance_relative_tolerance * scale)
+    let scale = solution
+        .balance
+        .solid_total_w
+        .abs()
+        .max(solution.balance.air_total_w.abs());
+    config
+        .balance_tolerance_w
+        .max(config.balance_relative_tolerance * scale)
 }
 
 /// Gate the final published solve's independently accumulated Robin total.
@@ -660,7 +744,11 @@ pub(super) fn cross_check_decomposition(
 ) -> Result<ConjugateOutcome, SolveRefusal> {
     let on_path = final_robin_out_total_w - final_robin_out_off_path_w;
     let solid_total = finite_total(
-        outcome.solution.branches.iter().map(|b| b.balance.solid_total_w),
+        outcome
+            .solution
+            .branches
+            .iter()
+            .map(|b| b.balance.solid_total_w),
         "aggregate solid heat rate",
     )?;
     let residual = solid_total - on_path;
@@ -676,7 +764,9 @@ pub(super) fn cross_check_decomposition(
     }
     outcome.decomposition_residual_w = Some(residual);
     if outcome.solution.branches.len() == 1 {
-        outcome.solution.branches[0].balance.decomposition_residual_w = Some(residual);
+        outcome.solution.branches[0]
+            .balance
+            .decomposition_residual_w = Some(residual);
     }
     Ok(outcome)
 }
@@ -704,7 +794,10 @@ fn acceleration_receipt_fragment() -> Result<String, SolveRefusal> {
     Ok(format!(
         "{{\"method\":\"iqn-ils\",\"scope\":\"all-branch-interfaces\",\"max_history\":{},\"relative_rank_tolerance\":{},\"fallback\":\"fixed\",\"fallback_omega\":{}}}",
         CONJUGATE_IQN_CONFIG.max_history,
-        num(CONJUGATE_IQN_CONFIG.relative_rank_tolerance, "IQN rank tolerance")?,
+        num(
+            CONJUGATE_IQN_CONFIG.relative_rank_tolerance,
+            "IQN rank tolerance"
+        )?,
         num(CONJUGATE_STARTUP_OMEGA, "IQN fallback omega")?,
     ))
 }
@@ -724,34 +817,61 @@ pub(super) fn receipt_fragment(
             "report the driver defect",
         ));
     }
-    let residual = outcome.decomposition_residual_w.ok_or_else(|| conduction_error(
-        "cli-solve-conduction-airflow-decomposition",
-        "the final shared-solid decomposition has not been checked",
-        "cross-check the final published conduction solve before rendering the receipt",
-    ))?;
+    let residual = outcome.decomposition_residual_w.ok_or_else(|| {
+        conduction_error(
+            "cli-solve-conduction-airflow-decomposition",
+            "the final shared-solid decomposition has not been checked",
+            "cross-check the final published conduction solve before rendering the receipt",
+        )
+    })?;
     if path.branches.len() == 1 {
         return branch_receipt_fragment(
-            &path.branches[0], &outcome.solution.branches[0],
-            outcome.balance_tolerance_w, Some(residual), CONJUGATE_NO_CLAIM,
+            &path.branches[0],
+            &outcome.solution.branches[0],
+            outcome.balance_tolerance_w,
+            Some(residual),
+            CONJUGATE_NO_CLAIM,
         );
     }
     let mut fragments = Vec::with_capacity(path.branches.len());
     for (branch, solution) in path.branches.iter().zip(&outcome.solution.branches) {
         fragments.push(branch_receipt_fragment(
-            branch, solution, branch_balance_tolerance(solution, &outcome.config), None, BRANCHES_NO_CLAIM,
+            branch,
+            solution,
+            branch_balance_tolerance(solution, &outcome.config),
+            None,
+            BRANCHES_NO_CLAIM,
         )?);
     }
-    let solid_total = finite_total(outcome.solution.branches.iter().map(|b| b.balance.solid_total_w), "solid_total_w")?;
-    let air_total = finite_total(outcome.solution.branches.iter().map(|b| b.balance.air_total_w), "air_total_w")?;
+    let solid_total = finite_total(
+        outcome
+            .solution
+            .branches
+            .iter()
+            .map(|b| b.balance.solid_total_w),
+        "solid_total_w",
+    )?;
+    let air_total = finite_total(
+        outcome
+            .solution
+            .branches
+            .iter()
+            .map(|b| b.balance.air_total_w),
+        "air_total_w",
+    )?;
     Ok(format!(
         "{{\"schema\":\"independent-branches-shared-solid-v1\",\"branch_count\":{},\"branches\":[{}],\"iterations\":{},\"solid_total_w\":{},\"air_total_w\":{},\"interface_imbalance_w\":{},\"decomposition_residual_w\":{},\"balance_tolerance_w\":{},\"acceleration\":{},\"authority\":{},\"no_claim\":{}}}",
-        path.branches.len(), fragments.join(","), outcome.solution.iterations,
-        num(solid_total, "solid_total_w")?, num(air_total, "air_total_w")?,
+        path.branches.len(),
+        fragments.join(","),
+        outcome.solution.iterations,
+        num(solid_total, "solid_total_w")?,
+        num(air_total, "air_total_w")?,
         num(solid_total - air_total, "interface_imbalance_w")?,
         num(residual, "decomposition_residual_w")?,
         num(outcome.balance_tolerance_w, "balance_tolerance_w")?,
         acceleration_receipt_fragment()?,
-        json_string(CONJUGATE_AUTHORITY), json_string(BRANCHES_NO_CLAIM),
+        json_string(CONJUGATE_AUTHORITY),
+        json_string(BRANCHES_NO_CLAIM),
     ))
 }
 
@@ -772,10 +892,15 @@ fn branch_receipt_fragment(
         ));
     }
     let mut segments = String::new();
-    for (index, (derivation, state)) in path.segments.iter()
-        .zip(solution.march.segments.iter()).enumerate()
+    for (index, (derivation, state)) in path
+        .segments
+        .iter()
+        .zip(solution.march.segments.iter())
+        .enumerate()
     {
-        if index > 0 { segments.push(','); }
+        if index > 0 {
+            segments.push(',');
+        }
         let balance = &solution.balance.regions[index];
         if state.region != derivation.target || balance.region != derivation.target {
             return Err(conduction_error(
@@ -807,21 +932,35 @@ fn branch_receipt_fragment(
     };
     Ok(format!(
         "{{\"branch\":{},\"path\":{},\"flow_m3_s\":{{\"lo\":{},\"mid\":{},\"hi\":{}}},\"air_density_kg_m3\":{},\"mass_flow_kg_s\":{},\"inlet_k\":{},\"outlet_k\":{},\"air_properties\":{{\"dynamic_viscosity_pa_s\":{},\"thermal_conductivity_w_m_k\":{},\"prandtl\":{},\"specific_heat_j_kg_k\":{},\"source\":{}}},\"segments\":[{}],\"iterations\":{},\"solid_total_w\":{},\"air_total_w\":{},\"interface_imbalance_w\":{},\"max_region_imbalance_w\":{},\"worst_recorded_imbalance_w\":{},\"decomposition_residual_w\":{},\"balance_tolerance_w\":{},\"acceleration\":{},\"authority\":{},\"no_claim\":{}}}",
-        json_string(&path.branch), json_string(&path.path_name),
-        num(path.flow_lo_m3_s, "flow_lo")?, num(path.flow_mid_m3_s, "flow_mid")?,
-        num(path.flow_hi_m3_s, "flow_hi")?, num(path.air_density_kg_m3, "air_density")?,
-        num(path.mass_flow_kg_s, "mass_flow")?, num(path.inlet_temperature_k, "inlet_k")?,
+        json_string(&path.branch),
+        json_string(&path.path_name),
+        num(path.flow_lo_m3_s, "flow_lo")?,
+        num(path.flow_mid_m3_s, "flow_mid")?,
+        num(path.flow_hi_m3_s, "flow_hi")?,
+        num(path.air_density_kg_m3, "air_density")?,
+        num(path.mass_flow_kg_s, "mass_flow")?,
+        num(path.inlet_temperature_k, "inlet_k")?,
         num(solution.march.outlet_temperature_k, "outlet_k")?,
-        num(AIR_DYNAMIC_VISCOSITY_PA_S, "mu")?, num(AIR_THERMAL_CONDUCTIVITY_W_M_K, "k")?,
-        num(AIR_PRANDTL, "Pr")?, num(AIR_SPECIFIC_HEAT_J_KG_K, "cp")?,
-        json_string(AIR_PROPERTY_SOURCE), segments, solution.iterations,
-        num(audit.solid_total_w, "solid_total_w")?, num(audit.air_total_w, "air_total_w")?,
+        num(AIR_DYNAMIC_VISCOSITY_PA_S, "mu")?,
+        num(AIR_THERMAL_CONDUCTIVITY_W_M_K, "k")?,
+        num(AIR_PRANDTL, "Pr")?,
+        num(AIR_SPECIFIC_HEAT_J_KG_K, "cp")?,
+        json_string(AIR_PROPERTY_SOURCE),
+        segments,
+        solution.iterations,
+        num(audit.solid_total_w, "solid_total_w")?,
+        num(audit.air_total_w, "air_total_w")?,
         num(audit.interface_imbalance_w, "interface_imbalance_w")?,
         num(audit.max_region_imbalance_w, "max_region_imbalance_w")?,
-        num(solution.worst_recorded_imbalance_w, "worst_recorded_imbalance_w")?,
-        decomposition, num(balance_tolerance_w, "balance_tolerance_w")?,
+        num(
+            solution.worst_recorded_imbalance_w,
+            "worst_recorded_imbalance_w"
+        )?,
+        decomposition,
+        num(balance_tolerance_w, "balance_tolerance_w")?,
         acceleration_receipt_fragment()?,
-        json_string(CONJUGATE_AUTHORITY), json_string(no_claim),
+        json_string(CONJUGATE_AUTHORITY),
+        json_string(no_claim),
     ))
 }
 

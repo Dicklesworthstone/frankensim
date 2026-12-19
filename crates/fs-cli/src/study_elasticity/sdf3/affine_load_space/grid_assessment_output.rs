@@ -283,18 +283,36 @@ fn result(
     let objective_tolerance = p.objective_tolerance(config.goal);
     let objective_stable = objective_change <= objective_tolerance;
     let (
-        objective_name, objective_unit, coarse_objective, fine_objective,
-        normalized_coarse, normalized_fine, inventory_role, requirement,
+        objective_name,
+        objective_unit,
+        coarse_objective,
+        fine_objective,
+        normalized_coarse,
+        normalized_fine,
+        inventory_role,
+        requirement,
     ) = match config.goal {
         AffineLoadSpaceDesignGoal3::WorstCompliance { volume_limit } => (
-            "compliance", "J", r.coarse.worst_compliance, r.fine.worst_compliance,
-            r.coarse.maximum, r.fine.maximum, "volume-constraint",
-            format!("The original dilated-volume cap is {volume_limit:.8e}. The compliance reference {:.8e} J supplies objective normalization.", config.cap_j),
+            "compliance",
+            "J",
+            r.coarse.worst_compliance,
+            r.fine.worst_compliance,
+            r.coarse.maximum,
+            r.fine.maximum,
+            "volume-constraint",
+            format!(
+                "The original dilated-volume cap is {volume_limit:.8e}. The compliance reference {:.8e} J supplies objective normalization.",
+                config.cap_j
+            ),
         ),
         AffineLoadSpaceDesignGoal3::MinimumMaterial { .. } => (
-            "dilated-volume-fraction", "1", inventory.coarse_volume_fraction,
-            inventory.fine_volume_fraction, inventory.coarse_objective,
-            inventory.fine_objective, "design-objective",
+            "dilated-volume-fraction",
+            "1",
+            inventory.coarse_volume_fraction,
+            inventory.fine_volume_fraction,
+            inventory.coarse_objective,
+            inventory.fine_objective,
+            "design-objective",
             format!("The original compliance cap is {:.8e} J.", config.cap_j),
         ),
     };
@@ -307,7 +325,12 @@ fn result(
     let (strength, strength_html) = strength(config, r, p)?;
     let json = format!(
         "{{\"coarse\":{},\"fine\":{},\"normalized_model_change\":{:.17e},\"normalized_maximum_change\":{:.17e},\"normalized_witness_change\":{:.17e},\"native_stable_and_feasible\":{native_pass},\"design_objective\":{{\"kind\":{objective_name:?},\"unit\":{objective_unit:?},\"coarse_value\":{coarse_objective:.17e},\"fine_value\":{fine_objective:.17e},\"normalized_coarse\":{normalized_coarse:.17e},\"normalized_fine\":{normalized_fine:.17e},\"normalized_change\":{objective_change:.17e},\"tolerance\":{objective_tolerance:.17e},\"stable\":{objective_stable}}},\"inventory\":{{\"objective\":\"dilated-volume-fraction\",\"role\":{inventory_role:?},\"volume_scale\":{:.17e},\"coarse_volume_fraction\":{:.17e},\"fine_volume_fraction\":{:.17e},\"volume_change\":{:.17e},\"coarse_objective\":{:.17e},\"fine_objective\":{:.17e},\"objective_change\":{:.17e},\"tolerance\":{:.17e},\"tolerance_applies_to\":\"absolute-volume-fraction-change\",\"stable\":{inventory_stable}}},\"responses\":{responses},\"strength\":{strength},\"dwr\":{{\"coarse_maximizer\":{},\"fine_maximizer\":{},\"fine_switch_correction\":{:.17e},\"coarse_switch_correction\":{:.17e},\"normalized_reconstructed_change\":{:.17e},\"identity_relative_defect\":{:.17e},\"diagnostic_marking_cells\":{}}}}}",
-        grid(&r.coarse, config, inventory.coarse_volume_fraction, joint[0]),
+        grid(
+            &r.coarse,
+            config,
+            inventory.coarse_volume_fraction,
+            joint[0]
+        ),
         grid(&r.fine, config, inventory.fine_volume_fraction, joint[1]),
         r.normalized_model_change,
         r.normalized_maximum_change,

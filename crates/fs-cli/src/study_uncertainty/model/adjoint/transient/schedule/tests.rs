@@ -8,10 +8,17 @@ const COARSE: [f64; 3] = [0.25, 0.75, 2.0];
 const ENDS: [f64; 6] = [0.125, 0.25, 0.5, 0.75, 1.375, 2.0];
 const POWER: [f64; 6] = [8.0, 8.0, 0.0, 0.0, 2.0, 2.0];
 fn schedule(amplitude: f64) -> TransientRegionPower {
-    TransientRegionPower { region: "chip".into(), source: "independent synthetic pulse".into(),
-        steps: [(0.25, 8.0), (0.75, 0.0), (2.0, 2.0)].into_iter().map(|(t, p)|
-            TransientPowerStep { until: QtyAny::new(t, dims::TIME),
-                watts: QtyAny::new(p * amplitude, dims::POWER) }).collect() }
+    TransientRegionPower {
+        region: "chip".into(),
+        source: "independent synthetic pulse".into(),
+        steps: [(0.25, 8.0), (0.75, 0.0), (2.0, 2.0)]
+            .into_iter()
+            .map(|(t, p)| TransientPowerStep {
+                until: QtyAny::new(t, dims::TIME),
+                watts: QtyAny::new(p * amplitude, dims::POWER),
+            })
+            .collect(),
+    }
 }
 fn gradients(prefix: usize) -> Vec<f64> {
     let mut values = vec![0.0; ENDS.len()];
@@ -50,18 +57,33 @@ fn g1_original_watts_contract_without_a_second_dt_or_duty_at_zero_and_nonunit_am
         for prefix in [0, 2, 6] {
             let g = gradients(prefix);
             let report = J::parse(&text(&g)).unwrap();
-            let derivative = contract(&report, &schedule(1.0), &schedule(amplitude), &COARSE, amplitude, prefix).unwrap();
+            let derivative = contract(
+                &report,
+                &schedule(1.0),
+                &schedule(amplitude),
+                &COARSE,
+                amplitude,
+                prefix,
+            )
+            .unwrap();
             let reference: f64 = POWER.iter().zip(&g).map(|(p, g)| p * g).sum();
             assert!((derivative - reference).abs() <= 1e-14);
             let epsilon = 0.001;
             let difference = if amplitude == 0.0 {
                 (scalar(epsilon, prefix) - scalar(0.0, prefix)) / epsilon
             } else {
-                (scalar(amplitude + epsilon, prefix) - scalar(amplitude - epsilon, prefix)) / (2.0 * epsilon)
+                (scalar(amplitude + epsilon, prefix) - scalar(amplitude - epsilon, prefix))
+                    / (2.0 * epsilon)
             };
-            assert!((derivative - difference).abs() <= 1e-8, "{amplitude} {prefix}: {derivative} versus {difference}");
-            if prefix == 0 { assert_eq!(derivative, 0.0); }
-            else { assert!(derivative > 0.0, "a=0 is not a zero physical sensitivity"); }
+            assert!(
+                (derivative - difference).abs() <= 1e-8,
+                "{amplitude} {prefix}: {derivative} versus {difference}"
+            );
+            if prefix == 0 {
+                assert_eq!(derivative, 0.0);
+            } else {
+                assert!(derivative > 0.0, "a=0 is not a zero physical sensitivity");
+            }
         }
     }
 }
@@ -94,7 +116,9 @@ fn g3_original_source_and_event_alignment_cannot_be_replaced_by_scaled_or_static
             1 => sampled.steps[0].until.value = 0.2,
             2 => sampled.source = "unrelated source".into(),
             3 => sampled.steps[0].watts.dims = dims::ENERGY,
-            _ => { sampled.steps.pop(); }
+            _ => {
+                sampled.steps.pop();
+            }
         }
         assert!(contract(&report, &original, &sampled, &COARSE, 1.3, 6).is_err());
     }
@@ -109,13 +133,35 @@ fn g3_original_source_and_event_alignment_cannot_be_replaced_by_scaled_or_static
 fn g0_nonfinite_and_unrepresentable_amplitude_contractions_refuse() {
     let report = J::parse(&text(&gradients(6))).unwrap();
     for amplitude in [f64::NAN, f64::INFINITY, -1.0] {
-        assert!(contract(&report, &schedule(1.0), &schedule(0.0), &COARSE, amplitude, 6).is_err());
+        assert!(
+            contract(
+                &report,
+                &schedule(1.0),
+                &schedule(0.0),
+                &COARSE,
+                amplitude,
+                6
+            )
+            .is_err()
+        );
     }
     let overflowing = J::parse(&text(&[f64::MAX; 6])).unwrap();
-    assert!(contract(&overflowing, &schedule(1.0), &schedule(1.0), &COARSE, 1.0, 6).is_err());
+    assert!(
+        contract(
+            &overflowing,
+            &schedule(1.0),
+            &schedule(1.0),
+            &COARSE,
+            1.0,
+            6
+        )
+        .is_err()
+    );
     let mut tiny = schedule(1.0);
     tiny.steps[0].watts.value = f64::from_bits(1);
     let mut erased = tiny.clone();
-    for step in &mut erased.steps { step.watts.value *= 0.25; }
+    for step in &mut erased.steps {
+        step.watts.value *= 0.25;
+    }
     assert!(contract(&report, &tiny, &erased, &COARSE, 0.25, 6).is_err());
 }

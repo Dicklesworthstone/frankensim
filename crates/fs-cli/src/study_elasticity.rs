@@ -72,7 +72,11 @@ impl From<LedgerError> for Failure {
 }
 
 fn fail(code: &'static str, message: impl Into<String>) -> Failure {
-    Failure { code, message: message.into(), exit: exit::REFUSED }
+    Failure {
+        code,
+        message: message.into(),
+        exit: exit::REFUSED,
+    }
 }
 
 fn quoted(value: &str) -> String {
@@ -90,12 +94,7 @@ fn failure_output(command: &'static str, mode: OutputMode, error: Failure) -> Co
     refusal(
         mode,
         error.exit,
-        &Diagnostic::new(
-            command,
-            error.code,
-            error.message,
-            fix,
-        ),
+        &Diagnostic::new(command, error.code, error.message, fix),
         None,
     )
 }
@@ -129,21 +128,30 @@ struct ElasticitySpec {
 fn list<'a>(node: &'a Node, what: &'static str) -> Result<&'a [Node]> {
     match &node.kind {
         NodeKind::List(items) => Ok(items),
-        _ => Err(fail("cli-study-elasticity-shape", format!("{what} must be a list"))),
+        _ => Err(fail(
+            "cli-study-elasticity-shape",
+            format!("{what} must be a list"),
+        )),
     }
 }
 
 fn section<'a>(root: &'a Node, name: &'static str) -> Result<&'a [Node]> {
     let items = list(root, "study root")?;
     for item in items {
-        let NodeKind::List(fields) = &item.kind else { continue };
-        if fields.first().is_some_and(
-            |first| matches!(&first.kind, NodeKind::Symbol(value) if value == name),
-        ) {
+        let NodeKind::List(fields) = &item.kind else {
+            continue;
+        };
+        if fields
+            .first()
+            .is_some_and(|first| matches!(&first.kind, NodeKind::Symbol(value) if value == name))
+        {
             return Ok(fields);
         }
     }
-    Err(fail("cli-study-elasticity-section", format!("missing ({name} ...) section")))
+    Err(fail(
+        "cli-study-elasticity-section",
+        format!("missing ({name} ...) section"),
+    ))
 }
 
 fn field<'a>(fields: &'a [Node], key: &'static str) -> Result<&'a Node> {
@@ -152,32 +160,53 @@ fn field<'a>(fields: &'a [Node], key: &'static str) -> Result<&'a Node> {
             return Ok(&pair[1]);
         }
     }
-    Err(fail("cli-study-elasticity-field", format!("missing explicit :{key}")))
+    Err(fail(
+        "cli-study-elasticity-field",
+        format!("missing explicit :{key}"),
+    ))
 }
 
 fn number(node: &Node, what: &'static str) -> Result<f64> {
     let value = match node.kind {
         NodeKind::Float(value) => value,
         NodeKind::Int(value) => value as f64,
-        _ => return Err(fail("cli-study-elasticity-number", format!("{what} must be numeric"))),
+        _ => {
+            return Err(fail(
+                "cli-study-elasticity-number",
+                format!("{what} must be numeric"),
+            ));
+        }
     };
     if !value.is_finite() {
-        return Err(fail("cli-study-elasticity-number", format!("{what} must be finite")));
+        return Err(fail(
+            "cli-study-elasticity-number",
+            format!("{what} must be finite"),
+        ));
     }
     Ok(value)
 }
 fn integer_node(node: &Node, what: &'static str) -> Result<usize> {
     match node.kind {
-        NodeKind::Int(value) if value >= 0 => usize::try_from(value)
-            .map_err(|_| fail("cli-study-elasticity-integer", format!("{what} is too large"))),
-        _ => Err(fail("cli-study-elasticity-integer", format!("{what} must be a nonnegative integer"))),
+        NodeKind::Int(value) if value >= 0 => usize::try_from(value).map_err(|_| {
+            fail(
+                "cli-study-elasticity-integer",
+                format!("{what} is too large"),
+            )
+        }),
+        _ => Err(fail(
+            "cli-study-elasticity-integer",
+            format!("{what} must be a nonnegative integer"),
+        )),
     }
 }
 
 fn pair(node: &Node, what: &'static str) -> Result<[f64; 2]> {
     let values = list(node, what)?;
     if values.len() != 2 {
-        return Err(fail("cli-study-elasticity-pair", format!("{what} requires exactly two numbers")));
+        return Err(fail(
+            "cli-study-elasticity-pair",
+            format!("{what} requires exactly two numbers"),
+        ));
     }
     Ok([number(&values[0], what)?, number(&values[1], what)?])
 }
@@ -203,7 +232,11 @@ fn canonical(spec: &ElasticitySpec) -> String {
     let _ = writeln!(out, "    :name {:?}", metadata.name);
     let _ = writeln!(out, "    :created {:?}", metadata.created);
     let _ = writeln!(out, "    :context-of-use {:?}", metadata.context_of_use);
-    let _ = writeln!(out, "    :intended-decision {:?}", metadata.intended_decision);
+    let _ = writeln!(
+        out,
+        "    :intended-decision {:?}",
+        metadata.intended_decision
+    );
     let _ = writeln!(out, "    :decision-gate {}", metadata.decision_gate.slug());
     let _ = writeln!(out, "    :consequence {})", metadata.consequence.slug());
     let _ = writeln!(out, "  (versions :schema {})", versions.schema);
@@ -235,12 +268,24 @@ fn canonical(spec: &ElasticitySpec) -> String {
     let _ = writeln!(out, "  (physics");
     let _ = writeln!(out, "    :type {}", physics.physics_type);
     let _ = writeln!(out, "    :mesh-level {}", physics.mesh_level);
-    let _ = writeln!(out, "    :youngs-modulus-pa {}", canonical_float(spec.youngs_pa));
-    let _ = writeln!(out, "    :poissons-ratio {})", canonical_float(spec.poisson));
+    let _ = writeln!(
+        out,
+        "    :youngs-modulus-pa {}",
+        canonical_float(spec.youngs_pa)
+    );
+    let _ = writeln!(
+        out,
+        "    :poissons-ratio {})",
+        canonical_float(spec.poisson)
+    );
     let _ = writeln!(out, "  (scenario");
     let _ = writeln!(out, "    :fixed-boundary left");
     let _ = writeln!(out, "    :load-region right");
-    let _ = writeln!(out, "    :load-traction-pa {}", canonical_float(spec.load_traction_pa));
+    let _ = writeln!(
+        out,
+        "    :load-traction-pa {}",
+        canonical_float(spec.load_traction_pa)
+    );
     let _ = writeln!(
         out,
         "    :load-direction ({} {})",
@@ -256,9 +301,7 @@ fn canonical(spec: &ElasticitySpec) -> String {
     let _ = writeln!(
         out,
         "  (objective :type {} :sense {} :unit {:?})",
-        objective.objective_type,
-        objective.sense,
-        objective.unit
+        objective.objective_type, objective.sense, objective.unit
     );
     let _ = writeln!(
         out,
@@ -271,7 +314,11 @@ fn canonical(spec: &ElasticitySpec) -> String {
     let _ = writeln!(out, "    :band-cells {}", canonical_float(spec.band_cells));
     let _ = writeln!(out, "    :ell0 {}", canonical_float(spec.ell0));
     let _ = writeln!(out, "    :mu-al {}", canonical_float(spec.mu_al));
-    let _ = writeln!(out, "    :sobolev-alpha {}", canonical_float(spec.sobolev_alpha));
+    let _ = writeln!(
+        out,
+        "    :sobolev-alpha {}",
+        canonical_float(spec.sobolev_alpha)
+    );
     let _ = writeln!(out, "    :nucleation-period {}", spec.nucleation_period);
     let _ = writeln!(
         out,
@@ -311,9 +358,15 @@ fn parse(source: &str) -> Result<ElasticitySpec> {
     let physics_fields = section(&root, "physics")?;
     let scenario_fields = section(&root, "scenario")?;
     let optimizer_fields = section(&root, "optimizer")?;
-    let youngs_pa = number(field(physics_fields, "youngs-modulus-pa")?, "youngs-modulus-pa")?;
+    let youngs_pa = number(
+        field(physics_fields, "youngs-modulus-pa")?,
+        "youngs-modulus-pa",
+    )?;
     let poisson = number(field(physics_fields, "poissons-ratio")?, "poissons-ratio")?;
-    let load_traction_pa = number(field(scenario_fields, "load-traction-pa")?, "load-traction-pa")?;
+    let load_traction_pa = number(
+        field(scenario_fields, "load-traction-pa")?,
+        "load-traction-pa",
+    )?;
     let load_direction = pair(field(scenario_fields, "load-direction")?, "load-direction")?;
     let load_band = pair(field(scenario_fields, "load-band")?, "load-band")?;
     let move_cells = number(field(optimizer_fields, "move-cells")?, "move-cells")?;
@@ -342,8 +395,13 @@ fn parse(source: &str) -> Result<ElasticitySpec> {
     let max_iterations = budgets
         .max_iterations
         .ok_or_else(|| fail("cli-study-elasticity-budget", "max-iterations is required"))?;
-    let projected = continuation::parse_controls(optimizer_fields,
-        base.constraints.as_ref().expect("validated constraints").volume_fraction)?;
+    let projected = continuation::parse_controls(
+        optimizer_fields,
+        base.constraints
+            .as_ref()
+            .expect("validated constraints")
+            .volume_fraction,
+    )?;
     let (final_dwr, adaptive_dwr) = assessment::parse(&root, projected.as_ref())?;
     let mut parsed = ElasticitySpec {
         base,
@@ -411,9 +469,15 @@ fn validate_model(spec: &ElasticitySpec) -> Result<()> {
         ));
     }
     let caps = base.capabilities.as_ref().expect("capabilities");
-    let required = ["optimization.marquee-topopt", "geometry.sdf", "physics.cutfem"];
+    let required = [
+        "optimization.marquee-topopt",
+        "geometry.sdf",
+        "physics.cutfem",
+    ];
     if caps.len() != required.len()
-        || !required.iter().all(|needed| caps.iter().any(|value| value == needed))
+        || !required
+            .iter()
+            .all(|needed| caps.iter().any(|value| value == needed))
     {
         return Err(fail(
             "cli-study-elasticity-capability",
@@ -427,9 +491,7 @@ fn validate_model(spec: &ElasticitySpec) -> Result<()> {
         ));
     }
     let domain = base.domain.as_ref().expect("domain");
-    if domain.domain_type != "sdf-plate-with-holes"
-        || domain.bounds != ([0.0, 0.0], [1.0, 1.0])
-    {
+    if domain.domain_type != "sdf-plate-with-holes" || domain.bounds != ([0.0, 0.0], [1.0, 1.0]) {
         return Err(fail(
             "cli-study-elasticity-domain",
             "elasticity study v1 requires the 1 m x 1 m SDF plate domain",
@@ -527,10 +589,7 @@ fn validate_model(spec: &ElasticitySpec) -> Result<()> {
             "elasticity v1 admits 1..=32 steps and max-iterations must cover the declared steps",
         ));
     }
-    if !spec.wall_s.is_finite()
-        || spec.wall_s <= 0.0
-        || spec.memory_bytes < 128 * 1024 * 1024
-    {
+    if !spec.wall_s.is_finite() || spec.wall_s <= 0.0 || spec.memory_bytes < 128 * 1024 * 1024 {
         return Err(fail(
             "cli-study-elasticity-budget",
             "elasticity v1 requires positive wall seconds and at least 128 MiB admitted memory",
@@ -541,7 +600,13 @@ fn validate_model(spec: &ElasticitySpec) -> Result<()> {
 
 fn initial_phi(spec: &ElasticitySpec) -> GridSdf {
     let n = 1usize << spec.base.physics.as_ref().expect("physics").mesh_level;
-    let holes = spec.base.domain.as_ref().expect("domain").initial_holes.clone();
+    let holes = spec
+        .base
+        .domain
+        .as_ref()
+        .expect("domain")
+        .initial_holes
+        .clone();
     GridSdf::from_fn(n, &move |x, y| {
         holes
             .iter()
@@ -554,7 +619,12 @@ fn settings(spec: &ElasticitySpec, iterations: usize) -> OptimizeSettings {
     let physics = spec.base.physics.as_ref().expect("physics");
     OptimizeSettings {
         level: physics.mesh_level,
-        volfrac: spec.base.constraints.as_ref().expect("constraints").volume_fraction,
+        volfrac: spec
+            .base
+            .constraints
+            .as_ref()
+            .expect("constraints")
+            .volume_fraction,
         iterations,
         band_cells: spec.band_cells,
         move_cells: spec.move_cells,
@@ -605,7 +675,14 @@ fn ir(id: ContentHash, ordinal: usize) -> String {
 }
 
 fn ir_for(driver: &str, id: ContentHash, ordinal: usize) -> String {
-    let objective = if matches!(driver, STRESS3_DRIVER | LOAD_SPACE3_DRIVER | AFFINE_LOAD_SPACE3_DRIVER) { "1" } else { "J" };
+    let objective = if matches!(
+        driver,
+        STRESS3_DRIVER | LOAD_SPACE3_DRIVER | AFFINE_LOAD_SPACE3_DRIVER
+    ) {
+        "1"
+    } else {
+        "J"
+    };
     format!(
         "{{\"driver\":{driver:?},\"study_id\":\"{}\",\"ordinal\":{ordinal},\"units\":\"SI\",\"objective\":{objective:?}}}",
         id.to_hex()
@@ -636,7 +713,11 @@ fn render(out: Outcome, mode: OutputMode) -> CommandOutput {
             out.status, out.pointer
         ),
     };
-    CommandOutput { exit_code, stdout, stderr: String::new() }
+    CommandOutput {
+        exit_code,
+        stdout,
+        stderr: String::new(),
+    }
 }
 
 fn snapshot(phi: &GridSdf) -> u64 {
@@ -657,7 +738,9 @@ fn design_json(phi: &GridSdf) -> String {
         snapshot(phi)
     );
     for (index, value) in phi.nodes().iter().enumerate() {
-        if index > 0 { out.push(','); }
+        if index > 0 {
+            out.push(',');
+        }
         let _ = write!(out, "\"{:016x}\"", value.to_bits());
     }
     out.push_str("]}");
@@ -700,10 +783,16 @@ fn persist(
     let continuation = evidence.json();
     let constraints = evidence.constraint_fields();
     let constraint_html = evidence.constraint_html();
-    let goal_error = assessment::json(evidence.final_dwr.as_ref(),
-        spec.final_dwr.then(|| assessment::max_solves(spec)));
+    let goal_error = assessment::json(
+        evidence.final_dwr.as_ref(),
+        spec.final_dwr.then(|| assessment::max_solves(spec)),
+    );
     let goal_error_html = assessment::html(evidence.final_dwr.as_ref(), spec.final_dwr);
-    let no_claim = if spec.projected.is_some() { continuation::PROJECTED_SCOPE } else { NO_CLAIM };
+    let no_claim = if spec.projected.is_some() {
+        continuation::PROJECTED_SCOPE
+    } else {
+        NO_CLAIM
+    };
     let count = report.rows.len();
     let trace = trace_hash(&report.rows);
     let mut rows = format!(
@@ -711,19 +800,29 @@ fn persist(
         spec.id.to_hex()
     );
     for (index, row) in report.rows.iter().enumerate() {
-        if index > 0 { rows.push(','); }
+        if index > 0 {
+            rows.push(',');
+        }
         rows.push_str(row);
     }
     rows.push_str("]}");
     let design = design_json(phi);
     let final_compliance = report
         .compliance
-        .last().copied()
+        .last()
+        .copied()
         .or_else(|| evidence.projected_current().map(|state| state.compliance))
         .map_or("null".to_string(), |value| format!("{value:.17e}"));
-    let final_volume = report.volume.last().copied()
+    let final_volume = report
+        .volume
+        .last()
+        .copied()
         .or_else(|| evidence.projected_current().map(|state| state.volume));
-    let final_snapshot = report.snapshots.last().copied().unwrap_or_else(|| snapshot(phi));
+    let final_snapshot = report
+        .snapshots
+        .last()
+        .copied()
+        .unwrap_or_else(|| snapshot(phi));
     // The augmented-Lagrangian mode only drives the area TOWARD its target;
     // an iteration budget can end far from it. "completed" means every
     // requested update ran, so the constraint outcome is stated separately.
@@ -732,7 +831,12 @@ fn persist(
         (true, Some(volume)) => {
             let (lo, hi) = spec.base.domain.as_ref().expect("validated domain").bounds;
             let box_area = (hi[0] - lo[0]) * (hi[1] - lo[1]);
-            let target = spec.base.constraints.as_ref().expect("validated constraints").volume_fraction
+            let target = spec
+                .base
+                .constraints
+                .as_ref()
+                .expect("validated constraints")
+                .volume_fraction
                 * box_area;
             let violation = volume - target;
             let tolerance = VOLUME_TOLERANCE_FRACTION_OF_BOX * box_area;
@@ -743,7 +847,11 @@ fn persist(
                 ),
                 format!(
                     "<p>Material-area target {target:.6e} m²; final violation {violation:+.6e} m² (tolerance {tolerance:.3e} m²): {}.</p>",
-                    if satisfied { "constraint satisfied" } else { "CONSTRAINT NOT SATISFIED at termination" }
+                    if satisfied {
+                        "constraint satisfied"
+                    } else {
+                        "CONSTRAINT NOT SATISFIED at termination"
+                    }
                 ),
             )
         }
@@ -920,7 +1028,12 @@ fn linked(ledger: &Ledger, value: &JsonValue, key: &str, kind: &str) -> Result<V
     let hash = value
         .str_field(key)
         .and_then(ContentHash::from_hex)
-        .ok_or_else(|| fail("cli-study-elasticity-receipt", format!("missing {key} hash")))?;
+        .ok_or_else(|| {
+            fail(
+                "cli-study-elasticity-receipt",
+                format!("missing {key} hash"),
+            )
+        })?;
     artifact(ledger, hash, kind)
 }
 
@@ -950,7 +1063,16 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
         .map_err(|error| fail("cli-study-elasticity-receipt", error.to_string()))?;
     let driver = value.str_field("driver");
     if value.str_field("schema") != Some(STUDY_RUN_RECEIPT_SCHEMA)
-        || !matches!(driver, Some(DRIVER | SDF3_DRIVER | STRESS3_DRIVER | LOAD_SPACE3_DRIVER | AFFINE_LOAD_SPACE3_DRIVER))
+        || !matches!(
+            driver,
+            Some(
+                DRIVER
+                    | SDF3_DRIVER
+                    | STRESS3_DRIVER
+                    | LOAD_SPACE3_DRIVER
+                    | AFFINE_LOAD_SPACE3_DRIVER
+            )
+        )
     {
         return Err(fail(
             "cli-study-elasticity-receipt",
@@ -965,9 +1087,12 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
     let producer = ledger
         .artifact_output_seal(&hash)?
         .ok_or_else(|| fail("cli-study-elasticity-receipt", "unsealed study receipt"))?;
-    let op = ledger
-        .op(producer)?
-        .ok_or_else(|| fail("cli-study-elasticity-receipt", "missing producing operation"))?;
+    let op = ledger.op(producer)?.ok_or_else(|| {
+        fail(
+            "cli-study-elasticity-receipt",
+            "missing producing operation",
+        )
+    })?;
     if op.session.as_deref() != Some(study_id.as_bytes().as_slice())
         || op.ir != ir_for(driver.expect("admitted producer"), study_id, ordinal)
         || op.outcome.as_deref() != Some("ok")
@@ -998,7 +1123,11 @@ fn load(ledger: &Ledger, pointer: &str) -> Result<Loaded> {
         }
         artifact(ledger, linked_hash, kind)?;
     }
-    Ok(Loaded { hash, value, bytes: text })
+    Ok(Loaded {
+        hash,
+        value,
+        bytes: text,
+    })
 }
 
 fn find_completed_2d_run(
@@ -1067,18 +1196,27 @@ pub(super) struct PreparedStudy(PreparedModel);
 
 impl PreparedStudy {
     pub(super) fn parse(source: &str) -> std::result::Result<Self, String> {
-        let result = if fs_ir::sexpr::parse(source).ok()
+        let result = if fs_ir::sexpr::parse(source)
+            .ok()
             .is_some_and(|root| root.head() == Some("fsim-sdf3-study"))
         {
             #[cfg(feature = "sdf3-study")]
-            { sdf3::PreparedStudy::parse(source).map(PreparedModel::Spatial) }
+            {
+                sdf3::PreparedStudy::parse(source).map(PreparedModel::Spatial)
+            }
             #[cfg(not(feature = "sdf3-study"))]
-            { Err(fail("cli-study-sdf3-feature",
-                "3-D adaptive studies require a binary built with --features sdf3-study")) }
+            {
+                Err(fail(
+                    "cli-study-sdf3-feature",
+                    "3-D adaptive studies require a binary built with --features sdf3-study",
+                ))
+            }
         } else {
             parse(source).map(PreparedModel::Planar)
         };
-        result.map(Self).map_err(|error| format!("{}: {}", error.code, error.message))
+        result
+            .map(Self)
+            .map_err(|error| format!("{}: {}", error.code, error.message))
     }
 
     pub(super) fn source(&self) -> &str {
@@ -1106,11 +1244,16 @@ impl PreparedStudy {
     }
 
     pub(super) fn check_budget(&self, text: Option<&str>) -> std::result::Result<(), String> {
-        budget(text).map(|_| ()).map_err(|error| format!("{}: {}", error.code, error.message))
+        budget(text)
+            .map(|_| ())
+            .map_err(|error| format!("{}: {}", error.code, error.message))
     }
 
     pub(super) fn run(
-        &self, ledger_path: &Path, override_text: Option<&str>, mode: OutputMode,
+        &self,
+        ledger_path: &Path,
+        override_text: Option<&str>,
+        mode: OutputMode,
     ) -> CommandOutput {
         let result = budget(override_text).and_then(|cap| match &self.0 {
             PreparedModel::Planar(spec) => start(spec, ledger_path, cap, &CancelGate::new()),
@@ -1125,12 +1268,17 @@ impl PreparedStudy {
 }
 
 fn start(
-    spec: &ElasticitySpec, ledger_path: &Path, cap: Option<usize>, gate: &CancelGate,
+    spec: &ElasticitySpec,
+    ledger_path: &Path,
+    cap: Option<usize>,
+    gate: &CancelGate,
 ) -> Result<Outcome> {
-    let ledger = Ledger::open(
-        ledger_path.to_str()
-            .ok_or_else(|| fail("cli-study-elasticity-ledger-path", "ledger path is not UTF-8"))?,
-    )?;
+    let ledger = Ledger::open(ledger_path.to_str().ok_or_else(|| {
+        fail(
+            "cli-study-elasticity-ledger-path",
+            "ledger path is not UTF-8",
+        )
+    })?)?;
     drive(spec, &ledger, cap, gate, None)
 }
 
@@ -1209,12 +1357,17 @@ pub(crate) fn resume_path(
                 "resume requires an existing ledger",
             ));
         }
-        let ledger = Ledger::open(
-            path.to_str()
-                .ok_or_else(|| fail("cli-study-elasticity-ledger-path", "ledger path is not UTF-8"))?,
-        )?;
+        let ledger = Ledger::open(path.to_str().ok_or_else(|| {
+            fail(
+                "cli-study-elasticity-ledger-path",
+                "ledger path is not UTF-8",
+            )
+        })?)?;
         let old = load(&ledger, pointer)?;
-        if matches!(old.value.str_field("driver"), Some(SDF3_DRIVER | STRESS3_DRIVER | LOAD_SPACE3_DRIVER | AFFINE_LOAD_SPACE3_DRIVER)) {
+        if matches!(
+            old.value.str_field("driver"),
+            Some(SDF3_DRIVER | STRESS3_DRIVER | LOAD_SPACE3_DRIVER | AFFINE_LOAD_SPACE3_DRIVER)
+        ) {
             #[cfg(feature = "sdf3-study")]
             return sdf3::resume(&ledger, &old, override_text, &CancelGate::new());
             #[cfg(not(feature = "sdf3-study"))]
@@ -1242,7 +1395,10 @@ pub(crate) fn owns_run(pointer: &str, path: &Path) -> bool {
     let Ok(ledger) = Ledger::open(path.to_str().unwrap_or("")) else {
         return false;
     };
-    let Some(hash) = pointer.strip_prefix("study-").and_then(ContentHash::from_hex) else {
+    let Some(hash) = pointer
+        .strip_prefix("study-")
+        .and_then(ContentHash::from_hex)
+    else {
         return false;
     };
     let Ok(Some(bytes)) = ledger.get_artifact_bounded(&hash, MAX_ARTIFACT_BYTES) else {
@@ -1255,7 +1411,16 @@ pub(crate) fn owns_run(pointer: &str, path: &Path) -> bool {
         return false;
     };
     value.str_field("schema") == Some(STUDY_RUN_RECEIPT_SCHEMA)
-        && matches!(value.str_field("driver"), Some(DRIVER | SDF3_DRIVER | STRESS3_DRIVER | LOAD_SPACE3_DRIVER | AFFINE_LOAD_SPACE3_DRIVER))
+        && matches!(
+            value.str_field("driver"),
+            Some(
+                DRIVER
+                    | SDF3_DRIVER
+                    | STRESS3_DRIVER
+                    | LOAD_SPACE3_DRIVER
+                    | AFFINE_LOAD_SPACE3_DRIVER
+            )
+        )
 }
 
 pub(crate) fn looks_like(path: &Path) -> bool {
@@ -1279,16 +1444,28 @@ pub(crate) fn looks_like(path: &Path) -> bool {
 
 /// Route by the declared physical model, not incidental words in metadata.
 pub(super) fn looks_like_source(source: &str) -> bool {
-    let Ok(root) = fs_ir::sexpr::parse(source) else { return false };
-    if root.head() == Some("fsim-sdf3-study") { return true; }
-    if root.head() != Some("fsim-study") { return false; }
-    root.items().is_some_and(|items| items.iter()
-        .filter(|item| item.head() == Some("physics"))
-        .filter_map(Node::items)
-        .any(|items| items.windows(2).any(|pair|
-            matches!(&pair[0].kind, NodeKind::Keyword(key) if key == "type")
-                && matches!(&pair[1].kind, NodeKind::Symbol(name) | NodeKind::Str(name)
-                    if name == "elasticity-2d"))))
+    let Ok(root) = fs_ir::sexpr::parse(source) else {
+        return false;
+    };
+    if root.head() == Some("fsim-sdf3-study") {
+        return true;
+    }
+    if root.head() != Some("fsim-study") {
+        return false;
+    }
+    root.items().is_some_and(|items| {
+        items
+            .iter()
+            .filter(|item| item.head() == Some("physics"))
+            .filter_map(Node::items)
+            .any(|items| {
+                items.windows(2).any(|pair| {
+                    matches!(&pair[0].kind, NodeKind::Keyword(key) if key == "type")
+                        && matches!(&pair[1].kind, NodeKind::Symbol(name) | NodeKind::Str(name)
+                    if name == "elasticity-2d")
+                })
+            })
+    })
 }
 
 pub(crate) fn export(
@@ -1304,15 +1481,20 @@ pub(crate) fn export(
                 "study export requires an existing ledger operand",
             )
         })?;
-        let ledger = Ledger::open(
-            path.to_str()
-                .ok_or_else(|| fail("cli-study-elasticity-ledger-path", "ledger path is not UTF-8"))?,
-        )?;
+        let ledger = Ledger::open(path.to_str().ok_or_else(|| {
+            fail(
+                "cli-study-elasticity-ledger-path",
+                "ledger path is not UTF-8",
+            )
+        })?)?;
         let loaded = load(&ledger, pointer)?;
         let dir = path.parent().unwrap_or_else(|| Path::new("."));
         let fields: &[(&str, &str, &str)] = if command == "package" {
             &[("package", "study-package", "fspkg")]
-        } else if matches!(loaded.value.str_field("driver"), Some(SDF3_DRIVER | STRESS3_DRIVER | LOAD_SPACE3_DRIVER | AFFINE_LOAD_SPACE3_DRIVER)) {
+        } else if matches!(
+            loaded.value.str_field("driver"),
+            Some(SDF3_DRIVER | STRESS3_DRIVER | LOAD_SPACE3_DRIVER | AFFINE_LOAD_SPACE3_DRIVER)
+        ) {
             &[
                 ("report_html", "study-report-html", "html"),
                 ("report_json", "study-report-json", "json"),
@@ -1347,19 +1529,29 @@ pub(crate) fn export(
             if key == "design" {
                 let driver = loaded.value.str_field("driver").unwrap_or("");
                 let projection = field_export::render(driver, &bytes)?;
-                let _ = write!(paths, ",\"field_vtu_source_design\":{},\"field_vtu_scope\":{}",
+                let _ = write!(
+                    paths,
+                    ",\"field_vtu_source_design\":{},\"field_vtu_scope\":{}",
                     quoted(loaded.value.str_field("design").unwrap_or("")),
-                    quoted(field_export::SCOPE));
+                    quoted(field_export::SCOPE)
+                );
                 match projection {
                     field_export::Projection::Available(xml) => {
                         let dest = dir.join(format!("{pointer}.vtu"));
                         crate::report::write_retained(&dest, xml.as_bytes())
                             .map_err(|error| fail("cli-study-elasticity-export", error))?;
-                        let _ = write!(paths, ",\"field_vtu\":{},\"field_vtu_status\":\"available\"",
-                            quoted(&dest.to_string_lossy()));
+                        let _ = write!(
+                            paths,
+                            ",\"field_vtu\":{},\"field_vtu_status\":\"available\"",
+                            quoted(&dest.to_string_lossy())
+                        );
                     }
                     field_export::Projection::Unavailable(reason) => {
-                        let _ = write!(paths, ",\"field_vtu\":null,\"field_vtu_status\":{}", quoted(reason));
+                        let _ = write!(
+                            paths,
+                            ",\"field_vtu\":null,\"field_vtu_status\":{}",
+                            quoted(reason)
+                        );
                     }
                 }
             }
@@ -1383,15 +1575,30 @@ pub(crate) fn export(
                 stdout = format!(
                     "command={command}\nstatus=ok\nrun={pointer}\nauthority=projection-of-retained-estimates\n"
                 );
-                for field in ["study_status", "report_html", "report_json", "design", "iterations",
-                    "field_vtu", "field_vtu_status", "field_vtu_source_design", "field_vtu_scope",
-                    "package", "checker", "checker_authority"] {
+                for field in [
+                    "study_status",
+                    "report_html",
+                    "report_json",
+                    "design",
+                    "iterations",
+                    "field_vtu",
+                    "field_vtu_status",
+                    "field_vtu_source_design",
+                    "field_vtu_scope",
+                    "package",
+                    "checker",
+                    "checker_authority",
+                ] {
                     if let Some(value) = value.str_field(field) {
                         let _ = writeln!(stdout, "{field}={}", crate::escape_text(value));
                     }
                 }
             }
-            CommandOutput { exit_code: exit::SUCCESS, stdout, stderr: String::new() }
+            CommandOutput {
+                exit_code: exit::SUCCESS,
+                stdout,
+                stderr: String::new(),
+            }
         }
         Err(error) => failure_output(command, mode, error),
     }

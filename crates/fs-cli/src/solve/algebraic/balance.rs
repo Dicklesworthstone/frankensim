@@ -117,7 +117,11 @@ pub(in crate::solve) fn retarget_linear_maximum(
     }
     if matches!(&solved.algebraic.linear_work, Some(LinearWork::Coupled(_))) {
         return super::coupled::publication::balance::retarget(
-            cx, solved, vertices, absolute_k, memory_bytes,
+            cx,
+            solved,
+            vertices,
+            absolute_k,
+            memory_bytes,
         );
     }
     let Some(LinearWork::Solid(mut totals)) = solved.algebraic.linear_work.clone() else {
@@ -224,9 +228,7 @@ pub(in crate::solve) fn finish_discretization_balance(
         ));
     }
     if matches!(&solved.algebraic.linear_work, Some(LinearWork::Coupled(_))) {
-        return super::coupled::publication::balance::finish(
-            solved, discretization_k, allowance_k,
-        );
+        return super::coupled::publication::balance::finish(solved, discretization_k, allowance_k);
     }
     let Some(LinearWork::Solid(totals)) = &solved.algebraic.linear_work else {
         return Ok(());

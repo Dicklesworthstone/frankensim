@@ -608,8 +608,8 @@ mod tests {
         assert_eq!(lvl, Some(ExplainLevel::Level2MathWitness));
         assert_eq!(rest, vec![OsString::from("explain"), OsString::from("abc")]);
 
-        let (lvl_eq, _) = strip_explain_level_flag([OsString::from("--explain-level=3")])
-            .expect("parse =3");
+        let (lvl_eq, _) =
+            strip_explain_level_flag([OsString::from("--explain-level=3")]).expect("parse =3");
         assert_eq!(lvl_eq, Some(ExplainLevel::Level3CryptographicReplay));
 
         let err = strip_explain_level_flag([OsString::from("--explain-level=9")])
@@ -682,10 +682,7 @@ mod tests {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("..")
             .join("..");
-        let tmp = std::env::temp_dir().join(format!(
-            "fs_g12_explain_test_{}",
-            std::process::id()
-        ));
+        let tmp = std::env::temp_dir().join(format!("fs_g12_explain_test_{}", std::process::id()));
         std::fs::create_dir_all(&tmp).expect("create temp dir");
         let ledger = tmp.join("g12.db");
         let assembly = root.join("examples/assemblies/steel316_heated_bar.fsim");
@@ -699,7 +696,12 @@ mod tests {
             "--materials".into(),
             mat_pack.to_string_lossy().into_owned(),
         ]);
-        assert_eq!(run_out.exit_code, exit::SUCCESS, "stderr={}", run_out.stderr);
+        assert_eq!(
+            run_out.exit_code,
+            exit::SUCCESS,
+            "stderr={}",
+            run_out.stderr
+        );
         let run_id = extract_kv_line(&run_out.stdout, "run").expect("run id present");
 
         // 2. Render L0..L3 via `frankensim explain <run-id> <ledger.db> --explain-level N`.
@@ -711,8 +713,16 @@ mod tests {
                 "--explain-level".into(),
                 lvl.to_string(),
             ]);
-            assert_eq!(out.exit_code, exit::SUCCESS, "level {lvl} failed: {}", out.stderr);
-            assert!(out.stdout.contains("**[L0 "), "missing L0 header at level {lvl}");
+            assert_eq!(
+                out.exit_code,
+                exit::SUCCESS,
+                "level {lvl} failed: {}",
+                out.stderr
+            );
+            assert!(
+                out.stdout.contains("**[L0 "),
+                "missing L0 header at level {lvl}"
+            );
             if lvl == 0 {
                 assert!(
                     out.stdout.len() <= fs_report::MAX_LEVEL0_BYTES,
@@ -723,7 +733,10 @@ mod tests {
                 assert!(out.stdout.contains("### L1 Diagnostic Attribution"));
             }
             if lvl >= 2 {
-                assert!(out.stdout.contains("### L2 Mathematical & Provenance Witness"));
+                assert!(
+                    out.stdout
+                        .contains("### L2 Mathematical & Provenance Witness")
+                );
                 assert!(out.stdout.contains("NO-DATA"));
             }
             if lvl == 3 {
@@ -742,7 +755,11 @@ mod tests {
             "3".into(),
         ]);
         assert_eq!(json_out.exit_code, exit::SUCCESS);
-        assert!(json_out.stdout.contains("\"schema\":\"frankensim.report.decision-card.v1\""));
+        assert!(
+            json_out
+                .stdout
+                .contains("\"schema\":\"frankensim.report.decision-card.v1\"")
+        );
         assert!(json_out.stdout.contains("\"explain_level\":3"));
         assert!(json_out.stdout.contains("\"offline_checker_cmd\":"));
 
@@ -755,7 +772,11 @@ mod tests {
             "2".into(),
         ]);
         assert_eq!(sc_out.exit_code, exit::SUCCESS, "stderr={}", sc_out.stderr);
-        assert!(sc_out.stdout.contains("claim:vv-scorecard:empirical-calibration"));
+        assert!(
+            sc_out
+                .stdout
+                .contains("claim:vv-scorecard:empirical-calibration")
+        );
         assert!(sc_out.stdout.contains("NO-DATA"));
     }
 }

@@ -22,8 +22,7 @@ const MAX_NEWTON_BACKTRACKS: usize = 4096;
 /// keep the existing fixed point: a triangulated source need not have a unique
 /// gradient at the caller's operating point.
 pub(super) fn supported(prepared: &Prepared, config: &SolveConfig) -> bool {
-    matches!(config.nonlinearity, Nonlinearity::Newton { .. })
-        && prepared.supports_coupled_newton()
+    matches!(config.nonlinearity, Nonlinearity::Newton { .. }) && prepared.supports_coupled_newton()
 }
 
 pub(super) fn controls(

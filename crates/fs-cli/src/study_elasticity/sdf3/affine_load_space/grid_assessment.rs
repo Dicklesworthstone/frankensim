@@ -123,8 +123,7 @@ fn budget(error: &GoalRefinementError3) -> bool {
                 EvaluationStop::LinearBudget { .. }
                     | EvaluationStop::TotalBudget { .. }
                     | EvaluationStop::Breakdown {
-                        stage: "sdf3-material-body-load-budget"
-                            | "sdf3-affine-stress-point-budget"
+                        stage: "sdf3-material-body-load-budget" | "sdf3-affine-stress-point-budget"
                     }
             ) | GoalRefinementError3::Background(
                 OctreeError3::LeafBudget | OctreeError3::LevelBudget
@@ -311,7 +310,9 @@ pub(super) fn attach(
     state.status = if out.status != "checked" {
         out.status
     } else if state.optimization_status == "completed"
-        && !spec.affine_load_space.is_some_and(|config| out.passed(policy, config.goal))
+        && !spec
+            .affine_load_space
+            .is_some_and(|config| out.passed(policy, config.goal))
     {
         "grid-unresolved"
     } else {

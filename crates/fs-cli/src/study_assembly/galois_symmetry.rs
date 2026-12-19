@@ -22,9 +22,7 @@ use fs_symmetry::{
     circulant_matvec, cyclic_residual, dihedral_residual, representation_residual_check,
     solve_circulant, symmetrized_solve,
 };
-use fs_uq::{
-    CorrelationModel, ParameterUncertainty, PropagationMethod, UqExecution, UqPlan,
-};
+use fs_uq::{CorrelationModel, ParameterUncertainty, PropagationMethod, UqExecution, UqPlan};
 
 /// One candidate design evaluated by Galois multi-fidelity pruning.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -254,8 +252,18 @@ where
 {
     // 1. Construct concrete fs-ladder Ladder with Refine1d Galois transfer and verify
     //    `restrict(prolongate(x)) == x`.
-    let ladder = Ladder::new("study-thermal", "rung0-coarse", 1.0, "1D lumped/coarse rung")
-        .then(Box::new(Refine1d), "rung1-fine", 20.0, "refined continuum rung");
+    let ladder = Ladder::new(
+        "study-thermal",
+        "rung0-coarse",
+        1.0,
+        "1D lumped/coarse rung",
+    )
+    .then(
+        Box::new(Refine1d),
+        "rung1-fine",
+        20.0,
+        "refined continuum rung",
+    );
     let probe_vec = [310.0, 325.0, 340.0, 355.0];
     let prolonged = ladder
         .prolongate(0, &probe_vec)
@@ -300,7 +308,9 @@ where
             false,
             false,
             None,
-            Some("uncertified or non-finite delta_rung; Rung-0 pruning disabled fail-closed".into()),
+            Some(
+                "uncertified or non-finite delta_rung; Rung-0 pruning disabled fail-closed".into(),
+            ),
         ),
     };
 
@@ -416,7 +426,11 @@ where
             - eval_coarse([win.params[0], win.params[1] - eps]))
             / (2.0 * eps);
         let control = exec.freeze_linear_control_variate(&[g0, g1]).ok()?;
-        exec.advance(64, || false, |x| Ok::<f64, &'static str>(eval_fine([x[0], x[1]])));
+        exec.advance(
+            64,
+            || false,
+            |x| Ok::<f64, &'static str>(eval_fine([x[0], x[1]])),
+        );
         let est = exec
             .assess_linear_control_variate_interruptible(&control, || false)
             .ok()??;
@@ -439,7 +453,10 @@ where
         control_variate_variance_ratio,
     };
 
-    (feasible_ids.into_iter().map(|(id, _)| id).collect(), receipt)
+    (
+        feasible_ids.into_iter().map(|(id, _)| id).collect(),
+        receipt,
+    )
 }
 
 /// Outcome of equivariant symmetry quotienting over a repeating `k`-fold array
@@ -792,7 +809,9 @@ mod tests {
                 assert!(res <= 1.0e-11);
             }
             SymmetryQuotientOutcome::Admitted { .. } => {
-                panic!("strong hotspot must refuse symmetry quotienting via representation_residual_check");
+                panic!(
+                    "strong hotspot must refuse symmetry quotienting via representation_residual_check"
+                );
             }
         }
     }

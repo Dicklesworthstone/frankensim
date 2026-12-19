@@ -13,9 +13,13 @@ pub(super) const POLICY: IqnIlsConfig = IqnIlsConfig {
 /// fresh history: a different timestep, workload, fan speed or material state
 /// must never inherit secants for a different interface map.
 pub(super) fn solve_coupled_transport<F>(
-    cx: &Cx<'_>, network: &TransportNetwork<'_>, config: &ConjugateConfig, solid: F,
+    cx: &Cx<'_>,
+    network: &TransportNetwork<'_>,
+    config: &ConjugateConfig,
+    solid: F,
 ) -> std::result::Result<CoupledTransportSolution, TransportError>
-where F: FnMut(&Cx<'_>, &[f64]) -> std::result::Result<Vec<SolidRegionState>, AirflowError>,
+where
+    F: FnMut(&Cx<'_>, &[f64]) -> std::result::Result<Vec<SolidRegionState>, AirflowError>,
 {
     fs_airflow::graph::thermal::coupled_transport::solve_coupled_transport_iqn(
         cx, network, config, POLICY, solid,
@@ -25,7 +29,9 @@ where F: FnMut(&Cx<'_>, &[f64]) -> std::result::Result<Vec<SolidRegionState>, Ai
 pub(super) fn render(relaxation: f64, has_adjoint: bool) -> Result<String> {
     Ok(format!(
         "{{\"method\":\"iqn-ils\",\"scope\":\"complete-mixed-network-interface\",\"max_history\":{},\"relative_rank_tolerance\":{},\"fallback\":\"declared-relaxation\",\"fallback_omega\":{},\"adjoint_method\":{},\"acceptance\":\"fresh unrelaxed interface residuals and independent branch/solid energy gates; derivative residual checked separately\"}}",
-        POLICY.max_history, num(POLICY.relative_rank_tolerance)?, num(relaxation)?,
+        POLICY.max_history,
+        num(POLICY.relative_rank_tolerance)?,
+        num(relaxation)?,
         if has_adjoint { "\"iqn-ils\"" } else { "null" },
     ))
 }

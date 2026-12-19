@@ -5,17 +5,25 @@
 use super::*;
 
 pub(super) fn refine(
-    cx: &Cx<'_>, contact: &mut J, split: &split::Split, old_vertices: usize,
+    cx: &Cx<'_>,
+    contact: &mut J,
+    split: &split::Split,
+    old_vertices: usize,
 ) -> Result<()> {
     match (contact.get("face_pairs"), contact.get("nonmatching")) {
         (Some(_), None) => refine_matching(cx, contact, split, old_vertices),
         (None, Some(_)) => refine_nonmatching(cx, contact, split, old_vertices),
-        _ => Err(bad("refined contact requires exactly one matching or nonmatching declaration")),
+        _ => Err(bad(
+            "refined contact requires exactly one matching or nonmatching declaration",
+        )),
     }
 }
 
 fn refine_matching(
-    cx: &Cx<'_>, contact: &mut J, split: &split::Split, old_vertices: usize,
+    cx: &Cx<'_>,
+    contact: &mut J,
+    split: &split::Split,
+    old_vertices: usize,
 ) -> Result<()> {
     // Keep the original matching path and its deterministic pairing order.
     let mut children = Vec::new();
@@ -25,7 +33,8 @@ fn refine_matching(
         let b = indices::<3>(get(pair, "side_b")?, "side_b", old_vertices)?;
         for (a, b) in split.contact_children(a, b)? {
             children.push(J::Object(vec![
-                ("side_a".into(), jindices(&a)), ("side_b".into(), jindices(&b)),
+                ("side_a".into(), jindices(&a)),
+                ("side_b".into(), jindices(&b)),
             ]));
         }
     }
@@ -33,22 +42,34 @@ fn refine_matching(
 }
 
 fn refine_nonmatching(
-    cx: &Cx<'_>, contact: &mut J, split: &split::Split, old_vertices: usize,
+    cx: &Cx<'_>,
+    contact: &mut J,
+    split: &split::Split,
+    old_vertices: usize,
 ) -> Result<()> {
     let declaration = get(contact, "nonmatching")?;
     let a = side_children(cx, declaration, "side_a_faces", split, old_vertices)?;
     let b = side_children(cx, declaration, "side_b_faces", split, old_vertices)?;
     // Match the actual binder's budget: cross-side tests PLUS same-side
     // disjointness tests. The global confirmation consumes this budget too.
-    let faces = a.len().checked_add(b.len())
+    let faces = a
+        .len()
+        .checked_add(b.len())
         .ok_or_else(|| exhausted("refined contact face count overflow"))?;
-    let tests = faces.checked_mul(faces.saturating_sub(1)).map(|n| n / 2)
+    let tests = faces
+        .checked_mul(faces.saturating_sub(1))
+        .map(|n| n / 2)
         .ok_or_else(|| exhausted("refined contact pair-test count overflow"))?;
-    let cap = count(get(declaration, "max_pair_tests")?, "contact max_pair_tests", 1_000_000)?;
+    let cap = count(
+        get(declaration, "max_pair_tests")?,
+        "contact max_pair_tests",
+        1_000_000,
+    )?;
     if tests > cap {
         return Err(exhausted(format!(
             "refined nonmatching contact needs {tests} pair tests for {} + {} faces, exceeding its unchanged max_pair_tests={cap}; no convergence result published",
-            a.len(), b.len(),
+            a.len(),
+            b.len(),
         )));
     }
     poll(cx)?;
@@ -61,7 +82,11 @@ fn refine_nonmatching(
 }
 
 fn side_children(
-    cx: &Cx<'_>, declaration: &J, key: &str, split: &split::Split, old_vertices: usize,
+    cx: &Cx<'_>,
+    declaration: &J,
+    key: &str,
+    split: &split::Split,
+    old_vertices: usize,
 ) -> Result<Vec<J>> {
     let mut children = BTreeSet::new();
     for face in array(get(declaration, key)?, key, 200_000)? {
@@ -75,7 +100,9 @@ fn side_children(
         }
     }
     if children.is_empty() {
-        return Err(producer("refinement lost an entire nonmatching contact side"));
+        return Err(producer(
+            "refinement lost an entire nonmatching contact side",
+        ));
     }
     Ok(children.iter().map(jindices).collect())
 }

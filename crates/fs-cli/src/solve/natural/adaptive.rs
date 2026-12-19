@@ -3,27 +3,45 @@
 
 use super::{Coefficient, CorrelationId, NaturalLaw, SolveRefusal, coefficient, conduction_error};
 use fs_conduction::adjoint::{DiscreteGoalComparison, RobinResponse};
-use fs_conduction::{ConductionError, ConductionProblem, LinearConfig, ScalarField, ThermalBc,
-    ThermalInterfaces};
+use fs_conduction::{
+    ConductionError, ConductionProblem, LinearConfig, ScalarField, ThermalBc, ThermalInterfaces,
+};
 use fs_exec::Cx;
 
 fn invalid(what: impl Into<String>) -> SolveRefusal {
-    conduction_error("cli-solve-conduction-natural-adaptive", what,
-        "use admitted Churchill-Chu vertical-plate laws and fund the complete enriched comparison; no frozen-coefficient fallback is available")
+    conduction_error(
+        "cli-solve-conduction-natural-adaptive",
+        what,
+        "use admitted Churchill-Chu vertical-plate laws and fund the complete enriched comparison; no frozen-coefficient fallback is available",
+    )
 }
 fn finite(value: f64) -> Result<f64, SolveRefusal> {
-    if value.is_finite() { Ok(value) } else { Err(invalid("nonfinite natural-goal arithmetic")) }
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(invalid("nonfinite natural-goal arithmetic"))
+    }
 }
 fn poll(cx: &Cx<'_>) -> Result<(), SolveRefusal> {
-    cx.checkpoint().map_err(|_| conduction_error("cli-solve-cancelled",
-        "natural-convection goal comparison cancelled", "resume the run"))
+    cx.checkpoint().map_err(|_| {
+        conduction_error(
+            "cli-solve-cancelled",
+            "natural-convection goal comparison cancelled",
+            "resume the run",
+        )
+    })
 }
 fn lower(error: ConductionError) -> SolveRefusal {
     if matches!(error, ConductionError::Cancelled { .. }) {
-        conduction_error("cli-solve-cancelled", "natural-convection goal comparison cancelled",
-            "resume the run")
+        conduction_error(
+            "cli-solve-cancelled",
+            "natural-convection goal comparison cancelled",
+            "resume the run",
+        )
     } else {
-        invalid(format!("complete natural-convection goal comparison refused: {error}"))
+        invalid(format!(
+            "complete natural-convection goal comparison refused: {error}"
+        ))
     }
 }
 
@@ -37,12 +55,20 @@ pub(in crate::solve) struct NaturalGoal {
 
 impl NaturalGoal {
     pub(in crate::solve) fn new(
-        laws: Vec<NaturalLaw>, pressure_pa: f64, memory_bytes: u64,
+        laws: Vec<NaturalLaw>,
+        pressure_pa: f64,
+        memory_bytes: u64,
     ) -> Result<Self, SolveRefusal> {
-        if laws.is_empty() || laws.len() > 64 || !(pressure_pa.is_finite() && pressure_pa > 0.0)
-            || laws.iter().any(|law| law.card != CorrelationId::ChurchillChuVerticalPlate)
+        if laws.is_empty()
+            || laws.len() > 64
+            || !(pressure_pa.is_finite() && pressure_pa > 0.0)
+            || laws
+                .iter()
+                .any(|law| law.card != CorrelationId::ChurchillChuVerticalPlate)
         {
-            return Err(invalid("a natural goal needs one to 64 differentiated vertical-plate laws and positive pressure"));
+            return Err(invalid(
+                "a natural goal needs one to 64 differentiated vertical-plate laws and positive pressure",
+            ));
         }
         let mut names = std::collections::BTreeSet::new();
         for law in &laws {
@@ -50,8 +76,11 @@ impl NaturalGoal {
                 return Err(invalid("duplicate natural-goal target"));
             }
         }
-        Ok(Self { laws, pressure_pa,
-            max_feedback_entries: usize::try_from(memory_bytes / 32).unwrap_or(usize::MAX) })
+        Ok(Self {
+            laws,
+            pressure_pa,
+            max_feedback_entries: usize::try_from(memory_bytes / 32).unwrap_or(usize::MAX),
+        })
     }
 
     /// Natural reservoirs and forced-air segments must never own the same
@@ -74,23 +103,31 @@ impl NaturalGoal {
     ) -> Result<(), SolveRefusal> {
         poll(cx)?;
         let m = names.len();
-        if m == 0 || m > 64 || means.len() != m || reference.len() != m
-            || approximate.len() != m
-        {
-            return Err(invalid("natural/radiative traces, means and law rows must share one bounded ordering"));
+        if m == 0 || m > 64 || means.len() != m || reference.len() != m || approximate.len() != m {
+            return Err(invalid(
+                "natural/radiative traces, means and law rows must share one bounded ordering",
+            ));
         }
         let mut updates = Vec::new();
-        updates.try_reserve_exact(self.laws.len())
+        updates
+            .try_reserve_exact(self.laws.len())
             .map_err(|_| invalid("natural/radiative law scratch allocation refused"))?;
         for law in &self.laws {
             poll(cx)?;
-            let mut matches = names.iter().enumerate().filter(|(_, name)| **name == law.target.as_str());
-            let i = matches.next().map(|(i, _)| i)
-                .ok_or_else(|| invalid("natural law has no original radiative-comparison convection trace"))?;
-            if matches.next().is_some() || reference[i][1] != law.ambient_k
+            let mut matches = names
+                .iter()
+                .enumerate()
+                .filter(|(_, name)| **name == law.target.as_str());
+            let i = matches.next().map(|(i, _)| i).ok_or_else(|| {
+                invalid("natural law has no original radiative-comparison convection trace")
+            })?;
+            if matches.next().is_some()
+                || reference[i][1] != law.ambient_k
                 || approximate[i][1] != law.ambient_k
             {
-                return Err(invalid("natural/radiative law has duplicate ownership or a changed ambient"));
+                return Err(invalid(
+                    "natural/radiative law has duplicate ownership or a changed ambient",
+                ));
             }
             let (point, other) = law_pair(law, self.pressure_pa, means[i][0], means[i][1])?;
             updates.push((i, point, other));
@@ -110,22 +147,36 @@ impl NaturalGoal {
     /// the conduction owner. The finite nonlinear remainder stays observable.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::solve) fn compare(
-        &self, cx: &Cx<'_>, problem: ConductionProblem<'_>,
-        interfaces: Option<&ThermalInterfaces>, linear: LinearConfig,
-        reference: &[f64], approximate: &[f64], weights: &[f64],
+        &self,
+        cx: &Cx<'_>,
+        problem: ConductionProblem<'_>,
+        interfaces: Option<&ThermalInterfaces>,
+        linear: LinearConfig,
+        reference: &[f64],
+        approximate: &[f64],
+        weights: &[f64],
     ) -> Result<DiscreteGoalComparison, SolveRefusal> {
         poll(cx)?;
         let n = problem.mesh.vertex_count();
-        if n.checked_mul(2).and_then(|v| v.checked_mul(self.laws.len()))
+        if n.checked_mul(2)
+            .and_then(|v| v.checked_mul(self.laws.len()))
             .is_none_or(|v| v > self.max_feedback_entries)
         {
-            return Err(invalid("natural-goal feedback exceeds the declared memory allowance"));
+            return Err(invalid(
+                "natural-goal feedback exceeds the declared memory allowance",
+            ));
         }
         for field in [reference, approximate, weights] {
-            if field.len() != n { return Err(invalid("natural-goal field length differs from the mesh")); }
+            if field.len() != n {
+                return Err(invalid("natural-goal field length differs from the mesh"));
+            }
             for (i, value) in field.iter().enumerate() {
-                if i % 512 == 0 { poll(cx)?; }
-                if !value.is_finite() { return Err(invalid("nonfinite natural-goal field")); }
+                if i % 512 == 0 {
+                    poll(cx)?;
+                }
+                if !value.is_finite() {
+                    return Err(invalid("nonfinite natural-goal field"));
+                }
             }
         }
         let mut names = Vec::with_capacity(self.laws.len());
@@ -133,26 +184,46 @@ impl NaturalGoal {
         let mut approximate_values = Vec::with_capacity(self.laws.len());
         for law in &self.laws {
             poll(cx)?;
-            let region = problem.boundary.region_names().iter().position(|name| name == &law.target)
+            let region = problem
+                .boundary
+                .region_names()
+                .iter()
+                .position(|name| name == &law.target)
                 .ok_or_else(|| invalid("natural-goal target has no retained boundary region"))?;
-            let ThermalBc::Robin { htc: ScalarField::Uniform(_), t_ref: ScalarField::Uniform(ambient) }
-                = &problem.boundary.conditions()[region]
-            else { return Err(invalid("natural goals require their original uniform Robin rows")); };
-            if *ambient != law.ambient_k { return Err(invalid("natural-goal reference changed the declared ambient")); }
+            let ThermalBc::Robin {
+                htc: ScalarField::Uniform(_),
+                t_ref: ScalarField::Uniform(ambient),
+            } = &problem.boundary.conditions()[region]
+            else {
+                return Err(invalid(
+                    "natural goals require their original uniform Robin rows",
+                ));
+            };
+            if *ambient != law.ambient_k {
+                return Err(invalid(
+                    "natural-goal reference changed the declared ambient",
+                ));
+            }
             let mut area = 0.0;
             let mut integral = 0.0;
             let mut approximate_integral = 0.0;
             for (slot, face) in problem.mesh.boundary().iter().enumerate() {
-                if slot % 512 == 0 { poll(cx)?; }
-                if problem.boundary.region_for(slot) != Some(region) { continue; }
+                if slot % 512 == 0 {
+                    poll(cx)?;
+                }
+                if problem.boundary.region_for(slot) != Some(region) {
+                    continue;
+                }
                 area = finite(area + face.area)?;
                 for &v in &face.vertices {
                     integral = finite(integral + face.area / 3.0 * reference[v as usize])?;
-                    approximate_integral = finite(approximate_integral
-                        + face.area / 3.0 * approximate[v as usize])?;
+                    approximate_integral =
+                        finite(approximate_integral + face.area / 3.0 * approximate[v as usize])?;
                 }
             }
-            if area <= 0.0 { return Err(invalid("natural-goal target has no positive area")); }
+            if area <= 0.0 {
+                return Err(invalid("natural-goal target has no positive area"));
+            }
             let mean = finite(integral / area)?;
             let approximate_mean = finite(approximate_integral / area)?;
             let (point, other) = law_pair(law, self.pressure_pa, mean, approximate_mean)?;
@@ -160,9 +231,20 @@ impl NaturalGoal {
             points.push(point);
             approximate_values.push(other);
         }
-        RobinResponse::compare_mean_robin_goal_at(cx, problem, interfaces, linear,
-            reference, approximate, &names, &points, &approximate_values, weights,
-            self.max_feedback_entries).map_err(lower)
+        RobinResponse::compare_mean_robin_goal_at(
+            cx,
+            problem,
+            interfaces,
+            linear,
+            reference,
+            approximate,
+            &names,
+            &points,
+            &approximate_values,
+            weights,
+            self.max_feedback_entries,
+        )
+        .map_err(lower)
     }
 }
 
@@ -170,13 +252,18 @@ impl NaturalGoal {
 /// Only the reference field needs a tangent. The approximate field may be on
 /// the other heated/cooled branch; its complete residual is still evaluated.
 fn law_pair(
-    law: &NaturalLaw, pressure_pa: f64, mean: f64, approximate_mean: f64,
+    law: &NaturalLaw,
+    pressure_pa: f64,
+    mean: f64,
+    approximate_mean: f64,
 ) -> Result<([f64; 4], [f64; 2]), SolveRefusal> {
     let point = coefficient(law, finite(mean - law.ambient_k)?, pressure_pa)?;
     let other = coefficient(law, finite(approximate_mean - law.ambient_k)?, pressure_pa)?;
     let slope = mean_slope(law, mean, point)?;
-    Ok(([point.htc_w_m2_k, law.ambient_k, slope, 0.0],
-        [other.htc_w_m2_k, law.ambient_k]))
+    Ok((
+        [point.htc_w_m2_k, law.ambient_k, slope, 0.0],
+        [other.htc_w_m2_k, law.ambient_k],
+    ))
 }
 
 /// At fixed pressure, Ra ~ |Tw-Ta|/Tfilm^3 and Nu=(0.825+x)^2,
@@ -187,15 +274,21 @@ fn mean_slope(law: &NaturalLaw, wall: f64, point: Coefficient) -> Result<f64, So
     let delta = finite(wall - law.ambient_k)?;
     let film = finite(law.ambient_k + 0.5 * delta)?;
     if law.card != CorrelationId::ChurchillChuVerticalPlate
-        || delta == 0.0 || wall <= 0.0 || film <= 0.0
+        || delta == 0.0
+        || wall <= 0.0
+        || film <= 0.0
         || !(point.nusselt.is_finite() && point.nusselt > 0.0)
         || !(point.htc_w_m2_k.is_finite() && point.htc_w_m2_k > 0.0)
     {
-        return Err(invalid("natural-goal tangent lies outside its admitted smooth physical branch"));
+        return Err(invalid(
+            "natural-goal tangent lies outside its admitted smooth physical branch",
+        ));
     }
     let exponent = finite((1.0 - 0.825 / fs_math::det::sqrt(point.nusselt)) / 3.0)?;
     if !(exponent > 0.0 && exponent < 1.0 / 3.0) {
-        return Err(invalid("natural-goal Nusselt value has no admitted Churchill-Chu slope"));
+        return Err(invalid(
+            "natural-goal Nusselt value has no admitted Churchill-Chu slope",
+        ));
     }
     finite(point.htc_w_m2_k * exponent * (1.0 / delta - 1.5 / film))
 }
@@ -205,34 +298,61 @@ mod tests {
     use super::*;
 
     fn law(scale: f64) -> NaturalLaw {
-        NaturalLaw { target: "wall".into(), length_m: 0.06, ambient_k: 300.0,
-            card: CorrelationId::ChurchillChuVerticalPlate, htc_multiplier: scale }
+        NaturalLaw {
+            target: "wall".into(),
+            length_m: 0.06,
+            ambient_k: 300.0,
+            card: CorrelationId::ChurchillChuVerticalPlate,
+            htc_multiplier: scale,
+        }
     }
     #[test]
     fn nominal_adjoint_natural_goal_slopes_follow_the_actual_scaled_card_on_both_branches() {
-        for scale in [0.75, 1.0, 1.25] { for pressure in [80000.0, 101325.0] {
-            let input = law(scale);
-            for delta in [-80.0, -25.0, -1.0, 1.0, 25.0, 80.0] {
-                let point = coefficient(&input, delta, pressure).unwrap();
-                let slope = mean_slope(&input, input.ambient_k + delta, point).unwrap();
-                let step = 1e-3;
-                let expected = (coefficient(&input, delta + step, pressure).unwrap().htc_w_m2_k
-                    - coefficient(&input, delta - step, pressure).unwrap().htc_w_m2_k) / (2.0 * step);
-                assert!((slope - expected).abs() < 2e-6 * expected.abs().max(1e-3),
-                    "scale {scale}, delta {delta}: {slope:e} vs {expected:e}");
-                let nominal = law(1.0);
-                let unscaled = mean_slope(&nominal, nominal.ambient_k + delta,
-                    coefficient(&nominal, delta, pressure).unwrap()).unwrap();
-                assert!((slope - scale * unscaled).abs() < 1e-13 * slope.abs().max(1.0));
+        for scale in [0.75, 1.0, 1.25] {
+            for pressure in [80000.0, 101325.0] {
+                let input = law(scale);
+                for delta in [-80.0, -25.0, -1.0, 1.0, 25.0, 80.0] {
+                    let point = coefficient(&input, delta, pressure).unwrap();
+                    let slope = mean_slope(&input, input.ambient_k + delta, point).unwrap();
+                    let step = 1e-3;
+                    let expected = (coefficient(&input, delta + step, pressure)
+                        .unwrap()
+                        .htc_w_m2_k
+                        - coefficient(&input, delta - step, pressure)
+                            .unwrap()
+                            .htc_w_m2_k)
+                        / (2.0 * step);
+                    assert!(
+                        (slope - expected).abs() < 2e-6 * expected.abs().max(1e-3),
+                        "scale {scale}, delta {delta}: {slope:e} vs {expected:e}"
+                    );
+                    let nominal = law(1.0);
+                    let unscaled = mean_slope(
+                        &nominal,
+                        nominal.ambient_k + delta,
+                        coefficient(&nominal, delta, pressure).unwrap(),
+                    )
+                    .unwrap();
+                    assert!((slope - scale * unscaled).abs() < 1e-13 * slope.abs().max(1.0));
+                }
             }
-        } }
+        }
     }
 
     fn with_gate<T>(gate: &fs_exec::CancelGate, f: impl FnOnce(&Cx<'_>) -> T) -> T {
         fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default()).scope(|arena| {
-            f(&Cx::new(gate, arena,
-                fs_exec::StreamKey { seed: 91, kernel_id: 821, tile: 0, iteration: 0 },
-                fs_exec::Budget::INFINITE, fs_exec::ExecMode::Deterministic))
+            f(&Cx::new(
+                gate,
+                arena,
+                fs_exec::StreamKey {
+                    seed: 91,
+                    kernel_id: 821,
+                    tile: 0,
+                    iteration: 0,
+                },
+                fs_exec::Budget::INFINITE,
+                fs_exec::ExecMode::Deterministic,
+            ))
         })
     }
 
@@ -248,19 +368,31 @@ mod tests {
                     for means in [[330.0, 320.0], [270.0, 280.0], [310.0, 290.0]] {
                         let mut rows = [[7.0, 290.0, 0.0, 0.0], [99.0, 300.0, 0.0, 0.0]];
                         let mut other = [[7.0, 290.0], [99.0, 300.0]];
-                        goal.rebind_convection(cx, &["fixed", "wall"], &[[315.0, 316.0], means],
-                            &mut rows, &mut other).unwrap();
+                        goal.rebind_convection(
+                            cx,
+                            &["fixed", "wall"],
+                            &[[315.0, 316.0], means],
+                            &mut rows,
+                            &mut other,
+                        )
+                        .unwrap();
                         assert_eq!(rows[0], [7.0, 290.0, 0.0, 0.0]);
                         assert_eq!(other[0], [7.0, 290.0]);
-                        let expected = coefficient(&input, means[0]-300.0, pressure).unwrap();
-                        let expected_other = coefficient(&input, means[1]-300.0, pressure).unwrap();
+                        let expected = coefficient(&input, means[0] - 300.0, pressure).unwrap();
+                        let expected_other =
+                            coefficient(&input, means[1] - 300.0, pressure).unwrap();
                         assert_eq!(rows[1][0].to_bits(), expected.htc_w_m2_k.to_bits());
                         assert_eq!(other[1][0].to_bits(), expected_other.htc_w_m2_k.to_bits());
                         assert_ne!(rows[1][0].to_bits(), other[1][0].to_bits());
                         let step = 1e-3;
-                        let fd = (coefficient(&input, means[0]-300.0+step, pressure).unwrap().htc_w_m2_k
-                            - coefficient(&input, means[0]-300.0-step, pressure).unwrap().htc_w_m2_k) / (2.0*step);
-                        assert!((rows[1][2]-fd).abs() < 2e-6*fd.abs().max(1e-3));
+                        let fd = (coefficient(&input, means[0] - 300.0 + step, pressure)
+                            .unwrap()
+                            .htc_w_m2_k
+                            - coefficient(&input, means[0] - 300.0 - step, pressure)
+                                .unwrap()
+                                .htc_w_m2_k)
+                            / (2.0 * step);
+                        assert!((rows[1][2] - fd).abs() < 2e-6 * fd.abs().max(1e-3));
                     }
                 }
             }
@@ -279,13 +411,20 @@ mod tests {
                 (["wall", "missing"], [[330.0, 320.0], [330.0, 320.0]], 300.0),
                 (["wall", "wall"], [[330.0, 320.0], [330.0, 320.0]], 300.0),
                 (["wall", "second"], [[330.0, 320.0], [330.0, 320.0]], 299.0),
-                (["wall", "second"], [[330.0, 320.0], [f64::NAN, 320.0]], 300.0),
+                (
+                    ["wall", "second"],
+                    [[330.0, 320.0], [f64::NAN, 320.0]],
+                    300.0,
+                ),
             ] {
                 let original = [[99.0, 300.0, 0.0, 0.0], [88.0, ambient, 0.0, 0.0]];
                 let original_other = [[99.0, 300.0], [88.0, ambient]];
                 let mut rows = original;
                 let mut other = original_other;
-                assert!(goal.rebind_convection(cx, &names, &means, &mut rows, &mut other).is_err());
+                assert!(
+                    goal.rebind_convection(cx, &names, &means, &mut rows, &mut other)
+                        .is_err()
+                );
                 assert_eq!(rows, original);
                 assert_eq!(other, original_other);
             }

@@ -312,7 +312,9 @@ fn march(
         let source = workload
             .map(|history| history.source(cx, problem.mesh, labels, time, deadline))
             .transpose()?;
-        let boundary = boundary_history.map(|history| history.at(cx, time)).transpose()?;
+        let boundary = boundary_history
+            .map(|history| history.at(cx, time))
+            .transpose()?;
         let step_problem = ConductionProblem {
             boundary: boundary.as_ref().unwrap_or(problem.boundary),
             source: source.as_ref().unwrap_or(problem.source),
@@ -325,26 +327,40 @@ fn march(
         let mut natural_fragment = String::new();
         let mut airflow_fragment = String::new();
         let mut contact_fragment = String::new();
-        let endpoint = if let Some(contacts) = temperature_contacts
-            .filter(|_| airflow.is_none() && natural.is_empty())
+        let endpoint = if let Some(contacts) =
+            temperature_contacts.filter(|_| airflow.is_none() && natural.is_empty())
         {
-            let controls = contact_config
-                .ok_or_else(|| bad("variable contact lost its enthalpy controls"))?;
+            let controls =
+                contact_config.ok_or_else(|| bad("variable contact lost its enthalpy controls"))?;
             let solved = contact::enthalpy::advance(
-                cx, engine, step_problem, contacts, &old, dt, controls,
-                radiation, enclosure, deadline,
+                cx,
+                engine,
+                step_problem,
+                contacts,
+                &old,
+                dt,
+                controls,
+                radiation,
+                enclosure,
+                deadline,
             )?;
             contact_fragment = format!(",\"temperature_contact\":{}", solved.receipt);
-            contact_responses = contact_responses.checked_add(solved.responses)
+            contact_responses = contact_responses
+                .checked_add(solved.responses)
                 .ok_or_else(|| bad("enthalpy contact response count overflows"))?;
-            contact_updates = contact_updates.checked_add(solved.nonlinear_updates)
+            contact_updates = contact_updates
+                .checked_add(solved.nonlinear_updates)
                 .ok_or_else(|| bad("enthalpy contact Newton count overflows"))?;
-            contact_krylov_iterations = contact_krylov_iterations.checked_add(solved.krylov_iterations)
+            contact_krylov_iterations = contact_krylov_iterations
+                .checked_add(solved.krylov_iterations)
                 .ok_or_else(|| bad("enthalpy contact Krylov count overflows"))?;
             physical = Some((
-                finite(solved.physical.source_w + solved.physical.dirichlet_in_w
-                    - solved.physical.neumann_out_w - solved.physical.convective_out_w
-                    - solved.physical.radiation_out_w)?,
+                finite(
+                    solved.physical.source_w + solved.physical.dirichlet_in_w
+                        - solved.physical.neumann_out_w
+                        - solved.physical.convective_out_w
+                        - solved.physical.radiation_out_w,
+                )?,
                 solved.physical.residual_norm_j,
                 controls.native.residual_tolerance_j,
                 solved.physical.energy_residual_j,
@@ -355,11 +371,14 @@ fn march(
                 radiation_fragment = format!(",\"radiation\":{evidence}");
                 // Every contact response contains one complete pointwise
                 // radiation/Newton solve; include discarded outer trials.
-                radiation_trials = radiation_trials.checked_add(solved.responses)
+                radiation_trials = radiation_trials
+                    .checked_add(solved.responses)
                     .ok_or_else(|| bad("coupled enthalpy radiation response count overflows"))?;
-                radiation_updates = radiation_updates.checked_add(solved.nonlinear_updates)
+                radiation_updates = radiation_updates
+                    .checked_add(solved.nonlinear_updates)
                     .ok_or_else(|| bad("coupled enthalpy radiation Newton count overflows"))?;
-                radiation_krylov_iterations = radiation_krylov_iterations.checked_add(solved.krylov_iterations)
+                radiation_krylov_iterations = radiation_krylov_iterations
+                    .checked_add(solved.krylov_iterations)
                     .ok_or_else(|| bad("coupled enthalpy radiation Krylov count overflows"))?;
                 maximum_radiation_energy_residual_j = maximum_radiation_energy_residual_j
                     .max(solved.physical.energy_residual_j.abs());
@@ -367,14 +386,25 @@ fn march(
             solved.conduction
         } else if let Some(path) = airflow {
             let solved = conjugate::advance(
-                cx, engine, step_problem, interfaces, temperature_contacts, contact_config,
-                &old, dt, config,
-                radiation, enclosure, natural, pressure_pa, path, deadline,
+                cx,
+                engine,
+                step_problem,
+                interfaces,
+                temperature_contacts,
+                contact_config,
+                &old,
+                dt,
+                config,
+                radiation,
+                enclosure,
+                natural,
+                pressure_pa,
+                path,
+                deadline,
             )?;
             physical = Some((
                 finite(
-                    solved.endpoint.source_w
-                        + solved.physical_dirichlet_in_w
+                    solved.endpoint.source_w + solved.physical_dirichlet_in_w
                         - solved.physical_neumann_out_w
                         - solved.off_path_convective_out_w
                         - solved.air_heat_gain_w
@@ -389,11 +419,14 @@ fn march(
             airflow_fragment = format!(",\"conjugate\":{}", airflow_step_row(path, &solved)?);
             if let Some(evidence) = &solved.contact_evidence {
                 contact_fragment = format!(",\"temperature_contact\":{evidence}");
-                contact_responses = contact_responses.checked_add(solved.solid_solves)
+                contact_responses = contact_responses
+                    .checked_add(solved.solid_solves)
                     .ok_or_else(|| bad("airflow contact response count overflows"))?;
-                contact_updates = contact_updates.checked_add(solved.nonlinear_updates)
+                contact_updates = contact_updates
+                    .checked_add(solved.nonlinear_updates)
                     .ok_or_else(|| bad("airflow contact Newton count overflows"))?;
-                contact_krylov_iterations = contact_krylov_iterations.checked_add(solved.krylov_iterations)
+                contact_krylov_iterations = contact_krylov_iterations
+                    .checked_add(solved.krylov_iterations)
                     .ok_or_else(|| bad("airflow contact Krylov count overflows"))?;
             }
             airflow_iterations += solved.outcome.solution.iterations;
@@ -401,9 +434,8 @@ fn march(
             airflow_updates += solved.nonlinear_updates;
             airflow_krylov_iterations += solved.krylov_iterations;
             airflow_endpoint_evaluations += solved.endpoint_evaluations;
-            maximum_airflow_physical_energy_residual_j =
-                maximum_airflow_physical_energy_residual_j
-                    .max(solved.physical_energy_residual_j.abs());
+            maximum_airflow_physical_energy_residual_j = maximum_airflow_physical_energy_residual_j
+                .max(solved.physical_energy_residual_j.abs());
             natural_iterations += solved.natural_iterations;
             natural_solid_solves += solved.natural_solid_solves;
             natural_updates += solved.natural_updates;
@@ -448,8 +480,7 @@ fn march(
             )?;
             physical = Some((
                 finite(
-                    solved.endpoint.source_w
-                        + solved.physical_dirichlet_in_w
+                    solved.endpoint.source_w + solved.physical_dirichlet_in_w
                         - solved.physical_neumann_out_w
                         - solved.physical_convective_out_w
                         - solved.physical_radiative_out_w,
@@ -463,11 +494,14 @@ fn march(
             natural_fragment = format!(",\"natural\":{}", natural_step_row(&solved)?);
             if let Some(evidence) = &solved.contact_evidence {
                 contact_fragment = format!(",\"temperature_contact\":{evidence}");
-                contact_responses = contact_responses.checked_add(solved.solid_solves)
+                contact_responses = contact_responses
+                    .checked_add(solved.solid_solves)
                     .ok_or_else(|| bad("natural contact response count overflows"))?;
-                contact_updates = contact_updates.checked_add(solved.nonlinear_updates)
+                contact_updates = contact_updates
+                    .checked_add(solved.nonlinear_updates)
                     .ok_or_else(|| bad("natural contact Newton count overflows"))?;
-                contact_krylov_iterations = contact_krylov_iterations.checked_add(solved.krylov_iterations)
+                contact_krylov_iterations = contact_krylov_iterations
+                    .checked_add(solved.krylov_iterations)
                     .ok_or_else(|| bad("natural contact Krylov count overflows"))?;
             }
             natural_iterations += solved.iterations;
@@ -493,12 +527,22 @@ fn march(
             solved.endpoint
         } else if let Some(lowering) = radiation {
             let solved = radiative::advance(
-                cx, engine, step_problem, interfaces, &old, dt, config,
-                lowering, enclosure, deadline,
+                cx,
+                engine,
+                step_problem,
+                interfaces,
+                &old,
+                dt,
+                config,
+                lowering,
+                enclosure,
+                deadline,
             )?;
             physical = Some((
-                solved.net_input_w, solved.residual_norm_j,
-                solved.residual_tolerance_j, solved.energy_residual_j,
+                solved.net_input_w,
+                solved.residual_norm_j,
+                solved.residual_tolerance_j,
+                solved.energy_residual_j,
             ));
             physical_neumann_out_w = Some(solved.neumann_out_w);
             physical_dirichlet_in_w = Some(solved.dirichlet_in_w);
@@ -546,7 +590,11 @@ fn march(
         let (net_w, residual_j, accepted_threshold_j, energy_residual_j) = match physical {
             Some(values) => values,
             None => (
-                finite(endpoint.source_w + endpoint.dirichlet_in_w - endpoint.neumann_out_w - endpoint.robin_out_w)?,
+                finite(
+                    endpoint.source_w + endpoint.dirichlet_in_w
+                        - endpoint.neumann_out_w
+                        - endpoint.robin_out_w,
+                )?,
                 endpoint.newton.residual_norm,
                 inner_threshold_j,
                 endpoint.energy_residual_j,
@@ -630,10 +678,14 @@ fn march(
         if index != 0 {
             rows.push(',');
         }
-        let bath_fragment = if problem.boundary.dirichlet().is_empty() { String::new() } else {
-            format!(",\"dirichlet_in_w\":{},\"physical_dirichlet_in_w\":{}",
+        let bath_fragment = if problem.boundary.dirichlet().is_empty() {
+            String::new()
+        } else {
+            format!(
+                ",\"dirichlet_in_w\":{},\"physical_dirichlet_in_w\":{}",
                 number(endpoint.dirichlet_in_w)?,
-                number(physical_dirichlet_in_w.unwrap_or(endpoint.dirichlet_in_w))?)
+                number(physical_dirichlet_in_w.unwrap_or(endpoint.dirichlet_in_w))?
+            )
         };
         rows.push_str(&format!(
             "{{\"step\":{},\"time_s\":{},\"dt_s\":{},\"final_region_max_k\":{},\"stored_energy_change_j\":{},\"net_input_w\":{},\"source_w\":{},\"energy_residual_j\":{},\"residual_j\":{},\"threshold_j\":{},\"newton_iterations\":{},\"krylov_iterations\":{krylov_iterations},\"liquid_mass_kg\":{},\"mean_liquid_mass_fraction\":{}{bath_fragment}{radiation_fragment}{natural_fragment}{airflow_fragment}{contact_fragment}}}",
@@ -657,7 +709,8 @@ fn march(
         threshold_j,
         endpoint_residual_j,
         endpoint_energy_residual_j,
-        endpoint_energy: endpoint_energy.ok_or_else(|| bad("enthalpy grid lost its final physical energy audit"))?,
+        endpoint_energy: endpoint_energy
+            .ok_or_else(|| bad("enthalpy grid lost its final physical energy audit"))?,
         rows,
         sampled_peak,
         linear,
@@ -718,10 +771,12 @@ pub(super) fn solve(
         .as_ref()
         .ok_or_else(|| bad("missing enthalpy storage"))?;
     let objective = adjoint::requested(spec)?;
-    if temperature_contacts.is_some() && (interfaces.is_some()
-        || radiation.is_some_and(|lowering| !lowering.is_pointwise()))
+    if temperature_contacts.is_some()
+        && (interfaces.is_some() || radiation.is_some_and(|lowering| !lowering.is_pointwise()))
     {
-        return Err(bad("enthalpy/contact requires no frozen duplicate contact; prescribed, natural and transported-air convection admit trajectory derivatives, and optional radiation must retain its original pointwise spatial model"));
+        return Err(bad(
+            "enthalpy/contact requires no frozen duplicate contact; prescribed, natural and transported-air convection admit trajectory derivatives, and optional radiation must retain its original pointwise spatial model",
+        ));
     }
     let grids = TimeGrids::new(policy)?;
     let total_steps = grids
@@ -745,7 +800,11 @@ pub(super) fn solve(
         absolute_tolerance: 0.01 * policy.energy_tolerance.value / fs_math::det::sqrt(n as f64),
         // A large source/history residual must never weaken the independent
         // absolute joule gate of the complete contact endpoint.
-        relative_tolerance: if temperature_contacts.is_some() { 0.0 } else { linear.tolerance },
+        relative_tolerance: if temperature_contacts.is_some() {
+            0.0
+        } else {
+            linear.tolerance
+        },
         linear_restart: restart,
         // Round down, so one Newton attempt never spends more than the
         // existing admitted linear-iteration allowance.
@@ -762,9 +821,17 @@ pub(super) fn solve(
         max_newton_iterations: storage.max_newton_iterations as usize,
         energy_tolerance_j: policy.energy_tolerance.value,
     };
-    let contact_config = temperature_contacts.map(|_| contact::enthalpy::config(
-        config, contact_max_pairs, storage.max_backtracks as usize, n, coupled_contact_newton,
-    )).transpose()?;
+    let contact_config = temperature_contacts
+        .map(|_| {
+            contact::enthalpy::config(
+                config,
+                contact_max_pairs,
+                storage.max_backtracks as usize,
+                n,
+                coupled_contact_newton,
+            )
+        })
+        .transpose()?;
     let natural_factor = if natural.is_empty() {
         1
     } else {
@@ -772,16 +839,21 @@ pub(super) fn solve(
     };
     let airflow_factor = airflow.map_or(1, |_| airflow::exchange_config(false).max_iterations);
     let radiation_factor = radiation.map_or(1, radiation::LoweredRadiation::max_solid_solves);
-    let max_natural_iterations_per_step = natural_factor.checked_mul(airflow_factor)
+    let max_natural_iterations_per_step = natural_factor
+        .checked_mul(airflow_factor)
         .ok_or_else(|| bad("combined enthalpy interface allowance overflows"))?;
     if let Some(controls) = contact_config {
-        controls.max_residual_evaluations()?.checked_mul(max_natural_iterations_per_step)
+        controls
+            .max_residual_evaluations()?
+            .checked_mul(max_natural_iterations_per_step)
             .and_then(|count| count.checked_mul(total_steps))
             .ok_or_else(|| bad("combined contact enthalpy residual allowance overflows"))?;
     }
     let max_solid_solves_per_step = max_natural_iterations_per_step
         .checked_mul(radiation_factor)
-        .and_then(|count| count.checked_mul(contact_config.map_or(1, |controls| controls.max_responses())))
+        .and_then(|count| {
+            count.checked_mul(contact_config.map_or(1, |controls| controls.max_responses()))
+        })
         .ok_or_else(|| bad("combined enthalpy boundary iteration allowance overflows"))?;
     let total_trial_limit = total_steps
         .checked_mul(max_solid_solves_per_step)
@@ -801,10 +873,21 @@ pub(super) fn solve(
         .and_then(|v| v.checked_mul(newton.max_linear_cycles))
         .ok_or_else(|| bad("combined enthalpy Krylov allowance overflows"))?;
     let adjoint_krylov_limit = if objective.is_some() {
-        grids.fine.len().checked_mul(linear.max_iterations)
-            .and_then(|value| value.checked_mul(
-                if radiation.is_some_and(|lowering| lowering.is_enclosure() && !lowering.is_pointwise()) { 2 } else { 1 }
-            ))
+        grids
+            .fine
+            .len()
+            .checked_mul(linear.max_iterations)
+            .and_then(|value| {
+                value.checked_mul(
+                    if radiation
+                        .is_some_and(|lowering| lowering.is_enclosure() && !lowering.is_pointwise())
+                    {
+                        2
+                    } else {
+                        1
+                    },
+                )
+            })
             .ok_or_else(|| bad("enthalpy adjoint Krylov allowance overflows"))?
     } else {
         0
@@ -818,7 +901,8 @@ pub(super) fn solve(
     let max_natural_endpoint_evaluations_per_step = if natural.is_empty() {
         0
     } else {
-        max_natural_iterations_per_step.checked_mul(2)
+        max_natural_iterations_per_step
+            .checked_mul(2)
             .ok_or_else(|| bad("enthalpy natural endpoint allowance overflows"))?
     };
     let total_natural_endpoint_evaluation_limit = total_steps
@@ -837,7 +921,8 @@ pub(super) fn solve(
     let total_endpoint_evaluation_limit = total_steps
         .checked_mul(max_endpoint_evaluations_per_step)
         .ok_or_else(|| bad("combined enthalpy endpoint allowance overflows"))?;
-    let retained_newton_history_limit = total_steps.checked_mul(config.max_newton_iterations)
+    let retained_newton_history_limit = total_steps
+        .checked_mul(config.max_newton_iterations)
         .ok_or_else(|| bad("retained enthalpy Newton history allowance overflows"))?;
     let knot_count = storage.materials.iter().try_fold(0usize, |count, row| {
         count
@@ -851,12 +936,21 @@ pub(super) fn solve(
         // samples without allocating a dense node-by-patch table. Include the
         // active endpoint/audit copies as well as both time-grid report rows.
         let material_reports = if lowering.is_material() {
-            problem.mesh.boundary().len().checked_mul(3)
-                .and_then(|samples| total_steps.checked_add(3)
-                    .and_then(|steps| samples.checked_mul(steps)))
+            problem
+                .mesh
+                .boundary()
+                .len()
+                .checked_mul(3)
+                .and_then(|samples| {
+                    total_steps
+                        .checked_add(3)
+                        .and_then(|steps| samples.checked_mul(steps))
+                })
                 .and_then(|samples| samples.checked_mul(4096))
                 .ok_or_else(|| bad("local-emissivity report storage allowance overflows"))?
-        } else { 0 };
+        } else {
+            0
+        };
         n.checked_mul(256)
             .and_then(|v| v.checked_add(material_reports))
             .and_then(|v| elements.checked_mul(2048).and_then(|e| v.checked_add(e)))
@@ -868,9 +962,11 @@ pub(super) fn solve(
                     .and_then(|p| v.checked_add(p))
             })
             .and_then(|v| {
-                let count = lowering.surface_count()
+                let count = lowering
+                    .surface_count()
                     .checked_add(usize::from(lowering.open_ambient_temperature_k().is_some()))?;
-                count.checked_mul(count)
+                count
+                    .checked_mul(count)
                     .and_then(|entries| entries.checked_mul(128))
                     .and_then(|matrix| v.checked_add(matrix))
             })
@@ -896,13 +992,17 @@ pub(super) fn solve(
         n.checked_mul(192)
             .and_then(|v| elements.checked_mul(1024).and_then(|e| v.checked_add(e)))
             .and_then(|v| {
-                path.segments.len().checked_add(1)
+                path.segments
+                    .len()
+                    .checked_add(1)
                     .and_then(|rows| rows.checked_mul(total_steps))
                     .and_then(|rows| rows.checked_mul(4096))
                     .and_then(|rows| v.checked_add(rows))
             })
             .and_then(|v| {
-                path.segments.len().checked_add(1)
+                path.segments
+                    .len()
+                    .checked_add(1)
                     .and_then(|rows| rows.checked_mul(airflow_factor))
                     .and_then(|rows| rows.checked_mul(512))
                     .and_then(|rows| v.checked_add(rows))
@@ -912,41 +1012,92 @@ pub(super) fn solve(
         0
     };
     let contact_adjoint_bytes = if objective.is_some() && temperature_contacts.is_some() {
-        adjoint::enthalpy_contact_storage_bytes(n, elements, contact_max_pairs, restart.min(linear.restart))?
-    } else { 0 };
+        adjoint::enthalpy_contact_storage_bytes(
+            n,
+            elements,
+            contact_max_pairs,
+            restart.min(linear.restart),
+        )?
+    } else {
+        0
+    };
     let adjoint_bytes = if objective.is_some() {
         adjoint::enthalpy_storage_bytes(
-            n, elements, grids.fine.len(), storage.materials.len(),
-            problem.boundary.conditions().len(), config.max_newton_iterations,
+            n,
+            elements,
+            grids.fine.len(),
+            storage.materials.len(),
+            problem.boundary.conditions().len(),
+            config.max_newton_iterations,
             linear.max_iterations,
-        )?.checked_add(radiation.map(|lowering| {
-            if lowering.is_material() {
-                adjoint::enthalpy_pointwise_material_storage_bytes(
-                    n, problem.mesh.boundary().len(), lowering, grids.fine.len(),
-                )
-            } else if lowering.is_pointwise() {
-                adjoint::enthalpy_pointwise_storage_bytes(
-                    n, problem.mesh.boundary().len(), lowering.surface_count(), grids.fine.len(),
-                    lowering.open_ambient_temperature_k().is_some(),
-                )
-            } else {
-                adjoint::enthalpy_radiation_storage_bytes(n, elements, lowering.surface_count())
-            }
-        }).transpose()?.unwrap_or(0))
-            .and_then(|value| adjoint::enthalpy_convection_storage_bytes(
-                n, elements, natural.len().checked_add(airflow.map_or(0, |path| path.segments.len()))?,
-            ).ok().and_then(|extra| value.checked_add(extra)))
-            .and_then(|value| adjoint::enthalpy_control_storage_bytes(
-                spec, natural.len().checked_add(airflow.map_or(0, |path| path.segments.len()))?,
-            ).ok().and_then(|extra| value.checked_add(extra)))
-            .and_then(|value| adjoint::enthalpy_material_control_storage_bytes(
-                n, elements, spec.materials.as_deref().unwrap_or(&[]).len(),
+        )?
+        .checked_add(
+            radiation
+                .map(|lowering| {
+                    if lowering.is_material() {
+                        adjoint::enthalpy_pointwise_material_storage_bytes(
+                            n,
+                            problem.mesh.boundary().len(),
+                            lowering,
+                            grids.fine.len(),
+                        )
+                    } else if lowering.is_pointwise() {
+                        adjoint::enthalpy_pointwise_storage_bytes(
+                            n,
+                            problem.mesh.boundary().len(),
+                            lowering.surface_count(),
+                            grids.fine.len(),
+                            lowering.open_ambient_temperature_k().is_some(),
+                        )
+                    } else {
+                        adjoint::enthalpy_radiation_storage_bytes(
+                            n,
+                            elements,
+                            lowering.surface_count(),
+                        )
+                    }
+                })
+                .transpose()?
+                .unwrap_or(0),
+        )
+        .and_then(|value| {
+            adjoint::enthalpy_convection_storage_bytes(
+                n,
+                elements,
+                natural
+                    .len()
+                    .checked_add(airflow.map_or(0, |path| path.segments.len()))?,
+            )
+            .ok()
+            .and_then(|extra| value.checked_add(extra))
+        })
+        .and_then(|value| {
+            adjoint::enthalpy_control_storage_bytes(
+                spec,
+                natural
+                    .len()
+                    .checked_add(airflow.map_or(0, |path| path.segments.len()))?,
+            )
+            .ok()
+            .and_then(|extra| value.checked_add(extra))
+        })
+        .and_then(|value| {
+            adjoint::enthalpy_material_control_storage_bytes(
+                n,
+                elements,
+                spec.materials.as_deref().unwrap_or(&[]).len(),
                 spec.interface_cards.as_deref().unwrap_or(&[]).len(),
-            ).ok().and_then(|extra| value.checked_add(extra)))
-            .and_then(|value| adjoint::heat_flux_storage_bytes(spec, n, problem.mesh.boundary().len())
-                .ok().and_then(|extra| value.checked_add(extra)))
-            .and_then(|value| value.checked_add(contact_adjoint_bytes))
-            .ok_or_else(|| bad("combined enthalpy forward/adjoint storage allowance overflows"))?
+            )
+            .ok()
+            .and_then(|extra| value.checked_add(extra))
+        })
+        .and_then(|value| {
+            adjoint::heat_flux_storage_bytes(spec, n, problem.mesh.boundary().len())
+                .ok()
+                .and_then(|extra| value.checked_add(extra))
+        })
+        .and_then(|value| value.checked_add(contact_adjoint_bytes))
+        .ok_or_else(|| bad("combined enthalpy forward/adjoint storage allowance overflows"))?
     } else {
         0
     };
@@ -999,11 +1150,19 @@ pub(super) fn solve(
         let curve = row
             .phase_curve()
             .map_err(|v| conduction_error(v.code, v.what, v.fix))?;
-        let state = curve.state_at_specific_enthalpy(row.initial_specific_enthalpy.value)
-            .map_err(|error| bad(format!("initial enthalpy for '{}' refuses: {error}", row.region)))?;
+        let state = curve
+            .state_at_specific_enthalpy(row.initial_specific_enthalpy.value)
+            .map_err(|error| {
+                bad(format!(
+                    "initial enthalpy for '{}' refuses: {error}",
+                    row.region
+                ))
+            })?;
         let initial_temperature = state.temperature_k();
         if !(initial_temperature.is_finite() && initial_temperature > 0.0) {
-            return Err(bad("regional initial enthalpy must resolve to positive absolute temperature"));
+            return Err(bad(
+                "regional initial enthalpy must resolve to positive absolute temperature",
+            ));
         }
         initial_temperatures.push(initial_temperature);
         let phase_conductivity = conductivity::receipt(row)?;
@@ -1046,7 +1205,8 @@ pub(super) fn solve(
             Some(materials) => materials.model_for(element).map_err(lower)?,
             None => problem.material,
         };
-        material.temperature_span()
+        material
+            .temperature_span()
             .check(initial_temperatures[material_id])
             .map_err(lower)?;
     }
@@ -1075,15 +1235,20 @@ pub(super) fn solve(
             "enthalpy temporal comparison needs a temperature-maximum requirement region",
         ));
     }
-    let goal_region_name = spec.requirements.iter().flatten()
+    let goal_region_name = spec
+        .requirements
+        .iter()
+        .flatten()
         .find(|row| region_ids.get(&row.region).copied() == goal_region)
         .map(|row| row.region.as_str())
         .ok_or_else(|| bad("transient trajectory lost its declared requirement region"))?;
     // A region owns one admitted phase chart and one original initial h.
     // Use that chart-resolved temperature, never a global uniform temperature
     // or the later prescribed endpoint, for sample zero.
-    let initial_goal_k = goal_region.and_then(|id| by_region.get(&id))
-        .and_then(|&index| initial_temperatures.get(index)).copied()
+    let initial_goal_k = goal_region
+        .and_then(|id| by_region.get(&id))
+        .and_then(|&index| initial_temperatures.get(index))
+        .copied()
         .ok_or_else(|| bad("initial enthalpy peak has no selected regional chart"))?;
     let workload = Workload::bind(cx, spec, policy, problem.mesh, labels, region_ids, deadline)?;
     let boundary_history = BoundaryHistory::bind(cx, spec, policy, problem, deadline)?;
@@ -1119,7 +1284,11 @@ pub(super) fn solve(
             temperatures.push(initial_temperatures[id]);
         }
         Some(adjoint::EnthalpyTape::new(
-            cx, &initial, &temperatures, grids.fine.len(), deadline,
+            cx,
+            &initial,
+            &temperatures,
+            grids.fine.len(),
+            deadline,
         )?)
     } else {
         None
@@ -1150,16 +1319,38 @@ pub(super) fn solve(
     let adjoint_fragment = match (objective, tape) {
         (Some(objective), Some(tape)) => {
             let derivative = adjoint::finish_enthalpy(
-                cx, spec, &engine, problem, interfaces, temperature_contacts, contact_max_pairs,
-                &grids.fine, workload.as_ref(),
-                config, linear, labels, region_ids,
+                cx,
+                spec,
+                &engine,
+                problem,
+                interfaces,
+                temperature_contacts,
+                contact_max_pairs,
+                &grids.fine,
+                workload.as_ref(),
+                config,
+                linear,
+                labels,
+                region_ids,
                 goal_region.ok_or_else(|| bad("enthalpy adjoint lost its goal region"))?,
-                storage, radiation, enclosure.as_ref(), airflow, natural, pressure_pa, tape, objective, deadline,
+                storage,
+                radiation,
+                enclosure.as_ref(),
+                airflow,
+                natural,
+                pressure_pa,
+                tape,
+                objective,
+                deadline,
             )?;
             format!(",\"adjoint\":{derivative}")
         }
         (None, None) => String::new(),
-        _ => return Err(bad("enthalpy adjoint request and retained history disagree")),
+        _ => {
+            return Err(bad(
+                "enthalpy adjoint request and retained history disagree",
+            ));
+        }
     };
     let coarse_qoi = ladder_functional(
         labels,
@@ -1208,28 +1399,35 @@ pub(super) fn solve(
     let workload_receipt = workload
         .as_ref()
         .map_or("null", |history| history.receipt.as_str());
-    let nonlinear_history_fragment = if contact_config.is_some_and(|controls| !controls.coupled_newton) {
-        ",\"history_scope\":\"final-inner-newton-solve-of-each-accepted-contact-endpoint\""
-    } else if airflow.is_some() {
-        ",\"history_scope\":\"final-inner-newton-solve-of-each-accepted-airflow-endpoint\""
-    } else if !natural.is_empty() {
-        ",\"history_scope\":\"final-inner-newton-solve-of-each-accepted-natural-endpoint\""
-    } else if radiation.is_some() {
-        ",\"history_scope\":\"final-inner-newton-solve-of-each-accepted-time-step\""
-    } else {
-        ""
-    };
+    let nonlinear_history_fragment =
+        if contact_config.is_some_and(|controls| !controls.coupled_newton) {
+            ",\"history_scope\":\"final-inner-newton-solve-of-each-accepted-contact-endpoint\""
+        } else if airflow.is_some() {
+            ",\"history_scope\":\"final-inner-newton-solve-of-each-accepted-airflow-endpoint\""
+        } else if !natural.is_empty() {
+            ",\"history_scope\":\"final-inner-newton-solve-of-each-accepted-natural-endpoint\""
+        } else if radiation.is_some() {
+            ",\"history_scope\":\"final-inner-newton-solve-of-each-accepted-time-step\""
+        } else {
+            ""
+        };
     let radiation_receipt = if let Some(lowering) = radiation {
         let method = match (lowering.is_pointwise(), lowering.is_enclosure()) {
-            (true, true) if lowering.is_material_enclosure()
-                && lowering.open_ambient_temperature_k().is_some() =>
-                "implicit-pointwise-p1-material-open-gray-diffuse-enclosure",
-            (true, true) if lowering.is_material_enclosure() =>
-                "implicit-pointwise-p1-material-closed-gray-diffuse-enclosure",
-            (true, false) if lowering.is_material_ambient() =>
-                "implicit-pointwise-p1-material-gray-radiation",
-            (true, true) if lowering.open_ambient_temperature_k().is_some() =>
-                "implicit-pointwise-p1-open-gray-diffuse-enclosure",
+            (true, true)
+                if lowering.is_material_enclosure()
+                    && lowering.open_ambient_temperature_k().is_some() =>
+            {
+                "implicit-pointwise-p1-material-open-gray-diffuse-enclosure"
+            }
+            (true, true) if lowering.is_material_enclosure() => {
+                "implicit-pointwise-p1-material-closed-gray-diffuse-enclosure"
+            }
+            (true, false) if lowering.is_material_ambient() => {
+                "implicit-pointwise-p1-material-gray-radiation"
+            }
+            (true, true) if lowering.open_ambient_temperature_k().is_some() => {
+                "implicit-pointwise-p1-open-gray-diffuse-enclosure"
+            }
             (true, true) => "implicit-pointwise-p1-closed-gray-diffuse-enclosure",
             (true, false) => "implicit-pointwise-p1-gray-radiation",
             (false, true) => "implicit-closed-gray-diffuse-enclosure",
@@ -1278,10 +1476,13 @@ pub(super) fn solve(
             coarse.natural_krylov_iterations + fine.natural_krylov_iterations,
             coarse.natural_endpoint_evaluations + fine.natural_endpoint_evaluations,
             number(if airflow.is_some() {
-                coarse.maximum_airflow_physical_energy_residual_j
+                coarse
+                    .maximum_airflow_physical_energy_residual_j
                     .max(fine.maximum_airflow_physical_energy_residual_j)
             } else {
-                coarse.maximum_energy_residual_j.max(fine.maximum_energy_residual_j)
+                coarse
+                    .maximum_energy_residual_j
+                    .max(fine.maximum_energy_residual_j)
             })?,
         )
     };
@@ -1301,9 +1502,16 @@ pub(super) fn solve(
             fine.airflow_krylov_iterations,
             coarse.airflow_krylov_iterations + fine.airflow_krylov_iterations,
             coarse.airflow_endpoint_evaluations + fine.airflow_endpoint_evaluations,
-            number(coarse.maximum_airflow_physical_energy_residual_j
-                .max(fine.maximum_airflow_physical_energy_residual_j))?,
-            number(coarse.maximum_energy_residual_j.max(fine.maximum_energy_residual_j))?,
+            number(
+                coarse
+                    .maximum_airflow_physical_energy_residual_j
+                    .max(fine.maximum_airflow_physical_energy_residual_j)
+            )?,
+            number(
+                coarse
+                    .maximum_energy_residual_j
+                    .max(fine.maximum_energy_residual_j)
+            )?,
             number(fine.stored_j - fine.net_input_j)?,
         )
     } else {
@@ -1311,29 +1519,42 @@ pub(super) fn solve(
     };
     let uniform_initial = policy.initial_temperature.uniform_temperature();
     let initial_temperature_receipt = uniform_initial
-        .map(|quantity| number(quantity.value)).transpose()?
+        .map(|quantity| number(quantity.value))
+        .transpose()?
         .unwrap_or_else(|| "null".to_string());
     let initial_state = json_string(if uniform_initial.is_some() {
         "uniform-temperature"
     } else {
         "regional-enthalpy"
     });
-    let sampled_peak_receipt = fine.sampled_peak.receipt(
-        goal_region_name, grids.fine.len(), policy.horizon.value,
-    )?;
-    let boundary_history_fragment = boundary_history.as_ref()
+    let sampled_peak_receipt =
+        fine.sampled_peak
+            .receipt(goal_region_name, grids.fine.len(), policy.horizon.value)?;
+    let boundary_history_fragment = boundary_history
+        .as_ref()
         .map(|history| format!(",\"boundary_history\":{}", history.receipt))
         .unwrap_or_default();
-    let contact_fragment = contact_config.map(|controls| {
-        let updates = coarse.contact_updates.checked_add(fine.contact_updates)
-            .ok_or_else(|| bad("enthalpy contact counted Newton work overflows"))?;
-        let krylov = coarse.contact_krylov_iterations.checked_add(fine.contact_krylov_iterations)
-            .ok_or_else(|| bad("enthalpy contact counted Krylov work overflows"))?;
-        contact::enthalpy::receipt(
-            controls, max_natural_iterations_per_step,
-            coarse.contact_responses, fine.contact_responses, updates, krylov,
-        )
-    }).transpose()?.unwrap_or_default();
+    let contact_fragment = contact_config
+        .map(|controls| {
+            let updates = coarse
+                .contact_updates
+                .checked_add(fine.contact_updates)
+                .ok_or_else(|| bad("enthalpy contact counted Newton work overflows"))?;
+            let krylov = coarse
+                .contact_krylov_iterations
+                .checked_add(fine.contact_krylov_iterations)
+                .ok_or_else(|| bad("enthalpy contact counted Krylov work overflows"))?;
+            contact::enthalpy::receipt(
+                controls,
+                max_natural_iterations_per_step,
+                coarse.contact_responses,
+                fine.contact_responses,
+                updates,
+                krylov,
+            )
+        })
+        .transpose()?
+        .unwrap_or_default();
     let receipt = format!(
         "{{\"schema\":\"fs-cli-transient-enthalpy-v1\",\"method\":\"backward-euler-total-enthalpy\",\"status\":\"completed\",\"qoi_time\":\"final\",\"initial_state\":{initial_state},\"initial_temperature_k\":{initial_temperature_receipt},\"final_time_s\":{},\"coarse_steps\":{},\"fine_steps\":{},\"total_steps\":{total_steps},\"max_steps\":{},\"coarse_max_step_s\":{},\"fine_max_step_s\":{},\"workload\":{workload_receipt}{boundary_history_fragment}{contact_fragment},\"energy_tolerance_j\":{},\"materials\":[{}],\"nonlinear\":{{\"method\":\"newton-fgmres\",\"residual_units\":\"J\",\"report_residual_units\":\"W\",\"max_updates_per_step\":{},\"max_backtracks_per_update\":{},\"linear_restart\":{restart},\"max_linear_cycles\":{},\"total_newton_limit\":{total_newton_limit},\"retained_history_update_limit\":{retained_newton_history_limit},\"total_krylov_limit\":{total_krylov_limit},\"total_forward_and_adjoint_krylov_limit\":{total_forward_and_adjoint_krylov_limit},\"total_updates\":{},\"residual_atol_j\":{},\"residual_rtol\":{},\"armijo_c\":0.0001,\"line_search_shrink\":0.5{nonlinear_history_fragment}}}{radiation_receipt}{natural_receipt_fragment}{airflow_receipt_fragment}{adjoint_fragment},\"coarse\":[{}],\"fine\":[{}],\"sampled_peak\":{sampled_peak_receipt},\"temporal_error\":{{\"status\":{},\"qoi\":\"temperature-max\",\"coarse_final_k\":{},\"fine_final_k\":{},\"absolute_difference_k\":{},\"assumed_order\":1,\"safety_factor\":1.25,\"estimated_half_width_k\":{estimate},\"max_specific_enthalpy_difference_j_kg\":{},\"max_liquid_mass_fraction_difference\":{},\"spatial_error_measured\":false}},\"energy\":{{\"stored_change_j\":{},\"integrated_net_input_j\":{},\"window_residual_j\":{},\"maximum_step_residual_j\":{}}},\"endpoint\":{{\"vertex_order\":\"retained-conduction-mesh\",\"specific_enthalpy_j_kg\":[{}],\"liquid_mass_fraction\":[{}],\"reference_nodal_mass_kg\":[{}]}},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         number(policy.horizon.value)?,
@@ -1369,17 +1590,28 @@ pub(super) fn solve(
     );
     let (conjugate_receipt, mut derived_boundary) = match (airflow, fine.airflow.as_ref()) {
         (Some(path), Some(accepted)) => {
-            let derived = path.segments.iter().map(|segment| {
-                let reference = accepted.applied_references.get(&segment.target)
+            let derived = path
+                .segments
+                .iter()
+                .map(|segment| {
+                    let reference = accepted.applied_references.get(&segment.target)
                     .copied().ok_or_else(|| bad(
                         "the final enthalpy airflow endpoint lost an applied Robin reference",
                     ))?;
-                Ok((segment.target.clone(), (segment.htc_w_m2_k, reference)))
-            }).collect::<Result<BTreeMap<_, _>, SolveRefusal>>()?;
-            (Some(airflow::receipt_fragment(path, &accepted.outcome)?), derived)
+                    Ok((segment.target.clone(), (segment.htc_w_m2_k, reference)))
+                })
+                .collect::<Result<BTreeMap<_, _>, SolveRefusal>>()?;
+            (
+                Some(airflow::receipt_fragment(path, &accepted.outcome)?),
+                derived,
+            )
         }
         (None, None) => (None, BTreeMap::new()),
-        _ => return Err(bad("the final enthalpy endpoint has inconsistent airflow evidence")),
+        _ => {
+            return Err(bad(
+                "the final enthalpy endpoint has inconsistent airflow evidence",
+            ));
+        }
     };
     let natural_receipt =
         match (natural.is_empty(), fine.natural.as_ref()) {
@@ -1459,25 +1691,35 @@ pub(super) fn solve(
     };
     let solution = if radiation.is_some_and(radiation::LoweredRadiation::is_pointwise) {
         if fine.enclosure.is_some() || fine.radiation.is_some() {
-            return Err(bad("pointwise enthalpy endpoint retained a mean-patch radiation carrier"));
+            return Err(bad(
+                "pointwise enthalpy endpoint retained a mean-patch radiation carrier",
+            ));
         }
         radiation::SolidSolution::from_pointwise_endpoint(
-            conduction, endpoint.pointwise_radiation, endpoint.pointwise_enclosure_radiation,
-        )?
-    } else { match (enclosure, fine.enclosure, fine.radiation) {
-        (Some(model), Some(endpoint), None) => {
-            radiation::SolidSolution::from_enclosure_endpoint(conduction, model, endpoint)
-        }
-        (None, None, Some(endpoint)) => radiation::SolidSolution::from_radiative_endpoint(
             conduction,
-            endpoint.combined_boundary,
-            endpoint.convective_robin_fluxes,
-            endpoint.convective_out_w,
-            endpoint.report,
-        ),
-        (None, None, None) => radiation::SolidSolution::from_conduction(conduction),
-        _ => return Err(bad("the final enthalpy endpoint has inconsistent radiation evidence")),
-    }};
+            endpoint.pointwise_radiation,
+            endpoint.pointwise_enclosure_radiation,
+        )?
+    } else {
+        match (enclosure, fine.enclosure, fine.radiation) {
+            (Some(model), Some(endpoint), None) => {
+                radiation::SolidSolution::from_enclosure_endpoint(conduction, model, endpoint)
+            }
+            (None, None, Some(endpoint)) => radiation::SolidSolution::from_radiative_endpoint(
+                conduction,
+                endpoint.combined_boundary,
+                endpoint.convective_robin_fluxes,
+                endpoint.convective_out_w,
+                endpoint.report,
+            ),
+            (None, None, None) => radiation::SolidSolution::from_conduction(conduction),
+            _ => {
+                return Err(bad(
+                    "the final enthalpy endpoint has inconsistent radiation evidence",
+                ));
+            }
+        }
+    };
     Ok(NativeTransientResult {
         solution,
         receipt,
@@ -1489,4 +1731,3 @@ pub(super) fn solve(
         endpoint_energy_residual_w,
     })
 }
-

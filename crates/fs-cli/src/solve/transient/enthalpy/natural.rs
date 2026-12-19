@@ -121,7 +121,9 @@ pub(super) fn advance(
     let radiation_factor = radiation.map_or(1, radiation::LoweredRadiation::max_solid_solves);
     let max_solid_solves = boundary_law::MAX_ITERATIONS
         .checked_mul(radiation_factor)
-        .and_then(|count| count.checked_mul(contact_config.map_or(1, |controls| controls.max_responses())))
+        .and_then(|count| {
+            count.checked_mul(contact_config.map_or(1, |controls| controls.max_responses()))
+        })
         .ok_or_else(|| bad("natural-convection/radiation work allowance overflows"))?;
     let max_updates = max_solid_solves
         .checked_mul(config.max_newton_iterations)
@@ -140,7 +142,8 @@ pub(super) fn advance(
     let mut endpoint_evaluations = 0;
     let mut maximum_radiation_energy_residual_j = 0.0_f64;
     let mut physical_target = None;
-    let initial_candidate = engine.prescribed_endpoint_initial_guess(cx, problem.boundary, old)
+    let initial_candidate = engine
+        .prescribed_endpoint_initial_guess(cx, problem.boundary, old)
         .map_err(|error| match error {
             HeterogeneousEnthalpyError::Enthalpy(inner) => failed(inner),
             other => bad(format!("enthalpy initial bath state refused: {other}")),
@@ -172,13 +175,31 @@ pub(super) fn advance(
             count(&mut endpoint_evaluations, 1, max_endpoint_evaluations)?;
             let initial = if let Some(contacts) = temperature_contacts {
                 contact::enthalpy::evaluate(
-                    cx, engine, trial_problem, contacts, old, &initial_candidate,
-                    dt_s, config, radiation, enclosure, deadline,
-                )?.0
+                    cx,
+                    engine,
+                    trial_problem,
+                    contacts,
+                    old,
+                    &initial_candidate,
+                    dt_s,
+                    config,
+                    radiation,
+                    enclosure,
+                    deadline,
+                )?
+                .0
             } else {
                 radiative::evaluate(
-                    cx, engine, trial_problem, interfaces, old, &initial_candidate,
-                    dt_s, config, radiation, enclosure,
+                    cx,
+                    engine,
+                    trial_problem,
+                    interfaces,
+                    old,
+                    &initial_candidate,
+                    dt_s,
+                    config,
+                    radiation,
+                    enclosure,
                 )?
             };
             inner.newton.absolute_tolerance = config.newton.absolute_tolerance.min(target * 0.125);
@@ -188,54 +209,89 @@ pub(super) fn advance(
                 initial.residual_norm_j,
             )?;
         }
-        let (mut endpoint, mut radiation_evidence, ambient, enclosed) = if let Some(contacts) = temperature_contacts {
-            let mut controls = contact_config
-                .ok_or_else(|| bad("natural convection lost its enthalpy contact controls"))?;
-            controls.native.step = inner;
-            // The contact fixed point has a separate physical gate. It must
-            // close within this outer boundary loop's inner allowance too.
-            controls.native.residual_tolerance_j = controls.native.residual_tolerance_j
-                .min(inner.newton.absolute_tolerance);
-            let solved = contact::enthalpy::advance(
-                cx, engine, trial_problem, contacts, old, dt_s, controls,
-                radiation, enclosure, deadline,
-            )?;
-            count(&mut solid_solves, solved.responses, max_solid_solves)?;
-            count(&mut krylov_iterations, solved.krylov_iterations, max_krylov)?;
-            count(&mut nonlinear_updates, solved.nonlinear_updates, max_updates)?;
-            if radiation.is_some() {
-                count(&mut radiation_trials, solved.responses, max_solid_solves)?;
-                maximum_radiation_energy_residual_j = maximum_radiation_energy_residual_j
-                    .max(solved.physical.energy_residual_j.abs());
-            }
-            (solved.conduction, solved.radiation_receipt.unwrap_or_else(|| "null".to_string()), None, None)
-        } else if let Some(lowering) = radiation {
-            let solved = radiative::advance(
-                cx, engine, trial_problem, interfaces, old, dt_s, inner,
-                lowering, enclosure, deadline,
-            )?;
-            count(&mut solid_solves, solved.solid_solves, max_solid_solves)?;
-            count(&mut radiation_trials, solved.solid_solves, max_solid_solves)?;
-            count(&mut krylov_iterations, solved.krylov_iterations, max_krylov)?;
-            count(&mut nonlinear_updates, solved.updates, max_updates)?;
-            maximum_radiation_energy_residual_j =
-                maximum_radiation_energy_residual_j.max(solved.energy_residual_j.abs());
-            (solved.endpoint, solved.evidence, solved.ambient, solved.enclosure)
-        } else {
-            let endpoint = engine
-                .advance(cx, trial_problem, interfaces, old, dt_s, inner)
-                .map_err(failed)?;
-            count(&mut solid_solves, 1, max_solid_solves)?;
-            count(
-                &mut nonlinear_updates,
-                endpoint.newton.iterations,
-                max_updates,
-            )?;
-            for row in &endpoint.newton.history {
-                count(&mut krylov_iterations, row.linear_iterations, max_krylov)?;
-            }
-            (endpoint, "null".to_string(), None, None)
-        };
+        let (mut endpoint, mut radiation_evidence, ambient, enclosed) =
+            if let Some(contacts) = temperature_contacts {
+                let mut controls = contact_config
+                    .ok_or_else(|| bad("natural convection lost its enthalpy contact controls"))?;
+                controls.native.step = inner;
+                // The contact fixed point has a separate physical gate. It must
+                // close within this outer boundary loop's inner allowance too.
+                controls.native.residual_tolerance_j = controls
+                    .native
+                    .residual_tolerance_j
+                    .min(inner.newton.absolute_tolerance);
+                let solved = contact::enthalpy::advance(
+                    cx,
+                    engine,
+                    trial_problem,
+                    contacts,
+                    old,
+                    dt_s,
+                    controls,
+                    radiation,
+                    enclosure,
+                    deadline,
+                )?;
+                count(&mut solid_solves, solved.responses, max_solid_solves)?;
+                count(&mut krylov_iterations, solved.krylov_iterations, max_krylov)?;
+                count(
+                    &mut nonlinear_updates,
+                    solved.nonlinear_updates,
+                    max_updates,
+                )?;
+                if radiation.is_some() {
+                    count(&mut radiation_trials, solved.responses, max_solid_solves)?;
+                    maximum_radiation_energy_residual_j = maximum_radiation_energy_residual_j
+                        .max(solved.physical.energy_residual_j.abs());
+                }
+                (
+                    solved.conduction,
+                    solved
+                        .radiation_receipt
+                        .unwrap_or_else(|| "null".to_string()),
+                    None,
+                    None,
+                )
+            } else if let Some(lowering) = radiation {
+                let solved = radiative::advance(
+                    cx,
+                    engine,
+                    trial_problem,
+                    interfaces,
+                    old,
+                    dt_s,
+                    inner,
+                    lowering,
+                    enclosure,
+                    deadline,
+                )?;
+                count(&mut solid_solves, solved.solid_solves, max_solid_solves)?;
+                count(&mut radiation_trials, solved.solid_solves, max_solid_solves)?;
+                count(&mut krylov_iterations, solved.krylov_iterations, max_krylov)?;
+                count(&mut nonlinear_updates, solved.updates, max_updates)?;
+                maximum_radiation_energy_residual_j =
+                    maximum_radiation_energy_residual_j.max(solved.energy_residual_j.abs());
+                (
+                    solved.endpoint,
+                    solved.evidence,
+                    solved.ambient,
+                    solved.enclosure,
+                )
+            } else {
+                let endpoint = engine
+                    .advance(cx, trial_problem, interfaces, old, dt_s, inner)
+                    .map_err(failed)?;
+                count(&mut solid_solves, 1, max_solid_solves)?;
+                count(
+                    &mut nonlinear_updates,
+                    endpoint.newton.iterations,
+                    max_updates,
+                )?;
+                for row in &endpoint.newton.history {
+                    count(&mut krylov_iterations, row.linear_iterations, max_krylov)?;
+                }
+                (endpoint, "null".to_string(), None, None)
+            };
         poll(cx, deadline)?;
         let fluxes = radiative::fluxes(&endpoint, ambient.as_ref(), enclosed.as_ref());
         let mut next = BTreeMap::new();
@@ -265,18 +321,41 @@ pub(super) fn advance(
             .with_uniform_robin_replacements(&physical_rows)
             .map_err(lower)?;
         count(&mut endpoint_evaluations, 1, max_endpoint_evaluations)?;
-        let physical_problem = ConductionProblem { boundary: &physical_boundary, ..problem };
+        let physical_problem = ConductionProblem {
+            boundary: &physical_boundary,
+            ..problem
+        };
         let (physical, physical_contacts) = if let Some(contacts) = temperature_contacts {
             let (physical, states) = contact::enthalpy::evaluate(
-                cx, engine, physical_problem, contacts, old, &endpoint.specific_enthalpy_j_kg,
-                dt_s, config, radiation, enclosure, deadline,
+                cx,
+                engine,
+                physical_problem,
+                contacts,
+                old,
+                &endpoint.specific_enthalpy_j_kg,
+                dt_s,
+                config,
+                radiation,
+                enclosure,
+                deadline,
             )?;
             (physical, Some(states))
         } else {
-            (radiative::evaluate(
-                cx, engine, physical_problem, interfaces, old,
-                &endpoint.specific_enthalpy_j_kg, dt_s, config, radiation, enclosure,
-            )?, None)
+            (
+                radiative::evaluate(
+                    cx,
+                    engine,
+                    physical_problem,
+                    interfaces,
+                    old,
+                    &endpoint.specific_enthalpy_j_kg,
+                    dt_s,
+                    config,
+                    radiation,
+                    enclosure,
+                )?,
+                None,
+            )
         };
         let target = match physical_target {
             Some(target) => target,
@@ -327,14 +406,21 @@ pub(super) fn advance(
                 // describes this same unchanged field and physical boundary.
                 if let Some(lowering) = radiation {
                     radiation_evidence = pointwise_contact_receipt(
-                        &endpoint, &physical, lowering, target,
-                        radiation_trials, nonlinear_updates, krylov_iterations,
+                        &endpoint,
+                        &physical,
+                        lowering,
+                        target,
+                        radiation_trials,
+                        nonlinear_updates,
+                        krylov_iterations,
                     )?;
-                    maximum_radiation_energy_residual_j = maximum_radiation_energy_residual_j
-                        .max(physical.energy_residual_j.abs());
+                    maximum_radiation_energy_residual_j =
+                        maximum_radiation_energy_residual_j.max(physical.energy_residual_j.abs());
                 }
-                endpoint.contact_fluxes = states.frozen_interfaces()
-                    .fluxes(&endpoint.temperature).map_err(lower)?;
+                endpoint.contact_fluxes = states
+                    .frozen_interfaces()
+                    .fluxes(&endpoint.temperature)
+                    .map_err(lower)?;
                 endpoint.robin_fluxes = physical.convective_robin_fluxes.clone();
                 endpoint.source_w = physical.source_w;
                 endpoint.neumann_out_w = physical.neumann_out_w;
@@ -345,8 +431,14 @@ pub(super) fn advance(
             }
             let contact_evidence = match (contact_config, physical_contacts.as_ref()) {
                 (Some(controls), Some(states)) => Some(contact::enthalpy::step_receipt(
-                    cx, controls, &physical, states, solid_solves, nonlinear_updates,
-                    krylov_iterations, deadline,
+                    cx,
+                    controls,
+                    &physical,
+                    states,
+                    solid_solves,
+                    nonlinear_updates,
+                    krylov_iterations,
+                    deadline,
                 )?),
                 (None, None) => None,
                 _ => return Err(bad("natural convection lost its accepted contact audit")),
@@ -394,4 +486,3 @@ pub(super) fn advance(
         "enthalpy natural convection has no admitted iteration budget",
     ))
 }
-

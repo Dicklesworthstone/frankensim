@@ -310,7 +310,9 @@ fn selected<'a>(driver: &str, design: &'a J) -> Result<std::result::Result<&'a J
                 && selection == Some("least-compliance-feasible")
                 && design.get("goal").is_some_and(|goal| {
                     goal.str_field("kind") == Some("worst-compliance")
-                        && goal.get("volume_limit_fraction").and_then(J::as_f64)
+                        && goal
+                            .get("volume_limit_fraction")
+                            .and_then(J::as_f64)
                             .is_some_and(|v| v.is_finite() && v > 0.0 && v <= 1.0)
                 });
             let recognized = selection == Some("last-accepted")

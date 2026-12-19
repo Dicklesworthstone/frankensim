@@ -92,7 +92,8 @@ pub(super) fn source(
     let Some(context) = &state.refinement else {
         return Ok(None);
     };
-    let config = spec.affine_load_space
+    let config = spec
+        .affine_load_space
         .ok_or_else(|| invalid("missing source affine design goal"))?;
     let expected_goal = document(goal_model(config).as_bytes())?;
     let (objective, objective_unit) = objective_metadata(config.goal);

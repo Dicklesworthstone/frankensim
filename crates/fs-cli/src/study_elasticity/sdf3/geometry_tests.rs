@@ -1,13 +1,18 @@
 use super::*;
 use fs_topopt::pipeline::LoadCase;
 
-const FIXTURE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/marquee/bracket-3d-adaptive.fsim"));
+const FIXTURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/marquee/bracket-3d-adaptive.fsim"
+));
 fn physical() -> Spec {
     spec::parse(&FIXTURE.replace("curved-height-sdf", "physical-curved-height-sdf")).unwrap()
 }
 fn near(a: f64, b: f64, tolerance: f64) {
-    assert!((a - b).abs() <= tolerance * b.abs().max(1e-20), "{a:e} != {b:e}");
+    assert!(
+        (a - b).abs() <= tolerance * b.abs().max(1e-20),
+        "{a:e} != {b:e}"
+    );
 }
 
 #[test]
@@ -15,7 +20,8 @@ fn physical_dimensions_and_support_are_explicit_and_legacy_envelope_is_unchanged
     let old = spec::parse(FIXTURE).unwrap();
     assert!(!old.physical);
     assert!(spec::parse(&FIXTURE.replace("(1.0 1.0 1.0)", "(0.1 0.05 0.04)")).is_err());
-    let source = FIXTURE.replace("curved-height-sdf", "physical-curved-height-sdf")
+    let source = FIXTURE
+        .replace("curved-height-sdf", "physical-curved-height-sdf")
         .replace("(1.0 1.0 1.0)", "(0.1 0.05 0.04)")
         .replace(":height-m 0.7", ":height-m 0.028")
         .replace(":curvature-per-m 0.1", ":curvature-per-m 1.0")
@@ -34,7 +40,10 @@ fn physical_dimensions_and_support_are_explicit_and_legacy_envelope_is_unchanged
         source.replace(":filter-radius-m 0.01", ":filter-radius-m 0.0"),
         source.replace(":fixed-boundary right", ":fixed-boundary top"),
     ] {
-        assert!(spec::parse(&bad).is_err(), "unsupported geometry/support must refuse");
+        assert!(
+            spec::parse(&bad).is_err(),
+            "unsupported geometry/support must refuse"
+        );
     }
 }
 
@@ -42,7 +51,8 @@ fn physical_dimensions_and_support_are_explicit_and_legacy_envelope_is_unchanged
 fn physical_field_enclosures_and_tangents_follow_translated_si_coordinates() {
     let domain = PhysicalDomain {
         bounds: ([0.25, -0.5, 1.0], [0.375, -0.375, 1.125]),
-        height: 0.0875, curvature: 0.8,
+        height: 0.0875,
+        curvature: 0.8,
     };
     for i in 0..32 {
         let x = 0.25 + (i as f64 + 0.5) / 256.0;
@@ -64,24 +74,49 @@ fn physical_field_enclosures_and_tangents_follow_translated_si_coordinates() {
 fn response(spec: &Spec) -> (f64, Vec<f64>, Vec<[f64; 3]>, f64, Vec<bool>) {
     validate(spec).unwrap();
     let tree = Octree3::uniform(1, 4, 1000).unwrap();
-    let domain = PhysicalDomain { bounds: spec.bounds, height: spec.height, curvature: spec.curvature };
+    let domain = PhysicalDomain {
+        bounds: spec.bounds,
+        height: spec.height,
+        curvature: spec.curvature,
+    };
     let mut poll = |_| ControlFlow::Continue(());
     let mut quadrature = QuadratureControl3::new(QuadratureOptions3::default(), &mut poll).unwrap();
     let op = AdaptiveElasticity3::build(
-        HexCell::try_new(spec.bounds.0, spec.bounds.1).unwrap(), &tree, &domain,
+        HexCell::try_new(spec.bounds.0, spec.bounds.1).unwrap(),
+        &tree,
+        &domain,
         &IsotropicElastic::new(spec.youngs, spec.poisson, 1.0).unwrap(),
-        &|p| spec.fixed.contains(p, spec.bounds), ElasticityOptions3::default(), &mut quadrature,
-    ).unwrap();
+        &|p| spec.fixed.contains(p, spec.bounds),
+        ElasticityOptions3::default(),
+        &mut quadrature,
+    )
+    .unwrap();
     let nodes = op.nodes().to_vec();
     let fixed = op.fixed().to_vec();
     let volume: f64 = op.volumes().iter().sum();
-    let force = op.body_load(&|_| spec.loads[0].0, || ControlFlow::Continue(())).unwrap();
+    let force = op
+        .body_load(&|_| spec.loads[0].0, || ControlFlow::Continue(()))
+        .unwrap();
     let mut study = CutDensityStudy3::new(op, spec.radius, spec.schedule[0]);
     let mut poll = |_| ControlFlow::Continue(());
     let mut control = SolveControl::new(SolveBudget::default(), &mut poll);
-    let result = study.evaluate(&vec![0.5; study.cells()],
-        &[LoadCase { force: &force, weight: 1.0 }], &mut control).unwrap();
-    (result.objective.compliance, result.objective.displacements[0].clone(), nodes, volume, fixed)
+    let result = study
+        .evaluate(
+            &vec![0.5; study.cells()],
+            &[LoadCase {
+                force: &force,
+                weight: 1.0,
+            }],
+            &mut control,
+        )
+        .unwrap();
+    (
+        result.objective.compliance,
+        result.objective.displacements[0].clone(),
+        nodes,
+        volume,
+        fixed,
+    )
 }
 
 #[test]
@@ -121,7 +156,9 @@ fn translated_right_and_bottom_clamps_pin_the_actual_physical_nodes() {
         assert!(fixed.iter().any(|v| !v));
         for (i, (&p, &pin)) in nodes.iter().zip(&fixed).enumerate() {
             assert_eq!(pin, face.contains(p, spec.bounds));
-            if pin { assert_eq!(&field[3 * i..3 * i + 3], &[0.0; 3]); }
+            if pin {
+                assert_eq!(&field[3 * i..3 * i + 3], &[0.0; 3]);
+            }
         }
     }
 }

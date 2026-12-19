@@ -24,12 +24,18 @@ pub(super) struct CoolingGradient {
 
 impl std::ops::Deref for CoolingGradient {
     type Target = CoupledGradient;
-    fn deref(&self) -> &Self::Target { &self.thermal }
+    fn deref(&self) -> &Self::Target {
+        &self.thermal
+    }
 }
 
 #[derive(Debug)]
 enum SpeedGradient {
-    Available { flow: f64, convection: f64, total: f64 },
+    Available {
+        flow: f64,
+        convection: f64,
+        total: f64,
+    },
     Unavailable,
 }
 
@@ -68,17 +74,39 @@ impl CoolingGradient {
 /// must already include that feedback. No frozen-radiation reconstruction or
 /// second solid adjoint is performed here.
 pub(super) fn from_flow_response(
-    request: &Request, cx: &Cx<'_>, names: &[&str], derivations: &[convection::Derived],
-    thermal: CoupledGradient, log_flow_scale: f64,
+    request: &Request,
+    cx: &Cx<'_>,
+    names: &[&str],
+    derivations: &[convection::Derived],
+    thermal: CoupledGradient,
+    log_flow_scale: f64,
 ) -> Result<CoolingGradient> {
     poll(cx)?;
-    if request.fan.is_none() { return Ok(CoolingGradient { thermal, speed: None, hydraulic: None }); }
-    let Some(convection) = convection_contribution(cx, names, derivations, &thermal.log_htc)? else {
-        return Ok(CoolingGradient { thermal, speed: Some(SpeedGradient::Unavailable), hydraulic: None });
+    if request.fan.is_none() {
+        return Ok(CoolingGradient {
+            thermal,
+            speed: None,
+            hydraulic: None,
+        });
+    }
+    let Some(convection) = convection_contribution(cx, names, derivations, &thermal.log_htc)?
+    else {
+        return Ok(CoolingGradient {
+            thermal,
+            speed: Some(SpeedGradient::Unavailable),
+            hydraulic: None,
+        });
     };
     let total = checked(log_flow_scale + convection)?;
-    Ok(CoolingGradient { thermal,
-        speed: Some(SpeedGradient::Available { flow: log_flow_scale, convection, total }), hydraulic: None })
+    Ok(CoolingGradient {
+        thermal,
+        speed: Some(SpeedGradient::Available {
+            flow: log_flow_scale,
+            convection,
+            total,
+        }),
+        hydraulic: None,
+    })
 }
 
 /// Complete fan affinity for a physical endpoint/history gradient without
@@ -86,8 +114,11 @@ pub(super) fn from_flow_response(
 /// must already include every solid/air/radiation feedback path and direct h
 /// carry. This contraction neither reconstructs nor solves a solid endpoint.
 pub(super) fn log_speed_from_flow_response(
-    cx: &Cx<'_>, names: &[&str], derivations: &[convection::Derived],
-    log_htc: &[f64], log_flow_scale: f64,
+    cx: &Cx<'_>,
+    names: &[&str],
+    derivations: &[convection::Derived],
+    log_htc: &[f64],
+    log_flow_scale: f64,
 ) -> Result<Option<f64>> {
     convection_contribution(cx, names, derivations, log_htc)?
         .map(|convection| checked(log_flow_scale + convection))
@@ -95,24 +126,31 @@ pub(super) fn log_speed_from_flow_response(
 }
 
 fn convection_contribution(
-    cx: &Cx<'_>, names: &[&str], derivations: &[convection::Derived], log_htc: &[f64],
+    cx: &Cx<'_>,
+    names: &[&str],
+    derivations: &[convection::Derived],
+    log_htc: &[f64],
 ) -> Result<Option<f64>> {
     poll(cx)?;
     if names.len() != log_htc.len() {
-        return Err(bad("fan derivative requires the exact coupled region ordering"));
+        return Err(bad(
+            "fan derivative requires the exact coupled region ordering",
+        ));
     }
     let mut slopes = BTreeMap::new();
     for derived in derivations {
         poll(cx)?;
-        let Some(slope) = reynolds_elasticity(&derived.nu)? else { return Ok(None); };
+        let Some(slope) = reynolds_elasticity(&derived.nu)? else {
+            return Ok(None);
+        };
         slopes.insert(derived.surface.as_str(), slope);
     }
     let mut contribution = 0.0;
     for (name, gradient) in names.iter().zip(log_htc) {
         poll(cx)?;
         // A declared scalar HTC stays constant as the fan speed changes.
-        contribution = checked(contribution
-            + checked(gradient * slopes.get(name).copied().unwrap_or(0.0))?)?;
+        contribution =
+            checked(contribution + checked(gradient * slopes.get(name).copied().unwrap_or(0.0))?)?;
     }
     Ok(Some(contribution))
 }
@@ -128,7 +166,9 @@ pub(super) fn pullback(
     names: &[&str],
     derivations: &[convection::Derived],
 ) -> Result<CoolingGradient> {
-    if let Some(gradient) = hydraulics::try_pullback(request, cx, binding, objective, names, derivations)? {
+    if let Some(gradient) =
+        hydraulics::try_pullback(request, cx, binding, objective, names, derivations)?
+    {
         return Ok(gradient);
     }
     let config = InterfaceSolveConfig {
@@ -139,8 +179,11 @@ pub(super) fn pullback(
     };
     if request.fan.is_none() {
         return Ok(CoolingGradient {
-            thermal: binding.pullback_iqn(cx, objective, config, acceleration::POLICY).map_err(producer)?,
-            speed: None, hydraulic: None,
+            thermal: binding
+                .pullback_iqn(cx, objective, config, acceleration::POLICY)
+                .map_err(producer)?,
+            speed: None,
+            hydraulic: None,
         });
     }
     let mut slopes = BTreeMap::new();
@@ -148,16 +191,22 @@ pub(super) fn pullback(
         poll(cx)?;
         let Some(slope) = reynolds_elasticity(&derived.nu)? else {
             return Ok(CoolingGradient {
-                thermal: binding.pullback_iqn(cx, objective, config, acceleration::POLICY).map_err(producer)?,
-                speed: Some(SpeedGradient::Unavailable), hydraulic: None,
+                thermal: binding
+                    .pullback_iqn(cx, objective, config, acceleration::POLICY)
+                    .map_err(producer)?,
+                speed: Some(SpeedGradient::Unavailable),
+                hydraulic: None,
             });
         };
         slopes.insert(derived.surface.as_str(), slope);
     }
-    let result = binding.pullback_flow_scale_iqn(cx, objective, config, acceleration::POLICY)
+    let result = binding
+        .pullback_flow_scale_iqn(cx, objective, config, acceleration::POLICY)
         .map_err(producer)?;
     if names.len() != result.thermal.log_htc.len() {
-        return Err(bad("fan derivative requires the exact coupled region ordering"));
+        return Err(bad(
+            "fan derivative requires the exact coupled region ordering",
+        ));
     }
     let mut convection = 0.0;
     for (name, gradient) in names.iter().zip(&result.thermal.log_htc) {
@@ -170,7 +219,12 @@ pub(super) fn pullback(
     poll(cx)?;
     Ok(CoolingGradient {
         thermal: result.thermal,
-        speed: Some(SpeedGradient::Available { flow: result.log_flow_scale, convection, total }), hydraulic: None,
+        speed: Some(SpeedGradient::Available {
+            flow: result.log_flow_scale,
+            convection,
+            total,
+        }),
+        hydraulic: None,
     })
 }
 
@@ -181,7 +235,11 @@ fn reynolds_elasticity(evaluation: &NusseltEvaluation) -> Result<Option<f64>> {
 }
 
 fn checked(value: f64) -> Result<f64> {
-    if value.is_finite() { Ok(value) } else { Err(producer("nonfinite fan-speed sensitivity")) }
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(producer("nonfinite fan-speed sensitivity"))
+    }
 }
 
 #[cfg(test)]
@@ -201,23 +259,37 @@ mod tests {
             (CorrelationId::Gnielinski, 20_000.0, 0.72),
             (CorrelationId::Gnielinski, 20_000.0, 7.0),
         ] {
-            let run = |r| evaluate(card, CorrelationInputs::forced(r, pr)
-                .with_length_ratio(1000.0).with_aspect_ratio(0.5)
-                .with_direction(ThermalDirection::HeatingFluid)).unwrap();
+            let run = |r| {
+                evaluate(
+                    card,
+                    CorrelationInputs::forced(r, pr)
+                        .with_length_ratio(1000.0)
+                        .with_aspect_ratio(0.5)
+                        .with_direction(ThermalDirection::HeatingFluid),
+                )
+                .unwrap()
+            };
             let nominal = run(re);
             let plus = run(re * eps.exp()).evidence().value;
             let minus = run(re * (-eps).exp()).evidence().value;
             let expected = (plus.ln() - minus.ln()) / (2.0 * eps);
             let actual = reynolds_elasticity(&nominal).unwrap().unwrap();
-            assert!((actual - expected).abs() < 1e-8, "{card:?}: {actual} != {expected}");
+            assert!(
+                (actual - expected).abs() < 1e-8,
+                "{card:?}: {actual} != {expected}"
+            );
         }
     }
 
     #[test]
     fn source_table_does_not_acquire_a_fabricated_smooth_derivative() {
-        let table = evaluate(CorrelationId::RectangularDuctLaminarCwtDevelopingPr072,
-            CorrelationInputs::forced(1000.0, 0.72).with_length_ratio(24.0)
-                .with_aspect_ratio(0.5)).unwrap();
+        let table = evaluate(
+            CorrelationId::RectangularDuctLaminarCwtDevelopingPr072,
+            CorrelationInputs::forced(1000.0, 0.72)
+                .with_length_ratio(24.0)
+                .with_aspect_ratio(0.5),
+        )
+        .unwrap();
         assert_eq!(reynolds_elasticity(&table).unwrap(), None);
     }
 }

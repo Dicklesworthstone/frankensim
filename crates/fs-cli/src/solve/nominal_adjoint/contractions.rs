@@ -8,7 +8,11 @@ pub(super) fn source_mass(volume: f64, adjoint: [f64; 4]) -> [f64; 4] {
 
 /// (dJ/dh, dJ/dT_ref, dJ/dq_out) on one uniform triangular face.
 pub(super) fn boundary(
-    area: f64, adjoint: [f64; 3], temperature: [f64; 3], h: f64, reference: f64,
+    area: f64,
+    adjoint: [f64; 3],
+    temperature: [f64; 3],
+    h: f64,
+    reference: f64,
 ) -> [f64; 3] {
     let sum = adjoint.iter().sum::<f64>();
     let delta = temperature.map(|value| value - reference);
@@ -29,12 +33,14 @@ mod tests {
         let mut forward = 0.0;
         for i in 0..4 {
             for j in 0..4 {
-                forward += lambda[i] * source[j] * volume / 20.0
-                    * if i == j { 2.0 } else { 1.0 };
+                forward += lambda[i] * source[j] * volume / 20.0 * if i == j { 2.0 } else { 1.0 };
             }
         }
-        let reverse = source_mass(volume, lambda).iter().zip(source)
-            .map(|(a, f)| a * f).sum::<f64>();
+        let reverse = source_mass(volume, lambda)
+            .iter()
+            .zip(source)
+            .map(|(a, f)| a * f)
+            .sum::<f64>();
         assert!((forward - reverse).abs() < 1e-12);
     }
 
@@ -52,8 +58,7 @@ mod tests {
         let mut expected = 0.0;
         for i in 0..3 {
             for j in 0..3 {
-                expected -= a[i] * (t[j] - 300.0) * 6.0 / 12.0
-                    * if i == j { 2.0 } else { 1.0 };
+                expected -= a[i] * (t[j] - 300.0) * 6.0 / 12.0 * if i == j { 2.0 } else { 1.0 };
             }
         }
         assert_eq!(h, expected);

@@ -1,13 +1,17 @@
 //! Sampled input reaches the actual native elasticity and optimizer owners.
-use super::*;
 use super::super::super as native;
+use super::*;
 use fs_topopt::pipeline::LoadCase;
 use std::ops::ControlFlow;
 
-const FIXTURE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/marquee/bracket-3d-sampled.fsim"));
-const LEGACY: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"),
-    "/../../examples/marquee/bracket-3d-adaptive.fsim"));
+const FIXTURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/marquee/bracket-3d-sampled.fsim"
+));
+const LEGACY: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/marquee/bracket-3d-adaptive.fsim"
+));
 
 #[test]
 fn sampled_input_binds_every_value_to_canonical_identity_and_replay() {
@@ -19,7 +23,10 @@ fn sampled_input_binds_every_value_to_canonical_identity_and_replay() {
     assert_eq!(sampled.value([0.0, 0.0, 0.5]), -0.125);
     assert_eq!(native::spec::parse(&spec.canonical).unwrap().id, spec.id);
     let changed = native::spec::parse(&FIXTURE.replacen("-0.75", "-0.8", 1)).unwrap();
-    assert_ne!(changed.id, spec.id, "an interior sample is part of geometry identity");
+    assert_ne!(
+        changed.id, spec.id,
+        "an interior sample is part of geometry identity"
+    );
     let old = native::spec::parse(LEGACY).unwrap();
     assert!(old.sampled.is_none() && old.constructive.is_none() && !old.physical);
     assert_eq!(native::spec::parse(&old.canonical).unwrap().id, old.id);
@@ -41,7 +48,10 @@ fn malformed_or_uncovered_grids_refuse_before_physics() {
         FIXTURE.replacen("-0.75", "1e101", 1),
         FIXTURE.replace(":memory-bytes 536870912", ":memory-bytes 134217728"),
     ] {
-        assert!(native::spec::parse(&bad).is_err(), "invalid grid was accepted: {bad}");
+        assert!(
+            native::spec::parse(&bad).is_err(),
+            "invalid grid was accepted: {bad}"
+        );
     }
 }
 
@@ -50,21 +60,45 @@ fn response(spec: &native::Spec, level: u8) -> (f64, f64, Vec<f64>) {
     let tree = native::Octree3::uniform(level, 4, 1000).unwrap();
     let material = native::IsotropicElastic::new(spec.youngs, spec.poisson, 1.0).unwrap();
     let mut poll = |_| ControlFlow::Continue(());
-    let mut quadrature = native::QuadratureControl3::new(
-        native::QuadratureOptions3::default(), &mut poll).unwrap();
+    let mut quadrature =
+        native::QuadratureControl3::new(native::QuadratureOptions3::default(), &mut poll).unwrap();
     // Empty placeholder makes a missed geometry override fail immediately.
     // The same constructor serves stress, compliance, replay and refined grids.
-    let placeholder = native::Domain { height: -1.0, curvature: 0.0 };
-    let op = native::loading::build_operator(spec, bounds, &tree, &placeholder,
-        &material, &mut quadrature).unwrap();
+    let placeholder = native::Domain {
+        height: -1.0,
+        curvature: 0.0,
+    };
+    let op = native::loading::build_operator(
+        spec,
+        bounds,
+        &tree,
+        &placeholder,
+        &material,
+        &mut quadrature,
+    )
+    .unwrap();
     let volume = op.volumes().iter().sum();
-    let force = op.body_load(&|_| spec.loads[0].0, || ControlFlow::Continue(())).unwrap();
+    let force = op
+        .body_load(&|_| spec.loads[0].0, || ControlFlow::Continue(()))
+        .unwrap();
     let mut study = native::CutDensityStudy3::new(op, spec.radius, spec.schedule[0]);
     let mut poll = |_| ControlFlow::Continue(());
     let mut control = native::SolveControl::new(native::SolveBudget::default(), &mut poll);
-    let result = study.evaluate(&vec![0.5; study.cells()],
-        &[LoadCase { force: &force, weight: 1.0 }], &mut control).unwrap();
-    (volume, result.objective.compliance, result.objective.displacements[0].clone())
+    let result = study
+        .evaluate(
+            &vec![0.5; study.cells()],
+            &[LoadCase {
+                force: &force,
+                weight: 1.0,
+            }],
+            &mut control,
+        )
+        .unwrap();
+    (
+        volume,
+        result.objective.compliance,
+        result.objective.displacements[0].clone(),
+    )
 }
 
 #[test]
@@ -78,11 +112,16 @@ fn sampled_tent_changes_real_volume_and_has_repeatable_equilibrium() {
     let again = response(&native::spec::parse(&spec.canonical).unwrap(), 1);
     assert_eq!(a.1.to_bits(), again.1.to_bits());
     assert_eq!(a.2, again.2);
-    let flat = FIXTURE.replace("-0.75", "-0.625")
-        .replace("-0.25", "-0.125").replace(" 0.25 ", " 0.375 ");
+    let flat = FIXTURE
+        .replace("-0.75", "-0.625")
+        .replace("-0.25", "-0.125")
+        .replace(" 0.25 ", " 0.375 ");
     let flat = response(&native::spec::parse(&flat).unwrap(), 1);
     assert!((flat.0 - 0.625).abs() < 1e-8);
-    assert!(a.0 > flat.0, "the interior sample must not be replaced by outer corners");
+    assert!(
+        a.0 > flat.0,
+        "the interior sample must not be replaced by outer corners"
+    );
 }
 
 #[test]

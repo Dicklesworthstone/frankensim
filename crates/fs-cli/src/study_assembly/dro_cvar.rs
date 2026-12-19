@@ -24,9 +24,7 @@ use fs_dfo::dro::{DroReport, wasserstein_worst_case};
 use fs_eproc::BettingEProcess;
 use fs_evidence::Color;
 use fs_robust::empirical_cvar;
-use fs_uq::tail_risk::{
-    WassersteinDroCertificate, WeightedCvarReport, wasserstein_dro_cvar,
-};
+use fs_uq::tail_risk::{WassersteinDroCertificate, WeightedCvarReport, wasserstein_dro_cvar};
 
 /// Configuration for posterior-centered Wasserstein DRO + CVaR evaluation.
 #[derive(Debug, Clone)]
@@ -260,7 +258,10 @@ mod tests {
     #[test]
     fn dro_cvar_satisfies_esfahani_kuhn_duality_under_1e9_and_rockafellar_uryasev_coherence() {
         let params: Vec<f64> = (0..100).map(|i| i as f64 * 0.02).collect();
-        let losses: Vec<f64> = params.iter().map(|&x| 10.0 + 3.0 * x + 0.5 * x * x).collect();
+        let losses: Vec<f64> = params
+            .iter()
+            .map(|&x| 10.0 + 3.0 * x + 0.5 * x * x)
+            .collect();
         let costs = l1_transport_costs_1d(&params);
 
         let cfg = PosteriorDroConfig {
@@ -293,7 +294,10 @@ mod tests {
             rep.cvar_cross_crate_diff
         );
         // Weakest color propagation: mixing Verified + Estimated MUST produce Estimated!
-        assert!(matches!(rep.dro_cvar.headline_color, Color::Estimated { .. }));
+        assert!(matches!(
+            rep.dro_cvar.headline_color,
+            Color::Estimated { .. }
+        ));
         // Adjoint weights sum to 1 and reproduce CVaR exactly.
         let w_sum: f64 = rep.cvar_adjoints.adjoint_weights.iter().sum();
         let w_dot: f64 = rep
@@ -318,8 +322,7 @@ mod tests {
         let scaled: Vec<f64> = losses.iter().map(|&l| 2.5 * l).collect();
         let rep_scale = evaluate_study_dro_cvar(&scaled, &costs, &cfg, &[]).unwrap();
         assert!(
-            (rep_scale.dro_cvar.empirical_cvar - 2.5 * rep.dro_cvar.empirical_cvar).abs()
-                < 1.0e-10
+            (rep_scale.dro_cvar.empirical_cvar - 2.5 * rep.dro_cvar.empirical_cvar).abs() < 1.0e-10
         );
         // (3) Monotonicity: L_hi >= L => DRO_CVaR(L_hi) >= DRO_CVaR(L)
         assert!(rep_shift.dro_cvar.dro_cvar_upper_bound > rep.dro_cvar.dro_cvar_upper_bound);
@@ -370,7 +373,11 @@ mod tests {
         assert!(shifted.radius_report.shift_alarm);
         assert!(shifted.radius_report.effective_radius >= cfg_shift.base_radius);
         assert_eq!(shifted.policy_verdict, "shift_alarm_hold");
-        assert!(shifted.to_json().contains("\"policy_verdict\":\"shift_alarm_hold\""));
+        assert!(
+            shifted
+                .to_json()
+                .contains("\"policy_verdict\":\"shift_alarm_hold\"")
+        );
 
         // (c) Uncolored inputs must be refused fail-closed!
         let cfg_uncolored = PosteriorDroConfig {

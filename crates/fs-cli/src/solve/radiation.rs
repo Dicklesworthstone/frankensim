@@ -3,14 +3,14 @@
 //! The conduction report accounts for convection plus radiation. Only the
 //! original convection rows may feed the stream-wise air energy equation.
 
+use fs_conduction::radiation::GrayDiffuseEnclosure;
+use fs_conduction::transient::enthalpy::enclosure::EnthalpyEnclosureReport;
 use fs_conduction::{
     AmbientRadiationConfig, AmbientRadiationPatch, AmbientRadiationReport, ConductionError,
     ConductionProblem, ConductionSolution, RobinFlux, SolveConfig, SurfaceEmissivity,
     ThermalInterfaces,
 };
 use fs_exec::Cx;
-use fs_conduction::radiation::GrayDiffuseEnclosure;
-use fs_conduction::transient::enthalpy::enclosure::EnthalpyEnclosureReport;
 use fs_matdb::SelectionPolicy;
 use fs_project::ProjectSpec;
 use fs_project::spec::{ConductionSetup, ThermalBoundaryCondition};
@@ -24,8 +24,8 @@ mod enclosure;
 mod material;
 mod pointwise;
 use pointwise::PointwiseEndpoint;
-pub(super) use pointwise::receipt as pointwise_receipt;
 pub(super) use pointwise::capacity_receipt as pointwise_capacity_receipt;
+pub(super) use pointwise::receipt as pointwise_receipt;
 
 pub(super) struct LoweredRadiation {
     pub(super) patches: Vec<AmbientRadiationPatch>,
@@ -67,7 +67,11 @@ impl LoweredRadiation {
 
     /// Pointwise emission is inside one Newton solve, without a radiation fixed point.
     pub(super) fn max_solid_solves(&self) -> usize {
-        if self.pointwise { 1 } else { self.config.max_iterations }
+        if self.pointwise {
+            1
+        } else {
+            self.config.max_iterations
+        }
     }
 
     pub(super) fn is_enclosure(&self) -> bool {
@@ -75,7 +79,8 @@ impl LoweredRadiation {
     }
 
     pub(super) fn open_ambient_temperature_k(&self) -> Option<f64> {
-        self.enclosure.as_ref()
+        self.enclosure
+            .as_ref()
             .and_then(|model| model.declaration.ambient_temperature)
             .map(|temperature| temperature.value)
     }
@@ -90,7 +95,8 @@ impl LoweredRadiation {
         cx: &Cx<'_>,
         problem: ConductionProblem<'_>,
     ) -> Result<Option<GrayDiffuseEnclosure>, ConductionError> {
-        self.enclosure.as_ref()
+        self.enclosure
+            .as_ref()
             .filter(|model| model.declaration.ambient_temperature.is_none())
             .map(|_| enclosure::bind(cx, problem, self))
             .transpose()
@@ -102,7 +108,8 @@ impl LoweredRadiation {
         problem: ConductionProblem<'_>,
     ) -> Result<Option<fs_conduction::radiation::OpenDiffuseEnclosure>, ConductionError> {
         self.open_ambient_temperature_k()
-            .map(|_| enclosure::bind_open(cx, problem, self)).transpose()
+            .map(|_| enclosure::bind_open(cx, problem, self))
+            .transpose()
     }
 
     /// Immutable user-facing identities in the same order as the bound patches.
@@ -115,10 +122,17 @@ impl LoweredRadiation {
 
 pub(super) fn pointwise_requested(spec: &ProjectSpec) -> bool {
     use fs_project::RadiationSpatialModel::Pointwise;
-    spec.cooling.as_ref().and_then(|cooling| cooling.conduction.as_ref())
+    spec.cooling
+        .as_ref()
+        .and_then(|cooling| cooling.conduction.as_ref())
         .is_some_and(|setup| {
-            setup.radiation.as_ref().is_some_and(|row| row.spatial_model == Some(Pointwise))
-                || setup.enclosure_radiation.as_ref()
+            setup
+                .radiation
+                .as_ref()
+                .is_some_and(|row| row.spatial_model == Some(Pointwise))
+                || setup
+                    .enclosure_radiation
+                    .as_ref()
                     .is_some_and(|row| row.spatial_model == Some(Pointwise))
         })
 }
@@ -156,8 +170,11 @@ pub(super) fn lower(
         }
         let emissivity = if declaration.emissivity_response.is_some() {
             let (emissivity, source) = material::lower_source(
-                &surface.name, &surface.card, surface.claim.as_deref(),
-                surface.query_temperature.value, cards,
+                &surface.name,
+                &surface.card,
+                surface.claim.as_deref(),
+                surface.query_temperature.value,
+                cards,
             )?;
             material_sources.push(source);
             emissivity
@@ -349,14 +366,23 @@ impl SolidSolution {
         // Original convection is unmodified by the pointwise owner. The common
         // energy row includes radiation, so retain its independently summed
         // convection account rather than inferring it from that combined row.
-        let convective_out_w = conduction.report.robin_fluxes.iter()
-            .try_fold(0.0, |sum, row| {
-                let value = sum + row.heat_rate_w;
-                if value.is_finite() { Ok(value) } else {
-                    Err(conduction_error("cli-solve-conduction-radiation-nonfinite",
-                        "pointwise convection sum is nonfinite", "inspect the physical heat inputs"))
-                }
-            })?;
+        let convective_out_w =
+            conduction
+                .report
+                .robin_fluxes
+                .iter()
+                .try_fold(0.0, |sum, row| {
+                    let value = sum + row.heat_rate_w;
+                    if value.is_finite() {
+                        Ok(value)
+                    } else {
+                        Err(conduction_error(
+                            "cli-solve-conduction-radiation-nonfinite",
+                            "pointwise convection sum is nonfinite",
+                            "inspect the physical heat inputs",
+                        ))
+                    }
+                })?;
         Ok(Self {
             conduction,
             convective_fluxes: None,
@@ -375,11 +401,17 @@ impl SolidSolution {
     }
 
     pub(super) fn enclosure_model(&self) -> Option<&GrayDiffuseEnclosure> {
-        self.enclosure.as_ref().and_then(enclosure::EnclosureResult::model)
+        self.enclosure
+            .as_ref()
+            .and_then(enclosure::EnclosureResult::model)
     }
 
-    pub(super) fn open_enclosure_model(&self) -> Option<(&fs_conduction::radiation::OpenDiffuseEnclosure, f64)> {
-        self.enclosure.as_ref().and_then(enclosure::EnclosureResult::open_model)
+    pub(super) fn open_enclosure_model(
+        &self,
+    ) -> Option<(&fs_conduction::radiation::OpenDiffuseEnclosure, f64)> {
+        self.enclosure
+            .as_ref()
+            .and_then(enclosure::EnclosureResult::open_model)
     }
 
     /// Retain the producer's immutable laws, never infer emissivity from a
@@ -406,10 +438,18 @@ impl SolidSolution {
         lowering: Option<&LoweredRadiation>,
     ) -> Result<Option<String>, SolveRefusal> {
         if let Some(endpoint) = &self.pointwise {
-            return endpoint.receipt(lowering.ok_or_else(|| conduction_error(
-                "cli-solve-conduction-pointwise-radiation",
-                "pointwise endpoint lost its declaration", "retain the original radiation model",
-            ))?, self.convective_out_w()).map(Some);
+            return endpoint
+                .receipt(
+                    lowering.ok_or_else(|| {
+                        conduction_error(
+                            "cli-solve-conduction-pointwise-radiation",
+                            "pointwise endpoint lost its declaration",
+                            "retain the original radiation model",
+                        )
+                    })?,
+                    self.convective_out_w(),
+                )
+                .map(Some);
         }
         if let Some(report) = &self.enclosure {
             return report
@@ -455,7 +495,8 @@ impl SolidSolution {
         Ok(Some(format!(
             "{{\"model\":\"area-mean-gray-surface-to-black-reservoir\",\"surfaces\":[{}],\"solid_solves\":{},\"radiation_trials\":{},\"solid_iterations\":{},\"krylov_iterations\":{},\"max_temperature_change_k\":{},\"max_heat_mismatch_w\":{},\"convective_out_w\":{},\"radiative_out_w\":{},\"nonlinear_radiative_out_w\":{},\"decomposition_residual_w\":{},\"radiative_magnitude_share\":{},\"controls\":{{\"max_iterations\":{},\"temperature_tolerance_k\":{},\"heat_tolerance_w\":{},\"relative_heat_tolerance\":{},\"relaxation\":{}}},\"authority\":\"Estimated\",\"no_claim\":{}}}",
             rows.join(","),
-            self.radiation_thermal_responses.unwrap_or(report.iterations),
+            self.radiation_thermal_responses
+                .unwrap_or(report.iterations),
             report.iterations,
             report.solid_iterations,
             report.krylov_iterations,

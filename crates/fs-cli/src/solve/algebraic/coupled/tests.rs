@@ -163,9 +163,8 @@ fn coupled_product_term_sees_the_error_hidden_by_frozen_robin_and_reaches_qoi() 
         assert_eq!(
             terms
                 .iter()
-                .filter(
-                    |term| term.kind() == fs_evidence::uncertainty::EngineeringUncertaintyKind::SolverAlgebraic
-                )
+                .filter(|term| term.kind()
+                    == fs_evidence::uncertainty::EngineeringUncertaintyKind::SolverAlgebraic)
                 .count(),
             1
         );
@@ -221,9 +220,8 @@ fn coupled_product_gaps_are_not_replaced_by_frozen_or_tolerance_estimates() {
         assert_eq!(
             terms
                 .iter()
-                .filter(
-                    |term| term.kind() == fs_evidence::uncertainty::EngineeringUncertaintyKind::SolverAlgebraic
-                )
+                .filter(|term| term.kind()
+                    == fs_evidence::uncertainty::EngineeringUncertaintyKind::SolverAlgebraic)
                 .count(),
             1
         );

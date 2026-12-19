@@ -324,143 +324,181 @@ impl Tape {
                         max_newton_iterations: config.max_iterations,
                         energy_tolerance_j: finite(request.limits.heat * frame.dt)?,
                     };
-                    let (accepted, objective_state) = if let Some(
-                        radiation::EnthalpyControls::Ambient { patches, policy },
-                    ) = &radiation {
-                        let solved = engine
-                            .advance_with_ambient_radiation(
+                    let (accepted, objective_state) =
+                        if let Some(radiation::EnthalpyControls::Ambient { patches, policy }) =
+                            &radiation
+                        {
+                            let solved = engine
+                                .advance_with_ambient_radiation(
+                                    cx,
+                                    problem,
+                                    interfaces,
+                                    old,
+                                    frame.dt,
+                                    step_config,
+                                    patches,
+                                    *policy,
+                                )
+                                .map_err(producer)?;
+                            reconstruction.add(
+                                solved.radiation.iterations,
+                                solved.radiation.solid_iterations,
+                                solved.radiation.krylov_iterations,
+                            )?;
+                            let state = replay_objective(
+                                request,
                                 cx,
-                                problem,
-                                interfaces,
-                                old,
-                                frame.dt,
-                                step_config,
-                                patches,
-                                *policy,
-                            )
-                            .map_err(producer)?;
-                        reconstruction.add(
-                            solved.radiation.iterations,
-                            solved.radiation.solid_iterations,
-                            solved.radiation.krylov_iterations,
-                        )?;
-                        let state = replay_objective(
-                            request,
-                            cx,
-                            frame,
-                            &names,
-                            &solved.convective_robin_fluxes,
-                            index + 1 == selected.state && !selected.boundary,
-                        )?;
-                        (solved.conduction, state)
-                    } else if let Some(radiation::EnthalpyControls::Enclosure { model, policy }) = &radiation {
-                        let solved = engine
-                            .advance_with_enclosure_radiation(
-                                cx, problem, interfaces, old, frame.dt, step_config, model, *policy,
-                            )
-                            .map_err(producer)?;
-                        reconstruction.add(
-                            solved.radiation.iterations,
-                            solved.radiation.solid_iterations,
-                            solved.radiation.krylov_iterations,
-                        )?;
-                        let state = replay_objective(
-                            request,
-                            cx,
-                            frame,
-                            &names,
-                            &solved.convective_robin_fluxes,
-                            index + 1 == selected.state && !selected.boundary,
-                        )?;
-                        (solved.conduction, state)
-                    } else {
-                        let solved = engine
-                            .advance(cx, problem, interfaces, old, frame.dt, step_config)
-                            .map_err(producer)?;
-                        let columns = solved
-                            .newton
-                            .history
-                            .iter()
-                            .try_fold(0_usize, |sum, row| sum.checked_add(row.linear_iterations))
-                            .ok_or_else(|| budget("enthalpy replay work overflow"))?;
-                        reconstruction.add(1, solved.newton.iterations, columns)?;
-                        let state = replay_objective(
-                            request,
-                            cx,
-                            frame,
-                            &names,
-                            &solved.robin_fluxes,
-                            index + 1 == selected.state && !selected.boundary,
-                        )?;
-                        (solved, state)
-                    };
+                                frame,
+                                &names,
+                                &solved.convective_robin_fluxes,
+                                index + 1 == selected.state && !selected.boundary,
+                            )?;
+                            (solved.conduction, state)
+                        } else if let Some(radiation::EnthalpyControls::Enclosure {
+                            model,
+                            policy,
+                        }) = &radiation
+                        {
+                            let solved = engine
+                                .advance_with_enclosure_radiation(
+                                    cx,
+                                    problem,
+                                    interfaces,
+                                    old,
+                                    frame.dt,
+                                    step_config,
+                                    model,
+                                    *policy,
+                                )
+                                .map_err(producer)?;
+                            reconstruction.add(
+                                solved.radiation.iterations,
+                                solved.radiation.solid_iterations,
+                                solved.radiation.krylov_iterations,
+                            )?;
+                            let state = replay_objective(
+                                request,
+                                cx,
+                                frame,
+                                &names,
+                                &solved.convective_robin_fluxes,
+                                index + 1 == selected.state && !selected.boundary,
+                            )?;
+                            (solved.conduction, state)
+                        } else {
+                            let solved = engine
+                                .advance(cx, problem, interfaces, old, frame.dt, step_config)
+                                .map_err(producer)?;
+                            let columns = solved
+                                .newton
+                                .history
+                                .iter()
+                                .try_fold(0_usize, |sum, row| {
+                                    sum.checked_add(row.linear_iterations)
+                                })
+                                .ok_or_else(|| budget("enthalpy replay work overflow"))?;
+                            reconstruction.add(1, solved.newton.iterations, columns)?;
+                            let state = replay_objective(
+                                request,
+                                cx,
+                                frame,
+                                &names,
+                                &solved.robin_fluxes,
+                                index + 1 == selected.state && !selected.boundary,
+                            )?;
+                            (solved, state)
+                        };
                     check_replay(frame, &accepted)?;
                     // All owners expose the same checked physical tangent. Keep
                     // the owning value alive while the convection response borrows it.
-                    let (radiative, enclosed, ordinary) = if let Some(
-                        radiation::EnthalpyControls::Ambient { patches, .. },
-                    ) = &radiation {
-                        let entries = self
-                            .vertices
-                            .checked_mul(patches.len())
-                            .and_then(|n| n.checked_mul(2))
-                            .ok_or_else(|| budget("enthalpy radiation feedback size overflow"))?;
-                        (
-                            Some(
-                                engine
-                                    .linearize_accepted_with_ambient_radiation(
-                                        cx,
-                                        problem,
-                                        interfaces,
-                                        old,
-                                        frame.dt,
-                                        step_config,
-                                        patches,
-                                        accepted,
-                                        entries,
-                                    )
-                                    .map_err(producer)?,
-                            ),
-                            None,
-                            None,
-                        )
-                    } else if let Some(radiation::EnthalpyControls::Enclosure { model, policy }) = &radiation {
-                        let entries = self.vertices.checked_mul(model.surfaces().len())
-                            .and_then(|n| n.checked_mul(2))
-                            .ok_or_else(|| budget("enthalpy enclosure feedback size overflow"))?;
-                        (
-                            None,
-                            Some(engine.linearize_accepted_with_enclosure_radiation(
-                                cx, problem, interfaces, old, frame.dt, step_config,
-                                model, *policy, accepted, entries,
-                            ).map_err(producer)?),
-                            None,
-                        )
-                    } else {
-                        (
-                            None,
-                            None,
-                            Some(
-                                engine
-                                    .linearize_accepted(
-                                        cx,
-                                        problem,
-                                        interfaces,
-                                        old,
-                                        frame.dt,
-                                        step_config,
-                                        accepted,
-                                    )
-                                    .map_err(producer)?,
-                            ),
-                        )
-                    };
-                    let step: &EnthalpyStepLinearization<'_> = match (&radiative, &enclosed, &ordinary) {
-                        (Some(step), None, None) => step.transport(),
-                        (None, Some(step), None) => step,
-                        (None, None, Some(step)) => step.transport(),
-                        _ => return Err(bad("missing enthalpy endpoint tangent")),
-                    };
+                    let (radiative, enclosed, ordinary) =
+                        if let Some(radiation::EnthalpyControls::Ambient { patches, .. }) =
+                            &radiation
+                        {
+                            let entries = self
+                                .vertices
+                                .checked_mul(patches.len())
+                                .and_then(|n| n.checked_mul(2))
+                                .ok_or_else(|| {
+                                    budget("enthalpy radiation feedback size overflow")
+                                })?;
+                            (
+                                Some(
+                                    engine
+                                        .linearize_accepted_with_ambient_radiation(
+                                            cx,
+                                            problem,
+                                            interfaces,
+                                            old,
+                                            frame.dt,
+                                            step_config,
+                                            patches,
+                                            accepted,
+                                            entries,
+                                        )
+                                        .map_err(producer)?,
+                                ),
+                                None,
+                                None,
+                            )
+                        } else if let Some(radiation::EnthalpyControls::Enclosure {
+                            model,
+                            policy,
+                        }) = &radiation
+                        {
+                            let entries = self
+                                .vertices
+                                .checked_mul(model.surfaces().len())
+                                .and_then(|n| n.checked_mul(2))
+                                .ok_or_else(|| {
+                                    budget("enthalpy enclosure feedback size overflow")
+                                })?;
+                            (
+                                None,
+                                Some(
+                                    engine
+                                        .linearize_accepted_with_enclosure_radiation(
+                                            cx,
+                                            problem,
+                                            interfaces,
+                                            old,
+                                            frame.dt,
+                                            step_config,
+                                            model,
+                                            *policy,
+                                            accepted,
+                                            entries,
+                                        )
+                                        .map_err(producer)?,
+                                ),
+                                None,
+                            )
+                        } else {
+                            (
+                                None,
+                                None,
+                                Some(
+                                    engine
+                                        .linearize_accepted(
+                                            cx,
+                                            problem,
+                                            interfaces,
+                                            old,
+                                            frame.dt,
+                                            step_config,
+                                            accepted,
+                                        )
+                                        .map_err(producer)?,
+                                ),
+                            )
+                        };
+                    let step: &EnthalpyStepLinearization<'_> =
+                        match (&radiative, &enclosed, &ordinary) {
+                            (Some(step), None, None) => step.transport(),
+                            (None, Some(step), None) => step,
+                            (None, None, Some(step)) => step.transport(),
+                            _ => return Err(bad("missing enthalpy endpoint tangent")),
+                        };
                     let response = step
                         .robin_response(
                             cx,

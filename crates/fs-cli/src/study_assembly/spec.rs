@@ -352,15 +352,21 @@ pub(super) fn admit_study_source(
     base_dir: &Path,
     input_limit: u64,
 ) -> Result<AdmittedStudy> {
-    let mut remaining = input_limit.checked_sub(source.len() as u64).ok_or_else(|| {
-        Failure::budget("cli-assembly-study-input-budget", "study source exceeds its input-storage allowance")
-    })?;
+    let mut remaining = input_limit
+        .checked_sub(source.len() as u64)
+        .ok_or_else(|| {
+            Failure::budget(
+                "cli-assembly-study-input-budget",
+                "study source exceeds its input-storage allowance",
+            )
+        })?;
     // Assets coexist in the prepared model. Bound every allocation by the
     // shared remainder, including discrete alternatives, rather than checking
     // the total only after all files have been retained.
     let mut read = |path: &Path, file_limit: u64| -> std::result::Result<Vec<u8>, String> {
         let bytes = read_input_snapshot(path, file_limit.min(remaining))?;
-        remaining = remaining.checked_sub(bytes.len() as u64)
+        remaining = remaining
+            .checked_sub(bytes.len() as u64)
             .ok_or("assembly study exceeded its input-storage allowance")?;
         Ok(bytes)
     };
@@ -386,13 +392,12 @@ pub(super) fn admit_study_source(
 
     // Load referenced assembly + card packs relative to study directory.
     let asm_path = resolve_rel(base_dir, &spec.assembly_rel_path);
-    let assembly_bytes = read(&asm_path, MAX_PROJECT_BYTES)
-        .map_err(|e| {
-            Failure::input(
-                "cli-assembly-study-model",
-                format!("cannot read assembly `{}`: {e}", spec.assembly_rel_path),
-            )
-        })?;
+    let assembly_bytes = read(&asm_path, MAX_PROJECT_BYTES).map_err(|e| {
+        Failure::input(
+            "cli-assembly-study-model",
+            format!("cannot read assembly `{}`: {e}", spec.assembly_rel_path),
+        )
+    })?;
     let mut base_pack_bytes = Vec::new();
     let mut base_pack_hashes = Vec::new();
     for rel in spec
@@ -851,15 +856,14 @@ fn preflight_study_plan(spec: &StudySpec, card_count: usize) -> Result<Preflight
         StudyKind::Design => {
             let mut discrete_combos = 1usize;
             for dv in &spec.discrete_vars {
-                discrete_combos =
-                    discrete_combos
-                        .checked_mul(dv.option_paths.len())
-                        .ok_or_else(|| {
-                            Failure::refused(
-                                "cli-assembly-study-budget",
-                                "discrete variable combination product overflowed usize",
-                            )
-                        })?;
+                discrete_combos = discrete_combos
+                    .checked_mul(dv.option_paths.len())
+                    .ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-budget",
+                            "discrete variable combination product overflowed usize",
+                        )
+                    })?;
             }
             Ok(PreflightPlan {
                 discrete_combos,
@@ -904,9 +908,7 @@ fn preflight_study_plan(spec: &StudySpec, card_count: usize) -> Result<Preflight
                     if !(1..=256).contains(&uq_dim) {
                         return Err(Failure::refused(
                             "cli-assembly-study-budget",
-                            format!(
-                                "LHS supports 1..=256 uncertain parameters (got {uq_dim})"
-                            ),
+                            format!("LHS supports 1..=256 uncertain parameters (got {uq_dim})"),
                         ));
                     }
                     let min_samples = uq.replicates.checked_mul(2).ok_or_else(|| {
@@ -1155,9 +1157,11 @@ fn estimate_and_check_memory_budget(
         AssemblyAnalysisMode::Modal => to_u64(base_assembly.modal_max_modes.max(1))?
             .checked_mul(128)
             .ok_or_else(overflow)?,
-        AssemblyAnalysisMode::Harmonic => to_u64(base_assembly.harmonic_frequencies_hz.len().max(1))?
-            .checked_mul(128)
-            .ok_or_else(overflow)?,
+        AssemblyAnalysisMode::Harmonic => {
+            to_u64(base_assembly.harmonic_frequencies_hz.len().max(1))?
+                .checked_mul(128)
+                .ok_or_else(overflow)?
+        }
     };
     let eval_workspace_bytes = structural_bytes
         .checked_add(trace_bytes)
@@ -1513,13 +1517,8 @@ fn validate_and_resolve_study_probe_units(
     }
 
     for c in &mut spec.constraints {
-        let (unit, dims) = resolve_probe_stat_unit(
-            &probe_meta,
-            base_assembly,
-            spec.analysis,
-            &c.probe,
-            c.stat,
-        )?;
+        let (unit, dims) =
+            resolve_probe_stat_unit(&probe_meta, base_assembly, spec.analysis, &c.probe, c.stat)?;
         c.resolved_unit = unit;
         c.resolved_dims = dims;
         let role = format!("constraint `{}` :limit", c.name);
@@ -2599,7 +2598,8 @@ mod unit_admission_tests {
     fn assembly_snapshot_reads_share_one_remaining_input_allowance() {
         let source = include_str!("../../../../examples/studies/srm1453_slab_uq.fsim");
         let assembly = include_bytes!("../../../../examples/assemblies/srm1453_slab.fsim");
-        let pack = include_bytes!("../../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+        let pack =
+            include_bytes!("../../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/studies");
         let exact = (source.len() + assembly.len() + pack.len()) as u64;
         admit_study_source(source, &base, exact)
@@ -2796,7 +2796,8 @@ mod unit_admission_tests {
 
     #[test]
     fn admit_study_source_in_memory_enforces_units_and_rescales_si() {
-        let asm_bytes = include_bytes!("../../../../examples/assemblies/srm1453_slab.fsim").to_vec();
+        let asm_bytes =
+            include_bytes!("../../../../examples/assemblies/srm1453_slab.fsim").to_vec();
         let pack_bytes =
             include_bytes!("../../../../examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk")
                 .to_vec();
@@ -2818,10 +2819,24 @@ mod unit_admission_tests {
 
         // Valid W and convertible mW admit cleanly and produce identical canonical SI limit.
         let ok_w = admit_with(base_src).expect("3.35W must admit");
-        let ok_mw =
-            admit_with(&base_src.replace(":limit 3.35W", ":limit 3350mW")).expect("3350mW must admit");
-        let req_w = ok_w.spec.uncertainty.as_ref().unwrap().requirement.as_ref().unwrap();
-        let req_mw = ok_mw.spec.uncertainty.as_ref().unwrap().requirement.as_ref().unwrap();
+        let ok_mw = admit_with(&base_src.replace(":limit 3.35W", ":limit 3350mW"))
+            .expect("3350mW must admit");
+        let req_w = ok_w
+            .spec
+            .uncertainty
+            .as_ref()
+            .unwrap()
+            .requirement
+            .as_ref()
+            .unwrap();
+        let req_mw = ok_mw
+            .spec
+            .uncertainty
+            .as_ref()
+            .unwrap()
+            .requirement
+            .as_ref()
+            .unwrap();
         assert_eq!(req_w.resolved_unit, "W");
         assert_eq!(req_mw.resolved_unit, "W");
         assert!((req_w.limit.value - req_mw.limit.value).abs() < 1.0e-12);
@@ -2831,23 +2846,40 @@ mod unit_admission_tests {
             .err()
             .expect("3.35K must refuse");
         assert_eq!(err_k.code, "cli-assembly-study-unit-mismatch");
-        assert!(err_k.message.contains("slab_heat_rate"), "{}", err_k.message);
+        assert!(
+            err_k.message.contains("slab_heat_rate"),
+            "{}",
+            err_k.message
+        );
         assert!(err_k.message.contains("final"), "{}", err_k.message);
-        assert!(err_k.message.contains("[L=2, M=1, T=-3, Theta=0, I=0, N=0]"), "{}", err_k.message);
-        assert!(err_k.message.contains("[L=0, M=0, T=0, Theta=1, I=0, N=0]"), "{}", err_k.message);
+        assert!(
+            err_k
+                .message
+                .contains("[L=2, M=1, T=-3, Theta=0, I=0, N=0]"),
+            "{}",
+            err_k.message
+        );
+        assert!(
+            err_k.message.contains("[L=0, M=0, T=0, Theta=1, I=0, N=0]"),
+            "{}",
+            err_k.message
+        );
 
         let err_missing = admit_with(&base_src.replace(":limit 3.35W", ":limit 3.35"))
             .err()
             .expect("missing unit must refuse");
         assert_eq!(err_missing.code, "cli-assembly-study-unit-mismatch");
-        assert!(err_missing.message.contains("missing unit"), "{}", err_missing.message);
+        assert!(
+            err_missing.message.contains("missing unit"),
+            "{}",
+            err_missing.message
+        );
 
         // Unknown probe refuses before solve.
-        let err_unknown = admit_with(
-            &base_src.replace("\"slab_heat_rate\"", "\"nonexistent_probe\""),
-        )
-        .err()
-        .expect("unknown probe must refuse");
+        let err_unknown =
+            admit_with(&base_src.replace("\"slab_heat_rate\"", "\"nonexistent_probe\""))
+                .err()
+                .expect("unknown probe must refuse");
         assert_eq!(err_unknown.code, "cli-assembly-study-probe-unknown");
 
         // Affine degC is valid for absolute temperature (`final`), refused for temperature difference (`peak-to-peak`).

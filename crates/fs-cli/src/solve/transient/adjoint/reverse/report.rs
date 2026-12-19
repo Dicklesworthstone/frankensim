@@ -1,6 +1,6 @@
 //! Deterministic derivative rows for the retained conduction receipt.
-use super::{Cx, Derivatives, Instant, Objective, SolveRefusal, StepConfig, bad, finite, poll};
 use super::super::super::{json_string, number};
+use super::{Cx, Derivatives, Instant, Objective, SolveRefusal, StepConfig, bad, finite, poll};
 
 pub(super) fn render(
     cx: &Cx<'_>,
@@ -19,15 +19,27 @@ pub(super) fn render(
         for (region, name) in result.region_names.iter().enumerate() {
             let derivative = result.source_controls[i][region];
             totals[region] = finite(totals[region] + derivative)?;
-            rows.push(format!("{{\"region\":{},\"dtemperature_ddelivered_watts_k_per_w\":{}}}",
-                json_string(name), number(derivative)?));
+            rows.push(format!(
+                "{{\"region\":{},\"dtemperature_ddelivered_watts_k_per_w\":{}}}",
+                json_string(name),
+                number(derivative)?
+            ));
         }
         intervals.push(format!("{{\"step\":{},\"start_s\":{},\"end_s\":{},\"dtemperature_dsource_multiplier_k\":{},\"regional_power\":[{}]}}",
             i + 1, number(start)?, number(end)?, number(result.source_multipliers[i])?, rows.join(",")));
         start = end;
     }
-    let regional = result.region_names.iter().zip(&totals).map(|(name, &value)| Ok(format!(
-        "{{\"region\":{},\"dtemperature_duniform_added_watts_k_per_w\":{}}}", json_string(name), number(value)?)))
+    let regional = result
+        .region_names
+        .iter()
+        .zip(&totals)
+        .map(|(name, &value)| {
+            Ok(format!(
+                "{{\"region\":{},\"dtemperature_duniform_added_watts_k_per_w\":{}}}",
+                json_string(name),
+                number(value)?
+            ))
+        })
         .collect::<Result<Vec<_>, SolveRefusal>>()?;
     let robin = result.ports.iter().enumerate().map(|(i, name)| {
         let history = if result.reference_histories[i] {
@@ -40,17 +52,28 @@ pub(super) fn render(
     let mut initial = Vec::new();
     let mut initial_uniform = 0.0;
     for (i, &value) in result.initial.iter().enumerate() {
-        if i % 256 == 0 { poll(cx, deadline)?; }
+        if i % 256 == 0 {
+            poll(cx, deadline)?;
+        }
         initial.push(number(value)?);
         initial_uniform = finite(initial_uniform + value)?;
     }
     let selected = &result.selected;
-    let time = if selected.state == 0 { 0.0 } else { ends[selected.state - 1] };
-    let iteration_limit = ends.len().checked_mul(config.linear.max_iterations)
+    let time = if selected.state == 0 {
+        0.0
+    } else {
+        ends[selected.state - 1]
+    };
+    let iteration_limit = ends
+        .len()
+        .checked_mul(config.linear.max_iterations)
         .and_then(|v| v.checked_mul(result.max_dual_solves_per_step))
         .ok_or_else(|| bad("reverse iteration allowance overflows"))?;
     let reconstruction_limit = if result.revalidated_steps > 0
-        || !result.radiation.is_empty() || !result.convection.is_empty() || !result.contact.is_empty() {
+        || !result.radiation.is_empty()
+        || !result.convection.is_empty()
+        || !result.contact.is_empty()
+    {
         0
     } else {
         iteration_limit
@@ -76,7 +99,11 @@ pub(super) fn render(
         }
     }
     if !result.prescribed_temperature.is_empty() {
-        scope = scope.replace("geometry, prescribed temperatures and material laws", "geometry and material laws")
+        scope = scope
+            .replace(
+                "geometry, prescribed temperatures and material laws",
+                "geometry and material laws",
+            )
             .replace("Surface-power, prescribed-temperature, ", "Surface-power, ");
         scope.push_str(" Independent prescribed bath temperatures are differentiated throughout the selected prefix, using the same complete physical dual, its fixed-node direct objective and the full conductive/contact/Robin/reflected-flux lift. Initial temperatures are held fixed; an initial sampled peak has zero future bath sensitivity. Shared prescribed vertices have no independent bath coordinate.");
     }
@@ -96,14 +123,37 @@ pub(super) fn render(
         scope.push_str(" Declared thermal histories are held fixed and sampled at the same interval starts as the forward trajectory, before every endpoint reconstruction and coupled tangent. A replaced static Robin reference has zero derivative and is marked reference_history_held_fixed; its coefficient remains a control. Scheduled static heat-flux controls are omitted and scheduled prescribed-temperature coordinates remain fixed. These are not derivatives of history values or switching times.");
     }
     poll(cx, deadline)?;
-    Ok(format!("{{\"schema\":\"fs-cli-native-transient-adjoint-v1\",\"output\":{},\"method\":\"discrete-backward-euler-reverse\",\"value_k\":{},\"time_s\":{},\"state_index\":{},\"active_vertex\":{},\"active_ties\":{},\"unique_sampled_maximum\":{},\"dtemperature_duniform_initial_k_per_k\":{},\"dtemperature_dinitial_temperatures\":[{}],\"dtemperature_dcapacity_multiplier_k\":{},\"regional_power\":[{}],\"robin\":[{}],\"intervals\":[{}],\"reconstructed_solid_endpoints\":{},\"revalidated_solid_endpoints\":{},\"reconstruction_krylov_iterations\":{},\"adjoint_krylov_iterations\":{},\"maximum_dual_relative_residual\":{},\"max_reverse_steps\":{},\"max_krylov_iterations_per_linear_solve\":{},\"max_reconstruction_krylov_iterations\":{},\"max_adjoint_krylov_iterations\":{},\"additional_storage_estimate_bytes\":{},\"authority\":\"Estimated\",\"scope\":{}{}{}{}{}{contact}{heat_flux}{surface_power}}}",
-        json_string(objective.name()), number(selected.value)?, number(time)?, selected.state,
-        selected.vertex, selected.ties, selected.ties == 1, number(initial_uniform)?, initial.join(","),
-        number(result.capacity)?, regional.join(","), robin.join(","), intervals.join(","), result.reconstructed_steps, result.revalidated_steps,
-        result.primal_iterations, result.dual_iterations, number(result.worst_dual)?, ends.len(),
-        config.linear.max_iterations, reconstruction_limit, iteration_limit,
-        result.additional_storage_bytes, json_string(&scope),
-        result.radiation, result.convection, result.material_controls, result.prescribed_temperature))
+    Ok(format!(
+        "{{\"schema\":\"fs-cli-native-transient-adjoint-v1\",\"output\":{},\"method\":\"discrete-backward-euler-reverse\",\"value_k\":{},\"time_s\":{},\"state_index\":{},\"active_vertex\":{},\"active_ties\":{},\"unique_sampled_maximum\":{},\"dtemperature_duniform_initial_k_per_k\":{},\"dtemperature_dinitial_temperatures\":[{}],\"dtemperature_dcapacity_multiplier_k\":{},\"regional_power\":[{}],\"robin\":[{}],\"intervals\":[{}],\"reconstructed_solid_endpoints\":{},\"revalidated_solid_endpoints\":{},\"reconstruction_krylov_iterations\":{},\"adjoint_krylov_iterations\":{},\"maximum_dual_relative_residual\":{},\"max_reverse_steps\":{},\"max_krylov_iterations_per_linear_solve\":{},\"max_reconstruction_krylov_iterations\":{},\"max_adjoint_krylov_iterations\":{},\"additional_storage_estimate_bytes\":{},\"authority\":\"Estimated\",\"scope\":{}{}{}{}{}{contact}{heat_flux}{surface_power}}}",
+        json_string(objective.name()),
+        number(selected.value)?,
+        number(time)?,
+        selected.state,
+        selected.vertex,
+        selected.ties,
+        selected.ties == 1,
+        number(initial_uniform)?,
+        initial.join(","),
+        number(result.capacity)?,
+        regional.join(","),
+        robin.join(","),
+        intervals.join(","),
+        result.reconstructed_steps,
+        result.revalidated_steps,
+        result.primal_iterations,
+        result.dual_iterations,
+        number(result.worst_dual)?,
+        ends.len(),
+        config.linear.max_iterations,
+        reconstruction_limit,
+        iteration_limit,
+        result.additional_storage_bytes,
+        json_string(&scope),
+        result.radiation,
+        result.convection,
+        result.material_controls,
+        result.prescribed_temperature
+    ))
 }
 
 const MATERIAL_SCOPE: &str = "Independent regional conductivity multipliers scale each region's full tensor/curve at one throughout the selected trajectory. Named matching-interface resistance multipliers scale every retained face resistance together at one, preserving mapped values, both temperature traces and consistent P1 integration. Both controls contract the same complete watt-coordinate multiplier without another timestep factor or solve. They retain distinct material/interface identities and have zero future influence at an initial selected peak. They are not absolute tensor-entry derivatives, new material claims or uncertainty propagation. Surface-power, prescribed-temperature, geometry, constitutive-knot and time-grid derivatives are not supplied.";

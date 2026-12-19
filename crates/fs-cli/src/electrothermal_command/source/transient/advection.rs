@@ -2,8 +2,7 @@
 
 use fs_exec::CancelGate;
 use fs_lbm::conjugate::{
-    AdvectiveEnthalpyField, AffineSpecificEnthalpy, ChtError, ThermalFace,
-    ThermalSetup,
+    AdvectiveEnthalpyField, AffineSpecificEnthalpy, ChtError, ThermalFace, ThermalSetup,
 };
 use fs_material::phase::ResolvedHeatCapacityCurve;
 
@@ -99,5 +98,4 @@ impl Storage<'_> {
             })
             .transpose()
     }
-
 }

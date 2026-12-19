@@ -190,7 +190,12 @@ impl Controls {
             }
         }
         let (references, log_htc) = super::super::robin_controls::partials(
-            cx, problem, temperature, &bound.names, load_weights, deadline,
+            cx,
+            problem,
+            temperature,
+            &bound.names,
+            load_weights,
+            deadline,
         )?;
         for (index, control) in self.natural.iter_mut().enumerate() {
             if bound.names[index] != control.target || reference_k[index] != control.ambient_k {

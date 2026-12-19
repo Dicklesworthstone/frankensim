@@ -33,7 +33,8 @@ pub(crate) struct PreparedStudyFile {
 
 impl std::fmt::Debug for PreparedStudyFile {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.debug_struct("PreparedStudyFile")
+        formatter
+            .debug_struct("PreparedStudyFile")
             .field("source_hash", &self.source_hash.to_hex())
             .field("seed", &self.seed())
             .finish_non_exhaustive()
@@ -45,8 +46,9 @@ impl PreparedStudyFile {
         path: &Path,
         input_limit: u64,
     ) -> Result<Self, (Option<&'static str>, String)> {
-        let bytes = uncertainty::read_input_snapshot(path, input_limit.min(crate::MAX_PROJECT_BYTES))
-            .map_err(|e| (None, e))?;
+        let bytes =
+            uncertainty::read_input_snapshot(path, input_limit.min(crate::MAX_PROJECT_BYTES))
+                .map_err(|e| (None, e))?;
         let source_hash = fs_blake3::hash_bytes(&bytes);
         let source = std::str::from_utf8(&bytes).map_err(|error| (None, error.to_string()))?;
         let model = if assembly::looks_like_source(source) {
@@ -71,7 +73,9 @@ impl PreparedStudyFile {
         Ok(prepared)
     }
 
-    pub(crate) fn source_hash(&self) -> fs_blake3::ContentHash { self.source_hash }
+    pub(crate) fn source_hash(&self) -> fs_blake3::ContentHash {
+        self.source_hash
+    }
 
     pub(crate) fn identity(&self) -> fs_blake3::ContentHash {
         match &self.model {
@@ -127,7 +131,10 @@ impl PreparedStudyFile {
     }
 
     pub(crate) fn run(
-        &self, ledger_path: &Path, override_text: Option<&str>, mode: OutputMode,
+        &self,
+        ledger_path: &Path,
+        override_text: Option<&str>,
+        mode: OutputMode,
     ) -> CommandOutput {
         match &self.model {
             StudyFileModel::Assembly(study) => study.run(ledger_path, override_text, mode),

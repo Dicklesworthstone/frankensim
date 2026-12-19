@@ -68,15 +68,13 @@ impl Settings {
         declared_threshold_k: Option<f64>,
     ) -> Result<String> {
         if observations.is_empty() {
-            return Err(model_failure("completed UQ run has no observations for tail-risk evaluation"));
+            return Err(model_failure(
+                "completed UQ run has no observations for tail-risk evaluation",
+            ));
         }
-        let cvar = weighted_cvar_with_adjoints(observations, None, self.alpha)
-            .map_err(tail_risk_error)?;
-        let max_weight = cvar
-            .adjoint_weights
-            .iter()
-            .copied()
-            .fold(0.0_f64, f64::max);
+        let cvar =
+            weighted_cvar_with_adjoints(observations, None, self.alpha).map_err(tail_risk_error)?;
+        let max_weight = cvar.adjoint_weights.iter().copied().fold(0.0_f64, f64::max);
         let weight_sum: f64 = cvar.adjoint_weights.iter().copied().sum();
 
         let dro_json = if let Some(dro) = self.dro {
@@ -112,14 +110,9 @@ impl Settings {
                 lipschitz: 0.0,
             });
             let threshold = declared_threshold_k.unwrap_or(cvar.var);
-            let gpd = gpd_tail_certificate(
-                observations,
-                threshold,
-                q_tail,
-                dro.radius,
-                dro.lipschitz,
-            )
-            .map_err(tail_risk_error)?;
+            let gpd =
+                gpd_tail_certificate(observations, threshold, q_tail, dro.radius, dro.lipschitz)
+                    .map_err(tail_risk_error)?;
             match gpd.disposition {
                 GpdTailDisposition::Fitted {
                     threshold,
@@ -231,7 +224,13 @@ mod tests {
         assert!(s1.gpd_tail_confidence.is_none());
 
         let s3 = Settings::parse(&OsString::from("0.9,0.25,4.0")).unwrap();
-        assert_eq!(s3.dro, Some(DroSettings { radius: 0.25, lipschitz: 4.0 }));
+        assert_eq!(
+            s3.dro,
+            Some(DroSettings {
+                radius: 0.25,
+                lipschitz: 4.0
+            })
+        );
         assert!(s3.gpd_tail_confidence.is_none());
 
         let s4 = Settings::parse(&OsString::from("0.9,0.25,4.0,0.99")).unwrap();
@@ -248,12 +247,17 @@ mod tests {
             "0.9,0.1,1.0,1.0",
             "0.9,0.1,1.0,0.99,0.5",
         ] {
-            assert!(Settings::parse(&OsString::from(bad_spec)).is_err(), "accepted {bad_spec}");
+            assert!(
+                Settings::parse(&OsString::from(bad_spec)).is_err(),
+                "accepted {bad_spec}"
+            );
         }
 
         // Compatible with fixed-count MC, workers, checkpoint/resume, and mean-control.
         assert!(Options::parse(&args(&["--tail-risk", "0.9", "--workers", "4"])).is_ok());
-        assert!(Options::parse(&args(&["--tail-risk", "0.9", "--mean-control", "adjoint"])).is_ok());
+        assert!(
+            Options::parse(&args(&["--tail-risk", "0.9", "--mean-control", "adjoint"])).is_ok()
+        );
         assert!(Options::parse(&args(&["--tail-risk", "0.9", "--checkpoint", "a.bin"])).is_ok());
 
         // Incompatible with adaptive stopping / non-MC modes.
@@ -273,16 +277,25 @@ mod tests {
                 "10",
             ],
         ] {
-            assert!(Options::parse(&args(&bad_combo)).is_err(), "accepted {bad_combo:?}");
+            assert!(
+                Options::parse(&args(&bad_combo)).is_err(),
+                "accepted {bad_combo:?}"
+            );
         }
     }
 
     #[test]
     fn tail_risk_attachment_emits_exact_cvar_dro_and_gpd_with_fail_closed_fallback() {
-        let base_json = "{\"schema\":\"frankensim.cooling-network-uq.result.v1\",\"mean_k\":320.0}\n".to_string();
-        let small_obs = [310.0, 312.0, 315.0, 318.0, 320.0, 322.0, 325.0, 330.0, 335.0, 340.0];
+        let base_json =
+            "{\"schema\":\"frankensim.cooling-network-uq.result.v1\",\"mean_k\":320.0}\n"
+                .to_string();
+        let small_obs = [
+            310.0, 312.0, 315.0, 318.0, 320.0, 322.0, 325.0, 330.0, 335.0, 340.0,
+        ];
         let settings = Settings::parse(&OsString::from("0.8,0.5,2.0,0.99")).unwrap();
-        let attached = settings.attach(base_json.clone(), &small_obs, Some(325.0)).unwrap();
+        let attached = settings
+            .attach(base_json.clone(), &small_obs, Some(325.0))
+            .unwrap();
         let parsed = J::parse(&attached).unwrap();
         assert_eq!(parsed.f64_field("mean_k"), Some(320.0));
         let tr = parsed.get("tail_risk").unwrap();
@@ -296,7 +309,10 @@ mod tests {
         assert_eq!(dro.str_field("headline_color"), Some("estimated"));
         // Only 3 exceedances above 325 (< 20): GPD must fail closed!
         let gpd = tr.get("pot_gpd").unwrap();
-        assert_eq!(gpd.str_field("disposition"), Some("empirical-max-plus-wasserstein"));
+        assert_eq!(
+            gpd.str_field("disposition"),
+            Some("empirical-max-plus-wasserstein")
+        );
         assert_eq!(gpd.f64_field("empirical_max_k"), Some(340.0));
 
         // Large exponential-like tail (N = 200) exceeds MIN_GPD_EXCEEDANCES = 20 and fits cleanly.
@@ -312,6 +328,9 @@ mod tests {
         let gpd_fit = parsed_fit.get("tail_risk").unwrap().get("pot_gpd").unwrap();
         assert_eq!(gpd_fit.str_field("disposition"), Some("fitted"));
         assert!(gpd_fit.f64_field("exceedances").unwrap() >= 20.0);
-        assert!(gpd_fit.f64_field("estimated_cvar_k").unwrap() >= gpd_fit.f64_field("estimated_quantile_k").unwrap());
+        assert!(
+            gpd_fit.f64_field("estimated_cvar_k").unwrap()
+                >= gpd_fit.f64_field("estimated_quantile_k").unwrap()
+        );
     }
 }

@@ -27,25 +27,39 @@ pub(super) fn advance(
     deadline: Option<(Instant, f64)>,
 ) -> Result<Step, SolveRefusal> {
     poll(cx, deadline)?;
-    let solved = engine.advance_with_enclosure_radiation(
-        cx, problem, interfaces, old, dt_s, config, model, radiation_config,
-    ).map_err(failed)?;
+    let solved = engine
+        .advance_with_enclosure_radiation(
+            cx,
+            problem,
+            interfaces,
+            old,
+            dt_s,
+            config,
+            model,
+            radiation_config,
+        )
+        .map_err(failed)?;
     poll(cx, deadline)?;
     let report = &solved.radiation;
     let fresh = &report.radiosity;
     let applied = finite(report.applied_heat_w.iter().sum())?;
     let decomposition = finite(
         solved.conduction.robin_out_w + solved.conduction.neumann_out_w
-            - solved.convective_out_w - solved.prescribed_neumann_out_w - applied,
+            - solved.convective_out_w
+            - solved.prescribed_neumann_out_w
+            - applied,
     )?;
     // Applied exchange may be carried by either Robin or Neumann rows.
     // Only the original prescribed flux belongs to the external heat ledger.
     if decomposition.abs() > radiation_config.balance_tolerance_w {
-        return Err(bad("transient enclosure failed its original boundary decomposition allowance"));
+        return Err(bad(
+            "transient enclosure failed its original boundary decomposition allowance",
+        ));
     }
     let net_input_w = finite(
         solved.conduction.source_w + solved.physical_dirichlet_in_w
-            - solved.prescribed_neumann_out_w - solved.convective_out_w
+            - solved.prescribed_neumann_out_w
+            - solved.convective_out_w
             - fresh.enclosure_energy_closure_w,
     )?;
     let mut patches = Vec::with_capacity(model.surfaces().len());
@@ -60,13 +74,21 @@ pub(super) fn advance(
     }
     let row = format!(
         "{{\"model\":\"closed-gray-diffuse-enclosure\",\"solid_solves\":{},\"solid_iterations\":{},\"krylov_iterations\":{},\"max_heat_mismatch_w\":{},\"applied_radiation_out_w\":{},\"nonlinear_radiation_out_w\":{},\"convective_out_w\":{},\"prescribed_neumann_out_w\":{},\"physical_dirichlet_in_w\":{},\"radiosity_residual_w_m2\":{},\"physical_residual_j\":{},\"physical_residual_threshold_j\":{},\"physical_energy_residual_j\":{},\"decomposition_residual_w\":{},\"patches\":[{}]}}",
-        report.iterations, report.solid_iterations, report.krylov_iterations,
-        number(report.max_heat_mismatch_w)?, number(applied)?,
-        number(fresh.enclosure_energy_closure_w)?, number(solved.convective_out_w)?,
-        number(solved.prescribed_neumann_out_w)?, number(solved.physical_dirichlet_in_w)?,
-        number(fresh.linear_residual_max_w_m2)?, number(solved.physical_residual_norm_j)?,
-        number(solved.physical_residual_tolerance_j)?, number(solved.physical_energy_residual_j)?,
-        number(decomposition)?, patches.join(","),
+        report.iterations,
+        report.solid_iterations,
+        report.krylov_iterations,
+        number(report.max_heat_mismatch_w)?,
+        number(applied)?,
+        number(fresh.enclosure_energy_closure_w)?,
+        number(solved.convective_out_w)?,
+        number(solved.prescribed_neumann_out_w)?,
+        number(solved.physical_dirichlet_in_w)?,
+        number(fresh.linear_residual_max_w_m2)?,
+        number(solved.physical_residual_norm_j)?,
+        number(solved.physical_residual_tolerance_j)?,
+        number(solved.physical_energy_residual_j)?,
+        number(decomposition)?,
+        patches.join(","),
     );
     Ok(Step {
         conduction: solved.conduction,
@@ -88,4 +110,3 @@ pub(super) fn advance(
         row,
     })
 }
-

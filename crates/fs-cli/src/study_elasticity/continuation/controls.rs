@@ -18,9 +18,10 @@ impl ProjectedControls {
 }
 
 pub(crate) fn parse_controls(fields: &[Node], target: f64) -> Result<Option<ProjectedControls>> {
-    let volume = fields.windows(2).any(|pair|
+    let volume = fields.windows(2).any(|pair| {
         matches!(&pair[0].kind, NodeKind::Keyword(key) if key == "constraint-mode")
-        && matches!(&pair[1].kind, NodeKind::Symbol(value) if value == "projected-volume"));
+            && matches!(&pair[1].kind, NodeKind::Symbol(value) if value == "projected-volume")
+    });
     if volume {
         projected::volume::Controls::parse(fields, target)
             .map(|policy| Some(ProjectedControls::Volume(policy)))
@@ -33,6 +34,8 @@ pub(crate) fn parse_controls(fields: &[Node], target: f64) -> Result<Option<Proj
 pub(super) fn stress_controls(spec: &ElasticitySpec) -> Result<&projected::Controls> {
     match &spec.projected {
         Some(ProjectedControls::Stress(policy)) => Ok(policy),
-        _ => Err(malformed("this producer requires an explicit projected-stress policy")),
+        _ => Err(malformed(
+            "this producer requires an explicit projected-stress policy",
+        )),
     }
 }

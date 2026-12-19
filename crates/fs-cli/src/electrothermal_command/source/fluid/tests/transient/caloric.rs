@@ -103,25 +103,35 @@ fn g1_source_cp_minmod_closes_manufactured_steady_and_transient_cell_balances() 
         p.domain = VoxelDomain::from_fn(5, 1, 1, 1.0, |_| Voxel::Solid(0)).unwrap();
         p.material_indices = vec![0; 5];
         p.initial_temperature = vec![300.0; 5];
-        p.fluid = load_fluid(&input(1.0), &mut p.domain, &p.material_indices, &p.materials).unwrap();
+        p.fluid = load_fluid(
+            &input(1.0),
+            &mut p.domain,
+            &p.material_indices,
+            &p.materials,
+        )
+        .unwrap();
         p.electric.electrodes[1].lo = [4, 0, 0];
         p.electric.electrodes[1].hi = [5, 1, 1];
         p.electric.electrodes[1].drive = ElectrodeDrive::Voltage(0.0);
         p.energy.scheme = ConvectionScheme::EnthalpyMinmod;
         p.energy.tolerance = 1e-11;
-        p.thermal.power_w = (0..5).map(|cell| {
-            steady_power[cell] + if transient { 10.0 * h[cell] } else { 0.0 }
-        }).collect();
+        p.thermal.power_w = (0..5)
+            .map(|cell| steady_power[cell] + if transient { 10.0 * h[cell] } else { 0.0 })
+            .collect();
         let original = p.materials[0].pack.to_bytes();
         let flow = p.fluid.as_ref().unwrap().flow.clone();
         if transient {
-            let text = request_text().replace("\"steps\":8", "\"steps\":1")
+            let text = request_text()
+                .replace("\"steps\":8", "\"steps\":1")
                 .replace("[[1,1,1],[5,0,1]]", "[[1,1,1]]");
             let r = request(&text, 5);
             let result = march(&p, &r, &CancelGate::new()).unwrap();
             let output = render(&p, &result, true);
             let value = J::parse(&output).unwrap();
-            assert_eq!(value.str_field("fluid_advection"), Some("source-enthalpy-minmod"));
+            assert_eq!(
+                value.str_field("fluid_advection"),
+                Some("source-enthalpy-minmod")
+            );
             for (actual, expected) in temperatures(&value).into_iter().zip(theta) {
                 assert!((actual - 300.0 - expected).abs() < 2e-7);
             }
@@ -131,7 +141,10 @@ fn g1_source_cp_minmod_closes_manufactured_steady_and_transient_cell_balances() 
             assert!((rows[0].f64_field("physical_outflow_j").unwrap() - 1.256).abs() < 2e-7);
             assert!((rows[0].f64_field("source_j").unwrap() - 28.616).abs() < 2e-7);
             assert!(rows[0].f64_field("closure_j").unwrap().abs() < 2e-7);
-            assert_eq!(output, render(&p, &march(&p, &r, &CancelGate::new()).unwrap(), true));
+            assert_eq!(
+                output,
+                render(&p, &march(&p, &r, &CancelGate::new()).unwrap(), true)
+            );
         } else {
             let result = p.solve(&CancelGate::new()).unwrap();
             let energy = &result.coupled.thermal;
@@ -145,7 +158,12 @@ fn g1_source_cp_minmod_closes_manufactured_steady_and_transient_cell_balances() 
             assert!(energy.report.balance.residual_w.abs() < 2e-7);
             p.energy.scheme = ConvectionScheme::Upwind;
             let upwind = p.solve(&CancelGate::new()).unwrap();
-            let difference = upwind.coupled.thermal.temperature.iter().zip(theta)
+            let difference = upwind
+                .coupled
+                .thermal
+                .temperature
+                .iter()
+                .zip(theta)
                 .map(|(actual, expected)| (actual - 300.0 - expected).abs())
                 .fold(0.0, f64::max);
             assert!(difference > 0.05);
@@ -263,9 +281,7 @@ fn analytic_step(old: [f64; 3], beta: f64, power: f64) -> ([f64; 3], f64, f64) {
 #[test]
 fn g1_compact_source_cp_transient_retains_original_intervals_and_physical_heat() {
     let p = variable_cp_problem(0.08);
-    let compact = request_text().replace(
-        ",\"enthalpy_interpolation_error_j_kg\":0.00001", "",
-    );
+    let compact = request_text().replace(",\"enthalpy_interpolation_error_j_kg\":0.00001", "");
     let r = request(&compact, 3);
     let result = march(&p, &r, &CancelGate::new()).unwrap();
     let output = render(&p, &result, true);
@@ -273,7 +289,14 @@ fn g1_compact_source_cp_transient_retains_original_intervals_and_physical_heat()
     let material = &value.get("materials").unwrap().as_array().unwrap()[0];
     assert_eq!(material.f64_field("storage_chart_knots"), Some(4.0));
     let mut theta = [0.0; 3];
-    for (step, row) in value.get("records").unwrap().as_array().unwrap().iter().enumerate() {
+    for (step, row) in value
+        .get("records")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
         let (next, stored, outflow) = analytic_step(theta, 0.08, if step < 4 { 4.5 } else { 0.0 });
         assert!((row.f64_field("stored_energy_change_j").unwrap() - stored).abs() < 2e-7);
         assert!((row.f64_field("physical_outflow_j").unwrap() - outflow).abs() < 2e-7);
@@ -283,14 +306,19 @@ fn g1_compact_source_cp_transient_retains_original_intervals_and_physical_heat()
     for (actual, expected) in temperatures(&value).into_iter().zip(theta) {
         assert!((actual - 300.0 - expected).abs() < 2e-7);
     }
-    assert_eq!(output, render(&p, &march(&p, &r, &CancelGate::new()).unwrap(), true));
+    assert_eq!(
+        output,
+        render(&p, &march(&p, &r, &CancelGate::new()).unwrap(), true)
+    );
     // An explicitly requested chord representation retains its real resource
     // limit. The compact source law needs no such approximation/refinement.
     let tight = request_text().replace(
         "\"enthalpy_interpolation_error_j_kg\":0.00001",
         "\"enthalpy_interpolation_error_j_kg\":1e-16",
     );
-    let error = march(&p, &request(&tight, 3), &CancelGate::new()).err().unwrap();
+    let error = march(&p, &request(&tight, 3), &CancelGate::new())
+        .err()
+        .unwrap();
     assert!(error.to_string().contains("knot budget"));
     assert_eq!(p.initial_temperature, vec![300.0; 3]);
 }
@@ -303,14 +331,27 @@ fn g1_transient_caloric_endpoint_requires_local_heat_with_loose_iteration_contro
     p.coupling.temperature_tolerance_k = 100.0;
     p.energy.tolerance = 1e-11;
     let text = request_text()
-        .replace("\"energy_absolute_tolerance_j\":0.0000001", "\"energy_absolute_tolerance_j\":1000")
-        .replace("\"energy_relative_tolerance\":0.000000001", "\"energy_relative_tolerance\":0");
+        .replace(
+            "\"energy_absolute_tolerance_j\":0.0000001",
+            "\"energy_absolute_tolerance_j\":1000",
+        )
+        .replace(
+            "\"energy_relative_tolerance\":0.000000001",
+            "\"energy_relative_tolerance\":0",
+        );
     let r = request(&text, 3);
     let bytes = p.materials[0].pack.to_bytes();
     let trajectory = march(&p, &r, &CancelGate::new()).unwrap();
     let value = J::parse(&render(&p, &trajectory, true)).unwrap();
     let mut theta = [0.0; 3];
-    for (step, row) in value.get("records").unwrap().as_array().unwrap().iter().enumerate() {
+    for (step, row) in value
+        .get("records")
+        .unwrap()
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
         let power = if step < 4 { 4.5 } else { 0.0 };
         let (next, stored, outflow) = analytic_step(theta, 0.08, power);
         assert!((row.f64_field("stored_energy_change_j").unwrap() - stored).abs() < 2e-7);

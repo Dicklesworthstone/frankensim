@@ -9,9 +9,9 @@
 
 use crate::json_read as json;
 mod child;
+pub(super) mod component_design;
 mod execute;
 mod model;
-pub(super) mod component_design;
 
 use crate::{CommandOutput, exit};
 use fs_uq::{
@@ -45,18 +45,28 @@ impl std::error::Error for Failure {}
 type Result<T> = std::result::Result<T, Failure>;
 
 fn bad(message: impl Into<String>) -> Failure {
-    Failure { code: "cooling-network-uq-input", message: message.into() }
+    Failure {
+        code: "cooling-network-uq-input",
+        message: message.into(),
+    }
 }
 fn budget(message: impl Into<String>) -> Failure {
-    Failure { code: "cooling-network-uq-budget", message: message.into() }
+    Failure {
+        code: "cooling-network-uq-budget",
+        message: message.into(),
+    }
 }
 fn model_failure(message: impl Into<String>) -> Failure {
-    Failure { code: "cooling-network-uq-model", message: message.into() }
+    Failure {
+        code: "cooling-network-uq-model",
+        message: message.into(),
+    }
 }
 
 pub(super) fn run(args: &[OsString], json_mode: bool, worker: Option<&Path>) -> CommandOutput {
     if args.len() == 1 && (args[0] == "--help" || args[0] == "-h") {
-        let help = format!("{HELP}\nCorrelated physical-input variance sensitivity:\n\
+        let help = format!(
+            "{HELP}\nCorrelated physical-input variance sensitivity:\n\
 --sensitivity shapley supports 1..8 varying Gaussian/uniform inputs under\n\
 explicit independence, or Gaussian inputs with joint-gaussian dependence.\n\
 samples=N*2*(2^d-1), N>=2. Uniform tolerances are not Gaussian approximations.\n\
@@ -98,11 +108,16 @@ Mohajerin Esfahani-Kuhn 1-Wasserstein DRO worst-case CVaR upper bound, and optio
 Pickands-Balkema-de Haan POT-GPD extreme-tail fit (always Estimated; fails closed to\n\
 empirical max + Wasserstein fallback when exceedances < 20 or shape xi >= 0.5) onto\n\
 completed fixed-count Monte Carlo runs (serial, --workers, --checkpoint/--resume, or\n\
---mean-control adjoint). Partial/truncated runs never publish tail estimates.\n");
+--mean-control adjoint). Partial/truncated runs never publish tail estimates.\n"
+        );
         return CommandOutput {
             exit_code: exit::SUCCESS,
             stdout: if json_mode {
-                format!("{{\"schema\":{},\"help\":{}}}\n", quote(RESULT_SCHEMA), quote(&help))
+                format!(
+                    "{{\"schema\":{},\"help\":{}}}\n",
+                    quote(RESULT_SCHEMA),
+                    quote(&help)
+                )
             } else {
                 help
             },
@@ -130,13 +145,18 @@ completed fixed-count Monte Carlo runs (serial, --workers, --checkpoint/--resume
     };
     let result = if args.len() == 2 {
         execute::execute(worker, &base, &uq).map(|stdout| execute::ExecutionOutput {
-            stdout, exit_code: exit::SUCCESS,
+            stdout,
+            exit_code: exit::SUCCESS,
         })
     } else {
         execute::execute_with_options(worker, &base, &uq, &options)
     };
     match result {
-        Ok(output) => CommandOutput { exit_code: output.exit_code, stdout: output.stdout, stderr: String::new() },
+        Ok(output) => CommandOutput {
+            exit_code: output.exit_code,
+            stdout: output.stdout,
+            stderr: String::new(),
+        },
         Err(error) => {
             let class = if error.code == "cooling-network-uq-budget" {
                 exit::BUDGET
@@ -154,10 +174,15 @@ fn admit_worker(worker: Option<&Path>) -> std::result::Result<&Path, (u8, Failur
         message: "this workflow needs an explicit frankensim worker; supply CommandContext.cooling_worker to run_with_context or run_os_with_context".into(),
     }))?;
     if !worker.is_absolute() {
-        return Err((exit::INPUT, Failure {
-            code: "cooling-worker-path",
-            message: "the cooling worker must be an absolute path to a trusted frankensim executable".into(),
-        }));
+        return Err((
+            exit::INPUT,
+            Failure {
+                code: "cooling-worker-path",
+                message:
+                    "the cooling worker must be an absolute path to a trusted frankensim executable"
+                        .into(),
+            },
+        ));
     }
     Ok(worker)
 }
@@ -172,7 +197,11 @@ fn diagnostic(code: u8, failure: Failure, json_mode: bool) -> CommandOutput {
     } else {
         format!("{failure}\n")
     };
-    CommandOutput { exit_code: code, stdout: String::new(), stderr }
+    CommandOutput {
+        exit_code: code,
+        stdout: String::new(),
+        stderr,
+    }
 }
 
 fn read(path: &OsStr, cap: u64) -> Result<String> {
@@ -200,12 +229,22 @@ fn object<'a>(value: &'a J, allowed: &[&str], path: &str) -> Result<&'a J> {
     Ok(value)
 }
 fn field<'a>(value: &'a J, key: &str) -> Result<&'a J> {
-    value.get(key).ok_or_else(|| bad(format!("missing required field {key}")))
+    value
+        .get(key)
+        .ok_or_else(|| bad(format!("missing required field {key}")))
 }
 fn string(value: &J, path: &str) -> Result<String> {
-    let text = value.as_str().ok_or_else(|| bad(format!("{path} must be a string")))?;
-    if text.is_empty() || text.trim() != text || text.len() > 256 || text.chars().any(char::is_control) {
-        return Err(bad(format!("{path} must be a nonempty trimmed control-free string <=256 bytes")));
+    let text = value
+        .as_str()
+        .ok_or_else(|| bad(format!("{path} must be a string")))?;
+    if text.is_empty()
+        || text.trim() != text
+        || text.len() > 256
+        || text.chars().any(char::is_control)
+    {
+        return Err(bad(format!(
+            "{path} must be a nonempty trimmed control-free string <=256 bytes"
+        )));
     }
     Ok(text.into())
 }
@@ -217,20 +256,34 @@ fn number(value: &J, path: &str) -> Result<f64> {
 }
 fn positive(value: &J, path: &str) -> Result<f64> {
     let value = number(value, path)?;
-    if value > 0.0 { Ok(value) } else { Err(bad(format!("{path} must be positive"))) }
+    if value > 0.0 {
+        Ok(value)
+    } else {
+        Err(bad(format!("{path} must be positive")))
+    }
 }
 fn integer_raw(value: &J, path: &str) -> Result<usize> {
     value
         .number_raw()
         .and_then(|raw| raw.parse::<usize>().ok())
-        .ok_or_else(|| bad(format!("{path} must use a nonnegative integer JSON spelling")))
+        .ok_or_else(|| {
+            bad(format!(
+                "{path} must use a nonnegative integer JSON spelling"
+            ))
+        })
 }
 fn integer(value: &J, path: &str, maximum: usize) -> Result<usize> {
     let value = integer_raw(value, path)?;
-    if value <= maximum { Ok(value) } else { Err(bad(format!("{path} exceeds {maximum}"))) }
+    if value <= maximum {
+        Ok(value)
+    } else {
+        Err(bad(format!("{path} exceeds {maximum}")))
+    }
 }
 fn array<'a>(value: &'a J, path: &str, maximum: usize) -> Result<&'a [J]> {
-    let values = value.as_array().ok_or_else(|| bad(format!("{path} must be an array")))?;
+    let values = value
+        .as_array()
+        .ok_or_else(|| bad(format!("{path} must be an array")))?;
     if values.len() > maximum {
         Err(bad(format!("{path} has more than {maximum} entries")))
     } else {
@@ -247,7 +300,9 @@ fn quote(text: &str) -> String {
             '\n' => output.push_str("\\n"),
             '\r' => output.push_str("\\r"),
             '\t' => output.push_str("\\t"),
-            c if c < '\u{20}' => { let _ = write!(output, "\\u{:04x}", c as u32); }
+            c if c < '\u{20}' => {
+                let _ = write!(output, "\\u{:04x}", c as u32);
+            }
             c => output.push(c),
         }
     }
@@ -255,7 +310,11 @@ fn quote(text: &str) -> String {
     output
 }
 fn number_json(value: f64) -> Result<String> {
-    if value.is_finite() { Ok(value.to_string()) } else { Err(model_failure("nonfinite result cannot be published")) }
+    if value.is_finite() {
+        Ok(value.to_string())
+    } else {
+        Err(model_failure("nonfinite result cannot be published"))
+    }
 }
 fn optional_number(value: Option<f64>) -> Result<String> {
     value.map_or_else(|| Ok("null".into()), number_json)

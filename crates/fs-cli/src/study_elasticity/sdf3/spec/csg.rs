@@ -15,26 +15,38 @@ fn visit(
     nodes: &mut usize,
 ) -> Result<CsgNode3> {
     if depth > MAX_DEPTH || *nodes == MAX_CSG3_NODES {
-        return Err(invalid("constructive shape exceeds 24 nesting levels or 128 nodes"));
+        return Err(invalid(
+            "constructive shape exceeds 24 nesting levels or 128 nodes",
+        ));
     }
     *nodes += 1;
     let items = super::super::super::list(node, "constructive shape")?;
     let name = match items.first().map(|n| &n.kind) {
         Some(NodeKind::Symbol(name)) => name.as_str(),
-        _ => return Err(invalid("constructive shape requires a named primitive or Boolean")),
+        _ => {
+            return Err(invalid(
+                "constructive shape requires a named primitive or Boolean",
+            ));
+        }
     };
     match name {
         "half-space" => {
             let args = fields(node, name, &["normal", "offset-m"])?;
-            builder.half_space(vector(args[0])?, scalar(args[1])?).map_err(construction)
+            builder
+                .half_space(vector(args[0])?, scalar(args[1])?)
+                .map_err(construction)
         }
         "sphere" => {
             let args = fields(node, name, &["center-m", "radius-m"])?;
-            builder.sphere(vector(args[0])?, scalar(args[1])?).map_err(construction)
+            builder
+                .sphere(vector(args[0])?, scalar(args[1])?)
+                .map_err(construction)
         }
         "ellipsoid" => {
             let args = fields(node, name, &["center-m", "semi-axes-m"])?;
-            builder.ellipsoid(vector(args[0])?, vector(args[1])?).map_err(construction)
+            builder
+                .ellipsoid(vector(args[0])?, vector(args[1])?)
+                .map_err(construction)
         }
         "cylinder" => {
             let args = fields(node, name, &["axis", "center-m", "radius-m"])?;
@@ -47,11 +59,15 @@ fn visit(
                 },
                 _ => return Err(invalid("cylinder axis must be x, y or z")),
             };
-            builder.cylinder(axis, vector(args[1])?, scalar(args[2])?).map_err(construction)
+            builder
+                .cylinder(axis, vector(args[1])?, scalar(args[2])?)
+                .map_err(construction)
         }
         "box" => {
             let args = fields(node, name, &["center-m", "half-extents-m"])?;
-            builder.box_region(vector(args[0])?, vector(args[1])?).map_err(construction)
+            builder
+                .box_region(vector(args[0])?, vector(args[1])?)
+                .map_err(construction)
         }
         "union" | "intersection" | "difference" => {
             let args = fields(node, name, &["blend-m", "left", "right"])?;
@@ -65,7 +81,9 @@ fn visit(
             };
             builder.combine(op, a, b, blend).map_err(construction)
         }
-        _ => Err(invalid(format!("unsupported constructive primitive {name:?}"))),
+        _ => Err(invalid(format!(
+            "unsupported constructive primitive {name:?}"
+        ))),
     }
 }
 

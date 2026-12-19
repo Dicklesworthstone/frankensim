@@ -41,12 +41,22 @@ pub(super) fn advance(
         );
     }
     if lowering.is_enclosure() != model.is_some() {
-        return Err(bad("radiation boundary iteration lost its exact enclosure model"));
+        return Err(bad(
+            "radiation boundary iteration lost its exact enclosure model",
+        ));
     }
     if let Some(model) = model {
         let solved = enclosure::advance(
-            cx, engine, problem, interfaces, old, dt_s, config,
-            model, lowering.config, deadline,
+            cx,
+            engine,
+            problem,
+            interfaces,
+            old,
+            dt_s,
+            config,
+            model,
+            lowering.config,
+            deadline,
         )?;
         Ok(Step {
             solid_solves: solved.endpoint.report.iterations,
@@ -64,19 +74,30 @@ pub(super) fn advance(
             evidence: solved.row,
         })
     } else {
-        let solved = engine.advance_with_ambient_radiation(
-            cx, problem, interfaces, old, dt_s, config,
-            &lowering.patches, lowering.config,
-        ).map_err(failed)?;
+        let solved = engine
+            .advance_with_ambient_radiation(
+                cx,
+                problem,
+                interfaces,
+                old,
+                dt_s,
+                config,
+                &lowering.patches,
+                lowering.config,
+            )
+            .map_err(failed)?;
         poll(cx, deadline)?;
         let evidence = radiation_step_row(&solved)?;
         Ok(Step {
             solid_solves: solved.radiation.iterations,
             updates: solved.radiation.solid_iterations,
             krylov_iterations: solved.radiation.krylov_iterations,
-            net_input_w: finite(solved.conduction.source_w + solved.physical_dirichlet_in_w
-                - solved.conduction.neumann_out_w - solved.convective_out_w
-                - solved.radiation.nonlinear_radiation_out_w)?,
+            net_input_w: finite(
+                solved.conduction.source_w + solved.physical_dirichlet_in_w
+                    - solved.conduction.neumann_out_w
+                    - solved.convective_out_w
+                    - solved.radiation.nonlinear_radiation_out_w,
+            )?,
             residual_norm_j: solved.physical_residual_norm_j,
             residual_tolerance_j: solved.physical_residual_tolerance_j,
             energy_residual_j: solved.physical_energy_residual_j,
@@ -116,22 +137,37 @@ pub(super) fn evaluate(
         );
     }
     match (radiation, model) {
-        (Some(lowering), Some(model)) if lowering.is_enclosure() => {
-            engine.evaluate_endpoint_with_enclosure(
-                cx, problem, interfaces, old, candidate, dt_s, config,
-                model, lowering.config,
-            ).map_err(failed)
-        }
-        (Some(lowering), None) if !lowering.is_enclosure() => {
-            engine.evaluate_endpoint(
-                cx, problem, interfaces, old, candidate, dt_s, config,
+        (Some(lowering), Some(model)) if lowering.is_enclosure() => engine
+            .evaluate_endpoint_with_enclosure(
+                cx,
+                problem,
+                interfaces,
+                old,
+                candidate,
+                dt_s,
+                config,
+                model,
+                lowering.config,
+            )
+            .map_err(failed),
+        (Some(lowering), None) if !lowering.is_enclosure() => engine
+            .evaluate_endpoint(
+                cx,
+                problem,
+                interfaces,
+                old,
+                candidate,
+                dt_s,
+                config,
                 Some(&lowering.patches),
-            ).map_err(failed)
-        }
-        (None, None) => engine.evaluate_endpoint(
-            cx, problem, interfaces, old, candidate, dt_s, config, None,
-        ).map_err(failed),
-        _ => Err(bad("physical boundary audit lost its declared radiation model")),
+            )
+            .map_err(failed),
+        (None, None) => engine
+            .evaluate_endpoint(cx, problem, interfaces, old, candidate, dt_s, config, None)
+            .map_err(failed),
+        _ => Err(bad(
+            "physical boundary audit lost its declared radiation model",
+        )),
     }
 }
 
@@ -159,4 +195,3 @@ pub(super) fn convective_out_w(
         |row| row.convective_out_w,
     )
 }
-

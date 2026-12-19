@@ -12,9 +12,18 @@ use fs_solver::goal::{GoalResidualLimits, feedback::FeedbackBoundStatus};
 fn with_cx(f: impl FnOnce(&CancelGate, &Cx<'_>)) {
     let gate = CancelGate::new_clock_free();
     fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default()).scope(|arena| {
-        let cx = Cx::new(&gate, arena,
-            StreamKey { seed: 7306, kernel_id: 73, tile: 0, iteration: 0 },
-            Budget::INFINITE, ExecMode::Deterministic);
+        let cx = Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: 7306,
+                kernel_id: 73,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        );
         f(&gate, &cx);
     });
 }
@@ -29,40 +38,83 @@ struct Fixture {
 impl Fixture {
     fn new(cells: usize, shear: f64) -> Self {
         let (complex, mut points) = fs_conduction::fixtures::unit_cube(cells);
-        for point in &mut points { point[0] += shear * point[1]; }
+        for point in &mut points {
+            point[0] += shear * point[1];
+        }
         let mesh = ConductionMesh::new(complex, points).unwrap();
         let area: f64 = mesh.boundary().iter().map(|face| face.area).sum();
         let boundary = ThermalBoundaryBuilder::new(&mesh)
             .region("air", |_| true, ThermalBc::robin(2.0, 300.0).unwrap())
-            .unwrap().finish().unwrap();
-        let paths = vec![AirPath::new(330.0, 1.0, 20.0 * area,
-            vec![AirSegment::new("air", area, 2.0).unwrap()]).unwrap()];
-        Self { mesh, boundary, paths,
+            .unwrap()
+            .finish()
+            .unwrap();
+        let paths = vec![
+            AirPath::new(
+                330.0,
+                1.0,
+                20.0 * area,
+                vec![AirSegment::new("air", area, 2.0).unwrap()],
+            )
+            .unwrap(),
+        ];
+        Self {
+            mesh,
+            boundary,
+            paths,
             material: ConductivityModel::isotropic_declared(10.0).unwrap(),
-            source: ScalarField::Uniform(0.0) }
+            source: ScalarField::Uniform(0.0),
+        }
     }
     fn problem(&self) -> ConductionProblem<'_> {
-        ConductionProblem { mesh: &self.mesh, boundary: &self.boundary,
-            material: &self.material, source: &self.source, element_materials: None }
+        ConductionProblem {
+            mesh: &self.mesh,
+            boundary: &self.boundary,
+            material: &self.material,
+            source: &self.source,
+            element_materials: None,
+        }
     }
     fn linear(&self) -> LinearConfig {
-        LinearConfig { tolerance: 1e-12, max_iterations: 2000, restart: 32 }
+        LinearConfig {
+            tolerance: 1e-12,
+            max_iterations: 2000,
+            restart: 32,
+        }
     }
     fn solid(&self) -> LinearGoalAnalysisConfig {
         LinearGoalAnalysisConfig {
-            residual_limits: GoalResidualLimits { max_rows: 1000, max_nonzeros: 100_000 },
+            residual_limits: GoalResidualLimits {
+                max_rows: 1000,
+                max_nonzeros: 100_000,
+            },
             // Deliberately disable numerical scaling/dense inverse proposals.
             max_stability_iterations: 0,
         }
     }
     fn assess(&self, cx: &Cx<'_>, field: &[f64], memory: u64) -> MaximumEvidence {
-        maximum_evidence(cx, self.problem(), None, &self.paths, self.linear(), field,
-            &(0..field.len()).collect::<Vec<_>>(), memory, self.solid(), 1e-4).unwrap()
+        maximum_evidence(
+            cx,
+            self.problem(),
+            None,
+            &self.paths,
+            self.linear(),
+            field,
+            &(0..field.len()).collect::<Vec<_>>(),
+            memory,
+            self.solid(),
+            1e-4,
+        )
+        .unwrap()
     }
 }
 fn bound(evidence: &MaximumEvidence) -> f64 {
     match evidence.term.as_ref().unwrap() {
-        PropagatedTerm::Measured { half_width_k, method, vertices, .. } => {
+        PropagatedTerm::Measured {
+            half_width_k,
+            method,
+            vertices,
+            ..
+        } => {
             assert_eq!(*method, METHOD);
             assert!(vertices.is_empty());
             *half_width_k
@@ -78,37 +130,72 @@ fn product_uses_spectral_proof_on_an_obtuse_mesh_beyond_dense_cap() {
     with_cx(|_, cx| {
         let field = vec![300.0; fixture.mesh.vertex_count()];
         let vertices: Vec<_> = (0..field.len()).collect();
-        let ordinary = prepare_linear_maximum(cx, fixture.problem(), None, &fixture.paths,
-            fixture.linear(), &field, fixture.solid(),
-            policy(64 * 1024 * 1024, fixture.solid(), fixture.linear())).unwrap();
+        let ordinary = prepare_linear_maximum(
+            cx,
+            fixture.problem(),
+            None,
+            &fixture.paths,
+            fixture.linear(),
+            &field,
+            fixture.solid(),
+            policy(64 * 1024 * 1024, fixture.solid(), fixture.linear()),
+        )
+        .unwrap();
         let previous = ordinary.analyze_maximum(cx, &field, &vertices).unwrap();
-        assert_eq!(previous.coupled().status(), FeedbackBoundStatus::SolidInverseUnavailable,
-            "fixture must need the newly connected proof");
+        assert_eq!(
+            previous.coupled().status(),
+            FeedbackBoundStatus::SolidInverseUnavailable,
+            "fixture must need the newly connected proof"
+        );
         let evidence = fixture.assess(cx, &field, 64 * 1024 * 1024);
-        assert!(bound(&evidence) >= 30.0, "the coupled equilibrium is 330 K, not 300 K");
+        assert!(
+            bound(&evidence) >= 30.0,
+            "the coupled equilibrium is 330 K, not 300 K"
+        );
         assert!(field.iter().all(|v| *v == 300.0));
         assert_eq!(evidence.primal_iterations, 0);
         let json = JsonValue::parse(evidence.control_json.as_ref().unwrap()).unwrap();
-        let proof = json.get("solid_spectral").expect("actual sparse witness retained");
+        let proof = json
+            .get("solid_spectral")
+            .expect("actual sparse witness retained");
         assert_eq!(proof.str_field("stop"), Some("Certified"));
         assert!(proof.f64_field("coercivity_lower").unwrap() > 0.0);
         assert!(proof.f64_field("work_entries").unwrap() > 0.0);
-        assert!(proof.f64_field("work_entries").unwrap()
-            <= proof.f64_field("max_shared_verification_entries").unwrap());
-        assert!(proof.f64_field("peak_storage_entries").unwrap()
-            <= proof.f64_field("max_storage_entries").unwrap());
+        assert!(
+            proof.f64_field("work_entries").unwrap()
+                <= proof.f64_field("max_shared_verification_entries").unwrap()
+        );
+        assert!(
+            proof.f64_field("peak_storage_entries").unwrap()
+                <= proof.f64_field("max_storage_entries").unwrap()
+        );
         assert_eq!(json.get("goal_met"), Some(&JsonValue::Bool(false)));
-        assert_eq!(json.get("candidate_accepted"), Some(&JsonValue::Bool(false)));
+        assert_eq!(
+            json.get("candidate_accepted"),
+            Some(&JsonValue::Bool(false))
+        );
         let near = fixture.assess(cx, &vec![330.0; field.len()], 64 * 1024 * 1024);
-        assert!(bound(&near) < 1e-4, "a near-equilibrium field must have a useful bound");
+        assert!(
+            bound(&near) < 1e-4,
+            "a near-equilibrium field must have a useful bound"
+        );
         let repeat = fixture.assess(cx, &field, 64 * 1024 * 1024);
         assert_eq!(evidence.control_json, repeat.control_json);
         let terms = super::super::super::propagation_term_receipts(
-            None, None, evidence.term.as_ref(), fs_blake3::hash_bytes(b"spectral-product"),
-        ).unwrap();
-        assert_eq!(terms.iter().filter(|term|
-            term.kind() == fs_evidence::uncertainty::EngineeringUncertaintyKind::SolverAlgebraic
-        ).count(), 1);
+            None,
+            None,
+            evidence.term.as_ref(),
+            fs_blake3::hash_bytes(b"spectral-product"),
+        )
+        .unwrap();
+        assert_eq!(
+            terms
+                .iter()
+                .filter(|term| term.kind()
+                    == fs_evidence::uncertainty::EngineeringUncertaintyKind::SolverAlgebraic)
+                .count(),
+            1
+        );
     });
 }
 
@@ -117,10 +204,18 @@ fn product_sparse_budget_stop_is_no_data_with_paid_work_not_zero_error() {
     let fixture = Fixture::new(6, 1.5);
     with_cx(|_, cx| {
         let evidence = fixture.assess(cx, &vec![300.0; fixture.mesh.vertex_count()], 1024 * 1024);
-        assert!(matches!(evidence.term, Some(PropagatedTerm::Unmeasured { .. })));
+        assert!(matches!(
+            evidence.term,
+            Some(PropagatedTerm::Unmeasured { .. })
+        ));
         let json = JsonValue::parse(evidence.control_json.as_ref().unwrap()).unwrap();
-        let proof = json.get("solid_spectral").expect("failed proof diagnostics retained");
-        assert!(matches!(proof.str_field("stop"), Some("WorkLimit" | "StorageLimit")));
+        let proof = json
+            .get("solid_spectral")
+            .expect("failed proof diagnostics retained");
+        assert!(matches!(
+            proof.str_field("stop"),
+            Some("WorkLimit" | "StorageLimit")
+        ));
         assert!(proof.f64_field("work_entries").unwrap() > 0.0);
         assert_eq!(proof.get("coercivity_lower"), Some(&JsonValue::Null));
         assert_eq!(json.get("final_bound_k"), Some(&JsonValue::Null));
@@ -135,9 +230,14 @@ fn spectral_policy_does_not_expand_solid_or_shared_work_limits() {
         let config = policy(memory, fixture.solid(), fixture.linear());
         let spectral = spectral_policy(memory, config);
         assert_eq!(spectral.system, config.residual.solid);
-        assert_eq!(spectral.max_work_entries, config.residual.max_verification_entries);
-        assert_eq!(spectral.max_storage_entries,
-            usize::try_from(memory / 128).unwrap_or(usize::MAX));
+        assert_eq!(
+            spectral.max_work_entries,
+            config.residual.max_verification_entries
+        );
+        assert_eq!(
+            spectral.max_storage_entries,
+            usize::try_from(memory / 128).unwrap_or(usize::MAX)
+        );
         assert_eq!(spectral.max_shift_attempts, 16);
     }
 }
@@ -147,13 +247,26 @@ fn successful_existing_bounds_do_not_acquire_a_spectral_claim() {
     let fixture = Fixture::new(1, 0.0);
     with_cx(|_, cx| {
         let field = vec![300.0; fixture.mesh.vertex_count()];
-        let analyzer = prepare_linear_maximum(cx, fixture.problem(), None, &fixture.paths,
-            fixture.linear(), &field, fixture.solid(),
-            policy(64 * 1024 * 1024, fixture.solid(), fixture.linear())).unwrap();
-        let ordinary = analyzer.analyze_maximum(cx, &field, &(0..field.len()).collect::<Vec<_>>()).unwrap();
+        let analyzer = prepare_linear_maximum(
+            cx,
+            fixture.problem(),
+            None,
+            &fixture.paths,
+            fixture.linear(),
+            &field,
+            fixture.solid(),
+            policy(64 * 1024 * 1024, fixture.solid(), fixture.linear()),
+        )
+        .unwrap();
+        let ordinary = analyzer
+            .analyze_maximum(cx, &field, &(0..field.len()).collect::<Vec<_>>())
+            .unwrap();
         assert!(ordinary.algebraic_half_width_k().is_some());
         let evidence = fixture.assess(cx, &field, 64 * 1024 * 1024);
-        assert_eq!(bound(&evidence).to_bits(), ordinary.algebraic_half_width_k().unwrap().to_bits());
+        assert_eq!(
+            bound(&evidence).to_bits(),
+            ordinary.algebraic_half_width_k().unwrap().to_bits()
+        );
         let json = JsonValue::parse(evidence.control_json.as_ref().unwrap()).unwrap();
         assert!(json.get("solid_spectral").is_none());
     });

@@ -104,19 +104,37 @@ fn g0_stress_regions_are_identity_bearing_and_keep_free_density_admission() {
         ":void (((0.5 0.5 0.5) (1.0 1.0 1.0)))",
     );
     assert_ne!(spec::parse(&changed).unwrap().id, spec.id);
-    assert!(spec::parse(&REGIONS_FIXTURE.replace(
-        ":density-floor 0.05", ":density-floor 0.0001",
-    )).is_err());
+    assert!(
+        spec::parse(&REGIONS_FIXTURE.replace(":density-floor 0.05", ":density-floor 0.0001",))
+            .is_err()
+    );
 }
 
 fn assert_stress_regions(study: &CutDensityStudy3<AdaptiveSolveSpace3>, state: &State) {
     use fs_topopt::sdf3::PhysicalRegion3;
-    let labels = study.physical_regions().expect("authored labels must be bound before any solve");
+    let labels = study
+        .physical_regions()
+        .expect("authored labels must be bound before any solve");
     let leaves = study.operator().elasticity().leaves();
     assert_eq!(labels.len(), leaves.len());
-    assert_eq!(labels.iter().filter(|r| **r == PhysicalRegion3::Solid).count(), 1);
-    assert_eq!(labels.iter().filter(|r| **r == PhysicalRegion3::Void).count(), 1);
-    for field in [state.accepted.as_ref(), state.best.as_ref()].into_iter().flatten() {
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|r| **r == PhysicalRegion3::Solid)
+            .count(),
+        1
+    );
+    assert_eq!(
+        labels
+            .iter()
+            .filter(|r| **r == PhysicalRegion3::Void)
+            .count(),
+        1
+    );
+    for field in [state.accepted.as_ref(), state.best.as_ref()]
+        .into_iter()
+        .flatten()
+    {
         for ((leaf, label), density) in leaves.iter().zip(labels).zip(&field.projected_rho) {
             let expected = match leaf.index() {
                 [0, 0, 0] => PhysicalRegion3::Solid,
@@ -143,13 +161,18 @@ fn g1_stress_regions_use_the_actual_gradient_gate_and_survive_accepted_material_
         assert!(state.audit.passed);
         assert_stress_regions(study, state);
         Ok(())
-    }).unwrap();
+    })
+    .unwrap();
     assert!(checkpoints > 1, "require durable accepted updates");
     assert_eq!(run.state.iterations(), 4);
     assert!(run.state.audit.passed);
     assert_eq!(run.state.audit.probes.len(), 2);
     assert_stress_regions(&run.study, &run.state);
-    let best = run.state.best.as_ref().expect("a feasible design must be retained");
+    let best = run
+        .state
+        .best
+        .as_ref()
+        .expect("a feasible design must be retained");
     assert!(best.volume_fraction < run.state.history[0].volume_fraction);
     assert!(best.aggregate <= spec.stress.unwrap().stress_limit * (1.0 + 2e-6));
     assert_ne!(best.displacements[0], best.displacements[1]);

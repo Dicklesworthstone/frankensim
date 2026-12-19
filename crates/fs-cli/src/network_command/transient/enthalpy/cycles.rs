@@ -38,12 +38,15 @@ pub(super) fn simulate(
     }
     for cycle_index in 0..policy.cycles {
         poll(cx)?;
-        let sensor_start = policy.controller.map(|controller| temperature[controller.sensor_vertex]);
+        let sensor_start = policy
+            .controller
+            .map(|controller| temperature[controller.sensor_vertex]);
         let mut staged_controller = controller_state;
         let mut switched = false;
         let multiplier = match (policy.controller, staged_controller.as_mut()) {
             (Some(controller), Some(state)) => {
-                switched = controller.update(sensor_start.expect("controller has sensor"), state)?;
+                switched =
+                    controller.update(sensor_start.expect("controller has sensor"), state)?;
                 state.multiplier
             }
             (None, None) => 1.0,
@@ -78,13 +81,19 @@ pub(super) fn simulate(
         let temperature_residual = field_residual(cx, &temperature, &cycle.final_temperature)?;
         let enthalpy_residual = field_residual(cx, &h, &cycle.final_h)?;
         last_residuals = Some((temperature_residual, enthalpy_residual));
-        let sensor_end = policy.controller.map(|controller| {
-            cycle.final_temperature[controller.sensor_vertex]
-        });
+        let sensor_end = policy
+            .controller
+            .map(|controller| cycle.final_temperature[controller.sensor_vertex]);
         let controller_stable = match (policy.controller, staged_controller) {
-            (Some(controller), Some(state)) => controller.next_multiplier(
-                sensor_end.expect("controller has end sensor"), state.multiplier,
-            )?.to_bits() == state.multiplier.to_bits(),
+            (Some(controller), Some(state)) => {
+                controller
+                    .next_multiplier(
+                        sensor_end.expect("controller has end sensor"),
+                        state.multiplier,
+                    )?
+                    .to_bits()
+                    == state.multiplier.to_bits()
+            }
             (None, None) => true,
             _ => return Err(bad("internal enthalpy fan-controller state mismatch")),
         };
@@ -92,7 +101,10 @@ pub(super) fn simulate(
             Some(periodic) if controller_stable => {
                 periodic.observe(temperature_residual, enthalpy_residual, &mut streak)?
             }
-            Some(_) => { streak = 0; false }
+            Some(_) => {
+                streak = 0;
+                false
+            }
             None => cycle_index + 1 == policy.cycles,
         };
         let end = finite(elapsed + cycle.duration_s)?;
@@ -138,15 +150,24 @@ pub(super) fn simulate(
         // Only a fully accepted cycle commits the staged hysteresis state.
         controller_state = staged_controller;
         let controller_field = if policy.controller.is_some() {
-            let speeds = cycle_schedule.intervals.iter().map(|interval| {
-                poll(cx)?;
-                num(interval.speed.ok_or_else(|| bad("fan-controlled cycle lacks an interval speed"))?)
-            }).collect::<Result<Vec<_>>>()?;
+            let speeds = cycle_schedule
+                .intervals
+                .iter()
+                .map(|interval| {
+                    poll(cx)?;
+                    num(interval
+                        .speed
+                        .ok_or_else(|| bad("fan-controlled cycle lacks an interval speed"))?)
+                })
+                .collect::<Result<Vec<_>>>()?;
             format!(
                 ",\"controller_sensor_start_k\":{},\"controller_sensor_end_k\":{},\"controller_speed_multiplier\":{},\"controller_switched\":{},\"controller_state_stable\":{},\"applied_interval_fan_speed_ratios\":[{}]",
-                optional(sensor_start)?, optional(sensor_end)?, num(multiplier)?,
+                optional(sensor_start)?,
+                optional(sensor_end)?,
+                num(multiplier)?,
                 if switched { "true" } else { "false" },
-                if controller_stable { "true" } else { "false" }, speeds.join(","),
+                if controller_stable { "true" } else { "false" },
+                speeds.join(","),
             )
         } else {
             String::new()

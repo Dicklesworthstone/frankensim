@@ -130,11 +130,12 @@ pub fn lower_cooling_cht_json_to_fsim(json_text: &str) -> Result<String, Lowerin
         .f64_field("voxel_m")
         .filter(|v| v.is_finite() && *v > 0.0)
         .ok_or_else(|| {
-            LoweringError::new("lowering-missing-voxel", "positive finite `voxel_m` required")
+            LoweringError::new(
+                "lowering-missing-voxel",
+                "positive finite `voxel_m` required",
+            )
         })?;
-    let fluid_label = root
-        .str_field("fluid")
-        .unwrap_or("explicit-fluid");
+    let fluid_label = root.str_field("fluid").unwrap_or("explicit-fluid");
     let source_digest = hash_bytes(json_text.as_bytes()).to_hex();
 
     let mut out = String::new();
@@ -379,10 +380,8 @@ pub fn lift_fsim_to_json(fsim_text: &str) -> Result<(String, String), LoweringEr
             let mut payload: Option<String> = None;
             let mut idx = 1usize;
             while idx + 1 < clause.len() {
-                if let (
-                    NodeKind::Keyword(key),
-                    NodeKind::Str(val),
-                ) = (&clause[idx].kind, &clause[idx + 1].kind)
+                if let (NodeKind::Keyword(key), NodeKind::Str(val)) =
+                    (&clause[idx].kind, &clause[idx + 1].kind)
                 {
                     match key.as_str() {
                         "schema" => schema = Some(val.clone()),

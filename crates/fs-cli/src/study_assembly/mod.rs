@@ -225,7 +225,10 @@ impl PreparedStudy {
     }
 
     pub(crate) fn budget_limits(&self) -> (f64, u64) {
-        (self.admitted.effective_wall_budget_s, self.admitted.effective_mem_budget_bytes)
+        (
+            self.admitted.effective_wall_budget_s,
+            self.admitted.effective_mem_budget_bytes,
+        )
     }
 
     /// All input bytes retained by this prepared producer, including material
@@ -235,9 +238,13 @@ impl PreparedStudy {
         std::iter::once(self.admitted.study_source.len())
             .chain(std::iter::once(self.admitted.assembly_bytes.len()))
             .chain(self.admitted.base_pack_bytes.iter().map(Vec::len))
-            .chain(self.admitted.spec.discrete_vars.iter().flat_map(|variable| {
-                variable.option_bytes.iter().map(Vec::len)
-            }))
+            .chain(
+                self.admitted
+                    .spec
+                    .discrete_vars
+                    .iter()
+                    .flat_map(|variable| variable.option_bytes.iter().map(Vec::len)),
+            )
             .fold(0u64, |total, size| total.saturating_add(size as u64))
     }
 
@@ -353,7 +360,10 @@ fn read_or_resume(
         // 1. Validate content-addressed study identity against the receipt BEFORE any resume work.
         let expected_study_id = admitted.study_id.to_hex();
         let receipt_study_id = loaded.value.str_field("study_id").ok_or_else(|| {
-            Failure::refused("cli-assembly-study-resume-identity", "receipt missing `study_id`")
+            Failure::refused(
+                "cli-assembly-study-resume-identity",
+                "receipt missing `study_id`",
+            )
         })?;
         if receipt_study_id != expected_study_id {
             return Err(Failure::refused(
@@ -450,9 +460,8 @@ fn read_or_resume(
                     )
                 ) {
                     let (cards, _) = design_cards(admitted, parsed.best_point.as_ref())?;
-                    let expected = JsonValue::parse(&format!("[{cards}]")).map_err(|e| {
-                        Failure::refused("cli-assembly-study-pack", e.to_string())
-                    })?;
+                    let expected = JsonValue::parse(&format!("[{cards}]"))
+                        .map_err(|e| Failure::refused("cli-assembly-study-pack", e.to_string()))?;
                     if loaded.value.get("card_variables") != Some(&expected) {
                         return Err(Failure::refused(
                             "cli-assembly-study-resume-corrupt",
@@ -634,11 +643,13 @@ fn read_or_resume(
                         && loaded.value.str_field("stop_reason") == Some("tangent-complete")
                     {
                         // Atomic tangent runs retain a single mean and no native checkpoint.
-                        let samples = linked(&ledger, &loaded.value, "samples", "study-uq-samples")?;
+                        let samples =
+                            linked(&ledger, &loaded.value, "samples", "study-uq-samples")?;
                         let mean = parse_f64_field(&loaded.value, "mean")?;
                         let trace = hash_bytes(&samples).to_hex();
                         // The receipt normalizes signed zero, the sample trace preserves it.
-                        let mean_matches = samples == serialize_uq_samples(admitted, &[mean]).as_bytes()
+                        let mean_matches = samples
+                            == serialize_uq_samples(admitted, &[mean]).as_bytes()
                             || (mean == 0.0
                                 && samples == serialize_uq_samples(admitted, &[-0.0]).as_bytes());
                         if loaded.value.f64_field("samples_completed") != Some(1.0)
@@ -730,10 +741,9 @@ fn read_or_resume(
                 let rec_trace = loaded.value.str_field("trace_hash").ok_or_else(|| {
                     Failure::refused("cli-assembly-study-resume", "receipt missing `trace_hash`")
                 })?;
-                let actual_trace = hash_bytes(
-                    serialize_uq_samples(admitted, &parsed.sample_values).as_bytes(),
-                )
-                .to_hex();
+                let actual_trace =
+                    hash_bytes(serialize_uq_samples(admitted, &parsed.sample_values).as_bytes())
+                        .to_hex();
                 if actual_trace != rec_trace {
                     return Err(Failure::refused(
                         "cli-assembly-study-resume-corrupt",
@@ -753,7 +763,10 @@ fn read_or_resume(
                     ));
                 }
                 let rec_stop = loaded.value.str_field("stop_reason").ok_or_else(|| {
-                    Failure::refused("cli-assembly-study-resume", "UQ receipt missing `stop_reason`")
+                    Failure::refused(
+                        "cli-assembly-study-resume",
+                        "UQ receipt missing `stop_reason`",
+                    )
                 })?;
                 let stop_matches_status = match receipt_status {
                     "paused" => rec_stop == "evaluation-limit-this-invocation",
@@ -781,11 +794,7 @@ fn read_or_resume(
                         ),
                     ));
                 }
-                verify_uq_checkpoint_for_resume(
-                    admitted,
-                    &parsed,
-                    receipt_status == "completed",
-                )?;
+                verify_uq_checkpoint_for_resume(admitted, &parsed, receipt_status == "completed")?;
 
                 if receipt_status == "completed" {
                     return Ok(format_study_output(
@@ -1008,7 +1017,10 @@ fn run_admitted(
         let t0 = Instant::now();
         let elapsed = || admitted.setup_wall_s + t0.elapsed().as_secs_f64();
 
-        let (pointer, receipt_json, status, wall_consumed, wall_remaining) = match admitted.spec.kind {
+        let (pointer, receipt_json, status, wall_consumed, wall_remaining) = match admitted
+            .spec
+            .kind
+        {
             StudyKind::Design => {
                 let out =
                     run_design_study(admitted, prev_design, step_override, prev_wall, &elapsed)?;
@@ -1034,8 +1046,7 @@ fn run_admitted(
                     &elapsed,
                 )?;
                 let total_wall = out.budget.wall_consumed_s.max(prev_wall + elapsed());
-                let (p, r, s) =
-                    persist_uq_study(admitted, &ledger, predecessor, &out, total_wall)?;
+                let (p, r, s) = persist_uq_study(admitted, &ledger, predecessor, &out, total_wall)?;
                 (
                     p,
                     r,
@@ -1164,16 +1175,8 @@ fn persist_design_study(
         .last_rejected_trial
         .as_ref()
         .map_or_else(|| "null".to_owned(), serialize_rejected_trial);
-    let obj_probe = a
-        .spec
-        .objective
-        .as_ref()
-        .map_or("", |o| o.probe.as_str());
-    let obj_stat = a
-        .spec
-        .objective
-        .as_ref()
-        .map_or("", |o| o.stat.as_str());
+    let obj_probe = a.spec.objective.as_ref().map_or("", |o| o.probe.as_str());
+    let obj_stat = a.spec.objective.as_ref().map_or("", |o| o.stat.as_str());
     let obj_unit = ckpt
         .best_point
         .as_ref()
@@ -2895,7 +2898,12 @@ fn parse_uq_checkpoint(raw: &str) -> Result<UqCheckpoint> {
         .to_owned();
     let method = v
         .str_field("method")
-        .ok_or_else(|| Failure::refused("cli-assembly-study-resume", "UQ checkpoint missing `method`"))?
+        .ok_or_else(|| {
+            Failure::refused(
+                "cli-assembly-study-resume",
+                "UQ checkpoint missing `method`",
+            )
+        })?
         .to_owned();
     let uq_dim = parse_usize_field(&v, "uq_dim")?;
     let samples_planned = parse_usize_field(&v, "samples_planned")?;
@@ -2907,12 +2915,17 @@ fn parse_uq_checkpoint(raw: &str) -> Result<UqCheckpoint> {
     let failed_trial_evals = parse_usize_field(&v, "failed_trial_evals")?;
     let unit = v
         .str_field("unit")
-        .ok_or_else(|| Failure::refused("cli-assembly-study-resume", "UQ checkpoint missing `unit`"))?
+        .ok_or_else(|| {
+            Failure::refused("cli-assembly-study-resume", "UQ checkpoint missing `unit`")
+        })?
         .to_owned();
     let max_energy_residual_j = match v.get("max_energy_residual_j") {
         Some(JsonValue::Null) => None,
         Some(val) => Some(val.as_f64().ok_or_else(|| {
-            Failure::refused("cli-assembly-study-resume", "invalid `max_energy_residual_j`")
+            Failure::refused(
+                "cli-assembly-study-resume",
+                "invalid `max_energy_residual_j`",
+            )
         })?),
         None => {
             return Err(Failure::refused(

@@ -51,13 +51,17 @@ pub(super) fn admit_radiation(
     model: Option<&enclosure::Model>,
 ) -> Result<(), SolveRefusal> {
     if lowering.is_some_and(radiation::LoweredRadiation::is_pointwise) {
-        return Err(bad("live capacity contact requires area-mean ambient or closed/open enclosure radiation; pointwise radiation requires total enthalpy"));
+        return Err(bad(
+            "live capacity contact requires area-mean ambient or closed/open enclosure radiation; pointwise radiation requires total enthalpy",
+        ));
     }
     if lowering.is_some_and(radiation::LoweredRadiation::is_enclosure) != model.is_some()
         || lowering.is_some_and(|row| row.open_ambient_temperature_k().is_some())
             != model.is_some_and(enclosure::Model::is_open)
     {
-        return Err(bad("live capacity contact lost its declared enclosure radiation model"));
+        return Err(bad(
+            "live capacity contact lost its declared enclosure radiation model",
+        ));
     }
     Ok(())
 }
@@ -65,13 +69,17 @@ pub(super) fn admit_radiation(
 /// The full physical residual is in joules, independent of the temperature
 /// offset or an inner relative Krylov residual. The energy audit remains a
 /// separate gate; the factor leaves room for summed and rounded residuals.
-pub(super) fn residual_tolerance_j(energy_tolerance_j: f64, vertices: usize) -> Result<f64, SolveRefusal> {
-    let tolerance = 0.1 * energy_tolerance_j
-        / fs_math::det::sqrt(vertices.max(1) as f64);
+pub(super) fn residual_tolerance_j(
+    energy_tolerance_j: f64,
+    vertices: usize,
+) -> Result<f64, SolveRefusal> {
+    let tolerance = 0.1 * energy_tolerance_j / fs_math::det::sqrt(vertices.max(1) as f64);
     if tolerance.is_finite() && tolerance > 0.0 {
         Ok(tolerance)
     } else {
-        Err(bad("temperature-contact transient residual allowance is not positive and finite"))
+        Err(bad(
+            "temperature-contact transient residual allowance is not positive and finite",
+        ))
     }
 }
 
@@ -103,9 +111,14 @@ pub(super) fn face_states(
 /// under the caller's actual boundary. This never advances thermal history.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn evaluate(
-    cx: &Cx<'_>, engine: &BackwardEuler<'_>, problem: ConductionProblem<'_>,
-    contacts: &TemperatureContacts<'_, '_>, old: &[f64], candidate: &[f64],
-    dt_s: f64, config: StepConfig,
+    cx: &Cx<'_>,
+    engine: &BackwardEuler<'_>,
+    problem: ConductionProblem<'_>,
+    contacts: &TemperatureContacts<'_, '_>,
+    old: &[f64],
+    candidate: &[f64],
+    dt_s: f64,
+    config: StepConfig,
     lowering: Option<&radiation::LoweredRadiation>,
     model: Option<&enclosure::Model>,
     deadline: Option<(Instant, f64)>,
@@ -113,13 +126,26 @@ pub(super) fn evaluate(
     poll(cx, deadline)?;
     admit_radiation(lowering, model)?;
     if old.len() != problem.mesh.vertex_count() || candidate.len() != old.len() {
-        return Err(bad("contact capacity audit requires complete original and candidate fields"));
+        return Err(bad(
+            "contact capacity audit requires complete original and candidate fields",
+        ));
     }
-    let actual = contacts.evaluate(cx, problem.boundary, candidate).map_err(lower)?;
+    let actual = contacts
+        .evaluate(cx, problem.boundary, candidate)
+        .map_err(lower)?;
     poll(cx, deadline)?;
     let physical = radiative::evaluate(
-        cx, engine, problem, Some(actual.frozen_interfaces()), old, candidate, dt_s,
-        config, lowering, model, deadline,
+        cx,
+        engine,
+        problem,
+        Some(actual.frozen_interfaces()),
+        old,
+        candidate,
+        dt_s,
+        config,
+        lowering,
+        model,
+        deadline,
     )?;
     poll(cx, deadline)?;
     Ok((physical, actual))
@@ -132,8 +158,10 @@ pub(super) fn publish_physical(
     physical: &EndpointEvaluation,
     contacts: &TemperatureContactEvaluation,
 ) -> Result<(), SolveRefusal> {
-    conduction.contact_fluxes = contacts.frozen_interfaces()
-        .fluxes(&conduction.temperature).map_err(lower)?;
+    conduction.contact_fluxes = contacts
+        .frozen_interfaces()
+        .fluxes(&conduction.temperature)
+        .map_err(lower)?;
     conduction.robin_fluxes = physical.convective_robin_fluxes.clone();
     conduction.source_w = physical.source_w;
     conduction.neumann_out_w = physical.neumann_out_w;
@@ -148,24 +176,36 @@ pub(super) fn publish_physical(
 /// counted inner responses; numerical Krylov evidence retains its own meaning.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn step_receipt(
-    cx: &Cx<'_>, controls: Config, physical: &EndpointEvaluation,
-    contacts: &TemperatureContactEvaluation, responses: usize, krylov_iterations: usize,
-    nonlinear_updates: usize, nonlinear_backtracks: usize, energy_tolerance_j: f64,
+    cx: &Cx<'_>,
+    controls: Config,
+    physical: &EndpointEvaluation,
+    contacts: &TemperatureContactEvaluation,
+    responses: usize,
+    krylov_iterations: usize,
+    nonlinear_updates: usize,
+    nonlinear_backtracks: usize,
+    energy_tolerance_j: f64,
     deadline: Option<(Instant, f64)>,
 ) -> Result<String, SolveRefusal> {
     poll(cx, deadline)?;
     let states = face_states(cx, contacts, deadline)?;
-    let receipt = format!(concat!(
-        "{{\"method\":{},\"thermal_responses\":{},",
-        "\"krylov_iterations\":{},\"nonlinear_updates\":{},\"nonlinear_backtracks\":{},",
-        "\"physical_residual_norm_j\":{},\"physical_residual_tolerance_j\":{},",
-        "\"physical_energy_residual_j\":{},\"energy_tolerance_j\":{},\"face_states\":[{}]}}"
-    ),
-        json_string(method(controls.coupled_newton)), responses,
-        krylov_iterations, nonlinear_updates,
-        nonlinear_backtracks, number(physical.residual_norm_j)?,
-        number(controls.residual_tolerance_j)?, number(physical.energy_residual_j)?,
-        number(energy_tolerance_j)?, states,
+    let receipt = format!(
+        concat!(
+            "{{\"method\":{},\"thermal_responses\":{},",
+            "\"krylov_iterations\":{},\"nonlinear_updates\":{},\"nonlinear_backtracks\":{},",
+            "\"physical_residual_norm_j\":{},\"physical_residual_tolerance_j\":{},",
+            "\"physical_energy_residual_j\":{},\"energy_tolerance_j\":{},\"face_states\":[{}]}}"
+        ),
+        json_string(method(controls.coupled_newton)),
+        responses,
+        krylov_iterations,
+        nonlinear_updates,
+        nonlinear_backtracks,
+        number(physical.residual_norm_j)?,
+        number(controls.residual_tolerance_j)?,
+        number(physical.energy_residual_j)?,
+        number(energy_tolerance_j)?,
+        states,
     );
     poll(cx, deadline)?;
     Ok(receipt)
@@ -173,10 +213,15 @@ pub(super) fn step_receipt(
 
 #[allow(clippy::too_many_arguments)]
 pub(super) fn advance(
-    cx: &Cx<'_>, engine: &BackwardEuler<'_>, problem: ConductionProblem<'_>,
-    contacts: &TemperatureContacts<'_, '_>, controls: Config,
-    old: &[f64], dt_s: f64,
-    config: StepConfig, nonlinear: Option<NonlinearStepConfig>,
+    cx: &Cx<'_>,
+    engine: &BackwardEuler<'_>,
+    problem: ConductionProblem<'_>,
+    contacts: &TemperatureContacts<'_, '_>,
+    controls: Config,
+    old: &[f64],
+    dt_s: f64,
+    config: StepConfig,
+    nonlinear: Option<NonlinearStepConfig>,
     deadline: Option<(Instant, f64)>,
 ) -> Result<Step, SolveRefusal> {
     poll(cx, deadline)?;
@@ -186,29 +231,52 @@ pub(super) fn advance(
         residual_tolerance_j: controls.residual_tolerance_j,
     };
     let accepted = if controls.coupled_newton {
-        let nonlinear = nonlinear.ok_or_else(|| bad("coupled contact Newton lost its nonlinear controls"))?;
+        let nonlinear =
+            nonlinear.ok_or_else(|| bad("coupled contact Newton lost its nonlinear controls"))?;
         contacts.advance_capacity_newton(
-            cx, engine, problem, old, dt_s, config, nonlinear, coupling, controls.max_face_pairs,
+            cx,
+            engine,
+            problem,
+            old,
+            dt_s,
+            config,
+            nonlinear,
+            coupling,
+            controls.max_face_pairs,
         )
     } else {
         contacts.advance_capacity(cx, engine, problem, old, dt_s, config, nonlinear, coupling)
-    }.map_err(|error| match error {
+    }
+    .map_err(|error| match error {
         cancelled @ ConductionError::Cancelled { .. } => lower(cancelled),
         other => bad(format!("source-backed contact step refused: {other}")),
     })?;
     let receipt = step_receipt(
-        cx, controls, &accepted.physical, &accepted.physical_contacts, accepted.iterations,
-        accepted.krylov_iterations, accepted.nonlinear_updates, accepted.nonlinear_backtracks,
-        config.energy_tolerance_j, deadline,
+        cx,
+        controls,
+        &accepted.physical,
+        &accepted.physical_contacts,
+        accepted.iterations,
+        accepted.krylov_iterations,
+        accepted.nonlinear_updates,
+        accepted.nonlinear_backtracks,
+        config.energy_tolerance_j,
+        deadline,
     )?;
     let mut conduction = accepted.conduction;
     // The counted inner solve and physical audit describe the same unchanged
     // field. Publish freshly queried contact heat and physical reservoirs;
     // its inner Krylov residual remains explicitly numerical solve evidence.
-    publish_physical(&mut conduction, &accepted.physical, &accepted.physical_contacts)?;
+    publish_physical(
+        &mut conduction,
+        &accepted.physical,
+        &accepted.physical_contacts,
+    )?;
     poll(cx, deadline)?;
     Ok(Step {
-        conduction, receipt, responses: accepted.iterations,
+        conduction,
+        receipt,
+        responses: accepted.iterations,
         krylov_iterations: accepted.krylov_iterations,
         nonlinear_updates: accepted.nonlinear_updates,
         nonlinear_backtracks: accepted.nonlinear_backtracks,

@@ -1,15 +1,35 @@
 use super::*;
 
-const FIXTURE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../examples/cooling-network/mixed-slab.json"));
+const FIXTURE: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../examples/cooling-network/mixed-slab.json"
+));
 
-pub(super) fn request() -> Request { Request::parse(FIXTURE).expect("explicit tetrahedral request") }
+pub(super) fn request() -> Request {
+    Request::parse(FIXTURE).expect("explicit tetrahedral request")
+}
 pub(super) fn close(actual: f64, expected: f64, tolerance: f64) {
-    assert!((actual - expected).abs() <= tolerance, "{actual:.16e} versus {expected:.16e}");
+    assert!(
+        (actual - expected).abs() <= tolerance,
+        "{actual:.16e} versus {expected:.16e}"
+    );
 }
 pub(super) fn with_cx<T>(f: impl FnOnce(&Cx<'_>) -> T) -> T {
     let gate = CancelGate::new_clock_free();
-    ArenaPool::new(ArenaConfig::default()).scope(|arena| f(&Cx::new(&gate, arena,
-        StreamKey { seed: 41, kernel_id: 717, tile: 0, iteration: 0 }, Budget::INFINITE, ExecMode::Deterministic)))
+    ArenaPool::new(ArenaConfig::default()).scope(|arena| {
+        f(&Cx::new(
+            &gate,
+            arena,
+            StreamKey {
+                seed: 41,
+                kernel_id: 717,
+                tile: 0,
+                iteration: 0,
+            },
+            Budget::INFINITE,
+            ExecMode::Deterministic,
+        ))
+    })
 }
 fn oracle(first: f64, bypass: f64, h_last: f64) -> (f64, f64, f64) {
     let c1: f64 = 1.2 * 0.003 * 1007.0;
@@ -32,15 +52,27 @@ fn file_driven_fem_matches_independent_slab_and_mixing_solution() {
         let json = J::parse(&output).expect("complete JSON result");
         let (t1, t2, heat) = oracle(first, bypass, 80.0);
         close(json.f64_field("objective_mean_k").unwrap(), t1, 1e-5);
-        let field = json.get("solid_temperatures_k").unwrap().as_array().unwrap();
+        let field = json
+            .get("solid_temperatures_k")
+            .unwrap()
+            .as_array()
+            .unwrap();
         for (position, value) in r.mesh.positions().iter().zip(field) {
-            close(value.as_f64().unwrap(), t1 + (t2 - t1) * position[0] / 0.05, 1e-5);
+            close(
+                value.as_f64().unwrap(),
+                t1 + (t2 - t1) * position[0] / 0.05,
+                1e-5,
+            );
         }
         let walls = json.get("walls").unwrap().as_array().unwrap();
         close(walls[0].f64_field("outward_heat_w").unwrap(), -heat, 1e-5);
         close(walls[1].f64_field("outward_heat_w").unwrap(), heat, 1e-5);
         let nodes = json.get("node_temperatures_k").unwrap().as_array().unwrap();
-        close(nodes[3].as_f64().unwrap(), 0.75 * first + 0.25 * bypass, 1e-6);
+        close(
+            nodes[3].as_f64().unwrap(),
+            0.75 * first + 0.25 * bypass,
+            1e-6,
+        );
         assert_eq!(json.get("dmean_dinlet_k"), Some(&J::Null));
     }
 }
@@ -57,7 +89,11 @@ fn file_driven_total_gradient_matches_perturbed_coupled_fem() {
         let plus = r.evaluate(cx, &flow, &h, false).unwrap().objective;
         h.insert("last-face".into(), 80.0 * (-delta).exp());
         let minus = r.evaluate(cx, &flow, &h, false).unwrap().objective;
-        close(nominal.gradient.unwrap().log_htc[1], (plus - minus) / (2.0 * delta), 2e-5);
+        close(
+            nominal.gradient.unwrap().log_htc[1],
+            (plus - minus) / (2.0 * delta),
+            2e-5,
+        );
     });
 }
 
@@ -71,7 +107,11 @@ fn declared_source_reaches_the_external_air_energy_balance() {
         let e = r.evaluate(cx, &flow, &h, false).unwrap();
         close(e.source_total_w, 1.0, 1e-8);
         close(e.robin_total_w, e.source_total_w, r.limits.heat);
-        close(e.coupled.transport.external_heat_gain_w, e.source_total_w, 2.0 * r.limits.heat);
+        close(
+            e.coupled.transport.external_heat_gain_w,
+            e.source_total_w,
+            2.0 * r.limits.heat,
+        );
     });
 }
 
@@ -88,7 +128,11 @@ fn reversing_the_declared_branch_orientation_preserves_the_field() {
     let b = execute(&r, &CancelGate::new_clock_free()).unwrap();
     let a = J::parse(&a).unwrap();
     let b = J::parse(&b).unwrap();
-    close(a.f64_field("objective_mean_k").unwrap(), b.f64_field("objective_mean_k").unwrap(), 1e-7);
+    close(
+        a.f64_field("objective_mean_k").unwrap(),
+        b.f64_field("objective_mean_k").unwrap(),
+        1e-7,
+    );
     let branch = &b.get("branches").unwrap().as_array().unwrap()[0];
     close(branch.f64_field("flow_m3_s").unwrap(), -0.003, 1e-10);
 }
@@ -103,10 +147,16 @@ fn schema_dimensions_ownership_and_budget_mistakes_refuse() {
         ("\"node_count\": 4", "\"node_count\": 4.0"),
         ("\"htc_w_m2_k\": 50", "\"htc_w_m2_k\": -50"),
         ("\"last-face\"", "\"first-face\""),
-        ("\"adiabatic_remainder\": true", "\"adiabatic_remainder\": false"),
+        (
+            "\"adiabatic_remainder\": true",
+            "\"adiabatic_remainder\": false",
+        ),
     ] {
         assert!(FIXTURE.contains(from), "fixture edit did not apply: {from}");
-        assert!(Request::parse(&FIXTURE.replace(from, to)).is_err(), "accepted {from} -> {to}");
+        assert!(
+            Request::parse(&FIXTURE.replace(from, to)).is_err(),
+            "accepted {from} -> {to}"
+        );
     }
     assert!(Request::parse("{}").is_err());
     assert!(J::parse("{\"units\":\"SI\",\"units\":\"SI\"}").is_err());

@@ -173,7 +173,10 @@ pub(super) fn maximum_evidence(
     // Comparison/dense inverse evidence is still preferred. Only a missing
     // solid inverse invokes the bounded sparse verifier, including n > 256.
     let analysis = match analyzer.analyze_maximum_with_spectral_fallback(
-        cx, temperature, vertices, spectral_limits,
+        cx,
+        temperature,
+        vertices,
+        spectral_limits,
     ) {
         Ok(analysis) => analysis,
         Err(fs_conduction::ConductionError::Cancelled { .. }) => return Err(cancelled()),

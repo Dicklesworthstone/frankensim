@@ -156,12 +156,16 @@ fn compute_observed(
         .load_space
         .ok_or_else(|| fail("cli-study-sdf3-input", "missing load-space optimizer"))?;
     let cap = config.cap(spec.loads.len())?;
-    let prior = recovery.map_or(Spent::default(), |r| r.spent)
-        .add(SolveWork::default(), QuadratureWork3::default(), preparation_wall_s)?;
+    let prior = recovery.map_or(Spent::default(), |r| r.spent).add(
+        SolveWork::default(),
+        QuadratureWork3::default(),
+        preparation_wall_s,
+    )?;
     prior.validate(spec)?;
     let start = Instant::now();
     let poll = || {
-        if gate.is_requested() || wall_budget_exhausted(prior.wall_s, start.elapsed(), spec.wall_s) {
+        if gate.is_requested() || wall_budget_exhausted(prior.wall_s, start.elapsed(), spec.wall_s)
+        {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -265,11 +269,24 @@ fn compute_observed(
             })?;
         let basis: Vec<_> = forces.iter().map(Vec::as_slice).collect();
         let mut design = match recovery {
-            None => LoadSpaceLimitedDesign3::new(&mut study, &basis, &raw, cap,
-                config.options, &mut control),
-            Some(recovery) => LoadSpaceLimitedDesign3::restore(&mut study, &basis,
-                recovery.checkpoint.clone(), cap, config.options, &mut control),
-        }.map_err(|e| numerical_failure(e, gate, poll().is_break()))?;
+            None => LoadSpaceLimitedDesign3::new(
+                &mut study,
+                &basis,
+                &raw,
+                cap,
+                config.options,
+                &mut control,
+            ),
+            Some(recovery) => LoadSpaceLimitedDesign3::restore(
+                &mut study,
+                &basis,
+                recovery.checkpoint.clone(),
+                cap,
+                config.options,
+                &mut control,
+            ),
+        }
+        .map_err(|e| numerical_failure(e, gate, poll().is_break()))?;
         let result = design.run(0);
         let mut state = State::capture(&design, result);
         let updates = limit.min(spec.updates - design.optimizer_work().iterations);
@@ -282,8 +299,7 @@ fn compute_observed(
             {
                 break;
             }
-            state.spent =
-                prior.add(design.work(), geometry, start.elapsed().as_secs_f64())?;
+            state.spent = prior.add(design.work(), geometry, start.elapsed().as_secs_f64())?;
             observed(design.study(), &state)?;
             let result = design.run(1);
             state = State::capture(&design, result);
@@ -304,7 +320,12 @@ pub(super) fn drive(
     resume::drive(spec, ledger, cap, gate, None)
 }
 
-pub(super) fn resume(ledger: &Ledger, old: &Loaded, cap: Option<usize>, gate: &CancelGate) -> Result<Outcome> {
+pub(super) fn resume(
+    ledger: &Ledger,
+    old: &Loaded,
+    cap: Option<usize>,
+    gate: &CancelGate,
+) -> Result<Outcome> {
     let source = linked(ledger, &old.value, "source", "study-source")?;
     let source = std::str::from_utf8(&source)
         .map_err(|e| fail("cli-study-sdf3-load-space-checkpoint", e.to_string()))?;

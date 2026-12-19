@@ -1,23 +1,26 @@
 //! Total enthalpy uses the native complete contact Newton or physical fixed point.
 
+use fs_conduction::ConductionProblem;
+use fs_conduction::interface::temperature::enthalpy::ContactEnthalpyNewtonConfig;
 use fs_conduction::interface::temperature::{
     ContactIterationConfig, TemperatureContactEvaluation, TemperatureContacts,
 };
-use fs_conduction::interface::temperature::enthalpy::ContactEnthalpyNewtonConfig;
 use fs_conduction::transient::enthalpy::{
-    EnthalpyError, EnthalpyStepConfig, EnthalpyStepSolution,
-    EnthalpyEndpointEvaluation,
+    EnthalpyEndpointEvaluation, EnthalpyError, EnthalpyStepConfig, EnthalpyStepSolution,
     heterogeneous::HeterogeneousEnthalpyBackwardEuler,
 };
-use fs_conduction::ConductionProblem;
 use fs_exec::Cx;
 use std::time::Instant;
 
-use crate::solve::{SolveRefusal, json_string, radiation};
-use crate::solve::transient::{bad, number, poll, lower, enthalpy::{
-    failed, advance_pointwise_contact, evaluate_pointwise_endpoint, pointwise_contact_receipt,
-}};
 use super::{face_states, residual_tolerance_j};
+use crate::solve::transient::{
+    bad,
+    enthalpy::{
+        advance_pointwise_contact, evaluate_pointwise_endpoint, failed, pointwise_contact_receipt,
+    },
+    lower, number, poll,
+};
+use crate::solve::{SolveRefusal, json_string, radiation};
 
 /// Scalar and curve laws retain the complete contact Newton tangent. Source
 /// surfaces use the existing bounded fixed point, without requiring a unique
@@ -49,8 +52,12 @@ impl Config {
         }
     }
 
-    pub(in crate::solve::transient) fn max_residual_evaluations(self) -> Result<usize, SolveRefusal> {
-        self.native.max_residual_evaluations.checked_mul(self.max_responses())
+    pub(in crate::solve::transient) fn max_residual_evaluations(
+        self,
+    ) -> Result<usize, SolveRefusal> {
+        self.native
+            .max_residual_evaluations
+            .checked_mul(self.max_responses())
             .ok_or_else(|| bad("contact enthalpy residual allowance overflows"))
     }
 }
@@ -75,11 +82,18 @@ pub(in crate::solve::transient) fn storage_bytes(
     total_steps: usize,
 ) -> Result<usize, SolveRefusal> {
     if face_pairs == 0 {
-        return Err(bad("temperature-dependent enthalpy contact has no matching face pairs"));
+        return Err(bad(
+            "temperature-dependent enthalpy contact has no matching face pairs",
+        ));
     }
-    face_pairs.checked_mul(total_steps)
+    face_pairs
+        .checked_mul(total_steps)
         .and_then(|rows| rows.checked_mul(4096))
-        .and_then(|rows| face_pairs.checked_mul(32768).and_then(|scratch| rows.checked_add(scratch)))
+        .and_then(|rows| {
+            face_pairs
+                .checked_mul(32768)
+                .and_then(|scratch| rows.checked_add(scratch))
+        })
         .ok_or_else(|| bad("enthalpy contact face-state and tangent allowance overflows"))
 }
 
@@ -92,7 +106,8 @@ pub(in crate::solve::transient) fn config(
 ) -> Result<Config, SolveRefusal> {
     // Initial residual plus each update's current residual and every admitted
     // full-step/backtrack candidate. The native owner enforces this callback cap.
-    let max_residual_evaluations = max_backtracks.checked_add(2)
+    let max_residual_evaluations = max_backtracks
+        .checked_add(2)
         .and_then(|evaluations| evaluations.checked_mul(step.max_newton_iterations))
         .and_then(|evaluations| evaluations.checked_add(1))
         .ok_or_else(|| bad("contact enthalpy residual evaluation allowance overflows"))?;
@@ -129,34 +144,61 @@ pub(in crate::solve::transient) fn evaluate(
     poll(cx, deadline)?;
     let vertices = problem.mesh.vertex_count();
     if old_h.len() != vertices || candidate_h.len() != vertices {
-        return Err(bad("contact enthalpy audit needs complete old and candidate fields on the original mesh"));
+        return Err(bad(
+            "contact enthalpy audit needs complete old and candidate fields on the original mesh",
+        ));
     }
     if radiation.is_none() && enclosure.is_some() {
-        return Err(bad("contact enthalpy audit lost its declared pointwise radiation model"));
+        return Err(bad(
+            "contact enthalpy audit lost its declared pointwise radiation model",
+        ));
     }
     let mut temperature = Vec::new();
-    temperature.try_reserve_exact(vertices)
+    temperature
+        .try_reserve_exact(vertices)
         .map_err(|_| bad("contact enthalpy audit temperature allocation refused"))?;
     for (vertex, &enthalpy) in candidate_h.iter().enumerate() {
-        if vertex % 256 == 0 { poll(cx, deadline)?; }
-        let chart = engine.phase_curve_at(vertex)
+        if vertex % 256 == 0 {
+            poll(cx, deadline)?;
+        }
+        let chart = engine
+            .phase_curve_at(vertex)
             .ok_or_else(|| bad("contact enthalpy audit lost an original vertex phase chart"))?;
-        let state = chart.state_at_specific_enthalpy(enthalpy)
+        let state = chart
+            .state_at_specific_enthalpy(enthalpy)
             .map_err(|source| failed(EnthalpyError::Phase { vertex, source }))?;
         temperature.push(state.temperature_k());
     }
     poll(cx, deadline)?;
-    let actual = contacts.evaluate(cx, problem.boundary, &temperature).map_err(lower)?;
+    let actual = contacts
+        .evaluate(cx, problem.boundary, &temperature)
+        .map_err(lower)?;
     poll(cx, deadline)?;
     let physical = match radiation {
         Some(lowering) => evaluate_pointwise_endpoint(
-            cx, engine, problem, Some(actual.frozen_interfaces()), old_h, candidate_h,
-            dt_s, config, lowering, enclosure,
+            cx,
+            engine,
+            problem,
+            Some(actual.frozen_interfaces()),
+            old_h,
+            candidate_h,
+            dt_s,
+            config,
+            lowering,
+            enclosure,
         )?,
-        None => engine.evaluate_endpoint(
-            cx, problem, Some(actual.frozen_interfaces()), old_h, candidate_h,
-            dt_s, config, None,
-        ).map_err(failed)?,
+        None => engine
+            .evaluate_endpoint(
+                cx,
+                problem,
+                Some(actual.frozen_interfaces()),
+                old_h,
+                candidate_h,
+                dt_s,
+                config,
+                None,
+            )
+            .map_err(failed)?,
     };
     poll(cx, deadline)?;
     Ok((physical, actual))
@@ -178,15 +220,21 @@ pub(in crate::solve::transient) fn step_receipt(
 ) -> Result<String, SolveRefusal> {
     poll(cx, deadline)?;
     let states = face_states(cx, contacts, deadline)?;
-    let receipt = format!(concat!(
-        "{{\"method\":{},\"thermal_responses\":{},",
-        "\"krylov_iterations\":{},\"nonlinear_updates\":{},",
-        "\"physical_residual_norm_j\":{},\"physical_residual_tolerance_j\":{},",
-        "\"physical_energy_residual_j\":{},\"energy_tolerance_j\":{},\"face_states\":[{}]}}"
-    ),
-        json_string(config.method()), responses, krylov_iterations, nonlinear_updates,
-        number(physical.residual_norm_j)?, number(config.native.residual_tolerance_j)?,
-        number(physical.energy_residual_j)?, number(config.native.step.energy_tolerance_j)?,
+    let receipt = format!(
+        concat!(
+            "{{\"method\":{},\"thermal_responses\":{},",
+            "\"krylov_iterations\":{},\"nonlinear_updates\":{},",
+            "\"physical_residual_norm_j\":{},\"physical_residual_tolerance_j\":{},",
+            "\"physical_energy_residual_j\":{},\"energy_tolerance_j\":{},\"face_states\":[{}]}}"
+        ),
+        json_string(config.method()),
+        responses,
+        krylov_iterations,
+        nonlinear_updates,
+        number(physical.residual_norm_j)?,
+        number(config.native.residual_tolerance_j)?,
+        number(physical.energy_residual_j)?,
+        number(config.native.step.energy_tolerance_j)?,
         states,
     );
     poll(cx, deadline)?;
@@ -211,30 +259,54 @@ pub(in crate::solve::transient) fn advance(
         (_, Some(lowering)) => advance_pointwise_contact(
             cx, engine, problem, contacts, old_h, dt_s, config, lowering, enclosure,
         )?,
-        (true, None) => contacts.advance_enthalpy_newton(
-            cx, engine, problem, old_h, dt_s, config.native,
-        ).map_err(failed)?,
-        (false, None) => contacts.advance_enthalpy(
-            cx, engine, problem, old_h, dt_s, config.native.step,
-            config.coupling(),
-        ).map_err(failed)?,
+        (true, None) => contacts
+            .advance_enthalpy_newton(cx, engine, problem, old_h, dt_s, config.native)
+            .map_err(failed)?,
+        (false, None) => contacts
+            .advance_enthalpy(
+                cx,
+                engine,
+                problem,
+                old_h,
+                dt_s,
+                config.native.step,
+                config.coupling(),
+            )
+            .map_err(failed)?,
     };
     poll(cx, deadline)?;
     let receipt = step_receipt(
-        cx, config, &accepted.physical, &accepted.physical_contacts,
-        accepted.iterations, accepted.nonlinear_iterations, accepted.krylov_iterations,
+        cx,
+        config,
+        &accepted.physical,
+        &accepted.physical_contacts,
+        accepted.iterations,
+        accepted.nonlinear_iterations,
+        accepted.krylov_iterations,
         deadline,
     )?;
-    let radiation_receipt = radiation.map(|lowering| pointwise_contact_receipt(
-        &accepted.conduction, &accepted.physical, lowering, config.native.residual_tolerance_j,
-        accepted.iterations, accepted.nonlinear_iterations, accepted.krylov_iterations,
-    )).transpose()?;
+    let radiation_receipt = radiation
+        .map(|lowering| {
+            pointwise_contact_receipt(
+                &accepted.conduction,
+                &accepted.physical,
+                lowering,
+                config.native.residual_tolerance_j,
+                accepted.iterations,
+                accepted.nonlinear_iterations,
+                accepted.krylov_iterations,
+            )
+        })
+        .transpose()?;
     let mut conduction = accepted.conduction;
     // Publish the fresh accepted physical operator and heat reactions. Newton
     // history remains the original counted numerical solve; storage is never
     // advanced a second time to manufacture endpoint evidence.
-    conduction.contact_fluxes = accepted.physical_contacts.frozen_interfaces()
-        .fluxes(&conduction.temperature).map_err(lower)?;
+    conduction.contact_fluxes = accepted
+        .physical_contacts
+        .frozen_interfaces()
+        .fluxes(&conduction.temperature)
+        .map_err(lower)?;
     conduction.robin_fluxes = accepted.physical.convective_robin_fluxes.clone();
     conduction.source_w = accepted.physical.source_w;
     conduction.neumann_out_w = accepted.physical.neumann_out_w;
@@ -244,8 +316,12 @@ pub(in crate::solve::transient) fn advance(
     conduction.energy_residual_j = accepted.physical.energy_residual_j;
     poll(cx, deadline)?;
     Ok(Step {
-        conduction, physical: accepted.physical, receipt, radiation_receipt,
-        responses: accepted.iterations, nonlinear_updates: accepted.nonlinear_iterations,
+        conduction,
+        physical: accepted.physical,
+        receipt,
+        radiation_receipt,
+        responses: accepted.iterations,
+        nonlinear_updates: accepted.nonlinear_iterations,
         krylov_iterations: accepted.krylov_iterations,
     })
 }
@@ -258,24 +334,35 @@ pub(in crate::solve::transient) fn receipt(
     nonlinear_updates: usize,
     krylov_iterations: usize,
 ) -> Result<String, SolveRefusal> {
-    let max_responses = config.max_responses().checked_mul(boundary_responses)
+    let max_responses = config
+        .max_responses()
+        .checked_mul(boundary_responses)
         .ok_or_else(|| bad("coupled contact enthalpy response allowance overflows"))?;
-    let max_residual_evaluations = config.max_residual_evaluations()?
+    let max_residual_evaluations = config
+        .max_residual_evaluations()?
         .checked_mul(boundary_responses)
         .ok_or_else(|| bad("coupled contact enthalpy residual allowance overflows"))?;
-    Ok(format!(concat!(
-        ",\"temperature_contact\":{{\"method\":{},",
-        "\"face_pairs\":{},\"max_thermal_responses_per_step\":{},\"max_residual_evaluations_per_step\":{},",
-        "\"coarse_thermal_responses\":{},\"fine_thermal_responses\":{},\"total_thermal_responses\":{},",
-        "\"total_nonlinear_updates\":{},\"total_krylov_iterations\":{},\"physical_residual_tolerance_j\":{},",
-        "\"history\":\"unchanged-physical-old-specific-enthalpy-in-every-contact-and-newton-trial\",",
-        "\"scope\":{}}}"
-    ),
-        json_string(config.method()), config.native.max_face_pairs, max_responses,
-        max_residual_evaluations, coarse_responses, fine_responses,
-        coarse_responses.checked_add(fine_responses)
+    Ok(format!(
+        concat!(
+            ",\"temperature_contact\":{{\"method\":{},",
+            "\"face_pairs\":{},\"max_thermal_responses_per_step\":{},\"max_residual_evaluations_per_step\":{},",
+            "\"coarse_thermal_responses\":{},\"fine_thermal_responses\":{},\"total_thermal_responses\":{},",
+            "\"total_nonlinear_updates\":{},\"total_krylov_iterations\":{},\"physical_residual_tolerance_j\":{},",
+            "\"history\":\"unchanged-physical-old-specific-enthalpy-in-every-contact-and-newton-trial\",",
+            "\"scope\":{}}}"
+        ),
+        json_string(config.method()),
+        config.native.max_face_pairs,
+        max_responses,
+        max_residual_evaluations,
+        coarse_responses,
+        fine_responses,
+        coarse_responses
+            .checked_add(fine_responses)
             .ok_or_else(|| bad("contact enthalpy response count overflows"))?,
-        nonlinear_updates, krylov_iterations,
-        number(config.native.residual_tolerance_j)?, json_string(NO_CLAIM),
+        nonlinear_updates,
+        krylov_iterations,
+        number(config.native.residual_tolerance_j)?,
+        json_string(NO_CLAIM),
     ))
 }

@@ -338,7 +338,10 @@ fn stage_summary(stage: SolveStage, receipt: &JsonValue) -> Vec<(String, String)
                     &["radiation", "nonlinear_radiative_out_w"][..],
                 ),
                 ("convective_out_w", &["radiation", "convective_out_w"][..]),
-                ("radiative_magnitude_share", &["radiation", "radiative_magnitude_share"][..]),
+                (
+                    "radiative_magnitude_share",
+                    &["radiation", "radiative_magnitude_share"][..],
+                ),
                 ("authority", &["authority"][..]),
             ] {
                 push_summary(&mut summary, receipt, label, path);
@@ -499,7 +502,9 @@ struct MeanBoundProjection {
 }
 
 fn mean_bound_projection(receipt: &JsonValue) -> Result<Option<MeanBoundProjection>, SolveRefusal> {
-    let Some(bound) = receipt.get("volume_mean_bound") else { return Ok(None); };
+    let Some(bound) = receipt.get("volume_mean_bound") else {
+        return Ok(None);
+    };
     let stage = SolveStage::Conduction;
     if required_str(stage, bound, "schema")? != "frankensim.cli.volume-mean-bound.v1"
         || required_str(stage, bound, "name")? != super::mean_bound::OUTPUT
@@ -508,9 +513,13 @@ fn mean_bound_projection(receipt: &JsonValue) -> Result<Option<MeanBoundProjecti
         || required_str(stage, bound, "authority")? != "Verified"
         || required_str(stage, bound, "producer")? != "fs-conduction::verification::region"
     {
-        return Err(shape_error(stage, "unsupported regional mean-bound producer or functional"));
+        return Err(shape_error(
+            stage,
+            "unsupported regional mean-bound producer or functional",
+        ));
     }
-    let interval = bound.get("enclosure_k")
+    let interval = bound
+        .get("enclosure_k")
         .ok_or_else(|| shape_error(stage, "missing mean-temperature enclosure"))?;
     let result = MeanBoundProjection {
         name: required_str(stage, bound, "name")?.to_string(),
@@ -522,11 +531,21 @@ fn mean_bound_projection(receipt: &JsonValue) -> Result<Option<MeanBoundProjecti
         producer: required_str(stage, bound, "producer")?.to_string(),
         scope: required_str(stage, bound, "scope")?.to_string(),
     };
-    if ![result.value_k, result.lower_k, result.upper_k, result.error_upper_k]
-        .iter().all(|value| value.is_finite())
-        || result.lower_k > result.upper_k || result.error_upper_k < 0.0
+    if ![
+        result.value_k,
+        result.lower_k,
+        result.upper_k,
+        result.error_upper_k,
+    ]
+    .iter()
+    .all(|value| value.is_finite())
+        || result.lower_k > result.upper_k
+        || result.error_upper_k < 0.0
     {
-        return Err(shape_error(stage, "invalid regional mean-temperature enclosure"));
+        return Err(shape_error(
+            stage,
+            "invalid regional mean-temperature enclosure",
+        ));
     }
     Ok(Some(result))
 }
@@ -593,8 +612,7 @@ pub(super) fn report_receipt(
         if !matches!(
             required_str(stage, transient, "schema")?,
             "fs-cli-transient-conduction-v1" | "fs-cli-transient-enthalpy-v1"
-        )
-            || required_str(stage, transient, "status")? != "completed"
+        ) || required_str(stage, transient, "status")? != "completed"
             || required_str(stage, transient, "qoi_time")? != "final"
             || !final_time.is_finite()
             || final_time <= 0.0
@@ -636,7 +654,9 @@ pub(super) fn report_receipt(
         if color != "estimated" {
             return Err(shape_error(
                 qoi_stage,
-                format!("additional QoI colour `{color}` is not the estimate-only producer's colour"),
+                format!(
+                    "additional QoI colour `{color}` is not the estimate-only producer's colour"
+                ),
             ));
         }
         additional.push((
@@ -716,7 +736,9 @@ pub(super) fn report_receipt(
                 term.str_field("reason").unwrap_or("").to_string(),
             )
         };
-        if kind == "model-form" && let Some(sensitivity) = &radiation_sensitivity {
+        if kind == "model-form"
+            && let Some(sensitivity) = &radiation_sensitivity
+        {
             reason.push_str("; ");
             reason.push_str(sensitivity);
         }
@@ -779,9 +801,7 @@ pub(super) fn report_receipt(
                 };
                 if let Ok(term_value) = term_value
                     && let Ok(term) = fs_evidence::uncertainty::EngineeringUncertaintyTerm::try_new(
-                        kind,
-                        term_value,
-                        provenance,
+                        kind, term_value, provenance,
                     )
                 {
                     reconstructed_terms.push(term);
@@ -794,19 +814,18 @@ pub(super) fn report_receipt(
                 qoi_unit,
                 reconstructed_terms,
             )
-            && let Ok(scalar_requirement) =
-                fs_evidence::uncertainty::ScalarRequirement::try_new(
-                    &hash_bytes(requirement_id.as_bytes()).to_hex(),
-                    qoi_name,
-                    qoi_unit,
-                    fs_evidence::uncertainty::RequirementRelation::AtMost,
-                    effective_limit - required_margin,
-                    fs_evidence::uncertainty::UncertaintyArtifactRef::new(
-                        "retained-requirement",
-                        hash_bytes(requirement_id.as_bytes()),
-                    )
-                    .expect("non-empty role"),
+            && let Ok(scalar_requirement) = fs_evidence::uncertainty::ScalarRequirement::try_new(
+                &hash_bytes(requirement_id.as_bytes()).to_hex(),
+                qoi_name,
+                qoi_unit,
+                fs_evidence::uncertainty::RequirementRelation::AtMost,
+                effective_limit - required_margin,
+                fs_evidence::uncertainty::UncertaintyArtifactRef::new(
+                    "retained-requirement",
+                    hash_bytes(requirement_id.as_bytes()),
                 )
+                .expect("non-empty role"),
+            )
             && let Ok(compliance_verdict) =
                 reconstructed_budget.assess_requirement(qoi_value, &scalar_requirement, &[])
         {
@@ -932,7 +951,9 @@ pub(super) fn report_receipt(
     for item in budget_items {
         report = report.with_budget_term(item);
     }
-    if let Some(no_claim) = conduction.value.path(&["radiation", "no_claim"])
+    if let Some(no_claim) = conduction
+        .value
+        .path(&["radiation", "no_claim"])
         .and_then(JsonValue::as_str)
     {
         report = report.with_no_claim(NoClaimItem {
@@ -1320,7 +1341,9 @@ pub(crate) fn load_completed_run(
     {
         let receipt = ledger
             .get_artifact(&conduction.receipt)
-            .map_err(|error| ledger_refusal(format!("reading the conduction receipt failed: {error}")))?
+            .map_err(|error| {
+                ledger_refusal(format!("reading the conduction receipt failed: {error}"))
+            })?
             .ok_or_else(|| ledger_refusal("the conduction receipt is not retained".to_string()))?;
         let named = std::str::from_utf8(&receipt)
             .ok()
@@ -1340,7 +1363,9 @@ pub(crate) fn load_completed_run(
                 let bytes = ledger
                     .get_artifact(&edge.artifact)
                     .map_err(|error| ledger_refusal(format!("reading the field failed: {error}")))?
-                    .ok_or_else(|| ledger_refusal("the published field is not retained".to_string()))?;
+                    .ok_or_else(|| {
+                        ledger_refusal("the published field is not retained".to_string())
+                    })?;
                 if hash_bytes(&bytes) != edge.artifact {
                     return Err(ledger_refusal(
                         "the retained field does not hash to its recorded identity".to_string(),

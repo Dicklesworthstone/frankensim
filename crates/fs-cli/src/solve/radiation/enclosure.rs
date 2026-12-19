@@ -4,16 +4,18 @@
 
 use std::collections::BTreeSet;
 
+use fs_conduction::interface::temperature::steady::enclosure::ContactEnclosureWork;
 use fs_conduction::radiation::{
     CoupledRadiationConfig, CoupledRadiationReport, GrayDiffuseEnclosure, RadiationSurface,
     ViewFactorEvidence, ViewFactorMatrix, ViewFactorTolerance,
     solve_with_convective_gray_diffuse_enclosure,
 };
-use fs_conduction::{ConductionError, ConductionProblem, ConductionSolution, RobinFlux,
-    SolveConfig, ThermalBoundary, ThermalInterfaces};
-use fs_conduction::interface::temperature::steady::enclosure::ContactEnclosureWork;
-use fs_exec::Cx;
 use fs_conduction::transient::enthalpy::enclosure::EnthalpyEnclosureReport;
+use fs_conduction::{
+    ConductionError, ConductionProblem, ConductionSolution, RobinFlux, SolveConfig,
+    ThermalBoundary, ThermalInterfaces,
+};
+use fs_exec::Cx;
 use fs_project::spec::{ConductionSetup, ThermalBoundaryCondition};
 use fs_project::{ConductionEnclosure, EnclosureViewFactorEvidence, ProjectSpec};
 
@@ -96,21 +98,28 @@ pub(super) fn lower(
         && let Some(time) = &setup.transient
     {
         if time.enthalpy.is_some() {
-            return Err(bad("open total-enthalpy histories require spatial-model pointwise; regional-capacity histories use the shared area-mean enclosure owner"));
+            return Err(bad(
+                "open total-enthalpy histories require spatial-model pointwise; regional-capacity histories use the shared area-mean enclosure owner",
+            ));
         }
     }
-    let adaptive = spec.solver.as_ref()
+    let adaptive = spec
+        .solver
+        .as_ref()
         .is_some_and(|solver| solver.fidelity == "adaptive");
-    if adaptive && (setup.transient.is_some()
-        || declaration.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise))
+    if adaptive
+        && (setup.transient.is_some()
+            || declaration.spatial_model == Some(fs_project::RadiationSpatialModel::Pointwise))
     {
         return Err(bad(
             "enclosure adaptive goals admit steady area-mean reflected exchange; transient and pointwise radiation require their own complete two-field comparison",
         ));
     }
-    if spec.outputs.iter().flatten().any(|output| {
-        output.name == "temperature-volume-mean-bound"
-    })
+    if spec
+        .outputs
+        .iter()
+        .flatten()
+        .any(|output| output.name == "temperature-volume-mean-bound")
     {
         return Err(bad(
             "enclosure continuum mean bounds require their own complete enclosure error bound; a discrete adaptive comparison is not that certificate",
@@ -123,13 +132,23 @@ pub(super) fn lower(
         super::super::transient::admit(spec)?;
     } else {
         let mut adjoint = false;
-        for output in spec.outputs.iter().flatten().filter(|output| output.name.contains("adjoint")) {
-            if !matches!(output.name.as_str(),
-                "temperature-max-adjoint" | "temperature-max-contact-adjoint"
-                    | "temperature-max-boundary-adjoint" | "temperature-max-contact-boundary-adjoint"
-                    | "temperature-volume-mean-adjoint")
-            {
-                return Err(bad("the requested enclosure adjoint is not a supported native steady objective"));
+        for output in spec
+            .outputs
+            .iter()
+            .flatten()
+            .filter(|output| output.name.contains("adjoint"))
+        {
+            if !matches!(
+                output.name.as_str(),
+                "temperature-max-adjoint"
+                    | "temperature-max-contact-adjoint"
+                    | "temperature-max-boundary-adjoint"
+                    | "temperature-max-contact-boundary-adjoint"
+                    | "temperature-volume-mean-adjoint"
+            ) {
+                return Err(bad(
+                    "the requested enclosure adjoint is not a supported native steady objective",
+                ));
             }
             adjoint = true;
         }
@@ -137,9 +156,15 @@ pub(super) fn lower(
             super::super::nominal_adjoint::requested(spec)?;
         }
     }
-    let minimum = if declaration.ambient_temperature.is_some() { 1 } else { 2 };
+    let minimum = if declaration.ambient_temperature.is_some() {
+        1
+    } else {
+        2
+    };
     if !(minimum..=64).contains(&declaration.surfaces.len()) {
-        return Err(bad("a native enclosure needs at most 64 ordered surfaces, at least two when closed or one with an explicit black environment"));
+        return Err(bad(
+            "a native enclosure needs at most 64 ordered surfaces, at least two when closed or one with an explicit black environment",
+        ));
     }
     let mut targets = BTreeSet::new();
     let mut names = BTreeSet::new();
@@ -172,8 +197,11 @@ pub(super) fn lower(
         }
         let emissivity = if declaration.emissivity_response.is_some() {
             let (emissivity, source) = super::material::lower_source(
-                &surface.name, &surface.card, surface.claim.as_deref(),
-                surface.query_temperature.value, cards,
+                &surface.name,
+                &surface.card,
+                surface.claim.as_deref(),
+                surface.query_temperature.value,
+                cards,
             )?;
             material_sources.push(source);
             emissivity
@@ -271,10 +299,15 @@ fn bind_surfaces(
 }
 
 pub(super) fn bind(
-    cx: &Cx<'_>, problem: ConductionProblem<'_>, lowering: &LoweredRadiation,
+    cx: &Cx<'_>,
+    problem: ConductionProblem<'_>,
+    lowering: &LoweredRadiation,
 ) -> Result<GrayDiffuseEnclosure, ConductionError> {
-    let declaration = &lowering.enclosure.as_ref()
-        .ok_or_else(|| physical("missing enclosure lowering"))?.declaration;
+    let declaration = &lowering
+        .enclosure
+        .as_ref()
+        .ok_or_else(|| physical("missing enclosure lowering"))?
+        .declaration;
     let surfaces = bind_surfaces(cx, problem, lowering)?;
     let areas = surfaces.iter().map(RadiationSurface::area_m2).collect();
     let factors = ViewFactorMatrix::admit(
@@ -324,7 +357,8 @@ pub(super) fn solve(
     let applied = &solved.radiation.radiosity;
     let decomposition = solved.conduction.report.energy.robin_out_w
         + solved.conduction.report.energy.neumann_out_w
-        - solved.convective_out_w - solved.prescribed_neumann_out_w
+        - solved.convective_out_w
+        - solved.prescribed_neumann_out_w
         - applied.enclosure_energy_closure_w;
     check_steady(&model, &solved.radiation, tolerance, decomposition)?;
     // Native common energy always exposes authored Neumann heat separately.
@@ -333,10 +367,15 @@ pub(super) fn solve(
     let energy = &mut solved.conduction.report.energy;
     energy.neumann_out_w = solved.prescribed_neumann_out_w;
     energy.robin_out_w = solved.convective_out_w + applied.enclosure_energy_closure_w;
-    energy.closure_w = energy.source_w + energy.dirichlet_in_w
-        - energy.neumann_out_w - energy.robin_out_w;
-    energy.scale_w = energy.source_w.abs().max(energy.dirichlet_in_w.abs())
-        .max(energy.neumann_out_w.abs()).max(energy.robin_out_w.abs()).max(f64::MIN_POSITIVE);
+    energy.closure_w =
+        energy.source_w + energy.dirichlet_in_w - energy.neumann_out_w - energy.robin_out_w;
+    energy.scale_w = energy
+        .source_w
+        .abs()
+        .max(energy.dirichlet_in_w.abs())
+        .max(energy.neumann_out_w.abs())
+        .max(energy.robin_out_w.abs())
+        .max(f64::MIN_POSITIVE);
     Ok(SolidSolution {
         conduction: solved.conduction,
         convective_fluxes: Some(solved.convective_robin_fluxes),
@@ -355,21 +394,24 @@ pub(super) fn solve(
 }
 
 /// Identical project-level heat gates for static and source-backed contacts.
-fn check_steady(model: &GrayDiffuseEnclosure, radiation: &CoupledRadiationReport,
-    tolerance: f64, decomposition: f64) -> Result<(), ConductionError>
-{
+fn check_steady(
+    model: &GrayDiffuseEnclosure,
+    radiation: &CoupledRadiationReport,
+    tolerance: f64,
+    decomposition: f64,
+) -> Result<(), ConductionError> {
     let applied = &radiation.radiosity;
     let actual = &radiation.equilibrium.nonlinear_radiosity;
-    let largest_area = model.surfaces().iter().map(RadiationSurface::area_m2)
+    let largest_area = model
+        .surfaces()
+        .iter()
+        .map(RadiationSurface::area_m2)
         .fold(0.0_f64, f64::max);
     if !tolerance.is_finite()
         || tolerance <= 0.0
         || !decomposition.is_finite()
         || decomposition.abs() > tolerance
-        || !radiation
-            .equilibrium
-            .max_patch_heat_mismatch_w
-            .is_finite()
+        || !radiation.equilibrium.max_patch_heat_mismatch_w.is_finite()
         || radiation.equilibrium.max_patch_heat_mismatch_w > tolerance
         || [applied, actual].iter().any(|report| {
             !report.enclosure_energy_closure_w.is_finite()
@@ -391,21 +433,35 @@ impl SolidSolution {
     /// policy while retaining the counted numerical boundary independently.
     #[allow(clippy::too_many_arguments)]
     pub(in crate::solve) fn from_contact_enclosure(
-        conduction: ConductionSolution, model: GrayDiffuseEnclosure,
-        radiation: CoupledRadiationReport, applied_boundary: ThermalBoundary,
-        convective_fluxes: Vec<RobinFlux>, convective_out_w: f64,
-        work: ContactEnclosureWork, heat_tolerance_w: f64,
+        conduction: ConductionSolution,
+        model: GrayDiffuseEnclosure,
+        radiation: CoupledRadiationReport,
+        applied_boundary: ThermalBoundary,
+        convective_fluxes: Vec<RobinFlux>,
+        convective_out_w: f64,
+        work: ContactEnclosureWork,
+        heat_tolerance_w: f64,
     ) -> Result<Self, ConductionError> {
-        let decomposition = conduction.report.energy.robin_out_w - convective_out_w
-            - radiation.equilibrium.nonlinear_radiosity.enclosure_energy_closure_w;
+        let decomposition = conduction.report.energy.robin_out_w
+            - convective_out_w
+            - radiation
+                .equilibrium
+                .nonlinear_radiosity
+                .enclosure_energy_closure_w;
         check_steady(&model, &radiation, heat_tolerance_w, decomposition)?;
-        Ok(Self { conduction, convective_fluxes: Some(convective_fluxes),
-            convective_out: Some(convective_out_w), radiation: None, pointwise: None,
+        Ok(Self {
+            conduction,
+            convective_fluxes: Some(convective_fluxes),
+            convective_out: Some(convective_out_w),
+            radiation: None,
+            pointwise: None,
             radiation_thermal_responses: Some(work.thermal_responses),
             combined_boundary: Some(applied_boundary),
             enclosure: Some(EnclosureResult::Closed(ClosedEnclosureResult {
-                model, report: EnclosureReport::Steady(radiation),
-                decomposition_residual_w: decomposition, contact_work: Some(work),
+                model,
+                report: EnclosureReport::Steady(radiation),
+                decomposition_residual_w: decomposition,
+                contact_work: Some(work),
             })),
         })
     }
@@ -419,7 +475,9 @@ impl EnclosureResult {
         }
     }
 
-    pub(super) fn open_model(&self) -> Option<(&fs_conduction::radiation::OpenDiffuseEnclosure, f64)> {
+    pub(super) fn open_model(
+        &self,
+    ) -> Option<(&fs_conduction::radiation::OpenDiffuseEnclosure, f64)> {
         match self {
             Self::Closed(_) => None,
             Self::Open(result) => Some(result.model()),
@@ -460,7 +518,9 @@ impl EnclosureResult {
 
 impl ClosedEnclosureResult {
     fn receipt(
-        &self, lowering: &LoweredRadiation, convective_out_w: f64,
+        &self,
+        lowering: &LoweredRadiation,
+        convective_out_w: f64,
         thermal_responses: Option<usize>,
     ) -> Result<String, SolveRefusal> {
         let declaration = &lowering
@@ -476,26 +536,42 @@ impl ClosedEnclosureResult {
                 format!(
                     "\"solid_solves\":{},\"surface_iterations\":{},\"equilibrium_checks\":{},\"max_temperature_change_k\":{},\"max_heat_mismatch_w\":{},\"nonlinear_residual_w\":{},\"nonlinear_residual_threshold_w\":{}",
                     thermal_responses.unwrap_or(report.iterations + 1),
-                    report.iterations, report.equilibrium_checks,
-                    num(report.surface_update_history_k.last().copied().unwrap_or(0.0))?,
+                    report.iterations,
+                    report.equilibrium_checks,
+                    num(report
+                        .surface_update_history_k
+                        .last()
+                        .copied()
+                        .unwrap_or(0.0))?,
                     num(report.equilibrium.max_patch_heat_mismatch_w)?,
                     num(report.equilibrium.residual_w)?,
                     num(report.equilibrium.residual_threshold_w)?,
                 ),
             ),
             EnclosureReport::Transient {
-                radiation, time_integration, dt_s, residual_j, threshold_j, energy_residual_j,
+                radiation,
+                time_integration,
+                dt_s,
+                residual_j,
+                threshold_j,
+                energy_residual_j,
             } => (
                 &radiation.radiosity,
                 radiation.applied_heat_w.as_slice(),
                 radiation.applied_heat_w.iter().sum(),
                 format!(
                     "\"time_integration\":{},\"time_step_s\":{},\"solid_solves\":{},\"radiation_trials\":{},\"solid_iterations\":{},\"krylov_iterations\":{},\"max_heat_mismatch_w\":{},\"nonlinear_residual_j\":{},\"nonlinear_residual_threshold_j\":{},\"nonlinear_residual_w\":{},\"nonlinear_residual_threshold_w\":{},\"physical_energy_residual_j\":{}",
-                    json_string(time_integration), num(*dt_s)?,
-                    thermal_responses.unwrap_or(radiation.iterations), radiation.iterations, radiation.solid_iterations,
-                    radiation.krylov_iterations, num(radiation.max_heat_mismatch_w)?,
-                    num(*residual_j)?, num(*threshold_j)?,
-                    num(*residual_j / *dt_s)?, num(*threshold_j / *dt_s)?,
+                    json_string(time_integration),
+                    num(*dt_s)?,
+                    thermal_responses.unwrap_or(radiation.iterations),
+                    radiation.iterations,
+                    radiation.solid_iterations,
+                    radiation.krylov_iterations,
+                    num(radiation.max_heat_mismatch_w)?,
+                    num(*residual_j)?,
+                    num(*threshold_j)?,
+                    num(*residual_j / *dt_s)?,
+                    num(*threshold_j / *dt_s)?,
                     num(*energy_residual_j)?,
                 ),
             ),
@@ -503,12 +579,20 @@ impl ClosedEnclosureResult {
         let detail = if let Some(work) = self.contact_work {
             let responses = match &self.report {
                 EnclosureReport::Steady(report) => report.iterations + 1,
-                EnclosureReport::Transient { .. } => unreachable!("contact enclosure work is steady"),
+                EnclosureReport::Transient { .. } => {
+                    unreachable!("contact enclosure work is steady")
+                }
             };
-            format!("{detail},\"radiation_responses\":{responses},\"solid_iterations\":{},\"krylov_iterations\":{},\"residual_evaluations\":{},\"jacobian_assemblies\":{}",
-                work.nonlinear_iterations, work.krylov_iterations,
-                work.residual_evaluations, work.jacobian_assemblies)
-        } else { detail };
+            format!(
+                "{detail},\"radiation_responses\":{responses},\"solid_iterations\":{},\"krylov_iterations\":{},\"residual_evaluations\":{},\"jacobian_assemblies\":{}",
+                work.nonlinear_iterations,
+                work.krylov_iterations,
+                work.residual_evaluations,
+                work.jacobian_assemblies
+            )
+        } else {
+            detail
+        };
         let mut rows = Vec::with_capacity(self.model.surfaces().len());
         for (i, (surface, source)) in self
             .model

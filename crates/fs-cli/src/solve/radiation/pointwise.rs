@@ -1,6 +1,6 @@
 //! Actual local-emission reports, never relabeled as a patch-mean fixed point.
-use fs_conduction::{PointwiseEnclosureReport, PointwiseRadiationReport};
 use super::{LoweredRadiation, SolveRefusal, SurfaceSource, conduction_error, json_string, num};
+use fs_conduction::{PointwiseEnclosureReport, PointwiseRadiationReport};
 
 mod material;
 
@@ -12,7 +12,8 @@ pub(super) enum PointwiseEndpoint {
 
 fn bad(what: &str) -> SolveRefusal {
     conduction_error(
-        "cli-solve-conduction-pointwise-radiation", what,
+        "cli-solve-conduction-pointwise-radiation",
+        what,
         "retain the declared spatial radiation model and its actual endpoint report",
     )
 }
@@ -25,12 +26,16 @@ impl PointwiseEndpoint {
         match (ambient, enclosure) {
             (Some(report), None) => Ok(Self::Ambient(report)),
             (None, Some(report)) => Ok(Self::Enclosure(report)),
-            _ => Err(bad("a pointwise endpoint must retain exactly its declared radiation report")),
+            _ => Err(bad(
+                "a pointwise endpoint must retain exactly its declared radiation report",
+            )),
         }
     }
 
     pub(super) fn receipt(
-        &self, lowering: &LoweredRadiation, convective_out_w: f64,
+        &self,
+        lowering: &LoweredRadiation,
+        convective_out_w: f64,
     ) -> Result<String, SolveRefusal> {
         match self {
             Self::Ambient(report) => receipt(Some(report), None, lowering, convective_out_w),
@@ -40,19 +45,27 @@ impl PointwiseEndpoint {
     }
 }
 
-fn source<'a>(lowering: &'a LoweredRadiation, target: &str) -> Result<&'a SurfaceSource, SolveRefusal> {
-    lowering.surfaces.iter().find(|row| row.target == target)
+fn source<'a>(
+    lowering: &'a LoweredRadiation,
+    target: &str,
+) -> Result<&'a SurfaceSource, SolveRefusal> {
+    lowering
+        .surfaces
+        .iter()
+        .find(|row| row.target == target)
         .ok_or_else(|| bad("pointwise radiation report has an undeclared surface"))
 }
 
 fn source_fields(source: &SurfaceSource) -> Result<String, SolveRefusal> {
     Ok(format!(
         "\"name\":{},\"target\":{},\"card\":{},\"material_state\":{},\"emissivity_receipt\":{},\"emissivity\":{},\"query_temperature_k\":{}",
-        json_string(&source.name), json_string(&source.target),
+        json_string(&source.name),
+        json_string(&source.target),
         json_string(&source.emissivity.card_identity().to_hex()),
         json_string(source.emissivity.material_state()),
         json_string(&source.emissivity.receipt().content_hash().to_hex()),
-        num(source.emissivity.value())?, num(source.emissivity.temperature_k())?,
+        num(source.emissivity.value())?,
+        num(source.emissivity.temperature_k())?,
     ))
 }
 
@@ -62,8 +75,14 @@ pub(in crate::solve) fn receipt(
     lowering: &LoweredRadiation,
     convective_out_w: f64,
 ) -> Result<String, SolveRefusal> {
-    receipt_with_storage(ambient, enclosure, lowering, convective_out_w,
-        "enthalpy-newton-fgmres", SCOPE)
+    receipt_with_storage(
+        ambient,
+        enclosure,
+        lowering,
+        convective_out_w,
+        "enthalpy-newton-fgmres",
+        SCOPE,
+    )
 }
 
 pub(in crate::solve) fn capacity_receipt(
@@ -72,10 +91,18 @@ pub(in crate::solve) fn capacity_receipt(
     convective_out_w: f64,
 ) -> Result<String, SolveRefusal> {
     if lowering.is_enclosure() || lowering.is_material() {
-        return Err(bad("pointwise capacity receipt requires fixed-emissivity ambient exchange"));
+        return Err(bad(
+            "pointwise capacity receipt requires fixed-emissivity ambient exchange",
+        ));
     }
-    receipt_with_storage(Some(report), None, lowering, convective_out_w,
-        "capacity-newton-fgmres", CAPACITY_SCOPE)
+    receipt_with_storage(
+        Some(report),
+        None,
+        lowering,
+        convective_out_w,
+        "capacity-newton-fgmres",
+        CAPACITY_SCOPE,
+    )
 }
 
 fn receipt_with_storage(
@@ -87,18 +114,24 @@ fn receipt_with_storage(
     scope: &str,
 ) -> Result<String, SolveRefusal> {
     if !lowering.is_pointwise() {
-        return Err(bad("pointwise radiation report has a patch-mean declaration"));
+        return Err(bad(
+            "pointwise radiation report has a patch-mean declaration",
+        ));
     }
     if lowering.is_material_ambient() {
         return match (ambient, enclosure) {
             (Some(report), None) => material::receipt(report, lowering, convective_out_w),
-            _ => Err(bad("local material emissivity lost its ambient endpoint report")),
+            _ => Err(bad(
+                "local material emissivity lost its ambient endpoint report",
+            )),
         };
     }
     if lowering.is_material_enclosure() {
         return match (ambient, enclosure) {
             (None, Some(report)) => material::enclosure_receipt(report, lowering, convective_out_w),
-            _ => Err(bad("local material emissivity lost its reflected enclosure endpoint report")),
+            _ => Err(bad(
+                "local material emissivity lost its reflected enclosure endpoint report",
+            )),
         };
     }
     let (model, heat, rows, extra) = match (ambient, enclosure) {
@@ -113,11 +146,20 @@ fn receipt_with_storage(
                     num(row.outward_heat_w)?,
                 ))
             }).collect::<Result<Vec<_>, SolveRefusal>>()?;
-            ("pointwise-p1-gray-surface-to-black-reservoir", report.outward_heat_w, rows, String::new())
+            (
+                "pointwise-p1-gray-surface-to-black-reservoir",
+                report.outward_heat_w,
+                rows,
+                String::new(),
+            )
         }
         (None, Some(report)) if lowering.is_enclosure() => {
-            if lowering.open_ambient_temperature_k() != report.ambient.as_ref().map(|bath| bath.temperature_k) {
-                return Err(bad("pointwise enclosure report lost its declared black environment"));
+            if lowering.open_ambient_temperature_k()
+                != report.ambient.as_ref().map(|bath| bath.temperature_k)
+            {
+                return Err(bad(
+                    "pointwise enclosure report lost its declared black environment",
+                ));
             }
             let rows = report.patches.iter().map(|row| {
                 let source = source(lowering, &row.name)?;
@@ -132,8 +174,10 @@ fn receipt_with_storage(
             let mut extra = format!(
                 ",\"view_factor_identity\":{},\"radiosity_residual_w_m2\":{},\"absolute_patch_heat_w\":{},\"enclosure_energy_closure_w\":{},\"radiosity_heat_tolerance_w\":{},\"radiosity_relative_heat_tolerance\":{}",
                 json_string(&report.view_factor_identity.to_hex()),
-                num(report.linear_residual_max_w_m2)?, num(report.absolute_patch_heat_w)?,
-                num(report.system_energy_closure_w)?, num(lowering.config.balance_tolerance_w)?,
+                num(report.linear_residual_max_w_m2)?,
+                num(report.absolute_patch_heat_w)?,
+                num(report.system_energy_closure_w)?,
+                num(lowering.config.balance_tolerance_w)?,
                 num(lowering.config.balance_relative_tolerance)?,
             );
             let model = if let Some(bath) = &report.ambient {
@@ -149,15 +193,23 @@ fn receipt_with_storage(
             };
             (model, report.outward_heat_w, rows, extra)
         }
-        _ => return Err(bad("pointwise radiation report differs from its declared model")),
+        _ => {
+            return Err(bad(
+                "pointwise radiation report differs from its declared model",
+            ));
+        }
     };
     if rows.len() != lowering.surface_count() {
         return Err(bad("pointwise radiation omitted a declared surface"));
     }
     Ok(format!(
         "{{\"model\":\"{model}\",\"spatial_model\":\"pointwise\",\"surfaces\":[{}],\"convective_out_w\":{},\"radiative_out_w\":{},\"nonlinear_radiative_out_w\":{}{extra},\"solver\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
-        rows.join(","), num(convective_out_w)?, num(heat)?, num(heat)?,
-        json_string(solver), json_string(scope),
+        rows.join(","),
+        num(convective_out_w)?,
+        num(heat)?,
+        num(heat)?,
+        json_string(solver),
+        json_string(scope),
     ))
 }
 

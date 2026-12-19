@@ -5,7 +5,9 @@ use fs_ascent::projected_al::{
     ProjectedAlError, ProjectedAlReport, ProjectedAlStop, ProjectedAlWork,
 };
 use fs_topopt::pipeline::LoadCase;
-use fs_topopt::sdf3::design::{StressDesignCheckpoint3, StressDesignIteration3, StressDesignOptions3, StressDesignStudy3};
+use fs_topopt::sdf3::design::{
+    StressDesignCheckpoint3, StressDesignIteration3, StressDesignOptions3, StressDesignStudy3,
+};
 use fs_topopt::sdf3::stress::{StressError3, StressEvaluation3, StressMeasure3};
 
 #[path = "stress/output.rs"]
@@ -232,14 +234,31 @@ fn status(state: &State, gate: &CancelGate, expired: bool) -> &'static str {
     }
 }
 
-fn restoration_failure(error: ProjectedAlError<StressError3>, gate: &CancelGate, expired: bool) -> Failure {
-    let budget = matches!(&error, ProjectedAlError::Evaluation(
-        StressError3::PointBudget | StressError3::Invalid(EVALUATION_CAP)
-            | StressError3::Evaluation(EvaluationStop::LinearBudget { .. } | EvaluationStop::TotalBudget { .. })));
+fn restoration_failure(
+    error: ProjectedAlError<StressError3>,
+    gate: &CancelGate,
+    expired: bool,
+) -> Failure {
+    let budget = matches!(
+        &error,
+        ProjectedAlError::Evaluation(
+            StressError3::PointBudget
+                | StressError3::Invalid(EVALUATION_CAP)
+                | StressError3::Evaluation(
+                    EvaluationStop::LinearBudget { .. } | EvaluationStop::TotalBudget { .. }
+                )
+        )
+    );
     Failure {
-        code: "cli-study-sdf3-stress-restore", message: error.to_string(),
-        exit: if gate.is_requested() { exit::CANCELLED }
-            else if expired || budget { exit::BUDGET } else { exit::REFUSED },
+        code: "cli-study-sdf3-stress-restore",
+        message: error.to_string(),
+        exit: if gate.is_requested() {
+            exit::CANCELLED
+        } else if expired || budget {
+            exit::BUDGET
+        } else {
+            exit::REFUSED
+        },
     }
 }
 
@@ -254,12 +273,16 @@ fn compute_observed(
     let options = spec
         .stress
         .ok_or_else(|| fail("cli-study-sdf3-input", "missing stress optimizer"))?;
-    let prior = recovery.map_or(Spent::default(), |r| r.spent)
-        .add(SolveWork::default(), QuadratureWork3::default(), preparation_wall_s)?;
+    let prior = recovery.map_or(Spent::default(), |r| r.spent).add(
+        SolveWork::default(),
+        QuadratureWork3::default(),
+        preparation_wall_s,
+    )?;
     prior.validate(spec)?;
     let start = Instant::now();
     let poll = || {
-        if gate.is_requested() || wall_budget_exhausted(prior.wall_s, start.elapsed(), spec.wall_s) {
+        if gate.is_requested() || wall_budget_exhausted(prior.wall_s, start.elapsed(), spec.wall_s)
+        {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
@@ -303,7 +326,9 @@ fn compute_observed(
     .map_err(|e| fail("cli-study-sdf3-geometry", e.to_string()))?;
     let prepared = (|| -> std::result::Result<AdaptiveSolveSpace3, GoalRefinementError3> {
         let mut build = |grid: &Octree3, checkpoint: &mut dyn FnMut() -> ControlFlow<()>| {
-            if checkpoint().is_break() { return Err(EvaluationStop::Cancelled.into()); }
+            if checkpoint().is_break() {
+                return Err(EvaluationStop::Cancelled.into());
+            }
             loading::build_operator(spec, bounds, grid, domain, &material, &mut quadrature)
                 .map_err(GoalRefinementError3::from)
         };
@@ -317,10 +342,13 @@ fn compute_observed(
     let operator = prepared.map_err(|e| Failure {
         code: "cli-study-sdf3-geometry",
         message: e.to_string(),
-        exit: if gate.is_requested() { exit::CANCELLED }
-            else if poll().is_break() || geometry_budget(&e) || solver::setup_budget(&e) {
-                exit::BUDGET
-            } else { exit::REFUSED },
+        exit: if gate.is_requested() {
+            exit::CANCELLED
+        } else if poll().is_break() || geometry_budget(&e) || solver::setup_budget(&e) {
+            exit::BUDGET
+        } else {
+            exit::REFUSED
+        },
     })?;
     let geometry = quadrature.work();
     // Bind the physical map before gradient admission, every candidate solve,
@@ -372,15 +400,17 @@ fn compute_observed(
                 weight: law.weight,
             })
             .collect();
-        if recovery.is_none() && let Err(e) = gradient_gate(
-            &mut study,
-            &loads,
-            &raw,
-            options,
-            spec.stress_measure,
-            &mut state.audit,
-            &mut control,
-        ) {
+        if recovery.is_none()
+            && let Err(e) = gradient_gate(
+                &mut study,
+                &loads,
+                &raw,
+                options,
+                spec.stress_measure,
+                &mut state.audit,
+                &mut control,
+            )
+        {
             state.error = Some(e);
             return Ok(());
         }
@@ -395,10 +425,20 @@ fn compute_observed(
         state.optimizer_work.evaluations = 1;
         let initialized = match recovery {
             None => StressDesignStudy3::new_with_measure(
-                &mut study, &loads, &raw, remaining_options, spec.stress_measure, &mut control,
+                &mut study,
+                &loads,
+                &raw,
+                remaining_options,
+                spec.stress_measure,
+                &mut control,
             ),
             Some(recovery) => StressDesignStudy3::restore_with_measure(
-                &mut study, &loads, recovery.checkpoint.clone(), remaining_options, spec.stress_measure, &mut control,
+                &mut study,
+                &loads,
+                recovery.checkpoint.clone(),
+                remaining_options,
+                spec.stress_measure,
+                &mut control,
             ),
         };
         let mut design = match initialized {
@@ -421,8 +461,7 @@ fn compute_observed(
         {
             return Ok(());
         }
-        state.spent =
-            prior.add(design.work(), geometry, start.elapsed().as_secs_f64())?;
+        state.spent = prior.add(design.work(), geometry, start.elapsed().as_secs_f64())?;
         accepted(design.study(), &state)?;
         let updates = limit.min(spec.updates - design.optimizer_work().iterations);
         for step in 0..updates {
@@ -437,8 +476,7 @@ fn compute_observed(
                 break;
             }
             if step + 1 < updates {
-                state.spent =
-                    prior.add(design.work(), geometry, start.elapsed().as_secs_f64())?;
+                state.spent = prior.add(design.work(), geometry, start.elapsed().as_secs_f64())?;
                 accepted(design.study(), &state)?;
             }
         }
@@ -458,7 +496,12 @@ pub(super) fn drive(
     resume::drive(spec, ledger, cap, gate, None)
 }
 
-pub(super) fn resume(ledger: &Ledger, old: &Loaded, cap: Option<usize>, gate: &CancelGate) -> Result<Outcome> {
+pub(super) fn resume(
+    ledger: &Ledger,
+    old: &Loaded,
+    cap: Option<usize>,
+    gate: &CancelGate,
+) -> Result<Outcome> {
     let source = linked(ledger, &old.value, "source", "study-source")?;
     let source = std::str::from_utf8(&source)
         .map_err(|e| fail("cli-study-sdf3-stress-checkpoint", e.to_string()))?;

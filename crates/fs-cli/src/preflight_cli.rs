@@ -142,7 +142,10 @@ mod tests {
         assert_eq!(a, b);
         assert_eq!(a.exit_code, exit::SUCCESS);
         assert!(a.stderr.is_empty());
-        assert!(a.stdout.starts_with("{\"ok\":true,\"module\":\"preflight\""));
+        assert!(
+            a.stdout
+                .starts_with("{\"ok\":true,\"module\":\"preflight\"")
+        );
         assert!(a.stdout.contains("\"units\":\"bytes\""));
         assert!(a.stdout.contains("\"minimal_example\":"));
         assert_eq!(a.stdout.lines().count(), 1);
@@ -170,7 +173,10 @@ mod tests {
         ]);
         assert_eq!(out.exit_code, exit::USAGE);
         assert!(out.stdout.is_empty());
-        assert!(out.stderr.starts_with("{\"ok\":false,\"code\":\"help-schema.unknown_key\""));
+        assert!(
+            out.stderr
+                .starts_with("{\"ok\":false,\"code\":\"help-schema.unknown_key\"")
+        );
         assert!(out.stderr.contains("Did you mean 'preflight'?"));
         assert!(out.stderr.contains("\"estimate\":{\"bytes\":null}"));
         assert_eq!(out.stderr.lines().count(), 1);
@@ -183,12 +189,24 @@ mod tests {
         assert_eq!(bad_mem.exit_code, exit::BUDGET);
         assert!(bad_mem.stdout.is_empty());
         assert!(bad_mem.stderr.contains("\"ok\":false"));
-        assert!(bad_mem.stderr.contains("preflight.rule_1_1_memory_exceeded"));
-        assert!(bad_mem.stderr.contains(&(RULE_1_1_MAX_HOST_BYTES + 1).to_string()));
+        assert!(
+            bad_mem
+                .stderr
+                .contains("preflight.rule_1_1_memory_exceeded")
+        );
+        assert!(
+            bad_mem
+                .stderr
+                .contains(&(RULE_1_1_MAX_HOST_BYTES + 1).to_string())
+        );
 
         let bad_threads = run_preflight_check(1024, RULE_1_1_MAX_THREADS + 1, 60, &preflight, true);
         assert_eq!(bad_threads.exit_code, exit::BUDGET);
-        assert!(bad_threads.stderr.contains("preflight.rule_1_1_threads_exceeded"));
+        assert!(
+            bad_threads
+                .stderr
+                .contains("preflight.rule_1_1_threads_exceeded")
+        );
 
         let ok = run_preflight_check(1024, 2, 60, &preflight, true);
         assert_eq!(ok.exit_code, exit::SUCCESS);

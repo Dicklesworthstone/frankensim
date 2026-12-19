@@ -1,10 +1,11 @@
 //! Native ambient, closed and open enclosure radiation retain live source contacts.
 
 use fs_conduction::interface::temperature::TemperatureContacts;
-use fs_conduction::{ConductionProblem, SolveConfig};
-use fs_conduction::radiation::{CoupledRadiationConfig, CoupledRadiationReport,
-    GrayDiffuseEnclosure, OpenDiffuseEnclosure};
 use fs_conduction::interface::temperature::steady::enclosure::ContactEnclosureWork;
+use fs_conduction::radiation::{
+    CoupledRadiationConfig, CoupledRadiationReport, GrayDiffuseEnclosure, OpenDiffuseEnclosure,
+};
+use fs_conduction::{ConductionProblem, SolveConfig};
 use fs_conduction::{ConductionSolution, RobinFlux, ThermalBoundary};
 use fs_exec::Cx;
 
@@ -36,11 +37,14 @@ pub(super) fn solve(
         ));
     }
     if radiation.is_enclosure() {
-        return solve_enclosure(cx, prepared, problem, contacts, initial, config,
-            tolerance, max_pairs, radiation, work);
+        return solve_enclosure(
+            cx, prepared, problem, contacts, initial, config, tolerance, max_pairs, radiation, work,
+        );
     }
     if !newton::supported(prepared, config) {
-        return solve_picard(cx, problem, contacts, initial, config, tolerance, radiation, work);
+        return solve_picard(
+            cx, problem, contacts, initial, config, tolerance, radiation, work,
+        );
     }
     let accepted = contacts
         .solve_steady_newton_with_ambient_radiation(
@@ -103,36 +107,73 @@ pub(super) fn solve(
 
 #[allow(clippy::too_many_arguments)]
 fn solve_picard(
-    cx: &Cx<'_>, problem: ConductionProblem<'_>, contacts: &TemperatureContacts<'_, '_>,
-    initial: &[f64], config: &SolveConfig, tolerance: f64,
-    radiation: &LoweredRadiation, work: &mut Work,
+    cx: &Cx<'_>,
+    problem: ConductionProblem<'_>,
+    contacts: &TemperatureContacts<'_, '_>,
+    initial: &[f64],
+    config: &SolveConfig,
+    tolerance: f64,
+    radiation: &LoweredRadiation,
+    work: &mut Work,
 ) -> Result<(SolidSolution, String), SolveRefusal> {
     let (solver, coupling) = picard_controls(config.clone(), tolerance);
-    let accepted = contacts.solve_steady_with_ambient_radiation(cx, problem,
-        work.last_temperature.as_deref().unwrap_or(initial), solver, coupling,
-        &radiation.patches, radiation.config).map_err(lower)?;
+    let accepted = contacts
+        .solve_steady_with_ambient_radiation(
+            cx,
+            problem,
+            work.last_temperature.as_deref().unwrap_or(initial),
+            solver,
+            coupling,
+            &radiation.patches,
+            radiation.config,
+        )
+        .map_err(lower)?;
     // The common formatter counts the final Picard response's spatial solves.
     // Count all preceding inner responses exactly once, not merely one per
     // radiative callback; its nonlinear/Krylov counts already span those solves.
     work.record(
         earlier(accepted.thermal_responses, accepted.contact.iterations)?,
-        earlier(accepted.radiation.solid_iterations, accepted.contact.nonlinear_iterations)?,
-        earlier(accepted.radiation.krylov_iterations, accepted.contact.krylov_iterations)?,
+        earlier(
+            accepted.radiation.solid_iterations,
+            accepted.contact.nonlinear_iterations,
+        )?,
+        earlier(
+            accepted.radiation.krylov_iterations,
+            accepted.contact.krylov_iterations,
+        )?,
     )?;
-    let composition = format!(concat!(
-        ",\"ambient_radiation\":{{\"method\":\"area-mean-secant-with-bounded-contact-picard\",",
-        "\"radiation_responses\":{},\"thermal_responses\":{},\"physical_endpoint_reassembled\":true}}"),
-        accepted.radiation.iterations, accepted.thermal_responses);
-    let (solid, receipt) = finish_picard(cx, accepted.contact, tolerance, work,
-        PICARD_SCOPE, &composition)?;
-    Ok((SolidSolution::from_radiative_endpoint(solid.conduction,
-        accepted.physical_boundary, accepted.convective_robin_fluxes,
-        accepted.convective_out_w, accepted.radiation)
-        .with_radiation_thermal_responses(accepted.thermal_responses), receipt))
+    let composition = format!(
+        concat!(
+            ",\"ambient_radiation\":{{\"method\":\"area-mean-secant-with-bounded-contact-picard\",",
+            "\"radiation_responses\":{},\"thermal_responses\":{},\"physical_endpoint_reassembled\":true}}"
+        ),
+        accepted.radiation.iterations, accepted.thermal_responses
+    );
+    let (solid, receipt) = finish_picard(
+        cx,
+        accepted.contact,
+        tolerance,
+        work,
+        PICARD_SCOPE,
+        &composition,
+    )?;
+    Ok((
+        SolidSolution::from_radiative_endpoint(
+            solid.conduction,
+            accepted.physical_boundary,
+            accepted.convective_robin_fluxes,
+            accepted.convective_out_w,
+            accepted.radiation,
+        )
+        .with_radiation_thermal_responses(accepted.thermal_responses),
+        receipt,
+    ))
 }
 
 fn earlier(total: usize, last: usize) -> Result<usize, SolveRefusal> {
-    total.checked_sub(last).ok_or_else(|| bad("radiative contact work lost an earlier response"))
+    total
+        .checked_sub(last)
+        .ok_or_else(|| bad("radiative contact work lost an earlier response"))
 }
 
 enum BoundEnclosure {
@@ -142,31 +183,71 @@ enum BoundEnclosure {
 
 impl BoundEnclosure {
     #[allow(clippy::too_many_arguments)]
-    fn finish(self, conduction: ConductionSolution, radiation: CoupledRadiationReport,
-        applied_boundary: ThermalBoundary, convection: Vec<RobinFlux>, convective_out_w: f64,
-        work: ContactEnclosureWork, tolerance: f64,
+    fn finish(
+        self,
+        conduction: ConductionSolution,
+        radiation: CoupledRadiationReport,
+        applied_boundary: ThermalBoundary,
+        convection: Vec<RobinFlux>,
+        convective_out_w: f64,
+        work: ContactEnclosureWork,
+        tolerance: f64,
     ) -> Result<SolidSolution, SolveRefusal> {
         match self {
-            Self::Closed(model) => SolidSolution::from_contact_enclosure(conduction, model,
-                radiation, applied_boundary, convection, convective_out_w, work, tolerance),
-            Self::Open(model, ambient) => SolidSolution::from_contact_open_enclosure(conduction,
-                model, ambient, radiation, applied_boundary, convection, convective_out_w, work, tolerance),
-        }.map_err(lower)
+            Self::Closed(model) => SolidSolution::from_contact_enclosure(
+                conduction,
+                model,
+                radiation,
+                applied_boundary,
+                convection,
+                convective_out_w,
+                work,
+                tolerance,
+            ),
+            Self::Open(model, ambient) => SolidSolution::from_contact_open_enclosure(
+                conduction,
+                model,
+                ambient,
+                radiation,
+                applied_boundary,
+                convection,
+                convective_out_w,
+                work,
+                tolerance,
+            ),
+        }
+        .map_err(lower)
     }
 }
 
 #[allow(clippy::too_many_arguments)]
 fn solve_enclosure(
-    cx: &Cx<'_>, prepared: &Prepared, problem: ConductionProblem<'_>,
-    contacts: &TemperatureContacts<'_, '_>, initial: &[f64], config: &SolveConfig,
-    tolerance: f64, max_pairs: usize, radiation: &LoweredRadiation, work: &mut Work,
+    cx: &Cx<'_>,
+    prepared: &Prepared,
+    problem: ConductionProblem<'_>,
+    contacts: &TemperatureContacts<'_, '_>,
+    initial: &[f64],
+    config: &SolveConfig,
+    tolerance: f64,
+    max_pairs: usize,
+    radiation: &LoweredRadiation,
+    work: &mut Work,
 ) -> Result<(SolidSolution, String), SolveRefusal> {
     let model = if let Some(ambient) = radiation.open_ambient_temperature_k() {
-        BoundEnclosure::Open(radiation.bind_open_enclosure(cx, problem).map_err(lower)?
-            .ok_or_else(|| bad("live contact enclosure lost its open model"))?, ambient)
+        BoundEnclosure::Open(
+            radiation
+                .bind_open_enclosure(cx, problem)
+                .map_err(lower)?
+                .ok_or_else(|| bad("live contact enclosure lost its open model"))?,
+            ambient,
+        )
     } else {
-        BoundEnclosure::Closed(radiation.bind_enclosure(cx, problem).map_err(lower)?
-            .ok_or_else(|| bad("live contact enclosure lost its closed model"))?)
+        BoundEnclosure::Closed(
+            radiation
+                .bind_enclosure(cx, problem)
+                .map_err(lower)?
+                .ok_or_else(|| bad("live contact enclosure lost its closed model"))?,
+        )
     };
     let coupling = CoupledRadiationConfig {
         max_iterations: radiation.config.max_iterations,
@@ -178,48 +259,124 @@ fn solve_enclosure(
     if newton::supported(prepared, config) {
         let solver = newton::controls(config, tolerance, max_pairs, initial.len())?;
         let accepted = match &model {
-            BoundEnclosure::Closed(model) => contacts.solve_steady_newton_with_gray_diffuse_enclosure(
-                cx, problem, initial, solver, model, coupling),
-            BoundEnclosure::Open(model, ambient) => contacts.solve_steady_newton_with_open_gray_diffuse_enclosure(
-                cx, problem, initial, solver, model, *ambient, coupling),
-        }.map_err(lower)?;
-        let last_krylov = accepted.contact.newton.history.iter().try_fold(0usize, |n, row|
-            n.checked_add(row.linear_iterations).ok_or_else(|| bad("enclosure Krylov work overflowed")))?;
-        work.record(earlier(accepted.work.thermal_responses, 1)?,
-            earlier(accepted.work.nonlinear_iterations, accepted.contact.newton.iterations)?,
-            earlier(accepted.work.krylov_iterations, last_krylov)?)?;
-        let composition = format!(concat!(
-            ",\"enclosure_radiation\":{{\"method\":\"area-mean-radiosity-with-complete-contact-newton\",",
-            "\"radiation_responses\":{},\"thermal_responses\":{},\"residual_evaluations\":{},",
-            "\"jacobian_assemblies\":{},\"physical_endpoint_reassembled\":true}}"),
-            accepted.radiation.iterations + 1, accepted.work.thermal_responses,
-            accepted.work.residual_evaluations, accepted.work.jacobian_assemblies);
-        let (solid, receipt) = newton::finish(cx, problem, accepted.contact, tolerance,
-            work, ENCLOSURE_SCOPE, &composition)?;
-        let solid = model.finish(solid.conduction,
-            accepted.radiation, accepted.applied_boundary, accepted.convective_robin_fluxes,
-            accepted.convective_out_w, accepted.work, radiation.config.balance_tolerance_w)?;
+            BoundEnclosure::Closed(model) => contacts
+                .solve_steady_newton_with_gray_diffuse_enclosure(
+                    cx, problem, initial, solver, model, coupling,
+                ),
+            BoundEnclosure::Open(model, ambient) => contacts
+                .solve_steady_newton_with_open_gray_diffuse_enclosure(
+                    cx, problem, initial, solver, model, *ambient, coupling,
+                ),
+        }
+        .map_err(lower)?;
+        let last_krylov = accepted
+            .contact
+            .newton
+            .history
+            .iter()
+            .try_fold(0usize, |n, row| {
+                n.checked_add(row.linear_iterations)
+                    .ok_or_else(|| bad("enclosure Krylov work overflowed"))
+            })?;
+        work.record(
+            earlier(accepted.work.thermal_responses, 1)?,
+            earlier(
+                accepted.work.nonlinear_iterations,
+                accepted.contact.newton.iterations,
+            )?,
+            earlier(accepted.work.krylov_iterations, last_krylov)?,
+        )?;
+        let composition = format!(
+            concat!(
+                ",\"enclosure_radiation\":{{\"method\":\"area-mean-radiosity-with-complete-contact-newton\",",
+                "\"radiation_responses\":{},\"thermal_responses\":{},\"residual_evaluations\":{},",
+                "\"jacobian_assemblies\":{},\"physical_endpoint_reassembled\":true}}"
+            ),
+            accepted.radiation.iterations + 1,
+            accepted.work.thermal_responses,
+            accepted.work.residual_evaluations,
+            accepted.work.jacobian_assemblies
+        );
+        let (solid, receipt) = newton::finish(
+            cx,
+            problem,
+            accepted.contact,
+            tolerance,
+            work,
+            ENCLOSURE_SCOPE,
+            &composition,
+        )?;
+        let solid = model.finish(
+            solid.conduction,
+            accepted.radiation,
+            accepted.applied_boundary,
+            accepted.convective_robin_fluxes,
+            accepted.convective_out_w,
+            accepted.work,
+            radiation.config.balance_tolerance_w,
+        )?;
         Ok((solid, receipt))
     } else {
         let (solver, contacts_config) = picard_controls(config.clone(), tolerance);
         let accepted = match &model {
             BoundEnclosure::Closed(model) => contacts.solve_steady_with_gray_diffuse_enclosure(
-                cx, problem, initial, solver, contacts_config, model, coupling),
-            BoundEnclosure::Open(model, ambient) => contacts.solve_steady_with_open_gray_diffuse_enclosure(
-                cx, problem, initial, solver, contacts_config, model, *ambient, coupling),
-        }.map_err(lower)?;
-        work.record(earlier(accepted.work.thermal_responses, accepted.contact.iterations)?,
-            earlier(accepted.work.nonlinear_iterations, accepted.contact.nonlinear_iterations)?,
-            earlier(accepted.work.krylov_iterations, accepted.contact.krylov_iterations)?)?;
-        let composition = format!(concat!(
-            ",\"enclosure_radiation\":{{\"method\":\"area-mean-radiosity-with-bounded-contact-picard\",",
-            "\"radiation_responses\":{},\"thermal_responses\":{},\"physical_endpoint_reassembled\":true}}"),
-            accepted.radiation.iterations + 1, accepted.work.thermal_responses);
-        let (solid, receipt) = finish_picard(cx, accepted.contact, tolerance, work,
-            ENCLOSURE_SCOPE, &composition)?;
-        let solid = model.finish(solid.conduction,
-            accepted.radiation, accepted.applied_boundary, accepted.convective_robin_fluxes,
-            accepted.convective_out_w, accepted.work, radiation.config.balance_tolerance_w)?;
+                cx,
+                problem,
+                initial,
+                solver,
+                contacts_config,
+                model,
+                coupling,
+            ),
+            BoundEnclosure::Open(model, ambient) => contacts
+                .solve_steady_with_open_gray_diffuse_enclosure(
+                    cx,
+                    problem,
+                    initial,
+                    solver,
+                    contacts_config,
+                    model,
+                    *ambient,
+                    coupling,
+                ),
+        }
+        .map_err(lower)?;
+        work.record(
+            earlier(accepted.work.thermal_responses, accepted.contact.iterations)?,
+            earlier(
+                accepted.work.nonlinear_iterations,
+                accepted.contact.nonlinear_iterations,
+            )?,
+            earlier(
+                accepted.work.krylov_iterations,
+                accepted.contact.krylov_iterations,
+            )?,
+        )?;
+        let composition = format!(
+            concat!(
+                ",\"enclosure_radiation\":{{\"method\":\"area-mean-radiosity-with-bounded-contact-picard\",",
+                "\"radiation_responses\":{},\"thermal_responses\":{},\"physical_endpoint_reassembled\":true}}"
+            ),
+            accepted.radiation.iterations + 1,
+            accepted.work.thermal_responses
+        );
+        let (solid, receipt) = finish_picard(
+            cx,
+            accepted.contact,
+            tolerance,
+            work,
+            ENCLOSURE_SCOPE,
+            &composition,
+        )?;
+        let solid = model.finish(
+            solid.conduction,
+            accepted.radiation,
+            accepted.applied_boundary,
+            accepted.convective_robin_fluxes,
+            accepted.convective_out_w,
+            accepted.work,
+            radiation.config.balance_tolerance_w,
+        )?;
         Ok((solid, receipt))
     }
 }

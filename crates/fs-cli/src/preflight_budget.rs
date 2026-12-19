@@ -542,8 +542,7 @@ impl PreflightLossMatrix {
         let loss_suggest = p_within * self.coarser_rung_advisory
             + p_border * self.coarser_rung_advisory
             + p_exceed * (0.85 * self.host_oom_crash);
-        let loss_refuse =
-            (p_within + p_border) * self.false_refusal + p_exceed * self.clean_admit;
+        let loss_refuse = (p_within + p_border) * self.false_refusal + p_exceed * self.clean_admit;
 
         let (action, best_loss) = if state == PreflightState::OomOrTimeout
             || (loss_refuse <= loss_admit && loss_refuse <= loss_suggest)
@@ -1087,7 +1086,9 @@ pub fn evaluate_preflight(
     let target_idx = if ram_ratio >= wall_ratio {
         dominant_ram_idx
     } else {
-        bottleneck_idx.or_else(|| tune_order.first().copied()).or(dominant_ram_idx)
+        bottleneck_idx
+            .or_else(|| tune_order.first().copied())
+            .or(dominant_ram_idx)
     };
     let recommended_max_dof = target_idx.map(|idx| {
         let st = &pipeline.stages[idx];
@@ -1103,20 +1104,23 @@ pub fn evaluate_preflight(
     });
 
     // Cross-check with HostPreflight when admitted without owner override.
-    let host_admission = if action != PreflightAction::RefusePreflight
-        && config.owner_override.is_none()
-    {
-        let host = match config.os_probe {
-            Some(probe) => HostPreflight::with_probe(probe),
-            None => HostPreflight::from_host(),
-        };
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        let req_wall_s = (predicted_wall_ms / 1000.0).ceil().max(1.0) as u64;
-        host.check_request(predicted_peak_ram_bytes, predicted_peak_cores.max(1), req_wall_s)
+    let host_admission =
+        if action != PreflightAction::RefusePreflight && config.owner_override.is_none() {
+            let host = match config.os_probe {
+                Some(probe) => HostPreflight::with_probe(probe),
+                None => HostPreflight::from_host(),
+            };
+            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+            let req_wall_s = (predicted_wall_ms / 1000.0).ceil().max(1.0) as u64;
+            host.check_request(
+                predicted_peak_ram_bytes,
+                predicted_peak_cores.max(1),
+                req_wall_s,
+            )
             .ok()
-    } else {
-        None
-    };
+        } else {
+            None
+        };
 
     let preflight_eval_ms = started.elapsed().as_secs_f64() * 1000.0;
     let report = PreflightReport {
@@ -1585,12 +1589,16 @@ pub(crate) fn check_assembly_preflight(
     let pipe = pipeline_for_assembly(admitted, analysis);
     let cfg = PreflightConfig::default();
     match evaluate_preflight(&pipe, &cfg) {
-        PreflightVerdict::Admitted(report)
-        | PreflightVerdict::ShadowAllowed { report, .. } => Ok(report),
+        PreflightVerdict::Admitted(report) | PreflightVerdict::ShadowAllowed { report, .. } => {
+            Ok(report)
+        }
         PreflightVerdict::Refused { refusal, .. } => Err(crate::stage_driver::staged_refusal(
             "cli-solve-budget",
             "admit",
-            format!("tropical pre-flight refused: {} ({})", refusal.message, refusal.code),
+            format!(
+                "tropical pre-flight refused: {} ({})",
+                refusal.message, refusal.code
+            ),
             refusal.fix,
         )),
     }
@@ -1616,7 +1624,10 @@ mod tests {
         let pipe = pipeline_for_bem_acoustic("vibraphone-lc4-bem-39k", 39_000, 64, 8);
         let verdict = evaluate_preflight(&pipe, &test_config(PreflightMode::Enforce));
 
-        assert!(!verdict.is_allowed(), "65+ GiB BEM scene MUST be refused pre-flight");
+        assert!(
+            !verdict.is_allowed(),
+            "65+ GiB BEM scene MUST be refused pre-flight"
+        );
         let refusal = verdict.refusal().expect("refusal receipt");
         assert_eq!(refusal.code, "preflight.rule_1_1_memory_exceeded");
         assert!(refusal.message.contains("bem-impedance-lu"));
@@ -1634,7 +1645,9 @@ mod tests {
             report.preflight_eval_ms
         );
         assert!(
-            report.recommended_max_dof.is_some_and(|d| d > 0 && d < 39_000),
+            report
+                .recommended_max_dof
+                .is_some_and(|d| d > 0 && d < 39_000),
             "must compute a concrete fitting DOF recommendation, got {:?}",
             report.recommended_max_dof
         );
@@ -1647,7 +1660,13 @@ mod tests {
     fn over_3600s_wall_scene_refuses_and_identifies_unique_bottleneck() {
         // Low RAM (~256 MiB) but huge step count so wall time exceeds 3600 s!
         let mut pipe = PreflightPipeline::new("long-transient-cht");
-        let s0 = pipe.push_stage(PipelineStage::new("init", SolverFamily::LbmFluid, 100_000, 10, 4));
+        let s0 = pipe.push_stage(PipelineStage::new(
+            "init",
+            SolverFamily::LbmFluid,
+            100_000,
+            10,
+            4,
+        ));
         let s1 = pipe.push_stage(PipelineStage::new(
             "run-marathonic-cht",
             SolverFamily::VoxelCht,
@@ -1682,23 +1701,56 @@ mod tests {
         // Sequential chain of two 9 GiB voxel stages -> peak RAM is 9 GiB (ADMITS!).
         // 24_000_000 cells * 384 B ≈ 8.58 GiB each.
         let mut seq = PreflightPipeline::new("sequential-two-stage");
-        let a = seq.push_stage(PipelineStage::new("stage-a", SolverFamily::VoxelCht, 24_000_000, 10, 4));
-        let b = seq.push_stage(PipelineStage::new("stage-b", SolverFamily::VoxelCht, 24_000_000, 10, 4));
+        let a = seq.push_stage(PipelineStage::new(
+            "stage-a",
+            SolverFamily::VoxelCht,
+            24_000_000,
+            10,
+            4,
+        ));
+        let b = seq.push_stage(PipelineStage::new(
+            "stage-b",
+            SolverFamily::VoxelCht,
+            24_000_000,
+            10,
+            4,
+        ));
         seq.add_edge(a, b);
 
         let v_seq = evaluate_preflight(&seq, &test_config(PreflightMode::Enforce));
-        assert!(v_seq.is_allowed(), "sequential 9 GiB + 9 GiB should peak at 9 GiB and admit");
+        assert!(
+            v_seq.is_allowed(),
+            "sequential 9 GiB + 9 GiB should peak at 9 GiB and admit"
+        );
         let r_seq = v_seq.report().unwrap();
         assert_eq!(r_seq.predicted_peak_cores, 4);
         assert!(r_seq.predicted_peak_ram_bytes < 10 * 1024 * 1024 * 1024);
 
         // Same two stages in PARALLEL (no edge) -> 17.2 GiB concurrent RAM & 8 cores (REFUSES!).
         let mut par = PreflightPipeline::new("parallel-two-stage");
-        par.push_stage(PipelineStage::new("branch-a", SolverFamily::VoxelCht, 24_000_000, 10, 4));
-        par.push_stage(PipelineStage::new("branch-b", SolverFamily::VoxelCht, 24_000_000, 10, 4));
+        par.push_stage(PipelineStage::new(
+            "branch-a",
+            SolverFamily::VoxelCht,
+            24_000_000,
+            10,
+            4,
+        ));
+        par.push_stage(PipelineStage::new(
+            "branch-b",
+            SolverFamily::VoxelCht,
+            24_000_000,
+            10,
+            4,
+        ));
         let v_par = evaluate_preflight(&par, &test_config(PreflightMode::Enforce));
-        assert!(!v_par.is_allowed(), "parallel 9 GiB || 9 GiB exceeds 16 GiB ceiling");
-        assert_eq!(v_par.refusal().unwrap().code, "preflight.rule_1_1_memory_exceeded");
+        assert!(
+            !v_par.is_allowed(),
+            "parallel 9 GiB || 9 GiB exceeds 16 GiB ceiling"
+        );
+        assert_eq!(
+            v_par.refusal().unwrap().code,
+            "preflight.rule_1_1_memory_exceeded"
+        );
         let r_par = v_par.report().unwrap();
         assert_eq!(r_par.predicted_peak_cores, 8);
         assert!(r_par.predicted_peak_ram_bytes > RULE_1_1_MAX_HOST_BYTES);
@@ -1707,34 +1759,73 @@ mod tests {
     #[test]
     fn parallel_cores_above_rule_1_1_eight_cores_refuse() {
         let mut pipe = PreflightPipeline::new("too-many-cores");
-        pipe.push_stage(PipelineStage::new("branch-a", SolverFamily::AssemblySystem, 16, 10, 5));
-        pipe.push_stage(PipelineStage::new("branch-b", SolverFamily::AssemblySystem, 16, 10, 5));
+        pipe.push_stage(PipelineStage::new(
+            "branch-a",
+            SolverFamily::AssemblySystem,
+            16,
+            10,
+            5,
+        ));
+        pipe.push_stage(PipelineStage::new(
+            "branch-b",
+            SolverFamily::AssemblySystem,
+            16,
+            10,
+            5,
+        ));
         let verdict = evaluate_preflight(&pipe, &test_config(PreflightMode::Enforce));
         assert!(!verdict.is_allowed());
-        assert_eq!(verdict.refusal().unwrap().code, "preflight.rule_1_1_threads_exceeded");
+        assert_eq!(
+            verdict.refusal().unwrap().code,
+            "preflight.rule_1_1_threads_exceeded"
+        );
         assert_eq!(verdict.report().unwrap().predicted_peak_cores, 10);
     }
 
     #[test]
     fn cyclic_dag_fails_closed_via_tropical_error_cyclic() {
         let mut pipe = PreflightPipeline::new("cyclic-dag");
-        let a = pipe.push_stage(PipelineStage::new("a", SolverFamily::AssemblySystem, 10, 10, 1));
-        let b = pipe.push_stage(PipelineStage::new("b", SolverFamily::AssemblySystem, 10, 10, 1));
+        let a = pipe.push_stage(PipelineStage::new(
+            "a",
+            SolverFamily::AssemblySystem,
+            10,
+            10,
+            1,
+        ));
+        let b = pipe.push_stage(PipelineStage::new(
+            "b",
+            SolverFamily::AssemblySystem,
+            10,
+            10,
+            1,
+        ));
         pipe.add_edge(a, b);
         pipe.add_edge(b, a);
 
         let verdict = evaluate_preflight(&pipe, &test_config(PreflightMode::Enforce));
         assert!(!verdict.is_allowed());
-        assert_eq!(verdict.refusal().unwrap().code, "preflight.tropical_cyclic_dag");
+        assert_eq!(
+            verdict.refusal().unwrap().code,
+            "preflight.tropical_cyclic_dag"
+        );
     }
 
     #[test]
     fn missing_resource_curve_fails_closed() {
         let mut pipe = PreflightPipeline::new("unknown-family");
-        pipe.push_stage(PipelineStage::new("mystery", SolverFamily::Unknown, 10, 10, 1));
+        pipe.push_stage(PipelineStage::new(
+            "mystery",
+            SolverFamily::Unknown,
+            10,
+            10,
+            1,
+        ));
         let verdict = evaluate_preflight(&pipe, &test_config(PreflightMode::Enforce));
         assert!(!verdict.is_allowed());
-        assert_eq!(verdict.refusal().unwrap().code, "preflight.missing_resource_curve");
+        assert_eq!(
+            verdict.refusal().unwrap().code,
+            "preflight.missing_resource_curve"
+        );
     }
 
     #[test]
@@ -1765,7 +1856,10 @@ mod tests {
 
         let verdict = evaluate_preflight(&pipe, &test_config(PreflightMode::Enforce));
         assert!(!verdict.is_allowed());
-        assert_eq!(verdict.refusal().unwrap().code, "preflight.rule_1_1_wall_exceeded");
+        assert_eq!(
+            verdict.refusal().unwrap().code,
+            "preflight.rule_1_1_wall_exceeded"
+        );
         let report = verdict.report().unwrap();
         let lambda = report.multirate_cycle_mean_ms.expect("tropical eigenvalue");
         assert!((lambda - 300.0).abs() < 1e-9);
@@ -1795,7 +1889,10 @@ mod tests {
         });
         let bad = evaluate_preflight(&pipe, &bad_cfg);
         assert!(!bad.is_allowed());
-        assert_eq!(bad.refusal().unwrap().code, "preflight.invalid_owner_override");
+        assert_eq!(
+            bad.refusal().unwrap().code,
+            "preflight.invalid_owner_override"
+        );
 
         // Valid written OwnerBudgetOverride admits and records BLAKE3 digest.
         let mut good_cfg = test_config(PreflightMode::Enforce);

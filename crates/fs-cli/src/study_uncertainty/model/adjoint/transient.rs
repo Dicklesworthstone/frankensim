@@ -30,25 +30,39 @@ pub(super) fn policy(spec: &ProjectSpec) -> Option<&ConductionTransient> {
 // Our authored coordinate scales the immutable original capacities, so the
 // chain rule is dJ/dscale = native_normalized_derivative / actual_scale.
 fn capacity_scale_coefficient(
-    report: &J, original: &ProjectSpec, sampled: &ProjectSpec, scale: f64,
+    report: &J,
+    original: &ProjectSpec,
+    sampled: &ProjectSpec,
+    scale: f64,
 ) -> Result<f64> {
     let old = policy(original).ok_or_else(|| invalid("missing original constant storage"))?;
     let actual = policy(sampled).ok_or_else(|| invalid("missing sampled constant storage"))?;
-    if !scale.is_finite() || scale <= 0.0 || old.enthalpy.is_some() || actual.enthalpy.is_some()
-        || old.capacities.is_empty() || old.capacities.len() != actual.capacities.len()
+    if !scale.is_finite()
+        || scale <= 0.0
+        || old.enthalpy.is_some()
+        || actual.enthalpy.is_some()
+        || old.capacities.is_empty()
+        || old.capacities.len() != actual.capacities.len()
     {
-        return Err(invalid("capacity scale lost its original positive constant-storage family"));
+        return Err(invalid(
+            "capacity scale lost its original positive constant-storage family",
+        ));
     }
     for (old, actual) in old.capacities.iter().zip(&actual.capacities) {
         let expected = old.volumetric_heat_capacity.value * scale;
-        if old.region != actual.region || old.source != actual.source
+        if old.region != actual.region
+            || old.source != actual.source
             || old.volumetric_heat_capacity.dims != fs_project::spec::dims::VOLUMETRIC_HEAT_CAPACITY
             || actual.volumetric_heat_capacity.dims != old.volumetric_heat_capacity.dims
-            || !old.volumetric_heat_capacity.value.is_finite() || old.volumetric_heat_capacity.value <= 0.0
-            || !expected.is_finite() || expected <= 0.0
+            || !old.volumetric_heat_capacity.value.is_finite()
+            || old.volumetric_heat_capacity.value <= 0.0
+            || !expected.is_finite()
+            || expected <= 0.0
             || actual.volumetric_heat_capacity.value.to_bits() != expected.to_bits()
         {
-            return Err(invalid("sampled capacities differ from their original declarations times the calibration scale"));
+            return Err(invalid(
+                "sampled capacities differ from their original declarations times the calibration scale",
+            ));
         }
     }
     let normalized = number(report, "dtemperature_dcapacity_multiplier_k")?;
@@ -69,37 +83,76 @@ fn admit_controls(spec: &ProjectSpec, parameters: &[UniformParameter]) -> Result
     for parameter in parameters.iter().filter(|p| p.low != p.high) {
         let supported = match parameter.target {
             Target::Power => setup.regions.iter().any(|r| r.region == parameter.entity),
-            Target::PowerScheduleScale => time.power_schedules.iter()
-                .filter(|row| row.region == parameter.entity).count() == 1
-                && setup.regions.iter().any(|row| row.region == parameter.entity),
-            Target::InitialTemperature => parameter.entity == "initial-state"
-                && time.enthalpy.is_none()
-                && matches!(time.initial_temperature, fs_project::TransientInitialTemperature::Uniform(_)),
-            Target::InitialSpecificEnthalpy => time.initial_temperature
-                == fs_project::TransientInitialTemperature::FromRegionalEnthalpy
-                && time.enthalpy.as_ref().is_some_and(|storage| storage.materials.iter()
-                    .filter(|row| row.region == parameter.entity).count() == 1),
-            Target::ThermalCapacityScale => parameter.entity == "thermal-storage"
-                && time.enthalpy.is_none() && !time.capacities.is_empty(),
-            Target::EnthalpyReferenceDensity => time.enthalpy.as_ref().is_some_and(|storage|
-                storage.materials.iter().filter(|row| row.region == parameter.entity).count() == 1),
+            Target::PowerScheduleScale => {
+                time.power_schedules
+                    .iter()
+                    .filter(|row| row.region == parameter.entity)
+                    .count()
+                    == 1
+                    && setup
+                        .regions
+                        .iter()
+                        .any(|row| row.region == parameter.entity)
+            }
+            Target::InitialTemperature => {
+                parameter.entity == "initial-state"
+                    && time.enthalpy.is_none()
+                    && matches!(
+                        time.initial_temperature,
+                        fs_project::TransientInitialTemperature::Uniform(_)
+                    )
+            }
+            Target::InitialSpecificEnthalpy => {
+                time.initial_temperature
+                    == fs_project::TransientInitialTemperature::FromRegionalEnthalpy
+                    && time.enthalpy.as_ref().is_some_and(|storage| {
+                        storage
+                            .materials
+                            .iter()
+                            .filter(|row| row.region == parameter.entity)
+                            .count()
+                            == 1
+                    })
+            }
+            Target::ThermalCapacityScale => {
+                parameter.entity == "thermal-storage"
+                    && time.enthalpy.is_none()
+                    && !time.capacities.is_empty()
+            }
+            Target::EnthalpyReferenceDensity => time.enthalpy.as_ref().is_some_and(|storage| {
+                storage
+                    .materials
+                    .iter()
+                    .filter(|row| row.region == parameter.entity)
+                    .count()
+                    == 1
+            }),
             Target::ConvectionCoefficient | Target::ConvectionTemperature => true,
             Target::AirInletTemperature
             | Target::FanSpeedRatio
             | Target::NaturalConvectionAmbient
             | Target::RadiationReservoirTemperature => true,
-            Target::FixedTemperature | Target::HeatFlux => setup.boundaries.iter().any(|boundary| {
-                boundary.target == parameter.entity && matches!(
-                    (&boundary.condition, parameter.target),
-                    (ThermalBoundaryCondition::FixedTemperature { .. }, Target::FixedTemperature)
-                        | (ThermalBoundaryCondition::HeatFlux { .. }, Target::HeatFlux)
-                )
-            }),
+            Target::FixedTemperature | Target::HeatFlux => {
+                setup.boundaries.iter().any(|boundary| {
+                    boundary.target == parameter.entity
+                        && matches!(
+                            (&boundary.condition, parameter.target),
+                            (
+                                ThermalBoundaryCondition::FixedTemperature { .. },
+                                Target::FixedTemperature
+                            ) | (ThermalBoundaryCondition::HeatFlux { .. }, Target::HeatFlux)
+                        )
+                })
+            }
             Target::ContactPressure
             | Target::ContactThickness
             | Target::ContactGap
-            | Target::ContactTorque => spec.interface_cards.as_deref().unwrap_or(&[])
-                .iter().any(|binding| binding.interface == parameter.entity),
+            | Target::ContactTorque => spec
+                .interface_cards
+                .as_deref()
+                .unwrap_or(&[])
+                .iter()
+                .any(|binding| binding.interface == parameter.entity),
         };
         if !supported {
             return Err(invalid(format!(
@@ -114,13 +167,19 @@ fn admit_controls(spec: &ProjectSpec, parameters: &[UniformParameter]) -> Result
 /// Preserve report intent and storage physics; do not replace a peak request
 /// with a different objective or add a conflicting second adjoint.
 pub(super) fn configure(
-    spec: &mut ProjectSpec, parameters: &[UniformParameter], sampled_peak: bool,
+    spec: &mut ProjectSpec,
+    parameters: &[UniformParameter],
+    sampled_peak: bool,
 ) -> Result<()> {
     admit_controls(spec, parameters)?;
-    let (ordinary, material) = if sampled_peak { (PEAK, PEAK_MATERIAL) }
-        else { (FINAL, FINAL_MATERIAL) };
-    let needs_contacts = parameters.iter()
-        .any(|parameter| parameter.target.contact_axis().is_some() && parameter.low != parameter.high);
+    let (ordinary, material) = if sampled_peak {
+        (PEAK, PEAK_MATERIAL)
+    } else {
+        (FINAL, FINAL_MATERIAL)
+    };
+    let needs_contacts = parameters.iter().any(|parameter| {
+        parameter.target.contact_axis().is_some() && parameter.low != parameter.high
+    });
     let outputs = spec.outputs.as_deref().unwrap_or(&[]);
     let requests: Vec<_> = outputs
         .iter()
@@ -162,7 +221,9 @@ pub(super) fn configure(
         // Keep the selected functional while explicitly admitting the
         // material contractions and their work on the same native trajectory.
         for output in spec.outputs.iter_mut().flatten() {
-            if output.name == ordinary { output.name = material.into(); }
+            if output.name == ordinary {
+                output.name = material.into();
+            }
         }
     }
     Ok(())
@@ -198,30 +259,48 @@ fn family<'a>(report: &'a J, name: &str) -> Result<&'a J> {
 }
 
 fn radiation_reservoir(
-    report: &J, spec: &ProjectSpec, entity: &str, prefix_steps: usize,
+    report: &J,
+    spec: &ProjectSpec,
+    entity: &str,
+    prefix_steps: usize,
 ) -> Result<f64> {
     let controls = family(report, "radiation")?;
-    let setup = spec.cooling.as_ref().and_then(|cooling| cooling.conduction.as_ref())
+    let setup = spec
+        .cooling
+        .as_ref()
+        .and_then(|cooling| cooling.conduction.as_ref())
         .ok_or_else(|| invalid("missing sampled radiation setup"))?;
     if let Some(enclosure) = &setup.enclosure_radiation {
-        let temperature = enclosure.ambient_temperature
+        let temperature = enclosure
+            .ambient_temperature
             .ok_or_else(|| invalid("closed enclosure has no shared radiative bath control"))?;
-        if setup.radiation.is_some() || entity != "enclosure-environment"
+        if setup.radiation.is_some()
+            || entity != "enclosure-environment"
             || enclosure.spatial_model != Some(fs_project::RadiationSpatialModel::Pointwise)
-            || !setup.transient.as_ref().is_some_and(|time| time.enthalpy.is_some())
-            || controls.str_field("method") != Some("complete-pointwise-p1-open-gray-diffuse-enthalpy-tangent")
+            || !setup
+                .transient
+                .as_ref()
+                .is_some_and(|time| time.enthalpy.is_some())
+            || controls.str_field("method")
+                != Some("complete-pointwise-p1-open-gray-diffuse-enthalpy-tangent")
             || controls.f64_field("control_steps") != Some(prefix_steps as f64)
         {
-            return Err(invalid("shared enclosure bath requires its complete pointwise enthalpy control over the selected prefix"));
+            return Err(invalid(
+                "shared enclosure bath requires its complete pointwise enthalpy control over the selected prefix",
+            ));
         }
         let bath = family(controls, "black_environment")?;
         if number(bath, "temperature_k")?.to_bits() != temperature.value.to_bits() {
-            return Err(invalid("shared radiation bath differs from its sampled physical temperature"));
+            return Err(invalid(
+                "shared radiation bath differs from its sampled physical temperature",
+            ));
         }
         number(bath, "dtemperature_dambient_temperature_k_per_k")
     } else {
-        number(named(controls, "surfaces", "name", entity)?,
-            "dtemperature_dreservoir_temperature_k_per_k")
+        number(
+            named(controls, "surfaces", "name", entity)?,
+            "dtemperature_dreservoir_temperature_k_per_k",
+        )
     }
 }
 
@@ -229,17 +308,27 @@ fn radiation_reservoir(
 // Require the producer to identify that distinction before using its h bar;
 // an ordinary frozen-reference row is not evidence for a scheduled trajectory.
 fn bind_convection_history(
-    row: &J, spec: &ProjectSpec, entity: &str, target: Target,
+    row: &J,
+    spec: &ProjectSpec,
+    entity: &str,
+    target: Target,
 ) -> Result<()> {
-    let scheduled = policy(spec).is_some_and(|time| time.boundary_schedules.iter().any(|history|
-        history.target == entity
-            && history.kind == fs_project::TransientBoundaryTarget::ConvectionTemperature));
+    let scheduled = policy(spec).is_some_and(|time| {
+        time.boundary_schedules.iter().any(|history| {
+            history.target == entity
+                && history.kind == fs_project::TransientBoundaryTarget::ConvectionTemperature
+        })
+    });
     if scheduled && target == Target::ConvectionTemperature {
-        return Err(invalid("the declared boundary history replaces this static reference-temperature coordinate"));
+        return Err(invalid(
+            "the declared boundary history replaces this static reference-temperature coordinate",
+        ));
     }
     match (scheduled, row.get("reference_history_held_fixed")) {
         (false, None) | (true, Some(J::Bool(true))) => Ok(()),
-        _ => Err(invalid("convection derivative does not retain the declared reference-temperature history")),
+        _ => Err(invalid(
+            "convection derivative does not retain the declared reference-temperature history",
+        )),
     }
 }
 
@@ -256,36 +345,56 @@ fn enthalpy_convection(
     let controls = family(report, "prescribed_convection")?;
     if controls.f64_field("control_steps") != Some(fine_steps as f64)
         || controls.str_field("parameter_scope")
-            != Some("independent-original-reference-and-positive-coefficient-held-throughout-selected-trajectory")
+            != Some(
+                "independent-original-reference-and-positive-coefficient-held-throughout-selected-trajectory",
+            )
     {
-        return Err(invalid("prescribed-convection controls do not span the final trajectory"));
+        return Err(invalid(
+            "prescribed-convection controls do not span the final trajectory",
+        ));
     }
     let row = named(controls, "boundaries", "target", entity)?;
     bind_convection_history(row, spec, entity, target)?;
-    let setup = spec.cooling.as_ref().and_then(|cooling| cooling.conduction.as_ref())
+    let setup = spec
+        .cooling
+        .as_ref()
+        .and_then(|cooling| cooling.conduction.as_ref())
         .ok_or_else(|| invalid("missing sampled prescribed-convection setup"))?;
-    let mut laws = setup.boundaries.iter().filter_map(|boundary| {
-        match &boundary.condition {
-            ThermalBoundaryCondition::Convection { coefficient, reference_temperature }
-                if boundary.target == entity => Some((coefficient.value, reference_temperature.value)),
+    let mut laws = setup
+        .boundaries
+        .iter()
+        .filter_map(|boundary| match &boundary.condition {
+            ThermalBoundaryCondition::Convection {
+                coefficient,
+                reference_temperature,
+            } if boundary.target == entity => {
+                Some((coefficient.value, reference_temperature.value))
+            }
             _ => None,
-        }
-    });
-    let (coefficient, reference) = laws.next()
+        });
+    let (coefficient, reference) = laws
+        .next()
         .ok_or_else(|| invalid("transient calibration lost its prescribed-convection boundary"))?;
     if laws.next().is_some()
-        || !(coefficient.is_finite() && coefficient > 0.0
-            && reference.is_finite() && reference > 0.0)
+        || !(coefficient.is_finite()
+            && coefficient > 0.0
+            && reference.is_finite()
+            && reference > 0.0)
         || number(row, "coefficient_w_m2_k")?.to_bits() != coefficient.to_bits()
         || number(row, "reference_temperature_k")?.to_bits() != reference.to_bits()
     {
-        return Err(invalid("prescribed-convection control differs from the sampled original boundary"));
+        return Err(invalid(
+            "prescribed-convection control differs from the sampled original boundary",
+        ));
     }
-    number(row, match target {
-        Target::ConvectionCoefficient => "dtemperature_dcoefficient_k_per_w_m2_k",
-        Target::ConvectionTemperature => "dtemperature_dreference_temperature_k_per_k",
-        _ => return Err(invalid("requested coordinate is not prescribed convection")),
-    })
+    number(
+        row,
+        match target {
+            Target::ConvectionCoefficient => "dtemperature_dcoefficient_k_per_w_m2_k",
+            Target::ConvectionTemperature => "dtemperature_dreference_temperature_k_per_k",
+            _ => return Err(invalid("requested coordinate is not prescribed convection")),
+        },
+    )
 }
 
 /// Prescribed bath and outward-flux coordinates retain the same meaning in
@@ -302,12 +411,14 @@ fn prescribed_boundary(
         Target::FixedTemperature => (
             "prescribed_temperature",
             "independent-uniform-bath-temperatures-held-throughout-selected-trajectory",
-            "temperature_k", "dtemperature_dprescribed_temperature_k_per_k",
+            "temperature_k",
+            "dtemperature_dprescribed_temperature_k_per_k",
         ),
         Target::HeatFlux => (
             "prescribed_heat_flux",
             "independent-uniform-outward-heat-fluxes-held-throughout-selected-trajectory",
-            "flux_w_m2", "dtemperature_doutward_flux_k_per_w_m2",
+            "flux_w_m2",
+            "dtemperature_doutward_flux_k_per_w_m2",
         ),
         _ => return Err(invalid("requested coordinate is not a prescribed boundary")),
     };
@@ -315,31 +426,48 @@ fn prescribed_boundary(
     if controls.f64_field("control_steps") != Some(fine_steps as f64)
         || controls.str_field("parameter_scope") != Some(scope)
     {
-        return Err(invalid(format!("{name} controls do not span the final trajectory")));
+        return Err(invalid(format!(
+            "{name} controls do not span the final trajectory"
+        )));
     }
     let row = named(controls, "boundaries", "target", entity)?;
     if target == Target::FixedTemperature && row.str_field("status") != Some("available") {
-        return Err(invalid(format!("transient prescribed-temperature control {entity} is unavailable: {}",
-            row.str_field("reason").unwrap_or("no independent bath derivative"))));
+        return Err(invalid(format!(
+            "transient prescribed-temperature control {entity} is unavailable: {}",
+            row.str_field("reason")
+                .unwrap_or("no independent bath derivative")
+        )));
     }
-    let setup = spec.cooling.as_ref().and_then(|cooling| cooling.conduction.as_ref())
+    let setup = spec
+        .cooling
+        .as_ref()
+        .and_then(|cooling| cooling.conduction.as_ref())
         .ok_or_else(|| invalid("missing sampled prescribed-boundary setup"))?;
     let mut values = setup.boundaries.iter().filter_map(|boundary| {
-        if boundary.target != entity { return None; }
+        if boundary.target != entity {
+            return None;
+        }
         match (&boundary.condition, target) {
-            (ThermalBoundaryCondition::FixedTemperature { temperature }, Target::FixedTemperature) =>
-                Some(temperature.value),
-            (ThermalBoundaryCondition::HeatFlux { outward_flux }, Target::HeatFlux) =>
-                Some(outward_flux.value),
+            (
+                ThermalBoundaryCondition::FixedTemperature { temperature },
+                Target::FixedTemperature,
+            ) => Some(temperature.value),
+            (ThermalBoundaryCondition::HeatFlux { outward_flux }, Target::HeatFlux) => {
+                Some(outward_flux.value)
+            }
             _ => None,
         }
     });
-    let sampled = values.next()
+    let sampled = values
+        .next()
         .ok_or_else(|| invalid("transient calibration lost its original prescribed boundary"))?;
-    if values.next().is_some() || !sampled.is_finite()
+    if values.next().is_some()
+        || !sampled.is_finite()
         || number(row, value_key)?.to_bits() != sampled.to_bits()
     {
-        return Err(invalid(format!("{name} control differs from the sampled original boundary")));
+        return Err(invalid(format!(
+            "{name} control differs from the sampled original boundary"
+        )));
     }
     number(row, derivative_key)
 }
@@ -350,10 +478,22 @@ fn prescribed_boundary(
 /// its active state, vertex and tie count remain explicit calibration data.
 #[cfg(test)]
 pub(super) fn coefficients(
-    receipt: &J, spec: &ProjectSpec, parameters: &[UniformParameter],
-    nominal: f64, region: &str, sampled_peak: bool,
+    receipt: &J,
+    spec: &ProjectSpec,
+    parameters: &[UniformParameter],
+    nominal: f64,
+    region: &str,
+    sampled_peak: bool,
 ) -> Result<NominalCalibration> {
-    coefficients_with_reference(receipt, spec, parameters, nominal, region, sampled_peak, None)
+    coefficients_with_reference(
+        receipt,
+        spec,
+        parameters,
+        nominal,
+        region,
+        sampled_peak,
+        None,
+    )
 }
 
 /// Retain the immutable original schedule, including its nonzero watts at a
@@ -394,10 +534,16 @@ pub(super) fn coefficients_with_reference(
         Some(recorded) => recorded == region,
         None => enthalpy,
     };
-    let selected = sampled_peak.then(|| peak::bind(receipt, nominal, region, fine_steps, enthalpy))
-        .transpose().map_err(invalid)?;
-    let prefix_steps = selected.as_ref().map_or(fine_steps, |selected| selected.state);
-    let selected_time = selected.as_ref().map_or(time.horizon.value, |selected| selected.time_s);
+    let selected = sampled_peak
+        .then(|| peak::bind(receipt, nominal, region, fine_steps, enthalpy))
+        .transpose()
+        .map_err(invalid)?;
+    let prefix_steps = selected
+        .as_ref()
+        .map_or(fine_steps, |selected| selected.state);
+    let selected_time = selected
+        .as_ref()
+        .map_or(time.horizon.value, |selected| selected.time_s);
     let output_matches = if sampled_peak {
         matches!(report.str_field("output"), Some(PEAK | PEAK_MATERIAL))
     } else {
@@ -539,7 +685,10 @@ pub(super) fn coefficients_with_reference(
         }
         Ok(derivative)
     }).collect::<Result<Vec<_>>>()?;
-    Ok(NominalCalibration { gradient, peak_branch: selected.map(|selected| selected.json()) })
+    Ok(NominalCalibration {
+        gradient,
+        peak_branch: selected.map(|selected| selected.json()),
+    })
 }
 
 #[cfg(test)]

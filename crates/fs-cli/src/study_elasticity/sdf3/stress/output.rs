@@ -35,8 +35,11 @@ fn fields(
         if i != 0 {
             cells.push(',');
         }
-        let region = study.physical_regions()
-            .map_or(fs_topopt::sdf3::PhysicalRegion3::Design, |regions| regions[i])
+        let region = study
+            .physical_regions()
+            .map_or(fs_topopt::sdf3::PhysicalRegion3::Design, |regions| {
+                regions[i]
+            })
             .label();
         let _ = write!(
             cells,
@@ -188,7 +191,10 @@ pub(super) fn persist(
     let (rows, table) = rows(state);
     let checkpoint = resume::encode(spec, state, producer, &design, &rows);
     let resumable = checkpoint.is_some();
-    let restoration_evaluations = state.checkpoint.as_ref().map_or(0, |c| c.restoration_evaluations);
+    let restoration_evaluations = state
+        .checkpoint
+        .as_ref()
+        .map_or(0, |c| c.restoration_evaluations);
     let trace = hash_domain("org.frankensim.cli.sdf3-stress.trace.v1", rows.as_bytes());
     let stop = stopping(state);
     let gradient = probes(state);
@@ -205,7 +211,9 @@ pub(super) fn persist(
         StressMeasure3::NormalizedAverage => (
             format!(
                 "{{\"kind\":\"normalized-volume-and-load-weighted-qp-von-mises\",\"stress_limit_pa\":{:.17e},\"relaxation_power\":{},\"aggregation_power\":{},\"maximum_stress_is_constrained\":false}}",
-                options.stress_limit, options.stress.relaxation_power, options.stress.aggregation_power,
+                options.stress_limit,
+                options.stress.relaxation_power,
+                options.stress.aggregation_power,
             ),
             "normalized qp von Mises aggregate",
             "This is not a cap on the sampled or continuum maximum stress.",
@@ -213,7 +221,9 @@ pub(super) fn persist(
         StressMeasure3::SampledPeakBound => (
             format!(
                 "{{\"kind\":\"unweighted-sampled-peak-bound\",\"stress_limit_pa\":{:.17e},\"relaxation_power\":{},\"aggregation_power\":{},\"relative_feasibility_tolerance\":{},\"stress_components\":[\"qp-relaxed\",\"physical-simp\"],\"all_declared_cases_including_zero_weight\":true,\"load_weights_affect_constraint\":false,\"quadrature_weights_affect_constraint\":false,\"sampled_maximum_stress_is_constrained\":true,\"continuum_maximum_stress_is_constrained\":false,\"maximum_stress_is_constrained\":false,\"bound_scope\":\"retained bulk samples only, within the declared feasibility tolerance; no interval or continuum certificate\",\"conservatism\":\"M <= aggregate <= (2*N)^(1/p)*M in exact arithmetic; N is stress_points over all cases\"}}",
-                options.stress_limit, options.stress.relaxation_power, options.stress.aggregation_power,
+                options.stress_limit,
+                options.stress.relaxation_power,
+                options.stress.aggregation_power,
                 options.optimizer.tolerance,
             ),
             "unweighted sampled-peak bound of relaxed and physical von Mises stress",
@@ -272,7 +282,8 @@ pub(super) fn persist(
         .map_err(|e| fail("cli-study-sdf3-package", e.to_string()))?;
     let versions = format!(
         "{{\"driver\":{STRESS3_DRIVER:?},\"crate\":{:?},\"constellation_lock\":{constellation:?},\"producer\":{:?},\"policy\":\"PHR projected AL v1 defaults except explicit input; initial-gradient-step=1e-4; gradient-rtol=5e-4; quadrature-depth=2; fixed-background; accepted optimizer-state restoration v1\"}}",
-        env!("CARGO_PKG_VERSION"), producer.to_hex()
+        env!("CARGO_PKG_VERSION"),
+        producer.to_hex()
     );
     let budgets = format!(
         "{{\"wall_s\":{},\"memory_bytes\":{},\"linear_iterations\":{},\"per_solve_iterations\":{},\"quadrature_boxes\":{},\"quadrature_points\":{},\"max_stress_points_per_evaluation\":{},\"max_evaluations_including_gradient_gate\":{},\"work\":{work},\"optimizer_work\":{optimizer}}}",
@@ -321,7 +332,9 @@ pub(super) fn persist(
             ledger.link(op, &artifact.hash, EdgeRole::Out)?;
             let _ = write!(refs, ",{name:?}:\"{}\"", artifact.hash.to_hex());
         }
-        if !resumable { refs.push_str(",\"checkpoint\":null"); }
+        if !resumable {
+            refs.push_str(",\"checkpoint\":null");
+        }
         let receipt = format!(
             "{{\"schema\":{STUDY_RUN_RECEIPT_SCHEMA:?},\"driver\":{STRESS3_DRIVER:?},\"study_id\":{:?},\"status\":{:?},\"source\":{:?},\"iterations_completed\":{},\"target_iterations\":{},\"iteration_limit_this_invocation\":{limit},\"trace_hash\":{:?},\"work\":{work},\"optimizer_work\":{optimizer},\"selected_design\":{selection:?},\"selected_feasible\":{feasible},\"stop\":{stop},\"predecessor\":{predecessor},\"producer\":{:?},\"resume_supported\":{resumable},\"resume_mode\":{:?}{refs}}}",
             spec.id.to_hex(),

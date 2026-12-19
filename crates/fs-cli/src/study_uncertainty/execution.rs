@@ -4,9 +4,10 @@
 use std::fmt::Display;
 
 use fs_blake3::ContentHash;
-use fs_uq::{GaussianCopulaExecution, GaussianCopulaQmcExecution,
-    LhsExecution, LhsPlan, LhsReport,
-    QmcConfig, QmcExecution, QmcReport, SobolExecution, SobolReport, UqExecution, UqStatus};
+use fs_uq::{
+    GaussianCopulaExecution, GaussianCopulaQmcExecution, LhsExecution, LhsPlan, LhsReport,
+    QmcConfig, QmcExecution, QmcReport, SobolExecution, SobolReport, UqExecution, UqStatus,
+};
 
 use super::{Model, Result, compliance, fail, plan};
 
@@ -45,10 +46,18 @@ fn lhs_plan(model: &Model) -> Option<LhsPlan> {
 // binding and the contact operator. An older driver must not silently sample
 // pressure/thickness while still solving a temperature-only contact law.
 fn admit_contact_inputs(model: &Model) -> Result<()> {
-    if crate::SOLVE_DRIVER_VERSION < 44 && model.bound.study().parameters().iter()
-        .any(|p| p.target.contact_axis().is_some()) {
-        return Err(fail("cli-uncertainty-contact-driver",
-            "contact-state uncertainty requires native joint-state lowering (solve driver 44 or newer)"));
+    if crate::SOLVE_DRIVER_VERSION < 44
+        && model
+            .bound
+            .study()
+            .parameters()
+            .iter()
+            .any(|p| p.target.contact_axis().is_some())
+    {
+        return Err(fail(
+            "cli-uncertainty-contact-driver",
+            "contact-state uncertainty requires native joint-state lowering (solve driver 44 or newer)",
+        ));
     }
     Ok(())
 }
@@ -56,48 +65,64 @@ fn admit_contact_inputs(model: &Model) -> Result<()> {
 impl Execution {
     pub(super) fn new(model: &Model) -> Result<Self> {
         if model.bound.study().design().is_some() {
-            return Err(fail("cli-native-power-design", "deterministic design uses its physical bracket, not a probability sampler"));
+            return Err(fail(
+                "cli-native-power-design",
+                "deterministic design uses its physical bracket, not a probability sampler",
+            ));
         }
         admit_contact_inputs(model)?;
         if let Some(plan) = lhs_plan(model) {
-            return LhsExecution::new(&plan).map(Self::LatinHypercube)
+            return LhsExecution::new(&plan)
+                .map(Self::LatinHypercube)
                 .map_err(|error| fail("cli-uncertainty-plan", error));
         }
         let plan = plan(model);
         if model.bound.study().sobol_sensitivity() {
-            return SobolExecution::new(&plan).map(Self::SobolSensitivity)
+            return SobolExecution::new(&plan)
+                .map(Self::SobolSensitivity)
                 .map_err(|error| fail("cli-uncertainty-plan", error));
         }
         match (model.bound.study().latent_correlation(), layout(model)) {
             (Some(matrix), Some(layout)) => GaussianCopulaQmcExecution::new(&plan, matrix, layout)
                 .map(Self::CopulaQuasiMonteCarlo),
-            (Some(matrix), None) => GaussianCopulaExecution::new(&plan, matrix)
-                .map(Self::CopulaMonteCarlo),
+            (Some(matrix), None) => {
+                GaussianCopulaExecution::new(&plan, matrix).map(Self::CopulaMonteCarlo)
+            }
             (None, Some(layout)) => QmcExecution::new(&plan, layout).map(Self::QuasiMonteCarlo),
             (None, None) => UqExecution::new(&plan).map(Self::MonteCarlo),
-        }.map_err(|error| fail("cli-uncertainty-plan", error))
+        }
+        .map_err(|error| fail("cli-uncertainty-plan", error))
     }
 
     pub(super) fn restore(model: &Model, bytes: &[u8]) -> Result<Self> {
         admit_contact_inputs(model)?;
         if let Some(plan) = lhs_plan(model) {
-            return LhsExecution::restore(&plan, model.identity(), bytes).map(Self::LatinHypercube)
+            return LhsExecution::restore(&plan, model.identity(), bytes)
+                .map(Self::LatinHypercube)
                 .map_err(|error| fail("cli-uncertainty-resume", error.to_string()));
         }
         let plan = plan(model);
         if model.bound.study().sobol_sensitivity() {
-            return SobolExecution::restore(&plan, model.identity(), bytes).map(Self::SobolSensitivity)
+            return SobolExecution::restore(&plan, model.identity(), bytes)
+                .map(Self::SobolSensitivity)
                 .map_err(|error| fail("cli-uncertainty-resume", error.to_string()));
         }
         match (model.bound.study().latent_correlation(), layout(model)) {
-            (Some(matrix), Some(layout)) => GaussianCopulaQmcExecution::restore(
-                &plan, matrix, layout, model.identity(), bytes).map(Self::CopulaQuasiMonteCarlo),
-            (Some(matrix), None) => GaussianCopulaExecution::restore(
-                &plan, matrix, model.identity(), bytes).map(Self::CopulaMonteCarlo),
+            (Some(matrix), Some(layout)) => {
+                GaussianCopulaQmcExecution::restore(&plan, matrix, layout, model.identity(), bytes)
+                    .map(Self::CopulaQuasiMonteCarlo)
+            }
+            (Some(matrix), None) => {
+                GaussianCopulaExecution::restore(&plan, matrix, model.identity(), bytes)
+                    .map(Self::CopulaMonteCarlo)
+            }
             (None, Some(layout)) => QmcExecution::restore(&plan, layout, model.identity(), bytes)
                 .map(Self::QuasiMonteCarlo),
-            (None, None) => UqExecution::restore(&plan, model.identity(), bytes).map(Self::MonteCarlo),
-        }.map_err(|error| fail("cli-uncertainty-resume", error.to_string()))
+            (None, None) => {
+                UqExecution::restore(&plan, model.identity(), bytes).map(Self::MonteCarlo)
+            }
+        }
+        .map_err(|error| fail("cli-uncertainty-resume", error.to_string()))
     }
 
     pub(super) fn checkpoint(&self, identity: ContentHash) -> Result<Vec<u8>> {
@@ -162,15 +187,19 @@ impl Execution {
             // Its observations/threshold are physical QoIs. Only its input
             // plan is latent; never use the inner sampler or checkpoint here.
             Self::CopulaMonteCarlo(execution) => Some(execution.monte_carlo()),
-            Self::QuasiMonteCarlo(_) | Self::CopulaQuasiMonteCarlo(_)
-            | Self::SobolSensitivity(_) | Self::LatinHypercube(_) => None,
+            Self::QuasiMonteCarlo(_)
+            | Self::CopulaQuasiMonteCarlo(_)
+            | Self::SobolSensitivity(_)
+            | Self::LatinHypercube(_) => None,
         }
     }
 
     pub(super) fn qmc_report(&self) -> Option<QmcReport> {
         match self {
-            Self::MonteCarlo(_) | Self::CopulaMonteCarlo(_)
-            | Self::SobolSensitivity(_) | Self::LatinHypercube(_) => None,
+            Self::MonteCarlo(_)
+            | Self::CopulaMonteCarlo(_)
+            | Self::SobolSensitivity(_)
+            | Self::LatinHypercube(_) => None,
             Self::QuasiMonteCarlo(execution) => Some(execution.report()),
             Self::CopulaQuasiMonteCarlo(execution) => Some(execution.report()),
         }
@@ -196,20 +225,32 @@ impl Execution {
             // Dependence is within each vector; Monte Carlo vectors remain
             // iid, so raw physical pass indicators retain Bernoulli semantics.
             Self::CopulaMonteCarlo(execution) => compliance::assess(model, execution.monte_carlo()),
-            Self::QuasiMonteCarlo(_) | Self::CopulaQuasiMonteCarlo(_)
-            | Self::SobolSensitivity(_) | Self::LatinHypercube(_) => Ok(None),
+            Self::QuasiMonteCarlo(_)
+            | Self::CopulaQuasiMonteCarlo(_)
+            | Self::SobolSensitivity(_)
+            | Self::LatinHypercube(_) => Ok(None),
         }
     }
 
     pub(super) fn advance<F, E, C>(&mut self, allowance: usize, cancelled: C, mut evaluate: F)
-    where F: FnMut(&[f64]) -> std::result::Result<f64, E>, E: Display, C: FnMut() -> bool {
+    where
+        F: FnMut(&[f64]) -> std::result::Result<f64, E>,
+        E: Display,
+        C: FnMut() -> bool,
+    {
         self.advance_interruptible(allowance, cancelled, |values| evaluate(values).map(Some));
     }
 
     pub(super) fn advance_interruptible<F, E, C>(
-        &mut self, allowance: usize, cancelled: C, evaluate: F,
-    )
-    where F: FnMut(&[f64]) -> std::result::Result<Option<f64>, E>, E: Display, C: FnMut() -> bool {
+        &mut self,
+        allowance: usize,
+        cancelled: C,
+        evaluate: F,
+    ) where
+        F: FnMut(&[f64]) -> std::result::Result<Option<f64>, E>,
+        E: Display,
+        C: FnMut() -> bool,
+    {
         match self {
             Self::SobolSensitivity(execution) => {
                 execution.advance_interruptible(allowance, cancelled, evaluate);

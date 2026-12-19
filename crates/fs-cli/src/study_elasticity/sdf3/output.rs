@@ -202,7 +202,13 @@ fn stages(run: &View<'_>) -> (String, String, usize) {
 
 fn refinements(run: &View<'_>, installed_only: bool) -> String {
     let mut output = String::new();
-    for (index, step) in run.report.refinements.iter().filter(|step| !installed_only || step.installed).enumerate() {
+    for (index, step) in run
+        .report
+        .refinements
+        .iter()
+        .filter(|step| !installed_only || step.installed)
+        .enumerate()
+    {
         if index != 0 {
             output.push(',');
         }
@@ -277,8 +283,12 @@ fn rejected_gradient(run: &View<'_>) -> String {
 fn bits(values: &[f64]) -> Result<String> {
     let mut out = String::from("[");
     for (index, value) in values.iter().enumerate() {
-        if !value.is_finite() { return Err(fail("cli-study-sdf3-state", "nonfinite checkpoint field")); }
-        if index != 0 { out.push(','); }
+        if !value.is_finite() {
+            return Err(fail("cli-study-sdf3-state", "nonfinite checkpoint field"));
+        }
+        if index != 0 {
+            out.push(',');
+        }
         let _ = write!(out, "\"{:016x}\"", value.to_bits());
     }
     out.push(']');
@@ -290,34 +300,72 @@ pub(super) fn state(run: &View<'_>) -> Result<String> {
 }
 
 fn state_with_artifacts(run: &View<'_>, design: &str, rows: &str) -> Result<String> {
-    if run.completed_stages == 0 || run.report.continuation.stages.len() != run.completed_stages
-        || run.report.refinements.iter().filter(|step| step.installed).count() + 1 != run.completed_stages {
-        return Err(fail("cli-study-sdf3-state", "checkpoint requires a complete accepted stage prefix"));
+    if run.completed_stages == 0
+        || run.report.continuation.stages.len() != run.completed_stages
+        || run
+            .report
+            .refinements
+            .iter()
+            .filter(|step| step.installed)
+            .count()
+            + 1
+            != run.completed_stages
+    {
+        return Err(fail(
+            "cli-study-sdf3-state",
+            "checkpoint requires a complete accepted stage prefix",
+        ));
     }
-    let last = run.report.continuation.last.as_ref()
+    let last = run
+        .report
+        .continuation
+        .last
+        .as_ref()
         .ok_or_else(|| fail("cli-study-sdf3-state", "checkpoint has no accepted fields"))?;
     let mut background = String::new();
     for (index, cell) in run.tree.leaves().iter().enumerate() {
-        if index != 0 { background.push(','); }
-        let _ = write!(background, "{{\"level\":{},\"index\":{:?}}}", cell.level(), cell.index());
+        if index != 0 {
+            background.push(',');
+        }
+        let _ = write!(
+            background,
+            "{{\"level\":{},\"index\":{:?}}}",
+            cell.level(),
+            cell.index()
+        );
     }
     let mut fields = String::new();
     for (index, field) in last.displacements.iter().enumerate() {
-        if index != 0 { fields.push(','); }
+        if index != 0 {
+            fields.push(',');
+        }
         fields.push_str(&bits(field)?);
     }
     let state = format!(
         "{{\"schema\":{},\"stages_completed\":{},\"design\":\"{}\",\"iterations\":\"{}\",\"background\":[{background}],\"raw_density_bits\":{},\"projected_density_bits\":{},\"native_displacement_bits\":[{fields}],\"installed_refinements\":{}}}",
-        quoted(checkpoint::SCHEMA), run.completed_stages, hash_bytes(design.as_bytes()).to_hex(),
-        hash_bytes(rows.as_bytes()).to_hex(), bits(&last.rho)?, bits(&last.projected_rho)?, refinements(run, true),
+        quoted(checkpoint::SCHEMA),
+        run.completed_stages,
+        hash_bytes(design.as_bytes()).to_hex(),
+        hash_bytes(rows.as_bytes()).to_hex(),
+        bits(&last.rho)?,
+        bits(&last.projected_rho)?,
+        refinements(run, true),
     );
     if state.len() as u64 > MAX_ARTIFACT_BYTES {
-        return Err(fail("cli-study-sdf3-artifact", "checkpoint exceeds the 16 MiB state envelope"));
+        return Err(fail(
+            "cli-study-sdf3-artifact",
+            "checkpoint exceeds the 16 MiB state envelope",
+        ));
     }
     Ok(state)
 }
 
-pub(super) fn persist(spec: &Spec, ledger: &Ledger, run: &View<'_>, retained: &checkpoint::Retention) -> Result<Outcome> {
+pub(super) fn persist(
+    spec: &Spec,
+    ledger: &Ledger,
+    run: &View<'_>,
+    retained: &checkpoint::Retention,
+) -> Result<Outcome> {
     let (rows, table, updates) = stages(run);
     let design = design(run)?;
     let trace = hash_domain("org.frankensim.cli.sdf3-study.trace.v1", rows.as_bytes());
@@ -328,17 +376,31 @@ pub(super) fn persist(spec: &Spec, ledger: &Ledger, run: &View<'_>, retained: &c
     let work = run.spent.json();
     let state = if run.completed_stages > 0 {
         Some(state_with_artifacts(run, &design, &rows)?)
-    } else { None };
+    } else {
+        None
+    };
     let resume_supported = state.is_some();
     let progress = format!(
         ",\"stages_completed\":{},\"target_stages\":{},\"stage_limit_this_invocation\":{},\"stages_replayed\":{},\"resume_mode\":{},\"producer\":{}",
-        run.completed_stages, spec.schedule.len(), run.requested_stages.saturating_sub(retained.replayed_stages),
-        retained.replayed_stages, quoted(checkpoint::MODE), quoted(&retained.producer.to_hex()),
+        run.completed_stages,
+        spec.schedule.len(),
+        run.requested_stages
+            .saturating_sub(retained.replayed_stages),
+        retained.replayed_stages,
+        quoted(checkpoint::MODE),
+        quoted(&retained.producer.to_hex()),
     );
     let termination = if report.termination == ContinuationTermination::ScheduleComplete
-        && run.completed_stages < spec.schedule.len() {
-        if run.status == "checkpointed" { "StageCheckpoint".to_string() } else { "StageBudget".to_string() }
-    } else { format!("{:?}", report.termination) };
+        && run.completed_stages < spec.schedule.len()
+    {
+        if run.status == "checkpointed" {
+            "StageCheckpoint".to_string()
+        } else {
+            "StageBudget".to_string()
+        }
+    } else {
+        format!("{:?}", report.termination)
+    };
     let refinement = refinements(run, false);
     let stop = format!(
         "{{\"termination\":{},\"stopped_stage\":{},\"evaluation\":{},\"refinement\":{},\"rejected_gradient_check\":{}{}}}",
@@ -355,7 +417,10 @@ pub(super) fn persist(spec: &Spec, ledger: &Ledger, run: &View<'_>, retained: &c
             .as_ref()
             .map_or("null".into(), |reason| quoted(&format!("{reason:?}"))),
         rejected_gradient(run),
-        run.cause.map_or(String::new(), |cause| format!(",\"cause\":{}", quoted(cause)))
+        run.cause.map_or(String::new(), |cause| format!(
+            ",\"cause\":{}",
+            quoted(cause)
+        ))
     );
     let topology = topology_validity_json(spec, run);
     let summary = format!(
@@ -393,7 +458,8 @@ pub(super) fn persist(spec: &Spec, ledger: &Ledger, run: &View<'_>, retained: &c
         .map_err(|e| fail("cli-study-sdf3-package", e.to_string()))?;
     let versions = format!(
         "{{\"driver\":{SDF3_DRIVER:?},\"crate\":{:?},\"constellation_lock\":{constellation:?},\"producer\":{},\"policy\":\"gradient-step=1e-4; gradient-rtol=5e-4; volume-atol=1e-8; quadrature-depth=2; two-level-default-bounds\"}}",
-        env!("CARGO_PKG_VERSION"), quoted(&retained.producer.to_hex())
+        env!("CARGO_PKG_VERSION"),
+        quoted(&retained.producer.to_hex())
     );
     let budgets = format!(
         "{{\"wall_s\":{},\"memory_bytes\":{},\"linear_iterations\":{},\"per_solve_iterations\":{},\"quadrature_boxes\":{},\"quadrature_points\":{},\"work\":{work}}}",
@@ -409,14 +475,18 @@ pub(super) fn persist(spec: &Spec, ledger: &Ledger, run: &View<'_>, retained: &c
     if artifacts
         .iter()
         .any(|(_, _, bytes)| bytes.len() as u64 > MAX_ARTIFACT_BYTES)
-        || state.as_ref().is_some_and(|bytes| bytes.len() as u64 > MAX_ARTIFACT_BYTES)
+        || state
+            .as_ref()
+            .is_some_and(|bytes| bytes.len() as u64 > MAX_ARTIFACT_BYTES)
     {
         return Err(fail(
             "cli-study-sdf3-artifact",
             "retained field/report exceeds the 16 MiB artifact envelope",
         ));
     }
-    let predecessor = retained.predecessor.map_or_else(|| "null".to_string(), |hash| quoted(&hash.to_hex()));
+    let predecessor = retained
+        .predecessor
+        .map_or_else(|| "null".to_string(), |hash| quoted(&hash.to_hex()));
     ledger.begin()?;
     let result = (|| -> Result<checkpoint::Persist> {
         let op = ledger.begin_op(Some(spec.id.as_bytes()), &ir_for(SDF3_DRIVER, spec.id, updates), &FiveExplicits {

@@ -3,8 +3,8 @@
 
 use crate::solve::radiation::LoweredRadiation;
 
-use super::{EnclosureModel, SolveRefusal, bad};
 use super::super::super::{json_string, number};
+use super::{EnclosureModel, SolveRefusal, bad};
 
 pub(super) fn fragment(
     lowering: &LoweredRadiation,
@@ -18,14 +18,18 @@ pub(super) fn fragment(
     if model.surfaces().len() != lowering.surface_count()
         || model.surfaces().len() != emissivities.len()
     {
-        return Err(bad("capacity enclosure controls lost their declared surface layout"));
+        return Err(bad(
+            "capacity enclosure controls lost their declared surface layout",
+        ));
     }
     let mut rows = Vec::with_capacity(emissivities.len());
-    for (index, ((name, target), surface)) in lowering.surface_labels()
-        .zip(model.surfaces()).enumerate()
+    for (index, ((name, target), surface)) in
+        lowering.surface_labels().zip(model.surfaces()).enumerate()
     {
         if target != surface.name() {
-            return Err(bad("capacity enclosure control order differs from its view factors"));
+            return Err(bad(
+                "capacity enclosure control order differs from its view factors",
+            ));
         }
         let emissivity = surface.emissivity();
         let directions = if emissivity.value() == 1.0 {
@@ -47,17 +51,27 @@ pub(super) fn fragment(
         EnclosureModel::Closed(model) => (
             "complete-closed-gray-diffuse-capacity-tangent",
             "absolute-per-surface-emissivity-throughout-selected-trajectory",
-            model.view_factors(), String::new()),
+            model.view_factors(),
+            String::new(),
+        ),
         EnclosureModel::Open(model, ambient) => (
             "complete-open-gray-diffuse-capacity-tangent",
             "absolute-per-surface-emissivity-and-shared-black-environment-temperature-throughout-selected-trajectory",
-            model.view_factors(), format!(
+            model.view_factors(),
+            format!(
                 ",\"black_environment\":{{\"temperature_k\":{},\"dtemperature_dambient_temperature_k_per_k\":{},\"feasible_directions\":\"two-sided-within-positive-kelvin\"}}",
-                number(*ambient)?, number(ambient_derivative)?)),
+                number(*ambient)?,
+                number(ambient_derivative)?
+            ),
+        ),
     };
     Ok(format!(
         ",\"radiation\":{{\"method\":\"{method}\",\"patch_count\":{},\"control_steps\":{},\"radiosity_adjoint_krylov_iterations\":{},\"maximum_radiosity_dual_relative_residual\":{},\"parameters\":\"{parameters}\",\"view_factor_identity\":{}{bath},\"surfaces\":[{}]}}",
-        emissivities.len(), steps, radiosity_iterations, number(worst_radiosity_residual)?,
-        json_string(&factors.identity().to_hex()), rows.join(","),
+        emissivities.len(),
+        steps,
+        radiosity_iterations,
+        number(worst_radiosity_residual)?,
+        json_string(&factors.identity().to_hex()),
+        rows.join(","),
     ))
 }

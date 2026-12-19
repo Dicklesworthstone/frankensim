@@ -87,7 +87,12 @@ struct Failure {
 }
 
 impl Failure {
-    fn new(exit_code: u8, code: &'static str, message: impl Into<String>, fix: &'static str) -> Self {
+    fn new(
+        exit_code: u8,
+        code: &'static str,
+        message: impl Into<String>,
+        fix: &'static str,
+    ) -> Self {
         Self {
             exit_code,
             code,
@@ -108,7 +113,12 @@ impl From<fs_ledger::LedgerError> for Failure {
     }
 }
 
-fn render_failure(command: &'static str, subject: &str, mode: OutputMode, f: Failure) -> CommandOutput {
+fn render_failure(
+    command: &'static str,
+    subject: &str,
+    mode: OutputMode,
+    f: Failure,
+) -> CommandOutput {
     let diagnostic = Diagnostic::new(command, f.code, f.message, f.fix).with_subject(subject);
     CommandOutput {
         exit_code: f.exit_code,
@@ -120,7 +130,11 @@ fn render_failure(command: &'static str, subject: &str, mode: OutputMode, f: Fai
 fn op_ir(scene_hash: ContentHash) -> String {
     format!(
         "{{\"driver\":{DRIVER:?},\"op_hash\":\"{}\"}}",
-        hash_domain("org.frankensim.fs-cli.system-run-op.v1", scene_hash.as_bytes()).to_hex()
+        hash_domain(
+            "org.frankensim.fs-cli.system-run-op.v1",
+            scene_hash.as_bytes()
+        )
+        .to_hex()
     )
 }
 
@@ -256,7 +270,12 @@ fn build_report_json(scene: &SystemScene, scene_hash: ContentHash) -> String {
         if idx > 0 {
             out.push(',');
         }
-        let _ = write!(out, "{{\"name\":{},\"kind\":{},\"state\":{{", quote(name), quote(kind));
+        let _ = write!(
+            out,
+            "{{\"name\":{},\"kind\":{},\"state\":{{",
+            quote(name),
+            quote(kind)
+        );
         for (vidx, (field, value)) in values.iter().enumerate() {
             if vidx > 0 {
                 out.push(',');
@@ -364,7 +383,10 @@ fn build_report_html(scene: &SystemScene, scene_hash: ContentHash) -> String {
     )
 }
 
-fn build_package(scene: &SystemScene, scene_hash: ContentHash) -> Result<(String, ContentHash), Failure> {
+fn build_package(
+    scene: &SystemScene,
+    scene_hash: ContentHash,
+) -> Result<(String, ContentHash), Failure> {
     let ledger = scene.ledger();
     let no_claim = scene.no_claim();
     let (blocks, loops) = scene.plan_shape();
@@ -1219,8 +1241,12 @@ pub(crate) fn compare(
         ];
         let mut total_rows = Vec::with_capacity(total_keys.len());
         for key in total_keys {
-            let lv = left_report.path(&["totals", key]).and_then(JsonValue::as_f64);
-            let rv = right_report.path(&["totals", key]).and_then(JsonValue::as_f64);
+            let lv = left_report
+                .path(&["totals", key])
+                .and_then(JsonValue::as_f64);
+            let rv = right_report
+                .path(&["totals", key])
+                .and_then(JsonValue::as_f64);
             let (delta, rel, class) = delta_pair(lv, rv);
             if class != "same" {
                 any_changed = true;

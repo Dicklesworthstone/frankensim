@@ -10,13 +10,20 @@ const SOURCE: &str = r#"(fsim-uncertainty-study
   (uniform :name "power" :target power :entity "air" :low 4W :high 6W)
   (uniform :name "ambient" :target convection-temperature :entity "air" :low 294K :high 300K)))"#;
 
-struct Fixture { root: PathBuf, source: PathBuf, pins: StudyPins }
+struct Fixture {
+    root: PathBuf,
+    source: PathBuf,
+    pins: StudyPins,
+}
 impl Fixture {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = loop {
-            let path = std::env::temp_dir().join(format!("fs-script-snapshot-{}-{}",
-                std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            let path = std::env::temp_dir().join(format!(
+                "fs-script-snapshot-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
             match std::fs::create_dir(&path) {
                 Ok(()) => break path,
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
@@ -29,11 +36,15 @@ impl Fixture {
         }
         let source = root.join("study.fsim");
         std::fs::write(&source, SOURCE).unwrap();
-        let base = crate::read_project_for_solve(&root.join("cooling-reference.fsim"), OutputMode::Json)
-            .unwrap_or_else(|output| panic!("{}", output.stderr));
+        let base =
+            crate::read_project_for_solve(&root.join("cooling-reference.fsim"), OutputMode::Json)
+                .unwrap_or_else(|output| panic!("{}", output.stderr));
         let study = fs_project::uncertainty::UncertaintyStudy::parse(SOURCE).unwrap();
-        let pins = StudyPins { project: base.hash(),
-            source: Some(fs_blake3::hash_bytes(study.canonical().as_bytes())), wall_seconds: Some(120.0) };
+        let pins = StudyPins {
+            project: base.hash(),
+            source: Some(fs_blake3::hash_bytes(study.canonical().as_bytes())),
+            wall_seconds: Some(120.0),
+        };
         Self { root, source, pins }
     }
 }
@@ -54,9 +65,18 @@ fn repeated_source_uses_one_snapshot_and_still_enforces_each_pin() {
     assert_eq!(cache.budget.used(), charged);
     assert_eq!(cache.models.len(), 1);
     for pins in [
-        StudyPins { source: Some(fs_blake3::hash_bytes(b"changed")), ..f.pins },
-        StudyPins { project: fs_blake3::hash_bytes(b"another project"), ..f.pins },
-        StudyPins { wall_seconds: Some(60.0), ..f.pins },
+        StudyPins {
+            source: Some(fs_blake3::hash_bytes(b"changed")),
+            ..f.pins
+        },
+        StudyPins {
+            project: fs_blake3::hash_bytes(b"another project"),
+            ..f.pins
+        },
+        StudyPins {
+            wall_seconds: Some(60.0),
+            ..f.pins
+        },
     ] {
         assert!(cache.prepare(f.source.clone(), pins).is_err());
         assert_eq!(cache.budget.used(), charged);
@@ -78,8 +98,14 @@ fn distinct_studies_share_the_aggregate_cap_and_failed_loads_do_not_poison_it() 
     assert!(limited.prepare(second_path.clone(), f.pins).is_err());
     assert_eq!(limited.budget.used(), used);
     assert_eq!(limited.models.len(), 1);
-    assert!(Rc::ptr_eq(&retained, &limited.prepare(f.source.clone(), f.pins).unwrap()));
-    let wrong = StudyPins { source: Some(fs_blake3::hash_bytes(b"bad pin")), ..f.pins };
+    assert!(Rc::ptr_eq(
+        &retained,
+        &limited.prepare(f.source.clone(), f.pins).unwrap()
+    ));
+    let wrong = StudyPins {
+        source: Some(fs_blake3::hash_bytes(b"bad pin")),
+        ..f.pins
+    };
     assert!(cache.prepare(second_path.clone(), wrong).is_err());
     assert_eq!(cache.budget.used(), used);
     assert!(!cache.models.contains_key(&second_path));

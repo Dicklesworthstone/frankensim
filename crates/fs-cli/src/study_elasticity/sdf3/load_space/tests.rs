@@ -225,9 +225,12 @@ fn g3_native_load_space_retains_real_designs_for_standard_report_and_package_exp
     let package = linked(&ledger, &retained.value, "package", "study-package").unwrap();
     let package = EvidencePackage::from_json(std::str::from_utf8(&package).unwrap()).unwrap();
     assert!(fs_checker::check(&package).passed());
-    let continued = super::super::resume(&ledger, &retained, Some("1"), &CancelGate::new()).unwrap();
+    let continued =
+        super::super::resume(&ledger, &retained, Some("1"), &CancelGate::new()).unwrap();
     let continued = load(&ledger, &continued.pointer).unwrap();
-    assert!(integer(&continued.value, "iterations_completed").unwrap()
-        >= integer(&retained.value, "iterations_completed").unwrap());
+    assert!(
+        integer(&continued.value, "iterations_completed").unwrap()
+            >= integer(&retained.value, "iterations_completed").unwrap()
+    );
     assert_eq!(load(&ledger, &out.pointer).unwrap().bytes, retained.bytes);
 }

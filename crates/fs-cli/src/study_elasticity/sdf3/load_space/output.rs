@@ -87,9 +87,12 @@ fn gradient(state: &State) -> String {
         check.options.step,
         check.options.relative_tolerance,
         1 + 2 * check.probes.len(),
-        check.baseline_compliance, check.baseline_volume_fraction,
-        check.work.linear_iterations, check.work.linear_solves,
-        check.work.preconditioner_operator_applications, check.work.preconditioner_galerkin_products,
+        check.baseline_compliance,
+        check.baseline_volume_fraction,
+        check.work.linear_iterations,
+        check.work.linear_solves,
+        check.work.preconditioner_operator_applications,
+        check.work.preconditioner_galerkin_products,
     )
 }
 
@@ -187,7 +190,8 @@ pub(super) fn persist(
         state.status,
         state.optimizer.iterations,
         spec.updates,
-        resume::MODE, producer.to_hex(),
+        resume::MODE,
+        producer.to_hex(),
         quoted(SCOPE)
     );
     let html = format!(
@@ -245,7 +249,8 @@ pub(super) fn persist(
     }
     let versions = format!(
         "{{\"driver\":{LOAD_SPACE3_DRIVER:?},\"crate\":{:?},\"constellation_lock\":{constellation:?},\"producer\":{:?}}}",
-        env!("CARGO_PKG_VERSION"), producer.to_hex()
+        env!("CARGO_PKG_VERSION"),
+        producer.to_hex()
     );
     let budgets = format!(
         "{{\"wall_s\":{},\"memory_bytes\":{},\"linear_iterations\":{},\"per_solve_iterations\":{},\"quadrature_boxes\":{},\"quadrature_points\":{},\"max_optimizer_evaluations\":{},\"work\":{work},\"optimizer_work\":{optimizer}}}",

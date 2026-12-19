@@ -1,8 +1,8 @@
 //! Joint temperature/enthalpy discrepancy on the actual coupled endpoint map.
 //! Only the accepted pair carries h; the coarse result and rejected pairs never
 //! contribute physical history, phase summaries or energy accounting.
-use super::*;
 use super::super::adaptive as time;
+use super::*;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Config {
@@ -38,32 +38,60 @@ pub(super) fn step(
     advance: impl FnMut(&[f64], f64) -> Result<Endpoint>,
 ) -> Result<time::Accepted<Endpoint>> {
     time::step_with(
-        cx, old_h, current_time, interval_end, suggested_s, max_step_s,
-        config.time, stats, advance,
+        cx,
+        old_h,
+        current_time,
+        interval_end,
+        suggested_s,
+        max_step_s,
+        config.time,
+        stats,
+        advance,
         |endpoint: &Endpoint| endpoint.solid.specific_enthalpy_j_kg.as_slice(),
-        |old, coarse: &Endpoint, fine: &Endpoint| discrepancy(
-            cx, old, old_temperature,
-            &coarse.solid.specific_enthalpy_j_kg, &coarse.solid.temperature,
-            &fine.solid.specific_enthalpy_j_kg, &fine.solid.temperature, config,
-        ),
+        |old, coarse: &Endpoint, fine: &Endpoint| {
+            discrepancy(
+                cx,
+                old,
+                old_temperature,
+                &coarse.solid.specific_enthalpy_j_kg,
+                &coarse.solid.temperature,
+                &fine.solid.specific_enthalpy_j_kg,
+                &fine.solid.temperature,
+                config,
+            )
+        },
     )
 }
 
 #[allow(clippy::too_many_arguments)]
 fn discrepancy(
-    cx: &Cx<'_>, old_h: &[f64], old_temperature: &[f64],
-    coarse_h: &[f64], coarse_temperature: &[f64],
-    fine_h: &[f64], fine_temperature: &[f64], config: Config,
+    cx: &Cx<'_>,
+    old_h: &[f64],
+    old_temperature: &[f64],
+    coarse_h: &[f64],
+    coarse_temperature: &[f64],
+    fine_h: &[f64],
+    fine_temperature: &[f64],
+    config: Config,
 ) -> Result<f64> {
     if old_h.len() != old_temperature.len() {
-        return Err(bad("adaptive enthalpy requires paired nodal h and temperature fields"));
+        return Err(bad(
+            "adaptive enthalpy requires paired nodal h and temperature fields",
+        ));
     }
     let temperature_ratio = time::field_error_ratio(
-        cx, old_temperature, coarse_temperature, fine_temperature,
-        config.time.absolute_tolerance_k, config.time.relative_tolerance,
+        cx,
+        old_temperature,
+        coarse_temperature,
+        fine_temperature,
+        config.time.absolute_tolerance_k,
+        config.time.relative_tolerance,
     )?;
     let enthalpy_ratio = time::field_error_ratio(
-        cx, old_h, coarse_h, fine_h,
+        cx,
+        old_h,
+        coarse_h,
+        fine_h,
         config.absolute_specific_enthalpy_tolerance_j_kg,
         config.time.relative_tolerance,
     )?;
@@ -71,10 +99,14 @@ fn discrepancy(
 }
 
 pub(super) fn render(stats: &Stats, config: Option<Config>) -> Result<String> {
-    let Some(config) = config else { return Ok("null".into()); };
+    let Some(config) = config else {
+        return Ok("null".into());
+    };
     Ok(format!(
         "{{\"method\":\"backward-euler-enthalpy-step-doubling\",\"trials\":{},\"rejected_trials\":{},\"accepted_trials\":{},\"largest_accepted_error_ratio\":{},\"absolute_tolerance_k\":{},\"absolute_specific_enthalpy_tolerance_j_kg\":{},\"relative_temperature_change_tolerance\":{},\"relative_specific_enthalpy_change_tolerance\":{},\"minimum_trial_step_s\":{},\"max_trials\":{},\"scope\":\"maximum normalized nodal discrepancy in both temperature and specific enthalpy; relative scales use changes from the old state, not reference offsets; accepts two complete coupled half-steps without extrapolation; only accepted h is history and only accepted heat enters energy accounting; all attempted solid work is charged; no global, midpoint, inter-step-peak or continuum error bound; adaptive-grid derivatives are not supplied\"}}",
-        stats.trials, stats.rejected, stats.trials - stats.rejected,
+        stats.trials,
+        stats.rejected,
+        stats.trials - stats.rejected,
         num(stats.largest_accepted_ratio)?,
         num(config.time.absolute_tolerance_k)?,
         num(config.absolute_specific_enthalpy_tolerance_j_kg)?,
@@ -87,8 +119,8 @@ pub(super) fn render(stats: &Stats, config: Option<Config>) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use super::super::super::super::tests::with_cx;
+    use super::*;
 
     const POLICY: &str = r#"{"absolute_tolerance_k":0.1,"absolute_specific_enthalpy_tolerance_j_kg":0.25,"relative_tolerance":0.01,"minimum_trial_step_s":0.00001,"max_trials":100}"#;
 
@@ -121,15 +153,28 @@ mod tests {
             assert!(ratio > 1.0, "flat temperature must not hide h discrepancy");
             let shift = |field: [f64; 2]| field.map(|h| h + 1_000_000.0);
             let shifted = discrepancy(
-                cx, &shift(old), &t, &shift(coarse), &t, &shift(fine), &t, config,
-            ).unwrap();
-            assert_eq!(ratio, shifted, "enthalpy reference zero must not affect refinement");
+                cx,
+                &shift(old),
+                &t,
+                &shift(coarse),
+                &t,
+                &shift(fine),
+                &t,
+                config,
+            )
+            .unwrap();
+            assert_eq!(
+                ratio, shifted,
+                "enthalpy reference zero must not affect refinement"
+            );
             let mut relaxed = config;
             relaxed.absolute_specific_enthalpy_tolerance_j_kg = 10.0;
             assert!(discrepancy(cx, &old, &t, &coarse, &t, &fine, &t, relaxed).unwrap() < 1.0);
-            assert!(discrepancy(
-                cx, &old, &t, &coarse, &t, &fine, &[350.0, 351.0], relaxed,
-            ).unwrap() > 1.0, "temperature discrepancy must also pass");
+            assert!(
+                discrepancy(cx, &old, &t, &coarse, &t, &fine, &[350.0, 351.0], relaxed,).unwrap()
+                    > 1.0,
+                "temperature discrepancy must also pass"
+            );
             assert!(discrepancy(cx, &old, &t[..1], &coarse, &t, &fine, &t, config).is_err());
         });
     }
