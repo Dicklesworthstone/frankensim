@@ -1,5 +1,5 @@
 import * as T from "three";
-import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import {mergeAttributes,mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {RoundedBoxGeometry} from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import type {Instrument} from "./take";
 import {makerPlate} from "./makerPlate";
@@ -35,6 +35,31 @@ function grain() {
     return t;
   };
   return {wood:surface(wood),tin:surface(tin)};
+}
+
+// Case batches have plain, matching attributes and no morph targets.
+// Write indices straight into the final buffer instead of growing a JS array.
+function mergeIndexedCase(batch:T.BufferGeometry[]){
+  let count=0,vertices=0,wide=false;
+  for(const g of batch){
+    const index=g.index!,n=g.getAttribute("position").count;
+    count+=index.count;
+    // Three reserves 65535 for primitive restart. Only referenced vertices count.
+    if(!wide&&vertices+n>65535)wide=index.array.some(i=>vertices+i>=65535);
+    vertices+=n;
+  }
+  const packed=wide?new T.Uint32BufferAttribute(count,1):new T.Uint16BufferAttribute(count,1);
+  let offset=0,cursor=0;
+  for(const g of batch){
+    const src=g.index!.array;
+    for(let i=0;i<src.length;i++)packed.array[cursor++]=src[i]!+offset;
+    offset+=g.getAttribute("position").count;
+  }
+  const merged=new T.BufferGeometry().setIndex(packed);
+  for(const name of Object.keys(batch[0]!.attributes)){
+    merged.setAttribute(name,mergeAttributes(batch.map(g=>g.getAttribute(name) as T.BufferAttribute)));
+  }
+  return merged;
 }
 
 export function buildCase(scene:T.Group,take:Instrument) {
@@ -351,7 +376,7 @@ export function buildCase(scene:T.Group,take:Instrument) {
     return {x,y,z,l,r,position:new T.Vector3(x,y,z)};
   });
   const bodies=shells.map(({body,geometries})=>{
-    const mesh=new T.Mesh(mergeGeometries(geometries),body);
+    const mesh=new T.Mesh(mergeIndexedCase(geometries),body);
     scene.add(mesh);
     return mesh;
   });
@@ -518,7 +543,7 @@ export function buildCase(scene:T.Group,take:Instrument) {
     // and dozens of carved leaves account for most of the vertices).
     for(const indexed of [true,false]){
       const batch=geoms.filter(g=>!!g.index===indexed);
-      if(batch.length)scene.add(new T.Mesh(mergeGeometries(batch),mat));
+      if(batch.length)scene.add(new T.Mesh(indexed?mergeIndexedCase(batch):mergeGeometries(batch),mat));
     }
   }
   return {tubes,keys,knobs,plaque,bodies,illuminate,upload:()=>{radiance.needsUpdate=true;},
