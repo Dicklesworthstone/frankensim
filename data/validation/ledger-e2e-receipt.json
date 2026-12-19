@@ -4,11 +4,11 @@
   "run": {
     "script": "scripts/e2e/verify_cooling_kitchen_ledger_p0.sh",
     "binary_provenance": "cargo-build-head",
-    "binary_sha256": "e3b1f69431aae3e7ea0be916d84cfba6fefd5399af6d60c5573439b1555e68c7",
-    "head_sha": "9088c7bcb81c9b6914968c9acd7d6d7e02a50259",
-    "producer_merkle_root": "2834b176db799af51f8c0087aecbbd33c25d47042ad89ab0dc176913a5f83623",
+    "binary_sha256": "57ee2f630e3ffe574ffe6b2bb46b37cf98fc821c7082330012f7b5c1da9c6c75",
+    "head_sha": "694e1e7f7c84dd0fe325902e4e8846a78090a176",
+    "producer_merkle_root": "3b5b83a0ac22bfbb57ae53344e941815b2971e3d2e7790670bf0f5eb90bf5af1",
     "host": "Darwin-arm64",
-    "recorded_utc": "2026-12-18T21:19:09Z"
+    "recorded_utc": "2026-12-19T09:00:57Z"
   },
   "stages": [
     {
