@@ -288,7 +288,8 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
   scene.add(root);
   root.visible = false;
   const lookup = new Int32Array(nx * ny).fill(-1);
-  const pos = new T.BufferAttribute(new Float32Array(nodes.length * 3), 3);
+  const vertices = new Float32Array(nodes.length * 3);
+  const pos = new T.BufferAttribute(vertices, 3);
   const uv = new T.BufferAttribute(new Float32Array(nodes.length * 2), 2);
   const triangles: number[] = [];
   nodes.forEach(([x, y], k) => {
@@ -311,6 +312,8 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
   plate.setAttribute("uv", uv);
   plate.setIndex(triangles);
   const floor = plate.clone();
+  // Only Y moves. Keep the fixed X/Z extrema from the stored Float32 grid.
+  const bounds = new T.Box3().setFromBufferAttribute(pos);
   const make = (high: boolean) => {
     const { tex, pixels } = heatMap(nx, ny);
     tex.generateMipmaps = false;
@@ -386,9 +389,29 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
     upper: top.mesh,
     lower: bottom.mesh,
     paint(data: CrossSection) {
-      for (let j = 0; j < nodes.length; j++) pos.setY(j, data.height[j]!);
+      let minY = Infinity,
+        maxY = -Infinity;
+      for (let j = 0, i = 1; i < vertices.length; j++, i += 3) {
+        vertices[i] = data.height[j]!;
+        const y = vertices[i]!;
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
+      }
       pos.needsUpdate = true;
-      plate.computeBoundingSphere();
+      bounds.min.y = minY;
+      bounds.max.y = maxY;
+      const sphere = (plate.boundingSphere ??= new T.Sphere());
+      const center = bounds.getCenter(sphere.center);
+      // Match Three's distanceToSquared order for the exact picking radius.
+      let radiusSq = 0;
+      for (let i = 0; i < vertices.length; i += 3) {
+        const dx = center.x - vertices[i]!,
+          dy = center.y - vertices[i + 1]!,
+          dz = center.z - vertices[i + 2]!;
+        radiusSq = Math.max(radiusSq, dx * dx + dy * dy + dz * dz);
+      }
+      sphere.radius = Math.sqrt(radiusSq);
+      if (Number.isNaN(sphere.radius)) plate.computeBoundingSphere(); // Preserve Three's diagnostic.
       top.write(data.board);
       bottom.write(data.air);
     },
