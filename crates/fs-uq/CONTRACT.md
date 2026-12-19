@@ -721,7 +721,13 @@ admission and cancellation without changing the record.
   gradients on `Quantile`. `StochasticOptRunner::minimize` drives projected
   Armijo backtracking descent over explicit `design_vars` (disjoint from
   `uncertain_vars`) with optional box bounds, `Cx` cancellation, and
-  `StochasticOptError::GradientUnavailable` refusal on `Quantile`.
+  `StochasticOptError::GradientUnavailable` refusal on `Quantile`. At
+  nonsmooth `Cvar`/`DroCvar` tail-switching kinks where backtracking stalls
+  within `1e-6 * (1 + ||x||_2)`, deterministic Away-Step Frank-Wolfe projection
+  over the local Clarke subgradient bundle computes the minimum-norm tangent
+  direction to slide along multi-dimensional creases or certify box-constrained
+  Clarke KKT stationarity (`Converged`); smooth `Expectation` stays pure
+  projected Armijo.
 
 
 ### Rare-Event Structural Reliability, Failure Attribution & RUL Maintenance Policy (`reliability`)

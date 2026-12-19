@@ -130,3 +130,24 @@ fn underresolution_invalid_inputs_and_cancellation_return_no_spectrum() {
         Err(FilmSpectrumError::Resolution { .. })
     ));
 }
+
+#[test]
+fn perturbed_eigenvalue_still_refuses_after_reweighted_residual_witness() {
+    let mut options = budget();
+    options.modes = 3;
+    let solver = PreparedFilmSpectrum::new(options, || false).unwrap();
+    let parameters = FilmParameters {
+        reynolds: 1.0,
+        kh: 0.0001,
+        normal_gravity: 0.0,
+        capillarity: 0.0,
+    };
+    let modes = solver.solve(parameters, || false).unwrap();
+    assert!(modes[0].relative_residual < 1.0e-10);
+    let fine = solver.fine.pencil(parameters, &mut || false).unwrap();
+    let perturbed = modes[0].eigenvalue + C64::from_re(1.0e-6);
+    assert!(matches!(
+        fine.residual(perturbed, options, &mut || false),
+        Err(FilmSpectrumError::Residual { relative, .. }) if relative > 1.0e-3
+    ));
+}

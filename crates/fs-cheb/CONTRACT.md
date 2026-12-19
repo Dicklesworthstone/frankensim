@@ -447,9 +447,12 @@ reused across material, wavenumber and path queries.
 The caller supplies two orders, requested modes, QR/SVD sweep caps and residual/
 resolution tolerances. Degree is bounded by 64. Both orders' rightmost mode sets
 must match, and native SVD right vectors check the original pencil's
-componentwise backward residual. Failure/cancellation returns no partial
-spectrum. Order differences are reported numerical indicators, not certified
-enclosures or bounds over unsampled wavenumbers.
+componentwise backward residual (with one Oettli-Prager componentwise-reweighted
+SVD witness pass when an unweighted row-L1 witness leaves relative error on
+low-degree modes; the eigenvalue, operator and backward-error gate are
+unchanged). Failure/cancellation returns no partial spectrum. Order differences
+are reported numerical indicators, not certified enclosures or bounds over
+unsampled wavenumbers.
 
 Focused regressions cover the mean-speed Yih threshold, Nusselt long-wave phase
 speed, free-surface viscous half-integer modes, finite-Re/finite-kh references

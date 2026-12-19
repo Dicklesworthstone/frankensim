@@ -634,6 +634,35 @@ impl<'problem> StochasticOptRunner<'problem> {
 
         let mut step_hint = config.initial_step;
         let mut trial = bindings.clone();
+        let nonsmooth_cvar = matches!(
+            self.mode,
+            StochasticNodeMode::Cvar | StochasticNodeMode::DroCvar
+        );
+
+        // Flatten/unflatten helpers over `design_vars` for Clarke-subdifferential
+        // bundle projection at nonsmooth CVaR/DRO-CVaR kinks.
+        let design_dim: usize = design_vars
+            .iter()
+            .map(|dv| bindings[dv.0 as usize].len())
+            .sum();
+        let flatten_design = |vals: &[Vec<f64>]| -> Vec<f64> {
+            let mut out = Vec::with_capacity(design_dim);
+            for &dv in design_vars {
+                out.extend_from_slice(&vals[dv.0 as usize]);
+            }
+            out
+        };
+        let flat_bounds: Option<(Vec<f64>, Vec<f64>)> = box_bounds.map(|bounds| {
+            let mut lo = Vec::with_capacity(design_dim);
+            let mut hi = Vec::with_capacity(design_dim);
+            for (l, u) in bounds {
+                lo.extend_from_slice(l);
+                hi.extend_from_slice(u);
+            }
+            (lo, hi)
+        });
+
+        const MAX_CLARKE_BUNDLE: usize = 16;
 
         for _iter in 0..config.max_iterations {
             if let Some(cx) = cx
@@ -641,64 +670,136 @@ impl<'problem> StochasticOptRunner<'problem> {
             {
                 return Err(StochasticOptError::Cancelled);
             }
-            let grad = extract_grad(&current)?;
-            let mut step = step_hint;
-            let mut accepted: Option<(Vec<Vec<f64>>, StochasticEvalReceipt)> = None;
+            let base_grad = extract_grad(&current)?.to_vec();
+            let x_flat = flatten_design(&bindings);
+            let x_norm = fs_math::det::sqrt(x_flat.iter().map(|v| v * v).sum::<f64>());
+            let local_kink_radius = 1.0e-6 * (1.0 + x_norm);
 
-            while step >= config.min_step {
-                if let Some(cx) = cx
-                    && cx.checkpoint().is_err()
-                {
-                    return Err(StochasticOptError::Cancelled);
-                }
-                for (dst, src) in trial.iter_mut().zip(&bindings) {
-                    dst.copy_from_slice(src);
-                }
-                for &dv in design_vars {
-                    let vid = dv.0 as usize;
-                    for (xi, &gi) in trial[vid].iter_mut().zip(&grad[vid]) {
-                        *xi = (-step).mul_add(gi, *xi);
-                    }
-                }
-                project(&mut trial);
+            let mut dir = base_grad.clone();
+            let mut bundle: Vec<Vec<f64>> = Vec::new();
+            let mut accepted: Option<(Vec<Vec<f64>>, StochasticEvalReceipt, f64)> = None;
+            let mut clarke_converged: Option<f64> = None;
 
-                let mut directional_slope = 0.0_f64;
-                let mut step_sq = 0.0_f64;
-                for &dv in design_vars {
-                    let vid = dv.0 as usize;
-                    for ((&xt, &xc), &gi) in
-                        trial[vid].iter().zip(&bindings[vid]).zip(&grad[vid])
+            for enrich in 0..MAX_CLARKE_BUNDLE {
+                let mut step = if enrich == 0 {
+                    step_hint
+                } else {
+                    config.initial_step
+                };
+                let mut last_local_subgrad: Option<Vec<f64>> = None;
+
+                while step >= config.min_step {
+                    if let Some(cx) = cx
+                        && cx.checkpoint().is_err()
                     {
-                        let d = xt - xc;
-                        directional_slope += gi * d;
-                        step_sq += d * d;
+                        return Err(StochasticOptError::Cancelled);
                     }
-                }
-                if step_sq == 0.0 {
-                    break;
+                    for (dst, src) in trial.iter_mut().zip(&bindings) {
+                        dst.copy_from_slice(src);
+                    }
+                    for &dv in design_vars {
+                        let vid = dv.0 as usize;
+                        for (xi, &gi) in trial[vid].iter_mut().zip(&dir[vid]) {
+                            *xi = (-step).mul_add(gi, *xi);
+                        }
+                    }
+                    project(&mut trial);
+
+                    let mut directional_slope = 0.0_f64;
+                    let mut step_sq = 0.0_f64;
+                    for &dv in design_vars {
+                        let vid = dv.0 as usize;
+                        for ((&xt, &xc), &gi) in
+                            trial[vid].iter().zip(&bindings[vid]).zip(&dir[vid])
+                        {
+                            let d = xt - xc;
+                            directional_slope += gi * d;
+                            step_sq += d * d;
+                        }
+                    }
+                    if step_sq == 0.0 {
+                        break;
+                    }
+
+                    let candidate = self.eval_and_grad(&trial, ensemble, cx)?;
+                    evaluations += 1;
+
+                    let required_decrease = config.armijo_c1 * directional_slope;
+                    if candidate.value <= current.value + required_decrease
+                        && candidate.value <= current.value
+                    {
+                        accepted = Some((trial.clone(), candidate, step));
+                        break;
+                    }
+                    if nonsmooth_cvar {
+                        let step_dist = fs_math::det::sqrt(step_sq);
+                        if step_dist <= local_kink_radius
+                            && let Ok(cand_g) = extract_grad(&candidate)
+                        {
+                            last_local_subgrad = Some(flatten_design(cand_g));
+                        }
+                    }
+                    step *= config.backtrack_factor;
                 }
 
-                let candidate = self.eval_and_grad(&trial, ensemble, cx)?;
-                evaluations += 1;
-
-                let required_decrease = config.armijo_c1 * directional_slope;
-                if candidate.value <= current.value + required_decrease
-                    && candidate.value <= current.value
-                {
-                    accepted = Some((trial.clone(), candidate));
+                if accepted.is_some() || !nonsmooth_cvar {
                     break;
                 }
-                step *= config.backtrack_factor;
+                let Some(cand_flat) = last_local_subgrad else {
+                    break;
+                };
+                if bundle.is_empty() {
+                    bundle.push(flatten_design(&base_grad));
+                }
+                let duplicate = bundle.iter().any(|g| {
+                    let diff_sq: f64 = g
+                        .iter()
+                        .zip(&cand_flat)
+                        .map(|(a, b)| {
+                            let d = a - b;
+                            d * d
+                        })
+                        .sum();
+                    diff_sq <= 1.0e-24 * (1.0 + g.iter().map(|v| v * v).sum::<f64>())
+                });
+                if duplicate {
+                    break;
+                }
+                bundle.push(cand_flat);
+
+                let g_star_flat = solve_clarke_bundle_direction(
+                    &x_flat,
+                    &bundle,
+                    flat_bounds.as_ref().map(|(l, u)| (l.as_slice(), u.as_slice())),
+                );
+                let mut offset = 0usize;
+                for &dv in design_vars {
+                    let vid = dv.0 as usize;
+                    let len = dir[vid].len();
+                    dir[vid].copy_from_slice(&g_star_flat[offset..offset + len]);
+                    offset += len;
+                }
+                let bundle_norm = projected_grad_norm(&bindings, &dir);
+                if bundle_norm <= config.grad_tol {
+                    clarke_converged = Some(bundle_norm);
+                    break;
+                }
             }
 
-            let Some((next_bindings, next_receipt)) = accepted else {
+            if let Some(bundle_norm) = clarke_converged {
+                grad_norm = bundle_norm;
+                termination = StochasticDescentTermination::Converged;
+                break;
+            }
+
+            let Some((next_bindings, next_receipt, used_step)) = accepted else {
                 termination = StochasticDescentTermination::LineSearchMinimumStep;
                 break;
             };
             bindings = next_bindings;
             current = next_receipt;
             iterations += 1;
-            step_hint = (step * 1.5).min(config.initial_step);
+            step_hint = (used_step * 1.5).min(config.initial_step);
             grad_norm = projected_grad_norm(&bindings, extract_grad(&current)?);
             if grad_norm <= config.grad_tol {
                 termination = StochasticDescentTermination::Converged;
@@ -741,6 +842,171 @@ fn combine_gradients(
         }
     }
     Ok(agg)
+}
+
+/// Tangent-cone residual `argmin_{nu in N_B(x)} ||g + nu||_2`:
+/// equals `g` on strictly interior coordinates, `min(g, 0)` at a lower bound,
+/// `max(g, 0)` at an upper bound, and `0` on fixed (`lo == hi`) coordinates.
+fn tangent_cone_residual(
+    x: &[f64],
+    g: &[f64],
+    bounds: Option<(&[f64], &[f64])>,
+    out: &mut [f64],
+) {
+    if let Some((lo, hi)) = bounds {
+        for j in 0..x.len() {
+            out[j] = if lo[j] == hi[j] {
+                0.0
+            } else if x[j] <= lo[j] {
+                g[j].min(0.0)
+            } else if x[j] >= hi[j] {
+                g[j].max(0.0)
+            } else {
+                g[j]
+            };
+        }
+    } else {
+        out.copy_from_slice(g);
+    }
+}
+
+/// Deterministic Away-Step Frank-Wolfe solver computing the minimum-norm
+/// element `g* in conv(bundle)` relative to the box normal cone `N_B(x)`
+/// (minimizing `0.5 * ||tangent_cone_residual(x, sum_k lambda_k g^(k))||_2^2`
+/// over the probability simplex `Delta_m`).
+fn solve_clarke_bundle_direction(
+    x: &[f64],
+    bundle: &[Vec<f64>],
+    bounds: Option<(&[f64], &[f64])>,
+) -> Vec<f64> {
+    let m = bundle.len();
+    let d = x.len();
+    if m == 1 || d == 0 {
+        return bundle[0].clone();
+    }
+
+    let mut v = vec![0.0_f64; d];
+    let mut best_k = 0usize;
+    let mut best_val = f64::INFINITY;
+    for (k, gk) in bundle.iter().enumerate() {
+        tangent_cone_residual(x, gk, bounds, &mut v);
+        let val: f64 = v.iter().map(|c| c * c).sum();
+        if val < best_val {
+            best_val = val;
+            best_k = k;
+        }
+    }
+
+    let mut lambda = vec![0.0_f64; m];
+    lambda[best_k] = 1.0;
+    let mut g_cur = bundle[best_k].clone();
+    let mut delta_g = vec![0.0_f64; d];
+    let mut g_try = vec![0.0_f64; d];
+    let mut v_try = vec![0.0_f64; d];
+
+    for _ in 0..64 {
+        tangent_cone_residual(x, &g_cur, bounds, &mut v);
+        let v_sq: f64 = v.iter().map(|c| c * c).sum();
+        if v_sq == 0.0 {
+            break;
+        }
+        let s_cur: f64 = v.iter().zip(&g_cur).map(|(a, b)| a * b).sum();
+
+        let mut k_fw = 0usize;
+        let mut s_fw = f64::INFINITY;
+        let mut k_aw: Option<usize> = None;
+        let mut s_aw = f64::NEG_INFINITY;
+        for (k, gk) in bundle.iter().enumerate() {
+            let s_k: f64 = v.iter().zip(gk).map(|(a, b)| a * b).sum();
+            if s_k < s_fw {
+                s_fw = s_k;
+                k_fw = k;
+            }
+            if lambda[k] > 0.0 && s_k > s_aw {
+                s_aw = s_k;
+                k_aw = Some(k);
+            }
+        }
+        let fw_gap = s_cur - s_fw;
+        if fw_gap <= 1.0e-18 * (1.0 + v_sq) {
+            break;
+        }
+
+        let (use_fw, away_idx, alpha_max) = match k_aw {
+            Some(ka) if lambda[ka] < 1.0 - 1.0e-15 && (s_aw - s_cur) > fw_gap => {
+                (false, ka, lambda[ka] / (1.0 - lambda[ka]))
+            }
+            _ => (true, 0usize, 1.0),
+        };
+
+        if use_fw {
+            for j in 0..d {
+                delta_g[j] = bundle[k_fw][j] - g_cur[j];
+            }
+        } else {
+            for j in 0..d {
+                delta_g[j] = g_cur[j] - bundle[away_idx][j];
+            }
+        }
+
+        let v_dot_dg: f64 = v.iter().zip(&delta_g).map(|(a, b)| a * b).sum();
+        let dg_sq: f64 = delta_g.iter().map(|c| c * c).sum();
+        if v_dot_dg >= 0.0 || dg_sq <= 1.0e-30 {
+            break;
+        }
+
+        let mut alpha = (-v_dot_dg / dg_sq).clamp(0.0, alpha_max);
+        let mut improved = false;
+        for _ in 0..24 {
+            for j in 0..d {
+                g_try[j] = alpha.mul_add(delta_g[j], g_cur[j]);
+            }
+            tangent_cone_residual(x, &g_try, bounds, &mut v_try);
+            let try_sq: f64 = v_try.iter().map(|c| c * c).sum();
+            if try_sq < v_sq {
+                improved = true;
+                break;
+            }
+            alpha *= 0.5;
+            if alpha <= 1.0e-15 {
+                break;
+            }
+        }
+        if !improved {
+            break;
+        }
+
+        if use_fw {
+            for l in &mut lambda {
+                *l *= 1.0 - alpha;
+            }
+            lambda[k_fw] += alpha;
+        } else {
+            for l in &mut lambda {
+                *l *= 1.0 + alpha;
+            }
+            lambda[away_idx] = (lambda[away_idx] - alpha).max(0.0);
+        }
+        let sum_l: f64 = lambda.iter().sum();
+        if sum_l > 0.0 {
+            for l in &mut lambda {
+                *l /= sum_l;
+            }
+        }
+        for c in &mut g_cur {
+            *c = 0.0;
+        }
+        for (k, &lk) in lambda.iter().enumerate() {
+            if lk == 0.0 {
+                continue;
+            }
+            for j in 0..d {
+                g_cur[j] = lk.mul_add(bundle[k][j], g_cur[j]);
+            }
+        }
+    }
+
+    g_cur
 }
 
 #[cfg(test)]
@@ -1027,5 +1293,105 @@ mod tests {
                 .expect_err("cancelled cx must abort");
             assert!(matches!(cancelled, StochasticOptError::Cancelled));
         });
+    }
+
+    #[test]
+    fn opt_minimize_descends_along_2d_cvar_crease_to_analytic_optimum() {
+        // 2D nonsmooth CVaR ridge: f(x, y, xi) = (x - xi)^2 + 4*xi^2*(x - 2)^2 + (y - 0.75)^2.
+        // With 80% xi=0.1 and 20% xi=1.2 at alpha=0.80, CVaR has a 1D non-differentiable crease
+        // at x* (~1.44634) where f_1(x*) == f_2(x*). Clarke bundle projection must slide along
+        // the crease to (x*, y=0.75) and certify Converged!
+        let mut b = ProblemBuilder::new();
+        let x = b
+            .var("x", Manifold::Rn { dim: 2 }, Dims::NONE)
+            .expect("x");
+        let xi = b
+            .var("xi", Manifold::Rn { dim: 1 }, Dims::NONE)
+            .expect("xi");
+        let nx_vec = b.var_ref(x).expect("rx");
+        let nxi_vec = b.var_ref(xi).expect("rxi");
+        let nx0 = b.component(nx_vec, 0).expect("x0");
+        let nx1 = b.component(nx_vec, 1).expect("x1");
+        let nxi = b.component(nxi_vec, 0).expect("xi0");
+        let d0 = b.sub(nx0, nxi).expect("d0");
+        let sq1 = b.mul(d0, d0).expect("sq1");
+        let c_two = b.konst(2.0, Dims::NONE).expect("c2");
+        let dx2 = b.sub(nx0, c_two).expect("dx2");
+        let sq2 = b.mul(dx2, dx2).expect("sq2");
+        let xi_sq = b.mul(nxi, nxi).expect("xisq");
+        let c_four = b.konst(4.0, Dims::NONE).expect("c4");
+        let w_xi = b.mul(c_four, xi_sq).expect("wxi");
+        let tail_term = b.mul(w_xi, sq2).expect("tail");
+        let c_y = b.konst(0.75, Dims::NONE).expect("cy");
+        let dy = b.sub(nx1, c_y).expect("dy");
+        let sq_y = b.mul(dy, dy).expect("sqy");
+        let sum1 = b.add(sq1, tail_term).expect("sum1");
+        let loss = b.add(sum1, sq_y).expect("loss");
+        let cvar_node = b.cvar(loss, 0.8, "uq_demo_v1").expect("cvar");
+        b.objective(cvar_node, Sense::Minimize, 1.0).expect("obj");
+        let problem = b.finish();
+
+        let runner =
+            StochasticOptRunner::compile(&problem, cvar_node, StochasticRunnerBudget::default())
+                .expect("compile 2d cvar");
+        let mut xi_nom = vec![0.1; 40];
+        xi_nom.extend(vec![1.2; 10]);
+        let ens = demo_ensemble(&xi_nom, 0.05);
+
+        // Start right next to the x* crease with y far from 0.75 so descent MUST slide along
+        // the nonsmooth crease via Clarke bundle projection!
+        let rep = runner
+            .minimize(
+                &[vec![1.446_34, -0.5], vec![0.0]],
+                &[x],
+                Some(&[(vec![0.0, -2.0], vec![1.95, 2.0])]),
+                &ens,
+                StochasticDescentConfig::default(),
+                None,
+            )
+            .expect("2d crease minimize");
+        assert_eq!(rep.termination, StochasticDescentTermination::Converged);
+        assert!(rep.projected_grad_norm <= 1.0e-6);
+        assert!(
+            (rep.bindings[0][1] - 0.75).abs() < 1.0e-5,
+            "expected y* = 0.75 along crease, got {}",
+            rep.bindings[0][1]
+        );
+        // Check analytic x* where f_1(x*) == f_2(x*).
+        let x_star = rep.bindings[0][0];
+        let f1 = (x_star - 0.1) * (x_star - 0.1) + 0.04 * (x_star - 2.0) * (x_star - 2.0);
+        let f2 = (x_star - 1.2) * (x_star - 1.2) + 5.76 * (x_star - 2.0) * (x_star - 2.0);
+        assert!(
+            (f1 - f2).abs() < 1.0e-5,
+            "expected equalized tail kink f1={f1} vs f2={f2} at x={x_star}"
+        );
+    }
+
+    #[test]
+    fn opt_minimize_box_boundary_active_constraint_converges_cleanly() {
+        let (problem, _exp_n, cvar_n, _quant_n, x_var, _xi_var) =
+            build_two_var_stochastic_problem();
+        let cvar_runner =
+            StochasticOptRunner::compile(&problem, cvar_n, StochasticRunnerBudget::default())
+                .expect("cvar runner");
+        let mut xi_nom = vec![0.1; 40];
+        xi_nom.extend(vec![1.2; 10]);
+        let ens_dro = demo_ensemble(&xi_nom, 0.05);
+
+        // Upper bound 1.30 lies strictly below the unconstrained kink (~1.44634), so
+        // the constrained optimum sits on the upper box face x = 1.30 with negative slope.
+        let rep = cvar_runner
+            .minimize(
+                &[vec![0.5], vec![0.0]],
+                &[x_var],
+                Some(&[(vec![0.0], vec![1.30])]),
+                &ens_dro,
+                StochasticDescentConfig::default(),
+                None,
+            )
+            .expect("box-constrained minimize");
+        assert_eq!(rep.termination, StochasticDescentTermination::Converged);
+        assert!(rep.projected_grad_norm <= 1.0e-6);
+        assert!((rep.bindings[0][0] - 1.30).abs() < 1.0e-12);
     }
 }

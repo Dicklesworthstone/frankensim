@@ -4,13 +4,6 @@
 //!
 //! Includes a thread-local counting `GlobalAlloc` proving `0` heap allocations
 //! on warm substeps.
-//!
-//! Temporarily cfg-gated while MaroonMarsh gate g47 completes before wiring
-//! `fs-rep-mesh` into `crates/fs-contact/Cargo.toml` and `pub mod thin_sheet_recovery`
-//! in `crates/fs-contact/src/lib.rs`.
-
-#[cfg(any())]
-mod pending_g47_wire {
 
 use core::f64::consts::PI;
 use std::alloc::{GlobalAlloc, Layout, System};
@@ -1145,5 +1138,3 @@ fn g4_g5_zero_warm_allocations_cancellation_rollback_and_bitwise_determinism() {
     assert_eq!(run_a, run_b);
     assert_eq!(outcomes_a.as_slice(), ws.outcomes());
 }
-
-} // mod pending_g47_wire

@@ -407,18 +407,17 @@ impl Pencil {
         Ok(values)
     }
 
-    fn residual(
+    fn residual_with_row_scales(
         &self,
         lambda: C64,
+        row_scales: &[f64],
         budget: FilmSpectrumBudget,
         cancelled: &mut impl FnMut() -> bool,
-    ) -> Result<f64, FilmSpectrumError> {
+    ) -> Result<(f64, Vec<f64>), FilmSpectrumError> {
         let mut residual_matrix = vec![C64::ZERO; self.n * self.n];
         for i in 0..self.n {
             poll(cancelled)?;
-            let scale: f64 = (0..self.n)
-                .map(|j| self.a[i * self.n + j].abs() + lambda.abs() * self.b[i * self.n + j].abs())
-                .sum();
+            let scale = row_scales[i];
             if !positive(scale) {
                 return Err(FilmSpectrumError::Invalid(
                     "film residual row is not representable",
@@ -442,6 +441,7 @@ impl Pencil {
             other => FilmSpectrumError::SingularVector(other),
         })?;
         let mut maximum = 0.0_f64;
+        let mut weighted_scales = Vec::with_capacity(self.n);
         for i in 0..self.n {
             poll(cancelled)?;
             let mut value = C64::ZERO;
@@ -452,20 +452,79 @@ impl Pencil {
                 value = value + (self.a[index] - lambda * self.b[index]) * vector;
                 scale += (self.a[index].abs() + lambda.abs() * self.b[index].abs()) * vector.abs();
             }
+            weighted_scales.push(scale);
             let relative = if scale > 0.0 {
                 value.abs() / scale
             } else {
                 value.abs()
             };
-            if !relative.is_finite() || relative > budget.relative_residual_tolerance {
-                return Err(FilmSpectrumError::Residual {
-                    relative,
-                    tolerance: budget.relative_residual_tolerance,
-                });
+            if !relative.is_finite() {
+                return Ok((f64::INFINITY, weighted_scales));
             }
             maximum = maximum.max(relative);
         }
-        Ok(maximum)
+        Ok((maximum, weighted_scales))
+    }
+
+    fn residual(
+        &self,
+        lambda: C64,
+        budget: FilmSpectrumBudget,
+        cancelled: &mut impl FnMut() -> bool,
+    ) -> Result<f64, FilmSpectrumError> {
+        let mut base_scales = Vec::with_capacity(self.n);
+        for i in 0..self.n {
+            poll(cancelled)?;
+            let scale: f64 = (0..self.n)
+                .map(|j| self.a[i * self.n + j].abs() + lambda.abs() * self.b[i * self.n + j].abs())
+                .sum();
+            if !positive(scale) {
+                return Err(FilmSpectrumError::Invalid(
+                    "film residual row is not representable",
+                ));
+            }
+            base_scales.push(scale);
+        }
+        let (first_rel, weighted_scales) =
+            self.residual_with_row_scales(lambda, &base_scales, budget, cancelled)?;
+        if first_rel.is_finite() && first_rel <= budget.relative_residual_tolerance {
+            return Ok(first_rel);
+        }
+        // When an eigenfunction is concentrated in low Chebyshev degrees (for
+        // example long-wave surface modes where D^4[y^2] = 0), unweighted row
+        // L1 norms can exceed (|A| + |lambda||B|)|v| by 1e7..1e8, causing the
+        // unweighted SVD witness vector to leave relative error in those rows.
+        // One Oettli-Prager componentwise-reweighted SVD pass refines the right
+        // singular witness vector against the actual componentwise denominator
+        // without changing the eigenvalue, operator, or backward-error gate.
+        let floor_factor = f64::EPSILON * f64::EPSILON;
+        let refined_scales: Vec<f64> = weighted_scales
+            .into_iter()
+            .zip(&base_scales)
+            .map(|(w, &base)| {
+                if positive(w) {
+                    w.max(floor_factor * base)
+                } else {
+                    base
+                }
+            })
+            .collect();
+        let best = match self.residual_with_row_scales(lambda, &refined_scales, budget, cancelled) {
+            Ok((refined_rel, _))
+                if refined_rel.is_finite() && (!first_rel.is_finite() || refined_rel < first_rel) =>
+            {
+                refined_rel
+            }
+            Ok(_) | Err(FilmSpectrumError::SingularVector(_)) => first_rel,
+            Err(error) => return Err(error),
+        };
+        if !best.is_finite() || best > budget.relative_residual_tolerance {
+            return Err(FilmSpectrumError::Residual {
+                relative: best,
+                tolerance: budget.relative_residual_tolerance,
+            });
+        }
+        Ok(best)
     }
 }
 

@@ -1012,7 +1012,6 @@ pub fn recover_thin_sheet_crossings(
             let d0 = s0 - h0;
             if d0 > config.support_slop_m {
                 leaf_corr = scale3(n0, d0);
-                leaf_vel = strip_closing_velocity(leaf_vel, [0.0; 3], n0);
                 active_planes[0] = Some(ActiveCornerPlane {
                     contact: first_hit.contact_at_end,
                     normal: n0,
@@ -1116,15 +1115,12 @@ pub fn recover_thin_sheet_crossings(
                                         scale3(vp.normal, lam2),
                                     );
                                     leaf_corr = add3(leaf_corr, step);
-                                    leaf_vel = strip_closing_velocity(leaf_vel, [0.0; 3], prev_p.normal);
-                                    leaf_vel = strip_closing_velocity(leaf_vel, [0.0; 3], vp.normal);
                                     used_two_plane = true;
                                 }
                             }
                         }
                         if !used_two_plane {
                             leaf_corr = add3(leaf_corr, scale3(vp.normal, depth));
-                            leaf_vel = strip_closing_velocity(leaf_vel, [0.0; 3], vp.normal);
                         }
                     } else {
                         // Final pass (tight/infeasible acute corner): clamp cleanly along
@@ -1137,11 +1133,19 @@ pub fn recover_thin_sheet_crossings(
                             0.0
                         };
                         leaf_corr = sub3(scale3(travel, frac), delta);
-                        leaf_vel = strip_closing_velocity(leaf_vel, [0.0; 3], vp.normal);
                         did_corner_clamp = true;
                         break;
                     }
                 }
+
+                // Simultaneously project velocity onto the convex non-closing cone
+                // `{v' : v' · n_k >= 0 for all active planes k}` so removing closing
+                // velocity against one trough wall never re-injects closing velocity
+                // into another steep wall (e.g. a 60-degree concave dihedral).
+                leaf_vel = project_velocity_to_active_cone(
+                    cur_vel,
+                    &active_planes[..active_plane_count],
+                );
             }
         }
 
@@ -1665,6 +1669,90 @@ fn strip_closing_velocity(v: [f64; 3], v_surface: [f64; 3], normal: [f64; 3]) ->
         sub3(v, scale3(normal, vn))
     } else {
         v
+    }
+}
+
+/// Exact Euclidean projection of `v` onto the 2-plane non-closing cone
+/// `C = {u in R^3 : u · n0 >= 0 && u · n1 >= 0}`.
+///
+/// Strictly passive (`||u|| <= ||v||`) and zero-alloc: preserves tangential
+/// motion along the dihedral ridge `n0 × n1` when both faces are active.
+#[inline]
+fn project_velocity_to_two_plane_cone(v: [f64; 3], n0: [f64; 3], n1: [f64; 3]) -> [f64; 3] {
+    let v_scale = det_sqrt(dot3(v, v));
+    let tol = 1.0e-12 * v_scale;
+    if dot3(v, n0) >= -tol && dot3(v, n1) >= -tol {
+        return v;
+    }
+    let p0 = strip_closing_velocity(v, [0.0; 3], n0);
+    let p1 = strip_closing_velocity(v, [0.0; 3], n1);
+    let p0_ok = dot3(p0, n1) >= -tol;
+    let p1_ok = dot3(p1, n0) >= -tol;
+    match (p0_ok, p1_ok) {
+        (true, false) => return p0,
+        (false, true) => return p1,
+        (true, true) => {
+            let d0 = sub3(p0, v);
+            let d1 = sub3(p1, v);
+            return if dot3(d0, d0) <= dot3(d1, d1) { p0 } else { p1 };
+        }
+        (false, false) => {}
+    }
+    let ridge = cross3(n0, n1);
+    let ridge_len = det_sqrt(dot3(ridge, ridge));
+    if ridge_len > 1.0e-12 {
+        let e = scale3(ridge, 1.0 / ridge_len);
+        scale3(e, dot3(v, e))
+    } else {
+        // Anti-parallel walls (`n0 ≈ -n1`): only zero normal velocity satisfies both.
+        [0.0; 3]
+    }
+}
+
+/// Simultaneously project `v0` onto the convex non-closing cone
+/// `{u in R^3 : u · n_k >= 0 for all active recovery planes k}`.
+///
+/// Zero heap allocations, deterministic order, exact for 1- and 2-plane wedges,
+/// and guaranteed passive (`||u|| <= ||v0||`, never injects kinetic energy).
+fn project_velocity_to_active_cone(v0: [f64; 3], planes: &[Option<ActiveCornerPlane>]) -> [f64; 3] {
+    let mut normals = [[0.0_f64; 3]; 4];
+    let mut k = 0usize;
+    for p in planes.iter().flatten() {
+        if k < normals.len() {
+            normals[k] = p.normal;
+            k += 1;
+        }
+    }
+    match k {
+        0 => v0,
+        1 => strip_closing_velocity(v0, [0.0; 3], normals[0]),
+        2 => project_velocity_to_two_plane_cone(v0, normals[0], normals[1]),
+        _ => {
+            let mut v = v0;
+            let tol = 1.0e-12 * det_sqrt(dot3(v0, v0));
+            for _ in 0..64 {
+                for i in 0..k {
+                    if dot3(v, normals[i]) < 0.0 {
+                        v = strip_closing_velocity(v, [0.0; 3], normals[i]);
+                    }
+                }
+                for i in 0..k {
+                    for j in (i + 1)..k {
+                        if dot3(v, normals[i]) < -tol || dot3(v, normals[j]) < -tol {
+                            v = project_velocity_to_two_plane_cone(v, normals[i], normals[j]);
+                        }
+                    }
+                }
+                let min_after = (0..k)
+                    .map(|i| dot3(v, normals[i]))
+                    .fold(f64::INFINITY, f64::min);
+                if min_after >= -tol {
+                    return v;
+                }
+            }
+            // Infeasible enclosing corner (cone collapses to `{0}`): stop passively.
+            [0.0; 3]
+        }
     }
 }
 
