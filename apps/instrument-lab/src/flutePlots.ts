@@ -382,6 +382,9 @@ export function soundField(lens:Lens|Take,i:number,meta:Metadata,angles:number[]
   const live='rays' in lens;
   const stride=live?raySamples:count;
   const endSample=live?raySamples-1:i, spacing=live?.2:1;
+  // Every unmasked ray is delayed by at least 0.023 m of travel, so
+  // its upper interpolation sample fits whenever the frame does.
+  const inHistory=endSample<=stride-1;
   const theta=angles[ear]!*Math.PI/180;
   const index=point??(Math.round(toX(micDistance*Math.sin(theta)))+width*Math.round(toY(micDistance*Math.cos(theta))));
   const terms=new Float64Array(18);
@@ -411,7 +414,7 @@ export function soundField(lens:Lens|Take,i:number,meta:Metadata,angles:number[]
       const a=endSample-spacing*delay[k]!,b=Math.floor(a),f=a-b;
       if(b<1){valid=false;break;}
       const t=j*stride+b;
-      const pressure=b+1<stride?amp[k]!*((1-f)*differences[t]!+f*differences[t+1]!):NaN;
+      const pressure=inHistory||b+1<stride?amp[k]!*((1-f)*differences[t]!+f*differences[t+1]!):NaN;
       p+=pressure;
       if(n===index)terms[j]=pressure;
     }
