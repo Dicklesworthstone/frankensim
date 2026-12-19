@@ -5326,6 +5326,7 @@
     "crates/fs-mbd/tests/model_data_state_mask.rs",
     "crates/fs-mbd/tests/momentum_reductions.rs",
     "crates/fs-mbd/tests/moreau_jean_stepper.rs",
+    "crates/fs-mbd/tests/moreau_jean_thin_sheet.rs",
     "crates/fs-mbd/tests/mutual_gravity.rs",
     "crates/fs-mbd/tests/mutual_quadrupole.rs",
     "crates/fs-mbd/tests/mutual_spheres.rs",
