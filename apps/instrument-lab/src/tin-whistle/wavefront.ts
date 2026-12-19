@@ -21,11 +21,23 @@ function projection(width:number,height:number){
   const u=new Float32Array(n),v=new Float32Array(n),dist=new Float32Array(n);
   const size=Math.min(height*.30,width*.35);
   let history=0;
-  for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-    const k=y*width+x,p=coordinates((x-width/2)/size,(y-height/2)/size);
-    if(!p)continue;
-    idx[k]=p.i*17+p.j;u[k]=p.u;v[k]=p.v;dist[k]=1/p.r;
-    history=Math.max(history,p.i+2);
+  for(let y=0;y<=height/2;y++){
+    const row=y*width,dy=(y-height/2)/size;
+    for(let x=0;x<width;x++){
+      const k=row+x,p=coordinates((x-width/2)/size,dy);
+      if(!p)continue;
+      idx[k]=p.i*17+p.j;u[k]=p.u;v[k]=p.v;dist[k]=1/p.r;
+      history=Math.max(history,p.i+2);
+    }
+    // Only radius depends on dy. Its opposite lies at height-y, leaving row 0 unpaired.
+    const opposite=height-y;
+    if(opposite<height&&opposite>y){
+      const target=opposite*width,end=row+width;
+      idx.copyWithin(target,row,end);
+      u.copyWithin(target,row,end);
+      v.copyWithin(target,row,end);
+      dist.copyWithin(target,row,end);
+    }
   }
   const m=new Float32Array(history*17);
   function draw(a:Recording,t:number){
