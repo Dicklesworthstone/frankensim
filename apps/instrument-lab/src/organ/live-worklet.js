@@ -10,14 +10,22 @@ class OrganBank extends AudioWorkletProcessor {
     }
     this.samples=new Float32Array(e.memory.buffer,e.buffer(1),128);
     this.probes=new Float32Array(e.memory.buffer,e.buffer(2),18*pipes.length);
+    this.wind=new Float32Array(e.memory.buffer,e.buffer(4),3);
+    this.low=Infinity;this.high=-Infinity;
+    this.shared=false;
     this.sleeping=true;
+    this.idle=false;
     // Both edges of a tap can arrive before the first quantum. Give the
     // valve time to open. A held finger takes priority over a short tap.
     this.strokes=new Map();
     this.releasing=new Set();
     this.next=0;
     this.port.onmessage=({data:[i,down]})=>{
-      if(i<0){
+      if(i===-2){
+        this.shared=down;
+        e.shared_wind(down);
+        this.low=Infinity;this.high=-Infinity;
+      }else if(i<0){
         for(const k of this.strokes.keys())this.release(k);
       }else if(down){
         if(this.strokes.size===4&&!this.strokes.has(i)){
@@ -30,6 +38,7 @@ class OrganBank extends AudioWorkletProcessor {
       }else if(currentFrame<this.strokes.get(i))this.releasing.add(i);
       else this.release(i);
       this.sleeping=false;
+      this.idle=false;
     };
   }
   release(i){
@@ -46,16 +55,23 @@ class OrganBank extends AudioWorkletProcessor {
     for(let start=0;start<channel.length;start+=128){
       const n=Math.min(128,channel.length-start);
       if(!this.engine.render(n))throw Error("Non-finite pipe pressure");
+      this.low=Math.min(this.low,this.wind[0]);
+      this.high=Math.max(this.high,this.wind[1]);
       for(let j=0;j<n;j++)channel[start+j]=this.samples[j]/2;
     }
     if(currentFrame>=this.next){
       this.next=currentFrame+1536;
-      this.port.postMessage(this.probes);
-      this.sleeping=this.strokes.size===0;
+      // Let the trunk ring down behind closed valves. Do not wake the
+      // renderer or keep drawing the keyboard once all the pipes are quiet.
+      if(!this.idle)this.port.postMessage({probes:this.probes,low:this.shared?this.low:0,
+        high:this.shared?this.high:0,flow:this.wind[2],shared:this.shared});
+      this.idle=this.strokes.size===0;
       for(let i=0;i<this.probes.length;i+=18)if(this.probes[i]){
-        this.sleeping=false;
+        this.idle=false;
         break;
       }
+      this.sleeping=this.idle&&Math.max(Math.abs(this.low),Math.abs(this.high))<.01;
+      this.low=Infinity;this.high=-Infinity;
     }
     return true;
   }

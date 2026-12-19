@@ -42,7 +42,16 @@
       </svg>
       <div class="readout scale"><span>Mouth</span><span>±300 Pa</span><span id="end">Open top</span></div>
       <button id="field" disabled aria-pressed="false" aria-controls="organ"><span>Show pressure in pipes</span><b>−</b><b>+</b></button>
-      <p>Hold a note. The moving line samples pressure at 17 places along the pipe. Release it and watch the air keep moving.</p>
+      <div class="supply">
+        <button id="shared" disabled aria-pressed="false" aria-describedby="windHelp">Shared wind</button>
+        <output id="draw">0.00 L/s</output>
+        <output id="chest">240 Pa</output>
+      </div>
+      <svg id="sag" viewBox="0 0 300 42" preserveAspectRatio="none" role="img" aria-label="Supply pressure over two seconds of play. The centre line is 240 pascals.">
+        <path stroke="#45605e" fill="none" d="M0 21H300M75 1V41M150 1V41M225 1V41"/>
+        <path id="swing" stroke="currentColor" fill="currentColor" fill-opacity=".45" stroke-linejoin="round" stroke-width="1.3" d="M0 21H300"/>
+      </svg>
+      <p id="windHelp">With shared wind on, hold A and add D and G. Watch the supply dip below 240 Pa and rebound.</p>
     </section>
   </section>
   <section class="console" aria-label="Play">
@@ -57,7 +66,9 @@
   </section>
   <details>
     <summary>How these pipes sound</summary>
-    <p>Your keys control the wind to 30 pipes from the recital. WebAssembly computes the air jet, its interaction with the lip and waves in the bore on the audio thread. The lower manual runs from C4 to D5. The stopped pedal runs from C3 to D4. Both use rigid walls and independent wind at 20 °C.</p>
+    <p>Your keys control the wind to 30 pipes from the recital. WebAssembly computes the air jet, its interaction with the lip and waves in the bore on the audio thread. The lower manual runs from C4 to D5. The stopped pedal runs from C3 to D4. Both use rigid walls at 20 °C.</p>
+    <p>Each pipe normally has its own 240 Pa supply. With shared wind, all the pipes draw on one 49.8 litre chest fed by a 2.6 metre trunk. The pressure wave travels back to the keys already down. The valve follows the same opening curve in both settings. The long recital uses separate supplies throughout.</p>
+    <p>The gold band spans the highest and lowest supply pressure in each 32 ms interval over about two seconds of playing. Its centre is 240 Pa and its vertical range is ±80 Pa. The numbers show the latest total flow in litres per second and the lowest pressure in the trace.</p>
     <p>Show pressure in pipes to see the same 17 points as the graph, in every sounding pipe at once. Blue is below atmospheric pressure, orange above. Look near the top of a stopped pipe, then an open one. The snapshots arrive about 31 times a second, too slowly to track individual cycles.</p>
     <p>The two openings of each open pipe radiate to a receiver one metre away. The combined sound travels through a shared stereo room calculated when you open this page. All notes are generated as you play. The drawing includes the other ranks for context.</p>
   </details>

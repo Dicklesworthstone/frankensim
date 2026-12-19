@@ -78,11 +78,30 @@ function pressure(){
   el("profile").setAttribute("d",path);
   wake();
 }
+const shared=el("shared");
+const lows=new Float32Array(64),highs=new Float32Array(64);
+let linked=false;
+function supply(low:number,high:number,flow:number){
+  // Retain the extrema across audio blocks. A dip can be shorter than
+  // the ~32 ms between messages from the audio thread.
+  lows.copyWithin(0,1);highs.copyWithin(0,1);
+  lows[63]=low;highs[63]=high;
+  let top="",bottom="";
+  for(let i=0;i<64;i++){
+    const x=(i*300/63).toFixed(1);
+    top+=(i?"L":"M")+x+" "+(21-highs[i]!*.25).toFixed(2);
+    bottom="L"+x+" "+(21-lows[i]!*.25).toFixed(2)+bottom;
+  }
+  el("swing").setAttribute("d",top+bottom+"Z");
+  el("chest").textContent=linked?"Min "+(240+Math.min(...lows)).toFixed(1)+" Pa":"240 Pa";
+  el("draw").textContent=(flow*1000).toFixed(2)+" L/s";
+}
 let context:AudioContext,voice:AudioWorkletNode;
 function failed(error:unknown){
   console.error(error);
   status.textContent="Audio unavailable. Reload in a browser with AudioWorklet and WebAssembly.";
   for(const key of keys)key.disabled=true;
+  shared.setAttribute("disabled","");
 }
 async function prepare(){
   context=new AudioContext({sampleRate:48000,latencyHint:"interactive"});
@@ -105,7 +124,17 @@ async function prepare(){
   voice=new AudioWorkletNode(context,"organ-bank",{numberOfInputs:0,numberOfOutputs:1,
     outputChannelCount:[1],processorOptions:{module,pipes}});
   voice.onprocessorerror=failed;
-  voice.port.onmessage=({data})=>{probes=data;pressure();};
+  voice.port.onmessage=({data})=>{
+    probes=data.probes;pressure();
+    if(data.shared===linked)supply(data.low,data.high,data.flow);
+  };
+  shared.onclick=()=>{
+    linked=!linked;
+    shared.setAttribute("aria-pressed",String(linked));
+    lows.fill(0);highs.fill(0);
+    voice.port.postMessage([-2,linked]);
+  };
+  shared.removeAttribute("disabled");
   voice.connect(receiver).connect(context.destination);
   keys.forEach(k=>k.disabled=false);
   status.textContent="Try A + D + G for C major";

@@ -120,12 +120,23 @@ try{
   await page.waitForFunction(()=>samples.length>48000);
   await up("adg");
   for(const c of "asdfghjk"){await down(c);await page.waitForTimeout(155);await up(c);}
+  await page.click("#shared");
+  assert.equal(await page.getAttribute("#shared","aria-pressed"),"true");
   await page.keyboard.press("2");
   await down("a");await page.keyboard.press("1");await down("dgh");
-  await page.waitForTimeout(600);
+  await page.waitForFunction(()=>parseFloat(document.querySelector("#draw").textContent)>0.1 &&
+    parseFloat(document.querySelector("#chest").textContent.split(" ")[1])<240);
+  await page.waitForTimeout(260);
+  await shot("wind");
+  console.log("Shared wind",await page.innerText("#chest"),await page.innerText("#draw"));
+  await page.waitForTimeout(340);
   await page.click("#lip");
   await page.waitForSelector('#organ[data-framing^="-"][data-ready="organ"]');
   await shot("lip");
+  await page.click("#shared");
+  await page.waitForFunction(()=>document.querySelector("#chest").textContent==="240 Pa");
+  assert.equal(await held(),3); // the fourth key is on the other manual
+  assert.ok(parseFloat(await page.innerText("#rms"))>1);
   await up("adgh");
   await page.waitForTimeout(1350);
   const data=await page.evaluate(()=>{
@@ -143,6 +154,7 @@ try{
   console.log(pcm.length/2,"samples, peak",data.peak);
   assert.ok(!downloads.some(u=>/\.(flac|bin|wav)|take\.json/.test(u)));
   const rect=await page.locator("#board").boundingBox();
+  if(phone)assert.ok(rect.y+rect.height<=page.viewportSize().height,"keyboard below fold");
   const x=i=>rect.x+(i+.5)*rect.width/9,y=rect.y+.8*rect.height;
   await down("a");await page.mouse.move(x(0),y);await page.mouse.down();
   await up("a");assert.equal(await held(),1);
@@ -158,6 +170,33 @@ try{
   await up("wety");
   await down("asdfg");assert.equal(await held(),4);
   await page.keyboard.press("Escape");assert.equal(await held(),0);await up("asdfg");
+  // G3. A second key can disturb an existing pipe only via the supply.
+  // Compare the first pipe's internal pressure, never the mixed audio.
+  const coupled=await page.evaluate(()=>{
+    function heldPipe(shared,addPedal){
+      const e=new WebAssembly.Instance(bank.module).exports;
+      for(const [id,card] of [bank.pipes[0],bank.pipes[15]]){
+        new Float64Array(e.memory.buffer,e.buffer(0),13).set(card);
+        if(!e.add_pipe(id))throw Error("Pipe rejected");
+      }
+      const bore=new Float32Array(e.memory.buffer,e.buffer(2),18);
+      e.shared_wind(shared);
+      e.press(0,true);
+      const trace=[];
+      for(let j=0;j<180;j++){
+        if(j===150&&addPedal)e.press(1,true);
+        if(!e.render(128))throw Error("Invalid pressure");
+        trace.push(bore[9]);
+      }
+      return trace;
+    }
+    return [false,true].map(shared=>{
+      const a=heldPipe(shared,false),b=heldPipe(shared,true);
+      return a.findIndex((v,i)=>v!==b[i]);
+    });
+  });
+  assert.equal(coupled[0],-1);
+  assert.ok(coupled[1]>=150 && coupled[1]<155);
   assert.deepEqual(errors,[]);
   console.log("Keyboard, shared contact, slide, touch and release passed");
 }finally{await browser?.close();await server?.close();}
