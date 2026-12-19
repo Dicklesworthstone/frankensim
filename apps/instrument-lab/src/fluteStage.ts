@@ -220,7 +220,11 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       c.fillStyle='#071219ef';c.beginPath();c.roundRect(x,y,wide,tall,10);c.fill();
       c.strokeStyle='#8baab74f';c.stroke();
       const X=(k:number)=>l+(r-l)*k/12;
-      const Y=(q:number)=>base-q*tall/.004;
+      // A brief attack can exceed 4 mm. Keep the entire signed trace
+      // between the two rows of text, even on the smaller screen.
+      const peak=frame.jet?0:Math.max(...frame.eta.map(Math.abs));
+      const limit=Math.max(.002,peak*1.8);
+      const Y=(q:number)=>base-q*tall/(2*limit);
       const edgeY=Y(frame.offset);
       text((frame.reach*1000).toFixed(2)+' mm flight',x+11,y+17,amber);
       line(l,base,r,base,'#ffffff5a');
@@ -249,12 +253,12 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
         }
         text('13 stations  ·  slot height '+(frame.height*1000).toFixed(2)+' mm',x+11,y+tall-9,blue);
       }else{
-        text('Depth at edge',x+wide-10,y+17,mint,'right');
+        text('Peak '+(1000*peak).toFixed(2)+' mm',x+wide-10,y+17,mint,'right');
         // At musical speed the intermediate stations aren't recorded.
         // Show the complete edge trace on its own time axis.
         c.strokeStyle=mint;c.lineWidth=1.8;c.beginPath();
         frame.eta.forEach((q,k)=>c.lineTo(l+(r-l)*k/79,Y(q)));c.stroke();
-        text(shot?'8.33 ms  ·  jet deflection':'8.33 ms  ·  choose Mid-note to track air',x+11,y+tall-9,blue);
+        text(shot?'8.33 ms  ·  jet deflection':'8.33 ms  ·  choose '+(holds?'Capture':'Mid-note')+' to track air',x+11,y+tall-9,blue);
       }
     }
     if(mode===3){
@@ -273,7 +277,9 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
         c.beginPath();c.arc(a,b,rad,0,Math.PI*2);c.fillStyle=col;c.fill();
       };
       const probe=hole[0]!, live=signed?frame.wave:frame.rms;
-      const node=Math.round(probe*meta.cells/meta.length);
+      // The microscope records every fourth station. Probe the same
+      // station as the pressure trace, even between two recorded nodes.
+      const node=signed?4*Math.round(probe*32/meta.length):Math.round(probe*meta.cells/meta.length);
       if(!shot)tag(project(probe*1e3,0,0),'Vent '+(active+1)+'  ·  '+Math.round(probe*1e3)+' mm',false,true,mint);
       for(let i=0;i<=6;i++){
         const u=x(.1*i);
@@ -297,8 +303,8 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
         text('Peak  '+Math.round(Math.max(...live))+' Pa',right,top-9,amber,'right');
       }else{
         line(x(probe),top,x(probe),bottom,'#ebfbff80');
-        point(x(probe),y(live[node]!),3.4,amber);
-        text((side?'':'Selected vent   ')+Math.round(live[node]!)+' Pa',right,top-9,amber,'right');
+        point(x(node*meta.length/meta.cells),y(live[node]!),3.4,amber);
+        text((side?'':'Selected vent   ')+Math.round(live[node]!)+' Pa'+(signed?'':' RMS'),right,top-9,amber,'right');
       }
       if(!side)text('mm',right,bottom+13,'#b6c9cc','right');
     }

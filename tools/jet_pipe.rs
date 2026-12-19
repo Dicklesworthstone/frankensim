@@ -72,7 +72,12 @@ impl Mouth {
         let speed = (2.0 * p / rho).sqrt();
         let travel = jet.transit_s(speed) / dt;
         let sample = |delay: f64| {
-            if delay < (HISTORY - 1) as f64 {
+            // pos is the next write slot. For a flight shorter than a
+            // substep, hold the last completed sample instead of blending
+            // it with the velocity from one entire ring ago.
+            if delay < 1.0 {
+                self.past[(self.pos + HISTORY - 1) % HISTORY]
+            } else if delay < (HISTORY - 1) as f64 {
                 let i = (self.pos + HISTORY - delay.floor() as usize) % HISTORY;
                 let prev = self.past[(i + HISTORY - 1) % HISTORY];
                 self.past[i] + delay.fract() * (prev - self.past[i])
@@ -117,7 +122,12 @@ impl Mouth {
                     } else {
                         transverse(s * travel)
                     };
-                    h * jet.growth().powf(s) * v / speed.hypot(v)
+                    let incident = if self.finite_angle {
+                        speed.hypot(v)
+                    } else {
+                        speed
+                    };
+                    h * jet.growth().powf(s) * v / incident
                 };
             }
             self.centres[12] = eta;

@@ -1,8 +1,9 @@
-import { count, rate, type Event, type Exposure, type Lens, type Metadata, type Take } from './fluteTrace';
+import { count, rate, studySlot, type Event, type Exposure, type Lens, type Metadata, type Take } from './fluteTrace';
 
 export const el=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
 const amber='#ffc482', mint='#72e2ca', blue='#99c4ff', fog='#abc4cf', grid='#bbdae523';
-export const note=(m:number)=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'][m%12]+String(Math.floor(m/12)-1);
+export const note=(m:number,bar:number)=>bar===16&&m===70?'A♯4':bar===42&&m===75?'E♭5':
+  ['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'][m%12]+String(Math.floor(m/12)-1);
 
 function canvas(id:string){
   const node=el<HTMLCanvasElement>(id),w=node.clientWidth,h=node.clientHeight;
@@ -102,12 +103,20 @@ export function scope(id:string,v:ArrayLike<number>,index:number,cap:number){
   const n=v.length;
   for(let j=1;j<8;j++)line(w*j/8,0,w*j/8,h);
   for(let j=1;j<=3;j++)line(0,j*h/4,w,j*h/4);
-  const x=(j:number)=>j*w/(n-1),y=(j:number)=>h*(.5-.46*v[j]!/cap);
+  // Only expand the plotting range on overflow. Preserve the data and
+  // show the expanded scale when the usual one would hide the probe.
+  let range=cap;
+  for(let i=0;i<n;i++)range=Math.max(range,Math.abs(v[i]!));
+  const x=(j:number)=>j*w/(n-1),y=(j:number)=>h*(.5-.46*v[j]!/range);
   c.beginPath();for(let j=0;j<n;j++)c.lineTo(x(j),y(j));
   c.strokeStyle=col;c.lineWidth=1.2;c.stroke();
   const i=Math.max(0,Math.min(n-1,index));
   line(x(i),0,x(i),h,'#ffffffa3');
   dot(x(i),y(i),2.6,'white');
+  if(range>cap){
+    c.fillStyle=fog;
+    c.fillText('×'+(range/cap).toFixed(2)+' range',4,10);
+  }
 }
 
 // Plot the two halves of the feedback law in phase space. The horizontal
@@ -172,7 +181,7 @@ export function staff(events:Event[],time:number,selected:number){
       line(u-i*2,y-5+i*6,u+4-i*2,y-7+i*6,fog,1.25);
     }
   }
-  const written=events.map(([, ,m])=>base===16&&m===70?'A♯4':base===42&&m===75?'E♭5':note(m));
+  const written=events.map(([, ,m])=>note(m,base));
   const positions=events.map(([, ,m],i)=>y-(7*(Math.floor(m/12)-5)+'CDEFGAB'.indexOf(written[i]![0]!)-6)*gap/2);
   const heads=new Map<number,number>();
   positions.forEach((py,j)=>{
@@ -238,7 +247,7 @@ export function ladder(meta:Metadata,t:number){
     line(x(i-1),y(pitch[i-1]!),x(i),y(pitch[i]!),i<=65?amber:mint,1.7);
   const a=t*10;
   line(x(a),2,x(a),h-20,'#ffffff9f');
-  const p=pitch[Math.min(129,Math.floor(a))]!;
+  const p=pitch[studySlot(t)]!;
   if(p)dot(x(a),y(p),3,'white');
   label('Hz',0,9);label('0 s',33,h-8);label('13 s',w-10,h-8,fog,'right');
   label('Rising',w*.32,h-8,amber,'center');label('Falling',w*.73,h-8,mint,'center');
@@ -255,7 +264,7 @@ export function work(lens:Lens,i:number){
   const x=(j:number)=>l+(r-l)*j/(count-1);
   for(let k=0;k<=8;k++)line(x(k*575/8),endY*.2,x(k*575/8),endY*.95);
   line(l,y(0),r,y(0),'#7b9aac');
-  label('Port power  ·  ±'+(1000*cap).toFixed(0)+' mW',l,23);
+  label('Port power  ·  ±'+(1000*cap).toFixed(cap<.001?1:0)+' mW',l,23);
   label('24 ms',r,23,fog,'right');
   a.forEach((v,k)=>{
     c.beginPath();
@@ -324,7 +333,9 @@ export function radiation(lens:Lens,i:number,meta:Metadata,angles:number[],ear:n
     let p=0,valid=true;
     for(let j=0;j<18;j++){
       if(isolated>=0&&isolated!==j)continue;
-      const k=18*n+j, a=i-delay[k]!,b=Math.floor(a),f=a-b;
+      const k=18*n+j;
+      if(!amp[k])continue;
+      const a=i-delay[k]!,b=Math.floor(a),f=a-b;
       if(b<1){valid=false;break;}
       const q=v[j]!;
       const pressure=amp[k]!*((1-f)*(q[b]!-q[b-1]!)+f*(q[b+1]!-q[b]!));
@@ -360,6 +371,7 @@ export function radiation(lens:Lens,i:number,meta:Metadata,angles:number[],ear:n
   c.fillStyle='#07131ada';c.fillRect(6,6,128,23);
   label(isolated<0?'18 openings':isolated===0?'Mouth only':'Vent '+(isolated-1),16,18,'white');
   if(!ruler){
+    c.fillStyle='#07131ada';
     c.fillRect(w-117,6,111,23);
     label(p,w-14,18,'white','right');
     return;
@@ -456,7 +468,7 @@ export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
   const a=transform(sound,ear,Math.round(s*48000));
   let peak=0;
   for(let i=1;i<a.length;i++)if(a[i]!>a[peak]!)peak=i;
-  label('Hz',8,11);label('Peak '+Math.round(peak*48000/2048)+' Hz',w-18,12,amber,'right');
+  label('Hz',8,11);label(a[peak]?'Peak '+Math.round(peak*48000/2048)+' Hz':'Silence',w-18,12,amber,'right');
   if(hover>=26&&hover<h-34){
     line(42,hover,w-14,hover,amber);
     label(Math.round(freq((hover-26)*H/(h-60)))+' Hz',52,hover-8,amber);

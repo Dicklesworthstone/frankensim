@@ -559,17 +559,28 @@ impl BranchedDuct {
         sheet: ElasticSheet,
     ) -> Result<Self, &'static str> {
         let positive = |x: f64| x.is_finite() && x > 0.0;
+        let valid_gas = |gas: GasMedium| {
+            positive(gas.density)
+                && positive(gas.bulk_modulus)
+                && positive(gas.prandtl)
+                && gas.gamma.is_finite()
+                && gas.gamma >= 1.0
+                && gas.kinematic_viscosity.is_finite()
+                && gas.kinematic_viscosity >= 0.0
+        };
         if ![
             sheet.density,
             sheet.young,
             sheet.thickness,
             dt,
             spec.length_m,
-            spec.gas_inlet.bulk_modulus,
-            spec.gas_outlet.bulk_modulus,
         ]
         .into_iter()
         .all(positive)
+            || !valid_gas(spec.gas_inlet)
+            || !valid_gas(spec.gas_outlet)
+            || !positive(spec.gas_exterior.density)
+            || !positive(spec.gas_exterior.bulk_modulus)
             || !(sheet.poisson > -1.0 && sheet.poisson < 0.5)
             || !(0.0..=1.0).contains(&sheet.loss)
             || spec.cells < 8
@@ -578,10 +589,14 @@ impl BranchedDuct {
                 .node_areas_m2
                 .iter()
                 .any(|&a| !positive(a) || a < 1.0e-6)
-            || spec
-                .side_ports
-                .iter()
-                .any(|p| !positive(p.radius_m) || !positive(p.chimney_m))
+            || spec.side_ports.len() > 32
+            || spec.side_ports.iter().any(|p| {
+                !(0.0..=spec.length_m).contains(&p.x_m)
+                    || !positive(p.radius_m)
+                    || !positive(p.chimney_m)
+                    || !positive(p.radiation_coeff)
+                    || (spec.corrected_branches && !positive(p.main_radius_m))
+            })
             || spec.upstream_stub.is_some_and(|s| {
                 ![s.length_m, s.area_near_m2, s.area_far_m2]
                     .into_iter()

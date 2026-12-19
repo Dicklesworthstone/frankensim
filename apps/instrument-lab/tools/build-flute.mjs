@@ -4,30 +4,25 @@ import { createHash } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync, copyFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compatible, loadTrace } from '../src/fluteTrace.ts';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 const [warm,cold,study,gold,ice,sweep,output,...options]=process.argv.slice(2);
 if(!output) throw Error('Give silver then gold (warm, cold, study for each) and a new output folder');
 const outDir=resolve(output);
 const inputs={warm,cold,study,gold,ice,sweep}, bindings={};
+const metadata={};
 const raw={};
 for(const [id,folder] of Object.entries(inputs)){
   const binding=JSON.parse(readFileSync(resolve(folder,'take.json'),'utf8'));
-  const yellow=['gold','ice','sweep'].includes(id);
-  if(binding.card!==(yellow?'gold-14k-px0314':'silver-pure-smith-fickett-nist1995'))
-    throw Error('Wrong material in '+id);
   for(const [expected,name] of [[binding.data,'air.bin'],...binding.mics.map(m=>[m.audio,m.name]),
                                 ...binding.pages.map(p=>[p.sha,p.name])]){
     if(!/^(?:air\.bin|(?:head|foot|air|direct)\.flac|lens-\d+\.bin)$/.test(name))throw Error('Unexpected asset');
     const contents=readFileSync(resolve(folder,name));
     if(createHash('sha256').update(contents).digest('hex')!==expected)throw Error('Wrong file '+name);
     if(name==='air.bin'){
-      const meta=JSON.parse(contents.subarray(8,8+contents.readUInt32LE(4)));
-      if(meta.metal.card!==binding.card||meta.pcm!==binding.pcm||meta.controls!==binding.controls||
-          meta.sheet!==binding.sheet||meta.motion!==binding.motion||meta.mics.length!==4||
-          JSON.stringify(binding.mics)!==JSON.stringify(meta.mics)||
-          meta.cold!==['ice','cold'].includes(id)||meta.study!==['study','sweep'].includes(id))
-        throw Error('Wrong solve in '+id);
+      metadata[id]=loadTrace(new Uint8Array(contents).buffer,id,binding).meta;
+      if(id!=='warm')compatible(metadata.warm,metadata[id]);
       // Keep every hosted asset below 25 MiB. Verify the concatenated
       // bytes against the original solver package on both load paths.
       binding.parts=[];
@@ -42,6 +37,7 @@ for(const [id,folder] of Object.entries(inputs)){
 }
 for(const [a,b] of [['warm','cold'],['gold','ice'],['warm','gold'],['cold','ice'],['study','sweep']]){
   const left=bindings[a],right=bindings[b];
+  compatible(metadata[a],metadata[b]);
   if(!left.sheet||!right.sheet||!left.motion||!right.motion||
      left.controls!==right.controls||left.motion===right.motion||left.pcm===right.pcm||
      (left.card===right.card)!==(left.sheet===right.sheet))

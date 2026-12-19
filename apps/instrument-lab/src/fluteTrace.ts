@@ -8,7 +8,7 @@ export const gasOf=(id:Edition):Gas=>id==='gold'?'warm':id==='ice'?'cold':id==='
 export const editionFor=(gas:Gas,gold:boolean):Edition=>gold?({warm:'gold',cold:'ice',study:'sweep'} as const)[gas]:gas;
 declare const __FLUTE__: Record<Edition,Binding>;
 export type Event = [number,number,number,number];
-export type Metadata = Binding & {
+export type Metadata = Omit<Binding,'data'|'parts'|'card'> & {
   notes:Event[]; length:number; stub:number; holes:number[][]; bore:number[];
   cells:number; frames:number; samples:number; rate:number; hz:number;
   gas:number[]; scale:number[]; cold:boolean; room:string; study:boolean;
@@ -16,6 +16,23 @@ export type Metadata = Binding & {
   metal:{card:string;density:number;young:number;poisson:number;gauge:number;ringHz:number;
     blankKg:number;tubePeak:number;coverPeak:number;stressPa:number};
 };
+
+// The sweep has one 24 ms capture per 100 ms, including the one at zero.
+// Advance by slot, avoiding cumulative 0.1 s rounding at capture boundaries.
+export const studySlot=(seconds:number,delta=0)=>
+  Math.max(0,Math.min(129,Math.floor(seconds*10+1e-8)+delta));
+export const exposureAt=(seconds:number)=>Math.floor(seconds*120+1e-8);
+
+// Apply the same comparison before writing the bundle and before switching
+// a live source. Only the study has a separate performance clock.
+export function compatible(x:Metadata,y:Metadata){
+  if(x.room!==y.room||x.length!==y.length||x.stub!==y.stub||x.metal.gauge!==y.metal.gauge||
+     x.fullScale!==y.fullScale||JSON.stringify([x.holes,x.bore])!==JSON.stringify([y.holes,y.bore])||
+     (x.study===y.study&&(x.controls!==y.controls||x.samples!==y.samples||
+       JSON.stringify(x.notes)!==JSON.stringify(y.notes)||JSON.stringify(x.windows)!==JSON.stringify(y.windows)))||
+     (x.cold===y.cold&&JSON.stringify(x.gas)!==JSON.stringify(y.gas)))
+    throw Error('Unpaired flute data');
+}
 
 function decode(s:string,dest?:Uint8Array<ArrayBuffer>):ArrayBuffer{
   const into=dest as (Uint8Array & {setFromBase64?:(s:string)=>{read:number;written:number}})|undefined;
@@ -88,13 +105,23 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
       meta.metal?.card!==binding.card || binding.card!==(gold?'gold-14k-px0314':'silver-pure-smith-fickett-nist1995') ||
       meta.audio!==binding.audio || meta.cold!==(gas==='cold') || meta.holes.length!==16 ||
       meta.study!==(gas==='study') || meta.notes.length!==(meta.study?0:1022) ||
+      meta.samples!==(meta.study?13000:meta.notes.at(-1)![1]+800)*48 ||
+      (meta.study&&meta.pitch?.length!==130) ||
       meta.windows.length!==(meta.study?130:2044) || meta.hz!==120 || meta.rate!==48000 ||
+      meta.windows.some((ms,i)=>{
+        if(meta.study)return ms!==i*100;
+        const [a,b]=meta.notes[i>>1]!;
+        return ms!==(i%2===0?a:Math.floor((a+b)/2)-12);
+      }) ||
       JSON.stringify(meta.mics)!==JSON.stringify(binding.mics) || meta.mics[0]?.pcm!==binding.pcm ||
       meta.mics[0]?.audio!==binding.audio || meta.room!=='salon' ||
       JSON.stringify(meta.mics.map(m=>m.angles))!=='[[-5,5],[-45],[45],[-5,5]]' ||
       meta.mics.map(m=>m.name).join()!=='air.flac,head.flac,foot.flac,direct.flac' ||
       JSON.stringify(meta.pages)!==JSON.stringify(binding.pages) ||
-      meta.cells!==128 || width!==21+2*meta.bore.length+18+240+49 || data.byteLength!==start+2*width*meta.frames ||
+      meta.pages.length!==Math.ceil(meta.windows.length/128) ||
+      meta.pages.some((p,i)=>p.count!==Math.min(128,meta.windows.length-i*128)) ||
+      meta.cells!==128 || meta.bore.length!==meta.cells+1 ||
+      width!==21+2*meta.bore.length+18+240+49 || data.byteLength!==start+2*width*meta.frames ||
       meta.frames!==Math.floor(meta.samples/400))
     throw Error('Mismatched air column and sound');
   const shell=(index:number)=>{
@@ -109,12 +136,12 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
       const value=Math.abs(reader.getInt16(start+2*((i+1)*width-16+vent),true));
       if(value>largest){largest=value;at=i;}
     }
-    const time=largest?(at+.5)/meta.hz:null;
+    const time=largest?at/meta.hz:null;
     peaks.set(vent,time);
     return time;
   }
   const frame=(seconds:number)=>{
-    const index=Math.min(meta.frames-1,Math.max(0,Math.floor(seconds*meta.hz)));
+    const index=Math.min(meta.frames-1,Math.max(0,exposureAt(seconds)));
     const v=new Array<number>(width-49);
     const at=start+index*width*2;
     for(let j=0;j<v.length;j++)v[j]=meta.scale[j]!*reader.getInt16(at+2*j,true);

@@ -4,7 +4,17 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { loadTrace, verify, unpack } from '../src/fluteTrace.ts';
+import { compatible, exposureAt, loadTrace, studySlot, verify, unpack } from '../src/fluteTrace.ts';
+
+test('G0. Step by one capture, including at floating-point boundaries',()=>{
+  for(let i=0;i<130;i++){
+    assert.equal(studySlot(i/10),i);
+    assert.equal(studySlot(i/10,-1),Math.max(0,i-1));
+    assert.equal(studySlot(i/10,1),Math.min(129,i+1));
+    assert.equal(studySlot(i/10+.09999),i);
+  }
+  for(let i=0;i<26086;i++)assert.equal(exposureAt(i/120),i);
+});
 
 const folder=process.env.FLUTE_PERFORMANCE_DIR;
 function exportFor(gas){
@@ -23,6 +33,11 @@ test('G5. An Allemande exposure belongs to one performance and room',{skip:!fold
   const warm=exportFor('warm'),cold=exportFor('cold');
   const a=loadTrace(warm.data,'warm',warm.binding);
   const b=loadTrace(cold.data,'cold',cold.binding);
+  compatible(a.meta,b.meta);
+  assert.throws(()=>compatible(a.meta,{...b.meta,length:b.meta.length+.001}),/Unpaired/);
+  assert.throws(()=>compatible(a.meta,{...a.meta,study:true,gas:b.meta.gas}),/Unpaired/);
+  const missing=warm.binding.pages.slice(0,-1);
+  assert.throws(()=>loadTrace(warm.data,'warm',{...warm.binding,pages:missing}),/Mismatched/);
   for(const t of [warm,cold]){
     await verify(t.data,t.binding.data,'probes');
     await verify(t.audio,t.binding.audio,'audio');
@@ -56,6 +71,7 @@ test('G3. Change the stock at fixed geometry, gas and gestures',{skip:!folder},a
   for(const [left,right] of [['warm','gold'],['cold','ice'],['study','sweep']]){
     const ag=exportFor(left),au=exportFor(right);
     const a=loadTrace(ag.data,left,ag.binding),b=loadTrace(au.data,right,au.binding);
+    compatible(a.meta,b.meta);
     for(const t of [ag,au]){
       await verify(t.data,t.binding.data,'trace');
       for(const m of t.binding.mics)await verify(t.bytes(m.name),m.audio,m.name);
@@ -72,6 +88,7 @@ test('G3. Change the stock at fixed geometry, gas and gestures',{skip:!folder},a
       assert.ok(time>0);
       assert.equal(trace.peak(15),null); // open foot throughout Bach and study
       const i=trace.frame(time).index;
+      assert.equal(time,i/trace.meta.hz);
       const shell=trace.shell(i);
       assert.equal(shell.length,49);
       assert.ok(Math.abs(shell[33+3])>0);

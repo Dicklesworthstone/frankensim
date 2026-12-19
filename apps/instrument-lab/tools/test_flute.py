@@ -99,6 +99,32 @@ class Performance(unittest.TestCase):
         window = slice(same*48,(same+18)*48)
         self.assertGreater(np.std(self.warm[window,1]-alt[window,1]), 1e-7)
 
+    def test_g0_no_future_jet_velocity(self):
+        # At this short reach even the slowest path to station 1
+        # takes less than one tick. Both stations must see the most
+        # recent completed velocity, including after the ring wraps.
+        u = register_study()[:101]
+        u[:,0] = 1500
+        u[:,1] = .0007
+        self.run_pipe("short",u,windows=(50,))
+        probes = np.fromfile(self.lab/"short/scope.f32","<f4").reshape(576,51)
+        self.assertGreater(np.ptp(probes[:,33]),1e-9)
+        growth = np.exp(.3*u[0,1]/(12*u[0,2]))
+        np.testing.assert_allclose(probes[:,34],growth*probes[:,33],rtol=1e-6,atol=1e-14)
+
+    def test_g0_reject_port_outside_elastic_tube(self):
+        out = self.lab/"outside"
+        out.mkdir()
+        geo, spec = device(128, 4, False)
+        values = spec.split()
+        values[-4] = str(geo["length"]+.01)
+        (out/"device.txt").write_text(" ".join(values))
+        (out/"sheet.txt").write_text(sheet_text(metal_card("gold",geo)))
+        register_study()[:10].tofile(out/"controls.f32")
+        run = subprocess.run([self.binary,out,"lip"],capture_output=True,text=True,timeout=5)
+        self.assertNotEqual(run.returncode,0)
+        self.assertIn("invalid elastic duct",run.stderr)
+
     def test_g3_memory_at_fixed_supply(self):
         u = register_study()
         np.testing.assert_array_equal(u[1900:3401],u[9500:11001])

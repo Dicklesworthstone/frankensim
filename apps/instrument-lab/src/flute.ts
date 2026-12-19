@@ -1,5 +1,5 @@
 import './flute.css';
-import { performanceFor, listen, editionFor, count, rate, type Take, type Lens, type Gas } from './fluteTrace';
+import { performanceFor, listen, editionFor, compatible, count, rate, exposureAt, studySlot, type Take, type Lens, type Gas } from './fluteTrace';
 import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
 import { stage } from './fluteStage';
 const button=(id:string)=>el<HTMLButtonElement>(id);
@@ -11,7 +11,7 @@ const signed=(v:number,d=1)=>(v>0?'+':'')+v.toFixed(d);
 const play=button('play'),status=el('status'),bar=el<HTMLSelectElement>('bar');
 const seek=el<HTMLInputElement>('seek'),instant=el<HTMLInputElement>('instant');
 const probe=el<HTMLSelectElement>('probe');
-const err=(e:unknown)=>{el('scene-error').textContent=String(e);status.textContent='Playback interrupted';};
+const err=(e:unknown)=>{el('scene-error').textContent=String(e);};
 const names=['D♯ trill','D trill','C♯ vent','C','B','B♭','A','G♯','G','F♯','F','E','D♯','D','C♯','C'];
 
 async function start(){
@@ -21,24 +21,16 @@ async function start(){
   const scene=performanceFor(initial).then(t=>stage(el('stage'),t.meta,t.frame(1.36)));
   scene.catch(err);
   let {take,sound}=await audio;
-  const warm={meta:take.meta,gas:take.gas};
+  const warm=take.meta;
   let mic=0;
   const material=button('material'),large=button('strongest');
   let other:Take|undefined;
   const otherId=()=>editionFor(take.gas,!take.gold);
-  function compatible(a:Pick<Take,'meta'|'gas'>,b:Take){
-    const x=a.meta,y=b.meta;
-    if(x.room!==y.room||x.length!==y.length||x.stub!==y.stub||x.metal.gauge!==y.metal.gauge||
-       x.fullScale!==y.fullScale||JSON.stringify([x.holes,x.bore])!==JSON.stringify([y.holes,y.bore])||
-       x.study===y.study&&(x.controls!==y.controls||x.samples!==y.samples||
-       JSON.stringify(x.notes)!==JSON.stringify(y.notes)||JSON.stringify(x.windows)!==JSON.stringify(y.windows))||
-       a.gas===b.gas&&JSON.stringify(x.gas)!==JSON.stringify(y.gas))throw Error('Unpaired flute data');
-  }
   async function companion(preheat:boolean){
     const active=take,id=otherId(),angle=mic;
     const pair=await performanceFor(id);
     if(active!==take||mic!==angle)return;
-    compatible(active,pair);
+    compatible(active.meta,pair.meta);
     other=pair;
     if(view===7)refresh();
     if(preheat)await listen(id,angle);
@@ -46,11 +38,11 @@ async function start(){
   let draw:Awaited<ReturnType<typeof stage>>|undefined,view=0,vent=6,automatic=true;
   let lens:Lens|undefined, zoom=0,step=288,slow=false,hover=-1,solo=-1;
   let point:number|undefined;
-  let cursor=1.36,pristine=true,epoch=0,tick=0,last=0,prior=-1;
+  let cursor=1.36,pristine=true,epoch=0,capturing=-1,tick=0,last=0,prior=-1;
   let context:AudioContext|undefined,source:AudioBufferSourceNode|undefined;
   let anchor=0,looping=false,loopA=0,loopB=0,until=0,ear=0;
   let passage=1.36,edition:Gas='warm',profiles:number[][]|undefined;
-  const events=warm.meta.notes;
+  const events=warm.notes;
   const bars=events.map(([, , ,k],i)=>k!==events[i-1]?.[3]?i:-1).filter(i=>i>=0);
   let concert=false;
   const motion=matchMedia('(prefers-reduced-motion: reduce)');
@@ -98,7 +90,7 @@ async function start(){
   });
   function locate(t:number){
     let a=0,b=events.length;
-    while(a+1<b){const m=(a+b)>>1;if(events[m]![0]<=t*1000)a=m;else b=m;}
+    while(a+1<b){const m=(a+b)>>1;if(events[m]![0]/1000<=t)a=m;else b=m;}
     return a;
   }
   function measure(t:number){
@@ -120,6 +112,7 @@ async function start(){
     slow=false;
     cancelAnimationFrame(tick);
   }
+  const playhead=()=>lens?lens.startMs/1000+step/rate:time();
   function describe(){
     const {meta:m}=take, study=m.study;
     const {gold}=take;
@@ -141,6 +134,11 @@ async function start(){
     el('medium').textContent=(m.cold?'Dry air':study?'Fixed keys':'Humid air')+' · '+Math.sqrt(m.gas[1]!/m.gas[0]!).toFixed(1)+' m/s sound speed';
     el('gas').hidden=study;
     button('concert').hidden=study;
+    const [,attack,mid]=buttons('#zoom');
+    attack!.hidden=study;
+    mid!.textContent=study?'Capture':'Mid-note';
+    button('prev').setAttribute('aria-label',study?'Previous capture':'Previous note');
+    button('next').setAttribute('aria-label',study?'Next capture':'Next note');
     group('gas',m.cold?1:0);
     const loopName=study?'Loop test':'Loop bar';
     el('loop').querySelector('span')!.textContent=loopName;
@@ -163,10 +161,11 @@ async function start(){
   });
   function selectVent(i:number){
     if(i<0||i>=16)return;
+    cancelCapture();
     vent=i;automatic=false;
     if(view===4)solo=i+2;
     else if(view!==3&&view!==7)view=1;
-    probe.selectedIndex=3;
+    probe.selectedIndex=view===3?2:3;
     refresh(true);
   }
   function refresh(reset=false,scale=1){
@@ -203,13 +202,13 @@ async function start(){
       '1 nm is one billionth of a metre',
     ][view]!;
     el('caption').textContent=[
-      'Air crosses the lip plate. Follow the vent carrying the most flow. Click a key or one of the sixteen bars to inspect it. Choose Mid-note to step into a single cycle.',
-      'These cups pivot with the pad commands. A wide opening need not carry much flow. Compare the green trace with the height of the selected vent bar. Click another cup to move closer.',
+      'Air crosses the lip plate. Follow the vent carrying the most flow. Click a key or one of the sixteen bars to inspect it. Choose '+(take.meta.study?'Capture':'Mid-note')+' to step through 24 ms.',
+      'These cups pivot with the pad commands. A wide opening need not carry much flow. Select Vent flow and compare the green trace with the height of the selected vent bar. Click another cup to move closer.',
       lens?'Follow the disturbance through thirteen stations. The gold wedge splits the jet. The percentage integrates the velocity profile above the edge. Changes in that split drive the pressure pulse.':
         'The lip slot sends air towards the sharp edge. The ribbon spans the deflections recorded over 8.33 ms. Choose Slow motion to follow a single disturbance along the jet.',
-      lens?'Blue marks rarefaction and amber marks compression. Where the colour reverses, look for a narrow waist that stays put as air moves. Count these pressure nodes at each 700 Pa hold.':
+      lens?'Blue marks rarefaction and amber marks compression. Where the colour reverses, look for a narrow waist that stays put as air moves.'+(take.meta.study?' Count these pressure nodes at each 700 Pa hold.':''):
         take.meta.study?'White follows the current pressure envelope. Compare the gold and green curves at the two holds. The second has a new waist near 160 mm. Click the chart to measure a vent.':
-        'The shape expands with the square root of RMS pressure over 8.33 ms. Narrow waists mark pressure nodes. Select a vent on the plot to read its pressure.',
+        'The shape expands with the square root of RMS pressure over 8.33 ms. Narrow waists mark pressure nodes. Select a vent to compare RMS pressure here with the signed sample on the probe.',
       'Click the map to move the crosshair. Opposite pressures cancel. Isolate the mouth or select a vent below. Choose Direct to hear the stereo pair without room reflections.',
       'Amber shows what the jet supplies. Green is the power delivered to the bore. The riser and radiation load can give energy back. Flow separation always removes it. The bars average this capture.',
       'Each bright ridge is a frequency reaching the selected microphone. Follow the lowest ridge and its multiples. Point to measure a frequency. Click the plot to seek.',
@@ -227,8 +226,8 @@ async function start(){
       last+=advance/.096;
     }
     const m=take.meta;
-    const s=lens?(lens.startMs/1000+step/rate):time();
-    const id=lens?step:Math.floor(120*s);
+    const s=playhead();
+    const id=lens?step:exposureAt(s);
     if(prior===id)return;
     prior=id;
     let f=take.frame(s);
@@ -239,9 +238,9 @@ async function start(){
     if(!m.study){
       bar.value=String(from);
       staff(events.slice(from,end),s*1000,n-from);
-      el('pitch').textContent=s*1000>=a&&s*1000<b?note(key):'—';
+      el('pitch').textContent=s>=a/1000&&s<b/1000?note(key,k):'—';
     }else{
-      const line=m.pitch![Math.min(129,Math.floor(s*10))]!;
+      const line=m.pitch![studySlot(s)]!;
       el('pitch').textContent=line?line+' Hz':'—';
       ladder(m,s);
       const {label,w,h}=shortStaff();
@@ -269,8 +268,9 @@ async function start(){
     el('speed').innerHTML=f.speed.toFixed(1)+' <small>m/s</small>';
     el('scale').textContent=lens?'24 ms  ·  probe '+(step+1)+' / 576':'Player & sound  ·  8.33 ms';
     const eta=lens?lens.channels[45]!:f.eta;
-    const sample=lens?2*step:Math.min(399,Math.max(0,Math.floor(48000*s)-400*f.index));
-    const j=lens?step:Math.floor(sample/5);
+    const first=lens?lens.startMs*48:Math.min(id*400,sound.length-400);
+    const sample=lens?2*step:Math.min(399,Math.max(0,Math.floor(48000*s+1e-6)-first));
+    const j=lens?step:Math.min(79,Math.floor((first+sample-f.index*400)/5));
     if(view===0)feedback(f,lens,j);
     el('excursion').textContent=signed(1000*eta[j]!,2)+' mm';
     scope('jet',eta,j,.00135);
@@ -283,10 +283,10 @@ async function start(){
     const ix=lens?step:pressure?Math.round(m.holes[vent]![0]!/m.length*m.cells):port?vent:j;
     const pa=choice===1||pressure;
     const spatial=!lens&&(pressure||port);
-    el('flow').textContent=(spatial?(port?'RMS ':'@'+Math.round(ix*m.length*1000/m.cells)+' mm '):'')+
+    const mm=pressure?Math.round((lens?pos/32:ix/m.cells)*m.length*1000):0;
+    el('flow').textContent=(pressure?'@'+mm+' mm ':spatial?'RMS ':'')+
       signed(track[ix]!*(pa?1:1e6),0)+(pa?' Pa':' mL/s');
-    scope('response',track,ix,[.00047,210,620,.0004][choice]!);
-    const first=lens?lens.startMs*48:f.index*400;
+    scope('response',track,ix,[.00055,225,900,.0004][choice]!);
     const audio=lens?closeAudio:liveAudio;
     const channel=sound.numberOfChannels===1?0:ear;
     sound.copyFromChannel(audio,channel,first);
@@ -343,8 +343,8 @@ async function start(){
     else node.start(when,cursor);
   }
   function live(){
-    if(lens)cursor=lens.startMs/1000+step/rate;
-    lens=undefined;zoom=0;
+    if(lens)cursor=playhead();
+    lens=undefined;zoom=0;slow=false;
     if(view===4||view===5)view=3;
   }
   function go(s:number,hear:boolean,stop=0){
@@ -353,33 +353,45 @@ async function start(){
     if(hear)run(stop);
     refresh();
   }
-  async function inspect(z:number,animate:boolean,offset=288){
+  function cancelCapture(){
+    if(capturing===epoch)epoch++;
+  }
+  const captureIndex=(z:number)=>take.meta.study?studySlot(cursor):locate(cursor)*2+z-1;
+  async function inspect(z:number,animate:boolean,destination=view){
     const token=++epoch;
     pause();
     if(!z){live();refresh();return;}
     pristine=false;
-    const index=take.meta.study?Math.min(129,Math.floor(cursor*10)):locate(cursor)*2+z-1;
-    const packet=await take.microscope(index);
-    if(token!==epoch)return;
-    lens=packet;zoom=z;step=offset;slow=animate;refresh();
+    // Keep a usable paused view until the capture arrives. A later view
+    // selection supersedes this request without cancelling a metal swap.
+    capturing=token;
+    refresh();
+    try{
+      const packet=await take.microscope(captureIndex(z));
+      if(token!==epoch)return;
+      el('scene-error').textContent='';
+      lens=packet;zoom=z;step=288;slow=animate;view=destination;
+      refresh();
+    }catch(e){if(token===epoch)throw e;}
+    finally{if(capturing===token)capturing=-1;}
   }
   async function switchTo(gas:Gas,m:number,gold=take.gold){
     const token=++epoch;
-    const {take:next,sound:track}=await listen(editionFor(gas,gold),m);
-    if(token!==epoch)return;
-    compatible(warm,next);
-    compatible(take,next);
+    const loaded=await listen(editionFor(gas,gold),m).catch(e=>{if(token===epoch)throw e;});
+    if(!loaded||token!==epoch)return false;
+    const {take:next,sound:track}=loaded;
+    compatible(warm,next.meta);
+    compatible(take.meta,next.meta);
     const change=next.meta.study!==take.meta.study;
     // Keep the old edition coherent until the new audio, fields AND
     // the current microscope window are ready. Commit on one clock tick.
-    const packet=lens&&!change?await next.microscope(next.meta.study?
-      Math.min(129,Math.floor(cursor*10)):locate(cursor)*2+zoom-1):undefined;
-    if(token!==epoch)return;
+    const packet=lens&&!change?await next.microscope(captureIndex(zoom)).catch(e=>{if(token===epoch&&lens)throw e;}):undefined;
+    if(token!==epoch)return false;
     const running=!!source,stop=until,animate=slow;
     if(change||!running)pause();
     const previous=take;
     if(change){
-      if(next.meta.study){passage=cursor;edition=take.gas;}
+      if(next.meta.study){passage=playhead();edition=take.gas;}
       looping=false;view=next.meta.study?3:0;
       live();cursor=next.meta.study?(running?0:2.6):passage;pristine=false;
     }
@@ -387,7 +399,7 @@ async function start(){
     if(next.gas!==take.gas)other=undefined;
     else if(take.gold!==gold)other=take;
     sound=track;take=next;mic=m;
-    if(packet){lens=packet;slow=animate;}
+    if(packet&&lens){lens=packet;slow=animate;}
     if(previous.gold!==gold){
       if(gold)params.set('gold','1');else params.delete('gold');
       if(location.protocol!=='file:')history.replaceState(null,'',location.pathname+'?'+params+location.hash);
@@ -397,17 +409,21 @@ async function start(){
     describe();
     refresh(change);
     if(view===7&&!other)void companion(false).catch(err);
+    return true;
   }
   function choose(v:number){
+    cancelCapture();
+    if((v===4||v===5)&&!lens){
+      void inspect(2,true,v).catch(err);
+      return;
+    }
     if(v===7&&lens){pause();live();}
     if(v===7&&take.peak(vent)===null)vent=3;
     view=v;
     if(view===7&&!other)void companion(false).catch(err);
     if(v===0)automatic=true;
     if(v===1)automatic=false;
-    if((v===4||v===5)&&!lens){
-      void inspect(2,true).catch(err);
-    }else refresh(true);
+    refresh(true);
   }
   play.onclick=()=>{
     epoch++;
@@ -424,7 +440,6 @@ async function start(){
   };
   seek.oninput=()=>go(seek.valueAsNumber,!!source);
   bar.onchange=()=>go(events[Number(bar.value)]![0]/1000,!!source);
-  const fraction=(e:MouseEvent)=>e.offsetX/(e.currentTarget as HTMLElement).clientWidth;
   el('staff').onclick=e=>{
     if(take.meta.study)return;
     const [a,b]=measure(time());
@@ -433,16 +448,16 @@ async function start(){
     const [start,end]=events[selected]!;
     const z=zoom,v=view;
     go((start+end)/2000,false);
-    if(z){view=v;void inspect(z,false).catch(err);}
+    if(z)void inspect(z,false,v).catch(err);
   };
   for(const sign of [-1,1]){
     button(sign<0?'prev':'next').onclick=()=>{
       const i=Math.max(0,Math.min(events.length-1,locate(time())+sign));
       const [a,b]=events[i]!;
       const mode=zoom,oldView=view;
-      const s=take.meta.study?time()+sign*.1:(a+b)/2000;
+      const s=take.meta.study?studySlot(time(),sign)/10:(a+b)/2000;
       go(s,false);
-      if(mode){view=oldView;void inspect(mode,false).catch(err);}
+      if(mode)void inspect(mode,false,oldView).catch(err);
     };
     button(sign<0?'back':'forward').onclick=()=>{
       slow=false;step=Math.max(0,Math.min(count-1,step+sign));refresh();
@@ -492,7 +507,7 @@ async function start(){
   field.onclick=e=>{
     if(view===4){point=position(e);refresh();return;}
     if(view===7){selectVent(Math.floor((e.offsetX-28)*16/(field.clientWidth-48)));return;}
-    if(view===6)go(time()+((e.offsetX-42)/(field.clientWidth-56)-.5)*3,!!source);
+    if(view===6)go(playhead()+((e.offsetX-42)/(field.clientWidth-56)-.5)*3,!!source);
   };
   buttons('#gas').forEach((b,i)=>b.onclick=()=>void switchTo(i?'cold':'warm',mic).catch(err));
   buttons('#angles').forEach(b=>b.onclick=()=>void switchTo(take.gas,Number(b.dataset.m)).catch(err));
@@ -521,14 +536,15 @@ async function start(){
   button('sweep').onclick=()=>{looping=false;go(0,true);};
   buttons('nav').forEach(b=>b.onclick=()=>{
     const jump=async()=>{
-      if(take.meta.study)await switchTo(edition,mic);
+      if(take.meta.study&&!await switchTo(edition,mic))return;
       const n=events.findIndex(e=>e[3]===Number(b.dataset.at))+Number(b.dataset.index??0);
       const [a,end]=events[n]!;
       go((a+end)/2000,false);
       vent=6;automatic=false;
-      choose(Number(b.dataset.view));
-      if(view===2)await inspect(1,true);
-      if(view===1)probe.selectedIndex=3;
+      const target=Number(b.dataset.view);
+      choose(target);
+      if(target===2)void inspect(1,true).catch(err);
+      if(target===1)probe.selectedIndex=3;
       refresh();
       el('shell').scrollIntoView({block:'start',behavior:'smooth'});
     };
@@ -553,4 +569,4 @@ async function start(){
     requestAnimationFrame(()=>void companion(true).catch(()=>{}));
 }
 el('about').onclick=()=>document.querySelector('dialog')!.showModal();
-start().catch(err);
+start().catch(e=>{err(e);status.textContent=play.disabled?'Performance unavailable':'Scene unavailable';});
