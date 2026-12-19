@@ -428,6 +428,15 @@ for (const engine of ["chromium", "webkit"]) {
       await page.waitForFunction(() => document.body.dataset.mic === "direct");
       await page.setViewportSize({ width: 390, height: 844 });
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+      await choose("case");
+      await onFrame(b.id, "case");
+      const plaque = page.locator('[data-shot="plaque"]');
+      await plaque.click();
+      assert.equal(await plaque.getAttribute("aria-pressed"), "true");
+      const camera = await plaque.boundingBox();
+      assert.ok(camera && camera.x >= 0 && camera.x + camera.width <= 390);
+      await page.locator('[data-shot="desk"]').click();
+      assert.equal(await plaque.getAttribute("aria-pressed"), "false");
       await page.locator('button[data-view="jack"]').click();
       await page.waitForFunction(() => Number(document.querySelector("#detail").dataset.event) > 0);
       const selected = Number(await page.locator("#detail").getAttribute("data-event"));

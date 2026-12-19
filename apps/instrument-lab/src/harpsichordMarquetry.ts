@@ -228,14 +228,32 @@ function lacquer(side: boolean, metal: boolean) {
     p[i + 1] = 255 * (side ? 0.5 - 0.14 * leaf : 0.72 - 0.06 * leaf);
     p[i + 2] = 255 * (metal ? 0.69 + 0.17 * leaf : 0.05 + (side ? 0.55 : 0.32) * leaf);
   }
+  const strength = (metal ? -1 : 1) * (side ? 0.38 : 0.19);
+  const { normalMap, relief } = engraving(mask, pixels, strength);
+  const map = finishPainting(c, 16, chased);
+  if (side) map.wrapS = relief.wrapS = normalMap.wrapS = T.RepeatWrapping;
+  return new T.MeshPhysicalMaterial({
+    map,
+    normalMap,
+    roughnessMap: relief,
+    metalnessMap: relief,
+    metalness: 1,
+    roughness: 1,
+    specularIntensity: metal ? 0.8 : 0.32,
+    clearcoat: metal ? 0.12 : 0.2,
+    clearcoatRoughness: side ? 0.27 : 0.39,
+  });
+}
+
+function engraving(mask: CanvasRenderingContext2D, pixels: ImageData, depth: number) {
   const relief = finishPainting(mask, 16, pixels);
   relief.colorSpace = T.NoColorSpace;
   // Shallow, raised leaf on wood and incised lines on the alloy.
   // Pair tangent normals and roughness on the same grid for
   // FrankenThreeD's variance-aware (Toksvig) mip conditioning.
-  const { width, height } = pixels;
+  const { width, height, data: p } = pixels;
   const normals = mask.createImageData(width, height);
-  const strength = ((metal ? -1 : 1) * (side ? 0.38 : 0.19)) / 255;
+  const strength = depth / 255;
   for (let y = 0; y < height; y++)
     for (let x = 0; x < width; x++) {
       const i = 4 * (x + width * y);
@@ -250,19 +268,7 @@ function lacquer(side: boolean, metal: boolean) {
     }
   const normalMap = finishPainting(mask, 16, normals);
   normalMap.colorSpace = T.NoColorSpace;
-  const map = finishPainting(c, 16, chased);
-  if (side) map.wrapS = relief.wrapS = normalMap.wrapS = T.RepeatWrapping;
-  return new T.MeshPhysicalMaterial({
-    map,
-    normalMap,
-    roughnessMap: relief,
-    metalnessMap: relief,
-    metalness: 1,
-    roughness: 1,
-    specularIntensity: metal ? 0.8 : 0.32,
-    clearcoat: metal ? 0.12 : 0.2,
-    clearcoatRoughness: side ? 0.27 : 0.39,
-  });
+  return { normalMap, relief };
 }
 
 // Offsets are measured normal to each segment, not along its bisector.
@@ -330,6 +336,230 @@ export function moulding(path: T.Vector2[], profile: [number, number][], closed 
   g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   g.setAttribute("normal", new T.Float32BufferAttribute(normals, 3));
   return g;
+}
+
+// A vitreous enamel cartouche set flush into a chased frame. Signed
+// engraving depth and the two finish channels share one registration.
+export function nameplate(mid: number, metal: boolean) {
+  const root = new T.Group();
+  root.position.set(mid, 0.009, 0.117);
+  const brass = new T.MeshPhysicalMaterial({
+    color: 0xffc56e,
+    metalness: 0.78,
+    roughness: 0.43,
+    clearcoat: 0.23,
+    clearcoatRoughness: 0.25,
+  });
+  const silver = new T.MeshStandardMaterial({ color: 0xe0f0fa, metalness: 0.72, roughness: 0.38 });
+  const c = canvas(2560, 512);
+  c.translate(1280, 256);
+  const lake = c.createLinearGradient(0, -256, 0, 256);
+  lake.addColorStop(0, "#09213e");
+  lake.addColorStop(0.42, "#16506a");
+  lake.addColorStop(1, "#051831");
+  c.fillStyle = lake;
+  c.fillRect(-1280, -256, 2560, 512);
+  const cream = c.createLinearGradient(0, -214, 0, 214);
+  cream.addColorStop(0, "#c3a373");
+  cream.addColorStop(0.17, "#fff3cf");
+  cream.addColorStop(0.55, "#fff7dc");
+  cream.addColorStop(1, "#ceb384");
+  const gilt = "#efb456";
+  const edge = new Path2D(
+    "M-750 -191 L-144 -191 Q-68 -191 0 -231 Q68 -191 144 -191 L750 -191 Q779 -119 842 -103 Q843 -47 905 0 Q843 47 842 103 Q779 119 750 191 H-750 Q-779 119 -842 103 Q-843 47 -905 0 Q-843 -47 -842 -103 Q-779 -119 -750 -191Z",
+  );
+  c.fillStyle = cream;
+  c.fill(edge);
+  for (const [ink, w] of [
+    [gilt, 24],
+    ["#5d341c", 10],
+    ["#ffdc87", 5],
+  ] as const) {
+    c.strokeStyle = ink;
+    c.lineWidth = w;
+    c.stroke(edge);
+  }
+  // Spandrels and acanthus scrolls mirrored round the two garnets.
+  for (const x of [-1, 1])
+    for (const y of [-1, 1]) {
+      c.save();
+      c.scale(x, y);
+      c.strokeStyle = gilt;
+      c.fillStyle = gilt;
+      c.lineWidth = 7;
+      c.stroke(
+        new Path2D(
+          "M113 232 H1080 L1250 62 V0 M869 0 Q925 60 931 111 C940 184 850 182 872 137 Q887 118 902 139 M1152 0 Q1156 118 1051 155 C978 181 1012 222 1068 190 L1213 54",
+        ),
+      );
+      c.fill(
+        new Path2D(
+          "M950 145 Q892 12 978 47 Q935 68 967 97 Q1007 133 950 145 M795 213 Q879 204 845 152 Q793 114 795 213 M1118 97 Q1177 12 1196 29 Q1211 62 1118 97",
+        ),
+      );
+      for (let i = 0; i < 6; i++) {
+        c.beginPath();
+        c.arc(980 + i * 22, 219 - i * 7, 5, 0, 2 * Math.PI);
+        c.fill();
+      }
+      c.restore();
+    }
+  // Keep the inscription centred on the ink bounds across platform fonts.
+  c.font = 'italic bold 340px "Baskerville", "Palatino Linotype", Georgia, serif';
+  const word = "FrankenSim",
+    m = c.measureText(word);
+  c.save();
+  c.scale(
+    1450 / (m.actualBoundingBoxLeft + m.actualBoundingBoxRight),
+    249 / (m.actualBoundingBoxAscent + m.actualBoundingBoxDescent),
+  );
+  const x = (m.actualBoundingBoxLeft - m.actualBoundingBoxRight) / 2,
+    y = (m.actualBoundingBoxAscent - m.actualBoundingBoxDescent) / 2;
+  c.strokeStyle = "#a25a23";
+  c.lineWidth = 9;
+  c.strokeText(word, x, y);
+  c.strokeStyle = "#ffd788";
+  c.lineWidth = 5;
+  c.strokeText(word, x, y);
+  c.fillStyle = "#0c2636";
+  c.fillText(word, x, y);
+  c.restore();
+  c.strokeStyle = "#a56124";
+  c.lineWidth = 5;
+  c.stroke(
+    new Path2D(
+      "M-637 143 C-420 167 -229 118 0 148 C229 118 420 167 637 143 M-687 -147 Q-330 -136 -86 -155 M687 -147 Q330 -136 86 -155",
+    ),
+  );
+  c.fillStyle = "#942441";
+  c.fill(new Path2D("M-50 -154 L0 -175 L50 -154 L0 -140Z"));
+  if (metal) {
+    c.fillStyle = "#fce6aa";
+    c.font = "bold 39px Georgia";
+    c.textAlign = "center";
+    c.fillText("A U   ·   5 8 5", 0, 243);
+  }
+  const mask = c.getImageData(0, 0, 2560, 512),
+    p = mask.data;
+  const map = finishPainting(c, 16, new ImageData(p.slice(), mask.width, mask.height));
+  for (let i = 0; i < p.length; i += 4) {
+    const leaf = T.MathUtils.smoothstep(p[i]! - p[i + 2]!, 47, 129);
+    p[i] = 0.73 * p[i + 1]! + 98 * leaf;
+    p[i + 1] = 104 - 35 * leaf;
+    p[i + 2] = 8 + 208 * leaf;
+  }
+  const { normalMap, relief } = engraving(c, mask, 0.85);
+  const porcelain = new T.MeshPhysicalMaterial({
+    map,
+    normalMap,
+    roughnessMap: relief,
+    metalnessMap: relief,
+    metalness: 1,
+    roughness: 1,
+    clearcoat: 0.34,
+    clearcoatRoughness: 0.23,
+    specularIntensity: 0.44,
+  });
+  const outline = [
+    [-128, -7],
+    [-128, 7],
+    [-109, 25.6],
+    [109, 25.6],
+    [128, 7],
+    [128, -7],
+    [109, -25.6],
+    [-109, -25.6],
+  ].map(([x, y]) => new T.Vector2(x! * 0.001, y! * 0.001));
+  const tile = new T.ShapeGeometry(new T.Shape(outline));
+  const uv = tile.getAttribute("uv");
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, 0.5 + uv.getX(i) / 0.256, 0.5 + uv.getY(i) / 0.0512);
+  root.add(new T.Mesh(tile.translate(0, 0, 0.006), porcelain));
+  const rim = (profile: [number, number][]) => moulding(outline, profile, true).rotateX(Math.PI / 2);
+  const goldParts = [
+    rim([
+      [0, 0.006],
+      [0.0014, 0.0076],
+      [0.0028, 0.0076],
+      [0.004, 0.006],
+    ]),
+    rim([
+      [0.006, 0.006],
+      [0.007, 0.0066],
+      [0.008, 0.005],
+      [0.008, 0.0015],
+      [0.007, 0],
+    ]),
+  ];
+  const bright = [
+    rim([
+      [0.004, 0.006],
+      [0.005, 0.0067],
+      [0.006, 0.006],
+    ]),
+  ];
+  // Two staggered courses of triangular facets, a girdle and a small
+  // table. Each facet owns its normal, so highlights travel with the eye.
+  const cuts: number[] = [],
+    tints: number[] = [];
+  const cut = (a: T.Vector3, b: T.Vector3, c: T.Vector3, colour: number) => {
+    const tint = new T.Color(colour);
+    for (const p of [a, b, c]) {
+      cuts.push(p.x, p.y, p.z);
+      tints.push(tint.r, tint.g, tint.b);
+    }
+  };
+  for (const sign of [-1, 1]) {
+    const center = sign * 0.105;
+    goldParts.push(
+      new T.TorusGeometry(0.0105, 0.0018, 12, 64).scale(0.86, 1.25, 1).translate(center, 0, 0.0069),
+    );
+    bright.push(new T.TorusGeometry(0.009, 0.0009, 12, 64).scale(0.86, 1.25, 1).translate(center, 0, 0.0078));
+    const ring = (i: number, r: number, z: number) =>
+      v(center + 0.0076 * r * Math.cos((i * Math.PI) / 8), 0.0112 * r * Math.sin((i * Math.PI) / 8), z);
+    for (let i = 0; i < 16; i++) {
+      const bottom = ring(i, 1, 0.0074),
+        next = ring(i + 1, 1, 0.0074);
+      const a = ring(i - 0.5, 0.75, 0.0107),
+        b = ring(i + 0.5, 0.75, 0.0107);
+      const inner = ring(i, 0.4, 0.0121),
+        end = ring(i + 1, 0.4, 0.0121);
+      cut(bottom, next, b, i % 2 ? 0x911534 : 0x600b2f);
+      cut(bottom, b, a, i % 2 ? 0xd8294c : 0x9d0633);
+      cut(a, b, inner, i % 2 ? 0x9a0a34 : 0x670a29);
+      cut(inner, b, end, i % 2 ? 0xf54867 : 0xc41744);
+      cut(inner, end, v(center, 0, 0.0121), 0x8f0b2c);
+    }
+    for (let i = 0; i < 12; i++) {
+      const a = (i * Math.PI) / 6;
+      bright.push(
+        new T.SphereGeometry(0.00094, 12, 8).translate(
+          center + 0.012 * Math.cos(a),
+          0.017 * Math.sin(a),
+          0.006,
+        ),
+      );
+    }
+  }
+  const gems = new T.BufferGeometry();
+  gems.setAttribute("position", new T.Float32BufferAttribute(cuts, 3));
+  gems.setAttribute("color", new T.Float32BufferAttribute(tints, 3));
+  gems.computeVertexNormals();
+  const ruby = new T.MeshPhysicalMaterial({
+    vertexColors: true,
+    emissive: 0x2b0008,
+    roughness: 0.19,
+    metalness: 0.18,
+    ior: 1.76,
+    clearcoat: 0.75,
+    clearcoatRoughness: 0.17,
+  });
+  for (const [parts, material] of [
+    [goldParts, brass],
+    [bright, silver],
+  ] as const)
+    root.add(new T.Mesh(mergeGeometries(parts.map((g) => (g.index ? g.toNonIndexed() : g))), material));
+  root.add(new T.Mesh(gems, ruby));
+  return root;
 }
 
 export const floorY = -0.817;
@@ -474,7 +704,7 @@ export function decoration(
     [-0.018, -0.131],
   );
   for (const x of [0, width]) {
-    add(new T.BoxGeometry(0.019, 0.189, 0.003), caseWood, x, -0.035, -side[0]!.y + 0.0015);
+    add(new T.BoxGeometry(0.019, 0.184, 0.003), caseWood, x, -0.0375, -side[0]!.y + 0.0015);
     add(new T.BoxGeometry(0.021, 0.005, 0.004), goldLeaf, x, 0.057, -side[0]!.y + 0.002);
   }
   // Hinge, crown and two bands of gilding on the inner face.

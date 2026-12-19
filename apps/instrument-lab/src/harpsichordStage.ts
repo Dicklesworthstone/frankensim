@@ -2,7 +2,7 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
-import { canvas, decoration, platform, finishPainting, moulding } from "./harpsichordMarquetry";
+import { canvas, decoration, platform, finishPainting, moulding, nameplate } from "./harpsichordMarquetry";
 export type View =
   | "case"
   | "keys"
@@ -95,7 +95,8 @@ const [load] = Object.values(
 
 // The browser compositor can skip entire wires when shrinking a large canvas.
 // Resolve the Cinematic frame on its own device before handing it to the browser.
-// Sample the centre of each display-pixel quadrant with bilinear filtering.
+// Integrate nine subpixel footprints. At a silhouette, extend the filter
+// along the local tangent to smooth steps without bleeding across the edge.
 function presentation(device: GPUDevice, source: HTMLCanvasElement, display: HTMLCanvasElement) {
   const input = source.getContext("webgpu") as GPUCanvasContext;
   const output = display.getContext("webgpu") as GPUCanvasContext;
@@ -114,13 +115,38 @@ function presentation(device: GPUDevice, source: HTMLCanvasElement, display: HTM
       let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
       return Varying(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv);
     }
+    fn readAt(uv: vec2f) -> vec4f {
+      return textureSampleLevel(frame, linearFilter, uv, 0.0);
+    }
     @fragment fn resolve(v: Varying) -> @location(0) vec4f {
-      let r = fwidth(v.uv) * 0.25;
+      let px = fwidth(v.uv);
+      let u = v.uv;
+      let r = px * 0.37;
       let s = vec2f(r.x, -r.y);
-      return 0.25 * (textureSample(frame, linearFilter, v.uv - r)
-                   + textureSample(frame, linearFilter, v.uv + r)
-                   + textureSample(frame, linearFilter, v.uv - s)
-                   + textureSample(frame, linearFilter, v.uv + s));
+      let nw = readAt(u-r);
+      let se = readAt(u+r);
+      let ne = readAt(u+s);
+      let sw = readAt(u-s);
+      let horizontal = vec2f(r.x,0);
+      let vertical = vec2f(0,r.y);
+      let l = readAt(u-horizontal);
+      let h = readAt(u+horizontal);
+      let t = readAt(u-vertical);
+      let b = readAt(u+vertical);
+      let base = (nw+se+ne+sw + 1.5*(l+h+t+b) + 2.25*readAt(u)) / 12.25;
+      // Include coverage for the transparent scientific views.
+      let luma = vec4f(0.213,0.715,0.072,0.22);
+      let gradient = vec2f(dot(ne+se-nw-sw + 2*(h-l),luma),
+                           dot(sw+se-ne-nw + 2*(b-t),luma));
+      let contrast = length(gradient);
+      if (contrast < 0.14) { return base; }
+      let dir = px * vec2f(-gradient.y,gradient.x) / contrast;
+      let near = readAt(u-0.53*dir)+readAt(u+0.53*dir);
+      let far = readAt(u-1.06*dir)+readAt(u+1.06*dir);
+      let along = (2*near+far)/6;
+      // Do not pull a corner or an isolated highlight along its neighbours.
+      let coherence = 1.0-smoothstep(0.055,0.23,abs(dot(along-base,luma)));
+      return mix(base,along,0.46*coherence*smoothstep(0.14,0.9,contrast));
     }`,
   });
   const blend: GPUBlendComponent = { srcFactor: "constant", dstFactor: "one-minus-constant" };
@@ -636,7 +662,7 @@ function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean
           // footprint instead of leaving a subpixel step at each edge.
           const edge = radius + 1.4 * t,
             inner = Math.max(0.28 * t, radius - 1.4 * t),
-            opacity = (2 * radius) / (edge + inner);
+            opacity = Math.min(1, (2 * radius) / (edge + inner));
           for (let k = 0; k < sections; k++, index++) {
             const u = (k - 3) / 2;
             const x = Math.abs(u) > 1 ? Math.sign(u) * edge : inner * u;
@@ -681,6 +707,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     }),
     shade = mat(0x101017),
     gold = mat(0xf8c376, 0.72, 0.23),
+    band = mat(0xeeba62, 0.65, 0.5),
     oldGold = mat(0x9e642b, 0.28),
     ivory = mat(0xffecbf),
     dark = mat(0x241915, 0.02, 0.29),
@@ -730,7 +757,10 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   for (let i = 0; i < wires.length; i += ranks)
     side.push(new T.Vector2(wires[i]!.x, wires[i]!.length + margin));
   side.push(new T.Vector2(width, high.length + margin), new T.Vector2(width, -overhang));
-  const floorShape = new T.Shape(side);
+  // The key rail closes the front of the floor. Stop the bottom board
+  // against its inner face, leaving no shared face across the keyboard.
+  const railBack = overhang - 0.016;
+  const floorShape = new T.Shape(side.map((p) => new T.Vector2(p.x, Math.max(p.y, -railBack))));
   function slab(shape: T.Shape, top: number, h: number, m: T.Material) {
     piece(
       new T.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false }).rotateX(-Math.PI / 2),
@@ -797,32 +827,16 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   // Keywell, liners, nameboard, wrest plank and nut.
   const mid = width / 2;
   box(satin, mid, -0.034, 0.057, width, 0.075, 0.114);
-  box(maple, mid, 0.0045, 0.0475, width - 0.022, 0.002, 0.093);
+  box(maple, mid, 0.0045, 0.049, width - 0.022, 0.002, 0.09);
   box(jade, mid, 0.012, 0.104, width - 0.02, 0.08, 0.026);
-  for (const y of [0.05, 0.044, -0.026]) box(gold, mid, y, 0.119, width - 0.02, 0.002, 0.004);
-  box(oldGold, mid, 0.01, 0.12, 0.244, 0.039, 0.006);
-  const label = canvas(1024, 144);
-  label.fillStyle = metal ? "#edbf58" : "#ffe5ac";
-  label.fillRect(0, 0, 1024, 144);
-  label.fillStyle = "#351812";
-  label.font = "56px Georgia";
-  label.textAlign = "center";
-  label.fillText(metal ? "✦    A U    ·    5 8 5    ✦" : "✦   F R A N K E N S I M   ✦", 512, 94);
-  // Print directly on the front face. Sides sample unlettered ivory.
-  const insert = new T.BoxGeometry(0.238, 0.035, 0.003);
-  const labelUV = insert.getAttribute("uv"),
-    face = insert.getAttribute("normal");
-  for (let i = 0; i < labelUV.count; i++) if (face.getZ(i) < 1) labelUV.setXY(i, 0.03, 0.03);
-  const plaque = new T.Mesh(
-    insert,
-    new T.MeshStandardMaterial({ map: finishPainting(label, 16), roughness: 0.44 }),
-  );
-  plaque.position.set(mid, 0.01, 0.1245);
-  root.add(plaque);
-  box(ebony, mid, 0.006, 0, width - 0.022, 0.012, 0.008);
+  for (const y of [0.05, 0.044, -0.026])
+    piece(new RoundedBoxGeometry(width - 0.02, 0.002, 0.004, 2, 0.00065), band, mid, y, 0.119);
+  root.add(nameplate(mid, metal));
+  box(ebony, mid, 0.006, 0, width - 0.024, 0.012, 0.008);
   box(red, mid, -0.035, 0.119, width - 0.079, 0.015, 0.004);
-  box(jade, mid, -0.099, 0.254, width - 0.02, 0.053, 0.016);
-  for (const y of [-0.121, -0.081, -0.075]) box(gold, mid, y, 0.263, width - 0.02, 0.002, 0.003);
+  box(jade, mid, -0.10125, railBack + 0.008, width - 0.018, 0.0575, 0.016);
+  for (const y of [-0.121, -0.081, -0.075])
+    piece(new RoundedBoxGeometry(width - 0.02, 0.002, 0.0025, 2, 0.00065), band, mid, y, overhang + 0.00125);
   for (const x of [0.023, width - 0.023]) {
     piece(new RoundedBoxGeometry(0.036, 0.116, 0.149, 3, 0.003), jade, x, -0.052, 0.186);
     piece(new RoundedBoxGeometry(0.038, 0.003, 0.15, 2, 0.001), gold, x, 0.0075, 0.186);
@@ -977,12 +991,14 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       a.setAttribute("color", new T.BufferAttribute(colour, 3));
       carved.push(a);
     }
-    carve(new RoundedBoxGeometry(0.0033, 0.027, 0.006, 2, 0.00032), 0, -0.005, 0, 0x673619);
+    // Leave a shoulder on either side of the full-width gold leaf.
+    const stock = Math.max(0.006, card.leaf_width_m + 0.0008);
+    carve(new RoundedBoxGeometry(0.0033, 0.027, stock, 2, 0.00032), 0, -0.005, 0, 0x673619);
     for (const z of [-0.0024, 0.0024])
       carve(new T.BoxGeometry(0.0028, 0.01, 0.001), 0.0001, 0.004, z, 0xb5754a);
     carve(new T.BoxGeometry(0.0025, 0.008, 0.0037), 0.00052, 0.0025, 0, 0xe2a56e);
     carve(
-      new T.CylinderGeometry(0.00058, 0.00058, 0.00625, 20).rotateX(Math.PI / 2),
+      new T.CylinderGeometry(0.00058, 0.00058, stock + 0.00025, 20).rotateX(Math.PI / 2),
       0.0002,
       0.0032,
       0,
@@ -1029,7 +1045,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   }
   for (const [m, parts] of groups) {
     const mesh = new T.Mesh(mergeGeometries(parts), m);
-    mesh.castShadow = m !== steel && m !== gold;
+    mesh.castShadow = m !== steel && m !== gold && m !== band;
     mesh.receiveShadow = true;
     root.add(mesh);
   }
@@ -1329,6 +1345,7 @@ export async function createStage(
 
   let driver: GPUDriver | T.WebGLRenderer;
   let present: ReturnType<typeof presentation> | undefined;
+  let glOutput: CanvasRenderingContext2D | undefined;
   let el = surface;
   let view: View = "case",
     yaw = 0,
@@ -1342,7 +1359,7 @@ export async function createStage(
     refine = 0;
   const jitterCycle = 16;
   const pan = v(0, 0, 0);
-  let lens: "full" | "desk" | "rose" | "pluck" | "lid" = "desk",
+  let lens: "full" | "desk" | "rose" | "pluck" | "lid" | "plaque" = "desk",
     opened = false;
   const pose = () => {
     const w = el.clientWidth,
@@ -1355,6 +1372,7 @@ export async function createStage(
       full: [v(0.345, -0.161, -0.47 * ratio), 1.1, 0.215, 0.85 + 1.31 * ratio, 1.955 + 0.16 * ratio],
       desk: [v(0.41, 0.037, -0.264 * ratio), 0.97, 0.419, 0.92 + 0.99 * ratio, 0.99 + 0.189 * ratio],
       keys: [v(instrument.mid, -0.04, 0.079), 0.03, 0.77, 1.08, 0.453],
+      plaque: [v(instrument.mid, 0.005, 0.125), -0.11, 0.108, 0.318, 0.123],
       field: [v(0.4, 0, -0.66 * ratio), 1.569, 1.56, 0.47 + 1.57 * ratio, 1.11],
       cut: [v(0.365, -0.014, -0.68 * ratio), 1.43, 0.425, 0.61 + 1.35 * ratio, 1.28],
       bridge: [v(0.404, 0, -0.724 * ratio), 1.52, 1.21, 0.565 + 1.47 * ratio, 1.178],
@@ -1397,11 +1415,17 @@ export async function createStage(
       const density = T.MathUtils.clamp(devicePixelRatio, 1, 4);
       // Keep the sample footprint stable when playback starts. Bound the
       // whole stack of HDR targets on large screens and high-density phones.
-      const desired = present ? Math.max(2.5, 2 * density) : 2 * density;
-      const scale = Math.min(desired, Math.sqrt(4_500_000 / (w * h)), 4096 / Math.max(w, h));
-      if (present) {
+      const desired = present ? Math.max(3, 2 * density) : 2 * density;
+      const budget = present && w >= 760 ? 6_000_000 : 4_500_000;
+      const scale = Math.min(desired, Math.sqrt(budget / (w * h)), 4096 / Math.max(w, h));
+      if (present || glOutput) {
         el.width = Math.round(w * density);
         el.height = Math.round(h * density);
+        if (glOutput) {
+          glOutput.imageSmoothingEnabled = true;
+          glOutput.imageSmoothingQuality = "high";
+          glOutput.globalCompositeOperation = "copy";
+        }
       }
       driver.setDrawingBufferSize(w, h, scale);
       pose();
@@ -1417,7 +1441,10 @@ export async function createStage(
       const start = rev;
       await driver.renderAsync(scene, camera);
       if (start === rev) present?.show(sample);
-    } else driver.render(scene, camera);
+    } else {
+      driver.render(scene, camera);
+      glOutput?.drawImage(driver.domElement, 0, 0, el.width, el.height);
+    }
   }
   const bounds = new ResizeObserver(resize);
   function fallback() {
@@ -1434,18 +1461,25 @@ export async function createStage(
       el.style.visibility = "hidden";
     }
     scene.environment = studio();
-    const gl = new T.WebGLRenderer({ canvas: el, antialias: true, alpha: true });
+    // Resolve MSAA at native density even on compositors that sample a
+    // scaled WebGL canvas at only one point per display pixel.
+    glOutput = el.getContext("2d") ?? undefined;
+    const gl = new T.WebGLRenderer({
+      canvas: glOutput ? document.createElement("canvas") : el,
+      antialias: true,
+      alpha: true,
+    });
     gl.toneMapping = T.AgXToneMapping;
     gl.toneMappingExposure = 1.13;
     driver = gl;
     configure();
     el.dataset.renderer = badge.textContent = "WebGL 2 fallback · Cinematic unavailable";
     badge.classList.add("fallback");
-    el.addEventListener("webglcontextlost", (e) => {
+    gl.domElement.addEventListener("webglcontextlost", (e) => {
       e.preventDefault();
       badge.textContent = "Graphics interrupted";
     });
-    el.addEventListener("webglcontextrestored", () => {
+    gl.domElement.addEventListener("webglcontextrestored", () => {
       badge.textContent = el.dataset.renderer!;
       resize();
     });

@@ -540,6 +540,8 @@ html[data-material="gold"] #material select {
 #layers,
 #scale {
   bottom: 12px;
+  max-width: calc(100% - 16px);
+  flex-wrap: wrap;
   right: 12px;
   gap: 4px;
   background: #091318e6;
@@ -1096,7 +1098,7 @@ h2 {
   #lenses button,
   #layers button {
     font-size: 10px;
-    padding: 4px 7px;
+    padding: 4px clamp(3px, 1.35vw, 7px);
   }
   #scale {
     bottom: 46px;
