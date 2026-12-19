@@ -2,6 +2,7 @@
 import argparse
 import hashlib
 import os
+from dataclasses import replace
 from pathlib import Path
 import subprocess
 
@@ -18,6 +19,7 @@ from violin_frame import Fittings
 
 RATE = 96000
 FULL_SCALE = 2.  # Pa, fixed before trials
+AFTERLENGTH = .055
 G = shell.SHELL.parent/"violin-cannone-guarneri-1743-esrf2026"
 MESH = shell.ShellMesh(G/"shell-assembly-h6.tsv", G/"top-plate-fhole-conductance.tsv",
                        8, (.06, .09), .0035, .021, .014,
@@ -76,11 +78,14 @@ def instrument(steel=False, station=None, metal=None):
     return np.array(wires), fluid, sections
 
 
-def assembly(basis, wires, elements, observation, metal=None):
+def assembly(basis, wires, elements, observation, metal=None, *, concert=False):
     if not elements:
         raise ValueError("Specify --elements or BEAM_ELEMENTS pointing to the fs-plate integrator")
-    return shell.modes(basis, wires, elements, metal, matched=True, mesh=MESH,
-                       fixtures=Fittings(G, metal=metal), observation=observation)
+    frame = Fittings(G, metal=metal)
+    mesh = replace(MESH, cavity_limit=2*np.pi*5000/shell.C) if concert else MESH
+    return shell.modes(basis, wires, elements, metal, matched=True, mesh=mesh,
+                       fixtures=frame, observation=observation,
+                       section_update=frame.taper if concert else None)
 
 
 def bow(wires):
@@ -109,22 +114,41 @@ def hands(wires, bars, pressure, metal, concert=False):
     return position, controls, clock, notes
 
 
+def wolf_weight(wires):
+    """Fixed-end tuning of the Concert G-string sleeve, before coupling."""
+    distance = .034
+    _, tension, mu = wires[0, :3]
+    # The player's accessory is tuned to C sharp above A440. The two
+    # taut spans exert restoring forces T k cot(k L) per unit deflection.
+    # In the actual solve both polarizations scatter at the mass and the
+    # bridge moves. No frequency or damping of the shell is edited.
+    omega = 2*np.pi*440*2**(4/12)
+    k = omega*np.sqrt(mu/tension)
+    mass = tension*k*sum(1/np.tan(k*d) for d in (distance, AFTERLENGTH-distance))/omega**2
+    if not np.isfinite(mass) or mass <= 0:
+        raise ValueError("G afterlength requires a positive finite sleeve mass")
+    return 0, distance, mass
+
+
 def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=False):
     position, controls, clock, notes = hands(wires, bars, pressure, metal, concert)
     axial, ribbon, transverse, offsets = bow(wires)
     with (out/"drive.bin").open("xb") as f:
-        for row in ([len(position)-1, len(body)], axial, [.055], wires, body,
+        for row in ([len(position)-1, len(body)], axial, [AFTERLENGTH], wires, body,
                     np.column_stack((position, controls.reshape(len(position), 16))), ribbon):
             np.asarray(row, dtype="<f8").tofile(f)
         fluid.tofile(f)
         if metal is not None:
             np.full(4, shielded_effusivity(metal), dtype="<f8").tofile(f)
         np.array(transverse, dtype="<f8").tofile(f)
-    np.savez(out/"hands.npz", position=position, controls=controls, bars=clock, notes=notes)
+    sleeve = wolf_weight(wires) if concert else ()
+    np.savez(out/"hands.npz", position=position, controls=controls, bars=clock, notes=notes,
+             **({"sleeve": sleeve} if sleeve else {}))
     print(len(notes), "notes", clock[-1]/1000, "s", flush=True)
     axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
     roll = -np.diff(offsets)*np.diff(np.arctan2(axes[:, 1], axes[:, 0]))/2
-    subprocess.run([binary, out/"drive.bin", out/"ports.bin", "--shared-bow", *map(str, offsets),
+    subprocess.run([binary, out/"drive.bin", out/"ports.bin", *map(str, sleeve),
+                    "--shared-bow", *map(str, offsets),
                     "--roll", *map(str, roll), "--board", "--contact-loads", out/"contact.bin",
                     "--edge-states", out/"edges.bin"],
                    check=True, timeout=3200)
@@ -148,10 +172,25 @@ def cardioid(cells, delta, axis):
     return .5*(1+np.clip(cosine, -1., 1.))
 
 
-def hall(model, order, seat=0, directional=False):
+def front_pair(distance=1.85):
+    """ORTF. Axes point along direct sound travel for cardioid()."""
+    # A stand straight ahead, just above the height of the bridge.
+    axis = np.array([0., 1., .12])
+    axis /= np.linalg.norm(axis)
+    right = np.cross([0., 0., 1.], axis)
+    right /= np.linalg.norm(right)
+    angle = np.deg2rad(55.)
+    centre = np.array(SOURCE)+distance*axis
+    return [(centre+side*.085*right, np.cos(angle)*axis-side*np.sin(angle)*right)
+            for side in (-1, 1)]
+
+
+def hall(model, order, seat=0, *, capsule=None):
     """Long paths with molecular relaxation and individual wall histories."""
     size = np.array(ROOM)
     origin, mic = np.array(SOURCE), np.array(SEATS[seat])
+    if capsule is not None:
+        mic, axis = capsule
     index = np.arange(-order, order+1)
     cells = np.stack(np.meshgrid(index, index, index), axis=-1).reshape(-1, 3)
     cells = cells[np.abs(cells).sum(axis=1) <= order]
@@ -159,9 +198,10 @@ def hall(model, order, seat=0, directional=False):
     c = np.cos(np.pi/6)
     points = delta @ [[1., 0., 0.], [0., -.5, c], [0., -c, -.5]]
     distance = np.linalg.norm(delta, axis=1)
-    pickup = cardioid(cells, delta, mic-origin) if directional else None
+    pickup = cardioid(cells, delta, axis) if capsule is not None else None
     floor, wall = diffuse_wall(.10), diffuse_wall(.16)
     walls = [(wall, wall), (wall, wall), (floor, wall)]
+    memory = 1024
     # Exact directions through first reflections. Group only the departure
     # direction of distant rays. Every image has its own flight and loss.
     rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
@@ -170,7 +210,7 @@ def hall(model, order, seat=0, directional=False):
     near = np.abs(cells).sum(axis=1) < 2
     bins = np.argmax(points @ rays.T, axis=1)
     bins[near] = len(rays)+np.arange(near.sum())
-    air = air_propagation(RATE, 1024, .5)
+    air = air_propagation(RATE, memory, .5)
     paths = []
     for i, point in enumerate(np.vstack((rays, points[near]))):
         ids = np.flatnonzero(bins == i)
@@ -179,7 +219,7 @@ def hall(model, order, seat=0, directional=False):
             continue
         kernel = shell.propagation(model, point, far=far, rate=RATE)
         delays = (distance[ids]-1)*RATE/shell.C if far else np.zeros(1)
-        train = np.zeros(int(delays.max())+1025)
+        train = np.zeros(int(delays.max())+memory+1)
         for j in range(0, len(ids), 512):
             take = ids[j:j+512]
             impulse = cavity_paths(cells[take], delta[take], walls, air)
@@ -191,7 +231,7 @@ def hall(model, order, seat=0, directional=False):
                 impulse /= distance[take, None]
             t = delays[j:j+512, None]
             ix = t.astype(int)
-            k = ix+np.arange(1024)
+            k = ix+np.arange(memory)
             np.add.at(train, k, impulse*(1-(t-ix)))
             np.add.at(train, k+1, impulse*(t-ix))
         paths.append((kernel, train))
@@ -205,9 +245,9 @@ def hall(model, order, seat=0, directional=False):
     return shell.kernels(model[0], projected, rate=RATE)
 
 
-def receiver(model, order, seat=0, concert=False):
+def receiver(model, order, seat=0):
     if order == 32:
-        return hall(model, order, seat, directional=concert and seat == 0)
+        return hall(model, order, seat)
     if seat:
         raise ValueError("Second seat belongs to the recital hall")
     # Source at shoulder height, belly tilted 30 degrees towards the listener.
@@ -230,7 +270,7 @@ def receiver(model, order, seat=0, concert=False):
     return shell.kernels(model[0], observation, rate=RATE)
 
 
-def listen(out, model, order, seat=0, concert=False):
+def replay_count(out, model):
     count, remainder = divmod((out/"ports.bin").stat().st_size, 29*4)
     if remainder or count < RATE:
         raise ValueError("incomplete solve")
@@ -240,7 +280,70 @@ def listen(out, model, order, seat=0, concert=False):
     replay = shell.response(-probe[:, 3:11].astype(float), kernel)
     print("G0 bridge replay max error m/s", np.max(abs(replay-probe[:, 11])))
     np.testing.assert_allclose(replay, probe[:, 11], atol=2e-6)
-    green = receiver(model, order, seat, concert)
+    return count
+
+
+class PressureBank:
+    """Causal pressure at all capsules, sharing each block of eight reactions."""
+    block = 4*RATE
+
+    def __init__(self, count, kernels):
+        self.tail = max(h.shape[1] for h in kernels)-1
+        self.n = fft.next_fast_len(self.block+self.tail, real=True)
+        self.responses = [fft.rfft(h, self.n) for h in kernels]
+        self.pending = np.zeros((len(kernels), self.tail))
+        self.channels = np.empty((len(kernels), count), dtype="<f4")
+        self.cursor = 0
+
+    def observe(self, force):
+        size = len(force)
+        if not 0 < size <= self.block:
+            raise ValueError("invalid pressure block length")
+        drive = fft.rfft(force.T, self.n)
+        for i, response in enumerate(self.responses):
+            p = fft.irfft(np.sum(drive*response, axis=0), self.n)
+            p[:self.tail] += self.pending[i]
+            self.pending[i] = p[size:size+self.tail]
+            self.channels[i, self.cursor:self.cursor+size] = p[:size]/FULL_SCALE
+        self.cursor += size
+
+    def finish(self):
+        if self.cursor != self.channels.shape[1] or not np.isfinite(self.channels).all():
+            raise ValueError("incomplete or invalid microphone pressure")
+        print("peak Pa", abs(self.channels).max(axis=1)*FULL_SCALE)
+        return self.channels
+
+
+def pressure_bank(out, count, kernels):
+    bank = PressureBank(count, kernels)
+    work = 0.
+    with (out/"ports.bin").open("rb") as f:
+        for start in range(0, count, bank.block):
+            size = min(bank.block, count-start)
+            rows = np.fromfile(f, "<f4", 29*size).reshape(size, 29)
+            force = -rows[:, 3:11].astype(float)
+            work += np.sum(force*rows[:, 11:19])/RATE
+            bank.observe(force)
+    if not np.isfinite(work) or work <= 0:
+        raise ValueError("Invalid bridge work")
+    print("work J", work)
+    return bank.finish()
+
+
+def concert_kernels(model, order, *, front_only=False):
+    kernels = [hall(model, order, capsule=p) for p in front_pair()]
+    if not front_only:
+        kernels.extend(hall(model, order, seat) for seat in (1, 2))
+    return kernels
+
+
+def listen(out, model, order, seat=0, concert=False):
+    if concert:
+        count = replay_count(out, model)
+        channels = pressure_bank(out, count, concert_kernels(model, order, front_only=seat == 0))
+        return channels[:2].T if seat == 0 else channels[seat+1]
+    count = replay_count(out, model)
+    green = receiver(model, order, seat)
     # The alloy's longest impulse spans over a minute. Partition it
     # exactly at tile boundaries so each transform is used once per
     # input block. Accumulate in the frequency domain across all eight
@@ -312,7 +415,7 @@ def main():
         p.error("Choose --solver or --room")
     metal = yellow_gold() if args.gold else None
     wires, fluid, sections = instrument(args.steel, args.station, metal)
-    model = assembly(args.basis, wires, args.elements, {}, metal)
+    model = assembly(args.basis, wires, args.elements, {}, metal, concert=args.concert)
     if args.solver:
         args.out.mkdir()
         solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal, args.concert)

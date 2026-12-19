@@ -2,7 +2,21 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {Vector3} from "three";
 import {flex} from "../src/violinBridge.ts";
-import {barEnd,Cycle,Probes,PageWindow,detailPage,unpackContact,releases,volumeFlow,pairAngle,transferTime} from "../src/violinReplay.ts";
+import {barEnd,checkRecording,Cycle,Probes,PageWindow,detailPage,unpackContact,releases,volumeFlow,pairAngle,transferTime} from "../src/violinReplay.ts";
+
+test("G3. A stereo clock belongs only to the Concert front pair",()=>{
+  const h=new DataView(new ArrayBuffer(26)), m={rate:96000,samples:89977632,front:"ortf"};
+  h.setUint32(0,0x664c6143);
+  const mono=96000n<<44n|15n<<36n|BigInt(m.samples);
+  h.setBigUint64(18,mono);
+  checkRecording(h,m,1);
+  assert.throws(()=>checkRecording(h,m,0),/channel/);
+  h.setBigUint64(18,mono|1n<<41n);
+  checkRecording(h,m,0);
+  assert.throws(()=>checkRecording(h,m,2),/channel/);
+  assert.throws(()=>checkRecording(h,{...m,front:undefined},0),/channel/);
+  assert.throws(()=>checkRecording(h,{...m,samples:m.samples-1},0),/clock/);
+});
 
 test("G3. Switch readings at a bar, inside a study and after the final lift",()=>{
   const a={bars:[0,2500,6000],cycles:[[2,288000]],rate:96000};

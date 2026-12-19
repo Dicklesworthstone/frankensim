@@ -23,7 +23,9 @@ export type Meta={material?:"gold-14k-px0314";tuning?:number[];density?:number;p
   samples:number;rate:number;vertices:number;bars:number[];hz:number[];slipPeak:number;audio:string;unisons?:Unison[];
   gallery:string;box:string;cycles:[number,number][];notes:Note[];modes:number;nodes:number;limits:number[];qscale:number[];room:[number,number,number];
   directions:number[][];hull:number[][];watts:number[];frequencies:number[];radiated:number;work:number;
-  source:[number,number,number];seats:number[][];steel:boolean;scale:number;concert?:boolean};
+  source:[number,number,number];seats:number[][];steel:boolean;scale:number;concert?:boolean;
+  sleeve?:{string:number;distance:number;mass:number};
+  front?:"ortf";capsules?:{point:number[];axis:number[]}[]};
 type Detail={first:number;frames:Float32Array;slip:Int8Array;q:Int8Array;levels:Uint8Array};
 export type Field=Detail & {meta:Meta;shape:Float32Array;envelope:Float32Array;detail:PageWindow<Detail>;
   bridge:Float32Array;scope:Probes;directivity:Float32Array;carry:Uint8Array};
@@ -314,19 +316,22 @@ export async function field(index:number,ready:()=>void,error:(e:unknown)=>void,
   const page=await detail.prime((bar-1)>>1);
   return {meta:m,shape,bridge,directivity,envelope,carry,scope,detail,...page};
 }
+export function checkRecording(header:DataView,m:Meta,seat:number){
+  // FLAC STREAMINFO packs sample rate, channels-1, bits-1 and sample count.
+  // WebKit may round the reported duration to the end of the last frame.
+  const info=header.getBigUint64(18);
+  const stereo=seat===0&&m.front==="ortf";
+  if(header.getUint32(0)!==0x664c6143||(header.getUint8(4)&127)!==0||
+    Number(info>>44n)!==m.rate||Number(info&0xfffffffffn)!==m.samples||
+    Number((info>>41n)&7n)!==Number(stereo)||Number((info>>36n)&31n)!==15)
+    throw Error("FLAC sample clock or channel mismatch");
+}
 export async function recording(index:number,seat:number,m:Meta,player:HTMLAudioElement,signal:AbortSignal){
   const chunks:Blob[]=[];
   for(const block of catalog[index]!.blocks[seat]!){
     signal.throwIfAborted();
     const data=await bytes(block,true,signal);
-    if(!chunks.length){
-      // WebKit can round the apparent duration up to the final frame
-      // after metadata loads. STREAMINFO is the exact solver clock.
-      const header=new DataView(data),info=header.getBigUint64(18);
-      if(header.getUint32(0)!==0x664c6143||(header.getUint8(4)&127)!==0||
-        Number(info>>44n)!==m.rate||Number(info&0xfffffffffn)!==m.samples||
-        Number((info>>36n)&255n)!==15)throw Error("FLAC sample clock mismatch");
-    }
+    if(!chunks.length)checkRecording(new DataView(data),m,seat);
     chunks.push(new Blob([data]));
   }
   signal.throwIfAborted();

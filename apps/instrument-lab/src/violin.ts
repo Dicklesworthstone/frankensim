@@ -531,7 +531,10 @@ function select(next:Take,cycle?:Cycle){
   seat.selectedIndex=mic;
   const metal=i===2;
   setup.value=String(metal?matchedWood():i);
-  seat.options[0]!.text=meta.concert?"Front · cardioid · 2.1 m":"Front row · 2.1 m";
+  const front=meta.seats[0]!;
+  const distance=Math.hypot(...meta.source.map((x,i)=>front[i]!-x));
+  seat.options[0]!.text=meta.front==="ortf"?"Front · stereo · "+distance.toFixed(2)+" m":"Front row · 2.1 m";
+  el("pressureLabel").textContent=mic===0&&meta.front==="ortf"?"Pressure · left mic":"Sound pressure";
   press("gold",metal);
   el("alloy").hidden=!metal;
   if(catalog[2]){
@@ -745,6 +748,8 @@ async function main(){
   el("home").onclick=()=>stage?.reset();
   const goto=(b:number)=>seekTo(take.meta.bars[Math.max(0,Math.min(b-1,take.meta.bars.length-2))]!/1000);
   measureNo.onchange=()=>goto(Number(measureNo.value));
+  const openingBar=Number(query.get("bar"));
+  if(Number.isInteger(openingBar)&&openingBar>1&&openingBar<meta.bars.length)goto(openingBar);
   if(catalog[2])new ResizeObserver(()=>{
     plotted=-1;compareEnergy();
   }).observe(el("energy"));

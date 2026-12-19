@@ -30,6 +30,7 @@ class ShellMesh:
     pole_step: float
     clearance: float
     contacts: np.ndarray | None = None  # (string, bridge/nut, XYZ) in metres
+    cavity_limit: float = CAVITY_LIMIT  # rad/m, also used for plug mass matching
 
 
 DEFAULT = ShellMesh(TABLE, SHELL/"top-plate-fhole-conductance-outline-r24.tsv",
@@ -279,10 +280,10 @@ def cavity_points(source, step=.007, blocks=(), rib_nodes=25):
     return points, np.outer((back-top)*weights, w/2).ravel()
 
 
-def standing_waves(points, weights, boundary, *, matched=False):
+def standing_waves(points, weights, boundary, *, matched=False, limit=CAVITY_LIMIT):
     """Rigid Neumann pressure modes by Rayleigh-Ritz on the irregular air domain."""
     lo, hi = points.min(0), points.max(0)
-    degree, height, limit = (20,5,CAVITY_LIMIT) if matched else (10,4,2*np.pi*1250/C)
+    degree, height, limit = (20,5,limit) if matched else (10,4,2*np.pi*1250/C)
     orders = [(i,j,k) for i in range(degree+1) for j in range(height)
               for k in range(degree+1) if 1.5*i+2*j+k <= degree]
     def basis_at(xyz, derivative=-1):
@@ -516,7 +517,7 @@ def player_supports(xyz, flux):
 
 
 def project(path, distance, lengths, elements=None, metal=None, *, lined=False, matched=False,
-            mesh=DEFAULT, fixtures=None, observation=None):
+            mesh=DEFAULT, fixtures=None, observation=None, section_update=None):
     """Return omega, solid loss, eight work-conjugate ports and signed volume shapes."""
     if mesh is not DEFAULT and (lined or (elements and fixtures is None)):
         raise ValueError("The accessory frame requires its own specimen geometry")
@@ -525,6 +526,10 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
     wet, vectors = basis(path, mesh)
     source = mesh.table.read_bytes()
     n = len(wet)-1
+    if section_update is not None:
+        if metal is not None:
+            raise ValueError("A material replacement must supply its own section properties")
+        wet = section_update(wet, vectors, source)
     if metal is not None:
         if elements is None:
             raise ValueError("Material substitution requires the full frame")
@@ -588,7 +593,7 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
         flux.append(share[:, None]*neck)
         openings.append(np.column_stack((points[:, [0, 2]], share)))
     plane = np.vstack(openings)
-    resolved_end = half_space_inertance(plane[:, :2], plane[:, 2], RHO, CAVITY_LIMIT) if matched else 0.
+    resolved_end = half_space_inertance(plane[:, :2], plane[:, 2], RHO, mesh.cavity_limit) if matched else 0.
     # The six-DOF shell also has rotation-only modes. They have no
     # translational work port, no volume flow and no physical wood loss.
     # Test squared participation at floating-point precision, including
@@ -617,7 +622,7 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
         frame, displaced, blocked = fixtures.assemble(rotation[keep], points)
         volume -= displaced
         points, weights = points[~blocked], weights[~blocked]
-    acoustic, shapes = standing_waves(points, weights, xyz, matched=matched)
+    acoustic, shapes = standing_waves(points, weights, xyz, matched=matched, limit=mesh.cavity_limit)
     omega,solid,ports,flux,neck = omega[keep],solid[keep],ports[keep],np.vstack(flux)[:,keep],neck[keep]
     if elements:
         uniform = uniform_compression(omega,neck)
@@ -710,10 +715,11 @@ def radiation_loss(omega, xyz, flux, rays=128, surface=None, observation=None):
 
 
 def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT,
-          fixtures=None, observation=None):
+          fixtures=None, observation=None, section_update=None):
     w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0], elements, metal,
                                               lined=lined, matched=matched, mesh=mesh,
-                                              fixtures=fixtures, observation=observation)
+                                              fixtures=fixtures, observation=observation,
+                                              section_update=section_update)
     surface, skin = exterior(xyz, mesh)
     if matched:
         # The plug already pays for its exterior end. Keep the wall and

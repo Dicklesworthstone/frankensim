@@ -126,7 +126,7 @@ const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
      m.board!==true || m.volume?.holes?.length!==2 || digest(audio)!==m.audio || digest(gallery)!==m.gallery ||
      scope.toString("hex",0,32)!==digest(bytes) || scope.length!==32+m.samples/16*16 ||
      m.geometry!==shell || m.score!==score || m.steel!==(i===1||i===3) || m.rate!==96000 ||
-     !!m.concert!==(i===3) || (i===3 ? m.front!=="cardioid" : !!m.front) ||
+     !!m.concert!==(i===3) || (i===3 ? m.front!=="ortf" : !!m.front || !!m.sleeve) ||
      (i===2 ? m.material!=="gold-14k-px0314" || !same(m.tuning,gold) ||
        m.stressMPa?.length!==4 || !m.stressMPa.every(p=>p>0&&p<m.proofMPa) ||
        !(m.plateKg>0&&m.density>0) : m.material || !same(m.tuning??wood,wood)) ||
@@ -134,17 +134,24 @@ const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
      bytes.length!==offset+m.vertices*48+m.nodes*m.modes*12+m.modes*m.directions.length*4+
        (216+2*m.modes)*Math.ceil(m.samples/960))
     throw Error("Invalid or mismatched violin performance");
-  if(first && (["basis","order","scale","room","seats","source","nut","bridge",
+  if(first && (["basis","order","scale","room","source","nut","bridge",
     "directions","hull","vertices","nodes","hair"].some(k=>!same(first[k],m[k])) ||
+    !same(first.seats.slice(i===3?1:0),m.seats.slice(i===3?1:0)) ||
     ["drive","box","gallery","contacts","audio","ports"].some(k=>first[k]===m[k]) ||
     (i!==3 && (!same(first.bars,m.bars)||!same(first.cycles,m.cycles)||!same(voices(first),voices(m)))) ||
     !m.hands || !first.hands ||
     (i===1 ? m.hands!==first.hands : m.hands===first.hands)))
     throw Error("Incompatible comparison");
-  // Concert has its own tempo, rolls and fingering. Require the same
-  // solid instrument, ordered score pitches and ordered study bars.
+  // Concert uses the same strings and score. Its tapered bridge and
+  // additional internal pressure modes change the eigenfrequencies.
   if(i===1)steel=m;
-  if(i===3 && (["radii","station","frequencies"].some(k=>!same(m[k],steel[k])) ||
+  if(i===3 && (["radii","station"].some(k=>!same(m[k],steel[k])) ||
+    m.bridgeSections!==digest(readFileSync(resolve(geo,"bridge-sections.tsv"))) ||
+    m.bridgeSilhouette!==digest(readFileSync(resolve(geo,"bridge-silhouette.tsv"))) ||
+    m.cavityHz!==5000 || m.modes<=steel.modes || m.frequencies.length!==m.modes ||
+    m.sleeve?.string!==0 || !(m.sleeve.distance>0 && m.sleeve.distance<.055 && m.sleeve.mass>0) ||
+    m.capsules?.length!==2 || !same(m.seats[0],m.capsules[0].point) ||
+    ((audio.readUInt8(20)>>1)&7)!==1 ||
     ["drive","hands","box","gallery","contacts","audio","ports","windows"].some(k=>steel[k]===m[k]) ||
     !same(voices(steel).map(v=>v[3]),voices(m).map(v=>v[3])) ||
     !same(steel.cycles.map(c=>c[0]),m.cycles.map(c=>c[0]))))

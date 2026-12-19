@@ -6,14 +6,84 @@ import unittest
 import numpy as np
 from scipy.io import wavfile
 
-from violin import BRIDGE, MESH, RATE, bow, cardioid, instrument, shell, hands as plan
+from violin import (BRIDGE, MESH, RATE, G, SOURCE, PressureBank, bow, cardioid,
+                    front_pair, instrument, shell, hands as plan, AFTERLENGTH, wolf_weight)
 from cello_alloy import yellow_gold
-from violin_frame import Fittings
+from violin_frame import Fittings, bridge_depth
 from violin_player import OPEN, GOLD_OPEN, RING_MS, score, events, perform
 from violin_fields import cycle_starts, edge_states, encode, unisons
 
 
 class Chaconne(unittest.TestCase):
+    def test_sleeve(self):
+        """G1. Match displacement and the slope jump at the G sleeve."""
+        wires = instrument(True)[0]
+        i, d, mass = wolf_weight(wires)
+        self.assertEqual(i, 0)
+        self.assertTrue(0 < d < AFTERLENGTH and mass > 0)
+        _, tension, mu = wires[i, :3]
+        # Independent transfer calculation from the fixed bridge, with
+        # unit initial slope. The far end must land on a displacement node.
+        omega = 2*np.pi*440*2**(4/12)
+        k = omega*np.sqrt(mu/tension)
+        y = np.sin(k*d)/k
+        slope = np.cos(k*d) - mass*omega**2*y/tension
+        phase = k*(AFTERLENGTH-d)
+        self.assertAlmostEqual(y*np.cos(phase)+slope*np.sin(phase)/k, 0., places=14)
+        self.assertGreater(abs(np.sin(k*AFTERLENGTH)/k), .01)
+
+    def test_bridge_depth(self):
+        """G3. Replace uniform maple by CT sections without adding wood."""
+        source = MESH.table.read_bytes()
+        nominal = next(float(line.split()[3]) for line in source.decode().splitlines()
+                       if line.startswith("component\tbridge\t"))
+        xyz, faces = next((p[:, :2], t) for name, p, t, _ in shell.geometry(source)
+                          if name == "bridge")
+        tri = xyz[faces]
+        area = abs(np.linalg.det(tri[:, 1:]-tri[:, :1]))/2
+        y = tri[:, :, 1].mean(axis=1)
+        t = bridge_depth(G, y, area, nominal)
+        self.assertTrue(np.all(t > 0))
+        self.assertLess(t[y < -.05].mean(), nominal)
+        self.assertGreater(t[y > -.03].mean(), nominal)
+        self.assertAlmostEqual(area @ t, area.sum()*nominal, places=16)
+
+    def test_stereo_arrivals(self):
+        """G1. The on-axis centre arrives equally, a side image does not."""
+        (left, a), (right, b) = front_pair()
+        self.assertAlmostEqual(np.linalg.norm(left-right), .17)
+        self.assertAlmostEqual(a @ b, np.cos(np.deg2rad(110)))
+        self.assertAlmostEqual(np.linalg.norm(left-SOURCE), np.linalg.norm(right-SOURCE))
+        cells = np.array([[0, 0, 0], [-1, 0, 0]])
+
+        def response(point, axis):
+            return cardioid(cells, np.array([point, point*[-1, 1, 1]])-SOURCE, axis)
+
+        l, r = response(left, a), response(right, b)
+        self.assertAlmostEqual(l[0], r[0])
+        self.assertLess(l[1], r[1])
+
+    def test_pressure_memory(self):
+        """G1. Two unequal paths, including a return beyond a block boundary."""
+        n = PressureBank.block
+        delayed = np.zeros((8, n+3))
+        delayed[0, -1] = .5
+        delayed[7, 0] = -1.
+        direct = np.zeros((8, 1))
+        direct[1, 0] = 1.
+        bank = PressureBank(n+6, [delayed, direct])
+        force = np.zeros((n+6, 8))
+        force[:4, 0] = [1., -2., 3., -4.]
+        force[n-1:n+2, 1] = [-.125, .25, .125]
+        force[n+3, 7] = .5
+        bank.observe(force[:n])
+        bank.observe(force[n:n+2])
+        bank.observe(force[n+2:])
+        a, b = bank.finish()
+        np.testing.assert_allclose(a[:n+2], 0, atol=1e-12)
+        np.testing.assert_allclose(a[n+2:], [.25, -.75, .75, -1.])
+        np.testing.assert_allclose(b, force[:, 1]/2, atol=1e-12)
+
     def test_cardioid_image_arrivals(self):
         """G1. A source in front, to the side and behind the microphone.
 
@@ -38,6 +108,11 @@ class Chaconne(unittest.TestCase):
         self.assertLessEqual(abs(c[:, :, 2]).max(), .8)
         self.assertLessEqual(c[:, :, 3].sum(axis=1).max(), 2.3+1e-12)
         self.assertFalse(np.any(c[-RING_MS:, :, 3]))
+        # The bow lifts between the last two Ds. The finger stays down.
+        turn = bars[-2]
+        self.assertFalse(c[turn-90:turn, :, 3].any())
+        self.assertTrue(np.all(c[turn-90:turn, 0, 0] < .7))
+        self.assertLess(c[turn-140, 0, 2]*c[turn+90, 0, 2], 0)
         a, z, _, _ = notes[3]
         self.assertFalse(np.any(c[z-70:z, :, 3]))
         a, z, _, _ = notes[10]
@@ -45,6 +120,13 @@ class Chaconne(unittest.TestCase):
         self.assertFalse(np.any(c[a-40:a, :, 3]))
         self.assertTrue(np.all(c[a+30:z-60, 1:3, 3] > 0))
         self.assertTrue(np.all(np.ptp(c[a:z, 1:3, 0], axis=0) > .01))
+        # A slur continues through a short clearance onto the open D.
+        for bar in (89, 248):
+            t = next(a for a, _, k, stop in notes
+                     if bars[bar-1] <= a < bars[bar] and k == 1 and stop == 0)
+            self.assertTrue(np.all(c[t-20:t+21, 0, 2]*c[t, 0, 2] > 0))
+            self.assertFalse(c[t-3:t+4, :, 3].any())
+            self.assertGreater(c[t+20, 1, 3], 0)
 
     def test_written_voices_and_rolls(self):
         """G3. Do not lose an inner voice when resolving the two signs."""
@@ -170,6 +252,37 @@ class Chaconne(unittest.TestCase):
         load = np.memmap(src/"contact.bin", "<f4", "r").reshape(-1, 4)
         rate, pressure = wavfile.read(src/"room32.wav", mmap=True)
         self.assertEqual(rate, RATE)
+        if pressure.ndim == 2:
+            self.assertEqual(pressure.shape[1], 2)
+            self.assertFalse(np.array_equal(pressure[:rate, 0], pressure[:rate, 1]))
+            self.assertLess(abs(pressure[:, 1]).max(), 1)
+            # G3. Excess weight can pull one voice flat despite a correct
+            # stop. Check both wires in the full take, over several cycles
+            # of vibrato. Cold starts at bar 20 can miss the failure.
+            for bar, string, shift in [(15, 2, 7), (20, 2, 7), (20, 3, 3), (23, 3, 3)]:
+                start, end = hands["bars"][bar-1:bar+1]
+                (a, z), = [(a, z) for a, z, k, stop in hands["notes"]
+                           if start <= a < end and k == string and stop == shift and z-a >= 600]
+                raw = np.memmap(src/"ports.bin", "<f4", "r", offset=a*96*29*4,
+                                shape=((z-a)*96, 29))
+                target = 440*2**((OPEN[string]+shift-69)/12)
+                pitches = []
+                for t in range(60, z-a-120, 60):
+                    g = raw[t*96:(t+60)*96, 3+string].astype(float)
+                    pitches.append(abs(np.fft.rfft((g-g.mean())*np.hanning(len(g)), rate)).argmax())
+                self.assertGreaterEqual(len(pitches), 8)
+                self.assertLess(abs(1200*np.log2(np.median(pitches)/target)), 50, (bar, pitches))
+            # G3. An overloaded handover to open D can choke the note.
+            # Check the dominant bridge reaction after leaving G in 248.
+            start, end = hands["bars"][247:249]
+            (a, z), = [(a, z) for a, z, k, stop in hands["notes"]
+                       if start <= a < end and k == 1 and stop == 0]
+            raw = np.memmap(src/"ports.bin", "<f4", "r", offset=(a+14)*96*29*4,
+                            shape=((z-a-26)*96, 29))
+            g = raw[:, 4].astype(float)
+            peak = abs(np.fft.rfft((g-g.mean())*np.hanning(len(g)), rate)).argmax()
+            self.assertLess(abs(peak-440*2**(-7/12)), 5)
+            pressure = pressure[:, 0]
         self.assertEqual(len(pressure), len(load)*16)
         self.assertEqual(len(pressure), (hands["bars"][-1]+RING_MS)*96)
         self.assertTrue(np.all(load[-RING_MS*6:] == 0.))

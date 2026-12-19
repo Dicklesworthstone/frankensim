@@ -4,11 +4,13 @@ const byId=(id:string)=>document.getElementById(id)!;
 const context=(id:string)=>(byId(id) as HTMLCanvasElement).getContext("2d")!;
 export const lessons:[number,string,string,number][]=[
   [1,"A chord in motion","Watch the bow start on G and D, then roll onto D and A. The middle string holds F while two different strings take turns carrying the outer voices. Listen for the second A on the D string. On gold, both As need a finger.",1],
+  [20,"How much weight can G take?","In Concert, listen to the long E and G near the end of the bar. Pin the E string. It plays the upper G. Then pin A, which plays the lower E. The player eases the load on the thinner wire to keep the notes in tune together.",1],
   [29,"Eight notes, one draw","The second beat begins a long slur. Follow the changing stops while the bow keeps moving in the same direction. The finger shortens the speaking length to raise the pitch.",5],
   [73,"A trill under one bow","At the end of the bar, a fingertip alternates the main note with its upper neighbour. Pin G to see the short transitions without losing sight of the lower string.",5],
   [85,"Inside the run","Groups of four quick notes share a bow. Follow the pressure through a string crossing and step across the transfer between the two strings.",1],
   [89,"An open D between two voices","Bach sets a low F and a high A around a recurring open D. Pin D and watch the same string take the bow twice in each four-note figure.",0],
   [91,"The two Ds","The F and E on the lowest string descend to D. The next D comes from the open string beside it. Compare the speaking lengths and listen to the change of colour.",5],
+  [99,"A weight behind the bridge","Choose Concert. Listen for four C sharps on A in the middle of this bar. Pin G and look for the small brass weight behind the bridge. Even with the bow on A, a wave can travel down G, reflect off the weight and move the bridge again.",0],
   [121,"A sweep across the bridge","A short bass note opens a long rushing figure. Follow the changing sign of strain at a bridge waist as the treble carries the line.",4],
   [129,"Why change the E to hear the G?","Loop this bar and pin G. After two chords comes a lone low C. Switch between the two Matched performances. All four strings share the bridge, so even the onset of the C can change. Listen for the thin whistle on the wound setup.",1],
   [133,"D major","The return to D changes colour with F sharp. Look for a region of the top plate moving in the opposite direction to its neighbour. Isolate a mode to find a line of very little movement.",2],
@@ -17,8 +19,9 @@ export const lessons:[number,string,string,number][]=[
   [201,"Arpeggio II","The bow lingers over D, then rises to F sharp. Follow it rocking from the low pair of strings to the high pair. A reversal of the arrows under the top means energy is flowing back into the strings.",3],
   [209,"The minor returns","The opening rhythm returns in D minor. Compare the pressure wave at the front row with the gallery. The radiation pattern stays the same, but sound reaches each seat by a different set of paths.",6],
   [241,"Triplets","The rolling figure now groups three notes to each bow. Listen for the accent at the turn and follow its three coloured notes in the bar below the stage.",0],
+  [248,"A lift without a reversal","In Concert, follow the rising scale from G onto open D. The player briefly takes the weight off the hair while the bow keeps moving. Pin D and use Next crossing, then step back through the change of load.",1],
   [249,"The return","After a brief space the opening harmony returns. In the next bar compare the two Matched performances. Both follow the same bow and finger movements.",1],
-  [257,"One last D","The final D is stopped on the lowest string. Pin G and compare the lifting bow with the pressure still reaching the listener. The other strings, the body and the room continue to ring.",3]
+  [257,"One last D","Start one bar earlier in Concert. Pin G and listen for the bow to lift and take the same D again. The finger stays down. After the last stroke the open D, body and room continue to ring.",3]
 ];
 
 // Two simultaneous port measurements. All six strips share the same
@@ -175,13 +178,23 @@ export function plan(m:Meta,seat:number){
   c.setLineDash([]);c.strokeStyle="#f3c987";c.lineWidth=4;
   c.beginPath();c.moveTo(x(sy),y(sx));c.lineTo(x(my),y(mx));c.stroke();
   c.font="500 21px Inter, sans-serif";
+  const stereo=m.front==="ortf";
   for(const [i,p] of [m.source,...m.seats].entries()){
     c.fillStyle=i===0?"#ffbf71":i===seat+1?"#7bedd3":"#89989d";
     c.beginPath();c.arc(x(p[1]!),y(p[0]!),8,0,Math.PI*2);c.fill();
-    c.fillText(["Violin","Front","Gallery","Box"][i]!,x(p[1]!)-23,y(p[0]!)+(i? -20:36));
+    c.fillText(["Violin",stereo?"Pair":"Front","Gallery","Box"][i]!,x(p[1]!)-23,y(p[0]!)+(i? -20:36));
+  }
+  // Pickups are too close to separate at this scale. Show the actual
+  // look directions projected onto the room floor at each capsule.
+  if(stereo&&seat===0){
+    c.strokeStyle="#7bedd3";
+    for(const {point,axis} of m.capsules!){
+      c.beginPath();c.moveTo(x(point[1]!),y(point[0]!));
+      c.lineTo(x(point[1]!-.7*axis[1]!),y(point[0]!-.7*axis[0]!));c.stroke();
+    }
   }
   const dist=Math.hypot(mx-sx,my-sy,mz-sz);
-  byId("arrival").textContent=dist.toFixed(2)+" m direct path · "+(1000*dist/343).toFixed(1)+" ms at 343 m/s";
+  byId("arrival").textContent=(stereo&&seat===0?"Left mic · ":"")+dist.toFixed(2)+" m direct path · "+(1000*dist/343).toFixed(1)+" ms at 343 m/s";
 }
 
 // Keep the full-rate curves in sample coordinates for each window.
@@ -313,7 +326,7 @@ export function exchange(f:Field,n:number,k:number){
 export function bandInspector(){
   const canvas=context("partials"),range=byId("frequency") as HTMLInputElement;
   let force:Float64Array|undefined,pressure:Float64Array|undefined;
-  let string=-1,mic=-1;
+  let string=-1,mic=-1,stereo=false;
   const buttons=[byId("notchPeak"),byId("seatPeak")] as HTMLButtonElement[];
   const ink=["#79dbc8","#f6bd73"];
   function draw(){
@@ -347,7 +360,7 @@ export function bandInspector(){
     canvas.fillStyle="#fffadc";canvas.fillRect(x(hz)-1.5,24,3,h-48);
     const value=(v:number)=>v===0?"0":(1000*v).toPrecision(3);
     const label=hz+" Hz · "+names[string]+" notch "+value(force[j]!)+" mN · "+
-      ["Front","Gallery","Box"][mic]+" "+value(pressure[j]!)+" mPa";
+      [stereo?"Front L":"Front","Gallery","Box"][mic]+" "+value(pressure[j]!)+" mPa";
     byId("bin").textContent=label;
     range.setAttribute("aria-valuetext",label);
   }
@@ -357,7 +370,7 @@ export function bandInspector(){
     const cycle=f.scope.cycle!;
     const a=cycle.spectrum(1+k),b=cycle.spectrum(12+seat);
     if(force===a&&pressure===b)return;
-    force=a;pressure=b;string=k;mic=seat;
+    force=a;pressure=b;string=k;mic=seat;stereo=f.meta.front==="ortf";
     [a,b].forEach((bands,i)=>{
       const peak=Math.max(...bands),hz=(bands.indexOf(peak)+1)*25;
       const button=buttons[i]!;

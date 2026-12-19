@@ -277,6 +277,9 @@ function violin(m:Meta){
     return rod(wires,b,nuts[i]!,m.radii[i]!,silver);
   });
   batch(headstock);batch(fittings,afterlength);batch(inner);batch(structure,[carved]);
+  // Keep this fitting out of the batch. The matched instruments have
+  // bare afterlengths. The solver treats the short sleeve as a point mass.
+  const sleeve=object(fittings,new T.CylinderGeometry(1,1,1,24),gold);
   // The bow and scientific overlays keep their own materials. Share
   // finishes and geometry across takes, including every interior part.
   const surfaces:{part:T.Mesh;original:T.MeshStandardMaterial;alloy:T.MeshStandardMaterial;
@@ -338,6 +341,16 @@ function violin(m:Meta){
         part.geometry=meta.material?goldGeometry:woodGeometry;
       }
     installed=meta;
+    sleeve.visible=!!meta.sleeve;
+    if(meta.sleeve){
+      const {string:i,distance,mass}=meta.sleeve;
+      const wire=afterlength[i]!;
+      const length=.005; // illustrative brass cylinder, SI
+      const radius=Math.sqrt(meta.radii[i]!**2+mass/(8500*Math.PI*length));
+      sleeve.scale.set(radius,length,radius);
+      sleeve.quaternion.copy(wire.quaternion);
+      sleeve.position.copy(bridge[i]!).addScaledVector(new V(0,1,0).applyQuaternion(wire.quaternion),-distance);
+    }
     // The alloy changes bow station as well as gauge. Reconstruct all
     // four contact points and local axes exactly as cello_shell.bow_axes.
     for(let i=0;i<4;i++){
@@ -560,7 +573,14 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   let drawOverlay=()=>{};
   async function draw(refine=false){
     if(dead||recovering)return;
-    if(!refine){still=0;cancelAnimationFrame(pending)}
+    if(!refine){
+      still=0;cancelAnimationFrame(pending);
+      // The HUD and the force meters describe the same probe. Draw
+      // both in this frame even if WebGPU is finishing an older pose.
+      group.updateWorldMatrix(true,false);
+      camera.updateMatrixWorld();
+      drawOverlay();
+    }
     if(busy){queued=true;return}
     busy=true;
     try{
@@ -585,7 +605,6 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
       }
       if(canvas.dataset.renderer!==status.textContent)canvas.dataset.renderer=status.textContent!;
       if(!canvas.dataset.ready)canvas.dataset.ready="yes";
-      drawOverlay();
     }catch(e){status.textContent="3D render failed. Reload to retry.";console.error(e)}
     finally{busy=false;if(queued){queued=false;void draw()}}
   }

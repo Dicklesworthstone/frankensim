@@ -13,7 +13,8 @@ from scipy.io import wavfile
 from scipy.spatial import ConvexHull
 
 from violin import (BRIDGE, NUT, MESH, RATE, ROOM, SOURCE, SEATS, FULL_SCALE,
-                    assembly, bow, digest, hands as plan, instrument, listen, shell)
+                    PressureBank, assembly, bow, concert_kernels, digest, front_pair,
+                    hands as plan, instrument, listen, replay_count, shell, wolf_weight)
 from cello_alloy import yellow_gold, shielded_effusivity
 from violin_player import SCORE, GOLD_OPEN
 
@@ -158,7 +159,7 @@ def wavefronts(model, histories):
     return waves
 
 
-def probes(src, body, samples, microphones, bars):
+def probes(src, body, samples, microphones, bars, bank=None):
     n = (samples+FRAME-1)//FRAME
     frames = np.zeros((n, 18+MODES), "<f4")
     slip = np.zeros((n, FRAME//10), "<f4")
@@ -186,13 +187,20 @@ def probes(src, body, samples, microphones, bars):
     # Use the common second-order denominator to avoid integrating drift.
     step = np.tan(w/2)/omega
     error = 0.
+    checksum = hashlib.sha256()
+    # Keep complete 40 ms probes inside a single block, including the
+    # extra 40 ms of modal history used to draw the travelling wave.
+    block = bank.block//FRAME if bank is not None else 300
     with (src/"ports.bin").open("rb") as ports, (src/"contact.bin").open("rb") as contact:
-        for j in range(0, n, 300):
-            size = min(300, n-j)
+        for j in range(0, n, block):
+            size = min(block, n-j)
             target = frames[j:j+size]
             count = min(samples-j*FRAME, size*FRAME)
-            raw = np.fromfile(ports, "<f4", count*29).reshape(count, 29)
+            raw = np.frombuffer(ports.read(count*29*4), "<f4").reshape(count, 29)
+            checksum.update(raw)
             forces = -raw[:, 3:11].astype(float)
+            if bank is not None:
+                bank.observe(forces)
             load = np.fromfile(contact, "<f4", count//4).reshape(-1, 4)
             np.testing.assert_allclose(load.sum(axis=1), raw[::16, 1], rtol=2e-6, atol=1e-7)
             base = j*FRAME
@@ -280,7 +288,7 @@ def probes(src, body, samples, microphones, bars):
         np.testing.assert_array_equal(snapshot[::FRAME, 44:], q[first:first+4])
         np.testing.assert_array_equal(snapshot[::FRAME, 28:40], frames[first:first+4, 18:])
         np.testing.assert_array_equal(snapshot[::16, :15], scope[start//16:(start+WINDOW)//16])
-    return frames, slip, q, scope, mean_square, edges, snapshots, histories
+    return frames, slip, q, scope, mean_square, edges, snapshots, histories, checksum.hexdigest()
 
 
 def export(basis, src, dest, steel, elements, gold=False, concert=False):
@@ -290,7 +298,7 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
     observation = {}
     metal = yellow_gold() if gold else None
     wires, _, sections = instrument(steel, metal=metal)
-    model = assembly(basis, wires, elements, observation, metal)
+    model = assembly(basis, wires, elements, observation, metal, concert=concert)
     body, _, flux, neck, _ = model
     hands = np.load(src/"hands.npz")
     if (src/"normal-support.txt").read_text().strip() != "rigid fingerboard":
@@ -298,6 +306,12 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
     position, control = hands["position"], hands["controls"]
     samples = (len(position)-1)*(RATE//1000)
     drive = np.memmap(src/"drive.bin", "<f8", "r")
+    if concert:
+        # The sleeve is a solver argument, outside the binary force plan.
+        sleeve = wolf_weight(wires)
+        np.testing.assert_array_equal(hands["sleeve"], sleeve)
+    elif "sleeve" in hands:
+        raise ValueError("The matched study has an unweighted afterlength")
     np.testing.assert_array_equal(drive[6:46].reshape(4, 10), wires)
     np.testing.assert_array_equal(drive[46:46+body.size].reshape(body.shape), body)
     rows = drive[46+body.size:46+body.size+17*len(position)].reshape(-1, 17)
@@ -315,11 +329,22 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
     # Re-observe these exact loads. Refuse a stale take even if the clocks
     # agree. A fresh export can start directly from the mechanical solve.
     microphones, files = [], []
+    if concert:
+        if replay_count(src, model) != samples:
+            raise ValueError("wrong concert clock")
+        bank = PressureBank(samples, concert_kernels(model, order))
+        # Each block fills the microphone views before the simultaneous
+        # pressure and motion samples enter the scope and cycle windows.
+        left, _, gallery, box = bank.channels
+        fields = probes(src, body, samples, [left, gallery, box], hands["bars"], bank)
+        recordings = [bank.finish()[:2].T, gallery, box]
+        del bank
     dest.mkdir()
     for seat, name in enumerate(("take", "gallery", "box")):
         wave = src/("room32.wav" if not seat else name+".wav")
-        audio = listen(src, model, order, seat, concert)
-        if audio.shape != (samples,):
+        audio = recordings[seat] if concert else listen(src, model, order, seat)
+        stereo = concert and seat == 0
+        if audio.shape != ((samples, 2) if stereo else (samples,)):
             raise ValueError("pressure clock mismatch")
         if wave.exists():
             rate, saved = wavfile.read(wave, mmap=True)
@@ -330,14 +355,17 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
                 wavfile.write(f, RATE, audio)
         if np.max(abs(audio)) >= 1:
             raise ValueError("microphone overload")
-        microphones.append(audio)
+        if not concert:
+            microphones.append(audio)
         flac = dest/(name+".flac")
         subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-n", "-threads", "1",
                         "-i", wave, "-c:a", "flac", "-sample_fmt", "s16",
                         "-threads", "1", flac], check=True, timeout=180)
         files.append(digest(flac))
-    frames, slip, q, scope, mean_square, edges, cycles, histories = probes(
-        src, body, samples, microphones, hands["bars"])
+    if not concert:
+        fields = probes(src, body, samples, microphones, hands["bars"])
+    frames, slip, q, scope, mean_square, edges, cycles, histories, ports_hash = fields
+    del fields
     with (dest/"cycles.bin").open("xb") as f:
         for snapshot, wave in zip(cycles, wavefronts(model, histories), strict=True):
             snapshot.tofile(f)
@@ -382,7 +410,7 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
                 directions=direction.tolist(), hull=ConvexHull(direction).simplices.tolist(),
                 watts=peak_watts.tolist(), frequencies=(body[:, 0]/(2*np.pi)).tolist(),
                 radiated=energy, work=work,
-                score=digest(SCORE), drive=digest(src/"drive.bin"), ports=digest(src/"ports.bin"),
+                score=digest(SCORE), drive=digest(src/"drive.bin"), ports=ports_hash,
                 contacts=digest(src/"contact.bin"), modes=len(body), nodes=bridge.shape[1],
                 limits=limits.tolist(), qscale=qscale.tolist(), notes=hands["notes"].tolist(),
                 room=ROOM, source=SOURCE, seats=SEATS, scale=FULL_SCALE,
@@ -392,7 +420,13 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
                 nut=NUT.tolist(), bridge=BRIDGE.tolist(), station=wires[:, 6].tolist(),
                 hair=bow(wires)[1][0], radii=[s[1] for s in sections], steel=steel, order=order)
     if concert:
-        meta.update(concert=True, front="cardioid")
+        pair = front_pair()
+        meta.update(concert=True, sleeve=dict(string=sleeve[0], distance=sleeve[1], mass=sleeve[2]),
+                    front="ortf", seats=[pair[0][0].tolist(), *SEATS[1:]],
+                    capsules=[dict(point=p.tolist(), axis=a.tolist()) for p, a in pair],
+                    bridgeSections=digest(MESH.table.parent/"bridge-sections.tsv"),
+                    bridgeSilhouette=digest(MESH.table.parent/"bridge-silhouette.tsv"),
+                    cavityHz=5000)
     if gold:
         # Compare a specific pair of measured volumes. Avoid claiming a
         # mass for unsegmented fittings or treating shell quadrature as CT.

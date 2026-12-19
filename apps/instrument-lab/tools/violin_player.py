@@ -374,6 +374,11 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                           +.84*np.exp(-((u-1.58*rock)/(.34*rock))**2))
         if b == 257:
             shape *= .70+1.25*(1-u/n)**2+.35*np.cos(2*np.pi*u/n)
+            if concert:
+                # Release the first D before reversing. Leave the finger
+                # down, then spend a little more hair on the second bite.
+                lifts[a-129:a] = ease((np.arange(129, 0, -1)-90)/39)
+                shape *= 1+1.8*np.exp(-u/190)
         draws.append(shape*v)
     turns = distribute(draws)
     for (a, z, *_), shape, dx in zip(strokes, draws, np.diff(turns), strict=True):
@@ -415,7 +420,7 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                         # arrival pitch, and ease into the shift from below.
                         s = (u+a)/1000
                         phase = (5.95*s-.27*np.cos(2.4*s)-.048*np.sin(6.1*s))
-                        rock *= 1.17+.24*np.sin(3.3*s)-.12*np.cos(8.4*s)
+                        rock *= .83+.21*np.sin(3.3*s)-.10*np.cos(8.4*s)
                         scoop = 0 if legato or z-a < 420 else .0021*ratio*(1-ease(u/87))
                         row[a:z, 0] += (.19*rock+scoop)/length
                     row[a:z, 0] += rock*np.sin(2*np.pi*phase)/length
@@ -430,6 +435,13 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                 lead = min(32, (z-a)//8)
                 ahead = np.minimum(u+lead, z-a-1)
                 grip = .17+drive*(.66*abs(velocity[a+ahead])+.43*abs(velocity[a:z]))
+                # Lean into a sustained draw but unload as bow speed
+                # falls. A fixed extra weight can crush a slow double stop.
+                # Scale the extra effort by the same string impedance
+                # and fractional bow position as the underlying stroke.
+                lean = ease((z-a-180)/420)*ease(u/92)*ease((z-a-u)/165)
+                speed = abs(velocity[a:z])
+                grip += np.minimum(.52, .42*drive*speed)*lean*ease(1-speed/.55)
                 # Short pinch before a fresh stroke (Demoucron 2010).
                 if a in starts:
                     grip += .46*ease(1-u/min(90, .44*(z-a)))
@@ -454,10 +466,47 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
         force = (1-w)*region[0, i]+w*region[-1, k]
         region[:, i] = (1-w)*force
         region[:, k] = w*force
+        if concert and k == 1 and notes[j+1][3] == 0:
+            # Skim across to open D in the same draw. Rolling the full
+            # weight through the crossing can trap this long string
+            # under the ribbon, especially in a very slow slur (248).
+            # Ease off over 17 ms on each side of a 6 ms clearance.
+            dt = np.arange(-20, 21)
+            control[t-20:t+21, :, 3] *= ease((abs(dt)-3)/17)[:, None]
+        elif concert and k == 1:
+            # On the return of a high arpeggio the wrist can be near
+            # rest. Unweight the short stopped D as the bow slows.
+            dt = np.arange(end-t)
+            lift = ease(dt/16)*ease((end-t-dt)/16)
+            lift *= ease((.15-abs(velocity[t:end]))/.05)
+            control[t:end, k, 3] *= 1-.28*ease(notes[j+1][3]/7)*lift
     # The printed forte stroke of Askenfelt's first player reached
     # 2.3 N. Limit hand effort across *both* contacts together, keeping
     # the changing pressure centre instead of clipping each string.
     force = control[:, :, 3]
+    if concert:
+        # Turn the wrist toward the singing voice after landing a chord.
+        # Transfer part of the bass load without increasing hand force.
+        # Work inside the overlap only, including at a change of pair.
+        for a, z, _, voices, _, _ in strokes:
+            if voices < 2 or z-a < 420:
+                continue
+            for i in range(3):
+                bass, top = force[a:z, i:i+2].T
+                both = np.flatnonzero((bass > 0) & (top > 0))
+                if len(both) < 420:
+                    continue
+                t = np.arange(len(both))/len(both)
+                give = .38*ease((t-.08)/.45)*ease((1-t)/.12)
+                shift = give*ease(abs(velocity[a+both])/.28)*np.minimum(bass[both], top[both])
+                bass[both] -= shift
+                top[both] += shift
+                if i == 2:
+                    # A stopped steel E takes less weight than its wound
+                    # neighbour. Release part of the hand load rather
+                    # than crushing the top note of a sustained pair.
+                    stopped = ease((1-control[a+both, 3, 0])/.06)
+                    top[both] *= 1-.28*stopped
     force /= np.maximum(1., force.sum(axis=1)/2.3)[:, None]
     if np.any((force[:, 0] > 0) & (force[:, 3] > 0)) or np.any(force[:, :2]*force[:, 2:]):
         raise ValueError("non-adjacent stopped strings")
