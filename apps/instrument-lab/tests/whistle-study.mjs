@@ -128,9 +128,12 @@ try{
   await click("back");await page.waitForFunction(k=>Number(document.body.dataset.frame)===k,f);
   await click("crawl");await page.waitForTimeout(500);await click("crawl");
   assert.ok((await at())>f);
-  await click("height");
+  // A cold seek may not have drawn the target bar by the time Loop is
+  // pressed. Do all three actions before the next animation callback.
+  await page.evaluate(()=>{
+    for(const id of ["height","loop","play"])document.getElementById(id).click();
+  });
   await page.waitForFunction(()=>document.getElementById("bar").value==="19");
-  await click("loop");await click("play");
   await page.waitForTimeout(550);
   await switchTo("concert",false);
   assert.equal(await page.locator("#loop").getAttribute("aria-pressed"),"true");
@@ -146,6 +149,16 @@ try{
     await shot(id);
     await switchTo(id,true);
     await switchTo(id,false);
+  }
+  // Both the intact and cutaway surfaces for both tunings used to exceed
+  // the WebGPU history budget and silently leave us testing another path.
+  for(const id of ["clare","concert","clare"]){
+    await page.selectOption("#instrument",id);await ready(id);
+    for(const view of ["whistle","edge","column"]){
+      await lens(view);
+      await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve()))));
+      assert.equal(await page.locator("#stage canvas").getAttribute("data-renderer"),expected);
+    }
   }
   await click("sweep");await ready("sweep");
   await switchTo("sweep",true);

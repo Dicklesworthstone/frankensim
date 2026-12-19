@@ -238,24 +238,38 @@ is no crossfade. A hard cut through a sustained note can be audible.
 
 Up to two performances stay available for switching. Each retains five
 seconds of full fields, seven of stereo and four of radiation. There is
-one mesh download per size and one device module. The whole view reuses
+one device module and one mesh download. The two material settings
+share both the intact body and the cutaway. The mesh comes from
+the full D solid sampled at 0.15 mm. The E♭ card scales every length in
+that solid equally. The renderer checks all 52 geometry fields, including
+the unchanged bevel angle, before applying the scale. Each jet bends by
+its own solved displacement in millimetres. The whole view reuses
 the converged 3D image while updating the measurement overlay. Moving
 the camera or changing the material redraws the surface. The scene uses
 three draws for all decorative bands. The spectrum reuses the FFT arrays
 and caches only complete columns.
 
 The web build measured 303.0 MB across all eight performances. A cold
-localhost opening requested 7.21 MB including code and geometry. In one
-1360 × 965 Chromium WebGPU run it was ready in 805 ms. After startup
-the seven 1.6 s observation windows each averaged 60 animation callbacks
-per second. The first material change took 384 ms and two returns took
-15 and 31 ms. At 390 × 844 WebKit was ready in 1,254 ms and averaged
-58–60 callbacks per second. The first change took 389 ms and returns
-took 11 and 21 ms. These are callback rates during play. The whole view
-submitted no 3D draws during its steady interval. Only its overlays
-changed. On the first Play, opening the audio context can take another
-half second in Chromium. Subsequent plays reuse that context. Network
-and physical phone performance may differ.
+localhost opening requested 7.33 MB including code and geometry, down
+from 67.97 MB in the earlier studio. In one 1360 × 965 Chromium WebGPU
+run it was ready in 1,215 ms. After startup the seven 1.6 s observation
+windows each averaged 60 animation callbacks per second. The first
+material change took 359 ms and two returns took 15 and 35 ms. At
+390 × 844 WebKit was ready in 1,702 ms and averaged 59–61 callbacks
+per second. The first change took 375 ms and returns took 11 and 35 ms.
+These are callback rates during play. The whole view submitted no 3D
+draws during its steady interval. Only its overlays changed. On the first
+Play, opening the audio context can take another half second in Chromium.
+Subsequent plays reuse that context.
+
+A stress run cycled through the three instruments three times, switching
+to gold and back on each. It then played the radiation view for 26 s.
+Before mesh sharing, loading both cutaways could exceed the WebGPU
+geometry budget. With the shared mesh WebGPU remained active. Chromium
+reported 169.5 MiB of backing storage in the page after garbage collection,
+down from 209.8 MiB. A sample during the run reached 530.4 MiB before
+collection. This measurement excludes GPU memory and the worker.
+Network and physical phone performance may differ.
 
 ### Measurements and listening
 
@@ -333,10 +347,15 @@ Serve the page over HTTPS or localhost. The tests use a local Playwright
 installation or `PLAYWRIGHT_PATH`. They silence playback at the test sink.
 The WebKit test uses a narrow viewport. It cannot establish physical phone
 performance. To test a served version at STUDIO_URL, run the following
-with Chromium. The worklet records both channels before sending silence
-to the output and compares every frame to the stored pressure.
+with the same solves. The receiver tests check 52 submitted buffers in
+each engine. These include starts inside bars, both nine-second loops
+and the last eight samples. The Chromium worklet records both channels
+before sending silence to the output and compares every frame of each
+complete E♭ jig to the stored pressure.
 
 ```sh
+node tests/whistle-receivers.mjs "$STUDIO_URL" "$OUT/solves" chromium
+node tests/whistle-receivers.mjs "$STUDIO_URL" "$OUT/solves" webkit
 node tests/whistle-sink.mjs "$STUDIO_URL" "$OUT/solves" concert
 node tests/whistle-sink.mjs "$STUDIO_URL" "$OUT/solves" gold-concert
 ```

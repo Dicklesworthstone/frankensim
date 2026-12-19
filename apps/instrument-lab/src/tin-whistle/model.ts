@@ -142,7 +142,7 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     bore.pos.setXYZ(2*j,x,-mm(9),.01);
     bore.pos.setXYZ(2*j+1,x,x<mm(27)?mm(25):mm(9),.01);
   }
-  function display(view:View,row:Float32Array) {
+  function display(view:View,row:Float32Array,scale=1) {
     section.visible=view==="column" || view==="edge";
     shell.visible=!section.visible;
     bore.mesh.visible=view==="column";
@@ -163,7 +163,9 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     if(view==="edge") {
       // This is the centre line of the free jet. Its ink width is symbolic.
       for(let j=0;j<=24;j++) {
-        const x=mm(19)*(j/24-.5),y=mm(25)-mm(26)+row[127+j]!*1000;
+        // The mesh is in D dimensions. Deflection is measured on the
+        // selected bore already, so undo its transform for this term.
+        const x=mm(19)*(j/24-.5),y=mm(25)-mm(26)+row[127+j]!*1000/scale;
         for(let k=0;k<2;k++) {
           jet.pos.setXYZ(2*j+k,x,y+(k-.5)*.12,.012);
           jet.rgb.setXYZ(2*j+k,1.3,.85,.29);

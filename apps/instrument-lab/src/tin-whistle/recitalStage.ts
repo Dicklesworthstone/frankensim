@@ -45,9 +45,12 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   const back=new T.DirectionalLight(0x94eeea,3);
   back.position.set(2,1,-3);
   scene.add(soft,back,new T.HemisphereLight(0xffeedb,0x608b82,.82));
-  let {group,display,material}=model(geometry,heads,!!inset);
-  // Reuse each of the two surveyed sizes across gas and material changes.
-  const sizes=new Map([[geometry[8]!,{group,display,material}]]);
+  // The E-flat card uniformly scales every length of the D card. One
+  // copy of the solid and the cutaway fits the renderer history budget.
+  // Keep the camera and probe coordinates in the actual instrument's mm.
+  const master=geometry,group=new T.Group();
+  const {group:solid,display,material}=model(master,heads,!!inset);
+  group.add(solid);
   // First frame only needs the intact portrait. Avoid compiling and
   // submitting the cutaway, jet, pressure strip and six caps underneath.
   material(initialGold);
@@ -261,13 +264,15 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     else yaw+=e.key==="ArrowRight"?.1:-.1;
     request();
   };
-  return {adjust,replace(next:Float32Array,head:ArrayBuffer){
-    const size=next[8]!;
-    if(!sizes.has(size))sizes.set(size,model(next,head,!!inset));
-    pivot.remove(group);
-    geometry=next;({group,display,material}=sizes.get(size)!);
-    pivot.add(group);snapshot=undefined;finish=undefined;
-    adjust(0);
+  return {adjust,resizeBody(next:Float32Array){
+    const scale=next[8]!/master[8]!;
+    // Entries 0–7 are device metadata, entry 23 is the bevel angle.
+    if(!(scale>0)||next.length!==master.length||!master.every((v,i)=>
+      Math.abs(next[i]!-v*(i<8||i===23?1:scale))<1e-7))
+      throw Error("The selected whistle needs its own drawing");
+    geometry=next;
+    solid.scale.setScalar(scale);
+    snapshot=undefined;request();
   },metal(gold:boolean){
     if(finish===gold)return;
     finish=gold;
@@ -284,7 +289,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       (view==="holes"&&row.subarray(152,158).every((v,i)=>v===snapshot![152+i])));
     snapshot=row;
     if(still&&width&&height){overlay(width,height);return;}
-    display(view,row);
+    display(view,row,solid.scale.x);
     request();
   }};
 }

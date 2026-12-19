@@ -56,5 +56,16 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
       return sweep?index/375:((a.notes.find(n=>n.end>index)??a.notes.at(-1)!).start/375);
     };
   }
-  return {draw,bars};
+  // The requested cursor can lead the last drawn frame by a network
+  // round trip. Address controls from the audio clock even while seeking.
+  function barAt(t:number){
+    const sample=Math.round(t*48000);
+    let lo=0,hi=bars.length;
+    while(lo+1<hi){
+      const mid=(lo+hi)>>>1;
+      if(bars[mid]!.start*128<=sample)lo=mid;else hi=mid;
+    }
+    return lo;
+  }
+  return {draw,bars,barAt};
 }

@@ -25,7 +25,7 @@ let locate=(fraction:number)=>fraction;
 let lens:Lens="whistle",frame=0,k=0,guide=true,loop=false,slow=false,wide=false;
 let time=0,from=0,stamp=0,saved=0,cue=true;
 let ctx:AudioContext|undefined,source:ReturnType<typeof listen>|undefined;
-let loading=false,bad=false,waiting="",requestId=0,barIndex=0;
+let loading=false,bad=false,waiting="",requestId=0;
 let gold=false,intent=0,scrubTimer=0,resumeDrag=false;
 let loopEnd=0,loopStart=0;
 const side=()=>a?.room?Number(receiver.value):-1;
@@ -87,8 +87,7 @@ function render(){
   let current=a.notes.length-1;
   while(current>0&&a.notes[current]!.start>k)current--;
   const note=a.notes[current]!;
-  barIndex=note.bar;
-  bar.value=String(note.bar);
+  if(bar.value!==String(note.bar))bar.value=String(note.bar);
   write("symbol",a.id==="sweep"?"G":k>=note.end?"—":note.name);
   write("gesture",a.id==="sweep"?"fixed":k>=note.end?"rest":note.gesture);
   write("precise",cue?"Preview · 75 ms":(frame/6).toFixed(3)+" ms");
@@ -229,13 +228,11 @@ async function choose(id:Body,aurum=gold){
     const progress=el("progress") as HTMLProgressElement;
     el("stage").setAttribute("aria-busy","true");
     progress.value=0;write("loadingText",aurum?"Solving gold…":"Preparing…");
-    const head=loadHead(m).then(async data=>{
-      const geometry=Float32Array.from(m.geometry);
-      if(!scene){
-        try{scene=await stage(el("stage"),el("renderer"),geometry,data,inset,aurum);}
-        catch{write("renderer","3D unavailable · traces active");}
-      }
-      return data;
+    const original=book("clare");
+    const head=scene?null:loadHead(original).then(async data=>{
+      const geometry=Float32Array.from(original.geometry);
+      try{scene=await stage(el("stage"),el("renderer"),geometry,data,inset,aurum);}
+      catch{write("renderer","3D unavailable · traces active");}
     });
     const loaded=record(m).then(async r=>{
       // The old recording keeps playing while the target loads. Prime
@@ -250,7 +247,7 @@ async function choose(id:Body,aurum=gold){
       await Promise.all(tasks);
       return r;
     });
-    const [r,data]=await Promise.all([loaded,head]);
+    const [r]=await Promise.all([loaded,head]);
     const resume=!!source&&token===intent;
     const wasSlow=slow;
     stop();
@@ -258,7 +255,7 @@ async function choose(id:Body,aurum=gold){
     if(leaving)time=saved;
     const s=Math.min(Math.floor(time),r.pages.length-1);
     if(!r.hasPage(s)||!r.hasAudio(s,ear))await prepare(r,s,ear,lens==="space"&&!sweep);
-    if(a?.geometry[8]!==m.geometry[8]&&a)scene?.replace(r.g,data);
+    if(a?.geometry[8]!==m.geometry[8])scene?.resizeBody(r.g);
     scene?.metal(aurum);
     a=r;gold=aurum;waiting="";
     records.delete(m.digest);records.set(m.digest,loaded);
@@ -315,13 +312,14 @@ btn("loop").onclick=()=>{
   if(!a)return;
   const active=!!source;stop();
   loop=!loop;toggle("loop",loop);
+  const barIndex=score.barAt(time);
   loopStart=score.bars[barIndex]!.start/375;
   loopEnd=(score.bars[barIndex+1]?.start??a.n)/375;
   if(active)start();
 };
 bar.onchange=()=>barJump(Number(bar.value));
-btn("before").onclick=()=>barJump(barIndex-1);
-btn("after").onclick=()=>barJump(barIndex+1);
+btn("before").onclick=()=>barJump(score.barAt(position())-1);
+btn("after").onclick=()=>barJump(score.barAt(position())+1);
 btn("play").onclick=play;
 btn("back").onclick=()=>step(-1);
 btn("next").onclick=()=>step(1);
