@@ -107,10 +107,25 @@ class Parts {
     const g=new T.LatheGeometry(path.map(([r,x])=>new T.Vector2(r,x)),this.detail==="small"?24:56);
     this.put(silver,g.rotateZ(-Math.PI/2));
   }
+  // Five hardware radii, each with one full grid and at most two overview grids.
+  private static readonly balls=new Map<string,()=>T.BufferGeometry>();
   ball(p:T.Vector3,r:number,mat:T.Material=silver,sx=1,sy=1,sz=1) {
     this.overview?.ball(p,r,mat,sx,sy,sz);
-    const g=this.detail==="small"?new T.SphereGeometry(r,sx>2?24:16,10):
-      new T.SphereGeometry(r,r>3?48:24,r>3?24:14);
+    const small=this.detail==="small";
+    const width=small?(sx>2?24:16):(r>3?48:24), height=small?10:(r>3?24:14);
+    const key=`${r}/${width}/${height}`, copy=Parts.balls.get(key);
+    const g=copy?copy():new T.SphereGeometry(r,width,height);
+    if(!copy && (r===.48 || r===2.22 || r===1.08 || r===1.38 || r===3.7)) {
+      // Keep Three's original radius rounding. Each attribute constructor
+      // copies its input, so scale and translation never touch the template.
+      const index=g.index!.array.slice(), position=g.attributes.position!.array.slice();
+      const normal=g.attributes.normal!.array.slice(), uv=g.attributes.uv!.array.slice();
+      Parts.balls.set(key,()=>new T.BufferGeometry()
+        .setIndex(new T.Uint16BufferAttribute(index,1))
+        .setAttribute("position",new T.Float32BufferAttribute(position,3))
+        .setAttribute("normal",new T.Float32BufferAttribute(normal,3))
+        .setAttribute("uv",new T.Float32BufferAttribute(uv,2)));
+    }
     this.put(mat,g.scale(sx,sy,sz).translate(p.x,p.y,p.z));
   }
   ring(p:T.Vector3,normal:T.Vector3,r:number,t:number,mat:T.Material=silver) {
