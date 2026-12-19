@@ -57,7 +57,7 @@ use fs_alloc::{ArenaConfig, ArenaPool};
 use fs_blake3::DomainHasher;
 use fs_contact::multiccd::{ConvexCollider, PosedConvexCollider};
 use fs_contact::support_balance::{
-    BearingReference, SupportBalanceConfig, SupportBalanceWorkspace, SupportContact,
+    BearingReference, SupportBalanceConfig, SupportBalanceStatus, SupportBalanceWorkspace, SupportContact,
     balance_supports, coulomb_cone_violation,
 };
 use fs_contact::swept_solids::{
@@ -644,23 +644,26 @@ fn scenario_2_four_pier_slab_davis_yin_bearing_balance() {
     let total_fx = 60.0_f64;
     let pier_xy = [[-2.0, -1.0], [2.0, -1.0], [-2.0, 1.0], [2.0, 1.0]];
 
-    // Adversarial raw contact solver output: dumps 100% of vertical + shear load onto pier 0!
+    // The diagonal pair carries the full load with zero net torque about the slab
+    // centre. Each pier is a separate bearing. Its two equal-area bonds meet at
+    // the midpoints of the adjacent edges, giving the joint centroid below.
+    // Apply the impulses at the member centres, consistent with zero local moments.
     let mut contacts = Vec::with_capacity(4);
     let mut bearings = Vec::with_capacity(4);
     for (i, &[x, y]) in pier_xy.iter().enumerate() {
-        let imp = if i == 0 {
-            GeomVec3::new(total_fx, 0.0, total_fz)
+        let imp = if i == 0 || i == 3 {
+            GeomVec3::new(0.5 * total_fx, 0.0, 0.5 * total_fz)
         } else {
             GeomVec3::new(0.0, 0.0, 0.0)
         };
         contacts.push(SupportContact {
             bearing: i,
-            point_m: Point3::new(x, y, 0.0),
+            point_m: Point3::new(x, y, 0.25),
             normal: GeomVec3::new(0.0, 0.0, 1.0),
             friction_mu: mu,
             impulse_ns: imp,
         });
-        bearings.push(BearingReference::at_centroid(i, Point3::new(x, y, 0.0)));
+        bearings.push(BearingReference::at_centroid(i, Point3::new(0.5 * x, 0.5 * y, 0.25)));
     }
 
     let mut ws = SupportBalanceWorkspace::new();
@@ -673,6 +676,8 @@ fn scenario_2_four_pier_slab_davis_yin_bearing_balance() {
         })
     });
     assert_eq!(warm_allocs, 0, "warm Davis-Yin balance must allocate 0 bytes");
+    assert_eq!(receipt.status, SupportBalanceStatus::Balanced);
+    assert!(receipt.final_bending_energy < receipt.initial_bending_energy);
     assert!(
         receipt.max_force_resultant_residual_ns <= 1.0e-12,
         "force residual {:e} > 1e-12",
@@ -694,7 +699,7 @@ fn scenario_2_four_pier_slab_davis_yin_bearing_balance() {
     }
 
     // Feed redistributed impulses into 4-member slab CachedClusterEquilibrium (.7)
-    // and verify dramatic peak bond utilization reduction vs adversarial single-pier load!
+    // and compare peak bond utilization to the diagonal two-pier loading.
     let members: Vec<BondMember> = pier_xy
         .iter()
         .map(|&[x, y]| BondMember::from_box(Vec3::new(x, y, 0.25), 1000.0, Vec3::new(2.0, 1.0, 0.5)))
@@ -784,8 +789,13 @@ fn scenario_2_four_pier_slab_davis_yin_bearing_balance() {
         (a, b)
     });
     assert!(
-        bal_res.max_utilization <= adv_res.max_utilization + 1.0e-12,
-        "balanced supports must not increase peak utilization: bal={} vs adv={}",
+        adv_res.max_utilization > 1.0e-4,
+        "adversarial diagonal two-pier wobble should visibly stress slab bonds: adv={}",
+        adv_res.max_utilization
+    );
+    assert!(
+        bal_res.max_utilization < 0.25 * adv_res.max_utilization,
+        "balanced four-pier supports must dramatically cut peak bond utilization: bal={} vs adv={}",
         bal_res.max_utilization,
         adv_res.max_utilization
     );
