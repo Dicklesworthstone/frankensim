@@ -97,18 +97,20 @@ def bow(wires):
     return axial, [c["violin_bow_ribbon_width"], mass], transverse, arc[-1]/2-arc
 
 
-def hands(wires, bars, pressure, metal):
+def hands(wires, bars, pressure, metal, concert=False):
     # Keep the same right-hand motion and force plan on all three
     # instruments. The gold player's left hand compensates for retuning.
     if metal is None:
-        return perform(instrument(station=wires[0, 6])[0], bars, pressure)
+        return perform(instrument(station=wires[0, 6])[0], bars, pressure, concert=concert)
+    if concert:
+        raise ValueError("Gold uses the matched bowing")
     position, controls, clock, notes = perform(wires, bars, pressure, GOLD_OPEN)
     controls[:, :, 3] = perform(instrument()[0], bars, pressure)[1][:, :, 3]
     return position, controls, clock, notes
 
 
-def solve(out, binary, wires, fluid, body, bars, pressure, metal=None):
-    position, controls, clock, notes = hands(wires, bars, pressure, metal)
+def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=False):
+    position, controls, clock, notes = hands(wires, bars, pressure, metal, concert)
     axial, ribbon, transverse, offsets = bow(wires)
     with (out/"drive.bin").open("xb") as f:
         for row in ([len(position)-1, len(body)], axial, [.055], wires, body,
@@ -139,7 +141,14 @@ SOURCE = [4.3, 4.7, 1.48]
 SEATS = [[3.7, 6.6, 2.24], [6.75, 10.2, 1.28], [7.28, 6.38, 3.1]]
 
 
-def hall(model, order, seat=0):
+def cardioid(cells, delta, axis):
+    """Unit on axis. Undo the mirror reflections at the receiving end."""
+    incoming = delta*np.where(cells % 2 == 0, 1., -1.)
+    cosine = (incoming @ axis)/(np.linalg.norm(axis)*np.linalg.norm(delta, axis=1))
+    return .5*(1+np.clip(cosine, -1., 1.))
+
+
+def hall(model, order, seat=0, directional=False):
     """Long paths with molecular relaxation and individual wall histories."""
     size = np.array(ROOM)
     origin, mic = np.array(SOURCE), np.array(SEATS[seat])
@@ -150,6 +159,7 @@ def hall(model, order, seat=0):
     c = np.cos(np.pi/6)
     points = delta @ [[1., 0., 0.], [0., -.5, c], [0., -c, -.5]]
     distance = np.linalg.norm(delta, axis=1)
+    pickup = cardioid(cells, delta, mic-origin) if directional else None
     floor, wall = diffuse_wall(.10), diffuse_wall(.16)
     walls = [(wall, wall), (wall, wall), (floor, wall)]
     # Exact directions through first reflections. Group only the departure
@@ -173,6 +183,8 @@ def hall(model, order, seat=0):
         for j in range(0, len(ids), 512):
             take = ids[j:j+512]
             impulse = cavity_paths(cells[take], delta[take], walls, air)
+            if pickup is not None:
+                impulse *= pickup[take, None]
             if abs(impulse[:, -16:]).max() > 1e-8:
                 raise ValueError("Unresolved acoustic memory")
             if far:
@@ -193,9 +205,9 @@ def hall(model, order, seat=0):
     return shell.kernels(model[0], projected, rate=RATE)
 
 
-def receiver(model, order, seat=0):
+def receiver(model, order, seat=0, concert=False):
     if order == 32:
-        return hall(model, order, seat)
+        return hall(model, order, seat, directional=concert and seat == 0)
     if seat:
         raise ValueError("Second seat belongs to the recital hall")
     # Source at shoulder height, belly tilted 30 degrees towards the listener.
@@ -218,7 +230,7 @@ def receiver(model, order, seat=0):
     return shell.kernels(model[0], observation, rate=RATE)
 
 
-def listen(out, model, order, seat=0):
+def listen(out, model, order, seat=0, concert=False):
     count, remainder = divmod((out/"ports.bin").stat().st_size, 29*4)
     if remainder or count < RATE:
         raise ValueError("incomplete solve")
@@ -228,7 +240,7 @@ def listen(out, model, order, seat=0):
     replay = shell.response(-probe[:, 3:11].astype(float), kernel)
     print("G0 bridge replay max error m/s", np.max(abs(replay-probe[:, 11])))
     np.testing.assert_allclose(replay, probe[:, 11], atol=2e-6)
-    green = receiver(model, order, seat)
+    green = receiver(model, order, seat, concert)
     # The alloy's longest impulse spans over a minute. Partition it
     # exactly at tile boundaries so each transform is used once per
     # input block. Accumulate in the frequency domain across all eight
@@ -287,8 +299,13 @@ def main():
     p.add_argument("--pressure", type=float, default=1.)
     p.add_argument("--steel", action="store_true")
     p.add_argument("--gold", action="store_true")
+    p.add_argument("--concert", action="store_true", help="concert reading on the solid E")
     p.add_argument("--room", type=int, choices=[0, 1, 2, 3, 4, 32])
     args = p.parse_args()
+    if args.concert and not args.steel:
+        p.error("--concert requires --steel")
+    if args.concert and args.room not in (None, 32):
+        p.error("The concert microphone uses the recital hall (--room 32)")
     if not 1 <= args.bars <= 257 or not 0 < args.pressure <= 2:
         p.error("Expected bars 1–257 and a positive pressure multiplier up to 2")
     if not args.solver and args.room is None:
@@ -298,9 +315,9 @@ def main():
     model = assembly(args.basis, wires, args.elements, {}, metal)
     if args.solver:
         args.out.mkdir()
-        solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal)
+        solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure, metal, args.concert)
     if args.room is not None:
-        wave = listen(args.out, model, args.room)
+        wave = listen(args.out, model, args.room, concert=args.concert)
         with (args.out/f"room{args.room}.wav").open("xb") as f:
             wavfile.write(f, RATE, wave)
 

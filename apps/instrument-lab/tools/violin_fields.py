@@ -283,7 +283,9 @@ def probes(src, body, samples, microphones, bars):
     return frames, slip, q, scope, mean_square, edges, snapshots, histories
 
 
-def export(basis, src, dest, steel, elements, gold=False):
+def export(basis, src, dest, steel, elements, gold=False, concert=False):
+    if concert and (gold or not steel):
+        raise ValueError("Concert requires the solid E")
     order = 32
     observation = {}
     metal = yellow_gold() if gold else None
@@ -305,7 +307,7 @@ def export(basis, src, dest, steel, elements, gold=False):
     # player revision on the same clock would still play in sync.
     if gold:
         np.testing.assert_array_equal(drive[-11:-7], np.full(4, shielded_effusivity(metal)))
-    x, gestures, clock, events = plan(wires, len(hands["bars"])-1, 1., metal)
+    x, gestures, clock, events = plan(wires, len(hands["bars"])-1, 1., metal, concert)
     for actual, expected in zip((position, control, hands["bars"], hands["notes"]),
                                 (x, gestures, clock, events), strict=True):
         np.testing.assert_array_equal(actual, expected)
@@ -316,7 +318,7 @@ def export(basis, src, dest, steel, elements, gold=False):
     dest.mkdir()
     for seat, name in enumerate(("take", "gallery", "box")):
         wave = src/("room32.wav" if not seat else name+".wav")
-        audio = listen(src, model, order, seat)
+        audio = listen(src, model, order, seat, concert)
         if audio.shape != (samples,):
             raise ValueError("pressure clock mismatch")
         if wave.exists():
@@ -389,6 +391,8 @@ def export(basis, src, dest, steel, elements, gold=False):
                 samples=samples, rate=RATE, vertices=len(shape), slipPeak=peak,
                 nut=NUT.tolist(), bridge=BRIDGE.tolist(), station=wires[:, 6].tolist(),
                 hair=bow(wires)[1][0], radii=[s[1] for s in sections], steel=steel, order=order)
+    if concert:
+        meta.update(concert=True, front="cardioid")
     if gold:
         # Compare a specific pair of measured volumes. Avoid claiming a
         # mass for unsegmented fittings or treating shell quadrature as CT.
@@ -426,6 +430,7 @@ if __name__ == "__main__":
         p.add_argument(name, type=Path)
     p.add_argument("--steel", action="store_true")
     p.add_argument("--gold", action="store_true")
+    p.add_argument("--concert", action="store_true")
     p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
     args = p.parse_args()
-    export(args.basis, args.src, args.dest, args.steel, args.elements, args.gold)
+    export(args.basis, args.src, args.dest, args.steel, args.elements, args.gold, args.concert)

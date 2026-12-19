@@ -11,7 +11,7 @@ const root = fileURLToPath(new URL("../",import.meta.url));
 const folder = process.argv.includes("--folder");
 const portable = folder || process.argv.includes("--portable");
 const family = process.argv.find(a=>a.startsWith("--explorer="))?.slice("--explorer=".length);
-const [out, wound, solid, alloy] = process.argv.slice(2).filter(arg=>!arg.startsWith("--"));
+const [out, wound, solid, alloy, concert] = process.argv.slice(2).filter(arg=>!arg.startsWith("--"));
 if(family && (portable||!solid))throw Error("Explorer requires both complete takes and separate assets");
 const digest = data => createHash("sha256").update(data).digest("hex");
 const geo = resolve(root,"../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026");
@@ -111,8 +111,8 @@ function split(bytes,m,offset){
 const wood=[55,62,69,76],gold=[55,62,64,66];
 const same=(a,b)=>JSON.stringify(a)===JSON.stringify(b);
 const voices=m=>m.notes.map(([a,b,k,stop])=>[a,b,k,(m.tuning??wood)[k]+stop]);
-let first;
-const catalog = [wound,solid,alloy].filter(Boolean).map((folder,i)=>{
+let first,steel;
+const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
   const audio=readFileSync(resolve(folder,"take.flac")), bytes=readFileSync(resolve(folder,"field.bin"));
   const offset=8+bytes.readUInt32LE(4);
   const m=JSON.parse(bytes.toString("utf8",8,offset));
@@ -125,7 +125,8 @@ const catalog = [wound,solid,alloy].filter(Boolean).map((folder,i)=>{
        (n+3840>m.bars[bar]*96 && !(bar===257 && n>=m.bars[257]*96))) ||
      m.board!==true || m.volume?.holes?.length!==2 || digest(audio)!==m.audio || digest(gallery)!==m.gallery ||
      scope.toString("hex",0,32)!==digest(bytes) || scope.length!==32+m.samples/16*16 ||
-     m.geometry!==shell || m.score!==score || m.steel!==(i===1) || m.rate!==96000 ||
+     m.geometry!==shell || m.score!==score || m.steel!==(i===1||i===3) || m.rate!==96000 ||
+     !!m.concert!==(i===3) || (i===3 ? m.front!=="cardioid" : !!m.front) ||
      (i===2 ? m.material!=="gold-14k-px0314" || !same(m.tuning,gold) ||
        m.stressMPa?.length!==4 || !m.stressMPa.every(p=>p>0&&p<m.proofMPa) ||
        !(m.plateKg>0&&m.density>0) : m.material || !same(m.tuning??wood,wood)) ||
@@ -133,12 +134,21 @@ const catalog = [wound,solid,alloy].filter(Boolean).map((folder,i)=>{
      bytes.length!==offset+m.vertices*48+m.nodes*m.modes*12+m.modes*m.directions.length*4+
        (216+2*m.modes)*Math.ceil(m.samples/960))
     throw Error("Invalid or mismatched violin performance");
-  if(first && (["basis","order","scale","room","seats","source","cycles","nut","bridge","bars",
+  if(first && (["basis","order","scale","room","seats","source","nut","bridge",
     "directions","hull","vertices","nodes","hair"].some(k=>!same(first[k],m[k])) ||
     ["drive","box","gallery","contacts","audio","ports"].some(k=>first[k]===m[k]) ||
-    !same(voices(first),voices(m)) || !m.hands || !first.hands ||
+    (i!==3 && (!same(first.bars,m.bars)||!same(first.cycles,m.cycles)||!same(voices(first),voices(m)))) ||
+    !m.hands || !first.hands ||
     (i===1 ? m.hands!==first.hands : m.hands===first.hands)))
     throw Error("Incompatible comparison");
+  // Concert has its own tempo, rolls and fingering. Require the same
+  // solid instrument, ordered score pitches and ordered study bars.
+  if(i===1)steel=m;
+  if(i===3 && (["radii","station","frequencies"].some(k=>!same(m[k],steel[k])) ||
+    ["drive","hands","box","gallery","contacts","audio","ports","windows"].some(k=>steel[k]===m[k]) ||
+    !same(voices(steel).map(v=>v[3]),voices(m).map(v=>v[3])) ||
+    !same(steel.cycles.map(c=>c[0]),m.cycles.map(c=>c[0]))))
+    throw Error("Incompatible concert reading");
   first=m;
   return {...split(bytes,m,offset),lowest:m.hz[0],joules:m.radiated,peaks:m.limits.slice(12),
     blocks:[chunks(audio,16<<20),chunks(gallery,16<<20),chunks(box,16<<20)],audio:m.audio,gallery:m.gallery,box:m.box,

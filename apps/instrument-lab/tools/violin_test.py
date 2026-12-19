@@ -6,7 +6,7 @@ import unittest
 import numpy as np
 from scipy.io import wavfile
 
-from violin import BRIDGE, MESH, RATE, bow, instrument, shell, hands as plan
+from violin import BRIDGE, MESH, RATE, bow, cardioid, instrument, shell, hands as plan
 from cello_alloy import yellow_gold
 from violin_frame import Fittings
 from violin_player import OPEN, GOLD_OPEN, RING_MS, score, events, perform
@@ -14,6 +14,38 @@ from violin_fields import cycle_starts, edge_states, encode, unisons
 
 
 class Chaconne(unittest.TestCase):
+    def test_cardioid_image_arrivals(self):
+        """G1. A source in front, to the side and behind the microphone.
+
+        The reflection from the wall behind the mic leaves the source
+        in the same direction as the direct ray but hits the rear null.
+        """
+        cells = np.array([[0, 0, 0], [0, 0, 0], [0, 0, 0], [0, 1, 0], [0, -1, 0]])
+        delta = np.array([[0, 2, 0], [1, 0, 0], [0, -3, 0], [0, 8, 0], [0, -6, 0]])
+        np.testing.assert_allclose(cardioid(cells, delta, np.array([0, 2, 0])), [1, .5, 0, 0, 1])
+
+    def test_concert_reading(self):
+        """G3. Preserve the written pitches through the shift and re-bowing."""
+        wires = instrument(True)[0]
+        x, c, bars, notes = plan(wires, 257, 1., None, concert=True)
+        _, _, study, matched = plan(wires, 257, 1., None)
+        self.assertEqual([OPEN[k]+s for _, _, k, s in notes], [OPEN[k]+s for _, _, k, s in matched])
+        self.assertGreater(bars[1], study[1])
+        self.assertEqual(len(x), bars[-1]+RING_MS+1)
+        self.assertEqual([b for b, _ in cycle_starts(study)], [b for b, _ in cycle_starts(bars)])
+        self.assertTrue(.054 < x.min() < x.max() < .596)
+        np.testing.assert_allclose(np.diff(x)*1000, c[1:, 0, 2], atol=1e-12)
+        self.assertLessEqual(abs(c[:, :, 2]).max(), .8)
+        self.assertLessEqual(c[:, :, 3].sum(axis=1).max(), 2.3+1e-12)
+        self.assertFalse(np.any(c[-RING_MS:, :, 3]))
+        a, z, _, _ = notes[3]
+        self.assertFalse(np.any(c[z-70:z, :, 3]))
+        a, z, _, _ = notes[10]
+        self.assertEqual([r[2:] for r in notes[10:12]], [(1, 7), (2, 7)])
+        self.assertFalse(np.any(c[a-40:a, :, 3]))
+        self.assertTrue(np.all(c[a+30:z-60, 1:3, 3] > 0))
+        self.assertTrue(np.all(np.ptp(c[a:z, 1:3, 0], axis=0) > .01))
+
     def test_written_voices_and_rolls(self):
         """G3. Do not lose an inner voice when resolving the two signs."""
         bars = list(score())

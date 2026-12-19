@@ -169,7 +169,7 @@ def ease(t):
     return t*t*(3-2*t)
 
 
-def tempo(last_bar):
+def tempo(last_bar, concert=False):
     # Rubato is a change of the beat shared by all voices. Lean on the
     # second beat of the dance, press through the middle of a variation,
     # then give time back to its cadence. The running figures have a
@@ -206,6 +206,26 @@ def tempo(last_bar):
         arc = .074*np.cos(2*np.pi*v)+.048*np.sin(4*np.pi*v+.37*b)
         dt = np.diff(pair)*(1+arc+.041*np.cos(12*np.pi*v-.45))
         pair[1:] = np.rint(pair[0]+np.cumsum(dt)*(pair[-1]-pair[0])/dt.sum())
+    if concert:
+        # An agogic edition. In the first statement, let the little echo
+        # clear the chord before the bass re-enters. Take back time going
+        # into the fourth bar. Later returns get less and less of the
+        # opening breadth until the final, slower statement.
+        factors = np.interp(bar+q/3,
+                            [1, 5, 8, 17, 33, 49, 65, 85, 89, 105, 119, 129, 133, 141,
+                             157, 173, 185, 193, 201, 207, 209, 217, 233, 248, 249, 256, 257],
+                            [1, 1.08, 1.03, 1.06, .99, 1.05, 1, 1, 1, .95, 1.02, 1.04,
+                             1.13, 1.02, .97, 1.03, 1.08, .99, 1, .98, 1.12, 1.02, .94,
+                             1, 1.17, 1.14, 1.18])
+        dt = np.diff(clock)*factors
+        for b, beat, span, ms in [(1, 24, 36, 2080), (1, 60, 12, 850),
+                                  (2, 0, 24, 1730), (2, 24, 36, 2230), (2, 60, 12, 680),
+                                  (3, 0, 24, 1620), (3, 24, 36, 2080), (3, 60, 12, 710)]:
+            if b <= last_bar:
+                first = 2*(72*(b-1)+beat-24)
+                cell = dt[first:first+2*span]
+                cell *= ms/cell.sum()
+        clock = np.rint(np.r_[0, np.cumsum(dt)]).astype(int)
     return clock
 
 
@@ -246,9 +266,15 @@ def distribute(draws):
     return x
 
 
-def perform(wires, last_bar=257, pressure=1., tuning=OPEN):
+def sweep(t, n, concert):
+    if concert:
+        return min(285 if t == 24 else 202, n//4)
+    return min(176 if t == 24 else 134, n//4)
+
+
+def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
     bar, _, speed = PHRASES.T
-    clock = tempo(last_bar)
+    clock = tempo(last_bar, concert)
     bars = clock[2*np.maximum(0, 72*np.arange(last_bar+1)-24)]
     duration = int(clock[-1]+RING_MS)
     strokes, notes = [], []
@@ -280,7 +306,17 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN):
         # Play through the bass, then stay on the *pair* at the top of
         # the chord. The open A in the first bar has F underneath it.
         # A four-note chord rocks across three adjacent pairs.
-        roll = min(176 if t == 24 else 134, (z-a)//4)
+        roll = sweep(t, z-a, concert)
+        if concert and keys == [61, 67, 69, 76] and z-a > 1000:
+            # Release the low pair and shift the D finger from G to A.
+            # Stop the upper fifth with a single finger across D and A.
+            # The gap on D is for the shift. The bow keeps travelling.
+            notes.extend([(a, a+roll, 0, 61-tuning[0]),
+                          (a, a+roll, 1, 67-tuning[1]),
+                          (a+roll+42, z, 1, 69-tuning[1]),
+                          (a+roll+42, z, 2, 76-tuning[2])])
+            previous = 1
+            continue
         for j, stop in enumerate(stops):
             start = a if j < 2 else a+roll+(j-2)*roll//2
             finish = z if j >= len(stops)-2 else a+roll+j*roll//2
@@ -291,28 +327,51 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN):
     control[:, :, :2] = 1.
     velocity = np.zeros(duration+1)
     draws = []
+    lifts = np.ones_like(velocity)
     for a, z, v, voices, b, t in strokes:
         n = z-a
         u = np.arange(n)
-        attack = min(33 if voices >= 3 else 56, n*.20)
-        release = min(410 if b == 257 else 118 if n > 680 else 48, .23*n)
-        shape = ease((u-4)/attack)*ease((n-u)/release)
-        point = .58 if 133 <= b <= 148 or t == 60 else .32
-        shape *= .8+.47*np.sin(np.pi*(u/n)**(-np.log(2)/np.log(point)))
-        # In the first arpeggio the bass and open D are under one bow,
-        # the high note and open D under the next. Carry the bow through
-        # the high stop before easing the wrist over the open pedal.
-        if 89 <= b <= 96 and voices == 1:
-            shape *= .72 + (1.20 if t % 12 else .65)*np.cos(np.pi*u/n*.85)**2*ease(1-u/n)
-            shape *= 1-.57*ease((u/n-.34)/.22)
-        if 85 <= b <= 88:
-            shape *= 1+.36*(u/n-.5)
-        if voices >= 3:
-            # Open the chord on the bass, then carry the same draw over
-            # the crown. Save a second impulse for the arrival on top.
-            rock = min(176 if t == 24 else 134, n//4)
-            shape *= (1+.68*np.exp(-((u-.43*rock)/(.38*rock))**2)
-                      +.84*np.exp(-((u-1.58*rock)/(.34*rock))**2))
+        rock = sweep(t, n, concert)
+        if concert:
+            # A firm bite at the heel and an accelerating return. The
+            # elbow turns quickly through each pair of strings. Draw
+            # through the echo, then lift clear of the following bass.
+            w = u/n
+            echo = t == 60 and b in (1, 2, 3, 5, 6, 7, 249, 250, 251) and voices == 1
+            rise = min(n*.17, 23 if voices >= 3 else 36)
+            fall = min(.19*n, 620 if b == 257 else 28 if n < 500 else 54)
+            shape = ease(u/rise)*ease((n-u)/fall)
+            if 89 <= b <= 120:
+                # One outward throw and its rebound. Give the long
+                # middle string less bow on the way to the next plane.
+                throw = .44+.17*np.sin(2*np.pi*(b+t/72)/2)
+                shape = ease(u/24)*ease((n-u)/28)
+                shape *= 1+throw*(1-2*ease((w-.29)/.34))
+                if b <= 96:
+                    shape *= .89 if t % 12 == 0 else 1.09
+            elif voices >= 3:
+                shape *= (1.03-.46*w+.44*ease((w-.46)/.45)
+                          +1.22*np.exp(-((u-.36*rock)/(.32*rock))**2)
+                          +1.14*np.exp(-((u-rock*(1.22 if voices == 3 else 1.70))/(.29*rock))**2))
+            elif echo:
+                lifts[a:z] = ease((.87-w)/.12)
+                shape *= (.56+1.35*ease(w/.68))*lifts[a:z]
+            else:
+                shape *= .68+.69*np.sin(np.pi*w**(.62 if t == 24 else 1.32))
+        else:
+            attack = min(33 if voices >= 3 else 56, n*.20)
+            release = min(410 if b == 257 else 118 if n > 680 else 48, .23*n)
+            shape = ease((u-4)/attack)*ease((n-u)/release)
+            point = .58 if 133 <= b <= 148 or t == 60 else .32
+            shape *= .8+.47*np.sin(np.pi*(u/n)**(-np.log(2)/np.log(point)))
+            if 89 <= b <= 96 and voices == 1:
+                shape *= .72 + (1.20 if t % 12 else .65)*np.cos(np.pi*u/n*.85)**2*ease(1-u/n)
+                shape *= 1-.57*ease((u/n-.34)/.22)
+            if 85 <= b <= 88:
+                shape *= 1+.36*(u/n-.5)
+            if voices >= 3:
+                shape *= (1+.68*np.exp(-((u-.43*rock)/(.38*rock))**2)
+                          +.84*np.exp(-((u-1.58*rock)/(.34*rock))**2))
         if b == 257:
             shape *= .70+1.25*(1-u/n)**2+.35*np.cos(2*np.pi*u/n)
         draws.append(shape*v)
@@ -350,13 +409,33 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN):
                                 if running else ease((u-24)/144)*ease((z-a-u)/102))
                     rock = .0044*ratio**.6*envelope
                     phase = 5.7*(u+a)/1000-.29*np.cos((u+a)/740)
+                    if concert:
+                        # One changing wrist speed for all stopped notes.
+                        # Centre the swing a little below the finger's
+                        # arrival pitch, and ease into the shift from below.
+                        s = (u+a)/1000
+                        phase = (5.95*s-.27*np.cos(2.4*s)-.048*np.sin(6.1*s))
+                        rock *= 1.17+.24*np.sin(3.3*s)-.12*np.cos(8.4*s)
+                        scoop = 0 if legato or z-a < 420 else .0021*ratio*(1-ease(u/87))
+                        row[a:z, 0] += (.19*rock+scoop)/length
                     row[a:z, 0] += rock*np.sin(2*np.pi*phase)/length
             u = np.arange(z-a)
             touch = ease(u/min(14, .14*(z-a)))*ease((z-a-u-2)/min(39, .16*(z-a)))
             # Available string force scales with characteristic impedance,
             # speed and inverse fractional bowing distance.
             drive = np.sqrt(tension*mu)*ratio*length/wires[i, 6]
-            row[a:z, 3] = pressure*touch*(.14+1.18*drive*abs(velocity[a:z]))
+            if concert:
+                # Seat the ribbon ahead of the change of speed. The hand
+                # anticipates the peak by up to 32 ms on a long note.
+                lead = min(32, (z-a)//8)
+                ahead = np.minimum(u+lead, z-a-1)
+                grip = .17+drive*(.66*abs(velocity[a+ahead])+.43*abs(velocity[a:z]))
+                # Short pinch before a fresh stroke (Demoucron 2010).
+                if a in starts:
+                    grip += .46*ease(1-u/min(90, .44*(z-a)))
+                row[a:z, 3] = pressure*touch*grip*lifts[a:z]
+            else:
+                row[a:z, 3] = pressure*touch*(.14+1.18*drive*abs(velocity[a:z]))
             if legato:
                 row[a-12:a+12, 3] = np.linspace(row[a-12, 3], row[a+12, 3], 24, endpoint=False)
     # Adjacent-string crossing in a single draw. Hand over one continuous

@@ -27,8 +27,8 @@
       <a href="#experiment">14K gold · G3 D4 E4 F♯4 ↓</a>
       <span id="metalData"></span>
     </div>
-    <label class="material">E string
-      <select id="setup" disabled><option>Dominant · wound</option><option>Super Sensitive · solid</option></select>
+    <label class="material">Performance
+      <select id="setup" disabled><option value="0">Matched · wound E</option><option value="1">Matched · solid E</option></select>
     </label><label class="material">Listen from
     <select id="seat" disabled><option>Front row · 2.1 m</option><option>Gallery · 6.0 m</option><option>Side box · 3.8 m</option></select>
     </label></div>
@@ -186,7 +186,7 @@
     <p>We tune the top two wires down to E4 and F♯4, draw all four to preserve the solid-E setup’s tension, and move the stops. G, D, A and E still label the four positions. Their working stresses are <strong id="stress"></strong>, from bass to treble.</p>
   </div>
   <div>
-    <p class="caps">Same score · same pressure scale</p>
+    <p class="caps">Matched bowing · same pressure scale</p>
     <div id="comparison"></div>
     <p>Compare the lowest resonance, total radiated energy and peak pressure sampled at 6 kHz at your seat. Try the last D, then listen after the bow lifts.</p>
     <button id="return">Try the opening chord ↑</button>
@@ -214,7 +214,7 @@
   <div class="tour"><p class="caps">Guided listening &nbsp; / &nbsp; <span id="part"></span></p>
     <h2 id="lesson"></h2><p id="text"></p>
     <button id="demonstrate">Inspect this passage ↗</button>
-    <p><a href="https://frankensim.org/instrument-tests/violin/listening/" target="_blank" rel="noopener">Compare 17 bars in wood and gold ↗</a></p>
+    <p><a href="https://frankensim.org/instrument-tests/violin/listening/" target="_blank" rel="noopener">Compare 17 bars in wood and gold · matched bowing ↗</a></p>
   </div>
   <div id="bookmarks"></div>
   <div class="map"><p class="caps">Inside the hall</p>
@@ -232,7 +232,7 @@
   <article><h3>What bends</h3>
     <p>The bridge feels a force along the bow and a second force into the violin. The bright curve shows the first, the thin blue curve the second. Power is their dot product with the two corresponding velocities. A negative value means the body returns energy to a string.</p>
     <p>In Bridge strain, pick a triangle near a round hole. A patch can stretch in one direction and shorten across it at the same instant. Paired arrows point apart for extension and together for compression. Colour follows the larger change in magnitude. Read both principal strains below the bridge, strongest first. One microstrain (µε) means a change of one millionth in length. The map represents the middle surface. Flex magnifies only its motion against the stationary violin. Isolate bridge removes the surrounding parts.</p>
-    <p>Try bar 257 on wood with solid E. Open Bridge strain, then Cycle study and Pin peak. The coloured trace follows a fixed direction in that triangle as the principal axes turn. Choose Stretch or Compression to jump to either extreme. Switch to gold. The grey line keeps the previous instrument on the same scale. Toggle it off to enlarge the new trace. Changing triangle, direction or window starts a fresh comparison.</p>
+    <p>Try bar 257 on Matched · solid E. Open Bridge strain, then Cycle study and Pin peak. The coloured trace follows a fixed direction in that triangle as the principal axes turn. Choose Stretch or Compression to jump to either extreme. Switch to gold. The grey line keeps the previous instrument on the same scale. Toggle it off to enlarge the new trace. Changing triangle, direction or window starts a fresh comparison.</p>
     <p>Load vectors show sideways force in gold and inward force in cyan at the selected notch. The white arrow shows their sum. The three arrows share a scale that shrinks as the load grows. Plate motion uses the signed normal velocity of the lowest twelve coupled modes. Select mode 4, then Peak flow in bar. Compare the air pushed through the two openings with the volume swept by the plates. A minus sign means inward. When the signs oppose, part of the flow cancels. Each opening gets its share according to its acoustic conductance.</p></article>
   <article><h3>Two clocks</h3>
     <p>Audio runs at 96,000 samples per second. Slow motion pauses the sound and walks the 6,000 probe samples per second at 1/100 speed. Cycle study jumps to the nearest of 21 moments with a 40 ms close-up. Each step there is one solver sample, about 10.4 µs. Run at 1/400 speed to watch the bridge flex and the plate velocity reverse. Curves show instantaneous samples and can miss or alias rapid changes. The room diagram shows direct sound and four side-wall reflections. All three seats hear the full hall calculation.</p>
@@ -247,7 +247,8 @@
   <p class="caps">Performance notes · 19 December 2026</p>
   <h2>From horsehair to air</h2>
   <p>One continuous offline simulation plays Bach’s Chaconne. The fingers set speaking lengths. Bow motion and pressure drive two contact strips, thermal rosin friction, string bending and twist. Eight bridge forces excite a shell coupled to its cavity and sound holes. The microphone receives the resulting pressure in a modeled hall.</p>
-  <p>Switching the E string recalls a separate solve with the same gestures. The wound and solid sections come from Pickering’s 1985 measurements. Both use one playback scale of <span id="calibration"></span> Pa at full scale, with 96 kHz, 16-bit lossless delivery.</p>
+  <p id="reading" hidden>In Concert, listen to the answering A and the fifth in bar 2. After the low pair the player shifts up the D and A strings, rocking both notes under one finger. The front cardioid microphone faces the violin. The other two seats are omnidirectional. Concert has its own tempo. Switching to a matched performance keeps your place within the bar or the selected cycle study.</p>
+  <p>The two Matched performances share the same gestures and use omnidirectional microphones. The wound and solid E sections come from Pickering’s 1985 measurements. All recordings use one playback scale of <span id="calibration"></span> Pa at full scale, with 96 kHz, 16-bit lossless delivery.</p>
   <p id="goldMethod" hidden>The 14K experiment changes every modeled solid of the instrument, including the bridge, soundpost, neck, blocks, linings and all four wires. The shell modes are recalculated in a reduced displacement basis from the wood model. The bow, hair, rosin, supports, air, hall, timing and microphone scale stay fixed. The player keeps the right-hand force plan and adjusts the stops, bowing 28 mm from the bridge instead of 26 mm to resolve wave travel on the gold G. The same assumptions about support apply even under the added weight. The <a href="https://pxgroup.com/sites/default/files/0314.pdf">PX 0314</a> card supplies density and strength. Elastic properties, thermal properties, damping and surface finish are estimates. This experiment does not establish structural safety or human playability.</p>
   <p>Each 10 ms window reports mean load, mean temperature rise at two rosin stations or signed bridge power. Slip shows the largest signed excursion per ten samples on the most loaded string’s fingerboard-side contact. The plate map samples the lowest 12 modes at each window start. Open Cycle study to resolve individual vibrations. In Radiation, Cycle study shows the outgoing wave in a plane across the bridge. The instrument is enlarged eightfold relative to the rings. Forty-eight signed rays sum all modes coherently at a one-metre far-field reference. The diagram uses inverse distance and flight time beyond it. It omits the near field and walls. Outside Cycle study, Radiation and Resonances use 10 ms average powers instead.</p>
   <p>The research model of Paganini’s <em>Il Cannone</em> couples the scanned shell to beams representing the neck, board, scroll, blocks and linings. Its bridge map reconstructs the motion of all 281 points from the retained modes. It omits bending strain across the thickness. The varnish, scroll carving, hardware, tailpiece, room finishes and bow pose are illustrative. The player, jaw and shoulder contact, finger loss, hair tension and room are assumptions. The fingerboard acts as a rigid stop in the direction of bow pressure. The shell basis ends at 5 kHz, which limits the model’s upper harmonics.</p>

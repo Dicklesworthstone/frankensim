@@ -23,7 +23,7 @@ export type Meta={material?:"gold-14k-px0314";tuning?:number[];density?:number;p
   samples:number;rate:number;vertices:number;bars:number[];hz:number[];slipPeak:number;audio:string;unisons?:Unison[];
   gallery:string;box:string;cycles:[number,number][];notes:Note[];modes:number;nodes:number;limits:number[];qscale:number[];room:[number,number,number];
   directions:number[][];hull:number[][];watts:number[];frequencies:number[];radiated:number;work:number;
-  source:[number,number,number];seats:number[][];steel:boolean;scale:number};
+  source:[number,number,number];seats:number[][];steel:boolean;scale:number;concert?:boolean};
 type Detail={first:number;frames:Float32Array;slip:Int8Array;q:Int8Array;levels:Uint8Array};
 export type Field=Detail & {meta:Meta;shape:Float32Array;envelope:Float32Array;detail:PageWindow<Detail>;
   bridge:Float32Array;scope:Probes;directivity:Float32Array;carry:Uint8Array};
@@ -37,6 +37,21 @@ export function pairAngle(dx:number,dz:number,left:number,right:number){
 // Keep the free response on the final bar's timelines. Its notated
 // endpoint remains in bars for locating the actual lift.
 export const barEnd=(m:Meta,bar:number)=>bar===m.bars.length-1?1000*m.samples/m.rate:m.bars[bar]!;
+// The controlled experiments share one exact sample clock. Concert uses
+// a different pulse. Preserve the fraction of the written measure or the
+// time since lift. In a study preserve the offset into its selected window.
+export function transferTime(from:Meta,to:Meta,t:number,window?:number){
+  if(from.concert===to.concert)return t;
+  if(window!==undefined){
+    const offset=Math.round(t*from.rate)-from.cycles[window]![1];
+    return (to.cycles[window]![1]+Math.max(0,Math.min(3839,offset)))/to.rate;
+  }
+  const ms=1000*t, j=from.bars.findIndex(n=>n>ms);
+  if(j<0)return (to.bars.at(-1)!+(ms-from.bars.at(-1)!))/1000;
+  if(!j)return 0;
+  const u=(ms-from.bars[j-1]!)/(from.bars[j]!-from.bars[j-1]!);
+  return (to.bars[j-1]!+u*(to.bars[j]!-to.bars[j-1]!))/1000;
+}
 async function sha(data:ArrayBuffer){
   return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),v=>v.toString(16).padStart(2,"0")).join("");
 }

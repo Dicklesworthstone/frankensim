@@ -2,7 +2,22 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import {Vector3} from "three";
 import {flex} from "../src/violinBridge.ts";
-import {barEnd,Cycle,Probes,PageWindow,detailPage,unpackContact,releases,volumeFlow,pairAngle} from "../src/violinReplay.ts";
+import {barEnd,Cycle,Probes,PageWindow,detailPage,unpackContact,releases,volumeFlow,pairAngle,transferTime} from "../src/violinReplay.ts";
+
+test("G3. Switch readings at a bar, inside a study and after the final lift",()=>{
+  const a={bars:[0,2500,6000],cycles:[[2,288000]],rate:96000};
+  const b={bars:[0,3000,7800],cycles:[[2,384000]],rate:96000,concert:true};
+  assert.equal(transferTime(a,b,2.5),3);
+  assert.equal(transferTime(a,b,4.25),5.4);
+  assert.equal(transferTime(b,a,8.1),6.3);
+  for(const n of [0,1,1700,3839]){
+    const t=(288000+n)/96000;
+    assert.equal(transferTime(a,{...a},t,0),t);
+    const target=transferTime(a,b,t,0);
+    assert.equal(target,(384000+n)/96000);
+    assert.equal(transferTime(b,a,target,0),t);
+  }
+});
 
 test("G1. Both wires in a double stop touch the same hair plane, even with different gauges",()=>{
   for(const [dx,dz,r,s] of [[.01075,-.00356,.0003405,.000132],[.01123,.00277,.0002496,.0001649]]){

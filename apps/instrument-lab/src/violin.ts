@@ -1,5 +1,5 @@
 import {start} from "./violinStage";
-import {barEnd,catalog,field,recording,palette,names,volumeFlow,type Field,type Cycle} from "./violinReplay";
+import {barEnd,catalog,field,recording,palette,names,transferTime,volumeFlow,type Field,type Cycle,type Meta} from "./violinReplay";
 import {bandInspector,compareD,exchange,plan,score,scopes,tour} from "./violinLessons";
 import {resonances,powerText} from "./violinRadiation";
 type Take=Field & {player:HTMLAudioElement;variant:number;mic:number};
@@ -21,8 +21,10 @@ const pressed=(id:string)=>el(id).getAttribute("aria-pressed")==="true";
 const press=(id:string,on:boolean)=>el(id).setAttribute("aria-pressed",String(on));
 const gold=el<HTMLButtonElement>("gold");
 const bandMaterial=el<HTMLButtonElement>("bandMaterial");
-const primary=catalog.length>=2?1:0;
-const initialVariant=catalog[2]&&new URLSearchParams(location.search).get("gold")==="1"?2:primary;
+const query=new URLSearchParams(location.search);
+const primary=catalog[3]&&query.get("matched")!=="1"?3:catalog[1]?1:0;
+const initialVariant=catalog[2]&&query.get("gold")==="1"?2:primary;
+const matchedWood=()=>setup.selectedIndex===0?0:1;
 const fields=new Map<number,Field>();
 const tracks=new Map<number,HTMLAudioElement>();
 let closed=false;
@@ -49,7 +51,8 @@ let patch:Patch|undefined,previousPatch:Patch|undefined;
 function showPatch(cycle:Cycle,id:number){
   if(!stage)return;
   const vertical=direction.selectedIndex===1,start=cycle.start,variant=take.variant;
-  const same=patch&&patch.start===start&&patch.id===id&&patch.vertical===vertical;
+  const same=patch&&patch.start===start&&patch.id===id&&patch.vertical===vertical&&
+    (patch.variant===3)===(variant===3);
   if(!patch||!same||patch.variant!==variant){
     previousPatch=same?patch:undefined;
     patch={start,variant,id,vertical,...stage.history(take,cycle,id,vertical)};
@@ -171,7 +174,7 @@ function arm(){
   if(ready){
     if(!swapping)status.textContent="96 kHz · Offline simulation · Timeline shows bow force";
     save.href=player.src;
-    save.download="Chaconne-"+["wound","steel","14K-gold"][variant]+["","-gallery","-box"][mic]+".flac";
+    save.download="Chaconne-"+["wound","steel","14K-gold","concert"][variant]+["","-gallery","-box"][mic]+".flac";
     return;
   }
   save.removeAttribute("href");
@@ -202,7 +205,8 @@ async function load(i:number,mic:number):Promise<Take>{
     fields.set(i,f);
   }
   f.detail.focus((bar-1)>>1);
-  if(take&&i!==take.variant)f.scope.focus(sample<0?take.player.currentTime:sample/take.scope.rate);
+  if(take&&i!==take.variant)f.scope.focus(transferTime(take.meta,f.meta,
+    sample<0?take.player.currentTime:sample/take.scope.rate,take.scope.cycle?.index));
   const key=i*3+mic;
   let player=tracks.get(key);
   if(!player){
@@ -251,9 +255,9 @@ function comparisonLabels(){
 }
 let plotted=-1;
 function compareEnergy(){
-  if(el("experiment").hidden||plotted===bar*2+setup.selectedIndex)return;
-  plotted=bar*2+setup.selectedIndex;
-  const wood=catalog[setup.selectedIndex]!.energy,metal=catalog[2]!.energy;
+  if(el("experiment").hidden||plotted===bar*2+matchedWood())return;
+  plotted=bar*2+matchedWood();
+  const wood=catalog[matchedWood()]!.energy,metal=catalog[2]!.energy;
   const c=el<HTMLCanvasElement>("energy").getContext("2d")!;
   // Keep the cursor and a one-bar peak visible even on a narrow phone.
   const target=Math.max(1,Math.round(c.canvas.clientWidth*2));
@@ -273,7 +277,7 @@ function compareEnergy(){
   }
   c.fillStyle="#fff";c.fillRect(x(bar-1)-1,0,3,h);
   const a=wood[bar-1]!,b=metal[bar-1]!;
-  el("pair").textContent="Bar "+bar+" · Wood ("+(setup.selectedIndex?"solid":"wound")+" E) "+a.toPrecision(3)+
+  el("pair").textContent="Bar "+bar+" · Wood ("+(matchedWood()?"solid":"wound")+" E) "+a.toPrecision(3)+
     " mJ · Gold "+b.toPrecision(3)+" mJ · "+(10*Math.log10(b/a)).toFixed(1)+" dB relative to wood";
 }
 function plot(){
@@ -476,10 +480,33 @@ function modes(menu:HTMLSelectElement,frequencies:number[]){
   frequencies.forEach((hz,i)=>menu.add(new Option("Mode "+(i+1)+" · "+hz.toFixed(1)+" Hz",String(i))));
   menu.selectedIndex=previous<menu.length?previous:0;
 }
+function timeline(meta:Meta){
+  const duration=meta.samples/meta.rate;
+  el("end").textContent=" / "+time(duration);
+  scrub.max=String(duration);scrub.disabled=false;
+  moments.replaceChildren();
+  meta.cycles.forEach(([b,n],i)=>{
+    const name=n>=meta.bars[b]!*96?"After lift":"Bar "+b;
+    moments.add(new Option(name+" · "+time(n/96000)+"."+String(Math.floor(n/96)%1000).padStart(3,"0"),String(i)));
+  });
+  jump.replaceChildren(new Option("Passages",""));
+  el("chapters").replaceChildren();
+  for(const [b,name] of chapters){
+    if(b>=meta.bars.length)continue;
+    const t=meta.bars[b-1]!/1000;
+    jump.add(new Option(b+" · "+name,String(t)));
+    if([1,89,133,209].includes(b)){
+      const btn=document.createElement("button");btn.style.left=100*t/duration+"%";
+      btn.textContent=name;btn.onclick=()=>seekTo(t);el("chapters").append(btn);
+    }
+  }
+}
 function select(next:Take,cycle?:Cycle){
   const {variant:i,mic,meta}=next;
   const changed=take?.meta!==meta;
-  const t=pressed("slow")?slowTime:stoppedProbe>=0?stoppedProbe/take.scope.rate:take?.player.currentTime??0;
+  const clock=pressed("slow")?slowTime:stoppedProbe>=0?stoppedProbe/take.scope.rate:take?.player.currentTime??0;
+  const t=take?transferTime(take.meta,meta,clock,cycle?.index):0;
+  if(!take||take.meta.concert!==meta.concert)timeline(meta);
   const playing=take&&!take.player.paused;
   request++;
   if(take)take.scope.cycle=undefined;
@@ -489,18 +516,21 @@ function select(next:Take,cycle?:Cycle){
   remember(next);
   seat.selectedIndex=mic;
   const metal=i===2;
+  setup.value=String(metal?matchedWood():i);
+  seat.options[0]!.text=meta.concert?"Front · cardioid · 2.1 m":"Front row · 2.1 m";
   press("gold",metal);
   el("alloy").hidden=!metal;
   if(catalog[2]){
     const grid=el("comparison");
     const rows=["Violin","Hz","mJ","Pa"];
-    catalog.forEach((entry,j)=>rows.push(["Wound","Solid","14K gold"][j]!,entry.lowest.toFixed(1),
+    catalog.slice(0,3).forEach((entry,j)=>rows.push(["Wound","Solid","14K gold"][j]!,entry.lowest.toFixed(1),
       (1000*entry.joules).toFixed(2),entry.peaks[mic]!.toFixed(3)));
     grid.replaceChildren(...rows.map(value=>{
       const cell=document.createElement("span");cell.textContent=value;return cell;
     }));
     el("goldMethod").hidden=false;
     if(metal)el("experiment").hidden=false;
+    if(meta.concert)el("experiment").hidden=true;
   }
   el("wallLabel").textContent=metal?"Gold":"Wood";
   setup.parentElement!.hidden=metal;
@@ -571,7 +601,7 @@ async function change(i:number,mic:number,playAfter=false){
   }catch(e){
     if(next&&!tracks.has(i*3+mic))release(next.player);
     seat.selectedIndex=take.mic;
-    if(take.variant!==2)setup.selectedIndex=take.variant;
+    if(take.variant!==2)setup.value=String(take.variant);
     available();failed(e);
   }finally{
     swapping=false;
@@ -581,7 +611,11 @@ async function change(i:number,mic:number,playAfter=false){
 async function main(){
   const info=el<HTMLDialogElement>("info");
   el("about").onclick=()=>info.showModal();el("close").onclick=()=>info.close();
-  setup.selectedIndex=primary;
+  if(catalog[3]){
+    setup.add(new Option("Concert · solid E","3"));
+    el("reading").hidden=false;
+  }
+  setup.value=String(initialVariant===2?1:initialVariant);
   bandMaterial.hidden=gold.hidden=!catalog[2];
   bandMaterial.onclick=()=>gold.click();
   el("return").onclick=()=>{
@@ -589,20 +623,17 @@ async function main(){
     canvas.scrollIntoView({block:"center"});
   };
   const first=await load(initialVariant,0);
-  const {meta}=first,duration=meta.samples/meta.rate;
-  lesson=tour(meta,(b,v)=>{chooseView(v);seekTo(meta.bars[b-1]!/1000);canvas.scrollIntoView({block:"center"})});
+  const {meta}=first;
+  lesson=tour(meta,(b,v)=>{chooseView(v);seekTo(take.meta.bars[b-1]!/1000);canvas.scrollIntoView({block:"center"})});
   el("calibration").textContent=String(meta.scale);
   for(let i=1;i<meta.bars.length;i++)measureNo.add(new Option("Bar "+i,String(i)));
-  meta.cycles.forEach(([b,n],i)=>{
-    const name=n>=meta.bars[b]!*96?"After lift":"Bar "+b;
-    moments.add(new Option(name+" · "+time(n/96000)+"."+String(Math.floor(n/96)%1000).padStart(3,"0"),String(i)));
-  });
   el("compareD").onclick=()=>el("unison").scrollIntoView({block:"center"});
   select(first);
   el("focusCycle").onclick=()=>{
     if(take.scope.cycle){leaveCycle();paint(true);return}
     const now=sample*16;
-    const nearest=meta.cycles.reduce((j,[,n],i)=>Math.abs(n-now)<Math.abs(meta.cycles[j]![1]-now)?i:j,0);
+    const {cycles}=take.meta;
+    const nearest=cycles.reduce((j,[,n],i)=>Math.abs(n-now)<Math.abs(cycles[j]![1]-now)?i:j,0);
     void study(nearest);
   };
   el("resume").onclick=()=>{leaveCycle();paint(true)};
@@ -635,7 +666,7 @@ async function main(){
   el("breath").onclick=()=>{
     take.player.pause();stopSlow();
     leaveCycle();
-    const start=Math.ceil(meta.bars[bar-1]!/10),end=Math.ceil(barEnd(meta,bar)/10);
+    const start=Math.ceil(take.meta.bars[bar-1]!/10),end=Math.ceil(barEnd(take.meta,bar)/10);
     let best=start,peak=-1;
     for(let i=start;i<end;i++){
       const j=i-take.first;
@@ -645,19 +676,7 @@ async function main(){
     }
     seekTo(best/100);
   };
-  el("end").textContent=" / "+time(duration);
-  scrub.max=String(duration);scrub.disabled=false;
   scrub.oninput=()=>seekTo(Number(scrub.value));
-  jump.add(new Option("Passages",""));
-  for(const [b,name] of chapters){
-    if(b>=meta.bars.length)continue;
-    const t=meta.bars[b-1]!/1000;
-    jump.add(new Option(b+" · "+name,String(t)));
-    if([1,89,133,209].includes(b)){
-      const btn=document.createElement("button");btn.style.left=100*t/duration+"%";
-      btn.textContent=name;btn.onclick=()=>seekTo(t);el("chapters").append(btn);
-    }
-  }
   jump.onchange=()=>{if(jump.value)seekTo(Number(jump.value));jump.selectedIndex=0};
   buttons.forEach((b,i)=>b.onclick=()=>chooseView(i));
   pin.forEach((b,i)=>b.onclick=()=>{
@@ -704,14 +723,14 @@ async function main(){
   for(const b of document.querySelectorAll<HTMLButtonElement>("[data-focus]"))
     b.onclick=()=>stage?.reset(view,b.dataset.focus);
   el("home").onclick=()=>stage?.reset();
-  const goto=(b:number)=>seekTo(meta.bars[Math.max(0,Math.min(b-1,meta.bars.length-2))]!/1000);
+  const goto=(b:number)=>seekTo(take.meta.bars[Math.max(0,Math.min(b-1,take.meta.bars.length-2))]!/1000);
   measureNo.onchange=()=>goto(Number(measureNo.value));
   if(catalog[2])new ResizeObserver(()=>{
     plotted=-1;compareEnergy();
   }).observe(el("energy"));
   compareBar.oninput=()=>{leaveCycle();goto(Number(compareBar.value))};
   for(const button of [woodLoop,goldLoop])button.onclick=async()=>{
-    const target=button===woodLoop?setup.selectedIndex:2;
+    const target=button===woodLoop?matchedWood():2;
     if(target===take.variant&&!take.player.paused&&pressed("loop")){
       take.player.pause();return;
     }
@@ -732,7 +751,7 @@ async function main(){
     const width=el<HTMLCanvasElement>("voices").width;
     const pad=pressed("draw")?101:57;
     const u=Math.min(1,Math.max(0,((e.clientX-rect.left)/rect.width*width-pad)/(width-pad-3)));
-    seekTo(((1-u)*meta.bars[bar-1]!+u*barEnd(meta,bar))/1000);
+    seekTo(((1-u)*take.meta.bars[bar-1]!+u*barEnd(take.meta,bar))/1000);
   };
   for(const [id,d] of [["prev",-1],["next",1]] as const){
     el(id).onclick=()=>{
@@ -773,9 +792,9 @@ async function main(){
     if(e.target===document.body&&!info.open&&e.key==="ArrowRight")goto(bar+1);
     if(e.target===document.body&&!info.open&&e.key==="ArrowLeft")goto(bar-1);
   });
-  setup.onchange=()=>void change(setup.selectedIndex,take.mic);
+  setup.onchange=()=>void change(Number(setup.value),take.mic);
   seat.onchange=()=>void change(take.variant,seat.selectedIndex);
-  gold.onclick=()=>void change(take.variant===2?setup.selectedIndex:2,take.mic);
+  gold.onclick=()=>void change(take.variant===2?matchedWood():2,take.mic);
   available();
 }
 main().catch(failed);

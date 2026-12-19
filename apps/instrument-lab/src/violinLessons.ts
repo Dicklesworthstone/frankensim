@@ -10,14 +10,14 @@ export const lessons:[number,string,string,number][]=[
   [89,"An open D between two voices","Bach sets a low F and a high A around a recurring open D. Pin D and watch the same string take the bow twice in each four-note figure.",0],
   [91,"The two Ds","The F and E on the lowest string descend to D. The next D comes from the open string beside it. Compare the speaking lengths and listen to the change of colour.",5],
   [121,"A sweep across the bridge","A short bass note opens a long rushing figure. Follow the changing sign of strain at a bridge waist as the treble carries the line.",4],
-  [129,"Why change the E to hear the G?","Loop this bar and pin G. After two chords comes a lone low C. On the wood violin, switch the E string between repeats. All four strings share the bridge, so even the onset of the C can change. Listen for the thin whistle on the wound setup.",1],
+  [129,"Why change the E to hear the G?","Loop this bar and pin G. After two chords comes a lone low C. Switch between the two Matched performances. All four strings share the bridge, so even the onset of the C can change. Listen for the thin whistle on the wound setup.",1],
   [133,"D major","The return to D changes colour with F sharp. Look for a region of the top plate moving in the opposite direction to its neighbour. Isolate a mode to find a line of very little movement.",2],
   [157,"A climbing line","As the stops climb, look for a band that brightens and fades. Select it, then orbit the violin to find a direction where that resonance radiates less strongly.",7],
   [177,"The chorale","The same bow can excite two notes. Compare the forces on neighbouring notches. A string with no pressure from the hair can still move through its connection to the bridge.",4],
   [201,"Arpeggio II","The bow lingers over D, then rises to F sharp. Follow it rocking from the low pair of strings to the high pair. A reversal of the arrows under the top means energy is flowing back into the strings.",3],
   [209,"The minor returns","The opening rhythm returns in D minor. Compare the pressure wave at the front row with the gallery. The radiation pattern stays the same, but sound reaches each seat by a different set of paths.",6],
   [241,"Triplets","The rolling figure now groups three notes to each bow. Listen for the accent at the turn and follow its three coloured notes in the bar below the stage.",0],
-  [249,"The return","After a brief space the opening harmony returns. Compare the two wood setups during the next bar. Both follow the same bow and finger movements.",1],
+  [249,"The return","After a brief space the opening harmony returns. In the next bar compare the two Matched performances. Both follow the same bow and finger movements.",1],
   [257,"One last D","The final D is stopped on the lowest string. Pin G and compare the lifting bow with the pressure still reaching the listener. The other strings, the body and the room continue to ring.",3]
 ];
 
