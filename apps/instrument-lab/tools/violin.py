@@ -1,6 +1,7 @@
 """Offline Chaconne take. Inputs are a shell basis, cards and score only."""
 import argparse
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 
@@ -12,6 +13,7 @@ import cello_shell as shell
 from cello_prelude import DATA, cylinder_impedance, hair_card
 from room_boundary import air_propagation, cavity_paths, diffuse_wall, paths
 from violin_player import OPEN, perform
+from violin_frame import Fittings
 
 RATE = 96000
 FULL_SCALE = 2.  # Pa, fixed before trials
@@ -28,7 +30,7 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-def instrument(steel=False, station=.034):
+def instrument(steel=False, station=.026):
     description = DATA/"instruments/descriptions/violin/cannone-h6-bow-hair.material-strings"
     sections = [(line.split()[1].split(".")[0], float(line.split()[3]))
                 for line in description.read_text().splitlines() if line.startswith("string ")]
@@ -53,6 +55,13 @@ def instrument(steel=False, station=.034):
         wires.append([length, tension, mu, ei, 0., 0., station, twist/(2*length), mu*twist/2, q])
         fluid[i, 1:] = cylinder_impedance(r, omega, shell.RHO, shell.AIR_VISCOSITY)/(2*mu)
     return np.array(wires), fluid, sections
+
+
+def assembly(basis, wires, elements, observation):
+    if not elements:
+        raise ValueError("Specify --elements or BEAM_ELEMENTS pointing to the fs-plate integrator")
+    return shell.modes(basis, wires, elements, matched=True, mesh=MESH,
+                       fixtures=Fittings(G), observation=observation)
 
 
 def bow(wires):
@@ -86,16 +95,23 @@ def solve(out, binary, wires, fluid, body, bars, pressure):
     axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
     roll = -np.diff(offsets)*np.diff(np.arctan2(axes[:, 1], axes[:, 0]))/2
     subprocess.run([binary, out/"drive.bin", out/"ports.bin", "--shared-bow", *map(str, offsets),
-                    "--roll", *map(str, roll), "--contact-loads", out/"contact.bin"],
+                    "--roll", *map(str, roll), "--board", "--contact-loads", out/"contact.bin"],
                    check=True, timeout=3200)
     if (out/"ports.bin").stat().st_size != (len(position)-1)*96*29*4:
         raise ValueError("unexpected probe clock or strip count")
+    with (out/"normal-support.txt").open("x") as f:
+        print("rigid fingerboard", file=f)
 
 
-def hall(model, order):
+ROOM = [9.6, 14.7, 6.2]
+SOURCE = [4.3, 4.7, 1.48]
+SEATS = [[3.7, 6.6, 2.24], [6.75, 10.2, 1.28]]
+
+
+def hall(model, order, seat=0):
     """Long paths with molecular relaxation and individual wall histories."""
-    size = np.array([9.6, 14.7, 6.2])
-    origin, mic = np.array([4.3, 4.7, 1.48]), np.array([3.7, 6.6, 2.24])
+    size = np.array(ROOM)
+    origin, mic = np.array(SOURCE), np.array(SEATS[seat])
     index = np.arange(-order, order+1)
     cells = np.stack(np.meshgrid(index, index, index), axis=-1).reshape(-1, 3)
     cells = cells[np.abs(cells).sum(axis=1) <= order]
@@ -146,9 +162,11 @@ def hall(model, order):
     return shell.kernels(model[0], projected, rate=RATE)
 
 
-def receiver(model, order):
+def receiver(model, order, seat=0):
     if order == 32:
-        return hall(model, order)
+        return hall(model, order, seat)
+    if seat:
+        raise ValueError("Second seat belongs to the recital hall")
     # Source at shoulder height, belly tilted 30 degrees towards the listener.
     # The room is an assumed chamber, unrelated to the recording venue.
     side, source, mic = np.array([7., 11., 5.]), np.array([3.4, 3., 1.48]), np.array([3., 4., 1.88])
@@ -169,7 +187,7 @@ def receiver(model, order):
     return shell.kernels(model[0], observation, rate=RATE)
 
 
-def listen(out, model, order):
+def listen(out, model, order, seat=0):
     count, remainder = divmod((out/"ports.bin").stat().st_size, 29*4)
     if remainder or count < RATE:
         raise ValueError("incomplete solve")
@@ -179,7 +197,7 @@ def listen(out, model, order):
     replay = shell.response(-probe[:, 3:11].astype(float), kernel)
     print("G0 bridge replay max error m/s", np.max(abs(replay-probe[:, 11])))
     np.testing.assert_allclose(replay, probe[:, 11], atol=2e-6)
-    green = receiver(model, order)
+    green = receiver(model, order, seat)
     pressure = np.zeros(count+green.shape[1]-1)
     work = 0.
     for j in range(0, count, 4*RATE):
@@ -190,8 +208,10 @@ def listen(out, model, order):
             wave = signal.oaconvolve(force, h)
             pressure[j:j+len(wave)] += wave
     print("work J", work, "peak Pa", np.max(abs(pressure)))
-    if not np.isfinite(pressure).all() or np.max(abs(pressure)) >= FULL_SCALE or work <= 0:
+    if not np.isfinite(pressure).all() or work <= 0:
         raise ValueError("invalid shell work or microphone range")
+    # Preserve pressure in floating-point Pa/2 even for an over-range
+    # observation. Encoding is forbidden until both seats fit one scale.
     return (pressure[:count]/FULL_SCALE).astype("<f4")
 
 
@@ -200,6 +220,8 @@ def main():
     p.add_argument("basis", type=Path)
     p.add_argument("out", type=Path)
     p.add_argument("--solver", type=Path)
+    p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
+    p.add_argument("--station", type=float, default=.026, help="bow station from bridge, m")
     p.add_argument("--bars", type=int, default=257)
     p.add_argument("--pressure", type=float, default=1.)
     p.add_argument("--steel", action="store_true")
@@ -209,8 +231,8 @@ def main():
         p.error("Expected bars 1–257 and a positive pressure multiplier up to 2")
     if not args.solver and args.room is None:
         p.error("Choose --solver or --room")
-    wires, fluid, sections = instrument(args.steel)
-    model = shell.modes(args.basis, wires, matched=True, mesh=MESH)
+    wires, fluid, sections = instrument(args.steel, args.station)
+    model = assembly(args.basis, wires, args.elements, {})
     if args.solver:
         args.out.mkdir()
         solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure)

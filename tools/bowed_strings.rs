@@ -361,6 +361,48 @@ struct Twist {
     inner: Span,
 }
 
+impl Twist {
+    // A fixed end reflects with reversed sign. For returns inside one
+    // sample use the same passive linear interpolant as Path::read at
+    // 1..2 steps. Its current-sample term must participate in contact.
+    fn direct(&self) -> f64 {
+        -self.bridge.attenuation * (1. - self.short).max(0.)
+    }
+
+    fn incident(&self, far: f64) -> [f64; 2] {
+        let near = if self.short < 1. {
+            let history = self.bridge.line[self.bridge.head];
+            let outgoing = self.inner.incoming([0., far])[0];
+            self.direct() * outgoing - self.bridge.attenuation * self.short * history
+        } else {
+            -self.bridge.read(self.short)
+        };
+        [near, far]
+    }
+
+    // If a is the direct inner transmission, a unit load at each
+    // contact sends [1,a]/(2Z) towards the end. Its immediate return
+    // therefore adds a symmetric rank-one term r [1,a]^T [1,a]/(2Z).
+    fn mobility(&self) -> [f64; 3] {
+        let a = self.inner.direct();
+        let r = self.direct();
+        let y = 0.5 / self.z;
+        [
+            (1. + r) * y,
+            (1. + r * a * a) * y,
+            a * (1. + r) * 0.5 / self.z,
+        ]
+    }
+
+    fn scatter(&mut self, mut outside: [f64; 2], force: [f64; 2]) {
+        let launch = force.map(|f| f / (2. * self.z));
+        outside[0] += self.direct() * (launch[0] + self.inner.direct() * launch[1]);
+        let [r, l] = self.inner.scatter(outside, launch);
+        self.bridge.push(r);
+        self.finger.push(l);
+    }
+}
+
 // A lossless short span between two work ports. Each direction has
 // integer travel followed by a scattering junction for the remaining
 // fraction of a step. The 2x2 scattering matrix is orthogonal. Keep
@@ -425,7 +467,7 @@ fn ribbon_load(normal: f64) -> [f64; 2] {
 fn tractions(
     free: [f64; 2],
     loads: [f64; 2],
-    mobility: f64,
+    mobility: [f64; 2],
     cross: f64,
     film: &mut [Rosin; 2],
 ) -> io::Result<([f64; 2], [f64; 2])> {
@@ -444,7 +486,7 @@ fn tractions(
             let mut force = [0.; 2];
             let mut slip = free;
             let limit = loads[j] * film[j].strength();
-            (force[j], slip[j]) = contact(free[j], limit, 0.5 / mobility, &mut film[j].sliding);
+            (force[j], slip[j]) = contact(free[j], limit, 0.5 / mobility[j], &mut film[j].sliding);
             slip[i] -= cross * force[j];
             film[i].sliding = false;
             film[i].heat(0., 0., 0.);
@@ -458,21 +500,24 @@ fn tractions(
     // Eliminate the other force at *fixed other slip*. The resulting
     // Schur complement stays positive. Iterating on the two forces
     // instead can oscillate near the stick/slide turning point.
-    let ratio = cross / mobility;
-    let effective = mobility - ratio * cross;
-    assert!(effective > 0.);
+    let ratio = [cross / mobility[1], cross / mobility[0]];
+    let effective = [
+        mobility[0] - ratio[0] * cross,
+        mobility[1] - ratio[1] * cross,
+    ];
+    assert!(effective[0] > 0. && effective[1] > 0.);
     for _ in 0..2048 {
         for i in 0..2 {
             (force[i], slip[i]) = contact(
-                free[i] - ratio * (free[1 - i] - slip[1 - i]),
+                free[i] - ratio[i] * (free[1 - i] - slip[1 - i]),
                 bound[i],
-                0.5 / effective,
+                0.5 / effective[i],
                 &mut film[i].sliding,
             );
         }
-        if (0..2)
-            .all(|i| (free[i] - slip[i] - mobility * force[i] - cross * force[1 - i]).abs() < 1e-10)
-        {
+        if (0..2).all(|i| {
+            (free[i] - slip[i] - mobility[i] * force[i] - cross * force[1 - i]).abs() < 1e-10
+        }) {
             for i in 0..2 {
                 assert!(force[i] * slip[i] >= -1e-13);
                 film[i].heat(loads[i], force[i], slip[i]);
@@ -481,7 +526,7 @@ fn tractions(
         }
     }
     Err(io::Error::other(format!(
-        "contact imbalance {free:?} {slip:?} {force:?} {bound:?} {mobility} {cross}"
+        "contact imbalance {free:?} {slip:?} {force:?} {bound:?} {mobility:?} {cross}"
     )))
 }
 
@@ -610,7 +655,7 @@ struct Tangent {
     waves: [f64; 2],
     twist: [f64; 2],
     free: [f64; 2],
-    diagonal: f64,
+    diagonal: [f64; 2],
     cross: f64,
 }
 
@@ -815,20 +860,21 @@ impl Wire {
         let inner = self.inner.incoming(waves);
         let mobility = response[0][1];
         let mut free = std::array::from_fn(|i| speed - response[i][0] - waves[i] - inner[i]);
-        let mut diagonal = 0.5 / self.z + mobility;
+        let mut diagonal = [0.5 / self.z + mobility; 2];
         let mut cross = self.inner.direct() * 0.5 / self.z;
         let mut twist = [0.; 2];
         if let Some(t) = &self.twist {
-            twist = [
-                -t.bridge.read(t.short),
+            twist = t.incident(
                 -reflection * t.finger.read(t.full * ratio - t.short - 2. * t.inner.delay),
-            ];
+            );
             let back = t.inner.incoming(twist);
             for i in 0..2 {
                 free[i] -= twist[i] + back[i];
             }
-            diagonal += 0.5 / t.z;
-            cross += t.inner.direct() * 0.5 / t.z;
+            let [near, far, link] = t.mobility();
+            diagonal[0] += near;
+            diagonal[1] += far;
+            cross += link;
         }
         Tangent {
             waves,
@@ -849,9 +895,7 @@ impl Wire {
         let normal = loads[0] + loads[1];
         assert!((0.0..=20.).contains(&normal));
         if let Some(t) = &mut self.twist {
-            let [r, l] = t.inner.scatter(port.twist, force.map(|f| f / (2. * t.z)));
-            t.bridge.push(r);
-            t.finger.push(l);
+            t.scatter(port.twist, force);
         }
         self.scatter(port.waves, force);
         [force[0] + force[1], slip[1], normal, slip[0]]
@@ -932,7 +976,7 @@ fn double_stop(
 ) -> io::Result<[([f64; 2], [f64; 2]); 2]> {
     let mut inverse = [[0.; 4]; 4];
     for sign in [1., -1.] {
-        let [a, b] = ports.map(|p| p.diagonal + sign * p.cross);
+        let [a, b] = ports.map(|p| p.diagonal[0] + sign * p.cross);
         let det = a * b - link * link;
         assert!(a > 0. && b > 0. && det > 0.);
         let block = [[b, -link], [-link, a]];
@@ -940,6 +984,21 @@ fn double_stop(
             for (j, value) in row.iter_mut().enumerate() {
                 let parity = if i % 2 == j % 2 { 1. } else { sign };
                 *value += 0.5 * parity * block[i / 2][j / 2] / det;
+            }
+        }
+    }
+    // The reflected short path reduces the near-edge mobility more
+    // than the far edge's. Add the two nonnegative differences to
+    // the parity solution by successive Sherman-Morrison updates.
+    for (k, port) in ports.iter().enumerate() {
+        let difference = port.diagonal[1] - port.diagonal[0];
+        if difference != 0. {
+            let row = inverse[2 * k + 1];
+            let gain = difference / (1. + difference * row[2 * k + 1]);
+            for i in 0..4 {
+                for j in 0..4 {
+                    inverse[i][j] -= gain * row[i] * row[j];
+                }
             }
         }
     }
@@ -963,7 +1022,8 @@ fn double_stop(
         }
         if (0..4).all(|i| {
             let p = ports[i / 2];
-            (free[i] - slip[i] - p.diagonal * f[i] - p.cross * f[i ^ 1] - link * f[i ^ 2]).abs()
+            (free[i] - slip[i] - p.diagonal[i % 2] * f[i] - p.cross * f[i ^ 1] - link * f[i ^ 2])
+                .abs()
                 < 1e-10
         }) {
             for i in 0..4 {
@@ -984,6 +1044,7 @@ fn double_stop(
 #[derive(Clone)]
 struct SharedBow {
     normal: BowStrip,
+    board: bool,
     far: Option<BowStrip>,
     offsets: [f64; 4],
     axial: Option<[MovingSpan; 2]>,
@@ -1005,7 +1066,13 @@ struct BowStrip {
 
 impl SharedBow {
     fn press(&mut self, wires: &mut [Wire], row: [[f64; 4]; 4], x: f64) -> [[f64; 2]; 4] {
-        let waves = std::array::from_fn::<_, 4, _>(|i| wires[i].outside(row[i][0], row[i][1]));
+        // Normal reaction on a stopped string seats it on the fingerboard.
+        // A resistive finger alone admits steady velocity under a constant
+        // normal load, leaving the hair behind during a long slur. The hard
+        // seat constrains normal velocity only, never the transverse draw.
+        let waves = std::array::from_fn::<_, 4, _>(|i| {
+            wires[i].outside(row[i][0], if self.board { 1. } else { row[i][1] })
+        });
         let reactions = if let Some(far) = &mut self.far {
             // A full transit step separates the two stations on each
             // string. The other station enters through the wave history.
@@ -1412,6 +1479,7 @@ fn main() -> io::Result<()> {
                 follow_steps: 0,
             };
             shared = Some(SharedBow {
+                board: args.next_if(|a| a == "--board").is_some(),
                 far: (count == 2.).then(|| strip.clone()),
                 normal: strip,
                 offsets,
@@ -1680,6 +1748,34 @@ mod tests {
     }
 
     #[test]
+    fn g1_same_step_torsion_return_matches_both_scattered_velocities() {
+        let mut t = Twist {
+            z: 0.41,
+            full: 9.,
+            short: 0.63,
+            bridge: Path::new(0.63, 1., 0., 0., 0., 0.),
+            finger: Path::new(8., 1., 0., 0., 0., 0.),
+            inner: Span::new(0.15),
+        };
+        t.inner.state = [-0.21, 0.39];
+        t.bridge.push(0.37);
+        for force in [[0.3, -0.2], [-0.8, 0.], [0., 0.51]] {
+            let history = t.bridge.read(1.);
+            let outside = t.incident(-0.18);
+            let back = t.inner.incoming(outside);
+            let [a, b, link] = t.mobility();
+            assert!(a > 0. && a * b > link * link);
+            let near = outside[0] + back[0] + a * force[0] + link * force[1];
+            let far = outside[1] + back[1] + b * force[1] + link * force[0];
+            t.scatter(outside, force);
+            let outgoing = t.bridge.read(1.);
+            let reflected = -(0.63 * history + 0.37 * outgoing);
+            assert!((near - (reflected + outgoing)).abs() < 1e-14);
+            assert!((far - (outside[1] + t.finger.read(1.))).abs() < 1e-14);
+        }
+    }
+
+    #[test]
     fn g1_grip_counts_release_clusters_independently_of_slip_scale() {
         for scale in [0.01, 1., -0.5] {
             let mut one = Grip::default();
@@ -1742,7 +1838,7 @@ mod tests {
             let mut film = [Rosin::new(), Rosin::new()];
             let mut loads = [0.8; 2];
             loads[i] = 0.;
-            let (f, u) = tractions([2., -2.], loads, 1.58, 0.26, &mut film).unwrap();
+            let (f, u) = tractions([2., -2.], loads, [1.58; 2], 0.26, &mut film).unwrap();
             assert_eq!((f[i], film[i].rise), (0., 0.));
             assert!(f[1 - i] * u[1 - i] > 0. && film[1 - i].rise > 0.);
             for j in 0..2 {
@@ -1821,7 +1917,7 @@ mod tests {
             waves: [0.; 2],
             twist: [0.; 2],
             free: [0.; 2],
-            diagonal: 0.75,
+            diagonal: [0.75; 2],
             cross: 0.15,
         };
         let moving = Tangent {
@@ -1866,7 +1962,7 @@ mod tests {
         for i in 0..1024 {
             let t = i as f64 * 0.012;
             let v = [t.sin(), (1.8 * t).sin()];
-            let (f, u) = tractions(v, ribbon_load(1.5), 1.58, 0.26, &mut r).unwrap();
+            let (f, u) = tractions(v, ribbon_load(1.5), [1.58; 2], 0.26, &mut r).unwrap();
             partial |= (u[0] == 0.) != (u[1] == 0.);
             for j in 0..2 {
                 assert!(f[j] * u[j] >= 0.);

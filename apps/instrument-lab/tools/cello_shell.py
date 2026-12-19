@@ -515,10 +515,13 @@ def player_supports(xyz, flux):
         yield total/(np.pi*radius**2), *half_space(radius,1000.,1000.,.49)
 
 
-def project(path, distance, lengths, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT):
+def project(path, distance, lengths, elements=None, metal=None, *, lined=False, matched=False,
+            mesh=DEFAULT, fixtures=None, observation=None):
     """Return omega, solid loss, eight work-conjugate ports and signed volume shapes."""
-    if mesh is not DEFAULT and (elements or metal or lined):
+    if mesh is not DEFAULT and (metal or lined or (elements and fixtures is None)):
         raise ValueError("The accessory frame requires its own specimen geometry")
+    if fixtures is not None and (not elements or metal or lined):
+        raise ValueError("A specimen frame needs its own sections and a beam integrator")
     wet, vectors = basis(path, mesh)
     source = mesh.table.read_bytes()
     n = len(wet)-1
@@ -543,12 +546,14 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
             walls.append(tri+sum(map(len,xyz)))
             xyz.append(nodes[:, :3])
             normals = patches(nodes,tri)
+            if fixtures is not None:
+                fixtures.collect(name, nodes, normals, dry)
             normal = np.einsum("mij,ij->im", dry, normals)
             flux.append(normal @ rotation.T)
             plate = name.split("-")[0]
             if lined and elements and name == "rib":
                 rib = nodes[:,:3], nodes[:,3:], np.linalg.norm(normals,axis=1), dry
-            if elements and plate in ("top","back"):
+            if elements and fixtures is None and plate in ("top","back"):
                 for sign,bound,width in BLOCKS:
                     mask = ((abs(nodes[:,0]) < width/2) & (sign*nodes[:,2] <= bound)
                             & (sign*nodes[:,2] > bound-.03))
@@ -564,6 +569,11 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
             ports = rotation @ np.column_stack([
                 np.einsum("mij,ij->mi", dry[:, at, :2], direction)
                 for direction in (axes, inward)])
+            if observation is not None:
+                # Passive observers are rows of the same shape functions.
+                # Carry them through every change of basis, then separate
+                # them from the work ports before constructing the solver.
+                ports = np.column_stack((ports, rotation @ dry.reshape(n, -1)))
             lines = source.decode().splitlines()
             feet = [list(map(int, rowsplit.split()[1:])) for r, rowsplit in
                     zip(lines, lines[2:])
@@ -591,22 +601,28 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
     xyz = np.vstack(xyz)
     volume, _, depth = next(map(float,s.split()[1:]) for s in source.decode().splitlines()
                             if s.startswith("cavity\t"))
-    points, weights = cavity_points(source, mesh.step, BLOCKS if elements else (), mesh.rib_nodes)
+    blocks = BLOCKS if elements and fixtures is None else ()
+    points, weights = cavity_points(source, mesh.step, blocks, mesh.rib_nodes)
     if abs(weights.sum()/volume-1) > .02:
         raise ValueError("Interior quadrature disagrees with shell volume")
     cavity = None
     original = volume
-    if elements:
+    if blocks:
         blocked = np.zeros(len(points),dtype=bool)
-        for sign,end,width in BLOCKS:
+        for sign,end,width in blocks:
             blocked |= (sign*points[:,2] > end-.030) & (abs(points[:,0]) < width/2)
         volume -= weights[blocked].sum()
+        points, weights = points[~blocked], weights[~blocked]
+    if fixtures is not None:
+        frame, displaced, blocked = fixtures.assemble(rotation[keep], points)
+        volume -= displaced
         points, weights = points[~blocked], weights[~blocked]
     acoustic, shapes = standing_waves(points, weights, xyz, matched=matched)
     omega,solid,ports,flux,neck = omega[keep],solid[keep],ports[keep],np.vstack(flux)[:,keep],neck[keep]
     if elements:
         uniform = uniform_compression(omega,neck)
-        frame = fittings(skins,rotation[keep],metal=metal)
+        if fixtures is None:
+            frame = fittings(skins,rotation[keep],metal=metal)
         if lined:
             volume -= linings(frame,rib,rotation[keep],metal)
         omega,solid,transform = frame.reduce(elements,omega,solid,5000.)
@@ -618,7 +634,11 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
         wall_shape = np.vstack((np.ones(len(xyz)),shapes))
         mass,shear = wall_forms(xyz,np.vstack(walls),wall_shape)
         cavity = uniform @ transform, original/volume, mass, shear, depth, throats
-    supports = list(player_supports(xyz,flux)) if elements else []
+    supports = []
+    if fixtures is not None:
+        supports = list(fixtures.supports(xyz, flux))
+    elif elements:
+        supports = list(player_supports(xyz,flux))
     omega, solid, ports, flux, neck = couple_air(
         omega, solid, ports, flux, neck, acoustic, shapes, volume, supports, cavity, resolved_end)
     return omega, solid, ports, xyz-origin, flux, neck
@@ -655,7 +675,7 @@ def exterior(xyz, mesh=DEFAULT):
     return Exterior(xyz, np.vstack(area), poles, C), skin
 
 
-def radiation_loss(omega, xyz, flux, rays=128, surface=None):
+def radiation_loss(omega, xyz, flux, rays=128, surface=None, observation=None):
     """Outgoing power over a Fibonacci sphere, per unit modal velocity squared.
 
     The far field of each unit-mass mode is the spatial Fourier transform
@@ -664,6 +684,9 @@ def radiation_loss(omega, xyz, flux, rays=128, surface=None):
     coherently before measuring power. Cross damping is omitted.
     """
     total = np.zeros(len(omega))
+    if observation is not None:
+        directions = observation["directions"] = np.empty((rays, 3))
+        power = observation["resistance"] = np.empty((rays, len(omega)))
     offset = np.linalg.norm(xyz, axis=1).max()
     if surface is not None:
         coupling = surface.trace.T @ flux
@@ -680,12 +703,17 @@ def radiation_loss(omega, xyz, flux, rays=128, surface=None):
         if surface is not None:
             far += surface.far_field(omega, (offset-projection)/(C*dt), direction, coupling, delays, dt)
         total += abs(far)**2
+        if observation is not None:
+            directions[i] = direction
+            power[i] = RHO*omega**2*abs(far)**2/(4*np.pi*C)
     return RHO*omega**2*total/(4*np.pi*C*rays)
 
 
-def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT):
+def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT,
+          fixtures=None, observation=None):
     w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0], elements, metal,
-                                              lined=lined, matched=matched, mesh=mesh)
+                                              lined=lined, matched=matched, mesh=mesh,
+                                              fixtures=fixtures, observation=observation)
     surface, skin = exterior(xyz, mesh)
     if matched:
         # The plug already pays for its exterior end. Keep the wall and
@@ -705,7 +733,10 @@ def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False,
         w, ports = w*scale, ports*scale[:, None]
         flux, neck = flux*scale, neck*scale
         damping = loss/mass
-    damping += radiation_loss(w, xyz, flux, surface=surface)
+    damping += radiation_loss(w, xyz, flux, surface=surface, observation=observation)
+    if observation is not None:
+        observation["bridge"] = ports[:, 8:].reshape(len(w), -1, 3).copy()
+        ports = ports[:, :8]
     body = np.column_stack((w, damping, ports))
     if not np.all(np.isfinite(body)) or not np.all(damping > 0) or np.linalg.matrix_rank(ports) != 8:
         raise ValueError("Expected four independent notches in two planes")

@@ -16,34 +16,79 @@
 </header>
 <section class="studio" aria-label="Interactive violin">
   <div class="head">
-    <div><p class="caps">J. S. Bach &nbsp;·&nbsp; Partita II &nbsp;·&nbsp; BWV 1004</p>
+    <div><p class="caps">J. S. Bach &nbsp;·&nbsp; Partita II for solo violin &nbsp;·&nbsp; BWV 1004</p>
     <h1>Chaconne <em>in D minor</em></h1></div>
-    <label class="material">E string
+    <div class="choices"><label class="material">E string
       <select id="setup" disabled><option>Dominant · wound</option><option>Super Sensitive · solid</option></select>
-    </label>
+    </label><label class="material">Listen from
+    <select id="seat" disabled><option>Front row · 2.1 m</option><option>Gallery · 6.0 m</option></select>
+    </label></div>
   </div>
   <nav id="views" aria-label="Choose a view">
     <button aria-pressed="true">Violin</button><button aria-pressed="false">Bow contact</button>
     <button aria-pressed="false">Plate motion</button><button aria-pressed="false">Cutaway</button>
+    <button aria-pressed="false">Bridge strain</button><button aria-pressed="false">Fingering</button>
+    <button aria-pressed="false">Radiation</button><button aria-pressed="false">Resonances</button>
   </nav>
   <div class="stage">
     <canvas id="model" aria-label="Three dimensional violin. Drag to turn. Scroll to zoom. Right drag to pan."></canvas>
-    <div class="tools"><button id="home" title="Reset camera" aria-label="Reset camera">↺</button><span id="renderer">Preparing violin…</span></div>
-    <span class="hint">Drag to turn &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Right drag to pan</span>
+    <canvas id="hud" aria-hidden="true"></canvas>
+    <div id="waterfall" hidden>
+      <p class="caps">Radiated power by mode · this bar</p>
+      <canvas id="overtones" width="1600" height="535" aria-label="Mode power by time. Click to inspect and seek."></canvas>
+      <output id="overtone"></output>
+    </div>
+    <div class="lens">
+      <button id="closer" aria-label="Zoom in">+</button><button id="farther" aria-label="Zoom out">−</button>
+      <button id="home" title="Reset camera" aria-label="Reset camera">↺</button>
+      <button id="expand" title="Wide stage" aria-pressed="false" aria-label="Wide stage">⛶</button>
+    </div>
+    <button id="inset" title="Inspect the bridge"><canvas id="miniature" width="240" height="176"></canvas><span id="strain">Bridge strain</span></button>
+    <div class="tools"><span id="renderer">Preparing violin…</span></div>
+    <div id="angle"><button data-focus="side">Ribs</button><button data-focus="back">Back</button><button data-focus="scroll">Scroll</button></div>
+  </div>
+  <div id="options">
+    <button id="forces" aria-pressed="true">Forces &amp; stops</button>
+    <button id="breath" hidden>Peak flow in bar</button>
+    <button id="release" hidden>Find slip ↦</button>
+    <button id="mesh" aria-pressed="true" hidden>Mesh</button>
+    <button id="bend" aria-pressed="true" hidden>Flex ×100</button>
+    <select id="partial" aria-label="Mode for radiation view" hidden><option value="-1">All resonances</option></select>
+    <span id="explain">Drag to turn · Wheel to zoom · Right drag to pan</span>
   </div>
   <aside>
     <div class="reading">
       <p class="caps" id="label">Guarneri del Gesù &nbsp;·&nbsp; 1743</p>
       <h2 id="title">Il Cannone</h2>
-      <p id="description">Follow the bow as it rolls across the strings. Each bar below shows the force the hair applies to one string.</p>
+      <p id="description">Follow the bow as it rolls across the strings. Each meter shows the force the hair applies to one string.</p>
+    </div>
+    <div id="pin" role="group" aria-label="Track a string">
+      <button aria-pressed="true">Auto</button><button>G</button><button>D</button><button>A</button><button>E</button>
     </div>
     <div class="meters"><p class="caps" id="measure">Bow force · N</p><div id="strings"></div></div>
     <div id="sliding" hidden><p class="caps">Slip · m/s &nbsp; / &nbsp; 10 ms</p><canvas id="trace" width="560" height="120"></canvas>
-      <div class="micro"><button id="prev" aria-label="Step back ten milliseconds">−10 ms</button>
-      <output id="peak"></output><button id="next" aria-label="Step forward ten milliseconds">+10 ms</button></div>
+      <output id="peak"></output><output id="grip"></output>
     </div>
     <div id="scale" hidden>Inward <span></span> Outward<br>Half colour at 1.65 mm/s
       <label>Plate contribution<select id="mode"><option value="-1">All 12 modes</option></select></label>
+      <div class="flows"><span>F-holes</span><output id="airflow"></output>
+        <span>Wood</span><output id="wallflow"></output>
+        <span>Net outward</span><output id="netflow"></output></div>
+    </div>
+    <div id="lab">
+      <div class="scope-heading"><span id="scopeTitle">Bow traction</span><output id="value1"></output></div>
+      <canvas id="scope1" width="750" height="148" aria-label="Bow traction, or slip at both edges in contact view"></canvas>
+      <div class="scope-heading"><span id="reaction">Bridge reaction</span><output id="value2"></output></div>
+      <canvas id="scope2" width="750" height="148" aria-label="Tangential and inward forces on the bridge"></canvas>
+      <div class="scope-heading"><span>Sound pressure</span><output id="value3"></output></div>
+      <canvas id="scope3" width="750" height="148" aria-label="Selected microphone pressure"></canvas>
+      <div class="micro">
+        <button id="prev" aria-label="Step back one probe">−1</button>
+        <button id="slow" aria-pressed="false">Slow motion</button>
+        <button id="next" aria-label="Step forward one probe">+1</button>
+        <select id="span" aria-label="Trace window"><option value="144">24 ms</option><option value="48">8 ms</option><option value="360">60 ms</option></select>
+      </div>
+      <output id="index"></output>
     </div>
   </aside>
 </section>
@@ -57,16 +102,48 @@
     <div id="chapters"></div>
   </div>
   <label class="goto">Jump to<select id="jump" aria-label="Jump to passage"></select></label>
+  <select id="speed" aria-label="Playback speed. Slowing lowers pitch."><option value="1">1×</option><option value=".75">¾×</option><option value=".5">½×</option><option value=".25">¼×</option></select>
+  <button id="loop" aria-pressed="false">Loop bar</button>
 </section>
+<section id="score" aria-label="Performed voices">
+  <div class="bar-step"><button id="previous" aria-label="Previous bar">‹</button><select id="measureNo" aria-label="Bar"></select><button id="following" aria-label="Next bar">›</button></div>
+  <canvas id="voices" width="2100" height="192" aria-label="Performed notes by string in the current bar. Click to seek."></canvas>
+  <div id="sounding"><p class="caps">At the bow</p><output id="chord"></output><span id="travel"></span></div>
+</section>
+<section id="guide" aria-label="Guided listening">
+  <div class="tour"><p class="caps">Guided listening &nbsp; / &nbsp; <span id="part"></span></p>
+    <h2 id="lesson"></h2><p id="text"></p>
+    <button id="demonstrate">Inspect this passage ↗</button>
+  </div>
+  <div id="bookmarks"></div>
+  <div class="map"><p class="caps">Inside the hall</p>
+    <canvas id="room" width="600" height="350" aria-label="Hall plan with source, listener positions and first wall reflections"></canvas>
+    <p id="arrival"></p>
+  </div>
+</section>
+<details id="handbook"><summary>Reading the violin</summary>
+  <article><h3>One bow, several voices</h3>
+    <p>The four rows show when the player asks for each note. A dot on the fingerboard marks a stopped string. The string can keep ringing after the bow has moved away. Pin G, D, A or E and follow its reaction through a crossing. The trace attached to the notch shows the previous 24 ms of sideways force.</p>
+    <p>The bow alternately grips the string and slips over it. In Bow contact, amber follows the bridge edge of the hair and blue follows the fingerboard edge on the most heavily loaded string. The temperature is the mean rise of the two rosin films. Find slip searches one second ahead for a change from grip to slip at either point on the same string. Step back one sample to see which point held. A lifted edge can move without exerting friction. The pin selects a bridge notch. The slip probes always follow the most loaded string.</p></article>
+  <article><h3>What bends</h3>
+    <p>The bridge feels a force along the bow and a second force into the violin. The bright curve shows the first, the thin blue curve the second. Power is their dot product with the two corresponding velocities. A negative value means the body returns energy to a string.</p>
+    <p>Bridge strain shows the principal in-plane strain with the largest magnitude on each triangle. One microstrain (µε) means one millionth of the original length. Orange stretches and cyan compresses. Flex multiplies displacement only. Plate motion uses the signed normal velocity of the lowest twelve coupled modes. Select mode 4, then Peak flow in bar. Compare the air pushed through the two openings with the volume swept by the wood. A minus sign means inward. When the signs oppose, part of the flow cancels. Each opening gets its share according to its acoustic conductance.</p></article>
+  <article><h3>Two clocks</h3>
+    <p>Audio runs at 96,000 samples per second. Slow motion pauses the sound and walks the 6,000 probe samples per second at 1/100 speed. Curves show instantaneous samples and can miss or alias rapid changes. The room diagram shows direct sound and four side-wall reflections. Both seats hear the full hall calculation.</p>
+    <p>The geometry updates every 10 ms. Force, power and temperature meters average that window. The slip inset keeps the most extreme signed value per ten solver steps. Changing playback speed lowers pitch. Switching seat or string keeps the time and gain.</p></article>
+  <article><h3>Where sound goes</h3>
+    <p>Think of 128 listeners at equal distances on a sphere. Radiation gives each a point. Longer rays mean more energy heads that way. The brightest ray marks the largest value. The readout compares that direction with the average over the sphere. All modes use one power scale. Selecting a single mode shows its directional pattern relative to its own mean, so even faint modes can be compared. The readout retains the absolute power. At silence the surface disappears.</p>
+    <p>Each row of Resonances shows the power radiated by a body mode over 10 ms. The rows rise in frequency. The colour scale runs from dark blue through green to amber, with the same mapping for every bar and both string sets. Select one to inspect its contribution in Radiation. The solver adds the power from individual modes independently. Interference between modes and the reflected sound in the room are absent from these two views. The microphones include both.</p></article>
+</details>
 <footer><span id="status" role="status">Checking the performance…</span><a href="https://www.youtube.com/watch?v=VfwVim0EybY" target="_blank" rel="noopener">Perlman reference ↗</a><a id="save" download="Chaconne.flac" hidden>Download FLAC ↓</a></footer>
 <dialog id="info">
   <button id="close" aria-label="Close">×</button>
-  <p class="caps">Performance notes · 18 December 2026</p>
+  <p class="caps">Performance notes · 19 December 2026</p>
   <h2>From horsehair to air</h2>
   <p>One continuous offline simulation plays Bach’s Chaconne. The fingers set speaking lengths. Bow motion and pressure drive two contact strips, thermal rosin friction, string bending and twist. Eight bridge forces excite a shell coupled to its cavity and sound holes. The microphone receives the resulting pressure in a modeled hall.</p>
-  <p>Switching the E string recalls a separate solve with the same gestures. The wound and solid sections come from Pickering’s 1985 measurements. Both use one playback scale of 2 Pa at full scale, with 96 kHz, 16-bit lossless delivery.</p>
+  <p>Switching the E string recalls a separate solve with the same gestures. The wound and solid sections come from Pickering’s 1985 measurements. Both use one playback scale of <span id="calibration"></span> Pa at full scale, with 96 kHz, 16-bit lossless delivery.</p>
   <p>Each 10 ms window reports mean load, mean temperature rise at two rosin stations or signed bridge power. Slip shows the largest signed excursion per ten samples on the most loaded string’s fingerboard-side contact. The plate map samples the lowest 12 modes at each window start. These snapshots cannot resolve individual vibration cycles.</p>
-  <p>The instrument is a research model of Paganini’s <em>Il Cannone</em>. The shell follows the scan. The varnish, edge finishing, peg fittings, neck profiles, tailpiece, stick and hair pose are illustrative. The player, finger loss, hair tension and room are assumptions. The lowest coupled resonance is about 260 Hz, below the 270–290 Hz comparison band.</p>
+  <p>The research model of Paganini’s <em>Il Cannone</em> couples the scanned shell to beams representing the neck, board, scroll, blocks and linings. Its bridge map reconstructs the motion of all 281 points from the retained modes. It omits bending strain across the thickness. The varnish, scroll carving, hardware, tailpiece, room finishes and bow pose are illustrative. The player, jaw and shoulder contact, finger loss, hair tension and room are assumptions. The fingerboard acts as a rigid stop in the direction of bow pressure. The shell basis ends at 5 kHz, which limits the model’s upper harmonics.</p>
   <p>The <a href="https://www.youtube.com/watch?v=VfwVim0EybY">Perlman recording</a> is a listening reference. All sound comes from the simulation. The tempo, chord rolls and arpeggios are an independent interpretation.</p>
   <p>Score adapted to ticks from <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1426">Hajo Dezelski’s Mutopia edition</a>, <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>. CT data and derived shell from <a href="https://doi.org/10.15151/ESRF-DC-2413577471">ESRF, Paul Tafforeau, Luigi Paolasini and Alessandro Mirone</a>, segmented by Paul Tafforeau, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
 </dialog>

@@ -1,17 +1,20 @@
 import * as T from "three";
 import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
-import {plate, varnish, bowModel} from "./luthier";
+import {plate, varnish, bowModel, recitalStage} from "./luthier";
+import {flex} from "./violinBridge";
+import {galleryLight} from "./violinLight";
+import {rose} from "./violinRadiation";
+import {type Meta, type Field, names, palette, volumeFlow} from "./violinReplay";
 import table from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h6.tsv?raw";
 import neck from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/neck-sections.tsv?raw";
 import fingerboard from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/fingerboard-sections.tsv?raw";
+import seams from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/linings-sections.tsv?raw";
+import tailblock from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/tail-block-sections.tsv?raw";
 
-export type Meta={nut:number[][];bridge:number[][];station:number[];radii:number[];hair:number;
-  samples:number;rate:number;vertices:number;bars:number[];hz:number[];slipPeak:number;audio:string};
-export type Field={meta:Meta;shape:Float32Array;frames:Float32Array;slip:Int8Array};
+export type Display={arrows:boolean;wire:boolean;gain:number;string:number;sample:number};
 type Part={name:string;vertices:T.Vector3[];normals:T.Vector3[];faces:number[];thickness:number};
 const V=T.Vector3;
 const vec=(p:number[])=>new V(p[0],p[2],-p[1]!);
-const positions=(values:number[])=>new T.Float32BufferAttribute(values,3);
 
 function scan(){
   const parts:Part[]=[];
@@ -97,11 +100,42 @@ function sections(data:string){
   });
 }
 
+// Loft both reinforcing strips through the measured radial sections.
+// Keep gaps where the segmentation runs into an end block.
+function interior(parent:T.Group,m:T.Material){
+  const rows=seams.trim().split("\n").slice(2).map(line=>line.split("\t").map(Number));
+  for(const col of [3,9]){
+    const xyz:T.Vector3[]=[],faces:number[]=[];
+    let open=false;
+    for(const r of [...rows,rows[0]!]){
+      if(!r[col]){open=false;continue}
+      const angle=r[0]!*Math.PI/180;
+      const k=xyz.length;
+      for(const [u,v] of [[1,3],[2,3],[2,4],[1,4]] as const){
+        xyz.push(new V(r[1]!+r[col+u]!*Math.cos(angle),r[2]!+r[col+u]!*Math.sin(angle),
+          -r[col+v]!).multiplyScalar(.001));
+      }
+      if(open)for(let j=0;j<4;j++){
+        const a=k+j,b=k+(j+1)%4;
+        faces.push(a-4,b-4,b,b,a,a-4);
+      }
+      open=true;
+    }
+    const g=new T.BufferGeometry().setFromPoints(xyz);
+    g.setIndex(faces);g.computeVertexNormals();object(parent,g,m);
+  }
+  object(parent,loft(sections(tailblock)),m);
+  const block=object(parent,new T.BoxGeometry(.034,.014,.033),m);
+  block.position.set(0,.081,-.007);
+}
+
 function violin(m:Meta){
   const group=new T.Group(),front=new T.Group(),back=new T.Group(), fittings=new T.Group();
+  const structure=new T.Group();group.add(structure);
   const map=new T.Group(), stick=new T.Group(), wires=new T.Group();
   group.add(front,back,fittings,map,wires,stick);
   const parts=scan(),spruce=varnish(),maple=varnish(true);
+  spruce.color.setHex(0xecdbcb);spruce.clearcoatRoughness=.46;
   // Use the luthier's bevels at violin scale. The input and output
   // midsurface coordinates coincide after this uniform unit conversion.
   const enlarged=parts.map(p=>({...p,vertices:p.vertices.map(v=>v.clone().multiplyScalar(2))}));
@@ -115,13 +149,21 @@ function violin(m:Meta){
   const silver=new T.MeshStandardMaterial({color:0xd4c5ad,metalness:.52,roughness:.28});
   const gold=new T.MeshStandardMaterial({color:0xf7b658,metalness:.45,roughness:.33});
   const pale=new T.MeshStandardMaterial({color:0xf1cb8b,roughness:.49,side:T.DoubleSide});
+  const inner=new T.Group();group.add(inner);
+  interior(inner,new T.MeshStandardMaterial({color:0xd5a76b,roughness:.78,side:T.DoubleSide}));
+  const wooden=parts.find(p=>p.name==="bridge")!;
+  const flexure=flex(wooden.vertices,wooden.faces);
+  const radiation=rose(m);
+  radiation.group.position.set(0,-.106,.021);
+  group.add(radiation.group);
+  group.add(flexure.mesh);
   const panels:T.Vector3[]=[],indices:number[]=[];
   for(const p of parts){
     if(p.name.startsWith("top-") || p.name.startsWith("back-")){
       const start=panels.length;
       panels.push(...p.vertices);
       indices.push(...p.faces.map(i=>i+start));
-    }else object(group,solid(p),p.name==="rib"?maple:pale);
+    }else object(structure,solid(p),p.name==="rib"?maple:pale);
   }
   if(panels.length!==m.vertices)throw Error("Plate probe order does not match the violin");
   const skin=new T.BufferGeometry().setFromPoints(panels);
@@ -129,43 +171,71 @@ function violin(m:Meta){
   const colors=new T.BufferAttribute(new Float32Array(3*panels.length),3);
   skin.setAttribute("color",colors);
   object(map,skin,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}));
-  object(group,loft(sections(neck)),maple);
-  // The pegbox and scroll are outside the vibrating mesh. Follow the
-  // last scanned section widths with a pair of carved volutes.
+  const headstock=new T.Group(); group.add(headstock);
+  const stock=sections(neck);
+  object(headstock,loft(stock.filter(p=>p[0]!<=225)),maple);
+  const slot=stock.filter(p=>p[0]!>=225&&p[0]!<=285);
+  const box=slot.map(([y,x,w,lo])=>[y!,x!,w!,lo!,lo!+5]);
+  object(headstock,loft(box),maple);
+  object(headstock,loft(stock.filter(p=>p[0]!>=285)),maple);
+  for(const side of [-1,1]){
+    const cheek=slot.map(([y,x,w,lo,hi])=>[y!,x!+side*(w!-2.4),2.4,lo!,hi!]);
+    object(headstock,loft(cheek),maple);
+  }
+  // The equivalent beam carries scroll mass. These carved volutes
+  // describe the visual finish around its scanned section bounds.
   const ridge=new T.MeshPhysicalMaterial({color:0x8b3513,clearcoat:.48,roughness:.36});
   for(const sign of [-1,1]){
     const spiral=Array.from({length:130},(_,j)=>{
       const t=j/129, a=4*Math.PI*t, radius=.018-.016*t;
       return new V(.0054+sign*(.011+.011*t),.300-radius*Math.cos(a),-.030+radius*Math.sin(a));
     });
-    object(group,new T.TubeGeometry(new T.CatmullRomCurve3(spiral),128,.0025,12,false),ridge);
-    rod(group,new V(.0054,.3,-.03),new V(.0054+sign*.024,.3,-.03),.012,ridge,.0045);
+    object(headstock,new T.TubeGeometry(new T.CatmullRomCurve3(spiral),128,.0025,12,false),ridge);
+    rod(headstock,new V(.0054,.3,-.03),new V(.0054+sign*.024,.3,-.03),.012,ridge,.0045);
+    const lip=spiral.map(p=>p.clone().add(new V(sign*.0018,0,.00065)));
+    object(headstock,new T.TubeGeometry(new T.CatmullRomCurve3(lip),128,.00048,8,false),pale);
   }
   object(fittings,loft(sections(fingerboard),true),ebony);
   object(fittings,loft([[-266,0,5,5,10],[-238,0,8,12,20],[-215,0,10,17,25],
     [-188,0,15,24,31],[-172,0,19,28,36],[-161,0,19,29,37]]),ebony);
   rod(fittings,new V(-.018,-.166,.036),new V(.018,-.166,.036),.0008,gold);
+  // Tail gut, saddle, end button and four inlaid string holes.
+  const tailButton=new V(.001,-.271,-.007);
+  rod(fittings,new V(.001,-.26,-.007),tailButton,.0036,ebony,.005);
+  rod(fittings,tailButton,new V(.001,-.273,-.007),.0048,ebony,.004);
+  rod(fittings,new V(-.017,-.261,.010),new V(.017,-.261,.010),.0026,ebony);
+  for(const side of [-1,1]){
+    const gut=[new V(side*.004,-.242,.016),new V(side*.004,-.262,.012),
+      new V(side*.004,-.267,.009),tailButton.clone().add(new V(side*.003,0,0))];
+    object(fittings,new T.TubeGeometry(new T.CatmullRomCurve3(gut),24,.0009,9,false),ebony);
+  }
   const nuts=m.nut.map(vec),bridge=m.bridge.map(vec);
   const contact=bridge.map((pt,i)=>pt.clone().lerp(nuts[i]!,m.station[i]!/pt.distanceTo(nuts[i]!)));
   const arc=[0];
   for(let i=1;i<4;i++)arc.push(arc[i-1]!+Math.hypot(contact[i]!.x-contact[i-1]!.x,contact[i]!.z-contact[i-1]!.z));
-  rod(group,nuts[0]!.clone().add(new V(-.004,0,0)),nuts[3]!.clone().add(new V(.004,0,0)),.002,ebony);
+  rod(headstock,nuts[0]!.clone().add(new V(-.004,0,0)),nuts[3]!.clone().add(new V(.004,0,0)),.002,ebony);
   const strings=bridge.map((b,i)=>{
-    const y=.227+i*.014, dir=i%2?-1:1, z=-.009-i*.006;
+    const j=[0,2,3,1][i]!, y=.234+j*.015, dir=i<2?-1:1, z=[-.012,-.015,-.026,-.034][j]!;
     const shaft=new V(.005+dir*.029,y,z), ferrule=new V(.005+dir*.022,y,z);
-    rod(group,new V(.005-dir*.016,y,z),shaft,.0029,ebony);
-    rod(group,ferrule,shaft,.0038,gold);
-    const peg=object(group,new T.SphereGeometry(.009,24,14),ebony);
+    rod(headstock,new V(.005-dir*.016,y,z),shaft,.0029,ebony);
+    rod(headstock,ferrule,shaft,.0038,gold);
+    const peg=object(headstock,new T.SphereGeometry(.009,24,14),ebony);
     peg.position.copy(shaft);peg.position.x+=dir*.004;peg.scale.set(.94,1,.44);
-    rod(fittings,nuts[i]!,new V(.005,y,z),.00031,silver);
+    rod(headstock,shaft.clone().add(new V(.011*dir,0,0)),shaft.clone().add(new V(.013*dir,0,0)),.0023,pale,.0018);
+    const axle=new V(.005+(i-1.5)*.0045,y,z+.0031);
+    rod(fittings,nuts[i]!,axle,.00031,silver);
+    const coil=Array.from({length:85},(_,k)=>new V(axle.x-dir*.003*k/84,
+      y+.00318*Math.sin(k*Math.PI/14),z+.00318*Math.cos(k*Math.PI/14)));
+    object(headstock,new T.TubeGeometry(new T.CatmullRomCurve3(coil),84,.00043,7,false),gold);
     const tail=new V((i-1.5)*.0095,-.161,.036);
     rod(fittings,tail,b,m.radii[i]!,silver);
     rod(fittings,tail,b.clone().lerp(tail,.68),.00066,new T.MeshStandardMaterial({color:[0x992713,0x472e94,0x294096,0xa27b2a][i]!}));
     const pin=object(fittings,new T.SphereGeometry(.0016),gold);pin.position.copy(tail);
+    const ring=object(fittings,new T.TorusGeometry(.0021,.00036,8,32),silver);ring.position.copy(tail);
     return rod(wires,b,nuts[i]!,m.radii[i]!,silver);
   });
-  const markers=bridge.map(()=>object(wires,new T.SphereGeometry(.0022,16,12),
-    new T.MeshBasicMaterial({color:0xffca76})));
+  const markers=bridge.map((_,i)=>object(wires,new T.SphereGeometry(.00235,20,14),
+    new T.MeshBasicMaterial({color:palette[i]!})));
   const touches=contact.map(pt=>{
     const dot=object(wires,new T.SphereGeometry(.002,20,12),new T.MeshBasicMaterial({color:0x77ecdc}));
     dot.position.copy(pt);return dot;
@@ -181,13 +251,25 @@ function violin(m:Meta){
     return {arrow,shaft,head,material};
   });
   bowModel(stick,m.hair,ebony,silver);
+  // Keep the pearl highlight in the same franken_threed scene path.
+  stick.traverse(child=>{
+    if(child instanceof T.Mesh&&child.material instanceof T.MeshPhysicalMaterial)
+      child.material.iridescence=0;
+  });
   const teal=new T.Color(0x2edbc3),amber=new T.Color(0xff8234),zero=new T.Color(0x102332);
   const tint=new T.Color();
-  function pose(field:Field,r:Float32Array,view:number,mode:number){
-    const cut=view===3, heat=view===2;
-    lining.color.setHex(cut?0x885138:0x100806);
-    front.visible=!cut&&!heat;back.visible=!heat;map.visible=heat;fittings.visible=!cut;
-    stick.visible=!cut&&!heat;
+  function pose(field:Field,r:Float32Array,view:number,mode:number,options:Display){
+    const cut=view===3, heat=view===2, inspect=view===4;
+    inner.visible=cut;
+    const frame=r.byteOffset-field.frames.byteOffset;
+    const result=flexure.update(field,frame/120,options.gain,options.wire);
+    radiation.group.visible=view===6;
+    if(view===6)radiation.update(field,frame/120,mode);
+    flexure.mesh.visible=inspect;structure.visible=headstock.visible=!inspect;
+    wires.visible=!inspect&&!heat&&!cut;
+    lining.color.setHex(cut?0x613421:0x100806);
+    front.visible=!inspect&&!cut&&!heat;back.visible=!inspect&&!heat;map.visible=heat;
+    fittings.visible=!inspect&&!cut&&!heat;stick.visible=view===0||view===1;
     const weights=r.subarray(6,10);
     let load=0, center=0;
     weights.forEach((value,i)=>{load+=value;center+=i*value});
@@ -196,7 +278,9 @@ function violin(m:Meta){
     const pt=contact[lo]!.clone().lerp(contact[lo+1]!,frac);
     // The hair coordinate increases from the frog towards the tip (-X).
     const tangent=(i:number)=>contact[Math.min(3,i+1)]!.clone().sub(contact[Math.max(0,i-1)]!).normalize();
-    const axis=tangent(lo).lerp(tangent(lo+1),frac).normalize();
+    const axis=weights[lo]!>0 && weights[lo+1]!>0?
+      contact[lo+1]!.clone().sub(contact[lo]!).normalize():
+      tangent(lo).lerp(tangent(lo+1),frac).normalize();
     stick.quaternion.setFromUnitVectors(new V(1,0,0),axis);
     const offset=arc[3]!/2-T.MathUtils.lerp(arc[lo]!,arc[lo+1]!,frac);
     stick.position.copy(pt).addScaledVector(axis,r[0]!+offset);
@@ -206,16 +290,16 @@ function violin(m:Meta){
       // Positive power points into the body. Length saturates at 40 mm.
       const {arrow,shaft,head,material}=flow[i]!;
       const power=r[10+i]!,span=.04*Math.tanh(Math.abs(power)/.002);
-      arrow.visible=cut && span>0;
+      arrow.visible=cut && span>0 && options.arrows;
       arrow.rotation.x=power>0?-Math.PI/2:Math.PI/2;
       shaft.scale.y=span;shaft.position.y=span/2;
       const tip=Math.min(1,span/.007);
       head.scale.setScalar(tip);head.position.y=span+.0035*tip;
       material.color.copy(power>0?teal:amber);
       const dot=touches[i]!,marker=markers[i]!;
-      dot.visible=view===1 && weights[i]!>0;
+      dot.visible=view===0&&options.arrows&&weights[i]!>0;
       dot.scale.setScalar(Math.sqrt(weights[i]!));
-      marker.visible=view===1 && r[i+2]!<.9999;
+      marker.visible=(view===5||options.arrows&&view<2)&&r[i+2]!<.9999;
       marker.position.copy(bridge[i]!).lerp(nuts[i]!,r[i+2]!);
       strings[i]!.scale.set(field.meta.radii[i]!/m.radii[i]!,1,field.meta.radii[i]!/m.radii[i]!);
     }
@@ -229,18 +313,45 @@ function violin(m:Meta){
       }
       colors.needsUpdate=true;
     }
+    return {...result,air:radiation.reading()};
   }
-  return {group,pose};
+  const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
+    return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
+  return {group,pose,flexure,bridge,contact,markers,post:centre("soundpost"),
+    bar:centre("bass-bar"),radiation};
 }
 
 type CanvasRenderer=Pick<T.WebGLRenderer,"setDrawingBufferSize"|"render"|"dispose"|"shadowMap">;
-type GPU=CanvasRenderer & {init():Promise<void>;renderAsync(s:T.Scene,c:T.Camera):Promise<void>;onDeviceLost:()=>void};
+type GPU=CanvasRenderer & {init():Promise<void>;renderAsync(s:T.Scene,c:T.Camera):Promise<void>;onDeviceLost:()=>void;
+  info:{f3d:{visualPreset:{name:string;gi?:{capturedProbes:number;probeCount:number;state:string}};idle?:{reason:string;samples:number}}}};
 type RendererAPI={createWebGPURendererClass(t:typeof import("three/webgpu"),opt:object):new(opt:object)=>GPU};
 const [load]=Object.values(import.meta.glob<RendererAPI>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
-export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElement){
-  const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.002,12);
-  const {group,pose}=violin(meta);scene.add(group);
+export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElement,refresh:()=>void){
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.001,28);
+  const {group,pose,flexure,bridge,contact,markers,post,bar,radiation}=violin(meta);scene.add(group);
+  const room=recitalStage({size:meta.room,source:meta.source});
+  // The bakes never change. CanvasTexture tells the renderer to expect
+  // new pixels every frame and prevents still-camera refinement.
+  const bakes=new Map<T.CanvasTexture,T.Texture>();
+  for(const p of room.children)if(p instanceof T.Mesh&&p.material.map instanceof T.CanvasTexture){
+    const original=p.material.map;
+    if(!bakes.has(original)){
+      const bake=new T.Texture(original.image);
+      bake.colorSpace=original.colorSpace;bake.anisotropy=original.anisotropy;
+      bake.needsUpdate=true;bakes.set(original,bake);
+    }
+    p.material.map=bakes.get(original);
+    if(!p.receiveShadow)p.material.color.setHex(0x737477);
+  }
+  const [width,length,height]=meta.room,[sx,sy,sz]=meta.source;
+  const ceiling=object(room,new T.PlaneGeometry(width,length),new T.MeshBasicMaterial({color:0x101622}));
+  ceiling.position.set(width/2-sx!,height-sz!,length/2-sy!);
+  ceiling.rotation.x=Math.PI/2;ceiling.castShadow=false;
+  scene.add(room);scene.environment=galleryLight();scene.environmentIntensity=.43;
+  const hud=document.querySelector<HTMLCanvasElement>("#hud")!;
+  const miniature=document.querySelector<HTMLCanvasElement>("#miniature")!.getContext("2d")!;
+  const ctx=hud.getContext("2d")!;
   const sky=new T.HemisphereLight(0xfff7ed,0xffc39e,.78);scene.add(sky);
   for(const [x,y,z,color,power] of [[-.6,.55,.65,0xffe6c4,3.1],[.6,.1,.35,0xd2ebff,1.35],[0,.4,-.6,0xffce8e,3.2]] as const){
     const light=new T.DirectionalLight(color,power);light.position.set(x,y,z);
@@ -252,7 +363,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
     scene.add(light);
   }
   const controls=new OrbitControls(camera,canvas);
-  controls.minDistance=.06;controls.maxDistance=2.3;
+  controls.minDistance=.024;controls.maxDistance=2.3;
   controls.zoomToCursor=true;
   const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   let renderer:CanvasRenderer, cinematic:GPU|undefined;
@@ -261,7 +372,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
     const [api,web]=await Promise.all([load(),import("three/webgpu")]);
     const Cinema=api.createWebGPURendererClass(web,{visualPreset:"cinematic",visualStaging:"none",
       autoIbl:"none",agxLook:"punchy",idleRefine:true,idleMaxSamples:16,maxDraws:384,
-      firstAdapter:{gpu,adapter},dof:false});
+      firstAdapter:{gpu,adapter},dof:{focusDistance:.84,fStop:13,focalLengthMm:55,maxCocPx:2}});
     const device=new Cinema({canvas,alpha:true,antialias:true});
     await device.init();
     device.onDeviceLost=()=>{status.textContent="Graphics device lost. Reload to restore 3D."};
@@ -270,42 +381,217 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   }else{
     const fallback=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
     fallback.toneMapping=T.ACESFilmicToneMapping;
-    fallback.outputColorSpace=T.SRGBColorSpace;renderer=fallback;
+    fallback.outputColorSpace=T.SRGBColorSpace;fallback.toneMappingExposure=1.15;renderer=fallback;
     status.textContent="WebGL fallback · WebGPU unavailable";
   }
   renderer.shadowMap.enabled=true;
-  let busy=false,queued=false,current=0;
-  async function draw(){
+  let busy=false,queued=false,current=0,dead=false,still=0,pending=0;
+  let drawOverlay=()=>{};
+  async function draw(refine=false){
+    if(dead)return;
+    if(!refine){still=0;cancelAnimationFrame(pending)}
     if(busy){queued=true;return}
     busy=true;
     try{
       if(cinematic)await cinematic.renderAsync(scene,camera);
       else renderer.render(scene,camera);
-      if(cinematic)status.textContent="FrankenThreeD · WebGPU";
+      if(cinematic){
+        const {idle,visualPreset}=cinematic.info.f3d;
+        if(visualPreset.name!=="cinematic")throw Error("Cinematic renderer unavailable");
+        status.textContent="FrankenThreeD · WebGPU · Cinematic";
+        canvas.dataset.preset=visualPreset.name;
+        canvas.dataset.idle=idle?.reason??"unavailable";
+        canvas.dataset.samples=String(idle?.samples??0);
+        const gi=visualPreset.gi;
+        if(gi)canvas.dataset.lighting=gi.state+" "+gi.capturedProbes+"/"+gi.probeCount;
+        // Each frame captures only a small batch of lighting probes.
+        // Allow one per frame plus settling and the 16 AA samples.
+        // Stop on convergence, a hidden scene, or the finite budget.
+        if(!queued&&idle&&idle.reason!=="converged-reuse"&&still++<(gi?.probeCount??256)+64)
+          pending=requestAnimationFrame(()=>{
+            if(!document.hidden&&canvas.checkVisibility({visibilityProperty:true}))void draw(true);
+          });
+      }
+      canvas.dataset.renderer=status.textContent!;
       canvas.dataset.ready="yes";
+      drawOverlay();
     }catch(e){status.textContent="3D render failed. Reload to retry.";console.error(e)}
     finally{busy=false;if(queued){queued=false;void draw()}}
   }
-  function reset(view=current){
+  function reset(view=current,focus=""){
     current=view;
     const close=view===1, portrait=view===0, narrow=camera.aspect<1;
-    group.rotation.z=portrait?(narrow?-.38:-1.1):close?-.15:-.49;
+    room.visible=portrait||view===5;
+    group.rotation.z=portrait?(narrow?-.38:-1.03):view===4?0:view===5?-Math.PI/2:close?-.15:-.49;
     controls.target.set(0,portrait?-.021:close?-.08:-.09,close?.046:.013).applyEuler(group.rotation);
-    const size=portrait?(narrow?.71:Math.max(.46,.74/camera.aspect)):close?.16:.425;
-    const direction=close?new V(.43,-.96,.62):view===3?new V(.61,-.69,.68):new V(-.24,-.32,1);
+    let size=portrait?(narrow?.73:Math.max(.425,.77/camera.aspect)):close?.135:.464;
+    let direction=close?new V(.34,-.94,.48):view===3?new V(.61,-.69,.68):new V(-.24,-.27,1);
+    if(view===4){
+      size=Math.max(.054,.068/camera.aspect);direction=new V(0,-1,.001);
+      controls.target.set(0,-.106,.037);
+    }
+    if(view===3){
+      controls.target.set(0,-.088,.002).applyEuler(group.rotation);
+      direction=new V(.45,-.62,.89);size=.431;
+    }
+    if(view===5){
+      size=Math.max(.14,.395/camera.aspect);direction=new V(0,-.24,1);
+      controls.target.set(.062,-.004,.034);
+    }
+    if(view===6){
+      size=Math.max(.89,.9/camera.aspect);
+      controls.target.set(0,-.068,.021).applyEuler(group.rotation);
+      direction=new V(.32,-.63,.8);
+    }
+    if(focus){
+      const scroll=focus==="scroll",side=focus==="side";
+      size=scroll?.165:side?.42:.45;
+      controls.target.set(0,scroll?.252:-.09,scroll?-.014:.008).applyEuler(group.rotation);
+      direction=scroll?new V(-1,.25,.52):side?new V(-.79,.42,.24):new V(.18,.12,-1);
+    }
+    if(camera.aspect<.84&&view===2)size=.50;
     camera.position.copy(controls.target).addScaledVector(direction.normalize(),size/.574);
     controls.update();void draw();
   }
   function resize(){
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w || !h)return;
-    renderer.setDrawingBufferSize(w,h,Math.max(1.5,window.devicePixelRatio));
+    const density=Math.min(Math.max(2,window.devicePixelRatio),3,Math.sqrt(2850000/(w*h)));
+    renderer.setDrawingBufferSize(w,h,density);
+    hud.width=Math.round(w*density);hud.height=Math.round(h*density);
+    ctx.setTransform(density,0,0,density,0,0);
     camera.aspect=w/h;camera.updateProjectionMatrix();reset();
   }
-  controls.addEventListener("change",draw);
+  controls.addEventListener("change",()=>void draw());
   const observer=new ResizeObserver(resize);observer.observe(canvas);resize();
-  return {reset,show(field:Field,r:Float32Array,view:number,mode=-1){
-    pose(field,r,view,mode);
+  function overlay(field:Field,r:Float32Array,opt:Display,mode:number){
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    ctx.clearRect(0,0,w,h);
+    if(!opt.arrows&&current<4&&current!==2)return;
+    const project=(p:T.Vector3)=>{
+      const q=p.clone().applyMatrix4(group.matrixWorld).project(camera);
+      return [(1+q.x)*w/2,(1-q.y)*h/2] as const;
+    };
+    const k=opt.string,ink=palette[k]!;
+    const callout=(p:T.Vector3,label:string,detail:string,colour:string,right:boolean,ty:number)=>{
+      const [x,y]=project(p);
+      if(x<0||x>w||y<0||y>h)return;
+      const narrow=w<540;
+      ctx.font="12px 'JetBrains Mono',monospace";
+      const secondary=narrow?0:ctx.measureText(detail).width;
+      ctx.font="600 "+(narrow?11:13)+"px 'Inter Variable',sans-serif";
+      const box=Math.max(ctx.measureText(label).width,secondary)+23;
+      const left=right?w-box-12:12,attach=right?left:left+box;
+      ctx.lineWidth=1;ctx.strokeStyle=colour;
+      ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(attach+(right?-12:12),ty);ctx.lineTo(attach,ty);ctx.stroke();
+      ctx.beginPath();ctx.arc(x,y,6,0,Math.PI*2);ctx.stroke();
+      ctx.fillStyle=colour;ctx.beginPath();ctx.arc(x,y,2.2,0,Math.PI*2);ctx.fill();
+      const height=narrow?29:52;
+      ctx.fillStyle="#091119ee";ctx.beginPath();ctx.roundRect(left,ty-height/2,box,height,7);ctx.fill();
+      ctx.fillStyle=colour;ctx.fillText(label,left+10,ty+(narrow?4:-4));
+      if(!narrow){
+        ctx.fillStyle="#f5f0e3";ctx.font="12px 'JetBrains Mono',monospace";
+        ctx.fillText(detail,left+10,ty+14);
+      }
+    };
+    if(current===2){
+      const {flows}=volumeFlow(field.meta,r,mode);
+      const facing=new V(0,0,1).applyQuaternion(group.quaternion).dot(camera.position)>0;
+      if(facing)field.meta.volume.holes.forEach((hole,i)=>{
+        const v=flows[i]!;
+        callout(vec(hole.point),v.toFixed(1)+" mL/s",v===0?"Still":v<0?"Air in":"Air out",
+          v<0?"#72f3dc":"#ffc883",i===1,i===1?h*.72:h*.26);
+      });
+      return;
+    }
+    if(current===3){
+      callout(bar,"Bass bar","Under the G string","#ffc883",false,h*.27);
+      callout(post,"Soundpost","Top to back","#72f3dc",true,h*.70);
+      if(w>600)callout(new V(0,-.256,-.006),"Tail block","Supports the saddle","#ffc883",false,h*.78);
+      return;
+    }
+    if(current===4){
+      for(let j=0;j<4;j++){
+        const [x,y]=project(bridge[j]!);
+        if(x<14||x>w-14||y<17||y>h-30)continue;
+        ctx.strokeStyle=ctx.fillStyle=palette[j]!;
+        ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(x,y-3);ctx.lineTo(x,y-22);ctx.stroke();
+        ctx.font="600 14px 'Inter Variable',sans-serif";ctx.fillText(names[j]!,x-5,y-28);
+      }
+      return;
+    }
+    if(current===6){
+      const {sum,high}=radiation.reading();
+      if(sum)callout(radiation.dot.position.clone().add(radiation.group.position),"Strongest ray",
+        (1000*high/(4*Math.PI)).toFixed(2)+" µW/sr","#ffca8a",false,h*.19);
+      return;
+    }
+    const anchor=current===5?markers[k]!.position:contact[k]!;
+    const [x,y]=project(anchor);
+    if(x<0||x>w||y<0||y>h)return;
+    const length=1000*r[2+k]!*bridge[k]!.distanceTo(vec(meta.nut[k]!));
+    if(current===5){
+      callout(anchor,names[k]+" · "+length.toFixed(1)+" mm",r[k+2]===1?"Open string":"Stopped string",ink,false,h*.78);
+      return;
+    }
+    const across=field.scope.read(opt.sample,k+1),down=field.scope.read(opt.sample,k+5);
+    const hand=r[6+k]!;
+    if(current===1){
+      // Two Gauss stations across a finite ribbon. These are projections
+      // onto the string, not two force vectors at the centre of the hair.
+      const edge=field.scope.contact(opt.sample);
+      if(edge&&edge.owner>=0){
+        const j=edge.owner;
+        const axis=vec(meta.nut[j]!).sub(bridge[j]!).normalize();
+        const d=meta.hair/(2*Math.sqrt(3));
+        const label=["lift","grip","slip"];
+        callout(contact[j]!.clone().addScaledVector(axis,-d),names[j]+" · "+label[edge.near],
+          "Bridge side","#ffc37e",false,w<540?28:35);
+        callout(contact[j]!.clone().addScaledVector(axis,d),names[j]+" · "+label[edge.far],
+          "Nut side","#94bcff",false,h-(w<540?72:90));
+      }
+    }else callout(anchor,names[k]+" · "+hand.toFixed(2)+" N","Bow force",ink,false,w<540?29:35);
+    if(Number.isFinite(across)){
+      callout(bridge[k]!,names[k]+" · "+Math.hypot(across,down).toFixed(2)+" N","Bridge load","#ffd080",true,h-86);
+    }
+    // The history ribbon starts at the notch. Height is signed
+    // tangential reaction. Keep a gap while a page is in flight.
+    const [bx,by]=project(bridge[k]!);
+    const sign=bx<w/2?1:-1;
+    ctx.strokeStyle="#ffda91";ctx.beginPath();
+    for(let j=0;j<=144;j++){
+      const v=field.scope.read(opt.sample-j,k+1);
+      if(Number.isFinite(v))ctx.lineTo(bx+sign*j*w*.0015,by-27*v);
+    }
+    ctx.stroke();
+  }
+  let pointer=[0,0];
+  canvas.addEventListener("pointerdown",e=>pointer=[e.clientX,e.clientY]);
+  canvas.addEventListener("click",e=>{
+    if(current!==4||Math.hypot(e.clientX-pointer[0]!,e.clientY-pointer[1]!)>4)return;
+    const rect=canvas.getBoundingClientRect();
+    flexure.pick(camera,2*(e.clientX-rect.left)/rect.width-1,1-2*(e.clientY-rect.top)/rect.height);
+    refresh();
+  });
+  canvas.addEventListener("dblclick",()=>reset());
+  canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();dead=true;status.textContent="Restoring WebGL…"});
+  canvas.addEventListener("webglcontextrestored",()=>{dead=false;status.textContent="WebGL fallback";resize()});
+  return {reset,zoom(factor:number){
+    const d=camera.position.clone().sub(controls.target);
+    camera.position.copy(controls.target).add(d.setLength(T.MathUtils.clamp(d.length()*factor,.024,2.3)));
+    controls.update();
+  },dispose(){
+    dead=true;cancelAnimationFrame(pending);observer.disconnect();controls.dispose();renderer.dispose();
+    scene.environment?.dispose();
+    scene.traverse(child=>{if(child instanceof T.Mesh||child instanceof T.Line){
+      child.geometry.dispose();
+      for(const mat of [child.material].flat()){mat.map?.dispose();mat.dispose()}
+    }});
+  },show(field:Field,r:Float32Array,view:number,mode:number,opt:Display){
+    const result=pose(field,r,view,mode,opt);
+    if(view===0||view===1)flexure.thumbnail(miniature);
+    drawOverlay=()=>overlay(field,r,opt,mode);
     if(current!==view)reset(view);else void draw();
+    return result;
   }};
 }

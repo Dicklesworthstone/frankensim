@@ -41,6 +41,47 @@ def arpeggio(chord):
     return [(chord[i], first+i) for i in pattern]
 
 
+# A bowing edition. Intervals are [first attack, next bow) in score
+# ticks, read from the slurs of the upper part in Dezelski's source.
+# Where parts disagree this is the performer's choice. A few long
+# chains are divided so the hand can recover hair.
+SLURS = {
+    4: [(48, 72)], 5: [(0, 12), (12, 24)], 16: [(24, 66)],
+    26: [(12, 24)], 27: [(12, 24), (60, 72)], 29: [(0, 24), (24, 72)],
+    30: [(24, 42)], 31: [(24, 42)], 32: [(0, 18), (48, 66)],
+    37: [(24, 42)], 38: [(0, 18)], 39: [(0, 18), (30, 48), (48, 66)],
+    40: [(24, 42)], 42: [(0, 18), (24, 42)], 43: [(48, 66)], 44: [(48, 66)],
+    45: [(0, 24), (24, 72)], 47: [(0, 72)], 48: [(30, 42), (42, 54)],
+    60: [(48, 60), (60, 72)], 65: [(6, 24), (54, 72)], 66: [(6, 24), (54, 72)],
+    67: [(6, 24), (30, 48), (54, 72)], 68: [(0, 24), (24, 48), (54, 72)],
+    69: [(6, 18), (48, 72)], 70: [(-24, 6), (6, 18), (48, 72)],
+    71: [(-24, 6), (6, 18), (48, 72)], 72: [(3, 24), (24, 48), (48, 72)],
+    73: [(0, 24), (24, 48)], 74: [(0, 24), (24, 48)],
+    84: [(0, 12), (12, 24), (24, 36), (36, 48), (54, 66)],
+    124: [(0, 18), (24, 42), (48, 66)], 125: [(0, 24), (24, 48)],
+    134: [(24, 72)], 135: [(24, 72)], 138: [(24, 60)],
+    149: [(24, 48)], 152: [(24, 48)], 153: [(24, 48)],
+    178: [(0, 24)], 179: [(0, 24)], 180: [(0, 24)],
+    213: [(48, 66)], 214: [(48, 72)], 215: [(48, 72)],
+    216: [(48, 66)], 220: [(0, 24), (30, 48)], 224: [(0, 18), (54, 72)],
+    225: [(54, 72)], 226: [(54, 72)], 227: [(6, 24), (30, 48), (54, 72)],
+    228: [(6, 24), (30, 48), (48, 72)], 248: [(-4, 6), (6, 72)],
+    249: [(-66, 12)], 252: [(48, 72)], 253: [(0, 12), (12, 24)], 255: [(0, 48)],
+}
+for first, last, arcs in [
+    (49, 51, [(6, 54)]), (53, 56, [(54, 72)]),
+    (75, 76, [(0, 24), (24, 48), (48, 72)]),
+    (81, 83, [(0, 12), (12, 24), (24, 36), (36, 48)]),
+    (85, 86, [(u, u+12) for u in range(0, 72, 12)]),
+    (87, 88, [(0, 12), (12, 24), (24, 36), (36, 48), (48, 72)]),
+    (121, 123, [(12, 66)]), (210, 212, [(24, 48)]),
+    (217, 219, [(0, 24), (30, 48), (54, 72)]), (221, 223, [(12, 30), (36, 54)]),
+    (241, 244, [(u, u+12) for u in range(0, 72, 12)]),
+    (245, 247, [(4, 16), (16, 28), (28, 40), (40, 52), (52, 72)]),
+]:
+    SLURS.update(dict.fromkeys(range(first, last+1), arcs))
+
+
 def events():
     """Expand both arpeggio signs, preserving moving voices over tied notes."""
     for bar, notes in score():
@@ -65,16 +106,18 @@ def events():
                 yield bar, t, 4, keys[:1], True, None
                 yield bar, t+4, n-4, keys[1:], False, None
                 continue
-            group = 0
-            if (bar == 4 and t >= 48) or (73 <= bar <= 74 and t < 48):
-                group = 24
-            elif (bar == 5 and t < 24) or 81 <= bar <= 88 or 121 <= bar <= 124:
-                group = 12
-            elif bar == 89 or n == 3:
-                group = 6
-            elif 29 <= bar <= 32 or 217 <= bar <= 220:
-                group = 12
-            yield bar, t, n, keys, not group or t % group == 0, 0 if bar == 257 else None
+            if bar in (73, 74) and t == 60:
+                # The two trills. Neighbour, main, neighbour, main in a
+                # sixteenth. Stay on G so only the finger needs to move.
+                for i, u in enumerate((0, 1.5, 3, 4.5)):
+                    yield bar, t+u, 1.5, [keys[0]+(2 if i % 2 == 0 else 0)], i == 0, 0
+                continue
+            # Use the fourth finger to sing the echo of the open A/E.
+            # Keep the closing D on the G string through the fermata.
+            plane = 0 if bar == 257 else None
+            if keys in ([69], [76]) and t == 60 and bar in (1, 2, 5, 6, 126, 249, 250):
+                plane = OPEN.index(keys[0])-1
+            yield bar, t, n, keys, not any(a < t < b for a, b in SLURS.get(bar, ())), plane
 
 
 def fingering(keys, previous):
@@ -99,14 +142,71 @@ def ease(t):
     return t*t*(3-2*t)
 
 
+def tempo(last_bar):
+    # Rubato is a change of the beat shared by all voices. Lean on the
+    # second beat of the dance, press through the middle of a variation,
+    # then give time back to its cadence. The running figures have a
+    # longer pulse. Integrate at half-tick resolution for the trills.
+    ticks = np.arange(24, last_bar*72, .5)
+    bar = ticks//72+1
+    q = ticks % 72/24
+    phase = ((ticks/72-1/3) % 4)/4
+    dance = np.interp(bar, [1, 24, 33, 80, 89, 120, 126, 149, 157, 177, 200,
+                             201, 209, 229, 248, 249], [1, .9, .4, .3, .18, .12,
+                             1, .75, .28, 1, 1, .2, .9, .35, .18, 1])
+    pulse = 1 + dance*(.068*np.cos(2*np.pi*(q-1.05)/3)+.036*np.cos(2*np.pi*q))
+    pulse *= 1-.054*np.sin(2*np.pi*(phase-.11))
+    for b, beats, amount in [(8, 1.2, .21), (24, .8, .24), (64, 1, .16), (88, .9, .32),
+                              (120, 1.2, .22), (132, 2, .46), (148, 1, .17),
+                              (176, .8, .16), (208, 1.6, .5), (248, .8, .21),
+                              (252, 1, .18), (256, 1.8, .44)]:
+        inside = bar == b
+        pulse[inside] *= 1+amount*ease((q[inside]-3+beats)/beats)
+    period = 60000/np.interp(bar+q/3, PHRASES[:, 0], PHRASES[:, 1])
+    return np.rint(np.r_[0, np.cumsum(period*pulse/48)]).astype(int)
+
+
+def distribute(draws):
+    """Choose all turn points together, including the start of each slur.
+
+    Minimise squared departure from the intended travel with more weight
+    per metre on short notes. Moving one turn adjusts the hair available
+    on *both* adjacent strokes. Opposite turns are independent, so solve
+    even and odd turns alternately. Bounds include clearance at the frog
+    and tip and the velocity ceiling of each individual profile.
+    """
+    wanted = np.array([min(.52, v.sum()/1000) for v in draws])
+    ceiling = np.array([min(.54, .79*v.sum()/v.max()/1000) for v in draws])
+    minimum = np.minimum(.32*wanted, .055)
+    weight = 1/(.02+wanted)
+    sign = np.where(np.arange(len(wanted)) % 2, -1., 1.)
+    x = np.full(len(draws)+1, .325)
+    # A feasible zigzag avoids trapping a short stroke between two
+    # initially coincident limits.
+    for i, s in enumerate(sign):
+        x[i+1] = x[i]+s*np.clip(.5*s*(.325-x[i])+.035, minimum[i], ceiling[i])
+    for _ in range(150):
+        for parity in (0, 1):
+            k = np.arange(parity, len(x), 2)
+            left = np.maximum(k-1, 0)
+            right = np.minimum(k, len(draws)-1)
+            wl, wr = weight[left]*(k > 0), weight[right]*(k < len(draws))
+            direction = np.where(k % 2, 1., -1.)
+            u = x[left]*direction
+            v = x[right+1]*direction
+            aim = (wl*(u+wanted[left])+wr*(v+wanted[right]))/(wl+wr)
+            lo = np.maximum(np.where(wl, u+minimum[left], -1), np.where(wr, v+minimum[right], -1))
+            hi = np.minimum(np.where(wl, u+ceiling[left], 1), np.where(wr, v+ceiling[right], 1))
+            x[k] = np.clip(direction*np.clip(aim, lo, hi), .055, .595)
+    if np.any(sign*np.diff(x) < minimum-1e-9) or np.any(abs(np.diff(x)) > ceiling+1e-9):
+        raise ValueError("unplayable bow allocation")
+    return x
+
+
 def perform(wires, last_bar=257, pressure=1.):
-    bar, bpm, speed = PHRASES.T
-    ticks = np.arange(24, last_bar*72)
-    beat = 1+ticks/72
-    breaths = np.where(np.isin(ticks//72+1, [8, 24, 64, 88, 120, 132, 208, 248, 256]),
-                       .18*(ticks % 72/72)**3, 0.)
-    clock = np.rint(np.r_[0, np.cumsum(60000/24/np.interp(beat, bar, bpm)*(1+breaths))]).astype(int)
-    bars = clock[np.maximum(0, 72*np.arange(last_bar+1)-24)]
+    bar, _, speed = PHRASES.T
+    clock = tempo(last_bar)
+    bars = clock[2*np.maximum(0, 72*np.arange(last_bar+1)-24)]
     duration = int(clock[-1]+1800)
     strokes, notes = [], []
     previous = 1
@@ -114,45 +214,66 @@ def perform(wires, last_bar=257, pressure=1.):
         if b > last_bar:
             break
         tick = 72*(b-1)+t-24
-        a, z = clock[tick], clock[tick+n]
+        a, z = clock[int(2*tick)], clock[int(2*(tick+n))]
         i, stops = (fingering(keys, previous) if plane is None
                     else (plane, [keys[0]-OPEN[plane]]))
         previous = i
         if change or not strokes or strokes[-1][1] != a:
             v = np.interp(b+t/72, bar, speed)
-            strokes.append([a, z, v*(1.10 if t == 24 else 1. if t == 0 else .94)])
+            # Sarabande weight on two. Bring out the climbing top of
+            # each variation and the bass under the two arpeggio signs.
+            contour = 1+.16*np.sin(2*np.pi*((b-1+t/72-1/3)/4-.085))
+            accent = 1.19 if t == 24 else 1.06 if t == 0 else .97 if t % 12 == 0 else .86
+            if 89 <= b <= 120 or 201 <= b <= 208:
+                # With the left hand high on G and A, the long, open
+                # D in between them offers considerably more resistance.
+                # Spend more of the return stroke singing the top note.
+                accent = (.83, 1.25, .77, 1.07)[t//6 % 4]
+            strokes.append([a, z, v*accent*contour, len(keys), b, t])
         else:
             strokes[-1][1] = z
         # Pass over the chord in the same draw. The middle note of a
         # three-note chord remains in contact while the bow changes plane.
-        roll = min(205, (z-a)//3)
+        # Play through the bass, then stay on the *pair* at the top of
+        # the chord. The open A in the first bar has F underneath it.
+        # A four-note chord rocks across three adjacent pairs.
+        roll = min(176 if t == 24 else 134, (z-a)//4)
         for j, stop in enumerate(stops):
             start = a if j < 2 else a+roll+(j-2)*roll//2
             finish = z if j >= len(stops)-2 else a+roll+j*roll//2
-            if len(stops) >= 3 and j == len(stops)-2:
-                finish = min(finish, a+roll+min(430, (z-a)//3))
             notes.append((start, finish, i+j, stop))
     control = np.zeros((duration+1, 4, 4))
     control[:, :, :2] = 1.
     velocity = np.zeros(duration+1)
-    x = .105
-    for j, (a, z, speed) in enumerate(strokes):
-        sign = 1 if j % 2 == 0 else -1
+    draws = []
+    for a, z, v, voices, b, t in strokes:
         n = z-a
         u = np.arange(n)
-        profile = ease(u/min(36, n*.19))*ease((n-u)/min(50, n*.24))
-        profile *= 1+.38*np.exp(-((u/n-.11)/.11)**2)-.24*(u/n)**2+.14*np.sin(3*np.pi*u/n)
-        # Reserve hair for the next stroke, even after short up-bows.
-        room = .595-x if sign > 0 else x-.055
-        distance = min(room, speed*profile.sum()/1000)
-        if j+1 < len(strokes):
-            p, q, v = strokes[j+1]
-            want = min(.45, (q-p)*v*.00085)
-            distance = max(distance, min(want-(.54-room), .50*profile.sum()/1000))
-        velocity[a:z] = sign*distance*1000*profile/profile.sum()
-        x += sign*distance
-    position = .105+np.cumsum(velocity)*.001
+        attack = min(33 if voices >= 3 else 56, n*.20)
+        release = min(410 if b == 257 else 118 if n > 680 else 48, .23*n)
+        shape = ease((u-4)/attack)*ease((n-u)/release)
+        point = .58 if 133 <= b <= 148 or t == 60 else .32
+        shape *= .8+.47*np.sin(np.pi*(u/n)**(-np.log(2)/np.log(point)))
+        # In the first arpeggio the bass and open D are under one bow,
+        # the high note and open D under the next. Carry the bow through
+        # the high stop before easing the wrist over the open pedal.
+        if 89 <= b <= 96 and voices == 1 and t % 12 == 6:
+            shape *= 1+.69*np.cos(np.pi*u/n)
+        if voices >= 3:
+            # Open the chord on the bass, then carry the same draw over
+            # the crown. Save a second impulse for the arrival on top.
+            rock = min(176 if t == 24 else 134, n//4)
+            shape *= (1+.68*np.exp(-((u-.43*rock)/(.38*rock))**2)
+                      +.84*np.exp(-((u-1.58*rock)/(.34*rock))**2))
+        if b == 257:
+            shape *= .25+1.8*(1-u/n)**1.5
+        draws.append(shape*v)
+    turns = distribute(draws)
+    for (a, z, *_), shape, dx in zip(strokes, draws, np.diff(turns), strict=True):
+        velocity[a:z] = dx*1000*shape/shape.sum()
+    position = turns[0]+np.cumsum(velocity)*.001
     control[:, :, 2] = velocity[:, None]
+    starts = {r[0] for r in strokes}
     for i in range(4):
         string = [r for r in notes if r[2] == i]
         length, tension, mu = wires[i, :3]
@@ -161,24 +282,55 @@ def perform(wires, last_bar=257, pressure=1.):
             ratio = 2**(-stop/12)
             following = string[j+1] if j+1 < len(string) else None
             until = following[0] if following else duration
+            legato = j and string[j-1][1] == a and a not in starts
             if j and string[j-1][3] != stop:
-                row[a-15:a, 1] *= 1-.96*ease(np.arange(15)/10)
+                width = 8 if legato else 19
+                row[a-width:a, 1] *= 1-(.42 if legato else .96)*ease(np.arange(width)/(.72*width))
             if stop:
-                release = min(until, z+170)
+                release = min(until, z+260)
                 row[a:release, 0] = ratio
                 row[a:release, 1] *= .989
-                if release < until:
+                if release < until and until-release > 10:
                     row[release-55:release, 1] *= 1-.98*ease(np.arange(55)/36)
-                if z-a > 350:
+                if z-a > 225:
                     u = np.arange(z-a)
-                    rock = .0025*ease((u-50)/190)*ease((z-a-u)/85)
-                    row[a:z, 0] += rock*np.sin(2*np.pi*(5.3+.28*np.sin(a/900))*u/1000)/length
+                    # A single rocking wrist. Fixed physical excursion
+                    # shrinks in high positions. Let the vibrato bloom
+                    # behind the attack and narrow on the release.
+                    rock = .0044*ratio**.6*ease((u-24)/144)*ease((z-a-u)/102)
+                    phase = 5.7*(u+a)/1000-.29*np.cos((u+a)/740)
+                    row[a:z, 0] += rock*np.sin(2*np.pi*phase)/length
             u = np.arange(z-a)
-            touch = ease(u/min(26, .15*(z-a)))*ease((z-a-u-2)/min(42, .19*(z-a)))
+            touch = ease(u/min(14, .14*(z-a)))*ease((z-a-u-2)/min(39, .16*(z-a)))
             # Available string force scales with characteristic impedance,
             # speed and inverse fractional bowing distance.
             drive = np.sqrt(tension*mu)*ratio*length/wires[i, 6]
-            row[a:z, 3] = pressure*touch*(.23+1.2*drive*abs(velocity[a:z]))
+            row[a:z, 3] = pressure*touch*(.14+1.18*drive*abs(velocity[a:z]))
+            if legato:
+                row[a-12:a+12, 3] = np.linspace(row[a-12, 3], row[a+12, 3], 24, endpoint=False)
+    # Adjacent-string crossing in a single draw. Hand over one continuous
+    # load, seating the new stop before the roll. Never bridge over a rest,
+    # a skipped string or either side of an already rolling chord.
+    for j, (a, z, i, _) in enumerate(notes[:-1]):
+        t, end, k, _ = notes[j+1]
+        if (z != t or t in starts or abs(k-i) != 1 or min(z-a, end-t) < 56
+                or (j and notes[j-1][1] > t-24)
+                or (j+2 < len(notes) and notes[j+2][0] < t+24)):
+            continue
+        before = control[t-18:t, k]
+        before[:, :2] = control[t, k, :2]
+        region = control[t-18:t+14, :, 3]
+        w = ease(np.arange(32)/31)
+        force = (1-w)*region[0, i]+w*region[-1, k]
+        region[:, i] = (1-w)*force
+        region[:, k] = w*force
+    # The printed forte stroke of Askenfelt's first player reached
+    # 2.3 N. Limit hand effort across *both* contacts together, keeping
+    # the changing pressure centre instead of clipping each string.
+    force = control[:, :, 3]
+    force /= np.maximum(1., force.sum(axis=1)/2.3)[:, None]
+    if np.any((force[:, 0] > 0) & (force[:, 3] > 0)) or np.any(force[:, :2]*force[:, 2:]):
+        raise ValueError("non-adjacent stopped strings")
     if not (.054 <= position.min() <= position.max() <= .596):
         raise ValueError("stroke off the ribbon")
     return position, control, bars, notes
