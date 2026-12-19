@@ -10,6 +10,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[3]
 SCORE = ROOT / "data/instruments/phrases/bwv1013.tsv"
+REED = ROOT / "data/instruments/descriptions/oboe/description-conservatoire-v1.tsv"
 RATE = 48_000
 
 # Rehearsal card by concert MIDI number. Each entry is open-pad bits,
@@ -351,10 +352,25 @@ def events(notes):
             yield start, end - start, high if r % 2 else m, b, j, bool(r or join)
 
 
+def unloaded_compliance():
+    """Reference lip load, micrometres of static closure per pascal."""
+    with REED.open() as source:
+        next(source)  # description format
+        rows = {row["key"]: row for row in csv.DictReader(source, delimiter="\t")}
+    gap = rows["reed.rest_opening_m"]
+    pressure = rows["reed.closing_pressure_pa"]
+    assert gap["unit"] == "m" and pressure["unit"] == "Pa"
+    return 1e6 * float(gap["value"]) / float(pressure["value"])
+
+
 def gestures(notes, seconds, cantabile=False):
     result = []
     clock = 0
     track = list(events(notes))
+    opening_per_pa = unloaded_compliance() / 0.46 if cantabile else 0
+    shading = {63: " 17 0.61", 64: " 16 0.586"}
+    if not cantabile:
+        shading.update({62: " 18 0.55", 70: " 8 0.53"})
 
     def until(t, k, p, g, u, f, shade=""):
         nonlocal clock
@@ -381,15 +397,18 @@ def gestures(notes, seconds, cantabile=False):
         if m == 71 and track[i][5]:
             k, p, g, z = 7689344, 6040, 330, 0
         if cantabile:
-            # Keep the lower joint speaking through a slow slur. Relax the
-            # bite on E above the staff, especially on its first attack.
-            if j == 3 and m == 69:
-                g -= 13
+            # Leave hole 19 clear on the normal low D fingering. On
+            # B-flat use the fork without hole 10, leaving 9 fully open.
+            if m == 62:
+                k, z = 7602176, 0
+            if m == 70:
+                k = 7697664
             if m == 76 and j in (1, 3):
                 g += 12
         arc = mark(j, b, 2) - 0.5
         power = 1 + 0.20 * arc
-        return k, p * power, g * (1 + 0.13 * arc), z
+        gap = 296 if cantabile and m == 62 else g * (1 + 0.13 * arc)
+        return k, p * power, gap, z
 
     def lead(i):
         t, _, m, _, _, joined = track[i]
@@ -399,6 +418,13 @@ def gestures(notes, seconds, cantabile=False):
 
     for i, (t, d, m, b, j, join) in enumerate(track):
         k, p, g, z = position(i)
+        span = d / RATE
+        # On A, B-flat and sustained C the old lip motion excited competing
+        # registers. The player aims for 46% of static closure under the
+        # applied wind. No feedback from the sounding note.
+        yield_lips = cantabile and (m in (69, 70) or (m == 72 and span > 0.4))
+        if yield_lips:
+            g, z = opening_per_pa * round(p), 0
         end = t + d
         rest = i + 1 == len(track) or track[i + 1][0] > end
         stop = end if rest else end - lead(i + 1)
@@ -406,16 +432,20 @@ def gestures(notes, seconds, cantabile=False):
         touch = 0.70 if lead_frames == 6000 or m <= 65 else 0.44 if j in (2, 4) else 0.22
         if m in (65, 67) and j == 2:
             touch = 0.70
+        fermata = cantabile and m == 93
+        if fermata:
+            touch, z = 0.34, 2.10
         if t - lead_frames > clock:
             until(t - lead_frames, k, 0, g, z, 0)
         until(t, k, p, g, z, 0 if join else touch)
         # Shape a pressure arch across the sustain and let vibrato grow from it.
-        span = d / RATE
         other = position(i + 1) if not rest else None
+        singing = cantabile and j in (1, 3) and span > 0.4 and m in (69, 76, 88, 93)
+        prepare_leap = cantabile and m == 88 and not rest and track[i + 1][2] == 93
+        support = z
         for f in range(t, stop, 240):
             v = (f - t) / d
             cycles = (4.85 + 0.36 * v) * (f - t) / RATE
-            singing = cantabile and j in (1, 3) and span > 0.4 and m in (69, 76, 88, 93)
             if singing:
                 # Carry the breath pulse across finger changes. Let its rate
                 # drift with the phrase rather than retriggering at each key.
@@ -451,13 +481,13 @@ def gestures(notes, seconds, cantabile=False):
                 # The lips yield slightly as the breath rises. Opening and
                 # support are separately slew-limited in the native voice.
                 depth = 1 if m >= 88 else 0.55
-                z = 2.17 + 0.22 * pulse if m == 93 else max(0, position(i)[3] - 0.16 * depth * pulse)
+                z = max(0, support - 0.16 * depth * pulse)
                 target *= 1 + 0.012 * depth * pulse
                 opening *= 1 + 0.025 * depth * pulse
             elif span > 0.4:
                 depth = 1 if m in (69, 88, 93) else 0.4
                 if m != 65:
-                    z = max(0, min(2.5, position(i)[3] + 0.12 * depth * pulse))
+                    z = max(0, min(2.5, support + 0.12 * depth * pulse))
                 target *= 1 + 0.035 * depth * pulse
                 opening *= 1 - 0.05 * depth * pulse
             if rest:
@@ -466,19 +496,37 @@ def gestures(notes, seconds, cantabile=False):
                 dp = 0 if j == 3 and m == 65 and span > 0.43 else other[1] - target
                 ahead = max(0.024, abs(dp) / (29000 if dp < 0 else 79000))
                 target += dp * max(0, 1 - (end - f) / (RATE * ahead))
+            if yield_lips:
+                # Yield with the breath pulse, but stop closing the jaw
+                # when the air falls away at the end of the phrase.
+                opening = opening_per_pa * round(max(target, 0.85 * p))
+                z = 0
+            elif cantabile and m == 62:
+                opening, z = g, 0
+            tongue = 0
+            if prepare_leap:
+                # Let go of the high E before the final leap in the Allemande.
+                target *= 1 - 0.24 * max(0, min(1, (0.155 - (end - f) / RATE) / 0.14))
+            if fermata:
+                # Park leaves daylight between E and A. Hold the reed with
+                # the tongue, then roll the lip forward as the breath rises.
+                # This modulates the player's input, never the bore pressure.
+                elapsed = (f - t) / RATE
+                tongue = touch if elapsed < 0.16 else 0
+                envelope = min(elapsed / 0.75, 1, (span - elapsed) / 0.5)
+                roll = math.sin(math.tau * (4.6 + 0.21 * elapsed) * elapsed) * envelope
+                z = 2.1 + 0.37 * roll
+                opening = FINGER[m][2] * (1 + 0.09 * roll)
+                target = min(12000, target * (0.96 + 0.08 * roll))
+                target *= 1 - 0.25 * max(0, min(1, (elapsed - 1.675) / 0.5))
             # Sound the low notes with the key clear, then shade the open
             # hole. Limit the actuator stroke, leaving travel to the solver.
             shade = ""
             if f - t > RATE * (0.021 if m == 64 and join else 0.075 if m == 64 else 0.045):
-                shade = {
-                    62: " 18 0.55",
-                    63: " 17 0.61",
-                    64: " 16 0.586",
-                    70: " 8 0.53",
-                }.get(m, "")
+                shade = shading.get(m, "")
                 if m == 71 and join:
                     shade = " 7 0.75"
-            until(min(stop, f + 240), k, target, opening, z, 0, shade)
+            until(min(stop, f + 240), k, target, opening, z, tongue, shade)
     until(seconds * RATE, k, 0, g, z, 0)
     return "".join(result).encode()
 

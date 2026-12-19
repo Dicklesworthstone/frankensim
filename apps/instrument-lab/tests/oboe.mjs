@@ -510,6 +510,49 @@ try {
           Math.fround(secondReading.readFloatLE(4 * (mic * 48000 + 28800 + i)) / 20)));
       }
       console.log("PASS Cantabile clock and stereo microphones");
+      await page.selectOption("#room", { index: 0 });
+      await page.waitForFunction(() => !document.querySelector("#load").textContent);
+      const start = index.dances[2][1] / 48000;
+      const phrasePage = Math.floor(start / index.step);
+      for (const [take, id, dir] of [[index, 0, folder], [alt, 4, line]]) {
+        const n = await page.evaluate(() => buffers.length);
+        await page.click('[data-phrase="' + id + '"]');
+        await page.waitForFunction((i) => buffers.length > i, n);
+        const [offset, pcm] = await page.evaluate((i) => [
+          buffers[i].args[1],
+          Array.from(buffers[i].samples.slice(86400, 93600)),
+        ], n);
+        assert.equal(offset, start - phrasePage * index.step);
+        assert.equal(await page.getAttribute('[data-mode="tone"]', "aria-pressed"), "true");
+        const hash = take.takes[0].pages[phrasePage];
+        const phrase = gunzipSync(readFileSync(resolve(dir, "pages", hash + ".bin")));
+        // G3. Late in the same A (309.80–309.95 s), over the keys.
+        // The low component should survive even as the pressure recedes.
+        assert.deepEqual(pcm, Array.from({ length: 7200 }, (_, i) =>
+          Math.fround(phrase.readFloatLE(4 * (stride + 38400 + i)) / 20)));
+        const windowed = pcm.map((v, i) => v * (1 - Math.cos(2 * Math.PI * i / (pcm.length - 1))) / 2);
+        const band = (lo, hi) => {
+          let power = 0;
+          for (let k = lo; k < hi; k++) {
+            const c = 2 * Math.cos(2 * Math.PI * k / pcm.length);
+            let u = 0, v = 0;
+            for (const sample of windowed) {
+              const next = sample + c * u - v;
+              v = u;
+              u = next;
+            }
+            power += u * u + v * v - c * u * v;
+          }
+          return power;
+        };
+        // 6⅔ Hz bins around the fundamental and octave. This only tests
+        // the change of register balance at this seat, not realism.
+        const low = band(60, 74), octave = band(120, 146);
+        assert(low > 0 && octave > 0);
+        assert(id === 4 ? low > octave : low < octave, "Unexpected A4 balance for take " + id);
+        await page.click("#play");
+      }
+      console.log("PASS both Sarabande gestures at the same frame and seat");
     }
     console.log("PASS single native steps and the loading peak before minimum aperture");
     console.log("PASS matching score time, 3 reed measurements, contact, gold and foil stereo samples");

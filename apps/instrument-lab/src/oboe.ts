@@ -847,11 +847,27 @@ function setRepeat(on: boolean) {
 function jumpBar(i: number) {
   void start(bars[Math.max(0, Math.min(bars.length - 1, i))]!.start, running());
 }
+function playPassage(at: number, camera: string, scopeName: string, player = gas) {
+  setRepeat(false);
+  speed.value = "1";
+  choose(camera);
+  scope(scopeName);
+  zoomScore(true);
+  alternate(false, player, at, true);
+  play.focus({ preventScroll: true });
+  el("choices").scrollIntoView({ block: "start" });
+}
 function init() {
   if (hasCantabile) {
     document.querySelector<HTMLButtonElement>('[data-gas="4"]')!.hidden = false;
     buttons("gas").forEach((b) => pressed(b, Number(b.dataset.gas) === gas));
     el("lineGuide").hidden = false;
+    buttons("phrase").forEach((b) => {
+      b.onclick = () => {
+        comparing = false;
+        playPassage(dances[2]![1] / rate, "reed", "tone", Number(b.dataset.phrase));
+      };
+    });
     el<HTMLSelectElement>("nativeTake").add(new Option("Wet cane · Cantabile"));
   }
   if (takes.every((take) => take.tip)) {
@@ -1163,16 +1179,7 @@ function init() {
       reference = document.createElement("a");
     listen.textContent = "▶ " + stamp(at);
     listen.setAttribute("aria-label", "Play " + title);
-    listen.onclick = () => {
-      setRepeat(false);
-      speed.value = "1";
-      choose(camera);
-      scope(scopeName);
-      zoomScore(true);
-      alternate(false, gas, at, true);
-      play.focus({ preventScroll: true });
-      el("choices").scrollIntoView({ block: "start" });
-    };
+    listen.onclick = () => playPassage(at, camera, scopeName);
     reference.href = "https://www.youtube.com/watch?v=yBP2V7-Uuw8&t=" + source + "s";
     reference.textContent = "Park " + stamp(source) + " ↗";
     reference.setAttribute("aria-label", "Open Park’s performance of " + title);
