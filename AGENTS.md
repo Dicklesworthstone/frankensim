@@ -534,9 +534,9 @@ If you need to violate this, stop and redesign the API.
 
 ## Workspace Map
 
-As of 2026-12-18:
+As of 2026-12-19:
 
-- `crates/` holds 170 flat `fs-*` crates (165 in the native workspace, 5
+- `crates/` holds 171 flat `fs-*` crates (165 in the native workspace, 6
   standalone workspaces). Each declares its layer in
   `[package.metadata.frankensim] layer` in its `Cargo.toml` (L0 to L6, plus
   `UTIL` and `TOOL`); `cargo run -p xtask -- check-layers` enforces the
