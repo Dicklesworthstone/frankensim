@@ -229,8 +229,13 @@ fn golden_digest() {
     // lift change the trim carried into tick zero. Settling gates are unchanged.
     // Golden bump 2026-11-03: accepted-circulation continuation changes trim
     // roundoff carried into tick zero. The same 57-tick settling closure passes.
+    // Golden bump 2026-12-19 (frankensim-bcvgd): reconciles post-Nov-3 aircraft
+    // physics + det::hypot routing (a067518451, missed when aircraft/augmented/
+    // simloop batteries were re-pinned) and fs-ga's det::no_fma::sin_cos +
+    // division-free Quat::rotate_unit (fe4fe836f8). Verified bit-identical in
+    // debug and release on aarch64; all 7 settling/closure gates pass unchanged.
     assert_eq!(
-        t0.digest, "67e366e0454484616d236ec865d537b8dc2b71472ea0f7ff15c06cbde920aaf5",
+        t0.digest, "0b63789a2cf7696aa632f5fece9f62b2c9f040584113f1c5b4ff911e5c05d5e9",
         "tick-0 golden moved — determinism regression or an intentional \
          closure change requiring the golden-bump protocol"
     );

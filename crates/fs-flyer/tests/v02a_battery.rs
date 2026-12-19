@@ -251,12 +251,19 @@ fn v02a_golden_digest() {
     // Golden bump 2026-11-03: accepted-circulation continuation changes trim
     // roundoff and its linearization. Only the measured x86_64 pin changes;
     // doubling-time and derivative checks retain their physical bounds.
+    // Golden bump 2026-12-19 (frankensim-bcvgd): native aarch64 remeasurement
+    // of the not(x86_64) pin (unbumped since 2026-10-31) after the 2026-11-03
+    // coupled-aero fixes, 2026-11-29 det::hypot + post-Nov-3 physics
+    // (a067518451), and 2026-12-11 fs-ga det::no_fma::sin_cos / rotate_unit
+    // (fe4fe836f8). Verified bit-identical in debug and release on aarch64
+    // (t2 = 0.5748879028364831 s; all 6 physical/derivative gates pass);
+    // x86_64 pin awaits native x86_64 remeasurement.
     #[cfg(target_arch = "x86_64")]
     const EXPECTED_DIGEST: &str =
         "37ed9c761ca8746db8dfddbdbd973dad73b1061d7c2a9f6aab6922f90ee832d4";
     #[cfg(not(target_arch = "x86_64"))]
     const EXPECTED_DIGEST: &str =
-        "61e99ada8f4afecc337b219955bc557bf22f9a5358f440091e4417f3ee1fae1c";
+        "5d431ace238647d34ca6c204a09b6b5d070a1920ca418ddab1ad7772c177c427";
     assert_eq!(
         digest, EXPECTED_DIGEST,
         "V-02a pole golden moved — determinism regression or an \

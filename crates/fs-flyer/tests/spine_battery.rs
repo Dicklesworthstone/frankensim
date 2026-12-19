@@ -458,8 +458,14 @@ fn trajectory_golden() {
     jlog("golden", &format!("\"digest\":\"{last}\""));
     // Remeasured after correcting the angular-load endpoint predictor.
     // Independent drag/order tests above justify this same-ISA sentinel.
+    // Golden bump 2026-12-19 (frankensim-bcvgd): fs-ga commit fe4fe836f8
+    // switched So3::exp from det::sin/cos to cross-ISA det::no_fma::sin_cos
+    // and Quat::rotate_unit to the division-free MuJoCo 7c363f6 form, invoked
+    // every tick by fs_time::lie::free::rigid_body_step inside rigid_spine.
+    // Verified bit-identical in debug and release on aarch64; all 11 physical
+    // and order-of-accuracy gates above pass unchanged.
     assert_eq!(
-        last, "454fa8c879bd182d9910472eb728aa95da7ab3a9b5502afa7d379a20137e0a5a",
+        last, "3962bf497e45425957809062c83c842e6dae42fb898494e3a347cd6b7397243d",
         "spine trajectory digest moved — determinism regression or an \
          intentional integrator change requiring the golden-bump protocol"
     );
