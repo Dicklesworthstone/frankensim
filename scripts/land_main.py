@@ -147,11 +147,16 @@ def commit_derived(lane, tip, name, trailer):
     logs = new_logs(lane, tip)
     try:
         count_tests(tree)
-        git("add", *DERIVED, cwd=tree)
+        if git("status", "--porcelain", cwd=tree):
+            # The manifest pins the files of the checkout's HEAD commit, so the new counts must be committed there first.
+            git("add", *DERIVED, cwd=tree)
+            author = ("-c", "user.name=land_main", "-c", "user.email=land_main@localhost")
+            counted = git(*author, "commit-tree", git("write-tree", cwd=tree).strip(), "-p", tip, "-m", "test counts", cwd=tree)
+            git("checkout", "-q", "--detach", counted.strip(), cwd=tree)
         for check in POLICY:
             xtask(tree, logs, f"check-{check}")
         xtask(tree, logs, "generate-source-manifest")
-        changed = git("diff", "--name-only", "HEAD", cwd=tree).split()
+        changed = git("diff", "--name-only", tip, cwd=tree).split()
         if not set(changed) <= set(DERIVED):
             raise Refused(f"generate-source-manifest changed other files: {changed}")
         contents = {path: (tree / path).read_bytes() for path in changed}
