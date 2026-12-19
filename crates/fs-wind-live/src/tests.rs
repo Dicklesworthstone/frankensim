@@ -3,6 +3,70 @@ use profile::fingering;
 use std::f64::consts::TAU;
 
 #[test]
+fn g0_mould_and_soaked_strip_are_independent() {
+    let original = profile::CONSERVATOIRE_WET.lower(false);
+    let cast = profile::CONSERVATOIRE_CAST.lower(false);
+    let soaked = profile::CONSERVATOIRE_SOAKED.lower(false);
+    assert_eq!(cast.reed, original.reed);
+    assert_eq!(original.oval_loss(0.), None);
+    assert_eq!(cast.oval_loss(0.051), None);
+    let (wall, dc) = cast.oval_loss(0.).unwrap();
+    // Independent bounds for an ellipse of area 2.5 mm² and major
+    // diameter 6.5 mm. Perimeter lies between 4a and 4(a+b).
+    let a = 3.25;
+    let b = 2.5 / (0.5 * TAU * a);
+    let perimeter = (wall * 2. * TAU * 2.5).sqrt();
+    assert!(4. * a < perimeter && perimeter < 4. * (a + b));
+    assert!((dc - (a * a + b * b) / (2. * a * b)).abs() < 1e-12);
+    assert_ne!(cast.integrals(0., 0.072), original.integrals(0., 0.072));
+    for p in [&cast, &soaked] {
+        assert_eq!(p.length, original.length);
+        assert_eq!(p.pieces.len(), 30);
+        assert_eq!(
+            p.integrals(0.072, p.length),
+            original.integrals(0.072, p.length)
+        );
+        let shoulder = p.pieces[9];
+        assert!((shoulder.x1 - 0.028).abs() < 1e-14);
+        for (r, area) in [(shoulder.r0, 6.6), (shoulder.r1, 4.)] {
+            assert!((0.5 * TAU * r * r * 1e6 - area).abs() < 1e-12);
+        }
+    }
+    let ratio = (1406.77 * 5.82 / 8.5 + 3187.32) / (1406.77 + 3187.32);
+    let added = 0.5 * 3.2131e-6 * (1078. / 880. - 1.);
+    let check = |a: &[f64], b: &[f64]| {
+        assert!((b[0] / a[0] - ratio).abs() < 1e-12);
+        assert!((b[1] - a[1] - added).abs() < 1e-16);
+        assert!((b[2] / a[2] - ratio).abs() < 1e-12);
+        assert!(b[3] > 0. && b[3] < a[3]);
+    };
+    check(&cast.reed[2..6], &soaked.reed[2..6]);
+    check(&cast.pinched.unwrap()[1..], &soaked.pinched.unwrap()[1..]);
+}
+
+#[cfg(feature = "fine-grid")]
+#[test]
+fn g3_soaked_reed_holds_the_lower_register() {
+    let tone = sustain(
+        Setup {
+            description: profile::CONSERVATOIRE_SOAKED,
+            tapered_reed: false,
+            separated_jet: true,
+            side_loss: true,
+            ..Setup::default()
+        },
+        7697408,
+        5400.,
+        0.000314,
+    );
+    let inlet: Vec<_> = tone[14400..].iter().map(|s| s.inlet).collect();
+    let fundamental = peak(&inlet, 400, 480);
+    assert!((430.0..455.0).contains(&fundamental), "{fundamental}");
+    assert!(amplitude(&inlet, fundamental) > 1000.);
+    assert!(amplitude(&inlet, fundamental) > amplitude(&inlet, 2. * fundamental));
+}
+
+#[test]
 fn g3_double_reed_material_and_recut() {
     let cane = profile::CONSERVATOIRE_WET.lower(false);
     let metal = profile::CONSERVATOIRE_GOLD.lower(false);

@@ -978,6 +978,9 @@ impl Column {
             let volume = profile.integrals(x - 0.5 * dx, x + 0.5 * dx).0;
             let span = if i == 0 || i == cells { 0.5 * dx } else { dx };
             let r = (volume / (PI * span)).sqrt();
+            // Keep the actual volume. Only the wall diffusion time
+            // changes when the section is flattened.
+            let r = profile.oval_loss(x).map_or(r, |(wall, _)| r / wall.sqrt());
             nodes.push(Storage::shunt(volume / air.bulk, r, air, dt, 1.0));
         }
         for (i, extra) in series.into_iter().enumerate() {
@@ -987,6 +990,19 @@ impl Column {
             let r = (v / (PI * dx)).sqrt();
             let inertance = air.density * inv + extra;
             assert!(inertance > 0.0);
+            if let Some((wall, dc)) = profile.oval_loss(x + 0.5 * dx) {
+                let wetted = air.density * inv / inertance;
+                let inv_tau = air.nu / (r * r);
+                edges.push(Storage::new(
+                    inertance,
+                    dt,
+                    &spectrum::SERIES,
+                    inv_tau * wall,
+                    wetted / 3.,
+                    8. * wetted * inv_tau * dc,
+                ));
+                continue;
+            }
             edges.push(Storage::series(
                 inertance,
                 r,

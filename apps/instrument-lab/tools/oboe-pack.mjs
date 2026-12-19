@@ -11,7 +11,7 @@ import { concertPitches, frequency } from "./oboe-pitch.mjs";
 
 const [folder, receiver] = process.argv.slice(2, 4).map((path) => resolve(path));
 const variant = process.argv[4];
-assert(!variant || ["gold", "foil", "cantabile"].includes(variant));
+assert(!variant || ["gold", "foil", "cantabile", "cast", "soaked"].includes(variant));
 const rate = 48000,
   step = 4,
   fs = 20,
@@ -98,18 +98,20 @@ async function pack(gas, commands, seconds, study = false) {
     t += frames;
   }
   assert.equal(t, seconds * rate);
-  assert.equal(statSync(file).size, 420 + seconds * secondBytes);
+  const kind = study ? 0 : ["breath", "dry", "gold", "foil", "cast", "soaked"].indexOf(gas);
+  const stations = kind >= 4 ? 31 : 17;
+  const headerBytes = 8 + 4 * (stations * 2 + 23 * 3);
+  assert.equal(statSync(file).size, headerBytes + seconds * secondBytes);
   assert.equal(statSync(flux).size, seconds * rate * 24 * 4);
   const raw = openSync(file, "r"),
     sources = openSync(flux, "r");
-  const header = read(raw, 420);
+  const header = read(raw, headerBytes);
   assert.equal(header.subarray(0, 4).toString(), "DBR2");
-  const kind = study ? 0 : ["breath", "dry", "gold", "foil"].indexOf(gas);
-  assert.deepEqual([...header.subarray(4, 8)], [kind, 17, 23, 64]);
+  assert.deepEqual([...header.subarray(4, 8)], [kind, stations, 23, 64]);
   let offset = 8;
   const rows = (n, m) =>
     Array.from({ length: n }, () => Array.from({ length: m }, () => header.readFloatLE((offset += 4) - 4)));
-  const card = { bore: rows(17, 2), holes: rows(23, 3) };
+  const card = { bore: rows(stations, 2), holes: rows(23, 3) };
   geometry ??= card;
   assert.deepEqual(geometry, card);
   // Recompute from the actual volume histories, never import a separate track.

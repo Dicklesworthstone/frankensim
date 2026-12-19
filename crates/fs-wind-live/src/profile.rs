@@ -32,31 +32,70 @@ pub const CONSERVATOIRE_WET: Description = Description {
     ..CONSERVATOIRE
 };
 
+/// Substitute the measured channel up to the cork, keeping the same
+/// blades, body, fingering and gas. Hybrid specimen for a controlled trial.
+pub const CONSERVATOIRE_CAST: Description = Description {
+    channel: &REED_MOULD,
+    ..CONSERVATOIRE_WET
+};
+
+/// Same shaped channel, with the axial bending and mass of soaked cane.
+pub const CONSERVATOIRE_SOAKED: Description = Description {
+    stock: Some(BladeStock::Soaked),
+    ..CONSERVATOIRE_CAST
+};
+
+// Almeida, Vergez & Caussé (2007), https://arxiv.org/abs/physics/0607011
+// Fig. 14, approximate readings of the bottom trace (mm, mm²). Section
+// IV B gives the 4 mm² constriction at 28 mm. Preserve the shoulder over
+// a short frustum. Join the last reading to the authored 72 mm socket.
+const REED_MOULD: [(f64, f64); 17] = [
+    (0., 2.5),
+    (2.5, 2.8),
+    (3., 2.5),
+    (5., 3.4),
+    (10., 4.4),
+    (15., 4.6),
+    (18., 5.5),
+    (23., 6.3),
+    (25., 5.9),
+    (27.5, 6.6),
+    (28., 4.),
+    (34., 4.9),
+    (42., 6.5),
+    (50., 8.7),
+    (60., 11.2),
+    (65., 12.8),
+    (69., 14.3),
+];
+
 /// Same playing geometry and air. Only the blade pair is compliant in
 /// this model. A rigid barrel or key cannot distinguish wall materials.
 pub const CONSERVATOIRE_GOLD: Description = Description {
-    alloy: Some(MetalCut::Original),
+    stock: Some(BladeStock::Gold),
     ..CONSERVATOIRE_WET
 };
 
 /// Redesign only the blade section to recover the cane's moving mass
 /// and static compliance. Internal loss and the jet path still change.
 pub const CONSERVATOIRE_FOIL: Description = Description {
-    alloy: Some(MetalCut::Foil),
+    stock: Some(BladeStock::Foil),
     ..CONSERVATOIRE_WET
 };
 
 #[derive(Clone, Copy)]
-enum MetalCut {
-    Original,
+enum BladeStock {
+    Gold,
     Foil,
+    Soaked,
 }
 
 /// An immutable performance with optional lattice or chimney measurements.
 /// All variants use the same hole numbering and fingering chart.
 #[derive(Clone, Copy)]
 pub struct Description {
-    alloy: Option<MetalCut>,
+    stock: Option<BladeStock>,
+    channel: &'static [(f64, f64)],
     edge: [f64; 2],
     performance: &'static str,
     lattice: Option<&'static str>,
@@ -66,7 +105,8 @@ pub struct Description {
 }
 
 pub const ORIGINAL: Description = Description {
-    alloy: None,
+    stock: None,
+    channel: &[],
     edge: [0.; 2],
     performance: CARD,
     lattice: None,
@@ -201,6 +241,7 @@ impl Gas {
 }
 
 pub struct Profile {
+    mould: bool,
     pub(crate) edge: [f64; 2],
     /// Active prefix of the fixed-capacity gesture and receiver arrays.
     pub ports: usize,
@@ -280,7 +321,21 @@ impl Description {
                 next("bore", "station-", "diameter") / 2.,
             )
         });
-        let pieces: Vec<_> = stations
+        // Integrate the equivalent-area sections at the original stations,
+        // including the sub-cell step into the staple. No resampling to dx.
+        let hybrid;
+        let contour = if self.channel.is_empty() {
+            &stations[..]
+        } else {
+            hybrid = self
+                .channel
+                .iter()
+                .map(|&(mm, area)| (mm * 1e-3, (area / PI).sqrt() * 1e-3))
+                .chain(stations.iter().copied().filter(|&(x, _)| x >= 0.072))
+                .collect::<Vec<_>>();
+            &hybrid[..]
+        };
+        let pieces: Vec<_> = contour
             .windows(2)
             .map(|w| {
                 let [(x0, r0), (x1, r1)] = [w[0], w[1]];
@@ -341,6 +396,7 @@ impl Description {
         // the reaction equals the static closing load.
         let force = k * rest;
         let mut pair = Profile {
+            mould: !self.channel.is_empty(),
             edge: self.edge,
             pieces,
             ports,
@@ -384,7 +440,7 @@ impl Description {
             // The beam is never used for a symmetric pair.
             blade: crate::Blade::reference(26e-6),
         };
-        if let Some(card) = self.alloy {
+        if let Some(card) = self.stock {
             pair.substitute_blades(card);
         }
         pair
@@ -510,6 +566,7 @@ impl Description {
             edge: self.edge,
             ports: HOLES,
             recovery: None,
+            mould: false,
             pinched: None,
             pieces,
             holes: holes.try_into().unwrap(),
@@ -543,11 +600,43 @@ impl Description {
 }
 
 impl Profile {
+    // Width readings (mm) from the dashed trace in the same mould as
+    // REED_MOULD. Beyond 50 mm height and width coincide on the plot.
+    pub(crate) fn oval_loss(&self, x: f64) -> Option<(f64, f64)> {
+        if !self.mould {
+            return None;
+        }
+        const WIDTH: [f64; 14] = [
+            6.5, 6.5, 6.5, 6.5, 6.5, 6.0, 5.7, 4.8, 4., 3.6, 2.8, 3., 3.2, 3.4,
+        ];
+        let i = self
+            .pieces
+            .iter()
+            .take(WIDTH.len() - 1)
+            .position(|p| x < p.x1)?;
+        let p = self.pieces[i];
+        let a = 0.0005 * (WIDTH[i] + (WIDTH[i + 1] - WIDTH[i]) * (x - p.x0) / (p.x1 - p.x0));
+        let b = p.radius(x).powi(2) / a;
+        // Leading boundary layer scales as perimeter/area. Average the
+        // elliptic arc element on one quadrant at construction, then
+        // square the ratio for the inverse radial diffusion time.
+        let mean = (0..32)
+            .map(|j| {
+                let (s, c) = (PI * (j as f64 + 0.5) / 64.).sin_cos();
+                (a * s).hypot(b * c)
+            })
+            .sum::<f64>()
+            / 32.;
+        // Steady resistance follows from the parabolic Poiseuille
+        // solution 1 - (y/a)^2 - (z/b)^2, giving 4ν(a⁻² + b⁻²).
+        Some((mean * mean / (a * b), 0.5 * (a / b + b / a)))
+    }
+
     /// G3. The axial bending term scales with E longitudinal,
     /// the curved shell term with E transverse. Preserve lip mass and viscous
     /// resistance (the cane card attributes 0.04 of zeta to the material),
     /// the tongue force, the projected area and the wet contact law.
-    fn substitute_blades(&mut self, cut: MetalCut) {
+    fn substitute_blades(&mut self, cut: BladeStock) {
         let cane = include_str!(
             "../../../data/instruments/geometry/oboe-conservatoire-loree-authored-v1/reed-blade-derivation.tsv"
         );
@@ -562,31 +651,49 @@ impl Profile {
                 })
                 .expect("blade mechanics card")
         };
-        let scalar = |key, units| {
-            use crate::blade::alloy;
-            alloy::scalar(alloy::CARD, key, units).expect("alloy scalar and units")
-        };
-        let e = scalar("young", "Pa");
+        use crate::blade::alloy;
         let bend = reference("k_bend_single");
         let arch = reference("k_shell_single");
+        let bare = 0.5 * reference("m_blade_eff_bare");
+        if matches!(cut, BladeStock::Soaked) {
+            // Obataya (1999), untreated strips after a week in water. No
+            // transverse modulus in this experiment. Keep the arch term
+            // and its loss, weighting the two losses by stored energy.
+            let wet = include_str!(
+                "../../../data/matdb/seed-v1/cane-arundo-wetdry-obataya-jws1999/properties.tsv"
+            );
+            let scalar =
+                |key, units| alloy::scalar(wet, key, units).expect("wet cane scalar and units");
+            let axial = bend * scalar("e-l-untreated-wet", "Pa") / reference("E_L_wet");
+            let density = scalar("density-untreated-wet", "kg/m^3") / reference("rho_wet");
+            let eta = scalar("eta-l-untreated-wet", "1");
+            let loss = (eta * axial + 2. * 0.04 * arch) / (axial + arch);
+            self.load_blades((axial + arch) / (bend + arch), bare * (density - 1.), loss);
+            return;
+        }
+        let scalar =
+            |key, units| alloy::scalar(alloy::CARD, key, units).expect("alloy scalar and units");
+        let e = scalar("young", "Pa");
         let density = scalar("density", "kg/m^3") / reference("rho_wet");
         let b = bend / reference("E_L_wet");
         let a = arch / reference("E_T_wet");
         // At thickness scale t and relative curvature c, axial rigidity
         // varies as t³, arch rigidity as t c². The foil holds rho*t and
         // the sum of both rigidities fixed. No musical observation enters.
-        let (t, c) = match cut {
-            MetalCut::Original => (1., 1.),
-            MetalCut::Foil => {
-                let t = density.recip();
-                let c = (((bend + arch) / e - b * t.powi(3)) / (a * t)).sqrt();
-                (t, c)
-            }
+        let (t, c) = if matches!(cut, BladeStock::Foil) {
+            let t = density.recip();
+            let c = (((bend + arch) / e - b * t.powi(3)) / (a * t)).sqrt();
+            (t, c)
+        } else {
+            (1., 1.)
         };
         let ratio = e * (b * t.powi(3) + a * t * c * c) / (bend + arch);
-        let added = 0.5 * reference("m_blade_eff_bare") * (density * t - 1.);
+        let added = bare * (density * t - 1.);
         self.slit *= t;
-        let loss = scalar("loss", "1");
+        self.load_blades(ratio, added, scalar("loss", "1"));
+    }
+
+    fn load_blades(&mut self, ratio: f64, added: f64, loss: f64) {
         let replace = |p: &mut [f64]| {
             let [closing, m, k, z] = p else {
                 unreachable!()

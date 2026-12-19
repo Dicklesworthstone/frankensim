@@ -21,7 +21,7 @@ fn main() -> io::Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.len() != 3 || CELLS != 304 {
         return Err(io::Error::other(
-            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil NEW_FILE < gestures",
+            "cargo run --features fine-grid --example partita -- breath|dry|gold|foil|cast|soaked NEW_FILE < gestures",
         ));
     }
     let (variant, description) = match args[1].as_str() {
@@ -29,7 +29,13 @@ fn main() -> io::Result<()> {
         "dry" => (1, profile::CONSERVATOIRE_WET),
         "gold" => (2, profile::CONSERVATOIRE_GOLD),
         "foil" => (3, profile::CONSERVATOIRE_FOIL),
-        _ => return Err(io::Error::other("expected breath, dry, gold or foil")),
+        "cast" => (4, profile::CONSERVATOIRE_CAST),
+        "soaked" => (5, profile::CONSERVATOIRE_SOAKED),
+        _ => {
+            return Err(io::Error::other(
+                "expected breath, dry, gold, foil, cast or soaked",
+            ));
+        }
     };
     let mut voice = Voice::new(Setup {
         description,
@@ -47,7 +53,8 @@ fn main() -> io::Result<()> {
     voice.observe_outlets();
     let p = &voice.geometry;
     out.write_all(b"DBR2")?;
-    out.write_all(&[variant, 17, 23, 64])?;
+    let stations = u8::try_from(p.pieces.len() + 1).map_err(io::Error::other)?;
+    out.write_all(&[variant, stations, 23, 64])?;
     write_row(&mut out, &[0., p.pieces[0].r0 * 2.])?;
     for f in &p.pieces {
         write_row(&mut out, &[f.x1, 2. * f.r1])?;

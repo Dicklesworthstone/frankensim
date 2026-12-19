@@ -214,6 +214,20 @@ same rate as between the card endpoints. An optional fractional key
 stroke goes through the same travel law as a full stroke. Each subsequent
 gesture clears that limit.
 
+`CONSERVATOIRE_CAST` replaces the first 69 mm of the wet profile with
+approximate area and width readings from the [Almeida, Vergez & Caussé
+mould, Fig. 14](https://arxiv.org/pdf/physics/0607011#page=9). The last
+station joins the authored socket at 72 mm. The air stores the actual
+frustum volume. An ellipse of equal area and observed width determines
+steady viscous drag and the boundary layer perimeter. Between those
+limits the scaled circular diffusion spectrum is an approximation.
+`CONSERVATOIRE_SOAKED` also substitutes density, longitudinal modulus
+and axial loss from the Obataya soaked strip card. The arch retains
+its transverse modulus and loss. Lip mass and resistance are unchanged.
+G0 checks the section limits. G3 compares the isolated changes and a
+sounding A. This combines different specimens and estimates. Neither
+profile represents measurements on a complete playing oboe.
+
 The two optional metal cuts use the PX 0314 material card. Their
 projected mass replaces only the bare cane contribution. The lip mass
 and lip resistance remain, as do the effective pressure area and imposed
