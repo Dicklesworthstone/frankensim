@@ -49,35 +49,35 @@ const breath = [
   [7310,2140],[7480,2080],[7900,1960],[8190,2300],[8910,2960],
   [9440,2730],[9910,2480],[10480,2010],[10850,1870],[11100,1900],[11500,1960],
   [12080,2380],[12600,2180],[13350,1910],[13570,1740],[13790,2260],[14440,2420],[15170,2700],
-  [15850,2360],[16300,2440],[16900,2060],[17260,1620],[17480,0],[17600,0],[17950,1880],
+  [15850,2360],[16500,2440],[17000,2260],[17330,1790],[17500,0],[17600,0],[17930,1880],
   // Let the short D recede before the E. Keep air behind the tongue
   // through the change of fingering, then build into the high A.
-  [18170,2140],[18370,2130],[18450,2270],[19000,2730],[19300,2480],[19660,1480],
-  [19750,2200],[20070,2900],[20300,2600],[20600,3090],[20970,2370],
+  [18170,2140],[18360,2130],[18460,2270],[18950,2720],[19220,2550],[19420,1860],[19690,1480],
+  [19810,2200],[20130,2900],[20320,2600],[20615,3090],[20990,2370],
   [21250,3340],[21500,2840],[21960,2680],[22210,3140],[22580,3630],[22990,3080],[23250,2810],
   [23710,3110],[24220,3100],[24850,2710],[25350,2300],[25690,2220],[26200,1880],
-  [26600,2860],[27350,2680],[27740,2270],[28100,2670],[28450,2390],[29100,2060],[29700,1950],[30000,1810],[30250,1680],[30500,0],
-  [30900,0],[31300,1780],[31550,2240],[31800,2470],[31950,2180],[32220,2630],[32500,2270],
+  [26600,2860],[27350,2680],[27740,2280],[28100,2600],[28450,2380],[29100,2060],[29700,1940],[30100,1830],[30370,1690],[30580,0],
+  [30960,0],[31360,1780],[31610,2240],[31860,2470],[31980,2180],[32250,2630],[32500,2270],
   [32750,2000],[33250,1650],[33600,2340],[34020,2360],[34320,3050],
   [34740,2750],[35100,2210],[35450,2020],[35850,2280],[36550,2950],[37430,2350],[38100,1730],[38440,2030],
   [38900,2180],[39600,2610],[40600,2000],[40940,2440],[41450,2770],
   [42000,2270],[42430,2040],
   // Sustain the written tie into bar 9. Take air only after the
   // second swell, then play the three stentate notes in one breath.
-  [42750,2810],[43230,3180],[43640,2760],[43900,2750],[44680,2930],[45350,3490],
-  [45780,3480],[45930,2280],[46060,0],[46310,0],[46500,2400],
-  [46690,3290],[47000,2670],[47200,3510],[47560,2740],
+  [42800,3040],[43230,3350],[43660,2760],[43900,2520],[44800,1940],[45250,2080],[45680,2900],
+  [45880,3590],[45990,2300],[46120,0],[46370,0],[46560,2400],
+  [46750,3270],[47000,2720],[47230,2780],[47560,2580],
   [47840,3450],[48150,3710],[48330,2820],[48500,2660],
   [49100,2650],[49520,2840],[50000,2180],[50370,3190],[51200,2870],[52060,2400],
-  [52900,2130],[53500,1930],[53875,1750],[54030,1680],[54200,0],[54460,0],[54850,1890],[55080,2240],[55510,1920],
+  [52900,2120],[53500,1920],[53770,1740],[53860,1680],[54050,0],[54580,0],[54890,1890],[55080,2350],[55510,2110],
   [55780,2390],[56030,2070],[56450,2470],[56710,1940],[57000,2510],[57340,2480],
   [57760,2130],[58170,2040],[58580,1880],[58950,2080],[59660,2450],[59950,2710],
-  [60500,2500],[61300,2220],[62000,1910],[62470,1730],[62750,0],[62950,0],[63300,2240],[63560,2410],
+  [60500,2500],[61300,2220],[62000,1910],[62500,1740],[62800,0],[62990,0],[63345,2240],[63560,2410],
   [64100,2950],[64600,2830],[65150,3270],[65500,2670],[65950,2670],
   [66290,2900],[66800,3370],[67280,3510],[67560,3080],[68170,2860],[68640,2600],[68745,2780],[68850,2340],[69050,2200],[69330,2360],
   [69800,2010],[70320,2450],[70940,2610],[71600,2330],[72000,2140],[72650,2410],
   [73520,2110],[74200,1900],[74540,1830],[74830,1750],[75060,1900],[75650,2090],
-  [76350,2050],[76800,1940],[77400,1790],[77980,1670],[78300,1580],[78700,0],[82400,0],
+  [76350,2060],[76800,2020],[77400,1900],[78000,1820],[78400,1690],[78600,1570],[79000,0],[82400,0],
 ];
 // Keep small, fast fluctuations from real blowing at their recorded
 // cadence. Exclude attacks and releases. Never wrap a gesture in a note.
@@ -225,36 +225,38 @@ function opening(ms,notes) {
 // Keep one posture across the three Gs, including the two brushes.
 const lift=[
   [22030,22870,high],[42690,43640,ee],[45690,45870,ee],
-  [46590,48290,ee],[65820,67640,high],
+  [46650,48290,ee],[65820,67640,high],
 ];
 // Preparation times are separate from tongue clearance. The repeated
 // notes use contact lengths from P5 and P6 in MIPCAT. The brush forces
 // are performance estimates. No reset between notes.
-// Each pair is duration in ms and peak force in mN, in playing order.
-// The two strong brushes belong to the three Gs after the tied note.
-const touches=[
-  // B, F sharp, B, G, G
-  [37,12],[30,12],[42,7],[39,10],[43,24],
-  // G, E, E, D, D
-  [39,24],[38,15],[39,15],[41,15],[35,15],
-];
+// Keep a breath under each group. Give the sustained G a passing touch,
+// then lean on the first of the three stentate notes. Times in ms,
+// duration in ms and peak force in mN. Ties never get a tongue stroke.
+const touches=new Map([
+  [13615,[29,10]], [27885,[34,16]], [40720,[36,10]],
+  [43775,[22,5]], [47065,[24,6]], [47595,[22,5.5]],
+  [55575,[32,11]], [56090,[29,9]], [60000,[32,11]], [69905,[32,12]],
+]);
 export function controls(notes, release) {
   const events = [];
-  let previous, repeated=0;
+  let previous;
   for (const {frame, index, attack} of notes) {
     const onset = attack === "breath", same=previous===index;
-    const strong=onset || attack==="tongue";
+    const strong=onset || (attack==="tongue" && !same);
     if (onset || attack === "tenuto" || attack === "tongue") {
-      const touch=same && !onset ? touches[repeated++%touches.length] : undefined;
+      const touch=same && !onset ? touches.get(frame/48) : undefined;
       const duration=onset ? 180 : touch ? touch[0] : attack==="tongue"?35:17;
       // Separate only the accented notes. In portato, feather the blade
       // and keep blowing through the touch. The attacks share a breath.
-      const breathStart=onset && [19750,46500,54850].includes(frame/48);
+      const breathStart=onset && [19810,46560,54890].includes(frame/48);
       // Prepare the upper attacks with the tongue high. The reed is free
       // for 50 ms against Ee before the 35 ms transition back to Aw.
       // The wind engine carries both duct states through the transition.
       if(breathStart)events.push({at:frame-duration*48,tract:ee},{at:frame-40*48,tract:aw});
-      const force=breathStart ? .014 : onset ? .2 : touch ? touch[1]/1000 : strong ? .007 : .004;
+      // Only a light seal on the quiet A after the long D diminuendo.
+      const force=breathStart ? .014 : frame===63345*48 ? .012 : onset ? .2 :
+        touch ? touch[1]/1000 : strong ? .007 : .004;
       // Model a passing tongue contact over the gesture,
       // with only a brief maximum. Preparation seats the tongue fully.
       if(strong){
@@ -278,8 +280,8 @@ export function controls(notes, release) {
   // Prepare the long tube with a high tongue (participant
   // A, short tube). The three entries to concert A4 have very
   // different histories but the same target fingering.
-  for(const ms of [18400,63300,68760]){
-    events.push({at:(ms-(ms===18400?120:140))*48,tract:2064},{at:(ms+120)*48,tract:aw});
+  for(const ms of [18380,63345,68760]){
+    events.push({at:(ms-(ms===18380?120:140))*48,tract:2064},{at:(ms+120)*48,tract:aw});
   }
   // On the descent let the right fingers lead the little finger
   // by 11 ms. Split the span at both key commands.
@@ -389,7 +391,7 @@ export const signature = parentFor(warm);
 
 // Freeze the flexing blade on either side of a stroke, including the
 // approach to a repeat. Preserve the original 6 kHz wave sweeps as well.
-export const captures=[2510,2670,3320,22080,27900,46500,47050,58000,66500,76000].map(ms=>(ms-45)*48);
+export const captures=[2510,2670,3320,22080,27885,46560,47065,58000,66500,76000].map(ms=>(ms-45)*48);
 export const exposure=90*48, strip=13+1+68;
 
 function audition(dir, flags, sealed) {

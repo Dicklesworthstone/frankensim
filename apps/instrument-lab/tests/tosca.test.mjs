@@ -115,8 +115,8 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   const at=ms=>events.filter(e=>e.at<=ms*48).at(-1);
   assert.equal(at(16900).tongue,0);
   assert.equal(at(17500).p,0);
-  assert.ok(at(17944).tongue>0);
-  assert.equal(at(17945).tongue,0);
+  assert.ok(at(17924).tongue>0);
+  assert.equal(at(17925).tongue,0);
   assert.deepEqual(score.slice(24,27).map(n=>n.concert),["G5","A5","G5"]);
   assert.equal(at(23575).index,score[25].index);
   assert.equal(at(82400).q,0);
@@ -127,11 +127,12 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   // the jaw must relax as the pressure falls, without a fresh attack.
   assert.ok(at(3300).a<.00048 && at(3350).a>.00056);
   assert.ok(at(16900).p<at(16000).p && at(16900).a>at(16000).a);
-  assert.equal(at(40657).tongue,0);
-  assert.equal(at(40658).tongue,.007);
-  assert.equal(at(40695).tongue,0);
+  assert.equal(at(40684).tongue,0);
+  assert.ok(at(40685).tongue>0);
+  assert.equal(at(40702).tongue,.010);
+  assert.equal(at(40720).tongue,0);
   assert.equal(score[0].frame,2510*48);
-  for(const t of [18400,63300,68760]){
+  for(const t of [18380,63345,68760]){
     assert.equal(at(t-50).tract,2064);
     assert.equal(at(t+120).tract,1024);
   }
@@ -144,13 +145,13 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   assert.ok(events.filter(e=>e.at>=45350*48&&e.at<45930*48)
     .every(e=>e.tongue===0&&e.p>1620&&e.index===score[47].index));
   assert.equal(at(46200).p,0);
-  // Two substantial brushes. The tied G and first fresh attack
-  // must not consume a brush from the repeat sequence.
-  for(const t of [47050,47590]){
-    assert.ok(at(t-21).tongue>.023);
+  // The two brushes after the fresh breath differ in strength.
+  assert.ok(at(47053).tongue>at(47584).tongue);
+  for(const t of [47065,47595]){
+    assert.ok(at(t-12).tongue>.005 && at(t-12).tongue<.009);
     assert.equal(at(t).tongue,0);
   }
-  for(const attack of [19750,46500,54850]){
+  for(const attack of [19810,46560,54890]){
     assert.equal(at(attack-181).tract,1024);
     assert.equal(at(attack-180).tract,2048);
     assert.ok(at(attack-91).tongue>0);

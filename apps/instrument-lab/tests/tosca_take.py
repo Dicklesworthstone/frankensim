@@ -44,7 +44,7 @@ def check(folder):
     # The G tied over the bar has no fourth attack. These are the
     # measured tongue loads for the breath and the two brushes.
     assert len(starts) == 28
-    assert starts[16:19].tolist() == [46320*6, 47008*6, 47552*6]
+    assert starts[16:19].tolist() == [46380*6, 47042*6, 47574*6]
     mouth, inlet = action[:, 0].astype(float), trace[:, 1].astype(float)
     jet, swept = trace[:, 3].astype(float), action[:, 1].astype(float)
     bore = inlet*(jet+swept)
@@ -56,7 +56,7 @@ def check(folder):
     mean = read("power").reshape(len(trace), 4)
     np.testing.assert_allclose(mean[:, 0], mean[:, 1:].astype(float).sum(1), atol=2e-7)
     print("Audio-rate integral (J)", mean.astype(float).sum(0)/6000)
-    for reel, event in zip(film, (2510, 2670, 3320, 22080, 27900, 46500, 47050, 58000, 66500, 76000), strict=True):
+    for reel, event in zip(film, (2510, 2670, 3320, 22080, 27885, 46560, 47065, 58000, 66500, 76000), strict=True):
         i = (event-45)*6
         np.testing.assert_array_equal(reel[::8, [0, 1, 2, 4, 9]], trace[i:i+540])
         np.testing.assert_array_equal(reel[::8, [13, 5, 9, 10, 3]], action[i:i+540])
@@ -65,11 +65,11 @@ def check(folder):
         p = np.column_stack([m*(q+v), b*(q+v), (m-b)*q, (m-b)*v])
         np.testing.assert_allclose(p.reshape(-1, 8, 4).mean(1), mean[i:i+540], atol=1e-8)
     for j, k in enumerate([1, 2, 3, 6, 7, 9]):
-        at = 35 if j == 3 else 45
+        at = 20 if j == 3 else 45
         np.testing.assert_array_equal(film[k, at*48:(at+30)*48:8, 14:], s[j*180:(j+1)*180, 333:401])
     assert np.any(bore < 0) and np.mean(bore) > 0
     sample = starts[17]
-    print("47.008 s, instant and 24 ms bore power (mW)",
+    print("47.042 s, instant and 24 ms bore power (mW)",
           bore[sample]*1000, mean[sample-143:sample+1, 1].mean(dtype=float)*1000)
 
     part = Path(__file__).resolve().parents[3]/"data/instruments/phrases/tosca.tsv"
@@ -87,17 +87,39 @@ def check(folder):
         assert inlet[19500*6:19550*6].std() > 200
         # A tongue command can fail to separate two notes. Look for a
         # 14 ms dip in oscillation relative to both 60 ms flanks.
-        for ms in (13600, 27900, 40700, 43760, 47050, 47590, 55570, 56100, 60000, 69900):
+        # Deep interruptions on the connected B, G and D are as
+        # intrusive as missing attacks. Keep the F sharp more separate.
+        for ms, lower, upper in (
+            (13615, .25, .50), (27885, .05, .30), (40720, .40, .70),
+            (43775, .50, .80), (47065, .40, .70), (47595, .50, .80),
+            (55575, .15, .50), (56090, .20, .50), (60000, .40, .70), (69905, .12, .45),
+        ):
             i = ms*6
             flank = min(inlet[i-660:i-300].std(), inlet[i+480:i+840].std())
             attack = np.lib.stride_tricks.sliding_window_view(inlet[i-300:i+480], 84)[::6]
             dips = attack.std(axis=1)
             # The first centred window is 43 ms ahead of the onset.
-            assert dips.min() < .5*flank and abs(dips.argmin()-43) <= 15, ms
+            assert lower < dips.min()/flank < upper and abs(dips.argmin()-43) <= 15, ms
+        # G2. Hear the entrance at the microphones. Granero left channel,
+        # first quarter of local fundamental strength, 32 ms Hann, 2 ms hop.
+        # The time base and comparison points are independent of the score.
+        for channel in pair.T:
+            for ms, hz, offset in [(19782, 659, 4), (31360, 370, 2), (46528, 784, 0),
+                                   (54926, 659, 14), (63372, 440, 24)]:
+                segment = channel[(ms-136)*48:(ms+156)*48]
+                windows = np.lib.stride_tricks.sliding_window_view(segment, 1536)[::96]
+                tone = np.hanning(1536)*np.exp(-2j*np.pi*hz*np.arange(1536)/48000)
+                amplitude = abs(windows @ tone)
+                threshold = .25*np.median(amplitude[90:121])  # +60 to +120 ms
+                onset = np.flatnonzero(amplitude > threshold)
+                assert onset.size and abs(2*onset[0]-120-offset) <= 30, ms
+            # Withdraw through the tie, then lean into the breath.
+            before, dip, end = (channel[t*48:(t+120)*48].std() for t in (43100, 44700, 45780))
+            assert 0 < dip < .8*min(before, end)
         # G2. The lower mode can spoil an entrance and disappear before
         # a sustained-note check. Compare the largest pressures at the
         # bore entrance in 20 ms windows through the first 150 ms.
-        for ms, hz in [(19750, 659), (46500, 784), (54850, 659)]:
+        for ms, hz in [(19810, 659), (46560, 784), (54890, 659)]:
             x = inlet[(ms-110)*6:(ms+150)*6]
             windows = np.lib.stride_tricks.sliding_window_view(x, 120)[::6]
             ac = windows-windows.mean(axis=1, keepdims=True)
@@ -110,7 +132,7 @@ def check(folder):
         # G2. Inlet pitch alone missed a short F in the radiated sound.
         # Include both capsules from the attack, before the first steady
         # window. The 30 ms aperture initially also contains the old note.
-        for ms in (18400, 63300, 68760):
+        for ms in (18380, 63345, 68760):
             assert fields[round(ms*48/1000), 240] == 8  # A short, high
             for channel in pair.T:
                 for offset in range(30, 91, 5):
@@ -155,9 +177,11 @@ def check(folder):
             # Coming from B at 41.38 s puts this fingering back up.
             for t, expected, tolerance in [(3.6, 209, 3), (36, 210, 3), (41.38, 554.365, 16)]:
                 x = signal[round(t*48000):round(t*48000)+19200]
-                m = abs(np.fft.rfft(x*np.hanning(len(x)), 48000))
-                k = np.arange(100, 1400)
-                hz = k[np.argmax(m[k]+.35*m[2*k]+.29*m[3*k])]
+                # Interpolate on a 0.1 Hz grid. A 1 Hz bin rounds the
+                # right microphone to 207 Hz at 36 s, on the boundary.
+                m = abs(np.fft.rfft(x*np.hanning(len(x)), 480000))
+                k = np.arange(1000, 14000)
+                hz = k[np.argmax(m[k]+.35*m[2*k]+.29*m[3*k])]/10
                 assert x.std() > .01 and abs(hz-expected) < tolerance, (name, t, hz)
             # Solid recut. The 22 s leap falls to the lower regime.
             x = signal[22*48000:23*48000]
