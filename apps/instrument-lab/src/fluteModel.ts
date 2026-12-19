@@ -104,10 +104,33 @@ export function fluteModel(meta:FluteGeometry) {
     part(m,new T.TorusGeometry(r,b,20,128).rotateY(pi/2),x);
   const sleeve=(m:T.Material,a:number,b:number,r:number)=>
     part(m,new T.CylinderGeometry(r,r,b-a,128,1,true).rotateZ(-pi/2),(a+b)/2);
+  // The tube supplies every attribute itself. Share only the triangle
+  // indices until finish() copies them into the material batches.
+  const skinIndices=new Map<string,T.BufferAttribute>();
+  function skinGrid(n:number,rows:number,outside:boolean){
+    const count=(n+1)*(rows+1),key=`${n}:${rows}:${outside}`;
+    let index=skinIndices.get(key);
+    if(!index){
+      const faces=count>65535?new Uint32Array(6*n*rows):new Uint16Array(6*n*rows);
+      let k=0;
+      for(let j=0;j<rows;j++)for(let i=0;i<n;i++){
+        // PlaneGeometry uses (a,b,d), (b,c,d). Reverse each outside face.
+        const a=j*(n+1)+i,b=a+n+1,c=b+1,d=a+1;
+        faces[k++]=outside?b:a;faces[k++]=outside?a:b;faces[k++]=d;
+        faces[k++]=outside?c:b;faces[k++]=outside?b:c;faces[k++]=d;
+      }
+      index=new T.BufferAttribute(faces,1);
+      skinIndices.set(key,index);
+    }
+    return new T.BufferGeometry().setIndex(index)
+      .setAttribute('position',new T.BufferAttribute(new Float32Array(count*3),3))
+      .setAttribute('normal',new T.BufferAttribute(new Float32Array(count*3),3))
+      .setAttribute('uv',new T.BufferAttribute(new Float32Array(count*2),2));
+  }
   // Annular sheets with real openings, including a curved lip plate.
   function sheet(m:T.Material,n:number,rows:number,point:(a:number,f:number)=>T.Vector3,
     skin?:'inside'|'outside') {
-    const g=new T.PlaneGeometry(1,1,n,rows);
+    const g=skin?skinGrid(n,rows,skin==='outside'):new T.PlaneGeometry(1,1,n,rows);
     const p=g.getAttribute('position');
     for(let j=0;j<=rows;j++)for(let i=0;i<=n;i++){
       const t=point(2*pi*i/n,j/rows);
@@ -126,13 +149,6 @@ export function fluteModel(meta:FluteGeometry) {
         normal.setXYZ(i,-k*slope,k*y/r,k*z/r);
         const angle=Math.atan2(z,y);
         uv.setXY(i,(x+meta.stub*1000)/(length+meta.stub*1000),angle/(2*pi)+(underside&&angle<0?1.25:.25));
-      }
-      if(sign>0){
-        const idx=g.index!;
-        for(let i=0;i<idx.count;i+=3){
-          const a=idx.getX(i);
-          idx.setX(i,idx.getX(i+1));idx.setX(i+1,a);
-        }
       }
       part(m,g);
       return;
@@ -234,6 +250,7 @@ export function fluteModel(meta:FluteGeometry) {
   }
   ring(silver,length,10,.55);
   finish(tube);
+  skinIndices.clear();
   const {longitudinal,transverse}=sectionShell(tube,meta,bore,satin);
   const pressure=pressureSlice(meta),flow=airVectors(meta);
   body.add(longitudinal,transverse,pressure.slice,flow.group);
