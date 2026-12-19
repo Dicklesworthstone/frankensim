@@ -128,7 +128,10 @@ test("G3. The two statements preserve the reading with different pacing", { skip
   }
   for (const bar of [9, 23]) {
     const bass = left(bar);
-    assert.deepEqual(keys(bass), [43, 55, 43, 55, 45, 52, 57, 45, 52, 57]);
+    // Thumb leads by a few milliseconds on the second G octave.
+    assert.deepEqual(keys(bass), [43, 55, 55, 43, 45, 52, 57, 45, 52, 57]);
+    assert.ok(bass[3].on - bass[2].on < 0.01);
+    assert.ok(bass[3].off > bass[4].on);
     // Roll the first A chord. Set the second down in one gesture.
     assert.ok(bass[6].on - bass[4].on > 0.09);
     assert.ok(bass[9].on - bass[7].on < 0.02);
@@ -142,7 +145,7 @@ test("G3. The two statements preserve the reading with different pacing", { skip
     const ending = right(bar).slice(-3);
     assert.deepEqual(keys(ending), [73, 73, 71]);
     const [first, second, answer] = ending;
-    assert.ok(second.on - first.off >= 0.05);
+    assert.ok(second.on - first.off >= 0.09);
     assert.ok(answer.on - second.on > second.on - first.on);
   }
   for (const bar of [32, 43]) {
@@ -162,6 +165,10 @@ test("G3. The two statements preserve the reading with different pacing", { skip
     assert.equal(turn.filter((e) => e.key === 63).length, 1);
     assert.equal(turn.at(-3).key, 66);
     assert.ok(turn[0].off > turn[7].on);
+    // Keep the D sharp, but lift the first G sharp before the F sharp.
+    assert.deepEqual(keys(turn.slice(1, 4)), [66, 68, 66]);
+    assert.ok(turn[2].off < turn[3].on);
+    if (bar === 27) assert.ok(turn[3].on - turn[2].on > 0.19);
     assert.deepEqual(keys(turn.slice(-2)), [64, 66]);
   }
   for (const bar of [37, 48]) {
@@ -180,6 +187,50 @@ test("G3. The two statements preserve the reading with different pacing", { skip
   for (const bar of [39, 50]) assert.deepEqual(keys(cadence(bar)), [69, 71, 45, 57, 69]);
   const wait = (bar) => cadence(bar)[2].on - cadence(bar)[1].on;
   assert.ok(wait(50) > wait(39) + 0.5);
+});
+test("G3. Carry the octave but clear the descending answers in bars 17–19", { skip: !dir }, async () => {
+  const takes = await performances();
+  const [t] = takes;
+  const repeats = [];
+  for (const start of [31, 42]) {
+    const notes = t.events.filter((e) => !e.hand && e.playBar >= start && e.playBar <= start + 2);
+    let octaves = 0;
+    let answers = 0;
+    for (let i = 1; i < notes.length; i++) {
+      const a = notes[i - 1], b = notes[i];
+      if (a.key === 79 && b.key === 67) {
+        assert.ok(a.off > b.on + 0.4);
+        octaves++;
+      }
+      if ((a.key === 79 && b.key === 77) || (a.key === 77 && b.key === 76)) {
+        assert.ok(a.off < b.on, `bar ${a.playBar}, ${a.key} still held at ${b.on}`);
+        answers++;
+      }
+      if (a.key === b.key && (a.key === 77 || a.key === 76)) {
+        assert.ok(b.on - a.off >= 0.09);
+        repeats.push([a, b]);
+      }
+    }
+    assert.equal(octaves, 4);
+    assert.equal(answers, start === 31 ? 6 : 10);
+  }
+  assert.equal(repeats.length, 4);
+  // Both strings must actually quiet down before the next stroke.
+  // The second half of each 800-sample frame stores sqrt(energy).
+  for (const take of takes) {
+    const strip = gunzipSync(await read(take.assets.keys.file));
+    const n = take.wires.length;
+    for (const [a, b] of repeats) {
+      const energy = (frame) => {
+        const i = (2 * frame + 1) * n + 2 * (a.key - take.card.first_key);
+        return strip[i] ** 2 + strip[i + 1] ** 2;
+      };
+      const last = Math.floor((b.on * take.rate) / 800) - 1;
+      let peak = 0;
+      for (let f = Math.ceil((a.on * take.rate) / 800); f <= last; f++) peak = Math.max(peak, energy(f));
+      assert.ok(energy(last) < 0.05 * peak, `${take.id} still ringing before ${b.on}`);
+    }
+  }
 });
 if (publicPage)
   test("G5. The public K.208 page serves its own Open Graph and X cards", async () => {
@@ -461,7 +512,7 @@ for (const engine of ["chromium", "webkit"]) {
       const roll = page.locator("#firstRoll");
       const { width, height } = await roll.boundingBox();
       await roll.click({ position: { x: width * 0.05, y: height - 7 - ((height - 33) * 32) / 46 } });
-      assert.match(await page.locator("#attackInfo").innerText(), /^D5 .*262 ms\s+↔.*418 ms$/);
+      assert.match(await page.locator("#attackInfo").innerText(), /^D5 .*236 ms\s+↔.*372 ms$/);
       await page.locator("#bar").selectOption("12");
       await click("#loop");
       await page.locator("#speed").selectOption(".5");
