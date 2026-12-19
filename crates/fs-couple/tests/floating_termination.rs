@@ -363,11 +363,12 @@ fn g1_passive_decay_and_lossless_conservation_on_asymmetric_4_span_saddle() {
         max_balance_err = max_balance_err.max(c.combined_balance_residual_j().abs());
     }
 
-    // Free passive decay: far ends reflect with R = +0.92 (passive resistive termination)
-    // by setting outgoing = 0.92 * incoming at the inlet. Wait: at an inlet,
-    // inlet_work = (outgoing + incoming) * (outgoing - incoming) / Z * dt = (R^2 - 1) * a^2 / Z * dt <= 0!
-    // Even cleaner: set outgoing = incoming (R = +1.0, exact zero inlet work!) so ALL decay
-    // comes purely from the floating termination's physical viscous support damping C > 0!
+    // Free passive decay with lossless zero-force/pressure-release far ends
+    // (`outgoing = -incoming`, `R = -1.0`): `inlet_pressure = outgoing + incoming == 0`
+    // so `inlet_work_j == 0.0` identically (ALL energy decay comes purely from the
+    // floating termination's physical viscous support damping `C > 0`), while avoiding
+    // the closed-cavity static pressurized DC equilibrium (`p_i = const`, `v = 0`,
+    // `q_eq = K^{-1} F_static`) that a unipolar pulse traps permanently under `R = +1`.
     let mut prev_energy =
         nets.iter().map(WaveguideNetwork::stored_energy_j).sum::<f64>() + term.stored_energy_j();
     let initial_ringdown_energy = prev_energy;
@@ -378,7 +379,7 @@ fn g1_passive_decay_and_lossless_conservation_on_asymmetric_4_span_saddle() {
 
     let mut total_dissipated = 0.0_f64;
     for _step in 0..2_500 {
-        let inlets: [f64; 4] = core::array::from_fn(|i| nets[i].incoming_pressure_pa());
+        let inlets: [f64; 4] = core::array::from_fn(|i| -nets[i].incoming_pressure_pa());
         let c = term
             .step_waveguide_networks(&mut nets, &driven_nodes, &inlets, [0.0; 6])
             .expect("ringdown step");
