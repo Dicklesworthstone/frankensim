@@ -445,16 +445,25 @@ export function microscope(world:T.Group) {
     // A separate visual estimate of the direct wave, sampled at the
     // display clock. The audio uses the original mechanical time steps.
     const factor=density*ep.take.rate/(8*Math.PI);
-    function pressure(t:number,d:number,col:number){
+    // All vertices interpolate the same two centred flow differences
+    // at a given delay. Keep the decoded differences at Number precision.
+    function differences(col:number){
+      const delta=new Float64Array(ep.b-ep.a);
+      for(let k=ep.a+1;k<ep.b-1;k++)delta[k-ep.a]=ep.at(k+1,col)-ep.at(k-1,col);
+      return delta;
+    }
+    const mouth=differences(3),end=stopped?null:differences(4);
+    function pressure(t:number,d:number,delta:Float64Array){
       const f=t-d*ep.take.rate/speed,k=Math.floor(f), u=f-k;
       if(k-1<ep.a||k+2>=ep.b)return 0;
-      return ((ep.at(k+1,col)-ep.at(k-1,col))*(1-u)+(ep.at(k+2,col)-ep.at(k,col))*u)*factor/Math.max(2*r,d);
+      const i=k-ep.a;
+      return (delta[i]!*(1-u)+delta[i+1]!*u)*factor/Math.max(2*r,d);
     }
     const palette=Array.from({length:257},(_,j)=>tint((j-128)/128));
     return ({frame,layer}:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>{
       for(let i=0;i<range.length;i++){
         const a=range[i]![0]!,b=range[i]![1]!;
-        const p=(layer===2?0:pressure(frame,a,3))+(stopped||layer===1?0:pressure(frame,b,4));
+        const p=(layer===2?0:pressure(frame,a,mouth))+(!end||layer===1?0:pressure(frame,b,end));
         const v=Math.max(-1,Math.min(1,p*l/.32));
         const q=palette[Math.round(128+128*v)]!;
         const alpha=range[i]![2]!;
@@ -465,7 +474,7 @@ export function microscope(world:T.Group) {
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
       const mic=V(1.18,0,.06).project(cam);
       const d=Math.hypot(.5,1.18)*l;
-      const p=(layer===2?0:pressure(frame,d,3))+(stopped||layer===1?0:pressure(frame,d,4));
+      const p=(layer===2?0:pressure(frame,d,mouth))+(!end||layer===1?0:pressure(frame,d,end));
       leader(c,mic,w-12,h*.52,"At "+Math.round(d*100)+" cm",signed(1000*p,1)+" mPa",neg,true);
       leader(c,V(0,.5).project(cam),w-12,h*.20,stopped?"Closed end":"Open end",stopped?"No flow":signed(ep.at(frame,4)*1000,2)+" L/s",pos,true);
       leader(c,V(0,-.5).project(cam),12,h*.6,"Mouth",signed(ep.at(frame,3)*1000,2)+" L/s",mint);
