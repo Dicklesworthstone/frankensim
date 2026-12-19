@@ -54,9 +54,16 @@ function inscription() {
   relief.filter="blur(4px)";relief.drawImage(mask.canvas,0,0);
   const cut=relief.getImageData(0,0,w,h).data;
   const pixels=relief.createImageData(w,h),n=pixels.data;
+  const rgba=new DataView(n.buffer,n.byteOffset,n.byteLength);
   for(let k=0;k<n.length;k+=4){
-    const dx=((cut[k+11]??0)-(cut[k-5]??0))*.014;
-    const dy=((cut[k+3-w*8]??0)-(cut[k+3+w*8]??0))*.014;
+    const gx=(cut[k+11]??0)-(cut[k-5]??0);
+    const gy=(cut[k+3-w*8]??0)-(cut[k+3+w*8]??0);
+    if(gx===0 && gy===0){
+      // Flat enamel has s=127 exactly. DataView writes RGBA in big-endian order.
+      rgba.setUint32(k,0x8080ffff);
+      continue;
+    }
+    const dx=gx*.014,dy=gy*.014;
     const s=127/Math.sqrt(1+dx*dx+dy*dy);
     n[k]=128+dx*s;n[k+1]=128+dy*s;n[k+2]=128+s;n[k+3]=255;
   }
