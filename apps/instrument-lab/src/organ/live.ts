@@ -88,17 +88,22 @@ function pressure(){
 }
 const shared=el("shared");
 const lows=new Float32Array(64),highs=new Float32Array(64);
+// Each x stays in its slot. Each y travels with its Float32 sample.
+const windX=Array.from({length:64},(_,i)=>(i*300/63).toFixed(1)+" ");
+const windY=(sample:number)=>(21-sample*.25).toFixed(2);
+const lowY=new Array<string>(64).fill(windY(0)),highY=lowY.slice();
 let linked=false;
 function supply(low:number,high:number,flow:number){
   // Retain the extrema across audio blocks. A dip can be shorter than
   // the ~32 ms between messages from the audio thread.
   lows.copyWithin(0,1);highs.copyWithin(0,1);
   lows[63]=low;highs[63]=high;
+  lowY.shift();lowY.push(windY(lows[63]!));
+  highY.shift();highY.push(windY(highs[63]!));
   let top="",bottom="";
   for(let i=0;i<64;i++){
-    const x=(i*300/63).toFixed(1);
-    top+=(i?"L":"M")+x+" "+(21-highs[i]!*.25).toFixed(2);
-    bottom="L"+x+" "+(21-lows[i]!*.25).toFixed(2)+bottom;
+    top+=(i?"L":"M")+windX[i]!+highY[i]!;
+    bottom="L"+windX[i]!+lowY[i]!+bottom;
   }
   el("swing").setAttribute("d",top+bottom+"Z");
   el("chest").textContent=linked?"Min "+(240+Math.min(...lows)).toFixed(1)+" Pa":"240 Pa";
@@ -141,6 +146,7 @@ async function prepare(){
     linked=!linked;
     shared.setAttribute("aria-pressed",String(linked));
     lows.fill(0);highs.fill(0);
+    lowY.fill(windY(0));highY.fill(windY(0));
     voice.port.postMessage([-2,linked]);
   };
   shared.removeAttribute("disabled");
