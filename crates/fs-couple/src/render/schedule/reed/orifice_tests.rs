@@ -33,7 +33,7 @@ fn render(text: &str) -> Result<(Vec<f64>, [u64; 5]), ReedPerformanceError> {
     for part in out.chunks_mut(block) {
         p.block(part).unwrap();
     }
-    let RenderVoice::ReedBore(voice) = &p.renderer.context().voices[0] else { panic!("expected a reed voice") };
+    let voice = p.renderer.context().reed_voice(0).expect("expected a reed voice");
     let motion = [voice.reed_y, voice.reed_v, voice.p_plus_prev, voice.f_jet_prev, voice.line.incoming()]
         .map(f64::to_bits);
     assert!(out.iter().all(|x| x.is_finite()));

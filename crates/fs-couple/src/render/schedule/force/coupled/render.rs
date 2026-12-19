@@ -1,7 +1,7 @@
 //! Existing physical-force compiler and event scheduler hosting coupled mechanics.
 use super::{CoupledModalSystem, ModalConnection, ModalCouplingConfig};
 use super::super::{ForceInitialization, ForceRenderConfig, ModalForceEvent, ModalForceVoice};
-use crate::render::{ControlDelta, RenderContext, RenderError, RenderVoice};
+use crate::render::{ControlDelta, ModalStringVoice, RenderContext, RenderError, RenderVoice};
 use crate::render::schedule::ScheduledRenderer;
 use fs_exec::CancelGate;
 
@@ -108,7 +108,7 @@ impl ScheduledRenderer {
         let mut offsets = Vec::new();
         let mut held = Vec::with_capacity(count);
         for voice in prepared.context.voices {
-            let RenderVoice::ModalString(voice) = voice else {
+            let Ok(voice) = voice.into_any().downcast::<ModalStringVoice>() else {
                 return Err(invalid("modal force compiler returned a non-modal component"));
             };
             offsets.push(held.len());

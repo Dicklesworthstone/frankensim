@@ -47,9 +47,11 @@ fn run(text: &str) -> (Vec<u64>, Option<f64>) {
     for _ in 0..75 {
         performance.block(&mut out).expect("the short window must render");
         bits.extend(out.iter().map(|x| x.to_bits()));
-        let RenderVoice::ReedBore(voice) = &performance.renderer.context().voices[0] else {
-            panic!("expected the original reed voice");
-        };
+        let voice = performance
+            .renderer
+            .context()
+            .reed_voice(0)
+            .expect("expected the original reed voice");
         area = voice.residual_flow_area_m2();
     }
     (bits, area)
@@ -112,11 +114,19 @@ fn shut_samples(rows: &str) -> Vec<(f64, f64, f64)> {
     let mut shut = Vec::new();
     for sample in 0..1200 {
         let (old_y, old_v) = {
-            let RenderVoice::ReedBore(v) = &performance.renderer.context().voices[0] else { panic!("expected the reed voice") };
+            let v = performance
+                .renderer
+                .context()
+                .reed_voice(0)
+                .expect("expected the reed voice");
             (v.reed_y, v.reed_v)
         };
         performance.block(&mut out).expect("one sample must render");
-        let RenderVoice::ReedBore(v) = &performance.renderer.context().voices[0] else { panic!("expected the reed voice") };
+        let v = performance
+            .renderer
+            .context()
+            .reed_voice(0)
+            .expect("expected the reed voice");
         if sample < FROM || old_y != 0.0 || old_v != 0.0 || v.reed_y != 0.0 || v.reed_v != 0.0 {
             continue;
         }

@@ -7,7 +7,7 @@
 //! or suppress frequencies already aliased at its own mechanical sample rate.
 
 use super::decimate::Decimator;
-use crate::render::{ControlDelta, RenderError, schedule::ScheduledRenderer};
+use crate::render::{Control, ControlDelta, RenderError, schedule::ScheduledRenderer};
 
 /// Latency-aligned acoustic superposition of independently clocked mechanics.
 pub mod ensemble;
@@ -71,6 +71,26 @@ pub trait PressureRenderer {
         }
         Ok(())
     }
+    /// Admit a complete generic [`Control`] batch without changing state, clocks or logs.
+    fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> {
+        self.validate_sample_count(0)?;
+        if !controls.is_empty() {
+            return Err(RenderError::Control {
+                what: "this pressure producer does not accept generic runtime controls",
+            });
+        }
+        Ok(())
+    }
+    /// Apply generic [`Control`] updates at the current physical source boundary.
+    fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> {
+        self.validate_sample_count(0)?;
+        if !controls.is_empty() {
+            return Err(RenderError::Control {
+                what: "this pressure producer does not accept generic runtime controls",
+            });
+        }
+        Ok(())
+    }
     /// Produce a complete nonempty pressure callback within the admitted size.
     fn block(&mut self, output: &mut [f64]) -> Result<(), RenderError>;
 }
@@ -123,6 +143,12 @@ impl<T: PressureRenderer + ?Sized> PressureRenderer for Box<T> {
     fn apply_controls(&mut self, deltas: &[ControlDelta]) -> Result<(), RenderError> {
         (**self).apply_controls(deltas)
     }
+    fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> {
+        (**self).validate_generic_controls(controls)
+    }
+    fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> {
+        (**self).apply_generic_controls(controls)
+    }
     fn block(&mut self, output: &mut [f64]) -> Result<(), RenderError> {
         (**self).block(output)
     }
@@ -145,6 +171,12 @@ impl<T: PressureRenderer + ?Sized> PressureRenderer for &mut T {
     fn apply_controls(&mut self, deltas: &[ControlDelta]) -> Result<(), RenderError> {
         (**self).apply_controls(deltas)
     }
+    fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> {
+        (**self).validate_generic_controls(controls)
+    }
+    fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> {
+        (**self).apply_generic_controls(controls)
+    }
     fn block(&mut self, output: &mut [f64]) -> Result<(), RenderError> {
         (**self).block(output)
     }
@@ -164,6 +196,12 @@ impl PressureRenderer for ScheduledRenderer {
     }
     fn apply_controls(&mut self, deltas: &[ControlDelta]) -> Result<(), RenderError> {
         ScheduledRenderer::apply_controls(self, deltas)
+    }
+    fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> {
+        ScheduledRenderer::validate_generic_controls(self, controls)
+    }
+    fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> {
+        ScheduledRenderer::apply_generic_controls(self, controls)
     }
     fn block(&mut self, output: &mut [f64]) -> Result<(), RenderError> {
         ScheduledRenderer::block(self, output)
@@ -188,6 +226,12 @@ impl PressureRenderer for crate::render::schedule::force::ensemble::EnsembleRend
     }
     fn apply_controls(&mut self, deltas: &[ControlDelta]) -> Result<(), RenderError> {
         Self::apply_controls(self, deltas)
+    }
+    fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> {
+        Self::validate_generic_controls(self, controls)
+    }
+    fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> {
+        Self::apply_generic_controls(self, controls)
     }
     fn block(&mut self, output: &mut [f64]) -> Result<(), RenderError> {
         Self::block(self, output)
@@ -307,6 +351,16 @@ impl<S: PressureRenderer> DecimatedRenderer<S> {
         if self.poisoned { return Err(RenderError::Poisoned); }
         self.source.apply_controls(deltas)
     }
+    /// Validate generic [`Control`] inputs on the retained mechanical source.
+    pub fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> {
+        if self.poisoned { return Err(RenderError::Poisoned); }
+        self.source.validate_generic_controls(controls)
+    }
+    /// Apply generic [`Control`] inputs before the next mechanical sample.
+    pub fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> {
+        if self.poisoned { return Err(RenderError::Poisoned); }
+        self.source.apply_generic_controls(controls)
+    }
     /// Convert an exact mechanics horizon without padding, truncation or flushing.
     /// A fractional last output interval refuses, even when no event occurs there.
     pub fn output_samples_for(&self, mechanics_samples: u64) -> Result<u64, RenderError> {
@@ -364,6 +418,8 @@ impl<S: PressureRenderer> PressureRenderer for DecimatedRenderer<S> {
     fn validate_sample_count(&self, samples: u64) -> Result<(), RenderError> { Self::validate_sample_count(self, samples) }
     fn validate_controls(&self, deltas: &[ControlDelta]) -> Result<(), RenderError> { Self::validate_controls(self, deltas) }
     fn apply_controls(&mut self, deltas: &[ControlDelta]) -> Result<(), RenderError> { Self::apply_controls(self, deltas) }
+    fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> { Self::validate_generic_controls(self, controls) }
+    fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> { Self::apply_generic_controls(self, controls) }
     fn block(&mut self, output: &mut [f64]) -> Result<(), RenderError> { Self::block(self, output) }
 }
 fn sizing(what: &'static str) -> RenderError { RenderError::Sizing { what } }

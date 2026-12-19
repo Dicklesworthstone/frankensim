@@ -10,8 +10,7 @@ fn load(text: &str, block: usize) -> ReedPerformance {
     ReedPerformance::from_bytes(text.as_bytes(), block).unwrap()
 }
 fn voice(p: &ReedPerformance) -> &ReedBoreVoice {
-    let RenderVoice::ReedBore(voice) = &p.renderer.context().voices[0] else { panic!("expected reed") };
-    voice
+    p.renderer.context().reed_voice(0).expect("expected reed")
 }
 fn motion(p: &ReedBoreVoice) -> [u64; 5] {
     [p.reed_y, p.reed_v, p.p_plus_prev, p.f_jet_prev, p.line.incoming()].map(f64::to_bits)

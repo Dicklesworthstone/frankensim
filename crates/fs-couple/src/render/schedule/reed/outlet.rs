@@ -398,7 +398,7 @@ impl ReedPerformance {
             for slot in output.iter_mut() {
                 let mut proxy = [0.0];
                 self.renderer.block(&mut proxy).map_err(ReedPerformanceError::Render)?;
-                let RenderVoice::ReedBore(voice) = &self.renderer.context().voices[0] else {
+                let Some(voice) = self.renderer.context().reed_voice(0) else {
                     unreachable!("reed performance owns exactly one reed voice")
                 };
                 let parts = voice.last_observer_parts();
@@ -413,7 +413,7 @@ impl ReedPerformance {
         for index in 0..pending + output.len() {
             let mut proxy = [0.0];
             self.renderer.block(&mut proxy).map_err(ReedPerformanceError::Render)?;
-            let RenderVoice::ReedBore(voice) = &self.renderer.context().voices[0] else {
+            let Some(voice) = self.renderer.context().reed_voice(0) else {
                 unreachable!("reed performance owns exactly one reed voice")
             };
             let p_plus = voice.p_plus_prev;

@@ -11,8 +11,8 @@
 //! Use an existing coupled-modal voice when parts exchange physical forces.
 
 #[cfg(feature = "resolved-spatial")]
-use crate::render::RenderVoice;
-use crate::render::{ControlDelta, RenderContext, RenderError};
+use crate::bowed_string::runtime::schedule::ScheduledBowedRenderer;
+use crate::render::{Control, ControlDelta, RenderContext, RenderError};
 use crate::render::schedule::{ScheduledControl, ScheduledRenderer};
 use fs_exec::CancelGate;
 
@@ -91,7 +91,7 @@ impl EnsembleRenderer {
                 .ok_or_else(|| sizing("ensemble window would overflow a source sample clock"))?;
             #[cfg(feature = "resolved-spatial")]
             for voice in &part.context.voices {
-                if let RenderVoice::BowedString(bow) = voice {
+                if let Some(bow) = voice.as_any().downcast_ref::<ScheduledBowedRenderer>() {
                     if config.samples > bow.remaining_samples()
                         || config.max_block > bow.state().max_block_len()
                     {
@@ -140,7 +140,7 @@ impl EnsembleRenderer {
         }
         let context = RenderContext {
             voices, scratch, pressure_sum, blocks_rendered: 0, samples_rendered: 0,
-            controls_applied: Vec::new(), poisoned: false,
+            controls_applied: Vec::new(), generic_controls_applied: Vec::new(), poisoned: false,
         };
         let renderer = ScheduledRenderer::new(context, events, config.max_events)?;
         Ok(Self { renderer, origins, samples: config.samples })
@@ -168,10 +168,20 @@ impl EnsembleRenderer {
         self.renderer.validate_controls(deltas)
     }
 
+    /// Admit live generic [`Control`] inputs using joined voice slots from [`Self::origins`].
+    pub fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> {
+        self.renderer.validate_generic_controls(controls)
+    }
+
     /// Update retained parts without resetting their state or the finite window.
     /// The shared scheduler retains its event ordering and reserves its log.
     pub fn apply_controls(&mut self, deltas: &[ControlDelta]) -> Result<(), RenderError> {
         self.renderer.apply_controls(deltas)
+    }
+
+    /// Apply live generic [`Control`] inputs transactionally using joined voice slots.
+    pub fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> {
+        self.renderer.apply_generic_controls(controls)
     }
 
     /// Explicitly remove this output-window cap and recover the shared renderer.

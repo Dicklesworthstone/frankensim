@@ -77,10 +77,11 @@ fn load(text: &str, pack: &NormalizedMaterialCardPack, block: usize)
 }
 
 fn voice(performance: &ReedPerformance) -> &ReedBoreVoice {
-    let RenderVoice::ReedBore(voice) = &performance.renderer.context().voices[0] else {
-        panic!("expected original reed voice")
-    };
-    voice
+    performance
+        .renderer
+        .context()
+        .reed_voice(0)
+        .expect("expected original reed voice")
 }
 
 fn motion(voice: &ReedBoreVoice) -> [u64; 5] {

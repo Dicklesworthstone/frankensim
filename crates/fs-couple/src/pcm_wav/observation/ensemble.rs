@@ -355,6 +355,49 @@ impl<S: PressureRenderer> PressureRenderer for PressureEnsemble<S> {
         Ok(())
     }
     fn block(&mut self, output: &mut [f64]) -> Result<(), RenderError> { Self::block(self, output) }
+    fn validate_generic_controls(
+        &self,
+        controls: &[crate::render::Control],
+    ) -> Result<(), RenderError> {
+        if self.poisoned {
+            return Err(RenderError::Poisoned);
+        }
+        for control in controls {
+            let slot = control.target.voice();
+            let Some(part) = self.parts.get(slot) else {
+                return Err(RenderError::UnknownVoice { index: slot });
+            };
+            let remapped = remap_control_voice_to_zero(control);
+            part.validate_generic_controls(core::slice::from_ref(&remapped))?;
+        }
+        Ok(())
+    }
+    fn apply_generic_controls(
+        &mut self,
+        controls: &[crate::render::Control],
+    ) -> Result<(), RenderError> {
+        self.validate_generic_controls(controls)?;
+        for control in controls {
+            let slot = control.target.voice();
+            let remapped = remap_control_voice_to_zero(control);
+            self.parts[slot].apply_generic_controls(core::slice::from_ref(&remapped))?;
+        }
+        Ok(())
+    }
+}
+
+fn remap_control_voice_to_zero(control: &crate::render::Control) -> crate::render::Control {
+    use crate::render::ControlTarget;
+    let target = match control.target {
+        ControlTarget::Slot { port, .. } => ControlTarget::Slot { voice: 0, port },
+        ControlTarget::IndexedSlot { port, index, .. } => {
+            ControlTarget::IndexedSlot { voice: 0, port, index }
+        }
+    };
+    crate::render::Control {
+        target,
+        value: control.value,
+    }
 }
 
 #[cfg(test)]

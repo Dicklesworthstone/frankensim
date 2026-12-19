@@ -107,7 +107,10 @@ impl ScheduledRenderer {
         }
         #[cfg(feature = "resolved-spatial")]
         for voice in &self.context.voices {
-            if let RenderVoice::BowedString(bow) = voice {
+            if let Some(bow) = voice
+                .as_any()
+                .downcast_ref::<crate::bowed_string::runtime::schedule::ScheduledBowedRenderer>()
+            {
                 if samples > bow.remaining_samples() {
                     return Err(sizing("requested pressure window exceeds a bowed performance horizon"));
                 }

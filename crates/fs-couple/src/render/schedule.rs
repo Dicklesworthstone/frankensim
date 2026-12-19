@@ -11,7 +11,7 @@
 //! storage. Scheduling itself allocates nothing during rendering. Allocations
 //! inside a voice retain that voice's disclosed allocation boundary.
 
-use super::{ControlDelta, GatedRenderOutcome, RenderContext, RenderError};
+use super::{Control, ControlDelta, GatedRenderOutcome, RenderContext, RenderError};
 use fs_exec::CancelGate;
 use fs_scenario::gesture::GestureSchedule;
 
@@ -243,6 +243,12 @@ impl ScheduledRenderer {
         self.context.validate_controls(deltas)
     }
 
+    /// Validate a live generic [`Control`] batch without changing physical state,
+    /// clocks, logs or the admitted schedule.
+    pub fn validate_generic_controls(&self, controls: &[Control]) -> Result<(), RenderError> {
+        self.context.validate_generic_controls(controls)
+    }
+
     /// Apply live inputs at the current boundary without consuming scheduled
     /// events. Events at this same sample still apply before the next physical
     /// step, in their original order, and therefore override live assignments
@@ -267,6 +273,23 @@ impl ScheduledRenderer {
                 what: "cannot reserve live and pending scheduled control logs",
             })?;
         self.context.apply_controls(deltas)
+    }
+
+    /// Apply live generic [`Control`] inputs transactionally at the current
+    /// boundary without consuming scheduled events.
+    ///
+    /// # Errors
+    /// Invalid controls, undeclared targets, dimension mismatches, a poisoned
+    /// context, or log-reservation failure refuse without mutating voices or logs.
+    pub fn apply_generic_controls(&mut self, controls: &[Control]) -> Result<(), RenderError> {
+        self.validate_generic_controls(controls)?;
+        self.context
+            .generic_controls_applied
+            .try_reserve(controls.len())
+            .map_err(|_| RenderError::Sizing {
+                what: "cannot reserve generic live control logs",
+            })?;
+        self.context.apply_generic_controls(controls)
     }
 
     /// Recover the context at its current physical state, dropping future events.

@@ -2,7 +2,7 @@
 use super::super::contact::{ContactModalSystem, ModalContact, ModalContactConfig};
 use super::super::{ModalConnection, ModalCouplingConfig};
 use super::super::super::{ForceInitialization, ForceRenderConfig, ModalForceEvent, ModalForceVoice};
-use crate::render::{RenderContext, RenderError, RenderVoice};
+use crate::render::{CoupledModalVoice, RenderContext, RenderError, RenderVoice};
 use crate::render::schedule::ScheduledRenderer;
 use fs_exec::CancelGate;
 
@@ -70,7 +70,7 @@ impl ScheduledRenderer {
         let preload = prepare_preload(&mut voices)?;
         let prepared=Self::from_coupled_modal_forces(voices,events,force_config,connections,coupling,gate)?;
         let mut slots=prepared.context.voices.into_iter();
-        let Some(RenderVoice::CoupledModal(voice))=slots.next() else {
+        let Some(Ok(voice)) = slots.next().map(|v| v.into_any().downcast::<CoupledModalVoice>()) else {
             return Err(invalid("coupled compiler returned an incompatible contact host"));
         };
         if slots.next().is_some() {return Err(invalid("contact host requires exactly one complete network"));}

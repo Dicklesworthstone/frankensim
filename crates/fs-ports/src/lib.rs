@@ -18,6 +18,8 @@ pub mod schedule_bounds;
 pub mod sheaf_seam;
 /// Conservative material streams through stationary or moving control surfaces.
 pub mod surface;
+/// Open audio-rate voice trait and dimensioned generic controls (IRP M5.4-W1).
+pub mod voice;
 pub use adoption::{
     JunctionLaw, JunctionSchema, MAX_JUNCTION_PORTS, ModuleWindowAudit, PortCoordinateChart,
     PortedModule,

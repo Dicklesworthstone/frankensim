@@ -33,6 +33,11 @@ behavior or whole-system passivity claims.
   StageResidual, PortSpec, DualityMetric, PortLayout, Class, Receipt, Proposal,
   MassStepAudit, EntropyStepAudit, audit_step, audit_mass_step,
   audit_entropy_step}` and `component::conformance`.
+- Open audio-rate voice contract (IRP M5.4-W1, `pexfp.173`): `voice::{Voice,
+  Control, ControlDimension, ControlSpec, ControlTarget, GestureValue,
+  VoiceEnergyLedger}`. Voices erase once at composition (`Box<dyn Voice<E>>`),
+  declare accepted ports with `fs-qty` physical dimensions, and step per block
+  without per-sample boxing or allocation.
 
 The sections after the ten required ones give the semantics of each group.
 

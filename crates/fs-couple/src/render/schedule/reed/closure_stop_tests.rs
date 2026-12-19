@@ -36,9 +36,11 @@ fn run(text: &str) -> (Vec<u64>, f64, bool) {
     for _ in 0..75 {
         performance.block(&mut out).expect("the short window must render");
         bits.extend(out.iter().map(|x| x.to_bits()));
-        let RenderVoice::ReedBore(voice) = &performance.renderer.context().voices[0] else {
-            panic!("expected the original reed voice");
-        };
+        let voice = performance
+            .renderer
+            .context()
+            .reed_voice(0)
+            .expect("expected the original reed voice");
         lowest = lowest.min(voice.reed_y);
         stop = voice.closure_stop();
     }

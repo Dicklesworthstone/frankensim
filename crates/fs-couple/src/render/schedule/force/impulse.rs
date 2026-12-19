@@ -15,7 +15,7 @@
 
 use super::{ScheduledRenderer, control, sizing};
 use crate::modal_acoustic_time::{ModalAcousticState, ModalAcousticTimeModel};
-use crate::render::{RenderError, RenderVoice};
+use crate::render::{CoupledModalVoice, ModalStringVoice, RenderError};
 use fs_math::dd::Dd;
 
 /// One additive mass-normalized momentum input on the absolute sample clock.
@@ -151,12 +151,20 @@ impl ScheduledRenderer {
                 }
                 index += 1;
             }
-            let target = match &self.context.voices[first.voice] {
-                RenderVoice::ModalString(voice) => ImpulseTarget::Independent {
+            let target = if let Some(voice) =
+                self.context.voice_downcast_ref::<ModalStringVoice>(first.voice)
+            {
+                ImpulseTarget::Independent {
                     model: voice.model.clone(),
-                },
-                RenderVoice::CoupledModal(_) => ImpulseTarget::Coupled,
-                _ => unreachable!("impulse voice kind was admitted under exclusive ownership"),
+                }
+            } else if self
+                .context
+                .voice_downcast_ref::<CoupledModalVoice>(first.voice)
+                .is_some()
+            {
+                ImpulseTarget::Coupled
+            } else {
+                unreachable!("impulse voice kind was admitted under exclusive ownership");
             };
             events.push(StagedImpulse {
                 sample: first.sample,
@@ -173,20 +181,28 @@ impl ScheduledRenderer {
 }
 
 fn modal_mode_count(renderer: &ScheduledRenderer, voice: usize) -> Result<usize, RenderError> {
-    match renderer.context.voices.get(voice) {
-        Some(RenderVoice::ModalString(voice)) => Ok(voice.model.modes().len()),
-        Some(RenderVoice::CoupledModal(voice)) if !voice.system().is_harmonic_only() => Ok(voice.system().mode_count()),
-        Some(_) => Err(control("prescribed modal impulses require an independent or bilateral time-domain modal voice")),
-        None => Err(RenderError::UnknownVoice { index: voice }),
+    let Some(slot) = renderer.context.voices.get(voice) else {
+        return Err(RenderError::UnknownVoice { index: voice });
+    };
+    if let Some(voice) = slot.as_any().downcast_ref::<ModalStringVoice>() {
+        Ok(voice.model.modes().len())
+    } else if let Some(voice) = slot.as_any().downcast_ref::<CoupledModalVoice>()
+        && !voice.system().is_harmonic_only()
+    {
+        Ok(voice.system().mode_count())
+    } else {
+        Err(control("prescribed modal impulses require an independent or bilateral time-domain modal voice"))
     }
 }
 
 fn modal_model(renderer: &ScheduledRenderer, voice: usize) -> Result<&ModalAcousticTimeModel, RenderError> {
-    match renderer.context.voices.get(voice) {
-        Some(RenderVoice::ModalString(voice)) => Ok(&voice.model),
-        Some(_) => Err(control("prescribed modal impulses require an independent modal voice")),
-        None => Err(RenderError::UnknownVoice { index: voice }),
-    }
+    let Some(slot) = renderer.context.voices.get(voice) else {
+        return Err(RenderError::UnknownVoice { index: voice });
+    };
+    slot.as_any()
+        .downcast_ref::<ModalStringVoice>()
+        .map(|voice| &voice.model)
+        .ok_or_else(|| control("prescribed modal impulses require an independent modal voice"))
 }
 
 impl ImpulseRenderer {
@@ -209,11 +225,13 @@ impl ImpulseRenderer {
 
     /// Inspect a coupled voice's original accepted mechanics and histories.
     pub fn coupled_modal_system(&self, voice: usize) -> Result<&super::coupled::CoupledModalSystem, RenderError> {
-        match self.renderer.context.voices.get(voice) {
-            Some(RenderVoice::CoupledModal(voice)) => Ok(voice.system()),
-            Some(_) => Err(control("requested voice is not a bilateral coupled modal system")),
-            None => Err(RenderError::UnknownVoice { index: voice }),
-        }
+        let Some(slot) = self.renderer.context.voices.get(voice) else {
+            return Err(RenderError::UnknownVoice { index: voice });
+        };
+        slot.as_any()
+            .downcast_ref::<CoupledModalVoice>()
+            .map(CoupledModalVoice::system)
+            .ok_or_else(|| control("requested voice is not a bilateral coupled modal system"))
     }
 
     /// Recover physical state and ordinary pending controls; future impulses
@@ -276,8 +294,15 @@ impl ImpulseRenderer {
         // All candidates are formed from CURRENT accepted state, not the state
         // at compilation. Nothing is published until every voice passes.
         for event in &mut self.events[begin..end] {
-            match (&mut self.renderer.context.voices[event.voice], &mut event.target) {
-                (RenderVoice::ModalString(voice), ImpulseTarget::Independent { model }) => {
+            match &mut event.target {
+                ImpulseTarget::Independent { model } => {
+                    let Some(voice) = self
+                        .renderer
+                        .context
+                        .voice_downcast_mut::<ModalStringVoice>(event.voice)
+                    else {
+                        unreachable!("impulse voice kind was admitted under exclusive ownership");
+                    };
                     let mut work = Dd::ZERO;
                     for (old, &impulse) in voice.model.states().iter().zip(&event.delta) {
                         let before = old.velocity_m_sqrt_kg_per_s;
@@ -302,22 +327,43 @@ impl ImpulseRenderer {
                     model.apply_impulse_into(&event.delta, &mut voice.workspace)
                         .map_err(RenderError::Modal)?;
                 }
-                (RenderVoice::CoupledModal(voice), ImpulseTarget::Coupled) => {
+                ImpulseTarget::Coupled => {
+                    let Some(voice) = self
+                        .renderer
+                        .context
+                        .voice_downcast_mut::<CoupledModalVoice>(event.voice)
+                    else {
+                        unreachable!("impulse voice kind was admitted under exclusive ownership");
+                    };
                     event.work_j = voice.stage_impulse(&event.delta)?.kinetic_energy_change_j;
                 }
-                _ => unreachable!("impulse voice kind was admitted under exclusive ownership"),
             }
         }
         // Swaps cannot fail or allocate. Workspace and held forces stay with
         // each runtime; the cloned model has the identical admitted basis,
         // clock, limits and shared transition kernel.
         for event in &mut self.events[begin..end] {
-            match (&mut self.renderer.context.voices[event.voice], &mut event.target) {
-                (RenderVoice::ModalString(voice), ImpulseTarget::Independent { model }) => {
+            match &mut event.target {
+                ImpulseTarget::Independent { model } => {
+                    let Some(voice) = self
+                        .renderer
+                        .context
+                        .voice_downcast_mut::<ModalStringVoice>(event.voice)
+                    else {
+                        unreachable!("impulse voice kind was admitted under exclusive ownership");
+                    };
                     core::mem::swap(&mut voice.model, model);
                 }
-                (RenderVoice::CoupledModal(voice), ImpulseTarget::Coupled) => voice.publish_impulse(),
-                _ => unreachable!("impulse voice kind was admitted under exclusive ownership"),
+                ImpulseTarget::Coupled => {
+                    let Some(voice) = self
+                        .renderer
+                        .context
+                        .voice_downcast_mut::<CoupledModalVoice>(event.voice)
+                    else {
+                        unreachable!("impulse voice kind was admitted under exclusive ownership");
+                    };
+                    voice.publish_impulse();
+                }
             }
             self.receipts.push(ImpulseReceipt {
                 sample,
@@ -334,7 +380,7 @@ impl ImpulseRenderer {
 mod tests {
     use super::*;
     use crate::modal_acoustic_time::{ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeError};
-    use crate::render::{ControlDelta, ModalStringVoice, RenderContext};
+    use crate::render::{ControlDelta, ModalStringVoice, RenderContext, RenderVoice};
     use crate::render::schedule::ScheduledControl;
     use fs_math::c64::C64;
 

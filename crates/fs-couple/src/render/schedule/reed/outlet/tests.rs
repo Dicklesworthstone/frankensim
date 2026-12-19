@@ -11,8 +11,7 @@ static SOURCE: std::sync::LazyLock<String> =
 const RECEIVER: &str = "baffled_outlet 0 0 0.5 4 16 1000";
 
 fn voice(p: &ReedPerformance) -> &ReedBoreVoice {
-    let RenderVoice::ReedBore(voice) = &p.renderer.context().voices[0] else { panic!("not a reed") };
-    voice
+    p.renderer.context().reed_voice(0).expect("not a reed")
 }
 fn raw(text: &str, block: usize) -> Vec<f64> {
     let mut p = ReedPerformance::from_bytes(text.as_bytes(), block).unwrap();

@@ -1,5 +1,5 @@
 //! Source data -> conservative transport -> original reed/duct/microphone.
-use super::super::super::{ObservationPolicy, ReedPerformance, RenderVoice};
+use super::super::super::{ObservationPolicy, ReedPerformance};
 use super::*;
 use fs_material::gas_species::input::ThermochemicalPhase;
 #[path = "../tests/support.rs"]
@@ -30,9 +30,11 @@ fn render(mut performance: ReedPerformance, block: usize) -> (Vec<f64>, [u64; 4]
     for chunk in pressure.chunks_mut(block) {
         performance.pressure_block(chunk).unwrap();
     }
-    let RenderVoice::ReedBore(voice) = &performance.renderer().context().voices[0] else {
-        panic!("steady gas must retain the original reed");
-    };
+    let voice = performance
+        .renderer()
+        .context()
+        .reed_voice(0)
+        .expect("steady gas must retain the original reed");
     assert!(pressure.iter().all(|p| p.is_finite()));
     (
         pressure,

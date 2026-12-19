@@ -205,6 +205,10 @@ name = "valve_pattern"
 path = "tests/valve_pattern.rs"
 
 [[test]]
+name = "voice_trait"
+path = "tests/voice_trait.rs"
+
+[[test]]
 name = "legacy_regression"
 path = "tests/legacy_regression/main.rs"
 required-features = ["frozen-unreached"]

@@ -279,10 +279,10 @@ impl PlatePerformance {
     /// The renderer retains the only copy and its continuing pressure history.
     #[must_use]
     pub fn spatial_gas_propagation_report(&self) -> Option<&GasPropagationReport> {
-        match self.renderer.context().voices.first() {
-            Some(RenderVoice::CompactPlate(voice)) => voice.spatial_gas_propagation_report(),
-            _ => None,
-        }
+        self.renderer
+            .context()
+            .voice_downcast_ref::<CompactPlateVoice>(0)
+            .and_then(CompactPlateVoice::spatial_gas_propagation_report)
     }
 
     /// Transfer the complete physical state to existing rendering/WAV consumers.

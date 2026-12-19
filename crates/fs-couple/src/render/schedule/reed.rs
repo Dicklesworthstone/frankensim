@@ -1564,7 +1564,7 @@ impl ReedPerformance {
     /// # Errors
     /// A massless reed, an advanced voice, or a performance with no reed voice.
     pub fn record_reed_opening(&mut self, tap: Box<dyn std::io::Write + Send>) -> Result<(), ReedPerformanceError> {
-        let Some(RenderVoice::ReedBore(voice)) = self.renderer.context.voices.get_mut(0) else {
+        let Some(voice) = self.renderer.context.voice_downcast_mut::<ReedBoreVoice>(0) else {
             return Err(bad(0, "the performance has no reed voice to tap"));
         };
         voice.record_reed_opening(tap).map_err(ReedPerformanceError::Model)
@@ -1706,6 +1706,24 @@ impl PressureRenderer for ReedPerformance {
             ReedPerformanceError::Render(error) => error,
             error => RenderError::Voice(AcousticRealizeError::Nonlinear(error.to_string())),
         })
+    }
+    fn validate_generic_controls(
+        &self,
+        controls: &[crate::render::Control],
+    ) -> Result<(), RenderError> {
+        if self.last_outlet_error().is_some() {
+            return Err(RenderError::Poisoned);
+        }
+        self.renderer.validate_generic_controls(controls)
+    }
+    fn apply_generic_controls(
+        &mut self,
+        controls: &[crate::render::Control],
+    ) -> Result<(), RenderError> {
+        if self.last_outlet_error().is_some() {
+            return Err(RenderError::Poisoned);
+        }
+        self.renderer.apply_generic_controls(controls)
     }
 }
 

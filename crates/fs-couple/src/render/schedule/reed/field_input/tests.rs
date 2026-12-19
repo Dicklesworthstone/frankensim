@@ -1,7 +1,7 @@
 //! Source-to-field-to-pressure wiring checks with explicit synthetic packs.
 use super::*;
 use super::super::{
-    ObservationPolicy, PressureRenderer, ReedBoreVoice, ReedPerformance, RenderVoice,
+    ObservationPolicy, PressureRenderer, ReedBoreVoice, ReedPerformance,
 };
 use fs_material::gas_species::input::ThermochemicalPhase;
 use fs_material::thermochemical_gas::packs::{SpeciesPackRef, from_packs};
@@ -41,10 +41,11 @@ fn load(text: &str, sources: &ThermochemicalSources<'_>, block: usize) -> ReedPe
     ).unwrap()
 }
 fn voice(performance: &ReedPerformance) -> &ReedBoreVoice {
-    let RenderVoice::ReedBore(voice) = &performance.renderer.context().voices[0] else {
-        panic!("original reed was lost")
-    };
-    voice
+    performance
+        .renderer
+        .context()
+        .reed_voice(0)
+        .expect("original reed was lost")
 }
 fn motion(performance: &ReedPerformance) -> [u64;4] {
     let v = voice(performance);

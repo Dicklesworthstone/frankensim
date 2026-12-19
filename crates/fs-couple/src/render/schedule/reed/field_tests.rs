@@ -21,8 +21,7 @@ fn load(text: &str, temperature: f64, cells: usize, block: usize) -> ReedPerform
         ObservationPolicy::Diagnostic, None, field(temperature), cells).unwrap()
 }
 fn voice(p: &ReedPerformance) -> &ReedBoreVoice {
-    let RenderVoice::ReedBore(voice) = &p.renderer.context().voices[0] else { panic!("reed voice") };
-    voice
+    p.renderer.context().reed_voice(0).expect("reed voice")
 }
 fn render(text: &str, temperature: f64, block: usize) -> (Vec<f64>, [u64; 4]) {
     let mut p = load(text, temperature, 8, block);
