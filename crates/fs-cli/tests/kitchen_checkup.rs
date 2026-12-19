@@ -21,15 +21,18 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Instant;
 
+use fs_assimilate::nonlinear::iterated::IteratedOutcome;
 use fs_cli::kitchen_appliance::{
     BTU_J, EMISSIVITY_ALUMINIUM_BRIGHT, EMISSIVITY_STAINLESS_POLISHED, FRYPOT_SHEET_14GA_M,
     FryerSpec, HobBurner, INCH_M, LB_KG, PanBase, PotSpec, f_to_k, k_to_f,
 };
 use fs_cli::kitchen_checkup::{
-    Appliance, CHECKUP_READINGS_SCHEMA, Conditions, KITCHEN_CHECKUP_FILE, KITCHEN_CHECKUP_HTML,
-    KITCHEN_CHECKUP_OBSERVATIONS, KITCHEN_CHECKUP_SCHEMA, Noise, Params, Reading, fit,
-    parse_checkup, synthetic_readings,
+    Appliance, CHECKUP_READINGS_SCHEMA, Conditions, CorrelatedCheckupNoise, KITCHEN_CHECKUP_FILE,
+    KITCHEN_CHECKUP_HTML, KITCHEN_CHECKUP_OBSERVATIONS, KITCHEN_CHECKUP_SCHEMA, Noise, Param,
+    Params, Reading, Z95, compare_heatup_plans_at_equal_time, fit, fit_correlated, parse_checkup,
+    protocol_reading_plan, synthetic_readings,
 };
+use fs_cli::kitchen_uq::GradeResidual;
 use fs_multiphase::OilCardV1;
 use fs_scenario::kitchen::{JsonValue, barometric_pressure_pa, parse_canonical_json};
 
@@ -603,5 +606,224 @@ fn checkup_e2e_refusals_name_their_reason() {
         o.status.code(),
         Some(2),
         "a wrong argument count is a usage error"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Correlated assimilation, AF-713 gates, OED protocol groups, and GradeResidual isolation
+// (frankensim-jm0o9.3.4)
+// ---------------------------------------------------------------------------------------------
+
+fn benchmark_fryer(elements: Option<usize>) -> Appliance {
+    Appliance::Fryer {
+        spec: FryerSpec {
+            rated_w: 17_000.0,
+            element_rated_v: 208.0,
+            supply_v: 208.0,
+            active_oil_kg: 17.9,
+            coldzone_oil_kg: 4.78,
+            vat_width_m: 14.0 * INCH_M,
+            vat_depth_m: 18.0 * INCH_M,
+            vat_height_m: 7.5 * INCH_M,
+            setpoint_k: f_to_k(350.0),
+            frypot_sheet_m: FRYPOT_SHEET_14GA_M,
+            thermostat_differential_k: 4.0 / 1.8,
+            sensor_tau_s: 20.0,
+            oil: OilCardV1::canola_refined(),
+        },
+        elements,
+    }
+}
+
+fn benchmark_room() -> Conditions {
+    Conditions {
+        room_k: f_to_k(72.0),
+        p_pa: 101_325.0,
+        off_s: None,
+    }
+}
+
+fn winkler_interval_score(lo: f64, hi: f64, truth: f64, alpha: f64) -> f64 {
+    let width = hi - lo;
+    let penalty = if truth < lo {
+        (2.0 / alpha) * (lo - truth)
+    } else if truth > hi {
+        (2.0 / alpha) * (truth - hi)
+    } else {
+        0.0
+    };
+    width + penalty
+}
+
+#[test]
+fn correlated_checkup_200_seeds_meets_af713_gates_and_logs_covariance() {
+    // Pre-declared AF-713 gates (recorded on frankensim-jm0o9.3.4 before execution).
+    const MIN_COVERAGE_FRAC: f64 = 0.90;
+    const MAX_MEAN_ABS_ERROR: f64 = 0.015;
+    const MAX_MEAN_WIDTH95: f64 = 0.060;
+    const MAX_MEAN_INTERVAL_SCORE: f64 = 0.085;
+    const TIMES: [f64; 4] = [0.0, 90.0, 180.0, 270.0];
+
+    let app = benchmark_fryer(None);
+    let cond = benchmark_room();
+    let (probe_k, clock_s) = (1.0 / 1.8, 3.0);
+    let corr_noise =
+        CorrelatedCheckupNoise::from_probe_tolerance(probe_k, clock_s, 0.25 / 1.8).expect("noise");
+
+    let (mut covered, mut stationary, mut total) = (0usize, 0usize, 0usize);
+    let (mut sum_abs_err, mut sum_width, mut sum_score) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut dummy_abs_err, mut dummy_width, mut dummy_score) = (0.0_f64, 0.0_f64, 0.0_f64);
+    let mut logged_once = false;
+
+    for (derate, seeds) in [(1.0, 67u64), (0.75, 67), (0.67, 66)] {
+        let truth = Params {
+            fraction: derate,
+            ..Params::nominal(cond.room_k)
+        };
+        for seed in 0..seeds {
+            let readings =
+                synthetic_readings(&app, &cond, &truth, &TIMES, probe_k, clock_s, 19_000 + seed)
+                    .expect("synthetic readings");
+            let cf = fit_correlated(&app, &cond, &readings, &corr_noise).expect("correlated fit");
+            assert!(
+                matches!(
+                    cf.outcome,
+                    IteratedOutcome::Stationary
+                        | IteratedOutcome::LineSearchStalled
+                        | IteratedOutcome::StepStalled
+                ),
+                "unexpected outcome {:?}",
+                cf.outcome
+            );
+            if cf.outcome == IteratedOutcome::Stationary {
+                stationary += 1;
+            }
+            assert_eq!(cf.fit.model_k, 0.0);
+            assert!(
+                cf.covariance_log
+                    .starts_with("cov_source=probe tolerance rho="),
+                "{}",
+                cf.covariance_log
+            );
+            assert!(cf.covariance_rho > 0.0 && cf.covariance_rho < 1.0);
+            if !logged_once {
+                eprintln!("case=checkup-e2e-correlated-200 {}", cf.covariance_log);
+                logged_once = true;
+            }
+            let f = cf.fit.fraction();
+            let (lo, hi) = (f.lo95(), f.hi95());
+            if (lo..=hi).contains(&derate) {
+                covered += 1;
+            }
+            sum_abs_err += (f.value - derate).abs();
+            sum_width += hi - lo;
+            sum_score += winkler_interval_score(lo, hi, derate, 0.05);
+
+            dummy_abs_err += (1.0 - derate).abs();
+            dummy_width += 2.0 * Z95 * 0.5;
+            dummy_score += winkler_interval_score(1.0 - Z95 * 0.5, 1.0 + Z95 * 0.5, derate, 0.05);
+            total += 1;
+        }
+    }
+    assert_eq!(total, 200);
+    let cov_frac = covered as f64 / total as f64;
+    let mae = sum_abs_err / total as f64;
+    let mean_w = sum_width / total as f64;
+    let mean_is = sum_score / total as f64;
+    eprintln!(
+        "case=checkup-e2e-af713 seeds={total} stationary={stationary} covered={covered} \
+         cov={cov_frac:.3} mae={mae:.5} mean_width95={mean_w:.5} \
+         mean_interval_score={mean_is:.5}"
+    );
+    assert!(
+        stationary * 2 >= total,
+        "at least 50% of seeds must reach Stationary directly (got {stationary}/{total})"
+    );
+    assert!(cov_frac >= MIN_COVERAGE_FRAC);
+    assert!(mae <= MAX_MEAN_ABS_ERROR);
+    assert!(mean_w <= MAX_MEAN_WIDTH95);
+    assert!(mean_is <= MAX_MEAN_INTERVAL_SCORE);
+    // Wide prior-mean-only estimator must fail the AF-713 gates.
+    assert!(dummy_abs_err / total as f64 > MAX_MEAN_ABS_ERROR);
+    assert!(dummy_width / total as f64 > MAX_MEAN_WIDTH95);
+    assert!(dummy_score / total as f64 > MAX_MEAN_INTERVAL_SCORE);
+}
+
+#[test]
+fn oed_protocol_groups_equal_time_and_grade_residual_isolation_hold_at_crate_boundary() {
+    let app = benchmark_fryer(Some(3));
+    let cond = benchmark_room();
+    let truth = Params {
+        fraction: 0.85,
+        ..Params::nominal(cond.room_k)
+    };
+    let times = [0.0, 90.0, 180.0, 270.0];
+    let readings =
+        synthetic_readings(&app, &cond, &truth, &times, 0.5, 2.0, 401).expect("readings");
+    let noise = Noise {
+        probe_k: 0.5,
+        clock_s: 2.0,
+        model_k: 0.0,
+    };
+    let base_fit = fit(&app, &cond, &readings, &noise).expect("base fit");
+
+    let cmp = compare_heatup_plans_at_equal_time(&app, &cond, &noise, &base_fit, 4, 360.0)
+        .expect("equal-time OED comparison");
+    assert_eq!(cmp.oed_plan.total_time_s, cmp.uniform_plan.total_time_s);
+    assert!(cmp.oed_plan.sd_fraction <= cmp.uniform_plan.sd_fraction + 1.0e-12);
+    assert!(cmp.oed_plan.sd_fraction <= cmp.legacy_greedy_plan.sd_fraction + 1.0e-12);
+
+    let mut cond_proto = benchmark_room();
+    cond_proto.off_s = Some(16.0 * 60.0);
+    let corr_noise = CorrelatedCheckupNoise::from_probe_tolerance(0.3, 1.0, 0.1).expect("noise");
+    let plan_1 =
+        protocol_reading_plan(&app, &cond_proto, &corr_noise, truth, 25.0 * 60.0, 1).expect("1g");
+    let plan_3 =
+        protocol_reading_plan(&app, &cond_proto, &corr_noise, truth, 25.0 * 60.0, 3).expect("3g");
+    assert_eq!(plan_3.selected_groups.len(), 3);
+    assert!(plan_3.log_determinant_gain > plan_1.log_determinant_gain);
+    for prm in [
+        Param::Fraction,
+        Param::StartK,
+        Param::LossScale,
+        Param::OffsetK,
+    ] {
+        assert!(plan_3.freed_params.contains(&prm), "missing {prm:?}");
+    }
+
+    // Crate-boundary GradeResidual isolation: perturbing report-only GradeResidual leaves
+    // operational bytes, covariance, estimates, and log line bit-identical.
+    let mut cf_a = fit_correlated(&app, &cond, &readings, &corr_noise).expect("fit a");
+    let mut cf_b = cf_a.clone();
+    cf_a.attach_report_only_grade_residuals(vec![
+        GradeResidual::from_graded_row(
+            "f1361-electric-fryer-17kw-50lb",
+            "commercial-deep-fryers",
+            "astm-f1361-preheat",
+            "verified-inside",
+            0.1,
+            "K",
+        )
+        .expect("r1"),
+    ]);
+    cf_b.attach_report_only_grade_residuals(vec![
+        GradeResidual::from_graded_row(
+            "f1361-electric-fryer-17kw-50lb",
+            "commercial-deep-fryers",
+            "astm-f1361-preheat",
+            "outside",
+            999.0,
+            "K",
+        )
+        .expect("r2"),
+    ]);
+    assert_eq!(cf_a.operational_bytes(), cf_b.operational_bytes());
+    assert_eq!(cf_a.fit.covariance, cf_b.fit.covariance);
+    assert_eq!(cf_a.fit.estimates, cf_b.fit.estimates);
+    // Refuses holdout/graded covariance source names.
+    assert!(
+        corr_noise
+            .with_calibration_source("GRADED.error holdout residual", 1.6)
+            .is_err()
     );
 }
