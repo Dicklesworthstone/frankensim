@@ -1234,9 +1234,13 @@ const reverse = Uint16Array.from({ length: N }, (_, i) => {
   }
   return j;
 });
+// Each synchronous FFT returns a slice, so cached columns never share scratch.
+const fftReal = new Float32Array(N),
+  fftImaginary = new Float32Array(N);
 function transform(data: Float32Array, sample: number, bins: number) {
-  const re = new Float32Array(N),
-    im = new Float32Array(N);
+  const re = fftReal,
+    im = fftImaginary;
+  im.fill(0); // Bit reversal overwrites every real slot below.
   for (let i = 0; i < N; i++) re[reverse[i]!] = (data[sample + i - N / 2] ?? 0) * windowing[i]!;
   for (let stride = 1; stride < N; stride *= 2) {
     const a = -Math.PI / stride,
