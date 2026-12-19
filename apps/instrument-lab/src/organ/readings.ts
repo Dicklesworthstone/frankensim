@@ -92,6 +92,8 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     visible=!!entry?.isIntersecting;previous="";wake();
   },{rootMargin:"100px"}).observe(el("traceHead").parentElement!);
   let source:WeakRef<AudioBuffer>|undefined;
+  const powers=Array<ReturnType<typeof powerAt>>(200);
+  let powerTake:Data["take"]|undefined,powerPipe=-1,powerEnd=0;
   return (data:Data,seconds:number,i:number,buffer:AudioBuffer,advancing:boolean,supply:boolean,m?:Display)=>{
     // Skip offscreen animation, but keep the paused plots and their
     // accessible outputs on the same sample as the inspector.
@@ -126,9 +128,17 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
         draw(1,"Jet flow","L/s",k=>1000*ep.read(2,k));
         draw(2,"Mouth pressure","Pa",k=>ep.read(8,k));
       }else if(m.lens==="work"){
-        draw(0,"Jet drive","mW",k=>1000*powerAt(ep,k).jet);
-        draw(1,"Vortex loss","mW",k=>1000*powerAt(ep,k).loss);
-        draw(2,"Into bore","mW",k=>1000*powerAt(ep,k).bore);
+        // All three plots read the same immutable probes. Keep one window
+        // of triples and fill only the new ticks during forward playback.
+        const end=start+powers.length;
+        const reuse=powerTake===ep.take&&powerPipe===ep.i&&end>=powerEnd;
+        for(let k=reuse?Math.max(start,powerEnd):start;k<end;k++)
+          powers[k%powers.length]=powerAt(ep,k);
+        powerTake=ep.take;powerPipe=ep.i;powerEnd=end;
+        const power=(k:number)=>k>=start&&k<end?powers[k%powers.length]!:powerAt(ep,k);
+        draw(0,"Jet drive","mW",k=>1000*power(k).jet);
+        draw(1,"Vortex loss","mW",k=>1000*power(k).loss);
+        draw(2,"Into bore","mW",k=>1000*power(k).bore);
       }else if(m.lens==="bore"){
         draw(0,"Mouth","Pa",k=>ep.read(8,k));
         draw(1,"Mid-bore","Pa",k=>ep.read(16,k));
