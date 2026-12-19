@@ -20,9 +20,11 @@ ROOMS = {
     "recital": ([8.6, 12.7, 5.7], [3.65, 2.55, 1.54], .19, 36),
     "cardioid": ([8.6, 12.7, 5.7], [3.65, 2.55, 1.54], .19, 36),
     "salon": ([7.2, 10.8, 4.5], [3.1, 3.4, 1.56], .30, 32),
+    "gallery": ([11.6, 16.7, 7.8], [4.8, 4.6, 1.56], .12, 50),
 }
 # Same receiver, order zero. Suppress all image sources upstream.
 ROOMS["direct"] = (*ROOMS["salon"][:3], 0)
+ROOMS["free"] = (*ROOMS["gallery"][:3], 0)
 FLOW = [1, *range(5, 6+PORTS)]
 SPEED, RHO = 343.233814, 1.20410543
 
@@ -40,7 +42,13 @@ def kernel(room, x, angle=0):
     wall = diffuse_wall(absorption)
     reflection = paths(cells, delta, [(wall, wall)]*2 + [(diffuse_wall(.10), wall)])
     gain = reflection * RHO/(4*np.pi*r)
-    if room == "cardioid":
+    if room in ("gallery", "free"):
+        # Cardioids aimed individually at the lip plate. Unfolding
+        # reflects their axes along with their positions in each cell.
+        cosine = (delta[:,0]*np.where(cells[:,0]%2,-1.,1.)*np.sin(theta) +
+                  delta[:,1]*np.where(cells[:,1]%2,-1.,1.)*np.cos(theta))/r
+        gain *= .5*(1+cosine)
+    elif room == "cardioid":
         # Aim the first-order pressure/velocity receiver at the lip plate.
         # Unfolding the microphone flips the final ray at every y bounce.
         gain *= .5*(1+delta[:,1]*np.where(cells[:,1]%2,-1.,1.)/r)
@@ -64,22 +72,32 @@ def kernel(room, x, angle=0):
     return result
 
 
-def receive(taps, geometry, room, angle=0):
+def receive(taps, geometry, room, angle=0, intake=None):
     xs = [0, geometry["length"], *(h[0] for h in geometry["holes"])]
     if len(xs) != len(FLOW):
         raise ValueError("Missing aperture")
     p = np.zeros(len(taps))
-    for col, x in zip(FLOW, xs):
-        derivative = np.diff(taps[:,col].astype(float), prepend=0.)*RATE
+    sources = [(taps[:,col],x) for col,x in zip(FLOW,xs)]
+    if intake is not None:
+        sources.append((intake, -.008))  # lip aperture next to the riser
+    for flux, x in sources:
+        derivative = np.diff(flux.astype(float), prepend=0.)*RATE
         p += oaconvolve(derivative, kernel(room, x, angle))[:len(p)]
     return p
 
 
-def observe(output, name, taps, geo, room, angle, raw):
-    # A spaced omni pair on the same one-metre circle. Each capsule
+def observe(output, name, taps, geo, room, angle, raw, intake=None):
+    # A spaced pair on the same circle. Each capsule
     # sees its own path lengths from every emitting port. No pan law.
-    angles = [-5,5] if angle==0 and room in ("salon","direct") else [angle]
-    p = np.column_stack([receive(taps,geo,room,a) for a in angles])
+    # The gallery pair sits toward the foot to hear the lower vents.
+    # Keep the same two positions on switching to direct propagation.
+    angles = [angle]
+    if angle == 0:
+        if room in ("gallery","free"):
+            angles = [28,34]
+        elif room in ("salon","direct"):
+            angles = [-5,5]
+    p = np.column_stack([receive(taps,geo,room,a,intake) for a in angles])
     peak = np.max(np.abs(p))
     print(room, angle, len(p), "samples, peak Pa", peak, "rms Pa", p.std(), flush=True)
     if not 0 < peak < FS_PA:
@@ -107,12 +125,29 @@ def produce(run, room, output, audio_only=False):
         alloy = "gold" if stock["card"] == "gold-14k-px0314" else "silver"
         if stock != metal_card(alloy, geo) or sheet_text(stock) != (run/"sheet.txt").read_text():
             raise ValueError("Wrong material for these fields")
+    intake = None
+    if not geo["study"]:
+        for name in ("tract.txt","suction.f32","intake.f32"):
+            if source[name] != digest(run/name):
+                raise ValueError("Mixed respiration solve")
+        intake = np.memmap(run/"intake.f32", mode="r", dtype="<f4")
+        geo.update(intake=source["intake.f32"],suction=source["suction.f32"])
+    if source["axial.f32"] != digest(run/"axial.f32"):
+        raise ValueError("Mixed velocity field")
+    geo["axial"] = source["axial.f32"]
+    if geo["substeps"] != 4 or source["flight.f32"] != digest(run/"flight.f32"):
+        raise ValueError("Need the four jet steps of this solve")
+    geo["flight"] = source["flight.f32"]
     output.mkdir(parents=True, exist_ok=False)
     taps = np.memmap(run/"ports.f32", mode="r", dtype="<f4").reshape(-1, 22)
-    if len(taps) != (13000 if geo["study"] else geo["notes"][-1][1]+800)*48:
+    if len(taps) != (17600 if geo["study"] else geo["notes"][-1][1]+2600)*48:
         raise ValueError("Truncated performance")
     raw = source["ports.f32"]
-    centre = observe(output,"air.flac",taps,geo,room,0,raw)
+    if intake is not None:
+        if len(intake) != len(taps):
+            raise ValueError("Truncated respiration")
+        raw = hashlib.sha256((raw+geo["intake"]).encode()).hexdigest()
+    centre = observe(output,"air.flac",taps,geo,room,0,raw,intake)
     if audio_only:
         return
     frames = len(taps)//400
@@ -128,7 +163,10 @@ def produce(run, room, output, audio_only=False):
     # 9.6 kHz point probes, not audio. For the octave sweep measure
     # the dominant mouth-flow line independently of any pitch command.
     history = [taps[:frames*400,j].reshape(frames,400)[:,::5] for j in (2,1,3)]
-    series = np.column_stack((field,rms,mean,*history))
+    # Outward lip flux is negative during inspiration. Retain the sign
+    # even for short reversals. Use m³/s on both sides of the ledger.
+    inhaled = np.zeros(frames) if intake is None else intake[:frames*400].reshape(-1,400).mean(axis=1)
+    series = np.column_stack((field,rms,inhaled,mean,*history))
     if "metal" in geo:
         # Signed samples synchronous with field.f32, not an envelope or
         # an inference from the pressure. The covers move much farther.
@@ -159,9 +197,10 @@ def produce(run, room, output, audio_only=False):
         geo["pitch"] = pitch
     mics = [centre]
     for angle,name in ((-45,'head.flac'),(45,'foot.flac')):
-        mics.append(observe(output,name,taps,geo,room,angle,raw))
-    if room == "salon" and "metal" in geo:
-        mics.append(observe(output,"direct.flac",taps,geo,"direct",0,raw))
+        mics.append(observe(output,name,taps,geo,room,angle,raw,intake))
+    if room in ("salon","gallery") and "metal" in geo:
+        free = "free" if room=="gallery" else "direct"
+        mics.append(observe(output,"direct.flac",taps,geo,free,0,raw,intake))
     pages = microscope(run,geo,taps,output)
     meta = dict(**geo,hz=120,frames=frames,scale=scale.tolist(),raw=raw,pcm=centre['pcm'],
                 controls=source["controls.f32"],field=source["field.f32"],mics=mics,pages=pages,
@@ -172,7 +211,7 @@ def produce(run, room, output, audio_only=False):
     header = json.dumps(meta,separators=(",",":")).encode()
     binary = output/"air.bin"
     with binary.open("xb") as f:
-        f.write((b"JET3" if "metal" in geo else b"JET2")+struct.pack("<I",len(header))+header)
+        f.write((b"JET5" if "metal" in geo else b"JET2")+struct.pack("<I",len(header))+header)
         values.tofile(f)
     binding = dict(audio=meta["audio"],data=digest(binary), pcm=meta["pcm"],
                    controls=meta["controls"],pages=pages,mics=mics)
@@ -184,7 +223,8 @@ def produce(run, room, output, audio_only=False):
 def microscope(run,geo,taps,output):
     """Two time lenses per note. Preserve sign and publish actual units.
 
-    24 kHz, 576 instants per window. Per-window square-root coding
+    48 kHz, 1152 instants per window, with 192 kHz jet histories.
+    Per-window square-root coding
     gives a maximum absolute error of 0.79% of each group's peak.
     Store source control knots separately, without quantization.
     """
@@ -192,22 +232,28 @@ def microscope(run,geo,taps,output):
     starts = np.asarray(geo['windows'])
     if not np.array_equal(starts,np.loadtxt(run/"windows.txt",dtype=int,ndmin=1)):
         raise ValueError("Microscope window mismatch")
-    scope = np.memmap(run/"scope.f32",mode="r",dtype="<f4").reshape(len(starts),576,51)
+    scope = np.memmap(run/"scope.f32",mode="r",dtype="<f4").reshape(len(starts),1152,51)
+    axial = np.memmap(run/"axial.f32",mode="r",dtype="<f4").reshape(len(starts),1152,33)
+    flight = np.memmap(run/"flight.f32",mode="r",dtype="<f4").reshape(len(starts),1152,39)
     controls = np.fromfile(run/"controls.f32","<f4").reshape(-1,21)
     pages = []
-    for begin in range(0,len(starts),128):
-        slots = starts[begin:begin+128]
-        samples = slots[:,None]*48+2*np.arange(576)
+    for begin in range(0,len(starts),32):
+        slots = starts[begin:begin+32]
+        samples = slots[:,None]*48+np.arange(1152)
         field = scope[begin:begin+len(slots)]
         # The final jet station must be the actual labium history.
         if not np.array_equal(field[:,:,45],taps[samples,2]):
             raise ValueError("Wrong convected jet history")
-        probes = np.concatenate([field,taps[samples][:,:,[*FLOW,3,4]]],axis=2)
+        window = slice(begin,begin+len(slots))
+        probes = np.concatenate([field,taps[samples][:,:,[*FLOW,3,4]],axial[window],flight[window]],axis=2)
         # Scale spatial groups together across the entire exposure so
         # images retain actual nodal contrasts and the power balance.
-        scales = np.empty((len(slots),71),"<f4")
-        for lo,hi in [(0,33),(33,46),(46,51),(51,69),(69,70),(70,71)]:
+        scales = np.empty((len(slots),143),"<f4")
+        for lo,hi in [(0,33),(33,46),(46,51),(51,69),(69,70),(70,71),(71,104),(104,143)]:
             scales[:,lo:hi] = np.maximum(1e-15,abs(probes[:,:,lo:hi]).max(axis=(1,2)))[:,None]
+        # One scale across the four phases prevents a periodic
+        # quantization change on an otherwise steady jet.
+        scales[:,33:46] = scales[:,104:] = np.maximum(scales[:,33],scales[:,104])[:,None]
         scaled = probes/scales[:,None,:]
         values = np.rint(127*np.sign(scaled)*np.sqrt(abs(scaled))).astype("i1")
         knots = controls[slots[:,None]+np.arange(25)]

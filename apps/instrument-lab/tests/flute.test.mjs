@@ -4,13 +4,19 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
-import { compatible, exposureAt, loadTrace, studySlot, verify, unpack } from '../src/fluteTrace.ts';
+import { compatible, exposureAt, loadTrace, splitWave, studySlot, verify, unpack, pageSize, count } from '../src/fluteTrace.ts';
+
+test('G1. A travelling pulse, its reflection and a rigid end',()=>{
+  assert.deepEqual(splitWave(50,.125,400),[50,0]);
+  assert.deepEqual(splitWave(-50,.125,400),[0,-50]);
+  assert.deepEqual(splitWave(100,0,400),[50,50]);
+});
 
 test('G0. Step by one capture, including at floating-point boundaries',()=>{
-  for(let i=0;i<130;i++){
+  for(let i=0;i<176;i++){
     assert.equal(studySlot(i/10),i);
     assert.equal(studySlot(i/10,-1),Math.max(0,i-1));
-    assert.equal(studySlot(i/10,1),Math.min(129,i+1));
+    assert.equal(studySlot(i/10,1),Math.min(175,i+1));
     assert.equal(studySlot(i/10+.09999),i);
   }
   for(let i=0;i<26086;i++)assert.equal(exposureAt(i/120),i);
@@ -47,12 +53,18 @@ test('G5. An Allemande exposure belongs to one performance and room',{skip:!fold
   assert.equal(a.meta.controls,b.meta.controls);
   assert.equal(a.meta.room,b.meta.room);
   assert.equal(a.meta.samples,b.meta.samples);
+  assert.throws(()=>compatible(a.meta,{...b.meta,intake:'other'}),/Unpaired/);
+  const d=a.meta.notes.find(n=>n[3]===12);
+  const breath=a.frame(d[1]/1000+.14);
+  assert.equal(breath.pressure,0);
+  assert.ok(breath.intake>1);
+  assert.equal(breath.intake,b.frame(d[1]/1000+.14).intake);
   assert.equal(a.frame(0).pressure,0);
   assert.equal(a.frame(1000).index,a.meta.frames-1);
   for(const [start,end] of a.meta.notes){
     const s=(start+end)/2000;
     const left=a.frame(s),right=b.frame(s);
-    assert.equal(left.index,Math.floor(s*120));
+    assert.equal(left.index,Math.floor((start+end)*120/2000));
     assert.equal(left.pressure,right.pressure);
     assert.deepEqual(left.keys,right.keys);
     assert.ok(left.speed>right.speed);
@@ -109,20 +121,31 @@ test('G3. The same gesture can sustain two modes. Match each capture to its own 
   for(const gas of ['study','warm','cold','sweep','gold','ice']){
     const t=exportFor(gas),{frame,meta}=loadTrace(t.data,gas,t.binding);
     const read=async i=>{
-      const page=meta.pages[Math.floor(i/128)],encoded=t.bytes(page.name);
+      const page=meta.pages[Math.floor(i/pageSize)],encoded=t.bytes(page.name);
       await verify(encoded,page.sha,page.name);
       const raw=new Uint8Array(gunzipSync(encoded)).buffer;
       assert.throws(()=>unpack(raw.slice(8),page,0,0),/Truncated/);
-      return unpack(raw,page,i%128,meta.windows[i]);
+      return unpack(raw,page,i%pageSize,meta.windows[i]);
     };
     if(meta.study){
       const notes=[];
       for(const i of [26,102]){
         const lens=await read(i);
+        assert.equal(lens.edge.length,4608);
+        for(let s=0;s<count;s++)assert.equal(lens.edge[4*s+3],lens.at(45,s));
+        assert.ok(lens.crossings.length>=12);
+        for(const t of lens.crossings){
+          const diff=j=>lens.edge[j]-lens.control(4,j>>2);
+          assert.ok(diff(t)*diff(t-1)<0);
+          assert.equal(lens.inspect(frame(i/10),t>>2,meta,t%4).jet[12],lens.edge[t]);
+        }
         const f=lens.inspect(frame(i/10),288,meta);
         notes.push(f);
         assert.equal(f.pressure,700);
         assert.equal(f.jet.length,13);
+        assert.equal(f.velocity.length,33);
+        assert.ok(Math.max(...f.velocity.map(Math.abs))>.01);
+        assert.ok(f.velocity.every((v,j)=>v===lens.at(71+j,288)));
         const q=lens.channels[51];
         assert.ok(Math.min(...q)<0&&Math.max(...q)>0);
         assert.ok(lens.channels[50].every(x=>x>=0));
@@ -131,6 +154,11 @@ test('G3. The same gesture can sustain two modes. Match each capture to its own 
       for(const key of ['keys','height','span','reach','offset'])assert.deepEqual(a[key],b[key]);
       assert.ok(a.rms[31]>4*b.rms[31]);
       assert.ok(Math.abs(meta.pitch[102]-2*meta.pitch[26])<8);
+      for(let j=0;j<15;j++){
+        assert.ok(Math.abs(meta.pitch[95+j]-2*meta.pitch[19+j])<8);
+      }
+      assert.ok(Math.abs(meta.pitch[130]-meta.pitch[26])<8);
+      assert.ok(Math.abs(frame(13).reach-a.reach-.00025)<1e-6);
     }else{
       for(const j of [0,63,64,meta.notes.length-1]){
         const [start,end]=meta.notes[j];

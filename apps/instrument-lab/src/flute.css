@@ -81,7 +81,8 @@ aside{border-left:1px solid var(--line);display:flex;flex-direction:column}
 .strip{gap:3px}
 .strip button{padding:9px 12px}
 #views{background:#0a141b;padding:7px 12px;justify-content:space-between;border-bottom:1px solid var(--line);overflow:auto}
-#views button{background-color:transparent;border-color:transparent;font-size:13px;flex:1;padding:9px 10px}
+#views button{background-color:transparent;border-color:transparent;font-size:13px;flex:1;padding:9px 6px}
+#physics{touch-action:pan-y}
 #views button:hover{background:#ffffff12}
 #views [aria-pressed=true]{background:#fdb46d24;border-color:#ffba6f55}
 #workbench{height:var(--stage);position:relative;overflow:hidden;background:radial-gradient(ellipse at 50% 50%,#203847,#08121d 75%)}
@@ -90,6 +91,10 @@ aside{border-left:1px solid var(--line);display:flex;flex-direction:column}
 #stage::after{content:"";position:absolute;inset:0;pointer-events:none;background:radial-gradient(ellipse at 51% 48%,transparent 39%,#000f1b70 90%),linear-gradient(0deg,#07141d47,transparent 28%)}
 #stage canvas:active{cursor:grabbing}
 #overlay{pointer-events:none}
+#angles3d{display:flex;position:absolute;left:15px;bottom:14px;background:#081520d9;border-radius:8px;padding:3px;gap:2px}
+#angles3d button{font-size:11px;padding:7px 10px}
+.concert :is(#angles3d,#legend:empty){display:none}
+#air[aria-pressed=true]{color:var(--mint);background:#7ae7d318;border-color:#87ffdd52}
 #feedback{position:absolute;right:18px;bottom:65px;padding:10px 12px;width:169px;background:#06151ded;border:1px solid #b8fff047;text-align:left}
 #feedback:hover{border-color:var(--mint)}
 #feedback span{display:flex;justify-content:space-between;font-size:13px;color:#ecf3f5}
@@ -100,13 +105,18 @@ aside{border-left:1px solid var(--line);display:flex;flex-direction:column}
  .wide main{max-width:100%;padding:0 16px}
  .wide .desk{grid-template-columns:1fr}
  .wide #workbench{height:max(465px,66vh)}
+ .embedded .wide:not(.concert) #workbench{height:clamp(465px,49vw,800px)}
  .wide aside{border-top:1px solid var(--line);border-left:none}
  .wide .aside-body{display:grid;grid-template-columns:1fr 1fr 1fr;grid-template-rows:auto auto auto auto auto;gap:12px}
  .wide #scale,.wide .stats,.wide #pad-label,.wide #pads,.wide .compare{grid-column:1/-1}
  .wide .aside-body .trace{grid-row:3}
 }
 @media(max-width:990px){#wide{display:none}}
-@media(max-width:740px){#feedback{display:none}}
+@media(max-width:740px){
+ #feedback{display:none}
+ #angles3d{left:8px;bottom:8px}
+ #angles3d button,#air{font-size:10px;padding:6px 7px}
+}
 #renderer,#legend,#scene-error{position:absolute;pointer-events:none;text-shadow:0 1px 4px black}
 #renderer{font-size:10px;top:13px;left:17px;color:#d3e2e9}
 @media(max-width:385px){#renderer{font-size:9px;left:10px}}
@@ -150,6 +160,7 @@ p,nav button{line-height:1.6;color:#bfd0d8}
 #probe{font-size:13px;padding:6px;color:var(--mint);font-weight:520;max-width:55%}
 #flow{color:var(--mint)}#pressure{color:var(--blue)}
 .scope{height:clamp(50px,7.6vh,105px)}
+.embedded .scope{height:clamp(50px,5.5vw,90px)}
 #channel{font:12px ui-monospace,monospace;color:var(--blue);padding:3px 8px;vertical-align:2px}
 #pad-label{font-size:11px;color:var(--fog);margin-top:6px}
 #pads{display:flex;gap:3px}
@@ -194,7 +205,7 @@ dialog h3{margin-top:22px;color:var(--gold)}
  #scale{margin-bottom:0}
  .stats strong{display:inline;margin:0 7px}
  #study{grid-template-columns:1fr 1fr}
- .pair{grid-column:1/-1;grid-template-columns:1fr 1fr 1fr}
+ .pair{grid-column:1/-1;grid-template-columns:1fr 1fr}
  .heading{flex-wrap:wrap}
  #workbench{height:clamp(320px,50vw,490px)}
 }
@@ -219,9 +230,9 @@ dialog h3{margin-top:22px;color:var(--gold)}
  #staff{order:3;flex-basis:100%;height:64px}
  .steps button{padding:4px 9px}
  #bar{padding:5px}
- #views{padding:5px;display:grid;grid-template-columns:repeat(4,1fr);gap:1px}
+ #views{padding:5px;display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px}
  #views button{padding:7px 3px}
- #views button{font-size:12px}
+ #views button{font-size:clamp(10px,2.7vw,12px)}
  #workbench{height:clamp(270px,66vw,395px)}
  #camera button{height:28px;width:28px}
  .lab{gap:6px;padding:9px 9px 0}

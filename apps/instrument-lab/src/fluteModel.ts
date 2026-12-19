@@ -247,13 +247,15 @@ export function fluteModel(meta:Metadata) {
     action.add(pivot);
     return {pivot,z};
   });
-  // A ribbon across the actual lip plate. At rest in the microscope
-  // all thirteen axial stations are available, including the edge.
-  const veil=new T.Mesh(new T.PlaneGeometry(1,1,12,6),
-    new T.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:.84,side:T.DoubleSide}));
-  const lips=new T.Mesh(new T.BoxGeometry(1,1,1),new T.MeshBasicMaterial({color:0xffcd75}));
+  // The jet has a finite thickness. Pencil through the Bickley profile at
+  // thirteen stations, from -2b to +2b. All nine strips share one draw.
+  const layers=Array.from({length:9},()=>new T.PlaneGeometry(1,1,12,8));
+  const veil=new T.Mesh(mergeGeometries(layers),
+    new T.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:.72,depthWrite:false,side:T.DoubleSide}));
+  for(const layer of layers)layer.dispose();
+  const lips=new T.Mesh(new T.BoxGeometry(1,1,1),new T.MeshBasicMaterial({color:0xffcb80}));
   const sheetPos=veil.geometry.getAttribute('position');
-  const dye=new T.BufferAttribute(new Float32Array(sheetPos.count*3),3);
+  const dye=new T.BufferAttribute(new Float32Array(sheetPos.count*4),4);
   veil.geometry.setAttribute('color',dye);
   veil.frustumCulled=false;
   body.add(veil,lips);
@@ -292,12 +294,18 @@ export function fluteModel(meta:Metadata) {
       lips.position.set(0,lipY-.037*start*start,start);
       lips.scale.set(f.span*1000,f.height*1000,.12);
       const low=Math.min(...f.eta),high=Math.max(...f.eta);
+      // The reference plane runs from the slot to the sharp edge, not
+      // along the surface of the lip plate. Both lie above the aperture.
+      const inletY=lipY-.037*start*start,edgeY=lipY-.037*4.937**2;
       for(let j=0;j<sheetPos.count;j++){
-        const s=(j%13)/12, t=Math.floor(j/13)/6-.5;
-        const dy=f.jet?f.jet[j%13]!:s*T.MathUtils.lerp(low,high,t+.5);
+        const s=(j%13)/12, t=(Math.floor(j/13)%9)/8-.5;
+        const section=(Math.floor(j/(13*9))-4)/2;
+        const dy=f.jet?f.jet[j%13]!:s*T.MathUtils.lerp(low,high,.5+section*.25);
         const z=start-s*1000*f.reach;
-        sheetPos.setXYZ(j,1000*f.span*t,lipY+dy*1000-.037*z*z,z);
-        dye.setXYZ(j,.02+.65*(t*2)**6,.96-.5*s,.62+.36*s);
+        const normal=section*.4*f.height;
+        sheetPos.setXYZ(j,1000*f.span*t,T.MathUtils.lerp(inletY,edgeY,s)+(dy+normal)*1000,z);
+        const weight=1/Math.cosh(section)**2;
+        dye.setXYZW(j,.06+.45*(t*2)**6,.48+.52*weight,.52+.48*s,weight);
       }
       sheetPos.needsUpdate=dye.needsUpdate=true;
     }
@@ -329,7 +337,18 @@ export function fluteModel(meta:Metadata) {
       colors.setXYZ(i,c.r,c.g,c.b);
     }
     pos.needsUpdate=colors.needsUpdate=true;
-    column.geometry.computeVertexNormals();
+    // Analytic normals of the surface of revolution. Recover the unit
+    // radial direction from the rest cylinder, including at its seam.
+    const normal=column.geometry.getAttribute('normal');
+    const stride=33,spacing=length/meta.cells;
+    for(let j=0;j<=meta.cells;j++){
+      const k=j*stride;
+      const a=Math.max(0,j-1),b=Math.min(meta.cells,j+1);
+      const slope=(radius(b)-radius(a))/((b-a)*spacing);
+      const scale=1/Math.hypot(1,slope);
+      for(let i=k;i<k+stride;i++)normal.setXYZ(i,-scale*slope,scale*rest[3*i+1]!,scale*rest[3*i+2]!);
+    }
+    normal.needsUpdate=true;
   }
   return {body,update,cups,material};
 }

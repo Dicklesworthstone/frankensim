@@ -13,6 +13,7 @@ export type Metadata = Omit<Binding,'data'|'parts'|'card'> & {
   cells:number; frames:number; samples:number; rate:number; hz:number;
   gas:number[]; scale:number[]; cold:boolean; room:string; study:boolean;
   windows:number[]; pitch?:number[]; fullScale:number;
+  axial:string; flight:string; substeps:number; intake?:string; suction?:string; jetLaw:string;
   metal:{card:string;density:number;young:number;poisson:number;gauge:number;ringHz:number;
     blankKg:number;tubePeak:number;coverPeak:number;stressPa:number};
 };
@@ -20,15 +21,21 @@ export type Metadata = Omit<Binding,'data'|'parts'|'card'> & {
 // The sweep has one 24 ms capture per 100 ms, including the one at zero.
 // Advance by slot, avoiding cumulative 0.1 s rounding at capture boundaries.
 export const studySlot=(seconds:number,delta=0)=>
-  Math.max(0,Math.min(129,Math.floor(seconds*10+1e-8)+delta));
+  Math.max(0,Math.min(175,Math.floor(seconds*10+1e-8)+delta));
 export const exposureAt=(seconds:number)=>Math.floor(seconds*120+1e-8);
+
+// Local plane-wave characteristics only. Vents scatter between the two.
+export function splitWave(p:number,v:number,impedance:number){
+  return [(p+impedance*v)/2,(p-impedance*v)/2] as const;
+}
 
 // Apply the same comparison before writing the bundle and before switching
 // a live source. Only the study has a separate performance clock.
 export function compatible(x:Metadata,y:Metadata){
   if(x.room!==y.room||x.length!==y.length||x.stub!==y.stub||x.metal.gauge!==y.metal.gauge||
      x.fullScale!==y.fullScale||JSON.stringify([x.holes,x.bore])!==JSON.stringify([y.holes,y.bore])||
-     (x.study===y.study&&(x.controls!==y.controls||x.samples!==y.samples||
+     x.jetLaw!==y.jetLaw||
+     (x.study===y.study&&(x.controls!==y.controls||x.samples!==y.samples||x.intake!==y.intake||x.suction!==y.suction||
        JSON.stringify(x.notes)!==JSON.stringify(y.notes)||JSON.stringify(x.windows)!==JSON.stringify(y.windows)))||
      (x.cold===y.cold&&JSON.stringify(x.gas)!==JSON.stringify(y.gas)))
     throw Error('Unpaired flute data');
@@ -100,28 +107,30 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
   const start=8+reader.getUint32(4,true);
   const meta=JSON.parse(new TextDecoder().decode(data.slice(8,start))) as Metadata;
   const width=meta.scale.length;
-  if (reader.getUint32(0)!==0x4a455433 || meta.pcm!==binding.pcm || meta.controls!==binding.controls ||
+  if (reader.getUint32(0)!==0x4a455435 || meta.pcm!==binding.pcm || meta.controls!==binding.controls ||
+      !meta.flight || meta.substeps!==4 ||
+      !meta.axial || meta.jetLaw!=='footprint' || (!meta.study&&(!meta.intake||!meta.suction)) ||
       !binding.sheet || !binding.motion || meta.sheet!==binding.sheet || meta.motion!==binding.motion ||
       meta.metal?.card!==binding.card || binding.card!==(gold?'gold-14k-px0314':'silver-pure-smith-fickett-nist1995') ||
       meta.audio!==binding.audio || meta.cold!==(gas==='cold') || meta.holes.length!==16 ||
       meta.study!==(gas==='study') || meta.notes.length!==(meta.study?0:1022) ||
-      meta.samples!==(meta.study?13000:meta.notes.at(-1)![1]+800)*48 ||
-      (meta.study&&meta.pitch?.length!==130) ||
-      meta.windows.length!==(meta.study?130:2044) || meta.hz!==120 || meta.rate!==48000 ||
+      meta.samples!==(meta.study?17600:meta.notes.at(-1)![1]+2600)*48 ||
+      (meta.study&&meta.pitch?.length!==176) ||
+      meta.windows.length!==(meta.study?176:2044) || meta.hz!==120 || meta.rate!==48000 ||
       meta.windows.some((ms,i)=>{
         if(meta.study)return ms!==i*100;
         const [a,b]=meta.notes[i>>1]!;
         return ms!==(i%2===0?a:Math.floor((a+b)/2)-12);
       }) ||
       JSON.stringify(meta.mics)!==JSON.stringify(binding.mics) || meta.mics[0]?.pcm!==binding.pcm ||
-      meta.mics[0]?.audio!==binding.audio || meta.room!=='salon' ||
-      JSON.stringify(meta.mics.map(m=>m.angles))!=='[[-5,5],[-45],[45],[-5,5]]' ||
+      meta.mics[0]?.audio!==binding.audio || meta.room!=='gallery' ||
+      JSON.stringify(meta.mics.map(m=>m.angles))!=='[[28,34],[-45],[45],[28,34]]' ||
       meta.mics.map(m=>m.name).join()!=='air.flac,head.flac,foot.flac,direct.flac' ||
       JSON.stringify(meta.pages)!==JSON.stringify(binding.pages) ||
-      meta.pages.length!==Math.ceil(meta.windows.length/128) ||
-      meta.pages.some((p,i)=>p.count!==Math.min(128,meta.windows.length-i*128)) ||
+      meta.pages.length!==Math.ceil(meta.windows.length/pageSize) ||
+      meta.pages.some((p,i)=>p.count!==Math.min(pageSize,meta.windows.length-i*pageSize)) ||
       meta.cells!==128 || meta.bore.length!==meta.cells+1 ||
-      width!==21+2*meta.bore.length+18+240+49 || data.byteLength!==start+2*width*meta.frames ||
+      width!==21+2*meta.bore.length+1+18+240+49 || data.byteLength!==start+2*width*meta.frames ||
       meta.frames!==Math.floor(meta.samples/400))
     throw Error('Mismatched air column and sound');
   const shell=(index:number)=>{
@@ -140,6 +149,20 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
     peaks.set(vent,time);
     return time;
   }
+  // Only unpack the five channels needed by the performance roll once.
+  // Do not walk the 120 Hz file on every animation frame.
+  const breath=new Float32Array(meta.frames*5);
+  const rho=meta.gas[0]!;
+  const inlet=21+2*meta.bore.length;
+  for(let i=0;i<meta.frames;i++){
+    const v=(k:number)=>meta.scale[k]!*reader.getInt16(start+2*(i*width+k),true);
+    const p=v(0),h=v(2),span=v(3);
+    breath[i*5]=p;
+    breath[i*5+1]=v(1)*1000;
+    breath[i*5+2]=h*span*1e6;
+    breath[i*5+3]=800*h*span*Math.sqrt(2*p/rho); // integral of sech², L/s
+    breath[i*5+4]=-1000*v(inlet); // positive inward
+  }
   const frame=(seconds:number)=>{
     const index=Math.min(meta.frames-1,Math.max(0,exposureAt(seconds)));
     const v=new Array<number>(width-49);
@@ -149,20 +172,23 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
     return {index, pressure:v[0]!, reach:v[1]!, height:v[2]!, span:v[3]!, offset:v[4]!,
       speed:Math.sqrt(2*v[0]!/meta.gas[0]!), keys:v.slice(5,21), wave:v.slice(21,m),
       rms:v.slice(m,m+meta.bore.length), flow:v.slice(-258,-240), eta:v.slice(-240,-160),
-      q:v.slice(-160,-80),drive:v.slice(-80),jet:null as number[]|null};
+      intake:breath[index*5+4]!, velocity:null as number[]|null,
+      q:v.slice(-160,-80),drive:v.slice(-80),jet:null as number[]|null,jetPeak:0};
   };
-  return {meta,frame,shell,peak};
+  return {meta,frame,shell,peak,breath};
 }
 export type Exposure=ReturnType<ReturnType<typeof loadTrace>['frame']>;
-export const rate=24000, count=576;
+export const rate=48000, count=1152, pageSize=32;
+const channelsPerCapture=143;
+const captureBytes=4*(channelsPerCapture+25*21)+channelsPerCapture*count;
 export type Lens=ReturnType<typeof unpack>;
 export function unpack(bytes:ArrayBuffer,page:Page,slot:number,startMs:number){
-  const n=page.count;
-  if(bytes.byteLength!==n*(4*(71+25*21)+71*count)||slot<0||slot>=n)
+  const n=page.count, width=channelsPerCapture;
+  if(bytes.byteLength!==n*captureBytes||slot<0||slot>=n)
     throw Error('Truncated microscope page');
-  const scale=new Float32Array(bytes,slot*4*71,71);
-  const controls=new Float32Array(bytes,(n*71+slot*525)*4,525);
-  const series=new Int8Array(bytes,(71+525)*4*n+slot*71*count,71*count);
+  const scale=new Float32Array(bytes,slot*4*width,width);
+  const controls=new Float32Array(bytes,(n*width+slot*525)*4,525);
+  const series=new Int8Array(bytes,(width+525)*4*n+slot*width*count,width*count);
   const channels=Array.from(scale,(unit,j)=>{
     const values=new Float32Array(count);
     for(let i=0;i<count;i++){
@@ -173,12 +199,29 @@ export function unpack(bytes:ArrayBuffer,page:Page,slot:number,startMs:number){
   });
   function at(j:number,i:number){return channels[j]![i]!;}
   const control=(k:number,i:number)=>{
-    const p=Math.floor(i/24)*21+k;
-    return controls[p]!+(controls[p+21]!-controls[p]!)*(i%24)/24;
+    const p=Math.floor(i/48)*21+k;
+    return controls[p]!+(controls[p+21]!-controls[p]!)*(i%48)/48;
   };
   const samples=(j:number,length:number,i:number)=>Array.from({length},(_,k)=>at(j+k,i));
-  function inspect(frame:Exposure,i:number,meta:Metadata){
-    const jet=samples(33,13,i);
+  // The acoustic probes refer to one 48 kHz interval. The solver holds
+  // its player input for four ticks, taking the final jet into scope.
+  const station0=(phase:number)=>phase===3?33:104+phase*13;
+  // Use one vertical scale across all four substeps and the entire exposure.
+  let jetPeak=0;
+  for(let j=0;j<4;j++)for(let k=0;k<13;k++)
+    jetPeak=Math.max(jetPeak,scale[station0(j)+k]!);
+  const edge=new Float32Array(count*4);
+  const crossings:number[]=[];
+  let prev=0;
+  for(let j=0;j<edge.length;j++){
+    const sample=j>>2;
+    const eta=edge[j]=at(station0(j%4)+12,sample);
+    const side=control(0,sample)>0?Math.sign(eta-control(4,sample)):0;
+    if(side*prev<0)crossings.push(j);
+    prev=side;
+  }
+  function inspect(frame:Exposure,i:number,meta:Metadata,phase=3){
+    const jet=samples(station0(phase),13,i);
     const pressure=control(0,i);
     const wave=meta.bore.map((_,k)=>{
       const s=k*32/meta.cells;
@@ -186,9 +229,10 @@ export function unpack(bytes:ArrayBuffer,page:Page,slot:number,startMs:number){
     });
     return {...frame,pressure,reach:control(1,i),height:control(2,i),span:control(3,i),
       offset:control(4,i),speed:Math.sqrt(2*pressure/meta.gas[0]!),
-      keys:Array.from({length:16},(_,j)=>control(j+5,i)),jet,wave,flow:samples(51,18,i)};
+      keys:Array.from({length:16},(_,j)=>control(j+5,i)),jet,jetPeak,wave,flow:samples(51,18,i),
+      velocity:samples(71,33,i)};
   }
-  return {at,control,inspect,channels,startMs};
+  return {at,control,inspect,channels,startMs,edge,crossings};
 }
 
 // Bound whole-performance storage even after visiting all 24 recordings.
@@ -232,7 +276,7 @@ const prepared=cache(3,async(id:Edition)=>{
     const page=binding.pages[p]!;
     const encoded=await asset(id,page.name,page.sha);
     const input=new Blob([encoded]).stream().pipeThrough(new DecompressionStream('gzip')).getReader();
-    const block=new Uint8Array(page.count*(4*(71+525)+71*count));
+    const block=new Uint8Array(page.count*captureBytes);
     let offset=0;
     for(;;){
       const {value,done}=await input.read();
@@ -244,8 +288,8 @@ const prepared=cache(3,async(id:Edition)=>{
     return block.buffer;
   });
   async function microscope(index:number){
-    const p=Math.floor(index/128);
-    return unpack(await pages(p),binding.pages[p]!,index%128,trace.meta.windows[index]!);
+    const p=Math.floor(index/pageSize);
+    return unpack(await pages(p),binding.pages[p]!,index%pageSize,trace.meta.windows[index]!);
   }
   return {...trace,microscope,id,gas:gasOf(id),gold:id!==gasOf(id)};
 });

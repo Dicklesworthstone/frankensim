@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from flute_allemande import (RATE, PORTS, ROOT, device, metal_card, pads, player,
+from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, intake_pressure, device, metal_card, pads, player,
                              register_study, score, sheet_text)
 from flute_room import kernel
 
@@ -33,7 +33,7 @@ class Performance(unittest.TestCase):
         cls.warm = cls.run_pipe("warm", player(cls.notes))
 
     @classmethod
-    def run_pipe(cls, name, gestures, cold=False, windows=(), metal=None):
+    def run_pipe(cls, name, gestures, cold=False, windows=(), metal=None, law="lip"):
         out = cls.lab/name
         out.mkdir()
         geo, spec = device(128, 4, cold)
@@ -43,7 +43,7 @@ class Performance(unittest.TestCase):
         gestures.tofile(out/"controls.f32")
         if windows:
             (out/"windows.txt").write_text(" ".join(map(str,windows)))
-        subprocess.run([cls.binary, out, "lip"], check=True, timeout=25)
+        subprocess.run([cls.binary, out, law], check=True, timeout=25)
         return np.fromfile(out/"ports.f32", "<f4").reshape(-1, PORTS+6)
 
     def test_g2_fingering_and_pitch(self):
@@ -85,9 +85,12 @@ class Performance(unittest.TestCase):
     def test_g5_replay_and_history(self):
         replay = self.run_pipe("repeat",player(self.notes),windows=(191,527))
         np.testing.assert_array_equal(self.warm,replay)
-        scope = np.fromfile(self.lab/"repeat/scope.f32","<f4").reshape(2,576,51)
+        scope = np.fromfile(self.lab/"repeat/scope.f32","<f4").reshape(2,1152,51)
+        flight = np.fromfile(self.lab/"repeat/flight.f32","<f4").reshape(2,1152,3,13)
+        # Three distinct intermediate solves, then the jet recorded in scope.
+        self.assertGreater(np.std(np.diff(flight[:,:,:,-1],axis=2)),1e-9)
         for i,ms in enumerate((191,527)):
-            np.testing.assert_array_equal(scope[i,:,45], replay[ms*48:ms*48+1152:2,2])
+            np.testing.assert_array_equal(scope[i,:,45], replay[ms*48:ms*48+1152,2])
             self.assertGreater(np.ptp(scope[i,:,33:46]),1e-5)
             self.assertTrue(np.all(scope[i,:,50]>=0))
         # Both approaches must use the same tongue gesture on the leap.
@@ -107,7 +110,7 @@ class Performance(unittest.TestCase):
         u[:,0] = 1500
         u[:,1] = .0007
         self.run_pipe("short",u,windows=(50,))
-        probes = np.fromfile(self.lab/"short/scope.f32","<f4").reshape(576,51)
+        probes = np.fromfile(self.lab/"short/scope.f32","<f4").reshape(1152,51)
         self.assertGreater(np.ptp(probes[:,33]),1e-9)
         growth = np.exp(.3*u[0,1]/(12*u[0,2]))
         np.testing.assert_allclose(probes[:,34],growth*probes[:,33],rtol=1e-6,atol=1e-14)
@@ -131,11 +134,13 @@ class Performance(unittest.TestCase):
         self.assertTrue(np.all(u[1900:3401,0]==700))
         for data in (u[1900:3401],u[9500:11001]):
             self.assertTrue(np.all(data==data[0]))
-        take = self.run_pipe("ladder",u)
+        take = self.run_pipe("ladder",u,metal="silver",law="footprint")
         for channel in [0,1]:
             low,high = [pitch(take[t*48:(t+500)*48,channel]) for t in (2380,9900)]
             self.assertLess(abs(low-440),10)
             self.assertLess(abs(high/low-2),.03)
+            after = pitch(take[12800*48:13300*48,channel])
+            self.assertLess(abs(after-low),10)
 
     def test_g0_no_supply_and_closed_ports(self):
         u = player(self.notes)
@@ -152,14 +157,17 @@ class Performance(unittest.TestCase):
         self.assertEqual(arrival, int(RATE*1.524/343.233814))
         # The headjoint is equidistant from the two central capsules.
         # The far end of the pipe must arrive first on the foot side.
-        for x in (0.,.6425):
-            for angle in (-5,5):
-                r = np.hypot(x-np.sin(np.deg2rad(angle)),np.cos(np.deg2rad(angle)))
-                self.assertEqual(np.flatnonzero(kernel("salon",x,angle))[0],
-                                 int(RATE*r/343.233814))
-                direct = kernel("direct",x,angle)
-                self.assertEqual(np.flatnonzero(direct)[0],int(RATE*r/343.233814))
-                self.assertLess(len(direct),len(kernel("salon",x,angle)))
+        for room, free, radius, pair in (("salon","direct",1.,(-5,5)),
+                                         ("gallery","free",1.524,(28,34))):
+            for x in (0.,.6425):
+                for angle in pair:
+                    theta = np.deg2rad(angle)
+                    r = np.hypot(x-radius*np.sin(theta),radius*np.cos(theta))
+                    hall = kernel(room,x,angle)
+                    direct = kernel(free,x,angle)
+                    self.assertEqual(np.flatnonzero(hall)[0],int(RATE*r/343.233814))
+                    self.assertEqual(np.flatnonzero(direct)[0],int(RATE*r/343.233814))
+                    self.assertLess(len(direct),len(hall))
 
     def test_g0_score(self):
         events = score()
@@ -169,6 +177,44 @@ class Performance(unittest.TestCase):
         self.assertTrue(all(a[1]<=b[0] for a,b in zip(events,events[1:])))
         self.assertEqual(pads(88)[6:9], [1,0,0])
         self.assertEqual(pads(69), pads(81))
+
+    def test_g3_clock_and_ornaments(self):
+        notes=score()
+        u=player(notes)
+        # The same pitch sequence returns, with different stresses.
+        entrances=[a for a,b,key,k in notes if k==1]
+        self.assertFalse(np.array_equal(np.diff(entrances[:15]),np.diff(entrances[15:])))
+        for a,b,key,bar in notes:
+            if key==78 and bar in (19,20) and b-a>500:
+                moving=u[a+10:b-24,13]
+                self.assertEqual(np.count_nonzero(np.diff((moving>.5).astype(int))==1),
+                                 6 if bar==19 else 5)
+                np.testing.assert_equal(moving,u[a+10:b-24,16])
+
+    def test_g2_g5_edge_and_tract(self):
+        u=player(self.notes)
+        data=self.run_pipe("edge",u,metal="silver",law="footprint",windows=(230,))
+        repeat=self.run_pipe("edge-again",u,metal="silver",law="footprint")
+        np.testing.assert_array_equal(data,repeat)
+        self.assertLess(abs(pitch(data[12000:22000,0])-440),12)
+        self.assertGreater(data[12000:22000,4].std(),0)
+        axial=np.fromfile(self.lab/"edge"/"axial.f32","<f4").reshape(1152,33)
+        self.assertGreater(axial[:,0].std(),.01)
+        # A free inward breath draws approximately the Bernoulli volume.
+        notes=[[100,1800,69,1],[2050,2300,69,1]]
+        u=player(notes)
+        suction=intake_pressure(notes,u)
+        self.assertFalse(np.any(suction[u[:,0]>0]))
+        out=self.lab/"intake"
+        out.mkdir()
+        (out/"tract.txt").write_text(" ".join(map(str,AIRWAY)))
+        suction.tofile(out/"suction.f32")
+        subprocess.run([self.binary,out,"intake"],check=True,timeout=25)
+        flux=np.fromfile(out/"intake.f32","<f4")
+        self.assertFalse(np.any(flux[:1800*48]))
+        expected=AIRWAY[1]*np.sqrt(2*suction/1.20410543).sum()*.001
+        self.assertGreater(expected,.0001)
+        self.assertAlmostEqual(-flux.sum()/RATE/expected,1.,delta=.04)
 
 
 if __name__ == "__main__":

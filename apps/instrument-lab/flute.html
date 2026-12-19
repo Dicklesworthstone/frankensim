@@ -38,16 +38,17 @@
   </section>
   <section id="study" hidden>
     <div><h3>The flute remembers</h3>
-      <p>Same keys, same lips, same breath pressure. Listen to the two holds. Watch how the pressure pattern changes inside the flute.</p></div>
+      <p>Compare the two holds. Same keys, lips and breath pressure. Now move the lips back a quarter of a millimetre. Watch the second pressure node disappear while the breath stays at 700 Pa.</p></div>
     <canvas id="ladder" aria-label="Measured frequency as breath rises and falls"></canvas>
     <div class="pair"><button id="rising">↗ Rising to 700 Pa <b></b></button><button id="falling">↘ Falling to 700 Pa <b></b></button>
+    <button id="retreat">Move lips back <b>0.25 mm</b></button>
     <button id="sweep">Hear the full sweep</button></div>
   </section>
   <div class="transport">
     <button id="play" disabled aria-label="Play"><svg width="16" height="16" viewBox="0 0 24 24"><path id="icon" d="M6 3L21 12 6 21Z"/></svg><span>Play</span></button>
     <button id="concert" aria-pressed="false" disabled>Concert view</button>
     <div id="timeline"><canvas id="wave"></canvas><div id="needle"></div><input id="seek" type="range" aria-label="Seek" min="0" max="1" step=".00001" value="0"></div>
-    <div class="clock"><strong id="clock">0:00</strong> / <span id="duration">3:37</span></div>
+    <div class="clock"><strong id="clock">0:00</strong> / <span id="duration">3:39</span></div>
     <button id="loop" aria-pressed="false">↻ <span>Loop bar</span></button>
   </div>
   <div class="desk">
@@ -59,6 +60,7 @@
       </section>
       <div class="strip" id="views" role="group" aria-label="Physics views">
         <button aria-pressed="true">Flute</button><button>Keys</button><button>Jet</button><button>Bore</button><button>Radiation</button><button>Power</button><button>Spectrum</button><button>Walls</button>
+        <button>Waves</button><button>Player</button>
       </div>
       <div id="workbench">
         <div id="bill"><span>J. S. Bach &nbsp; · &nbsp; BWV 1013</span><em>Allemande</em></div>
@@ -76,6 +78,9 @@
           <button id="closer" aria-label="Zoom in">+</button><button id="further" aria-label="Zoom out">−</button><button id="home" aria-label="Reset camera">⟲</button>
         </div>
         <div id="renderer"></div>
+        <div id="angles3d" role="group" aria-label="Flute cameras">
+          <button data-focus="0" aria-pressed="true">Full flute</button><button data-focus="1">Crown</button><button data-focus="2">Action</button><button data-focus="3">Foot</button>
+        </div>
         <div id="legend"></div>
       </div>
       <div id="programme"><strong id="scene-title"></strong><span id="scene-caption"></span><span id="supply"></span></div>
@@ -84,16 +89,21 @@
           <button aria-pressed="true">Real time</button><button>Attack</button><button>Mid-note</button>
         </div>
         <button id="slow" aria-pressed="false">Slow motion</button>
+        <button id="air" aria-pressed="true">Airflow</button>
         <button id="solo" hidden>All openings</button>
         <button id="pin" hidden>Back to mic</button>
         <button id="strongest" hidden>Find peak flexure</button>
-        <div class="micro" hidden><button id="back" aria-label="Previous probe">−1</button><input type="range" aria-label="Step through 24 milliseconds" id="instant" min="0" max="575" value="288"><button id="forward" aria-label="Next probe">+1</button><output id="ms"></output></div>
+        <button id="repeat" hidden>Hear the repeat</button>
+        <button id="inhale" hidden>Next breath</button>
+        <button id="split-next" hidden>Next split</button>
+        <button id="hear-note" hidden>Hear note</button>
+        <div class="micro" hidden><button id="back" aria-label="Previous probe">−1</button><input type="range" aria-label="Step through 24 milliseconds" id="instant" min="0" max="1151" value="576"><button id="forward" aria-label="Next probe">+1</button><output id="ms"></output></div>
         <span class="hint" id="hint">Drag to rotate · Click a key</span>
       </div>
       <p id="caption"></p>
     </div>
     <aside>
-      <div class="mic"><span id="mic-title">Mic · 1 m</span>
+      <div class="mic"><span id="mic-title">Mic · 5 ft</span>
         <div class="strip" id="angles" role="group" aria-label="Microphone">
           <button data-m="1">−45°</button><button data-m="0" aria-pressed="true">Stereo</button><button data-m="2">+45°</button>
           <button data-m="3" title="Same stereo pair without the reflections">Direct</button>
@@ -130,6 +140,9 @@
     <button data-at="19" data-index="7" data-view="4"><small>19 · INTERFERENCE</small><strong>Out into the room</strong>Find a quiet spot where the waves cancel.</button>
     <button data-at="33" data-view="5"><small>33 · WORK</small><strong>Who drives whom?</strong>Watch the jet give energy back to the bore.</button>
     <button data-at="47" data-index="8" data-view="6"><small>47 · COLOUR</small><strong>The last high A</strong>Find the sustained note and its overtones.</button>
+    <button data-at="1" data-index="7" data-view="9"><small>01 · PHRASING</small><strong>Two voices, one player</strong>Listen for the bass A between the high notes. Compare the second pass.</button>
+    <button data-at="12" data-view="8"><small>12 · REFLECTION</small><strong>Against the stream</strong>Trace a stripe of pressure to the foot and back. Freeze it where the two waves meet.</button>
+    <button data-at="19" data-index="5" data-view="1"><small>19 · TRILL</small><strong>A flick of two cups</strong>Play through the cadence. Follow the G and E vents as the right hand rocks.</button>
   </nav>
 </section>
 </main>
@@ -143,12 +156,14 @@
   <p>The air column sets most of the pitch. The tube expands a little under pressure. A closed cover bends farther. Try <b>Walls</b> and pause on the low D in bar 12. Both flutes play the same gesture, at the same instant, with the same microphone calibration. The traces show displacements in nanometres. The effect on sound can be hard to hear.</p>
   <p>Switch from a pure silver reference to 14K yellow gold throughout the instrument. Both use 0.40 mm sheet. The displayed mass is the tube before drilling and fitting keys. PX0314 supplies the gold density. Elastic constants are estimates and both metals assume a resonance quality factor of 1,000. The tube, stub, chimneys and covers flex against the gas. All fittings change finish. Key travel stays prescribed, seals remain ideal and the model omits bending of the entire frame and direct sound from the walls.</p>
   <h3>Follow a note</h3>
+  <p>In <b>Player</b>, the line jumps between low notes in mint and high notes in amber. Bach can make you hear two parts even though the flute plays one note at a time. Watch the pressure dip as the tongue interrupts the air. A green hill marks a breath drawn in through the mouth. Click anywhere on the plot to begin there.</p>
+  <p>In <b>Waves</b>, each row is a snapshot along the tube. Time runs down. In a straight pipe a rightward wave has pressure equal to air velocity times the acoustic impedance ρc. A returning wave has the opposite sign. Add and subtract ρc times the measured velocity from the pressure, then halve each result to separate the two. Near vents and the taper this is a local estimate. Both panels share a square-root colour scale. The section exaggerates height and key travel.</p>
   <p>In Jet split, read left to right for the fraction flowing above the edge, and up for outward acoustic flow. The curve closes on itself when a note settles. A big loop indicates a delay between the two signals. At musical speed it uses the slot at the start of the exposure. Click it to see the same relationship using the moving slot at each instant.</p>
-  <p>Play follows the musical clock. The staff shows the score, including both endings. The pitch in the experiment comes from measured mouth flow. Select a note to pause, choose Attack or Mid-note and step through a 24 ms capture. Slow motion advances the picture in silence. Each step spans two audio samples. Press Play to hear the passage at its original speed.</p>
-  <p>Live traces span 8.33 ms. The first two are point samples at 9.6 kHz, so very high harmonics can alias. The close-ups use 24 kHz and 33 bore stations sampled from a 128-cell solution. Key openings are commanded. The metalwork, leather, hinge angles and room décor illustrate the mechanism.</p>
+  <p>Play follows the musical clock. The staff shows the score, including both endings. The pitch in the experiment comes from measured mouth flow. Select a note to pause, choose Attack or Mid-note and step through a 24 ms capture. Slow motion advances the picture in silence. Each step is one audio sample. In Jet, the four steps within that sample reveal a crossing of the edge. Hear note plays the passage at its original speed.</p>
+  <p>Live traces span 8.33 ms. The first two are point samples at 9.6 kHz, so very high harmonics can alias. The close-ups use 48 kHz and 33 bore stations sampled from a 128-cell solution. Jet shows all thirteen stations at 192 kHz. The other probes retain the enclosing 48 kHz sample. Key openings are commanded. The metalwork, leather, hinge angles and room décor illustrate the mechanism.</p>
   <h3>What you hear</h3>
-  <p>One continuous offline performance for each air column and metal. The same gestures drive humid air at 26.15 °C and dry air at 5 °C. The exterior stays at 20 °C. Four microphones sit a metre from the embouchure in a model salon. The stereo pair at ±5° is 17.4 cm apart. Choose Direct for the same pair with only the direct paths through air. The other two positions are mono. Use L or R to choose which ear to plot. All tracks share one pressure scale.</p>
-  <p>The estimated Pearl PF-661 bore has 16 vents, including a simplified single G♯ branch. The player uses measured lip dimensions as a starting point. Aim, reach and tongue gestures are performance choices rehearsed on this model to help the desired register speak. The flat low notes and imperfect upper register remain audible. This model leaves out the player's inhalation and pad noise. Only the simulation supplies sound. The recording guided listening and phrasing.</p>
+  <p>One continuous offline performance for each air column and metal. The same gestures drive humid air at 26.15 °C and dry air at 5 °C. The exterior stays at 20 °C. Four cardioid microphones point at the embouchure from 1.524 m away in a model gallery. The stereo pair sits 16 cm apart at 28° and 34° towards the foot. Choose Direct for the same pair with only the direct paths through air. The other two positions are mono. Use L or R to choose which ear to plot. All tracks share one pressure scale. Radiation maps just the 18 flute openings in free space.</p>
+  <p>The estimated Pearl PF-661 bore has 16 vents, including a simplified single G♯ branch. The player starts with measured lip dimensions. The score and Pahud’s timing guide the gestures. The simulation supplies every sound, including the intake through a separate open airway. The noise model adapts speech measurements to the flute edge and the throat. The airway shape, lip motion and room are estimates. Pad impacts are absent.</p>
   <p><a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1528" target="_blank" rel="noopener">Mutopia score ↗</a> · <a href="https://www.youtube.com/watch?v=BQE9_Sb24io" target="_blank" rel="noopener">Emmanuel Pahud ↗</a></p>
 </dialog>
 <script type="module" src="./src/flute.ts"></script>

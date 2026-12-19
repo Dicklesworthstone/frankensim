@@ -37,6 +37,9 @@ struct Mouth {
     cut: f64,
     rim: RadiationRim,
     noise: ButterworthBandGaussian,
+    obstacle: Option<noise::ConstrictionNoise>,
+    impact: Option<f64>,
+    footprint: bool,
     past: [f64; HISTORY],
     pos: usize,
     spread: bool,
@@ -133,7 +136,8 @@ impl Mouth {
             self.centres[12] = eta;
         }
         let b = jet.half_width_m();
-        let cut = b * span * speed * (1.0 + ((eta - offset) / b).tanh());
+        let v = ((eta - offset) / b).tanh();
+        let cut = b * span * speed * (1.0 + v);
         let strip_area = throat.min(0.0118488 * w);
         let source_area = if self.exposed_source {
             strip_area
@@ -153,8 +157,25 @@ impl Mouth {
         });
         let dipole = volume + momentum;
         self.cut = cut;
-        // Verge pressure source at the edge, as on the network jet_noise row.
-        let turbulence = if speed * h / gas.kinematic_viscosity >= 700.0 {
+        // The obstacle sees a strip of the Bickley jet centred on the
+        // knife. Integrating sech² between d−1 and d+1 and dividing by
+        // two gives tanh(1) (1−v²)/(1−tanh²(1) v²), v = tanh(d).
+        // The smaller experiments use the point speed or the full jet.
+        let turbulence = if let Some(bank) = &mut self.obstacle {
+            let area = 2. * b * span;
+            let speed = if self.footprint {
+                let a = 1_f64.tanh();
+                speed * a * (1. - v * v) / (1. - a * a * v * v)
+            } else if self.impact.is_some() {
+                speed * (1. - v.powi(2))
+            } else {
+                speed
+            };
+            let flux = speed * area;
+            let source = bank.pressure_pa_stevens_scaled(flux, area, self.impact.unwrap_or(throat));
+            bank.record(flux);
+            source
+        } else if speed * h / gas.kinematic_viscosity >= 700.0 {
             1.3e-3 * p * self.noise.step(0.045 * speed / h, 0.115 * speed / h, dt)
         } else {
             self.noise.skip();
@@ -217,10 +238,110 @@ fn write(out: &mut impl Write, x: f64) -> std::io::Result<()> {
     out.write_all(&(x as f32).to_le_bytes())
 }
 
+// An independently driven open airway. Positive suction draws flow out
+// of the proximal node. The distal lip aperture is a flanged termination.
+// The only coupling to the instrument is through the common exterior.
+fn intake(dir: &Path, air: GasMedium) -> Result<(), Box<dyn std::error::Error>> {
+    let spec = std::fs::read_to_string(dir.join("tract.txt"))?
+        .split_whitespace()
+        .map(str::parse)
+        .collect::<Result<Vec<f64>, _>>()?;
+    let [length, constriction, area] = spec[..] else {
+        return Err("expected length, constriction and open area".into());
+    };
+    let bytes = std::fs::read(dir.join("suction.f32"))?;
+    let load = bytes
+        .chunks_exact(4)
+        .map(|b| f32::from_le_bytes(b.try_into().unwrap()) as f64)
+        .collect::<Vec<_>>();
+    if bytes.len() % 4 != 0
+        || load.len() < 2
+        || !(0.14..=0.25).contains(&length)
+        || !(1e-5..=area).contains(&constriction)
+        || !(1e-5..=1e-3).contains(&area)
+        || load.iter().any(|p| !(0.0..=3000.0).contains(p))
+    {
+        return Err("invalid intake dimensions or pressure".into());
+    }
+    let dt = 1.0 / (4 * RATE) as f64;
+    let mut duct = BranchedDuct::new(
+        &BranchedDuctSpec {
+            length_m: length,
+            cells: 44,
+            node_areas_m2: vec![area; 45],
+            gas_inlet: air,
+            gas_outlet: air,
+            gas_exterior: air,
+            side_ports: vec![],
+            corrected_branches: false,
+            upstream_stub: None,
+            termination: TerminationKind::Flanged,
+        },
+        dt,
+    );
+    let mut turbulence = noise::ConstrictionNoise::new_fricative(
+        noise::ConstrictionNoiseCard {
+            seed: 14,
+            duct_radius_m: (area / PI).sqrt(),
+        },
+        dt,
+    )?;
+    let loss = 0.5 * air.density / constriction.powi(2);
+    // Terminate the proximal port in an incident flow wave plus the
+    // impedance of a continuing airway. Without that impedance a bare
+    // Bernoulli resistance vanishes at rest: the whole column keeps
+    // coasting into the lungs long after the player has resumed blowing.
+    let load_z = air.density * air.sound_speed() / constriction;
+    let mut out = BufWriter::new(File::create_new(dir.join("intake.f32"))?);
+    for (ms, pair) in load.windows(2).enumerate() {
+        if ms % 100 == 0 && dir.join("STOP").exists() {
+            return Err("cancelled".into());
+        }
+        for i in 0..48 {
+            let mut flux = 0.;
+            for j in 0..4 {
+                let p = pair[0] + (pair[1] - pair[0]) * (4 * i + j) as f64 / 192.;
+                // Evaluate the speech jet/obstacle model on the mean
+                // Bernoulli flow, never on its own random fluctuation.
+                let mean = (p / loss).sqrt();
+                let drive = if p > 0. {
+                    turbulence.pressure_pa_stevens_scaled(mean, constriction, area)
+                } else {
+                    0.
+                };
+                turbulence.record(mean);
+                duct.step(&[], |free, z| {
+                    solve_quadratic_flow(free + p + load_z * mean + drive, z + load_z, loss)
+                });
+                flux += duct.end_flow();
+            }
+            write(&mut out, flux / 4.)?;
+        }
+    }
+    out.flush()?;
+    Ok(())
+}
+
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = env::args().nth(1).ok_or("give a fresh run directory")?;
     let dir = Path::new(&arg);
     let mode = env::args().nth(2).unwrap_or_else(|| "angle".into());
+    if mode == "intake" {
+        return intake(
+            dir,
+            GasMedium {
+                density: 1.20410543,
+                bulk_modulus: 1.20410543 * 343.233814_f64.powi(2),
+                kinematic_viscosity: 1.51e-5,
+                prandtl: 0.71,
+                gamma: 1.4,
+            },
+        );
+    }
+    let footprint = mode == "footprint";
+    let impact = mode == "impact" || footprint;
+    let obstacle = mode == "obstacle" || impact;
+    let mode = if obstacle { "lip".to_owned() } else { mode };
     if !matches!(
         mode.as_str(),
         "single" | "spread" | "strip" | "source" | "angle" | "vena" | "momentum" | "face" | "lip"
@@ -343,6 +464,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         cut: 0.,
         rim: RadiationRim::new((throat / PI).sqrt(), 0.42 * throat.sqrt(), 0.45, ext, dt),
         noise: ButterworthBandGaussian::new(14, FLUE_JET_NOISE_KERNEL),
+        impact: impact.then_some(inlet),
+        footprint,
+        obstacle: if obstacle {
+            Some(noise::ConstrictionNoise::new(
+                noise::ConstrictionNoiseCard {
+                    seed: 14,
+                    duct_radius_m: (throat / PI).sqrt(),
+                },
+                dt,
+            )?)
+        } else {
+            None
+        },
         past: [0.; HISTORY],
         pos: 0,
         spread: mode != "single",
@@ -385,7 +519,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut signal = [0.; 4];
     // Optional 24 ms microscope exposures. No note or frequency is passed
-    // through the observation interface. One sample in two at 48 kHz.
+    // through the observation interface. One record per 48 kHz interval
+    // plus the jet profile on each intervening solver tick.
     let windows = dir.join("windows.txt");
     let schedule = if windows.try_exists()? {
         std::fs::read_to_string(windows)?
@@ -404,6 +539,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let mut window = 0;
     let mut scope = BufWriter::new(File::create_new(dir.join("scope.f32"))?);
+    let mut axial = BufWriter::new(File::create_new(dir.join("axial.f32"))?);
+    // Retain the intermediate station histories separately. The last
+    // tick is already in scope, simultaneous with the mouth probe.
+    let mut flight = BufWriter::new(File::create_new(dir.join("flight.f32"))?);
+    // velocity() reports edge volume flux divided by the inlet area.
+    // Collocate the flux with the pressure node and use the local area.
+    // Velocities live half a time step before the updated pressure.
+    let velocity = |bore: &BranchedDuct, i: usize| {
+        let j = (i * cells + 16) / 32;
+        let left = j.saturating_sub(1);
+        let right = j.min(cells - 1);
+        0.5 * (bore.velocity(left) + bore.velocity(right)) * inlet / geometry.node_areas_m2[j]
+    };
+    let mut previous = [0.; 33];
     for (ms, pair) in knots.windows(2 * stride).step_by(stride).enumerate() {
         if ms % 100 == 0 && dir.join("STOP").exists() {
             return Err("cancelled".into());
@@ -421,22 +570,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let jet = AuvrayJet::new(law.clone(), u[2], u[1])?;
             flux.fill(0.);
             let before = mouth.work;
-            let record = expose && s % 2 == 0;
+            let record = expose;
             for tick in 0..sub {
+                if record && tick + 1 == sub {
+                    for (i, x) in previous.iter_mut().enumerate() {
+                        *x = bore.pressure((i * cells + 16) / 32);
+                    }
+                }
                 bore.step(&u[5..], |p, z| {
-                    signal = mouth.step(
-                        p,
-                        z,
-                        gas,
-                        dt,
-                        &jet,
-                        drive,
-                        throat,
-                        depth,
-                        record && tick + 1 == sub,
-                    );
+                    signal = mouth.step(p, z, gas, dt, &jet, drive, throat, depth, record);
                     signal[0]
                 });
+                if record && tick + 1 < sub {
+                    for x in mouth.centres {
+                        write(&mut flight, x)?;
+                    }
+                }
                 mic.step(&bore, signal[0], 0.);
                 // Integrate volume through each aperture over the output
                 // interval for the image-source receiver. Do not sum rms.
@@ -448,8 +597,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             }
             let t = ms * 48 + s;
             if record {
-                for i in 0..=32 {
-                    write(&mut scope, bore.pressure((i * cells + 16) / 32))?;
+                for (i, &p) in previous.iter().enumerate() {
+                    write(&mut scope, 0.5 * (p + bore.pressure((i * cells + 16) / 32)))?;
+                    write(&mut axial, velocity(&bore, i))?;
                 }
                 for x in mouth.centres {
                     write(&mut scope, x)?;
@@ -497,6 +647,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     envelope.flush()?;
     taps.flush()?;
     scope.flush()?;
+    axial.flush()?;
+    flight.flush()?;
     if let Some(mut w) = wall_motion {
         w.flush()?;
     }

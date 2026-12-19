@@ -1,4 +1,4 @@
-import { count, rate, studySlot, type Event, type Exposure, type Lens, type Metadata, type Take } from './fluteTrace';
+import { count, rate, studySlot, splitWave, type Event, type Exposure, type Lens, type Metadata, type Take } from './fluteTrace';
 
 export const el=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
 const amber='#ffc482', mint='#72e2ca', blue='#99c4ff', fog='#abc4cf', grid='#bbdae523';
@@ -134,7 +134,7 @@ export function feedback(f:Exposure,lens:Lens|undefined,now:number){
   };
   const x=(i:number)=>4+(w-8)*fraction(i),y=(i:number)=>h*(.5-track[i]!/.0011);
   line(w/2,0,w/2,h,grid);line(0,h/2,w,h/2,grid);
-  const n=lens?Math.min(192,now+1):track.length;
+  const n=lens?Math.min(384,now+1):track.length;
   const gradient=c.createLinearGradient(0,0,w,h);
   gradient.addColorStop(0,blue);gradient.addColorStop(.6,mint);gradient.addColorStop(1,amber);
   if(f.speed){
@@ -235,22 +235,23 @@ export function staff(events:Event[],time:number,selected:number){
 }
 export function ladder(meta:Metadata,t:number){
   const {w,h,c,line,dot,label}=canvas('ladder');
-  const x=(i:number)=>35+i*(w-46)/130, y=(f:number)=>h-22-(f-350)*(h-40)/640;
+  const x=(i:number)=>35+i*(w-46)/meta.windows.length, y=(f:number)=>h-22-(f-350)*(h-40)/640;
   for(const freq of [440,880]){
     line(32,y(freq),w-8,y(freq));label(String(freq),1,y(freq));
   }
-  for(const [i,col] of [[19,amber],[95,mint]] as const){
+  for(const [i,col] of [[19,amber],[95,mint],[114,blue]] as const){
     c.fillStyle=col+'22';c.fillRect(x(i),6,x(i+15)-x(i),h-24);
   }
   const pitch=meta.pitch!;
   for(let i=1;i<pitch.length;i++)if(pitch[i]!>0&&pitch[i-1]!>0)
-    line(x(i-1),y(pitch[i-1]!),x(i),y(pitch[i]!),i<=65?amber:mint,1.7);
+    line(x(i-1),y(pitch[i-1]!),x(i),y(pitch[i]!),i<=65?amber:i<=110?mint:blue,1.7);
   const a=t*10;
   line(x(a),2,x(a),h-20,'#ffffff9f');
   const p=pitch[studySlot(t)]!;
   if(p)dot(x(a),y(p),3,'white');
-  label('Hz',0,9);label('0 s',33,h-8);label('13 s',w-10,h-8,fog,'right');
-  label('Rising',w*.32,h-8,amber,'center');label('Falling',w*.73,h-8,mint,'center');
+  label('Hz',0,9);label('0 s',33,h-8);label('17.6 s',w-7,h-8,fog,'right');
+  label('Rise',x(29),h-8,amber,'center');label('Fall',x(87),h-8,mint,'center');
+  label('Lips',x(124),h-8,blue,'center');
 }
 
 export function work(lens:Lens,i:number){
@@ -262,7 +263,7 @@ export function work(lens:Lens,i:number){
   const cap=Math.max(.0001,...a.map(v=>Math.max(...v.map(Math.abs))));
   const y=(p:number)=>.56*endY-p/cap*.33*endY;
   const x=(j:number)=>l+(r-l)*j/(count-1);
-  for(let k=0;k<=8;k++)line(x(k*575/8),endY*.2,x(k*575/8),endY*.95);
+  for(let k=0;k<=8;k++)line(x(k*(count-1)/8),endY*.2,x(k*(count-1)/8),endY*.95);
   line(l,y(0),r,y(0),'#7b9aac');
   label('Port power  ·  ±'+(1000*cap).toFixed(cap<.001?1:0)+' mW',l,23);
   label('24 ms',r,23,fog,'right');
@@ -289,12 +290,13 @@ export function work(lens:Lens,i:number){
 // Retarded monopoles. Cache the compact Green function factors for
 // a horizontal section through the instrument. Retain phase at every vent.
 let kernel:ReturnType<typeof gridMap>|undefined;
+const micDistance=1.524;
 function gridMap(meta:Metadata){
   const width=288,height=172;
   const image=document.createElement('canvas');image.width=width;image.height=height;
   const ctx=image.getContext('2d')!,data=ctx.createImageData(width,height);
   const stations=[0,meta.length,...meta.holes.map(q=>q[0]!)];
-  const radius=1.47, dx=radius/height;
+  const radius=2.10, dx=radius/height;
   const toX=(x:number)=>(x-.23)/dx+width/2, toY=(y:number)=>height-.21/dx-y/dx;
   const amp=new Float32Array(width*height*18),delay=new Float32Array(amp.length);
   for(let k=0;k<amp.length;k++){
@@ -324,10 +326,10 @@ export function radiation(lens:Lens,i:number,meta:Metadata,angles:number[],ear:n
   const {c,w,h,line,label,dot}=canvas('physics');
   const v=lens.channels.slice(51,69);
   const theta=angles[ear]!*Math.PI/180;
-  const index=point??(Math.round(toX(Math.sin(theta)))+width*Math.round(toY(Math.cos(theta))));
+  const index=point??(Math.round(toX(micDistance*Math.sin(theta)))+width*Math.round(toY(micDistance*Math.cos(theta))));
   const terms=new Float64Array(v.length);
   let total=0,arrived=false;
-  // Backwards differences of the *signed* 24 kHz flow, interpolated
+  // Backwards differences of the *signed* 48 kHz flow, interpolated
   // at the travel time. Grey pixels have insufficient recorded history.
   for(let n=0;n<width*height;n++){
     let p=0,valid=true;
@@ -357,11 +359,12 @@ export function radiation(lens:Lens,i:number,meta:Metadata,angles:number[],ear:n
   line(x(-.05),y(0),x(meta.length),y(0),'#0b1319',9);
   line(x(-.05),y(0),x(meta.length),y(0),'#fcf0d1',5);
   meta.holes.forEach((p,k)=>dot(x(p[0]!),y(0),k===isolated-2?4:1.6,'#254b59'));
-  for(const a of [-45,-5,5,45]){
-    const theta=a*Math.PI/180, xx=x(Math.sin(theta)),yy=y(Math.cos(theta));
+  for(const a of meta.mics.slice(0,3).flatMap(m=>m.angles)){
+    const theta=a*Math.PI/180, xx=x(micDistance*Math.sin(theta)),yy=y(micDistance*Math.cos(theta));
     line(x(0),y(0),xx,yy,'#ffffff46');
     dot(xx,yy,angles.includes(a)?6:4,angles.includes(a)?amber:'white');
-    label(Math.abs(a)===5?(a<0?'L':'R'):a+'°',xx,yy-16,'white','center');
+    const side=meta.mics[0]!.angles.indexOf(a);
+    label(side<0?a+'°':side?'R':'L',xx+(side<0?0:side?6:-6),yy-19,'white','center');
   }
   const px=left+z*(index%width+.5),py=top+z*(Math.floor(index/width)+.5);
   c.lineWidth=1.4;c.strokeStyle='white';
@@ -474,4 +477,158 @@ export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
     label(Math.round(freq((hover-26)*H/(h-60)))+' Hz',52,hover-8,amber);
   }
   label('−1.5 s',42,h-24);label('Now',x,h-24,amber,'center');label('+1.5 s',w-14,h-24,fog,'right');
+}
+
+const paths=new WeakMap<Lens,{maps:HTMLCanvasElement[];peak:number}>();
+function waveMaps(lens:Lens,z:number){
+  const old=paths.get(lens);
+  if(old)return old;
+  const map=()=>Object.assign(document.createElement('canvas'),{width:33,height:count});
+  const maps=[map(),map()];
+  const fields=maps.map(()=>new Float32Array(33*count));
+  let peak=1;
+  for(let t=0;t<count;t++)for(let i=0;i<=32;i++){
+    const [r,l]=splitWave(lens.at(i,t),lens.at(71+i,t),z);
+    fields[0]![33*t+i]=r;fields[1]![33*t+i]=l;
+    peak=Math.max(peak,Math.abs(r),Math.abs(l));
+  }
+  maps.forEach((map,k)=>{
+    const ctx=map.getContext('2d')!,pix=ctx.createImageData(33,count);
+    fields[k]!.forEach((p,i)=>{
+      const a=Math.sqrt(Math.abs(p)/peak),j=4*i;
+      pix.data[j]=10+(p>0?245:41)*a;
+      pix.data[j+1]=24+(p>0?141:163)*a;
+      pix.data[j+2]=37+(p>0?40:217)*a;
+      pix.data[j+3]=255;
+    });
+    ctx.putImageData(pix,0,0);
+  });
+  const entry={maps,peak};
+  paths.set(lens,entry);
+  return entry;
+}
+
+export function travelling(m:Metadata,f:Exposure,lens:Lens,t:number,station:number,gold:boolean){
+  const {w,h,c,line,dot,label}=canvas('physics');
+  const z=Math.sqrt(m.gas[0]!*m.gas[1]!);
+  const {maps,peak}=waveMaps(lens,z);
+  const left=26,right=w-26,bw=right-left,small=w<520;
+  const x=(k:number)=>left+bw*k/32;
+  const p=lens.at(station,t),v=lens.at(71+station,t),parts=splitWave(p,v,z);
+  const y=h*.225,H=Math.min(35,h*.076,Math.max(10,y-53));
+  const axis=x(station);
+  const mm=(k:number)=>Math.round(k*m.length*1000/32);
+  const val=(v:number)=>(v>0?'+':'')+Math.round(v)+' Pa';
+  const palette=gold?['#82511b','#ffe9a5','#ce8024','#fff2aa']:['#506470','#f1fbff','#8aaab4','#cedde4'];
+  const rim=c.createLinearGradient(0,y-H-15,0,y+H+5);
+  palette.forEach((s,i)=>rim.addColorStop(i/3,s));
+  label(small?'PRESSURE':'INSIDE THE BORE',left,19,mint);
+  label(mm(station)+' mm   '+val(p)+'   '+v.toFixed(2)+' m/s',right,19,'#fff','right');
+  // Longitudinal section, exaggerated transverse scale. Signed flow
+  // arrows use the actual local particle velocity. No motion at rest.
+  for(let i=0;i<32;i++){
+    const a=lens.at(i,t),b=lens.at(i+1,t);
+    const level=(a+b)/2;
+    const alpha=Math.min(1,Math.sqrt(Math.abs(level)/(peak*2)));
+    c.fillStyle=level>=0?'rgba(255,147,46,'+alpha+')':'rgba(37,185,250,'+alpha+')';
+    c.fillRect(x(i),y-H,x(i+1)-x(i)+.5,H*2);
+  }
+  c.fillStyle=rim;
+  c.fillRect(left,y-H-3,bw,3);c.fillRect(left,y+H,bw,3);
+  for(let i=0;i<=32;i+=small?2:1){
+    const velocity=lens.at(i+71,t),size=Math.min(bw/40,Math.abs(velocity)*12);
+    if(size<1)continue;
+    const dx=Math.sign(velocity)*size/2;
+    line(x(i)-dx,y,x(i)+dx,y,'#ffffffbd',1.5);
+    for(const a of [-1,1])line(x(i)+dx,y,x(i)+dx*.35,y+a*Math.min(3,size*.32),'#ffffffcf',1.4);
+  }
+  m.holes.forEach(([pos,r],i)=>{
+    const xx=left+pos!*bw/m.length,rad=r!*bw/m.length,open=f.keys[i]!;
+    const bottom=y-H+1;
+    c.fillStyle='#0c1c27';c.fillRect(xx-rad,bottom-11,2*rad,12);
+    c.fillStyle=rim;
+    for(const j of [-1,1])c.fillRect(xx+j*rad-1,bottom-10,2,10);
+    c.fillRect(xx-rad-1,bottom-14-open*10,2*rad+2,4);
+    if(open>.1)dot(xx,bottom-10-open*4,1.7,mint);
+  });
+  const start=Math.max(h*.37,y+H+29), band=(h-start-43)/2;
+  for(const k of [0,1]){
+    const at=start+k*(band+23),pos=at+band*t/(count-1);
+    label(k?'←  To the lips':'To the foot  →',left,at-12,k?mint:amber);
+    label(val(parts[k]!),right,at-12,'white','right');
+    c.drawImage(maps[k]!,left-bw/64,at,bw*33/32,band);
+    line(left-bw/64,pos,right+bw/64,pos,'#ffffffe0',1.25);
+    line(axis,at,axis,at+band,'#ffffff82');
+    dot(axis,pos,3.5,'#fff');dot(axis,pos,2,'#113141');
+  }
+  line(axis,37,axis,y+H+8,'#ffffffae');
+  dot(axis,y,3,'white');
+  label('0',left,h-8);label(mm(32)+' mm',right,h-8,fog,'right');
+  if(!small)label('Time ↓  0 – 24 ms    ·    Scale ±'+Math.ceil(peak)+' Pa',w/2,h-8,fog,'center');
+}
+
+export function wavePoint(w:number,h:number,x:number,y:number){
+  const station=Math.max(0,Math.min(32,Math.round((x-26)*32/(w-52))));
+  const y0=h*.225,H=Math.min(35,h*.076,Math.max(10,y0-53));
+  const start=Math.max(.37*h,y0+H+29), band=(h-start-43)/2;
+  const rel=y-start-(y>=start+band+23?band+23:0);
+  return {station,step:rel<0||rel>band?null:Math.round(rel*(count-1)/band)};
+}
+
+export function playerRoll(take:Take,s:number,lo:number,hi:number,n:number){
+  const {w,h,c,line,label,dot}=canvas('physics');
+  const {meta:m,breath}=take,notes=m.notes;
+  const wide=w>560,l=wide?40:17,r=w-l;
+  const first=notes[lo]![0]/1000,last=hi<notes.length?notes[hi]![0]/1000:notes[hi-1]![1]/1000;
+  const x=(t:number)=>l+(t-first)*(r-l)/(last-first);
+  const begin=Math.floor(first*120),end=Math.ceil(last*120);
+  const now=Math.min(m.frames-1,Math.floor(s*120));
+  const at=(i:number,k:number)=>breath[i*5+k]!;
+  const base=h*.385,top=40,y=(midi:number)=>base-(midi-61)*(base-top)/33;
+  const cx=Math.min(r,Math.max(l,x(s)));
+  const values=at(now,4)>.05?'Drawing '+at(now,4).toFixed(1)+' L/s':
+    at(now,0)>0?'Blowing '+Math.round(at(now,3)*1000)+' mL/s':'Air off';
+  label(wide?'THE TWO VOICES  ·  BAR '+notes[lo]![3]:'THE LINE',l,18,mint);
+  label(values,r,18,'#fff','right');
+  // The two colours simply divide at D5. No second audio voice.
+  for(const k of [62,69,74,81,86,93]){
+    line(l,y(k),r,y(k));
+    if(wide)label(note(k,1),l-6,y(k),fog,'right');
+  }
+  for(let i=lo;i<hi;i++){
+    const [a,b,k,bar]=notes[i]!;
+    const A=x(a/1000),B=x(b/1000),col=k>=74?amber:mint;
+    const sounding=n===i&&s*1000>=a&&s*1000<b;
+    if(i+1<hi&&b===notes[i+1]![0])line(B-1,y(k),B+1,y(notes[i+1]![2]),'#c5dfed73',1.2);
+    if(sounding){c.fillStyle=col+'12';c.fillRect(A,top-10,B-A,h-top-16);}
+    line(A,y(k),B-1,y(k),sounding?'#fff':col,sounding?5:3);
+    dot(A,y(k),sounding?3.8:2.3,col);
+    if(wide&&B-A>31)label(note(k,bar),(A+B)/2,y(k)-10,sounding?'white':col,'center');
+  }
+  const middle=h*.49,bottom=h*.68,foot=h-23;
+  const curve=(field:number,peak:number,a:number,b:number,color:string)=>{
+    const Y=(i:number)=>b-at(i,field)/peak*(b-a);
+    c.beginPath();
+    for(let i=begin;i<end;i++)c.lineTo(x(i/120),Y(i));
+    c.strokeStyle=color;c.lineWidth=1.7;c.stroke();
+    if(field===0||field===4){
+      c.lineTo(r,b);c.lineTo(l,b);c.closePath();c.fillStyle=color+'1b';c.fill();
+    }
+    if(now>=begin&&now<end)dot(cx,Y(now),2.6,color);
+  };
+  label('Mouth pressure',l,middle-10,amber);
+  label(Math.round(at(now,0))+' Pa',r,middle-10,amber,'right');
+  line(l,bottom,r,bottom);line(l,middle,r,middle);
+  curve(0,1700,middle,bottom,amber);curve(4,16,middle,bottom,mint);
+  const low=bottom+(wide?28:20);
+  label('Lip reach',l,low-9,blue);
+  label(at(now,1).toFixed(2)+' mm',r,low-9,blue,'right');
+  line(l,foot,r,foot);line(l,low,r,low);
+  curve(1,10,low,foot,blue);
+  for(let k=0;k<=4;k++){
+    const u=l+(r-l)*k/4;
+    line(u,middle,u,bottom);line(u,low,u,foot);
+    label('+'+((last-first)*k/4).toFixed(2)+'s',u,h-11,fog,k===0?'left':k===4?'right':'center');
+  }
+  line(cx,top-11,cx,foot,'#f9f6e9c9',1.25);
 }

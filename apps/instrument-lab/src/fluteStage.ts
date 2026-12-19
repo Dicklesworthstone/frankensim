@@ -51,13 +51,13 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   const api=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   const pending=api?.requestAdapter().catch(()=>null);
   const scene=new T.Scene();
-  const camera=new T.PerspectiveCamera(29,1,.001,16);
+  const camera=new T.PerspectiveCamera(29,1,.001,24);
   const model=fluteModel(meta);
-  const salon=recitalStage({size:[7.2,10.8,4.5],source:[3.1,3.4,1.56]});
-  salon.rotation.y=.55;
+  const salon=recitalStage({size:[11.6,16.7,7.8],source:[4.8,4.6,1.56]});
+  salon.rotation.y=.30;
   salon.traverse(obj=>{
     if(!(obj instanceof T.Mesh))return;
-    if(obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.59,.78,.62);
+    if(obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.57,.70,.94);
     // A CanvasTexture is potentially live and blocks idle accumulation.
     // Both room paintings are finished. Freeze the original sRGB texels
     // once per shared material, including orientation and mip filtering.
@@ -82,7 +82,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   rack.add(model.body);
   scene.add(rack,salon);
   scene.environment=atelier();
-  scene.environmentIntensity=1.15;
+  scene.environmentIntensity=1.37;
   scene.add(new T.HemisphereLight(0xfff7ed,0x29415a,.85));
   for(const [x,y,z,color,power] of [[-1,1,1,0xffe6cd,2.1],[0,1,-1,0xb7e2ff,1.7],[1,-1,.1,0xffcf91,.9]] as const){
     const lamp=new T.DirectionalLight(color,power);
@@ -98,6 +98,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   model.material(material==='gold-14k-px0314');
   let holds:number[][]|undefined;
   let shot:Shot|undefined;
+  let closeup=0,showAir=true;
   let lastW=0,lastH=0,lastDpr=0;
   function size(){
     const w=root.clientWidth,h=root.clientHeight;
@@ -194,10 +195,53 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       c.font='500 '+(w<530?10:11)+'px ui-monospace, monospace';
       c.fillStyle=color;c.textAlign=align;c.fillText(str,x,y);c.textAlign='left';
     };
-    if(shot&&mode<2)return;
-    if(mode===0)tag(project(0,14,0),'Jet  ·  '+frame.speed.toFixed(1)+' m/s',false,true,amber);
-    if(mode===0||mode===1){
-      tag(project(hole[0]!*1000,14+opening*3,0),'Vent '+(active+1)+'  ·  '+Math.round(opening*100)+'% open',true,false,mint);
+    if(mode<2){
+      if(shot||!showAir)return;
+      // Use the projected normal so the overlays rotate with the tube.
+      // The contour is a plot, never a geometric deformation.
+      const end=project(meta.length*1000,0,0),start=project(0,0,0);
+      const angle=Math.atan2(end[1]!-start[1]!,end[0]!-start[0]!);
+      const nx=Math.sin(angle),ny=-Math.cos(angle);
+      if(mode===0&&closeup===0){
+        const field=frame.jet?frame.wave:frame.rms;
+        const points=field.map((p,i)=>{
+          const u=project(meta.length*i*1000/meta.cells,0,0);
+          const height=Math.min(h*.23,Math.sqrt(Math.abs(p))*h*.0046);
+          return [u[0]!+nx*height,u[1]!+ny*height] as const;
+        });
+        c.beginPath();
+        points.forEach(([a,b])=>c.lineTo(a,b));
+        c.strokeStyle='#ffcd7ccc';c.lineWidth=1.55;c.stroke();
+        c.lineTo(end[0]!,end[1]!);c.lineTo(start[0]!,start[1]!);
+        c.closePath();c.fillStyle='#ffbc531b';c.fill();
+      }
+      for(let i=0;i<meta.holes.length;i++){
+        const q=frame.flow[2+i]!;
+        if(Math.abs(q)<1e-8)continue;
+        const [a,b]=project(meta.holes[i]![0]!*1000,14+frame.keys[i]!*3,0) as [number,number];
+        if(a<0||b<0||a>w||b>h)continue;
+        const length=Math.min(h*.32,Math.sqrt(Math.abs(q)*1e6)*(mode===1?10:5));
+        const color=q>0?mint:blue;
+        const radius=Math.max(3,Math.min(w*.017,length*.18));
+        c.save();c.translate(a,b);c.rotate(angle);
+        const ramp=c.createLinearGradient(0,0,0,-length);
+        ramp.addColorStop(0,color+'9e');ramp.addColorStop(1,color+'00');
+        c.fillStyle=ramp;c.beginPath();c.moveTo(-2,0);
+        c.quadraticCurveTo(-radius*.4,-length*.66,-radius,-length);
+        c.lineTo(radius,-length);c.quadraticCurveTo(radius*.4,-length*.66,2,0);c.fill();
+        line(0,0,0,-length,color+'cc',1.25);
+        if(frame.jet){
+          const tip=q>0?-length:0;
+          for(const d of [-1,1])line(0,tip,4*d,tip+Math.sign(q)*7,color,1.6);
+        }else{
+          c.beginPath();c.arc(0,-length,2.25,0,Math.PI*2);c.fillStyle=color;c.fill();
+        }
+        c.restore();
+      }
+      if(mode===0)tag(project(0,14,0),frame.intake>.05?'Inhale  ·  '+frame.intake.toFixed(1)+' L/s':
+        'Jet  ·  '+frame.speed.toFixed(1)+' m/s',false,true,amber);
+      tag(project(hole[0]!*1000,14+opening*3,0),'Vent '+(active+1)+'  ·  '+
+        (mode===1?Math.round(opening*100)+'% open':Math.round(frame.flow[active+2]!*1e6)+' mL/s'),true,false,mint);
     }
     if(mode===1){
       const flow=frame.flow[active+2]!;
@@ -222,7 +266,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
       const X=(k:number)=>l+(r-l)*k/12;
       // A brief attack can exceed 4 mm. Keep the entire signed trace
       // between the two rows of text, even on the smaller screen.
-      const peak=frame.jet?0:Math.max(...frame.eta.map(Math.abs));
+      const peak=frame.jet?frame.jetPeak:Math.max(...frame.eta.map(Math.abs));
       const limit=Math.max(.002,peak*1.8);
       const Y=(q:number)=>base-q*tall/(2*limit);
       const edgeY=Y(frame.offset);
@@ -312,11 +356,18 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   function home(){
     if(!root.clientWidth||mode>3)return;
     const cameras:[number,number,number,number,number,number][]=[
-      [.308+.049*Math.min(2.6,camera.aspect),.58,.315,.89,.61,.035],
+      [.299+.068*Math.min(2.6,camera.aspect),.535,.30,1.14,.79,.12],
       [meta.holes[active]![0]!, .147,.14,1,.32,.17],
       [0,.050,-.10,.78,-.57,.52],[.321,.718,0,0,0,.04],
     ];
     let [center,extent,tilt,spin,yaw,y]=cameras[mode]!;
+    if(mode===0&&!shot&&closeup){
+      [center,extent,tilt,spin,yaw,y]=[
+        [.018,.145,.21,1.04,-.65,.24],
+        [.36,.209,.18,1.09,.47,.22],
+        [.565,.163,.215,.83,.38,.06],
+      ][closeup-1]! as [number,number,number,number,number,number];
+    }
     if(shot){
       const u=shot.phase;
       if(mode===0){
@@ -338,7 +389,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     model.body.position.set(-center,0,0);
     model.body.rotation.x=spin;
     rack.rotation.z=tilt*Math.min(2,1.94/camera.aspect);
-    const focus=mode===2?new T.Vector3(0,.009,0):mode===1?new T.Vector3(0,.005,.006):
+    const focus=mode===2?new T.Vector3(0,camera.aspect<1.45?.002:.006,0):mode===1?new T.Vector3(0,.005,.006):
       new T.Vector3(0,mode===3?-.006:0,0);
     const distance=extent/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2)*Math.min(2.7,camera.aspect));
     camera.position.set(yaw,y,1).setLength(distance).add(focus);
@@ -420,7 +471,8 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     const hit=ray.intersectObjects(model.cups.map(k=>k.pivot),true)[0];
     if(hit)root.dispatchEvent(new CustomEvent('inspect',{detail:model.cups.findIndex(k=>k.pivot===hit.object.parent)}));
   }
-  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot,card=meta.metal.card)=>{
+  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot,card=meta.metal.card,focus=0,air=true)=>{
+    closeup=focus;showAir=air;
     frame=next;
     if(material!==card){
       material=card;

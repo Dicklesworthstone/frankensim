@@ -2,6 +2,7 @@ import './flute.css';
 import { performanceFor, listen, editionFor, compatible, count, rate, exposureAt, studySlot, type Take, type Lens, type Gas } from './fluteTrace';
 import { el, note, staff, staffIndex, scope, work, waveform, ladder, radiation, spectrum, feedback, position, walls } from './flutePlots';
 import { stage } from './fluteStage';
+import { travelling, wavePoint, playerRoll } from './flutePlots';
 const button=(id:string)=>el<HTMLButtonElement>(id);
 const buttons=(s:string)=>Array.from(document.querySelectorAll<HTMLButtonElement>(s+' button'));
 const press=(b:HTMLElement,v:boolean)=>b.setAttribute('aria-pressed',String(v));
@@ -16,6 +17,19 @@ const names=['D♯ trill','D trill','C♯ vent','C','B','B♭','A','G♯','G','F
 
 async function start(){
   const params=new URLSearchParams(location.search);
+  const frame=params.has('embed')?window.frameElement as HTMLIFrameElement|null:null;
+  function fitFrame(){
+    if(!frame)return;
+    const root=frame.ownerDocument.documentElement;
+    // The explorer reserves space for two sticky bars. Use the same
+    // clearance as a section jump so both concert controls stay visible.
+    const section=frame.closest('.fsec');
+    const top=(parseFloat(parent.getComputedStyle(root).scrollPaddingTop)||0)+
+      (section?parseFloat(parent.getComputedStyle(section).scrollMarginTop)||0:0);
+    const height=concert?Math.max(340,root.clientHeight-Math.ceil(top)):
+      Math.ceil(document.querySelector('main')!.getBoundingClientRect().height);
+    if(height>0&&frame.style.height!==height+'px')frame.style.height=height+'px';
+  }
   const initial=params.has('gold')?'gold':'warm';
   const audio=listen(initial,0);
   const scene=performanceFor(initial).then(t=>stage(el('stage'),t.meta,t.frame(1.36)));
@@ -36,7 +50,16 @@ async function start(){
     if(preheat)await listen(id,angle);
   }
   let draw:Awaited<ReturnType<typeof stage>>|undefined,view=0,vent=6,automatic=true;
-  let lens:Lens|undefined, zoom=0,step=288,slow=false,hover=-1,solo=-1;
+  let station=12;
+  let focus=0,airflow=true;
+  let lens:Lens|undefined, zoom=0,step=count/2,phase=3,slow=false,hover=-1,solo=-1;
+  const jetMode=()=>view===2&&!!lens;
+  const probeIndex=()=>jetMode()?4*step+phase:step;
+  function setProbe(index:number){
+    const p=Math.min(count*(jetMode()?4:1)-1,Math.max(0,index));
+    step=jetMode()?p>>2:p;
+    phase=jetMode()?p%4:3;
+  }
   let point:number|undefined;
   let cursor=1.36,pristine=true,epoch=0,capturing=-1,tick=0,last=0,prior=-1;
   let context:AudioContext|undefined,source:AudioBufferSourceNode|undefined;
@@ -130,6 +153,7 @@ async function start(){
     seek.max=String(sound.duration);
     el('duration').textContent=clock(sound.duration);
     el('study').hidden=!study;
+    buttons('#views')[9]!.hidden=study;
     el('experiment-name').textContent=study?'Return to Bach':'One fingering, two notes';
     el('medium').textContent=(m.cold?'Dry air':study?'Fixed keys':'Humid air')+' · '+Math.sqrt(m.gas[1]!/m.gas[0]!).toFixed(1)+' m/s sound speed';
     el('gas').hidden=study;
@@ -179,18 +203,28 @@ async function start(){
     button('slow').textContent=slow?'Freeze':'Slow motion';
     group('zoom',zoom);group('views',view);
     document.querySelector<HTMLElement>('.micro')!.hidden=!lens;
-    el('zoom').hidden=button('slow').hidden=view===7;
+    button('split-next').hidden=!jetMode();
+    button('split-next').disabled=!lens?.crossings.length;
+    button('split-next').textContent=lens?.crossings.length?'Next split':'No split';
+    button('hear-note').hidden=!lens||take.meta.study;
+    instant.max=String(count*(jetMode()?4:1)-1);
+    el('zoom').hidden=button('slow').hidden=view===7||view===9;
+    button('repeat').hidden=button('inhale').hidden=view!==9;
     large.hidden=view!==7;
     if(view===7){
       large.disabled=take.peak(vent)===null;
       large.textContent=large.disabled?'Cover stays open':'Find peak flexure';
     }
     el('hint').hidden=!!zoom;
-    el('hint').textContent=view===7?'Click a cover to select it':view===6?'Point to a harmonic':view===3?'Rotate to inspect the nodes':
+    el('hint').textContent=view===9?'Click the line to seek':view===7?'Click a cover to select it':view===6?'Point to a harmonic':view===3?'Rotate to inspect the nodes':
       view===2?'Drag to orbit the lip plate':'Drag to rotate · Click a key';
     for(const id of ['stage','camera','overlay','renderer'])el(id).hidden=view>3;
     el('physics').hidden=view<4;
-    el('feedback').hidden=view!==0;
+    el('feedback').hidden=view!==0||focus!==0;
+    el('angles3d').hidden=view!==0;
+    el('air').hidden=view!==0&&view!==1;
+    group('angles3d',focus);
+    press(button('air'),airflow);
     el('solo').hidden=view!==4;
     el('pin').hidden=view!==4||point===undefined;
     el('solo').textContent=solo<0?'All openings':solo===0?'Mouth only':'Vent '+(solo-1);
@@ -198,22 +232,26 @@ async function start(){
       '', '', '',
       lens?'Blue  −420 Pa     ·     Amber  +420 Pa':'RMS pressure   0 — 400 Pa    ·    Spikes show flow',
       'Direct pressure   −0.6 to +0.6 Pa   ·   Grey precedes capture',
-      'Positive bore power enters the tube','−77 to −10 dBFS  ·  Hann window',
+      'Positive bore power enters the tube','',
       '1 nm is one billionth of a metre',
+      '', '',
     ][view]!;
     el('caption').textContent=[
-      'Air crosses the lip plate. Follow the vent carrying the most flow. Click a key or one of the sixteen bars to inspect it. Choose '+(take.meta.study?'Capture':'Mid-note')+' to step through 24 ms.',
+      !airflow?'Orbit the flute or select a close-up. Turn on Airflow to trace the pressure inside and see which openings carry the sound.':
+      'The amber contour traces pressure inside the bore. The plumes show flow through the vents. '+(lens?'Mint points out, blue points in.':'Both show RMS over 8.33 ms. Select Slow motion for signed flow.'),
       'These cups pivot with the pad commands. A wide opening need not carry much flow. Select Vent flow and compare the green trace with the height of the selected vent bar. Click another cup to move closer.',
-      lens?'Follow the disturbance through thirteen stations. The gold wedge splits the jet. The percentage integrates the velocity profile above the edge. Changes in that split drive the pressure pulse.':
+      lens?'Next split stops as the centre of the jet crosses the knife. Step back once to see which side it came from. The jet moves every 5.21 µs. The other probes describe the enclosing audio sample.':
         'The lip slot sends air towards the sharp edge. The ribbon spans the deflections recorded over 8.33 ms. Choose Slow motion to follow a single disturbance along the jet.',
       lens?'Blue marks rarefaction and amber marks compression. Where the colour reverses, look for a narrow waist that stays put as air moves.'+(take.meta.study?' Count these pressure nodes at each 700 Pa hold.':''):
         take.meta.study?'White follows the current pressure envelope. Compare the gold and green curves at the two holds. The second has a new waist near 160 mm. Click the chart to measure a vent.':
         'The shape expands with the square root of RMS pressure over 8.33 ms. Narrow waists mark pressure nodes. Select a vent to compare RMS pressure here with the signed sample on the probe.',
       'Click the map to move the crosshair. Opposite pressures cancel. Isolate the mouth or select a vent below. Choose Direct to hear the stereo pair without room reflections.',
       'Amber shows what the jet supplies. Green is the power delivered to the bore. The riser and radiation load can give energy back. Flow separation always removes it. The bars average this capture.',
-      'Each bright ridge is a frequency reaching the selected microphone. Follow the lowest ridge and its multiples. Point to measure a frequency. Click the plot to seek.',
+      'Each bright ridge is a frequency reaching the microphone. Follow the lowest ridge and its multiples. Click to seek. The colour spans −77 to −10 dBFS in a 2,048-sample Hann window.',
       large.disabled?'The vent stays open, so the air inside never presses on this cover. Try cover 4 to find a bend.':
         'At the line, compare the two tube walls. Below, a closed cover bends like a tiny drumhead. Choose a pair and find its strongest bend. The curves and bars are sampled at 120 Hz.',
+      'Time runs down both maps. Amber marks compression and blue marks rarefaction. The arrows follow air velocity. Click a stripe to stop at that place and instant.',
+      'Mint notes lie below D5. Amber notes lie above the break. Watch for dips in pressure as the tongue touches. A mint peak shows air drawn in during a rest.',
     ][view]!;
     prior=-1;last=performance.now();
     update(last,reset,scale);
@@ -221,17 +259,18 @@ async function start(){
   function update(now:number,reset=false,scale=1){
     if(slow||source)tick=requestAnimationFrame(n=>update(n));
     if(slow&&lens){
-      const advance=Math.floor((now-last)*.096);
-      step=(step+advance)%count;
-      last+=advance/.096;
+      const speed=jetMode()?4:1;
+      const advance=Math.floor((now-last)*.192*speed);
+      setProbe((probeIndex()+advance)%(count*speed));
+      last+=advance/(.192*speed);
     }
     const m=take.meta;
     const s=playhead();
-    const id=lens?step:exposureAt(s);
+    const id=lens?probeIndex():exposureAt(s);
     if(prior===id)return;
     prior=id;
     let f=take.frame(s);
-    if(lens)f=lens.inspect(f,step,m);
+    if(lens)f=lens.inspect(f,step,m,jetMode()?phase:3);
     const [from,end]=measure(s);
     const n=locate(s);
     const [a,b,key,k]=events[n]!;
@@ -244,17 +283,19 @@ async function start(){
       el('pitch').textContent=line?line+' Hz':'—';
       ladder(m,s);
       const {label,w,h}=shortStaff();
-      label('A fingering   ·   '+(s<6.45?'upward':'downward')+' sweep',w/2,h/2);
+      label('A fingering   ·   '+(s<11?(s<6.45?'upward':'downward')+' sweep':
+        (1000*f.reach).toFixed(2)+' mm flight'),w/2,h/2);
     }
     seek.value=String(s);el('needle').style.left=(100*s/sound.duration)+'%';
     el('clock').textContent=clock(s);
-    instant.value=String(step);el('ms').textContent=(step/24).toFixed(2)+' ms';
+    instant.value=String(probeIndex());
+    el('ms').textContent=jetMode()?(id/192).toFixed(3)+' ms':(step/48).toFixed(2)+' ms';
     if(automatic&&view===0&&!concert){
       const peak=Math.max(...f.flow.slice(2).map(Math.abs));
       if(peak>1e-6)vent=f.flow.slice(2).findIndex(v=>Math.abs(v)===peak);
     }
     const shot=concert?direct(s):undefined;
-    draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot,m.metal.card);
+    draw?.(f,shot?.angle??view,vent,reset,scale,m.study?profiles:undefined,shot,m.metal.card,focus,airflow);
     if(concert){
       el('supply').textContent='Bar '+k+'  ·  '+Math.round(f.pressure)+' Pa  ·  '+f.speed.toFixed(1)+' m/s';
       return;
@@ -266,14 +307,16 @@ async function start(){
     el('vent-info').textContent=names[vent]+' · '+Math.round(100*f.keys[vent]!)+'%';
     el('breath').innerHTML=Math.round(f.pressure)+' <small>Pa</small>';
     el('speed').innerHTML=f.speed.toFixed(1)+' <small>m/s</small>';
-    el('scale').textContent=lens?'24 ms  ·  probe '+(step+1)+' / 576':'Player & sound  ·  8.33 ms';
-    const eta=lens?lens.channels[45]!:f.eta;
+    el('scale').textContent=jetMode()?'Jet 192 kHz  ·  tick '+(id+1)+' / '+count*4:
+      lens?'24 ms  ·  probe '+(step+1)+' / '+count:'Player & sound  ·  8.33 ms';
+    const eta=lens?(jetMode()?lens.edge:lens.channels[45]!):f.eta;
     const first=lens?lens.startMs*48:Math.min(id*400,sound.length-400);
-    const sample=lens?2*step:Math.min(399,Math.max(0,Math.floor(48000*s+1e-6)-first));
+    const sample=lens?step:Math.min(399,Math.max(0,Math.floor(48000*s+1e-6)-first));
     const j=lens?step:Math.min(79,Math.floor((first+sample-f.index*400)/5));
-    if(view===0)feedback(f,lens,j);
-    el('excursion').textContent=signed(1000*eta[j]!,2)+' mm';
-    scope('jet',eta,j,.00135);
+    if(view===0&&focus===0)feedback(f,lens,j);
+    const jetIndex=jetMode()?id:j;
+    el('excursion').textContent=signed(1000*eta[jetIndex]!,jetMode()?3:2)+' mm';
+    scope('jet',eta,jetIndex,.00135);
     const choice=probe.selectedIndex;
     const pressure=choice===2;
     const port=choice===3;
@@ -296,6 +339,12 @@ async function start(){
     if(view===5&&lens)work(lens,step);
     if(view===6)spectrum(sound,channel,s,hover);
     if(view===7)walls(take,other,f.index,vent);
+    if(view===8&&lens)travelling(m,f,lens,step,station,take.gold);
+    if(view===9){
+      playerRoll(take,s,from,end,n);
+      button('repeat').disabled=k>18;
+      button('repeat').textContent=from>=bars[19]!&&k<=18?'Hear first pass':'Hear repeat';
+    }
   }
   const liveAudio=new Float32Array(400),closeAudio=new Float32Array(1152);
   function shortStaff(){
@@ -310,6 +359,7 @@ async function start(){
   }
   function run(stop=0,replace=false){
     ready();
+    if(!replace)frame?.dispatchEvent(new Event('studio-play'));
     const old=replace?source:undefined;
     const when=context!.currentTime+(old?256/context!.sampleRate:0);
     if(old){
@@ -345,7 +395,7 @@ async function start(){
   function live(){
     if(lens)cursor=playhead();
     lens=undefined;zoom=0;slow=false;
-    if(view===4||view===5)view=3;
+    if(view===4||view===5||view===8)view=3;
   }
   function go(s:number,hear:boolean,stop=0){
     epoch++;pause();live();pristine=false;
@@ -370,7 +420,7 @@ async function start(){
       const packet=await take.microscope(captureIndex(z));
       if(token!==epoch)return;
       el('scene-error').textContent='';
-      lens=packet;zoom=z;step=288;slow=animate;view=destination;
+      lens=packet;zoom=z;step=count/2;phase=3;slow=animate;view=destination;
       refresh();
     }catch(e){if(token===epoch)throw e;}
     finally{if(capturing===token)capturing=-1;}
@@ -413,15 +463,15 @@ async function start(){
   }
   function choose(v:number){
     cancelCapture();
-    if((v===4||v===5)&&!lens){
+    if((v===4||v===5||v===8)&&!lens){
       void inspect(2,true,v).catch(err);
       return;
     }
-    if(v===7&&lens){pause();live();}
+    if((v===6||v===7||v===9)&&lens){pause();live();}
     if(v===7&&take.peak(vent)===null)vent=3;
     view=v;
     if(view===7&&!other)void companion(false).catch(err);
-    if(v===0)automatic=true;
+    if(v===0){automatic=true;focus=0;}
     if(v===1)automatic=false;
     refresh(true);
   }
@@ -460,16 +510,29 @@ async function start(){
       if(mode)void inspect(mode,false,oldView).catch(err);
     };
     button(sign<0?'back':'forward').onclick=()=>{
-      slow=false;step=Math.max(0,Math.min(count-1,step+sign));refresh();
+      slow=false;setProbe(probeIndex()+sign);refresh();
     };
   }
   buttons('#views').forEach((b,i)=>b.onclick=()=>choose(i));
+  buttons('#angles3d').forEach((b,i)=>b.onclick=()=>{focus=i;refresh(true);});
+  button('air').onclick=()=>{airflow=!airflow;refresh();};
   buttons('#zoom').forEach((b,i)=>b.onclick=()=>void inspect(i,false).catch(err));
   button('slow').onclick=()=>{
     if(!lens)void inspect(2,true).catch(err);
     else{slow=!slow;refresh();}
   };
-  instant.oninput=()=>{step=instant.valueAsNumber;slow=false;refresh();};
+  instant.oninput=()=>{setProbe(instant.valueAsNumber);slow=false;refresh();};
+  button('split-next').onclick=()=>{
+    if(!jetMode()||!lens?.crossings.length)return;
+    slow=false;
+    setProbe(lens.crossings.find(t=>t>probeIndex())??lens.crossings[0]!);
+    refresh();
+  };
+  button('hear-note').onclick=()=>{
+    const [a,b]=events[locate(playhead())]!;
+    looping=false;
+    go(Math.max(0,a/1000-.06),true,b/1000+.12);
+  };
   button('solo').onclick=()=>{solo=solo<0?0:solo===0?vent+2:-1;refresh();};
   button('pin').onclick=()=>{point=undefined;refresh();};
   probe.onchange=()=>refresh();
@@ -495,6 +558,8 @@ async function start(){
       epoch++;live();view=0;
       if(!source)run();
     }else el('bill').style.removeProperty('display');
+    fitFrame();
+    if(concert)frame?.scrollIntoView({block:'end'});
     describe();
     refresh(true);
     toggle.blur();
@@ -502,9 +567,33 @@ async function start(){
   el('closer').onclick=()=>refresh(false,.78);
   el('further').onclick=()=>refresh(false,1.28);
   const field=el('physics');
+  button('repeat').onclick=()=>{
+    const [from]=measure(time());
+    const j=bars.indexOf(from);
+    if(events[from]![3]>18)return;
+    go(events[bars[j>=19?j-19:j+19]!]![0]/1000,true);
+  };
+  button('inhale').onclick=()=>{
+    const breaths=events.filter((row,i)=>events[i+1]&&events[i+1]![0]>row[1]);
+    const next=breaths.find(row=>row[1]>time()*1000+820)??breaths[0]!;
+    looping=false;
+    go(next[1]/1000-.8,true);
+  };
   field.onpointermove=e=>{if(view===6){hover=e.offsetY;prior=-1;if(!source&&!slow)refresh();}};
   field.onpointerleave=()=>{hover=-1;if(view===6)refresh();};
   field.onclick=e=>{
+    if(view===8&&lens){
+      const pick=wavePoint(field.clientWidth,field.clientHeight,e.offsetX,e.offsetY);
+      station=pick.station;
+      if(pick.step!==null){slow=false;step=pick.step;}
+      refresh();return;
+    }
+    if(view===9){
+      const [from,end]=measure(time()),a=events[from]![0],b=events[end]?.[0]??events[end-1]![1];
+      const l=field.clientWidth>560?40:17;
+      const part=Math.min(.99999,Math.max(0,(e.offsetX-l)/(field.clientWidth-2*l)));
+      go((a+(b-a)*part)/1000,!!source);return;
+    }
     if(view===4){point=position(e);refresh();return;}
     if(view===7){selectVent(Math.floor((e.offsetX-28)*16/(field.clientWidth-48)));return;}
     if(view===6)go(playhead()+((e.offsetX-42)/(field.clientWidth-56)-.5)*3,!!source);
@@ -530,7 +619,8 @@ async function start(){
       if(label.textContent?.startsWith('Preparing'))label.textContent=old;
     }
   };
-  el('ladder').onclick=e=>go(13*(e.offsetX-35)/(el('ladder').clientWidth-46),!!source);
+  el('ladder').onclick=e=>go(sound.duration*(e.offsetX-35)/(el('ladder').clientWidth-46),!!source);
+  button('retreat').onclick=()=>{looping=false;go(10.4,true,13.5);};
   button('rising').onclick=()=>{looping=false;go(1.9,true,3.4);};
   button('falling').onclick=()=>{looping=false;go(9.5,true,11);};
   button('sweep').onclick=()=>{looping=false;go(0,true);};
@@ -540,7 +630,7 @@ async function start(){
       const n=events.findIndex(e=>e[3]===Number(b.dataset.at))+Number(b.dataset.index??0);
       const [a,end]=events[n]!;
       go((a+end)/2000,false);
-      vent=6;automatic=false;
+      vent=b.dataset.at==='19'&&b.dataset.view==='1'?8:6;automatic=false;
       const target=Number(b.dataset.view);
       choose(target);
       if(target===2)void inspect(1,true).catch(err);
@@ -557,6 +647,13 @@ async function start(){
     if(e.key==='ArrowRight')button(lens?'forward':'next').click();
     if(e.key==='ArrowLeft')button(lens?'back':'prev').click();
   });
+  if(frame){
+    document.documentElement.classList.add('embedded');
+    new ResizeObserver(fitFrame).observe(document.querySelector('main')!);
+    frame.addEventListener('studio-pause',()=>{
+      if(source){pause();refresh();}
+    });
+  }
   window.addEventListener('resize',()=>{describe();refresh(true);});
   describe();refresh();
   play.disabled=false;
