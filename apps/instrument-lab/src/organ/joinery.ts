@@ -8,32 +8,59 @@ const finish=(color:number,m=.08,r=.45)=>new T.MeshStandardMaterial({color,metal
 
 // Brushed tin and quartersawn timber. Vary the grain along the billet and
 // across growth rings. All ornament is separate from the acoustic air column.
-function grain(tin=false) {
-  const pixels=new Uint8Array(512*512*4);
-  for(let y=0;y<512;y++) for(let x=0;x<512;x++){
-    const u=x/512,v=y/512;
-    const curl=Math.hypot(4*u-1.7,v-1.1);
-    const fibre=75*u+1.5*Math.sin(curl*8)+.8*Math.cos(24*u+7*v)+.2*Math.sin(38*v+8*u);
-    const fleck=Math.sin(637*u+Math.sin(v*27))*Math.cos(813*u-v*13);
-    const stripe=tin?.79+.07*Math.cos(u*37)+.055*fleck:
-       .68+.12*Math.sin(6*fibre)+.12*Math.cos(1.4*fibre)+.055*fleck+.05*Math.sin(32*v+12*u);
-    const f=Math.max(0,Math.min(255,255*stripe));
-    pixels.set([f,tin?f:f*(.7+.3*stripe),tin?f:f*stripe,255],4*(y*512+x));
+function grain() {
+  const wood=new Uint8Array(512*512*4),tin=new Uint8Array(wood.length);
+  const lines=Float64Array.from({length:512},(_,x)=>.79+.07*Math.cos(x/512*37));
+  for(let y=0;y<512;y++){
+    const v=y/512,angle=Math.sin(v*27);
+    for(let x=0;x<512;x++){
+      const u=x/512;
+      const fleck=.055*Math.sin(637*u+angle)*Math.cos(813*u-v*13);
+      const k=4*(y*512+x);
+      tin[k]=tin[k+1]=tin[k+2]=255*(lines[x]!+fleck);
+      tin[k+3]=255;
+      const curl=Math.sqrt((4*u-1.7)**2+(v-1.1)**2);
+      const fibre=75*u+1.5*Math.sin(curl*8)+.8*Math.cos(24*u+7*v)+.2*Math.sin(38*v+8*u);
+      const stripe=.68+.12*Math.sin(6*fibre)+.12*Math.cos(1.4*fibre)+fleck+.05*Math.sin(32*v+12*u);
+      const f=Math.max(0,Math.min(255,255*stripe));
+      wood[k]=f;wood[k+1]=f*(.7+.3*stripe);wood[k+2]=f*stripe;wood[k+3]=255;
+    }
   }
-  const t=new T.DataTexture(pixels,512,512);
-  t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
-  t.generateMipmaps=true;t.wrapS=t.wrapT=T.RepeatWrapping;t.needsUpdate=true;
-  return t;
+  const surface=(pixels:Uint8Array<ArrayBuffer>)=>{
+    const t=new T.DataTexture(pixels,512,512);
+    t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
+    t.generateMipmaps=true;t.wrapS=t.wrapT=T.RepeatWrapping;t.needsUpdate=true;
+    return t;
+  };
+  return {wood:surface(wood),tin:surface(tin)};
 }
 
 export function buildCase(scene:T.Group,take:Take) {
-  const wood=grain(), tin=grain(true);
+  const {wood,tin}=grain();
   const walnut=finish(0x391715),oak=finish(0x773819,.07,.33),ebony=finish(0x140e0d),
     blue=finish(0x071c28,.14,.28),deep=finish(0x06090e),gold=finish(0xe2a44a,.81,.24),
     shade=finish(0x78481c,.66),glint=finish(0xffdf90,.64,.25),
     lead=finish(0x5f7179,.9,.29),lip=finish(0xe6cc94,.77,.25),
     bone=finish(0xffeac8,.03,.29), red=finish(0x8b1c1a);
   oak.map=wood;walnut.map=wood;lead.map=tin;
+  // Different surface finishes on the same stock. Recesses get a
+  // darker reflected field than the burnished flats and milled edges.
+  // Keep shader variants and the church environment fixed on a swap.
+  const finishes:(()=>void)[][]=[[],[]];
+  function plate(m:Finish,colour:number,rough:number,metal=.92) {
+    const original=m.color.getHex(),r=m.roughness,a=m.metalness,map=m.map;
+    finishes[0]!.push(()=>{m.color.setHex(original);m.metalness=a;m.roughness=r;m.map=map;});
+    finishes[1]!.push(()=>{
+      m.color.setHex(colour);m.metalness=metal;m.roughness=rough;
+      if(map===wood)m.map=tin;
+    });
+  }
+  plate(oak,0xf7b344,.27);plate(walnut,0xad651b,.38);
+  plate(ebony,0x743e0c,.27);plate(blue,0xc88122,.36);
+  plate(deep,0x311800,.51);plate(gold,0xffcc55,.19);
+  plate(shade,0xd6932a,.34);plate(glint,0xffeb95,.17);
+  plate(lead,0xd58119,.21);plate(lip,0xffe596,.16);
+  plate(bone,0xffdb7b,.21);plate(red,0xd78c26,.3);
   const parts=new Map<T.Material,T.BufferGeometry[]>();
   function place(m:T.Material,g:T.BufferGeometry,x=0,y=0,z=0) {
     const a=parts.get(m)??[];a.push(g.translate(x,y,z));parts.set(m,a);
@@ -153,21 +180,37 @@ export function buildCase(scene:T.Group,take:Take) {
   panel(0,2.107,.28,1.52,.643);
   strip(0,1.697,.14,1.79,.84);
   for(const s of [-1,1])column(s*.908,.18,1.68,.491);
-  const tubes=take.keys.map(k=>{
+  // UV0 still follows the brushed grain. UV1 reads a single texel
+  // per pipe from the pressure-driven emission strip, with no spatial
+  // filtering between keys. Two surfaces cover all 164 barrels.
+  const glow=new Uint16Array(take.keys.length*4);
+  const radiance=new T.DataTexture(glow,take.keys.length,1,T.RGBAFormat,T.HalfFloatType);
+  radiance.channel=1;
+  radiance.minFilter=radiance.magFilter=T.NearestFilter;
+  radiance.needsUpdate=true;
+  const shells=[false,true].map(stopped=>{
+    const body=finish(stopped?0xcbbb9b:0xe4e8e8,.89,.208);
+    body.map=tin;
+    body.emissive.setHex(0xffffff);body.emissiveMap=radiance;
+    plate(body,stopped?0xf5bb50:0xffcf62,stopped?.24:.178,.96);
+    return {body,geometries:[] as T.BufferGeometry[]};
+  });
+  const tubes=take.keys.map((k,i)=>{
     const [l,r,w,,cut,,,wall]=take.bank[k]![0], [x,z,y]=take.positions[k]!;
     const stopped=take.capped.includes(k), rank=Math.floor(+k/128);
     const footBase=stopped||rank===5?(Math.abs(x)<1?2.65:2.45):rank===3||rank===4?1.49:2.08;
     const h=y-cut/2-footBase;
-    const body=finish(stopped?0xcbbb9b:0xe4e8e8,.89,.208);
-    body.map=tin;
-    const group=new T.Group();group.position.set(x,y,z);scene.add(group);
     const arc=Math.asin(w/(2*r));
     const skin=mergeGeometries([
       new T.CylinderGeometry(r,r,l-cut/2,40,1,true).translate(0,(l+cut/2)/2,0),
       new T.CylinderGeometry(r,r,cut,36,1,true,arc,tau-2*arc),
       new T.CylinderGeometry(r,.215*r,h,32,1,true).translate(0,-cut/2-h/2,0)
     ]);
-    group.add(new T.Mesh(skin,body));
+    const uv=new Float32Array(skin.getAttribute("position").count*2);
+    for(let j=0;j<uv.length;j+=2){uv[j]=(i+.5)/take.keys.length;uv[j+1]=.5;}
+    skin.setAttribute("uv1",new T.BufferAttribute(uv,2));
+    shells[Number(stopped)]!.geometries.push(skin.translate(x,y,z));
+    glow[4*i+3]=T.DataUtils.toHalfFloat(1);
     // A dark interior, open at the top unless the solve uses a rigid cap.
     bar(deep,x,y+l*.5-wall,z,r-wall,l);
     place(lip,new T.RingGeometry(r-wall,r,32).rotateX(-Math.PI/2),x,y+l,z);
@@ -185,10 +228,20 @@ export function buildCase(scene:T.Group,take:Take) {
     place(lead,new T.ExtrudeGeometry(patina,{depth:.05*r,bevelEnabled:false}),x,y+cut/2,z+r);
     box(lip,x,y+cut/2,z+r*1.043,w,.07*r,.12*r);
     bar(shade,x,footBase,z,r*.5,.055,r*.32);
-    return {x,y,z,l,r,body,group};
+    return {x,y,z,l,r,position:new T.Vector3(x,y,z)};
   });
+  const bodies=shells.map(({body,geometries})=>{
+    const mesh=new T.Mesh(mergeGeometries(geometries),body);
+    scene.add(mesh);
+    return mesh;
+  });
+  function illuminate(i:number,colour:T.Color,a:number){
+    glow[4*i]=T.DataUtils.toHalfFloat(a*colour.r);
+    glow[4*i+1]=T.DataUtils.toHalfFloat(a*colour.g);
+    glow[4*i+2]=T.DataUtils.toHalfFloat(a*colour.b);
+  }
 
-  const keys:{mesh:T.Mesh<T.BoxGeometry,Finish>,key:string,y:number,sharp:boolean}[]=[];
+  const keys:{position:T.Vector3;key:string;division:number;press:(on:boolean)=>void}[]=[];
   const knobs:T.Group[]=[];
   function drawstop(rank:number,x:number,y:number){
     place(shade,new T.CylinderGeometry(.055,.055,.026,32).rotateX(Math.PI/2),x,y,.857);
@@ -211,6 +264,7 @@ export function buildCase(scene:T.Group,take:Take) {
     const ink=new T.CanvasTexture(face);
     ink.colorSpace=T.SRGBColorSpace;
     const porcelain=new T.MeshStandardMaterial({map:ink,roughness:.3});
+    plate(porcelain,0xffdb7c,.34,.6);
     const cylinder=(m:Finish,a:number,b:number,h:number,z:number)=>{
       const mesh=new T.Mesh(new T.CylinderGeometry(a,b,h,30).rotateX(Math.PI/2),m);
       mesh.position.z=z;knob.add(mesh);
@@ -241,17 +295,47 @@ export function buildCase(scene:T.Group,take:Take) {
     const black=(n:number)=>[1,3,6,8,10].includes(n%12);
     const total=Array.from({length:n},(_,j)=>j+first).filter(k=>!black(k)).length;
     let white=0;
+    // Six banks of identical key blanks. A sounding key leaves its bank
+    // and uses its own emissive mesh only for the duration of the stroke.
+    const groups=[false,true].map(sharp=>{
+      const geometry=new T.BoxGeometry(width*(sharp?.6:.95),sharp?.034:.035,
+        ped?(sharp?.34:.756):(sharp?.157:.25));
+      const surface=ped?sharp?walnut:oak:sharp?ebony:bone;
+      const pressed=surface.clone();
+      pressed.emissive.set(["#c2acff","#73dfca","#ffc677"][d]!);
+      pressed.emissiveIntensity=1.4;
+      plate(pressed,sharp?0x904811:ped?0xf7b344:0xffdb7b,.27);
+      const batch=mergeGeometries(Array.from({length:sharp?n-total:total},()=>geometry));
+      const mesh=new T.Mesh(batch,surface);
+      mesh.frustumCulled=false;
+      scene.add(mesh);
+      return {points:batch.getAttribute("position"),geometry,pressed,next:0};
+    });
     for(let m=first;m<first+n;m++){
       const sharp=black(m),x=width*(white+(sharp?0:.5)-total/2);
       if(!sharp)white++;
       const y=(ped?.254:1.069-.096*d)+(sharp?.028:0);
       const z=ped?(sharp?.917:1.127):1.036+.119*d-(sharp?.048:0);
-      const material=(ped?sharp?walnut:oak:sharp?ebony:bone).clone();
-      const mesh=new T.Mesh(new T.BoxGeometry(width*(sharp?.6:.95),sharp?.034:.035,
-        ped?(sharp?.34:.756):(sharp?.157:.25)),material);
-      mesh.position.set(x,y,z);
-      keys.push({mesh,key:String(m+d*128),y,sharp});
-      scene.add(mesh);
+      const bank=groups[Number(sharp)]!,slot=bank.next++;
+      const shape=bank.geometry.getAttribute("position");
+      function placeKey(down:boolean) {
+        const points=bank.points;
+        for(let j=0;j<shape.count;j++){
+          const i=slot*shape.count+j;
+          if(down)points.setXYZ(i,x,y,z);
+          else points.setXYZ(i,x+shape.getX(j),y+shape.getY(j),z+shape.getZ(j));
+        }
+        points.needsUpdate=true;
+      }
+      placeKey(false);
+      const mesh=new T.Mesh(bank.geometry,bank.pressed);
+      mesh.position.set(x,y-.014,z);
+      mesh.visible=false;scene.add(mesh);
+      keys.push({position:mesh.position,key:String(m+d*128),division:d,press(on){
+        if(mesh.visible===on)return;
+        mesh.visible=on;
+        placeKey(on);
+      }});
     }
     if(!ped){
       box(red,0,1.085-.096*d,.911+.119*d,.918,.032,.019);
@@ -262,8 +346,11 @@ export function buildCase(scene:T.Group,take:Take) {
   strip(0,1.254,.902,.945,.14);
   box(gold,0,1.60,.86,.916,.026,.048);
   for(const [mat,geoms] of parts) {
-    const mesh=mergeGeometries(geoms.map(g=>g.index?g.toNonIndexed():g));
+    // Preserve indexed geometry on homogeneous batches (the mouldings
+    // and dozens of carved leaves account for most of the vertices).
+    const mesh=mergeGeometries(geoms.every(g=>g.index)?geoms:geoms.map(g=>g.index?g.toNonIndexed():g));
     scene.add(new T.Mesh(mesh,mat));
   }
-  return {tubes,keys,knobs};
+  return {tubes,keys,knobs,bodies,illuminate,upload:()=>{radiance.needsUpdate=true;},
+    setGold:(on:boolean)=>finishes[Number(on)]!.forEach(apply=>apply())};
 }

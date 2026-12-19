@@ -6,7 +6,7 @@ import json
 
 import numpy as np
 
-from organ import RATE, hz, peak, ports, run, score
+from organ import RATE, hz, peak, ports, run, score, stock
 from organ_observer import export, layout, propagation
 
 
@@ -30,7 +30,7 @@ def direct_pitch(ports, card, position):
     return peak(pressure[round(.048*fs):-round(.004*fs)],fs)
 
 
-def check_performance(folder, meta, dest=None):
+def check_performance(folder, meta, dest=None, pending_run=None):
     positions = layout(meta["bank"])
     events = score()
     assert meta["events"] == {str(k): v for k,v in events.items()}
@@ -55,7 +55,7 @@ def check_performance(folder, meta, dest=None):
         for key,(card,_) in meta["bank"].items():
             checked(folder,key,card,meta["count"])
     else:
-        export(folder,dest,["chamber","nave"],checked)
+        export(folder,dest,["chamber","nave"],checked,pending_run)
     for d,cents in enumerate(errors):
         assert len(cents)==[633,632,328,633,632,328,633][d]
         print(d, sum(x<=50 for x in cents), "of", len(cents),
@@ -89,8 +89,8 @@ def check_duct(binary, root, meta):
     root.mkdir()
     card = meta["bank"]["191"][0].copy()
     card[9] = 293.15
-    def trial(label, c, strokes=(0,RATE-1)):
-        path = run(binary,root/label,191,c,RATE,strokes)
+    def trial(label, c, strokes=(0,RATE-1), metal="rigid"):
+        path = run(binary,root/label,191,c,RATE,strokes,sheet=stock(metal))
         return np.fromfile(path,"<f4").reshape(-1,3)
     x = trial("base",card)
     assert x.tobytes() == trial("repeat",card).tobytes()  # G5
@@ -105,6 +105,17 @@ def check_duct(binary, root, meta):
     def pitch(y):
         return peak(y[-fs//2:,1],fs)
     f = pitch(x)
+    # G3 / G5. Same flue, load, gesture, air and wind. Compare two
+    # elastic sheets as well as the rigid control, before any observer.
+    gold = trial("gold",card,metal="gold")
+    tin = trial("tin",card,metal="tin")
+    assert gold.tobytes()==trial("gold-again",card,metal="gold").tobytes()
+    assert np.isfinite(gold).all() and np.isfinite(tin).all()
+    for other in (x,tin):
+        assert not np.array_equal(gold[:,0],other[:,0])
+        assert not np.array_equal(gold[:,1],other[:,1])
+    assert max(abs(pitch(y)/f-1) for y in (gold,tin))<.01
+    print("191, rigid / tin / gold Hz",f,pitch(tin),pitch(gold),flush=True)
     assert abs(f/resonance(card,False)-1)<.025
     assert abs(f/resonance(card,True)-1)>.25
     pedal = meta["bank"]["307"][0].copy()

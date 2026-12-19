@@ -6,6 +6,21 @@
 <link rel="icon" href="data:,">
 <meta name="theme-color" content="#0a1416">
 <title>Pipe organ · Bach BWV 525 · FrankenSim</title>
+<script>
+// Start the selected performance while the renderer and studio modules
+// download. The player still checks every digest before using a buffer.
+{
+  const initial=new URLSearchParams(location.search).get("gold")==="1"?"gold":"warm";
+  const controller=new AbortController(),files=new Map();
+  window.organOpening={controller,files};
+  for(const file of ["take.json","overview.bin","loft.flac"]){
+    const url="./"+initial+"/"+file;
+    const request=fetch(url,{signal:controller.signal});
+    request.catch(()=>{}); // verified() reports errors after the studio mounts
+    files.set(url,request);
+  }
+}
+</script>
 </head>
 <body>
 <main>
@@ -27,8 +42,27 @@
       </optgroup>
     </select></label>
     <label>What if it freezes?<select id="air"><option value="warm">20 °C · tuned</option><option value="cold">0 °C · same pipes</option></select></label>
+    <button type="button" id="gold" disabled aria-pressed="false" aria-controls="alloy">
+      <span aria-hidden="true">Au</span><b>What if the entire instrument were made of 14K gold?</b>
+    </button>
   </aside>
 </header>
+<section id="alloy" hidden aria-label="The solid gold experiment">
+  <div><strong id="weight"></strong>164 pipe walls</div>
+  <div><strong id="change"></strong>RMS change</div>
+  <div class="scope">
+    <details><summary>Solid 14K gold · 20&nbsp;°C · What changed?</summary>
+      <p>The air sets the pitch in these pipes. The barrel walls now flex a little as the pressure changes.
+        All 164 use the same PX 0314 alloy. The original assumes rigid walls. Both use the same keys, wind and room.
+        The case, action and stoppers stay fixed acoustically.</p>
+      <p id="limits"></p>
+      <p>The supplier gives the alloy density and proof stress. Stiffness is an estimate and damping is assumed.
+        The model omits case vibration, direct wall radiation, bending, sag and failure.
+        Cooling the air returns to the original construction.</p>
+    </details>
+  </div>
+  <button id="shell">See the wall move</button>
+</section>
 <nav id="lenses" aria-label="Explore how the organ works">
   <button data-lens="organ" aria-pressed="true">The organ</button>
   <button data-lens="keys" aria-pressed="false">Console</button>
@@ -43,7 +77,7 @@
 </nav>
 <section class="gallery">
   <article>
-    <canvas id="organ" aria-label="Drag to orbit, pinch or scroll to zoom into the seven ranks"></canvas>
+    <canvas id="organ" aria-busy="true" data-lens="organ" aria-label="Drag to orbit, pinch or scroll to zoom into the seven ranks"></canvas>
     <div class="topline"><button id="home">↺ &nbsp;Full organ</button><button id="field" aria-pressed="false">Show signed pressure</button></div>
     <div id="layers" aria-label="Choose what to show" role="group" hidden></div>
     <div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Reset view">↺</button></div>
@@ -70,6 +104,10 @@
       <input id="sampletime" aria-label="Position in the attack" type="range" min="0" step="1">
       <div class="cap"><button id="prev" aria-label="Previous sample">‹</button><span id="stamp"></span><button id="after" aria-label="Next sample">›</button></div>
       <div id="metrics"></div>
+      <div id="excursion" hidden aria-label="Largest change of radius at the middle of this pipe">
+        <button id="outward">Widest</button>
+        <button id="inward">Narrowest</button>
+      </div>
       <button id="hear">Hear this attack in Bach ↗</button>
     </div>
     <div class="probe">
@@ -121,6 +159,11 @@
     <span id="needle"></span>
     <input aria-label="Position in seconds" type="range" min="0" max="182" value="0" step=".01" id="seek">
   </div>
+  <div class="measures" role="group" aria-label="Follow the score">
+    <button id="prevBar" aria-label="Previous bar">‹</button>
+    <select id="bars" aria-label="Go to bar"></select>
+    <button id="nextBar" aria-label="Next bar">›</button>
+  </div>
 </section>
 <footer>
   <span id="status" role="status">Loading pipe measurements…</span>
@@ -149,7 +192,7 @@
       <p>Both keyboards draw an 8′ and a 2′ rank. The small pipe sounds two octaves above the long one. The right hand adds a Larigot at six times the written frequency. In Standing waves, switch ranks to compare the two shorter pipes with their shared foundation.</p>
       <p>The pedal draws a stopped 8′ and an open 4′ flute. Look at their lengths. The open pipe can be longer even though it sounds an octave higher. The stopper changes the wave that fits inside.</p>
       <p>Each isolation plays a subset of the original pipe sources in the loft. The case still shows every sounding pipe. All listeners use the same scale of 2 Pa full scale.</p>
-      <p>The console shows the commands. Its key travel and the carved case are illustrations. There is no simulated hand, shared wind chest or shell vibration.</p>
+      <p>The console shows the commands. Key travel and the carved case are illustrations. The pipes have independent wind supplies. Only the gold version models radial wall vibration.</p>
     </div>
     <div><h2>How air makes a note</h2>
       <p>Wind accelerates through the narrow flue. A moving sheet of air splits on the lip. The sound in the pipe deflects the next part of the sheet. The delay and the returning wave can sustain the oscillation.</p>
@@ -157,7 +200,7 @@
       <p>At 0 °C the wave travels more slowly. The pipes keep their lengths and the player keeps the same gestures. Temperature changes the gas throughout the solve. The model keeps the same approximate atmospheric absorption.</p>
     </div>
     <div><h2>Read the experiment</h2>
-      <p>One offline performance per temperature. The overview samples the pipe every 10 ms. RMS is the quadratic mean of mid-bore pressure over that interval. Slow motion pauses the music and opens a representative attack on the selected pipe at 48,000 readings per second. Its own time appears above the sample picker.</p>
+      <p>Each construction and temperature has its own offline performance. The overview samples the pipe every 10 ms. RMS is the quadratic mean of mid-bore pressure over that interval. Slow motion pauses the music and opens a representative attack on the selected pipe at 48,000 readings per second. Its own time appears above the sample picker.</p>
       <p>The loft has a stereo pair 2.8 m from the central plane. The nave pair and the mono direct and recital-room microphones sit 6 m away. Rectangular walls reflect the waves. The source moves first, then the sound reaches the microphones.</p>
       <p>Spectrum analyses the selected recording. The lines show peak pressure in a centred 85 ms Hann window. Labels give interpolated peaks and the nearest note at A440. A peak can be an overtone or a neighbour even when the note is silent. The history shows the stronger channel per bin from −82 to 0 dB relative to 1 Pa.</p>
       <p>Notes from <a href="https://suzumidi.com/en/bach3.htm">Kaoru Suzuki’s score</a>. <a href="https://www.youtube.com/watch?v=5IEdxxGA8Nk">Marie-Claire Alain’s performance</a> guided the pace and choice of stops. The instrument, touch and room are independent designs. Take <code id="digest"></code>.</p>

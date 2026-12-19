@@ -18,12 +18,14 @@ export const samples=el("sample") as HTMLSelectElement;
 const ctx=trace.getContext("2d")!;
 let active:Moment|undefined;
 let moving=false,epoch=0,base=0,prev=-1;
+export const inMotion=()=>moving;
+let previousLayer=-1;
 
 export const lessons:Record<Lens,[string,string,string]>={
   spectrum:["What makes the high line sparkle?","Each vertical grid line doubles the frequency. Compare 8′ and 2′ at the same note. Brighter marks below trace the stronger peaks over three seconds. Tap a row to go back.","Isolate 2′"],
   organ:["What gives the two hands different colours?","Both hands draw 8′ and 2′ stops. A little pipe called the Larigot adds a fifth above the right hand’s 2′. Listen for it when the right hand enters at 0:06.","Take out the Larigot and 4′"],
   keys:["Who plays the bass?","The upper row follows the right hand, the lower row the left. The feet play a third melody. Tap a stop knob to isolate its row of pipes, then tap again for all seven.","Isolate the pedal"],
-  jet:["How does wind turn into a note?","The sheet swings across a brass lip. Blue sites feed more air into the bore, gold sites less. The dots span one local jet half-width on either side. Scrub to watch the split reverse.","Find a crossing"],
+  jet:["How does wind turn into a note?","The sheet swings across a sharp lip. Blue sites feed more air into the bore, gold sites less. The dots span one local jet half-width on either side. Scrub to watch the split reverse.","Find a crossing"],
   bore:["Why does the smaller pipe sing higher?","A wave returns sooner down a short tube. These pipes share one key. Gold shows compression, blue shows rarefaction. White arrows show the direction of air motion.","See a stopped pipe"],
   work:["Can the pipe push back?","The dial shows the last 2 ms of exchanged power. At twelve o’clock is now. Gold sends energy into the bore, blue returns it. Length uses the largest magnitude in this window.","Find a reversal"],
   air:["Where does the sound leave?","Two openings radiate on a manual pipe. A capped pedal pipe has only the mouth. The colour shows a direct pressure estimate in a vertical slice of air.","Compare the pedal"]
@@ -131,11 +133,27 @@ export function openStudy(lens:Lens,episode:Episode,companion:Episode|undefined,
   samples.value=episode.key;
   const t=a/48000;
   el("when").textContent=Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,"0")+" · "+pitch(episode.key);
+  if(episode.take.sheet&&lens==="bore"){
+    let wide=a,narrow=a;
+    for(let f=a+1;f<b;f++){
+      if(episode.at(f,79)>episode.at(wide,79))wide=f;
+      if(episode.at(f,79)<episode.at(narrow,79))narrow=f;
+    }
+    el("outward").onclick=()=>shift(wide);
+    el("inward").onclick=()=>shift(narrow);
+  }
+  paintStrip();
+}
+export function paintStrip(){
+  if(!active)return;
+  const {episode,lens,layer}=active;
+  const {a,b}=episode;
   const w=trace.width=600,h=trace.height=135;
   let peak=1e-10;
-  const col=lens==="work"?8:3;
-  el("traceLabel").textContent=col===8?"Into bore · W":"Mouth flow · L/s";
-  trace.setAttribute("aria-label",col===8?"Power into the bore":"Mouth flow around this attack");
+  const col=lens==="work"?8:lens==="bore"&&layer===3&&episode.take.sheet?79:3;
+  el("traceLabel").textContent=col===8?"Into bore · W":col===79?"Mid-wall · nm":"Mouth flow · L/s";
+  trace.setAttribute("aria-label",col===8?"Power into the bore":col===79?
+    "Change of radius at mid-bore during this attack":"Mouth flow around this attack");
   for(let f=a;f<b;f++)peak=Math.max(peak,Math.abs(episode.at(f,col)));
   ctx.fillStyle="#081319";ctx.fillRect(0,0,w,h);
   for(let j=0;j<w;j++){
@@ -158,13 +176,16 @@ export function motion(){
     if(!repeating&&active.frame===ep.b-1)stopMotion();
   }
   const frame=active.frame;
-  if(prev===frame)return active;
-  prev=frame;top.value=String(frame);
+  if(prev===frame&&active.layer===previousLayer)return active;
+  prev=frame;previousLayer=active.layer;top.value=String(frame);
   trace.parentElement!.style.setProperty("--point",100*(frame-ep.a)/(ep.b-ep.a)+"%");
   if(active.companion)rises.parentElement!.style.setProperty("--point",100*(frame-ep.a)/(ep.b-ep.a)+"%");
   const at=(i:number)=>ep.at(frame,i);
   el("stamp").textContent=((frame-ep.a)/48).toFixed(3)+" ms · #"+(frame-ep.a);
-  const rows=active.lens==="work"?[
+  const rows=active.lens==="bore"&&active.layer===3&&ep.take.sheet?[
+      ["Radius",(ep.take.bank[ep.key]![0][1]*1000).toFixed(2)+" mm"],["Wall",(ep.take.bank[ep.key]![0][7]*1000).toFixed(3)+" mm"],
+      ["Centre",at(21).toFixed(1)+" Pa"],["Motion",(at(79)*1e9).toFixed(3)+" nm"]]:
+    active.lens==="work"?[
       ["Jet",watt(at(7))],["Into bore",watt(-at(8))],["Vortices",watt(at(9))],["Rim",watt(at(10))],["Turbulence",watt(at(11))],["Net on plug",watt(at(12))]]:
     active.lens==="jet"?[
       ["Foot",at(0).toFixed(1)+" Pa"],["At lip",at(6).toFixed(1)+" m/s"],

@@ -1,4 +1,5 @@
 import * as T from "three";
+import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type {Episode} from "./take";
 
 export type Lens = "organ"|"keys"|"jet"|"bore"|"work"|"air"|"spectrum";
@@ -56,6 +57,32 @@ export function microscope(world:T.Group) {
   function box(m:T.Material,x:number,y:number,z:number,w:number,h:number,d:number){
     add(new T.BoxGeometry(w,h,d),m,x,y,z);
   }
+  // Regular indexed attributes keep the same renderer path across all
+  // seven lenses. A dial, a band of pressure or a row of arrows takes
+  // one draw, and the static cross sections need no per-frame uploads.
+  function band(shape:T.BufferGeometry,count:number) {
+    const g=mergeGeometries(Array.from({length:count},()=>shape));
+    const pos=g.getAttribute("position"),unit=shape.getAttribute("position");
+    const rgb=new T.BufferAttribute(new Float32Array(3*pos.count),3);
+    g.setAttribute("color",rgb);
+    const mesh=add(g,new T.MeshBasicMaterial({vertexColors:true}),0,0);
+    mesh.frustumCulled=false;
+    const point=new T.Vector3();
+    return {mesh,
+      place(slot:number,matrix:T.Matrix4){
+        for(let i=0;i<unit.count;i++){
+          point.fromBufferAttribute(unit,i).applyMatrix4(matrix);
+          pos.setXYZ(slot*unit.count+i,point.x,point.y,point.z);
+        }
+      },
+      paint(slot:number,c:T.Color){
+        for(let i=0;i<unit.count;i++)rgb.setXYZ(slot*unit.count+i,c.r,c.g,c.b);
+      },
+      upload(geometry=true,colour=true){
+        if(geometry)pos.needsUpdate=true;
+        if(colour)rgb.needsUpdate=true;
+      }};
+  }
   function pressureColumn(ep:Episode,x:number,h:number,r:number) {
     const cap=ep.take.capped.includes(ep.key);
     add(new T.CylinderGeometry(r,r,h,48,1,true,Math.PI*.5,Math.PI),tin,x,0);
@@ -68,38 +95,37 @@ export function microscope(world:T.Group) {
       add(new T.CylinderGeometry(r*.2,r*.19,r,20),brass,x,h/2+r*.59);
     }
     add(new T.CylinderGeometry(r,r*.31,1.48*r,40,1,true),tin,x,-h/2-r*1.25);
-    const slices=Array.from({length:64},(_,j)=>{
-      const mat=new T.MeshBasicMaterial({color:0xffffff});
-      add(new T.CylinderGeometry(r*.97,r*.97,h/64*1.015,26),mat,x,h*((j+.5)/64-.5));
-      return mat;
-    });
-    const motion=Array.from({length:16},(_,j)=>{
-      const m=new T.MeshBasicMaterial({color:0xfff5db});
-      const arrow=add(new T.ConeGeometry(Math.min(r*.165,h*.018),1,8),m,x,
-        h*(j/16+.5/ep.take.bank[ep.key]![0][11]-.5),r);
-      return arrow;
-    });
+    const slices=band(new T.CylinderGeometry(r*.97,r*.97,h/64*1.015,26),64);
+    const arrows=band(new T.ConeGeometry(Math.min(r*.165,h*.018),1,8),16);
+    const matrix=new T.Matrix4();
+    for(let j=0;j<64;j++)slices.place(j,matrix.makeTranslation(x,h*((j+.5)/64-.5),0));
+    for(let j=0;j<16;j++)arrows.paint(j,new T.Color(0xfff5db));
     const rhoC=101325*Math.sqrt(1.4/(287.05*ep.take.kelvin));
     const cells=ep.take.bank[ep.key]![0][11];
+    const cold=new T.Color(0x0ac1ff),warm=new T.Color(0xffb246),colour=new T.Color();
     return (f:number,layer:number)=>{
-      for(let j=0;j<slices.length;j++){
+      for(let j=0;j<64;j++){
         const k=(j+.5)/4, base=Math.floor(k), t=k-base;
         const p=ep.at(f,13+base)*(1-t)+ep.at(f,14+base)*t;
         // Velocity probes live at edge centres, not on pressure nodes.
         const e=Math.max(0,Math.min(15,k-8/cells)),u=Math.floor(e);
         const velocity=ep.at(f,30+u)*(1-e+u)+ep.at(f,30+Math.min(15,u+1))*(e-u);
-        const component=layer===0?p:.5*(p+(layer===1?1:-1)*rhoC*velocity);
-        slices[j]!.color.copy(tint(component/460));
+        const v=(layer===0||layer===3?p:.5*(p+(layer===1?1:-1)*rhoC*velocity))/460;
+        slices.paint(j,colour.setHex(0x04101a).lerp(v>0?warm:cold,Math.min(1,Math.abs(v)**.72)));
       }
-      motion.forEach((arrow,j)=>{
-        const v=ep.at(f,30+j);
-        arrow.visible=layer===0&&Math.abs(v)>.003;
-        arrow.rotation.z=v>=0?0:Math.PI;
-        arrow.scale.y=h/16*Math.min(.95,Math.sqrt(Math.abs(v)));
-      });
+      slices.upload(false);
+      arrows.mesh.visible=layer===0;
+      if(!arrows.mesh.visible)return;
+      for(let j=0;j<16;j++){
+        const v=ep.at(f,30+j),size=Math.abs(v)>.003?1:0;
+        const height=h/16*Math.min(.95,Math.sqrt(Math.abs(v)));
+        matrix.makeScale(size*Math.sign(v),size*Math.sign(v)*height,size);
+        matrix.setPosition(x,h*(j/16+.5/cells-.5),r);
+        arrows.place(j,matrix);
+      }
+      arrows.upload(true,false);
     };
   }
-
   function bores(m:Moment) {
     const ep=m.episode, other=m.companion;
     const l=ep.take.bank[ep.key]![0][0], l2=other?ep.take.bank[other.key]![0][0]:0;
@@ -109,17 +135,51 @@ export function microscope(world:T.Group) {
       const [len,r]=p.take.bank[p.key]![0], h=len*scale;
       const x=other?(i?.55:-.55):0;
       const draw=pressureColumn(p,x,h,r*scale);
-      return {p,x,h,len,draw};
+      return {p,x,h,len,radius:r*scale,draw};
     });
+    const peak=Math.max(...tubes.map(t=>t.p.take.walls?.[t.p.key]?.peakM??0));
+    const point=new T.Vector3();
     return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
-      tubes.forEach(({p,x,h:span,len,draw},i)=>{
+      tubes.forEach(({p,x,h:span,len,radius,draw},i)=>{
         draw(frame,layer);
+        // Separate the two profiles from the pressure column so the
+        // enlarged inward stroke cannot cross the axis of a small pipe.
+        if(layer===3&&peak>0){
+          const extent=.15/peak;
+          c.save();
+          for(const side of [-1,1]){
+            const axis=x+side*(radius+.17);
+            const project=(j:number,a:number)=>{
+              point.set(axis+side*extent*a,span*(j/16-.5),0).project(cam);
+              point.set((point.x+1)*w/2,(1-point.y)*h/2,0);
+            };
+            c.setLineDash([3,4]);c.strokeStyle="#f8fbff99";c.lineWidth=1;
+            c.beginPath();
+            for(const j of [0,16]){project(j,0);c.lineTo(point.x,point.y);}
+            c.stroke();c.setLineDash([]);
+            c.beginPath();c.strokeStyle="#fbdb8b";c.lineWidth=1.8;
+            for(let j=0;j<=16;j++){project(j,p.at(frame,71+j));c.lineTo(point.x,point.y);}
+            c.stroke();
+            for(let j=0;j<=16;j++){
+              const a=p.at(frame,71+j);
+              project(j,a);c.fillStyle=a<0?neg:pos;
+              c.beginPath();c.arc(point.x,point.y,j===8?4:2,0,tau);c.fill();
+            }
+          }
+          c.restore();
+        }
         const stopped=p.take.capped.includes(p.key);
         const tag=(stopped?"Stopped · ":"Open · ")+stops[bankOf(p.key)];
         const tip=V(x,span/2).project(cam);
         const right=i>0;
         leader(c,tip,right?w-12:12,right?h*.23:h*.19,tag,pitch(p.key)+" · "+Math.round(len*1000)+" mm",pos,right);
+        if(layer===3){
+          const d=p.at(frame,79);
+          const pt=V(x+(right?1:-1)*(radius+.17+.15*d/peak),0).project(cam);
+          leader(c,pt,right?w-12:12,h*(right?.68:.60),"Mid-wall",signed(d*1e9,3)+" nm",mint,right);
+          return;
+        }
         const pt=V(x,stopped?span/2:0).project(cam);
         leader(c,pt,right||!other?w-12:12,right?h*.66:h*.59,
             stopped?"Cap · total":"Mid · total",signed(p.at(frame,stopped?29:21))+" Pa",neg,right||!other);
@@ -197,33 +257,34 @@ export function microscope(world:T.Group) {
     for(let j=0;j<work.length-1;j++)work[j+1]=work[j]!-ep.at(ep.a+j,8)/ep.take.rate;
     const ring=add(new T.TorusGeometry(.84,.049,12,96),brass,0,.15);
     add(new T.CylinderGeometry(.80,.80,.12,66).rotateX(Math.PI/2),lapis,0,.15);
-    const bars=Array.from({length:96},(_,j)=>{
-      const a=j*tau/96;
-      const o=add(new T.BoxGeometry(.037,1,.046),new T.MeshBasicMaterial(),0,0,.09);
-      o.rotation.z=-a;
-      return {o,a};
-    });
+    const bars=band(new T.BoxGeometry(.037,1,.046),96);
+    const angle=Array.from({length:96},(_,j)=>j*tau/96);
+    const matrix=new T.Matrix4(),size=V(1,1,1);
+    const positive=new T.Color(pos),negative=new T.Color(neg);
+    const values=new Float64Array(96);
     return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
       // Power delivered TO the bore has the opposite sign to the duct
       // force acting on the mouth plug.
       const stride=[1,5,12,12][layer]!,window=96*stride;
-      const values=bars.map((_,i)=>{
+      let peak=1e-10;
+      for(let i=0;i<96;i++){
         let v=0;
         for(let j=0;j<stride;j++)v-=ep.at(frame-i*stride-j,8);
-        return v/stride;
-      });
-      const peak=Math.max(1e-10,...values.map(Math.abs));
+        values[i]=v/stride;peak=Math.max(peak,Math.abs(v/stride));
+      }
       const n=frame-ep.a+1;
       const mean=(work[n]!-work[Math.max(0,n-window)]!)*ep.take.rate/Math.min(n,window);
-      bars.forEach(({o,a},j)=>{
+      angle.forEach((a,j)=>{
         const v=values[j]!;
-        o.scale.y=.005+.485*Math.abs(v)/peak;
-        const radius=.86+o.scale.y/2;
-        o.position.set(radius*Math.sin(a),.15+radius*Math.cos(a),.10);
-        o.material.color.set(v>=0?pos:neg);
-        o.visible=j*stride<n;
+        const length=.005+.485*Math.abs(v)/peak,radius=.86+length/2;
+        if(j*stride<n)matrix.makeRotationZ(-a).scale(size.set(1,length,1))
+          .setPosition(radius*Math.sin(a),.15+radius*Math.cos(a),.10);
+        else matrix.makeScale(0,0,0);
+        bars.place(j,matrix);
+        bars.paint(j,v>=0?positive:negative);
       });
+      bars.upload();
       ring.updateMatrixWorld();
       const centre=V(0,.15,.13).project(cam);
       const x=w*(centre.x+1)/2,y=h*(1-centre.y)/2;
@@ -330,6 +391,11 @@ export function microscope(world:T.Group) {
     const id=m.episode.take.take+m.episode.key+m.lens;
     if(id!==token){
       token=id;
+      const metal=!!m.episode.take.sheet;
+      tin.color.setHex(metal?0xffc64b:0xa8b9c1);
+      oak.color.setHex(metal?0xeaa637:0x8f4628);oak.metalness=metal?.93:0;
+      lapis.color.setHex(metal?0x985a18:0x113642);lapis.metalness=metal?.89:.5;
+      brass.color.setHex(metal?0xffdf84:0xeab362);brass.metalness=metal?.94:.72;
       for(const child of world.children)if(child instanceof T.Mesh){
         child.geometry.dispose();
         if(!applied.includes(child.material))child.material.dispose();

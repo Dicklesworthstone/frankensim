@@ -1,4 +1,5 @@
 import * as T from "three";
+import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 
 // Stage dressing, outside the acoustic geometry. The arches and lights
 // live behind the organ. A painted lancet repeats in the clerestory.
@@ -34,8 +35,10 @@ export function chapel(group:T.Group) {
   g.restore();
   const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;
   const stained=new T.MeshStandardMaterial({color:0x020509,emissive:0x7aa9ff,emissiveMap:tex,emissiveIntensity:.19});
+  const batch=new Map<T.Material,T.BufferGeometry[]>();
   function part(geo:T.BufferGeometry,mat:T.Material,x:number,y:number,z:number){
-    const mesh=new T.Mesh(geo,mat);mesh.position.set(x,y,z);group.add(mesh);
+    const members=batch.get(mat)??[];
+    members.push(geo.translate(x,y,z));batch.set(mat,members);
   }
   part(new T.BoxGeometry(24,17,.2),dark,0,5,-2.93);
   for(let i=-5;i<=5;i++){
@@ -56,4 +59,6 @@ export function chapel(group:T.Group) {
   for(let i=-8;i<9;i++) part(new T.BoxGeometry(.006,.003,18),floor,i*.57,-.018,3);
   part(new T.BoxGeometry(8.57,.105,1.85),floor,0,.012,.25);
   part(new T.BoxGeometry(8.58,.016,.048),bronze,0,.024,1.194);
+  for(const [surface,geometries] of batch)
+    group.add(new T.Mesh(mergeGeometries(geometries),surface));
 }

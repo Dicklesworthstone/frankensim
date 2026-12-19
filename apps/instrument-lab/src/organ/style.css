@@ -177,12 +177,15 @@ dl{margin:9px 0}
 #loop .cap button{padding:1px 10px;font-size:17px}
 #metrics{display:grid;grid-template-columns:1fr 1fr;gap:5px;margin:10px 0;font:10px Jet;color:#d3e7e7}
 #metrics div{white-space:pre;overflow-wrap:anywhere}
+#excursion:not([hidden]){display:grid;grid-template-columns:1fr 1fr;gap:6px;margin-bottom:8px}
+#excursion button{padding:7px 2px;color:#85d6ff;font-size:12px}
+#excursion #outward{color:#ffd079}
 .lesson{display:flex;align-items:center;gap:18px;padding:12px 19px;justify-content:space-between;
   background:#13232c;color:#c7d7d9;border:1px solid var(--edge);border-top:0;font-size:13px;line-height:1.5}
 .lesson strong{display:block;color:#ffe0ae;font-size:clamp(19px,1.8vw,27px);margin:0 0 5px;line-height:1.14}
 .waveform{position:relative}
 .waveform::after{content:"";position:absolute;left:var(--point,0%);width:2px;background:#fff;top:0;bottom:0;box-shadow:0 0 4px #111;pointer-events:none}
-#organ[aria-busy=true],#organ[aria-busy=true]+canvas{opacity:.32}
+#organ[aria-busy=true],#organ[aria-busy=true]+canvas{visibility:hidden}
 article:has(#organ[aria-busy=true])::after{content:"Preparing view…";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:9px 12px;border-radius:5px;background:#08141e;color:#ecd5b2;font:12px Jet;pointer-events:none}
 .lesson button{flex-shrink:0}
 .deck{background:#0c1922;padding:12px 18px}
@@ -239,7 +242,7 @@ article:has(#organ[aria-busy=true])::after{content:"Preparing view…";position:
 #lenses #recital:hover{background:#2c3f49}
 .embedded{padding:8px}
 @media(min-width:951px){.embedded:not(.recital) article{min-height:540px}}
-article:has(#organ[data-ready=organ])::after,article:has(#organ[data-ready=keys])::after{
+article:has(#organ[aria-busy=false]:is([data-ready=organ],[data-ready=keys]))::after{
  content:"";position:absolute;inset:0;pointer-events:none;
  background:radial-gradient(ellipse at 50% 47%,transparent 54%,#03071135 83%,#02081694);
 }
@@ -258,4 +261,50 @@ main.recital{display:flex;flex-direction:column;max-width:none;padding:0;height:
  main:has(#loop:not([hidden])) .lesson{order:3}
  header select{min-height:36px}
  #lenses #recital{justify-self:center;width:100%}
+}
+header aside{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 14px}
+#gold{
+  grid-column:1/-1;display:flex;align-items:center;justify-content:center;gap:9px;
+  text-align:left;min-height:39px;padding:5px 13px;border:1px solid #e5b561;
+  color:#381c04;background:linear-gradient(117deg,#a56a23,#f5c675 13%,#fff2b4 32%,#e2a64b 59%,#f7d789 86%,#bf8735);
+  box-shadow:inset 0 1px 1px #fff1b8,inset 0 -2px 2px #87420b59,0 3px 14px #0003;
+}
+#gold b{font:650 12px/1.3 Inter,sans-serif;text-wrap:balance}
+#gold span{flex:none;text-align:center;font:italic 16px/26px Georgia,serif;letter-spacing:-.08em;
+  width:28px;height:28px;border-radius:50%;border:1px solid #8b5519;box-shadow:0 1px #fff6c9,inset 0 1px 3px #854d19}
+#gold:hover{filter:brightness(1.09)}
+#gold[aria-pressed=true]{color:#ffe497;background:linear-gradient(105deg,#5c3712,#23180d 70%,#50310d);box-shadow:inset 0 0 8px #140900}
+#gold[aria-pressed=true] span{color:#482200;background:linear-gradient(120deg,#f8d87f,#fff3b7,#bf7f2b)}
+main:has(#alloy:not([hidden])) header{margin-bottom:10px}
+#alloy:not([hidden]){display:flex;align-items:center;gap:clamp(13px,2vw,30px);padding:8px 16px;
+  margin:0 0 10px;border:1px solid #82612e;border-radius:10px;color:#e3d5b7;background:linear-gradient(114deg,#382812,#141819)}
+#alloy>div{flex:none;font-size:12px;line-height:1.52}
+#alloy strong{display:block;color:#ffde92;font-size:25px;margin:0 0 2px;font-variant-numeric:tabular-nums}
+#alloy .scope{flex:1}
+#alloy details{border:0;margin:0;padding:0}
+#alloy summary{font:500 14px Inter,sans-serif;letter-spacing:0;text-transform:none;color:#ffd080;padding:5px 0}
+#alloy p{margin:6px 0;font:inherit;color:inherit}
+#shell{color:#ffda82;background:#291c0d;border-color:#916e3f}
+.deck{grid-template-columns:auto minmax(0,1fr) auto}
+.measures{display:flex;gap:5px;align-items:center}
+.measures button{padding:4px 10px;font:20px Jet}
+#bars{font:12px Jet;letter-spacing:0;margin:0;padding:8px;color:var(--gold)}
+@media(max-width:720px){
+ .deck{grid-template-columns:auto 1fr;gap:5px 10px}
+ .measures{grid-area:1/2;justify-content:end}
+ .measures button{padding:2px 9px}
+ #bars{width:auto;min-width:77px}
+ .deck .scroll{grid-column:1/-1;height:43px}
+}
+main.recital #alloy:not([hidden]){display:none}
+@media(max-width:950px){
+  header aside{width:100%;grid-template-columns:1fr 1fr}
+  #gold b{font-size:12px}
+  #alloy:not([hidden]){display:grid;grid-template-columns:auto auto 1fr;gap:3px 12px;padding:8px 10px}
+  #alloy .scope{grid-column:1/-1;grid-row:2}
+  #alloy strong{font-size:19px}
+  #alloy>div{font-size:10px}
+  #alloy summary{font-size:12px}
+  #alloy p{font-size:13px}
+  #shell{font-size:12px;padding:8px 4px}
 }

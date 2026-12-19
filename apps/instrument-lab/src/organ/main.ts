@@ -1,11 +1,11 @@
 import "./style.css";
 import { stage, colours,stopIds } from "./stage";
-import { performanceData, type Take } from "./take";
+import { performanceData, listen, compare, opening, type Take } from "./take";
 import {bankOf,names,pitch,stops,type Lens} from "./study";
 import {waterfall} from "./spectrum";
 import {readings} from "./readings";
 import {phrase} from "./phrase";
-import {closeStudy,lessons,motion,openStudy,reversal,samples,shift,stopMotion} from "./clock";
+import {closeStudy,inMotion,lessons,motion,openStudy,paintStrip,reversal,samples,shift,stopMotion} from "./clock";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
 const el=(s:string)=>document.getElementById(s)!;
@@ -13,6 +13,8 @@ const play=el("play") as HTMLButtonElement;
 const seek=el("seek") as HTMLInputElement;
 const air=el("air") as HTMLSelectElement;
 const room=el("room") as HTMLSelectElement;
+const gold=el("gold") as HTMLButtonElement;
+let metal=new URLSearchParams(location.search).get("gold")==="1";
 const voices=Array.from(document.querySelectorAll<HTMLButtonElement>("#voices button"));
 const roll=el("roll") as HTMLCanvasElement;
 const pretty=(s:number)=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
@@ -45,7 +47,7 @@ function expand(on:boolean){
 }
 recital.onclick=()=>expand(!page.classList.contains("recital"));
 const chart=waterfall(graph,t=>jump(t));
-const traces=readings(jump,shift);
+const traces=readings(jump,shift,wake);
 const keyboardScore=phrase(async(i,t)=>{
   if(play.disabled)return;
   await ctx.resume();
@@ -64,6 +66,21 @@ let loadedAir="", loadedRoom="";
 const message=(s:string)=>{el("status").textContent=s;};
 let repeat:{a:number;b:number}|undefined;
 const again=el("again");
+const bars=el("bars") as HTMLSelectElement;
+function barAt(seconds:number){
+  const ticks=data.take.bars;
+  let j=ticks.length-1;
+  while(j>0&&ticks[j]!>seconds*data.take.rate+.00001)j--;
+  return j;
+}
+function goToBar(index:number){
+  if(play.disabled)return;
+  const at=data.take.bars[index];
+  if(at!==undefined)jump(at/data.take.rate);
+}
+bars.onchange=()=>goToBar(bars.selectedIndex);
+el("prevBar").onclick=()=>goToBar(bars.selectedIndex-1);
+el("nextBar").onclick=()=>goToBar(bars.selectedIndex+1);
 function position(){
   if(!node)return offset;
   const current=offset+ctx.currentTime-start;
@@ -82,9 +99,7 @@ again.onclick=()=>{
   if(repeat)clearRepeat();
   else {
     const bars=data.take.bars;
-    let b=bars.length-1;
-    while(b>0&&bars[b]!>offset*48000)b--;
-    b=Math.min(b,bars.length-4);
+    const b=Math.min(barAt(offset),bars.length-4);
     repeat={a:bars[b]!/48000,b:(bars[b+4]??data.take.count)/48000};
     offset=repeat.a;
     again.setAttribute("aria-pressed","true");again.textContent="Bars "+(b+1)+"–"+(b+4)+" ↻";
@@ -160,15 +175,26 @@ function inspect(t:number) {
 }
 // The two performances share the key schedule. Compare the same window
 // of the last chord before release, including the trip to the loft.
-const weatherAt=(p:number)=>lens==="spectrum"&&loadedRoom==="loft"&&p>=174.4&&p<177.5;
+const weatherAt=(p:number)=>loadedAir!=="gold"&&lens==="spectrum"&&loadedRoom==="loft"&&p>=174.4&&p<177.5;
 let weather=false;
+let scheduled=false;
+function wake(){
+  if(!scheduled){scheduled=true;requestAnimationFrame(draw);}
+}
+// Paused studies are static. Coalesce scrubs, resize and orbit events
+// and run continuously only while one of the two clocks advances.
+for(const action of ["click","input","change","resize"])
+  window.addEventListener(action,wake,{passive:true});
 function draw(){
+  scheduled=false;
   const p=position();
   if(data){
     const frame=Math.floor(p*100+1e-9);
     if(last!==frame) {
       data.seek(p);inspect(p);last=frame;
       el("elapsed").textContent=pretty(p);
+      const bar=barAt(p);
+      if(bars.selectedIndex!==bar)bars.selectedIndex=bar;
       el("needle").style.left=100*p/duration+"%";seek.value=String(p);
     }
     const moment=motion();
@@ -178,10 +204,16 @@ function draw(){
     if(lens==="spectrum"){
       const cold=loadedAir==="cold";
       chart(buffer,Math.floor(p*50)/50,weather?sounds.get(cold?"warmloft":"coldloft"):undefined,cold);
+      // Spectrum is an opaque 2D view. No 3D frame is submitted here.
+      const canvas=el("organ");
+      if(canvas.getAttribute("aria-busy")==="true"){
+        canvas.dataset.shown=data.take.take;
+        canvas.setAttribute("aria-busy","false");
+      }
     }
-    else if(!studying()||moment)scene?.draw(p,data.read,signed,pinned,selected,lens==="keys",row,loadedRoom,moment);
+    else if(!studying()||moment)scene?.draw(p,data.read,signed,pinned,selected,lens==="keys",row,loadedRoom,data.take,moment);
   }
-  requestAnimationFrame(draw);
+  if(node||inMotion())wake();
 }
 function pause() {
   offset=position();
@@ -200,6 +232,7 @@ function begin() {
   start=ctx.currentTime;
   source.onended=()=>{if(node===source){pause();offset=duration;}};
   source.start(start,offset);node=source;
+  wake();
   play.setAttribute("aria-label","Pause");
   play.querySelector("path")!.setAttribute("d","M6 5h7v22H6ZM19 5h7v22h-7Z");
 }
@@ -207,49 +240,108 @@ function jump(t:number){
   if(studying())void view("organ");
   const resume=!!node;
   pause();offset=t;
+  wake();
   if(repeat&&(t<repeat.a||t>=repeat.b))clearRepeat();
   if(resume && t<duration)begin();
 }
 const takes=new Map<string,Data>();
 const sounds=new Map<string,AudioBuffer>();
+let loading:AbortController|undefined;
+let rendering:Promise<void>|undefined;
+function prepare(t:Take) {
+  rendering??=stage(el("organ") as HTMLCanvasElement,t,el("gpu"),i=>{if(lens==="organ")pin(i);},hearStop,wake)
+    .then(s=>{scene=s;wake();})
+    .catch(e=>{console.error(e);el("gpu").textContent="3D unavailable · probes only";});
+}
+function remember<T>(cache:Map<string,T>,key:string,item:T){
+  cache.delete(key);
+  if(cache.size>=2)cache.delete(cache.keys().next().value!);
+  cache.set(key,item);
+}
+function showMetal(t:Take){
+  const on=!!t.sheet;
+  gold.setAttribute("aria-pressed",String(on));
+  gold.querySelector("b")!.textContent=on?"14K gold · Return to the original organ":
+    "What if the entire instrument were made of 14K gold?";
+  gold.title=on?"Keep this instant and return to rigid pipe walls at 20 °C":
+    "Resolve all 164 pipes in solid gold at 20 °C";
+  el("alloy").hidden=!on;
+  if(!t.sheet||!t.walls)return;
+  const walls=Object.values(t.walls);
+  const total=walls.reduce((s,w)=>s+w.kg,0);
+  const bound=Math.max(...walls.map(w=>w.hoopPa+w.basePa));
+  const {gold:pressure,baseline,db}=compare(loadedRoom);
+  el("weight").textContent=total.toFixed(1)+" kg";
+  el("change").textContent=(db>0?"+":"")+db.toFixed(3)+" dB";
+  el("limits").textContent="Across the movement at this microphone, RMS pressure changes from "+
+    (baseline*1000).toFixed(3)+" to "+(pressure*1000).toFixed(3)+" mPa. Both recordings use 2 Pa full scale. "+
+    "Mass counts the cylindrical barrels alone. Their weight stress plus the peak hoop stress in the sampled attacks stays below "+
+    Math.ceil(bound/1000)+" kPa. The alloy’s proof stress is "+t.sheet.proof/1e6+" MPa.";
+}
 let resume=false;
 async function select() {
-  const id=++ticket, temp=air.value, mic=room.value, key=temp+mic;
+  const id=++ticket, temp=metal?"gold":air.value, mic=room.value, key=temp+mic;
+  loading?.abort();
+  loading=id===1&&opening?opening.controller:new AbortController();
+  const signal=loading.signal;
   request++;
   const previous=motion();
-  if(previous)closeStudy();
+  const moving=inMotion();
+  if(previous)stopMotion();
   if(node)resume=true;
-  pause();play.disabled=true;
-  message("Checking audio and measurements…");
+  // Leave a playing source running during a material download. Read
+  // its clock just before the switch, including any intervening loop.
+  const continuous=!!node && (temp==="gold"||loadedAir==="gold") && mic===loadedRoom;
+  if(!continuous)pause();
+  gold.disabled=play.disabled=true;
+  message(temp==="gold"?"Loading the gold organ…":"Checking audio and measurements…");
   try {
     ctx??=new AudioContext({sampleRate:48000});
-    const next=takes.get(temp)??await performanceData(temp);
+    const [next,sound]=await Promise.all([takes.get(temp)??performanceData(temp,prepare,signal),
+      sounds.get(key)??listen(temp,ctx,mic,signal)]);
     if(id!==ticket)return;
-    takes.set(temp,next);
-    const sound=sounds.get(key)??await next.listen(ctx,mic);
-    if(id!==ticket)return;
-    if(sounds.size>=2 && !sounds.has(key))sounds.delete(sounds.keys().next().value!);
-    sounds.set(key,sound);
+    if(continuous){resume=!!node;pause();}
+    const canvas=el("organ");
+    if(next.take.take!==canvas.dataset.take){
+      canvas.dataset.take=next.take.take;
+      canvas.setAttribute("aria-busy","true");
+      delete canvas.dataset.ready;
+      delete canvas.dataset.shown;
+    }
+    remember(takes,temp,next);
+    remember(sounds,key,sound);
     data=next;buffer=sound;loadedAir=temp;loadedRoom=mic;
+    showMetal(next.take);
     duration=sound.duration;seek.max=String(duration);el("duration").textContent=pretty(duration);
     el("digest").textContent=data.take.take.slice(0,16);
     message(data.take.keys.length+" pipes · 48 kHz · "+(sound.numberOfChannels===2?"Stereo":"Mono")+
-      (temp==="cold"?" · Same lengths, colder air":" · 20 °C"));
-    score(data.take);last=-1;scene?.refresh();
+      (temp==="cold"?" · Same lengths, colder air":temp==="gold"?" · 14K gold · 20 °C":" · 20 °C"));
+    score(data.take);last=-1;scene?.refresh();wake();
     if(!samples.options.length) {
+      next.take.bars.forEach((_,j)=>bars.add(new Option("Bar "+(j+1),String(j+1))));
       for(const k of data.take.keys) {
         const d=Math.floor(+k/128);
         samples.add(new Option(names[d]+" · "+pitch(k),k));
       }
     }
-    if(studying())void view(lens,previous?.episode.i??selected,previous?.frame,previous?.layer);
+    if(studying()){
+      const current=motion()??previous;
+      await view(lens,current?.episode.i??selected,current?.frame,current?.layer);
+      if(id!==ticket)return;
+      if(moving&&motion())el("slow").click();
+    }
     else setLesson();
-    play.disabled=false;
+    gold.disabled=play.disabled=false;
     if(resume)begin();
   } catch(e) {
     if(id!==ticket)return;
     console.error(e);message("Could not verify this take. Check the connection and try again.");
-    if(loadedAir){air.value=loadedAir;room.value=loadedRoom;play.disabled=false;void view("organ");}
+    metal=loadedAir==="gold";
+    if(loadedAir){
+      air.value=metal?"warm":loadedAir;room.value=loadedRoom;
+      gold.disabled=play.disabled=false;
+      if(!motion()&&studying())void view("organ");
+    }
   } finally {if(id===ticket)resume=false;}
 }
 
@@ -282,7 +374,19 @@ function step(delta:number) {
 }
 el("back").onclick=()=>step(-1);
 el("next").onclick=()=>step(1);
-air.onchange=room.onchange=select;
+room.onchange=select;
+air.onchange=()=>{metal=false;void select();};
+gold.onclick=()=>{
+  if(gold.disabled)return;
+  metal=!metal;air.value="warm";
+  void select();
+};
+el("shell").onclick=()=>{
+  if(!data.take.sheet||play.disabled)return;
+  const i=motion()?.episode.i??(pinned>=0?pinned:data.take.keys.indexOf("307"));
+  void view("bore",i,motion()?.frame,3);
+  el("lenses").scrollIntoView({block:"nearest"});
+};
 voices.forEach((btn,d)=>{
   btn.style.setProperty("--tint",colours[d]!);
   btn.onclick=()=>{
@@ -356,7 +460,10 @@ const setLesson=()=>{
   }
   if(lens==="air"&&stopped)action="Compare open pipes";
   const layer=motion()?.layer??0;
-  if(lens==="bore"&&layer>0){
+  if(lens==="bore"&&layer===3){
+    q="How far does solid gold move?";
+    body="Jump to Widest and Narrowest to see the largest changes of radius halfway up the selected pipe. The dots follow the wall relative to the dashed lines. Both pipes use the same magnification. Step one sample at a time and watch the pressure reverse.";
+  }else if(lens==="bore"&&layer>0){
     q=layer===1?"Which way does the wave travel?":"What comes back from the end?";
     body="Pressure and axial velocity give an estimate of the two travelling waves. Compare the sign of the reflection at an open end and at a stopper. Returning waves overlap the next outgoing wave.";
   }
@@ -381,20 +488,27 @@ const setLesson=()=>{
 function layers(){
   const controls=el("layers"),m=motion();
   const choices=m?.lens==="jet"?["Jet sheet","Speed profile"]:
-    m?.lens==="bore"?["Pressure","Outbound","Returning"]:
+    m?.lens==="bore"?["Pressure","Outbound","Returning",...(m.episode.take.sheet?["Wall motion"]:[])]:
     m?.lens==="work"?["2 ms","10 ms","24 ms","Phase"]:
     m?.lens==="air"&&!m.episode.take.capped.includes(m.episode.key)?["Sum","Mouth","Top"]:[];
   controls.hidden=!choices.length;
-  if(!m||!choices.length)return;
+  el("excursion").hidden=m?.lens!=="bore"||m.layer!==3||!m.episode.take.sheet;
+  if(!m)return;
+  if(m.layer>=choices.length)m.layer=0;
+  if(!choices.length)return;
   controls.replaceChildren(...choices.map((text,i)=>{
     const button=document.createElement("button");
     button.textContent=text;
     button.setAttribute("aria-pressed",String(i===m.layer));
-    button.onclick=()=>{m.layer=i;layers();scene?.refresh();setLesson();};
+    button.onclick=()=>{m.layer=i;layers();paintStrip();scene?.refresh();setLesson();};
     return button;
   }));
   if(lens==="work")el("key").textContent=m.layer===3?"Flow →   Pressure ↑":"Bore exchange · "+choices[m.layer];
   if(lens==="air")el("key").textContent="Direct wave · "+choices[m.layer];
+  if(lens==="bore"){
+    const peak=Math.max(...[m.episode,m.companion].map(ep=>ep?.take.walls?.[ep.key]?.peakM??0));
+    el("key").textContent=m.layer===3?"Wall scale · ±"+(peak*1e9).toPrecision(3)+" nm":"Blue −  0  + Gold · 460 Pa";
+  }
 }
 async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.frame,layer=0) {
   if(!data)return;
@@ -403,6 +517,7 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
   const demo=studying();
   if(demo&&page.classList.contains("recital"))expand(false);
   el("layers").hidden=true;
+  el("excursion").hidden=true;
   graph.hidden=next!=="spectrum";
   el("phrase").hidden=next!=="keys";
   el("response").hidden=true;
@@ -410,7 +525,7 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
   el("voices").classList.toggle("compact",demo);
   const canvas=el("organ");
   canvas.dataset.lens=next;
-  canvas.setAttribute("aria-busy",String(next!=="spectrum"));
+  canvas.setAttribute("aria-busy","true");
   tabs.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.lens===next)));
   el("loop").hidden=!demo;
   document.querySelector<HTMLElement>(".probe")!.hidden=demo;
@@ -426,7 +541,8 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
     if(next==="keys"||next==="spectrum")pin(-1);
     el("pin").hidden=next==="spectrum"||next==="keys";
     setLesson();
-    if(scene && canvas.dataset.ready===next)canvas.setAttribute("aria-busy","false");
+    if(scene&&canvas.dataset.ready===next&&canvas.dataset.shown===data.take.take)
+      canvas.setAttribute("aria-busy","false");
     return;
   }
   resume=false;pause();closeStudy();
@@ -441,6 +557,7 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
     if(seq!==request)return;
     if(partner&&(ep.a!==partner.a||ep.b!==partner.b))throw Error("Manual clocks disagree");
     openStudy(next,ep,partner,frame,layer);
+    wake();
     layers();setLesson();
     el("loop").setAttribute("aria-busy","false");
     scene?.refresh();
@@ -454,7 +571,7 @@ tabs.forEach(b=>b.onclick=()=>{
   void view(b.dataset.lens as Lens);
   if(studying()&&innerWidth<=600)el("lenses").scrollIntoView({block:"start"});
 });
-samples.onchange=()=>void view(lens,data.take.keys.indexOf(samples.value),-1);
+samples.onchange=()=>void view(lens,data.take.keys.indexOf(samples.value),-1,motion()?.layer);
 el("plus").onclick=()=>scene?.zoom(.78);
 el("minus").onclick=()=>scene?.zoom(1.28);
 el("reset").onclick=()=>scene?.reset();
@@ -479,7 +596,7 @@ el("try").onclick=async()=>{
   }
   if(studying()){
     const first=bankOf(motion()?.episode.key??"0")===2?"191":"307";
-    void view(lens,data.take.keys.indexOf(first),-1);return;
+    void view(lens,data.take.keys.indexOf(first),-1,motion()?.layer);return;
   }
   const mic=lens==="keys"?"pedal":lens==="organ"?"trio":"octaves";
   if(lens==="spectrum"&&["right","larigot"].includes(room.value))
@@ -501,6 +618,7 @@ async function experiment(action:string,listen=false){
     return;
   }
   const ice=action==="ice";
+  if(ice&&metal){metal=false;air.value="warm";}
   room.value=ice?"loft":"right";
   offset=ice?174.6:data.take.bars[2]!/48000;
   if(!ice){focus=0;row=0;updateRank();}
@@ -538,8 +656,7 @@ async function hearStop(index:number){
 draw();
 void select().then(async()=>{
   if(!data)return;
-  try {scene=await stage(el("organ") as HTMLCanvasElement,data.take,el("gpu"),i=>{if(lens==="organ")pin(i);},hearStop);}
-  catch(e){ console.error(e);el("gpu").textContent="3D unavailable · probes only"; }
+  await rendering;
   window.addEventListener("hashchange",linkedExperiment);
   if(!node&&lens==="organ"&&!offset)linkedExperiment();
 });

@@ -143,7 +143,7 @@ HEADERS = f"""/{SITE}/data/audio/*
 
 
 ORGAN_STUDIO = dict(label="BWV 525", heading="Pipe organ in motion", height=1080,
-                    title="Bach’s first organ sonata on five ranks of open flue pipes")
+                    title="Bach’s first organ sonata on seven ranks of open and stopped pipes")
 
 
 def main() -> None:
@@ -152,8 +152,8 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--tosca", nargs=2, type=Path, metavar=("WARM", "DRY"),
                     help="Build the clarinet studio from two verified wind takes")
-    ap.add_argument("--organ", nargs=2, type=Path, metavar=("WARM", "COLD"),
-                    help="Build the organ studio from two BWV 525 exports")
+    ap.add_argument("--organ", nargs=3, type=Path, metavar=("WARM", "COLD", "GOLD"),
+                    help="Build the organ studio from three BWV 525 exports")
     args = ap.parse_args()
     data, out = args.data, DIST / SITE
     out.mkdir(parents=True, exist_ok=True)

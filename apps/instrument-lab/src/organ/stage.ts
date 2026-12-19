@@ -15,19 +15,30 @@ type GPU = Renderer & {
 type Factory = { createWebGPURendererClass(t: typeof import("three/webgpu"),
   opts: Record<string, unknown>): new (p:T.WebGLRendererParameters)=>GPU };
 const [load] = Object.values(import.meta.glob<Factory>("../../../../../franken_threed/tools/ingest/three_renderer.mjs"));
+const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+// Fetch the renderer concurrently with the score and listening position.
+const device=gpu && load && Promise.all([gpu.requestAdapter(),load(),import("three/webgpu")]);
+device?.catch(()=>{}); // stage() reports the actual fallback once it has a canvas
 
 // A small HDR reflection environment. Tall pale windows, brass bounce from
 // the gallery rail and a dark ceiling give polished tin its longitudinal lines.
 function gallery() {
   const data = new Float32Array(512*256*4);
-  for(let j=0;j<256;j++) for(let i=0;i<512;i++) {
-    const y=j/256, x=i/512;
+  const windows=new Float64Array(512),rail=new Float64Array(512);
+  for(let i=0;i<512;i++) {
+    const x=i/512;
     const light = (c:number,w:number)=>Math.exp(-(((x-c)/w)**2));
-    const key= (light(.065,.023)+light(.31,.035)+light(.8,.016))*5
+    windows[i]=(light(.065,.023)+light(.31,.035)+light(.8,.016))*5
       + (light(.385,.006)+light(.71,.005)+light(.57,.007))*9;
-    const warm = 2.7*light(.18,.066)+1.7*light(.91,.04)+.32*(1-y);
-    const sky=.06+key*Math.exp(-(((y-.5)/.29)**4));
-    data.set([sky*.84+warm,sky*.95+warm*.52,sky*1.1+warm*.22,1],(j*512+i)*4);
+    rail[i]=2.7*light(.18,.066)+1.7*light(.91,.04);
+  }
+  for(let j=0;j<256;j++) {
+    const y=j/256, falloff=Math.exp(-(((y-.5)/.29)**4));
+    for(let i=0;i<512;i++) {
+      const warm=rail[i]!+.32*(1-y), sky=.06+windows[i]!*falloff;
+      const k=(j*512+i)*4;
+      data[k]=sky*.84+warm;data[k+1]=sky*.95+warm*.52;data[k+2]=sky*1.1+warm*.22;data[k+3]=1;
+    }
   }
   const tex = new T.DataTexture(data,512,256,T.RGBAFormat,T.FloatType);
   tex.mapping=T.EquirectangularReflectionMapping;
@@ -40,7 +51,7 @@ const auditions:Record<string,number[]>={
   right:[0,3,6],left:[1,4],pedal:[2,5],octaves:[3,4],foundation:[0,1,2],trio:[0,1,2,3,4]
 };
 export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLElement,
-                            onPick:(i:number)=>void,onStop:(i:number)=>void) {
+                            onPick:(i:number)=>void,onStop:(i:number)=>void,wake:()=>void) {
   const scene = new T.Scene();
   scene.background=new T.Color(0x101415);
   scene.environment=gallery();
@@ -53,16 +64,27 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   }
   const bank=new T.Group(), lab=new T.Group();
   scene.add(bank,lab);
-  const {tubes:pipes,keys,knobs}=buildCase(bank,take);
+  const {tubes:pipes,keys,knobs,setGold,bodies,illuminate,upload}=buildCase(bank,take);
+  let material=!!take.sheet;
+  if(material)setGold(true);
+  const divisions=take.keys.map(k=>Math.floor(+k/128)%3);
+  const ink=colours.map(c=>new T.Color(c));
   chapel(bank);
   const study=microscope(lab);
   const backdrop=new T.Color(0x0d1c29);
   const theatre=new T.Color(0x071018);
   let currentLens="organ";
   const keyboard=new Set<string>();
-  const live=take.keys.map(k=>take.events[k]!);
+  const live=take.keys.map(k=>+k<384?take.events[k]:undefined);
+  function downAt(events:number[],frame:number) {
+    let a=0,b=events.length;
+    while(a<b){
+      const j=(a+b)>>>1;
+      if(events[j]!<=frame)a=j+1;else b=j;
+    }
+    return (a&1)!==0;
+  }
   const ray=new T.Raycaster();
-  const groups=pipes.map(pipe=>pipe.group);
   const mount=canvas.parentElement!;
   let down: {x:number;y:number;id:number}|undefined;
   mount.addEventListener("pointerdown",e=>{
@@ -88,8 +110,12 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       if(nearest>=0)onStop(nearest);
       return;
     }
-    const hit=ray.intersectObjects(groups,true)[0];
-    if(hit)onPick(groups.findIndex(g=>g===hit.object.parent));
+    const hit=ray.intersectObjects(bodies,false)[0];
+    if(hit?.face){
+      const geometry=(hit.object as T.Mesh).geometry;
+      const index=Math.floor(geometry.getAttribute("uv1").getX(hit.face.a)*pipes.length);
+      if(index>=0&&index<pipes.length)onPick(index);
+    }
   });
   const overlay=document.createElement("canvas");
   overlay.style.cssText="position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
@@ -106,10 +132,9 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     const w=overlay.width,h=overlay.height;
     pen.clearRect(0,0,w,h);
     camera.updateMatrixWorld();
-    pipes.forEach(({x,y,l,r,group},i)=>{
+    pipes.forEach(({x,y,z,l,r,position},i)=>{
       if(read(i,7)===0)return;
-      const z=group.position.z;
-      const radius=r*h/(2*Math.tan(camera.fov*Math.PI/360)*camera.position.distanceTo(group.position));
+      const radius=r*h/(2*Math.tan(camera.fov*Math.PI/360)*camera.position.distanceTo(position));
       for(let j=0;j<=16;j++){
         point.set(x,y+j*l/16,z).project(camera);
         if(Math.abs(point.z)>1)continue;
@@ -124,12 +149,12 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   }
   const controlsFor=()=>{
     const control=new OrbitControls(camera,canvas);
-    control.addEventListener("change",()=>{dirty=true;});
+    control.addEventListener("change",()=>{dirty=true;wake();});
     return control;
   };
   let orbit=controlsFor();
   let renderer:Renderer;
-  let busy=false, dirty=true, view=0;
+  let busy=false, dirty=true, view=0, missed=false;
   function resize() {
     const w=canvas.clientWidth,h=canvas.clientHeight;
     camera.aspect=w/h; camera.updateProjectionMatrix();
@@ -137,7 +162,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     renderer.setDrawingBufferSize(w,h,ratio);
     overlay.width=paint.width=Math.round(w*ratio);
     overlay.height=paint.height=Math.round(h*ratio);
-    dirty=true;
+    dirty=true;wake();
   }
   function home(next=0) {
     view=next;
@@ -153,11 +178,11 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     camera.position.set(x+dist*Math.sin(angle),y+dist*(view===6?.485:view===7?.012:.09),z+dist*Math.cos(angle));
     orbit.minDistance=.17;orbit.maxDistance=34;orbit.maxPolarAngle=2.45;
     orbit.minAzimuthAngle=-1.27;orbit.maxAzimuthAngle=1.27;
-    orbit.update();dirty=true;
+    orbit.update();dirty=true;wake();
   }
   function zoom(k:number){
     camera.position.sub(orbit.target).multiplyScalar(k).add(orbit.target);
-    orbit.update();dirty=true;
+    orbit.update();dirty=true;wake();
   }
   function fallback(reason:unknown) {
     console.warn("Organ WebGPU unavailable",reason);
@@ -171,14 +196,13 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     label.textContent="WebGL 2 fallback";
     resize();home(view);
   }
-  const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   try {
-    const adapter=await gpu?.requestAdapter();
-    if (!load || !adapter) throw Error("No WebGPU adapter");
-    const factory=await load();
-    const Render=factory.createWebGPURendererClass(await import("three/webgpu"),{
+    if(!device)throw Error("No WebGPU");
+    const [adapter,factory,three]=await device;
+    if (!adapter) throw Error("No WebGPU adapter");
+    const Render=factory.createWebGPURendererClass(three,{
       firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",
-      autoIbl:"none",agxLook:"punchy",maxDraws:512,idleRefine:true,idleMaxSamples:12,
+      autoIbl:"none",agxLook:"punchy",maxDraws:144,idleRefine:true,idleMaxSamples:12,
     });
     const r = new Render({canvas,antialias:true});
     await r.init();renderer=r;resize();home();
@@ -190,15 +214,20 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   monitor.observe(canvas.parentElement!);
   let last=-1;
   function draw(t:number,reading:(i:number,col:number)=>number,field:boolean,pinned:number,
-                selected:number,keysView:boolean,row:number,mic:string,moment?:Moment) {
-    if(busy)return;
+                selected:number,keysView:boolean,row:number,mic:string,active:Take,moment?:Moment) {
+    if(busy){missed=true;return;}
     const lens=moment?.lens??(keysView?"keys":"organ");
     if(currentLens!==lens){
       currentLens=lens;
       home(moment?7:keysView?6:0);
     }
     const frame=moment?.frame??Math.floor(t*100+1e-9);
-    if(!dirty&&!orbit.update()&&frame===last&&canvas.getAttribute("aria-busy")!=="true")return;
+    if(!dirty&&frame===last&&canvas.getAttribute("aria-busy")!=="true")return;
+    const version=active.take;
+    if(material!==!!active.sheet){
+      material=!!active.sheet;
+      setGold(material);
+    }
     last=frame;dirty=false;
     lab.visible=!!moment;bank.visible=!moment;
     scene.background=moment?backdrop:theatre;
@@ -218,20 +247,15 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
         knob.position.z=(!pulled||pulled.includes(i)) ? .978 : .905;
       });
       const best=[-1,-1,-1], power=[0,0,0];
-      pipes.forEach(({body},i)=>{
-        const k=take.keys[i]!, amp=reading(i,7),d=Math.floor(+k/128)%3;
-        const events=live[i]!, f=t*take.rate;
-        if(+k<384&&events.some((a,j)=>!(j%2)&&a<=f&&f<events[j+1]!))keyboard.add(k);
-        body.emissive.set(colours[d]!);
-        body.emissiveIntensity=(field?0:Math.min(1.9,amp/74))+(pinned===i?.48:0);
+      pipes.forEach((_,i)=>{
+        const k=take.keys[i]!, amp=reading(i,7),d=divisions[i]!;
+        const events=live[i];
+        if(events&&downAt(events,t*take.rate))keyboard.add(k);
+        illuminate(i,ink[d]!,(field?0:Math.min(1.9,amp/74))+(pinned===i?.48:0));
         if(Math.floor(+k/384)===(row===2&&d!==0?0:row)&&amp>power[d]!){power[d]=amp;best[d]=i;}
       });
-      keys.forEach(({key,mesh,y})=>{
-        const pressed=keyboard.has(key);
-        mesh.position.y=y-(pressed?.014:0);
-        mesh.material.emissive.set(colours[Math.floor(+key/128)]!);
-        mesh.material.emissiveIntensity=pressed?1.4:0;
-      });
+      upload();
+      keys.forEach(k=>k.press(keyboard.has(k.key)));
       if(field&&!keysView)pressures(reading);
       pen.globalAlpha=1;
       pen.scale(overlay.width/w,overlay.height/h);
@@ -279,8 +303,8 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
           }
         }
         for(let d=0;d<3;d++){
-          const active=keys.find(k=>Math.floor(+k.key/128)===d&&keyboard.has(k.key));
-          if(active)drawTagForKey(active.mesh.position,d,active.key);
+          const stroke=keys.find(k=>k.division===d&&keyboard.has(k.key));
+          if(stroke)drawTagForKey(stroke.position,d,stroke.key);
         }
       }
       function drawTagForKey(x:T.Vector3,d:number,k:string){
@@ -293,16 +317,22 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     // Commit the leader lines and the corresponding GPU image together.
     // Pipeline creation on the first frame of a new lens can be slow.
     const present=()=>{
-      if(overlay.clientWidth!==w||overlay.clientHeight!==h){dirty=true;return;}
+      if(canvas.dataset.take!==version||canvas.dataset.lens!==lens||
+          overlay.clientWidth!==w||overlay.clientHeight!==h){dirty=true;return;}
       output.clearRect(0,0,overlay.width,overlay.height);
       output.drawImage(paint,0,0);
       canvas.dataset.ready=lens;
-      if(!canvas.dataset.lens||canvas.dataset.lens===lens)canvas.setAttribute("aria-busy","false");
+      canvas.dataset.shown=version;
+      if(canvas.getAttribute("aria-busy")!=="false")canvas.setAttribute("aria-busy","false");
     };
     if ("renderAsync" in renderer) {
       busy=true;
-      (renderer as GPU).renderAsync(scene,camera).then(present).catch(fallback).finally(()=>{busy=false;});
+      (renderer as GPU).renderAsync(scene,camera).then(present).catch(fallback).finally(()=>{
+        busy=false;
+        if(missed||dirty)wake();
+        missed=false;
+      });
     } else {renderer.render(scene,camera);present();}
   }
-  return {draw,home,zoom,reset(){home(view);},refresh(){dirty=true;}};
+  return {draw,home,zoom,reset(){home(view);},refresh(){dirty=true;wake();}};
 }

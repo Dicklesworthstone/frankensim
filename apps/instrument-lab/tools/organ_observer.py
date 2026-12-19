@@ -11,7 +11,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy.signal import oaconvolve, resample_poly
 
-from organ import RATE, score, boundary, frame, inspection, ports
+from organ import RATE, score, boundary, frame, inspection, ports, stock, sheet_text
 from room_boundary import air_propagation, diffuse_wall, paths
 
 FULL_SCALE_PA = 2.
@@ -148,17 +148,28 @@ def encode(dest, signal):
     return hashlib.sha256(dest.read_bytes()).hexdigest()
 
 
-def export(folder, dest, rooms, read_ports=ports):
+def export(folder, dest, rooms, read_ports=ports, pending_run=None):
     if rooms != ["chamber","nave"]:
         raise ValueError("Supply both listening rooms in order: chamber nave")
     rooms = ["chamber", "west", "east", "loftL", "loftR"]
-    run = json.loads((folder/"run.json").read_text())
+    # With a live producer, consume only finished pipes and require its
+    # final manifest to match the input exactly before emitting anything.
+    run = dict(pending_run[0]) if pending_run else json.loads((folder/"run.json").read_text())
     if (not run["complete"] or run["rate"] != RATE or
             run["events"] != {str(k): v for k, v in score().items()} or
             set(run["bank"]) != set(run["events"]) or
             run["count"] != RATE*(math.ceil(max(e[-1] for e in run["events"].values())/RATE)+4)):
         raise ValueError("Requires the entire BWV 525/I performance")
-    for key, (card, _) in run["bank"].items():
+    sheet = stock(run.get("stock","rigid"))
+    if sheet != run.get("sheet"):
+        raise ValueError("Selected metal does not match the material database")
+    def check_card(key):
+        card = run["bank"][key][0]
+        if pending_run:
+            pending_run[1](key)
+        material = folder/key/"sheet.txt"
+        if material.exists() != bool(sheet) or (sheet and material.read_text()!=sheet_text(sheet)):
+            raise ValueError(f"Wrong sheet for pipe {key}")
         text = (folder/key/"ducts.txt").read_text()
         tag = boundary(int(key))
         if not text.startswith(tag):
@@ -173,6 +184,9 @@ def export(folder, dest, rooms, read_ports=ports):
     run["bars"] = [frame(tick) for tick in range(0,234*384,4*384)]
     count = run["count"]
     keys = list(run["bank"])
+    # The sheet bank is produced longest jobs first. Sum in that fixed
+    # order even in a standalone replay. Field indices stay in score order.
+    order = sorted(keys, key=lambda k:-run["bank"][k][0][-1]) if sheet else keys
     digest = hashlib.sha256(json.dumps([run,ROOMS,FULL_SCALE_PA,"ORTF .17 110 2.8 2.38"],sort_keys=True).encode())
     fields = np.empty((len(keys), count//480, 34), dtype="<f4")
     combined = np.zeros((len(rooms)+1, count))
@@ -183,11 +197,12 @@ def export(folder, dest, rooms, read_ports=ports):
         # Bounded batches also fix the acoustic summation order.
         start = 0
         while start<len(keys):
-            group = keys[start:start+2]
+            group = order[start:start+2]
             if any(run["bank"][k][0][-1]>4 for k in group):
                 group = group[:1]
             pending = []
-            for j, key in enumerate(group):
+            for key in group:
+                check_card(key)
                 # Hash exactly the bytes used at the receivers, in pipe
                 # order. Avoid a second read of every mechanical step.
                 trace = read_ports(folder,key,run["bank"][key][0],count)
@@ -199,7 +214,7 @@ def export(folder, dest, rooms, read_ports=ports):
                     with path.open("rb") as src:
                         while chunk := src.read(2**20):
                             digest.update(chunk)
-                fields[start+j] = np.fromfile(folder/key/f"{key}.field", "<f4").reshape(-1, 34)
+                fields[keys.index(key)] = np.fromfile(folder/key/f"{key}.field", "<f4").reshape(-1, 34)
             for key, result in zip(group, pending):
                 sound = result.result()
                 combined += sound
@@ -207,6 +222,8 @@ def export(folder, dest, rooms, read_ports=ports):
             del pending, result, sound
             print(start+len(group), "of", len(keys), flush=True)
             start += len(group)
+    if pending_run and json.loads((folder/"run.json").read_text())!=pending_run[0]:
+        raise ValueError("Performance changed during export")
     if not np.isfinite(fields).all():
         raise ValueError("Broken field")
     run["take"] = digest.hexdigest()
@@ -228,13 +245,19 @@ def export(folder, dest, rooms, read_ports=ports):
         for d in range(5):
             yield "stop"+str(d), stops[d].T
         yield "trio", (stops[0]+stops[1]+stops[2]+stops[3]+stops[4]).T
-    run["audio"] = {name: encode(dest/(name+".flac"), signal) for name,signal in outputs()}
+    run["audio"], run["levels"] = {}, {}
+    for name,signal in outputs():
+        run["audio"][name] = encode(dest/(name+".flac"), signal)
+        run["levels"][name] = dict(rmsPa=float(np.sqrt(np.mean(signal**2))),
+                                   peakPa=float(np.max(np.abs(signal))))
+    if sheet:
+        run["walls"] = {}
     run["episodes"] = {}
     for key in keys:
         a, b = inspection(run["events"][key])
         if (folder/key/"inspect.txt").read_text().strip()!=f"{a} {b}":
             raise ValueError("Wrong inspection window")
-        x = np.fromfile(folder/key/f"{key}.cycle","<f4").reshape(b-a,71)
+        x = np.fromfile(folder/key/f"{key}.cycle","<f4").reshape(b-a,88 if sheet else 71)
         # G5: at common sample times both paths must see identical fields.
         j = keys.index(key)
         frames = np.arange((a//480+1)*480,b+1,480)
@@ -242,13 +265,27 @@ def export(folder, dest, rooms, read_ports=ports):
         if (not np.isfinite(x).all() or
             not np.array_equal(y[:,:5],x[frames-a-1,:5]) or
             not np.array_equal(y[:,8:25],x[frames-a-1,13:30]) or
-            not np.array_equal(y[:,25:34],x[frames-a-1,46::3])):
+            not np.array_equal(y[:,25:34],x[frames-a-1,46:71:3])):
             raise ValueError("Aperture, jet or bore changed between clocks")
         # Quantisation applies only to visual data. Use a common scale
         # for all sites of a field, and retain the SI conversion factors.
         scales=np.maximum(abs(x).max(axis=0),1e-24)
         for s,e in [(7,13),(13,30),(30,46),(46,71)]:
             scales[s:e]=scales[s:e].max()
+        if sheet:
+            # The breathing strips carry hoop tension E*x/r. Evaluate
+            # both signs of the sampled stress and axial self-weight for
+            # a tube supported at its foot. No case loads or buckling.
+            card = run["bank"][key][0]
+            length, r, t = card[0],card[1],card[7]
+            peak = float(abs(x[:,71:]).max())
+            hoop = sheet["young"]*peak/r
+            base = sheet["density"]*9.80665*length
+            if not peak or hoop+base >= sheet.get("proof",math.inf):
+                raise ValueError(f"Check wall excursion and support of pipe {key}")
+            run["walls"][key] = dict(peakM=peak,hoopPa=hoop,basePa=base,
+                kg=sheet["density"]*math.pi*((r+t)**2-r**2)*length)
+            scales[71:] = peak
         codes=np.rint(x/scales*32767).astype("<i2")
         payload=bytes.fromhex(run["take"])+scales.astype("<f4").tobytes()+codes.tobytes()
         page=gzip.compress(payload,compresslevel=4,mtime=0)

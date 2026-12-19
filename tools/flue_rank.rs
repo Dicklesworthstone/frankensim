@@ -94,25 +94,51 @@ fn solve(row: &str, dir: &Path, stream: bool) -> io::Result<()> {
         sound_speed: gas.sound_speed(),
         kinematic_viscosity: nu,
     };
-    let mut bore = BranchedDuct::new(
-        &BranchedDuctSpec {
-            length_m: length,
-            cells,
-            node_areas_m2: vec![PI * radius * radius; cells + 1],
-            gas_inlet: gas,
-            gas_outlet: gas,
-            gas_exterior: gas,
-            side_ports: vec![],
-            corrected_branches: true,
-            upstream_stub: None,
-            termination: if capped {
-                TerminationKind::Closed
-            } else {
-                TerminationKind::Unflanged
-            },
+    let spec = BranchedDuctSpec {
+        length_m: length,
+        cells,
+        node_areas_m2: vec![PI * radius * radius; cells + 1],
+        gas_inlet: gas,
+        gas_outlet: gas,
+        gas_exterior: gas,
+        side_ports: vec![],
+        corrected_branches: true,
+        upstream_stub: None,
+        termination: if capped {
+            TerminationKind::Closed
+        } else {
+            TerminationKind::Unflanged
         },
-        dt,
-    );
+    };
+    // An absent sheet retains the historical rigid-bore control. The
+    // cylinder gauge is the same stock as the mouth. A stopped pipe has
+    // a solid, supported plug, not a freely vibrating membrane.
+    let sheet = dir.join("sheet.txt");
+    let elastic = sheet.try_exists()?;
+    let mut bore = if elastic {
+        let text = std::fs::read_to_string(sheet)?;
+        let values: Vec<f64> = text
+            .split_whitespace()
+            .map(|v| v.parse().expect("sheet"))
+            .collect();
+        let [density, young, poisson, loss] = values[..] else {
+            return Err(io::Error::other("expected one sheet"));
+        };
+        BranchedDuct::elastic_midpoint(
+            &spec,
+            dt,
+            duct::ElasticSheet {
+                density,
+                young,
+                poisson,
+                loss,
+                thickness: wall,
+            },
+        )
+        .map_err(io::Error::other)?
+    } else {
+        BranchedDuct::new(&spec, dt)
+    };
     let mut jet = JetEdgeExciter::new(
         &JetEdgeSpec {
             channel_length_m: channel,
@@ -229,6 +255,11 @@ fn solve(row: &str, dir: &Path, stream: bool) -> io::Result<()> {
                 record(trace, &[bore.velocity(cells * j / 16)])?;
             }
             record(trace, jet.jet_profile())?;
+            if elastic {
+                for j in 0..=16 {
+                    record(trace, &[bore.radial_displacement(cells * j / 16).unwrap()])?;
+                }
+            }
         }
         if (frame + 1) % (RATE / 100) == 0 {
             record(

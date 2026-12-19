@@ -496,11 +496,54 @@ struct Boundaries {
     tube: Vec<BoundaryMode>,
     sides: Vec<(BoundaryMode, BoundaryMode)>,
     stub: Option<([BoundaryMode; 2], BoundaryMode)>,
+    // In the unsplit scheme, (moving area / impedance, history pressure).
+    simultaneous: Vec<(f64, f64)>,
 }
 
 #[cfg(test)]
 mod sheet_tests {
     use super::*;
+
+    #[test]
+    fn g3_wide_unbranched_tube_does_not_self_excite_after_release() {
+        let gas = GasMedium {
+            density: 1.204,
+            bulk_modulus: 141_855.0,
+            kinematic_viscosity: 1.5e-5,
+            prandtl: 0.71,
+            gamma: 1.4,
+        };
+        let spec = BranchedDuctSpec {
+            length_m: 0.403,
+            cells: 48,
+            node_areas_m2: vec![PI * 0.0315_f64.powi(2); 49],
+            gas_inlet: gas,
+            gas_outlet: gas,
+            gas_exterior: gas,
+            termination: TerminationKind::Unflanged,
+            side_ports: vec![],
+            corrected_branches: true,
+            upstream_stub: None,
+        };
+        let sheet = ElasticSheet {
+            density: 7300.0,
+            young: 50e9,
+            poisson: 0.36,
+            thickness: 0.000707,
+            loss: 0.001,
+        };
+        let mut bore = BranchedDuct::elastic_midpoint(&spec, 1.0 / 96_000.0, sheet).unwrap();
+        bore.step(&[], |_, _| -1.0e-4);
+        let impulse = bore.pressure(0);
+        assert!(impulse > 0.0 && bore.radial_displacement(0).unwrap() > 0.0);
+        for step in 0..96_000 {
+            let p = bore.step(&[], |_, _| 0.0);
+            assert!(p.abs() <= impulse);
+            if step > 90_000 {
+                assert!(p.abs() < 0.01 * impulse);
+            }
+        }
+    }
 
     #[test]
     fn g0_variable_coverage_exchanges_work_and_only_damping_removes_it() {
@@ -652,7 +695,43 @@ impl BranchedDuct {
                 ),
             )
         });
-        duct.elastic = Some(Boundaries { tube, sides, stub });
+        duct.elastic = Some(Boundaries { tube, sides, stub, simultaneous: Vec::new() });
+        Ok(duct)
+    }
+
+    /// Couple each gas storage update, including the two terminal half
+    /// volumes, to its radial strip at the same pressure midpoint. This
+    /// avoids a split-step instability when a longitudinal mode of a
+    /// wide duct approaches the breathing frequency. The axial wave
+    /// still obeys the staggered grid's Courant limit.
+    ///
+    /// # Errors
+    /// Rejects invalid elastic inputs and ducts with branches or stubs.
+    pub fn elastic_midpoint(
+        spec: &BranchedDuctSpec,
+        dt: f64,
+        sheet: ElasticSheet,
+    ) -> Result<Self, &'static str> {
+        if !spec.side_ports.is_empty() || spec.upstream_stub.is_some() {
+            return Err("simultaneous shell coupling requires an unbranched duct");
+        }
+        let mut duct = Self::elastic(spec, dt, sheet)?;
+        let dx = spec.length_m / spec.cells as f64;
+        let modes = duct.elastic.as_mut().ok_or("missing shell")?;
+        for (i, (node, mode)) in duct.nodes.iter_mut().zip(&mut modes.tube).enumerate() {
+            let span = if i == 0 || i == spec.cells { 0.5 * dx } else { dx };
+            let area = 2.0 * (PI * spec.node_areas_m2[i]).sqrt() * span;
+            // v_mid = (p_old + 0.5 dp + 2m v_old/dt - k x_old) / Z.
+            // Eliminate the term in dp from the storage equation once,
+            // including the wall-memory contribution. The same effective
+            // gain then reaches both the exciter and radiation solves.
+            mode.full_admittance = mode.impedance.recip();
+            let y = area * mode.full_admittance;
+            let scale = (1.0 + 0.5 * node.gain * y).recip();
+            node.gain *= scale;
+            node.drag *= scale;
+            modes.simultaneous.push((y, 0.0));
+        }
         Ok(duct)
     }
 
@@ -768,6 +847,13 @@ impl BranchedDuct {
             edge.step_forced(pair[0].y - pair[1].y, wall);
         }
 
+        let coupled = self.elastic.as_mut().is_some_and(|b| {
+            for (i, (mode, (y, history))) in b.tube.iter().zip(&mut b.simultaneous).enumerate() {
+                *history = mode.inertia * mode.v - mode.stiffness * mode.x + 0.5 * self.nodes[i].y;
+                self.shunt[i] = *y * (*history + 0.5 * self.nodes[i].y);
+            }
+            !b.simultaneous.is_empty()
+        });
         if !self.branches.is_empty() {
             self.shunt.fill(0.0);
             for (j, branch) in self.branches.iter_mut().enumerate() {
@@ -806,7 +892,7 @@ impl BranchedDuct {
         }
 
         // Interior pressure nodes `1..n` (bounds-check-free fused slice traversal)
-        if self.branches.is_empty() {
+        if self.branches.is_empty() && !coupled {
             for (node, pair) in self.nodes[1..n].iter_mut().zip(self.edges.windows(2)) {
                 node.step_forced(pair[0].y - pair[1].y, wall);
             }
@@ -829,6 +915,16 @@ impl BranchedDuct {
         let dp0 = dp0_free - z0 * q_inlet_mid;
         self.nodes[0].advance(dp0, wall);
         if let Some(boundary) = &mut self.elastic {
+            if coupled {
+                for ((mode, node), &(_, history)) in boundary.tube.iter_mut().zip(&self.nodes)
+                    .zip(&boundary.simultaneous)
+                {
+                    let mid = (history + 0.5 * node.y) * mode.full_admittance;
+                    mode.v = 2.0 * mid - mode.v;
+                    mode.x += mode.dt * mid;
+                }
+                return self.nodes[0].y;
+            }
             for (mode, node) in boundary.tube.iter_mut().zip(&mut self.nodes) {
                 mode.exchange(&mut node.y, 1.0);
             }

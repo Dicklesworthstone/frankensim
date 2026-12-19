@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {createServer} from "node:http";
-import {createReadStream,existsSync} from "node:fs";
+import {createReadStream,existsSync,readFileSync} from "node:fs";
 import {extname,resolve,sep} from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
@@ -60,7 +60,8 @@ try {
     };
   });
   const at=Date.now();
-  await page.goto(url||"http://127.0.0.1:"+server.address().port+"/");
+  const base=url||"http://127.0.0.1:"+server.address().port+"/";
+  await page.goto(base);
   await page.waitForFunction(()=>!document.querySelector("#gpu").textContent.startsWith("Starting") ||
     document.querySelector("#status").textContent.includes("Could not"));
   const renderer=await page.innerText("#gpu");
@@ -131,13 +132,14 @@ try {
   const paths=["warm/loft","warm/loft","warm/direct","warm/chamber","cold/chamber","cold/loft","warm/loft",
     ...changes.slice(5).map(([,id])=>"warm/"+id)];
   assert.equal(starts.length,paths.length);
-  for(const [i,s] of starts.entries()) {
+  function match(s,path) {
     assert.ok(s.direct && s.rate===48000 && s.samples===8736000 && s.speed===1);
-    assert.equal(s.channels,/direct|chamber/.test(paths[i])?1:2);
-    const bytes=execFileSync("ffmpeg",["-nostdin","-v","error","-threads","1","-i",resolve(dir,paths[i]+".flac"),
+    assert.equal(s.channels,/direct|chamber/.test(path)?1:2);
+    const bytes=execFileSync("ffmpeg",["-nostdin","-v","error","-threads","1","-i",resolve(dir,path+".flac"),
       "-f","s16le","-"],{maxBuffer:40000000});
-    assert.equal(s.hash,createHash("sha256").update(bytes).digest("hex"),paths[i]);
+    assert.equal(s.hash,createHash("sha256").update(bytes).digest("hex"),path);
   }
+  starts.forEach((s,i)=>match(s,paths[i]));
   await page.click('[data-at="21"]');
   await page.click("#voices button:first-child");
   await page.click('[data-lens="spectrum"]');
@@ -227,7 +229,7 @@ try {
   await page.waitForSelector('#play[aria-label="Pause"]');
   assert.equal(await page.inputValue("#room"),"right");
   await page.click("#play");
-  await page.locator("details:last-child summary").click();
+  await page.locator("main > details:last-child summary").click();
   await page.click('[data-lab="quint"]');
   await page.waitForSelector('#play[aria-label="Pause"]');
   assert.equal(await page.inputValue("#room"),"right");
@@ -258,6 +260,87 @@ try {
   await page.click("#plus");
   await page.click("#reset");
   assert.match(renderer,/WebGPU|WebGL 2 fallback/);
+  const meta=id=>JSON.parse(readFileSync(resolve(dir,id,"take.json"),"utf8"));
+  const gold=meta("gold"),original=meta("warm");
+  const shown=async take=>{
+    await page.waitForSelector('#gold[aria-pressed="'+!!take.sheet+'"]:enabled');
+    await page.waitForFunction(hash=>{
+      const c=document.querySelector("#organ");
+      return c.dataset.shown===hash&&c.getAttribute("aria-busy")==="false";
+    },take.take);
+    assert.equal(await page.isVisible("#alloy"),!!take.sheet);
+    assert.equal(await page.textContent("#digest"),take.take.slice(0,16));
+  };
+  await page.selectOption("#air","warm");
+  await shown(original);
+  await page.selectOption("#bars","7");
+  await page.click("#prevBar");
+  await page.waitForFunction(()=>document.querySelector("#bars").value==="6");
+  await page.click("#nextBar");
+  await page.waitForFunction(()=>document.querySelector("#bars").value==="7");
+  await page.click("#again");
+  const loopSwitch=async (act,take,id)=>{
+    const before=await page.evaluate(()=>starts.length);
+    await act();
+    await page.waitForFunction(n=>starts.length>n && starts.at(-1).hash,before);
+    await shown(take);
+    const s=await page.evaluate(()=>starts.at(-1));
+    assert.ok(s.repeat&&s.from===gold.bars[6]/48000&&s.to===gold.bars[10]/48000);
+    assert.ok(s.offset>=s.from&&s.offset<s.to);
+    match(s,(take.sheet?"gold/":"warm/")+id);
+  };
+  await loopSwitch(()=>page.click("#play"),original,"loft");
+  for(const take of [gold,original,gold])await loopSwitch(()=>page.click("#gold"),take,"loft");
+  assert.match(await page.innerText("#weight"),/\d+\.\d kg/);
+  await shot("gold");
+  for(const id of Object.keys(gold.audio).filter(k=>k!=="loft"))
+    await loopSwitch(()=>page.selectOption("#room",id),gold,id);
+  console.log("Matched all",Object.keys(gold.audio).length,"gold recordings inside a four-bar loop");
+  await page.click("#play");
+  await page.click("#again");
+  await page.selectOption("#room","loft");
+  await page.waitForSelector("#gold:enabled");
+  await page.click("#home");
+  await page.click("#shell");
+  await ready();
+  assert.equal(await page.inputValue("#sample"),"307");
+  assert.equal(await page.innerText("#layers button[aria-pressed=true]"),"Wall motion");
+  for(const id of ["inward","outward"]){
+    await page.click("#"+id);
+    await page.waitForFunction(plus=>{
+      const measured=document.querySelector("#metrics div:last-child").textContent;
+      return parseFloat(measured.slice(6))*(plus?1:-1)>0;
+    },id==="outward");
+  }
+  await shot("walls");
+  const wallFrame=await page.inputValue("#sampletime");
+  await page.click("#gold");
+  await shown(original);
+  await ready();
+  assert.equal(await page.inputValue("#sampletime"),wallFrame);
+  assert.equal(await page.locator("#layers button").count(),3);
+  await page.click("#gold");
+  await shown(gold);
+  await page.click("#shell");
+  await ready();
+  assert.equal(await page.inputValue("#sampletime"),wallFrame);
+  await page.click("#after");
+  await page.waitForFunction(f=>+document.querySelector("#sampletime").value===+f+1,wallFrame);
+  await page.click("#try");
+  await ready();
+  assert.equal(await page.innerText("#layers button[aria-pressed=true]"),"Wall motion");
+  await page.click("#inward");
+  await shot("open");
+  for(const lens of ["jet","work","air","keys","spectrum","organ"]){
+    await page.click('[data-lens="'+lens+'"]');
+    if(["jet","work","air"].includes(lens))await ready();
+    await shot("gold-"+lens);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),lens);
+  }
+  await page.goto(base+"?gold=1");
+  await shown(gold);
+  await page.selectOption("#air","cold");
+  await shown(meta("cold"));
   assert.deepEqual(errors,[]);
   if(!url){
     // An attack from another temperature must never light a different instrument.
@@ -270,8 +353,12 @@ try {
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Attack data could not"));
     assert.equal(await page.getAttribute('[data-lens="organ"]',"aria-pressed"),"true");
     // A swapped field file must leave playback unavailable.
-    await page.route("**/warm/fields.bin",route=>route.fulfill({path:resolve(dir,"cold/fields.bin")}));
-    await page.reload();
+    await page.route("**/warm/overview.bin",route=>route.fulfill({path:resolve(dir,"cold/overview.bin")}));
+    await page.goto(base);
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Could not verify"));
+    assert.ok(await page.isDisabled("#play"));
+    await page.route("**/gold/overview.bin",route=>route.fulfill({path:resolve(dir,"warm/overview.bin")}));
+    await page.goto(base+"?gold=1");
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Could not verify"));
     assert.ok(await page.isDisabled("#play"));
   }

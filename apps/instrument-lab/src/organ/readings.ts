@@ -8,12 +8,13 @@ const digits=(v:number)=>Math.abs(v)<.00005?"0":Math.abs(v)>99?v.toFixed(0):
   Math.abs(v)>1?v.toFixed(2):v.toFixed(3);
 const el=(id:string)=>document.getElementById(id)!;
 
-export function readings(jump:(v:number)=>void,shift:(v:number)=>void) {
+export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>void) {
   const graphs=Array.from(document.querySelectorAll<HTMLDivElement>(".plots>div")).map((div,j)=>{
     const canvas=div.querySelector("canvas")!, ink=canvas.getContext("2d")!;
     const label=div.querySelector("span")!,out=div.querySelector("output")!;
     const colour=tones[j]!;
     out.style.color=colour;
+    let lo=new Float64Array(0),hi=new Float64Array(0);
     return (title:string,unit:string,sample:Sample,start:number,end:number,point:number,
             onClick:(f:number)=>void,zero=false)=>{
       const w=canvas.clientWidth,h=canvas.clientHeight;
@@ -27,11 +28,13 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void) {
       const count=end-start;
       const val=sample(point);
       out.textContent=digits(val)+" "+unit;
-      label.textContent=title;
-      canvas.setAttribute("aria-label",title+" history in "+unit);
+      if(label.textContent!==title){
+        label.textContent=title;
+        canvas.setAttribute("aria-label",title+" history in "+unit);
+      }
       // Preserve both extrema when a pixel spans many acoustic samples.
       let scale=1e-7;
-      const lo=new Float64Array(w),hi=new Float64Array(w);
+      if(lo.length!==w){lo=new Float64Array(w);hi=new Float64Array(w);}
       for(let i=0;i<w;i++){
         const a=Math.floor(i*count/w),b=Math.max(a+1,Math.floor((i+1)*count/w));
         let low=Infinity,high=-Infinity;
@@ -63,14 +66,21 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void) {
     };
   });
   let previous="";
-  const observer=new ResizeObserver(()=>{previous="";});
+  const observer=new ResizeObserver(()=>{previous="";wake();});
   observer.observe(el("traceHead").parentElement!);
-  let source:AudioBuffer|undefined;
+  let visible=true;
+  new IntersectionObserver(([entry])=>{
+    visible=!!entry?.isIntersecting;previous="";wake();
+  },{rootMargin:"100px"}).observe(el("traceHead").parentElement!);
+  let source:WeakRef<AudioBuffer>|undefined;
   return (data:Data,seconds:number,i:number,buffer:AudioBuffer,m?:Moment)=>{
+    if(!visible)return;
     const index=Math.floor(seconds*100+1e-9);
-    const stamp=[i,m?.lens,m?.frame??index].join("-");
-    if(stamp===previous&&source===buffer)return;
-    source=buffer;previous=stamp;
+    const stamp=[i,m?.lens,m?.layer,m?.frame??index].join("-");
+    const changed=source?.deref()!==buffer;
+    if(stamp===previous&&!changed)return;
+    if(changed)source=new WeakRef(buffer);
+    previous=stamp;
     const key=data.take.keys[i]!;
     el("traceHead").textContent=names[bankOf(key)]+" · "+pitch(key);
     if(m){
@@ -87,6 +97,12 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void) {
         draw(1,"Into the bore","mW",col(8,-1000));
         draw(2,"Vortex dissipation","mW",col(9,-1000));
         help="The jet supplies work in pulses. Some returns from the bore, some is lost at the mouth. The vortex loss is plotted as a positive cost.";
+      }else if(lens==="bore"&&m.layer===3&&ep.take.sheet){
+        const radius=ep.take.bank[ep.key]![0][1];
+        draw(0,"Pressure at centre","Pa",col(21));
+        draw(1,"Wall displacement","nm",col(79,1e9));
+        draw(2,"Hoop stress","kPa",col(79,ep.take.sheet.young/radius/1000));
+        help="At the middle of this pipe, a positive displacement stretches the ring. Stress is Young’s modulus times the change in radius divided by the resting radius.";
       }else if(lens==="jet"){
         const edge=ep.take.bank[ep.key]![0][5];
         draw(0,"Sheet minus lip","mm",f=>1000*(ep.at(f,70)-edge));

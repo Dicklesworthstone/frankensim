@@ -32,8 +32,9 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
   const image=document.createElement("canvas");
   image.height=rows;
   const plot=image.getContext("2d")!;
-  const cache=new Map<number,Float32Array[]>();
-  let buffer:AudioBuffer|undefined,last=-1,time=0,lo=0,hi=0;
+  let history:ImageData|undefined,previous=-Infinity;
+  let bin=new Float32Array(0);
+  let buffer:WeakRef<AudioBuffer>|undefined,last=-1,time=0,lo=0,hi=0;
   const ramp=[[7,17,29],[17,43,76],[13,115,145],[94,215,192],[255,185,88],[255,244,206]];
   const palette=Array.from({length:256},(_,i)=>{
     const u=i*(ramp.length-1)/256,k=Math.floor(u);
@@ -43,12 +44,12 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
     const r=canvas.getBoundingClientRect(),y=e.clientY-r.top;
     if(y>=lo&&y<=hi)seek(Math.max(0,time-3*(y-lo)/(hi-lo)));
   };
-  let comparison:AudioBuffer|undefined;
+  let comparison:WeakRef<AudioBuffer>|undefined;
   return (sound:AudioBuffer,t:number,other?:AudioBuffer,cold=false)=>{
     const frame=Math.round(48000*t),w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w||!h)return;
-    if(comparison!==other){comparison=other;last=-1;}
-    if(buffer!==sound){buffer=sound;cache.clear();last=-1;}
+    if((comparison!==undefined)!==!!other||comparison?.deref()!==other){comparison=other&&new WeakRef(other);last=-1;}
+    if(buffer?.deref()!==sound){buffer=new WeakRef(sound);previous=-Infinity;last=-1;}
     if(frame===last&&canvas.width===w*2&&canvas.height===h*2)return;
     last=frame;time=t;
     if(canvas.width!==w*2||canvas.height!==h*2){canvas.width=w*2;canvas.height=h*2;}
@@ -61,19 +62,23 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
     pen.setTransform(2,0,0,2,0,0);
     pen.fillStyle="#08151e";pen.fillRect(0,0,w,h);
     const width=Math.floor(span);
-    if(image.width!==width)image.width=width;
-    const data=plot.createImageData(width,rows);
-    const bin=Float32Array.from({length:width},(_,i)=>62.5*2**(i*6/span)/hz);
+    if(!history||image.width!==width){
+      image.width=width;
+      history=plot.createImageData(width,rows);
+      bin=Float32Array.from({length:width},(_,i)=>62.5*2**(i*6/span)/hz);
+      previous=-Infinity;
+    }
+    const data=history;
     const anchor=Math.floor(frame/hop);
-    for(const k of cache.keys())if(k>anchor||k<=anchor-rows)cache.delete(k);
-    for(let j=0;j<rows;j++){
+    // Reuse the finished pixels. Only the incoming row needs two FFTs
+    // and a logarithmic colour conversion during ordinary playback.
+    const added=anchor<previous?rows:Math.min(rows,anchor-previous);
+    if(added===rows)data.data.fill(0);
+    else if(added)data.data.copyWithin(4*width*added,0);
+    for(let j=0;j<added;j++){
       const k=anchor-j;
       if(k<0)break;
-      let trace=cache.get(k);
-      if(!trace){
-        trace=channels.map(c=>pressureBands(c,k*hop));
-        cache.set(k,trace);
-      }
+      const trace=channels.map(c=>pressureBands(c,k*hop));
       const a=trace[0]!,b=trace[1]??a;
       for(let i=0;i<width;i++){
         const f=bin[i]!,u=Math.floor(f);
@@ -84,7 +89,8 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
         data.data[base+3]=255;
       }
     }
-    plot.putImageData(data,0,0);
+    if(added)plot.putImageData(data,0,0);
+    previous=anchor;
     pen.drawImage(image,left,lo,span,hi-lo);
     pen.font="11px Jet";pen.lineWidth=1;
     function line(a:number,b:number,c:number,d:number){

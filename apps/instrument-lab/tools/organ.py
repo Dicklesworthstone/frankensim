@@ -151,9 +151,32 @@ def boundary(i):
     return ('closed ' if i//128==2 else '') + 'spread '
 
 
-def run(binary, folder, i, card, count, events, capture=None):
+def stock(name):
+    """SI sheet data. Freeze the room-temperature constants for both airs."""
+    from cello_alloy import properties, yellow_gold
+    if name == "gold":
+        s = yellow_gold()
+        return dict(card="gold-14k-px0314", density=s.density, young=s.young,
+                    poisson=s.poisson, loss=s.loss, proof=s.proof)
+    if name == "tin":
+        # Elemental tin illustration. E and nu from WebElements, assumed
+        # equal modal loss to isolate mass and stiffness (see bwv525.md).
+        return dict(card="tin-pure-nbs-c447", density=properties("tin-pure-nbs-c447")("density","kg/m3"),
+                    young=50e9, poisson=.36, loss=.001)
+    if name != "rigid":
+        raise ValueError("Unknown pipe stock")
+    return None
+
+
+def sheet_text(sheet):
+    return " ".join(str(sheet[key]) for key in ("density", "young", "poisson", "loss"))+"\n"
+
+
+def run(binary, folder, i, card, count, events, capture=None, sheet=None):
     folder.mkdir()
     row = [i, *card, count, *events]
+    if sheet:
+        (folder/"sheet.txt").write_text(sheet_text(sheet))
     if capture:
         (folder/"inspect.txt").write_text("%d %d\n"%tuple(capture))
     (folder/"ducts.txt").write_text(boundary(i)+" ".join(map(str, row))+"\n")
@@ -227,13 +250,17 @@ def main():
     parser.add_argument("--tuned", type=Path, help="frozen bank.json to perform")
     parser.add_argument("--kelvin", type=float, choices=[273.15, 293.15], default=293.15)
     parser.add_argument("--seconds", type=int, help="short diagnostics only")
+    parser.add_argument("--stock", choices=["rigid","tin","gold"], default="rigid")
     args = parser.parse_args()
     root = args.output
     root.mkdir()
     binary = args.binary.resolve(strict=True)
     events = score()
     ids = sorted(events)
+    sheet = stock(args.stock)
     if args.tuned is None:
+        if sheet:
+            raise ValueError("Build the reference bank first. Never revoice a material comparison.")
         with ThreadPoolExecutor(5) as pool:
             results = list(pool.map(lambda i: tune(binary, root, i), ids))
         (root/"bank.json").write_text(json.dumps(dict(zip(ids, results)), indent=1))
@@ -252,12 +279,13 @@ def main():
         card = bank[str(i)][0]
         card[9] = args.kelvin
         run(binary, root/str(i), i, card, count, events[i],
-            None if args.seconds else inspection(events[i]))
+            None if args.seconds else inspection(events[i]), sheet)
         print("finished", i, flush=True)
-    with ThreadPoolExecutor(3) as pool:
-        list(pool.map(play, ids))
+    with ThreadPoolExecutor(4 if sheet else 3) as pool:
+        list(pool.map(play, sorted(ids,key=lambda i:-bank[str(i)][0][-1])))
+    extra = dict(stock=args.stock,sheet=sheet) if sheet else {}
     (root/"run.json").write_text(json.dumps(dict(count=count, events=events, bank=bank,
-        rate=RATE, kelvin=args.kelvin, complete=args.seconds is None)))
+        rate=RATE, kelvin=args.kelvin, complete=args.seconds is None, **extra)))
 
 
 if __name__ == "__main__":
