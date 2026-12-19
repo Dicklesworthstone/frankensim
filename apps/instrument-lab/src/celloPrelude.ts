@@ -48,14 +48,20 @@ export async function readContacts(buffer:ArrayBuffer,take:ArrayBuffer,h:ReturnT
     const pair=h.at(ms*3).stops;
     if(pair.length!==2)throw new Error("Invalid crossing");
     const from=pair[0]!.string, to=pair[1]!.string;
-    let best=0, target=0, last=0;
+    let best=0, target=0, last=0, bestEdge=0, edge:number|undefined;
     for(let i=Math.max(0,(ms-24)*3);i<(ms+48)*3 && i<h.count;i++){
       const left=data[i*4+order[from]!]!,right=data[i*4+order[to]!]!;
       if(left)last=i;
       const overlap=Math.min(left,right);
       if(overlap>best){best=overlap;target=i;}
+      // A single edge on the heavier string while both strings bear.
+      // Read immutable codes, including outside the current seek window.
+      if(overlap>bestEdge && h.oneEdge(i)){
+        bestEdge=overlap;
+        edge=i;
+      }
     }
-    if(best)crossings.push({ms,from,to,target,last});
+    if(best)crossings.push({ms,from,to,target,last,edge});
   }
   return {shares,crossings};
 }
@@ -141,6 +147,10 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
   const bridgeRise = ribbon ? strings(22) : [];
   const bridgeSlip = fields[26];
   const bridgeShare = fields[27];
+  function oneEdge(sample:number){
+    const i=sample*width;
+    return split && !!codes[i+1] && (codes[i+27]===0 || codes[i+27]===127);
+  }
   const load = fields[1]!, slip = fields[2]!;
   const transfers = new Set(ribbon ? h.transfers : []);
   const groups:Note[][] = [];
@@ -195,7 +205,7 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     // Undo the independent file scales and use a single 4 Pa full-scale
     // microphone for the material experiment. Preserve legacy playback.
     micGain:h.material ? h.scalePa/4 : 1,
-    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, at, inspect,
+    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, oneEdge, at, inspect,
     peak:(data:Float32Array)=>peaks.get(data)!,
     resultant:order.map(i=>combined[i]!),
     bowStation:(h.spans[0]![0]*h.spans[0]![2]-h.bowDistance)/h.spans[0]![0],
@@ -204,7 +214,7 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     contact:(sample:number)=>{
       const i=sample*width;
       return !codes[i+1] ? "Released" :
-        split && (codes[i+27]===0 || codes[i+27]===127) ? "One edge" :
+        oneEdge(sample) ? "One edge" :
         ribbon && Boolean(codes[i+2])!==Boolean(codes[i+26]) ? "Partial" :
         codes[i+2] ? "Sliding" : "Sticking";
     },

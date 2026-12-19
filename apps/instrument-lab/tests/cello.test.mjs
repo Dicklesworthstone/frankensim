@@ -343,12 +343,19 @@ test("G3. Shared bow carries a string past the hand transfer and releases it on 
   assert.deepEqual(shares(0),[0,0,0,0]);
   assert.deepEqual(shares(music.count-1),[0,0,0,0]);
   assert.ok(crossings.length>0 && crossings.some(c=>c.last>=(c.ms+12)*3));
-  for(const {from,to,target,last} of crossings){
+  assert.equal(crossings.some(c=>c.edge!==undefined),!!music.bridgeShare);
+  for(const {from,to,target,last,edge} of crossings){
     const pair=shares(target);
     assert.ok(pair[from]>0 && pair[to]>0);
     assert.equal(pair[from]+pair[to],1);
     assert.ok(shares(last)[from]>0);
     assert.equal(shares(last+1)[from],0);
+    if(edge!==undefined){
+      assert.ok(shares(edge)[from]>0 && shares(edge)[to]>0);
+      assert.equal(music.contact(edge),"One edge");
+      const fraction=music.bridgeShare[music.inspect(edge)];
+      assert.ok(fraction===0 || fraction===1);
+    }
   }
   const sample=music.notes[0][0]*3;
   assert.equal(original.at(sample).bowOffset,0);

@@ -275,6 +275,7 @@ async function start() {
   const strings = document.querySelectorAll<HTMLButtonElement>("[data-string]");
   const strokeStringNames=["D₃","G₂","C₂","A₃"];
   const crossing=el<HTMLSelectElement>("crossing");
+  const edgeLift=el<HTMLButtonElement>("edge-lift");
   const leadIn=el<HTMLButtonElement>("lead-in");
   const bowDetail=el<HTMLButtonElement>("bow-detail");
   bowDetail.hidden=!music;
@@ -285,17 +286,19 @@ async function start() {
     bowButton.hidden=!sharedAvailable || gold;
     pressed(bowButton,!!contacts);
     el("handoff").hidden=!contacts;
+    edgeLift.hidden=!contacts?.crossings.some(c=>c.edge!==undefined);
     if(contacts && !crossing.options.length){
       const piece=prelude;
       crossing.replaceChildren(new Option("Find a crossing",""));
       const late=document.createElement("optgroup"),other=document.createElement("optgroup");
       late.label="Late lift";
       other.label="Other crossings";
-      for(const {ms,from,to,target,last} of contacts.crossings){
+      for(const {ms,from,to,target,last,edge} of contacts.crossings){
         const note=piece.at(ms*3);
         const names=[from,to].map(i=>piece.stringNames[i]![0]).join(" → ");
         const list=last>=(ms+12)*3 ? late : other;
-        list.append(new Option(clock(ms/1000)+" · Bar "+note.bar+" · "+names,String(target)));
+        const label=clock(ms/1000)+" · Bar "+note.bar+" · "+names;
+        list.append(new Option(edge===undefined ? label : label+" · edge",String(target)));
       }
       crossing.append(late,other);
     }
@@ -859,11 +862,14 @@ async function start() {
       if(playing && ticket===request) run(); else paint();
     }
   }
-  function selectedCrossing(){
+  function selectedCrossing(requireEdge=false){
     if(!contacts?.crossings.length)return;
     if(!crossing.value){
-      const next=contacts.crossings.find(c=>c.target>=sample) ?? contacts.crossings[0]!;
+      const hits=requireEdge ? contacts.crossings.filter(c=>c.edge!==undefined) : contacts.crossings;
+      const next=hits.find(c=>c.target>=sample) ?? hits[0];
+      if(!next)return;
       crossing.value=String(next.target);
+      edgeLift.disabled=next.edge===undefined;
     }
     return contacts.crossings.find(c=>c.target===Number(crossing.value));
   }
@@ -872,7 +878,14 @@ async function start() {
     if(lens==="whole" && bowDetail.getAttribute("aria-pressed")!=="true")
       void scene.then(()=>{if(lens==="whole" && contacts)bowDetail.click();}).catch(()=>{});
   }
-  crossing.onchange=()=>{if(crossing.value)inspectCrossing(Number(crossing.value));};
+  crossing.onchange=()=>{
+    edgeLift.disabled=!!crossing.value && selectedCrossing()?.edge===undefined;
+    if(crossing.value)inspectCrossing(Number(crossing.value));
+  };
+  edgeLift.onclick=()=>{
+    const edge=selectedCrossing(true)?.edge;
+    if(edge!==undefined)inspectCrossing(edge);
+  };
   el("last-touch").onclick=()=>{
     const hit=selectedCrossing();
     if(hit)inspectCrossing(hit.last);
@@ -965,7 +978,8 @@ async function start() {
   const initial=contacts?.crossings.find(c=>c.ms===Number(params.get("crossing")));
   if(initial){
     crossing.value=String(initial.target);
-    inspectCrossing(initial.target);
+    edgeLift.disabled=initial.edge===undefined;
+    inspectCrossing(params.get("edge")==="1" ? initial.edge ?? initial.target : initial.target);
   }
   play.disabled = seek.disabled = false;
   materialButton.disabled=bowButton.disabled=!prelude?.material;
