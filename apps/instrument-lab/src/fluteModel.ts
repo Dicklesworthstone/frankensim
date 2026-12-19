@@ -501,20 +501,24 @@ export function fluteModel(meta:FluteGeometry) {
       if(i===1){s.position.x=length+s.scale.y/2;s.position.y=0;}
       else s.position.y=r+s.scale.y/2;
     });
-    for(let i=0;i<pos.count;i++){
-      const j=Math.round((rest[3*i]!/length+.5)*meta.cells);
+    // Each ring samples one axial station, including the duplicate seam vertex.
+    const stride=33;
+    for(let k=0;k<pos.count;k+=stride){
+      const j=Math.round((rest[3*k]!/length+.5)*meta.cells);
       const a=f.rms[j]!, rad=radius(j);
-      pos.setY(i,rest[i*3+1]!*rad);
-      pos.setZ(i,rest[i*3+2]!*rad);
       if(f.jet)c.copy(neutral).lerp(f.wave[j]!<0?cool:hot,Math.min(1,Math.sqrt(Math.abs(f.wave[j]!)/420)));
       else c.copy(cool).lerp(hot,T.MathUtils.clamp(a/400,0,1));
-      colors.setXYZ(i,c.r,c.g,c.b);
+      for(let i=k;i<k+stride;i++){
+        pos.setY(i,rest[i*3+1]!*rad);
+        pos.setZ(i,rest[i*3+2]!*rad);
+        colors.setXYZ(i,c.r,c.g,c.b);
+      }
     }
     pos.needsUpdate=colors.needsUpdate=true;
     // Analytic normals of the surface of revolution. Recover the unit
     // radial direction from the rest cylinder, including at its seam.
     const normal=column.geometry.getAttribute('normal');
-    const stride=33,spacing=length/meta.cells;
+    const spacing=length/meta.cells;
     for(let j=0;j<=meta.cells;j++){
       const k=j*stride;
       const a=Math.max(0,j-1),b=Math.min(meta.cells,j+1);
