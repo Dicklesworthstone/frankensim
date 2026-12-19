@@ -11,55 +11,92 @@ export function film(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanva
   const output=display.getContext("webgpu") as GPUCanvasContext;
   const config=input.getConfiguration?.();
   const format=config?.format??navigator.gpu.getPreferredCanvasFormat();
-  output.configure({device,format,colorSpace:config?.colorSpace,alphaMode:"premultiplied"});
+  // DOM's WebGPU declarations include the flags type but omit these constants.
+  const COPY_SRC=1,COPY_DST=2,TEXTURE_BINDING=4,RENDER_ATTACHMENT=16;
+  output.configure({device,format,colorSpace:config?.colorSpace,alphaMode:"premultiplied",
+    usage:RENDER_ATTACHMENT|COPY_SRC});
   const module=device.createShaderModule({code:`
     @group(0) @binding(0) var frame:texture_2d<f32>;
     @group(0) @binding(1) var bilinear:sampler;
-    struct Vertex { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
-    @vertex fn cover(@builtin(vertex_index) i:u32)->Vertex {
-      let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
-      return Vertex(vec4f(p*vec2f(2,-2)+vec2f(-1,1),0,1),p);
+    @group(0) @binding(2) var previous:texture_2d<f32>;
+    struct Vertex {
+      @builtin(position) pos:vec4f,
+      @location(0) uv:vec2f,
+      @location(1) @interpolate(flat) count:u32
     }
-    fn tap(p:vec2f)->vec4f { return textureSampleLevel(frame,bilinear,p,0); }
+    @vertex fn cover(@builtin(vertex_index) i:u32,@builtin(instance_index) count:u32)->Vertex {
+      let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
+      return Vertex(vec4f(p*vec2f(2,-2)+vec2f(-1,1),0,1),p,count);
+    }
+    // A compact, smooth filter of radius one display pixel. Account for
+    // fractional DPR and the area cap. Combine each pair of adjacent
+    // texels into a single bilinear lookup (up to 6x6 taps in 9 reads).
+    struct Axis { p:vec3f, w:vec3f }
+    fn kernel(c:f32,scale:f32,size:f32)->Axis {
+      let i=floor(c)+vec3f(-2.5,-0.5,1.5);
+      let inv=1.0/max(1.4,scale);
+      let a=1.0-smoothstep(vec3f(0),vec3f(1),abs(i-c)*inv);
+      let b=1.0-smoothstep(vec3f(0),vec3f(1),abs(i+1.0-c)*inv);
+      let w=a+b;
+      return Axis((i+b/max(w,vec3f(0.00001)))/size,w/dot(w,vec3f(1)));
+    }
+    fn row(x:Axis,y:f32)->vec4f {
+      return x.w.x*textureSampleLevel(frame,bilinear,vec2f(x.p.x,y),0)
+           + x.w.y*textureSampleLevel(frame,bilinear,vec2f(x.p.y,y),0)
+           + x.w.z*textureSampleLevel(frame,bilinear,vec2f(x.p.z,y),0);
+    }
     @fragment fn resolve(v:Vertex)->@location(0) vec4f {
-      let px=fwidth(v.uv);
-      let u=v.uv;
-      let x=vec2f(px.x*0.375,0);
-      let y=vec2f(0,px.y*0.375);
-      let nw=tap(u-x-y); let ne=tap(u+x-y);
-      let sw=tap(u-x+y); let se=tap(u+x+y);
-      let n=tap(u-y); let s=tap(u+y); let w=tap(u-x); let e=tap(u+x);
-      let area=(nw+ne+sw+se+1.25*(n+s+w+e)+1.5625*tap(u))/10.5625;
-      // Smooth along a coherent edge, never across a thin glint or a gap.
-      let weights=vec4f(0.213,0.715,0.072,0.35);
-      let grad=vec2f(dot(ne+se-nw-sw+2*(e-w),weights),dot(sw+se-nw-ne+2*(s-n),weights));
-      let contrast=length(grad);
-      if(contrast<0.18){return area;}
-      let d=px*vec2f(grad.y,-grad.x)/contrast;
-      let edge=(tap(u-0.7*d)+tap(u+0.7*d))*0.5;
-      let delta=abs(dot(edge-area,weights));
-      return mix(area,edge,0.4*smoothstep(0.18,1.0,contrast)*(1-smoothstep(0.04,0.2,delta)));
+      let size=vec2f(textureDimensions(frame));
+      let scale=fwidth(v.uv)*size;
+      let x=kernel(v.uv.x*size.x,scale.x,size.x);
+      let y=kernel(v.uv.y*size.y,scale.y,size.y);
+      let rgb=row(x,y.p.x)*y.w.x+row(x,y.p.y)*y.w.y+row(x,y.p.z)*y.w.z;
+      if(v.count==0u){return rgb;}
+      let history=textureLoad(previous,vec2i(v.pos.xy),0);
+      if(v.count==16u){
+        // Subpixel camera motion only. Reject disocclusion and limit
+        // history to the current footprint to avoid trailing silhouettes.
+        let delta=abs(history-rgb);
+        let jump=max(max(delta.r,delta.g),max(delta.b,delta.a*1.6));
+        let a=row(x,y.p.x); let b=row(x,y.p.y); let c=row(x,y.p.z);
+        let clipped=clamp(history,min(min(a,b),c)-0.045,max(max(a,b),c)+0.045);
+        return mix(rgb,clipped,0.66*(1.0-smoothstep(0.10,0.29,jump)));
+      }
+      return mix(history,rgb,1.0/f32(v.count+1u));
     }`});
   const pipeline=device.createRenderPipeline({layout:"auto",vertex:{module,entryPoint:"cover"},
     fragment:{module,entryPoint:"resolve",targets:[{format}]}});
   const sampler=device.createSampler({minFilter:"linear",magFilter:"linear"});
   const layout=pipeline.getBindGroupLayout(0);
-  return ()=>{
+  let history:GPUTexture|undefined,count=0;
+  return (mode:"fresh"|"orbit"|"refine"="fresh")=>{
+    const frame=output.getCurrentTexture();
+    if(!history||history.width!==frame.width||history.height!==frame.height){
+      history?.destroy();
+      history=device.createTexture({format,size:[frame.width,frame.height],
+        usage:TEXTURE_BINDING|COPY_DST});
+      count=0;
+    }
+    const sample=mode==="refine"?count:mode==="orbit"&&count>0?16:0;
+    if(mode!=="refine")count=0;
     const bind=device.createBindGroup({layout,entries:[
-      {binding:0,resource:input.getCurrentTexture().createView()},{binding:1,resource:sampler}]});
+      {binding:0,resource:input.getCurrentTexture().createView()},{binding:1,resource:sampler},
+      {binding:2,resource:history.createView()}]});
     const encoder=device.createCommandEncoder();
-    const pass=encoder.beginRenderPass({colorAttachments:[{view:output.getCurrentTexture().createView(),
+    const pass=encoder.beginRenderPass({colorAttachments:[{view:frame.createView(),
       loadOp:"clear",storeOp:"store"}]});
-    pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.draw(3);pass.end();
+    pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.draw(3,1,0,sample);pass.end();
+    encoder.copyTextureToTexture({texture:frame},{texture:history},[frame.width,frame.height]);
+    count=Math.min(count+1,8);
     device.queue.submit([encoder.finish()]);
   };
 }
 
-// Keep the exact well mask when changing material. The jeweller's lathe
+// Keep the jacket UVs when changing material. The jeweller's lathe
 // leaves faint circumferential marks instead of lengthwise wood fibres.
 export function turnedMetal(texture:T.DataTexture){
   const {width,height,data}=texture.image;
-  if(!data)throw Error("Missing clarinet surface mask");
+  if(!data)throw Error("Missing clarinet grain texture");
   const rgba=new Uint8Array(width*height*4);
   for(let j=0,k=0;j<height;j++){
     const tone=Math.round(226+4*Math.sin(j*2.3)+3*Math.sin(j*.94));
@@ -141,7 +178,7 @@ export function polish(jacket:T.MeshStandardMaterial,posts:T.Vector3[],start:num
   // Standard.copy replaces defines. Preserve Three's physical shader on
   // the WebGL path as well as the clearcoat binding in FrankenThreeD.
   lacquer.defines={STANDARD:"",PHYSICAL:""};
-  lacquer.clearcoat=.32;lacquer.clearcoatRoughness=.16;
+  lacquer.clearcoat=.32;lacquer.clearcoatRoughness=.205;
   lacquer.specularIntensity=.44;
   lacquer.envMapIntensity=.54;
   lacquer.normalMap=wrap(rgb);lacquer.aoMap=lacquer.roughnessMap=wrap(rough);
@@ -155,7 +192,7 @@ export function engraving(group:T.Group,p:Geometry,tip:number,bell:number,flare:
   const shift=p.barrelSpan*1000-28.9;
   // Fine rolled wire on the bell face. Seat the back of each bead in
   // the end grain and leave the measured bore opening unobstructed.
-  for(const r of [34.85,33.97,29.1]){
+  for(const r of [34.75,33.97,29.1]){
     warm.push(new T.TorusGeometry(r,r>34?.29:.105,12,224).rotateY(Math.PI/2).translate(bell-.035,0,0));
   }
   // A pair of chased laurel sprays. Trace every point on the same turned
@@ -187,8 +224,8 @@ export function engraving(group:T.Group,p:Geometry,tip:number,bell:number,flare:
       warm.push(new T.TorusGeometry(r+.055,.105,10,192).rotateY(Math.PI/2).translate(x+sign*width*.235,0,0));
     }
     const count=x>bell-3?72:36;
-    const path=Array.from({length:count*6},(_,i)=>{
-      const a=Math.PI*i/(3*count);
+    const path=Array.from({length:count*12},(_,i)=>{
+      const a=Math.PI*i/(6*count);
       return new T.Vector3(x+.32*Math.sin(count*a),(r+.055)*Math.sin(a),(r+.055)*Math.cos(a));
     });
     silver.push(new T.TubeGeometry(new T.CatmullRomCurve3(path,true),path.length,.10,8,true));

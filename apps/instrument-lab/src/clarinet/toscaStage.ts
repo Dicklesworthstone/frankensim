@@ -14,7 +14,8 @@ type Cinematic = {
   backend:{device:GPUDevice};
   waitForGPU():Promise<void>;
   info:{f3d:{idle?:{reason:string;converged:boolean;samples:number};
-    visualPreset?:{name:string;agxLook:string;internalReversedZ:boolean;gi?:{state:string}};
+    visualPreset?:{name:string;agxLook:string;internalReversedZ:boolean;gi?:{state:string};
+      specularAA?:string;continuousLaw?:{mode:string}};
     sessionDiagnostics?:{renderer?:{visualPasses:number;renderScale:number;dofActive:boolean;
       bentNormalActive:boolean;mrtFallbackReason:string|null;visualPipelineKind:string}}}};
 
@@ -61,49 +62,6 @@ function lights() {
   return env;
 }
 
-// The live instrument trims the jacket in a GLSL hook. Bake those same
-// well outlines into the lathe UVs for the WebGPU material path.
-function openings(model:ReturnType<typeof instrument>, p:Geometry) {
-  const jacket=model.jacket, grain=(jacket.map!.image as {data:Uint8Array}).data;
-  const w=512,h=4096,rgba=new Uint8Array(w*h*4);
-  model.group.traverse(o=>{
-    if(!(o instanceof T.Mesh) || o.material!==jacket) return;
-    const {position,uv}=o.geometry.attributes;
-    const end=position.getX(position.count-1), start=position.getX(0);
-    for(let k=0;k<uv.count;k++) uv.setY(k,(position.getX(k)-start)/(end-start));
-    const angles=Array.from({length:w},(_,i)=>-2*Math.PI*(i+.5)/w);
-    for(let j=0;j<h;j++) {
-      const x=start+(j+.5)*(end-start)/h;
-      let k=1;
-      while(position.getX(k)<x) k++;
-      const u=(x-position.getX(k-1))/(position.getX(k)-position.getX(k-1));
-      const radius=T.MathUtils.lerp(position.getZ(k-1),position.getZ(k),u);
-      const holes=p.holes.filter(q=>Math.abs(x-(q.x-p.barrel)*1000)<12);
-      // Most rows are unperforated. Copy the grain in one span and
-      // test only actual wells. cos>0 selects the near side of the tube.
-      const src=(j>>6)*w*4;
-      rgba.set(grain.subarray(src,src+4*w),j*w*4);
-      for(const q of holes){
-        const dx=x-(q.x-p.barrel)*1000;
-        const size=Math.max((q.radius+p.rim)*1000+1,q.pad*1000+1.15)-.08;
-        if(Math.abs(dx)>=size)continue;
-        const half=Math.asin(Math.min(1,Math.sqrt(size*size-dx*dx)/radius));
-        for(let i=0;i<w;i++){
-          const delta=angles[i]!-q.azimuth;
-          if(Math.abs(delta-2*Math.PI*Math.round(delta/(2*Math.PI)))<half)
-            rgba[(j*w+i)*4+3]=0;
-        }
-      }
-    }
-  });
-  const map=new T.DataTexture(rgba,w,h);
-  map.magFilter=T.LinearFilter;
-  map.minFilter=T.LinearMipmapLinearFilter;
-  map.generateMipmaps=map.needsUpdate=true;
-  jacket.map=jacket.roughnessMap=map;
-  jacket.alphaTest=.5;
-  jacket.onBeforeCompile=T.Material.prototype.onBeforeCompile;
-}
 
 export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|"section"|"tip"|"flow"|"history",i:number)=>void) {
   const viewport=document.getElementById("viewport")!, label=document.getElementById("renderer")!;
@@ -112,6 +70,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   const scene=new T.Scene(), pivot=new T.Group(), camera=new T.PerspectiveCamera(29,1,.2,6);
   theatre();
   const model=instrument(profile);
+  const bright=new Set<T.MeshStandardMaterial>();
   model.group.traverse(mesh=>{
     // Very little of the house light reaches the interior through the
     // small distal opening. Approximate its visible solid angle along
@@ -131,15 +90,15 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     if(mesh instanceof T.Mesh && mesh.material instanceof T.MeshStandardMaterial){
       mesh.castShadow=mesh.receiveShadow=true;
       if(mesh.material.metalness>.9){
-        mesh.material.roughness=Math.max(.17,mesh.material.roughness);
+        mesh.material.roughness=Math.max(.195,mesh.material.roughness);
+        if(mesh.material.roughness<.23)bright.add(mesh.material);
         mesh.material.color.setHex(mesh.material.roughness>.23?0x8c969f:0xe8e7e3);
       }
     }
   });
-  model.jacket.color.setHex(0x0d0807);
+  model.jacket.color.setHex(0x1c1110);
   model.jacket.roughness=.38;
   model.jacket.metalness=.035;
-  openings(model,profile);
   const body=polish(model.jacket,model.postsOnBody,-1000*profile.socket,model.bell);
   model.group.traverse(o=>{
     if(o instanceof T.Mesh && o.material===model.jacket)o.material=body;
@@ -147,7 +106,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   const extra=new T.Group();
   engraving(extra,profile,model.tip,model.bell,model.flare);
   model.group.add(extra);
-  // Keep texture, alpha-test and vertex layouts constant across materials.
+  // Keep texture and vertex layouts constant across materials.
   // Both the intact jacket and the section have wood textures.
   const finishes=new Map<T.MeshStandardMaterial,[T.Color,number,number]>();
   const timber=new Map<T.MeshStandardMaterial,{grain:T.DataTexture;rough:T.Texture;gold?:T.DataTexture}>();
@@ -231,11 +190,12 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   let surface:Surface|undefined;
   let pendingPin:string|undefined;
   const isSurface=()=>view==="wave"||view==="history";
-  scene.add(pivot,new T.HemisphereLight(0xd3e6ff,0x672833,.045));
-  scene.environment=lights();
-  scene.environmentIntensity=.4;
-  scene.environmentRotation.y=.62;
-  for(const [x,y,z,c,p] of [[-2,5.15,1.95,0xffebd4,4.2],[1,3,-3,0xffb16d,1.9],[1,-1,2,0x97c5ff,.38],[-3,-1,-3,0x98c9ff,1.45]] as const){
+  // FrankenThreeD's softbox stays on the fixed cinematic path. A Three
+  // panorama selects native node materials, bypassing the cascades and
+  // deferred indirect lighting. Use the hand-lit panorama on WebGL.
+  scene.add(pivot,new T.HemisphereLight(0xd3e6ff,0x854431,.13));
+  for(const [x,y,z,c,p] of [[-2,4.6,2.65,0xffead6,3.7],[1,3,-3,0xffb66d,2.8],
+    [1,-1,2,0x97c5ff,.54],[-3,-1,-3,0x9dcaff,2.3],[.35,-3.5,-1.3,0x80bbff,1.1]] as const){
     const light=new T.DirectionalLight(c,p);
     light.position.set(x,y,z).multiplyScalar(.17);scene.add(light);
     if(x===-2){
@@ -243,11 +203,11 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       light.shadow.mapSize.set(2048,2048);
       Object.assign(light.shadow.camera,{left:-.4,right:.4,top:.4,bottom:-.4,near:.001,far:1.7});
       light.shadow.camera.updateProjectionMatrix();
-      light.shadow.bias=-.00006;light.shadow.normalBias=.00013;light.shadow.radius=3;
+      light.shadow.bias=-.00008;light.shadow.normalBias=.00024;light.shadow.radius=4;
     }
   }
   let target:Cinematic|T.WebGLRenderer, canvas:HTMLCanvasElement;
-  let present:(()=>void)|undefined, density=0, rasterWidth=0;
+  let present:ReturnType<typeof film>|undefined, density=0, rasterWidth=0;
   const container=document.querySelector<HTMLElement>(".stage")!;
   let view="body", yaw=0, roll=0, zoom=1, pan=0, rise=0, w=0,h=0, dirty=true;
   const clamp=T.MathUtils.clamp;
@@ -255,7 +215,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   let slant=0,source=true,arrows=true;
   const reset=()=>{
     yaw=view==="body"?(detail==="bell"?-.91:detail==="head"?-.24:-.53):view==="keys"?-.32:0;
-    roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-1.42:0;
+    roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-.78:0;
     if(isSurface()){yaw=view==="wave"?slant:-.21;roll=view==="wave"?-.89:-.38;}
     if(view==="flow"){yaw=-.33;roll=1.12;}
     if(view==="tip"){yaw=-.19;roll=-.34;}
@@ -273,7 +233,12 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   };
   function select(next:string,index:number,tap:number,position:string,labels:boolean,angle:number,showSource:boolean,showArrows:boolean){
     const changed=view!==next || focusKey!==index || detail!==position;
-    if(view!==next){revision++;surface=undefined;pendingPin=undefined;}
+    if(changed){
+      revision++;
+      surface=undefined;pendingPin=undefined;
+      canvas.style.visibility="hidden";
+      container.classList.remove("lit");
+    }
     if(angle!==slant && next==="wave")yaw=angle;
     slant=angle;source=showSource;arrows=showArrows;
     view=next; focusKey=index; station=tap;detail=position;overlays=labels;
@@ -362,7 +327,11 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     label.textContent="WebGPU unavailable · WebGL 2";
     try {
       const web=new T.WebGLRenderer(fresh());
-      web.toneMapping=T.ACESFilmicToneMapping;
+      scene.environment=lights();
+      scene.environmentIntensity=.44;
+      scene.environmentRotation.y=.62;
+      web.toneMapping=T.AgXToneMapping;
+      web.toneMappingExposure=1.15;
       canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();label.textContent="Waiting for graphics…";});
       canvas.addEventListener("webglcontextrestored",()=>{
         label.textContent="WebGPU unavailable · WebGL 2";dirty=true;wake();
@@ -381,7 +350,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",
       dof:{focusDistance:1.2,fStop:14,focalLengthMm:40,maxCocPx:2},
       renderScale:1,
-      agxLook:"punchy",autoIbl:"none",maxDraws:512,idleRefine:true,idleMaxSamples:16,
+      agxLook:"punchy",autoIbl:"studio-softbox",maxDraws:512,idleRefine:true,idleMaxSamples:16,
     });
     const options=fresh();
     const source=document.createElement("canvas");
@@ -532,7 +501,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     g.fillText((outlet===24?"Bell":"Hole "+(outlet+1))+"  "+(largest>0?"+":"")+largest.toFixed(0)+" mL/s",x,y+4);
   }
   let retry=false,busy=false,last:Float32Array|undefined,rendered:Float32Array|undefined;
-  let pixels=0;
+  let pixels=0,pose:{yaw:number;roll:number;span:number;pan:number;rise:number;generation:number}|undefined;
   function motion(row:Float32Array){
     if(isSurface() || view==="flow" || !rendered || view==="tip" || view==="section")return true;
     for(let j=0;j<24;j++)if(row[KEYS+j]!==rendered[KEYS+j])return true;
@@ -551,28 +520,29 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     if(!p||!d)return;
     const raw=[p.name,p.agxLook,d.visualPipelineKind,d.visualPasses+" passes",
       Math.round(100*d.renderScale)+"% scale",p.internalReversedZ?"reversed Z":"",
+      p.continuousLaw?.mode,p.specularAA==="kaplanyan-hill"?"specular AA":"",
       d.bentNormalActive?"bent normals":"",
       d.dofActive?"lens blur":"",p.gi?"GI "+p.gi.state:"",idle?.reason].filter(Boolean).join(" · ");
     if(label.title!==raw)label.title=raw;
   }
-  function settle(device:Cinematic,budget=16){
+  function settle(device:Cinematic,budget=active?3:16,delay=active?70:120){
     window.clearTimeout(timer);
-    if(active||!budget||device.info.f3d.idle?.converged)return;
+    if(!budget||device.info.f3d.idle?.converged)return;
     const token=revision;
     timer=window.setTimeout(async()=>{
-      if(busy||dirty||active||device!==target||token!==revision||document.hidden||viewport.hidden)return;
+      if(busy||dirty||device!==target||token!==revision||document.hidden||viewport.hidden)return;
       busy=true;
       try{
         await device.renderAsync(scene,camera);
-        if(device===target && token===revision && !dirty)present?.();
+        if(device===target && token===revision && !dirty)present?.("refine");
         await device.waitForGPU();
         if(device===target && token===revision){
           report(device);
-          settle(device,budget-1);
+          settle(device,budget-1,16);
         }
       }catch(e){if(target===device)fallback(e);}
       finally{busy=false;if(retry){retry=false;wake();}}
-    },budget===16?140:16);
+    },delay);
   }
   const draw=async (row:Float32Array,playing=false,next?:Surface)=>{
     if(busy){retry=true;return;}
@@ -591,11 +561,12 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         w=viewport.clientWidth;h=viewport.clientHeight;
         if(!w||!h)return;
         density=devicePixelRatio;
+        pose=undefined;
         // Coverage stays the same throughout playback. Bound the complete
         // Cinematic HDR stack by area and by its longest texture dimension.
         const screen=clamp(density,1,4);
         const budget=w<610?3200000:5200000;
-        const ratio=Math.min(present?Math.max(3,2*screen):Math.max(2,screen),
+        const ratio=Math.min(present?Math.max(3,2.25*screen):2*screen,
           Math.sqrt(budget/(w*h)),4096/Math.max(w,h));
         const output=Math.min(screen,ratio);
         if(present){
@@ -627,10 +598,18 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       pivot.rotation.set(roll,yaw,tilt,"ZYX");
       camera.aspect=w/h;
       camera.position.z=distance*.001;
+      // Fit the shadow cascades and depth reconstruction to the scene.
+      // Include off-centre geometry even when looking down the bore.
+      const reach=view==="wave"?1.26:view==="history"?.54:whole?.52:.78;
+      camera.near=Math.max(.15,camera.position.z-reach);
+      camera.far=camera.position.z+reach;
       camera.zoom=2*distance*Math.tan(29*Math.PI/360)*camera.aspect/span;
       camera.updateProjectionMatrix();
       inlay.visible=extra.visible=view!=="section";
       pixels=rasterWidth/span;
+      // Broaden reflections on subpixel wires, restoring polish in macro.
+      const spread=.085*(1-clamp((w/span-1)/5,0,1));
+      for(const m of bright)m.roughness=(m.metalness===.96?.17:.195)+spread;
       if(next){
         pivot.position.y+=view==="history"?.023:.016*span*.001;
         if(next.kind==="wave"){
@@ -651,19 +630,26 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       }
       drawVectors(view,row,station,whole?Math.min(1,span*h/w/340):1,arrows);
       surface=next;
-      rendered=row;
-      flows(row);
       if("renderAsync" in target){
+        // A roll moves the rim, a yaw can move the entire length. Only
+        // reuse colour for a fraction of a pixel on a rigid instrument.
+        const orbit=pose && pose.generation===generation && pose.span===span &&
+          pan===pose.pan && rise===pose.rise && !motion(row) &&
+          (Math.abs(roll-pose.roll)*40+Math.abs(yaw-pose.yaw)*720)*canvas.width/span<.54;
+        const drawn={yaw,roll,span,pan,rise,generation};
         const device=target;
         await device.renderAsync(scene,camera);
         if(device===target && generation===revision){
-          present?.();
+          present?.(orbit?"orbit":"fresh");
+          pose=drawn;
           label.textContent="FrankenThreeD · WebGPU";
           report(device);
           settle(device);
         }
       }else target.render(scene,camera);
       if(revision===generation){
+        rendered=row;
+        flows(row);
         canvas.style.visibility="";
         container.classList.add("lit");
       }

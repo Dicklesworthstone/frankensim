@@ -50,6 +50,11 @@ try {
       assert.deepEqual([frame.width,frame.height],[frame.w,frame.h]); // DPR 1
       assert.match(frame.details,/100% scale/);
       assert.match(frame.details,/reversed Z/);
+      // A native material can silently bypass cinematic jitter and the
+      // shadow cascades even when the named preset stays the same.
+      assert.match(frame.details,/studio-softbox/);
+      assert.match(frame.details,/specular AA/);
+      assert.doesNotMatch(frame.details,/node-frame/);
     }else assert.match(frame.backend,/WebGL 2/);
     console.log(engine,frame.backend,frame.width,frame.height);
     if(seek){

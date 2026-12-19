@@ -65,6 +65,29 @@ export function theatre(){
     }
   }
   g.filter="blur(6px)";g.drawImage(canvas,0,0);g.filter="none";
+  // Defocused pairs of lamps in the side boxes. Keep the central aisle
+  // dark so the highlights on the instrument stay distinct as it turns.
+  g.save();
+  g.globalCompositeOperation="screen";
+  for(const side of [-1,1])for(let row=0;row<3;row++){
+    for(let i=0;i<6;i++){
+      const u=i/6, x=w/2+side*(289+u*744);
+      const y=113+row*221-(2.25-row*.6)*u*u*101+side*24;
+      const r=(8+17*u+row*2)*(side<0?.87:1);
+      for(const k of [-1,1]){
+        const lamp=x+k*r*1.27;
+        const hue=g.createRadialGradient(lamp,y,0,lamp,y,3.2*r);
+        hue.addColorStop(0,"#ffcd76");
+        hue.addColorStop(.26,"#ffb251");
+        hue.addColorStop(.31,"#ffe6ab");
+        hue.addColorStop(.34,"#ff79264c");
+        hue.addColorStop(1,"#e3450700");
+        g.globalAlpha=(.24+.49*u)*(row===1?.71:1);
+        g.fillStyle=hue;g.fillRect(lamp-4*r,y-4*r,8*r,8*r);
+      }
+    }
+  }
+  g.restore();
   const wash=g.createRadialGradient(.52*w,.4*h,25,.5*w,.48*h,w*.55);
   wash.addColorStop(0,"#19172542");wash.addColorStop(.7,"#0e11196a");wash.addColorStop(1,"#0c0913e8");
   g.fillStyle=wash;g.fillRect(0,0,w,h);

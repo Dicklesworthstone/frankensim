@@ -57,10 +57,20 @@ class Parts {
   rod(a:T.Vector3,b:T.Vector3,r:number,mat:T.Material=silver,r2=r) {
     this.overview?.rod(a,b,r,mat,r2);
     const v=b.clone().sub(a);
-    const sides=Math.max(r,r2)>2?48:24;
+    const sides=Math.max(r,r2)>2?64:36;
     const g=new T.CylinderGeometry(r2,r,v.length(),this.detail==="small"?sides/2:sides);
     g.applyQuaternion(new T.Quaternion().setFromUnitVectors(up,v.normalize()));
     this.put(mat,g.translate((a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2));
+  }
+  // A hollow journal with rolled edges, in place of solid end caps
+  // intersecting the axle. Both resolutions share the same profile.
+  sleeve(){
+    this.overview?.sleeve();
+    const profile=[[1.22,-3.9],[1.63,-3.9],[1.78,-3.85],[1.87,-3.71],
+      [1.87,-3.24],[1.78,-3.14],[1.78,-3.02],[1.87,-2.92]];
+    const path=profile.concat(profile.slice().reverse().map(([r,x])=>[r!,-x!]));
+    const g=new T.LatheGeometry(path.map(([r,x])=>new T.Vector2(r,x)),this.detail==="small"?24:56);
+    this.put(silver,g.rotateZ(-Math.PI/2));
   }
   ball(p:T.Vector3,r:number,mat:T.Material=silver,sx=1,sy=1,sz=1) {
     this.overview?.ball(p,r,mat,sx,sy,sz);
@@ -110,15 +120,27 @@ class Parts {
 }
 
 // Cross-sectional loft for the non-circular beak and clamped cane blade.
-function loft(n:number,m:number,section:(i:number,j:number)=>T.Vector3) {
+function loft(n:number,m:number,section:(i:number,j:number)=>T.Vector3,blade=false) {
   const values:number[]=[],indices:number[]=[];
   for(let i=0;i<=n;i++) for(let j=0;j<m;j++) {
     const p=section(i,j);
     values.push(p.x,p.y,p.z);
     const a=i*m+j,b=i*m+(j+1)%m;
-    if(i<n) indices.push(a,b,a+m,a+m,b,b+m);
+    // The fixed heel rests flush on the table. Only the table owns that
+    // face. Keep both edges of the blade and all moving contact stations.
+    if(i<n && !(blade && i>=68 && j<16))indices.push(a,b,a+m,a+m,b,b+m);
   }
-  for(let j=1;j<m-1;j++) indices.push(0,j+1,j,n*m,n*m+j,n*m+j+1);
+  for(const offset of [0,n*m]){
+    // A fan from the first vertex folds across the concave throat.
+    // Triangulate in the end plane, keeping the slot open.
+    const loop=Array.from({length:m},(_,j)=>{
+      const k=3*(offset+j);
+      return new T.Vector2(values[k+1],values[k+2]);
+    });
+    const reverse=T.ShapeUtils.isClockWise(loop)!==(offset===0);
+    for(const [a,b,c] of T.ShapeUtils.triangulateShape(loop,[]))
+      indices.push(offset+a!,offset+(reverse?c!:b!),offset+(reverse?b!:c!));
+  }
   const g=new T.BufferGeometry();
   g.setAttribute("position",new T.Float32BufferAttribute(values,3));
   g.setIndex(indices);
@@ -190,8 +212,8 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
     const across=(j<=16?j:33-j)-8;
     const depth=j<17?0:thickness[Math.abs(across)]!;
     return vec(x0+1000*x,-8.3+1000*(lay-depth),1000*radius*across/8);
-  });
-  const base=reed.getAttribute("position");
+  },true);
+  const base=reed.getAttribute("position") as T.BufferAttribute;
   const reference=new Float32Array(base.array);
   const index=reed.getIndex()!.array, normal=reed.getAttribute("normal");
   // The reed loft has packed Float32 triples and three distinct indices per
@@ -247,6 +269,16 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
     }
   }
   const blade=new T.Mesh(reed,finishes[profile.bladeFinish]);
+  // Cutting away the near half of the table exposes the top of the
+  // clamped heel. Restore only that half, only in the cutaway.
+  if(windowed){
+    const heel=new T.PlaneGeometry(1,1,8,slices.length-69);
+    const pos=heel.getAttribute("position") as T.BufferAttribute;
+    for(let i=68;i<slices.length;i++)for(let j=0;j<=8;j++)
+      pos.copyAt((i-68)*9+j,base,i*34+8+j);
+    heel.computeVertexNormals();
+    chamber.add(new T.Mesh(heel,blade.material));
+  }
   const trim=new Parts();
   for(const x of [68.5,70.2])trim.ring(vec(x0+x),axis,13.1,.32,brass);
   cap.add(trim.group());
@@ -272,9 +304,81 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
 const axle=[.14,-.14,.14,-.14,1.21,1.21,-2.3,1.21,1.21,-2,-1,-2,2.55,1.02,1.02,1.02,-2,2.55,1.02,2.55,-1.04,-2,-2,2.55];
 const coupled=new Map([[5,9],[6,9],[8,9],[14,15],[16,19]]);
 
-// Trim the revolved skin in object coordinates. Each timber seat slopes
-// back to the actual local body radius. The black chimney lining ends
-// at the bore, so the lower cups can close below the nominal outer skin.
+// Cut a rectangular patch around each well in the turned body, then join
+// its perimeter to the actual outer loop of the seat. Both meshes use the
+// very same Float32 positions. No alpha test, hidden disk or depth bias.
+const facets=96;
+function drilled(outer:number[][],wells:{x:number;a:number;edge:number;lip:T.BufferAttribute}[]){
+  const tau=2*Math.PI, turns=224, step=tau/turns, seam=-4.1;
+  const start=outer[0]![0]!,length=outer.at(-1)![0]!-start;
+  const cuts=new Set<number>();
+  for(const {x,edge} of wells){
+    const d=edge+.66,n=Math.ceil(d/2.7);
+    for(let i=-n;i<=n;i++)cuts.add(x+d*(i/n));
+  }
+  const stations=outer.map(([x,r])=>new T.Vector2(r,x));
+  for(const x of cuts){
+    const k=outer.findIndex(p=>p[0]!>=x),l=outer[k-1]!,r=outer[k]!;
+    if(x!==r[0])stations.push(new T.Vector2(T.MathUtils.lerp(l[1]!,r[1]!,
+      (x-l[0]!)/(r[0]!-l[0]!)),x));
+  }
+  stations.sort((a,b)=>a.y-b.y);
+  const count=stations.length;
+  const g=new T.LatheGeometry(stations,turns,seam).rotateZ(-Math.PI/2);
+  const p=g.getAttribute("position"),n=g.getAttribute("normal"),uv=g.getAttribute("uv");
+  for(let i=0;i<p.count;i++)uv.setXY(i,seam/tau+uv.getX(i),(p.getX(i)-start)/length);
+  const vertices=Array.from(p.array),normals=Array.from(n.array),coords=Array.from(uv.array);
+  const skip=new Uint8Array(p.count),faces:number[]=[];
+  for(const {x,a,edge,lip} of wells){
+    const half=edge+.66;
+    const left=stations.findIndex(s=>s.y===x-half),right=stations.findIndex(s=>s.y===x+half);
+    const radius=Math.min(...stations.slice(left,right+1).map(s=>s.x));
+    const angle=Math.asin(half/radius);
+    const lo=Math.floor((-a-angle-seam)/step),hi=Math.ceil((-a+angle-seam)/step);
+    const perimeter:{index:number;angle:number}[]=[];
+    for(let i=lo;i<=hi;i++)for(let j=left;j<=right;j++){
+      const index=i*count+j;
+      if(i<hi && j<right)skip[index]=1;
+      if(i===lo||i===hi||j===left||j===right){
+        const u=p.getX(index)-x,v=p.getY(index)*Math.cos(a)-p.getZ(index)*Math.sin(a);
+        perimeter.push({index,angle:(Math.atan2(v,u)+tau)%tau});
+      }
+    }
+    perimeter.sort((a,b)=>a.angle-b.angle);
+    const first=vertices.length/3,segments=facets;
+    for(let i=lip.count-segments-1;i<lip.count-1;i++){
+      const u=lip.getX(i),y=lip.getY(i),z=lip.getZ(i),r=Math.hypot(y,z);
+      const k=outer.findIndex(s=>s[0]!>u),l=outer[k-1]!,b=outer[k]!;
+      const slope=(b[1]!-l[1]!)/(b[0]!-l[0]!),norm=1/Math.hypot(1,slope);
+      const phi=-a-Math.asin((y*Math.cos(a)-z*Math.sin(a))/r);
+      vertices.push(u,y,z);
+      normals.push(-slope*norm,y*norm/r,z*norm/r);
+      coords.push(phi/tau,(u-start)/length);
+    }
+    // Walk both loops counterclockwise in the tangent plane. Advancing
+    // the nearer midpoint keeps the triangles short around each corner.
+    const m=perimeter.length;
+    const outside=(i:number)=>perimeter[i%m]!.index;
+    const theta=(i:number)=>perimeter[i%m]!.angle+(i>=m?tau:0);
+    for(let i=0,j=0;i<m||j<segments;){
+      const inner=first+j%segments;
+      if(j===segments||i<m&&(theta(i)+theta(i+1))*.5 < (j+.5)*tau/segments){
+        faces.push(inner,outside(i),outside(i+1));i++;
+      }else{
+        faces.push(inner,outside(i),first+(j+1)%segments);j++;
+      }
+    }
+  }
+  for(let i=0;i<turns;i++)for(let j=0;j<count-1;j++){
+    const k=i*count+j;
+    if(!skip[k])faces.push(k,k+count,k+1,k+count+1,k+1,k+count);
+  }
+  g.setAttribute("position",new T.Float32BufferAttribute(vertices,3));
+  g.setAttribute("normal",new T.Float32BufferAttribute(normals,3));
+  g.setAttribute("uv",new T.Float32BufferAttribute(coords,2));
+  g.setIndex(faces);
+  return g;
+}
 function seats(profile:Geometry,outer:number[][],parts:Parts) {
   const jacket=wood.clone();
   const wells=profile.holes.map((h,i)=>{
@@ -284,43 +388,40 @@ function seats(profile:Geometry,outer:number[][],parts:Parts) {
     const p=radial(x,top,a);
     const cut=h.cut*1000;
     const recess=.12;
-    const wall=new T.CylinderGeometry(r,r,depth-cut-recess,80,1,true);
+    const wall=new T.CylinderGeometry(r,r,depth-cut-recess,facets,1,true);
     parts.put(i===23?satin:black,wall.rotateX(Math.PI/2).translate(0,0,(cut-depth-recess)/2).rotateX(-a).translate(p.x,p.y,p.z));
     if(cut) {
-      const cone=new T.CylinderGeometry(r,h.inlet*1000,cut,80,1,true);
+      const cone=new T.CylinderGeometry(r,h.inlet*1000,cut,facets,1,true);
       parts.put(black,cone.rotateX(Math.PI/2).translate(0,0,cut/2-depth).rotateX(-a).translate(p.x,p.y,p.z));
     }
     // The closed pad owns the contact plane. Recess the seat below it
     // and let the rounded sealing bead meet the pad along a single ring.
     const seat=top-recess;
-    parts.put(ebonite,new T.RingGeometry(r,rim,80).translate(0,0,-recess).rotateX(-a).translate(p.x,p.y,p.z));
-    const relief=new T.RingGeometry(rim,edge,80);
+    parts.put(ebonite,new T.RingGeometry(r,rim,facets).translate(0,0,-recess).rotateX(-a).translate(p.x,p.y,p.z));
+    // A recessed pad needs a cylindrical pocket right out to the rolled
+    // edge of its cup. A straight cone from the seal intersects the pad.
+    // Raised chimneys instead curve outwards from a narrow throat.
+    const relief=new T.RingGeometry(rim,edge,facets,8);
     const pos=relief.getAttribute("position");
-    for(let j=0;j<pos.count;j++){
-      const u=pos.getX(j),v=pos.getY(j);
-      if(Math.hypot(u,v)<edge-.1)continue;
-      const k=outer.findIndex(pair=>pair[0]!>x+u);
+    for(let i=0;i<=facets;i++){
+      const theta=2*Math.PI*i/facets,u=Math.cos(theta),v=Math.sin(theta);
+      const k=outer.findIndex(pair=>pair[0]!>x+u*edge);
       const l=outer[k-1]!,b=outer[k]!;
-      const radius=l[1]!+(b[1]!-l[1]!)*(x+u-l[0]!)/(b[0]!-l[0]!);
-      pos.setZ(j,Math.sqrt(radius*radius-v*v)-seat);
+      const radius=T.MathUtils.lerp(l[1]!,b[1]!,(x+edge*u-l[0]!)/(b[0]!-l[0]!));
+      const rise=Math.sqrt(radius*radius-edge*edge*v*v)-seat;
+      const pocket=rise>0?Math.max(rim,h.pad*1000+.70):rim;
+      for(let j=1;j<=8;j++){
+        const t=j/8;
+        const d=rise>0?pocket+(edge-pocket)*t:rim+(edge-rim)*(.32*t+.68*t*t);
+        const z=rise*(rise>0?t*t*(3-2*t):t*(1.48-.48*t));
+        pos.setXYZ(j*(facets+1)+i,d*u,d*v,z);
+      }
     }
     relief.computeVertexNormals();
     parts.put(i===23?satin:ebonite,relief.translate(0,0,-recess).rotateX(-a).translate(p.x,p.y,p.z));
-    return new T.Vector4(x,Math.sin(a),Math.cos(a),edge-.08);
+    return {x,a,edge,lip:pos as T.BufferAttribute};
   });
-  jacket.onBeforeCompile=shader=>{
-    shader.uniforms.wells={value:wells};
-    shader.vertexShader="varying vec3 localTimber;\n"+shader.vertexShader.replace(
-      "#include <begin_vertex>","#include <begin_vertex>\nlocalTimber=position;");
-    shader.fragmentShader="varying vec3 localTimber;\nuniform vec4 wells["+wells.length+"];\n"+
-      shader.fragmentShader.replace("#include <clipping_planes_fragment>",`
-        for(int i=0;i<${wells.length};i++) {
-          vec4 hole=wells[i];
-          vec2 plane=vec2(localTimber.x-hole.x, dot(localTimber.yz,vec2(hole.z,-hole.y)));
-          if(dot(plane,plane)<hole.w*hole.w && dot(localTimber.yz,hole.yz)>0.) discard;
-        }`);
-  };
-  return jacket;
+  return {jacket,skin:drilled(outer,wells)};
 }
 
 function mechanism(profile:Geometry,hardware:Parts,extension:number) {
@@ -336,7 +437,13 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     [.14,337,460,[396]],[-.14,337,430,[387]],
   ] as const) {
     hardware.rod(rail(x0+extension,a),rail(x1+extension,a),1.18);
-    hardware.rod(radial(x0+extension+9,17.7,a+.11),radial(x1+extension-9,17.7,a+.11),.48,satin);
+    // Seat the spring wire in the end posts with two short angled returns.
+    const wire=(x:number)=>radial(x+extension,17.7,a+.11);
+    hardware.rod(wire(x0+3),wire(x1-3),.48,satin);
+    for(const [x,d] of [[x0,3],[x1,-3]] as const){
+      hardware.rod(radial(x+extension,17.7,a),wire(x+d),.48,satin);
+      hardware.ball(wire(x+d),.48,satin);
+    }
     for(const station of [x0,...posts,x1]){
       const x=station+extension;
       postsOnBody.push(radial(x,14.8,a));
@@ -371,7 +478,7 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     const arm=home.clone().add(vec(0,offset*(disk||r+0.9),0));
     part.rod(vec(),arm,1.45);
     // Adjacent sleeves on a common axle are as little as 8.5 mm apart.
-    part.rod(vec(-3.9),vec(3.9),1.87);
+    part.sleeve();
     if(!disk) {
       part.ring(home,front,r+1.35,1.04);
       part.ring(home,front,r+.43,.44,satin);
@@ -382,8 +489,15 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     const touch=[341,339,353,348,0,0,298,0,0,236,0,281,218,0,0,0,271,0,0,136,145,260,249,137][i]!;
     if(touch) {
       const key=vec(touch+extension-x, 6*offset,3);
-      part.rod(vec(0,0,0),vec(key.x,0,1),0.96);
-      part.rod(vec(key.x,0,1),key,1.38);
+      // Carry the long levers clear of the axle. A coaxial rod slowly
+      // emerging through its surface leaves a flashing hairline.
+      const elbow=vec(0,key.y,key.z).setLength(3.05);
+      const end=elbow.clone();end.x=key.x;
+      part.rod(vec(),elbow,1.08);
+      part.ball(elbow,1.08);
+      part.rod(elbow,end,.96);
+      part.ball(end,1.38);
+      part.rod(end,key,1.38);
       part.ball(key,3.7,silver,id===24 ? 3.4 : 1.92,1,.36);
     }
     const g=part.group();
@@ -452,8 +566,8 @@ export function instrument(profile:Geometry) {
   const endRadius=profile.pieces.at(-1)!.r1*1000;
   outer.push([bell-4,35.8],[bell-2,36.1],[bell-.55,35.85],[bell-.16,35.59],
     [bell-.03,35.3],[bell,34.9],[bell,endRadius+.5],[bell,endRadius]);
-  const jacket=seats(profile,outer,hardware);
-  shell.revolved(outer,jacket,224);
+  const {jacket,skin}=seats(profile,outer,hardware);
+  shell.put(jacket,skin);
   shell.revolved(inside.slice().reverse(),bore,224);
   half.revolved(outer,wood,112,Math.PI);
   half.revolved(inside.slice().reverse(),bore,112,Math.PI);
