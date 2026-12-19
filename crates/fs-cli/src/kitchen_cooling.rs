@@ -172,6 +172,50 @@ pub(crate) struct Face {
     pub(crate) wall_height_m: Option<f64>,
 }
 
+/// Maximum lateral-to-vertical first-mode Fourier conduction eigenvalue ratio
+/// `(H / W)^2 + (H / L)^2` for which the 1-D centre-column pan-cooling assumption
+/// remains within 25 % of 3-D diffusion (bead `frankensim-jm0o9.2.5`). Graded FPT
+/// 2 in and 3 in full pans sit at 0.038 and 0.085 (3 in half pans at 0.152), while
+/// deep 6 in pans (`>= 0.61`) and narrow 3 in sixth pans (`0.50`) exceed it and
+/// require the 3-D porous-3d hotel-pan model.
+pub const PAN_1D_MAX_LATERAL_CONDUCTION_RATIO: f64 = 0.25;
+
+/// Dimensionless first-mode lateral-to-vertical conduction ratio
+/// `(food_depth_m / width_m)^2 + (food_depth_m / length_m)^2` for a rectangular
+/// hotel pan of interior horizontal dimensions `width_m` x `length_m` filled to
+/// `food_depth_m` (derived from the 3-D rectangular diffusion eigenvalue
+/// `pi^2 (1/H^2 + 1/W^2 + 1/L^2)` relative to the 1-D slab `pi^2 / H^2`).
+#[must_use]
+pub fn pan_cooling_lateral_conduction_ratio(food_depth_m: f64, width_m: f64, length_m: f64) -> f64 {
+    let rw = food_depth_m / width_m;
+    let rl = food_depth_m / length_m;
+    rw * rw + rl * rl
+}
+
+fn pan_cooling_basis(containers: &[&Container], points: &[EnvelopePoint]) -> String {
+    let mut worst_ratio = 0.0_f64;
+    let mut worst_id: Option<&str> = None;
+    for c in containers {
+        let ratio = pan_cooling_lateral_conduction_ratio(
+            c.food_depth_m,
+            c.footprint_m[0],
+            c.footprint_m[1],
+        );
+        if ratio > worst_ratio {
+            worst_ratio = ratio;
+            worst_id = Some(c.id.as_str());
+        }
+    }
+    if worst_ratio > PAN_1D_MAX_LATERAL_CONDUCTION_RATIO {
+        let id = worst_id.unwrap_or("pan");
+        return format!(
+            "ungraded (outside 1-D pan-cooling centre-column envelope: {id} lateral conduction \
+             ratio (H/Lx)^2 + (H/Ly)^2 = {worst_ratio:.3} > {PAN_1D_MAX_LATERAL_CONDUCTION_RATIO:.2})"
+        );
+    }
+    basis_at_all("pan-cooling", COOLING_FAMILY, points)
+}
+
 impl Container {
     fn area_m2(&self) -> f64 {
         self.footprint_m[0] * self.footprint_m[1]
@@ -2186,9 +2230,8 @@ pub(crate) fn section(
             c.id
         ));
     }
-    // A run's grade is lent only when every pan in it sits inside a graded envelope.
-    let cooling_basis =
-        |points: &[EnvelopePoint]| basis_at_all("pan-cooling", COOLING_FAMILY, points);
+    // A run's grade is lent only when every pan in it satisfies the 1-D pan-cooling
+    // lateral-conduction bound and sits inside a graded envelope.
     let mut runs = Vec::new();
     let mut singles = Vec::new();
     let mut batch_rows = Vec::new();
@@ -2208,7 +2251,7 @@ pub(crate) fn section(
                         container: ci,
                         pans: 1,
                     };
-                    let basis = cooling_basis(&[m.envelope_point(c, &r.products[pi])]);
+                    let basis = pan_cooling_basis(&[c], &[m.envelope_point(c, &r.products[pi])]);
                     let run = run_device(&r, &site, d.air_speed_m_s, m, &[load], true, cx)?;
                     let pan = &run.pans[0];
                     let (mut row, ok) = load_fields(&r, pan);
@@ -2254,12 +2297,14 @@ pub(crate) fn section(
                 ));
                 continue;
             };
+            let containers: Vec<&Container> =
+                b.loads.iter().map(|l| &r.containers[l.container]).collect();
             let points: Vec<EnvelopePoint> = b
                 .loads
                 .iter()
                 .map(|l| m.envelope_point(&r.containers[l.container], &r.products[l.product]))
                 .collect();
-            let basis = cooling_basis(&points);
+            let basis = pan_cooling_basis(&containers, &points);
             let run = run_device(&r, &site, d.air_speed_m_s, m, &b.loads, true, cx)?;
             let mut all = true;
             let mut food_kg = 0.0;
@@ -2592,5 +2637,82 @@ mod tests {
         let p = pan_run(&r, one(0, 1), PanRun::warmest_k).expect("pan");
         assert!((p.center_k() - 347.04).abs() < 1.0e-9);
         assert_eq!(p.trace.len(), 1);
+    }
+
+    /// Bead `frankensim-jm0o9.2.5`: pan-cooling lateral-conduction physics axis
+    /// keeps graded 3 in full pans inside the FPT envelope while demoting narrow
+    /// 3 in sixth pans and deep 6 in half pans where 3-D lateral cooling breaks
+    /// the 1-D centre-column assumption.
+    #[test]
+    fn deep_or_narrow_pan_is_demoted_by_1d_lateral_conduction_ratio_while_graded_3in_pan_stays_inside()
+     {
+        let full_3in = pan("full-3in", 3.0, 4.0, false);
+        let r_full = pan_cooling_lateral_conduction_ratio(
+            full_3in.food_depth_m,
+            full_3in.footprint_m[0],
+            full_3in.footprint_m[1],
+        );
+        assert!(r_full < 0.10, "3 in full pan ratio {r_full}");
+
+        let mut sixth_3in = pan("sixth-3in", 3.0, 4.0, false);
+        sixth_3in.footprint_m = [0.152, 0.152];
+        let r_sixth = pan_cooling_lateral_conduction_ratio(
+            sixth_3in.food_depth_m,
+            sixth_3in.footprint_m[0],
+            sixth_3in.footprint_m[1],
+        );
+        assert!(
+            r_sixth > PAN_1D_MAX_LATERAL_CONDUCTION_RATIO,
+            "ratio {r_sixth}"
+        );
+
+        let mut half_6in = pan("half-6in", 6.0, 6.0, false);
+        half_6in.footprint_m = [0.254, 0.305];
+        let r_half6 = pan_cooling_lateral_conduction_ratio(
+            half_6in.food_depth_m,
+            half_6in.footprint_m[0],
+            half_6in.footprint_m[1],
+        );
+        assert!(
+            r_half6 > PAN_1D_MAX_LATERAL_CONDUCTION_RATIO,
+            "ratio {r_half6}"
+        );
+
+        let card = crate::kitchen_food::FoodCard::parse(
+            "sauce-marinara-tomato",
+            crate::kitchen_food::embedded_food_card("sauce-marinara-tomato").expect("marinara"),
+        )
+        .expect("parse marinara");
+        let prod = Product {
+            id: "marinara".to_owned(),
+            card,
+            family: ClosureFamily::PlantTissue,
+            n_cells: 16,
+            t0_k: 330.35,
+            rho_kg_m3: 1_060.0,
+        };
+        let walkin_pt = |c: &Container| {
+            EnvelopePoint::default()
+                .axis("product_depth_m", c.food_depth_m)
+                .axis("room_air_k", 277.05)
+                .category("medium", "walk_in_refrigerator")
+                .category("food_card", &prod.card.id)
+                .category("covered", "no")
+        };
+        let b_full = pan_cooling_basis(&[&full_3in], &[walkin_pt(&full_3in)]);
+        assert!(
+            b_full.starts_with("graded (fpt-2013-pan-cooling:"),
+            "3 in full pan must stay graded: {b_full}"
+        );
+        let b_sixth = pan_cooling_basis(&[&sixth_3in], &[walkin_pt(&sixth_3in)]);
+        assert!(
+            b_sixth.starts_with("ungraded (outside 1-D pan-cooling centre-column envelope:"),
+            "3 in sixth pan must be demoted by lateral ratio: {b_sixth}"
+        );
+        let b_half6 = pan_cooling_basis(&[&half_6in], &[walkin_pt(&half_6in)]);
+        assert!(
+            b_half6.starts_with("ungraded (outside 1-D pan-cooling centre-column envelope:"),
+            "6 in half pan must be demoted by lateral ratio: {b_half6}"
+        );
     }
 }

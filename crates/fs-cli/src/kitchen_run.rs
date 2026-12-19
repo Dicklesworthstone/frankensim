@@ -1188,6 +1188,8 @@ impl<'a> Screen<'a> {
             .collect();
         Some(Member {
             fixture_id: p.fx.fixture_id.clone(),
+            archetype_id: p.fx.archetype_id.clone(),
+            gas_fuel: p.fx.gas_header_id.is_some(),
             rect: [p.rect.x0, p.rect.y0, p.rect.x1, p.rect.y1],
             height_mm: p.fx.height_mm,
             rated_w: p.fx.rated_power_w,

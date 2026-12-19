@@ -86,7 +86,7 @@ use fs_ports::component::{Component, PortLayout, Proposal};
 use fs_qty::{Pressure, VolumetricFlowRate};
 use fs_scenario::kitchen::JsonValue;
 
-use crate::kitchen_appliance::{DayPhase, THERM_J};
+use crate::kitchen_appliance::{DayPhase, EnvelopePoint, THERM_J, basis_at_all};
 use crate::kitchen_ops::{OperatingMonth, Tariff, clock, req, str_in};
 use crate::kitchen_run::{
     CFM_TO_M3_S, LINE_GAP_MM, TOL_MM, field, num, num_in, obj_of, object, read_bounded_utf8,
@@ -124,9 +124,69 @@ pub fn capture_point_pct() -> f64 {
     100.0 * det::pow(2.0, -1.0 / k)
 }
 
-/// The capture flow's `basis`: the family's committed grades, then what the flow is (a
-/// plume-heat capture point, not a capture-and-containment rate) and how it is computed.
-fn basis_capture() -> String {
+/// Map a hood and the fixtures standing under it to its ASTM F1704 grade-envelope
+/// point (bead `frankensim-jm0o9.2.5`).
+fn hood_envelope_point(h: &HoodLine, sources: &[SourceRow]) -> EnvelopePoint {
+    let length_m = (h.rect[2] - h.rect[0]).max(h.rect[3] - h.rect[1]) / 1_000.0;
+    let total_input_w: f64 = h.members.iter().map(|m| m.rated_w).sum();
+    let hood_kind = if h.island {
+        "island canopy"
+    } else if h.makeup_air_fraction > 0.0 {
+        "makeup-air wall canopy"
+    } else {
+        "exhaust-only wall canopy"
+    };
+    let (appliance, fuel) = if h.members.len() == 1 && h.members[0].riders.is_empty() {
+        let m = &h.members[0];
+        let arch = m.archetype_id.to_ascii_lowercase();
+        let app = if arch.contains("hot_top") || arch.contains("hot-top") {
+            "hot_top"
+        } else if arch.contains("underfired") || arch.contains("charbroil") {
+            "underfired_broiler"
+        } else if arch.contains("fryer") {
+            "fryer"
+        } else if arch.contains("griddle") {
+            "griddle"
+        } else if arch.contains("oven") || arch.contains("combi") {
+            "oven"
+        } else {
+            "other"
+        };
+        let fuel = if m.gas_fuel { "gas" } else { "electric" };
+        (app, fuel)
+    } else {
+        let any_gas = h.members.iter().any(|m| m.gas_fuel);
+        let any_elec = h.members.iter().any(|m| !m.gas_fuel);
+        let fuel = match (any_gas, any_elec) {
+            (true, true) => "mixed",
+            (true, false) => "gas",
+            (false, true) => "electric",
+            (false, false) => "none",
+        };
+        ("multi_appliance_line", fuel)
+    };
+    let all_idle = !sources.is_empty()
+        && sources.iter().all(|s| {
+            s.idle_plume_w
+                .is_some_and(|idle| (s.peak_plume_w - idle).abs() <= 1.0e-6 * idle.max(1.0))
+        });
+    let state = if all_idle { "idle" } else { "cooking" };
+    EnvelopePoint::default()
+        .axis("appliance_input_w", total_input_w)
+        .axis("hood_length_m", length_m)
+        .axis("side_panel_fraction", h.side_panel_fraction.unwrap_or(0.0))
+        .axis("crossdraft_m_s", h.crossdraft_m_s.unwrap_or(0.0))
+        .category("appliance", appliance)
+        .category("fuel", fuel)
+        .category("hood", hood_kind)
+        .category("appliance_state", state)
+}
+
+/// The capture flow's `basis` at the given hood envelope points (bead
+/// `frankensim-jm0o9.2.5`): only hoods inside a declared F1704 reference envelope
+/// carry the F1704 grade text; multi-appliance lines, island canopies, side panels,
+/// and high crossdrafts demote to `ungraded`, followed by what the capture flow is.
+fn basis_capture_at(points: &[EnvelopePoint]) -> String {
     let (lo, hi) = MEASURED_CC_OVER_CAPTURE_FLOW;
     format!(
         "{}; the flow at {:.0} % plume-heat capture, not a capture-and-containment (no-spill) \
@@ -134,7 +194,7 @@ fn basis_capture() -> String {
          fs-airflow hood_plume flow at which the smooth capture efficiency reaches that share, \
          summed over the hood. Measured capture-and-containment flows of the three graded F1704 \
          appliances were {lo:.1} to {hi:.1} times this flow computed the same way",
-        crate::kitchen_appliance::basis_for("hood-capture", VENT_FAMILY),
+        basis_at_all("hood-capture", VENT_FAMILY, points),
         capture_point_pct()
     )
 }
@@ -159,6 +219,8 @@ pub(crate) enum Side {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Member {
     pub(crate) fixture_id: String,
+    pub(crate) archetype_id: String,
+    pub(crate) gas_fuel: bool,
     /// Footprint `[x_min, y_min, x_max, y_max]` [mm].
     pub(crate) rect: [f64; 4],
     pub(crate) height_mm: f64,
@@ -2214,6 +2276,7 @@ fn full(model: &Model<'_>, assign: &[usize], v: Variant, floor: &Floor) -> Resul
 #[allow(clippy::too_many_lines)]
 fn hood_json(
     line: &Line,
+    envelope_point: &EnvelopePoint,
     rated_m3_s: f64,
     hr: &HoodRequest,
     sources: &[SourceRow],
@@ -2283,7 +2346,7 @@ fn hood_json(
             if hr.fan.is_some() {
                 text("ungraded")
             } else {
-                text(&basis_capture())
+                text(&basis_capture_at(std::slice::from_ref(envelope_point)))
             },
         ),
         ("installed_exhaust_cfm", cfm(line.exhaust_m3_s)),
@@ -3038,6 +3101,7 @@ pub(crate) fn section(
     let month = month.ok_or("operation.ventilation needs operation.schedule")?;
     let air = request.air;
     let mut rows = Vec::new();
+    let mut envelope_points = Vec::new();
     let mut not_computed = Vec::new();
     for (id, hr) in &request.hoods {
         let h = lines.iter().find(|l| &l.hood_id == id).ok_or_else(|| {
@@ -3063,15 +3127,20 @@ pub(crate) fn section(
         }
         let request_of = (&hr.fixed, hr.apart.as_slice());
         match build_line(h, request_of, crossdraft, panel, month, typed, site, air) {
-            Ok((line, sources)) => rows.push(hood_json(
-                &line,
-                h.rated_exhaust_cfm * CFM_TO_M3_S,
-                hr,
-                &sources,
-                request.plant.as_ref(),
-                month.tariff.as_ref(),
-                &mut not_computed,
-            )?),
+            Ok((line, sources)) => {
+                let pt = hood_envelope_point(h, &sources);
+                rows.push(hood_json(
+                    &line,
+                    &pt,
+                    h.rated_exhaust_cfm * CFM_TO_M3_S,
+                    hr,
+                    &sources,
+                    request.plant.as_ref(),
+                    month.tariff.as_ref(),
+                    &mut not_computed,
+                )?);
+                envelope_points.push(pt);
+            }
             Err(Why::Skip(reason)) => {
                 not_computed.push(format!("ventilation[{id}]: {reason}"));
                 let mut row = vec![
@@ -3108,7 +3177,7 @@ pub(crate) fn section(
             if modeled {
                 text("ungraded")
             } else {
-                text(&basis_capture())
+                text(&basis_capture_at(&envelope_points))
             },
         ),
         ("window_s", num(WINDOW_S)),
@@ -3136,7 +3205,20 @@ mod tests {
         let pct = capture_point_pct();
         assert!((pct - 100.0 * 2_f64.powf(-0.25)).abs() < 1e-12, "{pct}");
         assert_eq!(format!("{pct:.0} %"), "84 %");
-        let basis = basis_capture();
+        let in_env = EnvelopePoint::default()
+            .axis("appliance_input_w", 22_000.0)
+            .axis("hood_length_m", 1.524)
+            .axis("side_panel_fraction", 0.0)
+            .axis("crossdraft_m_s", 0.0)
+            .category("appliance", "hot_top")
+            .category("fuel", "electric")
+            .category("hood", "exhaust-only wall canopy")
+            .category("appliance_state", "idle");
+        let basis = basis_capture_at(&[in_env]);
+        assert!(
+            basis.starts_with("graded (astm-f1704-capture-exhaust: outside);"),
+            "{basis}"
+        );
         assert!(
             basis.contains("the flow at 84 % plume-heat capture, not a capture-and-containment"),
             "{basis}"
@@ -3147,6 +3229,85 @@ mod tests {
         assert!(
             basis.contains(&format!("{lo:.1} to {hi:.1} times this flow")),
             "{basis}"
+        );
+    }
+
+    /// Bead `frankensim-jm0o9.2.5`: hood capture demotes multi-appliance cooklines,
+    /// island canopies, side panels, and crossdrafts outside the F1704 reference
+    /// envelopes while keeping in-envelope single idle units labelled with their
+    /// committed `outside` verdict.
+    #[test]
+    fn hood_capture_basis_lends_f1704_only_inside_declared_envelope() {
+        let base_hood =
+            |island: bool, panel: f64, crossdraft: f64, members: Vec<Member>| HoodLine {
+                hood_id: "h1".to_owned(),
+                type_i: true,
+                island,
+                rect: [0.0, 0.0, 1_524.0, 1_219.2],
+                canopy_height_mm: 2_032.0,
+                exhaust_cfm: 1_500.0,
+                rated_exhaust_cfm: 1_500.0,
+                makeup_air_fraction: 0.0,
+                members,
+                crossdraft_m_s: Some(crossdraft),
+                side_panel_fraction: Some(panel),
+            };
+        let hot_top = Member {
+            fixture_id: "ht1".to_owned(),
+            archetype_id: "ARCH-RANGE-HOT-TOP-ELEC".to_owned(),
+            gas_fuel: false,
+            rect: [200.0, 100.0, 1_100.0, 900.0],
+            height_mm: 900.0,
+            rated_w: 22_000.0,
+            front: Side::YMin,
+            riders: Vec::new(),
+        };
+        let idle_src = vec![SourceRow {
+            fixture_id: "ht1".to_owned(),
+            host: "ht1".to_owned(),
+            basis: "ungraded".to_owned(),
+            peak_plume_w: 6_000.0,
+            peak_radiant_w: 2_000.0,
+            peak_vapour_g_s: 0.0,
+            idle_plume_w: Some(6_000.0),
+        }];
+        let inside = hood_envelope_point(
+            &base_hood(false, 0.0, 0.0, vec![hot_top.clone()]),
+            &idle_src,
+        );
+        let b_in = basis_capture_at(&[inside]);
+        assert!(
+            b_in.starts_with("graded (astm-f1704-capture-exhaust: outside);"),
+            "in-envelope idle 22 kW hot-top must carry outside verdict: {b_in}"
+        );
+
+        let with_panels = hood_envelope_point(
+            &base_hood(false, 0.5, 0.0, vec![hot_top.clone()]),
+            &idle_src,
+        );
+        let b_panels = basis_capture_at(&[with_panels]);
+        assert!(
+            b_panels.starts_with("ungraded (outside every graded envelope:"),
+            "side panels must demote: {b_panels}"
+        );
+
+        let island =
+            hood_envelope_point(&base_hood(true, 0.0, 0.0, vec![hot_top.clone()]), &idle_src);
+        let b_island = basis_capture_at(&[island]);
+        assert!(
+            b_island.starts_with("ungraded (outside every graded envelope:"),
+            "island hood must demote: {b_island}"
+        );
+
+        let mut fryer = hot_top.clone();
+        fryer.fixture_id = "f1".to_owned();
+        fryer.archetype_id = "ARCH-FRYER-ELEC".to_owned();
+        let multi =
+            hood_envelope_point(&base_hood(false, 0.0, 0.0, vec![hot_top, fryer]), &idle_src);
+        let b_multi = basis_capture_at(&[multi]);
+        assert!(
+            b_multi.starts_with("ungraded (outside every graded envelope:"),
+            "multi-appliance cookline must demote: {b_multi}"
         );
     }
 
