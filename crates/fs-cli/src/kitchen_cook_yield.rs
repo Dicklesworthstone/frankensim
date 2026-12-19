@@ -551,6 +551,7 @@ fn calibrate_oven(
                     element_w: generator_w,
                     water_in_k: lab_room_k,
                     leak_kg_s,
+                    losses: None,
                 }),
                 ..spec.clone()
             };
@@ -566,6 +567,7 @@ fn calibrate_oven(
             element_w: generator_w,
             water_in_k,
             leak_kg_s,
+            losses: None,
         });
     }
     spec.validate()?;

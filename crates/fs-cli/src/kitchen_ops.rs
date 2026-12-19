@@ -53,9 +53,9 @@ use crate::kitchen_appliance::{
     BurnerFuel, BurnerStyle, CabinetCalibration, CabinetSpec, DayAppliance, DayEvent, DayPhase,
     DayTrace, EMISSIVITY_WATER, FoodLoad, FryerSpec, GRADED, GriddleCalibration, GriddleSpec,
     HobBurner, OperatingDay, OvenFoodFaceSplit, OvenSpec, PanBase, PanMaterial, PotSpec,
-    SteamGenerator, THERM_J, basis_at, basis_for, calibrate_cabinet, calibrate_convection_oven,
-    calibrate_griddle, calibrate_steam_leak, cookware_surface_emissivity, k_to_f,
-    load_cooking_oil_card, run_day, with_cx,
+    SteamGenerator, SteamLossModel, THERM_J, basis_at, basis_for, calibrate_cabinet,
+    calibrate_convection_oven, calibrate_griddle, calibrate_steam_leak,
+    cookware_surface_emissivity, k_to_f, load_cooking_oil_card, run_day, with_cx,
 };
 use crate::kitchen_cooling::parse_cabinet_fields;
 use crate::kitchen_food::{ClosureFamily, FoodCard, FoodGeometry, FoodSpec, find_food_card};
@@ -118,7 +118,12 @@ impl Model {
             }
             DayAppliance::GasHob { burner, .. } if !burner.is_reference() => "",
             DayAppliance::InductionHob { pan, .. } if !pan.is_reference() => "",
-            DayAppliance::Oven { spec, .. } if spec.food_face_split.is_some() => "",
+            DayAppliance::Oven { spec, .. }
+                if spec.food_face_split.is_some()
+                    || spec.steam.is_some_and(|g| g.losses.is_some()) =>
+            {
+                ""
+            }
             _ => self.family(),
         }
     }
@@ -755,14 +760,68 @@ fn parse_oven(m: &BTreeMap<String, JsonValue>, p: &str) -> Result<DayAppliance, 
         steam: None,
     };
     spec.validate().map_err(|e| format!("{p}: {e}"))?;
+    let loss_keys = [
+        "steam_generator_efficiency",
+        "steam_load_bypass_fraction",
+        "steam_load_door_open_s",
+        "steam_non_negative_drain",
+        "steam_drain_quench_target_k",
+        "steam_quench_water_in_k",
+    ];
+    let has_steam_losses = loss_keys.iter().any(|k| field(m, k).is_some());
+    if has_steam_losses && given == 0 {
+        return Err(format!(
+            "{p}: steam loss parameters ({}) require a steam generator ({})",
+            loss_keys.join(", "),
+            steam_keys.join(", ")
+        ));
+    }
     let spec = if given == 0 {
         spec
     } else {
+        let water_in_k = num_in(m, "steam_water_in_k", p, 274.0, 330.0)?;
+        let losses = if has_steam_losses {
+            let generator_efficiency =
+                crate::kitchen_run::opt_num_in(m, "steam_generator_efficiency", p, 0.100_001, 1.0)?
+                    .unwrap_or(1.0);
+            let load_bypass_fraction =
+                crate::kitchen_run::opt_num_in(m, "steam_load_bypass_fraction", p, 0.0, 0.499_999)?
+                    .unwrap_or(0.0);
+            let load_door_open_s =
+                crate::kitchen_run::opt_num_in(m, "steam_load_door_open_s", p, 0.0, 120.0)?
+                    .unwrap_or(0.0);
+            let non_negative_drain = match field(m, "steam_non_negative_drain") {
+                None => false,
+                Some(JsonValue::Bool(b)) => *b,
+                Some(_) => {
+                    return Err(format!("{p}.steam_non_negative_drain must be a boolean"));
+                }
+            };
+            let drain_quench_target_k =
+                crate::kitchen_run::opt_num_in(m, "steam_drain_quench_target_k", p, 290.0, 369.9)?;
+            let quench_water_in_k =
+                crate::kitchen_run::opt_num_in(m, "steam_quench_water_in_k", p, 274.0, 330.0)?;
+            let model = SteamLossModel {
+                generator_efficiency,
+                load_bypass_fraction,
+                load_door_open_s,
+                non_negative_drain,
+                drain_quench_target_k,
+                quench_water_in_k,
+            };
+            model
+                .validate(water_in_k)
+                .map_err(|e| format!("{p}: {e}"))?;
+            Some(model)
+        } else {
+            None
+        };
         let with_generator = OvenSpec {
             steam: Some(SteamGenerator {
                 element_w: num_in(m, "steam_generator_w", p, 1.0e3, 1.0e5)?,
-                water_in_k: num_in(m, "steam_water_in_k", p, 274.0, 330.0)?,
+                water_in_k,
                 leak_kg_s: 0.0,
+                losses,
             }),
             ..spec
         };
@@ -5190,5 +5249,55 @@ mod tests {
         .expect("both json");
         let err = parse_appliance("m", &both_json).expect_err("ambiguous oven h");
         assert!(err.contains("not both"), "{err}");
+    }
+
+    /// frankensim-jm0o9.3.2: `parse_appliance` accepts steam-loss model inputs on a combination
+    /// oven, marks it ungraded (`grade_family() == ""`), keeps plain combi ovens graded on
+    /// `"commercial-ovens-and-steamers"`, and refuses steam-loss keys without a steam generator.
+    #[test]
+    fn steam_loss_model_inputs_are_opt_in_and_ungraded() {
+        let base_oven = r#""kind":"oven","cavity_width_m":0.74,"cavity_depth_m":0.56,"cavity_height_m":0.51,"input_w":14000,"differential_k":2.0,"setpoint_k":449.817,"food_h_w_m2_k":27.5,"pan_capacity":5,"room_rh":0.5,"idle_w":1500,"idle_cavity_k":449.817,"idle_room_k":297.15,"preheat_j":5760000,"preheat_s":780,"preheat_final_k":444.261,"preheat_room_k":297.15"#;
+        let steam = r#""steam_generator_w":11666.667,"steam_water_in_k":297.76,"steam_idle_w":1216.98,"steam_idle_room_k":297.76,"test_p_pa":99559.6"#;
+
+        let plain_json =
+            fs_scenario::kitchen::parse_canonical_json(&format!(r#"{{{base_oven},{steam}}}"#))
+                .expect("plain combi json");
+        let base_combi = Model {
+            appliance: parse_appliance("m", &plain_json).expect("plain combi"),
+            units: 1.0,
+        };
+        assert_eq!(base_combi.grade_family(), "commercial-ovens-and-steamers");
+
+        let lossy_json = fs_scenario::kitchen::parse_canonical_json(&format!(
+            r#"{{{base_oven},{steam},"steam_generator_efficiency":0.92,"steam_load_bypass_fraction":0.08,"steam_load_door_open_s":25.0,"steam_non_negative_drain":true,"steam_drain_quench_target_k":333.15,"steam_quench_water_in_k":288.705556}}"#
+        ))
+        .expect("lossy combi json");
+        let lossy_model = Model {
+            appliance: parse_appliance("m", &lossy_json).expect("lossy combi"),
+            units: 1.0,
+        };
+        assert_eq!(lossy_model.grade_family(), "");
+        if let DayAppliance::Oven { spec, .. } = &lossy_model.appliance {
+            let losses = spec
+                .steam
+                .expect("steam generator")
+                .losses
+                .expect("steam losses active");
+            assert!((losses.generator_efficiency - 0.92).abs() < 1.0e-12);
+            assert!((losses.load_bypass_fraction - 0.08).abs() < 1.0e-12);
+            assert!((losses.load_door_open_s - 25.0).abs() < 1.0e-12);
+            assert!(losses.non_negative_drain);
+            assert!((losses.drain_quench_target_k.unwrap() - 333.15).abs() < 1.0e-12);
+            assert!((losses.quench_water_in_k.unwrap() - 288.705_556).abs() < 1.0e-12);
+        } else {
+            panic!("expected combi oven");
+        }
+
+        let no_steam_json = fs_scenario::kitchen::parse_canonical_json(&format!(
+            r#"{{{base_oven},"steam_generator_efficiency":0.92}}"#
+        ))
+        .expect("no-steam json");
+        let err = parse_appliance("m", &no_steam_json).expect_err("steam losses without generator");
+        assert!(err.contains("steam generator"), "{err}");
     }
 }

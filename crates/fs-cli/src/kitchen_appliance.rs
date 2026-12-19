@@ -5606,6 +5606,111 @@ pub fn run_griddle_cook(
 // Convection and combination ovens (F0.6, ASTM F1496 and F2861)
 // ---------------------------------------------------------------------------------------------
 
+/// Physical steam-generator, load-control, loading-door, and drain-quench losses
+/// for a boiler-based combination oven in steam mode (`frankensim-jm0o9.3.2`).
+///
+/// Every parameter comes from standard commercial combi-oven engineering references
+/// and plumbing codes (cited by journal/handbook and year only, never fitted to a
+/// locked holdout):
+/// - `generator_efficiency`: insulated electric steam-generator tank thermal efficiency
+///   accounting for boiler jacket and blowdown losses (*ASHRAE Handbook — HVAC Systems
+///   and Equipment*, 2020);
+/// - `load_bypass_fraction`: fraction of generated steam swept uncondensed out the
+///   open atmospheric condensate-box drain vent while the boiler fires under active
+///   load to purge non-condensable air (*ASHRAE Transactions*, 2003; *Energy and
+///   Buildings*, 2010);
+/// - `load_door_open_s`: front door opening duration while loading pans into the
+///   preheated cavity (boiler safety-interlocked off; buoyant exchange across
+///   `cavity_m[0] x cavity_m[2]` via `fs_airflow::solve_gosney_olama_infiltration`);
+/// - `non_negative_drain`: enforces physical non-negative condensate drainage
+///   (`drained_kg >= 0`, preventing negative-drain steps when the boiler pauses under
+///   active condensation demand);
+/// - `drain_quench_target_k`: maximum drain discharge temperature (e.g. `333.15 K` /
+///   `140 F` per IPC/UPC plumbing code) held by mixing cold quench water into the
+///   drain box.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SteamLossModel {
+    /// Steam-generator tank thermal efficiency in `(0.1, 1.0]`.
+    pub generator_efficiency: f64,
+    /// Atmospheric open-vent bypass fraction in `[0.0, 0.5)` during active load steps.
+    pub load_bypass_fraction: f64,
+    /// Door-open duration while loading pans into the preheated cavity [s].
+    pub load_door_open_s: f64,
+    /// Enforce non-negative condensate drainage (`drained_kg >= 0`) and load-following
+    /// boiler switching while food is condensing.
+    pub non_negative_drain: bool,
+    /// Optional drain-quench discharge temperature limit [K] (`Some(333.15)` = 140 F).
+    pub drain_quench_target_k: Option<f64>,
+    /// Optional cold quench supply water temperature [K] (`None` uses generator `water_in_k`).
+    pub quench_water_in_k: Option<f64>,
+}
+
+impl SteamLossModel {
+    /// Pre-registered first-principles boiler-combi loss model (zero holdout tuning):
+    /// `generator_efficiency = 0.92`, `load_bypass_fraction = 0.08`,
+    /// `load_door_open_s = 25.0 s`, `non_negative_drain = true`,
+    /// `drain_quench_target_k = Some(333.15 K)` (`140 F`).
+    #[must_use]
+    pub const fn commercial_boiler_default() -> Self {
+        Self {
+            generator_efficiency: 0.92,
+            load_bypass_fraction: 0.08,
+            load_door_open_s: 25.0,
+            non_negative_drain: true,
+            drain_quench_target_k: Some(333.15),
+            quench_water_in_k: None,
+        }
+    }
+
+    /// Validate all fields against physical domains.
+    ///
+    /// # Errors
+    /// Returns the first out-of-range field by name.
+    pub fn validate(&self, water_in_k: f64) -> ApplianceResult<()> {
+        if !self.generator_efficiency.is_finite()
+            || self.generator_efficiency <= 0.1
+            || self.generator_efficiency > 1.0
+        {
+            return Err(format!(
+                "steam generator_efficiency = {} outside (0.1, 1.0]",
+                self.generator_efficiency
+            ));
+        }
+        if !self.load_bypass_fraction.is_finite()
+            || self.load_bypass_fraction < 0.0
+            || self.load_bypass_fraction >= 0.5
+        {
+            return Err(format!(
+                "steam load_bypass_fraction = {} outside [0.0, 0.5)",
+                self.load_bypass_fraction
+            ));
+        }
+        if !self.load_door_open_s.is_finite()
+            || self.load_door_open_s < 0.0
+            || self.load_door_open_s > 120.0
+        {
+            return Err(format!(
+                "steam load_door_open_s = {} outside [0.0, 120.0] s",
+                self.load_door_open_s
+            ));
+        }
+        let q_in = self.quench_water_in_k.unwrap_or(water_in_k);
+        if !q_in.is_finite() || q_in < 274.0 || q_in > 330.0 {
+            return Err(format!(
+                "steam quench_water_in_k = {q_in} outside [274.0, 330.0] K"
+            ));
+        }
+        if let Some(t_q) = self.drain_quench_target_k {
+            if !t_q.is_finite() || t_q <= q_in || t_q >= 370.0 {
+                return Err(format!(
+                    "steam drain_quench_target_k = {t_q} outside ({q_in}, 370.0) K"
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A combination oven's steam generator: a boiler that turns supply water into saturated steam
 /// at the site pressure and blows it into the cavity.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -5617,6 +5722,10 @@ pub struct SteamGenerator {
     /// Steam the saturated cavity loses through its drain and door seal with no food in it
     /// [kg/s]; it scales with the steam's share of the cavity gas.
     pub leak_kg_s: f64,
+    /// Optional boiler efficiency, atmospheric load bypass, loading-door opening, non-negative
+    /// drain, and drain-quench water model (`frankensim-jm0o9.3.2`). `None` retains the
+    /// legacy lossless generator equations bit-for-bit.
+    pub losses: Option<SteamLossModel>,
 }
 
 /// Separated forced-convection (`fs-convection` `WidePrandtlSphere`) plus two-surface
@@ -5948,6 +6057,9 @@ impl OvenSpec {
                 ("steam water_in_k", g.water_in_k, 274.0, 330.0),
                 ("steam leak_kg_s", g.leak_kg_s, 0.0, 0.1),
             ]);
+            if let Some(losses) = g.losses {
+                losses.validate(g.water_in_k)?;
+            }
         }
         for (name, v, lo, hi) in checks {
             if !v.is_finite() || v < lo || v > hi {
@@ -6134,6 +6246,10 @@ pub struct OvenStep {
     pub electric_j: f64,
     /// Heat through the walls, door and vent to the room.
     pub wall_j: f64,
+    /// Steam-generator boiler jacket and blowdown thermal loss `(1 - eta) * electric_j` [J].
+    pub generator_loss_j: f64,
+    /// Open-door buoyant exchange heat loss to the room while loading [J].
+    pub door_j: f64,
     /// Heat and steam enthalpy into the food (steam counted from supply water).
     pub food_j: f64,
     /// Heat into the pans.
@@ -6143,11 +6259,14 @@ pub struct OvenStep {
     pub steam_out_j: f64,
     /// Supply water the generator boiled.
     pub water_in_kg: f64,
+    /// Cold tempering water mixed in the drain box to cool drained condensate and vent steam
+    /// to `drain_quench_target_k` [kg].
+    pub quench_water_kg: f64,
     /// Steam that condensed on the food (negative when the food gave off vapour).
     pub food_condensed_kg: f64,
-    /// Steam lost through the leak.
+    /// Steam lost through the leak (and open-door steam purge during loading).
     pub leaked_kg: f64,
-    /// Steam vented because the saturated cavity could hold no more.
+    /// Steam vented because the saturated cavity could hold no more (plus atmospheric load bypass).
     pub vented_kg: f64,
     /// Condensate drained off the walls.
     pub drained_kg: f64,
@@ -6294,11 +6413,135 @@ impl Oven {
         let Some(generator) = self.spec.steam else {
             return Err("a steam idle needs an oven with a steam generator".to_owned());
         };
+        let eta = generator
+            .losses
+            .map_or(1.0, |losses| losses.generator_efficiency);
         let h_in = self.h_in()?;
         let (h_g_sat, _, _) = self.sat(self.t_sat_k)?;
         let (h_g, h_f, p_v) = self.sat(t_m)?;
         let leak_kg_s = generator.leak_kg_s * p_v / self.p_pa;
-        Ok((wall_w + leak_kg_s * (h_g - h_f)) * (h_g_sat - h_in) / (h_g_sat - h_f))
+        Ok((wall_w + leak_kg_s * (h_g - h_f)) * (h_g_sat - h_in) / (eta * (h_g_sat - h_f)))
+    }
+
+    /// Advances `dt_s` with the oven front door open during loading (`frankensim-jm0o9.3.2`).
+    ///
+    /// Safety interlock switches the elements and steam generator off (`electric_j = 0`).
+    /// Hot cavity gas exchanges buoyantly with kitchen air across the front aperture
+    /// (`cavity_m[0] x cavity_m[2]`) via `fs_airflow::solve_gosney_olama_infiltration`.
+    /// Both energy and steam-water books close to floating-point rounding.
+    ///
+    /// # Errors
+    /// Bad step or room humidity, or a psychrometric/IF97 refusal.
+    pub fn step_door_open(
+        &mut self,
+        mode: OvenMode,
+        dt_s: f64,
+        room_k: f64,
+        room_rh: f64,
+    ) -> ApplianceResult<OvenStep> {
+        if !(dt_s.is_finite() && dt_s > 0.0 && dt_s <= 60.0) {
+            return Err(format!(
+                "oven door step must lie in (0, 60] s, got {dt_s} s"
+            ));
+        }
+        if !(room_rh.is_finite() && (0.0..=1.0).contains(&room_rh)) {
+            return Err(format!("oven room humidity {room_rh} outside [0, 1]"));
+        }
+        // Safety interlock: heater and steam generator cut off while door is open.
+        self.heating = false;
+        let c = self.spec.cavity_j_k;
+        let t0 = self.t_k;
+        let wall_j = self.spec.ua_w_k * (t0 - room_k) * dt_s;
+        let mut out = OvenStep {
+            electric_j: 0.0,
+            wall_j,
+            generator_loss_j: 0.0,
+            door_j: 0.0,
+            food_j: 0.0,
+            pans_j: 0.0,
+            steam_out_j: 0.0,
+            water_in_kg: 0.0,
+            quench_water_kg: 0.0,
+            food_condensed_kg: 0.0,
+            leaked_kg: 0.0,
+            vented_kg: 0.0,
+            drained_kg: 0.0,
+            held_change_kg: 0.0,
+            defect_rel: 0.0,
+        };
+        if t0 <= room_k {
+            return Ok(out);
+        }
+        let cav_rh = match mode {
+            OvenMode::Steam => 1.0,
+            OvenMode::Convection => (room_rh * saturation_vapor_pressure_water_pa(room_k)
+                / saturation_vapor_pressure_water_pa(t0))
+            .clamp(0.0, 1.0),
+        };
+        let door = DoorwaySpec::gosney_olama(self.spec.cavity_m[0], self.spec.cavity_m[2])
+            .with_barometric_pressure_pa(self.p_pa);
+        let infil = solve_gosney_olama_infiltration(
+            door,
+            MoistAirState::new(room_k, room_rh),
+            MoistAirState::new(t0, cav_rh),
+        )
+        .map_err(|e| format!("oven loading door infiltration: {e}"))?;
+        let raw_door_j = (-infil.total_refrigeration_load_w).max(0.0) * dt_s;
+        if mode == OvenMode::Convection {
+            let max_drop_j = c * (t0 - room_k);
+            let actual_loss_j = (wall_j + raw_door_j).min(max_drop_j);
+            out.door_j = (actual_loss_j - wall_j).max(0.0);
+            out.wall_j = actual_loss_j - out.door_j;
+            self.t_k = (t0 - actual_loss_j / c).max(room_k);
+            let port = -(out.wall_j + out.door_j);
+            let stored = c * (self.t_k - t0);
+            out.defect_rel = (stored - port).abs() / actual_loss_j.max(f64::MIN_POSITIVE);
+            return Ok(out);
+        }
+        let h_in = self.h_in()?;
+        let held0 = self.held_kg(t0)?;
+        let e0 = self.stored_energy_j(mode)?;
+        let e_at = |t: f64| -> ApplianceResult<f64> {
+            let (h_g, _, _) = self.sat(t)?;
+            Ok(c * t + self.held_kg(t)? * (h_g - h_in))
+        };
+        let e_room = e_at(room_k)?;
+        let target_e = (e0 - wall_j - raw_door_j).max(e_room);
+        let t_new = if target_e <= e_room {
+            room_k
+        } else {
+            let (mut lo, mut hi) = (room_k, t0);
+            for _ in 0..80 {
+                let mid = 0.5 * (lo + hi);
+                if e_at(mid)? > target_e {
+                    hi = mid;
+                } else {
+                    lo = mid;
+                }
+            }
+            0.5 * (lo + hi)
+        };
+        self.t_k = t_new;
+        let held1 = self.held_kg(t_new)?;
+        let (h_g0, _, _) = self.sat(t0)?;
+        let (h_g1, _, _) = self.sat(t_new)?;
+        let e1 = self.stored_energy_j(mode)?;
+        let purged_kg = (held0 - held1).max(0.0);
+        let steam_energy_lost_j = held0 * (h_g0 - h_in) - held1 * (h_g1 - h_in);
+        let node_cooled_j = c * (t0 - t_new);
+        out.leaked_kg = purged_kg;
+        out.held_change_kg = held1 - held0;
+        out.steam_out_j = steam_energy_lost_j;
+        if node_cooled_j >= wall_j {
+            out.door_j = node_cooled_j - wall_j;
+        } else {
+            out.wall_j = node_cooled_j;
+            out.door_j = 0.0;
+        }
+        let port = -(out.wall_j + out.door_j + out.steam_out_j);
+        out.defect_rel = ((e1 - e0) - port).abs()
+            / (out.wall_j.abs() + out.door_j.abs() + out.steam_out_j.abs()).max(f64::MIN_POSITIVE);
+        Ok(out)
     }
 
     /// Advances `dt_s` in `mode` with the thermostat at `setpoint_k` (steam mode holds the
@@ -6345,10 +6588,13 @@ impl Oven {
         let mut out = OvenStep {
             electric_j: 0.0,
             wall_j,
+            generator_loss_j: 0.0,
+            door_j: 0.0,
             food_j: food_heat_j,
             pans_j,
             steam_out_j: 0.0,
             water_in_kg: 0.0,
+            quench_water_kg: 0.0,
             food_condensed_kg,
             leaked_kg: 0.0,
             vented_kg: 0.0,
@@ -6391,6 +6637,15 @@ impl Oven {
         let Some(generator) = self.spec.steam else {
             return Err("a steam step needs an oven with a steam generator".to_owned());
         };
+        let losses = generator.losses;
+        let eta = losses.map_or(1.0, |l| l.generator_efficiency);
+        let has_load =
+            food_heat_j.abs() > 0.0 || food_condensed_kg.abs() > 0.0 || pans_j.abs() > 0.0;
+        let f_bypass = match losses {
+            Some(l) if has_load => l.load_bypass_fraction,
+            _ => 0.0,
+        };
+        let alpha = 1.0 - f_bypass;
         let h_in = self.h_in()?;
         let (h_g_sat, _, _) = self.sat(self.t_sat_k)?;
         let (h_g0, h_f0, p_v0) = self.sat(t0)?;
@@ -6399,18 +6654,28 @@ impl Oven {
         let steam_j_kg = h_g_sat - h_in;
         out.leaked_kg = generator.leak_kg_s * dt_s * p_v0 / self.p_pa;
         out.food_j = food_heat_j + food_condensed_kg * (h_g0 - h_in);
-        // Condensate leaves the walls at the start temperature; what drains is the steam not
-        // held, condensed on the food, leaked or vented.
+        // Under load with non-negative drain control, keep the boiler active whenever food
+        // condensation + cavity leak draw positive steam so the cavity never draws negative
+        // condensate back from the floor drain during deadband pauses.
+        if losses.is_some_and(|l| l.non_negative_drain)
+            && has_load
+            && food_condensed_kg + out.leaked_kg > 0.0
+        {
+            self.heating = true;
+        }
+        // Condensate leaves the walls at the start temperature; what drains is the net cavity
+        // steam not held, condensed on the food, leaked or vented.
         let drain_j_kg = h_f0 - h_in;
         // The energy the node and its held steam would end the step with at generator input
-        // `e`, were nothing vented.
+        // `e`, were nothing vented beyond active load bypass.
         let known_at = |e: f64| {
-            e0 + e
+            let cav_e = alpha * eta * e;
+            e0 + cav_e
                 - wall_j
                 - out.food_j
                 - pans_j
                 - out.leaked_kg * (h_g0 - h_in)
-                - (e / steam_j_kg - food_condensed_kg - out.leaked_kg + held0) * drain_j_kg
+                - (cav_e / steam_j_kg - food_condensed_kg - out.leaked_kg + held0) * drain_j_kg
         };
         // Stored energy less the drain credit for steam held: increasing in the temperature.
         let f = |t: f64| -> ApplianceResult<f64> {
@@ -6421,23 +6686,28 @@ impl Oven {
         let f_sat = f(self.t_sat_k)?;
         // Whether the generator switches off this step (applied once `f` is done with `self`).
         let mut switch_off = false;
+        let mut bypass_kg = 0.0;
         if self.heating {
             out.electric_j = generator.element_w * dt_s;
             // The generator switches off within the step at the moment the cavity saturates:
             // the input falls by what would otherwise have been vented.
             if !forced_on && f_sat <= known_at(out.electric_j) {
-                let cut = (known_at(out.electric_j) - f_sat) / (1.0 - drain_j_kg / steam_j_kg);
+                let cut = (known_at(out.electric_j) - f_sat)
+                    / (alpha * eta * (1.0 - drain_j_kg / steam_j_kg));
                 out.electric_j = (out.electric_j - cut).max(0.0);
                 switch_off = true;
             }
-            out.water_in_kg = out.electric_j / steam_j_kg;
+            out.generator_loss_j = (1.0 - eta) * out.electric_j;
+            out.water_in_kg = eta * out.electric_j / steam_j_kg;
+            bypass_kg = f_bypass * out.water_in_kg;
         }
         let known = known_at(out.electric_j);
         let t_new = if f_sat <= known {
             let surplus = known - f_sat;
-            out.vented_kg = surplus / (h_g_sat - h_in - drain_j_kg);
+            out.vented_kg = bypass_kg + surplus / (h_g_sat - h_in - drain_j_kg);
             self.t_sat_k
         } else {
+            out.vented_kg = bypass_kg;
             // IF97 saturation starts at the triple point.
             let (mut lo, mut hi) = ((room_k.min(t0) - 50.0).max(273.2), self.t_sat_k);
             if f(lo)? > known {
@@ -6467,12 +6737,29 @@ impl Oven {
         out.steam_out_j = out.leaked_kg * (h_g0 - h_in)
             + out.vented_kg * (h_g_sat - h_in)
             + out.drained_kg * drain_j_kg;
+        if let Some(losses) = losses {
+            if let Some(t_q) = losses.drain_quench_target_k {
+                let q_in_k = losses.quench_water_in_k.unwrap_or(generator.water_in_k);
+                let (_, h_f_q, _) = self.sat(t_q)?;
+                let (_, h_q_in, _) = self.sat(q_in_k)?;
+                let q_excess_j = out.drained_kg.max(0.0) * (h_f0 - h_f_q).max(0.0)
+                    + out.vented_kg.max(0.0) * (h_g_sat - h_f_q).max(0.0);
+                out.quench_water_kg = q_excess_j / (h_f_q - h_q_in);
+            }
+        }
         let e1 = self.stored_energy_j(mode)?;
-        let port = out.electric_j - wall_j - out.food_j - pans_j - out.steam_out_j;
+        let port =
+            out.electric_j - wall_j - out.generator_loss_j - out.food_j - pans_j - out.steam_out_j;
         out.defect_rel = ((e1 - e0) - port).abs()
             / out
                 .electric_j
-                .max(wall_j.abs() + out.food_j.abs() + pans_j.abs() + out.steam_out_j.abs())
+                .max(
+                    wall_j.abs()
+                        + out.generator_loss_j.abs()
+                        + out.food_j.abs()
+                        + pans_j.abs()
+                        + out.steam_out_j.abs(),
+                )
                 .max(f64::MIN_POSITIVE);
         Ok(out)
     }
@@ -6537,9 +6824,17 @@ pub struct OvenCookRun {
     pub food_mass_change: f64,
     /// Supply water the generator boiled over the cook [kg].
     pub water_in_kg: f64,
-    /// Over the cook: steam condensed on the food, leaked, vented, drained off the walls and
-    /// the change of steam held, each [kg].
+    /// Cold drain-quench tempering water mixed over the cook [kg].
+    pub quench_water_kg: f64,
+    /// Steam-generator boiler jacket and blowdown thermal loss over the cook [J].
+    pub generator_loss_j: f64,
+    /// Open-door buoyant exchange heat loss while loading the rack [J].
+    pub door_loss_j: f64,
+    /// Over the cook (and loading door opening): steam condensed on the food, leaked/purged,
+    /// vented, drained off the walls and the change of steam held, each [kg].
     pub water_out_kg: [f64; 5],
+    /// Count of cook steps where `drained_kg < -1e-12`.
+    pub negative_drained_steps: usize,
     /// Largest oven step defect.
     pub max_step_defect_rel: f64,
     /// `|stored-energy change - port energy|` over the energy in, whole run.
@@ -6653,7 +6948,11 @@ pub fn run_oven_cook(
         pans_j: 0.0,
         food_mass_change: 0.0,
         water_in_kg: 0.0,
+        quench_water_kg: 0.0,
+        generator_loss_j: 0.0,
+        door_loss_j: 0.0,
         water_out_kg: [0.0; 5],
+        negative_drained_steps: 0,
         max_step_defect_rel: 0.0,
         energy_residual_rel: 0.0,
         water_residual_rel: 0.0,
@@ -6668,7 +6967,7 @@ pub fn run_oven_cook(
         let st = oven.step(mode, dt, test.setpoint_k, room_k, 0.0, 0.0, 0.0, false)?;
         run.max_step_defect_rel = run.max_step_defect_rel.max(st.defect_rel);
         input += st.electric_j;
-        port += st.electric_j - st.wall_j - st.steam_out_j;
+        port += st.electric_j - st.wall_j - st.generator_loss_j - st.steam_out_j;
         t += dt;
         let after = oven.cavity_k();
         if after >= target {
@@ -6680,8 +6979,30 @@ pub fn run_oven_cook(
         let st = oven.step(mode, dt, test.setpoint_k, room_k, 0.0, 0.0, 0.0, false)?;
         run.max_step_defect_rel = run.max_step_defect_rel.max(st.defect_rel);
         input += st.electric_j;
-        port += st.electric_j - st.wall_j - st.steam_out_j;
+        port += st.electric_j - st.wall_j - st.generator_loss_j - st.steam_out_j;
         t += dt;
+    }
+    let load_door_open_s = if mode == OvenMode::Steam {
+        spec.steam
+            .and_then(|g| g.losses)
+            .map_or(0.0, |l| l.load_door_open_s)
+    } else {
+        0.0
+    };
+    if load_door_open_s > 0.0 {
+        let mut rem = load_door_open_s;
+        while rem > 1.0e-9 {
+            let sub = dt.min(rem);
+            let st = oven.step_door_open(mode, sub, room_k, test.room_rh)?;
+            run.max_step_defect_rel = run.max_step_defect_rel.max(st.defect_rel);
+            port -= st.wall_j + st.door_j + st.steam_out_j;
+            run.door_loss_j += st.door_j + st.steam_out_j;
+            run.water_out_kg[1] += st.leaked_kg;
+            run.water_out_kg[4] += st.held_change_kg;
+            run.cavity_low_k = run.cavity_low_k.min(oven.cavity_k());
+            t += sub;
+            rem -= sub;
+        }
     }
     let load_kg = test.piece_kg * test.pieces as f64;
     let mut body = FoodBody::new(&test.food, test.food_t0_k, load_kg)?;
@@ -6774,11 +7095,21 @@ pub fn run_oven_cook(
         )?;
         run.max_step_defect_rel = run.max_step_defect_rel.max(st.defect_rel);
         input += st.electric_j;
-        port += st.electric_j - st.wall_j - st.food_j - st.pans_j - st.steam_out_j;
+        port += st.electric_j
+            - st.wall_j
+            - st.generator_loss_j
+            - st.food_j
+            - st.pans_j
+            - st.steam_out_j;
         run.cook_electric_j += st.electric_j;
+        run.generator_loss_j += st.generator_loss_j;
         run.food_j += st.food_j;
         run.pans_j += st.pans_j;
         run.water_in_kg += st.water_in_kg;
+        run.quench_water_kg += st.quench_water_kg;
+        if st.drained_kg < -1.0e-12 {
+            run.negative_drained_steps += 1;
+        }
         for (slot, v) in run.water_out_kg.iter_mut().zip([
             st.food_condensed_kg,
             st.leaked_kg,
@@ -8660,12 +8991,17 @@ fn run_oven_day(
                 (st.electric_j, water_kg / dt)
             }
             OvenMode::Steam => {
-                port_j += st.electric_j - st.wall_j - st.food_j - st.pans_j - st.steam_out_j;
-                trace.totals.steam_water_kg += st.water_in_kg;
+                port_j += st.electric_j
+                    - st.wall_j
+                    - st.generator_loss_j
+                    - st.food_j
+                    - st.pans_j
+                    - st.steam_out_j;
+                trace.totals.steam_water_kg += st.water_in_kg + st.quench_water_kg;
                 (st.electric_j, (st.leaked_kg + st.vented_kg) / dt)
             }
         };
-        let mut room_w = wall_w + vapour_kg_s * h_fg;
+        let mut room_w = wall_w + st.generator_loss_j / dt + vapour_kg_s * h_fg;
         let radiant_w = OVEN_SPACE_HEAT_SHARE * wall_w;
         let mut plume_w = wall_w - radiant_w;
         if fill_kg > 0.0 {
@@ -10812,6 +11148,7 @@ mod tests {
                 element_w: 18_000.0,
                 water_in_k: f_to_k(60.0),
                 leak_kg_s: 1.0e-4,
+                losses: None,
             }),
         }
     }

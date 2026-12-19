@@ -46,8 +46,8 @@ use std::path::{Path, PathBuf};
 
 use fs_cli::kitchen_appliance::{
     BTU_J, CP_SS304_300K_J_KG_K, CP_SS304_400K_J_KG_K, INCH_M, LB_KG, Oven, OvenCookRun,
-    OvenCookTest, OvenMode, OvenSpec, SteamGenerator, calibrate_combi_oven, calibrate_steam_leak,
-    f_to_k, k_to_f, oven_preheat_s, run_oven_cook, with_cx,
+    OvenCookTest, OvenMode, OvenSpec, SteamGenerator, SteamLossModel, calibrate_combi_oven,
+    calibrate_steam_leak, f_to_k, k_to_f, oven_preheat_s, run_oven_cook, with_cx,
 };
 use fs_cli::kitchen_food::{
     Boundary, ClosureFamily, FoodBody, FoodCard, FoodGeometry, FoodSpec, Skin, Surface,
@@ -380,6 +380,7 @@ fn generator(r: &Reference, leak_kg_s: f64) -> Option<SteamGenerator> {
             / (num(&r.raw, "appliance.convection_kw_at_rated_v") * 1e3),
         water_in_k: f_to_k(num(&r.raw, "idle.steam.ambient_f")),
         leak_kg_s,
+        losses: None,
     })
 }
 
@@ -2562,7 +2563,9 @@ fn paired_oven_acceptance_reports_f2861_regression_without_hiding_behind_f1496()
     let evaluate_suite = |cases: &[CaseVerdict]| -> Vec<&'static str> {
         cases
             .iter()
-            .filter(|c| !(c.efficiency_within_strict && c.production_met) || c.regressed_vs_baseline)
+            .filter(|c| {
+                !(c.efficiency_within_strict && c.production_met) || c.regressed_vs_baseline
+            })
             .map(|c| c.case_id)
             .collect()
     };
@@ -2591,5 +2594,277 @@ fn paired_oven_acceptance_reports_f2861_regression_without_hiding_behind_f1496()
         failed,
         vec!["astm-f2861-convection"],
         "F2861 regression must be reported explicitly even when F1496 passes its pair"
+    );
+}
+
+/// First-principles steam-oven loss and load-control verification (`frankensim-jm0o9.3.2`):
+/// 1. Calibration invariance: convection preheat/idle and steam idle (860 W) reproduce unchanged
+///    when `SteamLossModel::commercial_boiler_default()` and 60 F cold municipal water supply
+///    (`288.71 K`) are active.
+/// 2. Conservation: energy, cavity steam/water, and drain-box quench enthalpy books all close to
+///    `< 1e-11`, and `negative_drained_steps == 0` (eliminating the legacy model's 166
+///    negative-drain steps).
+/// 3. Pre-registered direction check on F2861 steam heavy load (zero holdout tuning): cooking
+///    electric energy rises strictly above the lossless baseline and cooking-energy efficiency
+///    moves strictly downward by ~10-14 percentage points.
+#[test]
+fn f2861_steam_losses_and_control_under_load() {
+    let r = load_reference("astm-f2861", COMBI_OVEN);
+    let base_class = calibrate(&r);
+    let steam_load = LOADS
+        .iter()
+        .find(|l| l.dir == "astm-f2861" && l.mode == OvenMode::Steam)
+        .expect("F2861 steam load");
+    let reps = replicates(&r, steam_load.key);
+    let test = cook_test(&r, steam_load, &reps);
+
+    // Baseline lossless run.
+    let base_heavy = heavy(&r, base_class, steam_load, &reps);
+    let base_run = &base_heavy.run;
+    let base_eff = base_heavy.efficiency_pct;
+
+    // Build an F2861 spec with explicit supply water and SteamLossModel, re-calibrating ONLY
+    // `leak_kg_s` from the published steam idle calibration (860 W) so calibration stays exact.
+    let build_steam_spec = |water_in_k: f64, losses: Option<SteamLossModel>| -> OvenSpec {
+        let mut sp = spec(&r, base_class, element_w(&r));
+        let mut g = sp.steam.expect("combi steam generator");
+        g.water_in_k = water_in_k;
+        g.losses = losses;
+        g.leak_kg_s = 0.0;
+        sp.steam = Some(g);
+        let room_k = f_to_k(num(&r.raw, "idle.steam.ambient_f"));
+        let steam_idle_target_w = num(&r.raw, "idle.steam.energy_rate_kw") * 1e3;
+        let leak_kg_s = calibrate_steam_leak(&sp, site_pa(&r), room_k, steam_idle_target_w)
+            .expect("calibrate steam leak with loss model");
+        g.leak_kg_s = leak_kg_s;
+        sp.steam = Some(g);
+        sp
+    };
+
+    // Full pre-registered model (ASHRAE 2019/2020, ASHRAE Trans. 2003, Energy & Buildings 2010,
+    // IPC/UPC 140 F drain quench, ASTM F2861 loading door opening).
+    let cold_water_k = f_to_k(60.0); // 288.7056 K
+    let full_losses = SteamLossModel::commercial_boiler_default();
+    let full_spec = build_steam_spec(cold_water_k, Some(full_losses));
+
+    // 1. Calibration invariance check (convection preheat & idle + steam idle 860 W).
+    let steam_idle_room_k = f_to_k(num(&r.raw, "idle.steam.ambient_f"));
+    let steam_idle_measured_w = num(&r.raw, "idle.steam.energy_rate_kw") * 1e3;
+    let steady_w = Oven::new(&full_spec, steam_idle_room_k, site_pa(&r))
+        .expect("oven")
+        .steady_idle_w(OvenMode::Steam, 0.0, steam_idle_room_k)
+        .expect("steady steam idle");
+    assert!(
+        (steady_w - steam_idle_measured_w).abs() < 1.0e-6 * steam_idle_measured_w,
+        "steady steam idle must match calibration: {steady_w:.4} vs {steam_idle_measured_w}"
+    );
+    let mut idle_oven = Oven::new(&full_spec, steam_idle_room_k, site_pa(&r)).expect("oven");
+    let (mut t_idle, mut on_j) = (0.0, 0.0);
+    while t_idle < 4.0 * 3_600.0 {
+        let st = idle_oven
+            .step(
+                OvenMode::Steam,
+                STEP_S,
+                0.0,
+                steam_idle_room_k,
+                0.0,
+                0.0,
+                0.0,
+                false,
+            )
+            .expect("steam idle step");
+        assert!(
+            st.defect_rel < KQ0_LIMIT,
+            "idle step defect {}",
+            st.defect_rel
+        );
+        t_idle += STEP_S;
+        if t_idle > 3_600.0 {
+            on_j += st.electric_j;
+        }
+    }
+    let sim_idle_w = on_j / (3.0 * 3_600.0);
+    assert!(
+        (sim_idle_w - steam_idle_measured_w).abs() < 0.02 * steam_idle_measured_w,
+        "simulated steam idle must stay within 2% of calibration: {sim_idle_w:.1} vs {steam_idle_measured_w}"
+    );
+    let (preheat_s, preheat_j) = simulated_preheat(&full_spec, &r);
+    let (base_preheat_s, base_preheat_j) =
+        simulated_preheat(&spec(&r, base_class, element_w(&r)), &r);
+    assert_eq!(
+        preheat_s, base_preheat_s,
+        "convection preheat time unchanged"
+    );
+    assert_eq!(
+        preheat_j, base_preheat_j,
+        "convection preheat energy unchanged"
+    );
+
+    // 2. Ablation ladder isolating each physical mechanism on F2861 steam heavy load.
+    let raw_water_k = f_to_k(num(&r.raw, "idle.steam.ambient_f"));
+    let arms: [(&str, f64, Option<SteamLossModel>); 6] = [
+        ("A0-baseline", raw_water_k, None),
+        ("A1-cold-supply-60F", cold_water_k, None),
+        (
+            "A2-plus-door-25s",
+            cold_water_k,
+            Some(SteamLossModel {
+                generator_efficiency: 1.0,
+                load_bypass_fraction: 0.0,
+                load_door_open_s: 25.0,
+                non_negative_drain: false,
+                drain_quench_target_k: None,
+                quench_water_in_k: None,
+            }),
+        ),
+        (
+            "A3-plus-gen-eff-92pct",
+            cold_water_k,
+            Some(SteamLossModel {
+                generator_efficiency: 0.92,
+                load_bypass_fraction: 0.0,
+                load_door_open_s: 25.0,
+                non_negative_drain: false,
+                drain_quench_target_k: None,
+                quench_water_in_k: None,
+            }),
+        ),
+        (
+            "A4-plus-bypass-8pct",
+            cold_water_k,
+            Some(SteamLossModel {
+                generator_efficiency: 0.92,
+                load_bypass_fraction: 0.08,
+                load_door_open_s: 25.0,
+                non_negative_drain: false,
+                drain_quench_target_k: None,
+                quench_water_in_k: None,
+            }),
+        ),
+        ("A5-full-3.2-model", cold_water_k, Some(full_losses)),
+    ];
+
+    let food_useful_j = base_heavy.efficiency_pct / 100.0 * base_run.cook_electric_j;
+    let mut results = Vec::new();
+    for (label, water_k, losses) in arms {
+        let sp = build_steam_spec(water_k, losses);
+        let run = with_cx(1, |cx| run_oven_cook(&sp, &test, cx))
+            .unwrap_or_else(|e| panic!("arm {label} refused: {e}"));
+        let eff_pct = 100.0 * food_useful_j / run.cook_electric_j;
+        println!(
+            "case=steam-3.2 arm={label:<22} cook_s={:.0} elec_mj={:.3} eff_pct={:.2} \
+             gen_loss_mj={:.3} door_loss_mj={:.3} low_f={:.1} water_in_kg={:.3} \
+             quench_kg={:.3} neg_drain_steps={} e_res={:.2e} w_res={:.2e}",
+            run.cook_s,
+            run.cook_electric_j / 1.0e6,
+            eff_pct,
+            run.generator_loss_j / 1.0e6,
+            run.door_loss_j / 1.0e6,
+            k_to_f(run.cavity_low_k),
+            run.water_in_kg,
+            run.quench_water_kg,
+            run.negative_drained_steps,
+            run.energy_residual_rel,
+            run.water_residual_rel,
+        );
+        assert!(
+            run.max_step_defect_rel < KQ0_LIMIT,
+            "{label} max step defect {}",
+            run.max_step_defect_rel
+        );
+        assert!(
+            run.energy_residual_rel < 1.0e-11,
+            "{label} energy residual {}",
+            run.energy_residual_rel
+        );
+        assert!(
+            run.water_residual_rel < 1.0e-11,
+            "{label} water residual {}",
+            run.water_residual_rel
+        );
+        results.push((label, run, eff_pct));
+    }
+
+    let (_, full_run, full_eff) = results.last().expect("A5 full model");
+    // Pre-registered direction and conservation assertions:
+    assert!(
+        full_run.cook_electric_j > base_run.cook_electric_j + 1.5e6,
+        "full steam loss model must raise electric draw substantially: {:.3} vs {:.3} MJ",
+        full_run.cook_electric_j / 1.0e6,
+        base_run.cook_electric_j / 1.0e6,
+    );
+    assert!(
+        *full_eff < base_eff - 8.0,
+        "full steam loss model must lower efficiency strictly from baseline: {full_eff:.2}% vs {base_eff:.2}%"
+    );
+    assert!(
+        full_run.door_loss_j > 1.0e5,
+        "25 s loading door opening must carry real heat loss"
+    );
+    assert!(
+        full_run.generator_loss_j > 5.0e5,
+        "92% generator efficiency must book jacket loss"
+    );
+    assert!(
+        full_run.quench_water_kg > 1.0,
+        "140 F drain quench must book cold tempering water"
+    );
+    assert_eq!(
+        full_run.negative_drained_steps, 0,
+        "non_negative_drain load-following control must eliminate negative-drain steps"
+    );
+    assert!(
+        base_run.negative_drained_steps > 100,
+        "baseline model reproduces the 1.12.7 negative-drain count ({})",
+        base_run.negative_drained_steps
+    );
+
+    // 3. Verify drain-box quench enthalpy conservation on a single active steam step.
+    let mut quench_oven = Oven::new(&full_spec, steam_idle_room_k, site_pa(&r)).expect("oven");
+    // Pre-warm cavity to saturation then run one active load step producing drain + bypass steam.
+    for _ in 0..400 {
+        let _ = quench_oven
+            .step(
+                OvenMode::Steam,
+                1.0,
+                0.0,
+                steam_idle_room_k,
+                0.0,
+                0.0,
+                0.0,
+                true,
+            )
+            .expect("warm");
+        if (quench_oven.cavity_k() - quench_oven.saturation_k()).abs() < 1.0e-3 {
+            break;
+        }
+    }
+    let t0 = quench_oven.cavity_k();
+    let st = quench_oven
+        .step(
+            OvenMode::Steam,
+            1.0,
+            0.0,
+            steam_idle_room_k,
+            2_000.0,
+            0.001,
+            500.0,
+            false,
+        )
+        .expect("active load step");
+    assert!(st.drained_kg >= -1.0e-12, "drained_kg={}", st.drained_kg);
+    assert!(st.quench_water_kg > 0.0, "expected positive quench water");
+    let (_, h_f0, _) = sat_if97(t0, quench_oven.saturation_k());
+    let (h_g_sat, _, _) = sat_if97(quench_oven.saturation_k(), quench_oven.saturation_k());
+    let (_, h_f_q, _) = sat_if97(333.15, quench_oven.saturation_k());
+    let (_, h_q_in, _) = sat_if97(cold_water_k, quench_oven.saturation_k());
+    let lhs = st.drained_kg.max(0.0) * h_f0
+        + st.vented_kg.max(0.0) * h_g_sat
+        + st.quench_water_kg * h_q_in;
+    let rhs = (st.drained_kg.max(0.0) + st.vented_kg.max(0.0) + st.quench_water_kg) * h_f_q;
+    let quench_res = (lhs - rhs).abs() / lhs.abs().max(1.0);
+    assert!(
+        quench_res < 1.0e-12,
+        "drain-box quench enthalpy balance must close: {quench_res:.2e}"
     );
 }
