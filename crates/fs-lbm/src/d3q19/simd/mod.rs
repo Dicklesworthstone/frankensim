@@ -163,7 +163,10 @@ pub(super) fn prepare_masked_tile(
     })
 }
 
-#[cfg(all(not(miri), any(target_arch = "aarch64", target_arch = "x86_64")))]
+#[cfg_attr(
+    not(all(not(miri), any(target_arch = "aarch64", target_arch = "x86_64"))),
+    allow(dead_code)
+)]
 pub(super) fn validate_masked_output(
     output: &TileOutput<'_>,
     solid_mask: u64,
