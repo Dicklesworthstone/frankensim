@@ -404,3 +404,13 @@ until their perf/CI cadence lands.
   the lab notebook is an in-crate deterministic artifact body.
 - No closed-bead proof is claimed for the ignored mid/full fidelity
   lanes until their perf/CI cadence and envelopes land.
+- The opt-in `physika-uplift-e2e` feature (`tests/physika_uplift_e2e.rs`,
+  `scripts/e2e/physika_uplift_suite.sh`, bead `0vyf4.17`) adds test-only
+  `[dev-dependencies]` so the `default-features = false` / `fs-wasm`
+  dependency graph is unchanged. Its five scenarios compose existing
+  `fs-rep-mesh`, `fs-query`, `fs-contact`, `fs-mbd`, `fs-solid`,
+  `fs-rep-sdf`, `fs-render`, `fs-rand`, `fs-ledger`, `fs-time`, and
+  `fs-session` APIs under RULE 1.1 bounds (`timeout 300`, `<= 4` threads,
+  `< 2 GiB` RSS) with `Estimate` authority for fracture/recovery models;
+  it makes no claim of certified continuous Hausdorff collision bounds or
+  multi-million-body stress scaling.

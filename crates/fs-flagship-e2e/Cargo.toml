@@ -32,6 +32,10 @@ flywheel-e2e = [
     "dep:fs-spececo",
     "dep:fs-verify",
 ]
+# Opt-in Physika Uplift 5-scenario E2E verification suite (bead 0vyf4.17).
+# Test-only dependencies live in [dev-dependencies] so `fs-wasm`'s
+# `default-features = false` graph and standalone lockfile stay untouched.
+physika-uplift-e2e = []
 
 [dependencies]
 fs-archive = { path = "../fs-archive" }
@@ -86,13 +90,22 @@ fs-alloc = { path = "../fs-alloc" }
 fs-asbuilt = { path = "../fs-asbuilt" }
 fs-blake3 = { path = "../fs-blake3" }
 fs-checker = { path = "../fs-checker" }
+fs-contact = { path = "../fs-contact" }
+fs-geom = { path = "../fs-geom" }
 fs-iface = { path = "../fs-iface" }
 fs-ir = { path = "../fs-ir", features = ["ladder-planner"] }
 fs-ledger = { path = "../fs-ledger" }
 fs-marquee = { path = "../fs-marquee" }
 fs-matdb = { path = "../fs-matdb" }
+fs-mbd = { path = "../fs-mbd" }
 fs-package = { path = "../fs-package" }
 fs-plan = { path = "../fs-plan", features = ["voi-queries"] }
+fs-ports = { path = "../fs-ports" }
+fs-query = { path = "../fs-query" }
+fs-rand = { path = "../fs-rand" }
+fs-rep-mesh = { path = "../fs-rep-mesh" }
+fs-rep-sdf = { path = "../fs-rep-sdf" }
+fs-session = { path = "../fs-session" }
 fs-sparse = { path = "../fs-sparse" }
 fs-surrogate = { path = "../fs-surrogate", features = ["abstraction-ladder"] }
 fs-symmetry = { path = "../fs-symmetry" }
@@ -146,6 +159,10 @@ required-features = ["flywheel-e2e"]
 [[test]]
 name = "campaign_flywheel_pi_semantics"
 required-features = ["flywheel-e2e"]
+
+[[test]]
+name = "physika_uplift_e2e"
+required-features = ["physika-uplift-e2e"]
 
 [lints]
 workspace = true
