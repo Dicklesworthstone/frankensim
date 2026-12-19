@@ -11051,3 +11051,11 @@ zero-allocation `fs_ports::Component` v1 elements:
   - **Energy- & momentum-budgeted pinned-release entrainment (`compute_pinned_release_entrainment`):** merges dynamic-dynamic striker contact exchanges via Union-Find and clamps entrainment impulses so detached fragments never exceed the kinetic energy or momentum surrendered by dynamic striker clusters; prescribed kinematic striker work is explicitly booked.
   - **Zero warm-step allocations & checkpoint identity:** pre-allocated `ClusteredFractureState` transient scratch (excluded from `PartialEq` and snapshots) caches `CachedClusterEquilibrium` per topology epoch for `0` heap allocations on warm `propose` calls; `identity_words` binds piece masses/inertias, rest poses, BLAKE3 hashes of cited material card IDs, gravity, and bond strength/area/surface-energy cards.
 - **No-claim boundary:** Rigid-cluster brittle fracture rung (`FidelityRungKind::Lumped`); elastic compliance, ductility, and continuum crack propagation escalate to `fs-solid::cohesive`.
+
+## Opt-in Moreau--Jean post-stabilization thin-sheet anti-tunneling hook (`moreau_jean::step_rigid_moreau_jean_with_thin_sheets_cx`, `frankensim-physika-uplift-root-0vyf4.5`)
+
+- `fs_mbd::moreau_jean::step_rigid_moreau_jean_with_thin_sheets_cx` wraps `step_rigid_moreau_jean_cx` with an explicit opt-in post-`SplitImpulse` leaf-center crossing sweep via `fs_contact::thin_sheet_recovery::recover_thin_sheet_crossings`:
+  - **Zero-overhead fast path:** Scenes with empty `static_sheets` and `moving_panels` bypass leaf sweeping completely.
+  - **Explicit First-Law energy & sleep accounting:** Any kinetic energy removed/imparted by normal-velocity stripping (`thin_sheet.total_kinetic_delta_j`) and gravitational potential energy shifted by pose recovery (`thin_sheet.total_potential_delta_j`) are explicitly booked in `RigidMoreauJeanThinSheetOutput` so `combined_energy_residual_j` closes to `<= 1e-12 J`, and sleeping bodies swept by moving kinematic panels wake deterministically in `sleeping_after`.
+  - **No-claim boundary (`NumericalKind::Estimate`):** Post-step geometric containment guard (`thin_sheet.authority == NumericalKind::Estimate`), not a certified spacetime non-intersection theorem; retry-pure and cancellation-atomic via `Cx`.
+

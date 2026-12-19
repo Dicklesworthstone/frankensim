@@ -5166,17 +5166,27 @@ iteration.
   (`sigma_eff = 1 - prod_k (1 - sigma_k)`), force-consistent physical-frame population
   blending, failure/cancellation-atomic stepping via `TransparentOpenGrid3` (which admits
   `YBoundary::Open` ONLY when covered by a validated sponge of width `>= 4` clear of fine
-  slabs; `RefinedGrid3::new` continues to refuse untreated `YBoundary::Open`), and declared
-  BLAKE3-bound `BoundaryTransparencyReceipt3` + independent solver-free
-  `verify_transparency_receipt` for downstream `M3.2-W4` / `M3.3-W1` consumption.
+  slabs; `RefinedGrid3::new` continues to refuse untreated `YBoundary::Open`), zero-spatial-lag
+  post-streaming plane-normal characteristic outlets (`ExactCharacteristicFace3`,
+  `OpenFaceBoundary3`, `CharacteristicOpenGrid3` solving $\rho(1 + u_n) = S_0 + 2 S_+ + F_n/2$
+  with incoming non-equilibrium bounce-back), and declared BLAKE3-bound
+  `BoundaryTransparencyReceipt3` + independent solver-free `verify_transparency_receipt` for
+  downstream `M3.2-W4` / `M3.3-W1` consumption.
+- `refine3` uses 3-point quadratic Lagrange prolongation in `y` and 4-point periodic cubic
+  Lagrange prolongation in `(x, z)` (in delta form preserving uniform states bitwise and
+  parabolic Poiseuille profiles exactly across 1:2 interfaces) paired with Dupuis-Chopard
+  non-equilibrium rescaling and exact 3-D directional collinear reflux.
 - Qualification battery (`tests/transparency3_battery.rs`, wired into `lbm_core_boundaries`):
   measures reflected-to-incident acoustic pressure amplitude ratio `<= 1.0e-2` (`-40 dB`),
   non-growing across `8/16/32` points-per-pulse-width resolutions, with live bounce-back
   wall control `>= 0.9` in identical fixtures, covering coarse->fine and fine->coarse 1:2
   refinement interfaces (0 deg normal and 45 deg oblique), 3-D sponge/fringe outer
-  boundaries (0 deg and 45 deg), 3-D characteristic outlets (`CharacteristicOutlet3` at 0 deg
-  plus honest Poinsot-Lele `tan^2(22.5 deg)` oblique disclosure), and Gendre et al. (2017)
-  convected-vortex interface crossing (`<= 1.0e-2` of vortex dynamic pressure scale).
+  boundaries (0 deg and 45 deg at fixed physical sponge length and physical damping rate),
+  zero-spatial-lag 3-D characteristic outlets (`ExactCharacteristicFace3` /
+  `CharacteristicOpenGrid3` at 0 deg for quiescent and throughflow regimes, plus honest
+  O(1/ppw) donor-lag audit on `OpenBoundaryGrid3::CharacteristicOutlet3` and Poinsot-Lele
+  `tan^2(22.5 deg)` oblique disclosure), and Gendre et al. (2017) convected-vortex interface
+  crossing (`<= 1.0e-2` of vortex dynamic pressure scale).
 
 ## Parts
 

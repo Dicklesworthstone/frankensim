@@ -341,6 +341,7 @@ struct SlabState {
     g_hi_half: Vec<[f64; Q27]>,
     ghost_mid_lo: Vec<[f64; Q27]>,
     ghost_mid_hi: Vec<[f64; Q27]>,
+    yblend_buf: Vec<[f64; Q27]>,
     reflux_lo: Vec<[f64; Q27]>,
     reflux_hi: Vec<[f64; Q27]>,
 }
@@ -650,6 +651,7 @@ impl RefinedGrid3 {
                 g_hi_half: vec![rest_f; ring_len],
                 ghost_mid_lo: vec![rest_c; coarse_face_len],
                 ghost_mid_hi: vec![rest_c; coarse_face_len],
+                yblend_buf: vec![rest_c; coarse_face_len],
                 reflux_lo: vec![[0.0_f64; Q27]; coarse_face_len],
                 reflux_hi: vec![[0.0_f64; Q27]; coarse_face_len],
             });
@@ -958,11 +960,27 @@ impl RefinedGrid3 {
     /// completely unchanged.
     pub fn step_coarse_cancellable<R: KernelRunner>(
         &mut self,
-        _runner: &R,
+        runner: &R,
         gate: &CancelGate,
     ) -> Result<InterfaceLedger, RefineError3> {
+        self.step_coarse_cancellable_with_post_pass(runner, gate, |_, _, _| Ok(()))
+    }
+
+    /// Crate-private transactional step invoking `post_pass` on the staged
+    /// post-stream `coarse_next` buffer BEFORE atomic publication so outer
+    /// absorbing or exact-characteristic boundaries never expose partial state
+    /// on refusal or cancellation.
+    pub(crate) fn step_coarse_cancellable_with_post_pass<R: KernelRunner, E>(
+        &mut self,
+        _runner: &R,
+        gate: &CancelGate,
+        post_pass: impl FnOnce(&mut [[f64; Q27]], [usize; 3], [f64; 3]) -> Result<(), E>,
+    ) -> Result<InterfaceLedger, E>
+    where
+        E: From<RefineError3>,
+    {
         if gate.is_requested() {
-            return Err(RefineError3::Cancelled);
+            return Err(RefineError3::Cancelled.into());
         }
         let (mass_before, momentum_before) = self.integral_mass_momentum();
 
@@ -978,9 +996,10 @@ impl RefinedGrid3 {
         // 1. Prolong fine ghosts at time t from current coarse state.
         for s in 0..self.slabs.len() {
             if gate.is_requested() {
-                return Err(RefineError3::Cancelled);
+                return Err(RefineError3::Cancelled.into());
             }
             let (y0, y1) = (self.slabs[s].y0, self.slabs[s].y1);
+            let slab = &mut self.slabs[s];
             prolong_ring_from_slices(
                 &self.coarse,
                 &self.coarse,
@@ -992,7 +1011,8 @@ impl RefinedGrid3 {
                 force_c,
                 force_f,
                 form,
-                &mut self.slabs[s].g_lo_t,
+                &mut slab.yblend_buf,
+                &mut slab.g_lo_t,
             )?;
             prolong_ring_from_slices(
                 &self.coarse,
@@ -1005,14 +1025,15 @@ impl RefinedGrid3 {
                 force_c,
                 force_f,
                 form,
-                &mut self.slabs[s].g_hi_t,
+                &mut slab.yblend_buf,
+                &mut slab.g_hi_t,
             )?;
         }
 
         // 2. Coarse collision into `coarse_post` (read-only on `self.coarse`).
         for (i, &cell) in self.coarse.iter().enumerate() {
             if i % 64 == 0 && gate.is_requested() {
-                return Err(RefineError3::Cancelled);
+                return Err(RefineError3::Cancelled.into());
             }
             self.coarse_post[i] = collide_cell27(cell, coarse_cfg, force_c)
                 .map_err(|source| RefineError3::Cell { source })?;
@@ -1054,7 +1075,7 @@ impl RefinedGrid3 {
         // 5. Advance each fine slab across two half-steps with exact reflux.
         for s in 0..self.slabs.len() {
             if gate.is_requested() {
-                return Err(RefineError3::Cancelled);
+                return Err(RefineError3::Cancelled.into());
             }
             let slab = &mut self.slabs[s];
             let [bx, byrows, bz] = slab.block.dims;
@@ -1086,7 +1107,7 @@ impl RefinedGrid3 {
             )?;
 
             // Build lag-free t + ½ fine ghosts:
-            // - coarse owned row = midpoint(coarse(t), coarse_next(t + 1)) in physical frame;
+            // - coarse owned rows = midpoint(coarse(t), coarse_next(t + 1)) in physical frame;
             // - coarse ghost row = restriction of `fine_mid` at t + ½.
             restrict_face_from_buf(
                 &slab.fine_mid,
@@ -1118,11 +1139,13 @@ impl RefinedGrid3 {
                 &slab.ghost_mid_lo,
                 [nx, ny, nz],
                 y0 - 1,
+                y0,
                 pf_even,
                 pf_odd,
                 force_c,
                 force_f,
                 form,
+                &mut slab.yblend_buf,
                 &mut slab.g_lo_half,
             )?;
             prolong_midpoint_ring(
@@ -1131,11 +1154,13 @@ impl RefinedGrid3 {
                 &slab.ghost_mid_hi,
                 [nx, ny, nz],
                 y1,
+                y1 - 1,
                 pf_even,
                 pf_odd,
                 force_c,
                 force_f,
                 form,
+                &mut slab.yblend_buf,
                 &mut slab.g_hi_half,
             )?;
 
@@ -1215,8 +1240,11 @@ impl RefinedGrid3 {
             )?;
         }
 
+        // 7b. Optional transactional outer boundary pass on staged `coarse_next`.
+        post_pass(&mut self.coarse_next, self.base.dims, force_c)?;
+
         if gate.is_requested() {
-            return Err(RefineError3::Cancelled);
+            return Err(RefineError3::Cancelled.into());
         }
 
         // 8. Atomic publication: commit coarse and all slabs together.
@@ -1239,7 +1267,71 @@ impl RefinedGrid3 {
     }
 }
 
-/// Prolong coarse fluid+ghost rows into a fine interface ghost ring `[bx * bz]`.
+/// 4-point periodic cubic Lagrange evaluation at `+0.25` from `p0` toward `p1`
+/// over stencil `{-1, 0, +1, +2}`, written in delta form so any uniform state
+/// is preserved bitwise identically (`0` ULPs).
+#[inline]
+fn cubic_quarter_delta(pm1: f64, p0: f64, p1: f64, p2: f64) -> f64 {
+    p0 + (35.0 * (p1 - p0) - 7.0 * (pm1 - p0) - 5.0 * (p2 - p0)) * (1.0 / 128.0)
+}
+
+/// Evaluate 2-D periodic cubic Lagrange interpolation on the pre-blended
+/// coarse face plane `yblend_buf[nx * nz]` and rescale into the fine ghost ring.
+#[allow(clippy::too_many_arguments)]
+fn prolong_cubic_xz_from_yblend(
+    yblend_buf: &[[f64; Q27]],
+    nx: usize,
+    nz: usize,
+    factor_even: f64,
+    factor_odd: f64,
+    force_f: [f64; 3],
+    form: Equilibrium27,
+    out: &mut [[f64; Q27]],
+) -> Result<(), RefineError3> {
+    let bx = nx * 2;
+    let bz = nz * 2;
+    for zf in 0..bz {
+        let zc = zf / 2;
+        let zs: isize = if zf % 2 == 0 { -1 } else { 1 };
+        let z_idx = [
+            wrap_shift(zc, (-zs) as i32, nz),
+            zc,
+            wrap_shift(zc, zs as i32, nz),
+            wrap_shift(zc, (2 * zs) as i32, nz),
+        ];
+        for xf in 0..bx {
+            let xc = xf / 2;
+            let xs: isize = if xf % 2 == 0 { -1 } else { 1 };
+            let x_idx = [
+                wrap_shift(xc, (-xs) as i32, nx),
+                xc,
+                wrap_shift(xc, xs as i32, nx),
+                wrap_shift(xc, (2 * xs) as i32, nx),
+            ];
+            let mut z_vals = [[0.0_f64; Q27]; 4];
+            for (zi, &cz) in z_idx.iter().enumerate() {
+                let row = cz * nx;
+                let p_m1 = &yblend_buf[row + x_idx[0]];
+                let p_0 = &yblend_buf[row + x_idx[1]];
+                let p_1 = &yblend_buf[row + x_idx[2]];
+                let p_2 = &yblend_buf[row + x_idx[3]];
+                for q in 0..Q27 {
+                    z_vals[zi][q] = cubic_quarter_delta(p_m1[q], p_0[q], p_1[q], p_2[q]);
+                }
+            }
+            let raw = core::array::from_fn(|q| {
+                cubic_quarter_delta(z_vals[0][q], z_vals[1][q], z_vals[2][q], z_vals[3][q])
+            });
+            out[zf * bx + xf] = rescale(&raw, factor_even, factor_odd, [0.0; 3], force_f, form)?;
+        }
+    }
+    Ok(())
+}
+
+/// Prolong coarse fluid+ghost rows into a fine interface ghost ring `[bx * bz]`
+/// using 3-point quadratic Lagrange in `y` (`row_out2`, `row_fluid`, `row_ghost`,
+/// preserving uniform states bitwise and parabolic Poiseuille profiles exactly)
+/// and 4-point periodic cubic Lagrange in `(x, z)`.
 #[allow(clippy::too_many_arguments)]
 fn prolong_ring_from_slices(
     coarse_fluid: &[[f64; Q27]],
@@ -1252,47 +1344,40 @@ fn prolong_ring_from_slices(
     force_c: [f64; 3],
     force_f: [f64; 3],
     form: Equilibrium27,
+    yblend_buf: &mut [[f64; Q27]],
     out: &mut [[f64; Q27]],
 ) -> Result<(), RefineError3> {
     let [nx, ny, nz] = dims;
-    let bx = nx * 2;
-    let bz = nz * 2;
-    for zf in 0..bz {
-        let zc = zf / 2;
-        let zn = if zf % 2 == 0 {
-            (zc + nz - 1) % nz
-        } else {
-            (zc + 1) % nz
-        };
-        for xf in 0..bx {
-            let xc = xf / 2;
-            let xn = if xf % 2 == 0 {
-                (xc + nx - 1) % nx
-            } else {
-                (xc + 1) % nx
-            };
-            let yblend = |cx: usize, cz: usize| -> Result<[f64; Q27], RefineError3> {
-                let a = to_physical(coarse_fluid[(cz * ny + row_fluid) * nx + cx], force_c, form)?;
-                let b = to_physical(coarse_ghost[(cz * ny + row_ghost) * nx + cx], force_c, form)?;
-                Ok(core::array::from_fn(|q| 0.75_f64.mul_add(a[q], 0.25 * b[q])))
-            };
-            let c00 = yblend(xc, zc)?;
-            let c10 = yblend(xn, zc)?;
-            let c01 = yblend(xc, zn)?;
-            let c11 = yblend(xn, zn)?;
-            let raw = core::array::from_fn(|q| {
-                let z0 = 0.75_f64.mul_add(c00[q], 0.25 * c10[q]);
-                let z1 = 0.75_f64.mul_add(c01[q], 0.25 * c11[q]);
-                0.75_f64.mul_add(z0, 0.25 * z1)
+    let row_out2 = if row_ghost > row_fluid {
+        row_fluid - 1
+    } else {
+        row_fluid + 1
+    };
+    for cz in 0..nz {
+        for cx in 0..nx {
+            let a_out = to_physical(coarse_fluid[(cz * ny + row_out2) * nx + cx], force_c, form)?;
+            let a = to_physical(coarse_fluid[(cz * ny + row_fluid) * nx + cx], force_c, form)?;
+            let b = to_physical(coarse_ghost[(cz * ny + row_ghost) * nx + cx], force_c, form)?;
+            yblend_buf[cz * nx + cx] = core::array::from_fn(|q| {
+                a[q] + (5.0 * (b[q] - a[q]) - 3.0 * (a_out[q] - a[q])) * (1.0 / 32.0)
             });
-            out[zf * bx + xf] = rescale(&raw, factor_even, factor_odd, [0.0; 3], force_f, form)?;
         }
     }
-    Ok(())
+    prolong_cubic_xz_from_yblend(
+        yblend_buf,
+        nx,
+        nz,
+        factor_even,
+        factor_odd,
+        force_f,
+        form,
+        out,
+    )
 }
 
 /// Prolong lag-free `t + ½` fine ghost ring using midpoint coarse fluid cells
-/// (`0.5*(coarse_t + coarse_t1)`) and freshly restricted `t + ½` ghost face.
+/// (`0.5*(coarse_t + coarse_t1)`) on `row_out2` and `row_fluid` together with
+/// the freshly restricted `t + ½` ghost face.
 #[allow(clippy::too_many_arguments)]
 fn prolong_midpoint_ring(
     coarse_t: &[[f64; Q27]],
@@ -1300,51 +1385,47 @@ fn prolong_midpoint_ring(
     ghost_mid: &[[f64; Q27]],
     dims: [usize; 3],
     row_fluid: usize,
+    row_ghost: usize,
     factor_even: f64,
     factor_odd: f64,
     force_c: [f64; 3],
     force_f: [f64; 3],
     form: Equilibrium27,
+    yblend_buf: &mut [[f64; Q27]],
     out: &mut [[f64; Q27]],
 ) -> Result<(), RefineError3> {
     let [nx, ny, nz] = dims;
-    let bx = nx * 2;
-    let bz = nz * 2;
-    for zf in 0..bz {
-        let zc = zf / 2;
-        let zn = if zf % 2 == 0 {
-            (zc + nz - 1) % nz
-        } else {
-            (zc + 1) % nz
-        };
-        for xf in 0..bx {
-            let xc = xf / 2;
-            let xn = if xf % 2 == 0 {
-                (xc + nx - 1) % nx
-            } else {
-                (xc + 1) % nx
-            };
-            let yblend = |cx: usize, cz: usize| -> Result<[f64; Q27], RefineError3> {
-                let ci = (cz * ny + row_fluid) * nx + cx;
-                let a0 = to_physical(coarse_t[ci], force_c, form)?;
-                let a1 = to_physical(coarse_t1[ci], force_c, form)?;
-                let a: [f64; Q27] = core::array::from_fn(|q| f64::midpoint(a0[q], a1[q]));
-                let b = to_physical(ghost_mid[cz * nx + cx], force_c, form)?;
-                Ok(core::array::from_fn(|q| 0.75_f64.mul_add(a[q], 0.25 * b[q])))
-            };
-            let c00 = yblend(xc, zc)?;
-            let c10 = yblend(xn, zc)?;
-            let c01 = yblend(xc, zn)?;
-            let c11 = yblend(xn, zn)?;
-            let raw = core::array::from_fn(|q| {
-                let z0 = 0.75_f64.mul_add(c00[q], 0.25 * c10[q]);
-                let z1 = 0.75_f64.mul_add(c01[q], 0.25 * c11[q]);
-                0.75_f64.mul_add(z0, 0.25 * z1)
+    let row_out2 = if row_ghost > row_fluid {
+        row_fluid - 1
+    } else {
+        row_fluid + 1
+    };
+    for cz in 0..nz {
+        for cx in 0..nx {
+            let ci_out = (cz * ny + row_out2) * nx + cx;
+            let o0 = to_physical(coarse_t[ci_out], force_c, form)?;
+            let o1 = to_physical(coarse_t1[ci_out], force_c, form)?;
+            let ci = (cz * ny + row_fluid) * nx + cx;
+            let a0 = to_physical(coarse_t[ci], force_c, form)?;
+            let a1 = to_physical(coarse_t1[ci], force_c, form)?;
+            let b = to_physical(ghost_mid[cz * nx + cx], force_c, form)?;
+            yblend_buf[cz * nx + cx] = core::array::from_fn(|q| {
+                let a_out = f64::midpoint(o0[q], o1[q]);
+                let a = f64::midpoint(a0[q], a1[q]);
+                a + (5.0 * (b[q] - a) - 3.0 * (a_out - a)) * (1.0 / 32.0)
             });
-            out[zf * bx + xf] = rescale(&raw, factor_even, factor_odd, [0.0; 3], force_f, form)?;
         }
     }
-    Ok(())
+    prolong_cubic_xz_from_yblend(
+        yblend_buf,
+        nx,
+        nz,
+        factor_even,
+        factor_odd,
+        force_f,
+        form,
+        out,
+    )
 }
 
 /// Restrict two adjacent fine interior rows (`fine_rows = [yi0, yi1]`) into a

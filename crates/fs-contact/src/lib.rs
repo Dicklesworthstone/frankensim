@@ -92,6 +92,9 @@ pub mod sustained;
 pub mod support_balance;
 /// Solver-facing tangential contact adapters.
 pub mod tangential;
+/// Post-step leaf-center thin-sheet anti-tunneling sweep, multi-pass concave-corner
+/// recovery, and moving-panel static-obstruction casting (`frankensim-physika-uplift-root-0vyf4.5`).
+pub mod thin_sheet_recovery;
 /// Opt-in `[M]` Moonshot barrier-free Augmented Lagrangian IPC for flexible
 /// shells/cloth and circular 1D DER rods (explicit no-claim boundary; bead `k6d9k.39`).
 #[cfg(feature = "ipc-al")]

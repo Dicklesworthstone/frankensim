@@ -537,12 +537,13 @@ struct JetRungMetrics {
 }
 
 fn bickley_jet_ic(xi: f64, eta: f64, zeta: f64) -> ([f64; 3], f64) {
-    // Aspect ratio L_x / L_y = 2/3, jet half-width h / L_y = 1/12.
+    // Aspect ratio L_x / L_y = 1/2, jet half-width h / L_y = 1/16 so the
+    // interior fine slab [4s, 12s) covers ±4h cleanly around both shear layers.
     // Peak velocity U_co + U_0 = 0.105 (Ma = 0.182 < 0.25).
     const U_CO: f64 = 0.045;
     const U_0: f64 = 0.060;
-    const H_ETA: f64 = 1.0 / 12.0;
-    const ASPECT_LX_OVER_LY: f64 = 2.0 / 3.0;
+    const H_ETA: f64 = 1.0 / 16.0;
+    const ASPECT_LX_OVER_LY: f64 = 0.5;
     const EPS_UY: f64 = 0.004;
 
     let t = (eta - 0.5) / H_ETA;
@@ -601,10 +602,10 @@ fn complex_mode_frequency(samples: &[(f64, f64)]) -> f64 {
 
 fn run_jet_rung(scale: usize) -> JetRungMetrics {
     let nx_c = 8 * scale;
-    let ny_c = 12 * scale;
+    let ny_c = 16 * scale;
     let nz_c = 4usize;
     let y0 = 4 * scale;
-    let y1 = 8 * scale;
+    let y1 = 12 * scale;
 
     let nx_f = 2 * nx_c;
     let ny_f = 2 * ny_c;
@@ -613,7 +614,7 @@ fn run_jet_rung(scale: usize) -> JetRungMetrics {
     // Fixed physical Reynolds number Re = U_0 * h / nu = 5.0 (above Bickley
     // critical Re_c ≈ 4, ensuring clean KH traveling-wave dynamics and
     // well-conditioned BGK tau >= 0.536 on all 3 rungs).
-    let h_c = ny_c as f64 / 12.0;
+    let h_c = ny_c as f64 / 16.0;
     let nu_c = 0.060 * h_c / 5.0;
     let tau_c = 0.5 + 3.0 * nu_c;
     let tau_f = 2.0_f64.mul_add(tau_c, -0.5);
@@ -657,9 +658,9 @@ fn run_jet_rung(scale: usize) -> JetRungMetrics {
     let mut prof_ref = vec![vec![0.0_f64; slab_byrows]; 3];
     let mut prof_uni = vec![vec![0.0_f64; slab_byrows]; 3];
 
-    // Shear-layer inflection line y_s = y_c + h = (6 + 1) * scale coarse ->
-    // fine slab interior index yi_s = 2 * (7 * scale - 4 * scale) = 6 * scale.
-    let yi_shear = 6 * scale;
+    // Shear-layer inflection line y_s = y_c + h = (8 + 1) * scale coarse ->
+    // fine slab interior index yi_s = 2 * (9 * scale - 4 * scale) = 10 * scale.
+    let yi_shear = 10 * scale;
     let y_uni_shear = 2 * y0 + yi_shear;
 
     let mut mode_ref = Vec::with_capacity(window_len);

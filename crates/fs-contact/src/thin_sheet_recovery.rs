@@ -49,7 +49,8 @@ use fs_geom::{Aabb, Point3, Vec3 as GeomVec3};
 use fs_math::det::{acos as det_acos, sin_cos as det_sin_cos, sqrt as det_sqrt};
 use fs_query::gjk_epa::{CcdConfig, ConvexGeom, GjkEpaScratch, PosedConvex, ccd_query};
 use fs_query::primitives::{ColliderPose, ColliderShape};
-use fs_rep_mesh::dual_winding::{DualWindingHit, DualWindingMeshBvh, Side};
+use fs_rep_mesh::dual_winding::{DualWindingHit, Side};
+pub use fs_rep_mesh::{DegeneratePolicy, DualWindingMeshBvh, SahBuildBudget, Soup};
 
 use crate::multiccd::{ConvexCollider, PosedConvexCollider};
 

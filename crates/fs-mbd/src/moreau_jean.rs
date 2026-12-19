@@ -49,6 +49,11 @@ use fs_contact::manifold_cache::{
     ContactFrame, ContactManifoldCache, FrictionBound, ManifoldCacheError, ManifoldKey,
     WitnessQuery,
 };
+use fs_contact::thin_sheet_recovery::{
+    MovingThinPanel, StaticObstacle, StaticThinSheet, ThinSheetBodyLeaf, ThinSheetBodyMotion,
+    ThinSheetRecoveryConfig, ThinSheetRecoveryError, ThinSheetRecoveryReceipt,
+    ThinSheetRecoveryWorkspace, recover_thin_sheet_crossings,
+};
 use fs_exec::Cx;
 use fs_ga::{GaError, Vec3 as GaVec3, Wrench as GaWrench};
 use fs_math::dd::Dd;
@@ -470,6 +475,8 @@ pub enum MoreauJeanError<E = core::convert::Infallible> {
     Contact(FrictionalContactError),
     /// Simultaneous elliptic Signorini--Coulomb solver refused.
     EllipticContact(EllipticFrictionalContactError),
+    /// Post-step thin-sheet anti-tunneling recovery refused.
+    ThinSheetRecovery(ThinSheetRecoveryError),
     /// Cooperative cancellation requested via [`Cx`] or callback.
     Cancelled,
 }
@@ -500,6 +507,7 @@ impl<E: fmt::Display> fmt::Display for MoreauJeanError<E> {
             ),
             Self::Contact(err) => write!(f, "frictional contact solver error: {err:?}"),
             Self::EllipticContact(err) => write!(f, "elliptic contact solver error: {err:?}"),
+            Self::ThinSheetRecovery(err) => write!(f, "thin-sheet recovery error: {err}"),
             Self::Cancelled => write!(f, "Moreau-Jean step cancelled"),
         }
     }
@@ -3110,5 +3118,207 @@ pub fn partition_contact_dissipation(
         lubricant_chemistry_j,
         exported_debris_j,
         closure_residual_j,
+    })
+}
+
+/// Opt-in thin-sheet anti-tunneling scene passed to
+/// [`step_rigid_moreau_jean_with_thin_sheets_cx`] (`frankensim-physika-uplift-root-0vyf4.5`).
+#[derive(Clone, Copy)]
+pub struct ThinSheetRecoveryScene<'a> {
+    /// Convex leaves attached to dynamic bodies (`body_idx in 0..bodies.len()`).
+    pub leaves: &'a [ThinSheetBodyLeaf<'a>],
+    /// Static two-sided zero-thickness triangle sheets.
+    pub static_sheets: &'a [StaticThinSheet<'a>],
+    /// Moving kinematic two-sided thin panels sweeping across `[t, t + dt_s]`.
+    pub moving_panels: &'a [MovingThinPanel<'a>],
+    /// Static obstacle colliders clamping moving-panel pushes.
+    pub static_obstacles: &'a [StaticObstacle<'a>],
+    /// Optional per-body sleep flags entering the substep (length `0` or `bodies.len()`).
+    pub sleeping_flags: &'a [bool],
+    /// Recovery configuration (`gravity_world_m_s2` is bound automatically from the
+    /// Moreau--Jean step's `gravity` so energy ledgers stay strictly consistent).
+    pub config: ThinSheetRecoveryConfig,
+}
+
+/// Retry-pure output of [`step_rigid_moreau_jean_with_thin_sheets_cx`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct RigidMoreauJeanThinSheetOutput {
+    /// Base Moreau--Jean output updated with post-stabilization thin-sheet recovery
+    /// states and recomputed kinetic/potential energy and momentum receipts.
+    pub base: RigidMoreauJeanOutput,
+    /// `Estimate`-authority post-step thin-sheet recovery receipt explicitly booking
+    /// `total_kinetic_delta_j` and `total_potential_delta_j`.
+    pub thin_sheet: ThinSheetRecoveryReceipt,
+    /// Post-step per-body sleep flags (`false` for any sleeping body woken by a moving panel).
+    pub sleeping_after: Vec<bool>,
+    /// Combined First-Law energy residual
+    /// `source_j + gravity_kick_work_j + thin_sheet.total_kinetic_delta_j - stored_j - dissipated_j - numerical_loss_j`,
+    /// closing to `<= 1e-12 J` across both static recovery and moving-panel pushes.
+    pub combined_energy_residual_j: f64,
+}
+
+#[inline]
+fn quat_to_rot3(q: crate::UnitQuaternion) -> [[f64; 3]; 3] {
+    let c0 = q.rotate_body_to_world(Vec3::new(1.0, 0.0, 0.0));
+    let c1 = q.rotate_body_to_world(Vec3::new(0.0, 1.0, 0.0));
+    let c2 = q.rotate_body_to_world(Vec3::new(0.0, 0.0, 1.0));
+    [
+        [c0.x, c1.x, c2.x],
+        [c0.y, c1.y, c2.y],
+        [c0.z, c1.z, c2.z],
+    ]
+}
+
+/// Advance a rigid multi-body system by `dt_s` under Moreau--Jean contact stepping
+/// followed by opt-in post-stabilization leaf-center thin-sheet anti-tunneling
+/// recovery (`frankensim-physika-uplift-root-0vyf4.5`).
+///
+/// Scenes with no `static_sheets` and no `moving_panels` pay zero sweep overhead.
+/// Whenever thin-sheet recovery moves a body or strips closing normal velocity,
+/// both `thin_sheet.total_kinetic_delta_j` and `thin_sheet.total_potential_delta_j`
+/// are explicitly booked into the returned receipt so First-Law energy closure
+/// (`combined_energy_residual_j`) remains `<= 1e-12 J` without hiding energy.
+///
+/// Strictly retry-pure: `bodies`, `manifold_cache`, and `warmstart` are never mutated.
+#[allow(clippy::too_many_arguments)]
+pub fn step_rigid_moreau_jean_with_thin_sheets_cx<E>(
+    bodies: &[RigidBodyState],
+    properties: &[MassProperties],
+    wrenches: &[Wrench],
+    gravity: Gravity,
+    dt_s: f64,
+    config: MoreauJeanConfig,
+    manifold_cache: &ContactManifoldCache,
+    warmstart: &WarmstartState,
+    workspace: &mut FrictionalContactWorkspace,
+    scene: ThinSheetRecoveryScene<'_>,
+    recovery_workspace: &mut ThinSheetRecoveryWorkspace,
+    detect_contacts: impl FnMut(&[Pose]) -> Result<Vec<PersistentRigidContact>, E>,
+    cx: &Cx<'_>,
+) -> Result<RigidMoreauJeanThinSheetOutput, MoreauJeanError<E>> {
+    let nb = bodies.len();
+    if !scene.sleeping_flags.is_empty() && scene.sleeping_flags.len() != nb {
+        return Err(MoreauJeanError::Invalid(
+            "thin-sheet sleeping_flags length must be 0 or match bodies.len()",
+        ));
+    }
+
+    let mut base = step_rigid_moreau_jean_cx(
+        bodies,
+        properties,
+        wrenches,
+        gravity,
+        dt_s,
+        config,
+        manifold_cache,
+        warmstart,
+        workspace,
+        detect_contacts,
+        cx,
+    )?;
+
+    let mut sleeping_after = if scene.sleeping_flags.is_empty() {
+        vec![false; nb]
+    } else {
+        scene.sleeping_flags.to_vec()
+    };
+
+    // Zero-overhead fast path: scenes with no static thin sheets and no moving
+    // thin panels skip leaf sweeping completely.
+    if scene.static_sheets.is_empty() && scene.moving_panels.is_empty() {
+        let combined_energy_residual_j = base.receipt.energy_residual_j;
+        return Ok(RigidMoreauJeanThinSheetOutput {
+            base,
+            thin_sheet: ThinSheetRecoveryReceipt::default(),
+            sleeping_after,
+            combined_energy_residual_j,
+        });
+    }
+
+    let mut motions = Vec::with_capacity(nb);
+    for i in 0..nb {
+        let start = bodies[i];
+        let end = base.bodies_after[i];
+        let props = properties[i];
+        let v_end = end
+            .center_of_mass_velocity_world(props)
+            .map_err(MoreauJeanError::Dynamics)?;
+        let omega_end = props.angular_velocity_body(end.angular_momentum_body());
+        motions.push(ThinSheetBodyMotion {
+            body_idx: i,
+            com_start_m: to_arr(start.pose().position_world()),
+            rot_start: quat_to_rot3(start.pose().orientation()),
+            com_end_m: to_arr(end.pose().position_world()),
+            rot_end: quat_to_rot3(end.pose().orientation()),
+            linear_velocity_m_s: to_arr(v_end),
+            angular_velocity_rad_s: to_arr(omega_end),
+            mass_kg: props.mass(),
+            is_sleeping: sleeping_after[i],
+        });
+    }
+
+    let mut rec_cfg = scene.config;
+    rec_cfg.gravity_world_m_s2 = to_arr(gravity.acceleration_world());
+
+    let thin_sheet = recover_thin_sheet_crossings(
+        &mut motions,
+        scene.leaves,
+        scene.static_sheets,
+        scene.moving_panels,
+        scene.static_obstacles,
+        &rec_cfg,
+        recovery_workspace,
+        cx,
+    )
+    .map_err(|err| match err {
+        ThinSheetRecoveryError::Cancelled => MoreauJeanError::Cancelled,
+        other => MoreauJeanError::ThinSheetRecovery(other),
+    })?;
+
+    if thin_sheet.recoveries > 0 {
+        for (i, outcome) in recovery_workspace.outcomes().iter().enumerate() {
+            sleeping_after[i] = motions[i].is_sleeping;
+            if !outcome.recovered {
+                continue;
+            }
+            let cur = base.bodies_after[i];
+            let new_pose = Pose::new(from_arr(motions[i].com_end_m), cur.pose().orientation())
+                .map_err(MoreauJeanError::Dynamics)?;
+            let new_lin_mom = from_arr(motions[i].linear_velocity_m_s).scale(properties[i].mass());
+            base.bodies_after[i] =
+                RigidBodyState::new(new_pose, new_lin_mom, cur.angular_momentum_body())
+                    .map_err(MoreauJeanError::Dynamics)?;
+        }
+
+        let mut ke_final = Dd::ZERO;
+        for (&s, &p) in base.bodies_after.iter().zip(properties) {
+            let ke = s.kinetic_energy(p).map_err(MoreauJeanError::Dynamics)?;
+            ke_final = ke_final + Dd::from_f64(ke);
+        }
+        let pe_final = total_potential_energy(&base.bodies_after, properties, gravity);
+        let stored_dd = ke_final - Dd::from_f64(base.receipt.kinetic_energy_before_j);
+
+        base.receipt.kinetic_energy_after_j = ke_final.to_f64();
+        base.receipt.potential_energy_after_j = pe_final;
+        base.receipt.stored_j = stored_dd.to_f64();
+        base.receipt.linear_momentum_after_ns = total_linear_momentum(&base.bodies_after);
+        base.receipt.angular_momentum_after_nms =
+            total_angular_momentum_origin(&base.bodies_after);
+    }
+
+    let combined_energy_residual_j = (Dd::from_f64(base.receipt.source_j)
+        + Dd::from_f64(base.receipt.gravity_kick_work_j)
+        + Dd::from_f64(thin_sheet.total_kinetic_delta_j)
+        - Dd::from_f64(base.receipt.stored_j)
+        - Dd::from_f64(base.receipt.dissipated_j)
+        - Dd::from_f64(base.receipt.numerical_loss_j))
+    .to_f64();
+    base.receipt.energy_residual_j = combined_energy_residual_j;
+
+    Ok(RigidMoreauJeanThinSheetOutput {
+        base,
+        thin_sheet,
+        sleeping_after,
+        combined_energy_residual_j,
     })
 }
