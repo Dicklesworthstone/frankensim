@@ -1,11 +1,31 @@
 import type { FluteGeometry } from './fluteTrace';
 
+// The four source groups differ only in x. Index each axis by signed
+// reflection order + order, retaining the original double precision.
+const order=16;
+function ray(i:number,length:number,p:number,offset:number){
+  return i*length+(i%2?length-p-offset:p+offset)-p;
+}
+const indices=Array.from({length:2*order+1},(_,i)=>i-order);
+const vertical=indices.map(k=>{
+  const nz=Math.abs(k),bottom=Math.floor((nz+Number(k<0))/2);
+  return {dz:ray(k,7.8,1.56,0),top:nz-bottom,bottom};
+});
+const listeners=[28,34].map(angle=>{
+  const sin=Math.sin(angle*Math.PI/180),cos=Math.cos(angle*Math.PI/180);
+  const x=indices.map(i=>ray(i,11.6,4.8,1.524*sin));
+  const y=indices.map(j=>{
+    const dy=ray(j,16.7,4.6,1.524*cos);
+    return {dy,projection:(j%2?-dy:dy)*cos};
+  });
+  return {sin,x,y};
+});
+
 // Unfold the gallery around four source groups. The direct wave is
 // already in the Wasm output for all 18 apertures. These kernels start
 // at the first reflection and contain only geometry and wall response.
 function reflections(context:AudioContext,source:number){
-  const size=[11.6,16.7,7.8],origin=[4.8,4.6,1.56];
-  const order=16, rate=context.sampleRate, speed=343.233814;
+  const rate=context.sampleRate, speed=343.233814;
   const buffer=context.createBuffer(2,Math.ceil((order+1)*16.7*rate/speed),rate);
   // room_boundary.diffuse_wall for absorption .12 (walls), .10 (floor).
   const wall=.01710236901719935, ground=.013982197392941084;
@@ -14,26 +34,20 @@ function reflections(context:AudioContext,source:number){
     const r=(mu-y)/(mu+y);
     return n===1?r:n===2?r**2:r**n;
   }
-  for(const [channel,angle] of [28,34].entries()){
+  for(const [channel,{sin,x,y}] of listeners.entries()){
     const ir=buffer.getChannelData(channel);
-    const sin=Math.sin(angle*Math.PI/180),cos=Math.cos(angle*Math.PI/180);
-    const ray=(axis:number,i:number,offset:number)=>{
-      const p=origin[axis]!, length=size[axis]!;
-      return i*length+(i%2?length-p-offset:p+offset)-p;
-    };
     for(let i=-order;i<=order;i++){
-      const dx=ray(0,i,1.524*sin)-source;
+      const dx=x[i+order]!-source,projectionX=(i%2?-dx:dx)*sin;
       const nx=Math.abs(i),width=order-nx;
       for(let j=-width;j<=width;j++){
-        const dy=ray(1,j,1.524*cos);
+        const {dy,projection}=y[j+order]!,direction=projectionX+projection;
         const ny=Math.abs(j),height=width-ny;
         for(let k=-height;k<=height;k++){
           if(!i&&!j&&!k)continue;
-          const dz=ray(2,k,0),r=Math.hypot(dx,dy,dz);
-          const cardioid=.5*(1+((i%2?-dx:dx)*sin+(j%2?-dy:dy)*cos)/r);
-          const nz=Math.abs(k),bottom=Math.floor((nz+Number(k<0))/2),mu=Math.abs(dz)/r;
+          const {dz,top,bottom}=vertical[k+order]!,r=Math.hypot(dx,dy,dz);
+          const cardioid=.5*(1+direction/r),mu=Math.abs(dz)/r;
           const gain=1.20410543/(4*Math.PI*r)*cardioid*bounce(nx,Math.abs(dx)/r,wall)*
-            bounce(ny,Math.abs(dy)/r,wall)*(bounce(nz-bottom,mu,wall)*bounce(bottom,mu,ground));
+            bounce(ny,Math.abs(dy)/r,wall)*(bounce(top,mu,wall)*bounce(bottom,mu,ground));
           const t=r*rate/speed,n=Math.floor(t);
           ir[n]=ir[n]!+gain*(1-(t-n));
           ir[n+1]=ir[n+1]!+gain*(t-n);
