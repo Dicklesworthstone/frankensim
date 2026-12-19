@@ -2,7 +2,7 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
-import { canvas, decoration, platform, finishPainting, moulding, nameplate } from "./harpsichordMarquetry";
+import { canvas, decoration, platform, engraving, finishPainting, moulding, nameplate } from "./harpsichordMarquetry";
 export type View =
   | "case"
   | "keys"
@@ -98,114 +98,134 @@ const [load] = Object.values(
 
 // The browser compositor can skip entire wires when shrinking a large canvas.
 // Resolve the Cinematic frame on its own device before handing it to the browser.
-// Integrate nine subpixel footprints. At a silhouette, extend the filter
-// along the local tangent to smooth steps without bleeding across the edge.
+// Integrate a 4x4 footprint. At a silhouette, extend the filter along
+// the tangent. Reuse stable reflections only with a stationary camera.
 function presentation(device: GPUDevice, source: HTMLCanvasElement, display: HTMLCanvasElement) {
   const input = source.getContext("webgpu") as GPUCanvasContext;
   const output = display.getContext("webgpu") as GPUCanvasContext;
-  const format = navigator.gpu.getPreferredCanvasFormat();
+  // Cinematic already encoded the gamut and transfer function. Preserve
+  // its P3 primaries and extended-range attachment on capable displays.
+  const config = input.getConfiguration?.();
+  const format = config?.format ?? navigator.gpu.getPreferredCanvasFormat();
   // The DOM declarations expose GPUTextureUsageFlags but omit the value namespace.
   const COPY_SRC = 0x01,
     COPY_DST = 0x02,
+    TEXTURE_BINDING = 0x04,
     RENDER_ATTACHMENT = 0x10;
-  output.configure({ device, format, usage: RENDER_ATTACHMENT | COPY_DST, alphaMode: "premultiplied" });
+  output.configure({
+    device, format, usage: RENDER_ATTACHMENT | COPY_SRC, alphaMode: "premultiplied",
+    colorSpace: config?.colorSpace, toneMapping: config?.toneMapping,
+  });
   const module = device.createShaderModule({
     code: `
     @group(0) @binding(0) var frame: texture_2d<f32>;
     @group(0) @binding(1) var linearFilter: sampler;
-    struct Varying { @builtin(position) position: vec4f, @location(0) uv: vec2f }
-    @vertex fn vertex(@builtin(vertex_index) i: u32) -> Varying {
+    @group(0) @binding(2) var previous: texture_2d<f32>;
+    struct Varying {
+      @builtin(position) position: vec4f, @location(0) uv: vec2f,
+      @location(1) @interpolate(flat) sample: u32
+    }
+    @vertex fn vertex(@builtin(vertex_index) i: u32, @builtin(instance_index) sample: u32) -> Varying {
       let uv = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
-      return Varying(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv);
+      return Varying(vec4f(uv * vec2f(2, -2) + vec2f(-1, 1), 0, 1), uv, sample);
     }
     fn readAt(uv: vec2f) -> vec4f {
       return textureSampleLevel(frame, linearFilter, uv, 0.0);
     }
-    @fragment fn resolve(v: Varying) -> @location(0) vec4f {
-      let px = fwidth(v.uv);
-      let u = v.uv;
-      let r = px * 0.37;
+    fn quadrant(u: vec2f, step: vec2f) -> vec4f {
+      let a = u + step;
+      let b = u + 3.0 * step;
+      return (4.0 * readAt(a) + 2.0 * (readAt(vec2f(a.x,b.y)) +
+              readAt(vec2f(b.x,a.y))) + readAt(b)) / 9.0;
+    }
+    fn spatial(u: vec2f, px: vec2f) -> vec4f {
+      // Overlap adjacent pixels slightly so a long gilded edge does
+      // not jump a whole pixel when its centre crosses the pixel grid.
+      let r = 0.18 * px;
       let s = vec2f(r.x, -r.y);
-      let nw = readAt(u-r);
-      let se = readAt(u+r);
-      let ne = readAt(u+s);
-      let sw = readAt(u-s);
-      let horizontal = vec2f(r.x,0);
-      let vertical = vec2f(0,r.y);
-      let l = readAt(u-horizontal);
-      let h = readAt(u+horizontal);
-      let t = readAt(u-vertical);
-      let b = readAt(u+vertical);
-      let base = (nw+se+ne+sw + 1.5*(l+h+t+b) + 2.25*readAt(u)) / 12.25;
+      let nw = quadrant(u,-r);
+      let se = quadrant(u,r);
+      let ne = quadrant(u,s);
+      let sw = quadrant(u,-s);
+      let base = (nw+se+ne+sw) * 0.25;
       // Include coverage for the transparent scientific views.
       let luma = vec4f(0.213,0.715,0.072,0.22);
-      let gradient = vec2f(dot(ne+se-nw-sw + 2*(h-l),luma),
-                           dot(sw+se-ne-nw + 2*(b-t),luma));
+      let gradient = vec2f(dot(ne+se-nw-sw,luma),dot(sw+se-ne-nw,luma));
       let contrast = length(gradient);
-      if (contrast < 0.14) { return base; }
+      if (contrast < 0.055) { return base; }
       let dir = px * vec2f(-gradient.y,gradient.x) / contrast;
       let near = readAt(u-0.53*dir)+readAt(u+0.53*dir);
       let far = readAt(u-1.06*dir)+readAt(u+1.06*dir);
       let along = (2*near+far)/6;
       // Do not pull a corner or an isolated highlight along its neighbours.
       let coherence = 1.0-smoothstep(0.055,0.23,abs(dot(along-base,luma)));
-      return mix(base,along,0.46*coherence*smoothstep(0.14,0.9,contrast));
+      return mix(base,along,0.4*coherence*smoothstep(0.055,0.35,contrast));
+    }
+    @fragment fn resolve(v: Varying) -> @location(0) vec4f {
+      let now = spatial(v.uv, fwidth(v.uv));
+      if (v.sample == 0u) { return now; }
+      let old = textureLoad(previous,vec2i(v.position.xy),0);
+      if (v.sample > 1u) { return mix(old,now,1.0/f32(v.sample)); }
+      // Reject changes in any channel, including equally bright colours.
+      // A new attack or a moving key must be visible in this very frame.
+      let delta = abs(now-old);
+      let peak = max(max(delta.r,delta.g),max(delta.b,delta.a));
+      let stable = 1.0-smoothstep(0.032,0.115,peak);
+      return mix(now,old,0.8*stable);
     }`,
   });
-  const blend: GPUBlendComponent = { srcFactor: "constant", dstFactor: "one-minus-constant" };
   const pipeline = device.createRenderPipeline({
     layout: "auto",
     vertex: { module, entryPoint: "vertex" },
-    fragment: { module, entryPoint: "resolve", targets: [{ format, blend: { color: blend, alpha: blend } }] },
+    fragment: { module, entryPoint: "resolve", targets: [{ format }] },
   });
   const sampler = device.createSampler({ magFilter: "linear", minFilter: "linear" });
-  let history: GPUTexture | undefined;
+  let history: GPUTexture | undefined, previousRevision = -1;
   return {
     dispose() {
       history?.destroy();
       output.unconfigure();
     },
-    show(sample: number) {
+    show(sample: number, revision: number, steady: boolean) {
       const { width, height } = display;
-      if (sample && (history?.width !== width || history.height !== height)) {
+      if (history?.width !== width || history.height !== height) {
         history?.destroy();
         history = device.createTexture({
           size: [width, height],
           format,
-          usage: RENDER_ATTACHMENT | COPY_SRC,
+          usage: TEXTURE_BINDING | COPY_DST,
         });
-        sample = 1;
+        previousRevision = -1;
       }
       const group = device.createBindGroup({
         layout: pipeline.getBindGroupLayout(0),
         entries: [
           { binding: 0, resource: input.getCurrentTexture().createView() },
           { binding: 1, resource: sampler },
+          { binding: 2, resource: history.createView() },
         ],
       });
       const encoder = device.createCommandEncoder();
-      // During motion go directly to the swap chain. Only paused refinement
-      // needs a persistent attachment across successive presentations.
       const target = output.getCurrentTexture();
-      const destination = sample && history ? history : target;
       const pass = encoder.beginRenderPass({
         colorAttachments: [
           {
-            view: destination.createView(),
-            loadOp: sample > 1 ? "load" : "clear",
+            view: target.createView(),
+            loadOp: "clear",
             storeOp: "store",
           },
         ],
       });
       pass.setPipeline(pipeline);
       pass.setBindGroup(0, group);
-      const weight = 1 / Math.max(1, sample);
-      pass.setBlendConstant([weight, weight, weight, weight]);
-      pass.draw(3);
+      // First instance carries the resolve mode without a uniform upload.
+      // A camera cut, take switch or resize always starts from a clean image.
+      const mode = revision !== previousRevision ? 0 : sample > 1 ? sample : Number(steady);
+      pass.draw(3, 1, 0, mode);
       pass.end();
-      if (destination !== target)
-        encoder.copyTextureToTexture({ texture: destination }, { texture: target }, [width, height]);
+      encoder.copyTextureToTexture({ texture: target }, { texture: history }, [width, height]);
       device.queue.submit([encoder.finish()]);
+      previousRevision = revision;
     },
   };
 }
@@ -231,7 +251,7 @@ function grain(cedar: boolean, side: T.Vector2[], wires: Wire[]) {
   c.fillRect(0, 0, 1024, 2048);
   for (let i = 0; i < 2200; i++) {
     const x = rnd() * 1024;
-    c.strokeStyle = rnd() < 0.5 ? "#42160012" : "#ffefbc1c";
+    c.strokeStyle = rnd() < 0.5 ? "#4216000d" : "#ffefbc14";
     c.lineWidth = rnd() * 1.4;
     c.beginPath();
     c.moveTo(x, 0);
@@ -240,6 +260,19 @@ function grain(cedar: boolean, side: T.Vector2[], wires: Wire[]) {
   }
   c.strokeStyle = "#5f2e1744";
   for (let j = 1; j < 9; j++) c.strokeRect(115 * j, 0, 1, 2048);
+  // Only the wood fibres change the varnish normal. Sample before
+  // painting the flowers, the bridge shade and the contact shadows.
+  const mask = canvas(512, 1024);
+  mask.imageSmoothingQuality = "high";
+  mask.drawImage(c.canvas, 0, 0, 512, 1024);
+  const fibres = mask.getImageData(0, 0, 512, 1024);
+  const p = fibres.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const grain = p[i + 1]! - (cedar ? 101 : 174);
+    p[i] = 128 + 3 * grain;
+    p[i + 1] = 136 - grain;
+  }
+  const { normalMap, relief } = engraving(mask, fibres, 0.22);
   function blossom(x: number, y: number, scale: number) {
     c.save();
     c.translate(x, y);
@@ -333,7 +366,10 @@ function grain(cedar: boolean, side: T.Vector2[], wires: Wire[]) {
     c.fillRect(w.x - 0.012, w.pluck - 0.012, 0.024, 0.024);
   }
   c.restore();
-  return finishPainting(c, 16);
+  return new T.MeshPhysicalMaterial({
+    map: finishPainting(c, 16), normalMap, roughnessMap: relief,
+    roughness: 1, clearcoat: 0.12, clearcoatRoughness: 0.43,
+  });
 }
 
 // Guilloché around the piercing. Register both the drawing and the
@@ -557,12 +593,12 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
 }
 
 // At the bench the treble wires are a fraction of a display pixel wide.
-// Integrate the projected cylinder across a pixel. The two linear shoulders
-// and the plateau have area 2r even when the wire is narrower than a pixel.
+// Integrate the projected cylinder across a pixel. The two symmetric
+// shoulders and the plateau have area 2r even on unresolved wires.
 // Curvature and depth come from the front semicircle. Only the filter support
 // reaches past the physical radius. No second mesh for a sounding wire.
 function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean) {
-  const sections = 7,
+  const sections = 11,
     spans = 3,
     count = wires.length * spans * 2 * sections;
   const geometry = new T.BufferGeometry();
@@ -692,12 +728,12 @@ function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean
           const t = Math.max(1e-8, -eye.copy(point).applyMatrix4(camera.matrixWorldInverse).z * footprint);
           // When the two edges are unresolved, taper across the full
           // footprint instead of leaving a subpixel step at each edge.
-          const edge = radius + 1.4 * t,
-            inner = Math.max(0.28 * t, radius - 1.4 * t),
+          const edge = radius + 2.1 * t,
+            inner = Math.max(0.18 * t, radius - 2.1 * t),
             opacity = Math.min(1, (2 * radius) / (edge + inner));
           for (let k = 0; k < sections; k++, index++) {
-            const u = (k - 3) / 2;
-            const x = Math.abs(u) > 1 ? Math.sign(u) * edge : inner * u;
+            const u = k - 5, shoulder = Math.max(0, Math.abs(u) - 2) / 3;
+            const x = shoulder > 0 ? Math.sign(u) * (inner + shoulder * (edge - inner)) : inner * u / 2;
             const nx = T.MathUtils.clamp(x / edge, -1, 1) * Math.sqrt(opacity),
               nz = Math.sqrt(1 - nx * nx);
             const depth = radius * nz;
@@ -713,7 +749,8 @@ function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean
               front.y * nz + across.y * nx,
               front.z * nz + across.z * nx,
             );
-            colour.setXYZW(index, tone.r, tone.g, tone.b, Math.abs(u) > 1 ? 0 : opacity);
+            const coverage = 1 - shoulder * shoulder * (3 - 2 * shoulder);
+            colour.setXYZW(index, tone.r, tone.g, tone.b, opacity * coverage);
           }
         }
       }
@@ -738,10 +775,10 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   const jade = new T.MeshPhysicalMaterial({
       color: 0x102729,
       metalness: 0.1,
-      roughness: 0.37,
+      roughness: 0.54,
       specularIntensity: 0.38,
-      clearcoat: 0.27,
-      clearcoatRoughness: 0.29,
+      clearcoat: 0.19,
+      clearcoatRoughness: 0.33,
     }),
     shade = mat(0x101017),
     gold = mat(0xf8c376, 0.72, 0.23),
@@ -751,7 +788,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     dark = mat(0x241915, 0.02, 0.29),
     maple = mat(0x995532),
     satin = mat(0x4f2316),
-    ebony = mat(0x151917, 0.05, 0.25),
+    ebony = mat(0x11181a, 0.04, 0.34),
     red = mat(0x932928),
     steel = mat(0xbfc5bc, 0.39);
   if (metal) {
@@ -827,14 +864,14 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   );
   const uv = board.getAttribute("uv");
   for (let i = 0; i < uv.count; i++) uv.setXY(i, uv.getX(i) / width, uv.getY(i) / (low.length + margin));
-  const skins: T.DataTexture[] = [];
+  const skins: T.MeshPhysicalMaterial[] = [];
   const finish = (wood: string) => {
     const cedar = wood.startsWith("cedar");
     return (skins[Number(cedar)] ??= grain(cedar, side, wires));
   };
   const varnish = metal
     ? engravedBoard(width, low.length + margin, card.vent_y!)
-    : new T.MeshStandardMaterial({ map: finish(layout.wood), roughness: 0.57 });
+    : finish(layout.wood);
   const plate: T.Mesh = new T.Mesh(board.rotateX(-Math.PI / 2), varnish);
   plate.receiveShadow = true;
   root.add(plate);
@@ -866,13 +903,13 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   const mid = width / 2;
   box(satin, mid, -0.034, 0.057, width, 0.075, 0.114);
   box(maple, mid, 0.0045, 0.049, width - 0.022, 0.002, 0.09);
-  box(jade, mid, 0.012, 0.104, width - 0.02, 0.08, 0.026);
+  piece(new RoundedBoxGeometry(width - 0.02, 0.08, 0.026, 3, 0.0028), jade, mid, 0.012, 0.104);
   for (const y of [0.05, 0.044, -0.026])
     piece(new RoundedBoxGeometry(width - 0.02, 0.002, 0.004, 2, 0.00065), band, mid, y, 0.119);
   root.add(nameplate(mid, metal));
   box(ebony, mid, 0.006, 0, width - 0.024, 0.012, 0.008);
   box(red, mid, -0.035, 0.119, width - 0.079, 0.015, 0.004);
-  box(jade, mid, -0.10125, railBack + 0.008, width - 0.018, 0.0575, 0.016);
+  piece(new RoundedBoxGeometry(width - 0.018, 0.0575, 0.016, 3, 0.002), jade, mid, -0.10125, railBack + 0.008);
   for (const y of [-0.121, -0.081, -0.075])
     piece(new RoundedBoxGeometry(width - 0.02, 0.002, 0.0025, 2, 0.00065), band, mid, y, overhang + 0.00125);
   for (const x of [0.023, width - 0.023]) {
@@ -926,8 +963,8 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       : new T.ExtrudeGeometry(shape, {
           depth: 0.019,
           curveSegments: 5,
-          bevelSize: 0.00038,
-          bevelThickness: 0.00045,
+          bevelSize: 0.00034,
+          bevelThickness: 0.00068,
           bevelSegments: 4,
         })
           .rotateX(-Math.PI / 2)
@@ -1063,11 +1100,19 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     root.add(bank);
     return bank;
   });
+  // Recess the steel square into a turned brass shoulder. Terminating
+  // the shaft below the crown avoids the old intersecting flat caps.
+  const tuningPin = new T.LatheGeometry([
+    new T.Vector2(0.0024, 0.0055), new T.Vector2(0.0024, 0.021),
+    new T.Vector2(0.0023, 0.0214), new T.Vector2(0.00195, 0.0218),
+    new T.Vector2(0.00155, 0.022), new T.Vector2(0, 0.022),
+  ], 32);
+  const head = new RoundedBoxGeometry(0.003, 0.0045, 0.004, 1, 0.00034);
   for (const [i, w] of wires.entries()) {
     const pin = pinAt(i);
     const zEnd = -w.length - 0.072;
-    cyl(gold, w.x, 0.013, pin, 0.0024, 0.022);
-    box(steel, w.x, 0.024, pin, 0.003, 0.005, 0.004);
+    piece(tuningPin.clone(), gold, w.x, 0, pin);
+    piece(head.clone(), steel, w.x, 0.02425, pin, (i * 2.4) % Math.PI);
     cyl(oldGold, w.x, 0.006, zEnd, 0.0016, 0.012);
     cyl(gold, w.x, 0.011, -w.length, 0.0012, 0.009);
 
@@ -1129,10 +1174,9 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     const n = wires.length;
     const read = (j: number) => (offset < 0 ? 0 : table[offset + j]!);
     const field = view === "field" || view === "air";
-    if (!metal) varnish.map = finish(take.wood);
     plate.geometry = field ? fieldBoard : board;
     fieldMat.map = view === "air" ? cavity : heat;
-    plate.material = field ? fieldMat : varnish;
+    plate.material = field ? fieldMat : metal ? varnish : finish(take.wood);
     showLid(view === "case");
     floor.visible = !field && view !== "bridge";
     let moved = false,
@@ -1242,7 +1286,7 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   };
   const block = (x: number, y: number, z: number, w: number, h: number, d: number, m: T.Material) =>
     part(new RoundedBoxGeometry(w, h, d, 3, Math.min(w, h, d) * 0.09), m, x, y, z);
-  const rod = (r: number, len: number) => new T.CylinderGeometry(r, r, len, 36).rotateX(Math.PI / 2);
+  const rod = (r: number, len: number) => new T.CylinderGeometry(r, r, len, 64).rotateX(Math.PI / 2);
   block(-2.12, -4.84, 0, 3.22, 12.4, 4.62, maple);
   block(-0.37, -1.81, 0, 1.18, 5.6, 1.85, maple);
   block(-0.57, -0.18, 0, 1.53, 0.5, 1.75, ebony);
@@ -1252,14 +1296,18 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   part(rod(0.155, 5.05), brass, -1.09, -1.77, 0);
   block(-3.96, -3.05, 0, 0.18, 10, 0.56, brass);
   const cloth = mat(0x661422, 0, 0.94);
-  block(-2.05, 1.94, -1.69, 2.31, 3.41, 1.24, maple);
+  // The damper mount seats on the stock. Its back used to coincide
+  // with the stock for over a millimetre below the shoulder.
+  block(-2.05, 2.49, -1.64, 2.31, 2.31, 1.24, maple);
   block(-2.05, 1.78, -1.56, 2.5, 0.32, 1.71, brass);
   for (const x of [-2.66, -0.75]) {
     block(x, -2.1, 2.325, 0.062, 5.38, 0.042, brass);
   }
   block(-1.64, -4.42, 2.34, 1.94, 0.071, 0.025, brass);
   block(-1.64, 0.14, 2.34, 1.94, 0.071, 0.025, brass);
-  const flag = block(0.45, 2.94, -1.64, 8.1, 2.02, 1.63, cloth);
+  // Butt the end of the felt against the pad at x = 3.67 mm. Both
+  // broad faces used to be drawn twice across the last 0.83 mm.
+  const flag = block(0.035, 2.94, -1.64, 7.27, 2.02, 1.63, cloth);
   const pad = block(5.29, 2.65, -1.64, 3.24, 1.52, 1.63, ebony);
   const wireMat = mat(0xc2e4e3, 0.65, 0.21);
   const thread = part(rod(0.5, 11), wireMat, 0, 0, 0, root);
@@ -1272,7 +1320,14 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
   const pos = leaf.geometry.getAttribute("position");
   const rest = pos.clone();
   leaf.frustumCulled = false;
-  const arrow = new T.ArrowHelper(v(0, 1, 0), v(0, 0, 0), 1, 0x68ffe6);
+  // A Line is one *internal* pixel wide regardless of the display.
+  // Use a solid shaft so the force vector survives the final resolve.
+  const arrow = new T.Group();
+  const indicator = new T.MeshBasicMaterial({ color: 0x68ffe6 });
+  const stem = new T.Mesh(new T.CylinderGeometry(1, 1, 1, 16, 1, true), indicator);
+  const tip = new T.Mesh(new T.ConeGeometry(1, 1, 32), indicator);
+  const up = v(0, 1, 0);
+  arrow.add(stem, tip);
   root.add(arrow);
   const g = canvas(1152, 768);
   g.fillStyle = "#071319";
@@ -1328,8 +1383,12 @@ function microscope(scene: T.Scene, card: Layout["card"]) {
       const direction = v((1.5 * bend) / x, 1, 0);
       const length = direction.length() * load * 5;
       arrow.position.set(x, a.lift + w.diameter * 1000, 0.04);
-      arrow.setDirection(direction.normalize());
-      arrow.setLength(length, Math.min(length * 0.38, 0.36), Math.min(length * 0.32, 0.28));
+      arrow.quaternion.setFromUnitVectors(up, direction.normalize());
+      const head = Math.min(length * 0.38, 0.36), radius = Math.min(length * 0.16, 0.14);
+      stem.position.y = (length - head) / 2;
+      stem.scale.set(radius * 0.29, length - head, radius * 0.29);
+      tip.position.y = length - head / 2;
+      tip.scale.set(radius, head, radius);
     }
   }
   return { root, draw };
@@ -1378,20 +1437,27 @@ export async function createStage(
     pose();
   }
   let actionStamp = "";
-  scene.add(new T.HemisphereLight(0xffefdc, 0xaca491, 0.44));
+  scene.add(new T.HemisphereLight(0xfff3e8, 0xa08675, 0.28));
   const lamp = (p: T.Vector3, c: number, intensity: number) => {
     const light = new T.DirectionalLight(c, intensity);
     light.position.copy(p);
     scene.add(light);
     return light;
   };
-  const key = lamp(v(1.4, 3, 1.2), 0xffebca, 1.85);
+  // One shadow caster keeps the three Cinematic cascades. Aim it
+  // through the opening, with a grazing rim across the raised lid.
+  const key = lamp(v(2.15, 2.65, 0.64), 0xffe7c2, 2.38);
   key.castShadow = true;
-  Object.assign(key.shadow.camera, { left: -1.9, right: 1.9, top: 1.9, bottom: -1.9, near: 0.15, far: 7 });
+  Object.assign(key.shadow.camera, { left: -1.75, right: 1.75, top: 1.4, bottom: -1.4, near: 0.35, far: 6 });
+  key.shadow.camera.updateProjectionMatrix();
   key.shadow.mapSize.set(2048, 2048);
-  key.shadow.normalBias = 0.001;
-  lamp(v(1.8, 1, -3.2), 0xc4e8ff, 1.12);
-  lamp(v(-2, 0.5, 2), 0xffe0be, 0.38);
+  key.shadow.normalBias = 0.00065;
+  key.shadow.bias = -0.00008;
+  key.shadow.radius = 3;
+  lamp(v(0.5, 0.64, -2.9), 0xaeceff, 1.68);
+  lamp(v(-1.8, 0.54, 1.38), 0xffdcaf, 0.71);
+  // A low warm bounce picks out the underside of the raised painting.
+  lamp(v(1.55, -0.62, 0.38), 0xffcf8e, 0.64);
 
   let driver: GPUDriver | T.WebGLRenderer;
   let present: ReturnType<typeof presentation> | undefined;
@@ -1420,7 +1486,7 @@ export async function createStage(
     const shots = {
       action: [v(0.185, 0.103, 0), 0.252, 0.167, 1.54, 1.25],
       full: [v(0.345, -0.161, -0.47 * ratio), 1.1, 0.215, 0.85 + 1.31 * ratio, 1.955 + 0.16 * ratio],
-      desk: [v(0.41, 0.037, -0.264 * ratio), 0.97, 0.419, 0.92 + 0.99 * ratio, 0.99 + 0.189 * ratio],
+      desk: [v(0.391, 0.143, -0.266 * ratio), 1.008, 0.347, 0.95 + 1.04 * ratio, 1.37],
       keys: [v(instrument.mid, -0.04, 0.079), 0.03, 0.77, 1.08, 0.453],
       plaque: [v(instrument.mid, 0.005, 0.125), -0.11, 0.108, 0.318, 0.123],
       field: [v(0.4, 0, -0.66 * ratio), 1.569, 1.56, 0.47 + 1.57 * ratio, 1.11],
@@ -1465,7 +1531,7 @@ export async function createStage(
       const density = T.MathUtils.clamp(devicePixelRatio, 1, 4);
       // Keep the sample footprint stable when playback starts. Bound the
       // whole stack of HDR targets on large screens and high-density phones.
-      const desired = present ? Math.max(3, 2 * density) : 2 * density;
+      const desired = present ? Math.max(3.5, 2 * density) : 2 * density;
       const budget = present && w >= 760 ? 6_000_000 : 4_500_000;
       const scale = Math.min(desired, Math.sqrt(budget / (w * h)), 4096 / Math.max(w, h));
       if (present || glOutput) {
@@ -1473,7 +1539,9 @@ export async function createStage(
         el.height = Math.round(h * density);
         if (glOutput) {
           glOutput.imageSmoothingEnabled = true;
-          glOutput.imageSmoothingQuality = "high";
+          // At exactly 2:1 a bilinear sample averages all four source
+          // pixels. A second sharpening filter rings along the gold rails.
+          glOutput.imageSmoothingQuality = scale === desired ? "low" : "high";
           glOutput.globalCompositeOperation = "copy";
         }
       }
@@ -1486,11 +1554,11 @@ export async function createStage(
     driver.shadowMap.type = T.PCFShadowMap;
     resize();
   }
-  async function render(sample = 0) {
+  async function render(sample = 0, steady = false) {
     if ("renderAsync" in driver) {
       const start = rev;
       await driver.renderAsync(scene, camera);
-      if (start === rev) present?.show(sample);
+      if (start === rev) present?.show(sample, start, steady);
     } else {
       driver.render(scene, camera);
       glOutput?.drawImage(driver.domElement, 0, 0, el.width, el.height);
@@ -1703,13 +1771,15 @@ export async function createStage(
       // accumulate. Average one jitter cycle only while the view is frozen.
       refine = "renderAsync" in driver ? jitterCycle : 0;
     } else refine--;
+    const steady = (view === "case" || view === "keys") && lastId === take.id &&
+      index >= lastFrame && index - lastFrame <= 6;
     lastFrame = index;
     lastId = take.id;
     dirty = false;
     busy = true;
     const start = rev,
       active = driver;
-    render(changed ? 0 : jitterCycle - refine)
+    render(changed ? 0 : jitterCycle - refine, steady)
       .then(() => {
         if (start === rev) {
           el.dataset.frame = String(index);

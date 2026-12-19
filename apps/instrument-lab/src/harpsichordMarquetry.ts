@@ -276,7 +276,7 @@ function lacquer(side: boolean, metal: boolean, scene?: T.Object3D | null) {
   });
 }
 
-function engraving(mask: CanvasRenderingContext2D, pixels: ImageData, depth: number) {
+export function engraving(mask: CanvasRenderingContext2D, pixels: ImageData, depth: number) {
   const relief = finishPainting(mask, 16, pixels);
   relief.colorSpace = T.NoColorSpace;
   // Shallow, raised leaf on wood and incised lines on the alloy.
@@ -619,7 +619,9 @@ export function decoration(
 ) {
   const ratio = card.scale_ratio ?? 1;
   const metal = ratio !== 1;
-  const goldLeaf = new T.MeshStandardMaterial({ color: gold, metalness: 0.61, roughness: 0.27 });
+  const goldLeaf = new T.MeshPhysicalMaterial({
+    color: gold, metalness: 0.73, roughness: 0.3, clearcoat: 0.18, clearcoatRoughness: 0.24,
+  });
   const patina = new T.MeshStandardMaterial({ color: 0x885022, metalness: 0.56, roughness: 0.38 });
   const black = new T.MeshStandardMaterial({
     color: metal ? 0xcb8a33 : 0x1d1915,
@@ -713,15 +715,13 @@ export function decoration(
   const trim = (material: T.Material, ...profile: [number, number][]) =>
     add(moulding(side, profile), material, 0, 0, 0);
   trim(caseWood, [-0.009, -0.111], [-0.009, 0.051], [-0.011, 0.054], [-0.011, 0.058]);
-  trim(
-    goldLeaf,
-    [-0.011, 0.058],
-    [-0.009, 0.06],
-    [0.012, 0.06],
-    [0.014, 0.058],
-    [0.014, 0.055],
-    [0.01, 0.052],
-  );
+  // Rolled edges and a recessed fillet share the same stations as
+  // the liner. Each finish ends where the next begins, even at the bend.
+  trim(goldLeaf, [-0.011, 0.058], [-0.0107, 0.0592], [-0.0098, 0.0599],
+    [-0.008, 0.0603], [-0.006, 0.0598], [-0.005, 0.0588]);
+  trim(caseWood, [-0.005, 0.0588], [-0.004, 0.0583], [0.006, 0.0583], [0.007, 0.0588]);
+  trim(goldLeaf, [0.007, 0.0588], [0.008, 0.0598], [0.01, 0.0603],
+    [0.012, 0.06], [0.0134, 0.0593], [0.014, 0.058], [0.014, 0.055], [0.01, 0.052]);
   trim(caseWood, [0.01, 0.052], [0.01, 0.047], [0.012, 0.045]);
   trim(goldLeaf, [0.012, 0.045], [0.012, 0.043], [0.009, 0.042]);
   const fascia = moulding(side, [
@@ -798,13 +798,20 @@ export function decoration(
   for (const z of [0.208, -0.18, -0.87 * ratio, -1.297 * ratio]) {
     add(new T.CylinderGeometry(0.007, 0.007, 0.039, 16).rotateX(Math.PI / 2), goldLeaf, 0, 0.066, z);
   }
-  const lower = v(width - 0.035, 0.057, 0.036),
+  const lower = v(width - 0.002, 0.057, 0.036),
     upper = v(
       0.73 * Math.cos(lid.rotation.z),
       lid.position.y - 0.001 + 0.73 * Math.sin(lid.rotation.z),
       0.036,
     );
-  const shaft = new T.Mesh(new T.CylinderGeometry(0.004, 0.007, lower.distanceTo(upper), 32), patina);
+  // Turned prop with collars cut into the shaft. The two end points
+  // remain on the rim and lid, with no concentric overlay cylinders.
+  const half = lower.distanceTo(upper) * 0.5;
+  const shaft = new T.Mesh(new T.LatheGeometry([
+    [0.009, -half], [0.009, 0.014 - half], [0.012, 0.018 - half],
+    [0.012, 0.022 - half], [0.007, 0.029 - half], [0.005, half - 0.032],
+    [0.009, half - 0.023], [0.009, half - 0.018], [0.006, half - 0.015], [0.006, half],
+  ].map(([x, y]) => new T.Vector2(x, y)), 48), patina);
   shaft.quaternion.setFromUnitVectors(v(0, 1, 0), upper.clone().sub(lower).normalize());
   shaft.position.lerpVectors(lower, upper, 0.5);
   shaft.castShadow = true;

@@ -280,7 +280,10 @@ for (const engine of ["chromium", "webkit"]) {
           const acquire = GPUCanvasContext.prototype.getCurrentTexture;
           GPUCanvasContext.prototype.getCurrentTexture = function () {
             const texture = acquire.call(this);
-            if (!this.canvas.isConnected) window.sceneSize = [texture.width, texture.height];
+            if (!this.canvas.isConnected) {
+              window.sceneSize = [texture.width, texture.height];
+              window.sceneContext = this;
+            }
             return texture;
           };
         }
@@ -346,7 +349,14 @@ for (const engine of ["chromium", "webkit"]) {
       const checkDensity = async () => {
         const sizes = await page.evaluate(() => {
           const canvases = ["model", "score"].map((id) => document.getElementById(id));
+          const output = (context) => {
+            const c = context.getConfiguration?.();
+            return c && [c.format, c.colorSpace, c.toneMapping?.mode];
+          };
           return {
+            source: output(window.sceneContext),
+            display: output(canvases[0].getContext("webgpu")),
+            dpr: devicePixelRatio,
             actual: canvases.map((c) => [c.width, c.height]),
             native: canvases.map((c) => [
               c.clientWidth * devicePixelRatio,
@@ -356,6 +366,10 @@ for (const engine of ["chromium", "webkit"]) {
           };
         });
         assert.deepEqual(sizes.actual, sizes.native);
+        // Preserve Cinematic's chosen gamut and HDR range through the
+        // display resolve. Exercise both moving and paused frames.
+        assert.deepEqual(sizes.display, sizes.source);
+        if (sizes.dpr === 1) assert.ok(sizes.scene[0] >= Math.floor(3.5 * sizes.native[0][0]));
         assert.ok(sizes.scene[0] > sizes.native[0][0] && sizes.scene[1] > sizes.native[0][1]);
         return sizes.scene;
       };
