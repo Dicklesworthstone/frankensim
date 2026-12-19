@@ -6,8 +6,8 @@ import json
 
 import numpy as np
 
-from organ import RATE, hz, peak, run, score
-from organ_observer import layout, propagation
+from organ import RATE, hz, peak, ports, run, score
+from organ_observer import export, layout, propagation
 
 
 def direct_pitch(ports, card, position):
@@ -30,30 +30,57 @@ def direct_pitch(ports, card, position):
     return peak(pressure[round(.048*fs):-round(.004*fs)],fs)
 
 
-def check_performance(folder, meta):
+def check_performance(folder, meta, dest=None):
     positions = layout(meta["bank"])
     events = score()
     assert meta["events"] == {str(k): v for k,v in events.items()}
-    for d in range(5):
-        cents = []
-        for i,e in events.items():
-            if i//128 != d:
-                continue
-            k = str(i)
-            card = meta["bank"][k][0]
-            sub = card[-1]
-            ports = np.memmap(folder/k/(k+".ports"), "<f4", "r").reshape(-1,3)
-            assert len(ports) == meta["count"]*sub
-            target = hz(i)*math.sqrt(meta["kelvin"]/293.15)
-            for a,b in zip(e[::2],e[1::2]):
-                measured = direct_pitch(ports[a*sub:b*sub], card, positions[k])
-                err = 1200*math.log2(measured/target)
-                if abs(err)>50:
-                    print("outlier", i, a/RATE, round(measured,2), round(target,2), flush=True)
-                cents.append(abs(err))
+    errors = [[] for _ in range(7)]
+
+    # For a full export check the same uncompressed traces, once, before
+    # any receiver calculation. Each bank is tens of GB even compressed.
+    def checked(root,k,card,count):
+        stream = ports(root,k,card,count)
+        i = int(k)
+        e, sub = events[i], card[-1]
+        target = hz(i)*math.sqrt(meta["kelvin"]/293.15)
+        for a,b in zip(e[::2],e[1::2]):
+            measured = direct_pitch(stream[a*sub:b*sub], card, positions[k])
+            err = 1200*math.log2(measured/target)
+            if abs(err)>50:
+                print("outlier", i, a/RATE, round(measured,2), round(target,2), flush=True)
+            errors[i//128].append(abs(err))
+        return stream
+
+    if dest is None:
+        for key,(card,_) in meta["bank"].items():
+            checked(folder,key,card,meta["count"])
+    else:
+        export(folder,dest,["chamber","nave"],checked)
+    for d,cents in enumerate(errors):
+        assert len(cents)==[633,632,328,633,632,328,633][d]
         print(d, sum(x<=50 for x in cents), "of", len(cents),
               "within half a semitone, median / max cents", np.median(cents),max(cents),flush=True)
         yield max(cents)
+
+
+def resonance(card, stopped):
+    """Independent lossless cylinder with inertive loads at the openings.
+
+    At a port of effective length m, the pressure node lies atan(km)/k
+    outside the tube. A rigid stopper instead imposes a velocity node.
+    """
+    length, r, width, _, cut, _, _, wall = card[:8]
+    mouth = (wall+.85*math.sqrt(width*cut))*math.pi*r*r/(width*cut)
+    angle = math.pi/2 if stopped else math.pi
+    lo, hi = 0., angle/length
+    for _ in range(52):
+        k = (lo+hi)/2
+        phase = k*length+math.atan(k*mouth)+(0 if stopped else math.atan(k*.6133*r))
+        if phase < angle:
+            lo = k
+        else:
+            hi = k
+    return k*math.sqrt(1.4*287.05*card[9])/(2*math.pi)
 
 
 def check_duct(binary, root, meta):
@@ -78,11 +105,21 @@ def check_duct(binary, root, meta):
     def pitch(y):
         return peak(y[-fs//2:,1],fs)
     f = pitch(x)
-    assert .85 < f/(343.23/(2*card[0])) < 1
+    assert abs(f/resonance(card,False)-1)<.025
+    assert abs(f/resonance(card,True)-1)>.25
+    pedal = meta["bank"]["307"][0].copy()
+    pedal[9] = 293.15
+    path = run(binary,root/"stopped",307,pedal,RATE,(0,RATE-1))
+    stopped = np.fromfile(path,"<f4").reshape(-1,3)
+    assert not stopped[:,1].any()
+    sf = RATE*pedal[-1]
+    pitch_cap = peak(stopped[-sf//2:,0],sf)
+    assert abs(pitch_cap/resonance(pedal,True)-1)<.025
+    assert abs(pitch_cap/resonance(pedal,False)-1)>.25
     longer = card.copy()
     longer[0] *= 1.05
     ratio = pitch(trial("long",longer))/f
-    assert .945 < ratio < .97
+    assert abs(ratio-resonance(longer,False)/resonance(card,False))<.005
     cold = card.copy()
     cold[9] = 273.15
     change = pitch(trial("cold",cold))/f
@@ -103,7 +140,8 @@ if __name__ == "__main__":
     cli.add_argument("binary",type=Path)
     cli.add_argument("checks",type=Path)
     cli.add_argument("folder",type=Path)
+    cli.add_argument("--listen",type=Path,help="also export the full studio from the same streams")
     args = cli.parse_args()
     meta = json.loads((args.folder/"run.json").read_text())
     check_duct(args.binary,args.checks,meta)
-    assert max(check_performance(args.folder,meta))<=50
+    assert max(check_performance(args.folder,meta,args.listen))<=50

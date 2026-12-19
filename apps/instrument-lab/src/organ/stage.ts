@@ -1,5 +1,7 @@
 import * as T from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import {buildCase} from "./joinery";
+import {chapel} from "./chapel";
+import {microscope,leader,pitch,stops,type Moment} from "./study";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Take } from "./take";
 
@@ -33,162 +35,32 @@ function gallery() {
   return tex;
 }
 
-function facade(scene:T.Scene, take:Take) {
-  const metal=(color:number,metalness=.15,roughness=.42)=>
-    new T.MeshStandardMaterial({color,metalness,roughness});
-  const walnut=metal(0x382119), shadow=metal(0x08070a), oak=metal(0x744427),
-    gilt=metal(0xe8aa4f,.78,.27), brass=metal(0xb37937,.68,.36),
-    inset=metal(0x041516), linen=metal(0xffe0a5,.52,.23);
-  // Longitudinal grain in quarter-sawn panels and the brushed tin finish.
-  function finish(tin:boolean) {
-    const pixels=new Uint8Array(512*256*4);
-    for(let j=0;j<256;j++)for(let i=0;i<512;i++){
-      const u=i/512, v=j/256;
-      const knot=Math.hypot((u-.28)*6,v-.43);
-      const ring=92*u+2*Math.sin(knot*7)+.9*Math.cos(136*u+v*7);
-      const fleck=Math.sin(637*u+Math.sin(v*27))*Math.cos(813*u-v*13);
-      const f=tin ? .7+.21*Math.cos(u*37)+.06*fleck :
-        .59+.13*Math.sin(6*ring)+.13*Math.cos(1.4*ring)+.09*fleck;
-      const k=255*f;
-      pixels.set([k,k,k,255],4*(j*512+i));
-    }
-    const tex=new T.DataTexture(pixels,512,256);
-    tex.minFilter=T.LinearMipmapLinearFilter;tex.magFilter=T.LinearFilter;
-    tex.generateMipmaps=true;tex.needsUpdate=true;
-    return tex;
-  }
-  const tin=finish(true);
-  oak.map=walnut.map=finish(false);
-  const fixed=new Map<T.Material, T.BufferGeometry[]>();
-  function place(g:T.BufferGeometry,m:T.Material,x:number,y:number,z:number) {
-    const batch=fixed.get(m)??[];
-    batch.push(g.translate(x,y,z)); fixed.set(m,batch);
-  }
-  function box(x:number,y:number,z:number,w:number,h:number,d:number,m:T.Material) {
-    place(new T.BoxGeometry(w,h,d),m,x,y,z);
-  }
-  function rail(x:number,y:number,z:number,w:number) {
-    box(x,y,z,w,.115,.21,walnut);
-    for(const side of [-1,1]) {
-      box(x,y+side*.055,z+.01,w+.04,.033,.23,oak);
-      box(x,y+side*.073,z+.018,w+.07,.012,.24,gilt);
-      box(x,y+side*.024,z+.1,w,.006,.02,brass);
-    }
-  }
-  function column(x:number,h:number) {
-    box(x,h/2,-.025,.134,h,.24,walnut);
-    for(let i=-2;i<=2;i++)
-      place(new T.CylinderGeometry(.01,.01,h-.2,10),i%2?oak:brass,x+i*.023,h/2,.096);
-    for(const y of [.52,h-.14]) {
-      for(let i=0;i<4;i++) box(x,y+i*.025,.01,.184-i*.014,.025,.28-i*.015,i%2?oak:gilt);
-    }
-    place(new T.SphereGeometry(.066,24,14).scale(1,1.7,1),gilt,x,h+.17,0);
-  }
-  // Architectural ornament only. Keep each rank's pitched pipes full size.
-  // Recess the gallery behind the instrument. The warm vertical strips
-  // here match the narrow windows in the tin reflection environment.
-  const galleryWall=metal(0x081619,0,.93);
-  const amber=metal(0xb3692c,.1,.8);
-  amber.emissive.set(0xe47625);
-  amber.emissiveIntensity=.46;
-  box(0,2,-2.4,28,12,.2,galleryWall);
-  box(0,-.125,0,22,.1,12,walnut);
-  for(const side of [-1,1]) {
-    for(let i=0;i<5;i++) {
-      const x=side*(4.7+i*1.28);
-      box(x,2,-1.9,.21,9,.61,shadow);
-      box(x,2,-1.56,.13,9,.14,walnut);
-      for(const dx of [.28,.53,.78]) {
-        const h=dx===.53?4.65:4.13;
-        const cx=x+side*dx;
-        box(cx,2.8,-2.19,.215,h,.19,shadow);
-        box(cx,2.8,-2.07,.104,h-.16,.03,amber);
-        for(let j=-5;j<=5;j++)box(cx,2.8+.345*j,-2.03,.17,.026,.052,brass);
-      }
-    }
-  }
-  for(const [centre,w,h] of [[-2.5,1.76,2.46],[0,3.10,3.99],[2.22,1.34,2.32]] as const) {
-    box(centre,h/2,-.24,w,h,.23,walnut);
-    box(centre,h/2,-.12,w-.08,h,.04,shadow);
-    for(let j=1;j<w/.13;j++)
-      box(centre-w/2+j*.13,h/2,-.094,.012,h,.014,walnut);
-    for (const s of [-1,1]) column(centre+s*w/2,h);
-    rail(centre,h,0,w+.17);
-    for(let i=0;i<3;i++) {
-      const g=new T.TorusGeometry(w/2-.035-i*.027,i===0?.019:.008,10,96,Math.PI);
-      place(g.scale(1,.29,1),i===1?oak:gilt,centre,h-.09,-.078);
-    }
-  }
-  // A pierced wheel in the space left by the two mirrored bass wings.
-  const cy=2.96;
-  place(new T.CylinderGeometry(.74,.74,.04,96).rotateX(Math.PI/2),inset,0,cy,-.058);
-  for (const r of [.12,.167,.615,.66,.725])
-    place(new T.TorusGeometry(r,.012,10,96),gilt,0,cy,-.022);
-  for(let i=0;i<36;i++) {
-    const a=i*Math.PI/18;
-    place(new T.SphereGeometry(1,12,10).scale(.017,.217,.012).rotateZ(-a),
-      i%2?gilt:brass,.39*Math.sin(a),cy+.39*Math.cos(a),-.012);
-    place(new T.SphereGeometry(.018,10,8),linen,.691*Math.sin(a),cy+.691*Math.cos(a),-.016);
-  }
-  place(new T.SphereGeometry(.106,24,16),gilt,0,cy,0);
-  box(-.26,.26,0,6.35,.58,.58,walnut);
-  for(let i=-5;i<=5;i++){
-    box(i*.55-.26,.27,.291,.51,.385,.03,oak);
-    box(i*.55-.26,.27,.31,.47,.341,.01,walnut);
-    place(new T.BoxGeometry(.135,.135,.014).rotateZ(Math.PI/4),brass,i*.55-.26,.27,.32);
-  }
-  rail(-.26,.58,.18,6.38);
-  rail(-.26,.04,.19,6.38);
-
-  const bodies = take.keys.map(key=>{
-    const [l,r,w,,cut,, ,wall]=take.bank[key]![0];
-    const [x,z,y]=take.positions[key]!;
-    const foot=y-cut/2-.61;
-    const body=metal(0xb3bfca,.96,.16);
-    body.map=tin;
-    const group=new T.Group();
-    const geom = new T.CylinderGeometry(r,r,l-cut/2,48,1,true);
-    group.add(new T.Mesh(geom.translate(0,(l+cut/2)/2,0),body));
-    // The mouth is an actual gap in the cylinder. Width is the chord.
-    const arc=Math.asin(w/(2*r));
-    group.add(new T.Mesh(new T.CylinderGeometry(r,r,cut,48,1,true,arc,2*Math.PI-2*arc),body));
-    group.add(new T.Mesh(new T.CylinderGeometry(r,.28*r,foot,40,1,true).translate(0,-cut/2-foot/2,0),body));
-    group.position.set(x,y,z);
-    scene.add(group);
-    // Each foot enters a brass socket in the chest.
-    place(new T.CylinderGeometry(.48*r,.66*r,.04,24),brass,x,.666,z);
-    place(new T.RingGeometry(r-wall,r,48).rotateX(-Math.PI/2),linen,x,y+l,z);
-    place(new T.CylinderGeometry(r-wall,r-wall,l,36),shadow,x,y+l/2-.002,z);
-    for (const level of [y-cut/2,y+cut/2+1.6*r,y+l-.10*r]) {
-      place(new T.CylinderGeometry(r*1.026,r*1.026,.105*r,40,1,true),brass,x,level,z);
-    }
-    // Raised plate and sloping upper lip, shown as casework.
-    const plate = new T.Shape();
-    plate.moveTo(-w/2,0);plate.lineTo(w/2,0);plate.lineTo(w/2,.8*r);
-    plate.lineTo(0,1.48*r);plate.lineTo(-w/2,.8*r);plate.closePath();
-    place(new T.ExtrudeGeometry(plate,{depth:.06*r,bevelEnabled:false}),brass,x,y+cut/2,z+r);
-    box(x,y+cut/2,z+1.04*r,w,.08*r,.1*r,linen);
-    return {body,x,y,l,r,group};
-  });
-  for(const [material,parts] of fixed) {
-    const batch=mergeGeometries(parts.map(g=>g.index?g.toNonIndexed():g));
-    scene.add(new T.Mesh(batch,material));
-  }
-  return bodies;
-}
-
-export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLElement, onPick:(i:number)=>void) {
+export const stopIds=["stop0","stop1","stop2","stop3","stop4","flute","larigot"];
+const auditions:Record<string,number[]>={
+  right:[0,3,6],left:[1,4],pedal:[2,5],octaves:[3,4],foundation:[0,1,2],trio:[0,1,2,3,4]
+};
+export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLElement,
+                            onPick:(i:number)=>void,onStop:(i:number)=>void) {
   const scene = new T.Scene();
   scene.background=new T.Color(0x101415);
   scene.environment=gallery();
-  scene.environmentIntensity=.37;
+  scene.environmentIntensity=.39;
   const camera=new T.PerspectiveCamera(36,1,.015,60);
-  scene.add(new T.HemisphereLight(0xfff4db,0x997055,.37));
-  for(const [x,y,z,p,c] of [[-4,7,4,2.1,0xffe0b6],[5,3,3,1.1,0xc0dcff],[0,6,-2,1.8,0xffae57]] as const) {
+  scene.add(new T.HemisphereLight(0xfff4db,0x826048,.22));
+  for(const [x,y,z,p,c] of [[-4,7,4,1.8,0xffd7a3],[5,3,3,.49,0xb4dcff],[0,6,-2,2.3,0xffae57]] as const) {
     const light=new T.DirectionalLight(c,p);
     light.position.set(x,y,z);scene.add(light);
   }
-  const pipes=facade(scene,take);
+  const bank=new T.Group(), lab=new T.Group();
+  scene.add(bank,lab);
+  const {tubes:pipes,keys,knobs}=buildCase(bank,take);
+  chapel(bank);
+  const study=microscope(lab);
+  const backdrop=new T.Color(0x0d1c29);
+  const theatre=new T.Color(0x071018);
+  let currentLens="organ";
+  const keyboard=new Set<string>();
+  const live=take.keys.map(k=>take.events[k]!);
   const ray=new T.Raycaster();
   const groups=pipes.map(pipe=>pipe.group);
   const mount=canvas.parentElement!;
@@ -198,18 +70,35 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       {x:e.clientX,y:e.clientY,id:e.pointerId}:undefined;
   });
   mount.addEventListener("pointerup",e=>{
-    if(!down || down.id!==e.pointerId || Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)return;
+    if(!bank.visible || !down || down.id!==e.pointerId || Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)return;
     down=undefined;
     const rect=canvas.getBoundingClientRect();
     ray.setFromCamera(new T.Vector2((e.clientX-rect.left)/rect.width*2-1,
       1-2*(e.clientY-rect.top)/rect.height),camera);
+    if(view===6){
+      // Widen a small porcelain face to a finger-sized target on phones.
+      let nearest=-1,distance=20;
+      knobs.forEach((knob,i)=>{
+        const p=knob.position.clone();p.z+=.049;p.project(camera);
+        const r=Math.hypot(rect.width*(1+p.x)/2-e.clientX+rect.x,rect.height*(1-p.y)/2-e.clientY+rect.y);
+        if(Math.abs(p.z)<1&&r<distance){nearest=i;distance=r;}
+      });
+      const hit=ray.intersectObjects(knobs,true)[0];
+      if(hit)nearest=knobs.findIndex(k=>k===hit.object.parent);
+      if(nearest>=0)onStop(nearest);
+      return;
+    }
     const hit=ray.intersectObjects(groups,true)[0];
     if(hit)onPick(groups.findIndex(g=>g===hit.object.parent));
   });
   const overlay=document.createElement("canvas");
   overlay.style.cssText="position:absolute;inset:0;width:100%;height:100%;pointer-events:none";
   canvas.after(overlay);
-  const pen=overlay.getContext("2d")!;
+  const paint=document.createElement("canvas");
+  paint.style.cssText="position:absolute;inset:0;width:100%;height:100%;visibility:hidden;pointer-events:none";
+  overlay.after(paint);
+  const pen=paint.getContext("2d")!;
+  const output=overlay.getContext("2d")!;
   const point=new T.Vector3();
   // Transparent cutaway in signed mode. Project the actual axial
   // sample sites through the current camera, including roll and zoom.
@@ -246,20 +135,28 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     camera.aspect=w/h; camera.updateProjectionMatrix();
     const ratio=Math.min(2,Math.max(window.devicePixelRatio,1.5));
     renderer.setDrawingBufferSize(w,h,ratio);
-    overlay.width=Math.round(w*ratio);overlay.height=Math.round(h*ratio);
+    overlay.width=paint.width=Math.round(w*ratio);
+    overlay.height=paint.height=Math.round(h*ratio);
     dirty=true;
   }
   function home(next=0) {
     view=next;
-    const x=[-.25,2.12,-2.48,0,2.12,-2.48][view]!;
-    const y=[2.18,1.34,1.42,2.12,.855,.87][view]!;
-    const span = [4.86,1.69,1.97,3.43,.67,.72][view]!;
-    const width=[7.22,1.41,1.98,3.41,1.03,1.24][view]!;
-    const dist=Math.max(span,width/camera.aspect)*1.56;
-    const z=view>3?.16:0;
-    orbit.target.set(x,y,z);camera.position.set(x+dist*.115,y+dist*.086,z+dist);
-    orbit.minDistance=.18;orbit.maxDistance=24;orbit.maxPolarAngle=2;
-    orbit.minAzimuthAngle=-1.25;orbit.maxAzimuthAngle=1.25;
+    const x=[0,1.75,-1.75,0,1.75,-1.75,0,0,0,1.75][view]!;
+    const y=[2.42,2.52,2.59,3.45,1.73,1.73,.815,currentLens==="work"?.18:0,3.58,2.37][view]!;
+    const span=[6.04,1.46,1.57,2.2,.72,.72,1.86,currentLens==="bore"?4.6:currentLens==="jet"?4.3:3.94,2.4,.72][view]!;
+    const width=[9.55,2.34,2.34,8.53,1.54,1.54,2.30,
+      currentLens==="air"?4.8:currentLens==="bore"?3.6:2.76,8.53,1.98][view]!;
+    const dist=Math.max(span,width/camera.aspect)/(2*Math.tan(camera.fov*Math.PI/360));
+    const z=view===6?.936:view===7?0:view>=4?.32:.11;
+    const angle=view===6?.29:view===7?(currentLens==="jet"?.32:0):view===0?.134:.063;
+    orbit.target.set(x,y,z);
+    camera.position.set(x+dist*Math.sin(angle),y+dist*(view===6?.485:view===7?.012:.09),z+dist*Math.cos(angle));
+    orbit.minDistance=.17;orbit.maxDistance=34;orbit.maxPolarAngle=2.45;
+    orbit.minAzimuthAngle=-1.27;orbit.maxAzimuthAngle=1.27;
+    orbit.update();dirty=true;
+  }
+  function zoom(k:number){
+    camera.position.sub(orbit.target).multiplyScalar(k).add(orbit.target);
     orbit.update();dirty=true;
   }
   function fallback(reason:unknown) {
@@ -292,35 +189,120 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   const monitor = new ResizeObserver(()=>{resize();home(view);});
   monitor.observe(canvas.parentElement!);
   let last=-1;
-  function draw(t:number, reading:(i:number,col:number)=>number, field:boolean, pinned:number) {
-    const frame=Math.floor(t*100+1e-9);
-    if(busy || (!dirty && !orbit.update() && frame===last))return;
+  function draw(t:number,reading:(i:number,col:number)=>number,field:boolean,pinned:number,
+                selected:number,keysView:boolean,row:number,mic:string,moment?:Moment) {
+    if(busy)return;
+    const lens=moment?.lens??(keysView?"keys":"organ");
+    if(currentLens!==lens){
+      currentLens=lens;
+      home(moment?7:keysView?6:0);
+    }
+    const frame=moment?.frame??Math.floor(t*100+1e-9);
+    if(!dirty&&!orbit.update()&&frame===last&&canvas.getAttribute("aria-busy")!=="true")return;
     last=frame;dirty=false;
-    pipes.forEach(({body},i)=>{
-      const amp=reading(i,7);
-      body.emissive.set(colours[Math.floor(+take.keys[i]!/128)%3]!);
-      body.emissiveIntensity=Math.min(3,amp/40);
-      if(field) {
-        body.emissiveIntensity=0;
+    lab.visible=!!moment;bank.visible=!moment;
+    scene.background=moment?backdrop:theatre;
+    camera.updateMatrixWorld();
+    pen.setTransform(1,0,0,1,0,0);pen.globalAlpha=1;
+    pen.clearRect(0,0,overlay.width,overlay.height);
+    const w=overlay.clientWidth,h=overlay.clientHeight;
+    if(!w||!h)return;
+    if(moment) {
+      pen.scale(overlay.width/w,overlay.height/h);
+      study(moment)(moment,pen,camera);
+    } else {
+      keyboard.clear();
+      const single=stopIds.indexOf(mic);
+      const pulled=single>=0?[single]:auditions[mic];
+      knobs.forEach((knob,i)=>{
+        knob.position.z=(!pulled||pulled.includes(i)) ? .978 : .905;
+      });
+      const best=[-1,-1,-1], power=[0,0,0];
+      pipes.forEach(({body},i)=>{
+        const k=take.keys[i]!, amp=reading(i,7),d=Math.floor(+k/128)%3;
+        const events=live[i]!, f=t*take.rate;
+        if(+k<384&&events.some((a,j)=>!(j%2)&&a<=f&&f<events[j+1]!))keyboard.add(k);
+        body.emissive.set(colours[d]!);
+        body.emissiveIntensity=(field?0:Math.min(1.9,amp/74))+(pinned===i?.48:0);
+        if(Math.floor(+k/384)===(row===2&&d!==0?0:row)&&amp>power[d]!){power[d]=amp;best[d]=i;}
+      });
+      keys.forEach(({key,mesh,y})=>{
+        const pressed=keyboard.has(key);
+        mesh.position.y=y-(pressed?.014:0);
+        mesh.material.emissive.set(colours[Math.floor(+key/128)]!);
+        mesh.material.emissiveIntensity=pressed?1.4:0;
+      });
+      if(field&&!keysView)pressures(reading);
+      pen.globalAlpha=1;
+      pen.scale(overlay.width/w,overlay.height/h);
+      if(!keysView){
+        if(!field){
+          // Project a halo on the speaking mouths. Area and intensity
+          // follow the recorded bore pressure, including its decay.
+          pipes.forEach(({x,y,z,r},i)=>{
+            const p=reading(i,7);
+            if(p<.5)return;
+            point.set(x,y,z+r).project(camera);
+            if(Math.abs(point.z)>1)return;
+            const u=w*(1+point.x)/2,v=h*(1-point.y)/2;
+            const a=Math.min(1,Math.sqrt(p/145)),rad=(.012+.042*a)*h;
+            const ink=colours[Math.floor(+take.keys[i]!/128)%3]!;
+            const glow=pen.createRadialGradient(u,v,1,u,v,rad);
+            glow.addColorStop(0,"#fffde8");glow.addColorStop(.24,ink);glow.addColorStop(1,ink+"00");
+            pen.fillStyle=glow;pen.globalAlpha=.36+.62*a;
+            pen.fillRect(u-rad,v-rad,rad*2,rad*2);
+          });
+          pen.globalAlpha=1;
+        }
+        const drawTag=(i:number,d:number,y:number,right:boolean)=>{
+          if(i<0)return;
+          const {x,z,l,r,y:base}=pipes[i]!;
+          point.set(x,base+l*.37,z+r).project(camera);
+          const k=take.keys[i]!;
+          const label=(pinned===i?"Pinned ":["Right ","Left ","Pedal "][d]!)+stops[Math.floor(+k/128)]!+" · "+pitch(k);
+          leader(pen,point,right?w-12:12,y,label,Math.round(reading(i,7))+" Pa RMS",colours[d]!,right);
+        };
+        if(pinned>=0||view!==0)drawTag(selected,Math.floor(+take.keys[selected]!/128)%3,h*.22,false);
+        else if(w>525){
+          drawTag(best[0]!,0,h*.18,true);
+          drawTag(best[1]!,1,h*.23,false);
+          const bass=best[2]!;
+          if(bass>=0)drawTag(bass,2,h*.55,pipes[bass]!.x>=0);
+        }
+      }else {
+        if(pulled){
+          for(const i of pulled){
+            point.copy(knobs[i]!.position);point.z+=.05;point.project(camera);
+            pen.strokeStyle=colours[i%3]!;pen.lineWidth=2;
+            pen.beginPath();
+            pen.arc(w*(1+point.x)/2,h*(1-point.y)/2,Math.min(24,h*.032),0,Math.PI*2);pen.stroke();
+          }
+        }
+        for(let d=0;d<3;d++){
+          const active=keys.find(k=>Math.floor(+k.key/128)===d&&keyboard.has(k.key));
+          if(active)drawTagForKey(active.mesh.position,d,active.key);
+        }
       }
-    });
-    if(field)pressures(reading);
-    else pen.clearRect(0,0,overlay.width,overlay.height);
-    if(pinned>=0){
-      const {x,y,l,group}=pipes[pinned]!;
-      camera.updateMatrixWorld();
-      point.set(x,y+l,group.position.z).project(camera);
-      if(Math.abs(point.z)<=1){
-        const u=(point.x+1)*overlay.width/2, v=(1-point.y)*overlay.height/2;
-        pen.globalAlpha=1;pen.fillStyle="#fff3bf";pen.strokeStyle="#322308";pen.lineWidth=1.5;
-        pen.beginPath();pen.moveTo(u,v-4);pen.lineTo(u-10,v-21);pen.lineTo(u+10,v-21);
-        pen.closePath();pen.fill();pen.stroke();
+      function drawTagForKey(x:T.Vector3,d:number,k:string){
+        const right=d===0;
+        const heights=w<500?[.02,.442,.685]:[.12,.28,.68];
+        leader(pen,point.copy(x).project(camera),right?w-12:12,h*heights[d]!,
+          ["Upper","Lower","Pedal"][d]!,pitch(k)+" down",colours[d]!,right);
       }
     }
+    // Commit the leader lines and the corresponding GPU image together.
+    // Pipeline creation on the first frame of a new lens can be slow.
+    const present=()=>{
+      if(overlay.clientWidth!==w||overlay.clientHeight!==h){dirty=true;return;}
+      output.clearRect(0,0,overlay.width,overlay.height);
+      output.drawImage(paint,0,0);
+      canvas.dataset.ready=lens;
+      if(!canvas.dataset.lens||canvas.dataset.lens===lens)canvas.setAttribute("aria-busy","false");
+    };
     if ("renderAsync" in renderer) {
       busy=true;
-      (renderer as GPU).renderAsync(scene,camera).catch(fallback).finally(()=>{busy=false;});
-    } else renderer.render(scene,camera);
+      (renderer as GPU).renderAsync(scene,camera).then(present).catch(fallback).finally(()=>{busy=false;});
+    } else {renderer.render(scene,camera);present();}
   }
-  return {draw,home,refresh(){dirty=true;}};
+  return {draw,home,zoom,reset(){home(view);},refresh(){dirty=true;}};
 }

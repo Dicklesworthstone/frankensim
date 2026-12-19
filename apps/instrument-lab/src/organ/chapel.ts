@@ -1,0 +1,59 @@
+import * as T from "three";
+
+// Stage dressing, outside the acoustic geometry. The arches and lights
+// live behind the organ. A painted lancet repeats in the clerestory.
+export function chapel(group:T.Group) {
+  const dark=new T.MeshStandardMaterial({color:0x1c2020,roughness:.7});
+  const bronze=new T.MeshStandardMaterial({color:0x796440,metalness:.53});
+  const canvas=document.createElement("canvas");
+  canvas.width=512;canvas.height=2048;
+  const g=canvas.getContext("2d")!;
+  g.fillStyle="#081320";g.fillRect(0,0,512,2048);
+  g.beginPath();g.moveTo(18,2032);g.lineTo(18,516);
+  g.quadraticCurveTo(16,205,256,26);g.quadraticCurveTo(496,205,494,516);
+  g.lineTo(494,2032);g.closePath();g.save();g.clip();
+  const glass=["#216499","#60416e","#a64b3e","#163e75","#30849b","#f6b756","#8baab3","#629db9"];
+  for(let y=0;y<50;y++)for(let x=-1;x<7;x++){
+    const i=(x+(y%2)*.5)*88, j=y*44;
+    g.beginPath();g.moveTo(i,j-41);g.lineTo(i+41,j);g.lineTo(i,j+41);g.lineTo(i-41,j);g.closePath();
+    g.fillStyle=glass[Math.floor((1+Math.sin(x*314+y*89))*3.999)]!;g.fill();
+  }
+  function circle(x:number,y:number,r:number,c:string,w:number) {
+    g.strokeStyle=c;g.lineWidth=w;g.beginPath();g.arc(x,y,r,0,6.29);g.stroke();
+  }
+  for(let j=0;j<5;j++){
+    const y=330+j*410;
+    circle(256,y,179,"#08131b",23);circle(256,y,191,"#ffbd62",8);
+    circle(256,y,64,"#e49246",11);
+    for(let i=0;i<10;i++){
+      const a=i*.6283,x=256+112*Math.cos(a),v=y+112*Math.sin(a);
+      circle(x,v,39,"#11212b",14);circle(x,v,35,"#ffe0a3",6);
+    }
+    circle(256,y,29,"#fff4c6",25);
+  }
+  g.restore();
+  const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;
+  const stained=new T.MeshStandardMaterial({color:0x020509,emissive:0x7aa9ff,emissiveMap:tex,emissiveIntensity:.19});
+  function part(geo:T.BufferGeometry,mat:T.Material,x:number,y:number,z:number){
+    const mesh=new T.Mesh(geo,mat);mesh.position.set(x,y,z);group.add(mesh);
+  }
+  part(new T.BoxGeometry(24,17,.2),dark,0,5,-2.93);
+  for(let i=-5;i<=5;i++){
+    const x=i*2.12;
+    part(new T.PlaneGeometry(1.65,6.6),stained,x,3.65,-2.79);
+    for(const s of [-1,1]) {
+      part(new T.CylinderGeometry(.102,.164,7,16),dark,x+s*.98,3.5,-2.43);
+      part(new T.CylinderGeometry(.019,.025,7,12),bronze,x+s*.93,3.5,-2.31);
+      const arc=new T.QuadraticBezierCurve3(new T.Vector3(x+s*.8,5.35,-2.64),
+        new T.Vector3(x+s*.81,6.31,-2.64),new T.Vector3(x,6.94,-2.64));
+      part(new T.TubeGeometry(arc,32,.027,6),bronze,0,0,0);
+    }
+  }
+  // Broad, quiet foreground with the shadow of the projecting gallery.
+  const mat=new T.MeshStandardMaterial({color:0x331e18,roughness:.48});
+  part(new T.BoxGeometry(24,.22,26),mat,0,-.129,2);
+  const floor=new T.MeshStandardMaterial({color:0x100c0c});
+  for(let i=-8;i<9;i++) part(new T.BoxGeometry(.006,.003,18),floor,i*.57,-.018,3);
+  part(new T.BoxGeometry(8.57,.105,1.85),floor,0,.012,.25);
+  part(new T.BoxGeometry(8.58,.016,.048),bronze,0,.024,1.194);
+}

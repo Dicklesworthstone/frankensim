@@ -1,0 +1,342 @@
+import * as T from "three";
+import type {Episode} from "./take";
+
+export type Lens = "organ"|"keys"|"jet"|"bore"|"work"|"air"|"spectrum";
+export type Moment={lens:Lens;episode:Episode;frame:number;companion?:Episode;layer:number};
+export const note=(n:number)=>["C","D♭","D","E♭","E","F","F♯","G","A♭","A","B♭","B"][n%12]!+(Math.floor(n/12)-1);
+export const stops=["8′","8′","8′","2′","2′","4′","1⅓′"];
+export const names=["Right · 8′","Left · 8′","Pedal · 8′","Right · 2′","Left · 2′","Pedal · 4′","Right · 1⅓′"];
+export const bankOf=(k:string)=>Math.floor(+k/128);
+export const pitch=(k:string)=>note(+k%128+[0,0,0,24,24,12,31][bankOf(k)]!);
+const tau=2*Math.PI;
+const pos="#ffc66f",neg="#4ad6fc",mint="#77f0ca";
+const V=(x:number,y:number,z=0)=>new T.Vector3(x,y,z);
+const signed=(n:number,dp=1)=>(n>0?"+":"")+n.toFixed(dp);
+export const watt=(p:number)=>Math.abs(p)>=.001?signed(p*1000)+" mW":signed(p*1e6,0)+" μW";
+
+// Leader lines terminate on projected geometry, even after an orbit.
+// All canvas coordinates are in CSS pixels.
+export function leader(c:CanvasRenderingContext2D,point:T.Vector3,x:number,y:number,
+                       title:string,detail:string,tint:string,right=false) {
+  const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
+  if(Math.abs(point.z)>1)return;
+  const u=(1+point.x)*w/2,v=(1-point.y)*h/2;
+  c.save();
+  c.font="600 11px system-ui";const width=Math.max(c.measureText(title).width,detail.length*7.7)+21;
+  if(right){
+    x-=width;
+    if(y+44>h-(w<500?126:156))x-=w<500?28:37;
+  }
+  c.strokeStyle=tint;c.lineWidth=1.1;c.globalAlpha=.83;
+  c.beginPath();c.moveTo(u,v);c.lineTo(right?x-11:x+width+11,y+20);
+  c.lineTo(right?x:x+width,y+20);c.stroke();
+  c.globalAlpha=1;c.fillStyle=tint;
+  c.beginPath();c.arc(u,v,3.4,0,tau);c.fill();
+  c.fillStyle="rgba(6,16,24,.91)";c.beginPath();c.roundRect(x,y,width,44,7);c.fill();
+  c.strokeStyle=tint+"59";c.stroke();c.fillStyle=tint;c.fillText(title,x+10,y+16);
+  c.fillStyle="#f4f6ea";c.font="12px ui-monospace,monospace";c.fillText(detail,x+10,y+33);
+  c.restore();
+}
+
+function tint(v:number) {
+  return new T.Color(0x04101a).lerp(new T.Color(v>0?0xffb246:0x0ac1ff),Math.min(1,Math.abs(v)**.72));
+}
+
+export function microscope(world:T.Group) {
+  const brass=new T.MeshStandardMaterial({color:0xeab362,metalness:.72,roughness:.26,side:T.DoubleSide});
+  const tin=new T.MeshStandardMaterial({color:0xa8b9c1,metalness:.83,roughness:.28,side:T.DoubleSide});
+  const oak=new T.MeshStandardMaterial({color:0x8f4628,roughness:.42});
+  const lapis=new T.MeshStandardMaterial({color:0x113642,metalness:.5,side:T.DoubleSide});
+  const applied=[tin,oak,brass,lapis];
+  let token="",length=1;
+  let animate:(m:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>void;
+  function add<M extends T.Material>(g:T.BufferGeometry,m:M,x:number,y:number,z=0){
+    const obj=new T.Mesh(g,m);obj.position.set(x,y,z);world.add(obj);return obj;
+  }
+  function box(m:T.Material,x:number,y:number,z:number,w:number,h:number,d:number){
+    add(new T.BoxGeometry(w,h,d),m,x,y,z);
+  }
+  function pressureColumn(ep:Episode,x:number,h:number,r:number) {
+    const cap=ep.take.capped.includes(ep.key);
+    add(new T.CylinderGeometry(r,r,h,48,1,true,Math.PI*.5,Math.PI),tin,x,0);
+    for(const s of [-1,1]){
+      box(brass,x+s*r,0,.001,.035*r,h,.055*r);
+      add(new T.TorusGeometry(r*1.035,r*.05,8,48).rotateX(Math.PI/2),brass,x,s*h/2);
+    }
+    if(cap) {
+      add(new T.CylinderGeometry(r*1.08,r*1.08,r*.23,40),oak,x,h/2);
+      add(new T.CylinderGeometry(r*.2,r*.19,r,20),brass,x,h/2+r*.59);
+    }
+    add(new T.CylinderGeometry(r,r*.31,1.48*r,40,1,true),tin,x,-h/2-r*1.25);
+    const slices=Array.from({length:64},(_,j)=>{
+      const mat=new T.MeshBasicMaterial({color:0xffffff});
+      add(new T.CylinderGeometry(r*.97,r*.97,h/64*1.015,26),mat,x,h*((j+.5)/64-.5));
+      return mat;
+    });
+    const motion=Array.from({length:16},(_,j)=>{
+      const m=new T.MeshBasicMaterial({color:0xfff5db});
+      const arrow=add(new T.ConeGeometry(Math.min(r*.165,h*.018),1,8),m,x,
+        h*(j/16+.5/ep.take.bank[ep.key]![0][11]-.5),r);
+      return arrow;
+    });
+    const rhoC=101325*Math.sqrt(1.4/(287.05*ep.take.kelvin));
+    const cells=ep.take.bank[ep.key]![0][11];
+    return (f:number,layer:number)=>{
+      for(let j=0;j<slices.length;j++){
+        const k=(j+.5)/4, base=Math.floor(k), t=k-base;
+        const p=ep.at(f,13+base)*(1-t)+ep.at(f,14+base)*t;
+        // Velocity probes live at edge centres, not on pressure nodes.
+        const e=Math.max(0,Math.min(15,k-8/cells)),u=Math.floor(e);
+        const velocity=ep.at(f,30+u)*(1-e+u)+ep.at(f,30+Math.min(15,u+1))*(e-u);
+        const component=layer===0?p:.5*(p+(layer===1?1:-1)*rhoC*velocity);
+        slices[j]!.color.copy(tint(component/460));
+      }
+      motion.forEach((arrow,j)=>{
+        const v=ep.at(f,30+j);
+        arrow.visible=layer===0&&Math.abs(v)>.003;
+        arrow.rotation.z=v>=0?0:Math.PI;
+        arrow.scale.y=h/16*Math.min(.95,Math.sqrt(Math.abs(v)));
+      });
+    };
+  }
+
+  function bores(m:Moment) {
+    const ep=m.episode, other=m.companion;
+    const l=ep.take.bank[ep.key]![0][0], l2=other?ep.take.bank[other.key]![0][0]:0;
+    length=Math.max(l,l2);
+    const scale=2.63/length;
+    const tubes=[ep,...(other?[other]:[])].map((p,i)=>{
+      const [len,r]=p.take.bank[p.key]![0], h=len*scale;
+      const x=other?(i?.55:-.55):0;
+      const draw=pressureColumn(p,x,h,r*scale);
+      return {p,x,h,len,draw};
+    });
+    return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+      const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
+      tubes.forEach(({p,x,h:span,len,draw},i)=>{
+        draw(frame,layer);
+        const stopped=p.take.capped.includes(p.key);
+        const tag=(stopped?"Stopped · ":"Open · ")+stops[bankOf(p.key)];
+        const tip=V(x,span/2).project(cam);
+        const right=i>0;
+        leader(c,tip,right?w-12:12,right?h*.23:h*.19,tag,pitch(p.key)+" · "+Math.round(len*1000)+" mm",pos,right);
+        const pt=V(x,stopped?span/2:0).project(cam);
+        leader(c,pt,right||!other?w-12:12,right?h*.66:h*.59,
+            stopped?"Cap · total":"Mid · total",signed(p.at(frame,stopped?29:21))+" Pa",neg,right||!other);
+        if(!other&&w>415)leader(c,V(x,-span/2).project(cam),12,h*.77,"Mouth flow",signed(1000*p.at(frame,3),2)+" L/s",mint);
+      });
+    };
+  }
+
+  function lip(m:Moment) {
+    const ep=m.episode,[,,width,slit,cut,offset,channel,wall]=ep.take.bank[ep.key]![0];
+    const unit=1.78/cut, d=Math.min(1.26,width*unit), e=unit*offset;
+    const foot=-.89, line=.89;
+    for(const side of [-1,1]){
+      const h=Math.min(channel*unit,.67);
+      box(side>0?tin:brass,side*(.43+slit*unit/2),foot-h/2,0,.86,h,d);
+      box(lapis,side*(.53+slit*unit/2),foot-h-.08,0,.68,.16,d);
+    }
+    const bevel=new T.Shape();
+    bevel.moveTo(e,line);bevel.lineTo(e+Math.max(.17,unit*wall),line+.39);
+    bevel.lineTo(e+Math.max(.17,unit*wall),line+.80);bevel.lineTo(e,line+.80);
+    bevel.closePath();
+    add(new T.ExtrudeGeometry(bevel,{depth:d,bevelEnabled:false}),brass,0,0,-d/2);
+    const skin=new T.MeshBasicMaterial({color:0x199fa9,side:T.DoubleSide});
+    const jet=new T.PlaneGeometry(d,1,8,24);
+    const sheet=add(jet,skin,0,0,0);
+    sheet.frustumCulled=false;
+    const fluid=Array.from({length:25},(_,i)=>{
+      const obj=add(new T.SphereGeometry(1,10,7),new T.MeshBasicMaterial({color:0x59d5ed}),0,foot+i*1.78/24,d*.5+.008);
+      return obj;
+    });
+    return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+      const at=(j:number)=>ep.at(frame,j);
+      const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
+      const p=jet.getAttribute("position");
+      const sounding=at(1)>.02;
+      sheet.visible=sounding&&layer===0;
+      for(let i=0;i<=24;i++){
+        const x=at(46+i)*unit, y=foot+i*1.78/24;
+        for(let k=0;k<=8;k++)p.setXYZ(9*(24-i)+k,x,y,d*(k/8-.5));
+        // Ellipses show the Bickley half-width on the cut face.
+        const dot=fluid[i]!;
+        dot.visible=sheet.visible;dot.position.x=x;
+        dot.scale.set((.45*slit+.08748866*cut*i/24)*unit,.026,.009);
+        dot.material.color.set(x<e?0x158bc3:0xff922e);
+      }
+      p.needsUpdate=true;
+      if(layer&&sounding){
+        // Bickley sheet u/U=sech²(y/b). Trace iso-speed contours in
+        // the front cut plane with positions from the convected field.
+        c.save();
+        for(let j=-10;j<=10;j++){
+          const fraction=1/Math.cosh(j/6)**2;
+          c.globalAlpha=.18+.82*fraction;
+          c.lineWidth=j?1.8:3;
+          c.strokeStyle=j===0?"#fffbe4":j>0?pos:neg;
+          c.beginPath();
+          for(let i=0;i<=24;i++){
+            const b=.45*slit+.08748866*cut*i/24;
+            const pt=V((at(46+i)+j*b/6)*unit,foot+i*1.78/24,d*.5).project(cam);
+            c.lineTo(w*(1+pt.x)*.5,h*(1-pt.y)*.5);
+          }
+          c.stroke();
+        }
+        c.restore();
+      }
+      leader(c,V(at(70)*unit,line,d*.5).project(cam),12,h*.22,"Jet − lip",signed((at(70)-offset)*1000,2)+" mm",neg);
+      leader(c,V(e,line,d*.5).project(cam),w-12,h*.17,"Upper lip",(offset*1000).toFixed(2)+" mm",pos,true);
+      leader(c,V(0,foot,d*.5).project(cam),12,h*.69,"Flue exit",at(1).toFixed(1)+" m/s",mint);
+      leader(c,V(at(70)*unit,line,d*.5).project(cam),w-12,h*.51,"Enters bore",at(2)>1e-10?(100*at(5)/at(2)).toFixed(1)+"%":"Wind off",pos,true);
+    };
+  }
+  function work(m:Moment) {
+    const ep=m.episode;
+    const work=new Float64Array(ep.b-ep.a+1);
+    for(let j=0;j<work.length-1;j++)work[j+1]=work[j]!-ep.at(ep.a+j,8)/ep.take.rate;
+    const ring=add(new T.TorusGeometry(.84,.049,12,96),brass,0,.15);
+    add(new T.CylinderGeometry(.80,.80,.12,66).rotateX(Math.PI/2),lapis,0,.15);
+    const bars=Array.from({length:96},(_,j)=>{
+      const a=j*tau/96;
+      const o=add(new T.BoxGeometry(.037,1,.046),new T.MeshBasicMaterial(),0,0,.09);
+      o.rotation.z=-a;
+      return {o,a};
+    });
+    return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+      const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
+      // Power delivered TO the bore has the opposite sign to the duct
+      // force acting on the mouth plug.
+      const stride=[1,5,12,12][layer]!,window=96*stride;
+      const values=bars.map((_,i)=>{
+        let v=0;
+        for(let j=0;j<stride;j++)v-=ep.at(frame-i*stride-j,8);
+        return v/stride;
+      });
+      const peak=Math.max(1e-10,...values.map(Math.abs));
+      const n=frame-ep.a+1;
+      const mean=(work[n]!-work[Math.max(0,n-window)]!)*ep.take.rate/Math.min(n,window);
+      bars.forEach(({o,a},j)=>{
+        const v=values[j]!;
+        o.scale.y=.005+.485*Math.abs(v)/peak;
+        const radius=.86+o.scale.y/2;
+        o.position.set(radius*Math.sin(a),.15+radius*Math.cos(a),.10);
+        o.material.color.set(v>=0?pos:neg);
+        o.visible=j*stride<n;
+      });
+      ring.updateMatrixWorld();
+      const centre=V(0,.15,.13).project(cam);
+      const x=w*(centre.x+1)/2,y=h*(1-centre.y)/2;
+      if(layer===3){
+        // Keep the history in the face of the dial, even when the camera
+        // orbits. The colour comes from plug work, independent of the two
+        // displayed coordinates, which are staggered in mechanical time.
+        const start=Math.max(ep.a,frame-window+1);
+        let p=1e-9,q=1e-12;
+        for(let f=start;f<=frame;f++){
+          p=Math.max(p,Math.abs(ep.at(f,13)));
+          q=Math.max(q,Math.abs(ep.at(f,3)));
+        }
+        const proj=(u:number,v:number)=>{
+          const pt=V(.54*u,.15+.54*v,.13).project(cam);
+          return {x:w*(pt.x+1)/2,y:h*(1-pt.y)/2,pt};
+        };
+        c.save();
+        c.lineWidth=1;
+        c.strokeStyle="#b0daca63";
+        for(const s of [-1,1]){
+          const a=proj(s*1.42,0),b=proj(0,s*1.42);
+          c.beginPath();c.moveTo(a.x,a.y);c.lineTo(x,y);c.lineTo(b.x,b.y);c.stroke();
+        }
+        let u=x,v=y;
+        c.lineWidth=1.8;
+        for(let f=start;f<=frame;f++){
+          const pt=proj(-ep.at(f,3)/q,ep.at(f,13)/p);
+          if(f>start){
+            c.globalAlpha=.12+.88*(1-(frame-f)/window)**3;
+            c.strokeStyle=ep.at(f,8)<=0?pos:neg;
+            c.beginPath();c.moveTo(u,v);c.lineTo(pt.x,pt.y);c.stroke();
+          }
+          u=pt.x;v=pt.y;
+        }
+        c.globalAlpha=1;c.fillStyle="#ffffec";
+        c.beginPath();c.arc(u,v,4,0,tau);c.fill();c.restore();
+        leader(c,proj(0,1).pt,12,h*.2,"Pressure","±"+p.toFixed(1)+" Pa",mint);
+        leader(c,proj(1,0).pt,w-12,h*.18,"Flow","±"+(1000*q).toFixed(2)+" L/s",pos,true);
+        leader(c,proj(-1,-1).pt,12,h*.7,"Into bore",watt(-ep.at(frame,8)),neg);
+        return;
+      }
+      c.save();c.textAlign="center";
+      const into=-ep.at(frame,8);
+      c.fillStyle=into>=0?pos:neg;c.font="600 13px system-ui";c.fillText(into>=0?"Into bore":"From bore",x,y-9);
+      c.font="600 16px ui-monospace,monospace";c.fillText(watt(into),x,y+14);
+      c.fillStyle="#cededa";c.font="11px ui-monospace,monospace";
+      c.fillText(signed(work[n]!*1e6)+" μJ",x,y+36);c.restore();
+      leader(c,V(-.66,.69,.1).project(cam),12,h*.17,"Jet drive",watt(ep.at(frame,7)),mint);
+      leader(c,V(.79,-.29,.1).project(cam),w-12,h*.67,"Vortex loss",watt(-ep.at(frame,9)),pos,true);
+      leader(c,V(-.48,-.54,.1).project(cam),12,h*.71,window/48+" ms mean",watt(mean),neg);
+    };
+  }
+
+  function air(m:Moment) {
+    const ep=m.episode;
+    const [l,r]=ep.take.bank[ep.key]![0], stopped=ep.take.capped.includes(ep.key);
+    const speed=Math.sqrt(1.4*287.05*ep.take.kelvin);
+    const tube=add(new T.CylinderGeometry(r/l,r/l,1,36,1,true),tin,0,0);
+    for(const s of [-1,1])add(new T.TorusGeometry(r/l,.012,7,36).rotateX(Math.PI/2),brass,0,s*.5);
+    if(stopped)add(new T.CylinderGeometry(r/l,r/l,.07,36),oak,0,.5);
+    const grid=new T.PlaneGeometry(5.4,3.64,188,128);
+    const vertices=grid.getAttribute("position");
+    const color=new T.BufferAttribute(new Float32Array(vertices.count*3),3);
+    grid.setAttribute("color",color);
+    add(grid,new T.MeshBasicMaterial({side:T.DoubleSide,vertexColors:true}),0,0,-.02);
+    const range=Array.from({length:vertices.count},(_,i)=>{
+      const x=vertices.getX(i), y=vertices.getY(i);
+      const fade=Math.max(0,Math.min(1,(2.7-Math.abs(x))*2.5,(1.82-Math.abs(y))*3));
+      return [Math.hypot(x,y+.5)*l,Math.hypot(x,y-.5)*l,fade*fade*(3-2*fade)];
+    });
+    const density=101325/(287.05*ep.take.kelvin);
+    // A separate visual estimate of the direct wave, sampled at the
+    // display clock. The audio uses the original mechanical time steps.
+    const factor=density*ep.take.rate/(8*Math.PI);
+    function pressure(t:number,d:number,col:number){
+      const f=t-d*ep.take.rate/speed,k=Math.floor(f), u=f-k;
+      if(k-1<ep.a||k+2>=ep.b)return 0;
+      return ((ep.at(k+1,col)-ep.at(k-1,col))*(1-u)+(ep.at(k+2,col)-ep.at(k,col))*u)*factor/Math.max(2*r,d);
+    }
+    const palette=Array.from({length:257},(_,j)=>tint((j-128)/128));
+    return ({frame,layer}:Moment,c:CanvasRenderingContext2D,cam:T.Camera)=>{
+      for(let i=0;i<range.length;i++){
+        const a=range[i]![0]!,b=range[i]![1]!;
+        const p=(layer===2?0:pressure(frame,a,3))+(stopped||layer===1?0:pressure(frame,b,4));
+        const v=Math.max(-1,Math.min(1,p*l/.32));
+        const q=palette[Math.round(128+128*v)]!;
+        const alpha=range[i]![2]!;
+        color.setXYZ(i,q.r*alpha+.001*(1-alpha),q.g*alpha+.005*(1-alpha),q.b*alpha+.011*(1-alpha));
+        vertices.setZ(i,v*.038*alpha);
+      }
+      color.needsUpdate=vertices.needsUpdate=true;
+      const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
+      const mic=V(1.18,0,.06).project(cam);
+      const d=Math.hypot(.5,1.18)*l;
+      const p=(layer===2?0:pressure(frame,d,3))+(stopped||layer===1?0:pressure(frame,d,4));
+      leader(c,mic,w-12,h*.52,"At "+Math.round(d*100)+" cm",signed(1000*p,1)+" mPa",neg,true);
+      leader(c,V(0,.5).project(cam),w-12,h*.20,stopped?"Closed end":"Open end",stopped?"No flow":signed(ep.at(frame,4)*1000,2)+" L/s",pos,true);
+      leader(c,V(0,-.5).project(cam),12,h*.6,"Mouth",signed(ep.at(frame,3)*1000,2)+" L/s",mint);
+      tube.visible=true;
+    };
+  }
+  return (m:Moment)=>{
+    const id=m.episode.take.take+m.episode.key+m.lens;
+    if(id!==token){
+      token=id;
+      for(const child of world.children)if(child instanceof T.Mesh){
+        child.geometry.dispose();
+        if(!applied.includes(child.material))child.material.dispose();
+      }
+      world.clear();
+      animate=(m.lens==="air"?air:m.lens==="work"?work:m.lens==="bore"?bores:lip)(m);
+    }
+    return animate;
+  };
+}

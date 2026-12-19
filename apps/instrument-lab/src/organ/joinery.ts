@@ -1,0 +1,269 @@
+import * as T from "three";
+import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import type {Take} from "./take";
+
+const tau=2*Math.PI;
+type Finish=T.MeshStandardMaterial;
+const finish=(color:number,m=.08,r=.45)=>new T.MeshStandardMaterial({color,metalness:m,roughness:r});
+
+// Brushed tin and quartersawn timber. Vary the grain along the billet and
+// across growth rings. All ornament is separate from the acoustic air column.
+function grain(tin=false) {
+  const pixels=new Uint8Array(512*512*4);
+  for(let y=0;y<512;y++) for(let x=0;x<512;x++){
+    const u=x/512,v=y/512;
+    const curl=Math.hypot(4*u-1.7,v-1.1);
+    const fibre=75*u+1.5*Math.sin(curl*8)+.8*Math.cos(24*u+7*v)+.2*Math.sin(38*v+8*u);
+    const fleck=Math.sin(637*u+Math.sin(v*27))*Math.cos(813*u-v*13);
+    const stripe=tin?.79+.07*Math.cos(u*37)+.055*fleck:
+       .68+.12*Math.sin(6*fibre)+.12*Math.cos(1.4*fibre)+.055*fleck+.05*Math.sin(32*v+12*u);
+    const f=Math.max(0,Math.min(255,255*stripe));
+    pixels.set([f,tin?f:f*(.7+.3*stripe),tin?f:f*stripe,255],4*(y*512+x));
+  }
+  const t=new T.DataTexture(pixels,512,512);
+  t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
+  t.generateMipmaps=true;t.wrapS=t.wrapT=T.RepeatWrapping;t.needsUpdate=true;
+  return t;
+}
+
+export function buildCase(scene:T.Group,take:Take) {
+  const wood=grain(), tin=grain(true);
+  const walnut=finish(0x391715),oak=finish(0x773819,.07,.33),ebony=finish(0x140e0d),
+    blue=finish(0x071c28,.14,.28),deep=finish(0x06090e),gold=finish(0xe2a44a,.81,.24),
+    shade=finish(0x78481c,.66),glint=finish(0xffdf90,.64,.25),
+    lead=finish(0x5f7179,.9,.29),lip=finish(0xe6cc94,.77,.25),
+    bone=finish(0xffeac8,.03,.29), red=finish(0x8b1c1a);
+  oak.map=wood;walnut.map=wood;lead.map=tin;
+  const parts=new Map<T.Material,T.BufferGeometry[]>();
+  function place(m:T.Material,g:T.BufferGeometry,x=0,y=0,z=0) {
+    const a=parts.get(m)??[];a.push(g.translate(x,y,z));parts.set(m,a);
+  }
+  function box(m:Finish,x:number,y:number,z:number,w:number,h:number,d:number){
+    place(m,new T.BoxGeometry(w,h,d),x,y,z);
+  }
+  function bar(m:Finish,x:number,y:number,z:number,r:number,h:number,rt=r) {
+    place(m,new T.CylinderGeometry(rt,r,h,16),x,y,z);
+  }
+  function turned(m:Finish,x:number,y:number,z:number,profile:number[][]){
+    place(m,new T.LatheGeometry(profile.map(p=>new T.Vector2(p[0]!,p[1]!)),20),x,y,z);
+  }
+  function bead(m:Finish,x:number,y:number,z:number,r:number,h=r,a=0) {
+    place(m,new T.SphereGeometry(1,10,7).scale(r,h,r).rotateZ(a),x,y,z);
+  }
+  function cord(m:Finish,r:number,points:T.Vector3[],steps=20){
+    place(m,new T.TubeGeometry(new T.CatmullRomCurve3(points),steps,r,6,false));
+  }
+  function strip(x:number,y:number,z:number,w:number,d:number) {
+    box(walnut,x,y,z,w,.124,d);
+    for(const s of [-1,1]){
+      box(oak,x,y+s*.060,z+.012,w+.034,.024,d+.032);
+      box(ebony,x,y+s*.078,z+.023,w+.045,.014,d+.044);
+      box(gold,x,y+s*.093,z+.026,w+.058,.016,d+.055);
+      box(shade,x,y+s*.033,z+d*.5,w,.012,.015);
+    }
+    for(let j=0;j<Math.floor(w/.065);j++)
+      box(gold,x+(j-(Math.floor(w/.065)-1)*.5)*.065,y,z+d*.5+.005,.033,.026,.023);
+  }
+  // Raised scrollwork over the pipe shades. Three lobes grow out of
+  // each curling stem. Mirrored pairs leave the pipe mouths unobscured.
+  function scroll(x:number,y:number,z:number,w:number,s:number) {
+    const pts:T.Vector3[]=[];
+    for(let j=0;j<=28;j++){
+      const u=j/28, a=u*2.75*Math.PI, r=.36*(1-u)+.026;
+      pts.push(new T.Vector3(x+s*w*(.38-r*Math.cos(a)),y+w*(r*Math.sin(a)-.04),z+.04*u));
+    }
+    cord(gold,.019*w,pts,34);
+    const last=pts.at(-1)!;
+    bead(glint,last.x,last.y,last.z,.045*w);
+    for(let j=2;j<15;j+=2) {
+      const p=pts[j]!,q=pts[j+1]!,a=Math.atan2(q.y-p.y,q.x-p.x)+s*.64;
+      const r=w*(.091-.003*j);
+      bead(j%4?gold:glint,p.x+Math.cos(a)*r,p.y+Math.sin(a)*r,p.z,r*.45,r*1.4,a-Math.PI/2);
+    }
+  }
+  function panel(x:number,y:number,z:number,w:number,h:number) {
+    box(walnut,x,y,z,w,h,.16);
+    box(oak,x,y,z+.085,w-.076,h-.076,.026);
+    box(ebony,x,y,z+.102,w-.125,h-.125,.018);
+    box(blue,x,y,z+.115,w-.158,h-.158,.025);
+    const r=Math.min(w,h)*.31;
+    for(let j=0;j<8;j++){
+      const a=j*tau/8;
+      bead(gold,x+r*.54*Math.cos(a),y+r*.54*Math.sin(a),z+.136,r*.103,r*.44,a-Math.PI/2);
+    }
+    bead(glint,x,y,z+.152,r*.18);
+  }
+  function column(x:number,base:number,top:number,z:number) {
+    const h=top-base;
+    box(ebony,x,(base+top)/2,z-.18,.15,h,.31);
+    bar(oak,x,(base+top)/2,z,.081,h,.066);
+    for(let j=0;j<12;j++){
+      const a=tau*j/12;
+      bar(j%3?walnut:shade,x+.071*Math.sin(a),(base+top)/2,z+.071*Math.cos(a),.012,h-.28,.008);
+    }
+    for(const s of [1,-1]){
+      const y=s===1?base:top;
+      turned(gold,x,y,z,[[.114,0],[.114,s*.042],[.081,s*.061],[.098,s*.109],[.077,s*.14],[.081,s*.165]]);
+      box(oak,x,y,z,.24,.06,.236);
+    }
+    turned(gold,x,top+.046,z,[[.079,0],[.067,.041],[.027,.066],[.067,.117],[.055,.196],[0,.304]]);
+    bead(glint,x,top+.281,z,.023);
+  }
+  function chest(x:number,w:number,z:number,base:number,top:number,arch:number) {
+    box(deep,x,(base+top)/2,-.52,w,top-base,.11);
+    const span=w/2;
+    for(let j=0;j<Math.round(w/.084);j++){
+      box(j%2?walnut:ebony,x-span+.052+j*.084,(base+top)/2,-.423,.035,top-base,.055);
+    }
+    strip(x,base,z-.29,w+.10,.66);
+    for(const s of [-1,1])column(x+s*span,base,top,z+.055);
+    for(let j=-2;j<=2;j++){
+      const p=Array.from({length:25},(_,i)=>{
+        const v=i/12-1;
+        return new T.Vector3(x+v*span,top+j*.047+arch*(1-v*v),z+.049+Math.abs(j)*.018);
+      });
+      cord(j===0?walnut:Math.abs(j)===1?oak:gold,j===0?.062:Math.abs(j)===1?.035:.019,p,32);
+    }
+    for(const s of [-1,1]){
+      scroll(x+s*(span-.064),top-.13,z+.03,w*.35,-s);
+      scroll(x+s*.017,top+arch-.123,z+.014,w*.29,s);
+    }
+    bead(gold,x,top+arch+.049,z+.065,.059,.148);
+    for(let j=-3;j<=3;j++){
+      const a=j*.27;
+      bead(j%2?glint:gold,x+Math.sin(a)*.174,top+arch+.085+Math.cos(a)*.146,z+.068,.026,.155,-a);
+    }
+  }
+
+  // The three rounded towers carry the twenty-five stopped bass pipes.
+  // Two recessed flats carry the manuals. The little front ranks are the
+  // separate 2-foot stops at the actual radiating positions.
+  box(ebony,0,1.17,-.46,8,2.36,.45);
+  strip(0,.095,.02,8.16,1.16);
+  for(const s of [-1,1]){
+    for(let j=0;j<4;j++)panel(s*(1.31+.762*j),.751,.206,.738,1.05);
+    strip(s*2.435,1.30,.094,3.11,.72);
+    chest(s*3.30,1.30,.422,2.35,3.554,.37);
+    panel(s*3.30,1.82,.271,1.24,.90);
+    chest(s*1.75,1.905,.034,1.979,2.969,.386);
+    chest(s*1.75,1.24,.39,1.44,1.937,.088);
+    for(const y of [2.55,3.01])scroll(s*3.93,y,.105,.66,s);
+  }
+  chest(0,1.596,.633,2.551,4.079,.459);
+  panel(0,2.107,.28,1.52,.643);
+  strip(0,1.697,.14,1.79,.84);
+  for(const s of [-1,1])column(s*.908,.18,1.68,.491);
+  const tubes=take.keys.map(k=>{
+    const [l,r,w,,cut,,,wall]=take.bank[k]![0], [x,z,y]=take.positions[k]!;
+    const stopped=take.capped.includes(k), rank=Math.floor(+k/128);
+    const footBase=stopped||rank===5?(Math.abs(x)<1?2.65:2.45):rank===3||rank===4?1.49:2.08;
+    const h=y-cut/2-footBase;
+    const body=finish(stopped?0xcbbb9b:0xe4e8e8,.89,.208);
+    body.map=tin;
+    const group=new T.Group();group.position.set(x,y,z);scene.add(group);
+    const arc=Math.asin(w/(2*r));
+    const skin=mergeGeometries([
+      new T.CylinderGeometry(r,r,l-cut/2,40,1,true).translate(0,(l+cut/2)/2,0),
+      new T.CylinderGeometry(r,r,cut,36,1,true,arc,tau-2*arc),
+      new T.CylinderGeometry(r,.215*r,h,32,1,true).translate(0,-cut/2-h/2,0)
+    ]);
+    group.add(new T.Mesh(skin,body));
+    // A dark interior, open at the top unless the solve uses a rigid cap.
+    bar(deep,x,y+l*.5-wall,z,r-wall,l);
+    place(lip,new T.RingGeometry(r-wall,r,32).rotateX(-Math.PI/2),x,y+l,z);
+    if(stopped){
+      bar(lead,x,y+l+.04*r,z,r*1.08,.18*r);
+      bar(oak,x,y+l+.52*r,z,.165*r,.93*r);
+      bead(gold,x,y+l+1.01*r,z,.22*r);
+    }
+    for(const u of [y-cut/2-.048*r,y+cut/2+1.395*r,y+l-.12*r]){
+      place(lip,new T.CylinderGeometry(r*1.025,r*1.025,.077*r,32,1,true),x,u,z);
+    }
+    const patina=new T.Shape();
+    patina.moveTo(-w/2,0);patina.lineTo(-w/2,r*.62);patina.lineTo(0,r*1.31);
+    patina.lineTo(w/2,r*.62);patina.lineTo(w/2,0);patina.closePath();
+    place(lead,new T.ExtrudeGeometry(patina,{depth:.05*r,bevelEnabled:false}),x,y+cut/2,z+r);
+    box(lip,x,y+cut/2,z+r*1.043,w,.07*r,.12*r);
+    bar(shade,x,footBase,z,r*.5,.055,r*.32);
+    return {x,y,z,l,r,body,group};
+  });
+
+  const keys:{mesh:T.Mesh<T.BoxGeometry,Finish>,key:string,y:number,sharp:boolean}[]=[];
+  const knobs:T.Group[]=[];
+  function drawstop(rank:number,x:number,y:number){
+    place(shade,new T.CylinderGeometry(.055,.055,.026,32).rotateX(Math.PI/2),x,y,.857);
+    const knob=new T.Group();
+    knob.position.set(x,y,.905);
+    scene.add(knob);
+    knobs[rank]=knob;
+    const face=document.createElement("canvas");
+    face.width=face.height=192;
+    const pen=face.getContext("2d")!;
+    const wash=pen.createRadialGradient(76,46,8,102,100,103);
+    wash.addColorStop(0,"#fffdea");wash.addColorStop(.8,"#decda3");wash.addColorStop(1,"#a0845e");
+    pen.fillStyle=wash;pen.fillRect(0,0,192,192);
+    pen.strokeStyle="#735331";pen.lineWidth=3;
+    pen.beginPath();pen.arc(96,96,86,0,tau);pen.stroke();
+    pen.fillStyle="#251815";pen.textAlign="center";pen.font="bold 31px Georgia";
+    pen.fillText(["II","I","PED"][rank%3]!,96,66);
+    pen.font="bold 66px Georgia";
+    pen.fillText(["8′","8′","8′","2′","2′","4′","1⅓′"][rank]!,96,139);
+    const ink=new T.CanvasTexture(face);
+    ink.colorSpace=T.SRGBColorSpace;
+    const porcelain=new T.MeshStandardMaterial({map:ink,roughness:.3});
+    const cylinder=(m:Finish,a:number,b:number,h:number,z:number)=>{
+      const mesh=new T.Mesh(new T.CylinderGeometry(a,b,h,30).rotateX(Math.PI/2),m);
+      mesh.position.z=z;knob.add(mesh);
+    };
+    cylinder(gold,.021,.017,.12,-.057);
+    cylinder(ebony,.055,.032,.046,.016);
+    cylinder(glint,.052,.054,.01,.043);
+    const label=new T.Mesh(new T.CircleGeometry(.048,40),porcelain);
+    label.position.z=.049;knob.add(label);
+  }
+  box(ebony,0,.95,.575,1.676,1.37,.426);
+  box(walnut,0,.85,.833,1.74,.139,.626);
+  box(gold,0,.878,1.143,1.704,.012,.015);
+  for(const s of [-1,1]){
+    box(oak,s*.65,1.276,.8,.343,.73,.08);
+    for(const side of [-1,1])box(gold,s*.65+side*.149,1.276,.848,.007,.691,.012);
+    for(const side of [-1,1])box(gold,s*.65,1.276+side*.345,.848,.304,.007,.012);
+    drawstop(s===1?0:1,s*.65,1.305);
+    drawstop(s===1?3:4,s*.65,1.438);
+    if(s===1)drawstop(6,s*.65,1.568);
+    else scroll(-.74,1.58,.855,.18,1);
+    drawstop(s===1?5:2,s*.65,1.058);
+    box(shade,s*.65,1.184,.848,.3,.018,.015);
+  }
+  // Travel is an illustration of the key commands. No model of hand force.
+  for(let d=0;d<3;d++) {
+    const ped=d===2, first=ped?36:48, n=ped?31:49, width=ped?.067:.0304;
+    const black=(n:number)=>[1,3,6,8,10].includes(n%12);
+    const total=Array.from({length:n},(_,j)=>j+first).filter(k=>!black(k)).length;
+    let white=0;
+    for(let m=first;m<first+n;m++){
+      const sharp=black(m),x=width*(white+(sharp?0:.5)-total/2);
+      if(!sharp)white++;
+      const y=(ped?.254:1.069-.096*d)+(sharp?.028:0);
+      const z=ped?(sharp?.917:1.127):1.036+.119*d-(sharp?.048:0);
+      const material=(ped?sharp?walnut:oak:sharp?ebony:bone).clone();
+      const mesh=new T.Mesh(new T.BoxGeometry(width*(sharp?.6:.95),sharp?.034:.035,
+        ped?(sharp?.34:.756):(sharp?.157:.25)),material);
+      mesh.position.set(x,y,z);
+      keys.push({mesh,key:String(m+d*128),y,sharp});
+      scene.add(mesh);
+    }
+    if(!ped){
+      box(red,0,1.085-.096*d,.911+.119*d,.918,.032,.019);
+      for(const s of [-1,1])box(walnut,s*.473,1.058-.096*d,1.04+.119*d,.056,.095,.313);
+    }
+  }
+  for(let j=-2;j<=2;j++)box(walnut,j*.182,1.432,.87,.04,.366,.041);
+  strip(0,1.254,.902,.945,.14);
+  box(gold,0,1.60,.86,.916,.026,.048);
+  for(const [mat,geoms] of parts) {
+    const mesh=mergeGeometries(geoms.map(g=>g.index?g.toNonIndexed():g));
+    scene.add(new T.Mesh(mesh,mat));
+  }
+  return {tubes,keys,knobs};
+}

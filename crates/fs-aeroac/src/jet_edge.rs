@@ -237,6 +237,10 @@ pub struct JetEdgeExciter {
     dipole_distance: f64,
     b_edge: f64,
     dx_jet: f64,
+    // Ratios for independently advected cells, unity for the parallel base.
+    speed_ratio: [f64; JET_NODES + 1],
+    growth_ratio: [f64; JET_NODES + 1],
+    lip_speed_ratio: f64,
     inv_sat_b: [f64; JET_NODES + 1],
     clamp_b: [f64; JET_NODES + 1],
     plug_inertance_in: f64,
@@ -316,6 +320,9 @@ impl JetEdgeExciter {
             dipole_distance,
             b_edge,
             dx_jet,
+            speed_ratio: [1.; JET_NODES + 1],
+            growth_ratio: [1.; JET_NODES + 1],
+            lip_speed_ratio: 1.,
             inv_sat_b,
             clamp_b,
             plug_inertance_in: interior.density * delta_in / s_m,
@@ -338,6 +345,31 @@ impl JetEdgeExciter {
             dir_bp_lo: SvfBandpass::new(),
             dir_bp_hi: SvfBandpass::new(),
         }
+    }
+
+    /// Apply the linear spreading law to transport as well as jet shape.
+    ///
+    /// As in the quasi-parallel base of `forced_jet`, integrating the square
+    /// of a self-similar velocity profile conserves momentum when b U² is
+    /// constant. Evaluate the convection speed and inverse instability
+    /// length at each interval midpoint. The local dynamic pressure at the
+    /// splitter uses the terminal speed. Exit flow and receptivity still
+    /// use channel conditions. This does not resolve entrainment or the
+    /// change in spread due to the splitter. Call before the first step.
+    pub fn apply_linear_spreading(&mut self) {
+        let b0 = 0.45 * self.h_out;
+        for k in 1..=JET_NODES {
+            let x = (k as f64 - 0.5) * self.dx_jet;
+            self.growth_ratio[k] = b0 / (b0 + 0.087_488_66 * x);
+            self.speed_ratio[k] = self.growth_ratio[k].sqrt();
+        }
+        self.lip_speed_ratio = (b0 / self.b_edge).sqrt();
+    }
+
+    /// Local centre speed relative to the slot speed at the splitter.
+    #[must_use]
+    pub fn splitter_speed_ratio(&self) -> f64 {
+        self.lip_speed_ratio
     }
 
     /// Update transverse edge offset `y0` `[m]` dynamically (for real-time control).
@@ -406,8 +438,9 @@ impl JetEdgeExciter {
         for k in (1..=JET_NODES).rev() {
             let prev = self.eta_pert[k - 1];
             let norm = prev * self.inv_sat_b[k];
-            let alpha_eff = alpha_i / (1.0 + norm * norm);
+            let alpha_eff = alpha_i * self.growth_ratio[k] / (1.0 + norm * norm);
             let growth = exp_small(alpha_eff * self.dx_jet);
+            let lam = lam * self.speed_ratio[k];
             let advected = (1.0 - lam) * self.eta_pert[k] + lam * growth * prev;
             let lim = self.clamp_b[k];
             self.eta_pert[k] = (advected * relax_zero).clamp(-lim, lim);
@@ -433,7 +466,9 @@ impl JetEdgeExciter {
         let p_jet_drive = -rho * (self.dipole_distance / self.aperture_area) * self.dq_in_filt;
 
         // 4. Dual-path Strouhal shear-layer & edge-impingement turbulence
-        let (p_turb_loop, direct_noise_at_1m) = if self.turbulence_enabled && u_core > 0.4 {
+        let edge_speed = u_core * self.lip_speed_ratio;
+        let (p_turb_loop, direct_noise_at_1m) = if self.turbulence_enabled && edge_speed > 0.4 {
+            let u_core = edge_speed;
             let q_dyn = 0.5 * rho * u_core * u_core;
             let q_eff = q_dyn / (1.0 + 0.0022 * q_dyn);
             let re_gate = smoothstep(110.0, 480.0, re_h);

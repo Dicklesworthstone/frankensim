@@ -16,23 +16,61 @@
     <div class="byline">Johann Sebastian Bach <span>·</span> BWV 525 <span>·</span> I. Allegro</div>
   </div>
   <aside>
-    <label>Listener<select id="room"><option value="nave">Church nave</option><option value="chamber">Recital room</option><option value="direct">Direct path</option></select></label>
-    <label>Air temperature<select id="air"><option value="warm">20 °C · tuned</option><option value="cold">0 °C · unretuned</option></select></label>
+    <label>Listen from<select id="room">
+      <optgroup label="Seven ranks"><option value="loft">Organ loft · stereo</option><option value="nave">Church nave · stereo</option><option value="chamber">Recital room</option><option value="direct">Direct path</option></optgroup>
+      <optgroup label="Voices in the loft"><option value="left">Left hand</option><option value="right">Right hand</option><option value="pedal">Pedal alone</option></optgroup>
+      <optgroup label="Registration in the loft"><option value="foundation">8′ foundations</option><option value="octaves">2′ double octaves</option><option value="trio">Without 4′ and 1⅓′</option></optgroup>
+      <optgroup label="One stop in the loft">
+        <option value="stop0">Right 8′</option><option value="stop3">Right 2′</option><option value="larigot">Right 1⅓′ Larigot</option>
+        <option value="stop1">Left 8′</option><option value="stop4">Left 2′</option>
+        <option value="stop2">Pedal 8′ stopped</option><option value="flute">Pedal 4′ flute</option>
+      </optgroup>
+    </select></label>
+    <label>What if it freezes?<select id="air"><option value="warm">20 °C · tuned</option><option value="cold">0 °C · same pipes</option></select></label>
   </aside>
 </header>
+<nav id="lenses" aria-label="Explore how the organ works">
+  <button data-lens="organ" aria-pressed="true">The organ</button>
+  <button data-lens="keys" aria-pressed="false">Console</button>
+  <button data-lens="jet" aria-pressed="false">Air jet</button>
+  <button data-lens="bore" aria-pressed="false">Standing waves</button>
+  <button data-lens="work" aria-pressed="false">Power</button>
+  <button data-lens="air" aria-pressed="false">Radiation</button>
+  <button data-lens="spectrum" aria-pressed="false">Spectrum</button>
+  <button id="recital" aria-label="Expand for listening" title="Expand for listening" aria-pressed="false">
+    <svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" aria-hidden="true"><path d="M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15"/></svg>
+  </button>
+</nav>
 <section class="gallery">
   <article>
-    <canvas id="organ" aria-label="Orbit with a drag, pinch or scroll to zoom into the five ranks"></canvas>
+    <canvas id="organ" aria-label="Drag to orbit, pinch or scroll to zoom into the seven ranks"></canvas>
     <div class="topline"><button id="home">↺ &nbsp;Full organ</button><button id="field" aria-pressed="false">Show signed pressure</button></div>
+    <div id="layers" aria-label="Choose what to show" role="group" hidden></div>
+    <div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Reset view">↺</button></div>
     <div id="pin"><span>Tap a pipe to follow it</span><button id="attack" hidden>Next attack →</button><button id="unpin" hidden>Release</button></div>
     <div class="legend"><span id="key">Colour · bore RMS</span><span id="gpu">Starting 3D…</span></div>
+    <canvas id="spectrum" hidden aria-label="Peak pressure spectra of the microphones and the last three seconds of their strongest channel at each frequency"></canvas>
   </article>
   <section class="inspector">
-    <div class="cap">Follow a voice <button id="rank" aria-pressed="false">8′ · switch to 2′</button></div>
+    <div class="cap"><span id="focus">Follow a voice</span><button id="rank" aria-pressed="false">8′ · switch to 2′</button></div>
     <div id="voices">
       <button><span>Right hand</span><b></b><em></em></button>
       <button><span>Left hand</span><b></b><em></em></button>
       <button><span>Pedal</span><b></b><em></em></button>
+    </div>
+    <div id="loop" hidden>
+      <div class="cap">Sampled attack <span id="when"></span></div>
+      <select id="sample" aria-label="Inspect an attack"></select>
+      <div class="speed">
+        <button id="slow">Slow motion</button>
+        <select id="rate" aria-label="Inspection speed"><option value="48">1 ms / s</option><option selected value="240">5 ms / s</option><option value="1200">25 ms / s</option></select>
+      </div>
+      <div class="axis"><span id="traceLabel">Mouth flow</span><button id="repeatAttack" aria-pressed="false">Loop attack</button></div>
+      <div class="waveform"><canvas id="strip" aria-label="Mouth flow around this attack"></canvas></div>
+      <input id="sampletime" aria-label="Position in the attack" type="range" min="0" step="1">
+      <div class="cap"><button id="prev" aria-label="Previous sample">‹</button><span id="stamp"></span><button id="after" aria-label="Next sample">›</button></div>
+      <div id="metrics"></div>
+      <button id="hear">Hear this attack in Bach ↗</button>
     </div>
     <div class="probe">
       <div class="cap">Inside the pipe <span class="stepper"><button id="back" aria-label="Back 10 milliseconds">‹</button><span id="step"></span><button id="next" aria-label="Forward 10 milliseconds">›</button></span></div>
@@ -47,16 +85,34 @@
         <path id="wave" stroke-width="2" fill-opacity=".17"/>
         <g fill="#a4b7b8" font-size="10" font-family="monospace">
           <text x="3" y="12">Jet · mm</text><text x="97" y="12">Bore · Pa</text>
-          <text x="3" y="112">−48</text><text x="58" y="112">+48</text>
-          <text x="97" y="112">Mouth</text><text x="249" y="112">Open end</text>
+          <text id="neg" x="3" y="112">−48</text><text id="pos" x="58" y="112">+48</text>
+          <text x="97" y="112">Mouth</text><text id="far" x="249" y="112">Open end</text>
           <text x="274" y="12">±500</text>
         </g>
       </svg>
       <dl><div><dt>Foot</dt><dd id="wind"></dd></div><div><dt>Jet force</dt><dd id="force"></dd></div><div><dt>Bore RMS</dt><dd id="rms"></dd></div>
       <div><dt>Jet speed</dt><dd id="speed"></dd></div><div><dt>Mouth flow</dt><dd id="mouth"></dd></div><div><dt>End flow</dt><dd id="end"></dd></div></dl>
+      <button id="study">Inspect an attack on this pipe ↗</button>
     </div>
   </section>
 </section>
+<section id="phrase" hidden aria-label="Keyboard score">
+  <div class="read-head"><h2>On the keyboards</h2><span id="measure"></span></div>
+  <canvas id="detail" aria-label="Scrolling score showing all three parts. Select a key stroke to follow its pipe."></canvas>
+  <p>Tap a stop knob to hear one rank in the loft. Tap again for the ensemble. Select a stroke below the keys to follow its 8′ pipe. Gaps are the player’s releases. The pipes can still be ringing.</p>
+</section>
+<section id="response" hidden aria-label="Two pipes answering the same key">
+  <div class="read-head"><h2>One key, two starts</h2><span id="delay"></span></div>
+  <div class="pair">
+    <div id="arrivals"></div>
+    <div class="waveform"><canvas id="rises" aria-label="Mid-bore RMS of both pipes at the same pressure scale. Tap to inspect a sample."></canvas></div>
+  </div>
+  <p>Both pipes get the same key command. The dots mark when each first reaches half its own peak while the key is down. Compare their mid-bore pressures in pascals, averaged over the last 10 ms as RMS. Tap a time or a curve to stop the wave there.</p>
+</section>
+<div class="lesson">
+  <div><strong id="question"></strong> <span id="explain"></span></div>
+  <button id="try"></button>
+</div>
 <section class="deck">
   <div class="transport"><button id="play" aria-label="Play" disabled><svg viewBox="0 0 32 32"><path d="M8 4L28 16 8 28Z"/></svg></button>
     <div><strong id="elapsed">0:00</strong><small id="duration">3:02</small></div></div>
@@ -68,18 +124,57 @@
 </section>
 <footer>
   <span id="status" role="status">Loading pipe measurements…</span>
-  <div class="jumps"><button data-at="0">Opening</button><button data-at="21">Turn</button><button data-at="96">Answer</button><button data-at="167">Cadence</button></div>
+  <div class="jumps"><button data-at="0">Opening</button><button data-at="21">Turn</button><button data-at="64">Duet</button><button data-at="96">Answer</button><button data-at="167">Cadence</button><button id="again" aria-pressed="false">Loop 4 bars</button></div>
 </footer>
+<section class="readings" aria-label="Measurements over time">
+  <div class="read-head"><h2 id="traceHead">Wind to sound</h2><span id="period"></span></div>
+  <div class="plots">
+    <div><span></span><output></output><canvas></canvas></div>
+    <div><span></span><output></output><canvas></canvas></div>
+    <div><span></span><output></output><canvas></canvas></div>
+  </div>
+  <p id="readHelp"></p>
+</section>
+<section class="tour">
+  <div><span class="eyebrow">Listening guide</span><h2>Three voices, one player</h2></div>
+  <button data-guide="left"><b>01 &nbsp; The left hand starts</b><span>Three ascending notes on two stops. Hear the little pipe above each one.</span></button>
+  <button data-guide="right"><b>02 &nbsp; A second entrance</b><span>The right hand takes up the melody while the left keeps moving.</span></button>
+  <button data-guide="pedal"><b>03 &nbsp; Beneath the hands</b><span>The feet play their own line. Watch the pedalboard at the first leap.</span></button>
+  <button data-guide="loft"><b>04 &nbsp; Hear them meet</b><span>Bring back all seven ranks for the final cadence.</span></button>
+</section>
 <details>
   <summary>About this performance &amp; the physics</summary>
   <div class="notes">
-    <div><h2>Three voices</h2><p>Two manuals and a pedal rank play 1,593 notes. Both hands also open small pipes two octaves higher, the 2′ stops in front. Select a voice to zoom in. Switch between 8′ and 2′ to inspect either rank. The readout follows its strongest ringing pipe, then previews the next key.</p><p>Drag to orbit, scroll to zoom and click the roll to seek. Tap a pipe to inspect it through release. Next attack jumps to 100 ms before its next opening, wrapping at the end. Space plays or pauses. The roll shows key times. A sounding pipe can linger after release.</p>
-    <p>Score from <a href="https://suzumidi.com/en/bach3.htm" target="_blank" rel="noopener">Kaoru Suzuki</a>. Listening reference by <a href="https://www.youtube.com/watch?v=5IEdxxGA8Nk" target="_blank" rel="noopener">Marie-Claire Alain</a>. This interpretation has its own registration, timing and acoustic.</p></div>
-    <div><h2>From wind to sound</h2><p>Foot pressure drives an air jet against a lip. The jet exchanges flow with an open resonator. The microphone hears the mouth, open end and edge noise at six metres in front of the chest. Switch between direct sound and two model rooms with the same sources.</p>
-    <p>Cool the air to hear the entire score solved again with unchanged pipe lengths. The slower waves lower the pitch. Both takes use the same physical scale, 2 Pa at full scale, with no gain matching or EQ.</p></div>
-    <div><h2>Reading the fields</h2><p>Offline playback. Every 10 ms the display samples nine jet positions and seventeen bore pressures. The gold triangle marks the lip. Colour tracks mid-bore RMS over the last interval. Signed mode projects the seventeen pressures through the metal. Red shows compression and blue shows rarefaction. Both flows are positive outwards.</p>
-    <p>Use the arrows beside the time to step through snapshots. These cannot resolve individual audio cycles. The microphone hears the pipe later, after sound travels.</p>
-    <p>Independent pipes, idealised supply and rectangular rooms. Casework is illustrative. No shared reservoir, structural vibration or reconstruction of the recorded organ. Take <code id="digest"></code>.</p></div>
+    <div><h2>One key, several pipes</h2>
+      <p>Both keyboards draw an 8′ and a 2′ rank. The small pipe sounds two octaves above the long one. The right hand adds a Larigot at six times the written frequency. In Standing waves, switch ranks to compare the two shorter pipes with their shared foundation.</p>
+      <p>The pedal draws a stopped 8′ and an open 4′ flute. Look at their lengths. The open pipe can be longer even though it sounds an octave higher. The stopper changes the wave that fits inside.</p>
+      <p>Each isolation plays a subset of the original pipe sources in the loft. The case still shows every sounding pipe. All listeners use the same scale of 2 Pa full scale.</p>
+      <p>The console shows the commands. Its key travel and the carved case are illustrations. There is no simulated hand, shared wind chest or shell vibration.</p>
+    </div>
+    <div><h2>How air makes a note</h2>
+      <p>Wind accelerates through the narrow flue. A moving sheet of air splits on the lip. The sound in the pipe deflects the next part of the sheet. The delay and the returning wave can sustain the oscillation.</p>
+      <p>The manual pipes are open at both ends. A stopper forces the flow to zero at the top of a pedal pipe. Pressure can be large there. This lets a shorter air column carry a low note.</p>
+      <p>At 0 °C the wave travels more slowly. The pipes keep their lengths and the player keeps the same gestures. Temperature changes the gas throughout the solve. The model keeps the same approximate atmospheric absorption.</p>
+    </div>
+    <div><h2>Read the experiment</h2>
+      <p>One offline performance per temperature. The overview samples the pipe every 10 ms. RMS is the quadratic mean of mid-bore pressure over that interval. Slow motion pauses the music and opens a representative attack on the selected pipe at 48,000 readings per second. Its own time appears above the sample picker.</p>
+      <p>The loft has a stereo pair 2.8 m from the central plane. The nave pair and the mono direct and recital-room microphones sit 6 m away. Rectangular walls reflect the waves. The source moves first, then the sound reaches the microphones.</p>
+      <p>Spectrum analyses the selected recording. The lines show peak pressure in a centred 85 ms Hann window. Labels give interpolated peaks and the nearest note at A440. A peak can be an overtone or a neighbour even when the note is silent. The history shows the stronger channel per bin from −82 to 0 dB relative to 1 Pa.</p>
+      <p>Notes from <a href="https://suzumidi.com/en/bach3.htm">Kaoru Suzuki’s score</a>. <a href="https://www.youtube.com/watch?v=5IEdxxGA8Nk">Marie-Claire Alain’s performance</a> guided the pace and choice of stops. The instrument, touch and room are independent designs. Take <code id="digest"></code>.</p>
+    </div>
+  </div>
+</details>
+<details>
+  <summary>Four experiments to try</summary>
+  <div class="notes experiments">
+    <div><h2>Find the extra fifth</h2><p>Loop the right hand in bars 3 to 6. On B♭4 the 8′ and 2′ pipes give two B-flats. The little Larigot adds F. In Spectrum, isolate that pipe, then listen for it again when all three return.</p>
+      <button data-lab="quint">Start at the answer</button></div>
+    <div><h2>Follow a puff of wind</h2><p>Choose Speed profile. Follow the centre of the sheet as it crosses the lip. Pause and step one sample at a time. Does the mouth pressure reach its maximum at the instant of crossing?</p>
+      <button data-lab="jet">Find a crossing</button></div>
+    <div><h2>Look for the reflection</h2><p>The returning pressure wave changes sign at an ideal open end. A stopper reflects the pressure with the same sign. Compare the two pedal pipes as you run the clock slowly. Real open ends also radiate energy.</p>
+      <button data-lab="bore">Compare the pedal pair</button></div>
+    <div><h2>Listen for the weather</h2><p>In colder air the waves travel more slowly. Use the temperature menu in Spectrum. Watch the peaks of the last chord slide lower while the lengths and the key times stay fixed.</p>
+      <button data-lab="ice">Hold the final chord</button></div>
   </div>
 </details>
 </main>

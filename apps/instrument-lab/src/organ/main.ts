@@ -1,6 +1,11 @@
 import "./style.css";
-import { stage, colours } from "./stage";
+import { stage, colours,stopIds } from "./stage";
 import { performanceData, type Take } from "./take";
+import {bankOf,names,pitch,stops,type Lens} from "./study";
+import {waterfall} from "./spectrum";
+import {readings} from "./readings";
+import {phrase} from "./phrase";
+import {closeStudy,lessons,motion,openStudy,reversal,samples,shift,stopMotion} from "./clock";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
 const el=(s:string)=>document.getElementById(s)!;
@@ -11,16 +16,81 @@ const room=el("room") as HTMLSelectElement;
 const voices=Array.from(document.querySelectorAll<HTMLButtonElement>("#voices button"));
 const roll=el("roll") as HTMLCanvasElement;
 const pretty=(s:number)=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
-const name=(n:number)=>["C","D♭","D","E♭","E","F","F♯","G","A♭","A","B♭","B"][n%12]!+(Math.floor(n/12)-1);
+let lens:Lens="organ", selected=0, request=0;
+const tabs=Array.from(document.querySelectorAll<HTMLButtonElement>("[data-lens]"));
+const studying=()=>lens!=="organ"&&lens!=="keys"&&lens!=="spectrum";
+const graph=el("spectrum") as HTMLCanvasElement;
+const recital=el("recital");
+const page=document.querySelector("main")!;
+const host=window.frameElement as HTMLIFrameElement|null;
+if(host&&new URLSearchParams(location.search).has("embed")){
+  page.classList.add("embedded");
+  const fit=()=>{
+    const height=page.classList.contains("recital")?
+      Math.max(380,host.ownerDocument.documentElement.clientHeight-70):page.getBoundingClientRect().height;
+    host.style.height=Math.ceil(height)+"px";
+  };
+  new ResizeObserver(fit).observe(page);
+  new MutationObserver(fit).observe(page,{attributes:true,attributeFilter:["class"]});
+}
+function expand(on:boolean){
+  page.classList.toggle("recital",on);
+  recital.setAttribute("aria-pressed",String(on));
+  recital.title=on?"Return to the studio":"Expand for listening";
+  recital.setAttribute("aria-label",recital.title);
+  recital.querySelector("path")!.setAttribute("d",on?
+    "M9 3V9H3 M21 9H15V3 M15 21V15H21 M3 15H9V21":"M3 9V3H9 M15 3H21V9 M21 15V21H15 M9 21H3V15");
+  if(on&&studying())void view("organ");
+  page.scrollIntoView({block:"start"});
+}
+recital.onclick=()=>expand(!page.classList.contains("recital"));
+const chart=waterfall(graph,t=>jump(t));
+const traces=readings(jump,shift);
+const keyboardScore=phrase(async(i,t)=>{
+  if(play.disabled)return;
+  await ctx.resume();
+  pause();clearRepeat();pin(i);offset=Math.max(0,t-.09);
+  if(["loft","direct","nave","chamber"].includes(room.value))begin();
+  else {room.value="loft";resume=true;await select();}
+});
 let data:Data, scene:Awaited<ReturnType<typeof stage>>|undefined, focus=1, signed=false;
 let ctx:AudioContext, node:AudioBufferSourceNode|undefined, buffer:AudioBuffer;
 let offset=0, start=0, ticket=0, last=-1, duration=182;
-let upper=false;
+let row=0;
+const rankFor=(d:number)=>d+3*(row===2&&d!==0?0:row);
 let pinned=-1;
 const rank=el("rank") as HTMLButtonElement;
 let loadedAir="", loadedRoom="";
 const message=(s:string)=>{el("status").textContent=s;};
-const position=()=>node ? Math.min(duration,offset+ctx.currentTime-start) : offset;
+let repeat:{a:number;b:number}|undefined;
+const again=el("again");
+function position(){
+  if(!node)return offset;
+  const current=offset+ctx.currentTime-start;
+  if(repeat&&current>=repeat.b)return repeat.a+(current-repeat.a)%(repeat.b-repeat.a);
+  return Math.min(duration,current);
+}
+function clearRepeat(){
+  repeat=undefined;
+  again.setAttribute("aria-pressed","false");
+  again.textContent="Loop 4 bars";
+}
+again.onclick=()=>{
+  if(!data||play.disabled)return;
+  const running=!!node;
+  pause();
+  if(repeat)clearRepeat();
+  else {
+    const bars=data.take.bars;
+    let b=bars.length-1;
+    while(b>0&&bars[b]!>offset*48000)b--;
+    b=Math.min(b,bars.length-4);
+    repeat={a:bars[b]!/48000,b:(bars[b+4]??data.take.count)/48000};
+    offset=repeat.a;
+    again.setAttribute("aria-pressed","true");again.textContent="Bars "+(b+1)+"–"+(b+4)+" ↻";
+  }
+  if(running)begin();
+};
 
 function score(t:Take) {
   roll.width=Math.round(roll.clientWidth*2);roll.height=roll.clientHeight*2;
@@ -45,8 +115,8 @@ function inspect(t:number) {
   // rank is silent, inspect the next attack (or its last pipe at the end).
   take.keys.forEach((k,i)=>{
     const bank=Math.floor(+k/128);
-    if(bank!==2 && (bank>=3)!==upper)return;
     const d=bank%3;
+    if(bank!==rankFor(d))return;
     const p=read(i,7);
     if(p>level[d]!) {level[d]=p;best[d]=i;}
     else if(!level[d]) {
@@ -57,14 +127,16 @@ function inspect(t:number) {
     }
   });
   voices.forEach((btn,d)=>{
-    btn.querySelector("b")!.textContent=level[d]!>0?name(+take.keys[best[d]!]!%128+(upper&&d!==2?24:0)):"–";
+    btn.querySelector("b")!.textContent=level[d]!>0?pitch(take.keys[best[d]!]!):"–";
     btn.style.setProperty("--pct",Math.min(100,level[d]!/3)+"%");
     btn.setAttribute("aria-pressed",String(focus===d));
   });
   const i=pinned>=0?pinned:best[focus]!, key=take.keys[i]!, colour=colours[focus]!;
-  const [l,r,,,,lip]=take.bank[key]![0];
+  selected=i;
+  const [l,r,,slit,reach,lip]=take.bank[key]![0];
   const v=(j:number)=>read(i,j);
-  el("note").textContent=name(+key%128+(+key>=384?24:0));
+  el("note").textContent=pitch(key);
+  el("far").textContent=take.capped.includes(key)?"Stopper":"Open end";
   el("size").textContent=Math.round(1000*l)+" mm × Ø "+(r*2000).toFixed(1)+" mm";
   el("step").textContent=(Math.floor(t*100+1e-9)/100).toFixed(2)+" s";
   el("wind").textContent=v(0).toFixed(0)+" Pa";
@@ -74,9 +146,11 @@ function inspect(t:number) {
   el("mouth").textContent=(v(3)*1000).toFixed(2)+" L/s";
   el("end").textContent=(v(4)*1000).toFixed(2)+" L/s";
   el("rms").textContent=v(7).toFixed(1)+" Pa";
-  el("lip").setAttribute("d","M"+(40+lip*750)+" 20l6 -8h-12Z");
+  const mm=Math.ceil(4*(.45*slit+.08748866*reach)*1000);
+  el("neg").textContent="−"+mm;el("pos").textContent="+"+mm;
+  el("lip").setAttribute("d","M"+(40+lip*36000/mm)+" 20l6 -8h-12Z");
   let jet="", wave="M97 58";
-  for(let j=0;j<9;j++)jet+=(j?"L":"M")+(40+v(j+25)*750)+" "+(96-j*9.5);
+  for(let j=0;j<9;j++)jet+=(j?"L":"M")+(40+v(j+25)*36000/mm)+" "+(96-j*9.5);
   for(let j=0;j<17;j++)wave+="L"+(97+12.5*j)+" "+(58-v(8+j)*38/500);
   el("jet").setAttribute("d",jet);
   el("wave").setAttribute("d",wave+"L297 58");
@@ -84,6 +158,10 @@ function inspect(t:number) {
   for(const id of ["jet","wave"])el(id).setAttribute("stroke",colour);
   el("note").style.setProperty("--tint",colour);
 }
+// The two performances share the key schedule. Compare the same window
+// of the last chord before release, including the trip to the loft.
+const weatherAt=(p:number)=>lens==="spectrum"&&loadedRoom==="loft"&&p>=174.4&&p<177.5;
+let weather=false;
 function draw(){
   const p=position();
   if(data){
@@ -93,7 +171,15 @@ function draw(){
       el("elapsed").textContent=pretty(p);
       el("needle").style.left=100*p/duration+"%";seek.value=String(p);
     }
-    scene?.draw(p,data.read,signed,pinned);
+    const moment=motion();
+    if(lens==="keys")keyboardScore(data.take,p);
+    if(!studying()||moment)traces(data,p,selected,buffer,moment);
+    if(weather!==weatherAt(p)){weather=!weather;setLesson();}
+    if(lens==="spectrum"){
+      const cold=loadedAir==="cold";
+      chart(buffer,Math.floor(p*50)/50,weather?sounds.get(cold?"warmloft":"coldloft"):undefined,cold);
+    }
+    else if(!studying()||moment)scene?.draw(p,data.read,signed,pinned,selected,lens==="keys",row,loadedRoom,moment);
   }
   requestAnimationFrame(draw);
 }
@@ -104,10 +190,12 @@ function pause() {
   play.querySelector("path")!.setAttribute("d","M8 4L28 16 8 28Z");
 }
 function begin() {
+  if(studying())void view("organ");
   if(offset>=duration)offset=0;
   if(window.frameElement)window.frameElement.dispatchEvent(new Event("studio-play"));
   const source=ctx.createBufferSource();
   source.buffer=buffer;
+  if(repeat){source.loop=true;source.loopStart=repeat.a;source.loopEnd=repeat.b;}
   source.connect(ctx.destination);
   start=ctx.currentTime;
   source.onended=()=>{if(node===source){pause();offset=duration;}};
@@ -116,8 +204,10 @@ function begin() {
   play.querySelector("path")!.setAttribute("d","M6 5h7v22H6ZM19 5h7v22h-7Z");
 }
 function jump(t:number){
+  if(studying())void view("organ");
   const resume=!!node;
   pause();offset=t;
+  if(repeat&&(t<repeat.a||t>=repeat.b))clearRepeat();
   if(resume && t<duration)begin();
 }
 const takes=new Map<string,Data>();
@@ -125,6 +215,9 @@ const sounds=new Map<string,AudioBuffer>();
 let resume=false;
 async function select() {
   const id=++ticket, temp=air.value, mic=room.value, key=temp+mic;
+  request++;
+  const previous=motion();
+  if(previous)closeStudy();
   if(node)resume=true;
   pause();play.disabled=true;
   message("Checking audio and measurements…");
@@ -140,14 +233,23 @@ async function select() {
     data=next;buffer=sound;loadedAir=temp;loadedRoom=mic;
     duration=sound.duration;seek.max=String(duration);el("duration").textContent=pretty(duration);
     el("digest").textContent=data.take.take.slice(0,16);
-    message("Physics replay · "+data.take.keys.length+" pipes · 48 kHz · 10 ms fields");
+    message(data.take.keys.length+" pipes · 48 kHz · "+(sound.numberOfChannels===2?"Stereo":"Mono")+
+      (temp==="cold"?" · Same lengths, colder air":" · 20 °C"));
     score(data.take);last=-1;scene?.refresh();
+    if(!samples.options.length) {
+      for(const k of data.take.keys) {
+        const d=Math.floor(+k/128);
+        samples.add(new Option(names[d]+" · "+pitch(k),k));
+      }
+    }
+    if(studying())void view(lens,previous?.episode.i??selected,previous?.frame,previous?.layer);
+    else setLesson();
     play.disabled=false;
     if(resume)begin();
   } catch(e) {
     if(id!==ticket)return;
     console.error(e);message("Could not verify this take. Check the connection and try again.");
-    if(loadedAir){air.value=loadedAir;room.value=loadedRoom;play.disabled=false;}
+    if(loadedAir){air.value=loadedAir;room.value=loadedRoom;play.disabled=false;void view("organ");}
   } finally {if(id===ticket)resume=false;}
 }
 
@@ -156,9 +258,17 @@ play.onclick=async()=>{
   await ctx.resume();
   if(!play.disabled && !node)begin();
 };
-window.frameElement?.addEventListener("studio-pause",()=>{resume=false;pause();});
-window.addEventListener("pagehide",()=>{resume=false;pause();});
+function stopPlayback(){
+  resume=false;pause();stopMotion();
+}
+host?.addEventListener("studio-pause",stopPlayback);
+window.addEventListener("pagehide",stopPlayback);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)stopPlayback();});
+if(host)new IntersectionObserver(entries=>{
+  if(!entries[0]?.isIntersecting)stopPlayback();
+}).observe(page);
 window.addEventListener("keydown",e=>{
+  if(e.code==="Escape"&&page.classList.contains("recital"))expand(false);
   if(e.code==="Space" && !e.repeat && !/INPUT|SELECT|BUTTON|SUMMARY/.test((e.target as Element).tagName)) {
     e.preventDefault();play.click();
   }
@@ -168,6 +278,7 @@ function step(delta:number) {
   resume=false;
   pause();
   offset=Math.max(0,Math.min(duration,(Math.floor(offset*100+1e-9)+delta)/100));
+  if(repeat&&(offset<repeat.a||offset>=repeat.b))clearRepeat();
 }
 el("back").onclick=()=>step(-1);
 el("next").onclick=()=>step(1);
@@ -176,19 +287,20 @@ voices.forEach((btn,d)=>{
   btn.style.setProperty("--tint",colours[d]!);
   btn.onclick=()=>{
     focus=d;last=-1;
-    if(d===2)upper=false;
+    if(row===2&&d!==0)row=0;
     selectRank();
   };
 });
 document.querySelectorAll<HTMLButtonElement>("[data-at]").forEach(b=>b.onclick=()=>jump(+b.dataset.at!));
 function pin(i:number) {
   pinned=i;last=-1;scene?.refresh();
+  el("pin").hidden=studying()||lens==="spectrum"||(lens==="keys"&&i<0);
   el("attack").hidden=el("unpin").hidden=i<0;
   const label=el("pin").querySelector("span")!;
   if(i<0){label.textContent="Tap a pipe to follow it";return;}
   const key=+data.take.keys[i]!;
-  upper=key>=384;focus=Math.floor(key/128)%3;
-  label.textContent=name(key%128+(upper?24:0))+" · "+(upper?"2′":"8′");
+  row=Math.floor(key/384);focus=Math.floor(key/128)%3;
+  label.textContent=names[Math.floor(key/128)]+" · "+pitch(String(key));
   updateRank();
 }
 el("attack").onclick=()=>{
@@ -199,17 +311,20 @@ el("attack").onclick=()=>{
   jump(Math.max(0,next/data.take.rate-.1));
 };
 el("unpin").onclick=()=>pin(-1);
+const nextRow=()=>(row+1)%(focus===0?3:2);
 function updateRank(){
-  rank.disabled=focus===2;
-  rank.setAttribute("aria-pressed",String(upper));
-  rank.textContent=focus===2?"8′ pedal":upper?"2′ · switch to 8′":"8′ · switch to 2′";
-  }
+  rank.setAttribute("aria-pressed",String(row!==0));
+  rank.textContent=stops[rankFor(focus)]+" · switch to "+stops[focus+3*nextRow()];
+}
 function selectRank(){
   pin(-1);updateRank();
-  scene?.home(focus+1+(upper?3:0));
+  if(!data)return;
+  inspect(position());
+  if(studying())void view(lens,selected);
+  else if(lens==="organ")scene?.home([1,2,3,4,5,8,9][rankFor(focus)]);
 }
-rank.onclick=()=>{upper=!upper;last=-1;selectRank();};
-el("home").onclick=()=>{pin(-1);scene?.home();};
+rank.onclick=()=>{row=nextRow();last=-1;selectRank();};
+el("home").onclick=()=>{pin(-1);void view("organ");scene?.home();};
 el("field").onclick=()=>{
   signed=!signed;
   el("field").setAttribute("aria-pressed",String(signed));
@@ -218,9 +333,213 @@ el("field").onclick=()=>{
   scene?.refresh();
 };
 new ResizeObserver(()=>{if(data)score(data.take);}).observe(roll);
+const setLesson=()=>{
+  let [q,body,action]=lessons[lens];
+  const stopped=rankFor(focus)===2;
+  if(lens==="organ"&&room.value==="trio")action="Bring back the two stops";
+  if(lens==="keys"&&room.value==="pedal")action="Hear all seven ranks";
+  if(lens==="spectrum"&&room.value==="octaves")action="Isolate 8′";
+  if(lens==="spectrum"&&["right","larigot"].includes(room.value)){
+    q="Can one key give you a fifth?";
+    body="A right-hand key opens three pipes. Listen for the highest one. Its frequency is six times the written pitch, a fifth above the 2′ pipe. At the first B♭ the Larigot sounds F.";
+    action=room.value==="right"?"Isolate the Larigot":"All three right-hand stops";
+  }
+  if(weatherAt(position())){
+    q="How far does the chord fall?";
+    body="Cool the air from 20 °C to 0 °C. With fixed lengths, the speed of sound predicts a drop of about 3.5%. Switch takes to compare the peaks. The dashed gold line keeps the other temperature at the same instant.";
+    action=loadedAir==="warm"?"Cool to 0 °C":"Return to 20 °C";
+  }
+  if(lens==="bore"&&stopped){
+    q="Where does the air stop?";
+    body="The stopper prevents flow through the top. Pressure swings widest near that closed end. The arrows show local particle velocity just inside the bore.";
+    action="Compare open pipes";
+  }
+  if(lens==="air"&&stopped)action="Compare open pipes";
+  const layer=motion()?.layer??0;
+  if(lens==="bore"&&layer>0){
+    q=layer===1?"Which way does the wave travel?":"What comes back from the end?";
+    body="Pressure and axial velocity give an estimate of the two travelling waves. Compare the sign of the reflection at an open end and at a stopper. Returning waves overlap the next outgoing wave.";
+  }
+  if(lens==="air"&&layer>0){
+    q=layer===1?"What does the mouth radiate?":"What does the open end radiate?";
+    body="One source at a time, with the pipe still operating normally. Switch back to the sum to see where the waves reinforce or cancel each other.";
+  }
+  if(lens==="jet"&&layer>0){
+    q="How fast does the sheet spread?";
+    body="Each curve marks a fixed fraction of local centre speed in the assumed jet profile. Wider air sheets slow down as they rise. The crossing of the centreline alone does not turn the sound on or off.";
+  }
+  if(lens==="work"&&layer===3){
+    q="Why does the trace make a loop?";
+    body="Mouth pressure rises up the dial. Inward flow increases to the right. The white bead is now. The last 24 ms fade behind it. The two can peak at different times. Gold and blue follow measured power into and out of the bore.";
+  }else if(lens==="work"&&layer>0){
+    q="Does the pipe gain energy overall?";
+    body="Clockwise from the top, the dial looks back "+(layer===1?10:24)+" ms. Short blue intervals can sit inside a window with positive average power. The energy counter integrates the sampled exchange since this attack window began.";
+  }
+  el("question").textContent=q;el("explain").textContent=body;
+  el("try").textContent=action;
+};
+function layers(){
+  const controls=el("layers"),m=motion();
+  const choices=m?.lens==="jet"?["Jet sheet","Speed profile"]:
+    m?.lens==="bore"?["Pressure","Outbound","Returning"]:
+    m?.lens==="work"?["2 ms","10 ms","24 ms","Phase"]:
+    m?.lens==="air"&&!m.episode.take.capped.includes(m.episode.key)?["Sum","Mouth","Top"]:[];
+  controls.hidden=!choices.length;
+  if(!m||!choices.length)return;
+  controls.replaceChildren(...choices.map((text,i)=>{
+    const button=document.createElement("button");
+    button.textContent=text;
+    button.setAttribute("aria-pressed",String(i===m.layer));
+    button.onclick=()=>{m.layer=i;layers();scene?.refresh();setLesson();};
+    return button;
+  }));
+  if(lens==="work")el("key").textContent=m.layer===3?"Flow →   Pressure ↑":"Bore exchange · "+choices[m.layer];
+  if(lens==="air")el("key").textContent="Direct wave · "+choices[m.layer];
+}
+async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.frame,layer=0) {
+  if(!data)return;
+  const seq=++request;
+  lens=next;
+  const demo=studying();
+  if(demo&&page.classList.contains("recital"))expand(false);
+  el("layers").hidden=true;
+  graph.hidden=next!=="spectrum";
+  el("phrase").hidden=next!=="keys";
+  el("response").hidden=true;
+  el("focus").textContent=demo?"Inspect a voice":"Follow a voice";
+  el("voices").classList.toggle("compact",demo);
+  const canvas=el("organ");
+  canvas.dataset.lens=next;
+  canvas.setAttribute("aria-busy",String(next!=="spectrum"));
+  tabs.forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.lens===next)));
+  el("loop").hidden=!demo;
+  document.querySelector<HTMLElement>(".probe")!.hidden=demo;
+  el("pin").hidden=next!=="organ"&&next!=="keys";
+  el("field").hidden=next!=="organ";
+  el("home").hidden=demo;
+  el("key").textContent=demo?
+    ({jet:"25 jet sites · SI geometry",bore:"Blue −  0  + Gold · 460 Pa",work:"Bore exchange · 2 ms",air:"Direct wave · 2 sources"} as Record<string,string>)[next]!:
+    lens==="keys"?"Key commands":signed?"Blue − / red + · Pa":"Colour · bore RMS";
+  scene?.refresh();
+  if(!demo){
+    closeStudy();
+    if(next==="keys"||next==="spectrum")pin(-1);
+    el("pin").hidden=next==="spectrum"||next==="keys";
+    setLesson();
+    if(scene && canvas.dataset.ready===next)canvas.setAttribute("aria-busy","false");
+    return;
+  }
+  resume=false;pause();closeStudy();
+  pin(i);setLesson();inspect(position());
+  const take=data.take,k=take.keys[i]!;
+  const pair=take.keys.indexOf(String(+k%384+(row===0?384:0)));
+  if(lens==="air"&&take.capped.includes(k))el("key").textContent="Direct wave · mouth alone";
+  el("loop").setAttribute("aria-busy","true");
+  el("when").textContent="Loading…";
+  try {
+    const [ep,partner]=await Promise.all([data.episode(i),pair<0||next!=="bore"?undefined:data.episode(pair)]);
+    if(seq!==request)return;
+    if(partner&&(ep.a!==partner.a||ep.b!==partner.b))throw Error("Manual clocks disagree");
+    openStudy(next,ep,partner,frame,layer);
+    layers();setLesson();
+    el("loop").setAttribute("aria-busy","false");
+    scene?.refresh();
+  }catch{
+    if(seq!==request)return;
+    message("Attack data could not be verified. Returning to the organ.");
+    void view("organ");
+  }
+}
+tabs.forEach(b=>b.onclick=()=>{
+  void view(b.dataset.lens as Lens);
+  if(studying()&&innerWidth<=600)el("lenses").scrollIntoView({block:"start"});
+});
+samples.onchange=()=>void view(lens,data.take.keys.indexOf(samples.value),-1);
+el("plus").onclick=()=>scene?.zoom(.78);
+el("minus").onclick=()=>scene?.zoom(1.28);
+el("reset").onclick=()=>scene?.reset();
+el("study").onclick=()=>void view("jet");
+el("hear").onclick=async()=>{
+  const episode=motion()?.episode;
+  if(!episode||play.disabled)return;
+  await ctx.resume();
+  if(episode!==motion()?.episode)return;
+  jump(Math.max(0,episode.a/48000-.7));
+  if(!["loft","nave","direct","chamber"].includes(room.value)){
+    room.value="loft";resume=true;await select();
+  }else begin();
+};
+el("try").onclick=async()=>{
+  if(!data||play.disabled)return;
+  if(lens==="jet"||lens==="work"){reversal();return;}
+  if(weatherAt(position())){
+    pause();
+    air.value=loadedAir==="warm"?"cold":"warm";
+    await select();return;
+  }
+  if(studying()){
+    const first=bankOf(motion()?.episode.key??"0")===2?"191":"307";
+    void view(lens,data.take.keys.indexOf(first),-1);return;
+  }
+  const mic=lens==="keys"?"pedal":lens==="organ"?"trio":"octaves";
+  if(lens==="spectrum"&&["right","larigot"].includes(room.value))
+    room.value=room.value==="right"?"larigot":"right";
+  else room.value=room.value===mic?(lens==="spectrum"?"foundation":"loft"):mic;
+  await ctx.resume();resume=true;await select();
+};
+async function experiment(action:string,listen=false){
+  if(!data||play.disabled)return;
+  resume=false;pause();clearRepeat();pin(-1);
+  if(listen)page.scrollIntoView({block:"start"});
+  if(action==="bore"||action==="jet"){
+    const idx=data.take.keys.indexOf(action==="bore"?"307":"191");
+    await view(action,idx,-1);
+    if(lens===action&&action==="jet"){
+      el("layers").querySelectorAll("button")[1]?.click();
+      reversal();
+    }
+    return;
+  }
+  const ice=action==="ice";
+  room.value=ice?"loft":"right";
+  offset=ice?174.6:data.take.bars[2]!/48000;
+  if(!ice){focus=0;row=0;updateRank();}
+  await view("spectrum");
+  if(!ice){
+    if(listen)await ctx.resume();
+    again.click();
+    resume=listen;
+  }
+  await select();
+}
+const experiments=Array.from(document.querySelectorAll<HTMLButtonElement>("[data-lab]"));
+experiments.forEach(b=>b.onclick=()=>void experiment(b.dataset.lab!,true));
+function linkedExperiment(){
+  const name=location.hash.slice(1);
+  if(experiments.some(b=>b.dataset.lab===name))void experiment(name);
+}
+document.querySelectorAll<HTMLButtonElement>("[data-guide]").forEach(b=>b.onclick=async()=>{
+  if(!data||play.disabled)return;
+  const which=b.dataset.guide!;
+  await ctx.resume();
+  document.querySelector("main")!.scrollIntoView({block:"start"});
+  pin(-1);void view("keys");pause();clearRepeat();
+  offset=({left:0,right:6,pedal:3.05,loft:167} as Record<string,number>)[which]!;
+  room.value=which;resume=true;await select();scene?.home(6);
+});
+async function hearStop(index:number){
+  if(play.disabled||lens!=="keys")return;
+  const stop=stopIds[index]!;
+  room.value=room.value===stop?"loft":stop;
+  focus=index%3;row=Math.floor(index/3);
+  selectRank();
+  await ctx.resume();resume=true;await select();
+}
 draw();
 void select().then(async()=>{
   if(!data)return;
-  try {scene=await stage(el("organ") as HTMLCanvasElement,data.take,el("gpu"),pin);}
+  try {scene=await stage(el("organ") as HTMLCanvasElement,data.take,el("gpu"),i=>{if(lens==="organ")pin(i);},hearStop);}
   catch(e){ console.error(e);el("gpu").textContent="3D unavailable · probes only"; }
+  window.addEventListener("hashchange",linkedExperiment);
+  if(!node&&lens==="organ"&&!offset)linkedExperiment();
 });

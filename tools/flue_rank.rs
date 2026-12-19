@@ -5,7 +5,7 @@ edition = "2024"
 fs-math = { path = "../crates/fs-math" }
 ---
 #![forbid(unsafe_code)]
-//! Offline bank of independent pressure-driven, open cylindrical ducts.
+//! Pressure-driven flues with open or rigidly capped resonators.
 //! Same leaf sources as the live device, without its key slew or room taps.
 //! One row per physical resonator, not per note. Controls in integer audio
 //! samples, all geometry in metres. See data/instruments/phrases/bwv525.md.
@@ -39,7 +39,13 @@ fn record(writer: &mut impl Write, values: &[f64]) -> io::Result<()> {
     Ok(())
 }
 
-fn solve(row: &str, dir: &Path) -> io::Result<()> {
+fn solve(row: &str, dir: &Path, stream: bool) -> io::Result<()> {
+    let capped = row.starts_with("closed ");
+    let row = row.strip_prefix("closed ").unwrap_or(row);
+    let (spreading, row) = match row.strip_prefix("spread ") {
+        Some(rest) => (true, rest),
+        None => (false, row),
+    };
     let mut fields = row.split_whitespace();
     let id: usize = fields.next().unwrap().parse().unwrap();
     let mut read = || {
@@ -63,7 +69,7 @@ fn solve(row: &str, dir: &Path) -> io::Result<()> {
         noise,
     ] = std::array::from_fn(|_| read());
     let [cells, sub, count]: [usize; 3] = std::array::from_fn(|_| read() as usize);
-    assert!((8..=512).contains(&cells) && (2..=8).contains(&sub) && count <= RATE * 300);
+    assert!((8..=512).contains(&cells) && (2..=16).contains(&sub) && count <= RATE * 300);
     assert!(
         [
             length, radius, width, height, reach, channel, wall, pressure, temp
@@ -99,7 +105,11 @@ fn solve(row: &str, dir: &Path) -> io::Result<()> {
             side_ports: vec![],
             corrected_branches: true,
             upstream_stub: None,
-            termination: TerminationKind::Unflanged,
+            termination: if capped {
+                TerminationKind::Closed
+            } else {
+                TerminationKind::Unflanged
+            },
         },
         dt,
     );
@@ -124,17 +134,43 @@ fn solve(row: &str, dir: &Path) -> io::Result<()> {
         medium,
         dt,
     );
+    if spreading {
+        jet.apply_linear_spreading();
+    }
     let controls: Vec<usize> = fields.map(|s| s.parse().unwrap()).collect();
     assert!(
         controls.len() >= 2 && controls.len() % 2 == 0 && controls.windows(2).all(|w| w[0] < w[1])
     );
-    let mut flows = BufWriter::new(File::create_new(dir.join(format!("{id}.ports")))?);
+    // A full bank can exceed 100 GiB of uncompressed source history.
+    // Let the observer consume a pipe directly, at the native step rate.
+    let sink: Box<dyn Write> = if stream {
+        Box::new(io::stdout().lock())
+    } else {
+        Box::new(File::create_new(dir.join(format!("{id}.ports")))?)
+    };
+    let mut flows = BufWriter::with_capacity(65536, sink);
     let mut view = BufWriter::new(File::create_new(dir.join(format!("{id}.field")))?);
     let mut edge = JetEdgeReading::default();
     let mut event = 0;
     let mut start = 0.;
     let mut drive = 0.;
     let mut energy = 0.;
+    // A requested attack is recorded at the audio clock on top of the
+    // continuous 100 Hz overview. Both sample the last substep of a frame.
+    let capture = dir.join("inspect.txt");
+    let mut window = if capture.try_exists()? {
+        let text = std::fs::read_to_string(capture)?;
+        let (a, b) = text.trim().split_once(' ').expect("inspect start end");
+        let (a, b) = (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap());
+        assert!(a < b && b <= count && b - a <= RATE);
+        Some((
+            a,
+            b,
+            BufWriter::new(File::create_new(dir.join(format!("{id}.cycle")))?),
+        ))
+    } else {
+        None
+    };
     for frame in 0..count {
         if controls.get(event) == Some(&frame) {
             start = drive;
@@ -163,6 +199,37 @@ fn solve(row: &str, dir: &Path) -> io::Result<()> {
             )?;
             energy += bore.pressure(cells / 2).powi(2);
         }
+        if let Some((a, b, trace)) = &mut window
+            && (*a..*b).contains(&frame)
+        {
+            let u = edge.aperture_flow / (reach * width);
+            // Signed powers on the plug. Positive means work on the plug.
+            record(
+                trace,
+                &[
+                    drive,
+                    edge.jet_speed,
+                    edge.jet_flow,
+                    edge.aperture_flow,
+                    bore.end_flow(),
+                    edge.jet_in_flow,
+                    edge.core_speed * jet.splitter_speed_ratio(),
+                    edge.force_jet_dipole * u,
+                    edge.force_duct * u,
+                    edge.force_vortex * u,
+                    edge.force_radiation * u,
+                    edge.force_turbulence * u,
+                    edge.force_net * u,
+                ],
+            )?;
+            for j in 0..=16 {
+                record(trace, &[bore.pressure(cells * j / 16)])?;
+            }
+            for j in 0..16 {
+                record(trace, &[bore.velocity(cells * j / 16)])?;
+            }
+            record(trace, jet.jet_profile())?;
+        }
         if (frame + 1) % (RATE / 100) == 0 {
             record(
                 &mut view,
@@ -187,6 +254,9 @@ fn solve(row: &str, dir: &Path) -> io::Result<()> {
         }
     }
     flows.flush()?;
+    if let Some((_, _, mut trace)) = window {
+        trace.flush()?;
+    }
     view.flush()
 }
 
@@ -194,8 +264,12 @@ fn main() -> io::Result<()> {
     let dir = env::args().nth(1).expect("supply a run directory");
     let dir = Path::new(&dir);
     let cards = std::fs::read_to_string(dir.join("ducts.txt"))?;
+    let stream = env::args().nth(2).as_deref() == Some("--stream");
+    if stream && cards.lines().count() != 1 {
+        return Err(io::Error::other("stream one pipe at a time"));
+    }
     for row in cards.lines() {
-        solve(row, dir)?;
+        solve(row, dir, stream)?;
     }
     Ok(())
 }
@@ -228,6 +302,11 @@ fn aperture_work_closes() {
         seed: 42,
     };
     let mut jet = JetEdgeExciter::new(&card, air, air, dt);
+    assert_eq!(jet.splitter_speed_ratio(), 1.);
+    jet.apply_linear_spreading();
+    let half_width = 0.45 * card.channel_height_out_m;
+    let final_width = half_width + 0.08748866 * card.cutup_length_m;
+    assert!((jet.splitter_speed_ratio().powi(2) * final_width / half_width - 1.).abs() < 1e-12);
     let area = card.cutup_length_m * card.aperture_width_m;
     let mass = air.density * area * (card.aperture_wall_m + 0.43 * area.sqrt());
     let damping = 4. * PI * air.kinematic_viscosity * mass / area;

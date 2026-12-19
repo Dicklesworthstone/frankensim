@@ -1,0 +1,118 @@
+import type {performanceData} from "./take";
+import {bankOf, names, pitch, type Moment} from "./study";
+
+type Data=Awaited<ReturnType<typeof performanceData>>;
+type Sample=(frame:number)=>number;
+const tones=["#6edcca","#f4bd77","#c0afff"];
+const digits=(v:number)=>Math.abs(v)<.00005?"0":Math.abs(v)>99?v.toFixed(0):
+  Math.abs(v)>1?v.toFixed(2):v.toFixed(3);
+const el=(id:string)=>document.getElementById(id)!;
+
+export function readings(jump:(v:number)=>void,shift:(v:number)=>void) {
+  const graphs=Array.from(document.querySelectorAll<HTMLDivElement>(".plots>div")).map((div,j)=>{
+    const canvas=div.querySelector("canvas")!, ink=canvas.getContext("2d")!;
+    const label=div.querySelector("span")!,out=div.querySelector("output")!;
+    const colour=tones[j]!;
+    out.style.color=colour;
+    return (title:string,unit:string,sample:Sample,start:number,end:number,point:number,
+            onClick:(f:number)=>void,zero=false)=>{
+      const w=canvas.clientWidth,h=canvas.clientHeight;
+      if(!w||!h)return;
+      if(canvas.width!==2*w||canvas.height!==2*h){canvas.width=w*2;canvas.height=h*2;}
+      ink.setTransform(2,0,0,2,0,0);
+      canvas.onclick=e=>{
+        const u=(e.clientX-canvas.getBoundingClientRect().left)/w;
+        onClick(Math.max(start,Math.min(end-1,Math.round(start+u*(end-start)))));
+      };
+      const count=end-start;
+      const val=sample(point);
+      out.textContent=digits(val)+" "+unit;
+      label.textContent=title;
+      canvas.setAttribute("aria-label",title+" history in "+unit);
+      // Preserve both extrema when a pixel spans many acoustic samples.
+      let scale=1e-7;
+      const lo=new Float64Array(w),hi=new Float64Array(w);
+      for(let i=0;i<w;i++){
+        const a=Math.floor(i*count/w),b=Math.max(a+1,Math.floor((i+1)*count/w));
+        let low=Infinity,high=-Infinity;
+        for(let k=a;k<b;k++){
+          const v=sample(start+k);
+          low=Math.min(low,v);high=Math.max(high,v);
+        }
+        lo[i]=low;hi[i]=high;
+        scale=Math.max(scale,Math.abs(high),Math.abs(low));
+      }
+      const axis=zero?h-5:h/2,amp=axis-6;
+      ink.clearRect(0,0,w,h);
+      ink.fillStyle="#85b1ce25";
+      ink.fillRect(0,axis,w,1);
+      for(let i=1;i<8;i++)ink.fillRect(w*i/8,4,.8,h-7);
+      ink.strokeStyle=colour;ink.lineWidth=1.3;
+      ink.beginPath();
+      for(let j=0;j<w;j++){
+        ink.lineTo(j,axis-amp*lo[j]!/scale);
+        ink.lineTo(j,axis-amp*hi[j]!/scale);
+      }
+      ink.stroke();
+      const x=(point-start)*w/count;
+      ink.fillStyle="#ffffe6";ink.fillRect(x,0,1,h);
+      ink.beginPath();ink.arc(x,axis-amp*val/scale,3,0,2*Math.PI);ink.fill();
+      const caption=scale>1e-7?(zero?"":"±")+digits(scale):"0";
+      ink.font="10px Jet";ink.fillStyle="#09131bdb";ink.fillRect(0,0,caption.length*6.5+6,14);
+      ink.fillStyle="#a8bec9";ink.fillText(caption,2,10);
+    };
+  });
+  let previous="";
+  const observer=new ResizeObserver(()=>{previous="";});
+  observer.observe(el("traceHead").parentElement!);
+  let source:AudioBuffer|undefined;
+  return (data:Data,seconds:number,i:number,buffer:AudioBuffer,m?:Moment)=>{
+    const index=Math.floor(seconds*100+1e-9);
+    const stamp=[i,m?.lens,m?.frame??index].join("-");
+    if(stamp===previous&&source===buffer)return;
+    source=buffer;previous=stamp;
+    const key=data.take.keys[i]!;
+    el("traceHead").textContent=names[bankOf(key)]+" · "+pitch(key);
+    if(m){
+      const {episode:ep,frame,lens}=m;
+      const col=(j:number,mult=1)=>(f:number)=>ep.at(f,j)*mult;
+      const span=Math.min(ep.b-ep.a,1152);
+      const a=Math.max(ep.a,Math.min(ep.b-span,frame-Math.round(span*.68)));
+      const draw=(j:number,label:string,unit:string,sample:Sample)=>
+        graphs[j]!(label,unit,sample,a,a+span,frame,shift);
+      el("period").textContent="24 ms · 48 kHz";
+      let help="";
+      if(lens==="work") {
+        draw(0,"Dipole drive","mW",col(7,1000));
+        draw(1,"Into the bore","mW",col(8,-1000));
+        draw(2,"Vortex dissipation","mW",col(9,-1000));
+        help="The jet supplies work in pulses. Some returns from the bore, some is lost at the mouth. The vortex loss is plotted as a positive cost.";
+      }else if(lens==="jet"){
+        const edge=ep.take.bank[ep.key]![0][5];
+        draw(0,"Sheet minus lip","mm",f=>1000*(ep.at(f,70)-edge));
+        draw(1,"Jet entering bore","L/s",col(5,1000));
+        draw(2,"Mouth pressure","Pa",col(13));
+        help="At a crossing the centre of the sheet passes the lip. Compare this with the split of jet flow and the returning pressure.";
+      }else{
+        draw(0,"Mouth flow","L/s",col(3,1000));
+        draw(1,"Mid-bore pressure","Pa",col(21));
+        draw(2,ep.take.capped.includes(ep.key)?"At the stopper":"End flow",
+          ep.take.capped.includes(ep.key)?"Pa":"L/s",ep.take.capped.includes(ep.key)?col(29):col(4,1000));
+        help="Find a pressure crest, then compare the signs of the flows. Both flows count outward. At a rigid stopper the flow must vanish, so the last panel shows pressure.";
+      }
+      el("readHelp").textContent=help+" Tap any trace to freeze the same sample in all views.";
+    }else{
+      const f=Math.round(seconds*48000),near=Math.max(0,Math.min(data.take.count-96000,f-67200));
+      const start=Math.floor(near/480);
+      const row=(j:number)=>(k:number)=>data.read(i,j,k-1);
+      const audio=buffer.getChannelData(0);
+      const go=(k:number)=>jump(k/100);
+      graphs[0]!("Foot pressure","Pa",row(0),start,start+200,index,go,true);
+      graphs[1]!("Mid-bore RMS","Pa",row(7),start,start+200,index,go,true);
+      graphs[2]!(buffer.numberOfChannels===1?"Microphone":"Left microphone","Pa",
+        k=>2*(audio[k]??0),near,near+96000,f,k=>jump(k/48000));
+      el("period").textContent="2 s · "+(seconds-near/48000).toFixed(2)+" s from left";
+      el("readHelp").textContent="Wind and bore pressure belong to this pipe only. The microphone hears the selected registration after propagation. Each trace uses its own scale. Tap a trace to seek.";
+    }
+  };
+}

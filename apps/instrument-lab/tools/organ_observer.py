@@ -11,29 +11,48 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 from scipy.signal import oaconvolve, resample_poly
 
-from organ import RATE, score
+from organ import RATE, score, boundary, frame, inspection, ports
 from room_boundary import air_propagation, diffuse_wall, paths
 
 FULL_SCALE_PA = 2.
 # Dimensions in metres, pickup relative to front rank, diffuse absorption.
 ROOMS = {"chamber": ((12., 21., 10.), (0., 6., 1.55), (.18, .18, .13)),
-         "nave": ((18., 32., 14.), (0., 6., 1.55), (.10, .12, .15))}
+         "nave": ((18., 32., 14.), (0., 6., 1.55), (.10, .12, .15)),
+         "west": ((18., 32., 14.), (-.17, 6., 1.55), (.10, .12, .15)),
+         "east": ((18., 32., 14.), (.17, 6., 1.55), (.10, .12, .15))}
 
 
 def layout(bank):
-    """Adjacent chromatic pipes alternate between the sides of a V chest."""
+    """SI mouth centres, shared by the room, the ray view and the builder."""
     positions = {}
-    for d, centre in enumerate([2.12, -2.48, 0., 2.12, -2.48]):
-        left = right = 0.
-        for key in sorted((int(k) for k in bank if int(k)//128 == d), reverse=True):
-            r = bank[str(key)][0][1]
-            if left <= right:
-                x = -left-r-.012
-                left = -x+r+.012
-            else:
-                x = right+r+.012
-                right = x+r+.012
-            positions[str(key)] = [centre+x, .16 if d>=3 else 0., [1.27, 1.27, 1.06, .87, .87][d]]
+    def rank(d):
+        return sorted((k for k in bank if int(k)//128==d), key=int)
+
+    def bay(keys, centre, span, depth, crown, height):
+        # Alternate C / C-sharp wind chests about the longest pipe.
+        line = keys[1::2][::-1] + keys[::2]
+        gap = (span - sum(2*bank[k][0][1] for k in line))/len(line)
+        if gap < .004:
+            raise ValueError("Not enough space on the rack board")
+        cursor = -span/2
+        for key in line:
+            step = bank[key][0][1]*2 + gap
+            x = cursor + .5*step
+            bow = 1-(2*x/span)**2
+            positions[key] = [centre+x, depth+crown*bow, height+.08*bow]
+            cursor += step
+    pedal = rank(2)
+    bay(pedal[:7], 0., 1.40, .12, .38, 3.13)
+    for side, d in ((1,0),(-1,1)):
+        bay(pedal[7+d::2], side*3.30, 1.11, .06, .27, 2.92)
+        bay(rank(d), side*1.75, 1.66, -.18, .13, 2.25)
+        bay(rank(3+d), side*1.75, 1.04, .23, .09, 1.60)
+    # Inboard octave behind each bass pipe. The right-hand quint sits
+    # on its own ledge in front of the superoctave.
+    for d in (5,6):
+        for key in rank(d):
+            x,z,y = positions[str(int(key)%384)]
+            positions[key] = [x,z-.19,y+.09] if d==5 else [x,z+.10,y-.05]
     return positions
 
 
@@ -44,7 +63,11 @@ def propagation(src, temp, name):
     angle-dependent pressure reflection. Accumulate geometric fractional
     delays before applying gas relaxation in 1 m travel-distance bins.
     """
-    extent, pickup, alpha = ROOMS[name]
+    close = name in ("loftL","loftR")
+    extent, pickup, alpha = ROOMS["nave" if close else name]
+    if close:
+        side = -1. if name=="loftL" else 1.
+        pickup = (.085*side,2.8,2.38)
     origin = np.array([extent[0]/2, 2., 0.])
     order = 26
     grid = np.arange(-order, order+1)
@@ -54,6 +77,13 @@ def propagation(src, temp, name):
     delta = image-(src+origin)
     dist = np.linalg.norm(delta, axis=1)
     gain = paths(cells, delta, [(diffuse_wall(a),)*2 for a in alpha])/dist
+    if close:
+        # ORTF pair. Reflect the receiving axis once for each crossing
+        # of a parallel wall. delta points from source to image capsule.
+        theta = math.radians(55)
+        axis = np.array([side*math.sin(theta),-math.cos(theta),0.])
+        axis_images = np.where(cells%2,-axis,axis)
+        gain *= .5*(1-(delta*axis_images).sum(axis=1)/dist)
     t = dist*RATE/math.sqrt(1.4*287.05*temp)
     # 20 C reference relaxation law. Cold case uses the same approximate
     # excess attenuation, changing wave speed and density throughout.
@@ -73,15 +103,11 @@ def propagation(src, temp, name):
     return direct[:lag.min()+66], direct+reflected
 
 
-def sources(folder, key, card, count):
+def sources(flux, card):
     sub = card[-1]
-    data = np.memmap(folder/key/f"{key}.ports", dtype="<f4", mode="r")
-    if data.size != count*sub*3:
-        raise ValueError("Incomplete aperture trace")
     # Compact monopole p = rho/(4 pi r) dQ/dt at retarded time.
     # Centered derivative at the mechanical clock, anti-alias before
     # sampling at the audio clock. Edge pressure is already in Pa at 1 m.
-    flux = data.reshape(-1, 3)
     factor = 101325/(287.05*card[9])*RATE*sub/(4*math.pi)
     for i in range(2):
         pressure = np.gradient(flux[:, i])*factor
@@ -90,12 +116,16 @@ def sources(folder, key, card, count):
         yield resample_poly(pressure, 1, sub)
 
 
-def listen(folder, run, key, rooms):
+def listen(flux, run, key, rooms):
     card = run["bank"][key][0]
     pos = np.array(run["positions"][key])
     count = run["count"]
     out = np.zeros((len(rooms)+1, count), dtype=np.float32)
-    for end, pressure in enumerate(sources(folder, key, card, count)):
+    for end, pressure in enumerate(sources(flux, card)):
+        if end and int(key)//128==2:
+            if np.any(pressure):
+                raise ValueError("Flow through a sealed stopper")
+            continue
         src = pos+[0, 0 if end else card[1], card[0] if end else 0]
         for j, room in enumerate(rooms):
             direct, hall = propagation(src, card[9], room)
@@ -113,12 +143,15 @@ def encode(dest, signal):
     if pcm.max() > 32767:
         raise ValueError("PCM overflow")
     subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-n", "-f", "s16le",
-                    "-ar", str(RATE), "-ac", "1", "-i", "-", "-threads", "1",
+                    "-ar", str(RATE), "-ac", str(1 if signal.ndim==1 else signal.shape[1]), "-i", "-", "-threads", "1",
                     "-c:a", "flac", str(dest)], input=pcm.astype("<i2").tobytes(), check=True, timeout=120)
     return hashlib.sha256(dest.read_bytes()).hexdigest()
 
 
-def export(folder, dest, rooms):
+def export(folder, dest, rooms, read_ports=ports):
+    if rooms != ["chamber","nave"]:
+        raise ValueError("Supply both listening rooms in order: chamber nave")
+    rooms = ["chamber", "west", "east", "loftL", "loftR"]
     run = json.loads((folder/"run.json").read_text())
     if (not run["complete"] or run["rate"] != RATE or
             run["events"] != {str(k): v for k, v in score().items()} or
@@ -126,38 +159,101 @@ def export(folder, dest, rooms):
             run["count"] != RATE*(math.ceil(max(e[-1] for e in run["events"].values())/RATE)+4)):
         raise ValueError("Requires the entire BWV 525/I performance")
     for key, (card, _) in run["bank"].items():
-        row = (folder/key/"ducts.txt").read_text().split()
+        text = (folder/key/"ducts.txt").read_text()
+        tag = boundary(int(key))
+        if not text.startswith(tag):
+            raise ValueError("Wrong termination or jet model")
+        row = text[len(tag):].split()
         expected = [int(key), *card, run["count"], *run["events"][key]]
         if list(map(float, row)) != expected or card[9] != run["kelvin"]:
             raise ValueError(f"Wrong card or gesture for pipe {key}")
     dest.mkdir()
     run["positions"] = layout(run["bank"])
+    run["capped"] = [k for k in run["bank"] if int(k)//128==2]
+    run["bars"] = [frame(tick) for tick in range(0,234*384,4*384)]
     count = run["count"]
     keys = list(run["bank"])
-    digest = hashlib.sha256((folder/"run.json").read_bytes())
+    digest = hashlib.sha256(json.dumps([run,ROOMS,FULL_SCALE_PA,"ORTF .17 110 2.8 2.38"],sort_keys=True).encode())
     fields = np.empty((len(keys), count//480, 34), dtype="<f4")
     combined = np.zeros((len(rooms)+1, count))
-    with ThreadPoolExecutor(3) as pool:
+    # Propagation is linear. Retain separate physical ranks for listening
+    # to each part in the same nave at the same level.
+    stops = np.zeros((7,2,count),dtype=np.float64)
+    with ThreadPoolExecutor(2) as pool:
         # Bounded batches also fix the acoustic summation order.
-        for start in range(0, len(keys), 3):
-            group = keys[start:start+3]
-            for j, sound in enumerate(pool.map(lambda k: listen(folder, run, k, rooms), group)):
-                key = group[j]
-                for ext in ("ports", "field"):
-                    with (folder/key/f"{key}.{ext}").open("rb") as src:
+        start = 0
+        while start<len(keys):
+            group = keys[start:start+2]
+            if any(run["bank"][k][0][-1]>4 for k in group):
+                group = group[:1]
+            pending = []
+            for j, key in enumerate(group):
+                # Hash exactly the bytes used at the receivers, in pipe
+                # order. Avoid a second read of every mechanical step.
+                trace = read_ports(folder,key,run["bank"][key][0],count)
+                digest.update(memoryview(trace).cast("B"))
+                pending.append(pool.submit(listen,trace,run,key,rooms))
+                del trace
+                for ext in ("field", "cycle", "inspect.txt"):
+                    path = folder/key/(ext if ext=="inspect.txt" else f"{key}.{ext}")
+                    with path.open("rb") as src:
                         while chunk := src.read(2**20):
                             digest.update(chunk)
                 fields[start+j] = np.fromfile(folder/key/f"{key}.field", "<f4").reshape(-1, 34)
+            for key, result in zip(group, pending):
+                sound = result.result()
                 combined += sound
+                stops[int(key)//128] += sound[4:6]
+            del pending, result, sound
             print(start+len(group), "of", len(keys), flush=True)
+            start += len(group)
     if not np.isfinite(fields).all():
         raise ValueError("Broken field")
     run["take"] = digest.hexdigest()
     run["keys"] = keys
     run["scalePa"] = FULL_SCALE_PA
     print("Peak Pa", abs(combined).max(axis=1))
-    run["audio"] = {name: encode(dest/(name+".flac"), signal)
-                    for name, signal in zip(["direct", *rooms], combined)}
+    def outputs():
+        yield "direct", combined[0]
+        yield "chamber", combined[1]
+        yield "nave", combined[2:4].T
+        yield "loft", combined[4:6].T
+        yield "right", (stops[0]+stops[3]+stops[6]).T
+        yield "left", (stops[1]+stops[4]).T
+        yield "pedal", (stops[2]+stops[5]).T
+        yield "foundation", (stops[0]+stops[1]+stops[2]).T
+        yield "octaves", (stops[3]+stops[4]).T
+        yield "flute", stops[5].T
+        yield "larigot", stops[6].T
+        for d in range(5):
+            yield "stop"+str(d), stops[d].T
+        yield "trio", (stops[0]+stops[1]+stops[2]+stops[3]+stops[4]).T
+    run["audio"] = {name: encode(dest/(name+".flac"), signal) for name,signal in outputs()}
+    run["episodes"] = {}
+    for key in keys:
+        a, b = inspection(run["events"][key])
+        if (folder/key/"inspect.txt").read_text().strip()!=f"{a} {b}":
+            raise ValueError("Wrong inspection window")
+        x = np.fromfile(folder/key/f"{key}.cycle","<f4").reshape(b-a,71)
+        # G5: at common sample times both paths must see identical fields.
+        j = keys.index(key)
+        frames = np.arange((a//480+1)*480,b+1,480)
+        y = fields[j,frames//480-1]
+        if (not np.isfinite(x).all() or
+            not np.array_equal(y[:,:5],x[frames-a-1,:5]) or
+            not np.array_equal(y[:,8:25],x[frames-a-1,13:30]) or
+            not np.array_equal(y[:,25:34],x[frames-a-1,46::3])):
+            raise ValueError("Aperture, jet or bore changed between clocks")
+        # Quantisation applies only to visual data. Use a common scale
+        # for all sites of a field, and retain the SI conversion factors.
+        scales=np.maximum(abs(x).max(axis=0),1e-24)
+        for s,e in [(7,13),(13,30),(30,46),(46,71)]:
+            scales[s:e]=scales[s:e].max()
+        codes=np.rint(x/scales*32767).astype("<i2")
+        payload=bytes.fromhex(run["take"])+scales.astype("<f4").tobytes()+codes.tobytes()
+        page=gzip.compress(payload,compresslevel=4,mtime=0)
+        (dest/f"p{key}.bin").write_bytes(page)
+        run["episodes"][key]=[a,b,hashlib.sha256(page).hexdigest()]
     # Sparse display coding only. Retain physical scales in the header.
     scale = np.maximum(abs(fields).max(axis=(0, 1)), 1e-20)
     run["scales"] = scale.tolist()
@@ -172,6 +268,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("folder", type=Path)
     parser.add_argument("dest", type=Path)
-    parser.add_argument("rooms", nargs="+", choices=ROOMS)
+    parser.add_argument("rooms", nargs="+", choices=["chamber","nave"])
     args = parser.parse_args()
     export(args.folder, args.dest, args.rooms)

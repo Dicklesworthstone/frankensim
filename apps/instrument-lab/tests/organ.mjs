@@ -44,13 +44,15 @@ try {
     };
     AudioBufferSourceNode.prototype.start=function(...args) {
       const item={offset:args[1],direct:this.direct,rate:this.buffer.sampleRate,
+        repeat:this.loop,from:this.loopStart,to:this.loopEnd,
         samples:this.buffer.length,speed:this.playbackRate.value,channels:this.buffer.numberOfChannels};
       window.starts.push(item);
-      const channel=this.buffer.getChannelData(0);
+      const channels=Array.from({length:item.channels},(_,i)=>this.buffer.getChannelData(i));
       // Positive PCM can decode with either 32767 or 32768 as the divisor.
       // At these peaks both round-trip exactly at the original precision.
-      const pcm=new Int16Array(channel.length);
-      for(let i=0;i<channel.length;i++)pcm[i]=Math.round(channel[i]*32768);
+      const pcm=new Int16Array(item.samples*item.channels);
+      for(let i=0;i<item.samples;i++)for(let k=0;k<item.channels;k++)
+        pcm[i*item.channels+k]=Math.round(channels[k][i]*32768);
       crypto.subtle.digest("SHA-256",pcm).then(d=>{
         item.hash=Array.from(new Uint8Array(d),v=>v.toString(16).padStart(2,"0")).join("");
       });
@@ -64,7 +66,8 @@ try {
   const renderer=await page.innerText("#gpu");
   console.log(engine,browser.version(),renderer,await page.innerText("#status"),"ready ms",Date.now()-at);
   const shot=async id=>{
-    await page.waitForTimeout(450);
+    await page.waitForSelector('#organ[aria-busy="false"]');
+    await page.waitForTimeout(230);
     await page.screenshot({path:prefix+"-"+id+".png",fullPage:true});
   };
   await page.click("#play");
@@ -74,6 +77,12 @@ try {
   await page.locator("#seek").evaluate(el=>{el.value="21.15";el.dispatchEvent(new Event("input"));});
   await shot("organ");
   assert.equal(await page.innerText("#step"),"21.15 s");
+  await page.click("#recital");
+  await page.waitForFunction(()=>document.querySelector("#organ").clientWidth>innerWidth*.95);
+  await shot("recital");
+  await page.keyboard.press("Escape");
+  await page.waitForSelector(".inspector:visible");
+  assert.equal(await page.getAttribute("#recital","aria-pressed"),"false");
   await page.click("#next");
   await page.waitForFunction(()=>document.querySelector("#step").textContent==="21.16 s");
   await page.click("#back");
@@ -88,8 +97,8 @@ try {
   await page.waitForTimeout(240);
   const rect=await page.locator("#organ").boundingBox();
   // A sight line can pass between neighbouring pipes.
-  for(const u of [.51,.49,.52,.48,.55,.45,.56,.46]){
-    await page.mouse.click(rect.x+rect.width*u,rect.y+rect.height*.634);
+  for(const [u,v] of [[.51,.634],[.49,.55],[.52,.5],[.48,.445],[.50,.385],[.51,.33],[.50,.26]]){
+    await page.mouse.click(rect.x+rect.width*u,rect.y+rect.height*v);
     if(await page.isVisible("#attack"))break;
   }
   assert.ok(await page.isVisible("#attack"));
@@ -101,15 +110,17 @@ try {
   await page.click('[data-at="21"]');
   await page.click("#play");
   const warm=await page.textContent("#digest");
-  for(const [field,id] of [["room","direct"],["room","chamber"],["air","cold"],["air","warm"]]) {
-    if(field==="air" && !existsSync(resolve(dir,"cold"))) continue;
+  const changes=[["room","direct"],["room","chamber"],["air","cold"],["room","loft"],["air","warm"],
+    ...["nave","pedal","right","left","foundation","octaves","larigot","flute",
+      "stop0","stop1","stop2","stop3","stop4","trio","loft"].map(id=>["room",id])];
+  for(const [field,id] of changes) {
     const before=await page.evaluate(()=>starts.length);
     const now=Date.now();
     await page.selectOption("#"+field,id);
     await page.waitForFunction(n=>starts.length>n && starts.at(-1).hash,before);
     const actual=await page.textContent("#digest");
     assert.ok(warm && actual);
-    assert.equal(actual===warm,id!=="cold",id+" "+actual);
+    assert.equal(actual===warm,await page.inputValue("#air")==="warm",id+" "+actual);
     console.log(id,"switch and hash ms",Date.now()-now);
   }
   await page.click("#play");
@@ -117,17 +128,147 @@ try {
   await page.waitForFunction(()=>document.querySelector("#step").textContent==="167.00 s");
   const starts=await page.evaluate(()=>window.starts);
   console.log("starts",starts.map(s=>[s.offset,s.hash?.slice(0,12)]));
-  const paths=["warm/nave","warm/nave","warm/direct","warm/chamber","cold/chamber","warm/chamber"];
+  const paths=["warm/loft","warm/loft","warm/direct","warm/chamber","cold/chamber","cold/loft","warm/loft",
+    ...changes.slice(5).map(([,id])=>"warm/"+id)];
+  assert.equal(starts.length,paths.length);
   for(const [i,s] of starts.entries()) {
-    assert.ok(s.direct && s.rate===48000 && s.samples===8736000 && s.speed===1 && s.channels===1);
+    assert.ok(s.direct && s.rate===48000 && s.samples===8736000 && s.speed===1);
+    assert.equal(s.channels,/direct|chamber/.test(paths[i])?1:2);
     const bytes=execFileSync("ffmpeg",["-nostdin","-v","error","-threads","1","-i",resolve(dir,paths[i]+".flac"),
       "-f","s16le","-"],{maxBuffer:40000000});
     assert.equal(s.hash,createHash("sha256").update(bytes).digest("hex"),paths[i]);
   }
-  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+  await page.click('[data-at="21"]');
+  await page.click("#voices button:first-child");
+  await page.click('[data-lens="spectrum"]');
+  await shot("spectrum");
+  await page.locator("#spectrum").evaluate(canvas=>{
+    const r=canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new MouseEvent("click",{clientY:r.top+.75*r.height}));
+  });
+  await page.waitForFunction(()=>+document.querySelector("#seek").value<20.5);
+  await page.click('[data-at="21"]');
+  const ready=async()=>{
+    await page.waitForSelector("#loop[aria-busy=false]");
+    await page.waitForSelector('#organ[aria-busy=false]');
+  };
+  for(const lens of ["keys","jet","bore","work","air"]){
+    await page.click('[data-lens="'+lens+'"]');
+    if(lens!=="keys")await ready();
+    await shot(lens);
+    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),lens);
+    if(lens==="keys"){
+      const keybed=page.locator("#organ");
+      const box=await keybed.boundingBox();
+      const knob={x:box.width*(phone?.236:.312),y:box.height*(phone?.225:.198)};
+      for(const stop of ["stop4","loft"]){
+        await keybed.click({position:knob});
+        await page.waitForSelector('#play[aria-label="Pause"]:enabled');
+        assert.equal(await page.inputValue("#room"),stop);
+        await page.click("#play");
+        if(stop==="stop4")await shot("solo");
+      }
+      await page.click('[data-at="21"]');
+      await page.click("#again");
+      await page.click("#play");
+      await page.waitForFunction(()=>window.starts.at(-1).repeat);
+      await page.click("#play");
+      const loop=await page.evaluate(()=>window.starts.at(-1));
+      assert.equal(loop.offset,loop.from);
+      assert.ok(loop.to-loop.from>10 && loop.to-loop.from<14);
+      await page.click("#again");
+      await page.click('[data-at="21"]');
+      continue;
+    }
+    if(lens==="bore"){
+      await page.click("#arrivals button:first-child");
+      const first=await page.inputValue("#sampletime");
+      await page.click("#arrivals button:last-child");
+      await page.waitForFunction(n=>document.querySelector("#sampletime").value!==n,first);
+      console.log("bore",await page.innerText("#delay"));
+    }
+    await page.click("#layers button:last-child");
+    await shot(lens+"-layer");
+    assert.equal(await page.getAttribute("#layers button:last-child","aria-pressed"),"true");
+    const n=+await page.inputValue("#sampletime");
+    await page.click("#after");
+    await page.waitForFunction(n=>+document.querySelector("#sampletime").value===n+1,n);
+    await page.click("#prev");
+    await page.waitForFunction(n=>+document.querySelector("#sampletime").value===n,n);
+    await page.click("#try");
+    if(lens==="air"||lens==="bore"){
+      await ready();
+      assert.equal(await page.inputValue("#sample"),"307");
+      await shot(lens+"-closed");
+      await page.click("#try");
+      await ready();
+      assert.equal(await page.inputValue("#sample"),"191");
+    }else await page.waitForFunction(n=>+document.querySelector("#sampletime").value!==n,n);
+  }
+  await page.click("#slow");
+  const beforeMotion=await page.inputValue("#sampletime");
+  await page.waitForFunction(v=>document.querySelector("#sampletime").value!==v,beforeMotion);
+  await page.click("#slow");
+  await page.selectOption("#sample","838");
+  await ready();
+  assert.equal(await page.inputValue("#sample"),"838");
+  await page.click("#layers button:last-child");
+  const sample=await page.inputValue("#sampletime");
+  await page.selectOption("#air","cold");
+  await page.waitForFunction(w=>document.querySelector("#digest").textContent!==w,warm);
+  await ready();
+  assert.equal(await page.inputValue("#sampletime"),sample);
+  assert.equal(await page.getAttribute("#layers button:last-child","aria-pressed"),"true");
+  await page.click("#hear");
+  await page.waitForSelector('#play[aria-label="Pause"]');
+  await page.click("#play");
+  assert.equal(await page.getAttribute('[data-lens="organ"]',"aria-pressed"),"true");
+  await page.click('[data-guide="right"]');
+  await page.waitForSelector('#play[aria-label="Pause"]');
+  assert.equal(await page.inputValue("#room"),"right");
+  await page.click("#play");
+  await page.locator("details:last-child summary").click();
+  await page.click('[data-lab="quint"]');
+  await page.waitForSelector('#play[aria-label="Pause"]');
+  assert.equal(await page.inputValue("#room"),"right");
+  assert.match(await page.innerText("#again"),/3–6/);
+  for(const id of ["larigot","right"]){
+    await page.click("#try");
+    await page.waitForSelector('#play[aria-label="Pause"]');
+    assert.equal(await page.inputValue("#room"),id);
+  }
+  await page.click('[data-lab="ice"]');
+  await page.waitForSelector("#play:enabled");
+  await shot("cadence");
+  assert.equal(await page.inputValue("#room"),"loft");
+  assert.equal(await page.inputValue("#seek"),"174.6");
+  for(const temp of ["warm","cold"]){
+    await page.click("#try");
+    await page.waitForSelector("#play:enabled");
+    assert.equal(await page.inputValue("#air"),temp);
+    assert.equal(await page.inputValue("#seek"),"174.6");
+  }
+  await shot("weather");
+  await page.evaluate(()=>location.hash="bore");
+  await page.waitForSelector("#response:visible");
+  await ready();
+  assert.equal(await page.inputValue("#sample"),"307");
+  assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+  await page.click('[data-lens="organ"]');
+  await page.click("#plus");
+  await page.click("#reset");
   assert.match(renderer,/WebGPU|WebGL 2 fallback/);
   assert.deepEqual(errors,[]);
   if(!url){
+    // An attack from another temperature must never light a different instrument.
+    await page.route("**/cold/p*.bin",route=>{
+      const name=new URL(route.request().url()).pathname.split("/").pop();
+      return route.fulfill({path:resolve(dir,"warm",name)});
+    });
+    await page.click("#voices button:last-child");
+    await page.click("#study");
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Attack data could not"));
+    assert.equal(await page.getAttribute('[data-lens="organ"]',"aria-pressed"),"true");
     // A swapped field file must leave playback unavailable.
     await page.route("**/warm/fields.bin",route=>route.fulfill({path:resolve(dir,"cold/fields.bin")}));
     await page.reload();
