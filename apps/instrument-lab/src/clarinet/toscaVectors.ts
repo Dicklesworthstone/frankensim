@@ -59,24 +59,41 @@ export function vectors(group:T.Group,p:Geometry,tip:number,outlets:T.Vector3[])
   const x=(i:number)=>1000*(p.length*i/(NODES-1)-p.barrel);
   rail.position.set((x(0)+x(NODES-1))*.5,0,0);
   group.add(arrows,curtain);
+  const shades=new Int8Array(NODES);
+  let initialized=false;
   function profile(row:Float32Array,tap:number,scale:number){
     curtain.position.y=scale*86;
+    // Leave the hidden plane untouched until the first section frame.
+    if(!initialized){
+      for(let i=0;i<NODES;i++){
+        const xi=x(i);
+        a.setXYZ(i,xi,0,.45);
+        a.setXYZ(i+NODES,xi,0,.45);
+        a.setXYZ(i+2*NODES,xi,0,0);
+        a.setXYZ(i+3*NODES,xi,0,0);
+        if(i<NODES-1)a.setXYZ(i+4*NODES,0,0,0);
+        colours.setXYZ(i,2,1.65,1.3);colours.setXYZ(i+NODES,2,1.65,1.3);
+      }
+      initialized=true;
+    }
     for(let i=0;i<NODES;i++){
       const q=row[START+i]!,y=q*.020*scale;
-      a.setXYZ(i,x(i),y+1,.45);
-      a.setXYZ(i+NODES,x(i),y-1,.45);
-      a.setXYZ(i+2*NODES,x(i),y,0);
-      a.setXYZ(i+3*NODES,x(i),0,0);
-      colours.setXYZ(i,2,1.65,1.3);colours.setXYZ(i+NODES,2,1.65,1.3);
-      tint.copy(q>0?hot:cold);
-      colours.setXYZ(i+2*NODES,tint.r,tint.g,tint.b);
-      tint.multiplyScalar(.12);
-      colours.setXYZ(i+3*NODES,tint.r,tint.g,tint.b);
+      a.setY(i,y+1);
+      a.setY(i+NODES,y-1);
+      a.setY(i+2*NODES,y);
+      const shade=q>0?1:-1;
+      if(shades[i]!==shade){
+        shades[i]=shade;
+        tint.copy(shade>0?hot:cold);
+        colours.setXYZ(i+2*NODES,tint.r,tint.g,tint.b);
+        tint.multiplyScalar(.12);
+        colours.setXYZ(i+3*NODES,tint.r,tint.g,tint.b);
+        if(i<NODES-1)colours.setXYZ(i+4*NODES,tint.r,tint.g,tint.b);
+      }
       if(i<NODES-1){
         const next=row[START+i+1]!;
         const fraction=q*next<0?q/(q-next):.5;
-        a.setXYZ(i+4*NODES,x(i+fraction),0,0);
-        colours.setXYZ(i+4*NODES,tint.r,tint.g,tint.b);
+        a.setX(i+4*NODES,x(i+fraction));
       }
       if(i===tap)pin.position.set(x(i),y,0);
     }
