@@ -482,7 +482,7 @@ for(let i=0;i<N;i++){
   hann[i]=(1-Math.cos(2*Math.PI*i/N))*.5;
   if(i<N/2){cos[i]=Math.cos(2*Math.PI*i/N);sin[i]=-Math.sin(2*Math.PI*i/N);}
 }
-function transform(sound:AudioBuffer,ear:number,centre:number){
+function transform(sound:AudioBuffer,ear:number,centre:number,binCount=amplitudes.length){
   const start=centre-N/2;
   if(start<0||start+N>sound.length)input.fill(0);
   if(start<sound.length&&start+N>0)
@@ -490,7 +490,9 @@ function transform(sound:AudioBuffer,ear:number,centre:number){
   y.fill(0);
   for(let i=0;i<N;i++)x[reverse[i]!]=input[i]!*hann[i]!;
   for(let n=2;n<=N;n*=2){
-    for(let j=0;j<n/2;j++){
+    // Bin b uses only j = b mod (n/2) here. Later strides are multiples of n/2.
+    const limit=Math.min(n/2,binCount);
+    for(let j=0;j<limit;j++){
       const k=j*N/n,r=cos[k]!,s=sin[k]!;
       for(let p=j;p<N;p+=n){
         const q=p+n/2, re=x[q]!*r-y[q]!*s, im=x[q]!*s+y[q]!*r;
@@ -498,11 +500,13 @@ function transform(sound:AudioBuffer,ear:number,centre:number){
       }
     }
   }
-  for(let i=0;i<N/2;i++)amplitudes[i]=Math.sqrt(x[i]!**2+y[i]!**2)*4/N;
+  for(let i=0;i<binCount;i++)amplitudes[i]=Math.sqrt(x[i]!**2+y[i]!**2)*4/N;
   return amplitudes;
 }
 const freq=(row:number)=>160*40**(1-row/H);
 const bins=Float64Array.from({length:H},(_,j)=>freq(j)*N/48000);
+// Highest row plus its upper interpolation neighbor. The peak uses all bins.
+const plotBinCount=Math.floor(bins[0]!)+2;
 const image=document.createElement('canvas');
 image.width=W;image.height=H;
 const ctx=image.getContext('2d')!,pixels=ctx.createImageData(W,H);
@@ -516,7 +520,7 @@ export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
     if(retained)ctx.drawImage(image,Math.max(0,delta),0,retained,H,Math.max(0,-delta),0,retained,H);
     const left=delta>0?retained:0;
     for(let j=left;j<left+W-retained;j++){
-      const a=transform(sound,ear,(base+j-180)*400);
+      const a=transform(sound,ear,(base+j-180)*400,plotBinCount);
       for(let y=0;y<H;y++){
         const k=bins[y]!,z=Math.floor(k);
         const amp=a[z]!+(k-z)*(a[z+1]!-a[z]!);
