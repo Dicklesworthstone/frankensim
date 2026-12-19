@@ -40,6 +40,7 @@ pub mod kitchen_heat;
 pub mod kitchen_motion;
 mod kitchen_opt_command;
 pub mod kitchen_ops;
+pub mod kitchen_porous3d;
 pub mod kitchen_run;
 mod kitchen_run_cli;
 pub mod kitchen_rush;
