@@ -147,11 +147,8 @@ export function mapCells(d: Readout, codes: Int16Array, split?: CrossSection) {
   el("scale").classList.toggle("signed", !rms);
 }
 type Sample = (i: number) => number;
-function trace(
+function paintTrace(
   slot: number,
-  title: string,
-  value: string,
-  caption: string,
   size: number,
   mark: number,
   limit: number,
@@ -161,9 +158,6 @@ function trace(
   other?: Sample,
   partner = mint,
 ) {
-  text("head" + slot, title);
-  text("val" + slot, value);
-  text("hint" + slot, caption);
   const { ctx: c, w, h } = canvas2d(el("plot" + slot) as HTMLCanvasElement);
   if (!w || !h) return;
   const x = (i: number) => (i * w) / (size - 1),
@@ -192,6 +186,27 @@ function trace(
   line(c, x(mark), 1, x(mark), h - 2, "#ffffffa0");
 }
 export function scopes(d: Readout) {
+  // Finish all caption writes before canvas2d reads the live flex/grid sizes.
+  const plots: (() => void)[] = [];
+  function trace(
+    slot: number,
+    title: string,
+    value: string,
+    caption: string,
+    size: number,
+    mark: number,
+    limit: number,
+    main: Sample,
+    colour: string,
+    bipolar: boolean,
+    other?: Sample,
+    partner?: string,
+  ) {
+    text("head" + slot, title);
+    text("val" + slot, value);
+    text("hint" + slot, caption);
+    plots.push(() => paintTrace(slot, size, mark, limit, main, colour, bipolar, other, partner));
+  }
   const { take: t, p, frame: f, index, view, audio } = d,
     e = t.events[index]!;
   const tracked = view === "bridge" && d.node >= 0 ? d.node : e.key;
@@ -515,6 +530,7 @@ export function scopes(d: Readout) {
       ? "Step " + d.micro + (view === "release" ? " / 511" : " / 768")
       : "Frame " + (f + 1).toLocaleString() + " / " + Math.floor((t.rate * t.seconds) / 800).toLocaleString(),
   );
+  for (const paint of plots) paint();
 }
 type Point = { x: number; y: number; z: number };
 const enabled = (name: string) => el(name).getAttribute("aria-pressed") === "true";
