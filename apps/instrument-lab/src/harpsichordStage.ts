@@ -668,13 +668,19 @@ function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean
             const x = Math.abs(u) > 1 ? Math.sign(u) * edge : inner * u;
             const nx = T.MathUtils.clamp(x / edge, -1, 1) * Math.sqrt(opacity),
               nz = Math.sqrt(1 - nx * nx);
-            eye
-              .copy(point)
-              .addScaledVector(across, x)
-              .addScaledVector(front, radius * nz);
-            position.setXYZ(index, eye.x, eye.y, eye.z);
-            eye.copy(front).multiplyScalar(nz).addScaledVector(across, nx);
-            normal.setXYZ(index, eye.x, eye.y, eye.z);
+            const depth = radius * nz;
+            position.setXYZ(
+              index,
+              point.x + across.x * x + front.x * depth,
+              point.y + across.y * x + front.y * depth,
+              point.z + across.z * x + front.z * depth,
+            );
+            normal.setXYZ(
+              index,
+              front.x * nz + across.x * nx,
+              front.y * nz + across.y * nx,
+              front.z * nz + across.z * nx,
+            );
             colour.setXYZW(index, tone.r, tone.g, tone.b, Math.abs(u) > 1 ? 0 : opacity);
           }
         }
