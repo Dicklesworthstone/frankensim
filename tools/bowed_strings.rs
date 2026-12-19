@@ -1,6 +1,8 @@
 ---
 [package]
 edition = "2024"
+[features]
+double-rate = []
 ---
 #![forbid(unsafe_code)]
 //! Offline force probes for the travelling-wave bow junction. No audio input.
@@ -15,8 +17,12 @@ use std::{
     io::{self, BufWriter, Read, Write},
 };
 
-const RATE: f64 = 48_000.;
-const BLOCK: usize = 48;
+const RATE: f64 = if cfg!(feature = "double-rate") {
+    96_000.
+} else {
+    48_000.
+};
+const BLOCK: usize = RATE as usize / 1000;
 
 // Woodhouse & Galluzzo (2025), eqs. 9, 11, 13 and 14. A steady sliding
 // curve cannot describe the jump from sticking: the contact is still cold.
@@ -286,8 +292,14 @@ impl Path {
     }
 
     fn read(&self, samples: f64) -> f64 {
-        assert!((2.0..900.).contains(&samples), "path outside delay budget");
         let line = &self.line[self.head..self.head + HISTORY];
+        // Short bridge-side twist returns can precede the second sample.
+        // Use a passive convex delay there. Cubic interpolation would
+        // require the outgoing wave we are currently solving for.
+        if self.medium.bend == 0. && (1.0..2.).contains(&samples) {
+            return self.attenuation * (line[0] + (samples - 1.) * (line[1] - line[0]));
+        }
+        assert!((2.0..900.).contains(&samples), "path outside delay budget");
         if self.medium.bend == 0. {
             // Non-dispersive torsion and the analytic flexible-string limit.
             let n = samples as usize;
@@ -1289,18 +1301,19 @@ impl Grip {
 }
 
 fn main() -> io::Result<()> {
-    let mut args = env::args().skip(1);
+    let mut args = env::args().skip(1).peekable();
     let input = File::open(args.next().expect("control file"))?;
     let mut out = BufWriter::new(File::create_new(args.next().expect("probe file"))?);
     let mut bytes = Vec::new();
-    input.take(40 << 20).read_to_end(&mut bytes)?;
+    input.take((160 << 20) + 1).read_to_end(&mut bytes)?;
+    assert!(bytes.len() <= 160 << 20, "oversized control file");
     let mut values = bytes
         .chunks_exact(8)
         .map(|b| f64::from_le_bytes(b.try_into().unwrap()));
     let mut read = || values.next().expect("truncated controls");
     let count = read() as usize;
     let n = read() as usize;
-    assert!((1..=300_000).contains(&count) && (1..=1025).contains(&n));
+    assert!((1..=1_200_000).contains(&count) && (1..=1025).contains(&n));
     let extra_start = 8 * (6 + 40 + (2 + PORTS) * n + (count + 1) * 17);
     let standard = extra_start + 8 * (2 + 4 * HISTORY);
     // After fluid loading, solid wires can supply four shielded surface
@@ -1323,7 +1336,7 @@ fn main() -> io::Result<()> {
         }
         Wire::new(row, hair, afterlength, ribbon)
     });
-    if let Some(index) = args.next() {
+    if let Some(index) = args.next_if(|s| !s.starts_with("--")) {
         let i = index.parse::<usize>().expect("string index");
         let distance = args.next().unwrap().parse().expect("bridge distance (m)");
         let mass = args.next().unwrap().parse().expect("mass (kg)");
@@ -1357,7 +1370,6 @@ fn main() -> io::Result<()> {
         }
     }
     let mut shared = None;
-    let mut args = args.peekable();
     if extra.len() >= 6 {
         let [mass, tension, ei, qt, n, qa] = std::array::from_fn(|_| extra.next().unwrap());
         let count = extra.next().unwrap_or(1.);
@@ -1657,6 +1669,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn g0_short_torsion_return_is_causal_and_passive() {
+        let mut p = Path::new(1.25, 5208., 0., 0., 0., 0.);
+        p.push(1.);
+        assert_eq!(p.read(1.), 1.);
+        assert_eq!(p.read(1.25), 0.75);
+        p.push(0.);
+        assert_eq!(p.read(1.25), 0.25);
+        assert_eq!(p.read(2.), 1.);
+    }
+
+    #[test]
     fn g1_grip_counts_release_clusters_independently_of_slip_scale() {
         for scale in [0.01, 1., -0.5] {
             let mut one = Grip::default();
@@ -1941,8 +1964,10 @@ mod tests {
 
     #[test]
     fn g1_normal_load_partitions_between_both_ends() {
+        // Hold the round trip at 576 steps inside the path history.
+        let scale = 48_000. / RATE;
         let mut s = Wire::new(
-            [0.6, 100., 0.01, 0., 0., 0., 0.1, 0., 0., 0.],
+            [0.6 * scale, 100., 0.01, 0., 0., 0., 0.1 * scale, 0., 0., 0.],
             [10000., 10., 0.61],
             0.116,
             [4. * 100. / RATE * 3.0_f64.sqrt(), 0.001],
@@ -1956,8 +1981,8 @@ mod tests {
             s.from_bridge.push(-incoming);
             total += 2. * s.z * incoming;
         }
-        let centroid = 0.1 + (4. * 100. / RATE * 3.0_f64.sqrt()) / 6.;
-        assert!((total / 576. - (1. - centroid / 0.6)).abs() < 1e-10);
+        let centroid = 0.1 * scale + (4. * 100. / RATE * 3.0_f64.sqrt()) / 6.;
+        assert!((total / 576. - (1. - centroid / (0.6 * scale))).abs() < 1e-10);
     }
 
     #[test]
@@ -2106,10 +2131,10 @@ mod tests {
         let shape = (0.07 * loss).sqrt();
         let mut mode = Mode::new(400. * PI, loss, [shape; PORTS]);
         let mut error = 0.;
-        for i in 0..24000 {
-            let f = (2. * PI * i as f64 / 240.).sin();
+        for i in 0..500 * BLOCK {
+            let f = (400. * PI * i as f64 / RATE).sin();
             let v = shape * mode.accept(shape * f);
-            if i > 20000 {
+            if i > 500 * BLOCK - 4000 {
                 error += (v - 0.07 * f).powi(2);
             }
         }

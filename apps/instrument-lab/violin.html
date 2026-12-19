@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101414">
+<link rel="icon" href="data:,">
+<title>Bach · Chaconne in D minor — FrankenSim Violin</title>
+<link rel="stylesheet" href="./src/violin.css">
+</head>
+<body>
+<main>
+<header>
+  <span class="brand"><svg width="34" height="28" viewBox="0 0 34 28" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 14h4l4-9 6 19 6-21 5 18 3-7h4"/></svg>FrankenSim <i>/</i> <span>Instrument Lab</span></span>
+  <button id="about">About the model <span>↗</span></button>
+</header>
+<section class="studio" aria-label="Interactive violin">
+  <div class="head">
+    <div><p class="caps">J. S. Bach &nbsp;·&nbsp; Partita II &nbsp;·&nbsp; BWV 1004</p>
+    <h1>Chaconne <em>in D minor</em></h1></div>
+    <label class="material">E string
+      <select id="setup" disabled><option>Dominant · wound</option><option>Super Sensitive · solid</option></select>
+    </label>
+  </div>
+  <nav id="views" aria-label="Choose a view">
+    <button aria-pressed="true">Violin</button><button aria-pressed="false">Bow contact</button>
+    <button aria-pressed="false">Plate motion</button><button aria-pressed="false">Cutaway</button>
+  </nav>
+  <div class="stage">
+    <canvas id="model" aria-label="Three dimensional violin. Drag to turn. Scroll to zoom. Right drag to pan."></canvas>
+    <div class="tools"><button id="home" title="Reset camera" aria-label="Reset camera">↺</button><span id="renderer">Preparing violin…</span></div>
+    <span class="hint">Drag to turn &nbsp; · &nbsp; Scroll to zoom &nbsp; · &nbsp; Right drag to pan</span>
+  </div>
+  <aside>
+    <div class="reading">
+      <p class="caps" id="label">Guarneri del Gesù &nbsp;·&nbsp; 1743</p>
+      <h2 id="title">Il Cannone</h2>
+      <p id="description">Follow the bow as it rolls across the strings. Each bar below shows the force the hair applies to one string.</p>
+    </div>
+    <div class="meters"><p class="caps" id="measure">Bow force · N</p><div id="strings"></div></div>
+    <div id="sliding" hidden><p class="caps">Slip · m/s &nbsp; / &nbsp; 10 ms</p><canvas id="trace" width="560" height="120"></canvas>
+      <div class="micro"><button id="prev" aria-label="Step back ten milliseconds">−10 ms</button>
+      <output id="peak"></output><button id="next" aria-label="Step forward ten milliseconds">+10 ms</button></div>
+    </div>
+    <div id="scale" hidden>Inward <span></span> Outward<br>Half colour at 1.65 mm/s
+      <label>Plate contribution<select id="mode"><option value="-1">All 12 modes</option></select></label>
+    </div>
+  </aside>
+</section>
+<section class="console" aria-label="Playback">
+  <button id="play" aria-label="Play" disabled><svg viewBox="0 0 28 28"><path id="glyph" d="M7 4v20l17-10z"/></svg></button>
+  <div id="clock"><strong id="now">0:00</strong><span id="end"> / —</span><small id="bar">Bar 1</small></div>
+  <div class="track">
+    <div class="seek"><canvas id="envelope" width="1900" height="90"></canvas><div id="cursor"></div>
+      <input type="range" aria-label="Performance time" id="time" min="0" max="1" value="0" step=".01" disabled>
+    </div>
+    <div id="chapters"></div>
+  </div>
+  <label class="goto">Jump to<select id="jump" aria-label="Jump to passage"></select></label>
+</section>
+<footer><span id="status" role="status">Checking the performance…</span><a href="https://www.youtube.com/watch?v=VfwVim0EybY" target="_blank" rel="noopener">Perlman reference ↗</a><a id="save" download="Chaconne.flac" hidden>Download FLAC ↓</a></footer>
+<dialog id="info">
+  <button id="close" aria-label="Close">×</button>
+  <p class="caps">Performance notes · 18 December 2026</p>
+  <h2>From horsehair to air</h2>
+  <p>One continuous offline simulation plays Bach’s Chaconne. The fingers set speaking lengths. Bow motion and pressure drive two contact strips, thermal rosin friction, string bending and twist. Eight bridge forces excite a shell coupled to its cavity and sound holes. The microphone receives the resulting pressure in a modeled hall.</p>
+  <p>Switching the E string recalls a separate solve with the same gestures. The wound and solid sections come from Pickering’s 1985 measurements. Both use one playback scale of 2 Pa at full scale, with 96 kHz, 16-bit lossless delivery.</p>
+  <p>Each 10 ms window reports mean load, mean temperature rise at two rosin stations or signed bridge power. Slip shows the largest signed excursion per ten samples on the most loaded string’s fingerboard-side contact. The plate map samples the lowest 12 modes at each window start. These snapshots cannot resolve individual vibration cycles.</p>
+  <p>The instrument is a research model of Paganini’s <em>Il Cannone</em>. The shell follows the scan. The varnish, edge finishing, peg fittings, neck profiles, tailpiece, stick and hair pose are illustrative. The player, finger loss, hair tension and room are assumptions. The lowest coupled resonance is about 260 Hz, below the 270–290 Hz comparison band.</p>
+  <p>The <a href="https://www.youtube.com/watch?v=VfwVim0EybY">Perlman recording</a> is a listening reference. All sound comes from the simulation. The tempo, chord rolls and arpeggios are an independent interpretation.</p>
+  <p>Score adapted to ticks from <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1426">Hajo Dezelski’s Mutopia edition</a>, <a href="https://creativecommons.org/licenses/by-sa/3.0/">CC BY-SA 3.0</a>. CT data and derived shell from <a href="https://doi.org/10.15151/ESRF-DC-2413577471">ESRF, Paul Tafforeau, Luigi Paolasini and Alessandro Mirone</a>, segmented by Paul Tafforeau, <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>.</p>
+</dialog>
+</main>
+<script type="module" src="./src/violin.ts"></script>
+</body>
+</html>

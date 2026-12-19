@@ -1,0 +1,224 @@
+"""Offline Chaconne take. Inputs are a shell basis, cards and score only."""
+import argparse
+import hashlib
+from pathlib import Path
+import subprocess
+
+import numpy as np
+from scipy import fft, signal
+from scipy.io import wavfile
+
+import cello_shell as shell
+from cello_prelude import DATA, cylinder_impedance, hair_card
+from room_boundary import air_propagation, cavity_paths, diffuse_wall, paths
+from violin_player import OPEN, perform
+
+RATE = 96000
+FULL_SCALE = 2.  # Pa, fixed before trials
+G = shell.SHELL.parent/"violin-cannone-guarneri-1743-esrf2026"
+MESH = shell.ShellMesh(G/"shell-assembly-h6.tsv", G/"top-plate-fhole-conductance.tsv",
+                       8, (.06, .09), .0035, .021, .014,
+                       np.loadtxt(G/"string-contacts.tsv", skiprows=2,
+                                  usecols=(3, 4, 2)).reshape(4, 2, 3)*.001)
+NUT, BRIDGE = shell.setup(MESH)
+
+
+def digest(path):
+    with path.open("rb") as f:
+        return hashlib.file_digest(f, "sha256").hexdigest()
+
+
+def instrument(steel=False, station=.034):
+    description = DATA/"instruments/descriptions/violin/cannone-h6-bow-hair.material-strings"
+    sections = [(line.split()[1].split(".")[0], float(line.split()[3]))
+                for line in description.read_text().splitlines() if line.startswith("string ")]
+    if steel:
+        sections[-1] = ("violin-string-super-sensitive-e-pickering1985-music-wire-section", .000132)
+    lengths = np.linalg.norm(NUT-BRIDGE, axis=1)
+    omega = np.arange(1, 512)*2*np.pi*RATE/1024
+    fluid = np.zeros((4, 512), dtype="<c16")
+    wires = []
+    for i, (name, r) in enumerate(sections):
+        source = DATA/"matdb/seed-v1"/name/"properties.tsv"
+        c = {s[3]: float(s[4]) for s in (l.split("\t") for l in source.read_text().splitlines())
+             if s[0] == "scalar"}
+        length = lengths[i]
+        mu = np.pi*r*r*c["density"]
+        ei = c["young_modulus"]*np.pi*r**4/4
+        freq = 440*2**((OPEN[i]-69)/12)
+        tension = mu*(2*length*freq)**2-ei*(np.pi/length)**2
+        twist = np.sqrt(c["shear_modulus"]/c["density"])
+        q = c["shear_modulus"]/(c["kelvin_voigt_shear_viscosity"]
+                                * c["shear_viscosity_constant_loss_reference_omega"])
+        wires.append([length, tension, mu, ei, 0., 0., station, twist/(2*length), mu*twist/2, q])
+        fluid[i, 1:] = cylinder_impedance(r, omega, shell.RHO, shell.AIR_VISCOSITY)/(2*mu)
+    return np.array(wires), fluid, sections
+
+
+def bow(wires):
+    c = hair_card()
+    mass = c["violin_bow_hair_ribbon_mass"]
+    length = c["violin_bow_hair_length_frog_to_tip"]
+    area = mass/(c["density"]*length)
+    inertia = area**2/(4*np.pi*c["violin_bow_hair_count_estimate"])
+    young = c["young_modulus_dynamic"]
+    axial = [young*area, c["kelvin_voigt_young_viscosity_pw98_model"]*area, length]
+    transverse = [mass, 60., young*inertia, 20., 64, 10., 2.]
+    points = BRIDGE+(NUT-BRIDGE)*(wires[:, 6]/wires[:, 0])[:, None]
+    arc = np.r_[0, np.cumsum(np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1))]
+    return axial, [c["violin_bow_ribbon_width"], mass], transverse, arc[-1]/2-arc
+
+
+def solve(out, binary, wires, fluid, body, bars, pressure):
+    # Reuse exactly the hand forces planned on the wound set. A material
+    # comparison must not quietly re-plan pressure from the new impedance.
+    player_wires, _, _ = instrument(station=wires[0, 6])
+    position, controls, clock, notes = perform(player_wires, bars, pressure)
+    axial, ribbon, transverse, offsets = bow(wires)
+    with (out/"drive.bin").open("xb") as f:
+        for row in ([len(position)-1, len(body)], axial, [.055], wires, body,
+                    np.column_stack((position, controls.reshape(len(position), 16))), ribbon):
+            np.asarray(row, dtype="<f8").tofile(f)
+        fluid.tofile(f)
+        np.array(transverse, dtype="<f8").tofile(f)
+    np.savez(out/"hands.npz", position=position, controls=controls, bars=clock, notes=notes)
+    print(len(notes), "notes", clock[-1]/1000, "s", flush=True)
+    axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
+    roll = -np.diff(offsets)*np.diff(np.arctan2(axes[:, 1], axes[:, 0]))/2
+    subprocess.run([binary, out/"drive.bin", out/"ports.bin", "--shared-bow", *map(str, offsets),
+                    "--roll", *map(str, roll), "--contact-loads", out/"contact.bin"],
+                   check=True, timeout=3200)
+    if (out/"ports.bin").stat().st_size != (len(position)-1)*96*29*4:
+        raise ValueError("unexpected probe clock or strip count")
+
+
+def hall(model, order):
+    """Long paths with molecular relaxation and individual wall histories."""
+    size = np.array([9.6, 14.7, 6.2])
+    origin, mic = np.array([4.3, 4.7, 1.48]), np.array([3.7, 6.6, 2.24])
+    index = np.arange(-order, order+1)
+    cells = np.stack(np.meshgrid(index, index, index), axis=-1).reshape(-1, 3)
+    cells = cells[np.abs(cells).sum(axis=1) <= order]
+    delta = cells*size+np.where(cells % 2 == 0, mic, size-mic)-origin
+    c = np.cos(np.pi/6)
+    points = delta @ [[1., 0., 0.], [0., -.5, c], [0., -c, -.5]]
+    distance = np.linalg.norm(delta, axis=1)
+    floor, wall = diffuse_wall(.10), diffuse_wall(.16)
+    walls = [(wall, wall), (wall, wall), (floor, wall)]
+    # Exact directions through first reflections. Group only the departure
+    # direction of distant rays. Every image has its own flight and loss.
+    rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
+    rays = rays[np.any(rays, axis=1)]
+    rays = rays/np.linalg.norm(rays, axis=1)[:, None]
+    near = np.abs(cells).sum(axis=1) < 2
+    bins = np.argmax(points @ rays.T, axis=1)
+    bins[near] = len(rays)+np.arange(near.sum())
+    air = air_propagation(RATE, 1024, .5)
+    paths = []
+    for i, point in enumerate(np.vstack((rays, points[near]))):
+        ids = np.flatnonzero(bins == i)
+        far = i < len(rays)
+        if not len(ids):
+            continue
+        kernel = shell.propagation(model, point, far=far, rate=RATE)
+        delays = (distance[ids]-1)*RATE/shell.C if far else np.zeros(1)
+        train = np.zeros(int(delays.max())+1025)
+        for j in range(0, len(ids), 512):
+            take = ids[j:j+512]
+            impulse = cavity_paths(cells[take], delta[take], walls, air)
+            if abs(impulse[:, -16:]).max() > 1e-8:
+                raise ValueError("Unresolved acoustic memory")
+            if far:
+                impulse /= distance[take, None]
+            t = delays[j:j+512, None]
+            ix = t.astype(int)
+            k = ix+np.arange(1024)
+            np.add.at(train, k, impulse*(1-(t-ix)))
+            np.add.at(train, k+1, impulse*(t-ix))
+        paths.append((kernel, train))
+    length = max(len(h)+len(t)-1 for h, t in paths)
+    n = fft.next_fast_len(length, real=True)
+    projected = np.zeros((length, len(model[0])))
+    for first in range(0, len(model[0]), 16):
+        cols = slice(first, first+16)
+        spectrum = sum(fft.rfft(h[:, cols].T, n)*fft.rfft(t, n) for h, t in paths)
+        projected[:, cols] = fft.irfft(spectrum, n)[:, :length].T
+    return shell.kernels(model[0], projected, rate=RATE)
+
+
+def receiver(model, order):
+    if order == 32:
+        return hall(model, order)
+    # Source at shoulder height, belly tilted 30 degrees towards the listener.
+    # The room is an assumed chamber, unrelated to the recording venue.
+    side, source, mic = np.array([7., 11., 5.]), np.array([3.4, 3., 1.48]), np.array([3., 4., 1.88])
+    axis = np.arange(-order, order+1)
+    cells = np.stack(np.meshgrid(axis, axis, axis), axis=-1).reshape(-1, 3)
+    cells = cells[np.abs(cells).sum(axis=1) <= order]
+    delta = cells*side+np.where(cells % 2 == 0, mic, side-mic)-source
+    wall, floor = diffuse_wall(.24), diffuse_wall(.10)
+    amplitude = paths(cells, delta, [(wall, wall), (wall, wall), (floor, wall)])
+    c = np.cos(np.pi/6)
+    points = delta @ [[1., 0., 0.], [0., -.5, c], [0., -c, -.5]]
+    observation = np.zeros((1, len(model[0])))
+    for point, gain in zip(points, amplitude, strict=True):
+        p = shell.propagation(model, point, rate=RATE)
+        if len(observation) < len(p):
+            observation = np.pad(observation, ((0, len(p)-len(observation)), (0, 0)))
+        observation[:len(p)] += gain*p
+    return shell.kernels(model[0], observation, rate=RATE)
+
+
+def listen(out, model, order):
+    count, remainder = divmod((out/"ports.bin").stat().st_size, 29*4)
+    if remainder or count < RATE:
+        raise ValueError("incomplete solve")
+    body = model[0]
+    probe = np.fromfile(out/"ports.bin", "<f4", RATE*29).reshape(-1, 29)
+    kernel = shell.kernels(body, body[None, :, 2], False, rate=RATE)
+    replay = shell.response(-probe[:, 3:11].astype(float), kernel)
+    print("G0 bridge replay max error m/s", np.max(abs(replay-probe[:, 11])))
+    np.testing.assert_allclose(replay, probe[:, 11], atol=2e-6)
+    green = receiver(model, order)
+    pressure = np.zeros(count+green.shape[1]-1)
+    work = 0.
+    for j in range(0, count, 4*RATE):
+        block = np.fromfile(out/"ports.bin", "<f4", 4*RATE*29, offset=j*29*4).reshape(-1, 29)
+        forces = -block[:, 3:11].astype(float)
+        work += np.sum(forces*block[:, 11:19])/RATE
+        for force, h in zip(forces.T, green, strict=True):
+            wave = signal.oaconvolve(force, h)
+            pressure[j:j+len(wave)] += wave
+    print("work J", work, "peak Pa", np.max(abs(pressure)))
+    if not np.isfinite(pressure).all() or np.max(abs(pressure)) >= FULL_SCALE or work <= 0:
+        raise ValueError("invalid shell work or microphone range")
+    return (pressure[:count]/FULL_SCALE).astype("<f4")
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("basis", type=Path)
+    p.add_argument("out", type=Path)
+    p.add_argument("--solver", type=Path)
+    p.add_argument("--bars", type=int, default=257)
+    p.add_argument("--pressure", type=float, default=1.)
+    p.add_argument("--steel", action="store_true")
+    p.add_argument("--room", type=int, choices=[0, 1, 2, 3, 4, 32])
+    args = p.parse_args()
+    if not 1 <= args.bars <= 257 or not 0 < args.pressure <= 2:
+        p.error("Expected bars 1–257 and a positive pressure multiplier up to 2")
+    if not args.solver and args.room is None:
+        p.error("Choose --solver or --room")
+    wires, fluid, sections = instrument(args.steel)
+    model = shell.modes(args.basis, wires, matched=True, mesh=MESH)
+    if args.solver:
+        args.out.mkdir()
+        solve(args.out, args.solver, wires, fluid, model[0], args.bars, args.pressure)
+    if args.room is not None:
+        wave = listen(args.out, model, args.room)
+        with (args.out/f"room{args.room}.wav").open("xb") as f:
+            wavfile.write(f, RATE, wave)
+
+
+if __name__ == "__main__":
+    main()

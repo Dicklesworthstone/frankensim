@@ -1,5 +1,7 @@
 """Offline projection of fs-couple's signed structural and air modes onto receivers."""
 import struct
+from dataclasses import dataclass
+from pathlib import Path
 
 import numpy as np
 from scipy import signal, sparse
@@ -16,6 +18,22 @@ TABLE = SHELL / "shell-assembly-h12.5-outline-r24-bem.tsv"
 BLOCKS = ((1,.185,.090),(-1,.551,.085))
 AIR_VISCOSITY = 1.813e-5
 CAVITY_LIMIT = 2*np.pi*2000/C  # rad/m, shared by pressure and aperture projections
+
+
+@dataclass(frozen=True)
+class ShellMesh:
+    table: Path
+    conductance: Path
+    rib_nodes: int
+    hole_span: tuple[float, float]
+    step: float
+    pole_step: float
+    clearance: float
+    contacts: np.ndarray | None = None  # (string, bridge/nut, XYZ) in metres
+
+
+DEFAULT = ShellMesh(TABLE, SHELL/"top-plate-fhole-conductance-outline-r24.tsv",
+                    25, (.10, .16), .007, .04, .036)
 
 
 def geometry(source):
@@ -42,7 +60,7 @@ def patches(nodes, tri):
     return normal
 
 
-def apertures(top, throats=None):
+def apertures(top, throats=None, mesh=DEFAULT):
     # Find the two interior boundary loops of the welded top, excluding
     # the overhanging rim. The one air plug shares flow in proportion to
     # isolated conductance. Distribute each share across its open area.
@@ -58,11 +76,12 @@ def apertures(top, throats=None):
     graph = sparse.coo_matrix((np.ones(len(i)), (i, j)), shape=(len(xyz),)*2)
     _, labels = sparse.csgraph.connected_components(graph, directed=False)
     loops = {k: xyz[labels == k] for k in np.unique(labels[i])}
-    holes = sorted((k for k, p in loops.items() if .10 < np.ptp(p[:, 2]) < .16),
+    lo, hi = mesh.hole_span
+    holes = sorted((k for k, p in loops.items() if lo < np.ptp(p[:, 2]) < hi),
                    key=lambda k: loops[k][:, 0].mean())
     if len(holes) != 2:
         raise ValueError("Expected two f-holes in the assembled top")
-    data = SHELL/"top-plate-fhole-conductance-outline-r24.tsv"
+    data = mesh.conductance
     k = np.array([float(r.split()[9]) for r in data.read_text().splitlines() if "-at-pair-bore" in r])
     # Cut the opening into horizontal strips, using boundary crossings to
     # retain the separate eyes and wings of the traced holes.
@@ -87,14 +106,14 @@ def apertures(top, throats=None):
         yield np.array(points), share*np.array(widths)/sum(widths)
 
 
-def basis(path):
+def basis(path, mesh=DEFAULT):
     with path.open("rb") as f:
         magic, size, n, vertices = struct.unpack("<8sQQQ", f.read(32))
-        source = TABLE.read_bytes()
+        source = mesh.table.read_bytes()
         if magic != b"FSHELL01" or size != len(source) or f.read(size) != source or not 1 <= n <= 1024:
             raise ValueError("This basis does not belong to the studio shell")
         wet = np.fromfile(f, "<f8", (n+1)*(n+3)).reshape(n+1, n+3)
-        if vertices != 17733 or not np.all(np.diff(wet[:, 0]) > 0):
+        if vertices != sum(len(n) for _,n,_,_ in geometry(source)) or not np.all(np.diff(wet[:, 0]) > 0):
             raise ValueError("Inconsistent mode export")
         offset = f.tell()
         if path.stat().st_size != offset+24*n*vertices:
@@ -171,10 +190,13 @@ def combine(paths, output):
             offset += width
 
 
-def bridge_nodes(nodes):
-    rows = (SHELL/"cello-quartet.assembly").read_text().splitlines()
-    notch = np.array(sorted([list(map(float, r.split()[1:])) for r in rows
-                             if r.startswith("bridge ")]))
+def bridge_nodes(nodes, mesh=DEFAULT):
+    if mesh.contacts is None:
+        rows = (SHELL/"cello-quartet.assembly").read_text().splitlines()
+        notch = np.array(sorted([list(map(float, r.split()[1:])) for r in rows
+                                 if r.startswith("bridge ")]))
+    else:
+        notch = mesh.contacts[:, 0, :2]
     d = np.linalg.norm(nodes[None, :, :2]-notch[:, None, :], axis=2)
     at = d.argmin(axis=1)
     if len(set(at)) != 4 or d.min(axis=1).max() > .0021:
@@ -189,20 +211,22 @@ def nut_slots():
     return np.column_stack((x, .018 + .062 - np.sqrt(.062**2 - x*x)))
 
 
-def setup():
-    nodes = next(n for name,n,_,_ in geometry(TABLE.read_bytes()) if name == "bridge")
-    bridge = nodes[bridge_nodes(nodes),:3]
+def setup(mesh=DEFAULT):
+    nodes = next(n for name,n,_,_ in geometry(mesh.table.read_bytes()) if name == "bridge")
+    bridge = nodes[bridge_nodes(nodes, mesh),:3]
+    if mesh.contacts is not None:
+        return mesh.contacts[:, 1], bridge
     slots = nut_slots()
     transverse = ((slots-bridge[:,:2])**2).sum(axis=1)
     station = bridge[2,2]+np.sqrt(.690**2-transverse[2])
     return np.column_stack((slots,np.full(4,station))), bridge
 
 
-def bow_axes(notches, distance, lengths):
+def bow_axes(notches, distance, lengths, mesh=DEFAULT):
     """Transverse polarization at the hair, in C G D A order (shell X,Y)."""
     # Use the displayed nut geometry. Interior tangents bisect adjacent
     # double-stop planes. Extrapolate the turn at each outer string.
-    nuts = nut_slots()
+    nuts = nut_slots() if mesh.contacts is None else mesh.contacts[:, 1, :2]
     points = notches+(nuts-notches)*(distance/lengths)[:, None]
     dx, dy = np.diff(points, axis=0).T
     a, b, c = np.arctan2(dy, dx)
@@ -210,7 +234,7 @@ def bow_axes(notches, distance, lengths):
     return np.column_stack((np.cos(angles), np.sin(angles)))
 
 
-def cavity_points(source, step=.007, blocks=()):
+def cavity_points(source, step=.007, blocks=(), rib_nodes=25):
     """Integrate between the inner faces inside the ribs. Seal the holes
     for the rigid eigenproblem. Their volume flux enters at the boundary.
     """
@@ -223,7 +247,7 @@ def cavity_points(source, step=.007, blocks=()):
         if group in plates:
             plates[group].append(skin)
         elif name == "rib":
-            ring = skin.reshape(-1, 25, 3).mean(axis=1)[:, [0, 2]]
+            ring = skin.reshape(-1, rib_nodes, 3).mean(axis=1)[:, [0, 2]]
     # Clip each strip to the actual C bouts, including re-entrant corners.
     xz, weights = [], []
     a, b = ring, np.roll(ring, 1, axis=0)
@@ -491,10 +515,12 @@ def player_supports(xyz, flux):
         yield total/(np.pi*radius**2), *half_space(radius,1000.,1000.,.49)
 
 
-def project(path, distance, lengths, elements=None, metal=None, *, lined=False, matched=False):
+def project(path, distance, lengths, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT):
     """Return omega, solid loss, eight work-conjugate ports and signed volume shapes."""
-    wet, vectors = basis(path)
-    source = TABLE.read_bytes()
+    if mesh is not DEFAULT and (elements or metal or lined):
+        raise ValueError("The accessory frame requires its own specimen geometry")
+    wet, vectors = basis(path, mesh)
+    source = mesh.table.read_bytes()
     n = len(wet)-1
     if metal is not None:
         if elements is None:
@@ -530,8 +556,8 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
                         area = np.linalg.norm(normals[mask],axis=1)
                         skins[plate,sign].append((nodes[mask,:3],area,dry[:,mask].transpose(1,2,0)))
         if name == "bridge":
-            at = bridge_nodes(nodes)
-            axes = bow_axes(nodes[at, :2], distance, lengths)
+            at = bridge_nodes(nodes, mesh)
+            axes = bow_axes(nodes[at, :2], distance, lengths, mesh)
             # Shell +y is into the instrument. Use the same local frame
             # for the loads and the work-conjugate feedback velocities.
             inward = np.column_stack((-axes[:, 1], axes[:, 0]))
@@ -542,12 +568,12 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
             feet = [list(map(int, rowsplit.split()[1:])) for r, rowsplit in
                     zip(lines, lines[2:])
                     if r.startswith("tie") and r.split()[2] == "bridge"]
-            origin = nodes[np.ravel(feet), :3].mean(axis=0)
+            origin = nodes[np.concatenate(feet), :3].mean(axis=0)
     if offset != len(vectors):
         raise ValueError("Unexpected shell vertex count")
     throats = []
     openings = []
-    for points, share in apertures(top, throats):
+    for points, share in apertures(top, throats, mesh):
         xyz.append(points)
         flux.append(share[:, None]*neck)
         openings.append(np.column_stack((points[:, [0, 2]], share)))
@@ -565,7 +591,7 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
     xyz = np.vstack(xyz)
     volume, _, depth = next(map(float,s.split()[1:]) for s in source.decode().splitlines()
                             if s.startswith("cavity\t"))
-    points, weights = cavity_points(source,blocks=BLOCKS if elements else ())
+    points, weights = cavity_points(source, mesh.step, BLOCKS if elements else (), mesh.rib_nodes)
     if abs(weights.sum()/volume-1) > .02:
         raise ValueError("Interior quadrature disagrees with shell volume")
     cavity = None
@@ -585,6 +611,10 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
             volume -= linings(frame,rib,rotation[keep],metal)
         omega,solid,transform = frame.reduce(elements,omega,solid,5000.)
         ports,flux,neck = transform.T @ ports, flux @ transform, neck @ transform
+    if elements or matched:
+        if not elements:
+            uniform = uniform_compression(omega, neck)
+            transform = np.eye(len(omega))
         wall_shape = np.vstack((np.ones(len(xyz)),shapes))
         mass,shear = wall_forms(xyz,np.vstack(walls),wall_shape)
         cavity = uniform @ transform, original/volume, mass, shear, depth, throats
@@ -603,9 +633,9 @@ def delays(samples, gain, flux):
     return matrix.tocsr() @ flux
 
 
-def exterior(xyz):
+def exterior(xyz, mesh=DEFAULT):
     """Close the shell with the two projected aperture patches for Green's identity."""
-    source = TABLE.read_bytes()
+    source = mesh.table.read_bytes()
     top, area, throats = [], [], []
     for name, nodes, tri, outside in geometry(source):
         if outside:
@@ -615,13 +645,13 @@ def exterior(xyz):
         if name.startswith("top-"):
             top.append((nodes, tri))
     skin = sum(map(len, area))
-    for _, share in apertures(top, throats):
+    for _, share in apertures(top, throats, mesh):
         _, opening, fraction = throats[-1]
         area.append(share[:, None]/fraction*opening*[0., -1., 0.])
     # Keep the singularities several mesh intervals behind the surface.
-    points, _ = cavity_points(source, step=.04)
+    points, _ = cavity_points(source, step=mesh.pole_step, rib_nodes=mesh.rib_nodes)
     points -= origin
-    poles = points[cKDTree(xyz).query(points)[0] > .036]
+    poles = points[cKDTree(xyz).query(points)[0] > mesh.clearance]
     return Exterior(xyz, np.vstack(area), poles, C), skin
 
 
@@ -653,10 +683,10 @@ def radiation_loss(omega, xyz, flux, rays=128, surface=None):
     return RHO*omega**2*total/(4*np.pi*C*rays)
 
 
-def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False):
+def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT):
     w, loss, ports, xyz, flux, neck = project(path, wires[:, 6], wires[:, 0], elements, metal,
-                                              lined=lined, matched=matched)
-    surface, skin = exterior(xyz)
+                                              lined=lined, matched=matched, mesh=mesh)
+    surface, skin = exterior(xyz, mesh)
     if matched:
         # The plug already pays for its exterior end. Keep the wall and
         # wall–aperture cross terms only. Require positive total inertia.
@@ -682,14 +712,14 @@ def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False)
     return body, xyz, flux, neck, surface
 
 
-def kernels(body, observation, acceleration=True):
+def kernels(body, observation, acceleration=True, *, rate=RATE):
     """Discrete unit-force Green functions from the Rust modal recurrence.
 
     Propagation commutes with each linear modal equation. Apply delays to
     its unit impulse before integrating to avoid a full score × modes array.
     """
     omega, loss = body[:, :2].T
-    w = omega/RATE
+    w = omega/rate
     alpha = np.sin(w)*loss/(2*omega)
     b = alpha/(loss*(1+alpha))
     a1, a2 = -2*np.cos(w)/(1+alpha), (1-alpha)/(1+alpha)
@@ -700,14 +730,14 @@ def kernels(body, observation, acceleration=True):
     count = np.ceil(2*np.log(1e-9)/np.log(a2)).astype(int)+len(observation)+3
     # Metal frame modes can store energy for minutes. Keep their full
     # decay. Eight float64 port kernels at the limit occupy 528 MiB.
-    if count.max() > 180*RATE:
+    if count.max() > 180*rate:
         raise ValueError("Receiver impulse exceeds 180 seconds")
     result = np.zeros((body.shape[1]-2, count.max()))
     for i, n in enumerate(count):
         src = np.zeros(n)
         src[:len(observation)] = observation[:, i]
         velocity = signal.lfilter([b[i], 0., -b[i]], [1., a1[i], a2[i]], src)
-        value = RATE*np.diff(velocity, prepend=0.) if acceleration else velocity
+        value = rate*np.diff(velocity, prepend=0.) if acceleration else velocity
         result[:, :n] += body[i, 2:, None]*value
     return result
 
@@ -719,7 +749,7 @@ def response(forces, kernel):
     return result
 
 
-def propagation(model, point, far=False):
+def propagation(model, point, far=False, *, rate=RATE):
     """Retarded surface and aperture terms, one column per shell mode."""
     _, xyz, flux, _, *surface = model
     # A distant ray is referenced to a one-metre plane perpendicular
@@ -728,12 +758,12 @@ def propagation(model, point, far=False):
     radius = np.ones(len(xyz)) if far else distance
     # The adjacent velocity difference observes acceleration half a sample
     # behind the clock, so subtract that half-step from the travel time.
-    samples, gain = distance*RATE/C-.5, RHO/(4*np.pi*radius)
+    samples, gain = distance*rate/C-.5, RHO/(4*np.pi*radius)
     h = delays(samples, gain, flux)
     if surface:
         direction = point if far else (point-xyz)/distance[:, None]
         combined = surface[0].impulse(samples, gain, direction, 0. if far else 1/distance,
-                                      flux, delays, RATE)
+                                      flux, delays, rate)
         combined[:len(h)] += h
         h = combined
     return h
