@@ -1233,7 +1233,7 @@ const reverse = Uint16Array.from({ length: N }, (_, i) => {
   }
   return j;
 });
-function transform(data: Float32Array, sample: number) {
+function transform(data: Float32Array, sample: number, bins: number) {
   const re = new Float32Array(N),
     im = new Float32Array(N);
   for (let i = 0; i < N; i++) re[reverse[i]!] = (data[sample + i - N / 2] ?? 0) * windowing[i]!;
@@ -1257,8 +1257,8 @@ function transform(data: Float32Array, sample: number) {
     }
   }
   // 2 Pa FS, positive side ×2, Hann coherent gain 1/2.
-  for (let j = 0; j < N / 2; j++) re[j] = (Math.hypot(re[j]!, im[j]!) * 8) / N;
-  return re.slice(0, N / 2);
+  for (let j = 0; j < bins; j++) re[j] = (Math.hypot(re[j]!, im[j]!) * 8) / N;
+  return re.slice(0, bins);
 }
 const colours = [
   [9, 17, 27],
@@ -1303,6 +1303,8 @@ export function spectrogram(chart: HTMLCanvasElement, d: Readout, select: number
     height = h - b - 25;
   const Y = (hz: number) => b + (height * Math.log(hz / top)) / Math.log(bottom / top);
   const bin = N / audio.sampleRate;
+  // Both the 48 kHz raster and the guide read floor(position) and its right neighbour.
+  const bins = Math.min(N / 2, Math.floor(Math.max(lut[0]!, top * bin)) + 2);
   // Scroll the exact existing RGBA pixels on a continuous play or a
   // small seek. Only the incoming FFT columns need log interpolation.
   const step = centre - lastColumn,
@@ -1324,7 +1326,7 @@ export function spectrogram(chart: HTMLCanvasElement, d: Readout, select: number
     const j = centre + i - 150;
     let spectrum = bands.get(j);
     if (!spectrum) {
-      spectrum = transform(a, j * 384);
+      spectrum = transform(a, j * 384, bins);
       bands.set(j, spectrum);
     }
     for (let k = 0; k < 256; k++) {
@@ -1350,15 +1352,20 @@ export function spectrogram(chart: HTMLCanvasElement, d: Readout, select: number
   }
   line(c, x + width * 0.5, b, x + width * 0.5, b + height, white);
   const hz = select || freq(event.key);
-  const active = bands.get(centre)!;
+  const pos = hz * bin,
+    lo = Math.floor(pos);
+  let active = bands.get(centre)!;
+  // An out-of-chart selection can change while the centre stays cached.
+  if (lo + 1 >= active.length && active.length < N / 2) {
+    active = transform(a, centre * 384, N / 2);
+    bands.set(centre, active);
+  }
   let peak = Math.ceil(bottom * bin);
   for (let i = peak + 1; i <= top * bin; i++) if (active[i]! > active[peak]!) peak = i;
   const peakLabel = active[peak]! < 2e-5 ? "Silence" : "Peak " + Math.round(peak / bin) + " Hz";
   label(c, 4, 16, peakLabel, white, 12);
   // Use the same interpolation as the raster at the guide. A nominal
   // 440 Hz A must not be labelled as the neighbouring 445.3 Hz bin.
-  const pos = hz * bin,
-    lo = Math.floor(pos);
   const magnitude = active[lo]! + (pos - lo) * (active[lo + 1]! - active[lo]!);
   label(
     c,
