@@ -1,4 +1,4 @@
-import { magnitude, KEYS, HOLES, RATE } from "./engine";
+import { readGeometry, magnitude, KEYS, HOLES, RATE } from "./engine";
 import engineUrl from "./wind.wasm?url";
 
 // One isolated, unplayed column for the two experiments. No pulse
@@ -6,12 +6,16 @@ import engineUrl from "./wind.wasm?url";
 type ProbeEngine={
   memory:WebAssembly.Memory;
   wind_init(flags:number,distance:number):number;
+  wind_minimum_rest():number;
   wind_pulse(mask:number,start:boolean):number;
   wind_sources():number;
   wind_field():number;
 };
 type Load=(name:string)=>Promise<ArrayBuffer>;
-export type Data={files:Record<string,string>;flags:number;sealed:boolean;maps:string[]};
+export type Chunk={start:number;end:number;from:number;to:number;begin:number;stop:number;bursts:number[];
+  signals:Record<string,string>;probe:string;work:number[]};
+export type Data={files:Record<string,string>;flags:number;sealed:boolean;maps:string[];
+  touches:number[];peaks:Record<string,string>;chunks:Chunk[];observer:number[]|null};
 export const vent=1<<23;
 export const binHz=3*RATE/32768;
 export const mapWidth=201,mapHeight=86;
@@ -48,8 +52,8 @@ function decode(bytes:ArrayBuffer) {
   };
 }
 
-export async function laboratory(engineHash:string, load:Load, frames:number) {
-  const response=await fetch(engineUrl), bytes=await response.arrayBuffer();
+export async function laboratory(engineHash:string, load:Load, frames:number, ready:()=>void, url=engineUrl) {
+  const response=await fetch(url), bytes=await response.arrayBuffer();
   const hex=Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",bytes)),x=>x.toString(16).padStart(2,"0")).join("");
   if(hex!==engineHash)throw Error("Different column in the probe lab");
   const wasm=await WebAssembly.compile(bytes);
@@ -82,6 +86,7 @@ export async function laboratory(engineHash:string, load:Load, frames:number) {
         }
         return magnitude(response,false);
       })();
+      if(spectra.size>=28)spectra.delete(spectra.keys().next().value!);
       spectra.set(key,task);
     }
     return task;
@@ -106,8 +111,8 @@ export async function laboratory(engineHash:string, load:Load, frames:number) {
       if(latest!==id){
         latest=id;failure="";
         packet(id).then(result=>{
-          if(id===latest){chunk=id;data=result;}
-        }).catch(()=>{if(id===latest)failure="Pressure map unavailable";});
+          if(id===latest){chunk=id;data=result;ready();}
+        }).catch(()=>{if(id===latest){failure="Pressure map unavailable";ready();}});
       }
       return failure||"Reading source histories…";
     }
@@ -120,6 +125,14 @@ export async function laboratory(engineHash:string, load:Load, frames:number) {
     if(!p)throw Error("No wavefront");
     return new Float32Array(api.memory.buffer,p,2*mapWidth*mapHeight);
   }
-  return {field,responseFor};
+  function geometry(t:Data){
+    const api=new WebAssembly.Instance(wasm,{}).exports as unknown as ProbeEngine;
+    const profile=readGeometry(api,t.flags,t.observer?.length??0);
+    if(t.observer && !profile.layout.slice(-t.observer.length).every((x,i)=>x===t.observer![i]))
+      throw Error("Different gold observer in the solver");
+    engines.set(t.flags,api);
+    return profile;
+  }
+  return {field,responseFor,geometry};
 }
 export type Lab=Awaited<ReturnType<typeof laboratory>>;

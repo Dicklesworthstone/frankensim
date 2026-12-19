@@ -59,10 +59,37 @@ def check(folder):
     pair = read("salon").reshape(-1, 2)
     if np.array_equal(pair[:, 0], pair[:, 1]):
         raise ValueError("Collapsed microphone pair")
-    sealed = json.loads((folder/"take.json").read_text())["sealed"]
+    record = json.loads((folder/"take.json").read_text())
+    sealed = record["sealed"]
+    cut = record["flags"] >> 30
+    if cut:
+        # Check the sampled curvature against the card. The last retained
+        # point is 1 mm from the eliminated clamp with a reflected ghost.
+        tip = 10 + (int(layout[7])+24)*4 + 2
+        blade = layout[tip:tip+136*13].reshape(136, 13)
+        u = blade[:68:2, 2].astype(float)-fields[:, 333:367]
+        second = np.diff(np.pad(u, ((0, 0), (0, 1))), n=2, axis=1)
+        curvature = np.column_stack((second, 2*u[:, -1]))/1e-6
+        card = layout[-161:]
+        stress = abs(curvature)*blade[2:69:2, 4]*card[0]/2
+        assert 0 < stress.max() < card[2]
+        assert np.isfinite(card).all() and card[1] == 13600
+        print("Sampled peak bending stress (MPa)", stress.max()/1e6)
     for name, signal in [("broad", read("broad")), ("left", pair[:, 0]), ("right", pair[:, 1])]:
         if len(signal) != 3955200 or not np.max(abs(signal)) < 20 or not np.max(abs(signal[-4800:])) < 1e-5:
             raise ValueError("Invalid length, peak or tail")
+        if cut == 1:
+            # Original thickness. The score is deliberately unreachable.
+            assert 0 < np.max(abs(signal)) < .05 and np.std(signal) < .002
+            print(name, "uncut 14K near extinction")
+            continue
+        if cut == 2:
+            # Solid recut. The 22 s leap falls to the lower regime.
+            x = signal[22*48000:23*48000]
+            peak = np.argmax(abs(np.fft.rfft(x*np.hanning(48000))))
+            assert x.std() > .05 and 280 < peak < 330
+            print(name, "thin 14K lower register", peak)
+            continue
         if sealed:
             # Compare the emergent periods without requiring this instrument
             # to play the written part. The first note should be unaffected.

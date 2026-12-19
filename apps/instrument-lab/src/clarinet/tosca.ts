@@ -1,14 +1,15 @@
 import "./tosca.css";
-import { Engine, WIDTH, STRIDE, RATE, type Geometry } from "./engine";
+import alloyUrl from "./wind-alloy.wasm?url";
+import { WIDTH, STRIDE, RATE, type Geometry } from "./engine";
 import { stage } from "./toscaStage";
-import { fingers, laboratory, type Lab, type Data, vent } from "./toscaPhysics";
+import { fingers, laboratory, type Lab, type Data, type Chunk, vent } from "./toscaPhysics";
 import { airway, contactHistory, gauges, history, pitch, plot, resonances, soundscape, span, workPlot, workStart, type Frame } from "./toscaPlots";
 
 declare const __TOSCA__: {
   score:{frame:number;end:number;written:string;concert:string;attack:string}[];
-  frames:number;rate:number;width:number;interval:number;burst:number;starts:number[];takes:Data[];engineHash:string;
+  frames:number;rate:number;width:number;interval:number;burst:number;starts:number[];takes:Data[];engineHash:string;alloyHash:string;page:number;openingFrames:number;
 };
-const {score,frames,rate,width,interval,burst,starts,takes,engineHash}=__TOSCA__;
+const {score,frames,rate,width,interval,burst,starts,takes,engineHash,alloyHash,page,openingFrames}=__TOSCA__;
 const duration=frames/rate, rows=Math.ceil(frames/interval);
 const get=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 const seek=get<HTMLInputElement>("seek"), play=get<HTMLButtonElement>("play"), listener=get<HTMLSelectElement>("mic");
@@ -46,43 +47,99 @@ async function load(id:string){
   if(hex!==id)throw Error("Pressure data changed");
   return bytes;
 }
-async function read(t:Data,key:string,n:number){
-  const data=await load(t.files[key]!);
-  if(data.byteLength!==4*n)throw Error("Incomplete "+key);
-  return new Float32Array(data);
+// Current, upcoming and recently heard pages. The limits apply across
+// every material and microphone, including the moving receiver.
+function cache<T>(capacity:number) {
+  const entries=new Map<string,Promise<T>>();
+  return (key:string,create:()=>Promise<T>)=>{
+    let value=entries.get(key);
+    if(value)entries.delete(key);
+    else{
+      if(entries.size>=capacity)entries.delete(entries.keys().next().value!);
+      value=create().catch(e=>{if(entries.get(key)===value)entries.delete(key);throw e;});
+    }
+    entries.set(key,value);
+    return value;
+  };
 }
-async function probes(t:Data){
-  const [field,sweep,action]=await Promise.all([read(t,"field",(rows+starts.length*burst)*width),
-    read(t,"sweep",frames/STRIDE*3),read(t,"action",frames/STRIDE*5)]);
-  let log:ReturnType<typeof contactHistory>|undefined;
-  const contacts=()=>log??=contactHistory(action,sweep);
-  return {fields:Array.from({length:field.length/width},(_,k)=>field.subarray(k*width,(k+1)*width)),sweep,action,contacts};
+async function probeData(chunk:Chunk){
+  const input=await load(chunk.probe);
+  const stream=new Blob([input]).stream().pipeThrough(new DecompressionStream("deflate"));
+  const data=new Float32Array(await new Response(stream).arrayBuffer());
+  let cursor=0;
+  const next=(n:number)=>{
+    const array=data.subarray(cursor,cursor+n);
+    cursor+=n;
+    return array;
+  };
+  const fields:Float32Array[]=[];
+  for(let i=chunk.begin;i<chunk.stop;i++)fields[i]=next(width);
+  const count=(chunk.to-chunk.from)/STRIDE;
+  const action=next(count*5),sweep=next(count*3);
+  for(const m of chunk.bursts)for(let i=0;i<burst;i++)fields[rows+m*burst+i]=next(width);
+  if(cursor!==data.length)throw Error("Incomplete field page");
+  let log:Float64Array|undefined;
+  const work=()=>log??=contactHistory(action,sweep,chunk.work);
+  return {fields,action,sweep,work,from:chunk.from};
 }
-async function listen(t:Data,key:string){
+async function listen(c:Chunk,key:string){
   const names=key==="salon"?["left","right"]:key==="holes"?["broad","bell"]:[key];
-  const signals=await Promise.all(names.map(k=>read(t,k,frames)));
+  const signals=await Promise.all(names.map(async k=>new Float32Array(await load(c.signals[k]!))));
+  const length=c.end-c.start;
+  if(signals.some((p,i)=>p.length!==(names[i]==="right"?length:c.to-c.from)))
+    throw Error("Incomplete microphone page");
   if(key==="holes"){
     const bell=signals.pop()!;
-    for(let j=0;j<frames;j++)signals[0]![j]=signals[0]![j]!-bell[j]!;
+    for(let j=0;j<bell.length;j++)signals[0]![j]=signals[0]![j]!-bell[j]!;
   }
-  const audio=new AudioBuffer({length:frames,numberOfChannels:signals.length,sampleRate:rate});
+  const audio=new AudioBuffer({length,numberOfChannels:signals.length,sampleRate:rate});
   for(const [i,p] of signals.entries()){
-    const pcm=audio.getChannelData(i);
-    for(let j=0;j<frames;j++)pcm[j]=p[j]!/20;
+    const pcm=audio.getChannelData(i),base=i===0?c.start-c.from:0;
+    for(let j=0;j<length;j++)pcm[j]=p[j+base]!/20;
   }
   return {audio,signal:signals[0]!};
 }
-function cached<T>(fn:()=>Promise<T>){
-  let p:Promise<T>|undefined;
-  return ()=>p??=fn().catch(e=>{p=undefined;throw e;});
+const fields=cache<Awaited<ReturnType<typeof probeData>>>(5);
+const sounds=cache<Awaited<ReturnType<typeof listen>>>(5);
+const charts=cache<Float32Array>(36);
+const pageAt=(f:number)=>f<openingFrames?0:1+Math.floor(f/page);
+const numberAt=(seconds:number)=>pageAt(Math.min(frames-1,Math.max(0,Math.round(seconds*rate))));
+async function readPage(index:number,key:string,n:number){
+  const t=takes[index]!,chunk=t.chunks[n]!,peak=t.peaks[key]!;
+  const [probes,sound,chart]=await Promise.all([
+    fields(chunk.probe,()=>probeData(chunk)),
+    sounds(chunk.probe+key,()=>listen(chunk,key)),
+    charts(peak,async()=>new Float32Array(await load(peak)))]);
+  return {index,key,n,chunk,probes,sound,chart};
 }
-const library=takes.map(t=>({fields:cached(()=>probes(t)),room:cached(()=>listen(t,"salon"))}));
-let readings:Awaited<ReturnType<typeof probes>>, heard:Awaited<ReturnType<typeof listen>>;
+type Page=Awaited<ReturnType<typeof readPage>>;
+let active:Page,readings:Page["probes"],heard:Page["sound"];
+function mount(data:Page){
+  active=data;readings=data.probes;heard=data.sound;
+  invalidate();
+}
+const models=cache<{profile:Geometry;lab:Lab}>(6);
+let regular:Promise<Lab>,metal:Promise<Lab>|undefined;
+function modelFor(t:Data){
+  return models(String(t.flags),async()=>{
+    const lab=await (t.observer?(metal??=laboratory(alloyHash,load,frames,invalidate,alloyUrl)):regular);
+    const profile=lab.geometry(t);
+    const digest=await crypto.subtle.digest("SHA-256",profile.layout.slice().buffer);
+    const shape=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
+    if(t.files.layout!==shape)throw Error("Geometry does not match the performance");
+    return {lab,profile};
+  });
+}
 let scene:Awaited<ReturnType<typeof stage>>|undefined, lab:Lab, profile:Geometry;
 let ctx:AudioContext|undefined,voice:AudioBufferSourceNode|undefined;
-let paused=0,origin=0,slowStart=0,frozen=false,held=false,pending=0,again=false;
+let paused=0,slowStart=0,frozen=false,held=false,pending=0,again=false;
 let air=0,mic="salon",view="body", detail="full", selectedHole=23,station=50,labels=true,part="sum";
 let point={x:.38,y:.5},dirty=true;
+let scheduled=false;
+function wake(){
+  if(!scheduled){scheduled=true;requestAnimationFrame(tick);}
+}
+function invalidate(){dirty=true;wake();}
 const phrases=[0,10.58,17.95,30.9,38.2,45.9,54.5,63,72.15,duration];
 const phraseNames=["Dolcissimo","Sostenendo","Ascent","Return","Crescendo","Stentate","Piano","Con slancio","Rallentando"];
 const phraseAt=(s:number)=>Math.min(phrases.length-2,phrases.filter(v=>v<=s).length-1);
@@ -92,68 +149,117 @@ let average=1;
 let watchFrom=-1,watchClock=0;
 function watch(on:boolean){
   watchFrom=on?currentProbe():-1;
-  watchClock=performance.now();
+  watchClock=performance.now();wake();
   const b=get("watch");
   if(b){b.textContent=on?"Freeze":"Follow 1/200×";press(b,on);}
 }
+type Segment={data:Page;node:AudioBufferSourceNode;time:number;at:number;until:number};
+let live:Segment|undefined,queued:Segment|undefined,stopTime:number|undefined;
 function now(){
-  if(!voice)return paused;
-  const t=(ctx!.currentTime-origin)*speed;
-  return again && t>=loopEnd?loopStart+(t-loopStart)%(loopEnd-loopStart):Math.min(duration,t);
+  if(!live||!ctx)return paused;
+  const s=queued && ctx.currentTime>=queued.time?queued:live;
+  return Math.min(s.until,s.at+Math.max(0,ctx.currentTime-s.time)*speed);
+}
+function disconnect(s:Segment|undefined){
+  if(!s)return;
+  s.node.onended=null;s.node.stop();s.node.disconnect();
 }
 function pause(){
   watch(false);
   paused=now();
-  if(voice){voice.onended=null;voice.stop();voice.disconnect();voice=undefined;}
+  disconnect(live);disconnect(queued);
+  live=queued=voice=undefined;
   play.setAttribute("aria-label","Play");
   play.querySelector("path")!.setAttribute("d","M6 3L21 12L6 21Z");
-  dirty=true;
+  invalidate();
 }
-function start(stopAt?:number){
+function segment(data:Page,at:number,time:number){
+  const node=ctx!.createBufferSource();
+  const until=Math.min(data.chunk.end/rate,stopTime??(again?loopEnd:duration));
+  node.buffer=data.sound.audio;
+  node.playbackRate.value=speed;
+  node.connect(ctx!.destination);
+  const s:Segment={data,node,time,at,until};
+  node.onended=()=>{
+    if(live!==s)return;
+    node.disconnect();
+    if(queued){
+      live=queued;queued=undefined;voice=live.node;
+      mount(live.data);prepare(live);
+    }else{
+      const next=following(s);
+      pause();
+      paused=stopTime?3.72:s.until;
+      if(next!==undefined)void move(next,true);
+    }
+  };
+  // Schedule against the audio clock. A late fetch pauses at the seam
+  // and resumes at the first unheard sample. Never skip over a slow page.
+  const offset=(Math.round(at*rate)-data.chunk.start)/rate;
+  if(Math.round(until*rate)===data.chunk.end)node.start(time,offset);
+  else node.start(time,offset,(Math.round(until*rate)-Math.round(at*rate))/rate);
+  return s;
+}
+function following(s:Segment){
+  if(stopTime && s.until===stopTime)return;
+  if(!stopTime && again && s.until===loopEnd)return loopStart;
+  if(s.until<duration)return s.until;
+}
+function prepare(s:Segment){
+  const next=following(s);
+  if(next===undefined)return;
+  const end=(Math.round(s.time*rate)+Math.round((s.until-s.at)*rate/speed))/rate;
+  void readPage(air,mic,numberAt(next)).then(data=>{
+    if(live===s && ctx!.currentTime<end)queued=segment(data,next,end);
+  }).catch(e=>{if(live===s)tell("Next passage unavailable. "+String(e));});
+}
+function start(stopAt?:number,when?:number){
   if(!ctx||!heard)return;
   watch(false);
-  frame?.dispatchEvent(new Event("studio-play"));
   if(paused>=duration)paused=0;
-  voice=ctx.createBufferSource();
-  voice.buffer=heard.audio;
+  if(active.n!==numberAt(paused)){void move(paused,true);return;}
+  frame?.dispatchEvent(new Event("studio-play"));
   if(again && !stopAt){
     const i=phraseAt(paused);
     loopStart=phrases[i]!;loopEnd=phrases[i+1]!;
-    voice.loop=true;voice.loopStart=loopStart;voice.loopEnd=loopEnd;
   }
-  voice.playbackRate.value=speed;
-  voice.connect(ctx.destination);origin=ctx.currentTime-paused/speed;
-  voice.onended=()=>{pause();paused=stopAt?3.72:duration;};
-  if(stopAt)voice.start(0,paused,stopAt-paused);
-  else voice.start(0,paused);
+  stopTime=stopAt;
+  paused=Math.round(paused*rate)/rate;
+  // One 1/128-second tick is exactly representable in binary and
+  // contains exactly 375 frames at 48 kHz. Keep integer page joins
+  // out of the browser's fractional-delay interpolation path.
+  live=segment(active,paused,when??(Math.ceil(ctx.currentTime*128)+1)/128);
+  voice=live.node;
+  prepare(live);wake();
   play.setAttribute("aria-label","Pause");
   play.querySelector("path")!.setAttribute("d","M5 4H10V20H5ZM14 4H19V20H14Z");
 }
 function microscope(on:boolean){
   if(on && !readings)return;
-  if(on)manual();
   if(on){
-    pause();
-    paused=starts[moment.selectedIndex]!/rate;
-    phase.valueAsNumber=0;slowStart=performance.now();
+    manual();
+    const t=starts[moment.selectedIndex]!/rate;
+    frozen=held=false;hold.textContent="Freeze";
+    void move(t,false,true);
+    return;
   }
-  frozen=on;held=false;hold.textContent="Freeze";
-  press(slow,on);hold.hidden=phase.hidden=!on;
-  slow.textContent=on?"Return to score":"Slow motion";
-  if(!on)get("info").textContent="Follow 30 milliseconds of the performance at 1/200 speed, in silence.";
-  dirty=true;
+  frozen=held=false;hold.textContent="Freeze";
+  press(slow,false);hold.hidden=phase.hidden=true;
+  slow.textContent="Slow motion";
+  get("info").textContent="Follow 30 milliseconds of the performance at 1/200 speed, in silence.";
+  invalidate();
 }
 function jump(t:number){
-  const playing=!!voice;
-  pause();microscope(false);paused=Math.min(duration,Math.max(0,t));
-  if(playing && paused<duration)start();
+  const playing=!!voice||resumeSeek;
+  microscope(false);
+  void move(Math.min(duration,Math.max(0,t)),playing);
 }
 function unlock(){
   ctx??=new AudioContext({sampleRate:rate});
   void ctx.resume().catch(()=>{pause();tell("Audio was blocked. Press play to retry.");});
 }
 play.onclick=()=>{
-  if(voice){pause();return;}
+  if(voice||resumeSeek){resumeSeek=false;pause();return;}
   microscope(false);unlock();start();
 };
 seek.oninput=()=>jump(seek.valueAsNumber);
@@ -170,17 +276,21 @@ get("loop").onclick=()=>{
   manual();
   const playing=!!voice;pause();again=!again;press(get("loop"),again);if(playing)start();
 };
-frame?.addEventListener("studio-pause",pause);
-if(frame)new IntersectionObserver(([entry])=>{if(!entry?.isIntersecting)pause();}).observe(get("play").closest("main")!);
-document.addEventListener("visibilitychange",()=>{if(document.hidden)pause();});
-window.addEventListener("pagehide",pause);
+frame?.addEventListener("studio-pause",suspend);
+function suspend(){
+  resumeSeek=false;pause();
+  if(frozen&&!held){held=true;hold.textContent="Resume";}
+}
+new IntersectionObserver(([entry])=>{if(!entry?.isIntersecting)suspend();}).observe(get("play").closest("main")!);
+document.addEventListener("visibilitychange",()=>{if(document.hidden)suspend();});
+window.addEventListener("pagehide",suspend);
 starts.forEach((f,i)=>moment.add(new Option(moments[i]+" · "+(f/rate).toFixed(2)+" s")));
 moment.onchange=()=>microscope(true);
 slow.onclick=()=>microscope(!frozen);
-phase.oninput=()=>{held=true;hold.textContent="Resume";dirty=true;};
+phase.oninput=()=>{held=true;hold.textContent="Resume";invalidate();};
 hold.onclick=()=>{
   held=!held;hold.textContent=held?"Resume":"Freeze";
-  slowStart=performance.now()-phase.valueAsNumber/.03;
+  slowStart=performance.now()-phase.valueAsNumber/.03;wake();
 };
 function button(parent:string,label:string,click:()=>void){
   const b=document.createElement("button");
@@ -192,26 +302,111 @@ const phrasesUI=phraseNames.map((name,i)=>{
   const id=document.createElement("b");id.textContent=String(i+1).padStart(2,"0");b.prepend(id);return b;
 });
 
-async function choose(index:number,position:string,audition=false){
-  const ticket=++pending, entry=library[index]!;
-  tell("Loading the new listener and probes…");
+const buttonGold=get<HTMLButtonElement>("gold");
+const alloyNames=["Hollow","Uncut","Thin solid"];
+let previous=0,resumeSeek=false;
+function status(){
+  tell(air>=3?"14K gold · "+alloyNames[air-3]+" reed":air===2?"Vent sealed · warm air · the score stays unchanged":mic==="moving"?"MIPCAT trajectory · direct sound":mic==="salon"?"Stereo · 18 cm pair":"Direct sound · mono");
+}
+function pendingState(value:boolean){
+  buttonGold.setAttribute("aria-busy",String(value));
+  if(value)tell("Loading performance…");
+}
+function failed(ticket:number,e:unknown){
+  if(ticket!==pending)return;
+  pendingState(false);resumeSeek=false;
+  listener.value=mic;tell("Cannot verify this performance. "+String(e));
+}
+async function move(t:number,playing:boolean,inspect=false){
+  if(!active)return;
+  const ticket=++pending,n=numberAt(t);
+  pause();
+  resumeSeek=playing;
   try{
-    const [next,sound]=await Promise.all([entry.fields(),position==="salon"?entry.room():listen(takes[index]!,position)]);
+    if(n!==active.n){
+      pendingState(true);
+      const page=await readPage(air,mic,n);
+      if(ticket!==pending)return;
+      mount(page);
+    }
+    pendingState(false);status();
+    paused=t;invalidate();
+    if(inspect){
+      frozen=true;
+      phase.valueAsNumber=0;slowStart=performance.now();
+      press(slow,true);hold.hidden=phase.hidden=false;slow.textContent="Return to score";
+    }else if(resumeSeek && paused<duration)start();
+    resumeSeek=false;
+  }catch(e){failed(ticket,e);}
+}
+async function choose(index:number,position:string,audition=false){
+  const ticket=++pending,take=takes[index]!;
+  pendingState(true);
+  try{
+    // Leave the current voice running during a cold switch. If the
+    // listener crossed a page seam, commit only the page now in earshot.
+    const at=()=>numberAt(audition?2.1:now());
+    let [data,model]=await Promise.all([readPage(index,position,at()),modelFor(take)]);
+    while(ticket===pending && data.n!==at())data=await readPage(index,position,at());
     if(ticket!==pending)return;
-    const playing=!!voice;pause();
-    readings=next;heard=sound;air=index;mic=position;listener.value=mic;
-    press(experiment,air===2);
-    if(air===2)manual();
-    guide.disabled=air===2;
+    const playing=!!voice || resumeSeek;
+    resumeSeek=false;
+    let when:number|undefined;
+    if(live && ctx && !audition){
+      const at=(Math.ceil(ctx.currentTime*128)+1)/128;
+      const prior=queued && ctx.currentTime>=queued.time?queued:live;
+      const next=prior.at+Math.max(0,at-prior.time)*speed;
+      if(next<prior.until && numberAt(next)===data.n){
+        // Change sources on one audio frame. Both buffers retain the
+        // same Pa scale. Stop the old one only as the new one starts.
+        when=at;
+        paused=next;
+        for(const part of [live,queued])if(part){
+          part.node.onended=()=>part.node.disconnect();
+          part.node.stop(at);
+        }
+        live=queued=voice=undefined;
+      }else pause();
+    }else if(voice)pause();
+    if(index>=3 && air<3)previous=air;
+    if(profile!==model.profile && (air>=3||index>=3))scene?.material(model.profile,index>=3);
+    profile=model.profile;lab=model.lab;
+    mount(data);air=index;mic=position;listener.value=mic;
+    press(experiment,air===2);press(buttonGold,air>=3);
+    get("alloy").hidden=get("compareCuts").hidden=air<3;
+    buttonGold.querySelector("b")!.textContent=air>=3?"Return to the original clarinet":"What if the entire clarinet were made of 14K gold?";
+    document.querySelectorAll<HTMLElement>("[data-cut]").forEach(b=>press(b,air===Number(b.dataset.cut)));
+    if(take.observer)describeGold(take.observer);
+    if(air===2 || air>3)manual();
+    guide.disabled=air===2 || air>3;
     experiment.querySelector("b")!.textContent=air===2?"Open the register vent again":"What if the vent stayed shut?";
     document.querySelectorAll<HTMLElement>("[data-air]").forEach(b=>press(b,air===Number(b.dataset.air)));
-    tell(air===2?"Vent sealed · warm air · the score stays unchanged":mic==="moving"?"MIPCAT trajectory · direct sound":mic==="salon"?"Stereo · 18 cm pair":"Direct sound · mono");
-    play.disabled=slow.disabled=moment.disabled=experiment.disabled=false;
+    pendingState(false);status();
+    play.disabled=slow.disabled=moment.disabled=experiment.disabled=buttonGold.disabled=false;
     if(audition && view==="response"){
       microscope(false);paused=2.1;point.x=-1;start(4.21);
-    }else if(playing)start();
-    dirty=true;paint();
-  }catch(e){if(ticket===pending){listener.value=mic;tell("Cannot verify this performance. "+String(e));}}
+    }else if(playing)start(undefined,when);
+    invalidate();paint();
+  }catch(e){failed(ticket,e);}
+}
+buttonGold.onclick=()=>void choose(air>=3?previous:3,mic);
+document.querySelectorAll<HTMLButtonElement>("[data-cut]").forEach(b=>b.onclick=()=>void choose(Number(b.dataset.cut),mic));
+get("compare").onclick=()=>{
+  manual();microscope(false);
+  if(again){again=false;press(get("loop"),false);}
+  unlock();void move(18,true);
+};
+function describeGold(card:number[]){
+  const cut=air-3;
+  get("cutDescription").textContent=[
+    "Thin gold skins and ribs keep the high A singing. The hollow reed matches the original stiffness with just 0.52 g in motion.",
+    "Nearly 15 times as stiff. Even at a 425 µm minimum gap you hear little more than air. Keep the volume fixed when switching back.",
+    "Thinning restores the original stiffness, but the reed still weighs 4.9 times as much. The high A drops from about 870 to 306 Hz."
+  ][cut]!;
+  get("bladeMass").textContent=(card[7]!*1000).toFixed(2)+" g";
+  get("freeMode").textContent=Math.round(card[6]!)+" Hz";
+  get("gauge").textContent=(profile.blade[0]!.thickness[0]!*1e6).toFixed(1)+" µm";
+  get("cross").className="cut"+cut;
 }
 listener.onchange=()=>void choose(air,listener.value);
 experiment.onclick=()=>void choose(air===2?0:2,mic);
@@ -293,7 +488,7 @@ function currentProbe(){
 }
 function touch(direction:number){
   if(!readings)return;
-  const {touches}=readings.contacts();
+  const {touches}=takes[air]!;
   if(!touches.length)return;
   const k=currentProbe();
   const i=direction>0?touches.find(t=>t>k)??touches[0]!:touches.filter(t=>t<k).at(-1)??touches.at(-1)!;
@@ -306,13 +501,13 @@ function updateTools(){
     const stop=button("tools","Pause guide",()=>{if(voice)pause();else{unlock();start();}});
     stop.id="pauseGuide";return;}
   const option=(name:string,selected:boolean,fn:()=>void)=>{
-    const b=button("tools",name,()=>{fn();updateTools();dirty=true;});
+    const b=button("tools",name,()=>{fn();updateTools();invalidate();});
     press(b,selected);
   };
   const slider=(name:string,max:number,at:number,update:(n:number)=>void)=>{
     const l=document.createElement("label"),s=document.createElement("input");
     l.textContent=name;s.type="range";s.min="0";s.max=String(max);s.valueAsNumber=at;
-    s.oninput=()=>{update(s.valueAsNumber);dirty=true;configure();};
+    s.oninput=()=>{update(s.valueAsNumber);invalidate();configure();};
     l.append(s);tools.append(l);
   };
   if(view==="body")for(const [id,title] of [["full","Full instrument"],["head","Mouthpiece"],["bell","Bell"]] as const)
@@ -324,7 +519,7 @@ function updateTools(){
       list.add(new Option((j===23?"Register vent":"Hole "+(j+1))+" · Ø "+(2000*hole.radius).toFixed(1)+" mm",String(j)));
     }
     list.value=String(selectedHole);
-    list.onchange=()=>{selectedHole=Number(list.value);dirty=true;configure();};
+    list.onchange=()=>{selectedHole=Number(list.value);invalidate();configure();};
     tools.append(list);
   }
   if(view==="section")slider("Pressure tap",152,station,n=>station=n);
@@ -335,7 +530,7 @@ function updateTools(){
   if(view==="response"){
     button("tools","▶ Play the leap",()=>{unlock();void choose(0,mic,true);});
     button("tools","▶ Play it sealed",()=>{unlock();void choose(2,mic,true);});
-    button("tools","Follow pitch",()=>{point.x=-1;dirty=true;});
+    button("tools","Follow pitch",()=>{point.x=-1;invalidate();});
   }
   if(view==="work"){
     button("tools","‹ Touch",()=>void touch(-1));
@@ -364,7 +559,7 @@ function configure(){scene?.select(view,selectedHole,station,detail,labels);}
 function select(id:string){
   if(!profile)return;
   watch(false);
-  view=id;dirty=true;point={x:view==="response"?-1:.5,y:.42};
+  view=id;invalidate();point={x:view==="response"?-1:.5,y:.42};
   const i=views.indexOf(view),[title,text,,hint]=chapters[i]!;
   document.querySelectorAll<HTMLElement>("[data-view]").forEach(b=>press(b,b.dataset.view===view));
   for(const k of ["viewport","map"])get(k).hidden=i>=5;
@@ -389,30 +584,39 @@ const chapterUI=chapters.map(([title,text,t],i)=>{
   return b;
 });
 get("lab").onpointerdown=get("lab").onpointermove=e=>{
-  const r=get("lab").getBoundingClientRect();point={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height};dirty=true;
+  const r=get("lab").getBoundingClientRect();point={x:(e.clientX-r.left)/r.width,y:(e.clientY-r.top)/r.height};invalidate();
   if(view==="work" && e.type==="pointerdown" && readings){
     const idx=Math.round((e.clientX-r.left-18)*(span-1)/(r.width-36));
     inspectProbe(workStart(currentProbe(),frames/STRIDE)+Math.max(0,Math.min(span-1,idx)));
   }
 };
+const traceLayer=document.createElement("canvas");
 let envelope=new Float32Array(0), previousSignal:Float32Array|undefined;
 function timeline(f:number){
   const {w,h,g}=plot("roll");
   const n=Math.ceil(w);
-  if(previousSignal!==heard.signal||envelope.length!==n){
-    previousSignal=heard.signal;envelope=new Float32Array(n);
+  const d=g.getTransform().a;
+  if(previousSignal!==active.chart||envelope.length!==n||traceLayer.height!==g.canvas.height||traceLayer.width!==g.canvas.width){
+    previousSignal=active.chart;envelope=new Float32Array(n);
     for(let i=0;i<n;i++){
       let peak=0;
-      for(let j=Math.floor(i*frames/n);j<Math.floor((i+1)*frames/n);j++)peak=Math.max(peak,Math.abs(heard.signal[j]!));
+      for(let j=Math.floor(i*active.chart.length/n);j<Math.ceil((i+1)*active.chart.length/n);j++)peak=Math.max(peak,active.chart[j]!);
       envelope[i]=peak;
     }
+    traceLayer.width=g.canvas.width;traceLayer.height=g.canvas.height;
+    const ctx=traceLayer.getContext("2d")!;
+    ctx.scale(d,d);
+    for(let i=0;i<n;i++){
+      const a=Math.min(1,envelope[i]!/3)*h*.22;
+      ctx.fillStyle="#9b8279";
+      ctx.fillRect(i,.23*h-a,.9,Math.max(.6,2*a));
+      ctx.fillStyle="#ffc97c";
+      ctx.fillRect(i,.73*h-a,.9,Math.max(.6,2*a));
+    }
   }
-  const x=w*f/frames;
-  for(let i=0;i<n;i++){
-    const a=Math.min(1,envelope[i]!/3)*h*.22;
-    g.fillStyle=i<x?"#ffc97c":"#9b8279";
-    g.fillRect(i,.23*h-a,.9,Math.max(.6,2*a));
-  }
+  const x=w*f/frames,split=Math.round(x*d),end=traceLayer.width,y=Math.floor(traceLayer.height/2);
+  if(split>0)g.drawImage(traceLayer,0,y,split,y,0,0,split/d,y/d);
+  if(split<end)g.drawImage(traceLayer,split,0,end-split,y,split/d,0,(end-split)/d,y/d);
   for(const t of phrases){g.fillStyle="#f4d9ad26";g.fillRect(w*t/duration,0,1,h);}
   let current="—",written="";
   for(const note of score){
@@ -432,7 +636,7 @@ function timeline(f:number){
       const strip=get("phrases");
       strip.scrollLeft+=b.getBoundingClientRect().left-strip.getBoundingClientRect().left-(strip.clientWidth-b.clientWidth)/2;
     }
-    b.setAttribute("aria-current",String(i===j));
+    if(b.getAttribute('aria-current')!==String(i===j))b.setAttribute('aria-current',String(i===j));
   });
 }
 
@@ -446,6 +650,16 @@ function paint(){
   }
   const m=moment.selectedIndex;
   const at=Math.min(frames-1,Math.max(0,Math.round(now()*rate)));
+  const n=pageAt(at);
+  if(n!==active.n && !frozen){
+    if(queued?.data.n===n)mount(queued.data);
+    else if(live?.data.n===n)mount(live.data);
+    else if(watchFrom>=0){
+      const j=watchFrom;watch(false);
+      void move(at/rate,false).then(()=>{if(view==="work" && j>=0 && numberAt(now())===active.n)watch(true);});
+      return;
+    }else return;
+  }
   if(guided)direct(at/rate);
   const offset=held?phase.valueAsNumber:Math.floor((performance.now()-slowStart)*.03)%burst;
   const display=view==="wave"?Math.floor(at/4000)*4000:at;
@@ -470,14 +684,20 @@ function paint(){
   const freq=pitch(b);
   get("actual").textContent=freq?Math.round(freq)+" Hz · bore":"";
   gauges(b);
-  if(view==="work")workPlot(b,readings.contacts().work,average);
+  if(air>=3){
+    const card=takes[air]!.observer!;
+    let displacement=0;
+    for(let i=0;i<153;i++)displacement=Math.max(displacement,Math.abs(row[13+i]!*card[i+8]!));
+    get("wall").textContent=(displacement*1e12).toFixed(1)+" pm";
+  }
+  if(view==="work")workPlot(b,readings.work(),average);
   if(view==="spectrum")history(b,point);
   if(view==="player")airway(b,point);
   if(view==="wave"){
     const bucket=frozen?f:Math.floor(f/4000)*4000;
     if(priorPlane!==bucket||changed){
       if(soundscape(b,lab,part,point))priorPlane=bucket;
-      else {priorPlane=-1;dirty=true;}
+      else priorPlane=-1;
     }
   }
   if(view==="response"){
@@ -485,40 +705,41 @@ function paint(){
     if(key!==scan){
       scan=key;curves=undefined;
       if(mask!==undefined)void Promise.all([mask&~vent,mask|vent].map(word=>lab.responseFor(b.take.flags,word)))
-        .then(s=>{if(scan===key){curves=s;dirty=true;}})
+        .then(s=>{if(scan===key){curves=s;invalidate();}})
         .catch(e=>tell("Bore scan unavailable. "+String(e)));
     }
     resonances(b,curves,point);
   }
 }
-function tick(){paint();requestAnimationFrame(tick);}
+function tick(){
+  scheduled=false;paint();
+  if(voice || (frozen&&!held) || watchFrom>=0)wake();
+}
 async function open(){
   if(rate!==RATE||width!==WIDTH)throw Error("Unexpected probe layout");
-  const first=Promise.all([library[0]!.fields(),library[0]!.room()]);
+  regular=laboratory(engineHash,load,frames,invalidate);
+  const first=readPage(0,"salon",0);
   void first.catch(()=>{});
-  const player=await Engine.load();
-  profile=player.configure({flags:takes[0]!.flags,opening:.0004,pressure:0,follow:false});
-  const digest=await crypto.subtle.digest("SHA-256",profile.layout.slice().buffer);
-  const shape=Array.from(new Uint8Array(digest),x=>x.toString(16).padStart(2,"0")).join("");
-  if(!takes.every(t=>t.files.layout===shape))throw Error("Geometry does not match the performance");
-  lab=await laboratory(engineHash,load,frames);
+  const model=await modelFor(takes[0]!);
+  profile=model.profile;lab=model.lab;
   select("body");
-  const opening=stage(profile).then(async result=>{
-    scene=result;configure();
-    const preview=await library[0]!.fields();
-    if(view==="body" && !readings)await result.draw(preview.fields[0]!);
+  const opening=stage(profile,wake).then(async result=>{
+    scene=result;configure();wake();
+    if(air>=3)scene.material(profile,true);
+    const preview=await first;
+    if(view==="body" && !readings)await result.draw(preview.probes.fields[0]!);
   }).catch(e=>{
     get("renderer").textContent="3D unavailable · audio and probes only";console.error(e);
   });
-  const resize=new ResizeObserver(()=>{dirty=true;});
+  const resize=new ResizeObserver(()=>{invalidate();});
   resize.observe(get("roll"));resize.observe(get("lab"));resize.observe(get("sensor0"));
-  tick();
+  wake();
   await first;
-  // Give the stage a head start through shader compilation. Sound and
-  // the other studies should still open on a stalled graphics driver.
-  await Promise.race([opening,new Promise(resolve=>setTimeout(resolve,2800))]);
+  // Do not block listening on shader compilation.
+  await Promise.race([opening,new Promise(resolve=>setTimeout(resolve,200))]);
   await choose(0,"salon");
-  // Load the other solves on demand, keeping the current one audible
-  // and its probes in place until the replacement has passed its hashes.
+  // The metal shader uses the same pipeline. Compile the solver and
+  // read the alternate geometry only after the opening becomes usable.
+  void opening.then(()=>modelFor(takes[3]!)).catch(()=>{metal=undefined;});
 }
 void open().catch(e=>tell("Unable to open the performance. "+String(e)));

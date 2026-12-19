@@ -82,6 +82,7 @@ pub(crate) struct Beam {
     pub lip_start: f64,
     pub lip_end: f64,
     dt: f64,
+    eta: f64,
     k: Bands,
     mass: Row,
     fluid: Row,
@@ -116,6 +117,9 @@ impl Beam {
             // lip use their 1D text dimensions, not Fig. 1's arrow.
             Cut::Forestone => (5.5e9, 1140.),
         };
+        let (young, density) = blade
+            .alloy
+            .map_or((young, density), |g| (g.young, g.density));
         let synthetic = blade.cut == Cut::Forestone;
         let (mut start_lip, mut end_lip, stiffness) = if synthetic {
             (0.009, 0.014, 1.7e5)
@@ -139,6 +143,7 @@ impl Beam {
             lip_start: start_lip,
             lip_end: end_lip,
             dt,
+            eta: ETA,
             k: Bands {
                 main: ZERO,
                 near: ZERO,
@@ -182,7 +187,11 @@ impl Beam {
             b.area += active * b.phi[i];
             b.tongue += b.patch[i] * b.phi[i];
             b.mass[i] = density * blade.section(center)[0] * step;
-            b.fluid[i] = b.mass[i]
+            // Keep external drag per wetted length when the solid changes.
+            let wet = blade.alloy.map_or(b.mass[i], |g| {
+                b.mass[i] * 1140. / (density * g.gauge * g.area)
+            });
+            b.fluid[i] = wet
                 * if synthetic {
                     4000.
                 } else {
@@ -204,6 +213,11 @@ impl Beam {
                 b.k.near[i - 1] -= 2. * k;
                 b.k.far[i - 1] += k;
             }
+        }
+        if let Some(g) = blade.alloy {
+            // Kelvin–Voigt loss equals the card value at this blade's
+            // first free bending mode. No bore or score frequency here.
+            b.eta = g.loss / b.free_omega();
         }
         // Continue from the open end of the static response. When a new
         // contact acts as a pivot the tip can lift as the lip presses.
@@ -229,6 +243,22 @@ impl Beam {
         b.equilibrium = b.statics(None, 0.)?.0;
         b.touching = std::array::from_fn(|i| b.equilibrium[i] > b.facing[i]);
         Some(b)
+    }
+
+    pub(super) fn blade_mass(&self) -> f64 {
+        self.mass.iter().sum()
+    }
+
+    pub(super) fn free_omega(&self) -> f64 {
+        let mut u = [1.; N];
+        let mut omega_sq = 0.;
+        for _ in 0..16 {
+            let mu = std::array::from_fn(|i| self.mass[i] * u[i]);
+            let (v, _) = self.k.solve(mu, ZERO);
+            omega_sq = v[TIP].recip();
+            u = v.map(|x| x * omega_sq);
+        }
+        omega_sq.sqrt()
     }
 
     fn lip_position(&self, gap: f64) -> f64 {
@@ -293,9 +323,9 @@ impl Beam {
             mass += m * self.phi[i] * self.phi[i];
             let gap0 = self.facing[i] - self.equilibrium[i];
             gaps[i] = gap0 - self.y[i];
-            matrix.main[i] = m / h + c + (h + ETA) * self.k.main[i] + h * self.lip[i];
-            matrix.near[i] *= h + ETA;
-            matrix.far[i] *= h + ETA;
+            matrix.main[i] = m / h + c + (h + self.eta) * self.k.main[i] + h * self.lip[i];
+            matrix.near[i] *= h + self.eta;
+            matrix.far[i] *= h + self.eta;
             // Variables relative to the static equilibrium give exact
             // numerical silence even in the presence of a large preload.
             rhs[i] = m / h * self.speed[i] - elastic[i]
@@ -368,8 +398,8 @@ impl Beam {
                     self.lip[i] * (self.thickness[i] + self.lip_origin + lip - position);
                 out.spring +=
                     shape * (elastic[i] + h * kv[i] + self.lip[i] * (self.y[i] + h * mid[i] - lip));
-                out.damping +=
-                    shape * ((self.fluid[i] + self.patch[i] * load.drag) * mid[i] + ETA * kv[i]);
+                out.damping += shape
+                    * ((self.fluid[i] + self.patch[i] * load.drag) * mid[i] + self.eta * kv[i]);
                 self.gap[i] = gaps[i] - h * mid[i];
                 self.reaction[i] = self.seat[i] * (self.dt * mid[i] - gaps[i]).max(0.);
                 out.contact += shape
@@ -398,15 +428,7 @@ fn free_reed_resonance() {
         let mut profile = crate::profile::ORIGINAL.lower(false);
         profile.blade.select_cut(cut);
         let b = Beam::new(&profile, crate::DT, None).unwrap();
-        let mut u = [1.; N];
-        let mut omega_sq = 0.;
-        for _ in 0..16 {
-            let mu = std::array::from_fn(|i| b.mass[i] * u[i]);
-            let (v, _) = b.k.solve(mu, ZERO);
-            omega_sq = v[TIP].recip();
-            u = v.map(|x| x * omega_sq);
-        }
-        let hz = omega_sq.sqrt() / std::f64::consts::TAU;
+        let hz = b.free_omega() / std::f64::consts::TAU;
         assert!((hz - target).abs() < 1., "{hz} Hz");
     }
 }

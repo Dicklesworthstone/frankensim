@@ -182,3 +182,102 @@ h3{color:#f8eddc;font-weight:500}
  #chapters button{padding:11px;font-size:12px}
  #chapters b{font-size:18px}
 }
+/* The material switch is raised and struck like the assay mark. */
+.experiments,#gold,.cuts,.sectionDrawing,#alloy{display:flex;align-items:center;gap:11px}
+.experiments{justify-content:flex-end}
+#gold{position:relative;isolation:isolate;text-align:left;color:#351e0c;
+ background:linear-gradient(115deg,#b57427,#ffe699 16%,#e7b25b 36%,#f9d88d 62%,#fff1bc 74%,#c58636 94%,#fbd380);
+ border:1px solid #f9d890;box-shadow:inset 0 0 0 2px #98551277,inset 0 0 0 3px #ffe9b5,0 6px 23px #03010450;
+ padding:9px 15px;max-width:342px;min-height:73px}
+#gold::before{content:"";position:absolute;inset:3px;border-radius:5px;pointer-events:none;z-index:-1;
+ background:repeating-linear-gradient(6deg,#63390508 0 1px,#ffffff0a 1px 2px)}
+#gold:hover{filter:brightness(1.09)}
+#gold[aria-pressed=true]{background:linear-gradient(125deg,#593514,#211819 60%,#493015);color:#ffde95;box-shadow:inset 0 0 0 3px #271907}
+#gold small{display:block;font-weight:650;color:inherit;font-size:10px;margin-bottom:3px}
+#gold b{display:block;font:italic 590 17px/1.07 Fraunces,Georgia,serif;letter-spacing:-.025em}
+#gold em{font:24px Georgia;margin-left:auto}
+#gold[aria-busy=true]{cursor:progress}
+.seal{display:grid;place-items:center;flex:none;width:43px;height:43px;border-radius:50%;border:3px double #85511f;
+ background:conic-gradient(from -50deg,#c28237,#ffebad,#d89c47,#ffe8a3,#b87d32,#fff1bb,#c28237);color:#653808;
+ box-shadow:0 0 0 1px #fff5b4,1px 2px 3px #2515025c;font:650 16px Georgia;text-shadow:0 1px #fff5c1}
+#vent{min-height:73px;max-width:307px}
+#compareCuts{font-size:12px;text-underline-offset:3px}
+#alloy{scroll-margin-top:45vh;justify-content:space-between;border-radius:8px;
+ background:linear-gradient(110deg,#37231b,#21191a 57%,#302119);border:1px solid #70502d;padding:12px 16px}
+.choices,.readout{flex:none}
+.cuts{gap:5px}
+.cuts button{padding:7px 10px;color:#e6d7b9;background:#221a18}
+.cuts button[aria-pressed=true]{color:#382006;background:linear-gradient(115deg,#f4bb6b,#ffe9ab);border-color:#ffd686}
+.sectionDrawing{margin-top:8px;justify-content:center;height:24px}
+#cross{width:138px;position:relative;height:24px;background:linear-gradient(#fff1b6,#ca8a39 45%,#f4ca6e 90%,#f9e696)}
+#cross.cut0{height:14px}
+#cross.cut0::after{position:absolute;content:"";inset:8% 1px;background:repeating-linear-gradient(90deg,#221711 0 16px,transparent 16px 17px)}
+#cross.cut2{height:10px}
+#alloy small{font-size:10px;color:#d8bc89;display:block}
+#alloy p{max-width:630px;font-size:12px;line-height:1.42}
+#cutDescription{color:#fff0ce;margin-bottom:4px}
+.readout{display:grid;grid-template-columns:1fr 1fr;gap:6px 14px}
+.readout output{font:13px Jet,monospace;color:#ffde9f;white-space:nowrap}
+#compare{flex:none;background:#4d321f;border-color:#8e6130;color:#fff0cc}
+#compare:hover{background:#775022}
+@media(max-width:1160px){
+ header{flex-wrap:wrap;gap:10px}
+ .experiments{flex:1;min-width:min(100%,490px)}
+ #gold,#vent{padding:9px 12px;gap:9px;max-width:unset;flex:1}
+ #gold em,#vent em{display:none}
+ #gold b{font-size:15px}
+ #vent b{font-size:13px}
+ .sectionDrawing{justify-content:flex-start}
+}
+@media(max-width:780px){
+ header{display:block}
+ .experiments{margin-top:10px;min-width:0}
+ #gold,#vent{min-height:70px}
+}
+@media(max-width:620px){
+ .experiments{display:grid;grid-template-columns:1fr;gap:6px}
+ #gold,#vent{margin:0;padding:7px 12px;min-height:0;width:100%;gap:10px}
+ #vent small{display:none}
+ #vent svg{width:23px}
+ #gold em,#vent em{display:block;font-size:19px}
+ #gold b{font-size:16px}
+ .seal{width:37px;height:37px;font-size:14px}
+ .readout output{font-size:11px}
+ .cuts button{padding:4px 5px;font-size:11px;flex:1}
+ #compare small{display:inline}
+ #cross{max-width:40%}
+ #alloy small{font-size:9px}
+}
+/* Keep the camera in the same place while comparing cuts. */
+#alloy{margin:9px 0 0;display:grid;grid-template-columns:max-content 1fr;gap:10px 18px;align-items:center}
+#alloy .choices{grid-column:1;grid-row:1}
+#alloy .readout{grid-column:2;grid-row:1;display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap}
+#alloy .explanation{grid-column:1/3;grid-row:2;max-width:calc(100% - 109px)}
+#alloy #compare{grid-column:2;grid-row:2;justify-self:end}
+@media(max-width:1050px){
+ #alloy{display:flex;flex-direction:column;align-items:stretch;padding:10px;gap:7px}
+ #alloy .explanation{max-width:none}
+ #compare small{display:inline}
+}
+@media(max-width:620px){
+ #compareCuts{order:0;font-size:11px}
+ .options label:first-child{order:1}
+ .options label:last-of-type{order:2}
+ #mic{max-width:134px}
+ #tour{order:1}
+ .options{gap:5px 8px;justify-content:space-between;margin:7px 0}
+ #status{max-width:100%;margin:0;order:3}
+ #compareCuts:not([hidden])+#status:not(:empty){font-size:10px}
+ nav{grid-template-columns:repeat(5,minmax(0,1fr));gap:3px}
+ nav button{font-size:clamp(9px,2.7vw,12px);min-height:34px;letter-spacing:-.04em;padding:4px 0}
+ nav button:last-child{grid-column:auto}
+ .stage{min-height:360px}
+ .transport{flex-direction:row}
+ .timeline{height:47px}
+ .player{padding:6px}
+ .stage .note{top:8px}
+ .experiments{gap:4px}
+ #gold{min-height:64px}
+ #vent{min-height:36px}
+ .workbench{min-width:0}
+}

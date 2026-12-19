@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { ambient, controls, frames, hash, rate, score, signature, solve, warm, width } from "../tools/tosca.mjs";
-import { packets, verify } from "../tools/tosca-build.mjs";
+import { ambient, controls, frames, hash, solid, thin, gold, rate, score, signature, solve, warm, width } from "../tools/tosca.mjs";
+import { bounds, packets, verify } from "../tools/tosca-build.mjs";
 
-function run(flags,notes=score,sealed=false) {
+function run(flags,notes=score,sealed=false,alloyControl=false) {
   const length=rate*4, signal=new Float32Array(length);
   let attack;
-  solve({flags,length,notes,sealed,observe(t,row){
+  solve({flags,length,notes,sealed,alloyControl,observe(t,row){
     signal.set(row.subarray(0,128),t);
     if(t===Math.floor(3.32*rate/128)*128)
       attack=row.slice(128,128+width*16);
@@ -87,4 +87,36 @@ test("G0 · radiation packet preserves the padded history and observer delay",()
   assert.equal(masks[385],(1<<23)|(1<<25));
   assert.equal(data.at(-1),3);
   assert.throws(()=>packets(ports,incident,[2]),/Missing/);
+});
+
+test("G3/G5 · 14K at three gauges, old voice control and receiver",()=>{
+  const a=run(warm),b=run(warm,score,false,true);
+  assert.equal(hash(a.signal),hash(b.signal));
+  assert.equal(hash(a.attack),hash(b.attack));
+  const recut=run(gold),foil=run(thin),uncut=run(solid);
+  const second=s=>hz(s.signal.subarray(3.6*rate,4*rate));
+  assert.ok(Math.abs(second(recut)-554.365)<16);
+  assert.ok(Math.abs(second(foil)-554.365)<16);
+  assert.notEqual(hash(recut.signal),hash(foil.signal));
+  assert.notEqual(hash(recut.signal),hash(a.signal));
+  const energy=s=>s.signal.subarray(2.5*rate).reduce((n,x)=>n+x*x,0);
+  assert.ok(energy(uncut)>0 && energy(uncut)<energy(recut)*.001);
+  assert.throws(()=>solve({flags:2**30,length:128}),/layout mismatch/);
+});
+
+test("G0 · integer audio boundaries, overlapping review windows",()=>{
+  let i=0,count=0;
+  while(i<frames){
+    const b=bounds(i);
+    assert.equal(b.start,i);
+    assert.ok(b.end>i && b.end<=frames);
+    assert.equal(b.from%240,0);
+    assert.equal(b.to%8,0);
+    assert.ok(b.from<=Math.max(0,i-rate/2-4096));
+    assert.ok(b.to>=Math.min(frames,b.end+rate/2));
+    assert.equal(b.begin,Math.max(0,i/1000-119));
+    count+=b.end-i;
+    i=b.end;
+  }
+  assert.equal(count,3955200);
 });

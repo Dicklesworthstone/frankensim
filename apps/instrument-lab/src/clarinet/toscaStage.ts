@@ -50,6 +50,7 @@ function openings(model:ReturnType<typeof instrument>, p:Geometry) {
     const {position,uv}=o.geometry.attributes;
     const end=position.getX(position.count-1), start=position.getX(0);
     for(let k=0;k<uv.count;k++) uv.setY(k,(position.getX(k)-start)/(end-start));
+    const angles=Array.from({length:w},(_,i)=>-2*Math.PI*(i+.5)/w);
     for(let j=0;j<h;j++) {
       const x=start+(j+.5)*(end-start)/h;
       let k=1;
@@ -57,14 +58,20 @@ function openings(model:ReturnType<typeof instrument>, p:Geometry) {
       const u=(x-position.getX(k-1))/(position.getX(k)-position.getX(k-1));
       const radius=T.MathUtils.lerp(position.getZ(k-1),position.getZ(k),u);
       const holes=p.holes.filter(q=>Math.abs(x-(q.x-p.barrel)*1000)<12);
-      for(let i=0;i<w;i++){
-        const dest=(j*w+i)*4,src=((j>>6)*w+i)*4;
-        rgba[dest]=grain[src]!;rgba[dest+1]=grain[src+1]!;rgba[dest+2]=grain[src+2]!;
-        const angle=-2*Math.PI*(i+.5)/w;
-        const cut=holes.some(q=>Math.cos(angle-q.azimuth)>0 &&
-          Math.hypot(x-(q.x-p.barrel)*1000,radius*Math.sin(angle-q.azimuth))<
-          Math.max((q.radius+p.rim)*1000+1,q.pad*1000+1.15)-.08);
-        rgba[dest+3]=cut?0:255;
+      // Most rows are unperforated. Copy the grain in one span and
+      // test only actual wells. cos>0 selects the near side of the tube.
+      const src=(j>>6)*w*4;
+      rgba.set(grain.subarray(src,src+4*w),j*w*4);
+      for(const q of holes){
+        const dx=x-(q.x-p.barrel)*1000;
+        const size=Math.max((q.radius+p.rim)*1000+1,q.pad*1000+1.15)-.08;
+        if(Math.abs(dx)>=size)continue;
+        const half=Math.asin(Math.min(1,Math.sqrt(size*size-dx*dx)/radius));
+        for(let i=0;i<w;i++){
+          const delta=angles[i]!-q.azimuth;
+          if(Math.abs(delta-2*Math.PI*Math.round(delta/(2*Math.PI)))<half)
+            rgba[(j*w+i)*4+3]=0;
+        }
       }
     }
   });
@@ -77,7 +84,7 @@ function openings(model:ReturnType<typeof instrument>, p:Geometry) {
   jacket.onBeforeCompile=T.Material.prototype.onBeforeCompile;
 }
 
-export async function stage(profile:Geometry) {
+export async function stage(profile:Geometry,wake:()=>void) {
   const viewport=document.getElementById("viewport")!, label=document.getElementById("renderer")!;
   const scene=new T.Scene(), pivot=new T.Group(), camera=new T.PerspectiveCamera(29,1,.001,6);
   theatre();
@@ -110,6 +117,39 @@ export async function stage(profile:Geometry) {
   model.jacket.roughness=.34;
   model.jacket.metalness=.035;
   openings(model,profile);
+  // Keep texture, alpha-test and vertex layouts constant across materials.
+  // Changing uniforms on the already compiled passes avoids a first-swap
+  // pipeline hitch, including for the separate moving keys and pads.
+  const finishes=new Map<T.MeshStandardMaterial,[T.Color,number,number]>();
+  const lining:{color:T.Color}[]=[];
+  model.group.traverse(o=>{
+    if(!(o instanceof T.Mesh))return;
+    const m=o.material;
+    if(m instanceof T.MeshStandardMaterial)finishes.set(m,[m.color.clone(),m.metalness,m.roughness]);
+    if(m instanceof T.MeshBasicMaterial && !model.live.includes(m))lining.push(m);
+  });
+  let revision=0;
+  function material(p:Geometry,gold:boolean){
+    revision++;
+    container.classList.remove("lit");
+    canvas.style.visibility="hidden";
+    model.fitBlade(p);
+    for(const [m,[color,metalness,roughness]] of finishes){
+      const polished=metalness>.75;
+      if(gold){
+        m.color.setHex(m===model.jacket?0xffdf83:polished?0xffdb89:0xebb04a);
+        m.metalness=.96;
+        m.roughness=m===model.jacket?.32:polished?.145:Math.min(.5,.16+roughness*.38);
+      }else{
+        m.color.copy(color);
+        m.metalness=metalness;
+        m.roughness=roughness;
+      }
+    }
+    for(const m of lining)m.color.setHex(gold?0xffb846:0xffffff);
+    leaf.color.setHex(gold?0xffebbf:0xe6b255);
+    dirty=true;wake();
+  }
   // An original decorative eight-point star on the barrel. Follow the
   // jacket profile, keeping the gold leaf tangent even around the sides.
   const inlay=new T.Group(), leaf=new T.MeshStandardMaterial({
@@ -162,7 +202,7 @@ export async function stage(profile:Geometry) {
   const reset=()=>{
     yaw=view==="body"?(detail==="bell"?-.91:detail==="head"?-.24:-.53):view==="keys"?-.32:0;
     roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-1.46:0;
-    pan=rise=0; zoom=1;dirty=true;
+    pan=rise=0; zoom=1;dirty=true;wake();
   };
   reset();
   const guides:Record<string,string>={
@@ -178,7 +218,7 @@ export async function stage(profile:Geometry) {
     document.getElementById("guide")!.textContent=guides[view]??"";
     container.dataset.lens=view;
     if(changed)reset();
-    dirty=true;
+    dirty=true;wake();
   }
   viewport.onkeydown=e=>{
     const dx=Number(e.key==="ArrowRight")-Number(e.key==="ArrowLeft");
@@ -190,17 +230,17 @@ export async function stage(profile:Geometry) {
       if(e.shiftKey){pan+=dx*.04/zoom;rise+=dy*.04/zoom;}
       else{yaw=clamp(yaw+dx*.13,-1.45,1.45);roll+=dy*.18;}
     }else return;
-    e.preventDefault();dirty=true;
+    e.preventDefault();dirty=true;wake();
   };
   document.getElementById("reset")!.onclick=reset;
   for(const id of ["in","out"]) document.getElementById(id)!.onclick=()=>{
-    zoom=clamp(zoom*(id==="in"?1.3:1/1.3),.75,6);dirty=true;
+    zoom=clamp(zoom*(id==="in"?1.3:1/1.3),.75,6);dirty=true;wake();
   };
   viewport.oncontextmenu=e=>e.preventDefault();
   viewport.addEventListener("wheel",e=>{
     e.preventDefault();
     zoom=clamp(zoom*Math.exp(-clamp(e.deltaY,-140,140)*.002),.75,6);
-    dirty=true;
+    dirty=true;wake();
   },{passive:false});
   viewport.onpointerdown=e=>{
     viewport.setPointerCapture(e.pointerId);
@@ -214,16 +254,16 @@ export async function stage(profile:Geometry) {
         yaw=clamp(origin[0]+dx*.006,-1.28,1.28);
         roll=origin[1]+dy*.012;
       }
-      dirty=true;
+      dirty=true;wake();
     };
   };
   viewport.onlostpointercapture=()=>{ viewport.onpointermove=null; };
-  new ResizeObserver(()=>{ dirty=true; }).observe(viewport);
+  new ResizeObserver(()=>{ dirty=true;wake(); }).observe(viewport);
   function fresh() {
     canvas=document.createElement("canvas");
     canvas.setAttribute("aria-label","Clarinet in three dimensions");
     viewport.replaceChildren(canvas);
-    w=h=0;dirty=true;
+    w=h=0;dirty=true;wake();
     return {canvas,antialias:true,alpha:true};
   }
   function fallback(reason:unknown) {
@@ -234,7 +274,10 @@ export async function stage(profile:Geometry) {
     try {
       const web=new T.WebGLRenderer(fresh());
       web.toneMapping=T.ACESFilmicToneMapping;
-      canvas.addEventListener("webglcontextlost",()=>{label.textContent="Graphics lost · reload to restore";});
+      canvas.addEventListener("webglcontextlost",e=>{e.preventDefault();label.textContent="Waiting for graphics…";});
+      canvas.addEventListener("webglcontextrestored",()=>{
+        label.textContent="WebGPU unavailable · WebGL 2";dirty=true;wake();
+      });
       web.shadowMap.enabled=true; web.shadowMap.type=T.PCFShadowMap; target=web;
     } catch(e) {
       label.textContent="3D unavailable · audio and probes only";
@@ -340,16 +383,27 @@ export async function stage(profile:Geometry) {
     g.fillStyle=largest>=0?"#ffdb9d":"#88fffc";g.font="12px Jet";g.textAlign="center";
     g.fillText((outlet===24?"Bell":"Hole "+(outlet+1))+"  "+(largest>0?"+":"")+largest.toFixed(0)+" mL/s",x,y+4);
   }
-  let busy=false,last:Float32Array|undefined;
+  let retry=false,busy=false,last:Float32Array|undefined,rendered:Float32Array|undefined;
+  let pixels=0;
+  function motion(row:Float32Array){
+    if(!rendered || view==="tip" || view==="section")return true;
+    for(let j=0;j<24;j++)if(row[KEYS+j]!==rendered[KEYS+j])return true;
+    if(view==="keys" || detail==="bell")return false;
+    // Refresh for a change of a quarter physical pixel at the tip.
+    return Math.abs(row[2]!-rendered[2]!)*1000*pixels>=.25;
+  }
   const draw=async (row:Float32Array)=>{
-    if(busy || (!dirty && last===row))return;
+    if(busy){retry=true;return;}
+    if(!dirty && last===row)return;
+    if(!dirty && !motion(row)){last=row;flows(row);return;}
     busy=true;
+    const generation=revision;
     try {
       last=row; dirty=false;
       if(w!==viewport.clientWidth || h!==viewport.clientHeight) {
         w=viewport.clientWidth;h=viewport.clientHeight;
         if(!w||!h)return;
-        const ratio=clamp(devicePixelRatio,2,2.5);
+        const ratio=Math.min(clamp(devicePixelRatio,2,3),Math.sqrt(2850000/(w*h)));
         target.setDrawingBufferSize(w,h,ratio);
         map.width=Math.round(w*ratio);map.height=Math.round(h*ratio);
         g.setTransform(ratio,0,0,ratio,0,0);
@@ -370,14 +424,19 @@ export async function stage(profile:Geometry) {
       camera.zoom=2*distance*Math.tan(29*Math.PI/360)*camera.aspect/span;
       camera.updateProjectionMatrix();
       inlay.visible=view!=="section";
-      model.apply(row,view,w*Math.max(1.8,devicePixelRatio)/span);
+      pixels=map.width/span;
+      model.apply(row,view,pixels);
+      rendered=row;
       flows(row);
       if("renderAsync" in target){await target.renderAsync(scene,camera);if(!label.dataset.fallback)label.textContent="FrankenThreeD · WebGPU";}
       else target.render(scene,camera);
-      container.classList.add("lit");
+      if(revision===generation){
+        canvas.style.visibility="";
+        container.classList.add("lit");
+      }
     } catch(e) {
       if("renderAsync" in target) fallback(e); else throw e;
-    } finally { busy=false; }
+    } finally { busy=false;if(retry){retry=false;wake();} }
   };
-  return {select,draw};
+  return {select,draw,material};
 }

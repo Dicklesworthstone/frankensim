@@ -20,9 +20,36 @@ The default performance uses warm breath and a stereo pair in a modelled salon. 
 
 The offline driver passes time, key masks, tongue force, pressure, opening and receiver positions into the existing wind module. The 152-cell bore and 24 side branches retain their history over all 3,955,200 frames. The reed couples the jet and swept volume to the upstream and downstream air. Each output sample takes three internal steps. No state reset occurs at a note or packet boundary.
 
+## Entire clarinet in 14K yellow gold
+
+The model exchanges the body, mouthpiece, keys, pads, trim and blade. The air stays warm. The finger and tongue commands, bore dimensions, microphones and pressure conversion are common. The mechanism has prescribed motion and perfect seals. Holding effort, key inertia, leaking metal pads and body radiation are outside the solve. The hypothetical solid joints, seals and mountings are idealizations.
+
+The [PX 0314 card](../../matdb/seed-v1/gold-14k-px0314/properties.tsv) supplies 13,600 kg/m³, an estimated 80 GPa modulus and Poisson ratio 0.35, and assumed internal loss 0.001. The free first bending mode sets the Kelvin–Voigt coefficient. External drag per wetted length and the original lip support stay fixed. The reference beam has modulus 5.5 GPa and density 1,140 kg/m³. For a rectangular section the flexural rigidity scales as E times thickness cubed. Subtract longitudinal voids about the same neutral axis for the hollow cut. With a void width fraction of 0.96 and height fraction of 0.84, multiply area by 1 − 0.96 × 0.84 and second moment by 1 − 0.96 × 0.84³. Divide reference rigidity by that of this section at full thickness and take the cube root to get the thickness scale.
+
+| Cut | Tip (µm) | Free mass (g) | Unloaded mode (Hz) | Whole stereo RMS relative to warm | Result around 22 s |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Forestone | 95 | 0.412 | 725 | 0 dB | 874 Hz |
+| Original thickness in gold | 95 | 4.919 | 800 | −55.13 dB | Air and attacks, no sustained high A |
+| Thinner solid gold | 38.9 | 2.015 | 328 | −3.66 dB | 306 Hz |
+| Gold skins and ribs | 51.5 | 0.516 | 647 | −0.10 dB | 870 Hz |
+
+Only the full-thickness blade needs a change of player. Below 425 µm its static branch folds, so the command stops at this admissible gap. Even so, sampled lip force reaches about 60 N. Treat this as an ideal imposed load. The other two cuts keep the original gap commands. The first gold selection is the hollow cut because it can carry the whole line. All three are full independent solves from rest. The first mode in the table concerns a free cantilever, distinct from both the blowing frequency and the pressure resonances.
+
+At each pressure tap the wall observer uses the open-ended thick cylinder solution. With radii a and b = a + 7 mm, inner radial response per Pa is a/E × ((b²+a²)/(b²−a²) + ν). The nominal wall thickness is approximate. The acoustic solve uses the rigid-wall limit. Even at a = 36 mm the quasi-static area compliance is below 25 parts per million of the air compliance at a 150 kPa bulk modulus. This bound does not cover flexural resonances. Pressure drives the displacement display in one direction. The maximum over the 153 taps updates with each snapshot.
+
+The sampled beam surface stresses, estimated from the discrete curvature including clamp reflection, reach 110, 59 and 78 MPa respectively for the original, thin and hollow gold sections. Those values are below the card's 900 MPa cold-worked proof stress. Perfect bonding is assumed. The snapshots could miss peaks. The card does not establish the strength of microscopic skins, buckling resistance, fatigue life or feasibility of manufacture.
+
+The two high flag bits select the three cuts in `wind-alloy.wasm`. Its zero-material control reproduces all 3,955,200 axial samples and 25 outlet histories of the original warm take byte for byte. The browser checks the complete geometry, including the gold observer extension, against the corresponding engine. The original live module remains available for the three earlier takes.
+
+## Playback and rendering
+
+Pages end at 5 s, 8 s, then every 8 s through 82.4 s. Only graph history and lookahead overlap. The player schedules adjacent pressure buffers on the 48 kHz audio clock and reads ahead one page. Changing material or microphone leaves the current take playing until the new page and geometry verify. The player holds a bounded cache across the six takes. Every page includes enough context for the FFT, probe traces, tongue contacts and the four work integrals from rest. Deflate on the probes is lossless. The overview reads peak pressures in 40 ms bins. The full-rate microphone signal supplies the spectrogram and listener meter.
+
+The rendering path shares geometry and shader programs across the metal finishes. The solver supplies the actual blade thickness profile. Pressure colours stay independent of the material. While the keys hold still, the full-instrument view can reuse a frame for less than a quarter physical pixel of tip movement. Close-up reed and air-column views always use the current probe. The frame buffer is capped at 2.85 million pixels, following the cello studio. The stage requests frames on input, data arrival or playback. It retains the full lighting map and shadow resolution.
+
 ## What the page draws
 
-The geometry digest is checked against the browser module. The pinned take digest binds the score, clock, control schedule, engine, direct receivers, port flows and probes. The room receipt refers to the exact parent take. The browser verifies the field, sweep, motion, radiation packet and pressure bytes before enabling a combination.
+The geometry digest is checked against the browser module. The pinned take digest binds the score, clock, control schedule, engine, direct receivers, port flows and probes. The room receipt refers to the exact parent take. The browser verifies each page and radiation packet before using its bytes.
 
 Regular snapshots retain all 495 scalar probes every 1,000 output frames. Six 180-sample windows retain consecutive probes at 6 kHz for silent 1/200 speed playback. The bore shows signed pressure with a ±1,800 Pa palette. The longitudinal section unfolds the branches onto two sides. The reed close-up magnifies movement sixfold. Disk area in Outlets represents instantaneous absolute volume flow. Cyan is inward, gold outward. The jet plot reads mouth minus inlet pressure against jet flow.
 
@@ -59,13 +86,16 @@ export RAYON_NUM_THREADS=3 GOMAXPROCS=2
 timeout 240 node --v8-pool-size=2 "$A/tools/tosca.mjs" "$D/warm"
 timeout 240 node --v8-pool-size=2 "$A/tools/tosca.mjs" "$D/dry" 103064584
 timeout 240 node --v8-pool-size=2 "$A/tools/tosca.mjs" "$D/warm/sealed" 103064576 sealed
-for take in "$D/warm" "$D/dry" "$D/warm/sealed"; do
+timeout 240 node --v8-pool-size=2 "$A/tools/tosca.mjs" "$D/warm/cell" 3324290048
+timeout 240 node --v8-pool-size=2 "$A/tools/tosca.mjs" "$D/warm/plate" 1176806400
+timeout 240 node --v8-pool-size=2 "$A/tools/tosca.mjs" "$D/warm/foil" 2250548224
+for take in "$D/warm" "$D/dry" "$D/warm/sealed" "$D/warm/cell" "$D/warm/plate" "$D/warm/foil"; do
   timeout 220 python3 -B "$A/tools/tosca_room.py" "$take" salon
 done
-timeout 75 python3 -B "$A/tests/tosca_take.py" "$D/warm" "$D/dry" "$D/warm/sealed"
+timeout 75 python3 -B "$A/tests/tosca_take.py" "$D/warm" "$D/dry" "$D/warm/sealed" "$D/warm/cell" "$D/warm/plate" "$D/warm/foil"
 timeout 215 node --test --test-concurrency=1 "$A/tests/clarinet-live.test.mjs" "$A/tests/tosca.test.mjs"
 timeout 120 node "$A/tools/tosca-build.mjs" "$D/warm" "$D/dry" "$D/site"
 timeout 1800 python3 -m http.server --bind 127.0.0.1 --directory "$D/site" 8090
 ```
 
-On the development Mac the three solves took 56–58 seconds each and propagation took 20–21 seconds each. The builder pins all three renders. A different module, numerical platform or room calculation can produce a refusal and requires fresh listening before changing the pins. Use a fresh staging destination. For an Explorer build, supply `--tosca "$D/warm" "$D/dry"` to `apps/instrument-explorer/tools/publish.py`. Without the two inputs the build omits this optional studio.
+On the development Mac the six solves took 54–58 seconds each and propagation took 20–21 seconds each. The builder pins all six renders. A different module, numerical platform or room calculation can produce a refusal and requires fresh listening before changing the pins. Use a fresh staging destination. For an Explorer build, supply `--tosca "$D/warm" "$D/dry"` to `apps/instrument-explorer/tools/publish.py`. Without the two inputs the build omits this optional studio.

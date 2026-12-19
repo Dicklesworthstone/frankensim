@@ -15,7 +15,7 @@ export function plot(id:string) {
   return {w,h,g};
 }
 export interface Frame {
-  f:number; row:Float32Array; fields:Float32Array[]; sweep:Float32Array; action:Float32Array;
+  from:number; f:number; row:Float32Array; fields:Float32Array[]; sweep:Float32Array; action:Float32Array;
   signal:Float32Array; profile:Geometry; take:Data; view:string; hole:number; station:number;
   moment:number; sample:number; start:number; interval:number;
 }
@@ -24,8 +24,8 @@ export type Point={x:number;y:number};
 // Estimate a period in the inlet, without consulting the fingering or the
 // part. A weak or noisy attack gets a dash. 32 ms at 6 kHz gives at least
 // four cycles at the bottom of the sealed experiment.
-export function pitch({f,sweep,action}:Frame) {
-  const i=Math.floor(f/8);
+export function pitch({f,from,sweep,action}:Frame) {
+  const i=Math.floor((f-from)/8);
   if(i<192)return 0;
   const p=Float64Array.from({length:192},(_,k)=>{
     const j=i-191+k;
@@ -82,7 +82,7 @@ function line(c:ReturnType<typeof plot>, n:number, colour:string, y:(i:number)=>
 
 export function gauges(b:Frame){
   const {row,signal,view,f,action,sweep,station,hole,fields,profile}=b;
-  const last=Math.floor(f/8);
+  const last=Math.floor((f-b.from)/8);
   const k=(i:number)=>Math.max(0,last-95+i);
   const tick=Math.floor(f/b.interval);
   const past=(i:number,j:number)=>fields[Math.max(0,tick-119+i)]![j]!;
@@ -91,7 +91,7 @@ export function gauges(b:Frame){
     i=>.5+(action[k(i)*5]!-sweep[k(i)*3]!)/5000);
   const sound=()=>{
     const n=1152;
-    const p=(i:number)=>signal[Math.max(0,f-n+1+i)]!;
+    const p=(i:number)=>signal[Math.max(0,f-b.from-n+1+i)]!;
     let power=0;
     for(let i=0;i<n;i++)power+=p(i)**2;
     line(gauge(2,"Listener",num(Math.sqrt(power/n)*1000)+" mPa RMS","±2.5 Pa  ·  left / mono  ·  24 ms"),
@@ -176,7 +176,7 @@ let source:Float32Array|undefined;
 const columns=new Map<number,Float64Array>();
 function spec(b:Frame,frame:number) {
   if(source!==b.signal){columns.clear();source=b.signal;}
-  const start=Math.floor(frame/240)*240;
+  const start=Math.floor((frame-b.from)/240)*240;
   const hit=columns.get(start);
   if(hit)return hit;
   const samples=new Float32Array(spectrumSize);
@@ -256,7 +256,7 @@ export function history(b:Frame,point:Point){
   const width=w-60,height=h-120,L=45,T=70;
   const rows=168,n=201;
   const bin=(y:number)=>Math.round(100*40**(1-y/(rows-1))*spectrumSize/RATE);
-  const first=clamp(Math.floor(b.f/240)-100,0,Math.floor(b.signal.length/240)-n);
+  const first=clamp(Math.floor(b.f/240)-100,b.from/240,Math.floor((b.from+b.signal.length)/240)-n);
   const data=Array.from({length:n},(_,i)=>spec(b,(first+i)*240));
   const db=(x:number,y:number)=>20*Math.log10(Math.max(1e-7,data[x]![bin(y)]!));
   raster(c,n,rows,L,T,width,height,(x,y)=>255*(db(x,y)+78)/84,heat);
@@ -357,7 +357,7 @@ export function airway(b:Frame,point:Point){
     for(const bore of [false,true]){
       g.strokeStyle=bore?mint:gold;g.beginPath();
       for(let j=0;j<96;j++){
-        const k=Math.max(0,Math.floor(b.f/8)-95+j);
+        const k=Math.max(0,Math.floor((b.f-b.from)/8)-95+j);
         const q=b.action[5*k]!-(bore?b.sweep[3*k]!:0);
         g.lineTo(L+W*j/95,Y+H*clamp((4000-q)/7000,0,1));
       }
@@ -380,22 +380,22 @@ function portPowers(action:Float32Array,sweep:Float32Array,i:number,p:Float64Arr
   p[3]=drop*swept;
 }
 const hz=RATE/8;
-export function contactHistory(action:Float32Array,sweep:Float32Array){
-  const work=new Float64Array((1+action.length/5)*4), touches:number[]=[];
+export function contactHistory(action:Float32Array,sweep:Float32Array,prefix:number[]){
+  const work=new Float64Array((1+action.length/5)*4);
+  work.set(prefix);
   const p=new Float64Array(4);
   for(let i=0;i<action.length/5;i++){
-    if(action[5*i+3]!==0 && (i===0 || action[5*i-2]===0))touches.push(i);
     portPowers(action,sweep,i,p);
     for(let j=0;j<4;j++)work[4*i+4+j]=work[4*i+j]!+p[j]!/hz;
   }
-  return {work,touches};
+  return work;
 }
 export const span=144;
 export function workStart(at:number,total:number){
   return clamp(at-span/2,0,total-span);
 }
 export function workPlot(b:Frame,work:Float64Array,average:number){
-  const c=plot("lab"),{g,w,h}=c,at=Math.floor(b.f/8),n=b.action.length/5;
+  const c=plot("lab"),{g,w,h}=c,at=Math.floor((b.f-b.from)/8),n=b.action.length/5;
   const first=workStart(at,n),x=(i:number)=>18+(i-first)*(w-36)/(span-1);
   const row=(h-104)/4,read=(j:number,i:number)=>work[4*(i+1)+j]!;
   const mean=(j:number,i:number)=>{
@@ -405,7 +405,7 @@ export function workPlot(b:Frame,work:Float64Array,average:number){
   const values=["From mouth","Into bore","Into jet","Into reed"];
   const colors=[gold,mint,"#ffa993","#cba5fc"];
   const signed=(v:number)=>Math.abs(v)<.005?"0.00":(v>0?"+":"")+v.toFixed(2);
-  caption(c,"Where the breath goes",(at/hz).toFixed(5)+" s   /   "+(average===1?"One sample":average/6+" ms mean")+"   /   Work so far");
+  caption(c,"Where the breath goes",((at+b.from/8)/hz).toFixed(5)+" s   /   "+(average===1?"One sample":average/6+" ms mean")+"   /   Work so far");
   for(let j=0;j<4;j++){
     const y=71+j*row, zero=y+16+.8*(row-21),color=colors[j]!;
     const level=(i:number)=>zero-(row-21)*mean(j,i)/1125;
@@ -416,7 +416,7 @@ export function workPlot(b:Frame,work:Float64Array,average:number){
     g.fillStyle=paper;g.fillText(read(j,at).toFixed(4)+" J",w-18,y+10);
     g.fillStyle="#ffffff0b";g.fillRect(18,y+15,w-36,row-19);
     g.fillStyle="#ffffff32";g.fillRect(18,zero,w-36,1);
-    for(let i=first;i<first+span;i++)if(i%12===0)g.fillRect(x(i),y+15,1,row-19);
+    for(let i=first;i<first+span;i++)if((i+b.from/8)%12===0)g.fillRect(x(i),y+15,1,row-19);
     g.save();g.beginPath();g.rect(18,y+15,w-36,row-19);g.clip();
     g.beginPath();g.moveTo(18,zero);
     for(let i=first;i<first+span;i++)g.lineTo(x(i),level(i));

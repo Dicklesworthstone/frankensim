@@ -131,9 +131,7 @@ pub(crate) fn wind_release_frames() -> u32 {
 }
 
 pub(crate) fn wind_init(flags: u32, distance: f64) -> *const f32 {
-    if flags >> 30 != 0 {
-        return std::ptr::null();
-    }
+    // Upper bits: reference, uncut 14K, thin solid 14K, cellular 14K.
     let description = match ((flags >> 23) & 3, flags & (1 << 28) != 0) {
         (0, false) => profile::ORIGINAL,
         (1, false) => profile::HYBRID,
@@ -189,7 +187,11 @@ pub(crate) fn wind_init(flags: u32, distance: f64) -> *const f32 {
         lip_center_m: (flags & (1 << 27) != 0).then_some(0.010),
         tongue_load: flags & 4096 == 0,
     };
-    let Ok(voice) = Voice::new(setup) else {
+    let result = match flags >> 30 {
+        0 => Voice::new(setup),
+        kind => Voice::yellow_gold(setup, kind >= 2, kind == 3),
+    };
+    let Ok(voice) = result else {
         return std::ptr::null();
     };
     let p = &voice.geometry;
@@ -232,6 +234,9 @@ pub(crate) fn wind_init(flags: u32, distance: f64) -> *const f32 {
         geometry.extend([h.inlet as f32, h.cut as f32]);
     }
     geometry.extend(voice.lip_patch().unwrap_or_default().map(|x| x as f32));
+    if let Some(observer) = voice.gold_observer() {
+        geometry.extend(observer);
+    }
     let ptr = geometry.as_ptr();
     // On-axis PCM, decimated probes, broadside PCM, then both bell signals.
     // Both microphones receive the same waves as the listener switches views.

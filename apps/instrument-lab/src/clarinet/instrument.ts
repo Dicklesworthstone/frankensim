@@ -178,6 +178,16 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
   });
   const base=reed.getAttribute("position");
   const reference=new Float32Array(base.array);
+  // Same facing, different blade section. Rebuild the back of the reed
+  // from the solver's half-sections, including the fixed part at the heel.
+  function fitBlade(p:Geometry) {
+    for(const [i,q] of p.blade.entries())for(let j=17;j<34;j++){
+      const k=i*34+j;
+      reference[3*k+1]=-8.3+1000*(q.lay-q.thickness[Math.abs(25-j)]!);
+      base.setY(k,reference[3*k+1]!);
+    }
+    base.needsUpdate=true;
+  }
   function bend(s:Float32Array,p:Geometry,magnification:number) {
     for(let i=0;i<68;i++){
       const gap=1000*magnification*gapAt(s,p,i);
@@ -216,7 +226,7 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
   parts.rod(vec(x0+39,0,13.4),vec(x0+56,0,13.4),0.95,brass);
   parts.rod(vec(x0+39,-14.5,3),vec(x0+56,-14.5,3),1.45,brass);
   if(x0+shoulder< -socket-.001)parts.rod(vec(x0+shoulder),vec(-socket),11.3,cork);
-  return {cap,blade,bend,chamber,windowed};
+  return {cap,blade,bend,fitBlade,chamber,windowed};
 }
 
 // Inferred from the RC Prestige assembly drawing, p. 1. Axial dimensions
@@ -366,7 +376,7 @@ export function instrument(profile:Geometry) {
   const cone=profile.pieces.find(s=>s.x1-s.x0>.044 && s.x0<profile.barrel)!;
   const pull=1000*(profile.barrel-cone.x1);
   const tip=-1000*profile.mouthpieceLength-pull, bell=(profile.length-profile.barrel)*1000;
-  const {blade,cap,bend,chamber,windowed}=mouthpiece(tip,hardware,profile);
+  const {blade,cap,bend,fitBlade,chamber,windowed}=mouthpiece(tip,hardware,profile);
   const socket=1000*profile.socket, joint=1000*profile.barrelSpan+socket;
   // Fixed key hardware and shell stations were measured from the 28.9 mm
   // barrel. Move them with the survey, leaving the mouthpiece in place.
@@ -513,5 +523,5 @@ export function instrument(profile:Geometry) {
       colors.needsUpdate=true;
     }
   }
-  return {group,tip,bell,centers,vents,apply,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
+  return {group,tip,bell,centers,vents,apply,fitBlade,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
 }

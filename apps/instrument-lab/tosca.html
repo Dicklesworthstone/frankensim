@@ -10,7 +10,14 @@
 <header>
   <div><div class="eyebrow">Giacomo Puccini <i>✦</i> Tosca <i>·</i> Act III</div>
     <h1>E lucevan le stelle</h1></div>
+  <div class="experiments">
+  <button id="gold" aria-pressed="false" disabled aria-controls="alloy">
+    <span class="seal" aria-hidden="true">14K</span>
+    <span><small>Material experiment</small><b>What if the entire clarinet were made of 14K gold?</b></span>
+    <em aria-hidden="true">⇄</em>
+  </button>
   <button id="vent" aria-pressed="false" disabled><svg viewBox="0 0 48 48" fill="none" stroke="currentColor"><circle cx="24" cy="24" r="20"/><circle cx="24" cy="24" r="13"/><circle cx="24" cy="24" r="9" stroke-width="3"/><path d="M24 3v8M42 24h-5M6 24h5M24 45v-8"/></svg><span><small>Experiment  /  Register key</small><b>What if the vent stayed shut?</b></span><em>⇄</em></button>
+  </div>
 </header>
 <section class="player" aria-label="Listen to the performance">
  <div class="transport"><button id="play" aria-label="Play" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3L21 12L6 21Z"/></svg></button>
@@ -32,6 +39,7 @@
   <div><small>Bore air</small><button data-air="0" aria-pressed="true">Warm breath</button><button data-air="1" aria-pressed="false">Dry · 20 °C</button></div>
   <button id="tour" aria-pressed="false" disabled>Guided performance</button>
   <label>Speed <select id="speed"><option value="1">1×</option><option value=".5">½× · pitch drops</option><option value=".125">⅛× · pitch drops</option></select></label>
+  <a id="compareCuts" hidden href="#alloy">Compare three reeds ↓</a>
   <span id="status" role="status">Opening the performance…</span>
 </div>
 <div class="workbench">
@@ -53,6 +61,21 @@
   </div>
   <div id="tools"></div>
   <p id="hint"></p>
+<section id="alloy" hidden aria-label="14K gold experiment">
+ <div class="choices">
+  <div class="cuts" role="group" aria-label="Gold reed cut">
+   <button data-cut="3">Hollow</button><button data-cut="4">Original thickness</button><button data-cut="5">Thin solid</button>
+  </div>
+  <div class="sectionDrawing"><div id="cross" aria-hidden="true"></div><small>Tip section · enlarged</small></div>
+ </div>
+ <div class="explanation"><p id="cutDescription"></p>
+ <p>Every solid is 14K. Warm air, same room and gain. Wall motion is a one-way estimate. Key travel is prescribed.</p></div>
+ <div class="readout">
+  <div><small>Tip</small><output id="gauge"></output></div><div><small>Free span</small><output id="bladeMass"></output></div>
+  <div><small>Free mode</small><output id="freeMode"></output></div><div><small>Wall peak</small><output id="wall"></output></div>
+ </div>
+ <button id="compare">▶ High A <small>0:18</small></button>
+</section>
  </section>
  <aside>
   <div class="sideHead"><small id="part">Solo clarinet</small><small id="notation"></small></div>
@@ -71,6 +94,18 @@
  <span id="info">Follow 30 milliseconds of the performance at 1/200 speed, in silence.</span>
 </section>
 <section id="lessons"><div><small>Guided listening</small><h2>Ten ways to hear the solo</h2></div><div id="chapters"></div></section>
+<details><summary>Can a clarinet made entirely of 14K gold sing?</summary>
+<div class="columns">
+<div><h3>The first obstacle is the reed</h3>
+<p>The tip is only 95 µm thick. Keep its shape in gold and the player can barely bend it. Even the closest stable lip setting moves from 400 to 425 µm. Over the full performance the stereo pressure is 55.1 dB lower. Keep the volume fixed when switching back.</p>
+<p>The predicted lip load reaches 60 N with this blade. The player is idealized and might never achieve that preload. The mouthpiece, fittings, pads, body, keys, bell and reed all change to yellow gold. The air stays warm. The key mechanism follows the same prescribed lifts with ideal seals. The solver does not calculate the effort of holding the instrument or moving those keys.</p></div>
+<div><h3>Cut once, then hollow it</h3>
+<p>Bending stiffness scales with the cube of thickness. Match the original stiffness by cutting the solid gold tip to 38.9 µm. At 0:22 it slips into a different register. Its free span weighs 2.02 g, compared with 0.41 g for the synthetic blade.</p>
+<p>The hollow cut puts more metal near the two surfaces. Each skin occupies 8% of the depth. Ribs occupy 4% of the width between the skins. The 51.5 µm tip recovers the upper line. The drawing exaggerates the depth and web spacing. Perfect bonding is assumed. Buckling, fatigue and fabrication are open questions.</p></div>
+<div><h3>Why the body matters less here</h3>
+<p>Follow the largest radial displacement along the bore, in picometres. The pressure drives an estimate for open-ended rings with a 7 mm wall. The sound calculation treats the wall as rigid. Wall resonances, joint motion and surface radiation are omitted.</p>
+<p>The <a href="https://pxgroup.com/sites/default/files/0314.pdf">PX 0314</a> card gives a density of 13,600 kg/m³. Elasticity is estimated at 80 GPa and internal loss at 0.001. Each reed drives a fresh solve from rest. The free mode is the blade vibrating without a lip or air pressure. It is independent of the note you hear.</p></div>
+</div></details>
 <details><summary>How the performance was made</summary>
 <div class="columns">
 <div><h3>From the opera pit</h3><p>Puccini gives the clarinet a preview of Cavaradossi’s melody before he sings. Each bar of the gold ribbon is a note in the part, placed at its concert pitch. The waveform above is the selected microphone’s pressure. The two need not agree. Try closing the register vent.</p>

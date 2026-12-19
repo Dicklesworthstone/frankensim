@@ -1,17 +1,18 @@
 // Usage: node tools/tosca-build.mjs warm-dir ambient-dir new-site-dir
+import { deflateSync } from "node:zlib";
 import { build } from "vite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { score, warm, ambient, frames, rate, interval, starts, burst, width,
-  signature as expectedDigest, engineHash, hash } from "./tosca.mjs";
+  parentFor, engineHash, alloyHash, gold, solid, thin, hash } from "./tosca.mjs";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const read=(folder,file)=>readFileSync(resolve(folder,file));
 
 export function verify(take, flags, receipt, parent) {
   const {signature:sourceDigest}=take; // Public hash of the player, score and engine.
-  if(take.flags!==flags || sourceDigest!==expectedDigest || take.frames!==frames ||
+  if(take.flags!==flags || sourceDigest!==parentFor(flags) || take.frames!==frames ||
     take.rate!==rate || receipt.room!=="salon" || receipt.channels!==2 || receipt.parent!==parent)
     throw Error("Stale or mixed wind performance");
 }
@@ -55,6 +56,71 @@ function mapPackets(readChecked, store){
   return handles;
 }
 
+// The buffers sent to speakers have no repeated frames. Only the plotted
+// histories overlap, so random seeks have valid pressure and FFT windows.
+// Keep the previous 2.5 s of 48 Hz fields and a small context at 6 kHz.
+export const page=8*rate,opening=5*rate;
+export function bounds(start) {
+  const end=Math.min(frames,start===0?opening:start===opening?page:start+page);
+  return {start,end,from:Math.max(0,start-30000),to:Math.min(frames,end+24000),
+    begin:Math.max(0,start/interval-119),stop:Math.ceil(end/interval)};
+}
+
+function pages(checked,pair,store){
+  const floats=key=>{
+    const b=checked(key);
+    return new Float32Array(b.buffer,b.byteOffset,b.byteLength/4);
+  };
+  const field=floats("field"),action=floats("action"),sweep=floats("sweep");
+  const tracks={left:new Float32Array(frames),right:new Float32Array(frames),
+    broad:floats("broad"),axis:floats("axis"),moving:floats("moving"),bell:floats("bell")};
+  const holes=new Float32Array(frames);
+  for(let i=0;i<frames;i++){
+    tracks.left[i]=pair[2*i];tracks.right[i]=pair[2*i+1];
+    holes[i]=tracks.broad[i]-tracks.bell[i];
+  }
+  const peaks={};
+  for(const [name,x] of Object.entries({...tracks,holes})){
+    if(name==="right")continue;
+    const envelope=new Float32Array(2060);
+    for(let i=0;i<frames;i++){
+      const k=Math.floor(i/1920);
+      envelope[k]=Math.max(envelope[k],Math.abs(x[i]));
+    }
+    peaks[name==="left"?"salon":name]=store(envelope);
+  }
+  const rows=Math.ceil(frames/interval);
+  const work=[0,0,0,0],touches=[],chunks=[];
+  let cursor=0;
+  for(let start=0;start<frames;start=bounds(start).end){
+    const b=bounds(start),{from,to,begin,stop,end}=b;
+    // Four prefixes to resume the signed work integral without reading
+    // or replaying the whole score. Same arithmetic as the Power view.
+    for(;cursor<from/8;cursor++){
+      const i=cursor,m=action[5*i],d=sweep[3*i],u=sweep[3*i+1],v=action[5*i+1];
+      work[0]+=m*(u+v)/6000;work[1]+=(m-d)*(u+v)/6000;
+      work[2]+=d*u/6000;work[3]+=d*v/6000;
+    }
+    for(let k=start/8;k<end/8;k++)
+      if(action[5*k+3]!==0 && (k===0||action[5*k-2]===0))touches.push(k);
+    const signals={};
+    for(const [name,x] of Object.entries(tracks))
+      signals[name]=store(name==="right"?x.subarray(start,end):x.subarray(from,to));
+    const probes=[field.subarray(begin*width,stop*width),action.subarray(from/8*5,to/8*5),sweep.subarray(from/8*3,to/8*3)];
+    const bursts=[];
+    for(const [i,f] of starts.entries()){
+      if(f<start||f>=end)continue;
+      if(f+burst*8>end)throw Error("Split slow-motion capture");
+      bursts.push(i);
+      probes.push(field.subarray((rows+i*burst)*width,(rows+i*burst+burst)*width));
+    }
+    const raw=Buffer.concat(probes.map(x=>Buffer.from(x.buffer,x.byteOffset,x.byteLength)));
+    // Keep the probes byte-exact even in the very quiet solid-metal take.
+    chunks.push({...b,bursts,signals,work:work.slice(),probe:store(deflateSync(raw,{level:2}))});
+  }
+  return {peaks,touches,chunks};
+}
+
 async function publishLocal(warmDir,dryDir,outDir) {
   const data=new Map();
   const store = array=>{
@@ -65,7 +131,7 @@ async function publishLocal(warmDir,dryDir,outDir) {
     const bytes=read(folder,"take.json"), record=JSON.parse(bytes);
     const room=JSON.parse(read(folder,"salon.json"));
     verify(record,flags,room,hash(bytes));
-    if(record.engineHash!==engineHash || record.sealed!==sealed ||
+    if(record.engineHash!==(flags>=2**30?alloyHash:engineHash) || record.sealed!==sealed ||
       room.parent!==parent || room.pressure!==pressure)
       throw Error("Unreviewed performance or observer");
     const files={...record.files};
@@ -74,22 +140,26 @@ async function publishLocal(warmDir,dryDir,outDir) {
       if(hash(b)!==files[name])throw Error("Mismatched "+name);
       return b;
     };
-    for(const name of ["broad","axis","bell","moving","field","sweep","action"])data.set(files[name],checked(name));
     const raw=read(folder,"salon.f32");
     if(raw.byteLength!==frames*8 || hash(raw)!==pressure)throw Error("Mismatched stereo pressure");
     const pair=new Float32Array(raw.buffer,raw.byteOffset,frames*2);
-    for(const [i,key] of ["left","right"].entries())
-      files[key]=store(Float32Array.from({length:frames},(_,j)=>pair[2*j+i]));
     const maps=mapPackets(checked, store);
-    return {flags,sealed,files,maps};
+    const stream=pages(checked,pair,store);
+    const layout=checked("layout");
+    const observer=flags>=2**30?Array.from(new Float32Array(layout.buffer,layout.byteOffset+layout.length-161*4,161)):null;
+    return {flags,sealed,files,maps,observer,...stream};
   }
   // The third complete performance has the same controls, with the
   // register vent mechanically sealed for the entire piece.
   const takes=[
     take(warmDir,warm,false,"91aacb4f093123bff288134fd745912738a4f7157e5d19525f74639bcf706ee4","7d783ee061d20389cc881add61155f560006ec97c4e7369b65f0e1b46a526ef2"),
     take(dryDir,ambient,false,"d56886b65f07eeb47962ed7ec5a3ae87646313abb2148b2c9269162044bfb415","4f92d6c7fe9be859e2c86241564800c2f9ce450c42d274ba13d553c388ef6ab9"),
-    take(resolve(warmDir,"sealed"),warm,true,"8cad53d73d62c16caf024756b9111289e26d6801b54a58e32a94bc11396b50d3","6d4b6d8f400c5514417d9a7801dbd0d8232772b37d0e154d5629bb29660e5b41")];
-  if(!takes.every(t=>t.files.layout===takes[0].files.layout)) throw Error("Geometry changed");
+    take(resolve(warmDir,"sealed"),warm,true,"8cad53d73d62c16caf024756b9111289e26d6801b54a58e32a94bc11396b50d3","6d4b6d8f400c5514417d9a7801dbd0d8232772b37d0e154d5629bb29660e5b41"),
+    take(resolve(warmDir,"cell"),gold,false,"5aee07fe5b53041ebd0bcb44db0b3fee3ce5153fb41af8fce57ef52eb4ce482d","ae5b61f029dc3e9644f654563f1d4f90aa8318cca3d86eda0c0dee3c40285f80"),
+    take(resolve(warmDir,"plate"),solid,false,"0b67867401741392b457b760d5051d63c8ed1eeadcf68eac77f57d043eadd609","63ef66d41096817316013ab81d036c9ab1df60625f2e408698980533565aebd5"),
+    take(resolve(warmDir,"foil"),thin,false,"e90aa5c6a9352a420fb90bd0ceebc9ae52fc1f7257c0cd56c6b7063a26f6f682","cc913669cc194a72300972adf1a016b788fcba5d376d76f13176610680c9710e"),
+  ];
+  if(!takes.slice(0,3).every(t=>t.files.layout===takes[0].files.layout)) throw Error("Geometry changed");
   // Leave the breaths blank instead of extending a score bar to the
   // start of the next phrase. All solves use the same player gestures.
   const probes=read(warmDir,"field.f32");
@@ -100,7 +170,7 @@ async function publishLocal(warmDir,dryDir,outDir) {
       if(probes.readFloatLE(Math.floor(f/interval)*width*4)<1000){end=f;break;}
     return {...n,end};
   });
-  const config={engineHash,score:chart,frames,rate,interval,starts,burst,width,takes};
+  const config={engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes};
   const result=await build({
     root,configFile:false,publicDir:false,base:"./",logLevel:"error",
     define:{__TOSCA__:JSON.stringify(config)},

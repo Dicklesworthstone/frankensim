@@ -25,13 +25,16 @@ export const score = read("phrases/tosca.tsv").slice(1).map(line => {
 
 const wasm = readFileSync(join(app, "src/clarinet/wind.wasm"));
 const module = new WebAssembly.Module(wasm);
+const metal = readFileSync(join(app,"src/clarinet/wind-alloy.wasm"));
+const alloyModule = new WebAssembly.Module(metal);
 export const hash = bytes => createHash("sha256").update(bytes).digest("hex");
-export const engineHash = hash(wasm);
+export const engineHash = hash(wasm), alloyHash = hash(metal);
 export const rate = 48000, frames = 82400 * 48, width = 495;
 const block = 128, stride = 8, side = block + 16 * width;
 // 4C section, separated jet, mutual radiation, Aw tract, Forestone beam.
 export const warm = (1<<25) | 262144 | 32768 | 2097152 | 1024 | (1<<26) | 8192;
 export const ambient = warm | 8;
+export const solid = warm + 2**30, thin = warm + 2**31, gold = warm + 3*2**30;
 
 // Phrase arcs in ms and Pa. The score supplies the dynamics. The pressure
 // range and pickup/release times are based on MIPCAT clarinet gestures.
@@ -178,17 +181,17 @@ function stand(k) {
   return path[i<0?-i:i<=end?i:2*end-i];
 }
 
-export function solve({flags=warm, sealed=false, length=frames, notes=score, geometry=()=>{}, observe=()=>{}}={}) {
-  const api = new WebAssembly.Instance(module,{}).exports;
+export function solve({flags=warm, sealed=false, length=frames, notes=score, alloyControl=false, geometry=()=>{}, observe=()=>{}}={}) {
+  const api = new WebAssembly.Instance(flags>=2**30 || alloyControl?alloyModule:module,{}).exports;
   const ptr = api.wind_init(flags,.5);
   const header = new Float32Array(api.memory.buffer,ptr,10);
   if (!ptr || ![19,rate,block,stride,width,152,24].every((x,i)=>header[i]===x))
     throw Error("Wind layout mismatch");
   const count=10+(header[7]+24)*4+2+136*13+5*24+6;
-  geometry(new Float32Array(api.memory.buffer,ptr,count).slice());
+  geometry(new Float32Array(api.memory.buffer,ptr,count+(flags>=2**30?161:0)).slice());
   // Same angle at the bell for both capsules of the spaced pair.
   if(!api.wind_spot(-.30, Math.hypot(.29,.09))) throw Error("Spot outside receiver support");
-  const events = controls(notes,api.wind_release_frames());
+  const events = commands(notes,api.wind_release_frames(),flags);
   const pads = fingerings.map((_,i) => api.wind_fingering(i) & (sealed ? 0x7fffff : 0xffffff));
   const period = rate/40;
   let j = 0;
@@ -217,8 +220,17 @@ export function solve({flags=warm, sealed=false, length=frames, notes=score, geo
 // rate. All offsets are audio frames from the first solver step.
 export const interval=1000, burst=180;
 export const starts=[2670,3320,22080,46490,58000,76000].map(ms=>ms*48);
-export const signature = hash(JSON.stringify({engineHash,path,score,player:controls(score,240),
-  interval,burst,starts,rate,frames,width}));
+// On the uncut 14K blade the equilibrium branch folds before the
+// original minimum. Back off the lip to the last reachable grid point.
+function commands(notes,release,flags){
+  const events=controls(notes,release);
+  return flags===solid?events.map(e=>({...e,a:Math.max(e.a,.000425),b:Math.max(e.b,.000425)})):events;
+}
+export function parentFor(flags){
+  return hash(JSON.stringify({engineHash:flags>=2**30?alloyHash:engineHash,path,score,
+    player:commands(score,240,flags),interval,burst,starts,rate,frames,width}));
+}
+export const signature = parentFor(warm);
 
 function audition(dir, flags, sealed) {
   mkdirSync(dir);
@@ -262,7 +274,7 @@ function audition(dir, flags, sealed) {
     }
   }});
   if(k!==starts.length) throw Error("Incomplete sweeps");
-  const take={flags,sealed,signature,engineHash,frames,rate,files:{}};
+  const take={flags,sealed,signature:parentFor(flags),engineHash:flags>=2**30?alloyHash:engineHash,frames,rate,files:{}};
   for(const [name,buffer] of Object.entries({layout,axis,broad,trace,ports,field,sweep,action,incident,spot,flare,bell,moving})) {
     take.files[name]=hash(buffer);
     writeFileSync(join(dir,name+".f32"),buffer,{flag:"wx"});

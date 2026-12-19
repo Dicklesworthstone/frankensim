@@ -359,6 +359,48 @@ function wav(left:Float32Array, right?:Float32Array) {
     return new Blob([bytes],{type:"audio/wav"});
 }
 
+// Study pages need only the geometry. Avoid allocating the live player's
+// rolling recording and worklet buffers to inspect an offline take.
+export function readGeometry(s:Pick<Voice,"memory"|"wind_init"|"wind_minimum_rest">,flags:number,extra=0):Geometry {
+  const offset=s.wind_init(flags, 0.5);
+  const hdr=new Float32Array(s.memory.buffer,offset,10);
+  if (!offset || ![19,RATE,BLOCK,STRIDE,WIDTH,NODES-1,HOLES].every((x,i)=>hdr[i]===x))
+    throw Error("Unexpected wind geometry");
+  // The slider has 10 µm steps. Keep the preview, live player and
+  // slider on the first admitted step when a different facing is fitted.
+  const gestureFloor=s.wind_minimum_rest();
+  const minimumRest=Math.max(30,Math.ceil(gestureFloor*1e5-1e-9))/100;
+  const sections=hdr[7]!;
+  const end=10+(sections+HOLES)*4, keyStart=end+2+136*13;
+  const layout=new Float32Array(s.memory.buffer,offset,keyStart+5*HOLES+6+extra).slice();
+  const data=layout.subarray(10,end),surface=layout.subarray(end,keyStart),keys=layout.subarray(keyStart);
+  return {
+    layout,
+    length:hdr[8]!, barrel:hdr[9]!,
+    mouthpiece:flags&(1<<25)?"4C":"M30",
+    bladeFinish:flags&(1<<26)?"polymer":(flags&24576)===24576?"coated":"cane",
+    lipStart:keys[5*HOLES+4]!,lipEnd:keys[5*HOLES+5]!,
+    minimumRest,gestureFloor,
+    mouthpieceLength:keys[3*HOLES+1]!, barrelSpan:keys[3*HOLES+2]!, socket:keys[3*HOLES+3]!,
+    reedArea:surface[0]!, tongueProjection:surface[1]!,
+    blade:Array.from({length:136},(_,i)=>{
+      const a=2+13*i;
+      return {x:surface[a]!,radius:surface[a+1]!,lay:surface[a+2]!,mode:surface[a+3]!,
+        thickness:surface.subarray(a+4,a+13)};
+    }),
+    pieces:Array.from({length:sections},(_,i)=>({
+      x0:data[4*i]!, x1:data[4*i+1]!, r0:data[4*i+2]!, r1:data[4*i+3]!,
+    })),
+    rim:keys[2*HOLES]!,
+    holes:Array.from({length:HOLES},(_,j)=>{
+      const i=sections+j;
+      return {x:data[4*i]!,radius:data[4*i+1]!,chimney:data[4*i+2]!,bore:data[4*i+3]!,
+        pad:keys[j*2]!,rise:keys[j*2+1]!,azimuth:keys[2*HOLES+1+j]!,
+        inlet:keys[3*HOLES+4+2*j]!,cut:keys[3*HOLES+5+2*j]!};
+    }),
+  };
+}
+
 export class Engine {
   private preview:Voice;
   private scan?:{mask:number;result?:Float64Array};
@@ -404,45 +446,10 @@ export class Engine {
   configure(player:Player): Geometry {
     this.cancelScan();
     if(player.flags!==this.current.flags)this.history.resetProbes();
-    const s=this.preview, offset=s.wind_init(player.flags, 0.5);
-    const hdr=new Float32Array(s.memory.buffer,offset,10);
-    if (!offset || ![19,RATE,BLOCK,STRIDE,WIDTH,NODES-1,HOLES].every((x,i)=>hdr[i]===x))
-      throw Error("Unexpected wind geometry");
-    // The slider has 10 µm steps. Keep the preview, live player and
-    // slider on the first admitted step when a different facing is fitted.
-    const gestureFloor=s.wind_minimum_rest();
-    const minimumRest=Math.max(30,Math.ceil(gestureFloor*1e5-1e-9))/100;
-    this.current={...player,opening:Math.max(player.opening,minimumRest/1000)};
+    const model=readGeometry(this.preview,player.flags);
+    this.current={...player,opening:Math.max(player.opening,model.minimumRest/1000)};
     this.node?.port.postMessage({ type:"player", ...this.current });
-    const sections=hdr[7]!;
-    const end=10+(sections+HOLES)*4, keyStart=end+2+136*13;
-    const layout=new Float32Array(s.memory.buffer,offset,keyStart+5*HOLES+6).slice();
-    const data=layout.subarray(10,end),surface=layout.subarray(end,keyStart),keys=layout.subarray(keyStart);
-    return {
-      layout,
-      length:hdr[8]!, barrel:hdr[9]!,
-      mouthpiece:player.flags&(1<<25)?"4C":"M30",
-      bladeFinish:player.flags&(1<<26)?"polymer":(player.flags&24576)===24576?"coated":"cane",
-      lipStart:keys[5*HOLES+4]!,lipEnd:keys[5*HOLES+5]!,
-      minimumRest,gestureFloor,
-      mouthpieceLength:keys[3*HOLES+1]!, barrelSpan:keys[3*HOLES+2]!, socket:keys[3*HOLES+3]!,
-      reedArea:surface[0]!, tongueProjection:surface[1]!,
-      blade:Array.from({length:136},(_,i)=>{
-        const a=2+13*i;
-        return {x:surface[a]!,radius:surface[a+1]!,lay:surface[a+2]!,mode:surface[a+3]!,
-          thickness:surface.subarray(a+4,a+13)};
-      }),
-      pieces:Array.from({length:sections},(_,i)=>({
-        x0:data[4*i]!, x1:data[4*i+1]!, r0:data[4*i+2]!, r1:data[4*i+3]!,
-      })),
-      rim:keys[2*HOLES]!,
-      holes:Array.from({length:HOLES},(_,j)=>{
-        const i=sections+j;
-        return {x:data[4*i]!,radius:data[4*i+1]!,chimney:data[4*i+2]!,bore:data[4*i+3]!,
-          pad:keys[j*2]!,rise:keys[j*2+1]!,azimuth:keys[2*HOLES+1+j]!,
-          inlet:keys[3*HOLES+4+2*j]!,cut:keys[3*HOLES+5+2*j]!};
-      }),
-    };
+    return model;
   }
 
   demo(index:number) {

@@ -3,6 +3,9 @@
 //! The facing curve is a Bundy proxy scaled to the chosen mouthpiece. The
 //! player's actual contact line, lip impedance and blade are unknown.
 
+#[path = "alloy.rs"]
+pub(crate) mod alloy;
+
 const NETWORK: &str = include_str!(
     "../../../data/instruments/descriptions/clarinet/reed/reed-thickness-taillard-2014.tsv"
 );
@@ -19,6 +22,7 @@ pub(crate) enum Cut {
 }
 
 pub struct Blade {
+    pub(crate) alloy: Option<alloy::Gold>,
     pub area: f64,
     pub tongue: f64,
     pub(crate) patch: f64,
@@ -54,6 +58,7 @@ impl Blade {
             }
         }
         let mut b = Self {
+            alloy: None,
             area: 0.,
             tongue: 0.,
             patch,
@@ -101,7 +106,9 @@ impl Blade {
         let w = self.half_width(x);
         if self.cut != Cut::Cane {
             let h = self.thickness(x, 0.);
-            return [2. * w * h, w * h.powi(3) / 6.];
+            let a = 2. * w * h;
+            let i = w * h.powi(3) / 6.;
+            return self.alloy.map_or([a, i], |g| [a * g.area, i * g.inertia]);
         }
         let (mut a, mut q, mut j) = (0., 0., 0.);
         for k in 0..24 {
@@ -135,7 +142,9 @@ impl Blade {
             // Yoshinaga et al. (2024), Eq. 7. Both axes in mm, from
             // the tip to the clamp. Continue at constant depth for display.
             let u = x.min(0.034) * 1000.;
-            return 0.001 * (0.095 + u * (0.0315 + u * (-5.99e-4 + u * (8.00e-5 - 1.27e-6 * u))));
+            return self.alloy.map_or(1., |g| g.gauge)
+                * 0.001
+                * (0.095 + u * (0.0315 + u * (-5.99e-4 + u * (8.00e-5 - 1.27e-6 * u))));
         }
         if self.cut == Cut::Plasticover {
             // Avanzini & van Walstijn (2004), Eq. 19, fitted to 18
