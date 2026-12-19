@@ -2,7 +2,8 @@
 """Compile one commit of local main, then push exactly that commit to origin (bead frankensim-rc-1109-root-3gc12.1.3).
 
 Agents keep committing to local main while a commit is being compiled. Pushing a named, verified commit instead of the
-moving tip means later commits simply wait for the next run, and nothing unverified reaches the remote.
+moving tip means later commits simply wait for the next run. Only this script moves origin master, so master is the last
+commit that passed: a run checks everything since then, including what somebody pushed to main directly.
 
     scripts/land_main.py --lane DIR [--rev REV] [--check ARGS]... [--test ARGS]... [--allow-shrink PATH]...
                          [--manifest NAME [--trailer LINE]] [--dry-run]
@@ -12,17 +13,19 @@ puts them there) and gets a `frankensim` checkout of the commit: a separate repo
 one's objects. Never point two runs at one DIR.
 
 Steps, stopping at the first failure:
-  1. REV (default: local main) must descend from origin main and be on local main.
+  1. REV (default: local main) must be on local main, descend from origin master, and not have split from origin main.
   2. No tracked text file may lose more than 20 % of its bytes, and none may be removed, unless --allow-shrink names it.
-  3. xtask policy checks on the clean checkout. With --manifest NAME, REV is the tip of local main, and a commit signed NAME
-     is put on top of it first. It refreshes the files derived from the rest of the tree, which any new commit makes stale:
-     the source manifest, the test-file inventory and the README's test counts. --trailer adds a last line to its message.
+  3. With --manifest NAME, REV is the tip of local main, and a commit signed NAME is put on top of it first. It refreshes
+     the files derived from the rest of the tree, which any new commit makes stale: the source manifest, the test-file
+     inventory and the README's test counts. --trailer adds a last line to its message. Then the xtask policy checks run on
+     the clean checkout.
   4. cargo check --locked: touched crates with --all-targets, everything in the workspace that depends on them with
      --lib --bins, touched packages and cargo scripts outside the workspace (library and binaries when only their
      Cargo.lock changed), then each --check. Feature-gated targets need a --check, e.g. "-p fs-render --features tracer
      --all-targets". So do standalone packages that only use a touched crate.
   5. Each --test, e.g. "-p fs-airflow --test reversing_opening_port". A test command that runs no test fails.
-  6. Push REV to origin main and its legacy mirror, fast-forward only. --dry-run stops before this.
+  6. Push REV to origin main, unless main already contains it, and to master, fast-forward only. --dry-run stops before
+     this.
 
 One JSON line per run goes to DIR/landings.jsonl. Jobs are capped at 2 and each command at 55 minutes (AGENTS.md RULE 1.1).
 On a machine where cargo is the rch shim, set RCH_SHIM_LOCAL_IDE=1 to build locally.
@@ -41,7 +44,7 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 STEP_SECONDS = 55 * 60
-MANIFEST_ATTEMPTS = 5  # each takes about 4 minutes, and agents commit every 10 to 20
+MANIFEST_ATTEMPTS = 5  # the first reads every file from a cold disk; the others take about a minute
 POLICY = "docs claims layers deps contracts unsafe maturity schemas state-charters apps enumeration standalone-locks".split()
 MANIFEST = ("frankensim-source-manifest.json", "frankensim-source-manifest.spdx.json")
 DERIVED = (*MANIFEST, "doc-facts-inventory.json", "README.md")
@@ -69,17 +72,31 @@ def git(*args, cwd=REPO, check=True, env=None):
     return done.stdout if check else done.returncode
 
 
+def contains(newer, older):
+    return git("merge-base", "--is-ancestor", older, newer, check=False) == 0
+
+
+def on_origin_main(rev):
+    """Whether origin main already contains REV. Refuses if the two have split."""
+    git("fetch", "-q", "origin", "main", "master")
+    if contains("refs/remotes/origin/main", rev):
+        return True
+    if not contains(rev, "refs/remotes/origin/main"):
+        raise Refused(f"origin main and {rev} have split; this script only fast-forwards")
+    return False
+
+
 def resolve(rev, base):
     rev = git("rev-parse", "--verify", f"{rev}^{{commit}}").strip()
     if base is None:
-        git("fetch", "-q", "origin", "main")
-        base = "refs/remotes/origin/main"
-        if git("merge-base", "--is-ancestor", rev, "refs/heads/main", check=False):
+        on_origin_main(rev)
+        base = "refs/remotes/origin/master"
+        if not contains("refs/heads/main", rev):
             raise Refused(f"{rev} is not on local main")
     base = git("rev-parse", "--verify", f"{base}^{{commit}}").strip()
     if base == rev:
-        raise Refused(f"nothing to land: origin main is already {rev}")
-    if git("merge-base", "--is-ancestor", base, rev, check=False):
+        raise Refused(f"nothing to land: {rev} was verified before")
+    if not contains(rev, base):
         raise Refused(f"{base} is not an ancestor of {rev}; this script only fast-forwards")
     return base, rev
 
@@ -143,8 +160,8 @@ def count_tests(tree):
 
 
 def commit_derived(lane, tip, name, trailer):
-    """Check TIP, then commit its refreshed derived files on top of it on local main. Returns the new commit, or TIP if
-    nothing was stale."""
+    """Commit TIP's refreshed derived files on top of it on local main. Returns the new commit, or TIP if nothing was
+    stale."""
     tree = checkout(lane, tip)
     logs = new_logs(lane, tip)
     try:
@@ -155,8 +172,6 @@ def commit_derived(lane, tip, name, trailer):
             author = ("-c", "user.name=land_main", "-c", "user.email=land_main@localhost")
             counted = git(*author, "commit-tree", git("write-tree", cwd=tree).strip(), "-p", tip, "-m", "test counts", cwd=tree)
             git("checkout", "-q", "--detach", counted.strip(), cwd=tree)
-        for check in POLICY:
-            xtask(tree, logs, f"check-{check}")
         xtask(tree, logs, "generate-source-manifest")
         changed = git("diff", "--name-only", tip, cwd=tree).split()
         if not set(changed) <= set(DERIVED):
@@ -171,8 +186,8 @@ def commit_derived(lane, tip, name, trailer):
     git("read-tree", tip, env=private)
     for path, blob in blobs.items():
         git("update-index", "--cacheinfo", f"100644,{blob},{path}", env=private)
-    count = git("rev-list", "--count", f"refs/remotes/origin/main..{tip}").strip()
-    message = f"Refresh the derived files for {count} local commits\n\nUp to {tip[:10]}: {', '.join(changed)}.\n\nWork by {name}.\n"
+    count = git("rev-list", "--count", f"refs/remotes/origin/master..{tip}").strip()
+    message = f"Refresh the derived files for {count} commits\n\nUp to {tip[:10]}: {', '.join(changed)}.\n\nWork by {name}.\n"
     if trailer:
         message += f"\n{trailer}\n"
     new = git("commit-tree", git("write-tree", env=private).strip(), "-p", tip, "-m", message).strip()
@@ -320,9 +335,8 @@ def land(args, row):
     tree = checkout(args.lane, rev)
     logs = new_logs(args.lane, rev)
 
-    for check in () if args.manifest else POLICY:  # commit_derived ran these on the same files
+    for check in (*POLICY, "source-manifest"):
         xtask(tree, logs, f"check-{check}")
-    xtask(tree, logs, "check-source-manifest")
     touched, dependents, standalone = touched_crates(tree, changed, base, rev)
     row.update(touched=touched, dependents=len(dependents), standalone=standalone)
     check = ("check", "--locked", "--offline", "-j", "2", "--keep-going")
@@ -348,10 +362,11 @@ def land(args, row):
     if args.dry_run:
         print("verified, not pushed (--dry-run)")
         return "verified"
-    git("push", "origin", f"{rev}:refs/heads/main", f"{rev}:refs/heads/master")
+    branches = ("master",) if on_origin_main(rev) else ("main", "master")
+    git("push", "origin", *(f"{rev}:refs/heads/{branch}" for branch in branches))
     git("fetch", "-q", ".", f"{rev}:refs/heads/master")  # the local mirror, fast-forward only
     waiting = git("rev-list", "--count", f"{rev}..refs/heads/main").strip()
-    print(f"pushed {rev}; {waiting} newer local commits wait for the next run")
+    print(f"pushed {rev} to {' and '.join(branches)}; {waiting} newer local commits wait for the next run")
     return "pushed"
 
 
