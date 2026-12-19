@@ -4,18 +4,18 @@
   "run": {
     "script": "scripts/e2e/assemblies.sh",
     "binary_provenance": "cargo-build-head",
-    "binary_sha256": "1fa4046a1e559b13b65f590a1fb054a95349968a1ed34fb933295ddefa7742bf",
-    "head_sha": "1d27d55c1fa6fbb8949185cc82dfddb31d425625",
+    "binary_sha256": "30f2fe0669f55fc7a176708f36e2cb74795351bf2fa14c21039f6cfa8b5e2006",
+    "head_sha": "6bf76baa62d00958774933bdc9804736288de4a5",
     "producer_merkle_root": "2f7a20ee011e92b2d239a04d6d958dc2f2908179cce515e90c925258d9a15af4",
     "host": "Darwin-arm64",
-    "recorded_utc": "2026-12-19T01:14:27Z"
+    "recorded_utc": "2026-12-19T03:48:02Z"
   },
   "stages": [
     {
       "capability": "coupled.declarative-assembly",
       "stage": "assembly-gallery",
       "status": "executed",
-      "plan_or_run_hash": "4f7d7f18d762f27ca799b4de370acb51b7cda96178a06f576f61d6b18523e877"
+      "plan_or_run_hash": "c54c921f9ef3c48ea832c8deb0e029634680302e78029567a7dfe4e449a8636d"
     }
   ]
 }
