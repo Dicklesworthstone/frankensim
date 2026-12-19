@@ -158,8 +158,8 @@ def main() -> None:
     ap.add_argument("--jobs", type=int, default=8)
     ap.add_argument("--tosca", nargs=2, type=Path, metavar=("WARM", "DRY"),
                     help="Build the clarinet studio from two verified wind takes")
-    ap.add_argument("--organ", nargs=3, type=Path, metavar=("WARM", "COLD", "GOLD"),
-                    help="Build the organ studio from three BWV 525 exports")
+    ap.add_argument("--organ", nargs=4, type=Path, metavar=("WARM", "COLD", "GOLD", "TIN"),
+                    help="Build the organ studio from two rigid and two elastic BWV 525 exports")
     ap.add_argument("--oboe", nargs=3, type=Path, metavar=("CANE", "GOLD", "FOIL"),
                     help="Build the BWV 1013 studio from three packed take directories")
     ap.add_argument("--flute", nargs=6, type=Path, metavar=("WARM", "COLD", "STUDY", "GOLD", "ICE", "SWEEP"),
@@ -184,7 +184,7 @@ def main() -> None:
     if args.organ:
         builder = APP.parent / "instrument-lab" / "tools" / "organ_build.mjs"
         built = subprocess.check_output(["node", str(builder), str(out / "organ"),
-                                         *map(str, args.organ)], text=True, timeout=120)
+                                         *map(str, args.organ)], text=True, timeout=1200)
         app_files.extend("organ/" + name for name in json.loads(built))
     if args.oboe:
         builder = APP.parent / "instrument-lab" / "tools" / "build-oboe.mjs"

@@ -10,7 +10,7 @@
 // Start the selected performance while the renderer and studio modules
 // download. The player still checks every digest before using a buffer.
 {
-  const initial=new URLSearchParams(location.search).get("gold")==="1"?"gold":"warm";
+  const initial=new URLSearchParams(location.search).get("gold")==="1"?"gold":"tin";
   const controller=new AbortController(),files=new Map();
   window.organOpening={controller,files};
   for(const file of ["take.json","overview.bin","loft.flac"]){
@@ -41,27 +41,33 @@
         <option value="stop2">Pedal 8′ stopped</option><option value="flute">Pedal 4′ flute</option>
       </optgroup>
     </select></label>
-    <label>What if it freezes?<select id="air"><option value="warm">20 °C · tuned</option><option value="cold">0 °C · same pipes</option></select></label>
+    <label>Pipe walls &amp; air<select id="air">
+      <optgroup label="Flexible barrels"><option value="tin">Tin · 20 °C</option><option value="gold">14K gold · 20 °C</option></optgroup>
+      <optgroup label="Rigid controls"><option value="warm">Rigid · 20 °C</option><option value="cold">Rigid · 0 °C</option></optgroup>
+    </select></label>
     <button type="button" id="gold" disabled aria-pressed="false" aria-controls="alloy">
-      <span aria-hidden="true">Au</span><b>What if the entire instrument were made of 14K gold?</b>
+      <span aria-hidden="true">Au</span><b>Switch all 164 pipe barrels to 14K gold</b>
     </button>
   </aside>
 </header>
-<section id="alloy" hidden aria-label="The solid gold experiment">
-  <div><strong id="weight"></strong>164 pipe walls</div>
-  <div><strong id="change"></strong>RMS change</div>
+<section id="alloy" hidden aria-label="Tin and gold pipe barrels">
+  <div><strong id="weight"></strong><span id="stock"></span> barrels</div>
+  <div><strong id="change"></strong>Gold vs tin · RMS</div>
   <div class="scope">
-    <details><summary>Solid 14K gold · 20&nbsp;°C · What changed?</summary>
-      <p>The air sets the pitch in these pipes. The barrel walls now flex a little as the pressure changes.
-        All 164 use the same PX 0314 alloy. The original assumes rigid walls. Both use the same keys, wind and room.
-        The case, action and stoppers stay fixed acoustically.</p>
+    <details><summary>Why do two metals sound so alike?</summary>
+      <p>Pressure stretches each circular wall. The moving wall takes air from the wave and gives it back.
+        Gold is heavier and stiffer here. Both walls move only nanometres, so the air column still sets the pitch.
+        Pause and compare the same pipe’s two traces on one scale.</p>
+      <p>Pure tin weighs 7,300 kg/m³ and has a Young’s modulus of 50 GPa.
+        For 14K yellow gold (PX 0314) the values are 13,600 kg/m³ and 80 GPa.
+        The gold stiffness is an estimate. Both metals use an assumed loss factor of 0.001.</p>
       <p id="limits"></p>
-      <p>The supplier gives the alloy density and proof stress. Stiffness is an estimate and damping is assumed.
+      <p>Only the cylindrical barrels change. The wind, keys, feet, lips, stoppers and room stay fixed.
         The model omits case vibration, direct wall radiation, bending, sag and failure.
-        Cooling the air returns to the original construction.</p>
+        Use the rigid controls to compare air temperatures without wall motion.</p>
     </details>
   </div>
-  <button id="shell">See the wall move</button>
+  <button id="shell">Compare wall motion</button>
 </section>
 <section class="deck" aria-label="Play and follow the score">
   <div class="transport"><button id="play" aria-label="Play" disabled><svg viewBox="0 0 32 32"><path d="M8 4L28 16 8 28Z"/></svg></button>
@@ -206,7 +212,7 @@
       <p>Both keyboards draw an 8′ and a 2′ rank. The small pipe sounds two octaves above the long one. The right hand adds a Larigot at six times the written frequency. In Standing waves, switch ranks to compare the two shorter pipes with their shared foundation.</p>
       <p>The pedal draws a stopped 8′ and an open 4′ flute. Look at their lengths. The open pipe can be longer even though it sounds an octave higher. The stopper changes the wave that fits inside.</p>
       <p>Each isolation plays a subset of the original pipe sources in the loft. The case still shows every sounding pipe. All listeners use the same scale of 2 Pa full scale.</p>
-      <p>The console shows the commands. Key travel and the carved case are illustrations. The pipes have independent wind supplies. Only the gold version models radial wall vibration.</p>
+      <p>The console shows the commands. Key travel and the carved case are illustrations. The pipes have independent wind supplies. Both metal versions solve radial wall vibration. The rigid controls use the same dimensions.</p>
     </div>
     <div><h2>How air makes a note</h2>
       <p>Wind accelerates through the narrow flue. A moving sheet of air splits on the lip. The sound in the pipe deflects the next part of the sheet. The delay and the returning wave can sustain the oscillation.</p>

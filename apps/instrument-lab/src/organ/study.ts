@@ -67,7 +67,8 @@ export function microscope(world:T.Group) {
   const tin=new T.MeshStandardMaterial({color:0xa8b9c1,metalness:.83,roughness:.28,side:T.DoubleSide});
   const oak=new T.MeshStandardMaterial({color:0x8f4628,roughness:.42});
   const lapis=new T.MeshStandardMaterial({color:0x113642,metalness:.5,side:T.DoubleSide});
-  const applied=[tin,oak,brass,lapis];
+  const barrel=tin.clone();
+  const applied=[tin,barrel,oak,brass,lapis];
   let token="",length=1;
   let animate:(m:Display,c:CanvasRenderingContext2D,cam:T.Camera)=>void;
   function add<M extends T.Material>(g:T.BufferGeometry,m:M,x:number,y:number,z=0){
@@ -104,7 +105,7 @@ export function microscope(world:T.Group) {
   }
   function pressureColumn(ep:Episode|LivePipe,x:number,h:number,r:number) {
     const cap=ep.take.capped.includes(ep.key);
-    add(new T.CylinderGeometry(r,r,h,48,1,true,Math.PI*.5,Math.PI),tin,x,0);
+    add(new T.CylinderGeometry(r,r,h,48,1,true,Math.PI*.5,Math.PI),barrel,x,0);
     for(const s of [-1,1]){
       box(brass,x+s*r,0,.001,.035*r,h,.055*r);
       add(new T.TorusGeometry(r*1.035,r*.05,8,48).rotateX(Math.PI/2),brass,x,s*h/2);
@@ -398,7 +399,7 @@ export function microscope(world:T.Group) {
     const {key,take}=m.episode;
     const [l,r]=take.bank[key]![0], stopped=take.capped.includes(key);
     const speed=Math.sqrt(1.4*287.05*take.kelvin);
-    const tube=add(new T.CylinderGeometry(r/l,r/l,1,36,1,true),tin,0,0);
+    const tube=add(new T.CylinderGeometry(r/l,r/l,1,36,1,true),barrel,0,0);
     for(const s of [-1,1])add(new T.TorusGeometry(r/l,.012,7,36).rotateX(Math.PI/2),brass,0,s*.5);
     if(stopped)add(new T.CylinderGeometry(r/l,r/l,.07,36),oak,0,.5);
     // The overview resolves signed source flow, not retarded pressure.
@@ -473,11 +474,7 @@ export function microscope(world:T.Group) {
     const id=m.episode.take.take+(m.live&&m.lens==="work"?"":m.episode.key)+m.lens+(m.live?"-score":"");
     if(id!==token){
       token=id;
-      const metal=!!m.episode.take.sheet;
-      tin.color.setHex(metal?0xffc64b:0xa8b9c1);
-      oak.color.setHex(metal?0xeaa637:0x8f4628);oak.metalness=metal?.93:0;
-      lapis.color.setHex(metal?0x985a18:0x113642);lapis.metalness=metal?.89:.5;
-      brass.color.setHex(metal?0xffdf84:0xeab362);brass.metalness=metal?.94:.72;
+      barrel.color.setHex(m.episode.take.stock==="gold"?0xffc64b:0xa8b9c1);
       for(const child of world.children)if(child instanceof T.Mesh){
         child.geometry.dispose();
         if(!applied.includes(child.material))child.material.dispose();

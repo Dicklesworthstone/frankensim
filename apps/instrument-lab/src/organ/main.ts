@@ -1,6 +1,6 @@
 import "./style.css";
 import { stage, colours,stopIds,soundingRanks } from "./stage";
-import { performanceData, listen, compare, opening, wind, type Take } from "./take";
+import { performanceData, listen, compare, compareWall, opening, wind, type Take } from "./take";
 import {bankOf,liveFrame,names,pitch,stops,type Lens} from "./study";
 import {waterfall} from "./spectrum";
 import {readings} from "./readings";
@@ -14,7 +14,7 @@ const seek=el("seek") as HTMLInputElement;
 const air=el("air") as HTMLSelectElement;
 const room=el("room") as HTMLSelectElement;
 const gold=el("gold") as HTMLButtonElement;
-let metal=new URLSearchParams(location.search).get("gold")==="1";
+air.value=new URLSearchParams(location.search).get("gold")==="1"?"gold":"tin";
 const voices=Array.from(document.querySelectorAll<HTMLButtonElement>("#voices button"));
 const roll=el("roll") as HTMLCanvasElement;
 const pretty=(s:number)=>Math.floor(s/60)+":"+String(Math.floor(s%60)).padStart(2,"0");
@@ -94,9 +94,9 @@ function stepBar(delta:number){
 }
 el("prevBar").onclick=()=>stepBar(-1);
 el("nextBar").onclick=()=>stepBar(1);
-function position(){
+function position(at=ctx?.currentTime){
   if(!node)return offset;
-  const current=offset+ctx.currentTime-start;
+  const current=offset+at-start;
   if(repeat&&current>=repeat.b)return repeat.a+(current-repeat.a)%(repeat.b-repeat.a);
   return Math.min(duration,current);
 }
@@ -212,7 +212,7 @@ function inspect(t:number) {
 }
 // The two performances share the key schedule. Compare the same window
 // of the last chord before release, including the trip to the loft.
-const weatherAt=(p:number)=>loadedAir!=="gold"&&lens==="spectrum"&&loadedRoom==="loft"&&p>=174.4&&p<177.5;
+const weatherAt=(p:number)=>(loadedAir==="warm"||loadedAir==="cold")&&lens==="spectrum"&&loadedRoom==="loft"&&p>=174.4&&p<177.5;
 let weather=false;
 let scheduled=false;
 function wake(){
@@ -255,6 +255,7 @@ function draw(){
   if(node||inMotion())wake();
 }
 function studyButton(){
+  el("shell").textContent=node?"Follow standing waves":"Compare wall motion";
   el("study").hidden=following&&!!node;
   el("study").textContent=node?"Follow the air jet ↗":"Inspect an attack on this pipe ↗";
 }
@@ -266,17 +267,26 @@ function pause() {
   play.setAttribute("aria-label","Play");
   play.querySelector("path")!.setAttribute("d","M8 4L28 16 8 28Z");
 }
-function begin() {
-  if(node)return;
-  if(offset>=duration)offset=0;
-  if(window.frameElement)window.frameElement.dispatchEvent(new Event("studio-play"));
+function startSource() {
   const source=ctx.createBufferSource();
   source.buffer=buffer;
   if(repeat){source.loop=true;source.loopStart=repeat.a;source.loopEnd=repeat.b;}
   source.connect(ctx.destination);
-  start=ctx.currentTime;
+  // Join two unprocessed takes on the same audio clock, including the
+  // wrap of a bar loop. Leave the old source alone until its replacement
+  // is ready. View changes never enter this path.
+  const previous=node,when=ctx.currentTime;
+  offset=position(when);
+  start=when;
   source.onended=()=>{if(node===source){pause();offset=duration;wake();}};
   source.start(start,offset);node=source;
+  if(previous){previous.onended=null;previous.stop(when);}
+}
+function begin() {
+  if(node)return;
+  if(offset>=duration)offset=0;
+  if(window.frameElement)window.frameElement.dispatchEvent(new Event("studio-play"));
+  startSource();
   // Keep the chosen lens and invalidate any outstanding attack fetch.
   if(studying()&&!following)void view(lens);
   else studyButton();
@@ -317,28 +327,30 @@ function remember<T>(cache:Map<string,T>,key:string,item:T){
   cache.set(key,item);
 }
 function showMetal(t:Take){
-  const on=!!t.sheet;
+  const on=t.stock==="gold";
   gold.setAttribute("aria-pressed",String(on));
-  gold.querySelector("b")!.textContent=on?"14K gold · Return to the original organ":
-    "What if the entire instrument were made of 14K gold?";
-  gold.title=on?"Keep this instant and return to rigid pipe walls at 20 °C":
-    "Resolve all 164 pipes in solid gold at 20 °C";
-  el("alloy").hidden=!on;
+  gold.querySelector("b")!.textContent=on?"Switch all 164 pipe barrels to tin":
+    "Switch all 164 pipe barrels to 14K gold";
+  gold.title="Keep this instant and listen to "+(on?"tin":"14K gold")+" at 20 °C";
+  el("alloy").hidden=!t.sheet;
   if(!t.sheet||!t.walls)return;
   const walls=Object.values(t.walls);
   const total=walls.reduce((s,w)=>s+w.kg,0);
   const bound=Math.max(...walls.map(w=>w.hoopPa+w.basePa));
   const {gold:pressure,baseline,db}=compare(loadedRoom);
+  el("stock").textContent=on?"14K gold":"Tin";
   el("weight").textContent=total.toFixed(1)+" kg";
-  el("change").textContent=(db>0?"+":"")+db.toFixed(3)+" dB";
-  el("limits").textContent="Across the movement at this microphone, RMS pressure changes from "+
-    (baseline*1000).toFixed(3)+" to "+(pressure*1000).toFixed(3)+" mPa. Both recordings use 2 Pa full scale. "+
-    "Mass counts the cylindrical barrels alone. Their weight stress plus the peak hoop stress in the sampled attacks stays below "+
-    Math.ceil(bound/1000)+" kPa. The alloy’s proof stress is "+t.sheet.proof/1e6+" MPa.";
+  el("change").textContent=(db>0?"+":"")+db.toFixed(4)+" dB";
+  el("limits").textContent="Across the movement here, RMS pressure is "+
+    (baseline*1000).toFixed(3)+" mPa for tin and "+(pressure*1000).toFixed(3)+" mPa for gold. "+
+    "Both use 2 Pa full scale. This compares level alone. For the selected metal the largest "+
+    "change in radius in the sampled attacks is "+(1e9*Math.max(...walls.map(w=>w.peakM))).toFixed(2)+
+    " nm. Weight stress plus peak hoop stress stays below "+Math.ceil(bound/1000)+" kPa."+
+    (t.sheet.proof?" The alloy’s proof stress is "+t.sheet.proof/1e6+" MPa.":" No yield check for tin.");
 }
 let resume=false;
 async function select() {
-  const id=++ticket, temp=metal?"gold":air.value, mic=room.value, key=temp+mic;
+  const id=++ticket, temp=air.value, mic=room.value, key=temp+mic;
   loading?.abort();
   loading=id===1&&opening?opening.controller:new AbortController();
   const signal=loading.signal;
@@ -346,18 +358,18 @@ async function select() {
   if(node)resume=true;
   // Leave a playing source running during a material download. Read
   // its clock just before the switch, including any intervening loop.
-  const continuous=!!node && (temp==="gold"||loadedAir==="gold") && mic===loadedRoom;
+  const continuous=!!node && mic===loadedRoom;
   if(!continuous)pause();
   gold.disabled=true;
   play.disabled=!node;
   el("retry").hidden=true;
-  message(temp==="gold"?"Loading the gold organ…":"Checking audio and measurements…");
+  message("Checking audio and measurements…");
   try {
     ctx??=new AudioContext({sampleRate:48000});
     const [next,sound]=await Promise.all([takes.get(temp)??performanceData(temp,prepare,signal),
       sounds.get(key)??listen(temp,ctx,mic,signal)]);
     if(id!==ticket)return;
-    if(continuous){resume=!!node;pause();}
+    if(continuous)resume=false;
     const canvas=el("organ");
     if(next.take.take!==canvas.dataset.take){
       canvas.dataset.take=next.take.take;
@@ -368,11 +380,12 @@ async function select() {
     remember(takes,temp,next);
     remember(sounds,key,sound);
     data=next;buffer=sound;loadedAir=temp;loadedRoom=mic;
+    if(continuous&&node)startSource();
     showMetal(next.take);
     duration=sound.duration;seek.max=String(duration);el("duration").textContent=pretty(duration);
     el("digest").textContent=data.take.take.slice(0,16);
     message(data.take.keys.length+" pipes · 48 kHz · "+(sound.numberOfChannels===2?"Stereo":"Mono")+
-      (temp==="cold"?" · Same lengths, colder air":temp==="gold"?" · 14K gold · 20 °C":" · 20 °C"));
+      " · "+air.selectedOptions[0]!.textContent);
     score(data.take);last=-1;scene?.refresh();wake();
     if(!samples.options.length) {
       next.take.bars.forEach((_,j)=>bars.add(new Option("Bar "+(j+1),String(j+1))));
@@ -397,8 +410,7 @@ async function select() {
     if(id!==ticket)return;
     console.error(e);message("Could not verify this take. Check the connection and try again.");
     if(loadedAir){
-      metal=loadedAir==="gold";
-      air.value=metal?"warm":loadedAir;room.value=loadedRoom;
+      air.value=loadedAir;room.value=loadedRoom;
       gold.disabled=play.disabled=false;
       if(!following&&!motion()&&studying())void view("organ");
     }else el("retry").hidden=false;
@@ -437,10 +449,10 @@ function step(delta:number) {
 el("back").onclick=()=>step(-1);
 el("next").onclick=()=>step(1);
 room.onchange=select;
-air.onchange=()=>{metal=false;void select();};
+air.onchange=select;
 gold.onclick=()=>{
   if(gold.disabled)return;
-  metal=!metal;air.value="warm";
+  air.value=loadedAir==="gold"?"tin":"gold";
   void select();
 };
 el("shell").onclick=()=>{
@@ -550,7 +562,7 @@ const setLesson=()=>{
   if(lens==="air"&&stopped)action="Compare open pipes";
   const layer=motion()?.layer??0;
   if(lens==="bore"&&layer===3){
-    q="How far does solid gold move?";
+    q="How far does "+(data.take.stock==="gold"?"14K gold":"tin")+" move?";
     body="Jump to Widest and Narrowest to see the largest changes of radius halfway up the selected pipe. The dots follow the wall relative to the dashed lines. Both pipes use the same magnification. Step one sample at a time and watch the pressure reverse.";
   }else if(lens==="bore"&&layer>0){
     q=layer===1?"Which way does the wave travel?":"What comes back from the end?";
@@ -616,6 +628,10 @@ function layers(){
   if(lens==="work")el("key").textContent=m.layer===4?"Turbulence · 2 ms":m.layer===3?"Flow →   Pressure ↑":"Bore exchange · "+choices[m.layer];
   if(lens==="air")el("key").textContent="Direct wave · "+choices[m.layer];
   if(lens==="bore"){
+    const ep=m.episode;
+    if(m.layer===3&&ep.counterpart===undefined){
+      void compareWall(ep).then(samples=>{ep.counterpart=samples;},()=>{ep.counterpart=null;}).then(wake);
+    }
     const peak=Math.max(...[m.episode,m.companion].map(ep=>ep?.take.walls?.[ep.key]?.peakM??0));
     el("key").textContent=m.layer===3?"Wall scale · ±"+(peak*1e9).toPrecision(3)+" nm":"Blue −  0  + Gold · 460 Pa";
   }
@@ -775,7 +791,7 @@ async function experiment(action:string,listen=false){
     return;
   }
   const ice=action==="ice";
-  if(ice&&metal){metal=false;air.value="warm";}
+  if(ice&&data.take.sheet)air.value="warm";
   room.value=ice?"loft":"right";
   offset=ice?174.6:data.take.bars[2]!/48000;
   if(!ice){focus=0;row=0;updateRank();}

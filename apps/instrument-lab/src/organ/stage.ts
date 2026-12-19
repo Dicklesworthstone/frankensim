@@ -84,7 +84,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   bank.traverse(child=>{
     if(child instanceof T.Mesh)child.castShadow=child.receiveShadow=true;
   });
-  let material=!!take.sheet;
+  let material=take.stock==="gold";
   if(material)setGold(true);
   const divisions=take.keys.map(k=>Math.floor(+k/128)%3);
   const origins=pipes.map((_,i)=>keys.find(k=>+k.key===+take.keys[i]!%384)?.position);
@@ -259,8 +259,8 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     const frame=moment?.frame??Math.floor(t*100+1e-9);
     if(!dirty&&frame===last&&canvas.getAttribute("aria-busy")!=="true")return;
     const version=active.take;
-    if(material!==!!active.sheet){
-      material=!!active.sheet;
+    if(material!==(active.stock==="gold")){
+      material=active.stock==="gold";
       setGold(material);
     }
     last=frame;dirty=false;

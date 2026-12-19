@@ -1,8 +1,8 @@
 type Card = [number,number,number,number,number,number,number,number,number,number,number,number,number];
 export interface Take {
   take:string; keys:string[]; count:number; rate:number; kelvin:number;
-  stock?:"gold";
-  sheet?:{card:string;density:number;young:number;proof:number;loss:number};
+  stock?:"gold"|"tin";
+  sheet?:{card:string;density:number;young:number;proof?:number;loss:number};
   walls?:Record<string,{peakM:number;kg:number;hoopPa:number;basePa:number}>;
   levels?:Record<string,{rmsPa:number;peakPa:number}>;
   bars:number[];
@@ -15,7 +15,7 @@ export interface Take {
 }
 declare const __ORGAN__:Record<string,{meta:string;overview:string;audio:Record<string,string>;rms:Record<string,number>}>;
 export function compare(room:string){
-  const baseline=__ORGAN__.warm!.rms[room]!,gold=__ORGAN__.gold!.rms[room]!;
+  const baseline=__ORGAN__.tin!.rms[room]!,gold=__ORGAN__.gold!.rms[room]!;
   return {baseline,gold,db:20*Math.log10(gold/baseline)};
 }
 
@@ -45,6 +45,39 @@ export async function listen(id:string,ctx:AudioContext,room:string,signal:Abort
   return buffer;
 }
 
+export interface Episode {
+  key:string;a:number;b:number;i:number;take:Take;at:(f:number,c:number)=>number;
+  counterpart?:Float32Array|null;
+}
+async function inspect(id:string,take:Take,i:number):Promise<Episode>{
+  const key=take.keys[i]!, [a,b,digest]=take.episodes[key]!;
+  const columns=take.sheet?88:71, header=32+4*columns;
+  const page=await verified("./"+id+"/p"+key+".bin",digest);
+  const stream=new Blob([page]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const x=await new Response(stream).arrayBuffer();
+  if(hex(x.slice(0,32))!==take.take || x.byteLength!==header+2*columns*(b-a))
+    throw Error("Wrong inspection data");
+  const scales=new Float32Array(x,32,columns);
+  const rows=new Int16Array(x,header);
+  return {key,a,b,i,take,at:(frame,col)=>{
+    if(frame<a||frame>=b)return 0;
+    return rows[(frame-a)*columns+col]!/32767*scales[col]!;
+  }};
+}
+
+// A comparison needs just the other mid-wall probe for this attack.
+// Never switch the playing buffer or the primary scene to get it.
+export async function compareWall(ep:Episode){
+  const id=ep.take.stock==="gold"?"tin":"gold";
+  const meta=await verified("./"+id+"/take.json",__ORGAN__[id]!.meta);
+  const other:Take=JSON.parse(new TextDecoder().decode(meta));
+  const [a,b]=other.episodes[ep.key]!;
+  if(other.stock!==id||other.keys[ep.i]!==ep.key||a!==ep.a||b!==ep.b||other.rate!==ep.take.rate)
+    throw Error("Wall probes do not match");
+  const reference=await inspect(id,other,ep.i);
+  return Float32Array.from({length:b-a},(_,k)=>reference.at(a+k,79));
+}
+
 export async function performanceData(id:string,init:(t:Take)=>void,signal:AbortSignal) {
   const root="./"+id+"/";
   const index=__ORGAN__[id]!;
@@ -65,26 +98,14 @@ export async function performanceData(id:string,init:(t:Take)=>void,signal:Abort
     throw Error("Probes belong to another performance");
   const offsets=new Uint32Array(decoded,32,entries);
   const field=new Int8Array(decoded,base);
-  const columns=take.sheet?88:71, header=32+4*columns;
-  const pages=new Map<number,{key:string;a:number;b:number;i:number;take:Take;at:(f:number,c:number)=>number}>();
+  const pages=new Map<number,Episode>();
   let frame=-1;
   return {
     take,
     async episode(i:number) {
       const saved=pages.get(i);
       if(saved)return saved;
-      const key=take.keys[i]!, [a,b,digest]=take.episodes[key]!;
-      const page=await verified(root+"p"+key+".bin",digest);
-      const stream=new Blob([page]).stream().pipeThrough(new DecompressionStream("gzip"));
-      const x=await new Response(stream).arrayBuffer();
-      if(hex(x.slice(0,32))!==take.take || x.byteLength!==header+2*columns*(b-a))
-        throw Error("Wrong inspection data");
-      const scales=new Float32Array(x,32,columns);
-      const rows=new Int16Array(x,header);
-      const episode={key,a,b,i,take,at:(frame:number,col:number)=>{
-        if(frame<a||frame>=b)return 0;
-        return rows[(frame-a)*columns+col]!/32767*scales[col]!;
-      }};
+      const episode=await inspect(id,take,i);
       if(pages.size>=4)pages.delete(pages.keys().next().value!);
       pages.set(i,episode);
       return episode;
@@ -99,7 +120,6 @@ export async function performanceData(id:string,init:(t:Take)=>void,signal:Abort
     },
   };
 }
-export type Episode=Awaited<ReturnType<Awaited<ReturnType<typeof performanceData>>["episode"]>>;
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
 const draws=new WeakMap<Data,ReturnType<typeof measureWind>>();

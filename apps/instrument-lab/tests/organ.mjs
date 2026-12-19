@@ -124,10 +124,13 @@ try {
   await page.click("#unpin");
   await page.click('[data-at="21"]');
   await page.click("#play");
-  const warm=await page.textContent("#digest");
+  const meta=id=>JSON.parse(readFileSync(resolve(dir,id,"take.json"),"utf8"));
+  const gold=meta("gold"),original=meta("warm"),tin=meta("tin");
+  const warm=original.take.slice(0,16);
+  assert.equal(await page.textContent("#digest"),tin.take.slice(0,16));
   const rest=["nave","pedal","right","left","foundation","octaves","larigot","flute",
     "stop0","stop1","stop2","stop3","stop4","trio","loft"];
-  const changes=[["room","direct"],["room","chamber"],["air","cold"],
+  const changes=[["room","direct"],["room","chamber"],["air","warm"],["room","direct"],["room","chamber"],["air","cold"],
     ...["direct",...rest].map(id=>["room",id]),["air","warm"],...rest.map(id=>["room",id])];
   for(const [field,id] of changes) {
     const before=await page.evaluate(()=>starts.length);
@@ -135,8 +138,7 @@ try {
     await page.selectOption("#"+field,id);
     await page.waitForFunction(n=>starts.length>n && starts.at(-1).hash,before);
     const actual=await page.textContent("#digest");
-    assert.ok(warm && actual);
-    assert.equal(actual===warm,await page.inputValue("#air")==="warm",id+" "+actual);
+    assert.equal(actual,meta(await page.inputValue("#air")).take.slice(0,16),id+" "+actual);
     console.log(id,"switch and hash ms",Date.now()-now);
   }
   await page.click("#play");
@@ -144,7 +146,7 @@ try {
   await page.waitForFunction(()=>document.querySelector("#step").textContent==="167.00 s");
   const starts=await page.evaluate(()=>window.starts);
   console.log("starts",starts.map(s=>[s.offset,s.hash?.slice(0,12)]));
-  const paths=["warm/loft","warm/loft","warm/direct","warm/chamber",
+  const paths=["tin/loft","tin/loft","tin/direct","tin/chamber","warm/chamber","warm/direct","warm/chamber",
     ...["chamber","direct",...rest].map(id=>"cold/"+id),
     ...["loft",...rest].map(id=>"warm/"+id)];
   assert.equal(starts.length,paths.length);
@@ -394,10 +396,8 @@ try {
   await page.click("#plus");
   await page.click("#reset");
   assert.match(renderer,/WebGPU|WebGL 2 fallback/);
-  const meta=id=>JSON.parse(readFileSync(resolve(dir,id,"take.json"),"utf8"));
-  const gold=meta("gold"),original=meta("warm");
   const shown=async take=>{
-    await page.waitForSelector('#gold[aria-pressed="'+!!take.sheet+'"]:enabled');
+    await page.waitForSelector('#gold[aria-pressed="'+(take.stock==="gold")+'"]:enabled');
     await page.waitForFunction(hash=>{
       const c=document.querySelector("#organ");
       return c.dataset.shown===hash&&c.getAttribute("aria-busy")==="false";
@@ -424,10 +424,21 @@ try {
     const s=await page.evaluate(()=>starts.at(-1));
     assert.ok(s.repeat&&s.from===gold.bars[6]/48000&&s.to===gold.bars[10]/48000);
     assert.ok(s.offset>=s.from&&s.offset<s.to);
-    match(s,(take.sheet?"gold/":"warm/")+id);
+    match(s,(take.stock??"warm")+"/"+id);
   };
   await loopSwitch(()=>page.click("#play"),original,"loft");
-  for(const take of [gold,original,gold])await loopSwitch(()=>page.click("#gold"),take,"loft");
+  for(const take of [gold,tin])await loopSwitch(()=>page.click("#gold"),take,"loft");
+  assert.equal(await page.innerText("#stock"),"Tin");
+  const playing=await transport();
+  await page.click("#shell");
+  await live("bore");
+  await page.click('[data-lens="organ"]');
+  assert.deepEqual(await transport(),playing);
+  for(const id of [...rest.filter(k=>k!=="loft"),"loft"]){
+    await loopSwitch(()=>page.selectOption("#room",id),tin,id);
+  }
+  console.log("Matched all",Object.keys(tin.audio).length,"tin recordings");
+  await loopSwitch(()=>page.click("#gold"),gold,"loft");
   assert.match(await page.innerText("#weight"),/\d+\.\d kg/);
   await shot("gold");
   for(const id of Object.keys(gold.audio).filter(k=>k!=="loft")){
@@ -467,7 +478,22 @@ try {
   }
   await shot("walls");
   const wallFrame=await page.inputValue("#sampletime");
+  const paired=async metal=>{
+    await page.waitForFunction(m=>document.querySelector("#readHelp").textContent.includes("dashed "+m),metal);
+    return parseFloat((await page.innerText("#readHelp")).match(/reads ([-.\d]+) nm/)[1]);
+  };
+  const tinValue=await paired("tin");
+  const midWall=async()=>parseFloat(await page.locator(".plots output").nth(1).textContent());
+  const goldValue=await midWall();
+  assert.notEqual(tinValue,goldValue);
   await page.click("#gold");
+  await shown(tin);
+  await ready();
+  assert.equal(await page.inputValue("#sampletime"),wallFrame);
+  assert.equal(await paired("14K gold"),goldValue);
+  assert.equal(await midWall(),tinValue);
+  await shot("tin-wall");
+  await page.selectOption("#air","warm");
   await shown(original);
   await ready();
   assert.equal(await page.inputValue("#sampletime"),wallFrame);
@@ -512,7 +538,7 @@ try {
     const held=new Promise(resolve=>{release=resolve;});
     await page.route("**/gold/loft.flac",async route=>{await held;await route.continue();});
     await page.goto(base);
-    await shown(original);
+    await shown(tin);
     await page.click("#play");
     const pending=page.waitForRequest("**/gold/loft.flac");
     await page.click("#gold");
@@ -537,11 +563,11 @@ try {
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Attack data could not"));
     assert.equal(await page.getAttribute('[data-lens="organ"]',"aria-pressed"),"true");
     // A swapped field file must leave playback unavailable.
-    await page.route("**/warm/overview.bin",route=>route.fulfill({path:resolve(dir,"cold/overview.bin")}));
+    await page.route("**/tin/overview.bin",route=>route.fulfill({path:resolve(dir,"gold/overview.bin")}));
     await page.goto(base);
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Could not verify"));
     assert.ok(await page.isDisabled("#play"));
-    await page.route("**/gold/overview.bin",route=>route.fulfill({path:resolve(dir,"warm/overview.bin")}));
+    await page.route("**/gold/overview.bin",route=>route.fulfill({path:resolve(dir,"tin/overview.bin")}));
     await page.goto(base+"?gold=1");
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Could not verify"));
     assert.ok(await page.isDisabled("#play"));

@@ -16,7 +16,8 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     out.style.color=colour;
     let lo=new Float64Array(0),hi=new Float64Array(0);
     return (title:string,unit:string,sample:Sample,start:number,end:number,point:number,
-            onClick:(f:number)=>void,zero=false,sharedScale?:number,tint=colour)=>{
+            onClick:(f:number)=>void,zero=false,sharedScale?:number,tint=colour,
+            other?:{sample:Sample;tint:string})=>{
       const w=canvas.clientWidth,h=canvas.clientHeight;
       if(!w||!h)return;
       if(canvas.width!==2*w||canvas.height!==2*h){canvas.width=w*2;canvas.height=h*2;}
@@ -51,6 +52,15 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       ink.fillStyle="#85b1ce25";
       ink.fillRect(0,axis,w,1);
       for(let i=1;i<8;i++)ink.fillRect(w*i/8,4,.8,h-7);
+      if(other){
+        // The wall comparison covers only 1,152 samples. Trace each
+        // one on the same clock and radius scale as the active metal.
+        for(let f=start;f<end;f++)scale=Math.max(scale,Math.abs(other.sample(f)));
+        ink.strokeStyle=other.tint;ink.lineWidth=1.2;
+        ink.setLineDash([4,2]);ink.beginPath();
+        for(let f=start;f<end;f++)ink.lineTo((f-start)*w/count,axis-amp*other.sample(f)/scale);
+        ink.stroke();ink.setLineDash([]);
+      }
       ink.strokeStyle=tint;ink.lineWidth=1.3;
       ink.beginPath();
       for(let j=0;j<w;j++){
@@ -79,7 +89,8 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     // accessible outputs on the same sample as the inspector.
     if(!visible&&advancing)return;
     const index=Math.floor(seconds*100+1e-9);
-    const stamp=[i,supply,m?.lens,m?.live,m?.layer,m?.frame??index].join("-");
+    const pair=m&&!m.live?m.episode.counterpart:undefined;
+    const stamp=[i,supply,m?.lens,m?.live,m?.layer,m?.frame??index,pair===null?-1:pair?.length].join("-");
     const changed=source?.deref()!==buffer;
     if(stamp===previous&&!changed)return;
     if(changed)source=new WeakRef(buffer);
@@ -148,9 +159,15 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       }else if(lens==="bore"&&m.layer===3&&ep.take.sheet){
         const radius=ep.take.bank[ep.key]![0][1];
         draw(0,"Pressure at centre","Pa",col(21));
-        draw(1,"Wall displacement","nm",col(79,1e9));
+        const gold=ep.take.stock==="gold";
+        const reference=pair?(f:number)=>pair[f-ep.a]!*1e9:undefined;
+        graphs[1]!(gold?"14K gold wall":"Tin wall","nm",col(79,1e9),a,a+span,frame,shift,
+          false,undefined,gold?"#f4bd77":"#9cdeff",reference?{sample:reference,tint:gold?"#9cdeff":"#f4bd77"}:undefined);
         draw(2,"Hoop stress","kPa",col(79,ep.take.sheet.young/radius/1000));
-        help="At the middle of this pipe, a positive displacement stretches the ring. Stress is Young’s modulus times the change in radius divided by the resting radius.";
+        help=reference?"The dashed "+(gold?"tin":"14K gold")+" trace reads "+digits(reference(frame))+
+          " nm at the same instant. Both show the change in radius halfway up this pipe. ":
+          pair===null?"Could not verify the other wall trace. ":"Loading the other metal’s wall trace. ";
+        help+="Pressure and stress follow the solid line. Hoop stress is Young’s modulus times the change in radius divided by the resting radius.";
       }else if(lens==="jet"){
         const edge=ep.take.bank[ep.key]![0][5];
         draw(0,"Sheet minus lip","mm",f=>1000*(ep.at(f,70)-edge));

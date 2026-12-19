@@ -9,8 +9,8 @@ import {constants,readFileSync,writeFileSync,mkdirSync,copyFileSync} from "node:
 import assert from "node:assert/strict";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
-const [outDir,warm,cold,gold]=process.argv.slice(2).map(f=>resolve(f));
-assert.ok(outDir && warm && cold && gold, "Expected output plus warm, cold and gold export directories");
+const [outDir,warm,cold,gold,tin]=process.argv.slice(2).map(f=>resolve(f));
+assert.ok(outDir && warm && cold && gold && tin, "Expected output plus warm, cold, gold and tin export directories");
 const digest=b=>createHash("sha256").update(b).digest("hex");
 const index={};
 const files=[];
@@ -56,17 +56,22 @@ function pack(field,count) {
   console.error("Overview",field.length,"to",data.length,"bytes");
   return gzipSync(data,{level:5});
 }
-for(const [id,dir] of Object.entries({warm,cold,gold})) {
+for(const [id,dir] of Object.entries({warm,cold,gold,tin})) {
   const bytes=readFileSync(resolve(dir,"take.json"));
   const take=JSON.parse(bytes);
   assert.ok(take.complete && take.rate===48000 && take.count===8736000 &&
     take.kelvin===(id==="cold"?273.15:293.15) && take.keys.length===164);
-  const metal=id==="gold";
-  assert.equal(take.stock,metal?"gold":undefined);
-  if(metal)assert.ok(take.sheet.card==="gold-14k-px0314" && take.sheet.density===13600 &&
-      take.sheet.young===80e9 && take.sheet.proof>0);
+  const metal=id==="gold"||id==="tin";
+  assert.equal(take.stock,metal?id:undefined);
+  assert.equal(!!take.sheet,metal);
+  if(metal)assert.equal(take.sheet.loss,.001);
+  if(id==="gold")assert.ok(take.sheet.card==="gold-14k-px0314" && take.sheet.density===13600 &&
+      take.sheet.young===80e9 && take.sheet.poisson===.35 && take.sheet.proof>0);
+  if(id==="tin")assert.ok(take.sheet.card==="tin-pure-nbs-c447" && take.sheet.density===7300 &&
+      take.sheet.young===50e9 && take.sheet.poisson===.36);
   assert.ok(take.bars.length===59 && take.bars[0]===0 && take.bars.every((f,j)=>!j||f>take.bars[j-1]));
   const build={keys:take.keys,events:take.events,positions:take.positions,capped:take.capped,bars:take.bars,
+    windows:take.keys.map(key=>take.episodes[key].slice(0,2)),
     cards:take.keys.map(key=> {
       const card=take.bank[key][0].slice();
       assert.equal(card[9],take.kelvin);
@@ -94,7 +99,8 @@ for(const [id,dir] of Object.entries({warm,cold,gold})) {
     assert.equal(page.length,32+columns*(4+(b-a)*2));
     if(metal) {
       const s=take.walls[key];
-      assert.ok(s.peakM>0 && s.kg>0 && s.basePa+s.hoopPa<take.sheet.proof);
+      assert.ok(s.peakM>0 && s.kg>0 && Number.isFinite(s.basePa+s.hoopPa));
+      if(id==="gold")assert.ok(s.basePa+s.hoopPa<take.sheet.proof);
       assert.equal(page.readFloatLE(32+71*4),s.peakM);
     }
     assert.equal(page.subarray(0,32).toString("hex"),take.take);
@@ -121,7 +127,7 @@ for(const [id,dir] of Object.entries({warm,cold,gold})) {
     files.push(id+"/"+file);
   }
 }
-assert.ok(index.warm);
+for(const room in index.tin.audio)assert.notEqual(index.tin.audio[room],index.gold.audio[room],room);
 const {output}=await build({
   root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
   define:{__ORGAN__:JSON.stringify(index)},

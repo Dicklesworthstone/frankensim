@@ -43,24 +43,6 @@ export function buildCase(scene:T.Group,take:Take) {
     lead=finish(0x5f7179,.9,.29),lip=finish(0xe6cc94,.77,.25),
     bone=finish(0xffeac8,.03,.29), red=finish(0x8b1c1a);
   oak.map=wood;walnut.map=wood;lead.map=tin;
-  // Different surface finishes on the same stock. Recesses get a
-  // darker reflected field than the burnished flats and milled edges.
-  // Keep shader variants and the church environment fixed on a swap.
-  const finishes:(()=>void)[][]=[[],[]];
-  function plate(m:Finish,colour:number,rough:number,metal=.92) {
-    const original=m.color.getHex(),r=m.roughness,a=m.metalness,map=m.map;
-    finishes[0]!.push(()=>{m.color.setHex(original);m.metalness=a;m.roughness=r;m.map=map;});
-    finishes[1]!.push(()=>{
-      m.color.setHex(colour);m.metalness=metal;m.roughness=rough;
-      if(map===wood)m.map=tin;
-    });
-  }
-  plate(oak,0xf7b344,.27);plate(walnut,0xad651b,.38);
-  plate(ebony,0x743e0c,.27);plate(blue,0xc88122,.36);
-  plate(deep,0x311800,.51);plate(gold,0xffcc55,.19);
-  plate(shade,0xd6932a,.34);plate(glint,0xffeb95,.17);
-  plate(lead,0xd58119,.21);plate(lip,0xffe596,.16);
-  plate(bone,0xffdb7b,.21);plate(red,0xd78c26,.3);
   const parts=new Map<T.Material,T.BufferGeometry[]>();
   function place(m:T.Material,g:T.BufferGeometry,x=0,y=0,z=0) {
     const a=parts.get(m)??[];a.push(g.translate(x,y,z));parts.set(m,a);
@@ -188,17 +170,17 @@ export function buildCase(scene:T.Group,take:Take) {
   for(const s of [-1,1])column(s*.908,.18,1.68,.491);
   // UV0 still follows the brushed grain. UV1 reads a single texel
   // per pipe from the pressure-driven emission strip, with no spatial
-  // filtering between keys. Two surfaces cover all 164 barrels.
+  // filtering between keys. Keep the feet pickable but off the elastic
+  // barrels' material switch, just like the rigid stoppers and the case.
   const glow=new Uint16Array(take.keys.length*4);
   const radiance=new T.DataTexture(glow,take.keys.length,1,T.RGBAFormat,T.HalfFloatType);
   radiance.channel=1;
   radiance.minFilter=radiance.magFilter=T.NearestFilter;
   radiance.needsUpdate=true;
-  const shells=[false,true].map(stopped=>{
-    const body=finish(stopped?0xcbbb9b:0xe4e8e8,.89,.208);
+  const shells=[false,true].map(foot=>{
+    const body=finish(foot?0xb6b9b7:0xe4e8e8,.89,.208);
     body.map=tin;
     body.emissive.setHex(0xffffff);body.emissiveMap=radiance;
-    plate(body,stopped?0xf5bb50:0xffcf62,stopped?.24:.178,.96);
     return {body,geometries:[] as T.BufferGeometry[]};
   });
   const tubes=take.keys.map((k,i)=>{
@@ -209,13 +191,15 @@ export function buildCase(scene:T.Group,take:Take) {
     const arc=Math.asin(w/(2*r));
     const skin=mergeGeometries([
       new T.CylinderGeometry(r,r,l-cut/2,40,1,true).translate(0,(l+cut/2)/2,0),
-      new T.CylinderGeometry(r,r,cut,36,1,true,arc,tau-2*arc),
-      new T.CylinderGeometry(r,.215*r,h,32,1,true).translate(0,-cut/2-h/2,0)
+      new T.CylinderGeometry(r,r,cut,36,1,true,arc,tau-2*arc)
     ]);
-    const uv=new Float32Array(skin.getAttribute("position").count*2);
-    for(let j=0;j<uv.length;j+=2){uv[j]=(i+.5)/take.keys.length;uv[j+1]=.5;}
-    skin.setAttribute("uv1",new T.BufferAttribute(uv,2));
-    shells[Number(stopped)]!.geometries.push(skin.translate(x,y,z));
+    const foot=new T.CylinderGeometry(r,.215*r,h,32,1,true).translate(0,-cut/2-h/2,0);
+    [skin,foot].forEach((part,index)=>{
+      const uv=new Float32Array(part.getAttribute("position").count*2);
+      for(let j=0;j<uv.length;j+=2){uv[j]=(i+.5)/take.keys.length;uv[j+1]=.5;}
+      part.setAttribute("uv1",new T.BufferAttribute(uv,2));
+      shells[index]!.geometries.push(part.translate(x,y,z));
+    });
     glow[4*i+3]=T.DataUtils.toHalfFloat(1);
     // A dark interior, open at the top unless the solve uses a rigid cap.
     bar(deep,x,y+l*.5-wall,z,r-wall,l);
@@ -276,7 +260,6 @@ export function buildCase(scene:T.Group,take:Take) {
     const ink=new T.CanvasTexture(face);
     ink.colorSpace=T.SRGBColorSpace;
     const porcelain=new T.MeshStandardMaterial({map:ink,roughness:.3});
-    plate(porcelain,0xffdb7c,.34,.6);
     const cylinder=(m:Finish,a:number,b:number,h:number,z:number)=>{
       const mesh=new T.Mesh(new T.CylinderGeometry(a,b,h,30).rotateX(Math.PI/2),m);
       mesh.position.z=z;knob.add(mesh);
@@ -316,7 +299,6 @@ export function buildCase(scene:T.Group,take:Take) {
       const pressed=surface.clone();
       pressed.emissive.set(["#c2acff","#73dfca","#ffc677"][d]!);
       pressed.emissiveIntensity=1.4;
-      plate(pressed,sharp?0x904811:ped?0xf7b344:0xffdb7b,.27);
       const batch=mergeGeometries(Array.from({length:sharp?n-total:total},()=>geometry));
       const mesh=new T.Mesh(batch,surface);
       mesh.frustumCulled=false;
@@ -364,5 +346,10 @@ export function buildCase(scene:T.Group,take:Take) {
     scene.add(new T.Mesh(mesh,mat));
   }
   return {tubes,keys,knobs,bodies,illuminate,upload:()=>{radiance.needsUpdate=true;},
-    setGold:(on:boolean)=>finishes[Number(on)]!.forEach(apply=>apply())};
+    setGold:(on:boolean)=>{
+      const barrel=shells[0]!.body;
+      barrel.color.setHex(on?0xffcf62:0xe4e8e8);
+      barrel.roughness=on?.178:.208;
+      barrel.metalness=on?.96:.89;
+    }};
 }
