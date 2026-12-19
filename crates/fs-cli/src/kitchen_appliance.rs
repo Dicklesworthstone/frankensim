@@ -93,7 +93,8 @@ use fs_ports::component::{
 };
 use fs_qty::{Dims, Pressure, Temperature};
 use fs_thermal::facility::{
-    DryBoilCutoff, DryBoilState, HighLimitState, HighLimitThermostat, UL197_FRYER_HIGH_LIMIT_K,
+    DryBoilCutoff, DryBoilState, GasFuel, GasManifoldComponent, GasManifoldState, HighLimitState,
+    HighLimitThermostat, INCHES_WC_TO_PA, UL197_FRYER_HIGH_LIMIT_K,
 };
 use fs_thermochem::UNIVERSAL_GAS_CONSTANT_J_PER_MOL_K;
 use fs_thermochem::water::if97::{If97Region, If97SaturationPair, If97State};
@@ -2200,7 +2201,10 @@ impl HeatLampRun {
     /// Invalid geometry, mounting height, emissivities, or ambient air state.
     pub fn new(spec: HeatLampSpec) -> ApplianceResult<Self> {
         if !(spec.room_k.is_finite() && spec.room_k > 0.0) {
-            return Err(format!("heat lamp room_k must be positive, got {}", spec.room_k));
+            return Err(format!(
+                "heat lamp room_k must be positive, got {}",
+                spec.room_k
+            ));
         }
         if !(spec.room_rh.is_finite() && (0.0..=1.0).contains(&spec.room_rh)) {
             return Err(format!(
@@ -2215,14 +2219,14 @@ impl HeatLampRun {
             ));
         }
         if !(spec.p_pa.is_finite() && spec.p_pa > 0.0) {
-            return Err(format!("heat lamp p_pa must be positive, got {}", spec.p_pa));
+            return Err(format!(
+                "heat lamp p_pa must be positive, got {}",
+                spec.p_pa
+            ));
         }
-        let f12 = parallel_rectangles_view_factor(
-            spec.width_m,
-            spec.length_m,
-            spec.mounting_height_m,
-        )
-        .map_err(|e| format!("heat lamp view factor: {e:?}"))?;
+        let f12 =
+            parallel_rectangles_view_factor(spec.width_m, spec.length_m, spec.mounting_height_m)
+                .map_err(|e| format!("heat lamp view factor: {e:?}"))?;
         let vf = heat_lamp_enclosure_view_factors(
             spec.width_m,
             spec.length_m,
@@ -2272,7 +2276,11 @@ impl HeatLampRun {
         food_surface_k: f64,
         cx: &Cx<'_>,
     ) -> ApplianceResult<HeatLampIrradiance> {
-        let temps = [self.spec.lamp_temp_k, food_surface_k, self.spec.cavity_temp_k];
+        let temps = [
+            self.spec.lamp_temp_k,
+            food_surface_k,
+            self.spec.cavity_temp_k,
+        ];
         match self
             .enclosure
             .evaluate_direct(cx, &temps, false)
@@ -2446,7 +2454,9 @@ pub fn station_mrt_from_radiosity_k(
         RadiosityEvaluation::Gray(sol) => {
             let g_worker = sol.report.irradiation_w_m2[1];
             if !(g_worker.is_finite() && g_worker > 0.0) {
-                return Err(format!("station MRT non-positive worker irradiation {g_worker}"));
+                return Err(format!(
+                    "station MRT non-positive worker irradiation {g_worker}"
+                ));
             }
             Ok(det::sqrt(det::sqrt(g_worker / SIGMA_W_M2_K4)))
         }
@@ -2755,6 +2765,225 @@ impl MicrowaveRun {
             em_energy_closure_rel,
             coupled_energy_closure_rel,
             food_step,
+        })
+    }
+}
+
+/// Configuration for a multi-burner commercial gas header and appliance regulator feeding parallel
+/// [`GasHob`] burners via `fs-thermal`'s [`GasManifoldComponent`] (`frankensim-jm0o9.3.6`).
+///
+/// Always ungraded (`basis: "ungraded"`). At a single burner below regulator droop capacity,
+/// `btu_droop_fraction == 0.0` so the committed F1521 single-burner operating point stays
+/// bit-identical.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GasManifoldSpec {
+    /// Fuel gas supplied by the building header (`NaturalGas` or `PropaneLpg`).
+    pub fuel: GasFuel,
+    /// Upstream gas supply gauge pressure [inches W.C.].
+    pub supply_pressure_wc: f64,
+    /// Appliance manifold regulator setpoint [inches W.C.].
+    pub regulator_setpoint_wc: f64,
+    /// Supply header inner diameter [m].
+    pub header_diameter_m: f64,
+    /// Supply header equivalent length [m].
+    pub header_length_m: f64,
+    /// Pipe internal roughness [m] (e.g. `4.5e-5` m for commercial Schedule 40 steel).
+    pub roughness_m: f64,
+    /// Rated full-input higher heating value [W] per burner branch at `regulator_setpoint_wc`.
+    pub branch_rated_hhv_w: Vec<f64>,
+}
+
+impl GasManifoldSpec {
+    /// Standard commercial Schedule 40 steel header at default supply and regulator pressures
+    /// (`7 -> 4 in W.C.` natural gas, `11 -> 10 in W.C.` propane) feeding `n_burners` equal
+    /// branches each rated at `burner_rated_hhv_w` [W].
+    #[must_use]
+    pub fn standard_range(
+        fuel: GasFuel,
+        header_diameter_m: f64,
+        header_length_m: f64,
+        n_burners: usize,
+        burner_rated_hhv_w: f64,
+    ) -> Self {
+        Self {
+            fuel,
+            supply_pressure_wc: fuel.default_supply_wc(),
+            regulator_setpoint_wc: fuel.default_regulator_wc(),
+            header_diameter_m,
+            header_length_m,
+            roughness_m: 4.5e-5,
+            branch_rated_hhv_w: vec![burner_rated_hhv_w; n_burners],
+        }
+    }
+}
+
+/// One step of [`GasManifoldHobRun`]: header hydraulics, regulator droop, and coupled [`GasHob`]
+/// burner operating points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GasManifoldHobStep {
+    /// Grade basis label (`"ungraded"`).
+    pub basis: &'static str,
+    /// Regulated manifold gauge pressure delivered to the burners [inches W.C.].
+    pub manifold_pressure_wc: f64,
+    /// Darcy-Weisbach friction drop along the supply header [inches W.C.].
+    pub header_drop_wc: f64,
+    /// Total volumetric fuel gas flow across all open branches [m^3/s].
+    pub total_flow_m3_s: f64,
+    /// Total HHV thermal power supplied by the manifold [W].
+    pub total_thermal_power_w: f64,
+    /// Fractional firing-rate droop `1 - sqrt(P_manifold / P_reg)` in `[0, 1]`.
+    pub btu_droop_fraction: f64,
+    /// Per-branch HHV thermal power delivered by the manifold [W].
+    pub branch_power_w: Vec<f64>,
+    /// Per-branch effective firing fraction `u_i * (1 - btu_droop_fraction)` fed to [`GasHob`].
+    pub branch_effective_u: Vec<f64>,
+    /// Coupled [`GasHob`] operating point for each open branch (`None` when valve `u_i == 0`).
+    pub burner_points: Vec<Option<GasOperatingPoint>>,
+    /// Relative branch-to-total power conservation defect.
+    pub power_conservation_rel: f64,
+}
+
+/// Multi-burner commercial gas header + regulator ([`GasManifoldComponent`]) coupled in front of
+/// [`GasHob`] burners (`frankensim-jm0o9.3.6`). Ungraded (`basis: "ungraded"`).
+pub struct GasManifoldHobRun {
+    manifold: GasManifoldComponent,
+    /// Current manifold hydraulic state.
+    pub state: GasManifoldState,
+    hobs: Vec<GasHob>,
+    outputs: Vec<f64>,
+}
+
+impl GasManifoldHobRun {
+    /// Build a validated gas manifold feeding one [`GasHob`] per branch.
+    ///
+    /// # Errors
+    /// Invalid header geometry, fuel mismatch, zero branches, or burner initialization refusal.
+    pub fn new(
+        spec: &GasManifoldSpec,
+        burner: HobBurner,
+        vessel_d_m: f64,
+        t_start_k: f64,
+        p_pa: f64,
+        wetted_wall_m: f64,
+    ) -> ApplianceResult<Self> {
+        if spec.branch_rated_hhv_w.is_empty() {
+            return Err("gas manifold requires at least one burner branch".to_owned());
+        }
+        let p_reg_pa = spec.regulator_setpoint_wc * INCHES_WC_TO_PA;
+        if !(p_reg_pa.is_finite() && p_reg_pa > 0.0) {
+            return Err(format!(
+                "gas manifold regulator_setpoint_wc must be positive, got {}",
+                spec.regulator_setpoint_wc
+            ));
+        }
+        let hhv_j_m3 = spec.fuel.hhv_j_m3();
+        let sqrt_p_reg = det::sqrt(p_reg_pa);
+        let mut kvs = Vec::with_capacity(spec.branch_rated_hhv_w.len());
+        let mut hobs = Vec::with_capacity(spec.branch_rated_hhv_w.len());
+        for &rated_w in &spec.branch_rated_hhv_w {
+            if !(rated_w.is_finite() && rated_w > 0.0) {
+                return Err(format!(
+                    "gas manifold branch_rated_hhv_w must be positive, got {rated_w}"
+                ));
+            }
+            let q_rated_m3_s = rated_w / hhv_j_m3;
+            kvs.push(q_rated_m3_s / sqrt_p_reg);
+            let hob = GasHob::new(burner, vessel_d_m, rated_w, t_start_k, p_pa)?
+                .with_wetted_wall(wetted_wall_m)?;
+            hobs.push(hob);
+        }
+        let manifold = GasManifoldComponent::new(
+            spec.fuel,
+            spec.supply_pressure_wc,
+            spec.regulator_setpoint_wc,
+            spec.header_diameter_m,
+            spec.header_length_m,
+            spec.roughness_m,
+            kvs,
+        )
+        .map_err(|e| format!("gas manifold component: {e:?}"))?;
+        let state = GasManifoldState::quiescent(spec.regulator_setpoint_wc)
+            .map_err(|e| format!("gas manifold state: {e:?}"))?;
+        let n = hobs.len();
+        Ok(Self {
+            manifold,
+            state,
+            hobs,
+            outputs: vec![0.0; 4 + n],
+        })
+    }
+
+    /// Always `"ungraded"` (`basis: ungraded`, `frankensim-jm0o9.3.6`).
+    #[must_use]
+    pub const fn basis(&self) -> &'static str {
+        "ungraded"
+    }
+
+    /// Advance the gas header for `dt_s` at valve settings `valves` (`u_i in [0, 1]`), applying the
+    /// resolved header pressure droop to each open [`GasHob`] under a pot at `t_pot_k`.
+    ///
+    /// # Errors
+    /// Invalid valve vector length/range, manifold refusal, or burner operating-point refusal.
+    pub fn step(
+        &mut self,
+        dt_s: f64,
+        valves: &[f64],
+        t_pot_k: f64,
+        p_pa: f64,
+        cx: &Cx<'_>,
+    ) -> ApplianceResult<GasManifoldHobStep> {
+        let n = self.hobs.len();
+        if valves.len() != n {
+            return Err(format!(
+                "gas manifold valves length ({}) != branch count ({n})",
+                valves.len()
+            ));
+        }
+        let mut next_state = self.state.clone();
+        self.manifold
+            .propose(
+                &self.state,
+                dt_s,
+                valves,
+                &mut next_state,
+                &mut self.outputs,
+                cx,
+            )
+            .map_err(|e| format!("gas manifold propose: {e:?}"))?;
+        self.state = next_state;
+
+        let manifold_pressure_wc = self.outputs[0];
+        let header_drop_wc = self.outputs[1];
+        let total_flow_m3_s = self.outputs[2];
+        let total_thermal_power_w = self.outputs[3];
+        let branch_power_w = self.outputs[4..4 + n].to_vec();
+        let sum_branch_w: f64 = branch_power_w.iter().sum();
+        let power_conservation_rel =
+            (sum_branch_w - total_thermal_power_w).abs() / total_thermal_power_w.abs().max(1.0);
+        let droop = self.state.btu_droop_fraction;
+
+        let mut branch_effective_u = Vec::with_capacity(n);
+        let mut burner_points = Vec::with_capacity(n);
+        for (hob, &u) in self.hobs.iter().zip(valves) {
+            let u_eff = if droop == 0.0 { u } else { u * (1.0 - droop) };
+            branch_effective_u.push(u_eff);
+            if u_eff > 0.0 {
+                burner_points.push(Some(hob.operating_point(t_pot_k, u_eff, p_pa)?));
+            } else {
+                burner_points.push(None);
+            }
+        }
+        Ok(GasManifoldHobStep {
+            basis: self.basis(),
+            manifold_pressure_wc,
+            header_drop_wc,
+            total_flow_m3_s,
+            total_thermal_power_w,
+            btu_droop_fraction: droop,
+            branch_power_w,
+            branch_effective_u,
+            burner_points,
+            power_conservation_rel,
         })
     }
 }
@@ -11784,7 +12013,10 @@ mod tests {
             "ungraded"
         );
         assert_eq!(
-            basis_for("salamander-top-browning", "griddles-charbroilers-and-salamanders"),
+            basis_for(
+                "salamander-top-browning",
+                "griddles-charbroilers-and-salamanders"
+            ),
             "ungraded"
         );
 
@@ -11941,8 +12173,7 @@ mod tests {
                 .cell_thermal_conductivity_w_m_k(outer_cell, outer_cell.temperature_k);
             let g_int = k_cell / dx_face;
             let dq_rad = irr_10.absorbed_flux_w_m2 - irr_16.absorbed_flux_w_m2;
-            let expected_dq =
-                dt * f_low.scale() * piece_area * dq_rad * (g_int / (12.0 + g_int));
+            let expected_dq = dt * f_low.scale() * piece_area * dq_rad * (g_int / (12.0 + g_int));
             let observed_dq = st_high.outer_heat_in_j - st_low.outer_heat_in_j;
             assert!(
                 ((observed_dq - expected_dq) / expected_dq).abs() < 2.0e-2,
@@ -11967,7 +12198,7 @@ mod tests {
     /// `< 1e-9`, refuses narrow trays via `EdgeFocusRefusal`, and carries `basis: "ungraded"`.
     #[test]
     fn microwave_dielectric_couples_into_porous_volumetric_heat_closes_energy_and_refuses_edge_focus()
-    {
+     {
         let card = crate::kitchen_food::FoodCard::parse(
             "beef-ribeye-steak",
             crate::kitchen_food::embedded_food_card("beef-ribeye-steak")
@@ -12064,6 +12295,145 @@ mod tests {
             assert!(
                 matches!(err, MicrowaveError::EdgeFocusRefusal { ratio, min_required_ratio, .. } if ratio < min_required_ratio),
                 "expected EdgeFocusRefusal, got {err:?}"
+            );
+        });
+    }
+
+    /// frankensim-jm0o9.3.6 (Item 1): `GasManifoldComponent` in front of `GasHob` leaves a single
+    /// open-top F1521 burner bit-identical when header capacity holds regulator setpoint, drops
+    /// header pressure and per-burner firing rate monotonically as parallel burners open on an
+    /// undersized branch header, conserves branch power to `< 1e-12`, and reports `ungraded`.
+    #[test]
+    fn gas_manifold_droop_preserves_single_burner_f1521_and_cuts_firing_rate_under_all_burners() {
+        let rated_w = 8_585.810_071_765_422; // ASTM F1521 28 kBtu/h open-top burner
+        let pot_d = 13.0 * INCH_M;
+        let wetted_m = 0.106_04;
+        let t_pot = f_to_k(120.0);
+
+        // 1. Single burner on a standard 1 in (25.4 mm) 10 m header holds exact 4 in W.C. setpoint
+        //    and reproduces standalone GasHob bit-for-bit.
+        let standard_spec =
+            GasManifoldSpec::standard_range(GasFuel::NaturalGas, INCH_M, 10.0, 6, rated_w);
+        let standalone = GasHob::open_top(pot_d, rated_w, f_to_k(70.0), SEA_LEVEL_PRESSURE_PA)
+            .expect("standalone hob")
+            .with_wetted_wall(wetted_m)
+            .expect("wetted wall");
+        let standalone_op = standalone
+            .operating_point(t_pot, 1.0, SEA_LEVEL_PRESSURE_PA)
+            .expect("standalone op");
+
+        let mut std_run = GasManifoldHobRun::new(
+            &standard_spec,
+            HobBurner::default(),
+            pot_d,
+            f_to_k(70.0),
+            SEA_LEVEL_PRESSURE_PA,
+            wetted_m,
+        )
+        .expect("standard manifold run");
+        assert_eq!(std_run.basis(), "ungraded");
+
+        with_cx(9_361, |cx| {
+            let one = std_run
+                .step(
+                    1.0,
+                    &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    t_pot,
+                    SEA_LEVEL_PRESSURE_PA,
+                    cx,
+                )
+                .expect("single burner");
+            assert_eq!(one.basis, "ungraded");
+            assert_eq!(one.btu_droop_fraction, 0.0);
+            assert!((one.manifold_pressure_wc - 4.0).abs() < 1.0e-12);
+            assert!(one.power_conservation_rel < 1.0e-12);
+            let op0 = one.burner_points[0].as_ref().expect("burner 0 active");
+            assert_eq!(op0.pan_heat_w.to_bits(), standalone_op.pan_heat_w.to_bits());
+            assert_eq!(
+                op0.firing_rate_lhv_w.to_bits(),
+                standalone_op.firing_rate_lhv_w.to_bits()
+            );
+
+            // 2. Undersized 1/2 in (12.7 mm) 20 m branch header feeding 6 commercial 10.25 kW
+            //    burners: firing 1 -> 3 -> 6 burners lowers header pressure monotonically, raises
+            //    BTU droop, reduces burner 0 pan heat, and conserves branch power to < 1e-12.
+            let tight_spec = GasManifoldSpec::standard_range(
+                GasFuel::NaturalGas,
+                0.5 * INCH_M,
+                20.0,
+                6,
+                10_250.0,
+            );
+            let mut tight = GasManifoldHobRun::new(
+                &tight_spec,
+                HobBurner::default(),
+                pot_d,
+                f_to_k(70.0),
+                SEA_LEVEL_PRESSURE_PA,
+                wetted_m,
+            )
+            .expect("tight manifold run");
+            let s1 = tight
+                .step(
+                    1.0,
+                    &[1.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    t_pot,
+                    SEA_LEVEL_PRESSURE_PA,
+                    cx,
+                )
+                .expect("1 burner");
+            let s3 = tight
+                .step(
+                    1.0,
+                    &[1.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+                    t_pot,
+                    SEA_LEVEL_PRESSURE_PA,
+                    cx,
+                )
+                .expect("3 burners");
+            let s6 = tight
+                .step(
+                    1.0,
+                    &[1.0, 1.0, 1.0, 1.0, 1.0, 1.0],
+                    t_pot,
+                    SEA_LEVEL_PRESSURE_PA,
+                    cx,
+                )
+                .expect("6 burners");
+
+            for s in [&s1, &s3, &s6] {
+                assert!(
+                    s.power_conservation_rel < 1.0e-12,
+                    "branch power conservation {:.3e}",
+                    s.power_conservation_rel
+                );
+            }
+            assert!(
+                s1.header_drop_wc < s3.header_drop_wc && s3.header_drop_wc < s6.header_drop_wc,
+                "header drop must increase monotonically: {:.3} < {:.3} < {:.3} in W.C.",
+                s1.header_drop_wc,
+                s3.header_drop_wc,
+                s6.header_drop_wc
+            );
+            assert!(
+                s6.manifold_pressure_wc < s3.manifold_pressure_wc
+                    && s3.manifold_pressure_wc <= s1.manifold_pressure_wc,
+                "manifold pressure must drop with parallel firing: 1={:.3}, 3={:.3}, 6={:.3} in W.C.",
+                s1.manifold_pressure_wc,
+                s3.manifold_pressure_wc,
+                s6.manifold_pressure_wc
+            );
+            assert!(
+                s6.btu_droop_fraction > 0.05 && s6.btu_droop_fraction > s3.btu_droop_fraction,
+                "all 6 burners firing on 1/2 in header must droop meaningfully: s3={:.4}, s6={:.4}",
+                s3.btu_droop_fraction,
+                s6.btu_droop_fraction
+            );
+            let p0_one = s1.burner_points[0].as_ref().unwrap().pan_heat_w;
+            let p0_six = s6.burner_points[0].as_ref().unwrap().pan_heat_w;
+            assert!(
+                p0_six < p0_one,
+                "burner 0 pan heat must fall under manifold droop ({p0_six:.1} W vs {p0_one:.1} W)"
             );
         });
     }

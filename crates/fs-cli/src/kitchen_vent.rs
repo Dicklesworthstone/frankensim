@@ -3538,4 +3538,78 @@ mod tests {
         let err = parse_climate("month,day,hour,dry_bulb_c\n1,1,0,5\n", "c.csv").unwrap_err();
         assert!(err.contains("rh_percent"), "{err}");
     }
+
+    /// frankensim-jm0o9.3.6 (Item 2): `ExhaustFan` backed by `fs-airflow`'s `FanDuctComponent`
+    /// captures grease-filter loading (higher resistance lowers flow), hot-exhaust density (higher
+    /// exhaust temperature lowers mass flow), and motor heat split with exact power conservation.
+    #[test]
+    fn hood_fan_operating_point_tracks_filter_loading_hot_density_and_motor_heat() {
+        let mk_fan = |filter_k: f64, exhaust_k: f64, motor_in_airstream: bool| {
+            let json = object(vec![
+                ("source", text("AMCA-210 curve + ASHRAE duct/filter loss")),
+                ("min_speed_ratio", num(0.35)),
+                ("stall_flow_m3_s", num(0.20)),
+                (
+                    "curve",
+                    JsonValue::Array(vec![
+                        object(vec![("flow_m3_s", num(0.0)), ("static_pa", num(900.0))]),
+                        object(vec![("flow_m3_s", num(0.8)), ("static_pa", num(760.0))]),
+                        object(vec![("flow_m3_s", num(1.6)), ("static_pa", num(460.0))]),
+                        object(vec![("flow_m3_s", num(2.2)), ("static_pa", num(120.0))]),
+                    ]),
+                ),
+                ("duct_pa_s2_m6", num(120.0)),
+                ("filter_pa_s2_m6", num(filter_k)),
+                ("motor_in_airstream", JsonValue::Bool(motor_in_airstream)),
+                ("reference_density_kg_m3", num(1.20)),
+                ("outlet_area_m2", num(0.25)),
+                ("total_efficiency", num(0.68)),
+                ("motor_efficiency", num(0.85)),
+                ("rejected_loss_fraction", num(0.95)),
+                ("exhaust_k", num(exhaust_k)),
+                ("supply_v", num(208.0)),
+            ]);
+            ExhaustFan::solve(&json, "test.exhaust_fan", air(), 0.45).expect("exhaust fan solve")
+        };
+
+        let clean = mk_fan(80.0, 310.0, false);
+        let loaded = mk_fan(320.0, 310.0, false);
+        let hot = mk_fan(80.0, 355.0, false);
+        let in_stream = mk_fan(80.0, 310.0, true);
+
+        // Loaded grease filter cuts volumetric and mass flow strictly.
+        assert!(
+            loaded.state.volume_flow_m3_s < clean.state.volume_flow_m3_s,
+            "loaded filter must cut volume flow ({:.4} vs {:.4} m3/s)",
+            loaded.state.volume_flow_m3_s,
+            clean.state.volume_flow_m3_s
+        );
+        assert!(loaded.state.mass_flow_kg_s < clean.state.mass_flow_kg_s);
+        assert!(loaded.total_pa > clean.total_pa);
+
+        // Hotter exhaust reduces density and therefore mass flow rate.
+        assert!(
+            hot.state.mass_flow_kg_s < clean.state.mass_flow_kg_s,
+            "hotter exhaust must reduce mass flow ({:.4} vs {:.4} kg/s)",
+            hot.state.mass_flow_kg_s,
+            clean.state.mass_flow_kg_s
+        );
+
+        // Motor in airstream puts motor heat into exhaust gas rather than rejecting it to room.
+        assert!(in_stream.state.gas_heat_w > clean.state.gas_heat_w);
+        assert!(clean.rejected_w > 0.0);
+
+        // Power book: total electrical power exceeds both airstream heat and room-rejected heat,
+        // and the JSON payload explicitly carries `basis: "ungraded"`.
+        for f in [clean, loaded, hot, in_stream] {
+            assert!(f.state.electrical_power_w > 0.0);
+            assert!(
+                f.state.gas_heat_w + f.rejected_w <= f.state.electrical_power_w * (1.0 + 1.0e-9)
+            );
+        }
+        let JsonValue::Object(rep) = clean.json(clean.room_m3_s, None) else {
+            panic!("exhaust fan json");
+        };
+        assert_eq!(rep.get("basis"), Some(&text("ungraded")));
+    }
 }

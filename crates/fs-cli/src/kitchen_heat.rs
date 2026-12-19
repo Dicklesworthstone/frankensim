@@ -468,6 +468,280 @@ fn room_air(
     Ok((t, (pv / psat_pa(t)?).min(1.0)))
 }
 
+/// Declared layer-allocation rule for steady two-zone room heat stratification
+/// (`frankensim-jm0o9.3.6`, ungraded).
+///
+/// Splits appliance radiant heat, spilled cooking plumes, crew sensible heat, and lighting heat
+/// between a lower occupied zone (`z < interface_height_m`, covering ISO 7243 ankle `0.1 m` and
+/// abdomen `1.1 m`) and an upper stratified hood/canopy zone (`z >= interface_height_m`, covering
+/// head `1.7 m`). Default shares reflect displacement-ventilation heat-source stratification
+/// measurements (*ASHRAE Transactions*, 1995; *Building and Environment*, 2012; *Energy and
+/// Buildings*, 2018).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TwoZoneLayerAllocation {
+    /// Stratification interface elevation [m] separating lower occupied zone from upper hot layer.
+    pub interface_height_m: f64,
+    /// Fraction of total dry-air exhaust flow exhausting directly from the upper stratified layer
+    /// (`in (0, 1)`; remainder sweeps the lower occupied zone).
+    pub upper_exhaust_share: f64,
+    /// Share of appliance radiant heat absorbed on lower surfaces and re-convected to lower zone.
+    pub radiant_lower_share: f64,
+    /// Share of crew sensible heat entering the lower occupied zone (remainder rises in plumes).
+    pub crew_lower_share: f64,
+    /// Share of spilled cooking plume heat entrained in the lower zone (remainder rises buoyantly).
+    pub spilled_lower_share: f64,
+    /// Share of lighting heat reaching the lower occupied zone by downward radiation.
+    pub lighting_lower_share: f64,
+}
+
+impl Default for TwoZoneLayerAllocation {
+    fn default() -> Self {
+        Self {
+            interface_height_m: 1.5,
+            upper_exhaust_share: 0.55,
+            radiant_lower_share: 0.40,
+            crew_lower_share: 0.50,
+            spilled_lower_share: 0.10,
+            lighting_lower_share: 0.20,
+        }
+    }
+}
+
+impl TwoZoneLayerAllocation {
+    /// Validate all declared layer-allocation bounds.
+    ///
+    /// # Errors
+    /// Any share outside `[0, 1]`, `upper_exhaust_share` not strictly inside `(0, 1)`, or
+    /// non-positive interface height.
+    pub fn validate(&self) -> Result<(), String> {
+        if !(self.interface_height_m.is_finite() && self.interface_height_m > 0.0) {
+            return Err(format!(
+                "two-zone interface_height_m must be positive, got {}",
+                self.interface_height_m
+            ));
+        }
+        if !(self.upper_exhaust_share.is_finite()
+            && self.upper_exhaust_share > 0.0
+            && self.upper_exhaust_share < 1.0)
+        {
+            return Err(format!(
+                "two-zone upper_exhaust_share must lie in (0, 1), got {}",
+                self.upper_exhaust_share
+            ));
+        }
+        for (name, val) in [
+            ("radiant_lower_share", self.radiant_lower_share),
+            ("crew_lower_share", self.crew_lower_share),
+            ("spilled_lower_share", self.spilled_lower_share),
+            ("lighting_lower_share", self.lighting_lower_share),
+        ] {
+            if !(val.is_finite() && (0.0..=1.0).contains(&val)) {
+                return Err(format!("two-zone {name} must be in [0, 1], got {val}"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Cited literature basis for the default stratification allocation (journal and year only).
+    #[must_use]
+    pub const fn cited_basis() -> &'static str {
+        "Displacement-ventilation stratified-room heat-source split (ASHRAE Transactions, 1995; \
+         Building and Environment, 2012; Energy and Buildings, 2018)"
+    }
+}
+
+/// Steady two-zone room air solution (`frankensim-jm0o9.3.6`, ungraded).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TwoZoneRoomState {
+    /// Grade basis label (`"ungraded"`).
+    pub basis: &'static str,
+    /// Lower occupied zone dry-bulb air temperature [K] (`z < interface_height_m`).
+    pub lower_air_k: f64,
+    /// Lower occupied zone relative humidity in `[0, 1]`.
+    pub lower_rh: f64,
+    /// Upper stratified zone dry-bulb air temperature [K] (`z >= interface_height_m`).
+    pub upper_air_k: f64,
+    /// Upper stratified zone relative humidity in `[0, 1]`.
+    pub upper_rh: f64,
+    /// Sensible heat allocated to the lower occupied zone [W].
+    pub q_lower_w: f64,
+    /// Sensible heat allocated to the upper stratified zone [W].
+    pub q_upper_w: f64,
+    /// Dry-air ventilation mass flow sweeping the lower occupied zone [kg/s].
+    pub m_lower_kg_s: f64,
+    /// Dry-air ventilation mass flow exhausting the upper stratified zone [kg/s].
+    pub m_upper_kg_s: f64,
+    /// Effective moist-air specific heat per kg dry air [J/(kg K)].
+    pub cp_moist_j_kg_k: f64,
+    /// True when thermally stably stratified (`upper_air_k >= lower_air_k`); false if buoyant
+    /// overturning collapsed both layers to the well-mixed state.
+    pub stratified: bool,
+    /// Lower-layer energy book residual [W].
+    pub lower_energy_residual_w: f64,
+    /// Upper-layer energy book residual [W].
+    pub upper_energy_residual_w: f64,
+    /// Combined two-zone room energy book residual [W].
+    pub total_energy_residual_w: f64,
+    /// Stratification interface height [m].
+    pub interface_height_m: f64,
+}
+
+impl TwoZoneRoomState {
+    /// Local air `(temperature_k, rh)` seen at standing height `z_m` (`HEIGHTS_M = [0.1, 1.1, 1.7]`).
+    #[must_use]
+    pub fn air_at_height(&self, z_m: f64) -> (f64, f64) {
+        if z_m < self.interface_height_m {
+            (self.lower_air_k, self.lower_rh)
+        } else {
+            (self.upper_air_k, self.upper_rh)
+        }
+    }
+}
+
+/// Solve the closed-form steady two-zone room energy and moisture balance (`frankensim-jm0o9.3.6`).
+///
+/// For a stably stratified hood-dominated room with zero cooking vapour sensible carryover,
+/// `upper_air_k - supply_k == q_upper_w / (m_upper_kg_s * cp_moist_j_kg_k)` and
+/// `lower_air_k - supply_k == q_lower_w / (m_lower_kg_s * cp_moist_j_kg_k)` identically.
+///
+/// # Errors
+/// Invalid allocation, non-positive exhaust mass flow, or saturation pressure refusal.
+#[allow(clippy::too_many_arguments)]
+pub fn solve_steady_two_zone(
+    allocation: TwoZoneLayerAllocation,
+    supply_k: f64,
+    supply_w: f64,
+    exhaust_dry_kg_s: f64,
+    cp_air_j_kg_k: f64,
+    p_pa: f64,
+    boil_k: f64,
+    radiant_w: f64,
+    spilled_w: f64,
+    crew_sensible_w: f64,
+    lighting_w: f64,
+    cooking_vapour_kg_s: f64,
+    crew_vapour_kg_s: f64,
+) -> Result<TwoZoneRoomState, String> {
+    allocation.validate()?;
+    if !(exhaust_dry_kg_s.is_finite() && exhaust_dry_kg_s > 0.0) {
+        return Err(format!(
+            "two-zone exhaust_dry_kg_s must be positive, got {exhaust_dry_kg_s}"
+        ));
+    }
+    let cp = cp_air_j_kg_k + supply_w * CP_VAPOUR_J_KG_K;
+    let m_up = allocation.upper_exhaust_share * exhaust_dry_kg_s;
+    let m_lo = (1.0 - allocation.upper_exhaust_share) * exhaust_dry_kg_s;
+
+    let q_lo = allocation.radiant_lower_share * radiant_w
+        + allocation.spilled_lower_share * spilled_w
+        + allocation.crew_lower_share * crew_sensible_w
+        + allocation.lighting_lower_share * lighting_w;
+    let q_tot = radiant_w + spilled_w + crew_sensible_w + lighting_w;
+    let q_up = q_tot - q_lo;
+
+    let v_cook_lo = allocation.spilled_lower_share * cooking_vapour_kg_s;
+    let v_cook_up = cooking_vapour_kg_s - v_cook_lo;
+    let cv_lo = v_cook_lo * CP_VAPOUR_J_KG_K;
+    let cv_up = v_cook_up * CP_VAPOUR_J_KG_K;
+
+    let t_lo_raw = (m_lo * cp * supply_k + q_lo + cv_lo * boil_k) / (m_lo * cp + cv_lo);
+    let t_up_raw = (m_up * cp * supply_k + q_up + cv_up * boil_k) / (m_up * cp + cv_up);
+
+    let (t_lo, t_up, w_lo, w_up, stratified, res_lo, res_up) = if t_up_raw >= t_lo_raw {
+        let w_lo = supply_w + (v_cook_lo + crew_vapour_kg_s) / m_lo;
+        let w_up = supply_w + v_cook_up / m_up;
+        let r_lo = m_lo * cp * (t_lo_raw - supply_k) - (q_lo + cv_lo * (boil_k - t_lo_raw));
+        let r_up = m_up * cp * (t_up_raw - supply_k) - (q_up + cv_up * (boil_k - t_up_raw));
+        (t_lo_raw, t_up_raw, w_lo, w_up, true, r_lo, r_up)
+    } else {
+        // Buoyant overturning collapses unstable cold-over-hot profiles to well-mixed air.
+        let cv_tot = cooking_vapour_kg_s * CP_VAPOUR_J_KG_K;
+        let t_mix = (exhaust_dry_kg_s * cp * supply_k + q_tot + cv_tot * boil_k)
+            / (exhaust_dry_kg_s * cp + cv_tot);
+        let w_mix = supply_w + (cooking_vapour_kg_s + crew_vapour_kg_s) / exhaust_dry_kg_s;
+        let r_tot =
+            exhaust_dry_kg_s * cp * (t_mix - supply_k) - (q_tot + cv_tot * (boil_k - t_mix));
+        (t_mix, t_mix, w_mix, w_mix, false, 0.5 * r_tot, 0.5 * r_tot)
+    };
+
+    let rh_of = |t: f64, w: f64| -> Result<f64, String> {
+        let pv = w * p_pa / (WATER_PER_AIR + w);
+        Ok((pv / psat_pa(t)?).min(1.0))
+    };
+
+    Ok(TwoZoneRoomState {
+        basis: "ungraded",
+        lower_air_k: t_lo,
+        lower_rh: rh_of(t_lo, w_lo)?,
+        upper_air_k: t_up,
+        upper_rh: rh_of(t_up, w_up)?,
+        q_lower_w: q_lo,
+        q_upper_w: q_up,
+        m_lower_kg_s: m_lo,
+        m_upper_kg_s: m_up,
+        cp_moist_j_kg_k: cp,
+        stratified,
+        lower_energy_residual_w: res_lo,
+        upper_energy_residual_w: res_up,
+        total_energy_residual_w: res_lo + res_up,
+        interface_height_m: allocation.interface_height_m,
+    })
+}
+
+/// Station WBGT and height-resolved air temperatures over [`HEIGHTS_M`] (`[0.1, 1.1, 1.7]` m)
+/// under a steady two-zone stratified room (`frankensim-jm0o9.3.6`, ungraded).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TwoZoneStationHour {
+    /// Grade basis label (`"ungraded"`).
+    pub basis: &'static str,
+    /// Air temperatures [K] at `[0.1, 1.1, 1.7]` m.
+    pub height_air_k: [f64; 3],
+    /// ISO 7243 1:2:1 weighted mean radiant temperature [K].
+    pub mrt_k: f64,
+    /// ISO 7243 1:2:1 weighted globe temperature [K].
+    pub globe_k: f64,
+    /// ISO 7243 1:2:1 weighted indoor WBGT [K].
+    pub wbgt_k: f64,
+}
+
+/// Evaluate ISO 7243 1:2:1 height-weighted WBGT at standing station `(x_m, y_m)` using the
+/// lower/upper stratified air states of `zone` across `HEIGHTS_M = [0.1, 1.1, 1.7]`.
+///
+/// # Errors
+/// WBGT solver refusal.
+pub fn evaluate_two_zone_station_wbgt(
+    zone: &TwoZoneRoomState,
+    air_speed_m_s: f64,
+    p_pa: f64,
+    height_mrt_k: [f64; 3],
+) -> Result<TwoZoneStationHour, String> {
+    let mut height_air_k = [0.0; 3];
+    let mut sum = [0.0; 3];
+    for (idx, ((z, w), mrt)) in HEIGHTS_M
+        .into_iter()
+        .zip(WEIGHTS)
+        .zip(height_mrt_k)
+        .enumerate()
+    {
+        let (air_k, rh) = zone.air_at_height(z);
+        height_air_k[idx] = air_k;
+        let s = solve_indoor_wbgt(
+            WbgtInputs::new(air_k, rh, mrt, air_speed_m_s).with_barometric_pressure_pa(p_pa),
+        )
+        .map_err(|e| format!("two-zone station WBGT at z={z} m: {e}"))?;
+        sum[0] += w * mrt;
+        sum[1] += w * s.globe_temperature_k;
+        sum[2] += w * s.wbgt_indoor_k;
+    }
+    Ok(TwoZoneStationHour {
+        basis: "ungraded",
+        height_air_k,
+        mrt_k: sum[0],
+        globe_k: sum[1],
+        wbgt_k: sum[2],
+    })
+}
+
 /// Hourly means of a day's per-step series.
 fn hourly(series: &[f64], per_hour: usize) -> [f64; HOURS] {
     std::array::from_fn(|h| {
@@ -1207,5 +1481,132 @@ mod tests {
         };
         let err = day_of(&none, &with, &makeup(297.15), &BTreeSet::new()).expect_err("none");
         assert!(err.contains("no hood exhausts"), "{err}");
+    }
+
+    /// frankensim-jm0o9.3.6 (Item 3): steady two-zone room heat matches closed form
+    /// `T_upper - T_supply = Q_upper / (m_upper * c_p)` to `< 1e-9`, closes both layer energy
+    /// books, runs cooler in the occupied zone (`1.1 m`) than one well-mixed zone, and obeys
+    /// AF-514: moving a declared share of radiant heat to the lower layer raises the `1.1 m`
+    /// station temperature and WBGT while lowering the upper layer temperature.
+    #[test]
+    fn two_zone_room_heat_matches_closed_form_closes_layer_books_and_obeys_radiant_split_ordering()
+    {
+        let alloc = TwoZoneLayerAllocation::default();
+        assert!(!TwoZoneLayerAllocation::cited_basis().is_empty());
+        let supply_k = 295.15;
+        let supply_w = 0.008;
+        let m_exh = 2.0_f64;
+        let cp_air = 1_005.0_f64;
+        let p_pa = 101_325.0_f64;
+        let boil_k = 373.15;
+        let radiant_w = 6_000.0;
+        let spilled_w = 8_000.0;
+        let crew_w = 1_200.0;
+        let light_w = 1_000.0;
+
+        let zone = solve_steady_two_zone(
+            alloc, supply_k, supply_w, m_exh, cp_air, p_pa, boil_k, radiant_w, spilled_w, crew_w,
+            light_w, 0.0, 0.0004,
+        )
+        .expect("steady two-zone");
+        assert_eq!(zone.basis, "ungraded");
+        assert!(zone.stratified);
+
+        // 1. Exact EV-301 closed form to < 1e-9 on both layers.
+        let expected_dt_up = zone.q_upper_w / (zone.m_upper_kg_s * zone.cp_moist_j_kg_k);
+        let expected_dt_lo = zone.q_lower_w / (zone.m_lower_kg_s * zone.cp_moist_j_kg_k);
+        assert!(
+            ((zone.upper_air_k - supply_k) - expected_dt_up).abs() < 1.0e-9,
+            "upper rise {:.12} vs closed form {:.12}",
+            zone.upper_air_k - supply_k,
+            expected_dt_up
+        );
+        assert!(
+            ((zone.lower_air_k - supply_k) - expected_dt_lo).abs() < 1.0e-9,
+            "lower rise {:.12} vs closed form {:.12}",
+            zone.lower_air_k - supply_k,
+            expected_dt_lo
+        );
+
+        // 2. Layer energy books close to machine precision.
+        assert!(zone.lower_energy_residual_w.abs() < 1.0e-9);
+        assert!(zone.upper_energy_residual_w.abs() < 1.0e-9);
+        assert!(zone.total_energy_residual_w.abs() < 1.0e-9);
+        let q_tot = radiant_w + spilled_w + crew_w + light_w;
+        let t_well_mixed = supply_k + q_tot / (m_exh * zone.cp_moist_j_kg_k);
+        assert!(
+            zone.lower_air_k < t_well_mixed && t_well_mixed < zone.upper_air_k,
+            "stratified room must put lower zone ({:.2} K) below well-mixed ({t_well_mixed:.2} K) \
+             and upper zone ({:.2} K) above it",
+            zone.lower_air_k,
+            zone.upper_air_k
+        );
+
+        // 3. AF-514: moving a declared share of radiant heat from upper to lower layer raises the
+        //    1.1 m station temperature & WBGT and lowers the upper layer temperature.
+        let mut shifted_alloc = alloc;
+        shifted_alloc.radiant_lower_share = 0.65;
+        let shifted = solve_steady_two_zone(
+            shifted_alloc,
+            supply_k,
+            supply_w,
+            m_exh,
+            cp_air,
+            p_pa,
+            boil_k,
+            radiant_w,
+            spilled_w,
+            crew_w,
+            light_w,
+            0.0,
+            0.0004,
+        )
+        .expect("shifted two-zone");
+        assert!(shifted.stratified);
+        assert!(shifted.total_energy_residual_w.abs() < 1.0e-9);
+
+        let st_base = evaluate_two_zone_station_wbgt(
+            &zone,
+            0.25,
+            p_pa,
+            [
+                zone.lower_air_k + 6.0,
+                zone.lower_air_k + 8.0,
+                zone.upper_air_k + 4.0,
+            ],
+        )
+        .expect("base station");
+        let st_shifted = evaluate_two_zone_station_wbgt(
+            &shifted,
+            0.25,
+            p_pa,
+            [
+                shifted.lower_air_k + 6.0,
+                shifted.lower_air_k + 8.0,
+                shifted.upper_air_k + 4.0,
+            ],
+        )
+        .expect("shifted station");
+        assert_eq!(st_base.basis, "ungraded");
+        assert!(
+            st_shifted.height_air_k[1] > st_base.height_air_k[1],
+            "1.1 m station air temperature must rise when radiant heat moves to lower layer \
+             ({:.3} vs {:.3} K)",
+            st_shifted.height_air_k[1],
+            st_base.height_air_k[1]
+        );
+        assert!(
+            shifted.upper_air_k < zone.upper_air_k,
+            "upper layer temperature must drop when radiant heat moves to lower layer \
+             ({:.3} vs {:.3} K)",
+            shifted.upper_air_k,
+            zone.upper_air_k
+        );
+        assert!(
+            st_shifted.wbgt_k > st_base.wbgt_k,
+            "ISO 7243 1:2:1 weighted WBGT (75% in lower zone) must rise ({:.3} vs {:.3} K)",
+            st_shifted.wbgt_k,
+            st_base.wbgt_k
+        );
     }
 }
