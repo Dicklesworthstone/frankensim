@@ -1,6 +1,6 @@
 import * as T from "three";
 import { instrument } from "./instrument";
-import { film, polish, engraving } from "./toscaOptics";
+import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
 import { theatre } from "./toscaHouse";
@@ -148,14 +148,16 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   engraving(extra,profile,model.tip,model.bell,model.flare);
   model.group.add(extra);
   // Keep texture, alpha-test and vertex layouts constant across materials.
-  // Changing uniforms on the already compiled passes avoids a first-swap
-  // pipeline hitch, including for the separate moving keys and pads.
+  // Both the intact jacket and the section have wood textures.
   const finishes=new Map<T.MeshStandardMaterial,[T.Color,number,number]>();
+  const timber=new Map<T.MeshStandardMaterial,{grain:T.DataTexture;rough:T.Texture;gold?:T.DataTexture}>();
   const lining:{color:T.Color}[]=[];
   model.group.traverse(o=>{
     if(!(o instanceof T.Mesh))return;
     const m=o.material;
     if(m instanceof T.MeshStandardMaterial)finishes.set(m,[m.color.clone(),m.metalness,m.roughness]);
+    if(m instanceof T.MeshStandardMaterial && m.map instanceof T.DataTexture && m.roughnessMap)
+      timber.set(m,{grain:m.map,rough:m.roughnessMap});
     if(m instanceof T.MeshBasicMaterial && !model.live.includes(m))lining.push(m);
   });
   let revision=0;
@@ -164,7 +166,11 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     container.classList.remove("lit");
     canvas.style.visibility="hidden";
     model.fitBlade(p);
-    body.normalScale.setScalar(gold?.18:1);
+    for(const [m,t] of timber){
+      m.map=gold?(t.gold??=turnedMetal(t.grain)):t.grain;
+      m.roughnessMap=gold?m.map:t.rough;
+    }
+    body.normalScale.setScalar(gold?0:1);
     body.clearcoat=gold?0:.32;
     body.envMapIntensity=gold?1:.54;
     for(const [m,[color,metalness,roughness]] of finishes){
@@ -172,7 +178,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       if(gold){
         m.color.setHex(m===body?0xffdf83:polished?0xffdb89:0xebb04a);
         m.metalness=.96;
-        m.roughness=m===body?.32:polished?.145:Math.min(.5,.16+roughness*.38);
+        m.roughness=m===body?.225:polished?.145:Math.min(.5,.16+roughness*.38);
       }else{
         m.color.copy(color);
         m.metalness=metalness;

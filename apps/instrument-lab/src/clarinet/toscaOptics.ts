@@ -55,6 +55,26 @@ export function film(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanva
   };
 }
 
+// Keep the exact well mask when changing material. The jeweller's lathe
+// leaves faint circumferential marks instead of lengthwise wood fibres.
+export function turnedMetal(texture:T.DataTexture){
+  const {width,height,data}=texture.image;
+  if(!data)throw Error("Missing clarinet surface mask");
+  const rgba=new Uint8Array(width*height*4);
+  for(let j=0,k=0;j<height;j++){
+    const tone=Math.round(226+4*Math.sin(j*2.3)+3*Math.sin(j*.94));
+    for(let i=0;i<width;i++,k+=4){
+      rgba[k]=rgba[k+1]=rgba[k+2]=tone;
+      rgba[k+3]=data[k+3]!;
+    }
+  }
+  const t=new T.DataTexture(rgba,width,height);
+  t.wrapS=texture.wrapS;t.wrapT=texture.wrapT;
+  t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
+  t.generateMipmaps=t.needsUpdate=true;
+  return t;
+}
+
 // End-to-end grain in the local coordinates of the lathe. The winding
 // determines the tangent direction. Sample periodic fibres on a cylinder
 // to avoid a seam, with a separate, sparser set of interrupted pores.
