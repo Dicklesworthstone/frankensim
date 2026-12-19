@@ -642,7 +642,27 @@ def gestures(notes, seconds, cantabile=False, soaked=False):
                     remaining = (end - clock) / RATE
                     advance = max(0, 1 - remaining / 0.050)
                     support += 1.3 * advance * max(0, other[3] - support)
-            until(frame, k, pressure, height, support, tongue, shade)
+            pads = k
+            if soaked and j == 1 and m == 69 and i and track[i - 1][2] == 76 and clock < t + 0.015 * RATE:
+                # Vent the two B-flat holes while releasing the tongue.
+                # Let the pads start closing 15 ms into the low A.
+                pads |= (1 << 8) | (1 << 9)
+                pressure *= 0.85
+                height *= 0.85
+            if soaked and j == 4 and b in (41, 42):
+                # Echo the preceding descent. Back off the wind and close
+                # the jaw together, keeping more support under the bass.
+                piano = 0.88 if m in (67, 69) else 0.755
+                pressure *= piano
+                height *= piano
+                if m == 83 and track[i - 1][2] == 67:
+                    support -= 0.08
+                    height *= 1.02
+                if not rest and 0 < end - clock <= 0.039 * RATE:
+                    _, _, _, next_bar, _, slurred = track[i + 1]
+                    if not slurred and next_bar in (41, 42):
+                        tongue = 0.32
+            until(frame, pads, pressure, height, support, tongue, shade)
 
         if t - lead_frames > clock:
             until(t - lead_frames, k, 0, g, z, 0)

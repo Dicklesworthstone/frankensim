@@ -139,7 +139,7 @@ function compare(raw, seconds, index, cut) {
     }
   }
 }
-function stream(raw, seconds, start, size) {
+function stream(raw, seconds, start, size, level = 2) {
   const count = seconds * size / 4;
   const planes = Buffer.allocUnsafe(count * 4);
   let j = 0;
@@ -153,7 +153,40 @@ function stream(raw, seconds, start, size) {
     }
   }
   assert.equal(j, count);
-  return save(gzipSync(planes, { level: 2 }));
+  return save(gzipSync(planes, { level }));
+}
+// Keep the native text archive authoritative. Send Player exact columns
+// instead of making it split and parse 100,000 rows on the audio clock.
+const players = new Map();
+function player(dir, hash, seconds) {
+  const archive = readFileSync(resolve(dir, hash + ".bin"));
+  assert.equal(digest(archive), hash);
+  const prior = players.get(hash);
+  if (prior) {
+    assert.equal(seconds, prior.seconds);
+    return prior.packed;
+  }
+  const rows = gunzipSync(archive).toString().trimEnd().split("\n");
+  const scale = [1, 1, 1, 1e9, 1e5, 1e5, 1, 1e5];
+  const words = Buffer.alloc(rows.length * 32);
+  let frames = 0;
+  rows.forEach((line, i) => {
+    const row = line.split(" ").map(Number);
+    assert(row.length === 6 || row.length === 8);
+    assert(row[0] > 0 && (row.length === 6 || (row[6] >= 0 && row[6] < 23)));
+    frames += row[0];
+    // Encode an absent shaded hole as zero. The solver numbers from zero.
+    if (row.length === 8) row[6]++;
+    row.forEach((x, j) => {
+      const word = Math.round(x * scale[j]);
+      assert(Number.isFinite(x) && word / scale[j] === x, "Gesture cannot be stored exactly");
+      words.writeUInt32LE(word, 4 * (j * rows.length + i));
+    });
+  });
+  assert.equal(frames, seconds * data.rate);
+  const packed = stream(words, 1, 0, words.length, 6);
+  players.set(hash, { seconds, packed });
+  return packed;
 }
 for (const take of [...data.takes, ...data.studies]) {
   assert.equal(take.pitches.length, data.rooms.length);
@@ -162,7 +195,7 @@ for (const take of [...data.takes, ...data.studies]) {
   const dir = sources.get(take) ?? pages;
   const duration = data.studies.includes(take) ? 4 : data.seconds;
   assert.equal(take.pages.length, Math.ceil(duration / data.step));
-  assert.equal(save(readFileSync(resolve(dir, take.commands + ".bin"))), take.commands);
+  take.commands = player(dir, take.commands, duration);
   take.pages = take.pages.map((hash, index) => {
     const bytes = readFileSync(resolve(dir, hash + ".bin"));
     assert.equal(digest(bytes), hash);
@@ -175,7 +208,7 @@ for (const take of [...data.takes, ...data.studies]) {
       ...[0, 1, 2, 3, 4].map((i) => stream(raw, seconds, mic * i, i === 4 ? mic * 2 : mic))];
   });
 }
-data.format = 3;
+data.format = 4;
 data.comparisons = comparisons.map((v) => save(gzipSync(Buffer.from(v.buffer))));
 if (extra.length) {
   // Serve exactly the density, elastic proxy and dimensions used by

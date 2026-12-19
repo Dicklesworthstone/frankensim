@@ -126,18 +126,17 @@ try {
   );
   // Allow leading silence from scheduling. Check every subsequent frame,
   // including transitions between callbacks, before the pause can enter the tap.
-  assert(
-    await page.evaluate(() => {
-      const wave = buffers[0].samples;
-      const pcm = Float32Array.from(rendered.flatMap((chunk) => Array.from(chunk)));
-      const anchor = (x) => Math.abs(x) > 0.001;
-      const first = pcm.findIndex(anchor);
-      const lead = first - wave.findIndex(anchor);
-      return first >= 0 && lead >= 0 && pcm.length - lead >= 72000 &&
-        pcm.every((v, i) => v === (i < lead ? 0 : wave[i - lead]));
-    }),
-    "Rendered samples differ from the verified page",
-  );
+  const capture = await page.evaluate(() => {
+    const wave = buffers[0].samples;
+    const pcm = Float32Array.from(rendered.flatMap((chunk) => Array.from(chunk)));
+    const anchor = (x) => Math.abs(x) > 0.001;
+    const first = pcm.findIndex(anchor);
+    const lead = first - wave.findIndex(anchor);
+    const mismatch = pcm.findIndex((v, i) => v !== (i < lead ? 0 : wave[i - lead]));
+    return { first, lead, frames: pcm.length - lead, mismatch };
+  });
+  assert(capture.first >= 0 && capture.lead >= 0 && capture.frames >= 72000 && capture.mismatch === -1,
+    "Rendered samples differ from the verified page " + JSON.stringify(capture));
   let stereo = 0;
   if (line) {
     assert(await page.evaluate(() => buffers[0].right === null));
@@ -565,6 +564,16 @@ try {
         const ratio = power(720, 772) / power(772, 840);
         assert(ratio < 0.1, "Competing line on G4, relative power " + ratio);
         console.log("PASS sustained G4, lower band", (10 * Math.log10(ratio)).toFixed(1), "dB");
+        // The old attack on the first low A briefly favoured an unrelated
+        // 827 Hz mode. Listen 10–45 ms after the tongue releases.
+        const bass = trial.notes.find(([, , m]) => m === 69);
+        const start = bass[0] + 480;
+        const attackA = Float64Array.from({ length: 1680 }, (_, i) =>
+          opening.readFloatLE(4 * (Math.floor(start / 48000) * stride + start % 48000 + i)) *
+          (0.5 - 0.5 * Math.cos(2 * Math.PI * i / 1680)));
+        const competing = power(770, 840, attackA), fundamental = power(410, 480, attackA);
+        assert(fundamental > competing, "Opening A4 is split at the attack");
+        console.log("PASS first A4, competing band", (10 * Math.log10(competing / fundamental)).toFixed(1), "dB");
         // G3. The middle of the Corrente D sharp passed while the
         // attack spoke C for nearly 200 ms. Listen over the keys from
         // 211.000 to 211.100 s, 43 ms after the written attack.
@@ -670,6 +679,26 @@ try {
           assert.equal(await page.getAttribute(id, "aria-pressed"), "true");
         await page.click("#play");
         await snap("sustained-A");
+        const firstEcho = await page.evaluate(() => buffers.length);
+        await page.click("#echo");
+        await page.waitForFunction((n) => buffers.length >= n + 3, firstEcho);
+        const [call, answer] = [39, 41].map(bar => trial.notes.find(n => n[3] === bar && n[4] === 4)[0]);
+        const level = await page.evaluate(([n, call, answer]) => {
+          const page = 4 * 48000;
+          const block = Math.floor(call / page);
+          if (Math.round(buffers[n].args[1] * 48000) !== call % page) throw Error("Wrong bar");
+          function energy(start) {
+            let sum = 0;
+            for (let i = start; i < start + 2 * 48000; i++)
+              sum += buffers[n + Math.floor(i / page) - block].samples[i % page] ** 2;
+            return sum;
+          }
+          return 10 * Math.log10(energy(answer) / energy(call));
+        }, [firstEcho, call, answer]);
+        assert(Number.isFinite(level) && level < 0, "Bourrée answer must be softer at the stand");
+        console.log("PASS Bourrée echo", level.toFixed(1), "dB");
+        await page.click("#play");
+        await snap("echo");
       }
       console.log("PASS", pairs.length, "Sarabande gestures at the same frame and seat");
     }

@@ -914,15 +914,30 @@ function waveMap(holes: number[][], length: number) {
 // Reconstitute command start times from their integer frame counts.
 // Retain short tongue strokes and key changes between 60 Hz samples.
 export function gestures(source: ArrayBuffer, seconds: number) {
+  // Eight unsigned columns in four byte planes. Decode directly into
+  // chart order, preserving the solver's original decimal units.
+  if (!source.byteLength || source.byteLength % 32) throw Error("Damaged gesture table");
+  const bytes = new Uint8Array(source);
+  const rows = bytes.length / 32, plane = rows * 8;
+  const read = (i: number) =>
+    bytes[i]! + bytes[plane + i]! * 256 + bytes[2 * plane + i]! * 65536 + bytes[3 * plane + i]! * 16777216;
+  const table = new Float64Array(plane);
   let at = 0;
-  const rows = new TextDecoder().decode(source).trimEnd().split("\n");
-  const table = new Float64Array(8 * rows.length);
-  for (let i = 0; i < rows.length; i++) {
-    const [n, mask, p, g, f, z, hole = -1, u = 0] = rows[i]!.split(" ").map(Number);
-    table.set([at / 48000, p!, g! * 1e6, z!, f!, mask!, hole, u], 8 * i);
-    at += n!;
+  for (let i = 0; i < rows; i++) {
+    const offset = 8 * i;
+    const frames = read(i);
+    if (!frames) throw Error("Invalid gesture clock");
+    table[offset] = at / rate;
+    table[offset + 1] = read(2 * rows + i);
+    table[offset + 2] = (read(3 * rows + i) / 1e9) * 1e6;
+    table[offset + 3] = read(5 * rows + i) / 1e5;
+    table[offset + 4] = read(4 * rows + i) / 1e5;
+    table[offset + 5] = read(rows + i);
+    table[offset + 6] = read(6 * rows + i) - 1;
+    table[offset + 7] = read(7 * rows + i) / 1e5;
+    at += frames;
   }
-  if (at !== seconds * 48000 || !table.every(Number.isFinite)) throw Error("Invalid gesture clock");
+  if (at !== seconds * rate) throw Error("Invalid gesture clock");
   return table;
 }
 export function performanceChart() {

@@ -874,12 +874,13 @@ function init() {
       document.querySelector<HTMLButtonElement>('[data-gas="5"]')!.hidden = false;
       document.querySelector<HTMLButtonElement>('[data-phrase="5"]')!.hidden = false;
       el("soakedGuide").hidden = false;
-      const cadence = notes.filter(([, , note, , dance]) => note === 69 && dance === 3).at(-1)!;
-      el("heldA").onclick = () => {
+      const listen = (note: Note) => () => {
         comparing = false;
         buttons("span")[0]!.click();
-        playPassage(cadence[0] / rate, "player", "tone", 5);
+        playPassage(note[0] / rate, "player", "tone", 5);
       };
+      el("heldA").onclick = listen(notes.filter(([, , m, , dance]) => m === 69 && dance === 3).at(-1)!);
+      el("echo").onclick = listen(notes.find(([, , , bar, dance]) => dance === 4 && bar === 39)!);
       el<HTMLSelectElement>("nativeTake").add(new Option("Soaked reed"));
     }
   }
