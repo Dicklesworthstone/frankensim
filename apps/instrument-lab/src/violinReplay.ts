@@ -1,7 +1,7 @@
 // Read-only views of a paired mechanical and acoustic solve.
 type Asset={url:string;sha:string;length?:number};
 type Source={field:Asset;detail:Asset[];blocks:Asset[][];audio:string;gallery:string;box:string;cycles:Asset[];pages:Asset[];
-  lowest:number;joules:number;peaks:number[];energy:number[]};
+  seek:{skip:number;header:Asset}[];lowest:number;joules:number;peaks:number[];energy:number[]};
 declare const __VIOLIN__:Source[];
 export const catalog:Source[]=typeof __VIOLIN__==="undefined"?[]:__VIOLIN__;
 export const names=["G","D","A","E"];
@@ -335,13 +335,24 @@ export async function recording(index:number,seat:number,m:Meta,player:HTMLAudio
     chunks.push(new Blob([data]));
   }
   signal.throwIfAborted();
+  const flac=new Blob(chunks,{type:"audio/flac"});
+  let playback=flac;
+  // AVFoundation can report the seek target itself as the new duration
+  // in the last bars of a long raw FLAC. Keep one shared copy of the frames.
+  if(navigator.vendor.startsWith("Apple")&&player.canPlayType('audio/mp4; codecs="flac"')){
+    const {header,skip}=catalog[index]!.seek[seat]!;
+    const prefix=await bytes(header,true,signal);
+    signal.throwIfAborted();
+    playback=new Blob([prefix,flac.slice(skip)],{type:"audio/mp4"});
+  }
   player.preload="auto";
   await new Promise<void>((resolve,reject)=>{
     signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
     player.onloadedmetadata=()=>Number.isFinite(player.duration)&&player.duration>0?
       resolve():reject(Error("Unavailable audio clock"));
     player.onerror=()=>reject(Error("FLAC playback unavailable"));
-    player.src=URL.createObjectURL(new Blob(chunks,{type:"audio/flac"}));
+    player.src=URL.createObjectURL(playback);
   });
   player.onerror=player.onloadedmetadata=null;
+  return flac;
 }

@@ -169,7 +169,67 @@ def ease(t):
     return t*t*(3-2*t)
 
 
+# Concert tempo landmarks (bar, tick in bar, seconds from the first attack).
+# A reading of Perlman's phrasing. Approximate attack times and phrase
+# boundaries from listening and the aligned note list (see bwv1004.md).
+# Keep both visits to the opening and both mode changes independent. Only
+# score time enters here. No recording is needed to rehearse or play.
+CONCERT_PULSE = (
+    (1, 24, 0), (1, 60, 1.96), (2, 0, 3.18), (2, 24, 4.93), (2, 60, 7.10),
+    (3, 0, 7.80), (3, 24, 9.55), (3, 60, 11.70), (4, 0, 12.59),
+    (4, 48, 15.26), (5, 0, 16.64), (5, 24, 18.21), (5, 60, 20.41),
+    (6, 0, 21.06), (6, 24, 22.76), (6, 60, 25.00), (7, 0, 25.70),
+    (7, 24, 27.47), (8, 0, 30.27), (9, 0, 35.08),
+    (13, 0, 52), (17, 0, 69.8), (21, 0, 87.5), (25, 0, 104.5),
+    (29, 0, 117.6), (33, 0, 131), (37, 0, 145.1), (41, 0, 157.5),
+    (45, 0, 170.4), (49, 0, 183.2), (53, 0, 197.4), (57, 0, 210.45),
+    (61, 0, 221.7), (65, 0, 233), (69, 0, 243.3), (73, 0, 253.3),
+    (77, 0, 265.6), (81, 0, 281.6), (85, 0, 297.1), (89, 0, 309.85),
+    (93, 0, 322.5), (97, 0, 334.65), (101, 0, 345.7), (105, 0, 357.25),
+    (109, 0, 369.4), (113, 0, 382.45), (117, 0, 396.55), (120, 0, 408),
+    # A long low statement and a quick answer on one bow, three times.
+    (121, 0, 411.75), (121, 12, 413.24), (121, 66, 415.51),
+    (122, 0, 416.10), (122, 12, 417.13), (122, 66, 419.35),
+    (123, 0, 419.92), (123, 12, 420.73), (124, 0, 423.50),
+    (125, 0, 428), (129, 0, 445.25), (132, 0, 459.3),
+    (133, 0, 464.8), (133, 24, 468.32), (134, 0, 471.16),
+    (137, 0, 483.6), (141, 0, 498.95), (145, 0, 513.4), (149, 0, 528.7),
+    (153, 0, 542.45), (157, 0, 554.85), (161, 0, 566.85), (165, 0, 579.35),
+    (169, 0, 592.08), (170, 0, 594.76), (171, 0, 597.64), (172, 0, 600.60),
+    (173, 0, 603.72), (174, 0, 606.98), (175, 0, 609.91), (176, 0, 613.12),
+    (177, 0, 616.79), (178, 0, 622.23), (178, 24, 623.42), (179, 0, 625.25),
+    # Lean on the downbeat, then move through the bass in short eighths.
+    (181, 0, 632.55), (181, 12, 633.47), (181, 24, 634.18), (181, 60, 635.92),
+    (182, 0, 636.51), (182, 12, 637.42), (182, 24, 638.03), (182, 60, 639.66),
+    (183, 0, 640.20), (183, 24, 641.54), (184, 0, 644.29), (184, 24, 645.84),
+    (184, 60, 648.19), (185, 0, 648.91), (185, 24, 651.28), (186, 0, 653.96),
+    (186, 24, 655.34), (187, 0, 657.35), (187, 24, 659.38),
+    (188, 0, 661.75), (188, 24, 663.30), (189, 0, 665.75),
+    (193, 0, 682.2), (197, 0, 698.2), (197, 24, 700.18), (198, 0, 702.78),
+    (198, 24, 704.43), (199, 0, 707.03), (200, 0, 711.08), (200, 24, 712.37),
+    (201, 0, 715.26), (205, 0, 727.95),
+    (208, 0, 738.7), (209, 0, 743.18), (209, 24, 747.33), (210, 0, 750.6),
+    (213, 0, 764), (217, 0, 780.8), (221, 0, 794.6), (225, 0, 808.05),
+    (229, 0, 821.85), (233, 0, 835.45), (237, 0, 848.55), (241, 0, 860.85),
+    (245, 0, 871.2), (248, 0, 879.45), (249, 0, 882.76), (249, 24, 884.46),
+    (249, 60, 886.16), (250, 0, 887.0), (250, 24, 888.55), (250, 60, 890.60),
+    (251, 0, 891.24), (251, 24, 893.10), (252, 0, 896.32), (253, 0, 900.35),
+    (254, 0, 904.65), (255, 0, 911.15), (255, 48, 915.36),
+    (256, 0, 917.06), (256, 24, 918.91), (256, 60, 924.56),
+    (257, 0, 927.76), (258, 0, 931.20),
+)
+
+
 def tempo(last_bar, concert=False):
+    if concert:
+        # Keep the local dance pulse inside each span. Map on the half-tick
+        # score grid of the complete study so a rehearsal ends at exactly
+        # the same time as the corresponding bar of the complete piece.
+        study = tempo(257)
+        anchors = [2*(72*(b-1)+t-24) for b, t, _ in CONCERT_PULSE]
+        times = [1000*s for _, _, s in CONCERT_PULSE]
+        clock = np.interp(study[:2*(72*last_bar-24)+1], study[anchors], times)
+        return np.rint(clock).astype(int)
     # Rubato is a change of the beat shared by all voices. Lean on the
     # second beat of the dance, press through the middle of a variation,
     # then give time back to its cadence. The running figures have a
@@ -206,26 +266,6 @@ def tempo(last_bar, concert=False):
         arc = .074*np.cos(2*np.pi*v)+.048*np.sin(4*np.pi*v+.37*b)
         dt = np.diff(pair)*(1+arc+.041*np.cos(12*np.pi*v-.45))
         pair[1:] = np.rint(pair[0]+np.cumsum(dt)*(pair[-1]-pair[0])/dt.sum())
-    if concert:
-        # An agogic edition. In the first statement, let the little echo
-        # clear the chord before the bass re-enters. Take back time going
-        # into the fourth bar. Later returns get less and less of the
-        # opening breadth until the final, slower statement.
-        factors = np.interp(bar+q/3,
-                            [1, 5, 8, 17, 33, 49, 65, 85, 89, 105, 119, 129, 133, 141,
-                             157, 173, 185, 193, 201, 207, 209, 217, 233, 248, 249, 256, 257],
-                            [1, 1.08, 1.03, 1.06, .99, 1.05, 1, 1, 1, .95, 1.02, 1.04,
-                             1.13, 1.02, .97, 1.03, 1.08, .99, 1, .98, 1.12, 1.02, .94,
-                             1, 1.17, 1.14, 1.18])
-        dt = np.diff(clock)*factors
-        for b, beat, span, ms in [(1, 24, 36, 2080), (1, 60, 12, 850),
-                                  (2, 0, 24, 1730), (2, 24, 36, 2230), (2, 60, 12, 680),
-                                  (3, 0, 24, 1620), (3, 24, 36, 2080), (3, 60, 12, 710)]:
-            if b <= last_bar:
-                first = 2*(72*(b-1)+beat-24)
-                cell = dt[first:first+2*span]
-                cell *= ms/cell.sum()
-        clock = np.rint(np.r_[0, np.cumsum(dt)]).astype(int)
     return clock
 
 
@@ -266,10 +306,67 @@ def distribute(draws):
     return x
 
 
-def sweep(t, n, concert):
+def sweep(b, t, n, concert):
     if concert:
+        # The return after the rest strikes almost as a unit. Allow
+        # more time on the bass at the first statement and the fifth.
+        if b in (1, 5, 249) and t == 24:
+            return {1: 207, 5: 163, 249: 96}[b]
+        if 185 <= b <= 200:
+            return min(130 if t == 24 else 95, n//4)
         return min(285 if t == 24 else 202, n//4)
     return min(176 if t == 24 else 134, n//4)
+
+
+# Right-hand dynamics. Relative intended travel per stroke, before
+# distributing the available hair. Let the rush to the top carry farther
+# than the echo. Recover near the heel before the next big ascent.
+CONCERT_DRAW = np.array([
+    (25, 1.), (29, 1.24), (33, .75), (37, 1.23), (44, 1.26), (48, 1.23),
+    (49, .72), (52, .86), (56, 1.42), (62, 1.24), (65, .87), (69, 1.16),
+    (72, 1.43), (74, 1.29), (77, .91), (81, .78), (82, .98), (86, 1.59),
+    (88, 1.42), (89, .95), (94, 1.03), (98, 1.22), (102, .96),
+    (105, 1.13), (108, 1.44), (111, 1.86), (113, 1.76), (116, 1.43),
+    (119, 1.36), (121, 1.09), (122, 1.24), (124, 1.09), (129, 1.02),
+    (132, .9), (133.33, .57), (134, .74), (137, .68), (143, 1.19),
+    (147, 1.35), (149, 1.02), (155, 1.31), (157, .85), (160, 1.09),
+    (165, .85), (170, 1.), (172, 1.25), (176, 1.4), (178, 1.),
+    (184, 1.2), (189, 1.12), (193, 1.21), (197, 1.56), (199, 1.32),
+    (201, 1.17), (202, 1.32), (204, 1.14), (207, 1.49), (209.33, .58),
+    (210, .69), (214, 1.06), (217, 1.2), (221, 1.), (224, .77),
+    (225, .86), (227, 1.34), (229, .78), (232, 1.12), (237, 1.38),
+    (240, 1.46), (241, 1.14), (244, 1.48), (247, 1.23), (248, 1.65),
+    (249, 1.27), (252, 1.26), (254, 1.13), (255, 1.22), (257, 1.),
+])
+
+
+# Lowest string of each group in the chorale. In 179 play B on D,
+# then E-D on A, and A-G on D under the sustained C on A. For the
+# answering chords in 181–182 come back from A/E to D/A. The middle
+# note stays under the ribbon, the top is left to ring on its own.
+CHORALE = {
+    178: {0: 2, 12: 3, 24: 2, 36: 2, 48: 2, 60: 2},
+    179: {0: 1, 12: 2, 24: 1, 36: 1, 48: 1, 60: 1},
+    180: {0: 1, 12: 2},
+    181: {0: 1, 12: 1, 24: 1, 36: 1, 48: 1, 60: 1},
+    182: {0: 1, 12: 1, 24: 1, 36: 1, 48: 1, 60: 1},
+    184: {24: 0, 60: 2},
+    188: {24: 1, 36: 1, 48: 1, 60: 2},
+    192: {24: 0, 36: 1, 48: 1, 60: 2},
+    193: {0: 1, 12: 1},
+    196: {24: 1, 48: 3},
+    199: {0: 1, 12: 2},
+    200: {0: 1, 12: 3, 24: 0, 36: 3, 48: 3, 60: 0},
+}
+
+# Stationary voice by (bar, tick) and written pitch. Keep its full
+# score length through the neighbouring attacks, even across a turn.
+SUSTAIN = {
+    (178, 0): 74, (178, 24): 76, (179, 0): 71, (179, 24): 72, (180, 0): 67,
+    (181, 0): 74, (181, 24): 74, (182, 0): 74, (182, 24): 73, (184, 24): 64,
+    (188, 24): 74, (192, 24): 74, (193, 0): 74, (196, 24): 76, (199, 0): 83,
+    (200, 0): 74, (200, 24): 73, (256, 0): 55,
+}
 
 
 def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
@@ -278,6 +375,12 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
     bars = clock[2*np.maximum(0, 72*np.arange(last_bar+1)-24)]
     duration = int(clock[-1]+RING_MS)
     strokes, notes = [], []
+    holds = {}
+    if concert:
+        for b, ns in score():
+            for t, k, d in ns:
+                if SUSTAIN.get((b, t)) == k:
+                    holds[b, t, k] = d
     previous = 1
     for b, t, n, keys, change, plane in events():
         if b > last_bar:
@@ -286,6 +389,13 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
         a, z = clock[int(2*tick)], clock[int(2*(tick+n))]
         i, stops = (fingering(keys, previous) if plane is None
                     else (plane, [keys[0]-OPEN[plane]]))
+        if concert and t in CHORALE.get(b, {}):
+            i = CHORALE[b][t]
+            stops = [key-OPEN[i+j] for j, key in enumerate(keys)]
+        # Take a fresh bow on the high G. Saving hair for the entire
+        # three-second run starves the first few notes of the ascent.
+        if concert and (b, t) == (248, 42):
+            change = True
         previous = i
         if change or not strokes or strokes[-1][1] != a:
             v = np.interp(b+t/72, bar, speed)
@@ -298,6 +408,8 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                 # D in between them offers considerably more resistance.
                 # Spend more of the return stroke singing the top note.
                 accent = ((.90, 1.28, .8, 1.17) if b <= 96 else (.83, 1.25, .77, 1.07))[t//6 % 4]
+            if concert:
+                accent *= np.interp(b+t/72, *CONCERT_DRAW.T)
             strokes.append([a, z, v*accent*contour, len(keys), b, t])
         else:
             strokes[-1][1] = z
@@ -306,7 +418,7 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
         # Play through the bass, then stay on the *pair* at the top of
         # the chord. The open A in the first bar has F underneath it.
         # A four-note chord rocks across three adjacent pairs.
-        roll = sweep(t, z-a, concert)
+        roll = sweep(b, t, z-a, concert)
         if concert and keys == [61, 67, 69, 76] and z-a > 1000:
             # Release the low pair and shift the D finger from G to A.
             # Stop the upper fifth with a single finger across D and A.
@@ -320,6 +432,9 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
         for j, stop in enumerate(stops):
             start = a if j < 2 else a+roll+(j-2)*roll//2
             finish = z if j >= len(stops)-2 else a+roll+j*roll//2
+            held = holds.get((b, t, keys[j]), n)
+            if held > n:
+                finish = clock[int(2*(tick+held))]
             # Keep the string choice and the score. Move the fingertip
             # by the open-pitch difference before planning the pressure.
             notes.append((start, finish, i+j, stop+OPEN[i+j]-tuning[i+j]))
@@ -328,10 +443,28 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
     velocity = np.zeros(duration+1)
     draws = []
     lifts = np.ones_like(velocity)
+    # Let the player change direction during a long written note without
+    # adding another finger attack. The first change is on the A in the
+    # closing run, the second under the sustained A and E before the Ds.
+    spans = []
     for a, z, v, voices, b, t in strokes:
+        if concert and (b, t) in ((255, 0), (256, 24)):
+            turn = clock[2*72*(b-1)] if b == 255 else a+2750
+            for start, end in ((a, turn), (turn, z)):
+                n = end-start
+                u = np.arange(n)
+                shape = ease(u/32)*ease((n-u)/42)
+                shape *= 1.26-.67*u/n if start == a else 1+.57*np.cos(u/n*2*np.pi)
+                if b == 256 and end == z:
+                    lifts[start:end] = ease((n-u-145)/60)
+                    shape *= lifts[start:end]
+                spans.append((start, end))
+                draws.append(.22*shape)
+            continue
+        spans.append((a, z))
         n = z-a
         u = np.arange(n)
-        rock = sweep(t, n, concert)
+        rock = sweep(b, t, n, concert)
         if concert:
             # A firm bite at the heel and an accelerating return. The
             # elbow turns quickly through each pair of strings. Draw
@@ -341,7 +474,24 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
             rise = min(n*.17, 23 if voices >= 3 else 36)
             fall = min(.19*n, 620 if b == 257 else 28 if n < 500 else 54)
             shape = ease(u/rise)*ease((n-u)/fall)
-            if 89 <= b <= 120:
+            if 169 <= b <= 175 or (b == 176 and t < 30):
+                # Rebound on the four repeated bass strokes. Stay on
+                # the string longer as the answering pairs broaden.
+                contact = .82 if b == 176 else (.55 if 6 <= t <= 24 else .68) + .13*(b-169)/6
+                lifts[a:z] = ease((contact-w)/.12)
+                shape = ease(u/24)*ease((contact*n-u)/42)
+            elif b in (133, 209) and t == 0:
+                # Leave room after the cadential octave before the new
+                # mode. The two returns have different lengths of breath.
+                rest = 540 if b == 133 else 730
+                lifts[a:z] = ease((n-rest-u)/220)
+                shape *= (1.4-.9*w)*lifts[a:z]
+            elif 185 <= b <= 200 and t == 0 and n >= 900:
+                # Lift clear of the answering downbeat. Shorter where
+                # the lower part is still moving in eighths.
+                lifts[a:z] = ease((n-180-u)/90)
+                shape *= lifts[a:z]
+            elif 89 <= b <= 120:
                 # One outward throw and its rebound. Give the long
                 # middle string less bow on the way to the next plane.
                 throw = .44+.17*np.sin(2*np.pi*(b+t/72)/2)
@@ -381,7 +531,7 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                 shape *= 1+1.8*np.exp(-u/190)
         draws.append(shape*v)
     turns = distribute(draws)
-    for (a, z, *_), shape, dx in zip(strokes, draws, np.diff(turns), strict=True):
+    for (a, z), shape, dx in zip(spans, draws, np.diff(turns), strict=True):
         velocity[a:z] = dx*1000*shape/shape.sum()
     position = turns[0]+np.cumsum(velocity)*.001
     control[:, :, 2] = velocity[:, None]
@@ -399,7 +549,11 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                 width = 8 if legato else 19
                 row[a-width:a, 1] *= 1-(.42 if legato else .96)*ease(np.arange(width)/(.72*width))
             if stop:
+                # Keep the final D stopped during free decay. Returning
+                # abruptly to the open G here sounds a third note.
                 release = min(until, z+260)
+                if concert and last_bar == 257 and z == bars[-1]:
+                    release = duration+1
                 row[a:release, 0] = ratio
                 row[a:release, 1] *= .989
                 if release < until and until-release > 10:

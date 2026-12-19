@@ -2,7 +2,9 @@
 // same audio clock, even on hosts with a per-asset size limit.
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
-import { readFileSync, mkdirSync, writeFileSync, copyFileSync } from "node:fs";
+import { readFileSync, mkdirSync, writeFileSync, copyFileSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { tmpdir } from "node:os";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "vite";
@@ -39,6 +41,28 @@ function chunks(data, size, zip=false){
     blocks.push(zip?{...asset(gzipSync(part,{level:3})),length:part.length}:asset(part));
   }
   return blocks;
+}
+// WebKit can end a raw FLAC at a late seek, even with a SEEKTABLE. Ask
+// FFmpeg for a timed container and ship only its index. The media payload
+// must be the very same frames as the downloadable FLAC, byte for byte.
+function seekIndex(folder,name,flac){
+  const file=resolve(tmpdir(),"violin-"+digest(flac)+".m4a");
+  if(!existsSync(file))execFileSync("ffmpeg",["-nostdin","-n","-loglevel","error","-threads","1",
+    "-i",resolve(folder,name+".flac"),"-map","0:a:0","-c:a","copy","-strict","-2",
+    "-movflags","+faststart","-f","mp4",file],{timeout:120000});
+  const movie=readFileSync(file);
+  let skip=4;
+  for(;;){
+    const last=flac[skip]&128;
+    skip+=4+flac.readUIntBE(skip+1,3);
+    if(last)break;
+  }
+  const offset=movie.length-(flac.length-skip);
+  if(skip>=flac.length||offset<8||movie.toString("ascii",offset-4,offset)!=="mdat"||
+     movie.readUInt32BE(offset-8)!==movie.length-offset+8||
+     !movie.subarray(offset).equals(flac.subarray(skip)))
+    throw Error("Mismatched violin seek index for "+name);
+  return {skip,header:asset(movie.subarray(0,offset))};
 }
 // Keep only static shapes, a load envelope and the score in the initial
 // download. Group the time-major arrays in pairs of bars. A 10 ms window
@@ -158,6 +182,7 @@ const catalog = [wound,solid,alloy,concert].filter(Boolean).map((folder,i)=>{
     throw Error("Incompatible concert reading");
   first=m;
   return {...split(bytes,m,offset),lowest:m.hz[0],joules:m.radiated,peaks:m.limits.slice(12),
+    seek:[seekIndex(folder,"take",audio),seekIndex(folder,"gallery",gallery),seekIndex(folder,"box",box)],
     blocks:[chunks(audio,16<<20),chunks(gallery,16<<20),chunks(box,16<<20)],audio:m.audio,gallery:m.gallery,box:m.box,
     cycles:chunks(cycles,windowBytes,true),pages:chunks(scope.subarray(32),6000*16*8,true)};
 });

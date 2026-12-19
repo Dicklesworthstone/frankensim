@@ -10,7 +10,7 @@ from violin import (BRIDGE, MESH, RATE, G, SOURCE, PressureBank, bow, cardioid,
                     front_pair, instrument, shell, hands as plan, AFTERLENGTH, wolf_weight)
 from cello_alloy import yellow_gold
 from violin_frame import Fittings, bridge_depth
-from violin_player import OPEN, GOLD_OPEN, RING_MS, score, events, perform
+from violin_player import OPEN, GOLD_OPEN, RING_MS, score, events, perform, tempo
 from violin_fields import cycle_starts, edge_states, encode, unisons
 
 
@@ -108,6 +108,8 @@ class Chaconne(unittest.TestCase):
         self.assertLessEqual(abs(c[:, :, 2]).max(), .8)
         self.assertLessEqual(c[:, :, 3].sum(axis=1).max(), 2.3+1e-12)
         self.assertFalse(np.any(c[-RING_MS:, :, 3]))
+        # The stopped D must not become a plucked open G during the tail.
+        np.testing.assert_allclose(c[-RING_MS:, 0, 0], 2**(-7/12))
         # The bow lifts between the last two Ds. The finger stays down.
         turn = bars[-2]
         self.assertFalse(c[turn-90:turn, :, 3].any())
@@ -127,6 +129,64 @@ class Chaconne(unittest.TestCase):
             self.assertTrue(np.all(c[t-20:t+21, 0, 2]*c[t, 0, 2] > 0))
             self.assertFalse(c[t-3:t+4, :, 3].any())
             self.assertGreater(c[t+20, 1, 3], 0)
+
+    def test_concert_articulation(self):
+        """G3. Check the bow between attacks, including both moving voices."""
+        clock = tempo(257, True)
+        self.assertGreater(np.diff(clock).min(), 0)
+        np.testing.assert_array_equal(tempo(121, True), clock[:2*(121*72-24)+1])
+        _, c, bars, notes = plan(instrument(True)[0], 257, 1., None, concert=True)
+
+        def at(bar, tick):
+            return clock[2*(72*(bar-1)+tick-24)]
+
+        # The bass takes appreciably more time than the same written
+        # length at the head of the next two sweeps.
+        bass = [at(b, 12)-at(b, 0) for b in (121, 122, 123)]
+        self.assertGreater(bass[0], bass[1])
+        self.assertGreater(bass[1], bass[2])
+        self.assertGreater(bass[0], 1300)
+        self.assertLess(bars[171]-bars[168], 9000)
+        for b in (169, 170, 171, 172):
+            for tick in (6, 12, 18, 24):
+                a, z = at(b, tick), at(b, tick+6)
+                self.assertGreater(c[a+40, 0, 3], 0)
+                self.assertFalse(c[z-60:z, :, 3].any())
+                self.assertFalse(c[z-60:z, :, 2].any())
+        for b, t, end, pitch in [(178, 0, 24, 74), (178, 24, 60, 76),
+                                  (179, 0, 24, 71), (179, 24, 60, 72),
+                                  (180, 0, 24, 67), (181, 0, 24, 74), (181, 24, 60, 74),
+                                  (182, 0, 24, 74), (182, 24, 60, 73), (184, 24, 72, 64),
+                                  (188, 24, 60, 74), (192, 24, 60, 74), (193, 0, 24, 74),
+                                  (196, 24, 72, 76), (199, 0, 24, 83), (200, 0, 24, 74),
+                                  (200, 24, 60, 73), (256, 0, 24, 55)]:
+            (string,) = [k for a, z, k, s in notes
+                         if at(b, t) <= a < at(b, t+12) and z == at(b, end) and OPEN[k]+s == pitch]
+            # After the other voice changes, both still bear weight.
+            force = c[at(b, end-12)+80, :, 3]
+            self.assertGreater(force[string], 0)
+            self.assertEqual(np.count_nonzero(force), 2)
+        for i in range(4):
+            on_string = [(a, z) for a, z, k, _ in notes if k == i]
+            self.assertTrue(all(z <= a for (_, z), (a, _) in zip(on_string, on_string[1:])))
+        for b in (133, 209):
+            a = at(b, 24)
+            self.assertFalse(c[a-500:a, :, 3].any())
+            self.assertTrue(c[a+80, :, 3].any())
+        # Carry the ascent through the open D, recovering the hair on
+        # G5. A reversal at every note would break up this run.
+        run = c[at(248, 6):at(248, 72), 0, 2]
+        turns = np.flatnonzero(np.diff(np.sign(run[run != 0])))
+        self.assertEqual(len(turns), 1)
+        peak = at(248, 42)
+        self.assertLess(c[peak-30, 0, 2]*c[peak+30, 0, 2], 0)
+        # The bow turns during the last pair but the fingers stay
+        # down. It then lifts clear before the first of the two Ds.
+        a, z = at(256, 24), at(256, 60)
+        self.assertLess(c[a+300, 0, 2]*c[z-300, 0, 2], 0)
+        self.assertTrue(np.all(c[a:z, :2, 0] < 1))
+        self.assertFalse(c[z-140:z, :, 3].any())
+        self.assertGreater(c[z+70, 0, 3], 0)
 
     def test_written_voices_and_rolls(self):
         """G3. Do not lose an inner voice when resolving the two signs."""

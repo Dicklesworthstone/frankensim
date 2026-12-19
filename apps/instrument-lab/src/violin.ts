@@ -157,16 +157,16 @@ const time=(t:number)=>Math.floor(t/60)+":"+String(Math.floor(t%60)).padStart(2,
 // Paused exploration needs verified probes, not a complete FLAC.
 // The same audio element holds the requested offset until metadata lands.
 // Never let a stale download set the active seat, clock or download link.
-const prepared=new WeakSet<HTMLAudioElement>();
+const prepared=new WeakMap<HTMLAudioElement,string>();
 const reading=new WeakMap<HTMLAudioElement,{stop:AbortController;done:Promise<void>}>();
 function prepare({variant,mic,meta,player}:Take){
   if(prepared.has(player))return Promise.resolve();
   const pending=reading.get(player);
   if(pending)return pending.done;
   const stop=new AbortController();
-  const done=recording(variant,mic,meta,player,stop.signal).then(()=>{
+  const done=recording(variant,mic,meta,player,stop.signal).then(flac=>{
     stop.signal.throwIfAborted();
-    prepared.add(player);
+    prepared.set(player,URL.createObjectURL(flac));
   }).catch(e=>{
     if(!stop.signal.aborted){
       const url=player.src;
@@ -186,7 +186,7 @@ function arm(){
   save.hidden=!ready;
   if(ready){
     if(!swapping)status.textContent="96 kHz · Offline simulation · Timeline shows bow force";
-    save.href=player.src;
+    save.href=prepared.get(player)!;
     save.download="Chaconne-"+["wound","steel","14K-gold","concert"][variant]+["","-gallery","-box"][mic]+".flac";
     return;
   }
@@ -207,6 +207,9 @@ function arm(){
 }
 function release(player:HTMLAudioElement){
   reading.get(player)?.stop.abort();
+  const download=prepared.get(player);
+  if(download)URL.revokeObjectURL(download);
+  prepared.delete(player);
   const url=player.src;
   player.onplay=player.onpause=player.onended=player.onseeked=player.onerror=null;
   player.pause();player.removeAttribute("src");player.load();if(url)URL.revokeObjectURL(url);
