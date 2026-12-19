@@ -1,0 +1,226 @@
+<!doctype html><html lang="en"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Chaconne · Il Cannone in two materials</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ink:#f9efdd;--quiet:#b4c5cc;--mint:#88dfcd;--sun:#ffce79;--line:#35434a;--serif:Georgia,'Times New Roman',serif;--mono:ui-monospace, Menlo,monospace}
+body{background:radial-gradient(ellipse at 24% -20%,#19313a,transparent 58%),#0a1014;color:var(--ink);font:16px/1.48 -apple-system,system-ui,sans-serif;margin:0 auto;padding:24px clamp(16px,3vw,44px);max-width:1240px;min-height:100vh}
+header,footer,.selector,.transport,.row,.label{display:flex;align-items:center;justify-content:space-between;gap:14px}
+header{border-bottom:1px solid var(--line);padding-bottom:16px}
+small,.cap,.tick{font:500 12px/1.4 var(--mono);letter-spacing:.08em;color:var(--quiet)}
+.cap{text-transform:uppercase;color:var(--mint)}
+a{color:var(--mint);text-decoration:none;border-bottom:1px solid #88dfcd88}
+h1,h2,h3,p{margin:0}
+h1{font:400 clamp(30px,4.3vw,54px)/1.16 var(--serif);margin-top:4px;letter-spacing:-.035em}
+h2{font:400 clamp(24px,3.1vw,36px)/1.2 var(--serif)}
+h3{font:400 clamp(22px,2.4vw,28px)/1.1 var(--serif)}
+main{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:22px;margin:18px 0 16px}
+section{--color:var(--mint);min-width:0;background:#111d22;border-radius:13px;border:1px solid var(--line);overflow:hidden}
+[data-m="1"]{--color:var(--sun);background:#1e1b19}
+section .label{color:var(--color);padding:15px 18px 10px}
+section small{color:var(--color)}
+.image{aspect-ratio:2.55;position:relative;overflow:hidden;background:#080e12}
+.image img{position:absolute;width:100%;height:auto;left:0;top:50%;transform:translateY(-55%)}
+button,select{font:inherit;cursor:pointer;border:1px solid #56676d;background:#162229;color:inherit;border-radius:7px;min-height:43px;padding:.55em .9em}
+button:hover,select:hover,button:focus-visible,select:focus-visible{border-color:#cfdadf;background:#29363c}
+button:focus-visible,select:focus-visible,a:focus-visible{outline:2px solid white;outline-offset:3px}
+button:disabled{cursor:default;opacity:.4}
+.selector{margin:20px 0 14px;justify-content:start}
+.selector select{font-weight:500;width:min(460px,60vw);min-width:0;flex:1}
+.selector .tick{margin-left:auto;font-size:13px}
+#notes{margin:7px 0 0;max-width:92ch;color:#d6e0e1}
+.seats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;padding:14px 15px}
+.seats button{background:transparent;font-weight:560;text-align:left;color:var(--color);font-size:15px;line-height:1.5;position:relative;padding:.55em .8em}
+.seats button span{font:12px var(--mono);display:block;padding:4px 0 0}
+.seats button[data-plot]{border-color:var(--color)}.seats button:hover{border-color:var(--color);background:#ffffff0b}
+.seats button[aria-pressed=true]{background:var(--color);border-color:var(--color);color:#111d22}
+.seats button:before{content:'▶';font-size:10px;margin-right:7px;vertical-align:2px}
+.seats button[aria-pressed=true]:before{content:'Ⅱ'}
+.trace{position:relative;height:64px;margin:0 16px}
+.trace canvas{width:100%;height:100%}
+.head{width:2px;position:absolute;top:0;height:100%;background:white;box-shadow:0 0 6px #ffffffa0}
+[hidden]{display:none!important}
+.transport{justify-content:start;flex-wrap:wrap;margin:14px 0}
+.transport .cap{margin-right:auto}
+#which{font-size:14px;font-variant-numeric:tabular-nums;min-width:110px}
+#try{padding:17px 20px;background:#17242b;border-left:3px solid var(--mint);border-radius:0 6px 6px 0}
+#try p{margin-top:5px}
+#third{margin:15px auto}
+details{font-size:14px;color:var(--quiet);line-height:1.55;margin:15px 0}
+summary{cursor:pointer;color:var(--ink)}
+details p{max-width:90ch;margin-top:8px}
+footer{flex-wrap:wrap;border-top:1px solid var(--line);padding:18px 0;font-size:14px}
+@media(max-width:850px){
+ main{gap:12px}.seats{gap:5px;padding:10px}.seats button{font-size:13px;padding:.42em}.seats button:before{display:none}
+ .seats button span{font-size:11px}section .label{padding:11px 10px}
+}
+@media(max-width:690px){
+ body{padding-top:16px;font-size:15px}
+ header,footer{flex-wrap:wrap;gap:6px}header a{font-size:13px}
+ .selector{gap:7px;flex-wrap:wrap;margin:12px 0 8px}
+ .selector .tick{display:none}.selector button{padding:0 12px}.selector select{padding:0 7px;width:auto;max-width:100%;font-size:14px}
+ main{grid-template-columns:1fr;gap:12px}
+
+ .seats button{font-size:14px;text-align:center}
+ section small{letter-spacing:0;font-size:11px}
+ .trace{height:43px;margin:0 10px}
+ .transport{gap:10px;margin:10px 0}
+ .transport .cap{width:100%;font-size:11px}
+ #try{padding:13px}
+}
+</style>
+<header><div><div class="cap">J. S. Bach &nbsp; / &nbsp; BWV 1004 &nbsp; / &nbsp; Il Cannone</div><h1>Wood, gold and the Chaconne</h1></div>
+<a href="../">Open the full studio ↗</a></header>
+<div class="selector">
+<button id="prev" aria-label="Previous excerpt">←</button><select id="parts" aria-label="Choose an excerpt"></select><button id="next" aria-label="Next excerpt">→</button>
+<span class="tick" id="stamp"></span>
+</div>
+<h2 id="heading"></h2><p id="notes"></p>
+<div class="transport"><span class="cap">Choose a seat &nbsp; · &nbsp; Same level scale</span><span id="which" role="status">Ready</span><button id="repeat" aria-pressed="false">Loop off</button><button id="stop" disabled>Stop</button></div>
+<main id="duet"></main>
+<div id="third"></div>
+<div id="try"><div class="cap" id="view"></div><p id="tip"></p></div>
+<details><summary>How to hear and read this comparison</summary>
+<p>Choose any seat to hear the same bar from the beginning. Keep your volume comfortable for wood. The metal violin is much quieter. Each clip comes directly from one continuous mono simulation at 96 kHz, 16 bits, 2 Pa full scale. The cuts are exact bar boundaries without fades. Sound from preceding notes may already be in the room. Bar 257 includes another five seconds after release.</p>
+<p>The readings are root mean square sound pressure in millipascals over the written bar, excluding the extra tail. The graphs divide the clip into 360 equal intervals and plot their RMS pressures on a common logarithmic scale from 0.01 to 1,000 mPa. The vertical line shows the same instant on every graph. The outline marks the seat shown in all graphs. The two pictures show the opening roll. Use the full studio to see the player move.</p>
+<p>All three microphones hear the same simulated instrument from different places. Front row sits 2.1 m away, gallery 6.0 m and side box 3.8 m. The direct sound and individual reflections take different paths. Instantaneous pressure, average radiated power and perceived loudness answer different questions.</p>
+<p>Both performances use the same draw and hand force plan. Solid 14K wire cannot take the ordinary violin tuning at the proof stress in the material card. The two upper strings are tuned lower and fingered higher. The bow moves 28 mm from the bridge instead of 26 mm on wood. The metal violin uses the wooden shell’s reduced space and can miss metal modes. The bow is unchanged. Static strength and separate hardware dynamics are outside this model.</p></details>
+<footer><span>FrankenSim &nbsp; · &nbsp; Guarneri del Gesù, 1743</span>
+<a download href="../Chaconne.mov">Download the opening comparison · MOV, 23 MB</a>
+<a href="https://www.youtube.com/watch?v=VfwVim0EybY">Listen to Itzhak Perlman ↗</a></footer>
+<audio id="audio" preload="none"></audio>
+@@CLIPS@@
+<script>
+"use strict"
+const $=id=>document.getElementById(id)
+const notes=[
+ ["The opening roll","Follow the bottom of the chord. As the bow rolls off G, the F in the middle holds. The little A that answers is played on a different string. In the side box I can pick out the scrape before the notes settle.","Bow contact","Start with wood. Gold is much quieter. Keep the same volume when you switch back."],
+ ["Eight notes in one breath","The low chord gives way to a winding treble line. The gallery softens the small changes of finger. On gold, listen for a gap before the clear, almost whistled high notes.","Fingering","On beat two, count how many stops change before the bow reverses."],
+ ["A trill under one bow","Listen down into the busy figure. The last little shake belongs to the lowest string. The bright top of the line jumps out in the side box. On gold it hangs in the air after the low notes fade.","Fingering","Pin G and watch the speaking length alternate near the end of the bar."],
+ ["Four to a bow","The run climbs in connected groups of four. I hear the smooth, flute-like top most clearly from the gallery. Gold breaks the rush into a row of very light, separate sounds.","Bow contact","Use Next crossing to see the bow hand over without reversing direction."],
+ ["Around an open D","Pick out the low F, then the high A. The same open string returns between them. The wood violin has a very regular pulse here, more insistent than Perlman’s. On gold, the high notes sound like little chimes.","Violin","Pin D. Count two visits per figure."],
+ ["Two ways to play D","The low voice has descended to the pitch of the open string next door. In the side box, listen for a thick attack followed by a lighter one. The pitch alone will not tell you where the bow went.","Fingering","Use Compare the Ds → Open D. The D notch peaks near 300 Hz in both versions. The strongest front-row band moves from 575 to 1,475 Hz."],
+ ["Over the bridge","A long, broad sound on wood gives way to a quick rush above it. Gold makes the lower arrival feel far away. Try the gallery, then the side box, and follow the descending line.","Bridge strain","Step through a vibration. Watch one small patch change from extension to compression."],
+ ["Change E, listen to G","After the two chords comes a low C. Play the wound E option below, then the solid E. In the gallery and side box the wound setup gives a thin whistle in place of that low entrance. Only the E string changed. The C is on G.","Bow contact","Pin G and loop the bar. All four strings share a moving bridge. Look for the difference in the force trace before the sound reaches the hall."],
+ ["Into D major","Listen to the single line broaden into a pair of notes. In the side box the swell is particularly clear. On gold, a fine rasp hangs behind it. Remember this opening when the minor returns in bar 209.","Plate motion","Select mode 4 and compare the flow through the holes with the motion of the wood."],
+ ["The climbing line","Follow the low repeated attacks as the top line climbs out of them. The wood violin speaks firmly in the side box. On gold the middle nearly disappears and the last few notes stand out.","Resonances","Pick a bright band and turn the violin in Radiation. Which directions carry it best?"],
+ ["The chorale","Listen to the second chord. On wood, the side box receives more pressure than the front row even though it is farther away. Gold reverses their order. Distance alone cannot tell you what you will hear.","Radiation","Compare the three seats, then isolate a mode. The microphones include reflections. The directional plot shows the instrument in free space."],
+ ["Two voices, one ribbon","The two sustained strokes expose how difficult it is to keep both strings speaking. The lower entry of each chord is distinct on wood. On gold the second seems to come from the edge of the first.","Bow contact","This was the passage that argued against heavier upper gold wires. Two weak F sharps appeared in the trial."],
+ ["The second arpeggio","Compare this with bar 89. A note now stretches across the pattern before the bow rocks away. In the gallery, the low voice keeps coming forward. On gold, listen for the high answer between strokes.","Cutaway","An amber arrow means the bridge is giving energy back to a string."],
+ ["Back to D minor","Play 133 first. Here the second entrance has a more pronounced upward turn. Gold makes it sound like a very distant call. Try the side box to hear the beginning of the attack.","Radiation","In Cycle study watch compressions and rarefactions travel outward. Return to normal time to hear the room."],
+ ["Three at a time","Listen for the repeated impulse under the lighter notes. In the side box I can follow each turn, even when the upper notes almost join. On gold the high line seems to float over the pulse.","Violin","Switch from Notes to Bow & load. Group the notes between changes of slope."],
+ ["A breath before the return","Wait for the short silence. In the gallery there is just a trace of the previous note when the opening roll comes back. Gold leaves a high glint in the space where wood leaves a low one.","Bow contact","Compare the first bar. Listen to how much changes when the room already contains sound."],
+ ["Where does the last D go?","On wood a long D persists after the bow lifts. On gold it nearly vanishes even while the bow is still bearing down. At 15 min 7.315 s the G notch still pulls hard, but the gold bridge hardly moves.","Bridge strain","Over the next half second, sideways force on G is 192 vs 219 mN RMS, but speed is 10.17 vs 0.11 mm/s. The peak in that force shifts from 294 to 586 Hz. Open Compare the Ds to see the ring after release."]
+]
+const book=@@BOOK@@,ids=Object.keys(book),images=@@ART@@
+const player=$("audio"),parts=$("parts")
+const labels=["Wood","14K","Wound E"],positions=["Front row","Gallery","Side box"]
+let current=0,choice=0,duration=0,frame=0,version=0
+const panels=[]
+function card(k){
+ const panel=document.createElement("section")
+ panel.dataset.m=k
+ panel.innerHTML='<div class="label"><h3>'+["Spruce & maple","14K yellow gold","Wood · wound E"][k]+'</h3><small>'+["Solid steel E","PX 0314","Compare the C"][k]+'</small></div>'+
+   (k<2?'<div class="image"><img alt="Opening roll" src="'+images[k]+'"></div>':'')+
+   '<div class="seats"></div><div class="trace"><canvas aria-hidden="true" width="1080" height="144"></canvas><i class="head" hidden></i></div>'
+ const seats=panel.querySelector(".seats")
+ for(let i=0;i<3;i++){
+   const b=document.createElement('button')
+   b.innerHTML=positions[i]+'<span></span>'
+   b.setAttribute('aria-pressed','false')
+   b.onclick=()=>hear(k*3+i)
+   seats.append(b)
+ }
+ $(k<2?"duet":"third").append(panel)
+ return panel
+}
+function trace(){
+ panels.forEach((p,k)=>{
+   if(p.hidden)return
+   const c=p.querySelector('canvas').getContext("2d")
+   c.clearRect(0,0,1080,144)
+   c.fillStyle='#bfcfd428'
+   for(let i=0;i<5;i++)c.fillRect(0,143-i*28,1080,1.5)
+   c.fillStyle=k===1?"#ffce79":"#88dfcd"
+   book[ids[current]].tracks[3*k+choice%3].points.forEach((r,i)=>{
+     const h=28*Math.min(5,Math.max(0,Math.log10(Math.max(1,r)/10)))
+     c.fillRect(i*3,144-h,3,h)
+   })
+   p.querySelectorAll('.seats button').forEach((b,i)=>b.toggleAttribute('data-plot',i===choice%3))
+   p.querySelector('.trace').title=positions[choice%3]+' · RMS pressure'
+ })
+}
+function tick(){
+ for(const p of panels){
+   const h=p.querySelector('.head')
+   h.hidden=player.paused
+   if(!h.hidden)h.style.left=Math.min(100,100*player.currentTime/duration)+'%'
+ }
+ if(!player.paused)frame=requestAnimationFrame(tick)
+}
+function halt(){
+ ++version
+ player.pause()
+ cancelAnimationFrame(frame)
+ tick()
+ $("stop").disabled=true
+ $("which").textContent="Ready"
+ document.querySelectorAll('.seats button[aria-pressed="true"]').forEach(b=>b.setAttribute("aria-pressed","false"))
+}
+function hear(i){
+ const stopping=!player.paused&&choice===i
+ halt()
+ if(stopping)return
+ const target=book[ids[current]].tracks[i],v=version
+ player.src='data:audio/flac;base64,'+$(target.id).textContent.trim()
+ choice=i
+ $("which").textContent=labels[Math.floor(i/3)]+' · '+positions[i%3]
+ $("stop").disabled=false
+ document.querySelectorAll(".seats button")[i].setAttribute("aria-pressed","true")
+ trace()
+ player.play().then(()=>{if(v===version)tick()}).catch(()=>{if(v===version){halt();$("which").textContent="FLAC unavailable"}})
+}
+function jump(index){
+ halt()
+ current=index
+ const id=ids[index],piece=book[id]
+ duration=piece.tracks[0].duration
+ parts.selectedIndex=index
+ const [title,note,view,tip]=notes[index]
+ $("heading").textContent=title
+ $("notes").textContent=note
+ $("tip").textContent=tip
+ $("view").textContent="In the studio · "+view
+ $("prev").disabled=index===0
+ $("next").disabled=index===ids.length-1
+ const time=Math.floor(piece.start/1000)
+ $("stamp").textContent=Math.floor(time/60)+'∶'+String(time%60).padStart(2,'0')+'   /   '+duration.toFixed(2)+' s'
+ $("third").hidden=id!=='129'
+ panels[2].hidden=id!=='129'
+ panels.forEach((p,k)=>{
+   if(p.hidden)return
+   p.querySelectorAll("button").forEach((b,i)=>{
+      const pressure=piece.tracks[k*3+i].rms.toFixed(2)+" mPa"
+      b.querySelector('span').textContent=pressure
+      b.setAttribute('aria-label',"Play "+labels[k]+" · "+positions[i]+" · "+pressure)
+   })
+ })
+ trace()
+ location.hash='bar-'+id
+}
+for(let k=0;k<3;k++)panels.push(card(k))
+ids.forEach((id,i)=>parts.add(new Option('Bar '+id+'  ·  '+notes[i][0])))
+$('next').onclick=()=>jump(current+1)
+$('prev').onclick=()=>jump(current-1)
+$('stop').onclick=halt
+player.onended=()=>{if(player.ended)halt()}
+$('repeat').onclick=()=>{
+ player.loop=!player.loop
+ $('repeat').setAttribute("aria-pressed",String(player.loop))
+ $('repeat').textContent=player.loop?"Loop on":"Loop off"
+}
+parts.onchange=()=>jump(parts.selectedIndex)
+const read=()=>Math.max(0,ids.indexOf(location.hash.slice(5)))
+window.onhashchange=()=>{if(current!==read())jump(read())}
+jump(read())
+</script></html>
