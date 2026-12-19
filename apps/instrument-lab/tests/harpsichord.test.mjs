@@ -10,6 +10,7 @@ import { pathToFileURL } from "node:url";
 import { createHash } from "node:crypto";
 
 const dir = process.env.K208_SITE;
+const publicPage = dir && existsSync(join(dir, "index.html"));
 const sha = (b) => createHash("sha256").update(b).digest("hex");
 const library = process.env.PLAYWRIGHT_MODULE ?? "playwright";
 const read = (name) => readFile(join(dir, "data", "k208-cantabile", name));
@@ -114,6 +115,28 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
     }
   }
 });
+if (publicPage)
+  test("G5. The public K.208 page serves its own Open Graph and X cards", async () => {
+    const root = "https://frankensim.org/harpsichord/";
+    // Social crawlers see the original response, before the studio runs.
+    const html = await readFile(join(dir, "index.html"), "utf8");
+    assert.ok(html.includes(`<link rel="canonical" href="${root}"`));
+    assert.ok(html.includes(`property="og:url" content="${root}"`));
+    assert.ok(html.includes('name="twitter:card" content="summary_large_image"'));
+    for (const [key, height] of [
+      ["og", 630],
+      ["twitter", 600],
+    ]) {
+      const tags = [...html.matchAll(new RegExp(`"${key}:image" content="([^"]+)"`, "g"))];
+      assert.equal(tags.length, 1);
+      const url = tags[0][1];
+      assert.ok(url.startsWith(root));
+      const png = await readFile(join(dir, url.slice(root.length)));
+      assert.equal(png.readUInt32BE(16), 1200);
+      assert.equal(png.readUInt32BE(20), height);
+      assert.ok(url.endsWith("-" + sha(png).slice(0, 12) + ".png"));
+    }
+  });
 for (const engine of ["chromium", "webkit"]) {
   test("G3. " + engine + " offline score, player, probes and rejected swap", { skip: !dir }, async () => {
     const driver = (await import(library))[engine];
@@ -141,7 +164,7 @@ for (const engine of ["chromium", "webkit"]) {
       });
       const requests = [];
       page.on("request", (r) => requests.push(new URL(r.url()).pathname.split("/").at(-1)));
-      await page.goto(server.resolvedUrls.local[0] + "harpsichord.html");
+      await page.goto(server.resolvedUrls.local[0] + (publicPage ? "" : "harpsichord.html"));
       page.setDefaultTimeout(45000);
       const onFrame = (id, view) =>
         page.waitForFunction(

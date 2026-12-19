@@ -1,0 +1,17 @@
+// Build with node tools/k208_build.mjs <packed-takes> dist/harpsichord-site --site
+// Deploy with wrangler deploy --config cloudflare/harpsichord.jsonc
+{
+  "name": "frankensim-harpsichord",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dist/harpsichord-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/harpsichord", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/harpsichord/*", "zone_name": "frankensim.org" }
+  ]
+}

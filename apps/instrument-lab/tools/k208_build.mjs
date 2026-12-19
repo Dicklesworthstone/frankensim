@@ -12,7 +12,10 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const script = fileURLToPath(import.meta.url);
 const [input, folder] = process.argv.slice(2);
 if (!input || !folder) throw Error("Expected exported data directory and a fresh output directory");
-const destination = resolve(folder);
+const site = process.argv.includes("--site");
+if (site && (input === "--play" || process.argv.includes("--concert")))
+  throw Error("Build the public site separately from the local player and portable concert");
+const destination = site ? resolve(folder, "harpsichord") : resolve(folder);
 if (input === "--play") {
   const server = await preview({
     configFile: false,
@@ -25,6 +28,10 @@ if (input === "--play") {
   setTimeout(() => server.close(), 55 * 60_000).unref();
 } else {
   const source = resolve(input);
+  if (site) {
+    await mkdir(resolve(folder));
+    await writeFile(join(folder, ".assetsignore"), "**/._*\n**/.DS_Store\n", { flag: "wx" });
+  }
   await mkdir(destination);
   const product = await build({
     root,
@@ -32,6 +39,7 @@ if (input === "--play") {
     base: "./",
     publicDir: false,
     build: {
+      write: !site,
       outDir: destination,
       emptyOutDir: false,
       assetsInlineLimit: 2000000,
@@ -44,7 +52,83 @@ if (input === "--play") {
   const js = files.filter((f) => f.type === "chunk");
   if (js.length !== 1 || !Object.keys(js[0].modules).some((m) => m.endsWith("/three_renderer.mjs")))
     throw Error("Expected one bundle including FrankenThreeD");
-  const catalog = JSON.parse(await readFile(join(source, "catalog.json"), "utf8"));
+  const manifest = await readFile(join(source, "catalog.json"));
+  const catalog = JSON.parse(manifest);
+  if (site) {
+    await publishStudio(source, manifest, catalog, files);
+  } else {
+    await localPlayer(source, catalog, files, js[0].code);
+  }
+}
+
+// A crawler must get the complete preview without running the player. Both
+// card URLs change with their PNGs, independently of the JS and audio.
+async function publishStudio(source, manifest, catalog, files) {
+  const url = "https://frankensim.org/harpsichord/";
+  const sha = (bytes) => createHash("sha256").update(bytes).digest("hex");
+  const write = (path, bytes) => writeFile(join(destination, path), bytes, { flag: "wx" });
+  const card = async (name, height) => {
+    const png = await readFile(join(root, "share/harpsichord", name + ".png"));
+    if (png.toString("ascii", 1, 4) !== "PNG" || png.readUInt32BE(16) !== 1200 || png.readUInt32BE(20) !== height)
+      throw Error("Invalid share card " + name);
+    const file = name + "-" + sha(png).slice(0, 12) + ".png";
+    await write(file, png);
+    return url + file;
+  };
+  const og = await card("opengraph-image", 630);
+  const twitter = await card("twitter-image", 600);
+  const title = "Harpsichord · Scarlatti K. 208 — FrankenSim";
+  const description =
+    "Hear Scarlatti’s Sonata in A major on a simulated harpsichord. Follow one note from the pluck through the soundboard to the listener in 3D.";
+  const alt =
+    "Scarlatti K. 208 on a green and gold harpsichord with a painted lid, beside the stereo waveforms of the opening A.";
+  const head = `<link rel="canonical" href="${url}" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="FrankenSim" />
+    <meta property="og:url" content="${url}" />
+    <meta property="og:title" content="${title}" />
+    <meta property="og:description" content="${description}" />
+    <meta property="og:image" content="${og}" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="${alt}" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="${title}" />
+    <meta name="twitter:description" content="${description}" />
+    <meta name="twitter:image" content="${twitter}" />
+    <meta name="twitter:image:alt" content="${alt}" />`;
+
+  // An export folder can also contain previous performances. Publish only
+  // the score and hash-checked assets referenced by this exact catalog.
+  const data = "data/k208-cantabile/";
+  await mkdir(join(destination, data), { recursive: true });
+  const copy = async (file, hash) => {
+    if (!/^[a-z0-9-]+\.(?:json\.gz|gz|flac)$/.test(file)) throw Error("Unexpected K.208 filename " + file);
+    const bytes = await readFile(join(source, file));
+    if (sha(bytes) !== hash) throw Error("Damaged K.208 file " + file);
+    await write(data + file, bytes);
+    return bytes;
+  };
+  if (!catalog.length) throw Error("Empty K.208 catalog");
+  for (const entry of catalog) {
+    const score = JSON.parse(gunzipSync(await copy(entry.file, entry.sha)));
+    if (score.id !== entry.id) throw Error("Different score");
+    for (const asset of Object.values(score.assets)) {
+      if (asset.take !== entry.id) throw Error("Different take");
+      await copy(asset.file, asset.sha);
+    }
+  }
+  await write(data + "catalog.json", manifest);
+  await mkdir(join(destination, "assets"));
+  for (const file of files) {
+    if (file.fileName === "harpsichord.html") {
+      await write("index.html", file.source.replace("</head>", head + "\n  </head>"));
+    } else await write(file.fileName, file.type === "chunk" ? file.code : file.source);
+  }
+}
+
+async function localPlayer(source, catalog, files, code) {
   const takes = [];
   for (const entry of catalog) {
     if (entry.stagger || entry.wood === "cedar-western-red") continue;
@@ -65,7 +149,7 @@ if (input === "--play") {
   // other takes nor inactive views go into the page or its startup path.
   await mkdir(join(destination, "data"));
   await symlink(source, join(destination, "data", "k208-cantabile"), "dir");
-  if (process.argv.includes("--concert")) await makeConcert(takes, source, destination, files, js[0].code);
+  if (process.argv.includes("--concert")) await makeConcert(takes, source, destination, files, code);
   if (process.platform === "darwin") {
     const quote = (s) => "'" + s.replaceAll("'", "'\\''") + "'";
     await writeFile(
