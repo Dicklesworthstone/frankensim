@@ -340,6 +340,9 @@ export function fluteModel(meta:FluteGeometry) {
     color:0xffcb80,transparent:true,depthWrite:false,
   }));
   const sheetPos=veil.geometry.getAttribute('position');
+  // Every row samples the same flight. Keep the reference plane in double
+  // precision until the displaced vertices reach the geometry buffers.
+  const flightY=new Float64Array(13),flightZ=new Float64Array(13);
   const dye=new T.BufferAttribute(new Float32Array(sheetPos.count*4),4);
   const ribbon=Array.from({length:sheetPos.count/13},(_,row)=>({
     t:row%13/12-.5,section:(Math.floor(row/13)-12)/6,
@@ -442,6 +445,11 @@ export function fluteModel(meta:FluteGeometry) {
       // The reference plane runs from the slot to the sharp edge, not
       // along the surface of the lip plate. Both lie above the aperture.
       const inletY=lipY-.037*start*start,edgeY=lipY-.037*4.937**2;
+      for(let k=0;k<13;k++){
+        const s=k/12;
+        flightY[k]=T.MathUtils.lerp(inletY,edgeY,s);
+        flightZ[k]=start-s*1000*f.reach;
+      }
       if(mouth){
         const p=profile.getAttribute('position');
         const b=.4*f.height;
@@ -452,8 +460,8 @@ export function fluteModel(meta:FluteGeometry) {
           for(let k=0;k<13;k++){
             const j=row*13+k,s=k/12;
             const dy=(f.jet?f.jet[k]!:s*envelope)+normal;
-            const y=T.MathUtils.lerp(inletY,edgeY,s)+dy*1000;
-            p.setXYZ(j,.025,y,start-s*1000*f.reach);
+            const y=flightY[k]!+dy*1000;
+            p.setXYZ(j,.025,y,flightZ[k]!);
             const above=T.MathUtils.smoothstep((dy-f.offset)/b,-.15,.15);
             ink.setXYZW(j,red,T.MathUtils.lerp(green,.8,above),1-.46*above,alpha);
           }
@@ -471,7 +479,7 @@ export function fluteModel(meta:FluteGeometry) {
           const half=a?centreHalf:.024;
           let y=eta*1000+bands[row%bands.length]!*half;
           if(!a)y=centre+which*Math.max(centreHalf*bands[0]!,which*(y-centre));
-          trail.setXYZ(i,.042,T.MathUtils.lerp(inletY,edgeY,s)+y,start-s*f.reach*1000);
+          trail.setXYZ(i,.042,flightY[k]!+y,start-s*f.reach*1000);
         }
         trail.needsUpdate=true;
       }else for(let row=0;row<ribbon.length;row++){
@@ -481,8 +489,7 @@ export function fluteModel(meta:FluteGeometry) {
         for(let k=0;k<13;k++){
           const j=row*13+k,s=k/12;
           const dy=f.jet?f.jet[k]!:s*envelope;
-          const z=start-s*1000*f.reach;
-          sheetPos.setXYZ(j,x,T.MathUtils.lerp(inletY,edgeY,s)+(dy+normal)*1000,z);
+          sheetPos.setXYZ(j,x,flightY[k]!+(dy+normal)*1000,flightZ[k]!);
         }
       }
       if(!mouth)sheetPos.needsUpdate=true;
