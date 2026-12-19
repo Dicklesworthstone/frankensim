@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
-import { decodePrelude, verifyRecording } from "../src/celloPrelude.ts";
+import { decodePrelude, readContacts, verifyRecording } from "../src/celloPrelude.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
 import { Group, Vector3, Float32BufferAttribute } from "three";
@@ -322,6 +322,44 @@ test("G3. Seeking through compact probes preserves both force histories and abso
     }
     if(!full.material)break;
   }
+});
+
+test("G3. Shared bow carries a string past the hand transfer and releases it on the probe clock",async t=>{
+  const file=(name,folder="shared")=>{
+    const bytes=readFileSync(join(performanceDir,folder,name));
+    return bytes.buffer.slice(bytes.byteOffset,bytes.byteOffset+bytes.byteLength);
+  };
+  const wood=file("cello-prelude.bin","");
+  const original=decodePrelude(wood,true);
+  if(!original.material && process.env.CELLO_PERFORMANCE_DIR)return t.skip("Archived take");
+  const raw=file("cello-prelude.bin"), music=decodePrelude(raw,true);
+  assert.deepEqual(music.notes,original.notes);
+  assert.deepEqual(music.transfers,original.transfers);
+  assert.deepEqual(music.room,original.room);
+  assert.equal(music.micGain/music.scalePa,original.micGain/original.scalePa);
+  const loads=file("cello-contacts.bin");
+  await assert.rejects(readContacts(loads,wood,music),/another performance/);
+  const {shares,crossings}=await readContacts(loads,raw,music);
+  assert.deepEqual(shares(0),[0,0,0,0]);
+  assert.deepEqual(shares(music.count-1),[0,0,0,0]);
+  assert.ok(crossings.length>0 && crossings.some(c=>c.last>=(c.ms+12)*3));
+  for(const {from,to,target,last} of crossings){
+    const pair=shares(target);
+    assert.ok(pair[from]>0 && pair[to]>0);
+    assert.equal(pair[from]+pair[to],1);
+    assert.ok(shares(last)[from]>0);
+    assert.equal(shares(last+1)[from],0);
+  }
+  const sample=music.notes[0][0]*3;
+  assert.equal(original.at(sample).bowOffset,0);
+  assert.equal(music.at(sample).bowOffset,music.sharedBowOffsetsM[music.notes[0][2]]);
+  for(const name of ["cello-prelude.mp3","cello-centre.flac"]){
+    await verifyRecording(music,name,file(name));
+    await assert.rejects(verifyRecording(music,name,file(name,"")),/another performance/);
+  }
+  await readModes(file("cello-modes.bin"),raw,music.count/music.rate);
+  await readAir(file("cello-air-prelude.bin"),raw,music.count/music.rate);
+  await readPower(file("cello-power.bin"),raw,music.count/3);
 });
 
 test("G3. Changing material preserves the score but changes fingering, forces and pressure", async t => {
