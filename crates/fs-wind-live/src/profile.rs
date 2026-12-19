@@ -15,6 +15,14 @@ const ADDITIONAL: &str = include_str!(
 );
 pub const HOLES: usize = 24;
 
+/// Authored double-reed specimen. Holes numbered from tip to bell.
+pub const CONSERVATOIRE: Description = Description {
+    performance: include_str!(
+        "../../../data/instruments/descriptions/oboe/description-conservatoire-v1.tsv"
+    ),
+    ..ORIGINAL
+};
+
 /// An immutable performance with optional lattice or chimney measurements.
 /// All variants use the same hole numbering and fingering chart.
 #[derive(Clone, Copy)]
@@ -116,7 +124,7 @@ impl Hole {
 
     /// Acoustic mouth in the same axial, lateral and front coordinates as
     /// the receivers. The outside of the chimney is the emitting port.
-    pub(crate) fn centre(self) -> [f64; 3] {
+    pub fn centre(self) -> [f64; 3] {
         let radius = self.bore + self.chimney;
         let (sin, cos) = self.azimuth.sin_cos();
         [self.x, radius * sin, radius * cos]
@@ -160,9 +168,14 @@ impl Gas {
 }
 
 pub struct Profile {
+    /// Active prefix of the fixed-capacity gesture and receiver arrays.
+    pub ports: usize,
+    pub(crate) recovery: Option<(f64, f64)>,
+    pub(crate) pinched: Option<[f64; 5]>,
     pub pieces: Vec<Frustum>,
     pub blade: crate::Blade,
-    /// Indexed by the source hole number minus one, from bell towards player.
+    /// Source hole number minus one. The clarinet counts from the bell,
+    /// the Conservatoire body from the tip. Only the first ports are active.
     pub holes: [Hole; HOLES],
     pub length: f64,
     pub barrel: f64,
@@ -191,6 +204,153 @@ fn numbers<const N: usize>(line: &str) -> [f64; N] {
 }
 
 impl Description {
+    pub(crate) fn paired(self) -> bool {
+        self.performance
+            .starts_with("frankensim.wind-description.v1")
+    }
+
+    // Identical blades: each travels half the relative gap. The card
+    // already halves the single-blade mass and stiffness. Pressure acts
+    // on the common area once, including for displaced volume.
+    fn lower_pair(self) -> Profile {
+        let dims = include_str!(
+            "../../../data/instruments/geometry/oboe-conservatoire-loree-authored-v1/dimensions.tsv"
+        );
+        let value = |name: &str| -> f64 {
+            self.performance
+                .lines()
+                .filter_map(|l| l.split_once('\t'))
+                .find(|(k, _)| *k == name)
+                .unwrap()
+                .1
+                .split('\t')
+                .next()
+                .unwrap()
+                .parse()
+                .unwrap()
+        };
+        let mut rows = dims.lines().skip(2);
+        let mut next = |part: &str, id: &str, q: &str| -> f64 {
+            let mut f = rows.next().unwrap().split('\t');
+            assert_eq!(f.next(), Some(part));
+            assert!(f.next().unwrap().starts_with(id));
+            assert_eq!(f.next(), Some(q));
+            let v = f.next().unwrap().parse::<f64>().unwrap();
+            assert_eq!(f.next(), Some("m"));
+            assert!(v.is_finite() && v >= 0.);
+            v
+        };
+        let stations: [_; 17] = std::array::from_fn(|_| {
+            (
+                next("bore", "station-", "axial-position"),
+                next("bore", "station-", "diameter") / 2.,
+            )
+        });
+        let pieces: Vec<_> = stations
+            .windows(2)
+            .map(|w| {
+                let [(x0, r0), (x1, r1)] = [w[0], w[1]];
+                assert!(x1 > x0 && r0 > 0. && r1 > 0.);
+                Frustum { x0, r0, x1, r1 }
+            })
+            .collect();
+        let length = pieces.last().unwrap().x1;
+        let mut holes = Vec::new();
+        for i in 1..=23 {
+            let id = format!("hole-{i:02}");
+            let mut read = |q| next("tone-holes", &id, q);
+            let x = read("axial-position");
+            let radius = read("hole-diameter") / 2.;
+            let chimney = read("hole-length-shortest");
+            let bore = pieces.iter().find(|f| x <= f.x1).unwrap().radius(x);
+            assert!(radius > 0. && radius < bore && chimney > 0.);
+            // Authored back vents and side keys. Separate the B-flat pair.
+            let azimuth = match i {
+                1..=3 => PI,
+                9 => -0.4,
+                10 => 0.4,
+                4 | 5 | 12 | 16 | 18 | 20 => PI / 2.,
+                _ => 0.,
+            };
+            holes.push(Hole {
+                x,
+                radius,
+                chimney,
+                bore,
+                inlet: radius,
+                cut: 0.,
+                azimuth,
+                pad_radius: radius + 0.0015,
+                rise: radius,
+            });
+        }
+        assert!(rows.all(|r| !r.starts_with("tone-holes\t") && !r.starts_with("bore\t")));
+        let ports = holes.len();
+        holes.resize(HOLES, holes[ports - 1]);
+        let gas: Vec<_> = self
+            .performance
+            .lines()
+            .filter(|l| l.starts_with("bore.gas_station."))
+            .map(|l| {
+                let [s, t, n, o, ar, co2, water] =
+                    numbers(&format!("gas {}", l.split('\t').nth(1).unwrap()));
+                let m = 28.0134 * n + 31.9988 * o + 39.948 * ar + 44.0095 * co2 + 18.0153 * water;
+                let cp = 29.12 * n + 29.38 * o + 20.79 * ar + 37.13 * co2 + 33.58 * water;
+                (s, Gas::mixture(t, m * 0.001, cp))
+            })
+            .collect();
+        assert_eq!(gas.len(), 14);
+        let rest = value("reed.rest_opening_m");
+        let k = value("reed.stiffness_n_m");
+        let closing = value("reed.closing_pressure_pa");
+        // Estimated contact: at one tip thickness (60 µm) of compression
+        // the reaction equals the static closing load.
+        let force = k * rest;
+        Profile {
+            pieces,
+            ports,
+            holes: holes.try_into().unwrap(),
+            length,
+            gas,
+            recovery: Some((
+                value("reed.staple_recovery_cp"),
+                value("reed.staple_recovery_area_m2"),
+            )),
+            pinched: Some([
+                value("at.eb6.reed.rest_opening_m"),
+                value("at.eb6.reed.closing_pressure_pa"),
+                value("at.eb6.reed.mass_kg"),
+                value("at.eb6.reed.stiffness_n_m"),
+                value("at.eb6.reed.damping_ratio"),
+            ]),
+            reed: [
+                rest,
+                value("reed.width_m"),
+                closing,
+                value("reed.mass_kg"),
+                k,
+                value("reed.damping_ratio"),
+                force / 60e-6_f64.powi(2),
+                2.,
+                0.,
+                0.,
+            ],
+            noise: [
+                value("reed.constriction_noise_seed"),
+                value("reed.constriction_noise_duct_radius_m"),
+            ],
+            slit: 60e-6,
+            tongue_force: force,
+            tongue_slew: force / 0.005,
+            barrel: 0.,
+            barrel_span: 0.,
+            mouthpiece_length: 0.,
+            window_width: None,
+            // The beam is never used for a symmetric pair.
+            blade: crate::Blade::reference(26e-6),
+        }
+    }
+
     /// Substitute the estimated Yamaha 4C independently of the body.
     pub const fn yamaha_4c(mut self) -> Self {
         self.four_c = true;
@@ -198,6 +358,9 @@ impl Description {
     }
 
     pub fn lower(self, use_card_pull: bool) -> Profile {
+        if self.paired() {
+            return self.lower_pair();
+        }
         let mut lines = self.performance.lines();
         assert_eq!(lines.next(), Some("frankensim-reed-performance-v1"));
         let reed = numbers(lines.find(|l| l.starts_with("reed ")).unwrap());
@@ -305,6 +468,9 @@ impl Description {
             .collect();
         assert_eq!(gas.len(), 14);
         let mut profile = Profile {
+            ports: HOLES,
+            recovery: None,
+            pinched: None,
             pieces,
             holes: holes.try_into().unwrap(),
             length: x,

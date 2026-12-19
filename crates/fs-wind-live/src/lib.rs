@@ -1,4 +1,4 @@
-//! Real-time single-reed boundary on a variable-section air column.
+//! Single and symmetric double reeds on a variable-section air column.
 //! The normal chart is a set of open branches. No oscillator follows a score.
 #![deny(unsafe_code)]
 mod air;
@@ -17,7 +17,7 @@ mod reed;
 #[cfg(target_arch = "wasm32")]
 mod wasm;
 // Share the audition observer without linking the native instrument engine.
-#[cfg(target_arch = "wasm32")]
+#[cfg(any(target_arch = "wasm32", feature = "fine-grid"))]
 #[path = "../../fs-aeroac/src/room.rs"]
 pub mod room;
 
@@ -31,8 +31,15 @@ use reed::Reed;
 
 pub const SAMPLE_RATE: usize = 48_000;
 pub const BLOCK: usize = 128;
-pub const CELLS: usize = 152;
-const STEPS: usize = 3;
+// Keep the spatial Courant number, observation bandwidth and delay
+// capacity unchanged when resolving narrow passages on the native grid.
+const RESOLUTION: usize = if cfg!(all(feature = "fine-grid", not(target_arch = "wasm32"))) {
+    2
+} else {
+    1
+};
+pub const CELLS: usize = 152 * RESOLUTION;
+const STEPS: usize = 3 * RESOLUTION;
 const DT: f64 = 1.0 / (SAMPLE_RATE * STEPS) as f64;
 
 /// A measured control interval, independent of the audio packet size.
@@ -191,6 +198,7 @@ pub struct Voice {
     tract: Airways,
     jet: Option<jet::Jet>,
     receiver: Receiver,
+    sources: Option<receiver::Outlets>,
     broadside: Receiver,
     spot: receiver::Spot,
     stand: Option<receiver::Stand>,
@@ -203,6 +211,8 @@ pub struct Voice {
     target: f64,
     opening: f64,
     target_opening: f64,
+    support: f64,
+    target_support: f64,
     tongue: f64,
     tongue_target: f64,
 }
@@ -225,6 +235,20 @@ impl Voice {
     }
 
     pub fn new(setup: Setup) -> Result<Self, Refusal> {
+        // These options describe a facing, a pullable barrel, or an
+        // exterior kernel whose time grid cannot admit sub-mm outlets.
+        if setup.description.paired()
+            && (RESOLUTION < 2
+                || setup.barrel_pull
+                || setup.tapered_chamber
+                || setup.tapered_reed
+                || setup.side_rails
+                || setup.interaction
+                || setup.reed_model != ReedModel::Reference
+                || !setup.moving_reed)
+        {
+            return Err(Refusal::Reed);
+        }
         if !(0.2..=3.0).contains(&setup.microphone_m) {
             return Err(Refusal::Distance);
         }
@@ -264,6 +288,7 @@ impl Voice {
             geometry,
             column,
             receiver,
+            sources: None,
             broadside,
             spot,
             stand: None,
@@ -278,10 +303,26 @@ impl Voice {
             failed: false,
             opening: reed.rest,
             target_opening: reed.rest,
+            support: 0.,
+            target_support: 0.,
             reed,
             tongue: 0.0,
             tongue_target: 0.0,
         })
+    }
+
+    /// Load between the card's two embouchure measurements or estimates.
+    /// This changes the vibrating part of the blade. Opening and tongue
+    /// force remain independent gestures. Zero keeps the reference load.
+    pub fn lip_support(&mut self, fraction: f64) -> Result<(), Refusal> {
+        if self.failed {
+            return Err(Refusal::NonConvergent);
+        }
+        if self.geometry.pinched.is_none() || !(0.0..=1.).contains(&fraction) {
+            return Err(Refusal::Reed);
+        }
+        self.target_support = fraction;
+        Ok(())
     }
 
     /// A player gesture, all in SI units. A rejected gesture changes no state.
@@ -292,11 +333,16 @@ impl Voice {
         opening: f64,
         tongue_n: f64,
     ) -> Result<(), Refusal> {
-        if pads >= 1 << HOLES {
+        if pads >= 1 << self.geometry.ports {
             return Err(Refusal::Pads);
         }
         // Includes the 4.4 kPa sforzando from Li et al. (2016), Fig. 5.
-        if !(0.0..=5000.0).contains(&pressure) {
+        let max_pressure = if self.geometry.recovery.is_some() {
+            12_000.
+        } else {
+            5000.
+        };
+        if !(0.0..=max_pressure).contains(&pressure) {
             return Err(Refusal::Pressure);
         }
         if !(self.reed.minimum_rest()..=0.00065).contains(&opening) {
@@ -390,6 +436,21 @@ impl Voice {
         self.advance(None)
     }
 
+    /// Start observing each volume source separately. Call before the first
+    /// sample so every source has the same filter history as the direct field.
+    pub fn observe_outlets(&mut self) {
+        self.sources
+            .get_or_insert_with(|| receiver::Outlets::new(self.geometry.ports));
+    }
+
+    /// Bandlimited outlet fluxes in m³/s, bell last, for one-way observers.
+    pub fn sources(&self, dest: &mut [f64]) {
+        self.sources
+            .as_ref()
+            .expect("call observe_outlets before sampling")
+            .read(&self.receiver, dest);
+    }
+
     fn advance(&mut self, line: Option<(Drive, u32)>) -> Result<Sample, Refusal> {
         if self.failed {
             return Err(Refusal::NonConvergent);
@@ -425,6 +486,11 @@ impl Voice {
                 slew(&mut self.pressure, self.target, self.pressure_step);
             }
             slew(&mut self.opening, self.target_opening, 0.01 * DT);
+            if self.support != self.target_support {
+                let span = self.geometry.reed[0] - self.geometry.pinched.unwrap()[0];
+                slew(&mut self.support, self.target_support, 0.01 * DT / span);
+                self.reed.support(&self.geometry, self.support);
+            }
             slew(
                 &mut self.tongue,
                 self.tongue_target,
@@ -450,6 +516,9 @@ impl Voice {
             mouth = self.pressure + p_up - z_up * flow;
             self.tract.accept(flow);
             self.receiver.step(&self.column);
+            if let Some(sources) = &mut self.sources {
+                sources.step(&self.column);
+            }
             self.broadside.step(&self.column);
             self.spot.step(&self.column);
             if let Some(stand) = &mut self.stand {

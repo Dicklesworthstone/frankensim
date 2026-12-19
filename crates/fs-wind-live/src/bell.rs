@@ -188,9 +188,9 @@ fn directivity(x: f64, u: f64) -> C64 {
 
 // Time on each side of the geometrical arrival. The 38 cm flight time
 // covers the leading samples. The series is prepared outside the step.
-pub(crate) const LEAD: usize = 144;
+pub(crate) const LEAD: usize = 144 * crate::RESOLUTION;
 pub(crate) fn pattern(radius: f64, dt: f64, cosine: f64) -> Vec<f64> {
-    const SIZE: usize = 1024;
+    const SIZE: usize = 1024 * crate::RESOLUTION;
     let mut taps = vec![1.; 2 * LEAD + 1];
     let dk = 2. * PI / (SIZE as f64);
     for i in 1..SIZE / 2 {

@@ -11,6 +11,13 @@ layer = "L3"
 # A small independent browser build, following the other standalone wasm crates.
 [workspace]
 
+[features]
+fine-grid = []
+
+[[example]]
+name = "room_audition"
+required-features = ["fine-grid"]
+
 [dependencies]
 fs-math = { path = "../fs-math" }
 

@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#102632">
+  <title>Oboe · Bach’s Partita in A minor | FrankenSim</title>
+  <link rel="icon" href="./favicon.svg">
+</head>
+<body>
+<main>
+  <header>
+    <div class="eyebrow"><b>FrankenSim</b> <span>/</span> Wind instruments</div>
+    <a href="#method">How it works ↓</a>
+  </header>
+  <div class="heading">
+    <h1>Oboe<span>.</span></h1>
+    <div class="title"><div class="eyebrow">Johann Sebastian Bach &nbsp; · &nbsp; BWV 1013</div>
+      <h2>Partita in A minor</h2></div>
+    <div class="settings">
+      <select id="room" aria-label="Room at the microphone">
+        <option>Recital hall</option><option>Small club</option>
+      </select>
+      <div class="swap" role="group" aria-label="Air inside the bore">
+        <button data-gas="0" aria-pressed="true">Warm breath</button>
+        <button data-gas="1" aria-pressed="false">Dry air</button>
+      </div>
+    </div>
+  </div>
+  <section class="desk" aria-label="Simulation">
+    <div class="studio">
+      <div class="window">
+        <canvas id="oboe" tabindex="0" aria-label="Oboe. Drag to orbit, scroll to zoom, Home to reset."></canvas>
+        <div id="load" role="status">Preparing the oboe…</div>
+        <button id="reset" title="Reset camera" aria-label="Reset camera">↺</button>
+        <span id="hint">Drag to orbit &nbsp;·&nbsp; Scroll to zoom</span>
+        <span id="renderer"></span>
+      </div>
+      <div id="views" role="group" aria-label="Camera">
+        <button data-view="instrument" aria-pressed="true">Instrument</button>
+        <button data-view="reed" aria-pressed="false">Double reed</button>
+        <button data-view="bore" aria-pressed="false">Bore</button>
+        <button data-view="vents" aria-pressed="false">Vents</button>
+      </div>
+    </div>
+    <aside>
+      <div class="line"><span class="eyebrow" id="topic">The instrument</span><span id="stamp"></span></div>
+      <p id="caption"></p>
+      <dl>
+        <div><dt>Reed gap</dt><dd id="slit">—</dd></div>
+        <div><dt>Inlet pressure</dt><dd id="pressure">—</dd></div>
+        <div><dt>Jet flow</dt><dd id="flow">—</dd></div>
+        <div><dt>Open pads</dt><dd id="pads">—</dd></div>
+      </dl>
+      <div class="inset">
+        <div class="line"><span class="eyebrow">Inside 20 ms</span><span id="slice"></span></div>
+        <canvas id="plot" aria-label="Signed blade separation and pressure traces over twenty milliseconds"></canvas>
+        <div class="line legend"><span>Reed gap</span><span>Pressure</span><span id="contact"></span></div>
+        <button id="slow" aria-pressed="false">Inspect at 1/100 speed</button>
+        <input id="scrub" type="range" min="0" max="239" value="0" aria-label="Frame in 20 millisecond capture" hidden>
+      </div>
+    </aside>
+  </section>
+  <nav id="dances" aria-label="Movements"></nav>
+  <section class="player" aria-label="Performance">
+    <button id="play" aria-label="Play" disabled><svg width="26" height="26" viewBox="0 0 24 24"><path id="icon" d="M6 3L21 12L6 21Z"/></svg></button>
+    <div class="rail">
+      <div class="line"><span id="clock">0:00</span><span id="note"></span><span id="total"></span></div>
+      <div class="timeline">
+        <canvas id="roll" aria-label="Written pitches across the four movements"></canvas>
+        <input type="range" min="0" step="0.01" id="seek" value="0" aria-label="Performance position">
+      </div>
+    </div>
+    <button id="focus" aria-pressed="false" aria-label="Zoom the score to the current phrase">Phrase</button>
+  </section>
+  <p id="notice" role="status">Research preview · Some notes jump register or fall silent. Room echoes can also confuse the pitch estimate.</p>
+  <div class="compare"><span id="comparison"></span><button id="jump">Next pitch flag →</button></div>
+  <section id="listening">
+    <h2>Six places to listen</h2>
+    <p>Play a phrase here or open the same passage in Jihyun Park’s performance. The two interpretations move at different speeds.</p>
+    <div id="passages"></div>
+  </section>
+  <section id="method">
+    <h2>When the blades meet</h2>
+    <p>Choose Double reed, then Inspect. Two cane blades part under their own spring force and close as the pressure difference grows. Watch the gap reach zero and compare it with the pressure wave returning from the bore. Move the slider to examine a single closure.</p>
+    <p>Each air setting is a separate continuous Rust simulation. The warm column follows a temperature and gas profile along the instrument. Dry air replaces it with uniform room air at 20 °C. Both runs use the same fingers, breath, tongue and lips.</p>
+    <p>The strip shows Bach’s written pitches. Choose Phrase for a closer look and drag to seek. Red ticks mark notes where the estimated microphone pitch differs by more than 150 cents. A semitone is 100 cents. Select Next pitch flag to hear the lead-in. The estimate uses a short window 60% through each note. A strong harmonic or a room reflection can confuse it. A dash means no clear period was found.</p>
+    <p>The 648 mm Conservatoire model uses an authored bore and reed, 23 moving apertures and a single symmetric blade mode. Key linkages, angles, outer surfaces, pad travel and blade curvature are illustrations. The bore colours show signed pressure up to ±30 kPa. Arrows show volume flow up to ±1,000 mL/s. Amber is positive or outward, cyan negative or inward. Both scales compress large values.</p>
+    <p>Ordinary playback samples the field 60 times a second. The scope shows a separate 12 kHz capture beginning halfway through the displayed second. Inspection pauses sound and repeats that exact 20 ms interval. Negative gaps in the contact model represent compression. The visible opening stops at zero.</p>
+    <p>Listen to the last note of a dance in each room. The same 24 openings radiate into a timber recital hall (8.6 × 12.7 × 5.7 m) or a small club (9 × 6.5 × 3.2 m). Both keep the microphone 1.5 m from the bell. The wall and air losses are estimates. Sound in the room never drives the reed.</p>
+    <p>Playback uses the untouched microphone pressure at 20 Pa full scale. Park’s recording guided the choice of tempi and repeats. All the sound here comes from the model.</p>
+    <p><a href="https://www.youtube.com/watch?v=yBP2V7-Uuw8">Listen to Jihyun Park’s performance ↗</a> &nbsp; · &nbsp; <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=1528">Jacob Shapiro’s public-domain edition ↗</a></p>
+    <small id="credit"></small>
+  </section>
+</main>
+<script type="module" src="./src/oboe.ts"></script>
+</body>
+</html>

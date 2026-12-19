@@ -311,6 +311,8 @@ fn g0_moving_cover_preserves_or_removes_kinetic_energy() {
 }
 
 struct Branch {
+    substeps: usize,
+    emitted: f64,
     node: usize,
     fraction: f64,
     incoming: Storage,
@@ -330,6 +332,15 @@ struct Branch {
 impl Branch {
     fn new(h: Hole, air: Gas, dx: f64, dt: f64, setup: crate::Setup, series: &mut [f64]) -> Self {
         let (b, t, a) = (h.radius, h.chimney, h.bore);
+        // Resolve both half-chimney transits of a short vent locally.
+        // The bore holds pressure over dt and receives the integral of
+        // the inlet flow, so the exchanged volume and port work agree.
+        let substeps = if setup.description.paired() {
+            (2. * air.c() * dt / t).ceil().max(1.) as usize
+        } else {
+            1
+        };
+        let dt = dt / substeps as f64;
         let area = PI * b * b;
         let position = h.x / dx;
         let node = position.floor() as usize;
@@ -382,6 +393,8 @@ impl Branch {
             (b, b)
         };
         Self {
+            substeps,
+            emitted: 0.,
             node,
             fraction: position.fract(),
             incoming: Storage::series(air.density * inlet / area, viscous, air, dt, wet / inlet),
@@ -928,7 +941,7 @@ pub(crate) struct Column {
     drive: Vec<f64>,
     shunt: Vec<f64>,
     memory: f64,
-    branches: [Branch; HOLES],
+    branches: Vec<Branch>,
     exterior: Option<Exterior>,
     bell: Bell,
     low_ka: Option<Rim>,
@@ -947,9 +960,10 @@ impl Column {
             }
         };
         let mut series = vec![0.0; cells];
-        let branches = profile
-            .holes
-            .map(|h| Branch::new(h, gas(h.x), dx, dt, setup, &mut series));
+        let branches = profile.holes[..profile.ports]
+            .iter()
+            .map(|&h| Branch::new(h, gas(h.x), dx, dt, setup, &mut series))
+            .collect();
         // Approximate the first-mode period by four transits of the
         // closed-open tube, with no note labels or keyed time constants.
         let period = (0..cells)
@@ -1013,7 +1027,7 @@ impl Column {
     }
 
     pub fn flow(&self, index: usize) -> f64 {
-        self.branches[index].out.y
+        self.branches.get(index).map_or(0., |h| h.emitted)
     }
 
     pub fn chimney_pressure(&self, index: usize) -> f64 {
@@ -1060,11 +1074,18 @@ impl Column {
         for (j, (hole, &lift)) in self.branches.iter_mut().zip(lifts).enumerate() {
             let (i, t) = (hole.node, hole.fraction);
             let p = (1.0 - t) * self.nodes[i].y + t * self.nodes[i + 1].y;
-            flows[j] = hole.step(p, lift, self.memory, radiation[j]);
+            let (mut incoming, mut emitted) = (0., 0.);
+            for _ in 0..hole.substeps {
+                flows[j] = hole.step(p, lift, self.memory / hole.substeps as f64, radiation[j]);
+                incoming += hole.incoming.y;
+                emitted += hole.out.y;
+            }
+            incoming /= hole.substeps as f64;
+            hole.emitted = emitted / hole.substeps as f64;
             // Scatter flow with the transpose of the pressure interpolant:
             // the power taken from both nodes is exactly p * incoming.
-            self.shunt[i] += (1.0 - t) * hole.incoming.y;
-            self.shunt[i + 1] += t * hole.incoming.y;
+            self.shunt[i] += (1.0 - t) * incoming;
+            self.shunt[i + 1] += t * incoming;
         }
         if let Some(r) = &mut self.exterior {
             r.emit(&flows);

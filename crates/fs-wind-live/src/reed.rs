@@ -51,6 +51,7 @@ pub(crate) struct Reed {
 }
 
 pub(crate) struct Slit {
+    recovery: f64,
     tip: Channel,
     rails: Option<Channel>,
     rail_mode: f64,
@@ -155,6 +156,8 @@ impl Reed {
         }
         let (face, tongue_projection) = if let Some(b) = beam.as_ref() {
             (b.area, b.tongue)
+        } else if profile.recovery.is_some() {
+            (original, 1.)
         } else if setup.tapered_reed {
             (profile.blade.area, profile.blade.tongue)
         } else {
@@ -214,6 +217,9 @@ impl Reed {
             inertia: if moving { 2.0 * mass / dt } else { 0.0 },
             half_dt: 0.5 * dt,
             slit: Slit {
+                recovery: profile
+                    .recovery
+                    .map_or(0., |(cp, area)| 0.5 * air.density * cp / (area * area)),
                 tip: channel(width, profile.slit),
                 // Dalmont et al. (2003), §4.4. Model the side gaps as two
                 // symmetric slots in parallel. The rail width is a 1 mm
@@ -234,6 +240,26 @@ impl Reed {
         self.beam.as_ref().map_or(self.seat, |b| b.minimum_rest)
     }
 
+    /// Interpolate modal properties, without exchanging the oscillator
+    /// or its displacement. The same face projects force and swept flux.
+    pub(crate) fn support(&mut self, p: &Profile, u: f64) {
+        let [h, _, pm, m, k, z, ..] = p.reed;
+        let [h1, pm1, m1, k1, z1] = p.pinched.unwrap();
+        let mix = |a: f64, b: f64| a + u * (b - a);
+        self.face = mix(k * h / pm, k1 * h1 / pm1);
+        self.k = mix(k, k1);
+        let mass = mix(m, m1);
+        let damping_rate = 2. * mix(z, z1) * (self.k / mass).sqrt();
+        let (mass, resistance) = if let Some(load) = &mut self.load {
+            load.mass = mass;
+            load.damping_rate = damping_rate;
+            load.coefficients(self.face)
+        } else {
+            (mass, mass * damping_rate)
+        };
+        self.mass_change(mass, resistance);
+    }
+
     fn touch(&mut self, force: f64) {
         let Some(load) = &mut self.load else { return };
         if load.applied == force {
@@ -241,6 +267,10 @@ impl Reed {
         }
         load.applied = force;
         let (mass, resistance) = load.coefficients(self.face);
+        self.mass_change(mass, resistance);
+    }
+
+    fn mass_change(&mut self, mass: f64, resistance: f64) {
         let next = mass / self.half_dt;
         // Newly attached mass arrives at rest. Conserve momentum at capture.
         // Departing mass takes its own momentum away. Neither transition
@@ -534,7 +564,10 @@ impl Slit {
                 state.jet += q;
                 slope += dq;
             }
-            let residual = dp - drive + z * (state.jet + state.swept);
+            // dp acts on the blades upstream of the diffuser. Only a
+            // forward jet recovers C_p rho (Q/S_c)^2 / 2 downstream.
+            let gain = self.recovery * state.jet.max(0.);
+            let residual = dp - drive + z * (state.jet + state.swept) - gain * state.jet;
             if residual.abs() < 1e-7 {
                 return Some((state, dp));
             }
@@ -543,7 +576,7 @@ impl Slit {
             } else {
                 lo = dp;
             }
-            let trial = dp - residual / (1.0 + z * slope);
+            let trial = dp - residual / (1.0 + z * slope - 2. * gain * dq);
             dp = if iteration < 20 && trial > lo && trial < hi {
                 trial
             } else {

@@ -408,6 +408,189 @@ fn g0_g3_bronchial_volume_mass_and_glottal_drag() {
 }
 
 #[test]
+fn paired_configuration_limits() {
+    let setup = Setup {
+        description: profile::CONSERVATOIRE,
+        tapered_reed: false,
+        separated_jet: true,
+        side_loss: true,
+        ..Setup::default()
+    };
+    for incompatible in [
+        Setup {
+            interaction: true,
+            ..setup
+        },
+        Setup {
+            tapered_reed: true,
+            ..setup
+        },
+    ] {
+        assert!(matches!(Voice::new(incompatible), Err(Refusal::Reed)));
+    }
+    if RESOLUTION == 1 {
+        assert!(matches!(Voice::new(setup), Err(Refusal::Reed)));
+        return;
+    }
+    let mut voice = Voice::new(setup).unwrap();
+    assert_eq!(
+        voice.gesture(1 << 23, 9000., 0.00035, 0.),
+        Err(Refusal::Pads)
+    );
+    assert_eq!(
+        voice.gesture(0, 12001., 0.00035, 0.),
+        Err(Refusal::Pressure)
+    );
+    // G0. No pressure and no aperture change must leave the column silent.
+    for _ in 0..1024 {
+        assert_eq!(voice.sample().unwrap().microphone, 0.);
+    }
+}
+
+#[cfg(feature = "fine-grid")]
+#[test]
+fn paired_staple_and_upper_load() {
+    // G0/G3. Test both end members of the authored lip load in isolation.
+    // Do not switch models in a performance or assume register selection.
+    for pinch in [false, true] {
+        let setup = Setup {
+            description: profile::CONSERVATOIRE,
+            tapered_reed: false,
+            separated_jet: true,
+            side_loss: true,
+            ..Setup::default()
+        };
+        let mut voice = Voice::new(setup).unwrap();
+        let air = voice.geometry.medium(0.);
+        let rest = if pinch { 0.00024 } else { 0.00036 };
+        assert_eq!(voice.lip_support(f64::NAN), Err(Refusal::Reed));
+        voice.lip_support(if pinch { 1. } else { 0. }).unwrap();
+        voice.gesture(7692833, 0., rest, 0.).unwrap();
+        for _ in 0..1920 {
+            voice.sample().unwrap();
+        }
+        let area = voice.reed.face;
+        let expected = if pinch {
+            2950. * 0.00024 / 16800.
+        } else {
+            2297. * 0.00036 / 14894.
+        };
+        assert!((area - expected).abs() < 1e-15);
+        voice.gesture(7692833, 11400., rest, 0.).unwrap();
+        let mut inlet = Vec::new();
+        let mut recovered = 0_f64;
+        for i in 0..19200 {
+            let s = voice.sample().unwrap();
+            let recovery = 0.4 * air.density * (s.reed.jet.max(0.) / 4e-6).powi(2);
+            let error = s.mouth - s.inlet + recovery + s.reed.pressure_force / area;
+            assert!(error.abs() < 1e-6, "{error} Pa");
+            recovered = recovered.max(recovery);
+            if i >= 12000 {
+                inlet.push(s.inlet);
+            }
+        }
+        assert!(recovered > 1.);
+        let f = peak(&inlet, 200, 2000);
+        if pinch {
+            assert!((f - 1244.51).abs() < 36., "{f} Hz");
+        }
+        eprintln!("pinched {pinch}, peak {f} Hz, max recovery {recovered} Pa");
+    }
+}
+
+#[cfg(feature = "fine-grid")]
+#[test]
+fn paired_closure_and_continuity() {
+    // G2/G3/G5. Same E5 after rest or a sounding A5. The observer
+    // must be passive, the incoming field must survive a change of keys.
+    fn run(history: bool, observe: bool) -> (Vec<f64>, usize, f64) {
+        let mut v = Voice::new(Setup {
+            description: profile::CONSERVATOIRE,
+            tapered_reed: false,
+            separated_jet: true,
+            side_loss: true,
+            ..Setup::default()
+        })
+        .unwrap();
+        if observe {
+            v.observe_outlets();
+        }
+        let mut dest = [0.; 24];
+        let (mut sound, mut closed, mut activity) = (Vec::new(), 0, 0_f64);
+        v.gesture(7693313, if history { 10600. } else { 0. }, 0.00035, 0.)
+            .unwrap();
+        for _ in 0..9600 {
+            v.sample().unwrap();
+        }
+        v.gesture(7471108, 9300., 0.00035, 0.73).unwrap();
+        for i in 0..16800 {
+            if i == 2880 {
+                v.gesture(7471108, 9300., 0.00035, 0.).unwrap();
+            }
+            let s = v.sample().unwrap();
+            if i > 9600 && s.reed.gap <= 0. {
+                closed += 1;
+            }
+            sound.push(s.microphone);
+            if observe {
+                v.sources(&mut dest);
+                activity += dest.iter().map(|x| x * x).sum::<f64>();
+            }
+        }
+        (sound, closed, activity)
+    }
+    let (attack, closed, energy) = run(false, true);
+    assert!(energy > 0. && closed > 0 && closed < 7200);
+    assert_eq!(attack, run(false, false).0);
+    assert_ne!(attack[..1024], run(true, true).0[..1024]);
+    let f = peak(&attack[9600..], 250, 1250);
+    assert!((f - 659.26).abs() < 20., "radiated peak {f} Hz");
+}
+
+#[test]
+fn conical_branch_register() {
+    // G2/G3. Independent 10 Hz fs-duct TMM spectra (passive-impedance/
+    // oboe-g{4,5}.json). Test the first two peaks, including a negative
+    // control: opening the tiny first vent must move the low peak alone
+    // by much more than the 2nd. Different bell and exterior models.
+    let setup = Setup {
+        description: profile::CONSERVATOIRE,
+        room_air: true,
+        side_loss: true,
+        ..Setup::default()
+    };
+    let p = setup.description.lower(false);
+    assert_eq!((p.pieces.len(), p.ports), (16, 23));
+    assert_eq!(p.holes[2].radius, 0.000405);
+    let mut lifts = [0.; HOLES];
+    for j in [13, 14, 15, 17, 19, 21, 22, 23] {
+        lifts[j - 1] = 1.;
+    }
+    for (vent, expected) in [(0., [420., 910.]), (1., [560., 920.])] {
+        lifts[2] = vent;
+        // At the base clock the open-vent peak missed by 58 Hz.
+        // Require the same bound on the performance grid and twice it.
+        for refine in [2 / RESOLUTION, 4 / RESOLUTION] {
+            let mut line = Column::new(&p, CELLS * refine, DT / refine as f64, setup);
+            let mut ir = Vec::new();
+            for frame in 0..SAMPLE_RATE / 5 {
+                for j in 0..STEPS * refine {
+                    line.step(&lifts, |_, _| Some(if frame + j == 0 { 1e-11 } else { 0. }))
+                        .unwrap();
+                }
+                ir.push(line.pressure(0));
+            }
+            assert!(ir.iter().all(|v| v.is_finite() && v.abs() < 100.));
+            let f = [peak(&ir, 300, 700), peak(&ir, 700, 1100)];
+            eprintln!("refine={refine} vent={vent}, peaks {f:?} Hz");
+            for (observed, target) in f.into_iter().zip(expected) {
+                assert!((observed - target).abs() < 25., "{observed} vs {target} Hz");
+            }
+        }
+    }
+}
+
+#[test]
 fn passive_bore_and_reversal() {
     // G1/G3. Drive the reed-free input with one small flow pulse. The
     // receiver, blowing and musical labels are absent from this experiment.

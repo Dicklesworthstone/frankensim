@@ -1,0 +1,153 @@
+//! One-way audition of bandlimited volume sources. No microphone input.
+//! Usage: room_audition club|lined|recital IN.dbr.flux NEW.f32
+#![deny(unsafe_code)]
+// Reuse the standalone radix-2 plan without importing the native executor.
+#[path = "../../fs-fft/src/toroidal_conv2d.rs"]
+#[allow(dead_code)]
+mod transform;
+use fs_wind_live::{SAMPLE_RATE, profile, room::*};
+use std::fs::File;
+use std::io::{self, Read, Write};
+use transform::Radix2Plan;
+
+const N: usize = 131072;
+const BLOCK: usize = N / 2;
+const PORTS: usize = 24;
+
+struct Spectrum {
+    real: Vec<f64>,
+    imag: Vec<f64>,
+}
+
+impl Spectrum {
+    fn empty() -> Self {
+        Self {
+            real: vec![0.; N],
+            imag: vec![0.; N],
+        }
+    }
+    fn forward(&mut self, plan: &Radix2Plan) {
+        plan.fft(&mut self.real, &mut self.imag, false);
+    }
+    fn accumulate(&mut self, x: &Self, y: &Self) {
+        for j in 0..N {
+            self.real[j] += x.real[j] * y.real[j] - x.imag[j] * y.imag[j];
+            self.imag[j] += x.real[j] * y.imag[j] + x.imag[j] * y.real[j];
+        }
+    }
+}
+
+fn main() -> io::Result<()> {
+    let args: Vec<_> = std::env::args().collect();
+    if args.len() != 4 {
+        return Err(io::Error::other(
+            "room_audition club|lined|recital IN.dbr.flux NEW.f32",
+        ));
+    }
+    let mut input = File::open(&args[2])?;
+    let bytes = input.metadata()?.len() as usize;
+    if bytes == 0 || !bytes.is_multiple_of(PORTS * 4 * SAMPLE_RATE) {
+        return Err(io::Error::other(
+            "expected whole seconds of 24 interleaved 48 kHz fluxes",
+        ));
+    }
+    let mut room = RoomSpec::small_club();
+    room.scatter_sigma = 0.;
+    match args[1].as_str() {
+        "club" => {}
+        // Alternative lining on the long side walls. Authored pressure
+        // reflection estimate, all other faces and positions unchanged.
+        "lined" => room.wall_reflection[1] = [0.60, 0.60],
+        "recital" => {
+            // Same timber room dimensions and energy absorption estimates
+            // as instrument-lab/tools/tosca_room.py. Approximate specular
+            // pressure reflection by sqrt(1 - alpha) at every incidence.
+            room.size_m = [8.6, 12.7, 5.7];
+            room.wall_reflection = [
+                [0.84_f64.sqrt(); 2],
+                [0.84_f64.sqrt(); 2],
+                [0.90_f64.sqrt(), 0.78_f64.sqrt()],
+            ];
+            room.provenance = "authored-estimate timber recital room".into();
+        }
+        _ => return Err(io::Error::other("expected club, lined or recital")),
+    }
+    let p = profile::CONSERVATOIRE.lower(false);
+    assert_eq!(p.ports + 1, PORTS);
+    let mic = MicPlacement {
+        position_m: [3.9, 2.75, 1.12],
+        polar: MicPolar::omni(),
+    };
+    let plan = Radix2Plan::new(N);
+    let mut paths = Vec::new();
+    for i in 0..PORTS {
+        let [x, y, z] = if i == p.ports {
+            [p.length, 0., 0.]
+        } else {
+            p.holes[i].centre()
+        };
+        // Horizontal bore, bell at (2.4, 2.75, 1.05) m. Individual monopoles.
+        let source = SourcePlacement {
+            position_m: [2.4 + x - p.length, 2.75 + y, 1.05 + z],
+            directivity: None,
+        };
+        let ir = compute_room_impulse(&room, source, mic, SAMPLE_RATE as u32, 7).unwrap();
+        if i == p.ports {
+            eprintln!(
+                "bell distance {:.4} m, {} images, Eyring {:.3} s",
+                ir.receipt.direct_distance_m, ir.receipt.image_count, ir.receipt.eyring_rt60_s
+            );
+        }
+        assert!(ir.reflected_ir.len() <= BLOCK && ir.direct_ir.len() <= BLOCK);
+        let mut path = Spectrum::empty();
+        for samples in [ir.direct_ir, ir.reflected_ir] {
+            for (slot, v) in path.real.iter_mut().zip(samples) {
+                *slot += v;
+            }
+        }
+        path.forward(&plan);
+        paths.push(path);
+    }
+    let mut out = io::BufWriter::new(File::create_new(&args[3])?);
+    let mut buffer = vec![0; BLOCK * PORTS * 4];
+    let mut previous = [0.; PORTS];
+    let mut carry = vec![0.; BLOCK];
+    let mut src = Spectrum::empty();
+    let mut sum = Spectrum::empty();
+    // Overlap-add with no circular wrap. Each row of the input is one
+    // 48 kHz frame, in m³/s. Use p = rho/(4 pi r) dQ/dt, rho at 20 C.
+    for start in (0..bytes).step_by(buffer.len()) {
+        let length = buffer.len().min(bytes - start);
+        input.read_exact(&mut buffer[..length])?;
+        let count = length / (4 * PORTS);
+        sum.real.fill(0.);
+        sum.imag.fill(0.);
+        for (i, path) in paths.iter().enumerate() {
+            for (q, frame) in src
+                .real
+                .iter_mut()
+                .zip(buffer[..length].as_chunks::<{ 4 * PORTS }>().0)
+            {
+                let flow = f32::from_le_bytes(frame[i * 4..i * 4 + 4].try_into().unwrap()) as f64;
+                *q = (flow - previous[i])
+                    * (SAMPLE_RATE as f64 * 1.204 / (4. * std::f64::consts::PI));
+                previous[i] = flow;
+            }
+            src.real[count..].fill(0.);
+            src.imag.fill(0.);
+            src.forward(&plan);
+            sum.accumulate(&src, path);
+        }
+        plan.fft(&mut sum.real, &mut sum.imag, true);
+        for (i, tail) in carry.iter_mut().enumerate().take(count) {
+            let pressure = (sum.real[i] + *tail) as f32;
+            if !pressure.is_finite() {
+                return Err(io::Error::other("non-finite room pressure"));
+            }
+            out.write_all(&pressure.to_le_bytes())?;
+            *tail = sum.real[i + BLOCK];
+        }
+    }
+    // The input performance includes its own release and room drain.
+    out.flush()
+}

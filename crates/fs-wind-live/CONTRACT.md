@@ -7,7 +7,7 @@ FrankenSim reed performance. The browser supplies pressure, lip setting and key
 gestures. A reed boundary exchanges pressure and displaced volume with the air.
 The player never sends a pitch or a waveform. The receiver reads outgoing flows.
 
-The included example is a B♭ clarinet. Its measurements, player assumptions and
+The default instrument is a B♭ clarinet. Its measurements, player assumptions and
 unknowns live in `data/instruments/geometry/clarinet-buffet-prestige-1981-taillard2016`
 and `data/instruments/descriptions/clarinet`. Use the volume-equivalent chamber
 for air and the physical M30 length for the outer view. The optional 2.79 mm
@@ -15,7 +15,7 @@ pull was fitted upstream. It is a setup choice, never a note correction.
 
 ## What is solved
 
-The native voice and browser use the same 152-cell staggered air column.
+The default native voice and browser use the same 152-cell staggered air column.
 Three 144 kHz steps produce one 48 kHz sample. The bore and 24 side branches
 carry pressure in Pa and volume velocity in m³/s. Pressure interpolation and
 flow scattering are transposes. Losses use a reduced thermoviscous spectrum.
@@ -169,7 +169,37 @@ exports, `src/instance.rs`, is safe code. See `src/SAFETY.md`.
 
 ## Feature flags
 
-None.
+`fine-grid` doubles the native spatial and temporal resolution. The Wasm
+grid stays unchanged. This flag enables the native Conservatoire double
+reed (`profile::CONSERVATOIRE`, untapered lumped reed setting) at 304 cells,
+288 kHz and six substeps per 48 kHz frame. The coarser grid is refused for
+this body. The first open-vent resonance missed its target by 58 Hz on it.
+
+The relative opening of the two blades is one coordinate. The effective
+mass and stiffness on the card already include both blades. The same area
+projects pressure and swept volume. A player may move the effective lip
+load between the two card endpoints. Mass, stiffness, modal area and
+damping ratio interpolate over the corresponding lip travel at up to
+10 mm/s. Attaching mass takes momentum from the existing vibration.
+The player can do work through changes in stiffness and preload. This is
+an estimated mode projection, without an energy claim for changing modes.
+
+Forward jet flow Q recovers Cₚ ρ (Q/S)² / 2 in the staple. The nonlinear
+pressure residual and its derivative include this term. Backflow has no
+recovery. A negative gap represents contact compression. The column sees
+23 active ports, numbered from the tip. Each short chimney resolves its
+half-length transit locally under a held bore pressure and returns the
+average flux to the column. The padded array slot carries no branch.
+Outer pressure feedback between holes, barrel pull, side rails, the single
+reed beam and the single reed facing are incompatible with this profile.
+
+The optional outlet observer applies the receiver's sampling aperture to
+each volume velocity. In the native audition example, each source drives
+its own image paths. The room has no feedback to the instrument. The
+pressure heard here is an audition estimate. It cannot support a claim of
+pitch accuracy throughout the register, measured timbre, or equivalence to
+the offline DG duct. See [the Bach performance](../../data/instruments/phrases/bwv1013.md)
+for the geometry, assumptions, comparisons and reproduction commands.
 
 ## Conformance tests
 
@@ -178,6 +208,13 @@ and acoustic comparisons (G1/G2), and control changes (G3). The browser tests
 in `apps/instrument-lab/tests/clarinet-live.test.mjs` exercise the distributed
 Wasm, including repeatability (G5). After changing Rust, rebuild from here
 and test the actual browser asset.
+
+Also run `cargo test --features fine-grid --lib` for the double reed.
+G0 checks the staple pressure balance and silent controls. G2/G3 compare
+the first two passive resonances under two vent states against separate
+fs-duct tables with a 25 Hz tolerance at both resolutions. A speaking
+test checks radiated E5 and blade contact. G3/G5 check attack history
+and bit-identical microphone output with and without source observation.
 
 ```sh
 CARGO_BUILD_JOBS=1 cargo build --lib --target wasm32-unknown-unknown

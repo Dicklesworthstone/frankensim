@@ -7,8 +7,44 @@ use crate::{DT, SAMPLE_RATE};
 use std::f64::consts::{PI, TAU};
 use std::sync::{Arc, OnceLock};
 
-const TAPS: usize = 61;
-const DELAY: usize = 2048;
+const TAPS: usize = 60 * crate::RESOLUTION + 1;
+const DELAY: usize = 2048 * crate::RESOLUTION;
+
+// The room receives each source independently, before any spreading,
+// propagation delay or interference. Apply the receiver's sampling aperture.
+pub(crate) struct Outlets {
+    history: Vec<[f64; TAPS]>,
+    pos: usize,
+}
+
+impl Outlets {
+    pub fn new(ports: usize) -> Self {
+        Self {
+            history: vec![[0.; TAPS]; ports + 1],
+            pos: 0,
+        }
+    }
+    pub fn step(&mut self, bore: &Column) {
+        let (bell, holes) = self.history.split_last_mut().unwrap();
+        bell[self.pos] = bore.bell_flow;
+        for (i, h) in holes.iter_mut().enumerate() {
+            h[self.pos] = bore.flow(i);
+        }
+        self.pos = (self.pos + 1) % TAPS;
+    }
+    pub fn read(&self, receiver: &Receiver, dest: &mut [f64]) {
+        assert_eq!(dest.len(), self.history.len());
+        for (out, h) in dest.iter_mut().zip(&self.history) {
+            let (newer, older) = h.split_at(self.pos);
+            *out = older
+                .iter()
+                .chain(newer)
+                .zip(&receiver.chimneys.filter)
+                .map(|(x, c)| x * c)
+                .sum();
+        }
+    }
+}
 
 #[derive(Copy, Clone)]
 struct Path {

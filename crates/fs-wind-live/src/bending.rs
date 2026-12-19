@@ -474,11 +474,21 @@ fn check_load(voice: &mut crate::Voice) {
     let loaded = beam.facing[TIP] - target[TIP];
     assert!((0.0..rest).contains(&loaded));
     let mut changed = false;
-    for i in 0..8000 {
+    for i in 0..8000 * crate::RESOLUTION {
         let beam = reed.beam.as_ref().unwrap();
         let (old_speed, old_y, old_set) = (beam.speed, beam.y, beam.touching);
         let s = reed
-            .step(if i < 100 { 5000. } else { 1000. }, 0., rest, 0., 0.)
+            .step(
+                if i < 100 * crate::RESOLUTION {
+                    5000.
+                } else {
+                    1000.
+                },
+                0.,
+                rest,
+                0.,
+                0.,
+            )
             .unwrap();
         let beam = reed.beam.as_ref().unwrap();
         changed |= old_set != beam.touching;
