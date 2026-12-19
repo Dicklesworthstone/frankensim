@@ -63,9 +63,24 @@
   </div>
   <button id="shell">See the wall move</button>
 </section>
+<section class="deck" aria-label="Play and follow the score">
+  <div class="transport"><button id="play" aria-label="Play" disabled><svg viewBox="0 0 32 32"><path d="M8 4L28 16 8 28Z"/></svg></button>
+    <div><strong id="elapsed">0:00</strong><small id="duration">3:02</small></div></div>
+  <div class="scroll">
+    <canvas id="roll" aria-hidden="true"></canvas>
+    <span id="needle"></span>
+    <input aria-label="Position in seconds" type="range" min="0" max="182" value="0" step=".01" id="seek">
+  </div>
+  <div class="measures" role="group" aria-label="Follow the score">
+    <button id="prevBar" aria-label="Previous bar">‹</button>
+    <select id="bars" aria-label="Go to bar"></select>
+    <button id="nextBar" aria-label="Next bar">›</button>
+  </div>
+</section>
 <nav id="lenses" aria-label="Explore how the organ works">
   <button data-lens="organ" aria-pressed="true">The organ</button>
   <button data-lens="keys" aria-pressed="false">Console</button>
+  <button data-lens="wind" aria-pressed="false">Wind</button>
   <button data-lens="jet" aria-pressed="false">Air jet</button>
   <button data-lens="bore" aria-pressed="false">Standing waves</button>
   <button data-lens="work" aria-pressed="false">Power</button>
@@ -82,7 +97,7 @@
     <div class="topline"><button id="home">↺ &nbsp;Full organ</button><button id="field" aria-pressed="false">Show signed pressure</button></div>
     <div id="layers" aria-label="Choose what to show" role="group" hidden></div>
     <div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Reset view">↺</button></div>
-    <div id="pin"><span>Tap a pipe to follow it</span><button id="attack" hidden>Next attack →</button><button id="unpin" hidden>Release</button></div>
+    <div id="pin"><span>Tap a pipe to follow it</span><button id="focusPipe" hidden>Close up</button><button id="attack" hidden>Next attack →</button><button id="unpin" hidden>Release</button></div>
     <div class="legend"><span id="key">Colour · bore RMS</span><span id="gpu">Starting 3D…</span></div>
     <canvas id="spectrum" hidden aria-label="Peak pressure spectra of the microphones and the last three seconds of their strongest channel at each frequency"></canvas>
   </article>
@@ -132,40 +147,37 @@
       <dl><div><dt>Foot</dt><dd id="wind"></dd></div><div><dt>Jet force</dt><dd id="force"></dd></div><div><dt>Bore RMS</dt><dd id="rms"></dd></div>
       <div><dt>Jet speed</dt><dd id="speed"></dd></div><div><dt>Mouth flow</dt><dd id="mouth"></dd></div><div><dt>End flow</dt><dd id="end"></dd></div></dl>
       <button id="study">Inspect an attack on this pipe ↗</button>
+      <div id="supply" hidden>
+        <div class="cap">All seven ranks <output id="demand"></output></div>
+        <div id="shares"></div>
+        <div class="cap"><span id="draw"></span><span>Total <output id="inputPower"></output></span></div>
+        <button id="leadIn">Hear the lead-in</button>
+      </div>
     </div>
   </section>
 </section>
 <section id="phrase" hidden aria-label="Keyboard score">
   <div class="read-head"><h2>On the keyboards</h2><span id="measure"></span></div>
   <canvas id="detail" aria-label="Scrolling score showing all three parts. Select a key stroke to follow its pipe."></canvas>
-  <p>Tap a stop knob to hear one rank in the loft. Tap again for the ensemble. Select a stroke below the keys to follow its 8′ pipe. Gaps are the player’s releases. The pipes can still be ringing.</p>
+  <p><span id="knobHint">Tap a stop knob to hear one rank in the loft. Tap again for the ensemble. </span>Select a stroke below the keys to follow its 8′ pipe. Gaps are the player’s releases. The pipes can still be ringing.</p>
 </section>
 <section id="response" hidden aria-label="Two pipes answering the same key">
   <div class="read-head"><h2>One key, two starts</h2><span id="delay"></span></div>
+  <div class="axis" role="group" aria-label="Compare the two pipes">
+    <div><button id="jetStarts" aria-pressed="false">Wind through the slit</button>
+    <button id="boreStarts" aria-pressed="true">Pressure in the bore</button></div>
+    <span id="quantity"></span>
+  </div>
   <div class="pair">
     <div id="arrivals"></div>
     <div class="waveform"><canvas id="rises" aria-label="Mid-bore RMS of both pipes at the same pressure scale. Tap to inspect a sample."></canvas></div>
   </div>
-  <p>Both pipes get the same key command. The dots mark when each first reaches half its own peak while the key is down. Compare their mid-bore pressures in pascals, averaged over the last 10 ms as RMS. Tap a time or a curve to stop the wave there.</p>
+  <p><strong id="startGaps"></strong> Both pipes get the same key command. The dots mark when each first reaches half its own peak while the key is down. Switch from wind to pressure. Does the pipe that draws air first also speak first? Tap a time or a curve to stop the wave there.</p>
 </section>
 <div class="lesson">
   <div><strong id="question"></strong> <span id="explain"></span></div>
   <button id="try"></button>
 </div>
-<section class="deck">
-  <div class="transport"><button id="play" aria-label="Play" disabled><svg viewBox="0 0 32 32"><path d="M8 4L28 16 8 28Z"/></svg></button>
-    <div><strong id="elapsed">0:00</strong><small id="duration">3:02</small></div></div>
-  <div class="scroll">
-    <canvas id="roll" aria-hidden="true"></canvas>
-    <span id="needle"></span>
-    <input aria-label="Position in seconds" type="range" min="0" max="182" value="0" step=".01" id="seek">
-  </div>
-  <div class="measures" role="group" aria-label="Follow the score">
-    <button id="prevBar" aria-label="Previous bar">‹</button>
-    <select id="bars" aria-label="Go to bar"></select>
-    <button id="nextBar" aria-label="Next bar">›</button>
-  </div>
-</section>
 <footer>
   <span id="status" role="status">Loading pipe measurements…</span>
   <button type="button" id="retry" hidden>Retry loading</button>
@@ -210,12 +222,16 @@
   </div>
 </details>
 <details>
-  <summary>Four experiments to try</summary>
+  <summary>Six experiments to try</summary>
   <div class="notes experiments">
     <div><h2>Find the extra fifth</h2><p>Loop the right hand in bars 3 to 6. On B♭4 the 8′ and 2′ pipes give two B-flats. The little Larigot adds F. In Spectrum, isolate that pipe, then listen for it again when all three return.</p>
       <button data-lab="quint">Start at the answer</button></div>
     <div><h2>Follow a puff of wind</h2><p>Choose Speed profile. Follow the centre of the sheet as it crosses the lip. Pause and step one sample at a time. Does the mouth pressure reach its maximum at the instant of crossing?</p>
       <button data-lab="jet">Find a crossing</button></div>
+    <div><h2>Follow a new entrance</h2><p>Find the largest increase in wind demand while a second part holds. Step back five clicks for the start, then hear the lead-in. Which part draws the most air?</p>
+      <button data-lab="wind">Find the biggest draw</button></div>
+    <div><h2>Where does the hiss come from?</h2><p>Small swirls at the lip push the air in the mouth. Even the strongest push can oppose the regular jet drive. Look for a change of sign in the two traces.</p>
+      <button data-lab="burst">Find a turbulent burst</button></div>
     <div><h2>Look for the reflection</h2><p>The returning pressure wave changes sign at an ideal open end. A stopper reflects the pressure with the same sign. Compare the two pedal pipes as you run the clock slowly. Real open ends also radiate energy.</p>
       <button data-lab="bore">Compare the pedal pair</button></div>
     <div><h2>Listen for the weather</h2><p>In colder air the waves travel more slowly. Use the temperature menu in Spectrum. Watch the peaks of the last chord slide lower while the lengths and the key times stay fixed.</p>

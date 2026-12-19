@@ -65,6 +65,11 @@ try {
   await page.waitForFunction(()=>!document.querySelector("#gpu").textContent.startsWith("Starting") ||
     document.querySelector("#status").textContent.includes("Could not"));
   const renderer=await page.innerText("#gpu");
+  assert.ok(await page.evaluate(()=>{
+    const controls=document.querySelector(".deck").getBoundingClientRect();
+    return controls.top>=0 && controls.bottom<=innerHeight &&
+      controls.bottom<=document.querySelector("#lenses").getBoundingClientRect().top;
+  }),"Playback and bar selection should be visible above the views");
   console.log(engine,browser.version(),renderer,await page.innerText("#status"),"ready ms",Date.now()-at);
   const shot=async id=>{
     await page.waitForSelector('#organ[aria-busy="false"]');
@@ -104,6 +109,8 @@ try {
   }
   assert.ok(await page.isVisible("#attack"));
   const locked=await page.innerText("#pin span");
+  await page.click("#focusPipe");
+  await shot("lip");
   await page.click("#attack");
   await page.waitForFunction(()=>document.querySelector("#step").textContent!=="21.15 s");
   assert.equal(await page.innerText("#pin span"),locked);
@@ -111,9 +118,10 @@ try {
   await page.click('[data-at="21"]');
   await page.click("#play");
   const warm=await page.textContent("#digest");
-  const changes=[["room","direct"],["room","chamber"],["air","cold"],["room","loft"],["air","warm"],
-    ...["nave","pedal","right","left","foundation","octaves","larigot","flute",
-      "stop0","stop1","stop2","stop3","stop4","trio","loft"].map(id=>["room",id])];
+  const rest=["nave","pedal","right","left","foundation","octaves","larigot","flute",
+    "stop0","stop1","stop2","stop3","stop4","trio","loft"];
+  const changes=[["room","direct"],["room","chamber"],["air","cold"],
+    ...["direct",...rest].map(id=>["room",id]),["air","warm"],...rest.map(id=>["room",id])];
   for(const [field,id] of changes) {
     const before=await page.evaluate(()=>starts.length);
     const now=Date.now();
@@ -129,8 +137,9 @@ try {
   await page.waitForFunction(()=>document.querySelector("#step").textContent==="167.00 s");
   const starts=await page.evaluate(()=>window.starts);
   console.log("starts",starts.map(s=>[s.offset,s.hash?.slice(0,12)]));
-  const paths=["warm/loft","warm/loft","warm/direct","warm/chamber","cold/chamber","cold/loft","warm/loft",
-    ...changes.slice(5).map(([,id])=>"warm/"+id)];
+  const paths=["warm/loft","warm/loft","warm/direct","warm/chamber",
+    ...["chamber","direct",...rest].map(id=>"cold/"+id),
+    ...["loft",...rest].map(id=>"warm/"+id)];
   assert.equal(starts.length,paths.length);
   function match(s,path) {
     assert.ok(s.direct && s.rate===48000 && s.samples===8736000 && s.speed===1);
@@ -140,6 +149,7 @@ try {
     assert.equal(s.hash,createHash("sha256").update(bytes).digest("hex"),path);
   }
   starts.forEach((s,i)=>match(s,paths[i]));
+  console.log("Matched",new Set(paths).size,"distinct recordings across both air temperatures");
   await page.click('[data-at="21"]');
   await page.click("#voices button:first-child");
   await page.click('[data-lens="spectrum"]');
@@ -153,6 +163,31 @@ try {
     return (2100-row*3)/100;
   });
   await page.waitForFunction(t=>+document.querySelector("#seek").value===t,rowTime);
+  await page.click('[data-lens="wind"]');
+  await page.click("#try");
+  await page.waitForFunction(()=>document.querySelector("#organ").dataset.ready==="wind"&&
+    parseFloat(document.querySelector("#demand").textContent)>0);
+  await shot("wind");
+  const wind=async()=>page.evaluate(()=>({
+    flow:parseFloat(document.querySelector("#demand").textContent),
+    watts:parseFloat(document.querySelector("#inputPower").textContent),
+    time:parseFloat(document.querySelector("#step").textContent),
+    bars:Array.from(document.querySelectorAll("#shares span"),span=>parseFloat(span.style.width))
+  }));
+  const peak=await wind();
+  assert.ok(peak.bars.filter(x=>x>0).length>=2);
+  assert.ok(Math.abs(peak.bars.reduce((a,b)=>a+b)-100)<.01);
+  assert.ok(peak.watts>0 && peak.watts<=.36*peak.flow+.01);
+  for(let j=0;j<5;j++)await page.click("#back");
+  await page.waitForFunction(t=>Math.abs(parseFloat(document.querySelector("#step").textContent)-t)<.001,peak.time-.05);
+  const before=await wind();
+  const rise=+(await page.textContent("#explain")).match(/rises by ([.\d]+) L\/s/)[1];
+  assert.ok(rise>0&&Math.abs(peak.flow-before.flow-rise)<.016);
+  await page.click("#leadIn");
+  await page.waitForSelector('#play[aria-label="Pause"]');
+  assert.ok(Math.abs((await page.evaluate(()=>window.starts.at(-1).offset))-Math.max(0,before.time-1.5))<.001);
+  await page.click("#play");
+  await page.click('[data-lens="organ"]');
   await page.click('[data-at="21"]');
   const ready=async()=>{
     await page.waitForSelector("#loop[aria-busy=false]");
@@ -193,6 +228,10 @@ try {
       await page.waitForFunction(n=>document.querySelector("#sampletime").value!==n,first);
       console.log("bore",await page.innerText("#delay"));
     }
+    if(lens==="work"){
+      await page.click('#layers button:text-is("Phase")');
+      await shot("phase");
+    }
     await page.click("#layers button:last-child");
     await shot(lens+"-layer");
     assert.equal(await page.getAttribute("#layers button:last-child","aria-pressed"),"true");
@@ -202,6 +241,10 @@ try {
     await page.click("#prev");
     await page.waitForFunction(n=>+document.querySelector("#sampletime").value===n,n);
     await page.click("#try");
+    if(lens==="work"){
+      assert.match(await page.innerText("#traceLabel"),/Turbulence/);
+      await shot("burst");
+    }
     if(lens==="air"||lens==="bore"){
       await ready();
       assert.equal(await page.inputValue("#sample"),"307");
@@ -255,9 +298,32 @@ try {
     assert.equal(await page.inputValue("#seek"),"174.6");
   }
   await shot("weather");
+  await page.evaluate(()=>location.hash="wind");
+  await page.waitForSelector('[data-lens="wind"][aria-pressed=true]');
+  await page.waitForFunction(()=>parseFloat(document.querySelector("#demand").textContent)>0);
+  await page.evaluate(()=>location.hash="burst");
+  await page.waitForSelector('[data-lens="work"][aria-pressed=true]');
+  await ready();
+  assert.match(await page.innerText("#traceLabel"),/Turbulence/);
   await page.evaluate(()=>location.hash="bore");
   await page.waitForSelector("#response:visible");
   await ready();
+  const pressures=await page.innerText("#arrivals");
+  const gaps=await page.innerText("#startGaps");
+  const times=text=>Array.from(text.matchAll(/([\d.]+) ms/g),m=>Number(m[1]));
+  function difference(text){
+    const [a,b]=times(text);
+    return Math.abs(a-b);
+  }
+  assert.ok(Math.abs(times(gaps)[1]-difference(pressures))<.016);
+  await page.click("#jetStarts");
+  assert.match(await page.innerText("#quantity"),/L\/s/);
+  assert.ok(Math.abs(times(gaps)[0]-difference(await page.innerText("#arrivals")))<.016);
+  assert.notEqual(await page.innerText("#arrivals"),pressures);
+  await page.click("#arrivals button:first-child");
+  await shot("jet-starts");
+  await page.click("#boreStarts");
+  assert.equal(await page.innerText("#arrivals"),pressures);
   assert.equal(await page.inputValue("#sample"),"307");
   assert.equal(await page.getAttribute("#play","aria-label"),"Play");
   await page.click('[data-lens="organ"]');
@@ -355,7 +421,7 @@ try {
   assert.equal(+await page.inputValue("#sampletime"),frame);
   await page.evaluate(()=>{for(let i=0;i<7;i++)document.querySelector("#after").click();});
   await page.waitForFunction(f=>+document.querySelector("#sampletime").value===f+7,frame);
-  for(const lens of ["jet","work","air","keys","spectrum","organ"]){
+  for(const lens of ["jet","work","air","keys","wind","spectrum","organ"]){
     await page.click('[data-lens="'+lens+'"]');
     if(["jet","work","air"].includes(lens))await ready();
     await shot("gold-"+lens);

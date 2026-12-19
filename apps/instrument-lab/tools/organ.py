@@ -17,30 +17,95 @@ import numpy as np
 RATE = 48000
 SCORE = Path(__file__).resolve().parents[3] / "data/instruments/phrases/bwv525.tsv"
 TEMPO = [(0, 80), (226, 75), (227.5, 70), (228.5, 65), (229, 60), (229.5, 55), (229.75, 50)]
-# Approximate bar starts from a score-following listen to Alain. The last
-# three points are beats inside the cadence. No recorded levels enter.
-LANDMARKS = [(0,0), (4,3.27), (8,6.38), (16,12.49), (28,21.56),
-             (40,30.66), (48,36.81), (60,45.86), (72,54.89), (84,63.94),
-             (88,67.06), (96,73.06), (108,82.21), (120,91.05),
-             (132,99.81), (144,108.79), (156,117.63), (168,126.60),
-             (180,135.39), (192,144.16), (204,152.88), (216,161.78),
-             (224,167.73), (228,170.76), (229,171.64), (230,172.86),
-             (231,174.04), (234,177.39)]
+# Recording clock in centiseconds. Marie-Claire Alain, 5IEdxxGA8Nk,
+# quarter pulses grouped by bar (approximate, especially inside holds).
+# See bwv525.md. Last point is the release, located by ear.
+PULSES = [
+    219, 305, 386, 466,  546, 621, 699, 779,  857, 934, 1010, 1085,  1163, 1236, 1315, 1393,
+    1468, 1545, 1621, 1699,  1775, 1853, 1928, 2007,  2076, 2156, 2228, 2303,  2375, 2446, 2526, 2608,
+    2681, 2755, 2832, 2906,  2984, 3056, 3127, 3204,  3285, 3365, 3441, 3520,  3593, 3670, 3746, 3824,
+    3900, 3979, 4053, 4129,  4202, 4279, 4353, 4429,  4507, 4585, 4658, 4734,  4805, 4882, 4960, 5033,
+    5106, 5177, 5252, 5325,  5401, 5478, 5554, 5633,  5708, 5786, 5860, 5935,  6010, 6085, 6158, 6233,
+    6309, 6381, 6454, 6529,  6613, 6693, 6773, 6852,  6925, 6999, 7082, 7157,  7228, 7303, 7378, 7451,
+    7525, 7601, 7681, 7759,  7841, 7917, 7992, 8065,  8141, 8218, 8292, 8365,  8440, 8512, 8586, 8656,
+    8731, 8808, 8878, 8953,  9025, 9100, 9173, 9250,  9324, 9398, 9472, 9542,  9617, 9689, 9762, 9833,
+    9905, 9978, 10050, 10123,  10200, 10277, 10351, 10424,  10499, 10573, 10646, 10720,  10799, 10875, 10948, 11023,
+    11098, 11172, 11246, 11323,  11397, 11470, 11539, 11615,  11689, 11760, 11834, 11908,  11982, 12058, 12133, 12206,
+    12281, 12358, 12435, 12506,  12578, 12653, 12728, 12801,  12879, 12953, 13028, 13098,  13173, 13248, 13321, 13397,
+    13471, 13543, 13617, 13690,  13758, 13831, 13903, 13974,  14048, 14123, 14198, 14270,  14344, 14414, 14490, 14562,
+    14635, 14707, 14781, 14855,  14924, 14995, 15070, 15141,  15214, 15286, 15359, 15434,  15507, 15582, 15655, 15732,
+    15805, 15880, 15954, 16033,  16102, 16182, 16253, 16325,  16397, 16472, 16546, 16622,  16696, 16770, 16846, 16917,
+    16992, 17063, 17135, 17213,  17295, 17383, 17505, 17623,  17733, 17839, 17945,
+]
 
 
 def beat_time():
-    # Distribute each arc over written time. Slight lengthening into each
-    # downbeat, a stronger first semiquaver in each pair. Fix both ends
-    # of an arc exactly so no timing error accumulates.
-    clock = np.empty(234*384+1, dtype=np.int64)
-    for (first, start), (end, stop) in zip(LANDMARKS, LANDMARKS[1:]):
-        ticks = (np.arange(first*384, end*384)+.5)/384
-        beat = 1+.018*np.cos(np.pi*ticks)+.026*np.sin(2*np.pi*ticks)
-        beat *= 1+.035*np.cos(2*np.pi*(ticks-first)/(end-first))
-        time = start + (stop-start)*np.r_[0., np.cumsum(beat)]/beat.sum()
-        clock[first*384:end*384+1] = np.rint(RATE*time)
+    # Retain downbeats. Let the three intervening pulses lean halfway
+    # towards the straight subdivision to reject score-follower jitter.
+    # Join with a shared slope at the beat, including the final ritardando.
+    t = (np.array(PULSES, dtype=float)-PULSES[0])/100
+    for j in range(0, 232, 4):
+        t[j+1:j+4] = .5*(t[j+1:j+4]+np.linspace(t[j], t[j+4], 5)[1:4])
+    intervals = np.diff(t)
+    slope = np.r_[intervals[0], .5*(intervals[1:]+intervals[:-1]), intervals[-1]]
+    x = np.arange(384)/384
+    times = np.concatenate([a + v*x + (3*(b-a)-2*v-w)*x*x + (2*(a-b)+v+w)*x**3
+                            for a,b,v,w in zip(t,t[1:],slope,slope[1:])])
+    clock = np.rint(RATE*np.r_[times,t[-1]]).astype(np.int64)
+    if len(clock)!=234*384+1 or np.any(np.diff(clock)<=0):
+        raise ValueError("Non-monotonic performance clock")
     return clock
+
+
 CLOCK = beat_time()
+
+# First bar, ordinary gap as a fraction of the step in II, I, pedal.
+# Phrase readings cross-referenced to the listening map in bwv525.md.
+TOUCH = [
+    (1, .11, .16, .31),    # lower subject, walking feet
+    (3, .08, .17, .27),    # longer top and independent short answer
+    (8, .09, .14, .30),
+    (11,.19, .12, .23),    # reverse the weight after the cadence
+    (14,.11, .21, .29),    # detached lower chips
+    (18,.07, .18, .26),
+    (21,.15, .24, .30),    # cadential lift
+    (22,.12, .14, .34),    # the high solitary entry
+    (24,.08, .10, .28),
+    (27,.13, .08, .22),    # let the left hand sing
+    (30,.07, .15, .26),
+    (33,.09, .18, .23),    # turn and long notes
+    (36,.13, .09, .29),
+    (39,.07, .20, .28),    # close upper pairs, spring below
+    (43,.09, .14, .33),    # descending sequence
+    (46,.14, .10, .29),
+    (48,.08, .12, .22),    # dark held notes
+    (51,.12, .18, .32),    # opening gesture returns
+    (53,.06, .16, .26),
+    (56,.11, .12, .28),
+    (58,.07, .07, .17),
+]
+
+
+def relief(tick, d, key, ticks, following):
+    bar = 1+tick//1536
+    nxt, landing = following
+    gap = next(row[d+1] for row in reversed(TOUCH) if row[0]<=bar)
+    leap = abs(landing-key)
+    # Keep scales under the fingers, lift for a jump. The second
+    # quaver of a rising broken chord is light, the destination long.
+    if leap>2:
+        gap += .075
+    if nxt%384==0:
+        gap += .045
+    if d!=2 and tick%384==192 and ticks==188 and landing>key+1:
+        gap += .14
+    if ticks>=380:
+        gap *= .60
+    if ticks==92 and leap<=2 and nxt%384 and d!=2:
+        gap *= .50 if tick%192==0 else .88
+    if bar in (10,21,32,50) and tick%1536>=1152:
+        gap += .09
+    return min(gap,.40)
 
 
 def frame(tick, articulated=True):
@@ -66,26 +131,12 @@ def score(articulated=True):
         # Retain graces and the written tie at the cadence.
         on, off = frame(tick, articulated), frame(tick+ticks, articulated)
         if articulated and ticks >= 92 and tick < 230*384:
-            # Ordinary touch. Release into a leap, lift a foot sooner
-            # than a finger, keep the notes of each ornament together.
-            nxt, landing = after[tick, division]
             span = frame(tick+ticks+4)-on
-            gap = .22 if division==2 else .15
-            if abs(landing-key)>2:
-                gap += .09
-            if nxt%384==0:
-                gap += .065
-            if ticks>=380:
-                gap *= .68
-            # Give the head of the subject a short second note and let
-            # the third one ring. The return enters a fifth higher.
-            if division!=2 and tick%384==192 and ticks==188 and landing>key+1:
-                gap += .14
-            if ticks==92 and abs(landing-key)<=2 and nxt%384:
-                gap -= .06
-            if tick>=228*384:
-                gap *= .5
+            gap = relief(tick, division, key, ticks, after[tick, division])
             off = on + round(span*(1-gap))
+        elif articulated and tick+ticks == 234*384-4:
+            # Leave the treble suspended as the foot and left hand lift.
+            off = frame(234*384 - (0, 48, 72)[division])
         elif not articulated and ticks >= 92 and tick < 230*384:
             off = min(off, frame(tick+ticks+4, articulated=False)-round(.0105*RATE))
         events.setdefault(division*128+key, []).extend([on, off])
@@ -108,6 +159,18 @@ def hz(i):
     if i//128==5:
         return 2*hz(i%128)
     return 440*2**((i%128+(24 if i>=384 else 0)-69)/12)
+
+
+def span_rms(width, slit, reach):
+    """RMS pressure of a span average relative to one local fluctuation."""
+    # Hypothesis for these flues: the lateral covariance falls as sech²(s/b)
+    # over the jet half-width b at the lip (JetEdgeExciter::new). Integrate
+    # 2 (width-s) sech²(s/b) / width² from 0 to width. This scales both
+    # stochastic forces before stepping the plug, leaving mean flow alone.
+    u = width / (.45*slit + .08748866*reach)
+    if u < 1e-4:
+        return 1 - u*u/12
+    return math.sqrt(2*(u + math.log1p(math.exp(-2*u)) - math.log(2))) / u
 
 
 def blank(i):
@@ -135,7 +198,8 @@ def blank(i):
     cells = 16 if division==2 or high else 48
     sub = next(s for s in (2,4,8,16) if length*RATE*s*.85>343.24*cells and reach*RATE*s*.82>24*15)
     pressure = 360. if high else 240.
-    return [length, radius, width, slit, reach, offset, channel, wall, pressure, 293.15, 1., cells, sub]
+    return [length, radius, width, slit, reach, offset, channel, wall, pressure, 293.15,
+            span_rms(width, slit, reach), cells, sub]
 
 
 def wavelength(i):
@@ -175,7 +239,7 @@ def sheet_text(sheet):
     return " ".join(str(sheet[key]) for key in ("density", "young", "poisson", "loss"))+"\n"
 
 
-def run(binary, folder, i, card, count, events, capture=None, sheet=None):
+def run(binary, folder, i, card, count, events, capture=None, sheet=None, *, stream=False):
     folder.mkdir()
     row = [i, *card, count, *events]
     if sheet:
@@ -188,14 +252,19 @@ def run(binary, folder, i, card, count, events, capture=None, sheet=None):
         # with bounded buffers while avoiding a bank of huge scratch files.
         with subprocess.Popen([binary, folder, "--stream"], stdout=subprocess.PIPE) as child:
             try:
-                with gzip.GzipFile(folder/f"{i}.ports.gz","xb",compresslevel=1,mtime=0) as dst:
-                    shutil.copyfileobj(child.stdout,dst,1024*1024)
+                if stream:
+                    raw = np.empty((count*card[-1],3), dtype="<f4")
+                    if child.stdout.readinto(raw) != raw.nbytes or child.stdout.read(1):
+                        raise ValueError(f"Wrong aperture trace length for {i}")
+                else:
+                    with gzip.GzipFile(folder/f"{i}.ports.gz","xb",compresslevel=1,mtime=0) as dst:
+                        shutil.copyfileobj(child.stdout,dst,1024*1024)
                 if child.wait(timeout=15):
                     raise ValueError(f"Pipe {i} failed")
             finally:
                 if child.poll() is None:
                     child.kill()
-        return folder/f"{i}.ports.gz"
+        return raw if stream else folder/f"{i}.ports.gz"
     subprocess.run([binary, folder], check=True, timeout=180)
     return folder/f"{i}.ports"
 
@@ -249,6 +318,43 @@ def tune(binary, root, i):
     raise ValueError(f"Unplayable pipe {i}, {found:.2f} Hz for {hz(i):.2f} Hz")
 
 
+def perform(binary, root, meta, dest):
+    """Send native steps directly to the pitch check and then the receivers."""
+    from organ_test import check_performance
+    from organ_observer import pipe_order
+    bank = meta["bank"]
+    order = pipe_order(meta)
+    def solve(k):
+        strokes = meta["events"][k]
+        return run(binary, root/k, int(k), bank[k][0], meta["count"], strokes,
+                   inspection(strokes), meta.get("sheet"), stream=True)
+
+    # A 768 kHz trace is 1.56 GiB. Keep a fourth producer off the
+    # largest banks while the observer differentiates the current trace.
+    with ThreadPoolExecutor(4) as pool:
+        jobs = {}
+        waiting = iter(order)
+        def fill():
+            while len(jobs) < 4:
+                if len(jobs) == 3 and any(bank[k][0][-1] == 16 for k in jobs):
+                    break
+                other = next(waiting, None)
+                if other is None:
+                    break
+                jobs[other] = pool.submit(solve, other)
+        fill()
+        def ready(k):
+            jobs[k].result()
+            if k == order[-1]:
+                (root/"run.json").write_text(json.dumps(meta))
+        def read(folder, k, card, count):
+            trace = jobs.pop(k).result()
+            fill()
+            return trace
+        if max(check_performance(root, meta, dest, (meta, ready), read)) > 50:
+            raise ValueError("A performed pitch missed its target by more than half a semitone")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("binary", type=Path)
@@ -256,9 +362,13 @@ def main():
     parser.add_argument("--tuned", type=Path, help="frozen bank.json to perform")
     parser.add_argument("--kelvin", type=float, choices=[273.15, 293.15], default=293.15)
     parser.add_argument("--seconds", type=int, help="short diagnostics only")
+    parser.add_argument("--listen", type=Path,
+                        help="check and export a full performance without saving .ports.gz")
     parser.add_argument("--stock", choices=["rigid","tin","gold"], default="rigid")
     args = parser.parse_args()
     root = args.output
+    if args.listen and (not args.tuned or args.seconds is not None or not __debug__):
+        parser.error("--listen requires --tuned, the complete movement and enabled assertions")
     if args.seconds is not None and not 1 <= args.seconds <= 300:
         parser.error("--seconds must be between 1 and 300")
     root.mkdir()
@@ -283,17 +393,22 @@ def main():
         if card[1:] != blank(i)[1:] or abs(1200*math.log2(f/hz(i))) >= 1:
             raise ValueError(f"Unverified pipe card {i}")
     count = RATE*(args.seconds or math.ceil(max(e[-1] for e in events.values())/RATE)+4)
+    for card, _ in bank.values():
+        card[9] = args.kelvin
+    extra = dict(stock=args.stock,sheet=sheet) if sheet else {}
+    meta = dict(count=count, events={str(i): v for i,v in events.items()}, bank=bank,
+                rate=RATE, kelvin=args.kelvin, complete=args.seconds is None, **extra)
+    if args.listen:
+        perform(binary, root, meta, args.listen)
+        return
     def play(i):
         card = bank[str(i)][0]
-        card[9] = args.kelvin
         run(binary, root/str(i), i, card, count, events[i],
             None if args.seconds else inspection(events[i]), sheet)
         print("finished", i, flush=True)
     with ThreadPoolExecutor(4 if sheet else 3) as pool:
         list(pool.map(play, sorted(ids,key=lambda i:-bank[str(i)][0][-1])))
-    extra = dict(stock=args.stock,sheet=sheet) if sheet else {}
-    (root/"run.json").write_text(json.dumps(dict(count=count, events=events, bank=bank,
-        rate=RATE, kelvin=args.kelvin, complete=args.seconds is None, **extra)))
+    (root/"run.json").write_text(json.dumps(meta))
 
 
 if __name__ == "__main__":

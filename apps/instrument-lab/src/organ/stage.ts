@@ -1,12 +1,12 @@
 import * as T from "three";
 import {buildCase} from "./joinery";
 import {chapel} from "./chapel";
-import {microscope,leader,pitch,stops,type Moment} from "./study";
+import {microscope,leader,pitch,stops,type Lens,type Moment} from "./study";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
 import type { Take } from "./take";
 
 export const colours = ["#c2acff", "#73dfca", "#ffc677"];
-type Renderer = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "render" | "dispose">;
+type Renderer = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "render" | "dispose" | "shadowMap">;
 type GPU = Renderer & {
   init(): Promise<void>;
   renderAsync(scene:T.Scene, camera:T.Camera):Promise<void>;
@@ -28,14 +28,14 @@ function gallery() {
   for(let i=0;i<512;i++) {
     const x=i/512;
     const light = (c:number,w:number)=>Math.exp(-(((x-c)/w)**2));
-    windows[i]=(light(.065,.023)+light(.31,.035)+light(.8,.016))*5
+    windows[i]=(light(.065,.015)+light(.31,.022)+light(.8,.013))*5
       + (light(.385,.006)+light(.71,.005)+light(.57,.007))*9;
     rail[i]=2.7*light(.18,.066)+1.7*light(.91,.04);
   }
   for(let j=0;j<256;j++) {
     const y=j/256, falloff=Math.exp(-(((y-.5)/.29)**4));
     for(let i=0;i<512;i++) {
-      const warm=rail[i]!+.32*(1-y), sky=.06+windows[i]!*falloff;
+      const warm=rail[i]!+.15*(1-y), sky=.04+windows[i]!*falloff;
       const k=(j*512+i)*4;
       data[k]=sky*.84+warm;data[k+1]=sky*.95+warm*.52;data[k+2]=sky*1.1+warm*.22;data[k+3]=1;
     }
@@ -55,19 +55,35 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   const scene = new T.Scene();
   scene.background=new T.Color(0x101415);
   scene.environment=gallery();
-  scene.environmentIntensity=.39;
+  scene.environmentIntensity=.41;
   const camera=new T.PerspectiveCamera(36,1,.015,60);
-  scene.add(new T.HemisphereLight(0xfff4db,0x826048,.22));
-  for(const [x,y,z,p,c] of [[-4,7,4,1.8,0xffd7a3],[5,3,3,.49,0xb4dcff],[0,6,-2,2.3,0xffae57]] as const) {
+  scene.add(new T.HemisphereLight(0xd1e3ff,0x784025,.17));
+  const keyLight=new T.DirectionalLight(0xffe6c4,2.65);
+  keyLight.position.set(-5,8,4);
+  keyLight.target.position.set(0,2.4,0);
+  keyLight.castShadow=true;
+  const shadow=keyLight.shadow;
+  shadow.mapSize.set(2048,2048);
+  Object.assign(shadow.camera,{left:-4.6,right:4.6,bottom:-4.7,top:4.7,near:.2,far:17});
+  shadow.camera.updateProjectionMatrix();
+  shadow.normalBias=.003;
+  shadow.bias=-.00012;
+  shadow.radius=3;
+  scene.add(keyLight,keyLight.target);
+  for(const [x,y,z,p,c] of [[5,1,3,.54,0xb4dcff],[0,6,-2,2.8,0xffbc75],[-4,-1,-3,1.1,0x90c7ff]] as const) {
     const light=new T.DirectionalLight(c,p);
     light.position.set(x,y,z);scene.add(light);
   }
   const bank=new T.Group(), lab=new T.Group();
   scene.add(bank,lab);
   const {tubes:pipes,keys,knobs,setGold,bodies,illuminate,upload}=buildCase(bank,take);
+  bank.traverse(child=>{
+    if(child instanceof T.Mesh)child.castShadow=child.receiveShadow=true;
+  });
   let material=!!take.sheet;
   if(material)setGold(true);
   const divisions=take.keys.map(k=>Math.floor(+k/128)%3);
+  const origins=pipes.map((_,i)=>keys.find(k=>+k.key===+take.keys[i]!%384)?.position);
   const ink=colours.map(c=>new T.Color(c));
   chapel(bank);
   const study=microscope(lab);
@@ -166,6 +182,16 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   }
   function home(next=0) {
     view=next;
+    // Negative views follow a single lip. Use the same mouth coordinates
+    // as the acoustic sources, including when a resize rebuilds the shot.
+    if(view<0){
+      const {x,y,z,r,l}=pipes[-view-1]!;
+      const span=Math.min(l*.55,9*r);
+      const distance=Math.max(.18,Math.max(span,7*r/camera.aspect)/(2*Math.tan(camera.fov*Math.PI/360)));
+      orbit.target.set(x,y+span*.11,z+r);
+      camera.position.copy(orbit.target).add(new T.Vector3(.13,.09,1).multiplyScalar(distance));
+      orbit.update();dirty=true;wake();return;
+    }
     const x=[0,1.75,-1.75,0,1.75,-1.75,0,0,0,1.75][view]!;
     const y=[2.42,2.52,2.59,3.45,1.73,1.73,.815,currentLens==="work"?.18:0,3.58,2.37][view]!;
     const span=[6.04,1.46,1.57,2.2,.72,.72,1.86,currentLens==="bore"?4.6:currentLens==="jet"?4.3:3.94,2.4,.72][view]!;
@@ -184,6 +210,12 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     camera.position.sub(orbit.target).multiplyScalar(k).add(orbit.target);
     orbit.update();dirty=true;wake();
   }
+  function configure(r:Renderer){
+    renderer=r;
+    renderer.shadowMap.enabled=true;
+    renderer.shadowMap.type=T.PCFShadowMap;
+    resize();home(view);
+  }
   function fallback(reason:unknown) {
     console.warn("Organ WebGPU unavailable",reason);
     orbit.dispose();
@@ -192,9 +224,8 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
     orbit=controlsFor();
     const gl=new T.WebGLRenderer({canvas,antialias:true});
     gl.toneMapping=T.AgXToneMapping;
-    renderer=gl;
+    configure(gl);
     label.textContent="WebGL 2 fallback";
-    resize();home(view);
   }
   try {
     if(!device)throw Error("No WebGPU");
@@ -205,7 +236,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       autoIbl:"none",agxLook:"punchy",maxDraws:144,idleRefine:true,idleMaxSamples:12,
     });
     const r = new Render({canvas,antialias:true});
-    await r.init();renderer=r;resize();home();
+    await r.init();configure(r);
     await r.renderAsync(scene,camera);
     label.textContent="FrankenThreeD · WebGPU";
     r.onDeviceLost=info=>{if(renderer===r)fallback(info.message);};
@@ -214,9 +245,9 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
   monitor.observe(canvas.parentElement!);
   let last=-1;
   function draw(t:number,reading:(i:number,col:number)=>number,field:boolean,pinned:number,
-                selected:number,keysView:boolean,row:number,mic:string,active:Take,moment?:Moment) {
+                selected:number,lens:Lens,row:number,mic:string,active:Take,moment?:Moment) {
     if(busy){missed=true;return;}
-    const lens=moment?.lens??(keysView?"keys":"organ");
+    const keysView=lens==="keys",supply=lens==="wind";
     if(currentLens!==lens){
       currentLens=lens;
       home(moment?7:keysView?6:0);
@@ -248,19 +279,40 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       });
       const best=[-1,-1,-1], power=[0,0,0];
       pipes.forEach((_,i)=>{
-        const k=take.keys[i]!, amp=reading(i,7),d=divisions[i]!;
+        const k=take.keys[i]!, amp=supply?1000*reading(i,2):reading(i,7),d=divisions[i]!;
         const events=live[i];
         if(events&&downAt(events,t*take.rate))keyboard.add(k);
-        illuminate(i,ink[d]!,(field?0:Math.min(1.9,amp/74))+(pinned===i?.48:0));
+        illuminate(i,ink[d]!,(supply?Math.min(1.9,amp*2):field?0:Math.min(1.9,amp/74))+(pinned===i?.48:0));
         if(Math.floor(+k/384)===(row===2&&d!==0?0:row)&&amp>power[d]!){power[d]=amp;best[d]=i;}
       });
       upload();
       keys.forEach(k=>k.press(keyboard.has(k.key)));
-      if(field&&!keysView)pressures(reading);
+      if(field&&!keysView&&!supply)pressures(reading);
       pen.globalAlpha=1;
       pen.scale(overlay.width/w,overlay.height/h);
       if(!keysView){
-        if(!field){
+        if(supply){
+          // Schematic key-to-mouth connections. Both endpoints belong to
+          // the assembly. Only the solved wind demand sets ribbon width.
+          pen.save();
+          pipes.forEach(({x,y,z,r},i)=>{
+            const q=1000*reading(i,2),from=origins[i];
+            if(!from||q<=0)return;
+            point.copy(from).project(camera);
+            if(Math.abs(point.z)>1)return;
+            const a=w*(1+point.x)/2,b=h*(1-point.y)/2;
+            point.set(x,y,z+r).project(camera);
+            if(Math.abs(point.z)>1)return;
+            const u=w*(1+point.x)/2,v=h*(1-point.y)/2;
+            pen.strokeStyle=pen.fillStyle=colours[divisions[i]!]!;
+            pen.beginPath();pen.moveTo(a,b);
+            pen.bezierCurveTo(a,b+(v-b)*.7,u,b+(v-b)*.3,u,v);
+            pen.lineWidth=.75+q*4;pen.globalAlpha=.81;pen.stroke();
+            pen.globalAlpha=1;
+            pen.beginPath();pen.arc(u,v,2+q*2,0,2*Math.PI);pen.fill();
+          });
+          pen.restore();
+        }else if(!field){
           // Project a halo on the speaking mouths. Area and intensity
           // follow the recorded bore pressure, including its decay.
           pipes.forEach(({x,y,z,r},i)=>{
@@ -281,10 +333,11 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
         const drawTag=(i:number,d:number,y:number,right:boolean)=>{
           if(i<0)return;
           const {x,z,l,r,y:base}=pipes[i]!;
-          point.set(x,base+l*.37,z+r).project(camera);
+          point.set(x,view<0?base:base+l*.37,z+r).project(camera);
           const k=take.keys[i]!;
           const label=(pinned===i?"Pinned ":["Right ","Left ","Pedal "][d]!)+stops[Math.floor(+k/128)]!+" · "+pitch(k);
-          leader(pen,point,right?w-12:12,y,label,Math.round(reading(i,7))+" Pa RMS",colours[d]!,right);
+          const detail=supply?(1000*reading(i,2)).toFixed(2)+" L/s":Math.round(reading(i,7))+" Pa RMS";
+          leader(pen,point,right?w-12:12,y,label,detail,colours[d]!,right);
         };
         if(pinned>=0||view!==0)drawTag(selected,Math.floor(+take.keys[selected]!/128)%3,h*.22,false);
         else if(w>525){
@@ -334,5 +387,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Take, label:HTMLEleme
       });
     } else {renderer.render(scene,camera);present();}
   }
-  return {draw,home,zoom,reset(){home(view);},refresh(){dirty=true;wake();}};
+  return {draw,home,zoom,reset(){home(view);},refresh(){dirty=true;wake();},
+    framePipe(i:number){home(-1-i);},
+    follow(i:number){if(view<0)home(i<0?0:-1-i);}};
 }

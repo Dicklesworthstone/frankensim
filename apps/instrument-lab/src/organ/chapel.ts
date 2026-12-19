@@ -4,8 +4,8 @@ import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 // Stage dressing, outside the acoustic geometry. The arches and lights
 // live behind the organ. A painted lancet repeats in the clerestory.
 export function chapel(group:T.Group) {
-  const dark=new T.MeshStandardMaterial({color:0x1c2020,roughness:.7});
-  const bronze=new T.MeshStandardMaterial({color:0x796440,metalness:.53});
+  const dark=new T.MeshStandardMaterial({color:0x070e17,roughness:.97,envMapIntensity:.08});
+  const bronze=new T.MeshStandardMaterial({color:0x392e20,metalness:.53,envMapIntensity:.25});
   const canvas=document.createElement("canvas");
   canvas.width=512;canvas.height=2048;
   const g=canvas.getContext("2d")!;
@@ -34,16 +34,18 @@ export function chapel(group:T.Group) {
   }
   g.restore();
   const tex=new T.CanvasTexture(canvas);tex.colorSpace=T.SRGBColorSpace;
-  const stained=new T.MeshStandardMaterial({color:0x020509,emissive:0x7aa9ff,emissiveMap:tex,emissiveIntensity:.19});
+  const stained=new T.MeshStandardMaterial({color:0x010205,emissive:0x96bbee,emissiveMap:tex,emissiveIntensity:.082,envMapIntensity:.08});
   const batch=new Map<T.Material,T.BufferGeometry[]>();
   function part(geo:T.BufferGeometry,mat:T.Material,x:number,y:number,z:number){
     const members=batch.get(mat)??[];
     members.push(geo.translate(x,y,z));batch.set(mat,members);
   }
-  part(new T.BoxGeometry(24,17,.2),dark,0,5,-2.93);
+  // Recess the glass between stone piers, clear of the reflecting tin.
+  const recess=new T.MeshBasicMaterial({color:0x06111c});
+  part(new T.BoxGeometry(24,17,.2),recess,0,5,-2.93);
   for(let i=-5;i<=5;i++){
     const x=i*2.12;
-    part(new T.PlaneGeometry(1.65,6.6),stained,x,3.65,-2.79);
+    if(i%2!==0)part(new T.PlaneGeometry(1.42,6.6),stained,x,3.65,-2.79);
     for(const s of [-1,1]) {
       part(new T.CylinderGeometry(.102,.164,7,16),dark,x+s*.98,3.5,-2.43);
       part(new T.CylinderGeometry(.019,.025,7,12),bronze,x+s*.93,3.5,-2.31);
@@ -53,12 +55,15 @@ export function chapel(group:T.Group) {
     }
   }
   // Broad, quiet foreground with the shadow of the projecting gallery.
-  const mat=new T.MeshStandardMaterial({color:0x331e18,roughness:.48});
-  part(new T.BoxGeometry(24,.22,26),mat,0,-.129,2);
-  const floor=new T.MeshStandardMaterial({color:0x100c0c});
-  for(let i=-8;i<9;i++) part(new T.BoxGeometry(.006,.003,18),floor,i*.57,-.018,3);
+  const mat=new T.MeshStandardMaterial({color:0x1f1412,roughness:.72,envMapIntensity:.16});
+  const floor=new T.MeshStandardMaterial({color:0x090809,roughness:.84,envMapIntensity:.14});
+  part(new T.BoxGeometry(24,.21,26),floor,0,-.132,2);
+  for(let i=-21;i<=21;i++)part(new T.BoxGeometry(.562,.025,26),mat,i*.57,-.031,2);
   part(new T.BoxGeometry(8.57,.105,1.85),floor,0,.012,.25);
   part(new T.BoxGeometry(8.58,.016,.048),bronze,0,.024,1.194);
-  for(const [surface,geometries] of batch)
-    group.add(new T.Mesh(mergeGeometries(geometries),surface));
+  for(const [surface,geometries] of batch){
+    const mesh=new T.Mesh(mergeGeometries(geometries),surface);
+    mesh.receiveShadow=surface!==stained;
+    group.add(mesh);
+  }
 }

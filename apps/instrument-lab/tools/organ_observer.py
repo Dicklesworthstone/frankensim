@@ -148,6 +148,13 @@ def encode(dest, signal):
     return hashlib.sha256(dest.read_bytes()).hexdigest()
 
 
+def pipe_order(run):
+    # Start the longest sheet jobs first. Both streaming and standalone
+    # exports must sum in exactly this order. Field indices stay in score order.
+    keys = list(run["bank"])
+    return sorted(keys, key=lambda k:-run["bank"][k][0][-1]) if run.get("sheet") else keys
+
+
 def export(folder, dest, rooms, read_ports=ports, pending_run=None):
     if rooms != ["chamber","nave"]:
         raise ValueError("Supply both listening rooms in order: chamber nave")
@@ -184,9 +191,7 @@ def export(folder, dest, rooms, read_ports=ports, pending_run=None):
     run["bars"] = [frame(tick) for tick in range(0,234*384,4*384)]
     count = run["count"]
     keys = list(run["bank"])
-    # The sheet bank is produced longest jobs first. Sum in that fixed
-    # order even in a standalone replay. Field indices stay in score order.
-    order = sorted(keys, key=lambda k:-run["bank"][k][0][-1]) if sheet else keys
+    order = pipe_order(run)
     digest = hashlib.sha256(json.dumps([run,ROOMS,FULL_SCALE_PA,"ORTF .17 110 2.8 2.38"],sort_keys=True).encode())
     fields = np.empty((len(keys), count//480, 34), dtype="<f4")
     combined = np.zeros((len(rooms)+1, count))

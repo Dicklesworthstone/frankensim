@@ -116,6 +116,11 @@ header label{min-width:0}
   padding:6px;border-radius:14px 14px 0 0}
 #lenses button{flex:1;background:transparent;border-color:transparent;padding:10px 4px;font-size:13px;white-space:nowrap}
 #lenses button[aria-pressed=true]{background:#3c3026;border-color:#986736;color:#ffd490}
+#supply{border-top:1px solid var(--edge);margin-top:10px;padding-top:12px}
+#supply .cap{letter-spacing:.03em;text-transform:none}
+#demand{font-size:15px;color:var(--ivory)}
+#shares{display:flex;height:6px;margin:9px 0;border-radius:2px;overflow:hidden}
+#leadIn{margin-top:10px;width:100%;font-size:12px;color:var(--gold)}
 .gallery{border-radius:0;background:#101c25}
 article{min-height:clamp(490px,54vh,710px);isolation:isolate}
 .legend,.topline,#pin,.zoom{z-index:2}
@@ -153,6 +158,7 @@ dl{margin:9px 0}
 .readings{border:1px solid var(--edge);border-radius:13px;padding:15px 18px;background:#0d1922}
 #response{padding:13px 18px;background:#101c25;border:1px solid var(--edge);border-top:0}
 #response p{font:12px/1.45 Inter;color:#b2c5cb;margin:8px 0 0}
+#startGaps{display:block;font:13px/1.5 Jet;letter-spacing:0;color:#ffe0ae;margin:4px 0}
 #response .read-head{flex-wrap:wrap;gap:6px}
 .pair{display:grid;grid-template-columns:auto 1fr;gap:14px;align-items:center}
 #arrivals{display:grid;gap:5px}
@@ -227,13 +233,13 @@ article:has(#organ[aria-busy=true])::after{content:"Preparing view…";position:
  .jumps{display:flex;align-items:center;justify-content:space-between;width:100%}
  .jumps button,#again{font-size:11px;padding:8px 3px}
  header select{max-width:100%;width:100%;font-size:11px}
- #lenses{display:grid;grid-template-columns:repeat(4,1fr);gap:2px}
- #lenses button:nth-child(4){grid-column:4}
- #lenses button:last-child{grid-column:4}
+ #lenses{display:grid;grid-template-columns:repeat(3,1fr);gap:2px}
  #lenses button{font-size:11px;padding:9px 3px;white-space:normal}
  article{height:85vw;min-height:280px;border-radius:0}
  .legend span{font-size:9px}
- #pin{bottom:39px;padding:4px}
+ #pin{bottom:39px;padding:4px;max-width:96%;width:max-content;flex-wrap:wrap;justify-content:center;gap:4px}
+ #pin button{font-size:10px;padding:5px 4px}
+ #response .axis{flex-wrap:wrap;gap:6px}
  .zoom{right:6px;bottom:36px}
  .zoom button{height:26px;width:26px;padding:1px;font-size:14px}
  .lesson{order:2;font-size:12px;flex-wrap:wrap;gap:8px;padding:12px}
@@ -292,6 +298,9 @@ main:has(#alloy:not([hidden])) header{margin-bottom:10px}
 #alloy p{margin:6px 0;font:inherit;color:inherit}
 #shell{color:#ffda82;background:#291c0d;border-color:#916e3f}
 .deck{grid-template-columns:auto minmax(0,1fr) auto}
+main:not(.recital) .deck{order:0;border:1px solid var(--edge);border-radius:14px 14px 0 0}
+main:not(.recital) #lenses{border-radius:0;border-top:0}
+main:not(.recital) .lesson{border-radius:0 0 14px 14px}
 .measures{display:flex;gap:5px;align-items:center}
 .measures button{padding:4px 10px;font:20px Jet}
 #bars{font:12px Jet;letter-spacing:0;margin:0;padding:8px;color:var(--gold)}

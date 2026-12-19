@@ -6,7 +6,7 @@ import json
 
 import numpy as np
 
-from organ import RATE, hz, peak, ports, run, score, stock
+from organ import RATE, frame, hz, peak, ports, run, score, span_rms, stock
 from organ_observer import export, layout, propagation
 
 
@@ -30,7 +30,7 @@ def direct_pitch(ports, card, position):
     return peak(pressure[round(.048*fs):-round(.004*fs)],fs)
 
 
-def check_performance(folder, meta, dest=None, pending_run=None):
+def check_performance(folder, meta, dest=None, pending_run=None, read_ports=ports):
     positions = layout(meta["bank"])
     events = score()
     assert meta["events"] == {str(k): v for k,v in events.items()}
@@ -39,7 +39,7 @@ def check_performance(folder, meta, dest=None, pending_run=None):
     # For a full export check the same uncompressed traces, once, before
     # any receiver calculation. Each bank is tens of GB even compressed.
     def checked(root,k,card,count):
-        stream = ports(root,k,card,count)
+        stream = read_ports(root,k,card,count)
         i = int(k)
         e, sub = events[i], card[-1]
         target = hz(i)*math.sqrt(meta["kelvin"]/293.15)
@@ -83,10 +83,40 @@ def resonance(card, stopped):
     return k*math.sqrt(1.4*287.05*card[9])/(2*math.pi)
 
 
+def check_player_and_span(bank):
+    events = score()
+    assert frame(84*384) == round(63.94*RATE)
+    # The same rising third begins the lower subject and the upper
+    # answer in bar 22. Their gaps differ even after removing tempo.
+    def gap(key, tick):
+        on = frame(tick)
+        off = events[key][events[key].index(on)+1]
+        return 1 - (off-on)/(frame(tick+192)-on)
+    assert abs(gap(191, 0) - .235) < 1e-4
+    assert abs(gap(70, 84*384) - .195) < 1e-4
+    assert [events[k][-1] for k in (295,195,75)] == [
+        round(s*RATE) for s in (177.06125,177.1275,177.26)]
+    for key, strokes in events.items():
+        assert strokes == events[key%384]
+        assert all(a < b for a,b in zip(strokes,strokes[1:]))
+    # G0/G3. Integrate the covariance independently across pairs of strips.
+    # A narrow slit span is coherent. Two wider spans lose coherence.
+    assert abs(span_rms(1e-10,.0004,.007) - 1) < 1e-14
+    for key in ("191","307","575"):
+        card = bank[key][0]
+        width, slit, reach = card[2:5]
+        b = .45*slit + .08748866*reach
+        x = np.arange(512)*width/512
+        variance = np.mean(1/np.cosh((x[:,None]-x)/b)**2)
+        assert abs(card[10]**2 - variance) < 1e-6
+        assert 0 < span_rms(2*width,slit,reach) < card[10] < 1
+
+
 def check_duct(binary, root, meta):
     # G1 / G3. Independent open-pipe length law, then the same pipe in
     # cold air. Keep the mouth and all key events identical.
     root.mkdir()
+    check_player_and_span(meta["bank"])
     card = meta["bank"]["191"][0].copy()
     card[9] = 293.15
     def trial(label, c, strokes=(0,RATE-1), metal="rigid"):
@@ -94,6 +124,14 @@ def check_duct(binary, root, meta):
         return np.fromfile(path,"<f4").reshape(-1,3)
     x = trial("base",card)
     assert x.tobytes() == trial("repeat",card).tobytes()  # G5
+    captured = run(binary,root/"stream",191,card,RATE,(0,RATE-1),[0,4800],stream=True)
+    assert x.tobytes() == captured.tobytes()
+    coherent = card.copy()
+    coherent[10] = 1.
+    reference = trial("coherent",coherent)
+    # The pressure fluctuation moves the plug and travels to the far end.
+    # A change to only the directly radiated edge term would fail here.
+    assert all(not np.array_equal(x[:,i],reference[:,i]) for i in range(3))
     assert not trial("idle",card,(RATE,RATE+1)).any()
     try:
         peak(np.zeros(RATE),RATE)

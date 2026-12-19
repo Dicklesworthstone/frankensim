@@ -100,3 +100,54 @@ export async function performanceData(id:string,init:(t:Take)=>void,signal:Abort
   };
 }
 export type Episode=Awaited<ReturnType<Awaited<ReturnType<typeof performanceData>>["episode"]>>;
+
+type Data=Awaited<ReturnType<typeof performanceData>>;
+const draws=new WeakMap<Data,ReturnType<typeof measureWind>>();
+export function wind(data:Data){
+  let saved=draws.get(data);
+  if(!saved){saved=measureWind(data);draws.set(data,saved);}
+  return saved;
+}
+
+function measureWind({take,read}:Data){
+  // Frame zero is rest. The first overview sample is the END of the
+  // first 10 ms. Sum supply flow, not the oscillating aperture velocity.
+  const count=take.count/480+1;
+  const voices=Array.from({length:3},()=>new Float64Array(count));
+  const total=new Float64Array(count),watts=new Float64Array(count);
+  const held:number[][]=[],entrances:number[][]=[];
+  take.keys.forEach((key,i)=>{
+    const d=Math.floor(+key/128)%3;
+    const line=voices[d]!;
+    for(let k=1;k<count;k++){
+      const q=read(i,2,k-1);
+      if(!q)continue;
+      line[k]!+=1000*q;
+      total[k]!+=1000*q;
+      watts[k]!+=q*read(i,0,k-1);
+    }
+    if(+key>=384)return;
+    const notes=take.events[key]!;
+    for(let j=0;j<notes.length;j+=2){
+      const k=Math.floor(notes[j]!/480);
+      (entrances[k]??=[]).push(i);
+      // A second division must hold through the entire comparison.
+      for(let f=k+1;f*480+2400<=notes[j+1]!;f++)(held[f]??=[]).push(d);
+    }
+  });
+  let start=-1,pipe=-1,rise=0;
+  entrances.forEach((ids,k)=>{
+    const delta=total[k+5]!-total[k]!;
+    if(delta<=rise)return;
+    // When a foot and finger arrive together, follow the division that
+    // actually adds the most wind, independent of the pipe ordering.
+    const increase=(i:number)=>{
+      const row=voices[Math.floor(+take.keys[i]!/128)]!;
+      return row[k+5]!-row[k]!;
+    };
+    const i=ids.filter(i=>held[k]?.some(d=>d!==Math.floor(+take.keys[i]!/128)))
+      .sort((a,b)=>increase(b)-increase(a))[0];
+    if(i!==undefined){start=k;pipe=i;rise=delta;}
+  });
+  return {voices,total,watts,start,pipe,rise};
+}

@@ -1,4 +1,4 @@
-import type {performanceData} from "./take";
+import {wind,type performanceData} from "./take";
 import {bankOf, names, pitch, type Moment} from "./study";
 
 type Data=Awaited<ReturnType<typeof performanceData>>;
@@ -16,7 +16,7 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     out.style.color=colour;
     let lo=new Float64Array(0),hi=new Float64Array(0);
     return (title:string,unit:string,sample:Sample,start:number,end:number,point:number,
-            onClick:(f:number)=>void,zero=false)=>{
+            onClick:(f:number)=>void,zero=false,sharedScale?:number,tint=colour)=>{
       const w=canvas.clientWidth,h=canvas.clientHeight;
       if(!w||!h)return;
       if(canvas.width!==2*w||canvas.height!==2*h){canvas.width=w*2;canvas.height=h*2;}
@@ -27,13 +27,14 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       };
       const count=end-start;
       const val=sample(point);
+      out.style.color=tint;
       out.textContent=digits(val)+" "+unit;
       if(label.textContent!==title){
         label.textContent=title;
         canvas.setAttribute("aria-label",title+" history in "+unit);
       }
       // Preserve both extrema when a pixel spans many acoustic samples.
-      let scale=1e-7;
+      let scale=sharedScale??1e-7;
       if(lo.length!==w){lo=new Float64Array(w);hi=new Float64Array(w);}
       for(let i=0;i<w;i++){
         const a=Math.floor(i*count/w),b=Math.max(a+1,Math.floor((i+1)*count/w));
@@ -50,7 +51,7 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       ink.fillStyle="#85b1ce25";
       ink.fillRect(0,axis,w,1);
       for(let i=1;i<8;i++)ink.fillRect(w*i/8,4,.8,h-7);
-      ink.strokeStyle=colour;ink.lineWidth=1.3;
+      ink.strokeStyle=tint;ink.lineWidth=1.3;
       ink.beginPath();
       for(let j=0;j<w;j++){
         ink.lineTo(j,axis-amp*lo[j]!/scale);
@@ -73,19 +74,28 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     visible=!!entry?.isIntersecting;previous="";wake();
   },{rootMargin:"100px"}).observe(el("traceHead").parentElement!);
   let source:WeakRef<AudioBuffer>|undefined;
-  return (data:Data,seconds:number,i:number,buffer:AudioBuffer,advancing:boolean,m?:Moment)=>{
+  return (data:Data,seconds:number,i:number,buffer:AudioBuffer,advancing:boolean,supply:boolean,m?:Moment)=>{
     // Skip offscreen animation, but keep the paused plots and their
     // accessible outputs on the same sample as the inspector.
     if(!visible&&advancing)return;
     const index=Math.floor(seconds*100+1e-9);
-    const stamp=[i,m?.lens,m?.layer,m?.frame??index].join("-");
+    const stamp=[i,supply,m?.lens,m?.layer,m?.frame??index].join("-");
     const changed=source?.deref()!==buffer;
     if(stamp===previous&&!changed)return;
     if(changed)source=new WeakRef(buffer);
     previous=stamp;
     const key=data.take.keys[i]!;
     el("traceHead").textContent=names[bankOf(key)]+" · "+pitch(key);
-    if(m){
+    if(supply){
+      const {voices}=wind(data);
+      const start=Math.max(0,Math.min(data.take.count/480-200,index-140));
+      const max=Math.max(...voices.map(row=>Math.max(...row.subarray(start,start+200))));
+      el("traceHead").textContent="Wind across the instrument";
+      el("period").textContent="2 s · 100 Hz";
+      voices.forEach((row,d)=>graphs[d]!(["Right hand","Left hand","Pedal"][d]!,"L/s",
+        k=>row[k]!,start,start+200,index,k=>jump(k/100),true,max,tones[(d+2)%3]!));
+      el("readHelp").textContent="Each part sums the jets of all its ranks on the same scale. Power at the feet is pressure times flow, summed over the pipes. These readings use the rounded 10 ms probes, even when listening to one stop. Tap a trace to seek.";
+    }else if(m){
       const {episode:ep,frame,lens}=m;
       const col=(j:number,mult=1)=>(f:number)=>ep.at(f,j)*mult;
       const span=Math.min(ep.b-ep.a,1152);
@@ -94,7 +104,14 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
         graphs[j]!(label,unit,sample,a,a+span,frame,shift);
       el("period").textContent="24 ms · 48 kHz";
       let help="";
-      if(lens==="work") {
+      if(lens==="work"&&m.layer===4){
+        let limit=1e-7;
+        for(let f=a;f<a+span;f++)limit=Math.max(limit,Math.abs(ep.at(f,7))*1000,Math.abs(ep.at(f,11))*1000);
+        graphs[0]!("Dipole drive","mW",col(7,1000),a,a+span,frame,shift,false,limit);
+        graphs[1]!("Turbulent drive","mW",col(11,1000),a,a+span,frame,shift,false,limit);
+        draw(2,"Into the bore","mW",col(8,-1000));
+        help="The first two plots share a scale. Both forces act on the air at the mouth. The third plot has its own scale and shows what reaches the bore. The direct sound from the edge travels separately.";
+      }else if(lens==="work") {
         draw(0,"Dipole drive","mW",col(7,1000));
         draw(1,"Into the bore","mW",col(8,-1000));
         draw(2,"Vortex dissipation","mW",col(9,-1000));

@@ -2,7 +2,7 @@ import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type {Episode} from "./take";
 
-export type Lens = "organ"|"keys"|"jet"|"bore"|"work"|"air"|"spectrum";
+export type Lens = "organ"|"keys"|"wind"|"jet"|"bore"|"work"|"air"|"spectrum";
 export type Moment={lens:Lens;episode:Episode;frame:number;companion?:Episode;layer:number};
 export const note=(n:number)=>["C","D♭","D","E♭","E","F","F♯","G","A♭","A","B♭","B"][n%12]!+(Math.floor(n/12)-1);
 export const stops=["8′","8′","8′","2′","2′","4′","1⅓′"];
@@ -266,11 +266,13 @@ export function microscope(world:T.Group) {
       const w=c.canvas.clientWidth,h=c.canvas.clientHeight;
       // Power delivered TO the bore has the opposite sign to the duct
       // force acting on the mouth plug.
-      const stride=[1,5,12,12][layer]!,window=96*stride;
+      const turbulent=layer===4;
+      const stride=[1,5,12,12,1][layer]!,window=96*stride;
       let peak=1e-10;
       for(let i=0;i<96;i++){
         let v=0;
-        for(let j=0;j<stride;j++)v-=ep.at(frame-i*stride-j,8);
+        if(turbulent)v=ep.at(frame-i,11);
+        else for(let j=0;j<stride;j++)v-=ep.at(frame-i*stride-j,8);
         values[i]=v/stride;peak=Math.max(peak,Math.abs(v/stride));
       }
       const n=frame-ep.a+1;
@@ -288,6 +290,17 @@ export function microscope(world:T.Group) {
       ring.updateMatrixWorld();
       const centre=V(0,.15,.13).project(cam);
       const x=w*(centre.x+1)/2,y=h*(1-centre.y)/2;
+      if(turbulent){
+        const power=values[0]!;
+        const card=ep.take.bank[ep.key]![0];
+        c.save();c.textAlign="center";c.fillStyle=power>=0?pos:neg;
+        c.font="600 13px system-ui";c.fillText("Turbulence",x,y-7);
+        c.font="600 16px ui-monospace,monospace";c.fillText(watt(power),x,y+16);c.restore();
+        leader(c,V(-.66,.69,.1).project(cam),12,h*.17,"Jet drive",watt(ep.at(frame,7)),mint);
+        leader(c,V(.79,-.29,.1).project(cam),w-12,h*.67,"Into bore",watt(-ep.at(frame,8)),pos,true);
+        leader(c,V(-.48,-.54,.1).project(cam),12,h*.71,"Lip RMS",(100*card[10]).toFixed(1)+"% of local",neg);
+        return;
+      }
       if(layer===3){
         // Keep the history in the face of the dial, even when the camera
         // orbits. The colour comes from plug work, independent of the two

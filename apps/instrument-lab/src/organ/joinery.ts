@@ -112,13 +112,19 @@ export function buildCase(scene:T.Group,take:Take) {
     box(walnut,x,y,z,w,h,.16);
     box(oak,x,y,z+.085,w-.076,h-.076,.026);
     box(ebony,x,y,z+.102,w-.125,h-.125,.018);
-    box(blue,x,y,z+.115,w-.158,h-.158,.025);
-    const r=Math.min(w,h)*.31;
-    for(let j=0;j<8;j++){
-      const a=j*tau/8;
-      bead(gold,x+r*.54*Math.cos(a),y+r*.54*Math.sin(a),z+.136,r*.103,r*.44,a-Math.PI/2);
+    // Raised walnut field with a bevel, narrow fillet and bookmatched carving.
+    const a=w/2-.105,b=h/2-.105;
+    const frame=new T.Shape();
+    frame.moveTo(-a,-b);frame.lineTo(a,-b);frame.lineTo(a,b);frame.lineTo(-a,b);frame.closePath();
+    place(walnut,new T.ExtrudeGeometry(frame,{depth:.012,bevelSize:.024,
+      bevelThickness:.019,bevelSegments:3}),x,y,z+.123);
+    for(const s of [-1,1]){
+      box(shade,x+s*a,y,z+.153,.012,2*b,.012);
+      box(shade,x,y+s*b,z+.153,2*a,.012,.012);
+      const reach=Math.min(a,b);
+      scroll(x+s*.014,y+b*.55,z+.16,reach*.83,s);
+      scroll(x+s*(a-.024),y-b*.57,z+.16,reach*.64,-s);
     }
-    bead(glint,x,y,z+.152,r*.18);
   }
   function column(x:number,base:number,top:number,z:number) {
     const h=top-base;
@@ -225,8 +231,14 @@ export function buildCase(scene:T.Group,take:Take) {
     const patina=new T.Shape();
     patina.moveTo(-w/2,0);patina.lineTo(-w/2,r*.62);patina.lineTo(0,r*1.31);
     patina.lineTo(w/2,r*.62);patina.lineTo(w/2,0);patina.closePath();
+    // The cut-up bridges a chord of the cylinder. Fold the two ears back
+    // to the edges of that chord so the mouth has depth even in profile.
+    const chord=r*Math.cos(arc);
     place(lead,new T.ExtrudeGeometry(patina,{depth:.05*r,bevelEnabled:false}),x,y+cut/2,z+r);
     box(lip,x,y+cut/2,z+r*1.043,w,.07*r,.12*r);
+    for(const side of [-1,1])
+      box(lead,x+side*w/2,y,z+(r+chord)/2,wall,cut+.14*r,r-chord+wall);
+    box(lead,x,y-cut/2,z+(r+chord)/2,w,wall,r-chord);
     bar(shade,x,footBase,z,r*.5,.055,r*.32);
     return {x,y,z,l,r,position:new T.Vector3(x,y,z)};
   });

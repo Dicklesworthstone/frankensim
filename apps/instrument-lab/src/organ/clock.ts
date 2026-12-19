@@ -25,6 +25,7 @@ export const inMotion=()=>moving;
 let previousLayer=-1;
 
 export const lessons:Record<Lens,[string,string,string]>={
+  wind:["What happens when another voice enters?","Each ribbon links a key to a pipe. Width follows the air drawn through its slit. Find the largest rise over 50 ms while another part holds a key, then step back 10 ms at a time. Each foot has an independent pressure supply.","Find the biggest draw"],
   spectrum:["What makes the high line sparkle?","Each vertical grid line doubles the frequency. Compare 8′ and 2′ at the same note. Brighter marks below trace the stronger peaks over three seconds. Tap a row to go back.","Isolate 2′"],
   organ:["What gives the two hands different colours?","Both hands draw 8′ and 2′ stops. A little pipe called the Larigot adds a fifth above the right hand’s 2′. Listen for it when the right hand enters at 0:06.","Take out the Larigot and 4′"],
   keys:["Who plays the bass?","The upper row follows the right hand, the lower row the left. The feet play a third melody. Tap a stop knob to isolate its row of pipes, then tap again for all seven.","Isolate the pedal"],
@@ -73,30 +74,48 @@ export function reversal(){
   }
 }
 const rises=el("rises") as HTMLCanvasElement;
+let jetStarts=false;
+for(const id of ["jetStarts","boreStarts"]){
+  el(id).onclick=()=>{
+    jetStarts=id==="jetStarts";
+    if(active?.companion)compareAttack(active.episode,active.companion);
+  };
+}
 new ResizeObserver(()=>{
   if(active?.companion&&rises.clientWidth&&rises.width!==2*rises.clientWidth)
     compareAttack(active.episode,active.companion);
 }).observe(rises);
 function compareAttack(ep:Episode,other:Episode){
   const {a,b}=ep;
+  el("jetStarts").setAttribute("aria-pressed",String(jetStarts));
+  el("boreStarts").setAttribute("aria-pressed",String(!jetStarts));
+  const quantity=jetStarts?"Jet flow · L/s":"Mid-bore · 10 ms RMS · Pa";
+  el("quantity").textContent=quantity;
+  rises.setAttribute("aria-label",quantity+" for both pipes. Tap to inspect a sample.");
   const e=ep.take.events[ep.key]!;
   const j=e.findIndex((t,i)=>!(i%2)&&Math.max(0,t-480)===a);
   if(j<0||other.a!==a||other.b!==b)throw Error("Attack clocks disagree");
   const on=e[j]!,lift=Math.min(b,e[j+1]!);
   const curves=[ep,other].map((p,i)=>{
-    const curve=new Float64Array(b-a);
-    let energy=0,peak=0;
+    const flow=new Float64Array(b-a),pressure=new Float64Array(b-a);
+    let energy=0;
     for(let f=a;f<b;f++){
       energy+=p.at(f,21)**2-p.at(f-480,21)**2;
-      const rms=Math.sqrt(Math.max(0,energy)/480);
-      curve[f-a]=rms;
-      if(f>=on&&f<lift)peak=Math.max(peak,rms);
+      flow[f-a]=1000*p.at(f,2);
+      pressure[f-a]=Math.sqrt(Math.max(0,energy)/480);
     }
-    const f=curve.findIndex((v,k)=>k+a>=on&&k+a<lift&&v>=peak/2)+a;
+    function half(signal:Float64Array){
+      const held=signal.subarray(on-a,lift-a);
+      const peak=Math.max(...held);
+      return on+held.findIndex(v=>v>=peak/2);
+    }
+    const jet=half(flow),bore=half(pressure);
     const colour=i?"#6cdcec":"#ffca70";
     const label=stops[bankOf(p.key)]!;
-    return {curve,peak,f,colour,label};
+    return {curve:jetStarts?flow:pressure,f:jetStarts?jet:bore,jet,bore,colour,label};
   });
+  const gap=(field:"jet"|"bore")=>(Math.abs(curves[0]![field]-curves[1]![field])/48).toFixed(2);
+  el("startGaps").textContent="Half-flow gap "+gap("jet")+" ms · Half-pressure gap "+gap("bore")+" ms";
   const [early,late]=curves.slice().sort((x,y)=>x.f-y.f);
   const scale=Math.max(...curves.map(c=>Math.max(...c.curve)),1e-10);
   el("response").hidden=false;
@@ -116,7 +135,7 @@ function compareAttack(ep:Episode,other:Episode){
   g.font="20px Jet";g.fillStyle="#acc6d1";
   g.fillText("Key down",x(on)+5,22);
   if(w>760)g.fillText("Lift",x(lift)+5,22);
-  g.textAlign="right";g.fillText(scale.toFixed(1)+" Pa",w-10,22);
+  g.textAlign="right";g.fillText(jetStarts?scale.toFixed(3)+" L/s":scale.toFixed(1)+" Pa",w-10,22);
   for(const time of [on,lift])g.fillRect(x(time),0,2,h);
   for(const {curve,colour,f} of curves){
     g.beginPath();g.lineWidth=3;g.strokeStyle=colour;
@@ -158,9 +177,9 @@ export function paintStrip(){
   const {a,b}=episode;
   const w=trace.width=600,h=trace.height=135;
   let peak=1e-10;
-  const col=lens==="work"?8:lens==="bore"&&layer===3&&episode.take.sheet?79:3;
-  el("traceLabel").textContent=col===8?"Into bore · W":col===79?"Mid-wall · nm":"Mouth flow · L/s";
-  trace.setAttribute("aria-label",col===8?"Power into the bore":col===79?
+  const col=lens==="work"?(layer===4?11:8):lens==="bore"&&layer===3&&episode.take.sheet?79:3;
+  el("traceLabel").textContent=col===11?"Turbulence · W":col===8?"Into bore · W":col===79?"Mid-wall · nm":"Mouth flow · L/s";
+  trace.setAttribute("aria-label",col===11?"Turbulent power on the plug":col===8?"Power into the bore":col===79?
     "Change of radius at mid-bore during this attack":"Mouth flow around this attack");
   for(let f=a;f<b;f++)peak=Math.max(peak,Math.abs(episode.at(f,col)));
   ctx.fillStyle="#081319";ctx.fillRect(0,0,w,h);
