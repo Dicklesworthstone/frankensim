@@ -9,6 +9,7 @@ import { defineConfig, type Plugin } from "vite";
 process.env.VITE_SITE_URL ??= "https://frankensim-struck.vercel.app/";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
+const hasHarpsichord = existsSync(resolve(here, "public/data/k208/index.json"));
 
 /** SHA-256 over every file under `dir` (relative path and bytes, in path order), first 12 hex digits. */
 function treeHash(dir: string): string {
@@ -99,6 +100,7 @@ function versionedLive(): Plugin {
 // are plain static files under public/live and never pass through the bundler.
 export default defineConfig({
   plugins: [versionedLive(), assetHashes()],
+  define: { "import.meta.env.VITE_HAS_HARPSICHORD": JSON.stringify(hasHarpsichord) },
   build: {
     target: "es2022",
     sourcemap: false,
@@ -110,6 +112,7 @@ export default defineConfig({
         clarinet: resolve(here, "clarinet.html"),
         tinWhistle: resolve(here, "tin-whistle.html"),
         cello: resolve(here, "cello.html"),
+        ...(hasHarpsichord ? { harpsichord: resolve(here, "harpsichord.html") } : {}),
       },
     },
   },

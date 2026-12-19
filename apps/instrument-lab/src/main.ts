@@ -43,6 +43,12 @@ const pianoP = json<PianoModel>(asset("data/piano-model.json"));
 
 // ------------------------------------------------------------------- navigation
 function initNav(): void {
+  if (import.meta.env.VITE_HAS_HARPSICHORD) {
+    const link = document.createElement("a");
+    link.href = "./harpsichord.html";
+    link.textContent = "Explore the harpsichord";
+    document.querySelector('.topnav a[href="./cello.html"]')?.after(link);
+  }
   const links = $$<HTMLAnchorElement>(".topnav a");
   const byId = new Map(links.map((a) => [a.getAttribute("href")!.slice(1), a]));
   const io = new IntersectionObserver((entries) => {

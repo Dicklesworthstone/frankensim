@@ -1,0 +1,780 @@
+---
+[package]
+edition = "2024"
+
+[dependencies]
+fs-modal = { path = "../crates/fs-modal" }
+fs-exec = { path = "../crates/fs-exec" }
+fs-alloc = { path = "../crates/fs-alloc" }
+
+[profile.release.package."*"]
+opt-level = 0
+[profile.release.package.fs-modal]
+opt-level = 3
+---
+#![forbid(unsafe_code)]
+//! Offline finite-pick performance. Read SI assembly and control tables,
+//! never audio. See data/instruments/phrases/k208.md.
+mod finite_pick;
+use finite_pick::Leaf;
+use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_modal::shared_pad::PadPoint;
+use fs_modal::time::{ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel};
+use std::{
+    env,
+    f64::consts::{PI, TAU},
+    fs,
+    io::{BufWriter, Write},
+};
+
+const RATE: usize = 48000;
+const DT: f64 = 1. / RATE as f64;
+
+#[derive(Clone, Copy, Default)]
+struct Stroke {
+    index: usize,
+    wire: usize,
+    on: usize,
+    off: usize,
+    rise: usize,
+}
+impl Stroke {
+    fn motion(self, t: usize) -> f64 {
+        let u = if t < self.off {
+            ((t - self.on) as f64 / self.rise as f64).min(1.)
+        } else {
+            (1. - (t - self.off) as f64 / 1440.).max(0.)
+        };
+        u * u * (3. - 2. * u)
+    }
+}
+
+struct Map {
+    qq: f64,
+    qv: f64,
+    vq: f64,
+    vv: f64,
+    bq: f64,
+    bv: f64,
+    w2: f64,
+    beta: f64,
+    shape: f64,
+}
+
+struct Span {
+    maps: Vec<Map>,
+    q: [Vec<f64>; 2],
+    v: [Vec<f64>; 2],
+    pad: PadPoint,
+    k_static: f64,
+    foot: usize,
+    stroke: Option<Stroke>,
+    passed: bool,
+    lift: f64,
+    work: f64,
+    clearance: f64,
+}
+impl Span {
+    fn new([x, l, d, mu, ei, t, pluck, clearance]: [f64; 8], p: &[f64; 25], grid: &Grid) -> Self {
+        let at = pluck / l;
+        assert!(at > 0. && at < 1. && t > 0. && mu > 0. && ei > 0.);
+        let mut modes = Vec::new();
+        let mut shapes = Vec::new();
+        let mut lift = at;
+        let mut beta = Vec::new();
+        let scale = (2. / (mu * l)).sqrt();
+        for i in 1..=512 {
+            let k = PI * i as f64 / l;
+            let w = k * ((t + ei * k * k) / mu).sqrt();
+            if w > TAU * p[1] {
+                break;
+            }
+            // Oscillating cylinder boundary layer (high Stokes number),
+            // plus loss acting on the bending fraction of stored energy.
+            let drag = PI * d * (2. * p[22] * p[24] * w).sqrt() / mu;
+            let zeta = 0.5 * (drag / w + p[21] * ei * k * k / (t + ei * k * k));
+            modes.push(ModalAcousticMode {
+                angular_frequency_rad_s: w,
+                damping_ratio: zeta,
+                pressure_per_modal_velocity: Default::default(),
+            });
+            let s = scale * (k * pluck).sin();
+            // Project the affine moving end x/L on the pinned basis.
+            let b = if i % 2 == 1 {
+                mu * scale / k
+            } else {
+                -mu * scale / k
+            };
+            lift -= b * s;
+            shapes.push(s);
+            beta.push(b);
+        }
+        let n = modes.len();
+        let model = ModalAcousticTimeModel::try_new(
+            RATE as u32,
+            modes,
+            ModalAcousticTimeBudget::audible_reference(),
+        )
+        .unwrap();
+        let maps = (0..n)
+            .map(|i| {
+                let (qq, qv, vq, vv, bq, bv) = model.probe_linear_map(i);
+                Map {
+                    qq,
+                    qv,
+                    vq,
+                    vv,
+                    bq,
+                    bv,
+                    w2: model.modes()[i].angular_frequency_rad_s.powi(2),
+                    beta: beta[i],
+                    shape: shapes[i],
+                }
+            })
+            .collect();
+        let mut pad = PadPoint {
+            norm_string: shapes.iter().map(|s| s * s).sum(),
+            shape: shapes,
+            lift: 0.,
+            norm: 0.,
+            coef: 0.,
+        };
+        pad.prepare(p[20], 0., DT);
+        let foot = grid.node(x, l);
+        assert!(grid.mass[foot] > 0. && grid.mass[foot - 1] > 0.);
+        Self {
+            maps,
+            q: [vec![0.; n], vec![0.; n]],
+            v: [vec![0.; n], vec![0.; n]],
+            pad,
+            k_static: t / l,
+            foot,
+            stroke: None,
+            passed: true,
+            lift,
+            work: 0.,
+            clearance,
+        }
+    }
+
+    fn position(&self, axis: usize, b: f64) -> f64 {
+        self.maps
+            .iter()
+            .zip(&self.q[axis])
+            .map(|(m, q)| m.shape * q)
+            .sum::<f64>()
+            + self.lift * b
+    }
+
+    // U = T b²/(2L) + sum w²(q - beta b)²/2, per polarisation.
+    // The derivative wrt b is applied back at the very same support.
+    fn step(&mut self, axis: usize, b: f64, force: f64, damped: bool) -> f64 {
+        let q = &mut self.q[axis];
+        let v = &mut self.v[axis];
+        if damped {
+            self.pad.apply::<f64>(v, &mut [], 0.);
+        }
+        let mut reaction = self.lift * force - self.k_static * b;
+        for ((m, q), v) in self.maps.iter().zip(q).zip(v) {
+            let f = m.w2 * m.beta * b + m.shape * force;
+            let next = m.qq * *q + m.qv * *v + m.bq * f;
+            *v = m.vq * *q + m.vv * *v + m.bv * f;
+            reaction += m.w2 * m.beta * (0.5 * (*q + next) - m.beta * b);
+            *q = next;
+        }
+        reaction
+    }
+
+    fn energy(&self, ends: [f64; 2]) -> f64 {
+        let mut e = 0.;
+        for (axis, b) in ends.into_iter().enumerate() {
+            e += self.k_static * b * b;
+            for ((m, &q), &v) in self.maps.iter().zip(&self.q[axis]).zip(&self.v[axis]) {
+                e += m.w2 * (q - m.beta * b).powi(2) + v * v;
+            }
+        }
+        0.5 * e
+    }
+}
+
+// A clamped orthotropic Kirchhoff sheet. Two zero ghost layers support
+// the symmetric fourth differences even along the curved edge.
+struct Grid {
+    nx: usize,
+    h: f64,
+    cells: Vec<usize>,
+    mass: Vec<f64>,
+    q: Vec<f64>,
+    v: Vec<f64>,
+    f: Vec<f64>,
+    integrated: Vec<f64>,
+    loss: Vec<f64>,
+    k: [f64; 3],
+    visc: [f64; 2],
+    impedance: f64,
+    relax: f64,
+    curvatures: Vec<[(usize, f64); 12]>,
+    beam_k: f64,
+}
+impl Grid {
+    fn node(&self, x: f64, y: f64) -> usize {
+        ((y / self.h).round() as usize + 2) * self.nx + (x / self.h).round() as usize + 2
+    }
+    fn new(wires: &[[f64; 8]], p: &[f64; 25], ei: f64) -> Self {
+        let h = p[0];
+        let nx = ((wires.last().unwrap()[0] + 3. * p[2]) / h).ceil() as usize + 5;
+        let ny = ((wires[0][1] + p[4]) / h).ceil() as usize + 5;
+        let n = nx * ny;
+        let mass = p[5] * p[7] * h * h;
+        let dl = p[8] * p[5].powi(3) / (12. * (1. - p[11] * p[11] * p[9]));
+        let dr = dl * p[9];
+        let dlr = dr * p[11] + 2. * p[10] * p[8] * p[5].powi(3) / 12.;
+        let k = [dr / (h * h), dl / (h * h), 2. * dlr / (h * h)];
+        assert!(
+            DT * DT * 16. * k.iter().sum::<f64>() / mass < 3.5,
+            "refine time step"
+        );
+        // eta * sqrt(D * areal mass) times negative velocity Laplacian:
+        // correct loss angle on either principal axis in the continuum.
+        let visc = [dr, dl].map(|d| p[12] * (d * mass).sqrt() / h);
+        // Local outgoing-air impedance, one relaxation matching a baffled
+        // equal-area piston at low ka (R/rho c ~ (ka)^2/2).
+        let mut g = Self {
+            nx,
+            h,
+            cells: vec![],
+            mass: vec![0.; n],
+            q: vec![0.; n],
+            v: vec![0.; n],
+            f: vec![0.; n],
+            integrated: vec![0.; n],
+            loss: vec![0.; n],
+            k,
+            visc,
+            impedance: p[22] * p[23] * h * h,
+            relax: (-(2. * PI).sqrt() * p[23] * DT / h).exp(),
+            beam_k: 0.,
+            curvatures: vec![],
+        };
+        for ix in 1..nx - 5 {
+            let x = ix as f64 * h;
+            let j = wires.partition_point(|w| w[0] < x).saturating_sub(1);
+            let tail = wires[j][1] + p[4];
+            for iy in 1..ny - 4 {
+                if iy as f64 * h > tail {
+                    break;
+                }
+                let i = nx * (iy + 2) + ix + 2;
+                g.mass[i] = mass;
+                g.cells.push(i);
+            }
+        }
+        for (j, w) in wires.iter().enumerate() {
+            let i = g.node(w[0], w[1]);
+            if j > 0 {
+                let last = wires[j - 1];
+                let m = 0.5 * p[6] * (w[1] - last[1]).hypot(w[0] - last[0]);
+                let a = g.node(last[0], last[1]);
+                g.mass[i] += m;
+                g.mass[a] += m;
+            }
+        }
+        // Bending energy of a bonded strip. Sample its centreline on
+        // equally spaced arc stations. Apply the transpose interpolation
+        // to spread the reactions. Linear displacement in arc length
+        // costs no energy. Curved beams neglect twist and axial strain.
+        let step: f64 = 0.044;
+        g.beam_k = ei / step.powi(3);
+        let mut samples = Vec::new();
+        let mut next = 0.;
+        for pair in wires.windows(2) {
+            let a = pair[0];
+            let dx = pair[1][0] - a[0];
+            let dy = pair[1][1] - a[1];
+            let len = dx.hypot(dy);
+            assert!(dx > 0.);
+            while next < len {
+                let x = (a[0] + dx * next / len) / h;
+                let y = (a[1] + dy * next / len) / h;
+                let i = (y as usize + 2) * nx + x as usize + 2;
+                let u = x.fract();
+                let v = y.fract();
+                samples.push([
+                    (i, (1. - u) * (1. - v)),
+                    (i + 1, u * (1. - v)),
+                    (i + nx, (1. - u) * v),
+                    (i + nx + 1, u * v),
+                ]);
+                next += step;
+            }
+            next -= len;
+        }
+        for triple in samples.windows(3) {
+            g.curvatures.push(std::array::from_fn(|j| {
+                let (i, w) = triple[j / 4][j % 4];
+                assert!(g.mass[i] > 0.);
+                (i, w * [1., -2., 1.][j / 4])
+            }));
+        }
+        g
+    }
+    fn step(&mut self) {
+        let [kx, ky, kxy] = self.k;
+        let [cx, cy] = self.visc;
+        let n = self.nx;
+        let q = &self.q;
+        let v = &self.v;
+        for stencil in &self.curvatures {
+            let force = self.beam_k * stencil.iter().map(|&(i, w)| q[i] * w).sum::<f64>();
+            for &(i, w) in stencil {
+                self.f[i] -= w * force;
+            }
+        }
+        for &i in &self.cells {
+            let xx = q[i + 1] + q[i - 1];
+            let yy = q[i + n] + q[i - n];
+            let xy = q[i + n + 1] + q[i + n - 1] + q[i - n + 1] + q[i - n - 1];
+            let elastic = kx * (q[i + 2] + q[i - 2] - 4. * xx + 6. * q[i])
+                + ky * (q[i + 2 * n] + q[i - 2 * n] - 4. * yy + 6. * q[i])
+                + kxy * (xy - 2. * (xx + yy) + 4. * q[i]);
+            let drag =
+                cx * (2. * v[i] - v[i + 1] - v[i - 1]) + cy * (2. * v[i] - v[i + n] - v[i - n]);
+            let rel = v[i] - self.loss[i];
+            self.loss[i] += (1. - self.relax) * rel;
+            self.f[i] = (self.f[i] - elastic - drag - self.impedance * rel) / self.mass[i];
+        }
+        for &i in &self.cells {
+            self.v[i] += DT * self.f[i];
+            self.q[i] += DT * self.v[i];
+            self.integrated[i] += self.v[i] * self.v[i];
+        }
+    }
+}
+
+// Retarded Rayleigh surface integral. The direct capsule and each of
+// the five outgoing sectors have separate cell-to-receiver distances.
+struct Path {
+    tap: usize,
+    early: f64,
+    late: f64,
+}
+struct Observer {
+    rays: Vec<[Path; 6]>,
+    ring: Vec<[f64; 2048]>,
+    images: [Vec<Path>; 5],
+    scatter: Vec<f64>,
+}
+
+// Image of a point in a length-l interval, measured from the left edge.
+fn mirror(index: i32, x: f64, l: f64) -> f64 {
+    l * index as f64 + if index % 2 == 0 { x } else { l - x }
+}
+
+const WALL: f64 = 0.86; // assumed pressure reflection of partly furnished walls
+const ORDER: i32 = 16;
+
+impl Observer {
+    fn new(g: &Grid, p: &[f64; 25]) -> Self {
+        // 6 x 8 m room, ceiling 2.4 m over the radiator, point
+        // (0.29,0.38,1.05) relative to the nut corner. Rigid baffle below.
+        let probes = [
+            [0.29, 0.38, 1.05],
+            [-4.29, 0.38, 1.05],
+            [7.71, 0.38, 1.05],
+            [0.29, -5.38, 1.05],
+            [0.29, 10.62, 1.05],
+            [0.29, 0.38, 3.75],
+        ];
+        let rays = g
+            .cells
+            .iter()
+            .map(|i| {
+                let x = (i % g.nx - 2) as f64 * g.h;
+                let y = (i / g.nx - 2) as f64 * g.h;
+                probes.map(|[a, b, c]| {
+                    let r = ((x - a).powi(2) + (y - b).powi(2) + c * c).sqrt();
+                    let delay = r / (p[23] * DT);
+                    let scale = g.h * g.h * p[22] / (TAU * r);
+                    assert!(delay < 2047.);
+                    Path {
+                        tap: delay as usize,
+                        early: scale * (1. - delay.fract()),
+                        late: scale * delay.fract(),
+                    }
+                })
+            })
+            .collect();
+        // Higher orders use a far-field approximation. Transport the
+        // nearest outgoing angular sample with 1/r spreading. No path
+        // reads the direct capsule. The floor is the radiating baffle.
+        let mut images: [Vec<Path>; 5] = std::array::from_fn(|_| Vec::new());
+        for i in -ORDER..=ORDER {
+            for j in -ORDER..=ORDER {
+                for k in 0..=ORDER {
+                    let order = i.abs() + j.abs() + k;
+                    if !(2..=ORDER).contains(&order) {
+                        continue;
+                    }
+                    let x = mirror(i, 2.29, 6.) - 2.29;
+                    let y = mirror(j, 2.88, 8.) - 2.88;
+                    let z = mirror(k, 1.05, 2.4);
+                    let r = x.hypot(y).hypot(z);
+                    let distances = [-x, x, -y, y, z];
+                    let mut dir = 0;
+                    for d in 1..5 {
+                        if distances[d] > distances[dir] {
+                            dir = d;
+                        }
+                    }
+                    let [a, b, c] = probes[dir + 1];
+                    let r0 = (a - 0.29).hypot(b - 0.38).hypot(c);
+                    let delay = (r - r0) / (p[23] * DT);
+                    assert!((0.0..32766.).contains(&delay));
+                    let gain = WALL.powi(order) * r0 / r;
+                    images[dir].push(Path {
+                        tap: delay as usize,
+                        early: gain * (1. - delay.fract()),
+                        late: gain * delay.fract(),
+                    });
+                }
+            }
+        }
+        Self {
+            rays,
+            ring: vec![[0.; 2048]; 6],
+            images,
+            scatter: vec![0.; 32768],
+        }
+    }
+
+    fn hear(&mut self, g: &Grid, t: usize) -> [f64; 2] {
+        for (ray, &i) in self.rays.iter().zip(&g.cells) {
+            let a = g.f[i];
+            for (j, r) in ray.iter().enumerate() {
+                let ring = &mut self.ring[j];
+                ring[(t + r.tap) & 2047] += a * r.early;
+                ring[(t + r.tap + 1) & 2047] += a * r.late;
+            }
+        }
+        let now = t & 2047;
+        for (paths, sector) in self.images.iter().zip(&self.ring[1..]) {
+            let a = sector[now];
+            self.scatter[t & 32767] += WALL * a;
+            for path in paths {
+                self.scatter[(t + path.tap) & 32767] += a * path.early;
+                self.scatter[(t + path.tap + 1) & 32767] += a * path.late;
+            }
+        }
+        let v = [self.ring[0][now], self.scatter[t & 32767]];
+        self.scatter[t & 32767] = 0.;
+        for r in &mut self.ring {
+            r[now] = 0.;
+        }
+        v
+    }
+}
+
+fn file(dir: &str, name: &str) -> BufWriter<fs::File> {
+    BufWriter::new(fs::File::create_new(format!("{dir}/{name}")).unwrap())
+}
+fn floats(f: &mut impl Write, vals: &[f64]) {
+    for &v in vals {
+        assert!((v as f32).is_finite(), "nonfinite probe");
+        f.write_all(&(v as f32).to_le_bytes()).unwrap();
+    }
+}
+
+fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
+    let input = fs::read_to_string(format!("{dir}/assembly.txt")).unwrap();
+    let mut numbers = input.split_whitespace().map(|s| s.parse::<f64>().unwrap());
+    let mut take = || numbers.next().unwrap();
+    let n = take() as usize;
+    let count = take() as usize;
+    let duration = take() as usize;
+    assert!((1..=128).contains(&n) && count <= 20000 && duration <= RATE * 600);
+    let p: [f64; 25] = std::array::from_fn(|_| take());
+    let ei = take();
+    assert!(ei.is_finite() && ei >= 0.);
+    assert!(p.iter().all(|x| x.is_finite() && *x > 0.) && (0.01..=0.05).contains(&p[0]));
+    let wires: Vec<[f64; 8]> = (0..n).map(|_| std::array::from_fn(|_| take())).collect();
+    let strokes: Vec<_> = (0..count)
+        .map(|index| Stroke {
+            index,
+            wire: take() as usize,
+            on: take() as usize,
+            off: take() as usize,
+            rise: take() as usize,
+        })
+        .collect();
+    assert!(numbers.next().is_none() && strokes.windows(2).all(|p| p[0].on <= p[1].on));
+    assert!(
+        strokes
+            .iter()
+            .all(|e| e.wire < n && e.on + e.rise <= e.off && e.rise > 0 && e.off + 1440 < duration)
+    );
+    let mut grid = Grid::new(&wires, &p, ei);
+    let mut bank: Vec<_> = wires.iter().map(|&w| Span::new(w, &p, &grid)).collect();
+    let mut observer = Observer::new(&grid, &p);
+    let leaf = Leaf::rectangular(p[13], p[14], p[15], p[16], p[17]);
+    let arm = p[3] / grid.h;
+    let mut sound = file(dir, "pressure.f32");
+    let mut frames = file(dir, "frames.f32");
+    let mut detail = file(dir, "action.f32");
+    let mut log = file(dir, "escapes.tsv");
+    let mut nodes = file(dir, "nodes.tsv");
+    for &i in &grid.cells {
+        writeln!(nodes, "{}\t{}", i % grid.nx - 2, i / grid.nx - 2).unwrap();
+    }
+    eprintln!(
+        "{} cells; {} modes; {count} strokes",
+        grid.cells.len(),
+        bank.iter().map(|s| s.maps.len() * 2).sum::<usize>()
+    );
+    let mut next = 0;
+    let mut releases = 0;
+    let mut peak: f64 = 0.;
+    let mut energy = vec![0.; bank.len()];
+    for t in 0..duration.min(limit) {
+        if t % 800 == 0 {
+            cx.checkpoint().expect("cancelled at tile boundary");
+        }
+        while next < count && strokes[next].on == t {
+            let stroke = strokes[next];
+            let span = &mut bank[stroke.wire];
+            assert!(span.stroke.is_none(), "action not returned at {next}");
+            span.stroke = Some(stroke);
+            span.passed = false;
+            span.work = 0.;
+            next += 1;
+        }
+        grid.f.fill(0.);
+        for (idx, span) in bank.iter_mut().enumerate() {
+            let i = span.foot;
+            let ends = [grid.q[i], arm * (grid.q[i] - grid.q[i - 1])];
+            let mut height = 0.;
+            let mut load = [0.; 2];
+            if let Some(e) = span.stroke {
+                height = e.motion(t) * p[18];
+                let pos = [span.position(0, ends[0]), span.position(1, ends[1])];
+                let contact = if span.passed {
+                    Default::default()
+                } else {
+                    leaf.touch(height - span.clearance, pos)
+                };
+                load = contact.force;
+                span.work += load[0] * (e.motion(t + 1) * p[18] - height);
+                if contact.released {
+                    span.passed = true;
+                    releases += 1;
+                    writeln!(
+                        log,
+                        "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                        e.index,
+                        t,
+                        idx,
+                        pos[0],
+                        pos[1],
+                        contact.bend,
+                        span.work,
+                        span.energy(ends)
+                    )
+                    .unwrap();
+                }
+                if (t - e.on) % 6 == 0 && (t <= e.on + 1920 || (e.off..=e.off + 1440).contains(&t))
+                {
+                    floats(
+                        &mut detail,
+                        &[
+                            e.index as f64,
+                            (t - e.on) as f64,
+                            height,
+                            pos[0],
+                            pos[1],
+                            contact.bend,
+                            contact.station,
+                            load[0],
+                            load[1],
+                        ],
+                    );
+                }
+                if t >= e.off + 1440 {
+                    assert!(span.passed, "stroke {} failed to escape", e.index);
+                    span.stroke = None;
+                }
+            }
+            let damped = height < 0.5 * p[19];
+            let normal = span.step(0, ends[0], load[0], damped);
+            let moment = span.step(1, ends[1], load[1], damped) * arm;
+            grid.f[i] += normal + moment;
+            grid.f[i - 1] -= moment;
+            if t % 40 == 39 {
+                energy[idx] += span.energy(ends);
+            }
+            if t % 800 == 799 {
+                floats(&mut frames, &[height, energy[idx] / 20., normal]);
+                energy[idx] = 0.;
+            }
+        }
+        grid.step();
+        let [direct, reflected] = observer.hear(&grid, t);
+        peak = peak.max(direct.abs()).max((direct + reflected).abs());
+        floats(&mut sound, &[direct, reflected]);
+        if t % 800 == 799 {
+            for &i in &grid.cells {
+                floats(&mut frames, &[(grid.integrated[i] / 800.).sqrt()]);
+                grid.integrated[i] = 0.;
+            }
+        }
+    }
+    if limit >= duration {
+        assert_eq!(releases, count);
+    }
+    for f in [&mut sound, &mut frames, &mut log, &mut detail, &mut nodes] {
+        f.flush().unwrap();
+    }
+    eprintln!("releases={releases}/{count}, peak direct or room={peak:.5} Pa");
+}
+
+#[test]
+fn g1_image_lattice_has_correct_wall_distances() {
+    for i in -4..=4 {
+        let x = mirror(i, 2.29, 6.);
+        assert!((mirror(-i, 6. - 2.29, 6.) + x - 6.).abs() < 1e-12);
+        assert!((x - 2.29).abs() <= (i.abs() + 1) as f64 * 6.);
+    }
+    assert!((mirror(1, 1.05, 2.4) - 3.75).abs() < 1e-12);
+}
+
+fn main() {
+    let dir = env::args().nth(1).expect("assembly directory");
+    let limit = env::args()
+        .nth(2)
+        .map_or(usize::MAX, |s| s.parse().unwrap());
+    let gate = CancelGate::new();
+    let arenas = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
+    arenas.scope(|arena| {
+        solve(
+            &Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 0,
+                    kernel_id: 208,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            ),
+            &dir,
+            limit,
+        )
+    });
+}
+
+// A fixed-end bench separates work at the two contact ports from the
+// moving plate discretisation. Nothing in this fixture supplies a release.
+#[cfg(test)]
+mod battery {
+    use super::*;
+
+    fn fixture() -> (Span, Grid, Leaf) {
+        let p = [
+            0.0175, 16500., 0.0135, 0.012, 0.112, 0.0036, 0.09, 448., 11.88e9, 0.078, 0.064, 0.372,
+            0.0059, 0.006, 0.00038, 0.00125, 0.00042, 3.6e9, 0.007, 0.0015, 0.25, 0.001, 1.204,
+            343., 1.81e-5,
+        ];
+        let wire = [
+            0.12, 0.405, 0.00026, 0.000417, 0.000046, 52.97, 0.066, 0.0015,
+        ];
+        let mut other = wire;
+        other[0] += 0.18;
+        let grid = Grid::new(&[wire, other], &p, 17.424);
+        (
+            Span::new(wire, &p, &grid),
+            grid,
+            Leaf::rectangular(p[13], p[14], p[15], p[16], p[17]),
+        )
+    }
+
+    #[test]
+    fn g1_contact_work_and_g3_key_rate() {
+        let mut energies = vec![];
+        for rise in [1104, 1680, 2208] {
+            let (mut wire, _, leaf) = fixture();
+            let stroke = Stroke {
+                rise,
+                off: 4800,
+                ..Default::default()
+            };
+            let mut input = 0.;
+            let mut dissipation = 0.;
+            for i in 0..rise {
+                let pos = [wire.position(0, 0.), wire.position(1, 0.)];
+                let root = stroke.motion(i) * 0.007 - 0.0015;
+                let c = leaf.touch(root, pos);
+                if c.released {
+                    let at_edge = 1.5 * leaf.rigidity * c.bend.powi(2)
+                        / (leaf.length - leaf.overlap + pos[1]).powi(3);
+                    let e = wire.energy([0.; 2]);
+                    let residual = input - e - at_edge - dissipation;
+                    eprintln!(
+                        "rise={rise} escape={i} work={input} stored={e} slip_loss={at_edge} drag={dissipation} residual={residual}"
+                    );
+                    assert!(e > 0. && at_edge > 0. && dissipation >= 0.);
+                    assert!(residual.abs() < 0.012 * input);
+                    energies.push(e);
+                    break;
+                }
+                let before = wire.energy([0.; 2]);
+                for a in 0..2 {
+                    wire.step(a, 0., c.force[a], false);
+                }
+                let after = [wire.position(0, 0.), wire.position(1, 0.)];
+                let work = c.force[0] * (after[0] - pos[0]) + c.force[1] * (after[1] - pos[1]);
+                let heat = work - (wire.energy([0.; 2]) - before);
+                assert!(heat >= -1e-15);
+                dissipation += heat;
+                input += c.force[0] * 0.007 * (stroke.motion(i + 1) - stroke.motion(i));
+            }
+        }
+        assert_eq!(energies.len(), 3);
+        assert!((energies[2] / energies[0] - 1.).abs() < 0.1);
+    }
+    #[test]
+    fn g0_bond_and_damper_power_and_g1_ray() {
+        let (mut wire, mut plate, _) = fixture();
+        assert!(!plate.curvatures.is_empty());
+        for row in &plate.curvatures {
+            for f in [0, 1, 2] {
+                let affine: f64 = row
+                    .iter()
+                    .map(|&(i, w)| w * [1, i % plate.nx, i / plate.nx][f] as f64)
+                    .sum();
+                assert!(affine.abs() < 1e-10);
+            }
+        }
+        wire.v[0][0] = 0.023;
+        let before = wire.energy([0.; 2]);
+        let (_, heat) = wire.pad.apply::<f64>(&mut wire.v[0], &mut [], 0.);
+        assert!(heat > 0. && (wire.energy([0.; 2]) + heat - before).abs() < 1e-16);
+        let p = [
+            0.0175, 16500., 0.0135, 0.012, 0.112, 0.0036, 0.09, 448., 11.88e9, 0.078, 0.064, 0.372,
+            0.0059, 0.006, 0.00038, 0.00125, 0.00042, 3.6e9, 0.007, 0.0015, 0.25, 0.001, 1.204,
+            343., 1.81e-5,
+        ];
+        let mut receiver = Observer::new(&plate, &p);
+        let r = (0.29 - plate.h).hypot(0.38 - plate.h).hypot(1.05);
+        let mut sum = 0.;
+        let mut moment = 0.;
+        for i in 0..250 {
+            plate.f[plate.cells[0]] = if i == 0 { 1. } else { 0. };
+            let [direct, reflected] = receiver.hear(&plate, i);
+            sum += direct;
+            moment += direct * i as f64;
+            assert_eq!(reflected, 0.);
+        }
+        assert!((moment / sum * 343. * DT - r).abs() < 1e-12);
+        assert!((sum * TAU * r - plate.h.powi(2) * 1.204).abs() < 1e-14);
+    }
+}

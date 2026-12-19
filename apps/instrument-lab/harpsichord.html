@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#071214" />
+    <title>Harpsichord · Scarlatti K. 208 — FrankenSim</title>
+    <meta
+      name="description"
+      content="Follow both banks of strings through Scarlatti’s Sonata in A major. Hear two soundboards, watch the bridge and inspect each pluck."
+    />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="-24 -24 48 48" aria-hidden="true" width="36" height="36">
+          <g fill="none" stroke="currentColor">
+            <circle r="22" />
+            <circle r="19" />
+            <circle r="4" />
+            <g id="petal">
+              <ellipse ry="19" rx="5" />
+              <ellipse ry="19" rx="5" transform="rotate(30)" />
+            </g>
+            <use href="#petal" transform="rotate(60)" />
+            <use href="#petal" transform="rotate(120)" />
+          </g></svg
+        >FrankenSim <span>Instrument Lab</span>
+      </div>
+      <nav>
+        <a href="https://www.youtube.com/watch?v=4sKVbZTb6oI" id="ross" target="_blank" rel="noopener"
+          >Scott Ross ↗</a
+        >
+        <button id="about">Study notes</button>
+      </nav>
+    </header>
+    <main>
+      <section id="panel">
+        <div class="heading">
+          <div class="eyebrow"><i></i> Domenico Scarlatti</div>
+          <h1>Harpsichord</h1>
+          <div class="piece">Sonata in A major <span>·</span> K. 208</div>
+          <div class="tempo">Adagio e cantabile</div>
+        </div>
+        <div id="views" role="group" aria-label="View">
+          <button data-view="case" aria-pressed="true"><small>01</small>Instrument</button>
+          <button data-view="keys" aria-pressed="false"><small>02</small>Keyboard</button>
+          <button data-view="field" aria-pressed="false"><small>03</small>Soundboard</button>
+          <button data-view="jack" aria-pressed="false"><small>04</small>Inside a pluck</button>
+        </div>
+        <div id="choices">
+          <label
+            >Soundboard<select id="wood">
+              <option value="0">Sitka spruce</option>
+              <option value="1">Western red cedar</option>
+            </select></label
+          >
+          <label
+            >Microphone<select id="mic">
+              <option value="room">Recital room</option>
+              <option value="direct">Direct field</option>
+            </select></label
+          >
+        </div>
+      </section>
+      <section id="stage" aria-label="Harpsichord visualization">
+        <canvas
+          id="model"
+          aria-label="Drag to rotate, scroll to zoom. Use the four view buttons for fixed angles."
+        ></canvas>
+        <div id="renderer" role="status">Preparing the instrument…</div>
+        <div id="reading"><span id="observed">Two 8′ registers</span><b id="quantity">112 strings</b></div>
+        <div id="stagefoot">
+          <span id="legend">Drag to orbit · Scroll to zoom</span><button id="reset">Reset view</button>
+        </div>
+        <div id="inspect" hidden>
+          <div class="row">
+            <button id="previous" aria-label="Previous stroke">‹</button><strong id="pitch"></strong
+            ><button id="next" aria-label="Next stroke">›</button
+            ><select aria-label="Register" id="rank">
+              <option value="0">Back 8′</option>
+              <option value="1">Front 8′</option>
+            </select>
+            <button id="return" aria-pressed="false">Return</button>
+          </div>
+          <canvas id="detail" aria-label="Section through jack and wire with plectrum force trace"></canvas>
+          <div id="pair"><span id="spread"></span><span id="difference"></span></div>
+          <div class="row">
+            <button id="replay">Slow replay</button>
+            <input type="range" min="0" max="320" id="micro" aria-label="Time in stroke" />
+            <output id="moment"></output>
+          </div>
+          <div id="microhint">Last stroke · Move the slider to freeze the mechanism</div>
+        </div>
+      </section>
+    </main>
+    <footer>
+      <div id="transport">
+        <button id="play" disabled aria-label="Play" title="Play or pause (space)">
+          <svg viewBox="0 0 24 24" width="26" height="26" fill="currentColor"><path d="M6 3v18l15-9z" /></svg>
+        </button>
+        <div id="clock"><output id="time">0:00</output> <span id="duration"></span></div>
+        <div id="roll">
+          <canvas id="score" aria-hidden="true"></canvas
+          ><input
+            type="range"
+            min="0"
+            max="1"
+            step="0.001"
+            value="0"
+            id="seek"
+            aria-label="Position in sonata"
+          />
+        </div>
+        <div id="position"><strong id="bar">Bar 1</strong><span id="part">First strain</span></div>
+      </div>
+      <div id="lower">
+        <div id="jumps" aria-label="Jump to passage"></div>
+        <div id="summary">A4 = 440 Hz · Equal temperament · 2 × 8′</div>
+      </div>
+      <div id="message" role="status">Loading performance…</div>
+    </footer>
+    <dialog id="notes">
+      <form method="dialog"><button>Close ×</button></form>
+      <div class="eyebrow">FrankenSim / K. 208</div>
+      <h2>What you hear</h2>
+      <p>
+        Scarlatti’s two strains, each repeated. Gold and turquoise marks on the timeline show the upper and
+        lower parts. Follow a note into <b>Inside a pluck</b> to see its last recorded stroke at one fortieth
+        speed, with the audio clock paused.
+      </p>
+      <p>
+        The player prescribes key travel. Each jack bends an acetal tongue tip against a moving wire. The
+        contact runs off the edge at a time set by the wire and leaf. Both 8′ registers play at equal
+        temperament, A4 = 440 Hz. Use the arrows to step between individual strokes, including the notes of a
+        rolled chord. The solid curve shows the chosen jack’s force. Its partner appears as a dashed curve. On
+        return, the tip pivots out of the way in a real instrument. Here the model bypasses that contact.
+      </p>
+      <p>
+        A Rust solve carries the two transverse motions of 112 stiff strings through a common bridge and
+        orthotropic plate. The soundboard view shows the root mean square speed over the previous 16.7 ms. Key
+        colour shows the sum of the two strings’ stored energies. The case decoration and lever linkage are
+        illustrative.
+      </p>
+      <p>
+        Choose a different wood to hear the same keys played on a newly solved board. Each performance runs
+        continuously from rest. The direct microphone integrates the board accelerations at their travel
+        times. The room adds wall paths in a 6 × 8 m space. Both play unprocessed mono pressure at 48 kHz,
+        with 2 Pa at full scale.
+      </p>
+      <h2>What remains approximate</h2>
+      <p>
+        The trills are more even than in Ross’s performance and the room decays sooner. The display enlarges
+        wire thickness by up to 3.5× for legibility. Coloured strands indicate stored energy. The miniature
+        stroke view uses the wire’s actual diameter with a minimum radius of two screen pixels.
+      </p>
+      <p>
+        This is an experimental instrument. The return bypasses the wire, the quill is quasistatic and the
+        damper is a point drag. The model omits moving case walls, a resonant air cavity, action knocks and
+        feedback from the room. Distant wall paths use five outgoing directions. The stiffened board is a
+        finite grid, so the upper partials depend on its spacing.
+      </p>
+      <p id="run"></p>
+      <h2>Sources</h2>
+      <p>
+        <a href="https://www.youtube.com/watch?v=4sKVbZTb6oI" target="_blank" rel="noopener"
+          >Scott Ross’s recording ↗</a
+        >
+        is a listening reference. The timing is independently played and the pitch differs. No recording
+        samples enter this instrument.
+      </p>
+      <p>
+        Lengths, gauges and back pluck positions follow the
+        <a
+          href="https://www.vam.ac.uk/__data/assets/pdf_file/0009/178497/Catalogue_Keyboard_Instruments.pdf#page=100"
+          target="_blank"
+          rel="noopener"
+          >V&amp;A Taskin catalogue</a
+        >, extended to G6. The two choirs share a scale in this study. The
+        <a href="https://dafx10.iem.at/papers/PerngSmithRossing_DAFx10_P93.pdf" target="_blank" rel="noopener"
+          >Perng, Smith &amp; Rossing paper</a
+        >
+        informs the leaf model.
+      </p>
+      <p>
+        Score adapted from
+        <a
+          href="https://github.com/ksnortum/scarlatti-sonatas-k201-k210/releases/tag/v0.1"
+          target="_blank"
+          rel="noopener"
+          >Knute Snortum’s 2026 edition</a
+        >. Repeats unfolded, velocities removed and articulation reauthored. Score data shared under
+        <a href="https://creativecommons.org/licenses/by-sa/4.0/" target="_blank" rel="noopener"
+          >CC BY-SA 4.0</a
+        >.
+      </p>
+    </dialog>
+    <script type="module" src="./src/harpsichord.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,26 @@
+# One manual, two 8-foot choirs. SI except key numbers and pitch.
+# The plate spans x across the keyboard and y from the nut towards the tail.
+first_key	36
+last_key	91
+concert_hz	440
+pitch_m	0.0135
+choir_spacing_m	0.0055
+register_gap_m	0.018
+stagger_m	0.00066
+bridge_height_m	0.012
+tail_margin_m	0.112
+board_h_m	0.0036
+bridge_kg_m	0.090
+bridge_width_m	0.011
+bridge_modulus_pa	11000000000
+leaf_length_m	0.006
+leaf_width_m	0.00125
+leaf_thickness_m	0.00042
+overlap_m	0.00038
+travel_m	0.007
+clearance_m	0.0015
+pad_drag_kg_s	0.25
+wire_bending_loss	0.001
+air_density	1.204
+sound_speed	343
+air_viscosity	0.0000181
