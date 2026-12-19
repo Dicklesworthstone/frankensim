@@ -389,7 +389,9 @@ def soaked_stiffness_ratio():
     return (bend * float(wet[4]) / float(values["E_L_wet"]["value"]) + arch) / (bend + arch)
 
 
-def gestures(notes, seconds, cantabile=False, soaked=False):
+def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False):
+    if bass_reply and not soaked:
+        raise ValueError("The bass reply uses the soaked reed and its opening fingerings")
     result = []
     clock = 0
     track = list(events(notes))
@@ -663,12 +665,30 @@ def gestures(notes, seconds, cantabile=False, soaked=False):
                         support = 0.5 * (support + 0.08)
                         pressure += 1200 * advance
             pads = k
-            if soaked and j == 1 and m == 69 and i and track[i - 1][2] == 76 and clock < t + 0.015 * RATE:
-                # Vent the two B-flat holes while releasing the tongue.
-                # Let the pads start closing 15 ms into the low A.
-                pads |= (1 << 8) | (1 << 9)
-                pressure *= 0.85
-                height *= 0.85
+            if soaked and j == 1 and i:
+                previous = track[i - 1][2]
+                age = (clock - t) / RATE
+                if m == 69 and previous == 76:
+                    # Vent both B-flat holes through the tongue release.
+                    # The keys take another 10 ms to travel to their seats.
+                    if age < 0.015:
+                        pads |= (1 << 8) | (1 << 9)
+                    ease = 0.85 if age < 0.015 else 1
+                    if bass_reply and b in (1, 2):
+                        # Let the wind return over 75 ms as the jaw opens.
+                        # The second A answers more quietly.
+                        u = min(1, max(0, (age - 0.015) / 0.075))
+                        level = 0.90 if b == 1 else 0.865
+                        ease = 0.833 + (level - 0.833) * u * u * (3 - 2 * u)
+                    pressure *= ease
+                    height *= ease
+                if bass_reply and b in (2, 3) and m == 68 and previous == 77:
+                    # On the descent from F5, briefly leave holes 9–11
+                    # open above the G-sharp key to break the upper mode.
+                    if age < 0.015:
+                        pads |= (1 << 8) | (1 << 9) | (1 << 10)
+                    pressure *= 0.85
+                    height *= 0.85
             if soaked and j == 3 and b == 32 and m >= 80:
                 # Echo the high phrase over a different bass. Bring the
                 # jaw in with the wind so the high D still speaks.
@@ -814,14 +834,16 @@ def gestures(notes, seconds, cantabile=False, soaked=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in ("--cantabile", "--soaked")):
-        sys.exit("usage: oboe.py NEW_FOLDER [--cantabile|--soaked]")
+    modes = ("--cantabile", "--soaked", "--bass-reply")
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in modes):
+        sys.exit("usage: oboe.py NEW_FOLDER [--cantabile|--soaked|--bass-reply]")
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=False)
-    soaked = sys.argv[-1] == "--soaked"
+    mode = sys.argv[2] if len(sys.argv) == 3 else None
+    soaked = mode in ("--soaked", "--bass-reply")
     notes, dances, seconds = schedule(soaked=soaked)
     assert len(list(events(notes))) == 2109 + 2 * 8 + 3 * 2
-    controls = gestures(notes, seconds, cantabile=len(sys.argv) == 3, soaked=soaked)
+    controls = gestures(notes, seconds, cantabile=bool(mode), soaked=soaked, bass_reply=mode == "--bass-reply")
     (folder / "gestures").write_bytes(controls)
     (folder / "score.json").write_text(
         json.dumps(
