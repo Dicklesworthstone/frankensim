@@ -1,5 +1,5 @@
 import * as T from "three";
-import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import { mergeAttributes, mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { CHIMNEY, gapAt, KEYS, NODES, START, type Geometry } from "./engine";
 
 // Drawing coordinates are millimetres, x=0 at the barrel entry. Downstream
@@ -40,6 +40,41 @@ texture.minFilter=T.LinearMipmapLinearFilter;
 texture.generateMipmaps=texture.needsUpdate=true;
 texture.wrapS=texture.wrapT=T.RepeatWrapping;
 wood.map=texture; wood.roughnessMap=texture;
+
+// Write rebased indices straight into the final buffer, avoiding a large
+// temporary number[] for each finish. Leave other layouts to Three.
+function mergeParts(list:T.BufferGeometry[]) {
+  const names=Object.keys(list[0]!.attributes);
+  let count=0, vertices=0, wide=false;
+  for(const piece of list) {
+    const index=piece.index;
+    if(!index || index.itemSize!==1 || index.normalized ||
+      !(index.array instanceof Uint16Array || index.array instanceof Uint32Array) ||
+      !piece.attributes.position || Object.keys(piece.attributes).length!==names.length ||
+      names.some(name=>!(piece.attributes[name] instanceof T.BufferAttribute)) ||
+      piece.morphTargetsRelative || Object.keys(piece.morphAttributes).length)
+      return mergeGeometries(list);
+    count+=index.count;
+    // Three reserves 65535 for primitive restart. Unused vertices don't count.
+    for(let i=index.count-1;!wide && i>=0;i--) wide=index.array[i]!+vertices>=65535;
+    vertices+=piece.attributes.position.count;
+  }
+  const merged=new T.BufferGeometry();
+  const index=wide?new T.Uint32BufferAttribute(count,1):new T.Uint16BufferAttribute(count,1);
+  let cursor=0, offset=0;
+  for(const piece of list) {
+    const src=piece.index!.array;
+    for(let i=0;i<src.length;i++) index.array[cursor++]=src[i]!+offset;
+    offset+=piece.attributes.position!.count;
+  }
+  merged.setIndex(index);
+  for(const name of names) {
+    const attr=mergeAttributes(list.map(piece=>piece.attributes[name] as T.BufferAttribute));
+    if(!attr) throw Error("Incompatible clarinet geometry");
+    merged.setAttribute(name,attr);
+  }
+  return merged;
+}
 
 // Group the fixed pieces by finish. Key cups and the reed retain independent
 // transforms, so moving a finger does not require rebuilding a mesh.
@@ -108,7 +143,7 @@ class Parts {
   group():T.Group {
     const g=new T.Group();
     for(const [mat,list] of this.sets){
-      const merged=mergeGeometries(list);
+      const merged=mergeParts(list);
       if(!merged) throw Error("Incompatible clarinet geometry");
       for(const piece of list) piece.dispose();
       g.add(new T.Mesh(merged,mat));
