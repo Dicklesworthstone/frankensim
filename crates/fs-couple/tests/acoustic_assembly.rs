@@ -2100,6 +2100,11 @@ mod material_plate_tests {
             let mut pressures = Vec::new();
             let mut ids = Vec::new();
             let mut current = input.clone();
+            if nonlinear {
+                // The clamped von Kármán mode exceeds the 0.04 rad step
+                // at the linear bank's clock. Keep the midpoint clock.
+                current.sample_rate_hz = 192_000;
+            }
             current.plate.as_mut().unwrap().geometric_nonlinearity = nonlinear;
             current.plate.as_mut().unwrap().clamped = clamped;
             for eta in [0.0, 3e6] {
@@ -5211,16 +5216,29 @@ mod material_plate_tests {
         let denser = orthotropic(1800.0, 1.0);
         let mut frequencies = Vec::new();
         let mut pressures = Vec::new();
-        let h = Thickness::FixedThickness(0.003);
+        let mass = |h: f64| Thickness::FixedMass(450.0 * 0.6 * 0.35 * h);
+        // With four times the density at fixed mass, the 3 mm reference
+        // places the (1,1) mode below the 40 rad/s piston band. Its
+        // elastic mode still exists, but there is no pressure claim.
+        let subband = bind(template(), &denser, Model::Orthotropic12, mass(0.003)).unwrap();
+        assert!(certified_radiators(subband.plate()).unwrap()[0].omega < 40.0);
+        let mut low = plate_pluck(20.0, 0.02);
+        low.plate = Some(subband.plate());
+        assert!(matches!(
+            realize_assembly(&low),
+            Err(AcousticRealizeError::InvalidDescription { what })
+                if what.contains("outside the admitted source band")
+        ));
+
+        // Doubling the common reference thickness puts even the densest
+        // specimen near 55 rad/s by Navier, preserving the 8:1 comparison.
+        let reference_thickness = 0.006;
+        let h = Thickness::FixedThickness(reference_thickness);
         for (state, model, thickness) in [
             (&material, Model::Orthotropic12, h),
             (&material, Model::Orthotropic21, h),
             (&stiffer, Model::Orthotropic12, h),
-            (
-                &denser,
-                Model::Orthotropic12,
-                Thickness::FixedMass(450.0 * 0.6 * 0.35 * 0.003),
-            ),
+            (&denser, Model::Orthotropic12, mass(reference_thickness)),
         ] {
             let specimen = bind(template(), state, model, thickness).unwrap();
             let plate = specimen.plate();
