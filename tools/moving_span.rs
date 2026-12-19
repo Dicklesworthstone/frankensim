@@ -177,10 +177,20 @@ impl MovingSpan {
     /// One ribbon, with at most two strings under the hair at a time.
     /// Each string keeps its own clearance. The field advances exactly once.
     pub fn press_contacts<const N: usize>(&mut self, ports: [Contact; N]) -> [f64; N] {
+        self.press_unloading(ports, None)
+    }
+
+    /// A departing string can still support the ribbon under its own
+    /// elastic reaction, even though its share of the hand force is zero.
+    pub fn press_unloading<const N: usize>(
+        &mut self,
+        ports: [Contact; N],
+        departing: Option<usize>,
+    ) -> [f64; N] {
         let mut reactions = [0.; N];
         let mut active = ports.iter().enumerate().filter_map(|(i, p)| {
             assert!(p.drive >= 0. && p.mobility > 0.);
-            if p.drive == 0. {
+            if p.drive == 0. && departing != Some(i) {
                 self.seats[i] = Seat::default();
                 None
             } else {

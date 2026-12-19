@@ -977,32 +977,72 @@ struct SharedBow {
     last_speed: f64,
     roll: [f64; 3],
     previous_drive: [f64; 4],
+    cut_at_zero: bool,
+    bearing: [bool; 4],
+    roll_steps: u32,
+    follow_steps: u32,
 }
 
 impl SharedBow {
     fn press(&mut self, wires: &mut [Wire], row: [[f64; 4]; 4], x: f64) -> [[f64; 2]; 4] {
         let waves = std::array::from_fn::<_, 4, _>(|i| wires[i].outside(row[i][0], row[i][1]));
-        let mut ports = std::array::from_fn::<_, 4, _>(|i| {
-            wires[i].contact(waves[i], x + self.offsets[i], row[i][3])
-        });
+        let ports =
+            std::array::from_fn(|i| wires[i].contact(waves[i], x + self.offsets[i], row[i][3]));
+        let reactions = self.normal(ports).map(ribbon_load);
+        for i in 0..4 {
+            wires[i].scatter(waves[i], reactions[i]);
+        }
+        reactions
+    }
+
+    fn normal(&mut self, mut ports: [Contact; 4]) -> [f64; 4] {
+        // Keep the unloaded neighbour only through the first loss of
+        // compression. A retake, a full lift or a new pair clears it.
+        let mut driven = (0..4).filter(|&i| ports[i].drive > 0.);
+        let pair = (driven.next(), driven.next());
+        let departing = match pair {
+            (Some(i), None) if !self.cut_at_zero && self.previous_drive[i] > 0. => {
+                (0..4).find(|&j| i.abs_diff(j) == 1 && self.bearing[j])
+            }
+            _ => None,
+        };
         // The player's pressure share follows the roll across the bridge.
         // In the rotating frame the two strings have opposite normal
         // velocities. A lifted bow or a held double stop adds no motion.
         for i in 0..3 {
             let j = i + 1;
             let before = self.previous_drive[i] + self.previous_drive[j];
-            if before > 0. && ports[i].drive > 0. && ports[j].drive > 0. {
+            let paired = ports[i].drive > 0. && ports[j].drive > 0.;
+            let finishing = (departing == Some(i) && ports[j].drive > 0.)
+                || (departing == Some(j) && ports[i].drive > 0.);
+            if before > 0. && (paired || finishing) {
                 let share = ports[j].drive / (ports[i].drive + ports[j].drive);
                 let speed = self.roll[i] * RATE * (share - self.previous_drive[j] / before);
                 ports[i].free += speed;
                 ports[j].free -= speed;
             }
         }
-        self.previous_drive = ports.map(|p| p.drive);
-        let reactions = self.span.press_contacts(ports).map(ribbon_load);
-        for i in 0..4 {
-            wires[i].scatter(waves[i], reactions[i]);
+        // If the outgoing string is still compressed at the end of the
+        // gesture, pivot about the incoming string until separation. Use
+        // the player's half-cosine roll again at its observed duration.
+        // The lever arm is now the full spacing, not half of it.
+        if let (Some(i), Some(j)) = pair {
+            if self.previous_drive[i] == 0. || self.previous_drive[j] == 0. {
+                self.roll_steps = 0;
+            }
+            self.roll_steps += 1;
+            self.follow_steps = 0;
+        } else if let (Some(i), Some(j)) = (pair.0, departing) {
+            if self.previous_drive[j] == 0. && self.follow_steps <= self.roll_steps {
+                let step = PI / f64::from(self.roll_steps + 1);
+                let angle = step * f64::from(self.follow_steps);
+                ports[j].free += self.roll[i.min(j)] * RATE * (angle.cos() - (angle + step).cos());
+                self.follow_steps += 1;
+            }
         }
+        self.previous_drive = ports.map(|p| p.drive);
+        let reactions = self.span.press_unloading(ports, departing);
+        self.bearing = reactions.map(|n| n > 0.);
         reactions
     }
 
@@ -1318,6 +1358,10 @@ fn main() -> io::Result<()> {
                 last_speed: 0.,
                 roll,
                 previous_drive: [0.; 4],
+                cut_at_zero: args.next_if(|a| a == "--cut-at-zero").is_some(),
+                bearing: [false; 4],
+                roll_steps: 0,
+                follow_steps: 0,
             });
         } else {
             for wire in &mut strings[4..] {
@@ -1434,6 +1478,8 @@ fn play(
     let split = strings[4].independent.is_some();
     let mut grips: [Grip; 4] = Default::default();
     let mut lock = 1_f64;
+    let mut unloading = [0_u32; 4];
+    let mut longest = 0;
     let mut adjusted = controls.iter().map(|&(x, mut row)| {
         for c in &mut row {
             c[3] *= factor;
@@ -1481,8 +1527,14 @@ fn play(
                         Some(result) => result[k],
                         None => s.bow(control, position, reactions[k])?,
                     };
+                    if load > 0. && control[3] == 0. {
+                        unloading[k] += 1;
+                        longest = longest.max(unloading[k]);
+                    } else {
+                        unloading[k] = 0;
+                    }
                     if out.is_none() {
-                        if start[k][3] > 0. || end[k][3] > 0. {
+                        if start[k][3] > 0. || end[k][3] > 0. || load > 0. {
                             let [near, far] = reactions[k];
                             let travel = near * near_slip.abs() + far * slip.abs();
                             grips[k].observe(
@@ -1526,6 +1578,9 @@ fn play(
         }
         start = end;
         x = next;
+    }
+    if out.is_some() && shared.is_some() {
+        eprintln!("longest contact after hand transfer: {longest} samples");
     }
     for g in grips {
         lock = lock.min(g.weakest.unwrap_or(1.));
@@ -1607,6 +1662,62 @@ mod tests {
                 assert!(([2., -2.][j] - u[j] - 1.58 * f[j] - 0.26 * f[1 - j]).abs() < 1e-10);
             }
         }
+    }
+
+    #[test]
+    fn g3_crossing_releases_at_separation_and_does_not_recatch_the_unloaded_string() {
+        let mut bow = SharedBow {
+            span: MovingSpan::new(RATE, 0.61, 0.0062, 70., 2.108e-4, 20., 64),
+            offsets: [0.024, 0.008, -0.008, -0.024],
+            axial: None,
+            last_speed: 0.,
+            roll: [0.001, 0.0014, 0.0016],
+            previous_drive: [0.; 4],
+            cut_at_zero: false,
+            bearing: [false; 4],
+            roll_steps: 0,
+            follow_steps: 0,
+        };
+        let mut ports = bow.offsets.map(|x| Contact {
+            fraction: (0.3 + x) / 0.61,
+            drive: 0.,
+            free: -0.05,
+            mobility: 0.25,
+        });
+        ports[1].drive = 1e-6;
+        ports[2].drive = 1.;
+        // The last samples of a roll between two adjacent strings.
+        let initial = bow.normal(ports);
+        bow.roll_steps = 36 * BLOCK as u32 - 1;
+        assert!(initial[1] > 0. && initial[2] > 0.);
+        ports[1].drive = 0.;
+        let mut cut = bow.clone();
+        cut.cut_at_zero = true;
+        let previous = cut.normal(ports);
+        let next = bow.normal(ports);
+        assert_eq!(previous[1], 0.);
+        assert!(next[1] > 0. && next[2] > 0.);
+        assert_ne!(next[2], previous[2]);
+        let mut lifted = bow.clone();
+        let mut lift = ports;
+        lift[2].drive = 0.;
+        assert_eq!(lifted.normal(lift), [0.; 4]);
+        // Keep the former string moving toward the bow. Without a
+        // follow-through it would continue to press on the hair.
+        let mut stopped = bow.clone();
+        stopped.roll = [0.; 3];
+        let mut separated = false;
+        for _ in 0..=bow.roll_steps {
+            let held = stopped.normal(ports);
+            if bow.normal(ports)[1] == 0. {
+                assert!(held[1] > 0.);
+                separated = true;
+                break;
+            }
+        }
+        assert!(separated);
+        ports[1].free = -1.;
+        assert_eq!(bow.normal(ports)[1], 0.);
     }
 
     #[test]
