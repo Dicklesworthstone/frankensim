@@ -251,15 +251,24 @@ const palette=(stops:number[][])=>Array.from({length:256},(_,j)=>{
 });
 const heat=palette([[17,15,22],[38,34,72],[53,87,133],[37,166,171],[185,224,184],[255,185,105],[255,250,225]]);
 const diverge=palette([[69,200,255],[41,124,172],[22,43,66],[16,17,27],[89,44,43],[215,93,50],[255,223,142]]);
+// Clamp once as ImageData does. Both word views use native byte order.
+// Keep the original floating-point colours for lighting and gradients.
+function packedPalette(table:number[][]){
+  const bytes=new Uint8ClampedArray(table.length*4);
+  table.forEach((rgb,i)=>{bytes.set(rgb,i*4);bytes[i*4+3]=255;});
+  return new Uint32Array(bytes.buffer);
+}
+const heatPixels=packedPalette(heat),divergePixels=packedPalette(diverge);
 const offscreen=document.createElement("canvas");
 function raster(c:ReturnType<typeof plot>,w:number,h:number,x:number,y:number,width:number,height:number,
-                color:(i:number,j:number)=>number,table:number[][]){
+                color:(i:number,j:number)=>number,table:Uint32Array){
   offscreen.width=w;offscreen.height=h;
   const g=offscreen.getContext("2d")!,image=g.createImageData(w,h);
+  const pixels=new Uint32Array(image.data.buffer,image.data.byteOffset,w*h);
   for(let i=0;i<w;i++)for(let j=0;j<h;j++){
-    const k=(j*w+i)*4, rgb=table[clamp(Math.round(color(i,j)),0,255)]!;
-    for(let d=0;d<3;d++)image.data[k+d]=rgb[d]!;
-    image.data[k+3]=255;
+    const pixel=table[clamp(Math.round(color(i,j)),0,255)];
+    if(pixel===undefined)throw new TypeError("Invalid raster colour");
+    pixels[j*w+i]=pixel;
   }
   g.putImageData(image,0,0);c.g.drawImage(offscreen,x,y,width,height);
 }
@@ -368,7 +377,7 @@ export function soundscape(b:Frame,lab:Lab,part:string,point:Point,raised:boolea
   if(raised && h>140)return relief(c,pressure,point,map,tilt);
   raster(c,mapWidth,mapHeight,l,t,width,height,(x,y)=>{
     const p=pressure(x,y);return 127.5+127*Math.asinh(p/.08)/Math.asinh(1.5/.08);
-  },diverge);
+  },divergePixels);
   const x=clamp(Math.round((point.x*w-l)*200/width),0,200),y=clamp(Math.round((point.y*h-t)*85/height),0,85);
   const X=(a:number)=>l+(a+1)*width/2,Y=(z:number)=>t+(.6-z)*height/.85;
   const py=Y(0),tail=X(-b.profile.length),end=X(0);
@@ -406,7 +415,7 @@ export function history(b:Frame,point:Point,centre:number){
   const first=clamp(Math.floor(b.f/240)-100,b.from/240,Math.floor((b.from+b.signal.length)/240)-n);
   const data=Array.from({length:n},(_,i)=>spec(b,(first+i)*240));
   const db=(x:number,y:number)=>20*Math.log10(Math.max(1e-7,data[x]![historyBins[y]!]!));
-  raster(c,n,rows,L,T,width,height,(x,y)=>255*(db(x,y)+78)/84,heat);
+  raster(c,n,rows,L,T,width,height,(x,y)=>255*(db(x,y)+78)/84,heatPixels);
   const hzY=(f:number)=>T+height*(1-Math.log(f/100)/Math.log(40));
   const tone=pitch(b);
   if(centre){
@@ -515,7 +524,7 @@ export function airway(b:Frame,point:Point){
   const Y=.65*h,H=h*.23;
   if(b.moment>=0){
     g.fillText("Pressure across 30 ms   ↓",L,Y-10);
-    raster(c,n,180,L,Y,W,H,(i,j)=>127.5+127*b.fields[b.start+j]![AIRWAY+47+i]!/600,diverge);
+    raster(c,n,180,L,Y,W,H,(i,j)=>127.5+127*b.fields[b.start+j]![AIRWAY+47+i]!/600,divergePixels);
     g.fillStyle=paper;g.fillRect(L,Y+H*(b.sample+.5)/180,W,1);
   }else{
     g.fillText("Mouth  /  bore   ·   last 16 ms   →",L,Y-10);
