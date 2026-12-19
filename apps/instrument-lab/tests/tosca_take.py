@@ -44,7 +44,7 @@ def check(folder):
     # The G tied over the bar has no fourth attack. These are the
     # measured tongue loads for the breath and the two brushes.
     assert len(starts) == 28
-    assert starts[16:19].tolist() == [46320*6, 47020*6, 47615*6]
+    assert starts[16:19].tolist() == [46320*6, 47008*6, 47552*6]
     mouth, inlet = action[:, 0].astype(float), trace[:, 1].astype(float)
     jet, swept = trace[:, 3].astype(float), action[:, 1].astype(float)
     bore = inlet*(jet+swept)
@@ -69,7 +69,7 @@ def check(folder):
         np.testing.assert_array_equal(film[k, at*48:(at+30)*48:8, 14:], s[j*180:(j+1)*180, 333:401])
     assert np.any(bore < 0) and np.mean(bore) > 0
     sample = starts[17]
-    print("47.020 s, instant and 24 ms bore power (mW)",
+    print("47.008 s, instant and 24 ms bore power (mW)",
           bore[sample]*1000, mean[sample-143:sample+1, 1].mean(dtype=float)*1000)
 
     part = Path(__file__).resolve().parents[3]/"data/instruments/phrases/tosca.tsv"
@@ -82,6 +82,18 @@ def check(folder):
     sealed = record["sealed"]
     cut = record["flags"] >> 30
     if not cut and not sealed and not record["flags"] & 8:
+        # G2. The fast climb must sustain the short D. The
+        # old breath envelope let the reed die before the E entrance.
+        assert inlet[19500*6:19550*6].std() > 200
+        # A tongue command can fail to separate two notes. Look for a
+        # 14 ms dip in oscillation relative to both 60 ms flanks.
+        for ms in (13600, 27900, 40700, 43760, 47050, 47590, 55570, 56100, 60000, 69900):
+            i = ms*6
+            flank = min(inlet[i-660:i-300].std(), inlet[i+480:i+840].std())
+            attack = np.lib.stride_tricks.sliding_window_view(inlet[i-300:i+480], 84)[::6]
+            dips = attack.std(axis=1)
+            # The first centred window is 43 ms ahead of the onset.
+            assert dips.min() < .5*flank and abs(dips.argmin()-43) <= 15, ms
         # G2. The lower mode can spoil an entrance and disappear before
         # a sustained-note check. Compare the largest pressures at the
         # bore entrance in 20 ms windows through the first 150 ms.

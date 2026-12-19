@@ -117,7 +117,7 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   assert.ok(at(3300).a<.00048 && at(3350).a>.00056);
   assert.ok(at(16900).p<at(16000).p && at(16900).a>at(16000).a);
   assert.equal(at(40657).tongue,0);
-  assert.equal(at(40658).tongue,.003);
+  assert.equal(at(40658).tongue,.007);
   assert.equal(at(40695).tongue,0);
   assert.equal(score[0].frame,2510*48);
   for(const t of [18400,63300,68760]){
@@ -133,6 +133,12 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   assert.ok(events.filter(e=>e.at>=45350*48&&e.at<45930*48)
     .every(e=>e.tongue===0&&e.p>1620&&e.index===score[47].index));
   assert.equal(at(46200).p,0);
+  // Two substantial brushes. The tied G and first fresh attack
+  // must not consume a brush from the repeat sequence.
+  for(const t of [47050,47590]){
+    assert.ok(at(t-21).tongue>.023);
+    assert.equal(at(t).tongue,0);
+  }
   for(const attack of [19750,46500,54850]){
     assert.equal(at(attack-181).tract,1024);
     assert.equal(at(attack-180).tract,2048);
