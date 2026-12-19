@@ -209,6 +209,11 @@ name = "voice_trait"
 path = "tests/voice_trait.rs"
 
 [[test]]
+name = "description_lower_wind"
+path = "tests/description_lower_wind.rs"
+required-features = ["frozen-audio-unreached"]
+
+[[test]]
 name = "legacy_regression"
 path = "tests/legacy_regression/main.rs"
 required-features = ["frozen-unreached"]

@@ -304,6 +304,50 @@ impl From<crate::EntityError> for AssemblyError {
         }
     }
 }
+
+/// Generic refusal when lowering an [`AssemblyDescription`] into a solver or
+/// CLI input grammar. Parameterized by the domain validator error `V` so the
+/// assembly schema owns the error shape without pulling physics crates into
+/// `fs-scenario`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum LoweringError<V> {
+    /// Pre-lowering domain validation refused the assembly or claim band.
+    Validity(V),
+    /// The target grammar's hard segment ceiling was exceeded; bore geometry is
+    /// never decimated to fit.
+    SegmentCap { needed: usize, cap: usize },
+    /// A part kind or geometry source cannot be carried by the target grammar.
+    UnrepresentablePart { part: EntityId, why: &'static str },
+    /// The requested configuration state is absent from the description.
+    MissingConfiguration(String),
+    /// A required performance, observer, or parameter invariant failed.
+    InvalidInput(&'static str),
+}
+impl<V: fmt::Display> fmt::Display for LoweringError<V> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Validity(v) => write!(f, "lowering validity refusal: {v}"),
+            Self::SegmentCap { needed, cap } => {
+                write!(f, "lowering segment cap exceeded: needed {needed}, cap {cap}")
+            }
+            Self::UnrepresentablePart { part, why } => {
+                write!(f, "lowering unrepresentable part {}: {why}", part.token())
+            }
+            Self::MissingConfiguration(name) => {
+                write!(f, "lowering configuration not found: {name}")
+            }
+            Self::InvalidInput(why) => write!(f, "lowering invalid input: {why}"),
+        }
+    }
+}
+impl<V: std::error::Error + 'static> std::error::Error for LoweringError<V> {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Validity(v) => Some(v),
+            _ => None,
+        }
+    }
+}
 pub(crate) fn invalid(field: &'static str, detail: impl Into<String>) -> AssemblyError {
     AssemblyError::Invalid {
         field,

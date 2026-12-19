@@ -207,7 +207,7 @@ impl Fixture {
         for m in &mut c.modules {
             let mut b = ValidityDomain::unconstrained().with("frequency_hz", 0.0, 50_000.0);
             match m.model {
-                DescriptionModel::CylindricalDuct { .. } => {
+                DescriptionModel::CylindricalDuct { .. } | DescriptionModel::ConicalDuct { .. } => {
                     b = b.with("evanescent_relative_error", 0.0, 0.01).with(
                         "length_over_shock_distance",
                         0.0,

@@ -46,6 +46,7 @@ pub struct RegistryClaim {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum DescriptionModel {
     CylindricalDuct { loss: LossModel },
+    ConicalDuct { loss: LossModel },
     CompactToneHole,
     CompactRadiation { flange: fs_phs::MouthFlange },
     LumpedReed,
@@ -55,6 +56,7 @@ impl DescriptionModel {
     pub const fn module(self) -> &'static str {
         match self {
             Self::CylindricalDuct { .. } => "fs-duct/cylindrical",
+            Self::ConicalDuct { .. } => "fs-duct/conical",
             Self::CompactToneHole => "fs-duct/compact-tone-hole",
             Self::CompactRadiation { .. } => "fs-phs/compact-radiation",
             Self::LumpedReed => "fs-couple/lumped-reed",
@@ -684,6 +686,95 @@ fn model_axes(
             )?);
             Ok(
                 "1-D cylindrical linear duct; below transverse cutoff does not remove evanescent-field error. Declared error and weak-nonlinearity bounds are retained, not specimen qualification.",
+            )
+        }
+        DescriptionModel::ConicalDuct { loss } => {
+            geometry(part, module, "cone.v1")?;
+            let r_in = parameter(part, module, "inlet_radius", LENGTH)?;
+            let r_out = parameter(part, module, "outlet_radius", LENGTH)?;
+            let length = parameter(part, module, "length", LENGTH)?;
+            Segment::Cone {
+                inlet_radius: r_in,
+                outlet_radius: r_out,
+                length,
+            }
+                .validate()
+                .map_err(|e| owner(part, module, e))?;
+            let r_max = r_in.max(r_out);
+            let r_min = r_in.min(r_out);
+            for (name, root) in [
+                ("first_asymmetric_cutoff_hz", 1.841),
+                ("first_axisymmetric_cutoff_hz", 3.832),
+            ] {
+                axes.push(axis(
+                    part,
+                    module,
+                    name,
+                    claim.band_hz.1,
+                    (0.0, root * gas.sound_speed / (TAU * r_max)),
+                    HZ,
+                    Some("M2.1-W3c / M2.4"),
+                )?);
+            }
+            let wave_frequency = if loss == LossModel::WideTube {
+                claim.band_hz.0
+            } else {
+                d.lowest_excitation_hz
+            };
+            if wave_frequency == 0.0 {
+                axes.push(axis(
+                    part,
+                    module,
+                    "shear_number",
+                    0.0,
+                    (fs_duct::MIN_SHEAR_NUMBER, f64::MAX),
+                    Dims::NONE,
+                    Some("M2.1-W5"),
+                )?);
+            }
+            let wave = fs_duct::segment_wave(gas, r_min, TAU * wave_frequency, loss)
+                .map_err(|e| owner(part, module, e))?;
+            if loss == LossModel::WideTube {
+                axes.push(axis(
+                    part,
+                    module,
+                    "shear_number",
+                    wave.shear_number,
+                    (fs_duct::MIN_SHEAR_NUMBER, f64::MAX),
+                    Dims::NONE,
+                    Some("M2.1-W5"),
+                )?);
+            }
+            let evanescent = parameter(part, module, "evanescent_relative_error", Dims::NONE)?;
+            axes.push(axis(
+                part,
+                module,
+                "evanescent_relative_error",
+                evanescent,
+                (0.0, f64::MAX),
+                Dims::NONE,
+                Some("M2.4"),
+            )?);
+            axes.push(policy(
+                part,
+                m,
+                "evanescent_relative_error",
+                evanescent,
+                Dims::NONE,
+                Some("M2.4"),
+            )?);
+            let ratio = length * ((gas.gamma + 1.0) * 0.5) * omega * d.max_mouth_pressure_pa
+                / (gas.density * gas.sound_speed * gas.sound_speed * gas.sound_speed);
+            axes.push(policy(
+                part,
+                m,
+                "length_over_shock_distance",
+                ratio,
+                Dims::NONE,
+                Some("M2.3"),
+            )?);
+            Ok(
+                "1-D conical linear duct; transverse cutoff checked at the widest end, viscous shear at the narrowest end. Declared error and weak-nonlinearity bounds are retained, not specimen qualification.",
             )
         }
         DescriptionModel::CompactToneHole => {
