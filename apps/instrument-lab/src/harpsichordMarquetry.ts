@@ -13,8 +13,11 @@ export function finishPainting(
   anisotropy = 1,
   rgba = c.getImageData(0, 0, c.canvas.width, c.canvas.height),
 ) {
-  const { width, height } = c.canvas;
+  return paintingTexture(rgba, anisotropy);
+}
 
+function paintingTexture(rgba: ImageData, anisotropy: number) {
+  const { width, height } = rgba;
   const texture = new T.DataTexture(new Uint8Array(rgba.data.buffer), width, height);
   texture.flipY = true;
   texture.colorSpace = T.SRGBColorSpace;
@@ -39,8 +42,7 @@ function panel(w: number, h: number, density = 1) {
   return { c: canvas(w, h, density), roll };
 }
 
-function lacquer(side: boolean, metal: boolean) {
-  const h = side ? 256 : 1024;
+function paintLacquer(side: boolean, h: number) {
   const { c, roll } = panel(2048, h, 2);
   const sky = c.createLinearGradient(0, 0, 0, h);
   sky.addColorStop(0, side ? "#1d2222" : "#603124");
@@ -200,28 +202,57 @@ function lacquer(side: boolean, metal: boolean) {
     c.fillStyle = roll() > 0.5 ? "#f5d9990f" : "#341c1816";
     c.fillRect(2048 * roll(), h * roll(), 1 + roll() * 4, roll() * 2);
   }
-  let chased: ImageData | undefined;
+  return c;
+}
+
+// The wood texture owns the full-size bytes. Only the small, unprocessed
+// masks need extra storage (2.5 MiB for the fascia and lid together).
+type LacquerSource = { plate: ImageData; pixels: ImageData };
+const woodPanels = new WeakMap<T.Object3D, Map<boolean, LacquerSource>>();
+
+function copyPixels(image: ImageData) {
+  return new ImageData(image.data.slice(), image.width, image.height);
+}
+
+function lacquer(side: boolean, metal: boolean, scene?: T.Object3D | null) {
+  const h = side ? 256 : 1024;
+  const panels = scene && woodPanels.get(scene);
+  const source = metal && panels?.get(side);
+  const mask = canvas(1024, h / 2);
+  let plate: ImageData, pixels: ImageData;
+  if (source) {
+    plate = copyPixels(source.plate);
+    pixels = copyPixels(source.pixels);
+  } else {
+    const c = paintLacquer(side, h);
+    const snapshot = () => c.getImageData(0, 0, c.canvas.width, c.canvas.height);
+    // Preserve the original readback order relative to canvas downsampling.
+    const chased = metal ? snapshot() : undefined;
+    mask.imageSmoothingQuality = "high";
+    mask.drawImage(c.canvas, 0, 0, 1024, h / 2);
+    pixels = mask.getImageData(0, 0, 1024, h / 2);
+    plate = chased ?? snapshot();
+    if (!metal && scene) {
+      const sources = panels ?? new Map<boolean, LacquerSource>();
+      sources.set(side, { plate, pixels: copyPixels(pixels) });
+      woodPanels.set(scene, sources);
+    }
+  }
   if (metal) {
     // Chase the pavilion into the burnished surface. The same drawing
     // modulates reflectance instead of covering the metal in coloured paint.
-    const plate = c.getImageData(0, 0, c.canvas.width, c.canvas.height),
-      p = plate.data;
+    const p = plate.data;
     for (let i = 0; i < p.length; i += 4) {
       const tone = (p[i]! * 0.32 + p[i + 1]! * 0.58 + p[i + 2]! * 0.1) / 255;
       p[i] = 84 + tone * 215;
       p[i + 1] = 39 + tone * 205;
       p[i + 2] = 9 + tone * 141;
     }
-    chased = plate;
   }
   // Pack the leaf and pigment response into a single linear texture.
   // Average before extracting the mask so individual brush flecks
   // cannot flash independently at grazing angles.
-  const mask = canvas(1024, h / 2);
-  mask.imageSmoothingQuality = "high";
-  mask.drawImage(c.canvas, 0, 0, 1024, h / 2);
-  const pixels = mask.getImageData(0, 0, 1024, h / 2),
-    p = pixels.data;
+  const p = pixels.data;
   for (let i = 0; i < p.length; i += 4) {
     const leaf = T.MathUtils.smoothstep(p[i + 1]!, 78, 179);
     p[i] = 255 * leaf;
@@ -230,7 +261,7 @@ function lacquer(side: boolean, metal: boolean) {
   }
   const strength = (metal ? -1 : 1) * (side ? 0.38 : 0.19);
   const { normalMap, relief } = engraving(mask, pixels, strength);
-  const map = finishPainting(c, 16, chased);
+  const map = paintingTexture(plate, 16);
   if (side) map.wrapS = relief.wrapS = normalMap.wrapS = T.RepeatWrapping;
   return new T.MeshPhysicalMaterial({
     map,
@@ -704,7 +735,7 @@ export function decoration(
     [0.009, 0.042],
     [0.009, -0.101],
   ]);
-  const finish = lacquer(true, metal);
+  const finish = lacquer(true, metal, root.parent);
   add(fascia, finish, 0, 0, 0);
   trim(goldLeaf, [0.009, -0.101], [0.012, -0.103], [0.012, -0.105], [0.009, -0.106]);
   trim(caseWood, [0.009, -0.106], [0.009, -0.113], [0.016, -0.12]);
@@ -747,7 +778,7 @@ export function decoration(
   }
   art.computeVertexNormals();
   for (let i = 0; i < tex.count; i++) tex.setXY(i, (tex.getY(i) - side[0]!.y) / length, tex.getX(i) / width);
-  const painting = new T.Mesh(art, lacquer(false, metal));
+  const painting = new T.Mesh(art, lacquer(false, metal, root.parent));
   painting.castShadow = true;
   lid.add(shell, painting);
   lid.add(
