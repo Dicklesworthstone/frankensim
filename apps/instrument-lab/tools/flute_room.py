@@ -19,17 +19,20 @@ ROOMS = {
     "rehearsal": ([6.1, 9.1, 4.2], [2.38, 3.1, 1.54], .36, 28),
     "recital": ([8.6, 12.7, 5.7], [3.65, 2.55, 1.54], .19, 36),
     "cardioid": ([8.6, 12.7, 5.7], [3.65, 2.55, 1.54], .19, 36),
+    "salon": ([7.2, 10.8, 4.5], [3.1, 3.4, 1.56], .30, 32),
 }
 FLOW = [1, *range(5, 6+PORTS)]
 SPEED, RHO = 343.233814, 1.20410543
 
 
-def kernel(room, x):
+def kernel(room, x, angle=0):
     size, origin, absorption, order = ROOMS[room]
     axis = np.arange(-order, order+1)
     cells = np.stack(np.meshgrid(axis, axis, axis), -1).reshape(-1, 3)
     cells = cells[abs(cells).sum(axis=1) <= order]
-    listener = np.array(origin)+[0., 1.524, 0.]
+    theta = np.deg2rad(angle)
+    distance = 1. if room == "salon" else 1.524
+    listener = np.array(origin)+distance*np.array([np.sin(theta),np.cos(theta),0.])
     delta = cells*size + np.where(cells%2, size-listener, listener) - origin - [x, 0., 0.]
     r = np.linalg.norm(delta, axis=1)
     wall = diffuse_wall(absorption)
@@ -59,42 +62,50 @@ def kernel(room, x):
     return result
 
 
-def receive(taps, geometry, room):
+def receive(taps, geometry, room, angle=0):
     xs = [0, geometry["length"], *(h[0] for h in geometry["holes"])]
     if len(xs) != len(FLOW):
         raise ValueError("Missing aperture")
     p = np.zeros(len(taps))
     for col, x in zip(FLOW, xs):
         derivative = np.diff(taps[:,col].astype(float), prepend=0.)*RATE
-        p += oaconvolve(derivative, kernel(room, x))[:len(p)]
+        p += oaconvolve(derivative, kernel(room, x, angle))[:len(p)]
     return p
+
+
+def observe(output, name, taps, geo, room, angle, raw):
+    # A spaced omni pair on the same one-metre circle. Each capsule
+    # sees its own path lengths from every emitting port. No pan law.
+    angles = [-5,5] if angle==0 and room=="salon" else [angle]
+    p = np.column_stack([receive(taps,geo,room,a) for a in angles])
+    peak = np.max(np.abs(p))
+    print(room, angle, len(p), "samples, peak Pa", peak, "rms Pa", p.std(), flush=True)
+    if not 0 < peak < FS_PA:
+        raise ValueError("Silent, nonfinite or clipping")
+    pcm = np.rint(p*(32767/FS_PA)).astype("<i2")
+    take = hashlib.sha256(pcm).hexdigest()
+    sound = output/name
+    subprocess.run(["ffmpeg","-v","error","-n","-f","s16le","-ar",str(RATE),"-ac",str(len(angles)),
+                    "-i","-","-metadata","source="+raw,"-metadata","pcm="+take,
+                    "-threads","1",str(sound)], input=pcm.tobytes(), check=True, timeout=90)
+    return dict(audio=digest(sound),pcm=take,angle=angle,angles=angles,name=name)
 
 
 def produce(run, room, output, audio_only=False):
     source = json.loads((run/"source.json").read_text())
-    for name in ["device.txt","controls.f32","ports.f32","field.f32","rms.f32","run.json"]:
+    for name in ["device.txt","controls.f32","ports.f32","field.f32","rms.f32","run.json","scope.f32","windows.txt"]:
         if not hmac.compare_digest(source[name], digest(run/name)):
             raise ValueError("Mixed or incomplete solve at "+name)
     output.mkdir(parents=True, exist_ok=False)
     geo = json.loads((run/"run.json").read_text())
     taps = np.memmap(run/"ports.f32", mode="r", dtype="<f4").reshape(-1, 22)
-    if len(taps) != (geo["notes"][-1][1]+800)*48:
+    if len(taps) != (13000 if geo["study"] else geo["notes"][-1][1]+800)*48:
         raise ValueError("Truncated performance")
-    p = receive(taps, geo, room)
-    peak = np.max(np.abs(p))
-    print(run.name, room, len(p), "samples, peak Pa", peak, "rms Pa", p.std(), flush=True)
-    if not 0 < peak < FS_PA:
-        raise ValueError("Silent, nonfinite or clipping")
-    pcm = np.rint(p*(32767/FS_PA)).astype("<i2")
-    sound = output/"air.flac"
     raw = source["ports.f32"]
-    take = hashlib.sha256(pcm).hexdigest()
-    subprocess.run(["ffmpeg","-v","error","-n","-f","s16le","-ar",str(RATE),"-ac","1",
-                    "-i","-","-metadata","source="+raw,"-metadata","pcm="+take,
-                    "-threads","1",str(sound)], input=pcm.tobytes(), check=True, timeout=90)
+    centre = observe(output,"air.flac",taps,geo,room,0,raw)
     if audio_only:
         return
-    frames = len(p)//400
+    frames = len(taps)//400
     nodes = geo["cells"]+1
     field = np.fromfile(run/"field.f32", "<f4").reshape(-1, 5+PORTS+nodes)[:frames]
     rms = np.fromfile(run/"rms.f32", "<f4").reshape(frames, nodes)
@@ -104,21 +115,72 @@ def produce(run, room, output, audio_only=False):
     for j, col in enumerate(FLOW):
         q = taps[:frames*400,col].reshape(frames,400)
         mean[:,j] = np.sqrt(np.mean(q*q, axis=1))
-    eta = taps[:frames*400,2].reshape(frames,400)[:,::5]
-    series = np.column_stack((field, rms, mean, eta))
-    scale = np.maximum(np.max(abs(series), axis=0), 1.e-12)/32767
+    # 9.6 kHz point probes, not audio. For the octave sweep measure
+    # the dominant mouth-flow line independently of any pitch command.
+    history = [taps[:frames*400,j].reshape(frames,400)[:,::5] for j in (2,1,3)]
+    series = np.column_stack((field,rms,mean,*history))
+    scale = np.maximum(np.max(abs(series),axis=0),1.e-12)/32767
     values = np.rint(series/scale).astype("<i2")
-    meta = dict(**geo, hz=120, frames=frames, scale=scale.tolist(), raw=raw, pcm=take,
-                controls=source["controls.f32"], field=source["field.f32"],
-                rms=source["rms.f32"], room=room, samples=len(p), rate=RATE,
-                audio=digest(sound), fullScale=FS_PA)
+    if geo["study"]:
+        pitch = []
+        for at in geo["windows"]:
+            clip = taps[at*48:(at+80)*48,1].astype(float)
+            mag = abs(np.fft.rfft(clip*np.hanning(len(clip)),48000))
+            pitch.append(100+int(mag[100:].argmax()) if clip.std()>1e-6 else 0)
+        geo["pitch"] = pitch
+    mics = [centre]
+    for angle,name in ((-45,'head.flac'),(45,'foot.flac')):
+        mics.append(observe(output,name,taps,geo,room,angle,raw))
+    pages = microscope(run,geo,taps,output)
+    meta = dict(**geo,hz=120,frames=frames,scale=scale.tolist(),raw=raw,pcm=centre['pcm'],
+                controls=source["controls.f32"],field=source["field.f32"],mics=mics,pages=pages,
+                rms=source["rms.f32"],room=room,samples=len(taps),rate=RATE,
+                audio=centre['audio'],fullScale=FS_PA)
     header = json.dumps(meta,separators=(",",":")).encode()
     binary = output/"air.bin"
     with binary.open("xb") as f:
-        f.write(b"JET1"+struct.pack("<I",len(header))+header)
+        f.write(b"JET2"+struct.pack("<I",len(header))+header)
         values.tofile(f)
-    (output/"take.json").write_text(json.dumps(dict(audio=meta["audio"], data=digest(binary),
-                                                    pcm=take, controls=meta["controls"])))
+    (output/"take.json").write_text(json.dumps(dict(audio=meta["audio"],data=digest(binary),
+                        pcm=meta["pcm"],controls=meta["controls"],pages=pages,mics=mics)))
+
+
+def microscope(run,geo,taps,output):
+    """Two time lenses per note. Preserve sign and publish actual units.
+
+    24 kHz, 576 instants per window. Per-window square-root coding
+    gives a maximum absolute error of 0.79% of each group's peak.
+    Store source control knots separately, without quantization.
+    """
+    import gzip
+    starts = np.asarray(geo['windows'])
+    if not np.array_equal(starts,np.loadtxt(run/"windows.txt",dtype=int,ndmin=1)):
+        raise ValueError("Microscope window mismatch")
+    scope = np.memmap(run/"scope.f32",mode="r",dtype="<f4").reshape(len(starts),576,51)
+    controls = np.fromfile(run/"controls.f32","<f4").reshape(-1,21)
+    pages = []
+    for begin in range(0,len(starts),128):
+        slots = starts[begin:begin+128]
+        samples = slots[:,None]*48+2*np.arange(576)
+        field = scope[begin:begin+len(slots)]
+        # The final jet station must be the actual labium history.
+        if not np.array_equal(field[:,:,45],taps[samples,2]):
+            raise ValueError("Wrong convected jet history")
+        probes = np.concatenate([field,taps[samples][:,:,[*FLOW,3,4]]],axis=2)
+        # Scale spatial groups together across the entire exposure so
+        # images retain actual nodal contrasts and the power balance.
+        scales = np.empty((len(slots),71),"<f4")
+        for lo,hi in [(0,33),(33,46),(46,51),(51,69),(69,70),(70,71)]:
+            scales[:,lo:hi] = np.maximum(1e-15,abs(probes[:,:,lo:hi]).max(axis=(1,2)))[:,None]
+        scaled = probes/scales[:,None,:]
+        values = np.rint(127*np.sign(scaled)*np.sqrt(abs(scaled))).astype("i1")
+        knots = controls[slots[:,None]+np.arange(25)]
+        # Transpose for spatial / temporal locality during lossless packing.
+        data = scales.tobytes()+knots.tobytes()+values.transpose(0,2,1).tobytes()
+        path = output/("lens-%02d.bin" % len(pages))
+        path.write_bytes(gzip.compress(data,compresslevel=2,mtime=0))
+        pages.append(dict(name=path.name,sha=digest(path),count=len(slots)))
+    return pages
 
 
 if __name__ == "__main__":

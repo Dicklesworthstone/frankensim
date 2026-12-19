@@ -6,16 +6,18 @@ import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
-const [warm,cold,output]=process.argv.slice(2);
-if(!output) throw Error('Give warm and cold exports and a new output folder');
+const [warm,cold,study,output]=process.argv.slice(2);
+if(!output) throw Error('Give warm, cold and fixed-key exports and a new output folder');
 const outDir=resolve(output);
-const inputs={warm,cold}, bindings={};
+const inputs={warm,cold,study}, bindings={};
 const raw={};
 for(const [id,folder] of Object.entries(inputs)){
   const binding=JSON.parse(readFileSync(resolve(folder,'take.json'),'utf8'));
-  for(const [key,name] of [['data','air.bin'],['audio','air.flac']]){
+  for(const [expected,name] of [[binding.data,'air.bin'],...binding.mics.map(m=>[m.audio,m.name]),
+                                ...binding.pages.map(p=>[p.sha,p.name])]){
+    if(!/^(?:air\.bin|(?:head|foot|air)\.flac|lens-\d+\.bin)$/.test(name))throw Error('Unexpected asset');
     const contents=readFileSync(resolve(folder,name));
-    if(createHash('sha256').update(contents).digest('hex')!==binding[key])throw Error('Wrong file '+name);
+    if(createHash('sha256').update(contents).digest('hex')!==expected)throw Error('Wrong file '+name);
     raw[id+'/'+name]=contents;
   }
   bindings[id]=binding;
@@ -49,10 +51,15 @@ for(const pkg of ['three','@fontsource-variable/inter','@fontsource-variable/fra
   copyFileSync(resolve(root,'node_modules',pkg,'LICENSE'),resolve(outDir,pkg.split('/').at(-1)+'-LICENSE.txt'));
 // Local file:// edition. Same hashes and playback path, no server required.
 if(!js||!css||!html)throw Error('Incomplete build');
-const inline=Object.entries(raw).map(([key,data])=>
-  '<script type="application/octet-stream" id="'+key+'">'+data.toString('base64')+'</script>').join('');
 const standalone=html.replace(/<script type="module"[^>]*><\/script>/,'')
   .replace(/<link rel="stylesheet"[^>]*>/,()=>'<style>'+css+'</style>')
-  .replace('</body>',()=>inline+'<script type="module">'+js.replace(/<\/script/gi,'<\\/script')+'</script></body>');
-save('Allemande.html',standalone);
+  .split('</body>');
+// Stream each page so that a second inline performance never needs to
+// coexist with the first as one giant JavaScript string.
+const file=resolve(outDir,'Allemande.html');
+const append=s=>writeFileSync(file,s,{flag:'a'});
+save('Allemande.html',standalone[0]);
+for(const [key,data] of Object.entries(raw))
+  append('<script type="application/octet-stream" id="'+key+'">'+data.toString('base64')+'</script>');
+append('<script type="module">'+js.replace(/<\/script/gi,'<\\/script')+'</script></body>'+standalone[1]);
 console.log(outDir,bindings.warm.pcm,bindings.cold.pcm);

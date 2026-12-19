@@ -1,6 +1,7 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { fluteModel } from './fluteModel';
+import { recitalStage } from './luthier';
 import type { Exposure, Metadata } from './fluteTrace';
 
 // Reflections are essential on a cylinder. Two long warm boxes, a window
@@ -34,14 +35,22 @@ type Module={
   createWebGPURendererClass(api:typeof import('three/webgpu'),opts:Record<string,unknown>):
     new (options:T.WebGLRendererParameters)=>Surface;
 };
+export type Shot={phase:number;from:number;to:number};
 const [rendererFactory]=Object.values(import.meta.glob<Module>('../../../../franken_threed/tools/ingest/three_renderer.mjs'));
 export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   const scene=new T.Scene();
-  const camera=new T.PerspectiveCamera(29,1,.001,6);
+  const camera=new T.PerspectiveCamera(29,1,.001,16);
   const model=fluteModel(meta);
-  scene.add(model.body);
+  const salon=recitalStage({size:[7.2,10.8,4.5],source:[3.1,3.4,1.56]});
+  salon.rotation.y=.55;
+  salon.traverse(obj=>{
+    if(obj instanceof T.Mesh&&obj.material.isMeshBasicMaterial)obj.material.color.setRGB(.59,.78,.62);
+  });
+  const rack=new T.Group();
+  rack.add(model.body);
+  scene.add(rack,salon);
   scene.environment=atelier();
-  scene.environmentIntensity=.92;
+  scene.environmentIntensity=1.15;
   scene.add(new T.HemisphereLight(0xfff7ed,0x29415a,.85));
   for(const [x,y,z,color,power] of [[-1,1,1,0xffe6cd,2.1],[0,1,-1,0xb7e2ff,1.7],[1,-1,.1,0xffcf91,.9]] as const){
     const lamp=new T.DirectionalLight(color,power);
@@ -52,14 +61,18 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   const warning=document.querySelector<HTMLElement>('#scene-error')!;
   let gpu:Surface|undefined,gl:T.WebGLRenderer|undefined;
   let canvas=root.querySelector('canvas')!;
-  let mode=0,queued=false,dirty=false;
+  let mode=0,queued=false,dirty=false,active=6,frame=initial;
+  let holds:number[][]|undefined;
+  let shot:Shot|undefined;
   function size(){
     const w=root.clientWidth,h=root.clientHeight;
     camera.aspect=w/h;
     camera.updateProjectionMatrix();
-    (gpu??gl)?.setDrawingBufferSize(w,h,Math.min(2,window.devicePixelRatio));
+    if(w&&h)(gpu??gl)?.setDrawingBufferSize(w,h,Math.min(2,Math.max(1.35,window.devicePixelRatio)));
   }
   function render(){
+    if(!root.clientWidth||mode>3)return;
+    annotate();
     dirty=true;
     if(queued)return;
     queued=true;
@@ -73,20 +86,191 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     });
   }
   let controls:OrbitControls;
+  function annotate(){
+    const w=root.clientWidth,h=root.clientHeight;
+    if(!w||!h)return;
+    camera.updateMatrixWorld();
+    rack.updateMatrixWorld(true);
+    const project=(x:number,y:number,z:number)=>{
+      const p=model.body.localToWorld(new T.Vector3(x,y,z)).project(camera);
+      return [(1+p.x)*w/2,(1-p.y)*h/2];
+    };
+    const overlay=document.querySelector<HTMLCanvasElement>('#overlay')!;
+    if(overlay.width!==w*2||overlay.height!==h*2){overlay.width=w*2;overlay.height=h*2;}
+    const c=overlay.getContext('2d')!;
+    c.setTransform(2,0,0,2,0,0);
+    c.clearRect(0,0,w,h);
+    c.lineWidth=1;
+    function tag(point:number[],label:string,right:boolean,top:boolean,tone:string){
+      const [a,b]=point as [number,number];
+      if(a<0||a>w||b<0||b>h)return;
+      c.font='600 11px Inter';
+      const tw=c.measureText(label).width+23;
+      const x=right?w-18-tw:18, y=top?(right?61:45):h-56;
+      const joint=right?x:x+tw;
+      c.strokeStyle=tone;
+      c.fillStyle=tone;
+      c.beginPath();c.arc(a,b,2.7,0,Math.PI*2);c.fill();
+      c.beginPath();c.arc(a,b,6.4,0,Math.PI*2);c.stroke();
+      c.beginPath();c.moveTo(a,b);c.lineTo((a+joint)/2,y+14);c.lineTo(joint,y+14);c.stroke();
+      c.fillStyle='#09151dee';c.beginPath();c.roundRect(x,y,tw,28,6);c.fill();
+      c.fillStyle=tone;c.fillText(label,x+11,y+18);
+    }
+    const hole=meta.holes[active]!;
+    const opening=frame.keys[active]!;
+    const amber='#ffd087',mint='#7ff1d2',blue='#9ccaff';
+    const line=(x:number,y:number,a:number,b:number,color:string,width=1)=>{
+      c.beginPath();c.moveTo(x,y);c.lineTo(a,b);c.strokeStyle=color;c.lineWidth=width;c.stroke();
+    };
+    const text=(str:string,x:number,y:number,color:string,align:CanvasTextAlign='left')=>{
+      c.font='500 '+(w<530?10:11)+'px ui-monospace, monospace';
+      c.fillStyle=color;c.textAlign=align;c.fillText(str,x,y);c.textAlign='left';
+    };
+    if(shot&&mode<2)return;
+    if(mode===0)tag(project(0,14,0),'Jet  ·  '+frame.speed.toFixed(1)+' m/s',false,true,amber);
+    if(mode===0||mode===1){
+      tag(project(hole[0]!*1000,14+opening*3,0),'Vent '+(active+1)+'  ·  '+Math.round(opening*100)+'% open',true,false,mint);
+    }
+    if(mode===1){
+      const flow=frame.flow[active+2]!;
+      tag(project(hole[0]!*1000,10,-hole[1]!*1000),
+        (frame.jet?'Flow  ':'RMS flow  ')+Math.round(flow*1e6)+' mL/s',false,true,amber);
+    }
+    if(mode===2){
+      const lip=frame.reach*1000-4.937;
+      const lp=project(0,13.68-.037*lip*lip-frame.offset*1000,lip);
+      const edge=project(0,12.78,-4.937);
+      const right=lp[0]!>edge[0]!;
+      // Keep opposing leaders above the section. Anchor each end to
+      // its projection even after the viewer has turned the camera.
+      if(w>460){
+        tag(lp,'Lip slot  ·  '+(1000*frame.height).toFixed(2)+' mm',right,true,amber);
+        tag(edge,'Edge',!right,true,blue);
+      }
+      const wide=Math.min(414,w-24),tall=Math.min(134,h*.33);
+      const x=13,y=h-tall-12,l=x+24,r=x+wide-75,base=y+tall*.54;
+      c.fillStyle='#071219ef';c.beginPath();c.roundRect(x,y,wide,tall,10);c.fill();
+      c.strokeStyle='#8baab74f';c.stroke();
+      const X=(k:number)=>l+(r-l)*k/12;
+      const Y=(q:number)=>base-q*tall/.004;
+      const edgeY=Y(frame.offset);
+      text((frame.reach*1000).toFixed(2)+' mm flight',x+11,y+17,amber);
+      line(l,base,r,base,'#ffffff5a');
+      c.fillStyle='#bf8a51';
+      c.beginPath();c.moveTo(r,edgeY);c.lineTo(r+52,edgeY-9);c.lineTo(r+52,edgeY+14);c.fill();
+      line(r,edgeY,r+52,edgeY-9,amber,1.6);
+      line(l, Y(-frame.height/2),l,Y(frame.height/2),amber,3);
+      const b=.4*frame.height;
+      if(frame.jet){
+        // Integral of the Bickley velocity across the knife edge.
+        // These fractions are convective supply, not acoustic port flow.
+        const pct=50*(1+Math.tanh((frame.jet[12]!-frame.offset)/b));
+        text(frame.speed?pct.toFixed(0)+'% above edge':'No supply',x+wide-10,y+17,mint,'right');
+        if(frame.speed){
+          for(let t=-18;t<=18;t++){
+            const u=t/9;
+            c.strokeStyle='rgba(68,225,217,'+(.65/Math.cosh(u)**2)+')';
+            c.lineWidth=Math.max(1,tall*b/.036+1);
+            c.beginPath();frame.jet.forEach((q,k)=>c.lineTo(X(k),Y(q+b*u)));c.stroke();
+          }
+          c.strokeStyle='#bdffef';c.lineWidth=1.5;
+          c.beginPath();frame.jet.forEach((q,k)=>c.lineTo(X(k),Y(q)));c.stroke();
+          frame.jet.forEach((q,k)=>{
+            c.fillStyle='white';c.beginPath();c.arc(X(k),Y(q),1.8,0,Math.PI*2);c.fill();
+          });
+        }
+        text('13 stations  ·  slot height '+(frame.height*1000).toFixed(2)+' mm',x+11,y+tall-9,blue);
+      }else{
+        text('Depth at edge',x+wide-10,y+17,mint,'right');
+        // At musical speed the intermediate stations aren't recorded.
+        // Show the complete edge trace on its own time axis.
+        c.strokeStyle=mint;c.lineWidth=1.8;c.beginPath();
+        frame.eta.forEach((q,k)=>c.lineTo(l+(r-l)*k/79,Y(q)));c.stroke();
+        text(shot?'8.33 ms  ·  jet deflection':'8.33 ms  ·  choose Mid-note to track air',x+11,y+tall-9,blue);
+      }
+    }
+    if(mode===3){
+      const signed=!!frame.jet, side=w<560;
+      const left=26,right=w-26;
+      const x=(s:number)=>left+(right-left)*s/meta.length;
+      const bottom=h-43,top=h-Math.min(143,h*.31);
+      const range=signed?Math.ceil(Math.max(1000,...frame.wave.map(Math.abs))/100)*100:700;
+      const y=(p:number)=>signed?(bottom+top)/2-p*(bottom-top)/(2*range):bottom-p*(bottom-top)/range;
+      const curve=(data:number[],color:string,thick:number)=>{
+        c.strokeStyle=color;c.lineWidth=thick;c.beginPath();
+        data.forEach((p,j)=>c.lineTo(x(meta.length*j/meta.cells),y(p)));
+        c.stroke();
+      };
+      const point=(a:number,b:number,rad:number,col:string)=>{
+        c.beginPath();c.arc(a,b,rad,0,Math.PI*2);c.fillStyle=col;c.fill();
+      };
+      const probe=hole[0]!, live=signed?frame.wave:frame.rms;
+      const node=Math.round(probe*meta.cells/meta.length);
+      if(!shot)tag(project(probe*1e3,0,0),'Vent '+(active+1)+'  ·  '+Math.round(probe*1e3)+' mm',false,true,mint);
+      for(let i=0;i<=6;i++){
+        const u=x(.1*i);
+        line(u,top,u,bottom,'#b2ced338');
+        if(i%2===0)text(String(i*100),u,bottom+13,'#b6c9cc','center');
+      }
+      line(left,y(0),right,y(0),'#b2ced361');
+      meta.holes.forEach(([pos],j)=>{
+        const xx=x(pos!);
+        point(xx,bottom,active===j?3.6:2.25,frame.keys[j]!>.5?mint:'#678997');
+      });
+      if(holds&&!signed){
+        curve(holds[0]!,amber,1.4);curve(holds[1]!,mint,1.4);
+        text('↑ 700 Pa',left,top-9,amber);
+        text('↓ 700 Pa',left+76,top-9,mint);
+      }else{
+        text((signed?'±':'0–')+range+' Pa'+(signed?'':' RMS'),left,top-9,blue);
+      }
+      curve(live,'#f1f4f6',1.9);
+      if(shot){
+        text('Peak  '+Math.round(Math.max(...live))+' Pa',right,top-9,amber,'right');
+      }else{
+        line(x(probe),top,x(probe),bottom,'#ebfbff80');
+        point(x(probe),y(live[node]!),3.4,amber);
+        text((side?'':'Selected vent   ')+Math.round(live[node]!)+' Pa',right,top-9,amber,'right');
+      }
+      if(!side)text('mm',right,bottom+13,'#b6c9cc','right');
+    }
+  }
   function home(){
-    const [center,extent,y,z]=([
-      [.261,.747,.94,1.05],[.359,.19,1.2,.77],[0,.077,1.62,.56],[.32,.71,.06,1],
-    ] as const)[mode]!;
-    const focus=new T.Vector3(center,mode===2?.011:mode===3?.016:.005,0);
-    const wide=camera.aspect>2;
-    const maxAspect=[4.6,2.8,2.45,4.9][mode]!;
-    const distance=extent/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2)*Math.min(maxAspect,camera.aspect));
-    const yaw=mode===0?(wide?-.21:-.59):mode===1?.27:0;
-    if(mode===0)focus.x=wide?.248:.244;
-    camera.position.set(yaw,y,z).setLength(distance).add(focus);
+    if(!root.clientWidth||mode>3)return;
+    const cameras:[number,number,number,number,number,number][]=[
+      [.308+.049*Math.min(2.6,camera.aspect),.58,.315,.89,.61,.035],
+      [meta.holes[active]![0]!, .147,.14,1,.32,.17],
+      [0,.050,-.10,.78,-.57,.52],[.321,.718,0,0,0,.04],
+    ];
+    let [center,extent,tilt,spin,yaw,y]=cameras[mode]!;
+    if(shot){
+      const u=shot.phase;
+      if(mode===0){
+        spin=.67+.46*u;
+        tilt=.30-.095*u;
+        yaw=.54-.31*u;
+        center=.30+.144*yaw*Math.min(2.45,camera.aspect)/1.85;
+        extent=.635+.085*u;
+      }
+      if(mode===1){
+        center=T.MathUtils.lerp(shot.from,shot.to,u);
+        extent=.165+.065*(1-u);
+        spin=.79+.49*u;
+        yaw=.43-.66*u;
+      }
+      if(mode===2){yaw=.36*u-.43;spin=.7+.27*u;extent=.058-.008*u;}
+    }
+    salon.visible=mode!==3;
+    model.body.position.set(-center,0,0);
+    model.body.rotation.x=spin;
+    rack.rotation.z=tilt*Math.min(2,1.94/camera.aspect);
+    const focus=mode===2?new T.Vector3(0,.009,0):mode===1?new T.Vector3(0,.005,.006):
+      new T.Vector3(0,mode===3?-.006:0,0);
+    const distance=extent/(2*Math.tan(T.MathUtils.degToRad(camera.fov)/2)*Math.min(2.7,camera.aspect));
+    camera.position.set(yaw,y,1).setLength(distance).add(focus);
     camera.up.set(0,1,0);
     camera.lookAt(focus);
-    if(controls){controls.target.copy(focus);controls.update();}
+    if(controls&&!shot){controls.target.copy(focus);controls.update();}
   }
   model.update(initial,mode);
   size();
@@ -126,9 +310,36 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   controls.minDistance=.023;
   controls.maxDistance=2.7;
   controls.addEventListener('change',render);
-  new ResizeObserver(()=>{size();home();render();}).observe(root);
-  return (frame:Exposure,view:number,reset=false)=>{
-    if(view!==mode||reset){mode=view;home();}
+  new ResizeObserver(()=>{if(root.clientWidth){size();home();render();}}).observe(root);
+  const ray=new T.Raycaster();
+  let origin=[0,0];
+  canvas.addEventListener('pointerdown',e=>{origin=[e.clientX,e.clientY];});
+  canvas.addEventListener('pointerup',e=>{
+    if(mode===2||Math.hypot(e.clientX-origin[0]!,e.clientY-origin[1]!)>4)return;
+    const box=canvas.getBoundingClientRect();
+    if(mode===3){
+      const target=(e.clientX-box.left-26)/(box.width-52)*meta.length;
+      const distances=meta.holes.map(p=>Math.abs(p[0]!-target));
+      root.dispatchEvent(new CustomEvent('inspect',{detail:distances.indexOf(Math.min(...distances))}));
+      return;
+    }
+    ray.setFromCamera(new T.Vector2(2*(e.clientX-box.left)/box.width-1,1-2*(e.clientY-box.top)/box.height),camera);
+    const hit=ray.intersectObjects(model.cups.map(k=>k.pivot),true)[0];
+    if(hit)root.dispatchEvent(new CustomEvent('inspect',{detail:model.cups.findIndex(k=>k.pivot===hit.object.parent)}));
+  });
+  return (next:Exposure,view:number,key:number,reset=false,zoom=1,pair?:number[][],film?:Shot)=>{
+    frame=next;
+    const change=!!film!==!!shot;
+    shot=film;
+    holds=pair;
+    const move=active!==key&&view===1;
+    active=key;
+    const switched=view!==mode;
+    mode=view;
+    if(view>3)return;
+    if(switched||reset||move||change)size();
+    if(switched||reset||move||change||shot)home();
+    if(zoom!==1){camera.position.sub(controls.target).multiplyScalar(zoom).add(controls.target);controls.update();}
     model.update(frame,mode);
     canvas.dataset.frame=String(frame.index);
     render();

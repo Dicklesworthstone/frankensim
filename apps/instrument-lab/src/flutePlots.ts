@@ -1,0 +1,387 @@
+import { count, rate, type Event, type Exposure, type Lens, type Metadata } from './fluteTrace';
+
+export const el=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
+const amber='#ffc482', mint='#72e2ca', blue='#99c4ff', fog='#abc4cf', grid='#bbdae523';
+export const note=(m:number)=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'][m%12]+String(Math.floor(m/12)-1);
+
+function canvas(id:string){
+  const node=el<HTMLCanvasElement>(id),w=node.clientWidth,h=node.clientHeight;
+  const d=Math.max(1.5,Math.min(2,devicePixelRatio));
+  if(node.width!==Math.round(w*d)||node.height!==Math.round(h*d)){
+    node.width=Math.round(w*d);node.height=Math.round(h*d);
+  }
+  const c=node.getContext('2d')!;
+  c.setTransform(d,0,0,d,0,0);
+  c.clearRect(0,0,w,h);
+  c.font='11px ui-monospace, monospace';c.textBaseline='middle';
+  const line=(x:number,y:number,a:number,b:number,col=grid,width=1)=>{
+    c.strokeStyle=col;c.lineWidth=width;c.beginPath();c.moveTo(x,y);c.lineTo(a,b);c.stroke();
+  };
+  const dot=(x:number,y:number,r:number,col:string)=>{
+    c.fillStyle=col;c.beginPath();c.arc(x,y,r,0,2*Math.PI);c.fill();
+  };
+  const label=(s:string,x:number,y:number,color=fog,align:CanvasTextAlign='left')=>{
+    c.fillStyle=color;c.textAlign=align;c.fillText(s,x,y);
+  };
+  return {node,c,w,h,line,dot,label};
+}
+export function waveform(p:Float32Array,scale:number){
+  const {w,h,c}=canvas('wave');
+  const path=new Path2D();
+  for(let j=0;j<w;j++){
+    let hi=0,lo=0;
+    for(let i=Math.floor(j*p.length/w);i<(j+1)*p.length/w;i++){
+      hi=Math.max(hi,p[i]!);lo=Math.min(lo,p[i]!);
+    }
+    path.rect(j,h*(.5-hi*scale/2),1,Math.max(1,h*(hi-lo)*scale/2));
+  }
+  c.fillStyle='#95b4b9';c.fill(path);
+}
+export function scope(id:string,v:ArrayLike<number>,index:number,cap:number){
+  const {c,w,h,line,dot}=canvas(id);
+  const col=id==='jet'?amber:id==='sound'?blue:mint;
+  const n=v.length;
+  for(let j=1;j<8;j++)line(w*j/8,0,w*j/8,h);
+  for(let j=1;j<=3;j++)line(0,j*h/4,w,j*h/4);
+  const x=(j:number)=>j*w/(n-1),y=(j:number)=>h*(.5-.46*v[j]!/cap);
+  c.beginPath();for(let j=0;j<n;j++)c.lineTo(x(j),y(j));
+  c.strokeStyle=col;c.lineWidth=1.2;c.stroke();
+  const i=Math.max(0,Math.min(n-1,index));
+  line(x(i),0,x(i),h,'#ffffffa3');
+  dot(x(i),y(i),2.6,'white');
+}
+
+// Plot the two halves of the feedback law in phase space. The horizontal
+// coordinate is the jet's supply fraction. The vertical coordinate comes
+// from the acoustic solution, which can reverse even as the player blows.
+export function feedback(f:Exposure,lens:Lens|undefined,now:number){
+  const {w,h,c,line,dot}=canvas('orbit');
+  if(!w)return;
+  const track=lens?lens.channels[51]!:f.q;
+  const fraction=(i:number)=>{
+    const slot=lens?lens.control(2,i):f.height;
+    const bias=lens?lens.control(4,i):f.offset;
+    const eta=lens?lens.at(45,i):f.eta[i]!;
+    return .5+.5*Math.tanh((eta-bias)/(.4*slot));
+  };
+  const x=(i:number)=>4+(w-8)*fraction(i),y=(i:number)=>h*(.5-track[i]!/.0011);
+  line(w/2,0,w/2,h,grid);line(0,h/2,w,h/2,grid);
+  const n=lens?Math.min(192,now+1):track.length;
+  const gradient=c.createLinearGradient(0,0,w,h);
+  gradient.addColorStop(0,blue);gradient.addColorStop(.6,mint);gradient.addColorStop(1,amber);
+  if(f.speed){
+    c.strokeStyle=gradient;c.lineWidth=1.4;c.beginPath();
+    const start=lens?now-n+1:0;
+    for(let i=start;i<start+n;i++)c.lineTo(x(i),y(i));
+    c.stroke();
+    dot(x(now),y(now),3,amber);
+  }
+  el('split').textContent=f.speed?Math.round(100*fraction(now))+'% above edge':'No jet';
+}
+// Offset in written thirty-seconds. Both endings have a turn on
+// the first beat and the first ends with a half note, like the last bar.
+function offsets(events:Event[]){
+  const bar=events[0]?.[3];
+  return bar===19||bar===20?[0,2,3,4,6,8,14,16,18,20,22,24,26,28,30].slice(0,events.length):
+    events.map((_,j)=>(bar===1?2:0)+2*j);
+}
+export function staffIndex(events:Event[],at:number,w:number){
+  const ticks=offsets(events);
+  let j=ticks.length-1;
+  while(j>0&&ticks[j]!>32*(at-23)/(w-32))j--;
+  return j;
+}
+export function staff(events:Event[],time:number,selected:number){
+  const {w,h,c,line,dot,label}=canvas('staff');
+  const gap=Math.min(6,h/(events[0]?.[3]===47?15:12)),y=h*.60;
+  const rest=Number(events[0]?.[3]===1);
+  const ticks=offsets(events);
+  const x=(i:number)=>23+(w-32)*((ticks[i]??0)+.8)/32;
+  for(let k=-2;k<3;k++)line(0,y+k*gap,w,y+k*gap,'#7c969e75',.8);
+  if(!events.length)return;
+  // A G clef drawn around the second line, with the same staff spacing.
+  c.save();c.translate(11,y+gap);c.scale(gap/6,gap/6);
+  c.strokeStyle=fog;c.lineWidth=1.6;
+  const clef=new Path2D('M-2 3 C-8 -4 4 -8 6 -2 C10 9 -8 11 -8 0 C-9 -8 5 -15 3 -22 C2 -27 -3 -23 -2 -17 L3 11 C5 19 -5 18 -5 13');
+  c.stroke(clef);dot(-4,13,2,fog);c.restore();
+  const base=events[0]![3];
+  if(rest){
+    const u=x(-1);
+    line(u+4,y-8,u-2,y+8,fog,1.2);
+    for(let i=0;i<2;i++){
+      dot(u-i*2,y-7+i*6,1.8,fog);
+      line(u-i*2,y-5+i*6,u+4-i*2,y-7+i*6,fog,1.25);
+    }
+  }
+  const written=events.map(([, ,m])=>base===16&&m===70?'A♯4':base===42&&m===75?'E♭5':note(m));
+  const positions=events.map(([, ,m],i)=>y-(7*(Math.floor(m/12)-5)+'CDEFGAB'.indexOf(written[i]![0]!)-6)*gap/2);
+  const heads=new Map<number,number>();
+  positions.forEach((py,j)=>{
+    const [a,b,m]=events[j]!,xx=x(j);
+    const active=selected===j, tone=active?amber:a<time?'#c5d3d6':'#a4bfc6';
+    const whole=(base===19&&j===7)||(base===47&&j===8);
+    if(active){
+      c.fillStyle='#ffc58417';c.fillRect(xx-7,1,14,h-2);
+      line(xx,3,xx,h-4,'#ffc58449');
+    }
+    for(let k=3;k<=Math.abs(py-y)/gap+.01;k++){
+      const ly=y+Math.sign(py-y)*k*gap;line(xx-6,ly,xx+6,ly,tone);
+    }
+    const place=Math.round(py*10);
+    const acc=written[j]!.slice(1,-1);
+    if(heads.has(place)?heads.get(place)!==m:acc){
+      c.font='12px Georgia,serif';label(acc||'♮',xx-6,py,tone,'right');
+    }
+    heads.set(place,m);
+    c.beginPath();c.ellipse(xx,py,4,2.72,-.37,0,2*Math.PI);
+    c.fillStyle=tone;c.strokeStyle=tone;c.lineWidth=1.45;
+    if(whole)c.stroke();else c.fill();
+    if(whole){
+      const u=Math.min(1,Math.max(0,(time-a)/(b-a)));
+      line(xx+8,py,w-8,py,'#7698a279');
+      line(xx+8,py,xx+8+(w-16-xx)*u,py,tone,1.5);
+      if(base===47){
+        c.beginPath();c.arc(xx,py-5,5.4,Math.PI,2*Math.PI);c.stroke();dot(xx,py-6,1.35,tone);
+      }
+      line(w-5,y-2*gap,w-5,y+2*gap,tone);
+      line(w-1,y-2*gap,w-1,y+2*gap,tone,2);
+    }
+    const beat=Math.floor(ticks[j]!/8);
+    const members=ticks.map((p,i)=>Math.floor(p/8)===beat?i:-1).filter(i=>i>=0);
+    const down=members.reduce((sum,i)=>sum+positions[i]!-y,0)<0;
+    const side=down?-3.52:3.52;
+    const end=down?Math.min(h-2,Math.max(...members.map(i=>positions[i]!))+gap*3.1)
+      :Math.max(2,Math.min(...members.map(i=>positions[i]!))-gap*3.1);
+    line(xx+side,py,xx+side,end,tone,1.04);
+    if(!whole&&members.includes(j+1)){
+      const n=(base===19||base===20)&&j===1?3:
+        (base===19||base===20)&&j===5?1:2;
+      for(let k=0;k<n;k++){
+        const ly=end+k*(down?-3:3);
+        line(xx+side,ly,x(j+1)+side,ly,tone,1.95);
+      }
+    }
+    if((base===19||base===20)&&j===5)dot(xx+6,py-1,1,tone);
+    if(active&&time>=a&&time<=b)dot(xx,h-2,1.4,amber);
+  });
+}
+export function ladder(meta:Metadata,t:number){
+  const {w,h,c,line,dot,label}=canvas('ladder');
+  const x=(i:number)=>35+i*(w-46)/130, y=(f:number)=>h-22-(f-350)*(h-40)/640;
+  for(const freq of [440,880]){
+    line(32,y(freq),w-8,y(freq));label(String(freq),1,y(freq));
+  }
+  for(const [i,col] of [[19,amber],[95,mint]] as const){
+    c.fillStyle=col+'22';c.fillRect(x(i),6,x(i+15)-x(i),h-24);
+  }
+  const pitch=meta.pitch!;
+  for(let i=1;i<pitch.length;i++)if(pitch[i]!>0&&pitch[i-1]!>0)
+    line(x(i-1),y(pitch[i-1]!),x(i),y(pitch[i]!),i<=65?amber:mint,1.7);
+  const a=t*10;
+  line(x(a),2,x(a),h-20,'#ffffff9f');
+  const p=pitch[Math.min(129,Math.floor(a))]!;
+  if(p)dot(x(a),y(p),3,'white');
+  label('Hz',0,9);label('0 s',33,h-8);label('13 s',w-10,h-8,fog,'right');
+  label('Rising',w*.32,h-8,amber,'center');label('Falling',w*.73,h-8,mint,'center');
+}
+
+export function work(lens:Lens,i:number){
+  const {w,h,c,line,label,dot}=canvas('physics');
+  const names=['Into bore','From jet','Riser inertia','Radiation load','Separation'];
+  const tones=[mint,amber,blue,'#d5afff','#f48a77'];
+  const endY=h*.53, l=24,r=w-24;
+  const a=lens.channels.slice(46,51);
+  const cap=Math.max(.0001,...a.map(v=>Math.max(...v.map(Math.abs))));
+  const y=(p:number)=>.56*endY-p/cap*.33*endY;
+  const x=(j:number)=>l+(r-l)*j/(count-1);
+  for(let k=0;k<=8;k++)line(x(k*575/8),endY*.2,x(k*575/8),endY*.95);
+  line(l,y(0),r,y(0),'#7b9aac');
+  label('Port power  ·  ±'+(1000*cap).toFixed(0)+' mW',l,23);
+  label('24 ms',r,23,fog,'right');
+  a.forEach((v,k)=>{
+    c.beginPath();
+    v.forEach((p,j)=>c.lineTo(x(j),y(k===0?-p:p)));
+    c.lineWidth=k<2?1.6:1;c.strokeStyle=tones[k]!;c.stroke();
+    dot(x(i),y(k===0?-v[i]!:v[i]!),2.4,tones[k]!);
+  });
+  line(x(i),32,x(i),endY,'#ffffffa3');
+  const mean=a.map((v,k)=>v.reduce((sum,p)=>sum+p,0)*(k===0?-1:1)*1000/count);
+  const span=Math.max(1,...mean.map(Math.abs));
+  const z=(w+40)*.49;
+  label('Mean power',l,endY+4);label('mW',r,endY+4,fog,'right');
+  line(z,endY+15,z,h-35);
+  mean.forEach((p,k)=>{
+    const row=endY+(.5+k)*(h-endY-54)/5+14;
+    label(names[k]!,l,row,tones[k]!);
+    label((p>0?'+':'')+p.toFixed(2),r,row,tones[k]!,'right');
+    c.fillStyle=tones[k]!;c.fillRect(z,row-3,(w*.42-88)*p/span,6);
+  });
+}
+
+// Retarded monopoles. Cache the compact Green function factors for
+// a horizontal section through the instrument. Retain phase at every vent.
+let kernel:ReturnType<typeof gridMap>|undefined;
+function gridMap(meta:Metadata){
+  const width=288,height=172;
+  const image=document.createElement('canvas');image.width=width;image.height=height;
+  const ctx=image.getContext('2d')!,data=ctx.createImageData(width,height);
+  const stations=[0,meta.length,...meta.holes.map(q=>q[0]!)];
+  const radius=1.47, dx=radius/height;
+  const toX=(x:number)=>(x-.23)/dx+width/2, toY=(y:number)=>height-.21/dx-y/dx;
+  const amp=new Float32Array(width*height*18),delay=new Float32Array(amp.length);
+  for(let k=0;k<amp.length;k++){
+    const n=Math.floor(k/18),j=k%18;
+    const r=dx*Math.hypot(n%width-toX(stations[j]!),Math.floor(n/width)-toY(0));
+    amp[k]=r<.023?0:1.20410543*rate/(4*Math.PI*r);
+    delay[k]=r*rate/343.233814;
+  }
+  return {image,ctx,data,width,height,amp,delay,toX,toY};
+}
+function layout(w:number,h:number,width:number,height:number){
+  const ruler=w>650?Math.min(226,w*.27):0;
+  const z=Math.min((w-ruler)/width,(h-28)/height);
+  return {z,ruler,left:(w-ruler-z*width)/2,top:(h-28-z*height)/2};
+}
+export function position(e:MouseEvent){
+  if(!kernel)return;
+  const node=el('physics');
+  const {width,height}=kernel;
+  const {left,top,z}=layout(node.clientWidth,node.clientHeight,width,height);
+  const u=Math.floor((e.offsetX-left)/z),v=Math.floor((e.offsetY-top)/z);
+  if(u>=0&&v>=0&&u<width&&v<height)return u+v*width;
+}
+export function radiation(lens:Lens,i:number,meta:Metadata,angles:number[],ear:number,isolated:number,point?:number){
+  kernel??=gridMap(meta);
+  const {image,ctx,data,width,height,amp,delay,toX,toY}=kernel;
+  const {c,w,h,line,label,dot}=canvas('physics');
+  const v=lens.channels.slice(51,69);
+  const theta=angles[ear]!*Math.PI/180;
+  const index=point??(Math.round(toX(Math.sin(theta)))+width*Math.round(toY(Math.cos(theta))));
+  const terms=new Float64Array(v.length);
+  let total=0,arrived=false;
+  // Backwards differences of the *signed* 24 kHz flow, interpolated
+  // at the travel time. Grey pixels have insufficient recorded history.
+  for(let n=0;n<width*height;n++){
+    let p=0,valid=true;
+    for(let j=0;j<18;j++){
+      if(isolated>=0&&isolated!==j)continue;
+      const k=18*n+j, a=i-delay[k]!,b=Math.floor(a),f=a-b;
+      if(b<1){valid=false;break;}
+      const q=v[j]!;
+      const pressure=amp[k]!*((1-f)*(q[b]!-q[b-1]!)+f*(q[b+1]!-q[b]!));
+      p+=pressure;
+      if(n===index)terms[j]=pressure;
+    }
+    if(n===index){total=p;arrived=valid;}
+    const u=valid?Math.min(1,Math.sqrt(Math.abs(p)/.6)):0;
+    const t=n*4;
+    data.data[t]=valid?10+(p<0?24:245)*u:44;
+    data.data[t+1]=valid?25+(p<0?146:149)*u:49;
+    data.data[t+2]=valid?39+(p<0?216:30)*u:51;
+    data.data[t+3]=255;
+  }
+  ctx.putImageData(data,0,0);
+  const {z,ruler,left,top}=layout(w,h,width,height);
+  const x=(a:number)=>left+z*toX(a),y=(b:number)=>top+z*toY(b);
+  c.drawImage(image,left,top,width*z,height*z);
+  line(x(-.05),y(0),x(meta.length),y(0),'#0b1319',9);
+  line(x(-.05),y(0),x(meta.length),y(0),'#fcf0d1',5);
+  meta.holes.forEach((p,k)=>dot(x(p[0]!),y(0),k===isolated-2?4:1.6,'#254b59'));
+  for(const a of [-45,-5,5,45]){
+    const theta=a*Math.PI/180, xx=x(Math.sin(theta)),yy=y(Math.cos(theta));
+    line(x(0),y(0),xx,yy,'#ffffff46');
+    dot(xx,yy,angles.includes(a)?6:4,angles.includes(a)?amber:'white');
+    label(Math.abs(a)===5?(a<0?'L':'R'):a+'°',xx,yy-16,'white','center');
+  }
+  const px=left+z*(index%width+.5),py=top+z*(Math.floor(index/width)+.5);
+  c.lineWidth=1.4;c.strokeStyle='white';
+  c.beginPath();c.arc(px,py,9,0,Math.PI*2);c.stroke();
+  line(px-14,py,px+14,py,'white');line(px,py-14,px,py+14,'white');
+  const p=arrived?Math.round(total*1000)+' mPa':'Before capture';
+  c.fillStyle='#07131ada';c.fillRect(6,6,128,23);
+  label(isolated<0?'18 openings':isolated===0?'Mouth only':'Vent '+(isolated-1),16,18,'white');
+  if(!ruler){
+    c.fillRect(w-117,6,111,23);
+    label(p,w-14,18,'white','right');
+    return;
+  }
+  const l=w-ruler+12,r=w-12,axis=l+39+(r-l-83)/2;
+  c.fillStyle='#091722';c.fillRect(w-ruler,0,ruler,h-31);
+  label(point===undefined?'At '+angles[ear]+'°':'At crosshair',l,18,mint);
+  label('mPa',r,18,blue,'right');
+  const row=(h-105)/18,half=(r-l-83)/2;
+  line(axis,34,axis,h-73);
+  const peak=Math.max(.1,...terms.map(Math.abs));
+  terms.forEach((value,j)=>{
+    const yy=34+(j+.5)*row;
+    const tint=value>0?amber:blue;
+    label(j===0?'Lips':j===1?'Foot':String(j-1),l,yy,j<2?mint:fog);
+    if(!arrived)return;
+    c.fillStyle=tint;
+    c.fillRect(axis,yy-2.5,half*value/peak,5);
+    label(String(Math.round(1000*value)),r,yy,value===0?fog:tint,'right');
+  });
+  line(l,h-69,r,h-69);
+  label('Sum',l,h-50);label(p,r,h-50,amber,'right');
+}
+
+// Short-time Fourier transform of the listener's decoded pressure.
+// One Hann window per column. Only regenerate when the time tile changes.
+let cached: {signal:Float32Array;base:number;image:HTMLCanvasElement}|undefined;
+function transform(signal:Float32Array,centre:number){
+  const N=2048,x=new Float64Array(N),y=new Float64Array(N);
+  for(let i=0,j=0;i<N;i++){
+    x[j]=(signal[centre-N/2+i]??0)*(1-Math.cos(2*Math.PI*i/N))*.5;
+    let k=N>>1;
+    while(k&&(j&k)){j^=k;k>>=1;}j^=k;
+  }
+  for(let n=2;n<=N;n*=2){
+    for(let j=0;j<n/2;j++){
+      const r=Math.cos(2*Math.PI*j/n),s=-Math.sin(2*Math.PI*j/n);
+      for(let p=j;p<N;p+=n){
+        const q=p+n/2, re=x[q]!*r-y[q]!*s, im=x[q]!*s+y[q]!*r;
+        x[q]=x[p]!-re;y[q]=y[p]!-im;x[p]=x[p]!+re;y[p]=y[p]!+im;
+      }
+    }
+  }
+  return x.subarray(0,N/2).map((v,k)=>Math.hypot(v,y[k]!)*4/N);
+}
+export function spectrum(signal:Float32Array,s:number,hover:number){
+  const {c,w,h,line,label}=canvas('physics');
+  const W=480,H=288,base=Math.floor(s);
+  const freq=(y:number)=>160*40**(1-y/H);
+  if(cached?.signal!==signal||cached.base!==base){
+    const image=document.createElement('canvas');image.width=W;image.height=H;
+    const ctx=image.getContext('2d')!,pixels=ctx.createImageData(W,H);
+    for(let j=0;j<W;j++){
+      const a=transform(signal,Math.round((base+j/120-1.5)*48000));
+      for(let y=0;y<H;y++){
+        const k=freq(y)*2048/48000,z=Math.floor(k);
+        const amp=a[z]!+(k-z)*(a[z+1]!-a[z]!);
+        const u=Math.min(1,Math.max(0,(20*Math.log10(amp+1e-7)+77)/67));
+        const p=4*(W*y+j);
+        pixels.data[p]=7+248*u**3;
+        pixels.data[p+1]=16+238*u;
+        pixels.data[p+2]=31+130*Math.sin(Math.PI*u);
+        pixels.data[p+3]=255;
+      }
+    }
+    ctx.putImageData(pixels,0,0);
+    cached={signal,base,image};
+  }
+  c.drawImage(cached.image,(s-base)*120,0,360,H,42,26,w-56,h-60);
+  for(const f of [200,400,800,1600,3200,6400]){
+    const y=26+(h-60)*(1-Math.log(f/160)/Math.log(40));
+    line(42,y,w-14,y);label(String(f),4,y);
+  }
+  const x=w/2+14;
+  line(x,26,x,h-34,'#ffffffe0');
+  const a=transform(signal,Math.round(s*48000));
+  const peak=a.indexOf(Math.max(...a));
+  label('Hz',8,11);label('Peak '+Math.round(peak*48000/2048)+' Hz',w-18,12,amber,'right');
+  if(hover>=26&&hover<h-34){
+    line(42,hover,w-14,hover,amber);
+    label(Math.round(freq((hover-26)*H/(h-60)))+' Hz',52,hover-8,amber);
+  }
+  label('−1.5 s',42,h-24);label('Now',x,h-24,amber,'center');label('+1.5 s',w-14,h-24,fog,'right');
+}

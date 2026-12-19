@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from flute_allemande import RATE, PORTS, ROOT, device, pads, player, score
+from flute_allemande import RATE, PORTS, ROOT, device, pads, player, register_study, score
 from flute_room import kernel
 
 
@@ -32,12 +32,14 @@ class Performance(unittest.TestCase):
         cls.warm = cls.run_pipe("warm", player(cls.notes))
 
     @classmethod
-    def run_pipe(cls, name, gestures, cold=False):
+    def run_pipe(cls, name, gestures, cold=False, windows=()):
         out = cls.lab/name
         out.mkdir()
         (out/"device.txt").write_text(device(128, 4, cold)[1])
         gestures.tofile(out/"controls.f32")
-        subprocess.run([cls.binary, out, "angle"], check=True, timeout=25)
+        if windows:
+            (out/"windows.txt").write_text(" ".join(map(str,windows)))
+        subprocess.run([cls.binary, out, "lip"], check=True, timeout=25)
         return np.fromfile(out/"ports.f32", "<f4").reshape(-1, PORTS+6)
 
     def test_g2_fingering_and_pitch(self):
@@ -52,12 +54,33 @@ class Performance(unittest.TestCase):
         self.assertTrue(.945 < ratio < .979, ratio)
 
     def test_g5_replay_and_history(self):
-        np.testing.assert_array_equal(self.warm, self.run_pipe("repeat", player(self.notes)))
+        replay = self.run_pipe("repeat",player(self.notes),windows=(191,527))
+        np.testing.assert_array_equal(self.warm,replay)
+        scope = np.fromfile(self.lab/"repeat/scope.f32","<f4").reshape(2,576,51)
+        for i,ms in enumerate((191,527)):
+            np.testing.assert_array_equal(scope[i,:,45], replay[ms*48:ms*48+1152:2,2])
+            self.assertGreater(np.ptp(scope[i,:,33:46]),1e-5)
+            self.assertTrue(np.all(scope[i,:,50]>=0))
         # Both approaches must use the same tongue gesture on the leap.
-        other = [[100,500,67,1], self.notes[1]]
-        np.testing.assert_array_equal(player(self.notes)[525:], player(other)[525:])
+        other = [[100,500,70,1], self.notes[1]]
+        # The 48 ms transition and 12 ms lip smoothing have both ended.
+        same = 500+24+12
+        np.testing.assert_array_equal(player(self.notes)[same:],player(other)[same:])
         alt = self.run_pipe("alt", player(other))
-        self.assertGreater(np.std(self.warm[25200:26000,1]-alt[25200:26000,1]), 1e-7)
+        window = slice(same*48,(same+18)*48)
+        self.assertGreater(np.std(self.warm[window,1]-alt[window,1]), 1e-7)
+
+    def test_g3_memory_at_fixed_supply(self):
+        u = register_study()
+        np.testing.assert_array_equal(u[1900:3401],u[9500:11001])
+        self.assertTrue(np.all(u[1900:3401,0]==700))
+        for data in (u[1900:3401],u[9500:11001]):
+            self.assertTrue(np.all(data==data[0]))
+        take = self.run_pipe("ladder",u)
+        for channel in [0,1]:
+            low,high = [pitch(take[t*48:(t+500)*48,channel]) for t in (2380,9900)]
+            self.assertLess(abs(low-440),10)
+            self.assertLess(abs(high/low-2),.03)
 
     def test_g0_no_supply_and_closed_ports(self):
         u = player(self.notes)
@@ -72,6 +95,13 @@ class Performance(unittest.TestCase):
         # No image arrives before the direct source 1.524 m away.
         arrival = np.flatnonzero(kernel("recital", 0.0))[0]
         self.assertEqual(arrival, int(RATE*1.524/343.233814))
+        # The headjoint is equidistant from the two central capsules.
+        # The far end of the pipe must arrive first on the foot side.
+        for x in (0.,.6425):
+            for angle in (-5,5):
+                r = np.hypot(x-np.sin(np.deg2rad(angle)),np.cos(np.deg2rad(angle)))
+                self.assertEqual(np.flatnonzero(kernel("salon",x,angle))[0],
+                                 int(RATE*r/343.233814))
 
     def test_g0_score(self):
         events = score()

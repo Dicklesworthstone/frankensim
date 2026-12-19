@@ -85,9 +85,10 @@ export function fluteModel(meta:Metadata) {
       });
     }
     for(const d of [0,.45]){
-      sheet(d?silver:satin,64,2,(a,f)=>{
+      sheet(j?(d?silver:satin):gilt,128,2,(a,f)=>{
         const z=(b+d)*Math.sin(a);
-        return v(x+(r+d)*Math.cos(a),T.MathUtils.lerp(Math.sqrt((R-.4)**2-z*z),R+h-.4,f),z);
+        const top=j?R+h-.4:R+h-.22-z*z*.037-(d?.26:0);
+        return v(x+(r+d)*Math.cos(a),T.MathUtils.lerp(Math.sqrt((R-.4)**2-z*z),top,f),z);
       });
     }
     if(j){
@@ -130,56 +131,114 @@ export function fluteModel(meta:Metadata) {
   }
   ring(silver,length,10,.55);
   finish(tube);
-  for(const sign of [-1,1]){
-    const z=sign*11.4;
-    rod(satin,v(193,8,z),v(619,8,z),1.26);
-    for(const x of [194,235,265,307,351,398,451,490,522,580,618]){
-      const p=v(x,8,z);
-      rod(silver,v(x,3,sign*8),p,1.63);
-      bead(silver,p,2.22);
-      rod(gilt,p,v(x,10.52,z),.87);
-      part(recess,new T.BoxGeometry(1.3,.1,.23),x,10.54,z);
+  // Drawn silver posts, swivelling barrels, springs and key stops.
+  // Mechanism stations are illustrative. The sealing faces are centred
+  // on the actual acoustic ports, including the two high trill vents.
+  const ball=(m:T.Material,x:number,y:number,z:number,a:number,b:number,c:number)=>
+    part(m,new T.SphereGeometry(1,28,14).scale(a,b,c),x,y,z);
+  const bridge=(m:T.Material,path:T.Vector3[],r:number)=>
+    part(m,new T.TubeGeometry(new T.CatmullRomCurve3(path),24,r,12,false));
+  const screw=(x:number,y:number,z:number)=>{
+    ball(silver,x,y,z,1.3,.75,1.3);
+    part(recess,new T.BoxGeometry(1.9,.13,.3).rotateY(.84),x,y+.71,z);
+  };
+  for(const [z,posts] of [
+    [-11.7,[199,235,258,305,350,373,401,425,454,490]],
+    [-11.7,[522,553,584,622]],[11.5,[235,266,305,334]],[11.5,[521,554]],
+  ] as const){
+    const p=(x:number)=>v(x,7.8,z);
+    const end=posts.at(-1)!;
+    rod(silver,p(posts[0]),p(end),1.16);
+    for(const x of posts){
+      const base=v(x,3.5,z*.74),mid=p(x);
+      ball(satin,x,base.y,base.z,3.4,1.87,1.95);
+      rod(silver,base,mid,1.54);
+      bead(silver,mid,2.27);
+      screw(x,9.57,z);
+      if(x!==end) {
+        rod(etched,v(x,5,z),v(x+16,5.85,z*.84),.23);
+        rod(satin,p(x+2),p(x+4),1.53);
+      }
     }
+  }
+  // The thumb key and its second touchpiece run underneath the body.
+  for(const x of [257,291]){
+    bridge(silver,[v(x,7.8,11.5),v(x-2,-5,12.5),v(x+6,-12,6)],1.58);
+    ball(silver,x+8,-13,5,10,1.7,5.6);
+  }
+  // Short cylindrical rollers on the foot joint, beside the spatulas.
+  for(const [i,z] of [9,14].entries()) {
+    rod(silver,v(520,14,z),v(542,14,z),2.24);
+    for(const x of [519,543]) {
+      bead(silver,v(x,14,z),2.46);
+      rod(silver,v(x,14,z),v(x+3,9,11.5),1.36);
+    }
+    ball(satin,518-i*4,14,z,2.7,1.89,2.75);
   }
   finish(action);
   const cups=holes.map(({x,r,h},i)=>{
     const pivot=new T.Group();
-    const z=(i%3===0?-1:1)*11.4, y=bore(x)+h;
-    rod(satin,v(x-5,8,z),v(x+5,8,z),1.75);
-    rod(silver,v(x,8,z),v(x,y+2.6,0),1.22);
-    rod(silver,v(x-2,9,z),v(x-2,y+1.4,0),.61);
-    disk(leather,x,y+.48,r+.7,.91);
-    disk(silver,x,y+1.5,r+1.23,1.52);
-    crown(silver,x,y+2.1,r+.78,.58);
-    crown(satin,x,y+2.3,r-.31,.24);
-    sheet(silver,48,10,(a,t)=>{
-      const radius=(r-.39)*t;
-      return v(x+radius*Math.cos(a),y+2.32+.38*t*t,radius*Math.sin(a));
-    });
-    crown(satin,x,y+2.41,1.7,.12);
-    bead(gilt,v(x,y+2.11,0),.94);
-    if(i>=3){
-      const arm=v(x,y+2.92,z*.63);
-      rod(silver,arm,v(x,y+2.76,.8*Math.sign(z)),.43);
-      rod(silver,arm,v(x,8,z),.7);
-      bead(silver,arm,.73);
+    const z=i===2||i===12?11.5:-11.7, y=bore(x)+h+.08;
+    const pierced=[4,6,9,10,11].includes(i);
+    const hole=pierced?3.1:0;
+    const sleeve=(dx:number)=>v(x+dx,7.8,z);
+    rod(satin,sleeve(-5.9),sleeve(5.9),1.78);
+    for(const a of [-5.55,5.55])rod(silver,sleeve(a-.3),sleeve(a+.3),1.92);
+    // Spun key cups. Roll both edges, recess the touch surface and
+    // reveal the leather underside and central chimney on a ring key.
+    function spin(m:T.Material,profile:number[][]){
+      part(m,new T.LatheGeometry(profile.map(([r,a])=>new T.Vector2(r!,a!)),56),x,y);
     }
-    if([2,6,11,13,15].includes(i)){
-      rod(silver,v(x,8,z),v(x-6,16,z*1.62),1.05);
-      part(silver,new T.SphereGeometry(1,32,12).scale(6.8,1.38,3.5),x-6,16,z*1.62);
+    spin(leather,[[hole,1.5],[hole,0],[r+.82,0],[r+.86,1.62]]);
+    spin(silver,[[r+.76,.76],[r+1.06,.7],[r+1.26,.95],[r+1.32,2.48],
+      [r+1.19,2.86],[r+.77,3.05],[r+.22,3.08],[r-.17,2.76],[r-.37,2.51],
+      [r-.84,2.4],[hole+.5,2.29],[hole,2.45]]);
+    crown(silver,x,y+2.88,r+.61,.27);
+    crown(satin,x,y+2.48,r-.75,.14);
+    if(pierced){
+      spin(satin,[[hole+.66,2.26],[hole+.2,2.58],[hole-.28,2.52],[hole-.74,1.96],
+        [hole-.79,.17],[hole-.45,0],[hole,0]]);
+      crown(silver,x,y+2.48,hole-.1,.22);
+    }else {
+      ball(silver,x,y+2.23,0,r-.46,.4,r-.46);
+      // Point arm, tapered in plan and in section, soldered to the barrel.
+      const arm=v(x,y+3.21,z*.57), tip=v(x,y+2.69,.2*Math.sign(z));
+      const axis=tip.clone().sub(arm);
+      part(silver,new T.CylinderGeometry(.2,1.68,axis.length(),18).scale(1,1,.55)
+        .applyQuaternion(new T.Quaternion().setFromUnitVectors(v(0,1,0),axis.normalize())),
+        x,(arm.y+tip.y)/2,(arm.z+tip.z)/2);
+      bead(silver,arm,1.12);
+    }
+    bridge(silver,[sleeve(0),v(x,y+1,z*.95),v(x,y+2.66,z*.79),
+      v(x,y+2.63,Math.sign(z)*(r+.55))],1.39);
+    rod(satin,sleeve(-3),v(x-3,10.8,z*1.29),.94);
+    ball(gilt,x-3,10.8,z*1.29,1.06,.74,1.05);
+    if([2,7,12,13].includes(i)){
+      const toe=i===7?1:Math.sign(z);
+      const end=v(x-6,16,toe*(i===7?20:18));
+      bridge(silver,[sleeve(2),v(x+4,14,z),v(x+1,16.2,13*toe),end],1.32);
+      ball(silver,end.x,end.y,end.z,8.2,1.48,4.57);
+    }
+    if(i===0||i===1){
+      const q=i===0?453:425;
+      rod(silver,v(q,7.8,z),v(q,12.8,-8),1.02);
+      ball(silver,q,13.1,-8,3.18,1.4,4.04);
     }
     finish(pivot);
-    for(const child of pivot.children) child.position.set(-x,-8,-z);
-    pivot.position.set(x,8,z);
+    for(const child of pivot.children)child.position.set(-x,-7.8,-z);
+    pivot.position.set(x,7.8,z);
     action.add(pivot);
     return {pivot,z};
   });
-  // Ribbon joins the commanded lip slot to the range of jet displacements
-  // sampled at the edge. There is no interior CFD field on this lumped jet.
-  const veil=new T.Mesh(new T.BoxGeometry(1,1,1),
-    new T.MeshBasicMaterial({color:0x71f6da,transparent:true,opacity:.53,side:T.DoubleSide}));
+  // A ribbon across the actual lip plate. At rest in the microscope
+  // all thirteen axial stations are available, including the edge.
+  const veil=new T.Mesh(new T.PlaneGeometry(1,1,12,6),
+    new T.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:.84,side:T.DoubleSide}));
   const lips=new T.Mesh(new T.BoxGeometry(1,1,1),new T.MeshBasicMaterial({color:0xffcd75}));
-  const sheetPos=veil.geometry.getAttribute('position'), template=sheetPos.array.slice();
+  const sheetPos=veil.geometry.getAttribute('position');
+  const dye=new T.BufferAttribute(new Float32Array(sheetPos.count*3),3);
+  veil.geometry.setAttribute('color',dye);
+  veil.frustumCulled=false;
   body.add(veil,lips);
   // Centred pressure envelope. Radius uses a fixed, labelled visual scale.
   const column=new T.Mesh(new T.CylinderGeometry(1,1,length,32,meta.cells,true).rotateZ(pi/2),
@@ -206,31 +265,36 @@ export function fluteModel(meta:Metadata) {
   });
   function update(f:Exposure,mode:number){
     cups.forEach(({pivot,z},i)=>{pivot.rotation.x=Math.sign(z)*.31*f.keys[i]!;});
-    tube.visible=action.visible=mode!==3;
+    tube.visible=mode!==3;
+    action.visible=mode!==3;
     column.visible=mode===3;
     veil.visible=lips.visible=mode===2&&f.speed>0;
     if(veil.visible){
-      const low=Math.min(...f.eta), high=Math.max(...f.eta);
-      const lipY=bore(0)+all[0]!.h-f.offset*1000;
+      const lipY=bore(0)+.4+all[0]!.h-.22-f.offset*1000;
       const start=f.reach*1000-4.937;
-      lips.position.set(0,lipY,start);
+      lips.position.set(0,lipY-.037*start*start,start);
       lips.scale.set(f.span*1000,f.height*1000,.12);
+      const low=Math.min(...f.eta),high=Math.max(...f.eta);
       for(let j=0;j<sheetPos.count;j++){
-        const exit=template[j*3+2]!>0;
-        const dy=template[j*3+1]!;
-        sheetPos.setXYZ(j,template[j*3]!*f.span*1000,
-          lipY+1000*(exit?f.height*dy:dy>0?high:low),exit?start:-4.937);
+        const s=(j%13)/12, t=Math.floor(j/13)/6-.5;
+        const dy=f.jet?f.jet[j%13]!:s*T.MathUtils.lerp(low,high,t+.5);
+        const z=start-s*1000*f.reach;
+        sheetPos.setXYZ(j,1000*f.span*t,lipY+dy*1000-.037*z*z,z);
+        dye.setXYZ(j,.02+.65*(t*2)**6,.96-.5*s,.62+.36*s);
       }
-      sheetPos.needsUpdate=true;
+      sheetPos.needsUpdate=dye.needsUpdate=true;
     }
-    const radius=(j:number)=>2+1.48*Math.sqrt(f.rms[j]!);
+    const radius=(j:number)=>3+1.64*Math.sqrt(f.jet?Math.abs(f.wave[j]!):f.rms[j]!);
     streams.forEach((s,i)=>{
       const station=stations[i]!;
       station.visible=mode===3;
       const r=radius(Math.round(s.position.x/length*meta.cells))+1;
       station.scale.setScalar(r);
-      s.visible=mode===3&&f.flow[i]!>0;
-      s.scale.y=f.flow[i]!*125000;
+      const q=f.flow[i]!;
+      s.visible=mode===3&&Math.abs(q)>0;
+      s.scale.y=Math.abs(q)*160000;
+      s.rotation.z=q<0?pi:0;
+      s.material.color.setHex(q<0?0x7bdfff:0xffdc97);
       s.position.y=r+s.scale.y/2;
     });
     if(mode!==3)return;
@@ -239,11 +303,12 @@ export function fluteModel(meta:Metadata) {
       const a=f.rms[j]!, rad=radius(j);
       pos.setY(i,rest[i*3+1]!*rad);
       pos.setZ(i,rest[i*3+2]!*rad);
-      c.copy(cool).lerp(hot,T.MathUtils.clamp(a/450,0,1));
+      if(f.jet)c.setHex(0x193040).lerp(f.wave[j]!<0?cool:hot,Math.min(1,Math.sqrt(Math.abs(f.wave[j]!)/420)));
+      else c.copy(cool).lerp(hot,T.MathUtils.clamp(a/400,0,1));
       colors.setXYZ(i,c.r,c.g,c.b);
     }
     pos.needsUpdate=colors.needsUpdate=true;
     column.geometry.computeVertexNormals();
   }
-  return {body,update};
+  return {body,update,cups};
 }

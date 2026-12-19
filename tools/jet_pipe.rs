@@ -43,7 +43,12 @@ struct Mouth {
     strip: bool,
     exposed_source: bool,
     finite_angle: bool,
+    vena: bool,
+    momentum_area: Option<f64>,
+    image: Option<GasMedium>,
+    baffle: bool,
     work: [f64; 5],
+    centres: [f64; 13],
 }
 
 impl Mouth {
@@ -60,6 +65,7 @@ impl Mouth {
         drive: [f64; 5],
         throat: f64,
         depth: f64,
+        observe: bool,
     ) -> [f64; 4] {
         let [p, w, h, span, offset] = drive;
         let rho = gas.density;
@@ -77,14 +83,17 @@ impl Mouth {
         // Sensitivity to a finite spread of convection speeds. Midpoint
         // quadrature over de la Cuadra's two limiting channel classes.
         // The distribution inside these bounds is an assumption.
-        let velocity = if self.spread {
-            (0..12)
-                .map(|i| sample(travel * 0.4 / (0.3 + 0.2 * (i as f64 + 0.5) / 12.0)))
-                .sum::<f64>()
-                / 12.0
-        } else {
-            sample(travel)
+        let transverse = |travel: f64| {
+            if self.spread {
+                (0..12)
+                    .map(|i| sample(travel * 0.4 / (0.3 + 0.2 * (i as f64 + 0.5) / 12.0)))
+                    .sum::<f64>()
+                    / 12.0
+            } else {
+                sample(travel)
+            }
         };
+        let velocity = transverse(travel);
         // The linear receptivity uses the small-angle slope v/U. A finite
         // parcel heading has transverse direction cosine v/|(U,v)| instead.
         // Keep the measured small-signal coefficient and zero at rest.
@@ -94,6 +103,25 @@ impl Mouth {
             speed
         };
         let eta = jet.receptivity_s(incident) * velocity;
+        if observe {
+            // Sample along the jet with the same history, transport and
+            // growth law, before inserting the latest mouth velocity.
+            // At the exit use the last known velocity, never ring slot pos.
+            for (j, centre) in self.centres[..12].iter_mut().enumerate() {
+                let s = j as f64 / 12.;
+                *centre = if speed == 0. {
+                    0.
+                } else {
+                    let v = if j == 0 {
+                        sample(1.)
+                    } else {
+                        transverse(s * travel)
+                    };
+                    h * jet.growth().powf(s) * v / speed.hypot(v)
+                };
+            }
+            self.centres[12] = eta;
+        }
         let b = jet.half_width_m();
         let cut = b * span * speed * (1.0 + ((eta - offset) / b).tanh());
         let strip_area = throat.min(0.0118488 * w);
@@ -102,7 +130,18 @@ impl Mouth {
         } else {
             w * span
         };
-        let dipole = rho * jet.source_length_m() * (cut - self.cut) / (source_area * dt);
+        let volume = rho * jet.source_length_m() * (cut - self.cut) / (source_area * dt);
+        // Thwaites & Fletcher (1983) eq. 1. Use the Bickley momentum
+        // integral, subtracting the quiescent flux at the *current* aim.
+        // Integral of sech^4(u) du = tanh(u) - tanh(u)^3/3.
+        let momentum = self.momentum_area.map_or(0., |area| {
+            let integral = |y: f64| {
+                let v = ((y - offset) / b).tanh();
+                v - v.powi(3) / 3.
+            };
+            rho * speed.powi(2) * b * span * (integral(eta) - integral(0.)) / area
+        });
+        let dipole = volume + momentum;
         self.cut = cut;
         // Verge pressure source at the edge, as on the network jet_noise row.
         let turbulence = if speed * h / gas.kinematic_viscosity >= 700.0 {
@@ -112,8 +151,28 @@ impl Mouth {
             0.0
         };
         let mass = 2.0 * rho * depth / (throat * dt);
+        if let Some(ext) = self.image {
+            // Quasi-static, baffled equal-area piston (8r/3pi), plus
+            // its low-ka image across the plane 1.8 mm behind the lip.
+            // Carry the inertive flow through the change of coverage.
+            let r = (strip_area / PI).sqrt();
+            let (end, coeff) = if self.baffle {
+                (
+                    8. * r / (3. * PI) + strip_area / (2. * PI * (w + 0.0036)),
+                    1.,
+                )
+            } else {
+                (0.42 * strip_area.sqrt(), 0.45)
+            };
+            let old_flow = self.rim.flow;
+            self.rim = RadiationRim::new(r, end, coeff, ext, dt);
+            self.rim.flow = old_flow;
+        }
         let rim = self.rim.step_impedance();
-        let separation = 0.5 * rho / (0.6 * throat).powi(2);
+        // Lip coverage does not shrink the riser, but it constricts the
+        // vena contracta. Charge the loss on the same area the jet senses.
+        let opening = if self.vena { strip_area } else { throat };
+        let separation = 0.5 * rho / (0.6 * opening).powi(2);
         let q = solve_quadratic_flow(
             free + dipole + turbulence + mass * self.flow + rim * self.rim.flow,
             mass + z + rim,
@@ -154,7 +213,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mode = env::args().nth(2).unwrap_or_else(|| "angle".into());
     if !matches!(
         mode.as_str(),
-        "single" | "spread" | "strip" | "source" | "angle"
+        "single" | "spread" | "strip" | "source" | "angle" | "vena" | "momentum" | "face" | "lip"
     ) {
         return Err("unknown jet experiment".into());
     }
@@ -226,6 +285,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         dt,
         RATE,
     );
+    let inlet = areas[0];
     let mut bore = BranchedDuct::new(
         &BranchedDuctSpec {
             length_m: length,
@@ -253,10 +313,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         past: [0.; HISTORY],
         pos: 0,
         spread: mode != "single",
-        strip: matches!(mode.as_str(), "strip" | "source" | "angle"),
-        finite_angle: mode == "angle",
+        strip: !matches!(mode.as_str(), "single" | "spread"),
+        finite_angle: matches!(
+            mode.as_str(),
+            "angle" | "vena" | "momentum" | "face" | "lip"
+        ),
+        vena: matches!(mode.as_str(), "vena" | "momentum" | "face" | "lip"),
+        image: matches!(mode.as_str(), "face" | "lip").then_some(ext),
+        baffle: mode == "face",
+        momentum_area: (mode == "momentum").then_some(inlet),
         exposed_source: mode == "source",
         work: [0.; 5],
+        centres: [0.; 13],
     };
     let law = AuvraySpec::new(0.3, 0.4, "Auvray2014-TableI")?;
     let mut taps = BufWriter::new(File::create_new(dir.join("ports.f32"))?);
@@ -283,10 +351,34 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("invalid pressure, jet geometry or key opening".into());
     }
     let mut signal = [0.; 4];
+    // Optional 24 ms microscope exposures. No note or frequency is passed
+    // through the observation interface. One sample in two at 48 kHz.
+    let windows = dir.join("windows.txt");
+    let schedule = if windows.try_exists()? {
+        std::fs::read_to_string(windows)?
+            .split_whitespace()
+            .map(str::parse)
+            .collect::<Result<Vec<usize>, _>>()?
+    } else {
+        vec![]
+    };
+    if schedule.windows(2).any(|s| s[1].saturating_sub(s[0]) < 24)
+        || schedule
+            .last()
+            .is_some_and(|a| a.saturating_add(24) >= knots.len() / stride)
+    {
+        return Err("overlapping or incomplete microscope windows".into());
+    }
+    let mut window = 0;
+    let mut scope = BufWriter::new(File::create_new(dir.join("scope.f32"))?);
     for (ms, pair) in knots.windows(2 * stride).step_by(stride).enumerate() {
         if ms % 100 == 0 && dir.join("STOP").exists() {
             return Err("cancelled".into());
         }
+        if window < schedule.len() && ms >= schedule[window] + 24 {
+            window += 1;
+        }
+        let expose = window < schedule.len() && ms >= schedule[window];
         for s in 0..48 {
             let a = s as f64 / 48.;
             for (j, x) in u.iter_mut().enumerate() {
@@ -295,9 +387,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let drive = u[..5].try_into().unwrap();
             let jet = AuvrayJet::new(law.clone(), u[2], u[1])?;
             flux.fill(0.);
-            for _ in 0..sub {
+            let before = mouth.work;
+            let record = expose && s % 2 == 0;
+            for tick in 0..sub {
                 bore.step(&u[5..], |p, z| {
-                    signal = mouth.step(p, z, gas, dt, &jet, drive, throat, depth);
+                    signal = mouth.step(
+                        p,
+                        z,
+                        gas,
+                        dt,
+                        &jet,
+                        drive,
+                        throat,
+                        depth,
+                        record && tick + 1 == sub,
+                    );
                     signal[0]
                 });
                 mic.step(&bore, signal[0], 0.);
@@ -310,6 +414,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             let t = ms * 48 + s;
+            if record {
+                for i in 0..=32 {
+                    write(&mut scope, bore.pressure((i * cells + 16) / 32))?;
+                }
+                for x in mouth.centres {
+                    write(&mut scope, x)?;
+                }
+                for (sum, old) in mouth.work.iter().zip(before) {
+                    write(&mut scope, (sum - old) * RATE as f64)?;
+                }
+            }
             write(&mut taps, mic.decimated_pressure())?;
             write(&mut taps, flux[0] / sub as f64)?;
             for &x in &signal[1..] {
@@ -340,6 +455,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     field.flush()?;
     envelope.flush()?;
     taps.flush()?;
+    scope.flush()?;
     let [duct, jet, inertia, radiation, separation] = mouth.work;
     let residual = duct + jet - inertia - radiation - separation;
     println!(
