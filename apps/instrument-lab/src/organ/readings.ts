@@ -15,7 +15,7 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
     const colour=tones[j]!;
     out.style.color=colour;
     let lo=new Float64Array(0),hi=new Float64Array(0);
-    return (title:string,unit:string,sample:Sample,start:number,end:number,point:number,
+    return (title:string,unit:string,sample:Sample|Float32Array,start:number,end:number,point:number,
             onClick:(f:number)=>void,zero=false,sharedScale?:number,tint=colour,
             other?:{sample:Sample;tint:string})=>{
       const w=canvas.clientWidth,h=canvas.clientHeight;
@@ -27,7 +27,7 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
         onClick(Math.max(start,Math.min(end-1,Math.round(start+u*(end-start)))));
       };
       const count=end-start;
-      const val=sample(point);
+      const val=typeof sample==="function"?sample(point):2*(sample[point]??0);
       out.style.color=tint;
       out.textContent=digits(val)+" "+unit;
       if(label.textContent!==title){
@@ -40,9 +40,17 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       for(let i=0;i<w;i++){
         const a=Math.floor(i*count/w),b=Math.max(a+1,Math.floor((i+1)*count/w));
         let low=Infinity,high=-Infinity;
-        for(let k=a;k<b;k++){
-          const v=sample(start+k);
-          low=Math.min(low,v);high=Math.max(high,v);
+        if(typeof sample==="function"){
+          for(let k=a;k<b;k++){
+            const v=sample(start+k);
+            low=Math.min(low,v);high=Math.max(high,v);
+          }
+        }else{
+          // Read the 96,000 microphone samples directly, in pascals.
+          for(let k=a;k<b;k++){
+            const v=2*(sample[start+k]??0);
+            low=Math.min(low,v);high=Math.max(high,v);
+          }
         }
         lo[i]=low;hi[i]=high;
         scale=Math.max(scale,Math.abs(high),Math.abs(low));
@@ -131,7 +139,7 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
         draw(1,"End flow","L/s",k=>1000*ep.read(4,k));
         const audio=buffer.getChannelData(0),near=Math.min(start*480,audio.length-96000);
         graphs[2]!(buffer.numberOfChannels===1?"Microphone":"Left microphone","Pa",
-          k=>2*(audio[k]??0),near,near+96000,Math.round(seconds*48000),k=>jump(k/48000));
+          audio,near,near+96000,Math.round(seconds*48000),k=>jump(k/48000));
         el("period").textContent="2 s · 100 Hz / mic 48 kHz";
       }
       el("readHelp").textContent="Each trace has its own scale. The pipe snapshots are 10 ms apart and miss faster oscillations. Tap to seek or pause and inspect an attack to see individual cycles.";
@@ -191,7 +199,7 @@ export function readings(jump:(v:number)=>void,shift:(v:number)=>void,wake:()=>v
       graphs[0]!("Foot pressure","Pa",row(0),start,start+200,index,go,true);
       graphs[1]!("Mid-bore RMS","Pa",row(7),start,start+200,index,go,true);
       graphs[2]!(buffer.numberOfChannels===1?"Microphone":"Left microphone","Pa",
-        k=>2*(audio[k]??0),near,near+96000,f,k=>jump(k/48000));
+        audio,near,near+96000,f,k=>jump(k/48000));
       el("period").textContent="2 s · "+(seconds-near/48000).toFixed(2)+" s from left";
       el("readHelp").textContent="Wind and bore pressure belong to this pipe only. The microphone hears the selected registration after propagation. Each trace uses its own scale. Tap a trace to seek.";
     }
