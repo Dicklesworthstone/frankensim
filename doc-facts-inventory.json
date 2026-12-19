@@ -2891,6 +2891,7 @@
     "crates/fs-couple/tests/plate_valve_finite_heat.rs",
     "crates/fs-couple/tests/porous_interior.rs",
     "crates/fs-couple/tests/porous_interior/molecular.rs",
+    "crates/fs-couple/tests/port_graph_orbit.rs",
     "crates/fs-couple/tests/port_graph_reed_bore.rs",
     "crates/fs-couple/tests/port_graph_tangents.rs",
     "crates/fs-couple/tests/port_identity.rs",
