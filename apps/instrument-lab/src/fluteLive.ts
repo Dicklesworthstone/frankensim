@@ -3,7 +3,7 @@ import './fluteLive.css';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 import { stage } from './fluteStage';
 import { gallery } from './fluteRoom';
-import worklet from './fluteAudio.worklet.js?url';
+import worklet from './fluteAudio.worklet.js?worker&url';
 
 declare const __FLUTE_INSTRUMENT__:{
   device:number[];
@@ -21,15 +21,19 @@ const set=(button:HTMLElement,on:boolean)=>button.setAttribute('aria-pressed',St
 const noteNames=['D','D♯','E','F','F♯','G','G♯','A','A♯','B','C','C♯','D'];
 const codes='AWSDRFTGYHJIK';
 const keys=Array.from(keyboard.querySelectorAll('button'));
-const held=new Map<string,number>();
-let high=false,shift=false,key=0,firstTap=0;
-const base=()=>high!==shift?74:62;
+type Finger={index:number; pitch?:number; breath?:number; x?:number; y?:number};
+const held=new Map<string,Finger>();
+let high=false,shift=false,key=0,firstTap=0,shown=0,selected=-1;
+let active:Finger|undefined;
+const base=()=>active?.pitch!==undefined?(active.pitch>74?74:62):high!==shift?74:62;
 function note(index:number){
   return noteNames[index]!+Math.floor((base()+index)/12-1);
 }
 
 let worker:Worker|undefined, context:AudioContext|undefined, wet:GainNode|undefined;
 let ready=false,failed=false;
+let input:Worker|MessagePort;
+let pending:Int32Array|undefined;
 function problem(message:string){
   failed=true;
   worker?.terminate();
@@ -77,26 +81,42 @@ bench.addEventListener('inspect',event=>{
 });
 el('home').onclick=()=>repaint(true);
 
-function send(pitch=key){
-  if(ready&&!failed)worker!.postMessage({key:pitch,breath:breath.valueAsNumber/100,vibrato:vibrato.valueAsNumber/100});
+function send(pitch=key,overlap=false){
+  const level=active?.breath??breath.valueAsNumber;
+  if(ready&&!failed){
+    if(pending)Atomics.add(pending,1,1);
+    input.postMessage({key:pitch,breath:level/100,vibrato:vibrato.valueAsNumber/100,overlap});
+  }
+  el('breath-value').textContent=level+'%';
 }
 function display(){
-  const index=Array.from(held.values()).at(-1);
-  const next=index===undefined?0:base()+index;
-  el('note').textContent=index===undefined?'—':note(index);
-  document.body.classList.toggle('sounding',!!next);
-  keys.forEach((button,i)=>{
-    set(button,index===i);
-    button.querySelector('span')!.textContent=note(i);
-    button.setAttribute('aria-label',note(i)+' · '+codes[i]);
-  });
-  set(el('low'),base()===62);
-  set(el('upper'),base()===74);
-  if(next!==key){
+  const previous=active;
+  active=undefined;
+  for(const finger of held.values())active=finger;
+  const next=active?(active.pitch??base()+active.index):0;
+  const index=next?next-base():-1;
+  if(next!==key||active!==previous){
+    const overlap=!!key&&!!next;
     key=next;
     if(!ready&&next)firstTap=next;
-    send();
+    send(key,overlap);
+    el('note').textContent=index===-1?'—':note(index);
+    document.body.classList.toggle('sounding',!!next);
   }
+  if(shown!==base()){
+    shown=base();
+    keys.forEach((button,i)=>{
+      button.querySelector('span')!.textContent=note(i);
+      button.setAttribute('aria-label',note(i)+' · '+codes[i]);
+      set(button,index===i);
+    });
+    set(el('low'),shown===62);
+    set(el('upper'),shown===74);
+  }else if(selected!==index){
+    if(selected>=0)set(keys[selected]!,false);
+    if(index>=0)set(keys[index]!,true);
+  }
+  selected=index;
 }
 async function connect(){
   if(!isSecureContext||!window.AudioWorkletNode||!window.WebAssembly)
@@ -110,12 +130,24 @@ async function connect(){
     }),
     ctx.audioWorklet.addModule(worklet),
   ]);
+  // The fallback absorbs worker scheduling gaps during camera and
+  // gallery changes. Direct playback never enters this queue.
   const blocks=12;
   const ring=window.crossOriginIsolated&&typeof SharedArrayBuffer==='function'
-    ?new SharedArrayBuffer(4*(1+951*blocks)):undefined;
-  status.dataset.transport=ring?'shared':'port';
+    ?new SharedArrayBuffer(4*(2+951*blocks)):undefined;
+  const channel=ring?undefined:new MessageChannel();
+  const url=new URL(location.href),mode=url.searchParams.get('audio');
+  const engine=worker=new Worker(new URL('./fluteWorker.mjs',import.meta.url),{type:'module'});
+  const direct=await new Promise<boolean>((resolve,reject)=>{
+    engine.onerror=()=>reject(Error('Cannot run the flute engine. Reload to retry.'));
+    engine.onmessage=({data})=>resolve(data==='direct');
+    const config={module,card,blocks,ring,mode};
+    if(channel)engine.postMessage({...config,port:channel.port2},[channel.port2]);
+    else engine.postMessage(config);
+  });
+  status.dataset.transport=direct?'direct':ring?'shared':'port';
   const output=new AudioWorkletNode(ctx,'flute-output',{
-    processorOptions:{blocks,ring},
+    processorOptions:direct?{module,card,blocks:1}:{blocks,ring},
     numberOfInputs:0,numberOfOutputs:5,outputChannelCount:[2,1,1,1,1],
   });
   output.onprocessorerror=()=>problem('Audio engine stopped. Reload to retry.');
@@ -131,30 +163,34 @@ async function connect(){
   output.connect(ctx.destination,0);
   wet=gallery(ctx,output,geo);
   wet.gain.value=room.getAttribute('aria-pressed')==='true'?1:0;
-  worker=new Worker(new URL('./fluteWorker.mjs',import.meta.url),{type:'module'});
-  worker.onerror=()=>problem('Cannot run the flute engine. Reload to retry.');
-  worker.onmessage=()=>{
-    ready=true;
-    status.textContent='Live · Wasm';
-    status.dataset.ready='true';
-    if(firstTap&&!key)send(firstTap);
-    send();
-  };
-  if(ring)worker.postMessage({module,card,blocks,ring});
-  else{
-    const {port1,port2}=new MessageChannel();
-    output.port.postMessage(port1,[port1]);
-    worker.postMessage({module,card,blocks,port:port2},[port2]);
+  if(direct){
+    channel?.port1.close();
+    engine.terminate();
+    input=output.port;
+  }else{
+    engine.onerror=()=>problem('Cannot run the flute engine. Reload to retry.');
+    if(channel)output.port.postMessage(channel.port1,[channel.port1]);
+    if(ring)pending=new Int32Array(ring,0,2);
+    input=engine;
   }
+  const switcher=el<HTMLAnchorElement>('audio-mode');
+  url.searchParams.set('audio',direct?'buffered':'direct');
+  switcher.href=url.href;
+  switcher.textContent=direct?'Use a safety buffer':'Try direct sound';
+  ready=true;
+  status.textContent=direct?'Live · Direct':'Live · Buffered';
+  status.dataset.ready='true';
+  if(firstTap&&!key)send(firstTap);
+  send();
 }
 function wake(){
   if(!failed&&context?.state!=='running')void context?.resume().catch(()=>problem('Enable audio and reload to play.'));
 }
-function press(id:string,index:number){
+function press(id:string,index:number,finger:Finger={index}){
   if(failed)return;
   wake();
   held.delete(id);
-  held.set(id,index);
+  held.set(id,finger);
   display();
 }
 function release(id:string){
@@ -173,25 +209,100 @@ room.onclick=()=>{
 };
 for(const slider of [breath,vibrato]){
   slider.oninput=()=>{
+    if(slider===breath&&active)active.breath=undefined;
     el(slider.id+'-value').textContent=slider.value+'%';
     send();
   };
 }
 el('low').onclick=()=>{high=false;display();};
 el('upper').onclick=()=>{high=true;display();};
+// MIDI notes are absolute. Return to the selected computer register
+// when the last MIDI key is released. Never prompt on page load.
+const midi=el<HTMLButtonElement>('midi'),midiStatus=el('midi-status');
+midi.hidden=!navigator.requestMIDIAccess;
+let access:MIDIAccess|undefined;
+function liftChannel(prefix:string){
+  for(const id of held.keys())if(id.startsWith(prefix))held.delete(id);
+  display();
+}
+function message(e:MIDIMessageEvent){
+  if(!e.data||document.hidden||!access)return;
+  const [command=0,pitch=0,value=0]=e.data,type=command&240;
+  const channel='m/'+(e.target as MIDIInput).id+'/'+(command&15)+'/';
+  const id=channel+pitch;
+  const level=86+Math.round(24*value/127);
+  if(type===144&&value){
+    if(pitch>=62&&pitch<=86)press(id,0,{index:0,pitch,breath:level});
+  }else if(type===128||type===144)release(id);
+  else if(type===176){
+    if(pitch===120||pitch===123)liftChannel(channel);
+    if(pitch===2||pitch===11){
+      for(const [name,finger] of held){
+        if(!name.startsWith(channel))continue;
+        finger.breath=level;
+        if(active===finger)send();
+      }
+    }
+  }
+}
+function inputs(){
+  if(!access)return;
+  access.inputs.forEach(input=>{input.onmidimessage=message;});
+  midiStatus.textContent=access.inputs.size?'D4 – D6 · Velocity or breath (CC2 / CC11)':'Waiting for a MIDI keyboard…';
+}
+midi.onclick=async()=>{
+  if(access){
+    access.onstatechange=null;
+    access.inputs.forEach(input=>{input.onmidimessage=null;});
+    access=undefined;
+    liftChannel('m/');
+    set(midi,false);
+    midiStatus.textContent='';
+    return;
+  }
+  midi.disabled=true;
+  wake();
+  try{
+    access=await navigator.requestMIDIAccess();
+    access.onstatechange=({port})=>{
+      if(port?.type==='input'&&port.state==='disconnected')liftChannel('m/'+port.id+'/');
+      inputs();
+    };
+    set(midi,true);
+    inputs();
+  }catch{
+    midiStatus.textContent='MIDI unavailable. You can still play the on-screen keys.';
+  }finally{midi.disabled=false;}
+};
 const indexAt=(target:Element|null)=>keys.indexOf(target?.closest('button') as HTMLButtonElement);
 keyboard.onpointerdown=e=>{
   const i=indexAt(e.target as Element);
   if(i<0||e.button!==0||failed)return;
   e.preventDefault();
   keyboard.setPointerCapture(e.pointerId);
-  press('p'+e.pointerId,i);
+  press('p'+e.pointerId,i,{index:i,x:e.clientX,y:e.clientY});
 };
 keyboard.onpointermove=e=>{
   if(!keyboard.hasPointerCapture(e.pointerId))return;
-  const i=indexAt(document.elementFromPoint(e.clientX,e.clientY)),id='p'+e.pointerId;
-  if(i<0)release(id);
-  else if(held.get(id)!==i)press(id,i);
+  const id='p'+e.pointerId,finger=held.get(id);
+  if(!finger)return;
+  // Vertical motion changes the jet, even beyond a key's edge. Ignore
+  // small sideways tremors and gaps between keys during a glissando.
+  const dy=finger.y!-e.clientY;
+  const delta=Math.sign(dy)*Math.round(Math.max(0,Math.abs(dy)-4)/5);
+  const level=delta?Math.min(110,Math.max(86,breath.valueAsNumber+delta)):undefined;
+  const changed=finger.breath!==level;
+  finger.breath=level;
+  if(Math.abs(e.clientX-finger.x!)>4){
+    const i=indexAt(document.elementFromPoint(e.clientX,e.clientY));
+    if(i>=0&&i!==finger.index){
+      finger.index=i;
+      finger.x=e.clientX;
+      press(id,i,finger);
+      return;
+    }
+  }
+  if(changed&&active===finger)send();
 };
 keyboard.onpointerup=keyboard.onpointercancel=keyboard.onlostpointercapture=e=>release('p'+e.pointerId);
 keyboard.oncontextmenu=e=>e.preventDefault();

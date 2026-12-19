@@ -27,7 +27,7 @@ export class Flutist {
     this.from=this.next.slice();
   }
 
-  gesture(key,breath,vibrato) {
+  gesture(key,breath,vibrato,overlap=false) {
     this.breath=breath;
     this.depth=vibrato;
     // A tap can begin and end inside one audio quantum. Let the tube
@@ -37,12 +37,19 @@ export class Flutist {
       return;
     }
     if(this.down&&key===this.key&&!this.releasePending)return;
+    // Overlapping fingers share a breath. Give wide leaps and the
+    // lowest D a fresh launch to keep the previous mode from ringing on.
+    this.slur=overlap&&this.down&&!this.releasePending&&this.next[0]>0&&
+      key!==62&&Math.abs(this.key-key)<=5;
     this.releasePending=false;
     this.from.set(this.next);
     this.age=0;
     this.down=true;
-    this.key=key;
     this.lead=this.from[0]>0 ? 7 : 0;
+    this.leap=this.lead&&Math.abs(this.key-key)>5;
+    this.land=this.lead&&key===62&&this.key-key>=9;
+    this.rise=this.lead&&this.key<74&&key>=76;
+    this.key=key;
   }
 
   knot(){
@@ -66,8 +73,13 @@ export class Flutist {
     // and lip position only. The pitch of the column is never prescribed.
     const phase=t*.00535+.085*Math.sin(.004*t);
     const pulse=this.vibrato*ease((a-140)/230)*Math.sin(Math.PI*2*phase);
-    const reach=this.level*(1-.009*pulse);
-    const pressure=mix(p.attack[0],p.sustain[0],body)*this.level**2*(1+.058*pulse);
+    // Support a wide leap gently while the previous mode decays.
+    // Scale lip reach and speed together so the flight phase is retained.
+    const support=this.leap
+      ? mix(this.level,Math.min(this.level,.9),ease(t/8)*ease((125-t)/90))
+      : this.level;
+    const reach=support*(1-.009*pulse);
+    const pressure=mix(p.attack[0],p.sustain[0],body)*support**2*(1+.058*pulse);
     const move=ease(t/(this.lead+6));
     for(let j=1;j<5;j++){
       let d=mix(p.attack[j],p.sustain[j],body)*reach;
@@ -75,8 +87,19 @@ export class Flutist {
       if(j===4)d+=.000055*pulse;
       u[j]=mix(this.from[j],d,move);
     }
-    for(let j=0;j<16;j++)u[5+j]=mix(this.from[5+j],p.pads[j],ease(t/9));
-    u[0]=a<0 ? this.from[0]*(1-ease(t/this.lead)) : pressure*ease((a-2)/13);
+    // Close the long tube before the tongue lifts on a low D landing.
+    const fingers=ease(t/(this.land?6:9));
+    for(let j=0;j<16;j++)u[5+j]=mix(this.from[5+j],p.pads[j],fingers);
+    if(this.slur){
+      // Carry the existing stream across the pad movement. Only the
+      // mouth and fingers move, the pipe retains its entire wave field.
+      u[0]=mix(this.from[0],pressure,ease(t/16));
+      return;
+    }
+    // Across the break, leave the low-speed regime promptly and
+    // support the upper mode until the column takes over.
+    const attack=this.rise?ease((a-2)/6)*(1+.18*ease(1-a/64)):ease((a-2)/13);
+    u[0]=a<0 ? this.from[0]*(1-ease(t/this.lead)) : pressure*attack;
     // Centre the jet on the edge as the tongue lifts, then return to
     // the sustained angle. A fresh air column has little initial motion.
     if(a>0)u[4]*=1-.7*ease(a/7)*ease(1-a/72);
@@ -96,5 +119,40 @@ export class Flutist {
       for(let j=0;j<21;j++)this.input[i*21+j]=mix(this.prev[j],this.next[j],sub/48);
     }
     if(!this.x.render(frames,Number(observe)))throw Error('Invalid flute pressure');
+  }
+}
+
+// Both transports run exactly the same voice, including its free decay.
+// A packet carries stereo, four room sends and an occasional exposure.
+export class LiveVoice extends Flutist {
+  constructor(module,card){
+    super(module,card);
+    this.sources=new Float32Array(this.x.memory.buffer,this.x.buffer(5),512);
+    this.controls=this.input.subarray(127*21);
+    this.resting=true;
+    this.block=0;
+  }
+  play({key,breath,vibrato,overlap}){
+    this.gesture(key,breath,vibrato,overlap);
+    if(key){
+      this.resting=false;
+      this.remaining=128*94;
+    }
+  }
+  fill(packet){
+    const inspect=this.block++%6===0;
+    this.render(128,inspect);
+    packet.set(this.audio);
+    packet.set(this.sources,256);
+    if(!this.down){
+      this.remaining-=128;
+      this.resting=this.remaining<=0;
+    }
+    if(inspect||this.resting){
+      packet.set(this.controls,768);
+      packet.set(this.probes,789);
+      packet[949]=this.time;
+    }else packet[949]=0;
+    packet[950]=Number(this.resting);
   }
 }

@@ -16,16 +16,31 @@ try{
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(/\.(flac|mp3|wav|bin)(\?|$)/.test(r.url()))files.push(r.url());});
   await page.addInitScript(()=>{
-    const connect=AudioNode.prototype.connect;
+    // A main-thread ScriptProcessor can drop a whole callback while
+    // shaders compile. Observe the exact frames on the audio clock.
+    const add=Worklet.prototype.addModule,connect=AudioNode.prototype.connect;
     window.samples=[];
+    Worklet.prototype.addModule=async function(url,options){
+      await add.call(this,url,options);
+      const tap=URL.createObjectURL(new Blob([`
+        registerProcessor('capture',class extends AudioWorkletProcessor {
+          process([[l,r]]){
+            if(l&&r)this.port.postMessage([l,r]);
+            return true;
+          }
+        });
+      `],{type:'text/javascript'}));
+      await add.call(this,tap);
+      URL.revokeObjectURL(tap);
+    };
     AudioWorkletNode.prototype.connect=function(dest,...args){
       if(dest===this.context.destination){
-        const tap=this.context.createScriptProcessor(1024,2,2);
+        const tap=new AudioWorkletNode(this.context,'capture');
         connect.call(this,tap,0);
-        tap.connect(dest);
-        tap.onaudioprocess=({inputBuffer:b})=>{
-          const l=b.getChannelData(0),r=b.getChannelData(1);
-          for(let i=0;i<b.length;i++){
+        connect.call(tap,dest);
+        window.playback=this.context;
+        tap.port.onmessage=({data:[l,r]})=>{
+          for(let i=0;i<l.length;i++){
             if(samples.length||l[i]||r[i])samples.push(l[i],r[i]);
           }
         };
@@ -37,7 +52,12 @@ try{
   await page.goto(process.argv[2],{waitUntil:'domcontentloaded'});
   await page.waitForSelector('#state[data-ready]');
   await page.keyboard.down('g');
-  const count=128*150;
+  const transport=await page.getAttribute('#state','data-transport');
+  console.log('transport',transport);
+  const forced=new URL(process.argv[2]).searchParams.get('audio');
+  if(forced==='direct')assert.equal(transport,'direct');
+  if(forced==='buffered')assert.equal(transport,await page.evaluate(()=>crossOriginIsolated?'shared':'port'));
+  const count=128*375;
   await page.waitForFunction(n=>samples.length>=2*n,count);
   const captured=await page.evaluate(n=>samples.slice(0,2*n),count);
   const card=JSON.parse(execFileSync('python3',[fileURLToPath(new URL('../tools/flute_live.py',import.meta.url))]));
@@ -49,7 +69,7 @@ try{
     for(let i=0;i<p.audio.length;i+=2){
       if(expected.length||p.audio[i]||p.audio[i+1])expected.push(p.audio[i],p.audio[i+1]);
     }
-    assert.ok(p.time<48000,'silent engine');
+    assert.ok(p.time<96000,'silent engine');
   }
   const mismatch=captured.findIndex((x,i)=>x!==expected[i]);
   assert.equal(mismatch,-1,'first differing interleaved sample '+mismatch);
@@ -68,6 +88,16 @@ try{
   await page.keyboard.up('Shift');
   await page.keyboard.up('g');
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
+  const key=await page.locator('#keyboard button').nth(7).boundingBox();
+  const x=key.x+key.width/2,y=key.y+key.height-14;
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.move(x,y-45);
+  assert.equal(await page.textContent('#breath-value'),'108%');
+  await page.mouse.move(x+key.width,y);
+  assert.equal(await page.textContent('#note'),'B4');
+  await page.mouse.up();
+  assert.equal(await page.textContent('#breath-value'),'100%');
   await page.setViewportSize({width:390,height:818});
   await page.click('#upper');
   await page.locator('#keyboard button').nth(2).tap();
@@ -75,5 +105,6 @@ try{
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
   assert.equal(await page.getAttribute('#state','data-underruns'),'0');
   assert.deepEqual([files,errors],[[],[]]);
-  console.log(count,'exact stereo frames, four views, register, priority, touch, no underruns or recordings');
+  console.log(count,'exact stereo frames, four views, register, priority, slide, touch, no queue underruns or recordings',
+    await page.evaluate(()=>playback.playbackStats?.toJSON?.()??'device statistics unavailable'));
 }finally{await browser.close()}

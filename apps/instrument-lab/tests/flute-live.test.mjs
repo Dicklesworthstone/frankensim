@@ -59,3 +59,24 @@ test('G2. All 25 fingerings speak in their intended register on a continuous sca
     assert.ok(Math.abs(1200*Math.log2(hz/440)-100*(key-69))<50,key+' at '+hz+' Hz');
   }
 });
+
+test('G2/G3. Overlapping steps keep the jet flowing and capture both registers',()=>{
+  const p=voice(), left=new Float32Array(69*128);
+  for(const key of [69,71,73,74,76,81,79,77,76,74,72,69,65,64]){
+    const connected=p.down;
+    p.gesture(key,1,.5,true);
+    for(let i=0;i<69;i++){
+      p.render(128,false);
+      for(let j=0;j<128;j++){
+        if(connected&&p.input[j*21]===0)assert.fail('air stopped entering '+key);
+        left[i*128+j]=p.audio[j*2];
+      }
+    }
+    const hz=frequency(left.subarray(4080));
+    assert.ok(Math.abs(1200*Math.log2(hz/440)-100*(key-69))<50,key+' at '+hz+' Hz');
+  }
+  p.gesture(0,1,.5);
+  p.gesture(64,1,.5,true);
+  for(let i=0;i<3;i++)p.render(128,false);
+  assert.equal(p.next[0],0,'repeated E should re-tongue');
+});

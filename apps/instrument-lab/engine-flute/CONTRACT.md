@@ -10,7 +10,16 @@ The native script and this binding include the same jet, moving duct and
 wall code. Each frame advances the 128-cell bore four times. The live
 player chooses two lip positions per fingering from the offline player.
 It interpolates at 1 ms knots, opens the tongue, centres the jet during
-the attack and moves the fingers. Release waits for at least 96 ms of
+the attack and moves the fingers. Overlapping notes up to a fourth
+apart carry the air through the fingering change, except on landing
+at low D. On wider leaps the player eases the breath to at most
+90% while changing fingering, returning to the selected level by
+125 ms. The pads close earlier on large drops to low D. A faster
+tongue release supports the upper register on upward crossings.
+These are playing choices. Vertical drags move the breath relative to the slider.
+An optional MIDI input uses absolute pitches 62–86, with velocity,
+CC2 or CC11 scaling breath across the same range as the slider.
+Release waits for at least 96 ms of
 attack on very short taps. A new note can interrupt immediately. A
 quarter second of free decay precedes idle. The visual probes are
 instantaneous snapshots, sampled every sixth block at the output.
@@ -38,9 +47,15 @@ node tools/build-flute-live.mjs dist/play
 
 The recital's `build-flute.mjs --site` includes the keyboard under
 `/flute/play/` and sets cross-origin isolation headers for that path.
-Serve over HTTPS or localhost. Isolation enables the 12-block shared
-queue (32 ms capacity). Otherwise a MessagePort transfers the same
-blocks and is more vulnerable to scheduling delays.
+Serve over HTTPS or localhost. A worker warms a separate voice for
+16 blocks and times 48 more. If the measured portion uses at most
+half the audio budget and each group of four fits in 7 ms, the
+AudioWorklet can render the current block directly. Scheduling and
+device latency still apply. The buffered path runs the same solver in
+the worker. Isolation enables a 12-block shared queue (32 ms capacity).
+The worklet signals the worker to refill every two blocks. Without
+isolation a MessagePort transfers each block. Use `?audio=direct`
+or `?audio=buffered` to test either path explicitly.
 
 Run `node tests/flute-live-browser.mjs https://frankensim.org/flute/play/`
 against a served build. G2 checks pitch on a scale. G3 checks observation

@@ -16,7 +16,7 @@
   </header>
   <section class="intro">
     <div><h1>Play the flute<span>.</span></h1>
-      <p>Hold a letter or touch a key. Slide across the keys to play a phrase.</p>
+      <p>Hold a letter or touch a key. Overlap notes to slur. Slide up for more breath, down for less.</p>
     </div>
     <span id="state" role="status" data-underruns="0">Warming up…</span>
   </section>
@@ -43,7 +43,10 @@
       </div>
       <label for="breath">Breath <input type="range" min="86" max="110" value="100" id="breath"><output id="breath-value">100%</output></label>
       <label for="vibrato">Vibrato <input type="range" min="0" max="100" value="50" id="vibrato"><output id="vibrato-value">50%</output></label>
-      <button id="room" aria-pressed="true" title="Toggle gallery reflections">Gallery</button>
+      <div class="options">
+        <button id="midi" hidden aria-pressed="false" title="Connect a MIDI keyboard">MIDI</button>
+        <button id="room" aria-pressed="true" title="Toggle gallery reflections">Gallery</button>
+      </div>
     </div>
     <div id="keyboard" role="group" aria-label="Playable keys from D to D">
       <button><span></span><kbd></kbd></button>
@@ -61,10 +64,12 @@
       <button><span></span><kbd></kbd></button>
     </div>
   </section>
+  <div id="midi-status" role="status"></div>
   <div class="hint"><span>Try Bach’s opening in High <strong>S G T G J G S</strong></span>
     <span>Hold <kbd>Shift</kbd> to change register. Release to return.</span></div>
   <details>
     <summary>How does it make sound?</summary>
+    <p>The browser tests how quickly it can play a short phrase. Direct mode computes each block on the audio thread. Buffered mode works a little ahead to prevent crackling on busy devices. <a id="audio-mode"></a> (reloads the instrument).</p>
     <p>Each key moves the pads and shapes a breath. The air jet drives a column of warm air inside a silver tube. The pressure returning to the lip changes where the jet splits. That feedback produces the note, including the occasional register jump. A flute plays one note at a time. Hold one key, tap another and release it to return.</p>
     <p>Rust runs in WebAssembly at 192,000 steps per second. Web Audio carries the result in stereo at 48 kHz. No sound files are loaded. The 3D view reads the same simulation, including the instantaneous jet and bore pressure.</p>
     <p>The recital and keyboard share the 128-cell bore, 16 vents and flexible silver wall. The live player uses shorter gestures, a faster Gaussian noise generator and no inhalation model. The two microphones hear all 18 openings directly. Gallery adds reflections from four groups of openings through order 16, without the recital’s atmospheric absorption.</p>
