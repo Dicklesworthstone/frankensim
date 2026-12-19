@@ -77,6 +77,7 @@ fn g0_3d_mass_and_formation_enthalpy_conservation_rigid_and_deforming() {
             surface_oil_film: false,
             oil_transfer_conductance_m_per_pa_s: 0.0,
             luikov_mass_transfer: None,
+            q_rad_w_m2: 0.0,
         });
         for _ in 0..25 {
             let (next, rec) = rigid_solver
@@ -135,6 +136,7 @@ fn g0_3d_mass_and_formation_enthalpy_conservation_rigid_and_deforming() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             FaceFluxMode::Convective {
                 h_conv_w_m2_k: 18.0,
@@ -145,6 +147,7 @@ fn g0_3d_mass_and_formation_enthalpy_conservation_rigid_and_deforming() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         );
         let mut last_curl = 0.0_f64;
@@ -275,6 +278,7 @@ fn g1_3d_collapses_to_1d_km1_1_and_2d_3d_order2_mesh_convergence() {
             surface_oil_film: false,
             oil_transfer_conductance_m_per_pa_s: 0.0,
             luikov_mass_transfer: None,
+            q_rad_w_m2: 0.0,
         };
         let z_pos = FaceFluxMode::Insulated;
         let bc_1d = BoundaryCondition1d {
@@ -613,6 +617,7 @@ fn aspect_ratio_1d_vs_3d_model_form_refusal_band_extraction() {
             surface_oil_film: false,
             oil_transfer_conductance_m_per_pa_s: 0.0,
             luikov_mass_transfer: None,
+            q_rad_w_m2: 0.0,
         };
         let cfg = AspectRatioBandConfig {
             material: mat,
@@ -730,6 +735,7 @@ fn axisymmetric_2d_cylinder_and_anisotropic_steak_curling_oracle() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             FaceFluxMode::Convective {
                 h_conv_w_m2_k: 650.0,
@@ -740,6 +746,7 @@ fn axisymmetric_2d_cylinder_and_anisotropic_steak_curling_oracle() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
             FaceFluxMode::Convective {
                 h_conv_w_m2_k: 25.0,
@@ -750,6 +757,7 @@ fn axisymmetric_2d_cylinder_and_anisotropic_steak_curling_oracle() {
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         );
         for _ in 0..25 {

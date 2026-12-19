@@ -110,6 +110,7 @@ fn steam_heats_a_cold_slab_about_as_fast_as_a_face_held_at_the_dew_point() {
         surface_oil_film: false,
         oil_transfer_conductance_m_per_pa_s: 0.0,
         luikov_mass_transfer: None,
+        q_rad_w_m2: 0.0,
     });
     let held = cook(FaceFluxMode::Dirichlet {
         t_surface_k: C0_K + 100.0,

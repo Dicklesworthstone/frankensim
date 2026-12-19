@@ -125,6 +125,7 @@ fn g0_mass_elemental_ethanol_and_enthalpy_conservation_across_ale_shrink_expand_
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let mut max_m_def = 0.0_f64;
@@ -189,6 +190,7 @@ fn g0_mass_elemental_ethanol_and_enthalpy_conservation_across_ale_shrink_expand_
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let mut cum_sugar = 0.0;
@@ -248,6 +250,7 @@ fn g0_mass_elemental_ethanol_and_enthalpy_conservation_across_ale_shrink_expand_
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..80 {
@@ -899,6 +902,7 @@ fn g2_datta_farkas_potato_frying_zhang_datta_bread_and_carrier_crispness_oracles
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: 2.5e-11,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..90 {
@@ -943,6 +947,7 @@ fn g2_datta_farkas_potato_frying_zhang_datta_bread_and_carrier_crispness_oracles
                 surface_oil_film: true,
                 oil_transfer_conductance_m_per_pa_s: 2.5e-11,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         let mut saw_sub_atmospheric_pg = false;
@@ -1020,6 +1025,7 @@ fn g2_datta_farkas_potato_frying_zhang_datta_bread_and_carrier_crispness_oracles
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..120 {
@@ -1065,6 +1071,7 @@ fn g2_datta_farkas_potato_frying_zhang_datta_bread_and_carrier_crispness_oracles
                 surface_oil_film: false,
                 oil_transfer_conductance_m_per_pa_s: 0.0,
                 luikov_mass_transfer: None,
+                q_rad_w_m2: 0.0,
             },
         };
         for _ in 0..225 {
@@ -1853,4 +1860,143 @@ fn shells_with_a_spheres_surface_and_volume_are_that_sphere() {
     ] {
         assert!(bad.validate().is_err(), "{bad:?} accepted");
     }
+}
+
+#[test]
+fn convective_face_q_rad_w_m2_is_bit_identical_at_zero_and_conserves_enthalpy() {
+    with_cx(|cx| {
+        let area_m2 = 0.01_f64;
+        let thickness_m = 0.02_f64;
+        let solver = PorousSolver1d::new(
+            Geometry1d::Slab {
+                area_m2,
+                thickness_m,
+            },
+            10,
+            PorousMaterialSpec::lean_beef().expect("beef"),
+            StepConfig1d::default(),
+        )
+        .expect("solver");
+        let init = solver
+            .initial_uniform_state(325.0, 0.02)
+            .expect("initial state");
+
+        let h_conv = 12.0_f64;
+        let t_amb = 300.15_f64;
+        let h_mass = 0.008_f64;
+        let p_v_amb = 0.45 * saturation_vapor_pressure_water_pa(t_amb);
+
+        let mk_bc = |q_rad_w_m2: f64| BoundaryCondition1d {
+            inner: FaceFluxMode::Insulated,
+            outer: FaceFluxMode::Convective {
+                h_conv_w_m2_k: h_conv,
+                t_ambient_k: t_amb,
+                h_mass_m_s: h_mass,
+                p_vapor_ambient_pa: p_v_amb,
+                p_ambient_pa: STANDARD_ATMOSPHERE_PA,
+                surface_oil_film: false,
+                oil_transfer_conductance_m_per_pa_s: 0.0,
+                luikov_mass_transfer: None,
+                q_rad_w_m2,
+            },
+        };
+
+        // 1. Determinism / bit-identity at q_rad_w_m2 = 0.0 across repeated evaluations.
+        let (zero_a, rec_a) = solver
+            .advance_step(&init, 1.0, mk_bc(0.0), None, cx)
+            .expect("zero rad A");
+        let (zero_b, rec_b) = solver
+            .advance_step(&init, 1.0, mk_bc(0.0), None, cx)
+            .expect("zero rad B");
+        assert_eq!(
+            rec_a.outer_surface_temp_k.to_bits(),
+            rec_b.outer_surface_temp_k.to_bits()
+        );
+        assert_eq!(
+            rec_a.outer_heat_in_j.to_bits(),
+            rec_b.outer_heat_in_j.to_bits()
+        );
+        for (ca, cb) in zero_a.cells.iter().zip(&zero_b.cells) {
+            assert_eq!(ca.temperature_k.to_bits(), cb.temperature_k.to_bits());
+            assert_eq!(ca.m_w.to_bits(), cb.m_w.to_bits());
+            assert_eq!(ca.total_enthalpy_j.to_bits(), cb.total_enthalpy_j.to_bits());
+        }
+
+        // 2. Positive radiative flux q_rad_w_m2 raises the reconstructed face temperature by
+        //    q_rad / (h + g_int) at the surface energy balance, heats the outer cell without
+        //    perturbing ambient T/p_v/h_m, and closes total enthalpy to < 1e-9.
+        let q_rad = 3_200.0_f64;
+        let dt_s = 1.0e-3_f64;
+        let (s0, r0) = solver
+            .advance_step(&init, dt_s, mk_bc(0.0), None, cx)
+            .expect("short step 0 rad");
+        let (sr, rr) = solver
+            .advance_step(&init, dt_s, mk_bc(q_rad), None, cx)
+            .expect("short step +rad");
+
+        let outer_cell = init.cells.last().expect("outer cell");
+        let dx_face = 0.5 * (thickness_m / 10.0);
+        let k_outer = solver.cell_thermal_conductivity_w_m_k(outer_cell, outer_cell.temperature_k);
+        let g_int = k_outer / dx_face;
+        let expected_dt_surf = q_rad / (h_conv + g_int);
+        let observed_dt_surf = rr.outer_surface_temp_k - r0.outer_surface_temp_k;
+        assert!(
+            ((observed_dt_surf - expected_dt_surf) / expected_dt_surf).abs() < 2.0e-2,
+            "face temperature shift under q_rad={q_rad} W/m^2: observed {observed_dt_surf:.4} K \
+             vs analytical {expected_dt_surf:.4} K"
+        );
+        let expected_dq_in = dt_s * area_m2 * q_rad * (g_int / (h_conv + g_int));
+        let observed_dq_in = rr.outer_heat_in_j - r0.outer_heat_in_j;
+        assert!(
+            ((observed_dq_in - expected_dq_in) / expected_dq_in).abs() < 2.0e-2,
+            "face heat-in shift under q_rad={q_rad} W/m^2: observed {observed_dq_in:.6} J \
+             vs analytical {expected_dq_in:.6} J"
+        );
+        // At dt = 1 ms on the same initial state, vapour exchange sees identical ambient T, p_v,
+        // and h_m, so water mass change matches to tiny thermal-response perturbation.
+        assert!(
+            (sr.cells.last().unwrap().m_w - s0.cells.last().unwrap().m_w).abs() < 1.0e-9,
+            "ambient vapour state / h_m must stay unchanged on irradiance-only step"
+        );
+
+        // 3. Multi-step sustained heating under irradiance closes enthalpy & mass to < 1e-9 and
+        //    keeps the food face strictly warmer than both initial 325 K and the zero-irradiance
+        //    control (which cools by convection + evaporation in 300.15 K air).
+        let mut st = init.clone();
+        let mut st_ctrl = init;
+        for _ in 0..60 {
+            let (next, rec) = solver
+                .advance_step(&st, 2.0, mk_bc(q_rad), None, cx)
+                .expect("irradiated step");
+            assert!(
+                rec.enthalpy_conservation_defect < 1.0e-9,
+                "enthalpy defect {:.3e}",
+                rec.enthalpy_conservation_defect
+            );
+            assert!(
+                rec.mass_conservation_defect < 1.0e-9,
+                "mass defect {:.3e}",
+                rec.mass_conservation_defect
+            );
+            let (next_ctrl, _) = solver
+                .advance_step(&st_ctrl, 2.0, mk_bc(0.0), None, cx)
+                .expect("zero-rad control step");
+            st = next;
+            st_ctrl = next_ctrl;
+        }
+        let t_rad = st.cells.last().unwrap().temperature_k;
+        let t_ctrl = st_ctrl.cells.last().unwrap().temperature_k;
+        assert!(
+            t_rad > 325.0 && t_rad > t_ctrl + 5.0,
+            "sustained 3200 W/m^2 IR lamp must heat the food face above initial 325 K and control \
+             (irradiated {t_rad:.2} K vs control {t_ctrl:.2} K)"
+        );
+
+        // 4. Non-finite q_rad_w_m2 is refused fail-closed.
+        assert!(
+            solver
+                .advance_step(&st, 1.0, mk_bc(f64::NAN), None, cx)
+                .is_err()
+        );
+    });
 }

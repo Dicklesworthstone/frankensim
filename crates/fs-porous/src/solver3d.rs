@@ -5168,6 +5168,7 @@ fn thermal_face_bc_3d(
         FaceFluxMode::Convective {
             h_conv_w_m2_k,
             t_ambient_k,
+            q_rad_w_m2,
             ..
         } => {
             let u_eff = if h_conv_w_m2_k > 0.0 {
@@ -5175,7 +5176,13 @@ fn thermal_face_bc_3d(
             } else {
                 0.0
             };
-            (area_m2 * u_eff, t_ambient_k, 0.0)
+            let fixed_power_w = if q_rad_w_m2 == 0.0 {
+                0.0
+            } else {
+                let g_int = k_cell.max(1.0e-12) / half_dx_m.max(1.0e-12);
+                area_m2 * q_rad_w_m2 * (g_int / (h_conv_w_m2_k + g_int).max(1.0e-12))
+            };
+            (area_m2 * u_eff, t_ambient_k, fixed_power_w)
         }
         FaceFluxMode::PrescribedHeat { q_in_w } => (0.0, 300.0, q_in_w),
     }
@@ -5476,6 +5483,7 @@ fn validate_face_bc_3d(name: &'static str, mode: FaceFluxMode) -> Result<(), Por
             p_ambient_pa,
             oil_transfer_conductance_m_per_pa_s,
             luikov_mass_transfer,
+            q_rad_w_m2,
             ..
         } => {
             check_nonneg(name, h_conv_w_m2_k)?;
@@ -5484,6 +5492,7 @@ fn validate_face_bc_3d(name: &'static str, mode: FaceFluxMode) -> Result<(), Por
             check_nonneg(name, p_vapor_ambient_pa)?;
             check_pos(name, p_ambient_pa)?;
             check_nonneg(name, oil_transfer_conductance_m_per_pa_s)?;
+            check_finite(name, q_rad_w_m2)?;
             if let Some((hm, xeq)) = luikov_mass_transfer {
                 check_nonneg(name, hm)?;
                 check_nonneg(name, xeq)?;

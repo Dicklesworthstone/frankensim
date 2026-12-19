@@ -1502,6 +1502,11 @@ pub enum FaceFluxMode {
         /// Optional Luikov convective mass Biot transfer coefficient `h_m_luikov` [m/s]
         /// with equilibrium surface moisture `x_w_eq`.
         luikov_mass_transfer: Option<(f64, f64)>,
+        /// Net absorbed radiative sensible heat flux at the face [W/m^2] (positive INTO body).
+        /// Enters the thermal face balance and surface temperature reconstruction while leaving
+        /// ambient air temperature, ambient vapour partial pressure, and `h_mass_m_s` unchanged
+        /// (`0.0` is bit-identical to pure convection).
+        q_rad_w_m2: f64,
     },
     /// Prescribed heat flow `q_in_w` [W] positive INTO body (used by `fs-ports::Component`).
     PrescribedHeat {
@@ -4552,6 +4557,7 @@ pub(crate) fn with_runoff_film(mode: FaceFluxMode, film: Option<(f64, f64)>) -> 
                 surface_oil_film,
                 oil_transfer_conductance_m_per_pa_s,
                 luikov_mass_transfer,
+                q_rad_w_m2,
             },
             Some((h_c, t_dew_k)),
         ) if h_c > 0.0 => {
@@ -4565,6 +4571,7 @@ pub(crate) fn with_runoff_film(mode: FaceFluxMode, film: Option<(f64, f64)>) -> 
                 surface_oil_film,
                 oil_transfer_conductance_m_per_pa_s,
                 luikov_mass_transfer,
+                q_rad_w_m2,
             }
         }
         _ => mode,
@@ -4591,6 +4598,7 @@ fn thermal_face_bc(
         FaceFluxMode::Convective {
             h_conv_w_m2_k,
             t_ambient_k,
+            q_rad_w_m2,
             ..
         } => {
             let u_eff = if h_conv_w_m2_k > 0.0 {
@@ -4598,10 +4606,16 @@ fn thermal_face_bc(
             } else {
                 0.0
             };
+            let fixed_power_w = if q_rad_w_m2 == 0.0 {
+                0.0
+            } else {
+                let g_int = k_cell.max(1.0e-12) / node_face_m.max(1.0e-12);
+                area_m2 * q_rad_w_m2 * (g_int / (h_conv_w_m2_k + g_int).max(1.0e-12))
+            };
             LinearThermalFaceBc {
                 conductance_w_k: area_m2 * u_eff,
                 t_ref_k: t_ambient_k,
-                fixed_power_w: 0.0,
+                fixed_power_w,
             }
         }
         FaceFluxMode::PrescribedHeat { q_in_w } => LinearThermalFaceBc {
@@ -4625,10 +4639,18 @@ fn reconstruct_face_temp(
         FaceFluxMode::Convective {
             h_conv_w_m2_k,
             t_ambient_k,
+            q_rad_w_m2,
             ..
         } => {
             let g_int = k_cell / node_face_m.max(1.0e-12);
-            (h_conv_w_m2_k * t_ambient_k + g_int * t_cell_k) / (h_conv_w_m2_k + g_int).max(1.0e-12)
+            if q_rad_w_m2 == 0.0 {
+                (h_conv_w_m2_k * t_ambient_k + g_int * t_cell_k)
+                    / (h_conv_w_m2_k + g_int).max(1.0e-12)
+            } else {
+                ((h_conv_w_m2_k * t_ambient_k + g_int * t_cell_k + q_rad_w_m2)
+                    / (h_conv_w_m2_k + g_int).max(1.0e-12))
+                .max(1.0)
+            }
         }
         FaceFluxMode::PrescribedHeat { q_in_w } => {
             if area_m2 <= 0.0 || k_cell <= 0.0 {
@@ -4921,6 +4943,7 @@ fn validate_face_bc(name: &'static str, mode: FaceFluxMode) -> Result<(), Porous
             p_ambient_pa,
             oil_transfer_conductance_m_per_pa_s,
             luikov_mass_transfer,
+            q_rad_w_m2,
             ..
         } => {
             check_nonneg(name, h_conv_w_m2_k)?;
@@ -4929,6 +4952,7 @@ fn validate_face_bc(name: &'static str, mode: FaceFluxMode) -> Result<(), Porous
             check_nonneg(name, p_vapor_ambient_pa)?;
             check_pos(name, p_ambient_pa)?;
             check_nonneg(name, oil_transfer_conductance_m_per_pa_s)?;
+            check_finite(name, q_rad_w_m2)?;
             if let Some((hm, xeq)) = luikov_mass_transfer {
                 check_nonneg(name, hm)?;
                 check_nonneg(name, xeq)?;
