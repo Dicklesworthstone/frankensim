@@ -130,6 +130,52 @@ export function jetSheet(g:Float32Array){
   return {mesh,update};
 }
 
+export type History=(age:number)=>Float32Array|undefined;
+
+// A space-time surface above the section. x is physical distance from
+// the window. The depth axis recedes 4 ms into the past. Elevation and
+// colour both encode signed pressure, never displacement of the metal.
+export function pressureRelief(length:number){
+  const stations=111,intervals=24;
+  const surface=new T.BufferGeometry(),indices:number[]=[];
+  const attribute=()=>new T.BufferAttribute(new Float32Array(stations*(intervals+1)*3),3)
+    .setUsage(T.DynamicDrawUsage);
+  const position=attribute(),color=attribute();
+  surface.setAttribute("position",position);surface.setAttribute("color",color);
+  for(let t=1;t<=intervals;t++)for(let i=1;i<stations;i++){
+    const k=t*stations+i;
+    indices.push(k-stations-1,k-stations,k,k-stations-1,k,k-1);
+  }
+  surface.setIndex(indices);
+  const mesh=new T.Mesh(surface,new T.MeshStandardMaterial({
+    vertexColors:true,roughness:.69,metalness:.16,side:T.DoubleSide,
+  }));
+  mesh.visible=false;mesh.frustumCulled=false;
+  function update(history?:History){
+    mesh.visible=false;
+    if(!history)return;
+    // Never fill the start of the piece or a missing page with zeros.
+    const rows=[];
+    for(let t=0;t<=intervals;t++){
+      const row=history(t);
+      if(!row)return;
+      rows.push(row);
+    }
+    for(const [t,row] of rows.entries()){
+      for(let i=0;i<stations;i++){
+        const k=t*stations+i,p=row[16+i]!/1000;
+        const hot=Math.sqrt(Math.max(0,p)),cool=Math.sqrt(Math.max(0,-p));
+        const rim=t%6===0?.12:0;
+        position.setXYZ(k,length*i/110,.147+.275*t/intervals+.052*Math.max(-1,Math.min(1,p)),-.34*t/intervals);
+        color.setXYZ(k,.018+1.4*hot+rim,.068+.53*hot+.48*cool+rim,.09+.07*hot+1.12*cool+rim);
+      }
+    }
+    position.needsUpdate=true;color.needsUpdate=true;
+    surface.computeVertexNormals();surface.computeBoundingSphere();mesh.visible=true;
+  }
+  return {mesh,update};
+}
+
 export type View="whistle"|"column"|"edge"|"holes"|"radiation";
 export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
   const mm=(i:number)=>1000*g[i]!;
@@ -165,8 +211,8 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
   }
   if(offset!==heads.byteLength) throw Error("Unexpected mesh data");
   const bands=engraved?finish(shell,g):undefined;
-  const bore=strip(111),jet=strip(25),sheet=jetSheet(g);
-  section.add(bore.mesh,jet.mesh,sheet.mesh);
+  const bore=strip(111),jet=strip(25),sheet=jetSheet(g),relief=pressureRelief(mm(8));
+  section.add(bore.mesh,jet.mesh,sheet.mesh,relief.mesh);
   const group=new T.Group();
   group.add(shell,section);
   const ports=Array.from({length:6},(_,i)=>{
@@ -228,5 +274,5 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     polymer.clearcoat=gold?0:.42;
     polymer.metalness=gold?.975:.09; polymer.roughness=gold?.17:.205;
   }
-  return {group,display,material};
+  return {group,display,material,relief};
 }

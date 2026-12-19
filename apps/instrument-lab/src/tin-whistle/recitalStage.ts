@@ -1,5 +1,5 @@
 import * as T from "three";
-import {model,type View} from "./model.ts";
+import {model,type History,type View} from "./model.ts";
 
 type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"|"shadowMap"> & {
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
@@ -60,7 +60,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   // copy of the solid and the cutaway fits the renderer history budget.
   // Keep the camera and probe coordinates in the actual instrument's mm.
   const master=geometry,group=new T.Group();
-  const {group:solid,display,material}=model(master,heads,!!inset);
+  const {group:solid,display,material,relief}=model(master,heads,!!inset);
   group.add(solid);
   // First frame only needs the intact portrait. Avoid compiling and
   // submitting the cutaway, jet, pressure strip and six caps underneath.
@@ -91,11 +91,30 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     if(!row) return;
     group.updateWorldMatrix(true,false);
     camera.updateMatrixWorld();
-    const point=(x:number,y:number)=>{
-      const p=new T.Vector3(x,y,0).applyMatrix4(group.matrixWorld).project(camera);
+    const point=(x:number,y:number,z=0)=>{
+      const p=new T.Vector3(x,y,z).applyMatrix4(group.matrixWorld).project(camera);
       return [(1+p.x)*w/2,(1-p.y)*h/2] as const;
     };
-    if(inset){inset(ink,point,w,h,view,row,!roll&&!yaw&&zoom===1&&!(view==="whistle"&&pose));return;}
+    const home=!roll&&!yaw&&zoom===1&&!(view==="whistle"&&pose);
+    if(home&&relief.mesh.visible){
+      ink.save();
+      const size=relief.mesh.scale.y*solid.scale.x;
+      ink.font="10px JetBrains Mono, monospace";
+      ink.fillStyle="#b6dad7";ink.strokeStyle="#98c9c6a8";ink.lineWidth=1;
+      ink.textBaseline="middle";ink.textAlign="right";
+      ink.beginPath();
+      for(let i=0;i<=4;i++){
+        const [px,y]=point(0,size*(.147+.275*i/4),-size*.34*i/4);
+        const x=px-5;
+        ink.lineTo(x,y);ink.lineTo(x-4,y);ink.moveTo(x,y);
+        if(i===4||i===0)ink.fillText(i?"−4 ms":"Now",x-7,y);
+      }
+      ink.stroke();
+      ink.textAlign="center";
+      ink.fillText("Pressure  ·  −1 to +1 kPa",w*.5,12);
+      ink.restore();
+    }
+    if(inset){inset(ink,point,w,h,view,row,home);return;}
     const small=w<660;
     ink.font=(small?"10":"12")+"px JetBrains Mono, monospace";
     ink.fillStyle="#e4f9ec";
@@ -163,26 +182,30 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     const mm=(i:number)=>geometry[i]!*1000;
     const start=mm(27)+mm(13)-mm(14),len=mm(8)-start;
     camera.aspect=w/h;
-    const edge=view==="edge",holes=view==="holes",solid=view==="whistle"||holes;
+    const edge=view==="edge",holes=view==="holes",intact=view==="whistle"||holes;
     const map=view==="radiation";
     const close=view==="whistle"&&pose!==0;
     const span=close?[0,72,100,92][pose]!*mm(8)/267.3:
       map?Math.max(len*1.8,len*2.15*camera.aspect):edge?Math.max(14,10*camera.aspect):holes?148:len*1.11;
-    const tilt=solid?-Math.min(inset?.80:.63,(holes?.31:inset?.65:.54)/camera.aspect):0;
+    const tilt=intact?-Math.min(inset?.80:.63,(holes?.31:inset?.65:.54)/camera.aspect):0;
     const fit=close?Math.max(35,span*.55):(holes?28:24)+Math.sin(-tilt)*(holes?121:len);
+    if(relief.mesh.visible){
+      const height=Math.max(span/camera.aspect,fit)/solid.scale.x;
+      relief.mesh.scale.set(1,height,height);
+    }
     camera.position.z=Math.max(span/camera.aspect,edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
     camera.far=Math.max(1000,camera.position.z+400);
     camera.updateProjectionMatrix();
     group.position.set(-(edge?0:holes?(mm(28)+mm(48))/2:start+len/2),edge?-mm(25):0,0);
     if(close)group.position.x=-[0,(start+mm(13)+mm(27))*.5,mm(44),mm(8)-.13*len][pose]!;
-    const turn=close?[0,.48,-.48,-.76][pose]!:solid?-.13:0;
+    const turn=close?[0,.48,-.48,-.76][pose]!:intact?-.13:0;
     const angle=close?Math.max(-.47,tilt):tilt;
-    pivot.rotation.set((close?.84:solid||map?1.12:0)+roll,turn+yaw,angle,"ZYX");
+    pivot.rotation.set((close?.84:intact||map?1.12:0)+roll,turn+yaw,angle,"ZYX");
     // Recenter between the projected ends, accounting for the nearer foot.
     const half=holes?(mm(28)-mm(48))/2:len/2;
     const foreshortening=half*Math.sin(.13)/camera.position.z;
-    pivot.position.set(solid?-half*foreshortening*Math.cos(tilt):0,
-      solid?-half*foreshortening*Math.sin(tilt):0,0);
+    pivot.position.set(intact?-half*foreshortening*Math.cos(tilt):0,
+      intact?-half*foreshortening*Math.sin(tilt):0,0);
     if(close)pivot.position.set(0,0,0);
     overlay(w,h);
   }
@@ -299,7 +322,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     canvas.style.visibility="hidden";
     ink.clearRect(0,0,width,height);
     material(gold);snapshot=undefined;request();
-  },show(next:View,row:Float32Array,showWidth=false) {
+  },show(next:View,row:Float32Array,showWidth=false,history?:History) {
     const same=next===view&&!!snapshot;
     if(next!==view) { view=next; adjust(0); }
     // Only the annotation layer moves here. Keep the converged WebGPU
@@ -308,6 +331,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       (view==="holes"&&row.subarray(152,158).every((v,i)=>v===snapshot![152+i])));
     snapshot=row;
     if(still&&width&&height){overlay(width,height);return;}
+    relief.update(next==="column"?history:undefined);
     display(view,row,solid.scale.x,showWidth);
     request();
   }};

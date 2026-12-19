@@ -13,7 +13,7 @@ import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {headField} from "../src/tin-whistle/head.mjs";
 import {validatePage} from "../tools/whistle-check.mjs";
-import {jetSheet} from "../src/tin-whistle/model.ts";
+import {jetSheet,pressureRelief} from "../src/tin-whistle/model.ts";
 import {crossing} from "../src/tin-whistle/microscope.ts";
 
 const read=f=>readFileSync(new URL(f,import.meta.url));
@@ -24,6 +24,37 @@ const voice=(text=card)=>instrument(wasm,observe(text,centre),"breath");
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const {keys,geometry:g}=voice();
 const {notes,controls}=plan(keys,"jig",ratio);
+
+test("the 4 ms surface preserves the station order, sign and time of all 25 slices",()=>{
+  const v=voice(),samples=[];
+  for(const c of controls.slice(0,26)){
+    const packet=v.step(c);
+    for(let i=128;i<packet.length;i+=166)samples.unshift(packet.slice(i,i+166));
+  }
+  const length=g[8]*1000;
+  const {mesh,update}=pressureRelief(length);
+  assert.equal(mesh.visible,false);
+  update(age=>samples[age]);
+  assert.equal(mesh.visible,true);
+  const pos=mesh.geometry.getAttribute("position"),rgb=mesh.geometry.getAttribute("color");
+  assert.equal(pos.count,25*111);
+  assert.equal(mesh.geometry.index.count,24*110*6);
+  let positive=false,negative=false;
+  for(let t=0;t<=24;t++)for(let i=0;i<111;i++){
+    const p=samples[t][16+i],j=t*111+i;
+    assert.ok(Math.abs(pos.getX(j)-i*length/110)<.00002);
+    assert.ok(Math.abs(pos.getZ(j)+.34*t/24)<1e-6);
+    const pa=(pos.getY(j)-.147-.275*t/24)*1000/.052;
+    assert.ok(Math.abs(pa-Math.max(-1000,Math.min(1000,p)))<.001);
+    if(p>100){positive=true;assert.ok(rgb.getX(j)>rgb.getZ(j));}
+    if(p< -100){negative=true;assert.ok(rgb.getX(j)<rgb.getZ(j));}
+  }
+  assert.ok(positive&&negative);
+  update(age=>age===23?undefined:samples[age]);
+  assert.equal(mesh.visible,false);
+  update(age=>samples[age]);update();
+  assert.equal(mesh.visible,false);
+});
 
 test("cutaway keeps all jet stations, slot depth and the measured edge width on both instruments",()=>{
   const master=voice(specimen(template,1,true)).geometry;

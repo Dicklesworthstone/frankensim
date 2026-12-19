@@ -109,6 +109,68 @@ On the descent from the high B the player can relax the pressure while the
 upper register continues. Simply starting a new solve on every note would
 throw away this history.
 
+### Can two notes survive exactly the same drive?
+
+Open the [breath lab](https://frankensim.org/instrument-tests/tin-whistle/?breath).
+Play A and B. The three open holes stay open. Both runs start from rest.
+A starts gently and B firmly. After 547 ms the two players send the same
+commands for the rest of the study. Try **See A** and **See B** without
+moving the clock. Find the extra quiet band in the upper note. At the
+same drive the air column has kept two different patterns of vibration.
+
+| Experiment on the warm E♭ | What to listen for |
+| --- | --- |
+| 560 Pa, no tongue stroke | At 1.059 s the lag estimates are 863 and 1,657 Hz. Independent 200 ms microphone spectra from 1.000 s peak at 865 and 1,655 Hz on a 5 Hz grid. |
+| 260 Pa, no tongue stroke | The higher note falls. By the same instant both readings are near 840 Hz. |
+| 680 Pa, 32 ms, full closure | The softer approach can hang low after the interruption, then jump up. Step back from **Release** and compare the tongue command with the mouth pressure. |
+
+The [player](../../../apps/instrument-lab/src/tin-whistle/rehearsal.ts)
+uses 375 commands per second. The drive rises over 17 ticks to 230 or
+1,000 Pa. Between ticks 140 and 205 it moves linearly to the chosen drive.
+The optional tongue command ends at tick 225 on both paths. Even a full
+command leaves a residual opening in the valve model. The player releases
+the drive over ticks 506 to 530 and lets the instrument ring to tick 600.
+These timings are experimental choices. The controls contain no pitch.
+The displayed mouth pressure and jet speed come from the device. The
+microphone trace uses the first strong autocorrelation peak over a short
+window and leaves gaps when there is no reliable peak. During a transient
+this describes periodicity in that window, not an instantaneous note.
+
+### How far does a tongue stroke travel?
+
+In [bar 26](https://frankensim.org/instrument-tests/tin-whistle/?breath=26)
+and [bar 58](https://frankensim.org/instrument-tests/tin-whistle/?breath=58),
+A restores the state one full packet before the packet containing the repeat.
+It plays the original finger strike into the next bar. B adds a single
+valve gesture ending on the downbeat. The drive and every finger command
+stay fixed. The second packet supplies commands only. Both runs ease off
+over 32 ms after the repeated B. These two-second excerpts start mid-phrase.
+
+At 40 ms of full closure I hear a lower catch that interrupts the run.
+On the warm E♭, 10.7 ms into bar 27 the period estimates are 2,082 Hz
+in A and 1,147 Hz in B. On the dry E♭ the second pass has already recovered
+at this instant. At 16 ms the stroke gives little of the air in Bergin's
+attack. I kept the finger alone in the concert. The lab follows the selected
+tube, air and material, with the near microphone at the same 2.5 Pa scale.
+
+Select **Mic** below the comparison, then step back once. The marker
+locates the first different float32 pressure. With the 40 ms gesture on
+warm E♭, mouth, bore station 41, foot and microphone first differ after
+0, 11, 32 and 72 samples respectively in bar 26. The last figure is 71 in
+bar 58. These differences can be tiny. Rounding, the numerical propagation
+scheme and the phase of the note all matter. They do not measure a hearing
+threshold or give a precise speed of sound.
+
+The unmodified instrument supplies every audio sample and one complete
+field every eight samples. For 64 ms on each side of the centre the observer
+restarts from that trial's own state. It checks the microphone at all 6,144
+instants and every eighth row against all 166 native columns. The step
+buttons change from 166.67 to 20.83 µs in this interval. The 3D surface
+uses 25 rows spaced 166.67 µs apart and 111 physical stations. Height
+and colour encode signed pressure, with height capped at ±1 kPa. Depth
+is elapsed time. A missing history hides the surface. The two curves below
+the tube compare RMS pressure over the same 16 readings per control tick.
+
 ## The playing
 
 The recording is the musical reference for the call, answer, jig and second

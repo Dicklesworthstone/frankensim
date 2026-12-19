@@ -1,0 +1,280 @@
+import {tryBreath,type Recording} from "./studyArchive.ts";
+import {arrivals,type Gesture,type Trial} from "./rehearsal.ts";
+import {breathPlot,compareBores,hzText,type Pair} from "./breathPlot.ts";
+import {playTrial,present} from "./workshop.ts";
+import {labels} from "./annotations.ts";
+import {overlays} from "./inspector.ts";
+import {clamp} from "./observatory.ts";
+import type {Inset,stage} from "./recitalStage.ts";
+import {columns} from "./take.ts";
+
+type Cut="column"|"edge"|"holes";
+type Scene=Awaited<ReturnType<typeof stage>>;
+const get=(id:string)=>document.getElementById(id)!;
+const button=(id:string)=>get(id) as HTMLButtonElement;
+const input=(id:string)=>get(id) as HTMLInputElement;
+const press=(b:HTMLElement,value:boolean)=>b.setAttribute("aria-pressed",String(value));
+const put=(id:string,s:string)=>{if(get(id).textContent!==s)get(id).textContent=s;};
+
+function fields(a:Recording,t:Trial){
+  const at=(rows:Float32Array,i:number)=>i>=0&&i*columns<rows.length?
+    rows.subarray(i*columns,(i+1)*columns):undefined;
+  return {...a,sample:(i:number)=>at(t.rows,i),instant:(j:number)=>at(t.detail,j-t.start),
+    rms:(k:number,i:number)=>t.rms[k*111+i]!};
+}
+
+export function breathLab(context:()=>AudioContext,restore:()=>void){
+  const dialog=get("breath-lab") as HTMLDialogElement,show=present(dialog);
+  const dock=get("air-section"),body=get("stage"),ink=get("trace");
+  const drive=input("drive"),hold=input("hold"),depth=input("depth"),time=input("inspect-time");
+  const chart=get("paths") as HTMLCanvasElement,plot=breathPlot(chart);
+  const phrases=dialog.querySelectorAll<HTMLButtonElement>("[data-phrase]");
+  const cuts=dialog.querySelectorAll<HTMLButtonElement>("[data-cut]");
+  const controls=overlays();
+  controls.nodes=true;
+  let a:Recording,scene:Scene,bar:Gesture["bar"]=0,cut:Cut="column";
+  let pair:Pair|undefined,views:Recording[]=[];
+  let j=0,which:0|1=0,zoom=false,serial=0,timer=0,frame=0,busy=false;
+  let voice:ReturnType<typeof playTrial>|undefined;
+  let pending:(()=>Promise<void>)|undefined;
+  let marks:ReturnType<typeof arrivals>=[];
+  let point=-1;
+  const active=()=>dialog.open;
+  const inset:Inset=(...args)=>{
+    if(!pair)return;
+    if(cut==="column"){
+      compareBores(pair,Math.floor(j/128),a.g[8]!*1000,marks[point]?.col)(...args);
+    }else labels(views[which]!,Math.floor(j/8),0,true,false,controls,j,-1)(...args);
+  };
+  function draw(){
+    if(!pair||!active())return;
+    const t=pair[which],v=views[which]!;
+    const detail=v.instant(j);
+    const row=detail??v.sample(Math.floor(j/8))!;
+    time.value=String(j);
+    time.setAttribute("aria-valuetext",(j/48).toFixed(3)+" milliseconds");
+    put("at-sample",(j/48).toFixed(3)+" ms · "+(detail?"48":"6")+" kHz");
+    dialog.dataset.sample=String(j);
+    dialog.dataset.branch=which?"B":"A";
+    if(point>=0){
+      const marker=marks[point]!,offset=(j-pair[0].start)*columns+marker.col;
+      if(offset>=0&&offset<pair[0].detail.length){
+        const delta=pair[1].detail[offset]!-pair[0].detail[offset]!;
+        put("arrival-info","B − A here is "+(delta===0?"0":delta.toExponential(3))+" Pa. Step back once from a marker to check equality.");
+      }else clearPoint();
+    }
+    const k=Math.floor(j/128);
+    const tip=(row[7]!-a.g[26]!)*1000;
+    const title=cut==="edge"?"Jet tip "+Math.abs(tip).toFixed(3)+" mm "+(tip<0?"below":"above")+" the blade. Deflection starts at the windway axis.":
+      cut==="holes"?"Open area below each signed flow in mL/s":"Compare A and B below. Drag the surface to follow a crest.";
+    put("field-key",(which?"B":"A")+" · Drive "+Math.round(t.inputs[k*2]!)+" Pa · Mouth "+
+      Math.round(row[0]!)+" Pa · "+title);
+    plot.draw(pair,j,zoom);
+    scene.show(cut,row,true,cut==="column"?age=>{
+      const s=j-age*8;
+      return s%8===0?v.sample(s/8):v.instant(s);
+    }:undefined);
+  }
+  function halt(){
+    cancelAnimationFrame(frame);
+    voice?.stop();voice=undefined;
+    for(const id of ["hear-a","hear-b","drift"])press(button(id),false);
+    button("quiet").disabled=true;
+  }
+  function select(i:0|1){
+    which=i;
+    press(button("inspect-a"),!which);press(button("inspect-b"),!!which);
+  }
+  function focus(on:boolean){
+    zoom=on;press(button("detail"),on);
+    if(!pair)return;
+    time.min=String(on?pair[0].start:0);
+    time.max=String(on?pair[0].start+pair[0].detail.length/columns-1:pair[0].mic.length-8);
+  }
+  function locate(index:number){
+    if(!pair)return;
+    const t=pair[0];
+    j=clamp(Math.round(index),0,t.mic.length-1);
+    if(j<t.start||j>=t.start+t.detail.length/columns){
+      if(zoom)focus(false);
+      j-=j%8;
+    }
+    draw();
+  }
+  function goto(index:number){halt();locate(index);}
+  function later(){
+    if(!pair)return;
+    goto((pair[0].release+(bar?32:172))*128);
+  }
+  function play(i:0|1){
+    if(!pair)return;
+    halt();select(i);clearPoint();focus(false);
+    try{
+      voice=playTrial(context(),pair[i].mic,error=>{
+        halt();
+        if(error)put("verdict",String(error));else later();
+      });
+      press(button(i?"hear-b":"hear-a"),true);button("quiet").disabled=false;
+      const advance=()=>{
+        if(!voice)return;
+        locate(voice.sample());frame=requestAnimationFrame(advance);
+      };
+      advance();
+    }catch(error){halt();put("verdict",String(error));}
+  }
+  function change(next:Cut){
+    cut=next;
+    for(const b of cuts)press(b,b.dataset.cut===cut);
+    scene.adjust(0);draw();
+  }
+  function step(d:number){
+    if(!pair)return;
+    const start=pair[0].start,end=start+pair[0].detail.length/columns;
+    const fine=d>0?j>=start&&j<end:j>start&&j<=end;
+    goto(j+d*(fine?1:8));
+  }
+  function outcome(takes:Pair){
+    const [a,b]=takes;
+    if(!bar){
+      const k=a.release+172,x=a.frequencies[k]!,y=b.frequencies[k]!;
+      const verdict=!x||!y?"No clear period on at least one path":
+        Math.max(x,y)>1.5*Math.min(x,y)?"Two registers persist":"The notes converge";
+      return verdict+" · "+hzText(x)+" and "+hzText(y)+" at "+Math.round(k/.375)+" ms";
+    }
+    const i=a.mic.findIndex((x,n)=>x!==b.mic[n]);
+    if(i<0)return "Every microphone sample matches. Try a longer or deeper closure.";
+    const k=a.release+4;
+    return "10.7 ms into the repeat · A "+hzText(a.frequencies[k]!)+" · B "+hzText(b.frequencies[k]!);
+  }
+  function clearPoint(){
+    point=-1;
+    put("arrival-info","Jump to the first unequal reading after the tongue moves. Even inaudible differences count.");
+    for(const b of get("arrival-buttons").children)press(b as HTMLElement,false);
+  }
+  function markers(takes:Pair){
+    marks=bar?arrivals(...takes):[];
+    get("arrivals").hidden=!marks.length;
+    const buttons=get("arrival-buttons");
+    buttons.replaceChildren();
+    for(const [i,mark] of marks.entries()){
+      const b=document.createElement("button");
+      b.textContent=["Mouth",Math.round(a.g[8]!*1000*40/110)+" mm","Foot","Mic"][i]+
+        " · "+(mark.elapsed/48).toFixed(3)+" ms";
+      b.onclick=()=>{
+        clearPoint();change(i?"column":"edge");
+        point=i;press(b,true);focus(true);goto(mark.sample);
+      };
+      buttons.append(b);
+    }
+    clearPoint();
+  }
+  function lock(value:boolean){
+    dialog.setAttribute("aria-busy",String(value));
+    for(const b of dialog.querySelectorAll<HTMLButtonElement>(".lab-desk button"))b.disabled=value;
+    time.disabled=value;button("quiet").disabled=true;
+  }
+  // Coalesce rapid slider edits. Keep at most one pair in the worker,
+  // discard abandoned results, and never audition a stale pressure trace.
+  async function pump(){
+    if(busy||!pending)return;
+    const run=pending;pending=undefined;busy=true;
+    try{await run();}finally{busy=false;void pump();}
+  }
+  function update(){
+    const id=++serial;
+    halt();clearTimeout(timer);pending=undefined;pair=undefined;views=[];
+    get("arrivals").hidden=true;marks=[];point=-1;
+    lock(true);plot.clear();
+    drive.disabled=!!bar;depth.disabled=!hold.valueAsNumber;
+    for(const b of phrases){
+      b.hidden=!a.room&&b.dataset.phrase!=="0";
+      press(b,Number(b.dataset.phrase)===bar);
+    }
+    for(const slider of [drive,hold,depth]){
+      const value=slider===drive?(bar?"score":drive.value+" Pa"):slider===hold?
+        (hold.valueAsNumber/.375).toFixed(1)+" ms":depth.value+"%";
+      slider.setAttribute("aria-valuetext",value);
+      dialog.querySelector("output[for="+slider.id+"]")!.textContent=value;
+    }
+    put("question",bar?"Can the tongue interrupt a high B?":"One pressure, two notes?");
+    put("challenge",bar?"A is the finger strike into bar "+(bar+1)+". B adds a tongue stroke just before it. The drive and fingers stay the same.":
+      "Start gently at 230 Pa or firmly at 1,000 Pa. Hold three holes open and meet at the same drive. Can you still hear where each note began?");
+    put("hear-a",bar?"▶ A · Strike":"▶ A · Gentle");
+    put("hear-b",bar?"▶ B · Tongue":"▶ B · Firm");
+    put("release",bar?"Repeat":hold.valueAsNumber?"Release":"600 ms");
+    put("try-next",bar?"Try 16 ms, then 40 ms. Look for a lower tone just after release. The last B fades as the player eases off.":
+      "Try 560 Pa, then 680 Pa with a 32 ms closure on both paths. Compare when each jet settles. A gap in the Hz trace means no clear period.");
+    put("verdict","Solving both air columns…");put("field-key","");put("at-sample","");
+    const gesture={bar,pressure:drive.valueAsNumber,width:hold.valueAsNumber,closure:depth.valueAsNumber};
+    timer=window.setTimeout(()=>{
+      pending=async()=>{
+        try{
+          const trials=await Promise.all([tryBreath(a,gesture,false),tryBreath(a,gesture,true)]);
+          if(id!==serial)return;
+          pair=trials;views=pair.map(t=>fields(a,t));
+          markers(pair);lock(false);focus(!!bar);
+          put("verdict",outcome(pair));
+          if(bar)locate((pair[0].release+4)*128);else later();
+        }catch(e){
+          if(id!==serial)return;
+          pair=undefined;lock(true);put("verdict","Could not solve. "+String(e));
+        }
+      };
+      void pump();
+    },110);
+  }
+  function choose(next:Gesture["bar"]){
+    bar=next;select(bar?1:0);change(bar?"edge":"column");
+    hold.value=bar?"15":"0";depth.value="100";drive.value="560";update();
+  }
+  for(const b of phrases)b.onclick=()=>choose(Number(b.dataset.phrase) as Gesture["bar"]);
+  for(const b of cuts)b.onclick=()=>change(b.dataset.cut as Cut);
+  for(const slider of [drive,hold,depth])slider.oninput=update;
+  button("inspect-a").onclick=()=>{halt();select(0);draw();};
+  button("inspect-b").onclick=()=>{halt();select(1);draw();};
+  button("hear-a").onclick=()=>play(0);button("hear-b").onclick=()=>play(1);
+  button("quiet").onclick=halt;
+  button("release").onclick=()=>{clearPoint();if(pair)goto(pair[0].release*128);};
+  button("settle").onclick=later;
+  button("detail").onclick=()=>{
+    if(!pair)return;
+    halt();focus(!zoom);
+    if(zoom&&!views[0]!.instant(j))locate(pair[0].release*128);else draw();
+  };
+  button("earlier").onclick=()=>step(-1);button("later").onclick=()=>step(1);
+  button("drift").onclick=()=>{
+    if(!pair)return;
+    const playing=button("drift").getAttribute("aria-pressed")==="true";
+    halt();if(playing)return;
+    const from=j,start=performance.now();
+    press(button("drift"),true);button("quiet").disabled=false;
+    const advance=()=>{
+      if(!pair)return;
+      const next=from+(performance.now()-start)*48/400;
+      locate(next);
+      if(next>=pair[0].mic.length-1)halt();else frame=requestAnimationFrame(advance);
+    };
+    frame=requestAnimationFrame(advance);
+  };
+  chart.onclick=e=>{if(pair)goto(plot.index(e.clientX));};
+  time.oninput=()=>goto(time.valueAsNumber);
+  time.onkeydown=e=>{
+    if(["ArrowLeft","ArrowRight","ArrowUp","ArrowDown"].includes(e.key)){
+      e.preventDefault();step(e.key==="ArrowLeft"||e.key==="ArrowDown"?-1:1);
+    }
+  };
+  new ResizeObserver(()=>{plot.clear();draw();}).observe(chart);
+  function close(){
+    if(!active())return;
+    serial++;pending=undefined;clearTimeout(timer);halt();pair=undefined;views=[];
+    get("hall").after(body,ink);
+    dialog.close();restore();
+  }
+  button("leave-lab").onclick=close;dialog.oncancel=close;
+  return {active,close,inset,open(record:Recording,stage:Scene,phrase:Gesture["bar"]=0){
+    a=record;scene=stage;
+    put("specimen",(record.source.wall.aurum?"14K gold":"Brass")+" · "+
+      (record.id==="clare"?"D":record.id==="cool"?"E♭ dry":"E♭ warm")+" · Near mic");
+    dock.append(body,ink);show();choose(phrase);
+  }};
+}

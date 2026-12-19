@@ -23,7 +23,7 @@ const lessons:Record<Lens,Lesson>={
     description:"Sound in the bore nudges the jet sideways. That bend travels to the labium and changes the force on the window. The loop below pairs the jet tip with the returning flow.",
     signals:[jet]},
   column:{title:"Where pressure barely changes",scale:"111 points",
-    description:"The gold line shows one instant. The blue envelope shows pressure over 2.67 ms. Below, apply that same pressure to both walls and compare the estimated change in radius.",
+    description:"Drag the pressure surface. Each ridge tracks a crest along the bore. Time runs from the back towards you. Find a quiet stripe, then probe it below. The blue envelope spans 2.67 ms.",
     signals:[local]},
   work:{title:"Who pushes whom?",scale:"24 ms",
     description:"Force times air velocity gives power. Green adds energy to the window air. Orange takes it away. The edge can do both during a cycle. Vortices only take energy away.",

@@ -1,6 +1,7 @@
 import {type Note} from "./jig.ts";
 import {verify} from "./archive.ts";
 import {crossing} from "./microscope.ts";
+import {reply,type Gesture,type Trial} from "./rehearsal.ts";
 
 type FileRef={sha:string;path:string;length:number};
 export type Body="concert"|"clare"|"cool"|"sweep";
@@ -106,11 +107,30 @@ export async function tryRoll(b:Recording,roll:Stroke){
   });
 }
 let observer:Promise<WebAssembly.Module>|undefined;
+function sensorFor(b:Manifest){
+  return observer??=load(b.observer,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
+}
+export async function tryBreath(b:Recording,gesture:Gesture,second:boolean){
+  if(!engine)throw Error("Instrument unavailable");
+  const note=gesture.bar?reply(b.notes,gesture.bar):undefined;
+  const i=note?Math.floor(note.start/375):0;
+  const [wasm,sensor,...packets]=await Promise.all([engine,sensorFor(b),
+    ...(note?[i-1,i].map(k=>load(b.pages[k]!.state,b.digest)):[])]);
+  if(workerFailure)throw workerFailure;
+  const job=serial++;
+  return new Promise<Trial>((accept,fail)=>{
+    jobs.set(job,{accept:r=>{
+      if("detail" in r&&"inputs" in r&&"frequencies" in r)accept(r as Trial);
+      else fail(Error("Incomplete breath trial"));
+    },fail});
+    try{worker.postMessage({job,gesture,second,wasm,observer:sensor,packets,note,card:b.near},packets);}
+    catch(e){jobs.delete(job);fail(e);}
+  });
+}
 async function solve(b:Manifest,k:number,detail=false){
   const p=b.pages[k]!;
   engine??=load(b.wasm,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
-  if(detail)observer??=load(b.observer,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
-  const [raw,wasm,sensor]=await Promise.all([load(p.state,b.digest),engine,detail?observer:undefined]);
+  const [raw,wasm,sensor]=await Promise.all([load(p.state,b.digest),engine,detail?sensorFor(b):undefined]);
   if(workerFailure)throw workerFailure;
   const job=serial++,n=Math.min(375,b.n-k*375);
   return new Promise<Result>((accept,fail)=>{

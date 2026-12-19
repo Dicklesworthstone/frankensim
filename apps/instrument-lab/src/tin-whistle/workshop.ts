@@ -6,11 +6,7 @@ import {columns} from "./take.ts";
 
 type Trial=Awaited<ReturnType<typeof tryRoll>>;
 
-// All times in the chart are relative to the restored checkpoint, in
-// control ticks. Show both solutions on the same axes even at low levels.
-export function workshop(context:()=>AudioContext){
-  const get=(id:string)=>document.getElementById(id)!;
-  const dialog=get("workshop") as HTMLDialogElement;
+export function present(dialog:HTMLDialogElement){
   // Explorer grows the frame to the full height of the score. A native
   // modal centres in that frame, often above the visible part of the page.
   const host=window.frameElement;
@@ -40,6 +36,33 @@ export function workshop(context:()=>AudioContext){
     dialog.addEventListener("close",detach);
     window.addEventListener("pagehide",detach);
   }
+  return ()=>{
+    dialog.showModal();reveal();
+    host?.ownerDocument.defaultView?.addEventListener("resize",reveal);
+  };
+}
+
+export function playTrial(ctx:AudioContext,mic:Float32Array,done:(error?:unknown)=>void){
+  if(ctx.sampleRate!==48000)throw Error("The audio device must accept 48 kHz.");
+  const b=ctx.createBuffer(1,mic.length,48000);
+  copyPressure(b.getChannelData(0),0,mic,-1,0,mic.length);
+  const node=ctx.createBufferSource();node.buffer=b;node.connect(ctx.destination);
+  window.frameElement?.dispatchEvent(new Event("studio-play"));
+  const start=(Math.ceil(ctx.currentTime*128)+2)/128;
+  let live=true;
+  node.onended=()=>{if(live)done();};
+  node.start(start);
+  void ctx.resume().catch(e=>{if(live)done(e);});
+  return {sample:()=>Math.max(0,Math.floor((ctx.currentTime-start)*48000)),
+    stop(){live=false;node.onended=null;node.stop();node.disconnect();}};
+}
+
+// All times in the chart are relative to the restored checkpoint, in
+// control ticks. Show both solutions on the same axes even at low levels.
+export function workshop(context:()=>AudioContext){
+  const get=(id:string)=>document.getElementById(id)!;
+  const dialog=get("workshop") as HTMLDialogElement;
+  const show=present(dialog);
   const canvas=get("comparison") as HTMLCanvasElement;
   const message=get("difference");
   const button=(id:string)=>get(id) as HTMLButtonElement;
@@ -50,7 +73,7 @@ export function workshop(context:()=>AudioContext){
   let mode:Stroke["mode"]="straight";
   let a:Recording,first=0,length=0,revision=0,timer=0,frame=0;
   let baseline:Promise<Trial>|undefined,before:Trial|undefined,after:Trial|undefined;
-  let voice:AudioBufferSourceNode|undefined;
+  let voice:ReturnType<typeof playTrial>|undefined;
   function draw(cursor=-1){
     if(!dialog.open)return;
     const p=paper(canvas),{w,h,line,label}=p;
@@ -91,7 +114,7 @@ export function workshop(context:()=>AudioContext){
   }
   function stop(){
     cancelAnimationFrame(frame);
-    if(voice){voice.onended=null;voice.stop();voice.disconnect();voice=undefined;}
+    voice?.stop();voice=undefined;
     end.disabled=true;original.removeAttribute("aria-pressed");edit.removeAttribute("aria-pressed");
     draw();
   }
@@ -99,20 +122,11 @@ export function workshop(context:()=>AudioContext){
     if(!dialog.open||!take)return;
     stop();
     try{
-      const ctx=context();
-      if(ctx.sampleRate!==48000)throw Error("The audio device must accept 48 kHz.");
-      const b=ctx.createBuffer(1,take.mic.length,48000);
-      copyPressure(b.getChannelData(0),0,take.mic,-1,0,take.mic.length);
-      const node=ctx.createBufferSource();node.buffer=b;node.connect(ctx.destination);
-      window.frameElement?.dispatchEvent(new Event("studio-play"));
-      voice=node;
-      void ctx.resume().catch(e=>{if(voice===node){stop();message.textContent=String(e);}});
-      const start=(Math.ceil(ctx.currentTime*128)+2)/128;
-      node.onended=()=>{if(node===voice)stop();};
-      node.start(start);end.disabled=false;trigger.setAttribute("aria-pressed","true");
+      voice=playTrial(context(),take.mic,e=>{stop();if(e)message.textContent=String(e);});
+      end.disabled=false;trigger.setAttribute("aria-pressed","true");
       const animate=()=>{
-        if(node!==voice)return;
-        draw((ctx.currentTime-start)*375);frame=requestAnimationFrame(animate);
+        if(!voice)return;
+        draw(voice.sample()/128);frame=requestAnimationFrame(animate);
       };
       animate();
     }catch(e){stop();message.textContent=String(e);}
@@ -164,7 +178,6 @@ export function workshop(context:()=>AudioContext){
     a=record;
     const note=a.notes.find(n=>n.bar===1)!;
     first=note.start-375;length=note.end-note.start;
-    dialog.showModal();update();reveal();
-    host?.ownerDocument.defaultView?.addEventListener("resize",reveal);
+    show();update();
   }};
 }

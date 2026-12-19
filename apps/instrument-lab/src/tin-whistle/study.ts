@@ -2,6 +2,7 @@ import "./study.css";
 import {hall} from "./hall.ts";
 import {inspector,overlays} from "./inspector.ts";
 import {workshop} from "./workshop.ts";
+import {breathLab} from "./breathLab.ts";
 import {stage,type Inset} from "./recitalStage.ts";
 import {labels} from "./annotations.ts";
 import {openTake,loadHead,book,useWorker,performedGesture,type Body,type Recording} from "./studyArchive.ts";
@@ -37,7 +38,13 @@ const inspection=inspector(controls,schedule,i=>scene?.frameAt(i),(index,play)=>
   if(play)start();
 },ear=>{receiver.value=String(ear);receiver.dispatchEvent(new Event("change"));},()=>scene?.adjust(0));
 let ctx:AudioContext|undefined,source:ReturnType<typeof listen>|undefined;
-const lab=workshop(()=>ctx??=new AudioContext({sampleRate:48000}));
+const context=()=>ctx??=new AudioContext({sampleRate:48000});
+const lab=workshop(context);
+const breath=breathLab(context,schedule);
+btn("breathe").onclick=()=>{
+  if(!a||!scene||loading||bad)return;
+  pausePlayback();breath.open(a,scene);
+};
 btn("shape").onclick=()=>{
   if(!a?.room||loading||bad)return;
   pausePlayback();lab.open(a);
@@ -59,7 +66,7 @@ function stop(){
   write("play","Play");btn("play").setAttribute("aria-label","Play");toggle("crawl",false);
 }
 function error(reason:unknown){
-  bad=true;intent++;stop();lab.close();
+  bad=true;intent++;stop();lab.close();breath.close();
   for(const b of document.querySelectorAll("button,select,input"))b.setAttribute("disabled","");
   btn("retry").hidden=false;btn("retry").disabled=false;
   write("status","Playback stopped. "+(reason instanceof Error?reason.message:String(reason)));
@@ -73,10 +80,11 @@ function schedule(){
   requestId=requestAnimationFrame(()=>{requestId=0;render();});
 }
 const inset:Inset=(...args)=>{
+  if(breath.active())return breath.inset(...args);
   if(a&&teacher)labels(a,frame,teacher.probe(),guide,lens==="work",controls,sample,side())(...args);
 };
 function render(){
-  if(!a||bad)return;
+  if(!a||bad||breath.active())return;
   time=clamp(position(),0,a.duration);
   if(slow&&time>=a.duration)stop();
   const t=cue?.075:time;
@@ -143,7 +151,9 @@ function render(){
   write("resolution",detail?"48 kHz":"6 kHz");
   teacher.draw(frame,k,capsule(side()),sample,detail,controls.partials);
   inspection.draw(a,sample,row,side(),teacher.probe(),!!detail);
-  scene?.show(cameraFor(lens),row,controls.width);
+  const camera=cameraFor(lens);
+  scene?.show(camera,row,controls.width,camera==="column"&&controls.relief?
+    age=>age>exact?undefined:a?.sample(exact-age):undefined);
   document.body.dataset.frame=String(frame);
   if(source||slow)schedule();
 }
@@ -330,6 +340,7 @@ async function choose(id:Body,aurum=gold){
     show(sweep&&entering?"sweep":lens==="sweep"&&!sweep?"whistle":lens);
     write("sweep",sweep?"Return to the jig":"One breath, two octaves ↗");
     for(const b of document.querySelectorAll("button,select,input"))b.removeAttribute("disabled");
+    btn("breathe").disabled=!scene;
     for(const b of [driver,receiver,bar,btn("before"),btn("after"),...views.filter(v=>v.dataset.view==="space")])b.disabled=sweep;
     for(const id of ["turn","height","call","shape"])el(id).hidden=sweep;
     if(sweep){
@@ -433,7 +444,7 @@ btn("expand").onclick=()=>{
   write("expand",wide?"Restore":"Expand");schedule();
 };
 window.addEventListener("keydown",e=>{
-  if(lab.active())return;
+  if(lab.active()||breath.active())return;
   if(e.metaKey||e.altKey||e.ctrlKey||bad||(e.repeat&&e.code==="Space"))return;
   if(e.code==="Space"&&!(e.target as HTMLElement)?.matches("button,select,input,summary,a")){
     e.preventDefault();play();
@@ -441,7 +452,7 @@ window.addEventListener("keydown",e=>{
   if(e.key==="."||e.key===",")step(e.key==="."?1:-1);
 });
 function pausePlayback(){
-  lab.close();
+  lab.close();breath.close();
   intent++;resumeDrag=false;stop();
   if(loading)btn("play").disabled=true;
   schedule();
@@ -458,4 +469,10 @@ if(host){
 }
 new ResizeObserver(schedule).observe(el("stage"));
 window.addEventListener("resize",schedule);
-void choose("concert",new URLSearchParams(location.search).has("gold"));
+const query=new URLSearchParams(location.search);
+void choose("concert",query.has("gold")).then(()=>{
+  if(!bad&&a&&scene&&query.has("breath")){
+    const value=query.get("breath");
+    breath.open(a,scene,value==="26"?26:value==="58"?58:0);
+  }
+});

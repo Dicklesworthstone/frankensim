@@ -122,6 +122,7 @@
         <button id="turn">Long roll</button>
         <button id="shape" aria-haspopup="dialog">Shape a roll</button>
         <button id="height">High run</button>
+        <button id="breathe" aria-haspopup="dialog">Try the breath lab</button>
         <button id="sweep">One breath, two octaves <span>↗</span></button>
       </div>
     </div>
@@ -171,6 +172,60 @@
   </div>
   <p id="difference" role="status"></p>
   <p>Both takes start before the pickup with the same air in the pipe. Only the fingers change. Each ends with the same 32 ms breath release on G.</p>
+</dialog>
+<dialog id="breath-lab" aria-labelledby="question">
+  <div class="name"><small id="specimen"></small><button id="leave-lab">Close</button></div>
+  <div class="name lab-title">
+    <h2 id="question"></h2>
+    <div class="cluster" role="group" aria-label="Breath study">
+      <button data-phrase="0">Hold G</button><button data-phrase="26">Bar 26</button><button data-phrase="58">Bar 58</button>
+    </div>
+  </div>
+  <p id="challenge"></p>
+  <div class="timing">
+    <label>Drive <output for="drive"></output><input id="drive" type="range" min="240" max="940" step="10" value="560"></label>
+    <label>Tongue time <output for="hold"></output><input id="hold" type="range" min="0" max="20" value="0"></label>
+    <label>Closure <output for="depth"></output><input id="depth" type="range" min="0" max="100" step="5" value="100"></label>
+  </div>
+  <div class="lab-desk">
+    <div>
+      <div class="name lab-controls">
+        <div class="cluster" role="group" aria-label="Inspect without playing">
+          <button id="inspect-a">See A</button><button id="inspect-b">See B</button>
+        </div>
+        <div class="cluster" role="group" aria-label="Inspect a field">
+          <button data-cut="column">Bore</button><button data-cut="edge">Jet</button><button data-cut="holes">Fingers</button>
+        </div>
+      </div>
+      <div class="scene" id="air-section" aria-label="Trial cutaway"></div>
+      <div class="name lab-controls">
+        <div class="cluster">
+          <button id="earlier" aria-label="Previous trial sample">−1</button>
+          <button id="drift" aria-pressed="false">▷ 1/400</button>
+          <button id="later" aria-label="Next trial sample">+1</button>
+        </div>
+        <output id="at-sample"></output>
+      </div>
+      <p id="field-key"></p>
+    </div>
+    <div>
+      <div class="name lab-controls">
+        <button id="hear-a"></button><button id="hear-b"></button><button id="quiet">Stop</button>
+      </div>
+      <canvas id="paths" aria-label="Tongue command, delivered pressure, jet speed and near microphone frequency"></canvas>
+      <input id="inspect-time" type="range" min="0" value="0" aria-label="Inspect both trials at the same time">
+      <div class="name lab-controls">
+        <button id="release">Release</button><button id="settle">Later</button>
+        <button id="detail" aria-pressed="false">Zoom time</button>
+      </div>
+    </div>
+  </div>
+  <div class="lab-readout"><strong id="verdict" role="status"></strong><p id="try-next"></p>
+    <section id="arrivals" hidden aria-label="First differences">
+      <div class="cluster" id="arrival-buttons"></div>
+      <p id="arrival-info"></p>
+    </section>
+  </div>
 </dialog>
 </body>
 </html>

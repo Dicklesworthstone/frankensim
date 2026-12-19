@@ -331,6 +331,72 @@ try{
     assert.equal(await page.locator("#play").isEnabled(),true);
     assert.deepEqual(errors,[]);
   }
+  // Replay the short, independently checked near-mic solves on the same
+  // canvas. Hash what is actually submitted, including every ring-down.
+  await page.goto(url+"?breath",{waitUntil:"domcontentloaded"});
+  await ready("concert");
+  const trialReady=()=>page.waitForSelector("#hear-b:enabled",{timeout:25000});
+  await trialReady();
+  const resting=await at(),lab=page.locator("#breath-lab");
+  const canvas=await page.locator("#stage canvas").elementHandle();
+  const compare=async(bar,hashes)=>{
+    if(bar)await page.locator(`[data-phrase="${bar}"]`).click();
+    await trialReady();
+    assert.equal(await lab.evaluate(d=>d.scrollWidth<=d.clientWidth),true);
+    await page.waitForTimeout(220);
+    await lab.screenshot({path:prefix+"-breath"+bar+".png"});
+    for(const [i,letter] of ["a","b"].entries()){
+      const n=await page.evaluate(()=>window.played.length);
+      await click("hear-"+letter);
+      await page.waitForFunction(n=>window.played[n]?.sha,n);
+      const event=await page.evaluate(n=>window.played[n],n);
+      assert.ok(event.direct&&!event.loop&&event.rate===48000&&event.pitch===1&&event.offset===0);
+      assert.equal(event.n,bar?96000:76800);
+      assert.deepEqual(event.sha,[hashes[i]]);
+      assert.equal(await lab.getAttribute("data-branch"),letter.toUpperCase());
+    }
+    await click("quiet");await click("release");
+    const j=Number(await lab.getAttribute("data-sample"));
+    await click("later");assert.equal(Number(await lab.getAttribute("data-sample")),j+1);
+    await click("earlier");assert.equal(Number(await lab.getAttribute("data-sample")),j);
+    await click("inspect-a");await click("inspect-b");
+    assert.equal(Number(await lab.getAttribute("data-sample")),j);
+    assert.match(await page.innerText("#at-sample"),/48 kHz/);
+    if(bar){
+      for(const [i,delay] of [0,11,32,bar===26?72:71].entries()){
+        await page.locator("#arrival-buttons button").nth(i).click();
+        assert.equal(Number(await lab.getAttribute("data-sample")),j-15*128+delay);
+        const delta=Number((await page.innerText("#arrival-info")).match(/is (\S+) Pa/)?.[1]);
+        assert.ok(Number.isFinite(delta)&&delta!==0);
+        await click("earlier");
+        assert.match(await page.innerText("#arrival-info"),/is 0 Pa/);
+      }
+      await click("release");
+    }
+    await click("drift");await page.waitForFunction(j=>+document.querySelector("#breath-lab").dataset.sample>j,j);
+    await click("drift");
+    for(const view of ["edge","holes","column"])await page.locator(`[data-cut="${view}"]`).click();
+    assert.equal(await canvas.getAttribute("data-renderer"),expected);
+  };
+  assert.match(await page.innerText("#verdict"),/863 Hz and 1657 Hz/);
+  await compare(0,["cb94251334743b3e4473049c369f9faf524001af37d4936d275300cc6514cb79",
+    "66709a113a3ae37056eacbcb5c10664a79705b93b387749b1a12378201b69d29"]);
+  await page.locator("#drive").press("Home");await trialReady();
+  assert.match(await page.innerText("#verdict"),/converge/);
+  await compare(26,["ef86db6d5c3ac912d21c8459276c70252c595a7bc4bdb8f2c97fd41655296129",
+    "aa3e1bc0cb620696367adbce6459fc7db797d6aa0990e8df6adb8ecfb04a9587"]);
+  await page.locator("#depth").press("Home");await trialReady();
+  assert.match(await page.innerText("#verdict"),/Every microphone sample matches/);
+  assert.equal(await page.isVisible("#arrivals"),false);
+  await compare(58,["8b4fdd314ed403f037c8d31255395a7bec4217b86c8587ffee05561a332dc020",
+    "3fd081f5267eaf5469f6726697b46a953e127f5cd5e723cd54fcec931acd6a81"]);
+  await click("leave-lab");assert.equal(await at(),resting);
+  assert.equal(await canvas.evaluate(c=>c===document.querySelector(".bench #stage canvas")),true);
+  await click("breathe");await page.locator("#hold").press("End");
+  await page.keyboard.press("Escape");await lab.waitFor({state:"hidden"});
+  await click("play");await page.waitForFunction(()=>+document.body.dataset.frame>500);await click("play");
+  assert.deepEqual(errors,[]);
+  console.log("PASS breath lab, six exact buffers, both clocks and shared 3D stage");
   // Open from below the fold. In Explorer the frame is the height of
   // the whole study, so centring within the frame can hide Roll behind
   // the sticky family tabs even though the button is visible to the child.

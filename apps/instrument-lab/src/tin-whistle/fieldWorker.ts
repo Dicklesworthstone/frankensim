@@ -1,6 +1,7 @@
 import {instrument} from "./take.ts";
 import {resume} from "./checkpoint.ts";
 import {rollExperiment} from "./rollExperiment.ts";
+import {rehearse} from "./rehearsal.ts";
 import {microscopePage} from "./microscope.ts";
 import {verify} from "./archive.ts";
 
@@ -10,6 +11,13 @@ self.onmessage=async({data})=>{
   const {job,key,card,raw,n,fields,pressure}=data;
   try{
     if(data.wasm)wasm=data.wasm;
+    if(data.gesture){
+      const trial=rehearse(data.wasm,data.observer,card,data.gesture,data.second,data.packets,data.note);
+      const {mic,rows,rms,inputs,frequencies,detail}=trial;
+      self.postMessage({job,...trial},{transfer:[mic.buffer,rows.buffer,rms.buffer,inputs.buffer,
+        frequencies.buffer,detail.buffer]});
+      return;
+    }
     if(data.roll){
       const {mic,rows}=rollExperiment(data.wasm,card,data.packets,data.note,data.roll);
       self.postMessage({job,rows,mic},{transfer:[mic.buffer,rows.buffer]});

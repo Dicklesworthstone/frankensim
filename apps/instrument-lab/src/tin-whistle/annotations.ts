@@ -126,10 +126,11 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,wor
       for(let j=0;j<6;j++){
         const [x,y]=point(mm(28+4*j),mm(9));
         const open=row[152+j]!;
-        path(x,y,x,h*.30,mint+"aa");
-        bead(x,h*.30,5,mint);bead(x,h*.30,4*Math.sqrt(open),"#0c2731");
+        const end=h*(options.relief?.415:.30);
+        path(x,y,x,end,mint+"aa");
+        bead(x,end,5,mint);bead(x,end,4*Math.sqrt(open),"#0c2731");
       }
-      call(point(mm(8)*probe/110,0),clamp(ax(probe),w*.18,w*.76),h*.19,
+      call(point(mm(8)*probe/110,0),clamp(ax(probe),w*.18,w*.76),h*(options.relief?.60:.19),
         (mm(8)*probe/110).toFixed(1)+" mm  ·  "+row[16+probe]!.toFixed(1)+" Pa",gold);
       path(ax(probe),h*.5,ax(probe),base-scale*row[16+probe]!,gold+"99");
       bead(ax(probe),base-scale*row[16+probe]!,3,gold);

@@ -6,7 +6,7 @@ import type {Lens} from "./lessons.ts";
 export type Overlays=ReturnType<typeof overlays>;
 export function overlays(){
   return {pulse:true,flows:true,echoes:true,nodes:false,width:true,forces:true,net:true,
-    envelope:true,history:true,mesh:false,phase:false,paths:true,partials:false};
+    envelope:true,history:true,relief:true,mesh:false,phase:false,paths:true,partials:false};
 }
 export const seatNames=["Head side","Broadside","Foot side"];
 export function inspector(options:Overlays,redraw:()=>void,position:(view:number)=>void,
@@ -73,6 +73,7 @@ export function inspector(options:Overlays,redraw:()=>void,position:(view:number
     if(lens==="column"||lens==="sweep"){
       toggle("envelope","RMS");toggle("mesh","111 stations");
       toggle("history","Pressure history");toggle("flows","Flow");
+      toggle("relief","4 ms relief");
     }
     if(lens==="space"){
       for(const [i,title] of seatNames.entries())seats.push(button(tools,title,()=>seat(i+3)));

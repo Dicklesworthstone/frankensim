@@ -10,6 +10,23 @@ import {readBound} from "../src/tin-whistle/studyArchive.ts";
 import {instrument} from "../src/tin-whistle/take.ts";
 import {resume} from "../src/tin-whistle/checkpoint.ts";
 import {rollExperiment} from "../src/tin-whistle/rollExperiment.ts";
+import {rehearse,reply,arrivals} from "../src/tin-whistle/rehearsal.ts";
+
+// Check the period readout against an independent Fourier peak from
+// the held microphone pressure. No expected frequency enters a solve.
+function peak(mic){
+  let best=0,frequency=0;
+  for(let hz=500;hz<=2400;hz+=5){
+    let x=0,y=0;
+    for(let i=0;i<9600;i++){
+      const angle=i*(2*Math.PI*hz/48000),p=mic[48000+i];
+      x+=p*Math.cos(angle);y+=p*Math.sin(angle);
+    }
+    const energy=x*x+y*y;
+    if(energy>best){best=energy;frequency=hz;}
+  }
+  return frequency;
+}
 
 const [solves,library]=process.argv.slice(2);
 const read=file=>readFileSync(resolve(library,file));
@@ -35,6 +52,59 @@ for(const [key,b] of Object.entries(records)){
   assert.equal(b.pages.length,Math.ceil(b.n/375));
   assert.equal(hash(mic),b.source.pcm);
   if(b.room){
+    const trial=(g,second,packets,note)=>rehearse(wasm,observer,b.near,g,second,packets,note);
+    const held={bar:0,pressure:560,width:0,closure:100};
+    assert.throws(()=>trial({...held,width:21},true),/gesture/);
+    assert.throws(()=>trial({...held,pressure:NaN},false),/gesture/);
+    const [soft,firm]=[false,true].map(high=>trial(held,high));
+    assert.deepEqual(soft.inputs.subarray(410),firm.inputs.subarray(410));
+    const frequencies=[soft,firm].map(t=>{
+      assert.equal(t.rows[397*16*166],560);
+      const hz=peak(t.mic);
+      assert.ok(Math.abs(hz-t.frequencies[397])<6,key+" microphone spectrum");
+      return hz;
+    });
+    assert.ok(frequencies[1]>frequencies[0]*1.8&&frequencies[1]<frequencies[0]*2.1);
+    for(const high of [false,true]){
+      const t=trial({...held,pressure:260},high);
+      assert.ok(t.frequencies[397]>700&&t.frequencies[397]<900,key+" soft counterexample");
+    }
+    for(const bar of [26,58]){
+      const note=reply(b.notes,bar),second=Math.floor(note.start/375);
+      const packets=await Promise.all([second-1,second].map(i=>unpack(b.pages[i].state,b.digest)));
+      const g={...held,bar,width:15};
+      const [a,c]=[false,true].map(edit=>trial(g,edit,packets,note));
+      const first=375*(second-1),length=note.end-first,at=a.release-15;
+      assert.ok(Buffer.from(a.mic.buffer,0,length*512).equals(mic.subarray(first*512,note.end*512)));
+      assert.ok(Buffer.from(a.rows.buffer,0,length*16*664).equals(
+        Buffer.concat([original("page"+(second-1)),original("page"+second)]).subarray(0,length*16*664)));
+      assert.deepEqual(a.mic.subarray(0,at*128),c.mic.subarray(0,at*128));
+      assert.deepEqual(arrivals(a,a),[]);
+      const marks=arrivals(a,c);
+      assert.equal(marks[3].sample,c.mic.findIndex((v,i)=>v!==a.mic[i]));
+      assert.equal(marks[0].elapsed,0);
+      for(const [j,m] of marks.entries()){
+        if(j)assert.ok(m.elapsed>marks[j-1].elapsed);
+        const index=(m.sample-a.start)*166+m.col;
+        assert.equal(a.detail[index-166],c.detail[index-166]);
+        assert.notEqual(a.detail[index],c.detail[index]);
+      }
+      if(key==="concert")assert.deepEqual(marks.map(m=>m.elapsed),[0,11,32,bar===26?72:71]);
+      assert.ok(c.mic.subarray(at*128).some((x,j)=>x!==a.mic[at*128+j]));
+      for(let i=0;i<750;i++){
+        assert.equal(c.inputs[i*2],a.inputs[i*2]);
+        assert.equal(c.inputs[i*2+1],i>=at&&i<a.release?1:a.inputs[i*2+1]);
+        for(let h=152;h<158;h++)assert.equal(c.rows[i*16*166+h],a.rows[i*16*166+h]);
+      }
+      // The dry instrument has already recovered by this point on
+      // the second circuit. Require that case as well as the low catch.
+      const ratio=c.frequencies[c.release+4]/a.frequencies[a.release+4];
+      if(bar===58&&b.body==="cool")assert.ok(ratio>.95&&ratio<1.05,key+" early recovery");
+      else assert.ok(ratio>.45&&ratio<.65,key+" interrupted reply");
+      assert.ok(Math.abs(c.frequencies[c.release+40]-a.frequencies[a.release+40])<10,key+" recovery");
+      assert.throws(()=>trial(g,true,packets.slice(1),note),/Incomplete/);
+    }
+    console.log(key,"held peaks",frequencies,"and both replies verified");
     const note=b.notes.find(n=>n.bar===1);
     const packets=await Promise.all([1,2].map(i=>unpack(b.pages[i].state,b.digest)));
     const run=(mode,cut=27,strike=64,width=8)=>
