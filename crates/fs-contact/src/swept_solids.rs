@@ -1251,18 +1251,20 @@ impl SweptSolidScene {
         let chunk_slots: Vec<Mutex<Vec<(TracerParticle, TracerOutcome)>>> =
             (0..n_chunks).map(|_| Mutex::new(Vec::new())).collect();
         let cancelled = AtomicBool::new(false);
+        let gate = cx.cancel_gate();
         let threads = cfg.num_threads.clamp(1, 8);
         let snapshot: &[TracerParticle] = tracers;
 
         parallel_for_steal(threads, n_chunks, |_worker, chunk_idx| {
-            if cancelled.load(Ordering::Relaxed) {
+            if cancelled.load(Ordering::Relaxed) || gate.is_requested() {
+                cancelled.store(true, Ordering::Relaxed);
                 return;
             }
             let start = chunk_idx * cfg.chunk_size;
             let end = (start + cfg.chunk_size).min(n);
             let mut local = Vec::with_capacity(end.saturating_sub(start));
             for (i, &tracer) in snapshot[start..end].iter().enumerate() {
-                if i % 64 == 0 && cx.checkpoint().is_err() {
+                if i % 64 == 0 && gate.is_requested() {
                     cancelled.store(true, Ordering::Relaxed);
                     return;
                 }
