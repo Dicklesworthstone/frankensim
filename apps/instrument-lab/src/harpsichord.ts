@@ -1,4 +1,5 @@
 import "./harpsichord.css";
+import { manual as liveManual } from "./harpsichordLive";
 import { createStage, type Layout, type View } from "./harpsichordStage";
 
 import { diagram, type Layer, type CrossSection } from "./harpsichordStage";
@@ -1365,6 +1366,35 @@ let last = -1,
   prevDensity = devicePixelRatio,
   overlayKey = "";
 let scheduled = false;
+let live: ReturnType<typeof liveManual> | undefined;
+let previous: View = "case";
+function switchManual() {
+  if (concert || !ready || loading) return;
+  if (live) {
+    live.exit();
+    live = undefined;
+    pick(previous);
+  } else {
+    previous = view;
+    stop();
+    previewUntil = 0;
+    pick("keys");
+    el("stage").removeAttribute("aria-busy");
+    live = liveManual(context, take, () => {
+      stage?.keysChanged();
+      wake();
+    });
+  }
+  document.body.classList.toggle("playing-live", !!live);
+  el("liveSwitch").setAttribute("aria-pressed", String(!!live));
+  el("liveSwitch").textContent = live ? "Back to score" : "Play live";
+  const url = new URL(location.href);
+  if (live) url.searchParams.set("live","1");
+  else url.searchParams.delete("live");
+  history.replaceState(history.state,"",url);
+  stage?.invalidate();
+  wake();
+}
 function wake() {
   if (scheduled || document.hidden) return;
   scheduled = true;
@@ -1404,6 +1434,13 @@ window.addEventListener(
 function frame() {
   scheduled = false;
   if (document.hidden) return;
+  if (live) {
+    stage?.update(take, live.field, 0, codes, undefined, undefined, live.sounding);
+    const canvas = el("model");
+    if (canvas.dataset.take === take.id && canvas.dataset.view === view)
+      canvas.style.visibility = "visible";
+    return;
+  }
   if (source || slow > 0) wake();
   if (ready && buffer) {
     const useSound = position > 0 || view === "spectrum" || sampleView();
@@ -1974,7 +2011,7 @@ async function init() {
   // Start the three small motion requests before building the geometry.
   // change() awaits this same promise and reports any failure.
   void mechanics(first);
-  context = new AudioContext({ sampleRate: first.rate });
+  context = new AudioContext({ sampleRate: first.rate, latencyHint: "interactive" });
   connect(first);
   const rendering = createStage(el<HTMLCanvasElement>("model"), first, el("renderer"), wake)
     .then((s) => {
@@ -2027,6 +2064,7 @@ async function init() {
     void change();
   };
   document.addEventListener("keydown", (e) => {
+    if (live) return;
     if (
       e.target instanceof HTMLButtonElement ||
       e.target instanceof HTMLInputElement ||
@@ -2119,6 +2157,11 @@ async function init() {
   };
   frame();
   await change();
+  if (!concert && ready) {
+    el("liveSwitch").hidden = false;
+    el("liveSwitch").onclick = switchManual;
+    if (new URLSearchParams(location.search).get("live") === "1") switchManual();
+  }
   await rendering;
 }
 function freezeSample() {

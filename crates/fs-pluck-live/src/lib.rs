@@ -1,0 +1,531 @@
+//! Live double-course plucked instrument. All times are on the 48 kHz audio clock.
+#[allow(dead_code)]
+#[path = "../../../tools/finite_pick.rs"]
+mod finite_pick;
+use finite_pick::Leaf;
+use std::f64::consts::{PI, TAU};
+
+const RATE: f64 = 48_000.;
+const BLOCK: usize = 128;
+const WIRES: usize = 112;
+const WIDTH: usize = 13;
+const LOW: usize = 128;
+
+#[derive(Default, Clone, Copy)]
+struct Axis {
+    // State in energy coordinates (omega*q, velocity).
+    u: f64,
+    v: f64,
+    a: f64,
+    b: f64,
+    d: f64,
+    // Complex pressure per unit modal speed at the two receivers.
+    l: [f64; 2],
+    r: [f64; 2],
+}
+
+impl Axis {
+    fn new(w: f64, loss: f64, reaction: f64, port: &[f32]) -> Self {
+        // Mean power into the board is Re(Y) times mean squared bridge force.
+        let gamma = (loss + reaction * reaction * f64::from(port[0])) * 0.5;
+        let w = w - reaction * reaction * f64::from(port[1]) * 0.5;
+        let wd = (w * w - gamma * gamma).sqrt();
+        let (s, c) = (wd / RATE).sin_cos();
+        let r = (-gamma / RATE).exp();
+        let h = r * s / wd;
+        let p = |i: usize| f64::from(port[i]) * reaction;
+        Self {
+            a: r * c + gamma * h,
+            b: w * h,
+            d: r * c - gamma * h,
+            l: [p(2), p(3)],
+            r: [p(4), p(5)],
+            ..Self::default()
+        }
+    }
+
+    #[inline(always)]
+    fn step(&mut self, equilibrium: f64, pad: f64, out: &mut [f64; 2]) {
+        let q = self.u - equilibrium;
+        let v = self.v * pad;
+        self.u = self.a * q + self.b * v + equilibrium;
+        self.v = self.d * v - self.b * q;
+        out[0] += self.l[0] * self.u + self.l[1] * self.v;
+        out[1] += self.r[0] * self.u + self.r[1] * self.v;
+    }
+}
+
+struct Partial {
+    reaction: f64,
+    shape: f64,
+    pad: f64,
+    vertical: Axis,
+    lateral: Axis,
+}
+
+struct Wire {
+    leaf: Leaf,
+    modes: Vec<Partial>,
+    lift: f64,
+    clearance: f64,
+    travel: f64,
+    rise: f64,
+    held: bool,
+    loaded: bool,
+    active: bool,
+    age: usize,
+    force: f64,
+}
+
+impl Wire {
+    fn new(row: &[f64], table: &mut &[f32]) -> Self {
+        let [
+            length,
+            mu,
+            ei,
+            tension,
+            x,
+            diameter,
+            overlap,
+            lift,
+            clearance,
+            leaf_len,
+            width,
+            thickness,
+            modulus,
+        ] = <[f64; WIDTH]>::try_from(row).unwrap();
+        let leaf = Leaf::rectangular(leaf_len, overlap, width, thickness, modulus);
+        let scale = (2. / (mu * length)).sqrt();
+        let mut modes = Vec::new();
+        for n in 1..=80 {
+            let k = n as f64 * PI / length;
+            let stiffness = tension + ei * k * k;
+            let w = k * (stiffness / mu).sqrt();
+            if w >= TAU * 16_500. {
+                break;
+            }
+            let drag = PI * diameter * (2. * 1.204 * 18.1e-6 * w).sqrt() / mu;
+            let loss = drag + 0.001 * w * ei * k * k / stiffness;
+            let reaction = mu * scale * w / k * if n % 2 == 1 { 1. } else { -1. };
+            let shape = scale * (k * x).sin();
+            // Diagonal projection of drag at the pluck point. A finite 8 mm
+            // felt spreads the load about that point, including at nodes.
+            let width = k * 0.008;
+            let weight = (1. - (2. * k * x).cos() * width.sin() / width) / (mu * length);
+            modes.push(Partial {
+                reaction,
+                shape: shape / w,
+                pad: (-0.25 * weight / RATE).exp(),
+                vertical: Axis::new(w, loss, reaction, &table[..6]),
+                lateral: Axis::new(w, loss, reaction, &table[6..12]),
+            });
+            *table = &table[12..];
+        }
+        Self {
+            leaf,
+            modes,
+            lift,
+            clearance,
+            travel: 0.,
+            rise: 0.,
+            held: false,
+            loaded: false,
+            active: false,
+            age: 0,
+            force: 0.,
+        }
+    }
+
+    fn press(&mut self, velocity: f64) {
+        // A rapid restrike keeps the ringing string. Restart only the cam.
+        self.held = true;
+        self.loaded = true;
+        self.active = true;
+        self.age = 0;
+        self.travel = 0.;
+        self.rise = 1. / (RATE * (0.038 - 0.022 * velocity.clamp(0., 1.)));
+    }
+
+    fn energy(&self) -> f64 {
+        let e = |q: Axis| q.u * q.u + q.v * q.v;
+        self.modes
+            .iter()
+            .map(|m| e(m.vertical) + e(m.lateral))
+            .sum::<f64>()
+            * 0.5
+    }
+
+    fn height(&self) -> f64 {
+        self.travel * self.travel * (3. - 2. * self.travel)
+    }
+
+    #[inline]
+    fn step(&mut self, out: &mut [f64; 2]) -> [f64; 2] {
+        self.age += 1;
+        // Complete the stroke even when a very short tap ends during lift.
+        self.travel = if self.held || self.age < 1920 {
+            (self.travel + self.rise).min(1.)
+        } else {
+            (self.travel - 1. / 1440.).max(0.)
+        };
+        let h = self.height() * self.lift;
+        let mut force = [0.; 2];
+        if self.loaded && h > self.clearance {
+            let mut pos = [0.; 2];
+            for m in &self.modes {
+                pos[0] += m.vertical.u * m.shape;
+                pos[1] += m.lateral.u * m.shape;
+            }
+            // A restrike outside the small-slope contact domain bypasses
+            // the string, just as a leaf that has already passed does.
+            let span = self.leaf.length - self.leaf.overlap + pos[1];
+            if span <= 0. || h - self.clearance - pos[0] >= 0.55 * span {
+                self.loaded = false;
+            } else {
+                let c = self.leaf.touch(h - self.clearance, pos);
+                self.loaded = !c.released;
+                force = c.force;
+            }
+        }
+        self.force = force[0];
+        let shut = if !self.held && self.age >= 1920 {
+            (1. - h / 0.00075).max(0.).powi(2)
+        } else {
+            0.
+        };
+        let mut pull = [0.; 2];
+        for m in &mut self.modes {
+            let pad = 1. - shut * (1. - m.pad);
+            m.vertical.step(m.shape * force[0], pad, out);
+            m.lateral.step(m.shape * force[1], pad, out);
+            pull[0] += m.reaction * m.vertical.u;
+            pull[1] += m.reaction * m.lateral.u;
+        }
+        // Fixed sample boundaries keep retirement independent of render size.
+        if !self.held && self.travel == 0. && self.age % 256 == 0 && self.energy() < 1e-14 {
+            self.active = false;
+            for m in &mut self.modes {
+                m.vertical.u = 0.;
+                m.vertical.v = 0.;
+                m.lateral.u = 0.;
+                m.lateral.v = 0.;
+            }
+        }
+        pull
+    }
+}
+
+struct PlateMode {
+    motion: Axis,
+    w: f64,
+    mic: [f64; 4],
+}
+
+impl PlateMode {
+    fn step(&mut self, force: f64, p: &mut [f64; 2]) {
+        let a = &mut self.motion;
+        let bias = force / self.w;
+        let q = a.u - bias;
+        let v = a.v;
+        a.u = a.a * q + a.b * v + bias;
+        a.v = a.d * v - a.b * q;
+        let acceleration = (a.v - v) * RATE;
+        let quadrature = -0.5 * self.w * (a.v + v);
+        p[0] += self.mic[0] * acceleration + self.mic[1] * quadrature;
+        p[1] += self.mic[2] * acceleration + self.mic[3] * quadrature;
+    }
+}
+
+// Image sources above the baffle in the 6.8 × 9.4 × 3.65 m salon.
+// Use the two near-field samples as a monopole estimate for remote images.
+// Panel coverage is treated as perfectly absorbing, the exposed wall as
+// diffuse. The direct field retains the separate cell projections.
+struct Salon {
+    paths: Vec<(usize, usize, f64)>,
+    outgoing: Vec<f64>,
+    at: usize,
+    remaining: usize,
+}
+
+impl Salon {
+    fn new() -> Self {
+        let mut paths = Vec::new();
+        let mut longest = 0;
+        for i in -4_i32..=4 {
+            for j in -4_i32..=4 {
+                for k in 0..=4 {
+                    let n = i.abs() + j.abs() + k;
+                    if !(1..=4).contains(&n) {
+                        continue;
+                    }
+                    let image = |id: i32, size: f64, source: f64, offset: f64| {
+                        let p = source + offset;
+                        id as f64 * size + if id % 2 == 0 { p } else { size - p } - source
+                    };
+                    let end = (j.abs() + i32::from(j > 0)) / 2;
+                    let gain = 0.86_f64.sqrt().powi(n - k / 2)
+                        * 0.91_f64.sqrt().powi(k / 2)
+                        * 0.65_f64.powi(i.abs())
+                        * 0.50_f64.powi(end)
+                        * 0.60_f64.powi((k + 1) / 2);
+                    for (ch, x) in [0.13_f64, 0.31].into_iter().enumerate() {
+                        let r = image(i, 6.8, 2.86, x)
+                            .hypot(image(j, 9.4, 3.6, 0.))
+                            .hypot(image(k, 3.65, 0., 0.46));
+                        let delay = ((r - x.hypot(0.46)) * RATE / 343.).round() as usize;
+                        longest = longest.max(delay);
+                        paths.push((ch, delay, gain / r));
+                    }
+                }
+            }
+        }
+        Self {
+            paths,
+            outgoing: vec![0.; longest + 1],
+            at: 0,
+            remaining: 0,
+        }
+    }
+    fn receive(&mut self, p: &mut [f64; 2]) {
+        let len = self.outgoing.len();
+        self.outgoing[self.at] = 0.5 * (p[0] * 0.13_f64.hypot(0.46) + p[1] * 0.31_f64.hypot(0.46));
+        for &(ch, d, gain) in &self.paths {
+            p[ch] += gain
+                * self.outgoing[if self.at >= d {
+                    self.at - d
+                } else {
+                    self.at + len - d
+                }];
+        }
+        self.at = (self.at + 1) % len;
+    }
+}
+
+struct Bank {
+    salon: Salon,
+    wires: Vec<Wire>,
+    board: Vec<PlateMode>,
+    loads: Vec<[f64; LOW]>,
+    // The JS host fills these buffers once, before prepare.
+    geometry: Vec<f64>,
+    ports: Vec<f32>,
+    output: Vec<f32>,
+}
+
+impl Bank {
+    fn allocate() -> Self {
+        Self {
+            salon: Salon::new(),
+            wires: Vec::with_capacity(WIRES),
+            board: Vec::with_capacity(LOW),
+            loads: vec![[0.; LOW]; BLOCK],
+            geometry: vec![0.; WIRES * WIDTH],
+            ports: vec![0.; LOW * (6 + 2 * WIRES) + WIRES * 80 * 12],
+            output: vec![0.; BLOCK * 2 + WIRES * 3],
+        }
+    }
+    fn prepare(&mut self, count: usize) -> bool {
+        self.wires.clear();
+        self.board.clear();
+        for row in self.ports[..LOW * 6].chunks_exact(6) {
+            let w = f64::from(row[0]);
+            let motion = Axis::new(w, f64::from(row[1]), 0., &[0.; 6]);
+            self.board.push(PlateMode {
+                motion,
+                w,
+                mic: std::array::from_fn(|j| f64::from(row[j + 2])),
+            });
+        }
+        let mut data = &self.ports[LOW * (6 + 2 * WIRES)..];
+        for row in self.geometry.chunks_exact(WIDTH) {
+            self.wires.push(Wire::new(row, &mut data));
+        }
+        self.ports.len() - data.len() == count
+    }
+    fn key(&mut self, midi: usize, velocity: f64, ranks: u32) {
+        for (j, w) in self.wires.iter_mut().enumerate() {
+            if midi == 0 || j / 2 + 36 == midi {
+                if midi != 0 && velocity > 0. && ranks & (1 << (j % 2)) != 0 {
+                    w.press(velocity);
+                } else {
+                    w.held = false;
+                }
+            }
+        }
+    }
+    fn render(&mut self, frames: usize) -> usize {
+        if frames > BLOCK {
+            return 0;
+        }
+        let mut pressure = [[0.; 2]; BLOCK];
+        let mut active = 0;
+        let data = &mut self.output;
+        let loads = &mut self.loads[..frames];
+        loads.fill([0.; LOW]);
+        for (i, w) in self.wires.iter_mut().enumerate() {
+            if w.active {
+                let start = LOW * (6 + 2 * i);
+                let foot = &self.ports[start..start + 2 * LOW];
+                for (pair, load) in pressure[..frames].iter_mut().zip(loads.iter_mut()) {
+                    if w.active {
+                        let [normal, roll] = w.step(pair);
+                        for (f, coeff) in load.iter_mut().zip(foot.chunks_exact(2)) {
+                            *f += normal * f64::from(coeff[0]) + roll * f64::from(coeff[1]);
+                        }
+                    }
+                }
+                active += usize::from(w.active);
+            }
+            data[BLOCK * 2 + i] = w.height() as f32;
+            data[BLOCK * 2 + WIRES + i] = if w.active { w.energy() as f32 } else { 0. };
+            data[BLOCK * 2 + 2 * WIRES + i] = w.force as f32;
+        }
+        for (i, pair) in pressure[..frames].iter_mut().enumerate() {
+            for (m, &force) in self.board.iter_mut().zip(&loads[i]) {
+                m.step(force, pair);
+            }
+            self.salon.receive(pair);
+            // One fixed calibration for every construction, with chord headroom.
+            data[i] = (pair[0] / 3.) as f32;
+            data[BLOCK + i] = (pair[1] / 3.) as f32;
+        }
+        if active != 0
+            || self
+                .board
+                .iter()
+                .any(|m| m.motion.u * m.motion.u + m.motion.v * m.motion.v > 1e-17)
+        {
+            self.salon.remaining = self.salon.outgoing.len();
+        } else {
+            self.salon.remaining = self.salon.remaining.saturating_sub(frames);
+        }
+        active + usize::from(self.salon.remaining > 0)
+    }
+}
+
+// Unique unmangled ABI names in this standalone cdylib. No foreign pointers
+// enter Rust. Host views use stable storage after construction.
+#[allow(unsafe_code)]
+mod abi {
+    use super::*;
+    use std::cell::RefCell;
+    thread_local! { static BANK: RefCell<Bank> = RefCell::new(Bank::allocate()); }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_geometry() -> *const f64 {
+        BANK.with_borrow(|b| b.geometry.as_ptr())
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_ports() -> *const f32 {
+        BANK.with_borrow(|b| b.ports.as_ptr())
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_prepare(count: usize) -> bool {
+        BANK.with_borrow_mut(|b| b.prepare(count))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_key(key: usize, velocity: f64, ranks: u32) {
+        BANK.with_borrow_mut(|b| b.key(key, velocity, ranks));
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_output() -> *const f32 {
+        BANK.with_borrow(|b| b.output.as_ptr())
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn pluck_render(frames: usize) -> usize {
+        BANK.with_borrow_mut(|b| b.render(frames))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g1_damped_pole() {
+        let w = TAU * 440.;
+        let gamma = 1.5;
+        let mut a = Axis::new(w, 2. * gamma, 0., &[0.; 6]);
+        a.v = 1.;
+        let wd = (w * w - gamma * gamma).sqrt();
+        for i in 1..=4800 {
+            a.step(0., 1., &mut [0.; 2]);
+            let t = i as f64 / RATE;
+            let expected = w / wd * (-gamma * t).exp() * (wd * t).sin();
+            assert!((a.u - expected).abs() < 1e-11);
+        }
+    }
+
+    fn pluck() -> Wire {
+        let data = [0.; 12 * 80];
+        Wire::new(
+            &[
+                0.653,
+                0.000518508,
+                7.18129e-5,
+                60.53274,
+                0.081,
+                0.00029,
+                0.00038,
+                0.007,
+                0.0015,
+                0.006,
+                0.00125,
+                0.00041369,
+                3.6e9,
+            ],
+            &mut data.as_slice(),
+        )
+    }
+
+    #[test]
+    fn g3_tap_rings_then_damps_and_can_restrike() {
+        let mut wire = pluck();
+        for n in 0..2 {
+            wire.press(0.7);
+            wire.held = false;
+            let mut contact = false;
+            for _ in 0..1920 {
+                wire.step(&mut [0.; 2]);
+                contact |= wire.force > 0.;
+            }
+            assert!(contact && !wire.loaded && wire.energy() > 1e-9);
+            if n == 0 {
+                continue;
+            }
+            for _ in 0..48000 {
+                if !wire.active {
+                    break;
+                }
+                wire.step(&mut [0.; 2]);
+            }
+            assert!(!wire.active);
+            assert_eq!(wire.energy(), 0.);
+        }
+    }
+
+    #[test]
+    fn g5_pressure_independent_of_block_size() {
+        let render = |size: usize| {
+            let mut b = Bank::allocate();
+            b.wires.push(pluck());
+            b.wires.push(pluck());
+            b.ports[LOW * 6] = 1.;
+            b.board.push(PlateMode {
+                motion: Axis::new(2000., 8., 0., &[0.; 6]),
+                w: 2000.,
+                mic: [1., 0., 0., 0.],
+            });
+            b.key(36, 0.7, 1);
+            let mut p = Vec::new();
+            while p.len() < 8192 {
+                let n = size.min(8192 - p.len());
+                b.render(n);
+                p.extend_from_slice(&b.output[..n]);
+            }
+            assert!(p.iter().any(|v| v.abs() > 1e-7));
+            assert_eq!(b.wires[1].energy(), 0.);
+            p
+        };
+        assert_eq!(render(128), render(37));
+    }
+}

@@ -25,6 +25,8 @@ export type Wire = {
   x: number;
   key: number;
   length: number;
+  mu: number;
+  ei: number;
   pluck: number;
   diameter: number;
   overlap: number;
@@ -61,6 +63,7 @@ export type Layout = {
     leaf_length_m: number;
     overlap_m: number;
     leaf_width_m: number;
+    leaf_e: number;
     leaf_thickness_m: number;
     rho: number;
     el: number;
@@ -1756,6 +1759,11 @@ export async function createStage(
     probe,
     get revision() {
       return rev;
+    },
+    // Like a new playback frame, a fresh key sample must not cancel a
+    // presentation in flight. The next update takes the latest sample.
+    keysChanged() {
+      dirty = true;
     },
     invalidate() {
       dirty = true;

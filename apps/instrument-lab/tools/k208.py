@@ -75,262 +75,280 @@ def performance(study=False):
 
 
 def cantabile():
-    """Phrasing decisions in score space. No microphone or random timing."""
-    # Take time over the appoggiaturas, gather the four-note figures,
-    # broaden the cadences. Each return has its own reading.
-    # Quarter lengths (seconds). Rounded listening landmarks from the Ross
-    # performance inform the pulse, never a pitch, amplitude or decay.
-    pulse = [
-        (1.22,1.06,1.21,1.15), (1.11,1.07,1.20,1.23),
-        (1.11,1.03,1.11,1.21), (1.12,1.07,1.12,1.10),
-        (1.34,1.33,1.25,1.30), (1.04,1.13,1.09,1.06),
-        (1.06,1.08,1.18,1.18), (1.63,1.54,1.22,1.42),
-        (1.12,1.15,1.08,1.09), (1.11,1.20,1.28,1.13),
-        (1.14,1.03,1.07,1.60), (1.26,1.10,1.14,1.19),
-        (1.39,1.08,1.21,2.61), (1.45,1.40,1.52,1.43),
-        (1.32,1.14,1.26,1.29), (1.16,1.08,1.09,1.21),
-        (1.17,1.10,1.16,1.28), (1.17,1.12,1.12,1.06),
-        (1.60,1.25,1.30,1.33), (1.07,1.18,1.09,1.15),
-        (1.10,1.16,1.19,1.13), (1.61,1.52,1.23,1.39),
-        (1.09,1.18,1.05,1.12), (1.14,1.31,1.47,1.24),
-        (1.14,1.03,1.08,1.61), (1.31,1.09,1.13,1.22),
-        (1.24,1.13,1.42,2.07), (1.09,1.04,1.01,2.26),
-        (1.08,1.04,1.12,1.04), (1.14,1.01,1.04,1.12),
-        (1.08,.96,.99,1.12), (1.10,1.11,1.04,1.06),
-        (1.05,1.07,1.09,1.18), (1.20,1.08,1.07,1.43),
-        (1.30,1.15,1.08,1.16), (1.10,1.14,1.16,1.52),
-        (2.09,2.24,1.63,1.19), (1.16,1.13,1.18,1.40),
-        (2.10,2.79,1.45,2.22),
-        (1.18,1.08,1.29,1.16), (1.27,1.17,1.13,1.19),
-        (1.07,1.01,.99,1.06), (1.17,1.14,1.14,1.15),
-        (1.21,1.18,1.24,1.27), (1.33,1.09,1.32,1.25),
-        (1.35,1.32,1.13,1.26), (1.11,1.13,1.07,1.36),
-        (2.04,2.54,1.61,1.20), (1.25,1.79,1.92,1.97),
-        (3.25,4.24,1.55,1.48),
+    """The player's pulse and fingering. See k208.md for the reading."""
+    # Quarter landmarks in seconds on a listening clock, one line per
+    # performed bar. Round the start of the bass roll, not the loudest
+    # note in it. The free quarters in the two long rests are inferred.
+    landmarks = [
+        (5.40, 6.63, 7.69, 8.90),
+        (10.03, 11.10, 12.23, 13.25),
+        (14.48, 15.55, 16.56, 17.60),
+        (19.05, 20.29, 21.20, 22.29),
+        (23.38, 25.12, 26.13, 27.28),
+        (28.60, 29.64, 30.75, 31.86),
+        (32.93, 33.95, 35.03, 36.26),
+        (37.39, 39.02, 40.67, 41.79),
+        (43.32, 44.39, 45.61, 46.66),
+        (47.64, 48.75, 49.95, 51.23),
+        (52.35, 53.55, 54.55, 55.56),
+        (56.95, 58.40, 59.55, 60.68),
+        (61.89, 63.27, 64.38, 65.74),
+        (68.31, 70.48, 71.28, 72.20),
+        (74.06, 75.38, 76.59, 77.85),
+        (79.16, 80.20, 81.25, 82.34),
+        (83.80, 84.98, 85.99, 87.06),
+        (88.57, 89.83, 90.80, 91.87),
+        (92.94, 94.80, 95.84, 96.99),
+        (98.32, 99.40, 100.55, 101.65),
+        (102.95, 103.97, 105.04, 106.33),
+        (107.49, 109.05, 110.70, 111.83),
+        (113.26, 114.31, 115.49, 116.55),
+        (117.56, 118.70, 120.24, 121.82),
+        (122.98, 124.11, 125.11, 126.21),
+        (127.75, 129.30, 130.42, 131.47),
+        (132.53, 133.71, 134.95, 136.35),
+        (139.06, 140.24, 141.37, 142.68),
+        (143.65, 144.73, 145.77, 146.81),
+        (147.70, 148.80, 149.78, 150.75),
+        (151.92, 153.02, 153.92, 154.93),
+        (155.95, 157.17, 158.22, 159.31),
+        (160.39, 161.33, 162.36, 163.48),
+        (164.67, 165.99, 166.99, 168.04),
+        (169.59, 170.94, 172.16, 173.09),
+        (174.37, 175.36, 176.46, 177.78),
+        (179.15, 181.37, 184.07, 185.54),
+        (186.60, 187.70, 188.83, 189.97),
+        (191.36, 193.45, 196.40, 199.10),
+        (200.09, 201.33, 202.47, 203.54),
+        (204.54, 205.89, 207.12, 208.17),
+        (209.45, 210.55, 211.49, 212.45),
+        (213.46, 214.65, 215.77, 216.99),
+        (218.11, 219.21, 220.37, 221.72),
+        (223.04, 224.42, 225.37, 226.49),
+        (228.11, 229.48, 230.89, 231.84),
+        (233.21, 234.22, 235.29, 236.46),
+        (237.80, 239.91, 242.47, 244.07),
+        (245.20, 246.36, 248.34, 250.30),
+        (252.13, 255.39, 259.80, 261.34),
     ]
-    written = list(range(1,15))*2 + list(range(15,26))*2
-    beats = [.32]
-    for quarters in pulse:
-        for duration in quarters:
-            beats.append(beats[-1]+duration)
+    written = list(range(1, 15))*2 + list(range(15, 26))*2
+    beats = [round(t - 5.087, 3) for bar in landmarks for t in bar] + [257.90]
+    assert len(beats) == 201 and all(a < b for a, b in zip(beats, beats[1:]))
 
-    # Relative lengths of the individual finger actions. Reserve the tail
-    # of each turn separately. In the last bar the arrival on B is held
-    # over a long silence in the bass before the octave resolution.
-    turns = {
-        (11,3): [170,115,96,89,82,75,81,72,78,84,92,104,180,212],
-        (13,3): [254,151,138,111,108,92,103,92,104,94,106,109,119,124,139,155,107,122],
-        (15,2): [168,112,108,87,92,79,86,78,81,77,92,90,99,108,119,136],
-        (23,1): [242,170,138,126,108,107,104,93,106,102,122,142,226,287],
-        (25,1): [400,174,146,128,117,98,112,99,124,130,139,173,357,545],
+    # Readings shared by both passes. Leave the engraved pitches on disk.
+    figures = {
+        (4, 0): (66, 68, 69, 68),
+        (4, 1): (71, 73, 74, 73),
+        (20, 2): (80, 81, 71, 72),
+        (20, 3): (None, 75, 76, 69),
+        (22, 3): (78, 83, 80, 74),
     }
 
-    def clock(tick):
-        i, k = divmod(tick, 384)
-        if not k:
-            return beats[i]
-        j, beat = divmod(i,4)
-        which = written[j],beat
-        weights = turns.get(which)
-        u = k/384
-        if weights:
-            if j==49:
-                weights = [451,176,152,135,120,108,123,105,134,158,160,186,670,1290]
-            elif j in (24,26,39,47):
-                weights = [x*(1.12 if n<2 or n==len(weights)-1 else .98)
-                           for n,x in enumerate(weights)]
-            if which==(13,3):
-                step = min(16,u*384/22.5) if k<360 else 16+(k-360)/12
-            elif which==(15,2):
-                step = k/24
-            else:
-                step = k/24 if k<288 else 12+(k-288)/48
-            n = int(step)
-            u = (sum(weights[:n])+(step-n)*weights[n])/sum(weights)
-        elif which==(25,0):
-            # A fermata is not an instruction to stretch each grace note.
-            stops = [0,192,240,288,336,360,373,384]
-            offsets = ([0,2.13,2.49,2.68,2.83,2.97,3.09,3.25] if j==49 else
-                       [0,1.14,1.38,1.57,1.73,1.86,1.98,2.10])
-            n = next(n for n in range(1,len(stops)) if k<=stops[n])
-            f = (k-stops[n-1])/(stops[n]-stops[n-1])
-            u = (offsets[n-1]*(1-f)+offsets[n]*f)/offsets[-1]
-        else:
-            # Lean on the first note after a leap and swing back to the
-            # bass. The last sixteenths of a group lead into the next beat.
-            lean = .096 if which in [(13,0),(17,1),(18,0),(22,2)] else .045
-            if written[j] in (5,8) and beat==0:
-                lean = -.032
-            u += lean*math.sin(math.pi*u) + (.021 if beat%2 else .012)*math.sin(2*math.pi*u)
-        return beats[i] + u*(beats[i+1]-beats[i])
+    # Right-hand entrances after the bass, in ms, first time / return.
+    # Unmarked entrances follow the division of the local beat below.
+    upper = {
+        (1, 0): (74, 192), (1, 384): (63, 78), (1, 724): (1185, 1330),
+        (1, 768): (675, 731), (1, 1344): (685, 810), (1, 1440): (907, 1080),
+        (2, 0): (34, 28), (2, 192): (610, 540),
+        (2, 532): (660, 552), (2, 576): (909, 805),
+        (2, 916): (535, 573), (2, 960): (774, 806), (2, 1344): (730, 758),
+        (4, 0): (180, 166), (4, 96): (570, 580),
+        (4, 192): (837, 840), (4, 288): (1060, 1080),
+        (5, 0): (138, 155), (5, 48): (272, 291), (5, 96): (422, 431),
+        (8, 0): (215, 202), (8, 48): (335, 338), (8, 96): (488, 483),
+        (13, 96): (660, 501), (13, 192): (922, 756), (13, 288): (1194, 1006),
+        (13, 768): (224, 177), (14, 0): (154, 130),
+        (15, 384): (85, 60), (15, 1344): (462, 515), (15, 1440): (652, 727),
+        (20, 1248): (360, 338), (20, 1344): (672, 691), (20, 1440): (1050, 1094),
+        (21, 96): (519, 548), (21, 192): (874, 881), (21, 288): (1164, 1182),
+        (22, 1152): (82, 109), (22, 1248): (330, 379),
+        (22, 1344): (621, 668), (22, 1440): (960, 968),
+        (23, 0): (375, 407), (23, 192): (1285, 1100), (23, 240): (1620, 1480),
+        (23, 288): (1825, 1685), (23, 336): (1974, 1840), (23, 373): (2118, 1975),
+        (24, 864): (313, 898), (24, 960): (650, 1360), (24, 1056): (940, 1690),
+        (24, 1440): (1190, 1600),
+        (25, 0): (375, 1110), (25, 192): (1130, 2325), (25, 240): (1505, 2670),
+        (25, 288): (1705, 2845), (25, 336): (1850, 3010), (25, 360): (1986, 3140),
+        (25, 768): (143, 168),
+    }
 
+    # Rolls start low. Keep the bass finger down while releasing the
+    # inner fingers in time for the next change of harmony.
+    fans = {
+        (13, 3): ((0, 182, 320, 260), (0, 214, 375, 325)),
+        (14, 0): ((0, 65), (0, 58)),
+        (23, 0): ((0, 120, 238), (0, 118, 246)),
+        (23, 1): ((0, 108), (0, 114)),
+        (25, 0): ((0, 105, 227), (0, 161, 315)),
+        (25, 1): ((0, 115), (0, 126)),
+    }
     result = []
-    notes = [list(map(int,row)) for row in read(SCORE)]
-    assert len(notes)==1078 and notes==sorted(notes)
+    notes = [list(map(int, row)) for row in read(SCORE)]
+    assert len(notes) == 1078 and notes == sorted(notes)
     for tick, end, key, hand in notes:
-        j, local = divmod(tick,1536)
-        bar, beat = written[j], local//384
-        again = 14<=j<28 or j>=39
-        trill = end-tick<=48
-        cadence = bar==14 or (bar==25 and beat==2)
-        roll = sum(x['tick']==tick and x['hand']==hand for x in result[-6:])
-        length = clock(end)-clock(tick)
+        j, local = divmod(tick, 1536)
+        bar = written[j]
+        again = 14 <= j < 28 or j >= 39
+        beat, sub = divmod(local, 384)
+        i = j*4 + beat
+        base = beats[i]
+        quarter = beats[i+1] - base
         if hand:
-            # The bass often anticipates a suspension. Fan the dyads in
-            # rising pitch order, widening into the cadence.
-            step = .046 if cadence else (.024 if beat==0 else .013)
-            delay = step*roll - (.019 if bar in (5,8,13,15,23,25) else .007)
-            hold = length * (1.21 if end-tick<=288 else 1.055)
-            if bar in (1,2,4,6,7,9,17,18,19,20,21,22):
-                hold = pulse[j][beat]*((.90,.75,.87,.68) if again else (.89,.82,.90,.77))[beat]
-            if end-tick==384 and bar in (3,8,10,23,24):
-                hold = length * (.80 if again else .88)
-            rise = (.037,.030,.034,.032)[beat] - .002*roll
-            if bar in (13,23,25) and (bar,beat) in turns:
-                delay = -.048 + roll*(.042 if again else .029)
-                hold = min(length,.93 if bar==25 else 1.32)
+            roll = sum(x['tick'] == tick and x['hand'] for x in result[-5:])
+            fan = fans.get((bar, beat))
+            spacing = ((72, 62, 48, 68) if again else (83, 56, 64, 51))[beat]
+            delay = fan[again][roll] if fan else roll * spacing
+            if j == 14 and beat == 0:
+                delay = 85
+            rise = (.037, .031, .034, .029)[beat] - .002*roll
+            if again:
+                rise -= .002 if beat < 2 else -.002
+            # Leave the bottom note of a broken chord sounding through
+            # the upper answer. Shorten the inside of the repeated dyads.
+            gap = (.080, .129, .064, .155)[beat] + .059*roll
+            if bar in (1, 2, 6, 7, 17, 18, 19):
+                gap *= .67 if again else .57
+            if bar == 1 and beat == 0:
+                gap = .064
+            if bar in (5, 8, 13, 23, 25) and not beat:
+                gap = .044*roll
+            if bar == 14:
+                gap = quarter - (3.58 if again else 2.07) + .061*roll
+            if bar == 25 and beat == 1:
+                # Air under the last B before the low octave.
+                gap = quarter - (1.76 if again else 1.43) + .085*roll
+            if bar == 25 and beat == 2:
+                gap = quarter - (3.04 if again else 2.47)
+            if bar == 15 and beat == 0:
+                gap = -.174
+            off = base + quarter - gap
         else:
-            delay = (.032,.013,.024,.009)[beat] if local%384==0 else .006
-            if bar in (6,7,9,18,19) and local%384==0:
-                delay += .024
-            if cadence:
-                delay = .117 if again else .083
-            if trill:
-                delay = (.017 if key%12 in (1,4,8) else .006) + (.011 if again else .007)*roll
-            elif again and local%384==0:
-                delay *= .64
-            hold = length + (.015 if trill else .042 if end-tick<=96 else .084)
-            if bar in (4,17,18,20,24) and end-tick==96:
-                # Separate the repeated groups, carry a high note over its skip.
-                hold += .105 if key>=77 else -.063 if local%384==288 else 0.
-            rise = (.021 if key%12 in (1,3,6,8,10) else .024) if trill else (
-                .027 if end-tick<=96 else .038 if beat==0 else .033)
-        if cadence:
-            hold = (3.47 if again else 4.72) if bar==14 else (3.41 if again else 1.95)
-            if hand:
-                hold += .091
-        if not hand and bar in (1,2) and end-tick==43:
-            delay -= .069
-            hold += .061
-        if not hand and (bar,beat) in turns:
-            rise = min(.036,rise + (.009 if local%384==0 else .003*roll))
-            if local%384>=288:
-                rise += .003
-            hold = length + (.024 if bar==15 else .012)
-        # Keep the engraved clock as the common reference even when an
-        # ornament crosses a beat. Realise the turns below as gestures.
-        if not hand and ((bar==13 and beat==3) or (bar==15 and 757<=local<1152)
-                         or (bar==25 and 360<=local<768)):
-            continue
-        t = clock(tick)+delay
-        if not hand and bar==1:
-            # Ross 5.4–10.1 and 74.1–79.2. F sharp is an appoggiatura
-            # OVER the new bass. The two last notes lead to D.
-            offsets = ([.036,1.36,2.60,3.18,4.52,4.80] if again else
-                       [.067,1.26,2.48,2.96,4.17,4.41])
-            index = [0,384,724,768,1344,1440].index(local)
-            t = beats[4*j]+offsets[index]
-            hold = (offsets+[sum(pulse[j])])[index+1]-offsets[index]+(.076 if index<3 else .018)
-        if not hand and bar==2:
-            # 11.76, 12.01, 12.76. Lean into the upper neighbour each
-            # time, letting the two resolutions arrive after the off-beat.
-            offsets = [.052,.570,1.69,1.95,2.72,2.98,3.92]
-            index = [0,192,532,576,916,960,1344].index(local)
-            t = beats[4*j] + offsets[index] + (.064 if again and index in (2,4) else 0.)
-            hold = beats[4*j]+(offsets+[sum(pulse[j])])[index+1]-t+.045
-        if hand and bar==13 and beat==3:
-            t = beats[4*j+3] + ([0,.095,.162,.226] if again else [0,.127,.217,.331])[roll]
-            hold = pulse[j][beat] - (t-beats[4*j+3]) - (.37 if again else .19)
-        if bar==14:
-            t = beats[4*j]+([.0,.066,.14] if again else [.0,.058,.157])[roll if hand else 2]
-            hold = (3.22 if again else 1.87) - (t-beats[4*j])
-        if not hand and bar==15 and local==384:
-            hold = pulse[j][1]+.105
-        if hand and bar==15 and local==0:
-            hold = pulse[j][0] + (.23 if again else .13)
-        if hand and bar in (3,4,6,7,8,9,10,11,12,17,18,19,20,21,22):
-            # Dwell on the low finger, letting the top of the chord
-            # lift earlier. Anticipate big changes of position.
-            direction = 1 if (beat+int(again))%2==0 else -1
-            t += roll*((.033 if beat==0 else .022)+direction*.012)
-            hold += (.098 if not roll else -.076) - (.066 if beat==3 else 0.)
-        if bar in (5,8,23) and beat==0:
-            t += (.09 if again else .067) * (roll if hand else 1)
-        if not hand and bar in (4,7,11,12,13,16,17,18,19,20,21,22,24) and not trill:
-            # The high strand is played by different fingers from the
-            # intervening notes. Hold it across a leap, not across an
-            # unrelated harmony. See the finger reach check below.
-            slot = local%384//96
-            if 72<=key and end-tick<=96:
-                hold += (.229 if again else .17) if key>=77 else .066
-            if end-tick<=96:
-                t += ([.009,.019,-.026,-.039] if again else [.016,.038,-.003,-.018])[slot]
-            if bar in (17,18,19) and key>=77:
-                t += .044 if beat<2 else .018
-                hold = min(hold,.54 if again else .63)
-        if bar in (6,7,8,9,10,16,20,21) and not hand and local%384==0 and not trill:
-            t += (.041,.011,.052,-.005)[beat] * (-.6 if again else 1)
-        if bar in (4,5,12,14,22,24) and local>=1344 and not trill:
-            hold = min(hold,beats[4*j+4]-t-(.096 if again else .053))
-        # Light fingertips returning to the same key need not start
-        # from as high as the hand coming down onto a chord.
-        rise += (.002 if roll else 0.) + (-.003 if again and beat<=1 else .001)
-        if not hand and key>=77:
-            rise += .003 if beat in (0,2) else -.004
-        result.append(dict(key=key,hand=hand,tick=tick,bar=bar,playBar=j+1,on=t,
-                           off=t+max(.041,hold),rise=min(.040,rise)))
+            # A shake is one gesture. Give its fingers their own clock
+            # below, including the attached notes on either side.
+            if ((bar, beat) in ((11, 3), (13, 3), (23, 1)) or
+                    (bar == 15 and 757 <= local <= 1152) or
+                    (bar == 25 and 373 <= local < 768)):
+                continue
+            if (bar, beat) in figures:
+                key = figures[bar, beat][sub//96]
+                assert key is not None and sub % 96 == 0
+            if (bar, local) in upper:
+                delay = upper[bar, local][again]
+            else:
+                # Group the sixteenths toward the next bass. On the
+                # repeat let the intervening lower voice arrive earlier.
+                divisions = ((.114, .286, .545, .791) if again else
+                             (.147, .310, .562, .808))
+                if bar in (6, 7, 9, 10, 11, 12, 16, 21, 22, 24) and sub:
+                    divisions = (.0, .262, .523, .768) if beat % 2 else (.0, .282, .542, .797)
+                delay = round(1000*quarter*divisions[sub//96])
+                if bar in (17, 18, 19) and not sub:
+                    delay = (108, 133, 88, 96)[beat] + (25 if again else 0)
+            if bar == 13 and local == 768 and key == 68:
+                delay += 40
+            rise = .035 if end-tick > 96 else .029 if not sub else .026
+            rise += (.002 if key >= 77 else 0.) + (-.003 if again else .001)
+            # Horizontal phrasing is set after the entrances have been
+            # placed. Simultaneous right-hand notes share a destination.
+            off = base + quarter
+            if bar == 14:
+                off = base + (3.64 if again else 2.01)
+            if bar == 25 and beat == 2:
+                off = base + (2.93 if again else 2.38)
+        result.append(dict(key=key, hand=hand, tick=tick, bar=bar, playBar=j+1,
+                           on=base+delay/1000, off=off, rise=rise))
+
     ornaments(result, beats, written)
+    melody = sorted((q for q in result if not q['hand']), key=lambda q:q['on'])
+    for e, following in zip(melody, melody[1:]):
+        if 'gesture' in e:
+            continue
+        bar, local = e['bar'], e['tick'] % 1536
+        if bar == 14 or (bar == 25 and local == 768):
+            continue
+        if bar == 13 and local == 768:
+            e['off'] = beats[4*(e['playBar']-1)+3] + (.115 if e['key'] == 64 else .198)
+            continue
+        # Carry the high voice across the leap, but leave air at the
+        # phrase ends. A repeated pitch always needs a full jack return.
+        overlap = .054 if following['on'] - e['on'] < .24 else .114
+        if bar in (17, 18, 19) and e['key'] >= 77 and not local % 384:
+            overlap = .458 if e['playBar'] >= 40 else .526
+        elif bar in (4, 7, 16, 20, 22, 24) and e['key'] >= 76:
+            overlap = .172
+        if bar in (2, 3, 4, 7, 11, 12, 22, 24) and following['bar'] != bar:
+            overlap = -.064
+        if bar == 1 and local == 724:
+            overlap = .028
+        e['off'] = following['on'] + overlap
     return seat_fingers(result)
 
 
 def ornaments(result, beats, written):
-    """Alternative readings, in the player's layer only. See k208.md."""
-    def play(j,beat,dt,key,hold,rise,hand=0,tag='turn'):
-        t = beats[j*4+beat]+dt
-        k = min(383,round(384*dt/(beats[j*4+beat+1]-beats[j*4+beat])))
-        result.append(dict(key=key,hand=hand,tick=j*1536+beat*384+k,
-                           bar=written[j],playBar=j+1,on=t,off=t+hold,rise=rise,gesture=tag))
+    """Entrance times and fingers in the performing edition, in milliseconds."""
+    def play(j, beat, ms, key, duration, rise, hand=0, tag='turn'):
+        i = j*4 + beat
+        t = beats[i] + ms/1000
+        k = min(383, round(.384*ms/(beats[i+1]-beats[i])))
+        result.append(dict(key=key, hand=hand, tick=j*1536+beat*384+k,
+                           bar=written[j], playBar=j+1, on=t, off=t+duration/1000,
+                           rise=rise/1000, gesture=tag))
 
-    # 70.48–74.15. An improvised descent back into the opening tonic,
-    # absent at the second cadence. The step onto A doubles the octave.
-    for dt,key,hold,rise in [(2.13,54,.74,.038),(2.91,52,.90,.035),(3.84,50,.37,.026),
-                              (4.18,49,1.09,.032),(5.34,47,.37,.027)]:
-        b = next(i for i in range(4) if beats[53+i]-beats[52]>dt)
-        play(13,b,dt-(beats[52+b]-beats[52]),key,hold,rise,1,'descent')
-    play(14,0,0.,45,1.17,.034,1,'descent')
+    # An answering E inside the roll, then hold D sharp while the upper
+    # voice begins its shake. Alternate thirds only near the end, with
+    # the two fingers trading the lead.
+    for j, offsets in (
+        (12, [394, 535, 706, 853, 981, 1086, 1180, 1266, 1345, 1422, 1504, 1608, 1819, 2135]),
+        (26, [438, 581, 714, 826, 928, 1028, 1118, 1208, 1283, 1358, 1431, 1515, 1630, 1834, 2168]),
+    ):
+        play(j, 3, 100 if j == 12 else 124, 52, 812, 33, 1, 'roll')
+        for n, at in enumerate(offsets):
+            if n >= len(offsets)-2:
+                play(j, 3, at, (64, 66)[n-len(offsets)+2],
+                     358 if n == len(offsets)-2 else 374, 32)
+                continue
+            for r, key in enumerate(((63, 66), (64, 68))[n % 2]):
+                lag = (r ^ (n % 2)) * (26 if n < 3 else 12)
+                if not r and n < 8:
+                    # The lower strand hangs under the moving upper one.
+                    if n == 0:
+                        play(j, 3, at, key, offsets[8]-at-75, 36)
+                    continue
+                hold = offsets[n+1]-at + (59 if r else 38)
+                play(j, 3, at+lag, key, hold, (34 if n < 2 else 25) + 2*r)
 
-    # 65.74 and 136.8. Unroll the lower hand *before* the double
-    # shake. Alternate pairs with a changing lead finger.
-    for j,offsets in [(12,[.45,.634,.761,.864,.952,1.054,1.137,1.241,1.333,1.432,1.559,1.687,1.86,2.154]),
-                      (26,[.30,.476,.610,.705,.792,.869,.958,1.04,1.122,1.212,1.300,1.429,1.571,1.787])]:
-        for i,at in enumerate(offsets):
-            keys = [(64,68),(63,66)][i%2] if i<12 else [(64,),(66,)][i-12]
-            length = (offsets[i+1] if i+1<len(offsets) else beats[j*4+4]-beats[j*4+3])-at
-            for r,key in enumerate(keys):
-                lead = r if i%2==0 else 1-r
-                play(j,3,at+lead*(.019 if i<3 else .009),key,length+.031,
-                     (.034 if i in (0,12) else .022)+.002*lead)
+    # Approach and resolution belong to the turn. Reserve time for a
+    # sustained B before leaving the shake, especially in 23. In 15 the
+    # last B rings into beat four, across the change of bass.
+    def turn(j, beat, keys, times, until):
+        assert len(keys) == len(times)
+        for n, (at, key, end) in enumerate(zip(times, keys, times[1:]+[until])):
+            rise = 34 if n == 0 else 31 if n >= len(keys)-2 else (24, 29, 26)[n % 3]
+            play(j, beat, at, key, end-at+(56 if n % 2 else 44), rise)
 
-    # 145.77 and 202.5. Lower neighbour (A sharp), then trill up
-    # from B. No double strike on B as it settles onto the next beat.
-    for j,offsets in [(28,[.144,.309,.450,.569,.657,.750,.834,.936]),
-                      (39,[.095,.247,.395,.526,.624,.709,.791,.881,.975,1.087])]:
-        for i,at in enumerate(offsets[:-1]):
-            play(j,2,at,70 if i==0 else (71 if i%2 else 73),
-                 offsets[i+1]-at+.026,.029 if i<2 else .021)
-        anchor = next(q for q in result if q['playBar']==j+1 and q['hand']==0 and q['tick']%1536==1152)
-        anchor['on']=beats[4*j+2]+offsets[-1]
-        anchor['gesture']='turn'
+    turn(10, 3, [68, 66]*4+[64, 66], [180, 390, 535, 647, 741, 828, 916, 994, 1065, 1250], 1510)
+    turn(24, 3, [68, 66]*5+[64, 66], [198, 306, 370, 448, 541, 628, 709, 806, 898, 1001, 1190, 1398], 1660)
+    turn(28, 2, [70, 71]+[73, 71]*3, [135, 309, 454, 564, 655, 735, 823, 930], 1490)
+    turn(39, 2, [70, 71]+[73, 71]*4, [85, 309, 482, 599, 704, 799, 876, 955, 1040, 1125], 1565)
+    turn(36, 1, [69, 71]+[73, 71]*5+[69, 68],
+         [258, 538, 746, 896, 1048, 1160, 1253, 1339, 1412, 1480, 1552, 1637, 2230, 2472], 2875)
+    turn(47, 1, [69, 71]+[73, 71]*5+[69, 68],
+         [236, 441, 608, 718, 827, 916, 1004, 1097, 1178, 1266, 1362, 1458, 2002, 2265], 2730)
+    turn(38, 1, [69, 71]+[73, 71]*6+[69, 71],
+         [280, 520, 742, 885, 1040, 1149, 1243, 1326, 1403, 1468, 1534, 1612, 1704, 1806, 1912, 2260], 2790)
+    turn(49, 1, [69, 71]+[73, 71]*8+[69, 71],
+         [275, 545, 751, 930, 1087, 1217, 1320, 1415, 1498, 1579, 1652, 1723, 1794,
+          1868, 1943, 2034, 2144, 2270, 2450, 3100], 4190)
 
-    # 193.4 and 255.4. The final suspension grows longer on return.
-    # Leave more space at the start of the repeat, then accelerate into
-    # the turn, separate its two last notes, wait for the octave.
-    for j,offsets in [(38,[.016,.42,.59,.759,.91,1.053,1.182,1.304,1.411,1.53,1.644,1.739,1.876,2.189]),
-                      (49,[.032,.32,.557,.765,.937,1.104,1.26,1.414,1.555,1.692,1.822,1.99,2.15,2.302,2.477,3.131])]:
-        keys = [71,69]+[71,73]*((len(offsets)-4)//2)+[69,71]
-        for i,(at,key) in enumerate(zip(offsets,keys)):
-            end = offsets[i+1] if i+1<len(keys) else beats[4*j+2]-beats[4*j+1]-.094
-            play(j,1,at,key,end-at+(.018 if i<2 else .047),.035 if i<2 or i>=len(keys)-2 else .024)
+    # Walk down to the tonic only at the first repeat. Fill the A octaves
+    # with the left thumb, which can reach the top of the fifth finger's span.
+    for beat, at, key, hold, rise in [(1, 0, 54, 764, 38), (2, 0, 52, 866, 35),
+                                      (3, 0, 50, 329, 26), (3, 295, 49, 1176, 32),
+                                      (3, 1540, 47, 316, 27)]:
+        play(13, beat, at, key, hold, rise, 1, 'descent')
+    play(14, 0, 0, 45, 1180, 34, 1, 'descent')
+    for j in (38, 49):
+        play(j, 2, 62 if j == 38 else 75, 57, 2380 if j == 38 else 2970, 32, 1, 'roll')
 
 
 def seat_fingers(result):

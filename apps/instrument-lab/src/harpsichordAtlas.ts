@@ -1991,7 +1991,7 @@ const readings: [string, string][] = [
   ],
   [
     "The leap",
-    "Follow the jump from B to the A above it. The upper finger holds past the next attack as the other fingers come down.",
+    "The first four notes climb and turn back. The next four do it a step higher. Listen for the leap from C sharp up to A.",
   ],
   [
     "After the run",
@@ -2026,8 +2026,8 @@ const readings: [string, string][] = [
     "The same little turn begins a step higher. Compare the length of each group and the gaps between changes of bass.",
   ],
   [
-    "Two fingers at once",
-    "Two notes alternate with two others in the double trill. Watch the attacks separate slightly inside each pair.",
+    "A trill in thirds",
+    "Hold D sharp under the moving upper notes. Watch the lower finger join the trill near the end, then listen for the two slower steps into E.",
   ],
   [
     "The first cadence",
@@ -2035,7 +2035,7 @@ const readings: [string, string][] = [
   ],
   [
     "A new beginning",
-    "The bass sets out alone. Listen for the high B, its quick repetition and the trill that follows.",
+    "The bass sets out alone. Listen for the high B, the dip to A sharp and the trill back up from B.",
   ],
   [
     "An octave apart",
@@ -2054,8 +2054,8 @@ const readings: [string, string][] = [
     "Look for the long connection to D. Listen for the changing harmony beneath the repeated pairs of notes.",
   ],
   [
-    "The answering octave",
-    "The G sharp and A figure answers itself an octave lower. Watch how the held notes shift the accent.",
+    "An answering leap",
+    "Hear G sharp rise to A twice. The second time, listen for B and C below it and the climb through D sharp to E.",
   ],
   [
     "Across the beat",
@@ -2067,7 +2067,7 @@ const readings: [string, string][] = [
   ],
   [
     "Room for a turn",
-    "The opening figure expands into a trill, then releases into the faster notes that follow. Compare the space between attacks.",
+    "Follow the turn down to A and back to B. The fingers speed up, then linger on B before the two slower notes that lead out of the trill.",
   ],
   [
     "The last descent",
@@ -2102,7 +2102,18 @@ export function comparison(
     second = first + (first < 14 ? 14 : 11);
   const bar = first < 14 ? first + 1 : first - 13;
   const [title, story] = readings[bar - 1]!;
+  const groups = byBar(t);
   if (box.dataset.bar !== String(bar) || box.dataset.take !== t.id) {
+    // The first bass attack in the reference is at 5.40 s. Use the
+    // performed bar, including its repeat, with a little lead-in.
+    for (const k of [first, second]) {
+      const onset = t.events[groups[k]![0]!]!.on;
+      const seconds = Math.floor(5.4 + onset - t.events[0]!.on - 0.25);
+      const link = el(k === first ? "rossFirst" : "rossRepeat") as HTMLAnchorElement;
+      const clock = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+      link.href = "https://www.youtube.com/watch?v=4sKVbZTb6oI&t=" + seconds + "s";
+      link.textContent = (k === first ? "First " : "Repeat ") + clock + " ↗";
+    }
     text(
       "attackInfo",
       "Select a note to compare the first release and key hold. The vertical ticks mark the two quill releases.",
@@ -2115,7 +2126,6 @@ export function comparison(
   text("readingNote", story);
   const rows = [first, second];
   const span = Math.max(...rows.map((k) => starts[k + 1]! - starts[k]!));
-  const groups = byBar(t);
   const events = rows.map((k) => groups[k]!);
   for (const [r, k] of rows.entries()) {
     const canvas = el(r === 0 ? "firstRoll" : "secondRoll") as HTMLCanvasElement;
@@ -2164,12 +2174,25 @@ export function comparison(
         }
       }
       const target = t.events[best]!;
-      const pair = events.map((items) =>
-        items.find((i) => {
+      // Free ornaments use performed offsets, so their tick numbers differ
+      // across passes. Pair the two exit notes from the end and count the
+      // intervening shakes from the start. Extra alternations stand alone.
+      const groups = events.map((items) => items.filter((i) => t.events[i]!.gesture === target.gesture));
+      const turn = target.gesture === "turn";
+      const closing = turn && groups[r]!.slice(-2).includes(best);
+      const peers = groups.map((items) => {
+        const part = closing ? items.slice(-2) : turn ? items.slice(0, -2) : items;
+        return part.filter((i) => {
           const e = t.events[i]!;
-          return e.key === target.key && e.hand === target.hand && e.tick % 1536 === target.tick % 1536;
-        }),
-      );
+          return (
+            e.key === target.key &&
+            e.hand === target.hand &&
+            (target.gesture !== undefined || e.tick % 1536 === target.tick % 1536)
+          );
+        });
+      });
+      const ordinal = peers[r]!.indexOf(best);
+      const pair = peers.map((items) => items[ordinal]);
       const detail = pair.map((i, j) => {
         if (i === undefined) return "—";
         const a = t.escapes[i * 2]!,

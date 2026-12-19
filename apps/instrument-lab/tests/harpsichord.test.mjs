@@ -86,8 +86,8 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
       const chunks = Object.keys(t.assets).filter((n) => n.startsWith(field + "-"));
       assert.equal(chunks.length, Math.ceil(t.escapes.length / 64));
     }
-    assert.equal(t.events.length, 1048);
-    assert.equal(t.escapes.length, 2096);
+    assert.equal(t.events.length, 1042);
+    assert.equal(t.escapes.length, 2084);
     assert.equal(
       Object.keys(t.assets).filter((k) => k.startsWith("rays-")).length,
       Math.ceil(Math.floor((t.rate * t.seconds) / 800) / 480),
@@ -114,6 +114,35 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
       assert.equal(sha(await read(asset.file)), asset.sha);
     }
   }
+});
+test("G3. The two statements preserve the reading with different pacing", { skip: !dir }, async () => {
+  const [t] = await performances();
+  const right = (bar) => t.events.filter((e) => e.playBar === bar && !e.hand);
+  const keys = (notes) => notes.map((e) => e.key);
+  for (const bar of [4, 18]) {
+    assert.deepEqual(keys(right(bar).slice(0, 8)), [66, 68, 69, 68, 71, 73, 74, 73]);
+  }
+  for (const bar of [34, 45]) {
+    assert.deepEqual(keys(right(bar).slice(-7)), [80, 81, 71, 72, 75, 76, 69]);
+    assert.deepEqual(keys(right(bar + 2).slice(-4)), [78, 83, 80, 74]);
+  }
+  for (const bar of [13, 27]) {
+    const turn = right(bar).filter((e) => e.gesture === "turn");
+    assert.equal(turn[0].key, 63);
+    assert.ok(turn[0].off > turn[7].on);
+    assert.deepEqual(keys(turn.slice(-2)), [64, 66]);
+  }
+  for (const bar of [37, 48]) {
+    const turn = right(bar).filter((e) => e.gesture === "turn");
+    assert.deepEqual(keys(turn.slice(0, 3)), [69, 71, 73]);
+    assert.deepEqual(keys(turn.slice(-3)), [71, 69, 68]);
+    assert.ok(turn[1].on - turn[0].on > 2 * (turn[9].on - turn[8].on));
+    assert.ok(turn.at(-2).on - turn.at(-3).on > 0.5);
+  }
+  const cadence = (bar) => t.events.filter((e) => e.playBar === bar).slice(-5);
+  for (const bar of [39, 50]) assert.deepEqual(keys(cadence(bar)), [69, 71, 45, 57, 69]);
+  const wait = (bar) => cadence(bar)[2].on - cadence(bar)[1].on;
+  assert.ok(wait(50) > wait(39) + 0.5);
 });
 if (publicPage)
   test("G5. The public K.208 page serves its own Open Graph and X cards", async () => {
@@ -392,6 +421,14 @@ for (const engine of ["chromium", "webkit"]) {
       await page.locator("#speed").selectOption(".5");
       await page.locator("#readTwo").scrollIntoViewIfNeeded();
       await page.waitForFunction(() => document.querySelector("#phrasing").dataset.bar === "13");
+      assert.match(await page.locator("#rossFirst").getAttribute("href"), /4sKVbZTb6oI&t=61s$/);
+      assert.match(await page.locator("#rossRepeat").getAttribute("href"), /4sKVbZTb6oI&t=132s$/);
+      // The second trill has one extra F♯. Click the first trill's last
+      // F♯ and check that the two exits are compared, not a shake and an exit.
+      const roll = page.locator("#firstRoll");
+      const { width, height } = await roll.boundingBox();
+      await roll.click({ position: { x: width * 0.95, y: height * 0.58 } });
+      assert.match(await page.locator("#attackInfo").innerText(), /^F♯4 .*374 ms\s+↔.*374 ms$/);
       await click("#readTwo");
       await page.waitForFunction(() => document.querySelector("#bar").value === "26");
       await player.click();
@@ -521,18 +558,18 @@ for (const engine of ["chromium", "webkit"]) {
           await page.locator("#bar").selectOption("0");
           await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "0");
           await page.locator("#return").click();
-          // The opening A3 runs from step 15,024 to 67,142. The first
-          // 8 kHz sample after key up is four steps late. Show sample 240.
-          await page.waitForFunction(() => document.querySelector("#moment").textContent === "30.083 ms");
+          // A3 lifts at step 70,992, exactly 9,328 six-sample intervals
+          // after step 15,024. Return sample 240 lands on the 30 ms mark.
+          await page.waitForFunction(() => document.querySelector("#moment").textContent === "30.000 ms");
           await page.locator("#next").click();
           await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "2");
-          assert.equal(await page.locator("#spread").innerText(), "Front first · 0.04 ms apart");
-          // Gold's first simultaneous release is now the A3 in bar 7.
+          assert.equal(await page.locator("#spread").innerText(), "Front first · 0.06 ms apart");
+          // The fourth A3 in the opening bar releases both gold jacks at sample 183,708.
           await page.locator("#seek").evaluate((slider) => {
-            slider.value = "29.2";
+            slider.value = "4.0";
             slider.dispatchEvent(new Event("input"));
           });
-          await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "190");
+          await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "14");
           assert.match(await page.locator("#spread").innerText(), /Together/);
           await page.locator("#play").click();
           await page.waitForFunction(

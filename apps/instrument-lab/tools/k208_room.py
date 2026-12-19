@@ -17,10 +17,13 @@ C = 343.
 # on sides, end and ceiling. These are design alternatives, not Ross's room.
 ROOMS = {
     'salon': ((6.8, 9.4, 3.65), (2.86, 3.6, 0.), (.35, .50, .40)),
-    'chamber': ((5.04, 8.04, 4.56), (1.16, 2.02, 0.), (.06, .20, .09)),
+    'small-chamber': ((5.04, 8.04, 4.56), (1.16, 2.02, 0.), (.06, .20, .09)),
     'gallery': ((9.75, 15.2, 6.4), (4.16, 4.78, 0.), (.12, .25, .16)),
     'chapel': ((11.2, 19.6, 8.2), (4.7, 5.2, 0.), (.0, .0, .0)),
 }
+# "chamber" is the studio's stereo and keyboard export slot. Keep the
+# earlier room available by name for comparisons on the same radiation.
+ROOMS['chamber'] = ROOMS['salon']
 
 
 def rays():

@@ -1,0 +1,308 @@
+import wasm from "./harpsichordLive.wasm?url&no-inline";
+import table from "./harpsichordLive.bin?url&no-inline";
+import processor from "./harpsichordLive.worklet.js?raw";
+import { LiveMidiInput } from "./live/midiInput";
+import { note } from "./harpsichordAtlas";
+import type { Take } from "./harpsichord";
+
+const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as T;
+const button = (id: string) => get<HTMLButtonElement>(id);
+const codes = "A W S E D F T G Y H U J K O L P ;".split(" ");
+const letters = codes.map((c) => (c === ";" ? "Semicolon" : "Key" + c));
+const offsets: Record<string, [number, number]> = {
+  "spruce-sitka": [0, 95980],
+  "cedar-western-red": [95980, 95980],
+  "gold-14k-px0314": [191960, 95848],
+};
+async function bytes(url: string) {
+  const r = await fetch(url);
+  if (!r.ok) throw Error("Missing instrument construction");
+  return r.arrayBuffer();
+}
+async function load(context: AudioContext) {
+  if (!context.audioWorklet) throw Error("Live play needs AudioWorklet over HTTPS or localhost.");
+  const url = URL.createObjectURL(new Blob([processor], { type: "text/javascript" }));
+  try {
+    const [module, data] = await Promise.all([
+      bytes(wasm).then((src) => WebAssembly.compile(src)),
+      bytes(table),
+      context.audioWorklet.addModule(url),
+    ]);
+    return { module, data };
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+let resources: ReturnType<typeof load> | undefined;
+
+export function manual(context: AudioContext, take: Take, paint: () => void) {
+  const panel = get("manual"),
+    keys = get("manualKeys"),
+    status = get("liveStatus");
+  const field = new Uint8Array(224);
+  let sounding = false;
+  const holders = new Map<string, number>();
+  const abort = new AbortController(),
+    options = { signal: abort.signal };
+  let node: AudioWorkletNode | undefined;
+  let octave = 4,
+    ranks = 3;
+  let connected = false;
+  type Stroke = { frame: number; key: number; velocity: number; ranks: number };
+  const pending: Stroke[] = [];
+  function send(key: number, velocity = 0) {
+    const event = { frame: Math.round(context.currentTime * context.sampleRate), key, velocity, ranks };
+    if (node) node.port.postMessage(event);
+    else pending.push(event);
+  }
+  function unlock() {
+    if (context.state !== "running")
+      void context.resume().catch(() => {
+        status.textContent = "Audio paused. Tap a key to resume.";
+      });
+  }
+  function highlight() {
+    const notes = new Set(holders.values());
+    for (const k of keys.querySelectorAll<HTMLButtonElement>("button"))
+      k.setAttribute("aria-pressed", String(notes.has(Number(k.dataset.key))));
+    get("liveNotes").textContent =
+      [...notes]
+        .sort((a, b) => a - b)
+        .map(note)
+        .join("  ") || "Ready to play";
+  }
+  function stopAll() {
+    holders.clear();
+    pending.length = 0;
+    if (node) send(0);
+    highlight();
+  }
+  function hold(id: string, key?: number, velocity = 0.71) {
+    const old = holders.get(id);
+    if (old === key) return;
+    holders.delete(id);
+    const down = new Set(holders.values());
+    if (old && !down.has(old)) send(old);
+    if (key && key >= 36 && key <= 91) {
+      unlock();
+      holders.set(id, key);
+      if (!down.has(key)) send(key, velocity);
+    }
+    highlight();
+  }
+  function layout(delta: number) {
+    stopAll();
+    octave = Math.max(2, Math.min(6, octave + delta));
+    button("octDown").disabled = octave === 2;
+    button("octUp").disabled = octave === 6;
+    const start = (octave + 1) * 12;
+    get("octave").textContent = "C" + octave;
+    keys.replaceChildren();
+    let whites = 0;
+    for (let i = 0; i < 20 && start + i <= 91; i++) {
+      const key = start + i,
+        name = note(key),
+        b = document.createElement("button");
+      const sharp = [1, 3, 6, 8, 10].includes(i % 12);
+      b.dataset.key = String(key);
+      b.className = sharp ? "sharp" : "natural";
+      b.style.setProperty("--pos", String(whites));
+      if (!sharp) whites++;
+      b.setAttribute("aria-label", name);
+      const hint = document.createElement("kbd");
+      hint.textContent = codes[i] ?? "";
+      b.append(name, hint);
+      // Keyboard activation by a screen reader has no corresponding pointer.
+      b.onclick = (e) => {
+        if (e.detail !== 0) return;
+        const id = "click" + key;
+        hold(id, key);
+        setTimeout(() => {
+          if (!abort.signal.aborted) hold(id);
+        }, 380);
+      };
+      keys.append(b);
+    }
+    keys.style.setProperty("--count", String(whites));
+    highlight();
+  }
+
+  const pointer = (e: PointerEvent) => {
+    const key = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("#manualKeys button");
+    hold(
+      "p" + e.pointerId,
+      key ? Number(key.dataset.key) : undefined,
+      e.pointerType === "pen" && e.pressure ? e.pressure : 0.71,
+    );
+  };
+  keys.addEventListener(
+    "pointerdown",
+    (e) => {
+      if (e.button !== 0) return;
+      e.preventDefault();
+      keys.setPointerCapture(e.pointerId);
+      pointer(e);
+    },
+    options,
+  );
+  keys.addEventListener(
+    "pointermove",
+    (e) => {
+      if (keys.hasPointerCapture(e.pointerId)) pointer(e);
+    },
+    options,
+  );
+  const release = (e: PointerEvent) => hold("p" + e.pointerId);
+  keys.addEventListener("pointerup", release, options);
+  keys.addEventListener("pointercancel", release, options);
+  keys.addEventListener("lostpointercapture", release, options);
+  keys.addEventListener("contextmenu", (e) => e.preventDefault(), options);
+  window.addEventListener(
+    "keydown",
+    (e) => {
+      if (e.altKey || e.metaKey || e.ctrlKey || e.isComposing || get<HTMLDialogElement>("notes").open) return;
+      const i = letters.indexOf(e.code);
+      if (e.code === "Escape") stopAll();
+      else if (e.code === "KeyZ" || e.code === "KeyX") {
+        if (!e.repeat) layout(e.code === "KeyZ" ? -1 : 1);
+      } else if (i >= 0) {
+        if (!e.repeat) hold(e.code, (octave + 1) * 12 + i);
+      } else return;
+      e.preventDefault();
+    },
+    options,
+  );
+  window.addEventListener("keyup", (e) => hold(e.code), options);
+  window.addEventListener("blur", stopAll, options);
+  window.addEventListener("pagehide", stopAll, options);
+  document.addEventListener(
+    "visibilitychange",
+    () => {
+      if (document.hidden) stopAll();
+    },
+    options,
+  );
+  button("octDown").onclick = () => layout(-1);
+  button("octUp").onclick = () => layout(1);
+  button("damp").onclick = stopAll;
+  const register = (n: number) => {
+    ranks = n;
+    for (const b of panel.querySelectorAll<HTMLButtonElement>("[data-ranks]"))
+      b.setAttribute("aria-pressed", String(+b.dataset.ranks! === ranks));
+  };
+  for (const b of panel.querySelectorAll<HTMLButtonElement>("[data-ranks]"))
+    b.onclick = () => register(+b.dataset.ranks!);
+  register(3);
+  layout(0);
+
+  const midi = new LiveMidiInput({
+    onMessage(m) {
+      if (m.kind === "cc") {
+        if (m.controller === 120 || m.controller === 123) stopAll();
+      } else {
+        const id = "m" + m.channel + "/" + m.key;
+        hold(id, m.kind === "noteon" ? m.key : undefined, m.velocity / 127);
+      }
+    },
+    onState(s) {
+      connected = s.status !== "disconnected" && s.status !== "error";
+      button("liveMidi").setAttribute("aria-pressed", String(connected));
+      get("midiState").textContent = s.status === "disconnected" ? "" : s.message;
+    },
+    onReset: stopAll,
+  });
+  button("liveMidi").hidden = !navigator.requestMIDIAccess;
+  button("liveMidi").onclick = () => {
+    unlock();
+    if (connected) midi.disconnect();
+    else void midi.connect();
+  };
+  get("liveEnergy").textContent = "0 µJ";
+  get("liveWood").textContent =
+    (take.wood.startsWith("gold")
+      ? "14K gold"
+      : take.wood.startsWith("cedar")
+        ? "Red cedar"
+        : "Sitka spruce") + (take.card.stagger_m ? " · Lower front" : " · Level quills");
+  panel.hidden = false;
+  status.textContent = "Preparing strings…";
+  const fail = (error: unknown) => {
+    if (abort.signal.aborted) return;
+    status.textContent =
+      error instanceof Error ? error.message : "Audio interrupted. Reopen live play to try again.";
+    console.error(error);
+  };
+  resources ??= load(context).catch((e) => {
+    resources = undefined;
+    throw e;
+  });
+  void resources
+    .then(({ module, data }) => {
+      if (abort.signal.aborted) return;
+      const [start, count] = offsets[take.wood]!;
+      const ports = new Float32Array(data, 4 * start, count);
+      const card = take.card;
+      const geometry = new Float64Array(
+        take.wires.flatMap((w) => {
+          const { mu, ei } = w;
+          return [
+            w.length,
+            mu,
+            ei,
+            w.tension,
+            w.pluck,
+            w.diameter,
+            w.overlap,
+            w.lift,
+            w.clearance,
+            card.leaf_length_m,
+            card.leaf_width_m,
+            w.thickness,
+            card.leaf_e,
+          ];
+        }),
+      );
+      if (!geometry.every(Number.isFinite)) throw Error("This construction is missing live wire data.");
+      node = new AudioWorkletNode(context, "frankensim-plucked-manual", {
+        numberOfInputs: 0,
+        numberOfOutputs: 1,
+        outputChannelCount: [2],
+        processorOptions: { module, geometry, ports },
+      });
+      node.onprocessorerror = (e) => fail(new Error(e.message || "The audio processor stopped."));
+      node.port.onmessage = ({ data }) => {
+        if (abort.signal.aborted) return;
+        if (data.error) {
+          fail(new Error(data.error));
+          return;
+        }
+        if (data === "ready") {
+          status.textContent = "Live · 48 kHz";
+          return;
+        }
+        sounding = data.energy > 0;
+        const changed = field.some((n, i) => n !== data.field[i]);
+        field.set(data.field);
+        get("liveEnergy").textContent = Math.round(data.energy * 1e6) + " µJ";
+        if (changed) paint();
+      };
+      node.connect(context.destination);
+      for (const event of pending) node.port.postMessage(event);
+      pending.length = 0;
+    })
+    .catch(fail);
+  return {
+    field,
+    get sounding() {
+      return sounding;
+    },
+    exit() {
+      abort.abort();
+      midi.dispose();
+      node?.port.postMessage(null);
+      node?.disconnect();
+      keys.replaceChildren();
+      panel.hidden = true;
+    },
+  };
+}

@@ -264,9 +264,12 @@ async function makeConcert(takes, source, destination, files, code) {
     const z=atob(document.getElementById("music-app").textContent);
     const a=new Uint8Array(z.length);
     for(let i=0;i<a.length;i++)a[i]=z.charCodeAt(i);
-    const code=await new Response(new Blob([a]).stream().pipeThrough(new DecompressionStream("gzip"))).blob();
-    const url=URL.createObjectURL(new Blob([code],{type:"text/javascript"}));
-    try{await import(url)} finally{URL.revokeObjectURL(url)}
+    // Give import.meta.url a file base. A blob URL cannot resolve the
+    // studio's relative asset names, even though concert mode never fetches them.
+    const app=document.createElement("script");
+    app.type="module";
+    app.textContent=await new Response(new Blob([a]).stream().pipeThrough(new DecompressionStream("gzip"))).text();
+    document.body.append(app);
     </script>`;
   await writeFile(
     join(destination, "Scarlatti K208.html"),

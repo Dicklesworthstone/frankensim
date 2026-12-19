@@ -1625,3 +1625,108 @@ body[data-concert] .heading::after {
     font-size: 10px;
   }
 }
+
+#liveSwitch {
+  background: var(--gold);
+  border: 1px solid #ffe4ad;
+  color: #2a1b0c;
+  font-weight: 700;
+}
+#liveSwitch:hover { background: #ffdb9b; }
+body:not(.playing-live) :is(#liveHeading, #liveNotes, #liveEnergy),
+.playing-live :is(.piece, #about, #choices, #metals, #transport, #lower, #trail, #jumps,
+  #lessons, #desk aside, #pins, #caption, #observed, #quantity, #views button:not([data-view="case"], [data-view="keys"])) {
+  display: none !important;
+}
+.playing-live .bench { grid-template-columns: minmax(0,1fr); }
+.playing-live #stage { height: clamp(210px, 43svh, 550px); }
+.playing-live #views { display: flex; gap: 5px; }
+.playing-live #views button { flex: 1; }
+.playing-live #reading { max-width: 65%; }
+#liveHeading {
+  display: grid;
+  gap: 5px;
+  font: 12px var(--mono);
+  text-align: right;
+  color: var(--text);
+}
+#liveStatus { color: var(--teal); }
+#manual {
+  border-top: 1px solid var(--line);
+  background: linear-gradient(180deg, #18272a, #10191e);
+  padding: 0 clamp(8px, 2vw, 30px) 12px;
+}
+.liveTools, .liveTools > div, #liveGuide {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.liveTools { padding: 12px 0; }
+#octave { font: 15px var(--mono); min-width: 30px; text-align: center; }
+#manualKeys {
+  position: relative;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+  height: clamp(125px, 20svh, 215px);
+  border-block: 5px solid #925635;
+  box-shadow: 0 -2px #e2ae6a, 0 2px #b88c54, 0 5px 11px #0006;
+  background: #090d0f;
+}
+#manualKeys button {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  top: 0;
+  left: calc(var(--pos) * 100% / var(--count));
+  height: 100%;
+  width: calc(100% / var(--count));
+  padding: 0 0 7px;
+  border-radius: 0 0 5px 5px;
+  border: 1px solid #130f0d;
+  font: 12px var(--mono);
+  color: #634b32;
+  background: linear-gradient(100deg, #dbc296, #fff4d6 35%, #f4e6c3 88%, #cab18c);
+  box-shadow: inset 0 7px 12px #51381238, inset 0 -5px #a8855d;
+}
+#manualKeys .sharp {
+  transform: translateX(-50%);
+  z-index: 1;
+  width: calc(62% / var(--count));
+  height: 60%;
+  background: linear-gradient(94deg,#0e1214,#3b4140 17%,#171d20 75%,#080b0e);
+  box-shadow: inset 0 -5px #0b0e11, 2px 3px 3px #0f0b0799;
+  color: #ffdaa2;
+}
+#manualKeys kbd { display: block; font: 600 14px/1.6 var(--mono); }
+#manualKeys button[aria-pressed="true"] {
+  background: linear-gradient(#347974,#90f6d8);
+  color: #081d1a;
+  box-shadow: inset 0 6px 12px #0007, inset 0 -2px #286155;
+}
+#manualKeys .sharp[aria-pressed="true"] { background: linear-gradient(#975224,#ffcb7f); }
+#liveGuide, #manual details { font-size: 13px; color: var(--text); }
+#liveGuide { margin: 15px 0 7px; }
+#liveGuide b, #manual summary { color: var(--gold); }
+#manual details { border: 0; padding: 0; }
+#manual summary { font: inherit; cursor: pointer; }
+@media (max-width: 625px) {
+  nav { gap: 5px; }
+  nav a { font-size: 10px; }
+  header { flex-wrap: wrap; height: auto; min-height: 46px; padding-block: 4px; }
+  .brand { font-size: 14px; }
+  #liveSwitch { font-size: 11px; padding-inline: 8px; }
+  #liveHeading { font-size: 10px; }
+  .playing-live #stage { height: clamp(160px, 35svh, 290px); }
+  .liveTools button { padding: 6px; font-size: 11px; }
+  .liveTools > div { gap: 3px; }
+  #manualKeys button { font-size: 10px; }
+  #manualKeys kbd { display: none; }
+  #manualKeys .sharp { font-size: 9px; width: calc(71% / var(--count)); }
+  #liveGuide { font-size: 12px; }
+}

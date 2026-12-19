@@ -36,6 +36,7 @@
           >Scott Ross ↗</a
         >
         <button id="about">Study notes</button>
+        <button id="liveSwitch" hidden aria-pressed="false">Play live</button>
       </nav>
     </header>
     <main>
@@ -44,6 +45,10 @@
         <div class="piece">
           <div class="eyebrow">Domenico Scarlatti &nbsp; / &nbsp; K. 208</div>
           Sonata in A major <em>Adagio e cantabile</em>
+        </div>
+        <div id="liveHeading">
+          <span id="liveStatus" role="status"></span>
+          <span id="liveWood"></span>
         </div>
         <div id="choices">
           <label id="offset"
@@ -161,6 +166,7 @@
               <div id="renderer" role="status">Preparing the instrument…</div>
               <div id="reading">
                 <span id="observed">Two 8′ registers</span><b id="quantity">112 strings</b>
+                <span id="liveNotes"></span><b id="liveEnergy" title="Total energy in the strings"></b>
               </div>
               <div id="stagefoot">
                 <div id="zoom">
@@ -280,6 +286,31 @@
             </div>
           </aside>
         </div>
+        <section id="manual" hidden aria-label="Play the harpsichord">
+          <div class="liveTools">
+            <div role="group" aria-label="Octave">
+              <button id="octDown" aria-label="Octave down" title="Octave down (Z)">−</button>
+              <output id="octave"></output>
+              <button id="octUp" aria-label="Octave up" title="Octave up (X)">+</button>
+            </div>
+            <div role="group" aria-label="Registers for the next note">
+              <button data-ranks="1">Back 8′</button>
+              <button data-ranks="3">Both</button>
+              <button data-ranks="2">Front 8′</button>
+            </div>
+            <div><button id="liveMidi">MIDI</button><button id="damp" title="Release all keys (Esc)">Release all</button></div>
+          </div>
+          <div id="manualKeys" role="group" aria-label="Keyboard"></div>
+          <div id="liveGuide">
+            <span>Hold <b>A D G</b> for a chord. Change octave with <b>Z</b> and <b>X</b>, or slide across the keys.</span>
+            <span id="midiState"></span>
+          </div>
+          <details>
+            <summary>How live play works</summary>
+            <p>Each key lifts two quills. Try the back 8′ alone, then both together. Listen for the two releases and watch the energy in the strings fall when you lift your fingers. The register buttons affect the next pluck. Return to the score to change the soundboard or lower the front quill.</p>
+            <p>The browser computes each pluck and the motion of the strings in WebAssembly. The live model follows 128 soundboard modes in time and approximates higher modes at each string frequency. It simplifies the action and room and omits the cavity and lid. The score uses a more detailed offline simulation. Both use A4 = 440 Hz. MIDI spans C2 to G6.</p>
+          </details>
+        </section>
         <div id="jumps" aria-label="Jump to passage"></div>
       </section>
       <section id="lessons">
@@ -306,6 +337,8 @@
             <h2 id="listening"></h2>
             <p id="readingNote"></p>
             <div><button id="readOne">▶ First time</button> <button id="readTwo">▶ Repeat</button></div>
+            <p>Scott Ross &nbsp; <a id="rossFirst" target="_blank" rel="noopener"></a> &nbsp;·&nbsp;
+              <a id="rossRepeat" target="_blank" rel="noopener"></a></p>
           </div>
           <div class="rolls">
             <canvas id="firstRoll" aria-label="First pass, time in seconds"></canvas>
@@ -386,9 +419,10 @@
             Listen beside
             <a href="https://www.youtube.com/watch?v=4sKVbZTb6oI" target="_blank" rel="noopener"
               >Scott Ross’s K. 208 ↗</a
-            >. Ross’s phrasing guided the pulse and the waits at cadences. All the sound here comes from a
-            physical simulation. The rests between notes, the spreading of chords and the rubato in the
-            repeats are an independent reading of the score.
+            >. We listened for the start of each bass roll, the melody above it and the changing pace of
+            each trill. In the two readings above, the links open the recording just before each passage.
+            The simulated player follows our interpretation of those gestures at A440. All the sound here
+            comes from the instrument model.
           </p>
           <button id="method">Open the model and sources</button>
         </details>

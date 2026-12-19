@@ -1,0 +1,22 @@
+[package]
+name = "fs-pluck-live"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Interactive two-register plucked strings and condensed bridge ports"
+
+[package.metadata.frankensim]
+layer = "L3"
+
+[workspace]
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+opt-level = 3
+panic = "abort"
+strip = true
+
+[lints.rust]
+unsafe_code = "deny"
