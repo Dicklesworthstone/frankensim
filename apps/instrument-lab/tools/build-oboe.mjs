@@ -2,7 +2,7 @@
 import { build } from "vite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
@@ -16,7 +16,7 @@ assert(data.format === 2 && data.studies.length === 2);
 assert.deepEqual(data.takes.map((t) => t.gas), ["breath", "dry"]);
 const sources = new Map();
 const extra = process.argv.slice(4);
-assert([0, 2, 3].includes(extra.length), "Supply both metal cuts or neither, then optionally the second player");
+assert([0, 2, 3, 4].includes(extra.length), "Supply both metal cuts or neither, then optionally Cantabile and Soaked reed");
 for (const [i, path] of extra.slice(0, 2).entries()) {
   const dir = resolve(path, "pages");
   const metal = JSON.parse(readFileSync(resolve(dir, "index.json")));
@@ -46,12 +46,35 @@ if (extra[2]) {
   data.takes.push(take);
   sources.set(take, dir);
 }
+if (extra[3]) {
+  const dir = resolve(extra[3], "pages");
+  const trial = JSON.parse(readFileSync(resolve(dir, "index.json")));
+  for (const field of ["format", "seconds", "rate", "fs", "rooms", "step", "dances", "score"])
+    assert.deepEqual(trial[field], data[field], "Mismatched reed study " + field);
+  // Only articulation may change on the common score clock. The cutaway
+  // needs its own inlet, but the socket, body and all outlets must match.
+  assert.equal(trial.notes.length, data.notes.length);
+  trial.notes.forEach((n, i) => {
+    assert.deepEqual(n.slice(0, 5), data.notes[i].slice(0, 5));
+    assert.equal(typeof n[5], "boolean");
+  });
+  assert.deepEqual(trial.geometry.holes, data.geometry.holes);
+  assert.equal(trial.geometry.bore.length, 31);
+  assert.deepEqual(trial.geometry.bore.slice(17), data.geometry.bore.slice(3));
+  assert.equal(trial.takes.length, 1);
+  const [take] = trial.takes;
+  assert.equal(take.gas, "soaked");
+  take.bore = trial.geometry.bore;
+  take.joined = trial.notes.map((n) => n[5]);
+  data.takes.push(take);
+  sources.set(take, dir);
+}
 mkdirSync(outDir);
 const digest = (bytes) => createHash("sha256").update(bytes).digest("hex");
 const stored = new Set();
 // Rebuilding the studio around the same performances should not duplicate
-// gigabytes of immutable pages. Only link byte-identical content on the
-// same filesystem. New outputs are always created exclusively.
+// gigabytes of immutable pages. Only link byte-identical content. An
+// explicitly linked cross-volume studio depends on its immutable source.
 const reuse = process.env.OBOE_REUSE;
 function save(bytes) {
   const hash = digest(bytes);
@@ -60,7 +83,8 @@ function save(bytes) {
     const prev = reuse && resolve(reuse, hash + ".bin");
     if (prev && existsSync(prev)) {
       assert(readFileSync(prev).equals(bytes), "Damaged prior page " + hash);
-      linkSync(prev, dest);
+      if (process.env.OBOE_REUSE_LINKS === "1") symlinkSync(prev, dest);
+      else linkSync(prev, dest);
     } else writeFileSync(dest, bytes, { flag: "wx" });
     stored.add(hash);
   }

@@ -335,7 +335,8 @@ const marks: Record<string,string> = {
   tr:"Trill mark", prall:"Upper mordent", fermata:"Fermata",
 };
 
-export function createScore(host: HTMLElement, notes: readonly Note[], seek: (seconds:number)=>void) {
+export function createScore(host: HTMLElement, notes: readonly Note[], seek: (seconds:number)=>void,
+  joined: (i:number)=>boolean|undefined) {
   const systems=engrave(notes);
   const strip=document.createElement("div");
   strip.className="oboe-score";
@@ -407,7 +408,7 @@ export function createScore(host: HTMLElement, notes: readonly Note[], seek: (se
     set(where,barName(n[3])+(n[3] ? "  ·  Beat "+beat : ""));
     set(pitch,active ? h.pitch : opening ? "Rest" : frame<h.from ? "Ready" : !next ? "Release" : next.breath ? "Breath" : "Rest");
     pitch.classList.toggle("note-name", active);
-    const stroke=h.tie ? "Tied" : h.slur ? "Printed slur" : n[5] ? "Joined" : "Tongued";
+    const stroke=h.tie ? "Tied" : h.slur ? "Printed slur" : (joined(h.index) ?? n[5]) ? "Joined" : "Tongued";
     set(detail,active ? rhythm[h.duration]+"  ·  "+stroke : opening ? "16th" : "");
     set(sign,active ? dance===1 && n[3]===20 ? "Second ending" : marks[h.ornament] ?? "" : "");
     const valueHint=target && width>365 ? rhythm[target.duration]+"  ·  " : "";

@@ -242,7 +242,7 @@ def mark(dance, position, column):
     return knots[-1][column]
 
 
-def schedule():
+def schedule(soaked=False):
     with SCORE.open() as data:
         score = list(csv.DictReader((s for s in data if not s.startswith("#")), delimiter="\t"))
     assert len(score) == 2117
@@ -317,6 +317,9 @@ def schedule():
             )
             if (midi <= 65 and prior > 65) or (j == 2 and 64 <= midi <= 67 and prior != midi):
                 joined = False
+            if soaked and prior == 64 and midi == 65 and not breath:
+                # Carry the lower mode through the E–F turn without a tongue stop.
+                joined = True
             t = round(cursor * RATE)
             cursor += length
             notes.append([t, round(cursor * RATE) - t, midi, bar, j, bool(joined)])
@@ -363,13 +366,44 @@ def unloaded_compliance():
     return 1e6 * float(gap["value"]) / float(pressure["value"])
 
 
-def gestures(notes, seconds, cantabile=False):
+def soaked_stiffness_ratio():
+    """Static change felt by the player at the same lip position."""
+    blade = ROOT / "data/instruments/geometry/oboe-conservatoire-loree-authored-v1/reed-blade-derivation.tsv"
+    stock = ROOT / "data/matdb/seed-v1/cane-arundo-wetdry-obataya-jws1999/properties.tsv"
+    with blade.open() as source:
+        next(source)
+        values = {r["parameter"]: r for r in csv.DictReader(source, delimiter="\t")}
+    with stock.open() as source:
+        [wet] = [r for r in csv.reader(source, delimiter="\t") if r[:2] == ["scalar", "e-l-untreated-wet"]]
+    assert wet[5] == values["E_L_wet"]["unit"] == "Pa"
+    bend, arch = [float(values[key]["value"]) for key in ("k_bend_single", "k_shell_single")]
+    return (bend * float(wet[4]) / float(values["E_L_wet"]["value"]) + arch) / (bend + arch)
+
+
+def gestures(notes, seconds, cantabile=False, soaked=False):
     result = []
     clock = 0
     track = list(events(notes))
+    cantabile = cantabile or soaked
+    stiffness = soaked_stiffness_ratio() if soaked else 1
+    compliance = unloaded_compliance() / stiffness if soaked else 0
+    # Open-pad masks and the fraction of static closure the player aims
+    # to use. The vibrating gap is still solved, including contact.
+    low = {
+        64: (7667712, 0.43),
+        65: (7634944, 0.46),
+        67: (7696384, 0.43),
+        68: (7698432, 0.445),
+        69: (7697408, 0.46),
+        71: (7697536, 0.44),
+        72: (7697600, 0.44),
+    } if soaked else {}
     opening_per_pa = unloaded_compliance() / 0.46 if cantabile else 0
     shading = {63: " 17 0.61", 64: " 16 0.586"}
-    if not cantabile:
+    if soaked:
+        # Leave the bell vent open and shade hole 17 only after E speaks.
+        shading[64] = " 16 0.70"
+    elif not cantabile:
         shading.update({62: " 18 0.55", 70: " 8 0.53"})
 
     def until(t, k, p, g, u, f, shade=""):
@@ -408,7 +442,47 @@ def gestures(notes, seconds, cantabile=False):
         arc = mark(j, b, 2) - 0.5
         power = 1 + 0.20 * arc
         gap = 296 if cantabile and m == 62 else g * (1 + 0.13 * arc)
-        return k, p * power, gap, z
+        p *= power
+        if soaked:
+            if m < 75:
+                p *= stiffness
+            if m == 73:
+                # Open the side G sharp key under the C sharp fingering.
+                k |= 1 << 11
+            if m == 76:
+                # Vent E through the low C sharp key as well. This gives
+                # the upper voice room to carry over the bass in a slur.
+                k |= 1 << 19
+                p *= 0.98
+                z += 0.06
+            if 77 <= m <= 84:
+                p *= 1.03
+                gap *= 0.98
+                z += 0.10
+            if m == 84:
+                # Use the second octave C fingering with the side
+                # G sharp key open, instead of venting through hole 6.
+                k = 7699649
+            if m == 93:
+                # Fork high A on the B fingering. Open the C vent (7)
+                # with the lower octave vent (3) to break the low mode,
+                # and vent the lower joint through low C sharp as on E.
+                k, gap = 7693508 | (1 << 19), 171
+            if m in low:
+                k, fraction = low[m]
+                if m == 69:
+                    # Fork the low A with hole 17 closed.
+                    k &= ~(1 << 16)
+                if m == 67 and track[i][1] >= 0.4 * RATE:
+                    # Hold the low B key down on sustained Gs. The short
+                    # figures use the straight fingering and a firmer lip.
+                    k &= ~(1 << 20)
+                if m == 68:
+                    p = 6200
+                if m in (71, 72):
+                    p = min(p, 5400 if m == 71 else 5200)
+                gap, z = compliance * p / fraction, 0
+        return k, p, gap, z
 
     def lead(i):
         t, _, m, _, _, joined = track[i]
@@ -422,24 +496,159 @@ def gestures(notes, seconds, cantabile=False):
         # On A, B-flat and sustained C the old lip motion excited competing
         # registers. The player aims for 46% of static closure under the
         # applied wind. No feedback from the sounding note.
-        yield_lips = cantabile and (m in (69, 70) or (m == 72 and span > 0.4))
+        yield_lips = cantabile and m not in low and (m in (69, 70) or (m == 72 and span > 0.4))
         if yield_lips:
             g, z = opening_per_pa * round(p), 0
         end = t + d
         rest = i + 1 == len(track) or track[i + 1][0] > end
+        rising = soaked and not rest and track[i + 1][2] - m >= 4
         stop = end if rest else end - lead(i + 1)
         lead_frames = lead(i)
         touch = 0.70 if lead_frames == 6000 or m <= 65 else 0.44 if j in (2, 4) else 0.22
         if m in (65, 67) and j == 2:
             touch = 0.70
+        if soaked and m == 68:
+            touch = 0.22
+        short_sharp = soaked and m == 66 and span < 0.5
+        if short_sharp:
+            touch = 0.70
         fermata = cantabile and m == 93
         if fermata:
-            touch, z = 0.34, 2.10
+            touch, z = 0.34, 2.23 if soaked else 2.10
+
+        attack_pressure = 0
+
+        def deliver(frame, pressure, height, support, tongue, shade=""):
+            nonlocal attack_pressure
+            if soaked and m == 88:
+                # Advance the lip clamp on high E and keep enough wind
+                # for the leap. The existing breath release still applies.
+                pressure *= 1.10
+                height *= 0.96
+                support += 0.30
+            elif soaked and pressure and m <= 84:
+                # Breath continues across fingers. The jaw follows a
+                # little later. Let the long notes develop on their own
+                # breath without a fresh accent at every pulse.
+                sec = clock / RATE
+                phase = math.tau * (5.1 * sec + 0.22 * math.sin(sec * 3))
+                swell = 0.018 * math.sin(math.tau * (sec * 0.36 - 0.15 * math.cos(sec * 0.75)))
+                depth = max(0, min(1, ((clock - t) / RATE - 0.25) / 0.45))
+                if m not in (65, 69, 71, 72):
+                    depth = 0
+                if m == 69:
+                    # Use one breath pulse on A. The jaw follows that same
+                    # pulse, with a smaller, slightly later movement. A
+                    # second note-local oscillation can repeatedly throw
+                    # the blades into and out of beating on sustained As.
+                    pulse = (0.009 + 0.009 * depth) * math.sin(phase)
+                    # On a held A, gradually roll the lip forward on
+                    # the stronger part of that pulse, easing off before
+                    # the next attack or breath.
+                    roll = max(0, min(1, (clock - t) / (0.55 * RATE), (end - clock) / (0.34 * RATE)))
+                    roll *= math.sin(phase)
+                    support = max(0, support + 0.02 + 0.07 * roll)
+                    pressure *= (1 + swell + pulse) * (1 + 0.03 * roll)
+                    height *= (1 + swell + 0.75 * pulse - 0.003 * depth * math.cos(phase)) * (1 + 0.014 * roll)
+                else:
+                    pressure *= 1 + swell + (0.024 + 0.022 * depth) * math.sin(phase)
+                    height *= 1 + swell + (0.009 + 0.036 * depth) * math.sin(phase + 0.35)
+                if m in (69, 71, 72):
+                    pressure *= 1.06
+                    if m == 69:
+                        height *= 1.015
+                    else:
+                        support += 0.06
+                if m == 67:
+                    if span < 0.4:
+                        pressure *= 1.09
+                        support += 0.05
+                    else:
+                        # Keep the two resonances locked as the breath
+                        # eases. A wider slit permits a beating G here.
+                        pressure *= 1.03
+                        height *= 0.97
+                if m == 68:
+                    # Ease wind and jaw together once G sharp speaks.
+                    age = min(1, max(0, (clock - t + lead_frames) / (0.060 * RATE)))
+                    release = 1 - 0.08 * age**2 * (3 - 2 * age)
+                    pressure *= 1.045 * release
+                    height *= 0.97 * release
+            if soaked and pressure:
+                if m == 63:
+                    # Leave the blades further apart on low E flat.
+                    pressure *= 1.10
+                    height *= 1.05
+                    support += 0.03
+                elif m == 66:
+                    # Short F sharps overblow with the same breath and
+                    # lip aperture needed to sustain a long slur.
+                    pressure *= 1.14 * (0.97 if short_sharp else 1)
+                    height *= 0.96 * (1.02 if short_sharp else 1)
+                    support += 0.13
+                elif m == 73:
+                    pressure *= 1.07
+                    # Carry the quarter-note C sharps over the bass in
+                    # the Bourrée. Pinching instead can extinguish the
+                    # note before the player takes the next breath.
+                    if j == 4 and span >= 0.25:
+                        pressure *= 1.04
+                    support += 0.095
+                elif m == 74:
+                    # Hold the breath through the half-hole change. This
+                    # helps D speak after a slurred E or a leap from G.
+                    pressure *= 1.05
+                elif m == 82:
+                    # Carry the short B flat over the descending leap.
+                    pressure *= 1.13
+                    height *= 0.92
+                    support += 0.08
+                elif m == 83 and i and track[i - 1][2] <= 74:
+                    # A short B after a low note needs a narrower gap
+                    # while the air column is changing register.
+                    pressure *= 1.08
+                    height *= 0.93
+                    support += 0.04
+                elif m == 84 and (not i or track[i - 1][2] > 74):
+                    pressure *= 0.97
+                    height *= 1.02
+                    support -= 0.045
+                elif m == 85:
+                    pressure *= 1.08
+                    height *= 0.95
+                    support += 0.58
+                elif m == 86:
+                    pressure *= 1.10
+                    support += 0.18
+                elif m == 87:
+                    # The high D sharp can start on the lower C resonance
+                    # after the leap. Roll the lip forward as on high E
+                    # and sustain the wind through the change of register.
+                    pressure *= 1.08
+                    height *= 0.96
+                    support += 0.62
+                if j == 2 and b in (53, 54) and m in (79, 84):
+                    # Keep the upper voice singing over the detached bass.
+                    # As the wind eases before the leap down, close the jaw
+                    # by half the fractional fall from the attack pressure.
+                    # Use the command only, never the measured pressure.
+                    if not attack_pressure:
+                        attack_pressure = pressure
+                    height *= 1 - 0.5 * max(0, 1 - pressure / attack_pressure)
+                if rising:
+                    # Prepare lip support over the last 50 ms of a leap.
+                    # The fingers still move on their own clock. The lip
+                    # actuator limits the actual speed of the change.
+                    remaining = (end - clock) / RATE
+                    advance = max(0, 1 - remaining / 0.050)
+                    support += 1.3 * advance * max(0, other[3] - support)
+            until(frame, k, pressure, height, support, tongue, shade)
+
         if t - lead_frames > clock:
             until(t - lead_frames, k, 0, g, z, 0)
-        until(t, k, p, g, z, 0 if join else touch)
-        # Shape a pressure arch across the sustain and let vibrato grow from it.
         other = position(i + 1) if not rest else None
+        deliver(t, p, g, z, 0 if join else touch)
+        # Shape a pressure arch across the sustain and let vibrato grow from it.
         singing = cantabile and j in (1, 3) and span > 0.4 and m in (69, 76, 88, 93)
         prepare_leap = cantabile and m == 88 and not rest and track[i + 1][2] == 93
         support = z
@@ -477,7 +686,11 @@ def gestures(notes, seconds, cantabile=False):
                     target *= 1 - 0.011 * pulse
             # On a long tone the lips move with the wind. Return to the
             # note's load at each zero crossing without accumulating a drift.
-            if singing:
+            if soaked and m == 69:
+                # Keep only the phrase and the release here. The vibrato
+                # lives on the continuous player clock in deliver().
+                target = p * (1 + 0.018 * math.cos(math.pi * v))
+            elif singing:
                 # The lips yield slightly as the breath rises. Opening and
                 # support are separately slew-limited in the native voice.
                 depth = 1 if m >= 88 else 0.55
@@ -490,13 +703,36 @@ def gestures(notes, seconds, cantabile=False):
                     z = max(0, min(2.5, support + 0.12 * depth * pulse))
                 target *= 1 + 0.035 * depth * pulse
                 opening *= 1 - 0.05 * depth * pulse
+            if m in low:
+                fraction = low[m][1]
+                if m == 68:
+                    # Start with a supported entrance and let the wind
+                    # subside as the lips give way on a held G sharp.
+                    relax = max(0, min(1, ((f - t) / RATE - 0.15) / 0.18))
+                    target = p - 710 * relax
+                    fraction += 0.015 * relax
+                elif m in (71, 72):
+                    target = min(target, 5400 if m == 71 else 5200)
             if rest:
                 target *= min(1, (end - f) / min(0.31 * RATE, d * 0.4))
             else:
                 dp = 0 if j == 3 and m == 65 and span > 0.43 else other[1] - target
                 ahead = max(0.024, abs(dp) / (29000 if dp < 0 else 79000))
+                if rising and dp > 0:
+                    # Anticipating the whole rise under the low fingering
+                    # drives the blades into contact before the key moves.
+                    dp *= 0.5
                 target += dp * max(0, 1 - (end - f) / (RATE * ahead))
-            if yield_lips:
+            if m in low:
+                # Stop following the wind as the player takes a breath.
+                opening = compliance * max(target, 0.70 * p) / fraction
+                z = 0
+                if m == 65:
+                    z = 0.04 * (1 + 0.5 * pulse)
+                    opening *= 1 - 0.55 * z
+                elif m in (71, 72) and span > 0.4:
+                    opening *= 1 - 0.018 * pulse
+            elif yield_lips:
                 # Yield with the breath pulse, but stop closing the jaw
                 # when the air falls away at the end of the phrase.
                 opening = opening_per_pa * round(max(target, 0.85 * p))
@@ -515,8 +751,9 @@ def gestures(notes, seconds, cantabile=False):
                 tongue = touch if elapsed < 0.16 else 0
                 envelope = min(elapsed / 0.75, 1, (span - elapsed) / 0.5)
                 roll = math.sin(math.tau * (4.6 + 0.21 * elapsed) * elapsed) * envelope
-                z = 2.1 + 0.37 * roll
-                opening = FINGER[m][2] * (1 + 0.09 * roll)
+                lip_roll = 0.44 * roll if soaked else roll
+                z = support + 0.37 * lip_roll
+                opening = (g if soaked else FINGER[m][2]) * (1 + 0.09 * lip_roll)
                 target = min(12000, target * (0.96 + 0.08 * roll))
                 target *= 1 - 0.25 * max(0, min(1, (elapsed - 1.675) / 0.5))
             # Sound the low notes with the key clear, then shade the open
@@ -524,21 +761,22 @@ def gestures(notes, seconds, cantabile=False):
             shade = ""
             if f - t > RATE * (0.021 if m == 64 and join else 0.075 if m == 64 else 0.045):
                 shade = shading.get(m, "")
-                if m == 71 and join:
+                if m == 71 and join and not soaked:
                     shade = " 7 0.75"
-            until(min(stop, f + 240), k, target, opening, z, tongue, shade)
+            deliver(min(stop, f + 240), target, opening, z, tongue, shade)
     until(seconds * RATE, k, 0, g, z, 0)
     return "".join(result).encode()
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] != "--cantabile"):
-        sys.exit("usage: oboe.py NEW_FOLDER [--cantabile]")
+    if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in ("--cantabile", "--soaked")):
+        sys.exit("usage: oboe.py NEW_FOLDER [--cantabile|--soaked]")
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=False)
-    notes, dances, seconds = schedule()
+    soaked = sys.argv[-1] == "--soaked"
+    notes, dances, seconds = schedule(soaked=soaked)
     assert len(list(events(notes))) == 2109 + 2 * 8 + 3 * 2
-    controls = gestures(notes, seconds, cantabile=len(sys.argv) == 3)
+    controls = gestures(notes, seconds, cantabile=len(sys.argv) == 3, soaked=soaked)
     (folder / "gestures").write_bytes(controls)
     (folder / "score.json").write_text(
         json.dumps(

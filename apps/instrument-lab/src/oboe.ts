@@ -23,7 +23,7 @@ import {
 } from "./oboeLab";
 
 type Note = [number, number, number, number, number, boolean];
-type Take = { gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string };
+type Take = { gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string; bore?: number[][]; joined?: boolean[] };
 type Index = {
   rate: number;
   fs: number;
@@ -108,9 +108,10 @@ const labels: Record<string, [string, string]> = {
 };
 
 const hasCantabile = takes[4]?.player === "cantabile";
+const hasSoaked = takes[5]?.gas === "soaked";
 let comparing = false;
 let study = false,
-  gas = hasCantabile ? 4 : 0,
+  gas = hasSoaked ? 5 : hasCantabile ? 4 : 0,
   trial = 0,
   room = hasCantabile ? 0 : 4,
   seconds = recital.seconds;
@@ -157,7 +158,7 @@ function barIndex(time: number) {
   while (i + 1 < bars.length && bars[i + 1]!.start <= time + 0.000001) i++;
   return i;
 }
-const score = createScore(el("score"), notes, (t) => void start(t, true));
+const score = createScore(el("score"), notes, (t) => void start(t, true), (i) => take().joined?.[i]);
 const bench = createBench(geometry.holes, geometry.bore.at(-1)![0]!, (k) => {
   if (view === "player") choose(k === 23 ? "instrument" : "keys");
   pin = pin === k ? -1 : k;
@@ -869,6 +870,18 @@ function init() {
       };
     });
     el<HTMLSelectElement>("nativeTake").add(new Option("Wet cane · Cantabile"));
+    if (hasSoaked) {
+      document.querySelector<HTMLButtonElement>('[data-gas="5"]')!.hidden = false;
+      document.querySelector<HTMLButtonElement>('[data-phrase="5"]')!.hidden = false;
+      el("soakedGuide").hidden = false;
+      const cadence = notes.filter(([, , note, , dance]) => note === 69 && dance === 3).at(-1)!;
+      el("heldA").onclick = () => {
+        comparing = false;
+        buttons("span")[0]!.click();
+        playPassage(cadence[0] / rate, "player", "tone", 5);
+      };
+      el<HTMLSelectElement>("nativeTake").add(new Option("Soaked reed"));
+    }
   }
   if (takes.every((take) => take.tip)) {
     tipStudy(takes.map((take) => take.tip!), unpack, () => {
@@ -885,14 +898,23 @@ function init() {
   const metal = el("material");
   metal.hidden = !recital.alloy;
   el("goldMethod").hidden = !recital.alloy;
+  // The experiment always uses the original warm player's controls,
+  // including when it was opened from another reed or performance.
+  // Keep that control distinct from the take to restore on exit.
+  let beforeGold = gas;
   function material(index:number, show:boolean) {
     const at = now(), run = running();
+    if (show && !comparing) {
+      beforeGold = gas;
+      const source = document.querySelector<HTMLButtonElement>(`[data-gas="${gas}"]`)!;
+      el("leaveGold").textContent = "Return to " + source.textContent;
+    }
     comparing = show;
     alternate(false,index,at,run,"keep");
   }
-  metal.onclick = () => material(comparing ? 0 : 2, !comparing);
+  metal.onclick = () => material(comparing ? beforeGold : 2, !comparing);
   specimens.forEach((b)=>b.onclick=()=>material(Number(b.dataset.cut),true));
-  el("leaveGold").onclick=()=>material(0,false);
+  el("leaveGold").onclick=()=>material(beforeGold,false);
   el("listenGold").onclick=()=>{
     setRepeat(false);
     choose("reed");
@@ -1335,7 +1357,7 @@ function init() {
   choose(view);
 }
 init();
-createOboeStage(canvas, { ...geometry, foil: recital.alloy })
+createOboeStage(canvas, { ...geometry, foil: recital.alloy, soaked: takes[5]?.bore })
   .then(async (result) => {
     stage = result;
     if (!running() && !inspecting) await start(position, false);

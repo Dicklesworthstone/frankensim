@@ -31,6 +31,7 @@
     <div id="gas" class="swap" role="group" aria-label="Instrument and air">
       <button data-gas="0" aria-pressed="true">Warm breath</button>
       <button data-gas="4" title="Same wet cane, with coordinated lip and breath gestures" aria-pressed="false" hidden>Cantabile</button>
+      <button data-gas="5" title="Compare a measured channel and soaked cane with a new player" aria-pressed="false" hidden>Soaked reed</button>
       <button data-gas="1" aria-pressed="false">Dry air</button>
     </div>
     <button id="material" aria-pressed="false" aria-controls="atelier" title="What if the whole oboe were made of 14K gold?" hidden>14K gold oboe</button>
@@ -207,10 +208,17 @@
     <p>Play a passage here, then hear Jihyun Park play it. Each performance has its own pulse. Choose Inspect to pause on a detail inside that phrase. Use the slider or the arrow keys to move one frame at a time.</p>
     <div id="lineGuide" hidden>
       <h3>Can you steady the first A?</h3>
-      <p>Try both openings of the Sarabande. The A starts at 309.27 s. When the sound dips, does the breath dip too? Compare the top trace with power entering the bore in the middle and sound at your seat below. Both players start the A on wet cane with the same keys open. In Cantabile the lips yield as breath pressure rises.</p>
+      <p>Compare Warm breath with Cantabile at the start of the Sarabande. The A starts at 309.27 s. When the sound dips, does the breath dip too? Compare the top trace with power entering the bore in the middle and sound at your seat below. Both players start the A on wet cane with the same keys open. In Cantabile the lips yield as breath pressure rises.</p>
       <div class="swap" role="group" aria-label="Replay the Sarabande opening">
         <button data-phrase="0">▶ Warm breath</button>
         <button data-phrase="4">▶ Cantabile</button>
+        <button data-phrase="5" hidden>▶ Soaked reed</button>
+      </div>
+      <div id="soakedGuide" hidden>
+        <p>Try Soaked reed on the same A. In Keys, watch hole 17 open as the A rises to B. In Cutaway, follow the channel to a narrowing 28 mm from the tip. Its shape comes from a cast. The model accounts for friction along the flattened walls and uses soaked cane strips to estimate blade stiffness and mass.</p>
+        <h3>One note, one breath</h3>
+        <p>Stay with the last A of the Sarabande. Watch the player roll the lip forward on each pulse of breath. The fingers stay put. Compare the lip movement above with the power entering the bore and the sound at the microphone below. Switch to Cantabile to hear the earlier gesture.</p>
+        <button id="heldA">▶ Hear the sustained A</button>
       </div>
     </div>
     <div id="passages"></div>
@@ -231,7 +239,7 @@
     </details>
     <details><summary>How does the player shape the phrase?</summary>
       <p>Try Player at the last bar of the Allemande. The four curves are instructions to an oboist model. Actual breath pressure and the unloaded opening follow them at limited rates. The white markers show where the simulated breath, lip setting and support have reached at the displayed instant. The tongue presses on the blades before an attack. Zoom to 200 ms to see why a slur needs no fresh tongue stroke.</p>
-      <p>Support 0 and 1 are the softer and firmer loads on the reed card. Above 1, each additional unit advances an estimated clamp by a millimetre along the cane. This shortens the vibrating blade. Its mass and area fall and its stiffness rises. The high A takes 1.25 mm of additional travel.</p>
+      <p>Support 0 and 1 are the softer and firmer loads on the reed card. Above 1, each additional unit advances an estimated clamp by a millimetre along the cane. This shortens the vibrating blade. Its mass and area fall and its stiffness rises. Watch the support trace on the high A at the end of the Allemande. The clamp moves as the player rolls the lips.</p>
       <p>Choose Cycle and Inspect. The top curve follows opening against the force of the air. On a gold segment, force and motion have the same sign and the air drives the blade. On a teal segment, the blade gives energy back. The second curve shows how the jet can slow even as pressure rises, because the aperture is closing.</p>
     </details>
     <details><summary>Why can one fingering give two notes?</summary>

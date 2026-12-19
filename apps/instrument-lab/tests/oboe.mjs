@@ -1,11 +1,11 @@
-// Usage: node tests/oboe.mjs SITE_DIR TAKE_DIR CHROMIUM_OR_WEBKIT NEW_SCREENSHOT_PREFIX [GOLD_DIR FOIL_DIR [CANTABILE_DIR]]
+// Usage: node tests/oboe.mjs SITE_DIR TAKE_DIR CHROMIUM_OR_WEBKIT NEW_SCREENSHOT_PREFIX [GOLD_DIR FOIL_DIR [CANTABILE_DIR [SOAKED_DIR]]]
 // Set PLAYWRIGHT_MODULE to the installed Playwright entry point if needed.
 import assert from "node:assert/strict";
 import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { resolve, extname } from "node:path";
 import { gunzipSync } from "node:zlib";
-const [, , root, folder, engine, prefix, gold, foil, line] = process.argv;
+const [, , root, folder, engine, prefix, gold, foil, line, soaked] = process.argv;
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const index = JSON.parse(readFileSync(resolve(folder, "pages/index.json")));
 const block = (hash) => gunzipSync(readFileSync(resolve(folder, "pages", hash + ".bin")));
@@ -66,9 +66,11 @@ try {
       });
       this.disconnect();
       if (!window.tap) {
-        const tap = (window.tap = ctx.createScriptProcessor(2048, 2, 1));
+        // Give the test's main-thread recorder time to copy each buffer
+        // even while the 3D view is uploading geometry.
+        const tap = (window.tap = ctx.createScriptProcessor(16384, 2, 1));
         tap.onaudioprocess = (event) => {
-          if (!window.captured && window.rendered.length < 100)
+          if (window.rendered.length < 5)
             window.rendered.push(event.inputBuffer.getChannelData(0).slice());
           event.outputBuffer.getChannelData(0).fill(0);
         };
@@ -86,7 +88,7 @@ try {
   };
   await snap("initial");
   if (line) {
-    assert.equal(await page.getAttribute('[data-gas="4"]', "aria-pressed"), "true");
+    assert.equal(await page.getAttribute(soaked ? '[data-gas="5"]' : '[data-gas="4"]', "aria-pressed"), "true");
     assert.equal(await page.locator("#room").evaluate((select) => select.selectedIndex), 0);
   }
   await page.click("#tags");
@@ -102,42 +104,48 @@ try {
   console.log(engine, await page.textContent("#renderer"));
   await page.click("#play");
   await page.waitForFunction(
-    () => window.buffers.length >= 2 && parseFloat(document.querySelector("#stamp").textContent) > 1.5,
+    () => window.buffers.length >= 2 && rendered.length === 5 &&
+      parseFloat(document.querySelector("#stamp").textContent) > 1.5,
   );
   const [a, b] = await page.evaluate(() => buffers.map((x) => x.args));
   assert(Math.abs(b[0] - a[0] - 4) < 1e-6);
+  if (line) await page.click("#play");
   const hash = index.takes[0].pages[0];
   const raw = block(hash);
   const alt = line && JSON.parse(readFileSync(resolve(line, "pages/index.json")));
   const secondReading = alt && gunzipSync(readFileSync(resolve(line, "pages", alt.takes[0].pages[0] + ".bin")));
+  const trial = soaked && JSON.parse(readFileSync(resolve(soaked, "pages/index.json")));
+  const opening = trial
+    ? gunzipSync(readFileSync(resolve(soaked, "pages", trial.takes[0].pages[0] + ".bin")))
+    : secondReading || raw;
   const played = await page.evaluate(() => Array.from(buffers[0].samples.slice(40000, 42000)));
   assert.deepEqual(
     played,
     Array.from({ length: 2000 }, (_, i) =>
-      Math.fround((secondReading || raw).readFloatLE(((line ? 0 : 4 * 48000) + i + 40000) * 4) / 20)),
+      Math.fround(opening.readFloatLE(((line ? 0 : 4 * 48000) + i + 40000) * 4) / 20)),
   );
-  await page.waitForFunction(() => rendered.some((block) => block.some((x) => Math.abs(x) > 0.001)));
-  // The graph may start on any output quantum. Match a complete sounding
-  // block in the first scheduled source without assuming an output latency.
+  // Allow leading silence from scheduling. Check every subsequent frame,
+  // including transitions between callbacks, before the pause can enter the tap.
   assert(
     await page.evaluate(() => {
-      window.captured = true;
       const wave = buffers[0].samples;
-      for (const block of rendered) {
-        const anchor = block.findIndex((x) => Math.abs(x) > 0.001);
-        if (anchor < 0) continue;
-        for (let i = anchor; i < wave.length; i++) {
-          if (wave[i] === block[anchor] && block.every((v, j) => v === wave[i - anchor + j])) return true;
-        }
-      }
-      return false;
+      const pcm = Float32Array.from(rendered.flatMap((chunk) => Array.from(chunk)));
+      const anchor = (x) => Math.abs(x) > 0.001;
+      const first = pcm.findIndex(anchor);
+      const lead = first - wave.findIndex(anchor);
+      return first >= 0 && lead >= 0 && pcm.length - lead >= 72000 &&
+        pcm.every((v, i) => v === (i < lead ? 0 : wave[i - lead]));
     }),
     "Rendered samples differ from the verified page",
   );
   let stereo = 0;
   if (line) {
     assert(await page.evaluate(() => buffers[0].right === null));
-    await page.click("#play");
+    // A slow page load can put the pause on the second four-second
+    // block. Start the stereo comparison at the first frame in either case.
+    await page.locator("#seek").fill("0");
+    await page.waitForFunction(() => !document.querySelector("#load").textContent &&
+      parseFloat(document.querySelector("#stamp").textContent) === 0);
     await page.click('[data-gas="0"]');
     await page.waitForSelector('#oboe[data-variant="breath"][data-ready="instrument"]');
     await page.selectOption("#room", { index: 4 });
@@ -145,6 +153,7 @@ try {
     stereo = await page.evaluate(() => buffers.length);
     await page.click("#play");
     await page.waitForFunction((n) => buffers.length > n, stereo);
+    assert.equal(await page.evaluate((i) => buffers[i].args[1], stereo), 0);
   }
   const [left, right] = await page.evaluate((n) =>
     [buffers[n].samples, buffers[n].right].map((x) => Array.from(x.slice(40000, 42000))), stereo);
@@ -514,7 +523,62 @@ try {
       await page.waitForFunction(() => !document.querySelector("#load").textContent);
       const start = index.dances[2][1] / 48000;
       const phrasePage = Math.floor(start / index.step);
-      for (const [take, id, dir] of [[index, 0, folder], [alt, 4, line]]) {
+      const pairs = [[index, 0, folder], [alt, 4, line]];
+      if (soaked) {
+        assert.equal(trial.geometry.bore.length, 31);
+        // G3. Check overblown low notes, the lower branch under high A
+        // and the weak B flat, Cs and held F sharps in earlier runs.
+        for (const [at, midi, tolerance = 75] of [
+          [53.700, 66], [78.741, 63], [175.325, 93], [210.957, 87, 50], [240.253, 82], [242.578, 66],
+          [244.159, 84], [284.814, 84], [339.335, 67], [421.038, 66], [446.394, 66],
+          // Two detached C sharps fell more than half a semitone flat
+          // before the breath change in the Bourrée.
+          [494.303, 73, 50], [495.563, 73, 50],
+        ]) {
+          const i = trial.notes.findIndex(([f, , m]) => m === midi && Math.abs(f / 48000 - at) < .001);
+          assert(i >= 0, "Missing score event at " + at);
+          const hz = trial.takes[0].pitches[0][i];
+          assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (midi - 69)) < tolerance,
+            "Unexpected over-keys pitch at " + at + " s, got " + hz);
+        }
+        // The sustained G passed the pitch check even with an audible
+        // second line at 758 Hz beside its second harmonic. Compare band
+        // energies over 339.5–340 s on the unscaled over-keys microphone.
+        const hash = trial.takes[0].pages[Math.floor(339 / trial.step)];
+        const g = gunzipSync(readFileSync(resolve(soaked, "pages", hash + ".bin")));
+        const samples = Float64Array.from({ length: 24000 }, (_, i) =>
+          g.readFloatLE(4 * ((339 % trial.step) * stride + 24000 + i)) *
+          (0.5 - 0.5 * Math.cos(2 * Math.PI * i / 24000)));
+        function power(lo, hi, wave = samples) {
+          let total = 0;
+          for (let hz = lo; hz < hi; hz += 2) {
+            const step = 2 * Math.PI * hz / 48000;
+            let re = 0, im = 0;
+            for (let i = 0; i < wave.length; i++) {
+              re += wave[i] * Math.cos(step * i);
+              im += wave[i] * Math.sin(step * i);
+            }
+            total += re * re + im * im;
+          }
+          return total;
+        }
+        const ratio = power(720, 772) / power(772, 840);
+        assert(ratio < 0.1, "Competing line on G4, relative power " + ratio);
+        console.log("PASS sustained G4, lower band", (10 * Math.log10(ratio)).toFixed(1), "dB");
+        // G3. The middle of the Corrente D sharp passed while the
+        // attack spoke C for nearly 200 ms. Listen over the keys from
+        // 211.000 to 211.100 s, 43 ms after the written attack.
+        const pageId = trial.takes[0].pages[Math.floor(211 / trial.step)];
+        const peak = gunzipSync(readFileSync(resolve(soaked, "pages", pageId + ".bin")));
+        const attack = Float64Array.from({ length: 4800 }, (_, i) =>
+          peak.readFloatLE(4 * ((211 % trial.step) * stride + i)) *
+          (0.5 - 0.5 * Math.cos(2 * Math.PI * i / 4800)));
+        const lower = power(995, 1095, attack), upper = power(1195, 1295, attack);
+        assert(upper > 10 * lower, "High D sharp starts in the wrong mode, C/D sharp power " + lower / upper);
+        console.log("PASS Corrente D sharp attack, C/D sharp power", (10 * Math.log10(lower / upper)).toFixed(1), "dB");
+        pairs.push([trial, 5, soaked]);
+      }
+      for (const [take, id, dir] of pairs) {
         const n = await page.evaluate(() => buffers.length);
         await page.click('[data-phrase="' + id + '"]');
         await page.waitForFunction((i) => buffers.length > i, n);
@@ -549,10 +613,65 @@ try {
         // the change of register balance at this seat, not realism.
         const low = band(60, 74), octave = band(120, 146);
         assert(low > 0 && octave > 0);
-        assert(id === 4 ? low > octave : low < octave, "Unexpected A4 balance for take " + id);
+        assert(id === 0 ? low < octave : low > octave, "Unexpected A4 balance for take " + id);
         await page.click("#play");
       }
-      console.log("PASS both Sarabande gestures at the same frame and seat");
+      if (soaked) {
+        await page.click('[data-view="bore"]');
+        await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="bore"]');
+        await snap("soaked");
+        const at = await page.textContent("#stamp");
+        await page.click("#material");
+        await page.waitForSelector('#oboe[data-variant="gold"][data-ready="bore"]');
+        assert.equal(await page.textContent("#leaveGold"), "Return to Soaked reed");
+        await page.click('[data-cut="0"]');
+        await page.waitForSelector('#oboe[data-variant="breath"][data-ready="bore"]');
+        await page.click("#leaveGold");
+        await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="bore"]');
+        assert.equal(await page.textContent("#stamp"), at);
+        assert(await page.isHidden("#atelier"));
+        await page.click('[data-gas="4"]');
+        await page.waitForSelector('#oboe[data-variant="cantabile"][data-ready="bore"]');
+        await page.click("#material");
+        await page.waitForSelector('#oboe[data-variant="gold"][data-ready="bore"]');
+        await page.click("#material");
+        await page.waitForSelector('#oboe[data-variant="cantabile"][data-ready="bore"]');
+        assert.equal(await page.textContent("#stamp"), at);
+        console.log("PASS return from 14K keeps the player and score frame");
+        const lastA = trial.notes.filter(([, , m, , dance]) => m === 69 && dance === 3).at(-1);
+        const count = await page.evaluate(() => buffers.length);
+        await page.click("#heldA");
+        await page.waitForFunction((i) => buffers.length > i, count);
+        const offset = await page.evaluate((i) => buffers[i].args[1], count);
+        assert.equal(Math.round(offset * 48000), lastA[0] % (trial.step * 48000));
+        // The first soaked player got the pitch right but sounded like
+        // repeated attacks. Compare consecutive 30 ms RMS values inside
+        // the held A, excluding its attack and release, against Cantabile.
+        const pulse = (samples) => {
+          const rms = [];
+          for (let i = 0; i < samples.length; i += 1440) {
+            let sum = 0;
+            for (let j = i; j < i + 1440; j++) sum += samples[j] ** 2;
+            rms.push(Math.sqrt(sum / 1440));
+          }
+          const mean = rms.reduce((a, b) => a + b) / rms.length;
+          return Math.sqrt(rms.reduce((a, b) => a + (b - mean) ** 2, 0) / rms.length) / mean;
+        };
+        const held = await page.evaluate((i) =>
+          Array.from(buffers[i].samples.slice(14400, 129600)), count);
+        const earlier = alt.takes[0].pages[Math.floor(460 / alt.step)];
+        const cane = gunzipSync(readFileSync(resolve(line, "pages", earlier + ".bin")));
+        const prior = Array.from({ length: 115200 }, (_, i) =>
+          cane.readFloatLE(4 * (Math.floor((14400 + i) / 48000) * stride + (14400 + i) % 48000)) / 20);
+        assert.equal(held.length, prior.length);
+        assert(pulse(held) < pulse(prior), "Excessive pulsing on sustained A4");
+        console.log("PASS 460.3–462.7 s RMS variation", pulse(prior).toFixed(3), "→", pulse(held).toFixed(3));
+        for (const id of ['[data-mode="tone"]', '[data-view="player"]', '[data-span="4"]', '[data-gas="5"]'])
+          assert.equal(await page.getAttribute(id, "aria-pressed"), "true");
+        await page.click("#play");
+        await snap("sustained-A");
+      }
+      console.log("PASS", pairs.length, "Sarabande gestures at the same frame and seat");
     }
     console.log("PASS single native steps and the loading peak before minimum aperture");
     console.log("PASS matching score time, 3 reed measurements, contact, gold and foil stereo samples");

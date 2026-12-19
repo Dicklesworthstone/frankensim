@@ -6,7 +6,7 @@ import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { drilled, keywork, portLayout } from "./oboeMechanism";
 
-type Geometry = { bore: number[][]; holes: number[][]; foil?: { thickness: number; radius: number } };
+type Geometry = { bore: number[][]; holes: number[][]; soaked?: number[][]; foil?: { thickness: number; radius: number } };
 type Point = [number, number];
 type XYZ = [number, number, number];
 type Patches = Map<T.Material, T.BufferGeometry[]>;
@@ -292,8 +292,9 @@ function arrow(parent: T.Group, at: XYZ, angle: number, extent: number, axial = 
   };
 }
 
-function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: number[][],
-  wood: T.Material, silver:T.Material, gold:T.Material) {
+function cutaway(parent: T.Group, original: Point[], outside: Point[], series: number[][],
+  wood: T.Material, silver:T.Material, gold:T.Material, cast?: Point[]) {
+  let bore = original;
   const radius = (x: number) => interpolate(bore,x);
   const length = bore[bore.length - 1]![0];
   const fixed: Patches = new Map();
@@ -311,7 +312,7 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
   // for every chimney. Fold the ports into the drawing plane, putting
   // the second B-flat on the far side of its almost coincident partner.
   add(fixed,wood,lathe(outside,80,true));
-  function section(a:number,b:number,side:number) {
+  function section(parts:Patches,a:number,b:number,side:number) {
     if(b<=a) return;
     const cut=new T.Shape();
     cut.moveTo(a,radius(a));
@@ -324,22 +325,43 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
     const face=new T.ShapeGeometry(cut);
     const {uv,position}=face.attributes;
     for(let i=0;i<position!.count;i++)uv!.setXY(i,position!.getY(i)/39,position!.getX(i)/134);
-    add(fixed,edge,face.scale(1,side,1));
+    add(parts,edge,face.scale(1,side,1));
   }
+  // The two profiles coincide from the staple exit onwards (checked
+  // by the packer). Share the entire lower bore, lids and pressure mesh.
+  const joint=original.find(([x])=>Math.abs(x-72)<.001)?.[0];
+  if (joint===undefined || joint<=start || channels.some(({x,half})=>x-half<joint))
+    throw new Error("Invalid staple joint");
+  const inlets=(cast ? [original,cast] : [original]).map(profile=>{
+    const group=new T.Group(), parts:Patches=new Map();
+    parent.add(group);
+    bore=profile;
+    for(const side of [-1,1]){
+      section(parts,start,joint,side);
+      for (const [lo,hi,d,m] of [[0,7,.36,leather],[7,25,.64,leather],[25,joint,.56,gold]] as const) {
+        // Split the inlet walls at the narrowing in the cast. Ignore
+        // sub-micron differences at seams rounded to f32 in the file.
+        let a:number=lo;
+        for (const b of [...profile.map(([x])=>x).filter(x=>x>lo+.0001 && x<hi-.0001),hi]) {
+          const slope=side*(radius(b)-radius(a))/(b-a);
+          add(parts,m,new T.BoxGeometry(b-a,d,.61)
+            .applyMatrix4(new T.Matrix4().makeShear(slope,0,0,0,0,0))
+            .translate((a+b)/2,side*(radius(a)+radius(b)+d)/2,0));
+          a=b;
+        }
+      }
+    }
+    assemble(group,parts);
+    return group;
+  });
+  bore=original;
   for(const side of [-1,1]){
-    let a=start;
+    let a=joint;
     for(const port of channels)if(port.side===side){
-      section(a,port.x-port.half,side);
+      section(fixed,a,port.x-port.half,side);
       a=port.x+port.half;
     }
-    section(a,length,side);
-    // The staple, cane and cork are shown around the equivalent inlet.
-    for (const [x0,x1,d,m] of [[0,7,.36,leather],[7,25,.64,leather],[25,72,.56,gold]] as const) {
-      const slope = side*(radius(x1)-radius(x0))/(x1-x0);
-      const x=(x1+x0)/2;
-      add(fixed,m,new T.BoxGeometry(x1-x0,d,.61).rotateZ(Math.atan(slope))
-        .translate(x,side*(radius(x)+d/2),0));
-    }
+    section(fixed,a,length,side);
     add(fixed,inside,new T.BoxGeometry(29,2,.67).translate(54.5,side*3.3,0));
     add(fixed,leather,new T.BoxGeometry(29,1.31,.78).translate(54.5,side*3.45,0));
     for(const x of [292,553]){
@@ -363,7 +385,8 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
 
   // The gold sleeve spans the shortest length given in the card.
   // Counterbores, leather seats and lid travel are illustrative.
-  const lids=channels.map(({x,half,h,side},i)=>{
+  const caps:Patches=new Map();
+  const travel=channels.map(({x,half,h,side},i)=>{
     const r=radius(x), surface=Math.max(r+h,wall(x)+.48);
     const size=half+(i<3 ? 3.4 : 1.61);
     const tube=(profile:Point[])=>new T.LatheGeometry(profile.map(([y,r])=>new T.Vector2(r,y)),36,pi/2,pi);
@@ -376,15 +399,37 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
       add(fixed,silver,new T.BoxGeometry(.93,.55,.53)
         .translate(x+sign*(half+.465),side*(surface-.275),.08));
     }
-    const cap=new T.Group();
-    parent.add(cap);
-    cap.rotation.z=side>0 ? 0 : pi;
-    cap.position.x=x;
-    mesh(cap,new T.CylinderGeometry(size-.36,size-.5,.87,36).translate(0,.435,0),leather);
-    mesh(cap,new T.LatheGeometry([[0,.7],[size-.31,.7],[size,.97],[size,1.83],[size-.35,2.23],
-      [size*.6,2.61],[0,2.68]].map(([r,y])=>new T.Vector2(r,y)),36),silver);
-    const travel=i<3 ? 1.47 : Math.min(3.9,.7*half+.65);
-    return (v:number)=>{cap.position.y=side*(surface+travel*v)};
+    const seat=(g:T.BufferGeometry)=>g.rotateZ(side>0 ? 0 : pi).translate(x,side*surface,0);
+    add(caps,leather,seat(new T.CylinderGeometry(size-.36,size-.5,.87,36).translate(0,.435,0)));
+    add(caps,silver,seat(new T.LatheGeometry([[0,.7],[size-.31,.7],[size,.97],[size,1.83],[size-.35,2.23],
+      [size*.6,2.61],[0,2.68]].map(([r,y])=>new T.Vector2(r,y)),36)));
+    return side*(i<3 ? 1.47 : Math.min(3.9,.7*half+.65));
+  });
+  // Two draws instead of 46. Only translation changes, so keep normals,
+  // indices and UVs static. Always start from the seated positions.
+  const lids=Array.from(caps,([material,pieces])=>{
+    const g=mergeGeometries(pieces);
+    const position=g.getAttribute("position");
+    const offsets=[0];
+    for (const part of pieces) {
+      offsets.push(offsets.at(-1)!+part.getAttribute("position").count);
+      part.dispose();
+    }
+    const seated=Float32Array.from({length:position.count},(_,i)=>position.getY(i));
+    const previous=new Float32Array(holes).fill(NaN);
+    mesh(parent,g,material).frustumCulled=false;
+    return (sample:Float32Array)=>{
+      let changed=false;
+      for(let i=0;i<holes;i++) {
+        const lift=sample[pads+i]!;
+        if (previous[i]===lift) continue;
+        previous[i]=lift;
+        changed=true;
+        const dy=lift*travel[i]!;
+        for(let j=offsets[i]!;j<offsets[i+1]!;j++)position.setY(j,seated[j]!+dy);
+      }
+      if (changed)position.needsUpdate=true;
+    };
   });
   const baseline=95, amplitude=56;
   const tick=new T.MeshBasicMaterial({color:0xaac6c5,toneMapped:false});
@@ -441,7 +486,7 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
     }
     edges.needsUpdate=true;
   }
-  const xs = Array.from(new Set([...bore.map(row=>row[0]),...probes])).sort((a,b)=>a-b);
+  const xs = Array.from(new Set([...original,...(cast ?? [])].map(([x])=>x).concat(probes))).sort((a,b)=>a-b);
   const spans = xs.map(x=>{
     const lo = Math.max(0,probes.findIndex(q=>q>=x)-1);
     return {x,lo,weight:(x-probes[lo]!)/(probes[lo+1]!-probes[lo]!)};
@@ -494,9 +539,12 @@ function cutaway(parent: T.Group, bore: Point[], outside: Point[], series: numbe
     colors.setXYZ(k+1,ink.r*.66,ink.g*.66,ink.b*.66);
     for(let j=2;j<4;j++)colors.setXYZ(k+j,ink.r*1.24,ink.g*1.24,ink.b*1.24);
   }
-  return (sample: Float32Array, tap:number, window?:Float32Array) => {
+  return (sample: Float32Array, tap:number, window:Float32Array|undefined, soaked:boolean) => {
+    bore=soaked && cast ? cast : original;
+    inlets[0]!.visible=bore===original;
+    if (inlets[1]) inlets[1].visible=bore===cast;
     locate(tap,sample,window);
-    lids.forEach((lift,i)=>lift(sample[pads+i]!));
+    for (const lift of lids) lift(sample);
     let prev = 0;
     for (let i=0; i<spans.length; i++) {
       const {x,lo,weight} = spans[i]!;
@@ -632,7 +680,8 @@ function instrument(scene: T.Group, geometry: Geometry) {
   // of adjacent air that cannot be resolved at ordinary screen scale.
   const contact=mesh(flow,new T.CylinderGeometry(.024,.024,1,16).rotateX(pi/2),
     new T.MeshBasicMaterial({color:0xff6e82,toneMapped:false}));
-  const paint = cutaway(field,bore,outside,geometry.holes,wood,silver,gold);
+  const paint = cutaway(field,bore,outside,geometry.holes,wood,silver,gold,
+    geometry.soaked?.map(row=>[row[0]!*1000,row[1]!*500]));
   // Use the same geometry and kinematic nodes. Only the foil needs
   // another surface. Leave pressure colours, annotations and arrows alone.
   const finish = new T.MeshStandardMaterial({color:0xffc767,metalness:.96,roughness:.19,side:T.DoubleSide});
@@ -654,7 +703,7 @@ function instrument(scene: T.Group, geometry: Geometry) {
       m.material = next===0 ? original : original.vertexColors ? leaf : finish;
   }
   function update(view: string, sample: Float32Array, last: Float32Array, change: boolean, tip=false,
-    tap=0, window?:Float32Array) {
+    tap=0, window?:Float32Array, soaked=false) {
     body.visible = keyGroup.visible = view !== "bore" && view !== "reed";
     field.visible = view === "bore";
     ports.visible = view === "vents";
@@ -678,7 +727,8 @@ function instrument(scene: T.Group, geometry: Geometry) {
       if (ports.visible) plumes[i]!(sample[flows+i]!);
       if (register.visible && i<3) octaveFlow[i]!(sample[flows+i]!);
     });
-    if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i]))) paint(sample,tap,window);
+    if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))
+      paint(sample,tap,window,soaked);
   }
   return {model,keys,update,exchange,finish,leaf,blankVolume,rings};
 }
@@ -928,10 +978,11 @@ async function webgpu(canvas: HTMLCanvasElement) {
 }
 
 export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geometry) {
-  if (geometry.holes.length!==holes || geometry.bore.length<2 ||
-      geometry.bore[0]![0]!==0 || Math.abs(geometry.bore.at(-1)![0]!-.648)>1e-6 ||
-      geometry.bore.some((row,i)=>!row.every(Number.isFinite) || !(row[1]!>0) ||
-        !(row[0]!>(i ? geometry.bore[i-1]![0]! : -1))) ||
+  const invalid = (bore:number[][]) => bore.length<2 ||
+    bore[0]![0]!==0 || Math.abs(bore.at(-1)![0]!-.648)>1e-6 ||
+    bore.some((row,i)=>!row.every(Number.isFinite) || !(row[1]!>0) ||
+      !(row[0]!>(i ? bore[i-1]![0]! : -1)));
+  if (geometry.holes.length!==holes || invalid(geometry.bore) || (geometry.soaked && invalid(geometry.soaked)) ||
       geometry.holes.some(row=>!row.every(Number.isFinite) ||
         !(row[0]!>0 && row[0]!<.648 && row[1]!>0 && row[2]!>0))) {
     throw new Error("Invalid oboe geometry");
@@ -1061,7 +1112,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     busy=true;
     const target=view, active=renderer, shot=framingId;
     exchange(cut());
-    update(target,sample,last,drawn!==target || presented!==variant || probeChanged,tip,station,aperture);
+    update(target,sample,last,drawn!==target || presented!==variant || probeChanged,tip,station,aperture,variant==="soaked");
     probeChanged=false;
     presented=variant;
     last.set(sample);
