@@ -189,8 +189,11 @@ export function unpack(bytes:ArrayBuffer,page:Page,slot:number,startMs:number){
   const scale=new Float32Array(bytes,slot*4*width,width);
   const controls=new Float32Array(bytes,(n*width+slot*525)*4,525);
   const series=new Int8Array(bytes,(width+525)*4*n+slot*width*count,width*count);
+  // All channels live with the capture. Give each a disjoint view of one allocation.
+  const stride=count*Float32Array.BYTES_PER_ELEMENT;
+  const buffer=new ArrayBuffer(width*stride);
   const channels=Array.from(scale,(unit,j)=>{
-    const values=new Float32Array(count);
+    const values=new Float32Array(buffer,j*stride,count);
     for(let i=0;i<count;i++){
       const v=series[j*count+i]!;
       values[i]=unit*v*Math.abs(v)/(127*127);
