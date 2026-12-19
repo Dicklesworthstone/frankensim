@@ -1,5 +1,6 @@
-"""G1/G3. Run against each full render directory, including recital.f32."""
+"""G1/G3. Run against each full render directory, including stereo salon.f32."""
 from pathlib import Path
+import json
 import sys
 import numpy as np
 
@@ -18,6 +19,10 @@ def check(folder):
     np.testing.assert_array_equal(fields[:, 190:214], flow[indices*8, :24])
     np.testing.assert_array_equal(fields[:, 11], flow[indices*8, 24])
 
+    action = read("action").reshape(-1, 5)
+    np.testing.assert_array_equal(fields[:, [214, 5, 9, 10, 3]], action[indices])
+    np.testing.assert_array_equal(action[:, 0]-trace[:, 1], read("sweep").reshape(-1, 3)[:, 0])
+
     # Work at the reed ports. Pressure force and distributed swept flow
     # come from the beam. A tip-speed times total area shortcut is wrong.
     area = layout[10+(int(layout[7])+24)*4]
@@ -35,10 +40,26 @@ def check(folder):
     part = Path(__file__).resolve().parents[3]/"data/instruments/phrases/tosca.tsv"
     notes = [line.split("\t") for line in part.read_text().splitlines()[1:]]
     times = [int(n[0])/1000 for n in notes]+[82.4]
-    for name in ("broad", "recital"):
-        signal = read(name)
+    pair = read("salon").reshape(-1, 2)
+    if np.array_equal(pair[:, 0], pair[:, 1]):
+        raise ValueError("Collapsed microphone pair")
+    sealed = json.loads((folder/"take.json").read_text())["sealed"]
+    for name, signal in [("broad", read("broad")), ("left", pair[:, 0]), ("right", pair[:, 1])]:
         if len(signal) != 3955200 or not np.max(abs(signal)) < 20 or not np.max(abs(signal[-4800:])) < 1e-5:
             raise ValueError("Invalid length, peak or tail")
+        if sealed:
+            # Compare the emergent periods without requiring this instrument
+            # to play the written part. The first note should be unaffected.
+            for t, band in [(2.6, (350, 390)), (3.6, (175, 197))]:
+                x = signal[round(t*48000):round(t*48000)+14400].astype(float)
+                lags = np.arange(41, 360)
+                y = x[360:]
+                r = [np.corrcoef(y, x[360-k:-k])[0, 1] for k in lags]
+                peaks = [j for j in range(1, len(r)-1) if r[j] > .93 and r[j-1] < r[j] >= r[j+1]]
+                if not peaks or not band[0] < 48000/lags[peaks[0]] < band[1]:
+                    raise ValueError(("Unexpected sealed register", name, t))
+            print(name, "sealed first leap verified")
+            continue
         count = 0
         for i, (_, written, _) in enumerate(notes):
             pitch = "C D EF G A B".index(written[0])+12*int(written[-1])

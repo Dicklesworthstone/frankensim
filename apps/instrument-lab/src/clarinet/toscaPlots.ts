@@ -1,0 +1,351 @@
+import { magnitude, RATE, START, KEYS, FLOW, CHIMNEY, MOUTH, CONTACT, LIP, AIRWAY, THROAT, type Geometry } from "./engine";
+import { binHz, fingers, mapHeight, mapWidth, vent, type Lab, type Data } from "./toscaPhysics";
+
+const gold="#ffc879",mint="#81e2d6",rose="#ff9485",paper="#f6e4cc";
+const get=(id:string)=>document.getElementById(id)!;
+export const clamp=(v:number,a:number,b:number)=>Math.max(a,Math.min(b,v));
+export function plot(id:string) {
+  const canvas=get(id) as HTMLCanvasElement, g=canvas.getContext("2d")!;
+  const w=canvas.clientWidth,h=canvas.clientHeight,d=Math.min(2,devicePixelRatio);
+  if(canvas.width!==Math.round(w*d)||canvas.height!==Math.round(h*d)){
+    canvas.width=Math.round(w*d);canvas.height=Math.round(h*d);
+  }
+  g.setTransform(d,0,0,d,0,0);
+  g.clearRect(0,0,w,h);g.lineWidth=1;g.font="11px Jet, monospace";g.textAlign="left";
+  return {w,h,g};
+}
+export interface Frame {
+  f:number; row:Float32Array; fields:Float32Array[]; sweep:Float32Array; action:Float32Array;
+  signal:Float32Array; profile:Geometry; take:Data; view:string; hole:number; station:number;
+  moment:number; sample:number; start:number; interval:number;
+}
+export type Point={x:number;y:number};
+
+// Estimate a period in the inlet, without consulting the fingering or the
+// part. A weak or noisy attack gets a dash. 32 ms at 6 kHz gives at least
+// four cycles at the bottom of the sealed experiment.
+export function pitch({f,sweep,action}:Frame) {
+  const i=Math.floor(f/8);
+  if(i<192)return 0;
+  const p=Float64Array.from({length:192},(_,k)=>{
+    const j=i-191+k;
+    return action[5*j]!-sweep[3*j]!;
+  });
+  const avg=p.reduce((s,v)=>s+v,0)/p.length;
+  for(let k=0;k<p.length;k++)p[k]=p[k]!-avg;
+  if(p.reduce((s,v)=>s+v*v,0)<p.length*50**2)return 0;
+  const r=[];
+  for(let j=0;j<=51;j++){
+    let aa=0,bb=0,ab=0;
+    for(let k=j;k<p.length;k++){
+      const a=p[k]!,b=p[k-j]!;
+      aa+=a*a;bb+=b*b;ab+=a*b;
+    }
+    r.push(ab/Math.sqrt(aa*bb));
+  }
+  for(let j=5;j<51;j++)if(r[j]!>.84 && r[j]!>r[j-1]! && r[j]!>=r[j+1]!){
+    return 6000/(j+.5*(r[j+1]!-r[j-1]!)/(2*r[j]!-r[j-1]!-r[j+1]!));
+  }
+  return 0;
+}
+
+function gauge(i:number,label:string,value:string,reference:string){
+  get("label"+i).textContent=label;get("value"+i).textContent=value;
+  const c=plot("sensor"+i),{g,w,h}=c;
+  g.strokeStyle="#ffffff14";g.lineWidth=1;g.beginPath();
+  for(let j=0;j<=8;j++){g.moveTo(w*j/8,0);g.lineTo(w*j/8,h-14);}
+  for(let j=0;j<3;j++){g.moveTo(0,(h-14)*j/2);g.lineTo(w,(h-14)*j/2);}
+  g.stroke();
+  g.fillStyle="#b7aaab";g.font="10px Jet, monospace";g.fillText(reference,1,h-2,w-2);
+  return c;
+}
+
+function line(c:ReturnType<typeof plot>, n:number, colour:string, y:(i:number)=>number,
+              x=(i:number)=>i/(n-1)){
+  const {g,w,h}=c;
+  g.lineWidth=1.55;g.strokeStyle=colour;g.beginPath();
+  for(let i=0;i<n;i++)g.lineTo(clamp(x(i),0,1)*(w-6)+3,3+(h-20)*(1-clamp(y(i),0,1)));
+  g.stroke();g.fillStyle=colour;
+  g.beginPath();g.arc(3+clamp(x(n-1),0,1)*(w-6),3+(h-20)*(1-clamp(y(n-1),0,1)),2.6,0,2*Math.PI);g.fill();
+}
+
+export function gauges(b:Frame){
+  const {row,signal,view,f,action,sweep,station,hole,fields,profile}=b;
+  const last=Math.floor(f/8);
+  const k=(i:number)=>Math.max(0,last-95+i);
+  const tick=Math.floor(f/b.interval);
+  const past=(i:number,j:number)=>fields[Math.max(0,tick-119+i)]![j]!;
+  const num=(x:number,d=0)=>x.toFixed(d);
+  const inlet=()=>line(gauge(1,"Bore entrance",num(row[1]!)+" Pa","±2.5 kPa  ·  last 16 ms"),96,mint,
+    i=>.5+(action[k(i)*5]!-sweep[k(i)*3]!)/5000);
+  const sound=()=>{
+    const n=1152;
+    const p=(i:number)=>signal[Math.max(0,f-n+1+i)]!;
+    let power=0;
+    for(let i=0;i<n;i++)power+=p(i)**2;
+    line(gauge(2,"Listener",num(Math.sqrt(power/n)*1000)+" mPa RMS","±2.5 Pa  ·  left / mono  ·  24 ms"),
+      n,rose,i=>.5+p(i)/5);
+  };
+  if(view==="player"){
+    line(gauge(0,"Glottal flow",num(row[THROAT+2]!*1e6)+" mL/s","±400 mL/s   ·   2.5 s"),
+      120,gold,i=>.5+past(i,THROAT+2)*1250);
+    const p=(i:number)=>action[5*k(i)]!;
+    const u=(i:number)=>sweep[3*k(i)+1]!+action[5*k(i)+1]!;
+    line(gauge(1,"Mouth",num(row[MOUTH]!)+" Pa","0–4 kPa  ·  last 16 ms"),96,mint,i=>p(i)/4000);
+    line(gauge(2,"Into bore",num(row[1]!*(row[4]!+row[5]!)*1000)+" mW","±500 mW  ·  last 16 ms"),
+      96,rose,i=>.5+(p(i)-sweep[3*k(i)]!)*u(i));
+  }else if(view==="tip"){
+    line(gauge(0,"Tip opening",num(row[2]!*1e6)+" µm","0–500 µm  ·  last 16 ms"),96,gold,i=>sweep[k(i)*3+2]!/.0005);
+    line(gauge(1,"Jet loop",num(row[4]!*1e6)+" mL/s","0–6 kPa →  ·  0–300 mL/s ↑"),
+      96,mint,i=>sweep[k(i)*3+1]!/.0003,i=>sweep[k(i)*3]!/6000);
+    let total=0;
+    for(let j=0;j<34;j++)total+=Math.abs(row[CONTACT+j]!);
+    const c=gauge(2,"Lay reaction",num(total,2)+" N","Tip  →  heel   ·   34 sections");
+    for(let j=0;j<34;j++){
+      const q=Math.abs(row[CONTACT+j]!);
+      c.g.fillStyle=rose;
+      c.g.fillRect(j*c.w/34,c.h-15,c.w/34-1,-(c.h-16)*Math.min(1,Math.sqrt(q)));
+    }
+  }else if(view==="keys"||view==="flow"){
+    const h=profile.holes[hole]!;
+    line(gauge(0,"Lift · "+(hole+1),num(h.rise*row[KEYS+hole]!*1000,2)+" mm","Closed → full lift  ·  2.5 s"),
+      120,gold,i=>past(i,KEYS+hole));
+    const count=Array.from(row.subarray(KEYS,KEYS+24)).filter(v=>v>.5).length;
+    const c=gauge(1,"Fingering",count+" open","1  Bell end  →  register  24");
+    const d=gauge(2,"Port flux",num(row[FLOW+hole]!*1e6)+" mL/s","Out ↑  ·  in ↓  ·  bell at right");
+    for(let i=0;i<25;i++){
+      if(i<24){
+        const step=c.w/24,amount=row[KEYS+i]!;
+        c.g.fillStyle=i===hole?"#98623a":"#41383c";c.g.fillRect(i*step+1,1,step-2,c.h-16);
+        c.g.fillStyle=i===hole?gold:mint;c.g.fillRect(i*step+1,c.h-15,step-2,-(c.h-16)*amount);
+      }
+      const step=d.w/25,q=i===24?row[11]!:row[FLOW+i]!;
+      d.g.fillStyle=i===hole?paper:q>=0?gold:mint;
+      d.g.fillRect(step*i+1,(d.h-14)/2,step-2,-Math.sign(q)*Math.min(1,Math.sqrt(Math.abs(q)/.0016))*(d.h-16)/2);
+    }
+  }else if(view==="section"){
+    const c=gauge(0,"Pressure tap",num(row[START+station]!)+" Pa","±2.5 kPa  ·  0 to "+num(profile.length*1000)+" mm");
+    line(c,153,gold,i=>.5+row[START+i]!/5000);
+    c.g.fillStyle=paper;c.g.fillRect(3+station*(c.w-6)/152,0,1,c.h-13);
+    if(b.moment>=0){
+      const a=gauge(1,"Tap history","Node "+station,"±2.5 kPa  ·  30 ms");
+      line(a,180,mint,i=>.5+fields[b.start+i]![START+station]!/5000);
+      a.g.fillStyle=paper;a.g.fillRect(b.sample*a.w/180,0,1,a.h-14);
+    }else inlet();
+    const d=gauge(2,"Chimney "+(hole+1),num(row[CHIMNEY+hole]!)+" Pa","±2.5 kPa  ·  all 24 holes");
+    line(d,24,rose,i=>.5+row[CHIMNEY+i]!/5000);
+  }else if(view==="body"){
+    line(gauge(0,"Breath",num(row[0]!/1000,2)+" kPa","0–4 kPa  ·  last 2.5 s"),120,gold,i=>past(i,0)/4000);
+    line(gauge(1,"Lip load",num(row[LIP]!,2)+" N","Rest gap  ·  400–650 µm  ·  2.5 s"),
+      120,mint,i=>(past(i,LIP+1)*1e6-400)/250);
+    sound();
+  }else{
+    const flux=row[11]!*1e6;
+    if(view==="wave"){
+      const c=gauge(0,"Bell flux",num(flux)+" mL/s","Holes 1–24 + bell  ·  ±1 L/s");
+      line(c,25,gold,i=>.5+(i===24?row[11]!:row[FLOW+i]!)*500);
+    }else{
+      line(gauge(0,"Valve flow",num(row[4]!*1e6)+" mL/s","0–300 mL/s  ·  last 16 ms"),96,gold,i=>sweep[3*k(i)+1]!/.0003);
+    }
+    inlet();sound();
+  }
+}
+
+const spectrumSize=4096;
+let source:Float32Array|undefined;
+const columns=new Map<number,Float64Array>();
+function spec(b:Frame,frame:number) {
+  if(source!==b.signal){columns.clear();source=b.signal;}
+  const start=Math.floor(frame/240)*240;
+  const hit=columns.get(start);
+  if(hit)return hit;
+  const samples=new Float32Array(spectrumSize);
+  samples.set(source.subarray(Math.max(0,start-spectrumSize+1),start+1),Math.max(0,spectrumSize-1-start));
+  const result=magnitude(samples,true);
+  if(columns.size>=400)columns.delete(columns.keys().next().value!);
+  columns.set(start,result);
+  return result;
+}
+
+const palette=(stops:number[][])=>Array.from({length:256},(_,j)=>{
+  const k=j*(stops.length-1)/255, i=Math.min(stops.length-2,Math.floor(k));
+  return stops[i]!.map((x,d)=>x+(stops[i+1]![d]!-x)*(k-i));
+});
+const heat=palette([[17,15,22],[38,34,72],[53,87,133],[37,166,171],[185,224,184],[255,185,105],[255,250,225]]);
+const diverge=palette([[69,200,255],[41,124,172],[22,43,66],[16,17,27],[89,44,43],[215,93,50],[255,223,142]]);
+const offscreen=document.createElement("canvas");
+function raster(c:ReturnType<typeof plot>,w:number,h:number,x:number,y:number,width:number,height:number,
+                color:(i:number,j:number)=>number,table:number[][]){
+  offscreen.width=w;offscreen.height=h;
+  const g=offscreen.getContext("2d")!,image=g.createImageData(w,h);
+  for(let i=0;i<w;i++)for(let j=0;j<h;j++){
+    const k=(j*w+i)*4, rgb=table[clamp(Math.round(color(i,j)),0,255)]!;
+    for(let d=0;d<3;d++)image.data[k+d]=rgb[d]!;
+    image.data[k+3]=255;
+  }
+  g.putImageData(image,0,0);c.g.drawImage(offscreen,x,y,width,height);
+}
+function caption(c:ReturnType<typeof plot>,head:string,detail:string){
+  const {g,w}=c;
+  g.fillStyle=paper;g.font="italic 23px Fraunces, Georgia";g.fillText(head,18,31,w-35);
+  g.font="11px Jet,monospace";g.fillStyle=mint;g.fillText(detail,18,55,w-35);
+}
+function marker(g:CanvasRenderingContext2D,x:number,y:number){
+  g.strokeStyle="#fff5de";g.beginPath();g.arc(x,y,5,0,Math.PI*2);g.stroke();
+  g.fillStyle=paper;g.fillRect(x-1,y-1,2,2);
+}
+
+export function soundscape(b:Frame,lab:Lab,part:string,point:Point){
+  const c=plot("lab"),{g,w,h}=c;
+  const map=lab.field(b.take,b.f,b.moment,b.sample);
+  if(typeof map==="string"){caption(c,"Air around the instrument",map);return false;}
+  const width=Math.min(w-22,(h-132)*mapWidth/mapHeight),height=width*mapHeight/mapWidth;
+  const l=(w-width)/2,t=62+(h-126-height)/2;
+  const n=mapWidth*mapHeight;
+  const pressure=(i:number,j:number)=>(part==="bell"?0:map[i+j*mapWidth]!)+(part==="holes"?0:map[n+i+j*mapWidth]!);
+  raster(c,mapWidth,mapHeight,l,t,width,height,(x,y)=>{
+    const p=pressure(x,y);return 127.5+127*Math.asinh(p/.08)/Math.asinh(1.5/.08);
+  },diverge);
+  const x=clamp(Math.round((point.x*w-l)*200/width),0,200),y=clamp(Math.round((point.y*h-t)*85/height),0,85);
+  const X=(a:number)=>l+(a+1)*width/2,Y=(z:number)=>t+(.6-z)*height/.85;
+  const py=Y(0),tail=X(-b.profile.length),end=X(0);
+  g.strokeStyle="#ffffff1c";g.lineWidth=1;
+  for(let j=-4;j<=4;j++)g.strokeRect(X(j/4),t,1,height);
+  for(let j=-1;j<=2;j++)g.strokeRect(l,Y(j/4),width,1);
+  g.lineWidth=5;g.strokeStyle="#110f14";g.beginPath();g.moveTo(tail,py);g.lineTo(end,py);g.stroke();
+  g.strokeStyle=paper;g.lineWidth=1;g.stroke();
+  for(let j=0;j<24;j++){
+    const hole=b.profile.holes[j]!;
+    g.fillStyle=b.row[KEYS+j]!>.5?mint:"#473022";
+    g.fillRect(X(hole.x-b.profile.length)-1,py-3,2,6);
+  }
+  marker(g,X(0),Y(.45));marker(g,X(.5),py);
+  g.fillStyle=paper;g.fillText("side",X(0)+8,Y(.45)-4);g.fillText("axis",X(.5)+8,py-4);
+  const px=X(x*.01-1),pz=Y(.60-y*.01);
+  g.strokeStyle="#efdfcd88";g.beginPath();g.moveTo(px,t);g.lineTo(px,t+height);
+  g.moveTo(l,pz);g.lineTo(l+width,pz);g.stroke();marker(g,px,pz);
+  caption(c,"Where does the sound go?",(x-100)+" cm axial  /  "+(60-y)+" cm front  /  "+(pressure(x,y)*1000).toFixed(1)+" mPa");
+  g.fillStyle=mint;g.fillText("−1.5 Pa",l,h-44);
+  g.fillStyle=gold;g.textAlign="right";g.fillText("+1.5 Pa",l+width,h-44);
+  g.textAlign="center";g.fillStyle=paper;g.fillText("2 m across · 1.4 kHz limit",w/2,h-44,width-106);
+  return true;
+}
+
+export function history(b:Frame,point:Point){
+  const c=plot("lab"),{g,w,h}=c;
+  const width=w-60,height=h-120,L=45,T=70;
+  const rows=168,n=201;
+  const bin=(y:number)=>Math.round(100*40**(1-y/(rows-1))*spectrumSize/RATE);
+  const first=clamp(Math.floor(b.f/240)-100,0,Math.floor(b.signal.length/240)-n);
+  const data=Array.from({length:n},(_,i)=>spec(b,(first+i)*240));
+  const db=(x:number,y:number)=>20*Math.log10(Math.max(1e-7,data[x]![bin(y)]!));
+  raster(c,n,rows,L,T,width,height,(x,y)=>255*(db(x,y)+78)/84,heat);
+  g.textAlign="right";g.fillStyle=paper;g.strokeStyle="#fff2";
+  for(const f of [100,200,400,800,1600,3200]){
+    const y=T+height*(1-Math.log(f/100)/Math.log(40));
+    g.fillText(String(f),L-7,y+4);g.strokeRect(L,y,width,.5);
+  }
+  const x=clamp(Math.round((point.x*w-L)*200/width),0,200), y=clamp(Math.round((point.y*h-T)*(rows-1)/height),0,rows-1);
+  g.fillStyle="#fffbd9";g.fillRect(L+width*(b.f/240-first)/200,T,1.4,height);
+  marker(g,L+x*width/200,T+y*height/(rows-1));
+  g.textAlign="left";g.fillText((first/200).toFixed(2)+" s",L,h-33);
+  g.textAlign="right";g.fillText(((first+200)/200).toFixed(2)+" s",w-16,h-33);
+  g.textAlign="center";g.fillText("−78 to +6 dB re 1 Pa",w/2,h-33);
+  g.textAlign="left";caption(c,"The colour of a note",((first+x)/200).toFixed(3)+" s  /  "+Math.round(bin(y)*RATE/spectrumSize)+" Hz  /  "+db(x,y).toFixed(1)+" dB re 1 Pa");
+}
+
+export function resonances(b:Frame,curves:Float64Array[]|undefined,point:Point){
+  const c=plot("lab"),{g,w,h}=c;
+  if(!curves){caption(c,"The register vent",fingers(b.row)===undefined?"Pads in transit · waiting for a steady fingering":"Sending pulses through two unplayed bores…");return;}
+  const L=37,T=83,W=w-L-18,H=h-T-64;
+  const max=1800,measured=pitch(b);
+  const idx=point.x<0?clamp(Math.round((measured||440)/binHz),1,Math.floor(max/binHz)):clamp(Math.round((point.x*w-L)/W*max/binHz),1,Math.floor(max/binHz));
+  const mag=(x:number)=>Math.log10(Math.max(.1,x/1e6));
+  const x=(i:number)=>L+i*binHz/max*W;
+  const y=(v:number)=>T+H*(1-clamp((mag(v)+1)/3,0,1));
+  g.fillStyle=paper;g.strokeStyle="#ffffff23";g.textAlign="center";
+  for(let i=0;i<=max;i+=w<500?600:300){
+    const xx=x(i/binHz);g.fillText(String(i),xx,h-43);g.strokeRect(xx,T,.5,H);
+  }
+  g.textAlign="right";
+  for(const m of [1,10,100]){g.fillText(String(m),L-6,y(m*1e6)+3);g.strokeRect(L,y(m*1e6),W,.5);}
+  for(let j=0;j<2;j++){
+    const a=curves[j]!,open=j===1;
+    g.lineWidth=(!!(fingers(b.row)!&vent)===open)?2.8:1.3;
+    g.strokeStyle=open?gold:mint;
+    g.beginPath();
+    for(let k=1;k*binHz<=max;k++)g.lineTo(x(k),y(a[k]!));
+    g.stroke();
+    if(!!(fingers(b.row)!&vent)===open){
+      let edge=L-40;
+      for(let k=2;k*binHz<max-30;k++){
+        if(a[k]!<4e6||a[k]!<a[k-1]!||a[k]!<=a[k+1]!||x(k)-edge<51)continue;
+        edge=x(k);
+        g.textAlign="center";g.fillStyle=open?gold:mint;
+        g.fillText(String(Math.round(k*binHz)),x(k),Math.max(T+11,y(a[k]!)-12));
+      }
+    }
+    marker(g,x(idx),y(a[idx]!));
+  }
+  if(measured){
+    g.fillStyle=gold;g.textAlign="center";
+    g.fillText("Sounding  "+Math.round(measured)+" Hz  ·  "+(fingers(b.row)!&vent?"vent open":"vent shut"),w/2,h-16);
+  }
+  g.fillStyle="#fbe2be88";g.fillRect(x(idx),T,1,H);
+  g.textAlign="left";caption(c,"The register vent · impedance",Math.round(idx*binHz)+" Hz     "+(curves[0]![idx]!/1e6).toFixed(1)+" shut  /  "+(curves[1]![idx]!/1e6).toFixed(1)+" open   ·   MPa·s/m³");
+  g.fillStyle=mint;g.fillText("Shut",L,73);g.fillStyle=gold;g.fillText("Open",L+62,73);
+  g.textAlign="right";g.fillStyle=paper;g.fillText("Frequency · Hz",w-15,73);
+}
+// Each cylinder has the area of one airway cell. The 44-cell Aw load
+// continues for two sealed cells past its connection to the reed.
+export function airway(b:Frame,point:Point){
+  const c=plot("lab"),{g,w,h}=c, {row}=b;
+  const n=row[AIRWAY+2]!,L=21,W=w-42,mid=h*.35;
+  if(n!==44){caption(c,"The player’s airway","No 44-cell scan for this voicing");return;}
+  const pick=clamp(Math.floor((w*point.x-L)*n/W),0,n-1);
+  const x=(j:number)=>L+(j+.5)*W/n;
+  const radius=(j:number)=>Math.sqrt(row[AIRWAY+3+j]!/Math.PI);
+  const p=(j:number)=>row[AIRWAY+47+j]!;
+  const dy=(i:number)=>radius(i)*Math.min(W/row[THROAT]!,h*10);
+  const color=(q:number)=>diverge[clamp(Math.round(127.5+127*q/500),0,255)]!;
+  // A shaded cross-section uses the signed pressure of each cell.
+  const body=new Path2D();
+  for(let j=0;j<n;j++)body.lineTo(x(j),mid-dy(j));
+  for(let j=n-1;j>=0;j--)body.lineTo(x(j),mid+dy(j));
+  body.closePath();g.save();g.clip(body);
+  for(let j=0;j<n;j++){
+    const rgb=color(p(j)).map(Math.round).join(",");
+    const r=dy(j),fill=g.createLinearGradient(0,mid-r,0,mid+r);
+    fill.addColorStop(0,"rgba("+rgb+",.45)");fill.addColorStop(.32,"rgb("+rgb+")");
+    fill.addColorStop(.55,"rgba("+rgb+",.9)");fill.addColorStop(1,"rgba("+rgb+",.4)");
+    g.fillStyle=fill;g.fillRect(x(j)-W/(2*n),mid-h/3,W/n+.5,h*2/3);
+  }
+  g.restore();g.strokeStyle="#f4e3d9aa";g.stroke(body);
+  g.beginPath();
+  for(let i=0;i<n;i++)g.lineTo(x(i),mid-h*.14*clamp(p(i)/500,-1,1));
+  g.lineWidth=1.4;g.strokeStyle=paper;g.stroke();
+  g.fillStyle=gold;g.fillRect(x(n-3),mid-.155*h,1,.31*h);
+  g.fillText("Glottis",L,h*.54);g.textAlign="right";g.fillText("Reed  /  pocket",w-L,h*.54);
+  g.textAlign="left";g.fillStyle=paper;
+  const Y=.65*h,H=h*.23;
+  if(b.moment>=0){
+    g.fillText("Pressure across 30 ms   ↓",L,Y-10);
+    raster(c,n,180,L,Y,W,H,(i,j)=>127.5+127*b.fields[b.start+j]![AIRWAY+47+i]!/500,diverge);
+    g.fillStyle=paper;g.fillRect(L,Y+H*(b.sample+.5)/180,W,1);
+  }else{
+    g.fillText("Mouth  /  bore   ·   last 16 ms   →",L,Y-10);
+    for(const bore of [false,true]){
+      g.strokeStyle=bore?mint:gold;g.beginPath();
+      for(let j=0;j<96;j++){
+        const k=Math.max(0,Math.floor(b.f/8)-95+j);
+        const q=b.action[5*k]!-(bore?b.sweep[3*k]!:0);
+        g.lineTo(L+W*j/95,Y+H*clamp((4000-q)/7000,0,1));
+      }
+      g.stroke();
+    }
+    g.fillStyle="#fffd";g.fillRect(L,Y+H*4/7,W,1);
+  }
+  g.fillStyle="#efe8dd99";g.fillRect(x(pick),mid-.16*h,1,b.moment>=0?Y+H-mid+.16*h:h*.32);
+  marker(g,x(pick),mid-h*.14*clamp(p(pick)/500,-1,1));
+  caption(c,"From glottis to reed","Cell "+(pick+1)+"  /  "+Math.round(Math.PI*radius(pick)**2*1e6)+" mm²  /  "+Math.round(p(pick))+" Pa  ·  Aw");
+}
