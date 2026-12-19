@@ -3493,28 +3493,15 @@ mod gcro_dr_recycle_tests {
 
     #[test]
     fn robin_preconditioner_uses_a_plus_ik_beta_b_blocks_across_rules_and_keeps_nonlocal_rigid() {
-        let surface = SpherePanels::icosphere(1.0, 2).unwrap();
-        let n = surface.areas().len();
+        let coarse_surface =
+            SpherePanels::icosphere(1.0, if cfg!(debug_assertions) { 1 } else { 2 }).unwrap();
+        let tri_surface = SpherePanels::icosphere(1.0, 2).unwrap();
         let medium = Medium::air();
         let rho_c = medium.density * medium.sound_speed;
-        let k = 2.0;
+        // The 80-panel sphere resolves 6.78 panels per wavelength at k=1.5.
+        // At k=2 it falls below the six-panel admission floor.
+        let k = if cfg!(debug_assertions) { 1.5 } else { 2.0 };
         let beta = C64::new(2.0, 1.0);
-        let beta_vec = vec![beta; n];
-        let law = super::super::bc::Admittance::Local {
-            beta: &beta_vec,
-            declared_active: false,
-        };
-        let drive = vec![C64::ONE; n];
-        let varied_drive: Vec<C64> = surface
-            .centroids()
-            .iter()
-            .map(|c| {
-                C64::new(
-                    1.0 + 0.6 * c[0] - 0.4 * c[1] + 0.3 * c[2] * c[2],
-                    0.5 * c[2] - 0.3 * c[0] * c[1],
-                )
-            })
-            .collect();
         let gate = CancelGate::new_clock_free();
         let rigid_oracle = C64::new(k * k, -k).scale(1.0 / (1.0 + k * k));
         let oracle = (rigid_oracle / (C64::ONE + beta * rigid_oracle)).scale(rho_c);
@@ -3524,25 +3511,68 @@ mod gcro_dr_recycle_tests {
             PanelRule::TriangleNear { max_pairs: 1 << 20 },
             PanelRule::Triangle { max_pairs: 1 << 20 },
         ] {
+            // `PanelRule::Triangle` requires leaves spanning `CBIE_MIN_LEAF_RADII = 4.0`
+            // panel radii (`icosphere(_, 2)` = 320 panels); `Centroid` and `TriangleNear`
+            // run on the 80-panel sphere in debug so default `cargo test` finishes quickly
+            // while release still runs all three rules on the full 320-panel sphere.
+            let is_triangle = matches!(rule, PanelRule::Triangle { .. });
+            let surface = if is_triangle {
+                &tri_surface
+            } else {
+                &coarse_surface
+            };
+            let n = surface.areas().len();
+            let beta_vec = vec![beta; n];
+            let law = super::super::bc::Admittance::Local {
+                beta: &beta_vec,
+                declared_active: false,
+            };
+            let drive = vec![C64::ONE; n];
+            let varied_drive: Vec<C64> = surface
+                .centroids()
+                .iter()
+                .map(|c| {
+                    C64::new(
+                        1.0 + 0.6 * c[0] - 0.4 * c[1] + 0.3 * c[2] * c[2],
+                        0.5 * c[2] - 0.3 * c[0] * c[1],
+                    )
+                })
+                .collect();
+            let (tol, fmm_order, diff_tol) = if cfg!(debug_assertions) {
+                if is_triangle {
+                    (1e-5, 2, 1e-3)
+                } else {
+                    (1e-7, 3, 1e-5)
+                }
+            } else {
+                (1e-9, 4, 1e-6)
+            };
             let options = IterativeOptions {
-                tol: 1e-9,
+                tol,
                 restart: 40,
                 max_iters: 240,
-                fmm_order: 4,
+                fmm_order,
                 // `Triangle` clusters seven quadrature points per panel, and
                 // its leaves must span CBIE_MIN_LEAF_RADII panel radii.
-                leaf_capacity: match rule {
-                    PanelRule::Triangle { .. } => 512,
-                    _ => 32,
+                leaf_capacity: if is_triangle {
+                    512
+                } else if cfg!(debug_assertions) {
+                    16
+                } else {
+                    32
                 },
                 panel_rule: rule,
                 precond: Preconditioner::NearFieldBlockJacobi {
-                    max_block_panels: 32,
+                    max_block_panels: if is_triangle || !cfg!(debug_assertions) {
+                        32
+                    } else {
+                        16
+                    },
                 },
                 ..IterativeOptions::default()
             };
             let op_robin = IterativeRadiation::prepare_bc(
-                &surface,
+                surface,
                 k,
                 medium,
                 Formulation::BurtonMiller,
@@ -3552,7 +3582,7 @@ mod gcro_dr_recycle_tests {
             )
             .unwrap();
             let mut op_rigid_blocks = IterativeRadiation::prepare(
-                &surface,
+                surface,
                 k,
                 medium,
                 Formulation::BurtonMiller,
@@ -3565,35 +3595,41 @@ mod gcro_dr_recycle_tests {
                 (op_rigid_blocks.stamp ^ law.stamp()).wrapping_mul(0x100000001b3);
             op_rigid_blocks.admittance = Some(law);
 
-            // Analytic l=0 pulsating sphere check.
-            let mut st_robin = op_robin.start(&drive, &gate).unwrap();
-            let rep_robin = op_robin.advance(&mut st_robin, 240, &gate).unwrap();
-            assert!(rep_robin.converged_euclidean());
-            let (sol_robin, _, _) = op_robin.finish(&st_robin).unwrap();
+            // Analytic l=0 pulsating sphere check (skipped only for debug `Triangle` to keep
+            // default debug runtime short; `varied_drive` below exercises both solves on all
+            // rules in both debug and release).
+            if !(cfg!(debug_assertions) && is_triangle) {
+                let mut st_robin = op_robin.start(&drive, &gate).unwrap();
+                let rep_robin = op_robin.advance(&mut st_robin, 240, &gate).unwrap();
+                assert!(rep_robin.converged_euclidean());
+                let (sol_robin, _, _) = op_robin.finish(&st_robin).unwrap();
 
-            let mut st_rigid = op_rigid_blocks.start(&drive, &gate).unwrap();
-            let rep_rigid = op_rigid_blocks.advance(&mut st_rigid, 240, &gate).unwrap();
-            assert!(rep_rigid.converged_euclidean());
-            let (sol_rigid, _, _) = op_rigid_blocks.finish(&st_rigid).unwrap();
+                let mut st_rigid = op_rigid_blocks.start(&drive, &gate).unwrap();
+                let rep_rigid = op_rigid_blocks.advance(&mut st_rigid, 240, &gate).unwrap();
+                assert!(rep_rigid.converged_euclidean());
+                let (sol_rigid, _, _) = op_rigid_blocks.finish(&st_rigid).unwrap();
 
-            let mean_p = sol_robin
-                .pressure
-                .iter()
-                .zip(surface.areas())
-                .fold(C64::ZERO, |acc, (&p, &a)| acc + p.scale(a))
-                .scale(1.0 / surface.areas().iter().sum::<f64>());
-            let rel_err = (mean_p - oracle).abs() / oracle.abs();
-            assert!(rel_err < 0.05, "rule {rule:?}: rel_err={rel_err}");
-            let max_diff = sol_robin
-                .pressure
-                .iter()
-                .zip(&sol_rigid.pressure)
-                .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
-            assert!(
-                max_diff / oracle.abs() < 1e-6,
-                "rule {rule:?}: preconditioned solutions diverged by {}",
-                max_diff / oracle.abs()
-            );
+                let mean_p = sol_robin
+                    .pressure
+                    .iter()
+                    .zip(surface.areas())
+                    .fold(C64::ZERO, |acc, (&p, &a)| acc + p.scale(a))
+                    .scale(1.0 / surface.areas().iter().sum::<f64>());
+                let rel_err = (mean_p - oracle).abs() / oracle.abs();
+                // Only the coarse debug mesh needs the wider discretization allowance.
+                let oracle_tol = if cfg!(debug_assertions) { 0.08 } else { 0.05 };
+                assert!(rel_err < oracle_tol, "rule {rule:?}: rel_err={rel_err}");
+                let max_diff = sol_robin
+                    .pressure
+                    .iter()
+                    .zip(&sol_rigid.pressure)
+                    .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
+                assert!(
+                    max_diff / oracle.abs() < diff_tol,
+                    "rule {rule:?}: preconditioned solutions diverged by {}",
+                    max_diff / oracle.abs()
+                );
+            }
 
             // Multi-mode drive: Robin A + ik*beta*B blocks strictly reduce GMRES iterations.
             let mut st_var_robin = op_robin.start(&varied_drive, &gate).unwrap();
@@ -3627,13 +3663,14 @@ mod gcro_dr_recycle_tests {
                 .zip(&sol_var_rigid.pressure)
                 .fold(0.0_f64, |m, (&a, &b)| m.max((a - b).abs()));
             assert!(
-                var_diff / var_scale < 1e-6,
+                var_diff / var_scale < diff_tol,
                 "rule {rule:?}: varied-drive preconditioned solutions diverged by {}",
                 var_diff / var_scale
             );
         }
 
         // Nonlocal BoundaryOperator laws keep the rigid A-blocks explicitly.
+        let n_coarse = coarse_surface.areas().len();
         struct ScaleOp(usize, C64);
         impl super::super::bc::BoundaryOperator for ScaleOp {
             fn len(&self) -> usize {
@@ -3649,17 +3686,17 @@ mod gcro_dr_recycle_tests {
                 Ok(())
             }
         }
-        let nl = ScaleOp(n, beta);
+        let nl = ScaleOp(n_coarse, beta);
         let options = IterativeOptions {
             tol: 1e-9,
             restart: 40,
             max_iters: 200,
-            fmm_order: 4,
-            leaf_capacity: 32,
+            fmm_order: if cfg!(debug_assertions) { 3 } else { 4 },
+            leaf_capacity: if cfg!(debug_assertions) { 16 } else { 32 },
             ..IterativeOptions::default()
         };
         let op_rigid = IterativeRadiation::prepare(
-            &surface,
+            &coarse_surface,
             k,
             medium,
             Formulation::BurtonMiller,
@@ -3668,7 +3705,7 @@ mod gcro_dr_recycle_tests {
         )
         .unwrap();
         let op_nonlocal = IterativeRadiation::prepare_bc(
-            &surface,
+            &coarse_surface,
             k,
             medium,
             Formulation::BurtonMiller,
@@ -3693,7 +3730,8 @@ mod gcro_dr_recycle_tests {
 
     #[test]
     fn robin_preconditioner_planted_double_beta_converges_and_differs_bitwise() {
-        let surface = SpherePanels::icosphere(1.0, 2).unwrap();
+        let surface =
+            SpherePanels::icosphere(1.0, if cfg!(debug_assertions) { 1 } else { 2 }).unwrap();
         let n = surface.areas().len();
         let medium = Medium::air();
         let k = 1.5;
@@ -3714,11 +3752,11 @@ mod gcro_dr_recycle_tests {
             tol: 1e-8,
             restart: 40,
             max_iters: 240,
-            fmm_order: 4,
-            leaf_capacity: 32,
+            fmm_order: if cfg!(debug_assertions) { 3 } else { 4 },
+            leaf_capacity: if cfg!(debug_assertions) { 16 } else { 32 },
             panel_rule: PanelRule::TriangleNear { max_pairs: 1 << 20 },
             precond: Preconditioner::NearFieldBlockJacobi {
-                max_block_panels: 32,
+                max_block_panels: if cfg!(debug_assertions) { 16 } else { 32 },
             },
             ..IterativeOptions::default()
         };
