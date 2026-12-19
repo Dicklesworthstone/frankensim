@@ -83,12 +83,18 @@ export const WINDOW = 768; // 16 ms of the unscaled 48 kHz receiver
 export const SPECTRUM = 4096;
 export type Spectrum = { sound: Float64Array; bore?: Float64Array };
 
+function hann(i:number,n:number) {
+  return 2*(1-Math.cos(2*Math.PI*i/(n-1)))/(n-1);
+}
+const receiverWindow=Float64Array.from({length:SPECTRUM},(_,i)=>hann(i,SPECTRUM));
+
 // Radix-2 transform for the two display traces. A pulse has unit spectrum.
 // For the receiver use the one-sided peak amplitude of a Hann-windowed tone.
 export function magnitude(samples:Float32Array,window:boolean) {
   const n=samples.length, re=new Float64Array(n), im=new Float64Array(n);
+  const weights=window && n===SPECTRUM ? receiverWindow : undefined;
   for(let i=0,j=0;i<n;i++) {
-    const h=window?2*(1-Math.cos(2*Math.PI*i/(n-1)))/(n-1):1;
+    const h=weights?.[i] ?? (window ? hann(i,n) : 1);
     re[j]=h*samples[i]!;
     let bit=n>>1;
     while(j&bit){j^=bit;bit>>=1;}
