@@ -148,9 +148,17 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
   function timeline(index:number){
     const start=Math.min(Math.floor(index/meta.hz)*meta.hz,meta.frames-meta.hz);
     if(page?.start===start)return page;
-    const power=Array.from({length:5},(_,k)=>Float32Array.from({length:meta.hz},(_,i)=>liveAt(start+i,k)));
-    const waves=Array.from({length:2},(_,k)=>Float32Array.from({length:meta.hz*33},
-      (_,i)=>liveAt(start+Math.floor(i/33),38+k*33+i%33)));
+    const power=Array.from({length:5},(_,k)=>{
+      const values=new Float32Array(meta.hz);
+      for(let i=0;i<meta.hz;i++)values[i]=liveAt(start+i,k);
+      return values;
+    });
+    const waves=Array.from({length:2},(_,k)=>{
+      const values=new Float32Array(meta.hz*33);
+      for(let i=0;i<meta.hz;i++)for(let j=0;j<33;j++)
+        values[i*33+j]=liveAt(start+i,38+k*33+j);
+      return values;
+    });
     page={start,power,waves};
     return page;
   }
