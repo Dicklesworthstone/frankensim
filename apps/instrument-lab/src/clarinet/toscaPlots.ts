@@ -239,7 +239,10 @@ function spec(b:Frame,frame:number) {
   if(hit)return hit;
   const samples=new Float32Array(spectrumSize);
   samples.set(source.subarray(Math.max(0,start-spectrumSize+1),start+1),Math.max(0,spectrumSize-1-start));
-  const result=magnitude(samples,true);
+  // Keep the displayed rows at full precision for both colours and cursor.
+  const bins=magnitude(samples,true),result=new Float64Array(historyRows);
+  for(let y=0;y<historyRows;y++)
+    result[y]=20*Math.log10(Math.max(1e-7,bins[historyBins[y]!]!));
   if(columns.size>=400)columns.delete(columns.keys().next().value!);
   columns.set(start,result);
   return result;
@@ -414,7 +417,7 @@ export function history(b:Frame,point:Point,centre:number){
   const rows=historyRows,n=201;
   const first=clamp(Math.floor(b.f/240)-100,b.from/240,Math.floor((b.from+b.signal.length)/240)-n);
   const data=Array.from({length:n},(_,i)=>spec(b,(first+i)*240));
-  const db=(x:number,y:number)=>20*Math.log10(Math.max(1e-7,data[x]![historyBins[y]!]!));
+  const db=(x:number,y:number)=>data[x]![y]??NaN;
   raster(c,n,rows,L,T,width,height,(x,y)=>255*(db(x,y)+78)/84,heatPixels);
   const hzY=(f:number)=>T+height*(1-Math.log(f/100)/Math.log(40));
   const tone=pitch(b);
