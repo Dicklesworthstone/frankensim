@@ -35,17 +35,23 @@ export function pitch({f,from,sweep,action}:Frame) {
   for(let k=0;k<p.length;k++)p[k]=p[k]!-avg;
   const energy=p.reduce((s,v)=>s+v*v,0);
   if(energy<p.length*50**2)return 0;
-  const r=[];
-  for(let j=0;j<=51;j++){
+  function correlation(j:number){
     let aa=0,bb=0,ab=0;
     for(let k=j;k<p.length;k++){
       const a=p[k]!,b=p[k-j]!;
       aa+=a*a;bb+=b*b;ab+=a*b;
     }
-    r.push(ab/Math.sqrt(aa*bb));
+    return ab/Math.sqrt(aa*bb);
   }
-  for(let j=5;j<51;j++)if(r[j]!>.84 && r[j]!>r[j-1]! && r[j]!>=r[j+1]!){
-    const period=j+.5*(r[j+1]!-r[j-1]!)/(2*r[j]!-r[j-1]!-r[j+1]!);
+  // Only the first peak and its two neighbors enter the period estimate.
+  let prev=correlation(4),peak=correlation(5);
+  for(let j=5;j<51;j++){
+    const next=correlation(j+1);
+    if(!(peak>.84 && peak>prev && peak>=next)){
+      prev=peak;peak=next;
+      continue;
+    }
+    const period=j+.5*(next-prev)/(2*peak-prev-next);
     // Two modes can nearly repeat together at a pitch neither carries.
     // Require 5% of the inlet mean square in the candidate fundamental
     // (Hann coherent gain 1/2). This guards the label only.
