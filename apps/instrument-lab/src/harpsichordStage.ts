@@ -1149,11 +1149,13 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       }
       const key = keys[i]!;
       const lit = energy > 0 || read(i * ranks) > 0;
-      if (lit !== key.visible) keyboardDirty = true;
-      key.visible = lit;
+      if (lit !== key.visible) {
+        keyboardDirty = true;
+        key.visible = lit;
+        if (lit) key.material.emissive.setHex(wires[i * ranks]!.key >= 60 ? 0xff871e : 0x0ec6ac);
+      }
       if (!lit) continue;
       key.rotation.x = Math.atan2((card.travel_m * read(i * ranks)) / 255, pivot + wires[i * ranks]!.pluck);
-      key.material.emissive.setHex(wires[i * ranks]!.key >= 60 ? 0xff871e : 0x0ec6ac);
       key.material.emissiveIntensity = 2.5 * Math.sqrt(energy);
     }
     if (keyboardDirty) {
