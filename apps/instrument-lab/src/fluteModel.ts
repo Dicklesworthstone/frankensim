@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { mergeAttributes, mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 import { airVectors, bellyRows, engraving, lipPlate, plateRows, pressureSlice, sectionShell, shoulderRows } from './fluteSection.ts';
 
@@ -24,6 +24,26 @@ function turned(){
   map.minFilter=T.LinearMipmapLinearFilter;map.magFilter=T.LinearFilter;
   map.generateMipmaps=map.needsUpdate=true;
   return map;
+}
+
+// Static parts are indexed primitives. Write rebased triangles directly
+// into the final buffer, reserving 65535 for primitive restart like Three.
+function partIndices(shapes:T.BufferGeometry[]){
+  let count=0,vertices=0,wide=false;
+  for(const g of shapes){
+    const index=g.index!,size=g.getAttribute('position').count;
+    count+=index.count;
+    if(!wide&&vertices+size>65535)wide=index.array.some(i=>vertices+i>=65535);
+    vertices+=size;
+  }
+  const indices=wide?new Uint32Array(count):new Uint16Array(count);
+  let offset=0,cursor=0;
+  for(const g of shapes){
+    const src=g.index!.array;
+    for(let i=0;i<src.length;i++)indices[cursor++]=offset+src[i]!;
+    offset+=g.getAttribute('position').count;
+  }
+  return new T.BufferAttribute(indices,1);
 }
 
 export function fluteModel(meta:FluteGeometry) {
@@ -63,7 +83,9 @@ export function fluteModel(meta:FluteGeometry) {
   }
   function finish(group:T.Group) {
     for(const [material,shapes] of buckets){
-      const combined=mergeGeometries(shapes);
+      const combined=new T.BufferGeometry().setIndex(partIndices(shapes));
+      for(const name of Object.keys(shapes[0]!.attributes))
+        combined.setAttribute(name,mergeAttributes(shapes.map(g=>g.getAttribute(name) as T.BufferAttribute)));
       group.add(new T.Mesh(combined,material));
       shapes.forEach(s=>s.dispose());
     }
