@@ -211,6 +211,11 @@ def breathing_line(notes, t):
     return np.interp(t,x,y)
 
 
+def ease(x):
+    y = np.clip(x,0,1)
+    return y*y*(3-2*y)
+
+
 def player(notes):
     # Cubic key travel, continuous lip motion. Knot centres are in ms.
     table = measured()
@@ -257,9 +262,6 @@ def player(notes):
     # a few ms to let the bore speak before the next tongue release.
     delay = np.r_[np.zeros(5), np.linspace(-4,0,PORTS)]
     widths = np.r_[[48]*5, [13]*PORTS]
-    def ease(x):
-        y = np.clip(x,0,1)
-        return y*y*(3-2*y)
     mix = ease(.5+(dt[:,None]-delay)/widths)
     controls = target[previous]+(target[current]-target[previous])*mix
     # A different articulation at each return of a subject. 't' releases
@@ -356,12 +358,15 @@ def player(notes):
             clear = key>=76 and step<7 and b-a>=146
             width = 66 if new_air or step>=12 else 45 if articulation=='t' else 28
             if clear and not new_air:
-                width += 13 if articulation=='t' else 15
+                width += 8 if articulation=='t' else 4
             width += (5,-3,2,-6)[(j+int(repeat))%4]
             if across or (step>=7 and key<=65):
                 width = 66
             if bar in (19,20) and j==6:
                 width = 70
+            elif bar in (19,20) and j==7:
+                # Lightly renew the E after the resolution.
+                width = 25
             if i and pitches[i-1] in (74,75) and a-start[i-1]<=190:
                 width=min(width,32)
             if falling:
@@ -401,10 +406,14 @@ def player(notes):
         # A turn by the right hand in each ending. The G above F sharp
         # opens two pads. Stay on the F sharp air setting throughout.
         if bar in (19,20) and key==78 and b-a>500:
-            turns = [12,137,256,366,469,564] if bar==19 else [22,166,290,415,525]
-            for delay_ms in turns:
+            # The upper neighbour takes time from the preceding C. Hold
+            # it, then make successively lighter taps. Settle on F sharp
+            # sooner on the return, leaving room for the bass response.
+            turns = ([(4,190),(300,69),(455,49),(571,46),(682,40),(780,37)]
+                     if bar==19 else [(4,188),(312,63),(465,44),(612,35)])
+            for delay_ms, dwell in turns:
                 phase = t[sl]-a-delay_ms
-                turn = ease(np.minimum(phase,72-phase)/16)
+                turn = ease(np.minimum(phase,dwell-phase)/16)
                 controls[sl,5+8] = np.maximum(controls[sl,5+8],turn)
                 controls[sl,5+11] = np.maximum(controls[sl,5+11],turn)
         if b-a>500:
@@ -456,7 +465,9 @@ def player(notes):
         if key in (86,88):
             sl=slice(max(0,a-24),b+24)
             u=t[sl]-a
-            reach=1-.12*ease((np.minimum(u,b-a-u)+24)/48)
+            # The isolated position survey still uses the relaxed reach.
+            relief = .045 if len(notes)>1 else .12
+            reach=1-relief*ease((np.minimum(u,b-a-u)+24)/48)
             controls[sl,0] *= reach**2
             controls[sl,1:5] *= reach[:,None]
     controls[:,0] *= voicing**2
@@ -540,7 +551,125 @@ def player(notes):
             controls[sl,0] *= (1+.30*push)**2
             controls[sl,1] *= 1-.04*push
             controls[sl,2] *= 1+.18*push
+    if len(notes)>1:
+        phrase(notes, t, controls)
     return controls.astype("<f4")
+
+
+def phrase(notes, t, controls):
+    """Carry gestures across the jumps between Bach's implied voices."""
+    start, stop, pitches, _ = np.array(notes).T
+
+    # Give the long column time to respond. Coordinate the hands, lips
+    # and tongue on the same moving clock. Do not advance into a breath.
+    for i,(a,b,key,_) in enumerate(notes):
+        if not i:
+            continue
+        if a!=stop[i-1]:
+            # No ringing column to help the first low note after an
+            # intake. Start with a broad, shallow, centred lip opening.
+            if key<=65:
+                sl = slice(a-18,min(b,a+155))
+                u = t[sl]-a
+                start_low = ease((u+18)/15)*ease((u[-1]-u)/90)
+                controls[sl,2] *= 1-.16*start_low
+                controls[sl,3] *= 1+.16*start_low
+                controls[sl,4] *= 1-.8*start_low
+            continue
+        drop = pitches[i-1]-key
+        across_break = key==76 and pitches[i-1]==72
+        if 76<=key<=84 and (drop<=-5 or across_break):
+            # A transient forward, centred jet favours the upper mode
+            # before the lower resonance of the same fingering catches.
+            sl = slice(a-21,min(a+100,b-20))
+            u = t[sl]-a
+            focus = ease((u+21)/24)*ease((u[-1]-u)/55)
+            # Aim between the competing modes on a fleeting E.
+            # A wide climb to F already has its own forward motion.
+            extra = .05 if across_break else .12
+            if key==76 and b-a<=140 and -9<drop<=-4:
+                extra = .065
+            elif key==77 and drop<=-8:
+                extra = .035
+            controls[sl,1] *= 1-extra*focus
+            controls[sl,4] *= 1-.8*focus
+        if (63<=key<=69 and drop>=7) or (key==71 and drop>=12):
+            advance = 32
+        elif key==75 and drop>=5:
+            advance = 40
+        elif key==74 and drop<=-9:
+            advance = 25
+        elif across_break:
+            # In the arpeggios a held C can ring through a fleeting
+            # E. Borrow up to another 20 ms from the longer note.
+            spare = max(0,a-start[i-1]-2*(b-a))
+            advance = 17+min(20,.4*spare)
+        elif 74<=key<=79 and abs(drop)>=5:
+            advance = 17
+        else:
+            continue
+        if key==64 and drop>=9:
+            sl = slice(a-35,a+94)
+            u = t[sl]-a
+            flat = ease((u+35)/22)*ease((94-u)/50)
+            controls[sl,2] *= 1-.12*flat
+            controls[sl,3] *= 1+.18*flat
+        sl = slice(max(start[i-1],a-95),min(b-12,a+125))
+        u = t[sl]-a
+        lead = advance*ease((u-u[0])/40)*ease((u[-1]-u)/92)
+        for col in range(controls.shape[1]):
+            controls[sl,col] = np.interp(u+lead,u,controls[sl,col])
+    # Two implied voices. Support the bass under the far upper voice
+    # and let the left-hand figures pass more lightly. These relative
+    # changes in lip reach are playing choices from the rehearsal.
+    for i,(a,b,key,bar) in enumerate(notes):
+        sl = slice(max(0,a-20),b+20)
+        u = t[sl]-a
+        colour = np.interp(key,[65,68,69,71,72,74,76,77,79,82,83,84,86,88,93],
+                           [0,.055,.03,-.14,-.14,-.04,-.08,-.12,.02,-.04,.015,-.095,.08,.08,0])
+        if i and pitches[i-1]-key>=12:
+            colour = 0.
+        body = ease((u+20)/40)*ease((b-a+20-u)/40)
+        reach = 1+colour*body
+        if bar in (46,47) and key<89:
+            # Build up through the last two arpeggios, starting on E4.
+            reach *= 1+(.18 if key==64 else .09)*body
+        # Roll away only once the mode has caught, then make space
+        # for the next attack. Stay centred on the break and low D.
+        swing = ease((u-15)/65)*ease((b-a+15-u)/64)
+        aim = np.interp(key,[62,65,70,74,76,79,84,86,93],[0,.1,.16,.06,0,.09,.12,.06,0])
+        controls[sl,4] = np.minimum(.49*controls[sl,2],controls[sl,4]+swing*aim*controls[sl,2])
+        # Broaden the low pivot. Round the lips and centre the jet
+        # through B and C so the repeated notes don't bark.
+        if key in (68,69):
+            controls[sl,3] *= 1+.12*body
+        if key in (71,72,73):
+            controls[sl,4] *= 1-(.62 if key==72 else .22)*body
+            if key!=73:
+                controls[sl,2] *= 1+.08*body
+        if b-a<485 and i+1<len(notes) and b==start[i+1]:
+            # A light consonant where the existing tongue motion
+            # leaves the stream open. Leave bass attacks undisturbed.
+            flowing = np.min(controls[b-30:b+5,0])>90
+            left = b-t[sl]
+            weight = np.interp(key,[64,68,72,74,76,80,84,86,88,93],
+                               [.2,.45,1,.16,.32,1,1,.3,.2,0])
+            reach *= 1-(.20 if flowing else .116)*weight*ease((75-left)/53)*ease((left+10)/23)
+            # Keep the air moving on both sides of the vented
+            # notes, particularly the tritones to D and E flat.
+            # The long column also needs time on either side of G.
+            following = pitches[i+1]
+            # Wide leaps already have a full closure. An anticipated
+            # bass release can put it before this 35 ms window.
+            if (flowing and abs(following-key)<9 and (69<=key<=73 or 77<=key<=88)
+                    and (69<=following<=73 or 77<=following<=88)):
+                depth = .98 if bar in (46,47) or key>=77 else .86
+                controls[sl,0] *= 1-depth*ease((50-left)/20)*ease((left+8)/15)
+        if key in (76,93) and b-a>600:
+            reach *= 1-.11*ease((u-280)/(b-a-260))
+        # Move the lips with jet speed to preserve the flight phase.
+        controls[sl,0] *= reach**2
+        controls[sl,1:5] *= reach[:,None]
 
 
 def digest(path):

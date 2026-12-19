@@ -152,7 +152,7 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   the last A with a turn away from the edge. The player crosses between
   descending zeroes of the long pressure gesture during the fermata.
   In the two cadences the F♯ air setting continues while vents 9 and 12
-  open and close six and five times respectively. These are additional
+  open and close six and four times respectively. These are additional
   key movements within a written note. No pad percussion is added.
 - At each caesura the player estimates air spent by integrating the
   Bickley profile. The next intake can carry a deficit. Its suction is a
@@ -509,7 +509,7 @@ do not establish perceptual equivalence to a recording.
 | Cold silver | `51b79723bcfa480507b366c418c37d5fc5677c28ced7c6ef230dd33ae2663997` |
 | Cold 14K | `5d458a5e8126a6c22216aa56f01471e2f3db0b13f50017e2d27957b617f60a42` |
 
-### Listening through the repeat
+### Listening through the repeat at `2993735dbd`
 
 Compare the two descents after the opening, then the last low answers
 before the ascent. In Pahud's performance the bass carries across the
@@ -579,10 +579,8 @@ Pahud's tuning. The column cools without player compensation in the
 cold-air experiment. Its lower pitch is audible.
 
 The absolute inlet work residual was below 2.5 × 10⁻¹³ J for every
-movement. All 24 FLAC tracks including the studies decoded to their
-declared PCM hashes. There is no gain matching, filtering or correction
-of the recorded performances. The room and the microphone positions
-are unchanged.
+movement in that release. All 24 tracks decoded to their declared
+PCM hashes.
 
 | Stereo PCM, 48 kHz | SHA-256 |
 | --- | --- |
@@ -590,3 +588,94 @@ are unchanged.
 | Warm 14K | `ad80109d82093f25d2237358fce1b78d6288421e4d715c7c5e3bf61a7cc9eeba` |
 | Cold silver | `a9b594cd7a16889b6f94de37b57890e850c86bb109c0bf0848dd48bce53a21b5` |
 | Cold 14K | `d992a07c59b2885d4f349bb3b3354c464bc58931408bc4c5a7356016825baf0f` |
+
+### Hearing the start of each note
+
+The previous check discarded the first 40% of each note. A low note
+could arrive late, even start an octave high, and pass. Compare the E4
+at 9.435 s to Pahud's first descent. Between 30 and 100 ms its component
+at the written frequency in the mouth flow was 25.5 dB weaker than
+in the 70 ms ending 15 ms before release. At 11.385 s the D5 difference
+was 17.9 dB. The register tests now check the attack as well as the
+body, including the F4 after the intake at 20.555 s.
+
+For a separate listening check, slide a 64 ms Hann window in 10 ms
+steps over both gallery microphones. Take the largest summed power
+in each semitone from 230 to 2,200 Hz with a 16,384-point transform.
+Listen again wherever another band beats the written note by over
+7 dB for more than 46% of the frames after the first 25 ms. This
+flags six entries on the earlier warm silver take at 9.435, 11.385,
+172.355, 203.885, 207.845 and 209.995 s. A harmonic can also trigger
+this check, including in the recording. Listen to the interval and
+inspect the signed mouth flow before calling it a missed note.
+
+The revised player prepares the hands and lip opening together on
+leaps. The tongue releases a broad, shallow jet into the long tube
+after a breath. On short climbs to E5 the player moves forward only
+partway, between the lower and higher competing modes. A more centred
+jet softens repeated C5s. A light tongue separates the high arpeggios
+while the player keeps air moving across the vented D and E flat.
+In each ending, G now takes time from the preceding C and the taps
+get shorter. The return has two fewer taps. These are interpretive
+changes to the inputs. The written pitches, solver, microphones and
+pressure scale stay fixed.
+
+### Resolving the phrase before the breath
+
+The earlier player sometimes broke a phrase one note early. In bar 9
+listen for the F resolving to E around 26.4 s and again at 88.2 s.
+Pahud plays the E before taking air. Both passes now end on E there
+and on D♯ in bar 15. The second pass through bar 13 ends the breath
+group on C. The same correction puts the intake after G♯ in bars
+34 and 42 and after C in bar 41. The return through bar 18 gives
+G an extra 40 ms before F♯.
+
+An independent melody comparison on the first gallery channel and
+the recording (MIDI 60–96) paired 968 of 1,030 detected reference
+notes. The detector reported 36 missing notes and 13 octave changes.
+For example, it labelled the three F♯5s at 146.835, 148.305 and
+149.355 s an octave low. The strongest stereo peak in each note
+is at F♯5 on both recordings. The detector also split the sustained
+final A into several events. Listen to the flagged passages with
+the recording before interpreting the counts.
+
+On warm silver the early E4 and D5 differences are now 3.9 and
+11.1 dB. Neither warm recording triggers the sliding-window check.
+Listen for the two short E5s after C5 in the repeat, especially at
+67.595 s. Giving the E up to 20 ms from the preceding C lets it
+speak before the next leap. The final E4 entrance moves to 209.925 s.
+The 75-cent test on the body of each note gives these results.
+
+| Run | Mouth flow | Left | Right | Stereo | Stereo within 12 dB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Warm silver | 1,022 | 998 | 996 | 1,010 | 1,022 |
+| Warm 14K | 1,022 | 998 | 995 | 1,010 | 1,022 |
+| Cold silver | 920 | 802 | 854 | 837 | 1,021 |
+| Cold 14K | 919 | 802 | 854 | 837 | 1,021 |
+
+The uncompensated cold experiment shifts the median mouth peak to
+62 cents below the written pitch. The sliding-window check flags
+140.535, 142.555 and 204.305 s on both cold takes. The counts describe
+spectral peaks. They cannot establish resemblance to Pahud.
+
+Both score readers produced the same 1,022 events. The four runs used
+the same 219,181 control samples. A second warm silver run reproduced
+the first 1,536,000 frames across all 22 channels byte for byte.
+
+| Input or replay | SHA-256 |
+| --- | --- |
+| Full controls | `20b7b5669e3c59f6fd9fa302836f03c55fdd4018d4395e5dfecf35471263c503` |
+| First 32 seconds of ports | `eaed06cd4d34868d4b1854b84e063612eeb30e18510098ac443be18afb18f301` |
+
+The absolute inlet work residual was below 2.4 × 10⁻¹³ J for every
+movement. All 24 FLAC tracks including the studies decoded to their
+declared PCM hashes. There is no gain matching, filtering or correction
+of the recorded performances. The room and the microphone positions
+are unchanged.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `68b4b949925aee50b4f00b2d8aa32d10a83c2f8521ede2173dece16df3a70b01` |
+| Warm 14K | `13e3370f22458402a2c03d3e0ef32213d4413f04f3f5b704be1c1b6e5e24db12` |
+| Cold silver | `b18ebcc13e21a995af890613e1e56c09390d63eea493c79613d80a352668643a` |
+| Cold 14K | `52740e30322fba3f89eb3592f302fd64171f233a2aed5b10d557eb183a4d70ac` |

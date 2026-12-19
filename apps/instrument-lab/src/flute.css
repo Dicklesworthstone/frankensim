@@ -7,10 +7,41 @@ main{max-width:1540px;padding:0 clamp(20px,4.5vw,84px);margin:auto}
 header,.heading,.brand,.transport,.score,.trace,.mic,.lab,.strip,.steps,.micro,footer,.stats,#pad-label,#experiment,#play{display:flex;align-items:center}
 header,footer,.trace,.mic,#pad-label,.stats{justify-content:space-between}
 header{height:53px;border-bottom:1px solid var(--line)}
-.play-live{margin:0 20px 0 auto;font-size:13px;font-weight:600;color:var(--mint);text-decoration:none}
-.play-live:hover{text-decoration:underline}
-@media(max-width:460px){header:has(.play-live) .brand{font-size:13px;gap:4px}header:has(.play-live) .brand svg{width:20px}.play-live{font-size:12px;margin-right:10px}.play-live+#about{font-size:11px}}
-@media(max-width:355px){header:has(.play-live) .brand svg{display:none}}
+header:has(.play-live){height:66px;gap:24px}
+header #about{margin-left:auto}
+.play-live{
+ display:inline-flex;align-items:center;justify-content:center;gap:10px;min-height:44px;
+ padding:0 17px;font-size:15px;font-weight:720;letter-spacing:-.025em;
+ white-space:nowrap;text-decoration:none;color:#072e30;touch-action:manipulation;
+ background:linear-gradient(115deg,#adf5dc,var(--mint) 58%,#61d7ce);
+ border:1px solid #bafce0;border-radius:10px;
+ box-shadow:inset 0 1px #ffffff55,0 3px 18px #48d9bb24;
+}
+.play-live:hover{background:#b2f8e3;box-shadow:0 3px 22px #48d9bb45}
+.play-live:focus-visible{outline:3px solid var(--gold);outline-offset:3px}
+.play-live:active{background:#64cfbc;box-shadow:inset 0 2px 4px #08241f40}
+@media(prefers-reduced-motion:no-preference){
+ .play-live svg:last-child{transition:transform .16s ease-out}
+ .play-live:is(:hover,:focus-visible) svg:last-child{transform:translateX(3px)}
+}
+@media(max-width:530px){
+ header:has(.play-live){height:60px;gap:12px}
+ header:has(.play-live) .brand{font-size:14px;gap:5px}
+ header:has(.play-live) .brand svg{width:21px}
+ header:has(.play-live) #about{font-size:12px}
+ .play-live{padding:0 12px;gap:7px;font-size:14px}
+ .play-live svg:first-child{width:20px}
+}
+@media(max-width:425px){.play-live svg:last-child{display:none}}
+@media(max-width:390px){
+ header:has(.play-live){gap:8px}
+ header:has(.play-live) .brand{font-size:13px}
+ .play-live{padding:0 9px;font-size:13px}
+}
+@media(max-width:359px){
+ header:has(.play-live) .brand svg,header:has(.play-live) #about span{display:none}
+ header:has(.play-live) #about{font-size:11px}
+}
 .brand{font-weight:630;font-size:16px;gap:10px;letter-spacing:-.04em}
 .brand svg,a,#about span,h1 span{color:var(--gold)}
 .brand small{color:var(--fog);border-left:1px solid var(--line);padding-left:11px;font-size:12px;font-weight:470;letter-spacing:.01em}

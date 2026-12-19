@@ -117,7 +117,16 @@ for(const file of files){
     html=String(bytes);
     if(site){
       if(!html.includes('<!--live-flute-->'))throw Error('Missing keyboard link');
-      html=html.replace('<!--live-flute-->','<a class="play-live" href="./play/">Play the flute ↗</a>');
+      html=html.replace('<!--live-flute-->',`<a class="play-live" href="./play/">
+        <svg width="24" height="18" viewBox="0 0 24 18" fill="currentColor" aria-hidden="true">
+          <rect x="1" y="1" width="22" height="16" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.7"/>
+          <path d="M4 1h3v9H4zm4.5 0h3v9h-3zm9 0h3v9h-3z"/>
+          <path d="M5.5 9v8M10 9v8M14.5 1v16M19 9v8" stroke="currentColor"/>
+        </svg>Play the flute
+        <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M3 8h10M8 3l5 5-5 5"/>
+        </svg>
+      </a>`);
     }
     save('index.html',web?shareHead(html):html);
   }else save(file.fileName,bytes);

@@ -212,8 +212,15 @@ class Performance(unittest.TestCase):
         for a,b,key,bar in notes:
             if key==78 and bar in (19,20) and b-a>500:
                 moving=u[a+10:b-24,13]
-                self.assertEqual(np.count_nonzero(np.diff((moving>.5).astype(int))==1),
-                                 6 if bar==19 else 5)
+                self.assertGreater(moving[0], .5)
+                edges = np.diff((moving>.5).astype(int), prepend=0)
+                opened, = np.nonzero(edges==1)
+                closed, = np.nonzero(edges==-1)
+                self.assertEqual(len(opened), 6 if bar==19 else 4)
+                self.assertEqual(len(closed), len(opened))
+                # The upper neighbour is sustained before the shorter taps.
+                self.assertGreater(closed[0]-opened[0], 150)
+                self.assertTrue(np.all(np.diff(closed-opened)<0))
                 np.testing.assert_equal(moving,u[a+10:b-24,16])
 
     def test_g3_double_breath(self):
@@ -223,6 +230,12 @@ class Performance(unittest.TestCase):
         gaps = [(end, start) for (_,end,_,_), (start,_,_,bar) in zip(notes,notes[1:])
                 if bar == 39 and start > end]
         self.assertEqual([b-a for a,b in gaps], [190, 90])
+        # In Pahud's reading these notes resolve the preceding figure.
+        # Moving the breath before them still passes a pitch-only check.
+        endings = [(bar, key) for (_,end,key,bar), (start,*_) in zip(notes,notes[1:])
+                   if start>end and bar in (9,13,15,34,41,42)]
+        self.assertEqual(endings, [(9,76), (15,75), (9,76), (13,72), (15,75),
+                                   (34,80), (41,72), (42,80)])
         for a,b in gaps:
             self.assertGreater(suction[a:b].max(), 0)
             self.assertFalse(u[a:b,0].any())
@@ -236,9 +249,12 @@ class Performance(unittest.TestCase):
         u = player(notes)
         breaths = [0] + [end for (_,end,_,_), (start,_,_,_) in zip(notes,notes[1:])
                          if start > end]
-        warm = [(9435,64), (20555,65), (30745,82), (35765,62),
-                (68065,64), (85055,74), (108315,76), (204305,62)]
-        for onset, midi, cold in [(a,m,False) for a,m in warm] + [(69855,77,True)]:
+        warm = [(9435,64), (11385,74), (20555,65), (30745,82), (35765,62),
+                (67595,76), (68065,64), (69345,76), (85055,74), (107945,76), (108315,76),
+                (114835,74), (204305,62), (207505,71)]
+        cold_crossings = [(43225,76,True), (45765,76,True), (69855,77,True), (159115,77,True),
+                          (196445,75,True)]
+        for onset, midi, cold in [(a,m,False) for a,m in warm] + cold_crossings:
             with self.subTest(onset=onset, cold=cold):
                 end, = [b for a,b,m,_ in notes if a == onset and m == midi]
                 start = max(t for t in breaths if t < onset)
@@ -248,6 +264,23 @@ class Performance(unittest.TestCase):
                 hz = pitch(data[(body-start)*48:,1])
                 target = 440*2**((midi-69)/12)
                 self.assertLess(abs(1200*np.log2(hz/target)), 75)
+                if onset==20555:
+                    # F4 after the intake used to spend its first half on F5.
+                    first = pitch(data[(onset-start+40)*48:(onset-start+145)*48,1])
+                    self.assertLess(abs(1200*np.log2(first/target)), 75)
+                if onset in (9435,11385):
+                    # Both had the right late pitch while the preceding
+                    # note covered the attack. Measure coherent flow at the
+                    # written pitch, so neither hiss nor an octave counts.
+                    def fundamental(x):
+                        w = np.hanning(len(x))
+                        phase = 2j*np.pi*target*np.arange(len(x))/RATE
+                        return abs(np.dot(x*w,np.exp(phase)))/w.sum()
+
+                    note = data[(onset-start)*48:,1]
+                    early = fundamental(note[30*48:100*48])
+                    late = fundamental(note[-85*48:-15*48])
+                    self.assertGreater(early, late/5)
 
     def test_g2_g5_edge_and_tract(self):
         u=player(self.notes)
