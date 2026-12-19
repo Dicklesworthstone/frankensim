@@ -160,7 +160,7 @@ class AeroacousticDeviceProcessor extends AudioWorkletProcessor {
     }
 
     for (let i = 0; i < 128; i++) {
-      dest[i] = Math.tanh((this.buffer[i] / 2.5) * 0.9);
+      dest[i] = this.buffer[i] / 2.5; // Pa to full scale, same as the performance
     }
     const packet = this.buffer.slice();
     this.port.postMessage({ type: "frame", at: currentFrame, packet }, [packet.buffer]);

@@ -1,0 +1,175 @@
+import * as T from "three";
+
+const surface=(color:number,metalness:number,roughness:number)=>
+  new T.MeshStandardMaterial({color,metalness,roughness,side:T.DoubleSide});
+
+// Millimetres. The polar interval carved out at each axial station is the
+// intersection of the drill and the cylinder, separately for ID and OD.
+export function tube(g:Float32Array, section:boolean) {
+  const mm=(i:number)=>1000*g[i]!;
+  const positions:number[]=[],normals:number[]=[],indices:number[]=[],shades:number[]=[];
+  let light=.53;
+  function vertex(x:number,y:number,z:number,nx:number,ny:number,nz:number) {
+    normals.push(nx,ny,nz);
+    shades.push(light,light,light);
+    return positions.push(x,y,z)/3-1;
+  }
+  function quad(a:number,b:number,c:number,d:number) {
+    indices.push(a,b,c,c,d,a);
+  }
+  const ro=mm(10),ri=mm(9);
+  const stations=[{x:mm(27),gap:0}];
+  for(let i=5;i>=0;i--) {
+    const center=mm(28+4*i),r=mm(29+4*i);
+    let prev:number[]=[];
+    for(let k=0;k<=48;k++) {
+      const a=Math.PI*k/48, x=center-r*Math.cos(a), gap=r*Math.sin(a);
+      stations.push({x,gap});
+      const loop=[];
+      for(const sign of section?[-1]:[-1,1]) for(const radius of [ri,ro]) {
+        loop.push(vertex(x,Math.sqrt(radius*radius-gap*gap),sign*gap,
+          Math.cos(a),0,-sign*Math.sin(a)));
+      }
+      for(let j=0;k>0 && j<loop.length;j+=2) quad(prev[j]!,prev[j+1]!,loop[j+1]!,loop[j]!);
+      prev=loop;
+    }
+  }
+  stations.push({x:mm(8),gap:0});
+  const sides=section?72:144;
+  for(const radius of [ri,ro]) {
+    // Baked occlusion inside the dark tube. The lip keeps its metal finish.
+    light=radius===ri?.016:1;
+    const sign=radius===ri?-1:1;
+    for(const [k,{x,gap}] of stations.entries()) {
+      const edge=Math.asin(gap/radius);
+      for(let j=0;j<=sides;j++) {
+        const angle=section?Math.PI+(Math.PI-edge)*j/sides:edge+(2*Math.PI-2*edge)*j/sides;
+        const y=Math.cos(angle), z=Math.sin(angle);
+        const v=vertex(x,radius*y,radius*z,0,sign*y,sign*z);
+        if(j && k) {
+          if(sign>0) quad(v-sides-2,v-sides-1,v,v-1);
+          else quad(v-1,v,v-sides-1,v-sides-2);
+        }
+      }
+    }
+  }
+  for(const x of [mm(27),mm(8)]) for(let j=0;j<=sides;j++) {
+    const a=(section?Math.PI:2*Math.PI)*j/sides;
+    const y=Math.cos(a), z=(section?-1:1)*Math.sin(a);
+    const v=vertex(x,ri*y,ri*z,x===mm(8)?1:-1,0,0);
+    vertex(x,ro*y,ro*z,x===mm(8)?1:-1,0,0);
+    if(j) quad(v-2,v-1,v+1,v);
+  }
+  if(section) for(const sign of [-1,1]) {
+    let prev=-1;
+    for(const {x,gap} of stations) {
+      if(sign>0 && gap>1e-6) { prev=-1; continue; }
+      const v=vertex(x,sign*ri,0,0,0,1);
+      vertex(x,sign*ro,0,0,0,1);
+      if(prev!==-1) quad(prev,prev+1,v+1,v);
+      prev=v;
+    }
+  }
+  const geo=new T.BufferGeometry();
+  geo.setAttribute("color",new T.Float32BufferAttribute(shades,3));
+  geo.setAttribute("position",new T.Float32BufferAttribute(positions,3));
+  geo.setAttribute("normal",new T.Float32BufferAttribute(normals,3));
+  geo.setIndex(indices);
+  return geo;
+}
+
+function strip(count:number) {
+  const geo=new T.BufferGeometry(), indices=[];
+  for(let i=2;i<count*2;i+=2) indices.push(i-2,i,i-1,i-1,i,i+1);
+  geo.setIndex(indices);
+  const attr=()=>new T.BufferAttribute(new Float32Array(count*6),3).setUsage(T.DynamicDrawUsage);
+  const pos=attr(),rgb=attr();
+  geo.setAttribute("position",pos);
+  geo.setAttribute("color",rgb);
+  const mesh=new T.Mesh(geo,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}));
+  mesh.frustumCulled=false;
+  return {mesh,pos,rgb};
+}
+
+export type View="whistle"|"column"|"edge"|"holes";
+export function model(g:Float32Array,heads:ArrayBuffer) {
+  const mm=(i:number)=>1000*g[i]!;
+  const brass=surface(0xe8af51,.96,.22);
+  brass.vertexColors=true;
+  const polymer=surface(0x07503e,.05,.29);
+  polymer.vertexColors=true;
+  const shell=new T.Group(), section=new T.Group();
+  let offset=0;
+  for(const group of [shell,section]) {
+    const [v,n]=new Uint32Array(heads,offset,2);
+    if(!v || !n || v%3 || n%3) throw Error("Invalid head mesh");
+    const head=new T.BufferGeometry();
+    head.setAttribute("position",new T.BufferAttribute(new Float32Array(heads,offset+8,v),3));
+    head.setIndex(new T.BufferAttribute(new Uint32Array(heads,offset+8+4*v,n),1));
+    offset+=8+4*(v+n);
+    head.computeVertexNormals();
+    const position=head.getAttribute("position"), normal=head.getAttribute("normal");
+    const shade=new T.BufferAttribute(new Float32Array(v),3);
+    for(let i=0;i<position.count;i++) {
+      const y=position.getY(i),z=position.getZ(i);
+      const radial=y*normal.getY(i)+z*normal.getZ(i);
+      const level=group===section && Math.abs(z)<.001 ? 1.4 :
+        radial<0 || Math.hypot(y,z)<mm(9) ? .13 : 1;
+      shade.setXYZ(i,level,level,level);
+    }
+    head.setAttribute("color",shade);
+    group.add(new T.Mesh(head,polymer),new T.Mesh(tube(g,group===section),brass));
+  }
+  if(offset!==heads.byteLength) throw Error("Unexpected mesh data");
+  const bore=strip(111),jet=strip(25);
+  section.add(bore.mesh,jet.mesh);
+  const group=new T.Group();
+  group.add(shell,section);
+  const ports=Array.from({length:6},(_,i)=>{
+    // A circular screen at the aperture is a symbol for finger coverage.
+    // Clear area follows the aperture state, including the intermediate slew.
+    const cap=new T.Mesh(new T.CircleGeometry(mm(29+4*i),64),
+      new T.MeshStandardMaterial({color:0xa85223,roughness:.48,metalness:.3,side:T.DoubleSide}));
+    cap.position.set(mm(28+4*i),mm(10)+.06,0);
+    cap.rotation.x=-Math.PI/2;
+    shell.add(cap);
+    return cap;
+  });
+  for(let j=0;j<=110;j++) {
+    const x=mm(8)*j/110;
+    bore.pos.setXYZ(2*j,x,-mm(9),.01);
+    bore.pos.setXYZ(2*j+1,x,x<mm(27)?mm(25):mm(9),.01);
+  }
+  function display(view:View,row:Float32Array) {
+    section.visible=view==="column" || view==="edge";
+    shell.visible=!section.visible;
+    bore.mesh.visible=view==="column";
+    jet.mesh.visible=view==="edge" && row[5]!>1e-7;
+    for(const [i,cap] of ports.entries()) {
+      const coverage=1-row[152+i]!;
+      cap.visible=view==="holes" && coverage>1e-5;
+      cap.scale.setScalar(Math.sqrt(Math.max(0,coverage)));
+    }
+    if(view==="column") {
+      for(let j=0;j<=110;j++) {
+        const p=row[16+j]!/1000;
+        const hot=Math.sqrt(Math.max(0,p)),cold=Math.sqrt(Math.max(0,-p));
+        for(let k=0;k<2;k++) bore.rgb.setXYZ(2*j+k,.012+1.55*hot,.03+.45*hot+.64*cold,.047+1.22*cold);
+      }
+      bore.rgb.needsUpdate=true;
+    }
+    if(view==="edge") {
+      // This is the centre line of the free jet. Its ink width is symbolic.
+      for(let j=0;j<=24;j++) {
+        const x=mm(19)*(j/24-.5),y=mm(25)-mm(26)+row[127+j]!*1000;
+        for(let k=0;k<2;k++) {
+          jet.pos.setXYZ(2*j+k,x,y+(k-.5)*.12,.012);
+          jet.rgb.setXYZ(2*j+k,1.3,.85,.29);
+        }
+      }
+      jet.pos.needsUpdate=jet.rgb.needsUpdate=true;
+      jet.mesh.geometry.computeBoundingSphere();
+    }
+  }
+  return {group,display};
+}

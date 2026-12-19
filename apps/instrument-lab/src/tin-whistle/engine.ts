@@ -365,7 +365,7 @@ export class DeviceHistory {
 
   wav(): Blob {
     const count = Math.min(this.recorded, this.pcm.length);
-    const bytes = new ArrayBuffer(44 + 2 * count);
+    const bytes = new ArrayBuffer(44 + 4 * count);
     const view = new DataView(bytes);
     const word = (i: number, x: number) => view.setUint16(i, x, true);
     const long = (i: number, x: number) => view.setUint32(i, x, true);
@@ -375,17 +375,17 @@ export class DeviceHistory {
     long(4, bytes.byteLength - 8);
     tag(8, "WAVEfmt ");
     long(16, 16);
-    word(20, 1);
+    word(20, 3); // IEEE float, retain the pressure even outside nominal full scale
     word(22, 1);
     long(24, RATE);
-    long(28, RATE * 2);
-    word(32, 2);
-    word(34, 16);
+    long(28, RATE * 4);
+    word(32, 4);
+    word(34, 32);
     tag(36, "data");
-    long(40, 2 * count);
+    long(40, 4 * count);
     for (let i = 0; i < count; i++) {
-      const s = Math.max(-1, Math.min(1, this.pcm[(this.recorded - count + i) % this.pcm.length]! / 2.5));
-      view.setInt16(44 + 2 * i, Math.round(s * 32767), true);
+      const s = this.pcm[(this.recorded - count + i) % this.pcm.length]! / 2.5;
+      view.setFloat32(44 + 4 * i, s, true);
     }
     return new Blob([bytes], { type: "audio/wav" });
   }

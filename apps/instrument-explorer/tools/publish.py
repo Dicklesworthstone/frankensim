@@ -103,10 +103,13 @@ def encode(src: Path, dst: Path) -> str | None:
         return None
     dst.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst.with_name(dst.stem + ".part.m4a")
-    base = ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src), "-map_metadata", "-1",
-            "-c:a", "aac_at", "-b:a", "160k", "-movflags", "+faststart"]
     for extra in ([], ["-ar", "48000"]):  # Apple's AAC tops out at 48 kHz
-        r = subprocess.run(base + extra + [str(tmp)], capture_output=True, text=True)
+        r = subprocess.run(
+            ["ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y", "-i", str(src.absolute()),
+             "-map_metadata", "-1", "-c:a", "aac_at", "-b:a", "160k", "-movflags", "+faststart",
+             *extra, str(tmp.absolute())],
+            capture_output=True, text=True, timeout=300, check=False,
+        )
         if r.returncode == 0:
             os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
             os.replace(tmp, dst)
@@ -151,9 +154,10 @@ def main() -> None:
     app_files = ["css/app.css", *sorted(str(p.relative_to(APP)) for p in (APP / "js").rglob("*.js"))]
     for rel in app_files:
         copy_if_newer(APP / rel, out / rel)
-    studio = APP.parent / "instrument-lab" / "tools" / "build-cello.mjs"
-    built = subprocess.check_output(["node", str(studio), str(out / "cello")], text=True, timeout=120)
-    app_files.extend("cello/" + name for name in json.loads(built))
+    for family, builder in [("cello", "build-cello.mjs"), ("tin-whistle", "build-whistle.mjs")]:
+        studio = APP.parent / "instrument-lab" / "tools" / builder
+        built = subprocess.check_output(["node", str(studio), str(out / family)], text=True, timeout=120)
+        app_files.extend(f"{family}/" + name for name in json.loads(built))
     page = (APP / "index.html").read_text()
     marker = '<link rel="preconnect"'
     if marker not in page:

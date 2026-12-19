@@ -41,11 +41,14 @@
         (intersect
           (x-cylinder -2.65mm 8.80mm 6.10mm)
           (half-space 0 1 0 3.851mm))
-        ; Upstream 8.0 mm smoothly tapered dead-end pocket under flue floor
+        ; Upstream 8 mm pocket. The actual profile is unknown (u-pocket-shape).
+        ; Estimate its roof at the base of the window shaft, y=2.35 mm.
+        ; This leaves 0.62..0.71 mm of plastic below the tapered windway.
+        ; Lower plane goes from that roof to the bore floor over 8 mm.
         (intersect
           (x-cylinder -10.65mm -2.45mm 6.10mm)
-          (half-space 0 1 0 3.056mm)
-          (above-line -10.65mm 3.056mm -1.1445))
+          (half-space 0 1 0 2.35mm)
+          (above-line -10.65mm 2.35mm -1.05625))
         ; Tapered rectangular windway (24.55 mm x 8.0 mm, height 2.00 -> 1.48 mm)
         (intersect
           (below-line -2.65mm 4.536mm -0.0105906)
@@ -82,8 +85,8 @@
           (half-space 0 1 0 3.851mm))
         (intersect
           (x-cylinder -10.65mm -2.45mm 6.10mm)
-          (half-space 0 1 0 3.056mm)
-          (above-line -10.65mm 3.056mm -1.1445))))
+          (half-space 0 1 0 2.35mm)
+          (above-line -10.65mm 2.35mm -1.05625))))
 
     ; Region 4: Full internal fluid cavity (windway + window + bore + pocket + chimneys)
     (region "fluid-cavity" :code 3
@@ -94,8 +97,8 @@
           (half-space 0 1 0 3.851mm))
         (intersect
           (x-cylinder -10.65mm -2.45mm 6.10mm)
-          (half-space 0 1 0 3.056mm)
-          (above-line -10.65mm 3.056mm -1.1445))
+          (half-space 0 1 0 2.35mm)
+          (above-line -10.65mm 2.35mm -1.05625))
         (intersect
           (below-line -2.65mm 4.536mm -0.0105906)
           (above-line -2.65mm 3.056mm 0.0105906)

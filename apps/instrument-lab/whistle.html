@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="theme-color" content="#081816">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+  <title>Maid on the Green · Clare D tin whistle · FrankenSim</title>
+</head>
+<body>
+<main>
+  <header>
+    <div><div class="eyebrow"><span class="mark">♮</span> Clare D tin whistle <span> / </span> Irish double jig &nbsp; 6/8</div>
+      <h1>Maid <i>on the</i> Green</h1>
+    </div>
+    <div id="gas"><div class="eyebrow">Air in the bore</div>
+      <div class="buttons" aria-label="Choose a solve" role="group">
+        <button data-air="breath" aria-pressed="true">Warm breath</button><button data-air="ambient" aria-pressed="false">Dry air</button>
+      </div>
+    </div>
+  </header>
+  <div class="gallery">
+    <div class="tools">
+      <div class="buttons" role="group" aria-label="3D views">
+        <button data-view="whistle" aria-pressed="true">Whistle</button>
+        <button data-view="holes" aria-pressed="false">Fingers</button>
+        <button data-view="column" aria-pressed="false">Bore</button>
+        <button data-view="edge" aria-pressed="false">Jet</button>
+      </div>
+      <div class="zoom"><button id="out" aria-label="Zoom out">−</button><button id="reset">Reset</button><button id="in" aria-label="Zoom in">+</button></div>
+    </div>
+    <div id="stage" tabindex="0" aria-label="Rotate with drag or arrow keys"></div>
+    <canvas id="trace" aria-hidden="true"></canvas>
+    <div id="legend"></div>
+    <div id="renderer" role="status">Preparing 3D…</div>
+  </div>
+  <div class="instruments">
+    <div><small>Score</small><b id="pitch">—</b> <span id="gesture"></span></div>
+    <div id="hands"><small>Head → foot · filled is shut</small><div id="ports"></div></div>
+    <div><small>Breath</small><b id="drive">—</b> Pa</div>
+    <div><small>Jet speed</small><b id="speed">—</b> m/s</div>
+    <div><small id="probe">Edge force</small><b id="value">—</b> <span id="unit">mN</span></div>
+  </div>
+  <section class="transport" aria-label="Performance">
+    <button id="play" disabled aria-label="Play"><svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path fill="currentColor" d="M6 3L21 12 6 21Z"/></svg></button>
+    <div id="track">
+      <canvas id="score" aria-hidden="true"></canvas>
+      <div id="line"></div>
+      <input type="range" min="0" value="0" aria-label="Seek through the piece" id="seek">
+      <div id="sections"></div>
+    </div>
+    <div class="time"><span id="position">0:00</span><span id="length"></span></div>
+  </section>
+  <div class="lesson">
+    <div><strong>Same fingers, two octaves.</strong> Compare the pressure pattern on each G. Press play to hear the phrase from that point.</div>
+    <div class="jumps"><button id="low">Low G</button><button id="high">High G</button><button id="roll">Roll</button></div>
+  </div>
+  <p id="status" role="status">Loading the complete solve…</p>
+  <footer>
+    <details><summary>How it works</summary>
+      <p>A sheet of air crosses the window and strikes the bevel. The bore pressure pushes back. Watch the jet bend, then compare high and low G. The tones emerge from that feedback. The player sets breath, tongue and six openings.</p>
+      <p>The model uses the Clare D measurements of Davies, Pinho &amp; English (2006). The brass shell follows the duct and hole dimensions. The head is a 0.15 mm mesh of the device solid. The pocket profile under the windway is estimated. Colour, finish, lighting and finger symbols are illustrative. The line beneath the bore plots the same pressure as the colours above it.</p>
+      <p>Each air setting runs the entire 192 kHz model from rest, with identical controls. Dry air at 20 °C replaces the warm, humid gradient from 34 to 27 °C. Listen for flatter low notes. The microphone combines the window, foot and six holes in free space. Audio is mono at 48 kHz, with 2.5 Pa at full scale.</p>
+      <p>Readouts and geometry use single snapshots at 375 per second. Apparent motion is undersampled. The bore shows signed pressure on 111 nodes and the jet line follows 25 transverse displacements. Pause and step to see neighbouring snapshots. The score shows intentions, including the written pitch during an ornament.</p>
+      <p>A traditional jig in G after Mary Bergin’s phrasing, played twice through with variations. This D whistle sounds about a semitone below the recording. The recording stays separate.</p>
+      <p id="identity"></p>
+      <a href="https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/phrases/maid-on-the-green.md" target="_blank" rel="noopener">Model, score and checks ↗</a>
+    </details>
+    <a href="https://www.youtube.com/watch?v=rdJYbOkbetQ" target="_blank" rel="noopener">Mary Bergin’s recording ↗</a>
+    <div class="steps"><button id="prev" aria-label="Previous snapshot">‹</button> <span id="frame">0</span> <button id="next" aria-label="Next snapshot">›</button></div>
+  </footer>
+</main>
+<script type="module" src="./src/tin-whistle/performance.ts"></script>
+</body>
+</html>

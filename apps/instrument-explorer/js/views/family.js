@@ -24,17 +24,25 @@ const TABS = [
 
 const VIEWS = { studio, hear, listen, grades, history, qualification, timeline, references };
 
+const studios = new Map([
+  ['cello', { label: 'Bach', heading: 'Cello in motion',
+    title: 'Bach’s fourth cello suite, Prelude in E-flat major, with live force traces', height: 745 }],
+  ['tin-whistle', { label: 'Jig', heading: 'Tin whistle in motion',
+    title: 'Maid on the Green on a Clare D tin whistle, with jet and bore cutaways', height: 910 }],
+]);
+
 // The same-origin scene owns its GPU context and audio clock. Removing its
 // frame when leaving the family also releases its event handlers and buffers.
 onCurrent(player => {
-  if (player) document.querySelector('#cello-studio')?.dispatchEvent(new Event('studio-pause'));
+  if (player) document.querySelector('iframe[data-studio]')?.dispatchEvent(new Event('studio-pause'));
 });
 
-function studio() {
+function studio(doc) {
+  const spec = studios.get(doc.id);
   const frame = h('iframe', {
-    id: 'cello-studio', title: 'Bach’s fourth cello suite, Prelude in E-flat major, with live force traces',
-    src: './cello/?embed', loading: 'lazy',
-    style: { display: 'block', width: '100%', border: '0', height: innerWidth < 840 ? '1200px' : '745px' },
+    id: doc.id + '-studio', 'data-studio': doc.id, title: spec.title,
+    src: './' + doc.id + '/?embed', loading: 'lazy',
+    style: { display: 'block', width: '100%', border: '0', height: innerWidth < 840 ? '1200px' : spec.height + 'px' },
   });
   frame.addEventListener('studio-play', stopAll);
   return frame;
@@ -49,7 +57,7 @@ export async function render(root, r, sameFamily) {
   lastTitle = doc.title;
   let page = root.querySelector(`.familypage[data-id="${CSS.escape(r.id)}"]`);
   const counts = {
-    studio: 'Bach',
+    studio: studios.get(doc.id)?.label,
     hear: doc.phrases.length,
     listen: doc.pairs.filter(p => p.kind !== 'reference-only').length + doc.extras.length + doc.fixtures.length,
     grades: doc.pairs.filter(p => !p.shared && p.kind === 'graded').length,
@@ -58,14 +66,14 @@ export async function render(root, r, sameFamily) {
     timeline: doc.timeline_total + doc.closes.length,
     references: doc.references.length,
   };
-  const shown = TABS.filter(([id]) => (id !== 'hear' || counts.hear) && (id !== 'studio' || doc.id === 'cello'));
+  const shown = TABS.filter(([id]) => (id !== 'hear' || counts.hear) && (id !== 'studio' || studios.has(doc.id)));
   if (!sameFamily || !page) {
     const nav = h('nav.tabs.sectionbar', { 'aria-label': `${doc.title} sections` }, shown.map(([id, label]) =>
       h('a', { href: link('f', doc.id, id), 'data-sec': id }, label, h('span.count', null, String(counts[id])))));
     const sections = shown.map(([id, label]) => {
       const body = h('div.fbody', { 'data-built': '' });
       return h(`section.fsec`, { id: `sec-${id}`, 'data-sec': id, 'aria-labelledby': `h-${id}` },
-        h('h2.fsechead', { id: `h-${id}` }, id === 'studio' ? 'Cello in motion' : label,
+        h('h2.fsechead', { id: `h-${id}` }, id === 'studio' ? studios.get(doc.id).heading : label,
           h('span.count', null, String(counts[id]))), body);
     });
     if (nav.firstChild) nav.firstChild.classList.add('active'); // until the scroll reaches a section

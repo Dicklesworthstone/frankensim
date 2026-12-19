@@ -1,0 +1,250 @@
+import * as T from "three";
+import {model,type View} from "./model.ts";
+
+type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"> & {
+  init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
+  onDeviceLost:(info:{message:string})=>void;
+};
+type RendererModule = {
+  createWebGPURendererClass(three:typeof import("three/webgpu"),
+    options:Record<string,unknown>):new(opts:T.WebGLRendererParameters)=>Cinema;
+};
+const [load]=Object.values(import.meta.glob<RendererModule>(
+  "../../../../../franken_threed/tools/ingest/three_renderer.mjs"));
+
+// Long softboxes reflected along the bore, a narrow rim light and green bounce.
+function studio() {
+  const w=512,h=256,pixels=new Uint16Array(w*h*4);
+  for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
+    const longitude=Math.PI*(x/w*2-1),latitude=Math.PI*(y/h-.5);
+    const box=(el:number,width:number)=>Math.exp(-(((latitude-el)/width)**6));
+    const top=box(.68,.26)*(3+4*Math.cos(longitude)**2);
+    const key=box(.11,.075)*2.2+box(1.28,.08)*5;
+    const floor=box(-.61,.22)*1.8;
+    const rim=box(-1.3,.066)*6;
+    const i=4*(y*w+x);
+    pixels[i]=T.DataUtils.toHalfFloat(.08+top+key+floor*.34+rim);
+    pixels[i+1]=T.DataUtils.toHalfFloat(.10+.97*top+key+.82*floor+.65*rim);
+    pixels[i+2]=T.DataUtils.toHalfFloat(.12+.86*top+key+.83*floor+.4*rim);
+    pixels[i+3]=T.DataUtils.toHalfFloat(1);
+  }
+  const env=new T.DataTexture(pixels,w,h,T.RGBAFormat,T.HalfFloatType);
+  env.mapping=T.EquirectangularReflectionMapping;
+  env.needsUpdate=true;
+  return env;
+}
+
+export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Float32Array,heads:ArrayBuffer) {
+  const scene=new T.Scene(), camera=new T.PerspectiveCamera(24,1,.1,3000);
+  scene.environment=studio();
+  scene.environmentIntensity=.48;
+  const soft=new T.DirectionalLight(0xffefd3,1.85);
+  soft.position.set(-2,4,3);
+  const back=new T.DirectionalLight(0x94eeea,3);
+  back.position.set(2,1,-3);
+  scene.add(soft,back,new T.HemisphereLight(0xffeedb,0x608b82,.82));
+  const {group,display}=model(geometry,heads);
+  const pivot=new T.Group();
+  pivot.add(group);
+  scene.add(pivot);
+  let view:View="whistle",roll=0,yaw=0,zoom=1;
+  let width=0,height=0;
+  let busy=false,dirty=false,refine=0,failed=false;
+  let renderer:Cinema|T.WebGLRenderer;
+  let canvas=document.createElement("canvas");
+  host.replaceChildren(canvas);
+  const trace=document.getElementById("trace") as HTMLCanvasElement;
+  const ink=trace.getContext("2d")!;
+  let snapshot:Float32Array|undefined;
+  function overlay(w:number,h:number) {
+    const row=snapshot;
+    const scale=Math.min(2,devicePixelRatio);
+    if(trace.width!==Math.round(w*scale) || trace.height!==Math.round(h*scale)) {
+      trace.width=Math.round(w*scale); trace.height=Math.round(h*scale);
+    }
+    ink.setTransform(scale,0,0,scale,0,0);
+    ink.clearRect(0,0,w,h);
+    if(!row) return;
+    group.updateWorldMatrix(true,false);
+    camera.updateMatrixWorld();
+    const point=(x:number,y:number)=>{
+      const p=new T.Vector3(x,y,0).applyMatrix4(group.matrixWorld).project(camera);
+      return [(1+p.x)*w/2,(1-p.y)*h/2] as const;
+    };
+    const small=w<660;
+    ink.font=(small?"10":"12")+"px JetBrains Mono, monospace";
+    ink.fillStyle="#e4f9ec";
+    ink.lineWidth=1;
+    const line=(x:number,y:number,x1:number,y1:number)=>{
+      ink.beginPath(); ink.moveTo(x,y); ink.lineTo(x1,y1); ink.stroke();
+    };
+    if(view==="column") {
+      // A spatial plot of this same instantaneous slice. Its zero line sits
+      // below the brass and its abscissa follows the projected bore nodes.
+      const y=h*.73;
+      ink.strokeStyle="#a4e5d66b";
+      line(point(0,0)[0],y,point(geometry[8]!*1000,0)[0],y);
+      ink.strokeStyle="#f9eaca"; ink.lineWidth=1.65;
+      ink.beginPath();
+      for(let k=0;k<=110;k++) {
+        const [x]=point(geometry[8]!*1000*k/110,0);
+        ink.lineTo(x,y-row[16+k]!*h*.000115);
+      }
+      ink.stroke();
+    } else if(view==="edge") {
+      if(!small && !roll && !yaw && zoom===1) {
+        ink.textAlign="center";
+        const [inlet,top]=point(-7,5.7), [edge,wall]=point(6,4.55);
+        ink.fillText("Windway",inlet,top);
+        ink.fillText("Bevel",edge,wall);
+      }
+      const tip=row[7]!*1000;
+      const [x,y]=point(geometry[19]!*500,1000*(geometry[25]!-geometry[26]!)+tip);
+      if(row[5]!>1e-7) {
+        ink.beginPath(); ink.arc(x,y,3,0,2*Math.PI); ink.fillStyle="#ffdb96"; ink.fill();
+        ink.strokeStyle="#fde8bfaa";
+        line(x,y,x+18,y-22);
+        ink.textAlign="left";
+        ink.fillStyle="#051b17dd"; ink.fillRect(x+16,y-38,82,24);
+        ink.fillStyle="#fff1cc"; ink.fillText(tip.toFixed(2)+" mm",x+22,y-22);
+      }
+    } else if(view==="holes" || (view==="whistle" && row[0]!>1)) {
+      for(let j=0;j<6;j++) {
+        const [x,y]=point(geometry[28+j*4]!*1000,geometry[10]!*1000);
+        const q=Math.round(row[158+j]!*1e6);
+        ink.strokeStyle=q<0?"#7adaff":"#ffe1ac";
+        ink.fillStyle=ink.strokeStyle;
+        ink.textAlign="center";
+        if(view==="holes") {
+          const distance=small?36:64;
+          line(x,y+distance,x,y+distance*.68);
+          ink.fillText((q>0?"+":"")+q,x,y+distance+14);
+        } else {
+          const radius=small?3:4.5;
+          const top=y-(small?16:36);
+          ink.beginPath(); ink.arc(x,top,radius,0,2*Math.PI); ink.stroke();
+          ink.beginPath(); ink.arc(x,top,radius*Math.sqrt(Math.max(0,1-row[152+j]!)),0,2*Math.PI); ink.fill();
+        }
+      }
+    }
+  }
+  function frame() {
+    const w=host.clientWidth,h=host.clientHeight;
+    if(!w || !h) return;
+    if(width!==w || height!==h) {
+      renderer.setDrawingBufferSize(w,h,Math.min(2,Math.max(devicePixelRatio,1.5)));
+      width=w; height=h;
+    }
+    const mm=(i:number)=>geometry[i]!*1000;
+    const start=mm(27)+mm(13)-mm(14),len=mm(8)-start;
+    camera.aspect=w/h;
+    const edge=view==="edge",holes=view==="holes",solid=view==="whistle"||holes;
+    const span=edge?Math.max(14,10*camera.aspect):holes?148:len*1.11;
+    const tilt=solid?-Math.min(.63,(holes?.31:.54)/camera.aspect):0;
+    const fit=(holes?28:24)+Math.sin(-tilt)*(holes?121:len);
+    camera.position.z=Math.max(span/camera.aspect,edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
+    camera.far=Math.max(1000,camera.position.z+400);
+    camera.updateProjectionMatrix();
+    group.position.set(-(edge?0:holes?(mm(28)+mm(48))/2:start+len/2),edge?-mm(25):0,0);
+    pivot.rotation.set((solid?1.12:0)+roll,(solid?-.13:0)+yaw,tilt,"ZYX");
+    // Recenter between the projected ends, accounting for the nearer foot.
+    const half=holes?(mm(28)-mm(48))/2:len/2;
+    const foreshortening=half*Math.sin(.13)/camera.position.z;
+    pivot.position.set(solid?-half*foreshortening*Math.cos(tilt):0,
+      solid?-half*foreshortening*Math.sin(tilt):0,0);
+    overlay(w,h);
+  }
+  function fallback(reason:string) {
+    const next=document.createElement("canvas");
+    const gl=new T.WebGLRenderer({canvas:next,alpha:true,antialias:true});
+    gl.toneMapping=T.ACESFilmicToneMapping;
+    width=height=0;
+    renderer=gl;
+    canvas=next;
+    host.replaceChildren(canvas);
+    indicator.textContent="WebGL 2 fallback · "+reason;
+    canvas.dataset.renderer="webgl2";
+  }
+  const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+  try {
+    const adapter=await gpu?.requestAdapter();
+    if(!load || !adapter) throw Error("WebGPU unavailable");
+    const [f3d,three]=await Promise.all([load(),import("three/webgpu")]);
+    const Render=f3d.createWebGPURendererClass(three,{
+      firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
+      agxLook:"punchy",idleRefine:true,idleMaxSamples:16,maxDraws:96,
+    });
+    const r=new Render({canvas,antialias:true,alpha:true});
+    renderer=r;
+    await r.init();
+    frame();
+    await r.renderAsync(scene,camera);
+    canvas.dataset.renderer="franken_threed";
+    indicator.textContent="FrankenThreeD · WebGPU";
+    r.onDeviceLost=()=>{ if(renderer===r) recover("GPU device lost"); };
+  } catch(e) {
+    console.warn("Whistle renderer",e);
+    fallback(gpu?"WebGPU initialization failed":"WebGPU unavailable");
+  }
+  function recover(reason:string) {
+    if(failed) return;
+    failed=true;
+    try { fallback(reason); request(); }
+    catch { indicator.textContent="3D unavailable · audio and measurements remain active"; }
+  }
+  async function draw() {
+    if(busy || (!dirty && refine<=0)) return;
+    busy=true;
+    dirty=false;
+    frame();
+    try {
+      if("renderAsync" in renderer) await renderer.renderAsync(scene,camera);
+      else { renderer.render(scene,camera); refine=0; }
+    } catch(e) {
+      console.error("Whistle display failed",e);
+      recover("WebGPU frame failed");
+    } finally {
+      busy=false;
+      if(dirty || (refine>0 && --refine>0)) requestAnimationFrame(draw);
+    }
+  }
+  function request() {
+    refine=16;
+    if(!dirty && !busy) requestAnimationFrame(draw);
+    dirty=true;
+  }
+  const observer=new ResizeObserver(request);
+  observer.observe(host);
+  let drag:{x:number;y:number;id:number}|undefined;
+  host.onpointerdown=e=>{
+    host.setPointerCapture(e.pointerId);
+    drag={x:e.clientX,y:e.clientY,id:e.pointerId};
+  };
+  host.onpointermove=e=>{
+    if(!drag || drag.id!==e.pointerId) return;
+    roll+=(e.clientY-drag.y)*.012;
+    yaw+=(e.clientX-drag.x)*.008;
+    drag.x=e.clientX; drag.y=e.clientY;
+    request();
+  };
+  host.onlostpointercapture=()=>{drag=undefined;};
+  function adjust(factor:number) {
+    if(!factor) { roll=0; yaw=0; zoom=1; }
+    else zoom=T.MathUtils.clamp(zoom*factor,.55,3);
+    request();
+  }
+  host.ondblclick=()=>adjust(0);
+  host.onkeydown=e=>{
+    if(!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)) return;
+    e.preventDefault();
+    if(e.key==="ArrowUp" || e.key==="ArrowDown") roll+=e.key==="ArrowUp"?.1:-.1;
+    else yaw+=e.key==="ArrowRight"?.1:-.1;
+    request();
+  };
+  return {adjust,show(next:View,row:Float32Array) {
+    if(next!==view) { view=next; adjust(0); }
+    snapshot=row;
+    display(view,row);
+    request();
+  }};
+}
