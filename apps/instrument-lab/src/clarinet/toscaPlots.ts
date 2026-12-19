@@ -394,14 +394,18 @@ export function soundscape(b:Frame,lab:Lab,part:string,point:Point,raised:boolea
   return true;
 }
 
+// All time columns and the cursor share the same logarithmic frequency axis.
+const historyRows=168;
+const historyBins=Uint16Array.from({length:historyRows},(_,y)=>
+  Math.round(100*40**(1-y/(historyRows-1))*spectrumSize/RATE));
+
 export function history(b:Frame,point:Point,centre:number){
   const c=plot("lab"),{g,w,h}=c;
   const width=w-60,height=h-120,L=45,T=70;
-  const rows=168,n=201;
-  const bin=(y:number)=>Math.round(100*40**(1-y/(rows-1))*spectrumSize/RATE);
+  const rows=historyRows,n=201;
   const first=clamp(Math.floor(b.f/240)-100,b.from/240,Math.floor((b.from+b.signal.length)/240)-n);
   const data=Array.from({length:n},(_,i)=>spec(b,(first+i)*240));
-  const db=(x:number,y:number)=>20*Math.log10(Math.max(1e-7,data[x]![bin(y)]!));
+  const db=(x:number,y:number)=>20*Math.log10(Math.max(1e-7,data[x]![historyBins[y]!]!));
   raster(c,n,rows,L,T,width,height,(x,y)=>255*(db(x,y)+78)/84,heat);
   const hzY=(f:number)=>T+height*(1-Math.log(f/100)/Math.log(40));
   const tone=pitch(b);
@@ -432,7 +436,7 @@ export function history(b:Frame,point:Point,centre:number){
   g.textAlign="left";g.fillText((first/200).toFixed(2)+" s",L,h-33);
   g.textAlign="right";g.fillText(((first+200)/200).toFixed(2)+" s",w-16,h-33);
   g.textAlign="center";g.fillText("−78 to +6 dB re 1 Pa",w/2,h-33);
-  g.textAlign="left";caption(c,"The colour of a note",((first+x)/200).toFixed(3)+" s  /  "+Math.round(bin(y)*RATE/spectrumSize)+" Hz  /  "+db(x,y).toFixed(1)+" dB re 1 Pa");
+  g.textAlign="left";caption(c,"The colour of a note",((first+x)/200).toFixed(3)+" s  /  "+Math.round(historyBins[y]!*RATE/spectrumSize)+" Hz  /  "+db(x,y).toFixed(1)+" dB re 1 Pa");
 }
 
 export function resonances(b:Frame,curves:Float64Array[]|undefined,point:Point){
