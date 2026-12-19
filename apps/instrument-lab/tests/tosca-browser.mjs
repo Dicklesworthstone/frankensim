@@ -103,8 +103,8 @@ try {
       await tool("Unroll 30 ms");
       const full=await reading("30 ms window");
       // G1. Independent Hann peak on the last 192 inlet samples at
-      // 22.088667 s is 876.9 Hz. A parabolic lag fit alone reads flat.
-      assert.match(await page.textContent("#actual"),/^877 Hz · bore$/);
+      // 22.088667 s in the Lirico performance is 875.0 Hz.
+      assert.match(await page.textContent("#actual"),/^875 Hz · bore$/);
       await tool("Magnify 5 ms");
       const zoom=await reading("5 ms window");
       assert.equal(zoom.split(". RMS")[0],full.split(". RMS")[0]);
@@ -122,14 +122,14 @@ try {
       await reading(at);
       await tool("Magnify 5 ms");
       assert((await reading("30 ms window")).includes(at));
-      // Three samples later both sources reinforce at the side pin.
+      // Seven samples later both sources reinforce at the side pin.
       // Check the two independent pressures before moving the pin.
       await page.locator("#phase").evaluate(input=>{
-        input.value="55";input.dispatchEvent(new Event("input"));
+        input.value="59";input.dispatchEvent(new Event("input"));
       });
       await view("wave");
       const side=await reading("reinforce");
-      assert.match(side,/Holes \+575\.1 +Bell \+24\.3/);
+      assert.match(side,/Holes \+178\.1 +Bell \+89\.3/);
       await tool("Find cancellation");
       const cancel=await reading("% cancelled");
       const [,holes,bell,sum]=cancel.match(/Holes ([+-]?[\d.]+) +Bell ([+-]?[\d.]+) +Sum ([+-]?[\d.]+)/);
@@ -137,7 +137,7 @@ try {
       assert(Math.abs(Number(holes)+Number(bell)-Number(sum))<.151);
       await tool("Bell");
       await reading("/  "+bell+" mPa");
-      assert.equal(Number(await page.inputValue("#phase")),55);
+      assert.equal(Number(await page.inputValue("#phase")),59);
       console.log(engine,"5 ms picking, full sweep, opposing pressures and bell isolation",sample,holes,bell,sum);
       await view("player");
       for(const [label,vowel] of [["Before G","Ee"],["G attack","Aw"],["A crest","High"]]){
