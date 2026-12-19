@@ -996,16 +996,24 @@ export function labels(d: Readout, project: Project, on: boolean, shot: string, 
       const end = d.node < 0 ? t.wires.length : begin + 2;
       // Each exported power is a signed window mean. Summing over
       // the two ports and multiplying by dt gives net work in µJ.
+      // Reuse only overlapping all-key frames. A port page write
+      // invalidates the window, even when the ring slot is reused.
+      const previous = d.node < 0 ? p.bridgePower : undefined;
       const history = new Float64Array(48);
       let peak = 0,
         work = 0;
       for (let n = 0; n < history.length; n++) {
-        let sum = 0;
-        for (let j = begin; j < end; j++) sum += port(t, p, f + n - 47, j, 0) + port(t, p, f + n - 47, j, 1);
+        const frame = f + n - 47;
+        let sum = previous?.sums[frame - previous.first];
+        if (sum === undefined) {
+          sum = 0;
+          for (let j = begin; j < end; j++) sum += port(t, p, frame, j, 0) + port(t, p, frame, j, 1);
+        }
         history[n] = sum;
         peak = Math.max(peak, Math.abs(sum));
         work += sum / 60;
       }
+      if (d.node < 0) p.bridgePower = { first: f - 47, sums: history };
       const x = 10,
         y = h - 33,
         step = compact ? 2.9 : 4.9;

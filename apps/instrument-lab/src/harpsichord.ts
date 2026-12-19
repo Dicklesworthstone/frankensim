@@ -71,6 +71,7 @@ export type Probes = {
   wave: Int16Array;
   motion: Int8Array;
   port: Int16Array;
+  bridgePower?: { first: number; sums: Float64Array };
   air: Int16Array;
   breath: Float32Array;
 };
@@ -234,6 +235,7 @@ function measurements(frame: number, event: number) {
             else p[key] = new Int16Array(storage);
           }
           new Uint8Array(p[key].buffer).set(new Uint8Array(data), (i % 3) * block * width * unit);
+          if (key === "port") p.bridgePower = undefined;
           p.pages.set(slot, id);
           if (p === probes) {
             last = -1;
