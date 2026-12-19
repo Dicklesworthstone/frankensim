@@ -205,7 +205,16 @@ export function unpack(bytes:ArrayBuffer,page:Page,slot:number,startMs:number){
     const p=Math.floor(i/48)*21+k;
     return controls[p]!+(controls[p+21]!-controls[p]!)*(i%48)/48;
   };
-  const samples=(j:number,length:number,i:number)=>Array.from({length},(_,k)=>at(j+k,i));
+  function samples(j:number,length:number,i:number){
+    const values=new Array<number>(length);
+    for(let k=0;k<length;k++)values[k]=at(j+k,i);
+    return values;
+  }
+  function keyPositions(i:number){
+    const keys=new Array<number>(16);
+    for(let j=0;j<keys.length;j++)keys[j]=control(j+5,i);
+    return keys;
+  }
   // The acoustic probes refer to one 48 kHz interval. The solver holds
   // its player input for four ticks, taking the final jet into scope.
   const station0=(phase:number)=>phase===3?33:104+phase*13;
@@ -232,7 +241,7 @@ export function unpack(bytes:ArrayBuffer,page:Page,slot:number,startMs:number){
     });
     return {...frame,pressure,reach:control(1,i),height:control(2,i),span:control(3,i),
       offset:control(4,i),speed:Math.sqrt(2*pressure/meta.gas[0]!),
-      keys:Array.from({length:16},(_,j)=>control(j+5,i)),jet,jetPeak,wave,flow:samples(51,18,i),
+      keys:keyPositions(i),jet,jetPeak,wave,flow:samples(51,18,i),
       velocity:samples(71,33,i)};
   }
   return {at,control,inspect,channels,startMs,edge,crossings};
