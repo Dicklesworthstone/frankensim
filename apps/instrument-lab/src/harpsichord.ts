@@ -1876,10 +1876,11 @@ function connect(t: Take) {
     )
       return;
     if (view === "bridge") {
+      const project = stage.project;
       let best = -1,
         dist = 22 ** 2;
       for (const w of take.wires) {
-        const p = stage.project(w.x, take.card.bridge_height_m, -w.length);
+        const p = project(w.x, take.card.bridge_height_m, -w.length);
         const r = (p.x - e.offsetX) ** 2 + (p.y - e.offsetY) ** 2;
         if (r < dist) {
           best = w.key;

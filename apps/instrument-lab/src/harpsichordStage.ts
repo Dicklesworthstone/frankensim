@@ -1274,10 +1274,6 @@ export async function createStage(
     lens = name;
     select(view);
   }
-  function project(x: number, y: number, z: number) {
-    const p = v(x, y, z).project(camera);
-    return { x: (p.x + 1) * 0.5 * el.clientWidth, y: (1 - p.y) * 0.5 * el.clientHeight, z: p.z };
-  }
   const caster = new T.Raycaster();
   function probe(x: number, y: number) {
     caster.setFromCamera(new T.Vector2((2 * x) / el.clientWidth - 1, 1 - (2 * y) / el.clientHeight), camera);
@@ -1395,7 +1391,15 @@ export async function createStage(
     update,
     zoom,
     aim,
-    project,
+    // Read the current canvas size once per synchronous label or picking pass.
+    get project() {
+      const width = el.clientWidth,
+        height = el.clientHeight;
+      return function project(x: number, y: number, z: number) {
+        const p = v(x, y, z).project(camera);
+        return { x: (p.x + 1) * 0.5 * width, y: (1 - p.y) * 0.5 * height, z: p.z };
+      };
+    },
     probe,
     get revision() {
       return rev;
