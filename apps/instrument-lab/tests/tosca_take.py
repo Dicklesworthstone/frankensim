@@ -1,0 +1,67 @@
+"""G1/G3. Run against each full render directory, including recital.f32."""
+from pathlib import Path
+import sys
+import numpy as np
+
+
+def check(folder):
+    def read(key):
+        return np.memmap(folder/(key+".f32"), dtype="<f4", mode="r")
+
+    layout = read("layout")
+    fields = read("field").reshape(-1, 495)
+    flow = read("ports").reshape(-1, 25)
+    trace = read("trace").reshape(-1, 5)
+    moments = [np.arange(180)+t*6 for t in (2670, 3320, 22080, 46490, 58000, 76000)]
+    indices = np.concatenate([np.arange(0, len(trace), 125), *moments])
+    np.testing.assert_array_equal(fields[:, [0, 1, 2, 4, 9]], trace[indices])
+    np.testing.assert_array_equal(fields[:, 190:214], flow[indices*8, :24])
+    np.testing.assert_array_equal(fields[:, 11], flow[indices*8, 24])
+
+    # Work at the reed ports. Pressure force and distributed swept flow
+    # come from the beam. A tip-speed times total area shortcut is wrong.
+    area = layout[10+(int(layout[7])+24)*4]
+    s = fields[-1080:].astype(float)
+    u = s[:, 4]+s[:, 5]
+    work = np.array([s[:, 214]*u, s[:, 1]*u, (s[:, 214]-s[:, 1])*s[:, 4],
+                     -s[:, 6]*s[:, 5]/area]).reshape(4, 6, 180).sum(axis=2)/6000
+    if not np.all(work[:3] > 0):
+        raise ValueError("Absent or reversed port work")
+    np.testing.assert_allclose(work[0], work[1:].sum(axis=0), atol=1e-10, rtol=1e-6)
+    if np.allclose(work[0], work[1]+work[2]-work[3], atol=1e-10, rtol=1e-6):
+        raise ValueError("Failed to detect a reversed reed port")
+    print(folder, "sampled mouth, bore, jet, reed work (J)", work.sum(axis=1))
+
+    part = Path(__file__).resolve().parents[3]/"data/instruments/phrases/tosca.tsv"
+    notes = [line.split("\t") for line in part.read_text().splitlines()[1:]]
+    times = [int(n[0])/1000 for n in notes]+[82.4]
+    for name in ("broad", "recital"):
+        signal = read(name)
+        if len(signal) != 3955200 or not np.max(abs(signal)) < 20 or not np.max(abs(signal[-4800:])) < 1e-5:
+            raise ValueError("Invalid length, peak or tail")
+        count = 0
+        for i, (_, written, _) in enumerate(notes):
+            pitch = "C D EF G A B".index(written[0])+12*int(written[-1])
+            midi = pitch+9+int("#" in written)-int("b" in written)
+            target = 440*2**((midi-69)/12)
+            before = count
+            for dt in np.arange(.05, times[i+1]-times[i]-.116, .075):
+                t = times[i]+dt
+                # Skip releases and breaths, never skip an entire note.
+                if min(trace[round(t*6000):round(t*6000)+600, 0]) < 1620:
+                    continue
+                x = signal[round(t*48000):round(t*48000)+4800]
+                spectrum = abs(np.fft.rfft((x-x.mean())*np.hanning(4800), 48000))
+                k = np.arange(100, 1400)
+                hz = k[np.argmax(spectrum[k]+.35*spectrum[2*k]+.29*spectrum[3*k])]
+                if x.std() < 1e-4 or abs(1200*np.log2(hz/target)) > 50:
+                    raise ValueError((name, written, t, hz, target))
+                count += 1
+            if before == count:
+                raise ValueError(("No sustained window", i, written))
+        print(name, len(notes), "events", count, "windows")
+
+
+if __name__ == "__main__":
+    for root in sys.argv[1:]:
+        check(Path(root))

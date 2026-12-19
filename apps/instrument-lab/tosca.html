@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Puccini · E lucevan le stelle — Clarinet | FrankenSim</title>
+<link rel="icon" href="data:,">
+</head>
+<body>
+<main>
+<header>
+  <div><div class="eyebrow"><svg aria-hidden="true" viewBox="0 0 32 32"><path d="M16 0Q17 15 32 16Q17 17 16 32Q15 17 0 16Q15 15 16 0"/></svg> Giacomo Puccini <span>/</span> Tosca <span>/</span> Act III</div>
+  <h1>E lucevan le stelle</h1></div>
+  <div class="id"><strong>Solo clarinet</strong><small>FrankenSim &nbsp;·&nbsp; Woodwinds</small></div>
+</header>
+<section class="stage" aria-label="Interactive clarinet">
+  <div id="viewport"></div>
+  <canvas id="map" aria-hidden="true"></canvas>
+  <nav aria-label="Camera"><button data-view="body" aria-pressed="true">Instrument</button><button data-view="keys">Keys</button><button data-view="tip">Reed</button><button data-view="section">Bore</button><button data-view="flow">Flow</button></nav>
+  <div class="zoom"><button aria-label="Zoom out" id="out">−</button><button aria-label="Zoom in" id="in">+</button><button id="reset" aria-label="Reset camera">↺</button></div>
+  <div class="caption"><small id="renderer" role="status">Opening instrument…</small><span id="guide">Drag to turn · right-drag to pan · scroll to zoom</span></div>
+  <div class="note"><small>Score · concert</small><b id="concert">—</b></div>
+</section>
+<div class="player">
+  <button id="play" aria-label="Play" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3L21 12L6 21Z"/></svg></button>
+  <button id="home" aria-label="Return to start"><svg viewBox="0 0 24 24"><path d="M4 5H6V19H4ZM19 4V20L7 12Z"/></svg></button>
+  <div class="timeline">
+    <canvas id="roll" aria-hidden="true"></canvas>
+    <input type="range" aria-label="Seek through the score" id="seek" min="0" max="82.4" step="0.001" value="0">
+  </div>
+  <time><b id="time">0:00</b> / 1:22</time>
+</div>
+<div class="options">
+  <div><span>Bore air</span><button data-air="0" aria-pressed="true">Warm breath</button><button data-air="1">Dry · 20 °C</button></div>
+  <div><span>Listener</span><button data-mic="recital" aria-pressed="true">Recital room</button><button data-mic="broad">Direct</button></div>
+</div>
+<p id="status" role="status">Checking the performance…</p>
+<section class="study" aria-label="Acoustic probes">
+  <div class="studyHead"><h2>Inside the clarinet</h2>
+  <div><select id="moment" aria-label="Choose a moment for slow motion"></select>
+    <button id="slow" aria-pressed="false" disabled>Slow motion</button></div></div>
+  <div class="graphs">
+    <div><small>Reed opening <output id="gap"></output></small><canvas id="reed"></canvas>Tip displacement · last 12 ms</div>
+    <div><small>Air jet <output id="jet"></output></small><canvas id="loop"></canvas>Flow vs pressure drop · last 12 ms</div>
+    <div><small>Outflow <output id="flow"></output></small><canvas id="bars"></canvas>24 holes + bell · signed square root scale</div>
+  </div>
+  <p id="info">Select slow motion to follow 30 milliseconds of the solve in silence.</p>
+</section>
+<details><summary>How the performance was made</summary>
+<p>In Flow, the area of each disk measures the instantaneous volume flow at a hole or the bell. Amber moves out, cyan moves in. The label follows the largest magnitude. The low pressure limit of the reed and the geometry determine when the note starts and stops.</p>
+<p>The part is written for clarinet in A. Here a simulated B♭ Buffet Prestige plays in the same concert key. The 1981 bore survey sets the tube and tone holes. The 4C mouthpiece, synthetic reed, key angles, player and room are models. The outer shell and linkages are illustrative.</p>
+<p>Breath, tongue and fingerings drive the moving reed and air column through the entire solo. Changing bore air loads a separate full solve with the same gestures. Both listeners sit 45 cm to the side of the bell. The room adds paths from each outlet through an 8.6 × 12.7 × 5.7 m space, with compact sources for reflections. Pressure uses one scale of 20 Pa per full-scale sample.</p>
+<p>Each view follows the saved solver clock. The performance shows 48 snapshots per second at most. Slow motion uses contiguous samples at 6 kHz. The bore unfolds the holes on alternating sides. The reed close-up magnifies its travel sixfold.</p>
+<p><a href="https://www.tampabaysymphony.org/wp-content/uploads/2021/01/clarinet_excerpts.pdf#page=2">NYO-USA excerpt</a> ·
+<a href="https://www.youtube.com/watch?v=z5YllOleAcA">Reference performance</a> ·
+<a href="https://doi.org/10.5281/zenodo.7042528">MIPCAT player data</a> by Almeida, Li, Schubert, Smith and Wolfe, adapted under <a href="https://creativecommons.org/licenses/by/4.0/">CC BY 4.0</a>. The recording is used only for comparison.</p>
+</details>
+</main>
+<script type="module" src="/src/clarinet/tosca.ts"></script>
+</body></html>

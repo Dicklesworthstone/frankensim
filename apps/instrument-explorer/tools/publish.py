@@ -146,6 +146,8 @@ def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("--data", type=Path, default=DEFAULT_DATA)
     ap.add_argument("--jobs", type=int, default=8)
+    ap.add_argument("--tosca", nargs=2, type=Path, metavar=("WARM", "DRY"),
+                    help="Build the clarinet studio from two verified wind takes")
     args = ap.parse_args()
     data, out = args.data, DIST / SITE
     out.mkdir(parents=True, exist_ok=True)
@@ -158,6 +160,11 @@ def main() -> None:
         studio = APP.parent / "instrument-lab" / "tools" / builder
         built = subprocess.check_output(["node", str(studio), str(out / family)], text=True, timeout=120)
         app_files.extend(f"{family}/" + name for name in json.loads(built))
+    if args.tosca:
+        builder = APP.parent / "instrument-lab" / "tools" / "tosca-build.mjs"
+        built = subprocess.check_output(["node", str(builder), *map(str, args.tosca),
+                                         str(out / "clarinet")], text=True, timeout=120)
+        app_files.extend("clarinet/" + name for name in json.loads(built))
     page = (APP / "index.html").read_text()
     marker = '<link rel="preconnect"'
     if marker not in page:
@@ -207,6 +214,9 @@ def main() -> None:
             for p in doc.get("pairs", []):
                 fix_pair(p)
         doc = scrub(doc, media, str(rel))
+        if args.tosca and rel == Path("family/clarinet.json"):
+            doc["studio"] = dict(label="Tosca", heading="Clarinet in motion", height=1180,
+                                 title="Puccini’s E lucevan le stelle on a simulated clarinet")
         dst = out / "data" / rel
         dst.parent.mkdir(parents=True, exist_ok=True)
         dst.write_text(json.dumps(doc, ensure_ascii=False, separators=(",", ":")))

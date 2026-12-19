@@ -38,7 +38,7 @@ onCurrent(player => {
 });
 
 function studio(doc) {
-  const spec = studios.get(doc.id);
+  const spec = doc.studio || studios.get(doc.id);
   const frame = h('iframe', {
     id: doc.id + '-studio', 'data-studio': doc.id, title: spec.title,
     src: './' + doc.id + '/?embed', loading: 'lazy',
@@ -53,11 +53,12 @@ function studio(doc) {
  *  only that section around the item; the rest of the page and anything playing stay put. */
 export async function render(root, r, sameFamily) {
   const doc = await getJSON(`family/${r.id}.json`);
+  const performance = doc.studio || studios.get(doc.id);
   doc.phrases = doc.phrases || [];
   lastTitle = doc.title;
   let page = root.querySelector(`.familypage[data-id="${CSS.escape(r.id)}"]`);
   const counts = {
-    studio: studios.get(doc.id)?.label,
+    studio: performance?.label,
     hear: doc.phrases.length,
     listen: doc.pairs.filter(p => p.kind !== 'reference-only').length + doc.extras.length + doc.fixtures.length,
     grades: doc.pairs.filter(p => !p.shared && p.kind === 'graded').length,
@@ -66,14 +67,14 @@ export async function render(root, r, sameFamily) {
     timeline: doc.timeline_total + doc.closes.length,
     references: doc.references.length,
   };
-  const shown = TABS.filter(([id]) => (id !== 'hear' || counts.hear) && (id !== 'studio' || studios.has(doc.id)));
+  const shown = TABS.filter(([id]) => (id !== 'hear' || counts.hear) && (id !== 'studio' || performance));
   if (!sameFamily || !page) {
     const nav = h('nav.tabs.sectionbar', { 'aria-label': `${doc.title} sections` }, shown.map(([id, label]) =>
       h('a', { href: link('f', doc.id, id), 'data-sec': id }, label, h('span.count', null, String(counts[id])))));
     const sections = shown.map(([id, label]) => {
       const body = h('div.fbody', { 'data-built': '' });
       return h(`section.fsec`, { id: `sec-${id}`, 'data-sec': id, 'aria-labelledby': `h-${id}` },
-        h('h2.fsechead', { id: `h-${id}` }, id === 'studio' ? studios.get(doc.id).heading : label,
+        h('h2.fsechead', { id: `h-${id}` }, id === 'studio' ? performance.heading : label,
           h('span.count', null, String(counts[id]))), body);
     });
     if (nav.firstChild) nav.firstChild.classList.add('active'); // until the scroll reaches a section
