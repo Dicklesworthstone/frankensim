@@ -196,9 +196,9 @@ export function scopes(d: Readout) {
     far: Sample = (i) => energy(t, p, f + i - 48, j + 1);
   const board = view === "field",
     air = view === "air";
-  text("stamp", "Bar " + e.bar + " · " + noteName);
+  text("stamp", (d.s < t.events[0]!.on ? "Preview" : "Bar " + e.bar) + " · " + noteName);
   if (view === "cycle") {
-    const { lift, roll, v, u, power } = atBridge(d);
+    const { lift, roll, power } = atBridge(d);
     trace(
       0,
       "Bridge force",
@@ -799,15 +799,19 @@ export function spectrogram(chart: HTMLCanvasElement, d: Readout, select: number
   for (let i = peak + 1; i <= top * bin; i++) if (active[i]! > active[peak]!) peak = i;
   const peakLabel = active[peak]! < 2e-5 ? "Silence" : "Peak " + Math.round(peak / bin) + " Hz";
   label(c, 4, 16, peakLabel, white, 12);
-  const pos = Math.round(hz * bin);
+  // Use the same interpolation as the raster at the guide. A nominal
+  // 440 Hz A must not be labelled as the neighbouring 445.3 Hz bin.
+  const pos = hz * bin,
+    lo = Math.floor(pos);
+  const magnitude = active[lo]! + (pos - lo) * (active[lo + 1]! - active[lo]!);
   label(
     c,
     w - 7,
     16,
     (select ? "" : note(event.key) + " · ") +
-      Math.round(pos / bin) +
+      Math.round(hz) +
       " Hz   " +
-      (active[pos]! * 1000).toFixed(2) +
+      (magnitude * 1000).toFixed(2) +
       " mPa",
     gold,
     11,
@@ -1043,7 +1047,9 @@ export function cycle(canvas: HTMLCanvasElement, d: Readout) {
     force = Math.max(force, Math.abs(lift(i)), Math.abs(roll(i)));
     speed = Math.max(speed, Math.abs(v(i)), Math.abs(u(i)));
     flow = Math.max(flow, Math.abs(power(i)));
-    if (i <= t) {
+    // A sample at tick i supplies the work for [i, i + 1). The
+    // endpoint at 16 ms closes 768 intervals, not 769.
+    if (i < t) {
       const work = power(i) / 48;
       plus += Math.max(work, 0);
       minus += Math.min(work, 0);
@@ -1051,7 +1057,7 @@ export function cycle(canvas: HTMLCanvasElement, d: Readout) {
   }
   const nice = (n: number) => {
     const p = Math.pow(10, Math.floor(Math.log10(Math.max(n, 1e-8))));
-    return Math.ceil(n / p) * p;
+    return Math.max(1, Math.ceil(n / p)) * p;
   };
   const F = nice(force),
     V = nice(speed),
@@ -1431,12 +1437,13 @@ export function comparison(
     second = first + (first < 14 ? 14 : 11);
   const bar = first < 14 ? first + 1 : first - 13;
   const [title, story] = readings[bar - 1]!;
-  if (box.dataset.bar !== String(bar)) {
+  if (box.dataset.bar !== String(bar) || box.dataset.take !== t.id) {
     text(
       "attackInfo",
       "Select a note to compare the first release and key hold. The vertical ticks mark the two quill releases.",
     );
     box.dataset.bar = String(bar);
+    box.dataset.take = t.id;
   }
   text("barTitle", "Two readings   /   Bar " + bar);
   text("listening", title);

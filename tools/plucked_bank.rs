@@ -791,6 +791,13 @@ impl Aperture {
     }
 }
 
+// Back jacks lie on the key pitch, front jacks between them. In a
+// single-register trial every jack is a back jack, including odd indices.
+fn front_register(x: f64, first: f64, pitch: f64) -> bool {
+    let key = (x - first) / pitch;
+    (key - key.round()).abs() > 1e-10
+}
+
 fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     let input = fs::read_to_string(format!("{dir}/assembly.txt")).unwrap();
     // Optional builder's row keeps older bench assemblies byte-compatible.
@@ -847,6 +854,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     assert!(ei.is_finite() && ei >= 0.);
     assert!(p.iter().all(|x| x.is_finite() && *x > 0.) && (0.01..=0.05).contains(&p[0]));
     let wires: Vec<[f64; 8]> = (0..n).map(|_| std::array::from_fn(|_| take())).collect();
+    let front = |w: &[f64; 8]| front_register(w[0], wires[0][0], p[2]);
     let strokes: Vec<_> = (0..count)
         .map(|index| Stroke {
             index,
@@ -907,13 +915,12 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     assert!(strokes.iter().all(|e| e.off + return_samples < duration));
     let feet: Vec<_> = wires
         .iter()
-        .enumerate()
-        .map(|(j, w)| {
+        .map(|w| {
             Foot::new(
                 &grid,
                 w[0],
                 w[1],
-                if j % 2 == 1 && run("opposed") {
+                if front(w) && run("opposed") {
                     -p[3]
                 } else {
                     p[3]
@@ -971,8 +978,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
     let leaf = Leaf::rectangular(p[13], p[14], p[15], p[16], p[17]);
     let picks: Vec<_> = wires
         .iter()
-        .enumerate()
-        .map(|(j, w)| {
+        .map(|w| {
             if !voiced {
                 return leaf;
             }
@@ -982,7 +988,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             } else {
                 thick - thin
             };
-            let thickness = (thick - taper * fraction) * if j % 2 == 0 { 1. } else { second };
+            let thickness = (thick - taper * fraction) * if front(w) { second } else { 1. };
             let overlap = if run("gauge") {
                 w[2] * p[14] / 0.00029
             } else {
@@ -1263,6 +1269,16 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
         f.flush().unwrap();
     }
     eprintln!("releases={releases}/{count}, peak pair={peak:.5} Pa");
+}
+
+#[test]
+fn g3_removing_front_register_preserves_back_voicing_and_orientation() {
+    let pitch = 0.0135;
+    for k in 0..56 {
+        let back = (k + 3) as f64 * pitch;
+        assert!(!front_register(back, 3. * pitch, pitch));
+        assert!(front_register(back + 0.0055, 3. * pitch, pitch));
+    }
 }
 
 #[test]

@@ -172,9 +172,25 @@ for (const engine of ["chromium", "webkit"]) {
       assert.match(renderer, /WebGPU.*Cinematic/i);
       assert.equal(await page.locator("#model").getAttribute("data-preset"), "cinematic");
       const player = page.locator("#play");
+      // Abandon a slow jack page. Its eventual failure must not disable
+      // the unrelated view. The bad *current* page below must still stop.
+      const pattern = "**/" + a.assets["jack-0"].file;
+      const deferred = Promise.withResolvers();
+      const requested = page.waitForRequest(pattern);
+      await page.route(pattern, (route) => deferred.promise.then(() => route.abort()), { times: 1 });
+      await page.locator("[data-view=jack]").click();
+      await requested;
+      await page.locator("[data-view=keys]").click();
+      await onFrame(a.id, "keys");
+      deferred.resolve();
+      await page.locator("#loop").click();
       await player.click();
+      await page.waitForFunction(() => Number(document.querySelector("#seek").value) > 4);
+      await page.waitForFunction(() => Number(document.querySelector("#seek").value) < 1);
+      await page.locator("#loop").click();
       await page.waitForFunction(() => Number(document.querySelector("#seek").value) > 0.2);
       await player.click();
+      assert.equal(await page.locator("#bar").inputValue(), "0");
       const pcm = () =>
         page.evaluate(async () => {
           const data = window.lastBuffer;
@@ -371,6 +387,15 @@ for (const engine of ["chromium", "webkit"]) {
           const box = await page.locator("#notes form button").boundingBox();
           assert.ok(box && box.y >= 0 && box.y + box.height < 844);
           await page.locator("#notes form button").click();
+          await page.locator("#bar").selectOption("0");
+          await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "0");
+          await page.locator("#return").click();
+          // A3 is held 56,818 ticks. The first 8 kHz sample after key up
+          // is two 48 kHz steps late. The default return sample is No. 240.
+          await page.waitForFunction(() => document.querySelector("#moment").textContent === "30.042 ms");
+          await page.locator("#next").click();
+          await page.waitForFunction(() => document.querySelector("#detail").dataset.event === "2");
+          assert.match(await page.locator("#spread").innerText(), /Together/);
           await page.locator("#play").click();
           await page.waitForFunction(
             () => document.querySelector("#play").getAttribute("aria-label") === "Pause",

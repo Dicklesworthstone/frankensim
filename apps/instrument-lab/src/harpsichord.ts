@@ -181,6 +181,8 @@ async function loadProbes(t: Take): Promise<Probes> {
 function measurements(frame: number, event: number) {
   const p = probes,
     t = take;
+  // A late error from an abandoned view or seek must not stop this one.
+  p.wanted.clear();
   let available = true;
   const frames = Math.floor(Math.round(t.seconds * t.rate) / 800);
   function need(
@@ -223,8 +225,10 @@ function measurements(frame: number, event: number) {
           }
           new Uint8Array(p[key].buffer).set(new Uint8Array(data), (i % 3) * block * width * unit);
           p.pages.set(slot, id);
-          last = -1;
-          wake();
+          if (p === probes) {
+            last = -1;
+            wake();
+          }
         })
         .catch((err) => {
           p.pending.delete(id);
@@ -389,6 +393,7 @@ async function wireStudy() {
   const base = selectedEntry(false),
     gold = selectedEntry(true);
   const [wood, metal] = await Promise.all([loadTake(base), loadTake(gold)]);
+  if (base !== selectedEntry(false) || gold !== selectedEntry(true)) return;
   const select = el<HTMLSelectElement>("goldKey");
   if (!select.options.length) {
     select.replaceChildren(
@@ -404,7 +409,7 @@ async function wireStudy() {
       k = (key - wood.card.first_key) * 2;
     const a = wood.wires[k]!,
       b = metal.wires[k]!;
-    const hz = 440 * 2 ** ((key - 69) / 12);
+    const hz = metal.card.concert_hz * 2 ** ((key - 69) / 12);
     const stress = (L: number) =>
       gold.rho * (2 * L * hz) ** 2 - (gold.el * ((Math.PI * b.diameter) / L) ** 2) / 16;
     const proof = metal.card.proof_pa!;
@@ -543,7 +548,14 @@ const barAt = (s: number) => {
 };
 let recording = false,
   waitingForSound = false;
+function playState(active: boolean) {
+  const label = active ? "Pause" : "Play";
+  play.setAttribute("aria-label", label);
+  play.querySelector("span")!.textContent = label;
+  play.querySelector("path")!.setAttribute("d", active ? "M5 3h5v18H5zm9 0h5v18h-5z" : "M6 3v18l15-9z");
+}
 function stop() {
+  if (waitingForSound || source) playState(false);
   waitingForSound = false;
   if (!source) return;
   position = now();
@@ -551,14 +563,12 @@ function stop() {
   source.stop();
   source.disconnect();
   source = undefined;
-  play.querySelector("path")!.setAttribute("d", "M6 3v18l15-9z");
-  play.setAttribute("aria-label", "Play");
-  play.querySelector("span")!.textContent = "Play";
 }
 function start() {
   if (!ready || !buffer) return;
   if (!recording) {
     waitingForSound = true;
+    playState(true);
     if (!loading) void change(true);
     return;
   }
@@ -585,13 +595,11 @@ function start() {
   };
   source.start(0, position);
   wake();
-  play.querySelector("path")!.setAttribute("d", "M5 3h5v18H5zm9 0h5v18h-5z");
-  play.setAttribute("aria-label", "Pause");
-  play.querySelector("span")!.textContent = "Pause";
+  playState(true);
 }
 function move(t: number) {
   if (!ready) return;
-  const playing = !!source;
+  const playing = !!source || waitingForSound;
   stop();
   slow = 0;
   manual = false;
@@ -680,6 +688,7 @@ function aim(next: typeof shot) {
   stage?.aim(next);
 }
 function pick(v: View) {
+  probes?.wanted.clear();
   view = v;
   delete detail.dataset.event;
   delete detail.dataset.sample;
@@ -734,6 +743,7 @@ function pick(v: View) {
   last = -1;
 }
 function fail(e: unknown) {
+  slow = 0;
   loading = false;
   el("stage").removeAttribute("aria-busy");
   ready = false;
@@ -787,8 +797,9 @@ async function change(listen = false) {
       delete chart.dataset.take;
       delete detail.dataset.take;
     }
-    if (take !== target) counterpart = undefined;
     if (take !== target) {
+      counterpart = undefined;
+      probes?.wanted.clear();
       if (view === "field" || view === "air") selected = -1;
       if (split) split = sectionBuffers(target.nodes.length);
       stage?.activate(target);
@@ -955,7 +966,7 @@ function timeline(t: number, e: Stroke) {
 
 // Cross section in millimetres. Reconstruct the loaded leaf from the
 // measured bending displacement and cantilever shape at the contact.
-function inspect(index: number) {
+function inspect(index: number, s: number) {
   const id = index * take.card.ranks + Number(rank.value),
     event = take.events[index]!;
   const k = (event.key - take.card.first_key) * take.card.ranks + Number(rank.value),
@@ -966,22 +977,27 @@ function inspect(index: number) {
     back = take.escapes[index * 2]![0];
   const spread = (front - back) / 48;
   el("spread").textContent =
-    (spread >= 0 ? "Back" : "Front") + " first · " + Math.abs(spread).toFixed(2) + " ms apart";
+    spread === 0
+      ? "Together · same 48 kHz step"
+      : (spread > 0 ? "Back" : "Front") + " first · " + Math.abs(spread).toFixed(2) + " ms apart";
   el("difference").textContent = "Bar " + event.bar + " · " + (event.hand ? "Lower" : "Upper") + " part";
   const string = view === "wire",
     sampled = view === "cycle",
+    tick = Math.floor(s * take.rate + 1e-6),
     max = sampled ? 768 : string ? 32 : returning ? 383 : 320;
   if (!manual)
     micro.value = String(
       sampled
-        ? clamp(Math.floor(now() * take.rate - release), 768)
+        ? clamp(tick - release, 768)
         : string
-          ? clamp(Math.floor((now() * take.rate - release) / 24), 32)
+          ? clamp(Math.floor((tick - release) / 24), 32)
           : returning
             ? 240
             : Math.max(0, Math.ceil(elapsed * 8) - 1),
     );
   if (slow) {
+    // Start at the first displayed sample, even on a cold audio or probe load.
+    if (slow < 0) slow = performance.now();
     micro.value = String(Math.floor((performance.now() - slow) / (sampled ? 400 / 48 : string ? 50 : 5)));
     if (+micro.value >= max) slow = 0;
   }
@@ -989,22 +1005,28 @@ function inspect(index: number) {
     base = ((id % 192) * 705 + (returning ? 321 : 0)) * 5;
   el("pitch").textContent =
     note(event.key) + (detail.clientWidth < 560 ? "" : " · " + (wire.length * 1000).toFixed(0) + " mm");
-  el("moment").textContent = (sampled ? i / 48 : string ? i * 0.5 : i / 8).toFixed(sampled ? 3 : 2) + " ms";
+  // Return samples stay on the six-step grid anchored at key down.
+  const held = Math.round(event.off * take.rate) - Math.round(event.on * take.rate);
+  const phase = returning ? (6 - (held % 6)) % 6 : 0;
+  const ms = (i * (sampled ? 1 : string ? 24 : 6) + phase) / 48;
+  el("moment").textContent = ms.toFixed(sampled || returning ? 3 : 2) + " ms";
   el("microhint").textContent =
     "Stroke " +
     (index + 1) +
     " · " +
-    (manual
+    (slow
       ? (sampled ? "1/400" : string ? "1/100" : "1/40") + " speed · Sound paused"
-      : sampled
-        ? "After slip · 48 kHz"
-        : string
-          ? "From release"
-          : returning
-            ? "Return"
-            : now() < event.on
-              ? "First stroke preview"
-              : "At slip · 1 mm grid");
+      : manual
+        ? "Sample held · Sound paused"
+        : sampled
+          ? "After slip · 48 kHz"
+          : string
+            ? "From release"
+            : returning
+              ? "Return"
+              : s < event.on
+                ? "First stroke preview"
+                : "At slip · 1 mm grid");
   detail.dataset.event = String(id);
   detail.dataset.sample = String(i);
   detail.dataset.take = take.id;
@@ -1018,7 +1040,7 @@ function inspect(index: number) {
   const length = take.card.leaf_length_m * 1000,
     d = length - wire.overlap * 1000;
   if (macro && stage) {
-    const f = Math.floor((now() * take.rate + 1e-6) / 800) - 1;
+    const f = Math.floor(tick / 800) - 1;
     stage.update(take, probes.field, f, codes, undefined, {
       travel,
       lift: y,
@@ -1104,7 +1126,8 @@ function inspect(index: number) {
     for (let j = 0; j <= 50; j++) {
       const u = (run * j) / 50,
         f = Math.min(1, u / a);
-      c.lineTo(X(u), Y(anchor - (load > 0 ? (bend * f * f * (3 - f)) / 2 : 0)));
+      const slope = (f * f * (3 - f)) / 2 + 1.5 * Math.max(0, u / a - 1);
+      c.lineTo(X(u), Y(anchor - wire.thickness * 500 - (load > 0 ? bend * slope : 0)));
     }
     c.stroke();
   }
@@ -1274,7 +1297,7 @@ window.addEventListener(
 function frame() {
   scheduled = false;
   if (document.hidden) return;
-  if (source || slow) wake();
+  if (source || slow > 0) wake();
   if (ready && buffer) {
     const useSound = position > 0 || view === "spectrum" || view === "cycle";
     if (!recording && useSound) {
@@ -1330,13 +1353,18 @@ function frame() {
     if (!manual && !pinned) inspectIndex = i;
     const index = Math.max(0, inspectIndex);
     const microView = view === "jack" || view === "wire" || view === "cycle";
+    if (view === "pair" && !counterpart) {
+      el("stage").setAttribute("aria-busy", "true");
+      void pairScore(take);
+      return;
+    }
     if (!measurements(f, index)) {
       el("stage").setAttribute("aria-busy", "true");
       // Data arrival or render completion schedules the next paused frame.
       return;
     }
     el("stage").removeAttribute("aria-busy");
-    if (microView) inspect(index);
+    if (microView) inspect(index, s);
     const d: Readout = {
       take,
       p: probes,
@@ -1358,10 +1386,7 @@ function frame() {
       mode.value = String(d.node);
     }
     if (view === "touch") touches(chart, d);
-    if (view === "pair") {
-      if (counterpart) unison(chart, d, counterpart, partial, document.body.dataset.mic!);
-      else void pairScore(take);
-    }
+    if (view === "pair" && counterpart) unison(chart, d, counterpart, partial, document.body.dataset.mic!);
     if (view === "spectrum" && (dirty || band !== Number(chart.dataset.band))) {
       spectrogram(chart, d, band);
       chart.dataset.band = String(band);
@@ -1409,7 +1434,7 @@ function frame() {
     }
     scopes(d);
   }
-  if (slow || source) wake();
+  if (slow > 0) wake();
 }
 function focus(i: number) {
   if (!ready || i < 0) return;
@@ -1565,12 +1590,12 @@ function connect(t: Take) {
     }
   };
   el("loop").onclick = () => {
+    // Read the wrapped position while the old loop is still active.
+    const playing = !!source;
+    if (playing) stop();
     loop = !loop;
     el("loop").setAttribute("aria-pressed", String(loop));
-    if (source) {
-      stop();
-      start();
-    }
+    if (playing) start();
   };
   for (const [id, k] of [
     ["back", -1],
@@ -1605,6 +1630,7 @@ function connect(t: Take) {
       refreshLayer();
     };
   el("openCase").onclick = () => {
+    if (!ready) return;
     split = split ? undefined : sectionBuffers(take.nodes.length);
     el("explain").textContent = storyFor(view);
     cutawayCaption();
@@ -1688,7 +1714,7 @@ function connect(t: Take) {
         focus(i);
         manual = true;
         micro.value = "0";
-        slow = performance.now();
+        slow = -1;
       } else if (v === "touch" || v === "pair") {
         partial = 1;
         rank.value = "0";
@@ -1717,6 +1743,7 @@ async function init() {
       el<HTMLButtonElement>("space").disabled = false;
       if (take) stage.activate(take);
       stage.select(view);
+      if (view === "case" && shot !== "full") stage.aim(shot);
       if (split) stage.open(true);
       wake();
     })
@@ -1818,7 +1845,7 @@ async function init() {
   micro.oninput = freeze;
   el("replay").onclick = () => {
     freeze();
-    slow = performance.now();
+    slow = -1;
   };
   rank.onchange = () => {
     manual = false;

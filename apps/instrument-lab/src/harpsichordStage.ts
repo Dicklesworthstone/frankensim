@@ -282,9 +282,8 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
     const { tex, pixels } = heatMap(nx, ny);
     tex.generateMipmaps = false;
     tex.minFilter = tex.magFilter = high ? T.LinearFilter : T.NearestFilter;
-    const mat = high
-      ? new T.MeshStandardMaterial({ map: tex, roughness: 0.62, side: T.DoubleSide })
-      : new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide });
+    // Lighting at shallow viewing angles must not wash out the velocity scale.
+    const mat = new T.MeshBasicMaterial({ map: tex, side: T.DoubleSide });
     const mesh = new T.Mesh(high ? plate : floor, mat);
     mesh.position.y = high ? boardY : cavityY;
     mesh.frustumCulled = false;
@@ -356,7 +355,6 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
     paint(data: CrossSection) {
       for (let j = 0; j < nodes.length; j++) pos.setY(j, data.height[j]!);
       pos.needsUpdate = true;
-      plate.computeVertexNormals();
       plate.computeBoundingSphere();
       top.write(data.board);
       bottom.write(data.air);
@@ -449,9 +447,19 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   const plate: T.Mesh = new T.Mesh(board.rotateX(-Math.PI / 2), varnish);
   plate.receiveShadow = true;
   root.add(plate);
-  const nx = Math.round(width / card.mesh) + 1,
-    ny = Math.round((low.length + margin) / card.mesh) + 1;
+  // Map solver sites to texel centres. Stretching the decorative UVs
+  // over the field shifts the probe by up to half a cell at each rim.
+  const nx = Math.max(...layout.nodes.map(([x]) => x)) + 2,
+    ny = Math.max(...layout.nodes.map(([, y]) => y)) + 2;
+  const fieldBoard = plate.geometry.clone();
+  const fieldUV = fieldBoard.getAttribute("uv");
+  const positions = fieldBoard.getAttribute("position");
+  for (let i = 0; i < positions.count; i++) {
+    fieldUV.setXY(i, (positions.getX(i) / card.mesh + 0.5) / nx, (0.5 - positions.getZ(i) / card.mesh) / ny);
+  }
   const { tex: heat, pixels } = heatMap(nx, ny);
+  const cavity = new T.DataTexture(heat.image.data, nx, ny);
+  cavity.colorSpace = T.SRGBColorSpace;
   const fieldMat = new T.MeshBasicMaterial({ map: heat });
   const ramps = [0x092027, 0x0d6670, 0x2cc9af, 0xffd16e, 0xff6c37, 0xfff4d8].map((x) => new T.Color(x));
   const colours = Array.from({ length: 256 }, (_, j) => {
@@ -696,6 +704,8 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     const read = (j: number) => (offset < 0 ? 0 : table[offset + j]!);
     const field = view === "field" || view === "air";
     if (!metal) varnish.map = finish(take.wood);
+    plate.geometry = field ? fieldBoard : board;
+    fieldMat.map = view === "air" ? cavity : heat;
     plate.material = field ? fieldMat : varnish;
     showLid(view === "case");
     shadePlane.visible = floor.visible = !field && view !== "bridge";
@@ -754,7 +764,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         pixels[k + 3] = 255;
       }
 
-      heat.needsUpdate = true;
+      fieldMat.map.needsUpdate = true;
     }
   }
   return { root, frame, mid, keys, plate, cut };
@@ -1018,6 +1028,7 @@ export async function createStage(
     camera.position.setFromSphericalCoords(distance, Math.PI / 2 - elevation, azimuth).add(target);
     camera.lookAt(target);
     camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
     dirty = true;
     rev++;
     wake();
