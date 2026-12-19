@@ -953,7 +953,19 @@ impl MultiFrictionModalSystem {
         let stops = self.obstacles.as_ref().ok_or_else(|| invalid("coupled stop rescue lost its stops"))?;
         let line = CoupledStopLine { stops, a, f, normal, loads: &self.contact_loads,
             endpoint: self.endpoint_line, dt, max_sweeps: self.config.max_sweeps };
-        let resolution = active_set::solve_active_set_condensed(&line, p, laws, dt, self.active_set_budget)?;
+        // Mirror active_set_rescue: inside the reaction iteration's held pass,
+        // try the partition the previous trial resolved first while it holds a
+        // consistent state, provided a nonzero active-set budget was granted.
+        let held = match &self.held_partition {
+            Some(held) if self.active_set_budget > 0 => {
+                active_set::held_partition_condensed(&line, p, laws, dt, held)?
+            }
+            _ => None,
+        };
+        let resolution = match held {
+            Some((tractions, regimes)) => active_set::Resolution::Solved(tractions, regimes),
+            None => active_set::solve_active_set_condensed(&line, p, laws, dt, self.active_set_budget)?,
+        };
         let (tractions, regimes) = match resolution {
             active_set::Resolution::Solved(tractions, regimes) => (tractions, regimes),
             active_set::Resolution::Exhausted { pivots, last_set, worst } => {

@@ -132,3 +132,133 @@ fn g1_cone_edge_ribbon_slides_through_the_active_set_rescue() {
     assert!(frame.energy_residual_j.abs() <= frame.energy_tolerance_j);
     assert!((after - before + loss - work).abs() <= 1e-12 + 1e-8 * work.abs().max(loss));
 }
+
+// Same cone-edge ribbon coupled to a fixed normal stop touching the bowed mode:
+// `!stops.friction_decoupled()`, so every active-set rescue takes
+// `coupled_stop_rescue`. Without `held_partition_condensed`, the held pass
+// restarts from all-stuck on every trial and alternates between sticking and
+// sliding (`frankensim-34nh7`).
+#[test]
+fn g1_cone_edge_coupled_stop_ribbon_slides_through_held_condensed_rescue() {
+    use fs_couple::render::schedule::force::coupled::contact::{ModalContact, ModalContactConfig};
+    use fs_couple::render::schedule::force::coupled::contact::friction::multiple::obstacles::FrictionObstacleConfig;
+    use fs_dcontact::Obstacle;
+
+    let coupled = || {
+        let gate = CancelGate::new();
+        let stop = ModalContact {
+            left: ModalAttachment { component: 0, shapes: vec![1.0, 0.0] },
+            right: ModalAttachment { component: 0, shapes: vec![0.0, 0.0] },
+            law: Obstacle::new(
+                vec![-1.0],
+                1,
+                1,
+                vec![-1e-5],
+                vec![1.0],
+                1e6,
+                1.0,
+                "synthetic cone-edge coupled stop oracle".into(),
+            )
+            .unwrap()
+            .with_internal_loss(0.1)
+            .unwrap(),
+        };
+        ribbon()
+            .with_obstacles(
+                vec![(
+                    stop,
+                    ModalContactConfig {
+                        max_iterations: 96,
+                        maximum_force_n: 500.0,
+                        maximum_penetration_m: 0.01,
+                        force_absolute_tolerance_n: 1e-12,
+                        force_relative_tolerance: 1e-10,
+                    },
+                )],
+                FrictionObstacleConfig { max_contacts: 1, max_setup_terms: 10_000 },
+                &gate,
+            )
+            .unwrap()
+    };
+    let drives = |normal: [f64; 2]| [drive(BOW_M_S, normal[0]), drive(BOW_M_S, normal[1])];
+    let mut probe = coupled();
+    let stuck = probe.step(&[0.0, 0.0], &drives([75.0, 75.0])).unwrap().clone();
+    assert_eq!(
+        (stuck.sweeps, stuck.active_set_rescues),
+        (128, 1),
+        "probe must route through coupled_stop_rescue"
+    );
+    assert!(stuck.ports.iter().all(|port| port.regime == ModalFrictionRegime::Sticking));
+    assert!(probe.last_obstacle_frames().unwrap()[0].normal_force_n > 0.0);
+
+    let normal = [
+        edge_load(stuck.ports[0].traction_n.abs()),
+        edge_load(stuck.ports[1].traction_n.abs()),
+    ];
+    let mut system = coupled();
+    let before = system.total_energy_j().unwrap();
+    let frame = system
+        .step(&[0.0, 0.0], &drives(normal))
+        .unwrap_or_else(|error| panic!("coupled-stop cone-edge ribbon refused at {normal:?} N: {error}"))
+        .clone();
+    assert_eq!((frame.sweeps, frame.active_set_rescues), (128, 1));
+    assert!(frame.ports.iter().any(|port| port.regime == ModalFrictionRegime::Sliding));
+    for (port, normal) in frame.ports.iter().zip(normal) {
+        assert!(port.traction_n.abs() <= MU_S * normal * (1.0 + 1e-9));
+    }
+    let after = system.total_energy_j().unwrap();
+    let work = frame.external_work_j + frame.drive_work_j + frame.obstacle_work_j;
+    let loss = frame.network_dissipation_j
+        + frame.friction_dissipation_j
+        + frame.declared_slip_work_j
+        + frame.obstacle_dissipation_j;
+    assert!(frame.energy_residual_j.abs() <= frame.energy_tolerance_j);
+    assert!((after - before + loss - work).abs() <= 1e-12 + 1e-8 * work.abs().max(loss));
+}
+
+// A two-port ribbon where port 1 slides under a light normal load while port 0
+// sits at its static cone edge under a stiffening stretch reaction:
+// - trial 1 converges in the Gauss-Seidel sweep (`rescues == 0`) with port 0
+//   stuck and port 1 sliding;
+// - trial 2 pushes port 0 past its cone, where the sweep falls through to
+//   `active_set_rescue` resolving `[Sliding, Sliding]`.
+// Without recovering the rescued dry branches from `staged_ports` inside the
+// held pass, trial 3 starts from `Fresh` (which prefers `Stuck` inside the
+// cone) and bounces straight back to `[Stuck, Sliding]` (`frankensim-34nh7`).
+#[test]
+fn g1_cone_edge_rescue_to_sweep_handoff_keeps_sliding_branch_memory() {
+    let make = || {
+        bowed(vec![20.0, 1.0])
+            .with_additional_ports(
+                vec![(port(vec![19.0, -1.0]), config())],
+                joint_config(),
+                &CancelGate::new(),
+            )
+            .unwrap()
+    };
+    let light_port1 = 5.0;
+    let mut probe = make();
+    let probe_frame = probe
+        .step(&[0.0, 0.0], &[drive(BOW_M_S, 75.0), drive(BOW_M_S, light_port1)])
+        .unwrap()
+        .clone();
+    assert_eq!(probe_frame.ports[0].regime, ModalFrictionRegime::Sticking);
+    assert_eq!(probe_frame.ports[1].regime, ModalFrictionRegime::Sliding);
+    let normal0 = edge_load(probe_frame.ports[0].traction_n.abs());
+
+    let mut system = make();
+    let before = system.total_energy_j().unwrap();
+    let frame = system
+        .step(&[0.0, 0.0], &[drive(BOW_M_S, normal0), drive(BOW_M_S, light_port1)])
+        .unwrap_or_else(|error| panic!("rescue-to-sweep handoff refused at {normal0} N: {error}"))
+        .clone();
+    assert_eq!(frame.ports[0].regime, ModalFrictionRegime::Sliding);
+    assert_eq!(frame.ports[1].regime, ModalFrictionRegime::Sliding);
+    assert!(frame.ports[0].traction_n.abs() <= MU_S * normal0 * (1.0 + 1e-9));
+    assert!(frame.ports[1].traction_n.abs() <= MU_S * light_port1 * (1.0 + 1e-9));
+    let after = system.total_energy_j().unwrap();
+    let work = frame.external_work_j + frame.drive_work_j;
+    let loss = frame.network_dissipation_j + frame.friction_dissipation_j + frame.declared_slip_work_j;
+    assert!(frame.energy_residual_j.abs() <= frame.energy_tolerance_j);
+    assert!((after - before + loss - work).abs() <= 1e-12 + 1e-8 * work.abs().max(loss));
+}

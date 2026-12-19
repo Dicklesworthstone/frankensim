@@ -70,7 +70,36 @@ impl NonlinearTrial for MultipleTrial<'_> {
     fn set_branch_memory(&mut self, memory: &[crate::stribeck_friction::ContactBranch]) {
         self.inner.branches.copy_from_slice(memory);
     }
-    fn staged_branches(&self) -> Vec<crate::stribeck_friction::ContactBranch> { self.inner.staged_branches.clone() }
+    // Active-set rescues clear `staged_branches` to `Fresh` so Pass 1 keeps its
+    // published memory untouched. Inside the reaction iteration's held pass,
+    // recover the resolved dry branch from `staged_ports` so a Gauss-Seidel
+    // sweep on the next trial stays on a sliding branch instead of restarting
+    // from `Fresh` (which prefers `Stuck` inside the cone) and does not count
+    // a rescue<->sweep handoff on the same physical partition as a branch flip.
+    fn staged_branches(&self) -> Vec<crate::stribeck_friction::ContactBranch> {
+        self.inner
+            .staged_branches
+            .iter()
+            .zip(&self.inner.staged_ports)
+            .map(|(&branch, port)| {
+                if branch != crate::stribeck_friction::ContactBranch::Fresh {
+                    return branch;
+                }
+                match port.regime {
+                    ModalFrictionRegime::Sticking => {
+                        crate::stribeck_friction::ContactBranch::Stuck
+                    }
+                    ModalFrictionRegime::Sliding if port.traction_n > 0.0 => {
+                        crate::stribeck_friction::ContactBranch::SlidingHigh { positive: true }
+                    }
+                    ModalFrictionRegime::Sliding if port.traction_n < 0.0 => {
+                        crate::stribeck_friction::ContactBranch::SlidingHigh { positive: false }
+                    }
+                    _ => branch,
+                }
+            })
+            .collect()
+    }
     // Read from the staged ports as the rescue reads an accepted frame: a
     // sliding port in its traction's direction, any other port stuck.
     fn hold_partition(&mut self) -> Vec<bool> {

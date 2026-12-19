@@ -701,11 +701,24 @@ impl NonlinearFrictionState {
         }
         if trial.rest_sweeps(true) {
             let rested = self.iterate(trial, external, gate, false);
-            trial.rest_sweeps(false);
             if let Ok(Ok(mut accepted)) = rested {
+                trial.rest_sweeps(false);
                 let both = self.config.max_iterations.saturating_mul(2);
                 accepted.diagnostics.nonlinear_iterations =
                     both.saturating_add(accepted.diagnostics.nonlinear_iterations);
+                return Ok(accepted);
+            }
+            // Only when held-only and rest-only both fail, try holding branches
+            // and partition while running each sweep to rest, under the same
+            // unchanged tolerances.
+            let held_rested = self.iterate(trial, external, gate, true);
+            trial.set_branch_memory(&accepted_memory);
+            trial.release_partition();
+            trial.rest_sweeps(false);
+            if let Ok(Ok(mut accepted)) = held_rested {
+                let three = self.config.max_iterations.saturating_mul(3);
+                accepted.diagnostics.nonlinear_iterations =
+                    three.saturating_add(accepted.diagnostics.nonlinear_iterations);
                 return Ok(accepted);
             }
         }

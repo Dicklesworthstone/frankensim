@@ -918,6 +918,45 @@ pub(super) fn held_partition(
         .map(|(&b, &n)| if n == 0.0 { ModalFrictionRegime::Released } else { regime_of(b) }).collect())))
 }
 
+/// The condensed-line counterpart of [`held_partition`] for a stop bank coupled
+/// to its friction ports (`coupled_stop_rescue`). Solves the previous reaction
+/// trial's resolved partition `held` on `line` by [`solve_condensed_by_speed`]
+/// (1e-12 residual gate) and admits it only when the condensed line's actual
+/// slips and normal loads satisfy [`consistent_at`]. Returns `None` when that
+/// partition no longer holds a consistent state; the caller then runs
+/// [`solve_active_set_condensed`] as before.
+pub(super) fn held_partition_condensed(
+    line: &dyn CondensedLine,
+    ports: usize,
+    law: &[&FrictionLaw],
+    dt: f64,
+    held: &[Branch],
+) -> Result<Option<(Vec<f64>, Vec<ModalFrictionRegime>)>, ModalFrictionError> {
+    if held.len() != ports {
+        return Ok(None);
+    }
+    let Some(t) = solve_condensed_by_speed(line, law, dt, held, 100, None) else {
+        return Ok(None);
+    };
+    let point = condensed_at(line, &t)?;
+    if !consistent_at(&point.slip, &point.normal, law, dt, held, &t)? {
+        return Ok(None);
+    }
+    Ok(Some((
+        t,
+        held.iter()
+            .zip(&point.normal)
+            .map(|(&b, &n)| {
+                if n == 0.0 {
+                    ModalFrictionRegime::Released
+                } else {
+                    regime_of(b)
+                }
+            })
+            .collect(),
+    )))
+}
+
 /// The loaded ports whose state on the previous step has ceased to exist on this
 /// step's line. The previous partition is solved by [`solve_partition_by_speed`],
 /// which applies the walk's residual gate, and each loaded port is put to its own
