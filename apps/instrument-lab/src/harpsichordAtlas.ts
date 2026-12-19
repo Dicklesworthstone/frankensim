@@ -1982,8 +1982,8 @@ const readings: [string, string][] = [
     "Listen for the lower A just before the melody. Watch the bass lift between repeated notes, leaving the top voice to carry the line.",
   ],
   [
-    "Borrowed time",
-    "Follow the quick E before D, then C sharp before B. These graces take time from the preceding note.",
+    "Two ways up to F sharp",
+    "First the melody jumps from B to F sharp. On the repeat, listen for two quick steps through D and E before the same F sharp.",
   ],
   [
     "Two kinds of release",
@@ -1991,7 +1991,7 @@ const readings: [string, string][] = [
   ],
   [
     "The leap",
-    "The first four notes climb and turn back. The next four do it a step higher. Listen for the leap from C sharp up to A.",
+    "The left hand repeats D and A while the right hand climbs to B. Listen for the leap from C sharp up to A.",
   ],
   [
     "After the run",
@@ -2011,7 +2011,7 @@ const readings: [string, string][] = [
   ],
   [
     "Held E, moving bass",
-    "Listen for low G sharp in octaves. Follow the E carried across the change in harmony.",
+    "Hear the low G natural in octaves under the held E. Both bass notes climb a whole step to A.",
   ],
   [
     "Syncopation",
@@ -2019,15 +2019,15 @@ const readings: [string, string][] = [
   ],
   [
     "A trill with an ending",
-    "The first finger takes its time. The middle of the trill moves quickly. The last two notes need room to reach the next bar.",
+    "Count four pairs of G sharp and F sharp the first time and five on the repeat. Listen for the slower E and F sharp that finish both trills.",
   ],
   [
     "A rising sequence",
     "The same little turn begins a step higher. Compare the length of each group and the gaps between changes of bass.",
   ],
   [
-    "A trill in thirds",
-    "Hold D sharp under the moving upper notes. Watch the lower finger join the trill near the end, then listen for the two slower steps into E.",
+    "A trill over a held note",
+    "Find the long D sharp under the alternating F sharp and G sharp. Listen for two slower steps into the open E octave.",
   ],
   [
     "The first cadence",
@@ -2039,7 +2039,7 @@ const readings: [string, string][] = [
   ],
   [
     "An octave apart",
-    "Trace the leap up to B. The upper voice holds through the next bass attack, then descends in sixteenths.",
+    "Follow the octave leap to B. On the way back down, listen for two C sharps close together, then a longer wait for B.",
   ],
   [
     "One hand, two lines",
@@ -2047,11 +2047,11 @@ const readings: [string, string][] = [
   ],
   [
     "A change of colour",
-    "The repeated figure moves down. Compare the time left between the pairs of E and F with the longer jump to the low F.",
+    "The high voice drops to D above an F in the bass. On the repeat, catch the extra G that turns the two Fs into a little trill.",
   ],
   [
     "Across the hands",
-    "Look for the long connection to D. Listen for the changing harmony beneath the repeated pairs of notes.",
+    "Listen for the second attack on D across the bar line. On the repeat, a quick F slips between two Es.",
   ],
   [
     "An answering leap",
@@ -2063,7 +2063,7 @@ const readings: [string, string][] = [
   ],
   [
     "The high D",
-    "Listen for the climb, a brief hold on F sharp and then the large leap to D. The downward run gathers speed.",
+    "E sounds twice before the climb to F sharp. Listen for the space after the leap to high D, then the quicker steps down.",
   ],
   [
     "Room for a turn",
@@ -2075,7 +2075,7 @@ const readings: [string, string][] = [
   ],
   [
     "The final breath",
-    "Compare the wait before the turn, then the last B before the bass A. The second reading stretches both silences.",
+    "On the repeat, hear the high A again at the top of the rolled chord. The thumb answers an octave lower. Compare the pause after the last B before the bass returns.",
   ],
 ];
 const grouped = new WeakMap<Take, number[][]>();
@@ -2180,6 +2180,9 @@ export function comparison(
       const groups = events.map((items) => items.filter((i) => t.events[i]!.gesture === target.gesture));
       const turn = target.gesture === "turn";
       const closing = turn && groups[r]!.slice(-2).includes(best);
+      // A rearticulated tie has no written attack tick. The D in bar 19
+      // and E in 22 move a few ticks within their sixteenth on the repeat.
+      const sixteenth = (tick: number) => Math.floor((tick % 1536) / 96);
       const peers = groups.map((items) => {
         const part = closing ? items.slice(-2) : turn ? items.slice(0, -2) : items;
         return part.filter((i) => {
@@ -2187,7 +2190,7 @@ export function comparison(
           return (
             e.key === target.key &&
             e.hand === target.hand &&
-            (target.gesture !== undefined || e.tick % 1536 === target.tick % 1536)
+            (target.gesture !== undefined || sixteenth(e.tick) === sixteenth(target.tick))
           );
         });
       });

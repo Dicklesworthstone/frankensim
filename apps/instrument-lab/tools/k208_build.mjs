@@ -114,9 +114,13 @@ async function publishStudio(source, manifest, catalog, files) {
   for (const entry of catalog) {
     const score = JSON.parse(gunzipSync(await copy(entry.file, entry.sha)));
     if (score.id !== entry.id) throw Error("Different score");
-    for (const asset of Object.values(score.assets)) {
-      if (asset.take !== entry.id) throw Error("Different take");
-      await copy(asset.file, asset.sha);
+    // Bound simultaneous buffers even for the full-length FLACs. A failed
+    // page prevents the catalog from being published.
+    const assets = Object.values(score.assets);
+    for (let i = 0; i < assets.length; i += 4) {
+      const batch = assets.slice(i, i + 4);
+      if (batch.some((asset) => asset.take !== entry.id)) throw Error("Different take");
+      await Promise.all(batch.map((asset) => copy(asset.file, asset.sha)));
     }
   }
   await write(data + "catalog.json", manifest);

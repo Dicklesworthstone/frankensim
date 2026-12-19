@@ -86,8 +86,8 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
       const chunks = Object.keys(t.assets).filter((n) => n.startsWith(field + "-"));
       assert.equal(chunks.length, Math.ceil(t.escapes.length / 64));
     }
-    assert.equal(t.events.length, 1042);
-    assert.equal(t.escapes.length, 2084);
+    assert.equal(t.events.length, 1043);
+    assert.equal(t.escapes.length, 2 * t.events.length);
     assert.equal(
       Object.keys(t.assets).filter((k) => k.startsWith("rays-")).length,
       Math.ceil(Math.floor((t.rate * t.seconds) / 800) / 480),
@@ -118,17 +118,49 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
 test("G3. The two statements preserve the reading with different pacing", { skip: !dir }, async () => {
   const [t] = await performances();
   const right = (bar) => t.events.filter((e) => e.playBar === bar && !e.hand);
+  const left = (bar) => t.events.filter((e) => e.playBar === bar && e.hand);
   const keys = (notes) => notes.map((e) => e.key);
+  assert.deepEqual(keys(right(2).slice(0, 2)), [71, 78]);
+  assert.deepEqual(keys(right(16).slice(0, 4)), [71, 74, 76, 78]);
   for (const bar of [4, 18]) {
+    assert.deepEqual(keys(left(bar).slice(0, 4)), [50, 57, 50, 57]);
     assert.deepEqual(keys(right(bar).slice(0, 8)), [66, 68, 69, 68, 71, 73, 74, 73]);
   }
+  for (const bar of [9, 23]) {
+    const bass = left(bar);
+    assert.deepEqual(keys(bass), [43, 55, 43, 55, 45, 52, 57, 45, 52, 57]);
+    // Roll the first A chord. Set the second down in one gesture.
+    assert.ok(bass[6].on - bass[4].on > 0.09);
+    assert.ok(bass[9].on - bass[7].on < 0.02);
+  }
+  for (const [bar, pairs] of [[11, 4], [25, 5]]) {
+    const turn = right(bar).filter((e) => e.gesture === "turn");
+    assert.deepEqual(keys(turn), [...Array(pairs).fill([68, 66]).flat(), 64, 66]);
+  }
+  for (const bar of [14, 28]) assert.deepEqual(keys(left(bar).filter((e) => e.tick % 1536 === 0)), [52]);
+  for (const bar of [30, 41]) {
+    const ending = right(bar).slice(-3);
+    assert.deepEqual(keys(ending), [73, 73, 71]);
+    const [first, second, answer] = ending;
+    assert.ok(second.on - first.off >= 0.05);
+    assert.ok(answer.on - second.on > second.on - first.on);
+  }
+  for (const bar of [32, 43]) {
+    assert.deepEqual(keys(right(bar).filter((e) => Math.floor((e.tick % 1536) / 384) === 2)), [74, 65, 69, 74]);
+    assert.deepEqual(keys(right(bar + 1).slice(0, 4)), [74, 65, 71, 74]);
+  }
+  assert.deepEqual(keys(right(43).slice(4, 9)), [79, 77, 79, 77, 76]);
+  assert.deepEqual(keys(right(44).slice(4, 9)), [77, 76, 77, 76, 74]);
   for (const bar of [34, 45]) {
     assert.deepEqual(keys(right(bar).slice(-7)), [80, 81, 71, 72, 75, 76, 69]);
+    assert.deepEqual(keys(right(bar + 2).slice(0, 7)), [73, 74, 76, 76, 77, 77, 78]);
     assert.deepEqual(keys(right(bar + 2).slice(-4)), [78, 83, 80, 74]);
   }
   for (const bar of [13, 27]) {
     const turn = right(bar).filter((e) => e.gesture === "turn");
     assert.equal(turn[0].key, 63);
+    assert.equal(turn.filter((e) => e.key === 63).length, 1);
+    assert.equal(turn.at(-3).key, 66);
     assert.ok(turn[0].off > turn[7].on);
     assert.deepEqual(keys(turn.slice(-2)), [64, 66]);
   }
@@ -136,10 +168,15 @@ test("G3. The two statements preserve the reading with different pacing", { skip
     const turn = right(bar).filter((e) => e.gesture === "turn");
     assert.deepEqual(keys(turn.slice(0, 3)), [69, 71, 73]);
     assert.deepEqual(keys(turn.slice(-3)), [71, 69, 68]);
+    assert.ok(turn[2].off < turn[3].on);
+    assert.ok(turn[3].off < turn[4].on);
     assert.ok(turn[1].on - turn[0].on > 2 * (turn[9].on - turn[8].on));
     assert.ok(turn.at(-2).on - turn.at(-3).on > 0.5);
   }
   const cadence = (bar) => t.events.filter((e) => e.playBar === bar).slice(-5);
+  assert.equal(right(39)[0].key, 69);
+  assert.deepEqual(keys(right(50).slice(0, 2)), [81, 69]);
+  assert.ok(right(50)[0].on - right(49).at(-1).off >= 0.05);
   for (const bar of [39, 50]) assert.deepEqual(keys(cadence(bar)), [69, 71, 45, 57, 69]);
   const wait = (bar) => cadence(bar)[2].on - cadence(bar)[1].on;
   assert.ok(wait(50) > wait(39) + 0.5);
@@ -315,7 +352,7 @@ for (const engine of ["chromium", "webkit"]) {
       // Pin a late ornament, crossing both the stroke and time page rings.
       const turn = a.events.findIndex((e) => e.playBar === 29 && e.key === 70);
       assert.ok(turn > 96);
-      assert.equal(await page.locator("#passage option").count(), 9);
+      assert.equal(await page.locator("#passage option").count(), 12);
       await page.locator("#passage").selectOption(String(turn));
       const clock = async (n) =>
         page.waitForFunction((t) => +document.querySelector("#detail").dataset.clock === t, n);
@@ -416,6 +453,15 @@ for (const engine of ["chromium", "webkit"]) {
       await onFrame(b.id, "air");
       await page.locator("#wood").selectOption("0");
       await onFrame(a.id, "air");
+      // The comparison rolls draw only when the section comes into view.
+      // Check the rearticulated D at the start of bar 19 on both passes.
+      await page.locator("#bar").selectOption("32");
+      await page.locator("#firstRoll").scrollIntoViewIfNeeded();
+      await page.waitForFunction(() => document.querySelector("#phrasing").dataset.bar === "19");
+      const roll = page.locator("#firstRoll");
+      const { width, height } = await roll.boundingBox();
+      await roll.click({ position: { x: width * 0.05, y: height - 7 - ((height - 33) * 32) / 46 } });
+      assert.match(await page.locator("#attackInfo").innerText(), /^D5 .*262 ms\s+↔.*418 ms$/);
       await page.locator("#bar").selectOption("12");
       await click("#loop");
       await page.locator("#speed").selectOption(".5");
@@ -425,10 +471,8 @@ for (const engine of ["chromium", "webkit"]) {
       assert.match(await page.locator("#rossRepeat").getAttribute("href"), /4sKVbZTb6oI&t=132s$/);
       // The second trill has one extra F♯. Click the first trill's last
       // F♯ and check that the two exits are compared, not a shake and an exit.
-      const roll = page.locator("#firstRoll");
-      const { width, height } = await roll.boundingBox();
       await roll.click({ position: { x: width * 0.95, y: height * 0.58 } });
-      assert.match(await page.locator("#attackInfo").innerText(), /^F♯4 .*374 ms\s+↔.*374 ms$/);
+      assert.match(await page.locator("#attackInfo").innerText(), /^F♯4 .*388 ms\s+↔.*388 ms$/);
       await click("#readTwo");
       await page.waitForFunction(() => document.querySelector("#bar").value === "26");
       await player.click();
@@ -511,6 +555,13 @@ for (const engine of ["chromium", "webkit"]) {
         document.querySelector("#message").textContent.includes("Mismatched jack"),
       );
       assert.equal(await player.isDisabled(), true);
+      if (publicPage) {
+        await page.unrouteAll();
+        await page.goto(server.resolvedUrls.local[0] + "?bar=2&pass=2");
+        await onFrame(a.id, "case");
+        await page.waitForFunction(() => document.querySelector("#bar").value === "15");
+        assert.equal(await player.getAttribute("aria-label"), "Play");
+      }
     } finally {
       await browser.close();
       await server.close();

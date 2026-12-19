@@ -143,40 +143,107 @@ def cantabile():
         (20, 3): (None, 75, 76, 69),
         (22, 3): (78, 83, 80, 74),
     }
+    # Compare the two hands separately. In 4 the B belongs to the
+    # treble alone. In 9 the low G and its octave move up to A.
+    bass = {(4, 1, 59): 57, (9, 0, 44): 43, (9, 0, 56): 55,
+            (9, 1, 44): 43, (9, 1, 56): 55}
 
     # Right-hand entrances after the bass, in ms, first time / return.
     # Unmarked entrances follow the division of the local beat below.
     upper = {
-        (1, 0): (74, 192), (1, 384): (63, 78), (1, 724): (1185, 1330),
+        (1, 0): (74, 139), (1, 384): (63, 78), (1, 724): (1185, 1330),
         (1, 768): (675, 731), (1, 1344): (685, 810), (1, 1440): (907, 1080),
-        (2, 0): (34, 28), (2, 192): (610, 540),
+        (2, 0): (34, 28), (2, 192): (610, 766),
         (2, 532): (660, 552), (2, 576): (909, 805),
         (2, 916): (535, 573), (2, 960): (774, 806), (2, 1344): (730, 758),
+        (3, 0): (97, 37), (3, 1152): (115, 172), (3, 1344): (735, 763),
         (4, 0): (180, 166), (4, 96): (570, 580),
         (4, 192): (837, 840), (4, 288): (1060, 1080),
+        (4, 384): (86, 96), (4, 768): (111, 88), (4, 864): (375, 390),
+        (4, 1152): (18, 35), (4, 1248): (240, 296),
+        (4, 1344): (505, 547), (4, 1440): (718, 782),
         (5, 0): (138, 155), (5, 48): (272, 291), (5, 96): (422, 431),
+        (5, 960): (500, 518), (6, 576): (645, 632), (6, 672): (934, 974),
+        (7, 96): (220, 216), (7, 192): (498, 481),
+        (7, 768): (88, 198), (7, 864): (540, 637), (7, 960): (815, 892),
+        (7, 1056): (1040, 1121), (7, 1152): (60, 68),
         (8, 0): (215, 202), (8, 48): (335, 338), (8, 96): (488, 483),
+        (8, 576): (748, 747), (8, 1344): (674, 797),
+        (8, 864): (295, 323), (8, 960): (570, 616),
+        (9, 192): (580, 491), (10, 864): (361, 520), (10, 960): (694, 961),
+        (11, 96): (246, 230), (11, 192): (534, 510), (11, 288): (884, 841),
+        (12, 96): (663, 696), (12, 192): (972, 998), (12, 288): (1231, 1282),
+        (12, 864): (319, 242), (12, 1056): (901, 792),
         (13, 96): (660, 501), (13, 192): (922, 756), (13, 288): (1194, 1006),
-        (13, 768): (224, 177), (14, 0): (154, 130),
-        (15, 384): (85, 60), (15, 1344): (462, 515), (15, 1440): (652, 727),
+        (13, 672): (917, 1120), (13, 768): (142, 145), (14, 0): (154, 130),
+        (15, 384): (12, 6), (15, 1344): (462, 515), (15, 1440): (652, 727),
+        (16, 0): (6, 0), (16, 192): (598, 858),
+        (16, 864): (220, 296), (16, 1056): (719, 780), (16, 1248): (307, 264),
+        # Repeat C sharp promptly. Leave the wider interval for B.
+        (16, 1344): (541, 569), (16, 1440): (899, 1038),
+        (17, 384): (28, 8), (17, 768): (87, 67), (17, 1152): (16, 46),
+        (17, 1344): (504, 550), (17, 1440): (742, 799),
+        (18, 0): (128, 193), (18, 96): (490, 515), (18, 192): (787, 773),
+        (18, 480): (411, 485), (18, 576): (655, 772), (18, 672): (887, 962),
+        (18, 768): (137, 186), (18, 864): (417, 519), (18, 960): (658, 793),
+        (18, 1056): (869, 1017), (18, 1152): (66, 67),
+        (19, 96): (286, 415), (19, 192): (521, 702), (19, 288): (742, 925),
+        (19, 384): (58, 67), (19, 768): (100, 287), (19, 864): (419, 602),
+        (19, 960): (642, 860), (19, 1248): (287, 268),
+        (19, 1344): (540, 629), (19, 1440): (844, 942),
+        (20, 96): (457, 583), (20, 192): (763, 860),
         (20, 1248): (360, 338), (20, 1344): (672, 691), (20, 1440): (1050, 1094),
         (21, 96): (519, 548), (21, 192): (874, 881), (21, 288): (1164, 1182),
-        (22, 1152): (82, 109), (22, 1248): (330, 379),
+        (21, 384): (102, 83), (21, 576): (638, 642), (21, 1344): (669, 653),
+        (22, 768): (162, 117), (22, 864): (548, 450),
+        (22, 960): (848, 713), (22, 1056): (1106, 978),
+        (22, 1152): (45, 109), (22, 1248): (330, 379),
         (22, 1344): (621, 668), (22, 1440): (960, 968),
         (23, 0): (375, 407), (23, 192): (1285, 1100), (23, 240): (1620, 1480),
         (23, 288): (1825, 1685), (23, 336): (1974, 1840), (23, 373): (2118, 1975),
+        (23, 864): (617, 712), (23, 960): (937, 1044), (23, 1056): (1226, 1347),
+        (24, 480): (281, 326), (24, 576): (556, 649), (24, 672): (803, 1105),
         (24, 864): (313, 898), (24, 960): (650, 1360), (24, 1056): (940, 1690),
-        (24, 1440): (1190, 1600),
+        (24, 1152): (108, 102), (24, 1248): (346, 416),
+        (24, 1344): (655, 799), (24, 1440): (1190, 1600),
         (25, 0): (375, 1110), (25, 192): (1130, 2325), (25, 240): (1505, 2670),
         (25, 288): (1705, 2845), (25, 336): (1850, 3010), (25, 360): (1986, 3140),
         (25, 768): (143, 168),
     }
 
-    # Rolls start low. Keep the bass finger down while releasing the
-    # inner fingers in time for the next change of harmony.
+    # The second chord of a pair is often set down together, especially
+    # under a held treble. In other places open the hand wider on the
+    # return. Milliseconds from the bottom finger, as for the treble.
     fans = {
+        (3, 1): ((0, 4), (0, 18)),
+        (6, 1): ((0, 4), (0, 32)),
+        (7, 0): ((0, 8), (0, 0)),
+        (7, 1): ((0, 0), (0, 6)),
+        (7, 2): ((0, 36, 75), (0, 74, 136)),
+        (8, 1): ((0, 10), (0, 5)),
+        (8, 3): ((0, 4), (0, 0)),
+        (9, 0): ((0, 38), (0, 10)),
+        (9, 1): ((0, 26), (0, 12)),
+        (9, 3): ((0, 12, 18), (0, 0, 5)),
+        (10, 1): ((0, 12, 42), (0, 46, 112)),
+        (10, 2): ((0, 22), (0, 4)),
+        (10, 3): ((0, 39, 53), (0, 52, 79)),
+        (11, 0): ((0, 6), (0, 5)),
+        (11, 1): ((0, 5), (0, 21)),
+        (12, 0): ((0, 110), (0, 120)),
+        (12, 1): ((0, 0), (0, 4)),
+        (12, 3): ((0, 5), (0, 0)),
         (13, 3): ((0, 182, 320, 260), (0, 214, 375, 325)),
-        (14, 0): ((0, 65), (0, 58)),
+        (16, 2): ((0, 2), (0, 0)),
+        (16, 3): ((0, 0), (0, 4)),
+        (17, 0): ((0, 0), (0, 23)),
+        (17, 1): ((0, 18), (0, 4)),
+        (17, 3): ((0, 13), (0, 68)),
+        (19, 0): ((0, 35), (0, 72)),
+        (19, 3): ((0, 31, 42), (0, 0, 5)),
+        (20, 1): ((0, 0), (0, 7)),
+        (21, 2): ((0, 16), (0, 4)),
+        (22, 0): ((0, 23), (0, 72)),
         (23, 0): ((0, 120, 238), (0, 118, 246)),
         (23, 1): ((0, 108), (0, 114)),
         (25, 0): ((0, 105, 227), (0, 161, 315)),
@@ -194,12 +261,17 @@ def cantabile():
         base = beats[i]
         quarter = beats[i+1] - base
         if hand:
+            if bar == 14 and key == 56:
+                continue  # open E octave, without the edition's optional third
+            key = bass.get((bar, beat, key), key)
             roll = sum(x['tick'] == tick and x['hand'] for x in result[-5:])
             fan = fans.get((bar, beat))
             spacing = ((72, 62, 48, 68) if again else (83, 56, 64, 51))[beat]
             delay = fan[again][roll] if fan else roll * spacing
             if j == 14 and beat == 0:
                 delay = 85
+            if bar == 16 and not beat and again:
+                delay = 118
             rise = (.037, .031, .034, .029)[beat] - .002*roll
             if again:
                 rise -= .002 if beat < 2 else -.002
@@ -229,6 +301,8 @@ def cantabile():
                     (bar == 15 and 757 <= local <= 1152) or
                     (bar == 25 and 373 <= local < 768)):
                 continue
+            if (bar, local) == (18, 768):
+                key = 74  # the third beat falls to D above the F in the bass
             if (bar, beat) in figures:
                 key = figures[bar, beat][sub//96]
                 assert key is not None and sub % 96 == 0
@@ -271,10 +345,18 @@ def cantabile():
             continue
         # Carry the high voice across the leap, but leave air at the
         # phrase ends. A repeated pitch always needs a full jack return.
+        step = abs(e['key'] - following['key'])
         overlap = .054 if following['on'] - e['on'] < .24 else .114
+        # Lift a neighbour as the new quill sounds. On wide intervals
+        # leave the finger seated so the two strands can be heard.
+        if step <= 2:
+            overlap = .014 if step == 1 else .031
+        if bar in (5, 8) and local == 96:
+            e['off'] = beats[4*(e['playBar']-1)+1] - .074
+            continue
         if bar in (17, 18, 19) and e['key'] >= 77 and not local % 384:
             overlap = .458 if e['playBar'] >= 40 else .526
-        elif bar in (4, 7, 16, 20, 22, 24) and e['key'] >= 76:
+        elif step > 2 and bar in (4, 7, 16, 20, 22, 24) and e['key'] >= 76:
             overlap = .172
         if bar in (2, 3, 4, 7, 11, 12, 22, 24) and following['bar'] != bar:
             overlap = -.064
@@ -290,32 +372,40 @@ def ornaments(result, beats, written):
         i = j*4 + beat
         t = beats[i] + ms/1000
         k = min(383, round(.384*ms/(beats[i+1]-beats[i])))
-        result.append(dict(key=key, hand=hand, tick=j*1536+beat*384+k,
-                           bar=written[j], playBar=j+1, on=t, off=t+duration/1000,
-                           rise=rise/1000, gesture=tag))
+        e = dict(key=key, hand=hand, tick=j*1536+beat*384+k,
+                 bar=written[j], playBar=j+1, on=t, off=t+duration/1000, rise=rise/1000)
+        if tag:
+            e['gesture'] = tag
+        result.append(e)
 
-    # An answering E inside the roll, then hold D sharp while the upper
-    # voice begins its shake. Alternate thirds only near the end, with
-    # the two fingers trading the lead.
+    # Missing attacks in the repeat and two written ties that are
+    # rearticulated. Seat these fingers with the rest of the melody.
+    play(15, 0, 530, 74, 102, 29, tag=None)
+    play(15, 0, 632, 76, 134, 25, tag=None)
+    for j in (32, 43):
+        play(j, 0, 78 if j == 32 else 111, 74, 224, 32, tag=None)
+    for j in (35, 46):
+        play(j, 1, 55, 76, 215, 32, tag=None)
+    for j, beat, at, key in ((42, 1, 668, 79), (42, 3, 525, 77),
+                             (43, 1, 563, 77), (43, 3, 535, 79)):
+        play(j, beat, at, key, 71, 23, tag=None)
+    # Only on the last traversal the high A sounds again at the
+    # top of the roll, before the thumb answers an octave below.
+    play(49, 0, 510, 81, 516, 32, tag=None)
+
+    # An answering E inside the roll, then a held D sharp. The sharp's
+    # partials persist under the upper shake without a series of attacks.
     for j, offsets in (
-        (12, [394, 535, 706, 853, 981, 1086, 1180, 1266, 1345, 1422, 1504, 1608, 1819, 2135]),
+        (12, [394, 535, 706, 853, 981, 1086, 1180, 1266, 1330, 1406, 1608, 1819, 2135]),
         (26, [438, 581, 714, 826, 928, 1028, 1118, 1208, 1283, 1358, 1431, 1515, 1630, 1834, 2168]),
     ):
         play(j, 3, 100 if j == 12 else 124, 52, 812, 33, 1, 'roll')
-        for n, at in enumerate(offsets):
-            if n >= len(offsets)-2:
-                play(j, 3, at, (64, 66)[n-len(offsets)+2],
-                     358 if n == len(offsets)-2 else 374, 32)
-                continue
-            for r, key in enumerate(((63, 66), (64, 68))[n % 2]):
-                lag = (r ^ (n % 2)) * (26 if n < 3 else 12)
-                if not r and n < 8:
-                    # The lower strand hangs under the moving upper one.
-                    if n == 0:
-                        play(j, 3, at, key, offsets[8]-at-75, 36)
-                    continue
-                hold = offsets[n+1]-at + (59 if r else 38)
-                play(j, 3, at+lag, key, hold, (34 if n < 2 else 25) + 2*r)
+        play(j, 3, offsets[0], 63, offsets[-2]-offsets[0]-86, 36)
+        for n, at in enumerate(offsets[:-2]):
+            play(j, 3, at + (19 if n == 0 else 0), (66, 68)[n % 2],
+                 offsets[n+1]-at + 20, 34 if n < 2 else 26)
+        play(j, 3, offsets[-2], 64, 338, 32)
+        play(j, 3, offsets[-1], 66, 388, 32)
 
     # Approach and resolution belong to the turn. Reserve time for a
     # sustained B before leaving the shake, especially in 23. In 15 the
@@ -324,16 +414,23 @@ def ornaments(result, beats, written):
         assert len(keys) == len(times)
         for n, (at, key, end) in enumerate(zip(times, keys, times[1:]+[until])):
             rise = 34 if n == 0 else 31 if n >= len(keys)-2 else (24, 29, 26)[n % 3]
-            play(j, beat, at, key, end-at+(56 if n % 2 else 44), rise)
+            # On the way up to speed lift the alternating fingers before
+            # the next stroke. The pad closes during the 30 ms return.
+            # Keep the entry, long arrival and both exit notes joined.
+            overlap = 26 if n % 2 else 17
+            if key in (71, 73) and n >= 2 and end-at < 200:
+                overlap = -14 if key == 71 else -13
+            play(j, beat, at, key, max(41, end-at+overlap), rise)
 
     turn(10, 3, [68, 66]*4+[64, 66], [180, 390, 535, 647, 741, 828, 916, 994, 1065, 1250], 1510)
-    turn(24, 3, [68, 66]*5+[64, 66], [198, 306, 370, 448, 541, 628, 709, 806, 898, 1001, 1190, 1398], 1660)
-    turn(28, 2, [70, 71]+[73, 71]*3, [135, 309, 454, 564, 655, 735, 823, 930], 1490)
+    turn(24, 3, [68, 66]*5+[64, 66],
+         [198, 437, 537, 626, 719, 799, 877, 948, 1018, 1108, 1190, 1398], 1660)
+    turn(28, 2, [70, 71]+[73, 71]*4, [135, 309, 454, 564, 655, 735, 806, 875, 945, 1023], 1490)
     turn(39, 2, [70, 71]+[73, 71]*4, [85, 309, 482, 599, 704, 799, 876, 955, 1040, 1125], 1565)
     turn(36, 1, [69, 71]+[73, 71]*5+[69, 68],
          [258, 538, 746, 896, 1048, 1160, 1253, 1339, 1412, 1480, 1552, 1637, 2230, 2472], 2875)
     turn(47, 1, [69, 71]+[73, 71]*5+[69, 68],
-         [236, 441, 608, 718, 827, 916, 1004, 1097, 1178, 1266, 1362, 1458, 2002, 2265], 2730)
+         [236, 441, 608, 718, 827, 916, 1004, 1086, 1150, 1227, 1281, 1362, 2002, 2265], 2730)
     turn(38, 1, [69, 71]+[73, 71]*6+[69, 71],
          [280, 520, 742, 885, 1040, 1149, 1243, 1326, 1403, 1468, 1534, 1612, 1704, 1806, 1912, 2260], 2790)
     turn(49, 1, [69, 71]+[73, 71]*8+[69, 71],
@@ -424,7 +521,8 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
                  el=scalar(woodpack, 'young-modulus-longitudinal', 'MPa'),
                  er=scalar(woodpack, 'er-over-el', '1'), glr=scalar(woodpack, 'glr-over-el', '1'),
                  nu=scalar(woodpack, 'nu-lr', '1'), eta=scalar(loss, 'loss-factor-longitudinal', '1'),
-                 leaf_e=scalar('ensinger-tecaform-ad-natural', 'flexural-modulus', 'MPa'))
+                 leaf_e=scalar('ensinger-tecaform-ad-natural', 'flexural-modulus', 'MPa'),
+                 leaf_bass_m=.00040, leaf_tip_m=.00045, second_ratio=.92)
     n = int(p['last_key']-p['first_key'])+1
     wires = []
     for i in range(n):
@@ -454,10 +552,8 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
                 raise ValueError(f'Gold wire above proof stress on key {key}')
             x = (i+3)*p['pitch_m'] + rank*p['choir_spacing_m']
             fraction = (x-3*p['pitch_m']) / ((n-1)*p['pitch_m']+(ranks-1)*p['choir_spacing_m'])
-            thickness = (.00047-.00013*fraction)*(.92 if rank else 1.)
-            if metal:
-                h = p['leaf_thickness_m']
-                thickness = (h+(p['leaf_tip_m']-h)*fraction)*(p['second_ratio'] if rank else 1.)
+            h = p['leaf_thickness_m'] if metal else p['leaf_bass_m']
+            thickness = (h+(p['leaf_tip_m']-h)*fraction)*(p['second_ratio'] if rank else 1.)
             arm = p['pivot_to_nut_m']+pluck
             lift = p['travel_m']*(arm-rank*p['register_gap_m'])/arm
             # Regulate the two quill edges level at half dip. The key
@@ -487,6 +583,14 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
         if metal:
             print('mechanism',*(p[k] for k in ('rho','el','eta','follower_kg','vent_y',
                   'leaf_thickness_m','leaf_tip_m','second_ratio','proof_pa')), file=f)
+        else:
+            # Use the solver's maple rail, jack mass and vent position.
+            # The maximum float selects the legacy fixed taper. Reserve
+            # its finite predecessor for a custom voicing without a common
+            # proof limit (wood, steel, brass and acetal are distinct).
+            unbounded = math.nextafter(math.nextafter(math.inf, 0.), 0.)
+            print('mechanism', 705.6, 13.86e9, .0109, .004, .553, p['leaf_bass_m'],
+                  p['leaf_tip_m'], p['second_ratio'], unbounded, file=f)
         print('geometry',*(p[k] for k in ('pivot_to_nut_m','hinge_m','overhang_m','lid_rad')),file=f)
     with (out/'layout.json').open('x') as f:
         json.dump(dict(card=p, wood=wood, wires=wires, events=notes, rate=RATE,ribs=ribs,
@@ -815,6 +919,11 @@ def export(target, sources, extend=False):
         target.mkdir(parents=True, exist_ok=False)
         base = []
     takes = base+[package(directory,target) for directory in sources]
+    write_catalog(target, takes, extend)
+
+
+def write_catalog(target, takes, extend=False):
+    """Cross-check complete packages, including their decoded sound, before publication."""
     if len(takes) not in (2,4,6):
         raise ValueError('Supply spruce and cedar, then the staggered pair and both gold settings')
     boards = takes[:4]

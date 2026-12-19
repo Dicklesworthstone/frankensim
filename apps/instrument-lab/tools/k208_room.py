@@ -16,14 +16,12 @@ C = 343.
 # Dimensions over the baffle, centre of quadrature, fractional panel coverage
 # on sides, end and ceiling. These are design alternatives, not Ross's room.
 ROOMS = {
+    'chamber': ((6.8, 9.4, 3.65), (1.48, 5.70, 0.), (.08, .16, .10)),
     'salon': ((6.8, 9.4, 3.65), (2.86, 3.6, 0.), (.35, .50, .40)),
     'small-chamber': ((5.04, 8.04, 4.56), (1.16, 2.02, 0.), (.06, .20, .09)),
     'gallery': ((9.75, 15.2, 6.4), (4.16, 4.78, 0.), (.12, .25, .16)),
     'chapel': ((11.2, 19.6, 8.2), (4.7, 5.2, 0.), (.0, .0, .0)),
 }
-# "chamber" is the studio's stereo and keyboard export slot. Keep the
-# earlier room available by name for comparisons on the same radiation.
-ROOMS['chamber'] = ROOMS['salon']
 
 
 def rays():
@@ -39,20 +37,32 @@ def images(room, offset, order, seat=False):
     size, source, _ = ROOMS[room]
     cells = np.array([(i, j, k) for i in range(-order, order + 1)
                       for j in range(abs(i)-order, order-abs(i)+1)
-                      for k in range(order+1-abs(i)-abs(j)) if i or j or k])
-    mic = np.add(source, [.12, -1.22, .53] if seat else [1.11, -.19+offset, .72])
+                      for k in range(order+1-abs(i)-abs(j)) if i or j or k], dtype=int).reshape(-1, 3)
+    if room == 'chamber' and not seat:
+        # A spaced pair across the axis of the second outgoing ray.
+        # Include the zero image. The direct wave travels from the same
+        # 1 m aperture as the images, with zero wall contacts.
+        u, v, w = rays()[1]
+        mic = np.add(source, 2.60*np.array([u, v, w])
+                     + offset*np.array([-v, u, 0])/np.hypot(u, v))
+        cells = np.vstack([[0, 0, 0], cells])
+    else:
+        mic = np.add(source, [.12, -1.22, .53] if seat else [1.11, -.19+offset, .72])
+    assert np.all(mic > 0) and np.all(mic < size)
     point = cells * size + np.where(cells % 2, size - mic, mic) - source
     return cells, point
 
 
 def trains(room, offset, order=34, seat=False):
     cells, point = images(room, offset, order, seat)
+    if not len(cells):
+        return np.zeros((9, 1))
     distance = np.linalg.norm(point, axis=1)
     nearest = np.argmax(point @ rays().T, axis=1)
     # Reuse the cello study's locally reacting wall and humid-air equations.
     n = 1024
     air = air_propagation(RATE, n, .50)
-    bare = diffuse_wall(.14)
+    bare = diffuse_wall(.07 if room == 'chamber' else .14)
     shallow, deep = [vented_panel(RATE, n, 1.204, C, depth=d) for d in (.009, .028)]
     side, end, ceiling = ROOMS[room][2]
     def lined(a, panel):
@@ -79,17 +89,22 @@ def trains(room, offset, order=34, seat=False):
 def observe(directory, room, order=34, frames=None, seat=False):
     path = directory / 'radiation.f32'
     field = np.memmap(path, '<f4', 'r', shape=(frames or path.stat().st_size//48, 12))
-    # Compute both point pressures. Propagate each outgoing aperture
-    # separately. The direct microphones do not contribute to an image.
-    direct = np.memmap(directory/'player.f32','<f4','r')[:len(field),None] if seat else field[:,1:3]
-    assert len(direct)==len(field)
-    out = np.empty_like(direct,subok=False)
+    # At the keys and in the earlier near-pair experiments the solver
+    # already evaluated the direct path cell by cell. Never add it twice.
+    direct = None
+    if seat:
+        direct = np.memmap(directory/'player.f32','<f4','r',shape=(len(field),1))
+    elif room != 'chamber':
+        direct = field[:,1:3]
+    out = np.empty((len(field), 1 if seat else 2), '<f4')
     for j, offset in enumerate((0.,) if seat else (-.105,.105)):
         network = trains(room, offset, order, seat)
-        reflected = np.zeros(len(field))
+        pressure = np.zeros(len(field))
         for k, arrivals in enumerate(network):
-            reflected += oaconvolve(field[:, k+3].astype(float), arrivals)[:len(field)]
-        out[:, j] = direct[:,j] + reflected
+            pressure += oaconvolve(field[:, k+3].astype(float), arrivals)[:len(field)]
+        if direct is not None:
+            pressure += direct[:,j]
+        out[:, j] = pressure
     if not np.isfinite(out).all() or not 0 < abs(out).max() < 2:
         raise ValueError('Pressure outside the fixed converter range')
     if seat:

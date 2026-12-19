@@ -1650,10 +1650,13 @@ function installTrail(t: Take) {
     ["Opening · bass A", 1, 57, "release"],
     ["Lean on F♯", 1, 78, "pair"],
     ["First suspension", 6, 71, "bridge"],
-    ["Double trill", 13, 68, "cycle"],
+    ["G octaves", 9, 43, "bridge"],
+    ["Trill over D♯", 13, 68, "cycle"],
     ["Bass into the repeat", 14, 54, "keys"],
+    ["Repeat · D–E–F♯", 16, 74, "keys"],
     ["The lower neighbour", 29, 70, "release"],
     ["A high reply", 31, 79, "sound"],
+    ["Last roll · A5 to A4", 50, 81, "keys"],
     ["Final octave", 50, 45, "spectrum"],
   ];
   const moments = new Map<string, [number, View]>();
@@ -1726,17 +1729,20 @@ function connect(t: Take) {
     { rootMargin: "180px" },
   ).observe(el("phrasing"));
   const heard = new Set<number>();
+  const cue = new URLSearchParams(location.search);
   starts = [];
   for (const e of t.events) {
     if (heard.has(e.playBar)) continue;
     const k = heard.size;
     starts.push(k === 0 ? 0 : Math.max(0, e.on - 0.035));
     heard.add(e.playBar);
-    const option = new Option(
-      "Bar " + e.bar + (e.playBar > 39 || (e.playBar > 14 && e.playBar <= 28) ? " · ii" : ""),
-      String(k),
-    );
+    const repeat = e.playBar > 39 || (e.playBar > 14 && e.playBar <= 28);
+    const option = new Option("Bar " + e.bar + (repeat ? " · ii" : ""), String(k));
     bars.add(option);
+    // A link uses the written bar and pass, just like the listening notes.
+    // Live mode must still open without loading the recorded performance.
+    if (cue.get("live") !== "1" && cue.get("bar") === String(e.bar) && repeat === (cue.get("pass") === "2"))
+      position = starts[k]!;
   }
   starts.push(t.seconds);
   for (let i = 0; i < t.wires.length; i += 2) {
