@@ -361,13 +361,13 @@ export function buildCase(scene:T.Group,take:Instrument) {
     }
     // Roll the edges back into the tube so that an oblique view
     // cannot see daylight between the narrow collar and the barrel.
-    const collar=[new T.Vector2(.99*r,-.04*r),new T.Vector2(1.026*r,-.029*r),
-      new T.Vector2(1.026*r,.029*r),new T.Vector2(.99*r,.04*r)];
+    const collar=new T.LatheGeometry([new T.Vector2(.99*r,-.04*r),new T.Vector2(1.026*r,-.029*r),
+      new T.Vector2(1.026*r,.029*r),new T.Vector2(.99*r,.04*r)],64);
+    // Translate independent copies first, then taper the original for the foot.
     for(const u of [y+cut/2+1.395*r,y+l-.12*r])
-      place(lip,new T.LatheGeometry(collar,64),x,u,z);
-    const lower=new T.LatheGeometry(collar,64);
+      place(lip,new T.BufferGeometry().copy(collar),x,u,z);
     const taper=1-.785*.4*r/h;
-    place(lip,lower.scale(taper,1,taper),x,y-cut/2-.4*r,z);
+    place(lip,collar.scale(taper,1,taper),x,y-cut/2-.4*r,z);
     box(lip,x,y+cut/2+wall,z+chord,w,2*wall,2.6*wall);
     box(lead,x,y-cut/2-wall,z+chord,w,2*wall,2*wall);
     for(const side of [-1,1])
