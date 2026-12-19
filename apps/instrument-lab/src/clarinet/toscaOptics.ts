@@ -120,9 +120,13 @@ export function turnedMetal(texture:T.DataTexture){
 export function polish(jacket:T.MeshStandardMaterial,posts:T.Vector3[],start:number,end:number){
   const w=512,h=1024;
   const raw=new Float32Array(w*h),rgb=new Uint8Array(w*h*4);
+  const nextSeed=(s:number)=>(Math.imul(s,1664525)+1013904223)>>>0;
   let seed=0x5ce45;
-  const random=()=>((seed=Math.imul(seed,1664525)+1013904223>>>0)/4294967296);
-  const fibre=Float32Array.from({length:w},()=>random()-.5);
+  const fibre=new Float32Array(w);
+  for(let i=0;i<w;i++){
+    seed=nextSeed(seed);
+    fibre[i]=seed/4294967296-.5;
+  }
   for(let j=0;j<h;j++){
     const wave=Math.sin(j*.043)+.33*Math.sin(j*.187);
     for(let i=0;i<w;i++){
@@ -131,11 +135,17 @@ export function polish(jacket:T.MeshStandardMaterial,posts:T.Vector3[],start:num
       const u=i+shift,left=Math.floor(u);
       const small=T.MathUtils.lerp(fibre[left&511]!,fibre[(left+1)&511]!,u-left);
       const figure=.63*Math.cos(17*u*2*Math.PI/w+Math.sin(a*13+j*.009))+.29*Math.sin(5*a+.004*j);
-      raw[j*w+i]=.32*figure+small+.09*(random()-.5);
+      seed=nextSeed(seed);
+      raw[j*w+i]=.32*figure+small+.09*(seed/4294967296-.5);
     }
   }
   for(let k=0;k<6300;k++){
-    const x=Math.floor(random()*w),y=Math.floor(random()*h),len=2+random()*14;
+    seed=nextSeed(seed);
+    const x=Math.floor(seed/4294967296*w);
+    seed=nextSeed(seed);
+    const y=Math.floor(seed/4294967296*h);
+    seed=nextSeed(seed);
+    const len=2+seed/4294967296*14;
     for(let j=0;j<len && y+j<h;j++){
       const i=(y+j)*w+x;
       raw[i]=raw[i]!-.64*Math.sin(j*Math.PI/len);
