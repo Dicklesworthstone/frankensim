@@ -7,8 +7,9 @@
 //! (`report`, `package`, `compare`) project retained receipts and never replay
 //! physics; a CLI-shaped mock is not substituted for an integrated workflow.
 
-mod assimilate_command;
+mod acnet_command;
 mod assembly_run;
+mod assimilate_command;
 mod cards;
 mod chiller_map;
 mod cht_command;
@@ -16,7 +17,6 @@ mod cinematic;
 mod cli_output;
 mod compare;
 mod discover;
-mod acnet_command;
 mod electrothermal_command;
 mod explain_card;
 mod export_cmd;
@@ -38,13 +38,14 @@ pub mod kitchen_exemplar_runner;
 pub mod kitchen_food;
 pub mod kitchen_heat;
 pub mod kitchen_motion;
-mod kitchen_opt_command;
 pub mod kitchen_ops;
+mod kitchen_opt_command;
 pub mod kitchen_porous3d;
 pub mod kitchen_run;
 mod kitchen_run_cli;
 pub mod kitchen_rush;
 pub mod kitchen_spatial;
+pub mod kitchen_uq;
 pub mod kitchen_vent;
 pub mod kitchen_wave4_portability;
 pub mod kitchen_whatif;
@@ -428,7 +429,13 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             "cooling-component-design",
             &arguments,
             mode,
-            |fwd| uq_command::component_design::run(fwd, mode == OutputMode::Json, context.cooling_worker),
+            |fwd| {
+                uq_command::component_design::run(
+                    fwd,
+                    mode == OutputMode::Json,
+                    context.cooling_worker,
+                )
+            },
         ),
         Command::Cinematic(arguments) => {
             let os_args: Vec<OsString> = arguments.into_iter().map(OsString::from).collect();
@@ -442,8 +449,11 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         }
         Command::Validate(path) => validate_path(&path, mode),
         Command::PlanProgram(path) => frankenscript::plan_program_path(&path, mode),
-        Command::Program { program, ledger, options } =>
-            frankenscript::run_program_options(&program, &ledger, mode, &options),
+        Command::Program {
+            program,
+            ledger,
+            options,
+        } => frankenscript::run_program_options(&program, &ledger, mode, &options),
         Command::Discover { request, packs } => {
             workflow_ledger::drive_discover_verb(&request, &packs, mode, || {
                 let mut registry = fs_material::graph::LawRegistry::new();
@@ -469,15 +479,30 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             ledger,
             depth,
         } => ledger_audit::lineage_path(&artifact, &ledger, depth, mode),
-        Command::ReplayAudit { left, right, branch_a, branch_b } => ledger_audit::replay_audit_path(
-            &left, &right, branch_a.as_deref(), branch_b.as_deref(), mode,
+        Command::ReplayAudit {
+            left,
+            right,
+            branch_a,
+            branch_b,
+        } => ledger_audit::replay_audit_path(
+            &left,
+            &right,
+            branch_a.as_deref(),
+            branch_b.as_deref(),
+            mode,
         ),
-        Command::MeshExport { artifact, ledger, format, out } => {
-            export_cmd::mesh_export_path(&artifact, &ledger, format, &out, mode)
-        }
-        Command::TableExport { artifact, ledger, format, out } => {
-            export_cmd::table_export_path(&artifact, &ledger, format, &out, mode)
-        }
+        Command::MeshExport {
+            artifact,
+            ledger,
+            format,
+            out,
+        } => export_cmd::mesh_export_path(&artifact, &ledger, format, &out, mode),
+        Command::TableExport {
+            artifact,
+            ledger,
+            format,
+            out,
+        } => export_cmd::table_export_path(&artifact, &ledger, format, &out, mode),
         Command::Run {
             project,
             ledger,
@@ -576,7 +601,8 @@ fn dispatch_run(
             analysis.unwrap_or(AssemblyAnalysisMode::Transient),
             mode,
         );
-        if shrink_counterexample && out.exit_code != exit::SUCCESS
+        if shrink_counterexample
+            && out.exit_code != exit::SUCCESS
             && let Ok(src) = std::str::from_utf8(&bytes)
         {
             let empty_catalog = fs_fsim::PackCatalog::from_parts(Vec::new(), Vec::new());
@@ -589,7 +615,9 @@ fn dispatch_run(
                         .map(|r| r.code.to_string())
                 },
             );
-            if let Ok(rep) = shrink && mode == OutputMode::Text {
+            if let Ok(rep) = shrink
+                && mode == OutputMode::Text
+            {
                 let _ = writeln!(out.stderr, "hdd_shrink={}", rep.to_json());
             }
         }
@@ -661,14 +689,12 @@ pub fn run_os_with_context(
                 return dispatch(command, mode, context);
             };
             match command {
-                Command::Explain { run_id, ledger } => {
-                    explain_card::render_explain_decision_card(
-                        &run_id,
-                        ledger.as_deref(),
-                        level,
-                        mode,
-                    )
-                }
+                Command::Explain { run_id, ledger } => explain_card::render_explain_decision_card(
+                    &run_id,
+                    ledger.as_deref(),
+                    level,
+                    mode,
+                ),
                 Command::VvScorecard(arguments) => {
                     explain_card::run_vv_scorecard_command(&arguments, Some(level), mode)
                 }
@@ -812,9 +838,7 @@ fn parse_args(
     // Preserve opaque path operands for the workflows that already accept
     // them; only the project/IR grammar below requires UTF-8 strings.
     let native = match positional.as_slice() {
-        [verb, rest @ ..] if verb == "cooling-cht" => {
-            Some(Command::CoolingCht(rest.to_vec()))
-        }
+        [verb, rest @ ..] if verb == "cooling-cht" => Some(Command::CoolingCht(rest.to_vec())),
         [verb, rest @ ..] if verb == "acnet" => Some(Command::Acnet(rest.to_vec())),
         [verb, rest @ ..] if verb == "chiller-map" => Some(Command::ChillerMap(rest.to_vec())),
         [verb, rest @ ..] if verb == "fan-map" => Some(Command::FanMap(rest.to_vec())),
@@ -871,15 +895,22 @@ fn parse_args(
     if let Some(command) = native {
         return Ok((mode, command));
     }
-    let positional = positional.into_iter().map(|argument| argument.into_string().map_err(|_| (
-        mode,
-        Diagnostic::new(
-            "arguments",
-            "cli-argument-encoding",
-            "an argument is not valid UTF-8",
-            "pass UTF-8 command names, paths, and run identifiers for this command",
-        ),
-    ))).collect::<Result<Vec<_>, _>>()?;
+    let positional = positional
+        .into_iter()
+        .map(|argument| {
+            argument.into_string().map_err(|_| {
+                (
+                    mode,
+                    Diagnostic::new(
+                        "arguments",
+                        "cli-argument-encoding",
+                        "an argument is not valid UTF-8",
+                        "pass UTF-8 command names, paths, and run identifiers for this command",
+                    ),
+                )
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let command = match positional.as_slice() {
         [flag] if flag == "--help" || flag == "help" => Command::Help,
         [flag] if flag == "--help-schema" => Command::HelpSchema(None),
@@ -904,10 +935,13 @@ fn parse_args(
         [verb, project] if verb == "validate" && is_operand(project) => {
             Command::Validate(PathBuf::from(project))
         }
-        [verb, program] if verb == "plan" && is_operand(program)
-            && frankenscript::is_program(Path::new(program)) => {
-                Command::PlanProgram(PathBuf::from(program))
-            }
+        [verb, program]
+            if verb == "plan"
+                && is_operand(program)
+                && frankenscript::is_program(Path::new(program)) =>
+        {
+            Command::PlanProgram(PathBuf::from(program))
+        }
         [verb, rest @ ..] if verb == "import" => {
             Command::Import(parse_import_args(rest).map_err(|diagnostic| (mode, diagnostic))?)
         }
@@ -953,8 +987,8 @@ fn parse_args(
         [verb, artifact, ledger, rest @ ..]
             if verb == "lineage" && is_operand(artifact) && is_operand(ledger) =>
         {
-            let depth = ledger_audit::parse_lineage_args(rest)
-                .map_err(|diagnostic| (mode, *diagnostic))?;
+            let depth =
+                ledger_audit::parse_lineage_args(rest).map_err(|diagnostic| (mode, *diagnostic))?;
             Command::Lineage {
                 artifact: artifact.clone(),
                 ledger: PathBuf::from(ledger),
@@ -1006,14 +1040,20 @@ fn parse_args(
             }
         }
         [verb, program, ledger, rest @ ..]
-            if verb == "run" && is_operand(program) && is_operand(ledger)
-                && frankenscript::is_program(Path::new(program)) && !rest.is_empty()
-                && rest.iter().any(|arg| matches!(arg.as_str(), "--steps" | "--resume")) =>
+            if verb == "run"
+                && is_operand(program)
+                && is_operand(ledger)
+                && frankenscript::is_program(Path::new(program))
+                && !rest.is_empty()
+                && rest
+                    .iter()
+                    .any(|arg| matches!(arg.as_str(), "--steps" | "--resume")) =>
         {
             Command::Program {
                 program: PathBuf::from(program),
                 ledger: PathBuf::from(ledger),
-                options: frankenscript::parse_options(rest).map_err(|diagnostic| (mode, diagnostic))?,
+                options: frankenscript::parse_options(rest)
+                    .map_err(|diagnostic| (mode, diagnostic))?,
             }
         }
         [verb, project, ledger, rest @ ..]
