@@ -156,28 +156,44 @@ mod harmonic {
         .unwrap()
     }
 
-    // Independent real arithmetic for k² = w²/(RT) * (4-3ix)/(5-4ix)
-    // / (1-iy), x=w*tau, y=w*delta. No production complex square root or
-    // wavenumber evaluator is used for the oracle.
+    // Independent real arithmetic for the coupled Navier-Stokes-Fourier
+    // relaxing acoustic branch: A z^2 + B z - 1 = 0, z = (k c0 / w)^2, with
+    // cv(w)/R = 3 + 1/(1 - i w tau) (or 4 when reservoir is false),
+    // g = (1 + R/cv)/gamma0, x = w * 4 mu / (3 rho c0^2),
+    // y = w * kappa / (rho cv c0^2), A = (x + i/gamma0) y, B = g - i(x + y).
+    // No production complex square root or wavenumber evaluator is used.
     fn wave(gas: &GasState, omega: f64, reservoir: bool) -> C64 {
-        let x = omega * 0.001;
-        let (a, b) = if reservoir {
-            (
-                (20.0 + 12.0 * x * x) / (25.0 + 16.0 * x * x),
-                x / (25.0 + 16.0 * x * x),
-            )
-        } else {
-            (0.8, 0.0)
+        let mul = |(ar, ai): (f64, f64), (br, bi): (f64, f64)| (ar * br - ai * bi, ar * bi + ai * br);
+        let div = |(ar, ai): (f64, f64), (br, bi): (f64, f64)| {
+            let d = br * br + bi * bi;
+            ((ar * br + ai * bi) / d, (ai * br - ar * bi) / d)
         };
-        let delta = (4.0 * gas.dynamic_viscosity / 3.0
-            + (gas.gamma - 1.0) * gas.thermal_conductivity / gas.specific_heat_cp)
-            / (gas.density * gas.sound_speed * gas.sound_speed);
-        let y = omega * delta;
-        let factor = omega * omega / (gas.specific_gas_constant * gas.temperature);
-        let re = factor * (a - b * y) / (1.0 + y * y);
-        let im = factor * (b + a * y) / (1.0 + y * y);
-        let real = (0.5 * (re.hypot(im) + re)).sqrt();
-        C64::new(real, im / (2.0 * real))
+        let sqrt_pos_re = |(re, im): (f64, f64)| {
+            let r = (0.5 * (re.hypot(im) + re)).sqrt();
+            (r, im / (2.0 * r))
+        };
+        let cv = if reservoir {
+            let x = omega * 0.001;
+            let d = 1.0 + x * x;
+            (3.0 + 1.0 / d, x / d)
+        } else {
+            (4.0, 0.0)
+        };
+        let inv_cv = div((1.0, 0.0), cv);
+        let c0 = gas.sound_speed;
+        let g = ((1.0 + inv_cv.0) / gas.gamma, inv_cv.1 / gas.gamma);
+        let x = omega * (4.0 * gas.dynamic_viscosity / 3.0) / (gas.density * c0 * c0);
+        let y_scale =
+            omega * gas.thermal_conductivity / (gas.density * gas.specific_gas_constant * c0 * c0);
+        let y = (inv_cv.0 * y_scale, inv_cv.1 * y_scale);
+        let a = mul((x, 1.0 / gas.gamma), y);
+        let b = (g.0 + y.1, g.1 - x - y.0);
+        let b2 = mul(b, b);
+        let disc = sqrt_pos_re((b2.0 + 4.0 * a.0, b2.1 + 4.0 * a.1));
+        let z = div((2.0, 0.0), (b.0 + disc.0, b.1 + disc.1));
+        let s = sqrt_pos_re(z);
+        let k0 = omega / c0;
+        C64::new(k0 * s.0, k0 * s.1)
     }
 
     fn patch(x: f64, shape: Vec<f64>) -> SurfaceSample {

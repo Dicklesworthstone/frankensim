@@ -936,7 +936,7 @@ fn molecular_response(
     rate: f64,
 ) -> Result<ObserverResponse, AcousticRealizeError> {
     let c_inf = relaxation.frozen_sound_speed_m_s();
-    design_observer_response(range_m, rate, |n| {
+    design_observer_response_bounded(range_m, rate, None, Some(1e-4), |n| {
         let mut bins = vec![FftC64::new(1.0, 0.0); n / 2 + 1];
         for (k, bin) in bins.iter_mut().enumerate().skip(1) {
             let omega = core::f64::consts::TAU * k as f64 * rate / n as f64;
@@ -1009,6 +1009,20 @@ fn design_observer_response_with_budget(
     range_m: f64,
     rate: f64,
     relative_energy: Option<f64>,
+    spectrum: impl FnMut(usize) -> Result<Vec<FftC64>, AcousticRealizeError>,
+) -> Result<ObserverResponse, AcousticRealizeError> {
+    design_observer_response_bounded(range_m, rate, relative_energy, None, spectrum)
+}
+
+// When `max_moment_shift_samples` is supplied (molecular relaxation, whose
+// Debye tail's L1 first moment decays much more slowly than its L2 energy),
+// tail truncation also stops before shifting the realized DC group delay
+// relative to the untruncated causal response by more than that sample budget.
+fn design_observer_response_bounded(
+    range_m: f64,
+    rate: f64,
+    relative_energy: Option<f64>,
+    max_moment_shift_samples: Option<f64>,
     mut spectrum: impl FnMut(usize) -> Result<Vec<FftC64>, AcousticRealizeError>,
 ) -> Result<ObserverResponse, AcousticRealizeError> {
     if !(range_m.is_finite() && range_m >= 0.0 && rate.is_finite() && rate > 0.0) {
@@ -1110,13 +1124,41 @@ fn design_observer_response_with_budget(
         }
         let mut tail = 0.0;
         let mut causal = n / 2;
-        while causal > 1 {
-            let next = tail + response[causal - 1] * response[causal - 1];
-            if precursor + next > budget * total {
-                break;
+        if let Some(moment_limit) = max_moment_shift_samples {
+            let (mut full_moment, mut full_gain) = (0.0, 0.0);
+            for (j, &tap) in response[n - padding..].iter().chain(&response[..n / 2]).enumerate() {
+                full_moment += j as f64 * tap;
+                full_gain += tap;
             }
-            tail = next;
-            causal -= 1;
+            let full_delay = full_moment / full_gain;
+            while causal > 1 {
+                let tap = response[causal - 1];
+                let next_tail = tail + tap * tap;
+                if precursor + next_tail > budget * total {
+                    break;
+                }
+                let next_gain = full_gain - tap;
+                let next_moment = full_moment - (padding + causal - 1) as f64 * tap;
+                if !full_delay.is_finite()
+                    || !(next_gain > 0.0)
+                    || (next_moment / next_gain - full_delay).abs() > moment_limit
+                {
+                    break;
+                }
+                tail = next_tail;
+                full_gain = next_gain;
+                full_moment = next_moment;
+                causal -= 1;
+            }
+        } else {
+            while causal > 1 {
+                let next = tail + response[causal - 1] * response[causal - 1];
+                if precursor + next > budget * total {
+                    break;
+                }
+                tail = next;
+                causal -= 1;
+            }
         }
         let taps = padding + causal;
         if taps > MAX_OBSERVER_TAPS {

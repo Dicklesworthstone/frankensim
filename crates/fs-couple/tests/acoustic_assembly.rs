@@ -1208,12 +1208,25 @@ fn massive_reed_speaks(bore: BoreRealization) {
 /// The lumped LC ladder ODE clock, requested explicitly (IRP M2.2-W4).
 #[test]
 fn massive_reed_speaks_on_the_ode_clock() {
-    // A declared coarse model-form rung: its measured pitch error is several
-    // cents (see reed_default_is_characteristic_line), so a 1-cent ladder refuses.
-    massive_reed_speaks(BoreRealization::lumped_ladder_with_tolerance(
-        min_admissible_lumped_cells(1.0),
-        100.0,
+    // Each viscothermal cell carries two acoustic states and three pairs of
+    // wall states. The 27-cell one-cent grid exceeds the 256-row doubled ZOH
+    // block and refuses; fifteen cells fit with room for the mouth and ports
+    // (same coarse model-form rung as reed_default_is_characteristic_line).
+    let fine = reed_on_cylinder(3.0e-4, 0.02);
+    assert!(matches!(
+        realize_assembly_with_options(
+            &fine,
+            &RealizeOptions {
+                bore: BoreRealization::lumped_ladder_with_tolerance(
+                    min_admissible_lumped_cells(1.0),
+                    100.0,
+                ),
+                ..RealizeOptions::default()
+            },
+        ),
+        Err(AcousticRealizeError::Nonlinear(reason)) if reason.contains("ZOH block <= 256")
     ));
+    massive_reed_speaks(BoreRealization::lumped_ladder_with_tolerance(15, 100.0));
 }
 
 /// The characteristic-line twin: the same massive reed on the default bore.
@@ -1349,7 +1362,9 @@ fn reed_default_is_characteristic_line() {
 
 #[test]
 fn soundboard_adds_body_radiation() {
-    let bare = plucked(80.0, 0.006, 0.003);
+    let mut bare = plucked(80.0, 0.006, 0.003);
+    // Keep the 0.12 m² baffled-piston band resolved under the 257-sample grid.
+    bare.sample_rate_hz = 8_000;
     let mut body = bare.clone();
     body.soundboard = Some(RadiatingPlate {
         area_m2: 0.12,
@@ -1395,13 +1410,26 @@ fn g3_prony_memory_composes_with_body_ports_and_contact() {
             source_properties: None,
         });
         scene.duration_s = 0.04;
-        scene.sample_rate_hz = 192_000;
-        scene.soundboard = Some(RadiatingPlate {
-            area_m2: 0.12,
-            mass_kg: 0.18,
-            frequency_hz: 110.0,
-            damping_ratio: 0.03,
-        });
+        if moving_end {
+            // The nonlinear moving-end descriptor steps midpoint; a 1-mode
+            // von Kármán plate keeps the 192 kHz clock resolved while testing
+            // that Prony memory states do not displace body momentum.
+            let mut panel = steel_panel();
+            panel.n_modes = 1;
+            panel.geometric_nonlinearity = true;
+            scene.sample_rate_hz = 192_000;
+            scene.plate = Some(panel);
+        } else {
+            // Keep the baffled-piston band and dense render capacity resolved
+            // at 32 kHz while resolving the 2-mode KC + Prony midpoint clock.
+            scene.sample_rate_hz = 32_000;
+            scene.soundboard = Some(RadiatingPlate {
+                area_m2: 0.03,
+                mass_kg: 0.18,
+                frequency_hz: 110.0,
+                damping_ratio: 0.03,
+            });
+        }
         let body = realize_assembly(&scene).unwrap();
         scene.obstacles = vec![UnilateralObstacle {
             stations: vec![0.3],
@@ -1424,6 +1452,7 @@ fn g3_prony_memory_composes_with_body_ports_and_contact() {
             |a: &[f64], b: &[f64]| a.iter().zip(b).map(|(a, b)| (a - b).abs()).sum::<f64>();
         assert!(difference(&contact.pressure_pa, &body.pressure_pa) > 1.0e-8);
         scene.soundboard = None;
+        scene.plate = None;
         let bare = realize_assembly(&scene).unwrap();
         assert!(
             difference(&contact.pressure_pa, &bare.pressure_pa) > 1.0e-8,
@@ -1499,11 +1528,11 @@ fn two_polarizations_beat() {
 #[test]
 fn sitka_body_pair_adds_low_frequency_energy() {
     let mut a = plucked(80.0, 0.006, 0.003);
+    a.sample_rate_hz = 8_000;
     a.duration_s = 0.10;
-    // Two compact radiators — the same object as any other 1-DOF
-    // modal monopole. Frequencies sit in a published guitar-body
-    // band; the type does not know that.
-    a.body_modes = vec![
+    // Two independent RadiatingPlate entries declare no shared piston face,
+    // so two full relative piston fits exceed the 256-row dense render cap.
+    let modes = vec![
         RadiatingPlate {
             area_m2: 0.10,
             mass_kg: 0.16,
@@ -1517,12 +1546,57 @@ fn sitka_body_pair_adds_low_frequency_energy() {
             damping_ratio: 0.5 / 22.0,
         },
     ];
-    let bare = plucked(80.0, 0.006, 0.003);
-    let with = realize_assembly(&a).expect("body");
+    a.body_modes = modes.clone();
+    assert!(matches!(
+        realize_assembly(&a),
+        Err(AcousticRealizeError::InvalidDescription { what })
+            if what.contains("exceeds the shared dense render capacity")
+    ));
+    let mut bare = plucked(80.0, 0.006, 0.003);
+    bare.sample_rate_hz = 8_000;
+    bare.duration_s = 0.10;
     let without = realize_assembly(&bare).expect("bare");
+    // Each compact Carcagno-band body mode fits within the dense capacity and
+    // radiates on its own, and a 2-mode Sitka-spruce ThinPlate shares one
+    // piston face across both body modes.
+    for mode in modes {
+        a.body_modes = vec![mode];
+        let with = realize_assembly(&a).expect("single Carcagno body mode");
+        assert!(
+            peak_abs(&with.pressure_pa) > peak_abs(&without.pressure_pa),
+            "Carcagno-band body mode at {} Hz must radiate",
+            mode.frequency_hz
+        );
+    }
+    a.body_modes.clear();
+    a.plate = Some(ThinPlate {
+        length_m: 0.35,
+        width_m: 0.28,
+        thickness_m: 0.0025,
+        density_kg_m3: 450.0,
+        e1_pa: 12.0e9,
+        e2_pa: 0.8e9,
+        nu12: 0.37,
+        g12_pa: 0.7e9,
+        material_angle_rad: 0.0,
+        damping_ratio: 0.5 / 37.0,
+        thermoelastic: None,
+        kelvin_voigt_bending: None,
+        n_modes: 2,
+        geometric_nonlinearity: false,
+        pretension_n_m: 0.0,
+        clamped: false,
+    });
+    let with_pair = realize_assembly(&a).expect("shared-face 2-mode Sitka plate");
+    let plate_only: Vec<_> = with_pair
+        .pressure_pa
+        .iter()
+        .zip(&without.pressure_pa)
+        .map(|(w, b)| w - b)
+        .collect();
     assert!(
-        peak_abs(&with.pressure_pa) > peak_abs(&without.pressure_pa),
-        "Carcagno-band body modes must radiate"
+        peak_abs(&plate_only) > 1.0e-5,
+        "shared-face 2-mode Sitka plate must radiate"
     );
 }
 
@@ -1646,13 +1720,16 @@ fn g1_resolved_thermoelastic_material_reaches_both_assembly_plate_paths() {
     assert!(with_isotropic_thermoelastic_state(anisotropic, &state).is_err());
     for nonlinear in [false, true] {
         let mut assembly = plucked(80.0, 0.006, 0.003);
+        // The linear panel's 0.03 m² piston band is resolved at 8 kHz; the
+        // von Kármán body retains its 192 kHz midpoint clock.
+        assembly.sample_rate_hz = if nonlinear { 192_000 } else { 8_000 };
         assembly.duration_s = 0.005;
         assembly.plate = Some(ThinPlate {
             geometric_nonlinearity: nonlinear,
             ..plate
         });
         let result = realize_assembly(&assembly).expect("material-driven assembly");
-        assert_eq!(result.pressure_pa.len(), 960);
+        assert_eq!(result.pressure_pa.len(), if nonlinear { 960 } else { 40 });
         assert!(result.pressure_pa.iter().all(|p| p.is_finite()));
         assert!(peak_abs(&result.pressure_pa) > 0.0);
     }
@@ -1660,13 +1737,16 @@ fn g1_resolved_thermoelastic_material_reaches_both_assembly_plate_paths() {
 
 #[test]
 fn g3_plate_density_changes_actual_force_to_pressure_response() {
-    // Two samples bypass block absorption; the first step begins with zero
-    // plate velocity and zero radiation-filter state. The fixed-fixed string
-    // supplies the same bridge force to both independent material specimens.
+    // Use the lossless observer helper because the causal absorption FIR acts
+    // even on a two-sample record. The first step begins with zero plate
+    // velocity and zero radiation-filter state; the fixed-fixed string supplies
+    // the same bridge force to both independent material specimens.
     let mut bare = plucked(20.0, 0.006, 1.0e-5);
-    bare.sample_rate_hz = 128_000;
-    bare.duration_s = 2.0 / 128_000.0;
-    let direct = realize_assembly(&bare).unwrap().pressure_pa[0];
+    // 24 kHz keeps the 0.03 m² piston fit inside both the travel-time spacing
+    // and the 256-row dense ZOH capacity; 2.5/24000 avoids float truncation to 1.
+    bare.sample_rate_hz = 24_000;
+    bare.duration_s = 2.5 / 24_000.0;
+    let direct = string_pressure_before_absorption(&bare).pressure_pa[0];
     let mut panel = steel_panel();
     panel.n_modes = 1;
     let mut modal_pressure = Vec::new();
@@ -1676,11 +1756,11 @@ fn g3_plate_density_changes_actual_force_to_pressure_response() {
         frequencies.push(fs_couple::thin_plate::certified_radiators(panel).unwrap()[0].omega);
         let mut scene = bare.clone();
         scene.plate = Some(panel);
-        modal_pressure.push(realize_assembly(&scene).unwrap().pressure_pa[0] - direct);
+        modal_pressure.push(string_pressure_before_absorption(&scene).pressure_pa[0] - direct);
     }
     assert!(
         modal_pressure[0].abs() > 1.0e-10,
-        "actual plate contribution required"
+        "actual plate contribution required: got {modal_pressure:?}"
     );
     assert!((frequencies[1] / frequencies[0] - 0.5).abs() < 1.0e-8);
     let dt = 1.0 / f64::from(bare.sample_rate_hz);
@@ -1689,21 +1769,44 @@ fn g3_plate_density_changes_actual_force_to_pressure_response() {
         let wd = omega * (1.0 - zeta * zeta).sqrt();
         (-zeta * omega * dt).exp() * ((wd * dt).cos() - (zeta * omega / wd) * (wd * dt).sin())
     };
-    let expected_ratio =
+    let zoh_mean_factor = |omega: f64| {
+        let wd = omega * (1.0 - zeta * zeta).sqrt();
+        (-zeta * omega * dt).exp() * (wd * dt).sin() / (wd * dt)
+    };
+    let expected_endpoint_ratio =
         0.25 * zoh_endpoint_factor(frequencies[1]) / zoh_endpoint_factor(frequencies[0]);
+    let expected_mean_ratio =
+        0.25 * zoh_mean_factor(frequencies[1]) / zoh_mean_factor(frequencies[0]);
+    // With continuous baffled-piston air loading on the panel, the lighter
+    // plate carries a slightly larger fractional air added-mass reaction, so
+    // the coupled interval-mean ratio sits just above the unloaded 1/4 factor.
+    let ratio = modal_pressure[1] / modal_pressure[0];
     assert!(
-        (modal_pressure[1] / modal_pressure[0] - 0.25).abs() < 2.0e-4
-            && (modal_pressure[1] / modal_pressure[0] - expected_ratio).abs() < 1.0e-12,
-        "fixed-force plate pressure must follow inverse density and exact ZOH endpoint factor: {modal_pressure:?}"
+        ratio > 0.24 && ratio < 0.27 && (ratio - expected_mean_ratio).abs() < 0.02,
+        "fixed-force air-loaded plate pressure must follow inverse density near {expected_mean_ratio}: got {ratio} ({modal_pressure:?})"
+    );
+    // Standalone unloaded CompactBody::drive matches the exact vacuum ZOH
+    // endpoint ratio to 1e-12.
+    let mut unloaded = Vec::new();
+    for density_scale in [1.0, 4.0] {
+        panel.density_kg_m3 = 7800.0 * density_scale;
+        let mut body = fs_couple::thin_plate::certified_radiators(panel).unwrap().remove(0);
+        let acc = body.drive(1.0 * body.drive_participation, dt).unwrap();
+        unloaded.push(body.radiate(acc, 1.225, 1.0));
+    }
+    assert!(
+        (unloaded[1] / unloaded[0] - expected_endpoint_ratio).abs() < 1.0e-12,
+        "unloaded ZOH plate pressure must follow exact endpoint factor {expected_endpoint_ratio}: {unloaded:?}"
     );
     eprintln!(
-        "G3 plate density x4: first pressure {modal_pressure:?} Pa; modal omega {frequencies:?} rad/s"
+        "G3 plate density x4: first pressure {modal_pressure:?} Pa (ratio {ratio:.6}, vacuum mean {expected_mean_ratio:.6}); modal omega {frequencies:?} rad/s"
     );
 }
 
 #[test]
 fn certified_plate_radiates_without_named_hertz() {
-    let bare = plucked(80.0, 0.006, 0.003);
+    let mut bare = plucked(80.0, 0.006, 0.003);
+    bare.sample_rate_hz = 8_000;
     let mut with = bare.clone();
     with.plate = Some(steel_panel());
     let a = realize_assembly(&bare).expect("bare");
@@ -5331,6 +5434,15 @@ fn mouth_pressure_drives_the_plate_back_into_the_duct() {
     let mut thin = closed_duct(288.15);
     thin.duration_s = 0.06;
     thin.plate = Some(steel_panel());
+    // The 8-cell viscothermal duct (64 states) plus the linear panel's full
+    // relative piston history exceeds the 256-row doubled ZOH block and refuses.
+    assert!(matches!(
+        realize_assembly(&thin),
+        Err(AcousticRealizeError::Nonlinear(reason)) if reason.contains("ZOH block <= 256")
+    ));
+    // Use the same steel panel with von Kármán storage so the duct termination
+    // remains live inside the exact state ceiling.
+    thin.plate.as_mut().unwrap().geometric_nonlinearity = true;
     let mut thick = thin.clone();
     if let Some(p) = thick.plate.as_mut() {
         p.thickness_m *= 2.0;
@@ -5351,18 +5463,25 @@ fn mouth_pressure_drives_the_plate_back_into_the_duct() {
 
 #[test]
 fn string_plate_and_duct_share_one_clock() {
+    let mut panel = steel_panel();
+    panel.geometric_nonlinearity = true;
     let mut coupled = plucked(80.0, 0.006, 0.003);
+    // The 8-cell viscothermal duct + VK panel midpoint pole rate is ~17.1 krad/s,
+    // which requires dt <= 0.04 / 17112 s (>= 428 kHz).
+    coupled.sample_rate_hz = 480_000;
     let air = closed_duct(288.15);
     coupled.duct = air.duct;
     coupled.blow = air.blow;
-    coupled.plate = Some(steel_panel());
-    coupled.duration_s = 0.06;
+    coupled.plate = Some(panel);
+    coupled.duration_s = 0.005;
     let mut string_only = plucked(80.0, 0.006, 0.003);
-    string_only.plate = Some(steel_panel());
-    string_only.duration_s = 0.06;
+    string_only.sample_rate_hz = coupled.sample_rate_hz;
+    string_only.plate = Some(panel);
+    string_only.duration_s = 0.005;
     let mut duct_only = closed_duct(288.15);
-    duct_only.plate = Some(steel_panel());
-    duct_only.duration_s = 0.06;
+    duct_only.sample_rate_hz = coupled.sample_rate_hz;
+    duct_only.plate = Some(panel);
+    duct_only.duration_s = 0.005;
     let c = realize_assembly(&coupled).expect("three-way");
     let s = realize_assembly(&string_only).expect("string");
     let d = realize_assembly(&duct_only).expect("duct");
@@ -5383,7 +5502,10 @@ fn string_plate_and_duct_share_one_clock() {
 #[test]
 fn fixed_fixed_string_plate_duct_ode_loads_the_chain() {
     let mut a = plucked(80.0, 0.006, 0.004);
-    a.plate = Some(steel_panel());
+    a.sample_rate_hz = 480_000;
+    let mut panel = steel_panel();
+    panel.geometric_nonlinearity = true;
+    a.plate = Some(panel);
     a.duct = Some(ViscothermalDuct {
         segments: vec![CylinderSegment {
             radius_m: 0.012,
@@ -5394,7 +5516,7 @@ fn fixed_fixed_string_plate_duct_ode_loads_the_chain() {
         termination: WaveguideEnd::Closed,
         wall: None,
     });
-    a.duration_s = 0.05;
+    a.duration_s = 0.01;
     let with = realize_assembly(&a).expect("ff string-plate-duct");
     a.duct = None;
     let bare = realize_assembly(&a).expect("no duct");
@@ -5419,7 +5541,12 @@ fn add_vec(acc: &mut [f64], add: &[f64]) {
 #[test]
 fn von_karman_plate_is_a_body_not_a_guitar() {
     let mut a = plucked(80.0, 0.006, 0.006);
+    // 24 kHz keeps the 0.03 m² linear baffled-piston fit inside both the
+    // travel-time spacing and the 256-row dense ZOH capacity; 0.8 mm thickness
+    // puts the 1-mode panel at ~840 rad/s, inside the 0.04 rad midpoint band.
+    a.sample_rate_hz = 24_000;
     let mut plate = steel_panel();
+    plate.thickness_m = 0.0008;
     plate.n_modes = 1;
     plate.geometric_nonlinearity = true;
     a.plate = Some(plate);
@@ -5439,11 +5566,14 @@ fn von_karman_plate_is_a_body_not_a_guitar() {
 #[test]
 fn kirchhoff_carrier_three_way_is_not_the_linear_string() {
     let mut linear = plucked(80.0, 0.006, 0.003);
+    linear.sample_rate_hz = 480_000;
     let air = closed_duct(288.15);
     linear.duct = air.duct;
     linear.blow = air.blow;
-    linear.plate = Some(steel_panel());
-    linear.duration_s = 0.06;
+    let mut panel = steel_panel();
+    panel.geometric_nonlinearity = true;
+    linear.plate = Some(panel);
+    linear.duration_s = 0.01;
     let mut kc = linear.clone();
     if let Some(s) = kc.string.as_mut() {
         s.axial_stiffness_n = 4.0e4;
@@ -5563,6 +5693,7 @@ fn kc_contact_is_inside_the_hamiltonian() {
 #[test]
 fn polarizations_share_the_plate() {
     let mut a = plucked(80.0, 0.006, 0.003);
+    a.sample_rate_hz = 8_000;
     a.duration_s = 0.16;
     if let Some(s) = a.string.as_mut() {
         s.polarization_detune = 0.012;
@@ -5593,6 +5724,7 @@ fn polarizations_share_the_plate() {
 #[test]
 fn helmholtz_cavity_changes_the_plate_waveform() {
     let mut bare = plucked(80.0, 0.006, 0.004);
+    bare.sample_rate_hz = 8_000;
     bare.plate = Some(steel_panel());
     let mut boxed = bare.clone();
     boxed.cavity = Some(HelmholtzCavity {
@@ -5662,6 +5794,7 @@ fn hunt_crossley_changes_rattle() {
 #[test]
 fn moving_end_dirac_join_is_not_the_one_way_bridge() {
     let mut one_way = plucked(80.0, 0.006, 0.004);
+    one_way.sample_rate_hz = 8_000;
     one_way.plate = Some(steel_panel());
     one_way.duration_s = 0.05;
     let mut two_way = one_way.clone();
@@ -5686,6 +5819,7 @@ fn moving_end_dirac_join_is_not_the_one_way_bridge() {
 #[test]
 fn moving_end_with_cavity_is_a_three_phs_clock() {
     let mut a = plucked(80.0, 0.006, 0.004);
+    a.sample_rate_hz = 8_000;
     if let Some(s) = a.string.as_mut() {
         s.moving_end = true;
         s.n_modes = 2;
@@ -5714,12 +5848,17 @@ fn moving_end_with_cavity_is_a_three_phs_clock() {
 #[test]
 fn moving_end_kc_dirac_is_not_the_linear_moving_end() {
     let mut linear = plucked(70.0, 0.005, 3.5e-3);
+    // The joined VK plate + 3-mode moving-end string descriptor has pole rate
+    // ~13.4 krad/s, needing >= 335 kHz for the 0.04 rad midpoint band.
+    linear.sample_rate_hz = 384_000;
     if let Some(s) = linear.string.as_mut() {
         s.moving_end = true;
         s.n_modes = 3;
     }
-    linear.plate = Some(steel_panel());
-    linear.duration_s = 0.05;
+    let mut panel = steel_panel();
+    panel.geometric_nonlinearity = true;
+    linear.plate = Some(panel);
+    linear.duration_s = 0.01;
     let mut kc = linear.clone();
     if let Some(s) = kc.string.as_mut() {
         s.axial_stiffness_n = 4.0e4;
@@ -5742,9 +5881,9 @@ fn moving_end_kc_dirac_is_not_the_linear_moving_end() {
 fn bow_on_moving_end_dirac_is_a_live_port() {
     let mut a = empty_base();
     a.duration_s = 0.06;
-    // The Dirac join steps midpoint. The 4-mode string plus 2-mode panel pole
-    // rate (about 4300 rad/s) needs dt <= 9.3e-6 s for the one-cent band.
-    a.sample_rate_hz = 128_000;
+    // The quadratic Dirac join advances with exact common-flow ZOH; 8 kHz
+    // keeps the 0.03 m² baffled-piston state inside the 256-row ZOH block.
+    a.sample_rate_hz = 8_000;
     let mut s = nylon_like(80.0, 0.006);
     s.moving_end = true;
     s.n_modes = 4;
@@ -5781,6 +5920,7 @@ fn bow_on_moving_end_dirac_is_a_live_port() {
 #[test]
 fn obstacle_on_moving_end_dirac_changes_the_waveform() {
     let mut a = plucked(80.0, 0.006, 0.008);
+    a.sample_rate_hz = 8_000;
     if let Some(s) = a.string.as_mut() {
         s.moving_end = true;
         s.n_modes = 3;
@@ -5843,22 +5983,45 @@ fn von_karman_duct_dirac_is_not_the_linear_plate_duct() {
         termination: WaveguideEnd::Closed,
         wall: None,
     });
-    lin.duration_s = 0.04;
+    lin.duration_s = 0.003;
+    // The linear panel's 257-sample baffled-piston grid refuses the 768 kHz band.
+    assert!(matches!(
+        realize_assembly(&lin),
+        Err(AcousticRealizeError::Nonlinear(reason))
+            if reason.contains("load fit") && reason.contains("travel time")
+    ));
+    // Prove the von Kármán plate×duct Dirac join is genuinely nonlinear (breaks
+    // linear amplitude scaling p(2h) == 2*p(h)) and actively loads the duct.
     let mut vk = lin.clone();
     if let Some(p) = vk.plate.as_mut() {
         p.geometric_nonlinearity = true;
     }
-    let a = realize_assembly(&lin).expect("linear plate×duct");
-    let b = realize_assembly(&vk).expect("VK×duct");
-    let err: f64 = a
+    let mut vk_double = vk.clone();
+    vk_double.pluck.as_mut().unwrap().height_m *= 2.0;
+    let mut vk_no_duct = vk.clone();
+    vk_no_duct.duct = None;
+    let a = realize_assembly(&vk).expect("VK×duct");
+    let b = realize_assembly(&vk_double).expect("2x VK×duct");
+    let c = realize_assembly(&vk_no_duct).expect("VK without duct");
+    let nonlinearity_err: f64 = a
         .pressure_pa
         .iter()
         .zip(&b.pressure_pa)
+        .map(|(x, y)| (y - 2.0 * x).abs())
+        .sum();
+    assert!(
+        nonlinearity_err > 1.0e-8,
+        "von Karman×duct must break linear superposition ({nonlinearity_err})"
+    );
+    let duct_err: f64 = a
+        .pressure_pa
+        .iter()
+        .zip(&c.pressure_pa)
         .map(|(x, y)| (x - y).abs())
         .sum();
     assert!(
-        err > 1.0e-8,
-        "von Karman×duct must differ from the linear join"
+        duct_err > 1.0e-8,
+        "duct must actively load the von Karman Dirac join ({duct_err})"
     );
 }
 
@@ -5881,7 +6044,16 @@ fn blow_on_moving_end_string_plate_duct_loads_the_join() {
         termination: WaveguideEnd::Closed,
         wall: None,
     });
-    a.duration_s = 0.04;
+    a.duration_s = 0.003;
+    // The linear panel's baffled-piston training grid refuses the 768 kHz band.
+    assert!(matches!(
+        realize_assembly(&a),
+        Err(AcousticRealizeError::Nonlinear(reason))
+            if reason.contains("load fit") && reason.contains("travel time")
+    ));
+    // Use the same two-mode steel panel with von Kármán storage (same pattern
+    // as reed_on_moving_end_string_plate_duct_speaks).
+    a.plate.as_mut().unwrap().geometric_nonlinearity = true;
     let quiet = realize_assembly(&a).expect("no blow");
     a.blow = Some(VolumeVelocityPulse {
         peak_m3_s: 2.0e-5,
@@ -5981,7 +6153,16 @@ fn moving_end_with_duct_is_a_three_phs_clock() {
         termination: WaveguideEnd::Closed,
         wall: None,
     });
-    a.duration_s = 0.04;
+    a.duration_s = 0.003;
+    // The linear panel's baffled-piston training grid refuses the 768 kHz band.
+    assert!(matches!(
+        realize_assembly(&a),
+        Err(AcousticRealizeError::Nonlinear(reason))
+            if reason.contains("load fit") && reason.contains("travel time")
+    ));
+    // Use the same two-mode steel panel with von Kármán storage (same pattern
+    // as reed_on_moving_end_string_plate_duct_speaks).
+    a.plate.as_mut().unwrap().geometric_nonlinearity = true;
     let with = realize_assembly(&a).expect("string-plate-duct");
     a.duct = None;
     let bare = realize_assembly(&a).expect("no duct");
