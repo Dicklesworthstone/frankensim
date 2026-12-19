@@ -56,7 +56,7 @@ def check(folder):
     mean = read("power").reshape(len(trace), 4)
     np.testing.assert_allclose(mean[:, 0], mean[:, 1:].astype(float).sum(1), atol=2e-7)
     print("Audio-rate integral (J)", mean.astype(float).sum(0)/6000)
-    for reel, event in zip(film, (2300, 2670, 3320, 22080, 27900, 46500, 47050, 58000, 66500, 76000), strict=True):
+    for reel, event in zip(film, (2510, 2670, 3320, 22080, 27900, 46500, 47050, 58000, 66500, 76000), strict=True):
         i = (event-45)*6
         np.testing.assert_array_equal(reel[::8, [0, 1, 2, 4, 9]], trace[i:i+540])
         np.testing.assert_array_equal(reel[::8, [13, 5, 9, 10, 3]], action[i:i+540])
@@ -95,6 +95,18 @@ def check(folder):
             assert low < .10*note, (ms, low, note)
             assert fields[round((ms-50)*48/1000), 240] == 5  # Ee
             assert fields[round((ms+30)*48/1000), 240] == 4  # Aw
+        # G2. Inlet pitch alone missed a short F in the radiated sound.
+        # Include both capsules from the attack, before the first steady
+        # window. The 30 ms aperture initially also contains the old note.
+        for ms in (18400, 63300, 68760):
+            assert fields[round(ms*48/1000), 240] == 8  # A short, high
+            for channel in pair.T:
+                for offset in range(30, 91, 5):
+                    mid = 48*(ms+offset)
+                    z = abs(np.fft.rfft(channel[mid-720:mid+720]*np.hanning(1440), 48000))
+                    assert z[675:729].max() < z[412:467].max(), (ms, offset)
+        for ms in (29750, 53500):
+            assert inlet[ms*6:(ms+100)*6].std() > 50, ms
         # G0. The A crests use the 40-cell High tract. Check that the
         # time microscope never crosses into a different cell layout.
         for ms in (22350, 66500):

@@ -129,7 +129,7 @@ try {
       });
       await view("wave");
       const side=await reading("reinforce");
-      assert.match(side,/Holes \+612\.2 +Bell \+5\.6/);
+      assert.match(side,/Holes \+575\.1 +Bell \+24\.3/);
       await tool("Find cancellation");
       const cancel=await reading("% cancelled");
       const [,holes,bell,sum]=cancel.match(/Holes ([+-]?[\d.]+) +Bell ([+-]?[\d.]+) +Sum ([+-]?[\d.]+)/);

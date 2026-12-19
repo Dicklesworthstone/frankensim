@@ -117,8 +117,16 @@ test("G0 · tied B flat, breath, grace notes and tongue release keep their clock
   assert.ok(at(3300).a<.00048 && at(3350).a>.00056);
   assert.ok(at(16900).p<at(16000).p && at(16900).a>at(16000).a);
   assert.equal(at(40657).tongue,0);
-  assert.ok(at(40658).tongue>0 && at(40658).tongue<at(17944).tongue);
+  assert.equal(at(40658).tongue,.003);
   assert.equal(at(40695).tongue,0);
+  assert.equal(score[0].frame,2510*48);
+  for(const t of [18400,63300,68760]){
+    assert.equal(at(t-50).tract,2064);
+    assert.equal(at(t+120).tract,1024);
+  }
+  assert.equal(at(68743).close,0);
+  assert.equal(at(68744).close,0b10010100);
+  assert.equal(at(68755).close,0);
   assert.equal(score[47].attack,"tie");
   assert.equal(score[47].index,score[46].index);
   assert.deepEqual(score.slice(48,51).map(n=>n.attack),["breath","tenuto","tenuto"]);

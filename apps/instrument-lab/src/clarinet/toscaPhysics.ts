@@ -138,6 +138,6 @@ export async function laboratory(engineHash:string, load:Load, frames:number, re
   }
   // An explicit revisit retries a failed fetch. Never retry on every frame.
   function retryMap(){if(failure){failure="";latest="";}}
-  return {field,responseFor,geometry,retryMap};
+  return {wasm,field,responseFor,geometry,retryMap};
 }
 export type Lab=Awaited<ReturnType<typeof laboratory>>;

@@ -9,7 +9,8 @@
 <main>
 <header>
   <div><div class="eyebrow">Giacomo Puccini <i>✦</i> Tosca <i>·</i> Act III</div>
-    <h1>E lucevan le stelle</h1></div>
+    <h1>E lucevan le stelle</h1>
+    <a id="performLive" href="?play">Play the clarinet <span>Keyboard · mouse · touch</span></a></div>
   <div class="experiments">
   <button id="gold" aria-pressed="false" disabled aria-controls="alloy">
     <span class="seal" aria-hidden="true">14K</span>
@@ -19,6 +20,17 @@
   <button id="vent" aria-pressed="false" disabled><svg viewBox="0 0 48 48" fill="none" stroke="currentColor"><circle cx="24" cy="24" r="20"/><circle cx="24" cy="24" r="13"/><circle cx="24" cy="24" r="9" stroke-width="3"/><path d="M24 3v8M42 24h-5M6 24h5M24 45v-8"/></svg><span><small>Experiment  /  Register key</small><b>What if the vent stayed shut?</b></span><em>⇄</em></button>
   </div>
 </header>
+<section id="studio" hidden aria-label="Play live">
+ <div>
+  <div id="keybed" role="group" aria-label="Concert pitches"></div>
+  <p>Hold a key or slide across notes. Overlap two to slur. Try <strong>A H Q W R W Q H</strong> for the opening.</p>
+ </div>
+ <div class="breathPanel">
+  <div><b id="fingering">—</b><span id="liveStatus" role="status">Opening the instrument…</span></div>
+  <label>Breath <input type="range" min="2100" max="3000" step="25" value="2400" id="breath"><output id="breathValue">2.40 kPa</output></label>
+  <div><button id="retouch">Tongue · Space</button><span id="reedNow"></span></div>
+ </div>
+</section>
 <section class="player" aria-label="Listen to the performance">
  <div class="transport"><button id="play" aria-label="Play" disabled><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M6 3L21 12L6 21Z"/></svg></button>
   <button id="home" aria-label="Return to start"><svg viewBox="0 0 24 24"><path d="M4 5H6V19H4ZM19 4V20L7 12Z"/></svg></button>
@@ -119,7 +131,7 @@
 <p>In bar 1 the written A rises to E. A clarinet in A sounds a minor third below its part, so the listener hears F♯ and C♯. Compare the two play buttons in Resonance. With the vent sealed, the fingers lengthen the air column and the pitch actually falls. Open the vent and the third resonance takes over.</p>
 <p>The treble staff groups attacks by printed bar starting at rehearsal 11. Smaller heads are ornaments. The roll above carries the performed timing, including pauses.</p></div>
 <div><h3>Does the tip hit every cycle?</h3>
-<p>Choose High A in Reed microscope. The warm reed releases fourteen times in 90 ms. Choose Last touch and step forward once. The tip may clear while the facing still carries a load farther back. Compare First breath, where the tip stays clear, or try the full-thickness gold reed.</p>
+<p>Choose High A in Reed microscope. The warm reed releases 66 times in 90 ms. Choose Last touch and step forward once. The tip may clear while the facing still carries a load farther back. Compare First breath, where the tip stays clear, or try the full-thickness gold reed.</p>
 <p>Blue and orange on the blade show opposite signs of bending strain estimated from its curvature. The free edge has no curvature reading. The trace on the right follows jet flow against the difference in pressure over 7.5 ms. The gap is exaggerated fourfold relative to the thickness.</p></div>
 <div><h3>Can two waves be quieter than one?</h3>
 <p>In Wavefront, choose High A and freeze the wave. Move over the surface until the pressure from the bell has the opposite sign to the holes. The microphones add signed pressures. Switch the bell on and off to see where a crest meets a trough.</p>

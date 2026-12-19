@@ -1,4 +1,5 @@
 import "./tosca.css";
+import { keyboard, type Rehearsal } from "./toscaLive";
 import alloyUrl from "./wind-alloy.wasm?url";
 import { NODES, WIDTH, STRIDE, RATE, type Geometry } from "./engine";
 import { stage, type Surface } from "./toscaStage";
@@ -8,7 +9,8 @@ import { airway, contactHistory, gauges, history, pitch, plot, resonances, sound
 
 declare const __TOSCA__: {
   captures:number[];exposure:number;strip:number;
-  score:{frame:number;end:number;written:string;concert:string;attack:string}[];
+  rehearsal:Rehearsal;
+  score:{frame:number;end:number;written:string;concert:string;attack:string;index:number}[];
   frames:number;rate:number;width:number;interval:number;burst:number;starts:number[];takes:Data[];engineHash:string;alloyHash:string;page:number;openingFrames:number;
 };
 const {score,frames,rate,width,interval,burst,starts,takes,engineHash,alloyHash,page,openingFrames}=__TOSCA__;
@@ -19,6 +21,18 @@ const slow=get<HTMLButtonElement>("slow"), moment=get<HTMLSelectElement>("moment
 const hold=get<HTMLButtonElement>("hold"), experiment=get<HTMLButtonElement>("vent");
 const tell=(text:string)=>get("status").textContent=text;
 const frame=window.frameElement as HTMLIFrameElement|null;
+const query=new URLSearchParams(location.search),playingLive=query.has("play");
+let releaseKeys:(()=>void)|undefined,liveRow:Float32Array|undefined,blowing=false;
+const link=get<HTMLAnchorElement>("performLive");
+if(playingLive){
+  document.body.classList.add("playingLive");
+  get("studio").hidden=false;
+  link.textContent="← Back to the performance";
+  document.title="Play the clarinet · FrankenSim";
+  document.querySelector("h1")!.textContent="Play the clarinet";
+  document.querySelector(".eyebrow")!.textContent="Tosca  /  Live instrument";
+}
+link.href=(playingLive?"?":"?play")+(query.has("embed")?"&embed":"");
 const press=(b:HTMLElement,value:boolean)=>b.setAttribute("aria-pressed",String(value));
 const time=(seconds:number)=>Math.floor(seconds/60)+":"+String(Math.floor(seconds%60)).padStart(2,"0");
 const views=["body","keys","tip","section","flow","wave","response","spectrum","player","work"];
@@ -350,6 +364,7 @@ get("loop").onclick=()=>{
 };
 frame?.addEventListener("studio-pause",suspend);
 function suspend(){
+  releaseKeys?.();
   bench.suspend();
   pause();inspectSeek=false;
   if(frozen&&!held){held=true;hold.textContent="Resume";}
@@ -525,7 +540,7 @@ const chapters=[
   ["Waves meet in the air","A microphone receives each outlet after a different flight time. Isolate the holes, then the bell. Where the signs differ, adding the waves can make the sound weaker.",22.08,"Tap the relief to read pressure. Find cancellation freezes an opposing pair when present. The clarinet is lifted above its footprint. This plane excludes walls and limits frequency to 1.4 kHz. The map omits each source within 4 cm of its centre. Relief shows signed pressure, compressed above 80 mPa and limited to ±1.5 Pa. The sum below always uses both sources."],
   ["Why a twelfth?","A tube closed at one end favours odd multiples of its lowest pitch. At the leap, the vent drains the lowest mode near a pressure node of the third. Hear the same notes twice.",3.72,"Both play buttons use the warm original. Only the vent changes. The thicker curve follows the pad. The crosshair tracks the sounding note until you move it."],
   ["The second voice","Look for a low line and its multiples. Compare the high entrance with the same passage on a sealed instrument. Which lines move together?",42.52,"One second of the left or mono microphone. Time moves to the right. Frequency rises on a logarithmic axis. Tap a stripe, then Solo band to listen through a bandpass. Only your listening changes. Dotted guides mark multiples of the measured bore pitch."],
-  ["The player’s airway","A raised tongue helps the high G speak cleanly. Compare the narrow passage in Ee just before the note with the wider Aw shape as it sounds. Tap a section to measure its area and pressure.",46.45,"Ee and Aw have 44 sections. A crest uses a 40-section high tongue posture from an MRI study of saxophonists. During a 35 ms change the diagram shows the shape with more weight in the mouth pressure calculation. Colour and the white line show fluctuations up to ±600 Pa. The gold rule marks the reed. The lower traces span −3 to +5.5 kPa."],
+  ["The player’s airway","A raised tongue helps the high G speak cleanly. Compare the narrow passage in Ee just before the note with the wider Aw shape as it sounds. Tap a section to measure its area and pressure.",46.45,"Ee and Aw have 44 sections. Two high tongue postures come from a 40-section MRI study of saxophonists. Short tube names the measurement setup used for the lower A entries. During a 35 ms change the diagram shows the shape with more weight in the mouth pressure calculation. Colour and the white line show fluctuations up to ±600 Pa. The gold rule marks the reed. The lower traces span −3 to +5.5 kPa."],
   ["Where the breath goes","The bore gives energy back to the player during part of a cycle. Find a dip below zero, then try the longer average. Which way does energy flow over many cycles?",46.49,"Power is pressure times volume flow. Tap a trace to freeze it. The cursor marks the same instant in all four plots. Each step spans eight audio samples. Work adds up from the opening breath."],
 ] as const;
 
@@ -627,7 +642,7 @@ function updateTools(){
   }
   if(view==="section"){
     slider("Pressure tap",152,station,n=>station=n);
-    if(scene)option("Unroll 30 ms",waterfall(),()=>{
+    if(scene&&!playingLive)option("Unroll 30 ms",waterfall(),()=>{
       unroll=!waterfall();
       if(unroll&&!frozen)nearestSweep();
     });
@@ -684,6 +699,10 @@ function updateTools(){
     for(const [title,t] of [["Before G",46.45],["G attack",46.53],["A crest",22.35]] as const){
       button("tools",title,()=>{microscope(false);void move(t,false);});
     }
+  }
+  if(playingLive){
+    option("Annotations",labels,()=>labels=!labels);
+    configure();return;
   }
   if(view==="player"||view==="tip")button("tools",view==="tip"?"Inside the player":"Back to the reed",()=>select(view==="tip"?"player":"tip"));
   if(view==="tip"||view==="work")button("tools","Last touch · 48 kHz",()=>get("blade").click());
@@ -867,6 +886,10 @@ function timeline(f:number){
 
 let prior=-1,priorPlane=-1,scan="",curves:Float64Array[]|undefined;
 function paint(){
+  if(playingLive){
+    if(liveRow)void scene?.draw(liveRow,blowing).catch(noGraphics);
+    return;
+  }
   if(!readings)return;
   if(watchFrom>=0){
     const i=watchFrom+Math.floor((performance.now()-watchClock)*rate/(STRIDE*200000));
@@ -969,13 +992,14 @@ function noGraphics(e:unknown){
 async function open(){
   if(rate!==RATE||width!==WIDTH)throw Error("Unexpected probe layout");
   regular=laboratory(engineHash,load,frames,invalidate);
-  const first=readPage(0,"salon",0);
+  const first=playingLive?Promise.resolve(undefined):readPage(0,"salon",0);
   void first.catch(()=>{});
   const model=await modelFor(takes[0]!);
   profile=model.profile;lab=model.lab;
   select("body");
   const opening=stage(profile,wake,(kind,i)=>{
     manual();
+    if(playingLive && (kind==="tip"||kind==="history"))return;
     if(kind==="tip"){get("blade").click();return;}
     if(kind==="history"){
       phase.valueAsNumber=Math.floor(i/NODES);
@@ -994,6 +1018,29 @@ async function open(){
   const resize=new ResizeObserver(()=>{invalidate();});
   resize.observe(get("roll"));resize.observe(get("lab"));resize.observe(get("sensor0"));resize.observe(get("staff"));
   wake();
+  if(playingLive){
+    document.querySelectorAll<HTMLButtonElement>("[data-view]").forEach(b=>{
+      b.hidden=views.indexOf(b.dataset.view!)>=5;
+      b.disabled=b.hidden;
+    });
+    const api=new WebAssembly.Instance(lab.wasm,{}).exports as unknown as {
+      wind_init:(flags:number,distance:number)=>number;
+      wind_block:(pads:number,pressure:number,gap:number,tongue:number)=>number;
+      memory:WebAssembly.Memory;
+    };
+    // Show the unblown reed at rest before the first user gesture.
+    api.wind_init(takes[0]!.flags,.5);
+    liveRow=new Float32Array(api.memory.buffer,api.wind_block(0,0,.0004,0)+128*4,WIDTH).slice();
+    get("liveStatus").textContent="Hold any note to begin";
+    releaseKeys=keyboard(lab.wasm,takes[0]!.flags,score,__TOSCA__.rehearsal,()=>{
+      unlock();frame?.dispatchEvent(new Event("studio-play"));return ctx!;
+    },(row,on)=>{
+      blowing=on;liveRow=row;
+      get("reedNow").textContent="Reed gap "+Math.round(row[2]!*1e6)+" µm";
+      wake();
+    });
+    return;
+  }
   await first;
   // Do not block listening on shader compilation.
   await Promise.race([opening,new Promise(resolve=>setTimeout(resolve,200))]);
@@ -1004,6 +1051,7 @@ async function open(){
   void opening.then(()=>modelFor(takes[3]!)).catch(()=>{metal=undefined;});
 }
 void open().catch(e=>{
+  if(playingLive)get("liveStatus").textContent="Cannot load the wind model. "+String(e);
   tell("Unable to open the performance. "+String(e));
   button("status","Retry",()=>location.reload());
 });

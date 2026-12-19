@@ -4,7 +4,7 @@ import { build } from "vite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { score, warm, ambient, frames, rate, interval, starts, burst, width,
+import { score, support, seats, warm, ambient, frames, rate, interval, starts, burst, width,
   parentFor, engineHash, alloyHash, gold, solid, thin, hash, captures, exposure, strip } from "./tosca.mjs";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
@@ -194,12 +194,12 @@ async function publishLocal(warmDir,dryDir,outDir) {
   // The third complete performance has the same controls, with the
   // register vent mechanically sealed for the entire piece.
   const takes=[
-    take(warmDir,warm,false,"18180bfd6c860d793d5b4dd5a6df250870d165acfb674d516f8d5071bc5bc688","41eec285543de911dad531645d4914fafc4e4141c1b17be04b6ec85104cb2f5b"),
-    take(dryDir,ambient,false,"db34778a091e3f6c3dd7ece44b720dfa16ccb9c35f504c93205c0f5f6379eca1","d6f52f73adf24ae3e3448eb50cf6b7ced17a7e6440e643746b71523c87e9fac6"),
-    take(resolve(warmDir,"sealed"),warm,true,"56d3a1684502365616788adf94012d029ea20d94a8a83744629dcdef92870a43","d5d5d9e950509b37c4234fb8c354db5824cb1c46db5e5f4421f445ed881070d0"),
-    take(resolve(warmDir,"cell"),gold,false,"e72cbb40935a621e5763e2963b37c2ca7a6759992c6d62228fe2f88d3a58bb7a","c7a57496a00423dc11c5ba2cd3b3689323de131c4076adb94fae3dfc8a351cec"),
-    take(resolve(warmDir,"plate"),solid,false,"c98735c2dc07d190af54fefe35569d0115705f9d2b214e2eed84dd11ddea6999","0524783631fec3c57824621392ac66b1a5fdbfda181fee65ac2ccabfc191ec60"),
-    take(resolve(warmDir,"foil"),thin,false,"5abdd5aa91b276ef4e00c16556ba187680d80dfcdc28def6c8f86991fc02abcb","e40316b25677d8b99251086fd603b800eafaaa40451ea962bffda3ab281f18e9"),
+    take(warmDir,warm,false,"7225e0948407692caa54ef76152d62aab8c35b873c1b4702d634260ecf82753a","061bd36c86aa1028ba12aa60f25729be36db4bfb950d0a7102a0e2ee32b59d21"),
+    take(dryDir,ambient,false,"d4b413cd2a35c8f113cbb6285397ac17d0eac563c070b75d10f4f85f8fe29834","9612319b45df71d04fef12a56d50250611cd1953a2433f7e4bfe9a70b36e334e"),
+    take(resolve(warmDir,"sealed"),warm,true,"17bfb8d7c2b55c1c479c6a90926ac2fdceabfcca178b8d56c8c3dbcf7f55b557","491f366d7c76f1f9f422955de16abf4e66b75a74e348895b8e093aeab0635b47"),
+    take(resolve(warmDir,"cell"),gold,false,"7112a48378f2bfa73bb85d0bb8b156b826f520d4089e12c71b82405c29a8d899","e462b5421737181780d0148c1d69eabf15ffa07a8dfc5ebacd770ee2e11a4c40"),
+    take(resolve(warmDir,"plate"),solid,false,"bc331cde74fcbb0bae7b7feacff894a8eb26bf9395d1839bee656f0878f37cdc","6e20b9e7392350108fe75c15f26cbb78bb04bb6aec7b485b4448c0c70e4463f2"),
+    take(resolve(warmDir,"foil"),thin,false,"980acb7df33969904df21b7481773c7a6b4458088d8a244b0cdd362d5b78eacb","1c9b1e5ce10a91ec9db385caddb6e5221c8fc6fcc843518385b9b436e19db021"),
   ];
   if(!takes.slice(0,3).every(t=>t.files.layout===takes[0].files.layout)) throw Error("Geometry changed");
   // Leave the breaths blank instead of extending a score bar to the
@@ -212,7 +212,7 @@ async function publishLocal(warmDir,dryDir,outDir) {
       if(probes.readFloatLE(Math.floor(f/interval)*width*4)<1000){end=f;break;}
     return {...n,end};
   });
-  const config={engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes,captures,exposure,strip};
+  const config={rehearsal:{support,seats:Object.fromEntries(seats)},engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes,captures,exposure,strip};
   const result=await build({
     root,configFile:false,publicDir:false,base:"./",logLevel:"error",
     define:{__TOSCA__:JSON.stringify(config)},

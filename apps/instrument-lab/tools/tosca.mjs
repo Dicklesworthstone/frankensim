@@ -43,39 +43,39 @@ export const solid = warm + 2**30, thin = warm + 2**31, gold = warm + 3*2**30;
 // pressure knots express the singer's accents, preparation and withdrawals.
 // The tongue and pads have their own clocks below.
 const breath = [
-  [0,0],[1930,0],[2300,1640],[2480,1660],[2580,1720],[3030,1930],[3230,1810],
-  [3490,2150],[3810,2460],[4170,2050],[4450,1960],[4810,1840],[5250,1700],
+  [0,0],[2210,0],[2510,1640],[2580,1770],[3030,1930],[3230,1810],
+  [3490,2150],[3810,2460],[4170,2050],[4450,1960],[4810,1840],[5160,1630],[5380,1700],
   [5630,2450],[5960,2580],[6250,2160],[6540,2920],[6800,2370],[7040,2860],
   [7310,2140],[7480,1910],[7900,1720],[8230,2240],[8730,2650],
   [9470,2080],[9940,1900],[10430,1740],[10770,1820],[11100,1780],[11500,1960],
-  [12080,2380],[12600,2180],[13540,1700],[13790,1960],[14440,2420],[15170,2700],
+  [12080,2380],[12600,2180],[13350,1910],[13570,1740],[13790,2260],[14440,2420],[15170,2700],
   [15850,2260],[16700,1920],[17260,1770],[17480,0],[17600,0],[17950,1880],
-  [18170,2140],[18400,2180],[19000,2730],[19385,2470],[19530,0],
+  [18170,2140],[18370,2130],[18450,2270],[19000,2730],[19385,2470],[19530,0],
   [19750,2200],[20070,2630],[20300,2300],[20600,2740],[20970,2370],
   [21250,3120],[21500,2790],[21960,3020],[22210,3590],[22580,3480],[22990,3080],[23250,2810],
   [23710,3110],[24220,2780],[25050,2220],[25590,2410],[26200,1940],
-  [26600,2210],[27350,1890],[27740,1740],[28100,2040],[28550,1850],[29200,1780],[29780,1690],[30120,0],
+  [26600,2470],[27350,2270],[27740,2060],[28100,2370],[28550,2230],[29200,2110],[30010,1910],[30380,0],
   [30900,0],[31300,1780],[31660,2140],[31900,1950],[32220,2650],[32500,2180],
   [32750,2170],[33250,1720],[33600,2570],[34020,2360],[34320,3050],
   [34740,2750],[35100,2210],[35450,2020],[35850,2280],[36550,2550],[37430,1960],[38100,1730],[38440,2030],
-  [38900,2210],[39500,2600],[40600,2120],[40940,2450],[41450,2770],
+  [38900,2210],[39500,2600],[40600,2280],[40940,2600],[41450,2770],
   [42000,2270],[42430,2040],
   // Sustain the written tie into bar 9. Take air only after the
   // second swell, then play the three stentate notes in one breath.
-  [42750,3290],[43230,3510],[43560,3350],[43900,2450],[44680,2060],[45350,2260],
+  [42750,3290],[43230,3510],[43560,3350],[43900,3120],[44680,2920],[45350,3300],
   [45780,3480],[45930,2280],[46060,0],[46310,0],[46500,2400],
   [46640,3550],[46980,3240],[47140,3500],[47530,3100],
-  [47840,3450],[48150,3710],[48500,3180],
-  [49100,2650],[49520,2840],[50000,2180],[50370,2490],[51200,2010],[52060,1900],
-  [52900,1780],[53350,1710],[53840,0],[54460,0],[54850,1960],[55080,2490],[55490,2070],
+  [47840,3450],[48150,3710],[48330,2820],[48500,2660],
+  [49100,2650],[49520,2840],[50000,2180],[50370,2710],[51200,2390],[52060,2250],
+  [52900,2130],[53500,1960],[53840,1810],[54100,0],[54460,0],[54850,1960],[55080,2490],[55490,2070],
   [55780,2640],[56090,2210],[56450,2740],[56710,1940],[57000,2510],[57340,2480],
   [57760,2130],[58170,2040],[58580,1880],[58950,2080],[59660,2450],[59950,2710],
-  [60500,2320],[61300,1900],[62000,1720],[62450,0],[62950,0],[63300,2010],[63560,2410],
+  [60500,2320],[61300,2160],[62000,1910],[62470,1730],[62750,0],[62950,0],[63300,2240],[63560,2410],
   [64100,2630],[64600,2770],[65150,3110],[65500,2670],[65950,3340],
-  [66290,3620],[66800,3440],[67280,3310],[67560,3500],[68170,2860],[68640,2550],[68800,2410],[69050,2200],[69330,2140],
+  [66290,3620],[66800,3440],[67280,3310],[67560,3500],[68170,2860],[68640,2600],[68745,2780],[68850,2340],[69050,2200],[69330,2140],
   [69800,2070],[70270,2660],[71300,2280],[72000,2240],[72650,2410],
   [73520,2110],[74200,1740],[74540,1760],[74830,1710],[75060,1840],[75550,1930],
-  [76050,1890],[76600,1810],[77400,1700],[77800,1640],[78600,1100],[79200,0],[82400,0],
+  [76050,1890],[76600,1810],[77400,1700],[77980,1645],[78350,800],[78700,0],[82400,0],
 ];
 // Keep small, fast fluctuations from real blowing at their recorded
 // cadence. Exclude attacks and releases. Never wrap a gesture in a note.
@@ -158,8 +158,8 @@ function inflection(ms){
 // quiet releases and the changing response around mezzo forte. Smooth
 // across neighbouring settings and leave room for the player's motion.
 // These are player inputs, shared by all the counterfactual instruments.
-const support = [1650,1850,2050,2300,2600,3000,3250];
-const seats = new Map(Object.entries({
+export const support = [1650,1850,2050,2300,2600,3000,3250];
+export const seats = new Map(Object.entries({
   "F#4":[475,450,435,405,400,400,400],
   G4:   [475,460,445,420,410,410,410],
   A4:   [420,430,440,450,450,450,450],
@@ -205,11 +205,13 @@ function opening(ms,notes) {
   const p=pressure(ms), engaged=Math.min(1,p/1500);
   const relief=Math.max(0,p-2500)/12.4;
   // The longer posture already carries part of the yielding movement.
-  // Keep a quarter of the expressive excursion around one 25 µm step.
-  const gesture=load+relief+arc+inflection(ms);
+  // Keep a quarter of the excursion about one 25 µm step, with
+  // additional jaw motion on the long undulating notes.
+  const lean=inflection(ms);
+  const gesture=load+relief+arc+lean;
   // Resist the pressure-induced opening under a lifted tongue.
   // Prepare the lip over two control intervals either side.
-  let jaw=posture(notes,ms,p)+.25*(gesture-25);
+  let jaw=posture(notes,ms,p)+.25*(gesture-25)+.35*lean;
   for(const [start,end] of lift){
     const u=Math.min(1,(ms-start+50)/50,(end+50-ms)/50);
     if(u>0)jaw+=(400-jaw)*(.5-.5*Math.cos(Math.PI*u));
@@ -242,7 +244,7 @@ export function controls(notes, release) {
       // for 50 ms against Ee before the 35 ms transition back to Aw.
       // The wind engine carries both duct states through the transition.
       if(breathStart)events.push({at:frame-duration*48,tract:ee},{at:frame-40*48,tract:aw});
-      const force=breathStart ? .014 : onset ? .2 : strong ? .008 : same ? .004 : .006;
+      const force=breathStart ? .014 : onset ? .2 : strong ? .003 : same ? (frame/48===43600 ? .007 : .011) : .004;
       // Model a passing tongue contact over the gesture,
       // with only a brief maximum. Preparation seats the tongue fully.
       if(strong){
@@ -263,6 +265,15 @@ export function controls(notes, release) {
   for(const [start,end,tract] of lift){
     events.push({at:start*48,tract},{at:end*48,tract:aw});
   }
+  // Prepare the long tube with a high tongue (participant
+  // A, short tube). The three entries to concert A4 have very
+  // different histories but the same target fingering.
+  for(const ms of [18400,63300,68760]){
+    events.push({at:(ms-(ms===18400?120:140))*48,tract:2064},{at:(ms+120)*48,tract:aw});
+  }
+  // On the descent let the right fingers lead the little finger
+  // by 11 ms. Split the span at both key commands.
+  events.push({at:68744*48});
   const period = rate/40;
   for (let at = 0; at < frames; at += period) events.push({at});
   const keys = events.sort((a,b) => a.at-b.at);
@@ -273,7 +284,7 @@ export function controls(notes, release) {
     tongue = e.tongue ?? tongue;
     const ms = Math.floor(e.at/period)*25;
     const p=pressure(ms), q=pressure(ms+25);
-    return { at:e.at, index, tongue, tract, p, q, a:opening(ms,notes), b:opening(ms+25,notes) };
+    return { at:e.at, index, close:e.at>=68744*48 && e.at<68755*48 ? 0b10010100 : 0, tongue, tract, p, q, a:opening(ms,notes), b:opening(ms+25,notes) };
   });
 }
 
@@ -339,7 +350,7 @@ export function solve({flags=warm, sealed=false, length=frames, notes=score, all
         if(!api.wind_stand(...stand(k-1),...stand(k),...stand(k+1),...stand(k+2),0))
           throw Error("Invalid stand trajectory at "+frame);
       }
-      pos = api.wind_span(sample?0:start,sample?1:end,pads[index],tongue,frame%period,period,p,q,a,b);
+      pos = api.wind_span(sample?0:start,sample?1:end,pads[index]&~events[j].close,tongue,frame%period,period,p,q,a,b);
       if (!pos) throw Error("Wind span refused at " + frame);
       // The engine probes slot zero on every span. Move only the
       // destination, never the absolute gesture, key or receiver clock.
@@ -368,7 +379,7 @@ export const signature = parentFor(warm);
 
 // Freeze the flexing blade on either side of a stroke, including the
 // approach to a repeat. Preserve the original 6 kHz wave sweeps as well.
-export const captures=[2300,2670,3320,22080,27900,46500,47050,58000,66500,76000].map(ms=>(ms-45)*48);
+export const captures=[2510,2670,3320,22080,27900,46500,47050,58000,66500,76000].map(ms=>(ms-45)*48);
 export const exposure=90*48, strip=13+1+68;
 
 function audition(dir, flags, sealed) {
