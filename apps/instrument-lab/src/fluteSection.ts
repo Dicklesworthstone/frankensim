@@ -234,25 +234,30 @@ export function pressureRelief(field:Radiation){
   geometry.boundingSphere=new T.Sphere(new T.Vector3(.23,-.24,-.84),2.2);
   const heights=new Float32Array(p.count);
   function update(f:Radiation){
-    for(let i=0;i<heights.length;i++){
-      const pressure=f.values[i]!,valid=Number.isFinite(pressure);
-      const u=valid?Math.min(1,Math.abs(pressure)/.6):0;
-      const sign=pressure<0?-1:1;
-      heights[i]=-.25+.22*sign*Math.sqrt(u);
-      p.setY(i,heights[i]!);
-      if(!valid){color.setXYZ(i,.032,.039,.044);continue;}
-      const v=Math.sqrt(u);
-      const rule=(i%w%12===0||Math.floor(i/w)%12===0)?.036:0;
-      color.setXYZ(i,rule+.005+v*(sign<0?.015:1.18),rule+.019+v*.36,rule+.042+v*(sign<0?.9:.01));
+    for(let y=0,i=0;y<h;y++){
+      const ruled=y%12===0;
+      for(let x=0;x<w;x++,i++){
+        const pressure=f.values[i]!,valid=Number.isFinite(pressure);
+        const u=valid?Math.min(1,Math.abs(pressure)/.6):0;
+        const sign=pressure<0?-1:1;
+        heights[i]=-.25+.22*sign*Math.sqrt(u);
+        p.setY(i,heights[i]!);
+        if(!valid){color.setXYZ(i,.032,.039,.044);continue;}
+        const v=Math.sqrt(u);
+        const rule=(ruled||x%12===0)?.036:0;
+        color.setXYZ(i,rule+.005+v*(sign<0?.015:1.18),rule+.019+v*.36,rule+.042+v*(sign<0?.9:.01));
+      }
     }
     // Grid gradients give the normal directly; no triangle adjacency walk.
-    for(let i=0;i<heights.length;i++){
-      const x=i%w,lo=x?i-1:i,hi=x===w-1?i:i+1;
-      const a=i<w?i:i-w,b=i>=w*(h-1)?i:i+w;
-      const nx=(heights[lo]!-heights[hi]!)/((hi-lo)*dx);
-      const nz=(heights[a]!-heights[b]!)*w/((b-a)*dx);
-      const inv=1/Math.sqrt(1+nx*nx+nz*nz);
-      normal.setXYZ(i,nx*inv,inv,nz*inv);
+    for(let y=0,i=0;y<h;y++){
+      const up=y?w:0,down=y===h-1?0:w,dz=(up+down)*dx;
+      for(let x=0;x<w;x++,i++){
+        const lo=x?i-1:i,hi=x===w-1?i:i+1;
+        const nx=(heights[lo]!-heights[hi]!)/((hi-lo)*dx);
+        const nz=(heights[i-up]!-heights[i+down]!)*w/dz;
+        const inv=1/Math.sqrt(1+nx*nx+nz*nz);
+        normal.setXYZ(i,nx*inv,inv,nz*inv);
+      }
     }
     p.needsUpdate=normal.needsUpdate=color.needsUpdate=true;
   }
