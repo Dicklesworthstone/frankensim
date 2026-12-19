@@ -1821,6 +1821,12 @@ pub fn subtract_convex_polyhedron(
     )?;
 
     cancel_opposite_duplicate_triangles(&mut outside_triangles, &mut outside_source_face);
+    eliminate_collinear_triangles(
+        &outside_positions,
+        &mut outside_triangles,
+        &mut outside_source_face,
+        cx,
+    )?;
     unfold_coplanar_folded_slivers_3d(
         &outside_positions,
         &mut outside_triangles,
@@ -1840,6 +1846,12 @@ pub fn subtract_convex_polyhedron(
         .collect();
 
     let inside_opt = if inside.signed_volume() > vol_eps {
+        eliminate_collinear_triangles(
+            &inside.positions,
+            &mut inside.triangles,
+            &mut inside.source_face,
+            cx,
+        )?;
         Some(inside)
     } else {
         None
@@ -1885,6 +1897,190 @@ fn cancel_opposite_duplicate_triangles(
     }
     *triangles = next_tris;
     *source_face = next_sf;
+}
+
+/// Eliminate zero-area collinear needle/cap triangles (`h <= 1e-10 * l_max`)
+/// from a closed oriented manifold triangle mesh via boundary-preserving
+/// longest-edge twin splits:
+/// `{T0 = [u, v, m], T_twin = [v, u, w]} -> {[v, m, w], [m, u, w]}`.
+///
+/// Preserves exact half-edge closure (`∂₂M = 0`), volume, and surface area
+/// while preventing 1-ULP collinear triangles from producing inverted `-n`
+/// folded-flat normal pairs during downstream self-intersection verification.
+fn eliminate_collinear_triangles(
+    positions: &[Point3],
+    triangles: &mut Vec<[u32; 3]>,
+    source_face: &mut Vec<Option<u32>>,
+    cx: &Cx<'_>,
+) -> Result<(), VoronoiCutError> {
+    let n = triangles.len();
+    if n < 2 {
+        return Ok(());
+    }
+    let mut alive = vec![true; n];
+    let mut he: BTreeMap<(u32, u32), Option<(usize, u32)>> = BTreeMap::new();
+    for (idx, &[a, b, c]) in triangles.iter().enumerate() {
+        for (u, v, m) in [(a, b, c), (b, c, a), (c, a, b)] {
+            he.entry((u, v))
+                .and_modify(|slot| *slot = None)
+                .or_insert(Some((idx, m)));
+        }
+    }
+
+    let is_collinear_longest = |tri: [u32; 3]| -> Option<(u32, u32, u32, f64)> {
+        let [a, b, c] = tri;
+        if a == b || b == c || c == a {
+            return None;
+        }
+        let pa = positions[a as usize];
+        let pb = positions[b as usize];
+        let pc = positions[c as usize];
+        let d_ab = dist_sq(pa, pb);
+        let d_bc = dist_sq(pb, pc);
+        let d_ca = dist_sq(pc, pa);
+        let (lmax2, u, v, m) = if d_ab >= d_bc && d_ab >= d_ca {
+            (d_ab, a, b, c)
+        } else if d_bc >= d_ca {
+            (d_bc, b, c, a)
+        } else {
+            (d_ca, c, a, b)
+        };
+        if lmax2 <= 0.0 {
+            return None;
+        }
+        let lmax = det_sqrt(lmax2);
+        let pu = positions[u as usize];
+        let pv = positions[v as usize];
+        let pm = positions[m as usize];
+        let uv = pv.delta_from(pu);
+        let um = pm.delta_from(pu);
+        let area2 = det_sqrt(cross(uv, um).dot(cross(uv, um)));
+        let h = area2 / lmax;
+        if h <= 1.0e-10 * lmax {
+            let par = um.dot(uv) / lmax2;
+            if (0.0..=1.0).contains(&par) {
+                return Some((u, v, m, lmax2));
+            }
+        }
+        None
+    };
+
+    let mut queue: Vec<usize> = Vec::new();
+    for idx in 0..n {
+        if is_collinear_longest(triangles[idx]).is_some() {
+            queue.push(idx);
+        }
+    }
+
+    let max_ops = n.saturating_mul(8).max(256);
+    let mut ops = 0usize;
+    let mut any_removed = false;
+
+    while let Some(idx) = queue.pop() {
+        if ops >= max_ops {
+            break;
+        }
+        if ops.trailing_zeros() >= 8 {
+            check_cx(cx)?;
+        }
+        if !alive[idx] {
+            continue;
+        }
+        let Some((u, v, m, lmax2)) = is_collinear_longest(triangles[idx]) else {
+            continue;
+        };
+        // Require unique manifold ownership on both `(u, v)` and `(v, u)`.
+        let Some(Some((ti_check, m_check))) = he.get(&(u, v)).copied() else {
+            continue;
+        };
+        if ti_check != idx || m_check != m {
+            continue;
+        }
+        let Some(Some((tj, w))) = he.get(&(v, u)).copied() else {
+            continue;
+        };
+        if tj == idx || !alive[tj] {
+            continue;
+        }
+
+        // Verify all outer half-edges of both triangles have unique manifold ownership.
+        if !matches!(he.get(&(v, m)), Some(Some((t, _))) if *t == idx)
+            || !matches!(he.get(&(m, u)), Some(Some((t, _))) if *t == idx)
+            || !matches!(he.get(&(u, w)), Some(Some((t, _))) if *t == tj)
+            || !matches!(he.get(&(w, v)), Some(Some((t, _))) if *t == tj)
+        {
+            continue;
+        }
+
+        if w == m {
+            // Exact opposite-orientation duplicate pair `[u, v, m]` + `[v, u, m]`: remove both.
+            for (e0, e1) in [(u, v), (v, m), (m, u), (v, u), (u, m), (m, v)] {
+                he.remove(&(e0, e1));
+            }
+            alive[idx] = false;
+            alive[tj] = false;
+            any_removed = true;
+            ops += 1;
+            continue;
+        }
+
+        if w == u || w == v {
+            continue;
+        }
+        // Prevent ping-pong if `w` is also collinear and neither child shrinks `lmax`.
+        let new_max2 = dist_sq(positions[v as usize], positions[m as usize])
+            .max(dist_sq(positions[m as usize], positions[w as usize]))
+            .max(dist_sq(positions[w as usize], positions[v as usize]))
+            .max(dist_sq(positions[m as usize], positions[u as usize]))
+            .max(dist_sq(positions[u as usize], positions[w as usize]));
+        let twin_also_collinear = is_collinear_longest(triangles[tj]).is_some();
+        if twin_also_collinear && new_max2 >= lmax2 * (1.0 - 1.0e-12) {
+            continue;
+        }
+
+        // Verify neither target edge `(m, w)` / `(w, m)` already collides in `he`.
+        if he.contains_key(&(m, w)) || he.contains_key(&(w, m)) {
+            continue;
+        }
+
+        // Perform exact boundary-preserving longest-edge split:
+        // `{T0 = [u, v, m], T_twin = [v, u, w]} -> {[v, m, w], [m, u, w]}`.
+        let sf_twin = source_face[tj];
+        he.remove(&(u, v));
+        he.remove(&(v, u));
+        he.insert((v, m), Some((tj, w)));
+        he.insert((m, w), Some((tj, v)));
+        he.insert((w, v), Some((tj, m)));
+        he.insert((m, u), Some((idx, w)));
+        he.insert((u, w), Some((idx, m)));
+        he.insert((w, m), Some((idx, u)));
+
+        triangles[tj] = [v, m, w];
+        triangles[idx] = [m, u, w];
+        source_face[idx] = sf_twin;
+        ops += 1;
+
+        if is_collinear_longest(triangles[tj]).is_some() {
+            queue.push(tj);
+        }
+        if is_collinear_longest(triangles[idx]).is_some() {
+            queue.push(idx);
+        }
+    }
+
+    if any_removed {
+        let mut next_tris = Vec::with_capacity(n);
+        let mut next_sf = Vec::with_capacity(n);
+        for i in 0..n {
+            if alive[i] {
+                next_tris.push(triangles[i]);
+                next_sf.push(source_face[i]);
+            }
+        }
+        *triangles = next_tris;
+        *source_face = next_sf;
+    }
+    Ok(())
 }
 
 fn unfold_coplanar_folded_slivers_3d(
