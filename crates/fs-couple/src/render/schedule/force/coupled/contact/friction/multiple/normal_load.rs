@@ -105,6 +105,42 @@ impl MultiFrictionModalSystem {
         }
         Ok(drive)
     }
+
+    /// Exact discrete-step displacement compliance `C_ij = b_i^T response(b_j)` [m/N]
+    /// of the retained coupled modal network for arbitrary normal attachment columns.
+    pub(crate) fn normal_step_compliance_matrix(
+        &self,
+        columns: &[Vec<f64>],
+        gate: &CancelGate,
+    ) -> Result<Vec<f64>, ModalFrictionError> {
+        poll(Some(gate))?;
+        let k = columns.len();
+        if k == 0 {
+            return Err(invalid("normal compliance matrix requires at least one contact column").into());
+        }
+        let n = self.mode_count();
+        for col in columns {
+            if col.len() != n || col.iter().any(|v| !v.is_finite()) {
+                return Err(invalid("normal compliance column must be finite and match network modes").into());
+            }
+        }
+        let mut compliance = vec![0.0; k * k];
+        for j in 0..k {
+            let response = network_response(&self.core.network, &columns[j], gate)?;
+            for i in 0..k {
+                poll(Some(gate))?;
+                compliance[i * k + j] = dot(&columns[i], &response)?;
+            }
+        }
+        for i in 0..k {
+            for j in (i + 1)..k {
+                let sym = 0.5 * (compliance[i * k + j] + compliance[j * k + i]);
+                compliance[i * k + j] = sym;
+                compliance[j * k + i] = sym;
+            }
+        }
+        Ok(compliance)
+    }
 }
 
 #[cfg(test)]

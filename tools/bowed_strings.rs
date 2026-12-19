@@ -9,7 +9,7 @@ double-rate = []
 //! Cargo script, std only. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
 mod moving_span;
-use moving_span::{Contact, MovingSpan};
+use moving_span::{Contact, MovingSpan, SharedFollower};
 use std::{
     env,
     f64::consts::PI,
@@ -1641,6 +1641,19 @@ fn play(
 ) -> io::Result<(f64, f64)> {
     let split =
         strings[4].independent.is_some() || shared.as_ref().is_some_and(|b| b.far.is_some());
+    // When running without a shared modal span or per-wire flexure, use ONE
+    // shared translational+rotational inertial follower across all four strings
+    // so overlapping crossings never duplicate body momentum.
+    let mut shared_follower = if shared.is_none()
+        && strings[4].flexure.is_none()
+        && strings[4].independent.is_none()
+    {
+        let mass = 2. * strings[4].hair_density * strings[4].hair_length / 3.;
+        let inertia = mass * strings[4].hair_length * strings[4].hair_length / 12.;
+        Some(SharedFollower::new(mass, inertia, [0.024, 0.008, -0.008, -0.024]))
+    } else {
+        None
+    };
     let mut grips: [Grip; 4] = Default::default();
     let mut lock = 1_f64;
     let mut unloading = [0_u32; 4];
@@ -1675,7 +1688,29 @@ fn play(
             });
             let reactions = match shared.as_deref_mut() {
                 Some(bow) => bow.press(&mut strings[4..], controls, position),
-                None => std::array::from_fn(|k| strings[4 + k].press(controls[k], position)),
+                None => {
+                    if let Some(follower) = shared_follower.as_mut() {
+                        let waves = std::array::from_fn::<_, 4, _>(|k| {
+                            strings[4 + k].outside(controls[k][0], controls[k][1])
+                        });
+                        let ports = std::array::from_fn::<_, 4, _>(|k| {
+                            strings[4 + k].contact(waves[k], position, controls[k][3])
+                        });
+                        let normals = follower.advance(
+                            1. / RATE,
+                            ports.map(|p| p.drive),
+                            ports.map(|p| p.free),
+                            ports.map(|p| p.mobility),
+                        );
+                        let loads = normals.map(ribbon_load);
+                        for k in 0..4 {
+                            strings[4 + k].scatter(waves[k], loads[k]);
+                        }
+                        loads
+                    } else {
+                        std::array::from_fn(|k| strings[4 + k].press(controls[k], position))
+                    }
+                }
             };
             // Sample the solved reactions on the display clock, including
             // any string still bearing after its hand drive reached zero.

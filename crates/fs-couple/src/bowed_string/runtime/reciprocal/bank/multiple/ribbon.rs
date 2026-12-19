@@ -62,6 +62,26 @@ impl MaterialFiberRibbon {
             shapes: self.normal_shapes.clone(),
         }).collect()
     }
+    /// Normal map for `MaterialStringStop::body` on ONE ribbon `cell` at an
+    /// arbitrary interior `station_fraction` in `(0, 1)`. Several stops on
+    /// different strings can attach to distinct stations of the SAME strip cell.
+    pub fn normal_stop_receiver_at(
+        &self,
+        cell: usize,
+        station_fraction: f64,
+    ) -> Result<ModalAttachment, ReciprocalStringError> {
+        if cell >= self.model.resolution().cells {
+            return Err(invalid("fiber cell index exceeds retained ribbon resolution"));
+        }
+        let shapes = self
+            .model
+            .displacement_map(station_fraction, FiberDirection::Normal)
+            .map_err(fiber_memory_error)?;
+        Ok(ModalAttachment {
+            component: self.component_start + cell - self.string_count,
+            shapes,
+        })
+    }
 }
 
 /// Frozen uniform line load and its actual spatial contact quadrature.

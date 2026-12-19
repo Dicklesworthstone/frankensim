@@ -46,6 +46,8 @@ mod material_string_torsion;
 mod material_valve_assembly;
 #[path = "../membrane_impact.rs"]
 mod membrane_impact;
+#[path = "../multi_support_strip.rs"]
+mod multi_support_strip;
 #[path = "../music_render_ensemble.rs"]
 mod music_render_ensemble;
 #[path = "../music_render_friction.rs"]

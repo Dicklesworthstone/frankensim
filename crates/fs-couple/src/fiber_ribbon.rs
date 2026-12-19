@@ -37,6 +37,8 @@ use fs_math::{c64::C64, det};
 pub mod strain;
 /// Source-bound hereditary Young response in both retained fiber directions.
 pub mod relaxation;
+/// Joint compliance and unilateral balance for one strip bridging multiple moving supports.
+pub mod multi_support;
 
 /// Dimensions and fixed pre-tension of the original physical fiber bundle.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -276,6 +278,61 @@ impl TensionedFiberRibbon {
             participation[start + mode - 1] = 2.0 * scale / (mode as f64 * core::f64::consts::PI);
         }
         participation
+    }
+    /// Mass-weighted lever-arm projection of rigid support rotation about the
+    /// strip midpoint `x = L/2`, in this cell's mass-normalized basis:
+    /// `Lambda_n = integral(mu (x - L/2) phi_n(x) dx) = -L sqrt(2 m_cell) / (n pi)`
+    /// for even modes `n = 2, 4, ...`, and zero for odd modes.
+    pub fn rotation_participation(&self, direction: FiberDirection) -> Vec<f64> {
+        let sqrt_2m = (2.0 * self.cell_line_density_kg_m * self.geometry.length_m).sqrt();
+        let mut participation = vec![0.0; self.cell.modes().len()];
+        let (start, count) = match direction {
+            FiberDirection::Axial => (0, self.resolution.axial_modes),
+            FiberDirection::Normal => (self.resolution.axial_modes, self.resolution.transverse_modes),
+        };
+        for mode in (2..=count).step_by(2) {
+            participation[start + mode - 1] =
+                -self.geometry.length_m * sqrt_2m / (mode as f64 * core::f64::consts::PI);
+        }
+        participation
+    }
+    /// Exact continuum rotary inertia `M L^2 / 12` of the whole fiber bundle about its midpoint [kg m^2].
+    pub fn rotary_inertia_kg_m2(&self) -> f64 {
+        self.mass_kg() * self.geometry.length_m * self.geometry.length_m / 12.0
+    }
+    /// Whole-strip static elastic compliance matrix `C_ij = sum_n phi_n(s_i) phi_n(s_j) / omega_n^2`
+    /// [m/N] across `station_fractions`, independent of numerical width quadrature cells.
+    pub fn static_compliance_matrix(
+        &self,
+        station_fractions: &[f64],
+        direction: FiberDirection,
+    ) -> Result<Vec<f64>, FiberRibbonError> {
+        let strip = multi_support::MultiSupportStrip::from_ribbon(
+            self,
+            direction,
+            multi_support::StripCarrierInertia::pinned(),
+            station_fractions.len().max(1),
+        )?;
+        Ok(strip.joint_compliance(station_fractions)?.static_elastic_m_n)
+    }
+    /// Joint compliance and dynamic velocity-mobility map of this single tensioned
+    /// strip at `station_fractions`, including prestress, bending stiffness,
+    /// viscous loss, and shared translational + rotational carrier balance.
+    pub fn joint_compliance(
+        &self,
+        station_fractions: &[f64],
+        direction: FiberDirection,
+        carrier: multi_support::StripCarrierInertia,
+        dt_s: f64,
+    ) -> Result<multi_support::JointContactCompliance, FiberRibbonError> {
+        let strip = multi_support::MultiSupportStrip::from_ribbon_step(
+            self,
+            direction,
+            carrier,
+            station_fractions.len().max(1),
+            dt_s,
+        )?;
+        strip.joint_compliance(station_fractions)
     }
     /// Material-point displacement/force row at a fixed interior fiber station.
     /// Both directions refer to this SAME component: axial modes precede normal.
