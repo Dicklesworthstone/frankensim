@@ -1153,6 +1153,10 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         keyboardDirty = true;
         key.visible = lit;
         if (lit) key.material.emissive.setHex(wires[i * ranks]!.key >= 60 ? 0xff871e : 0x0ec6ac);
+        else {
+          key.rotation.x = 0;
+          key.updateMatrix();
+        }
       }
       if (!lit) continue;
       key.rotation.x = Math.atan2((card.travel_m * read(i * ranks)) / 255, pivot + wires[i * ranks]!.pluck);
@@ -1163,8 +1167,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       for (const key of keys) {
         if (key.visible) continue;
         const bank: T.InstancedMesh = key.userData.bank;
-        key.rotation.x = 0;
-        key.updateMatrix();
+        // Each resting key already has its matrix from construction or its last release.
         bank.setMatrixAt(bank.count++, key.matrix);
       }
       for (const bank of resting) {
