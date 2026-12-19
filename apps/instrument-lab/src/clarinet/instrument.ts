@@ -216,13 +216,28 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
   const base=reed.getAttribute("position") as T.BufferAttribute;
   const reference=new Float32Array(base.array);
   const index=reed.getIndex()!.array, normal=reed.getAttribute("normal");
+  // Bend moves slices 0–67, so normals can change through slice 68.
+  // Keep every incident triangle in loft order, including the tip cap.
+  const flexVertices=69*34, flexIndex=index.slice();
+  let flexCount=0, heelDirty=true;
+  for(let i=0;i<index.length;i+=3) {
+    const a=index[i]!, b=index[i+1]!, c=index[i+2]!;
+    if(a<flexVertices || b<flexVertices || c<flexVertices) {
+      flexIndex[flexCount++]=a; flexIndex[flexCount++]=b; flexIndex[flexCount++]=c;
+    }
+  }
+  // Faces crossing 68–69 may write one extra ring. Discard that ring
+  // so the complete normals from the last full update stay intact.
+  const scratch=new Float32Array(3*(flexVertices+34));
+  const flexNormals=scratch.subarray(0,3*flexVertices);
   // The reed loft has packed Float32 triples and three distinct indices per
   // face. Keep Three's winding and round each face addition back to Float32.
   function updateReedNormals() {
-    const p=base.array, n=normal.array;
+    const p=base.array, n=heelDirty?normal.array:scratch;
+    const faces=heelDirty?index:flexIndex, count=heelDirty?index.length:flexCount;
     n.fill(0);
-    for(let i=0;i<index.length;i+=3) {
-      const a=3*index[i]!, b=3*index[i+1]!, c=3*index[i+2]!;
+    for(let i=0;i<count;i+=3) {
+      const a=3*faces[i]!, b=3*faces[i+1]!, c=3*faces[i+2]!;
       const bx=p[b]!, by=p[b+1]!, bz=p[b+2]!;
       const cx=p[c]!-bx, cy=p[c+1]!-by, cz=p[c+2]!-bz;
       const ax=p[a]!-bx, ay=p[a+1]!-by, az=p[a+2]!-bz;
@@ -231,11 +246,14 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
       n[b]!+=x; n[b+1]!+=y; n[b+2]!+=z;
       n[c]!+=x; n[c+1]!+=y; n[c+2]!+=z;
     }
-    for(let i=0;i<n.length;i+=3) {
+    const end=heelDirty?n.length:flexNormals.length;
+    for(let i=0;i<end;i+=3) {
       const x=n[i]!, y=n[i+1]!, z=n[i+2]!;
       const inv=1/(Math.sqrt(x*x+y*y+z*z)||1);
       n[i]=x*inv; n[i+1]=y*inv; n[i+2]=z*inv;
     }
+    if(!heelDirty)normal.array.set(flexNormals);
+    heelDirty=false;
     normal.needsUpdate=true;
   }
   // Same facing, different blade section. Rebuild the back of the reed
@@ -246,6 +264,7 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
       reference[3*k+1]=-8.3+1000*(q.lay-q.thickness[Math.abs(25-j)]!);
       base.setY(k,reference[3*k+1]!);
     }
+    heelDirty=true;
     base.needsUpdate=true;
   }
   function bend(s:Float32Array,p:Geometry,magnification:number) {
