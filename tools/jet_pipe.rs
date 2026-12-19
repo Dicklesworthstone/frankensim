@@ -32,6 +32,62 @@ use transfer::{AuvrayJet, AuvraySpec};
 const RATE: usize = 48000;
 const HISTORY: usize = 4096;
 
+// Characteristics on a moving span. In the coordinate s = x / W assume
+// the mean stretch of the jet follows the lips. Then ds/dt = gamma U/W.
+// Retard by travelled distance, never (current length / current speed)
+// ticks into the past. In particular a slowing jet cannot replay a tongue
+// attack backwards. Keep the clock independent of the observation windows.
+struct Flight {
+    path: [f64; HISTORY],
+    now: f64,
+    count: usize,
+}
+
+impl Flight {
+    fn stream(&self, pos: usize, history: &[f64; HISTORY], s: f64) -> f64 {
+        if self.count == 0 {
+            return 0.;
+        }
+        // Walk the retained path just once from shortest to longest
+        // delay. Each ray sees the same midpoint quadrature as the
+        // fixed-speed control. Values newer than one tick are held.
+        let mut age = 1;
+        let mut right = (pos + HISTORY - 1) % HISTORY;
+        let mut total = 0.;
+        for i in (0..12).rev() {
+            let target = self.now - s / (0.3 + 0.2 * (i as f64 + 0.5) / 12.);
+            while self.path[right] > target {
+                if age == self.count {
+                    // No incident wave has arrived on this or slower rays.
+                    return total / 12.;
+                }
+                age += 1;
+                right = (right + HISTORY - 1) % HISTORY;
+            }
+            let mut v = history[right];
+            if age > 1 {
+                let next = (right + 1) % HISTORY;
+                let frac = (target - self.path[right]) / (self.path[next] - self.path[right]);
+                v += frac * (history[next] - v);
+            }
+            total += v;
+        }
+        total / 12.
+    }
+
+    fn advance(&mut self, pos: usize, distance: f64) {
+        if distance == 0. {
+            // A closed tongue breaks the jet, but not the sounding bore.
+            self.count = 0;
+            self.now = 0.;
+            return;
+        }
+        self.path[pos] = self.now;
+        self.count = (self.count + 1).min(HISTORY);
+        self.now += distance;
+    }
+}
+
 struct Mouth {
     flow: f64,
     cut: f64,
@@ -41,6 +97,7 @@ struct Mouth {
     impact: Option<f64>,
     footprint: bool,
     past: [f64; HISTORY],
+    flight: Option<Box<Flight>>,
     pos: usize,
     spread: bool,
     strip: bool,
@@ -91,7 +148,11 @@ impl Mouth {
         // Sensitivity to a finite spread of convection speeds. Midpoint
         // quadrature over de la Cuadra's two limiting channel classes.
         // The distribution inside these bounds is an assumption.
-        let transverse = |travel: f64| {
+        let transverse = |s: f64| {
+            if let Some(flight) = &self.flight {
+                return flight.stream(self.pos, &self.past, s);
+            }
+            let travel = s * travel;
             if self.spread {
                 (0..12)
                     .map(|i| sample(travel * 0.4 / (0.3 + 0.2 * (i as f64 + 0.5) / 12.0)))
@@ -101,7 +162,7 @@ impl Mouth {
                 sample(travel)
             }
         };
-        let velocity = transverse(travel);
+        let velocity = transverse(1.);
         // The linear receptivity uses the small-angle slope v/U. A finite
         // parcel heading has transverse direction cosine v/|(U,v)| instead.
         // Keep the measured small-signal coefficient and zero at rest.
@@ -120,11 +181,7 @@ impl Mouth {
                 *centre = if speed == 0. {
                     0.
                 } else {
-                    let v = if j == 0 {
-                        sample(1.)
-                    } else {
-                        transverse(s * travel)
-                    };
+                    let v = if j == 0 { sample(1.) } else { transverse(s) };
                     let incident = if self.finite_angle {
                         speed.hypot(v)
                     } else {
@@ -226,6 +283,9 @@ impl Mouth {
         // Flow at the jet exits through the uncovered part of the window.
         // Approximate that strip by the projected front width times reach.
         self.past[self.pos] = q / if self.strip { strip_area } else { throat };
+        if let Some(flight) = &mut self.flight {
+            flight.advance(self.pos, dt * speed / w);
+        }
         self.pos = (self.pos + 1) % HISTORY;
         [q, eta, dipole, turbulence]
     }
@@ -338,7 +398,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             },
         );
     }
-    let footprint = mode == "footprint";
+    let transport = mode == "transport";
+    let footprint = mode == "footprint" || transport;
     let impact = mode == "impact" || footprint;
     let obstacle = mode == "obstacle" || impact;
     let mode = if obstacle { "lip".to_owned() } else { mode };
@@ -478,6 +539,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             None
         },
         past: [0.; HISTORY],
+        flight: transport.then(|| {
+            Box::new(Flight {
+                path: [0.; HISTORY],
+                count: 0,
+                now: 0.,
+            })
+        }),
         pos: 0,
         spread: mode != "single",
         strip: !matches!(mode.as_str(), "single" | "spread"),

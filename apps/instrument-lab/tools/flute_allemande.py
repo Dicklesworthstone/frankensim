@@ -149,6 +149,67 @@ def score():
     return notes
 
 
+def voice(notes, t, nominal, supply):
+    """A supported attack can use quite different lips from the body
+    of a note. Recover the measured playing pressure on the long line
+    while preserving W/h and flight phase. All numbers here concern
+    how the player blows. No microphone or output levels are read.
+    """
+    a,_,m,_ = np.array(notes).T
+    # Share the logarithmic distance between the launch pressure
+    # and the measured mf scale. Leave the high cross-fingerings alone.
+    participation = np.interp(m,[62,72,73,74,76,79,84,86],
+                              [0,0,1,.2,.2,1,1,0])
+    g = (supply / nominal)**(.5*participation)
+    factor = np.interp(t,np.column_stack((a-24,a+24)).ravel(),
+                       np.column_stack((np.r_[g[0],g[:-1]],g)).ravel())
+    for i,(begin,_,key,_) in enumerate(notes):
+        # Keep support while the upper mode catches. During a rapid
+        # drop out of the third register keep the lips forward until
+        # the destination mode has had time to establish itself.
+        if key in (74,75,76,82,86,88,93):
+            entering = i and m[i-1] < 74 and key==76
+            hold = 90 if entering else 36
+            span = slice(max(0,begin-40),begin+hold+58)
+            u = t[span]-begin
+            weight = np.clip(np.maximum((-5-u)/35,(u-hold)/58),0,1)
+            factor[span] = 1+(factor[span]-1)*weight
+    return factor
+
+
+def breathing_line(notes, t):
+    # One arc between consecutive inhalations. Each row gives the crest
+    # as a fraction of time, the attack, the crest and the parting
+    # gesture in relative lip travel. The second strain starts at bar
+    # 20, across the lighter of the two cadential turns. These are
+    # readings of Bach's voices, not levels from the Pahud recording.
+    shapes = [
+        (.22,1.01,1.07,.93), (.62,.94,1.05,.94), (.82,.93,1.06,1.01),
+        (.27,1.04,1.06,.96), (.58,.92,1.05,.93), (.69,.95,1.06,.93),
+        # Return. Reserve air at the beginning, lean later.
+        (.54,.96,1.03,.90), (.34,1.,1.04,.92), (.82,.92,1.03,.94),
+        (.17,1.01,1.04,.93), (.55,.90,.97,.90), (.36,1.,1.06,.95),
+        (.57,.92,1.05,.89),
+        # The low reply after the cadence, then the rising sequences.
+        (.65,.92,1.02,.90), (.80,.91,1.04,.99), (.33,.98,1.04,.96),
+        (.50,.91,1.06,.97), (.23,1.01,1.04,.93), (.67,.96,1.05,1.),
+        (.62,1.,1.04,.98), (.81,.94,1.03,1.), (.22,1.,1.05,.92),
+        (.68,.97,1.05,.95), (.34,1.,1.02,1.),
+    ]
+    spans = []
+    left = notes[0][0]
+    for i,(_,right,_,_) in enumerate(notes):
+        if i+1==len(notes) or notes[i+1][0]>right:
+            spans.append((left,right))
+            if i+1<len(notes):
+                left=notes[i+1][0]
+    x,y=[],[]
+    for (left,right),(crest,attack,apex,leave) in zip(spans,shapes):
+        x.extend([left,left+crest*(right-left),right])
+        y.extend([attack,apex,leave])
+    return np.interp(t,x,y)
+
+
 def player(notes):
     # Cubic key travel, continuous lip motion. Knot centres are in ms.
     table = measured()
@@ -181,6 +242,7 @@ def player(notes):
     target[:,0] *= shape**2
     target[:,1:4] *= shape[:,None]
     target[:,4] *= shape*np.interp(pitches,[62,74,79,87,93],[.48,.75,.83,.68,.70])
+    voicing = voice(notes,t,target[:,0],measured()[pitches,0])
     # Attacks across the break need extra support until the upper
     # mode has established itself.
     for i in range(1,len(notes)):
@@ -206,11 +268,18 @@ def player(notes):
         4: 'td-dtd-dtd-dtd--', 5: 'td--d--tt---d---', 6:'td--d--tt-d-d-d-',
         7: 'td--d--dtd--d--d', 8: 'td--d--dtd--d--d',
         9: 'td--d---td--d---', 10:'td------td--d---',11:'td--d---td--dd--',
-        12:'tt--d-d-d---d---', 16:'td--td--td--td--', 17:'dd--dd--dd--dd--',
+        12:'tt--d-d-d---d---',13:'td-dt---dd--td--',14:'td--d---dd--t---',
+        15:'td--d---td-dd---',16:'td--td--td--td--',17:'dd--dd--dd--dd--',
+        18:'t---d---d-d-tt--',
         19:'t----d-t',20:'t----d-td---d--',21:'ttd-d---td--d---',
-        26:'td-dtd-dt---d---',31:'td--d---td--td--', 32:'td--dd--d---d---',
+        22:'d---td--d---td--',23:'d---td--t-d-d---',24:'td--d-d-td--d---',
+        25:'td--d---t---d---',26:'td-dtd-dt---d---',27:'dd--d---dd--d---',
+        28:'td--d---dd--d---',29:'t---d-d-td--dd--',30:'td--d---t---d---',
+        31:'td--d---td--td--',32:'td--dd--d---d---',33:'td--d---dd--td--',
+        34:'td--td--d---d---',35:'td--d---td--dd--',36:'d---tt--d---d---',
+        37:'td--td--d---dd--',38:'t---d---t---dd--',
         39:'dd--dd--dd--td--',40:'t---d---d---d---',41:'td--ddd-td--t---',
-        42:'td-dtd-dtd-dtd-d',44:'td--dd-dttddtdtd',45:'td--d-d-t-d-d-d-',
+        42:'td-dtd-dtd-dtd-d',43:'td--dt--d---d---',44:'td--dd-dttddtdtd',45:'td--d-d-t-d-d-d-',
         46:'td-dtd-dtt--d---',47:'td--d---t',
     }
     # A long phrase arc and an answering voice on the repeat.
@@ -222,6 +291,10 @@ def player(notes):
          1.06,1.,.85,.92,.99,.94,1.,1.03,.95,1.,.97,1.03,1.04,1.,.90,.94,
          1.06,.97,.93,1.05,.99,1.02,.93,1.04,1.,1.07,.96,1.01,1.05,.95,1.05,
          1.08,.94,1.05,.85])
+    # Cross the beat accents with a longer line through the breath.
+    # Keep full support at D6 and above, and at the register break.
+    sustain = np.interp(t, start, np.interp(pitches,[72,74,76,79,83,86],[1,.25,.2,1,1,0]))
+    energy *= 1+sustain*(breathing_line(notes,t)-1)
     # The pressure trace captures the change of depth and rate as
     # a sustained note opens up. Use its Pa deviations on long holds.
     source = DATA/"descriptions/players/flute-a5-vauthrin-fig8-10-pressure.txt"
@@ -336,6 +409,7 @@ def player(notes):
             controls[sl,1] *= 1-(.14 if key>88 else .07)*wave[sl]/45.
             if key>88:
                 # Change both the opening and the aim during the release.
+                controls[sl,2] *= 1+.18*wave[sl]/45.*ease((u-280)/320)*ease((b-a-u)/270)
                 energy[sl] *= 1+.105*progress**3-.035*ease((progress-.73)/.27)
         if i+1==len(notes) or start[i+1]>b:
             valve[b:start[i+1] if i+1<len(notes) else None] = 0
@@ -366,8 +440,28 @@ def player(notes):
             reach=1-.12*ease((np.minimum(u,b-a-u)+24)/48)
             controls[sl,0] *= reach**2
             controls[sl,1:5] *= reach[:,None]
+    controls[:,0] *= voicing**2
+    controls[:,1:5] *= voicing[:,None]
     # The slot cannot retreat past the near side of the oval.
     controls[:,1] = np.minimum(.009874,controls[:,1])
+    # A leap down to the bottom D leaves the full length of the bore
+    # sounding. Keep the long reach, ease the supply and narrow the
+    # aperture together. Advancing the lips here can excite the sixth
+    # mode. On a leap to high E, use the same short forward gesture as
+    # the second-register E attack.
+    for i,(a,b,key,_) in enumerate(notes):
+        if not i:
+            continue
+        if key==62 and pitches[i-1]-key>=9:
+            sl = slice(max(0,a-24),b+24)
+            u = t[sl]-a
+            relax = ease((u+24)/30)*ease((b-a+24-u)/48)
+            controls[sl,0] *= (1-.09*relax)**2
+            controls[sl,2:5] *= (1-.18*relax)[:,None]
+        elif key==88 and key-pitches[i-1]>4:
+            sl = slice(max(0,a-24),a+110)
+            u = t[sl]-a
+            controls[sl,1] *= 1-.08*ease((u+24)/26)*ease((110-u)/70)
     return controls.astype("<f4")
 
 
@@ -475,7 +569,7 @@ def solve(out, binary, notes, cells=128, sub=4, cold=False, study=False, metal=N
         (out/"tract.txt").write_text(" ".join(map(str,AIRWAY)))
         intake_pressure(notes,controls).tofile(out/"suction.f32")
         subprocess.run([binary, out, "intake"], check=True, timeout=180)
-    geo["jetLaw"] = "footprint"
+    geo["jetLaw"] = "transport"
     geo["substeps"] = sub
     (out/"run.json").write_text(json.dumps(dict(**geo, notes=notes, study=study, windows=windows)))
     (out/"windows.txt").write_text(" ".join(map(str, windows)))

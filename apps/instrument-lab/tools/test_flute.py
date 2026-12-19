@@ -128,13 +128,38 @@ class Performance(unittest.TestCase):
         self.assertNotEqual(run.returncode,0)
         self.assertIn("invalid elastic duct",run.stderr)
 
+    def test_g1_moving_jet_flight(self):
+        # Recover incident velocity from the observed slot angle. Transport
+        # it independently on the full sample history across a pressure drop.
+        u = register_study()[:101]
+        u[:,0] = 800
+        u[61:,0] = 200
+        u[61:,1] *= 1.1
+        self.run_pipe("moving",u,law="transport",windows=(50,))
+        scope = np.fromfile(self.lab/"moving/scope.f32","<f4").reshape(-1,51)
+        ticks = np.fromfile(self.lab/"moving/flight.f32","<f4").reshape(-1,3,13)
+        jet = np.concatenate((ticks,scope[:,None,33:46]),axis=1).reshape(-1,13).astype(float)
+        ms = 50+np.arange(len(jet))//4/48
+        p,w,h = (np.interp(ms,np.arange(len(u)),v) for v in u[:,:3].T)
+        speed = np.sqrt(2*p/device(128,4,False)[0]["gas"][0])
+        path = np.r_[0,np.cumsum(speed/w/(4*RATE))[:-1]]
+        # Station zero sees the last completed tick.
+        sine = jet[1:,0]/h[1:]
+        velocity = speed[1:]*sine/np.sqrt(1-sine*sine)
+        rays = .3+.2*(np.arange(12)+.5)/12
+        v = np.mean([np.interp(path-1/g,path[:-1],velocity) for g in rays],axis=0)
+        expected = h*np.exp(.3*w/h)*v/np.hypot(speed,v)
+        arrived = path > 1/rays.min()
+        self.assertGreater(np.ptp(expected[arrived]),1e-5)
+        np.testing.assert_allclose(jet[arrived,12],expected[arrived],atol=2e-9,rtol=1e-5)
+
     def test_g3_memory_at_fixed_supply(self):
         u = register_study()
         np.testing.assert_array_equal(u[1900:3401],u[9500:11001])
         self.assertTrue(np.all(u[1900:3401,0]==700))
         for data in (u[1900:3401],u[9500:11001]):
             self.assertTrue(np.all(data==data[0]))
-        take = self.run_pipe("ladder",u,metal="silver",law="footprint")
+        take = self.run_pipe("ladder",u,metal="silver",law="transport")
         for channel in [0,1]:
             low,high = [pitch(take[t*48:(t+500)*48,channel]) for t in (2380,9900)]
             self.assertLess(abs(low-440),10)
@@ -193,8 +218,8 @@ class Performance(unittest.TestCase):
 
     def test_g2_g5_edge_and_tract(self):
         u=player(self.notes)
-        data=self.run_pipe("edge",u,metal="silver",law="footprint",windows=(230,))
-        repeat=self.run_pipe("edge-again",u,metal="silver",law="footprint")
+        data=self.run_pipe("edge",u,metal="silver",law="transport",windows=(230,))
+        repeat=self.run_pipe("edge-again",u,metal="silver",law="transport")
         np.testing.assert_array_equal(data,repeat)
         self.assertLess(abs(pitch(data[12000:22000,0])-440),12)
         self.assertGreater(data[12000:22000,4].std(),0)
