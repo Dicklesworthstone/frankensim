@@ -575,12 +575,17 @@ try {
     await page.route("**/gold/loft.flac",async route=>{await held;await route.continue();});
     await page.goto(base);
     await shown(tin);
-    await page.click("#play");
     const pending=page.waitForRequest("**/gold/loft.flac");
-    await page.click("#gold");
+    // Switch before the first resume() promise can settle. Use a real
+    // Play gesture and the same suspended context the page starts with.
+    await page.evaluate(()=>document.querySelector("#play").addEventListener("click",()=>{
+      document.querySelector("#gold").click();
+    },{once:true}));
+    await page.click("#play");
     await pending;
     try {
       assert.ok(await page.isEnabled("#play"));
+      await page.waitForFunction(()=>starts.length===1 && audioClock.currentTime>starts[0].when+.1);
       await page.click("#play");
     } finally {release();}
     await shown(gold);

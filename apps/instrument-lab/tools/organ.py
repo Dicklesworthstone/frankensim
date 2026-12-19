@@ -40,6 +40,23 @@ PULSES = [
     16992, 17063, 17135, 17213,  17295, 17383, 17505, 17642,  17724, 17806, 17888,
 ]
 
+# The quarter landmarks follow sustained energy. The attacks get ahead
+# of that clock, especially in the opening and the approach to the last
+# two chords. Tempo reading in ms at selected beats, shared by all parts.
+RUBATO = [
+    (0, 0), (1, 0), (2, -15), (3, -35), (4, -85), (5, -90), (6, -50),
+    (10, -45), (12, -75), (14, -50), (22, -55), (24, -30), (28, -65),
+    (34, -60), (36, -30), (38, -75), (40, -35), (44, -50), (46, -70),
+    (48, -40), (52, -75), (58, -60), (64, -85), (68, -65), (70, -50),
+    (80, -60), (82, -85), (84, -45), (88, -65), (96, -65), (98, -45),
+    (102, -55), (116, -60), (118, -75), (120, -50), (130, -55),
+    (132, -40), (138, -70), (142, -50), (152, -65), (156, -70),
+    (160, -45), (168, -60), (176, -45), (180, -65), (182, -45),
+    (190, -50), (196, -70), (198, -90), (200, -65), (206, -55),
+    (212, -35), (216, -55), (220, -50), (224, -60), (228, -80),
+    (229, -75), (229.5, -110), (230, 0), (231, 0),
+]
+
 
 def beat_time():
     # Retain downbeats. Let the three intervening pulses lean halfway
@@ -55,7 +72,9 @@ def beat_time():
     x = np.arange(384)/384
     times = np.concatenate([a + v*x + (3*(b-a)-2*v-w)*x*x + (2*(a-b)+v+w)*x**3
                             for a,b,v,w in zip(t,t[1:],slope,slope[1:])])
-    clock = np.rint(RATE*np.r_[times,t[-1]]).astype(np.int64)
+    times = np.r_[times,t[-1]]
+    times += np.interp(np.arange(len(times))/384, *zip(*RUBATO))/1000
+    clock = np.rint(RATE*times).astype(np.int64)
     if len(clock)!=234*384+1 or np.any(np.diff(clock)<=0):
         raise ValueError("Non-monotonic performance clock")
     return clock
@@ -63,52 +82,75 @@ def beat_time():
 
 CLOCK = beat_time()
 
-# First bar, ordinary gap as a fraction of the step in II, I, pedal.
-# Phrase readings cross-referenced to the listening map in bwv525.md.
+# First bar, ordinary gap as a fraction of the step in II, I, pedal,
+# then the lead in score ticks on the second of two running sixteenths.
+# Both keyboards share that subdivision, including at a hand-off.
 TOUCH = [
-    (1, .11, .16, .31),    # lower subject, walking feet
-    (3, .08, .17, .27),    # longer top and independent short answer
-    (8, .09, .14, .30),
-    (11,.19, .12, .23),    # reverse the weight after the cadence
-    (14,.11, .21, .29),    # detached lower chips
-    (18,.07, .18, .26),
-    (21,.15, .24, .30),    # cadential lift
-    (22,.12, .14, .34),    # the high solitary entry
-    (24,.08, .10, .28),
-    (27,.13, .08, .22),    # let the left hand sing
-    (30,.07, .15, .26),
-    (33,.09, .18, .23),    # turn and long notes
-    (36,.13, .09, .29),
-    (39,.07, .20, .28),    # close upper pairs, spring below
-    (43,.09, .14, .33),    # descending sequence
-    (46,.14, .10, .29),
-    (48,.08, .12, .22),    # dark held notes
-    (51,.12, .18, .32),    # opening gesture returns
-    (53,.06, .16, .26),
-    (56,.11, .12, .28),
-    (58,.07, .07, .17),
+    (1, .11, .16, .31,  0),    # lower subject, walking feet
+    (3, .08, .17, .27,  4),    # longer top and independent short answer
+    (8, .09, .14, .30,  8),
+    (11,.19, .12, .23,  7),    # reverse the weight after the cadence
+    (14,.11, .21, .29,  3),    # detached lower chips
+    (18,.07, .18, .26, 10),
+    (21,.15, .24, .30,  3),    # cadential lift
+    (22,.12, .14, .34,  0),    # the high solitary entry
+    (24,.08, .10, .28,  8),
+    (27,.13, .08, .22,  5),    # let the left hand sing
+    (30,.07, .15, .26,  9),
+    (33,.09, .18, .23,  5),    # turn and long notes
+    (36,.13, .09, .29,  8),
+    (39,.07, .20, .28,  9),    # close upper pairs, spring below
+    (43,.09, .14, .33,  8),    # descending sequence
+    (46,.14, .10, .29, 12),
+    (48,.08, .12, .22,  7),    # dark held notes
+    (51,.12, .18, .32,  4),    # opening gesture returns
+    (53,.06, .16, .26,  7),
+    (56,.11, .12, .28,  3),
+    (58,.07, .07, .17,  0),
 ]
+
+
+def reading(rows):
+    """Keep Suzuki's transcription intact. Play Alain's shorter turns."""
+    # Bar 8, its exchange between the hands in bar 33 and its return
+    # in bar 55. One upper neighbour, then sustain the principal note
+    # under the other hand. Preserve the first two thirty-seconds.
+    turns = {(beat*384, hand) for beat, hand in
+             ((30, 1), (31, 1), (130, 0), (131, 0), (218, 1), (219, 1))}
+    for tick, d, key, ticks in rows:
+        if (tick - tick%384, d) in turns:
+            if tick%384 > 96:
+                continue
+            if tick%384 == 96:
+                ticks = 284
+        yield tick, d, key, ticks
+
+
+def touch(tick):
+    return next(row for row in reversed(TOUCH) if row[0] <= 1+tick//1536)
 
 
 def relief(tick, d, key, ticks, following):
     bar = 1+tick//1536
     nxt, landing = following
-    gap = next(row[d+1] for row in reversed(TOUCH) if row[0]<=bar)
+    gap = touch(tick)[d+1]
     leap = abs(landing-key)
-    # In the manuals the leaping eighths are a separate gesture,
-    # almost half a step of air, with the second lighter. Do not
-    # shorten the running sixteenths or slow bass by the same amount.
+    # Give the step after a leap its full weight. A descending line
+    # under the other hand's figures needs much less lift than a jump.
     if ticks == 188 and d != 2:
-        if bar in (1, 22, 37):
-            first = .56 if bar == 1 else .49
-            return first if tick % 384 == 0 else first + .04
         if bar == 58:
-            return .36 if leap else .42
-        return .36 + .5*gap + .04*(leap > 2) + .05*(tick % 384 == 192)
+            return .44 if not leap else .23
+        if bar in (1, 3, 22, 37, 51, 53):
+            return .42 if tick % 384 == 0 else .47
+        if not leap:
+            return .38
+        if leap <= 2:
+            return gap + .10
+        return gap + (.25 if leap >= 5 else .19)
     if ticks == 92 and d == 2:
         # Three quick touches under a held subject. Leave wind for
         # the octave pipe to speak before the foot comes off.
-        return .16 if nxt % 384 else .23
+        return .25 if nxt % 384 else .31
     if ticks == 380 and d != 2 and leap:
         return gap + .08
     if ticks == 380 and d == 2 and bar in (1, 22, 37):
@@ -120,7 +162,7 @@ def relief(tick, d, key, ticks, following):
     if ticks>=380:
         gap *= .60
     if ticks==92 and leap<=2 and nxt%384 and d!=2:
-        gap *= .50 if tick%192==0 else .88
+        gap *= .85 if tick%192==0 else 1.0
     if bar in (10,21,32,50) and tick%1536>=1152:
         gap += .09
     return min(gap,.40)
@@ -140,12 +182,15 @@ def score(articulated=True):
         raise ValueError("Check score against BWV 525/I source")
     events = {}
     rows = [tuple(map(int, line.split())) for line in SCORE.read_text().splitlines()[1:]]
-    # Lean into the weak sixteenth only within a running pair. Neither
-    # a grace nor the note that comes out of a turn can be advanced.
+    if articulated:
+        rows = list(reading(rows))
     runs = {(t, d) for t, d, _, length in rows if length == 92 and d != 2}
-    def touch_frame(t, d):
-        if t < 228*384 and t % 192 == 96 and (t, d) in runs and (t-96, d) in runs:
-            return frame(t - (7, 9)[d])
+
+    def played(t, d):
+        # Keep the start and end of the pair fixed. A lone sixteenth
+        # coming out of an ornament has no running partner.
+        if t % 192 == 96 and (t, d) in runs and (t-96, d) in runs:
+            return frame(t - touch(t)[4])
         return frame(t)
 
     following = {}
@@ -157,11 +202,8 @@ def score(articulated=True):
         # Retain graces and the written tie at the cadence.
         on, off = frame(tick, articulated), frame(tick+ticks, articulated)
         if articulated and ticks >= 92 and tick < 230*384:
-            # Both ends use the played subdivision. When a turn follows
-            # keep its written onset, even off the beat.
-            on = touch_frame(tick, division)
-            end = tick+ticks+4
-            span = touch_frame(end, division)-on
+            on = played(tick, division)
+            span = played(tick+ticks+4, division)-on
             gap = relief(tick, division, key, ticks, after[tick, division])
             off = on + round(span*(1-gap))
         elif articulated and tick+ticks == 234*384-4:
@@ -170,8 +212,9 @@ def score(articulated=True):
         elif not articulated and ticks >= 92 and tick < 230*384:
             off = min(off, frame(tick+ticks+4, articulated=False)-round(.0105*RATE))
         events.setdefault(division*128+key, []).extend([on, off])
-    if sum(map(len, events.values())) != 3186:
-        raise ValueError("Expected 1,593 key strokes")
+    expected = 1569 if articulated else 1593
+    if sum(map(len, events.values())) != 2*expected:
+        raise ValueError(f"Expected {expected} key strokes")
     for key, strokes in events.items():
         if any(a >= b for a,b in zip(strokes, strokes[1:])):
             raise ValueError(f"Overlapping or reversed key commands for {key}")

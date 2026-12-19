@@ -421,8 +421,19 @@ async function select() {
 
 play.onclick=async()=>{
   if(node){resume=false;pause();return;}
-  await ctx.resume();
-  if(!play.disabled && !node)begin();
+  // Queue the source on the audio clock in this gesture. WebKit may
+  // resolve resume() after the next click has started a material load.
+  // That click must already see a playing source and leave Pause usable.
+  const waking=ctx.resume();
+  begin();
+  const started=node;
+  try {await waking;}
+  catch(e){
+    if(node!==started)return;
+    stopPlayback();
+    console.error(e);
+    message("Audio could not start. Press Play to try again.");
+  }
 };
 function stopPlayback(){
   resume=false;pause();stopMotion();wake();

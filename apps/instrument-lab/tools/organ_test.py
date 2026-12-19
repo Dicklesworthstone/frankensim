@@ -57,7 +57,7 @@ def check_performance(folder, meta, dest=None, pending_run=None, read_ports=port
     else:
         export(folder,dest,["chamber","nave"],checked,pending_run)
     for d,cents in enumerate(errors):
-        assert len(cents)==[633,632,327,633,632,328,633][d]
+        assert len(cents)==[625,616,327,625,616,328,625][d]
         print(d, sum(x<=50 for x in cents), "of", len(cents),
               "within half a semitone, median / max cents", np.median(cents),max(cents),flush=True)
         yield max(cents)
@@ -85,20 +85,37 @@ def resonance(card, stopped):
 
 def check_player_and_span(bank):
     events = score()
-    assert frame(84*384) == round(63.94*RATE)
-    # The same rising third begins the lower subject and the upper
-    # answer in bar 22. Their gaps differ even after removing tempo.
+    assert frame(84*384) == round(63.895*RATE)
+    # G3. Distinguish the two opening eighths, and sustain the
+    # stepwise answer longer than either one.
     def gap(key, tick):
         on = frame(tick)
         off = events[key][events[key].index(on)+1]
         return 1 - (off-on)/(frame(tick+192)-on)
-    assert abs(gap(191, 0) - .56) < 1e-4
-    assert abs(gap(70, 84*384) - .49) < 1e-4
-    # G3. The lower hand leans inside a running pair, never across
-    # the turn in bar two. The two feet share one monophonic line.
-    assert frame(1824-9) in events[200][::2]
+    assert abs(gap(191, 0) - .42) < 1e-4
+    assert abs(gap(195, 192) - .47) < 1e-4
+    assert gap(198, 1920) < gap(191, 0)
+    # The subdivision changes between the opening, the answer and the
+    # descending sequence. Release it again at the final ritardando.
+    assert frame(1824) in events[200][::2]
     assert frame(2208) in events[196][::2]
-    for rank, count in [(0,633), (1,632), (5,328)]:
+    assert frame(3168-4) in events[191][::2]
+    assert frame(69216-12) in events[186][::2]
+    assert frame(87648) in events[202][::2]
+    # Both readings share the same score. Only the six named turns
+    # lose alternating attacks in the performed version.
+    source = score(articulated=False)
+    for beat, base, neighbour in [(30,195,196), (31,193,195), (130,68,70),
+                                  (131,67,68), (218,195,196), (219,193,195)]:
+        tick = beat*384
+        for take, played, notes in [(source,False,7), (events,True,3)]:
+            attacks = sorted((a,k) for k in (base,neighbour) for a in take[k][::2]
+                             if frame(tick,played) <= a < frame(tick+384,played))
+            assert attacks == [(frame(tick+48*j,played), (base,neighbour)[j%2])
+                               for j in range(notes)]
+        last = events[base].index(frame(tick+96))
+        assert events[base][last+1] > frame(tick+288)
+    for rank, count in [(0,625), (1,616), (5,328)]:
         line = sorted((a,b) for k,e in events.items() if k//128 == rank
                       for a,b in zip(e[::2],e[1::2]))
         assert len(line) == count
