@@ -41,7 +41,7 @@ use crate::helmholtz::{
     solve_radiation_batch,
 };
 use crate::modal_loading::{
-    LoadingRoute, ModalLoadingError, SurfaceModeTraces, modal_radiation_loading,
+    LoadingRoute, ModalLoadingBake, ModalLoadingError, SurfaceModeTraces, modal_radiation_loading,
     modal_radiation_loading_reciprocal,
 };
 use crate::panel3d::SpherePanels;
@@ -603,6 +603,178 @@ impl ExteriorLoadRealization {
             state_space,
             kyp,
         })
+    }
+
+    /// Bridge a validated `fs-bem` [`ModalLoadingBake`] (from either
+    /// `modal_radiation_loading` or `modal_radiation_loading_reciprocal`) directly
+    /// into a KYP-certified passive [`ExteriorLoadRealization`].
+    ///
+    /// Conjugates sampled `e^{-i omega t}` rows once onto `fs-vfit`'s `s = +i omega`
+    /// Laplace axis and fits a reciprocal shared-pole passive model preserving all
+    /// off-diagonal panel-to-panel, panel-to-port, and port-to-port pressure terms.
+    ///
+    /// # Errors
+    /// Refuses empty/under-sampled bakes (< 3 rows), invalid frequencies or fit
+    /// options, non-passive realizations, or cooperative cancellation.
+    pub fn from_modal_loading_bake(
+        bake: &ModalLoadingBake,
+        fit_order: usize,
+        fit_iterations: usize,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, ExteriorObserverError> {
+        if cancelled() {
+            return Err(ExteriorObserverError::Cancelled);
+        }
+        let p = bake.modes();
+        let rows = bake.rows();
+        if p == 0 || rows.len() < 3 || fit_order == 0 || fit_iterations == 0 {
+            return Err(ExteriorObserverError::Invalid {
+                what: "modal loading bake needs >= 1 mode, >= 3 frequency rows, and positive fit options",
+            });
+        }
+        let mut omegas = Vec::with_capacity(rows.len());
+        let mut sampled_impedances = Vec::with_capacity(rows.len());
+        let mut laplace_data = Vec::with_capacity(rows.len());
+        for (idx, row) in rows.iter().enumerate() {
+            if cancelled() {
+                return Err(ExteriorObserverError::Cancelled);
+            }
+            let w = row.omega();
+            if !w.is_finite() || w <= 0.0 || (idx > 0 && w <= omegas[idx - 1]) {
+                return Err(ExteriorObserverError::Invalid {
+                    what: "modal loading bake frequencies must be strictly increasing positive finite",
+                });
+            }
+            let z = row.impedance();
+            if z.len() != p * p || z.iter().any(|c| !c.re.is_finite() || !c.im.is_finite()) {
+                return Err(ExteriorObserverError::Invalid {
+                    what: "modal loading bake row impedance must be finite p x p",
+                });
+            }
+            omegas.push(w);
+            sampled_impedances.push(z.to_vec());
+            laplace_data.push(z.iter().map(|c| c.conj()).collect());
+        }
+        let effective_order = fit_order.min(rows.len().saturating_sub(2)).max(1);
+        let (load, _, _, _) = fit_best_passive_mimo_load(
+            &omegas,
+            &laplace_data,
+            &sampled_impedances,
+            p,
+            effective_order,
+            fit_iterations,
+        )?;
+        Ok(load)
+    }
+
+    /// Power- and KYP-preserving diagonal port scaling: `v_j = alpha_j * u'_j`,
+    /// `y'_j = alpha_j * y_j` (`Z'[i,j] = alpha_i * alpha_j * Z[i,j]`).
+    ///
+    /// Use `alpha_j = 1.0` for mechanical panel velocity ports (`m/s -> N`) and
+    /// `alpha_j = 1.0 / area_j` for open-port volume-flow coordinates (`m^3/s -> Pa`),
+    /// preserving exact instantaneous power `u'^T y' == u^T y`, near-field storage `P`,
+    /// and KYP passivity `K'(P) >= 0`.
+    ///
+    /// # Errors
+    /// Refuses wrong length or non-positive/non-finite scale factors.
+    pub fn scale_ports(&self, port_scales: &[f64]) -> Result<Self, ExteriorObserverError> {
+        let p = self.port_dim();
+        let n = self.state_dim();
+        if port_scales.len() != p || port_scales.iter().any(|s| !s.is_finite() || *s <= 0.0) {
+            return Err(ExteriorObserverError::Invalid {
+                what: "port_scales must have length port_dim with positive finite entries",
+            });
+        }
+        let mut model = self.model.clone();
+        for res in &mut model.residues {
+            for i in 0..p {
+                for j in 0..p {
+                    res[i * p + j] = res[i * p + j].scale(port_scales[i] * port_scales[j]);
+                }
+            }
+        }
+        for i in 0..p {
+            for j in 0..p {
+                let s = port_scales[i] * port_scales[j];
+                model.d[i * p + j] *= s;
+                model.e[i * p + j] *= s;
+            }
+        }
+        let mut ss = self.state_space.clone();
+        for r in 0..n {
+            for c in 0..p {
+                ss.b[r * p + c] *= port_scales[c];
+            }
+        }
+        for r in 0..p {
+            for c in 0..n {
+                ss.c[r * n + c] *= port_scales[r];
+            }
+        }
+        for i in 0..p {
+            for j in 0..p {
+                ss.d[i * p + j] *= port_scales[i] * port_scales[j];
+            }
+        }
+        let mut kyp = self.kyp.clone();
+        let np = n + p;
+        for i in 0..np {
+            let si = if i < n { 1.0 } else { port_scales[i - n] };
+            for j in 0..np {
+                let sj = if j < n { 1.0 } else { port_scales[j - n] };
+                kyp.dissipation_k[i * np + j] *= si * sj;
+            }
+        }
+        if ss
+            .b
+            .iter()
+            .chain(&ss.c)
+            .chain(&ss.d)
+            .chain(&kyp.dissipation_k)
+            .any(|v| !v.is_finite())
+        {
+            return Err(ExteriorObserverError::NonFinite {
+                what: "scaled exterior realization",
+            });
+        }
+        Ok(Self {
+            model,
+            state_space: ss,
+            kyp,
+        })
+    }
+
+    /// Low-frequency symmetric exterior added-mass matrix `Im(Z_laplace(i omega)) / omega`
+    /// evaluated at `probe_omega_rad_s > 0` (`[kg]` for velocity ports, `[kg/m^4]` for
+    /// area-scaled volume-flow ports, `[kg/m^2]` for panel-to-port cross mass).
+    ///
+    /// # Errors
+    /// Refuses non-positive or non-finite probe frequency.
+    pub fn low_frequency_added_mass(
+        &self,
+        probe_omega_rad_s: f64,
+    ) -> Result<Vec<f64>, ExteriorObserverError> {
+        if !probe_omega_rad_s.is_finite() || probe_omega_rad_s <= 0.0 {
+            return Err(ExteriorObserverError::Invalid {
+                what: "probe_omega_rad_s must be positive finite",
+            });
+        }
+        let p = self.port_dim();
+        let z = self.model.eval_iw(probe_omega_rad_s);
+        let mut mass = vec![0.0; p * p];
+        for i in 0..p {
+            for j in i..p {
+                let val = 0.5 * (z[i * p + j].im + z[j * p + i].im) / probe_omega_rad_s;
+                if !val.is_finite() {
+                    return Err(ExteriorObserverError::NonFinite {
+                        what: "low-frequency exterior added mass",
+                    });
+                }
+                mass[i * p + j] = val;
+                mass[j * p + i] = val;
+            }
+        }
+        Ok(mass)
     }
 
     /// Build and certify an [`ExteriorLoadRealization`] from a passive proper [`MimoModel`].

@@ -8,7 +8,9 @@
 
 use core::num::NonZeroUsize;
 
+use crate::cavity_modal::multi_opening::EndInertiaOwner;
 use fs_bem::exterior_observer::{ExteriorLoadRealization, ExteriorObserverError};
+use fs_bem::modal_loading::ModalLoadingBake;
 use fs_exec::Cx;
 use fs_la::factor::lu;
 use fs_phs::arithmetic_rounding_floor;
@@ -16,6 +18,35 @@ use fs_ports::component::{
     Class, Component, EndOfStep, PortRole, PortSpec, PortTangent, Proposal, Receipt, StageResidual,
 };
 use fs_ports::{PortKind, StableId};
+
+/// Declaration of an open chamber port (vent, f-hole, mouth) sharing exterior
+/// near-field storage with moving structural panels.
+///
+/// Requires `outer_end == EndInertiaOwner::SolvedExterior` so the aperture's
+/// outer end mass is owned strictly by the exterior BEM realization and is
+/// never double-counted inside duct or chamber inertia.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenPortBinding {
+    /// Unique port identifier on [`ExteriorRadiationComponent`].
+    pub id: String,
+    /// Open cross-sectional area `S_a` [m^2] relating outward volume flow `Q_a`
+    /// (`FluidPressureFlux`) to mean outward velocity `v_a = Q_a / S_a`.
+    pub area_m2: f64,
+    /// Explicit outer-end ownership; must be [`EndInertiaOwner::SolvedExterior`].
+    pub outer_end: EndInertiaOwner,
+}
+
+impl OpenPortBinding {
+    /// Bind an open port whose outer end inertia is owned strictly by this exterior load.
+    #[must_use]
+    pub fn solved_exterior(id: impl Into<String>, area_m2: f64) -> Self {
+        Self {
+            id: id.into(),
+            area_m2,
+            outer_end: EndInertiaOwner::SolvedExterior,
+        }
+    }
+}
 
 /// Structurally passive multiport acoustic radiation load component backed by
 /// an exact KYP-certified [`ExteriorLoadRealization`].
@@ -113,6 +144,103 @@ impl ExteriorRadiationComponent {
             what: "invalid field port spec",
         })?;
         Self::new(load, vec![spec])
+    }
+
+    /// Share ONE passive exterior near-field storage across signed moving panel
+    /// velocity ports (`MechanicalForceVelocity`) and open chamber volume-flow
+    /// ports (`FluidPressureFlux`), counting aperture outer end mass exactly once.
+    ///
+    /// Panel ports keep velocity/force units (`alpha = 1.0`); each open port of
+    /// area `S_a` is pulled back by `alpha = 1.0 / S_a` so its flow is physical
+    /// outward volume flux `Q_a` [m^3/s] and its effort is acoustic pressure `P_a`
+    /// [Pa], preserving off-diagonal panel-to-port pressure reactions and the
+    /// exact KYP storage certificate.
+    ///
+    /// # Errors
+    /// Refuses mismatched port counts, non-positive port areas, or any open port
+    /// whose `outer_end` is not [`EndInertiaOwner::SolvedExterior`] (preventing
+    /// double-counting outer end mass).
+    pub fn panel_and_open_ports(
+        load: ExteriorLoadRealization,
+        panel_port_ids: &[&str],
+        open_ports: &[OpenPortBinding],
+    ) -> Result<Self, ExteriorObserverError> {
+        let total = panel_port_ids.len() + open_ports.len();
+        if total == 0 || total != load.port_dim() {
+            return Err(ExteriorObserverError::Invalid {
+                what: "panel_port_ids + open_ports count must equal exterior load port_dim",
+            });
+        }
+        let mut scales = Vec::with_capacity(total);
+        let mut specs = Vec::with_capacity(total);
+        for &id in panel_port_ids {
+            scales.push(1.0);
+            specs.push(
+                PortSpec::power(
+                    StableId::new(id).map_err(|_| ExteriorObserverError::Invalid {
+                        what: "invalid panel port name",
+                    })?,
+                    PortKind::MechanicalForceVelocity,
+                    PortRole::FlowIn,
+                    NonZeroUsize::MIN,
+                )
+                .map_err(|_| ExteriorObserverError::Invalid {
+                    what: "invalid panel port spec",
+                })?,
+            );
+        }
+        for open in open_ports {
+            if !open.area_m2.is_finite() || open.area_m2 <= 0.0 {
+                return Err(ExteriorObserverError::Invalid {
+                    what: "open port area_m2 must be positive finite",
+                });
+            }
+            if !matches!(open.outer_end, EndInertiaOwner::SolvedExterior) {
+                return Err(ExteriorObserverError::Invalid {
+                    what: "open port requires EndInertiaOwner::SolvedExterior so outer end mass is counted once",
+                });
+            }
+            scales.push(1.0 / open.area_m2);
+            specs.push(
+                PortSpec::power(
+                    StableId::new(&open.id).map_err(|_| ExteriorObserverError::Invalid {
+                        what: "invalid open port name",
+                    })?,
+                    PortKind::FluidPressureFlux,
+                    PortRole::FlowIn,
+                    NonZeroUsize::MIN,
+                )
+                .map_err(|_| ExteriorObserverError::Invalid {
+                    what: "invalid open port spec",
+                })?,
+            );
+        }
+        let scaled = load.scale_ports(&scales)?;
+        Self::new(scaled, specs)
+    }
+
+    /// Direct bridge from a validated `fs-bem` [`ModalLoadingBake`] into a passive
+    /// [`ExteriorRadiationComponent`] sharing near-field storage across signed
+    /// moving panel velocities and open-port volume flows.
+    ///
+    /// # Errors
+    /// Propagates [`ExteriorLoadRealization::from_modal_loading_bake`] and
+    /// [`Self::panel_and_open_ports`] refusals.
+    pub fn from_modal_loading_bake(
+        bake: &ModalLoadingBake,
+        fit_order: usize,
+        fit_iterations: usize,
+        panel_port_ids: &[&str],
+        open_ports: &[OpenPortBinding],
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Self, ExteriorObserverError> {
+        let load = ExteriorLoadRealization::from_modal_loading_bake(
+            bake,
+            fit_order,
+            fit_iterations,
+            cancelled,
+        )?;
+        Self::panel_and_open_ports(load, panel_port_ids, open_ports)
     }
 
     /// Borrow the underlying KYP-certified [`ExteriorLoadRealization`].
