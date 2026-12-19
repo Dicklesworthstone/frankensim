@@ -4,6 +4,8 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { gunzipSync } from 'node:zlib';
+import { Raycaster, Vector3 } from 'three';
+import { fluteModel } from '../src/fluteModel.ts';
 import { plateMode } from '../src/fluteSection.ts';
 import { compatible, exposureAt, loadTrace, splitWave, studySlot, verify, unpack, pageSize, count } from '../src/fluteTrace.ts';
 
@@ -50,6 +52,39 @@ function exportFor(gas){
   }));
   return {binding,data:data.buffer.slice(data.byteOffset,data.byteOffset+data.length),audio:bytes('air.flac'),bytes};
 }
+test('G0. Jet has one surface at the plate rim, cut wall and converging air traces',{skip:!folder},()=>{
+  const {data,binding}=exportFor('warm');
+  const {meta,frame}=loadTrace(data,'warm',binding);
+  const model=fluteModel(meta),f=frame(1.36);
+  const top=meta.bore[0]+meta.metal.gauge+.0048123;
+  function hits(origin,direction,far){
+    const ray=new Raycaster(new Vector3(...origin),new Vector3(...direction).normalize(),0,far);
+    const visible=[];
+    model.body.traverseVisible(o=>{if(o.isMesh)visible.push(o);});
+    return ray.intersectObjects(visible,false).length;
+  }
+  // Halfway through the 0.64 mm plate, look outwards from the opening.
+  model.update({...f,speed:0},2,false);
+  model.body.updateMatrixWorld(true);
+  for(const a of [.37,1.7,2.5,3.34,4.41,5.79]){
+    const x=5.9244*Math.cos(a),z=4.937*Math.sin(a);
+    assert.equal(hits([0,top-.000037*z*z-.00032,0],[x,0,z],.001*Math.hypot(x,z)+.0001),1);
+  }
+  model.update({...f,speed:0},2,true);
+  model.body.updateMatrixWorld(true);
+  for(const z of [-.00512,.00512]){
+    const y=Math.sqrt((meta.bore[0]+meta.metal.gauge/2)**2-z*z);
+    assert.equal(hits([.001,y,z],[-1,0,0],.00101),1);
+  }
+  assert.equal(hits([.001,top-.0002,0],[-1,0,0],.00101),0);
+  // Stop just behind the centreline, in front of the translucent jet.
+  model.update({...f,eta:[-.00007,.00007]},2,true);
+  model.body.updateMatrixWorld(true);
+  const s=.07,start=f.reach*1000-4.937;
+  const y=top-f.offset-.000037*((1-s)*start**2+s*4.937**2);
+  assert.equal(hits([.001,y,start*.001-s*f.reach],[-1,0,0],.00096),1);
+});
+
 test('G5. An Allemande exposure belongs to one performance and room',{skip:!folder},async()=>{
   const warm=exportFor('warm'),cold=exportFor('cold');
   const a=loadTrace(warm.data,'warm',warm.binding);

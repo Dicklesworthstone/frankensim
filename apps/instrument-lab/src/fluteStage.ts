@@ -9,19 +9,24 @@ import type { Exposure, Metadata } from './fluteTrace';
 // Reflections are essential on a cylinder. Two long warm boxes, a window
 // with mullions, a dark flag and a cool horizon in linear scene radiance.
 function atelier(){
-  const width=768,height=384,texels=new Uint16Array(4*width*height);
+  const width=1024,height=512,texels=new Uint16Array(4*width*height);
   // The soft boxes are separable. Evaluate the same light profiles at
   // full resolution without millions of exponentiations on first paint.
   const box=(size:number,centre:number,radius:number)=>
     Float64Array.from({length:size},(_,i)=>Math.exp(-((Math.abs(i/size-centre)/radius)**8)));
   const a=box(width,.72,.21),b=box(width,.23,.2),f=box(width,.2,.15),g=box(width,.77,.24);
   const A=box(height,.75,.038),B=box(height,.31,.019),F=box(height,.6,.18),G=box(height,.42,.015);
+  // Two vertical strip lights for the cylindrical risers and a long
+  // grazing reflection around the rolled keys. Keep these in the HDR
+  // environment so the native probe and still passes see the same room.
+  const key=box(width,.38,.032),rim=box(width,.87,.023),strip=box(height,.50,.32);
+  const edge=box(height,.875,.016);
   const horizon=Float64Array.from({length:height},(_,j)=>.022+.22*j/height+.11*Math.cos(34*j/height));
   const ripple=Float64Array.from({length:width},(_,i)=>.07*Math.sin(15*i/width));
   const half=(v:number)=>T.DataUtils.toHalfFloat(Math.max(.006,v));
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
-    const amber=a[x]!*A[y]!*5+b[x]!*B[y]!*4;
-    const blue=f[x]!*F[y]!*(x%32<3?.16:3)+g[x]!*G[y]!*2;
+    const amber=a[x]!*A[y]!*5+b[x]!*B[y]!*4+strip[y]!*key[x]!*3.8;
+    const blue=f[x]!*F[y]!*(x%44<4?.16:3)+g[x]!*G[y]!*2+strip[y]!*rim[x]!*5+edge[y]!*1.6;
     const soft=horizon[y]!+ripple[x]!,i=4*(y*width+x);
     texels[i]=half(soft+amber+blue*.55);
     texels[i+1]=half(soft+amber*.89+blue*.8);
@@ -44,6 +49,7 @@ type Surface={
   init():Promise<void>;
   info:{f3d:{idle?:{reason:string;samples:number};visualPreset?:{
     gi?:{capturedProbes:number;probeCount:number};depthFormat?:string;shaderF16?:boolean;
+    governor?:{active:boolean};
   }}};
   dispose():void;
   onDeviceLost:(info:{message:string})=>void;
@@ -89,9 +95,10 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   rack.add(model.body);
   scene.add(rack,salon);
   scene.environment=atelier();
-  scene.environmentIntensity=1.37;
+  scene.environmentIntensity=1.5;
   scene.add(new T.HemisphereLight(0xfff7ed,0x29415a,.85));
-  for(const [x,y,z,color,power] of [[-1,1,1,0xffe6cd,2.1],[0,1,-1,0xb7e2ff,1.7],[1,-1,.1,0xffcf91,.9]] as const){
+  for(const [x,y,z,color,power] of [[-1,1,1,0xffe6cd,2.1],[0,1,-1,0xb7e2ff,1.7],[1,-1,.1,0xffcf91,.9],
+    [.65,.36,1,0xdaf3ff,1.05]] as const){
     const lamp=new T.DirectionalLight(color,power);
     lamp.position.set(x,y,z);
     if(x===-1){
@@ -124,8 +131,10 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
   let lastW=0,lastH=0,lastDpr=0;
   function size(){
     const w=root.clientWidth,h=root.clientHeight;
-    const ratio=Math.min(2,Math.max(1.35,window.devicePixelRatio));
-    if(!w||!h||(lastW===w&&lastH===h&&lastDpr===ratio))return;
+    if(!w||!h)return;
+    // Supersample fine edges on small stages, cap the extra work on large screens.
+    const ratio=Math.min(2,Math.max(1,Math.sqrt(2400000/(w*h))));
+    if(lastW===w&&lastH===h&&lastDpr===ratio)return;
     camera.aspect=w/h;
     camera.updateProjectionMatrix();
     if(gpu||gl){
@@ -163,15 +172,21 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
         annotate();
         if(gpu){
           const device=gpu;
-          // Keep UI and output at native resolution. Only reduce the
-          // internal colour/depth targets after sustained missed frames.
-          if(!live)backlog=0;
-          const scale=backlog>=6?.8:1;
-          if(device.getRenderScale()!==scale)device.setRenderScale(scale);
+          // The native governor already applies its measured scale. Use
+          // missed frames only when GPU timestamps are unavailable.
+          const timed=device.info.f3d.visualPreset?.governor?.active;
+          if(!live||timed)backlog=0;
+          const current=device.getRenderScale();
+          const scale=!live?1:timed?Math.max(.75,current):backlog>=6?.8:1;
+          if(current!==scale)device.setRenderScale(scale);
           const started=performance.now();
           await device.renderAsync(scene,camera);
           if(device!==gpu)return;
-          if(live&&backlog<6)backlog=dirty&&performance.now()-started>37?backlog+1:0;
+          if(live&&!timed){
+            const elapsed=performance.now()-started;
+            if(dirty&&elapsed>37)backlog=Math.min(12,backlog+1);
+            else if(elapsed<22)backlog=Math.max(0,backlog-1);
+          }
           const idle=gpu.info.f3d.idle;
           if(idle){
             const preset=gpu.info.f3d.visualPreset,gi=preset?.gi;
@@ -559,6 +574,7 @@ export async function stage(root:HTMLElement,meta:Metadata,initial:Exposure){
     const [factory,three]=await Promise.all([rendererFactory(),import('three/webgpu')]);
     const Cinematic=factory.createWebGPURendererClass(three,{
       visualPreset:'cinematic',visualStaging:'none',autoIbl:'none',agxLook:'punchy',
+      adaptiveGovernor:{targetFrameMs:22,minDwellFrames:48},
       firstAdapter:{gpu:api,adapter},maxDraws:384,idleRefine:true,idleMaxSamples:16,
     });
     gpu=new Cinematic({canvas,alpha:true,antialias:true});

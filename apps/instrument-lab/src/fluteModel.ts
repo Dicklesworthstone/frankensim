@@ -1,7 +1,7 @@
 import * as T from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import type { Exposure, Metadata } from './fluteTrace';
-import { airVectors, pressureSlice, sectionShell } from './fluteSection';
+import { airVectors, bellyRows, lipPlate, plateRows, pressureSlice, sectionShell, shoulderRows } from './fluteSection.ts';
 
 // Work in millimetres in the workshop. Transform to metres once on exit.
 const pi=Math.PI, v=(x:number,y:number,z:number)=>new T.Vector3(x,y,z);
@@ -30,12 +30,15 @@ export function fluteModel(meta:Metadata) {
   const silver=alloy(0xe1e5e8,.145), satin=alloy(0xb3b4b3,.3), gilt=alloy(0xe2ad60,.25);
   silver.roughnessMap=satin.roughnessMap=turned();
   const etched=alloy(0x826339,.35);
+  // Satin inside the opening. Avoid a bright screen-space reflection
+  // of the air diagram on the wall behind it.
+  const riser=alloy(0xd8ae6b,.69);
   const recess=alloy(0x252123,.5,.25), leather=alloy(0xad7544,.67,.03);
   // Keep the mesh batches and pipelines alive. All solid parts, including
   // the pad faces, change together. Preserve dark recesses on the inside.
-  const finishes=[silver,satin,gilt,etched,recess,leather];
+  const finishes=[silver,satin,gilt,etched,recess,leather,riser];
   const original=finishes.map(m=>m.clone());
-  const yellow=[0xffc759,0xe9a238,0xffd37a,0xa46319,0x493215,0xd69536];
+  const yellow=[0xffc759,0xe9a238,0xffd37a,0xa46319,0x493215,0xd69536,0xf2ba61];
   let metal=false;
   function material(gold:boolean){
     if(gold===metal)return;
@@ -83,6 +86,14 @@ export function fluteModel(meta:Metadata) {
       p.setXYZ(j*(n+1)+i,t.x,t.y,t.z);
     }
     g.computeVertexNormals();
+    // A closed sheet has two UVs on the seam, but only one normal.
+    const normals=g.getAttribute('normal'),normal=v(0,0,0),other=v(0,0,0);
+    for(let j=0;j<=rows;j++){
+      const i=j*(n+1);
+      if(normal.fromBufferAttribute(p,i).distanceToSquared(other.fromBufferAttribute(p,i+n))>1e-12)continue;
+      normal.fromBufferAttribute(normals,i).add(other.fromBufferAttribute(normals,i+n)).normalize();
+      for(const k of [i,i+n])normals.setXYZ(k,normal.x,normal.y,normal.z);
+    }
     part(m,g);
   }
   function crown(m:T.Material,x:number,y:number,r:number,b:number) {
@@ -98,45 +109,54 @@ export function fluteModel(meta:Metadata) {
   };
   const holes=meta.holes.map(([x,r,h])=>({x:x!*1000,r:r!*1000,h:h!*1000}));
   const all=[{x:0,r:5.9244,h:5.0323},...holes];
+  const wall=meta.metal.gauge*1000,plate=lipPlate(bore(0),wall);
   for(const [j,{x,r,h}] of all.entries()){
     const left=j?(x+all[j-1]!.x)/2:-meta.stub*1000;
     const right=j===all.length-1?length:(x+all[j+1]!.x)/2;
-    const R=bore(x)+.4, b=j?r:4.937;
+    const R=bore(x)+wall, b=j?r:4.937;
     // Unroll the upper cylinder and bridge the elliptical opening to
     // the boundary of its strip. Include the long headjoint taper.
     for(const side of [0,1]){
-      sheet(side?recess:silver,128, j?3:32,(a,f)=>{
+      const rim=(a:number)=>plate(a,0,!side);
+      const skin=(u:number)=>bore(u)+(side?0:wall);
+      sheet(side?recess:silver,j?128:256,j?3:shoulderRows,(a,f)=>{
         const c=Math.cos(a),s=Math.sin(a);
         const edge=Math.min((c>=0?right-x:x-left)/Math.max(1e-9,Math.abs(c)),pi*R/(2*Math.max(1e-9,Math.abs(s))));
-        const u=x+c*(r+(edge-r)*f);
-        const theta=T.MathUtils.lerp(Math.asin(b*s/R),s*edge/R,f);
-        const radius=bore(u)+(side?0:.4);
+        const start=j?v(x+r*c,0,b*s):rim(a);
+        const u=T.MathUtils.lerp(start.x,x+c*edge,f);
+        const theta=T.MathUtils.lerp(Math.asin(start.z/(j?R:skin(start.x))),s*edge/R,f);
+        const radius=skin(u);
         return v(u,radius*Math.cos(theta),radius*Math.sin(theta));
       });
-      sheet(side?recess:silver,48,j?1:32,(a,f)=>{
-        const u=left+f*(right-left),theta=(a+pi)/2;
-        return v(u,(bore(u)+(side?0:.4))*Math.cos(theta),(bore(u)+(side?0:.4))*Math.sin(theta));
+      sheet(side?recess:silver,bellyRows,j?1:32,(a,f)=>{
+        // Put an exact ring at the Jet cut, including the underside.
+        const u=j?left+f*(right-left):f<1/8?T.MathUtils.lerp(left,0,8*f):right*(8*f-1)/7;
+        const theta=(a+pi)/2;
+        const radius=skin(u);
+        return v(u,radius*Math.cos(theta),radius*Math.sin(theta));
       });
-    }
-    for(const d of [0,.45]){
-      sheet(j?(d?silver:satin):gilt,128,2,(a,f)=>{
-        const z=(b+d)*Math.sin(a);
-        const top=j?R+h-.4:R+h-.22-z*z*.037-(d?.26:0);
-        return v(x+(r+d)*Math.cos(a),T.MathUtils.lerp(Math.sqrt((R-.4)**2-z*z),top,f),z);
+      if(!j)sheet(riser,256,1,(a,f)=>{
+        const p=rim(a);
+        const radius=skin(p.x);
+        // Wind the inner wall toward the air, the outer wall away.
+        p.y=T.MathUtils.lerp(Math.sqrt(radius*radius-p.z*p.z),p.y,side?1-f:f);
+        return p;
       });
     }
     if(j){
+      for(const d of [0,.45]){
+        sheet(d?silver:satin,128,2,(a,f)=>{
+          const z=(b+d)*Math.sin(a);
+          return v(x+(r+d)*Math.cos(a),T.MathUtils.lerp(Math.sqrt((R-.4)**2-z*z),R+h-.4,f),z);
+        });
+      }
       crown(silver,x,R+h-.49,r+.19,.33);
     }else{
-      const plate=(a:number,f:number)=>{
-        const c=Math.cos(a),s=Math.sin(a);
-        const z=b*s+f*s*(5.4+3*c*c);
-        return v(c*(r+14*f+2*f*s*s),R+h-.22-z*z*.037-.76*f*f,z);
-      };
-      for(const d of [0,.64])
-        sheet(gilt,128,18,(a,f)=>plate(a,f).add(v(0,-d,0)));
-      for(const f of [0,1])
-        sheet(gilt,128,2,(a,t)=>plate(a,f).add(v(0,-.64*t,0)));
+      for(const under of [false,true])
+        sheet(gilt,256,plateRows,(a,f)=>plate(a,f,under));
+      // Only the outside perimeter needs a return. The inner edge
+      // already meets the riser over its entire circumference.
+      sheet(gilt,256,1,(a,t)=>plate(a,1,!!t));
       for(const f of [.08,.88,.93])
         sheet(etched,128,2,(a,t)=>plate(a,f+.007*t).add(v(0,.012,0)));
       // Decorative chased scrolls only, outside the acoustic window.
@@ -279,7 +299,12 @@ export function fluteModel(meta:Metadata) {
   const veil=new T.Mesh(mergeGeometries(layers),
     new T.MeshBasicMaterial({vertexColors:true,transparent:true,opacity:.72,depthWrite:false,side:T.DoubleSide}));
   for(const layer of layers)layer.dispose();
-  const lips=new T.Mesh(new T.BoxGeometry(1,1,1),new T.MeshBasicMaterial({color:0xffcb80}));
+  // The slot and contour ink belong to the translucent diagram.
+  // Depth-test against the instrument without writing into the depth
+  // buffer the Cinematic lighting passes use for the metal.
+  const lips=new T.Mesh(new T.BoxGeometry(1,1,1),new T.MeshBasicMaterial({
+    color:0xffcb80,transparent:true,depthWrite:false,
+  }));
   const sheetPos=veil.geometry.getAttribute('position');
   const dye=new T.BufferAttribute(new Float32Array(sheetPos.count*4),4);
   veil.geometry.setAttribute('color',dye);
@@ -300,7 +325,10 @@ export function fluteModel(meta:Metadata) {
   const traces=Array.from({length:3},()=>new T.PlaneGeometry(1,1,12,1));
   const lines=mergeGeometries(traces);
   traces.forEach(g=>g.dispose());
-  const stroke=new T.Mesh(lines,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}));
+  const stroke=new T.Mesh(lines,new T.MeshBasicMaterial({
+    vertexColors:true,side:T.DoubleSide,transparent:true,depthWrite:false,
+  }));
+  stroke.renderOrder=1;
   const strokeColor=new T.BufferAttribute(new Float32Array(78*3),3);
   lines.setAttribute('color',strokeColor);
   stroke.frustumCulled=false;
@@ -346,7 +374,7 @@ export function fluteModel(meta:Metadata) {
     crossJet.visible=lips.visible&&mouth;
     stroke.visible=crossJet.visible;
     if(lips.visible){
-      const lipY=bore(0)+.4+all[0]!.h-.22-f.offset*1000;
+      const lipY=bore(0)+wall+all[0]!.h-.22-f.offset*1000;
       const start=f.reach*1000-4.937;
       lips.position.set(mouth?-f.span*250:0,lipY-.037*start*start,start);
       lips.scale.set(f.span*(mouth?500:1000),f.height*1000,.12);
@@ -365,17 +393,22 @@ export function fluteModel(meta:Metadata) {
           const weight=1/Math.cosh(u)**2;
           const above=dy>f.offset;
           ink.setXYZW(j,.008+.09*weight,above?.8:.18+.28*weight,above?.54:1,
-            f.jet?.9*weight:.08+.57*weight);
+            f.jet?.9*weight:.72*Math.sqrt(weight)-.09);
         }
         p.needsUpdate=ink.needsUpdate=true;
-        const trail=lines.getAttribute('position');
+        const trail=lines.getAttribute('position'),centreHalf=.039;
         for(let i=0;i<trail.count;i++){
           const k=i%13,s=k/12,which=Math.floor(i/26)-1;
           const a=which===0;
           const eta=f.jet?f.jet[k]!+which*.4*f.height:
             s*(which<0?low:which>0?high:(high+low)*.5);
-          const r=((i%26<13)?1:-1)*(a?.039:.018);
-          trail.setXYZ(i,.042,T.MathUtils.lerp(inletY,edgeY,s)+eta*1000+r,start-s*f.reach*1000);
+          // The bounds meet at the slot. Trim their inner edges against
+          // the centre stroke rather than drawing three faces on top.
+          const centre=(f.jet?f.jet[k]!:(low+high)*s*.5)*1000;
+          const half=a?centreHalf:.018;
+          let y=eta*1000+(i%26<13?half:-half);
+          if(!a)y=centre+which*Math.max(centreHalf,which*(y-centre));
+          trail.setXYZ(i,.042,T.MathUtils.lerp(inletY,edgeY,s)+y,start-s*f.reach*1000);
           if(a)strokeColor.setXYZ(i,1,2,1.8);
           else strokeColor.setXYZ(i,.03,which<0?.37:1,which<0?1:.58);
         }

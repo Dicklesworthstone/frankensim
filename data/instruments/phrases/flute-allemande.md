@@ -330,9 +330,18 @@ the physical plane through the axis. The two bars sum positive and
 negative terms separately, before colour mapping. Add their signed
 readings to recover the probe pressure up to rounding.
 
-The scene uses the local FrankenThreeD WebGPU renderer, Cinematic preset,
-an authored studio environment, one shadow-casting key light, two fills
-and material roughness maps. Changing the metal reuses the meshes.
+In Jet the plate and chimney meet at a shared rim. A single face fills
+the exposed wall in section. Where the two bounds narrow to the centre
+trace, only the width of the drawn strokes changes. The recorded jet
+coordinates and air split stay the same.
+
+The scene uses the local FrankenThreeD WebGPU renderer and Cinematic preset.
+Warm and cool strips in the HDR environment reflect along the bore and
+rolled keys. One directional light casts shadows and three provide fill.
+The chimney has a satin finish inside the polished plate. Changing the
+metal reuses the meshes. The stage supersamples fine edges up to 2× per
+axis. During playback the adaptive governor uses GPU timestamps when
+available, targeting 22 ms per frame. Pausing restores full resolution.
 **Refine still** asks the renderer to finish lighting the paused scene
 and accumulate 16 samples. Camera motion or playback cancels that work.
 Ordinary pauses have a shorter limit. The labelled WebGL fallback uses

@@ -3,6 +3,49 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import type { Exposure, Metadata } from './fluteTrace';
 import type { Radiation } from './flutePlots';
 
+// The chimney is the inner rim of the plate. The underside starts on
+// the outside of that chimney, 0.45 mm along each radial ruling.
+export const plateRows=36;
+export const shoulderRows=32,bellyRows=48;
+export function lipPlate(radius:number,wall:number){
+  const top=radius+wall+5.0323-.22;
+  return (angle:number,u:number,under=false)=>{
+    const c=Math.cos(angle),s=Math.sin(angle),dx=c*(14+2*s*s),dz=s*(5.4+3*c*c);
+    const f=under?u+(1-u)*.45/Math.hypot(dx,dz):u;
+    const z=4.937*s+f*dz;
+    return new T.Vector3(5.9244*c+f*dx,top-.037*z*z-.76*f*f-(under?.64:0),z);
+  };
+}
+
+// One continuous cut face. The two arcs end on the corresponding
+// riser walls, so no annular cap lies underneath a second flat face.
+function mouthSection(radius:number,wall:number){
+  const plate=lipPlate(radius,wall);
+  const edge:T.Vector2[]=[];
+  const arc=(r:number,z:number,sign:number)=>{
+    // Match the unrolled upper sheets and the lower semicircle exactly.
+    const a=Math.asin(z/r),half=Math.PI/2;
+    const angles=[a,half,3*half,4*half-a];
+    for(const [k,n] of [shoulderRows,bellyRows,shoulderRows].entries())for(let i=k?1:0;i<=n;i++){
+      const t=T.MathUtils.lerp(angles[k]!,angles[k+1]!,i/n);
+      edge.push(new T.Vector2(-sign*r*Math.sin(t),r*Math.cos(t)));
+    }
+  };
+  for(const sign of [1,-1]){
+    for(const outward of [true,false]){
+      const under=outward?sign<0:sign>0;
+      for(let j=0;j<=plateRows;j++){
+        const f=outward?j/plateRows:1-j/plateRows;
+        const p=plate(sign*Math.PI/2,f,under);
+        edge.push(new T.Vector2(-p.z,p.y));
+      }
+    }
+    if(sign>0)arc(radius+wall,5.387,1);
+    else arc(radius,4.937,-1);
+  }
+  return new T.ShapeGeometry(new T.Shape(edge)).rotateY(Math.PI/2);
+}
+
 // All distances in this module are millimetres in fluteModel's local space.
 // Both section planes follow meridians of the machined sheets. Reuse their
 // attributes and change the index once, without a clipping shader per pixel.
@@ -58,24 +101,7 @@ export function sectionShell(tube:T.Group,meta:Metadata,bore:(x:number)=>number,
   longitudinal.add(new T.Mesh(mergeGeometries(forms),face));
   for(const g of forms)g.dispose();
 
-  // The section at x=0 follows the two actual lip-plate profiles. The
-  // knife is at -4.937 mm, in the same coordinates as the flight samples.
-  const radius=bore(0),Y=radius+wall+5.0323-.22;
-  const plate=new T.Shape();
-  plate.moveTo(-4.937,Y-.037*4.937**2);
-  for(const [row,dir] of [[0,1],[.64,-1]] as const)for(let j=0;j<=32;j++){
-    const f=dir===1?j/32:1-j/32,z=4.937+f*5.4;
-    plate.lineTo(-z,Y-.037*z*z-.76*f*f-row);
-  }
-  const roof=Math.sqrt(radius**2-4.937**2);
-  plate.lineTo(-5.387,roof);plate.lineTo(-4.937,roof);plate.closePath();
-  for(const sign of [-1,1]){
-    const cap=new T.ShapeGeometry(plate).rotateY(Math.PI/2).scale(1,1,sign);
-    transverse.add(new T.Mesh(cap,face));
-  }
-  const a=Math.asin(4.937/radius);
-  const arc=new T.RingGeometry(radius,radius+wall,96,1,Math.PI/2+a,2*Math.PI-2*a);
-  transverse.add(new T.Mesh(arc.rotateY(Math.PI/2),face));
+  transverse.add(new T.Mesh(mouthSection(bore(0),wall),face));
   return {longitudinal,transverse};
 }
 
