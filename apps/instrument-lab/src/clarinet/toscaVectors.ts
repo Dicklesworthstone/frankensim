@@ -5,7 +5,7 @@ import {AXIAL, CONTACT, FLOW, NODES, START, STATIONS, type Geometry} from "./eng
 // resolved along one physical axis, never a reconstructed fluid path.
 export function vectors(group:T.Group,p:Geometry,tip:number,outlets:T.Vector3[]){
   const shaft=new T.LatheGeometry([[0,0],[.39,0],[.39,.59],[1,.59],[0,1]].map(
-    ([x,y])=>new T.Vector2(x,y)),12);
+    ([x,y])=>new T.Vector2(x,y)),32);
   const arrows=new T.InstancedMesh(shaft,new T.MeshStandardMaterial({
     roughness:.26,metalness:.23,emissive:0x202032
   }),36);
@@ -35,7 +35,18 @@ export function vectors(group:T.Group,p:Geometry,tip:number,outlets:T.Vector3[])
   // A ruled curtain in acoustic coordinates. Keep its base above the
   // tallest chimney. The brass edge is the current pressure, the narrow
   // silver rail is zero. Overlay colours match those of the cutaway.
-  const sheet=new T.PlaneGeometry(1,1,NODES-1,3),a=sheet.getAttribute("position");
+  const sheet=new T.PlaneGeometry(1,1,NODES-1,4),a=sheet.getAttribute("position");
+  // Two independent strips. Connecting the lower edge of the white
+  // trace back to the pressure area folds triangles over one another.
+  const faces=Array.from(sheet.getIndex()!.array.slice(0,6*(NODES-1)));
+  // Fan each interval about a point on the baseline. Move that point
+  // to the zero crossing when signs differ so the two lobes meet there
+  // without folding a quad back through the same plane.
+  for(let i=0;i<NODES-1;i++){
+    const top=i+2*NODES,base=top+NODES,zero=base+NODES;
+    faces.push(top,base,zero, top,zero,top+1, top+1,zero,base+1);
+  }
+  sheet.setIndex(faces);
   const colours=new T.BufferAttribute(new Float32Array(3*a.count),3);
   const tint=new T.Color(),hot=new T.Color(0xf38128),cold=new T.Color(0x0bbbd2);
   sheet.setAttribute("color",colours);
@@ -52,8 +63,8 @@ export function vectors(group:T.Group,p:Geometry,tip:number,outlets:T.Vector3[])
     curtain.position.y=scale*86;
     for(let i=0;i<NODES;i++){
       const q=row[START+i]!,y=q*.020*scale;
-      a.setXYZ(i,x(i),y+1,0);
-      a.setXYZ(i+NODES,x(i),y-1,0);
+      a.setXYZ(i,x(i),y+1,.45);
+      a.setXYZ(i+NODES,x(i),y-1,.45);
       a.setXYZ(i+2*NODES,x(i),y,0);
       a.setXYZ(i+3*NODES,x(i),0,0);
       colours.setXYZ(i,2,1.65,1.3);colours.setXYZ(i+NODES,2,1.65,1.3);
@@ -61,6 +72,12 @@ export function vectors(group:T.Group,p:Geometry,tip:number,outlets:T.Vector3[])
       colours.setXYZ(i+2*NODES,tint.r,tint.g,tint.b);
       tint.multiplyScalar(.12);
       colours.setXYZ(i+3*NODES,tint.r,tint.g,tint.b);
+      if(i<NODES-1){
+        const next=row[START+i+1]!;
+        const fraction=q*next<0?q/(q-next):.5;
+        a.setXYZ(i+4*NODES,x(i+fraction),0,0);
+        colours.setXYZ(i+4*NODES,tint.r,tint.g,tint.b);
+      }
       if(i===tap)pin.position.set(x(i),y,0);
     }
     a.needsUpdate=colours.needsUpdate=true;

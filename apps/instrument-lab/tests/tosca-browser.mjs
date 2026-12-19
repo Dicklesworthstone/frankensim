@@ -37,6 +37,21 @@ try {
     await page.waitForFunction(()=>window.channels.length>0);
     assert.equal(await page.evaluate(()=>window.channels[0]),1);
     assert.equal(await page.locator("#mic").inputValue(),"axis");
+    // G3. Inspect a playing frame, before the idle refinement can hide a
+    // resolution drop. WebGPU resolves to the screen, WebGL uses MSAA.
+    await page.waitForSelector(".stage.lit #viewport canvas");
+    const frame=await page.locator("#viewport canvas").evaluate(canvas=>{
+      const label=document.querySelector("#renderer");
+      return {backend:label.textContent,details:label.title,
+        width:canvas.width,height:canvas.height,w:canvas.clientWidth,h:canvas.clientHeight};
+    });
+    assert(frame.width>=frame.w && frame.height>=frame.h);
+    if(frame.backend.includes("FrankenThreeD")){
+      assert.deepEqual([frame.width,frame.height],[frame.w,frame.h]); // DPR 1
+      assert.match(frame.details,/100% scale/);
+      assert.match(frame.details,/reversed Z/);
+    }else assert.match(frame.backend,/WebGL 2/);
+    console.log(engine,frame.backend,frame.width,frame.height);
     if(seek){
       await page.click("#blade");
       await page.selectOption("#event",{index:3});

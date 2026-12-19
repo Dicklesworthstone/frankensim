@@ -30,28 +30,32 @@ export function cancellation(map:Float32Array,length:number){
 
 // A pressure transfer function sampled by the material, so contours are
 // interpolated *across* triangles (a large jump may cross several bands).
-// Zero gets its own narrow pearl line. The second texture axis adds a
-// surveyed grid, with distance and time divisions set by the caller.
+// Keep the grid and both probe lines in the surface itself. Separate
+// strips cut through steep crests and flicker where they meet. Filter the
+// isolines over the pixel footprint, especially at grazing angles.
 function enamel(){
-  const size=1024,data=new Uint8Array(8*size);
-  const stops=[0x65faff,0x0da4d7,0x144898,0x171d3f,0x8c3242,0xf46b28,0xffdf7c].map(c=>new T.Color(c));
+  const size=1024,bands=128,data=new Uint8Array(4*size*bands);
+  const stops=[0x89fcff,0x0ad5ee,0x1452ab,0x111b38,0xc03c29,0xff9327,0xffec87].map(c=>new T.Color(c));
   const ivory=new T.Color(0xfff5ce),tone=new T.Color();
   for(let i=0;i<size;i++){
     const s=i/(size-1),v=s*6,k=Math.min(5,Math.floor(v));
     const line=Math.abs(Math.sin(10*Math.PI*s));
-    for(let j=0;j<2;j++){
-      tone.copy(stops[k]!).lerp(stops[k+1]!,v-k);
-      if(Math.abs(s-.5)<.004)tone.lerp(ivory,.63);
-      else if(line<.092)tone.lerp(ivory,.21);
-      tone.lerp(ivory,j*.115);
+    // Quiet areas stay indigo. A bright zero contour would make the
+    // low-pressure end of every standing wave look like a bright ridge.
+    const iso=Math.abs(s-.5)>.04?.22*(1-T.MathUtils.smoothstep(line,0,.16)):0;
+    for(let j=0;j<bands;j++){
+      const y=(j+.5)/bands;
+      const grid=.085*T.MathUtils.smoothstep(y,.12,.32);
+      const guide=T.MathUtils.smoothstep(y,.43,.72);
+      tone.copy(stops[k]!).lerp(stops[k+1]!,v-k).lerp(ivory,iso+grid).lerp(ivory,guide);
       data.set([255*tone.r,255*tone.g,255*tone.b,255],4*(i+j*size));
     }
   }
-  const t=new T.DataTexture(data,size,2);
-  t.minFilter=t.magFilter=T.LinearFilter;
-  t.needsUpdate=true;
-  return new T.MeshStandardMaterial({color:0xa09fa4,map:t,emissiveMap:t,emissive:0x777777,
-    roughness:.45,metalness:.12,side:T.DoubleSide});
+  const t=new T.DataTexture(data,size,bands);
+  t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
+  t.generateMipmaps=t.needsUpdate=true;
+  return new T.MeshStandardMaterial({color:0xa09fa4,map:t,emissiveMap:t,emissive:0xffffff,
+    roughness:.56,metalness:.045,side:T.DoubleSide});
 }
 
 function sheet(cols:number,rows:number,width:number,depth:number,height:number,time:boolean){
@@ -61,6 +65,8 @@ function sheet(cols:number,rows:number,width:number,depth:number,height:number,t
   // Fixed bounds also cover the highest possible crest for ray picking.
   geom.boundingSphere=new T.Sphere(new T.Vector3(),Math.hypot(width/2,depth/2,height));
   const dx=width/(cols-1),dy=depth/(rows-1);
+  const grid=(i:number,j:number)=>(time?(i%8===0||j%6===0):(i%10===0||j%10===0))?.32:.12;
+  for(let j=0;j<rows;j++)for(let i=0;i<cols;i++)uv.setY(j*cols+i,grid(i,j));
   function fill(value:(i:number,j:number,k:number)=>number){
     // PlaneGeometry stores plain Float32 triples for positions and normals, pairs for UVs.
     const positions=pos.array,normals=normal.array,uvs=uv.array;
@@ -68,9 +74,7 @@ function sheet(cols:number,rows:number,width:number,depth:number,height:number,t
       const p=value(i,j,k);
       const level=clamp(time?p/2600:Math.asinh(p/p0)/extent,-1,1);
       positions[3*k+2]=height*level;
-      const grid=time?(i%8===0||j%6===0):(i%10===0||j%10===0);
       uvs[2*k]=.5+.5*level;
-      uvs[2*k+1]=grid?.75:.25;
     }
     // Analytic graph normals from the same slopes, one pass, no face list
     // traversal or temporary vectors at each 6 kHz probe replay step.
@@ -90,31 +94,12 @@ function sheet(cols:number,rows:number,width:number,depth:number,height:number,t
     }
     pos.needsUpdate=normal.needsUpdate=uv.needsUpdate=true;
   }
-  // Depth-tested strips hug the two selected cross-sections. Keep a
-  // constant topology and update only the changed rows of positions.
-  function ribbon(length:number,along:boolean){
-    const g=new T.PlaneGeometry(1,1,1,length-1);
-    const a=g.getAttribute("position");
-    const strip=new T.Mesh(g,new T.MeshBasicMaterial({
-      color:along?0xfff3c4:0x9bfff4,side:T.DoubleSide,polygonOffset:true,
-      polygonOffsetFactor:-2,polygonOffsetUnits:-2
-    }));
-    strip.frustumCulled=false;mesh.add(strip);
-    let previous=-1,version=-1;
-    return (index:number)=>{
-      if(index===previous && version===pos.version)return;
-      previous=index;version=pos.version;
-      for(let i=0;i<length;i++){
-        const k=along?index*cols+i:i*cols+index;
-        const x=pos.getX(k),y=pos.getY(k),z=pos.getZ(k)+height*.012;
-        const d=width*.001;
-        a.setXYZ(2*i,x-(along?0:d),y-(along?d:0),z);
-        a.setXYZ(2*i+1,x+(along?0:d),y+(along?d:0),z);
-      }
-      a.needsUpdate=true;
-    };
+  let selected=-1;
+  function mark(k:number,highlight:boolean){
+    const x=k%cols,y=Math.floor(k/cols);
+    for(let i=0;i<cols;i++)uv.setY(y*cols+i,highlight?.96:grid(i,y));
+    for(let j=0;j<rows;j++)uv.setY(j*cols+x,highlight?.96:grid(x,j));
   }
-  const horizontal=ribbon(cols,true),vertical=ribbon(rows,false);
   const picker=new T.Raycaster(),cursor=new T.Vector2();
   function pick(x:number,y:number,camera:T.Camera){
     picker.setFromCamera(cursor.set(2*x-1,1-2*y),camera);
@@ -125,7 +110,10 @@ function sheet(cols:number,rows:number,width:number,depth:number,height:number,t
       cols*clamp(Math.round((depth/2-p.y)/dy),0,rows-1);
   }
   function pin(k:number){
-    horizontal(Math.floor(k/cols));vertical(k%cols);
+    if(k===selected)return;
+    if(selected>=0)mark(selected,false);
+    mark(k,true);selected=k;
+    uv.needsUpdate=true;
   }
   return {mesh,pos,pin,pick,fill};
 }

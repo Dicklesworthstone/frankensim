@@ -2,12 +2,65 @@ import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type {Geometry} from "./engine";
 
+// Cinematic uses one coverage sample per pixel, even with antialias:true.
+// Resolve the larger frame on the renderer's own device. The browser's
+// bilinear canvas scaling can miss a whole rail between sample locations.
+// Keep coverage premultiplied so the theatre shows through at silhouettes.
+export function film(device:GPUDevice,source:HTMLCanvasElement,display:HTMLCanvasElement){
+  const input=source.getContext("webgpu") as GPUCanvasContext;
+  const output=display.getContext("webgpu") as GPUCanvasContext;
+  const config=input.getConfiguration?.();
+  const format=config?.format??navigator.gpu.getPreferredCanvasFormat();
+  output.configure({device,format,colorSpace:config?.colorSpace,alphaMode:"premultiplied"});
+  const module=device.createShaderModule({code:`
+    @group(0) @binding(0) var frame:texture_2d<f32>;
+    @group(0) @binding(1) var bilinear:sampler;
+    struct Vertex { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
+    @vertex fn cover(@builtin(vertex_index) i:u32)->Vertex {
+      let p=vec2f(f32((i<<1u)&2u),f32(i&2u));
+      return Vertex(vec4f(p*vec2f(2,-2)+vec2f(-1,1),0,1),p);
+    }
+    fn tap(p:vec2f)->vec4f { return textureSampleLevel(frame,bilinear,p,0); }
+    @fragment fn resolve(v:Vertex)->@location(0) vec4f {
+      let px=fwidth(v.uv);
+      let u=v.uv;
+      let x=vec2f(px.x*0.375,0);
+      let y=vec2f(0,px.y*0.375);
+      let nw=tap(u-x-y); let ne=tap(u+x-y);
+      let sw=tap(u-x+y); let se=tap(u+x+y);
+      let n=tap(u-y); let s=tap(u+y); let w=tap(u-x); let e=tap(u+x);
+      let area=(nw+ne+sw+se+1.25*(n+s+w+e)+1.5625*tap(u))/10.5625;
+      // Smooth along a coherent edge, never across a thin glint or a gap.
+      let weights=vec4f(0.213,0.715,0.072,0.35);
+      let grad=vec2f(dot(ne+se-nw-sw+2*(e-w),weights),dot(sw+se-nw-ne+2*(s-n),weights));
+      let contrast=length(grad);
+      if(contrast<0.18){return area;}
+      let d=px*vec2f(grad.y,-grad.x)/contrast;
+      let edge=(tap(u-0.7*d)+tap(u+0.7*d))*0.5;
+      let delta=abs(dot(edge-area,weights));
+      return mix(area,edge,0.4*smoothstep(0.18,1.0,contrast)*(1-smoothstep(0.04,0.2,delta)));
+    }`});
+  const pipeline=device.createRenderPipeline({layout:"auto",vertex:{module,entryPoint:"cover"},
+    fragment:{module,entryPoint:"resolve",targets:[{format}]}});
+  const sampler=device.createSampler({minFilter:"linear",magFilter:"linear"});
+  const layout=pipeline.getBindGroupLayout(0);
+  return ()=>{
+    const bind=device.createBindGroup({layout,entries:[
+      {binding:0,resource:input.getCurrentTexture().createView()},{binding:1,resource:sampler}]});
+    const encoder=device.createCommandEncoder();
+    const pass=encoder.beginRenderPass({colorAttachments:[{view:output.getCurrentTexture().createView(),
+      loadOp:"clear",storeOp:"store"}]});
+    pass.setPipeline(pipeline);pass.setBindGroup(0,bind);pass.draw(3);pass.end();
+    device.queue.submit([encoder.finish()]);
+  };
+}
+
 // End-to-end grain in the local coordinates of the lathe. The winding
 // determines the tangent direction. Sample periodic fibres on a cylinder
 // to avoid a seam, with a separate, sparser set of interrupted pores.
 // This is optical relief only. No length, hole profile or roughness
 // in the acoustic calculation is taken from this finish.
-export function polish(jacket:T.MeshStandardMaterial){
+export function polish(jacket:T.MeshStandardMaterial,posts:T.Vector3[],start:number,end:number){
   const w=512,h=1024;
   const raw=new Float32Array(w*h),rgb=new Uint8Array(w*h*4);
   let seed=0x5ce45;
@@ -36,8 +89,24 @@ export function polish(jacket:T.MeshStandardMaterial){
     const k=j*w+i;
     const dx=raw[j*w+((i-1)&511)]!-raw[j*w+((i+1)&511)]!;
     const dy=raw[j?k-w:k]!-raw[j<h-1?k+w:k]!;
-    rgb.set([128+dx*31,128+dy*12,254,255],4*k);
+    // Encode the actual slope. Unit normalScale admits the normal and
+    // roughness pair to FrankenThreeD's variance-aware Toksvig mip filter.
+    rgb.set([128+dx*5,128+dy*2,255,255],4*k);
     rough.set([255,T.MathUtils.clamp(179-61*raw[k]!,100,249),255,255],4*k);
+  }
+  // Static crevice occlusion around each post foot, packed into the red
+  // channel of the roughness texture. Wrap across the lathe seam.
+  for(const post of posts){
+    const u=-Math.atan2(post.y,post.z)*w/(2*Math.PI)-.5;
+    const v=(post.x-start)*h/(end-start)-.5;
+    const dx=2*Math.PI*Math.hypot(post.y,post.z)/w,dy=(end-start)/h;
+    for(let j=Math.ceil(v-7/dy);j<=v+7/dy;j++){
+      for(let i=Math.ceil(u-7/dx);i<=u+7/dx;i++){
+        const d=Math.max(0,Math.hypot((i-u)*dx,(j-v)*dy)-2.25);
+        const k=4*(j*w+(i&511));
+        rough[k]=rough[k]!*(1-.86*Math.exp(-d*d*.34));
+      }
+    }
   }
   function wrap(bytes:Uint8Array<ArrayBuffer>){
     const t=new T.DataTexture(bytes,w,h);
@@ -52,29 +121,57 @@ export function polish(jacket:T.MeshStandardMaterial){
   // Standard.copy replaces defines. Preserve Three's physical shader on
   // the WebGL path as well as the clearcoat binding in FrankenThreeD.
   lacquer.defines={STANDARD:"",PHYSICAL:""};
-  lacquer.clearcoat=.32;lacquer.clearcoatRoughness=.17;
-  lacquer.normalMap=wrap(rgb);lacquer.roughnessMap=wrap(rough);
-  lacquer.normalScale.setScalar(.13);
+  lacquer.clearcoat=.32;lacquer.clearcoatRoughness=.16;
+  lacquer.specularIntensity=.44;
+  lacquer.envMapIntensity=.54;
+  lacquer.normalMap=wrap(rgb);lacquer.aoMap=lacquer.roughnessMap=wrap(rough);
   return lacquer;
 }
 
 // Engraved bands and hand screws are an interpretation of the exterior.
 // Pack these stationary details together by finish for a single shadow pass.
-export function engraving(group:T.Group,p:Geometry,tip:number,bell:number){
+export function engraving(group:T.Group,p:Geometry,tip:number,bell:number,flare:(x:number)=>number){
   const warm:T.BufferGeometry[]=[],silver:T.BufferGeometry[]=[];
   const shift=p.barrelSpan*1000-28.9;
+  // Fine rolled wire on the bell face. Seat the back of each bead in
+  // the end grain and leave the measured bore opening unobstructed.
+  for(const r of [34.85,33.97,29.1]){
+    warm.push(new T.TorusGeometry(r,r>34?.29:.105,12,224).rotateY(Math.PI/2).translate(bell-.035,0,0));
+  }
+  // A pair of chased laurel sprays. Trace every point on the same turned
+  // profile as the bell. Each leaf has a raised spine and two bevels.
+  for(const side of [-1,1]){
+    const sprig=(t:number,v=0,h=.075)=>{
+      const x=bell-10-62*t,r=flare(x)+h;
+      const a=.63+side*(.09+.31*Math.sin(Math.PI*t*.95)+v/r);
+      return new T.Vector3(x,r*Math.sin(a),r*Math.cos(a));
+    };
+    const stem=Array.from({length:65},(_,i)=>sprig(i/64));
+    warm.push(new T.TubeGeometry(new T.CatmullRomCurve3(stem),64,.18,8));
+    for(let i=0;i<9;i++){
+      const path:T.Vector3[]=[],sign=i%2?-1:1;
+      for(let j=0;j<=16;j++){
+        const u=j/16,breadth=Math.sin(Math.PI*u)**.8;
+        const t=.02+.096*i+.156*u,v=sign*(4.6*u+.7*breadth);
+        path.push(sprig(t,v+side*breadth),sprig(t,v,.075+.34*breadth),sprig(t,v-side*breadth));
+      }
+      const leaf=new T.PlaneGeometry(1,1,2,16).setFromPoints(path);
+      leaf.computeVertexNormals();
+      warm.push(leaf);
+    }
+  }
   for(const [x,r,width] of [[2-p.socket*1000,16.7,3],
     [(p.barrelSpan+p.socket)*1000-2,16.7,3],[237+shift,16.2,5],
     [472+shift,18.1,4],[bell-2.3,36.5,3.5]] as const){
     for(const sign of [-1,1]){
-      warm.push(new T.TorusGeometry(r,.075,6,100).rotateY(Math.PI/2).translate(x+sign*width*.235,0,0));
+      warm.push(new T.TorusGeometry(r+.055,.105,10,192).rotateY(Math.PI/2).translate(x+sign*width*.235,0,0));
     }
-    const count=x>bell-3?120:60;
+    const count=x>bell-3?72:36;
     const path=Array.from({length:count*6},(_,i)=>{
       const a=Math.PI*i/(3*count);
-      return new T.Vector3(x+.32*Math.sin(count*a),r*Math.sin(a),r*Math.cos(a));
+      return new T.Vector3(x+.32*Math.sin(count*a),(r+.055)*Math.sin(a),(r+.055)*Math.cos(a));
     });
-    silver.push(new T.TubeGeometry(new T.CatmullRomCurve3(path,true),path.length,.086,5,true));
+    silver.push(new T.TubeGeometry(new T.CatmullRomCurve3(path,true),path.length,.10,8,true));
   }
   for(const x of [tip+39,tip+56]){
     const profile=[new T.Vector2(2,0),new T.Vector2(2.4,.32),new T.Vector2(2.4,2.24),new T.Vector2(2.15,2.52),new T.Vector2(0,2.52)];
@@ -87,7 +184,7 @@ export function engraving(group:T.Group,p:Geometry,tip:number,bell:number){
     // Filigree follows the ligature, leaving the open space between
     // bands intact. A broad and a hairline edge catch different lights.
     for(const side of [-1,1]){
-      warm.push(new T.TorusGeometry(14.14,.087,6,84).rotateY(Math.PI/2).translate(x+side*.98,0,0));
+      warm.push(new T.TorusGeometry(14.14,.087,8,144).rotateY(Math.PI/2).translate(x+side*.98,0,0));
     }
   }
   for(const [pieces,color] of [[warm,0xd8983f],[silver,0x72747a]] as const){

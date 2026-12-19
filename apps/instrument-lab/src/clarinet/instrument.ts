@@ -57,25 +57,40 @@ class Parts {
   rod(a:T.Vector3,b:T.Vector3,r:number,mat:T.Material=silver,r2=r) {
     this.overview?.rod(a,b,r,mat,r2);
     const v=b.clone().sub(a);
-    const sides=Math.max(r,r2)>2?18:10;
-    const g=new T.CylinderGeometry(r2,r,v.length(),this.detail==="small"?(sides===18?12:8):sides);
+    const sides=Math.max(r,r2)>2?48:24;
+    const g=new T.CylinderGeometry(r2,r,v.length(),this.detail==="small"?sides/2:sides);
     g.applyQuaternion(new T.Quaternion().setFromUnitVectors(up,v.normalize()));
     this.put(mat,g.translate((a.x+b.x)/2,(a.y+b.y)/2,(a.z+b.z)/2));
   }
   ball(p:T.Vector3,r:number,mat:T.Material=silver,sx=1,sy=1,sz=1) {
     this.overview?.ball(p,r,mat,sx,sy,sz);
-    const g=this.detail==="small"?new T.SphereGeometry(r,sx>2?16:10,6):
-      new T.SphereGeometry(r,r>3?20:12,r>3?12:8);
+    const g=this.detail==="small"?new T.SphereGeometry(r,sx>2?24:16,10):
+      new T.SphereGeometry(r,r>3?48:24,r>3?24:14);
     this.put(mat,g.scale(sx,sy,sz).translate(p.x,p.y,p.z));
   }
   ring(p:T.Vector3,normal:T.Vector3,r:number,t:number,mat:T.Material=silver) {
     this.overview?.ring(p,normal,r,t,mat);
-    const g=this.detail==="small"?new T.TorusGeometry(r,t,5,13):
-      new T.TorusGeometry(r,t,r>9?10:7,r>9?48:22);
+    const g=this.detail==="small"?new T.TorusGeometry(r,t,8,28):
+      new T.TorusGeometry(r,t,t>.5?16:10,r>20?192:r>9?144:r>3?64:36);
     g.applyQuaternion(new T.Quaternion().setFromUnitVectors(front,normal));
     this.put(mat,g.translate(p.x,p.y,p.z));
   }
-  revolved(points:number[][],material:T.Material,segments=64,arc=Math.PI*2) {
+  // A continuous rolled edge and domed lid, with the underside open onto
+  // the pad. Stacking a capped cylinder on a flattened sphere leaves two
+  // disks at the pad joint and a second skin cutting through the crown.
+  cup(base:T.Vector3,r:number,lining:T.Material){
+    this.overview?.cup(base,r,lining);
+    const turn=(m:T.Material,path:[number,number][])=>{
+      const g=new T.LatheGeometry(path.map(([x,y])=>new T.Vector2(x,y)),this.detail==="small"?28:72);
+      this.put(m,g.rotateX(Math.PI/2).translate(base.x,base.y,base.z));
+    };
+    turn(lining,[[0,0],[r-.32,0],[r-.1,.06],[r,.22],[r,1.55]]);
+    const lip=r+.55;
+    turn(silver,[[r-.09,1.42],[lip-.15,1.42],[lip,1.57],[lip,2.28],
+      [lip+.08,2.42],[lip+.03,2.56],[lip-.12,2.68],[r,2.76],
+      [r*.8,2.85+r*.08],[r*.5,2.9+r*.15],[r*.22,2.91+r*.18],[0,2.91+r*.19]]);
+  }
+  revolved(points:number[][],material:T.Material,segments=144,arc=Math.PI*2) {
     const section=points.map(p=>new T.Vector2(p[1]!,p[0]!));
     const g=new T.LatheGeometry(section,segments,arc<Math.PI*2 ? Math.PI/2 : 0,arc);
     this.put(material,g.rotateZ(-Math.PI/2));
@@ -124,7 +139,7 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
     const y=crown-Math.min(r,crown-base)*(1-Math.sin(a));
     return vec(x0+x, Math.max(base,y),r*Math.cos(a));
   };
-  const cap=new T.Mesh(loft(144,56,(i,j)=>surface(i,2*Math.PI*j/56)),ebonite);
+  const cap=new T.Mesh(loft(144,128,(i,j)=>surface(i,2*Math.PI*j/128)),ebonite);
   // A section through the actual slot and round throat. The reference
   // cylinder mode has no baffle geometry, so keep its outside view.
   const windowed=profile.pieces[0]!.x1<.01;
@@ -155,10 +170,10 @@ function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
       samples.push({left:START+Math.floor(q),f:q%1});
       return {bottom,top,u,r,width};
     });
-    const wall=loft(144,58,(i,j)=>{
-      if(j<=28)return surface(i,Math.PI*(.5+j/28));
+    const wall=loft(144,130,(i,j)=>{
+      if(j<=64)return surface(i,Math.PI*(.5+j/64));
       const {bottom,top,u,r,width}=section[i]!;
-      const a=Math.PI*(j-29)/28;
+      const a=Math.PI*(j-65)/64;
       const y=bottom+(top-bottom)*.5*(1-Math.cos(a));
       const side=width*.5*Math.min(1,Math.sin(a)*5);
       return vec(x0+station(i),y,-((1-u)*side+u*r*Math.sin(a)));
@@ -268,14 +283,18 @@ function seats(profile:Geometry,outer:number[][],parts:Parts) {
     const rim=r+profile.rim*1000, edge=Math.max(rim+1,h.pad*1000+1.15);
     const p=radial(x,top,a);
     const cut=h.cut*1000;
-    const wall=new T.CylinderGeometry(r,r,depth-cut,48,1,true);
-    parts.put(i===23?satin:black,wall.rotateX(Math.PI/2).translate(0,0,(cut-depth)/2).rotateX(-a).translate(p.x,p.y,p.z));
+    const recess=.12;
+    const wall=new T.CylinderGeometry(r,r,depth-cut-recess,80,1,true);
+    parts.put(i===23?satin:black,wall.rotateX(Math.PI/2).translate(0,0,(cut-depth-recess)/2).rotateX(-a).translate(p.x,p.y,p.z));
     if(cut) {
-      const cone=new T.CylinderGeometry(r,h.inlet*1000,cut,48,1,true);
+      const cone=new T.CylinderGeometry(r,h.inlet*1000,cut,80,1,true);
       parts.put(black,cone.rotateX(Math.PI/2).translate(0,0,cut/2-depth).rotateX(-a).translate(p.x,p.y,p.z));
     }
-    parts.put(ebonite,new T.RingGeometry(r,rim,48).rotateX(-a).translate(p.x,p.y,p.z));
-    const relief=new T.RingGeometry(rim,edge,48);
+    // The closed pad owns the contact plane. Recess the seat below it
+    // and let the rounded sealing bead meet the pad along a single ring.
+    const seat=top-recess;
+    parts.put(ebonite,new T.RingGeometry(r,rim,80).translate(0,0,-recess).rotateX(-a).translate(p.x,p.y,p.z));
+    const relief=new T.RingGeometry(rim,edge,80);
     const pos=relief.getAttribute("position");
     for(let j=0;j<pos.count;j++){
       const u=pos.getX(j),v=pos.getY(j);
@@ -283,10 +302,10 @@ function seats(profile:Geometry,outer:number[][],parts:Parts) {
       const k=outer.findIndex(pair=>pair[0]!>x+u);
       const l=outer[k-1]!,b=outer[k]!;
       const radius=l[1]!+(b[1]!-l[1]!)*(x+u-l[0]!)/(b[0]!-l[0]!);
-      pos.setZ(j,Math.sqrt(radius*radius-v*v)-top);
+      pos.setZ(j,Math.sqrt(radius*radius-v*v)-seat);
     }
     relief.computeVertexNormals();
-    parts.put(i===23?satin:ebonite,relief.rotateX(-a).translate(p.x,p.y,p.z));
+    parts.put(i===23?satin:ebonite,relief.translate(0,0,-recess).rotateX(-a).translate(p.x,p.y,p.z));
     return new T.Vector4(x,Math.sin(a),Math.cos(a),edge-.08);
   });
   jacket.onBeforeCompile=shader=>{
@@ -308,6 +327,7 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
   const moving:T.Group[]=[];
   const seals:T.Group[]=[];
   const centers:T.Vector3[]=[];
+  const postsOnBody:T.Vector3[]=[];
   const rail=(x:number,a:number)=>radial(x,20,a);
   for (const [a,x0,x1,posts] of [
     [1.02,60,227,[78,112,158,193]],[-1.04,75,233,[122,165,215]],
@@ -319,6 +339,7 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     hardware.rod(radial(x0+extension+9,17.7,a+.11),radial(x1+extension-9,17.7,a+.11),.48,satin);
     for(const station of [x0,...posts,x1]){
       const x=station+extension;
+      postsOnBody.push(radial(x,14.8,a));
       hardware.rod(radial(x,12.5,a),rail(x,a),2.4,silver,1.4);
       hardware.ball(rail(x,a),2.22);
       hardware.ring(radial(x,14.8,a),radial(0,1,a),2.4,0.4,satin);
@@ -340,7 +361,7 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
       seals.push(print);
       if(id===11)continue; // bare left ring finger, no metal ring
     }
-    hardware.ring(p,normal,r+.35,.35,ebonite);
+    hardware.ring(p.clone().addScaledVector(normal,-.35),normal,r+.35,.35,ebonite);
     const part=new Parts("key");
     // Local z is outward. Rotation about the axial rod carries pad and arm.
     const base=p.clone().sub(pivot).applyAxisAngle(axis,angle);
@@ -349,15 +370,13 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     const disk=h.pad*1000;
     const arm=home.clone().add(vec(0,offset*(disk||r+0.9),0));
     part.rod(vec(),arm,1.45);
-    part.rod(vec(-4.5),vec(4.5),1.87);
+    // Adjacent sleeves on a common axle are as little as 8.5 mm apart.
+    part.rod(vec(-3.9),vec(3.9),1.87);
     if(!disk) {
       part.ring(home,front,r+1.35,1.04);
       part.ring(home,front,r+.43,.44,satin);
     } else {
-      part.rod(base,home,disk,id===24?cork:pad);
-      part.rod(home,home.clone().add(vec(0,0,1.25)),disk+.55);
-      part.ball(home.clone().add(vec(0,0,1.18)),disk+.36,silver,1,1,.22);
-      part.ring(home.clone().add(vec(0,0,.98)),front,disk+.22,.39);
+      part.cup(base,disk,id===24?cork:pad);
     }
     // Touch pieces by hand station, including the four long side keys.
     const touch=[341,339,353,348,0,0,298,0,0,236,0,281,218,0,0,0,271,0,0,136,145,260,249,137][i]!;
@@ -391,7 +410,7 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     hardware.rod(b,radial(b.x,18,angle>0?1.21:-.97),1.6);
     hardware.ball(radial(240+extension,18,angle),2.7,silver,2.6,.7,1);
   }
-  return {moving,seals,centers};
+  return {moving,seals,centers,postsOnBody};
 }
 
 export function instrument(profile:Geometry) {
@@ -417,17 +436,27 @@ export function instrument(profile:Geometry) {
     const x=(s.x0-profile.barrel)*1000;
     if(!inside.length || inside.at(-1)![1]!==s.r0*1000)inside.push([x,s.r0*1000]);
     inside.push([(s.x1-profile.barrel)*1000,s.r1*1000]);
-    if(x>478+ext) {
-      outer.push([x,s.r0*1000+6.25+1.2*((x-ext-478)/104)**2]);
-    }
+  }
+  // Turn the exterior independently of the piecewise conical acoustic
+  // bore. Match the collar and rim without printing every bore joint
+  // through the finish as a separate band of reflected light.
+  const neck=478+ext;
+  function flare(x:number){
+    const u=(x-neck)/(bell-4-neck);
+    return 17.3+u*(2+u*(22-5.5*u));
+  }
+  for(let i=1;i<48;i++){
+    const x=neck+(bell-4-neck)*i/48;
+    outer.push([x,flare(x)]);
   }
   const endRadius=profile.pieces.at(-1)!.r1*1000;
-  outer.push([bell-4,35.8],[bell-2,36.1],[bell,35.6],[bell,endRadius]);
+  outer.push([bell-4,35.8],[bell-2,36.1],[bell-.55,35.85],[bell-.16,35.59],
+    [bell-.03,35.3],[bell,34.9],[bell,endRadius+.5],[bell,endRadius]);
   const jacket=seats(profile,outer,hardware);
-  shell.revolved(outer,jacket,96);
-  shell.revolved(inside.slice().reverse(),bore,96);
-  half.revolved(outer,wood,64,Math.PI);
-  half.revolved(inside.slice().reverse(),bore,64,Math.PI);
+  shell.revolved(outer,jacket,224);
+  shell.revolved(inside.slice().reverse(),bore,224);
+  half.revolved(outer,wood,112,Math.PI);
+  half.revolved(inside.slice().reverse(),bore,112,Math.PI);
   // The cutaway is drawn in acoustic coordinates, including the equivalent
   // mouthpiece volume up to the barrel. The shell keeps the physical length.
   const entry=profile.pieces.filter(p=>p.x0<profile.barrel-1e-6).map(p=>
@@ -435,13 +464,14 @@ export function instrument(profile:Geometry) {
   half.revolved([...entry,[0,cone.r1*1000]],bore,48,Math.PI);
   half.revolved([[entry[0]![0]!,8.2],[-54,11.2],[-31,13.7],[-socket,13.5]],ebonite,48,Math.PI);
   for(const [x,r,w] of [[2-socket,16.2,3],[joint-2,16.2,3],[237+ext,15.7,5],[472+ext,17.6,4],[bell-2.3,36,3.5]] as const) {
-    shell.revolved([[x-w/2,r],[x-w/2+.3,r+.5],[x+w/2-.3,r+.5],[x+w/2,r]],silver);
+    shell.revolved([[x-w/2,r-.45],[x-w/2+.3,r+.5],[x-w/2+.55,r+.5],
+      [x+w/2-.55,r+.5],[x+w/2-.3,r+.5],[x+w/2,r-.45]],silver,192);
     for(const edge of [x-w/2,x+w/2]) shell.ring(vec(edge),axis,r+.1,.42);
   }
-  for(const [x,r] of [[-11,16.3],[40,16.3],[50+ext,14.5],[229+ext,15.1],[246+ext,14.9],[461+ext,16.8],[481+ext,17.3],[bell-7,35.5]] as const) {
+  for(const [x,r] of [[-11,16.3],[40,16.3],[50+ext,14.5],[229+ext,15.1],[246+ext,14.9],[461+ext,16.8],[481+ext,17.3],[bell-7,34.95]] as const) {
     shell.ring(vec(x),axis,r,.36,black);
   }
-  const {moving,seals,centers}=mechanism(profile,hardware,ext);
+  const {moving,seals,centers,postsOnBody}=mechanism(profile,hardware,ext);
   const mechanisms=[...moving,...seals];
   for(const key of mechanisms) key.traverse(o=>{
     if(o instanceof T.Mesh) {
@@ -485,7 +515,7 @@ export function instrument(profile:Geometry) {
     const cup=new Parts(), disk=h.pad*1000;
     if(disk) {
       cup.rod(vec(),vec(0,side*1.55),disk,pad);
-      cup.rod(vec(0,side*1.55),vec(0,side*3.1),disk+.45,silver);
+      cup.rod(vec(0,side*1.48),vec(0,side*3.1),disk+.45,silver);
       cup.ring(vec(0,side*2.2),dir,disk+.35,.55);
     } else {
       cup.ball(vec(0,side*1.4),radius+1.3,pad,1,1.4/(radius+1.3),.65);
@@ -546,5 +576,5 @@ export function instrument(profile:Geometry) {
       colors.needsUpdate=true;
     }
   }
-  return {group,tip,bell,centers,vents,apply,fitBlade,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
+  return {group,tip,bell,flare,centers,postsOnBody,vents,apply,fitBlade,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
 }

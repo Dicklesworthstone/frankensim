@@ -1,6 +1,6 @@
 import * as T from "three";
 import { instrument } from "./instrument";
-import { polish, engraving } from "./toscaOptics";
+import { film, polish, engraving } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
 import { theatre } from "./toscaHouse";
@@ -11,11 +11,10 @@ export type Surface =
   | {kind:"history";rows:Float32Array[];first:number;count:number;sample:number;origin:number};
 
 type Cinematic = {
-  getRenderScale():number;
-  setRenderScale(scale:number):number;
+  backend:{device:GPUDevice};
   waitForGPU():Promise<void>;
   info:{f3d:{idle?:{reason:string;converged:boolean;samples:number};
-    visualPreset?:{name:string;agxLook:string;gi?:{state:string}};
+    visualPreset?:{name:string;agxLook:string;internalReversedZ:boolean;gi?:{state:string}};
     sessionDiagnostics?:{renderer?:{visualPasses:number;renderScale:number;dofActive:boolean;
       bentNormalActive:boolean;mrtFallbackReason:string|null;visualPipelineKind:string}}}};
 
@@ -108,7 +107,9 @@ function openings(model:ReturnType<typeof instrument>, p:Geometry) {
 
 export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|"section"|"tip"|"flow"|"history",i:number)=>void) {
   const viewport=document.getElementById("viewport")!, label=document.getElementById("renderer")!;
-  const scene=new T.Scene(), pivot=new T.Group(), camera=new T.PerspectiveCamera(29,1,.001,6);
+  // The nearest possible point is over 0.25 m away even looking end-on
+  // in a macro view. Preserve depth precision on conventional WebGL too.
+  const scene=new T.Scene(), pivot=new T.Group(), camera=new T.PerspectiveCamera(29,1,.2,6);
   theatre();
   const model=instrument(profile);
   model.group.traverse(mesh=>{
@@ -130,21 +131,21 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     if(mesh instanceof T.Mesh && mesh.material instanceof T.MeshStandardMaterial){
       mesh.castShadow=mesh.receiveShadow=true;
       if(mesh.material.metalness>.9){
-        mesh.material.roughness=Math.max(.095,mesh.material.roughness*.8);
-        mesh.material.color.setHex(mesh.material.roughness>.23?0x939caa:0xe8e8ea);
+        mesh.material.roughness=Math.max(.17,mesh.material.roughness);
+        mesh.material.color.setHex(mesh.material.roughness>.23?0x8c969f:0xe8e7e3);
       }
     }
   });
-  model.jacket.color.setHex(0x100b0c);
-  model.jacket.roughness=.36;
+  model.jacket.color.setHex(0x0d0807);
+  model.jacket.roughness=.38;
   model.jacket.metalness=.035;
   openings(model,profile);
-  const body=polish(model.jacket);
+  const body=polish(model.jacket,model.postsOnBody,-1000*profile.socket,model.bell);
   model.group.traverse(o=>{
     if(o instanceof T.Mesh && o.material===model.jacket)o.material=body;
   });
   const extra=new T.Group();
-  engraving(extra,profile,model.tip,model.bell);
+  engraving(extra,profile,model.tip,model.bell,model.flare);
   model.group.add(extra);
   // Keep texture, alpha-test and vertex layouts constant across materials.
   // Changing uniforms on the already compiled passes avoids a first-swap
@@ -163,8 +164,9 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     container.classList.remove("lit");
     canvas.style.visibility="hidden";
     model.fitBlade(p);
-    body.normalScale.setScalar(gold?.028:.13);
+    body.normalScale.setScalar(gold?.18:1);
     body.clearcoat=gold?0:.32;
+    body.envMapIntensity=gold?1:.54;
     for(const [m,[color,metalness,roughness]] of finishes){
       const polished=metalness>.75;
       if(gold){
@@ -181,29 +183,37 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     leaf.color.setHex(gold?0xffebbf:0xe6b255);
     dirty=true;wake();
   }
-  // An original decorative eight-point star on the barrel. Follow the
-  // jacket profile, keeping the gold leaf tangent even around the sides.
+  // Follow the curved barrel with short facets. A flat fan spanning a
+  // whole ray cuts into the wood, making the star blink as it turns.
   const inlay=new T.Group(), leaf=new T.MeshStandardMaterial({
     color:0xe6b255,metalness:.86,roughness:.25,side:T.DoubleSide
   });
   const barrelSkin=(u:number,v:number)=>{
     const x=15+u,a=.62+v/17.5;
-    const r=17.53-Math.abs(u)*.4/12;
+    const r=17.60-Math.abs(u)*.4/12;
     return new T.Vector3(x,r*Math.sin(a),r*Math.cos(a));
   };
-  const vertices:number[]=[];
+  const vertices:number[]=[],faces:number[]=[];
   const point=(i:number,r:number)=>barrelSkin(r*Math.cos(i*Math.PI/8),r*Math.sin(i*Math.PI/8));
   const radius=(i:number)=>i%2?1.46:i%4?3.5:5.7;
   for(let i=0;i<16;i++){
-    for(const p of [point(i,0),point(i,radius(i)),point(i+1,radius(i+1))])
-      vertices.push(...p.toArray());
+    const a=i*Math.PI/8,b=(i+1)*Math.PI/8;
+    const start=vertices.length/3;
+    for(let j=0;j<=8;j++)for(let k=0;k<=j;k++){
+      const l=radius(i)*(j-k)/8,r=radius(i+1)*k/8;
+      const v=start+j*(j+1)/2+k;
+      vertices.push(...barrelSkin(l*Math.cos(a)+r*Math.cos(b),l*Math.sin(a)+r*Math.sin(b)).toArray());
+      if(j>k)faces.push(v-j,v,v+1);
+      if(k>0&&k<j)faces.push(v-j-1,v,v-j);
+    }
   }
   const star=new T.BufferGeometry();
-  star.setAttribute("position",new T.Float32BufferAttribute(vertices,3));star.computeVertexNormals();
+  star.setAttribute("position",new T.Float32BufferAttribute(vertices,3));
+  star.setIndex(faces);star.computeVertexNormals();
   inlay.add(new T.Mesh(star,leaf));
   for(const r of [6.5,7.1]){
     const path=new T.CatmullRomCurve3(Array.from({length:48},(_,j)=>point(j/3,r)),true);
-    inlay.add(new T.Mesh(new T.TubeGeometry(path,72,.105,6,true),leaf));
+    inlay.add(new T.Mesh(new T.TubeGeometry(path,120,.14,10,true),leaf));
   }
   model.group.add(inlay);
   camera.layers.enable(1);
@@ -215,10 +225,11 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   let surface:Surface|undefined;
   let pendingPin:string|undefined;
   const isSurface=()=>view==="wave"||view==="history";
-  scene.add(pivot,new T.HemisphereLight(0xd3e6ff,0x672833,.19));
+  scene.add(pivot,new T.HemisphereLight(0xd3e6ff,0x672833,.045));
   scene.environment=lights();
-  scene.environmentIntensity=.5;
-  for(const [x,y,z,c,p] of [[-2,4,3,0xffdfbd,2.5],[1,3,-3,0xffc598,3.1],[1,-1,2,0x97c5ff,1.2],[-3,-1,-3,0x98c9ff,2.6]] as const){
+  scene.environmentIntensity=.4;
+  scene.environmentRotation.y=.62;
+  for(const [x,y,z,c,p] of [[-2,5.15,1.95,0xffebd4,4.2],[1,3,-3,0xffb16d,1.9],[1,-1,2,0x97c5ff,.38],[-3,-1,-3,0x98c9ff,1.45]] as const){
     const light=new T.DirectionalLight(c,p);
     light.position.set(x,y,z).multiplyScalar(.17);scene.add(light);
     if(x===-2){
@@ -230,6 +241,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     }
   }
   let target:Cinematic|T.WebGLRenderer, canvas:HTMLCanvasElement;
+  let present:(()=>void)|undefined, density=0, rasterWidth=0;
   const container=document.querySelector<HTMLElement>(".stage")!;
   let view="body", yaw=0, roll=0, zoom=1, pan=0, rise=0, w=0,h=0, dirty=true;
   const clamp=T.MathUtils.clamp;
@@ -237,8 +249,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   let slant=0,source=true,arrows=true;
   const reset=()=>{
     yaw=view==="body"?(detail==="bell"?-.91:detail==="head"?-.24:-.53):view==="keys"?-.32:0;
-    roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-1.77:0;
-    if(isSurface()){yaw=view==="wave"?slant:-.28;roll=view==="wave"?-.89:-.76;}
+    roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-1.42:0;
+    if(isSurface()){yaw=view==="wave"?slant:-.21;roll=view==="wave"?-.89:-.38;}
     if(view==="flow"){yaw=-.33;roll=1.12;}
     if(view==="tip"){yaw=-.19;roll=-.34;}
     pan=rise=0; zoom=1;dirty=true;wake();
@@ -337,7 +349,9 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   }
   function fallback(reason:unknown) {
     console.warn("Clarinet WebGPU unavailable",reason);
+    present=undefined;
     target?.dispose();
+    label.title="";
     label.dataset.fallback="true";
     label.textContent="WebGPU unavailable · WebGL 2";
     try {
@@ -360,12 +374,15 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     const GPU=(await renderer()).createWebGPURendererClass(await import("three/webgpu"),{
       firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",
       dof:{focusDistance:1.2,fStop:14,focalLengthMm:40,maxCocPx:2},
-      adaptiveGovernor:{targetFrameMs:15},
+      renderScale:1,
       agxLook:"punchy",autoIbl:"none",maxDraws:512,idleRefine:true,idleMaxSamples:16,
     });
-    const device=new GPU(fresh());
-    (device as Cinematic & {toneMappingExposure:number}).toneMappingExposure=.74;
+    const options=fresh();
+    const source=document.createElement("canvas");
+    const device=new GPU({...options,canvas:source});
+    (device as Cinematic & {toneMappingExposure:number}).toneMappingExposure=.57;
     target=device; await device.init();
+    present=film(device.backend.device,source,options.canvas);
     if(device.shadowMap){device.shadowMap.enabled=true;device.shadowMap.type=T.PCFShadowMap;}
     device.onDeviceLost=e=>{if(target===device)fallback(e);};
     label.textContent="Lighting the stage…";
@@ -402,19 +419,21 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const screen=(i:number)=>{
         project(i);return [(1+v.x)*w/2-s*offset,(1-v.y)*h/2+c*offset] as const;
       };
-      g.save();g.lineCap="round";
-      g.beginPath();g.moveTo(...screen(0));g.lineTo(...screen(152));g.strokeStyle="#f8e3c553";g.stroke();
-      for(let i=0;i<=152;i++){
-        const [x,y]=screen(i),q=row[START+i]!,d=q*scale;
-        g.beginPath();g.moveTo(x,y);g.lineTo(x+s*d,y-c*d);
-        g.lineWidth=Math.max(1,w/154);g.strokeStyle=q>0?"#ffbe6a4a":"#6af5ff4a";g.stroke();
-      }
+      g.save();g.lineJoin="round";
+      const [x0,y0]=screen(0);
+      g.beginPath();g.moveTo(x0,y0);g.lineTo(...screen(152));g.strokeStyle="#f8e3c553";g.stroke();
+      // One continuous fill. Per-station translucent strokes used to
+      // overlap in perspective, printing bars across the waveform.
+      const fill=g.createLinearGradient(x0-s*60,y0+c*60,x0+s*60,y0-c*60);
+      fill.addColorStop(0,"#6af5ff99");fill.addColorStop(.5,"#6af5ff38");
+      fill.addColorStop(.5,"#ffbe6a38");fill.addColorStop(1,"#ffbe6a99");
       g.beginPath();
       for(let i=0;i<=152;i++){
         const [x,y]=screen(i),d=row[START+i]!*scale;
         g.lineTo(x+s*d,y-c*d);
       }
       g.lineWidth=1.7;g.strokeStyle="#fff3d8";g.stroke();
+      g.lineTo(...screen(152));g.lineTo(x0,y0);g.fillStyle=fill;g.fill();
       g.restore();
     }
     function tag(p:T.Vector3,text:string,below:boolean,colour="#ffdc9e"){
@@ -525,7 +544,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     const d=sessionDiagnostics?.renderer;
     if(!p||!d)return;
     const raw=[p.name,p.agxLook,d.visualPipelineKind,d.visualPasses+" passes",
-      Math.round(100*d.renderScale)+"% scale",d.bentNormalActive?"bent normals":"",
+      Math.round(100*d.renderScale)+"% scale",p.internalReversedZ?"reversed Z":"",
+      d.bentNormalActive?"bent normals":"",
       d.dofActive?"lens blur":"",p.gi?"GI "+p.gi.state:"",idle?.reason].filter(Boolean).join(" · ");
     if(label.title!==raw)label.title=raw;
   }
@@ -537,8 +557,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       if(busy||dirty||active||device!==target||token!==revision||document.hidden||viewport.hidden)return;
       busy=true;
       try{
-        if(device.getRenderScale()!==1)device.setRenderScale(1);
         await device.renderAsync(scene,camera);
+        if(device===target && token===revision && !dirty)present?.();
         await device.waitForGPU();
         if(device===target && token===revision){
           report(device);
@@ -561,18 +581,32 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     const generation=revision;
     try {
       last=row; dirty=false;
-      if(w!==viewport.clientWidth || h!==viewport.clientHeight) {
+      if(w!==viewport.clientWidth || h!==viewport.clientHeight || density!==devicePixelRatio) {
         w=viewport.clientWidth;h=viewport.clientHeight;
         if(!w||!h)return;
-        const ratio=Math.min(clamp(devicePixelRatio,2,3),Math.sqrt(2850000/(w*h)));
+        density=devicePixelRatio;
+        // Coverage stays the same throughout playback. Bound the complete
+        // Cinematic HDR stack by area and by its longest texture dimension.
+        const screen=clamp(density,1,4);
+        const budget=w<610?3200000:5200000;
+        const ratio=Math.min(present?Math.max(3,2*screen):Math.max(2,screen),
+          Math.sqrt(budget/(w*h)),4096/Math.max(w,h));
+        const output=Math.min(screen,ratio);
+        if(present){
+          canvas.width=Math.round(w*output);canvas.height=Math.round(h*output);
+        }
         target.setDrawingBufferSize(w,h,ratio);
-        map.width=Math.round(w*ratio);map.height=Math.round(h*ratio);
-        g.setTransform(ratio,0,0,ratio,0,0);
+        rasterWidth=w*ratio;
+        // Canvas text and leader lines bypass the GPU resolve. Use native
+        // device pixels or an exact 2:1 reduction for low-density screens.
+        const ink=output<1.5?Math.min(2*output,ratio):output;
+        map.width=Math.round(w*ink);map.height=Math.round(h*ink);
+        g.setTransform(map.width/w,0,0,map.height/h,0,0);
       }
       const whole=view==="section" || (view==="body" && detail==="full") || view==="flow";
       const tilt=whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
       const diagonal=w<610 && whole ? Math.hypot(w-66,h-160) : w;
-      const extent=view==="wave"?Math.max(2310,1110*w/(h-135)):Math.max(824,382*w/(h-134));
+      const extent=view==="wave"?Math.max(2310,1110*w/(h-135)):Math.max(824,441*w/(h-134));
       const span=(isSurface()?extent:whole?(view==="section"?760:view==="body"?636:790)*w/diagonal:
         view==="body"?(detail==="bell"?Math.max(167,115*w/h):Math.max(154,66*w/h)):view==="keys"?Math.max(94,56*w/h):Math.max(72,52*w/h))/zoom;
       const focus=whole?(model.tip+model.bell)*.5:view==="body"?(detail==="bell"?model.bell-42:model.tip+63):view==="keys"?points[focusKey]!.x:model.tip+22;
@@ -590,9 +624,9 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       camera.zoom=2*distance*Math.tan(29*Math.PI/360)*camera.aspect/span;
       camera.updateProjectionMatrix();
       inlay.visible=extra.visible=view!=="section";
-      pixels=map.width/span;
+      pixels=rasterWidth/span;
       if(next){
-        pivot.position.y+=.016*span*.001;
+        pivot.position.y+=view==="history"?.023:.016*span*.001;
         if(next.kind==="wave"){
           if(next!==surface)field.room(next.map,next.part);
           // A pause can race an unfinished WebGPU submission. Search the
@@ -617,6 +651,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         const device=target;
         await device.renderAsync(scene,camera);
         if(device===target && generation===revision){
+          present?.();
           label.textContent="FrankenThreeD · WebGPU";
           report(device);
           settle(device);
