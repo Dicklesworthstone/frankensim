@@ -15,6 +15,7 @@ class OrganBank extends AudioWorkletProcessor {
     this.wind=new Float32Array(e.memory.buffer,e.buffer(4),3);
     this.low=Infinity;this.high=-Infinity;
     this.shared=false;
+    this.windRevision=0;
     this.stops=stops;
     this.compass=pipes.length/4;
     this.layer=pipes.length/2;
@@ -25,8 +26,9 @@ class OrganBank extends AudioWorkletProcessor {
     this.strokes=new Map();
     this.releasing=new Set();
     this.next=0;
-    this.port.onmessage=({data:[i,down,division]})=>{
+    this.port.onmessage=({data:[i,down,option]})=>{
       if(i===-3){
+        const division=option;
         this.stops[division]=down;
         // Move only this stop's pallets, including on held keys. Never
         // reset the wind, the underlying pipes or their release tails.
@@ -35,6 +37,7 @@ class OrganBank extends AudioWorkletProcessor {
         }
       }else if(i===-2){
         this.shared=down;
+        this.windRevision=option;
         e.shared_wind(down);
         this.low=Infinity;this.high=-Infinity;
       }else if(i<0){
@@ -76,12 +79,13 @@ class OrganBank extends AudioWorkletProcessor {
     }
     if(currentFrame>=this.next){
       this.next=currentFrame+1536;
-      // Let the trunk ring down behind closed valves. Do not wake the
-      // renderer or keep drawing the keyboard once all the pipes are quiet.
-      if(!this.idle){
-        this.probeSnapshot.set(this.probes);
-        this.port.postMessage({probes:this.probeSnapshot,low:this.shared?this.low:0,
-          high:this.shared?this.high:0,flow:this.wind[2],shared:this.shared});
+      // Send the last silent pipe snapshot once. The shared trunk can
+      // still be ringing, so keep the meter moving without waking 3D.
+      if(!this.idle||this.shared){
+        if(!this.idle)this.probeSnapshot.set(this.probes);
+        this.port.postMessage({probes:this.idle?undefined:this.probeSnapshot,
+          low:this.shared?this.low:0,high:this.shared?this.high:0,
+          flow:this.wind[2],shared:this.shared,windRevision:this.windRevision});
       }
       this.idle=this.strokes.size===0;
       for(let i=0;i<this.probes.length;i+=18)if(this.probes[i]){

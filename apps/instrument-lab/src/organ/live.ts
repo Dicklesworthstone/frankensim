@@ -19,7 +19,10 @@ const code=(c:string)=>c===","?"Comma":c==="."?"Period":"Key"+c;
 const bindings=new Map<string,number>();
 const held=new Map<string,number>(),pressed=new Set<string>();
 const index=organ.keys.map(k=>ids.indexOf(k));
-let offset=0,selected=0,lens:"organ"|"keys"="organ",framed=false;
+let offset=0,selected=0,lens:"organ"|"keys"="organ";
+// A picked pipe can belong to a rank outside the playable compass. Its
+// camera label follows the case index, while the graph follows the last key.
+let framed:number|undefined;
 let probes=new Float32Array(ids.length*18);
 let scene:Awaited<ReturnType<typeof stage>>|undefined;
 let scheduled=false,signed=false;
@@ -29,18 +32,18 @@ function wake(){
     requestAnimationFrame(t=>{
       scheduled=false;
       scene?.draw(t/1000,(i,c)=>index[i]!<0?0:probes[18*index[i]!+c-7]!,
-        signed,-1,organ.keys.indexOf(ids[selected]!),lens,0,"live",
+        signed,-1,framed??organ.keys.indexOf(ids[selected]!),lens,0,"live",
         {take:"live"},undefined,pressed,ranks);
     });
   }
 }
 function frame(i:number){
+  framed=i;
   lens="organ";el("organ").dataset.lens=lens;
   scene?.framePipe(i,lens);
-  framed=true;
 }
 function view(next:"keys"|"organ"){
-  framed=false;
+  framed=undefined;
   lens=next;el("organ").dataset.lens=lens;
   scene?.home(lens==="keys"?6:0,lens);
 }
@@ -62,13 +65,13 @@ async function gallery(){
       // Frame the division once. The camera stays still through scales
       // even when alternate pedal notes fall on opposite towers.
       scene!.home(selected<compass?2:8);
-    }else if(lens==="organ"&&!framed)view("organ");
+    }else if(lens==="organ"&&framed===undefined)view("organ");
     scene!.refresh();
   };
   el("lip").onclick=()=>frame(organ.keys.indexOf(ids[selected]!));
   el("maker").onclick=()=>{
     if(lens!=="organ")view("organ");
-    framed=false;scene!.maker(lens);
+    framed=undefined;scene!.maker(lens);
   };
   wake();
 }
@@ -92,7 +95,7 @@ const lows=new Float32Array(64),highs=new Float32Array(64);
 const windX=Array.from({length:64},(_,i)=>(i*300/63).toFixed(1)+" ");
 const windY=(sample:number)=>(21-sample*.25).toFixed(2);
 const lowY=new Array<string>(64).fill(windY(0)),highY=lowY.slice();
-let linked=false;
+let linked=false,windRevision=0;
 function supply(low:number,high:number,flow:number){
   // Retain the extrema across audio blocks. A dip can be shorter than
   // the ~32 ms between messages from the audio thread.
@@ -100,6 +103,10 @@ function supply(low:number,high:number,flow:number){
   lows[63]=low;highs[63]=high;
   lowY.shift();lowY.push(windY(lows[63]!));
   highY.shift();highY.push(windY(highs[63]!));
+  el("draw").textContent=(flow*1000).toFixed(2)+" L/s";
+  drawHistory();
+}
+function drawHistory(){
   let top="",bottom="";
   for(let i=0;i<64;i++){
     top+=(i?"L":"M")+windX[i]!+highY[i]!;
@@ -107,7 +114,6 @@ function supply(low:number,high:number,flow:number){
   }
   el("swing").setAttribute("d",top+bottom+"Z");
   el("chest").textContent=linked?"Min "+(240+Math.min(...lows)).toFixed(1)+" Pa":"240 Pa";
-  el("draw").textContent=(flow*1000).toFixed(2)+" L/s";
 }
 let context:AudioContext,voice:AudioWorkletNode;
 function failed(error:unknown){
@@ -139,15 +145,17 @@ async function prepare(){
     outputChannelCount:[1],processorOptions:{module,pipes,limit,stops}});
   voice.onprocessorerror=failed;
   voice.port.onmessage=({data})=>{
-    probes=data.probes;pressure();
-    if(data.shared===linked)supply(data.low,data.high,data.flow);
+    if(data.probes){probes=data.probes;pressure();}
+    if(data.windRevision===windRevision)supply(data.low,data.high,data.flow);
   };
   shared.onclick=()=>{
     linked=!linked;
     shared.setAttribute("aria-pressed",String(linked));
     lows.fill(0);highs.fill(0);
     lowY.fill(windY(0));highY.fill(windY(0));
-    voice.port.postMessage([-2,linked]);
+    drawHistory();
+    // A queued report from two toggles ago has the same shared flag.
+    voice.port.postMessage([-2,linked,++windRevision]);
   };
   shared.removeAttribute("disabled");
   stopButtons.forEach((button,d)=>{
@@ -197,7 +205,7 @@ function release(source:string){
     voice.port.postMessage([i,false]);
     keys[i]!.setAttribute("aria-pressed","false");
     if(i===selected&&held.size)selected=Array.from(held.values()).at(-1)!;
-    if(framed&&held.size)scene?.framePipe(organ.keys.indexOf(ids[selected]!));
+    if(framed!==undefined&&held.size)frame(organ.keys.indexOf(ids[selected]!));
     display();
   }
 }
@@ -215,7 +223,7 @@ function press(source:string,i:number){
   }
   held.set(source,i);
   selected=i;
-  if(framed)scene?.framePipe(organ.keys.indexOf(key));
+  if(framed!==undefined)frame(organ.keys.indexOf(key));
   display();
 }
 const fingers=new Set<number>();

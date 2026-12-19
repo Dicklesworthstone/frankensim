@@ -22,6 +22,11 @@ try{
   // Collect on the audio thread so screenshots cannot interrupt the capture.
   await page.addInitScript(()=>{
     window.coverage=new Set();
+    const text=CanvasRenderingContext2D.prototype.fillText;
+    CanvasRenderingContext2D.prototype.fillText=function(label,...args){
+      if(typeof label==="string"&&label.includes("′ · "))window.pipeLabel=label;
+      return text.call(this,label,...args);
+    };
     if(window.GPUDevice){
       const make=GPUDevice.prototype.createTexture;
       GPUDevice.prototype.createTexture=function(desc){
@@ -48,7 +53,10 @@ try{
     window.AudioWorkletNode=class extends AudioWorkletNode{
       constructor(...args){
         super(...args);
-        if(args[1]==="organ-bank")window.bank=args[2].processorOptions;
+        if(args[1]==="organ-bank"){
+          window.bank=args[2].processorOptions;
+          this.port.addEventListener("message",e=>{window.report=e.data;});
+        }
       }
     };
     AudioNode.prototype.connect=function(target,...args){
@@ -85,10 +93,22 @@ try{
     assert.ok(targets.includes("rgba16float×4"));
     assert.ok(targets.includes("depth32float×4"));
   }
+  // Picking the central C2 outside the playable compass must not label
+  // its mouth with the C4 that is selected on the keyboard.
+  if(!phone){
+    const box=await page.locator("#organ").boundingBox();
+    await page.mouse.click(box.x+box.width*.5,box.y+box.height*.34);
+    await page.waitForSelector('#organ[data-framing^="-"]');
+    await page.waitForFunction(()=>window.pipeLabel==="Pedal 8′ · C2");
+    assert.equal(await page.innerText("#probe"),"C4");
+    await page.click("#whole");
+  }
   // G5. The first key opens two real pipes. Keep the browser tap live
   // through a stop change to detect restarts of the foundation pipe.
   await down("a");
   await page.waitForFunction(()=>dry.length>=24000);
+  assert.deepEqual(await page.evaluate(()=>[report.probes.length,report.probes.buffer.byteLength]),
+    [60*18,60*18*4],"only the 60 pipe snapshots cross the audio port");
   await page.keyboard.press("3");
   assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
   await page.waitForFunction(()=>dry.length>=48000);
@@ -145,6 +165,12 @@ try{
   await page.waitForTimeout(260);
   await shot("wind");
   console.log("Shared wind",await page.innerText("#chest"),await page.innerText("#draw"));
+  // Reset synchronously even if both switches precede the next report.
+  assert.equal(await page.evaluate(()=>{
+    const toggle=document.getElementById("shared");
+    toggle.click();toggle.click();
+    return document.getElementById("chest").textContent;
+  }),"Min 240.0 Pa");
   await page.waitForTimeout(340);
   await page.click("#lip");
   await page.waitForSelector('#organ[data-framing^="-"][data-ready="organ"]');
@@ -154,7 +180,15 @@ try{
   assert.equal(await held(),3); // the fourth key is on the other manual
   assert.ok(parseFloat(await page.innerText("#rms"))>1);
   await up("adgh");
+  // The trunk keeps ringing after the last pipe parks. The band must
+  // continue to follow the measured extrema without more 3D snapshots.
+  await page.click("#shared");
   await page.waitForTimeout(1350);
+  await page.waitForFunction(()=>window.report?.shared&&!report.probes);
+  const tail=await page.getAttribute("#swing","d");
+  await page.waitForFunction(d=>document.querySelector("#swing").getAttribute("d")!==d,tail);
+  assert.equal(await page.innerText("#rms"),"0.0 Pa RMS");
+  await page.click("#shared");
   const data=await page.evaluate(()=>{
     const pcm=new Int16Array(samples.map(v=>Math.max(-32768,Math.min(32767,32768*v))));
     const bytes=new Uint8Array(pcm.buffer);
