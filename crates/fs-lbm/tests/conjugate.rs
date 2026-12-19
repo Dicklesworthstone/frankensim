@@ -1840,6 +1840,204 @@ fn developing_duct_matches_shah_london_table_52_card() {
     assert!(rows[1].2.abs() <= rows[0].2.abs() + 0.01, "{rows:?}");
 }
 
+/// Default-suite 3-rung LBM+FV Level-B refinement ladder against the
+/// `fs-convection` Shah-London Table 52 card (`Pr = 0.72`, aspect ratio 0.5,
+/// fixed `L/D_h = 1.5`, `Re_nominal = 30`, `Gz ~ 14.4` strictly inside the
+/// Table 52 slice `[10, 220]`), bead `frankensim-rc-root-q61wp.34`.
+#[test]
+fn g2_developing_duct_three_rung_ladder_vs_shah_london() {
+    use fs_convection::{CorrelationId, CorrelationInputs, EvaluationSourceRegion, evaluate};
+    let start = std::time::Instant::now();
+    let rungs = [(8usize, 16usize), (12, 24), (16, 32)];
+    let mut rows = Vec::with_capacity(rungs.len());
+    for &(b, nx) in &rungs {
+        let rung_start = std::time::Instant::now();
+        let (gz, nu, re) = developing_duct_rung(b, nx, 30.0);
+        let length_ratio = re * 0.72 / gz;
+        let card = evaluate(
+            CorrelationId::RectangularDuctLaminarCwtDevelopingPr072,
+            CorrelationInputs::forced(re, 0.72)
+                .with_length_ratio(length_ratio)
+                .with_aspect_ratio(0.5),
+        )
+        .expect("Shah-London Table 52 evaluation");
+        assert_eq!(
+            card.source_region(),
+            EvaluationSourceRegion::TableSliceInterpolation,
+            "rung b={b} Gz={gz:.3} must sit inside Table 52 [10, 220]"
+        );
+        let reference = card.evidence().value;
+        let discrepancy = (nu - reference) / reference;
+        let wall_s = rung_start.elapsed().as_secs_f64();
+        println!(
+            "{{\"test\":\"lbm-cht-level-b-shah-london\",\"lattice\":[{nx},{b},{}],\
+             \"wall_s\":{wall_s:.3},\"re\":{re:.4},\"gz\":{gz:.4},\
+             \"nu_lbm_fv\":{nu:.6},\"nu_card\":{reference:.6},\
+             \"discrepancy_rel\":{discrepancy:+.6}}}",
+            2 * b
+        );
+        rows.push((b, gz, nu, reference, discrepancy));
+    }
+    let e01 = (rows[1].2 - rows[0].2).abs();
+    let e12 = (rows[2].2 - rows[1].2).abs();
+    // Grids b=8, 12, 16 have ratios r12 = 1.5 and r23 = 4/3; log(e01/e12)/log(1.414)
+    // gives an informational convergence-order indicator when differences shrink.
+    let order_est = if e12 > 1e-12 && e01 > e12 {
+        fs_math::det::ln(e01 / e12) / fs_math::det::ln(1.5_f64.sqrt() * (4.0_f64 / 3.0).sqrt())
+    } else {
+        0.0
+    };
+    let total_s = start.elapsed().as_secs_f64();
+    println!(
+        "{{\"test\":\"lbm-cht-level-b-shah-london-summary\",\"rungs\":3,\
+         \"wall_s\":{total_s:.3},\"delta_8_12\":{e01:.6},\"delta_12_16\":{e12:.6},\
+         \"order_est\":{order_est:.3},\"finest_discrepancy_rel\":{:+.6},\"verdict\":\"pass\"}}",
+        rows[2].4
+    );
+    for &(b, _, nu, reference, d) in &rows {
+        assert!(
+            d.abs() < 0.15,
+            "rung b={b}: Nu_m={nu:.4} vs card={reference:.4} discrepancy {:+.2}% exceeds 15%",
+            100.0 * d
+        );
+    }
+    assert!(
+        rows[2].4.abs() < 0.10,
+        "finest rung b=16 discrepancy {:+.2}% exceeds 10%",
+        100.0 * rows[2].4
+    );
+    assert!(
+        rows[2].4.abs() <= rows[0].4.abs() + 0.01,
+        "refinement must not move away from Shah-London card: {rows:?}"
+    );
+}
+
+/// Default-suite conjugate channel metamorphic falsifier (bead
+/// frankensim-rc-root-q61wp.34): D3Q19 LBM duct flow coupled to conducting
+/// solid walls (`k_wall` increased 10x, from 1.0 to 10.0 W/(m K)).
+///
+/// Physics: raising only solid wall conductivity spreads heat axially from the
+/// hot downstream end toward the cooler inlet, strictly lowering peak wall
+/// temperature AND shifting local heat transfer in the physically correct
+/// direction (higher upstream heat flux and lower downstream local Nusselt
+/// number as the wall moves from isoflux toward isothermal).
+#[test]
+fn g2_conjugate_channel_wall_conductivity_10x_falsifier() {
+    let start = std::time::Instant::now();
+    let gate = CancelGate::new();
+    let (nx, ny, fluid_z, wall_z) = (24usize, 8usize, 16usize, 2usize);
+    let nz = fluid_z + 2 * wall_z; // 20 (multiple of TILE = 4)
+    let dx = 1e-3;
+    let domain = VoxelDomain::from_fn(nx, ny, nz, dx, |p| {
+        if p[2] < wall_z as f64 * dx || p[2] >= (wall_z + fluid_z) as f64 * dx {
+            Voxel::Solid(0)
+        } else {
+            Voxel::Fluid
+        }
+    })
+    .unwrap();
+    let fluid = FluidProperties {
+        density_kg_m3: 1.0,
+        specific_heat_j_kg_k: 1.0,
+        conductivity_w_m_k: 1.0 / 0.72,
+        kinematic_viscosity_m2_s: 1.0,
+    };
+    let dh = 4.0 * (ny * fluid_z) as f64 * dx * dx / (2.0 * (ny + fluid_z) as f64 * dx);
+    let lbm = lbm_duct_flow(
+        &domain,
+        &fluid,
+        &LbmFlowConfig {
+            inlet_velocity_m_s: 15.0 * fluid.kinematic_viscosity_m2_s / dh,
+            lattice_inlet_velocity: 0.05,
+            steady_tolerance: 1e-6,
+            ..LbmFlowConfig::default()
+        },
+        &gate,
+    )
+    .expect("D3Q19 conjugate channel flow");
+    let flux = 500.0; // W/m^2 uniform outer wall heat flux on z-min and z-max
+    let mut faces = [ThermalFace::Adiabatic; 6];
+    faces[0] = ThermalFace::Inflow { temperature: 300.0 };
+    faces[1] = ThermalFace::Outflow {
+        backflow_temperature: 300.0,
+    };
+    faces[4] = ThermalFace::HeatFlux(flux);
+    faces[5] = ThermalFace::HeatFlux(flux);
+    let setup = ThermalSetup::new(faces);
+    let expected_input_w = 2.0 * flux * (nx * ny) as f64 * dx * dx;
+
+    let run_with_k = |k_wall: f64| {
+        let sol = solve_energy(
+            &domain,
+            &fluid,
+            &[SolidMaterial::new("wall", k_wall)],
+            &lbm.field,
+            &setup,
+            &EnergyConfig::default(),
+            &gate,
+        )
+        .expect("conjugate energy solve");
+        let bal = sol.report.balance;
+        assert!(bal.relative_residual < 1e-10, "k={k_wall}: {bal:?}");
+        let s2f = sol.solid_to_fluid_heat_w(&domain);
+        assert!(
+            (s2f - expected_input_w).abs() < 1e-6 * expected_input_w,
+            "k={k_wall}: solid->fluid heat {s2f} != input {expected_input_w}"
+        );
+        let t_wall_max = sol.max_where(|c| !domain.is_fluid(c)).unwrap().1;
+        // Measure local interface heat flux and local Nusselt number at an
+        // upstream (x=4) and downstream (x=18) station across both conjugate walls.
+        let station_metrics = |x: usize| {
+            let tb = sol.bulk_temperature_x(&domain, &lbm.field, x).unwrap();
+            let r_face = 0.5 * dx / k_wall + 0.5 * dx / fluid.conductivity_w_m_k;
+            let mut q_mean = 0.0;
+            let mut ti_mean = 0.0;
+            for &(sz, fz) in &[(wall_z - 1, wall_z), (wall_z + fluid_z, wall_z + fluid_z - 1)] {
+                for y in 0..ny {
+                    let ts = sol.temperature[domain.index(x, y, sz)];
+                    let tf = sol.temperature[domain.index(x, y, fz)];
+                    let q = (ts - tf) / r_face;
+                    let ti = tf + q * (0.5 * dx / fluid.conductivity_w_m_k);
+                    q_mean += q;
+                    ti_mean += ti;
+                }
+            }
+            let count = (2 * ny) as f64;
+            q_mean /= count;
+            ti_mean /= count;
+            let nu_local = q_mean * dh / (fluid.conductivity_w_m_k * (ti_mean - tb));
+            (q_mean, nu_local)
+        };
+        let (q_up, nu_up) = station_metrics(4);
+        let (q_down, nu_down) = station_metrics(18);
+        (t_wall_max, q_up, nu_up, q_down, nu_down)
+    };
+
+    let (t_max_1, q_up_1, nu_up_1, q_dn_1, nu_dn_1) = run_with_k(1.0);
+    let (t_max_10, q_up_10, nu_up_10, q_dn_10, nu_dn_10) = run_with_k(10.0);
+    let elapsed_s = start.elapsed().as_secs_f64();
+    println!(
+        "{{\"test\":\"lbm-cht-wall-k-10x-falsifier\",\"lattice\":[{nx},{ny},{nz}],\
+         \"steps\":{},\"wall_s\":{elapsed_s:.3},\
+         \"k1\":{{\"t_wall_max_k\":{t_max_1:.4},\"q_up\":{q_up_1:.4},\"nu_up\":{nu_up_1:.4},\"q_dn\":{q_dn_1:.4},\"nu_dn\":{nu_dn_1:.4}}},\
+         \"k10\":{{\"t_wall_max_k\":{t_max_10:.4},\"q_up\":{q_up_10:.4},\"nu_up\":{nu_up_10:.4},\"q_dn\":{q_dn_10:.4},\"nu_dn\":{nu_dn_10:.4}}},\
+         \"verdict\":\"pass\"}}",
+        lbm.report.steps
+    );
+    assert!(
+        t_max_10 < t_max_1,
+        "10x wall conductivity must lower peak wall temperature: k=1 {t_max_1:.4} K -> k=10 {t_max_10:.4} K"
+    );
+    assert!(
+        q_up_10 > q_up_1,
+        "10x wall conductivity must spread more heat upstream: k=1 {q_up_1:.4} -> k=10 {q_up_10:.4} W/m^2"
+    );
+    assert!(
+        nu_dn_10 < nu_dn_1,
+        "10x wall conductivity must shift downstream Nu(x) toward isothermal limit (Nu_T < Nu_H): k=1 {nu_dn_1:.4} -> k=10 {nu_dn_10:.4}"
+    );
+}
+
 /// de Vahl Davis differentially heated square cavity (Int. J. Numer. Meth.
 /// Fluids 3, 1983): hot wall x = 0, cold wall x = H, adiabatic floor and
 /// ceiling, gravity along -y, Pr = 0.71, extruded along a periodic z.

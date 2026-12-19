@@ -747,6 +747,7 @@ fn audit_is_deterministic_and_warns_for_seed_gaps() {
         audit.rows().len(),
         7 + thermal_level_a_cases().len()
             + fs_vvreg::thermal_level_b::thermal_level_b_cases().len()
+            + fs_vvreg::convection_level_b::convection_level_b_cases().len()
             + fs_vvreg::wf_level_a::wf_level_a_cases().len()
     );
     for row in audit.rows() {
@@ -763,6 +764,9 @@ fn audit_is_deterministic_and_warns_for_seed_gaps() {
     );
     assert!(rendered.contains(
         "thermal-b-orthotropic-rotated-v1 | 15/15 | 0/2 | validation | B | cross-code-agreement | estimated | WARN"
+    ));
+    assert!(rendered.contains(
+        "convection-b-shah-london-lbm-fv-v1 | 15/15 | 0/2 | validation | B | cross-code-agreement | estimated | WARN"
     ));
     assert!(rendered.contains(
         "martin-moyce-1952-square-column | 15/15 | 0/2 | validation | C | controlled-experimental-validation | estimated | WARN"
@@ -837,5 +841,11 @@ fn audit_is_deterministic_and_warns_for_seed_gaps() {
     assert!(rendered.contains(
         "qoi | numerical-verification | cross-code-agreement | controlled-experimental-validation | blind-predictive-validation | field-monitoring | transferability-across-regimes | independent-reproduction"
     ));
+    let nu_row = audit
+        .axis_coverage()
+        .iter()
+        .find(|row| row.qoi() == "average-nusselt-number")
+        .unwrap();
+    assert_eq!(nu_row.datasets(EvidenceAxis::CrossCodeAgreement), 1);
     assert_eq!(corpus().audit().render_table(), rendered);
 }

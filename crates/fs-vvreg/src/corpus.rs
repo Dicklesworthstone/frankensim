@@ -18,6 +18,10 @@ use std::fmt;
 use std::path::Component;
 use std::sync::LazyLock;
 
+use crate::convection_level_b::{
+    CONVECTION_LEVEL_B_MANIFEST, CONVECTION_LEVEL_B_MANIFEST_LOCATOR, ConvectionLevelBCase,
+    convection_level_b_cases, verified_convection_level_b_rungs,
+};
 use crate::portfolio::{EvidenceAxis, axes_for_level};
 use crate::thermal_level_a::{
     THERMAL_LEVEL_A_MANIFEST, ThermalLevelAAcceptance, ThermalLevelACase, thermal_level_a_cases,
@@ -1112,6 +1116,15 @@ static CORPUS: LazyLock<CorpusRegistry> = LazyLock::new(|| {
             .expect("verification guarantees every catalog case has a manifest block");
         seed_thermal_level_b_dataset(case, reference)
     }));
+    datasets.extend(convection_level_b_cases().iter().map(|case| {
+        let _rungs = verified_convection_level_b_rungs().unwrap_or_else(|error| {
+            panic!(
+                "committed Level-B convection manifest {CONVECTION_LEVEL_B_MANIFEST_LOCATOR} \
+                 failed fail-closed verification: {error}"
+            )
+        });
+        seed_convection_level_b_dataset(case)
+    }));
     datasets.extend(wf_level_a_cases().iter().map(seed_wf_level_a_dataset));
     datasets.sort_by(|a, b| a.id.cmp(&b.id));
     CorpusRegistry {
@@ -1501,6 +1514,106 @@ fn seed_thermal_level_b_dataset(
             envelope: CorpusEnvelope::Tolerance {
                 atol: case.acceptance_atol_k,
                 rtol: 0.0,
+            },
+            regime: context,
+        }],
+        evidence_level: EvidenceLevel::CrossCode,
+    }
+}
+
+fn seed_convection_level_b_dataset(case: &ConvectionLevelBCase) -> CorpusDataset {
+    let retained = hash_bytes(CONVECTION_LEVEL_B_MANIFEST);
+    let dimensionless = Dims::NONE;
+    let context = vec![
+        ContextRange {
+            name: "graetz-number".to_string(),
+            lo: QtyAny::dimensionless(case.gz_lo),
+            hi: QtyAny::dimensionless(case.gz_hi),
+        },
+        ContextRange {
+            name: "prandtl-number".to_string(),
+            lo: QtyAny::dimensionless(case.prandtl),
+            hi: QtyAny::dimensionless(case.prandtl),
+        },
+        ContextRange {
+            name: "aspect-ratio".to_string(),
+            lo: QtyAny::dimensionless(case.aspect_ratio),
+            hi: QtyAny::dimensionless(case.aspect_ratio),
+        },
+    ];
+    CorpusDataset {
+        id: case.id.to_string(),
+        title: case.title.to_string(),
+        raw_payload: PayloadRetention::DerivedOnly {
+            retained: CorpusArtifact {
+                digest: retained,
+                byte_len: CONVECTION_LEVEL_B_MANIFEST.len() as u64,
+                media_type: "text/tab-separated-values".to_string(),
+                locator: CONVECTION_LEVEL_B_MANIFEST_LOCATOR.to_string(),
+            },
+            reason: "the retained manifest tabulates an in-repo D3Q19 LBM+FV cross-code \
+                     refinement ladder; no physical sensor acquisition occurred"
+                .to_string(),
+        },
+        sensors: vec![SensorRecord {
+            id: "cross-code-average-nusselt".to_string(),
+            instrument_id: unavailable("an in-repo LBM+FV solve has no physical instrument"),
+            raw_channel: "average-nusselt-number".to_string(),
+            quantity_dims: dimensionless,
+            calibration: unavailable(
+                "a cross-code refinement ladder has a reproducible test identity, not a physical \
+                 calibration certificate",
+            ),
+            placement: unavailable(
+                "channel-average Nusselt is integrated over the numerical outlet and wall balance, \
+                 not physical sensor placements",
+            ),
+            uncertainty: MeasurementUncertainty::Unstated,
+        }],
+        geometry: unavailable(
+            "the case geometry is an idealized rectangular channel (a=0.5, L/Dh=1.5); no as-built \
+             artifact is bound",
+        ),
+        environment: unavailable(
+            "a numerical cross-code solve has no physical acquisition environment",
+        ),
+        partition: DatasetPartition::Validation,
+        preprocessing: PreprocessingLineage::Complete(vec![PreprocessingStep {
+            ordinal: 0,
+            operation: "fs-lbm-d3q19-fv-developing-duct-ladder".to_string(),
+            version: "1".to_string(),
+            input: retained,
+            output: retained,
+        }]),
+        final_artifact: retained,
+        context_of_use: context.clone(),
+        license: Availability::Available(CorpusLicense {
+            identifier: "MIT".to_string(),
+            terms: "Repository-authored LBM+FV refinement ladder; redistribution allowed"
+                .to_string(),
+            redistribution: RedistributionPolicy::Allowed,
+        }),
+        provenance: AcquisitionProvenance {
+            measured_by: "fs-lbm D3Q19 BGK + finite-volume energy solver".to_string(),
+            organization: "FrankenSim".to_string(),
+            measured_on: unavailable(
+                "the manifest records a reproducible test and lattice ladder, not a physical \
+                 acquisition date",
+            ),
+            source_record: case.source_test.to_string(),
+        },
+        retention: RetentionPolicy {
+            class: RetentionClass::Permanent,
+            preserve_raw: true,
+            preserve_calibration: true,
+            policy_id: "frankensim-vv-corpus-permanent-v1".to_string(),
+        },
+        acceptance_envelopes: vec![AcceptanceRecord {
+            metric: "average-nusselt-number".to_string(),
+            dims: dimensionless,
+            envelope: CorpusEnvelope::Tolerance {
+                atol: 0.0,
+                rtol: case.measured_discrepancy_band_rel,
             },
             regime: context,
         }],

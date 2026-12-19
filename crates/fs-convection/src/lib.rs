@@ -267,6 +267,11 @@ pub enum DiscrepancyBasis {
     /// Conservative engineering allowance used until a retained validation
     /// dataset replaces it. It is not represented as source-published data.
     EngineeringAllowance,
+    /// Measured relative discrepancy band against a retained Level-B cross-code
+    /// refinement ladder in `fs-vvreg` (for example D3Q19 LBM + FV developing
+    /// conjugate duct solves). Physical claim authority remains `Estimated`,
+    /// never L4 experimental validation.
+    MeasuredLevelBCrossCode,
 }
 
 /// Which source-authority region produced one admitted evaluation.
@@ -1250,8 +1255,8 @@ fn card_for(id: CorrelationId) -> CorrelationCard {
                 "rough or interrupted fins",
                 "shroud, bypass, or array-interference effects",
             ],
-            0.15,
-            DiscrepancyBasis::EngineeringAllowance,
+            0.05,
+            DiscrepancyBasis::MeasuredLevelBCrossCode,
         ),
         CorrelationId::DittusBoelter => (
             DITTUS_BOELTER,
@@ -1572,7 +1577,7 @@ fn card_for(id: CorrelationId) -> CorrelationCard {
         }
     };
     let model_version = match id {
-        CorrelationId::RectangularDuctLaminarCwtDevelopingPr072 => "1.1.0",
+        CorrelationId::RectangularDuctLaminarCwtDevelopingPr072 => "1.2.0",
         _ => "1.0.0",
     };
     CorrelationCard {

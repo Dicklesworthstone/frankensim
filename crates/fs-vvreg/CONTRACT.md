@@ -311,6 +311,16 @@ body.
   external run's own known-answer self-check must have recorded `pass` or
   parsing refuses. Declared per-case probe-temperature envelopes are
   investigation triggers, never silently widened.
+- `convection_level_b::convection_level_b_cases` — typed Level-B cross-code
+  convection refinement ladder (`convection-b-shah-london-lbm-fv-v1`, bead
+  `frankensim-rc-root-q61wp.34`) comparing `fs-lbm` D3Q19 BGK + finite-volume
+  conjugate developing rectangular duct solves (`b=8,12,16`, `Pr=0.72`,
+  `a=0.5`, `L/D_h=1.5`, `Gz~14`) against `fs-convection`'s Shah-London Table 52
+  card, backed fail-closed by `data/vv-corpus/convection-level-b/shah-london-lbm-fv-ladder-v1.tsv`.
+  Provides the measured 5% relative discrepancy band (finest rung +3.22%,
+  `order_est=3.11`) consumed by `fs-convection` and Journey A's model-form QoI
+  budget while keeping physical claim authority capped at `Estimated` (not L4
+  experimental validation).
 - `scorecard::build_scorecard` — the public V&V scorecard as a pure,
   fail-closed projection of (corpus registry, adversarial registry,
   ledgered `ScorecardRunRecord`s, executed `AdversarialAssessment`s). Cells

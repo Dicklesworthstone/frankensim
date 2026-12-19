@@ -261,7 +261,12 @@ None. Workspace unsafe-code denial applies.
   analytic input partials and dimensional sensitivity propagation;
 - direct `fs-vvreg` execution bindings for both Level-A circular-duct limits,
   with a complete two-row family partition, JSON comparison verdicts, and
-  frozen rectangular-duct square values;
+  frozen rectangular-duct square values; plus a fail-closed Level-B cross-code
+  binding (`convection-b-shah-london-lbm-fv-v1`, bead `frankensim-rc-root-q61wp.34`)
+  tying `RectangularDuctLaminarCwtDevelopingPr072` bit-identically to the
+  retained 3-rung D3Q19 LBM+FV developing-duct refinement ladder
+  (`b=8,12,16`, `Pr=0.72`, `a=0.5`, `Gz~14`, finest discrepancy `+3.22%`,
+  `order_est=3.11`, measured band `0.05` under `DiscrepancyBasis::MeasuredLevelBCrossCode`);
 - per-formula frozen spot values;
 - independent test-owned transcriptions of three of the fourteen retained
   Shah-London Table 52 knots (`Gz=10,20,100`), one explicitly
@@ -485,9 +490,20 @@ None. Workspace unsafe-code denial applies.
   is retained even when the buoyant increment rounds away in Nu.
 
 - Source citations identify formula authority; the repository does not retain
-  a licensed copy of Shah-London or a cross-code validation dataset. The
-  developing rectangular card manually encodes only its declared Table 52
-  numeric slice.
+  a licensed copy of Shah-London. For `RectangularDuctLaminarCwtDevelopingPr072`,
+  the repository DOES retain an independent in-repo Level-B cross-code
+  refinement ladder (`data/vv-corpus/convection-level-b/shah-london-lbm-fv-ladder-v1.tsv`,
+  dataset `convection-b-shah-london-lbm-fv-v1` in `fs-vvreg`, produced by
+  `fs-lbm/tests/conjugate.rs::g2_developing_duct_three_rung_ladder_vs_shah_london`),
+  which exercises full 3-D D3Q19 BGK + finite-volume conjugate convection at
+  `Pr=0.72, a=0.5, L/D_h=1.5, Gz~14` across three grids (`b=8,12,16`,
+  `Nu_lbm_fv = 4.5407, 4.5774, 4.5899` vs `Nu_card = 4.4270, 4.4404, 4.4467`,
+  finest signed discrepancy `+3.22%`, `order_est=3.11`) and backs the card's
+  measured `0.05` relative discrepancy band (`DiscrepancyBasis::MeasuredLevelBCrossCode`).
+  Cross-code parity remains `Estimated` (Level B), not L4 experimental
+  validation, and does not validate the lower-`Gz` engineering bridge (`Gz < 10`).
+  The developing rectangular card still manually encodes only its declared
+  Table 52 numeric slice.
 - Only 3 of the developing card's 14 retained numeric knots are independently
   repeated in the test suite. The other eleven values and the regular `Gz`
   knot grid are implementation data without an in-repository source copy.

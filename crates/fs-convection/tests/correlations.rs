@@ -117,6 +117,9 @@ fn catalog_has_twenty_six_sourced_cards_and_no_unlabeled_discrepancy() {
             DiscrepancyBasis::EngineeringAllowance => {
                 assert!(card.model.discrepancy_rel >= 0.10 && card.model.discrepancy_rel <= 0.30);
             }
+            DiscrepancyBasis::MeasuredLevelBCrossCode => {
+                assert!(card.model.discrepancy_rel > 0.0 && card.model.discrepancy_rel < 0.10);
+            }
         }
     }
 }
@@ -438,9 +441,43 @@ fn rectangular_developing_card_retains_its_narrow_source_authority() {
 
     assert_eq!(
         card.discrepancy_basis,
-        DiscrepancyBasis::EngineeringAllowance
+        DiscrepancyBasis::MeasuredLevelBCrossCode
     );
-    assert_eq!(card.model.version, "1.1.0");
+    assert_eq!(card.model.version, "1.2.0");
+    let level_b = fs_vvreg::convection_level_b::convection_level_b_case(
+        "convection-b-shah-london-lbm-fv-v1",
+    )
+    .expect("Level-B Shah-London LBM+FV case registered in fs-vvreg");
+    assert_eq!(level_b.card_name, card.id.name());
+    assert_eq!(
+        card.model.discrepancy_rel.to_bits(),
+        level_b.measured_discrepancy_band_rel.to_bits(),
+        "card discrepancy_rel must bind bit-identically to the retained fs-vvreg Level-B band"
+    );
+    let rungs = fs_vvreg::convection_level_b::verified_convection_level_b_rungs()
+        .expect("retained Level-B manifest verifies");
+    assert_eq!(rungs.len(), 3);
+    for rung in &rungs {
+        let evaluated = evaluate(
+            CorrelationId::RectangularDuctLaminarCwtDevelopingPr072,
+            CorrelationInputs::forced(rung.re, level_b.prandtl)
+                .with_length_ratio(rung.re * level_b.prandtl / rung.gz)
+                .with_aspect_ratio(level_b.aspect_ratio),
+        )
+        .expect("Level-B ladder rung point admitted by Table 52 card");
+        assert_eq!(
+            evaluated.source_region(),
+            EvaluationSourceRegion::TableSliceInterpolation
+        );
+        close(evaluated.evidence().value, rung.nu_card, 1.0e-5);
+        assert!(
+            rung.discrepancy_rel.abs() <= card.model.discrepancy_rel,
+            "rung {} discrepancy {:+.4} exceeds measured card band {:.4}",
+            rung.rung,
+            rung.discrepancy_rel,
+            card.model.discrepancy_rel
+        );
+    }
     assert!(card.source.citation.contains("Chapter VII, Table 52"));
     assert!(card.source.citation.contains("alpha*=0.5, Pr=0.72"));
     assert_eq!(

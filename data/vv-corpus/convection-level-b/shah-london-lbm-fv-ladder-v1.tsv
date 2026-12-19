@@ -1,0 +1,15 @@
+# Level-B cross-code convection refinement ladder (bead frankensim-rc-root-q61wp.34)
+# case_id=convection-b-shah-london-lbm-fv-v1
+# card=convection.rectangular-duct-laminar-cwt-developing-pr072
+# source_test=crates/fs-lbm/tests/conjugate.rs::g2_developing_duct_three_rung_ladder_vs_shah_london
+# solver=fs-lbm D3Q19 BGK flow + FV conjugate energy solver
+# prandtl=0.72
+# aspect_ratio=0.5
+# length_over_dh=1.5
+# re_nominal=30.0
+# measured_discrepancy_band_rel=0.05
+# order_est=3.113
+rung	b	nx	ny	nz	steps	tau	re	gz	nu_lbm_fv	nu_card	discrepancy_rel
+1	8	16	8	16	2700	0.5533333333333333	28.8484	13.8472	4.540682	4.426987	+0.025682
+2	12	24	12	24	4200	0.58	29.3220	14.0745	4.577441	4.440398	+0.030863
+3	16	32	16	32	5400	0.6066666666666667	29.5451	14.1816	4.589940	4.446716	+0.032209

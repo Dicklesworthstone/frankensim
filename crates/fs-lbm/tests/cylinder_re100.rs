@@ -641,3 +641,114 @@ fn lbm_109_cylinder_re100_cd_and_strouhal() {
     );
     assert!(pass, "Re=100 cylinder envelope failed");
 }
+
+/// Default-suite G2 Re=100 circular-cylinder wake lane (bead
+/// frankensim-rc-root-q61wp.34): compact D=8, 10D-span, 24D-long domain that
+/// resolves real Kármán vortex shedding (drag coefficient + lift-spectrum
+/// Strouhal peak) in the default suite, while retaining the full two-domain
+/// blockage-extrapolation `lbm_109_cylinder_re100_cd_and_strouhal` as the
+/// opt-in release perf rung.
+#[test]
+#[allow(clippy::cast_precision_loss)]
+fn g2_cylinder_re100_default_rung_cd_and_strouhal() {
+    let start = std::time::Instant::now();
+    let diameter = 8usize;
+    let span_diameters = 10usize;
+    let streamwise_diameters = 24usize;
+    let upstream_diameters = 6usize;
+    let warmup_steps = 6_144usize;
+    let spectrum_samples = 8_192usize;
+    let ny = span_diameters * diameter;
+    let nx = streamwise_diameters * diameter + 1;
+    let center = [upstream_diameters * diameter, ny / 2];
+    let scaling = plan_scaling(REYNOLDS, diameter as f64, INLET_SPEED);
+    assert!(scaling.stable, "compact Re=100 scaling must be admitted");
+
+    let mut grid = Grid::uniform(nx, ny, scaling.tau);
+    grid.periodic_x = false;
+    grid.f.fill(equilibrium(1.0, INLET_SPEED, 0.0));
+    let measured_walls = mark_cylinder(&mut grid, center, diameter);
+    let seed = grid.idx(center[0] + diameter, center[1] + diameter / 2 + 1);
+    assert_eq!(grid.flags[seed], Cell::Fluid);
+    grid.f[seed] = equilibrium(1.0, INLET_SPEED, SEED_TRANSVERSE_SPEED);
+
+    let boundary = VelocityPressureX2::new([INLET_SPEED, 0.0], 1.0);
+    let mut scratch = Vec::new();
+    for _ in 0..warmup_steps {
+        let _ = grid.step_velocity_pressure_x_with_wall_momentum(
+            &mut scratch,
+            boundary,
+            &measured_walls,
+        );
+    }
+
+    let mut lift = Vec::with_capacity(spectrum_samples);
+    let mut drag_sum = 0.0;
+    let mut inlet_rho_sum = 0.0;
+    let mut first_half_drag = 0.0;
+    let mut second_half_drag = 0.0;
+    let mut first_half_rho = 0.0;
+    let mut second_half_rho = 0.0;
+    for sample_index in 0..spectrum_samples {
+        let receipt = grid.step_velocity_pressure_x_with_wall_momentum(
+            &mut scratch,
+            boundary,
+            &measured_walls,
+        );
+        assert!(receipt.wall_impulse.into_iter().all(f64::is_finite));
+        drag_sum += receipt.wall_impulse[0];
+        lift.push(receipt.wall_impulse[1]);
+        let inlet_rho = (0..grid.ny)
+            .map(|y| grid.moments(grid.idx(0, y)).rho)
+            .sum::<f64>()
+            / grid.ny as f64;
+        inlet_rho_sum += inlet_rho;
+        if sample_index < spectrum_samples / 2 {
+            first_half_drag += receipt.wall_impulse[0];
+            first_half_rho += inlet_rho;
+        } else {
+            second_half_drag += receipt.wall_impulse[0];
+            second_half_rho += inlet_rho;
+        }
+    }
+
+    let cd_from = |mean_drag: f64, mean_rho: f64| {
+        2.0 * mean_drag / (mean_rho * INLET_SPEED * INLET_SPEED * diameter as f64)
+    };
+    let n_f = spectrum_samples as f64;
+    let half_f = (spectrum_samples / 2) as f64;
+    let mean_cd = cd_from(drag_sum / n_f, inlet_rho_sum / n_f);
+    let first_cd = cd_from(first_half_drag / half_f, first_half_rho / half_f);
+    let second_cd = cd_from(second_half_drag / half_f, second_half_rho / half_f);
+    let cd_drift = split_relative_drift(first_cd, second_cd);
+    let st = estimate_strouhal(&lift, 1.0, diameter as f64, INLET_SPEED)
+        .expect("default Re=100 lift history must resolve a finite shedding peak");
+
+    let elapsed_s = start.elapsed().as_secs_f64();
+    // At 10% blockage (10D periodic span) on D=8, raw Cd sits above the
+    // asymptotic 1.325 envelope (Maskell blockage) while St stays in the
+    // published Re=100 band around 0.164-0.167.
+    let cd_ok = (1.20..=1.70).contains(&mean_cd) && cd_drift <= 0.05;
+    let st_ok = (0.145..=0.190).contains(&st.strouhal) && st.prominence >= MIN_PEAK_PROMINENCE;
+    let pass = cd_ok && st_ok;
+    println!(
+        "{{\"test\":\"lbm-109-default-rung\",\"lattice\":[{nx},{ny}],\"diameter_lu\":{diameter},\
+         \"span_diameters\":{span_diameters},\"steps\":{},\"wall_s\":{elapsed_s:.3},\
+         \"mean_cd\":{mean_cd:.6},\"cd_split_drift\":{cd_drift:.6},\
+         \"st\":{:.6},\"delta_st\":{:.6},\"prominence\":{:.3},\"verdict\":\"{}\"}}",
+        warmup_steps + spectrum_samples,
+        st.strouhal,
+        st.delta_strouhal,
+        st.prominence,
+        if pass { "pass" } else { "fail" }
+    );
+    assert!(
+        cd_ok,
+        "default Re=100 cylinder Cd={mean_cd:.4} (drift {cd_drift:.4}) outside envelope [1.20, 1.70]"
+    );
+    assert!(
+        st_ok,
+        "default Re=100 cylinder St={:.4} (prominence {:.2}) outside envelope [0.145, 0.190]",
+        st.strouhal, st.prominence
+    );
+}

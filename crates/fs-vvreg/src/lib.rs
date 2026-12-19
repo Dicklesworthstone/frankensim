@@ -79,6 +79,10 @@ pub mod wf_level_a;
 /// spec-echo and mesh-parity binding.
 pub mod thermal_level_b;
 
+/// Level-B convection cross-code refinement ladders (D3Q19 LBM + FV vs
+/// `fs-convection` cards) with fail-closed manifest verification.
+pub mod convection_level_b;
+
 /// Versioned standards-edition, source-lineage, and derived-rule manifest.
 pub mod standards;
 

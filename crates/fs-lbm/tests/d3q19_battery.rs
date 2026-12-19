@@ -794,6 +794,54 @@ fn acceptance_duct_32x32x64() {
     assert!(profile_ok, "profile off by {max_rel:.4} at {argmax:?}");
 }
 
+/// Default-suite G2 duct lane (bead frankensim-rc-root-q61wp.34): 16×16×16
+/// duct at magic BGK relaxation `tau = 1/2 + sqrt(3)/4` — checks the full
+/// cross-section (interior + wall rim + corners) against the analytic series
+/// and verifies mass conservation over a 2,000-step steady tail, while
+/// keeping `acceptance_duct_32x32x64` as the full-size release perf rung.
+#[test]
+fn g2_duct_default_rung_profile_and_mass_leak() {
+    let start = std::time::Instant::now();
+    let (nx, ny, nz, tau, gz) = (16, 16, 16, 0.933_012_701_892_219_3, 1e-6);
+    let mut duct = Duct::new(nx, ny, nz, tau, gz);
+    // Diffusion time ~ (16/pi)^2 / nu ≈ 180 steps; 5,400 steps = 30 diffusion times.
+    let warmup_steps = 5_400;
+    let tail_steps = 2_000;
+    duct.run(warmup_steps);
+    let m0 = duct.total_mass();
+    duct.run(tail_steps);
+    let drift = (duct.total_mass() - m0).abs();
+    let nu = duct.viscosity();
+    let section = duct.z_velocity_section();
+    let mut max_rel = 0.0_f64;
+    let mut argmax = (0usize, 0usize);
+    for y in 0..ny {
+        for x in 0..nx {
+            let sim = section[y * nx + x];
+            let ana = duct_analytic(gz, nu, nx, ny, x, y);
+            let rel = (sim - ana).abs() / ana.abs();
+            if rel > max_rel {
+                max_rel = rel;
+                argmax = (x, y);
+            }
+        }
+    }
+    let elapsed_s = start.elapsed().as_secs_f64();
+    let mass_ok = drift < 5e-7;
+    let profile_ok = max_rel < 0.04;
+    println!(
+        "{{\"test\":\"lbm3-g2-default-duct\",\"lattice\":[{nx},{ny},{nz}],\
+         \"steps\":{},\"wall_s\":{elapsed_s:.3},\"mass_defect\":{drift:.3e},\
+         \"max_rel\":{max_rel:.5},\"argmax\":[{},{}],\"verdict\":\"{}\"}}",
+        warmup_steps + tail_steps,
+        argmax.0,
+        argmax.1,
+        if mass_ok && profile_ok { "pass" } else { "fail" }
+    );
+    assert!(mass_ok, "mass drifted {drift:.3e} over {tail_steps}-step tail (bar 5e-7)");
+    assert!(profile_ok, "full-section profile off by {max_rel:.4} at {argmax:?} (bar 0.04)");
+}
+
 const ALBENSOEDER_KUHLMANN_RE1000_JSONL: &str =
     include_str!("../../../data/reference/albensoeder-kuhlmann-2005-re1000.jsonl");
 
