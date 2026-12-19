@@ -34,21 +34,31 @@ const [renderer] = Object.values(import.meta.glob<F3D>("../../../../../franken_t
 // reflections as it rotates under the stationary banks of lights.
 function lights() {
   const w=1024,h=512,pixels=new Uint16Array(w*h*4);
+  // Every latitude shares these azimuth terms. Keep full precision until RGBA packing.
+  const azimuth=new Float64Array(w), balconyOffset=new Float64Array(w);
+  const pillar=new Float64Array(w), lamp=new Float64Array(w), cobaltGain=new Float64Array(w);
+  for(let i=0;i<w;i++){
+    const a=2*Math.PI*((i+.5)/w-.5), c=Math.cos(32*a);
+    azimuth[i]=a;
+    balconyOffset[i]=.13*Math.cos(a*2);
+    pillar[i]=Math.pow(Math.max(0,c),10);
+    lamp[i]=Math.pow(Math.max(0,-c),7);
+    cobaltGain[i]=Math.max(0,Math.sin(a*2));
+  }
   for(let j=0;j<h;j++) for(let i=0;i<w;i++) {
-    const a=2*Math.PI*((i+.5)/w-.5), b=Math.PI*((j+.5)/h-.5);
+    const a=azimuth[i]!, b=Math.PI*((j+.5)/h-.5);
     const strip=(x:number,y:number,l:number,r:number)=>Math.abs(x-a)<l && Math.abs(y-b)<r ? 1:0;
     const amber=3*strip(-1.6,.74,1.24,.064)+6*strip(.2,-.42,.046,.7)+9*strip(2.92,.1,.031,.84);
     const blue=4*strip(1.7,.24,1.04,.085)+8*strip(-.14,.32,.055,.52)+3*strip(-2.22,-.69,.72,.1);
     const top=1.55*strip(0,1.19,3.15,.082);
-    const balcony=b+.13*Math.cos(a*2);
+    const balcony=b+balconyOffset[i]!;
     const floor=balcony*5.3, rail=Math.abs(floor-Math.round(floor));
-    const pillar=Math.pow(Math.max(0,Math.cos(32*a)),10);
     const row=Math.abs(balcony)<.52;
-    const lamps=row?Math.pow(Math.max(0,-Math.cos(32*a)),7)*Math.exp(-900*(rail-.35)**2):0;
-    const boxes=row?.05+pillar*.15+(rail<.032?1.13:0)+lamps*13:0;
+    const lamps=row?lamp[i]!*Math.exp(-900*(rail-.35)**2):0;
+    const boxes=row?.05+pillar[i]!*.15+(rail<.032?1.13:0)+lamps*13:0;
     const silk=.12+.16*Math.sin(6*a+b*2)**2;
     const rim=strip(1.07,.34,.018,.55)*7+strip(-1.92,.64,.92,.013)*10;
-    const cobalt=silk*Math.max(0,Math.sin(a*2))+.43*rim;
+    const cobalt=silk*cobaltGain[i]!+.43*rim;
     const k=4*(j*w+i);
     pixels[k]=T.DataUtils.toHalfFloat(.009+amber+blue*.38+top+boxes+cobalt*.21);
     pixels[k+1]=T.DataUtils.toHalfFloat(.011+amber*.68+blue*.77+top+boxes*.39+cobalt*.65);
