@@ -20,6 +20,7 @@ try {
       const start=AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start=function(...args){
         window.channels.push(this.buffer.numberOfChannels);
+        window.latest={channels:this.buffer.numberOfChannels,offset:args[1],duration:args[2]};
         return start.apply(this,args);
       };
     });
@@ -36,6 +37,36 @@ try {
     await page.waitForFunction(()=>window.channels.length>0);
     assert.equal(await page.evaluate(()=>window.channels[0]),1);
     assert.equal(await page.locator("#mic").inputValue(),"axis");
+    if(seek){
+      await page.click("#blade");
+      await page.selectOption("#event",{index:3});
+      await page.waitForSelector("#liftOff:enabled");
+      await page.click("#liftOff");
+      const clock=page.locator("#substep");
+      const before=Number(await clock.inputValue());
+      assert.match(await clock.getAttribute("aria-valuetext"),/tip in contact/);
+      await page.click("#more");
+      assert.equal(Number(await clock.inputValue()),before+1);
+      assert.match(await clock.getAttribute("aria-valuetext"),/tip free/);
+      await page.click("#approach");
+      await page.waitForSelector("#contextTrace i:visible");
+      const phrase=await page.evaluate(()=>window.latest);
+      assert.equal(phrase.channels,1);
+      assert.equal(phrase.duration,1.95);
+      assert.equal(Math.round(phrase.offset*48000),(22080-16000-1100)*48);
+      await page.selectOption("#event",{index:0});
+      await page.waitForSelector("#substep:enabled");
+      assert.equal(await page.isVisible("#contextTrace"),false);
+      assert.equal(await page.isDisabled("#liftOff"),true);
+      await page.click("#leaveScope");
+      await page.selectOption("#bar",{index:8});
+      await page.waitForFunction(()=>document.querySelector("#bar").selectedIndex===8 &&
+        document.querySelector("#seek").valueAsNumber===46.05 &&
+        document.querySelector("#gold").getAttribute("aria-busy")==="false" &&
+        document.querySelector("#transpose").textContent==="B♭5  →  G5");
+      assert.equal(await page.textContent("#transpose"),"B♭5  →  G5");
+      console.log(engine,"last contact → free, one audio frame. Bar 9 verified");
+    }
     assert.deepEqual(errors,[]);
     console.log(engine,seek?"seek then play":"immediate play","mono");
     await page.close();

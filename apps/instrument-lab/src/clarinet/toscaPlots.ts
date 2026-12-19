@@ -227,7 +227,87 @@ function marker(g:CanvasRenderingContext2D,x:number,y:number){
   g.fillStyle=paper;g.fillRect(x-1,y-1,2,2);
 }
 
-export function soundscape(b:Frame,lab:Lab,part:string,point:Point){
+// Orthographic surface, painted back to front in vertical strips. Keep
+// the mesh and colour buffers across frames, including 6 kHz sweeps.
+// Invert the projected strips under the pointer to select a visible cell.
+const surface=document.createElement("canvas");
+const levels=new Float32Array(mapWidth*mapHeight);
+let reliefImage:ImageData|undefined;
+function relief(c:ReturnType<typeof plot>,p:(x:number,y:number)=>number,point:Point,
+  map:Float32Array,tilt:number){
+  const {g,w,h}=c,n=levels.length;
+  const a=Math.min(1120,Math.ceil(w*1.25)),b=Math.min(580,Math.ceil((h-116)*1.35));
+  if(!reliefImage||a!==surface.width||b!==surface.height){
+    surface.width=a;surface.height=b;reliefImage=new ImageData(a,b);
+  }
+  const pixels=reliefImage.data;pixels.fill(0);
+  const norm=1/Math.asinh(1.5/.08);
+  for(let j=0;j<86;j++)for(let i=0;i<201;i++)
+    levels[j*201+i]=clamp(Math.asinh(p(i,j)/.08)*norm,-1,1);
+  const shift=tilt/100,scale=a*.78,lo=64,H=h-116;
+  const px=Math.round(a*point.x),py=(h*point.y-lo)*b/H;
+  const X=(x:number,z:number)=>a*.5+scale*(x/200-.5)+a*shift*(.5-z/85);
+  const zero=(z:number)=>b*(.26+.48*z/85);
+  const Y=(z:number,s:number)=>zero(z)-b*.25*s;
+  let col=100,row=40,nearest=Infinity;
+  for(let x=0;x<a;x++){
+    let prior=0,v=0,entered=false;
+    for(let z=0;z<86;z++){
+      const u=(x-X(0,z))*200/scale;
+      if(u<0||u>200)continue;
+      const i=Math.min(199,Math.floor(u)),k=i+201*z;
+      const slope=levels[k+1]!-levels[k]!;
+      const level=levels[k]!+slope*(u-i),y=Y(z,level);
+      if(entered){
+        const dy=y-prior;
+        const light=clamp(1.14+slope*2.8+(level-v)*1.8,.55,1.45);
+        const start=Math.max(0,Math.floor(Math.min(prior,y)));
+        const end=Math.min(b-1,Math.floor(Math.max(prior,y)));
+        const edge=z%10===0||Math.abs(u-Math.round(u/10)*10)<.19;
+        const dist=(x-px)**2+Math.max(0,start-py,py-end)**2;
+        if(dist<=nearest){nearest=dist;col=Math.round(u);row=z;}
+        for(let yy=start;yy<=end;yy++){
+          const t=dy===0?1:clamp((yy-prior)/dy,0,1),s=v+(level-v)*t;
+          const shade=diverge[Math.round((s+1)*127.5)]!;
+          const wire=edge&&(yy===end||z%10!==0)?30:0;
+          const contour=Math.abs(5*s-Math.round(5*s))<.032?26:0;
+          const offset=4*(yy*a+x);
+          pixels[offset]=shade[0]!*light+wire+contour;
+          pixels[offset+1]=shade[1]!*light+wire+contour;
+          pixels[offset+2]=shade[2]!*light+wire+contour;
+          pixels[offset+3]=255;
+        }
+      }
+      entered=true;prior=y;v=level;
+    }
+  }
+  surface.getContext("2d")!.putImageData(reliefImage,0,0);
+  g.drawImage(surface,0,lo,w,H);
+  const U=(x:number,z:number)=>X(x,z)*w/a;
+  const V=(x:number,z:number)=>lo+Y(z,levels[x+201*z]!)*H/b;
+  g.lineWidth=1;g.strokeStyle="#fff8";
+  g.beginPath();
+  for(let i=0;i<=200;i++)g.lineTo(U(i,row),V(i,row));
+  g.stroke();g.beginPath();
+  for(let j=0;j<86;j++)g.lineTo(U(col,j),V(col,j));
+  g.stroke();
+  for(const [x,z,name] of [[100,15,"Side"],[150,60,"Axis"],[100,60,"Bell"]] as const){
+    const u=U(x,z),v=V(x,z);
+    g.fillStyle="#10141bde";g.beginPath();g.roundRect(u-20,v-31,40,18,6);g.fill();
+    g.fillStyle=paper;g.textAlign="center";g.fillText(name,u,v-18);
+    marker(g,u,v);
+  }
+  marker(g,U(col,row),V(col,row));
+  const k=row*201+col,holes=map[k]!,bell=map[n+k]!,sum=holes+bell;
+  const read=(q:number)=>(q*1000).toFixed(1);
+  g.textAlign="left";
+  caption(c,"Interference in the air",(col-100)+" cm along   /   "+(60-row)+" cm front   /   "+read(p(col,row))+" mPa");
+  g.fillStyle=holes*bell<0?gold:mint;
+  g.fillText("Holes "+read(holes)+"   +   Bell "+read(bell)+"   =   "+read(sum)+" mPa",16,h-33,w-32);
+  return true;
+}
+
+export function soundscape(b:Frame,lab:Lab,part:string,point:Point,raised:boolean,tilt:number){
   const c=plot("lab"),{g,w,h}=c;
   const map=lab.field(b.take,b.f,b.moment,b.sample);
   if(typeof map==="string"){caption(c,"Air around the instrument",map);return false;}
@@ -235,6 +315,7 @@ export function soundscape(b:Frame,lab:Lab,part:string,point:Point){
   const l=(w-width)/2,t=62+(h-126-height)/2;
   const n=mapWidth*mapHeight;
   const pressure=(i:number,j:number)=>(part==="bell"?0:map[i+j*mapWidth]!)+(part==="holes"?0:map[n+i+j*mapWidth]!);
+  if(raised && h>140)return relief(c,pressure,point,map,tilt);
   raster(c,mapWidth,mapHeight,l,t,width,height,(x,y)=>{
     const p=pressure(x,y);return 127.5+127*Math.asinh(p/.08)/Math.asinh(1.5/.08);
   },diverge);
@@ -263,7 +344,7 @@ export function soundscape(b:Frame,lab:Lab,part:string,point:Point){
   return true;
 }
 
-export function history(b:Frame,point:Point){
+export function history(b:Frame,point:Point,centre:number){
   const c=plot("lab"),{g,w,h}=c;
   const width=w-60,height=h-120,L=45,T=70;
   const rows=168,n=201;
@@ -272,6 +353,24 @@ export function history(b:Frame,point:Point){
   const data=Array.from({length:n},(_,i)=>spec(b,(first+i)*240));
   const db=(x:number,y:number)=>20*Math.log10(Math.max(1e-7,data[x]![bin(y)]!));
   raster(c,n,rows,L,T,width,height,(x,y)=>255*(db(x,y)+78)/84,heat);
+  const hzY=(f:number)=>T+height*(1-Math.log(f/100)/Math.log(40));
+  const tone=pitch(b);
+  if(centre){
+    g.fillStyle="#0809119e";
+    const a=hzY(Math.min(4000,centre*1.087)),b0=hzY(Math.max(100,centre*.92));
+    g.fillRect(L,T,width,a-T);g.fillRect(L,b0,width,T+height-b0);
+    g.fillStyle=gold;g.fillRect(L,hzY(centre),width,1.4);
+  }
+  if(tone){
+    g.strokeStyle="#fff9";g.fillStyle=paper;g.setLineDash([2,5]);g.textAlign="right";
+    for(let j=1;j<=12 && j*tone<4000;j++){
+      const yy=hzY(j*tone);
+      if(yy>T+height)continue;
+      g.beginPath();g.moveTo(L,yy);g.lineTo(L+width-22,yy);g.stroke();
+      g.fillText(j+"×",L+width,yy+3);
+    }
+    g.setLineDash([]);
+  }
   g.textAlign="right";g.fillStyle=paper;g.strokeStyle="#fff2";
   for(const f of [100,200,400,800,1600,3200]){
     const y=T+height*(1-Math.log(f/100)/Math.log(40));
@@ -392,14 +491,10 @@ function portPowers(action:Float32Array,sweep:Float32Array,i:number,p:Float64Arr
   p[3]=drop*swept;
 }
 const hz=RATE/8;
-export function contactHistory(action:Float32Array,sweep:Float32Array,prefix:number[]){
-  const work=new Float64Array((1+action.length/5)*4);
+export function contactHistory(power:Float32Array,prefix:number[]){
+  const work=new Float64Array(power.length+4);
   work.set(prefix);
-  const p=new Float64Array(4);
-  for(let i=0;i<action.length/5;i++){
-    portPowers(action,sweep,i,p);
-    for(let j=0;j<4;j++)work[4*i+4+j]=work[4*i+j]!+p[j]!/hz;
-  }
+  for(let i=0;i<power.length;i++)work[i+4]=work[i]!+power[i]!/hz;
   return work;
 }
 export const span=144;
@@ -410,7 +505,9 @@ export function workPlot(b:Frame,work:Float64Array,average:number){
   const c=plot("lab"),{g,w,h}=c,at=Math.floor((b.f-b.from)/8),n=b.action.length/5;
   const first=workStart(at,n),x=(i:number)=>18+(i-first)*(w-36)/(span-1);
   const row=(h-104)/4,read=(j:number,i:number)=>work[4*(i+1)+j]!;
+  const instant=new Float64Array(4);
   const mean=(j:number,i:number)=>{
+    if(average===1){portPowers(b.action,b.sweep,i,instant);return 1000*instant[j]!;}
     const start=Math.max(0,i-average+1);
     return 1000*hz*(read(j,i)-read(j,start-1))/(i-start+1);
   };

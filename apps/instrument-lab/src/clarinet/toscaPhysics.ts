@@ -14,7 +14,7 @@ type ProbeEngine={
 type Load=(name:string)=>Promise<ArrayBuffer>;
 export type Chunk={start:number;end:number;from:number;to:number;begin:number;stop:number;bursts:number[];
   signals:Record<string,string>;probe:string;work:number[]};
-export type Data={files:Record<string,string>;flags:number;sealed:boolean;maps:string[];
+export type Data={files:Record<string,string>;flags:number;sealed:boolean;maps:string[];reels:string[];
   touches:number[];peaks:Record<string,string>;chunks:Chunk[];observer:number[]|null};
 export const vent=1<<23;
 export const binHz=3*RATE/32768;

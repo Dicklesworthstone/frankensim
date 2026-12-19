@@ -42,35 +42,35 @@ export const solid = warm + 2**30, thin = warm + 2**31, gold = warm + 3*2**30;
 // pressure knots express the singer's accents, preparation and withdrawals.
 // The tongue and pads have their own clocks below.
 const breath = [
-  [0,0],[1930,0],[2300,1920],[2480,2140],[2920,1990],[3230,1810],
-  [3460,2350],[3810,2570],[4200,2120],[4490,2460],[5270,2000],
+  [0,0],[1930,0],[2300,1790],[2570,2240],[3010,2030],[3230,1940],
+  [3460,2210],[3730,2580],[4200,2070],[4490,2460],[5270,2000],
   [5690,2680],[6210,2480],[6540,3110],[7040,2750],[7480,2540],[7900,2180],
-  [8200,2650],[9280,2110],[10430,1730],[10770,1920],[11100,1850],[11500,2230],
+  [8150,2290],[8720,2590],[9410,1950],[9910,2100],[10430,1780],[10770,1920],[11100,1850],[11500,2230],
   [12590,2100],[13540,1780],[13790,2310],[14440,2510],[15170,2840],
   [15850,2480],[16700,2070],[17200,1820],[17400,0],[17600,0],[17950,2180],
   [18170,2440],[18400,2220],[19000,2860],[19385,2470],[19530,0],
-  [19750,2340],[19970,2630],[20300,2300],[20600,2740],[20970,2370],
-  [21250,2940],[21700,2640],[21960,2870],[22610,3350],[23250,2770],
+  [19750,2200],[20070,2630],[20300,2300],[20600,2740],[20970,2370],
+  [21250,2940],[21700,2640],[21960,2540],[22210,3080],[22780,2450],[23250,2660],
   [23710,3060],[24220,2610],[25050,2370],[25590,2620],[26200,2040],
-  [26710,2370],[27740,1910],[28100,2080],[29500,1690],[30100,0],
+  [26810,2530],[27740,2220],[28100,2460],[28550,2360],[29200,2180],[29700,1910],[30000,0],
   [30900,0],[31300,1980],[31580,2250],[31900,1890],[32220,2570],[32500,2220],
   [32950,2420],[33350,2160],[33600,2690],[34020,2570],[34320,3050],
-  [35450,2220],[35850,2420],[36600,2130],[38100,1790],[38440,1980],
+  [35450,2230],[35850,2370],[36550,2620],[37430,2020],[38100,1820],[38440,1980],
   [38900,2350],[39500,2220],[40570,1870],[40940,2470],[41450,2680],
   [42000,2950],[42480,2270],[42850,2790],[43530,2380],[43900,2790],
-  [44400,3070],[45150,3400],[45590,2790],[45750,0],[45840,0],
-  [46050,2410],[46250,2870],[46440,2710],[46670,3200],[46990,2980],
-  [47240,3360],[47570,2810],[47880,3120],[48210,2510],[48500,2980],
-  [49100,2390],[49520,2840],[50000,2250],[50300,2770],[51600,2220],
+  [44050,2390],[44850,3160],[45480,2240],[45700,0],[45810,0],
+  [46050,2140],[46290,2790],[46440,2730],[46720,2920],[46990,2880],
+  [47320,3160],[47570,2980],[47880,3030],[48210,2620],[48500,2860],
+  [49100,2390],[49520,2840],[50000,2320],[50750,2640],[51400,2090],[52060,2250],
   [52900,1700],[53600,0],[54460,0],[54850,1870],[55120,2240],[55490,2060],
-  [55750,2390],[56090,2150],[56350,2720],[56710,2110],[57090,2630],
+  [55800,2280],[56090,2040],[56450,2390],[56710,1990],[57090,2630],
   [57760,2230],[58170,2650],[58850,2860],[59700,2200],[60170,2360],
   [61600,1710],[62450,0],[62950,0],[63300,2120],[63560,2510],
   [64100,2670],[64600,2870],[65150,3000],[65500,2640],[65950,3000],
-  [66680,3380],[67560,2640],[68170,3020],[68820,2380],[69330,2800],
+  [66380,3220],[67150,2540],[67560,2640],[68170,3020],[68820,2380],[69330,2800],
   [69800,2230],[70270,2640],[71300,2110],[72000,1820],[72520,2300],
-  [73600,1950],[74200,1700],[74540,1930],[74830,1810],[75060,2200],[75450,2040],
-  [76700,1850],[78100,1730],[78600,1550],[79200,0],[82400,0],
+  [73600,1950],[74200,1700],[74540,1930],[74830,1810],[75060,2020],[75550,2350],
+  [76100,2010],[76600,2070],[77700,1830],[78100,1840],[78600,1630],[79200,0],[82400,0],
 ];
 // Keep small, fast fluctuations from real blowing at their recorded
 // cadence. Exclude attacks and releases. Never wrap a gesture in a note.
@@ -90,7 +90,7 @@ function pressure(ms) {
   const [a,p] = breath[j-1], [b,q] = breath[j];
   const u = (ms-a)/(b-a);
   const arc=p+(q-p)*u*u*(3-2*u);
-  return arc + (arc>=2000 ? gestures[ms/25 % gestures.length] : 0);
+  return arc + (Math.min(1,Math.max(0,(arc-1800)/500))*gestures[ms/25 % gestures.length]);
 }
 
 // Borrow only the fast within-note embouchure motions, relative to each
@@ -105,14 +105,55 @@ const movement=read("descriptions/clarinet/performances/mozart-blowing.tsv")
       return x-mean;
     });
   });
+// A player can carry the jaw into a high note before starting the
+// crescendo and let the lower lip support its exit. Additional unloaded
+// tip opening (micrometres), independent of lung pressure.
+const give=[
+  [0,0],[3550,0],[3810,35],[4220,0],
+  [5400,0],[5970,30],[6400,58],[6920,14],[7450,0],
+  [8170,0],[8810,45],[9100,28],[9490,0],[9950,15],[10450,0],
+  [13950,0],[14600,42],[15000,10],[15480,0],
+  [20900,0],[21880,22],[22480,76],[23080,0],[23600,37],[25100,0],
+  [26200,0],[26950,39],[27550,0],[28370,22],[29300,0],
+  [33100,0],[34060,49],[34570,0],[36080,0],[36600,46],[37750,0],
+  [42300,0],[42980,32],[43580,0],[44220,42],[44980,67],[45550,0],
+  [46100,0],[46330,34],[46520,1],[46800,40],[47050,15],[47350,72],
+  [47750,18],[48080,0],[49950,0],[50700,57],[51500,0],
+  [56300,0],[56660,15],[57170,0],[58200,0],[58950,36],[59550,0],
+  [64100,0],[65150,37],[65610,0],[66240,25],[66850,55],[67340,24],
+  [67700,0],[69400,0],[70500,35],[71700,0],[75200,0],[75700,31],
+  [76950,0],[82400,0],
+];
+// Deliberate jaw undulations only where the phrase leans on a note.
+// Start and stop with no velocity. Each row gives the span, initial
+// rate in Hz, change of rate over that span and tip travel in µm.
+const inflect=[
+  [8160,9900,4.6,.52,21], [14450,15400,4.7,.15,16],
+  [22010,23280,4.15,.81,32],[23900,25200,4.8,-.45,21],
+  [26520,27620,4.42,.21,14],[36150,37650,4.6,-.28,18],
+  [43650,45400,4.38,.62,29],[46300,48210,4.9,-.21,18],
+  [50200,51850,4.1,.37,22],[58800,59600,4.63,-.14,14],
+  [65650,67650,4.42,.65,14],[70000,71400,4.57,-.22,18],
+  [75180,77850,4.24,-.41,14],
+];
+function inflection(ms){
+  for(const [start,end,rate,change,depth] of inflect)if(ms>start && ms<end){
+    const t=(ms-start)/1000, u=(ms-start)/(end-start);
+    return depth*Math.sin(Math.PI*u)**2*Math.sin(2*Math.PI*t*(rate+change*u/2));
+  }
+  return 0;
+}
 function opening(ms) {
+  const j=Math.max(1,give.findIndex(([t])=>t>=ms));
+  const [a,x]=give[j-1],[b,y]=give[j];
+  const arc=x+(y-x)*(.5-.5*Math.cos(Math.PI*(ms-a)/(b-a)));
   const load=movement[ms/25%movement.length];
   // From no pressure to a supported phrase the jaw yields only while
   // blowing. Resist biting through a crescendo. The lip yields part
   // of the static closure above mezzo forte (12.4 MPa/m reference).
   const p=pressure(ms), engaged=Math.min(1,p/1800);
   const relief=Math.max(0,p-2500)/12.4;
-  return Math.min(650,400+Math.max(0,10+load+relief)*engaged)/1e6;
+  return Math.min(650,400+Math.max(0,10+load+relief+arc+inflection(ms))*engaged)/1e6;
 }
 // Preparation times are separate from tongue clearance. The repeated notes
 // use successive MIPCAT tongue-contact lengths read on P5 and P6. The brush
@@ -128,12 +169,14 @@ export function controls(notes, release) {
       const duration=onset ? 180 : same ? touches[repeated++%touches.length] : attack==="tongue"?35:17;
       // Separate only the accented notes. In portato, feather the blade
       // and keep blowing through the touch. The attacks share a breath.
-      const force=strong ? .2 : same ? .010 : .015;
+      const breathStart=onset && [19750,46050,54850].includes(frame/48);
+      const force=breathStart ? .020 : strong ? .2 : same ?
+        (frame>=46050*48 && frame<48000*48 ? .005 : .008) : .013;
       // Model a passing tongue contact over the gesture,
       // with only a brief maximum. Preparation seats the tongue fully.
       if(strong){
         events.push({at:frame-duration*48,tongue:force},
-          {at:frame-release,tongue:0});
+          {at:frame-(breathStart?32*48:release),tongue:0});
       }else{
         for(let step=0;step<=duration;step++){
           const fraction=Math.sin(Math.PI*step/duration);
@@ -186,7 +229,7 @@ function checkFlags(flags) {
   if (!Number.isInteger(flags) || flags<0 || flags>0xffffffff)
     throw RangeError("Expected an unsigned 32-bit wind configuration");
 }
-export function solve({flags=warm, sealed=false, length=frames, notes=score, alloyControl=false, geometry=()=>{}, observe=()=>{}}={}) {
+export function solve({flags=warm, sealed=false, length=frames, notes=score, alloyControl=false, geometry=()=>{}, observe=()=>{}, sample}={}) {
   checkFlags(flags);
   if (!Number.isInteger(length) || length<block || length>frames || length%block)
     throw RangeError("Expected whole 128-frame blocks within the performance");
@@ -210,18 +253,21 @@ export function solve({flags=warm, sealed=false, length=frames, notes=score, all
       const frame = t+start;
       while (events[j+1]?.at <= frame) j++;
       const {index,tongue,p,q,a,b} = events[j];
-      const end = Math.min(block, (events[j+1]?.at ?? Infinity)-t);
+      const end = sample ? start+1 : Math.min(block, (events[j+1]?.at ?? Infinity)-t);
       if (Math.min(a,b) < api.wind_minimum_rest()) throw Error("Unreachable lip setting");
       if(frame%period===0){
         const k=frame/period;
         if(!api.wind_stand(...stand(k-1),...stand(k),...stand(k+1),...stand(k+2),0))
           throw Error("Invalid stand trajectory at "+frame);
       }
-      pos = api.wind_span(start,end,pads[index],tongue,frame%period,period,p,q,a,b);
+      pos = api.wind_span(sample?0:start,sample?1:end,pads[index],tongue,frame%period,period,p,q,a,b);
       if (!pos) throw Error("Wind span refused at " + frame);
+      // The engine probes slot zero on every span. Move only the
+      // destination, never the absolute gesture, key or receiver clock.
+      if(sample)sample(frame,new Float32Array(api.memory.buffer,pos,side+36*block));
       start=end;
     }
-    observe(t,new Float32Array(api.memory.buffer,pos,side+36*block));
+    if(!sample)observe(t,new Float32Array(api.memory.buffer,pos,side+36*block));
   }
 }
 
@@ -241,6 +287,11 @@ export function parentFor(flags){
 }
 export const signature = parentFor(warm);
 
+// Freeze the flexing blade on either side of a stroke, including the
+// approach to a repeat. Preserve the original 6 kHz wave sweeps as well.
+export const captures=[2300,2670,3320,22080,27900,46050,46500,58000,66500,76000].map(ms=>(ms-45)*48);
+export const exposure=90*48, strip=13+1+68;
+
 function audition(dir, flags, sealed) {
   mkdirSync(dir);
   const moving=new Float32Array(frames);
@@ -253,27 +304,40 @@ function audition(dir, flags, sealed) {
   const action = new Float32Array(frames/stride*5);
   const rows = Math.ceil(frames/interval);
   const field = new Float32Array((rows+starts.length*burst)*width);
-  let layout, k=0;
-  solve({flags,sealed,geometry: profile=>{ layout=profile; },observe(t,row) {
-    // Full directional direct pressures at the spot, and the separated
-    // bell component for the side and spot receivers. No feedback.
-    const mic=side+29*block;
-    moving.set(row.subarray(mic+5*block,mic+6*block),t);
-    spot.set(row.subarray(mic,mic+block),t);
-    flare.set(row.subarray(mic+block,mic+2*block),t);
-    bell.set(row.subarray(side+2*block,side+3*block),t);
-    axis.set(row.subarray(0,block),t);
-    broad.set(row.subarray(side,side+block),t);
-    for(let i=0;i<block;i++) {
-      const base=side+3*block+26*i;
-      incident[t+i]=row[base+25];
-      ports.set(row.subarray(base,base+25),(t+i)*25);
+  const film=new Float32Array(captures.length*exposure*strip);
+  // Mean port powers over each group of eight samples, watts. Never
+  // multiply means or estimate work from a decimated pressure trace.
+  const power=new Float32Array(frames/stride*4), sum=new Float64Array(4);
+  let layout, k=0, window=0;
+  solve({flags,sealed,geometry: profile=>{ layout=profile; },sample(f,row) {
+    const mic=side+29*block, r=block, base=side+3*block;
+    axis[f]=row[0];
+    broad[f]=row[side];
+    bell[f]=row[side+2*block];
+    spot[f]=row[mic];
+    flare[f]=row[mic+block];
+    moving[f]=row[mic+5*block];
+    incident[f]=row[base+25];
+    ports.set(row.subarray(base,base+25),f*25);
+    const m=row[r+214], b=row[r+1], jet=row[r+4], v=row[r+5];
+    sum[0]+=m*(jet+v); sum[1]+=b*(jet+v);
+    sum[2]+=(m-b)*jet; sum[3]+=(m-b)*v;
+    if((f+1)%stride===0){
+      const pos=Math.floor(f/stride)*4;
+      for(let j=0;j<4;j++)power[pos+j]=sum[j]/stride;
+      sum.fill(0);
     }
-    for(let i=0;i<block;i+=stride) {
-      const r=block+i/stride*width, f=t+i;
-      trace.set([row[r],row[r+1],row[r+2],row[r+4],row[r+9]],f/stride*5);
-      action.set([row[r+214],row[r+5],row[r+9],row[r+10],row[r+3]],f/stride*5);
-      sweep.set([row[r+214]-row[r+1],row[r+4],row[r+2]],f/stride*3);
+    if(f>=captures[window]){
+      const j=f-captures[window], pos=(window*exposure+j)*strip;
+      film.set(row.subarray(r,r+13),pos);
+      film[pos+13]=m;
+      film.set(row.subarray(r+333,r+401),pos+14);
+      if(j===exposure-1)window++;
+    }
+    if(f%stride===0){
+      trace.set([row[r],b,row[r+2],jet,row[r+9]],f/stride*5);
+      action.set([m,v,row[r+9],row[r+10],row[r+3]],f/stride*5);
+      sweep.set([m-b,jet,row[r+2]],f/stride*3);
       if(f%interval===0) field.set(row.subarray(r,r+width),f/interval*width);
       if(f>=starts[k]) {
         const sample=(f-starts[k])/stride;
@@ -282,9 +346,9 @@ function audition(dir, flags, sealed) {
       }
     }
   }});
-  if(k!==starts.length) throw Error("Incomplete sweeps");
+  if(k!==starts.length || window!==captures.length) throw Error("Incomplete sweeps");
   const take={flags,sealed,signature:parentFor(flags),engineHash:flags>=2**30?alloyHash:engineHash,frames,rate,files:{}};
-  for(const [name,buffer] of Object.entries({layout,axis,broad,trace,ports,field,sweep,action,incident,spot,flare,bell,moving})) {
+  for(const [name,buffer] of Object.entries({layout,axis,broad,trace,ports,field,sweep,action,incident,spot,flare,bell,moving,film,power})) {
     take.files[name]=hash(buffer);
     writeFileSync(join(dir,name+".f32"),buffer,{flag:"wx"});
   }

@@ -53,6 +53,28 @@ test("G1/G3/G5 · opening fifth, two pasts, gas perturbation and bit replay",()=
   assert.ok(hz(Float32Array.from({length:2048},(_,j)=>Math.sin(j*740*2*Math.PI/rate)))>730);
 });
 
+test("G5 · exposing every reed sample preserves audio, port flows and the 6 kHz probes",()=>{
+  const length=rate*3, lines=[], side=128+16*width;
+  // Retain the active part, including a 40 Hz control crossing a block.
+  solve({length,observe(t,row){if(t>=2*rate)lines.push(row.slice());}});
+  let changed=0,last=0;
+  solve({length,sample(f,row){
+    if(f<2*rate)return;
+    const line=lines[Math.floor((f-2*rate)/128)],i=f%128;
+    assert.equal(row[0],line[i]);
+    for(const ch of [0,1,2,29,30,31,32,33,34,35])
+      assert.equal(row[side+128*ch],line[side+128*ch+i]);
+    for(let j=0;j<26;j++)
+      assert.equal(row[side+384+j],line[side+384+26*i+j]);
+    if(i%8===0){
+      const k=128+(i/8)*width;
+      assert.deepEqual(row.subarray(128,128+width),line.subarray(k,k+width));
+    }else if(last!==row[130])changed++;
+    last=row[130];
+  }});
+  assert.ok(changed>20000);
+});
+
 test("G0 · tied B flat, breath, grace notes and tongue release keep their clock",()=>{
   assert.equal(score.length,75);
   const events=controls(score,240);

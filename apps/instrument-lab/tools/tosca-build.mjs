@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { score, warm, ambient, frames, rate, interval, starts, burst, width,
-  parentFor, engineHash, alloyHash, gold, solid, thin, hash } from "./tosca.mjs";
+  parentFor, engineHash, alloyHash, gold, solid, thin, hash, captures, exposure, strip } from "./tosca.mjs";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const read=(folder,file)=>readFileSync(resolve(folder,file));
@@ -72,6 +72,10 @@ function pages(checked,pair,store){
     return new Float32Array(b.buffer,b.byteOffset,b.byteLength/4);
   };
   const field=floats("field"),action=floats("action"),sweep=floats("sweep");
+  const power=floats("power"), film=floats("film"), size=exposure*strip;
+  if(power.length!==frames/8*4 || film.length!==captures.length*size)
+    throw Error("Incomplete sample-clock capture");
+  const reels=captures.map((_,i)=>store(deflateSync(film.subarray(i*size,(i+1)*size),{level:2})));
   const tracks={left:new Float32Array(frames),right:new Float32Array(frames),
     broad:floats("broad"),axis:floats("axis"),moving:floats("moving"),bell:floats("bell")};
   const holes=new Float32Array(frames);
@@ -96,17 +100,15 @@ function pages(checked,pair,store){
     const b=bounds(start),{from,to,begin,stop,end}=b;
     // Four prefixes to resume the signed work integral without reading
     // or replaying the whole score. Same arithmetic as the Power view.
-    for(;cursor<from/8;cursor++){
-      const i=cursor,m=action[5*i],d=sweep[3*i],u=sweep[3*i+1],v=action[5*i+1];
-      work[0]+=m*(u+v)/6000;work[1]+=(m-d)*(u+v)/6000;
-      work[2]+=d*u/6000;work[3]+=d*v/6000;
-    }
+    for(;cursor<from/8;cursor++)
+      for(let j=0;j<4;j++)work[j]+=power[4*cursor+j]/6000;
     for(let k=start/8;k<end/8;k++)
       if(action[5*k+3]!==0 && (k===0||action[5*k-2]===0))touches.push(k);
     const signals={};
     for(const [name,x] of Object.entries(tracks))
       signals[name]=store(name==="right"?x.subarray(start,end):x.subarray(from,to));
     const probes=[field.subarray(begin*width,stop*width),action.subarray(from/8*5,to/8*5),sweep.subarray(from/8*3,to/8*3)];
+    probes.push(power.subarray(from/8*4,to/8*4));
     const bursts=[];
     for(const [i,f] of starts.entries()){
       if(f<start||f>=end)continue;
@@ -118,7 +120,7 @@ function pages(checked,pair,store){
     // Keep the probes byte-exact even in the very quiet solid-metal take.
     chunks.push({...b,bursts,signals,work:work.slice(),probe:store(deflateSync(raw,{level:2}))});
   }
-  return {peaks,touches,chunks};
+  return {peaks,touches,chunks,reels};
 }
 
 async function publishLocal(warmDir,dryDir,outDir) {
@@ -152,12 +154,12 @@ async function publishLocal(warmDir,dryDir,outDir) {
   // The third complete performance has the same controls, with the
   // register vent mechanically sealed for the entire piece.
   const takes=[
-    take(warmDir,warm,false,"91aacb4f093123bff288134fd745912738a4f7157e5d19525f74639bcf706ee4","7d783ee061d20389cc881add61155f560006ec97c4e7369b65f0e1b46a526ef2"),
-    take(dryDir,ambient,false,"d56886b65f07eeb47962ed7ec5a3ae87646313abb2148b2c9269162044bfb415","4f92d6c7fe9be859e2c86241564800c2f9ce450c42d274ba13d553c388ef6ab9"),
-    take(resolve(warmDir,"sealed"),warm,true,"8cad53d73d62c16caf024756b9111289e26d6801b54a58e32a94bc11396b50d3","6d4b6d8f400c5514417d9a7801dbd0d8232772b37d0e154d5629bb29660e5b41"),
-    take(resolve(warmDir,"cell"),gold,false,"5aee07fe5b53041ebd0bcb44db0b3fee3ce5153fb41af8fce57ef52eb4ce482d","ae5b61f029dc3e9644f654563f1d4f90aa8318cca3d86eda0c0dee3c40285f80"),
-    take(resolve(warmDir,"plate"),solid,false,"0b67867401741392b457b760d5051d63c8ed1eeadcf68eac77f57d043eadd609","63ef66d41096817316013ab81d036c9ab1df60625f2e408698980533565aebd5"),
-    take(resolve(warmDir,"foil"),thin,false,"e90aa5c6a9352a420fb90bd0ceebc9ae52fc1f7257c0cd56c6b7063a26f6f682","cc913669cc194a72300972adf1a016b788fcba5d376d76f13176610680c9710e"),
+    take(warmDir,warm,false,"b82b62f884df3feb08b95740e94f87efa24dea01261bf67dd71dfbf4825fea5c","4f99e19e19f0e438fe214da11034cca7b0fd4cbe6d3dcfd37e7c205f122e20da"),
+    take(dryDir,ambient,false,"aaf6a256b917085d7fa3d3065b6f20641502570ddb5e37f7ce8ce1ca195edd9e","92b382e5201d0fc2528f972c669d64532e436bbde97dcf1962b420fbbbeda543"),
+    take(resolve(warmDir,"sealed"),warm,true,"e85e9054c5c1378e9569841a230f9c1c2760fd141f42659085ff57b20bbb97e8","71ec729a35f27cd4f4e5eb52416b39b6184f2815635368a5932d86832a0b01ae"),
+    take(resolve(warmDir,"cell"),gold,false,"b478c519120d81b91c8e58dc93ffa3ff5b2b90e714509296640f03a31d7c3c3a","67800ff1dbb9b6b78bf825847a5ca242bf95d06d33eac1ff6911fe652c8f5f6e"),
+    take(resolve(warmDir,"plate"),solid,false,"fa09df1722bfe539efac84ebab9b3faa7ca70715179699cbf8c0e1fd575fa8e4","304fdd33a77efeeffae61da1615a418e36c1e1af99b13433347c85be9ebd2b20"),
+    take(resolve(warmDir,"foil"),thin,false,"747f3bd07eb265946605769571f3584f7283a4d388d631e32a9faa493d111208","292892c471bc6701d326b221131ba021512b6d861b32425cb45988b19ce7da38"),
   ];
   if(!takes.slice(0,3).every(t=>t.files.layout===takes[0].files.layout)) throw Error("Geometry changed");
   // Leave the breaths blank instead of extending a score bar to the
@@ -170,7 +172,7 @@ async function publishLocal(warmDir,dryDir,outDir) {
       if(probes.readFloatLE(Math.floor(f/interval)*width*4)<1000){end=f;break;}
     return {...n,end};
   });
-  const config={engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes};
+  const config={engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes,captures,exposure,strip};
   const result=await build({
     root,configFile:false,publicDir:false,base:"./",logLevel:"error",
     define:{__TOSCA__:JSON.stringify(config)},

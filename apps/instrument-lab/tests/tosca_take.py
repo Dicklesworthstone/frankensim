@@ -48,10 +48,27 @@ def check(folder):
     bore = inlet*(jet+swept)
     power = np.array([mouth*(jet+swept), bore, (mouth-inlet)*jet, (mouth-inlet)*swept])
     print("Whole take, sampled port work (J)", power.sum(axis=1)/6000)
+    # Independent reduction of each 90 ms reel. Check both clocks and
+    # the force at the tip, where a one-sample impact may disappear at 6 kHz.
+    film = read("film").reshape(10, 4320, 82)
+    mean = read("power").reshape(len(trace), 4)
+    np.testing.assert_allclose(mean[:, 0], mean[:, 1:].astype(float).sum(1), atol=2e-7)
+    print("Audio-rate integral (J)", mean.astype(float).sum(0)/6000)
+    for reel, event in zip(film, (2300, 2670, 3320, 22080, 27900, 46050, 46500, 58000, 66500, 76000), strict=True):
+        i = (event-45)*6
+        np.testing.assert_array_equal(reel[::8, [0, 1, 2, 4, 9]], trace[i:i+540])
+        np.testing.assert_array_equal(reel[::8, [13, 5, 9, 10, 3]], action[i:i+540])
+        assert np.isfinite(reel).all() and (reel[:, 48:] >= 0).all()
+        m, b, q, v = reel[:, [13, 1, 4, 5]].astype(float).T
+        p = np.column_stack([m*(q+v), b*(q+v), (m-b)*q, (m-b)*v])
+        np.testing.assert_allclose(p.reshape(-1, 8, 4).mean(1), mean[i:i+540], atol=1e-8)
+    for j, k in enumerate([1, 2, 3, 6, 7, 9]):
+        at = 35 if j == 3 else 45
+        np.testing.assert_array_equal(film[k, at*48:(at+30)*48:8, 14:], s[j*180:(j+1)*180, 333:401])
     assert np.any(bore < 0) and np.mean(bore) > 0
     sample = starts[18]
     print("47.020 s, instant and 24 ms bore power (mW)",
-          bore[sample]*1000, bore[sample-143:sample+1].mean()*1000)
+          bore[sample]*1000, mean[sample-143:sample+1, 1].mean(dtype=float)*1000)
 
     part = Path(__file__).resolve().parents[3]/"data/instruments/phrases/tosca.tsv"
     notes = [line.split("\t") for line in part.read_text().splitlines()[1:]]

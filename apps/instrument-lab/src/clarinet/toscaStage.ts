@@ -1,7 +1,7 @@
 import * as T from "three";
 import { instrument } from "./instrument";
 import { theatre } from "./toscaHouse";
-import { FLOW, KEYS, CONTACT, START, MOUTH, type Geometry } from "./engine";
+import { AXIAL, STATIONS, FLOW, KEYS, CONTACT, START, MOUTH, gapAt, type Geometry } from "./engine";
 
 type Cinematic = {
   init():Promise<void>;
@@ -84,7 +84,7 @@ function openings(model:ReturnType<typeof instrument>, p:Geometry) {
   jacket.onBeforeCompile=T.Material.prototype.onBeforeCompile;
 }
 
-export async function stage(profile:Geometry,wake:()=>void) {
+export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|"section"|"tip"|"flow",i:number)=>void) {
   const viewport=document.getElementById("viewport")!, label=document.getElementById("renderer")!;
   const scene=new T.Scene(), pivot=new T.Group(), camera=new T.PerspectiveCamera(29,1,.001,6);
   theatre();
@@ -206,11 +206,11 @@ export async function stage(profile:Geometry,wake:()=>void) {
   };
   reset();
   const guides:Record<string,string>={
-    body:"Drag to turn · right-drag to pan · scroll to zoom",
+    body:"Drag to turn · tap a key · scroll to zoom",
     keys:"Pad travel follows the solved key lifts",
     flow:"Area ∝ volume flow · amber out · cyan in",
     tip:"Reed travel ×6 · acoustic chamber in section",
-    section:"Pressure · cyan −1.8 kPa to amber +1.8 kPa",
+    section:"Pressure ±1.8 kPa  ·  arrows show signed axial flow",
   };
   function select(next:string,index:number,tap:number,position:string,labels:boolean){
     const changed=view!==next || focusKey!==index || detail!==position;
@@ -242,7 +242,24 @@ export async function stage(profile:Geometry,wake:()=>void) {
     zoom=clamp(zoom*Math.exp(-clamp(e.deltaY,-140,140)*.002),.75,6);
     dirty=true;wake();
   },{passive:false});
+  let pressed=[0,0];
+  viewport.onpointerup=e=>{
+    if(e.button!==0 || Math.hypot(e.clientX-pressed[0]!,e.clientY-pressed[1]!)>5)return;
+    const r=viewport.getBoundingClientRect(),x=e.clientX-r.left,y=e.clientY-r.top;
+    if(view==="tip"){inspect("tip",0);return;}
+    const tap=view==="section";
+    let best=tap?Math.max(46,h*.2):e.pointerType==="touch"?36:25, j=-1;
+    for(let i=0;i<(tap?153:24);i++){
+      if(tap)v.set(1000*(profile.length*i/152-profile.barrel),0,0);
+      else v.copy(points[i]!);
+      v.applyMatrix4(model.group.matrixWorld).project(camera);
+      const d=Math.hypot(x-(1+v.x)*w/2,y-(1-v.y)*h/2);
+      if(v.z<1 && d<best){best=d;j=i;}
+    }
+    if(j>=0)inspect(tap?"section":view==="flow"?"flow":"keys",j);
+  };
   viewport.onpointerdown=e=>{
+    pressed=[e.clientX,e.clientY];
     viewport.setPointerCapture(e.pointerId);
     const {clientX:x,clientY:y}=e, origin=[yaw,roll,pan,rise] as const;
     viewport.onpointermove=m=>{
@@ -302,10 +319,61 @@ export async function stage(profile:Geometry,wake:()=>void) {
   const map=document.getElementById("map") as HTMLCanvasElement, g=map.getContext("2d")!;
   const points=[...model.centers,new T.Vector3(model.bell,0,0)];
   const v=new T.Vector3();
+  const trail:T.Vector3[]=[];
+  function sweep(frames:Float32Array[],end:number,count:number){
+    if(!overlays || view!=="tip"){trail.length=0;return;}
+    const n=Math.min(count,15);
+    for(let j=0;j<n;j++){
+      const sample=frames[end-j]!;
+      for(let i=0;i<=34;i++){
+        const y=-8.3+profile.blade[2*i]!.lay*1000-6000*gapAt(sample,profile,i*2);
+        (trail[j*35+i]??=new T.Vector3()).set(model.tip+i,y,0);
+      }
+    }
+    trail.length=35*n;
+  }
   function mark(row:Float32Array){
     if(!overlays)return;
     model.group.updateWorldMatrix(true,false);
     camera.updateMatrixWorld();
+    // Project the solver mesh in the same camera as the silverwork.
+    // Offset the pressure plot from the centre line in screen space.
+    function trace(offset:number,scale:number,vectors:boolean){
+      const project=(i:number)=>v.set((profile.length*i/152-profile.barrel)*1000,0,0)
+        .applyMatrix4(model.group.matrixWorld).project(camera);
+      const left=project(0).x*w,top=project(0).y*h;
+      project(152);
+      const angle=Math.atan2(top-v.y*h,v.x*w-left),c=Math.cos(angle),s=Math.sin(angle);
+      const screen=(i:number)=>{
+        project(i);return [(1+v.x)*w/2-s*offset,(1-v.y)*h/2+c*offset] as const;
+      };
+      g.save();g.lineCap="round";
+      g.beginPath();g.moveTo(...screen(0));g.lineTo(...screen(152));g.strokeStyle="#f8e3c553";g.stroke();
+      for(let i=0;i<=152;i++){
+        const [x,y]=screen(i),q=row[START+i]!,d=q*scale;
+        g.beginPath();g.moveTo(x,y);g.lineTo(x+s*d,y-c*d);
+        g.lineWidth=Math.max(1,w/154);g.strokeStyle=q>0?"#ffbe6a4a":"#6af5ff4a";g.stroke();
+      }
+      g.beginPath();
+      for(let i=0;i<=152;i++){
+        const [x,y]=screen(i),d=row[START+i]!*scale;
+        g.lineTo(x+s*d,y-c*d);
+      }
+      g.lineWidth=1.7;g.strokeStyle="#fff3d8";g.stroke();
+      if(vectors){
+        for(let i=0;i<STATIONS;i++){
+          const [x,y]=screen(i*8+4.5),u=row[AXIAL+i]!;
+          const dx=Math.sign(u)*Math.min(w/33,Math.sqrt(Math.abs(u)*1e3)*w/38);
+          if(Math.abs(dx)<1.2)continue;
+          const end=x+c*dx,yy=y+s*dx,tail=dx*.65;
+          g.beginPath();g.moveTo(x,y);g.lineTo(end,yy);
+          g.lineTo(x+c*tail+3*s,y+s*tail-3*c);g.moveTo(end,yy);
+          g.lineTo(x+c*tail-3*s,y+s*tail+3*c);
+          g.strokeStyle=u>0?"#ffcc87":"#70f4fb";g.lineWidth=2;g.stroke();
+        }
+      }
+      g.restore();
+    }
     function tag(p:T.Vector3,text:string,below:boolean,colour="#ffdc9e"){
       v.copy(p).applyMatrix4(model.group.matrixWorld).project(camera);
       if(Math.abs(v.x)>.98 || Math.abs(v.y)>.97 || v.z>1)return;
@@ -325,6 +393,20 @@ export async function stage(profile:Geometry,wake:()=>void) {
       const lift=profile.holes[focusKey]!.rise*row[KEYS+focusKey]!*1e3;
       tag(points[focusKey]!, (focusKey===23?"Register":"Hole "+(focusKey+1))+" · "+lift.toFixed(2)+" mm",true);
     }else if(view==="tip"){
+      // A short stack of previous centre lines from this sweep only.
+      // Never join the end of one capture to the beginning of another.
+      g.save();g.strokeStyle="#60ffea";
+      for(let j=trail.length-35;j>=0;j-=35){
+        g.lineWidth=j===0?1.8:1;
+        g.globalAlpha=j===0?.94:.3*(1-j/(15*35));
+        g.beginPath();
+        for(let i=0;i<=34;i++){
+          v.copy(trail[i+j]!).applyMatrix4(model.group.matrixWorld).project(camera);
+          g.lineTo((1+v.x)*w/2,(1-v.y)*h/2);
+        }
+        g.stroke();
+      }
+      g.restore();
       const y=-8.3+profile.blade[0]!.lay*1000-6000*Math.max(0,row[2]!);
       tag(new T.Vector3(model.tip,y,0),Math.round(row[2]!*1e6)+" µm gap",true,"#ffd68a");
       tag(new T.Vector3(model.tip+19,-4,0),Math.round(row[MOUTH]!-row[1]!)+" Pa drop",false,"#8cded6");
@@ -342,16 +424,16 @@ export async function stage(profile:Geometry,wake:()=>void) {
     }else if(view==="section"){
       const x=1000*(profile.length*station/152-profile.barrel);
       tag(new T.Vector3(x,0,0),Math.round(row[START+station]!)+" Pa",true);
-      const X=(i:number)=>1000*(profile.length*i/152-profile.barrel);
-      g.beginPath();
-      for(let i=0;i<=152;i++){
-        v.set(X(i),0,0).applyMatrix4(model.group.matrixWorld).project(camera);
-        const x=(1+v.x)*w/2,y=(1-v.y)*h/2;
-        const displacement=row[START+i]!*h/12000;
-        g.lineTo(x-Math.sin(pivot.rotation.z)*displacement,y-Math.cos(pivot.rotation.z)*displacement);
-      }
-      g.strokeStyle="#fff3d8";g.lineWidth=1.7;g.stroke();
+      trace(0,h/11000,true);
     }else if(view==="body" && detail==="full"){
+      if(w>560 && row[0]!>0 && zoom<=1.4){
+        trace(-h*.137,h/26000,false);
+        g.save();
+        const fade=g.createRadialGradient(28,49,64,28,49,145);
+        fade.addColorStop(0,"black");fade.addColorStop(1,"#0000");
+        g.globalCompositeOperation="destination-out";g.fillStyle=fade;g.fillRect(0,0,175,196);
+        g.restore();
+      }
       const vent=profile.holes[23]!;
       tag(points[23]!,"Vent · "+(row[KEYS+23]!*vent.rise*1000).toFixed(2)+" mm",true,"#8ce6da");
       if(w>540)tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
@@ -376,7 +458,11 @@ export async function stage(profile:Geometry,wake:()=>void) {
       g.strokeStyle=u>=0?"#ffdb9d":"#88fffc";
       g.beginPath();g.arc(x,y,r,0,Math.PI*2);g.fill();if(r>.5)g.stroke();
     }
-    if(Math.abs(largest)<.5 || !overlays)return;
+    if(!overlays)return;
+    v.copy(points[focusKey]!).applyMatrix4(model.group.matrixWorld).project(camera);
+    g.beginPath();g.arc((1+v.x)*w/2,(1-v.y)*h/2,11,0,Math.PI*2);
+    g.strokeStyle="#fffde3";g.lineWidth=1.5;g.stroke();
+    if(Math.abs(largest)<.5)return;
     const x=clamp(left,82,w-82),y=top>h/2?Math.max(96,top-83):Math.min(h-100,top+83);
     g.strokeStyle="#faf8ec";g.beginPath();g.moveTo(left,top);g.lineTo(x,y);g.stroke();
     g.fillStyle="#081119ee";g.fillRect(x-80,y-14,160,28);
@@ -409,7 +495,7 @@ export async function stage(profile:Geometry,wake:()=>void) {
         g.setTransform(ratio,0,0,ratio,0,0);
       }
       const whole=view==="section" || (view==="body" && detail==="full") || view==="flow";
-      const tilt=whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.39,(h-182)/w):-.22;
+      const tilt=whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
       const diagonal=w<610 && whole ? Math.hypot(w-66,h-160) : w;
       const span=(whole?(view==="section"?760:view==="body"?636:736)*w/diagonal:
         view==="body"?(detail==="bell"?Math.max(167,115*w/h):Math.max(154,66*w/h)):view==="keys"?Math.max(94,56*w/h):Math.max(72,52*w/h))/zoom;
@@ -438,5 +524,5 @@ export async function stage(profile:Geometry,wake:()=>void) {
       if("renderAsync" in target) fallback(e); else throw e;
     } finally { busy=false;if(retry){retry=false;wake();} }
   };
-  return {select,draw,material};
+  return {select,draw,material,sweep};
 }
