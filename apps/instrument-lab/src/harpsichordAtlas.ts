@@ -19,6 +19,7 @@ const clip = (x: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, x)
 const fmt = (x: number, d = 1) => (x > 0 ? "+" : "") + x.toFixed(d);
 const square = (n: number) => n * Math.abs(n);
 export function canvas2d(c: HTMLCanvasElement) {
+  if (touchPlot?.chart === c) touchPlot = undefined;
   const w = c.clientWidth,
     h = c.clientHeight,
     d = Math.min(2, devicePixelRatio);
@@ -1399,6 +1400,21 @@ export function spectrogram(chart: HTMLCanvasElement, d: Readout, select: number
 export function frequencyAt(y: number, height: number) {
   return fr(clip((y - 35) / (height - 60), 0, 1));
 }
+// The shared chart and closest()'s points describe the same last-painted stroke.
+// Only the take's fixed score and escapes enter this view, never the audio clock.
+type TouchPlot = {
+  chart: HTMLCanvasElement;
+  take: Take;
+  index: number;
+  w: number;
+  h: number;
+  dpr: number;
+  fonts: Promise<FontFaceSet>;
+};
+let touchPlot: TouchPlot | undefined;
+function forgetTouchPlot() {
+  touchPlot = undefined;
+}
 let points: { x: number; y: number; i: number }[] = [];
 export function closest(x: number, y: number) {
   let radius = 625,
@@ -1413,8 +1429,26 @@ export function closest(x: number, y: number) {
   return best;
 }
 export function touches(chart: HTMLCanvasElement, d: Readout) {
+  const { take: t, index } = d,
+    dpr = Math.min(2, devicePixelRatio);
+  if (
+    touchPlot?.chart === chart &&
+    touchPlot.take === t &&
+    touchPlot.index === index &&
+    touchPlot.dpr === dpr &&
+    touchPlot.w === chart.clientWidth &&
+    touchPlot.h === chart.clientHeight &&
+    chart.width === Math.round(touchPlot.w * dpr) &&
+    chart.height === Math.round(touchPlot.h * dpr) &&
+    document.fonts?.status === "loaded" &&
+    touchPlot.fonts === document.fonts.ready
+  )
+    return;
+  if (touchPlot?.chart !== chart) {
+    forgetTouchPlot();
+    chart.addEventListener("contextrestored", forgetTouchPlot);
+  }
   const { ctx: c, w, h } = canvas2d(chart),
-    { take: t, index } = d,
     key = t.events[index]!.key;
   const start = 39,
     end = w - 12,
@@ -1476,6 +1510,9 @@ export function touches(chart: HTMLCanvasElement, d: Readout) {
       [0, 1].map((r) => (t.escapes[2 * index + r]![4] * 1e6).toFixed(0)).join(" + ") +
       " µJ",
   );
+  // A new font loading cycle replaces ready, even if it finishes between frames.
+  if (document.fonts?.status === "loaded")
+    touchPlot = { chart, take: t, index, w, h, dpr, fonts: document.fonts.ready };
 }
 
 /** Relative release phase is a kinematic guide. The pressure bars are
