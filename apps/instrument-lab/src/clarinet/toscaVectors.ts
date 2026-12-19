@@ -13,18 +13,20 @@ export function vectors(group:T.Group,p:Geometry,tip:number,outlets:T.Vector3[])
   arrows.instanceMatrix.setUsage(T.DynamicDrawUsage);
   const up=new T.Vector3(0,1,0),along=new T.Vector3(1,0,0);
   const down=new T.Vector3(0,-1,0),v=new T.Vector3(),dir=new T.Vector3();
-  const pose=new T.Object3D(),forward=new T.Color(0xff992e).multiplyScalar(2.2);
+  // Compose instances directly to skip Object3D's unused Euler updates.
+  const position=new T.Vector3(),rotation=new T.Quaternion(),size=new T.Vector3(),pose=new T.Matrix4();
+  const forward=new T.Color(0xff992e).multiplyScalar(2.2);
   const back=new T.Color(0x17eaff).multiplyScalar(2.3),reaction=new T.Color(0xff375e).multiplyScalar(3);
   const normals=p.holes.map(q=>new T.Vector3(0,Math.sin(q.azimuth),Math.cos(q.azimuth)));
   normals.push(along);
   function arrow(here:T.Vector3,axis:T.Vector3,value:number,len:number,r:number,colour?:T.Color){
     if(!value||len<.0001)return;
     dir.copy(axis).multiplyScalar(Math.sign(value));
-    pose.position.copy(here);
-    if(value<0)pose.position.addScaledVector(axis,len);
-    pose.quaternion.setFromUnitVectors(up,dir);
-    pose.scale.set(r,len,r);pose.updateMatrix();
-    arrows.setMatrixAt(arrows.count,pose.matrix);
+    position.copy(here);
+    if(value<0)position.addScaledVector(axis,len);
+    rotation.setFromUnitVectors(up,dir);
+    size.set(r,len,r);pose.compose(position,rotation,size);
+    arrows.setMatrixAt(arrows.count,pose);
     arrows.setColorAt(arrows.count++,colour??(value>0?forward:back));
   }
   // Each x position is the centre of the corresponding finite-volume
