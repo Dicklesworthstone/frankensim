@@ -90,6 +90,26 @@ def strings(metal=None):
     return np.array(wires)
 
 
+def bow_stations(wires):
+    """Offsets along the hair in metres from the centre of the C–A arc."""
+    nuts, bridge = shell.setup()
+    points = bridge[:, :2] + (nuts[:, :2]-bridge[:, :2])*(BOW/wires[:, 0])[:, None]
+    # Each adjacent pair defines the straight segment of hair between
+    # those strings in its double-stop plane. Positive draw advances the
+    # stick toward A, so the contact coordinate decreases from C to A.
+    arc = np.r_[0., np.cumsum(np.linalg.norm(np.diff(points, axis=0), axis=1))]
+    return arc[-1]/2 - arc
+
+
+def bow_roll(wires):
+    """Normal travel at either string for a roll around the pair midpoint."""
+    _, bridge = shell.setup()
+    axes = shell.bow_axes(bridge[:, :2], BOW, wires[:, 0])
+    turn = np.diff(np.arctan2(axes[:, 1], axes[:, 0]))
+    # Small rotation about the middle of the double-stop plane.
+    return -np.diff(bow_stations(wires))*turn/2
+
+
 def hair_card():
     path, = (DATA / "matdb/seed-v1").glob("bow-hair-horse-*/properties.tsv")
     return {r[3]: float(r[4]) for r in (line.split("\t") for line in
@@ -666,6 +686,9 @@ def export(args, notes, strokes, bow, wires, weight, model):
                   weight=dict(string=VIEW.index(i), distance=distance, mass=mass))
     if args.experimental_physics:
         header["matchedAir"] = True
+    if args.shared_bow:
+        header["sharedBowOffsetsM"] = bow_stations(wires).tolist()
+        header["sharedBowRollM"] = bow_roll(wires).tolist()
     meta = json.dumps(header, separators=(",", ":")).encode()
     with (args.output/"cello-prelude.bin").open("xb") as out:
         tag = b"BWV9" if args.experimental_physics else b"BWV8"
@@ -702,8 +725,12 @@ def run(args):
         weight = (*weight[:2], weight[2]*metal.density/8500.)
     draft = args.output / "gestures.f64"
     pressure = args.output / "hand.f64"
+    settings = list(map(str, weight))
+    if args.shared_bow:
+        settings.extend(["--shared-bow", *map(str, bow_stations(wires)),
+                         "--roll", *map(str, bow_roll(wires))])
     write_inputs(draft)
-    subprocess.run([args.solver, draft, pressure, *map(str, weight), "--rehearse"],
+    subprocess.run([args.solver, draft, pressure, *settings, "--rehearse"],
                    check=True, timeout=1100)
     factors = np.fromfile(pressure, "<f8")
     assert len(factors)==duration+1 and np.all((.75<=factors)&(factors<=1.25))
@@ -712,7 +739,7 @@ def run(args):
     path = args.output / "controls.f64"
     write_inputs(path)
     probes = args.output / "probes.f32"
-    subprocess.run([args.solver, path, probes, *map(str, weight)], check=True, timeout=900)
+    subprocess.run([args.solver, path, probes, *settings], check=True, timeout=900)
     print(len(bridge), "modes,", len(notes), "events,", duration, "ms")
     export(args, notes, strokes, bow, wires, weight, model)
 
@@ -724,7 +751,10 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--elements", type=Path, required=True)
     parser.add_argument("--gold", action="store_true")
-    parser.add_argument("--experimental-physics", action="store_true",
-                        help="Test independent ribbon loads, linings and shared fluid inertia")
+    physics = parser.add_mutually_exclusive_group()
+    physics.add_argument("--experimental-physics", action="store_true",
+                         help="Test independent ribbon loads, linings and shared fluid inertia")
+    physics.add_argument("--shared-bow", action="store_true",
+                         help="Roll one bending and stretching hair ribbon across the strings")
     parser.add_argument("--bars", type=int, default=91, choices=range(1, 92))
     run(parser.parse_args())

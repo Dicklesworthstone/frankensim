@@ -7,7 +7,7 @@ edition = "2024"
 //! Cargo script, std only. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
 mod moving_span;
-use moving_span::MovingSpan;
+use moving_span::{Contact, MovingSpan};
 use std::{
     env,
     f64::consts::PI,
@@ -593,6 +593,15 @@ impl Follower {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Tangent {
+    waves: [f64; 2],
+    twist: [f64; 2],
+    free: [f64; 2],
+    diagonal: f64,
+    cross: f64,
+}
+
 #[derive(Clone)]
 struct Wire {
     follower: Follower,
@@ -752,16 +761,8 @@ impl Wire {
         ]
     }
 
-    fn bow(
-        &mut self,
-        [ratio, reflection, speed, _]: [f64; 4],
-        position: f64,
-        loads: [f64; 2],
-    ) -> io::Result<[f64; 4]> {
-        let normal = loads[0] + loads[1];
-        assert!((0.0..=1.).contains(&reflection) && (0.0..=20.).contains(&normal));
-        let waves = self.outside(ratio, reflection);
-        let inner = self.inner.incoming(waves);
+    fn bow(&mut self, control: [f64; 4], position: f64, loads: [f64; 2]) -> io::Result<[f64; 4]> {
+        let speed = control[2];
         assert!(position > 0. && position < self.hair_length);
         let acceleration = (speed - self.last_speed) * RATE;
         self.last_speed = speed;
@@ -783,6 +784,23 @@ impl Wire {
             });
             motion.each_ref().map(|m| m[MID])
         };
+        let port = self.tangent(control, response);
+        let (force, slip) =
+            tractions(port.free, loads, port.diagonal, port.cross, &mut self.rosin)?;
+        for i in 0..2 {
+            if let Some(strips) = &mut self.axial {
+                strips[i].accept(force[i]);
+            } else {
+                self.strips[i].advance(motion[i], force[i]);
+            }
+        }
+        Ok(self.finish(port, force, slip, loads))
+    }
+
+    fn tangent(&self, [ratio, reflection, speed, _]: [f64; 4], response: [[f64; 2]; 2]) -> Tangent {
+        assert!((0.0..=1.).contains(&reflection));
+        let waves = self.outside(ratio, reflection);
+        let inner = self.inner.incoming(waves);
         let mobility = response[0][1];
         let mut free = std::array::from_fn(|i| speed - response[i][0] - waves[i] - inner[i]);
         let mut diagonal = 0.5 / self.z + mobility;
@@ -800,21 +818,42 @@ impl Wire {
             diagonal += 0.5 / t.z;
             cross += t.inner.direct() * 0.5 / t.z;
         }
-        let (force, slip) = tractions(free, loads, diagonal, cross, &mut self.rosin)?;
+        Tangent {
+            waves,
+            twist,
+            free,
+            diagonal,
+            cross,
+        }
+    }
+
+    fn finish(
+        &mut self,
+        port: Tangent,
+        force: [f64; 2],
+        slip: [f64; 2],
+        loads: [f64; 2],
+    ) -> [f64; 4] {
+        let normal = loads[0] + loads[1];
+        assert!((0.0..=20.).contains(&normal));
         if let Some(t) = &mut self.twist {
-            let [r, l] = t.inner.scatter(twist, force.map(|f| f / (2. * t.z)));
+            let [r, l] = t.inner.scatter(port.twist, force.map(|f| f / (2. * t.z)));
             t.bridge.push(r);
             t.finger.push(l);
         }
-        for i in 0..2 {
-            if let Some(strips) = &mut self.axial {
-                strips[i].accept(force[i]);
-            } else {
-                self.strips[i].advance(motion[i], force[i]);
-            }
+        self.scatter(port.waves, force);
+        [force[0] + force[1], slip[1], normal, slip[0]]
+    }
+
+    fn contact(&self, waves: [f64; 2], position: f64, drive: f64) -> Contact {
+        let inner = self.inner.incoming(waves);
+        let [a, b] = ribbon_load(1.);
+        Contact {
+            fraction: position / self.hair_length,
+            drive,
+            free: a * (waves[0] + inner[0]) + b * (waves[1] + inner[1]),
+            mobility: (a * a + b * b + 2. * a * b * self.inner.direct()) / (2. * self.z),
         }
-        self.scatter(waves, force);
-        Ok([force[0] + force[1], slip[1], normal, slip[0]])
     }
 
     // Like fs-couple's BowContactLoad, use the same local reactions for
@@ -844,12 +883,14 @@ impl Wire {
             self.follower = Follower::default();
             0.
         } else {
-            let inner = self.inner.incoming(waves);
-            let [a, b] = ribbon_load(1.);
-            let free = a * (waves[0] + inner[0]) + b * (waves[1] + inner[1]);
-            let mobility = (a * a + b * b + 2. * a * b * self.inner.direct()) / (2. * self.z);
+            let Contact {
+                fraction,
+                free,
+                mobility,
+                ..
+            } = self.contact(waves, position, drive);
             if let Some(span) = &mut self.flexure {
-                span.press(position / self.hair_length, drive, free, mobility)
+                span.press(fraction, drive, free, mobility)
             } else {
                 let mass = 2. * self.hair_density * self.hair_length / 3.;
                 self.follower
@@ -865,6 +906,163 @@ impl Wire {
         let [near, far] = self.inner.scatter(waves, force.map(|f| f / (2. * self.z)));
         self.to_bridge.push(near);
         self.stop.push(far);
+    }
+}
+
+// Two edges on each string. A string couples its two edges, and each
+// strip of hair couples the same edge across strings. In sum/difference
+// coordinates across the ribbon this mobility is two 2x2 blocks.
+fn double_stop(
+    ports: [Tangent; 2],
+    loads: [[f64; 2]; 2],
+    link: f64,
+    films: [&mut [Rosin; 2]; 2],
+) -> io::Result<[([f64; 2], [f64; 2]); 2]> {
+    let mut inverse = [[0.; 4]; 4];
+    for sign in [1., -1.] {
+        let [a, b] = ports.map(|p| p.diagonal + sign * p.cross);
+        let det = a * b - link * link;
+        assert!(a > 0. && b > 0. && det > 0.);
+        let block = [[b, -link], [-link, a]];
+        for (i, row) in inverse.iter_mut().enumerate() {
+            for (j, value) in row.iter_mut().enumerate() {
+                let parity = if i % 2 == j % 2 { 1. } else { sign };
+                *value += 0.5 * parity * block[i / 2][j / 2] / det;
+            }
+        }
+    }
+    let bound =
+        std::array::from_fn::<_, 4, _>(|i| loads[i / 2][i % 2] * films[i / 2][i % 2].strength());
+    let free = std::array::from_fn::<_, 4, _>(|i| ports[i / 2].free[i % 2]);
+    let mut slip = [0.; 4];
+    let mut f = [0.; 4];
+    for _ in 0..2048 {
+        // F = inverse * (free - slip). Eliminate the other three
+        // forces at fixed neighbouring slip as in tractions().
+        for i in 0..4 {
+            let z = inverse[i][i];
+            let mut delta = free[i];
+            for j in 0..4 {
+                if j != i {
+                    delta += inverse[i][j] / z * (free[j] - slip[j]);
+                }
+            }
+            (f[i], slip[i]) = contact(delta, bound[i], 0.5 * z, &mut films[i / 2][i % 2].sliding);
+        }
+        if (0..4).all(|i| {
+            let p = ports[i / 2];
+            (free[i] - slip[i] - p.diagonal * f[i] - p.cross * f[i ^ 1] - link * f[i ^ 2]).abs()
+                < 1e-10
+        }) {
+            for i in 0..4 {
+                assert!(f[i] * slip[i] >= -1e-13);
+                films[i / 2][i % 2].heat(loads[i / 2][i % 2], f[i], slip[i]);
+            }
+            return Ok([
+                ([f[0], f[1]], [slip[0], slip[1]]),
+                ([f[2], f[3]], [slip[2], slip[3]]),
+            ]);
+        }
+    }
+    Err(io::Error::other(format!(
+        "double stop imbalance {free:?} {slip:?} {f:?} {bound:?} {link}"
+    )))
+}
+
+#[derive(Clone)]
+struct SharedBow {
+    span: MovingSpan,
+    offsets: [f64; 4],
+    axial: Option<[MovingSpan; 2]>,
+    last_speed: f64,
+    roll: [f64; 3],
+    previous_drive: [f64; 4],
+}
+
+impl SharedBow {
+    fn press(&mut self, wires: &mut [Wire], row: [[f64; 4]; 4], x: f64) -> [[f64; 2]; 4] {
+        let waves = std::array::from_fn::<_, 4, _>(|i| wires[i].outside(row[i][0], row[i][1]));
+        let mut ports = std::array::from_fn::<_, 4, _>(|i| {
+            wires[i].contact(waves[i], x + self.offsets[i], row[i][3])
+        });
+        // The player's pressure share follows the roll across the bridge.
+        // In the rotating frame the two strings have opposite normal
+        // velocities. A lifted bow or a held double stop adds no motion.
+        for i in 0..3 {
+            let j = i + 1;
+            let before = self.previous_drive[i] + self.previous_drive[j];
+            if before > 0. && ports[i].drive > 0. && ports[j].drive > 0. {
+                let share = ports[j].drive / (ports[i].drive + ports[j].drive);
+                let speed = self.roll[i] * RATE * (share - self.previous_drive[j] / before);
+                ports[i].free += speed;
+                ports[j].free -= speed;
+            }
+        }
+        self.previous_drive = ports.map(|p| p.drive);
+        let reactions = self.span.press_contacts(ports).map(ribbon_load);
+        for i in 0..4 {
+            wires[i].scatter(waves[i], reactions[i]);
+        }
+        reactions
+    }
+
+    fn draw(
+        &mut self,
+        wires: &mut [Wire],
+        row: [[f64; 4]; 4],
+        x: f64,
+        loads: [[f64; 2]; 4],
+    ) -> io::Result<[[f64; 4]; 4]> {
+        let strips = self.axial.as_mut().unwrap();
+        let speed = row[0][2];
+        assert!(row.iter().all(|r| r[2] == speed));
+        let acceleration = (speed - self.last_speed) * RATE;
+        self.last_speed = speed;
+        let mut contact = (0..4).filter(|&i| loads[i][0] > 0.);
+        let first = contact.next();
+        let second = contact.next();
+        let mut response = [[[0.; 2]; 2]; 4];
+        let mut link = 0.;
+        let fraction = |i: usize| (x + self.offsets[i]) / wires[i].hair_length;
+        for (k, strip) in strips.iter_mut().enumerate() {
+            // During lift only the support acceleration drives the strip.
+            let [v, y, _] = strip.predict(first.map_or(0.5, fraction), acceleration);
+            if let Some(i) = first {
+                response[i][k] = [v, y];
+            }
+            if let Some(j) = second {
+                let ([v, y, _], cross) = strip.second(fraction(j));
+                response[j][k] = [v, y];
+                link = cross;
+            }
+        }
+        let ports = std::array::from_fn::<_, 4, _>(|i| wires[i].tangent(row[i], response[i]));
+        let mut result = [([0.; 2], [0.; 2]); 4];
+        if let (Some(i), Some(j)) = (first, second) {
+            let (left, right) = wires.split_at_mut(j);
+            [result[i], result[j]] = double_stop(
+                [ports[i], ports[j]],
+                [loads[i], loads[j]],
+                link,
+                [&mut left[i].rosin, &mut right[0].rosin],
+            )?;
+        }
+        for (i, p) in ports.iter().enumerate() {
+            if second.is_none() || loads[i][0] == 0. {
+                result[i] = tractions(p.free, loads[i], p.diagonal, p.cross, &mut wires[i].rosin)?;
+            }
+        }
+        for (k, strip) in strips.iter_mut().enumerate() {
+            let force = first.map_or(0., |i| result[i].0[k]);
+            if let Some(j) = second {
+                strip.accept_pair(force, result[j].0[k]);
+            } else {
+                strip.accept(force);
+            }
+        }
+        Ok(std::array::from_fn(|i| {
+            wires[i].finish(ports[i], result[i].0, result[i].1, loads[i])
+        }))
     }
 }
 
@@ -1083,6 +1281,8 @@ fn main() -> io::Result<()> {
             }
         }
     }
+    let mut shared = None;
+    let mut args = args.peekable();
     if extra.len() >= 6 {
         let [mass, tension, ei, qt, n, qa] = std::array::from_fn(|_| extra.next().unwrap());
         let count = extra.next().unwrap_or(1.);
@@ -1100,16 +1300,39 @@ fn main() -> io::Result<()> {
             n as usize,
         );
         let axial = MovingSpan::new(RATE, hair[2], ribbon[1] / 2., hair[0] / 2., 0., qa, 8);
-        for wire in &mut strings[4..] {
-            if count == 2. {
-                assert_eq!(wire.inner.direct(), 0., "unresolved normal transit");
-                wire.independent = Some([normal.clone(), normal.clone()]);
+        if let Some(kind) = args.next_if(|a| a == "--shared-bow" || a == "--shared-normal") {
+            assert_eq!(count, 1., "shared bow requires the whole ribbon");
+            let offsets = std::array::from_fn(|_| args.next().unwrap().parse::<f64>().unwrap());
+            assert!(offsets.iter().all(|x| x.abs() < hair[2]));
+            assert!(offsets.windows(2).all(|x| x[0] > x[1]));
+            let roll = if args.next_if(|a| a == "--roll").is_some() {
+                std::array::from_fn(|_| args.next().unwrap().parse::<f64>().unwrap())
             } else {
-                wire.flexure = Some(normal.clone());
+                [0.; 3]
+            };
+            assert!(roll.iter().all(|x| x.is_finite() && *x >= 0.));
+            shared = Some(SharedBow {
+                span: normal,
+                offsets,
+                axial: (kind == "--shared-bow").then(|| [axial.clone(), axial.clone()]),
+                last_speed: 0.,
+                roll,
+                previous_drive: [0.; 4],
+            });
+        } else {
+            for wire in &mut strings[4..] {
+                if count == 2. {
+                    assert_eq!(wire.inner.direct(), 0., "unresolved normal transit");
+                    wire.independent = Some([normal.clone(), normal.clone()]);
+                } else {
+                    wire.flexure = Some(normal.clone());
+                }
             }
         }
-        for wire in &mut strings[..4] {
-            wire.axial = Some([axial.clone(), axial.clone()]);
+        if shared.as_ref().is_none_or(|bow| bow.axial.is_none()) {
+            for wire in &mut strings[..4] {
+                wire.axial = Some([axial.clone(), axial.clone()]);
+            }
         }
     }
     let controls: Vec<Gesture> = (0..=count)
@@ -1122,10 +1345,18 @@ fn main() -> io::Result<()> {
         .collect();
     if let Some(option) = args.next() {
         assert_eq!(option, "--rehearse");
-        rehearse(&controls, strings.to_vec(), body, &mut out)?;
+        rehearse(&controls, strings.to_vec(), body, shared, &mut out)?;
         return out.flush();
     }
-    let work = play(&controls, 1., &mut strings, &mut body, Some(&mut out))?.0;
+    let work = play(
+        &controls,
+        1.,
+        &mut strings,
+        &mut body,
+        shared.as_mut(),
+        Some(&mut out),
+    )?
+    .0;
     // For each prewarped midpoint mode the excess of input work over
     // dissipation is nonnegative stored energy (scaled by its time warp).
     let loss = body.dissipated();
@@ -1141,6 +1372,7 @@ fn rehearse(
     controls: &[Gesture],
     mut strings: Vec<Wire>,
     mut body: Body,
+    mut shared: Option<SharedBow>,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let mut begin = 0;
@@ -1159,20 +1391,29 @@ fn rehearse(
         for factor in [1., 1.125, 0.875, 1.25, 0.75] {
             let mut trial = strings.clone();
             let mut shell = body.clone();
-            let (_, lock) = play(&controls[begin..=end], factor, &mut trial, &mut shell, None)?;
+            let mut bow = shared.clone();
+            let (_, lock) = play(
+                &controls[begin..=end],
+                factor,
+                &mut trial,
+                &mut shell,
+                bow.as_mut(),
+                None,
+            )?;
             attempts += 1;
             if lock > score {
-                best = Some((factor, trial, shell));
+                best = Some((factor, trial, shell, bow));
                 score = lock;
             }
             if score >= 0.5 {
                 break;
             }
         }
-        let (factor, trial, shell) = best.unwrap();
+        let (factor, trial, shell, bow) = best.unwrap();
         changes += usize::from(factor != 1.);
         strings = trial;
         body = shell;
+        shared = bow;
         for _ in begin..end {
             out.write_all(&factor.to_le_bytes())?;
         }
@@ -1187,6 +1428,7 @@ fn play(
     factor: f64,
     strings: &mut [Wire],
     body: &mut Body,
+    mut shared: Option<&mut SharedBow>,
     mut out: Option<&mut BufWriter<File>>,
 ) -> io::Result<(f64, f64)> {
     let split = strings[4].independent.is_some();
@@ -1214,16 +1456,31 @@ fn play(
             let (loads, bridge) = body.step(std::array::from_fn(|i| incoming[i] + tail[i]));
             work += dot(loads, bridge) / RATE;
             let mut largest = 0.;
-            let mut reactions = [[0.; 2]; 4];
             // Condense the four normal ports before evaluating slip.
+            let position = x + t * (next - x);
+            let controls = std::array::from_fn(|k| {
+                std::array::from_fn(|j| start[k][j] + t * (end[k][j] - start[k][j]))
+            });
+            let reactions = match shared.as_deref_mut() {
+                Some(bow) => bow.press(&mut strings[4..], controls, position),
+                None => std::array::from_fn(|k| strings[4 + k].press(controls[k], position)),
+            };
+            let draw = match shared.as_deref_mut() {
+                Some(bow) if bow.axial.is_some() => {
+                    Some(bow.draw(&mut strings[..4], controls, position, reactions)?)
+                }
+                _ => None,
+            };
             for index in 0..PORTS {
                 let i = (index + 4) % PORTS;
                 let s = &mut strings[i];
                 let k = i % 4;
-                let control = std::array::from_fn(|j| start[k][j] + t * (end[k][j] - start[k][j]));
+                let control = controls[k];
                 if i < 4 {
-                    let [force, slip, load, near_slip] =
-                        s.bow(control, x + t * (next - x), reactions[k])?;
+                    let [force, slip, load, near_slip] = match &draw {
+                        Some(result) => result[k],
+                        None => s.bow(control, position, reactions[k])?,
+                    };
                     if out.is_none() {
                         if start[k][3] > 0. || end[k][3] > 0. {
                             let [near, far] = reactions[k];
@@ -1254,8 +1511,6 @@ fn play(
                     }
                     row[3 + 2 * PORTS + i] = s.rosin[1].rise;
                     row[7 + 2 * PORTS + i] = s.rosin[0].rise;
-                } else {
-                    reactions[k] = s.press(control, x + t * (next - x));
                 }
                 row[3 + i] = -loads[i];
                 row[3 + PORTS + i] = bridge[i];
@@ -1352,6 +1607,40 @@ mod tests {
                 assert!(([2., -2.][j] - u[j] - 1.58 * f[j] - 0.26 * f[1 - j]).abs() < 1e-10);
             }
         }
+    }
+
+    #[test]
+    fn g0_slip_on_one_string_tugs_the_other_without_creating_heat_at_stick() {
+        let port = Tangent {
+            waves: [0.; 2],
+            twist: [0.; 2],
+            free: [0.; 2],
+            diagonal: 0.75,
+            cross: 0.15,
+        };
+        let moving = Tangent {
+            free: [1., 0.85],
+            ..port
+        };
+        let loads = [ribbon_load(0.5), ribbon_load(1.)];
+        let mut first = [Rosin::new(), Rosin::new()];
+        let mut second = first.clone();
+        let link = 0.2;
+        let [(f, u), (g, v)] =
+            double_stop([moving, port], loads, link, [&mut first, &mut second]).unwrap();
+        assert!(u.iter().all(|s| *s > 0.) && first.iter().all(|r| r.rise > 0.));
+        assert_eq!(v, [0.; 2]);
+        assert!(second.iter().all(|r| r.rise == 0.));
+        assert!(g[0].abs() + g[1].abs() > 1e-4);
+        for i in 0..2 {
+            assert!(
+                (moving.free[i] - u[i] - 0.75 * f[i] - 0.15 * f[1 - i] - link * g[i]).abs() < 1e-10
+            );
+            assert!((0.75 * g[i] + 0.15 * g[1 - i] + link * f[i]).abs() < 1e-10);
+        }
+        let [_, (isolated, _)] =
+            double_stop([moving, port], loads, 0., [&mut first, &mut second]).unwrap();
+        assert_eq!(isolated, [0.; 2]);
     }
 
     #[test]

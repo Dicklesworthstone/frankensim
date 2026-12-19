@@ -12,8 +12,29 @@ pub struct MovingSpan {
     modes: Vec<Mode>,
     rate: f64,
     scale: f64,
+    seats: [Seat; 4],
+}
+
+#[derive(Clone, Copy, Default)]
+struct Seat {
     gap: f64,
     displacement: Option<f64>,
+}
+
+#[derive(Clone, Copy)]
+pub struct Contact {
+    pub fraction: f64,
+    pub drive: f64,
+    pub free: f64,
+    pub mobility: f64,
+}
+
+impl Seat {
+    fn closing(self, port: Contact, [speed, y, displacement]: [f64; 3], rate: f64) -> f64 {
+        // Sweeping the old deflection changes clearance even at rest.
+        let sweep = displacement - self.displacement.unwrap_or(displacement);
+        speed + y * port.drive - port.free + (sweep - self.gap) * rate
+    }
 }
 
 #[derive(Clone)]
@@ -24,6 +45,7 @@ struct Mode {
     q: f64,
     v: f64,
     shape: f64,
+    other: f64,
     free: f64,
 }
 
@@ -65,6 +87,7 @@ impl MovingSpan {
                     q: 0.,
                     v: 0.,
                     shape: 0.,
+                    other: 0.,
                     free: 0.,
                 }
             })
@@ -73,8 +96,7 @@ impl MovingSpan {
             modes,
             rate,
             scale: (2. / mass).sqrt(),
-            gap: 0.,
-            displacement: None,
+            seats: [Seat::default(); 4],
         }
     }
 
@@ -98,6 +120,37 @@ impl MovingSpan {
         [velocity, y, displacement]
     }
 
+    /// After predict(), project the same free field at a second station.
+    /// The off-diagonal mobility is reciprocal.
+    pub fn second(&mut self, fraction: f64) -> ([f64; 3], f64) {
+        assert!((0.0..=1.).contains(&fraction));
+        let (sin, cos) = (PI * fraction).sin_cos();
+        let (mut prev, mut shape) = (0., self.scale * sin);
+        let (mut other, mut cross) = ([0.; 3], 0.);
+        for m in &mut self.modes {
+            m.other = shape;
+            other[0] += shape * m.free;
+            other[1] += shape * shape * m.mobility;
+            other[2] += shape * m.q;
+            cross += m.shape * shape * m.mobility;
+            (prev, shape) = (shape, 2. * cos * shape - prev);
+        }
+        (other, cross)
+    }
+
+    pub fn accept_pair(&mut self, first: f64, second: f64) -> [f64; 2] {
+        let (mut x, mut y) = (0., 0.);
+        for m in &mut self.modes {
+            let force = m.shape * first + m.other * second;
+            let mid = m.free + m.mobility * force;
+            m.q += mid / self.rate;
+            m.v = 2. * mid - m.v;
+            x += m.shape * m.q;
+            y += m.other * m.q;
+        }
+        [x, y]
+    }
+
     pub fn accept(&mut self, force: f64) -> f64 {
         let mut next = 0.;
         for m in &mut self.modes {
@@ -113,25 +166,89 @@ impl MovingSpan {
     /// The imposed load acts at the contact station. A zero drive commands
     /// lift. The span then rings freely until reseated at zero clearance.
     pub fn press(&mut self, fraction: f64, drive: f64, free: f64, mobility: f64) -> f64 {
-        assert!(drive >= 0. && mobility > 0.);
-        if drive == 0. {
-            self.gap = 0.;
-            self.displacement = None;
+        self.press_contacts([Contact {
+            fraction,
+            drive,
+            free,
+            mobility,
+        }])[0]
+    }
+
+    /// One ribbon, with at most two strings under the hair at a time.
+    /// Each string keeps its own clearance. The field advances exactly once.
+    pub fn press_contacts<const N: usize>(&mut self, ports: [Contact; N]) -> [f64; N] {
+        let mut reactions = [0.; N];
+        let mut active = ports.iter().enumerate().filter_map(|(i, p)| {
+            assert!(p.drive >= 0. && p.mobility > 0.);
+            if p.drive == 0. {
+                self.seats[i] = Seat::default();
+                None
+            } else {
+                Some(i)
+            }
+        });
+        let Some(i) = active.next() else {
             for m in &mut self.modes {
                 let mid = m.mobility * (2. * self.rate * m.v - m.omega2 * m.q);
                 m.q += mid / self.rate;
                 m.v = 2. * mid - m.v;
             }
-            return 0.;
+            return reactions;
+        };
+        let second = active.next();
+        assert!(
+            active.next().is_none(),
+            "more than two strings under the hair"
+        );
+        let p = ports[i];
+        let first = self.predict(p.fraction, 0.);
+        let closing = self.seats[i].closing(p, first, self.rate);
+        let a = first[1] + p.mobility;
+        let Some(j) = second else {
+            reactions[i] = closing.max(0.) / a;
+            self.seats[i] = Seat {
+                gap: (-closing / self.rate).max(0.),
+                displacement: Some(self.accept(p.drive - reactions[i])),
+            };
+            return reactions;
+        };
+
+        let q = ports[j];
+        let (other, cross) = self.second(q.fraction);
+        let b = other[1] + q.mobility;
+        let u = closing + cross * q.drive;
+        let v = self.seats[j].closing(q, other, self.rate) + cross * p.drive;
+        // rate * gap = [a cross; cross b] N - [u v]. The string
+        // mobilities make this positive definite. Try each active set.
+        let (left, right) = if u <= 0. && v <= 0. {
+            (0., 0.)
+        } else if u > 0. && v <= cross * (u / a) {
+            (u / a, 0.)
+        } else if v > 0. && u <= cross * (v / b) {
+            (0., v / b)
+        } else {
+            let det = a * b - cross * cross;
+            (
+                ((b * u - cross * v) / det).max(0.),
+                ((a * v - cross * u) / det).max(0.),
+            )
+        };
+        let [x, y] = self.accept_pair(p.drive - left, q.drive - right);
+        for (k, load, displacement, residual) in [
+            (i, left, x, cross * right - u),
+            (j, right, y, cross * left - v),
+        ] {
+            reactions[k] = load;
+            self.seats[k] = Seat {
+                gap: if load > 0. {
+                    0.
+                } else {
+                    residual.max(0.) / self.rate
+                },
+                displacement: Some(displacement),
+            };
         }
-        let [velocity, y, displacement] = self.predict(fraction, 0.);
-        // Sweeping the old deflection changes clearance even at rest.
-        let sweep = displacement - self.displacement.unwrap_or(displacement);
-        let closing = velocity + y * drive - free + (sweep - self.gap) * self.rate;
-        self.gap = (-closing / self.rate).max(0.);
-        let reaction = closing.max(0.) / (y + mobility);
-        self.displacement = Some(self.accept(drive - reaction));
-        reaction
+        reactions
     }
 }
 
@@ -187,25 +304,103 @@ mod tests {
     }
 
     #[test]
+    fn g0_two_strings_share_work_and_separate_independently() {
+        let mut span = MovingSpan::new(48000., 0.61, 0.0062, 70., 2.108e-4, 20., 64);
+        let mut sets = [false; 4];
+        for t in 0..600 {
+            let x = 0.44 + t as f64 / 100000.;
+            let ports = [0., 0.016].map(|offset| Contact {
+                fraction: x + offset / 0.61,
+                drive: 0.8,
+                free: if (50..90).contains(&t) && offset == 0.
+                    || (80..140).contains(&t) && offset > 0.
+                {
+                    0.8
+                } else {
+                    -0.02
+                },
+                mobility: 0.25,
+            });
+            let old = span.clone();
+            let loads = span.press_contacts(ports);
+            sets[usize::from(loads[0] > 0.) + 2 * usize::from(loads[1] > 0.)] = true;
+            let mut work = 0.;
+            for (i, port) in ports.iter().enumerate() {
+                let mut delta = 0.;
+                let mut next = 0.;
+                for (n, (a, b)) in old.modes.iter().zip(&span.modes).enumerate() {
+                    let shape = span.scale * (PI * (n + 1) as f64 * port.fraction).sin();
+                    delta += shape * (b.q - a.q);
+                    next += shape * b.q;
+                }
+                let gap = old.seats[i].gap + (port.free + port.mobility * loads[i]) / span.rate
+                    - (next - old.seats[i].displacement.unwrap_or(0.));
+                assert!((span.seats[i].gap - gap).abs() < 1e-14);
+                assert!(loads[i] >= 0. && span.seats[i].gap >= 0.);
+                assert_eq!(loads[i] * span.seats[i].gap, 0.);
+                work += (port.drive - loads[i]) * delta;
+            }
+            for (a, b) in old.modes.iter().zip(&span.modes) {
+                work -= b.omega2.sqrt() / 20. * ((a.v + b.v) / 2.).powi(2) / span.rate;
+            }
+            assert!((energy(&span) - energy(&old) - work).abs() < 1e-15);
+        }
+        assert_eq!(sets, [true; 4]);
+    }
+
+    #[test]
+    fn g3_a_crossing_transmits_load_in_either_direction_and_remembers_the_old_string() {
+        let span = MovingSpan::new(48000., 0.61, 0.0062, 70., 2.108e-4, 20., 64);
+        let a = Contact {
+            fraction: 0.4,
+            drive: 1.,
+            free: 0.,
+            mobility: 0.2,
+        };
+        let b = Contact {
+            fraction: 0.426,
+            drive: 0.5,
+            ..a
+        };
+        let mut bow = span.clone();
+        let [left, right] = bow.press_contacts([a, b]);
+        let [r, l] = span.clone().press_contacts([b, a]);
+        assert!((r - right).abs() + (l - left).abs() < 1e-14);
+        let lift = Contact { drive: 0., ..a };
+        let isolated = span.clone().press_contacts([lift, b])[1];
+        assert_eq!(
+            isolated,
+            span.clone().press(b.fraction, b.drive, b.free, b.mobility)
+        );
+        assert!((right - isolated).abs() > 1e-6);
+        let mut solo = span;
+        solo.press_contacts([lift, b]);
+        let [off, next] = bow.press_contacts([lift, b]);
+        assert_eq!(off, 0.);
+        assert!((next - solo.press_contacts([lift, b])[1]).abs() > 1e-6);
+    }
+
+    #[test]
     fn g0_moving_contact_separates_returns_and_rings_during_lift() {
         let mut span = MovingSpan::new(24000., 1., 0.05, 60., 0., 16., 12);
         let mut returned = false;
         for i in 0..300 {
             let (x, drive, mobility) = (0.4 + i as f64 / 2000., 1., 0.15);
             let free = if (50..70).contains(&i) { 1. } else { -0.03 };
-            let old_gap = span.gap;
-            let old_q = span.displacement.unwrap_or(0.);
+            let old_gap = span.seats[0].gap;
+            let old_q = span.seats[0].displacement.unwrap_or(0.);
             let reaction = span.press(x, drive, free, mobility);
             let gap = old_gap + (free + mobility * reaction) / span.rate
-                - (span.displacement.unwrap() - old_q);
-            assert!((span.gap - gap).abs() < 1e-16);
-            assert!(span.gap >= 0. && reaction >= 0. && span.gap * reaction == 0.);
+                - (span.seats[0].displacement.unwrap() - old_q);
+            let seat = span.seats[0];
+            assert!((seat.gap - gap).abs() < 1e-16);
+            assert!(seat.gap >= 0. && reaction >= 0. && seat.gap * reaction == 0.);
             returned |= old_gap > 0. && reaction > 0.;
         }
         assert!(returned);
         let stored = energy(&span);
         assert_eq!(span.press(0.6, 0., -1., 0.15), 0.);
         assert!(energy(&span) > 0. && energy(&span) < stored);
-        assert!(span.displacement.is_none());
+        assert!(span.seats[0].displacement.is_none());
     }
 }

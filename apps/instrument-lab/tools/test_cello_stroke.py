@@ -522,7 +522,8 @@ class CelloStroke(unittest.TestCase):
         import numpy as np
         import cello_prelude as p
         notes, strokes, duration = p.score()
-        control, x = p.gestures(notes, strokes, duration, p.strings())
+        wires = p.strings()
+        control, x = p.gestures(notes, strokes, duration, wires)
         self.assertTrue(np.all((0 < x) & (x < p.hair()[2])))
         self.assertTrue(np.allclose(2000*np.diff(x), control[:-1,0,2]+control[1:,0,2]))
         a,b,i,_,_ = notes[0]
@@ -565,7 +566,26 @@ class CelloStroke(unittest.TestCase):
                 np.testing.assert_allclose(np.diff(drive), np.diff(drive)[0], atol=1e-12)
         self.assertGreater(notes[-1][1]-notes[-1][0], 2000)
         self.assertGreater(duration-notes[-1][1], 1500)
-        self.assertTrue(np.all((control[:,:,3]>0).sum(axis=1) <= 2))
+        # Check the full interpolated interval, including the final roll.
+        # A pair of strings has to fit on one straight segment of hair.
+        pressed = control[:,:,3] > 0
+        active = pressed[:-1] | pressed[1:]
+        self.assertTrue(np.all(active.sum(axis=1) <= 2))
+        self.assertFalse(np.any(active[:, :2] & active[:, 2:]))
+        self.assertFalse(np.any(active[:, 0] & active[:, 3]))
+        offsets = p.bow_stations(wires)
+        nuts, bridge = p.shell.setup()
+        points = bridge + (nuts-bridge)*(wires[:, 6]/wires[:, 0])[:, None]
+        spacing = np.linalg.norm(np.diff(points[:, :2], axis=0), axis=1)
+        np.testing.assert_allclose(-np.diff(offsets), spacing)
+        # The relative travel divided by spacing recovers the change
+        # of bow angle, including the half-turns at the outer strings.
+        angles = np.unwrap(np.arctan2(*np.diff(points[:, :2], axis=0).T[::-1]))
+        left, right = np.diff(angles)
+        np.testing.assert_allclose(2*p.bow_roll(wires)/spacing, [left, (left+right)/2, right])
+        stations = x[:, None] + offsets
+        self.assertGreater(stations.min(), 0.)
+        self.assertLess(stations.max(), p.hair()[2])
         for t,old,new in p.transfers(notes, strokes):
             load = control[t-6, :, 3]
             self.assertGreater(load[old], 0.)
