@@ -620,7 +620,7 @@ get shorter. The return has two fewer taps. These are interpretive
 changes to the inputs. The written pitches, solver, microphones and
 pressure scale stay fixed.
 
-### Resolving the phrase before the breath
+### Resolving the phrase before the breath at `31223e2680`
 
 The earlier player sometimes broke a phrase one note early. In bar 9
 listen for the F resolving to E around 26.4 s and again at 88.2 s.
@@ -679,3 +679,79 @@ are unchanged.
 | Warm 14K | `13e3370f22458402a2c03d3e0ef32213d4413f04f3f5b704be1c1b6e5e24db12` |
 | Cold silver | `b18ebcc13e21a995af890613e1e56c09390d63eea493c79613d80a352668643a` |
 | Cold 14K | `52740e30322fba3f89eb3592f302fd64171f233a2aed5b10d557eb183a4d70ac` |
+
+### Timing the sounding line
+
+The score gives a beat to aim for. A key change, a release of the tongue
+and a clear note at the listener are three different events. The previous
+player started every change 25 ms before the beat. For example, when E5
+spoke late and the following F5 spoke promptly, both notes passed the pitch
+check but the E sounded rushed.
+
+* Listen at 24, 66, 99 and 188 s. Let the E run another 30 ms before
+  opening F. Coming down from F♯ or higher, prepare the E 22 ms earlier,
+  or 45 ms earlier coming out of the two turns. The other leads depend
+  on fingering, the preceding note and whether the player just inhaled.
+  Allow up to 78 ms extra on bottom D.
+* Read each pass separately. End a syllable with a lift, a firm tongue,
+  a brush or a join. The first three normally begin 76, 46 or 25 ms
+  before the next release. Limit the time taken from quick notes.
+  A second pressure dip used to interrupt even a written join. Only the
+  tongue now makes that closure. Lip motion still shapes each departure.
+* Hear the catches after D♯5 in bar 13 on the first pass, after D♯5
+  in bar 17 and after B4 in bar 18 on both passes. The gaps are 110,
+  170/180 and 120/140 ms. The pickups in bars 26 and 29 wait for the
+  intake. The two breaks into and within bar 39 last 240 and 90 ms.
+* In bars 34 and 46 the upper note could cover the attack below. On
+  large drops to G♯4 and E5, open the slot 18% wider and 18% shallower
+  and reduce the offset by 70% at the peak of the gesture.
+* Narrow the slot briefly by 14% entering vented D5 and D♯5. Bring the
+  lips forward by 2.5% on the E4 to G5 leap before the low D at 204 s.
+  A larger advance jumped register in the cold run. The same player
+  commands drive all four solves.
+
+These timings and gestures are interpretations from listening and
+rehearsal. The 735 written notes, additional 287 notes on the repeat,
+jet and bore equations, gallery, microphones and 2 Pa full scale are
+unchanged. No audio edits, time stretches or added attacks.
+
+I compared the old release and six complete warm silver performances
+with Pahud, in consecutive 14 s passages, reference first, without
+level adjustment. To check the pulse, measure the rise in the first
+four partials around each written attack on the stereo mean (60 ms
+Hann, 5 ms steps, 30 ms difference, downweight partials shared with
+the previous note). Use the same reference landmarks for both takes.
+Keep rises above 0.28 of the local scale and within 90 ms of the
+nominal 30 ms delay on the original clock. This leaves 982 attacks
+and 943 adjacent pairs. No stretching or aligning individual notes.
+
+| Timing against Pahud | Previous | Revised |
+| --- | ---: | ---: |
+| Mean absolute error in the interval between attacks | 35.05 ms | 27.42 ms |
+| Intervals off by at least 60 ms, out of 943 | 174 | 90 |
+| Attacks at least 50 ms late, out of 982 | 171 | 33 |
+| Attacks at least 50 ms early, out of 982 | 13 | 27 |
+
+These are estimates on the recording used for rehearsal. The separate
+single-channel melody comparison paired 958 of 1,030 detections, down
+from 968. It can split the final A or hear a lower partial through a
+leap. At 18.2 s it reports A4 where the written E6 is the strongest
+stereo line. Both warm gallery runs have 1,004 of 1,022 dominant
+note centres within 75 cents and no sliding-window flags. The cold
+runs have eight flags each against the unshifted scale. The mouth
+peaks are within 75 cents on all 1,022 warm notes and 946 cold notes
+(median cold shift −62 cents). None of these checks establishes
+an exact performance match.
+
+Both score readers give the same events. All four runs use control
+SHA-256 `4b89f54c0a34aec550ddc4373bbc1d1979417db45b3456c368a2f94bf7f1e76d`.
+The first 1,536,000 samples of all 22 warm silver columns replayed
+bit for bit on the same binary. All 24 microphone tracks decoded
+to their declared PCM hashes.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `45882d75b211453a6bb3d364b74c5cb5ad14a2abe429796399b6cf1833199d70` |
+| Warm 14K | `d63fd40e3097f8ce7f0fae968414b7d3546472991dbf8d2e8070e209347993a7` |
+| Cold silver | `60bbffa45ff73e7042e1669a6de6fac87225c0236aa506a3316d5e93ff05011b` |
+| Cold 14K | `010218a0340eb7baa66649fb9f12b362f5cb7d9619eb769809601d8b19e82282` |

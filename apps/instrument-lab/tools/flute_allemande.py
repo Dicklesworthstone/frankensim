@@ -124,10 +124,11 @@ def score():
                 notes.append([start, start+duration, midi, bar])
     if len(notes) != 1022 or notes[-1][1] != 260:
         raise ValueError("Incorrect repeats or endings")
-    # A clock for each strain. Onsets mark the point of release, allowing
-    # the tongue and keys to start moving before the air column speaks.
+    # A clock for each strain. The written clock marks the audible beat.
+    # Move the tongue and keys early enough for the bore to speak.
     clock = DATA / "descriptions/players/flute-allemande-clock.tsv"
     starts, pauses = [], {}
+    last_beat = None
     for line in clock.read_text().splitlines():
         if not line or line.startswith("#"):
             continue
@@ -138,7 +139,38 @@ def score():
             raise ValueError("Performance clock does not follow the engraving")
         if gap:
             pauses[idx+after] = 10*gap
-        starts.extend(10*t-25 for t in times)
+        for t in times:
+            # Start moving before the beat. Long columns and the two
+            # vented fingerings need a head start, especially low D.
+            i = len(starts)
+            key = notes[i][2]
+            lead = {62: 78, 63: 45, 64: 45, 65: 40, 66: 30, 67: 30, 68: 30,
+                    74: 36, 75: 58, 76: 23, 86: 25, 88: 25}.get(key, 15)
+            # E5 speaks slowly coming down from the upper line. In
+            # the other direction the open F can cut the E short.
+            # Give the pair room, especially after a cadential turn.
+            if i and key == 76 and notes[i-1][2] >= 78:
+                lead += 45 if bar in (19,20) and notes[i-1][2]==78 else 22
+            if i and key == 77 and notes[i-1][2] == 76:
+                lead -= 30
+            if i and key == 77 and notes[i-1][2] == 79 and i+1 in pauses:
+                lead += 42
+            if i and key == 64 and notes[i-1][2]-key >= 9:
+                lead = 10  # the hands already anticipate the leap
+            if i in pauses:
+                lead = {67: 35, 69: 48, 75: 60, 79: 40}.get(key, 15)
+                if key in (64,65):
+                    lead = 0
+                if bar in (26,29):
+                    lead = 15
+            release = 10*t-25
+            if last_beat is not None:
+                gap = pauses.get(i,0)
+                if release-last_beat-gap < 80:
+                    raise ValueError(f"Short or overlapping beat {i} in bar {bar}")
+                lead = min(lead, max(0, release-gap-starts[-1]-90))
+            last_beat = release
+            starts.append(release-lead)
     if len(starts) != len(notes):
         raise ValueError("Incomplete performance clock")
     starts.append(216580)  # let the last A go
@@ -185,11 +217,12 @@ def breathing_line(notes, t):
     # readings of Bach's voices, not levels from the Pahud recording.
     shapes = [
         (.22,1.01,1.07,.93), (.62,.94,1.05,.94), (.82,.93,1.06,1.01),
-        (.27,1.04,1.06,.96), (.58,.92,1.05,.93), (.69,.95,1.06,.93),
+        (.27,1.04,1.06,.96), (.58,.92,1.05,.93), (.41,.99,1.05,.94),
+        (.69,.95,1.06,.93), (.20,1.02,1.06,.96), (.37,1.,1.06,.93),
         # Return. Reserve air at the beginning, lean later.
         (.54,.96,1.03,.90), (.34,1.,1.04,.92), (.82,.92,1.03,.94),
         (.17,1.01,1.04,.93), (.55,.90,.97,.90), (.36,1.,1.06,.95),
-        (.57,.92,1.05,.89),
+        (.57,.92,1.05,.89), (.27,1.,1.06,.94), (.39,.97,1.05,.91),
         # The low reply after the cadence, then the rising sequences.
         (.65,.92,1.02,.90), (.80,.91,1.04,.99), (.33,.98,1.04,.96),
         (.50,.91,1.06,.97), (.23,1.01,1.04,.93), (.67,.96,1.05,1.),
@@ -264,26 +297,36 @@ def player(notes):
     widths = np.r_[[48]*5, [13]*PORTS]
     mix = ease(.5+(dt[:,None]-delay)/widths)
     controls = target[previous]+(target[current]-target[previous])*mix
-    # A different articulation at each return of a subject. 't' releases
-    # the tongue crisply, 'd' touches lightly and '-' carries air through.
-    groups = {
-        1: 'tdd-tddtdd-tdd-', 2: 'td-dtd--td--td--', 3: 'td--td--t---dd--',
-        4: 'td-dtd-dtd-dtd--', 5: 'td--d--tt---d---', 6:'td--d--tt-d-d-d-',
-        7: 'td--d--dtd--d--d', 8: 'td--d--dtd--d--d',
-        9: 'td--d---td--d---', 10:'td------td--d---',11:'td--d---td--dd--',
-        12:'tt--d-d-d---d---',13:'td-dt---dd--td--',14:'td--d---dd--t---',
-        15:'td--d---td-dd---',16:'td--td--td--td--',17:'dd--dd--dd--dd--',
-        18:'t---d---d-d-tt--',
-        19:'t----d-t',20:'t----d-td---d--',21:'ttd-d---td--d---',
-        22:'d---td--d---td--',23:'d---td--t-d-d---',24:'td--d-d-td--d---',
-        25:'td--d---t---d---',26:'td-dtd-dt---d---',27:'dd--d---dd--d---',
-        28:'td--d---dd--d---',29:'t---d-d-td--dd--',30:'td--d---t---d---',
-        31:'td--d---td--td--',32:'td--dd--d---d---',33:'td--d---dd--td--',
-        34:'td--td--d---d---',35:'td--d---td--dd--',36:'d---tt--d---d---',
-        37:'td--td--d---dd--',38:'t---d---t---dd--',
-        39:'dd--dd--dd--td--',40:'t---d---d---d---',41:'td--ddd-td--t---',
-        42:'td-dtd-dtd-dtd-d',43:'td--dt--d---d---',44:'td--dd-dttddtdtd',45:'td--d-d-t-d-d-d-',
-        46:'td-dtd-dtt--d---',47:'td--d---t',
+    # Length of the departing syllable. The tongue closes BEFORE
+    # the next attack. A dash joins, d brushes, t separates, s lifts.
+    # Each group starts on the bar line, including the two endings.
+    # The return answers in a different articulation, with no cyclic
+    # substitution of slurs. Readings by ear, both strains of BQE9_Sb24io.
+    strokes = {
+        1: 'dttds-dtdtsttst',  2: 'sdttdsttsttsdttt',  3: 'dsdststtstssttdt',
+        4: '-d-s-ttd--dsdttd', 5: 's-ttdttststttttd',  6: 'ddt-tdst-dtdt-dd',
+        7: 'ddd-ss-tt-stddst', 8: 'ddt-tts-sdtdttss',  9: 'sttd-tdt-ttdstt-',
+        10:'-d-tss--tt-s-std',11: 'dtttdtttt-dtddts', 12: 'sdddttts-ttt-ttt',
+        13:'sddstddtstdttsd-',14: '-d-ts-dddtttttts', 15: 'dtdttdttssttdtst',
+        16:'s-tttt-tdtsd-dtt',17: 'sssstttttt--t-td', 18: 'sd-ddd-tdddts-dt',
+        19:'---sttds',        20: 'd-dststdtdtstst',  21: 'ttttsssstsstttts',
+        22:'sttsddtd--s-sdts',23: 'stdsdttd-sdtdsds', 24: 's-t-tstdtsdttdts',
+        25:'d-dddt-ddttttdts',26: 's-tttsdsdtttttsd', 27: '-dddtddtdt-dddds',
+        28:'-d-dtdds-tttttst',29: '-ssttsdtdtdstts-', 30: 'tsd-sttsdtd-tddt',
+        31:'-tdsdd-t-dttdts-',32: 'ss-d-dd-dttt-dd-', 33: 'stttsddtdt--tts-',
+        34:'stts--tdddtttd-s',35: 'ds-s-ddd-dttdts-', 36: 'ssddttttst-tdttt',
+        37:'tdttsddtttdddd-d',38: '--tt-dttdtttssst', 39: 'tt--st-ss--ssst-',
+        40:'s---sd-ssddtt-st',41: '-ddt-ddtd-ttstsd', 42: 'sssdtt-ddsttsttt',
+        43:'ttdttttddttt-ddd',44: 'ddssdt--tdddtttt', 45: 'd-dstdtdsttdtd-t',
+        46:'tststt--sdtdt-td',47: '-sttstss-',
+    }
+    answer = {
+        1: 'tttdsttt-dttds-',  2: 'dt-ttddtsd-s--tt',  3: 'ds-dtt-tt-dsttst',
+        4: 'sddsdsdt--ds--td', 5: 's-tsdttsttt-dttd',  6: '-dtttttdd-sdt-dd',
+        7: 's-dstdtdt-tdttss', 8: 'ddd-dtsdt-tddts-',  9: 'st-dddssddtttsst',
+        10:'dt-tst-t-d-d-tsd',11: 'ttdsdtts-ddt-dts', 12: 'tsd-d-ttdttt-d-t',
+        13:'sdssttttdtddtsdt',14: 'st-s--dt--dt-tts', 15: '-dsdt-ttss-dttts',
+        16:'tttttd-sttt-d-ts',17: 'ststtdtttd--tt-d', 18: 's-dtddtt-d-sst-t',
     }
     # A long phrase arc and an answering voice on the repeat.
     energy = np.interp(t/1000,
@@ -317,13 +360,14 @@ def player(notes):
     valve = np.ones(len(t))
     valve[:start[0]] = 0
     repeat = False
+    departure = 't'
     for i,(a,b,key,bar) in enumerate(notes):
         if not i or bar!=bars[i-1]:
             j = 0
             repeat |= bool(i and bar==1)
-        articulation = groups.get(bar,'td--d---td--d---')[j%16]
-        if repeat and bar<19 and articulation=='d' and j%3==1:
-            articulation = '-'
+        articulation = departure
+        group = answer[bar] if repeat and bar < 19 else strokes[bar]
+        departure = group[j]
         step = abs(key-pitches[i-1]) if i else 0
         new_air = i==0 or a>stop[i-1]
         across = i>0 and pitches[i-1]<=73 and key==76
@@ -340,8 +384,11 @@ def player(notes):
                 # Seat the keys 5 ms earlier under the closed tongue.
                 # The previous low mode otherwise has a head start.
                 controls[a-16:a+8,5:] = controls[a-11:a+13,5:].copy()
-        if new_air or step>=9 or across or (i and key==pitches[i-1]) or (key>=86 and step>4):
+        if new_air or (i and key==pitches[i-1]):
             articulation = 't'
+        elif step>=9 or across or (key>=86 and step>4):
+            if articulation != 's':
+                articulation = 't'
         elif step>=7 and articulation=='-':
             articulation = 'd'
         # Release the E6 before returning to the B flat. Otherwise the
@@ -351,36 +398,50 @@ def player(notes):
             articulation = 't'
         # Time to leave the tongue seated, then to clear the jet.
         if articulation!='-':
-            # Stress the bass, then let the upper line pass on a lighter
-            # consonant. The cadence is re-articulated on a single breath.
-            # Clear the repeated upper figures more distinctly. Leave
-            # the lower register its longer build-up time.
             clear = key>=76 and step<7 and b-a>=146
-            width = 66 if new_air or step>=12 else 45 if articulation=='t' else 28
-            if clear and not new_air:
-                width += 8 if articulation=='t' else 4
-            width += (5,-3,2,-6)[(j+int(repeat))%4]
-            if across or (step>=7 and key<=65):
+            width = {'d': 25, 't': 46, 's': 76}[articulation]
+            if new_air:
                 width = 66
-            if bar in (19,20) and j==6:
-                width = 70
+            elif step>=12 or across or (step>=7 and key<=65):
+                width = 66
+            elif bar in (19,20) and j==6:
+                width = 84
             elif bar in (19,20) and j==7:
-                # Lightly renew the E after the resolution.
-                width = 25
-            if i and pitches[i-1] in (74,75) and a-start[i-1]<=190:
-                width=min(width,32)
-            if falling:
+                width = 21
+            elif falling:
                 width = 35
+            elif repeat and bar==13 and j==4:
+                width = 91
+            elif repeat and bar==14 and j==4:
+                width = 76
+            elif i:
+                # Never take the whole body of a passing note for
+                # the next consonant. Give the low mode time to grow.
+                budget = (a-start[i-1]) * (.27 if pitches[i-1]<=65 else .44)
+                width = min(width, int(budget))
+                if key in (74,75) or pitches[i-1] in (74,75):
+                    width = min(width, 26)
+                if key in (77,79) and b-a<=155 and step<5:
+                    width = min(width, 25)
             window = slice(max(0,a-width-10),a+54)
             u = t[window]-a
             # Release with the slot already forward at the top. A slow
             # ramp here can let the neighbouring third mode speak first.
-            lift = ease((19-u)/6) if key>88 else ease((11-u)/14)
+            # A brisk release excites the pipe as the jet clears the
+            # tongue. Avoid a long ramp through a neighbouring regime.
+            lift = ease((19-u)/6) if key>88 else ease((8-u)/7)
+            if new_air or step>=12 or (key==77 and pitches[i-1]-key>=9):
+                lift = ease((11-u)/14)
             if across:
                 lift = ease((8-u)/3) if quick_leap else ease((11-u)/6)
-            closure = (.95 if clear else .80) if articulation=='d' and step<7 else 1.
+            closure = (.87 if clear else .68) if articulation=='d' and step<7 else 1.
             valve[window] *= 1-closure*ease((u+width)/17)*lift
             controls[window,4] *= 1-.53*ease(1-abs(u-9)/42)
+            if key in (74,75):
+                controls[window,2] *= 1-.14*ease(1-abs(u-18)/36)
+            if key==79 and i and pitches[i-1]<=64:
+                # Suppress the low mode on the last E4 to G5 skip.
+                controls[window,1] *= 1-.025*ease(1-abs(u-12)/40)
         sl = slice(a,b)
         progress = (t[sl]-a)/(b-a)
         lean = (.055,.012,-.024,-.009)[(j+(bar==1))%4]
@@ -388,7 +449,7 @@ def player(notes):
         if b-a<500:
             # Shape each syllable with a softer departure. The lips narrow
             # with the fall in pressure. Leave enough support over the break.
-            depth = .11 if articulation=='t' else .075 if articulation=='d' else .042
+            depth = .11 if articulation in ('t','s') else .075 if articulation=='d' else .042
             if key>=76 and not across and articulation=='-':
                 depth = .11
             energy[sl] *= 1+depth*(np.sin(np.pi*progress**.74)-.68)
@@ -648,23 +709,25 @@ def phrase(notes, t, controls):
             if key!=73:
                 controls[sl,2] *= 1+.08*body
         if b-a<485 and i+1<len(notes) and b==start[i+1]:
-            # A light consonant where the existing tongue motion
-            # leaves the stream open. Leave bass attacks undisturbed.
+            # Ease the lips on the departure. Keep the tongue under
+            # the sole control of the articulation written above.
             flowing = np.min(controls[b-30:b+5,0])>90
             left = b-t[sl]
             weight = np.interp(key,[64,68,72,74,76,80,84,86,88,93],
                                [.2,.45,1,.16,.32,1,1,.3,.2,0])
             reach *= 1-(.20 if flowing else .116)*weight*ease((75-left)/53)*ease((left+10)/23)
-            # Keep the air moving on both sides of the vented
-            # notes, particularly the tritones to D and E flat.
-            # The long column also needs time on either side of G.
-            following = pitches[i+1]
-            # Wide leaps already have a full closure. An anticipated
-            # bass release can put it before this 35 ms window.
-            if (flowing and abs(following-key)<9 and (69<=key<=73 or 77<=key<=88)
-                    and (69<=following<=73 or 77<=following<=88)):
-                depth = .98 if bar in (46,47) or key>=77 else .86
-                controls[sl,0] *= 1-depth*ease((50-left)/20)*ease((left+8)/15)
+        if i and b-a>110 and a==stop[i-1] and (
+                (key==68 and pitches[i-1]-key>=12) or
+                (key==76 and pitches[i-1]-key>=7)):
+            # Broaden and centre the jet through the falling skips
+            # to G sharp and E. With the upper lip still rolled out,
+            # the preceding note can cover most of the attack.
+            attack = slice(a-21,a+110)
+            v = t[attack]-a
+            open_lip = ease((v+21)/24)*ease((110-v)/66)
+            controls[attack,2] *= 1-.18*open_lip
+            controls[attack,3] *= 1+.18*open_lip
+            controls[attack,4] *= 1-.70*open_lip
         if key in (76,93) and b-a>600:
             reach *= 1-.11*ease((u-280)/(b-a-260))
         # Move the lips with jet speed to preserve the flight phase.

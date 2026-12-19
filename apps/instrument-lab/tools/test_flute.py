@@ -229,17 +229,54 @@ class Performance(unittest.TestCase):
         suction = intake_pressure(notes, u)
         gaps = [(end, start) for (_,end,_,_), (start,_,_,bar) in zip(notes,notes[1:])
                 if bar == 39 and start > end]
-        self.assertEqual([b-a for a,b in gaps], [190, 90])
+        self.assertEqual([b-a for a,b in gaps], [240, 90])
         # In Pahud's reading these notes resolve the preceding figure.
         # Moving the breath before them still passes a pitch-only check.
         endings = [(bar, key) for (_,end,key,bar), (start,*_) in zip(notes,notes[1:])
                    if start>end and bar in (9,13,15,34,41,42)]
-        self.assertEqual(endings, [(9,76), (15,75), (9,76), (13,72), (15,75),
-                                   (34,80), (41,72), (42,80)])
+        self.assertEqual(endings, [(9,76), (13,75), (15,75), (9,76), (13,72),
+                                   (15,75), (34,80), (41,72), (42,80)])
         for a,b in gaps:
             self.assertGreater(suction[a:b].max(), 0)
             self.assertFalse(u[a:b,0].any())
         self.assertFalse(suction[u[:,0] > 0].any())
+
+    def test_g2_sounding_rhythm(self):
+        # A correct pitch in the middle can hide a missing lift or a
+        # pickup played during the inhalation. Check both repetitions.
+        notes = score()
+        u = player(notes)
+        air = intake_pressure(notes, u)
+        for i, key, gap in [(199,75,110), (255,75,170), (283,71,120),
+                            (550,75,180), (578,71,140)]:
+            start, stop, midi, _ = notes[i]
+            following = notes[i+1][0]
+            self.assertEqual((midi, following-stop), (key, gap))
+            self.assertFalse(u[stop:following,0].any())
+            self.assertGreater(air[stop:following].max(), 0)
+        # The return in bar 13 has its catch after C, not after D sharp.
+        self.assertEqual(notes[494][1], notes[495][0])
+        for i, pickup in [(678,142690), (726,152880)]:
+            self.assertEqual(notes[i][0], pickup)
+            self.assertFalse(u[pickup-110:pickup,0].any())
+
+        # The solved mouth flow must die away during both bar 17
+        # catches and return on B. Test the sounding notes either side.
+        for i in (255,550):
+            _, release, _, _ = notes[i]
+            attack, end, _, _ = notes[i+1]
+            origin = max(b for (_,b,_,_), (a,*_) in zip(notes,notes[1:])
+                         if b<a<release)
+            data = self.run_pipe(f"catch-{i}", u[origin:end+1],
+                                 metal="silver", law="transport")
+            flow = data[:,1]
+            def rms(a, b):
+                return flow[(a-origin)*48:(b-origin)*48].std()
+
+            body = rms(release-120, release-40)
+            self.assertGreater(body, 1e-7)
+            self.assertLess(rms(attack-80, attack-10), body/10)
+            self.assertGreater(rms(attack+90, attack+190), body/10)
 
     def test_g2_allemande_register_crossings(self):
         # Start at a breath. Starting from rest in the middle of F4
@@ -249,14 +286,17 @@ class Performance(unittest.TestCase):
         u = player(notes)
         breaths = [0] + [end for (_,end,_,_), (start,_,_,_) in zip(notes,notes[1:])
                          if start > end]
-        warm = [(9435,64), (11385,74), (20555,65), (30745,82), (35765,62),
-                (67595,76), (68065,64), (69345,76), (85055,74), (107945,76), (108315,76),
-                (114835,74), (204305,62), (207505,71)]
-        cold_crossings = [(43225,76,True), (45765,76,True), (69855,77,True), (159115,77,True),
-                          (196445,75,True)]
-        for onset, midi, cold in [(a,m,False) for a,m in warm] + cold_crossings:
+        # Index into the performed score so a change of tempo or an
+        # anticipated fingering keeps testing the same musical leap.
+        warm = [(43,64), (52,74), (96,65), (149,82), (175,62), (319,76), (322,64),
+                (328,76), (405,74), (521,76), (523,76), (553,74), (980,79), (981,62),
+                (817,68), (995,71), (1001,76)]
+        cold_crossings = [(212,76,True), (226,76,True), (331,77,True), (758,77,True),
+                          (647,75,True), (944,75,True)]
+        for i, midi, cold in [(i,m,False) for i,m in warm] + cold_crossings:
+            onset, end, actual, _ = notes[i]
             with self.subTest(onset=onset, cold=cold):
-                end, = [b for a,b,m,_ in notes if a == onset and m == midi]
+                self.assertEqual(actual, midi)
                 start = max(t for t in breaths if t < onset)
                 data = self.run_pipe(f"leap-{onset}", u[start:end+1],
                                      cold=cold, metal="silver", law="transport")
@@ -264,12 +304,12 @@ class Performance(unittest.TestCase):
                 hz = pitch(data[(body-start)*48:,1])
                 target = 440*2**((midi-69)/12)
                 self.assertLess(abs(1200*np.log2(hz/target)), 75)
-                if onset==20555:
+                if i==96:
                     # F4 after the intake used to spend its first half on F5.
                     first = pitch(data[(onset-start+40)*48:(onset-start+145)*48,1])
                     self.assertLess(abs(1200*np.log2(first/target)), 75)
-                if onset in (9435,11385):
-                    # Both had the right late pitch while the preceding
+                if i in (43,52,817,1001):
+                    # These had the right late pitch while the preceding
                     # note covered the attack. Measure coherent flow at the
                     # written pitch, so neither hiss nor an octave counts.
                     def fundamental(x):
