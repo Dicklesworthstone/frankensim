@@ -33,6 +33,7 @@ pub mod kitchen_coldwatch;
 pub mod kitchen_cook_yield;
 pub mod kitchen_cooling;
 pub mod kitchen_delivery;
+pub mod kitchen_electrical;
 pub mod kitchen_exemplar_runner;
 pub mod kitchen_food;
 pub mod kitchen_heat;
