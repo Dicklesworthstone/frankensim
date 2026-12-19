@@ -73,7 +73,7 @@ try{
       const y=new Float32Array(n);
       for(let i=0;i<n;i++){
         const j=start+(at-start+i)%(end-start);
-        y[i]=pressure[ear<0?j:2*j+ch]/2.5;
+        y[i]=pressure[ear<0||ear>=3?j:2*j+ch]/2.5;
       }
       return sum(y);
     });
@@ -97,13 +97,14 @@ try{
       const notes=JSON.parse(readFileSync(resolve(solves,key,"notes.json"),"utf8")).filter(n=>n.beat===0);
       const get=file=>pressure(key,file);
       const pair=get("lined"),direct=get("direct");
-      for(const ear of [0,1,2,-1]){
+      for(const ear of [0,1,2,-1,3,4,5]){
+        const signal=ear>=3?get("ray"+[4,10,16][ear-3]):ear<0?direct:pair;
         const bar=[19,57,1,53][seq++%4];
         const start=notes[bar].start*128,end=notes[bar+1].start*128;
         const at=start+8*1234;
-        await diff(key,ear,bar,start,end,at,true,ear<0?direct:pair);
+        await diff(key,ear,bar,start,end,at,true,signal);
         const jump=seq%3===0?direct.length-5104:at;
-        await diff(key,ear,bar,0,direct.length,jump,false,ear<0?direct:pair);
+        await diff(key,ear,bar,0,direct.length,jump,false,signal);
       }
       if(gold){await click("material");await waitReady(id)}
     }
@@ -119,6 +120,6 @@ try{
     await diff(key,-1,0,0,direct.length,direct.length-8,false,direct);
   }
   assert.deepEqual(errors,[]);
-  assert.equal(checked,52);
+  assert.equal(checked,88);
   console.log("PASS",mode,checked);
 }finally{await browser.close();}

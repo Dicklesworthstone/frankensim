@@ -5,7 +5,7 @@ const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,D6:5,E6:6,"F♯6":7
 export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElement){
   const bars=a.notes.filter(n=>n.beat===0);
   let peaks=new Float32Array(0);
-  function draw(t:number,note:Note,room:boolean){
+  function draw(t:number,note:Note,ear:number){
     const {w,h,c,line,label}=paper(wave);
     const sweep=a.id==="sweep";
     const bands=Math.floor(w/2);
@@ -51,7 +51,7 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
       if(n.beat===0&&n.bar&&p.w>480)p.label(String(n.bar),left+3,n.name.endsWith("6")?p.h-6:6,muted,"left",9);
     }
     p.line(x(t*375),0,x(t*375),p.h,milk);
-    roll.title=sweep?"Applied pressure over nine seconds":"D fingerings · "+(room?"hall":"near microphone");
+    roll.title=sweep?"Applied pressure over nine seconds":"D fingerings · "+(ear<0?"near microphone":ear>=3?"1 m":"hall");
     return (fraction:number)=>{
       const index=from+fraction*span;
       return sweep?index/375:((a.notes.find(n=>n.end>index)??a.notes.at(-1)!).start/375);

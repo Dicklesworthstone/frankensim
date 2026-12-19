@@ -96,7 +96,7 @@ export function energyPlot(p:Pen,a:Recording,k:number){
   });
   label("Window plug  ·  mW  ·  ±"+max.toFixed(2),mid,h-9,muted,"center");
 }
-export function directivity(p:Pen,a:Recording,k:number){
+export function directivity(p:Pen,a:Recording,k:number,side:number){
   const {w,h,c,line,label,dot}=p;
   const r=Math.min(.39*h,.34*w),x=w*.5,y=h*.5;
   const lo=Math.max(0,k-4),hi=Math.min(k+5,a.n);
@@ -129,7 +129,12 @@ export function directivity(p:Pen,a:Recording,k:number){
   line(x-11,y,x+28,y,milk,3);dot(x-11,y,4,mint);
   label("Head",x-r-8,y,gold,"right");label("Foot",x+r+8,y,mint);
   label("1 m  ·  outer ring "+(top*1000).toFixed(1)+" mPa",x,11,milk,"center");
-  label("Mirror about bore axis",x,h-10,muted,"center");
+  if(side>=2){
+    const j=2+6*(side-2),u=j/8-1;
+    line(x,y,x+u*r,y-r*Math.sqrt(1-u*u),milk,1.6);
+    dot(...surface(j),4,milk);
+    label("Selected · "+(1000*values[j]!).toFixed(2)+" mPa RMS",x,h-10,mint,"center");
+  }else label("Mirror about bore axis",x,h-10,muted,"center");
 }
 const measured=new WeakMap<Recording,number[][]>();
 export function climbPlot(p:Pen,a:Recording,k:number){

@@ -1,7 +1,7 @@
 import * as T from "three";
 import {model,type View} from "./model.ts";
 
-type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"> & {
+type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"|"shadowMap"> & {
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
   onDeviceLost:(info:{message:string})=>void;
 };
@@ -18,9 +18,12 @@ function studio() {
   for(let y=0;y<h;y++) for(let x=0;x<w;x++) {
     const longitude=Math.PI*(x/w*2-1),latitude=Math.PI*(y/h-.5);
     const box=(el:number,width:number)=>Math.exp(-(((latitude-el)/width)**6));
-    const top=box(.68,.26)*(3+4*Math.cos(longitude)**2);
-    const key=box(.11,.075)*2.2+box(1.28,.08)*5;
-    const floor=box(-.61,.22)*1.8;
+    // Soft main light, broken reflections from vertical panels and a
+    // narrow line along the rolled lip. Reflections turn with the body.
+    const slat=Math.pow(.5+.5*Math.cos(18*longitude+.1),12);
+    const top=box(.68,.26)*(2.3+4*Math.cos(longitude)**2)*(1-.67*slat);
+    const key=box(.11,.049)*2.2+box(1.28,.08)*5+box(.36,.17)*slat*4.2;
+    const floor=box(-.61,.22)*1.8*(1-.8*slat);
     const rim=box(-1.3,.066)*6;
     const i=4*(y*w+x);
     pixels[i]=T.DataUtils.toHalfFloat(.08+top+key+floor*.34+rim);
@@ -41,7 +44,15 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   scene.environment=studio();
   scene.environmentIntensity=.48;
   const soft=new T.DirectionalLight(0xffefd3,1.85);
-  soft.position.set(-2,4,3);
+  soft.position.set(-200,400,300);
+  soft.castShadow=!!inset;
+  // The moving covers invalidate the shadow pass. Budget it at the
+  // physical width of the portrait on a narrow display.
+  const resolution=host.clientWidth<600?1024:2048;
+  soft.shadow.mapSize.set(resolution,resolution);
+  Object.assign(soft.shadow.camera,{left:-190,right:190,bottom:-190,top:190,near:160,far:920});
+  soft.shadow.camera.updateProjectionMatrix();
+  soft.shadow.normalBias=.08;soft.shadow.bias=-.00009;soft.shadow.radius=4;
   const back=new T.DirectionalLight(0x94eeea,3);
   back.position.set(2,1,-3);
   scene.add(soft,back,new T.HemisphereLight(0xffeedb,0x608b82,.82));
@@ -60,7 +71,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   const pivot=new T.Group();
   pivot.add(group);
   scene.add(pivot);
-  let view:View="whistle",roll=0,yaw=0,zoom=1;
+  let view:View="whistle",roll=0,yaw=0,zoom=1,pose=0;
   let width=0,height=0;
   let busy=false,dirty=false,refine=0,failed=false;
   let renderer:Cinema|T.WebGLRenderer;
@@ -84,7 +95,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       const p=new T.Vector3(x,y,0).applyMatrix4(group.matrixWorld).project(camera);
       return [(1+p.x)*w/2,(1-p.y)*h/2] as const;
     };
-    if(inset){inset(ink,point,w,h,view,row,!roll&&!yaw&&zoom===1);return;}
+    if(inset){inset(ink,point,w,h,view,row,!roll&&!yaw&&zoom===1&&!(view==="whistle"&&pose));return;}
     const small=w<660;
     ink.font=(small?"10":"12")+"px JetBrains Mono, monospace";
     ink.fillStyle="#e4f9ec";
@@ -154,24 +165,31 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     camera.aspect=w/h;
     const edge=view==="edge",holes=view==="holes",solid=view==="whistle"||holes;
     const map=view==="radiation";
-    const span=map?Math.max(len*1.8,len*2.15*camera.aspect):edge?Math.max(14,10*camera.aspect):holes?148:len*1.11;
+    const close=view==="whistle"&&pose!==0;
+    const span=close?[0,72,100,92][pose]!*mm(8)/267.3:
+      map?Math.max(len*1.8,len*2.15*camera.aspect):edge?Math.max(14,10*camera.aspect):holes?148:len*1.11;
     const tilt=solid?-Math.min(inset?.80:.63,(holes?.31:inset?.65:.54)/camera.aspect):0;
-    const fit=(holes?28:24)+Math.sin(-tilt)*(holes?121:len);
+    const fit=close?Math.max(35,span*.55):(holes?28:24)+Math.sin(-tilt)*(holes?121:len);
     camera.position.z=Math.max(span/camera.aspect,edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
     camera.far=Math.max(1000,camera.position.z+400);
     camera.updateProjectionMatrix();
     group.position.set(-(edge?0:holes?(mm(28)+mm(48))/2:start+len/2),edge?-mm(25):0,0);
-    pivot.rotation.set((solid||map?1.12:0)+roll,(solid?-.13:0)+yaw,tilt,"ZYX");
+    if(close)group.position.x=-[0,(start+mm(13)+mm(27))*.5,mm(44),mm(8)-.13*len][pose]!;
+    const turn=close?[0,.48,-.48,-.76][pose]!:solid?-.13:0;
+    const angle=close?Math.max(-.47,tilt):tilt;
+    pivot.rotation.set((close?.84:solid||map?1.12:0)+roll,turn+yaw,angle,"ZYX");
     // Recenter between the projected ends, accounting for the nearer foot.
     const half=holes?(mm(28)-mm(48))/2:len/2;
     const foreshortening=half*Math.sin(.13)/camera.position.z;
     pivot.position.set(solid?-half*foreshortening*Math.cos(tilt):0,
       solid?-half*foreshortening*Math.sin(tilt):0,0);
+    if(close)pivot.position.set(0,0,0);
     overlay(w,h);
   }
   function fallback(reason:string) {
     const next=document.createElement("canvas");
     const gl=new T.WebGLRenderer({canvas:next,alpha:true,antialias:true});
+    gl.shadowMap.enabled=!!inset;gl.shadowMap.type=T.PCFShadowMap;
     gl.toneMapping=T.ACESFilmicToneMapping;
     width=height=0;
     renderer=gl;
@@ -190,6 +208,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       agxLook:"punchy",idleRefine:true,idleMaxSamples:16,maxDraws:96,
     });
     const r=new Render({canvas,antialias:true,alpha:true});
+    r.shadowMap.enabled=!!inset;r.shadowMap.type=T.PCFShadowMap;
     renderer=r;
     await r.init();
     frame();
@@ -264,7 +283,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     else yaw+=e.key==="ArrowRight"?.1:-.1;
     request();
   };
-  return {adjust,resizeBody(next:Float32Array){
+  return {adjust,frameAt(index:number){pose=index;adjust(0);},resizeBody(next:Float32Array){
     const scale=next[8]!/master[8]!;
     // Entries 0–7 are device metadata, entry 23 is the bevel angle.
     if(!(scale>0)||next.length!==master.length||!master.every((v,i)=>
@@ -280,7 +299,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     canvas.style.visibility="hidden";
     ink.clearRect(0,0,width,height);
     material(gold);snapshot=undefined;request();
-  },show(next:View,row:Float32Array) {
+  },show(next:View,row:Float32Array,showWidth=false) {
     const same=next===view&&!!snapshot;
     if(next!==view) { view=next; adjust(0); }
     // Only the annotation layer moves here. Keep the converged WebGPU
@@ -289,7 +308,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       (view==="holes"&&row.subarray(152,158).every((v,i)=>v===snapshot![152+i])));
     snapshot=row;
     if(still&&width&&height){overlay(width,height);return;}
-    display(view,row,solid.scale.x);
+    display(view,row,solid.scale.x,showWidth);
     request();
   }};
 }

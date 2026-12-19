@@ -1,5 +1,7 @@
 import {instrument} from "./take.ts";
 import {resume} from "./checkpoint.ts";
+import {rollExperiment} from "./rollExperiment.ts";
+import {microscopePage} from "./microscope.ts";
 import {verify} from "./archive.ts";
 
 let wasm:WebAssembly.Module|undefined;
@@ -8,6 +10,18 @@ self.onmessage=async({data})=>{
   const {job,key,card,raw,n,fields,pressure}=data;
   try{
     if(data.wasm)wasm=data.wasm;
+    if(data.roll){
+      const {mic,rows}=rollExperiment(data.wasm,card,data.packets,data.note,data.roll);
+      self.postMessage({job,rows,mic},{transfer:[mic.buffer,rows.buffer]});
+      return;
+    }
+    if(data.observer){
+      const {mic,rows}=microscopePage(data.observer,card,new Uint8Array(raw),n);
+      const check=(bytes:ArrayBuffer,sha256:string)=>verify({sha256,url:key,bytes:bytes.byteLength},bytes);
+      await Promise.all([check(mic.buffer,pressure),check(rows.buffer,data.detail)]);
+      self.postMessage({job,rows},{transfer:[rows.buffer]});
+      return;
+    }
     let voice=players.get(key);
     if(!voice){
       voice=instrument(wasm!,card,"breath");

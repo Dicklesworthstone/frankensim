@@ -14,12 +14,14 @@ import {validatePage,assertIdentity} from "./whistle-check.mjs";
 import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
 import {instrument} from "../src/tin-whistle/take.ts";
 import {resume} from "../src/tin-whistle/checkpoint.ts";
+import {microscope} from "./whistle-microscope.mjs";
+import {microscopePage} from "../src/tin-whistle/microscope.ts";
 import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
 import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
-const reviewed="f65efc0c8f702b10c9139f65f123770db4f329f29323f73c573513c02d3f7207";
+const reviewed="5266f6d3a153b69233e8a152a73cd81a7528018d68957eaea96fdc2206c97d0a";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);
@@ -52,6 +54,8 @@ const common=new Map();
 const wasm=readFileSync(resolve(root,"src/tin-whistle/aeroacoustic.wasm"));
 const template=readFileSync(resolve(root,"../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim"),"utf8");
 const bodies=["concert","clare","cool","sweep"];
+const probe=mode==="pack"?microscope(wasm):null;
+const observer=probe?new WebAssembly.Module(probe):null;
 function pack(id) {
   const gold=id.startsWith("gold-"),body=gold?id.slice(5):id;
   const get=f=>read(id+"/"+f);
@@ -138,9 +142,17 @@ function pack(id) {
     const replay=resume(voice,state,ticks);
     if(!bytes(replay.mic).equals(livePressure)||!bytes(replay.rows).equals(data))
       throw Error("Checkpoint disagrees with solve "+id+"/"+index);
+    const full=microscopePage(observer,near,state,ticks);
+    if(!bytes(full.mic).equals(livePressure)||!full.rows.every(Number.isFinite))
+      throw Error("48 kHz telemetry disagrees with the real instrument");
+    for(let i=0;i<ticks*16;i++){
+      for(let j=0;j<166;j++)if(!Object.is(full.rows[i*8*166+j],a[i*166+j]))
+        throw Error("Different 6 kHz field in 48 kHz observer");
+    }
     const pressure=hash(livePressure);
     const pair=stereo?asset("ears"+index,stereo.subarray(first*1024,(first+ticks)*1024)):null;
-    pages.push({state:asset("part"+index,state),pressure,fields:hash(data),pair});
+    pages.push({state:asset("part"+index,state),pressure,fields:hash(data),pair,
+      detail:hash(bytes(full.rows)),seats:[]});
     for(let j=164;j<a.length;j+=166)a[j]=0;
     h.update(data);
   }
@@ -153,6 +165,15 @@ function pack(id) {
       if(key!==src.key)throw Error("Mixed surface");
       const ray=floats(checked(file,sha));
       if(ray.length!==mic.length||!ray.every(Number.isFinite))throw Error("Invalid ray");
+      // Three direct, unfiltered seats. Pack four adjacent seconds per
+      // file to reduce request overhead. No extra download until selected.
+      if([2,8,14].includes(j)){
+        if(!ray.every(x=>Math.abs(x)<2.5))throw Error("Seat exceeds full scale");
+        for(let k=0;k<pages.length;k+=4){
+          const file=asset("seat"+j+"-"+k,bytes(ray.subarray(k*48000,(k+4)*48000)));
+          for(const p of pages.slice(k,k+4))p.seats.push(file);
+        }
+      }
       for(let t=0;t<n*16;t++)boundary[17*t+j]=ray[t*8];
       for(let i=0;i<n;i++){
         let e=0;
@@ -168,13 +189,16 @@ function pack(id) {
     if(hash(new Uint8Array(meshBytes(compressed.slice(0),true)))!==meshTag)throw Error("Lossy mesh");
     common.set(size,{meshTag,head:asset("mesh",new Uint8Array(compressed),meshTag)});
   }
-  if(!common.has("device"))common.set("device",asset("device",wasm,src.solver));
+  if(!common.has("device")){
+    common.set("device",asset("device",wasm,src.solver));
+    common.set("observer",asset("observer",probe,src.solver));
+  }
   const rays=room?pages.map((_,j)=>asset("rays"+j,Buffer.concat([
     bytes(polar.subarray(j*375*17,(j+1)*375*17)),bytes(boundary.subarray(j*6000*17,(j+1)*6000*17))]))):[];
   const overview=asset("overview",Buffer.concat([bytes(summary),bytes(stats),...room?[]:[direct]]));
   console.log(id,digest,pages.length,"pages");
   return {id,body,digest,n,notes,room,pages,geometry:[...g],source:src,...common.get(size),
-    wasm:common.get("device"),near,overview,rays,peakPa};
+    wasm:common.get("device"),observer:common.get("observer"),near,overview,rays,peakPa};
 }
 if(mode==="pack"){
   const records={};
@@ -197,14 +221,16 @@ if(mode==="pack"){
   const library=json(manifest);
   const path=transport==="web"?"./assets/air/":relative(dest,resolve(input)).replaceAll("\\","/")+"/";
   for(const take of Object.values(library)){
-    for(const file of [take.head,take.wasm,take.overview,...take.rays,...take.pages.flatMap(p=>[p.state,...p.pair?[p.pair]:[]])]){
+    for(const file of [take.head,take.wasm,take.observer,take.overview,...take.rays,
+      ...take.pages.flatMap(p=>[p.state,...p.seats,...p.pair?[p.pair]:[]])]){
       if(transport==="local"){
         if(!file.path.endsWith(".js")||!existsSync(resolve(input,file.path)))
           throw Error("Expected local script archive for "+file.path);
         continue;
       }
       if(emitted.includes("assets/air/"+file.path))continue;
-      const binding=file===take.head?take.meshTag:file===take.wasm?take.source.solver:take.digest;
+      const binding=file===take.head?take.meshTag:
+        file===take.wasm||file===take.observer?take.source.solver:take.digest;
       if(!file.path.endsWith(".bin"))throw Error("Expected a binary pressure archive");
       const packed=read(file.path);
       const bytes=gunzipSync(packed,{maxOutputLength:file.length});

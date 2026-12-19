@@ -2,6 +2,7 @@ import {pitch,scope,gold,mint,blue,rose,clamp,paper,energyPlot,directivity,climb
 import {shape,orbit,waterfall,fingers} from "./atlas.ts";
 import {book,wallAt,type Recording} from "./studyArchive.ts";
 import type {View} from "./model.ts";
+import {seatNames} from "./inspector.ts";
 
 export type Lens=Exclude<View,"radiation">|"work"|"space"|"spectrum"|"sweep";
 type Channel=[string,number,number,string,string,number];
@@ -28,7 +29,7 @@ const lessons:Record<Lens,Lesson>={
     description:"Force times air velocity gives power. Green adds energy to the window air. Orange takes it away. The edge can do both during a cycle. Vortices only take energy away.",
     signals:[["Vortex work",11,1000,"mW",rose,3]]},
   space:{title:"Where does the sound go?",scale:"24 ms",
-    description:"Watch pressure spread from the one-metre ring in slow motion. Gold means compression, blue means rarefaction. Below, 17 receivers reveal the strongest directions as the open holes and foot interfere.",
+    description:"Try Broadside, then Foot side on the same high note. Waves leaving the window, holes and foot can reinforce or cancel. The line points to the selected one-metre microphone.",
     signals:[sound]},
   spectrum:{title:"The colour of a note",scale:"1.38 s",
     description:"A moving ridge is a changing pitch. Fainter parallel ridges are overtones. A short vertical streak can reveal a tongue or finger attack. Point at a frequency to measure it.",
@@ -107,19 +108,20 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
     change();
   };
   diagram.onpointerleave=()=>{if(pick>=0){pick=-1;change();}};
-  function draw(frame:number,k:number,side:number){
+  function draw(frame:number,k:number,side:number,j:number,detail?:Float32Array,partials=false){
+    if(lens==="edge")get("span").textContent=detail?"3 ms":"12 ms";
     const p=paper(diagram);
-    const j=frame*8;
+    const listener=side<0?"Near mic":side>=2?seatNames[side-2]!+" · 1 m":side?"Right mic":"Left mic";
     switch(lens){
       case "sweep":climbPlot(p,a,k);break;
       case "holes":fingers(p,a,k);break;
       case "column":shape(p,a,k,frame,probe);flexure(k);break;
-      case "edge":orbit(p,a,frame);break;
+      case "edge":orbit(p,a,frame,detail?j:undefined);break;
       case "work":energyPlot(p,a,k);break;
-      case "space":directivity(p,a,k);break;
-      case "spectrum":heat(p,j,side,pick);break;
+      case "space":directivity(p,a,k,side);break;
+      case "spectrum":heat(p,j,side,pick,partials);break;
     }
-    const row=a.sample(frame);
+    const row=detail??a.sample(frame);
     // Pitch is measured at the instrument, independently of the hall.
     // A cold seek can straddle two checkpoints. Wait for the whole lag window.
     const measure=lens==="whistle"||lens==="sweep";
@@ -128,12 +130,12 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
     const reading=hz?Math.round(hz)+" Hz":"No stable pitch";
     const tags:Record<Lens,string>={
       whistle:"Near mic  ·  "+(ready?reading:"…")+"  ·  drag to rotate",
-      edge:"Jet centre  ·  six earlier profiles",
+      edge:detail?"Jet · step 20.83 µs":"Jet · step 166.67 µs",
       column:"Pressure  ·  blue −1 kPa   gold +1 kPa",
-      work:"Signed dipole force  ·  9 px/mN, capped",
+      work:"Force arrows · 9 px/mN, capped",
       holes:"Flow out in mL/s  ·  area open below",
       space:"Free field  ·  ±0.4 Pa  ·  6 kHz",
-      spectrum:(side<0?"Near microphone":side?"Right capsule":"Left capsule")+"  ·  −75 to 0 dB",
+      spectrum:listener+"  ·  −75 to 0 dB",
       sweep:(row?row[0]!.toFixed(1)+" Pa  ·  ":"")+reading,
     };
     get("context").textContent=tags[lens];
@@ -150,7 +152,7 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
           // sample can differ from the selected instant during an attack.
           return factor*(d===0&&row?row[0]!:a.summary[8*clamp(k+d,0,a.n-1)]!);
         }
-        const sample=a.sample(frame+d);
+        const sample=detail?a.instant(j+d):a.sample(frame+d);
         if(!sample)return NaN;
         return factor*sample[id]!*(lens==="work"?sample[6]!/(a.g[19]!*a.g[20]!):1);
       });
@@ -160,7 +162,7 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
       r.value.style.color=color;
       r.value.textContent=Number.isFinite(values[half])?values[half]!.toFixed(digits)+" "+unit:"…";
       r.name.textContent=lens==="holes"?"Flow at hole "+hole:name;
-      r.caption.textContent=slow?"480 ms · breath":id===-1?"24 ms · "+(side<0?"near":side?"right":"left"):"24 ms · 6 kHz";
+      r.caption.textContent=slow?"480 ms · breath":id===-1?"24 ms · "+listener:detail?"3 ms · 48 kHz":"24 ms · 6 kHz";
       r.unit.textContent="±"+Number(limit.toFixed(3))+" "+unit;
       scope(r.canvas,values,color,limit);
     }

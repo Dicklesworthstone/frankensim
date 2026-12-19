@@ -90,6 +90,10 @@ try{
   assert.equal(await at(),before);
   assert.match(await page.innerText("#mass"),/111\.2 g/);
   await shot("gold");
+  for(const [i,name] of ["mouth","upper","foot","whole"].entries()){
+    await page.locator("[data-pose]").nth((i+1)%4).click();
+    await shot(name);
+  }
   // Audition both physical capsules separately at the same score frame.
   // The mono channels must be the two unmodified halves of the stereo pair.
   for(const listener of ["0","1","2","-1"]){
@@ -106,8 +110,62 @@ try{
   }
   await page.selectOption("#listener","0");
   await click("turn");await shot("fingers");
+  const saved=await at();
+  await click("shape");
+  await page.waitForSelector("#as-edited:enabled");
+  assert.equal(await page.isDisabled("#cut"),true);
+  assert.match(await page.textContent("#difference"),/first change/);
+  for(const mode of ["tap","lift","pair"]){
+    await page.locator('[data-mode="'+mode+'"]').click();
+    assert.equal(await page.isDisabled("#strike"),mode==="lift");
+    assert.equal(await page.isDisabled("#cut"),mode==="tap");
+  }
+  await page.locator("#cut").press("Home");
+  await page.locator("#width").press("End");
+  await page.waitForSelector("#as-edited:enabled");
+  assert.equal(await page.evaluate(()=>{const d=document.querySelector("dialog");return d.scrollWidth<=d.clientWidth;}),true);
+  await page.locator("#workshop").screenshot({path:prefix+"-roll.png"});
+  const versions=await page.evaluate(()=>window.played.length);
+  await click("as-played");await click("as-edited");
+  await page.waitForFunction(i=>window.played[i]?.sha&&window.played[i+1]?.sha,versions);
+  const duo=await page.evaluate(i=>window.played.slice(i),versions);
+  assert.equal(duo.length,2);
+  assert.ok(duo.every(e=>e.n===96000&&e.channels===1&&!e.loop&&e.pitch===1&&e.direct&&
+    e.rate===48000&&e.offset===0&&Number.isInteger(e.start*128)));
+  assert.notDeepEqual(duo[0].sha,duo[1].sha);
+  await click("done");assert.equal(await at(),saved);
+  assert.equal(await page.inputValue("#listener"),"0");
+  assert.equal(await page.isDisabled("#silence"),true);
   for(const l of ["edge","work","column","space","spectrum"]){
     await lens(l);await shot(l);
+    if(l==="edge"){
+      const sample=j=>page.waitForFunction(n=>+document.body.dataset.sample===n&&
+        document.body.dataset.precision==="48000",j);
+      await page.evaluate(()=>{
+        const s=document.getElementById("seek");s.value="11999";
+        s.dispatchEvent(new Event("input"));s.dispatchEvent(new Event("change"));
+      });
+      // Independently read from the two observer packets of gold-concert.
+      await sample(95992);
+      const forward=page.locator("#events button").nth(1);
+      await forward.click();await sample(95994);
+      await forward.click();await sample(96012);
+      await click("back");await sample(96011);
+      await page.locator("#events button").first().click();await sample(95994);
+      assert.match(await page.textContent("#finding"),/Crossed 0/);
+      await page.locator("#tools button").filter({hasText:"Phase"}).click();
+      await shot("phase");
+    }
+    if(l==="space"){
+      for(let j=0;j<3;j++){
+        await page.locator("#tools button").nth(j).click();
+        await page.waitForFunction(i=>document.getElementById("listener").value===String(i)&&
+          !document.body.hasAttribute("data-solving")&&
+          document.querySelectorAll("#tools button")[i-3].getAttribute("aria-pressed")==="true",j+3);
+        assert.equal(await page.locator("#tools button").nth(j).getAttribute("aria-pressed"),"true");
+      }
+      await shot("seat");await page.selectOption("#listener","0");
+    }
     if(l==="column"){
       for(const [i,name] of ["head","socket","tube"].entries()){
         await page.locator("#actions button").nth(i).click();
@@ -184,7 +242,7 @@ try{
   await page.waitForFunction(()=>Number(document.body.dataset.frame)===325200);
   assert.ok(transfers.length-count<=3,"Scrubbing must coalesce");
   await page.waitForFunction(()=>window.played.every(e=>e.sha));
-  const events=await page.evaluate(()=>window.played);
+  const events=await page.evaluate(i=>window.played.filter((_,k)=>k!==i&&k!==i+1),versions);
   console.log(events.length,"buffers",transfers.length,"checkpoints");
   assert.ok(events.length>=6);
   assert.ok(events.every(e=>e.rate===48000&&e.pitch===1&&e.n>0&&(e.loop||e.n<=48000)&&e.direct&&
@@ -243,10 +301,10 @@ try{
     await page.waitForSelector("body[data-solving]");
     assert.equal(await page.innerText("#clock"),"0:41 / 0:58");
     assert.equal(await page.isVisible("#scopes"),false);
-    await seekTo(4379*16);await waitAt(4379*16);
+    await seekTo(4415*16);await waitAt(4415*16);
     await abandoned.release();
     assert.equal(await page.textContent("#gesture"),"strike");
-    await seekTo(4329*16);await waitAt(4329*16);
+    await seekTo(4365*16);await waitAt(4365*16);
     assert.equal(await page.textContent("#gesture"),"cut");
     assert.equal(await page.isVisible("#scopes"),true);
     assert.equal(await page.getAttribute("body","data-ready"),"yes");

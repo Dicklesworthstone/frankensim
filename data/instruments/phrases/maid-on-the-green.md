@@ -20,12 +20,28 @@ at rest.
 | Try this | Watch or listen for |
 | --- | --- |
 | Drag the brass tube, zoom, then reset. Turn **Labels** off and on. | The window is the slot in front of the green head. The six openings have a wall and a bore beneath them. A filled disc is a covered hole. The foot also radiates. |
-| Choose **Jet**, then run silently at 1/200 speed. | Watch a disturbance convect along the thin sheet of air. At the edge it changes how much flow goes into the bore. A plot of jet displacement against window flow makes the delay visible as a loop. The moving line shows displacement at 25 stored positions. Its thickness is illustrative. |
+| Choose **Jet**, then run silently at 1/400 speed. | Follow a bend along the jet. Pause at **Next crossing** and step back 20.83 µs. Has the net force changed sign too? The **Phase** plot pairs jet displacement with window flow. |
+| Compare **Hold G** and **Roll** in **Shape a roll**. | Move the strike later and hold it longer. Follow the right index finger in the mint trace. Listen for the third pulse to shorten. Both versions play at the near microphone. |
 | Choose **Bore** and move the probe along the profile. | Find a place where pressure barely swings. Move a short distance away to see the sign alternate. The blue envelope averages over 16 samples. The gold curve is one instant. Are the nodes in the same places on low and high G? |
 | Step through **Power** with the jet still in view. | The air can work against the edge even while the edge is sustaining the note over a cycle. The sign of a force alone cannot tell you which way energy is going. Look for the loss that always has the same sign. |
 | In **Radiation** watch a crest leave the inner circle. | The sound has already travelled a metre at the inner circle. The coloured field continues it outwards. The instrument inside is enlarged to show orientation. Compare the polar plots on two notes. The open holes and foot do not all arrive in phase. |
 | Choose **High run**, loop bar 19 and open **Spectrum**. | Follow the moving fundamental with the pointer. Compare it with the spacing of the other bright lines. Change from warm E♭ to warm D at the same passage. Listen for the step down. Then compare warm and dry E♭. |
 | Change **Listener** after the first call. | Listen to the space before the pickup. **Near the player** gives the free-air signal. Try **Hall · left mic** and **Hall · right mic** separately, then hear the pair together. Each capsule receives a different direct wave and a different set of reflections. The scope and spectrum follow the selected microphone, using the left one for stereo. |
+
+### Change the fingers on a single breath
+
+[The roll workshop](../../../apps/instrument-lab/src/tin-whistle/rollExperiment.ts)
+restores the air state at 1 s, before the pickup. Its two seconds span a second
+checkpoint. Only the commands cross that boundary. The edited air continues
+through it. The left ring finger opens hole 4, the right index finger closes
+hole 3 and each pad takes time to move. The sloping edges show the solved
+open areas. The microphone plot preserves both pressure extrema per 128 samples
+on one shared scale. Gold is the performance and mint is the experiment.
+
+The written version matches the original microphone and all 166 probes at
+each command tick through the opening G on all six instruments. After G the
+workshop holds the fingering and eases off the drive over 32 ms so that the
+sound can decay. None of these experiments changes the full performance.
 
 ### What if the whole whistle were made of 14K gold?
 
@@ -106,20 +122,20 @@ instrument in the video.
 | --- | --- |
 | 0.000 s | Clip the first call at 160 ms. Leave space for the pickup at 1.307 s. |
 | 1.859 s · bar 1 | Give the long G a cut and a strike. Divide the answering E with a finger. Let the lower notes speak across the following groups. |
-| 8.701 s · bar 9 | Repeat A with a changed G figure and a different recovery before the low F♯. |
-| 15.520 s · bar 17 | Open the B strain with the octave turn. Press into the high B at bar 19. Ease the support as the run descends. |
-| 22.344 s · bar 25 | Vary the pickup to the high run. Join the return to the lower register with short finger separations. |
-| 29.181 s · bar 33 | Return to A with different bar lengths. Break at the end of bar 35. |
-| 35.960 s · bar 41 | Change the timing of the long notes. Take air in bar 43. |
-| 42.781 s · bar 49 | Sing the high line again with a different first group. Compare bars 17 and 49. |
-| 49.584 s · bar 57 | Last B. Broaden the last two bars, easing off the final note before the release. |
+| 8.811 s · bar 9 | Repeat A with a changed G figure and a different recovery before the low F♯. |
+| 15.589 s · bar 17 | Open the B strain with the octave turn. Press into the high B at bar 19. Ease the support as the run descends. |
+| 22.456 s · bar 25 | Vary the pickup to the high run. Join the return to the lower register with short finger separations. |
+| 29.283 s · bar 33 | Return to A with different bar lengths. Break at the end of bar 35. |
+| 36.117 s · bar 41 | Change the timing of the long notes. Take air in bar 43. |
+| 42.957 s · bar 49 | Sing the high line again with a different first group. Compare bars 17 and 49. |
+| 49.744 s · bar 57 | Last B. Broaden the last two bars, easing off the final note before the release. |
 
 [The tune](../../../apps/instrument-lab/src/tin-whistle/jig.ts) supplies the
 underlying setting. [The player](../../../apps/instrument-lab/src/tin-whistle/piper.ts)
 changes pitches and repetitions before placing the eight strains on the
 375 Hz command clock. There are 347 events. Their lead gestures comprise
-216 slurs, 47 cuts, 28 tongues, 25 strikes, 15 rolls, 11 breath entries and
-5 turns. The archived score groups five repeated attacks in bars 12, 13,
+195 slurs, 45 cuts, 25 tongues, 27 strikes, 11 rolls, 11 breath entries and
+33 turns. The archived score groups five repeated attacks in bars 12, 13,
 25 and 36 with the cuts. The studio checks the actual opening of the lower
 hole during each interruption. A finger closing that hole makes a strike.
 One event can contain several movements. The finger offsets reach
@@ -135,8 +151,12 @@ pressure split uses the D windway length and mean height for both models,
 scaling the exit area for the smaller instrument. This approximate player
 uses the same inlet density for both air settings so the dry comparison
 holds the commands fixed. The simulated windway then evolves under the
-delivered pressure. Only the six-hole mask and inlet pressure vary. The
-separate tongue input stays zero. No measured pitch steers the instrument.
+delivered pressure. The player divides a fast constriction between support
+and the separate tongue valve. The valve retains 15% at full closure, so
+the command accounts for that residual when delivering the target pressure.
+The repeated high B in bars 26 and 58 uses a finger interruption with the
+tongue clear. Closing both together could start the lower register.
+No measured pitch steers the instrument.
 
 The pauses, inequality within a group, trajectories of the fingers and tongue,
 pressure relaxation and changing emphasis on the second pass are an
@@ -203,6 +223,13 @@ between surface samples in angle and time. It leaves the interior of the
 ring clear because continuation of the exterior field cannot recover the
 near field inside it.
 
+**Head side**, **Broadside** and **Foot side** play the original 48 kHz
+pressures on rays 4, 10 and 16 of the device run. The three direction
+cosines along the bore are −0.75, 0 and 0.75. The outer selections sit
+48.6° to either side of broadside. A white marker on the one-metre ring
+identifies the active microphone. Neither the angular interpolation in the
+picture nor the wall reflections enter these tracks.
+
 ### What is saved
 
 Each performance lasts 57.576 s. Four device steps produce each 48 kHz
@@ -213,12 +240,32 @@ Each instrument and gas combination has a separate original and gold solve.
 | --- | --- |
 | 375 Hz | 21,591 control intervals per jig. The overview carries inlet pressure, six covers, microphone RMS and six signed work averages. |
 | 6 kHz | 345,456 simultaneous rows of 166 floats per jig. These include 111 axial pressures, 25 jet positions, opening and flow at each hole, window forces and direct microphone pressure. The radiation view also uses 17 signed pressures at one metre. |
-| 48 kHz | 2,763,648 samples per microphone. The stereo tracks and the near track are alternatives. Sound pressure divided by 2.5 Pa goes to unit-rate buffers. No recorded sound, equalisation, pitch adjustment, gain matching, splice or added effects enter this path. |
+| 48 kHz | 2,763,648 samples per microphone. Select the pair, either capsule, the near mic or three directions in free air. Sound pressure divided by 2.5 Pa goes to unit-rate buffers. No recorded sound, equalisation, pitch adjustment, gain matching, splice or added effects enter this path. |
 
 A 6 kHz view cannot resolve frequencies above 3 kHz unambiguously. Display
 refresh can also make motion appear to run backwards. Step the view to
 study the signs. Spectrum uses the full audio clock and a 2,048-sample
 Hann window.
+
+With playback paused in **Jet** and **Power**, a
+[separate observer](../../../apps/instrument-lab/tools/whistle-microscope.mjs)
+copies every sample before the device reuses its output slot. It requires
+the pinned Wasm binary and an exact match to the expected telemetry loop.
+The replay test compares its microphone bytes with the original and every
+eighth field with the corresponding 6 kHz row. In reverse order, 366 pages
+gave 17,445,888 full-rate rows. The browser retains one such second per
+instrument and up to 192 neighbouring samples for stepping across a seam.
+
+The cutaway shows the 25 solved centre positions. Its gold line has
+symbolic thickness. The teal surface runs one Bickley half-width each way
+from the centre. It starts at 0.45 times the windway exit height and grows
+linearly to the exported width at the edge. The front face illustrates the
+relative speed profile, sech² of offset divided by half-width. Extending
+that profile to the far wall assumes uniform flow across the slot. The
+fraction entering the bore uses the splitter law in
+[jet_edge.rs](../../../crates/fs-aeroac/src/jet_edge.rs), evaluated on the
+exported tip displacement and half-width. It is an estimate from this jet
+model. There is no resolved three-dimensional turbulence field here.
 
 ### Replaying a second without losing the preceding phrase
 
@@ -260,16 +307,16 @@ the camera or changing the material redraws the surface. The scene uses
 three draws for all decorative bands. The spectrum reuses the FFT arrays
 and caches only complete columns.
 
-The web build measured 303.0 MB across all eight performances. A cold
-localhost opening requested 7.33 MB including code and geometry, down
-from 67.97 MB in the earlier studio. In one 1360 × 965 Chromium WebGPU
-run it was ready in 1,215 ms. After startup the seven 1.6 s observation
-windows each averaged 60 animation callbacks per second. The first
-material change took 359 ms and two returns took 15 and 35 ms. At
-390 × 844 WebKit was ready in 1,702 ms and averaged 59–61 callbacks
-per second. The first change took 375 ms and returns took 11 and 35 ms.
-These are callback rates during play. The whole view submitted no 3D
-draws during its steady interval. Only its overlays changed. On the first
+The web build measured 487.0 MB across all eight performances. A cold
+localhost opening requested 7.59 MB including code and geometry. In a
+1360 × 965 Chromium WebGPU run it was ready in 1,237 ms. After startup
+the seven 1.6 s observation windows averaged 59–60 animation callbacks
+per second. The first material change took 448 ms and two returns took
+8 and 36 ms. At 390 × 844, WebKit initially dropped to 44 callbacks per
+second in Fingers. A 1024-pixel shadow map on small displays brought that
+to 56. The narrow rerun was ready in 1,225 ms and averaged 56–60 across
+the seven views. Material changes took 337, 33 and 24 ms. These rates
+measure browser callbacks during play, including overlays. On the first
 Play, opening the audio context can take another half second in Chromium.
 Subsequent plays reuse that context.
 
@@ -277,9 +324,9 @@ A stress run cycled through the three instruments three times, switching
 to gold and back on each. It then played the radiation view for 26 s.
 Before mesh sharing, loading both cutaways could exceed the WebGPU
 geometry budget. With the shared mesh WebGPU remained active. Chromium
-reported 169.5 MiB of backing storage in the page after garbage collection,
-down from 209.8 MiB. A sample during the run reached 530.4 MiB before
-collection. This measurement excludes GPU memory and the worker.
+reported 201.6 MiB of backing storage in the page after garbage collection.
+A sample during the run reached 559.9 MiB before collection.
+This measurement excludes GPU memory and the worker.
 Network and physical phone performance may differ.
 
 ### Measurements and listening
@@ -293,18 +340,16 @@ compare it with the written note, transposition and A4 = 440 Hz.
 
 | Measurement over 347 centres | Left | Right | Near |
 | --- | ---: | ---: | ---: |
-| Warm E♭, worst absolute spectral error in cents, either material | 23.46 | 25.10 | 23.46 |
-| Warm D, worst absolute spectral error in cents, either material | 24.73 | 23.00 | 23.00 |
-| Dry E♭, worst absolute spectral error in cents, either material | 63.26 | 59.91 | 59.91 |
-| Warm E♭, raw lag estimates within 45 cents, each material | 346 | 341 | 347 |
+| Warm E♭, worst absolute spectral error in cents, either material | 26.74 | 26.74 | 26.74 |
+| Warm D, worst absolute spectral error in cents, either material | 26.47 | 24.73 | 26.47 |
+| Dry E♭, worst absolute spectral error in cents, either material | 66.46 | 64.94 | 63.26 |
+| Warm E♭, raw lag estimates within 45 cents, each material | 347 | 340 | 347 |
 | Warm E♭, spectral estimates within 45 cents, each material | 347 | 347 | 347 |
 
 The dry experiment drops the median by about 38 cents. A reflected
-note can dominate the longer lags. One dry-gold G in bar 53 also
-favours a triple period on the near microphone in the raw lag test.
-The spectral peak at 1,629 Hz and a second, tapered correlation place
-it 34 and 32 cents below the warm pitch respectively. The test reports
-the raw outlier separately. The estimators cannot grade the quality of
+note can dominate the longer lags. In dry air, only 270 left, 280 right
+and 278 near spectral centres fall within 45 cents in either material.
+The estimators cannot grade the quality of
 an attack or the phrasing of a roll.
 
 Placing the pair 64 cm broadside obscured three right-channel centres.
@@ -312,14 +357,14 @@ The closer pair on the player side gave a clearer attack. Comparing
 that position with a central platform and then with more panel coverage
 on the side walls exposed a strong reflection over the short D at
 50.315 s. The lined hall retained the ringing upper notes and resolved
-the D in both ears. The warm E♭ pair peaks at 1.449 Pa in the standard
-build and 1.443 Pa in gold. The acoustic difference was much harder to
+the D in both ears in that earlier take. The new warm E♭ pair peaks at
+1.414 Pa in the standard build and 1.420 Pa in gold. The acoustic difference was much harder to
 pick out than the change in mass. Bergin's recording has more audible
 breath between notes and more variation at the onset of high notes.
 
 ## Reproduce the studio
 
-Use the lab dependencies and the sibling FrankenThreeD checkout. The
+Use the lab dependencies, WABT (wasm2wat and wat2wasm) and the sibling FrankenThreeD checkout. The
 release ran with Node 26.8.1, NumPy 2.5.4 and SciPy 1.18.1. Run in
 `apps/instrument-lab` using a new directory on a volume with several
 GiB free. The performance is independent of the reference file. Keep
@@ -342,7 +387,7 @@ do
 done
 CACHE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/frankensim-whistle"
 mkdir -p "$CACHE"
-export WHISTLE_LIBRARY="$CACHE/f65efc0c8f702b10c9139f65f123770db4f329f29323f73c573513c02d3f7207"
+export WHISTLE_LIBRARY="$CACHE/5266f6d3a153b69233e8a152a73cd81a7528018d68957eaea96fdc2206c97d0a"
 timeout -k 5s 240s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
 python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
 node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
@@ -358,7 +403,7 @@ Serve the page over HTTPS or localhost. The tests use a local Playwright
 installation or `PLAYWRIGHT_PATH`. They silence playback at the test sink.
 The WebKit test uses a narrow viewport. It cannot establish physical phone
 performance. To test a served version at STUDIO_URL, run the following
-with the same solves. The receiver tests check 52 submitted buffers in
+with the same solves. The receiver tests check 88 submitted buffers in
 each engine. These include starts inside bars, both nine-second loops
 and the last eight samples. The Chromium worklet records both channels
 before sending silence to the output and compares every frame of each
@@ -387,12 +432,12 @@ digest. Investigate that difference before publishing.
 | SHA-256 | Identity |
 | --- | --- |
 | Device WebAssembly | `cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf` |
-| Warm E♭ controls | `e0c490a81fda9b387f38263b670af21d90addbc1d0f1391b29bdee2f2f220a5b` |
-| Warm E♭ performance | `4124fd83759a528a6a4613b93453f866b12475a37eaf0627dbb113bb0c8852a2` |
-| Gold E♭ performance | `bb5ed40f5588edf1583e196e92b80aa0164604d5ae1901da51b20ec9a032ab8a` |
-| Standard interleaved stereo float32, Pa / 2.5 | `18e7418b5b4136a1d74dcb5fe97c08483be89adec44e102560f97012c5c48c3b` |
-| Gold interleaved stereo float32, Pa / 2.5 | `22ceaf512cac89af5fb237795176ce4bda30156bb437ed08f78cbff12cd47218` |
-| Web library manifest | `f65efc0c8f702b10c9139f65f123770db4f329f29323f73c573513c02d3f7207` |
+| Warm E♭ controls | `8fc4fd42965974cb74f23679b7d9883ee13b90f9c8199c3c4636b699ddf77994` |
+| Warm E♭ performance | `b8b3c79d4110087334f5b08838e6c9fd2ce006aacf2821ae52b98bedceea96b6` |
+| Gold E♭ performance | `73b00e38a73af724fa0bcbd293928b69d00c81f6d1ad52fc36f2889301841c04` |
+| Standard interleaved stereo float32, Pa / 2.5 | `8aca45161085b2263a3eb10762ead5304877d0060261f4e7d36229dd560e372e` |
+| Gold interleaved stereo float32, Pa / 2.5 | `5fc2caf71e157193e26f7214a945df305d1131538a0ff2b35560f90823416258` |
+| Web library manifest | `5266f6d3a153b69233e8a152a73cd81a7528018d68957eaea96fdc2206c97d0a` |
 
 ## Earlier free-air control
 

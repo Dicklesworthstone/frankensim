@@ -14,8 +14,11 @@ export function performanceCard(card:string) {
   if(card.split(original).length!==2) throw Error("Unexpected observer card");
   return card.replace(original,"(receiver :position (-150mm 410mm 245mm)");
 }
-export function instrument(module:WebAssembly.Module, text:string, variant:Variant) {
-  const device = new WebAssembly.Instance(module).exports as {
+export function instrument(module:WebAssembly.Module, text:string, variant:Variant,
+  observe?:(i:number,row:Float32Array)=>void) {
+  const device = new WebAssembly.Instance(module,observe?{trace:{
+    row(i:number,at:number){observe(i,new Float32Array(device.memory.buffer,at,columns));}
+  }}:{}).exports as {
     memory:WebAssembly.Memory;
     device_alloc:(size:number)=>number;
     device_load_fsim:(size:number, flags:number)=>number;

@@ -41,10 +41,10 @@ export function waterfall(a:Recording){
   const g=tape.getContext("2d")!,data=g.createImageData(nx,ny);
   const pixels=new Uint32Array(data.data.buffer),blank=new Uint32Array(ny);
   const bins=Float64Array.from({length:ny},(_,j)=>logHz(1-j/(ny-1))*N/48000);
-  const complete=(sample:number,side:number)=>a.hasAudio(Math.floor((sample-N/2)/48000),side)
-    &&a.hasAudio(Math.floor((sample+N/2-1)/48000),side);
+  const complete=(sample:number,side:number)=>a.hasAudio(Math.floor((sample-N/2)/48000),side<0?-1:side+1)
+    &&a.hasAudio(Math.floor((sample+N/2-1)/48000),side<0?-1:side+1);
   function column(i:number,side:number){
-    const key=i*3+side;
+    const key=i*6+side;
     const old=cached.get(key);
     if(old)return old;
     // Do not cache a zero or NaN column while a neighbour is in flight.
@@ -62,7 +62,7 @@ export function waterfall(a:Recording){
     if(cached.size>900)cached.delete(cached.keys().next().value!);
     return rgba;
   }
-  return (p:Pen,sample:number,side:number,pick:number)=>{
+  return (p:Pen,sample:number,side:number,pick:number,partials=false)=>{
     const {c,w,h,label,line}=p;
     const x=43,y=28,width=w-x-8,height=h-y-25;
     const j=Math.round(sample/240);
@@ -88,6 +88,11 @@ export function waterfall(a:Recording){
     if(pick<0&&ampDb(f[peak]!)< -75){
       label("Below display range",x,11,muted);
       return;
+    }
+    if(partials)for(let n=2;n*hz<=12000&&n<=8;n++){
+      const y=row(n*hz);
+      line(x,y,x+width,y,mint+"9e");
+      label(n+"×",x+width-3,y-5,milk,"right",9);
     }
     line(x,row(hz),x+width,row(hz),gold);
     p.dot(x+width/2,row(hz),3,milk);
@@ -151,7 +156,7 @@ export function shape(p:Pen,a:Recording,k:number,frame:number,probe:number){
   label("±1 kPa",w-12,13,muted,"right");
   label("Window",12,h-13);label("Foot",w-14,h-13,muted,"right");
 }
-export function orbit(p:Pen,a:Recording,frame:number){
+export function orbit(p:Pen,a:Recording,frame:number,j?:number){
   const {label,line,dot,w,h}=p;
   const cx=w*.54,cy=h*.50;
   const x=(q:number)=>cx+(w-75)*q/.00052;
@@ -161,15 +166,17 @@ export function orbit(p:Pen,a:Recording,frame:number){
   const edge=a.g[26]!*1000;
   line(36,y(edge),w-11,y(edge),gold+"9c");
   label("Edge",1,y(edge),gold);
-  for(let i=0;i<72;i++){
-    const u=a.sample(frame-i),v=a.sample(frame-i-1);
+  const get=(i:number)=>j===undefined?a.sample(frame-i):a.instant(j-i);
+  const n=j===undefined?72:144;
+  for(let i=0;i<n;i++){
+    const u=get(i),v=get(i+1);
     if(!u||!v)continue;
-    p.c.globalAlpha=1-i/73;
+    p.c.globalAlpha=1-i/(n+1);
     line(x(u[6]!),y(u[7]!*1000),x(v[6]!),y(v[7]!*1000),mint,1.65);
   }
   p.c.globalAlpha=1;
-  const now=a.sample(frame);
+  const now=get(0);
   if(now)dot(x(now[6]!),y(now[7]!*1000),3.5,milk);
-  label("Jet deflection  ±3 mm",4,12,milk);label("Last 12 ms",w-5,12,muted,"right");
+  label("Jet deflection  ±3 mm",4,12,milk);label(j===undefined?"Last 12 ms":"Last 3 ms",w-5,12,muted,"right");
   label("Window flow  ±260 mL/s",cx,h-10,muted,"center");
 }

@@ -58,13 +58,13 @@ export function listen(ctx:AudioContext,a:Recording,ear:number,at:number,repeat:
       const count=Math.min(n-write,rate-first,end-source);
       if(!a.hasAudio(k,ear)){
         if(cursor<=samples(ctx.currentTime))report(true);
-        if(ear>=0)await a.stereo(k);else await a.page(k);
+        await a.receiver(k,ear);
         if(stopped)return;
       }
-      const input=ear<0?a.mic:a.pairAt(k);
+      const input=ear<0?a.mic:ear>2?a.seatAt(k,ear):a.pairAt(k);
       if(!input)throw Error("Missing receiver at "+k);
       for(let i=0;i<out.numberOfChannels;i++)
-        copyPressure(out.getChannelData(i),write,input,ear===0?i:capsule(ear),ear<0?source:first,count);
+        copyPressure(out.getChannelData(i),write,input,ear===0?i:ear>2?-1:capsule(ear),ear<0?source:first,count);
       write+=count;source+=count;
       if(source===end)source=restart;
     }

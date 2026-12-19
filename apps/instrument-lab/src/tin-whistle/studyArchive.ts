@@ -1,5 +1,6 @@
 import {type Note} from "./jig.ts";
 import {verify} from "./archive.ts";
+import {crossing} from "./microscope.ts";
 
 type FileRef={sha:string;path:string;length:number};
 export type Body="concert"|"clare"|"cool"|"sweep";
@@ -8,12 +9,12 @@ import {meshBytes} from "./meshBytes.ts";
 type Stock={card:string;rho:number;E:number;nu:number};
 type Wall={aurum:boolean;grams:number;balance:number;headG:number;tubeG:number;
   free:number;nose:number;socket:{area:number};area:number;ringHz:number;head:Stock;tube:Stock};
-type Chunk={state:FileRef;pair:FileRef|null;pressure:string;fields:string};
+type Chunk={state:FileRef;pair:FileRef|null;pressure:string;fields:string;detail:string;seats:FileRef[]};
 type Manifest={
   id:string;body:Body;digest:string;n:number;notes:Note[];geometry:number[];peakPa:number;
   source:{key:string;solver:string;commands:string;wall:Wall};
   room:null|{first:number;images:number;peak:number};
-  head:FileRef;meshTag:string;wasm:FileRef;overview:FileRef;near:string;rays:FileRef[];pages:Chunk[];
+  head:FileRef;meshTag:string;wasm:FileRef;observer:FileRef;overview:FileRef;near:string;rays:FileRef[];pages:Chunk[];
 };
 declare const __AIR_BOOK__:Record<string,Manifest>;
 declare const __AIR_ROOT__:string;
@@ -91,16 +92,32 @@ export function useWorker(w:Worker){
   worker.onerror=e=>failed(e.message);
   worker.onmessageerror=()=>failed("Unreadable pressure worker response");
 }
-async function solve(b:Manifest,k:number){
+import type {Stroke} from "./rollExperiment.ts";
+export async function tryRoll(b:Recording,roll:Stroke){
+  const note=b.notes.find(n=>n.bar===1);
+  if(!note||!engine)throw Error("Opening roll unavailable");
+  const [wasm,...packets]=await Promise.all([engine,load(b.pages[1]!.state,b.digest),load(b.pages[2]!.state,b.digest)]);
+  if(workerFailure)throw workerFailure;
+  const job=serial++;
+  return new Promise<Pick<Result,"mic"|"rows">>((accept,fail)=>{
+    jobs.set(job,{accept,fail});
+    try{worker.postMessage({job,roll,wasm,packets,note,card:b.near},packets);}
+    catch(e){jobs.delete(job);fail(e);}
+  });
+}
+let observer:Promise<WebAssembly.Module>|undefined;
+async function solve(b:Manifest,k:number,detail=false){
   const p=b.pages[k]!;
   engine??=load(b.wasm,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
-  const [raw,wasm]=await Promise.all([load(p.state,b.digest),engine]);
+  if(detail)observer??=load(b.observer,b.source.solver).then(bytes=>WebAssembly.compile(bytes));
+  const [raw,wasm,sensor]=await Promise.all([load(p.state,b.digest),engine,detail?observer:undefined]);
   if(workerFailure)throw workerFailure;
   const job=serial++,n=Math.min(375,b.n-k*375);
   return new Promise<Result>((accept,fail)=>{
     jobs.set(job,{accept,fail});
     try{
-      worker.postMessage({raw,job,n,wasm,fields:p.fields,pressure:p.pressure,key:b.digest,card:b.near},[raw]);
+      worker.postMessage({raw,job,n,wasm,fields:p.fields,pressure:p.pressure,key:b.digest,card:b.near,
+        observer:sensor,detail:p.detail},[raw]);
     }catch(e){jobs.delete(job);fail(e);}
   });
 }
@@ -126,6 +143,59 @@ export async function openTake(b:Manifest){
   const history=new Map<number,Result>();
   const arcs=new Map<number,Float32Array>();
   const ears=new Map<number,Float32Array>();
+  const seats=new Map<number,Float32Array>();
+  // At most a single second of 48 kHz fields per instrument. Only
+  // explicit inspection pays for it, never audio streaming or startup.
+  let detail:Float32Array|undefined,second=-1,requested=-1;
+  // Across a step from one second to the next keep only the neighbour's
+  // scope samples. Never keep a second full 32 MB observer page.
+  let border:Float32Array|undefined,borderStart=0;
+  function keepBorder(rows:Float32Array,k:number,current:number){
+    const n=Math.min(192,rows.length/166),offset=k<current?rows.length/166-n:0;
+    borderStart=k*48000+offset;
+    border=rows.slice(offset*166,(offset+n)*166);
+  }
+  function microscope(k:number){
+    if(!valid(k))return Promise.reject(Error("Invalid microscope second"));
+    requested=k;
+    if(second===k)return Promise.resolve();
+    return once("d"+k,async()=>{
+      const result=await solve(b,k,true);
+      if(requested===k){
+        if(detail&&Math.abs(second-k)===1)keepBorder(detail,second,k);
+        else border=undefined;
+        second=k;detail=result.rows;
+      }
+    });
+  }
+  function instant(index:number){
+    if(index<0||index>=count)return;
+    if(Math.floor(index/48000)!==second){
+      const offset=(index-borderStart)*166;
+      return border&&offset>=0&&offset<border.length?border.subarray(offset,offset+166):undefined;
+    }
+    const pos=(index%48000)*166;
+    return detail?.subarray(pos,pos+166);
+  }
+  async function nextCrossing(start:number,direction:number){
+    const edge=b.geometry[26]!,current=second;
+    if(!detail||Math.floor(start/48000)!==current)return -1;
+    const found=crossing(instant,edge,start,direction,count);
+    const other=current+direction;
+    if(found>=0||!valid(other))return found;
+    const neighbour=await solve(b,other,true);
+    if(current!==second||current!==requested)return -1;
+    keepBorder(neighbour.rows,other,current);
+    // Include the pair that straddles the boundary. The event belongs
+    // to the first sample on the new side, even if that is sample zero.
+    const boundary=Math.max(current,other)*48000;
+    const read=(i:number)=>{
+      if(Math.floor(i/48000)!==other)return instant(i);
+      const p=i%48000*166;
+      return neighbour.rows.subarray(p,p+166);
+    };
+    return crossing(read,edge,direction>0?boundary-1:Math.min(start,boundary+1),direction,count);
+  }
   const pending=new Map<string,Promise<void>>();
   // Cache a small moving window of 6 kHz rows. The audio and high
   // resolution field come from the same independently verified second.
@@ -163,6 +233,26 @@ export async function openTake(b:Manifest){
       keep(ears,k,pair,7);
     });
   }
+  const seatKey=(k:number,ear:number)=>Math.floor(k/4)*3+ear-3;
+  function seatAt(k:number,ear:number){
+    return seats.get(seatKey(k,ear))?.subarray((k%4)*48000,(k%4+1)*48000);
+  }
+  function receiver(k:number,ear:number){
+    if(!valid(k)||!b.room)return Promise.resolve();
+    if(ear<0)return page(k);
+    if(ear<=2)return stereo(k);
+    const key=seatKey(k,ear);
+    if(seats.has(key))return Promise.resolve();
+    return once("a"+key,async()=>{
+      const file=b.pages[k]!.seats[ear-3]!;
+      const signal=new Float32Array(await load(file,b.digest));
+      if(signal.length!==Math.min(192000,count-192000*Math.floor(k/4)))throw Error("Seat clock mismatch");
+      seats.set(key,signal);
+      // Stay within one four-second group of the displayed position.
+      for(const old of seats.keys())
+        if(seats.size>5&&Math.floor(old/3)!==Math.floor(visible/4)&&old!==key)seats.delete(old);
+    });
+  }
   function radiation(k:number){
     if(!valid(k)||!b.room||arcs.has(k))return Promise.resolve();
     return once("r"+k,async()=>{
@@ -179,6 +269,7 @@ export async function openTake(b:Manifest){
     if(j<0||j>=count)return 0;
     if(!b.room)return mic[j]!;
     if(side<0)return verified[Math.floor(j/48000)]?mic[j]!:NaN;
+    if(side>=2)return seats.get(seatKey(Math.floor(j/48000),side+1))?.[j%192000]??NaN;
     const pair=ears.get(Math.floor(j/48000));
     return pair?pair[2*(j%48000)+side]!:NaN;
   }
@@ -188,13 +279,15 @@ export async function openTake(b:Manifest){
     return arcs.get(k)?.[(Math.min(375,b.n-k*375)+frame%6000)*17+j]??NaN;
   }
   return {...b,id:b.body,g:Float32Array.from(b.geometry),count,summary,watts,mic,
-    page,stereo,radiation,ray,pressure,sample,duration:count/48000,
+    page,stereo,radiation,ray,pressure,sample,microscope,instant,nextCrossing,
+    hasDetail:(k:number)=>second===k,receiver,seatAt,duration:count/48000,
     focus:(k:number)=>{visible=k;},
     inFlight:(k:number,side:number,space:boolean)=>pending.has("f"+k)||
-      (side>=0&&pending.has("s"+k))||(space&&pending.has("r"+k)),
+      (side>=0&&pending.has(side>2?"a"+seatKey(k,side):"s"+k))||(space&&pending.has("r"+k)),
     hasPage:(k:number)=>!valid(k)||history.has(k),
     pairAt:(k:number)=>ears.get(k),
-    hasAudio:(k:number,side:number)=>!valid(k)||!b.room||(side>=0?ears.has(k):verified[k]===1),
+    hasAudio:(k:number,ear:number)=>!valid(k)||!b.room||
+      (ear>2?seats.has(seatKey(k,ear)):ear>=0?ears.has(k):verified[k]===1),
     hasRays:(k:number)=>!valid(k)||arcs.has(k),
     rms:(k:number,i:number)=>history.get(Math.floor(k/375))?.rms[k%375*111+i]??0,
     polar:(k:number,i:number)=>arcs.get(Math.floor(k/375))?.[17*(k%375)+i]??0};

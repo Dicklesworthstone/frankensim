@@ -23,6 +23,11 @@
         <option value="1">Hall · left mic</option>
         <option value="2">Hall · right mic</option>
         <option value="-1">Near the player</option>
+        <optgroup label="1 m · free field">
+          <option value="3">Head side · 49°</option>
+          <option value="4">Broadside · 0°</option>
+          <option value="5">Foot side · 49°</option>
+        </optgroup>
       </select></div>
     </div>
   </header>
@@ -72,7 +77,7 @@
           <button data-view="spectrum">Spectrum</button>
         </nav>
         <div class="scene">
-          <div class="timber"></div>
+          <canvas id="hall" aria-hidden="true"></canvas>
           <div id="stage" tabindex="0" role="img" aria-label="Rotate the simulated tin whistle with arrow keys or drag"></div>
           <canvas id="trace"></canvas>
           <div class="camera"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Recenter">↺</button></div>
@@ -80,8 +85,9 @@
           <div id="context">Preparing instrument…</div>
           <div id="renderer"></div>
         </div>
+        <div id="tools" aria-label="View controls"></div>
         <div class="slow">
-          <small>Microscope</small>
+          <small id="resolution">Microscope</small>
           <div class="cluster">
             <button id="back" aria-label="Previous field sample">−1</button>
             <button id="crawl" aria-pressed="false" title="Slow silent motion">▷ 1/200</button>
@@ -105,11 +111,16 @@
         </div>
       </aside>
     </div>
+    <section id="bench-readout" hidden aria-label="Sample inspection">
+      <canvas id="history"></canvas>
+      <div><strong id="finding"></strong><p id="evidence"></p><div id="events"></div></div>
+    </section>
     <div class="cue">
       <div><small>Listening guide</small><p id="hint">Loading the performance…</p></div>
       <div class="links">
         <button id="call">Opening</button>
         <button id="turn">Long roll</button>
+        <button id="shape" aria-haspopup="dialog">Shape a roll</button>
         <button id="height">High run</button>
         <button id="sweep">One breath, two octaves <span>↗</span></button>
       </div>
@@ -122,12 +133,13 @@
       <summary>Inside this performance</summary>
       <article>
         <section><h3>The music</h3><p>Two turns of a traditional Irish double jig in 6/8. Listen for the clipped call, the pickup and the different ways the player separates repeated notes. The score names fingerings on a D whistle. On the smaller E♭ instrument they sound a semitone higher. The jig ends here on a held G. The recording goes into another tune.</p>
-        <p>This is an interpretation of the phrasing in Mary Bergin’s performance. No recording drives the jet or the loudspeakers. The solver receives pressure and six finger commands.</p></section>
+        <p>This is an interpretation of the phrasing in Mary Bergin’s performance. No recording drives the jet or the loudspeakers. The solver receives respiratory pressure, a tongue gesture and six finger commands.</p></section>
         <section><h3>The instrument</h3><p id="dimensions"></p><p>The tapered head, flue position and gas conditions are estimates. The alternative offset is 0.203 mm on the D. The E♭ is a scale experiment using the same proportions. Neither identifies Bergin’s own whistle. The finish, finger discs and backdrop are illustrations.</p>
         <p>Switch to dry air for the same controls with a different density and sound speed inside the bore. Listen for a shift in tuning or a register that resists speaking.</p></section>
-        <section><h3>Reading the traces</h3><p>The clock follows the 48 kHz pressure recording. Slow motion is silent. Each step advances eight sound samples. A bore profile contains 111 values at the same instant. The jet is a 25-point centre line with symbolic thickness. The window work plot covers six forces on the air in the opening. It cannot account for all energy in the instrument.</p>
+        <section><h3>Reading the traces</h3><p>Pause Jet or Power for one step per 48 kHz sample. Four internal fluid steps occur between these samples. Other views step by eight samples. Slow motion is silent. Each bore profile has 111 simultaneous readings. The 25-point jet line has symbolic thickness. The work plot covers six forces on the window air, only part of the energy in the instrument.</p>
+        <p>The teal jet spans one model half-width on either side. Brightness follows the relative speed across the profile. The model assumes the same profile across the slot. At the lip, more of the stream enters the pipe when the gold centre line dips below the blade.</p>
         <p>Drag to rotate. Double-click to reset. Space plays or pauses. Comma and period move by one field sample. Use the bar selector and Loop to hear a passage again.</p></section>
-        <section><h3>Listening positions</h3><p id="acoustics"></p><p>Both paths use a fixed scale of 2.5 Pa per full-scale sample. The polar diagram assumes symmetry around the bore axis. The hall uses a one-way pressure boundary and approximate wall impedances. No room pressure returns to the whistle.</p>
+        <section><h3>Listening positions</h3><p id="acoustics"></p><p>Every microphone uses a fixed scale of 2.5 Pa per full-scale sample. The polar diagram assumes symmetry around the bore axis. The hall uses a one-way pressure boundary and approximate wall impedances. No room pressure returns to the whistle.</p>
         <small>Performance SHA-256</small><code id="digest"></code></section>
         <section><h3>What changes in gold?</h3>
         <p id="metal-detail"></p><p>The head includes the mouthpiece, windway, lip and collar. The gold tube includes the six drilled openings. The head shape comes from the same solid used for the display. The standard head uses PVC as a proxy for the plastic.</p></section>
@@ -139,5 +151,26 @@
     <a href="https://www.youtube.com/watch?v=rdJYbOkbetQ" target="_blank" rel="noopener">Hear Mary Bergin’s recording ↗</a>
   </footer>
 </main>
+<dialog id="workshop" aria-labelledby="roll-title">
+  <div class="name"><small>First bar · Near microphone</small><button id="done">Close</button></div>
+  <h2 id="roll-title">One breath, three pulses</h2>
+  <p>Keep the opening G fingering. Lift the left ring finger for a cut, then tap the right index finger for a strike. Can you hear three parts to the note without tonguing it?</p>
+  <div id="strokes" role="group" aria-label="Your fingering">
+    <button data-mode="straight">Hold G</button><button data-mode="lift">Cut</button>
+    <button data-mode="tap">Strike</button><button data-mode="pair">Roll</button>
+  </div>
+  <div class="timing">
+    <label>Cut at <output for="cut"></output><input id="cut" type="range" min="10" max="42" value="27"></label>
+    <label>Strike at <output for="strike"></output><input id="strike" type="range" min="55" max="85" value="64"></label>
+    <label>Hold for <output for="width"></output><input id="width" type="range" min="3" max="16" value="8"></label>
+  </div>
+  <canvas id="comparison" aria-label="Open hole area and sound pressure during the G"></canvas>
+  <div class="audition">
+    <button id="as-played">▶ As played</button><button id="as-edited">▶ Your version</button>
+    <button id="silence">Stop</button>
+  </div>
+  <p id="difference" role="status"></p>
+  <p>Both takes start before the pickup with the same air in the pipe. Only the fingers change. Each ends with the same 32 ms breath release on G.</p>
+</dialog>
 </body>
 </html>

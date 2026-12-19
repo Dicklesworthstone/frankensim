@@ -13,6 +13,8 @@ import {spawnSync} from "node:child_process";
 import {fileURLToPath} from "node:url";
 import {headField} from "../src/tin-whistle/head.mjs";
 import {validatePage} from "../tools/whistle-check.mjs";
+import {jetSheet} from "../src/tin-whistle/model.ts";
+import {crossing} from "../src/tin-whistle/microscope.ts";
 
 const read=f=>readFileSync(new URL(f,import.meta.url));
 const template=read("../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString();
@@ -22,6 +24,39 @@ const voice=(text=card)=>instrument(wasm,observe(text,centre),"breath");
 const sha=b=>createHash("sha256").update(b).digest("hex");
 const {keys,geometry:g}=voice();
 const {notes,controls}=plan(keys,"jig",ratio);
+
+test("cutaway keeps all jet stations, slot depth and the measured edge width on both instruments",()=>{
+  const master=voice(specimen(template,1,true)).geometry;
+  const sheet=jetSheet(master),pos=sheet.mesh.geometry.getAttribute("position");
+  for(const scale of [1,ratio]){
+    const device=voice(specimen(template,scale,true));
+    const {fields}=solve(device,controls.slice(0,32));
+    const row=fields.subarray(31*166),g=device.geometry;
+    sheet.update(row,scale);
+    assert.ok(row[5]>0&&row[165]>0);
+    const near=(a,b)=>assert.ok(Math.abs(a-b)<2e-5,a+" vs "+b);
+    for(let j=0;j<25;j++){
+      const k=j*11,centre=1000*(g[25]-g[26]+row[127+j]);
+      near(pos.getX(k+5)*scale,1000*g[19]*(j/24-.5));
+      near(pos.getZ(k)*scale,-500*g[20]);
+      near(pos.getY(k+5)*scale,centre);
+      const radius=450*g[17]+.08748866*1000*g[19]*j/24;
+      near(pos.getY(k+1)*scale,centre-radius);
+      near(pos.getY(k+9)*scale,centre+radius);
+    }
+    near(500*g[17]*.9+.08748866*1000*g[19],1000*row[165]);
+  }
+});
+
+test("a crossing belongs to the new side even at the first sample of a page",()=>{
+  const below=Float32Array.of(0,0,0,0,0,1,0,-1);
+  const above=Float32Array.of(0,0,0,0,0,1,0,1);
+  const read=i=>i<48000?below:above;
+  assert.equal(crossing(read,0,47999,1,96000),48000);
+  assert.equal(crossing(read,0,48001,-1,96000),48000);
+  assert.equal(crossing(i=>i===48000?undefined:read(i),0,47999,1,96000),-1);
+  assert.equal(crossing(i=>i<48000?below:new Float32Array(8),0,47999,1,48001),-1);
+});
 
 test("scaled card moves flue and fluid together and preserves the pocket floor",()=>{
   const d=voice(specimen(template,1,true)).geometry;
@@ -43,7 +78,15 @@ test("the player anticipates the turn and deliberately changes the second circui
   assert.equal(notes.length,347);assert.equal(controls.length,21591);
   assert.ok(notes.every((n,i)=>n.end>n.start && (!i||n.start>=notes[i-1].end)));
   assert.ok(controls.every(c=>c.mask>=0&&c.mask<64&&Number.isFinite(c.pa)&&c.pa>=0));
-  assert.equal(sha(JSON.stringify(controls)),"e0c490a81fda9b387f38263b670af21d90addbc1d0f1391b29bdee2f2f220a5b");
+  assert.equal(sha(JSON.stringify(controls)),"8fc4fd42965974cb74f23679b7d9883ee13b90f9c8199c3c4636b699ddf77994");
+  assert.ok(controls.every(c=>c.tongue>=0&&c.tongue<=1));
+  const b=notes.find(n=>n.bar===19&&n.beat===0);
+  assert.ok(controls.slice(b.end-10,b.end).some(c=>c.tongue>.95));
+  for(const bar of [26,58]){
+    const repeat=notes.find(n=>n.bar===bar&&n.name==="B6");
+    assert.ok(controls.slice(repeat.end-16,repeat.end).every(c=>c.tongue===0));
+    assert.equal(controls[repeat.end+2].mask,23);
+  }
   const first=notes[2];
   assert.equal(first.start,697);
   assert.deepEqual([...new Set(controls.slice(first.start,first.end).map(c=>c.mask))].slice(0,3),[7,15,3]);
@@ -55,11 +98,12 @@ test("the player anticipates the turn and deliberately changes the second circui
 });
 
 test("repeat names follow actual valve movement, including the five lower strikes",()=>{
-  const {fields}=solve(voice(),controls.slice(0,12100));
-  const summary=new Float32Array(12100*8);
-  for(let i=0;i<12100;i++)summary.set(fields.subarray(166*i+152,166*i+158),8*i+1);
+  const end=notes.find(n=>n.bar===37).start;
+  const {fields}=solve(voice(),controls.slice(0,end));
+  const summary=new Float32Array(end*8);
+  for(let i=0;i<end;i++)summary.set(fields.subarray(166*i+152,166*i+158),8*i+1);
   const strikes=[];
-  for(const n of notes.filter(n=>n.gesture==="cut"&&n.start<12060)){
+  for(const n of notes.filter(n=>n.gesture==="cut"&&n.start<end)){
     const gesture=performedGesture(n,summary);
     const mask=controls[n.start+4].mask;
     assert.equal(gesture,mask<n.mask?"strike":"cut");

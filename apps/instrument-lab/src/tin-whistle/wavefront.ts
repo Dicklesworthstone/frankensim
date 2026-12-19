@@ -48,11 +48,11 @@ function projection(width:number,height:number){
   return {width,height,draw};
 }
 let grid:ReturnType<typeof projection>|undefined;
-export function wavefront(c:CanvasRenderingContext2D,a:Recording,t:number,w:number,h:number,guide:boolean){
+export function wavefront(c:CanvasRenderingContext2D,a:Recording,t:number,w:number,h:number,guide:boolean,waves=true,ear=0){
   if(!(w>0&&h>0))return;
   const scale=Math.min(1,640/w,420/h),width=Math.max(1,Math.round(w*scale)),height=Math.max(1,Math.round(h*scale));
   if(!grid||grid.width!==width||grid.height!==height)grid=projection(width,height);
-  c.drawImage(grid.draw(a,t),0,0,w,h);
+  if(waves)c.drawImage(grid.draw(a,t),0,0,w,h);
   if(!guide)return;
   const r=Math.min(h*.30,w*.35);
   c.lineWidth=1;c.font="11px 'JetBrains Mono', monospace";
@@ -70,7 +70,9 @@ export function wavefront(c:CanvasRenderingContext2D,a:Recording,t:number,w:numb
   c.fillStyle=gold;c.fillText("Enlarged",w/2,h/2+r*.62);
   for(let j=0;j<=16;j++){
     const angle=Math.acos(j/8-1);
-    c.beginPath();c.arc(w/2+Math.cos(angle)*r,h/2-Math.sin(angle)*r,2.7,0,2*Math.PI);
+    const active=ear>=3&&j===2+6*(ear-3);
+    c.fillStyle=active?milk:gold;
+    c.beginPath();c.arc(w/2+Math.cos(angle)*r,h/2-Math.sin(angle)*r,active?6:2.7,0,2*Math.PI);
     c.fill();
   }
 }

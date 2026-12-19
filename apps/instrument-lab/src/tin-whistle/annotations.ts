@@ -2,15 +2,16 @@ import {blue,clamp,gold,milk,mint,muted,rose} from "./observatory.ts";
 import type {Recording} from "./studyArchive.ts";
 import type {Inset} from "./recitalStage.ts";
 import {wavefront} from "./wavefront.ts";
+import type {Overlays} from "./inspector.ts";
 
-export function labels(a:Recording,frame:number,probe:number,enabled:boolean,forces:boolean):Inset{
+export function labels(a:Recording,frame:number,probe:number,enabled:boolean,work:boolean,options:Overlays,index:number,ear:number):Inset{
   const mm=(i:number)=>a.g[i]!*1000;
   return (c,point,w,h,view,row,home)=>{
     if(view==="radiation"&&home){
-      wavefront(c,a,frame,w,h,enabled);
+      wavefront(c,a,frame,w,h,enabled,options.paths,ear);
       return;
     }
-    if(!enabled||!home)return;
+    if(!home)return;
     const compact=w<555;
     const px=compact?10:12;
     c.font=px+"px 'JetBrains Mono', monospace";c.textBaseline="middle";
@@ -24,6 +25,7 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,for
       c.textAlign="center";c.fillStyle=color;c.fillText(s,x,y);
     }
     function call(p:readonly [number,number],x:number,y:number,s:string,color:string){
+      if(!enabled)return;
       const width=c.measureText(s).width+18;
       x=clamp(x,width/2+7,w-width/2-7);
       const edge=clamp(p[0],x-width/2+8,x+width/2-8);
@@ -33,7 +35,39 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,for
       c.beginPath();c.roundRect(x-width/2,y-px*.6-6,width,px*1.2+12,5);c.fill();c.stroke();
       text(s,x,y,color);
     }
+    // In the intact views put the pressure samples under the bore, along
+    // its projected axis. Colour and length show signed pressure. The
+    // radial flow arrows use a separate, fixed scale for all six holes.
+    if((view==="whistle"||view==="holes")&&options.pulse){
+      const p=point(0,0),q=point(mm(8),0);
+      const norm=Math.hypot(q[0]-p[0],q[1]-p[1]);
+      const dx=(p[1]-q[1])/norm,dy=(q[0]-p[0])/norm;
+      const base=mm(10)*norm/mm(8)+(compact?9:15);
+      for(let j=0;j<111;j++){
+        const [u,v]=point(mm(8)*j/110,0);
+        const x=u+dx*base,y=v+dy*base,value=row[j+16]!;
+        const d=clamp(value/1000,-1,1)*(compact?10:20);
+        path(x,y,x+dx*d,y+dy*d,value>0?gold+"bc":blue+"bc",compact?1.35:2.45);
+      }
+    }
+    if((view==="whistle"||view==="holes"||view==="column")&&options.flows){
+      for(let i=0;i<6;i++){
+        const [x,y]=point(mm(28+i*4),mm(10));
+        const f=row[158+i]!*1e6;
+        const length=clamp(Math.abs(f)*.24,0,compact?22:36);
+        if(length<3)continue;
+        const [u,v]=point(mm(28+i*4),mm(10)+1);
+        const norm=Math.hypot(u-x,v-y);
+        if(norm<1e-5)continue;
+        const dx=(u-x)/norm,dy=(v-y)/norm,sign=f>0?1:-1;
+        const tip=sign>0?3+length:3,tx=x+tip*dx,ty=y+tip*dy;
+        const color=f>0?gold:blue;
+        path(x+3*dx,y+3*dy,x+(3+length)*dx,y+(3+length)*dy,color,1.7);
+        for(const wing of [-1,1])path(tx,ty,tx-sign*4*dx+wing*3*dy,ty-sign*4*dy-wing*3*dx,color,1.7);
+      }
+    }
     if(view==="whistle"){
+      if(!enabled)return;
       const tip=point(0,mm(25));
       const pos=point(mm(8)*.29,0);
       call(tip,w*.17,h*(compact?.635:.55),"Jet  "+row[2]!.toFixed(1)+" m/s",gold);
@@ -57,6 +91,7 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,for
       const f=point(mm(8),0);
       call(f,w*.62,h*(compact?.77:.845),"Foot  "+(row[15]!*1e6).toFixed(1)+" mL/s",blue);
     }else if(view==="holes"){
+      if(!enabled)return;
       for(let j=0;j<6;j++){
         const i=5-j,[x,y]=point(mm(28+i*4),mm(10));
         const q=row[158+i]!*1e6,open=row[152+i]!;
@@ -74,7 +109,12 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,for
       const base=h*.74,scale=h/7000;
       const ax=(i:number)=>point(mm(8)*i/110,0)[0];
       path(ax(0),base,ax(110),base,muted+"55");
-      for(const sign of [1,-1]){
+      if(options.mesh)for(let i=0;i<=110;i++){
+        const [x,y]=point(mm(8)*i/110,0);
+        const height=mm(9)*(ax(110)-ax(0))/mm(8);
+        path(x,y-height,x,y+height,i%10?"#fffae736":"#fffae7cc");
+      }
+      if(options.envelope)for(const sign of [1,-1]){
         c.beginPath();c.moveTo(ax(0),base);
         for(let i=0;i<111;i++)
           c.lineTo(ax(i),base+sign*scale*a.rms(k,i));
@@ -97,31 +137,55 @@ export function labels(a:Recording,frame:number,probe:number,enabled:boolean,for
       const width=mm(19),edge=mm(25),jet=edge-mm(26);
       const u=point(-width*.5,jet),v=point(width*.5,edge);
       path(u[0],u[1],v[0],u[1],milk+"70");
-      // Ghosts are six consecutive measured profiles. No time interpolation.
-      if(row[5]!>0)for(let i=6;i>0;i--){
-        const field=a.sample(frame-i);
+      // Keep the spacing uniform even when a cached observer page
+      // overlaps playback at the lower field rate.
+      const fine=row.buffer===a.instant(index)?.buffer;
+      if(options.echoes&&row[5]!>0)for(let i=6;i>0;i--){
+        const field=fine?a.instant(index-i):frame>=i?a.sample(frame-i):undefined;
         if(!field)continue;
         c.beginPath();
         for(let k=0;k<25;k++)c.lineTo(...point(width*(k/24-.5),jet+field[127+k]!*1000));
         c.globalAlpha=(7-i)*.087;c.strokeStyle=mint;c.lineWidth=1.5;c.stroke();
         c.globalAlpha=1;
       }
-      if(forces){
-        const force=row[10]!*1000;
-        const [x,y]=point(0,edge-.3);
-        const length=clamp(force*9,-h*.21,h*.21);
-        const color=force<0?rose:mint;
-        path(x,y,x,y-length,color,3.5);
-        if(Math.abs(length)>6)for(const sign of [-1,1])
-          path(x,y-length,x+6*sign,y-length+Math.sign(length)*7,color,2);
-        call([x,y-length],w*.64,h*.78,"Dipole  "+force.toFixed(2)+" mN",color);
-      }else{
+      if(row[5]!>1e-7){
+        const center=(k:number)=>jet+1000*row[127+k]!;
+        if(options.width){
+          // Linear spreading is the exciter's stated half-width law.
+          // Its two edges here denote a velocity contour, not streamlines.
+          c.beginPath();
+          for(const sign of [1,-1])for(let i=0;i<=24;i++){
+            const k=sign===1?i:24-i;
+            const radius=mm(17)*.45+(1000*row[165]!-mm(17)*.45)*k/24;
+            c.lineTo(...point(width*(k/24-.5),center(k)+sign*radius));
+          }
+          c.closePath();
+          c.strokeStyle="#72e8cda3";c.lineWidth=1;c.stroke();
+        }
+        if(options.nodes)for(let k=0;k<=24;k++)
+          bead(...point(width*(k/24-.5),center(k)),2.2,milk);
+      }
+      if(options.forces||options.net){
+        for(const [col,pos] of [[10,-.14],[14,.14]] as const){
+          if(col===10?!options.forces:!options.net)continue;
+          const force=row[col]!*1000;
+          const [x,y]=point(width*pos,edge-.3);
+          const length=clamp(force*9,-h*.21,h*.21);
+          const color=col===14?blue:force<0?rose:mint;
+          path(x,y,x,y-length,color,2.8);
+          if(Math.abs(length)>6)for(const sign of [-1,1])
+            path(x,y-length,x+5*sign,y-length+Math.sign(length)*6,color,2);
+          if(work)call([x,y-length],w*(col===10?.29:.72),h*.78,
+            (col===10?"Edge ":"Net ")+force.toFixed(2)+" mN",color);
+        }
+      }
+      if(!work){
         call(point(width*.5,jet+1000*row[7]!),w*.47,h*.82,
           "Deflection  "+(row[7]!*1000).toFixed(3)+" mm",gold);
       }
       call(v,w*.78,h*.24,"Labium",mint);
       call(u,w*.19,h*.22,"Windway",milk);
-      if(!compact)call(point(-width,edge-3),w*.17,h*.79,"Pocket",blue);
+      if(!compact&&!work)call(point(-width,edge-3),w*.17,h*.79,"Pocket",blue);
     }
   };
 }

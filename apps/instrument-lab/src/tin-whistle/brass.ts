@@ -32,6 +32,19 @@ export function finish(shell:T.Group,g:Float32Array){
     const curve=new T.CatmullRomCurve3(points,true);
     detail.get(patina)!.push(new T.TubeGeometry(curve,288,scale*.094,8,true));
   }
+  // A continuous woven border. Small alternating offsets change which
+  // strand lies over its neighbour at each crossing.
+  for(const x of [19,42])for(const phase of [0,Math.PI]){
+    const points=Array.from({length:240},(_,k)=>{
+      const angle=k*Math.PI/120,cycle=angle*9+phase;
+      const r=ro+scale*(.08+.062*Math.cos(cycle));
+      return new T.Vector3(collar+scale*(x+1.1*Math.sin(cycle)),
+        r*Math.cos(angle),r*Math.sin(angle));
+    });
+    const curve=new T.CatmullRomCurve3(points,true);
+    detail.get(patina)!.push(new T.TubeGeometry(curve,288,scale*.079,6,true));
+  }
+  for(const x of [21,39.9])stripe(collar+x*scale,ro,.055,patina);
   // Highlight the drilled edge along the actual cylinder intersection.
   for(let i=0;i<6;i++){
     const x=1000*g[28+4*i]!,r=1000*g[29+4*i]!;

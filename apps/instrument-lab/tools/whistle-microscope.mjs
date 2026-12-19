@@ -1,0 +1,36 @@
+// Build an observation-only companion to the pinned instrument with WABT.
+// The published Rust ABI records i%8==0 in slot i/8. Visit the same readout
+// after *every* call to sample(), copying each row before the slot is reused.
+// No changes inside sample(), its inputs, or the audio path. Reject an
+// unfamiliar compiler output rather than guessing at local numbers.
+import {execFileSync} from "node:child_process";
+import {createHash} from "node:crypto";
+
+export function microscope(wasm){
+  if(createHash("sha256").update(wasm).digest("hex")!==
+     "cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf")
+    throw Error("Review telemetry ABI before building the 48 kHz observer");
+  const run=(command,args,input)=>execFileSync(command,args,{input,maxBuffer:16<<20});
+  const wat=run("wasm2wat",["-"],wasm).toString();
+  const start=wat.indexOf("  (func $device_step_block ");
+  const end=wat.indexOf("\n  (func ",start+1);
+  if(start<0||end<0)throw Error("No device step");
+  const lines=wat.slice(start,end).split("\n");
+  function locate(sequence){
+    const matches=lines.flatMap((_,j)=>sequence.every((s,i)=>lines[j+i]?.trim()===s)?[j]:[]);
+    if(matches.length!==1)throw Error("Unrecognised telemetry loop");
+    return matches[0];
+  }
+  const gate=locate(["local.get 53","i32.const 7","i32.and","br_if 0 (;@23;)"]);
+  const last=locate(["local.get 1","f32.demote_f64","f32.store","end","local.get 53","i32.const 1"]);
+  if(last<=gate||!lines.slice(gate,last).some(s=>s.trim()==="local.tee 56"))
+    throw Error("Missing 166-column write");
+  // Local 53 is the frame number, local 56 the base of this probe row.
+  lines[gate+1]="i32.const 0";
+  lines.splice(last+3,0,"local.get 53","local.get 56","call $observe");
+  const insert=wat.indexOf("\n  (func ");
+  if(insert<0||insert>=start)throw Error("Missing module header");
+  const output=wat.slice(0,insert)+'\n  (import "trace" "row" (func $observe (param i32 i32)))'+
+    wat.slice(insert,start)+lines.join("\n")+wat.slice(end);
+  return run("wat2wasm",["-","-o","-"],output);
+}

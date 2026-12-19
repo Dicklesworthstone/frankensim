@@ -94,12 +94,49 @@ function strip(count:number) {
   return {mesh,pos,rgb};
 }
 
+// Longitudinal cut through a Bickley sheet. The model resolves 25
+// centreline stations and assumes the same profile across the slot.
+// The front face spans -b..b, the two returns run to the far wall.
+export function jetSheet(g:Float32Array){
+  const depth=500*g[20]!,height=450*g[17]!,span=1000*g[19]!;
+  const exit=1000*(g[25]!-g[26]!);
+  const bands=11,indices:number[]=[];
+  const geometry=new T.BufferGeometry();
+  const position=new T.BufferAttribute(new Float32Array(25*bands*3),3).setUsage(T.DynamicDrawUsage);
+  const color=new T.BufferAttribute(new Float32Array(position.array.length),3);
+  for(let i=0;i<25;i++)for(let j=0;j<bands;j++){
+    const k=i*bands+j;
+    if(i&&j)indices.push(k-bands-1,k-1,k,k-bands-1,k,k-bands);
+    const u=Math.min(1,Math.abs(j-5)/4);
+    const speed=(j===0||j===10?.6:1)/Math.cosh(u)**2;
+    color.setXYZ(k,.025+.07*speed,.08+.68*speed,.17+.49*speed);
+  }
+  geometry.setIndex(indices);geometry.setAttribute("position",position);geometry.setAttribute("color",color);
+  const mesh=new T.Mesh(geometry,new T.MeshBasicMaterial({side:T.DoubleSide,
+    vertexColors:true,transparent:true,opacity:.54,depthWrite:false}));
+  mesh.frustumCulled=false;
+  function update(row:Float32Array,scale:number){
+    for(let i=0;i<25;i++){
+      const t=i/24,centre=exit+1000*row[127+i]!/scale;
+      const radius=height*(1-t)+t*1000*row[165]!/scale;
+      for(let j=0;j<bands;j++){
+        const offset=Math.max(-1,Math.min(1,(j-5)/4));
+        position.setXYZ(i*bands+j,span*(t-.5),centre+offset*radius,j===0||j===10?-depth:0);
+      }
+    }
+    position.needsUpdate=true;
+    geometry.computeBoundingSphere();
+  }
+  return {mesh,update};
+}
+
 export type View="whistle"|"column"|"edge"|"holes"|"radiation";
 export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
   const mm=(i:number)=>1000*g[i]!;
   const brass=engraved?surface(0xebac4d,.955,.185):surface(0xe8af51,.96,.22);
   brass.vertexColors=true;
-  const polymer=engraved?surface(0x055141,.09,.205):surface(0x07503e,.05,.29);
+  const polymer=new T.MeshPhysicalMaterial({side:T.DoubleSide,color:engraved?0x055141:0x07503e,
+    metalness:engraved?.09:.05,roughness:engraved?.205:.29,clearcoat:engraved?.42:0,clearcoatRoughness:.13});
   polymer.vertexColors=true;
   const shell=new T.Group(), section=new T.Group();
   let offset=0;
@@ -121,12 +158,15 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
       shade.setXYZ(i,level,level,level);
     }
     head.setAttribute("color",shade);
-    group.add(new T.Mesh(head,polymer),new T.Mesh(tube(g,group===section),brass));
+    for(const piece of [new T.Mesh(head,polymer),new T.Mesh(tube(g,group===section),brass)]){
+      piece.castShadow=piece.receiveShadow=engraved;
+      group.add(piece);
+    }
   }
   if(offset!==heads.byteLength) throw Error("Unexpected mesh data");
   const bands=engraved?finish(shell,g):undefined;
-  const bore=strip(111),jet=strip(25);
-  section.add(bore.mesh,jet.mesh);
+  const bore=strip(111),jet=strip(25),sheet=jetSheet(g);
+  section.add(bore.mesh,jet.mesh,sheet.mesh);
   const group=new T.Group();
   group.add(shell,section);
   const ports=Array.from({length:6},(_,i)=>{
@@ -144,11 +184,13 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     bore.pos.setXYZ(2*j,x,-mm(9),.01);
     bore.pos.setXYZ(2*j+1,x,x<mm(27)?mm(25):mm(9),.01);
   }
-  function display(view:View,row:Float32Array,scale=1) {
+  function display(view:View,row:Float32Array,scale=1,width=false) {
     section.visible=view==="column" || view==="edge";
     shell.visible=!section.visible;
     bore.mesh.visible=view==="column";
     jet.mesh.visible=view==="edge" && row[5]!>1e-7;
+    sheet.mesh.visible=jet.mesh.visible&&width;
+    if(sheet.mesh.visible)sheet.update(row,scale);
     for(const [i,cap] of ports.entries()) {
       const coverage=1-row[152+i]!;
       cap.visible=view==="holes" && coverage>1e-5;
@@ -183,6 +225,7 @@ export function model(g:Float32Array,heads:ArrayBuffer,engraved=false) {
     brass.color.setHex(gold?0xffcf52:0xebac4d);
     brass.metalness=gold?.99:.955; brass.roughness=gold?.145:.185;
     polymer.color.setHex(gold?0xffca4a:0x055141);
+    polymer.clearcoat=gold?0:.42;
     polymer.metalness=gold?.975:.09; polymer.roughness=gold?.17:.205;
   }
   return {group,display,material};

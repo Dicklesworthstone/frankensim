@@ -1,4 +1,7 @@
 import "./study.css";
+import {hall} from "./hall.ts";
+import {inspector,overlays} from "./inspector.ts";
+import {workshop} from "./workshop.ts";
 import {stage,type Inset} from "./recitalStage.ts";
 import {labels} from "./annotations.ts";
 import {openTake,loadHead,book,useWorker,performedGesture,type Body,type Recording} from "./studyArchive.ts";
@@ -24,14 +27,28 @@ let teacher:ReturnType<typeof instruction>,score:ReturnType<typeof scoreView>;
 let locate=(fraction:number)=>fraction;
 let lens:Lens="whistle",frame=0,guide=true,loop=false,slow=false,wide=false;
 let time=0,from=0,stamp=0,saved=0,cue=true;
+hall(el("hall") as HTMLCanvasElement);
+let sample=0,microJob="";
+const controls=overlays();
+const jetView=()=>lens==="edge"||lens==="work";
+const inspection=inspector(controls,schedule,i=>scene?.frameAt(i),(index,play)=>{
+  if(!a||loading||bad)return;
+  stop();jump(index/48000);
+  if(play)start();
+},ear=>{receiver.value=String(ear);receiver.dispatchEvent(new Event("change"));},()=>scene?.adjust(0));
 let ctx:AudioContext|undefined,source:ReturnType<typeof listen>|undefined;
+const lab=workshop(()=>ctx??=new AudioContext({sampleRate:48000}));
+btn("shape").onclick=()=>{
+  if(!a?.room||loading||bad)return;
+  pausePlayback();lab.open(a);
+};
 let loading=false,bad=false,waiting="",requestId=0;
 let gold=false,intent=0,scrubTimer=0,resumeDrag=false;
 let loopEnd=0,loopStart=0;
 const side=()=>a?.room?Number(receiver.value):-1;
 const position=()=>{
   if(source)return source.position();
-  if(slow)return from+Math.max(0,performance.now()-stamp)/200000;
+  if(slow)return from+Math.max(0,performance.now()-stamp)/(jetView()?400000:200000);
   return time;
 };
 function stop(){
@@ -42,7 +59,7 @@ function stop(){
   write("play","Play");btn("play").setAttribute("aria-label","Play");toggle("crawl",false);
 }
 function error(reason:unknown){
-  bad=true;intent++;stop();
+  bad=true;intent++;stop();lab.close();
   for(const b of document.querySelectorAll("button,select,input"))b.setAttribute("disabled","");
   btn("retry").hidden=false;btn("retry").disabled=false;
   write("status","Playback stopped. "+(reason instanceof Error?reason.message:String(reason)));
@@ -56,20 +73,34 @@ function schedule(){
   requestId=requestAnimationFrame(()=>{requestId=0;render();});
 }
 const inset:Inset=(...args)=>{
-  if(a&&teacher)labels(a,frame,teacher.probe(),guide,lens==="work")(...args);
+  if(a&&teacher)labels(a,frame,teacher.probe(),guide,lens==="work",controls,sample,side())(...args);
 };
 function render(){
   if(!a||bad)return;
   time=clamp(position(),0,a.duration);
   if(slow&&time>=a.duration)stop();
   const t=cue?.075:time;
-  const exact=clamp(Math.round(t*6000),0,a.n*16-1);
+  const fine=jetView()&&!source;
+  const index=clamp(Math.round(t*48000),0,a.count-1);
+  const exact=fine?Math.floor(index/8):clamp(Math.round(t*6000),0,a.n*16-1);
   const second=Math.floor(exact/6000);
   a.focus(second);
   const span=lens==="spectrum"?4300:110;
   const left=exact%6000<span,right=exact%6000>=6000-span||!!source||slow;
   const key=[a.digest,second,lens,side(),left,right].join(":");
   const available=a.hasPage(second)&&a.hasAudio(second,side())&&(lens!=="space"||a.hasRays(second));
+  const detail=fine&&a.hasDetail(second)?a.instant(index):undefined;
+  const rawKey=a.digest+":"+second;
+  if(fine&&!detail&&microJob!==rawKey){
+    const current=a;
+    microJob=rawKey;
+    void a.microscope(second).then(()=>{
+      if(microJob===rawKey)microJob="";
+      if(a===current)schedule();
+    }).catch(e=>{
+      if(microJob===rawKey){microJob="";if(a===current&&jetView()&&!source)error(e);}
+    });
+  }
   if(waiting!==key||(!available&&!a.inFlight(second,side(),lens==="space"))){
     waiting=key;
     const current=a,ear=side(),space=lens==="space";
@@ -95,18 +126,24 @@ function render(){
   write("gesture",a.id==="sweep"?"fixed":k>=note.end?"rest":performedGesture(note,a.summary));
   write("clock",clock(time>=a.duration?Math.round(a.duration):time)+" / "+clock(Math.round(a.duration)));
   if(!scrubTimer)seek.value=String(Math.round(time*6000));
-  locate=score.draw(t,note,side()>=0);
+  locate=score.draw(t,note,side());
   if(!available){
-    if(slow){from=time=exact/6000;stamp=performance.now()+16;}
+    if(slow){from=time=fine?index/48000:exact/6000;stamp=performance.now()+16;}
     write("precise","Solving field…");
     if(source||slow)schedule();
     return;
   }
   frame=exact;
-  const row=a.sample(frame)!;
-  write("precise",cue?"Preview · 75 ms":(frame/6).toFixed(3)+" ms");
-  teacher.draw(frame,k,capsule(side()));
-  scene?.show(cameraFor(lens),row);
+  const row=detail??a.sample(frame)!;
+  sample=detail?index:8*frame;
+  if(fine&&!detail&&slow){from=time=index/48000;stamp=performance.now()+16;}
+  document.body.dataset.sample=String(sample);
+  document.body.dataset.precision=detail?"48000":"6000";
+  write("precise",fine&&!detail?"Resolving jet…":cue?"Preview · 75 ms":(sample/48).toFixed(3)+" ms");
+  write("resolution",detail?"48 kHz":"6 kHz");
+  teacher.draw(frame,k,capsule(side()),sample,detail,controls.partials);
+  inspection.draw(a,sample,row,side(),teacher.probe(),!!detail);
+  scene?.show(cameraFor(lens),row,controls.width);
   document.body.dataset.frame=String(frame);
   if(source||slow)schedule();
 }
@@ -147,7 +184,10 @@ function jump(t:number){
   schedule();
 }
 function show(next:Lens){
+  if(slow){from=time=position();stamp=performance.now();}
   lens=next;
+  inspection.show(next);
+  write("crawl",jetView()?"▷ 1/400":"▷ 1/200");
   teacher.show(lens);
   for(const b of views){
     if(b.dataset.view==="whistle")b.textContent=a?.id==="sweep"?"Octaves":"Whistle";
@@ -158,7 +198,7 @@ function show(next:Lens){
     whistle:"Two calls, then a jig in 6/8. Listen for the little catch in the first long G.",
     holes:"A filled disc means a hole is shut. Pick a finger below the graph to check its flow.",
     column:"Try Head, then Tube. Gold stiffens the head but the thin gold tube flexes more than brass. Each pair of bars shares a scale.",
-    edge:"Pause and use 1/200 to see a bend travel from the windway to the edge.",
+    edge:"Pause, then choose Next crossing. Step back one sample to see which side of the lip the jet was on.",
     work:"Watch the dipole arrow reverse. The sign of work also depends on the direction of the flow.",
     space:"Use 1/200 to follow a pulse. The whistle inside the ring is enlarged to show its orientation.",
     spectrum:"Trace a gold ridge with the pointer. Compare its frequency on the D and the shorter E♭.",
@@ -173,9 +213,10 @@ function barJump(i:number){
 }
 function step(direction:number){
   if(!a||loading||bad)return;
-  const start=cue?frame:Math.min(a.n*16-1,Math.round(position()*6000));
+  const rate=jetView()?48000:6000;
+  const start=Math.min(a.duration*rate-1,Math.round((cue?.075:position())*rate));
   stop();unloop();cue=false;
-  time=clamp(start+direction,0,a.n*16-1)/6000;schedule();
+  time=clamp(start+direction,0,a.duration*rate-1)/rate;schedule();
 }
 function hint(s:string){write("hint",s);}
 function describe(r:Recording){
@@ -185,7 +226,7 @@ function describe(r:Recording){
     mm(19).toFixed(2)+" mm. The exit height is "+mm(17).toFixed(2)+" mm.");
   write("digest",r.digest);
   write("acoustics",r.room?"The stereo pair spans 17 cm on the player’s side, centred 50 cm from the window. Each ear receives a direct field and "+
-    r.room.images.toLocaleString("en-US")+" image paths in a 7.2 × 10.8 × 4.5 m hall. Perforated panels cover 68% of each side wall. Switch to free air for a single microphone at the midpoint.":"The breath study uses the near microphone alone.");
+    r.room.images.toLocaleString("en-US")+" image paths in a 7.2 × 10.8 × 4.5 m hall. The near mic is at the midpoint in free air. Three more mics lie one metre from the window, at broadside and 48.6° toward each end.":"The breath study uses the near microphone alone.");
 }
 // Keep the last pair hot for immediate A/B comparisons. Shared head
 // geometry and the WebAssembly module are loaded just once per size.
@@ -204,7 +245,7 @@ function record(m:ReturnType<typeof book>){
   return value;
 }
 async function prepare(r:Recording,i:number,ear:number,space:boolean){
-  await Promise.all([r.page(i),ear>=0?r.stereo(i):null,space?r.radiation(i):null]);
+  await Promise.all([r.page(i),ear>=0?r.receiver(i,ear):null,space?r.radiation(i):null]);
 }
 function metalInfo(r:Recording){
   const w=r.source.wall;
@@ -290,7 +331,7 @@ async function choose(id:Body,aurum=gold){
     write("sweep",sweep?"Return to the jig":"One breath, two octaves ↗");
     for(const b of document.querySelectorAll("button,select,input"))b.removeAttribute("disabled");
     for(const b of [driver,receiver,bar,btn("before"),btn("after"),...views.filter(v=>v.dataset.view==="space")])b.disabled=sweep;
-    for(const id of ["turn","height","call"])el(id).hidden=sweep;
+    for(const id of ["turn","height","call","shape"])el(id).hidden=sweep;
     if(sweep){
       receiver.value="-1";driver.value="concert";
       hint("Try Rising and Falling. The pressure is almost identical. Count the bulges in blue, then press Play.");
@@ -386,12 +427,13 @@ btn("height").onclick=()=>{
 btn("guide").onclick=()=>{guide=!guide;toggle("guide",guide);schedule();};
 btn("plus").onclick=()=>scene?.adjust(1.22);
 btn("minus").onclick=()=>scene?.adjust(1/1.22);
-btn("reset").onclick=()=>scene?.adjust(0);
+btn("reset").onclick=()=>inspection.fly(0);
 btn("expand").onclick=()=>{
   wide=!wide;document.body.classList.toggle("wide",wide);toggle("expand",wide);
   write("expand",wide?"Restore":"Expand");schedule();
 };
 window.addEventListener("keydown",e=>{
+  if(lab.active())return;
   if(e.metaKey||e.altKey||e.ctrlKey||bad||(e.repeat&&e.code==="Space"))return;
   if(e.code==="Space"&&!(e.target as HTMLElement)?.matches("button,select,input,summary,a")){
     e.preventDefault();play();
@@ -399,6 +441,7 @@ window.addEventListener("keydown",e=>{
   if(e.key==="."||e.key===",")step(e.key==="."?1:-1);
 });
 function pausePlayback(){
+  lab.close();
   intent++;resumeDrag=false;stop();
   if(loading)btn("play").disabled=true;
   schedule();
