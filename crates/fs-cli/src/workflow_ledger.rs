@@ -194,12 +194,12 @@ impl WorkflowKind {
 
     fn stages_json(self) -> Cow<'static, str> {
         match self {
-            Self::CoolingCht => Cow::Borrowed(
-                "[\"cooling-cht-admit\",\"cooling-cht-solve\",\"cooling-cht-package\"]",
-            ),
-            Self::KitchenRun => Cow::Borrowed(
-                "[\"kitchen-run-admit\",\"kitchen-run-screen\",\"kitchen-run-package\"]",
-            ),
+            Self::CoolingCht => {
+                Cow::Borrowed("[\"cooling-cht-admit\",\"cooling-cht-solve\",\"cooling-cht-package\"]")
+            }
+            Self::KitchenRun => {
+                Cow::Borrowed("[\"kitchen-run-admit\",\"kitchen-run-screen\",\"kitchen-run-package\"]")
+            }
             Self::PhysicsVerb(verb) => Cow::Owned(format!(
                 "[\"{verb}-admit\",\"{verb}-solve\",\"{verb}-package\"]"
             )),
@@ -257,12 +257,7 @@ pub(crate) struct WorkflowLedgerError {
 }
 
 impl WorkflowLedgerError {
-    fn new(
-        exit_code: u8,
-        code: &'static str,
-        message: impl Into<String>,
-        fix: &'static str,
-    ) -> Self {
+    fn new(exit_code: u8, code: &'static str, message: impl Into<String>, fix: &'static str) -> Self {
         Self {
             exit_code,
             code,
@@ -380,10 +375,7 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
             (item.kind, h, item.bytes)
         })
         .collect();
-    extra_entries.sort_by(|a, b| {
-        a.0.cmp(b.0)
-            .then_with(|| a.1.as_bytes().cmp(b.1.as_bytes()))
-    });
+    extra_entries.sort_by(|a, b| a.0.cmp(b.0).then_with(|| a.1.as_bytes().cmp(b.1.as_bytes())));
     let mut seen_extra: BTreeSet<(&'static str, [u8; 32])> = BTreeSet::new();
     extra_entries.retain(|(k, h, _)| seen_extra.insert((*k, *h.as_bytes())));
     let extra_hashes: Vec<(&str, ContentHash)> =
@@ -440,10 +432,7 @@ pub(crate) fn seal_run(req: SealRequest<'_>) -> Result<SealedWorkflowRun, Workfl
             WorkflowLedgerError::new(
                 exit::INPUT,
                 "cli-workflow-ledger-dir",
-                format!(
-                    "cannot create ledger directory `{}`: {error}",
-                    parent.display()
-                ),
+                format!("cannot create ledger directory `{}`: {error}", parent.display()),
                 "check ledger directory permissions",
             )
         })?;
@@ -576,10 +565,7 @@ fn read_kind(
             WorkflowLedgerError::new(
                 exit::REFUSED,
                 "cli-workflow-artifact-missing",
-                format!(
-                    "missing bytes for `{expected_kind}` artifact {}",
-                    hash.to_hex()
-                ),
+                format!("missing bytes for `{expected_kind}` artifact {}", hash.to_hex()),
                 "regenerate the run in this ledger",
             )
         })
@@ -668,29 +654,28 @@ fn load_workflow_run(
         ));
     }
 
-    let load_linked =
-        |key: &str, expected_kind: &str, role: EdgeRole| -> Result<Vec<u8>, WorkflowLedgerError> {
-            let h = receipt
-                .str_field(key)
-                .and_then(ContentHash::from_hex)
-                .ok_or_else(|| {
-                    WorkflowLedgerError::new(
-                        exit::REFUSED,
-                        "cli-workflow-receipt",
-                        format!("workflow receipt missing `{key}` hash"),
-                        "regenerate the run",
-                    )
-                })?;
-            if !ledger.edge_exists(producer, &h, role)? {
-                return Err(WorkflowLedgerError::new(
+    let load_linked = |key: &str, expected_kind: &str, role: EdgeRole| -> Result<Vec<u8>, WorkflowLedgerError> {
+        let h = receipt
+            .str_field(key)
+            .and_then(ContentHash::from_hex)
+            .ok_or_else(|| {
+                WorkflowLedgerError::new(
                     exit::REFUSED,
-                    "cli-workflow-receipt-binding",
-                    format!("workflow receipt `{key}` lacks ledger lineage edge"),
+                    "cli-workflow-receipt",
+                    format!("workflow receipt missing `{key}` hash"),
                     "regenerate the run",
-                ));
-            }
-            read_kind(ledger, h, expected_kind)
-        };
+                )
+            })?;
+        if !ledger.edge_exists(producer, &h, role)? {
+            return Err(WorkflowLedgerError::new(
+                exit::REFUSED,
+                "cli-workflow-receipt-binding",
+                format!("workflow receipt `{key}` lacks ledger lineage edge"),
+                "regenerate the run",
+            ));
+        }
+        read_kind(ledger, h, expected_kind)
+    };
     let _source = load_linked("source", kind.source_kind(), EdgeRole::In)?;
     if let Some(extras) = receipt.get("extra_inputs").and_then(JsonValue::as_array) {
         for item in extras {
@@ -742,9 +727,7 @@ fn load_workflow_run(
     })
 }
 
-fn open_existing_ledger(
-    ledger_path: Option<&Path>,
-) -> Result<(Ledger, PathBuf), WorkflowLedgerError> {
+fn open_existing_ledger(ledger_path: Option<&Path>) -> Result<(Ledger, PathBuf), WorkflowLedgerError> {
     let path = ledger_path.filter(|p| p.is_file()).ok_or_else(|| {
         WorkflowLedgerError::new(
             exit::INPUT,
@@ -1024,7 +1007,8 @@ impl MerkleDagRunIdentity {
             "org.frankensim.fs-cli.binary-build.v1",
             concat!(env!("CARGO_PKG_NAME"), "@", env!("CARGO_PKG_VERSION")).as_bytes(),
         );
-        let constellation_snapshot_hash = hash_bytes(include_bytes!("../../../constellation.lock"));
+        let constellation_snapshot_hash =
+            hash_bytes(include_bytes!("../../../constellation.lock"));
         let mut buf = Vec::with_capacity(6 * 32);
         buf.extend_from_slice(canonical_input_hash.as_bytes());
         buf.extend_from_slice(card_pack_merkle_root.as_bytes());
@@ -1314,7 +1298,9 @@ impl LedgeredSolveDriver<UnverifiedInput> {
     ) -> Result<LedgeredSolveDriver<AdmittedInput>, CommandOutput> {
         let extra_inputs = collect_operand_file_inputs(&self.forwarded_args);
         let input_hash = hash_bytes(&self.invocation_bytes);
-        let seed_bytes: [u8; 8] = input_hash.as_bytes()[0..8].try_into().unwrap_or([0u8; 8]);
+        let seed_bytes: [u8; 8] = input_hash.as_bytes()[0..8]
+            .try_into()
+            .unwrap_or([0u8; 8]);
         let seed = u64::from_le_bytes(seed_bytes);
         let gate = CancelGate::new_clock_free();
         let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
@@ -1428,8 +1414,7 @@ impl LedgeredSolveDriver<AdmittedInput> {
         for extra in &self.extra_inputs {
             pack_buf.extend_from_slice(hash_bytes(&extra.bytes).as_bytes());
         }
-        let card_pack_merkle_root =
-            hash_domain("org.frankensim.fs-cli.card-pack-root.v1", &pack_buf);
+        let card_pack_merkle_root = hash_domain("org.frankensim.fs-cli.card-pack-root.v1", &pack_buf);
         let config_json = format!(
             "{{\"verb\":{},\"mode\":{},\"authority\":{}}}",
             quote(self.verb),
@@ -1448,8 +1433,10 @@ impl LedgeredSolveDriver<AdmittedInput> {
             witness_root,
         );
 
-        let authority_label =
-            color_rank_label(meet_color_rank(self.authority_rank, ColorRank::Estimated));
+        let authority_label = color_rank_label(meet_color_rank(
+            self.authority_rank,
+            ColorRank::Estimated,
+        ));
         let claim_hex = &merkle_id.digest.to_hex()[..16];
         let claim_id = format!("claim:{}:{claim_hex}", self.verb);
         let policy_id = format!("policy:fs-cli-m5-v1:{authority_label}");
@@ -1543,10 +1530,7 @@ impl LedgeredSolveDriver<LedgerCommitted> {
                 WorkflowLedgerError::new(
                     exit::REFUSED,
                     "cli-witness-package-read",
-                    format!(
-                        "cannot read sealed package `{}`: {error}",
-                        sealed.package_path.display()
-                    ),
+                    format!("cannot read sealed package `{}`: {error}", sealed.package_path.display()),
                     "check filesystem permissions next to the ledger",
                 ),
             )
@@ -1757,26 +1741,13 @@ mod typestate_driver_tests {
         assert!(run_id.starts_with("verb-moist-air-"));
         assert!(is_workflow_run_id(run_id));
         let graph = ledger_obj.get("artifact_graph").expect("artifact_graph");
-        assert!(
-            graph
-                .str_field("claim_id")
-                .unwrap()
-                .starts_with("claim:moist-air:")
-        );
-        assert!(
-            graph
-                .str_field("evidence_id")
-                .unwrap()
-                .starts_with("evidence:")
-        );
+        assert!(graph.str_field("claim_id").unwrap().starts_with("claim:moist-air:"));
+        assert!(graph.str_field("evidence_id").unwrap().starts_with("evidence:"));
         assert_eq!(
             graph.str_field("policy_id").unwrap(),
             "policy:fs-cli-m5-v1:Estimated"
         );
-        assert_eq!(
-            graph.str_field("trace_id").unwrap(),
-            format!("trace:{run_id}")
-        );
+        assert_eq!(graph.str_field("trace_id").unwrap(), format!("trace:{run_id}"));
 
         // 3. Export package & report back from ledger via standard CLI export seams!
         let pkg_export = export_package("package", run_id, Some(&ledger_path), OutputMode::Json)
@@ -1807,10 +1778,7 @@ mod typestate_driver_tests {
                 stderr: String::new(),
             },
         );
-        assert_eq!(
-            plain_out.stdout,
-            "{\"status\":\"ok\",\"wet_bulb_k\":292.41}\n"
-        );
+        assert_eq!(plain_out.stdout, "{\"status\":\"ok\",\"wet_bulb_k\":292.41}\n");
     }
 
     #[test]
