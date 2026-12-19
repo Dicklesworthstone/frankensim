@@ -130,14 +130,17 @@ function lacquer(side: boolean, metal: boolean) {
     c.restore();
   }
   if (!side) {
-    dot(438, 370, 99, "#efba60");
-    for (let j = 0; j < 16; j++) {
-      c.strokeStyle = "#f7c66775";
-      c.lineWidth = 0.8;
-      c.beginPath();
-      c.arc(438, 370, 103 + j * 3, 0, Math.PI * 2);
-      c.stroke();
-    }
+    const halo = c.createRadialGradient(438, 370, 98, 438, 370, 169);
+    halo.addColorStop(0, "#ffc55d68");
+    halo.addColorStop(1, "#f7c66700");
+    c.fillStyle = halo;
+    c.fillRect(268, 200, 340, 340);
+    dot(438, 370, 99, "#ffcc73");
+    c.strokeStyle = "#ffdd8dba";
+    c.lineWidth = 3;
+    c.beginPath();
+    c.arc(438, 370, 109, 0, Math.PI * 2);
+    c.stroke();
     for (let j = 0; j < 13; j++) {
       c.save();
       c.translate(430 + roll() * 380, 250 + roll() * 240);
@@ -194,7 +197,7 @@ function lacquer(side: boolean, metal: boolean) {
   c.lineWidth = 4;
   for (const i of [12, 23]) c.strokeRect(i, i, 2048 - 2 * i, h - 2 * i);
   for (let i = 0; i < 40000; i++) {
-    c.fillStyle = roll() > 0.5 ? "#f5d99920" : "#341c1824";
+    c.fillStyle = roll() > 0.5 ? "#f5d9990f" : "#341c1816";
     c.fillRect(2048 * roll(), h * roll(), 1 + roll() * 4, roll() * 2);
   }
   let chased: ImageData | undefined;
@@ -211,24 +214,65 @@ function lacquer(side: boolean, metal: boolean) {
     }
     chased = plate;
   }
-  return new T.MeshStandardMaterial({
-    map: finishPainting(c, 8, chased),
-    metalness: metal ? 0.74 : side ? 0.34 : 0.17,
-    roughness: metal ? 0.27 : side ? 0.24 : 0.33,
-    side: T.DoubleSide,
+  // Pack the leaf and pigment response into a single linear texture.
+  // Average before extracting the mask so individual brush flecks
+  // cannot flash independently at grazing angles.
+  const mask = canvas(1024, h / 2);
+  mask.imageSmoothingQuality = "high";
+  mask.drawImage(c.canvas, 0, 0, 1024, h / 2);
+  const pixels = mask.getImageData(0, 0, 1024, h / 2),
+    p = pixels.data;
+  for (let i = 0; i < p.length; i += 4) {
+    const leaf = T.MathUtils.smoothstep(p[i + 1]!, 78, 179);
+    p[i] = 255 * leaf;
+    p[i + 1] = 255 * (side ? 0.5 - 0.14 * leaf : 0.72 - 0.06 * leaf);
+    p[i + 2] = 255 * (metal ? 0.69 + 0.17 * leaf : 0.05 + (side ? 0.55 : 0.32) * leaf);
+  }
+  const relief = finishPainting(mask, 16, pixels);
+  relief.colorSpace = T.NoColorSpace;
+  // Shallow, raised leaf on wood and incised lines on the alloy.
+  // Pair tangent normals and roughness on the same grid for
+  // FrankenThreeD's variance-aware (Toksvig) mip conditioning.
+  const { width, height } = pixels;
+  const normals = mask.createImageData(width, height);
+  const strength = ((metal ? -1 : 1) * (side ? 0.38 : 0.19)) / 255;
+  for (let y = 0; y < height; y++)
+    for (let x = 0; x < width; x++) {
+      const i = 4 * (x + width * y);
+      const dx = x === 0 || x === width - 1 ? 0 : (p[i - 4]! - p[i + 4]!) * strength;
+      // Painting coordinates point down, texture V points up.
+      const dy = y === 0 || y === height - 1 ? 0 : (p[i + 4 * width]! - p[i - 4 * width]!) * strength;
+      const scale = 127.5 / Math.sqrt(1 + dx * dx + dy * dy);
+      normals.data[i] = 127.5 + dx * scale;
+      normals.data[i + 1] = 127.5 + dy * scale;
+      normals.data[i + 2] = 127.5 + scale;
+      normals.data[i + 3] = 255;
+    }
+  const normalMap = finishPainting(mask, 16, normals);
+  normalMap.colorSpace = T.NoColorSpace;
+  const map = finishPainting(c, 16, chased);
+  if (side) map.wrapS = relief.wrapS = normalMap.wrapS = T.RepeatWrapping;
+  return new T.MeshPhysicalMaterial({
+    map,
+    normalMap,
+    roughnessMap: relief,
+    metalnessMap: relief,
+    metalness: 1,
+    roughness: 1,
+    specularIntensity: metal ? 0.8 : 0.32,
+    clearcoat: metal ? 0.12 : 0.2,
+    clearcoatRoughness: side ? 0.27 : 0.39,
   });
 }
 
-// Sweep one continuous moulding. At each station the two adjacent faces
-// end in exactly the same mitre plane, including at the spine and tail.
 // Offsets are measured normal to each segment, not along its bisector.
-export function moulding(path: T.Vector2[], profile: [number, number][], closed = false) {
+function mitresOf(path: T.Vector2[], closed: boolean) {
   const n = path.length;
   const direction = (i: number) => {
     const d = path[(i + 1) % n]!.clone().sub(path[i]!).normalize();
     return new T.Vector2(-d.y, d.x);
   };
-  const mitres = path.map((_, i) => {
+  return path.map((_, i) => {
     if (!closed && i === 0) return direction(0);
     if (!closed && i === n - 1) return direction(n - 2);
     const a = direction((i + n - 1) % n),
@@ -236,33 +280,55 @@ export function moulding(path: T.Vector2[], profile: [number, number][], closed 
     const bisector = a.add(b);
     return bisector.divideScalar(bisector.dot(b));
   });
+}
+
+// Sweep one continuous moulding. At each station the two adjacent faces
+// end in exactly the same mitre plane, including at the spine and tail.
+export function moulding(path: T.Vector2[], profile: [number, number][], closed = false) {
+  const n = path.length,
+    mitres = mitresOf(path, closed);
   const vertices: number[] = [],
+    normals: number[] = [],
     uv: number[] = [];
-  const vertex = (i: number, k: number, distance: number) => {
+  const vertex = (i: number, k: number, distance: number, normal: T.Vector3) => {
     const [r, y] = profile[k]!,
       a = path[i]!,
       m = mitres[i]!;
     vertices.push(a.x + m.x * r, y, -a.y - m.y * r);
+    normals.push(normal.x, normal.y, normal.z);
     uv.push(distance / 0.982, 1 - k / (profile.length - 1));
   };
   let s = 0;
   for (let i = 0; i < (closed ? n : n - 1); i++) {
     const j = (i + 1) % n,
       end = s + path[i]!.distanceTo(path[j]!);
+    // Follow the bend between stations without rounding off the tail,
+    // the cheek corners, or any crease in the moulding profile.
+    const axis = path[j]!.clone().sub(path[i]!).normalize();
+    const outward = new T.Vector2(-axis.y, axis.x);
+    const at = (index: number) =>
+      mitres[index]!.lengthSq() < 1.02 ? mitres[index]!.clone().normalize() : outward;
+    const start = at(i),
+      finish = at(j);
     for (let k = 1; k < profile.length; k++) {
-      vertex(i, k - 1, s);
-      vertex(j, k - 1, end);
-      vertex(i, k, s);
-      vertex(i, k, s);
-      vertex(j, k - 1, end);
-      vertex(j, k, end);
+      const dr = profile[k]![0] - profile[k - 1]![0],
+        dy = profile[k]![1] - profile[k - 1]![1];
+      const face = (m: T.Vector2) => v(-dy * m.x, dr, dy * m.y).normalize();
+      const a = face(start),
+        b = face(finish);
+      vertex(i, k - 1, s, a);
+      vertex(j, k - 1, end, b);
+      vertex(i, k, s, a);
+      vertex(i, k, s, a);
+      vertex(j, k - 1, end, b);
+      vertex(j, k, end, b);
     }
     s = end;
   }
   const g = new T.BufferGeometry();
   g.setAttribute("position", new T.Float32BufferAttribute(vertices, 3));
   g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
-  g.computeVertexNormals();
+  g.setAttribute("normal", new T.Float32BufferAttribute(normals, 3));
   return g;
 }
 
@@ -393,7 +459,6 @@ export function decoration(
     [0.009, -0.101],
   ]);
   const finish = lacquer(true, metal);
-  finish.map!.wrapS = T.RepeatWrapping;
   add(fascia, finish, 0, 0, 0);
   trim(goldLeaf, [0.009, -0.101], [0.012, -0.103], [0.012, -0.105], [0.009, -0.106]);
   trim(caseWood, [0.009, -0.106], [0.009, -0.113], [0.016, -0.12]);
@@ -417,17 +482,27 @@ export function decoration(
   lid.rotation.z = card.lid_rad ?? 1.015;
   lid.position.y = card.hinge_m ?? 0.069;
   const length = side[1]!.y - side[0]!.y;
-  const panelShape = new T.Shape(side);
-  const shell = new T.Mesh(
-    new T.ExtrudeGeometry(panelShape, { depth: 0.014, bevelEnabled: false }).rotateX(-Math.PI / 2),
-    black,
-  );
+  // Both faces terminate at the very same mitres as the rolled edge.
+  // The painting is the underside, with no hidden cap behind it.
+  const joins = mitresOf(side, true);
+  const skin = (offset: number) =>
+    new T.ShapeGeometry(
+      new T.Shape(side.map((p, i) => p.clone().addScaledVector(joins[i]!, offset))),
+    ).rotateX(-Math.PI / 2);
+  const shell = new T.Mesh(skin(-0.008).translate(0, 0.014, 0), black);
   shell.castShadow = true;
-  const art = new T.ShapeGeometry(panelShape),
+  const art = skin(-0.014).translate(0, -0.001, 0),
+    triangles = art.getIndex()!,
     tex = art.getAttribute("uv");
+  for (let i = 0; i < triangles.count; i += 3) {
+    const first = triangles.getX(i);
+    triangles.setX(i, triangles.getX(i + 2));
+    triangles.setX(i + 2, first);
+  }
+  art.computeVertexNormals();
   for (let i = 0; i < tex.count; i++) tex.setXY(i, (tex.getY(i) - side[0]!.y) / length, tex.getX(i) / width);
-  const painting = new T.Mesh(art.rotateX(-Math.PI / 2), lacquer(false, metal));
-  painting.position.y = -0.001;
+  const painting = new T.Mesh(art, lacquer(false, metal));
+  painting.castShadow = true;
   lid.add(shell, painting);
   lid.add(
     new T.Mesh(
@@ -506,10 +581,10 @@ export function platform(root: T.Scene, width: number) {
   };
   for (let i = 0; i < 48; i++) {
     c.rotate(Math.PI / 24);
-    c.fillStyle = i % 2 ? "#a76c412a" : "#c4815309";
+    c.fillStyle = i % 2 ? "#a76c4120" : "#c4815309";
     c.beginPath();
-    c.moveTo(0, 0);
-    c.arc(0, 0, 426, 0, Math.PI / 24);
+    c.arc(0, 0, 383, 0, Math.PI / 24);
+    c.arc(0, 0, 289, Math.PI / 24, 0, true);
     c.fill();
   }
   ring(406, 33, "#261810");
@@ -547,6 +622,7 @@ export function platform(root: T.Scene, width: number) {
     c.fillRect(-1, -1, 2, 2);
     c.restore();
   }
+  dark(0.35, -0.51, 0.85, 1.35, 0.68);
   dark(0.4, -0.18, 0.73, 1.1, 0.74);
   dark(0.13, -0.88, 0.41, 0.81, 0.62);
   for (const [x, z] of [
@@ -628,7 +704,12 @@ export function platform(root: T.Scene, width: number) {
   root.add(stage);
   const floor = new T.Mesh(
     new T.PlaneGeometry(6, 6),
-    new T.MeshBasicMaterial({ map: finishPainting(c, 8), color: 0xb5a19c }),
+    new T.MeshPhysicalMaterial({
+      map: finishPainting(c, 16),
+      color: 0xb5a19c,
+      roughness: 0.76,
+      specularIntensity: 0.12,
+    }),
   );
   floor.rotation.x = -Math.PI / 2;
   floor.position.set(0.43, floorY, -0.51);

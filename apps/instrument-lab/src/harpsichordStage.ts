@@ -2,7 +2,7 @@ import * as T from "three";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { RoundedBoxGeometry } from "three/addons/geometries/RoundedBoxGeometry.js";
 
-import { canvas, decoration, platform, finishPainting, moulding, floorY } from "./harpsichordMarquetry";
+import { canvas, decoration, platform, finishPainting, moulding } from "./harpsichordMarquetry";
 export type View =
   | "case"
   | "keys"
@@ -202,7 +202,7 @@ function grain(cedar: boolean, side: T.Vector2[], wires: Wire[]) {
   c.fillRect(0, 0, 1024, 2048);
   for (let i = 0; i < 2200; i++) {
     const x = rnd() * 1024;
-    c.strokeStyle = rnd() < 0.5 ? "#42160018" : "#ffefbc26";
+    c.strokeStyle = rnd() < 0.5 ? "#42160012" : "#ffefbc1c";
     c.lineWidth = rnd() * 1.4;
     c.beginPath();
     c.moveTo(x, 0);
@@ -304,7 +304,7 @@ function grain(cedar: boolean, side: T.Vector2[], wires: Wire[]) {
     c.fillRect(w.x - 0.012, w.pluck - 0.012, 0.024, 0.024);
   }
   c.restore();
-  return finishPainting(c, 8);
+  return finishPainting(c, 16);
 }
 
 // Guilloché around the piercing. Register both the drawing and the
@@ -348,7 +348,7 @@ function engravedBoard(width: number, length: number, ordinate: number) {
     c.closePath();
     c.stroke();
   }
-  return new T.MeshStandardMaterial({ map: finishPainting(c, 8), metalness: 0.77, roughness: 0.31 });
+  return new T.MeshStandardMaterial({ map: finishPainting(c, 16), metalness: 0.77, roughness: 0.31 });
 }
 
 // Radiance of high windows in the polished case and metal work.
@@ -362,8 +362,8 @@ function studio() {
         b = (j / h - 0.5) * Math.PI;
       const window = (centre: number, width: number) => {
         const u = (a - centre) / width;
-        if (Math.abs(u) > 1 || Math.abs(b - 0.33) > 0.83 || Math.abs(b - 0.23) < 0.02) return 0;
-        return Math.abs(Math.sin(2 * Math.PI * u)) < 0.14 ? 0 : 1 + 0.74 * b;
+        const d = Math.max(Math.abs(u), Math.abs(b - 0.33) / 0.83);
+        return (1 - T.MathUtils.smoothstep(d, 0.6, 1.1)) * (1 + 0.74 * b);
       };
       const warm = 6 * window(-2.3, 0.51) + 2.4 * window(1.6, 0.31) + 0.28 * Math.max(0, -Math.sin(b));
       const cool = 4.9 * window(0.22, 0.67) + 3 * window(-0.69, 0.11);
@@ -527,6 +527,143 @@ function section(scene: T.Scene, layout: Layout, nx: number, ny: number, colour:
   };
 }
 
+// At the bench the treble wires are a fraction of a display pixel wide.
+// Integrate the projected cylinder across a pixel. The two linear shoulders
+// and the plateau have area 2r even when the wire is narrower than a pixel.
+// Curvature and depth come from the front semicircle. Only the filter support
+// reaches past the physical radius. No second mesh for a sounding wire.
+function stringBank(root: T.Group, wires: Wire[], height: number, metal: boolean) {
+  const sections = 7,
+    spans = 3,
+    count = wires.length * spans * 2 * sections;
+  const geometry = new T.BufferGeometry();
+  const stream = (name: string, size: number) => {
+    const a = new T.BufferAttribute(new Float32Array(count * size), size).setUsage(T.DynamicDrawUsage);
+    geometry.setAttribute(name, a);
+    return a;
+  };
+  const position = stream("position", 3),
+    normal = stream("normal", 3),
+    colour = stream("color", 4);
+  const uv = new T.BufferAttribute(new Float32Array(count * 2), 2);
+  const faces: number[] = [];
+  const emission = new Uint8Array(wires.length * 8);
+  const glow = new T.DataTexture(emission, 2, wires.length);
+  glow.needsUpdate = true;
+  const material = new T.MeshStandardMaterial({
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+    roughness: 0.43,
+    metalness: 0.55,
+    emissive: 0xffffff,
+    emissiveIntensity: 15,
+    emissiveMap: glow,
+  });
+  const bank = wires.map((w, i) => {
+    const y = height + w.diameter / 2;
+    const points = [
+      v(w.x, 0.009, pinAt(i)),
+      v(w.x, y, 0),
+      v(w.x, y, -w.length),
+      v(w.x, 0.006, -w.length - 0.072),
+    ];
+    const ink = new T.Color(w.key >= 60 ? 0xff9e33 : 0x1bdbc0);
+    emission[i * 8 + 3] = emission[i * 8 + 7] = 255;
+    for (let j = 0; j < spans; j++) {
+      const base = (i * spans + j) * sections * 2;
+      // Nearest sampling: the active span and both silent tails share a row.
+      for (let k = 0; k < 2 * sections; k++)
+        uv.setXY(base + k, j === 1 ? 0.75 : 0.25, (i + 0.5) / wires.length);
+      for (let k = base; k < base + sections - 1; k++) {
+        const next = k + sections;
+        faces.push(k, k + 1, next, next, k + 1, next + 1);
+      }
+    }
+    return {
+      points,
+      ink,
+      last: 0,
+      radius: w.diameter / 2,
+      tone: new T.Color(metal || w.brass ? 0x915821 : 0x60717c),
+    };
+  });
+  geometry.setAttribute("uv", uv);
+  geometry.setIndex(faces);
+  const mesh = new T.Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  mesh.visible = false;
+  root.add(mesh);
+  const axis = v(0, 0, 0),
+    across = axis.clone(),
+    front = axis.clone(),
+    eye = axis.clone();
+  let revision = -1;
+  return (
+    camera: T.PerspectiveCamera,
+    pixels: number,
+    rev: number,
+    hidden: boolean,
+    levels: Uint8Array,
+    start: number,
+  ) => {
+    mesh.visible = !hidden;
+    if (hidden) return;
+    const footprint = Math.tan(T.MathUtils.degToRad(camera.fov / 2)) / pixels;
+    let index = 0,
+      changed = false;
+    for (let i = 0; i < bank.length; i++) {
+      const wire = bank[i]!;
+      const { points, ink, radius, tone } = wire;
+      const intensity = start < 0 ? 0 : levels[start + bank.length + i]!;
+      if (wire.last !== intensity) {
+        wire.last = intensity;
+        emission[8 * i + 4] = Math.round(ink.r * intensity);
+        emission[8 * i + 5] = Math.round(ink.g * intensity);
+        emission[8 * i + 6] = Math.round(ink.b * intensity);
+        changed = true;
+      }
+      if (rev === revision) continue;
+      for (let j = 0; j < spans; j++) {
+        const a = points[j]!,
+          b = points[j + 1]!;
+        axis.subVectors(b, a).normalize();
+        across.crossVectors(axis, eye.subVectors(camera.position, a)).normalize();
+        front.crossVectors(across, axis);
+        for (const point of [a, b]) {
+          const t = Math.max(1e-8, -eye.copy(point).applyMatrix4(camera.matrixWorldInverse).z * footprint);
+          // When the two edges are unresolved, taper across the full
+          // footprint instead of leaving a subpixel step at each edge.
+          const edge = radius + 1.4 * t,
+            inner = Math.max(0.28 * t, radius - 1.4 * t),
+            opacity = (2 * radius) / (edge + inner);
+          for (let k = 0; k < sections; k++, index++) {
+            const u = (k - 3) / 2;
+            const x = Math.abs(u) > 1 ? Math.sign(u) * edge : inner * u;
+            const nx = T.MathUtils.clamp(x / edge, -1, 1) * Math.sqrt(opacity),
+              nz = Math.sqrt(1 - nx * nx);
+            eye
+              .copy(point)
+              .addScaledVector(across, x)
+              .addScaledVector(front, radius * nz);
+            position.setXYZ(index, eye.x, eye.y, eye.z);
+            eye.copy(front).multiplyScalar(nz).addScaledVector(across, nx);
+            normal.setXYZ(index, eye.x, eye.y, eye.z);
+            colour.setXYZW(index, tone.r, tone.g, tone.b, Math.abs(u) > 1 ? 0 : opacity);
+          }
+        }
+      }
+    }
+    if (changed) glow.needsUpdate = true;
+    if (revision !== rev) {
+      position.needsUpdate = normal.needsUpdate = colour.needsUpdate = true;
+      geometry.computeBoundingSphere();
+      revision = rev;
+    }
+  };
+}
+const pinAt = (i: number) => 0.027 + 0.015 * (i % 4);
+
 function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   const metal = !!layout.card.scale_ratio;
   const { wires, card } = layout,
@@ -534,7 +671,14 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   const keyCount = wires.length / ranks;
   const root = new T.Group();
   scene.add(root);
-  const jade = mat(0x122529, 0.28, 0.18),
+  const jade = new T.MeshPhysicalMaterial({
+      color: 0x102729,
+      metalness: 0.1,
+      roughness: 0.37,
+      specularIntensity: 0.38,
+      clearcoat: 0.27,
+      clearcoatRoughness: 0.29,
+    }),
     shade = mat(0x101017),
     gold = mat(0xf8c376, 0.72, 0.23),
     oldGold = mat(0x9e642b, 0.28),
@@ -564,10 +708,9 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     }
   }
   const groups = new Map<T.Material, T.BufferGeometry[]>();
-  const stationary = [steel.clone(), gold.clone()];
   function piece(g: T.BufferGeometry, m: T.Material, x: number, y: number, z: number, rot = 0) {
     const parts = groups.get(m) ?? [];
-    // Keep the shared vertices on the turned work and the 336 wire spans.
+    // Keep the shared vertices on the turned work.
     // Only the flat, unindexed extrusions need a sequential index for merging.
     if (!g.index) g.setIndex(Array.from({ length: g.attributes.position!.count }, (_, i) => i));
     parts.push(g.rotateY(rot).translate(x, y, z));
@@ -654,11 +797,10 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   // Keywell, liners, nameboard, wrest plank and nut.
   const mid = width / 2;
   box(satin, mid, -0.034, 0.057, width, 0.075, 0.114);
-  box(maple, mid, 0.001, 0.047, width - 0.022, 0.009, 0.094);
+  box(maple, mid, 0.0045, 0.0475, width - 0.022, 0.002, 0.093);
   box(jade, mid, 0.012, 0.104, width - 0.02, 0.08, 0.026);
   for (const y of [0.05, 0.044, -0.026]) box(gold, mid, y, 0.119, width - 0.02, 0.002, 0.004);
   box(oldGold, mid, 0.01, 0.12, 0.244, 0.039, 0.006);
-  box(ivory, mid, 0.01, 0.124, 0.238, 0.035, 0.004);
   const label = canvas(1024, 144);
   label.fillStyle = metal ? "#edbf58" : "#ffe5ac";
   label.fillRect(0, 0, 1024, 144);
@@ -666,11 +808,16 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   label.font = "56px Georgia";
   label.textAlign = "center";
   label.fillText(metal ? "✦    A U    ·    5 8 5    ✦" : "✦   F R A N K E N S I M   ✦", 512, 94);
+  // Print directly on the front face. Sides sample unlettered ivory.
+  const insert = new T.BoxGeometry(0.238, 0.035, 0.003);
+  const labelUV = insert.getAttribute("uv"),
+    face = insert.getAttribute("normal");
+  for (let i = 0; i < labelUV.count; i++) if (face.getZ(i) < 1) labelUV.setXY(i, 0.03, 0.03);
   const plaque = new T.Mesh(
-    new T.PlaneGeometry(0.232, 0.032),
-    new T.MeshBasicMaterial({ map: finishPainting(label, 8) }),
+    insert,
+    new T.MeshStandardMaterial({ map: finishPainting(label, 16), roughness: 0.44 }),
   );
-  plaque.position.set(mid, 0.01, 0.1262);
+  plaque.position.set(mid, 0.01, 0.1245);
   root.add(plaque);
   box(ebony, mid, 0.006, 0, width - 0.022, 0.012, 0.008);
   box(red, mid, -0.035, 0.119, width - 0.079, 0.015, 0.004);
@@ -787,20 +934,15 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
   const spine = wires.map((w) => new T.Vector2(w.x, w.length));
   const b = card.bridge_width_m / 2,
     h = card.bridge_height_m;
-  piece(
-    moulding(spine, [
-      [-b, 0],
-      [-b, h * 0.72],
-      [-0.002, h - 0.001],
-      [0.002, h - 0.001],
-      [b, h * 0.72],
-      [b, 0],
-    ]),
-    maple,
-    0,
-    0,
-    0,
-  );
+  // Seat the crown between the cheeks, keeping the underside open.
+  for (const sign of [-1, 1]) {
+    const cheek: [number, number][] = [
+      [sign * b, 0],
+      [sign * b, h * 0.72],
+      [sign * 0.002, h - 0.001],
+    ];
+    piece(moulding(spine, sign < 0 ? cheek : cheek.reverse()), maple, 0, 0, 0);
+  }
   piece(
     moulding(spine, [
       [-0.002, h - 0.001],
@@ -813,7 +955,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     0,
     0,
   );
-  const wires3: T.Mesh<T.CylinderGeometry, T.MeshStandardMaterial>[] = [];
+  const strings = stringBank(root, wires, h, metal);
 
   // Illustrative hardwood tongue, brass pivot, tongue spring and cloth flag.
   // Merge the coloured details per follower so each travels as one unit.
@@ -868,35 +1010,13 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     return bank;
   });
   for (const [i, w] of wires.entries()) {
-    const pin = 0.027 + 0.015 * (i % 4);
-    const tone = stationary[Number(w.brass)]!;
+    const pin = pinAt(i);
     const zEnd = -w.length - 0.072;
     cyl(gold, w.x, 0.013, pin, 0.0024, 0.022);
     box(steel, w.x, 0.024, pin, 0.003, 0.005, 0.004);
     cyl(oldGold, w.x, 0.006, zEnd, 0.0016, 0.012);
     cyl(gold, w.x, 0.011, -w.length, 0.0012, 0.009);
-    const radius = w.diameter / 2;
-    const strand = (z0: number, y0: number, z1: number, y1: number) => {
-      const length = Math.hypot(z1 - z0, y1 - y0);
-      piece(
-        new T.CylinderGeometry(radius, radius, length, 12, 1, true).rotateX(Math.atan2(z1 - z0, y1 - y0)),
-        tone,
-        w.x,
-        (y0 + y1) / 2,
-        (z0 + z1) / 2,
-      );
-    };
-    strand(pin, 0.009, 0, h + radius);
-    strand(0, h + radius, -w.length, h + radius);
-    strand(-w.length, h + radius, zEnd, 0.006);
-    const wire = new T.Mesh(
-      new T.CylinderGeometry(0.00075, 0.00075, w.length, 12, 1, true).rotateX(Math.PI / 2),
-      tone.clone(),
-    );
-    wire.position.set(w.x, h + radius, -w.length / 2);
-    wire.visible = false;
-    root.add(wire);
-    wires3.push(wire);
+
     const jack = jacks[i % ranks]!;
     jack.setMatrixAt(
       Math.floor(i / ranks),
@@ -913,20 +1033,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     mesh.receiveShadow = true;
     root.add(mesh);
   }
-  // Soft pool of contact shadow beneath the legs, outside the solved domain.
-  const shadow = canvas(256, 256);
-  const pool = shadow.createRadialGradient(128, 128, 10, 128, 128, 128);
-  pool.addColorStop(0, "#000b");
-  pool.addColorStop(1, "#0000");
-  shadow.fillStyle = pool;
-  shadow.fillRect(0, 0, 256, 256);
-  const shadePlane = new T.Mesh(
-    new T.PlaneGeometry(1.7, 2.7),
-    new T.MeshBasicMaterial({ map: finishPainting(shadow), transparent: true, depthWrite: false }),
-  );
-  shadePlane.rotation.x = -Math.PI / 2;
-  shadePlane.position.set(0.35, floorY + 0.002, -0.51);
-  root.add(shadePlane);
+
   const signed = Array.from({ length: 255 }, (_, i) => {
     const base = new T.Color(0x0b1927);
     return base
@@ -960,8 +1067,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     fieldMat.map = view === "air" ? cavity : heat;
     plate.material = field ? fieldMat : varnish;
     showLid(view === "case");
-    shadePlane.visible = floor.visible = !field && view !== "bridge";
-    for (const m of stationary) m.visible = !field;
+    floor.visible = !field && view !== "bridge";
     let moved = false,
       keyboardDirty = false;
     for (let i = 0; i < keyCount; i++) {
@@ -969,14 +1075,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       for (let j = i * ranks; j < (i + 1) * ranks; j++) {
         const a = read(n + j) / 255;
         energy += a * a;
-        const wire = wires3[j]!;
-        wire.visible = a > 0 && !field;
-        // Keep faint sympathetic motion narrow at this scale. The
-        // energy channel still carries its full quantised value.
-        wire.scale.x = wire.scale.y = Math.min(1, wires[j]!.diameter / 0.0015 + 0.05 + a * 6);
-        wire.material.color.setScalar(0.15 * a);
-        wire.material.emissive.setHex(wires[j]!.key >= 60 ? 0xff9e33 : 0x1bdbc0);
-        wire.material.emissiveIntensity = 6 * a;
+
         const follower = jacks[j % ranks]!.instanceMatrix.array;
         const height = Math.fround(h - take.wires[j]!.clearance + (card.travel_m * read(j)) / 255);
         if (follower[16 * i + 13] !== height) {
@@ -1023,7 +1122,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       fieldMat.map.needsUpdate = true;
     }
   }
-  return { root, frame, mid, keys, plate, cut };
+  return { root, frame, strings, mid, keys, plate, cut };
 }
 
 // A section at the point of contact. The wire centre in this local view
@@ -1179,8 +1278,6 @@ export async function createStage(
   const api = (navigator as Navigator & { gpu?: { requestAdapter(): Promise<unknown> } }).gpu;
   const adapter = api?.requestAdapter().catch(() => null);
   const scene = new T.Scene();
-  scene.environment = studio();
-  scene.environmentIntensity = 0.38;
   const camera = new T.PerspectiveCamera(32, 1, 0.012, 18);
   const floor = platform(scene, (layout.wires.length / layout.card.ranks + 5) * layout.card.pitch_m);
   // Cedar and spruce share a scale. Retain at most two geometries and
@@ -1336,6 +1433,7 @@ export async function createStage(
         delete el.dataset[key];
       el.style.visibility = "hidden";
     }
+    scene.environment = studio();
     const gl = new T.WebGLRenderer({ canvas: el, antialias: true, alpha: true });
     gl.toneMapping = T.AgXToneMapping;
     gl.toneMappingExposure = 1.13;
@@ -1360,7 +1458,7 @@ export async function createStage(
         firstAdapter: { gpu: api, adapter: first },
         visualPreset: "cinematic",
         visualStaging: "none",
-        autoIbl: "none",
+        autoIbl: "studio-softbox",
         agxLook: "punchy",
         maxDraws: 512,
         renderScale: 1,
@@ -1506,7 +1604,17 @@ export async function createStage(
         const action = (current.action ??= microscope(scene, layout.card));
         action.root.visible = true;
         action.draw(close);
-      } else instrument.frame(take, table, index * stride, view, codes, split);
+      } else {
+        instrument.frame(take, table, index * stride, view, codes, split);
+        instrument.strings(
+          camera,
+          Math.max(1, el.clientHeight) * T.MathUtils.clamp(devicePixelRatio, 1, 4),
+          rev,
+          view === "field" || view === "air" || !!split,
+          table,
+          index * stride,
+        );
+      }
       // Lighting probes may still be settling when Cinematic tries to
       // accumulate. Average one jitter cycle only while the view is frozen.
       refine = "renderAsync" in driver ? jitterCycle : 0;
