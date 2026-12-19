@@ -96,6 +96,12 @@ function compareAttack(ep:Episode,other:Episode){
   const j=e.findIndex((t,i)=>!(i%2)&&Math.max(0,t-480)===a);
   if(j<0||other.a!==a||other.b!==b)throw Error("Attack clocks disagree");
   const on=e[j]!,lift=Math.min(b,e[j+1]!);
+  // Scan the selected window without passing every sample as a call argument.
+  function peak(signal:Float64Array){
+    let max=-Infinity;
+    for(let i=0;i<signal.length;i++)max=Math.max(max,signal[i]!);
+    return max;
+  }
   const curves=[ep,other].map((p,i)=>{
     const flow=new Float64Array(b-a),pressure=new Float64Array(b-a);
     let energy=0;
@@ -106,8 +112,8 @@ function compareAttack(ep:Episode,other:Episode){
     }
     function half(signal:Float64Array){
       const held=signal.subarray(on-a,lift-a);
-      const peak=Math.max(...held);
-      return on+held.findIndex(v=>v>=peak/2);
+      const threshold=peak(held)/2;
+      return on+held.findIndex(v=>v>=threshold);
     }
     const jet=half(flow),bore=half(pressure);
     const colour=i?"#6cdcec":"#ffca70";
@@ -117,7 +123,7 @@ function compareAttack(ep:Episode,other:Episode){
   const gap=(field:"jet"|"bore")=>(Math.abs(curves[0]![field]-curves[1]![field])/48).toFixed(2);
   el("startGaps").textContent="Half-flow gap "+gap("jet")+" ms · Half-pressure gap "+gap("bore")+" ms";
   const [early,late]=curves.slice().sort((x,y)=>x.f-y.f);
-  const scale=Math.max(...curves.map(c=>Math.max(...c.curve)),1e-10);
+  const scale=Math.max(peak(curves[0]!.curve),peak(curves[1]!.curve),1e-10);
   el("response").hidden=false;
   el("delay").textContent=early!.f===late!.f?"Same sample":
     early!.label+" first by "+((late!.f-early!.f)/48).toFixed(2)+" ms";
