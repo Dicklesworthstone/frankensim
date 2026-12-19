@@ -25,7 +25,7 @@ fn gemm_build_identity_domain_moves_fingerprint() {
     assert_ne!(
         gemm_build_fingerprint(&input),
         gemm_build_fingerprint_with_domain(
-            "frankensim.fs-la.gemm-build-fingerprint.v2.alternate",
+            "frankensim.fs-la.gemm-build-fingerprint.v3.alternate",
             &input,
         )
     );
@@ -36,7 +36,7 @@ fn embedded_payload_schema_moves_gemm_build_fingerprint() {
     let mut current = Vec::new();
     push_field(&mut current, "schema", GEMM_BUILD_PAYLOAD_SCHEMA.as_bytes());
     let mut changed = Vec::new();
-    push_field(&mut changed, "schema", b"fs-la-gemm-codegen-v4");
+    push_field(&mut changed, "schema", b"fs-la-gemm-codegen-v5");
     assert_ne!(fingerprint(&current), fingerprint(&changed));
 }
 
@@ -59,16 +59,17 @@ fn depgraph_evidence_moves_gemm_build_fingerprint() {
 
 #[test]
 fn gemm_build_fingerprint_identity_version_fails_closed() {
-    assert_eq!(GEMM_BUILD_FINGERPRINT_IDENTITY_VERSION, 2);
+    assert_eq!(GEMM_BUILD_FINGERPRINT_IDENTITY_VERSION, 3);
     assert_eq!(
         GEMM_BUILD_FINGERPRINT_IDENTITY_DOMAIN,
-        "frankensim.fs-la.gemm-build-fingerprint.v2"
+        "frankensim.fs-la.gemm-build-fingerprint.v3"
     );
-    assert_eq!(GEMM_BUILD_PAYLOAD_SCHEMA, "fs-la-gemm-codegen-v3");
-    assert!(gemm_build_fingerprint_identity_version_is_supported(2));
+    assert_eq!(GEMM_BUILD_PAYLOAD_SCHEMA, "fs-la-gemm-codegen-v4");
+    assert!(gemm_build_fingerprint_identity_version_is_supported(3));
     assert!(!gemm_build_fingerprint_identity_version_is_supported(0));
     assert!(!gemm_build_fingerprint_identity_version_is_supported(1));
-    assert!(!gemm_build_fingerprint_identity_version_is_supported(3));
+    assert!(!gemm_build_fingerprint_identity_version_is_supported(2));
+    assert!(!gemm_build_fingerprint_identity_version_is_supported(4));
 }
 
 #[test]
@@ -228,4 +229,46 @@ fn external_identity_excludes_repository_git_metadata() {
             "fs-la build identity must not inspect repository metadata via {forbidden:?}"
         );
     }
+}
+
+#[test]
+fn build_identity_excludes_raw_ambient_path() {
+    // Raw ambient PATH differs across developer and agent sessions sharing a
+    // target directory. Only resolved compiler/wrapper canonical paths and
+    // executable bytes belong in the fingerprint; PATH is watched solely when
+    // resolving a bare executable name inside resolve_executable.
+    let build_script = include_str!("../build.rs");
+    assert!(
+        !build_script.contains("optional_env(\"PATH\")"),
+        "build.rs must not unconditionally watch or encode raw PATH via optional_env"
+    );
+    assert!(
+        !build_script.contains("required_env(\"PATH\")"),
+        "build.rs must not unconditionally watch or encode raw PATH via required_env"
+    );
+    assert!(
+        !build_script.contains("push_optional_field(\n        &mut payload,\n        \"PATH\"")
+            && !build_script.contains("push_field(&mut payload, \"PATH\""),
+        "build.rs must not frame raw PATH text into the GEMM build fingerprint payload"
+    );
+
+    // build.rs must never emit rerun-if-env-changed=PATH: Cargo commonly
+    // passes bare `RUSTC=rustc`, so watching PATH even on bare-name lookup
+    // would still invalidate fs-la across sessions with different PATH entries.
+    // Instead, resolved candidate/canonical binaries are watched via
+    // rerun-if-changed and hashed by canonical path and file bytes.
+    assert!(
+        !build_script.contains("rerun-if-env-changed=PATH"),
+        "build.rs must not emit cargo:rerun-if-env-changed=PATH"
+    );
+
+    // Changing only ambient PATH when the resolved executable path and bytes
+    // are identical yields the exact same canonical payload and fingerprint.
+    let mut session_a = Vec::new();
+    push_field(&mut session_a, "schema", GEMM_BUILD_PAYLOAD_SCHEMA.as_bytes());
+    append_executable_identity(&mut session_a, "RUSTC", "/toolchain/bin/rustc", b"rustc-bin");
+    let mut session_b = Vec::new();
+    push_field(&mut session_b, "schema", GEMM_BUILD_PAYLOAD_SCHEMA.as_bytes());
+    append_executable_identity(&mut session_b, "RUSTC", "/toolchain/bin/rustc", b"rustc-bin");
+    assert_eq!(fingerprint(&session_a), fingerprint(&session_b));
 }

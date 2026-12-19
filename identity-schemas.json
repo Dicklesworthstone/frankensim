@@ -3322,13 +3322,13 @@
       "id": "fs-la:gemm-build-fingerprint",
       "owner": "crates/fs-la/build_identity_support.rs",
       "version_const": "GEMM_BUILD_FINGERPRINT_IDENTITY_VERSION",
-      "version": 2,
-      "domain": "frankensim.fs-la.gemm-build-fingerprint.v2",
+      "version": 3,
+      "domain": "frankensim.fs-la.gemm-build-fingerprint.v3",
       "encoder": "gemm_build_fingerprint",
       "digest": "fs-blake3",
       "encoding": "typed-binary",
-      "implementation_fingerprint": "v2-4f6a988e574b08a60459b9cc6d491071da40dce9f8970c2f8cc5987475fe9415",
-      "byte_schema_fingerprint": "v2-9b61e6383d017259e428905f20ae68610f951feeeae93f3ec973a571df74df86",
+      "implementation_fingerprint": "v3-4f6a988e574b08a60459b9cc6d491071da40dce9f8970c2f8cc5987475fe9415",
+      "byte_schema_fingerprint": "v3-9b61e6383d017259e428905f20ae68610f951feeeae93f3ec973a571df74df86",
       "coupling_surface": "fs-la:gemm-build-fingerprint",
       "sources": ["GemmBuildIdentityInput"],
       "encoder_helpers": ["gemm_build_fingerprint_with_domain"],
@@ -3367,12 +3367,12 @@
       "schema_dependencies": ["fs-la:depgraph-receipt"],
       "source_fields": ["GemmBuildIdentityInput.canonical_payload:semantic"],
       "source_bindings": [
-        "GemmBuildIdentityInput.canonical_payload>embedded-payload-schema-v3+build-environment+dependency-graph-evidence+source-closure+external-constellation-inputs+compiler-wrapper-executable-identities"
+        "GemmBuildIdentityInput.canonical_payload>embedded-payload-schema-v4+build-environment+dependency-graph-evidence+source-closure+external-constellation-inputs+compiler-wrapper-executable-identities"
       ],
-      "external_semantic_fields": ["artifact-domain-v2"],
+      "external_semantic_fields": ["artifact-domain-v3"],
       "semantic_fields": [
-        "artifact-domain-v2",
-        "embedded-payload-schema-v3",
+        "artifact-domain-v3",
+        "embedded-payload-schema-v4",
         "build-environment",
         "dependency-graph-evidence",
         "source-closure",
@@ -3381,7 +3381,8 @@
       ],
       "excluded_fields": [
         "source-discovery-order:canonical-path-sort-only",
-        "repository-git-metadata:provenance-only-not-codegen-input"
+        "repository-git-metadata:provenance-only-not-codegen-input",
+        "ambient-path:resolution-only-not-codegen-input"
       ],
       "consumers": [
         "FS_LA_GEMM_BUILD_FINGERPRINT",
@@ -3389,8 +3390,8 @@
         "fs-session:gemm-tune-row-receipt"
       ],
       "mutations": [
-        "artifact-domain-v2:crates/fs-la/tests/build_identity_support.rs#gemm_build_identity_domain_moves_fingerprint",
-        "embedded-payload-schema-v3:crates/fs-la/tests/build_identity_support.rs#embedded_payload_schema_moves_gemm_build_fingerprint",
+        "artifact-domain-v3:crates/fs-la/tests/build_identity_support.rs#gemm_build_identity_domain_moves_fingerprint",
+        "embedded-payload-schema-v4:crates/fs-la/tests/build_identity_support.rs#embedded_payload_schema_moves_gemm_build_fingerprint",
         "build-environment:crates/fs-la/tests/build_identity_support.rs#optional_fields_separate_absent_empty_and_literal_sentinel",
         "dependency-graph-evidence:crates/fs-la/tests/build_identity_support.rs#depgraph_evidence_moves_gemm_build_fingerprint",
         "source-closure:crates/fs-la/tests/build_identity_support.rs#source_fields_are_order_independent_and_content_sensitive",
@@ -3399,7 +3400,8 @@
       ],
       "nonsemantic_mutations": [
         "source-discovery-order:crates/fs-la/tests/build_identity_support.rs#source_fields_are_order_independent_and_content_sensitive",
-        "repository-git-metadata:crates/fs-la/tests/build_identity_support.rs#external_identity_excludes_repository_git_metadata"
+        "repository-git-metadata:crates/fs-la/tests/build_identity_support.rs#external_identity_excludes_repository_git_metadata",
+        "ambient-path:crates/fs-la/tests/build_identity_support.rs#build_identity_excludes_raw_ambient_path"
       ],
       "field_guard": "classify_gemm_build_identity_fields",
       "transport_guard": "gemm_build_fingerprint",

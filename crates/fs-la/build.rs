@@ -64,6 +64,12 @@ fn resolve_executable(name: &str, value: &str) -> PathBuf {
     let candidate = if declared.is_absolute() || declared.components().count() > 1 {
         declared
     } else {
+        // Resolve bare command names (Cargo commonly passes bare `RUSTC=rustc`)
+        // via ambient PATH without watching PATH as a Cargo env trigger, which
+        // would otherwise invalidate fs-la and downstream crates across
+        // sessions with different PATH prefixes. The resolved candidate and
+        // canonical binary paths are still watched via `rerun-if-changed` and
+        // bound by canonical path + file bytes in the fingerprint.
         env::var_os("PATH")
             .into_iter()
             .flat_map(|path| env::split_paths(&path).collect::<Vec<_>>())
@@ -422,12 +428,10 @@ fn main() {
         "RUSTC_WORKSPACE_WRAPPER",
         rustc_workspace_wrapper.as_deref().map(str::as_bytes),
     );
-    let path_identity = optional_env("PATH");
-    push_optional_field(
-        &mut payload,
-        "PATH",
-        path_identity.as_deref().map(str::as_bytes),
-    );
+    // Raw PATH is intentionally excluded from the codegen payload (schema v4):
+    // RUSTC and active wrappers are bound directly by resolved canonical path,
+    // executable bytes, and `rustc -vV`, and resolve_executable watches PATH
+    // only when a configured executable is a bare command name.
 
     // Cargo does not export every resolved profile knob to build scripts.
     // Watch each supported override even while it is absent, then include its

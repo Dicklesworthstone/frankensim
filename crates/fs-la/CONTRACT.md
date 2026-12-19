@@ -87,7 +87,14 @@ Dense linear algebra: GEMM, batched small dense, factorizations, eigensolvers. L
   settings or code generators outside that bounded closure must supply the
   salt; a missing required environment, source, or workspace identity input is
   a build error rather than a generic fallback. Repository Git metadata is not
-  read or encoded: it is provenance, not a code-generation input. Relevant
+  read or encoded: it is provenance, not a code-generation input. Ambient `PATH`
+  text is likewise excluded from both the payload (outer version 3, payload
+  schema v4) and Cargo `rerun-if-env-changed` directives; bare tool names (such
+  as Cargo's `RUSTC=rustc`) are resolved via `PATH`, watched via
+  `rerun-if-changed` on the resolved candidate and canonical binary, and bound
+  by resolved canonical path, executable bytes, and `rustc -vV`, so sessions
+  with different `PATH` prefixes sharing `target/` leave `fs-la` fresh and
+  produce identical build fingerprints. Relevant
   dirty or metadata-free asupersync source is content-addressed directly, so
   the repository-material component is identical in a clone, verified export,
   or RCH materialization with the same named source and lock bytes, without

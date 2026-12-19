@@ -1,15 +1,15 @@
 //! Pure canonical framing helpers shared by the build script and its tests.
 
-/// Semantic version of the outer GEMM build fingerprint. Version 2 admits the
-/// canonical payload's Git-independent external-source v3 schema.
-pub const GEMM_BUILD_FINGERPRINT_IDENTITY_VERSION: u32 = 2;
+/// Semantic version of the outer GEMM build fingerprint. Version 3 admits the
+/// canonical payload's Git- and ambient-PATH-independent v4 schema.
+pub const GEMM_BUILD_FINGERPRINT_IDENTITY_VERSION: u32 = 3;
 
 /// Domain separating the outer GEMM build fingerprint from all other hashes.
 pub const GEMM_BUILD_FINGERPRINT_IDENTITY_DOMAIN: &str =
-    "frankensim.fs-la.gemm-build-fingerprint.v2";
+    "frankensim.fs-la.gemm-build-fingerprint.v3";
 
 /// Exact schema tag framed inside the canonical build-input payload.
-pub const GEMM_BUILD_PAYLOAD_SCHEMA: &str = "fs-la-gemm-codegen-v3";
+pub const GEMM_BUILD_PAYLOAD_SCHEMA: &str = "fs-la-gemm-codegen-v4";
 
 /// Domain for compiler and wrapper executable content identities.
 pub const EXECUTABLE_CONTEXT: &str = "frankensim.fs-la.gemm-build-executable.v1";
@@ -25,8 +25,8 @@ pub const GEMM_BUILD_FINGERPRINT_IDENTITY_SCHEMA_DECLARATION: &[&str] = &[
     "frankensim-identity-schema-v1",
     "id=fs-la:gemm-build-fingerprint",
     "version_const=GEMM_BUILD_FINGERPRINT_IDENTITY_VERSION",
-    "version=2",
-    "domain=frankensim.fs-la.gemm-build-fingerprint.v2",
+    "version=3",
+    "domain=frankensim.fs-la.gemm-build-fingerprint.v3",
     "domain_const=GEMM_BUILD_FINGERPRINT_IDENTITY_DOMAIN",
     "encoder=gemm_build_fingerprint",
     "encoder_helpers=gemm_build_fingerprint_with_domain",
@@ -37,13 +37,13 @@ pub const GEMM_BUILD_FINGERPRINT_IDENTITY_SCHEMA_DECLARATION: &[&str] = &[
     "encoding=typed-binary",
     "sources=GemmBuildIdentityInput",
     "source_fields=GemmBuildIdentityInput.canonical_payload:semantic",
-    "source_bindings=GemmBuildIdentityInput.canonical_payload>embedded-payload-schema-v3+build-environment+dependency-graph-evidence+source-closure+external-constellation-inputs+compiler-wrapper-executable-identities",
-    "external_semantic_fields=artifact-domain-v2",
-    "semantic_fields=artifact-domain-v2,embedded-payload-schema-v3,build-environment,dependency-graph-evidence,source-closure,external-constellation-inputs,compiler-wrapper-executable-identities",
-    "excluded_fields=source-discovery-order:canonical-path-sort-only,repository-git-metadata:provenance-only-not-codegen-input",
+    "source_bindings=GemmBuildIdentityInput.canonical_payload>embedded-payload-schema-v4+build-environment+dependency-graph-evidence+source-closure+external-constellation-inputs+compiler-wrapper-executable-identities",
+    "external_semantic_fields=artifact-domain-v3",
+    "semantic_fields=artifact-domain-v3,embedded-payload-schema-v4,build-environment,dependency-graph-evidence,source-closure,external-constellation-inputs,compiler-wrapper-executable-identities",
+    "excluded_fields=source-discovery-order:canonical-path-sort-only,repository-git-metadata:provenance-only-not-codegen-input,ambient-path:resolution-only-not-codegen-input",
     "consumers=FS_LA_GEMM_BUILD_FINGERPRINT,fs-exec:GemmTuneKey,fs-session:gemm-tune-row-receipt",
-    "mutations=artifact-domain-v2:crates/fs-la/tests/build_identity_support.rs#gemm_build_identity_domain_moves_fingerprint,embedded-payload-schema-v3:crates/fs-la/tests/build_identity_support.rs#embedded_payload_schema_moves_gemm_build_fingerprint,build-environment:crates/fs-la/tests/build_identity_support.rs#optional_fields_separate_absent_empty_and_literal_sentinel,dependency-graph-evidence:crates/fs-la/tests/build_identity_support.rs#depgraph_evidence_moves_gemm_build_fingerprint,source-closure:crates/fs-la/tests/build_identity_support.rs#source_fields_are_order_independent_and_content_sensitive,external-constellation-inputs:crates/fs-la/tests/build_identity_support.rs#external_identity_binds_lock_source_and_include_inputs,compiler-wrapper-executable-identities:crates/fs-la/tests/build_identity_support.rs#executable_identity_binds_resolved_path_and_content",
-    "nonsemantic_mutations=source-discovery-order:crates/fs-la/tests/build_identity_support.rs#source_fields_are_order_independent_and_content_sensitive,repository-git-metadata:crates/fs-la/tests/build_identity_support.rs#external_identity_excludes_repository_git_metadata",
+    "mutations=artifact-domain-v3:crates/fs-la/tests/build_identity_support.rs#gemm_build_identity_domain_moves_fingerprint,embedded-payload-schema-v4:crates/fs-la/tests/build_identity_support.rs#embedded_payload_schema_moves_gemm_build_fingerprint,build-environment:crates/fs-la/tests/build_identity_support.rs#optional_fields_separate_absent_empty_and_literal_sentinel,dependency-graph-evidence:crates/fs-la/tests/build_identity_support.rs#depgraph_evidence_moves_gemm_build_fingerprint,source-closure:crates/fs-la/tests/build_identity_support.rs#source_fields_are_order_independent_and_content_sensitive,external-constellation-inputs:crates/fs-la/tests/build_identity_support.rs#external_identity_binds_lock_source_and_include_inputs,compiler-wrapper-executable-identities:crates/fs-la/tests/build_identity_support.rs#executable_identity_binds_resolved_path_and_content",
+    "nonsemantic_mutations=source-discovery-order:crates/fs-la/tests/build_identity_support.rs#source_fields_are_order_independent_and_content_sensitive,repository-git-metadata:crates/fs-la/tests/build_identity_support.rs#external_identity_excludes_repository_git_metadata,ambient-path:crates/fs-la/tests/build_identity_support.rs#build_identity_excludes_raw_ambient_path",
     "field_guard=classify_gemm_build_identity_fields",
     "transport_guard=gemm_build_fingerprint",
     "version_guard=crates/fs-la/tests/build_identity_support.rs#gemm_build_fingerprint_identity_version_fails_closed",
