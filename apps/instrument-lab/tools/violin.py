@@ -116,6 +116,9 @@ def hands(wires, bars, pressure, metal, concert=False):
 
 def wolf_weight(wires):
     """Fixed-end tuning of the Concert G-string sleeve, before coupling."""
+    # Fitted setup. The hollow C#5 in the bare simulation prompted the
+    # tuning. The station was selected by ear across four sleeve trials.
+    # Neither is a measurement of Il Cannone. See bwv1004.md, bar 99.
     distance = .034
     _, tension, mu = wires[0, :3]
     # The player's accessory is tuned to C sharp above A440. The two
@@ -174,6 +177,8 @@ def cardioid(cells, delta, axis):
 
 def front_pair(distance=1.85):
     """ORTF. Axes point along direct sound travel for cardioid()."""
+    # Fitted listening position. The default preserves the bass attacks
+    # in bar 99 of the simulated hall. It does not locate Perlman's mics.
     # A stand straight ahead, just above the height of the bridge.
     axis = np.array([0., 1., .12])
     axis /= np.linalg.norm(axis)
