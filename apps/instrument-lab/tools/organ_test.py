@@ -101,6 +101,12 @@ def check_duct(binary, root, meta):
         pass
     else:
         raise AssertionError("silence passed as a note")
+    # A late sustained tone must win over a different first second.
+    seconds = np.arange(3*RATE)/RATE
+    rising = np.sin(2*np.pi*seconds*np.where(seconds<1,110,220))
+    assert abs(peak(rising, RATE)-220)<.01
+    for strokes in score(articulated=False).values():
+        assert all(a<b for a,b in zip(strokes, strokes[1:]))
     fs = RATE*card[-1]
     def pitch(y):
         return peak(y[-fs//2:,1],fs)
@@ -153,6 +159,9 @@ if __name__ == "__main__":
     cli.add_argument("folder",type=Path)
     cli.add_argument("--listen",type=Path,help="also export the full studio from the same streams")
     args = cli.parse_args()
+    if not __debug__:
+        cli.error("Run without Python optimization so the physical checks remain enabled")
     meta = json.loads((args.folder/"run.json").read_text())
     check_duct(args.binary,args.checks,meta)
-    assert max(check_performance(args.folder,meta,args.listen))<=50
+    if max(check_performance(args.folder,meta,args.listen))>50:
+        raise ValueError("A performed pitch missed its target by more than half a semitone")

@@ -87,10 +87,13 @@ def score(articulated=True):
                 gap *= .5
             off = on + round(span*(1-gap))
         elif not articulated and ticks >= 92 and tick < 230*384:
-            off = min(off, frame(tick+ticks+4)-round(.0105*RATE))
+            off = min(off, frame(tick+ticks+4, articulated=False)-round(.0105*RATE))
         events.setdefault(division*128+key, []).extend([on, off])
     if sum(map(len, events.values())) != 3186:
         raise ValueError("Expected 1,593 key strokes")
+    for key, strokes in events.items():
+        if any(a >= b for a,b in zip(strokes, strokes[1:])):
+            raise ValueError(f"Overlapping or reversed key commands for {key}")
     # Draw a double octave on each manual, a 4' on the pedal, and a
     # Larigot on the upper manual. Only the key times are shared.
     held = list(events.items())
@@ -214,12 +217,15 @@ def ports(folder, key, card, count):
 
 def peak(flow, fs):
     """Dominant periodicity in the aperture flux, without a pitch-class prior."""
-    p = abs(np.fft.rfft(flow*np.hanning(len(flow)), n=fs))
+    # Pad to a whole number of seconds. A fixed one-second transform
+    # would silently discard the middle and end of long held notes.
+    seconds = max(1, (len(flow)+fs-1)//fs)
+    p = abs(np.fft.rfft(flow*np.hanning(len(flow)), n=fs*seconds))
     k = int(np.argmax(p))
-    if k == 0 or k == fs//2 or p[k] < 1e-6:
+    if k == 0 or k == len(p)-1 or not np.isfinite(p[k]) or p[k] < 1e-6:
         raise ValueError("Silent or unresolved mode")
-    a, b, c = np.log(p[k-1:k+2])
-    return k + .5*(a-c)/(a-2*b+c)
+    a, b, c = np.log(np.maximum(p[k-1:k+2], np.finfo(float).tiny))
+    return (k + .5*(a-c)/(a-2*b+c))/seconds
 
 
 def tune(binary, root, i):
@@ -253,6 +259,8 @@ def main():
     parser.add_argument("--stock", choices=["rigid","tin","gold"], default="rigid")
     args = parser.parse_args()
     root = args.output
+    if args.seconds is not None and not 1 <= args.seconds <= 300:
+        parser.error("--seconds must be between 1 and 300")
     root.mkdir()
     binary = args.binary.resolve(strict=True)
     events = score()

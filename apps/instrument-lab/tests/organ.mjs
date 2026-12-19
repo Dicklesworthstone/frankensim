@@ -144,11 +144,15 @@ try {
   await page.click("#voices button:first-child");
   await page.click('[data-lens="spectrum"]');
   await shot("spectrum");
-  await page.locator("#spectrum").evaluate(canvas=>{
+  const rowTime=await page.locator("#spectrum").evaluate(canvas=>{
     const r=canvas.getBoundingClientRect();
-    canvas.dispatchEvent(new MouseEvent("click",{clientY:r.top+.75*r.height}));
+    const top=Math.round(canvas.clientHeight*.56),height=canvas.clientHeight-33-top;
+    const tap=new MouseEvent("click",{clientY:Math.round(r.top+top+.515*height)});
+    const row=Math.floor(100*(tap.clientY-r.top-top)/height);
+    canvas.dispatchEvent(tap);
+    return (2100-row*3)/100;
   });
-  await page.waitForFunction(()=>+document.querySelector("#seek").value<20.5);
+  await page.waitForFunction(t=>+document.querySelector("#seek").value===t,rowTime);
   await page.click('[data-at="21"]');
   const ready=async()=>{
     await page.waitForSelector("#loop[aria-busy=false]");
@@ -278,6 +282,9 @@ try {
   await page.waitForFunction(()=>document.querySelector("#bars").value==="6");
   await page.click("#nextBar");
   await page.waitForFunction(()=>document.querySelector("#bars").value==="7");
+  await page.evaluate(()=>{for(let i=0;i<3;i++)document.querySelector("#nextBar").click();});
+  await page.waitForFunction(()=>document.querySelector("#bars").value==="10");
+  await page.selectOption("#bars","7");
   await page.click("#again");
   const loopSwitch=async (act,take,id)=>{
     const before=await page.evaluate(()=>starts.length);
@@ -331,6 +338,16 @@ try {
   assert.equal(await page.innerText("#layers button[aria-pressed=true]"),"Wall motion");
   await page.click("#inward");
   await shot("open");
+  await page.selectOption("#sample","840");
+  await ready();
+  const frame=+await page.inputValue("#sampletime");
+  await page.click("#rank");
+  await ready();
+  assert.equal(await page.inputValue("#sample"),"72");
+  assert.equal(await page.innerText("#layers button[aria-pressed=true]"),"Wall motion");
+  assert.equal(+await page.inputValue("#sampletime"),frame);
+  await page.evaluate(()=>{for(let i=0;i<7;i++)document.querySelector("#after").click();});
+  await page.waitForFunction(f=>+document.querySelector("#sampletime").value===f+7,frame);
   for(const lens of ["jet","work","air","keys","spectrum","organ"]){
     await page.click('[data-lens="'+lens+'"]');
     if(["jet","work","air"].includes(lens))await ready();
@@ -343,6 +360,27 @@ try {
   await shown(meta("cold"));
   assert.deepEqual(errors,[]);
   if(!url){
+    // A slow material change must still allow a pause. Hold the real
+    // request, then let it finish and check that it cannot restart audio.
+    let release;
+    const held=new Promise(resolve=>{release=resolve;});
+    await page.route("**/gold/loft.flac",async route=>{await held;await route.continue();});
+    await page.goto(base);
+    await shown(original);
+    await page.click("#play");
+    const pending=page.waitForRequest("**/gold/loft.flac");
+    await page.click("#gold");
+    await pending;
+    try {
+      assert.ok(await page.isEnabled("#play"));
+      await page.click("#play");
+    } finally {release();}
+    await shown(gold);
+    assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+    assert.equal(await page.evaluate(()=>starts.length),1);
+    await page.unroute("**/gold/loft.flac");
+    await page.selectOption("#air","cold");
+    await shown(meta("cold"));
     // An attack from another temperature must never light a different instrument.
     await page.route("**/cold/p*.bin",route=>{
       const name=new URL(route.request().url()).pathname.split("/").pop();
@@ -361,5 +399,9 @@ try {
     await page.goto(base+"?gold=1");
     await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Could not verify"));
     assert.ok(await page.isDisabled("#play"));
+    await page.unroute("**/gold/overview.bin");
+    await page.click("#retry");
+    await shown(gold);
+    assert.deepEqual(errors,[]);
   }
 } finally {await browser?.close();server.close();}

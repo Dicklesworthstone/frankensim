@@ -49,8 +49,9 @@ recital.onclick=()=>expand(!page.classList.contains("recital"));
 const chart=waterfall(graph,t=>jump(t));
 const traces=readings(jump,shift,wake);
 const keyboardScore=phrase(async(i,t)=>{
-  if(play.disabled)return;
+  if(loadingTake())return;
   await ctx.resume();
+  if(loadingTake()||lens!=="keys")return;
   pause();clearRepeat();pin(i);offset=Math.max(0,t-.09);
   if(["loft","direct","nave","chamber"].includes(room.value))begin();
   else {room.value="loft";resume=true;await select();}
@@ -74,13 +75,16 @@ function barAt(seconds:number){
   return j;
 }
 function goToBar(index:number){
-  if(play.disabled)return;
+  if(loadingTake())return;
   const at=data.take.bars[index];
   if(at!==undefined)jump(at/data.take.rate);
 }
 bars.onchange=()=>goToBar(bars.selectedIndex);
-el("prevBar").onclick=()=>goToBar(bars.selectedIndex-1);
-el("nextBar").onclick=()=>goToBar(bars.selectedIndex+1);
+function stepBar(delta:number){
+  if(!loadingTake())goToBar(barAt(position())+delta);
+}
+el("prevBar").onclick=()=>stepBar(-1);
+el("nextBar").onclick=()=>stepBar(1);
 function position(){
   if(!node)return offset;
   const current=offset+ctx.currentTime-start;
@@ -93,7 +97,7 @@ function clearRepeat(){
   again.textContent="Loop 4 bars";
 }
 again.onclick=()=>{
-  if(!data||play.disabled)return;
+  if(!data||loadingTake())return;
   const running=!!node;
   pause();
   if(repeat)clearRepeat();
@@ -184,7 +188,7 @@ function wake(){
 // Paused studies are static. Coalesce scrubs, resize and orbit events
 // and run continuously only while one of the two clocks advances.
 for(const action of ["click","input","change","resize"])
-  window.addEventListener(action,wake,{passive:true});
+  window.addEventListener(action,wake,{passive:true,capture:true});
 function draw(){
   scheduled=false;
   const p=position();
@@ -203,10 +207,12 @@ function draw(){
     if(weather!==weatherAt(p)){weather=!weather;setLesson();}
     if(lens==="spectrum"){
       const cold=loadedAir==="cold";
-      chart(buffer,Math.floor(p*50)/50,weather?sounds.get(cold?"warmloft":"coldloft"):undefined,cold);
-      // Spectrum is an opaque 2D view. No 3D frame is submitted here.
+      chart(buffer,node?Math.floor(p*50)/50:p,weather?sounds.get(cold?"warmloft":"coldloft"):undefined,cold);
+    }
+    // Spectrum and the probes-only fallback never submit a 3D frame.
+    if(lens==="spectrum"||page.classList.contains("no3d")){
       const canvas=el("organ");
-      if(canvas.getAttribute("aria-busy")==="true"){
+      if((!studying()||moment)&&canvas.getAttribute("aria-busy")==="true"){
         canvas.dataset.shown=data.take.take;
         canvas.setAttribute("aria-busy","false");
       }
@@ -218,10 +224,12 @@ function draw(){
 function pause() {
   offset=position();
   if(node){node.onended=null;node.stop();node.disconnect();node=undefined;}
+  play.disabled=loadingTake();
   play.setAttribute("aria-label","Play");
   play.querySelector("path")!.setAttribute("d","M8 4L28 16 8 28Z");
 }
 function begin() {
+  if(node)return;
   if(studying())void view("organ");
   if(offset>=duration)offset=0;
   if(window.frameElement)window.frameElement.dispatchEvent(new Event("studio-play"));
@@ -230,8 +238,9 @@ function begin() {
   if(repeat){source.loop=true;source.loopStart=repeat.a;source.loopEnd=repeat.b;}
   source.connect(ctx.destination);
   start=ctx.currentTime;
-  source.onended=()=>{if(node===source){pause();offset=duration;}};
+  source.onended=()=>{if(node===source){pause();offset=duration;wake();}};
   source.start(start,offset);node=source;
+  play.disabled=false;
   wake();
   play.setAttribute("aria-label","Pause");
   play.querySelector("path")!.setAttribute("d","M6 5h7v22H6ZM19 5h7v22h-7Z");
@@ -247,11 +256,20 @@ function jump(t:number){
 const takes=new Map<string,Data>();
 const sounds=new Map<string,AudioBuffer>();
 let loading:AbortController|undefined;
+// The current buffer can still be playing during a material download.
+// Pause stays available, but don't start a new audition on the old take.
+const loadingTake=()=>!data || loading!==undefined;
 let rendering:Promise<void>|undefined;
 function prepare(t:Take) {
   rendering??=stage(el("organ") as HTMLCanvasElement,t,el("gpu"),i=>{if(lens==="organ")pin(i);},hearStop,wake)
     .then(s=>{scene=s;wake();})
-    .catch(e=>{console.error(e);el("gpu").textContent="3D unavailable · probes only";});
+    .catch(e=>{
+      console.error(e);
+      el("gpu").textContent="3D unavailable · probes only";
+      page.classList.add("no3d");
+      el("no3d").hidden=false;
+      wake();
+    });
 }
 function remember<T>(cache:Map<string,T>,key:string,item:T){
   cache.delete(key);
@@ -285,15 +303,14 @@ async function select() {
   loading=id===1&&opening?opening.controller:new AbortController();
   const signal=loading.signal;
   request++;
-  const previous=motion();
-  const moving=inMotion();
-  if(previous)stopMotion();
   if(node)resume=true;
   // Leave a playing source running during a material download. Read
   // its clock just before the switch, including any intervening loop.
   const continuous=!!node && (temp==="gold"||loadedAir==="gold") && mic===loadedRoom;
   if(!continuous)pause();
-  gold.disabled=play.disabled=true;
+  gold.disabled=true;
+  play.disabled=!node;
+  el("retry").hidden=true;
   message(temp==="gold"?"Loading the gold organ…":"Checking audio and measurements…");
   try {
     ctx??=new AudioContext({sampleRate:48000});
@@ -325,10 +342,13 @@ async function select() {
       }
     }
     if(studying()){
-      const current=motion()??previous;
-      await view(lens,current?.episode.i??selected,current?.frame,current?.layer);
+      const current=motion();
+      const moving=inMotion();
+      const opened=view(lens,current?.episode.i??selected,current?.frame,current?.layer);
+      const seq=request;
+      await opened;
       if(id!==ticket)return;
-      if(moving&&motion())el("slow").click();
+      if(moving&&seq===request&&motion()&&!document.hidden)el("slow").click();
     }
     else setLesson();
     gold.disabled=play.disabled=false;
@@ -336,17 +356,19 @@ async function select() {
   } catch(e) {
     if(id!==ticket)return;
     console.error(e);message("Could not verify this take. Check the connection and try again.");
-    metal=loadedAir==="gold";
     if(loadedAir){
+      metal=loadedAir==="gold";
       air.value=metal?"warm":loadedAir;room.value=loadedRoom;
       gold.disabled=play.disabled=false;
       if(!motion()&&studying())void view("organ");
-    }
-  } finally {if(id===ticket)resume=false;}
+    }else el("retry").hidden=false;
+  } finally {
+    if(id===ticket){loading=undefined;resume=false;}
+  }
 }
 
 play.onclick=async()=>{
-  if(node){pause();return;}
+  if(node){resume=false;pause();return;}
   await ctx.resume();
   if(!play.disabled && !node)begin();
 };
@@ -382,7 +404,7 @@ gold.onclick=()=>{
   void select();
 };
 el("shell").onclick=()=>{
-  if(!data.take.sheet||play.disabled)return;
+  if(loadingTake()||!data.take.sheet)return;
   const i=motion()?.episode.i??(pinned>=0?pinned:data.take.keys.indexOf("307"));
   void view("bore",i,motion()?.frame,3);
   el("lenses").scrollIntoView({block:"nearest"});
@@ -421,10 +443,22 @@ function updateRank(){
   rank.textContent=stops[rankFor(focus)]+" · switch to "+stops[focus+3*nextRow()];
 }
 function selectRank(){
-  pin(-1);updateRank();
+  const current=motion();
+  // A stop change in the microscope follows the selected key, even if
+  // an entirely different note is sounding on the performance clock.
+  updateRank();
   if(!data)return;
+  const key=pinned>=0?+data.take.keys[pinned]!:undefined;
+  if(studying()&&key!==undefined&&Math.floor(key/128)%3===focus){
+    const partner=data.take.keys.indexOf(String(128*rankFor(focus)+key%128));
+    if(partner>=0){
+      void view(lens,partner,current?.frame,current?.layer);
+      return;
+    }
+  }
+  pin(-1);
   inspect(position());
-  if(studying())void view(lens,selected);
+  if(studying())void view(lens,selected,-1,current?.layer);
   else if(lens==="organ")scene?.home([1,2,3,4,5,8,9][rankFor(focus)]);
 }
 rank.onclick=()=>{row=nextRow();last=-1;selectRank();};
@@ -450,7 +484,10 @@ const setLesson=()=>{
   }
   if(weatherAt(position())){
     q="How far does the chord fall?";
-    body="Cool the air from 20 °C to 0 °C. With fixed lengths, the speed of sound predicts a drop of about 3.5%. Switch takes to compare the peaks. The dashed gold line keeps the other temperature at the same instant.";
+    body="Cool the air from 20 °C to 0 °C. With fixed lengths, the speed of sound predicts a drop of about 3.5%. "+
+      (sounds.has(loadedAir==="cold"?"warmloft":"coldloft")?
+        "The dashed gold line shows the other temperature at the same instant.":
+        "Switch temperature to add the other take as a dashed gold line.");
     action=loadedAir==="warm"?"Cool to 0 °C":"Return to 20 °C";
   }
   if(lens==="bore"&&stopped){
@@ -536,6 +573,7 @@ async function view(next:Lens,i=motion()?.episode.i??selected,frame=motion()?.fr
     ({jet:"25 jet sites · SI geometry",bore:"Blue −  0  + Gold · 460 Pa",work:"Bore exchange · 2 ms",air:"Direct wave · 2 sources"} as Record<string,string>)[next]!:
     lens==="keys"?"Key commands":signed?"Blue − / red + · Pa":"Colour · bore RMS";
   scene?.refresh();
+  wake();
   if(!demo){
     closeStudy();
     if(next==="keys"||next==="spectrum")pin(-1);
@@ -578,16 +616,17 @@ el("reset").onclick=()=>scene?.reset();
 el("study").onclick=()=>void view("jet");
 el("hear").onclick=async()=>{
   const episode=motion()?.episode;
-  if(!episode||play.disabled)return;
+  if(!episode||loadingTake())return;
   await ctx.resume();
-  if(episode!==motion()?.episode)return;
+  if(loadingTake()||episode!==motion()?.episode)return;
+  clearRepeat();
   jump(Math.max(0,episode.a/48000-.7));
   if(!["loft","nave","direct","chamber"].includes(room.value)){
     room.value="loft";resume=true;await select();
   }else begin();
 };
 el("try").onclick=async()=>{
-  if(!data||play.disabled)return;
+  if(!data||loadingTake())return;
   if(lens==="jet"||lens==="work"){reversal();return;}
   if(weatherAt(position())){
     pause();
@@ -605,7 +644,7 @@ el("try").onclick=async()=>{
   await ctx.resume();resume=true;await select();
 };
 async function experiment(action:string,listen=false){
-  if(!data||play.disabled)return;
+  if(!data||loadingTake())return;
   resume=false;pause();clearRepeat();pin(-1);
   if(listen)page.scrollIntoView({block:"start"});
   if(action==="bore"||action==="jet"){
@@ -637,7 +676,7 @@ function linkedExperiment(){
   if(experiments.some(b=>b.dataset.lab===name))void experiment(name);
 }
 document.querySelectorAll<HTMLButtonElement>("[data-guide]").forEach(b=>b.onclick=async()=>{
-  if(!data||play.disabled)return;
+  if(!data||loadingTake())return;
   const which=b.dataset.guide!;
   await ctx.resume();
   document.querySelector("main")!.scrollIntoView({block:"start"});
@@ -646,7 +685,7 @@ document.querySelectorAll<HTMLButtonElement>("[data-guide]").forEach(b=>b.onclic
   room.value=which;resume=true;await select();scene?.home(6);
 });
 async function hearStop(index:number){
-  if(play.disabled||lens!=="keys")return;
+  if(loadingTake()||lens!=="keys")return;
   const stop=stopIds[index]!;
   room.value=room.value===stop?"loft":stop;
   focus=index%3;row=Math.floor(index/3);
@@ -654,9 +693,12 @@ async function hearStop(index:number){
   await ctx.resume();resume=true;await select();
 }
 draw();
-void select().then(async()=>{
-  if(!data)return;
+async function startStudio(){
+  await select();
+  if(!data||loadingTake())return;
   await rendering;
-  window.addEventListener("hashchange",linkedExperiment);
   if(!node&&lens==="organ"&&!offset)linkedExperiment();
-});
+}
+window.addEventListener("hashchange",linkedExperiment);
+el("retry").onclick=startStudio;
+void startStudio();

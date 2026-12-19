@@ -34,7 +34,7 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
   const plot=image.getContext("2d")!;
   let history:ImageData|undefined,previous=-Infinity;
   let bin=new Float32Array(0);
-  let buffer:WeakRef<AudioBuffer>|undefined,last=-1,time=0,lo=0,hi=0;
+  let buffer:WeakRef<AudioBuffer>|undefined,last=-1,lo=0,hi=0;
   const ramp=[[7,17,29],[17,43,76],[13,115,145],[94,215,192],[255,185,88],[255,244,206]];
   const palette=Array.from({length:256},(_,i)=>{
     const u=i*(ramp.length-1)/256,k=Math.floor(u);
@@ -42,7 +42,12 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
   });
   canvas.onclick=e=>{
     const r=canvas.getBoundingClientRect(),y=e.clientY-r.top;
-    if(y>=lo&&y<=hi)seek(Math.max(0,time-3*(y-lo)/(hi-lo)));
+    if(y>=lo&&y<hi){
+      const row=Math.floor(rows*(y-lo)/(hi-lo));
+      // Revisit the actual FFT centre. The top row starts on a hop
+      // boundary, which can precede the live transport by up to 30 ms.
+      seek(Math.max(0,previous-row)*hop/48000);
+    }
   };
   let comparison:WeakRef<AudioBuffer>|undefined;
   return (sound:AudioBuffer,t:number,other?:AudioBuffer,cold=false)=>{
@@ -51,7 +56,7 @@ export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){
     if((comparison!==undefined)!==!!other||comparison?.deref()!==other){comparison=other&&new WeakRef(other);last=-1;}
     if(buffer?.deref()!==sound){buffer=new WeakRef(sound);previous=-Infinity;last=-1;}
     if(frame===last&&canvas.width===w*2&&canvas.height===h*2)return;
-    last=frame;time=t;
+    last=frame;
     if(canvas.width!==w*2||canvas.height!==h*2){canvas.width=w*2;canvas.height=h*2;}
     const channels=Array.from({length:sound.numberOfChannels},(_,i)=>sound.getChannelData(i));
     const left=48,right=w-18,span=right-left,ceiling=54;

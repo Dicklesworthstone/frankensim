@@ -11,6 +11,9 @@ const play=el("slow");
 const repeat=el("repeatAttack");
 let repeating=false;
 repeat.onclick=()=>{
+  // A running loop can be several lengths past its first pass. Resume
+  // from the displayed sample when the visitor turns off repetition.
+  if(moving&&active){epoch=performance.now();base=active.frame;}
   repeating=!repeating;
   repeat.setAttribute("aria-pressed",String(repeating));
 };
@@ -51,8 +54,9 @@ function restart(){
 play.onclick=()=>moving?stopMotion():restart();
 rate.onchange=()=>{if(moving)restart();};
 top.oninput=()=>shift(+top.value);
-el("prev").onclick=()=>shift(+top.value-1);
-el("after").onclick=()=>shift(+top.value+1);
+// Several inputs can arrive before the next paint updates the slider.
+el("prev").onclick=()=>{if(active)shift(active.frame-1);};
+el("after").onclick=()=>{if(active)shift(active.frame+1);};
 trace.onclick=e=>{
   if(!active)return;
   const r=trace.getBoundingClientRect(),{a,b}=active.episode;
@@ -69,6 +73,10 @@ export function reversal(){
   }
 }
 const rises=el("rises") as HTMLCanvasElement;
+new ResizeObserver(()=>{
+  if(active?.companion&&rises.clientWidth&&rises.width!==2*rises.clientWidth)
+    compareAttack(active.episode,active.companion);
+}).observe(rises);
 function compareAttack(ep:Episode,other:Episode){
   const {a,b}=ep;
   const e=ep.take.events[ep.key]!;

@@ -187,6 +187,10 @@ dl{margin:9px 0}
 .waveform::after{content:"";position:absolute;left:var(--point,0%);width:2px;background:#fff;top:0;bottom:0;box-shadow:0 0 4px #111;pointer-events:none}
 #organ[aria-busy=true],#organ[aria-busy=true]+canvas{visibility:hidden}
 article:has(#organ[aria-busy=true])::after{content:"Preparing view…";position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);padding:9px 12px;border-radius:5px;background:#08141e;color:#ecd5b2;font:12px Jet;pointer-events:none}
+.no3d article :is(.zoom,.topline,#pin,#organ,#organ+canvas){display:none}
+.no3d article:has(#spectrum[hidden]){height:auto;min-height:205px;display:grid;place-items:center}
+#no3d{max-width:45ch;margin:49px 20px 60px;color:var(--dim);line-height:1.55;text-align:center}
+.no3d article:has(#spectrum:not([hidden])) #no3d{display:none}
 .lesson button{flex-shrink:0}
 .deck{background:#0c1922;padding:12px 18px}
 .tour{display:grid;gap:15px;grid-template-columns:1.08fr repeat(4,1fr);margin:25px 0 32px}
@@ -261,6 +265,8 @@ main.recital{display:flex;flex-direction:column;max-width:none;padding:0;height:
  main:has(#loop:not([hidden])) .lesson{order:3}
  header select{min-height:36px}
  #lenses #recital{justify-self:center;width:100%}
+ .recital #lenses #recital{width:38px}
+ .legend span{letter-spacing:0;padding:4px}
 }
 header aside{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:10px 14px}
 #gold{

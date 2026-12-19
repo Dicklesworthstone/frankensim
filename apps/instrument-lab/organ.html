@@ -78,6 +78,7 @@
 <section class="gallery">
   <article>
     <canvas id="organ" aria-busy="true" data-lens="organ" aria-label="Drag to orbit, pinch or scroll to zoom into the seven ranks"></canvas>
+    <p id="no3d" role="status" hidden>3D needs WebGPU or WebGL 2. You can still play the music, open Spectrum and inspect the measurements below.</p>
     <div class="topline"><button id="home">↺ &nbsp;Full organ</button><button id="field" aria-pressed="false">Show signed pressure</button></div>
     <div id="layers" aria-label="Choose what to show" role="group" hidden></div>
     <div class="zoom"><button id="plus" aria-label="Zoom in">+</button><button id="minus" aria-label="Zoom out">−</button><button id="reset" aria-label="Reset view">↺</button></div>
@@ -167,6 +168,7 @@
 </section>
 <footer>
   <span id="status" role="status">Loading pipe measurements…</span>
+  <button type="button" id="retry" hidden>Retry loading</button>
   <div class="jumps"><button data-at="0">Opening</button><button data-at="21">Turn</button><button data-at="64">Duet</button><button data-at="96">Answer</button><button data-at="167">Cadence</button><button id="again" aria-pressed="false">Loop 4 bars</button></div>
 </footer>
 <section class="readings" aria-label="Measurements over time">
@@ -196,7 +198,7 @@
     </div>
     <div><h2>How air makes a note</h2>
       <p>Wind accelerates through the narrow flue. A moving sheet of air splits on the lip. The sound in the pipe deflects the next part of the sheet. The delay and the returning wave can sustain the oscillation.</p>
-      <p>The manual pipes are open at both ends. A stopper forces the flow to zero at the top of a pedal pipe. Pressure can be large there. This lets a shorter air column carry a low note.</p>
+      <p>The manual pipes and the 4′ pedal flute are open at both ends. A stopper forces the flow to zero at the top of each 8′ pedal pipe. Pressure can be large there. This lets a shorter air column carry a low note.</p>
       <p>At 0 °C the wave travels more slowly. The pipes keep their lengths and the player keeps the same gestures. Temperature changes the gas throughout the solve. The model keeps the same approximate atmospheric absorption.</p>
     </div>
     <div><h2>Read the experiment</h2>
