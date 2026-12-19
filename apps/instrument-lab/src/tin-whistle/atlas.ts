@@ -29,10 +29,14 @@ function transform(a:Recording,index:number,side:number){
 const ampDb=(v:number)=>20*Math.log10(Math.max(v,1e-6));
 const logHz=(part:number)=>400*30**part;
 const stops=[[6,17,28],[21,51,81],[37,103,150],[43,191,173],[248,185,91],[255,247,211]];
-const scale=Array.from({length:256},(_,i)=>{
+// Pack through the same native byte order as the waterfall pixels.
+const scale=new Uint32Array(256);
+const colors=new Uint8ClampedArray(scale.buffer);
+for(let i=0;i<scale.length;i++){
   const u=i/255*4.99999,k=Math.floor(u);
-  return stops[k]!.map((v,j)=>Math.round(v+(u-k)*(stops[k+1]![j]!-v)));
-});
+  colors.set(stops[k]!.map((v,j)=>Math.round(v+(u-k)*(stops[k+1]![j]!-v))),4*i);
+  colors[4*i+3]=255;
+}
 export function waterfall(a:Recording){
   const cached=new Map<number,Uint32Array>();
   const tape=document.createElement("canvas");
@@ -50,14 +54,14 @@ export function waterfall(a:Recording){
     // Do not cache a zero or NaN column while a neighbour is in flight.
     if(!complete(i*240,side))return blank;
     const f=transform(a,i*240,side);
-    const col=new Uint8ClampedArray(ny*4);
+    const rgba=new Uint32Array(ny);
     for(let j=0;j<ny;j++){
       const t=bins[j]!,k=Math.floor(t);
       const db=ampDb((k+1-t)*f[k]!+(t-k)*f[k+1]!);
-      col.set(scale[Math.round(clamp((db+75)/75)*255)]!,4*j);
-      col[4*j+3]=255;
+      const color=scale[Math.round(clamp((db+75)/75)*255)];
+      if(color===undefined)throw new TypeError("Invalid spectrum level");
+      rgba[j]=color;
     }
-    const rgba=new Uint32Array(col.buffer);
     cached.set(key,rgba);
     if(cached.size>900)cached.delete(cached.keys().next().value!);
     return rgba;
