@@ -114,7 +114,8 @@ sub { font-size: .7em; }
   #handoff:not([hidden]) { padding:12px; gap:10px; }
   #handoff>div { width:100%; }
   #loads span { font-size:12px; min-width:0; }
-  .audition select { flex:1; min-width:130px; }
+  .audition select { width:100%; }
+  .audition button { flex:1; }
 }
 @media(max-width:650px) {
   #materials:not([hidden]) { gap:8px; }
@@ -432,7 +433,7 @@ summary::marker { color: var(--gold); }
 #bridge-reading { display:block; color:#ffd794; font:11px var(--mono); text-align:center; }
 #bridge-preview:hover { border-color:#93dad3; background:#13253b; }
 .visual:not([data-lens=whole]) #bridge-preview,
-.visual:has(#phase[aria-pressed=true],#neck[aria-pressed=true],#show-forces[aria-pressed=false]) #bridge-preview,
+.visual:has(#phase[aria-pressed=true],#neck[aria-pressed=true],#bow-detail[aria-pressed=true],#show-forces[aria-pressed=false]) #bridge-preview,
 #instrument:not([data-ready=whole]) ~ #bridge-preview { display:none; }
 @media(max-width:780px){
   #bridge-preview { width:92px; left:8px; top:100px; padding:5px; font-size:10px; }
@@ -446,7 +447,7 @@ summary::marker { color: var(--gold); }
 }
 .visual:not([data-lens=whole]) .camera, .visual[data-lens=whole] #scene-note { display: none; }
 .visual:not([data-lens=whole]) :is(#resultant,#phase),
-.visual:has(#neck[aria-pressed=true],#show-forces[aria-pressed=false]) :is(#resultant,#phase) { display:none; }
+.visual:has(#neck[aria-pressed=true],#bow-detail[aria-pressed=true],#show-forces[aria-pressed=false]) :is(#resultant,#phase) { display:none; }
 @media(max-width:790px){#phase{display:none;}}
 .part { text-shadow: 0 1px 4px #000; }
 .lesson { background: #11171c; border-top: 1px solid var(--line); padding: 12px 17px; }
@@ -456,7 +457,7 @@ summary::marker { color: var(--gold); }
 #experiment button { padding-inline: 10px; font-size: 12px; }
 #experiment [aria-pressed=true], #isolate[aria-pressed=true] { color: var(--gold); background: #443122; border-color: #ac7c49; }
 [data-lens=spectrum] #experiment, [data-lens=air] #show-forces,
-.visual[data-lens=whole] .stage:has(#neck[aria-pressed=true]) + .lesson #show-forces,
+.visual[data-lens=whole] .stage:has(#neck[aria-pressed=true],#bow-detail[aria-pressed=true]) + .lesson #show-forces,
 .visual:not([data-lens=air]) :is(.mics,.map-key,#rocking,#relief),
 .visual:not([data-lens=spectrum]) .analysis, .visual:not([data-lens=inside]) .bridge-load,
 .visual[data-lens=spectrum] :is(.zoom,.controls-help),

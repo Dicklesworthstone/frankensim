@@ -885,6 +885,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
         ? {values:signal.perpendicular[i]!,axis:plane(axes[i+4]!).multiplyScalar(.060)} : undefined);
   }
   return { material,finish:applyFinish,openBody, stick, contact, notches, perform, feet, stressMap, pick, mark, plateField, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
+    bowCentre:points[1]!.clone().lerp(points[2]!,.5),
     bar: anchor("bass-bar","y",.038), post: anchor("soundpost","z",-.082) };
 }
 
@@ -936,7 +937,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   light(v(.34,.47,-.8),0xffb66b,3.1);
   light(v(.65,-.38,.52),0xc0dfff,.72);
   light(v(-.84,-.28,-.67),0x8dcaff,1.8);
-  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,strings,history,bowPlane}=makeCello(cello,stroke,stress);
+  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   const separation=feet[1]!.x-feet[0]!.x;
   const lever=axes.map((a,i)=>{
@@ -1272,9 +1273,16 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     draw();
   };
   function frameCello() {
-    detail=framing==="neck";
+    detail=framing==="neck" || framing==="bow-detail";
     const body=framing==="body";
     for(const button of frames)button.setAttribute("aria-pressed",String(button.id===framing));
+    if(framing==="bow-detail"){
+      target.copy(bowCentre);
+      span=.145;
+      elevation=-.42;
+      azimuth=.15;
+      return;
+    }
     target.set(0,detail ? .365 : body ? -.206 : room ? -.127 : -.058,detail ? -.055 : body ? .049 : -.039);
     span=detail ? .704 : body ? .789 : 1.46;
     elevation=detail ? .045 : body ? -.32 : room ? .12 : -.23;

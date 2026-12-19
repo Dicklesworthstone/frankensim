@@ -275,6 +275,9 @@ async function start() {
   const strings = document.querySelectorAll<HTMLButtonElement>("[data-string]");
   const strokeStringNames=["D₃","G₂","C₂","A₃"];
   const crossing=el<HTMLSelectElement>("crossing");
+  const leadIn=el<HTMLButtonElement>("lead-in");
+  const bowDetail=el<HTMLButtonElement>("bow-detail");
+  bowDetail.hidden=!music;
   const loads=document.querySelectorAll<HTMLElement>("#loads span");
   function describeMaterial(){
     if(!prelude) return;
@@ -282,14 +285,19 @@ async function start() {
     bowButton.hidden=!sharedAvailable || gold;
     pressed(bowButton,!!contacts);
     el("handoff").hidden=!contacts;
-    if(contacts){
+    if(contacts && !crossing.options.length){
       const piece=prelude;
       crossing.replaceChildren(new Option("Find a crossing",""));
-      for(const {ms,from,to,target} of contacts.crossings){
+      const late=document.createElement("optgroup"),other=document.createElement("optgroup");
+      late.label="Late lift";
+      other.label="Other crossings";
+      for(const {ms,from,to,target,last} of contacts.crossings){
         const note=piece.at(ms*3);
         const names=[from,to].map(i=>piece.stringNames[i]![0]).join(" → ");
-        crossing.add(new Option(clock(ms/1000)+" · Bar "+note.bar+" · "+names,String(target)));
+        const list=last>=(ms+12)*3 ? late : other;
+        list.append(new Option(clock(ms/1000)+" · Bar "+note.bar+" · "+names,String(target)));
       }
+      crossing.append(late,other);
     }
     el("sleeve-mass").textContent=(1000*prelude.weight.mass).toFixed(2);
     for (const button of strings) {
@@ -604,6 +612,7 @@ async function start() {
     buttonLabel(play,source ? "Pause" : music && loading.has(edition) ? "Loading" :
       sample === take.count-1 ? "Replay" : "Play");
     const playing = String(Boolean(source));
+    leadIn.disabled=play.disabled;
     if (play.dataset.playing !== playing) play.dataset.playing = playing;
   }
 
@@ -731,13 +740,13 @@ async function start() {
   }
   function readyAudio(key:Edition) {
     if(!music || recordings.has(key))return;
-    play.disabled=true;
+    play.disabled=leadIn.disabled=true;
     buttonLabel(play,"Loading");
     void loadRecordings(key).catch(()=>{
       if(key===edition)status.textContent="Could not load audio. Press Play to retry.";
     }).finally(()=>{
       if(key===edition){
-        play.disabled=false;
+        play.disabled=leadIn.disabled=false;
         buttonLabel(play,sample===take.count-1 ? "Replay" : "Play");
       }
     });
@@ -750,7 +759,7 @@ async function start() {
       const ticket = ++request;
       frame?.dispatchEvent(new Event("studio-play"));
       context ??= new AudioContext();
-      play.disabled = materialButton.disabled = bowButton.disabled = true;
+      play.disabled = leadIn.disabled = materialButton.disabled = bowButton.disabled = true;
       const resumeAudio=context.resume();
       if (!gains.length) {
         if(!music)buffer = context.createBuffer(positions.length,take.count,take.rate);
@@ -785,7 +794,7 @@ async function start() {
       console.error(error);
       pause();
       status.textContent = "Playback unavailable. Check browser audio permissions or drag through the waveform.";
-    } finally { play.disabled=false; materialButton.disabled=bowButton.disabled=!prelude?.material; }
+    } finally { play.disabled=leadIn.disabled=false; materialButton.disabled=bowButton.disabled=!prelude?.material; }
   };
   materialButton.onclick=()=>switchTake(otherMaterial(),materialButton);
   bowButton.onclick=()=>switchTake(contacts ? "wood" : "shared",bowButton);
@@ -795,7 +804,7 @@ async function start() {
     pause();
     const ticket=request;
     const bench=document.querySelector<HTMLElement>(".bench")!;
-    bench.inert=materialButton.disabled=bowButton.disabled=true;
+    el("handoff").inert=bench.inert=materialButton.disabled=bowButton.disabled=true;
     button.setAttribute("aria-busy","true");
     el("comparison").textContent="Loading "+(key==="shared" ? "the shared bow" : "the "+key+" cello")+" at "+clock(sample/take.rate)+"…";
     try {
@@ -845,28 +854,30 @@ async function start() {
       el("comparison").textContent="Could not load the comparison. Try again.";
     } finally {
       button.removeAttribute("aria-busy");
-      bench.inert=materialButton.disabled=bowButton.disabled=false;
+      el("handoff").inert=bench.inert=materialButton.disabled=bowButton.disabled=false;
       if(focused && document.activeElement===document.body) button.focus({preventScroll:true});
       if(playing && ticket===request) run(); else paint();
     }
   }
-  crossing.onchange=()=>{
-    if(!crossing.value)return;
-    go(Number(crossing.value));
-  };
   function selectedCrossing(){
     if(!contacts?.crossings.length)return;
     if(!crossing.value){
       const next=contacts.crossings.find(c=>c.target>=sample) ?? contacts.crossings[0]!;
       crossing.value=String(next.target);
     }
-    return contacts.crossings[crossing.selectedIndex-1];
+    return contacts.crossings.find(c=>c.target===Number(crossing.value));
   }
+  function inspectCrossing(i:number){
+    go(i);
+    if(lens==="whole" && bowDetail.getAttribute("aria-pressed")!=="true")
+      void scene.then(()=>{if(lens==="whole" && contacts)bowDetail.click();}).catch(()=>{});
+  }
+  crossing.onchange=()=>{if(crossing.value)inspectCrossing(Number(crossing.value));};
   el("last-touch").onclick=()=>{
     const hit=selectedCrossing();
-    if(hit)go(hit.last);
+    if(hit)inspectCrossing(hit.last);
   };
-  el("lead-in").onclick=()=>{
+  leadIn.onclick=()=>{
     const hit=selectedCrossing();
     if(!hit || play.disabled)return;
     go(hit.target-take.rate);
@@ -951,6 +962,11 @@ async function start() {
   // motion. Play still includes the lead-in unless the user has sought.
   go(music ? Math.round(.2*take.rate) : 0);
   preview.hidden=!music;
+  const initial=contacts?.crossings.find(c=>c.ms===Number(params.get("crossing")));
+  if(initial){
+    crossing.value=String(initial.target);
+    inspectCrossing(initial.target);
+  }
   play.disabled = seek.disabled = false;
   materialButton.disabled=bowButton.disabled=!prelude?.material;
   status.textContent = hint;
