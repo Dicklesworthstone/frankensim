@@ -27,6 +27,7 @@ mod import;
 mod json_read;
 pub mod kitchen_appliance;
 pub mod kitchen_capex_demand;
+pub mod kitchen_cfd_tables;
 pub mod kitchen_checkup;
 pub mod kitchen_cold;
 pub mod kitchen_coldwatch;

@@ -115,6 +115,9 @@ pub(crate) struct Door {
     pub(crate) open_seconds: f64,
     /// Curtain transmission now, `1 - effectiveness` (1 = no curtain).
     pub(crate) curtain_transmission: f64,
+    /// When true, scale steady Gosney–Olama exchange by the compiled-in offline
+    /// CFD door-open duration factor `D_t(open_seconds)`.
+    pub(crate) cfd_duration_closure: bool,
     /// Room air relative humidity in [0, 1].
     pub(crate) interior_rh: f64,
 }
@@ -484,11 +487,30 @@ fn parse_refrigeration(v: &JsonValue, p: &str) -> Result<Refrigeration, String> 
 
 fn parse_door(v: &JsonValue, p: &str) -> Result<Door, String> {
     let m = obj_of(v, p)?;
+    let curtain_transmission = match field(m, "strip_curtain_profile") {
+        None => num_in(m, "curtain_transmission", p, 0.0, 1.0)?,
+        Some(JsonValue::String(s)) => {
+            if field(m, "curtain_transmission").is_some() {
+                return Err(format!(
+                    "{p}: supply either curtain_transmission or strip_curtain_profile, not both"
+                ));
+            }
+            crate::kitchen_cfd_tables::walkin_strip_curtain_transmission(s)
+                .map_err(|err| format!("{p}.strip_curtain_profile: {err}"))?
+        }
+        Some(_) => return Err(format!("{p}.strip_curtain_profile must be a string")),
+    };
+    let cfd_duration_closure = match field(m, "cfd_duration_closure") {
+        None => false,
+        Some(JsonValue::Bool(b)) => *b,
+        Some(_) => return Err(format!("{p}.cfd_duration_closure must be a boolean")),
+    };
     Ok(Door {
         width_m: num_in(m, "door_width_m", p, 0.1, 5.0)?,
         height_m: num_in(m, "door_height_m", p, 0.1, 5.0)?,
         open_seconds: num_in(m, "open_seconds", p, 0.0, 3_600.0)?,
-        curtain_transmission: num_in(m, "curtain_transmission", p, 0.0, 1.0)?,
+        curtain_transmission,
+        cfd_duration_closure,
         interior_rh: num_in(m, "interior_rh", p, 0.0, 1.0)?,
     })
 }
@@ -751,9 +773,14 @@ fn exchange(
     height_m: f64,
     transmission: f64,
 ) -> Result<GosneyOlamaSolution, String> {
-    let spec = DoorwaySpec::gosney_olama(width_m, height_m)
+    let mut spec = DoorwaySpec::gosney_olama(width_m, height_m)
         .with_curtain_transmission(transmission)
         .with_barometric_pressure_pa(kitchen.p_pa);
+    if door.cfd_duration_closure {
+        spec = spec.with_doorway_factor(crate::kitchen_cfd_tables::walkin_door_duration_factor(
+            door.open_seconds,
+        ));
+    }
     solve_gosney_olama_infiltration(
         spec,
         MoistAirState::new(kitchen.t_k, kitchen.rh),
@@ -2137,6 +2164,7 @@ mod tests {
             height_m: 2.3,
             open_seconds: 12.0,
             curtain_transmission: 1.0,
+            cfd_duration_closure: false,
             interior_rh: 0.85,
         }
     }

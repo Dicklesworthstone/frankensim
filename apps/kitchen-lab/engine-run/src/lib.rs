@@ -26,6 +26,8 @@ mod json_read;
 mod kitchen_appliance;
 #[path = "../../../../crates/fs-cli/src/kitchen_capex_demand.rs"]
 mod kitchen_capex_demand;
+#[path = "../../../../crates/fs-cli/src/kitchen_cfd_tables.rs"]
+mod kitchen_cfd_tables;
 #[path = "../../../../crates/fs-cli/src/kitchen_cold.rs"]
 mod kitchen_cold;
 #[path = "../../../../crates/fs-cli/src/kitchen_cook_yield.rs"]

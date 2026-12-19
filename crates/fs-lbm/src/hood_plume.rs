@@ -32,6 +32,7 @@
 #![warn(missing_docs)]
 
 pub mod f1704;
+pub mod kitchen_cfd_tables;
 
 use core::fmt;
 

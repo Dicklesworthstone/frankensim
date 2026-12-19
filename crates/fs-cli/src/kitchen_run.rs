@@ -300,6 +300,7 @@ fn walk_in_doors(operation: &Operation) -> BTreeMap<String, crate::kitchen_cold:
                     height_m: d.door_height_m,
                     open_seconds: d.open_seconds,
                     curtain_transmission: d.curtain_transmission,
+                    cfd_duration_closure: d.cfd_duration_closure,
                     interior_rh: d.interior_rh,
                 },
             )
@@ -491,6 +492,7 @@ struct HeatRelease {
 #[derive(Debug)]
 struct HoodOp {
     crossdraft_m_s: f64,
+    mua_diffuser_profile: Option<String>,
     side_panel_fraction: f64,
     envelope_leakage_area_m2: Option<f64>,
 }
@@ -502,6 +504,8 @@ struct WalkInDoorOp {
     door_width_m: f64,
     door_height_m: f64,
     curtain_transmission: f64,
+    strip_curtain_profile: Option<String>,
+    cfd_duration_closure: bool,
     interior_rh: f64,
 }
 
@@ -596,10 +600,29 @@ impl Operation {
             for (id, entry) in obj_of(hoods, "operation.hoods")? {
                 let p = format!("operation.hoods.{id}");
                 let e = obj_of(entry, &p)?;
+                let mua_diffuser_profile = match field(e, "mua_diffuser_profile") {
+                    None => None,
+                    Some(JsonValue::String(s)) => {
+                        if field(e, "crossdraft_m_s").is_some() {
+                            return Err(format!(
+                                "{p}: supply either crossdraft_m_s or mua_diffuser_profile, \
+                                 not both"
+                            ));
+                        }
+                        Some(s.clone())
+                    }
+                    Some(_) => return Err(format!("{p}.mua_diffuser_profile must be a string")),
+                };
+                let crossdraft_m_s = match &mua_diffuser_profile {
+                    Some(profile) => crate::kitchen_cfd_tables::mua_crossdraft_speed(profile)
+                        .map_err(|err| format!("{p}.mua_diffuser_profile: {err}"))?,
+                    None => num_in(e, "crossdraft_m_s", &p, 0.0, 10.0)?,
+                };
                 op.hoods.insert(
                     id.clone(),
                     HoodOp {
-                        crossdraft_m_s: num_in(e, "crossdraft_m_s", &p, 0.0, 10.0)?,
+                        crossdraft_m_s,
+                        mua_diffuser_profile,
                         side_panel_fraction: num_in(e, "side_panel_fraction", &p, 0.0, 1.0)?,
                         envelope_leakage_area_m2: opt_num_in(
                             e,
@@ -616,6 +639,31 @@ impl Operation {
             for (id, entry) in obj_of(doors, "operation.walk_in_doors")? {
                 let p = format!("operation.walk_in_doors.{id}");
                 let e = obj_of(entry, &p)?;
+                let strip_curtain_profile = match field(e, "strip_curtain_profile") {
+                    None => None,
+                    Some(JsonValue::String(s)) => {
+                        if field(e, "curtain_transmission").is_some() {
+                            return Err(format!(
+                                "{p}: supply either curtain_transmission or \
+                                 strip_curtain_profile, not both"
+                            ));
+                        }
+                        Some(s.clone())
+                    }
+                    Some(_) => return Err(format!("{p}.strip_curtain_profile must be a string")),
+                };
+                let curtain_transmission = match &strip_curtain_profile {
+                    Some(profile) => {
+                        crate::kitchen_cfd_tables::walkin_strip_curtain_transmission(profile)
+                            .map_err(|err| format!("{p}.strip_curtain_profile: {err}"))?
+                    }
+                    None => num_in(e, "curtain_transmission", &p, 0.0, 1.0)?,
+                };
+                let cfd_duration_closure = match field(e, "cfd_duration_closure") {
+                    None => false,
+                    Some(JsonValue::Bool(b)) => *b,
+                    Some(_) => return Err(format!("{p}.cfd_duration_closure must be a boolean")),
+                };
                 op.walk_in_doors.insert(
                     id.clone(),
                     WalkInDoorOp {
@@ -623,7 +671,9 @@ impl Operation {
                         open_seconds: num_in(e, "open_seconds", &p, 0.0, 3_600.0)?,
                         door_width_m: num_in(e, "door_width_m", &p, 0.3, 5.0)?,
                         door_height_m: num_in(e, "door_height_m", &p, 0.5, 5.0)?,
-                        curtain_transmission: num_in(e, "curtain_transmission", &p, 0.0, 1.0)?,
+                        curtain_transmission,
+                        strip_curtain_profile,
+                        cfd_duration_closure,
                         interior_rh: num_in(e, "interior_rh", &p, 0.0, 1.0)?,
                     },
                 );
@@ -1513,7 +1563,7 @@ impl<'a> Screen<'a> {
         .with_barometric_pressure_pa(self.assembly.ambient.barometric_pressure_pa);
         let s = evaluate_hood_capture(plume, geometry, operating)
             .map_err(|e| format!("hood {} capture refused: {e}", hood.hood_id))?;
-        Ok(object(vec![
+        let mut fields = vec![
             ("computed", JsonValue::Bool(true)),
             ("plume_convective_w", num(round3(q_conv))),
             ("room_radiant_w", num(round3(s.room_radiant_power_w))),
@@ -1542,7 +1592,13 @@ impl<'a> Screen<'a> {
             ),
             ("plume_rise_m", num(round3(rise_m))),
             ("cookline_hydraulic_diameter_m", num(round3(hydraulic_m))),
-        ]))
+        ];
+        if let Some(profile) = &hood_op.mua_diffuser_profile {
+            fields.push(("mua_diffuser_profile", text(profile)));
+            fields.push(("crossdraft_m_s", num(hood_op.crossdraft_m_s)));
+            fields.push(("basis", text(crate::kitchen_cfd_tables::CFD_TABLES_BASIS)));
+        }
+        Ok(object(fields))
     }
 
     fn walk_ins(&mut self) -> Result<JsonValue, String> {
@@ -1560,10 +1616,20 @@ impl<'a> Screen<'a> {
                 continue;
             };
             let amb = &self.assembly.ambient;
-            let spec = DoorwaySpec::gosney_olama(door.door_width_m, door.door_height_m)
+            let duration_factor = if door.cfd_duration_closure {
+                Some(crate::kitchen_cfd_tables::walkin_door_duration_factor(
+                    door.open_seconds,
+                ))
+            } else {
+                None
+            };
+            let mut spec = DoorwaySpec::gosney_olama(door.door_width_m, door.door_height_m)
                 .with_open_fraction(1.0)
                 .with_curtain_transmission(door.curtain_transmission)
                 .with_barometric_pressure_pa(amb.barometric_pressure_pa);
+            if let Some(df) = duration_factor {
+                spec = spec.with_doorway_factor(df);
+            }
             let s = solve_gosney_olama_infiltration(
                 spec,
                 MoistAirState::new(amb.t_amb_k, amb.rh_amb),
@@ -1579,7 +1645,7 @@ impl<'a> Screen<'a> {
             }
             let hourly_j = s.total_refrigeration_load_w.max(0.0) * open_s_per_hour;
             let average_w = hourly_j / 3_600.0;
-            rows.push(object(vec![
+            let mut fields = vec![
                 ("walkin_id", text(&w.walkin_id)),
                 ("computed", JsonValue::Bool(true)),
                 (
@@ -1608,7 +1674,17 @@ impl<'a> Screen<'a> {
                     })),
                 ),
                 ("curtain_transmission", num(door.curtain_transmission)),
-            ]));
+            ];
+            if let Some(profile) = &door.strip_curtain_profile {
+                fields.push(("strip_curtain_profile", text(profile)));
+            }
+            if let Some(df) = duration_factor {
+                fields.push(("doorway_duration_factor", num(round3(df))));
+            }
+            if door.strip_curtain_profile.is_some() || duration_factor.is_some() {
+                fields.push(("basis", text(crate::kitchen_cfd_tables::CFD_TABLES_BASIS)));
+            }
+            rows.push(object(fields));
         }
         Ok(JsonValue::Array(rows))
     }

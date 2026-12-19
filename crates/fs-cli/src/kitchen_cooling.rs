@@ -311,6 +311,8 @@ struct Device {
     id: String,
     /// Air speed over the pans [m/s] (the kitchen's draft for an ice bath).
     air_speed_m_s: f64,
+    /// Optional compiled-in offline CFD rack profile that supplied `air_speed_m_s`.
+    cfd_rack_profile: Option<String>,
     kind: Kind,
 }
 
@@ -625,9 +627,33 @@ fn parse_device(v: &JsonValue, p: &str, dir: &Path) -> Result<Device, String> {
             ));
         }
     };
+    let is_blast_chiller = matches!(str_in(m, "kind", p)?, "blast_chiller");
+    let cfd_rack_profile = match field(m, "cfd_rack_profile") {
+        None => None,
+        Some(JsonValue::String(s)) => {
+            if !is_blast_chiller {
+                return Err(format!(
+                    "{p}.cfd_rack_profile is only admitted on kind \"blast_chiller\""
+                ));
+            }
+            if field(m, "air_speed_m_s").is_some() {
+                return Err(format!(
+                    "{p}: supply either air_speed_m_s or cfd_rack_profile, not both"
+                ));
+            }
+            Some(s.clone())
+        }
+        Some(_) => return Err(format!("{p}.cfd_rack_profile must be a string")),
+    };
+    let air_speed_m_s = match &cfd_rack_profile {
+        Some(profile) => crate::kitchen_cfd_tables::blast_chiller_shelf_speed(profile)
+            .map_err(|e| format!("{p}.cfd_rack_profile: {e}"))?,
+        None => num_in(m, "air_speed_m_s", p, 0.0, 20.0)?,
+    };
     Ok(Device {
         id: id_of(m, p)?,
-        air_speed_m_s: num_in(m, "air_speed_m_s", p, 0.0, 20.0)?,
+        air_speed_m_s,
+        cfd_rack_profile,
         kind,
     })
 }
@@ -2251,7 +2277,11 @@ pub(crate) fn section(
                         container: ci,
                         pans: 1,
                     };
-                    let basis = pan_cooling_basis(&[c], &[m.envelope_point(c, &r.products[pi])]);
+                    let basis = if d.cfd_rack_profile.is_some() {
+                        crate::kitchen_cfd_tables::CFD_TABLES_BASIS.to_owned()
+                    } else {
+                        pan_cooling_basis(&[c], &[m.envelope_point(c, &r.products[pi])])
+                    };
                     let run = run_device(&r, &site, d.air_speed_m_s, m, &[load], true, cx)?;
                     let pan = &run.pans[0];
                     let (mut row, ok) = load_fields(&r, pan);
@@ -2259,6 +2289,10 @@ pub(crate) fn section(
                     row.push(("air_start_k", num(round3(run.start_k))));
                     row.push(("air_peak_k", num(round3(run.peak_k))));
                     row.push(("air_rise_k", num(round3(run.peak_k - run.start_k))));
+                    if let Some(profile) = &d.cfd_rack_profile {
+                        row.push(("cfd_rack_profile", text(profile)));
+                        row.push(("air_speed_m_s", num(d.air_speed_m_s)));
+                    }
                     if let Some(ice) = run.ice_left_kg {
                         row.push(("ice_left_kg", num(round3(ice))));
                     }
@@ -2304,7 +2338,11 @@ pub(crate) fn section(
                 .iter()
                 .map(|l| m.envelope_point(&r.containers[l.container], &r.products[l.product]))
                 .collect();
-            let basis = pan_cooling_basis(&containers, &points);
+            let basis = if d.cfd_rack_profile.is_some() {
+                crate::kitchen_cfd_tables::CFD_TABLES_BASIS.to_owned()
+            } else {
+                pan_cooling_basis(&containers, &points)
+            };
             let run = run_device(&r, &site, d.air_speed_m_s, m, &b.loads, true, cx)?;
             let mut all = true;
             let mut food_kg = 0.0;
@@ -2325,6 +2363,10 @@ pub(crate) fn section(
                 ("loads", JsonValue::Array(loads)),
                 ("passes", JsonValue::Bool(all)),
             ];
+            if let Some(profile) = &d.cfd_rack_profile {
+                row.push(("cfd_rack_profile", text(profile)));
+                row.push(("air_speed_m_s", num(d.air_speed_m_s)));
+            }
             if let Kind::Chiller(Chiller {
                 pan_positions: Some(slots),
                 ..
@@ -2474,6 +2516,7 @@ mod tests {
         Device {
             id: "blast".to_owned(),
             air_speed_m_s: 4.0,
+            cfd_rack_profile: None,
             kind: Kind::Chiller(Chiller {
                 card: LumpedCoolingCoilCard::from_matdb_constitutive_tsv(
                     COIL,

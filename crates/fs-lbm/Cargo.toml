@@ -123,6 +123,11 @@ path = "tests/hood_f1704_cfd.rs"
 required-features = ["hood-lbm"]
 
 [[test]]
+name = "kitchen_cfd_tables"
+path = "tests/kitchen_cfd_tables.rs"
+required-features = ["hood-lbm"]
+
+[[test]]
 name = "joule_enthalpy_implicit"
 path = "tests/joule_enthalpy_implicit.rs"
 required-features = ["implicit-enthalpy-coupling"]
