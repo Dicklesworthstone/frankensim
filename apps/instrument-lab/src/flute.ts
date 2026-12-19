@@ -217,7 +217,9 @@ async function start(){
       large.textContent=large.disabled?'Cover stays open':'Find peak flexure';
     }
     el('hint').hidden=!!zoom;
-    el('hint').textContent=view===9?'Click the line to seek':view===7?'Click a cover to select it':view===6?'Point to a harmonic':view===3?'Rotate to inspect the nodes':
+    el('hint').textContent=view===9?'Click the line to seek':view===8?'Click to probe the bore':
+      view===7?'Click a cover to select it':view===6?'Point to a harmonic':view===5?'Follow the white line':
+      view===4?(relief?'Drag to rotate · Click to probe':'Click to probe'):view===3?'Rotate to inspect the nodes':
       view===2?'Drag to orbit the lip plate':'Drag to rotate · Click a key';
     const plates=view===7&&compareCovers&&!!other;
     const scene3d=view<4||view===4&&relief||plates;
@@ -238,7 +240,7 @@ async function start(){
     el('legend').textContent=[
       '', '', '',
       (lens?'Blue  −420 Pa   ·   Amber  +420 Pa':'RMS pressure   0 — 400 Pa')+(cutBore?'   ·   Height ×3':'   ·   Spikes show flow'),
-      relief?'±0.6 Pa   ·   Grey precedes capture':'Direct pressure   −0.6 to +0.6 Pa   ·   Grey precedes capture',
+      'Direct pressure   ±0.6 Pa   ·   '+(lens?'Grey precedes capture':'30 maps/s'),
       'Positive bore power enters the tube','',
       '1 nm is one billionth of a metre',
       '', '',
@@ -256,12 +258,13 @@ async function start(){
         'The shape expands with the square root of RMS pressure over 8.33 ms. Narrow waists mark pressure nodes. Select a vent to compare RMS pressure here with the signed sample on the probe.',
       relief?'Height shows direct pressure on a horizontal plane. Click a peak or trough. The blue and amber bars add the negative and positive contributions at that point. Look for a quiet spot where two large contributions cancel.':
         'Click the map to move the crosshair. Opposite pressures cancel. Isolate the mouth or select a vent below. Choose Direct to hear the stereo pair without room reflections.',
-      'Amber shows what the jet supplies. Green is the power delivered to the bore. The riser and radiation load can give energy back. Flow separation always removes it. The bars average this capture.',
+      'Amber shows what the jet supplies. Green is the power delivered to the bore. The riser and radiation load can give energy back. Flow separation always removes it. '+(lens?'The bars average this capture.':'The bars follow the white line.'),
       'Each bright ridge is a frequency reaching the microphone. Follow the lowest ridge and its multiples. Click to seek. The colour spans −77 to −10 dBFS in a 2,048-sample Hann window.',
       large.disabled?'The vent stays open, so the air inside never presses on this cover. Try cover 4 to find a bend.':
       plates?'The rims stay fixed. Each centre moves three times as far as the mean bend on Wall traces. Find peak flexure to compare the two metals at one instant. The dashed line shows the resting diameter.':
         'At the line, compare the two tube walls. Below, a closed cover bends like a tiny drumhead. Choose a pair and find its strongest bend. The curves and bars are sampled at 120 Hz.',
-      'Time runs down both maps. Amber marks compression and blue marks rarefaction. The arrows follow air velocity. Click a stripe to stop at that place and instant.',
+      lens?'Time runs down both maps. Amber marks compression and blue marks rarefaction. The arrows follow air velocity. Click a stripe to stop at that place and instant.':
+        'Time runs down the maps. Amber travels towards the foot, blue towards the lips. Brightness shows RMS pressure over 8.33 ms. Click to follow a position. Choose Slow motion to see individual waves.',
       'Mint notes lie below D5. Amber notes lie above the break. Watch for dips in pressure as the tongue touches. A mint peak shows air drawn in during a rest.',
     ][view]!;
     prior=-1;last=performance.now();
@@ -278,7 +281,7 @@ async function start(){
     const m=take.meta;
     const s=playhead();
     const id=lens?probeIndex():exposureAt(s);
-    if(prior===id)return;
+    if(prior===id||(!lens&&view===4&&!concert&&Math.floor(prior/4)===Math.floor(id/4)))return;
     prior=id;
     let f=take.frame(s);
     if(lens)f=lens.inspect(f,step,m,jetMode()?phase:3);
@@ -307,7 +310,7 @@ async function start(){
     }
     const shot=concert?direct(s):undefined;
     const channel=sound.numberOfChannels===1?0:ear;
-    const map=view===4&&lens&&!concert?soundField(lens,step,m,m.mics[mic]!.angles,channel,solo,point):undefined;
+    const map=view===4&&!concert?soundField(lens??take,lens?step:f.index,m,m.mics[mic]!.angles,channel,solo,point):undefined;
     let covers;
     if(view===7&&compareCovers&&other){
       const ag=take.gold?other:take,au=take.gold?take:other;
@@ -354,10 +357,10 @@ async function start(){
     el('pressure').textContent=signed((audio[sample]??0)*1000*m.fullScale,0)+' mPa';
     scope('sound',audio,sample,.4);
     if(map&&!relief)radiation(map,m);
-    if(view===5&&lens)work(lens,step);
+    if(view===5)work(lens??take.timeline(f.index),lens?step:f.index);
     if(view===6)spectrum(sound,channel,s,hover);
     if(view===7&&!covers)walls(take,other,f.index,vent);
-    if(view===8&&lens)travelling(m,f,lens,step,station,take.gold);
+    if(view===8)travelling(m,f,lens??take,lens?step:f.index,station,take.gold);
     if(view===9){
       playerRoll(take,s,from,end,n);
       button('repeat').disabled=k>18;
@@ -413,7 +416,6 @@ async function start(){
   function live(){
     if(lens)cursor=playhead();
     lens=undefined;zoom=0;slow=false;
-    if(view===4||view===5||view===8)view=3;
   }
   function go(s:number,hear:boolean,stop=0){
     epoch++;pause();live();pristine=false;
@@ -425,10 +427,10 @@ async function start(){
     if(capturing===epoch)epoch++;
   }
   const captureIndex=(z:number)=>take.meta.study?studySlot(cursor):locate(cursor)*2+z-1;
-  async function inspect(z:number,animate:boolean,destination=view){
+  async function inspect(z:number,animate:boolean){
     const token=++epoch;
-    pause();
     if(!z){live();refresh();return;}
+    pause();
     pristine=false;
     // Keep a usable paused view until the capture arrives. A later view
     // selection supersedes this request without cancelling a metal swap.
@@ -438,7 +440,7 @@ async function start(){
       const packet=await take.microscope(captureIndex(z));
       if(token!==epoch)return;
       el('scene-error').textContent='';
-      lens=packet;zoom=z;step=count/2;phase=3;slow=animate;view=destination;
+      lens=packet;zoom=z;step=count/2;phase=3;slow=animate;
       refresh();
     }catch(e){if(token===epoch)throw e;}
     finally{if(capturing===token)capturing=-1;}
@@ -480,12 +482,10 @@ async function start(){
     return true;
   }
   function choose(v:number){
+    // A view is a reader of the transport. Only explicit inspection
+    // controls may leave the audio clock for a 24 ms capture.
     cancelCapture();
-    if((v===4||v===5||v===8)&&!lens){
-      void inspect(2,true,v).catch(err);
-      return;
-    }
-    if((v===6||v===7||v===9)&&lens){pause();live();}
+    if((v===6||v===7||v===9)&&lens)live();
     if(v===7&&take.peak(vent)===null)vent=3;
     view=v;
     if(view===7&&!other)void companion(false).catch(err);
@@ -514,18 +514,18 @@ async function start(){
     const w=el('staff').clientWidth;
     const selected=a+staffIndex(events.slice(a,b),e.offsetX,w);
     const [start,end]=events[selected]!;
-    const z=zoom,v=view;
+    const z=zoom;
     go((start+end)/2000,false);
-    if(z)void inspect(z,false,v).catch(err);
+    if(z)void inspect(z,false).catch(err);
   };
   for(const sign of [-1,1]){
     button(sign<0?'prev':'next').onclick=()=>{
       const i=Math.max(0,Math.min(events.length-1,locate(time())+sign));
       const [a,b]=events[i]!;
-      const mode=zoom,oldView=view;
+      const mode=zoom;
       const s=take.meta.study?studySlot(time(),sign)/10:(a+b)/2000;
       go(s,false);
-      if(mode)void inspect(mode,false,oldView).catch(err);
+      if(mode)void inspect(mode,false).catch(err);
     };
     button(sign<0?'back':'forward').onclick=()=>{
       slow=false;setProbe(probeIndex()+sign);refresh();
@@ -565,6 +565,7 @@ async function start(){
   el('stage').addEventListener('listen-at',e=>{point=(e as CustomEvent<number>).detail;refresh();});
   el('home').onclick=()=>refresh(true);
   el('feedback').onclick=()=>{
+    if(source){choose(2);return;}
     view=2;
     if(lens){slow=true;refresh(true);}
     else void inspect(2,true).catch(err);
@@ -608,10 +609,10 @@ async function start(){
   field.onpointermove=e=>{if(view===6){hover=e.offsetY;prior=-1;if(!source&&!slow)refresh();}};
   field.onpointerleave=()=>{hover=-1;if(view===6)refresh();};
   field.onclick=e=>{
-    if(view===8&&lens){
+    if(view===8){
       const pick=wavePoint(field.clientWidth,field.clientHeight,e.offsetX,e.offsetY);
       station=pick.station;
-      if(pick.step!==null){slow=false;step=pick.step;}
+      if(lens&&pick.step!==null){slow=false;step=pick.step;}
       refresh();return;
     }
     if(view===9){
@@ -655,7 +656,7 @@ async function start(){
       if(take.meta.study&&!await switchTo(edition,mic))return;
       const n=events.findIndex(e=>e[3]===Number(b.dataset.at))+Number(b.dataset.index??0);
       const [a,end]=events[n]!;
-      go((a+end)/2000,false);
+      go((a+end)/2000,!!source);
       const target=Number(b.dataset.view);
       vent=target===7?3:b.dataset.at==='19'&&target===1?8:6;
       automatic=false;
@@ -664,11 +665,11 @@ async function start(){
       if(target===3)cutBore=true;
       if(target===4)relief=true;
       choose(target);
-      if('split' in b.dataset){
+      if(!source&&'split' in b.dataset){
         await inspect(2,false);
         if(view===2&&lens)button('split-next').click();
-      }else if(target===2)void inspect(1,true).catch(err);
-      if('slow' in b.dataset)void inspect(2,true).catch(err);
+      }else if(!source&&target===2)void inspect(1,true).catch(err);
+      if(!source&&'slow' in b.dataset)void inspect(2,true).catch(err);
       if(target===1)probe.selectedIndex=3;
       refresh();
       el('shell').scrollIntoView({block:'start',behavior:'smooth'});

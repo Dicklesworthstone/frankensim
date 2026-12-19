@@ -579,7 +579,7 @@ def solve(out, binary, notes, cells=128, sub=4, cold=False, study=False, metal=N
     if not study:
         files.extend(["tract.txt","suction.f32","intake.f32"])
     if metal:
-        files.extend(["sheet.txt", "motion.f32"])
+        files.extend(["sheet.txt", "motion.f32", "live.f32"])
     (out/"source.json").write_text(json.dumps({name:digest(out/name) for name in [*files,"run.json"]}))
 
 

@@ -1,4 +1,4 @@
-import { count, rate, studySlot, splitWave, type Event, type Exposure, type Lens, type Metadata, type Take } from './fluteTrace';
+import { count, rate, raySamples, studySlot, splitWave, type Event, type Exposure, type Lens, type LivePage, type Metadata, type Take } from './fluteTrace';
 
 export const el=<E extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as E;
 const amber='#ffc482', mint='#72e2ca', blue='#99c4ff', fog='#abc4cf', grid='#bbdae523';
@@ -286,23 +286,27 @@ export function ladder(meta:Metadata,t:number){
 
 // Keep only the latest layout of the five traces per immutable capture.
 type PowerTraces={w:number;h:number;paths:Path2D[]};
-const powerStats=new WeakMap<Lens,{cap:number;mean:number[];traces?:PowerTraces}>();
-export function work(lens:Lens,i:number){
+const powerStats=new WeakMap<Lens|LivePage,{cap:number;mean:number[];traces?:PowerTraces}>();
+export function work(lens:Lens|LivePage,i:number){
   const {w,h,c,line,label,dot}=canvas('physics');
   const names=['Into bore','From jet','Riser inertia','Radiation load','Separation'];
   const tones=[mint,amber,blue,'#d5afff','#f48a77'];
   const endY=h*.53, l=24,r=w-24;
-  const a=lens.channels.slice(46,51);
+  const live='power' in lens;
+  const a=live?lens.power:lens.channels.slice(46,51);
+  const length=a[0]!.length;
+  if(live)i-=lens.start;
   let stats=powerStats.get(lens);
   if(!stats){
     const cap=Math.max(.0001,...a.map(v=>Math.max(...v.map(Math.abs))));
-    const mean=a.map((v,k)=>v.reduce((sum,p)=>sum+p,0)*(k===0?-1:1)*1000/count);
+    const mean=a.map((v,k)=>v.reduce((sum,p)=>sum+p,0)*(k===0?-1:1)*1000/length);
     stats={cap,mean};
     powerStats.set(lens,stats);
   }
-  const {cap,mean}=stats;
+  const {cap}=stats;
+  const mean=live?a.map((v,k)=>v[i]!*(k===0?-1:1)*1000):stats.mean;
   const y=(p:number)=>.56*endY-p/cap*.33*endY;
-  const x=(j:number)=>l+(r-l)*j/(count-1);
+  const x=(j:number)=>l+(r-l)*j/(length-1);
   if(stats.traces?.w!==w||stats.traces.h!==h){
     const paths=a.map((v,k)=>{
       const path=new Path2D();
@@ -312,10 +316,10 @@ export function work(lens:Lens,i:number){
     stats.traces={w,h,paths};
   }
   const {paths}=stats.traces;
-  for(let k=0;k<=8;k++)line(x(k*(count-1)/8),endY*.2,x(k*(count-1)/8),endY*.95);
+  for(let k=0;k<=8;k++)line(x(k*(length-1)/8),endY*.2,x(k*(length-1)/8),endY*.95);
   line(l,y(0),r,y(0),'#7b9aac');
   label('Port power  ·  ±'+(1000*cap).toFixed(cap<.001?1:0)+' mW',l,23);
-  label('24 ms',r,23,fog,'right');
+  label(live?'1 s':'24 ms',r,23,fog,'right');
   a.forEach((v,k)=>{
     c.lineWidth=k<2?1.6:1;c.strokeStyle=tones[k]!;c.stroke(paths[k]!);
     dot(x(i),y(k===0?-v[i]!:v[i]!),2.4,tones[k]!);
@@ -323,7 +327,7 @@ export function work(lens:Lens,i:number){
   line(x(i),32,x(i),endY,'#ffffffa3');
   const span=Math.max(1,...mean.map(Math.abs));
   const z=(w+40)*.49;
-  label('Mean power',l,endY+4);label('mW',r,endY+4,fog,'right');
+  label(live?'Mean power · 8.33 ms':'Mean power',l,endY+4);label('mW',r,endY+4,fog,'right');
   line(z,endY+15,z,h-35);
   mean.forEach((p,k)=>{
     const row=endY+(.5+k)*(h-endY-54)/5+14;
@@ -370,13 +374,17 @@ export function position(e:MouseEvent){
 }
 // The two views share the same spatial samples, observation point and
 // invalid-history mask. Keep the signed pressure before display mapping.
-export function soundField(lens:Lens,i:number,meta:Metadata,angles:number[],ear:number,isolated:number,point?:number){
+export function soundField(lens:Lens|Take,i:number,meta:Metadata,angles:number[],ear:number,isolated:number,point?:number){
   kernel??=gridMap(meta);
-  const {width,height,amp,delay,toX,toY,values,dx,differences}=kernel;
-  const v=lens.channels.slice(51,69);
+  const {width,height,amp,delay,toX,toY,values,dx}=kernel;
+  // The live packet holds filtered first differences through the image
+  // time. Its spacing changes travel in samples, not the pressure gain.
+  const live='rays' in lens;
+  const differences=live?lens.rays(i):kernel.differences;
+  const endSample=live?raySamples-1:i, spacing=live?.2:1;
   const theta=angles[ear]!*Math.PI/180;
   const index=point??(Math.round(toX(micDistance*Math.sin(theta)))+width*Math.round(toY(micDistance*Math.cos(theta))));
-  const terms=new Float64Array(v.length);
+  const terms=new Float64Array(18);
   let total=0,arrived=false;
   // Select once per frame. A nonnegative index matching no opening contributes nothing.
   let first=0,end=18;
@@ -386,8 +394,8 @@ export function soundField(lens:Lens,i:number,meta:Metadata,angles:number[],ear:
   }
   // Pixels share signed 48 kHz flow differences. Keep the full precision
   // of the subtraction until each pixel interpolates at its travel time.
-  for(let j=first;j<end;j++){
-    const q=v[j]!,d=differences[j]!;
+  if(!live)for(let j=first;j<end;j++){
+    const q=lens.channels[51+j]!,d=differences[j]!;
     for(let b=1;b<count;b++)d[b]=q[b]!-q[b-1]!;
   }
   // Grey pixels have insufficient recorded history.
@@ -396,7 +404,7 @@ export function soundField(lens:Lens,i:number,meta:Metadata,angles:number[],ear:
     for(let j=first;j<end;j++){
       const k=18*n+j;
       if(!amp[k])continue;
-      const a=i-delay[k]!,b=Math.floor(a),f=a-b;
+      const a=endSample-spacing*delay[k]!,b=Math.floor(a),f=a-b;
       if(b<1){valid=false;break;}
       const d=differences[j]!;
       const pressure=amp[k]!*((1-f)*d[b]!+f*d[b+1]!);
@@ -560,27 +568,32 @@ export function spectrum(sound:AudioBuffer,ear:number,s:number,hover:number){
   label('−1.5 s',42,h-24);label('Now',x,h-24,amber,'center');label('+1.5 s',w-14,h-24,fog,'right');
 }
 
-const paths=new WeakMap<Lens,{maps:HTMLCanvasElement[];peak:number}>();
-function waveMaps(lens:Lens,z:number){
+const paths=new WeakMap<Lens|LivePage,{maps:HTMLCanvasElement[];peak:number}>();
+function waveMaps(lens:Lens|LivePage,z:number){
   const old=paths.get(lens);
   if(old)return old;
-  const map=()=>Object.assign(document.createElement('canvas'),{width:33,height:count});
+  const live='waves' in lens;
+  const height=live?lens.waves[0]!.length/33:count;
+  const map=()=>Object.assign(document.createElement('canvas'),{width:33,height});
   const maps=[map(),map()];
-  const fields=maps.map(()=>new Float32Array(33*count));
+  const fields=live?lens.waves:maps.map(()=>new Float32Array(33*count));
   let peak=1;
-  for(let t=0;t<count;t++)for(let i=0;i<=32;i++){
+  if(live){
+    for(const field of fields)for(const p of field)peak=Math.max(peak,p);
+  }else for(let t=0;t<count;t++)for(let i=0;i<=32;i++){
     const [r,l]=splitWave(lens.at(i,t),lens.at(71+i,t),z);
     fields[0]![33*t+i]=r;fields[1]![33*t+i]=l;
     peak=Math.max(peak,Math.abs(r),Math.abs(l));
   }
   maps.forEach((map,k)=>{
-    const ctx=map.getContext('2d')!,pix=ctx.createImageData(33,count);
+    const ctx=map.getContext('2d')!,pix=ctx.createImageData(33,height);
     const field=fields[k]!;
     for(let i=0;i<field.length;i++){
       const p=field[i]!,a=Math.sqrt(Math.abs(p)/peak),j=4*i;
-      pix.data[j]=10+(p>0?245:41)*a;
-      pix.data[j+1]=24+(p>0?141:163)*a;
-      pix.data[j+2]=37+(p>0?40:217)*a;
+      const warm=live?k===0:p>0;
+      pix.data[j]=10+(warm?245:41)*a;
+      pix.data[j+1]=24+(warm?141:163)*a;
+      pix.data[j+2]=37+(warm?40:217)*a;
       pix.data[j+3]=255;
     }
     ctx.putImageData(pix,0,0);
@@ -590,13 +603,18 @@ function waveMaps(lens:Lens,z:number){
   return entry;
 }
 
-export function travelling(m:Metadata,f:Exposure,lens:Lens,t:number,station:number,gold:boolean){
+export function travelling(m:Metadata,f:Exposure,lens:Lens|Take,t:number,station:number,gold:boolean){
   const {w,h,c,line,dot,label}=canvas('physics');
   const z=Math.sqrt(m.gas[0]!*m.gas[1]!);
-  const {maps,peak}=waveMaps(lens,z);
+  const live='timeline' in lens;
+  const page=live?lens.timeline(t):lens;
+  const row='start' in page?t-page.start:t;
+  const {maps,peak}=waveMaps(page,z);
+  const pressure=(i:number)=>live?f.wave[4*i]!:lens.at(i,t);
+  const speed=(i:number)=>live?lens.velocity(t,i):lens.at(71+i,t);
   const left=26,right=w-26,bw=right-left,small=w<520;
   const x=(k:number)=>left+bw*k/32;
-  const p=lens.at(station,t),v=lens.at(71+station,t),parts=splitWave(p,v,z);
+  const p=pressure(station),v=speed(station),parts=splitWave(p,v,z);
   const y=h*.225,H=Math.min(35,h*.076,Math.max(10,y-53));
   const axis=x(station);
   const mm=(k:number)=>Math.round(k*m.length*1000/32);
@@ -609,7 +627,7 @@ export function travelling(m:Metadata,f:Exposure,lens:Lens,t:number,station:numb
   // Longitudinal section, exaggerated transverse scale. Signed flow
   // arrows use the actual local particle velocity. No motion at rest.
   for(let i=0;i<32;i++){
-    const a=lens.at(i,t),b=lens.at(i+1,t);
+    const a=pressure(i),b=pressure(i+1);
     const level=(a+b)/2;
     const alpha=Math.min(1,Math.sqrt(Math.abs(level)/(peak*2)));
     c.fillStyle=level>=0?'rgba(255,147,46,'+alpha+')':'rgba(37,185,250,'+alpha+')';
@@ -618,7 +636,7 @@ export function travelling(m:Metadata,f:Exposure,lens:Lens,t:number,station:numb
   c.fillStyle=rim;
   c.fillRect(left,y-H-3,bw,3);c.fillRect(left,y+H,bw,3);
   for(let i=0;i<=32;i+=small?2:1){
-    const velocity=lens.at(i+71,t),size=Math.min(bw/40,Math.abs(velocity)*12);
+    const velocity=speed(i),size=Math.min(bw/40,Math.abs(velocity)*12);
     if(size<1)continue;
     const dx=Math.sign(velocity)*size/2;
     line(x(i)-dx,y,x(i)+dx,y,'#ffffffbd',1.5);
@@ -635,9 +653,9 @@ export function travelling(m:Metadata,f:Exposure,lens:Lens,t:number,station:numb
   });
   const start=Math.max(h*.37,y+H+29), band=(h-start-43)/2;
   for(const k of [0,1]){
-    const at=start+k*(band+23),pos=at+band*t/(count-1);
+    const at=start+k*(band+23),pos=at+band*row/(maps[k]!.height-1);
     label(k?'←  To the lips':'To the foot  →',left,at-12,k?mint:amber);
-    label(val(parts[k]!),right,at-12,'white','right');
+    label('waves' in page?Math.round(page.waves[k]![row*33+station]!)+' Pa RMS':val(parts[k]!),right,at-12,'white','right');
     c.drawImage(maps[k]!,left-bw/64,at,bw*33/32,band);
     line(left-bw/64,pos,right+bw/64,pos,'#ffffffe0',1.25);
     line(axis,at,axis,at+band,'#ffffff82');
@@ -646,7 +664,7 @@ export function travelling(m:Metadata,f:Exposure,lens:Lens,t:number,station:numb
   line(axis,37,axis,y+H+8,'#ffffffae');
   dot(axis,y,3,'white');
   label('0',left,h-8);label(mm(32)+' mm',right,h-8,fog,'right');
-  if(!small)label('Time ↓  0 – 24 ms    ·    Scale ±'+Math.ceil(peak)+' Pa',w/2,h-8,fog,'center');
+  if(!small)label((live?'Time ↓  1 s    ·    RMS 0 – ':'Time ↓  0 – 24 ms    ·    Scale ±')+Math.ceil(peak)+' Pa',w/2,h-8,fog,'center');
 }
 
 export function wavePoint(w:number,h:number,x:number,y:number){

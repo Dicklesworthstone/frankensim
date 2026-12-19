@@ -21,6 +21,7 @@ solutions. The browser plays the original lossless tracks at unity.
    the keys and supply pressure stay put. Compare the time of the
    movement with the time the register changes.
 2. Click **Jet split** or select a note on the staff and open **Jet**.
+   If the music is playing, choose **Slow motion**.
    Freeze the motion and advance one sample at a time. The disturbance
    at the exit and the disturbance at the edge can have opposite signs.
    Compare the integrated fraction above the edge with the signed mouth
@@ -274,12 +275,19 @@ the pressure computation.
 | Jet | Auvray growth and transport evaluated at 13 stations inside the solve, with the last checked against the labium probe. The transverse section shows the Bickley profile. The split fraction uses its integral. At musical speed the lines fan out from the lip slot to the minimum, midpoint and maximum of the recorded edge positions. The bar averages 80 fractions using the exposure's slot. **Show lip plate** restores the exterior. |
 | Bore | Longitudinal section, height ×3. The same axial pressure colours the entire section at each station. Real time shows 129 RMS values over 8.33 ms. A capture uses 33 signed stations with linear interpolation between them. At the nearest station the power estimate is pressure times velocity times local area, positive towards the foot. **Pressure envelope** uses a separate radius proportional to the square root of pressure magnitude plus a fixed baseline. See Walls for actual displacement. |
 | Radiation | The relief and flat map share 288 × 172 retarded monopole samples from signed aperture flows. The calculation omits wall and air losses and excludes a source closer than 23 mm. Grey means the required emission time precedes the window. The crosshair is a direct-field probe. It does not move a microphone in the recording. |
-| Power | Five signed inlet work rates integrated over four solver substeps each. Aperture inertia and the radiation load can return stored energy. Separation dissipates energy. The bars average all 1,152 intervals. |
-| Waves | Local forward and backward pressure estimates (p ± ρcu)/2. Inspect an axial position in the space-time map. A taper or a branch complicates this local plane-wave interpretation. These are bore waves, not separately recorded sound tracks. |
+| Power | Five signed inlet work rates integrated over four solver substeps each. Aperture inertia and the radiation load can return stored energy. Separation dissipates energy. The bars average the current 400 audio intervals in playback or all 1,152 intervals in a capture. |
+| Waves | Local forward and backward pressure estimates (p ± ρcu)/2. The maps show 8.33 ms RMS by direction in playback and signed pressure in a capture. Inspect an axial position in the space-time map. A taper or a branch complicates this local plane-wave interpretation. These are bore waves, not separately recorded sound tracks. |
 | Player | Compare the phrasing of a repeated bar or find the next intake. The pressure and key movements are input gestures. Outward lip flow during inspiration comes from the separate airway. |
 | Spectrum | 2,048-point Hann transforms of the selected decoded channel. Bin spacing is 23.44 Hz. L and R only change analysis. |
 | Walls | Signed displacement at 33 bore stations and 16 key covers on the first sample of each exposure. Dashed silver and solid gold share an axis. The peak search uses those samples only. The 3D view multiplies mean cover flexure by the clamped plate shape 3(1 − ρ²)² from fs-duct, where ρ is distance from the centre divided by radius. Both plates magnify displacement by 100,000. |
 | Air and listener switches | Four independent whole-piece runs, each through the same four microphone positions. Both register studies use warm air. |
+
+All ten views read the same playback clock. The live Power and Waves
+maps span one second. Radiation samples the direct field 30 times per
+second. Each map uses 84 filtered flow differences per opening at
+9.6 kHz with signed 8-bit square-root coding. These snapshots omit high
+frequencies and cannot resolve the motion of individual wavefronts.
+The explicit 24 ms close-ups retain the 48 kHz flow history.
 
 The 120 Hz stream uses per-channel signed 16-bit scales. The live jet,
 flow and drive graphs show 80 samples per exposure at 9.6 kHz. Fast

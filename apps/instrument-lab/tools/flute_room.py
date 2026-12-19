@@ -8,7 +8,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import oaconvolve
+from scipy.signal import oaconvolve, resample_poly
 from room_boundary import air_propagation, diffuse_wall, paths
 from flute_allemande import FS_PA, RATE, PORTS, digest, sheet_text, metal_card
 
@@ -111,6 +111,30 @@ def observe(output, name, taps, geo, room, angle, raw, intake=None):
     return dict(audio=digest(sound),pcm=take,angle=angle,angles=angles,name=name)
 
 
+def playback(run, taps, frames):
+    """Continuous probes for view changes that must never wait for a close-up."""
+    samples = np.fromfile(run/"live.f32", "<f4").reshape(frames, 104)
+    if not np.isfinite(samples).all():
+        raise ValueError("Invalid live exposure")
+    # Five mean powers, 33 point velocities and two 33-station RMS maps.
+    scale = np.maximum(1.e-15, np.max(abs(samples), axis=0))/32767
+    values = np.rint(samples/scale).astype("<i2")
+    # One image every four exposures. At 9.6 kHz, 84 samples cover the
+    # longest path across the map (2.88 m). Filter the 48 kHz first
+    # differences before decimation, preserving their original units.
+    ends = np.arange(0, frames, 4)*80
+    indices = ends[:,None] + np.arange(-83,1)
+    rays = np.empty((len(ends), len(FLOW), 84), "<f4")
+    for j, col in enumerate(FLOW):
+        diff = np.diff(taps[:,col], prepend=np.float32(0))
+        rays[:,j] = resample_poly(diff, 1, 5)[indices.clip(min=0)]
+    rays[0,:,:-1] = 0
+    # Same signed square-root code as the microscope, one scale per map.
+    peak = np.maximum(1.e-15, abs(rays).max(axis=(1,2))).astype("<f4")
+    codes = np.rint(127*np.sign(rays)*np.sqrt(abs(rays)/peak[:,None,None])).astype("i1")
+    return scale.tolist(), values.tobytes()+peak.tobytes()+codes.tobytes()
+
+
 def produce(run, room, output, audio_only=False):
     source = json.loads((run/"source.json").read_text())
     for name in ["device.txt","controls.f32","ports.f32","field.f32","rms.f32","run.json","scope.f32","windows.txt"]:
@@ -118,7 +142,7 @@ def produce(run, room, output, audio_only=False):
             raise ValueError("Mixed or incomplete solve at "+name)
     geo = json.loads((run/"run.json").read_text())
     if "metal" in geo:
-        for name in ("sheet.txt", "motion.f32"):
+        for name in ("sheet.txt", "motion.f32", "live.f32"):
             if source[name] != digest(run/name):
                 raise ValueError("Mixed wall solve")
         stock = geo["metal"]
@@ -206,13 +230,16 @@ def produce(run, room, output, audio_only=False):
                 controls=source["controls.f32"],field=source["field.f32"],mics=mics,pages=pages,
                 rms=source["rms.f32"],room=room,samples=len(taps),rate=RATE,
                 audio=centre['audio'],fullScale=FS_PA)
+    extra = b""
     if "metal" in geo:
         meta.update(sheet=source["sheet.txt"],motion=source["motion.f32"])
+        meta["playback"], extra = playback(run, taps, frames)
     header = json.dumps(meta,separators=(",",":")).encode()
     binary = output/"air.bin"
     with binary.open("xb") as f:
         f.write((b"JET5" if "metal" in geo else b"JET2")+struct.pack("<I",len(header))+header)
         values.tofile(f)
+        f.write(extra)
     binding = dict(audio=meta["audio"],data=digest(binary), pcm=meta["pcm"],
                    controls=meta["controls"],pages=pages,mics=mics)
     if "metal" in geo:

@@ -11,7 +11,7 @@ export type Event = [number,number,number,number];
 export type Metadata = Omit<Binding,'data'|'parts'|'card'> & {
   notes:Event[]; length:number; stub:number; holes:number[][]; bore:number[];
   cells:number; frames:number; samples:number; rate:number; hz:number;
-  gas:number[]; scale:number[]; cold:boolean; room:string; study:boolean;
+  gas:number[]; scale:number[]; playback:number[]; cold:boolean; room:string; study:boolean;
   windows:number[]; pitch?:number[]; fullScale:number;
   axial:string; flight:string; substeps:number; intake?:string; suction?:string; jetLaw:string;
   metal:{card:string;density:number;young:number;poisson:number;gauge:number;ringHz:number;
@@ -101,12 +101,18 @@ export async function verify(bytes:ArrayBuffer,expected:string,key:string) {
     throw Error('Wrong performance file — '+key);
 }
 
+export const raySamples=84;
+const liveWidth=5+33+2*33, rayWidth=18*raySamples;
+export type LivePage={start:number;power:Float32Array[];waves:Float32Array[]};
 export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
   const gas=gasOf(id), gold=id!==gas;
   const reader=new DataView(data);
   const start=8+reader.getUint32(4,true);
   const meta=JSON.parse(new TextDecoder().decode(data.slice(8,start))) as Metadata;
   const width=meta.scale.length;
+  const liveStart=start+2*width*meta.frames;
+  const raysStart=liveStart+2*liveWidth*meta.frames;
+  const images=Math.ceil(meta.frames/4);
   if (reader.getUint32(0)!==0x4a455435 || meta.pcm!==binding.pcm || meta.controls!==binding.controls ||
       !meta.flight || meta.substeps!==4 ||
       !meta.axial || meta.jetLaw!=='transport' || (!meta.study&&(!meta.intake||!meta.suction)) ||
@@ -130,9 +136,40 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
       meta.pages.length!==Math.ceil(meta.windows.length/pageSize) ||
       meta.pages.some((p,i)=>p.count!==Math.min(pageSize,meta.windows.length-i*pageSize)) ||
       meta.cells!==128 || meta.bore.length!==meta.cells+1 ||
-      width!==21+2*meta.bore.length+1+18+240+49 || data.byteLength!==start+2*width*meta.frames ||
+      width!==21+2*meta.bore.length+1+18+240+49 || meta.playback?.length!==liveWidth ||
+      !meta.playback.every(x=>Number.isFinite(x)&&x>0) || data.byteLength!==raysStart+images*(4+rayWidth) ||
       meta.frames!==Math.floor(meta.samples/400))
     throw Error('Mismatched air column and sound');
+  // Playback is random-access, including a loop wrap or a seek to the tail.
+  // Only explicit close-ups need a separate microscope download.
+  const liveAt=(index:number,j:number)=>
+    reader.getInt16(liveStart+2*(index*liveWidth+j),true)*meta.playback[j]!;
+  let page:LivePage|undefined;
+  function timeline(index:number){
+    const start=Math.min(Math.floor(index/meta.hz)*meta.hz,meta.frames-meta.hz);
+    if(page?.start===start)return page;
+    const power=Array.from({length:5},(_,k)=>Float32Array.from({length:meta.hz},(_,i)=>liveAt(start+i,k)));
+    const waves=Array.from({length:2},(_,k)=>Float32Array.from({length:meta.hz*33},
+      (_,i)=>liveAt(start+Math.floor(i/33),38+k*33+i%33)));
+    page={start,power,waves};
+    return page;
+  }
+  const velocity=(index:number,i:number)=>liveAt(index,5+i);
+  const rates=Array.from({length:18},()=>new Float64Array(raySamples));
+  let image=-1;
+  function rays(index:number){
+    const next=Math.floor(index/4);
+    if(next!==image){
+      const scale=reader.getFloat32(raysStart+4*next,true)/(127*127);
+      let offset=raysStart+4*images+rayWidth*next;
+      for(const signal of rates)for(let i=0;i<raySamples;i++){
+        const code=reader.getInt8(offset++);
+        signal[i]=scale*code*Math.abs(code);
+      }
+      image=next;
+    }
+    return rates;
+  }
   const shell=(index:number)=>{
     const from=(index+1)*width-49;
     return Array.from({length:49},(_,j)=>reader.getInt16(start+2*(from+j),true)*meta.scale[width-49+j]!);
@@ -175,7 +212,7 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
       intake:breath[index*5+4]!, velocity:null as number[]|null,
       q:v.slice(-160,-80),drive:v.slice(-80),jet:null as number[]|null,jetPeak:0};
   };
-  return {meta,frame,shell,peak,breath};
+  return {meta,frame,shell,peak,breath,timeline,velocity,rays};
 }
 export type Exposure=ReturnType<ReturnType<typeof loadTrace>['frame']>;
 export const rate=48000, count=1152, pageSize=32;

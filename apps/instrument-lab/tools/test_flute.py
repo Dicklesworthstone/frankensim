@@ -225,6 +225,18 @@ class Performance(unittest.TestCase):
         self.assertGreater(data[12000:22000,4].std(),0)
         axial=np.fromfile(self.lab/"edge"/"axial.f32","<f4").reshape(1152,33)
         self.assertGreater(axial[:,0].std(),.01)
+        # The 28th exposure starts 160 samples into the 230 ms capture.
+        # Reconstruct it from the independent 48 kHz microscope output.
+        run = self.lab/"edge"
+        live = np.fromfile(run/"live.f32","<f4").reshape(-1,104)
+        np.testing.assert_array_equal(live.ravel(), np.fromfile(self.lab/"edge-again"/"live.f32","<f4"))
+        scope = np.fromfile(run/"scope.f32","<f4").reshape(1152,51)[160:560].astype(float)
+        rho, bulk = map(float, (run/"device.txt").read_text().split()[7:9])
+        np.testing.assert_allclose(live[28,:5], scope[:,46:].mean(axis=0), atol=1e-9)
+        np.testing.assert_array_equal(live[28,5:38], axial[160])
+        for sign, start in ((1,38),(-1,71)):
+            wave = (scope[:,:33] + sign*np.sqrt(rho*bulk)*axial[160:560])/2
+            np.testing.assert_allclose(live[28,start:start+33], np.sqrt((wave**2).mean(axis=0)), rtol=1e-5)
         # A free inward breath draws approximately the Bernoulli volume.
         notes=[[100,1800,69,1],[2050,2300,69,1]]
         u=player(notes)

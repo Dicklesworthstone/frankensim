@@ -96,6 +96,33 @@ test('G5. An Allemande exposure belongs to one performance and room',{skip:!fold
   await assert.rejects(verify(warm.data,warm.binding.data,'probes'),/Wrong performance/);
 });
 
+test('G3. Live probes follow the audio clock through page boundaries, seeks and loops',{skip:!folder},()=>{
+  for(const id of ['warm','study']){
+    const {data,binding}=exportFor(id);
+    const take=loadTrace(data,id,binding);
+    const {frames,hz,playback}=take.meta;
+    const tolerance=playback.slice(0,5).reduce((a,b)=>a+b,0)*.51;
+    function snapshot(i){
+      const {index}=take.frame(i/hz);
+      const {start,power,waves}=take.timeline(index);
+      const row=index-start;
+      assert.ok(row>=0&&row<hz);
+      const [duct,jet,inertia,radiation,separation]=power.map(p=>p[row]);
+      assert.ok(Math.abs(duct+jet-inertia-radiation-separation)<=tolerance);
+      const rms=waves.map(p=>p.slice(33*row,33*(row+1)));
+      assert.ok(rms.every(p=>p.length===33&&p.every(x=>x>=0)));
+      return {jet,rms,v:take.velocity(index,5),rays:take.rays(index).map(a=>a.slice())};
+    }
+    const a=snapshot(300);
+    assert.ok(a.jet>0&&a.rms.every(p=>p.some(x=>x>0))&&Math.abs(a.v)>0);
+    assert.deepEqual(a.rays,snapshot(303).rays);
+    const b=snapshot(304);
+    for(const key of ['jet','rms','v','rays'])assert.notDeepEqual(a[key],b[key]);
+    for(const i of [359,360,frames-1,0])snapshot(i);
+    assert.deepEqual(snapshot(300),a);
+  }
+});
+
 test('G3. Change the stock at fixed geometry, gas and gestures',{skip:!folder},async()=>{
   for(const [left,right] of [['warm','gold'],['cold','ice'],['study','sweep']]){
     const ag=exportFor(left),au=exportFor(right);

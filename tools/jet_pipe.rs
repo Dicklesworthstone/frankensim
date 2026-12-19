@@ -621,6 +621,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         0.5 * (bore.velocity(left) + bore.velocity(right)) * inlet / geometry.node_areas_m2[j]
     };
     let mut previous = [0.; 33];
+    // Continuous views must not depend on the sparse 24 ms microscope.
+    // Sample velocity alongside field.f32 and integrate both travelling
+    // characteristics and the five work terms over each 120 Hz exposure.
+    let mut live = if transport && wall_motion.is_some() {
+        Some(BufWriter::new(File::create_new(dir.join("live.f32"))?))
+    } else {
+        None
+    };
+    let impedance = (gas.density * gas.bulk_modulus).sqrt();
+    let mut initial_work = mouth.work;
+    let mut axial_sample = [0.; 33];
+    let mut waves = [[0.; 33]; 2];
     for (ms, pair) in knots.windows(2 * stride).step_by(stride).enumerate() {
         if ms % 100 == 0 && dir.join("STOP").exists() {
             return Err("cancelled".into());
@@ -640,7 +652,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let before = mouth.work;
             let record = expose;
             for tick in 0..sub {
-                if record && tick + 1 == sub {
+                if (record || live.is_some()) && tick + 1 == sub {
                     for (i, x) in previous.iter_mut().enumerate() {
                         *x = bore.pressure((i * cells + 16) / 32);
                     }
@@ -664,6 +676,30 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 }
             }
             let t = ms * 48 + s;
+            if let Some(out) = &mut live {
+                for (i, prev) in previous.iter().enumerate() {
+                    let p = 0.5 * (prev + bore.pressure((i * cells + 16) / 32));
+                    let v = velocity(&bore, i);
+                    if t % 400 == 0 {
+                        axial_sample[i] = v;
+                    }
+                    waves[0][i] += (0.5 * (p + impedance * v)).powi(2);
+                    waves[1][i] += (0.5 * (p - impedance * v)).powi(2);
+                }
+                if t % 400 == 399 {
+                    for (sum, old) in mouth.work.iter().zip(initial_work) {
+                        write(out, (sum - old) * RATE as f64 / 400.)?;
+                    }
+                    initial_work = mouth.work;
+                    for v in axial_sample {
+                        write(out, v)?;
+                    }
+                    for x in waves.iter_mut().flatten() {
+                        write(out, (*x / 400.).sqrt())?;
+                        *x = 0.;
+                    }
+                }
+            }
             if record {
                 for (i, &p) in previous.iter().enumerate() {
                     write(&mut scope, 0.5 * (p + bore.pressure((i * cells + 16) / 32)))?;
@@ -717,6 +753,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     scope.flush()?;
     axial.flush()?;
     flight.flush()?;
+    if let Some(mut out) = live {
+        out.flush()?;
+    }
     if let Some(mut w) = wall_motion {
         w.flush()?;
     }
