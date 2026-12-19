@@ -53,23 +53,31 @@ fn with_gate_cx<R>(gate: &CancelGate, f: impl FnOnce(&Cx<'_>) -> R) -> R {
     })
 }
 
-fn build_horizontal_floor_sheet(half_extent_m: f64, z_m: f64) -> DualWindingMeshBvh {
-    let p0 = Point3::new(-half_extent_m, -half_extent_m, z_m);
-    let p1 = Point3::new(half_extent_m, -half_extent_m, z_m);
-    let p2 = Point3::new(half_extent_m, half_extent_m, z_m);
-    let p3 = Point3::new(-half_extent_m, half_extent_m, z_m);
-    let soup = Soup::from_triangles(vec![[p0, p1, p2], [p0, p2, p3]]);
-    DualWindingMeshBvh::build(&soup, SahBuildBudget::default(), DegeneratePolicy::Keep)
+fn build_horizontal_floor_sheet(half_extent_m: f64, z_m: f64, cx: &Cx<'_>) -> DualWindingMeshBvh {
+    let soup = Soup {
+        positions: vec![
+            Point3::new(-half_extent_m, -half_extent_m, z_m),
+            Point3::new(half_extent_m, -half_extent_m, z_m),
+            Point3::new(half_extent_m, half_extent_m, z_m),
+            Point3::new(-half_extent_m, half_extent_m, z_m),
+        ],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+    };
+    DualWindingMeshBvh::new(&soup, DegeneratePolicy::Refuse, SahBuildBudget::default(), cx)
         .expect("horizontal floor sheet BVH")
 }
 
-fn build_vertical_x_panel_sheet(half_y_m: f64, half_z_m: f64) -> DualWindingMeshBvh {
-    let p0 = Point3::new(0.0, -half_y_m, -half_z_m);
-    let p1 = Point3::new(0.0, half_y_m, -half_z_m);
-    let p2 = Point3::new(0.0, half_y_m, half_z_m);
-    let p3 = Point3::new(0.0, -half_y_m, half_z_m);
-    let soup = Soup::from_triangles(vec![[p0, p1, p2], [p0, p2, p3]]);
-    DualWindingMeshBvh::build(&soup, SahBuildBudget::default(), DegeneratePolicy::Keep)
+fn build_vertical_x_panel_sheet(half_y_m: f64, half_z_m: f64, cx: &Cx<'_>) -> DualWindingMeshBvh {
+    let soup = Soup {
+        positions: vec![
+            Point3::new(0.0, -half_y_m, -half_z_m),
+            Point3::new(0.0, half_y_m, -half_z_m),
+            Point3::new(0.0, half_y_m, half_z_m),
+            Point3::new(0.0, -half_y_m, half_z_m),
+        ],
+        triangles: vec![[0, 1, 2], [0, 2, 3]],
+    };
+    DualWindingMeshBvh::new(&soup, DegeneratePolicy::Refuse, SahBuildBudget::default(), cx)
         .expect("vertical x-panel sheet BVH")
 }
 
@@ -80,7 +88,8 @@ fn sphere_body(
     radius_m: f64,
 ) -> (RigidBodyState, MassProperties) {
     let inertia = 0.4 * mass_kg * radius_m * radius_m;
-    let props = MassProperties::new(mass_kg, [inertia, inertia, inertia]).expect("sphere props");
+    let props = MassProperties::new(mass_kg, Vec3::ZERO, Vec3::new(inertia, inertia, inertia))
+        .expect("sphere props");
     let pose = Pose::new(Vec3::new(pos[0], pos[1], pos[2]), UnitQuaternion::IDENTITY)
         .expect("sphere pose");
     let state = RigidBodyState::new(
@@ -138,7 +147,7 @@ fn split_impulse_shove_recovers_above_thin_sheet_and_closes_energy_ledger() {
                 tangent1_world: Vec3::new(1.0, 0.0, 0.0),
                 signed_gap_m: gap.max(-0.14),
                 activation_tolerance_m: 0.02,
-                friction: FrictionBound::Isotropic(0.3),
+                friction: FrictionBound::Circular { mu: 0.3 },
                 restitution: 0.0,
             }])
         } else {
@@ -176,7 +185,7 @@ fn split_impulse_shove_recovers_above_thin_sheet_and_closes_energy_ledger() {
     // WITH thin-sheet recovery: body 0 stays strictly above z = +r, closing normal
     // velocity is stripped, kinetic & potential deltas are booked, and First-Law
     // energy residual closes to <= 1e-12 J!
-    let floor_bvh = build_horizontal_floor_sheet(5.0, 0.0);
+    let floor_bvh = with_cx(|cx| build_horizontal_floor_sheet(5.0, 0.0, cx));
     let floor_sheet = StaticThinSheet::new(100, &floor_bvh).expect("floor sheet");
     let leaf0 = ThinSheetBodyLeaf::from_centered_geom(0, ConvexGeom::Sphere { radius: r }, 0.0)
         .expect("leaf0");
@@ -320,7 +329,7 @@ fn moving_thin_gate_wakes_sleeping_body_clamps_at_back_wall_and_fast_path_is_bit
     assert_eq!(fast.sleeping_after, vec![true]);
 
     // 2. Moving thin panel wakes sleeping body and clamps cleanly against the static back wall!
-    let panel_bvh = build_vertical_x_panel_sheet(1.0, 1.0);
+    let panel_bvh = with_cx(|cx| build_vertical_x_panel_sheet(1.0, 1.0, cx));
     let panel = MovingThinPanel::new(
         7,
         &panel_bvh,
