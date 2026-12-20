@@ -444,3 +444,34 @@ fn g0_evidence_scalar_no_naked_scalars_and_no_plus_minus_no_data() {
     assert!(errs2.iter().any(|v| v.code == "blank-unit"));
     assert!(errs2.iter().any(|v| v.code == "blank-source-root"));
 }
+
+#[test]
+fn g0_defaults_applied_section_renders_empty_and_escaped_receipts() {
+    use fs_report::DefaultAppliedItem;
+
+    // Strict validation-grade run: empty defaults section renders explicit zero-defaults notice.
+    let clean = EngineeringReport::new("run_strict_clean", "Strict Cooling");
+    let clean_html = clean.render_html();
+    let clean_json = clean.render_json();
+    assert!(clean_html.contains("2d. Defaults Applied (No-Silent-Defaults Receipt)"));
+    assert!(clean_html.contains("None — zero defaults applied (strict validation-grade declaration)."));
+    assert!(clean_json.contains("\"defaults_applied\": []"), "{clean_json}");
+
+    // Lenient run with receipted default: renders escaped table row and JSON entry.
+    let lenient = EngineeringReport::new("run_lenient", "Lenient Cooling").with_default_applied(
+        DefaultAppliedItem {
+            field: "power.dissipation[chip<0>].duty".into(),
+            value: "1.0".into(),
+            rationale: "continuous \"full-load\" <conservative> assumption".into(),
+        },
+    );
+    let lenient_html = lenient.render_html();
+    let lenient_json = lenient.render_json();
+    assert!(!lenient_html.contains("chip<0>"), "HTML must escape default field");
+    assert!(lenient_html.contains("power.dissipation[chip&lt;0&gt;].duty"));
+    assert!(lenient_html.contains("&lt;conservative&gt;"));
+    assert!(!lenient_html.contains("zero defaults applied"));
+    assert!(lenient_json.contains("\"defaults_applied\": ["));
+    assert!(lenient_json.contains("\"field\": \"power.dissipation[chip<0>].duty\""));
+    assert!(lenient_json.contains("continuous \\\"full-load\\\" <conservative> assumption"));
+}

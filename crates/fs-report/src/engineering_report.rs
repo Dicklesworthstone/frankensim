@@ -200,6 +200,21 @@ pub struct NextActionItem {
     pub reason: String,
 }
 
+/// One receipted default surfaced in the report's "Defaults Applied" section
+/// (bead `frankensim-extreal-program-f85xj.17.7`).
+///
+/// An empty `defaults_applied` vector is the goal state for strict
+/// validation-grade runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DefaultAppliedItem {
+    /// Dotted path of the defaulted field.
+    pub field: String,
+    /// Canonical applied value.
+    pub value: String,
+    /// Documented rationale explaining why the default was admissible.
+    pub rationale: String,
+}
+
 /// Comprehensive engineering report data structure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineeringReport {
@@ -229,6 +244,8 @@ pub struct EngineeringReport {
     pub budget_attribution: Vec<BudgetAttributionItem>,
     /// VOI-recommended next evidence actions from `fs-voi`.
     pub next_actions: Vec<NextActionItem>,
+    /// Receipted defaults applied during project decode (empty for strict runs).
+    pub defaults_applied: Vec<DefaultAppliedItem>,
     /// Retained stage receipts this report was projected from.
     pub stages: Vec<StageReceiptItem>,
     /// Lineage pointers (project, solution, receipts) by content hash.
@@ -301,6 +318,7 @@ impl EngineeringReport {
             budget_terms: Vec::new(),
             budget_attribution: Vec::new(),
             next_actions: Vec::new(),
+            defaults_applied: Vec::new(),
             stages: Vec::new(),
             lineage: Vec::new(),
         }
@@ -345,6 +363,13 @@ impl EngineeringReport {
     #[must_use]
     pub fn with_next_action(mut self, item: NextActionItem) -> Self {
         self.next_actions.push(item);
+        self
+    }
+
+    /// Add one receipted default applied during project decode.
+    #[must_use]
+    pub fn with_default_applied(mut self, item: DefaultAppliedItem) -> Self {
+        self.defaults_applied.push(item);
         self
     }
 
@@ -607,6 +632,26 @@ impl EngineeringReport {
                 }
                 html.push_str("</table>\n");
             }
+        }
+
+        // 2d. Defaults Applied (No-Silent-Defaults Receipt)
+        html.push_str("<h3>2d. Defaults Applied (No-Silent-Defaults Receipt)</h3>\n");
+        if self.defaults_applied.is_empty() {
+            html.push_str(
+                "<p class=\"muted\">None — zero defaults applied (strict validation-grade declaration).</p>\n",
+            );
+        } else {
+            html.push_str("<table>\n<tr><th>Field</th><th>Applied Value</th><th>Rationale</th></tr>\n");
+            for d in &self.defaults_applied {
+                let _ = write!(
+                    html,
+                    "<tr><td><code>{}</code></td><td><code>{}</code></td><td>{}</td></tr>\n",
+                    escape_html(&d.field),
+                    escape_html(&d.value),
+                    escape_html(&d.rationale)
+                );
+            }
+            html.push_str("</table>\n");
         }
 
         // 3. Discretization Convergence Section
@@ -966,6 +1011,26 @@ impl EngineeringReport {
             }
             json.push_str("\n  ],\n");
         }
+
+        // Receipted defaults applied during decode (always present; empty = strict validation-grade)
+        json.push_str("  \"defaults_applied\": [");
+        if !self.defaults_applied.is_empty() {
+            json.push('\n');
+            for (i, d) in self.defaults_applied.iter().enumerate() {
+                if i > 0 {
+                    json.push_str(",\n");
+                }
+                let _ = write!(
+                    json,
+                    "    {{\"field\": \"{}\", \"value\": \"{}\", \"rationale\": \"{}\"}}",
+                    escape_json(&d.field),
+                    escape_json(&d.value),
+                    escape_json(&d.rationale)
+                );
+            }
+            json.push_str("\n  ");
+        }
+        json.push_str("],\n");
 
         // Stage receipts
         json.push_str("  \"stages\": [\n");

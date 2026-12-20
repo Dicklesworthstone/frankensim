@@ -212,3 +212,13 @@ render determinism, and caller-order row rendering.
   backward-compatible `verdict` and `compact_summary` fields per QoI in the JSON
   twin, and fails closed before sealing in `fs-cli`'s report stage.
 - Conformance test: `tests/engineering_report.rs::g0_evidence_scalar_no_naked_scalars_and_no_plus_minus_no_data`.
+
+## Defaults Applied Section (bead frankensim-extreal-program-f85xj.17.7)
+
+- `DefaultAppliedItem { field, value, rationale }` and
+  `EngineeringReport::with_default_applied`: renders HTML Section
+  `2d. Defaults Applied (No-Silent-Defaults Receipt)` (stating explicit zero
+  defaults for strict validation-grade runs, or a fully escaped receipt table
+  when lenient defaults were applied) and emits `"defaults_applied": [...]` in
+  the JSON twin.
+- Conformance test: `tests/engineering_report.rs::g0_defaults_applied_section_renders_empty_and_escaped_receipts`.

@@ -24,11 +24,12 @@ use fs_evidence::Color;
 use fs_exec::CancelGate;
 use fs_ledger::{EdgeRole, Ledger, OpArtifactEdge};
 use fs_package::{Claim, EvidencePackage, Provenance};
-use fs_project::spec::ProjectSpec;
+use fs_project::spec::{DefaultReceipt, ProjectSpec, audit_default_receipts};
 use fs_report::{
-    BudgetAttributionItem, BudgetTermItem, ConvergenceResult, ConvergenceStatus, EngineeringReport,
-    LineageItem, MaterialReportItem, MeshRung, NextActionItem, NoClaimItem, QoiReportItem,
-    ReportProvenance, RequirementReportItem, StageReceiptItem,
+    BudgetAttributionItem, BudgetTermItem, ConvergenceResult, ConvergenceStatus,
+    DefaultAppliedItem, EngineeringReport, LineageItem, MaterialReportItem, MeshRung,
+    NextActionItem, NoClaimItem, QoiReportItem, ReportProvenance, RequirementReportItem,
+    StageReceiptItem,
 };
 
 use super::{
@@ -557,6 +558,7 @@ fn mean_bound_projection(receipt: &JsonValue) -> Result<Option<MeanBoundProjecti
 pub(super) fn report_receipt(
     ledger: &Ledger,
     spec: &ProjectSpec,
+    defaults: &[DefaultReceipt],
     state: &SolveDriverState,
     run: SolveRunId,
     project_hash: ContentHash,
@@ -1084,6 +1086,24 @@ pub(super) fn report_receipt(
             "frankensim solve <project.fsim> <ledger> --materials <pack>   # project canonical hash {}; run {run_hex}",
             project_hash.to_hex()
         ));
+    if let Err(violations) = audit_default_receipts(defaults) {
+        let detail = violations
+            .iter()
+            .map(|v| format!("{}: {}", v.code, v.what))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(shape_error(
+            SolveStage::Report,
+            format!("report failed default-policy audit before sealing: {detail}"),
+        ));
+    }
+    for receipt in defaults {
+        report = report.with_default_applied(DefaultAppliedItem {
+            field: receipt.field.clone(),
+            value: receipt.value.clone(),
+            rationale: receipt.rationale.to_string(),
+        });
+    }
     if let Err(violations) = report.audit_no_naked_scalars() {
         let detail = violations
             .iter()

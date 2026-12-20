@@ -2672,6 +2672,7 @@ struct ThermalSolvePipeline<'a> {
     ledger: &'a Ledger,
     work: EvidenceWork<'a>,
     spec: &'a ProjectSpec,
+    defaults: &'a [fs_project::DefaultReceipt],
     canonical_source: &'a str,
     /// The admitted card packs backing this run. On a fresh run these are the
     /// caller's inputs; on resume they are recovered from the ledger and
@@ -2834,6 +2835,7 @@ fn run_solve_inner<'a>(
         ledger,
         work,
         spec: &project.spec,
+        defaults: &project.defaults,
         canonical_source: &project.canonical,
         cards,
         project_hash,
@@ -2944,6 +2946,7 @@ fn resume_solve_inner<'a>(
         ledger,
         work,
         spec: &project.spec,
+        defaults: &project.defaults,
         canonical_source: &project.canonical,
         cards: &cards,
         project_hash,
@@ -3430,6 +3433,7 @@ impl ThermalSolvePipeline<'_> {
         report_receipt(
             self.ledger,
             self.spec,
+            self.defaults,
             state,
             self.run,
             self.project_hash,
@@ -10512,8 +10516,15 @@ fn validate_resume_candidate(
                     0,
                 )
                 .map_err(|_| cancelled_resume_refusal(run))?;
-                let rebuilt =
-                    report_receipt(ledger, &project.spec, &state, run, project_hash, work);
+                let rebuilt = report_receipt(
+                    ledger,
+                    &project.spec,
+                    &project.defaults,
+                    &state,
+                    run,
+                    project_hash,
+                    work,
+                );
                 work.checkpoint(
                     SolveEvidencePhase::ResumeStageReceiptCanonicalCompare,
                     receipt_stage_index,

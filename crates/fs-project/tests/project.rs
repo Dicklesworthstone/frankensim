@@ -3818,3 +3818,204 @@ fn g0_v17_migration_preserves_thermal_projects_and_refuses_hidden_scenario_assem
         "fsim-migration-payload"
     );
 }
+
+#[test]
+fn g0_no_silent_defaults_doctrine_registry_refusal_battery_and_sloppy_repair() {
+    use fs_project::{
+        ADMITTED_DEFAULTS, DefaultReceipt, audit_default_receipts, lookup_default_policy,
+    };
+
+    // 1. Exhaustive closed policy registry checks.
+    assert_eq!(ADMITTED_DEFAULTS.len(), 2);
+    for entry in ADMITTED_DEFAULTS {
+        assert!(!entry.field_pattern.is_empty());
+        assert!(!entry.default_value.is_empty());
+        assert!(!entry.unit.is_empty());
+        assert!(!entry.rationale.is_empty());
+        assert_eq!(entry.schema_version, FSIM_VERSION);
+    }
+    assert!(lookup_default_policy("power.dissipation[region/chip].duty").is_some());
+    assert!(lookup_default_policy("cooling.fans[intake-fan].curve.min-flow").is_some());
+    // Hostile policy probes: unregistered fields, empty wildcard segments, whitespace, nested brackets.
+    for hostile in [
+        "envelope.ambient-lo",
+        "cooling.conduction.interfaces[tim].resistance",
+        "power.dissipation[].duty",
+        "power.dissipation[ ].duty",
+        "power.dissipation[a[b]].duty",
+        "cooling.fans[].curve.min-flow",
+        "materials[al].state",
+    ] {
+        assert!(
+            lookup_default_policy(hostile).is_none(),
+            "hostile default field `{hostile}` must never be admitted"
+        );
+    }
+
+    // 2. Hostile DefaultReceipt mutants fail audit_default_receipts closed.
+    let valid_duty = DefaultReceipt {
+        field: "power.dissipation[region/chip].duty".to_string(),
+        value: "1.0".to_string(),
+        rationale: ADMITTED_DEFAULTS[0].rationale,
+    };
+    assert!(audit_default_receipts(&[]).is_ok());
+    assert!(audit_default_receipts(std::slice::from_ref(&valid_duty)).is_ok());
+
+    let unregistered = DefaultReceipt {
+        field: "envelope.ambient-lo".to_string(),
+        value: "298.15 K".to_string(),
+        rationale: "guessed room temp",
+    };
+    let errs = audit_default_receipts(&[unregistered]).unwrap_err();
+    assert_eq!(errs[0].code, "project-unregistered-default");
+
+    let blank_value = DefaultReceipt {
+        field: valid_duty.field.clone(),
+        value: "   ".to_string(),
+        rationale: valid_duty.rationale,
+    };
+    let errs = audit_default_receipts(&[blank_value]).unwrap_err();
+    assert_eq!(errs[0].code, "project-malformed-default-receipt");
+
+    let forged_rationale = DefaultReceipt {
+        field: valid_duty.field.clone(),
+        value: "1.0".to_string(),
+        rationale: "silent override",
+    };
+    let errs = audit_default_receipts(&[forged_rationale]).unwrap_err();
+    assert_eq!(errs[0].code, "project-malformed-default-receipt");
+
+    // 3. Receipted defaults: strict parser refuses, lenient parser emits auditable receipts,
+    //    and explicit values are NEVER overwritten by defaults (idempotence).
+    let canonical = print_sexpr(&reference_project()).unwrap();
+    let strict_clean = parse_sexpr(&canonical).unwrap();
+    assert!(strict_clean.defaults.is_empty());
+    assert!(strict_clean.canonicalization.is_none());
+    assert!(audit_default_receipts(&strict_clean.defaults).is_ok());
+
+    let omitted_duty = canonical.replacen(" :duty 1.0", "", 1);
+    assert_ne!(omitted_duty, canonical, "reference project must carry explicit :duty 1.0");
+    let strict_err = parse_sexpr(&omitted_duty).unwrap_err();
+    assert_eq!(strict_err.code, "fsim-non-canonical");
+    let lenient = parse_sexpr_lenient(&omitted_duty).unwrap();
+    assert_eq!(lenient.defaults.len(), 1);
+    assert!(lenient.canonicalization.is_some());
+    assert!(audit_default_receipts(&lenient.defaults).is_ok());
+    assert_eq!(lenient.spec, reference_project());
+
+    // Explicit non-default duty is preserved verbatim and produces zero default receipts.
+    let mut explicit_half = reference_project();
+    explicit_half.power.as_mut().unwrap()[0].duty = 0.5;
+    let explicit_text = print_sexpr(&explicit_half).unwrap();
+    let lenient_explicit = parse_sexpr_lenient(&explicit_text).unwrap();
+    assert!(lenient_explicit.defaults.is_empty());
+    assert!((lenient_explicit.spec.power.as_ref().unwrap()[0].duty - 0.5).abs() < 1e-15);
+
+    // 4. Doctrine refusal battery: every Five-Explicits / engineering omission refuses with named
+    //    code + actionable fix hint (never silently defaulted).
+    let check_refused = |label: &str, mutator: fn(&mut ProjectSpec)| {
+        let mut p = reference_project();
+        mutator(&mut p);
+        let findings = p.validate();
+        assert!(
+            !findings.is_empty(),
+            "doctrine case `{label}` must refuse omission/invalidity"
+        );
+        for v in &findings {
+            assert!(!v.code.trim().is_empty(), "{label}: blank violation code");
+            assert!(!v.what.trim().is_empty(), "{label}: blank violation what");
+            assert!(!v.fix.trim().is_empty(), "{label}: blank violation fix");
+        }
+    };
+
+    check_refused("no silent ambient / operating envelope", |p| {
+        p.envelope = None;
+    });
+    check_refused("no implicit zero / missing interface card", |p| {
+        p.interface_cards = Some(Vec::new());
+    });
+    check_refused("no omitted materials section", |p| {
+        p.materials = None;
+    });
+    check_refused("no stateless material binding", |p| {
+        p.materials.as_mut().unwrap()[0].state.clear();
+    });
+    check_refused("no undeclared units doctrine", |p| {
+        p.units = None;
+    });
+    check_refused("no unitless ambient temperature", |p| {
+        p.envelope.as_mut().unwrap().ambient_lo = QtyAny::new(298.15, fs_qty::Dims::NONE);
+    });
+    check_refused("no unitless power dissipation", |p| {
+        p.power.as_mut().unwrap()[0].watts = QtyAny::new(25.0, fs_qty::Dims::NONE);
+    });
+    check_refused("no omitted assignments section", |p| {
+        p.assignments = None;
+    });
+    check_refused("no mesh-index / undeclared geometry assignment target", |p| {
+        p.assignments.as_mut().unwrap()[0].target = "face-index-42".to_string();
+    });
+    check_refused("no omitted requirement limits", |p| {
+        p.requirements = None;
+    });
+    check_refused("no omitted seeds", |p| {
+        p.seeds = None;
+    });
+    check_refused("no omitted budgets", |p| {
+        p.budgets = None;
+    });
+    check_refused("no omitted capabilities", |p| {
+        p.capabilities = None;
+    });
+    check_refused("no omitted versions", |p| {
+        p.versions = None;
+    });
+
+    // 5. Maximally-sloppy project -> collects every violation -> step-by-step repair reaches 0 findings.
+    let mut sloppy = ProjectSpec::default();
+    let initial_violations = sloppy.validate();
+    assert!(
+        initial_violations.len() >= 10,
+        "maximally-sloppy project must surface every missing Five-Explicits and domain section: got {}",
+        initial_violations.len()
+    );
+    let clean_ref = reference_project();
+    let repair_steps: Vec<(&str, fn(&mut ProjectSpec, &ProjectSpec))> = vec![
+        ("metadata", |dst, src| dst.metadata = src.metadata.clone()),
+        ("versions", |dst, src| dst.versions = src.versions.clone()),
+        ("seeds", |dst, src| dst.seeds = src.seeds),
+        ("budgets", |dst, src| dst.budgets = src.budgets.clone()),
+        ("capabilities", |dst, src| {
+            dst.capabilities = src.capabilities.clone()
+        }),
+        ("units", |dst, src| dst.units = src.units.clone()),
+        ("geometry", |dst, src| dst.geometry = src.geometry.clone()),
+        ("assembly", |dst, src| dst.assembly = src.assembly.clone()),
+        ("assignments", |dst, src| {
+            dst.assignments = src.assignments.clone()
+        }),
+        ("materials", |dst, src| dst.materials = src.materials.clone()),
+        ("interface_cards", |dst, src| {
+            dst.interface_cards = src.interface_cards.clone()
+        }),
+        ("power", |dst, src| dst.power = src.power.clone()),
+        ("cooling", |dst, src| dst.cooling = src.cooling.clone()),
+        ("envelope", |dst, src| dst.envelope = src.envelope.clone()),
+        ("requirements", |dst, src| {
+            dst.requirements = src.requirements.clone()
+        }),
+        ("solver", |dst, src| dst.solver = src.solver.clone()),
+        ("outputs", |dst, src| dst.outputs = src.outputs.clone()),
+    ];
+    let mut prev = initial_violations.len();
+    for (step_name, apply) in repair_steps {
+        apply(&mut sloppy, &clean_ref);
+        let now = sloppy.validate().len();
+        assert!(
+            now <= prev,
+            "repair step `{step_name}` must not increase violation count ({prev} -> {now})"
+        );
+        prev = now;
+    }
+    assert_eq!(prev, 0, "fully repaired project must validate with 0 findings");
+}

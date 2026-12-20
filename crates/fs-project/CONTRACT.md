@@ -821,3 +821,15 @@ projects. Static coordinates replaced by an authored history refuse as random
 inputs; other inputs, including the retained convection coefficient, remain
 available. Structural admission does not validate the physical data or imply
 a continuous-time extremum or a derivative of the scheduled trajectory.
+
+## No-Silent-Defaults Policy Registry (bead frankensim-extreal-program-f85xj.17.7)
+
+- `DefaultPolicyEntry`, `ADMITTED_DEFAULTS`, `lookup_default_policy(field)`, and
+  `audit_default_receipts(defaults)` define the exhaustive closed set of
+  project fields eligible for lenient-mode receipted defaults
+  (`power.dissipation[*].duty` and `cooling.fans[*].curve.min-flow`).
+- Strict parsing (`parse_sexpr` / `parse_json`) refuses every applied default
+  with `fsim-default-in-strict-mode`; `audit_default_receipts` fails closed on
+  any unregistered field (`project-unregistered-default`) or blank/tampered
+  receipt (`project-malformed-default-receipt`).
+- Conformance test: `tests/project.rs::g0_no_silent_defaults_doctrine_registry_refusal_battery_and_sloppy_repair`.

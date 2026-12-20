@@ -134,6 +134,9 @@ assert len(doc.get("budget_attribution", [])) >= 1, doc.get("budget_attribution"
 assert len(doc.get("next_actions", [])) >= 1, doc.get("next_actions")
 assert "<!DOCTYPE html>" in html
 assert "2c. Uncertainty Attribution &amp; Recommended Next Actions (VOI)" in html
+assert "2d. Defaults Applied (No-Silent-Defaults Receipt)" in html
+assert "zero defaults applied" in html
+assert doc.get("defaults_applied") == [], doc.get("defaults_applied")
 assert "temperature-max" in html
 assert "±NO-DATA" not in html, "HTML report must never render ±NO-DATA for unmeasured terms"
 assert "INDETERMINATE" in html, "HTML report must render explicit verdict column"

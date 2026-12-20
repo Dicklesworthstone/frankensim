@@ -1337,6 +1337,139 @@ pub struct DefaultReceipt {
     pub rationale: &'static str,
 }
 
+/// One declared entry in the closed no-silent-defaults policy registry
+/// (bead `frankensim-extreal-program-f85xj.17.7`).
+///
+/// Any omitted field not covered by an entry in [`ADMITTED_DEFAULTS`] MUST
+/// refuse with a typed [`Violation`] rather than applying a silent fallback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DefaultPolicyEntry {
+    /// Exact field-path prefix before the wildcard identifier segment (inclusive of `[`).
+    pub field_prefix: &'static str,
+    /// Exact field-path suffix after the wildcard identifier segment (inclusive of `]`).
+    pub field_suffix: &'static str,
+    /// Human-readable canonical pattern (for example `power.dissipation[*].duty`).
+    pub field_pattern: &'static str,
+    /// Canonical default value spelling or derivation rule.
+    pub default_value: &'static str,
+    /// SI unit of the defaulted value (`"1"` for dimensionless).
+    pub unit: &'static str,
+    /// Where this default is admissible (lenient wire path only; strict refuses).
+    pub applicability: &'static str,
+    /// Evidence class attached to the defaulted assumption.
+    pub evidence_class: &'static str,
+    /// Documented rationale explaining why this fallback is conservative.
+    pub rationale: &'static str,
+    /// Schema version in which this entry is defined.
+    pub schema_version: u32,
+}
+
+impl DefaultPolicyEntry {
+    /// Return true iff `field` matches `<field_prefix><non-empty-segment><field_suffix>`
+    /// without nested brackets or leading/trailing whitespace.
+    #[must_use]
+    pub fn matches_field(&self, field: &str) -> bool {
+        let Some(rest) = field.strip_prefix(self.field_prefix) else {
+            return false;
+        };
+        let Some(segment) = rest.strip_suffix(self.field_suffix) else {
+            return false;
+        };
+        !segment.trim().is_empty()
+            && segment == segment.trim()
+            && !segment.contains('[')
+            && !segment.contains(']')
+    }
+}
+
+/// Exhaustive closed set of project fields eligible for a receipted default
+/// under the lenient parser. Strict parsing (`parse_sexpr` / `parse_json`)
+/// refuses every entry with `fsim-default-in-strict-mode`.
+pub const ADMITTED_DEFAULTS: &[DefaultPolicyEntry] = &[
+    DefaultPolicyEntry {
+        field_prefix: "power.dissipation[",
+        field_suffix: "].duty",
+        field_pattern: "power.dissipation[*].duty",
+        default_value: "1.0",
+        unit: "1",
+        applicability: "lenient s-expression parser only; strict parsing refuses",
+        evidence_class: "ConservativeAssumedDefault",
+        rationale: "continuous dissipation is the conservative thermal assumption; \
+                    any other duty must be stated",
+        schema_version: crate::FSIM_VERSION,
+    },
+    DefaultPolicyEntry {
+        field_prefix: "cooling.fans[",
+        field_suffix: "].curve.min-flow",
+        field_pattern: "cooling.fans[*].curve.min-flow",
+        default_value: "<first declared curve point> m^3/s",
+        unit: "m^3/s",
+        applicability: "lenient s-expression parser only; strict parsing refuses",
+        evidence_class: "ConservativeDataBoundDefault",
+        rationale: "an undeclared stall boundary defaults to the curve's first point: \
+                    no stall margin is claimed beyond the declared data",
+        schema_version: crate::FSIM_VERSION,
+    },
+];
+
+/// Look up the closed default-policy entry admitting `field`, if any.
+#[must_use]
+pub fn lookup_default_policy(field: &str) -> Option<&'static DefaultPolicyEntry> {
+    ADMITTED_DEFAULTS
+        .iter()
+        .find(|entry| entry.matches_field(field))
+}
+
+/// Audit a collection of [`DefaultReceipt`]s against [`ADMITTED_DEFAULTS`],
+/// failing closed on any unregistered field or blank receipt content.
+///
+/// # Errors
+/// Returns every policy violation in deterministic input order.
+pub fn audit_default_receipts(defaults: &[DefaultReceipt]) -> Result<(), Vec<Violation>> {
+    let mut violations = Vec::new();
+    for receipt in defaults {
+        let Some(policy) = lookup_default_policy(&receipt.field) else {
+            violations.push(Violation {
+                code: "project-unregistered-default",
+                what: format!(
+                    "default receipt for `{}` is not in ADMITTED_DEFAULTS",
+                    receipt.field
+                ),
+                fix: "declare the field explicitly in the project; unregistered defaults are forbidden"
+                    .to_string(),
+            });
+            continue;
+        };
+        if receipt.value.trim().is_empty() {
+            violations.push(Violation {
+                code: "project-malformed-default-receipt",
+                what: format!(
+                    "default receipt for `{}` carries an empty value",
+                    receipt.field
+                ),
+                fix: "retain the canonical applied default value or declare the field explicitly"
+                    .to_string(),
+            });
+        }
+        if receipt.rationale.trim().is_empty() || receipt.rationale != policy.rationale {
+            violations.push(Violation {
+                code: "project-malformed-default-receipt",
+                what: format!(
+                    "default receipt for `{}` rationale does not match ADMITTED_DEFAULTS policy `{}`",
+                    receipt.field, policy.field_pattern
+                ),
+                fix: "preserve the canonical policy rationale or declare the field explicitly"
+                    .to_string(),
+            });
+        }
+    }
+    if violations.is_empty() {
+        Ok(())
+    } else {
+        Err(violations)
+    }
+}
+
 /// The `.fsim` project: every section of the cooling vertical's user-facing
 /// contract, with omissions representable so validation can name them.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -3104,6 +3237,23 @@ impl ProjectSpec {
                     ),
                     "declare exactly one interface law: one interface-system card or one deliberate perfect-contact declaration",
                 ));
+            }
+        }
+        if self.interface_cards.is_some()
+            && let Some(assembly) = &self.assembly
+        {
+            for decl in assembly {
+                if let EntityDecl::Interface { name, .. } = decl
+                    && !laws.contains_key(name.as_str())
+                {
+                    out.push(violation(
+                        "project-interface-law-missing",
+                        format!(
+                            "declared interface `{name}` has neither an interface-card binding nor a deliberate perfect-contact declaration"
+                        ),
+                        "bind an interface-system card under `(interface-cards ...)` or explicitly declare `(perfect-contacts ...)` with authority and rationale; zero contact resistance is never implied",
+                    ));
+                }
             }
         }
     }

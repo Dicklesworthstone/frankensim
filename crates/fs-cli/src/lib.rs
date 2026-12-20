@@ -2570,7 +2570,10 @@ fn validate_loaded(
         }
     };
 
-    let findings = decoded.findings();
+    let mut findings = decoded.findings();
+    if let Err(default_violations) = fs_project::audit_default_receipts(&decoded.defaults) {
+        findings.extend(default_violations);
+    }
     if !findings.is_empty() {
         let mut stderr = String::new();
         for finding in &findings {
@@ -2591,13 +2594,28 @@ fn validate_loaded(
     }
 
     let hash = decoded.hash().to_hex();
+    let default_count = decoded.defaults.len();
+    let has_canonicalization = decoded.canonicalization.is_some();
     let stdout = match mode {
         OutputMode::Text => {
             let project = escape_text(project);
-            format!(
+            let mut out = format!(
                 "status=ok\ncommand=validate\nproject={project}\nproject_hash={hash}\nfsim_version={}\nfinding_count=0\nauthority={VALIDATION_AUTHORITY}\nno_claim={VALIDATION_NO_CLAIM}\n",
                 fs_project::FSIM_VERSION
-            )
+            );
+            if default_count > 0 {
+                let _ = writeln!(out, "default_receipt_count={default_count}");
+                for receipt in &decoded.defaults {
+                    let _ = writeln!(
+                        out,
+                        "default_receipt={}={} ({})",
+                        escape_text(&receipt.field),
+                        escape_text(&receipt.value),
+                        escape_text(receipt.rationale)
+                    );
+                }
+            }
+            out
         }
         OutputMode::Json => {
             let mut out = String::from("{\"schema\":");
@@ -2608,9 +2626,22 @@ fn validate_loaded(
             push_json_string(&mut out, &hash);
             let _ = write!(
                 out,
-                ",\"fsim_version\":{},\"finding_count\":0,\"default_receipt_count\":0,\"canonicalization_receipt\":false,\"authority\":",
+                ",\"fsim_version\":{},\"finding_count\":0,\"default_receipt_count\":{default_count},\"canonicalization_receipt\":{has_canonicalization},\"defaults\":[",
                 fs_project::FSIM_VERSION
             );
+            for (index, receipt) in decoded.defaults.iter().enumerate() {
+                if index > 0 {
+                    out.push(',');
+                }
+                out.push_str("{\"field\":");
+                push_json_string(&mut out, &receipt.field);
+                out.push_str(",\"value\":");
+                push_json_string(&mut out, &receipt.value);
+                out.push_str(",\"rationale\":");
+                push_json_string(&mut out, receipt.rationale);
+                out.push('}');
+            }
+            out.push_str("],\"authority\":");
             push_json_string(&mut out, VALIDATION_AUTHORITY);
             out.push_str(",\"no_claim\":");
             push_json_string(&mut out, VALIDATION_NO_CLAIM);
