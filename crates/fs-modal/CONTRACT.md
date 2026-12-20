@@ -1815,6 +1815,15 @@ G0 checks work and unilateral release across three sheaves. It assumes
 small transverse displacements and omits convective inertia. A change
 of loading position does not move the stored modal coordinates.
 
+`small_dense::shared_spring` adds one collective elastic coordinate to
+mass-normalized modes. The supplied potential may represent a mechanical
+tie, a torsional coupling or a uniform gas compression. Both small dense
+solves use one cyclic Jacobi rotation. The rank-one update tests the
+off-diagonal norm between sweeps and reports the residual of each mode
+against the input stiffness. G1 checks free and relative motion of two
+unequal masses. G3 changes the length unit of the extension. The residual
+is a floating-point diagnostic with no interval guarantee.
+
 ## No-claim boundaries
 - Certified damping covers lightly damped (underdamped) modes only. A real
   pole refuses, and so does a non-PSD diagonal. The radii are floating-point

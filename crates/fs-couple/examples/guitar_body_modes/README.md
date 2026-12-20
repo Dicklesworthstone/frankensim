@@ -1,10 +1,12 @@
 # Closed guitar body modes from a shell assembly
 
-**Superseded by the shared module** `crates/fs-couple/examples/shell_body_modes.rs` (table format
-`frankensim.shell-assembly.v1`, with `drive` records). `gen_shell_assembly.py` now writes that format by default
-(`format=guitar` writes the first format this example reads); on the same 24 mm Esteso geometry the shared example and
-this one print identical frequencies, net volumes, Q columns and effective masses (largest relative difference 0 over
-every compared column). Use the shared module; this file stays until its removal is approved. The generator also takes
+Both entry points now use [one shell analysis](../shell_body_modes/analysis.rs).
+`gen_shell_assembly.py` writes `frankensim.shell-assembly.v1` with explicit
+`drive` records by default. Pass that table to `shell_body_modes` for
+three-dimensional drive locations and displacement along the nodal directors.
+Use `format=guitar` and `guitar_body_modes` for the original table without
+drive records. Its plan selects nodes by XY distance and reports vertical
+displacement for up to twelve modes. The generator also takes
 `wall_layers_min=N` (at least N element layers through every deep brace and bar; 5 is converged to 0.3 percent, 1 locks).
 `audit_boundaries.py` (with the owner-side `shell_body_modes/audit_welds.py`) checks a table for unwelded seams and cracked
 components.
@@ -20,7 +22,7 @@ of every coupled mode at three bridge string positions. No frequency, loss or ga
 edited anywhere.
 
 ```bash
-cargo run --release -p fs-couple --example guitar_body_modes -- \
+cargo run --release -p fs-couple --example shell_body_modes -- \
   data/instruments/geometry/guitar-esteso-1964-zimmer2024/shell-assembly-h12.tsv PACK_DIR \
   --modes 10 --fmax 600 --shapes top-back-shapes.tsv
 ```
@@ -44,9 +46,11 @@ Things learned by running it on the Esteso table:
 
 What it does NOT model (named in the table's `meta` rows and in `unknowns.tsv`): bridge,
 neck and heel, tail and heel blocks, linings, rosette, fingerboard, strings, the central back
-strip and patches, glue compliance, finish. Loss is not in the packs, so decay and Q are not
-predicted. The wood constants are handbook values of other specimens; rosewood is a declared
-surrogate.
+strip and patches, glue compliance and finish. The Q columns use the packs'
+viscosities at the declared reference frequency and the compact baffled
+radiation estimate. The wood constants come from other specimens and the
+rosewood is a declared surrogate. These estimates cannot establish the
+decay time of the original specimen.
 
 Tools next to this file (Python, standard library plus numpy and Shewchuk's `triangle`; run
 with `uv run --python 3.12 --with triangle --with numpy python3 -I ...`):
