@@ -13,9 +13,11 @@ from .models import Diagnostic
 
 
 _ASSEMBLY_STUDY_SCHEMA = "frankensim.cli.assembly-study-report.v1"
+_ASSEMBLY_STUDY_UQ_SCHEMA_V2 = "frankensim.cli.assembly-study-uq-report.v2"
+_ASSEMBLY_STUDY_SCHEMAS = {_ASSEMBLY_STUDY_SCHEMA, _ASSEMBLY_STUDY_UQ_SCHEMA_V2}
 _ASSEMBLY_STUDY_DRIVER = "assembly-study-v1"
 _RESULT_SCHEMAS = {
-    _ASSEMBLY_STUDY_SCHEMA,
+    *_ASSEMBLY_STUDY_SCHEMAS,
     "frankensim.cli.native-uncertainty-result.v1",
     *(
         f"frankensim.cli.native-{coordinate}-{cases}design-result.v1"
@@ -115,11 +117,17 @@ class StudyReport:
             for key in ("selected", "pending_candidate"):
                 if summary.get(key) is not None and not isinstance(summary[key], dict):
                     raise ValueError(f"study summary {key} must be an object or null")
-            if schema == _ASSEMBLY_STUDY_SCHEMA:
+            if schema in _ASSEMBLY_STUDY_SCHEMAS:
                 if summary.get("driver") != _ASSEMBLY_STUDY_DRIVER:
                     raise ValueError("assembly study summary has an unknown driver")
                 kind = summary.get("kind")
-                if kind not in ("design", "uncertainty"):
+                if schema == _ASSEMBLY_STUDY_UQ_SCHEMA_V2:
+                    if kind != "uncertainty":
+                        raise ValueError("assembly uq study v2 summary requires kind uncertainty")
+                    uq_ver = summary.get("uq_semantics_version")
+                    if uq_ver is not None and (isinstance(uq_ver, bool) or not isinstance(uq_ver, int)):
+                        raise ValueError("assembly uq study v2 uq_semantics_version must be an integer")
+                elif kind not in ("design", "uncertainty"):
                     raise ValueError("assembly study summary requires kind design or uncertainty")
                 if summary.get("best_design") is not None and not isinstance(summary["best_design"], dict):
                     raise ValueError("study summary best_design must be an object or null")
@@ -133,6 +141,8 @@ class StudyReport:
                         raise ValueError("assembly uncertainty study parameters must be an array of objects")
                     if summary.get("anytime_cs") is not None and not isinstance(summary["anytime_cs"], dict):
                         raise ValueError("study summary anytime_cs must be an object or null")
+                    if summary.get("tangent_verification") is not None and not isinstance(summary["tangent_verification"], dict):
+                        raise ValueError("study summary tangent_verification must be an object or null")
             cases = summary.get("operating_cases", [])
             if not isinstance(cases, list) or not all(isinstance(case, dict) for case in cases):
                 raise ValueError("study summary operating_cases must be an array of objects")

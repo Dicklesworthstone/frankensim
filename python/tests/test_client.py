@@ -208,7 +208,29 @@ class TestFrankenSimClientIntegration(unittest.TestCase):
         self.assertEqual(rate["unit"], "W")
         k = 0.00111 - 0.0000424 * 41.0 + 0.000115 * 297.15
         self.assertAlmostEqual(rate["final"], k * 0.25**2 * 20.0 / 0.01343, places=10)
-        self.assertEqual(evidence.qoi_budget["requirements"][0]["outcome"], "pass")
+        req = evidence.qoi_budget["requirements"][0]
+        # Independent ±0.05 K face tolerances take ΔT outside NIST SRM 1453's
+        # 20 K validity condition, leaving model-form unmeasured (indeterminate);
+        # fixing face temperatures (ambient tolerance only) restores pass.
+        self.assertEqual(req["outcome"], "indeterminate")
+        self.assertEqual(req["unmeasured_terms"], ["model-form"])
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fixed_src = Path(tmpdir) / "srm1453_fixed.fsim"
+            lines = (gallery / "srm1453_slab.fsim").read_text(encoding="utf-8").splitlines()
+            fixed_lines = [
+                line.replace(':target "hot_face"', ':target "environment.ambient-temp"')
+                for line in lines
+                if not ('envelope boundary-conditions' in line and '"cold_face"' in line)
+            ]
+            fixed_src.write_text("\n".join(fixed_lines) + "\n", encoding="utf-8")
+            fixed_ledger = Path(tmpdir) / "slab-fixed.db"
+            fixed_out = self.client.run(
+                fixed_src, fixed_ledger,
+                materials=[gallery / "packs" / "eps-nist-srm1453-2013.fsmcdpk"],
+                analysis="stationary",
+            )
+            fixed_ev = self.client.explain_assembly(fixed_out.run_id, fixed_ledger)
+        self.assertEqual(fixed_ev.qoi_budget["requirements"][0]["outcome"], "pass")
 
     def test_thermal_study_budget_stop_then_resume_from_ledger(self):
         fixture = self.repo_root / "examples" / "marquee" / "thermal-2d.fsim"

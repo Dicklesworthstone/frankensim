@@ -277,7 +277,23 @@ class TestStudyReport(TestCase):
                 {**uncertainty, "parameters": None},
                 {**uncertainty, "parameters": ["not-an-object"]},
                 {**uncertainty, "anytime_cs": 1.0},
+                {**uncertainty, "schema": "frankensim.cli.assembly-study-uq-report.v2", "kind": "design"},
+                {**uncertainty, "schema": "frankensim.cli.assembly-study-uq-report.v2", "uq_semantics_version": True},
+                {**uncertainty, "schema": "frankensim.cli.assembly-study-uq-report.v2", "tangent_verification": "bad"},
             ]
+            # Native v2 UQ report schema round-trips cleanly.
+            uq_v2 = {
+                **uncertainty,
+                "schema": "frankensim.cli.assembly-study-uq-report.v2",
+                "uq_semantics_version": 2,
+                "tangent_verification": None,
+            }
+            v2_path = Path(directory) / "uq_v2.json"
+            v2_path.write_text(json.dumps(uq_v2), encoding="utf-8")
+            v2_rep = StudyReport.from_json_file(v2_path)
+            self.assertEqual(v2_rep.driver, "assembly-study-v1")
+            self.assertIsNone(v2_rep.selected)
+            self.assertEqual(v2_rep.raw, uq_v2)
             for bad in bad_payloads:
                 with self.subTest(bad=bad):
                     path = Path(directory) / "bad.json"
