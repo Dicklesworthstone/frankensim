@@ -56,16 +56,21 @@ export async function readPlayer(bytes:ArrayBuffer, owner:{player?:string;count:
     const u=(t-step*a)/(Math.min(duration,step*b)-step*a);
     const code=(i:number,j:number)=>view.getInt16(base+2*(i*stride+j),true);
     const value=(j:number,scale:number)=>(code(a,j)*(1-u)+code(b,j)*u)/scale;
-    const digit=(j:number,stop=false):Digit=>({
-      angles:[value(j,1e4),value(j+1,1e4),value(j+2,1e4)],
-      depth:value(j+3,1e6), force:value(j+4,1e3),
-      pulls:[value(j+5,100),value(j+6,100),value(j+7,100),value(j+8,100)],
-      yaw:stop ? value(j+9,1e4) : 0,
-      travel:stop ? value(j+10,1e6) : 0,
-      // String assignments are discrete. Preserve the contact through
-      // a lift until the last frame with positive displacement.
-      mask:stop ? code(u<.5 ? a : b,j+11) || code(u<.5 ? b : a,j+11) : 0,
-    });
+    const digit=(j:number,stop=false):Digit=>{
+      const force=value(j+4,1e3), travel=stop ? value(j+10,1e6) : 0;
+      // Use the nearest assignment. Only borrow the other endpoint
+      // while an interpolated load or displacement still needs it.
+      let mask=stop ? code(u<.5 ? a : b,j+11) : 0;
+      if(stop && !mask && u>0 && u<1 && (force>0 || travel>0))
+        mask=code(u<.5 ? b : a,j+11);
+      return {
+        angles:[value(j,1e4),value(j+1,1e4),value(j+2,1e4)],
+        depth:value(j+3,1e6), force,
+        pulls:[value(j+5,100),value(j+6,100),value(j+7,100),value(j+8,100)],
+        yaw:stop ? value(j+9,1e4) : 0,
+        travel,mask,
+      };
+    };
     return {
       card, frog:[value(0,5e4),value(1,5e4),value(2,5e4)],
       angle:value(3,1e4),lift:value(4,1e6),side:value(5,1e5),

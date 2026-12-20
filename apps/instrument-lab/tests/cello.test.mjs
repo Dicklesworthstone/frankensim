@@ -324,6 +324,24 @@ test("G3. The solved fingers follow their own take through seeks, shifts and dou
     const end=player.card.duration;
     assert.deepEqual(player.at(end),player.at(end+10));
     assert.throws(()=>player.at(NaN),/time/);
+    // A seek onto a stored frame must not borrow a future string.
+    // Between frames the departing pad can still move the string.
+    const raw=new DataView(data), base=8+raw.getUint32(4,true);
+    const {stride,step}=player.card;
+    for(let i=0;i<4;i++){
+      const mask=row=>raw.getInt16(base+2*(row*stride+10+i*12+11),true);
+      for(let row=1;row*step<=end;row++){
+        const before=mask(row-1),after=mask(row);
+        if(before===after)continue;
+        const ms=row*step;
+        assert.equal(player.at(ms-step).left[i].mask,before);
+        assert.equal(player.at(ms).left[i].mask,after);
+        if(!before || !after){
+          const nearLift=player.at(before ? ms-1 : ms-step+1).left[i];
+          assert.equal(nearLift.mask,nearLift.force || nearLift.travel ? before || after : 0);
+        }
+      }
+    }
     for(const [i,[start,stop,wire]] of piece.played.entries()){
       const digit=piece.fingering[i];
       if(!digit)continue;
