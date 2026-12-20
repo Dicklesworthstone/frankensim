@@ -25,12 +25,15 @@ use crate::{
 };
 
 const KITCHEN_RUN_USAGE: &str =
-    "frankensim [--json] kitchen-run <request.json> <out_dir> [--ledger <ledger.db>]";
+    "frankensim [--json] kitchen-run <request.json|request.fsim> <out_dir> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]";
 const KITCHEN_RUN_NO_CLAIM: &str = "PreOperationalDesignScreen/NoRegulatoryCertification; every quantity is an Estimated pre-operational design screen and not regulatory, code, or HACCP certification; staff motion, epoch conservation ledger, and cooking lethality are not run here";
 
-fn parse_kitchen_run_args(args: &[OsString]) -> Result<(&Path, &Path, Option<&Path>), String> {
+fn parse_kitchen_run_args(
+    args: &[OsString],
+) -> Result<(&Path, &Path, Option<&Path>, Option<&Path>), String> {
     let mut positional: Vec<&Path> = Vec::with_capacity(2);
     let mut ledger_path: Option<&Path> = None;
+    let mut emit_fsim_path: Option<&Path> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--ledger" {
@@ -45,6 +48,18 @@ fn parse_kitchen_run_args(args: &[OsString]) -> Result<(&Path, &Path, Option<&Pa
             }
             ledger_path = Some(Path::new(val));
             i += 2;
+        } else if args[i] == "--emit-fsim" {
+            if emit_fsim_path.is_some() {
+                return Err("`--emit-fsim` may be stated at most once".to_owned());
+            }
+            let Some(val) = args.get(i + 1) else {
+                return Err("`--emit-fsim` requires an output `.fsim` file path".to_owned());
+            };
+            if val.to_str().is_some_and(|s| s.starts_with('-')) {
+                return Err("`--emit-fsim` requires an output `.fsim` file path".to_owned());
+            }
+            emit_fsim_path = Some(Path::new(val));
+            i += 2;
         } else if args[i].to_str().is_some_and(|s| s.starts_with('-')) {
             return Err(format!("unexpected flag `{}`", args[i].to_string_lossy()));
         } else {
@@ -54,11 +69,11 @@ fn parse_kitchen_run_args(args: &[OsString]) -> Result<(&Path, &Path, Option<&Pa
     }
     let [request_path, out_dir] = positional.as_slice() else {
         return Err(
-            "arguments do not match `kitchen-run <request.json> <out_dir> [--ledger <ledger.db>]`"
+            "arguments do not match `kitchen-run <request.json|request.fsim> <out_dir> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]`"
                 .to_owned(),
         );
     };
-    Ok((*request_path, *out_dir, ledger_path))
+    Ok((*request_path, *out_dir, ledger_path, emit_fsim_path))
 }
 
 fn build_kitchen_claims(
@@ -139,22 +154,77 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             stderr: String::new(),
         };
     }
-    let (request_path, out_dir, ledger_path) = match parse_kitchen_run_args(args) {
+    let (request_path, out_dir, ledger_path, emit_fsim_path) = match parse_kitchen_run_args(args) {
         Ok(parsed) => parsed,
         Err(detail) => return usage(&detail),
     };
-    let text = match read_bounded_utf8(request_path) {
+    let mut text = match read_bounded_utf8(request_path) {
         Ok(text) => text,
         Err(e) => {
             let diag = Diagnostic::new(
                 "kitchen-run",
                 "cli-kitchen-run-input",
                 e,
-                "pass a readable UTF-8 JSON request",
+                "pass a readable UTF-8 JSON or lowered `.fsim` request",
             );
             return refusal(mode, exit::INPUT, &diag, None);
         }
     };
+    if request_path.extension().and_then(|e| e.to_str()) == Some("fsim")
+        || text.trim_start().starts_with('(')
+    {
+        match crate::workflow_fsim_lowering::lift_fsim_to_json(&text) {
+            Ok((schema, lifted))
+                if schema == crate::workflow_fsim_lowering::KITCHEN_LOWERING_SCHEMA =>
+            {
+                text = lifted;
+            }
+            Ok((schema, _)) => {
+                let diag = Diagnostic::new(
+                    "kitchen-run",
+                    "kitchen-run-fsim-schema",
+                    format!(
+                        "lowered .fsim carries schema `{schema}`, expected `{}`",
+                        crate::workflow_fsim_lowering::KITCHEN_LOWERING_SCHEMA
+                    ),
+                    "pass a `.fsim` lowered from a frankensim.kitchen_run_request.v1 JSON request",
+                );
+                return refusal(mode, exit::REFUSED, &diag, None);
+            }
+            Err(err) => {
+                let diag = Diagnostic::new(
+                    "kitchen-run",
+                    err.code,
+                    err.message,
+                    "pass an untampered `.fsim` lowered via `--emit-fsim`",
+                );
+                return refusal(mode, exit::REFUSED, &diag, None);
+            }
+        }
+    }
+    if let Some(emit_path) = emit_fsim_path {
+        let lowered = match crate::workflow_fsim_lowering::lower_kitchen_run_json_to_fsim(&text) {
+            Ok(fsim) => fsim,
+            Err(err) => {
+                let diag = Diagnostic::new(
+                    "kitchen-run",
+                    err.code,
+                    err.message,
+                    "fix the kitchen-run JSON request before lowering to `.fsim`",
+                );
+                return refusal(mode, exit::REFUSED, &diag, None);
+            }
+        };
+        if let Err(why) = crate::report::write_retained(emit_path, lowered.as_bytes()) {
+            let diag = Diagnostic::new(
+                "kitchen-run",
+                "kitchen-run-emit-fsim",
+                why,
+                "choose a new `--emit-fsim` path or remove the differing file",
+            );
+            return refusal(mode, exit::REFUSED, &diag, None);
+        }
+    }
     let request_dir = request_path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())

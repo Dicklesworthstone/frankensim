@@ -22,8 +22,8 @@ fn invoke(args: &[&str], expected: u8) -> (J, String) {
 fn program(body: &str) -> String {
     format!(r#"(study "native-study-program"
  (seed 0x7) (versions (constellation :lock "2026-07"))
- (budget (wall 120s) (mem 64MiB))
- (capability :cores 1 :mem 64MiB :wall 120s :ops (cooling.*))
+ (budget (wall 120s) (mem 128MiB))
+ (capability :cores 1 :mem 128MiB :wall 120s :ops (cooling.*))
  (let project (cooling.project "assets/cooling-reference.fsim"))
  {body})"#)
 }

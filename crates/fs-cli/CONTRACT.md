@@ -8715,3 +8715,14 @@ refinement of a nonuniform grid.
 - Unregistered `cross-representation` and `estimator-independence` steps remain
   honestly `not-performed`, keeping single-representation design optima at most
   `provisional` (never falsely `cleared`).
+
+## Lossless `.fsim` Input & `--emit-fsim` Lowering on `cooling-cht` and `kitchen-run`
+
+- `workflow_fsim_lowering` is exported publicly on `fs-cli` and wired directly
+  into both `frankensim cooling-cht <scene.json|scene.fsim> [--emit-fsim <out.fsim>]`
+  and `frankensim kitchen-run <request.json|request.fsim> <out_dir> [--emit-fsim <out.fsim>]`.
+- Lowered `.fsim` inputs are lifted through `lift_fsim_to_json` with fail-closed
+  schema verification (`cooling-cht-fsim-schema` / `kitchen-run-fsim-schema`) and
+  BLAKE3 payload digest verification (`lifting-digest-mismatch`).
+- `--emit-fsim` writes canonical lowered `.fsim` S-expression IR via
+  `report::write_retained` (idempotent on identical bytes, refuses differing conflicts).

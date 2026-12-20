@@ -48,7 +48,7 @@ const MAX_STL_BYTES: u64 = 256 * 1024 * 1024;
 const SCHEMA: &str = "frankensim.cooling-cht.v1";
 const RESULT_SCHEMA: &str = "frankensim.cooling-cht.result.v1";
 const NO_CLAIM: &str = "constant-property incompressible flow (steady, or marched when declared) on a staircase voxel grid, uniform or graded, at one declared resolution (no mesh-convergence claim; a grid_convergence block measures one); Boussinesq buoyancy only when gravity is declared; turbulence through optional equilibrium LVEL or explicit transient Smagorinsky/WALE (exploration only; no resolved turbulent spectrum, transition or turbulent DNS qualification); temperature dependence through declared solid conductivity and volumetric heat-capacity tables and compact junction heat-capacity tables (fluid properties constant); ordinary solid storage integrates capacity over temperature at fixed reference voxel volume; compact models use one junction temperature and require an explicit total heat_capacity_j_k or bounded heat_capacity_table_j_k for energy marches; tabulated storage integrates the declared heat capacity without extrapolation or inferred latent heat (occupied compact cells add no separate volumetric storage); radiation only between gray diffuse exposed solid faces and to the surroundings seen through openings, inlets and fans (Monte Carlo exchange factors on face patches; walls and non-emitting solids reflect perfectly; transparent air); selected spatial convection schemes do not change temporal order or establish general multidimensional accuracy; Estimated numerical evidence, not validated hardware or a ledger-backed .fsim run";
-const HELP: &str = "Usage: frankensim [--json] cooling-cht <scene.json> [--ledger <ledger.db>]\n\nSolve steady voxel conjugate heat transfer: finite-volume SIMPLEC airflow\n(forced, or natural/mixed with the Boussinesq force when gravity_m_s2 is\ndeclared) and one conservative energy equation over fluid and solid cells.\nPass --ledger <ledger.db> to record inputs, deterministic outputs, Five\nExplicits and a sealed format-9 EvidencePackage in fs-ledger (checkable by\nfs-checker, auditable via replay-audit and lineage, exportable via package).\nThe scene declares size_m and voxel_m, a fluid (\"dry-air-300k\" or explicit\nproperties), materials (isotropic k or [kx, ky, kz], optionally with one\nconductivity_table or three absolute x/y/z axis_conductivity_tables), contacts (interface\nresistance_m2_k_w between two materials), solids (boxes, or closed STL meshes placed by\nscale and offset_m; later solids override earlier ones),\nheat-source boxes (power spread over the solid cells they cover), and one\nrule per face x-, x+, y-, y+, z-, z+: inlet (velocity_m_s, temperature_k),\nfan (curve [[flow_m3_s, pressure_pa], ...], temperature_k; the flow is the\noperating point against the system), opening (ambient_k, optional signed\nstatic gauge pressure_pa defaulting to zero; flow either way), symmetry, or wall\n(adiabatic, or temperature_k, heat_flux_w_m2, or htc_w_m2_k with ambient_k).\nOpening pressures share one reference, relative to reference hydrostatics\nwhen buoyancy is enabled; they do not set absolute gas pressure or density.\nMissing faces are adiabatic walls. A material emissivity enables gray\nsurface radiation between emitting faces and to the surroundings seen\nthrough openings, inlets and fans (Monte Carlo exchange factors; walls\nand non-emitting solids reflect; radiation {rays_per_face, seed,\nsurface_exchange (default true), patch_size (default 4)}).\nsolver.turbulence \"lvel\" adds the LVEL algebraic eddy viscosity (and its\nturbulent conductivity) for transitional/turbulent fan-driven flow.\ninternal_fans (axis, at_m on an interior voxel face, direction \"+\"/\"-\",\nmin_m/max_m transverse extent, curve) raise the pressure across a plane;\nresistances are grilles (axis, at_m, min_m/max_m, loss_coefficient or\nfree_area_ratio) or porous blocks (min_m/max_m, permeability_m2 and\ninertial_per_m, scalar or per axis).\nA solid may be a plate-fin heatsink (heatsink {base_min_m, base_size_m,\nfin_count, fin_thickness_m, fin_height_m, fins_along}). A study block\n(parameters [{name, path, values}], objective {minimize}, constraints\n[{quantity, min, max}]) evaluates every combination of the values and ranks\nthe variants; quantities are max_solid_temperature_k, source:<name>,\ncomponent:<name>, internal_fan:<name>, fan_flow_m3_s and inflow_m3_s.\nA grid_convergence block {splits: [a, b, c]} solves the scene with every\ncell split a, b and c ways per axis and reports each quantity's observed\norder, Richardson extrapolation and GCI band.\ncomponents are JEDEC two-resistor compact models (min_m/max_m box,\nboard_side, power_w, junction_to_case_k_w, junction_to_board_k_w): the box\nblocks flow and the junction reaches the case top and board through the\ntwo resistors. Transient energy marches require either positive total\nheat_capacity_j_k or heat_capacity_table_j_k, never both. The table declares\n2..4096 [temperature_k, capacity_j_k] pairs with positive finite values and\nincreasing temperatures. Its exact integral owns junction storage only\nwithin the declared temperature span; extrapolation refuses. Without either\ncapacity declaration the model is steady-only.\nOrdinary solid materials may declare volumetric_heat_capacity_j_m3_k\nor volumetric_heat_capacity_table_j_m3_k, never both. The table contains\n2..4096 [temperature_k, capacity_j_m3_k] pairs with positive finite values\nand increasing temperatures. Storage integrates this curve at fixed voxel\nvolume; initial and accepted temperatures must stay within its span.\nNo density, latent heat or source measurement is inferred from a table.\nOptional transient (time_step_s, steps,\npower_schedule [[time_s, scale], ...], initial_temperature_k) marches the\nenergy equation over the steady forced flow (resolved solid materials\nthen need constant or tabulated volumetric capacity; compact boxes use their\njunction heat capacity); with flow \"unsteady\" (scheme \"bdf2\" or\n\"backward-euler\", inner_iterations, inner_tolerance, inlet_schedule) the\nflow marches with it from rest, buoyant when gravity is declared; energy\n\"steady-on-mean-flow\" instead solves the steady energy equation (with any\nradiation) on the march's time-averaged fluxes. Request schema: frankensim.cooling-cht.v1.\nResults are Estimated single-resolution numerical evidence.\n";
+const HELP: &str = "Usage: frankensim [--json] cooling-cht <scene.json|scene.fsim> [--ledger <ledger.db>] [--emit-fsim <out.fsim>]\n\nSolve steady voxel conjugate heat transfer: finite-volume SIMPLEC airflow\n(forced, or natural/mixed with the Boussinesq force when gravity_m_s2 is\ndeclared) and one conservative energy equation over fluid and solid cells.\nPass --ledger <ledger.db> to record inputs, deterministic outputs, Five\nExplicits and a sealed format-9 EvidencePackage in fs-ledger (checkable by\nfs-checker, auditable via replay-audit and lineage, exportable via package).\nPass --emit-fsim <out.fsim> to emit a lossless BLAKE3-bound canonical .fsim\nS-expression IR (which cooling-cht also accepts directly as input).\nThe scene declares size_m and voxel_m, a fluid (\"dry-air-300k\" or explicit\nproperties), materials (isotropic k or [kx, ky, kz], optionally with one\nconductivity_table or three absolute x/y/z axis_conductivity_tables), contacts (interface\nresistance_m2_k_w between two materials), solids (boxes, or closed STL meshes placed by\nscale and offset_m; later solids override earlier ones),\nheat-source boxes (power spread over the solid cells they cover), and one\nrule per face x-, x+, y-, y+, z-, z+: inlet (velocity_m_s, temperature_k),\nfan (curve [[flow_m3_s, pressure_pa], ...], temperature_k; the flow is the\noperating point against the system), opening (ambient_k, optional signed\nstatic gauge pressure_pa defaulting to zero; flow either way), symmetry, or wall\n(adiabatic, or temperature_k, heat_flux_w_m2, or htc_w_m2_k with ambient_k).\nOpening pressures share one reference, relative to reference hydrostatics\nwhen buoyancy is enabled; they do not set absolute gas pressure or density.\nMissing faces are adiabatic walls. A material emissivity enables gray\nsurface radiation between emitting faces and to the surroundings seen\nthrough openings, inlets and fans (Monte Carlo exchange factors; walls\nand non-emitting solids reflect; radiation {rays_per_face, seed,\nsurface_exchange (default true), patch_size (default 4)}).\nsolver.turbulence \"lvel\" adds the LVEL algebraic eddy viscosity (and its\nturbulent conductivity) for transitional/turbulent fan-driven flow.\ninternal_fans (axis, at_m on an interior voxel face, direction \"+\"/\"-\",\nmin_m/max_m transverse extent, curve) raise the pressure across a plane;\nresistances are grilles (axis, at_m, min_m/max_m, loss_coefficient or\nfree_area_ratio) or porous blocks (min_m/max_m, permeability_m2 and\ninertial_per_m, scalar or per axis).\nA solid may be a plate-fin heatsink (heatsink {base_min_m, base_size_m,\nfin_count, fin_thickness_m, fin_height_m, fins_along}). A study block\n(parameters [{name, path, values}], objective {minimize}, constraints\n[{quantity, min, max}]) evaluates every combination of the values and ranks\nthe variants; quantities are max_solid_temperature_k, source:<name>,\ncomponent:<name>, internal_fan:<name>, fan_flow_m3_s and inflow_m3_s.\nA grid_convergence block {splits: [a, b, c]} solves the scene with every\ncell split a, b and c ways per axis and reports each quantity's observed\norder, Richardson extrapolation and GCI band.\ncomponents are JEDEC two-resistor compact models (min_m/max_m box,\nboard_side, power_w, junction_to_case_k_w, junction_to_board_k_w): the box\nblocks flow and the junction reaches the case top and board through the\ntwo resistors. Transient energy marches require either positive total\nheat_capacity_j_k or heat_capacity_table_j_k, never both. The table declares\n2..4096 [temperature_k, capacity_j_k] pairs with positive finite values and\nincreasing temperatures. Its exact integral owns junction storage only\nwithin the declared temperature span; extrapolation refuses. Without either\ncapacity declaration the model is steady-only.\nOrdinary solid materials may declare volumetric_heat_capacity_j_m3_k\nor volumetric_heat_capacity_table_j_m3_k, never both. The table contains\n2..4096 [temperature_k, capacity_j_m3_k] pairs with positive finite values\nand increasing temperatures. Storage integrates this curve at fixed voxel\nvolume; initial and accepted temperatures must stay within its span.\nNo density, latent heat or source measurement is inferred from a table.\nOptional transient (time_step_s, steps,\npower_schedule [[time_s, scale], ...], initial_temperature_k) marches the\nenergy equation over the steady forced flow (resolved solid materials\nthen need constant or tabulated volumetric capacity; compact boxes use their\njunction heat capacity); with flow \"unsteady\" (scheme \"bdf2\" or\n\"backward-euler\", inner_iterations, inner_tolerance, inlet_schedule) the\nflow marches with it from rest, buoyant when gravity is declared; energy\n\"steady-on-mean-flow\" instead solves the steady energy equation (with any\nradiation) on the march's time-averaged fluxes. Request schema: frankensim.cooling-cht.v1.\nResults are Estimated single-resolution numerical evidence.\n";
 
 type Result<T> = std::result::Result<T, Failure>;
 
@@ -3075,9 +3075,16 @@ fn execute_within_budget_capturing(
     })
 }
 
-fn parse_cli_args(args: &[OsString]) -> Result<(&std::path::Path, Option<&std::path::Path>)> {
+fn parse_cli_args(
+    args: &[OsString],
+) -> Result<(
+    &std::path::Path,
+    Option<&std::path::Path>,
+    Option<&std::path::Path>,
+)> {
     let mut scene_path: Option<&std::path::Path> = None;
     let mut ledger_path: Option<&std::path::Path> = None;
+    let mut emit_fsim_path: Option<&std::path::Path> = None;
     let mut i = 0;
     while i < args.len() {
         if args[i] == "--ledger" {
@@ -3092,6 +3099,18 @@ fn parse_cli_args(args: &[OsString]) -> Result<(&std::path::Path, Option<&std::p
             }
             ledger_path = Some(std::path::Path::new(val));
             i += 2;
+        } else if args[i] == "--emit-fsim" {
+            if emit_fsim_path.is_some() {
+                return Err(bad("`--emit-fsim` may be stated at most once"));
+            }
+            let Some(val) = args.get(i + 1) else {
+                return Err(bad("`--emit-fsim` requires an output `.fsim` file path"));
+            };
+            if val.to_str().is_some_and(|s| s.starts_with('-')) {
+                return Err(bad("`--emit-fsim` requires an output `.fsim` file path"));
+            }
+            emit_fsim_path = Some(std::path::Path::new(val));
+            i += 2;
         } else if args[i].to_str().is_some_and(|s| s.starts_with('-')) {
             return Err(bad(HELP));
         } else if scene_path.is_none() {
@@ -3104,7 +3123,7 @@ fn parse_cli_args(args: &[OsString]) -> Result<(&std::path::Path, Option<&std::p
     let Some(scene) = scene_path else {
         return Err(bad(HELP));
     };
-    Ok((scene, ledger_path))
+    Ok((scene, ledger_path, emit_fsim_path))
 }
 
 fn read_bounded_external(path: &std::path::Path, cap: u64, label: &str) -> Result<Vec<u8>> {
@@ -3389,7 +3408,7 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
             stderr: String::new(),
         };
     }
-    let (scene_path, ledger_path) = match parse_cli_args(args) {
+    let (scene_path, ledger_path, emit_fsim_path) = match parse_cli_args(args) {
         Ok(parsed) => parsed,
         Err(failure) => return diagnostic(exit::USAGE, &failure, json_mode),
     };
@@ -3401,6 +3420,63 @@ pub(super) fn run(args: &[OsString], json_mode: bool) -> CommandOutput {
     }
     if text.len() as u64 > MAX_INPUT_BYTES {
         return diagnostic(exit::INPUT, &bad("scene exceeds 16 MiB"), json_mode);
+    }
+    if scene_path.extension().and_then(|e| e.to_str()) == Some("fsim")
+        || text.trim_start().starts_with('(')
+    {
+        match crate::workflow_fsim_lowering::lift_fsim_to_json(&text) {
+            Ok((schema, lifted)) if schema == crate::workflow_fsim_lowering::CHT_LOWERING_SCHEMA => {
+                text = lifted;
+            }
+            Ok((schema, _)) => {
+                return diagnostic(
+                    exit::REFUSED,
+                    &Failure {
+                        code: "cooling-cht-fsim-schema",
+                        message: format!(
+                            "lowered .fsim carries schema `{schema}`, expected `{}`",
+                            crate::workflow_fsim_lowering::CHT_LOWERING_SCHEMA
+                        ),
+                    },
+                    json_mode,
+                );
+            }
+            Err(err) => {
+                return diagnostic(
+                    exit::REFUSED,
+                    &Failure {
+                        code: err.code,
+                        message: err.message,
+                    },
+                    json_mode,
+                );
+            }
+        }
+    }
+    if let Some(emit_path) = emit_fsim_path {
+        let lowered = match crate::workflow_fsim_lowering::lower_cooling_cht_json_to_fsim(&text) {
+            Ok(fsim) => fsim,
+            Err(err) => {
+                return diagnostic(
+                    exit::REFUSED,
+                    &Failure {
+                        code: err.code,
+                        message: err.message,
+                    },
+                    json_mode,
+                );
+            }
+        };
+        if let Err(why) = crate::report::write_retained(emit_path, lowered.as_bytes()) {
+            return diagnostic(
+                exit::REFUSED,
+                &Failure {
+                    code: "cooling-cht-emit-fsim",
+                    message: why,
+                },
+                json_mode,
+            );
+        }
     }
     let base = scene_path
         .parent()
