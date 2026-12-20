@@ -1,13 +1,14 @@
 // One sample clock and event dispatch for the offline and browser solves.
-import {contact,stationAt,brace} from "./guitar-posture.js";
+import {contact,stationAt,brace,crownZ,palmCrossing} from "./guitar-posture.js";
 export const RATE = 48000, CAPACITY=10, INTERVAL = RATE;
 // Both audio routes have the same fixed scale. Probe rows stay in Pa.
 export const PA_FULL_SCALE = 2;
 export const LEAD = 685;
 export const STUDIO=22+10*CAPACITY, HALL=STUDIO+1;
 export const FINGERS = HALL+1, TIP = 12, STOP = FINGERS + 10 * TIP;
-export const SWEEP=STOP+2*CAPACITY, STRIDE=SWEEP+3;
-export const HARMONICS=48, SURFACE=CAPACITY*2*HARMONICS, SECTION=SURFACE+10*TIP;
+export const SWEEP=STOP+2*CAPACITY, COVER=SWEEP+3, STRIDE=COVER+CAPACITY;
+export const HARMONICS=48, SURFACE=CAPACITY*2*HARMONICS, PIN=SURFACE+10*TIP;
+export const PALM=PIN+CAPACITY, SECTION=PALM+1;
 const builds=["wood","bridge","gold"];
 export const variants = [...builds,...builds.map(s=>"ten-"+s)];
 export const baseName=name=>name.startsWith("ten-")?name.slice(4):name;
@@ -68,7 +69,16 @@ function gestures(player,near,wires){
     }
     last[s]=e;
   }
-  for(const e of player.events)if(!ties.has(e))list.push([e[3],0,e[1]]);
+  for(const [t,n,station] of player.covers){
+    for(let s=0;s<wires.length;s++){
+      const [x,,z]=palmCrossing(s,station,near,wires.length);
+      list.push([t,7,s,[x/1000,(z-crownZ(-x))/1000,n]]);
+    }
+  }
+  for(const e of player.events){
+    const covered=player.covers.some(([on,n])=>e[3]>=on&&e[3]<on+n);
+    if(!ties.has(e)&&!covered)list.push([e[3],0,e[1]]);
+  }
   player.seats.forEach((seat,id)=>{
     const [on,off,s,f,d,inset]=seat;
     const {angles,yaw,roll}=contact(player,on,seat,true,false,wires);
@@ -113,7 +123,9 @@ export class Guitar {
     while (this.sample < end) {
       while (this.events[this.cursor]?.[0] === this.sample) {
         const [,cmd,s,args] = this.events[this.cursor++];
-        if(cmd===6){
+        if(cmd===7){
+          if(!this.b.box_cover(s,...args))throw Error("Invalid palm contact at "+this.sample);
+        }else if(cmd===6){
           if(!this.b.box_brace(...args))throw Error("Unsupported grip at "+this.sample);
         }else if(!cmd)this.b.box_stop(s);
         else if(!cue(this.b,s,[0,4,1,3,2,0][cmd],args)){

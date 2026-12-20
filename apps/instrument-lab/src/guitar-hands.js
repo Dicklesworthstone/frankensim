@@ -336,11 +336,11 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left){
   }
 }
 
-function palm(layers,rays,cut){
+function palm(layers,rays,cut,rest){
   const {skinLayer,cloth}=layers;
   const [thumb,index,middle,ring,little]=rays.map(r=>r.pts[0]);
   const left=rays[0].p.left,centre=lerp(middle,ring,.45);
-  const wrist=centre.clone().add(left?v(-6,10,-88):v(8,-81,26));
+  const wrist=centre.clone().add(rest?v(...rest.wrist):left?v(-6,10,-88):v(8,-81,26));
   const axis=direction(wrist,centre);
   const normal=perp(axis,left?direction(index,little):direction(little,index));
   const span=perp(normal,axis);
@@ -387,7 +387,7 @@ function palm(layers,rays,cut){
     [16,35,26.2,coat],[17,36,27.4,coat],[21,36,28,coat],[30,35,27,coat],
     [49,37,31,coat],[68,40,34,coat],[96,42,37,coat],[142,44,43,coat],
     [185,47,44,coat],[232,48,46,coat],[284,48,44,coat],[319,51,44,coat],
-    [390,55,49,coat],[460,58,53,coat],[546,57,52,coat],[579,0,0,coat]]){
+    [390,55,49,coat],[460,58,53,coat],[546,57,52,coat],[710,56,52,coat],[770,0,0,coat]]){
     const at=shift(wrist,reach,z);
     cloth.ring(36,z< -10);
     for(const [x,y] of circle(36)){
@@ -400,6 +400,38 @@ function palm(layers,rays,cut){
   return roots;
 }
 
+// The lower edge is broad over the heel and narrows into the little
+// finger. Indent the skin locally at each of the actual wire crossings.
+function palmSkin(sheet,start,rest){
+  const {positions:p}=sheet;
+  const {edge,u,gap,contacts}=rest;
+  for(let i=start;i<sheet.cursor;i+=3){
+    const [x,z]=edge(p[i+1]);
+    if(p[i+2]>z+gap+4)continue;
+    const dx=p[i]+x;
+    let height=z+gap+min(3,.035*dx*dx);
+    for(const c of contacts){
+      const dy=p[i+1]-c.y;
+      if(abs(dy)<4)height+=c.indent*(1-dy*dy/16)**2;
+    }
+    const lift=height-p[i+2];
+    p[i+2]+=.5*u*(lift+sqrt(lift*lift+.09));
+  }
+}
+
+function pressurePads(sheet,{contacts}){
+  for(const {x,y,z,indent,load} of contacts){
+    const depth=max(.5,6.5-indent);
+    // Show the two 6.5 mm patches used in the normal contact solve.
+    for(const sign of [-1,1])for(let i=0;i<=8;i++){
+      const f=i/8,b=sin(f*PI)**.4;
+      const centre=v(x+sign*3.25,y,z+indent+depth*f);
+      ellipse(sheet,!i,centre,X,v(0,1,0),3.25*b,2*b,
+        colour.copy(pulp).lerp(callus,min(1,load*2)),.7+.45*b);
+    }
+  }
+}
+
 export function makeHands(parent,assembly){
   const poseAt=movements(assembly);
   const group=new T.Group();
@@ -409,7 +441,8 @@ export function makeHands(parent,assembly){
   const layer=r=>new Surface(group,r);
   const skinLayer=layer(.59),nails=layer(.35),cloth=layer(.83);
   const boneLayer=layer(.47),fibres=layer(.36),cushion=layer(.52);
-  const layers={skinLayer,nails,cloth,boneLayer,fibres,cushion};
+  const edgeLayer=layer(.53);
+  const layers={skinLayer,nails,cloth,boneLayer,fibres,cushion,edgeLayer};
   let previous,grip;
   return d=>{
     group.visible=d.showHands;
@@ -418,13 +451,17 @@ export function makeHands(parent,assembly){
     previous=d;
     grip=poseAt(d);
     const cut=d.cut;
+    edgeLayer.mesh.visible=cut&&grip.palm?.u===1;
+    if(edgeLayer.mesh.visible)pressurePads(edgeLayer,grip.palm);
     skinLayer.mesh.visible=!cut;
     boneLayer.mesh.visible=fibres.mesh.visible=cushion.mesh.visible=cut;
     const guides=grip.poses.map(guide);
     for(const start of [0,5]){
       const rays=guides.slice(start,start+5);
+      const rest=start?grip.palm:null,first=skinLayer.cursor;
       if(!cut)for(const ray of rays)flesh(skinLayer,ray);
-      const bases=palm(layers,rays,cut);
+      const bases=palm(layers,rays,cut,rest);
+      if(rest&&!cut)palmSkin(skinLayer,first,rest);
       for(const ray of rays){
         if(cut)skeleton(layers,ray,bases[ray.p.d],d.row);
         nail(nails,ray,d.row);

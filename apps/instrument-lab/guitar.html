@@ -6,6 +6,22 @@
 <meta name="theme-color" content="#111617">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='8' fill='%23111716'/%3E%3Cpath d='M1 20 20 1l19 19-19 19zM12 21l4-5 4 11 4-15 3 8h4' fill='none' stroke='%23ffcb87' stroke-width='2'/%3E%3C/svg%3E">
 <meta name="description" content="Play a ten-string classical guitar, catch a nail release and see a braced top breathe. A performance of Domenico Scarlatti’s Sonata K. 146 computed at 48 kHz.">
+<link rel="canonical" href="https://frankensim.org/classical-guitar/">
+<meta property="og:site_name" content="FrankenSim">
+<meta property="og:type" content="website">
+<meta property="og:url" content="https://frankensim.org/classical-guitar/">
+<meta property="og:title" content="Classical guitar · Scarlatti’s Sonata in G major">
+<meta property="og:description" content="Play six or ten strings and trace a note from the guitarist’s fingertip through the spruce top to your ear.">
+<meta property="og:image" content="https://frankensim.org/classical-guitar/assets/classical-guitar-v1.jpg">
+<meta property="og:image:type" content="image/jpeg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="The ten-string guitar’s bridge and rosette beside the pressure wave from the opening note of Scarlatti’s K. 146.">
+<meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:title" content="Classical guitar · Scarlatti’s Sonata in G major">
+<meta name="twitter:description" content="Play six or ten strings and follow the sound from fingertip to air in FrankenSim.">
+<meta name="twitter:image" content="https://frankensim.org/classical-guitar/assets/classical-guitar-wide-v1.jpg">
+<meta name="twitter:image:alt" content="The ten-string guitar’s bridge and rosette beside the pressure wave from the opening note of Scarlatti’s K. 146.">
 </head>
 <body>
 <main>
@@ -29,6 +45,10 @@
   </nav>
   <div id="window">
    <canvas id="model" aria-label="Drag to orbit the guitar. Scroll to zoom."></canvas><canvas id="plot" hidden></canvas>
+   <picture id="preview">
+    <source media="(max-width: 620px)" srcset="./share/classical-guitar/stage-narrow.jpg">
+    <img src="./share/classical-guitar/stage.jpg" fetchpriority="high" alt="Ten-string classical guitar in the opening position">
+   </picture>
    <div class="readout" id="caption"></div>
    <div id="stageTools"><button id="undo" aria-label="Recenter">Reset</button><button id="away" aria-label="Zoom out">−</button><button id="near" aria-label="Zoom in">+</button></div>
    <small id="renderer">Preparing the instrument…</small>
@@ -50,6 +70,7 @@
    </select>
    <button id="field" aria-pressed="false">Motion</button><button id="mesh" aria-pressed="false">Mesh</button>
    <select id="mode" aria-label="Normal mode" hidden></select>
+   <button id="rest" hidden>Next rest</button>
    <button id="catch">Catch a release</button>
   </div>
  </div>
@@ -109,6 +130,7 @@
  <h3>Catch the instant of release</h3>
  <p>Try “Catch a release” during a run. Step back one sample. The nail is bent and the string still pushes against it. Step forward. The force vanishes as the string clears the edge. Follow the energy into the top, then look at the other strings.</p>
  <h3>Follow a finger</h3>
+ <p>In Hands, choose “Next rest” to see the little-finger side of the hand silence the strings. Step back in 10 ms intervals to watch the hand arrive. Each string pushes back separately. Anatomy shows the two soft contact patches on each wire. Select a string below the chart to read its force.</p>
  <p>In Hands, choose Fretting or Plucking. Select Anatomy. The red tendon draws the last bone in towards the palm. The teal pair pulls on the middle bone. Cream bands mark the extensor path, ochre bands the collateral ligaments, and amber pads the soft pulp beneath the callus. Try the first run in bar 17 at one twentieth speed. Watch how a fingertip plants before the higher one lifts.</p>
  <p>Choose “Opposing thumb” to see the other side of the grip. The thumb supports the sum of the fretting forces along the local slope of the neck. The wrist takes the remaining side load and torque. This estimate assumes a rigid neck.</p>
  <p>Fingering is reconstructed. A planner chooses grips and sets the unloaded paths. Contact deflects the three-link fingers against elastic tendons and joint limits, compresses the layered pad and bends the nail. The skin, tendon routes and sleeves illustrate the posture. The model has no tracking of the performer’s actual hands.</p>

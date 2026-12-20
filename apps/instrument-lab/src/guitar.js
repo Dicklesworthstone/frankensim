@@ -1,5 +1,5 @@
 import "./guitar.css";
-import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,instrument,stringName,order} from "./guitar-engine.js";
+import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,instrument,stringName,order} from "./guitar-engine.js";
 import {grips,grasp,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
@@ -96,15 +96,17 @@ function render(){
   }
   const gold=tr.name==="gold";
   const card=gold?assembly.gold:assembly.wood;
-  const digit=identify(section,row,hands[selected]);
+  const resting=!manual&&player.covers.some(([on,n])=>on<=t&&t<on+n);
+  const palm=resting&&view==="hands"&&closeUp!=="left"&&$("digit").value==="-1";
+  const digit=palm?9:identify(section,row,hands[selected]);
   const showHands=view==="hands"||(view==="whole"&&playerOn);
   const d={t,at:tr.at,row,hands,s:selected,view,mode,field:motion&&view!=="hands",mesh:mesh&&view!=="hands",card,build:tr.name,
-    showHands,cut:view==="hands"&&cut,digit,
+    showHands,cut:view==="hands"&&cut,digit,palm,
     moving:tr.playing||manual,manual,ear:tr.ear,player,move,shape,section};
   const captions={
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
       (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
-    hands:(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
+    hands:palm?"Right  /  Palm edge  /  "+(row[COVER+selected]>0?"Touching":"Clear"):(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
       ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing"][row[FINGERS+digit*TIP+11]],
     release:"Nail section  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"Top braces  ·  11     /     Back bars  ·  4",
@@ -113,6 +115,11 @@ function render(){
     plate:"Top  ·  16 modes  /  ±8 µm"+(motion?"  /  relief":""),
     spectrum:"Pressure · dB re 1 Pa  /  11.72 Hz bins"
   };
+  if(view==="hands"){
+    const [,lens,lead]=description(view);
+    title("lens",palm?"Damping a chord":lens);
+    title("lead",palm?"The outer edge of the hand settles across the strings. Step back 10 ms at a time. Which string meets the hand first? Anatomy shows the two soft patches on each wire.":lead);
+  }
   title("caption",captions[view]);
   for(let s=0;s<strings.length;s++){
     const n=player.tuning[s]-(gold?12:0);
@@ -135,7 +142,8 @@ function render(){
   const message=manual?"Playing by hand · "+chord:tr.name==="gold"?"14K gold · solid wires tuned one octave down":
     tr.name==="bridge"?"Right wrist at 51% of the original distance":"Nylon trebles · wound basses · drop D";
   const x=manual?event[5]:stationAt(event[5],event[6],tr.name==="bridge");
-  const gesture=event[7]?(event[10]>0?"Hammer-on":"Pull-off"):event[0]<0?"":("pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle");
+  const gesture=resting?"Palm · "+row[COVER+selected].toFixed(3)+" N":
+    event[7]?(event[10]>0?"Hammer-on":"Pull-off"):event[0]<0?"":("pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle");
   title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
   if(preview!==null&&tr.playing&&t>=preview){
     const target=preview;preview=null;
@@ -157,6 +165,7 @@ function show(name){
   $("field").hidden=!["whole","plate"].includes(view);
   for(const id of ["full","body","neck","player"])$(id).hidden=view!=="whole";
   for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
+  $("rest").hidden=view!=="hands"||transport.manual;
   $("layers").hidden=transport?.manual&&graph;
   if(stage&&!graph)stage.frame(view==="whole"?"full":view==="hands"?gripView():view);
   redraw();
@@ -170,7 +179,7 @@ function description(view){
 }
 function gripView(){return $("digit").value==="0"?"thumb":closeUp;}
 function lock(disabled){
-  for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","manual","build","courses"])
+  for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","manual","build","courses"])
     $(id).disabled=disabled;
 }
 function select(s,auto){
@@ -361,6 +370,13 @@ function setup(){
   for(const id of frames)$(id).onclick=()=>{
     $("digit").value="-1";frame(id);
   };
+  $("rest").onclick=()=>{
+    const now=tr.current();
+    const [on]=player.covers.find(([t])=>t>now)??player.covers[0];
+    $("digit").value="-1";frame("right");
+    stage?.frame("edge");
+    go(on+Math.round(.04*RATE),false);
+  };
   $("digit").onchange=()=>{
     const choice=Number($("digit").value);
     if(choice>=0)frame(choice<5?"left":"right");
@@ -388,7 +404,7 @@ function setup(){
   window.addEventListener("blur",allUp);
   document.addEventListener("visibilitychange",()=>{if(document.hidden)allUp();});
   window.addEventListener("keydown",e=>{
-    if(e.repeat||e.altKey||e.metaKey||e.ctrlKey||$("notes").open)return;
+    if(e.defaultPrevented||e.repeat||e.altKey||e.metaKey||e.ctrlKey||$("notes").open)return;
     if(tr.manual){
       if(!tr.live||!shape)return;
       if(codes.includes(e.code)){e.preventDefault();pluck(e.code,codes.indexOf(e.code));}
@@ -430,7 +446,7 @@ function stringControls(source){
     k.setAttribute("aria-label","Pluck string "+stringName(i));
     k.onpointerdown=e=>{e.preventDefault();k.setPointerCapture(e.pointerId);pluck(e.pointerId,i);};
     k.onlostpointercapture=k.onpointercancel=k.onpointerup=e=>release(e.pointerId);
-    k.onkeydown=e=>{if(["Space","Enter"].includes(e.code)){e.preventDefault();pluck(e.code,i);}};
+    k.onkeydown=e=>{if(["Space","Enter"].includes(e.code)){e.preventDefault();if(!e.repeat)pluck(e.code,i);}};
     $("strings").append(s);$("keys").append(k);
   }
   const [,lens,lead]=description(view);

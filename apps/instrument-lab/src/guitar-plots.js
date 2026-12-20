@@ -1,6 +1,6 @@
 // Read-only instruments. A trace and its cursor use the same sample clock
 // as the sound. A missing page is a gap, never a zero in a measured line.
-import {RATE,FINGERS,TIP,SURFACE,LEAD,STOP,HARMONICS,stringName,order} from "./guitar-engine.js";
+import {RATE,FINGERS,TIP,SURFACE,LEAD,STOP,COVER,HARMONICS,stringName,order} from "./guitar-engine.js";
 const amber="#ffca80",teal="#8ddccc",ink="#111917",paper="#efe6d1",faint="#92a39a";
 const {PI,cos,sin,abs,min,max,log10}=Math;
 const mono='"JetBrains Mono",monospace';
@@ -232,7 +232,7 @@ export function probes(d){
     $("quantity").textContent=name;$("value").textContent=val;
     $("axis").textContent=axis;$("end").textContent=last;
   };
-  if(d.view==="hands"){
+  if(d.view==="hands"&&!d.palm){
     const j=FINGERS+TIP*d.digit,thumb=d.digit===0;
     const active=thumb?d.row[j+7]>0:d.section[SURFACE+TIP*d.digit]>0;
     const rows=[
@@ -253,18 +253,23 @@ export function probes(d){
       thumb?"Neck support":active?"String "+stringName(d.section[SURFACE+TIP*d.digit]-1):"Free flight");
     return;
   }
-  if(d.view==="whole"){
+  if(d.view==="whole"||d.palm){
     const strings=order(d.card.wires.length);
     const width=w/strings.length;
+    let sum=0;
     for(const [column,i] of strings.entries()){
       const energy=d.row[22+i*10+7]*1e6;
+      const force=d.row[COVER+i];
+      sum+=force;
       const x=(column+.5)*width;
       c.fillStyle=i===d.s?amber:teal;
-      const height=min(h-20,Math.log1p(energy)/Math.log(1001)*(h-20));
+      const height=min(1,d.palm?force:Math.log1p(energy)/Math.log(1001))*(h-20);
       c.fillRect(x-width/3,h-height-19,2*width/3,height);
       print(c,String(stringName(i)),x,h-9,i===d.s?amber:faint,"center");
     }
-    label("String energy",(d.row[k+7]*1e6).toFixed(2)+" µJ","Bass · log(1 + µJ)","Treble");
+    if(d.palm)label("String "+stringName(d.s)+" · palm",d.row[COVER+d.s].toFixed(3)+" N",
+      "0 – 1 N","Total "+sum.toFixed(2)+" N");
+    else label("String energy",(d.row[k+7]*1e6).toFixed(2)+" µJ","Bass · log(1 + µJ)","Treble");
     return;
   }
   if(d.view==="modes"){

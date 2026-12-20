@@ -105,6 +105,7 @@ export async function makeStage(canvas,a,report) {
       left:[-.205,.03,.03,.218,.154,-.42,.34,PI-.23],
       thumb:[-.222,.014,-.026,.225,.173,-.15,PI-.48,-.13],
       right:[.205,-.019,.032,.238,.182,-.76,.72,PI-.11],
+      edge:[.217,0,.042,.19,.116,1.31,.09,1.48],
       saddle:[.312,0,.004,.251,.232,.17,-.6,.12],
       plate:[.244,0,0,.609,.462,0,0,0],
       inside:[.244,0,-.052,.612,.467,-.19,-.38,.08],
@@ -131,9 +132,14 @@ export async function makeStage(canvas,a,report) {
       target.y=grip.wrist[1]*.001-.024;
     }
     if(grip&&framing==="thumb")target.x=a.saddle+grip.poses[0].target[0]*.001;
-    if(grip&&framing==="right"){
+    if(grip&&(framing==="right"||framing==="edge")){
       target.x=a.saddle-grip.wrist[2]*(latest.build==="bridge"&&!latest.manual?.00051:.001);
       target.y=grip.wrist[3]*.0005;
+      if(grip.palm){
+        const {origin,u}=grip.palm;
+        target.x+=u*(a.saddle+origin[0]*.001-target.x);
+        target.y+=u*(origin[1]*.001-target.y);
+      }
     }
     stand.rotation.set(basePitch,-baseYaw,-tilt+.37*compact,"ZXY");
     const aim=target.clone().applyQuaternion(stand.quaternion);
@@ -165,7 +171,7 @@ export async function makeStage(canvas,a,report) {
       lost=false;configure();name.textContent=canvas.dataset.renderer;draw();
     });
     configure();
-    name.textContent=canvas.dataset.renderer="WebGL 2 · fallback";
+    canvas.dataset.renderer="WebGL 2 · fallback";
   }
   function attach(){
     const adjust=delta=>{zoom=T.MathUtils.clamp(zoom*delta,.35,5);draw();};
@@ -191,6 +197,7 @@ export async function makeStage(canvas,a,report) {
     device=false;
     renderer?.dispose?.();
     const copy=canvas.cloneNode(false);
+    delete copy.dataset.ready;
     canvas.replaceWith(copy);canvas=copy;
     webgl();attach();
   }
@@ -208,6 +215,7 @@ export async function makeStage(canvas,a,report) {
       if(device)await renderer.renderAsync(scene,camera);
       else renderer.render(scene,camera);
       if(device)canvas.dataset.idle=renderer.info?.f3d?.idle?.reason||"";
+      if(name.textContent!==canvas.dataset.renderer)name.textContent=canvas.dataset.renderer;
       canvas.dataset.ready=d.view;
     } catch(e){
       if(!device){report(e);lost=true;}
@@ -238,7 +246,7 @@ export async function makeStage(canvas,a,report) {
       renderer=new GPU({canvas,alpha:true,antialias:true});
       await renderer.init();
       configure();
-      name.textContent=canvas.dataset.renderer="FrankenThreeD · WebGPU";
+      canvas.dataset.renderer="FrankenThreeD · WebGPU";
       renderer.onDeviceLost=()=>{fallback();draw();};
     } catch(e){
       console.warn("Could not initialize FrankenThreeD",e);

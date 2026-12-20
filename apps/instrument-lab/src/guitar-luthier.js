@@ -4,8 +4,8 @@
 import * as T from "three";
 import {RoundedBoxGeometry} from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
-import {crownZ,wireY,wireZ} from "./guitar-posture.js";
-import {HARMONICS,SURFACE,TIP,FINGERS,STOP,order} from "./guitar-engine.js";
+import {crownZ,wireY,wireZ,neckSections} from "./guitar-posture.js";
+import {HARMONICS,SURFACE,TIP,FINGERS,STOP,PIN,order} from "./guitar-engine.js";
 
 const {PI,cos,sin,pow}=Math;
 export const v=(...p)=>new T.Vector3(...p);
@@ -152,7 +152,7 @@ function fingerboard(parent,wood,plan){
   // Half-ellipses sweep into the wide heel. Its taper is visible through
   // the open sides and when the visitor turns the guitar around.
   const profile=[],faces=[],uv=[];
-  const stations=[[nut,.017,.0255],[-.285,.0176,.026],[-.075,.020,.029],[-.057,.021,.0292],
+  const stations=[...neckSections.map(([x,h,w])=>[plan.saddle+x/1000,h/1000,w/1000]),
     [-.039,.026,.0295],[-.029,.035,.0296],[-.019,.058,.0297],[-.014,.085,.0298],
     [-.008,.094,.030],[.006,.094,.030]];
   for(let i=0;i<stations.length;i++){
@@ -383,7 +383,7 @@ function vibratingWire(root,card,index,material){
     for(let i=first;i<=n;i++){
       const back=i<tail, f=back?i/tail:(n-i)/divisions;
       const x=back?(length-wire[0])*f+wire[0]:length*f;
-      let dy=side*f,dz=0;
+      let dy=side*f,dz=d.section[PIN+index]*f;
       if(!back){
         let a=(n-i)*HARMONICS;
       for(let j=0;j<HARMONICS;j++){

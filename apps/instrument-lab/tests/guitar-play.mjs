@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP,STUDIO,SWEEP,instrument,order} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,instrument,order} from "../src/guitar-engine.js";
 import {at,moment,solvePage} from "../src/guitar-pages.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
@@ -131,6 +131,45 @@ function strum(name,chunk){
   assert.ok(force.every(n=>n>0)&&new Set(force).size>3);
   return Float32Array.from(heard);
 }
+
+test("G3/G5. The closing hand lands across the fan, replays in contact and holds without radiating DC",()=>{
+  const ten=instrument(a,"ten-wood");
+  const bank=new Guitar(module,ten,"wood"),replay=new Guitar(module,ten,"wood");
+  const [on]=ten.player.covers.at(-1);
+  // Begin at rest just before the last grip, including both attacks.
+  bank.seek(ten.player.seats.at(-2)[0]-2400,bank.save());
+  bank.solve(on+24*48-bank.sample,()=>{});
+  replay.seek(bank.sample,bank.save());
+  const step=b=>b.solve(1,()=>{},()=>0);
+  step(bank);
+  assert.ok(bank.section[PALM]>0);
+  const loads=bank.row.subarray(COVER,COVER+bank.count);
+  assert.ok(loads.some(f=>f>0)&&loads.some(f=>f===0));
+  const t=on+40*48;
+  bank.solve(t-bank.sample,()=>{});
+  replay.solve(t-replay.sample,()=>{});
+  step(bank);step(replay);
+  assert.deepEqual(bank.save(),replay.save());
+  assert.deepEqual(bank.section,replay.section);
+  assert.deepEqual(bank.row.subarray(0,STRIDE),replay.row.subarray(0,STRIDE));
+  const {palm}=movements(ten)({t,card:ten.wood,build:"wood",section:bank.section,row:bank.row});
+  assert.equal(palm.gap,0);
+  for(const [s,c] of palm.contacts.entries()){
+    assert.ok(c.load>0&&c.indent>0);
+    assert.equal(c.load,loads[s]);
+    assert.ok(Math.abs(c.y-wireY(s,c.x,bank.count))<1e-6);
+  }
+  // Pressure may ring out. A held static deflection cannot radiate.
+  let peak=0;
+  bank.solve(ten.player.samples-bank.sample,(start,r,n)=>{
+    for(let j=Math.max(0,ten.player.samples-RATE/2-start);j<n;j++){
+      const k=j*STRIDE;
+      for(const c of [0,1,2,STUDIO,HALL])peak=Math.max(peak,Math.abs(r[k+c]));
+      assert.ok(r[k+COVER]>0);
+    }
+  });
+  assert.ok(peak<.001,"residual pressure "+peak+" Pa");
+});
 test("G3/G5. One loaded digit crosses a moving chord in either direction at any block size",()=>{
   const take=strum("wood",128);
   assert.deepEqual(take,strum("wood",53));

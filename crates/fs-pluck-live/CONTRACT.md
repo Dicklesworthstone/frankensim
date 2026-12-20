@@ -73,8 +73,26 @@ operations in Rust, and no foreign pointers enter Rust.
 
 ## Feature flags
 
-None (single default feature set; Wasm `simd128` vectorization is selected via
-`#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]`).
+The default bank is the K.208 instrument described above. Wasm `simd128`
+vectorization is selected via
+`#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]`.
+
+The optional `soundbox` feature adds a separate `box_*` ABI for the K.146
+guitar study. Six to ten strings, each with up to 48 harmonics per axis,
+exchange power through a common 96-mode body. The host supplies construction,
+digit and room cards plus sample-timed gestures. Finger, nail and fret
+contacts and a compliant two-patch palm edge act on the strings. The palm
+path is prescribed. The pressure on each wire is solved. A static load
+changes equilibrium but contributes no steady radiated pressure. The
+opposing thumb reports support and does not drive the acoustic solve.
+
+Blocks are bounded by 128 frames at 48 kHz. Check `box_channels`,
+`box_section_size` and `box_count` before reading probes or loading a
+checkpoint. Score checkpoints include contact relaxation, fret transfers
+and room history. Pair them with the same solver and card. Interactive
+sweeps cannot be checkpointed. Displacement, contact loads and receiver
+pressures are estimates. Tissue properties and posture are assumptions,
+with no anatomical or absolute sound-level validation.
 
 ## Conformance tests
 

@@ -32,17 +32,39 @@ export function wireY(s,x,count=6){
   return ((s<6?s:5-s)-2.5+(count-6)/2)*(11.7+2.9*x/650);
 }
 
+// The fifth metacarpal and little finger rest obliquely across the
+// strings. This is the bottom of the unloaded skin, mm above the top.
+export function palmEdge(station,near,y,count){
+  const x=(near?.66:1)*station+.12*y;
+  // The saddle is higher on the bass side. Lift the hand a little
+  // on the wider neck, where the six melody strings sit further over.
+  return [x,10.62-.022*y-.005*(x-105)+.08*(count-6)];
+}
+
+// Intersect the oblique edge with the fan of strings. Use the same
+// crossing for the two force patches and the skin over each wire.
+export function palmCrossing(s,station,near,count){
+  let y=wireY(s,-station,count);
+  for(let j=0;j<3;j++)y=wireY(s,-palmEdge(station,near,y,count)[0],count);
+  const [x,z]=palmEdge(station,near,y,count);
+  return [x,y,z];
+}
+
+// Depth and half-width at the straight sections of the Spanish heel.
+// x is measured from the saddle, like the hands and sounding lengths.
+export const neckSections=[[-650,17,25.5],[-613.04,17.6,26],[-403.04,20,29],[-385.04,21,29.2]];
+
 // Same elliptical sections as the neck mesh, in saddle coordinates.
 // The thumb follows the palm a little towards the treble edge as the
 // wrist turns. Avoid the two ends where the profile becomes the heel.
 export function thumbBehind(w,count){
   const x=Math.max(-635,Math.min(-388,w[0]-13));
   const y=.23*(w[1]-57)-3+wireY(2.5,x,count)*.52;
-  const a=x+321.96;
-  const near=a< -285;
-  const u=near?(x+650)/43.04:(a+285)/210;
-  const depth=near?17+u*.6:17.6+2.4*u;
-  const width=(near?25.5+.5*u:26+3*u)+wireY(2.5,x,count);
+  const i=neckSections.findIndex(a=>a[0]>=x);
+  const [left,d,a]=neckSections[i-1],[right,h,b]=neckSections[i];
+  const u=(x-left)/(right-left);
+  const depth=d+(h-d)*u;
+  const width=a+(b-a)*u+wireY(2.5,x,count);
   const z=Math.sqrt(1-(y/width)**2);
   return {tip:[x,y,.3-depth*z],slope:depth*y/(width*width*z)};
 }

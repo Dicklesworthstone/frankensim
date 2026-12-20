@@ -1,10 +1,14 @@
 // Build seekable states, never prerecorded sound, for the site. Also write
-// local three-receiver WAV files to audition the very same solve.
+// local five-channel WAV files to audition the very same solve. Pass
+// --studio NAME to keep only that take's mono studio recording on disk.
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
 import {Guitar, RATE, INTERVAL, STRIDE, FINGERS, TIP, STOP, STUDIO, HALL, variants, instrument, baseName} from "../src/guitar-engine.js";
 import {strict as assert} from "node:assert";
 
-const [json, wasm, dir, version, seconds] = process.argv.slice(2);
+const [json, wasm, dir, option, value] = process.argv.slice(2);
+const studio=option==="--studio";
+if(studio)assert(variants.includes(value),"Specify a build for --studio");
+const [version,seconds]=studio?[]:[option,value];
 const collection = JSON.parse(readFileSync(json));
 const mod = new WebAssembly.Module(readFileSync(wasm));
 mkdirSync(dir,{recursive:true});
@@ -56,7 +60,7 @@ for (const name of version ? [version] : variants) {
   }
   console.log(name,{first,releases,checked,press,tendon,excursion,peak,rms:Math.sqrt(square/pcm.length),work,back,
                      seconds:(performance.now()-start)/1000});
-  // Seek into a ringing note. Check all three channels and final state.
+  // Seek into a ringing note. Check all five receivers and final state.
   const i=Math.floor(0.52*count/INTERVAL)*INTERVAL;
   const verify = new Guitar(mod,assembly,baseName(name));
   const offset = i/INTERVAL*bank.state.length;
@@ -68,12 +72,18 @@ for (const name of version ? [version] : variants) {
   assert.deepEqual(verify.save(), i+INTERVAL<count ?
     states.slice(offset+bank.state.length,offset+2*bank.state.length) : bank.save());
   writeFileSync(dir+"/"+name+".bin",states,{flag:"wx"});
-  const wav=Buffer.alloc(44+pcm.byteLength);
-  wav.write("RIFF"); wav.writeUInt32LE(36+pcm.byteLength,4); wav.write("WAVEfmt ",8);
-  wav.writeUInt32LE(16,16); wav.writeUInt16LE(3,20); wav.writeUInt16LE(listeners.length,22);
-  wav.writeUInt32LE(RATE,24); wav.writeUInt32LE(RATE*4*listeners.length,28);
-  wav.writeUInt16LE(4*listeners.length,32); wav.writeUInt16LE(32,34); wav.write("data",36);
-  wav.writeUInt32LE(pcm.byteLength,40);
-  new Float32Array(wav.buffer,wav.byteOffset+44,pcm.length).set(pcm);
+  if(studio&&name!==value)continue;
+  const channels=studio?1:listeners.length;
+  const wav=Buffer.alloc(44+count*channels*4);
+  wav.write("RIFF"); wav.writeUInt32LE(wav.length-8,4); wav.write("WAVEfmt ",8);
+  wav.writeUInt32LE(16,16); wav.writeUInt16LE(3,20); wav.writeUInt16LE(channels,22);
+  wav.writeUInt32LE(RATE,24); wav.writeUInt32LE(RATE*4*channels,28);
+  wav.writeUInt16LE(4*channels,32); wav.writeUInt16LE(32,34); wav.write("data",36);
+  wav.writeUInt32LE(wav.length-44,40);
+  const out=new Float32Array(wav.buffer,wav.byteOffset+44,count*channels);
+  if(studio){
+    const mic=listeners.indexOf(STUDIO);
+    for(let j=0;j<count;j++)out[j]=pcm[j*listeners.length+mic];
+  }else out.set(pcm);
   writeFileSync(dir+"/"+name+".wav",wav,{flag:"wx"});
 }

@@ -1,13 +1,18 @@
 //! One moving termination, load and reaction at its shared saddle.
 use super::{
-    H,
+    DT, H,
+    cushion::{self, Cushion},
     finger::{self, Action, Finger, PROBES},
     span::{Patch, Span},
 };
 
-pub const STATE: usize = H * 4 + 4 + finger::STATE * 5;
+pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE;
+const RETURN: usize = 480;
 pub struct StringPort {
     pub span: Span,
+    pub cover: Cushion,
+    pub rise: f64,
+    pub pin_reaction: f64,
     point: f64,
     damping: usize,
     return_at: usize,
@@ -23,6 +28,9 @@ impl StringPort {
     pub fn new() -> Self {
         Self {
             span: Span::new([0.; 10]),
+            cover: Cushion::default(),
+            rise: 0.,
+            pin_reaction: 0.,
             point: 0.11,
             damping: 0,
             return_at: 0,
@@ -38,6 +46,7 @@ impl StringPort {
     pub fn prepare(&mut self, card: &[f64]) -> bool {
         self.span = Span::new(card[..10].try_into().unwrap());
         self.right = Finger::default();
+        self.cover = Cushion::default();
         self.left = [Finger::default(); 4];
         self.damping = 0;
         self.return_at = 0;
@@ -50,6 +59,7 @@ impl StringPort {
     }
 
     fn locate(&mut self) {
+        self.cover.locate(&self.span);
         self.pluck = self.span.patch(self.point, 0.00115);
         self.blot = [
             self.span.patch(self.point - 0.004, 0.0016),
@@ -64,6 +74,7 @@ impl StringPort {
     }
 
     pub fn arm(&mut self, point: f64) {
+        self.cover.lift();
         self.point = point;
         self.damping = 0;
         self.return_at = 0;
@@ -146,7 +157,7 @@ impl StringPort {
         if f.action != Action::Clear && f.fret() == self.span.fret {
             // Quiet lift. Let the relaxed pad absorb the moving part of
             // the old length before opening the span under the next finger.
-            self.return_at = 480;
+            self.return_at = RETURN;
         }
         f.action = Action::Clear;
         true
@@ -186,10 +197,15 @@ impl StringPort {
     }
 
     pub fn checkpoint(&mut self, hand: &[f64], data: &mut [f64], restore: bool) -> bool {
+        let (data, cushion) = data.split_at_mut(STATE - cushion::STATE);
+        if !self.cover.checkpoint(cushion, restore) {
+            return false;
+        }
         if restore {
             if !(0.01..=0.20).contains(&data[1])
                 || !(0.0..=1280.).contains(&data[2])
-                || !(0.0..=480.).contains(&data[3])
+                || !(0.0..=RETURN as f64).contains(&data[3])
+                || data[3].fract() != 0.
                 || !self.span.tune(data[0])
             {
                 return false;
@@ -237,10 +253,31 @@ impl StringPort {
 
     pub fn load(&mut self, trace: &mut [f32], probe: &mut [f32]) -> Option<[f64; 2]> {
         let before = self.span.fret;
+        let mut rise = 0.;
+        let mut velocity = 0.;
+        let mut support = 0.;
         if self.return_at > 0 {
             self.return_at -= 1;
-            if self.return_at == 0 && !self.span.restop(self.highest(20.), [0.; 2]) {
-                return None;
+            let next = self.highest(20.);
+            let sag = self.cover.sag(&self.span, next);
+            if self.return_at == 0 {
+                if !self.span.restop(next, [-sag, 0.]) {
+                    return None;
+                }
+            } else {
+                // During a quiet release the relaxed finger carries the
+                // pin up to the next straight line, quasi-statically.
+                // Another pad already touching the wire must see this
+                // change of height throughout the lift, not as a step
+                // when the longer modal basis takes over.
+                let t = 1. - self.return_at as f64 / RETURN as f64;
+                let full = self.span.clearance(next, self.span.length) - sag;
+                let weight = t * t * (3. - 2. * t);
+                rise = full * weight;
+                velocity = full * 6. * t * (1. - t) / (RETURN as f64 * DT);
+                // The deflected pin carries part of the pad load. Give
+                // that share to the bridge as the finger lets go.
+                support = -self.span.card[1] * sag * weight / self.span.length;
             }
         }
         for j in 0..4 {
@@ -277,6 +314,9 @@ impl StringPort {
                 .strike(pos, trace, &mut probe[at..at + PROBES], None)?;
             self.span.push(&self.pluck, force);
         }
+        self.rise = rise;
+        self.pin_reaction = support;
+        self.cover.press(&mut self.span, rise, velocity);
         if self.damping > 0 {
             let visc = 1.7 * ((1280 - self.damping) as f64 / 320.).min(1.);
             for p in &self.blot {
@@ -284,7 +324,7 @@ impl StringPort {
             }
             self.damping -= 1;
         }
-        let mut reaction = [0.; 2];
+        let mut reaction = [support, 0.];
         let mut energy = 0.;
         for h in &self.span.terms[..self.span.count] {
             for (r, [u, v]) in reaction.iter_mut().zip(h.motion) {

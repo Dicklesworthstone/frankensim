@@ -145,6 +145,31 @@ impl Span {
         }
     }
 
+    /// Moving viscoelastic surface, normal toward the board. The load
+    /// cannot pull. Solve the viscous part at the post-impulse velocity
+    /// using the actual inverse mass seen by this area of contact. Bound
+    /// the tangential impulse by the load, even on the last step of slip.
+    pub fn compress(
+        &mut self,
+        p: &Patch,
+        elastic: f64,
+        speed: f64,
+        impedance: [f64; 2],
+        friction: f64,
+    ) -> f64 {
+        let mut v = [-speed, 0.];
+        for (i, h) in self.terms[..self.count].iter().enumerate() {
+            v[0] += p.v[i] * h.motion[0][1];
+            v[1] += p.v[i] * h.motion[1][1];
+        }
+        let [normal, shear] = impedance;
+        let load = ((elastic + v[0] * normal) / (1. + normal * DT * p.mobility)).max(0.);
+        let resist = v[1] * shear / (1. + shear * DT * p.mobility);
+        let limit = friction * load;
+        self.push(p, [-load, -resist.clamp(-limit, limit)]);
+        load
+    }
+
     /// Slide the far support along a fret. Both lengths contribute
     /// static tension. On the sounding side the instantaneous force
     /// also includes the vibration arriving at this end. The projection
@@ -273,6 +298,24 @@ mod tests {
             .map(|x| x * x * 0.5)
             .sum()
     }
+
+    #[test]
+    fn g0_viscous_contact_slips_without_pulling_or_adding_energy() {
+        let mut s = line();
+        let p = s.patch(0.105, 0.00325);
+        s.terms[0].motion[0][1] = 0.01;
+        s.terms[0].motion[1][1] = -0.1;
+        let before = energy(&s);
+        let v = s.terms[0].motion[1][1];
+        let load = s.compress(&p, 0., 0., [0.26, 0.15], 0.62);
+        let friction = (s.terms[0].motion[1][1] - v) / (DT * p.v[0]);
+        assert!(load > 0. && energy(&s) < before);
+        assert!((friction - 0.62 * load).abs() < 1e-12);
+        let after = energy(&s);
+        assert_eq!(s.compress(&p, 0., 2., [0.26, 0.15], 0.62), 0.);
+        assert_eq!(energy(&s), after);
+    }
+
     #[test]
     fn g1_half_span_maps_second_mode_to_fundamental() {
         let mut s = line();

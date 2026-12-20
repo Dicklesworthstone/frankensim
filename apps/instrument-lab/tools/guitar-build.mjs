@@ -32,4 +32,9 @@ for(const [title,file] of Object.entries(files))copyFileSync(file,resolve(outDir
 await build({configFile:false,root,base:"./",publicDir:false,
   define:{__GUITAR_BASE__:JSON.stringify("./"+key+"/")},
   build:{outDir,emptyOutDir:false,rolldownOptions:{input:resolve(root,"guitar.html")}}});
+// The two link previews show the WebGPU body view and 856 samples of
+// studio pressure at 2.134 s. Crawlers need absolute URLs in the HTML.
+for(const name of ["classical-guitar-v1.jpg","classical-guitar-wide-v1.jpg"]){
+  copyFileSync(resolve(root,"share/classical-guitar",name),resolve(outDir,"assets",name));
+}
 writeFileSync(resolve(outDir,"index.html"),readFileSync(resolve(outDir,"guitar.html")),{flag:"wx"});

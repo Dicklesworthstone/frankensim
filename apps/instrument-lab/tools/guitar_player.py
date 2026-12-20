@@ -141,6 +141,14 @@ def right_hand(take, bar, phase):
     return curve[-1][1], curve[-1][2] - 41
 
 
+# Right hand comes to rest on its outer edge. Dwell before stopping is
+# an interpretation of the eight breaks in this performance. In each
+# return the hand rolls down at a different station along the string.
+# Wait to lift the left hand until the right has made contact.
+STILL = {"pause": (.89,.90,.87,.84), "close": (.2,.225,.34,.18)}
+EDGE = {"pause": (103,111,101,114), "close": (109,116,105,100)}
+
+
 def articulation(take, bar, kind, i, low, gap, span):
     """Stroke depth multiplier, dwell (s) and spread of the right hand."""
     home = 0 if take < 2 else 2
@@ -194,7 +202,7 @@ def articulation(take, bar, kind, i, low, gap, span):
             return .99, span-gap, 75 if take == 3 else (24,41,14)[take]
         return (1 if i == 0 else 1.18), gap, 1
     if kind == "pause":
-        return (.99 if low else 1.11), (.67,.74,.82,.53)[take], (5,-3,8,1)[take]
+        return (.99 if low else 1.11), STILL[kind][take]+.042, (5,-3,8,1)[take]
     if kind == "scale":
         # Carry the two lower notes against the falling scale.
         leading = bar == 27+home
@@ -207,7 +215,7 @@ def articulation(take, bar, kind, i, low, gap, span):
         arc = (1.16,.93,.90,.98,1.13,1.05,.94,.92,1.05,.98,.94,.88)
         return (1.27 if low else arc[i]), min(.44,3.75*gap), (2,5,10)[bar-31-home]
     if kind == "close":
-        return 1.29, (.23,.25,.39,.23)[take], 0
+        return 1.29, STILL[kind][take]+.042, 0
     raise ValueError(kind)
 
 
@@ -256,13 +264,19 @@ def settle(events):
 
 def performance(extended=False):
     tuning = OPEN + EXTRA if extended else OPEN
-    events, bars = [], []
+    events, bars, covers = [], [], []
     last = [-1.] * 4
     for take, strain in enumerate(readings()):
         for j,(attacks,groups,kind) in enumerate(strain):
             start = attacks[0]
             length = strain[j+1][0][0]-start if j+1<len(strain) else 1.
             bars.append([round(start*48000), 'AB'[take//2]+str(1+take%2), j+1,kind])
+            if kind in STILL:
+                on = start + STILL[kind][take] - .02
+                hold = .32 if kind=="pause" else .55
+                if kind=="close" and take==3:
+                    hold = DURATION-on+.5
+                covers.append([round(on*48000),round(hold*48000),EDGE[kind][take]])
             grips = POSITIONS[take//2][j].split()
             if len(grips)!=len(groups):
                 raise ValueError(f"Wrong number of grips at bar {j+1}")
@@ -310,5 +324,10 @@ def performance(extended=False):
     if not all(t<end for t,_,_,end,*_ in events):
         raise ValueError("A finger would have to lift before the attack")
     samples = round(48000*DURATION)
-    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(),
+    # Keep the last grip under the resting hand. Opening the length
+    # immediately after the low G can set it ringing again.
+    for seat in seats:
+        if seat[0] <= covers[-1][0] < seat[1]:
+            seat[1] = samples
+    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(),covers=covers,
                 wrist=wrist_path(seats,events,samples,extended))

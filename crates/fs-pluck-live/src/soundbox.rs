@@ -2,6 +2,7 @@
 //! The two polarisations see different columns of the *same* power map.
 //! A string coordinate is relative to the affine lift of its moving end.
 use super::{Axis, BLOCK, Leaf, PI, RATE};
+mod cushion;
 #[path = "../../../tools/digit.rs"]
 mod digit;
 mod span;
@@ -15,13 +16,16 @@ const RADIATOR: usize = 2 + 2 * N;
 const MODE: usize = RADIATOR + 8;
 const DETAIL: usize = 22 + N * 10 + 2;
 const SWEEP: usize = DETAIL + 10 * finger::PROBES + 2 * N;
-const CHANNELS: usize = SWEEP + 3;
+const COVER: usize = SWEEP + 3;
+const CHANNELS: usize = COVER + N;
 const END: usize = 10 * N + MODE * M;
 const HAND: usize = END + 96;
 const CARD: usize = HAND + 5 * digit::DIM;
 const DELAY: usize = 2816;
 const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + DELAY + 1;
-const SECTION: usize = N * 2 * H + 10 * 12;
+const PIN: usize = N * 2 * H + 10 * finger::PROBES;
+const PALM: usize = PIN + N;
+const SECTION: usize = PALM + 1;
 const DT: f64 = 1. / RATE;
 
 #[derive(Default, Clone, Copy)]
@@ -283,6 +287,9 @@ impl BoxBank {
             row.fill(0.);
             if j == watch {
                 self.section.fill(0.);
+                // The common trajectory precedes this sample's contact
+                // solve. Individual wires may or may not carry a load.
+                self.section[PALM] = self.strings[0].cover.clearance() as f32;
             }
             let brushing = self.sweep.is_some();
             if let Some(sweep) = &mut self.sweep {
@@ -315,6 +322,7 @@ impl BoxBank {
                 force[N + i] = y;
                 pinch += s.pressure();
                 if j == watch {
+                    self.section[PIN + i] = s.rise as f32;
                     s.snapshot(
                         i,
                         &mut self.section,
@@ -323,6 +331,7 @@ impl BoxBank {
                 }
                 hand[10 * finger::PROBES + i] = s.span.fret as f32;
                 hand[10 * finger::PROBES + N + i] = s.span.fret_load() as f32;
+                hand[COVER - DETAIL + i] = s.cover.load as f32;
             }
             self.opposition
                 .support(pinch, &mut row[DETAIL..DETAIL + finger::PROBES]);
@@ -354,7 +363,9 @@ impl BoxBank {
                 let normal = velocity[i];
                 let lateral = velocity[N + i];
                 row[22 + i * 10 + 8] = (force[i] * normal + force[N + i] * lateral) as f32;
-                force[i] = 0.;
+                // The moving pin supplies the same quasi-static reaction
+                // on both half kicks. Only the modal part has drifted.
+                force[i] = s.pin_reaction;
                 force[N + i] = 0.;
                 for h in &mut s.span.terms[..s.span.count] {
                     h.motion[0][0] -= DT * h.beta * normal;
@@ -373,18 +384,23 @@ impl BoxBank {
                 .enumerate()
             {
                 let previous = before[i];
+                let position = p[0];
                 p[1] += DT * 0.5 * dot(&force, &r[2..RADIATOR]);
                 pole.advance(p);
                 let [u, v] = *p;
+                // The stored velocity precedes the bridge kicks. Its
+                // mean has a half-kick bias under static load. Integrate
+                // the quadrature term over this actual displacement.
+                let rate = (u - position) * RATE;
                 let output = &r[RADIATOR..];
                 for (a, f) in pa.iter_mut().zip(output[..6].chunks_exact(2)) {
                     // The radiator sees acceleration, including the force
                     // term. A static bridge load cannot radiate pressure.
-                    *a += f[0] * (v - previous) * RATE - f[1] * r[0] * (previous + v) * 0.5;
+                    *a += f[0] * (v - previous) * RATE - f[1] * rate;
                 }
                 cavity += output[6] * u;
                 monopole += output[6] * r[0] * (v - previous) * RATE;
-                flow += output[7] * v;
+                flow += output[7] * rate / r[0];
                 energy += 0.5 * (u * u + v * v);
                 if i < 16 {
                     row[6 + i] = (u / r[0]) as f32;
@@ -501,6 +517,16 @@ mod abi {
                 s.mute();
             }
         });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn box_cover(i: usize, station: f64, height: f64, samples: usize) -> bool {
+        BOX.with_borrow_mut(|b| {
+            b.ready
+                && b.strings
+                    .get_mut(i)
+                    .is_some_and(|s| s.cover.lower(&s.span, station, height, samples))
+        })
     }
 
     #[unsafe(no_mangle)]
