@@ -492,9 +492,16 @@ impl RefinementAction {
 /// from `fs_evidence::uncertainty::ComplianceVerdict`.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RefinementVerdict {
-    Compliant { margin: f64 },
-    NonCompliant { shortfall: f64 },
-    Indeterminate { flipping_unknowns: Vec<Uk>, deficit: f64 },
+    Compliant {
+        margin: f64,
+    },
+    NonCompliant {
+        shortfall: f64,
+    },
+    Indeterminate {
+        flipping_unknowns: Vec<Uk>,
+        deficit: f64,
+    },
 }
 
 impl RefinementVerdict {
@@ -1053,7 +1060,10 @@ mod tests {
                 (st.clone(), 1.0)
             },
         );
-        assert_eq!(called, 0, "must not waste compute on futile numerical refinement");
+        assert_eq!(
+            called, 0,
+            "must not waste compute on futile numerical refinement"
+        );
         assert!(trace.steps.is_empty());
         let cert = trace
             .irreducible_certificate

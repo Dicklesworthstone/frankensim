@@ -165,6 +165,135 @@ impl StageDiff {
     }
 }
 
+const MAX_NEXT_ACTIONS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct EvidenceRegimeSide {
+    colors: Vec<String>,
+    measured_budget_terms: usize,
+    total_budget_terms: usize,
+    unmeasured_budget_terms: Vec<String>,
+    verification: &'static str,
+}
+
+struct EvidenceRegimeDiff {
+    left: EvidenceRegimeSide,
+    right: EvidenceRegimeSide,
+    incomparable: bool,
+}
+
+impl EvidenceRegimeDiff {
+    fn classification(&self) -> &'static str {
+        if self.incomparable {
+            "incomparable"
+        } else if self.left == self.right {
+            "same"
+        } else {
+            "changed"
+        }
+    }
+    fn changed(&self) -> bool {
+        self.classification() != "same"
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+struct SolverPathSide {
+    conduction_schema: Option<String>,
+    flow_schema: Option<String>,
+    solver_stop_reason: Option<String>,
+    mesh_elements: Option<String>,
+    mesh_vertices: Option<String>,
+    transient_schema: Option<String>,
+    radiation_model: Option<String>,
+    adaptive_status: Option<String>,
+    conduction_authority: Option<String>,
+    flow_authority: Option<String>,
+}
+
+struct SolverPathDiff {
+    left: SolverPathSide,
+    right: SolverPathSide,
+    differing_fields: Vec<&'static str>,
+}
+
+impl SolverPathDiff {
+    fn from_sides(left: SolverPathSide, right: SolverPathSide) -> Self {
+        let mut differing_fields = Vec::new();
+        for (name, same) in [
+            ("conduction_schema", left.conduction_schema == right.conduction_schema),
+            ("flow_schema", left.flow_schema == right.flow_schema),
+            ("solver_stop_reason", left.solver_stop_reason == right.solver_stop_reason),
+            ("mesh_elements", left.mesh_elements == right.mesh_elements),
+            ("mesh_vertices", left.mesh_vertices == right.mesh_vertices),
+            ("transient_schema", left.transient_schema == right.transient_schema),
+            ("radiation_model", left.radiation_model == right.radiation_model),
+            ("adaptive_status", left.adaptive_status == right.adaptive_status),
+            ("conduction_authority", left.conduction_authority == right.conduction_authority),
+            ("flow_authority", left.flow_authority == right.flow_authority),
+        ] {
+            if !same {
+                differing_fields.push(name);
+            }
+        }
+        Self {
+            left,
+            right,
+            differing_fields,
+        }
+    }
+    fn classification(&self) -> &'static str {
+        if self.differing_fields.is_empty() {
+            "same"
+        } else {
+            "changed"
+        }
+    }
+    fn changed(&self) -> bool {
+        !self.differing_fields.is_empty()
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+struct WarningsDiff {
+    left_count: usize,
+    right_count: usize,
+    unchanged_count: usize,
+    added: Vec<(String, String)>,
+    removed: Vec<(String, String)>,
+}
+
+impl WarningsDiff {
+    fn from_sets(
+        left: &BTreeSet<(String, String)>,
+        right: &BTreeSet<(String, String)>,
+    ) -> Self {
+        let unchanged_count = left.intersection(right).count();
+        let added = right.difference(left).cloned().collect();
+        let removed = left.difference(right).cloned().collect();
+        Self {
+            left_count: left.len(),
+            right_count: right.len(),
+            unchanged_count,
+            added,
+            removed,
+        }
+    }
+    fn changed(&self) -> bool {
+        !self.added.is_empty() || !self.removed.is_empty()
+    }
+    fn classification(&self) -> &'static str {
+        if self.changed() { "changed" } else { "same" }
+    }
+}
+
+struct NextAction {
+    rank: usize,
+    kind: &'static str,
+    action: String,
+    reason: String,
+}
+
 struct Comparison {
     left_run: String,
     right_run: String,
@@ -178,6 +307,10 @@ struct Comparison {
     pack_set_root_right: String,
     packs: Vec<PackDiff>,
     stages: Vec<StageDiff>,
+    evidence_regime: EvidenceRegimeDiff,
+    solver_path: SolverPathDiff,
+    warnings: WarningsDiff,
+    next_actions: Vec<NextAction>,
 }
 
 impl Comparison {
@@ -192,6 +325,9 @@ impl Comparison {
             || self.packs.iter().any(PackDiff::changed)
             || self.pack_set_root_left != self.pack_set_root_right
             || self.stages.iter().any(StageDiff::changed)
+            || self.evidence_regime.changed()
+            || self.solver_path.changed()
+            || self.warnings.changed()
     }
     fn summary(&self) -> String {
         if !self.changed() {
@@ -596,6 +732,210 @@ fn comparability(left: &JsonValue, right: &JsonValue) -> Result<(), BuildError> 
     Ok(())
 }
 
+fn scalar_opt(receipt: &JsonValue, path: &[&str]) -> Option<String> {
+    match receipt.path(path)? {
+        JsonValue::Str(s) => Some(s.clone()),
+        JsonValue::Number { raw, .. } => Some(raw.clone()),
+        JsonValue::Bool(b) => Some(b.to_string()),
+        JsonValue::Null | JsonValue::Array(_) | JsonValue::Object(_) => None,
+    }
+}
+
+fn solver_path_side(
+    conduction: Option<&JsonValue>,
+    flow: Option<&JsonValue>,
+) -> SolverPathSide {
+    SolverPathSide {
+        conduction_schema: conduction.and_then(|v| scalar_opt(v, &["schema"])),
+        flow_schema: flow.and_then(|v| scalar_opt(v, &["schema"])),
+        solver_stop_reason: conduction
+            .and_then(|v| scalar_opt(v, &["solver", "stop_reason"]).or_else(|| scalar_opt(v, &["stop_reason"]))),
+        mesh_elements: conduction
+            .and_then(|v| scalar_opt(v, &["mesh", "elements"]).or_else(|| scalar_opt(v, &["elements"]))),
+        mesh_vertices: conduction
+            .and_then(|v| scalar_opt(v, &["mesh", "vertices"]).or_else(|| scalar_opt(v, &["vertices"]))),
+        transient_schema: conduction.and_then(|v| scalar_opt(v, &["transient", "schema"])),
+        radiation_model: conduction.and_then(|v| scalar_opt(v, &["radiation", "model"])),
+        adaptive_status: conduction.and_then(|v| scalar_opt(v, &["adaptive", "status"])),
+        conduction_authority: conduction.and_then(|v| scalar_opt(v, &["authority"])),
+        flow_authority: flow.and_then(|v| scalar_opt(v, &["authority"])),
+    }
+}
+
+fn collect_stage_warnings(
+    stage: &str,
+    receipt: &JsonValue,
+    out: &mut BTreeSet<(String, String)>,
+) {
+    if let Some(text) = receipt.str_field("no_claim")
+        && !text.trim().is_empty()
+    {
+        out.insert((stage.to_string(), text.to_string()));
+    }
+    for (sub_label, path) in [
+        ("radiation", &["radiation", "no_claim"][..]),
+        ("transient", &["transient", "no_claim"][..]),
+        ("adaptive", &["adaptive", "no_claim"][..]),
+    ] {
+        if let Some(text) = receipt.path(path).and_then(JsonValue::as_str)
+            && !text.trim().is_empty()
+        {
+            out.insert((format!("{stage}.{sub_label}"), text.to_string()));
+        }
+    }
+}
+
+fn evidence_regime_side(
+    qoi: &[QoiDiff],
+    terms: &[TermDiff],
+    is_left: bool,
+    verification: &'static str,
+) -> EvidenceRegimeSide {
+    let mut colors = BTreeSet::new();
+    for row in qoi {
+        let side = if is_left { &row.left } else { &row.right };
+        if let Some(val) = side {
+            colors.insert(val.color.clone());
+        }
+    }
+    let mut total_budget_terms = 0usize;
+    let mut measured_budget_terms = 0usize;
+    let mut unmeasured_budget_terms = BTreeSet::new();
+    for row in terms {
+        let side = if is_left { &row.left } else { &row.right };
+        if let Some(val) = side {
+            total_budget_terms += 1;
+            if val.state.eq_ignore_ascii_case("no-data") {
+                unmeasured_budget_terms.insert(row.kind.clone());
+            } else {
+                measured_budget_terms += 1;
+            }
+        }
+    }
+    EvidenceRegimeSide {
+        colors: colors.into_iter().collect(),
+        measured_budget_terms,
+        total_budget_terms,
+        unmeasured_budget_terms: unmeasured_budget_terms.into_iter().collect(),
+        verification,
+    }
+}
+
+fn compute_next_actions(
+    same_project: bool,
+    qoi: &[QoiDiff],
+    requirements: &[RequirementDiff],
+    evidence_regime: &EvidenceRegimeDiff,
+    solver_path: &SolverPathDiff,
+    warnings: &WarningsDiff,
+    materials_changed: bool,
+) -> Vec<NextAction> {
+    let mut actions = Vec::new();
+    let mut push = |kind: &'static str, action: String, reason: String| {
+        if actions.len() < MAX_NEXT_ACTIONS {
+            let rank = actions.len() + 1;
+            actions.push(NextAction {
+                rank,
+                kind,
+                action,
+                reason,
+            });
+        }
+    };
+
+    let incomparable: Vec<String> = qoi
+        .iter()
+        .filter(|row| row.classification() == "incomparable")
+        .map(|row| format!("{} ({})", row.name, row.reason.unwrap_or("incomparable")))
+        .collect();
+    if !incomparable.is_empty() {
+        push(
+            "incomparable-qoi",
+            format!(
+                "Reconcile unit/dimension definitions for incomparable QoI rows: {}",
+                incomparable.join(", ")
+            ),
+            "Incompatible dimensions or unavailable unit conversions prevent numeric diffing."
+                .to_string(),
+        );
+    }
+
+    let any_indeterminate = requirements.iter().any(|r| {
+        r.left.as_ref().is_some_and(|v| v.outcome == "indeterminate")
+            || r.right.as_ref().is_some_and(|v| v.outcome == "indeterminate")
+    });
+    let unmeasured: BTreeSet<&str> = evidence_regime
+        .left
+        .unmeasured_budget_terms
+        .iter()
+        .chain(evidence_regime.right.unmeasured_budget_terms.iter())
+        .map(String::as_str)
+        .collect();
+    if any_indeterminate && !unmeasured.is_empty() {
+        let names = unmeasured.into_iter().collect::<Vec<_>>().join(", ");
+        push(
+            "missing-budget-terms",
+            format!("Quantify unmeasured uncertainty terms before treating verdicts as decisive: {names}"),
+            "At least one requirement remains indeterminate while budget terms are NO-DATA; semantic comparison does not select a winner."
+                .to_string(),
+        );
+    }
+
+    for req in requirements.iter().filter(|r| r.verdict_changed()) {
+        if let (Some(l), Some(r)) = (&req.left, &req.right) {
+            push(
+                "verdict-changed",
+                format!(
+                    "Review requirement verdict transition ({} -> {}) alongside evidence colors and margins",
+                    l.outcome, r.outcome
+                ),
+                format!("Requirement `{}` changed compliance verdict between the two runs.", req.id),
+            );
+        }
+    }
+
+    if solver_path.changed() {
+        push(
+            "solver-path-changed",
+            format!(
+                "Verify solver/discretization parity across differing fields: {}",
+                solver_path.differing_fields.join(", ")
+            ),
+            "Conduction or flow-network solver paths differ between the compared runs."
+                .to_string(),
+        );
+    }
+
+    if warnings.changed() {
+        push(
+            "warnings-changed",
+            format!(
+                "Inspect {} added and {} removed stage no-claim/caveat statements",
+                warnings.added.len(),
+                warnings.removed.len()
+            ),
+            "Retained stage caveat or no-claim coverage changed between the two runs.".to_string(),
+        );
+    }
+
+    let any_verdict_flipped = requirements.iter().any(RequirementDiff::verdict_changed);
+    if (materials_changed || !same_project) && !any_verdict_flipped {
+        let scope = match (materials_changed, !same_project) {
+            (true, true) => "project canonical identity and bound material cards",
+            (true, false) => "bound material cards",
+            (false, true) => "project canonical identity",
+            (false, false) => unreachable!(),
+        };
+        push(
+            "inputs-changed",
+            format!("Review {scope} changes; do not rank candidates without decisive declared requirements"),
+            "Inputs changed while requirement compliance verdicts did not flip.".to_string(),
+        );
+    }
+
+    actions
+}
+
 fn build(
     ledger: &Ledger,
     left: &LoadedExport,
@@ -607,15 +947,30 @@ fn build(
     let (_, material_left) = stage_receipt(ledger, left, "material-resolve")?;
     let (_, material_right) = stage_receipt(ledger, right, "material-resolve")?;
     let mut stages = Vec::with_capacity(left.export.stages.len());
+    let mut conduction_left: Option<JsonValue> = None;
+    let mut conduction_right: Option<JsonValue> = None;
+    let mut flow_left: Option<JsonValue> = None;
+    let mut flow_right: Option<JsonValue> = None;
+    let mut warnings_left = BTreeSet::new();
+    let mut warnings_right = BTreeSet::new();
     for (stage, _, hash_left) in &left.export.stages {
         let (_, receipt_left) = stage_receipt(ledger, left, stage)?;
         let (hash_right, receipt_right) = stage_receipt(ledger, right, stage)?;
+        collect_stage_warnings(stage, &receipt_left, &mut warnings_left);
+        collect_stage_warnings(stage, &receipt_right, &mut warnings_right);
         stages.push(StageDiff {
             stage,
             left: hash_left.clone(),
             right: hash_right,
             differing_keys: differing_keys(&receipt_left, &receipt_right),
         });
+        if *stage == "conduction" {
+            conduction_left = Some(receipt_left);
+            conduction_right = Some(receipt_right);
+        } else if *stage == "flow-network" {
+            flow_left = Some(receipt_left);
+            flow_right = Some(receipt_right);
+        }
     }
     if right.export.stages.len() != left.export.stages.len() {
         return Err(BuildError::Shape(format!(
@@ -624,23 +979,53 @@ fn build(
             right.export.stages.len()
         )));
     }
+    let qoi = diff_qoi(&qoi_left, &qoi_right)?;
+    let requirements = diff_requirements(&qoi_left, &qoi_right)?;
+    let terms = diff_terms(&qoi_left, &qoi_right)?;
+    let pack_set_root_left =
+        required_str(&material_left, "pack_set_root", "left material receipt")?;
+    let pack_set_root_right =
+        required_str(&material_right, "pack_set_root", "right material receipt")?;
+    let packs = diff_packs(&material_left, &material_right)?;
+    let same_project = left.export.project_hash == right.export.project_hash;
+    let materials_changed =
+        pack_set_root_left != pack_set_root_right || packs.iter().any(PackDiff::changed);
+    let evidence_regime = EvidenceRegimeDiff {
+        left: evidence_regime_side(&qoi, &terms, true, left.export.verification),
+        right: evidence_regime_side(&qoi, &terms, false, right.export.verification),
+        incomparable: qoi.iter().any(|row| row.classification() == "incomparable"),
+    };
+    let solver_path = SolverPathDiff::from_sides(
+        solver_path_side(conduction_left.as_ref(), flow_left.as_ref()),
+        solver_path_side(conduction_right.as_ref(), flow_right.as_ref()),
+    );
+    let warnings = WarningsDiff::from_sets(&warnings_left, &warnings_right);
+    let next_actions = compute_next_actions(
+        same_project,
+        &qoi,
+        &requirements,
+        &evidence_regime,
+        &solver_path,
+        &warnings,
+        materials_changed,
+    );
     Ok(Comparison {
         left_run: left.export.run.clone(),
         right_run: right.export.run.clone(),
         project_hash_left: left.export.project_hash.clone(),
         project_hash_right: right.export.project_hash.clone(),
         verification: left.export.verification,
-        qoi: diff_qoi(&qoi_left, &qoi_right)?,
-        requirements: diff_requirements(&qoi_left, &qoi_right)?,
-        terms: diff_terms(&qoi_left, &qoi_right)?,
-        pack_set_root_left: required_str(&material_left, "pack_set_root", "left material receipt")?,
-        pack_set_root_right: required_str(
-            &material_right,
-            "pack_set_root",
-            "right material receipt",
-        )?,
-        packs: diff_packs(&material_left, &material_right)?,
+        qoi,
+        requirements,
+        terms,
+        pack_set_root_left,
+        pack_set_root_right,
+        packs,
         stages,
+        evidence_regime,
+        solver_path,
+        warnings,
+        next_actions,
     })
 }
 
@@ -821,6 +1206,113 @@ fn render_json(comparison: &Comparison, subject: &str) -> String {
         }
         out.push_str("]}");
     }
+    out.push_str("],\"evidence_regime\":{");
+    let push_str_array = |out: &mut String, items: &[String]| {
+        out.push('[');
+        for (i, item) in items.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            push_json_string(out, item);
+        }
+        out.push(']');
+    };
+    let push_regime_side = |out: &mut String, side: &EvidenceRegimeSide| {
+        out.push_str("{\"colors\":");
+        push_str_array(out, &side.colors);
+        let _ = write!(
+            out,
+            ",\"measured_budget_terms\":{},\"total_budget_terms\":{},\"unmeasured_budget_terms\":",
+            side.measured_budget_terms, side.total_budget_terms
+        );
+        push_str_array(out, &side.unmeasured_budget_terms);
+        out.push_str(",\"verification\":");
+        push_json_string(out, side.verification);
+        out.push('}');
+    };
+    out.push_str("\"left\":");
+    push_regime_side(&mut out, &comparison.evidence_regime.left);
+    out.push_str(",\"right\":");
+    push_regime_side(&mut out, &comparison.evidence_regime.right);
+    let _ = write!(
+        out,
+        ",\"classification\":\"{}\",\"changed\":{}}},\"solver_path\":{{",
+        comparison.evidence_regime.classification(),
+        comparison.evidence_regime.changed()
+    );
+    let push_solver_side = |out: &mut String, side: &SolverPathSide| {
+        out.push('{');
+        let fields = [
+            ("conduction_schema", side.conduction_schema.as_deref()),
+            ("flow_schema", side.flow_schema.as_deref()),
+            ("solver_stop_reason", side.solver_stop_reason.as_deref()),
+            ("mesh_elements", side.mesh_elements.as_deref()),
+            ("mesh_vertices", side.mesh_vertices.as_deref()),
+            ("transient_schema", side.transient_schema.as_deref()),
+            ("radiation_model", side.radiation_model.as_deref()),
+            ("adaptive_status", side.adaptive_status.as_deref()),
+            ("conduction_authority", side.conduction_authority.as_deref()),
+            ("flow_authority", side.flow_authority.as_deref()),
+        ];
+        for (i, (key, val)) in fields.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            let _ = write!(out, "\"{key}\":");
+            push_opt(out, *val);
+        }
+        out.push('}');
+    };
+    out.push_str("\"left\":");
+    push_solver_side(&mut out, &comparison.solver_path.left);
+    out.push_str(",\"right\":");
+    push_solver_side(&mut out, &comparison.solver_path.right);
+    out.push_str(",\"differing_fields\":[");
+    for (i, field) in comparison.solver_path.differing_fields.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        push_json_string(&mut out, field);
+    }
+    let _ = write!(
+        out,
+        "],\"classification\":\"{}\",\"changed\":{}}},\"warnings_and_no_claims\":{{\"left_count\":{},\"right_count\":{},\"unchanged_count\":{},\"classification\":\"{}\",\"changed\":{},\"added\":[",
+        comparison.solver_path.classification(),
+        comparison.solver_path.changed(),
+        comparison.warnings.left_count,
+        comparison.warnings.right_count,
+        comparison.warnings.unchanged_count,
+        comparison.warnings.classification(),
+        comparison.warnings.changed()
+    );
+    let push_warning_pairs = |out: &mut String, pairs: &[(String, String)]| {
+        for (i, (stage, statement)) in pairs.iter().enumerate() {
+            if i > 0 {
+                out.push(',');
+            }
+            out.push_str("{\"stage\":");
+            push_json_string(out, stage);
+            out.push_str(",\"statement\":");
+            push_json_string(out, statement);
+            out.push('}');
+        }
+    };
+    push_warning_pairs(&mut out, &comparison.warnings.added);
+    out.push_str("],\"removed\":[");
+    push_warning_pairs(&mut out, &comparison.warnings.removed);
+    out.push_str("]},\"next_actions\":[");
+    for (i, action) in comparison.next_actions.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        let _ = write!(out, "{{\"rank\":{},\"kind\":", action.rank);
+        push_json_string(&mut out, action.kind);
+        out.push_str(",\"action\":");
+        push_json_string(&mut out, &action.action);
+        out.push_str(",\"reason\":");
+        push_json_string(&mut out, &action.reason);
+        out.push('}');
+    }
     out.push_str("],\"authority\":\"projection-of-retained-receipts\",\"verification\":");
     push_json_string(&mut out, comparison.verification);
     out.push_str(",\"no_claim\":");
@@ -920,6 +1412,47 @@ fn render_text(c: &Comparison, subject: &str) -> String {
     }
     let _ = writeln!(
         out,
+        "evidence_regime={} measured_terms={}/{}->{}/{} changed={}",
+        c.evidence_regime.classification(),
+        c.evidence_regime.left.measured_budget_terms,
+        c.evidence_regime.left.total_budget_terms,
+        c.evidence_regime.right.measured_budget_terms,
+        c.evidence_regime.right.total_budget_terms,
+        c.evidence_regime.changed()
+    );
+    let _ = writeln!(
+        out,
+        "solver_path={} differing_fields={} changed={}",
+        c.solver_path.classification(),
+        if c.solver_path.differing_fields.is_empty() {
+            "none".to_string()
+        } else {
+            c.solver_path.differing_fields.join(",")
+        },
+        c.solver_path.changed()
+    );
+    let _ = writeln!(
+        out,
+        "warnings_and_no_claims={} left={} right={} added={} removed={} changed={}",
+        c.warnings.classification(),
+        c.warnings.left_count,
+        c.warnings.right_count,
+        c.warnings.added.len(),
+        c.warnings.removed.len(),
+        c.warnings.changed()
+    );
+    for action in &c.next_actions {
+        let _ = writeln!(
+            out,
+            "next_action.{}={} action={} reason={}",
+            action.rank,
+            action.kind,
+            escape_text(&action.action),
+            escape_text(&action.reason)
+        );
+    }
+    let _ = writeln!(
+        out,
         "authority=projection-of-retained-receipts\nverification={}\nno_claim={}",
         c.verification,
         escape_text(NO_CLAIM)
@@ -996,6 +1529,23 @@ mod tests {
         )
     }
     fn comparison(qoi: Vec<QoiDiff>) -> Comparison {
+        let evidence_regime = EvidenceRegimeDiff {
+            left: evidence_regime_side(&qoi, &[], true, "sealed-evidence"),
+            right: evidence_regime_side(&qoi, &[], false, "sealed-evidence"),
+            incomparable: qoi.iter().any(|row| row.classification() == "incomparable"),
+        };
+        let solver_path =
+            SolverPathDiff::from_sides(SolverPathSide::default(), SolverPathSide::default());
+        let warnings = WarningsDiff::default();
+        let next_actions = compute_next_actions(
+            true,
+            &qoi,
+            &[],
+            &evidence_regime,
+            &solver_path,
+            &warnings,
+            false,
+        );
         Comparison {
             left_run: "a".into(),
             right_run: "b".into(),
@@ -1009,6 +1559,10 @@ mod tests {
             pack_set_root_right: "m".into(),
             packs: vec![],
             stages: vec![],
+            evidence_regime,
+            solver_path,
+            warnings,
+            next_actions,
         }
     }
 
@@ -1195,5 +1749,129 @@ mod tests {
         assert!(!stage.changed());
         stage.differing_keys.push("value".into());
         assert!(stage.changed());
+    }
+
+    #[test]
+    fn semantic_evidence_regime_solver_path_warnings_and_ranked_next_actions() {
+        let qoi = diff_qoi(
+            &receipt(&qoi("bad", "1", "K")),
+            &receipt(&qoi("bad", "2", "Pa")),
+        )
+        .unwrap();
+        let terms = vec![TermDiff {
+            kind: "model-form".into(),
+            left: Some(TermValue {
+                state: "no-data".into(),
+                half_width: None,
+            }),
+            right: Some(TermValue {
+                state: "interval".into(),
+                half_width: Some("0.5".into()),
+            }),
+        }];
+        let reqs = vec![RequirementDiff {
+            id: "r1".into(),
+            left: Some(RequirementValue {
+                outcome: "indeterminate".into(),
+                nominal_margin: "5.0".into(),
+                effective_limit: "350.0".into(),
+            }),
+            right: Some(RequirementValue {
+                outcome: "pass".into(),
+                nominal_margin: "4.5".into(),
+                effective_limit: "350.0".into(),
+            }),
+        }];
+        let evidence_regime = EvidenceRegimeDiff {
+            left: evidence_regime_side(&qoi, &terms, true, "sealed-evidence"),
+            right: evidence_regime_side(&qoi, &terms, false, "sealed-evidence"),
+            incomparable: true,
+        };
+        assert_eq!(evidence_regime.classification(), "incomparable");
+        assert_eq!(evidence_regime.left.measured_budget_terms, 0);
+        assert_eq!(evidence_regime.right.measured_budget_terms, 1);
+
+        let left_cond = JsonValue::parse(
+            "{\"schema\":\"cond-v1\",\"solver\":{\"stop_reason\":\"converged\"},\"mesh\":{\"elements\":100,\"vertices\":60},\"authority\":\"estimated\",\"no_claim\":\"left caveat\"}",
+        )
+        .unwrap();
+        let right_cond = JsonValue::parse(
+            "{\"schema\":\"cond-v1\",\"solver\":{\"stop_reason\":\"converged\"},\"mesh\":{\"elements\":400,\"vertices\":210},\"radiation\":{\"model\":\"gray\",\"no_claim\":\"rad caveat\"},\"authority\":\"estimated\",\"no_claim\":\"left caveat\"}",
+        )
+        .unwrap();
+        let solver_path = SolverPathDiff::from_sides(
+            solver_path_side(Some(&left_cond), None),
+            solver_path_side(Some(&right_cond), None),
+        );
+        assert!(solver_path.changed());
+        assert_eq!(
+            solver_path.differing_fields,
+            vec!["mesh_elements", "mesh_vertices", "radiation_model"]
+        );
+
+        let mut wl = BTreeSet::new();
+        let mut wr = BTreeSet::new();
+        collect_stage_warnings("conduction", &left_cond, &mut wl);
+        collect_stage_warnings("conduction", &right_cond, &mut wr);
+        let warnings = WarningsDiff::from_sets(&wl, &wr);
+        assert_eq!(warnings.unchanged_count, 1);
+        assert_eq!(
+            warnings.added,
+            vec![("conduction.radiation".to_string(), "rad caveat".to_string())]
+        );
+        assert!(warnings.removed.is_empty());
+
+        let actions = compute_next_actions(
+            false,
+            &qoi,
+            &reqs,
+            &evidence_regime,
+            &solver_path,
+            &warnings,
+            true,
+        );
+        let kinds: Vec<&str> = actions.iter().map(|a| a.kind).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                "incomparable-qoi",
+                "missing-budget-terms",
+                "verdict-changed",
+                "solver-path-changed",
+                "warnings-changed",
+            ]
+        );
+        assert_eq!(actions[0].rank, 1);
+        assert_eq!(actions[4].rank, 5);
+
+        let comp = Comparison {
+            left_run: "a".into(),
+            right_run: "b".into(),
+            project_hash_left: "p1".into(),
+            project_hash_right: "p2".into(),
+            verification: "sealed-evidence",
+            qoi,
+            requirements: reqs,
+            terms,
+            pack_set_root_left: "m1".into(),
+            pack_set_root_right: "m2".into(),
+            packs: vec![],
+            stages: vec![],
+            evidence_regime,
+            solver_path,
+            warnings,
+            next_actions: actions,
+        };
+        let json = render_json(&comp, "a..b");
+        assert!(JsonValue::parse(&json).is_ok(), "{json}");
+        assert!(json.contains("\"evidence_regime\":{"));
+        assert!(json.contains("\"solver_path\":{"));
+        assert!(json.contains("\"warnings_and_no_claims\":{"));
+        assert!(json.contains("\"next_actions\":["));
+
+        let text = render_text(&comp, "a..b");
+        assert!(text.contains("evidence_regime=incomparable"));
+        assert!(text.contains("solver_path=changed"));
+        assert!(text.contains("next_action.1=incomparable-qoi"));
     }
 }

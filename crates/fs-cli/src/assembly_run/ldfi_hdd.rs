@@ -286,7 +286,12 @@ pub enum FsimHddPayload {
 /// well-formed `.fsim` candidate programs.
 #[must_use]
 pub fn fsim_node_to_hdd(node: &Node) -> HddNode<FsimHddPayload> {
-    fn convert(node: &Node, is_root: bool, is_head_atom: bool, next_id: &mut u64) -> HddNode<FsimHddPayload> {
+    fn convert(
+        node: &Node,
+        is_root: bool,
+        is_head_atom: bool,
+        next_id: &mut u64,
+    ) -> HddNode<FsimHddPayload> {
         let id = *next_id;
         *next_id += 1;
         match &node.kind {
@@ -522,8 +527,12 @@ mod tests {
         let op = ledger
             .begin_op(Some(b"ldfi-g4"), "{\"op\":\"assembly-run\"}", &exp, 100)
             .expect("begin op");
-        ledger.link(op, &mat_in.hash, EdgeRole::In).expect("link in1");
-        ledger.link(op, &if_in.hash, EdgeRole::In).expect("link in2");
+        ledger
+            .link(op, &mat_in.hash, EdgeRole::In)
+            .expect("link in1");
+        ledger
+            .link(op, &if_in.hash, EdgeRole::In)
+            .expect("link in2");
         ledger
             .link(op, &out_art.hash, EdgeRole::Out)
             .expect("link out");
@@ -722,7 +731,10 @@ mod tests {
             report.final_parts,
             report.minimized_source
         );
-        assert_eq!(report.final_parts, 2, "1-minimal counterexample has exact 2 parts");
+        assert_eq!(
+            report.final_parts, 2,
+            "1-minimal counterexample has exact 2 parts"
+        );
         assert!(report.receipt.confirmed_one_minimal);
         assert!(report.receipt.reduction_ratio >= 0.70);
         assert_eq!(

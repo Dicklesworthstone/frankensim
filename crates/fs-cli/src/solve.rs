@@ -396,12 +396,12 @@ const CONDUCTION_SOLUTION_SCHEMA: &str = "frankensim.cli.solve-conduction-soluti
 const QOI_RECEIPT_SCHEMA: &str = "frankensim.cli.solve-qoi-candidate.v2";
 
 mod adaptive_balance;
-mod mean_bound;
-mod nominal_adjoint;
 mod algebraic;
 mod conjugate;
 mod contact;
+mod mean_bound;
 mod natural;
+mod nominal_adjoint;
 mod radiation;
 mod report_stage;
 mod transient;
@@ -1763,9 +1763,12 @@ fn adaptive_probe(
         source: &data.source,
     };
     let (dual, coupled_adjoint) = if let Some(contact) = &data.temperature_contact {
-        if data.interfaces.is_some() || data.natural_goal.is_some()
-            || !data.air_paths.is_empty() || data.radiating_boundary.is_some()
-            || !data.radiation_patches.is_empty() || data.enclosure.is_some()
+        if data.interfaces.is_some()
+            || data.natural_goal.is_some()
+            || !data.air_paths.is_empty()
+            || data.radiating_boundary.is_some()
+            || !data.radiation_patches.is_empty()
+            || data.enclosure.is_some()
             || data.open_enclosure.is_some()
         {
             return Err(conduction_error(
@@ -1774,8 +1777,17 @@ fn adaptive_probe(
                 "use prescribed temperature, flux or Robin boundaries, or base/uniform-ladder fidelity for coupled boundary laws",
             ));
         }
-        (contact.compare_goal(cx, problem, &fine.solution.temperature, approximate,
-            data.linear, &weights)?, None)
+        (
+            contact.compare_goal(
+                cx,
+                problem,
+                &fine.solution.temperature,
+                approximate,
+                data.linear,
+                &weights,
+            )?,
+            None,
+        )
     } else if let Some(natural) = &data.natural_goal {
         if !data.air_paths.is_empty() || data.radiating_boundary.is_some() {
             return Err(conduction_error(
@@ -1784,34 +1796,69 @@ fn adaptive_probe(
                 "use base or ladder fidelity for combined laws",
             ));
         }
-        (natural.compare(cx, problem, data.interfaces.as_ref(), data.linear,
-            &fine.solution.temperature, approximate, &weights)?, None)
+        (
+            natural.compare(
+                cx,
+                problem,
+                data.interfaces.as_ref(),
+                data.linear,
+                &fine.solution.temperature,
+                approximate,
+                &weights,
+            )?,
+            None,
+        )
     } else if data.air_paths.is_empty() {
-        (fs_conduction::adjoint::compare_discrete_goal(
-            cx, problem, data.interfaces.as_ref(), data.linear,
-            &fine.solution.temperature, approximate, &weights,
-        ).map_err(refusal)?, None)
+        (
+            fs_conduction::adjoint::compare_discrete_goal(
+                cx,
+                problem,
+                data.interfaces.as_ref(),
+                data.linear,
+                &fine.solution.temperature,
+                approximate,
+                &weights,
+            )
+            .map_err(refusal)?,
+            None,
+        )
     } else {
         use fs_airflow::conjugate::goal::CoupledGoalError;
         let result = fs_airflow::conjugate::goal::compare_discrete_goal(
-            cx, problem, data.interfaces.as_ref(), &data.air_paths,
+            cx,
+            problem,
+            data.interfaces.as_ref(),
+            &data.air_paths,
             conjugate::goal_config(data.linear),
-            &fine.solution.temperature, approximate, &weights,
-        ).map_err(|error| conduction_error(
-            if matches!(error, CoupledGoalError::Interrupted
-                | CoupledGoalError::Solid(fs_conduction::ConductionError::Cancelled { .. })
-                | CoupledGoalError::Air(fs_airflow::AirflowError::Cancelled { .. })) {
-                "cli-solve-cancelled"
-            } else { "cli-solve-conduction-adaptive-coupled-adjoint" },
-            format!("enriched coupled-goal adjoint refused: {error}"),
-            "inspect the material tangent, branch balance, and coupled residual tolerance",
-        ))?;
-        (result.goal, Some(CoupledAdjointProbe {
-            branch_count: data.air_paths.len(),
-            iterations: result.interface_iterations,
-            residual: result.interface_residual,
-            tolerance: result.interface_tolerance,
-        }))
+            &fine.solution.temperature,
+            approximate,
+            &weights,
+        )
+        .map_err(|error| {
+            conduction_error(
+                if matches!(
+                    error,
+                    CoupledGoalError::Interrupted
+                        | CoupledGoalError::Solid(fs_conduction::ConductionError::Cancelled { .. })
+                        | CoupledGoalError::Air(fs_airflow::AirflowError::Cancelled { .. })
+                ) {
+                    "cli-solve-cancelled"
+                } else {
+                    "cli-solve-conduction-adaptive-coupled-adjoint"
+                },
+                format!("enriched coupled-goal adjoint refused: {error}"),
+                "inspect the material tangent, branch balance, and coupled residual tolerance",
+            )
+        })?;
+        (
+            result.goal,
+            Some(CoupledAdjointProbe {
+                branch_count: data.air_paths.len(),
+                iterations: result.interface_iterations,
+                residual: result.interface_residual,
+                tolerance: result.interface_tolerance,
+            }),
+        )
     };
     let coarse_max = ladder_functional(
         &coarse.labels,
@@ -1922,7 +1969,15 @@ fn adaptive_study(
     work: EvidenceWork<'_>,
     deadline: Option<(std::time::Instant, f64)>,
     solve_rung: impl Fn(&fs_mesh::LabeledTetComplex) -> Result<RungSolved, SolveRefusal>,
-) -> Result<(fs_mesh::LabeledTetComplex, RungSolved, String, Option<LadderDiscretization>), SolveRefusal> {
+) -> Result<
+    (
+        fs_mesh::LabeledTetComplex,
+        RungSolved,
+        String,
+        Option<LadderDiscretization>,
+    ),
+    SolveRefusal,
+> {
     let mut solves = 1usize;
     // Largest |estimated| or |measured| enrichment change of the PUBLISHED
     // mesh, recorded only when the loop stops on its own tolerance test.
@@ -1965,7 +2020,8 @@ fn adaptive_study(
         // declared reference (inlet, fluid, Dirichlet or radiative bath): a
         // 1% tolerance on absolute kelvin is ~3 K near room temperature,
         // coarser than the whole rise of a lightly loaded part.
-        let tolerance_k = accuracy_rel * reference_k.map_or(coarse_max.abs(), |reference| (coarse_max - reference).abs());
+        let tolerance_k = accuracy_rel
+            * reference_k.map_or(coarse_max.abs(), |reference| (coarse_max - reference).abs());
         tolerance = Some(number(tolerance_k)?);
         if solves >= ADAPTIVE_MAX_SOLVES {
             stop = "solve-count-limit";
@@ -1992,20 +2048,28 @@ fn adaptive_study(
         solves += 1;
         peak_tets = peak_tets.max(enriched.tets().len());
         let balanced = adaptive_balance::probe_pair(
-            cx, &complex, &split, &mut solved, &mut fine, region,
-            memory_bytes, work, deadline,
+            cx,
+            &complex,
+            &split,
+            &mut solved,
+            &mut fine,
+            region,
+            memory_bytes,
+            work,
+            deadline,
         )?;
         drop(split);
         let probe = balanced.probe;
         // Corrections may move the hottest node and change the physical rise.
         // Publish and stop using the same current field as the new comparison.
         let coarse_max = ladder_functional(
-            &solved.labels, &solved.mesh.complex().tets,
-            &solved.solution.temperature, Some(region),
+            &solved.labels,
+            &solved.mesh.complex().tets,
+            &solved.solution.temperature,
+            Some(region),
         );
-        let tolerance_k = accuracy_rel * reference_k.map_or(
-            coarse_max.abs(), |reference| (coarse_max - reference).abs(),
-        );
+        let tolerance_k = accuracy_rel
+            * reference_k.map_or(coarse_max.abs(), |reference| (coarse_max - reference).abs());
         tolerance = Some(number(tolerance_k)?);
         let marks = adaptive_marks(&probe.scores);
         achieved = Some(number(probe.estimated_change_k)?);
@@ -2015,9 +2079,15 @@ fn adaptive_study(
                  \"interface_iterations\":{},\"interface_iteration_limit\":32,\
                  \"interface_residual\":{},\"interface_tolerance\":{},\
                  \"reference_tolerance_k\":{}}}",
-                dual.branch_count, dual.iterations, number(dual.residual)?, number(dual.tolerance)?,
-                number(conjugate::goal_config(fs_conduction::LinearConfig::default())
-                    .primal.temperature_tolerance_k)?,
+                dual.branch_count,
+                dual.iterations,
+                number(dual.residual)?,
+                number(dual.tolerance)?,
+                number(
+                    conjugate::goal_config(fs_conduction::LinearConfig::default())
+                        .primal
+                        .temperature_tolerance_k
+                )?,
             ),
             None => "null".to_string(),
         };
@@ -2065,7 +2135,12 @@ fn adaptive_study(
             break;
         }
         if probe.estimated_change_k <= tolerance_k && probe.measured_change_k.abs() <= tolerance_k {
-            resolved_change_k = Some(probe.estimated_change_k.abs().max(probe.measured_change_k.abs()));
+            resolved_change_k = Some(
+                probe
+                    .estimated_change_k
+                    .abs()
+                    .max(probe.measured_change_k.abs()),
+            );
             status = "observed-tolerance-met";
             stop = "enriched-maximum-comparison";
             break;
@@ -2154,8 +2229,15 @@ fn adaptive_study(
         max_tets,
         uniform_quality_fallbacks,
         number(accuracy_rel)?,
-        json_string(if reference_k.is_some() { "temperature-rise-above-coolest-declared-reference" } else { "absolute-maximum" }),
-        match reference_k { Some(value) => number(value)?, None => "null".to_string() },
+        json_string(if reference_k.is_some() {
+            "temperature-rise-above-coolest-declared-reference"
+        } else {
+            "absolute-maximum"
+        }),
+        match reference_k {
+            Some(value) => number(value)?,
+            None => "null".to_string(),
+        },
         tolerance.as_deref().unwrap_or("null"),
         achieved.as_deref().unwrap_or("null"),
         history.join(","),
@@ -2184,16 +2266,34 @@ fn coolest_declared_temperature(setup: &ConductionSetup) -> Option<f64> {
         .boundaries
         .iter()
         .filter_map(|boundary| match &boundary.condition {
-            ThermalBoundaryCondition::Convection { reference_temperature, .. } => Some(reference_temperature.value),
-            ThermalBoundaryCondition::AirflowConvection { inlet_temperature, .. } => Some(inlet_temperature.value),
+            ThermalBoundaryCondition::Convection {
+                reference_temperature,
+                ..
+            } => Some(reference_temperature.value),
+            ThermalBoundaryCondition::AirflowConvection {
+                inlet_temperature, ..
+            } => Some(inlet_temperature.value),
             ThermalBoundaryCondition::FixedTemperature { temperature } => Some(temperature.value),
-            ThermalBoundaryCondition::NaturalConvection { ambient_temperature, .. } => Some(ambient_temperature.value),
+            ThermalBoundaryCondition::NaturalConvection {
+                ambient_temperature,
+                ..
+            } => Some(ambient_temperature.value),
             _ => None,
         })
-        .chain(setup.radiation.iter().flat_map(|radiation| radiation.surfaces.iter())
-            .map(|surface| surface.reservoir_temperature.value))
-        .chain(setup.enclosure_radiation.iter().filter_map(|enclosure| enclosure.ambient_temperature)
-            .map(|bath| bath.value))
+        .chain(
+            setup
+                .radiation
+                .iter()
+                .flat_map(|radiation| radiation.surfaces.iter())
+                .map(|surface| surface.reservoir_temperature.value),
+        )
+        .chain(
+            setup
+                .enclosure_radiation
+                .iter()
+                .filter_map(|enclosure| enclosure.ambient_temperature)
+                .map(|bath| bath.value),
+        )
         .filter(|value| value.is_finite())
         .reduce(f64::min)
 }
@@ -2971,52 +3071,56 @@ impl StagePipeline for ThermalSolvePipeline<'_> {
         context: &mut Self::Context,
     ) -> Result<StageExecution<Self::StageCommit>, SolveRefusal> {
         match stage {
-            SolveStage::ImportVerify => self.stage_import_verify(session, context).map(|receipt| {
-                StageExecution {
-                    receipt_json: receipt,
-                    side_artifacts: Vec::new(),
-                    on_commit: ThermalStageCommit::default(),
-                }
-            }),
+            SolveStage::ImportVerify => {
+                self.stage_import_verify(session, context)
+                    .map(|receipt| StageExecution {
+                        receipt_json: receipt,
+                        side_artifacts: Vec::new(),
+                        on_commit: ThermalStageCommit::default(),
+                    })
+            }
             SolveStage::Assign => self.stage_assign(context).map(|receipt| StageExecution {
                 receipt_json: receipt,
                 side_artifacts: Vec::new(),
                 on_commit: ThermalStageCommit::default(),
             }),
             SolveStage::MaterialResolve => {
-                self.stage_material_resolve().map(|(receipt, side_artifacts)| {
-                    StageExecution {
+                self.stage_material_resolve()
+                    .map(|(receipt, side_artifacts)| StageExecution {
                         receipt_json: receipt,
                         side_artifacts,
                         on_commit: ThermalStageCommit::default(),
-                    }
-                })
+                    })
             }
             SolveStage::FlowNetwork => {
-                self.stage_flow_network(context).map(|receipt| StageExecution {
-                    receipt_json: receipt,
-                    side_artifacts: Vec::new(),
-                    on_commit: ThermalStageCommit::default(),
-                })
+                self.stage_flow_network(context)
+                    .map(|receipt| StageExecution {
+                        receipt_json: receipt,
+                        side_artifacts: Vec::new(),
+                        on_commit: ThermalStageCommit::default(),
+                    })
             }
             SolveStage::Conduction => {
-                self.stage_conduction(context, state).map(|product| StageExecution {
-                    receipt_json: product.receipt,
-                    side_artifacts: product.artifacts,
-                    on_commit: ThermalStageCommit {
-                        qoi_inputs: Some(product.qoi_inputs),
-                        qoi_progress: None,
-                    },
-                })
+                self.stage_conduction(context, state)
+                    .map(|product| StageExecution {
+                        receipt_json: product.receipt,
+                        side_artifacts: product.artifacts,
+                        on_commit: ThermalStageCommit {
+                            qoi_inputs: Some(product.qoi_inputs),
+                            qoi_progress: None,
+                        },
+                    })
             }
-            SolveStage::Qoi => self.stage_qoi(context, state).map(|product| StageExecution {
-                receipt_json: product.receipt,
-                side_artifacts: Vec::new(),
-                on_commit: ThermalStageCommit {
-                    qoi_inputs: None,
-                    qoi_progress: Some(product.progress),
-                },
-            }),
+            SolveStage::Qoi => self
+                .stage_qoi(context, state)
+                .map(|product| StageExecution {
+                    receipt_json: product.receipt,
+                    side_artifacts: Vec::new(),
+                    on_commit: ThermalStageCommit {
+                        qoi_inputs: None,
+                        qoi_progress: Some(product.progress),
+                    },
+                }),
             SolveStage::Report => self.stage_report(state).map(|product| StageExecution {
                 receipt_json: product.receipt,
                 side_artifacts: product.artifacts,
@@ -3068,11 +3172,9 @@ impl StagePipeline for ThermalSolvePipeline<'_> {
         // all: the recovered set is re-attested against the run
         // identity, which binds its canonical root.
         for pack in self.cards.iter() {
-            let retained = self.ledger.put_artifact(
-                pack.kind().artifact_kind(),
-                pack.bytes(),
-                None,
-            )?;
+            let retained =
+                self.ledger
+                    .put_artifact(pack.kind().artifact_kind(), pack.bytes(), None)?;
             self.ledger.link(op, &retained.hash, EdgeRole::In)?;
         }
         Ok(())
@@ -3106,15 +3208,14 @@ impl StagePipeline for ThermalSolvePipeline<'_> {
                     })?;
                 self.ledger.link(op, &completed.receipt, EdgeRole::In)?;
             }
-            let qoi_inputs =
-                context
-                    .qoi_inputs
-                    .as_ref()
-                    .ok_or_else(|| LedgerError::Invalid {
-                        field: "solve_qoi_inputs".to_string(),
-                        problem: "QoI publication has no attested conduction solution input"
-                            .to_string(),
-                    })?;
+            let qoi_inputs = context
+                .qoi_inputs
+                .as_ref()
+                .ok_or_else(|| LedgerError::Invalid {
+                    field: "solve_qoi_inputs".to_string(),
+                    problem: "QoI publication has no attested conduction solution input"
+                        .to_string(),
+                })?;
             self.ledger
                 .link(op, &qoi_inputs.solution_artifact, EdgeRole::In)?;
         }
@@ -3140,12 +3241,10 @@ impl StagePipeline for ThermalSolvePipeline<'_> {
             }
         }
         if stage == SolveStage::ImportVerify {
-            let import_summary =
-                context.import_summary.ok_or_else(|| LedgerError::Invalid {
-                    field: "solve_import_summary".to_string(),
-                    problem: "import verification did not retain its exact summary input"
-                        .to_string(),
-                })?;
+            let import_summary = context.import_summary.ok_or_else(|| LedgerError::Invalid {
+                field: "solve_import_summary".to_string(),
+                problem: "import verification did not retain its exact summary input".to_string(),
+            })?;
             self.ledger.link(op, &import_summary, EdgeRole::In)?;
             for entry in &context.verified_imports {
                 self.ledger.link(op, &entry.promoted_mesh, EdgeRole::In)?;
@@ -3337,7 +3436,6 @@ impl ThermalSolvePipeline<'_> {
             self.work,
         )
     }
-
 }
 
 fn solve_stage_ir(stage: SolveStage, run: SolveRunId, project_hash: ContentHash) -> String {
@@ -3800,10 +3898,12 @@ fn flow_network_receipt(
     // absence as its receipt and hands conduction no operating point. Any
     // partial air declaration still refuses below; the stage never infers.
     let airflow_law = cooling.conduction.as_ref().is_some_and(|setup| {
-        setup
-            .boundaries
-            .iter()
-            .any(|row| matches!(row.condition, ThermalBoundaryCondition::AirflowConvection { .. }))
+        setup.boundaries.iter().any(|row| {
+            matches!(
+                row.condition,
+                ThermalBoundaryCondition::AirflowConvection { .. }
+            )
+        })
     });
     if cooling.fans.is_empty()
         && cooling.vents.is_empty()
@@ -4570,7 +4670,9 @@ fn qoi_receipt(
                 let (method, factor) = match ladder.status {
                     "observed-order" => ("richardson-gci", LADDER_SAFETY_FACTOR),
                     "transient-space-time" => ("spatial-gci-plus-temporal-order-one", 1.0),
-                    "adaptive-enrichment" => ("adaptive-enrichment-order-one", ADAPTIVE_ORDER_ONE_FACTOR),
+                    "adaptive-enrichment" => {
+                        ("adaptive-enrichment-order-one", ADAPTIVE_ORDER_ONE_FACTOR)
+                    }
                     "converged-exactly" => ("bitwise-agreement", 0.0),
                     _ => ("eca-hoekstra-data-range", LADDER_DATA_RANGE_FACTOR),
                 };
@@ -4670,15 +4772,19 @@ fn qoi_receipt(
         .witness
         .primary_vertex
         .expect("junction maximum has a witness");
-    let radiation_sensitivity = inputs.radiation_sensitivity.as_ref()
-        .map(radiation::RadiationSensitivity::json).transpose()?.unwrap_or_else(|| "null".to_string());
+    let radiation_sensitivity = inputs
+        .radiation_sensitivity
+        .as_ref()
+        .map(radiation::RadiationSensitivity::json)
+        .transpose()?
+        .unwrap_or_else(|| "null".to_string());
     // The receipt states the composition's actual outcome and budget total;
     // both were once hard-coded, which became false as soon as every term was
     // measured.
     let budget_total = match row.uncertainty.total() {
-        BudgetTotal::Bounded { conservative_half_width } => {
-            kelvin("budget conservative half-width", conservative_half_width)?
-        }
+        BudgetTotal::Bounded {
+            conservative_half_width,
+        } => kelvin("budget conservative half-width", conservative_half_width)?,
         _ => json_string("unknown"),
     };
     // The pressure drop is the flow-network stage's certified operating
@@ -4724,7 +4830,11 @@ fn qoi_receipt(
             // An estimate without a numerical bound carries (-inf, inf):
             // stated as no interval, never refused and never invented.
             if numerical.lo.is_finite() && numerical.hi.is_finite() {
-                format!("[{},{}]", finite("lo", numerical.lo)?, finite("hi", numerical.hi)?)
+                format!(
+                    "[{},{}]",
+                    finite("lo", numerical.lo)?,
+                    finite("hi", numerical.hi)?
+                )
             } else {
                 "null".to_string()
             },
@@ -4743,13 +4853,14 @@ fn qoi_receipt(
     };
     if pressure_drop_requested {
         let handoff = air_network("pressure-drop")?;
-        let qoi = fs_airflow::qoi::extract_pressure_drop_qoi(&handoff.operating).map_err(|error| {
-            qoi_error(
-                "cli-solve-qoi-pressure-drop",
-                format!("pressure-drop extraction refused: {error}"),
-                "report the operating-point evidence defect",
-            )
-        })?;
+        let qoi =
+            fs_airflow::qoi::extract_pressure_drop_qoi(&handoff.operating).map_err(|error| {
+                qoi_error(
+                    "cli-solve-qoi-pressure-drop",
+                    format!("pressure-drop extraction refused: {error}"),
+                    "report the operating-point evidence defect",
+                )
+            })?;
         push_row(
             "pressure-drop",
             None,
@@ -4829,16 +4940,24 @@ fn qoi_receipt(
                 "name the declared `(surface ...)` the family is taken over",
             )
         })?;
-        let slots = inputs.surface_slots.get(region).filter(|slots| !slots.is_empty()).ok_or_else(|| {
-            qoi_error(
-                "cli-solve-qoi-surface-region",
-                format!("surface `{region}` has no exterior face on the published mesh"),
-                "select a nonempty exterior patch for the surface's assignment",
-            )
-        })?;
+        let slots = inputs
+            .surface_slots
+            .get(region)
+            .filter(|slots| !slots.is_empty())
+            .ok_or_else(|| {
+                qoi_error(
+                    "cli-solve-qoi-surface-region",
+                    format!("surface `{region}` has no exterior face on the published mesh"),
+                    "select a nonempty exterior patch for the surface's assignment",
+                )
+            })?;
         let surface = fs_airflow::qoi::SurfaceRegion::try_new(region, slots.clone())
             .and_then(|surface| {
-                fs_airflow::qoi::extract_surface_uniformity(&inputs.mesh, &inputs.solution, &surface)
+                fs_airflow::qoi::extract_surface_uniformity(
+                    &inputs.mesh,
+                    &inputs.solution,
+                    &surface,
+                )
             })
             .map_err(|error| {
                 qoi_error(
@@ -4902,8 +5021,11 @@ fn qoi_receipt(
         json_string(&no_claim),
     );
     let mut receipt = receipt;
-    if let Some(time) = spec.cooling.as_ref().and_then(|cooling|
-        cooling.conduction.as_ref()).and_then(|setup| setup.transient.as_ref())
+    if let Some(time) = spec
+        .cooling
+        .as_ref()
+        .and_then(|cooling| cooling.conduction.as_ref())
+        .and_then(|setup| setup.transient.as_ref())
     {
         receipt.pop();
         receipt.push_str(&format!(
@@ -4913,7 +5035,9 @@ fn qoi_receipt(
     }
     if inputs.radiation_sensitivity.is_some() {
         receipt.pop();
-        receipt.push_str(&format!(",\"model_form_sensitivity\":{{\"radiation\":{radiation_sensitivity}}}}}"));
+        receipt.push_str(&format!(
+            ",\"model_form_sensitivity\":{{\"radiation\":{radiation_sensitivity}}}}}"
+        ));
     }
     work.charge(u64::try_from(receipt.len()).map_err(|_| {
         invocation_work_refusal(
@@ -5335,7 +5459,11 @@ fn scaled_conductivity(
     factor: f64,
     region: &str,
 ) -> Result<fs_conduction::ConductivityTable, SolveRefusal> {
-    let knots: Vec<(f64, f64)> = table.knots().iter().map(|&(t, k)| (t, k * factor)).collect();
+    let knots: Vec<(f64, f64)> = table
+        .knots()
+        .iter()
+        .map(|&(t, k)| (t, k * factor))
+        .collect();
     let scaled = if knots.len() > 1 {
         fs_conduction::ConductivityTable::declared_curve(knots)
     } else {
@@ -5367,13 +5495,19 @@ fn offset_mesh(
         .geometry
         .iter()
         .flatten()
-        .filter_map(|artifact| artifact.surface_offset.as_ref().map(|o| (artifact.role.as_str(), o.offset_m)))
+        .filter_map(|artifact| {
+            artifact
+                .surface_offset
+                .as_ref()
+                .map(|o| (artifact.role.as_str(), o.offset_m))
+        })
         .collect();
     let mut region_offset: BTreeMap<u32, f64> = BTreeMap::new();
     for assignment in spec.assignments.iter().flatten() {
-        if let (Some(&offset), Some(&region)) =
-            (offsets.get(assignment.artifact.as_str()), region_ids.get(&assignment.target))
-        {
+        if let (Some(&offset), Some(&region)) = (
+            offsets.get(assignment.artifact.as_str()),
+            region_ids.get(&assignment.target),
+        ) {
             let entry = region_offset.entry(region).or_insert(offset);
             *entry = entry.max(offset);
         }
@@ -5382,7 +5516,9 @@ fn offset_mesh(
     let mut normal = vec![[0.0f64; 3]; positions.len()];
     let mut offset = vec![0.0f64; positions.len()];
     for face in mesh.boundary() {
-        let Some(&d) = region_offset.get(&labels[face.element]) else { continue };
+        let Some(&d) = region_offset.get(&labels[face.element]) else {
+            continue;
+        };
         for &vertex in &face.vertices {
             let v = vertex as usize;
             for c in 0..3 {
@@ -5406,15 +5542,25 @@ fn offset_mesh(
     let tets = mesh.complex().tets.clone();
     let volume = |x: &[[f64; 3]], t: &[u32; 4]| {
         let [a, b, c, d] = t.map(|v| x[v as usize]);
-        let (u, v, w) = ([0, 1, 2].map(|k| b[k] - a[k]), [0, 1, 2].map(|k| c[k] - a[k]), [0, 1, 2].map(|k| d[k] - a[k]));
-        u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0]) + u[2] * (v[0] * w[1] - v[1] * w[0])
+        let (u, v, w) = (
+            [0, 1, 2].map(|k| b[k] - a[k]),
+            [0, 1, 2].map(|k| c[k] - a[k]),
+            [0, 1, 2].map(|k| d[k] - a[k]),
+        );
+        u[0] * (v[1] * w[2] - v[2] * w[1]) - u[1] * (v[0] * w[2] - v[2] * w[0])
+            + u[2] * (v[0] * w[1] - v[1] * w[0])
     };
     for (index, tet) in tets.iter().enumerate() {
         let (before, after) = (volume(positions, tet), volume(&moved, tet));
-        if !(after.is_finite() && after.signum() == before.signum() && after.abs() >= 0.1 * before.abs()) {
+        if !(after.is_finite()
+            && after.signum() == before.signum()
+            && after.abs() >= 0.1 * before.abs())
+        {
             return Err(conduction_error(
                 "cli-solve-geometry-offset-inverts",
-                format!("the declared surface offset collapses tet {index} below a tenth of its volume"),
+                format!(
+                    "the declared surface offset collapses tet {index} below a tenth of its volume"
+                ),
                 "declare a smaller surface offset, or refine the mesh near thin features",
             ));
         }
@@ -5566,7 +5712,10 @@ fn surface_heat(spec: &ProjectSpec) -> Result<SurfaceHeat, SolveRefusal> {
         if !(delivered.is_finite() && delivered >= 0.0) {
             return Err(conduction_error(
                 "cli-solve-conduction-power",
-                format!("surface power for `{}` evaluates to {delivered} W", row.region),
+                format!(
+                    "surface power for `{}` evaluates to {delivered} W",
+                    row.region
+                ),
                 "declare finite non-negative watts and duty in 0..=1",
             ));
         }
@@ -5650,11 +5799,10 @@ fn conduction_boundary(
             .collect()
     };
     let mut claimed = BTreeSet::new();
-    for name in surface_heat
-        .names
-        .iter()
-        .filter(|name| surface_heat.watts.contains_key(*name) || setup.boundaries.iter().any(|row| &row.target == *name))
-    {
+    for name in surface_heat.names.iter().filter(|name| {
+        surface_heat.watts.contains_key(*name)
+            || setup.boundaries.iter().any(|row| &row.target == *name)
+    }) {
         claimed.extend(parents_of(name)?);
     }
     for (name, _) in &surface_heat.watts {
@@ -5795,7 +5943,9 @@ fn conduction_boundary(
             .filter(|(_, face)| {
                 let key = coordinate_face_key(mesh.positions(), face.vertices);
                 !interface_faces.contains(&key)
-                    && parent_by_boundary.get(&key).is_some_and(|parent| parents.contains(parent))
+                    && parent_by_boundary
+                        .get(&key)
+                        .is_some_and(|parent| parents.contains(parent))
             })
             .map(|(slot, _)| slot)
             .collect::<Vec<_>>();
@@ -5806,16 +5956,23 @@ fn conduction_boundary(
         let in_surface = |face: &fs_conduction::BoundaryFace| {
             let key = coordinate_face_key(mesh.positions(), face.vertices);
             !interface_faces.contains(&key)
-                && parent_by_boundary.get(&key).is_some_and(|parent| parents.contains(parent))
+                && parent_by_boundary
+                    .get(&key)
+                    .is_some_and(|parent| parents.contains(parent))
         };
-        let area_m2: f64 = mesh.boundary().iter().enumerate()
+        let area_m2: f64 = mesh
+            .boundary()
+            .iter()
+            .enumerate()
             .filter(|(_, face)| in_surface(face))
             .map(|(slot, _)| physical_mesh.boundary()[slot].area)
             .sum();
         if !(area_m2.is_finite() && area_m2 > 0.0) {
             return Err(conduction_error(
                 "cli-solve-conduction-boundary-empty",
-                format!("powered surface `{name}` selects no exterior face after volumetricization"),
+                format!(
+                    "powered surface `{name}` selects no exterior face after volumetricization"
+                ),
                 "select a nonempty exterior patch of a declared region",
             ));
         }
@@ -5830,13 +5987,15 @@ fn conduction_boundary(
                 "declare finite surface watts",
             )
         })?;
-        builder = builder.region(name, |face| in_surface(face), condition).map_err(|error| {
-            conduction_error(
-                "cli-solve-conduction-boundary",
-                format!("thermal boundary partition refused: {error}"),
-                "make declared thermal face sets non-overlapping and physically admissible",
-            )
-        })?;
+        builder = builder
+            .region(name, |face| in_surface(face), condition)
+            .map_err(|error| {
+                conduction_error(
+                    "cli-solve-conduction-boundary",
+                    format!("thermal boundary partition refused: {error}"),
+                    "make declared thermal face sets non-overlapping and physically admissible",
+                )
+            })?;
     }
     if setup.adiabatic_remainder {
         builder = builder.adiabatic_remainder();
@@ -6008,11 +6167,12 @@ fn lower_thermal_interface_surfaces(
         // Binding already proves continuous support by this same claim.
         // Equal endpoints alone do not prove a piecewise-linear law constant.
         let interior_varies = match &claim.value {
-            fs_matdb::PropertyValue::Curve { abscissa, knots, .. }
-                if abscissa == &requirements.temperature_axis => knots.iter().any(|(t, value)| {
-                    (binding.range_lo..=binding.range_hi).contains(t)
-                        && value.to_bits() != property.value_lo.to_bits()
-                }),
+            fs_matdb::PropertyValue::Curve {
+                abscissa, knots, ..
+            } if abscissa == &requirements.temperature_axis => knots.iter().any(|(t, value)| {
+                (binding.range_lo..=binding.range_hi).contains(t)
+                    && value.to_bits() != property.value_lo.to_bits()
+            }),
             // A manufactured-state curve is evaluated at one fixed state.
             // Pressure/thickness knots are not temperatures, even if their
             // numerical coordinates happen to lie in the temperature range.
@@ -6028,21 +6188,32 @@ fn lower_thermal_interface_surfaces(
                 "use a constant-within-validity contact claim until temperature-dependent contact is coupled into the nonlinear solve",
             ));
         }
-        let declared = spec.interface_cards.as_deref().unwrap_or(&[]).iter()
+        let declared = spec
+            .interface_cards
+            .as_deref()
+            .unwrap_or(&[])
+            .iter()
             .find(|row| row.interface == name)
-            .ok_or_else(|| conduction_error(
-                "cli-solve-conduction-interface-card",
-                format!("resolved interface `{name}` has no original manufactured state"),
-                "preserve the original interface binding through thermal lowering",
-            ))?;
+            .ok_or_else(|| {
+                conduction_error(
+                    "cli-solve-conduction-interface-card",
+                    format!("resolved interface `{name}` has no original manufactured state"),
+                    "preserve the original interface binding through thermal lowering",
+                )
+            })?;
         let point = fs_project::interface_state::query_point(
-            &declared.state, &requirements.temperature_axis, binding.range_lo,
+            &declared.state,
+            &requirements.temperature_axis,
+            binding.range_lo,
             fs_project::interface_state::StatePoint::Nominal,
-        ).map_err(|error| conduction_error(
-            "cli-solve-conduction-interface-card",
-            format!("interface `{name}` query point refused: {}", error.detail),
-            "repair the admitted temperature range or manufactured joint state",
-        ))?;
+        )
+        .map_err(|error| {
+            conduction_error(
+                "cli-solve-conduction-interface-card",
+                format!("interface `{name}` query point refused: {}", error.detail),
+                "repair the admitted temperature range or manufactured joint state",
+            )
+        })?;
         let resistance = match binding.pinned_claim.as_deref() {
             Some(pin) => fs_conduction::InterfaceResistance::from_card_pinned(
                 name,
@@ -6131,7 +6302,8 @@ fn volumetricize_memo(
             .map_err(|_| fs_mesh::VolumetricError::Mesh(fs_mesh::MeshError::Cancelled))?;
         return Ok(audited);
     }
-    let audited = fs_mesh::volumetricize(fs_mesh::UnverifiedPlc::new(positions, regions), policy, cx)?;
+    let audited =
+        fs_mesh::volumetricize(fs_mesh::UnverifiedPlc::new(positions, regions), policy, cx)?;
     MEMO.with(|memo| *memo.borrow_mut() = Some((key, audited.clone())));
     Ok(audited)
 }
@@ -6152,16 +6324,23 @@ fn conduction_solve_receipt(
 ) -> Result<ConductionStageProduct, SolveRefusal> {
     transient::admit(spec)?;
     let transient_requested = transient::requested(spec);
-    let mixed_requested = spec.cooling.as_ref().and_then(|c| c.conduction.as_ref())
+    let mixed_requested = spec
+        .cooling
+        .as_ref()
+        .and_then(|c| c.conduction.as_ref())
         .is_some_and(natural::has_mixed_boundaries);
     // Output intent is admitted before geometry/numerical work. Propagation
     // vertices must not masquerade as the nominal report or repeat its adjoint.
     let adjoint_requested = nominal_adjoint::requested(spec)?
-        && flow_override.is_none() && htc_scale == 1.0
-        && conductivity_side == 0.0 && geometry_side == 0.0;
+        && flow_override.is_none()
+        && htc_scale == 1.0
+        && conductivity_side == 0.0
+        && geometry_side == 0.0;
     let mean_bound_requested = mean_bound::requested(spec)?
-        && flow_override.is_none() && htc_scale == 1.0
-        && conductivity_side == 0.0 && geometry_side == 0.0;
+        && flow_override.is_none()
+        && htc_scale == 1.0
+        && conductivity_side == 0.0
+        && geometry_side == 0.0;
     let temperature_contact = contact::prepare(spec, cards)?.map(std::sync::Arc::new);
     if temperature_contact.is_some() {
         contact::admit(spec, adjoint_requested, mean_bound_requested)?;
@@ -6170,35 +6349,44 @@ fn conduction_solve_receipt(
     // retains the last completed pipeline prefix. Successful receipts replay
     // numerically without making their identity depend on replay machine speed.
     let deadline = (!resume
-        && (transient_requested || mixed_requested || temperature_contact.is_some() || spec
-            .solver
-            .as_ref()
-            .is_some_and(|solver| solver.fidelity == SOLVER_FIDELITY_ADAPTIVE)))
+        && (transient_requested
+            || mixed_requested
+            || temperature_contact.is_some()
+            || spec
+                .solver
+                .as_ref()
+                .is_some_and(|solver| solver.fidelity == SOLVER_FIDELITY_ADAPTIVE)))
     .then(|| (std::time::Instant::now(), available_wall_s));
-    let check_deadline = || if transient_requested {
-        transient::check_deadline(deadline)
-    } else if mixed_requested {
-        if deadline.is_some_and(|(started, available_s)|
-            started.elapsed().as_secs_f64() >= available_s)
-        {
-            Err(conduction_error(
-                "cli-solve-conduction-mixed-wall-budget",
-                "mixed steady convection exhausted the remaining solve-time budget between solid responses",
-                "increase budgets.solve-time and rerun; the accepted pipeline prefix remains retained",
-            ))
-        } else { Ok(()) }
-    } else if temperature_contact.is_some() {
-        if deadline.is_some_and(|(started, available_s)|
-            started.elapsed().as_secs_f64() >= available_s)
-        {
-            Err(conduction_error(
-                "cli-solve-conduction-contact-wall-budget",
-                "temperature-varying contact exhausted the remaining solve-time budget",
-                "increase budgets.solve-time and rerun; the accepted pipeline prefix remains retained",
-            ))
-        } else { Ok(()) }
-    } else {
-        adaptive_deadline(deadline)
+    let check_deadline = || {
+        if transient_requested {
+            transient::check_deadline(deadline)
+        } else if mixed_requested {
+            if deadline.is_some_and(|(started, available_s)| {
+                started.elapsed().as_secs_f64() >= available_s
+            }) {
+                Err(conduction_error(
+                    "cli-solve-conduction-mixed-wall-budget",
+                    "mixed steady convection exhausted the remaining solve-time budget between solid responses",
+                    "increase budgets.solve-time and rerun; the accepted pipeline prefix remains retained",
+                ))
+            } else {
+                Ok(())
+            }
+        } else if temperature_contact.is_some() {
+            if deadline.is_some_and(|(started, available_s)| {
+                started.elapsed().as_secs_f64() >= available_s
+            }) {
+                Err(conduction_error(
+                    "cli-solve-conduction-contact-wall-budget",
+                    "temperature-varying contact exhausted the remaining solve-time budget",
+                    "increase budgets.solve-time and rerun; the accepted pipeline prefix remains retained",
+                ))
+            } else {
+                Ok(())
+            }
+        } else {
+            adaptive_deadline(deadline)
+        }
     };
     let stage = SolveStage::Conduction;
     let cancelled = || {
@@ -6997,12 +7185,25 @@ fn conduction_solve_receipt(
         check_deadline()?;
         Ok((audited, solved, region_ids, rungs, estimate, space_time, adaptive_fragment, adaptive_discretization, roundoff, nominal_adjoint_fragment, mean_bound_fragment))
     })?;
-    let (audited, solved, region_ids, ladder_rungs, ladder_estimate, space_time, adaptive_fragment, adaptive_discretization, roundoff, nominal_adjoint_fragment, mean_bound_fragment) =
-        result;
-    let nominal_adjoint_fragment = nominal_adjoint_fragment.map_or_else(String::new,
-        |receipt| format!(",\"nominal_adjoint\":{receipt}"));
-    let mean_bound_fragment = mean_bound_fragment.map_or_else(String::new,
-        |receipt| format!(",\"volume_mean_bound\":{receipt}"));
+    let (
+        audited,
+        solved,
+        region_ids,
+        ladder_rungs,
+        ladder_estimate,
+        space_time,
+        adaptive_fragment,
+        adaptive_discretization,
+        roundoff,
+        nominal_adjoint_fragment,
+        mean_bound_fragment,
+    ) = result;
+    let nominal_adjoint_fragment = nominal_adjoint_fragment.map_or_else(String::new, |receipt| {
+        format!(",\"nominal_adjoint\":{receipt}")
+    });
+    let mean_bound_fragment = mean_bound_fragment.map_or_else(String::new, |receipt| {
+        format!(",\"volume_mean_bound\":{receipt}")
+    });
     let RungSolved {
         census,
         mesh,
@@ -7055,7 +7256,12 @@ fn conduction_solve_receipt(
             grid.add_point(x, y, z);
         }
         for tet in &mesh.complex().tets {
-            grid.add_tetra(tet[0] as usize, tet[1] as usize, tet[2] as usize, tet[3] as usize);
+            grid.add_tetra(
+                tet[0] as usize,
+                tet[1] as usize,
+                tet[2] as usize,
+                tet[3] as usize,
+            );
         }
         grid.add_array(
             fs_viz::vtu::DataArray::new_point_scalar("temperature", solution.temperature.clone())
@@ -7176,28 +7382,41 @@ fn conduction_solve_receipt(
     let discretization = if transient_requested {
         space_time_discretization
     } else {
-        ladder_estimate.half_width_k.map(|half_width_k| LadderDiscretization {
-            half_width_k,
-            status: ladder_estimate.status,
-            order: ladder_estimate.order,
-            rungs: ladder_estimate.rungs,
-        }).or(adaptive_discretization)
+        ladder_estimate
+            .half_width_k
+            .map(|half_width_k| LadderDiscretization {
+                half_width_k,
+                status: ladder_estimate.status,
+                order: ladder_estimate.order,
+                rungs: ladder_estimate.rungs,
+            })
+            .or(adaptive_discretization)
     };
     // For a transient field the net input is physical heat storage. Numerical
     // closure additionally subtracts the independently checked final ΔU/dt.
-    let (energy_closure_w, energy_relative_closure, storage_fragment) =
-        match transient_energy_w {
-            Some((storage_w, residual_w)) => {
-                let scale_w = report.energy.scale_w.max(storage_w.abs());
-                (-residual_w, residual_w.abs() / scale_w,
-                    format!(",\"storage_w\":{}", finite("energy.storage_w", storage_w)?))
-            }
-            None => (report.energy.closure_w, report.energy.relative_closure(), String::new()),
-        };
-    let transient_json = transient_fragment.as_ref().map_or_else(String::new,
-        |fragment| format!(",\"transient\":{fragment}"));
-    let contact_json = temperature_contact_fragment.as_ref().map_or_else(String::new,
-        |fragment| format!(",\"temperature_contact\":{fragment}"));
+    let (energy_closure_w, energy_relative_closure, storage_fragment) = match transient_energy_w {
+        Some((storage_w, residual_w)) => {
+            let scale_w = report.energy.scale_w.max(storage_w.abs());
+            (
+                -residual_w,
+                residual_w.abs() / scale_w,
+                format!(",\"storage_w\":{}", finite("energy.storage_w", storage_w)?),
+            )
+        }
+        None => (
+            report.energy.closure_w,
+            report.energy.relative_closure(),
+            String::new(),
+        ),
+    };
+    let transient_json = transient_fragment
+        .as_ref()
+        .map_or_else(String::new, |fragment| format!(",\"transient\":{fragment}"));
+    let contact_json = temperature_contact_fragment
+        .as_ref()
+        .map_or_else(String::new, |fragment| {
+            format!(",\"temperature_contact\":{fragment}")
+        });
     let receipt = format!(
         "{{\"schema\":{},\"run\":{},\"stage\":\"conduction\",\
          \"mesh\":{{\"vertices\":{},\"elements\":{},\"boundary_faces\":{},\
@@ -7268,10 +7487,16 @@ fn conduction_solve_receipt(
         ),
         json_string(if transient_requested {
             "retained-promoted-mesh-plus-declared-region-seeds-plus-audited-labeled-volume-plus-matdb-backed-transient-conduction-and-declared-storage"
-        } else { CONDUCTION_AUTHORITY }),
-        json_string(if transient_requested { transient::no_claim(spec) }
-            else if temperature_contact_fragment.is_some() { contact::NO_CLAIM }
-            else { CONDUCTION_NO_CLAIM }),
+        } else {
+            CONDUCTION_AUTHORITY
+        }),
+        json_string(if transient_requested {
+            transient::no_claim(spec)
+        } else if temperature_contact_fragment.is_some() {
+            contact::NO_CLAIM
+        } else {
+            CONDUCTION_NO_CLAIM
+        }),
     );
     let charge = solution_bytes
         .len()
@@ -7341,9 +7566,15 @@ fn roundoff_term(
     region_ids: &BTreeMap<String, u32>,
     work: EvidenceWork<'_>,
 ) -> Result<PropagatedTerm, SolveRefusal> {
-    let unmeasured = |reason: &str| Ok(PropagatedTerm::Unmeasured { reason: reason.to_string() });
+    let unmeasured = |reason: &str| {
+        Ok(PropagatedTerm::Unmeasured {
+            reason: reason.to_string(),
+        })
+    };
     if solved.natural_fragment.is_some() {
-        return unmeasured("natural-convection roundoff requires the complete coefficient-feedback response; a frozen solid operator is not that bound");
+        return unmeasured(
+            "natural-convection roundoff requires the complete coefficient-feedback response; a frozen solid operator is not that bound",
+        );
     }
     let Some(data) = &solved.adjoint_data else {
         return unmeasured("the published rung retained no final-state operator");
@@ -7366,7 +7597,10 @@ fn roundoff_term(
         )
     })?;
     let temperature = &solved.solution.temperature;
-    let Some(&vertex) = vertices.iter().max_by(|&&a, &&b| temperature[a].total_cmp(&temperature[b])) else {
+    let Some(&vertex) = vertices
+        .iter()
+        .max_by(|&&a, &&b| temperature[a].total_cmp(&temperature[b]))
+    else {
         return unmeasured("the temperature-maximum region has no vertices");
     };
     let problem = fs_conduction::ConductionProblem {
@@ -7377,7 +7611,12 @@ fn roundoff_term(
         source: &data.source,
     };
     match fs_conduction::roundoff::nodal_roundoff_bound(
-        cx, problem, data.interfaces.as_ref(), temperature, vertex, data.linear,
+        cx,
+        problem,
+        data.interfaces.as_ref(),
+        temperature,
+        vertex,
+        data.linear,
     ) {
         Ok(bound) => Ok(PropagatedTerm::Measured {
             half_width_k: bound.half_width_k,
@@ -7393,7 +7632,9 @@ fn roundoff_term(
             "the roundoff adjoint was cancelled",
             "rerun the solve",
         )),
-        Err(error) => Ok(PropagatedTerm::Unmeasured { reason: format!("roundoff bound refused: {error}") }),
+        Err(error) => Ok(PropagatedTerm::Unmeasured {
+            reason: format!("roundoff bound refused: {error}"),
+        }),
     }
 }
 
@@ -7426,10 +7667,20 @@ struct InputPropagation {
 
 #[derive(Debug, Clone)]
 enum PropagatedTerm {
-    Measured { half_width_k: f64, method: &'static str, detail: String, vertices: Vec<(String, f64)> },
-    Unmeasured { reason: String },
+    Measured {
+        half_width_k: f64,
+        method: &'static str,
+        detail: String,
+        vertices: Vec<(String, f64)>,
+    },
+    Unmeasured {
+        reason: String,
+    },
     /// A bounded budget explanation with full diagnostics in the conduction receipt.
-    UnmeasuredWithDetail { reason: String, detail: String },
+    UnmeasuredWithDetail {
+        reason: String,
+        detail: String,
+    },
 }
 
 impl PropagatedTerm {
@@ -7451,11 +7702,20 @@ impl PropagatedTerm {
             })
         };
         Ok(match self {
-            Self::Measured { half_width_k, method, detail, vertices } => {
+            Self::Measured {
+                half_width_k,
+                method,
+                detail,
+                vertices,
+            } => {
                 let rows = vertices
                     .iter()
                     .map(|(label, value)| {
-                        Ok(format!("{{\"vertex\":{},\"t_max_k\":{}}}", json_string(label), number(label, *value)?))
+                        Ok(format!(
+                            "{{\"vertex\":{},\"t_max_k\":{}}}",
+                            json_string(label),
+                            number(label, *value)?
+                        ))
                     })
                     .collect::<Result<Vec<_>, SolveRefusal>>()?
                     .join(",");
@@ -7468,11 +7728,17 @@ impl PropagatedTerm {
                 )
             }
             Self::Unmeasured { reason } => {
-                format!("{{\"state\":\"no-data\",\"reason\":{}}}", json_string(reason))
+                format!(
+                    "{{\"state\":\"no-data\",\"reason\":{}}}",
+                    json_string(reason)
+                )
             }
             Self::UnmeasuredWithDetail { reason, detail } => {
-                format!("{{\"state\":\"no-data\",\"reason\":{},\"detail\":{}}}",
-                    json_string(reason), json_string(detail))
+                format!(
+                    "{{\"state\":\"no-data\",\"reason\":{},\"detail\":{}}}",
+                    json_string(reason),
+                    json_string(detail)
+                )
             }
         })
     }
@@ -7532,9 +7798,18 @@ fn propagation_term_receipts(
     let mut terms: Vec<(EngineeringUncertaintyKind, &PropagatedTerm)> = Vec::new();
     if let Some(propagation) = propagation {
         terms.extend([
-            (EngineeringUncertaintyKind::BoundaryConditions, &propagation.boundary),
-            (EngineeringUncertaintyKind::ModelForm, &propagation.model_form),
-            (EngineeringUncertaintyKind::Parameters, &propagation.parameters),
+            (
+                EngineeringUncertaintyKind::BoundaryConditions,
+                &propagation.boundary,
+            ),
+            (
+                EngineeringUncertaintyKind::ModelForm,
+                &propagation.model_form,
+            ),
+            (
+                EngineeringUncertaintyKind::Parameters,
+                &propagation.parameters,
+            ),
             (EngineeringUncertaintyKind::Geometry, &propagation.geometry),
         ]);
     }
@@ -7547,7 +7822,12 @@ fn propagation_term_receipts(
     for (kind, term) in terms {
         receipts.push(
             match term {
-                PropagatedTerm::Measured { half_width_k, method, detail, vertices } => {
+                PropagatedTerm::Measured {
+                    half_width_k,
+                    method,
+                    detail,
+                    vertices,
+                } => {
                     // The re-solved region maxima travel with the derivation, so a
                     // reader can see each bound's direction, not only the width.
                     let solved = vertices
@@ -7555,13 +7835,23 @@ fn propagation_term_receipts(
                         .map(|(label, value)| format!("{label} = {value} K"))
                         .collect::<Vec<_>>()
                         .join("; ");
-                    let solved = if solved.is_empty() { String::new() } else { format!("; re-solved maxima: {solved}") };
-                    QoiTermReceipt::interval(kind, *half_width_k, cite(&format!("{method}: {detail}{solved}")))
+                    let solved = if solved.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; re-solved maxima: {solved}")
+                    };
+                    QoiTermReceipt::interval(
+                        kind,
+                        *half_width_k,
+                        cite(&format!("{method}: {detail}{solved}")),
+                    )
                 }
                 PropagatedTerm::Unmeasured { reason }
-                | PropagatedTerm::UnmeasuredWithDetail { reason, .. } => {
-                    QoiTermReceipt::gap(kind, reason.clone(), cite("declared-input propagation gap"))
-                }
+                | PropagatedTerm::UnmeasuredWithDetail { reason, .. } => QoiTermReceipt::gap(
+                    kind,
+                    reason.clone(),
+                    cite("declared-input propagation gap"),
+                ),
             }
             .map_err(refused)?,
         );
@@ -7573,9 +7863,9 @@ fn propagation_term_receipts(
 /// declares one (the QoI stage enforces the singleton; absence skips).
 fn temperature_maximum_region(spec: &ProjectSpec) -> Option<&str> {
     let requirements = spec.requirements.as_deref()?;
-    let mut matched = requirements
-        .iter()
-        .filter(|requirement| QoiSemanticId::parse(&requirement.qoi) == Some(QoiSemanticId::JunctionMaximum));
+    let mut matched = requirements.iter().filter(|requirement| {
+        QoiSemanticId::parse(&requirement.qoi) == Some(QoiSemanticId::JunctionMaximum)
+    });
     let first = matched.next()?;
     matched.next().is_none().then_some(first.region.as_str())
 }
@@ -7606,7 +7896,9 @@ fn region_maximum(
     Ok(vertices
         .iter()
         .map(|&vertex| inputs.solution.temperature[vertex])
-        .fold(None, |best: Option<f64>, value| Some(best.map_or(value, |best| best.max(value)))))
+        .fold(None, |best: Option<f64>, value| {
+            Some(best.map_or(value, |best| best.max(value)))
+        }))
 }
 
 /// A copy of the project that solves once on the base mesh: vertex runs
@@ -7615,7 +7907,8 @@ fn region_maximum(
 fn base_fidelity(spec: &ProjectSpec) -> ProjectSpec {
     let mut base = spec.clone();
     if let Some(solver) = base.solver.as_mut()
-        && (solver.fidelity == SOLVER_FIDELITY_LADDER || solver.fidelity == SOLVER_FIDELITY_ADAPTIVE)
+        && (solver.fidelity == SOLVER_FIDELITY_LADDER
+            || solver.fidelity == SOLVER_FIDELITY_ADAPTIVE)
     {
         solver.fidelity = "auto".to_string();
     }
@@ -7632,7 +7925,11 @@ fn with_inlet_temperature(spec: &ProjectSpec, temperature_k: f64) -> ProjectSpec
 /// Scale every declared fan-curve pressure by `factor`.
 fn with_fan_pressure_scale(spec: &ProjectSpec, factor: f64) -> ProjectSpec {
     let mut perturbed = spec.clone();
-    if let Some(system) = perturbed.cooling.as_mut().and_then(|cooling| cooling.fan_system.as_mut()) {
+    if let Some(system) = perturbed
+        .cooling
+        .as_mut()
+        .and_then(|cooling| cooling.fan_system.as_mut())
+    {
         for bank in &mut system.banks {
             for point in &mut bank.curve.points {
                 point.static_pressure.value *= factor;
@@ -7651,7 +7948,9 @@ fn fan_pressure_tolerance(spec: &ProjectSpec) -> f64 {
             system
                 .banks
                 .iter()
-                .filter(|bank| bank.curve.tolerance_basis != fs_project::spec::FanToleranceBasis::Analytic)
+                .filter(|bank| {
+                    bank.curve.tolerance_basis != fs_project::spec::FanToleranceBasis::Analytic
+                })
                 .map(|bank| bank.curve.pressure_tolerance_rel)
                 .fold(0.0, f64::max)
         })
@@ -7678,20 +7977,37 @@ fn propagate_declared_inputs(
     // Their diagnostic receipts are discarded, so a requested nominal bound
     // or adjoint must neither consume extra work nor reject an input vertex.
     if let Some(outputs) = &mut base.outputs {
-        outputs.retain(|output| !matches!(output.name.as_str(),
-            "temperature-volume-mean-bound"
-                | "temperature-max-adjoint"
-                | "temperature-max-contact-adjoint"
-                | "temperature-max-boundary-adjoint"
-                | "temperature-max-contact-boundary-adjoint"
-                | "temperature-volume-mean-adjoint"
-        ));
+        outputs.retain(|output| {
+            !matches!(
+                output.name.as_str(),
+                "temperature-volume-mean-bound"
+                    | "temperature-max-adjoint"
+                    | "temperature-max-contact-adjoint"
+                    | "temperature-max-boundary-adjoint"
+                    | "temperature-max-contact-boundary-adjoint"
+                    | "temperature-volume-mean-adjoint"
+            )
+        });
     }
-    let solve = |project: &ProjectSpec, htc_scale: f64, conductivity_side: f64, geometry_side: f64| -> Result<Option<f64>, SolveRefusal> {
+    let solve = |project: &ProjectSpec,
+                 htc_scale: f64,
+                 conductivity_side: f64,
+                 geometry_side: f64|
+     -> Result<Option<f64>, SolveRefusal> {
         let (_, handoff) = flow_network_receipt(project, run, work, resume)?;
         let product = conduction_solve_receipt(
-            ledger, project, cards, context, run, work, resume, available_wall_s,
-            handoff.as_ref(), htc_scale, conductivity_side, geometry_side,
+            ledger,
+            project,
+            cards,
+            context,
+            run,
+            work,
+            resume,
+            available_wall_s,
+            handoff.as_ref(),
+            htc_scale,
+            conductivity_side,
+            geometry_side,
         )?;
         region_maximum(&product.qoi_inputs, region, work)
     };
@@ -7699,22 +8015,44 @@ fn propagate_declared_inputs(
         return Ok(None);
     };
     let deviation = |values: &[(String, f64)]| {
-        values.iter().map(|(_, value)| (value - nominal).abs()).fold(0.0, f64::max)
+        values
+            .iter()
+            .map(|(_, value)| (value - nominal).abs())
+            .fold(0.0, f64::max)
     };
     // A refused vertex (for example a fan curve that no longer reaches an
     // operating point) leaves its term NO-DATA with the refusal as reason.
-    let vertex_at = |label: String, project: &ProjectSpec, htc_scale: f64, conductivity_side: f64, geometry_side: f64| -> Result<Result<(String, f64), String>, SolveRefusal> {
+    let vertex_at = |label: String,
+                     project: &ProjectSpec,
+                     htc_scale: f64,
+                     conductivity_side: f64,
+                     geometry_side: f64|
+     -> Result<Result<(String, f64), String>, SolveRefusal> {
         match solve(project, htc_scale, conductivity_side, geometry_side) {
             Ok(Some(value)) => Ok(Ok((label, value))),
             Ok(None) => Ok(Err(format!("vertex `{label}` produced no region maximum"))),
-            Err(error) if matches!(error.code, "cli-solve-cancelled" | "cli-solve-work-envelope") => Err(error),
-            Err(error) => Ok(Err(format!("vertex `{label}` refused: {} ({})", error.what, error.code))),
+            Err(error)
+                if matches!(
+                    error.code,
+                    "cli-solve-cancelled" | "cli-solve-work-envelope"
+                ) =>
+            {
+                Err(error)
+            }
+            Err(error) => Ok(Err(format!(
+                "vertex `{label}` refused: {} ({})",
+                error.what, error.code
+            ))),
         }
     };
-    let vertex_with = |label: String, project: &ProjectSpec, htc_scale: f64, conductivity_side: f64| {
-        vertex_at(label, project, htc_scale, conductivity_side, 0.0)
-    };
-    let vertex = |label: String, project: &ProjectSpec, htc_scale: f64| -> Result<Result<(String, f64), String>, SolveRefusal> {
+    let vertex_with =
+        |label: String, project: &ProjectSpec, htc_scale: f64, conductivity_side: f64| {
+            vertex_at(label, project, htc_scale, conductivity_side, 0.0)
+        };
+    let vertex = |label: String,
+                  project: &ProjectSpec,
+                  htc_scale: f64|
+     -> Result<Result<(String, f64), String>, SolveRefusal> {
         vertex_at(label, project, htc_scale, 0.0, 0.0)
     };
 
@@ -7722,15 +8060,24 @@ fn propagate_declared_inputs(
     // the declared ambient envelope, crossed with the fan-curve tolerance.
     let (lo, hi) = (envelope.ambient_lo.value, envelope.ambient_hi.value);
     let tolerance = fan_pressure_tolerance(spec);
-    let fan_factors: Vec<f64> = if tolerance > 0.0 { vec![1.0 - tolerance, 1.0 + tolerance] } else { vec![1.0] };
+    let fan_factors: Vec<f64> = if tolerance > 0.0 {
+        vec![1.0 - tolerance, 1.0 + tolerance]
+    } else {
+        vec![1.0]
+    };
     let mut boundary_values = Vec::new();
     // (inlet temperature, fan factor, region maximum) per boundary vertex.
     let mut boundary_points: Vec<(f64, f64, f64)> = Vec::new();
     let mut boundary_refusal = None;
     for temperature in [lo, hi] {
         for &factor in &fan_factors {
-            let project = with_fan_pressure_scale(&with_inlet_temperature(&base, temperature), factor);
-            match vertex(format!("inlet {temperature} K, fan pressure x{factor}"), &project, 1.0)? {
+            let project =
+                with_fan_pressure_scale(&with_inlet_temperature(&base, temperature), factor);
+            match vertex(
+                format!("inlet {temperature} K, fan pressure x{factor}"),
+                &project,
+                1.0,
+            )? {
                 Ok(row) => {
                     boundary_points.push((temperature, factor, row.1));
                     boundary_values.push(row);
@@ -7753,7 +8100,10 @@ fn propagate_declared_inputs(
 
     // Model form: the convection card's declared discrepancy allowance on
     // the derived coefficient. A declared (user) coefficient has none.
-    let setup = spec.cooling.as_ref().and_then(|cooling| cooling.conduction.as_ref());
+    let setup = spec
+        .cooling
+        .as_ref()
+        .and_then(|cooling| cooling.conduction.as_ref());
     let mut allowance: Option<f64> = None;
     let mut model_gap = None;
     for boundary in setup.map_or(&[][..], |setup| &setup.boundaries[..]) {
@@ -7764,7 +8114,9 @@ fn propagate_declared_inputs(
                     .into_iter()
                     .find(|card| card.id.name() == correlation.as_str());
                 match card {
-                    Some(card) => allowance = Some(allowance.unwrap_or(0.0).max(card.model.discrepancy_rel)),
+                    Some(card) => {
+                        allowance = Some(allowance.unwrap_or(0.0).max(card.model.discrepancy_rel))
+                    }
                     None => model_gap = Some(format!("card `{correlation}` is not in the catalog")),
                 }
             }
@@ -7780,7 +8132,8 @@ fn propagate_declared_inputs(
     let model_form = match (model_gap, allowance) {
         (Some(reason), _) => PropagatedTerm::Unmeasured { reason },
         (None, None) => PropagatedTerm::Unmeasured {
-            reason: "no convection closure is declared, so no card allowance exists to propagate".to_string(),
+            reason: "no convection closure is declared, so no card allowance exists to propagate"
+                .to_string(),
         },
         (None, Some(rel)) => {
             let mut values = Vec::new();
@@ -7808,13 +8161,19 @@ fn propagate_declared_inputs(
     // Complete boundary/model-form corner design, with at most eight distinct
     // re-solves. Stronger convection can amplify either heating or cooling.
     // Charge excess over the separate widths once; do not publish a subset.
-    let (boundary, interaction_excess_k) = if let (Some(_), Some(mf), Some(rel)) = (
-        boundary.half_width(), model_form.half_width(), allowance,
-    ) {
+    let (boundary, interaction_excess_k) = if let (Some(_), Some(mf), Some(rel)) =
+        (boundary.half_width(), model_form.half_width(), allowance)
+    {
         input_propagation::account_joint_design(
-            boundary, mf, nominal, &boundary_points, rel, input_propagation::MAX_CORNERS,
+            boundary,
+            mf,
+            nominal,
+            &boundary_points,
+            rel,
+            input_propagation::MAX_CORNERS,
             |label, temperature, factor, scale| {
-                let project = with_fan_pressure_scale(&with_inlet_temperature(&base, temperature), factor);
+                let project =
+                    with_fan_pressure_scale(&with_inlet_temperature(&base, temperature), factor);
                 vertex(label, &project, scale)
             },
         )?
@@ -7864,7 +8223,10 @@ fn propagate_declared_inputs(
         .flatten()
         .filter_map(|binding| {
             binding.conductivity_tolerance.as_ref().map(|t| {
-                format!("`{}` +/-{} ({}: {})", binding.region, t.rel, t.basis, t.source)
+                format!(
+                    "`{}` +/-{} ({}: {})",
+                    binding.region, t.rel, t.basis, t.source
+                )
             })
         })
         .collect();
@@ -7876,7 +8238,15 @@ fn propagate_declared_inputs(
         let mut values = Vec::new();
         let mut refusal = None;
         for side in [-1.0, 1.0] {
-            match vertex_with(format!("declared conductivity at its {} bound", if side < 0.0 { "lower" } else { "upper" }), &base, 1.0, side)? {
+            match vertex_with(
+                format!(
+                    "declared conductivity at its {} bound",
+                    if side < 0.0 { "lower" } else { "upper" }
+                ),
+                &base,
+                1.0,
+                side,
+            )? {
                 Ok(row) => values.push(row),
                 Err(reason) => refusal = refusal.or(Some(reason)),
             }
@@ -7897,8 +8267,14 @@ fn propagate_declared_inputs(
 
     // Extend declared-parameter propagation without changing the original
     // conductivity-only path or inventing distributions from joint tolerances.
-    let parameters = joint_parameters::propagate(&base, cards, nominal, parameters, work,
-        |label, project, side| vertex_with(label, project, 1.0, side))?;
+    let parameters = joint_parameters::propagate(
+        &base,
+        cards,
+        nominal,
+        parameters,
+        work,
+        |label, project, side| vertex_with(label, project, 1.0, side),
+    )?;
 
     // Geometry: every declared surface-offset band moved outward and then
     // inward together, re-solved on the same topology. Undeclared stays
@@ -7910,7 +8286,10 @@ fn propagate_declared_inputs(
         .flatten()
         .filter_map(|artifact| {
             artifact.surface_offset.as_ref().map(|o| {
-                format!("`{}` +/-{} m ({}: {})", artifact.role, o.offset_m, o.basis, o.source)
+                format!(
+                    "`{}` +/-{} m ({}: {})",
+                    artifact.role, o.offset_m, o.basis, o.source
+                )
             })
         })
         .collect();
@@ -7922,7 +8301,10 @@ fn propagate_declared_inputs(
         let mut values = Vec::new();
         let mut refusal = None;
         for side in [-1.0, 1.0] {
-            let label = format!("declared surface offset {}", if side < 0.0 { "inward" } else { "outward" });
+            let label = format!(
+                "declared surface offset {}",
+                if side < 0.0 { "inward" } else { "outward" }
+            );
             match vertex_at(label, &base, 1.0, 0.0, side)? {
                 Ok(row) => values.push(row),
                 Err(reason) => refusal = refusal.or(Some(reason)),
@@ -7968,7 +8350,18 @@ fn conduction_receipt(
     available_wall_s: f64,
 ) -> Result<ConductionStageProduct, SolveRefusal> {
     let mut product = conduction_solve_receipt(
-        ledger, spec, cards, context, run, work, resume, available_wall_s, None, 1.0, 0.0, 0.0,
+        ledger,
+        spec,
+        cards,
+        context,
+        run,
+        work,
+        resume,
+        available_wall_s,
+        None,
+        1.0,
+        0.0,
+        0.0,
     )?;
     // The declared time-work cap includes exactly one coarse and one nested
     // fine trajectory. Steady perturbation re-solves and their certificates
@@ -8008,14 +8401,23 @@ fn conduction_receipt(
         }
         return Ok(product);
     }
-    if let Some(propagation) =
-        propagate_declared_inputs(
-            ledger, spec, cards, context, run, work, resume, available_wall_s,
-            product.qoi_inputs.solver_algebraic.as_ref(),
-        )?
-    {
+    if let Some(propagation) = propagate_declared_inputs(
+        ledger,
+        spec,
+        cards,
+        context,
+        run,
+        work,
+        resume,
+        available_wall_s,
+        product.qoi_inputs.solver_algebraic.as_ref(),
+    )? {
         let closing = product.receipt.pop();
-        debug_assert_eq!(closing, Some('}'), "a conduction receipt is one JSON object");
+        debug_assert_eq!(
+            closing,
+            Some('}'),
+            "a conduction receipt is one JSON object"
+        );
         product.receipt.push_str(",\"propagation\":");
         product.receipt.push_str(&propagation.json()?);
         product.receipt.push('}');
@@ -8029,7 +8431,11 @@ fn conduction_receipt(
     }
     if let Some(roundoff) = &product.qoi_inputs.roundoff {
         let closing = product.receipt.pop();
-        debug_assert_eq!(closing, Some('}'), "a conduction receipt is one JSON object");
+        debug_assert_eq!(
+            closing,
+            Some('}'),
+            "a conduction receipt is one JSON object"
+        );
         product.receipt.push_str(",\"roundoff\":");
         product.receipt.push_str(&roundoff.json()?);
         product.receipt.push('}');
@@ -8082,7 +8488,8 @@ fn attach_radiation_sensitivity(
     )? {
         product.receipt.pop();
         product.receipt.push_str(&format!(
-            ",\"model_form_sensitivity\":{{\"radiation\":{}}}}}", sensitivity.json()?,
+            ",\"model_form_sensitivity\":{{\"radiation\":{}}}}}",
+            sensitivity.json()?,
         ));
         product.qoi_inputs.radiation_sensitivity = Some(sensitivity);
     }
@@ -13521,7 +13928,10 @@ fn parse_verified_import_entry(cursor: &mut JsonCursor<'_>) -> Result<VerifiedIm
     })
 }
 
-pub(crate) fn parse_hash_string(cursor: &mut JsonCursor<'_>, field: &str) -> Result<ContentHash, String> {
+pub(crate) fn parse_hash_string(
+    cursor: &mut JsonCursor<'_>,
+    field: &str,
+) -> Result<ContentHash, String> {
     let value = cursor.parse_string()?;
     let hash = ContentHash::from_hex(&value)
         .ok_or_else(|| format!("field `{field}` is not a 64-hex content hash"))?;
@@ -13953,13 +14363,20 @@ mod tests {
             let cx = Cx::new(
                 &gate,
                 arena,
-                StreamKey { seed: 7, kernel_id: 1, tile: 0, iteration: 0 },
+                StreamKey {
+                    seed: 7,
+                    kernel_id: 1,
+                    tile: 0,
+                    iteration: 0,
+                },
                 Budget::INFINITE,
                 ExecMode::Deterministic,
             );
             let positions = vec![
-                [0.0, 0.0, 0.0], [1.0, 0.0, 0.0],
-                [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
             ];
             let triangles = vec![[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
             let regions = vec![fs_mesh::RegionSpec {
@@ -13972,30 +14389,38 @@ mod tests {
                 fs_mesh::UnverifiedPlc::new(positions, regions.clone()),
                 fs_mesh::VolumetricPolicy::fixture_default("m"),
                 &cx,
-            ).unwrap();
+            )
+            .unwrap();
             let labeled = audited.labeled();
             let labels: Vec<u32> = labeled.region_of_tet().iter().map(|id| id.0).collect();
             let mesh = ConductionMesh::new_region_owned(
                 TetComplex::from_tets(labeled.positions().len(), labeled.tets().to_vec()),
                 labeled.positions().to_vec(),
                 &labels,
-            ).unwrap();
+            )
+            .unwrap();
             let surfaces = BTreeMap::from([
-                ("heater".to_string(), super::AssignmentSurface {
-                    triangles: vec![triangles[0]], enclosed_volume: None,
-                }),
-                ("flux".to_string(), super::AssignmentSurface {
-                    triangles: vec![triangles[1]], enclosed_volume: None,
-                }),
+                (
+                    "heater".to_string(),
+                    super::AssignmentSurface {
+                        triangles: vec![triangles[0]],
+                        enclosed_volume: None,
+                    },
+                ),
+                (
+                    "flux".to_string(),
+                    super::AssignmentSurface {
+                        triangles: vec![triangles[1]],
+                        enclosed_volume: None,
+                    },
+                ),
             ]);
             let setup = fs_project::ConductionSetup {
                 regions: Vec::new(),
                 boundaries: vec![fs_project::spec::ThermalBoundary {
                     target: "flux".to_string(),
                     condition: fs_project::ThermalBoundaryCondition::HeatFlux {
-                        outward_flux: fs_qty::QtyAny::new(
-                            2.0, fs_project::spec::dims::HEAT_FLUX,
-                        ),
+                        outward_flux: fs_qty::QtyAny::new(2.0, fs_project::spec::dims::HEAT_FLUX),
                     },
                 }],
                 adiabatic_remainder: true,
@@ -14009,26 +14434,46 @@ mod tests {
             };
             let lower = |physical_mesh: &ConductionMesh| {
                 super::conduction_boundary(
-                    &setup, &mesh, physical_mesh, labeled, &surfaces, &regions,
-                    &BTreeSet::new(), &BTreeMap::new(), &heat,
-                ).unwrap()
+                    &setup,
+                    &mesh,
+                    physical_mesh,
+                    labeled,
+                    &surfaces,
+                    &regions,
+                    &BTreeSet::new(),
+                    &BTreeMap::new(),
+                    &heat,
+                )
+                .unwrap()
             };
             let nominal = lower(&mesh);
             for scale in [0.75, 1.0, 1.25] {
                 let physical = ConductionMesh::new(
                     mesh.complex().clone(),
-                    mesh.positions().iter().map(|p| p.map(|x| scale * x)).collect(),
-                ).unwrap();
+                    mesh.positions()
+                        .iter()
+                        .map(|p| p.map(|x| scale * x))
+                        .collect(),
+                )
+                .unwrap();
                 let lowered = lower(&physical);
                 assert_eq!(lowered.surface_slots, nominal.surface_slots);
-                assert_eq!(lowered.boundary.region_names(), nominal.boundary.region_names());
+                assert_eq!(
+                    lowered.boundary.region_names(),
+                    nominal.boundary.region_names()
+                );
                 let mut heater_outward_w = 0.0;
                 let mut prescribed_outward_w = 0.0;
                 for (slot, face) in physical.boundary().iter().enumerate() {
-                    let Some(region) = lowered.boundary.region_for(slot) else { continue };
-                    let Some(ThermalBc::Neumann { outward_flux: ScalarField::Uniform(flux) }) =
-                        lowered.boundary.condition_for(slot)
-                    else { panic!("both authored surface laws are uniform Neumann rows") };
+                    let Some(region) = lowered.boundary.region_for(slot) else {
+                        continue;
+                    };
+                    let Some(ThermalBc::Neumann {
+                        outward_flux: ScalarField::Uniform(flux),
+                    }) = lowered.boundary.condition_for(slot)
+                    else {
+                        panic!("both authored surface laws are uniform Neumann rows")
+                    };
                     match lowered.boundary.region_names()[region].as_str() {
                         "heater" => heater_outward_w += *flux * face.area,
                         "flux" => {
@@ -14038,10 +14483,14 @@ mod tests {
                         _ => panic!("lowering invented a boundary region"),
                     }
                 }
-                assert!((heater_outward_w + 7.0).abs() < 1e-12,
-                    "declared watts must survive changed surface area: {heater_outward_w}");
-                assert!((prescribed_outward_w - scale * scale).abs() < 1e-12,
-                    "prescribed density must integrate over the physical half-unit face");
+                assert!(
+                    (heater_outward_w + 7.0).abs() < 1e-12,
+                    "declared watts must survive changed surface area: {heater_outward_w}"
+                );
+                assert!(
+                    (prescribed_outward_w - scale * scale).abs() < 1e-12,
+                    "prescribed density must integrate over the physical half-unit face"
+                );
                 for target in ["heater", "flux"] {
                     assert!((lowered.target_area_m2[target] - 0.5 * scale * scale).abs() < 1e-12);
                 }
@@ -14052,17 +14501,30 @@ mod tests {
     #[test]
     fn envelope_vertices_move_inlet_reference_and_radiative_reservoirs_together() {
         let source = include_str!("../../../data/reference-project/cooling-radiation.fsim");
-        let spec = fs_project::parse_sexpr_migrating(source).expect("radiation reference").decoded.spec;
+        let spec = fs_project::parse_sexpr_migrating(source)
+            .expect("radiation reference")
+            .decoded
+            .spec;
         let moved = super::with_inlet_temperature(&spec, 313.15);
-        let setup = moved.cooling.as_ref().and_then(|c| c.conduction.as_ref()).expect("conduction");
+        let setup = moved
+            .cooling
+            .as_ref()
+            .and_then(|c| c.conduction.as_ref())
+            .expect("conduction");
         let mut fluid_rows = 0;
         for boundary in &setup.boundaries {
             match &boundary.condition {
-                fs_project::spec::ThermalBoundaryCondition::Convection { reference_temperature, .. } => {
+                fs_project::spec::ThermalBoundaryCondition::Convection {
+                    reference_temperature,
+                    ..
+                } => {
                     fluid_rows += 1;
                     assert_eq!(reference_temperature.value, 313.15);
                 }
-                fs_project::spec::ThermalBoundaryCondition::AirflowConvection { inlet_temperature, .. } => {
+                fs_project::spec::ThermalBoundaryCondition::AirflowConvection {
+                    inlet_temperature,
+                    ..
+                } => {
                     fluid_rows += 1;
                     assert_eq!(inlet_temperature.value, 313.15);
                 }
@@ -14070,12 +14532,32 @@ mod tests {
             }
         }
         assert!(fluid_rows > 0, "the fixture declares a fluid boundary");
-        let surfaces = &setup.radiation.as_ref().expect("declared radiation").surfaces;
+        let surfaces = &setup
+            .radiation
+            .as_ref()
+            .expect("declared radiation")
+            .surfaces;
         assert!(!surfaces.is_empty());
-        assert!(surfaces.iter().all(|surface| surface.reservoir_temperature.value == 293.15));
+        assert!(
+            surfaces
+                .iter()
+                .all(|surface| surface.reservoir_temperature.value == 293.15)
+        );
         // The input project is untouched.
-        let original = spec.cooling.as_ref().and_then(|c| c.conduction.as_ref()).unwrap();
-        assert!(original.radiation.as_ref().unwrap().surfaces.iter().all(|surface| surface.reservoir_temperature.value == 293.15));
+        let original = spec
+            .cooling
+            .as_ref()
+            .and_then(|c| c.conduction.as_ref())
+            .unwrap();
+        assert!(
+            original
+                .radiation
+                .as_ref()
+                .unwrap()
+                .surfaces
+                .iter()
+                .all(|surface| surface.reservoir_temperature.value == 293.15)
+        );
     }
     use super::{
         CONDUCTION_MIN_DIHEDRAL_DEG, EVIDENCE_POLL_BYTES, EvidenceReadError, EvidenceUtf8Error,

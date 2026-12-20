@@ -600,4 +600,77 @@ fn a_renamed_project_compares_and_shows_only_the_identity_change() {
     );
     assert_eq!(json_field(pack, "card_left"), REFERENCE_CARD);
     assert!(pack.contains("\"changed\":false"), "{out}");
+    assert!(out.contains("\"evidence_regime\":{"), "{out}");
+    assert!(out.contains("\"solver_path\":{"), "{out}");
+    assert!(out.contains("\"warnings_and_no_claims\":{"), "{out}");
+    assert!(out.contains("\"next_actions\":["), "{out}");
+}
+
+/// Relocating the ledger archive to a new directory path must produce a
+/// byte-for-byte identical semantic comparison with zero path leakage.
+#[test]
+fn ledger_relocation_preserves_byte_identical_comparison_and_semantic_sections() {
+    let reference = reference();
+    let dir = scratch("relocate");
+    let ledger_a = dir.join("orig-ledger.db");
+    let relocated_dir = dir.join("moved-archive");
+    std::fs::create_dir_all(&relocated_dir).expect("relocated dir");
+    let ledger_b = relocated_dir.join("copied-ledger.db");
+
+    import(&reference.fsim, &reference.stl, &ledger_a);
+    let run_id = complete_run(&reference.fsim, &ledger_a, &reference.aluminium);
+
+    let original = compare_json(&run_id, &run_id, &ledger_a);
+    assert_eq!(original.exit_code, exit::SUCCESS, "{}", original.stderr);
+
+    std::fs::copy(&ledger_a, &ledger_b).expect("copy ledger to relocated path");
+    let relocated = compare_json(&run_id, &run_id, &ledger_b);
+    assert_eq!(relocated.exit_code, exit::SUCCESS, "{}", relocated.stderr);
+    assert_eq!(original.stdout, relocated.stdout);
+
+    // Semantic sections report intact regime, unchanged solver path, and
+    // honest next_actions for the unmeasured NO-DATA budget terms without
+    // inventing a winner.
+    assert!(
+        relocated
+            .stdout
+            .contains("\"evidence_regime\":{\"left\":{\"colors\":[\"estimated\"]"),
+        "{}",
+        relocated.stdout
+    );
+    assert!(
+        relocated
+            .stdout
+            .contains("\"solver_path\":{\"left\":{"),
+        "{}",
+        relocated.stdout
+    );
+    assert!(
+        relocated
+            .stdout
+            .contains("\"kind\":\"missing-budget-terms\""),
+        "{}",
+        relocated.stdout
+    );
+    assert!(
+        relocated.stdout.contains("\"changed\":false"),
+        "{}",
+        relocated.stdout
+    );
+}
+
+/// An import-only ledger without a completed seven-stage solve must refuse
+/// cleanly without emitting any fabricated diff rows.
+#[test]
+fn incomplete_run_without_completed_stages_refuses_fail_closed() {
+    let reference = reference();
+    let dir = scratch("incomplete");
+    let ledger = dir.join("ledger.db");
+    import(&reference.fsim, &reference.stl, &ledger);
+    let bogus_run = "1".repeat(64);
+    let output = compare_json(&bogus_run, &bogus_run, &ledger);
+    assert_eq!(output.exit_code, exit::REFUSED, "{}", output.stderr);
+    assert!(output.stdout.contains("\"status\":\"refused\""), "{}", output.stdout);
+    assert!(!output.stdout.contains("\"qoi_diffs\":"), "{}", output.stdout);
+    assert!(!output.stdout.contains("\"changed\":"), "{}", output.stdout);
 }
