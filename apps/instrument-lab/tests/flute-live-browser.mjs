@@ -73,6 +73,11 @@ try{
   }
   const mismatch=captured.findIndex((x,i)=>x!==expected[i]);
   assert.equal(mismatch,-1,'first differing interleaved sample '+mismatch);
+  await page.evaluate(()=>document.querySelector('#player').open=true);
+  await page.waitForFunction(()=>parseFloat(document.querySelector('#left-loads b').textContent)>0&&
+    parseFloat(document.querySelector('#lip-size').textContent)>0);
+  assert.equal(await page.locator('.hands b').count(),9);
+  await page.evaluate(()=>document.querySelector('#player').open=false);
   for(const view of ['Keys','Jet','Bore','Flute']){
     const n=await page.evaluate(()=>samples.length);
     await page.getByRole('button',{name:view,exact:true}).click();

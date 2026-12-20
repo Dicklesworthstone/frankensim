@@ -6,6 +6,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { packetSize } from '../src/flutePlayer.mjs';
 
 const root=fileURLToPath(new URL('../',import.meta.url));
 
@@ -17,6 +18,7 @@ export async function buildKeyboard(outDir){
     throw Error('Build the self-contained flute engine with --features live-noise');
   const wasm='flute-'+createHash('sha256').update(bytes).digest('hex').slice(0,16)+'.wasm';
   const card=JSON.parse(execFileSync('python3',[resolve(root,'tools/flute_live.py')],{encoding:'utf8'}));
+  card.packetSize=packetSize;
   const {output}=await build({
     root,base:'./',publicDir:false,configFile:false,logLevel:'warn',
     define:{__FLUTE_WASM__:JSON.stringify('./'+wasm),__FLUTE_INSTRUMENT__:JSON.stringify(card)},

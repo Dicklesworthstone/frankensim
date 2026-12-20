@@ -6,6 +6,7 @@ import { gallery } from './fluteRoom';
 import worklet from './fluteAudio.worklet.js?worker&url';
 
 declare const __FLUTE_INSTRUMENT__:{
+  packetSize:number;
   device:number[];
   geometry:FluteGeometry;
   positions:{pads:number[];attack:number[];sustain:number[]}[];
@@ -53,6 +54,32 @@ let frame:Exposure={
 };
 let draw:Awaited<ReturnType<typeof stage>>|undefined, view=0,vent=6,painting=false;
 let latest:Float32Array|null=null;
+const player=el<HTMLDetailsElement>('player');
+const loads=['left','right'].flatMap(hand=>{
+  const names=['Index','Middle','Ring','Little'];
+  if(hand==='left')names.unshift('Thumb');
+  return names.map(name=>{
+    const cell=document.createElement('span'),force=document.createElement('b');
+    force.textContent='—';
+    cell.append(name,force);
+    el(hand+'-loads').append(cell);
+    return force;
+  });
+});
+function showPlayer(){
+  if(!player.open||!latest)return;
+  // The exposure starts after the 768 audio samples in a packet.
+  const v=latest;
+  loads.forEach((cell,i)=>{
+    const force=v[183+i]!;
+    cell.textContent=force.toFixed(2);
+    cell.style.setProperty('--load',Math.min(100,100*force)+'%');
+  });
+  const mm=(m:number)=>(1000*m).toFixed(2);
+  el('lip-size').textContent=mm(v[2]!)+' × '+mm(v[3]!)+' mm';
+  el('lip-reach').textContent=mm(v[1]!)+' mm';
+}
+player.ontoggle=showPlayer;
 function repaint(reset=false){
   draw?.(frame,view,vent,reset,1,undefined,undefined,geo.metal.card,0,true,true,frame.pressure>0);
 }
@@ -66,6 +93,7 @@ function exposure(){
     wave:Array.from(v.subarray(21,150)),jet,jetPeak:Math.max(...jet.map(Math.abs)),
     flow:Array.from(v.subarray(163,181))};
   el('pressure').textContent=Math.round(frame.pressure)+' Pa';
+  showPlayer();
   repaint();
 }
 
@@ -134,7 +162,7 @@ async function connect(){
   // gallery changes. Direct playback never enters this queue.
   const blocks=12;
   const ring=window.crossOriginIsolated&&typeof SharedArrayBuffer==='function'
-    ?new SharedArrayBuffer(4*(2+951*blocks)):undefined;
+    ?new SharedArrayBuffer(4*(2+card.packetSize*blocks)):undefined;
   const channel=ring?undefined:new MessageChannel();
   const url=new URL(location.href),mode=url.searchParams.get('audio');
   const engine=worker=new Worker(new URL('./fluteWorker.mjs',import.meta.url),{type:'module'});

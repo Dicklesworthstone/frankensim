@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Flutist, LiveVoice } from '../src/flutePlayer.mjs';
+import { Flutist, LiveVoice, packetSize } from '../src/flutePlayer.mjs';
 
 const card=JSON.parse(execFileSync('python3',[fileURLToPath(new URL('../tools/flute_live.py',import.meta.url))]));
 const module=new WebAssembly.Module(readFileSync(process.env.FLUTE_WASM||
@@ -30,7 +30,7 @@ test('G5. A quick tap speaks and releases, independent of block boundaries and p
 });
 
 test('G5. The last live exposure belongs to the final audio block, even between probe ticks',()=>{
-  const live=new LiveVoice(module,card),reference=voice(),packet=new Float32Array(951);
+  const live=new LiveVoice(module,card),reference=voice(),packet=new Float32Array(packetSize);
   // Release A4 so the decay ends five blocks after a regular exposure.
   for(let i=0;i<180;i++){
     if(i===0||i===62){
@@ -44,12 +44,32 @@ test('G5. The last live exposure belongs to the final audio block, even between 
     const idle=packet[950]===1;
     assert.equal(packet[949],i%6===0||idle?reference.time:0);
     if(packet[949])assert.deepEqual(packet.subarray(789,949),reference.probes,'probes at block '+i);
+    if(packet[949])assert.deepEqual(packet.subarray(951),new Float32Array(reference.x.memory.buffer,reference.x.buffer(7),9));
     if(idle){
       assert.equal(i%6,5);
       return;
     }
   }
   assert.fail('voice never reached idle');
+});
+
+test('G3. A trill reversal preserves momentum and the ring finger reloads its key',()=>{
+  const p=voice();
+  p.gesture(66,1,.5);
+  for(let i=0;i<180;i++)p.render(48,false);
+  const loads=new Float32Array(p.x.memory.buffer,p.x.buffer(7),9);
+  assert.ok(loads[7]>0);
+  p.gesture(67,1,.5,true);
+  for(let i=0;i<12;i++)p.render(48,false);
+  const opening=p.next[16];
+  assert.ok(opening>0&&opening<1);
+  assert.equal(loads[7],0);
+  p.gesture(66,1,.5,true);
+  p.render(48,false);
+  assert.ok(p.next[16]>opening);
+  for(let i=0;i<75;i++)p.render(48,false);
+  assert.equal(p.next[16],0);
+  assert.ok(loads[7]>0);
 });
 
 // First substantial autocorrelation peak of the microphone pressure.
