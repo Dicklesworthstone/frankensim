@@ -1,0 +1,220 @@
+import {RATE,STRIDE,INTERVAL} from "./guitar-engine.js";
+import liveURL from "./guitar-live.js?worker&url";
+
+export const channels=[0,1,2,82,83];
+export const dataURL=typeof __GUITAR_BASE__==="string"?__GUITAR_BASE__:"./data/guitar/";
+export async function read(name){
+  const res=await fetch(dataURL+name);
+  if(!res.ok)throw Error(name+" · HTTP "+res.status);
+  return res.arrayBuffer();
+}
+
+// One page = one second of solved acoustic and mechanical samples.
+// Page seeks start from the exact physical state, including wall travel,
+// dampers, partial nail strokes and the motion of unplayed strings.
+class Pages {
+  constructor(module,assembly,notify,fail){
+    this.module=module;this.a=assembly;
+    this.pages=new Map();
+    this.pending=new Map();
+    this.version=0;
+    this.notify=notify;this.fail=fail;
+  }
+  async open(name){
+    const generation=++this.version;
+    this.worker?.terminate();
+    this.worker=null;
+    for(const callback of this.pending.values())callback(null);
+    this.pages.clear();this.pending.clear();
+    const states=await read(name+".bin");
+    if(this.version!==generation)return false;
+    const worker=this.worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
+    const abort=e=>{
+      if(this.version!==generation)return;
+      for(const callback of this.pending.values())callback(null);
+      this.pending.clear();worker.terminate();this.worker=null;
+      this.fail(e);
+    };
+    worker.onerror=e=>abort(Error(e.message));
+    worker.onmessage=({data:d})=>{
+      if(d.generation!==this.version)return;
+      if(d.error){abort(Error(d.error));return;}
+      const page={row:d.result,buffers:new Map()};
+      this.pages.set(d.index,page);
+      while(this.pages.size>5)this.pages.delete(this.pages.keys().next().value);
+      this.pending.get(d.index)?.(page);
+      this.pending.delete(d.index);
+      this.notify(d.index);
+    };
+    worker.postMessage({module:this.module,assembly:this.a,states,name,generation},[states]);
+    return true;
+  }
+  request(index){
+    if(!this.worker||index<0||index*INTERVAL>=this.a.player.samples)return null;
+    const page=this.pages.get(index);
+    if(page){
+      this.pages.delete(index);this.pages.set(index,page);
+      return page;
+    }
+    if(this.pending.has(index))return this.pending.get(index).promise;
+    let done;
+    const promise=new Promise(resolve=>{done=resolve;});
+    done.promise=promise;
+    this.pending.set(index,done);
+    this.worker.postMessage({generation:this.version,index});
+    return promise;
+  }
+  at(t,ch){
+    if(t<0)return 0;
+    return this.pages.get(Math.floor(t/INTERVAL))?.row[(t%INTERVAL)*STRIDE+ch]??NaN;
+  }
+  row(t){
+    const i=t%INTERVAL*STRIDE;
+    return this.pages.get(Math.floor(t/INTERVAL))?.row.subarray(i,i+STRIDE);
+  }
+}
+
+export class Transport {
+  constructor(module,a,redraw,fail){
+    this.a=a;this.module=module;this.limit=a.player.samples;
+    this.t=Math.max(0,a.player.bars[0][0]-Math.round(.24*RATE));
+    this.rate=1;this.ear=82;this.loop=null;
+    this.playing=false;this.segments=[];this.revision=0;
+    this.redraw=redraw;this.fail=fail;
+    this.pages=new Pages(module,a,i=>{
+      if(Math.abs(i-Math.floor(this.t/INTERVAL))<=1)redraw();
+    },fail);
+    this.history=new Float32Array(8192*STRIDE);
+    this.at=(t,ch)=>{
+      if(this.manual){
+        if(t<0||t<=this.liveTime-8192||t>this.liveTime)return NaN;
+        return this.history[(t%8192)*STRIDE+ch];
+      }
+      return this.pages.at(t,ch);
+    };
+  }
+  async context(){
+    const ctx=this.ctx??=new AudioContext({sampleRate:RATE,latencyHint:"interactive"});
+    if(ctx.sampleRate!==RATE)throw Error("This studio needs a 48 kHz audio context.");
+    if(ctx.state!=="running")await ctx.resume();
+    return ctx;
+  }
+  current(){
+    if(!this.playing)return this.t;
+    const time=this.ctx.currentTime;
+    for(const part of this.segments){
+      if(time<part.start)break;
+      this.t=Math.min(part.end-1,part.sample+Math.floor((time-part.start)*this.rate*RATE));
+    }
+    return this.t;
+  }
+  stop(){
+    this.revision++;
+    this.current();
+    this.playing=false;
+    for(const s of this.segments){
+      s.node.onended=null;s.node.stop();s.node.disconnect();
+    }
+    this.segments=[];
+  }
+  async warm(t){
+    const index=Math.floor(t/INTERVAL);
+    await this.pages.request(index);
+    if(t%INTERVAL<4096)this.pages.request(index-1);
+    if(t%INTERVAL>INTERVAL-1024)this.pages.request(index+1);
+  }
+  async move(t,play){
+    this.stop();
+    this.t=Math.max(0,Math.min(this.limit-1,Math.floor(t)));
+    if(!play){await this.warm(this.t);this.redraw();return;}
+    const token=this.revision;
+    const ctx=await this.context();
+    if(token!==this.revision)return;
+    this.playing=true;
+    this.redraw();
+    let sample=this.t, when=0;
+    const fill=async()=>{
+      // Schedule contiguous buffers ahead on the AudioContext clock.
+      // Never depend on a canvas frame or on wall-clock timers for audio.
+      if(token!==this.revision||this.filling===token)return;
+      this.filling=token;
+      try {
+        while(this.segments.length<4&&sample<this.limit&&token===this.revision){
+          const page=await this.pages.request(Math.floor(sample/INTERVAL));
+          if(token!==this.revision||!page)return;
+          const end=Math.min(this.limit,sample+INTERVAL-sample%INTERVAL,this.loop?.[1]??this.limit);
+          if(sample>=end)throw Error("Empty loop interval");
+          let buffer=page.buffers.get(this.ear);
+          if(!buffer){
+            buffer=ctx.createBuffer(1,page.row.length/STRIDE,RATE);
+            const out=buffer.getChannelData(0);
+            for(let j=0;j<out.length;j++)out[j]=page.row[j*STRIDE+this.ear];
+            page.buffers.set(this.ear,buffer);
+          }
+          const node=ctx.createBufferSource();
+          node.buffer=buffer;node.playbackRate.value=this.rate;node.connect(ctx.destination);
+          if(!when)when=ctx.currentTime+.035;
+          if(when<ctx.currentTime){
+            this.underruns=(this.underruns??0)+1;
+            when=ctx.currentTime+.015;
+          }
+          const segment={node,sample,start:when,end};
+          this.segments.push(segment);
+          node.onended=()=>{
+            node.disconnect();
+            if(token!==this.revision)return;
+            const index=this.segments.indexOf(segment);
+            if(index>=0)this.segments.splice(index,1);
+            if(!this.segments.length&&sample>=this.limit&&this.filling!==token){
+              this.t=this.limit-1;
+              this.playing=false;this.redraw();
+            } else fill().catch(this.fail);
+          };
+          node.start(when,(sample%INTERVAL)/RATE,(end-sample)/RATE);
+          when+=(end-sample)/(RATE*this.rate);
+          sample=end===this.loop?.[1]?this.loop[0]:end;
+        }
+      } finally{if(this.filling===token)this.filling=null;}
+    };
+    await fill();
+  }
+  async hand(on){
+    this.stop();
+    this.manual=on;
+    if(this.live){
+      this.live.port.onmessage=null;
+      this.live.port.postMessage({close:true});
+      this.live.disconnect();this.live=null;
+    }
+    if(!on){this.redraw();return;}
+    const token=this.revision;
+    const ctx=await this.context();
+    if(!ctx.audioWorklet)throw Error("Live play needs HTTPS or localhost and an AudioWorklet.");
+    await (this.worklet??=ctx.audioWorklet.addModule(liveURL));
+    if(token!==this.revision)return;
+    this.liveTime=0;
+    this.history.fill(0);
+    const live=this.live=new AudioWorkletNode(ctx,"nylon",{
+      numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],
+      processorOptions:{module:this.module,assembly:this.a,name:this.name,listener:this.ear}
+    });
+    live.onprocessorerror=()=>this.fail(Error("AudioWorklet stopped"));
+    live.port.onmessage=({data:d})=>{
+      if(this.live!==live)return;
+      if(d.error){this.fail(Error(d.error));return;}
+      const n=d.probes.length/STRIDE;
+      const first=Math.min(n,8192-d.frame%8192);
+      this.history.set(d.probes.subarray(0,first*STRIDE),(d.frame%8192)*STRIDE);
+      if(first<n)this.history.set(d.probes.subarray(first*STRIDE));
+      this.liveTime=d.frame+n-1;this.redraw();
+    };
+    live.connect(ctx.destination);
+  }
+  async load(name){
+    const replay=this.playing;
+    this.stop();this.name=name;
+    if(!await this.pages.open(name))return;
+    if(this.manual)await this.hand(true);
+    else await this.move(this.t,replay);
+  }
+}

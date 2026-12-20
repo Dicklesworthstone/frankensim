@@ -1,0 +1,65 @@
+// Build seekable states, never prerecorded sound, for the site. Also write
+// local three-receiver WAV files to audition the very same solve.
+import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
+import {Guitar, RATE, INTERVAL, STRIDE, variants} from "../src/guitar-engine.js";
+import {strict as assert} from "node:assert";
+
+const [json, wasm, dir, version, seconds] = process.argv.slice(2);
+const assembly = JSON.parse(readFileSync(json));
+const mod = new WebAssembly.Module(readFileSync(wasm));
+mkdirSync(dir,{recursive:true});
+for (const name of version ? [version] : variants) {
+  assert(variants.includes(name));
+  const bank = new Guitar(mod, assembly, name);
+  const count = Math.min(assembly.player.samples, Math.round((seconds || 200)*RATE));
+  const listeners=[0,1,2,82,83];
+  const pcm = new Float32Array(listeners.length*count);
+  const states = new Float64Array(Math.ceil(count/INTERVAL)*bank.state.length);
+  const start = performance.now();
+  let peak = 0, square = 0, releases = 0, first, work = 0, back = 0;
+  for (let i=0; i<count; i+=INTERVAL) {
+    states.set(bank.save(), (i/INTERVAL)*bank.state.length);
+    bank.solve(Math.min(INTERVAL,count-i),(t,row,n)=>{
+      for(let j=0; j<n; j++){
+        const k=j*STRIDE;
+        for (let s=0; s<6; s++) {
+          const base=k+22+10*s;
+          if(row[base+9]) {
+            releases++;
+            first ??= (t+j)/RATE;
+          }
+          const p=row[base+8]/RATE;
+          if(p<0) back-=p; else work+=p;
+        }
+        for (let l=0; l<listeners.length; l++) {
+          const p=row[k+listeners[l]];
+          pcm[(t+j)*listeners.length+l]=p;
+          peak=Math.max(peak,Math.abs(p));
+          square+=p*p;
+        }
+      }
+    });
+  }
+  console.log(name,{first,releases,peak,rms:Math.sqrt(square/pcm.length),work,back,
+                     seconds:(performance.now()-start)/1000});
+  // Seek into a ringing note. Check all three channels and final state.
+  const i=Math.floor(0.52*count/INTERVAL)*INTERVAL;
+  const verify = new Guitar(mod,assembly,name);
+  const offset = i/INTERVAL*bank.state.length;
+  verify.seek(i,states.subarray(offset,offset+bank.state.length));
+  verify.solve(Math.min(INTERVAL,count-i),(t,row,n)=>{
+    for(let j=0; j<n; j++) for(let l=0; l<listeners.length; l++)
+      assert.equal(pcm[(t+j)*listeners.length+l], row[j*STRIDE+listeners[l]]);
+  });
+  assert.deepEqual(verify.save(), i+INTERVAL<count ?
+    states.slice(offset+bank.state.length,offset+2*bank.state.length) : bank.save());
+  writeFileSync(dir+"/"+name+".bin",states,{flag:"wx"});
+  const wav=Buffer.alloc(44+pcm.byteLength);
+  wav.write("RIFF"); wav.writeUInt32LE(36+pcm.byteLength,4); wav.write("WAVEfmt ",8);
+  wav.writeUInt32LE(16,16); wav.writeUInt16LE(3,20); wav.writeUInt16LE(listeners.length,22);
+  wav.writeUInt32LE(RATE,24); wav.writeUInt32LE(RATE*4*listeners.length,28);
+  wav.writeUInt16LE(4*listeners.length,32); wav.writeUInt16LE(32,34); wav.write("data",36);
+  wav.writeUInt32LE(pcm.byteLength,40);
+  new Float32Array(wav.buffer,wav.byteOffset+44,pcm.length).set(pcm);
+  writeFileSync(dir+"/"+name+".wav",wav,{flag:"wx"});
+}

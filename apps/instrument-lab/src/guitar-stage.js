@@ -1,0 +1,298 @@
+import * as T from "three";
+import {makeGuitar,v} from "./guitar-luthier.js";
+
+const [loadRenderer]=Object.values(import.meta.glob("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
+const {PI,cos,sin,exp,min,max}=Math;
+
+// Two high studio windows, the darker floor and the rim strip. A linear
+// HDR light probe keeps the gold case legible at every orbit angle.
+function lightProbe(){
+  const w=768,h=384;
+  const pixels=new Uint16Array(w*h*4);
+  for(let i=0;i<w*h;i++){
+    const a=((i%w+.5)/w-.5)*PI*2, b=((Math.floor(i/w)+.5)/h-.5)*PI;
+    const panel=(x,y,dx,dy)=>exp(-(((a-x)/dx)**8+((b-y)/dy)**8));
+    const warm=panel(2.8,.32,.13,.69)*9+panel(-.72,.41,.053,.8)*4+
+      panel(1.63,1.12,1.75,.12)*3+.52*panel(2,-.75,1.2,.38);
+    const blue=panel(.32,.4,.38,.49)*3.6+panel(1.88,.13,.052,.61)*3+panel(-2,.2,.6,.71)*1.8;
+    const light=.028+.08*max(0,sin(b));
+    pixels[4*i]=T.DataUtils.toHalfFloat(light+warm+.5*blue);
+    pixels[4*i+1]=T.DataUtils.toHalfFloat(light+warm*.79+.73*blue);
+    pixels[4*i+2]=T.DataUtils.toHalfFloat(light+warm*.53+blue);
+    pixels[4*i+3]=T.DataUtils.toHalfFloat(1);
+  }
+  const env=new T.DataTexture(pixels,w,h,T.RGBAFormat,T.HalfFloatType);
+  env.mapping=T.EquirectangularReflectionMapping;
+  env.colorSpace=T.LinearSRGBColorSpace;
+  env.needsUpdate=true;
+  return env;
+}
+
+export async function makeStage(canvas,a,report) {
+  const adapter=loadRenderer&&navigator.gpu?.requestAdapter?.().catch(()=>null);
+  const scene=new T.Scene();
+  scene.add(new T.HemisphereLight(0xe1ebff,0xb86639,.35));
+  function lamp(rgb,strength,x,y,z){
+    const light=new T.DirectionalLight(rgb,strength);
+    light.position.set(x,y,z);
+    scene.add(light);
+    return light;
+  }
+  const key=lamp(0xfff2e3,2.21,-1.19,.84,.66);
+  key.castShadow=true;
+  key.shadow.mapSize.set(2048,2048);
+  Object.assign(key.shadow.camera,{left:-.55,right:.55,bottom:-.53,top:.53,near:.1,far:3});
+  key.shadow.camera.updateProjectionMatrix();
+  key.shadow.normalBias=.00035;key.shadow.bias=-.00005;key.shadow.radius=3;
+  lamp(0xffb979,2.54,.64,.75,-.66);
+  lamp(0xffefdc,.54,.65,-.44,.7);
+  lamp(0xffd59d,.54,-.33,-.73,-.55);
+  const stand=new T.Group();
+  scene.add(stand);
+  const instrument=makeGuitar(stand,a);
+  const backdrop=salon(scene);
+  const camera=new T.PerspectiveCamera(27,1,.007,8);
+  const target=v(0,0,0);
+  let yaw,pitch,basePitch,baseYaw,tilt,span,vertical,zoom=1,framing;
+  let renderer,latest,pending=false,running=false,settle=0,width=0,height=0,device;
+  let drag=null,lost=false;
+  function reframe(name) {
+    framing=name;zoom=1;
+    const pose={
+      full:[.073,-.072,-.024,1.035,.508,.30,-.32,.29],
+      neck:[-.176,0,0,.623,.223,.1,-.39,.11],
+      body:[.249,0,-.016,.628,.462,.06,-.32,.16],
+      saddle:[.312,0,.004,.251,.232,.17,-.6,.12],
+      plate:[.244,0,0,.609,.462,0,0,0],
+      inside:[.244,0,-.052,.612,.467,-.19,-.38,.08],
+      modes:[.244,0,0,.618,.46,-.08,-.27,.06],
+      air:[.158,0,.001,.306,.255,.02,-.59,.11]
+    }[name];
+    target.set(...pose.slice(0,3));
+    [span,vertical,baseYaw,basePitch,tilt]=pose.slice(3);
+    yaw=pitch=0;
+    draw();
+  }
+  function layout(){
+    const w=canvas.clientWidth,h=canvas.clientHeight;
+    if(!w||!h)return false;
+    if(width!==w||height!==h){
+      width=w;height=h;
+      const scale=min(2.6,max(2,window.devicePixelRatio),Math.sqrt(2600000/(w*h)));
+      renderer.setDrawingBufferSize(w,h,scale);
+    }
+    camera.aspect=w/h;
+    const compact=framing==="full"?T.MathUtils.smoothstep(1.9-camera.aspect,0,.72):0;
+    stand.rotation.set(basePitch,-baseYaw,-tilt-.37*compact,"ZXY");
+    const aim=target.clone().applyQuaternion(stand.quaternion);
+    aim.x+=.029*compact;
+    aim.y-=.014*compact;
+    const distance=1.2;
+    camera.fov=360/PI*Math.atan(max((span-.038*compact)/camera.aspect,vertical+.268*compact)/(zoom*2*distance));
+    camera.position.set(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch)).multiplyScalar(distance).add(aim);
+    camera.lookAt(aim);
+    camera.updateProjectionMatrix();camera.updateMatrixWorld();
+    return true;
+  }
+  const name=document.querySelector("#renderer");
+  const configure=()=>{
+    width=height=0;
+    renderer.shadowMap.enabled=true;
+    renderer.shadowMap.type=T.PCFShadowMap;
+  };
+  function webgl(){
+    scene.environment=lightProbe();
+    scene.environmentIntensity=.35;
+    renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:"high-performance"});
+    renderer.toneMapping=T.AgXToneMapping;
+    renderer.toneMappingExposure=1.14;
+    canvas.addEventListener("webglcontextlost",event=>{
+      event.preventDefault();lost=true;
+      name.textContent="Restoring WebGL 2…";
+    });
+    canvas.addEventListener("webglcontextrestored",()=>{
+      lost=false;configure();name.textContent=canvas.dataset.renderer;draw();
+    });
+    configure();
+    name.textContent=canvas.dataset.renderer="WebGL 2 · fallback";
+  }
+  function attach(){
+    const adjust=delta=>{zoom=T.MathUtils.clamp(zoom*delta,.35,5);draw();};
+    canvas.onpointerdown=e=>{
+      if(drag)return;
+      drag={id:e.pointerId,x:e.clientX,y:e.clientY};
+      canvas.setPointerCapture(e.pointerId);
+    };
+    canvas.onpointermove=e=>{
+      if(drag?.id!==e.pointerId)return;
+      yaw-=(e.clientX-drag.x)*.008;
+      pitch=T.MathUtils.clamp(pitch+(e.clientY-drag.y)*.008,-1.52,1.52);
+      drag.x=e.clientX;drag.y=e.clientY;draw();
+    };
+    canvas.onlostpointercapture=()=>{drag=null;};
+    canvas.onwheel=e=>{e.preventDefault();adjust(exp(-e.deltaY*.0015));};
+    document.querySelector("#undo").onclick=()=>reframe(framing);
+    document.querySelector("#away").onclick=()=>adjust(.82);
+    document.querySelector("#near").onclick=()=>adjust(1/.82);
+  }
+  function fallback(){
+    if(!device)return;
+    device=false;
+    renderer?.dispose?.();
+    const copy=canvas.cloneNode(false);
+    canvas.replaceWith(copy);canvas=copy;
+    webgl();attach();
+  }
+  async function draw(refinements=48) {
+    clearTimeout(settle);
+    if(running){pending=true;return;}
+    if(!renderer||!latest||lost||canvas.hidden||!layout())return;
+    running=true;
+    const d=latest;
+    try {
+      instrument(d);
+      backdrop(d);
+      if(device)await renderer.renderAsync(scene,camera);
+      else renderer.render(scene,camera);
+      if(device)canvas.dataset.idle=renderer.info?.f3d?.idle?.reason||"";
+      canvas.dataset.ready=d.view;
+    } catch(e){
+      if(!device){report(e);lost=true;}
+      else {
+        console.warn("FrankenThreeD unavailable",e);
+        fallback();pending=true;
+      }
+    } finally {
+      running=false;
+      if(pending){pending=false;draw();}
+      else if(device&&refinements&&!d.moving&&canvas.dataset.idle!=="converged-reuse"){
+        settle=setTimeout(()=>draw(refinements-1),24);
+      }
+    }
+  }
+  reframe("full");
+  const first=await adapter;
+  if(first){
+    device=true;
+    try {
+      const [{createWebGPURendererClass},three]=await Promise.all([loadRenderer(),import("three/webgpu")]);
+      const GPU=createWebGPURendererClass(three,{
+        firstAdapter:{gpu:navigator.gpu,adapter:first},maxDraws:256,
+        visualPreset:"studio",visualStaging:"none",autoIbl:"studio-softbox",
+        agxLook:"punchy",idleRefine:true,idleMaxSamples:16,
+        dof:{focusDistance:1.2,fStop:14,focalLengthMm:55,maxCocPx:2}
+      });
+      renderer=new GPU({canvas,alpha:true,antialias:true});
+      await renderer.init();
+      configure();
+      name.textContent=canvas.dataset.renderer="FrankenThreeD · WebGPU";
+      renderer.onDeviceLost=()=>{fallback();draw();};
+    } catch(e){
+      console.warn("Could not initialize FrankenThreeD",e);
+      fallback();
+    }
+  } else webgl();
+  attach();
+  new ResizeObserver(()=>draw()).observe(canvas.parentElement);
+  return {frame:reframe,render(d){
+    latest=d;
+    canvas.hidden=["spectrum","release"].includes(d.view);
+    if(!canvas.hidden)draw();
+  }};
+}
+
+// Painted plaster arches, timber wainscot and pools of light. These
+// occupy the four real walls of the selected room. They stay in world
+// space, so the perspective follows the listener when orbiting.
+function salon(scene){
+  const room=new T.Group();
+  scene.add(room);
+  const w=1536,h=1024;
+  const c=document.createElement("canvas").getContext("2d");
+  c.canvas.width=w;c.canvas.height=h;
+  function pool(x,y,rx,ry,a,b){
+    c.save();c.translate(x,y);c.scale(rx,ry);
+    const g=c.createRadialGradient(0,0,0,0,0,1);
+    g.addColorStop(0,a);g.addColorStop(.33,b);g.addColorStop(1,b.slice(0,7)+"00");
+    c.fillStyle=g;c.fillRect(-1,-1,2,2);c.restore();
+  }
+  function shade(x,y,w,h,colors){
+    const g=c.createLinearGradient(x,y,x+w,y);
+    for(let i=0;i<colors.length;i++)g.addColorStop(i/(colors.length-1),colors[i]);
+    c.fillStyle=g;c.fillRect(x,y,w,h);
+  }
+  function bake(){
+    c.filter="blur(7px)";c.drawImage(c.canvas,0,0);c.filter="none";
+    const a=c.getImageData(0,0,w,h);
+    const t=new T.DataTexture(new Uint8Array(a.data.buffer),w,h);
+    t.colorSpace=T.SRGBColorSpace;t.generateMipmaps=true;
+    t.magFilter=T.LinearFilter;t.minFilter=T.LinearMipmapLinearFilter;
+    t.flipY=true;t.needsUpdate=true;
+    return new T.MeshBasicMaterial({map:t,color:0x747270});
+  }
+  c.fillStyle="#213231";c.fillRect(0,0,w,h);
+  const bay=w/5;
+  for(let j=-1;j<=5;j++){
+    const x=bay*(j+.5);
+    c.beginPath();c.moveTo(x-120,770);c.lineTo(x-120,355);
+    c.arc(x,355,120,PI,2*PI);c.lineTo(x+120,770);c.closePath();
+    c.fillStyle="#182825";c.fill();
+    c.strokeStyle="#0e1717";c.lineWidth=14;c.stroke();
+    c.strokeStyle="#3a4136";c.lineWidth=4;c.stroke();
+    c.save();c.clip();
+    for(let k=-120;k<120;k+=18){
+      shade(x+k,180,18,640,["#112424","#283836","#0e201f"]);
+    }
+    pool(x,200,171,482,"#6470695a","#6270653d");
+    c.restore();
+    const q=x-.5*bay;
+    shade(q-20,100,40,632,["#0c1212","#3d2d21","#725035","#221b14"]);
+    c.fillStyle="#322819";c.fillRect(q-18,374,36,113);
+    c.fillStyle="#ac8351";c.fillRect(q-9,366,18,96);
+    c.fillStyle="#fff1b9";c.fillRect(q-4,373,8,76);
+    if(j%2)continue;
+    pool(q,412,144,218,"#ffd69ddd","#e39c4776");
+    pool(q,411,58,89,"#ffeec9f3","#ffb95b5c");
+    pool(q,301,100,198,"#edb0626d","#e79c4b3c");
+    pool(q,542,89,203,"#e8a14f67","#b471383d");
+  }
+  for(let i=0;i<30;i++)shade(i*w/30,733,w/30,h-733,["#211513","#352119","#36211a","#251613"]);
+  for(const y of [112,710,745,955]){
+    c.fillStyle="#1b110f";c.fillRect(0,y,w,29);
+    c.fillStyle="#543520";c.fillRect(0,y+6,w,12);
+    c.fillStyle="#816447";c.fillRect(0,y+7,w,3);
+  }
+  pool(w/2,h,1100,380,"#080c0dea","#080c0d8f");
+  const wall=bake();
+  for(let j=0;j<4;j++){
+    const mesh=new T.Mesh(new T.PlaneGeometry(1,1),wall);
+    mesh.rotation.y=j*PI/2;room.add(mesh);
+  }
+  c.fillStyle="#281b16";c.fillRect(0,0,w,h);
+  for(let i=0;i<40;i++){
+    const y=i*h/40,offset=(i%4)*-120;
+    for(let j=0;j<5;j++)shade(offset+j*480,y,479,h/40-2,["#322216","#533720","#3d2618"]);
+  }
+  pool(w*.5,h/2,w*.5,h/2,"#ffc88058","#fca85532");
+  pool(w*.5,h/2,210,65,"#160e0cde","#160f0c99");
+  const floor=new T.Mesh(new T.PlaneGeometry(1,1),bake());
+  floor.rotation.x=-PI/2;
+  room.add(floor);
+  const roof=new T.Mesh(new T.PlaneGeometry(1,1),new T.MeshBasicMaterial({color:0x232422}));
+  roof.rotation.x=PI/2;room.add(roof);
+  let last;
+  return d=>{
+    room.visible=["whole","inside","air"].includes(d.view);
+    if(last===d.ear)return;
+    last=d.ear;
+    const [width,length,height,x,z,y]=d.ear===83?[7.5,9.2,4.8,3.55,3.1,1.12]:[4.8,5.6,3.1,2.1,1.9,1.12];
+    const cx=width/2-x,cz=length/2-z;
+    for(let j=0;j<4;j++){
+      const piece=room.children[j],a=j*PI/2;
+      piece.scale.set(j%2?length:width,height,1);
+      piece.position.set(cx-sin(a)*width/2,height/2-y,cz-cos(a)*length/2);
+    }
+    floor.scale.set(width,length,1);floor.position.set(cx,-y,cz);
+    roof.scale.copy(floor.scale);roof.position.set(cx,height-y,cz);
+  };
+}

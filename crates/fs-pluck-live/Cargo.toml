@@ -10,6 +10,9 @@ layer = "L3"
 
 [workspace]
 
+[features]
+soundbox = []
+
 [lib]
 crate-type = ["cdylib", "rlib"]
 

@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Classical guitar · Scarlatti K. 146 · FrankenSim</title>
+<meta name="theme-color" content="#111617">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='8' fill='%23111716'/%3E%3Cpath d='M1 20 20 1l19 19-19 19zM12 21l4-5 4 11 4-15 3 8h4' fill='none' stroke='%23ffcb87' stroke-width='2'/%3E%3C/svg%3E">
+<meta name="description" content="Play six coupled strings, catch a nail release and see a braced guitar breathe. A performance of Domenico Scarlatti’s Sonata K. 146 computed at 48 kHz.">
+</head>
+<body>
+<main>
+<header>
+  <div class="maker"><svg viewBox="0 0 40 40" aria-hidden="true"><path d="M1 20 20 1l19 19-19 19zM6 20 20 6l14 14-14 14zM12 21l4-5 4 11 4-15 3 8h4"/></svg>FrankenSim<small>Instrument lab</small></div>
+  <div class="actions"><button id="about">Field notes</button><button id="manual">Play by hand</button></div>
+</header>
+<section class="title">
+  <div><p class="eyebrow">Classical guitar &nbsp; / &nbsp; Esteso · 1964</p>
+  <h1>Sonata in G major <i>K. 146</i></h1></div>
+  <p class="credit">Domenico Scarlatti<br><span>After the <a href="https://www.youtube.com/watch?v=vHQbhvevnm0" target="_blank" rel="noreferrer">Narciso Yepes performance ↗</a></span></p>
+</section>
+<div id="error" role="alert" hidden></div>
+<section class="workbench">
+ <div class="stage">
+  <nav id="views" aria-label="Physics view">
+   <button data-view="whole" aria-pressed="true">Instrument</button><button data-view="release">Nail</button>
+   <button data-view="plate">Top</button><button data-view="inside">Bracing</button>
+   <button data-view="modes">Modes</button><button data-view="air">Air</button>
+   <button data-view="spectrum">Spectrum</button>
+  </nav>
+  <div id="window">
+   <canvas id="model" aria-label="Drag to orbit the guitar. Scroll to zoom."></canvas><canvas id="plot" hidden></canvas>
+   <div class="readout" id="caption"></div>
+   <div id="stageTools"><button id="undo" aria-label="Recenter">Reset</button><button id="away" aria-label="Zoom out">−</button><button id="near" aria-label="Zoom in">+</button></div>
+   <small id="renderer">Preparing the instrument…</small>
+  </div>
+  <div id="layers">
+   <button id="full">Full</button><button id="body">Body</button><button id="neck">Neck</button>
+   <button id="field" aria-pressed="false">Motion</button><button id="mesh" aria-pressed="false">Mesh</button>
+   <select id="mode" aria-label="Normal mode" hidden></select>
+   <button id="catch">Catch a release</button>
+  </div>
+ </div>
+ <aside>
+  <small id="tag">01 &nbsp; / &nbsp; The instrument</small>
+  <h2 id="lens">Six strings, one body</h2><p id="lead"></p>
+  <div class="meter"><span id="quantity">String energy</span><span id="value"></span></div>
+  <canvas id="trace" aria-label="Measured trace"></canvas>
+  <div class="meter"><span id="axis"></span><span id="end"></span></div>
+  <div id="strings" aria-label="String to inspect"></div>
+  <div id="inspection">
+    <button id="before" title="Previous sample">−1</button><button id="after" title="Next sample">+1</button>
+    <select id="step" aria-label="Step size"><option value="1">sample</option><option value="48">ms</option><option value="480">10 ms</option></select>
+    <button id="follow" aria-pressed="true">Follow</button>
+  </div>
+ </aside>
+</section>
+<section id="transport">
+ <div id="piece">
+  <button id="play" disabled>Play</button>
+  <div id="scrub"><canvas id="roll"></canvas><div id="marker"></div><input id="seek" type="range" min="0" max="1" step="1" value="0" aria-label="Seek in performance"></div>
+  <div id="time">0:00 <span>/ 3:16</span></div>
+ </div>
+ <div id="settings">
+  <div class="bar"><button id="prev" aria-label="Previous bar">‹</button><select id="bars" aria-label="Phrase"></select><button id="next" aria-label="Next bar">›</button></div>
+  <button id="loop" aria-pressed="false">Loop bar</button>
+  <select id="rate" aria-label="Playback speed"><option value="1">1×</option><option value=".75">¾×</option><option value=".5">½×</option><option value=".25">¼×</option><option value=".05">¹⁄₂₀×</option></select>
+  <span class="spacer"></span>
+  <label>Build <select id="build"><option value="wood">Spruce & nylon</option><option value="bridge">Near the bridge</option><option value="gold">14K gold · −8va</option></select></label>
+  <label>Listen <select id="ear"><option value="3">Studio</option><option value="4">Recital hall</option><option value="1">Direct · face</option><option value="0">Direct · bass</option><option value="2">Direct · treble</option></select></label>
+ </div>
+</section>
+<section id="pad" hidden>
+ <p>Hold a key or press a string. Move the fret with ← and →. Release to damp.</p>
+ <div id="keys"></div>
+ <div class="touch">
+  <label>Fret <input id="fret" type="range" min="0" max="12" value="0"><output id="fretNumber">0</output></label>
+  <label>From saddle <input type="range" id="point" min="55" max="175" value="110"><output id="mm">110 mm</output></label>
+  <label>Stroke <input type="range" id="depth" min="0.4" max="2.1" step=".1" value="1.4"><output id="stroke">1.4 mm</output></label>
+ </div>
+</section>
+<footer><span id="status" role="status">Loading the score and the 48 kHz solver…</span><span>FS &nbsp; / &nbsp; Strings · 06</span></footer>
+</main>
+<dialog id="notes">
+ <form method="dialog"><button>Close ×</button></form>
+ <p class="eyebrow">Field notes</p><h2>From fingertip to air</h2>
+ <p>This is a new six-string reading in drop D. The clock follows Yepes through both repeats. The recording supplies phrasing and notes. Every sound you hear here starts with a moving string.</p>
+ <h3>Catch the instant of release</h3>
+ <p>Try “Catch a release” during a run. Step back one sample. The nail is bent and the string still pushes against it. Step forward. The force vanishes as the string clears the edge. Follow the energy into the top, then look at the other strings.</p>
+ <h3>Listen to the geometry</h3>
+ <p>“Near the bridge” moves the right hand to 40% of its original distance. Compare a repeated bar. The shorter leverage changes both the load and which partials respond. In gold, plates, bars, bridge, rib supports and wires take the properties of 14-karat alloy. Solid gold at high E would exceed the strength limit, so all six are tuned down an octave. This is a thought experiment without a structural safety claim.</p>
+ <h3>What the model can show</h3>
+ <p>Plan geometry comes from the 1964 Esteso documented by Zimmer. It is a proxy for the guitar in the recording. Two transverse polarisations per string drive a shared 96-mode reduction of the braced plates and cavity. The neck and tuners are visual. Fretting preserves energy in retained modes and uses a brief fingertip force for slurs. The nail is a flexible leaf. These are idealisations of hands.</p>
+ <p>The top map sums the first sixteen modes at the selected sample. Colours encode opposite signs. The single-mode view magnifies a basis shape, independent of the sound. String lines illustrate deflection at the hand. The air model resolves bulk compression and flow through the hole. Wood properties above 2 kHz are extrapolated. Studio and hall add first and second specular reflections to the direct sound, without a diffuse tail.</p>
+ <p>Space plays or pauses. While paused, use the sample buttons for an exact instant. Slower playback also lowers pitch. Drag to orbit. Tap a string to hold its measurements on screen.</p>
+</dialog>
+<script type="module" src="./src/guitar.js"></script>
+</body></html>

@@ -2,6 +2,8 @@
 #[allow(dead_code)]
 #[path = "../../../tools/finite_pick.rs"]
 mod finite_pick;
+#[cfg(feature = "soundbox")]
+mod soundbox;
 use finite_pick::Leaf;
 use std::f64::consts::{PI, TAU};
 

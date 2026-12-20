@@ -1,0 +1,279 @@
+"""Choose a realizable fingering, including preparation and release.
+
+This is a score editor, in samples and mm. No vibration or forward dynamics
+here. First turn note intervals into finger occupations (different things).
+Then solve for four distinct digits, a shared palm, and time to move. The
+actual string is loaded by the Rust digit at each contact.
+"""
+from dataclasses import dataclass, field
+from math import hypot, sqrt
+
+RATE = 48000
+NECK = -650.0
+BRIDGE = 0.0
+MCP = (-29., -9., 10., 28.)
+SPREAD = (28., 18., 18., 28.)
+HOME = (-39., -12., 11., 39.)
+
+
+def position(wire, fret, inset):
+    x = NECK * 2**(-fret/12) - inset
+    w = wire if wire < 6 else 5-wire
+    return x, (w-2.5) * (11.7+2.9*x/650)
+
+
+@dataclass
+class Press:
+    on: int
+    off: int
+    wire: int
+    fret: int
+    lock: int               # earliest possible release
+    inset: float
+    attacks: list = field(default_factory=list)
+    xy: tuple = ()
+
+    def __post_init__(self):
+        self.place(self.inset)
+
+    def place(self, inset):
+        self.inset = inset
+        self.xy = position(self.wire, self.fret, inset)
+
+
+def occupations(events):
+    """Pitches at different depths can be held on one wire at once.
+    While 2 plays 1-2-1-2, 1 stays down through both higher notes. Even
+    without a trill the lower finger has to arrive *before* a pull-off.
+    """
+    last, planted = {}, {}
+    presses = []
+    for i,ev in enumerate(events):
+        t,s,f,end,_,_,_,slur = ev[:8]
+        old = last.get(s)
+        before = events[old][2] if old is not None else 0
+        change = (1 if f > before else -1) if slur else 0
+        if slur and f == before:
+            raise ValueError(f"Missing articulation at {t/RATE}")
+        ev.extend([-1, change])  # press id, left-hand action
+        if slur and before:
+            tail = planted[s,before]
+            tail.lock = tail.off = t
+        if change <= 0:
+            for key in list(planted):
+                if key[0] == s and (key[1] > f or (not change and key[1] != f)):
+                    del planted[key]
+        last[s] = i
+        if not f:
+            continue
+        # Arrival on the string. The left hand normally leads the nail.
+        # A hammer starts when its pad hits. A pull uses an existing
+        # platform, or else the underlying finger prepares behind it.
+        on = t - {-1: 1900, 0: 1430, 1: 0}[change]
+        if old is not None and not change:
+            prev = events[old]
+            if prev[3] > on-300 and before != f:
+                prev[3] = min(prev[3], on-300)
+                if before:
+                    p = prev[9]
+                    presses[p].off = prev[3]
+                    presses[p].lock = min(presses[p].lock,prev[3])
+        p = planted.get((s,f))
+        lock = min(t+2250,end)
+        if p is not None and (change < 0 or on <= p.off+720):
+            p.lock, p.off = lock, end
+            ev[9] = events[p.attacks[-1]][9]
+        else:
+            ev[9] = len(presses)
+            # An extended finger lands a little further behind the crown.
+            p = Press(on,end,s,f,lock,4.+.6*f)
+            presses.append(p)
+            planted[s,f] = p
+        p.attacks.append(i)
+    for i,p in enumerate(presses):
+        # Stagger adjacent tips sharing one fret. This leaves each digit
+        # independent (no barre needed for this reading).
+        for other in presses[max(0, i-8):i]:
+            if (p.fret == other.fret and abs(p.wire-other.wire)==1 and
+                    max(p.on,other.on) < min(p.off,other.off)):
+                first, second = (p,other) if p.wire<other.wire else (other,p)
+                first.place(15.)
+                second.place(4.5)
+    return presses
+
+
+def shift(p,q):
+    """Time to lift, translate a free digit and re-seat. A minimum-jerk
+    transfer has peak speed 1.875 times its mean. Also budget for the
+    vertical clearance when the two fret numbers are identical.
+    """
+    dx,dy = (a-b for a,b in zip(p.xy,q.xy))
+    return round(RATE*(.019+1.875*hypot(dx,dy)/2400))
+
+
+def compatible(d,p,a,q):
+    """Check pad spacing, finger order and reach of a pair."""
+    dx,dy = (x-y for x,y in zip(p.xy,q.xy))
+    separation = abs(a-d)
+    span = dx if d>a else -dx
+    if dx*dx+dy*dy < 13.4**2 or span < -5:
+        return False
+    # Max lateral span also depends on the amount of flexion.
+    return span <= (0, 53, 83, 115)[separation] and (
+        span*span+.35*dy*dy <= (0,57,86,116)[separation]**2)
+
+
+def bounds(p,d):
+    center = p.xy[0]-MCP[d]
+    return center-SPREAD[d], center+SPREAD[d]
+
+
+def arrange(events, width=56):
+    """Beam search in chronological order. A state contains the latest
+    occupation of each digit. Shift cost, sustained notes, hand opening and
+    using a guide finger all influence the route between positions. Earlier
+    fingerings can be discarded once they have the same future options.
+    """
+    presses = occupations(events)
+    order = sorted(range(len(presses)),key=lambda i:presses[i].on)
+    free = (-1,0)
+    queue = [(0., (free,)*4, None)]
+    for i in order:
+        p = presses[i]
+        options = {}
+        for cost, held, parent in queue:
+            for d in range(4):
+                lo,hi = bounds(p,d)
+                x = p.xy[0]-HOME[d]
+                assign = list(held)
+                trims = []
+                penalty = 0
+                for a,(j,off) in enumerate(held):
+                    if j < 0:
+                        continue
+                    q = presses[j]
+                    gap = p.on-off
+                    if gap > RATE*.42:
+                        assign[a] = free
+                        continue
+                    # Keep the heel of the hand in position between notes.
+                    # Give priority to notes that an occupied finger alone
+                    # can release, particularly the upper note in a slur.
+                    travel = shift(p,q) if a == d else 0
+                    lateral = (p.xy[0]-MCP[d]) - (q.xy[0]-MCP[a])
+                    move = abs(lateral)-SPREAD[d]-SPREAD[a]
+                    if move > 0:
+                        travel = max(travel, round(RATE*(.026 + move/890)))
+                    dist = abs(x-(q.xy[0]-HOME[a]))
+                    penalty += dist**2 / (85+max(gap,0)/155)**2
+                    if a == d:
+                        penalty += (travel/3600)**2/(1+max(gap,0)/4800)
+                    if gap >= travel:
+                        continue
+                    if a != d and not travel and compatible(d,p,a,q):
+                        u,v = bounds(q,a)
+                        if max(lo,u) <= min(hi,v):
+                            lo,hi = max(lo,u),min(hi,v)
+                            continue
+                    lift = p.on - travel
+                    if lift < q.lock:
+                        break
+                    trims.append((j,lift))
+                    penalty += 1.3+(off-lift)*.00048
+                    assign[a] = j,lift
+                else:
+                    assign[d] = i,p.off
+                    key = tuple(assign)
+                    value = cost+penalty+.018*(d-1.5)**2
+                    if key not in options or value < options[key][0]:
+                        options[key] = (value, key, (parent,i,d,trims))
+        if not options:
+            occupied = [presses[j] if j>=0 else None for j,_ in queue[0][1]]
+            raise ValueError(f"No fingering at {p.on/RATE}: {p} after {occupied}")
+        queue = sorted(options.values())[:width]
+    digits = [None]*len(presses)
+    route = queue[0][2]
+    while route:
+        route,i,d,trims = route
+        digits[i] = d
+        for j,lift in trims:
+            q = presses[j]
+            q.off = min(q.off,lift)
+            ev = events[q.attacks[-1]]
+            ev[3] = min(ev[3],lift)
+    seats = []
+    for p,d in zip(presses,digits):
+        seats.append([p.on,p.off,p.wire,p.fret,d+1,p.inset])
+    return seats
+
+
+def wrist_path(seats, events, samples):
+    """Find a smooth common palm path for each hand.
+
+    Penalise squared acceleration and excess stretch. Contact positions
+    stay fixed in instrument space as the palm shifts. The browser checks
+    the joint solution at the contact times, between these waypoints.
+    """
+    import numpy as np
+    from scipy.linalg import solveh_banded
+
+    step = 960
+    n = samples//step+2
+
+    def fit(aim, weights, lo, hi, penalty):
+        # (W + lambda * D2' D2) x = W x_aim, plus unilateral springs at
+        # the reach boundaries. No need to build the dense matrix.
+        band = np.zeros((3,n))
+        band[0] = 6*penalty
+        band[0,[0,1,-2,-1]] = penalty*np.array([1,5,5,1])
+        band[1,:-1] = -4*penalty
+        band[1,[0,-2]] = -2*penalty
+        band[2,:-2] = penalty
+        # Clamp the end slopes so a rest doesn't fling the wrist away.
+        band[0,[0,1,-2,-1]] += penalty
+        band[1,[0,-2]] -= penalty
+        x = np.zeros(n)
+        bound = x.copy()
+        active = np.zeros(n,dtype=bool)
+        for _ in range(32):
+            k = active*5000
+            lhs = band.copy()
+            lhs[0] += weights + k
+            x = solveh_banded(lhs,aim+k*bound,lower=True)
+            update = (x < lo) | (x > hi)
+            next_bound = np.where(x < lo,lo,hi)
+            if np.array_equal(update,active) and np.array_equal(next_bound[active],bound[active]):
+                break
+            active,bound = update,next_bound
+        return x
+
+    w = np.zeros(n)
+    x,y = np.zeros((2,n))
+    lo,hi = np.full(n,-700.),np.full(n,-200.)
+    for start,end,s,f,d,inset in seats:
+        hit = slice(start//step,1+(end+step-1)//step)
+        px,py = position(s,f,inset)
+        w[hit] += 1
+        x[hit] += px-HOME[d-1]
+        y[hit] += 55 + py*.64
+        low = px-MCP[d-1]-SPREAD[d-1]
+        high = px-MCP[d-1]+SPREAD[d-1]
+        lo[hit] = np.maximum(lo[hit],low)
+        hi[hit] = np.minimum(hi[hit],high)
+    left = fit(x,w,lo,hi,58.)
+    across = fit(y,w,42.,70.,98.)
+    w.fill(0)
+    x.fill(0)
+    y.fill(0)
+    for t,s,_,_,_,point,d,slur,*_ in events:
+        if slur:
+            continue
+        px = point - (8,1,-2,-5)[d]
+        side = position(s,0,0)[1] * (11.7+(.0-px)*2.9/650)/8.8
+        hit = slice((t-1250)//step,1+(t+1100)//step)
+        x[hit] += px
+        y[hit] += side - (12.,26.,37.,43.)[d]
+        w[hit] += 1
+    right = fit(x,w,48.,160.,175.)
+    roll = fit(y,w,-51.,-18.,140.)
+    return dict(step=step,knots=np.round(np.stack([left,across,right,roll],axis=1),3).tolist())
