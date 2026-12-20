@@ -109,6 +109,11 @@ class Cellist(unittest.TestCase):
             self.assertEqual(s.finger == 0, s.stop == 0.)
         c, x = p.gestures(notes, strokes, duration, w, tuning, recital=True)
         left = hand.prepare(notes, stops, duration, w, radii, p.transfers(notes, strokes))
+        # The standard tuning can hold the low fifth under the final
+        # pair. The alloy fingering must leave it to reach the top.
+        sustained = [k for seq in left.presses for e in seq if e.end == duration+1
+                     for k in e.indexes]
+        self.assertEqual(sorted(sustained), list(range(len(notes)-(2 if metal else 4), len(notes))))
         # Neither knuckle separation nor the order of the loaded pads
         # may change as a result of taking a different string.
         np.testing.assert_allclose(np.diff(left.knuckles, axis=1),
@@ -164,6 +169,17 @@ class Cellist(unittest.TestCase):
             # direct return loses just the declared finger-side fraction.
             np.testing.assert_allclose(paths[:, :, 1].max(axis=0),
                                        np.exp(-2*np.pi*p.strings()[:, 4]), rtol=1e-12)
+            if card["notes"][-1][4] == 91:
+                # Inspect the physical returns after the bow stops.
+                tail = paths[card["notes"][-1][1]:]
+                self.assertGreater(len(tail), 0)
+                for j in range(-2 if name == "gold" else -4, 0):
+                    k = card["playedStrings"][j]
+                    ratio = 2**((tuning[k]-card["notes"][j][3])/12)
+                    np.testing.assert_allclose(tail[:, k, 0], ratio, rtol=1e-12)
+                    self.assertTrue((tail[:, k, 1] > .99).all())
+                if name == "gold":
+                    self.assertTrue((tail[:, 0, 1] == 0.).all())
             motion = samples("stopping-motion.f64", 4, 12)
             grips = samples("grip-motion.f64", 4, 12)
             thumbs = samples("thumbs-motion.f64", 2, 12)

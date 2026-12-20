@@ -428,6 +428,15 @@ def prepare(notes,stops,duration,wires,radii,crossings):
     rows[:,:,5:7]=1.
     presses=contacts(notes,stops,crossings,release)
     for i,sequence in enumerate(presses):
+        # Finish the final roll with the left hand still down. Opening a
+        # vibrating string at bow lift would sound the open pitch. Keep
+        # the low fifth only when the upper pair needs no shift or reuse.
+        if sequence and notes[sequence[-1].last][4]==91:
+            tail=sequence[-1]
+            held={stops[j].wire for j in tail.indexes}
+            if all(s.position==stops[tail.last].position and s.wire not in held
+                   for s in stops[tail.last+1:]):
+                tail.end=count
         last=0
         for q,event in enumerate(sequence):
             j=event.indexes[0]
