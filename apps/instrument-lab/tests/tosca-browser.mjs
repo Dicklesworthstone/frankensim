@@ -150,6 +150,20 @@ try {
       await view("player");
       await page.selectOption("#moment",{index:1});
       await page.waitForFunction(()=>document.querySelector("#lab").ariaLabel?.startsWith("Mid · short tube"));
+      // G3. The second C sharp is on the next audio page. A stale
+      // microscope reading would also say Mid, so check both sides.
+      const seekTo=async (seconds,notation,vowel)=>{
+        await page.locator("#seek").evaluate((input,t)=>{
+          input.valueAsNumber=t;input.dispatchEvent(new Event("input"));
+        },seconds);
+        await page.waitForFunction(([text,shape])=>document.querySelector("#notation").textContent===text &&
+          document.querySelector("#lab").ariaLabel?.startsWith(shape),[notation,vowel]);
+      };
+      await seekTo(7.999,"F5 in A · D5 concert","Aw");
+      await seekTo(8.025,"E5 in A · C♯5 concert","Mid · short tube");
+      // This release falls between two regular field samples.
+      await seekTo(30.461,"A5 in A · F♯5 concert","Aw");
+      await seekTo(30.462,"Rest","Aw");
       for(const [label,vowel] of [["Before G","Ee"],["G attack","Aw"],["A crest","High"]]){
         await tool(label);
         await page.waitForFunction(v=>document.querySelector("#lab").ariaLabel?.startsWith(v),vowel);

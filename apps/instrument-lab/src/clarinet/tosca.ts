@@ -520,7 +520,7 @@ function describeGold(card:number[]){
   get("cutDescription").textContent=[
     "Thin gold skins and ribs keep the high A singing. The hollow reed matches the original stiffness with just 0.52 g in motion.",
     "Nearly 15 times as stiff. Even at a 425 µm minimum gap you hear little more than air. Keep the volume fixed when switching back.",
-    "The thinner reed has similar stiffness and 4.9 times the mass. The first C♯ sounds flat at 526 Hz. When C♯ returns, listen for the drop to 207 Hz around 9.5 s. At 22 s the high A falls to 317 Hz. Try C♯ again at 41.4 s."
+    "The thinner reed has similar stiffness and 4.9 times the mass. The first C♯ sounds flat at 526 Hz. The second C♯ starts high, drops to about 207 Hz around 9.3 s and jumps back up near 10.3 s. At 22 s the high A falls to 317 Hz. Try C♯ again at 41.4 s."
   ][cut]!;
   get("bladeMass").textContent=(card[7]!*1000).toFixed(2)+" g";
   get("freeMode").textContent=Math.round(card[6]!)+" Hz";
@@ -540,7 +540,7 @@ const chapters=[
   ["Waves meet in the air","A microphone receives each outlet after a different flight time. Isolate the holes, then the bell. Where the signs differ, adding the waves can make the sound weaker.",22.08,"Tap the relief to read pressure. Find cancellation freezes an opposing pair when present. The clarinet is lifted above its footprint. This plane excludes walls and limits frequency to 1.4 kHz. The map omits each source within 4 cm of its centre. Relief shows signed pressure, compressed above 80 mPa and limited to ±1.5 Pa. The sum below always uses both sources."],
   ["Why a twelfth?","A tube closed at one end favours odd multiples of its lowest pitch. At the leap, the vent drains the lowest mode near a pressure node of the third. Hear the same notes twice.",3.72,"Both play buttons use the warm original. Only the vent changes. The thicker curve follows the pad. The crosshair tracks the sounding note until you move it."],
   ["The second voice","Look for a low line and its multiples. Compare the high entrance with the same passage on a sealed instrument. Which lines move together?",42.52,"One second of the left or mono microphone. Time moves to the right. Frequency rises on a logarithmic axis. Tap a stripe, then Solo band to listen through a bandpass. Only your listening changes. Dotted guides mark multiples of the measured bore pitch."],
-  ["The player’s airway","A raised tongue helps the high G speak cleanly. Compare the narrow passage in Ee just before the note with the wider Aw shape as it sounds. Tap a section to measure its area and pressure.",46.51,"Ee and Aw have 44 sections. Two high tongue postures come from a 40-section MRI study of saxophonists. Short tube names the measurement setup used for the lower A entries. During a 35 ms change the diagram shows the shape with more weight in the mouth pressure calculation. Colour and the white line show fluctuations up to ±600 Pa. The gold rule marks the reed. The lower traces span −3 to +5.5 kPa."],
+  ["The player’s airway","A raised tongue helps the high G speak cleanly. Compare the narrow passage in Ee just before the note with the wider Aw shape as it sounds. Tap a section to measure its area and pressure.",46.51,"Ee and Aw have 44 sections. Mid and High use 40 sections from an MRI study of saxophonists. Short tube describes the measurement setup for Mid on both opening C♯s and High on the lower A entries. During a 35 ms change the diagram shows the shape with more weight in the mouth pressure calculation. Colour and the white line show fluctuations up to ±600 Pa. The gold rule marks the reed. The lower traces span −3 to +5.5 kPa."],
   ["Where the breath goes","The bore gives energy back to the player during part of a cycle. Find a dip below zero, then try the longer average. Which way does energy flow over many cycles?",46.55,"Power is pressure times volume flow. Tap a trace to freeze it. The cursor marks the same instant in all four plots. Each step spans eight audio samples. Work adds up from the opening breath."],
 ] as const;
 
@@ -795,6 +795,7 @@ const directions=["Dolcissimo","Sostenendo","Legato","Crescendo","Tenuto","Ruban
 bars.forEach((_,i)=>bar.add(new Option((i+1)+" · "+directions[i])));
 bar.onchange=()=>{manual();jump(score[bars[bar.selectedIndex]!]!.frame/rate);};
 let staffKey="",staffStart=0,staffCount=0,staffStep=0,staffLeft=0;
+let nextScoreChange=0;
 get("staff").onclick=e=>{
   if(!staffCount)return;
   const j=Math.round((e.offsetX-staffLeft)/staffStep);
@@ -806,6 +807,7 @@ function staff(f:number){
   while(i>0 && bars[i]!>k)i--;
   const note=score[k]!;
   const sounding=note.frame<=f && f<note.end;
+  nextScoreChange=f<note.frame?note.frame:sounding?note.end:(score[k+1]?.frame??frames);
   const canvas=get("staff"),key=[k,sounding,canvas.clientWidth,devicePixelRatio].join("/");
   if(staffKey===key)return;
   staffKey=key;bar.selectedIndex=i;
@@ -937,7 +939,8 @@ function paint(){
       spatial?plane:undefined;
     void scene?.draw(row,!!voice||(frozen&&!held),surface).catch(noGraphics);
   }
-  if(!dirty && prior===f)return;
+  // The score can change within a single 12 Hz wave map or 48 Hz field.
+  if(!dirty && prior===f && (frozen || at<nextScoreChange))return;
   const changed=dirty;
   prior=f;dirty=false;
   const t=(frozen?f:at)/rate;

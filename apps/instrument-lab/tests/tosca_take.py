@@ -41,8 +41,8 @@ def check(folder):
     # channel and the original trace. Test sign reversals over a cycle.
     tongue = action[:, 3] != 0
     starts = np.flatnonzero(tongue & ~np.r_[False, tongue[:-1]])
-    # The G tied over the bar has no fourth attack. These are the
-    # measured tongue loads for the breath and the two brushes.
+    # Include the portato leading into the turn and the brush across
+    # the 8 s page seam. The tied G later has no fourth attack.
     assert len(starts) == 34
     assert starts[starts < 11000*6].tolist() == [2330*6, 3294*6, 4226*6, 5459*6, 7999*6]
     g_starts = starts[(starts >= 46000*6) & (starts < 48330*6)]
@@ -113,6 +113,10 @@ def check(folder):
                 return channel[ms*48:(ms+100)*48].std()
 
             assert level(4040) > 1.8*level(2890)
+            # Compare each C sharp to its own earlier sustain. Comparing
+            # only to the preceding F sharp would allow a flat envelope.
+            assert level(4040) > 1.1*level(3630)
+            assert level(9200) > 1.1*level(8400)
             assert level(5240) < .7*level(4450)
             assert level(6730) > 1.4*level(6430)
             assert level(10100) > 1.8*level(10420)
@@ -186,10 +190,14 @@ def check(folder):
             continue
         if cut == 2:
             # Same fingering, different histories. The thin solid blade
-            # starts high and flat, then drops during the second C sharp.
-            for t, expected, tolerance in [(3.6, 526, 3), (9.5, 207, 3),
-                                           (36, 210, 3), (41.38, 554.365, 16)]:
-                x = signal[round(t*48000):round(t*48000)+19200]
+            # starts high and flat, then drops and recovers within the
+            # second C sharp. Its recovery lasts less than 400 ms.
+            for t, ms, expected, tolerance in [
+                (3.6, 400, 526, 3), (8.4, 400, 528, 3), (9.5, 400, 207, 3),
+                (10.30, 85, 530, 5), (36, 400, 210, 3), (41.38, 400, 554.365, 16),
+            ]:
+                start = round(t*48000)
+                x = signal[start:start+ms*48]
                 # Interpolate on a 0.1 Hz grid. A 1 Hz bin rounds the
                 # right microphone to 207 Hz at 36 s, on the boundary.
                 m = abs(np.fft.rfft(x*np.hanning(len(x)), 480000))
@@ -254,5 +262,9 @@ def check(folder):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("Usage: tosca_take.py RENDER_DIR [RENDER_DIR ...]")
+    if not __debug__:
+        sys.exit("Tosca checks require Python assertions. Run without -O.")
     for root in sys.argv[1:]:
         check(Path(root))

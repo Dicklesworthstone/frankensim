@@ -202,14 +202,15 @@ async function publishLocal(warmDir,dryDir,outDir) {
     take(resolve(warmDir,"foil"),thin,false,"37e88c6dcaa8de82390edb4a3e531f101b8b339a9fd0977088717933b086efbd","03000a41967bd58a6cee3623b85ed10168c891130496461954841346832f7ae1"),
   ];
   if(!takes.slice(0,3).every(t=>t.files.layout===takes[0].files.layout)) throw Error("Geometry changed");
-  // Leave the breaths blank instead of extending a score bar to the
-  // start of the next phrase. All solves use the same player gestures.
-  const probes=read(warmDir,"field.f32");
-  if(hash(probes)!==takes[0].files.field)throw Error("Stale pressure");
+  // Use the 6 kHz breath command on its own clock. Walking from a
+  // note's onset in 1,000-frame steps gave the previous field sample
+  // the onset's phase, carrying the highlight into the breath.
+  const trace=read(warmDir,"trace.f32");
+  if(hash(trace)!==takes[0].files.trace)throw Error("Stale pressure");
   const chart=score.map((n,i)=>{
     let end=score[i+1]?.frame??frames;
-    for(let f=n.frame;f<end;f+=interval)
-      if(probes.readFloatLE(Math.floor(f/interval)*width*4)<1000){end=f;break;}
+    for(let k=Math.ceil(n.frame/8);k*8<end;k++)
+      if(trace.readFloatLE(k*5*4)<1000){end=k*8;break;}
     return {...n,end};
   });
   const config={rehearsal:{support,seats:Object.fromEntries(seats)},engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes,captures,exposure,strip};
