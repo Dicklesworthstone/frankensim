@@ -303,14 +303,25 @@ midi.onclick=async()=>{
   }finally{midi.disabled=false;}
 };
 const indexAt=(target:Element|null)=>keys.indexOf(target?.closest('button') as HTMLButtonElement);
-keyboard.onpointerdown=e=>{
+function pressPointer(e:PointerEvent){
   const i=indexAt(e.target as Element);
   if(i<0||e.button!==0||failed)return;
   e.preventDefault();
   keyboard.setPointerCapture(e.pointerId);
   press('p'+e.pointerId,i,{index:i,x:e.clientX,y:e.clientY});
-};
+}
+keyboard.onpointerdown=pressPointer;
 keyboard.onpointermove=e=>{
+  // With a second button down, both primary transitions arrive as moves.
+  if(e.pointerType!=='touch'){
+    if(!(e.buttons&1)){
+      // The browser only ends capture automatically on the last button.
+      // Let a new primary press hit the key underneath the pointer.
+      if(keyboard.hasPointerCapture(e.pointerId))keyboard.releasePointerCapture(e.pointerId);
+      return release('p'+e.pointerId);
+    }
+    if(e.button===0&&e.buttons>1)return pressPointer(e);
+  }
   if(!keyboard.hasPointerCapture(e.pointerId))return;
   const id='p'+e.pointerId,finger=held.get(id);
   if(!finger)return;

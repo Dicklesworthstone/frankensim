@@ -142,6 +142,22 @@ try{
   assert.equal(await page.textContent('#note'),'B4');
   await page.mouse.up();
   assert.equal(await page.textContent('#breath-value'),'100%');
+  // A primary release while the middle button is down must immediately
+  // return to the held D. A new primary press can start another stroke.
+  await page.keyboard.down('a');
+  await page.mouse.move(x,y);
+  await page.mouse.down();
+  await page.mouse.down({button:'middle'});
+  assert.equal(await page.textContent('#note'),'A4');
+  await page.mouse.up();
+  assert.equal(await page.textContent('#note'),'D4');
+  await page.mouse.down();
+  assert.equal(await page.textContent('#note'),'A4');
+  await page.mouse.up();
+  await page.mouse.up({button:'middle'});
+  assert.equal(await page.textContent('#note'),'D4');
+  await page.keyboard.up('a');
+  assert.equal(await page.textContent('#note'),'—');
   await page.setViewportSize({width:390,height:818});
   await page.click('#upper');
   await page.locator('#keyboard button').nth(2).tap();
