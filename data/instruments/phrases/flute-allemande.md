@@ -868,3 +868,68 @@ All four runs use controls SHA-256
 | Warm 14K | `c2e18703d57f57328470eaa4342b3035ec68bfd3e815fef27f638f1368531d32` |
 | Cold silver | `d60fd0f23b56fc198d0f5506d8dc4bad2dee4f618da74b4c205b806617fe586d` |
 | Cold 14K | `5aa96e0257826bc32d4cc66a0cc578a8016426d5f7a32d06e485710447181a95` |
+
+### Following two voices through the leaps
+
+At 2:23 listen for the four upper answers over the low D. The first
+F is quiet, the second leans forward, and the two F sharps carry
+further. From 2:33 the high Bs sound against a moving G and D.
+On the repeat of the opening, the second call has more weight than
+the first. The Player view shows where the breath goes.
+
+The marks in `counterpoint` are my reading of the phrases after
+listening to Emmanuel Pahud. Each gives a relative change in intended
+jet speed at a note within the bar. Between those points the player
+changes pressure and moves the lips together to preserve the jet's
+flight time. Where the existing gesture already reaches 1,500 Pa,
+the extra opening comes from the corners of the lips. The contact
+and lip model still determines the motion. Neither the recording
+nor a microphone level goes into the solve.
+
+The tongue, lip opening and keys also need to arrive in sequence.
+The longer B flats after E start their preparation 25 ms earlier.
+The A after D gets a different lead depending on whether the next
+note is low D, high G or another destination. In bar 30 the lips
+move forward on D without moving the fingers any earlier. Moving
+both made the long jumps use the short jumps' finger timing.
+
+I compared six new full warm silver performances with the recording,
+in consecutive passages of up to 14 seconds, reference first. One
+rehearsal gave the A too much time before D sharp at 196.387 s and
+lost the register in the cold run. Another brought A forward even
+before high G and the G at 173.970 s whistled a fifth high.
+Neither gesture survived. The G2 tests check early and sustained
+pitches, the two bass entries and the growth of the four answers in
+solved mouth flow.
+
+For an independent check after the solve, I measured the fundamental
+in 60 ms Hann windows at the gallery pair, every 10 ms from 50 ms
+into a note to the earlier of 180 ms or 10 ms before its end.
+The contrast between the last and first groups above D (performed
+notes 701–708 and 678–684, zero based) grew from 2.1 to 5.1 dB.
+For the high Bs against F sharp in bar 29 it grew from 2.1 to 5.7 dB.
+These are ratios of mean note amplitudes within each performance.
+The comparison uses the previous short-D release and the same solver.
+
+The warm mouth peaks stayed within 75 cents on 1,022 of 1,022
+note bodies on each metal. The gallery pair gave 1,003 of 1,022.
+Cold air shifted the median by −62 cents. In two quiet starts after
+breaths (62.960 and 98.475 s) the lower mode led the first 45–95 ms
+window in the cold runs. Both settled into the upper octave.
+
+The melody tracker matched 976 of 1,035 detections against 974 before.
+The median difference between successive attacks stayed at 20 ms.
+185 of 909 intervals differed by at least 50 ms, previously 170 of
+910. The tracker splits the pulsing final A into repeated notes and
+picks up room noise after the recording ends. These counts measure
+neither score errors nor the quality of the phrasing.
+
+All four runs use controls SHA-256
+`0b86d65306b78eb0874495ab259a53db2b3171773987b4688e1df23cec6e9625`.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `e30f83f2d2d4d407c7e0c18d696f6ab5a13b73705b30923e717be7b258cd37e8` |
+| Warm 14K | `5b91a9477cbc92a832008181177244b14fd5861df2a3d4bd8207644fb7e1038d` |
+| Cold silver | `01d2c2437e1769370af9bffbe45238d771f62dfb499be073ba79f1da8d9bc083` |
+| Cold 14K | `aa2380fa70dbb5d6d43a035d581446c0f284743aca764e9f86278151e9c77923` |

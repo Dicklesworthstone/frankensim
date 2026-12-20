@@ -322,8 +322,9 @@ class Performance(unittest.TestCase):
         # anticipated fingering keeps testing the same musical leap.
         warm = [(43,64), (52,74), (96,65), (149,82), (175,62), (319,76), (322,64),
                 (328,76), (405,74), (521,76), (523,76), (553,74), (980,79), (981,62),
-                (817,68), (995,71), (1001,76), (220,74), (734,74)]
-        cold_crossings = [(212,76,True), (226,76,True), (331,77,True), (758,77,True),
+                (817,68), (995,71), (1001,76), (220,74), (734,74),
+                (303,76), (559,79), (693,62), (709,62), (742,74), (834,79)]
+        cold_crossings = [(212,76,True), (226,76,True), (312,76,True), (331,77,True), (758,77,True),
                           (647,75,True), (944,75,True)]
         for i, midi, cold in [(i,m,False) for i,m in warm] + cold_crossings:
             onset, end, actual, _ = notes[i]
@@ -336,16 +337,26 @@ class Performance(unittest.TestCase):
                 hz = pitch(data[(body-start)*48:,1])
                 target = 440*2**((midi-69)/12)
                 self.assertLess(abs(1200*np.log2(hz/target)), 75)
-                if i==43:
-                    # A high partial can dominate the E4 attack and
-                    # disappear just in time for the note-body test.
+                if i == 709:
+                    # The four upper answers over the returning bass
+                    # build from F to F sharp. Check solved flow, not
+                    # the intentions written into the breath line.
+                    def answer(index):
+                        offset = notes[index][0]-start
+                        return data[(offset+50)*48:(offset+115)*48,1].std()
+                    self.assertGreater(answer(690), answer(682))
+                    self.assertGreater(min(answer(698),answer(706)), answer(690))
+                if i in (43,303,312,331,559,742,834):
+                    # A high partial can dominate the E4 attack. On the
+                    # repeat E5, F5 and G5 can split high or drop an
+                    # octave. Also catch a late mid-phrase D or G.
                     attack = data[(onset-start+45)*48:(onset-start+95)*48,1]
                     self.assertLess(abs(1200*np.log2(pitch(attack)/target)), 75)
                 if i==96:
                     # F4 after the intake used to spend its first half on F5.
                     first = pitch(data[(onset-start+40)*48:(onset-start+145)*48,1])
                     self.assertLess(abs(1200*np.log2(first/target)), 75)
-                if i in (43,52,220,734,817,1001):
+                if i in (43,52,220,693,709,734,817,1001):
                     # These had the right late pitch while the preceding
                     # note covered the attack. Measure coherent flow at the
                     # written pitch, so neither hiss nor an octave counts.
@@ -357,7 +368,13 @@ class Performance(unittest.TestCase):
                     note = data[(onset-start)*48:,1]
                     early = fundamental(note[30*48:100*48])
                     late = fundamental(note[-85*48:-15*48])
-                    self.assertGreater(early, late/5)
+                    # At the two bass entries in bars 27–28 a slow low D
+                    # can lose the beat even with the right late pitch.
+                    if i in (693,709):
+                        early = fundamental(note[55*48:105*48])
+                        self.assertGreater(early, late/3)
+                    else:
+                        self.assertGreater(early, late/5)
                     if i in (220,734):
                         # A D that stays weak throughout can pass the
                         # attack/tail ratio and still be buried by G.

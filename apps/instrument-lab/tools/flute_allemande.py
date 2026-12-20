@@ -650,6 +650,7 @@ def player(notes, *, positions_only=False):
             controls[sl,2] *= 1+.18*push
     if len(notes)>1:
         phrase(notes, t, controls)
+        counterpoint(notes, controls)
         # The timing edits above move the whole gesture. Finish preparing
         # the slower finger attacks relative to that final tongue clock.
         for i in range(1,len(notes)):
@@ -664,11 +665,11 @@ def player(notes, *, positions_only=False):
                 if key==64 and old-key>=9 and i+1<len(notes) and pitches[i+1]==74:
                     # Borrow less of the upper note in the quicker repeat.
                     lead = 8 if a-start[i-1]>=190 else 7
-                elif key==74 and old==67 and stop[i]-a<200:
-                    lead = 9
-                    # The brief vented D can fade behind the departing G
-                    # even with its fingering seated. Aim closer to the
-                    # edge and move forward as the tongue opens.
+                elif key==74 and old==67 and (stop[i]-a<200 or notes[i][3]==30):
+                    lead = 9 if stop[i]-a<200 else 0
+                    # The vented D can fade behind the departing G, even
+                    # on the longer bass notes of bar 30. Aim closer to
+                    # the edge and move forward as the tongue opens.
                     attack = slice(max(0,a-24),min(stop[i],a+120))
                     u = t[attack]-a
                     focus = ease((u+24)/24)*ease((120-u)/70)
@@ -676,8 +677,9 @@ def player(notes, *, positions_only=False):
                     controls[attack,4] *= 1-.65*focus
                 else:
                     continue
-                first = max(start[i-1],a-86)
-                controls[first:a,5:] = controls[first+lead:a+lead,5:]
+                if lead:
+                    first = max(start[i-1],a-86)
+                    controls[first:a,5:] = controls[first+lead:a+lead,5:]
     return controls.astype("<f4") if positions_only else perform(controls, score_timing=True)
 
 
@@ -729,7 +731,7 @@ def phrase(notes, t, controls):
             elif key==77 and drop<=-8:
                 # The jump from low G already advances the lips. A
                 # second advance can catch the third mode in cold air.
-                extra = 0 if drop==-10 else .035
+                extra = 0 if drop==-10 or (drop==-9 and notes[i][3]==3) else .035
             controls[sl,1] *= 1-extra*focus
             controls[sl,4] *= 1-.8*focus
         if key==77 and drop>=9 and b-a<180:
@@ -744,9 +746,15 @@ def phrase(notes, t, controls):
         elif key==69 and pitches[i-1]==74:
             # Roll off the vented D into the answering A. Prepare the
             # longer tube earlier on its own than in the descent to D4.
-            advance = 14 if i+1<len(notes) and pitches[i+1]==62 else 28
+            # Keep the A supported until the next leap up to high G.
+            following = pitches[i+1] if i+1<len(notes) else None
+            advance = {62:24,79:28}.get(following,36)
         elif (63<=key<=69 and drop>=7) or (key==71 and drop>=12):
             advance = 32
+        elif key==82 and drop==6 and b-a>140:
+            # Return to B flat under the departing E. Keep the
+            # fleeting first B flat of bar 10 on its shorter gesture.
+            advance = 25
         elif key==75 and drop>=5:
             advance = 40
         elif key==74 and drop<=-9:
@@ -824,6 +832,167 @@ def phrase(notes, t, controls):
         # Move the lips with jet speed to preserve the flight phase.
         controls[sl,0] *= reach**2
         controls[sl,1:5] *= reach[:,None]
+
+
+def counterpoint(notes, controls):
+    """Follow an implied voice across the intervening sixteenths.
+
+    Rehearsal marks give the change in jet speed (%) at a note, counting
+    from zero within the bar. Negative bar numbers mark the repeat.
+    These are breath and lip intentions, upstream of the muscle limits.
+    """
+    # Count from the Allemande's opening E. Standalone fingering studies
+    # have no place in this reading, even when numbered from bar one.
+    if tuple(notes[0][2:]) != (76,1):
+        return
+    marks = {
+        # Two calls, then the lighter echo of the descent in bar 3.
+        1: [(0,-3),(1,9),(4,11),(6,-2),(7,4),(9,7),(12,5),(14,-4)],
+        2: [(0,3),(3,8),(5,2),(9,9),(11,6),(14,-4)],
+        3: [(0,-4),(3,1),(7,-9),(10,-3),(11,0),(12,0),(15,-9)],
+        4: [(0,0),(4,3),(8,6),(12,7),(15,-3)],
+        -1: [(0,-6),(1,6),(4,8),(6,-5),(7,2),(9,11),(12,12),(14,0)],
+        -2: [(0,4),(3,10),(7,0),(10,9),(15,-2)],
+        -3: [(0,-6),(5,-1),(8,-7),(10,-3),(11,0),(12,0),(14,-8)],
+        -4: [(0,-3),(4,0),(8,5),(12,9),(15,0)],
+        # First, two calls answered by the upper D and E.
+        5: [(1,-4),(4,6),(7,11),(9,8),(13,-3)],
+        6: [(0,-2),(3,6),(6,10),(9,1),(13,-5),(15,-9)],
+        7: [(1,-8),(4,-1),(6,5),(9,-4),(14,8)],
+        8: [(0,0),(6,9),(8,0),(13,10),(15,3)],
+        # C at the bottom, E at the top. The echo recedes to the low D.
+        9: [(1,5),(5,13),(7,-1),(8,6),(13,12),(15,0)],
+        10: [(0,5),(3,0),(5,10),(7,-3),(8,2),(13,7),(15,-5)],
+        11: [(0,1),(5,3),(7,-7),(10,-3),(15,-10)],
+        12: [(0,-3),(1,-8),(5,-2),(8,-9),(12,1),(15,-6)],
+        13: [(0,-5),(5,9),(8,0),(12,12),(15,1)],
+        14: [(0,9),(3,1),(4,6),(7,13),(10,2),(12,6),(15,10)],
+        15: [(0,4),(4,0),(7,5),(10,-7),(12,-5),(15,-10)],
+        16: [(0,-7),(2,-1),(5,-5),(8,1),(10,7),(12,-2),(14,9)],
+        17: [(0,0),(1,11),(5,7),(7,-1),(9,6),(12,0),(15,-3)],
+        18: [(0,0),(5,5),(8,1),(12,5),(13,11),(15,2)],
+        19: [(0,3),(2,0),(4,12),(6,-3),(7,1)],
+        20: [(0,4),(2,-2),(4,9),(6,-4),(8,0),(11,-5),(14,-11)],
+        # Soft answer, expanding the second time through.
+        21: [(0,-6),(3,-13),(5,-6),(7,-11),(8,-2),(13,0),(15,-9)],
+        22: [(0,3),(3,-5),(4,5),(7,-8),(11,3),(15,-10)],
+        23: [(0,-8),(4,-3),(7,-9),(11,6),(13,11),(15,0)],
+        24: [(0,4),(4,13),(7,1),(9,12),(12,0),(15,-4)],
+        25: [(0,3),(4,8),(7,-3),(10,-4),(13,3),(15,-6)],
+        # D in the bass, answered first on F, then F sharp. The next
+        # sequence moves the bass to G under repeated high Bs.
+        26: [(0,-6),(1,-14),(4,-9),(5,-3),(6,-10),(8,-5),(10,-9),(13,6),(15,-2)],
+        27: [(0,2),(3,-4),(5,13),(6,-4),(8,7),(10,1),(13,17),(14,0)],
+        28: [(0,8),(2,14),(6,-3),(8,6),(10,-5),(12,4),(13,12),(15,0)],
+        29: [(0,3),(2,2),(3,-6),(5,20),(6,0),(8,9),(11,-5),(13,22),(15,-3)],
+        30: [(0,5),(3,-7),(5,15),(6,-4),(8,4),(11,-9),(13,9),(15,-7)],
+        31: [(0,4),(2,14),(5,-3),(8,6),(9,14),(12,1),(13,8),(15,-4)],
+        32: [(0,-1),(4,-8),(7,-4),(12,3),(14,8)],
+        33: [(0,1),(1,9),(4,-3),(7,-7),(9,0),(14,11)],
+        34: [(0,3),(1,12),(4,0),(7,-6),(11,10),(13,0),(15,-6)],
+        35: [(0,2),(3,5),(4,0),(7,-8),(9,-2),(13,9),(15,-1)],
+        36: [(0,-4),(4,9),(6,-3),(8,-7),(9,11),(12,12),(15,-2)],
+        37: [(0,0),(4,12),(7,0),(10,-2),(15,-10)],
+        38: [(0,-5),(4,-8),(8,0),(12,7),(15,13)],
+        # Let the three high calls speak over the returning E.
+        39: [(0,0),(1,7),(2,11),(4,-1),(5,9),(6,12),(8,0),(9,10),(10,13),(12,7),(13,10),(15,1)],
+        40: [(0,8),(1,-2),(4,12),(5,-4),(8,16),(9,-3),(12,0),(15,-9)],
+        41: [(0,-4),(4,7),(7,-3),(9,12),(12,13),(15,3)],
+        # Follow the descending upper voice through the four wide leaps.
+        42: [(0,-3),(1,17),(2,10),(4,-6),(5,19),(6,12),(8,-8),(9,21),(10,16),
+             (12,-5),(13,16),(14,7),(15,-4)],
+        43: [(0,0),(1,8),(4,-3),(7,0),(11,6),(15,-7)],
+        # Release the extra support by the intake in 44. The very short
+        # G5 before low D needs the original break-crossing gesture.
+        44: [(0,-7),(2,10),(4,-2),(6,3),(8,4),(9,0),(15,0)],
+        45: [(0,0),(1,3),(4,-3),(7,12),(10,-3),(13,13),(15,10)],
+        46: [(0,3),(1,13),(2,0),(3,11),(4,-2),(6,12),(9,-2),(12,5),(15,0)],
+        47: [(0,7),(1,0),(3,10),(5,6),(7,15),(8,0)],
+        # On the return save the strength for the end of the sequence.
+        -5: [(1,-7),(4,0),(7,12),(9,14),(13,-1)],
+        -6: [(0,0),(3,3),(6,12),(9,5),(13,-5),(15,-8)],
+        -9: [(1,0),(5,6),(6,0),(7,0),(8,5),(13,13),(15,1)],
+        -10: [(0,9),(3,1),(5,14),(7,-4),(8,1),(13,6),(15,-6)],
+        -14: [(0,6),(4,3),(7,11),(10,-1),(12,8),(15,14)],
+        -17: [(0,1),(1,8),(5,6),(7,-5),(9,5),(12,-2),(15,0)],
+    }
+    x, y = [], []
+    previous = 0
+    repeat = False
+    for i,(a,b,key,bar) in enumerate(notes):
+        if i == 0 or bar != previous:
+            repeat |= bar == 1 and previous != 0
+            previous, first = bar, i
+            reading = dict(marks.get(-bar, marks[bar]) if repeat else marks[bar])
+        if i:
+            # Set the lip position for the attack independently of
+            # the swell. Roll out from A to E to avoid the third mode,
+            # forward from C on the quicker return to avoid the first.
+            sl = slice(max(0,a-21),min(b,a+100))
+            u = np.arange(sl.start,sl.stop)-a
+            focus = ease((u+21)/24)*ease((u[-1]-u)/55)
+            if key==76 and bar==1 and i-first==8:
+                controls[sl,1] *= 1+.072*focus
+            elif key==76 and repeat and bar==2 and i-first==2:
+                controls[sl,1] *= 1-.025*focus
+            # Re-form the opening during the intake. The G needs
+            # a shorter jet, the E after C a longer one.
+            elif a>notes[i-1][1]:
+                roll = {(9,79):-.04, (12,79):-.065, (13,76):.04}
+                controls[sl,1] *= 1+roll.get((bar,key),0)*focus
+            elif bar==43 and key==81 and notes[i-1][2]==72:
+                controls[sl,1] *= 1-.04*focus
+            elif key==75 and notes[i-1][2]==81 and bar in (15,42):
+                # Spread and centre the stream on the vented D sharp
+                # while the short A is still sounding.
+                controls[sl,2] *= 1-.22*focus
+                controls[sl,3] *= 1+.22*focus
+                controls[sl,4] *= 1-.55*focus
+                if bar==15:
+                    controls[sl,1] *= 1-.04*focus
+        if key == 62 and i and notes[i-1][2] == 69 and a == notes[i-1][1]:
+            # Bring the low D in with its beat. Spread the lips while
+            # the tongue is down, then open the slot as the bore fills.
+            attack = slice(max(0,a-34), min(b,a+140))
+            u = np.arange(attack.start,attack.stop)-a
+            press = ease((u+34)/32)*ease((u[-1]-u)/79)
+            controls[attack,2] *= 1-.20*press
+            controls[attack,3] *= 1+.20*press
+            controls[attack,4] *= 1-.86*press
+        if i-first in reading:
+            x.append(a+min(65,(b-a)*.38))
+            y.append(.01*reading[i-first])
+    if len(x)<2:
+        return
+    t = np.arange(len(controls))
+    x, y = np.asarray(x), np.asarray(y)
+    step = np.searchsorted(x,t).clip(1,len(x)-1)
+    blend = ease((t-x[step-1])/(x[step]-x[step-1]))
+    breath = y[step-1]+blend*(y[step]-y[step-1])
+    # During a register crossing keep the launch prepared in phrase().
+    # The jet can catch the third mode on the way up to E or G, and
+    # the falling A can keep ringing through low E or vented D sharp.
+    # Borrow the movement of the lips from the body of the note.
+    for i,(a,b,key,_) in enumerate(notes):
+        if not i:
+            continue
+        old = notes[i-1][2]
+        if ((key == 79 and old in (62,71,84)) or (key == 76 and old == 69)
+                or (old == 81 and key in (64,75))):
+            sl = slice(max(0,a-95),min(b,a+155))
+            u = t[sl]-a
+            breath[sl] *= 1-ease((u+95)/55)*ease((u[-1]-u)/76)
+    # Change the jet speed and lip dimensions together so that the
+    # line can swell without retiming the jet relative to the pipe.
+    # Leave pressure headroom on the short top-register fingerings.
+    # There the player can still open the corners of the lips.
+    headroom = np.sqrt(1500/np.maximum(1,controls[:,0]))
+    reach = np.minimum(1+breath, np.maximum(1,headroom))
+    controls[:,0] *= reach**2
+    controls[:,1:3] *= reach[:,None]
+    controls[:,3] *= 1+breath
+    controls[:,4] *= reach
+    controls[:,1] = np.minimum(.009874,controls[:,1])
 
 
 def digest(path):
