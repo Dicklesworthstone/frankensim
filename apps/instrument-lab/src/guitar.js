@@ -35,6 +35,8 @@ let transport,stage,collection,assembly,player,voices,ordered;
 let chord="Open",shape,move;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false;
+let instrumentFrame="full",detailPlayer=false;
+const showingPlayer=()=>$("detail").value?detailPlayer:playerOn;
 const fingers=["Thumb","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
 function identify(section,row,event){
   const fixed=Number($("digit").value);
@@ -99,7 +101,7 @@ function render(){
   const resting=!manual&&player.covers.some(([on,n])=>on<=t&&t<on+n);
   const palm=resting&&view==="hands"&&closeUp!=="left"&&$("digit").value==="-1";
   const digit=palm?9:identify(section,row,hands[selected]);
-  const showHands=view==="hands"||(view==="whole"&&playerOn);
+  const showHands=view==="hands"||(view==="whole"&&showingPlayer());
   const airMap=view==="air"&&pressure;
   const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,
     field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
@@ -166,14 +168,27 @@ function show(name){
   $("pressure").hidden=view!=="air";
   $("mesh").hidden=!["whole","plate","modes"].includes(view)&&!(view==="air"&&pressure);
   $("field").hidden=!["whole","plate"].includes(view);
-  for(const id of ["full","body","neck","player"])$(id).hidden=view!=="whole";
+  for(const id of ["full","body","neck","detail","player"])$(id).hidden=view!=="whole";
   for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
   $("rest").hidden=view!=="hands"||transport.manual;
   $("layers").hidden=transport?.manual&&graph;
   if(stage&&!graph)stage.frame(cameraView());
   redraw();
 }
+const details={
+  head:["Where the string begins","Trace one wire from its winding through a notch in the nut. The string vibrates from there to the saddle until a fret shortens it."],
+  machines:["A turn of the key","The worm on each button shaft advances a toothed wheel. Follow the axle through the side plate to the roller. The tuning machines stay fixed during the performance."],
+  heel:["The Spanish heel","Orbit the joint from the back. The neck widens into the shoulders of the body and narrows again towards its dark cap."],
+  back:["The arch across the grain","Follow the centre seam from the heel to the tail. The back curves lengthwise and across the bouts. Switch to the cutaway to see the four bars that reinforce it."],
+  soundhole:["A ring of inlay","Two rows of angled strips frame a mosaic around the soundhole. Zoom past the strings to read the label on the back of the instrument."],
+};
 function description(view){
+  if(view==="whole"&&$("detail").value){
+    if($("detail").value==="saddle")return ["The instrument","Across the saddle",
+      (player.tuning.length===6?"Look for the coloured beads behind the tie block.":"Trace the tails around the tie block. The treble strings have an extra turn.")+
+      " The string pulls on the saddle, which transfers its motion to the top."];
+    return ["The instrument",...details[$("detail").value]];
+  }
   if(view==="air"&&pressure)return ["The cavity","Inside the box",
     "Gold marks compression under the top. Teal marks expansion. Pause and step 1 ms to watch the pattern change. The loop traces mean pressure against air speed at the hole."];
   if(view==="hands"&&$("digit").value==="0")return ["The player","Across the neck",
@@ -185,7 +200,7 @@ function description(view){
 function gripView(){return $("digit").value==="0"?"thumb":closeUp;}
 function cameraView(){
   if(view==="air"&&pressure)return "modes";
-  return view==="whole"?"full":view==="hands"?gripView():view;
+  return view==="whole"?instrumentFrame:view==="hands"?gripView():view;
 }
 function lock(disabled){
   for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","manual","build","courses"])
@@ -366,7 +381,11 @@ function setup(){
   $("mesh").onclick=()=>{mesh=!mesh;press("mesh",mesh);redraw();};
   $("pressure").onclick=()=>{pressure=!pressure;press("pressure",pressure);show("air");};
   $("mode").onchange=()=>{mode=Number($("mode").value);redraw();};
-  $("player").onclick=()=>{playerOn=!playerOn;press("player",playerOn);redraw();};
+  $("player").onclick=()=>{
+    if($("detail").value)detailPlayer=!detailPlayer;
+    else playerOn=!playerOn;
+    press("player",showingPlayer());redraw();
+  };
   $("cut").onclick=()=>{cut=!cut;press("cut",cut);redraw();};
   const frames=["left","right","hands"];
   function frame(id){
@@ -392,7 +411,15 @@ function setup(){
     if(choice>=0)frame(choice<5?"left":"right");
     else frame(closeUp);
   };
-  for(const id of ["full","body","neck"])$(id).onclick=()=>stage?.frame(id);
+  const inspect=id=>{
+    instrumentFrame=id;
+    press("player",showingPlayer());
+    show("whole");
+  };
+  for(const id of ["full","body","neck"])$(id).onclick=()=>{
+    $("detail").value="";inspect(id);
+  };
+  $("detail").onchange=()=>inspect($("detail").value||"full");
   for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>show(b.dataset.view);
   $("manual").onclick=manual;
   for(const name of Object.keys(grips)){
@@ -476,7 +503,7 @@ async function start(){
   const loadingSound=change();
   makeStage($("model"),collection,fail).then(s=>{
     stage=s;
-    if(view!=="whole"&&!$("model").hidden&&!(view==="spectrum"||view==="release"))stage.frame(cameraView());
+    if(view!=="spectrum"&&view!=="release")stage.frame(cameraView());
     redraw();
   }).catch(e=>{
     title("renderer","3D unavailable · "+e.message);

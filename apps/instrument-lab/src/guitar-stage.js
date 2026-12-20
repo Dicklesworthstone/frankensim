@@ -1,5 +1,5 @@
 import * as T from "three";
-import {makeGuitar,v} from "./guitar-luthier.js";
+import {makeGuitar,finishes,v} from "./guitar-luthier.js";
 import {makeHands} from "./guitar-hands.js";
 import {HALL,instrument} from "./guitar-engine.js";
 
@@ -15,7 +15,8 @@ function lightProbe(){
     const a=((i%w+.5)/w-.5)*PI*2, b=((Math.floor(i/w)+.5)/h-.5)*PI;
     const panel=(x,y,dx,dy)=>exp(-(((a-x)/dx)**8+((b-y)/dy)**8));
     const warm=panel(2.8,.32,.13,.69)*9+panel(-.72,.41,.053,.8)*4+
-      panel(1.63,1.12,1.75,.12)*3+.52*panel(2,-.75,1.2,.38);
+      panel(1.63,1.12,1.75,.12)*3+.52*panel(2,-.75,1.2,.38)+
+      1.2*panel(1.14,-.33,.32,.45)+.35*max(0,-sin(b));
     const blue=panel(.32,.4,.38,.49)*3.6+panel(1.88,.13,.052,.61)*3+panel(-2,.2,.6,.71)*1.8;
     const light=.028+.08*max(0,sin(b));
     pixels[4*i]=T.DataUtils.toHalfFloat(light+warm+.5*blue);
@@ -33,6 +34,8 @@ function lightProbe(){
 export async function makeStage(canvas,a,report) {
   const adapter=loadRenderer&&navigator.gpu?.requestAdapter?.().catch(()=>null);
   const scene=new T.Scene();
+  scene.environment=lightProbe();
+  scene.environmentIntensity=.245;
   scene.add(new T.HemisphereLight(0xe1ebff,0xb86639,.35));
   function lamp(rgb,strength,x,y,z){
     const light=new T.DirectionalLight(rgb,strength);
@@ -40,22 +43,28 @@ export async function makeStage(canvas,a,report) {
     scene.add(light);
     return light;
   }
-  const key=lamp(0xfff2e3,2.21,-1.19,.84,.66);
+  const key=lamp(0xffede0,2.16,-1.19,.84,.66);
   key.castShadow=true;
   key.shadow.mapSize.set(2048,2048);
   Object.assign(key.shadow.camera,{left:-.55,right:.55,bottom:-.53,top:.53,near:.1,far:3});
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.normalBias=.00035;key.shadow.bias=-.00005;key.shadow.radius=3;
-  lamp(0xffb979,2.54,.64,.75,-.66);
-  lamp(0xffefdc,.54,.65,-.44,.7);
-  lamp(0xffd59d,.54,-.33,-.73,-.55);
+  lamp(0xffc68f,2.18,.64,.75,-.66);
+  lamp(0xffefdc,.31,.65,-.44,.7);
+  lamp(0xffd59d,.47,-.33,-.73,-.55);
+  // Local soft pools fall off across the soundboard and across the
+  // back of the neck. Keep the narrow glints on metal a cooler white.
+  for(const [x,y,z,p,c] of [[-.27,.21,.64,.23,0xfff0dc],[.34,.31,-.51,.19,0xdeedff]]){
+    const spot=new T.PointLight(c,p);
+    spot.position.set(x,y,z);scene.add(spot);
+  }
   const stand=new T.Group();
   scene.add(stand);
-  const models=new Map();
+  const models=new Map(),palette=finishes();
   function setup(n){
     if(!models.has(n)){
       const plan=instrument(a,n===10?"ten-wood":"wood"),group=new T.Group();
-      const guitar=makeGuitar(group,plan),player=makeHands(group,plan);
+      const guitar=makeGuitar(group,plan,palette),player=makeHands(group,plan);
       models.set(n,{group,guitar,player});
       stand.add(group);
     }
@@ -63,7 +72,7 @@ export async function makeStage(canvas,a,report) {
     return models.get(n);
   }
   const backdrop=salon(scene);
-  const camera=new T.PerspectiveCamera(27,1,.007,8);
+  const camera=new T.PerspectiveCamera(27,1,.062,12);
   const target=v(0,0,0);
   // Perspective fit in the starting orbit. Include peg buttons, back
   // and heel, so varying the tilt on a phone never crops a bout.
@@ -94,6 +103,7 @@ export async function makeStage(canvas,a,report) {
   }
   let yaw,pitch,basePitch,baseYaw,tilt,span,vertical,zoom=1,framing;
   let renderer,latest,pending=false,running=false,settle=0,width=0,height=0,device;
+  let delayed=0,lastFrame=0;
   let drag=null,lost=false;
   function reframe(name) {
     framing=name;zoom=1;
@@ -106,9 +116,14 @@ export async function makeStage(canvas,a,report) {
       thumb:[-.222,.026,-.026,.225,.151,-.73,PI-.265,-.13],
       right:[.205,-.019,.032,.238,.182,-.76,.72,PI-.11],
       edge:[.217,0,.042,.19,.116,1.31,.09,1.48],
-      saddle:[.312,0,.004,.251,.232,.17,-.6,.12],
+      head:[-.394,0,-.02,.235,.154,.29,.055,PI-.08],
+      machines:[-.394,.04,-.031,.218,.106,.055,1.42,-.21],
+      heel:[-.033,0,-.041,.218,.155,-.37,1.98,-.12],
+      back:[.237,0,-.068,.656,.446,.16,PI-.25,.125],
+      soundhole:[.15,0,.001,.201,.154,-.049,.061,PI-.063],
+      saddle:[.328,0,.006,.232,.138,.17,-.52,1.55],
       plate:[.244,0,0,.609,.462,0,0,0],
-      inside:[.244,0,-.052,.612,.467,-.19,-.38,.08],
+      inside:[.244,0,-.052,.612,.446,-.26,-.59,PI+.08],
       modes:[.244,0,0,.618,.46,-.08,-.27,.06],
       air:[.158,0,.001,.306,.255,.02,-.59,.11]
     }[name];
@@ -126,6 +141,14 @@ export async function makeStage(canvas,a,report) {
       renderer.setDrawingBufferSize(w,h,scale);
     }
     camera.aspect=w/h;
+    if(framing==="head"||framing==="machines"){
+      const ten=latest.card.wires.length===10;
+      target.x=ten?-.426:-.394;
+      target.z=(ten?-.031:-.02)-(framing==="machines"?.011:0);
+      if(framing==="machines")target.y=ten?.05:.035;
+      span=framing==="machines"?(ten?.25:.177):(ten?.28:.211);
+      if(framing==="head")vertical=ten?.154:.124;
+    }
     const compact=framing==="full"?T.MathUtils.smoothstep(1.9-camera.aspect,0,.72):0;
     if(grip&&framing==="left"){
       target.x=a.saddle+grip.wrist[0]*.001;
@@ -158,8 +181,6 @@ export async function makeStage(canvas,a,report) {
     renderer.shadowMap.type=T.PCFShadowMap;
   };
   function webgl(){
-    scene.environment=lightProbe();
-    scene.environmentIntensity=.35;
     renderer=new T.WebGLRenderer({canvas,antialias:true,alpha:true,powerPreference:"high-performance"});
     renderer.toneMapping=T.AgXToneMapping;
     renderer.toneMappingExposure=1.14;
@@ -212,11 +233,22 @@ export async function makeStage(canvas,a,report) {
       if(!layout(model.player(d)))return;
       model.guitar(d);
       backdrop(d);
-      if(device)await renderer.renderAsync(scene,camera);
-      else renderer.render(scene,camera);
+      if(device){
+        // Preserve the canvas and overlay resolution. Reconstruct from
+        // fewer samples only during sustained slow playback. Refine
+        // paused views at native resolution, including every seek.
+        const now=performance.now();
+        if(!d.moving)delayed=0;
+        else if(delayed<6)delayed=lastFrame&&now-lastFrame>38?delayed+1:0;
+        lastFrame=d.moving?now:0;
+        const scale=delayed===6?.78:1;
+        if(renderer.getRenderScale()!==scale)renderer.setRenderScale(scale);
+        await renderer.renderAsync(scene,camera);
+      }else renderer.render(scene,camera);
       if(device)canvas.dataset.idle=renderer.info?.f3d?.idle?.reason||"";
       if(name.textContent!==canvas.dataset.renderer)name.textContent=canvas.dataset.renderer;
       canvas.dataset.ready=d.view;
+      canvas.dataset.build=d.build;
     } catch(e){
       if(!device){report(e);lost=true;}
       else {
@@ -269,7 +301,7 @@ function salon(scene){
   const room=new T.Group();
   scene.add(room);
   const w=1536,h=1024;
-  const c=document.createElement("canvas").getContext("2d");
+  const c=document.createElement("canvas").getContext("2d",{willReadFrequently:true});
   c.canvas.width=w;c.canvas.height=h;
   function pool(x,y,rx,ry,a,b){
     c.save();c.translate(x,y);c.scale(rx,ry);
@@ -339,7 +371,13 @@ function salon(scene){
   const floor=new T.Mesh(new T.PlaneGeometry(1,1),bake());
   floor.rotation.x=-PI/2;
   room.add(floor);
-  const roof=new T.Mesh(new T.PlaneGeometry(1,1),new T.MeshBasicMaterial({color:0x232422}));
+  c.fillStyle="#142421";c.fillRect(0,0,w,h);
+  for(let i=0;i<=8;i++){
+    const x=i*w/8;
+    shade(x-14,0,28,h,["#1b1814","#654d32","#3b2818","#130f0d"]);
+    if(i%2)pool(x,460,175,570,"#fbad7254","#b9885629");
+  }
+  const roof=new T.Mesh(new T.PlaneGeometry(1,1),bake());
   roof.rotation.x=PI/2;room.add(roof);
   let last;
   return d=>{

@@ -47,6 +47,16 @@ six strings. The wider neck and bridge fittings for ten are adaptations.
 The measured resonances provide an independent check on the six-string
 calculation. They do not identify the instrument in the recording.
 
+In the construction views, the back follows the lengthwise arch and
+transverse camber used for the shell. The braces follow the surveyed
+centrelines, with rounded profiles and tapered ends inferred from the
+photographs. The heel uses the widths in the neck drawing. The marquetry,
+label, tuning machines and string ties are illustrations. The six-string
+uses the coloured stops seen in the bridge photograph. The ten-string
+adds two rollers per side and uses looped ties. For the close-up winding,
+the line mass is apportioned between a cylindrical core and a single
+close helix, assuming 1,150 and 8,900 kg/m³ respectively.
+
 The sixth is tuned to D. The [wound bass data](../descriptions/guitar/wound-basses.tsv)
 include Woodhouse’s effective bending stiffness and fitted losses for EJ46C
 strings, with EJ46 diameters as proxies. The extra C2, B♭2, A♭2 and G♭2

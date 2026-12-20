@@ -8,6 +8,9 @@ import {crownZ,wireY,wireZ,neckSections} from "./guitar-posture.js";
 import {HARMONICS,SURFACE,TIP,FINGERS,STOP,PIN,order} from "./guitar-engine.js";
 
 const {PI,cos,sin,pow}=Math;
+const mix=(a,b,u)=>a+u*(b-a);
+const eased=(t,a=0,b=1)=>T.MathUtils.smoothstep(t,a,b);
+const mm=.001;
 export const v=(...p)=>new T.Vector3(...p);
 const group=parent=>{const g=new T.Group();parent.add(g);return g;};
 const enamel=(color,roughness=.39,metalness=0)=>new T.MeshStandardMaterial({color,roughness,metalness});
@@ -26,9 +29,9 @@ function bead(parent,pos,radii,material){
   o.scale.set(...radii);
   return o;
 }
-function rod(parent,p,q,radius,material){
+function rod(parent,p,q,radius,material,segments=18){
   const a=v(...p), b=v(...q);
-  const m=mesh(parent,new T.CylinderGeometry(radius,radius,a.distanceTo(b),14),material);
+  const m=mesh(parent,new T.CylinderGeometry(radius,radius,a.distanceTo(b),segments),material);
   m.position.lerpVectors(a,b,.5);
   m.quaternion.setFromUnitVectors(v(0,1,0),b.sub(a).normalize());
   return m;
@@ -57,234 +60,685 @@ function consolidate(parent){
     if(parts.length<2)continue;
     const geometries=parts.map(m=>{
       m.updateMatrix();
-      const g=m.geometry.index?m.geometry.toNonIndexed():m.geometry;
+      const g=m.geometry;
+      if(!g.index)g.setIndex(Array.from({length:g.attributes.position.count},(_,i)=>i));
       g.applyMatrix4(m.matrix);
       g.clearGroups();
       return g;
     });
     const g=mergeGeometries(geometries);
-    if(g) {
-      parent.remove(...parts);
-      mesh(parent,g,mat);
-    }
+    if(!g)throw Error("Incompatible surfaces on a static part");
+    parent.remove(...parts);
+    mesh(parent,g,mat);
   }
 }
 
-// A mosaic rosette in the 46–63 mm annulus from the drawing. Each stave
-// has 13 x 15 individually cut pieces in diamond and chevron patterns.
-function rosette(){
-  const canvas=document.createElement("canvas");
-  canvas.width=canvas.height=2048;
-  const c=canvas.getContext("2d");
-  c.translate(1024,1024);
-  c.scale(1024/63,1024/63);
-  const ring=(r,w,colour)=>{
-    c.strokeStyle=colour;c.lineWidth=w;c.beginPath();c.arc(0,0,r,0,2*PI);c.stroke();
-  };
-  const bone="#f4d499",coal="#2b1512",red="#963621",teal="#375852";
-  ring(54.5,18,coal);
-  for(const [r,w,tint] of [[46.6,.45,bone],[47.25,.4,red],[47.85,.36,bone],
-    [49.7,.32,bone],[50.18,.31,red],[58.82,.31,red],[59.3,.32,bone],
-    [61.15,.36,bone],[61.75,.4,red],[62.4,.45,bone]])ring(r,w,tint);
-  const repeats=48;
-  for(let stave=0;stave<repeats;stave++){
-    for(let i=-6;i<=6;i++){
-      for(let j=-7;j<=7;j++){
-        const d=Math.abs(i)+Math.abs(j);
-        const colour=d>10?bone:d>8?teal:d>7?coal:d===7?bone:d>4?red:d===4?bone:d>2?coal:d>0?teal:bone;
-        const r=54.5+j*.532;
-        const a=(stave+i/13)*2*PI/repeats;
-        c.save();c.rotate(a);c.fillStyle=colour;
-        c.fillRect(r-.255,-.5*2*PI*r/(13*repeats),.51,.97*2*PI*r/(13*repeats));c.restore();
-      }
-    }
-    c.save();c.rotate(stave*2*PI/repeats);
-    for(let j=0;j<10;j++){
-      c.rotate(2*PI/(repeats*10));
-      if(j%2)continue;
-      for(const r of [48.7,60.3]){
-        c.save();c.translate(r,0);c.rotate(PI/4);c.fillStyle=j%4?bone:red;
-        c.fillRect(-.42,-.42,.84,.84);c.restore();
-      }
-    }
-    c.restore();
-  }
-  const map=pixels(c);
-  map.colorSpace=T.SRGBColorSpace;
-  map.anisotropy=16;
-  const g=new T.RingGeometry(.046,.063,256);
-  return [g,new T.MeshPhysicalMaterial({map,roughness:.46,clearcoat:.78,clearcoatRoughness:.29})];
-}
-
-function fingerboard(parent,wood,plan){
-  const {ebony,bone,steel,cedar,brass,rose,string}=wood;
-  const nut=plan.saddle-.65;
-  const count=plan.stations.length,side=count/2;
-  const outer=order(count),extra=count-6;
-  const broad=extra*.0044,half=.0255+broad;
-  const zAt=x=>crownZ((x-plan.saddle)*1000)/1000;
-  const width=x=>.051+(x-nut)*(.009/-nut)+extra*(.0088+.0029*(x-nut)/.65);
-  const board=new T.Shape();
-  board.moveTo(nut,half);
-  board.lineTo(.115,width(.115)/2);
-  // Scallop the end to clear the hole, leaving both pieces of fret 19.
-  const [mouth,y0,r]=plan.mouth;
-  for(let j=0;j<=64;j++){
-    const y=(.5-j/64)*width(.115);
-    board.lineTo(Math.min(.115,mouth-Math.sqrt(Math.max(0,(r+.00075)**2-(y-y0)**2))),y);
-  }
-  board.lineTo(nut,-half);board.closePath();
-  const slab=plank(parent,board,.0004,.0056,ebony);
-  const pos=slab.geometry.attributes.position;
-  for(let j=0;j<pos.count;j++){
-    const z=pos.getZ(j);
-    pos.setZ(j,z*(zAt(pos.getX(j))-.0015)/.0056);
-  }
-  slab.geometry.computeVertexNormals();
-  for(let f=1;f<=19;f++){
-    const x=nut+.65*(1-pow(2,-f/12));
-    const w=width(x)/2-.00044;
-    const gap=f===19?.024:0;
-    const z=zAt(x)-.00086;
-    for(const sign of [-1,1])rod(parent,[x,gap*sign,z],[x,w*sign,z],.00086,steel);
-  }
-  carved(parent,[.004,half*2,.0081],bone,[nut-.002,0,.004],.00038);
-  // Half-ellipses sweep into the wide heel. Its taper is visible through
-  // the open sides and when the visitor turns the guitar around.
-  const profile=[],faces=[],uv=[];
-  const stations=[...neckSections.map(([x,h,w])=>[plan.saddle+x/1000,h/1000,w/1000]),
-    [-.039,.026,.0295],[-.029,.035,.0296],[-.019,.058,.0297],[-.014,.085,.0298],
-    [-.008,.094,.030],[.006,.094,.030]];
-  for(let i=0;i<stations.length;i++){
-    const [x,h,w]=stations[i];
-    for(let j=0;j<=36;j++){
-      const a=PI*j/36;
-      const r=h<.025?1:1-.65*sin(a)*Math.min(1,(h-.021)/.073);
-      profile.push(x,(w+broad+extra*.00145*(x-nut)/.65)*r*cos(a),.0003-h*sin(a));uv.push(i/9,j/36);
-      const k=37*i+j;
-      if(i&&j)faces.push(k-38,k-37,k,k-38,k,k-1);
-    }
-  }
-  const g=new T.BufferGeometry();
-  g.setAttribute("position",new T.Float32BufferAttribute(profile,3));
-  g.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
-  g.setIndex(faces);g.computeVertexNormals();
-  mesh(parent,g,cedar);
-  // Extend both rows by two roller pitches for the wider board.
-  const head=group(parent);
-  head.position.set(nut-.004,0,0);head.rotation.y=-.31416;
-  const block=new T.Shape();
-  const run=.035*(side-3),flare=.0039*extra,slotY=.017+flare*.55;
-  block.moveTo(0,half);block.lineTo(-.014,.032+flare);block.lineTo(-.119-run,.037+flare);
-  block.bezierCurveTo(-.126-run,.036+flare,-.115-run,.022+flare,-.127-run,.019+flare*.4);
-  block.quadraticCurveTo(-.122-run,.009,-.13-run,0);
-  block.quadraticCurveTo(-.122-run,-.009,-.127-run,-.019-flare*.4);
-  block.bezierCurveTo(-.115-run,-.022-flare,-.126-run,-.036-flare,-.119-run,-.037-flare);
-  block.lineTo(-.014,-.032-flare);block.lineTo(0,-half);block.closePath();
-  for(const sign of [-1,1]){
-    const slot=new T.Path(),y=sign*slotY,radius=.007+.001*extra;
-    slot.absarc(-.017,y,radius,-PI/2,PI/2,false);
-    slot.absarc(-.111-run,y,radius,PI/2,3*PI/2,false);
-    slot.closePath();block.holes.push(slot);
-  }
-  plank(head,block,-.017,.0164,cedar,.0005);
-  plank(head,block,.00008,.0015,rose,.00014);
-  for(const sign of [-1,1]){
-    carved(head,[.096+run,.0016,.012],brass,[-.068-run/2,sign*(.035+flare),-.008]);
-    for(let i=0;i<side;i++){
-      const x=-.029-.035*i;
-      const axle=t=>[x,sign*(flare+t),-.007];
-      rod(head,[x,sign*(slotY-.009-extra*.001),-.007],axle(.026),.0046,bone);
-      rod(head,axle(.032),axle(.039),.006,brass);
-      rod(head,axle(.039),axle(.040),.0027,steel);
-      rod(head,axle(.038),axle(.045),.0018,brass);
-      bead(head,axle(.048),[.0085,.004,.0055],bone);
-      const s=outer[sign===-1?i:count-1-i];
-      const y=wireY(s,-650,count)/1000;
-      const tie=slotY+.001*(side-1-2*i);
-      const target=head.localToWorld(v(x,sign*tie,-.0024));
-      const wire=plan.wood.wires[s];
-      rod(parent,[nut,y,wireZ(wire,-650,0)/1000],target.toArray(),wire[7]/2,string[s]);
-      const coil=[];
-      for(let k=0;k<=72;k++){
-        const a=k*PI/12;
-        coil.push([x-.00495*sin(a),sign*(tie-.000036*k),-.007+.00495*cos(a)]);
-      }
-      piping(head,coil,.00045,string[s],94);
-    }
-  }
-  consolidate(head);
-  consolidate(parent);
-}
-
-function bridge(parent,wood,a){
-  const {rose,ebony,bone,string}=wood;
-  const center=a.saddle+.0093;
-  // Slightly scooped wing tips and a raised, bone-edged tie block.
-  const outline=new T.Shape();
-  outline.moveTo(-.014,-.0914);
-  outline.quadraticCurveTo(0,-.080,.014,-.0914);
-  outline.lineTo(.014,.0914);
-  outline.quadraticCurveTo(0,.080,-.014,.0914);
-  outline.closePath();
-  const foot=plank(parent,outline,.00035,.0039,rose);
-  foot.position.x=center;
-  const span=Math.max(...a.stations)-Math.min(...a.stations)+.0223;
-  carved(parent,[.009,span,.0044],ebony,[a.saddle,0,.0064]);
-  // Crown passes through every wire's underside at the saddle.
-  const saddle=carved(parent,[.0024,span-.0018,.004],bone,[a.saddle,0,.00635],.00037);
-  const p=saddle.geometry.attributes.position;
-  for(let i=0;i<p.count;i++){
-    const u=Math.min(1,Math.max(0,(p.getY(i)-a.stations[0])/(a.stations[5]-a.stations[0])));
-    const height=a.wood.wires[0][9]*(1-u)+a.wood.wires[5][9]*u;
-    p.setZ(i,p.getZ(i)+(height-.004)*(.5+p.getZ(i)/.004));
-  }
-  saddle.geometry.computeVertexNormals();
-  carved(parent,[.013,span,.00435],rose,[center+.007,0,.00655]);
-  for(const dx of [.001,.013])carved(parent,[.001,span-.0003,.0007],bone,[center+dx,0,.00865],.00014);
-  for(let i=0;i<a.stations.length;i++){
-    const y=a.stations[i];
-    const x=center+.007;
-    const row=[[a.saddle,y,wireZ(a.wood.wires[i],0,0)/1000],[x-.007,y,.00446],[x+.006,y,.0044],
-      [x+.0074,y,.0077],[x+.005,y+.001,.0095],[x-.0065,y+.0015,.0095],
-      [x-.008,y+.0004,.0075],[x-.007,y-.001,.0089],[x+.005,y-.0016,.0095],
-      [x+.0078,y-.0027,.008],[x+.0079,y-.006,.0076]];
-    piping(parent,row,a.wood.wires[i][7]/2,string[i],72);
-  }
-  consolidate(parent);
-}
-
-// Side garland with a separate inside face. Use the outer plan path,
-// not a solid extrusion, so opening the instrument exposes the cavity.
-function rib(parent,edge,wood){
-  const {rose,bone,ebony}=wood;
-  const points=[],indices=[],uv=[];
-  const depth=x=>.094+.007*Math.min(1,x/.245)-.002*Math.max(0,x/.245-1);
-  for(let i=0;i<=edge.length;i++){
-    const [x,y]=edge[i%edge.length];
-    const prev=edge[(i+edge.length-1)%edge.length], next=edge[(i+1)%edge.length];
-    const t=v(next[0]-prev[0],next[1]-prev[1],0).normalize();
-    for(const d of [0,.0016]){
-      for(const z of [-depth(x),-.001]){
-        points.push(x-d*t.y,y+d*t.x,z);
-        uv.push(.5+z/.38,i/edge.length);
-      }
-    }
-    const k=i*4;
-    if(i)for(const [a,b] of [[0,1],[1,3],[3,2],[2,0]]){
-      indices.push(k+a-4,k+b-4,k+b,k+a-4,k+b,k+a);
+// Regular sampling lets continuous edges share normals while a fillet
+// and a hard change of material can have their own pairs of end rows.
+function surface(parent,finish,along,across,vertex,reverse=false){
+  const points=[],uv=[],indices=[];
+  for(let i=0;i<=along;i++)for(let j=0;j<=across;j++){
+    const [x,y,z,u,w]=vertex(i,j);
+    points.push(x,y,z);uv.push(u??i/along,w??j/across);
+    if(i&&j){
+      const k=i*(across+1)+j,a=k-across-2;
+      if(reverse)indices.push(a,a+1,k,a,k,k-1);
+      else indices.push(a,k-1,k,a,k,a+1);
     }
   }
   const g=new T.BufferGeometry();
   g.setAttribute("position",new T.Float32BufferAttribute(points,3));
   g.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
   g.setIndex(indices);g.computeVertexNormals();
-  mesh(parent,g,rose);
-  for(const [z,w,m] of [[-.0017,.0018,ebony],[-.004,.0005,bone],[-.005,.00048,ebony],
-    [-.097,.0017,ebony],[-.095,.00055,bone]]){
-    piping(parent,edge.map(([x,y])=>[x,y,z<-.09?z+.099-depth(x):z]),w,m,480,true);
+  return mesh(parent,g,finish);
+}
+
+// File a rounded crown to height along the flare of the board. The
+// fret's longitudinal position and its high point stay on the string law.
+function fret(parent,x,lo,hi,z,steel){
+  const rows=[[0,.09],[.00006,.36],[.00023,.64],[.00045,.86],[.00073,.98],[.001,1]];
+  const ends=[...rows.map(([t,r])=>[lo+t,r]),...rows.map(([t,r])=>[hi-t,r]).reverse()];
+  surface(parent,steel,ends.length-1,20,(i,j)=>{
+    const [y,r]=ends[i],a=j*PI/20;
+    return [x+.00105*r*cos(a),y,z-.00114+.00114*r*sin(a)];
+  });
+}
+
+// The string rests in a shallow U cut into bone at each end. Cap
+// height interpolates between adjacent strings, including the bass
+// extension whose action is constant across all four courses.
+function support(parent,wood,plan,nut,span){
+  const x=nut?plan.saddle-.65:plan.saddle;
+  const width=nut?.0042:.0024,low=nut?.00018:.00765;
+  const wires=plan.wood.wires,n=wires.length;
+  const seats=order(n).map(s=>{
+    const wire=wires[s],y=wireY(s,nut?-650:0,n)*mm,r=wire[7]/2;
+    return [y,wireZ(wire,nut?-650:0,0)*mm-r,r];
+  });
+  const points=[-span/2];
+  for(const [y,,r] of seats)for(let k=-9;k<=9;k++)points.push(y+r*k/7);
+  points.push(span/2);
+  const top=points.map(y=>{
+    let j=0;
+    while(j+1<n&&seats[j+1][0]<y)j++;
+    const [ya,ha]=seats[j],[yb,hb]=seats[Math.min(n-1,j+1)];
+    const h=mix(ha,hb,T.MathUtils.clamp((y-ya)/(yb-ya||1),0,1));
+    let lip=nut?.00035:.00012;
+    for(const [c,,r] of seats)lip=Math.min(lip,r*(1-Math.sqrt(Math.max(0,1-((y-c)/r)**2))));
+    return h+lip;
+  });
+  // The nut breaks on the fingerboard edge, the saddle in its centre.
+  const arc=nut?[[0,0],[0,.84],[.02,.98],[.05,1],[.28,.99],[.64,.954],[.92,.89],[1,.85],[1,0]]:
+    [[0,0],[0,.74],[.03,.83],[.13,.91],[.24,.96],[.38,.991],[.5,1],[.62,.991],[.76,.96],[.87,.91],[.97,.83],[1,.74],[1,0]];
+  const at=(i,j)=>{
+    const [p,q]=arc[j],y=points[i];
+    return [x+width*((nut?0:.5)-p),y,mix(low,top[i],q)];
+  };
+  surface(parent,wood.bone,points.length-1,arc.length-1,at);
+  for(const i of [0,points.length-1])surface(parent,wood.bone,arc.length-1,1,(j,k)=>{
+    const [x,y,z]=at(i,j);
+    return [x,y,k?z:low];
+  },i===0);
+}
+
+// Mosaic rosette between radii 46 and 63 mm. A central woven flower
+// in dyed veneer, two wheat borders and the outer maple fillets.
+function rosette(){
+  const c=document.createElement("canvas").getContext("2d");
+  const n=2048;
+  c.canvas.width=c.canvas.height=n;
+  c.translate(n/2,n/2);c.scale(n/126,n/126);
+  const ash="#f9d575",coal="#1c0d09",red="#a0290e",fern="#615822";
+  const ring=(r,w,colour)=>{
+    c.strokeStyle=colour;c.lineWidth=w;c.beginPath();c.arc(0,0,r,0,2*PI);c.stroke();
+  };
+  ring(54.5,18,coal);
+  for(const sign of [1,-1]){
+    for(const [d,w,col] of [[8.04,.44,red],[7.47,.56,ash],[6.87,.27,red],
+      [5.76,.21,fern],[3.73,.26,ash],[3.44,.28,red],[3.06,.24,ash]]){
+      ring(54.5+d*sign,w,col);
+    }
+    for(let j=0;j<226;j++){
+      c.save();c.rotate(j*PI/113);
+      c.translate(54.5+4.7*sign,0);
+      c.transform(sign,0,sign*.16,1,0,0);
+      c.beginPath();c.moveTo(-.81,-.69);c.lineTo(.82,.24);
+      c.lineTo(.82,.85);c.lineTo(-.81,-.04);c.closePath();
+      c.fillStyle=j%2?"#ecc05a":ash;c.fill();c.restore();
+    }
+  }
+  const repeat=40;
+  const tiles=[
+    "ffdggddggdff",
+    "fdgadddaggdf",
+    "dgarrrragagd",
+    "garrddrraada",
+    "gardaadraagd",
+    "garrddrraada",
+    "dgarrrragagd",
+    "fdgadddaggdf",
+    "ffdggddggdff"
+  ];
+  const colors={f:"#ceb651",d:coal,r:red,a:ash,g:fern};
+  for(let j=0;j<repeat;j++){
+    for(let i=0;i<24;i++){
+      c.save();c.rotate((j+i/24)*2*PI/repeat);
+      for(let k=0;k<18;k++){
+        const r=51.57+(k+.5)*.326;
+        c.fillStyle=colors[tiles[k>>1][i>>1]];
+        const arc=2*PI*r/(24*repeat);
+        c.fillRect(r-.164,-.495*arc,.322,.99*arc);
+      }
+      c.restore();
+    }
+  }
+  const map=pixels(c);
+  map.colorSpace=T.SRGBColorSpace;
+  return new T.MeshPhysicalMaterial({map,roughness:.42,clearcoat:.77,clearcoatRoughness:.23});
+}
+
+// The plates follow the splayed sides. Dimensions here are in the
+// plate frame, with x along the rail and z normal to the head veneer.
+// The worm shaft turns down behind the head, clear of adjacent keys.
+function machine(head,wood,sign,side,flare,slope,shaft){
+  const {steel,brass,oxide,pearl}=wood;
+  const rail=group(head),pitch=.035;
+  rail.position.set(-.029,sign*(.032+flare+.015*slope+.00068),shaft);
+  rail.rotation.z=-sign*Math.atan(slope);
+  const end=(side-1)*pitch;
+  const outline=new T.Shape();
+  outline.moveTo(.015,0);
+  outline.bezierCurveTo(.015,-.006,.011,-.0077,.006,-.0077);
+  outline.lineTo(-end-.005,-.0077);
+  outline.bezierCurveTo(-end-.011,-.0077,-end-.013,-.003,-end-.017,-.0068);
+  outline.quadraticCurveTo(-end-.021,-.0084,-end-.019,-.003);
+  outline.quadraticCurveTo(-end-.021,0,-end-.019,.003);
+  outline.quadraticCurveTo(-end-.021,.0084,-end-.017,.0068);
+  outline.bezierCurveTo(-end-.013,.003,-end-.011,.0077,-end-.005,.0077);
+  outline.lineTo(.006,.0077);
+  outline.bezierCurveTo(.011,.0077,.015,.006,.015,0);
+  for(const s of [-1,1]){
+    const slit=new T.Path();
+    slit.absellipse(-end-.013,s*.0028,.0045,.00137,0,2*PI,false,-s*.13);
+    outline.holes.push(slit);
+  }
+  const plate=plank(rail,outline,-.0007,.0014,wood.nickel,.00014);
+  plate.rotation.x=PI/2;
+  plate.position.z=-.00138;
+  const axle=sign*.00148;
+  const ring=(x,y,z,r,thick,metal)=>{
+    const o=mesh(rail,new T.TorusGeometry(r,thick,7,26),metal,x,y,z);
+    o.rotation.x=PI/2;
+  };
+  const screw=(x,y,z,r,angle)=>{
+    rod(rail,[x,y,z],[x,y+sign*.00052,z],r,oxide,22);
+    const a=.84*r*cos(angle),b=.84*r*sin(angle),h=y+sign*.00054;
+    rod(rail,[x-a,h,z-b],[x+a,h,z+b],.00014,steel,6);
+  };
+  for(const z of [-.00698,.00698]){
+    rod(rail,[-end-.005,sign*.00089,z-.00138],[.007,sign*.00089,z-.00138],.00016,brass,8);
+  }
+  for(let i=0;i<side;i++){
+    const x=-i*pitch*Math.hypot(1,slope),y=sign*.004;
+    rod(rail,[x,-sign*.003,0],[x,y,0],.00454,oxide,32);
+    // A single toothed rim per wheel. Keep the flats on the flanks
+    // and bevel only the two cheeks.
+    const gear=new T.Shape(),teeth=14;
+    for(let j=0;j<teeth;j++)for(const [phase,r] of [[0,4.55],[.15,4.55],[.33,5.5],[.67,5.5],[.85,4.55]]){
+      const a=(j+phase)*2*PI/teeth+.066*i;
+      const u=r*mm*cos(a),v=r*mm*sin(a);
+      if(j||phase)gear.lineTo(u,v);else gear.moveTo(u,v);
+    }
+    gear.closePath();
+    const wheel=plank(rail,gear,0,.00355,brass,.000105);
+    wheel.rotation.x=-sign*PI/2;
+    wheel.position.set(x,sign*.0012,0);
+    ring(x,sign*.00474,0,.00376,.00031,brass);
+    screw(x,sign*.00485,0,.00248,1.33*i-.65);
+    const h=x-.00744;
+    rod(rail,[h,y,.0079],[h,y,-.0245],.0016,brass);
+    const helix=[];
+    for(let j=0;j<=84;j++){
+      const a=2*PI*j/14;
+      helix.push([h+.00222*cos(a),y+.00222*sin(a),.00685-j*.000157]);
+    }
+    piping(rail,helix,.00054,oxide,96);
+    for(const [z0,z1,r] of [[.0057,.0076,.00308],[-.0057,-.008,.00324],[-.008,-.009,.00272],
+      [-.009,-.012,.00199],[-.012,-.0131,.00262],[-.0131,-.0143,.00215]]){
+      rod(rail,[h,y,z0],[h,y,z1],r,brass);
+    }
+    for(const z of [-.00681,.00681]){
+      rod(rail,[h,axle*.29,z],[h,y,z],.001,brass,12);
+      ring(h,y,z,.00175,.00025,steel);
+    }
+    const key=group(rail);
+    key.position.set(h,y,-.0194);
+    key.rotation.z=sign*(.45+2.19*i);
+    const profile=[[-4.25,.13],[-4.14,.71],[-3.7,.99],[-2.96,1],[-1,.91],
+      [0,.9],[1,.91],[2.96,1],[3.7,.99],[4.14,.71],[4.25,.13]];
+    surface(key,pearl,profile.length-1,32,(a,j)=>{
+      const angle=j*2*PI/32,[z,r]=profile[a],u=cos(angle),w=sin(angle);
+      return [.0088*u*r,.0047*(1+.12*u*u)*w*r,z*mm];
+    },true);
+    rod(rail,[h,y,-.02347],[h,y,-.02469],.00234,brass);
+    bead(rail,[h,y,-.02461],[.00184,.00184,.00054],oxide);
+    if(i===side-1)continue;
+    const mid=x-.0171;
+    for(const j of [-1,1]){
+      const q=mid+j*.00189;
+      ring(q,sign*.00087,.00205*j-.00138,.00345,.000155,brass);
+      ring(q,sign*.00087,.00205*j-.00138,.00255,.00012,brass);
+    }
+    screw(mid+.00262,sign*.00089,-.00476,.00164,i*.57);
+  }
+  screw(.01,sign*.00079,0,.00188,.45);
+  // Geometry is already in the rail frame. Combine the buttons with
+  // the rest of the plate without changing their individual rotations.
+  for(const child of rail.children.slice())if(child.isGroup){
+    for(const part of child.children.slice())rail.attach(part);
+    rail.remove(child);
+  }
+  consolidate(rail);
+}
+
+function headstock(parent,wood,plan){
+  const {cedar,rose,bone,string,brass,oxide}=wood;
+  const count=plan.stations.length,side=count/2,outer=order(count),extra=count-6;
+  const nut=plan.saddle-.65,half=.0255+extra*.0044;
+  const head=group(parent);
+  head.position.set(nut-.004,0,-.00086);head.rotation.y=-.31416;
+  // Narrow the extended head towards the crown. The treble and bass
+  // fans arrive at different angles on the six and the ten. The slots
+  // follow the fans and end *inside* the carved outline on both.
+  const run=.035*(side-3),flare=.0039*extra,shaft=-.0069;
+  const slope=(.005-flare)/(.098+run);
+  const near=extra?.030:.0144,far=extra?.015:.019;
+  const radius=extra?.0102:.007;
+  const slotY=x=>mix(near,far,(-x-.014)/(.093+run));
+  const block=new T.Shape();
+  block.moveTo(.0011,half);
+  block.bezierCurveTo(-.007,half,-.009,.032+flare,-.014,.032+flare);
+  // Carved shoulders and the small central tongue in the head photo.
+  block.lineTo(-.112-run,.037);
+  block.quadraticCurveTo(-.113-run,.031,-.119-run,.029);
+  block.bezierCurveTo(-.118-run,.015,-.131-run,.013,-.1268-run,.00305);
+  block.bezierCurveTo(-.1313-run,.0033,-.1313-run,-.0033,-.1268-run,-.00305);
+  block.bezierCurveTo(-.131-run,-.013,-.118-run,-.015,-.119-run,-.029);
+  block.quadraticCurveTo(-.113-run,-.031,-.112-run,-.037);
+  block.lineTo(-.014,-.032-flare);
+  block.bezierCurveTo(-.009,-.032-flare,-.007,-half,.0011,-half);
+  block.closePath();
+  for(const sign of [-1,1]){
+    const slot=new T.Path(),a=Math.atan2(sign*(near-far),.093+run);
+    slot.absarc(-.014,sign*near,radius,a-PI/2,a+PI/2,false);
+    slot.absarc(-.107-run,sign*far,radius,a+PI/2,a+3*PI/2,false);
+    slot.closePath();block.holes.push(slot);
+  }
+  plank(head,block,-.0169,.0162,cedar,.00048);
+  plank(head,block,-.00018,.00162,rose,.00025);
+  for(const sign of [-1,1]){
+    machine(head,wood,sign,side,flare,slope,shaft);
+    for(let i=0;i<side;i++){
+      const x=-.029-.035*i,z=shaft,centre=slotY(x);
+      const peg=t=>[x,sign*t,z];
+      const s=outer[sign===-1?i:count-1-i];
+      const wire=plan.wood.wires[s],r=wire[7]/2;
+      const y=wireY(s,-650,count)*mm;
+      const tie=centre+mm*(extra?[4.3,3.4,3.6,4.25,5.8]:[2.9,1.7,1.4])[i];
+      rod(head,peg(centre-radius-.001),peg(centre+radius+.001),.00462,bone,32);
+      for(const k of [-1,1])rod(head,peg(centre+k*radius),peg(centre+k*(radius-.00079)),.00488,brass,28);
+      const path=[];
+      for(let j=0;j<=92;j++){
+        const a=j*PI/16;
+        path.push([x-(.00462+r)*sin(a),sign*(tie-j*(wire[7]+.00012)/32),z+(.00462+r)*cos(a)]);
+      }
+      const tail=path.at(-1);
+      rod(head,tail,[x,tail[1],z],r,string[s]);
+      rod(head,[x,tail[1],z],[x+.00475,tail[1],z-.00028],.00082,oxide);
+      piping(head,path,r,string[s],100);
+      const start=parent.worldToLocal(head.localToWorld(v(...path[0])));
+      rod(parent,[nut,y,wireZ(wire,-650,0)*mm],start.toArray(),r,string[s]);
+    }
+  }
+  consolidate(head);
+}
+
+// The arched back is on the same parabolas as the shell in
+// guitar_body.py. Mean square ordinate from its area quadrature.
+const backAt=(x,y)=>-.094025-.0555805*x+.0928165*x*x+
+  (.004/.183**2)*(y*y-.0076394307);
+
+function neckStock(parent,wood,plan){
+  const extra=plan.stations.length-6;
+  const nut=plan.saddle-.65;
+  const flare=x=>extra*(.0044+.00145*(x-nut)/.65);
+  const rows=neckSections.map(([x,d,w])=>[plan.saddle+x*mm,d*mm,w*mm]);
+  const wide=.0255+extra*.0044;
+  // A rounded scarf meets the underside of the head under the nut.
+  const scarf=[[-.012,.0194,.005],[-.009,.01835,.0032],[-.006,.01768,.00145],
+    [-.004,.01715,.00072],[-.002,.017,.00019]].map(([x,h,w])=>[nut+x,h,wide+w,x]);
+  const neck=[...scarf,...rows.map(([x,h,w])=>[x,h,w+flare(x),0])];
+  const cedar=wood.cedar;
+  const section=(x,y,z)=>[x,y,z,.5+y/.181+z/.114,.639+x/.43];
+  surface(parent,cedar,neck.length-1,64,(i,j)=>{
+    const a=j*PI/64,[x,h,w,t]=neck[i],flat=eased(-t,.002,.013);
+    const sy=sin(a)**(1-.83*flat);
+    const lateral=Math.sign(cos(a))*Math.abs(cos(a))**(1-flat*.39);
+    return section(x,lateral*w,.0003-h*sy+flat*t*.31);
+  });
+  // The side edges reach the ribs well before the underside of the
+  // neck turns into the heel. Interpolate the digitized widths at
+  // 4.7 mm intervals down that heel (neck-heel-vector.tsv).
+  const widths=[58.66,54.77,50.97,47.26,43.67,40.25,37.05,34.09,31.45,29.11,
+    27.06,25.33,23.87,22.69,21.79,21.16,20.80,20.71,20.94,21.5,22.30];
+  const [start,h,w]=neck.at(-1);
+  const curve=new T.CatmullRomCurve3([[start,h],[-.048,.0218],[-.039,.0235],
+    [-.031,.0267],[-.024,.0335],[-.0208,.044],[-.0216,.057],
+    [-.0248,.072],[-.0296,.0855],[-.0332,.0934]].map(([x,z])=>v(x,z,0)));
+  const heel=(i,j)=>{
+    const t=i/72,a=j*PI/64,d=sin(a);
+    const pt=curve.getPoint(t),rise=eased(t,.315,1);
+    const front=mix(start,.004,eased(t,0,.495));
+    const x=mix(front,pt.x,d);
+    const z=mix(.0003-pt.y,.0003,(1-rise)*(1-d));
+    const k=T.MathUtils.clamp(-z/.0047,0,20),l=Math.min(19,Math.floor(k));
+    const width=.0005*mix(widths[l],widths[l+1],k-l)+flare(x)*(1-.83*k/20);
+    const y=mix(w,width,eased(t,0,.46))*cos(a);
+    return section(x,y,z);
+  };
+  surface(parent,cedar,72,64,heel);
+  // Dark end cap with a fine layer of maple running just below it.
+  for(const [h0,h1,mat] of [[0,.00055,wood.maple],[.00055,.00215,wood.rose]]){
+    surface(parent,mat,64,1,(i,j)=>{
+      const [x,y,z]=heel(72,i);
+      return section(x,y,z-(j?h1:h0));
+    });
+  }
+  surface(parent,wood.rose,64,1,(i,j)=>{
+    const [x,y,z]=heel(72,i);
+    return section(j?.004:x,y,z-.00215);
+  },true);
+}
+
+function fingerboard(parent,wood,plan){
+  const {ebony,steel}=wood;
+  const nut=plan.saddle-.65,count=plan.stations.length,extra=count-6;
+  const zAt=x=>crownZ((x-plan.saddle)*1000)*mm;
+  const width=x=>.051+(x-nut)*(.009/-nut)+extra*(.0088+.0029*(x-nut)/.65);
+  const board=new T.Shape(),end=.115;
+  const [mouth,y0,r]=plan.mouth;
+  const edge=y=>Math.min(end,mouth-Math.sqrt(Math.max(0,(r+.00075)**2-(y-y0)**2)));
+  board.moveTo(nut,width(nut)/2);
+  for(let j=0;j<=72;j++){
+    const y=(.5-j/72)*width(end);
+    board.lineTo(edge(y),y);
+  }
+  board.lineTo(nut,-width(nut)/2);board.closePath();
+  const slab=plank(parent,board,0,.0056,ebony,.00024);
+  const pos=slab.geometry.attributes.position;
+  for(let j=0;j<pos.count;j++){
+    const z=pos.getZ(j);
+    pos.setZ(j,z*(zAt(pos.getX(j))-.00112)/.00584);
+  }
+  slab.geometry.computeVertexNormals();
+  for(let f=1;f<=19;f++){
+    const x=nut+.65*(1-pow(2,-f/12)),z=zAt(x);
+    const w=width(x)/2-.00019;
+    if(x<edge(y0)-.00101)fret(parent,x,-w,w,z,steel);
+    else{
+      const gap=Math.sqrt(Math.max(0,(r+.0011)**2-(mouth-x-.00105)**2));
+      fret(parent,x,-w,y0-gap,z,steel);
+      fret(parent,x,y0+gap,w,z,steel);
+    }
+  }
+  support(parent,wood,plan,true,width(nut));
+  neckStock(parent,wood,plan);
+  headstock(parent,wood,plan);
+  consolidate(parent);
+}
+
+function bridge(parent,wood,a){
+  const {rose,bone,string}=wood;
+  const X=a.saddle,span=Math.max(...a.stations)-Math.min(...a.stations)+.0223;
+  const half=span/2;
+  // The end scoop takes wood off the *top* of the wing. The whole
+  // rectangular footprint stays glued down. The grain runs along Y.
+  const corner=X+.0093;
+  const uv=(x,y,z)=>[x,y,z,.5+(x-corner)/.17,.5+y/.217];
+  const edge=.0914;
+  for(const sign of [-1,1]){
+    const shape=(i,j)=>{
+      const t=i/48*2-1,y=mix(half-.00028,edge,j/38);
+      const dip=.006*(1-.55*t*t);
+      const chamfer=1-.77*eased(y,edge-dip,edge+.00024);
+      return uv(corner+.014*t,sign*y,(.0012+.0033*pow(1-t*t,1.65))*chamfer);
+    };
+    surface(parent,rose,48,38,shape,sign<0);
+    for(const i of [0,48])surface(parent,rose,38,1,(j,k)=>{
+      const [x,y,z]=shape(i,j);
+      return uv(x,y,k?z:0);
+    },(i===0)===(sign===1));
+    surface(parent,rose,48,1,(i,j)=>{
+      const [x,y,z]=shape(i,38);
+      return uv(x,y,j?z:0);
+    },sign>0);
+  }
+  const at=(u,w,h,x,z,mat=rose,b=.00028)=>{
+    const part=carved(parent,[u,w,h],mat,[X+x,0,z],b);
+    const {position:p,uv}=part.geometry.attributes;
+    for(let i=0;i<p.count;i++)uv.setXY(i,.5+(p.getX(i)+x)/.165,.5+p.getY(i)/.217);
+    return part;
+  };
+  at(.02794,span,.00263,.0093,.00134);
+  // Two rails either side of the saddle mortise. The strings run down
+  // from the break to ten (or six) holes in the face of the tie block.
+  at(.00353,span,.00618,-.00293,.00556);
+  const rail=at(.00335,span,.006,.00285,.00545);
+  const profile=rail.geometry.attributes.position;
+  for(let i=0;i<profile.count;i++){
+    const dz=.61*(profile.getX(i)+.001675);
+    profile.setZ(i,profile.getZ(i)-dz*eased(profile.getZ(i),-.0026,.0022));
+  }
+  rail.geometry.computeVertexNormals();
+  support(parent,wood,a,false,span-.0018);
+  const x0=.0101,x1=.0231;
+  const face=new T.Shape();
+  face.moveTo(-half,.00247);face.lineTo(half,.00247);
+  face.lineTo(half,.00836);face.lineTo(-half,.00836);face.closePath();
+  const bore=.00455;
+  for(let i=0;i<a.stations.length;i++){
+    const hole=new T.Path();
+    hole.absarc(a.stations[i],bore,a.wood.wires[i][7]/2+.00028,0,PI*2,true);
+    face.holes.push(hole);
+  }
+  const block=plank(parent,face,0,x1-x0,rose,.00011);
+  block.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(v(0,1,0),v(0,0,1),v(1,0,0)));
+  block.position.x=X+x0;
+  const {position:p,uv:grain}=block.geometry.attributes;
+  for(let j=0;j<p.count;j++)grain.setXY(j,.5+(p.getZ(j)+p.getY(j))/.165,.5+p.getX(j)/.217);
+  const mid=(x0+x1)/2;
+  for(const [inset,color,z] of [[0,bone,.00855],[.00128,wood.dyed,.00861],[.00181,wood.maple,.00867],[.0022,rose,.00873]]){
+    at(.01295-2*inset,span-.0002-2*inset,.00036,mid,z,color,.000088);
+  }
+  for(let i=0;i<a.stations.length;i++){
+    const y=a.stations[i],wire=a.wood.wires[i],r=wire[7]/2,nylon=i>=3&&i<6;
+    const h=wireZ(wire,0,0)*mm;
+    const wirePath=points=>piping(parent,points.map(([x,v,z])=>[X+x,y+v,z]),r,string[i],points.length*6);
+    // A tiny radius on the entry lip, straight on both sides of it.
+    wirePath([[0,0,h],[.0089,0,bore+(h-bore)*.099],[.01008,0,bore+.000046],
+      [.01053,0,bore],[.02278,0,bore]]);
+    if(a.stations.length===6){
+      // The surveyed Esteso is strung through small coloured stops.
+      const end=.02834;
+      wirePath([[.02272,0,bore],[end,0,bore],[end+.00096,.00062,bore-.00048],
+        [end+.0013,.00031,bore-.0014],[end+.00008,-.00075,bore-.00136],
+        [end,-.00145,bore+.00022],[end+.0011,-.0022,bore+.00085]]);
+      for(const [x,u,w,mat] of [[.02422,.00103,.00168,wood.bead],[.02675,.00148,.00196,nylon?wood.bead:wood.maple]]){
+        bead(parent,[X+x,y,bore],[u,w,w],mat);
+      }
+    }else{
+      // Tail from the hole, over the cap, under the standing length
+      // and caught under the first turn behind the bone edge.
+      const top=.00894+r,far=x1+r+.00016;
+      const left=r+.0004;
+      const row=[[.02272,0,bore],[far-.00021,0,bore],[far,0,bore+.00062],
+        [far,0,top-.00073],[far-.00023,0,top-.00011],[x1-.00044,0,top],
+        [mid,left,top],[x0+.00021,2.75*r,top],[x0-.00068,2.75*r,top-.00021],
+        [.0084,2.7*r,bore+.00085],[.00804,1.48*r,bore-.00062],
+        [.008,0,bore-.00068],[.008,-2.8*r,bore+.00033],
+        [.00893,-3.2*r,top-.00033],[x0+.00015,-3.2*r,top]];
+      for(let j=0;j<(nylon?2:1);j++){
+        const x=mid-.0014+j*.00416;
+        row.push([x-.00088,-2.9*r,top],[x,0,top+2.14*r],[x+.00083,3.3*r,top+.00006]);
+        if(nylon&&!j)row.push([x+.00198,0,top+2.15*r]);
+      }
+      row.push([x1-.0005,3.25*r,top],[far,3.3*r,top-.00018],
+        [far,3.28*r,top-.00126],[far+.00021,2.92*r,.00697],
+        [far+2.4*r,0,.00665],[far+1.84*r,-.0028,.00643],[far+.00033,-.005,.00615]);
+      wirePath(row);
+    }
   }
   consolidate(parent);
+}
+
+// The plates meet along the outline, with a different depth at
+// every station. A triangulation of the perimeter alone cuts straight
+// through the arch. Carry the curvature over the entire back instead.
+const frontGauge=.002468,rearGauge=.002312;
+function shell(a,wood,top,back,sides,lining,cavity){
+  const {spruce,rose,bone,ebony,maple,dyed}=wood;
+  const rim=new T.CatmullRomCurve3(a.outline.map(([x,y])=>v(x,y,0)),true);
+  const count=464;
+  rim.arcLengthDivisions=count*3;
+  const edge=rim.getSpacedPoints(count).slice(0,-1);
+  const path=edge.map(({x,y},i)=>{
+    const t=edge[(i+1)%count].clone().sub(edge[(i+count-1)%count]).normalize();
+    return d=>[x-d*t.y,y+d*t.x];
+  });
+  const [mx,my,r]=a.mouth;
+  const face=new T.Shape(edge.map(p=>new T.Vector2(p.x,p.y))),hole=new T.Path();
+  hole.absarc(mx,my,r,0,PI*2,true);face.holes.push(hole);
+  plank(top,face,.00016-frontGauge,frontGauge-.00032,spruce,.00016);
+  mesh(top,new T.RingGeometry(.046,.063,384),wood.inlay,mx,my,.000092);
+  for(const [distance,radius,mat] of [[.04384,.00034,dyed],[.04441,.00024,bone],[.04519,.00049,ebony],[.06325,.00035,ebony]])
+    mesh(top,new T.TorusGeometry(distance,radius,8,256),mat,mx,my,.00005);
+
+  const plate=(i,j)=>{
+    const t=i/36,p=edge[j%count],x=mix(.245,p.x,t),y=p.y*t;
+    return [x,y,backAt(x,y),.5+y/.38,.5+(x-.245)/.51];
+  };
+  surface(back,rose,36,count,plate,true);
+  const inside=surface(back,rose,36,count,plate);
+  inside.position.z=rearGauge;
+  // A shaded interior appears through the soundhole. Remove this
+  // shading layer in the cutaway to let light reach the linings.
+  const shadow=new T.MeshBasicMaterial({map:rose.map,color:0x473629});
+  const liningFace=mesh(cavity,inside.geometry.clone(),shadow,0,0,rearGauge+.00019);
+  liningFace.castShadow=false;
+  // Turn the side grain along the bouts. Offset alternate strips in
+  // from the outer contour to form the purfling, instead of pipes
+  // that float clear of the curved ribs at the waist.
+  function band(parent,mat,rows,under=false){
+    surface(parent,mat,count,rows.length-1,(i,j)=>{
+      const [d,h]=rows[j],[x,y]=path[i%count](d);
+      const z=under?backAt(x,y)+h:h;
+      return [x,y,z,.5+z/.23,3*i/count];
+    },under);
+  }
+  surface(sides,rose,count,1,(i,j)=>{
+    const [x,y]=path[i%count](0);
+    const z=j?-.0021:backAt(x,y)+.002;
+    return [x,y,z,.5+z/.23,3*i/count];
+  });
+  surface(sides,rose,count,1,(i,j)=>{
+    const [x,y]=path[i%count](.00165);
+    const z=j?-frontGauge:backAt(x,y)+rearGauge;
+    return [x,y,z,.5+z/.23,3*i/count];
+  },true);
+  for(const [under,parent] of [[false,top],[true,back]]){
+    const h=under?1:-1;
+    const trim=(mat,rows)=>band(parent,mat,rows.map(([x,z])=>[x*mm,z*mm*h]),under);
+    trim(ebony,[[-.27,4.8],[-.27,.63],[-.23,.38],[-.113,.14],[.14,-.045],[.42,-.134],[2.3,-.134]]);
+    trim(maple,[[2.3,-.134],[2.87,-.134]]);
+    trim(ebony,[[2.87,-.134],[3.62,-.134]]);
+    trim(under?bone:dyed,[[3.62,-.134],[4.1,-.134]]);
+    trim(ebony,[[4.1,-.134],[4.76,-.134],[4.76,.034]]);
+    trim(bone,[[-.25,5.46],[-.27,4.8]]);
+    trim(ebony,[[0,6.2],[-.21,6.06],[-.25,5.46]]);
+  }
+  // Fine maple back strip, sunk into the centre joint. Start and
+  // end inside the binding, where the two halves really meet.
+  for(const [lo,hi,mat] of [[-.001,-.00062,ebony],[-.00062,.00062,maple],[.00062,.001,ebony]])
+    surface(back,mat,80,1,(i,j)=>{
+      const x=.0046+.4798*i/80,y=j?hi:lo,depth=.000114;
+      return [x,y,backAt(x,y)-depth];
+    },true);
+  // Continuous back lining, separate triangular glue blocks under
+  // the top. Stop at the neck and tail blocks.
+  band(lining,maple,[[.0015,.0021],[.00465,.0021],[.00465,.0127],[.0044,.0135],[.0038,.0141],[.00148,.0141]],true);
+  const total=rim.getLength(),n=Math.round(total/.0095);
+  const ledge=[[.00148,-frontGauge],[.01044,-frontGauge],[.01044,-.005],[.005,-.0149],[.0042,-.01545],[.00148,-.01545]];
+  for(let i=0;i<n;i++){
+    const p=rim.getPointAt((i+.5)/n),t=rim.getTangentAt((i+.5)/n);
+    if((p.x<.025&&Math.abs(p.y)<.031)||(p.x>.466&&Math.abs(p.y)<.026))continue;
+    const facet=(j,k)=>{
+      const [d,z]=ledge[j],u=total/n*(k-.5)*.866;
+      return [p.x-d*t.y+u*t.x,p.y+d*t.x+u*t.y,z];
+    };
+    surface(lining,spruce,ledge.length-1,1,facet,true);
+    for(const k of [0,1]){
+      surface(lining,spruce,ledge.length-1,1,(j,side)=>side?facet(j,k):facet(0,k),!!k);
+    }
+  }
+  for(const [x,w,l] of [[.014,.058,.0255],[.479,.048,.0158]]){
+    const bottom=backAt(x,0)+rearGauge;
+    carved(lining,[l,w,-frontGauge-bottom],wood.cedar,[x,0,(bottom-frontGauge)/2],.0027);
+  }
+  surface(lining,spruce,76,4,(i,j)=>{
+    const x=.005+.479*i/76,y=[-.00493,-.00493,-.0044,.0044,.00493][j];
+    const h=[0,.00096,.0015,.0015,0][j];
+    return [x,y,backAt(x,y)+rearGauge+h];
+  });
+  label(cavity,lining,mx,my,wood.print);
+  consolidate(top);
+  consolidate(sides);
+  consolidate(lining);
+  // Inset endpoints that terminate on the rim. Both corners, including
+  // the end of a skew bar, have to be inside the side on each course.
+  return (x,y)=>{
+    let inBody=false;
+    for(let j=0;j<count;j++){
+      const a=edge[j],b=edge[(j+1)%count];
+      if((a.y>y)!==(b.y>y)&&mix(a.x,b.x,(y-a.y)/(b.y-a.y))>x)inBody=!inBody;
+    }
+    return inBody;
+  };
+}
+
+function imprint(){
+  const paper=document.createElement("canvas");
+  paper.width=950;paper.height=520;
+  const c=paper.getContext("2d");
+  c.fillStyle="#e6c18a";c.fillRect(0,0,950,520);
+  c.strokeStyle="#64311b";
+  for(const d of [15,22,49,54,72]){
+    c.lineWidth=d===54?4:2;
+    c.strokeRect(d,d,950-2*d,520-2*d);
+  }
+  c.textAlign="center";c.fillStyle="#542611";
+  for(let i=35;i<950;i+=22)for(const y of [35,485]){
+    c.save();c.translate(i,y);c.rotate(PI/4);c.strokeRect(-6,-6,12,12);c.restore();
+  }
+  c.font="italic 46px Georgia";c.fillText("Guitarra de concierto",475,150);
+  c.font="bold 112px Georgia";c.fillText("FrankenSim",475,264);
+  c.font="45px Georgia";c.fillText("E S T E S O    ·    1 9 6 4",475,348);
+  c.font="italic 44px Georgia";c.fillText("Estudio   № 146",475,413);
+  const print=pixels(c);print.colorSpace=T.SRGBColorSpace;
+  return print;
+}
+function label(cavity,lining,mx,my,print){
+  for(const [parent,tint] of [[cavity,0x826e52],[lining,0xe5d4bd]]){
+    const stock=new T.MeshBasicMaterial({map:print,color:tint,side:T.DoubleSide});
+    const tag=surface(parent,stock,28,20,(i,j)=>{
+      const x=mx-.0054+.069*(.5-i/28),y=my+.0378*(j/20-.5);
+      const seam=.0015*(1-eased(Math.abs(y),.0045,.0078));
+      return [x,y,backAt(x,y)+rearGauge+.00045+seam];
+    },true);
+    tag.castShadow=false;
+  }
+}
+
+function braces(a,bars,back,inBody){
+  const blond=enamel(0xe3af6c,.62),heart=enamel(0x9f5630,.55);
+  for(const [name,x1,y1,x2,y2,w,h] of a.wood.bars){
+    if(name==="bridge")continue;
+    const front=name.startsWith("brace"),parent=front?bars:back;
+    const length=Math.hypot(x2-x1,y2-y1),dx=(x2-x1)/length,dy=(y2-y1)/length;
+    const along=(t,q)=>[x1+t*dx-q*dy,y1+t*dy+q*dx];
+    const seat=s=>{
+      for(let i=0;i<=40;i++){
+        const u=i*.0005;
+        const t=s?length-u:u;
+        if([w/2+.0019,0,-w/2-.0019].every(q=>inBody(...along(t+(s?.002:-.002),q))))return t;
+      }
+      throw Error("Brace misses the rim");
+    };
+    const start=seat(0),end=seat(1);
+    const rows=[[.5,0],[.498,.35],[.446,.73],[.37,.9],[.25,.973],[0,1],[-.25,.973],[-.37,.9],[-.446,.73],[-.498,.35],[-.5,0]];
+    const finish=front?blond:heart;
+    const at=(i,j)=>{
+      const t=mix(start,end,i/48),[q,r]=rows[j],[x,y]=along(t,q*w);
+      const u=Math.min(t-start,end-t),run=Math.min(.063,.22*length);
+      const taper=front?.24+.76*eased(u,0,run):.47+.53*eased(u,.003,run);
+      const z=front?-frontGauge:backAt(x,y)+rearGauge;
+      return [x,y,z+(front?-1:1)*h*taper*r];
+    };
+    surface(parent,finish,48,rows.length-1,at,!front);
+    if(front)surface(parent,finish,1,1,(i,k)=>at(i*48,k?0:rows.length-1));
+    for(const i of [0,48])surface(parent,finish,rows.length-1,1,(j,k)=>k?at(i,j):at(i,0),!!i===front);
+  }
+  consolidate(bars);
+  consolidate(back);
 }
 
 function heatMap(scene,a){
@@ -347,26 +801,57 @@ const basis=Float32Array.from({length:(divisions+1)*HARMONICS},(_,i)=>{
   return step===0||step===divisions?0:sin(PI*(i%HARMONICS+1)*step/divisions);
 });
 
+// Pitch of a close winding. One pitch contains a length p of stranded
+// nylon plus one turn of metal. These densities and packing fractions
+// are illustrative. No new terms enter the mechanical string card here.
+function woundFinish(wire,material){
+  const d=wire[7],nylon=1150,copper=8900;
+  let lo=0,hi=d/2;
+  for(let k=0;k<28;k++){
+    const p=.5*(lo+hi);
+    const mu=PI/4*(nylon*(d-2*p)**2+copper*p*Math.hypot(PI*(d-p),p));
+    if(mu<wire[2])lo=p;else hi=p;
+  }
+  const w=512,h=32,pitch=(lo+hi)*.5;
+  const texels=new Uint8Array(w*h*4);
+  for(let i=0;i<w;i++)for(let j=0;j<h;j++){
+    const k=4*(j*w+i),a=2*((1+16*i/w-j/h)%1)-1;
+    const b=a*pitch/(PI*(d-pitch)),c=Math.sqrt(Math.max(0,1-a*a));
+    const r=126/Math.hypot(a,b,c);
+    texels[k]=128+a*r;texels[k+1]=128-b*r;texels[k+2]=128+c*r;texels[k+3]=255;
+  }
+  const detail=new T.DataTexture(texels,w,h);
+  detail.wrapS=detail.wrapT=T.RepeatWrapping;
+  detail.minFilter=T.LinearMipmapLinearFilter;detail.magFilter=T.LinearFilter;
+  detail.generateMipmaps=true;detail.anisotropy=8;detail.needsUpdate=true;
+  const finish=material.clone();
+  finish.normalMap=detail;finish.normalScale.set(.72,.72);
+  return [finish,16*pitch];
+}
+
 function vibratingWire(root,card,index,material){
-  const sides=12,tail=24,n=tail+divisions;
-  const coords=new T.BufferAttribute(new Float32Array((n+1)*sides*3),3).setUsage(T.DynamicDrawUsage);
-  const normals=new T.BufferAttribute(new Float32Array(coords.array.length),3);
+  const sides=12,tail=24,n=tail+divisions,stride=sides+1;
+  const coords=new T.BufferAttribute(new Float32Array((n+1)*stride*3),3).setUsage(T.DynamicDrawUsage);
+  const normals=new T.BufferAttribute(new Float32Array(coords.array.length),3).setUsage(T.DynamicDrawUsage);
+  const uv=new T.BufferAttribute(new Float32Array((n+1)*stride*2),2);
+  const [finish,period]=index<3||index>=6?woundFinish(card.wood.wires[index],material):[material,1];
   const g=new T.BufferGeometry();
   const faces=[];
   for(let i=0;i<=n;i++){
-    for(let j=0;j<sides;j++){
-      const t=2*PI*j/sides,k=i*sides+j,next=i*sides+(j+1)%sides;
+    for(let j=0;j<=sides;j++){
+      const t=2*PI*j/sides,k=i*stride+j,next=k+1;
       normals.setXYZ(k,0,cos(t),sin(t));
-      if(i)faces.push(k-sides,next-sides,next,k-sides,next,k);
+      if(i&&j<sides)faces.push(k-stride,next-stride,next,k-stride,next,k);
     }
   }
-  g.setAttribute("position",coords);g.setAttribute("normal",normals);g.setIndex(faces);
-  const line=mesh(root,g,material);
+  g.setAttribute("position",coords);g.setAttribute("normal",normals);g.setAttribute("uv",uv);g.setIndex(faces);
+  const line=mesh(root,g,finish);
   line.castShadow=false;
   line.frustumCulled=false;
   const dot=mesh(root,new T.TorusGeometry(.00345,.00054,10,40),new T.MeshBasicMaterial({color:0xffca74}));
   dot.castShadow=false;
   const k=index*2*HARMONICS;
+  let lastFret;
   return d=>{
     const fret=d.row[STOP+index],wire=d.card.wires[index],radius=wire[7]/2;
     const length=wire[0]*pow(2,-fret/12),scale=d.field&&!d.showHands?6:1;
@@ -386,123 +871,65 @@ function vibratingWire(root,card,index,material){
       let dy=side*f,dz=d.section[PIN+index]*f;
       if(!back){
         let a=(n-i)*HARMONICS;
-      for(let j=0;j<HARMONICS;j++){
+        for(let j=0;j<HARMONICS;j++){
           const s=basis[a++];
           dz+=s*d.section[k+j];dy+=s*d.section[k+j+HARMONICS];
         }
       }
       const z=back?(crownZ(-1000*x)*.001+radius+wire[8]*(1-f)):wireZ(wire,-1000*x,fret)*.001;
       const y=wireY(index,-1000*x,d.card.wires.length)*.001;
-      for(let j=0;j<sides;j++){
-        const s=i*sides+j;
+      for(let j=0;j<=sides;j++){
+        const s=i*stride+j;
         coords.setXYZ(s,card.saddle-x,y+scale*dy+normals.getY(s)*radius,z+scale*dz+normals.getZ(s)*radius);
+        if(fret!==lastFret)uv.setXY(s,-x/period,j/sides);
       }
     }
-    coords.needsUpdate=true;
+    // Sweep the highlight along the deflected string. Measuring the
+    // same azimuth on either side cancels its radius in the tangent.
+    for(let i=first;i<=n;i++){
+      const a=Math.max(i-1,first)*stride,b=Math.min(i+1,n)*stride;
+      const dx=coords.getX(b)-coords.getX(a);
+      const y=(coords.getY(b)-coords.getY(a))/dx,z=(coords.getZ(b)-coords.getZ(a))/dx;
+      for(let s=i*stride;s<(i+1)*stride;s++)normals.setX(s,-y*normals.getY(s)-z*normals.getZ(s));
+    }
+    if(fret!==lastFret){uv.needsUpdate=true;lastFret=fret;}
+    coords.needsUpdate=normals.needsUpdate=true;
     dot.position.set(card.saddle-length-inset,wireY(index,-1000*(length+inset),d.card.wires.length)*.001,crownZ(-1000*length)*.001+.0015);
     dot.visible=fret>0&&!d.showHands;
   };
 }
-export function makeGuitar(scene,a){
-  const instrument=group(scene);
-  const spruce=timber(false),rose=timber(true);
+// Both neck widths belong to a single stage. Keep the high resolution
+// maps resident just once, including when a player switches builds.
+export function finishes(){
+  const spruce=timber("spruce"),rose=timber("rosewood");
   const steel=enamel(0xd2c4ab,.29,.78), brass=enamel(0xc39147,.26,.87);
-  const wood={spruce,rose,cedar:enamel(0x642d12,.38),bone:enamel(0xf3dfb2,.33),
-    ebony:enamel(0x110d0a,.69),brass,steel,
+  return {spruce,rose,cedar:timber("cedar"),bone:enamel(0xf3dfb2,.33),
+    ebony:timber("ebony"),brass,steel,oxide:enamel(0x42362c,.35,.77),
+    pearl:enamel(0xfff4e0,.25,.12),maple:enamel(0xe6b769,.42),nickel:enamel(0xcec0a8,.31,.53),
+    dyed:enamel(0x9a2917,.4),bead:enamel(0x991524,.17,.12),inlay:rosette(),print:imprint()};
+}
+export function makeGuitar(scene,a,palette){
+  const instrument=group(scene);
+  const wood={...palette,
     string:a.stations.map((_,i)=>i<3||i>=6?enamel(0xe0d6c9,.34,.67):enamel(0xd2c5a4,.28,.22))};
-  wood.cedar.side=T.DoubleSide;
   const top=group(instrument),back=group(instrument),sides=group(instrument),bars=group(instrument);
   const surface=group(instrument),foot=group(instrument),neck=group(instrument),wires=group(instrument);
   const lining=group(instrument), cavity=group(instrument);
-  const rim=new T.CatmullRomCurve3(a.outline.map(([x,y])=>v(x,y,0)),true);
-  const edge=rim.getPoints(500).slice(0,-1).map(p=>[p.x,p.y]);
-  const outline=()=>new T.Shape(edge.map(([x,y])=>new T.Vector2(x,y)));
-  const [x,y,r]=a.mouth;
-  const shape=outline(),hole=new T.Path();
-  hole.absarc(x,y,r,0,PI*2,true);shape.holes.push(hole);
-  plank(top,shape,-.00255,.00225,spruce,.0003);
-  const [tiles,inlay]=rosette();
-  mesh(top,tiles,inlay,x,y,.00011);
-  for(const [distance,radius,mat] of [[.04371,.00037,wood.ebony],[.0451,.00033,wood.bone],[.06375,.00034,wood.ebony]])
-    mesh(top,new T.TorusGeometry(distance,radius,8,192),mat,x,y,.00012);
-  for(const [distance,radius,mat] of [[.0021,.00125,wood.ebony],[.0036,.00039,wood.bone],[.0044,.0004,wood.ebony]]){
-    const path=edge.map(([u,w],i)=>{
-      const t=rim.getTangent(i/edge.length);
-      return [u-distance*t.y,w+distance*t.x,.00005];
-    });
-    piping(top,path,radius,mat,500,true);
-  }
-  consolidate(top);
-  const rear=plank(back,outline(),-.099,.00255,rose);
-  const p=rear.geometry.attributes.position;
-  for(let i=0;i<p.count;i++){
-    const u=p.getX(i),w=p.getY(i);
-    const crown=.006*Math.max(0,1-((u-.25)/.245)**2-(w/.18)**2);
-    p.setZ(i,p.getZ(i)+.005-.007*Math.min(1,u/.245)+.002*Math.max(0,u/.245-1)-crown);
-  }
-  rear.geometry.computeVertexNormals();
-  // Only a small fraction of the exterior illumination enters the box.
-  // Use separate inward-facing wood and paper, then let the open-body
-  // view reveal the fully lit back and its centre strip.
-  const interiorSkin=new T.MeshBasicMaterial({map:rose.map,color:0x1a1410});
-  mesh(cavity,rear.geometry,interiorSkin,0,0,rear.position.z+.001);
-  const card=document.createElement("canvas");
-  card.width=660;card.height=360;
-  const c=card.getContext("2d");
-  c.fillStyle="#b48c5e";c.fillRect(0,0,660,360);
-  c.strokeStyle="#502412";c.lineWidth=5;
-  c.strokeRect(13,13,634,334);c.lineWidth=2;c.strokeRect(22,22,616,316);
-  c.textAlign="center";c.fillStyle="#3e2214";
-  c.font="bold 66px Georgia";c.fillText("FrankenSim",330,143);
-  c.font="italic 44px Georgia";c.fillText("Estudio · K. 146",330,218);
-  c.font="28px Georgia";c.fillText("Madrid     /     1964",330,290);
-  const label=pixels(c);label.colorSpace=T.SRGBColorSpace;
-  const stock=new T.MeshBasicMaterial({map:label,color:0x49392c});
-  const tag=mesh(cavity,new T.PlaneGeometry(.075,.041),stock,.132,0,-.091);
-  tag.scale.x=-1;
-  stock.side=T.DoubleSide;
-  rib(sides,edge,wood);
-  // Section dimensions from the lining drawing. Block pitch is visual.
-  const liningWood=enamel(0xd6a76d,.65);
-  for(let j=0;j<150;j++){
-    const t=(j+.5)/150,p=rim.getPointAt(t),dir=rim.getTangentAt(t);
-    if(p.x<.009||p.x>.487)continue;
-    const block=carved(lining,[.008,.007,.012],liningWood,[p.x-.005*dir.y,p.y+.005*dir.x,-.008],.00045);
-    block.rotation.z=Math.atan2(dir.y,dir.x);
-  }
-  const blockWood=enamel(0x965228,.55);
-  carved(lining,[.015,.048,.095],blockWood,[.48,0,-.05],.003);
-  carved(lining,[.028,.058,.088],blockWood,[.016,0,-.047],.004);
-  piping(lining,edge.map(([x,y],i)=>{
-    const t=rim.getTangent(i/edge.length);
-    return [x-.0034*t.y,y+.0034*t.x,-.089-.005*Math.sin(PI*x/.49)];
-  }),.0032,blockWood,380,true);
-  const seam=[];
-  for(let i=0;i<=30;i++){
-    const u=.013+i*.46/30;
-    const rise=.006*Math.max(0,1-((u-.25)/.245)**2);
-    seam.push([u,0,-.094+.005-.007*Math.min(1,u/.245)+.002*Math.max(0,u/.245-1)-rise]);
-  }
-  piping(lining,seam,.0026,liningWood,70);
-  consolidate(lining);
-  const blond=enamel(0xd4995a,.59),interior=enamel(0x8c532e,.68);
-  for(const [name,x1,y1,x2,y2,width,h] of a.wood.bars){
-    if(name==="bridge")continue;
-    const front=name.startsWith("brace");
-    const len=Math.hypot(x2-x1,y2-y1);
-    const bar=carved(front?bars:back,[len,width,h],front?blond:interior,
-      [(x1+x2)/2,(y1+y2)/2,front?-.0026-h/2:-.096+h/2],Math.min(width,h)/4);
-    bar.rotation.z=Math.atan2(y2-y1,x2-x1);
-  }
-  consolidate(bars);
-  consolidate(back);
+
+  const inBody=shell(a,wood,top,back,sides,lining,cavity);
+  braces(a,bars,back,inBody);
+
   bridge(foot,wood,a);
   fingerboard(neck,wood,a);
   const guides=wood.string.map((m,i)=>vibratingWire(wires,a,i,m));
   const shade=heatMap(surface,a);
-  const metal=new T.MeshPhysicalMaterial({color:0xf4bd60,roughness:.25,metalness:.96,
-    side:T.DoubleSide,clearcoat:.41,clearcoatRoughness:.18});
-  const satin=metal.clone();satin.roughness=.39;satin.color.set(0xf6cf8a);
+  const metal=enamel(0xffc961,.174,.98);
+  metal.side=T.DoubleSide;metal.envMapIntensity=1.24;
+  const satin=metal.clone();satin.roughness=.325;satin.color.set(0xc18732);
+  const engraved=metal.clone();engraved.roughness=.6;engraved.color.set(0xbe7d2b);
+  engraved.roughnessMap=wood.inlay.map;
+  const alloy=finish=>finish===wood.inlay?engraved:
+    finish===wood.ebony||finish===wood.bone||finish===wood.oxide||finish===wood.cedar?satin:metal;
   const parts=[];
   for(const g of [top,back,bars,foot,sides,neck,wires,lining])g.traverse(m=>{
     if(m.isMesh&&!m.material.isMeshBasicMaterial)parts.push([m,m.material]);
@@ -513,7 +940,7 @@ export function makeGuitar(scene,a){
     previous=d;
     const gold=d.build==="gold";
     if(lastGold!==gold) {
-      for(const [m,natural] of parts)m.material=gold?(natural===spruce||natural===wood.bone?satin:metal):natural;
+      for(const [m,natural] of parts)m.material=gold?alloy(natural):natural;
       lastGold=gold;
     }
     const map=d.view==="plate"||d.view==="modes";
@@ -543,8 +970,10 @@ function pixels(c){
   return t;
 }
 
-function timber(dark){
-  const w=2048,h=768;
+function timber(species){
+  const dark=species==="rosewood",cedar=species==="cedar",ebony=species==="ebony";
+  const [red,green,blue]=dark?[106,53,24]:cedar?[147,74,34]:ebony?[31,21,18]:[226,137,43];
+  const w=dark||species==="spruce"?2048:1024,h=dark?1024:512;
   const color=new Uint8Array(w*h*4),normal=new Uint8Array(color.length);
   const growth=new Float32Array(w);
   let rng=dark?7301:3153;
@@ -553,7 +982,7 @@ function timber(dark){
   let phase=0;
   for(let i=0;i<w;i++){
     const uneven=1+.23*sin(i*.014)+.17*sin(i*.027)+.19*rand();
-    phase+=uneven*(dark?.86:.74);
+    phase+=uneven*(dark?.86:cedar?.55:ebony?.46:.74);
     growth[i]=phase;
   }
   for(let j=0;j<h;j++){
@@ -565,16 +994,20 @@ function timber(dark){
       const ring=growth[x]+wandering+sin(.002*x+.008*j)*.87+rand()*.28;
       const late=pow(.5+.5*cos(ring),6);
       const fibres=pigment[x]+.42*pigment[x+2]+rand()*.35;
-      const bands=.6*cos(.039*x+wandering*.18)+.25*sin(.113*x+.006*j)+.21*cos(.008*x-.01*j);
-      const stripe=dark?.73+.22*bands+.23*fibres-.24*late+.1*sin(.26*x+wandering):
-        light+.027*bands+.045*fibres-.105*late+.01*cos(.72*x+.016*j);
-      const seam=(!dark&&Math.abs(i-w/2)<1)?.78:1;
+      const bands=.64*cos(.039*x+wandering*.18)+.25*sin(.113*x+.006*j)+.21*cos(.008*x-.01*j);
+      const ray=sin(.32*j+.41*sin(.18*x)+.3*wandering+2.4*pigment[Math.floor(x/13)]);
+      const pore=pow(Math.max(0,cos(2.4*x+wandering*.3+pigment[x]*3)),5)*Math.max(0,ray);
+      const stripe=dark?.83+.21*bands+.22*fibres-.23*late+.1*sin(.26*x+wandering)-.21*pore+.155*sin(.021*x+sin(.008*j+.01*x)):
+        cedar?.89+.076*bands+.134*fibres-.13*late+.03*ray-.25*pore:
+        ebony?.93+.19*bands+.34*fibres-.12*late-.4*pore:
+        light+.038*bands+.068*fibres-.143*late+.011*ray+.012*cos(.72*x+.016*j)+.024*sin(.023*x+.27*sin(.01*j));
+      const seam=species==="spruce"&&Math.abs(i-w/2)<1?.81:1;
       const f=seam*stripe;
-      color[k]=Math.min(255,f*(dark?108:215));
-      color[k+1]=f*(dark?49:143);
-      color[k+2]=f*(dark?25:62);
+      color[k]=Math.min(255,f*red);
+      color[k+1]=f*green;
+      color[k+2]=f*blue;
       color[k+3]=255;
-      normal[k]=128+(i<w/2?-1:1)*(late*15*sin(ring)+fibres*5);
+      normal[k]=128+(i<w/2?-1:1)*(late*17*sin(ring)+fibres*6+pore*16);
       normal[k+1]=128+2*rand();normal[k+2]=normal[k+3]=255;
     }
   }
@@ -587,6 +1020,6 @@ function timber(dark){
   };
   const map=make(color),normalMap=make(normal);map.colorSpace=T.SRGBColorSpace;
   return new T.MeshPhysicalMaterial({map,normalMap,normalScale:new T.Vector2(.19,.19),
-    roughness:dark?.46:.48,clearcoat:dark?.21:.58,clearcoatRoughness:dark?.32:.28,
+    roughness:ebony?.56:dark?.38:.43,clearcoat:ebony?.04:dark?.64:.57,clearcoatRoughness:dark?.19:.245,
     reflectivity:.32,side:T.DoubleSide});
 }

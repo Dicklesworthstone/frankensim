@@ -34,7 +34,7 @@ await build({configFile:false,root,base:"./",publicDir:false,
   build:{outDir,emptyOutDir:false,rolldownOptions:{input:resolve(root,"guitar.html")}}});
 // The two link previews show the WebGPU body view and 856 samples of
 // studio pressure at 2.134 s. Crawlers need absolute URLs in the HTML.
-for(const name of ["classical-guitar-v1.jpg","classical-guitar-wide-v1.jpg"]){
+for(const name of ["classical-guitar-v2.jpg","classical-guitar-wide-v2.jpg"]){
   copyFileSync(resolve(root,"share/classical-guitar",name),resolve(outDir,"assets",name));
 }
 writeFileSync(resolve(outDir,"index.html"),readFileSync(resolve(outDir,"guitar.html")),{flag:"wx"});
