@@ -339,16 +339,20 @@ const keys=ids.slice(0,2*compass).map((_,j)=>{
   row.append(key);
   return key;
 });
+function liftPointer(e:PointerEvent){
+  if(fingers.delete(e.pointerId))release("p"+e.pointerId);
+}
 for(const row of [board,pedals]){
   row.onpointermove=e=>{
     if(!fingers.has(e.pointerId))return;
+    // With a mouse or pen, pointerup waits for the last button. End the
+    // stroke as soon as the primary button or pen tip lifts.
+    if(e.pointerType!=="touch"&&(e.buttons&1)===0)return liftPointer(e);
     const button=document.elementFromPoint(e.clientX,e.clientY)?.closest("button");
     const j=button?keys.indexOf(button):-1;
     if(j<0)release("p"+e.pointerId);else press("p"+e.pointerId,j);
   };
-  row.onlostpointercapture=row.onpointerup=row.onpointercancel=e=>{
-    if(fingers.delete(e.pointerId))release("p"+e.pointerId);
-  };
+  row.onlostpointercapture=row.onpointerup=row.onpointercancel=liftPointer;
   row.oncontextmenu=e=>e.preventDefault();
 }
 range(0);

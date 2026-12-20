@@ -226,6 +226,21 @@ try{
   await page.mouse.move(x(2),y);
   assert.equal(await page.locator('#board [aria-pressed="true"] span').textContent(),"E4");
   await page.mouse.up();assert.equal(await held(),0);
+  // Releasing the playing button while another stays down can arrive as
+  // pointermove. A secondary-only drag must neither sustain nor play notes.
+  for(const button of ["right","middle"]){
+    await page.mouse.move(x(0),y);
+    await page.mouse.down();
+    await page.mouse.down({button});
+    assert.equal(await held(),1);
+    await page.waitForFunction(()=>parseFloat(document.querySelector("#draw").textContent)>0.1);
+    await page.mouse.up();
+    assert.equal(await held(),0,`C4 stuck with ${button} held`);
+    await page.mouse.move(x(2),y);
+    assert.equal(await held(),0,`${button} drag played E4`);
+    await page.waitForFunction(()=>document.querySelector("#draw").textContent==="0.00 L/s");
+    await page.mouse.up({button});
+  }
   await page.waitForTimeout(1600);
   await page.evaluate(()=>{samples.length=0;});
   await page.touchscreen.tap(x(1),y);assert.equal(await held(),0);
