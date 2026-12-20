@@ -11,6 +11,8 @@ double-rate = []
 //! Optional `--short-spans` follows the sleeve and `--bend-guide`, before
 //! the termination or bow. Resolve short dispersive paths from the contact
 //! to the bridge and back. Leave moving paths and the afterlength unchanged.
+//! Use `--pivot-clear SECONDS` instead of `--roll` with the same three geometric
+//! offsets to hold each loaded pair in plane, then pivot off the trailing side.
 mod causal_transit;
 mod guide_span;
 mod moving_span;
@@ -1117,6 +1119,7 @@ struct SharedBow {
 struct BowStrip {
     span: MovingSpan,
     roll: [f64; 3],
+    pivot_steps: Option<u32>,
     previous_drive: [f64; 4],
     cut_at_zero: bool,
     bearing: [bool; 4],
@@ -1182,7 +1185,10 @@ impl BowStrip {
             let paired = ports[i].drive > 0. && ports[j].drive > 0.;
             let finishing = (departing == Some(i) && ports[j].drive > 0.)
                 || (departing == Some(j) && ports[i].drive > 0.);
-            if before > 0. && (paired || finishing) {
+            // A strip lying across both supports can redistribute force
+            // without rotating. Do not prescribe a second displacement
+            // from the changing force ratio in that case.
+            if self.pivot_steps.is_none() && before > 0. && (paired || finishing) {
                 let share = ports[j].drive / (ports[i].drive + ports[j].drive);
                 let speed = self.roll[i] * RATE * (share - self.previous_drive[j] / before);
                 ports[i].free += speed;
@@ -1190,9 +1196,10 @@ impl BowStrip {
             }
         }
         // If the outgoing string is still compressed at the end of the
-        // gesture, pivot about the incoming string until separation. Use
-        // the player's half-cosine roll again at its observed duration.
-        // The lever arm is now the full spacing, not half of it.
+        // gesture, pivot about the incoming support until separation.
+        // A pressure-driven roll repeats the observed transfer duration.
+        // For a seated pair use the player's crossing time instead, since
+        // both supports may carry weight for an arbitrarily long time.
         if let (Some(i), Some(j)) = pair {
             if self.previous_drive[i] == 0. || self.previous_drive[j] == 0. {
                 self.roll_steps = 0;
@@ -1200,10 +1207,14 @@ impl BowStrip {
             self.roll_steps += 1;
             self.follow_steps = 0;
         } else if let (Some(i), Some(j)) = (pair.0, departing) {
-            if self.previous_drive[j] == 0. && self.follow_steps <= self.roll_steps {
-                let step = PI / f64::from(self.roll_steps + 1);
+            let steps = self.pivot_steps.unwrap_or(self.roll_steps + 1);
+            if self.previous_drive[j] == 0. && self.follow_steps < steps {
+                let step = PI / f64::from(steps);
                 let angle = step * f64::from(self.follow_steps);
-                ports[j].free += self.roll[i.min(j)] * RATE * (angle.cos() - (angle + step).cos());
+                // From the common secant to the remaining tangent is
+                // half the tangent-to-tangent angle, at full spacing.
+                let arm = self.roll[i.min(j)] * if self.pivot_steps.is_some() { 0.5 } else { 1. };
+                ports[j].free += arm * RATE * (angle.cos() - (angle + step).cos());
                 self.follow_steps += 1;
             }
         }
@@ -1665,7 +1676,18 @@ fn main() -> io::Result<()> {
             let offsets = std::array::from_fn(|_| args.next().unwrap().parse::<f64>().unwrap());
             assert!(offsets.iter().all(|x| x.abs() < hair[2]));
             assert!(offsets.windows(2).all(|x| x[0] > x[1]));
-            let roll = if args.next_if(|a| a == "--roll").is_some() {
+            let pivot_steps = if args.next_if(|a| a == "--pivot-clear").is_some() {
+                let steps = args
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .map(|t| (t * RATE).round())
+                    .filter(|s| (1.0..=f64::from(u32::MAX)).contains(s))
+                    .ok_or_else(|| io::Error::other("unresolved pivot duration (seconds)"))?;
+                Some(steps as u32)
+            } else {
+                None
+            };
+            let roll = if pivot_steps.is_some() || args.next_if(|a| a == "--roll").is_some() {
                 std::array::from_fn(|_| args.next().unwrap().parse::<f64>().unwrap())
             } else {
                 [0.; 3]
@@ -1674,6 +1696,7 @@ fn main() -> io::Result<()> {
             let strip = BowStrip {
                 span: normal,
                 roll,
+                pivot_steps,
                 previous_drive: [0.; 4],
                 cut_at_zero: args.next_if(|a| a == "--cut-at-zero").is_some(),
                 bearing: [false; 4],
@@ -2401,6 +2424,7 @@ mod tests {
         let mut bow = BowStrip {
             span: MovingSpan::new(RATE, 0.61, 0.0062, 70., 2.108e-4, 20., 64),
             roll: [0.001, 0.0014, 0.0016],
+            pivot_steps: None,
             previous_drive: [0.; 4],
             cut_at_zero: false,
             bearing: [false; 4],
@@ -2417,6 +2441,32 @@ mod tests {
         ports[2].drive = 1.;
         // The last samples of a roll between two adjacent strings.
         let initial = bow.press(ports, 1.);
+        // A force shift on a seated pair adds no kinematic sweep.
+        // After the shift, lift the outgoing support by the half angle.
+        let mut pivot = bow.clone();
+        pivot.pivot_steps = Some(32 * BLOCK as u32);
+        let mut level = bow.clone();
+        level.roll = [0.; 3];
+        let mut shift = ports;
+        shift[1].drive = 0.4;
+        shift[2].drive = 0.6;
+        let seated = pivot.press(shift, 1.);
+        assert_eq!(seated, level.press(shift, 1.));
+        assert_ne!(seated, bow.clone().press(shift, 1.));
+        shift[1].drive = 0.;
+        assert_eq!(pivot.press(shift, 1.), level.press(shift, 1.));
+        // Independently prescribe the secant-to-tangent displacement on
+        // a level strip. This driven support closes 1.6 mm in 32 ms, so
+        // a 1.4 mm lift need not separate it. Never force release on time.
+        let step = PI / (32. * BLOCK as f64);
+        for it in 0..32 * BLOCK {
+            let mut moving = shift;
+            moving[1].free += 0.0014 * RATE * (step * (it as f64 + 0.5)).sin() * (0.5 * step).sin();
+            let a = pivot.press(shift, 1.);
+            let b = level.press(moving, 1.);
+            assert!((a[1] - b[1]).abs() < 1e-10 && (a[2] - b[2]).abs() < 1e-10);
+        }
+        assert!(pivot.bearing[1]);
         bow.roll_steps = 36 * BLOCK as u32 - 1;
         assert!(initial[1] > 0. && initial[2] > 0.);
         ports[1].drive = 0.;
