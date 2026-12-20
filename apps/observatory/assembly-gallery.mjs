@@ -209,6 +209,11 @@ export const ASSEMBLY_GALLERY = Object.freeze([
     interfaces: [PACKS.gearIso],
     summary: 'External A36 steel 20T/40T spur pair coupled by ISO 6336:1996 Method C mesh stiffness (k_t = 105.96 kN·m/rad).',
   }),
+  item('planar_four_bar_linkage', 'Grashof planar four-bar crank-rocker linkage', {
+    materials: [PACKS.steel, PACKS.alum],
+    interfaces: [PACKS.gearIso, PACKS.bougoffa],
+    summary: 'Grashof crank-rocker four-bar transmission (l1=0.24 m, l2=0.08 m, l3=0.20 m, l4=0.18 m) with fail-closed rotating-machine monitor.',
+  }),
 ]);
 
 const byId = new Map(ASSEMBLY_GALLERY.map(entry => [entry.id, entry]));
