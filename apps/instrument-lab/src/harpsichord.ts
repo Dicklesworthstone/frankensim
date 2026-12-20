@@ -1069,11 +1069,9 @@ function trackSample(index: number, s: number) {
   micro.value = String(clamp(Math.floor(s * take.rate + 1e-6) - slip, 768));
 }
 function stepSample(delta: number) {
-  if (!manual && !source) {
-    if (!pinned) inspectIndex = eventAt(position);
-    trackSample(inspectIndex, position);
-  }
+  const tracking = !manual;
   freezeSample();
+  if (tracking) trackSample(inspectIndex, position);
   micro.value = String(+micro.value + delta);
 }
 
@@ -2116,6 +2114,17 @@ async function init() {
     void change();
   };
   document.addEventListener("keydown", (e) => {
+    // Enter clicks a focused button on every repeat, including after
+    // the live switch has changed which mode the next click opens.
+    if (
+      e.repeat &&
+      (e.code === "Enter" || e.code === "NumpadEnter") &&
+      e.target instanceof HTMLButtonElement &&
+      e.target.matches("#liveSwitch, #play, #audition, #loop")
+    ) {
+      e.preventDefault();
+      return;
+    }
     if (live) return;
     if (
       e.target instanceof HTMLButtonElement ||
@@ -2126,7 +2135,7 @@ async function init() {
       return;
     if (e.code === "Space") {
       e.preventDefault();
-      toggle();
+      if (!e.repeat) toggle();
     }
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
@@ -2205,6 +2214,8 @@ async function init() {
 }
 function freezeSample() {
   stop();
+  // Use the stopped audio clock even if the new view hasn't painted yet.
+  if (!manual && !pinned) inspectIndex = eventAt(position);
   previewUntil = 0;
   manual = true;
   slow = 0;

@@ -246,7 +246,12 @@ for (const engine of ["chromium", "webkit"]) {
         assert.equal(await page.locator("#manual").isVisible(), false);
         // The previous analyser may still contain audio from the last tap.
         await page.evaluate(() => { window.energy = undefined; });
-        await page.click("#liveSwitch");
+        // A held Enter should switch modes once, even across initialization.
+        await page.focus("#liveSwitch");
+        await page.keyboard.down("Enter");
+        await page.keyboard.down("Enter");
+        await page.keyboard.up("Enter");
+        assert.ok(await page.locator("#manual").isVisible());
         await page.keyboard.down("a");
         await page.waitForFunction(() => window.energy?.() > 0.01);
         await page.keyboard.up("a");

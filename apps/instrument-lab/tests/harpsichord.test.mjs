@@ -394,7 +394,11 @@ for (const engine of ["chromium", "webkit"]) {
       await page.waitForFunction(() => Number(document.querySelector("#seek").value) < 1);
       await page.locator("#loop").click();
       await page.waitForFunction(() => Number(document.querySelector("#seek").value) > 0.2);
-      await player.click();
+      await page.evaluate(() => document.activeElement.blur());
+      await page.keyboard.down("Space");
+      await page.keyboard.down("Space");
+      await page.keyboard.up("Space");
+      assert.equal(await player.getAttribute("aria-label"), "Play");
       assert.equal(await page.locator("#bar").inputValue(), "0");
       const pcm = () =>
         page.evaluate(async () => {
@@ -414,6 +418,20 @@ for (const engine of ["chromium", "webkit"]) {
       const choose = (v) => click('button[data-view="' + v + '"]');
       const waitChart = async (t) =>
         page.waitForFunction((id) => document.querySelector("#chart").dataset.take === id, t.id);
+      // Switch views and step before the next animation frame. The first
+      // step from last contact must land on this jack's first free sample.
+      await player.focus();
+      await page.keyboard.down("Enter");
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      assert.equal(await player.getAttribute("aria-label"), "Pause");
+      await page.evaluate(() => {
+        document.querySelector('button[data-view="release"]').click();
+        document.getElementById("tickAhead").click();
+      });
+      await page.waitForSelector("#detail[data-clock]");
+      const stepped = await page.locator("#detail").evaluate((c) => [+c.dataset.event, +c.dataset.clock]);
+      assert.equal(stepped[1], a.escapes[stepped[0]][0]);
       // Pin a late ornament, crossing both the stroke and time page rings.
       const turn = a.events.findIndex((e) => e.playBar === 29 && e.key === 70);
       assert.ok(turn > 96);
