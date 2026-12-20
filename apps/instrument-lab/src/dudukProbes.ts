@@ -1,5 +1,6 @@
 import type {Geometry, Probe, stage} from './dudukStage'
 import {breathView,lipSection} from './dudukBreath'
+import {Spectrum,windowSize,strongestBand,pressureBands,pressureBars,projectColumn} from './dudukSpectrum'
 export const rate=48000
 // Corresponds to profile::player::OBSERVATIONS in fs-wind-live.
 export const jointsWidth=128
@@ -24,6 +25,13 @@ export async function get(url:string,sha?:string,signal?:AbortSignal){
 
 export class Pages{
   cache=new Map<number,ArrayBuffer>()
+  hasWindow(end:number,count=windowSize){
+    const start=Math.max(0,end-count+1)
+    // Both the readout and the plot must wait for both sides of a page break.
+    return end<this.take.seconds*rate&&this.cache.has(Math.floor(end/96000))&&
+      this.cache.has(Math.floor(start/96000))
+  }
+  readonly spectrum=new Spectrum(end=>this.hasWindow(end)?this.history(end,windowSize,2):undefined)
   active=new Map<number,Promise<void>>()
   private requests=new Map<number,AbortController>()
   private anchor=0
@@ -104,6 +112,12 @@ function pen(id:string):[C,number,number]{
   c.setTransform(k,0,0,k,0,0);c.clearRect(0,0,w,h)
   c.lineWidth=1;c.font='11px "JetBrains Mono", monospace';c.textBaseline='middle';c.textAlign='left'
   return [c,w,h]
+}
+export function spectrumView(scope:Spectrum,now:number,samples?:Float32Array){
+  const [c,w,h]=pen('ink'),peak=samples&&strongestBand(pressureBands(samples))
+  el('peak').textContent=peak?peak.hz.toFixed(1)+' Hz · '+peak.pa.toFixed(peak.pa<10?1:0)+' Pa':
+    samples?'Quiet':'Loading…'
+  scope.draw(c,w,h,now,peak)
 }
 function line(c:C,x:number,y:number,u:number,v:number,color:string){
   c.strokeStyle=color;c.beginPath();c.moveTo(x,y);c.lineTo(u,v);c.stroke()
@@ -211,9 +225,57 @@ export const views:Record<string,[string,string]>={
  bore:['The standing wave','Amber compresses · turquoise rarefies · 32 bore stations'],
  air:['Sound leaving the vents','Direct pressure in the bore plane · 350 Hz low-pass · 2.4 m across'],
  power:['Where the breath goes','Work per second at the inlet and reed · losses in turquoise'],
- modes:['Column motion','Quarter-wave projections of the signed pressure · ideal closed–open tube'],
+ modes:['Pressure along the bore','Tap an order to compare with an ideal tube'],
  spectrum:['Inside the note','Inlet pressure · 42.7 ms Hann window · 0 to 2 kHz']
 }
+function column(c:C,w:number,h:number,p:Float32Array){
+  const coeff=projectColumn(p),k=el<HTMLSelectElement>('order').selectedIndex
+  const order=2*k+1,amplitude=coeff[k]!
+  const limit=Number(el<HTMLSelectElement>('rangePa').value)
+  el('coefficient').textContent=amplitude.toFixed(1)+' Pa'
+  const left=48,right=w-18,top=w>480?110:96,bottom=h*.61,mid=(top+bottom)/2
+  const x=(u:number)=>left+(right-left)*u
+  const y=(pa:number)=>mid-pa*(bottom-top)/(2*limit)
+  c.fillStyle=mint;c.fillText('● Bore',left,top-17)
+  c.fillStyle=gold;c.fillText('━ Order '+order,left+78,top-17)
+  c.textAlign='right'
+  if(Math.abs(amplitude)>limit||p.some(v=>Math.abs(v)>limit)){
+    c.fillStyle='#ff996b';c.fillText('Off scale',right,top-17)
+  }
+  for(const pa of [limit,0,-limit]){
+    line(c,left,y(pa),right,y(pa),pa===0?'#c8e4e956':thin)
+    c.fillStyle='#c5d0d0';c.fillText(pa===0?'0 Pa':String(pa),left-6,y(pa))
+  }
+  c.fillText('Foot',right,bottom+14);c.textAlign='left';c.fillText('Reed',left,bottom+14)
+  c.save();c.beginPath();c.rect(left-3,top-3,right-left+6,bottom-top+6);c.clip()
+  for(let i=1;i<order;i+=2){
+    const at=x(i/order)
+    line(c,at,top,at,bottom,'#ffcd8844');dot(c,at,mid,3,gold)
+  }
+  c.beginPath()
+  for(let i=0;i<32;i++)c.lineTo(x(i/31),y(p[i]!))
+  c.strokeStyle=mint;c.stroke()
+  for(let i=0;i<32;i++)dot(c,x(i/31),y(p[i]!),2,mint)
+  c.beginPath()
+  for(let i=0;i<=256;i++)c.lineTo(x(i/256),y(amplitude*Math.cos(order*Math.PI*i/512)))
+  c.lineWidth=2;c.strokeStyle=gold;c.stroke();c.restore()
+  const stride=(w-24)/8,base=.85*h-9
+  c.textAlign='center'
+  line(c,12,base,w-12,base,thin)
+  coeff.forEach((v,i)=>{
+    const at=12+stride*(i+.5)
+    if(i===k){
+      c.fillStyle='#ffcd8816';c.beginPath()
+      c.roundRect(at-.48*stride,h*.70,.96*stride,h*.30-6,7);c.fill()
+    }
+    c.fillStyle=i===k?gold:'#c5d0d0'
+    c.fillText(String(2*i+1),at,h-16)
+    if(w>550)c.fillText(Math.round(v)+' Pa',at,h*.70+12)
+    c.fillStyle=i===k?gold:v<0?mint:'#b8ced3'
+    c.fillRect(at-.31*stride,base,.62*stride,-h*.08*Math.max(-1,Math.min(1,v/limit)))
+  })
+}
+
 function field(c:C,w:number,h:number,data:Float32Array,shape:Geometry){
   const step=Math.max(4,Math.ceil(w/166))
   for(let y=70;y<h-15;y+=step)for(let x=0;x<w;x+=step){
@@ -250,34 +312,32 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
     return
   }
   if(mode==='air'){field(c,w,h,radiation,shape);return}
-  if(['power','modes','spectrum'].includes(mode)){
-    const bars=mode==='power'?3:mode==='modes'?8:85
+  if(mode==='modes'){column(c,w,h,r.subarray(32,64));return}
+  if(mode==='power'||mode==='spectrum'){
+    if(mode==='spectrum'&&!history.length){
+      c.fillStyle=gold;c.textAlign='center';c.fillText('Loading…',w/2,h/2)
+      return
+    }
+    const amplitudes=mode==='spectrum'?pressureBars(history):undefined
+    const bars=amplitudes?amplitudes.length-1:3
     const stride=(w-48)/bars,base=h*.59,max=h*.31
     line(c,24,base,w-24,base,thin)
     for(let i=0;i<bars;i++){
       let value=0,desc=''
-      if(mode==='power'){
+      if(!amplitudes){
         value=r[i+8]!;desc=['Blades','Column','Damping'][i]!
-      }else if(mode==='modes'){
-        for(let j=0;j<32;j++)value+=r[32+j]!*Math.cos((2*i+1)*Math.PI*j/62)*(j===0||j===31?.5:1)/15.5
-        desc=String(2*i+1)
       }else{
-        let re=0,im=0
-        for(let j=0;j<history.length;j++){
-          const x=history[j]!*(1-Math.cos(2*Math.PI*j/(history.length-1))),a=2*Math.PI*(i+1)*j/history.length
-          re+=x*Math.cos(a);im+=x*Math.sin(a)
-        }
-        value=Math.hypot(re,im)/history.length*2
+        value=amplitudes[i+1]!
         desc=i%21===0?Math.round((i+1)*rate/history.length)+' Hz':''
       }
       const x=24+stride*i,bottom=mode==='spectrum'?h-54:base
       const height=mode==='spectrum'?Math.min(1,Math.log1p(value)/8)*(h-150):
-        Math.tanh(value/(mode==='power'?.28:1700))*max
+        Math.tanh(value/.28)*max
       c.fillStyle=value<0||mode==='power'&&i===2?mint:gold
       c.fillRect(x+1,bottom,stride*.84,-height)
       c.fillStyle='#d8e0dd';c.textAlign='center'
       if(desc)c.fillText(desc,Math.min(w-28,x+stride*.42),h-32)
-      if(mode==='power'||mode==='modes'&&w>500)c.fillText(mode==='power'?value.toFixed(3)+' W':Math.round(value)+' Pa',x+stride*.42,base-height+(value>=0?-12:12))
+      if(mode==='power')c.fillText(value.toFixed(3)+' W',x+stride*.42,base-height+(value>=0?-12:12))
     }
     return
   }

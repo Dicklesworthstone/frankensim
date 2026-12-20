@@ -38,6 +38,12 @@
 <div id="notice" role="status"></div><button id="retry" hidden>Retry</button>
 </div>
 <div class="rail">
+<div id="bands" hidden><button id="history" aria-pressed="true">History</button><button id="instant" aria-pressed="false">Bars</button>
+<span id="peak" title="Strongest inlet band at the time cursor" aria-label="Strongest inlet band"></span></div>
+<div id="projection" hidden>
+<select id="order" aria-label="Quarter-wave order"></select>
+<select id="rangePa" aria-label="Pressure range"><option value="2500">±2500 Pa</option><option value="500">±500 Pa</option><option value="100">±100 Pa</option><option value="10">±10 Pa</option></select>
+<span id="coefficient"></span></div>
 <div id="inhale" hidden><button id="nextInhale">Next inhale ↗</button><button id="squeeze">Watch ⅛×</button><button id="refillSound">Listen</button></div>
 <select id="frame" aria-label="Frame the instrument"><option value="whole">Full length</option><option value="tip">Reed tip</option><option value="collar">Bridle</option><option value="holes">Finger holes</option><option value="foot">Foot</option></select>
 <select hidden id="hand" aria-label="Frame the player"><option value="both">Both hands</option><option value="digit">Close-up</option><option value="left">Left hand</option><option value="right">Right hand</option><option value="lever">Low vent</option></select>
@@ -122,6 +128,8 @@
 <h3>Two bodies and a metal experiment</h3><p>The low E design changes the length and drillings to reach the score. Compare the original A dimensions under the same gestures. The first two openings use one vent pattern for two high notes, changing lip support. Gold exchanges both the vibrating cane and the body for a 14K alloy. Listen for the loss of sustained vibration as the reed stiffens.</p>
 <p>The model uses the <a href="https://acta-acustica.edpsciences.org/articles/aacus/pdf/2024/01/aacus240044.pdf">Maugeais and Dalmont study</a>, including the authors’ fitted reed resonance and damping. The plain cylinder includes the reed region. The model approximates the two blades by one relative coordinate and the wall by radial compliance. Reed contour, bridle, binding and finish are illustrative. The player’s anatomy and the instrument in the video have not been measured.</p>
 <h3>Try the bridle</h3><p>In Play it, hold A3 (F on your keyboard) and narrow the reed. Try again on G4 (C). The bridle sets the opening of the resting blades. Watch how far they actually move against your lips and breath in the reed view. Reset returns to the study’s 300 µm gap. The range is an experiment on the low E model.</p>
+<h3>Find a pressure node</h3><p>In Modes, pick 1 and then 3. The gold curve is one wave shape for an ideal tube, scaled by its contribution to the pressure right now. Where does it cross zero inside the tube? Compare it with the turquoise dots from the bore. Try 1/400× as a finger lifts.</p>
+<h3>Follow a bend</h3><p>In Spectrum, watch the bright bands climb as a finger opens a hole. Each column uses the preceding 85 ms of inlet pressure. Warmer colours mean a stronger vibration inside the bore. The dot marks the strongest band from 100 Hz to 6 kHz, which can be an overtone. Tap the history to pause there, then switch to Hands or Reed to see what moved. In Play it, the last two seconds scroll past the right edge.</p>
 <h3>Listening in the room</h3><p>Each stereo seat receives the delayed sum from ten holes and the open end in a simulated timber room. Play it runs the wind solver in your browser with a single direct microphone. <a href="./method.md">Read the method and limits</a>.</p>
 </dialog>
 </main>

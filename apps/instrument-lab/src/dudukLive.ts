@@ -1,9 +1,10 @@
 import {el,get,label,rate,jointsWidth,type Take} from './dudukProbes'
 import type {Probe} from './dudukStage'
 import type {Gesture} from './dudukWind'
+import {Spectrum,windowSize} from './dudukSpectrum'
 import outputURL from './dudukAudio.worklet.js?worker&url'
 
-export type Instant={probe:Probe,inlet:Float32Array,gaps:Float32Array}
+export type Instant={probe:Probe,inlet:Float32Array,gaps:Float32Array,spectrum:Spectrum}
 export function performer(take:Take,report:(message:string)=>void){
   const context=new AudioContext({latencyHint:'interactive',sampleRate:rate})
   const worker=new Worker(new URL('./dudukWind.ts',import.meta.url),{type:'module'})
@@ -75,7 +76,7 @@ export function performer(take:Take,report:(message:string)=>void){
     if(e.data.ready){
       const pose:Float32Array=e.data.pose
       shape.bridle=e.data.bridle
-      current={inlet:new Float32Array(2048),gaps:new Float32Array(frames).fill(pose[0]!),
+      current={spectrum:new Spectrum(),inlet:new Float32Array(windowSize),gaps:new Float32Array(frames).fill(pose[0]!),
         probe:{tip:pose.subarray(0,6),row:pose.subarray(6,102),player:pose.subarray(102,102+jointsWidth),oral:pose.subarray(102+jointsWidth)}}
       ready=true;resetting=false
       speed.textContent='Ready · direct microphone'
@@ -86,11 +87,12 @@ export function performer(take:Take,report:(message:string)=>void){
       const out:Float32Array=e.data.out
       const n=(out.length-102-jointsWidth-41)/3
       if(n!==frames)throw Error('Incompatible wind packet')
-      const inlet=current!.inlet
+      const {inlet,spectrum}=current!
       inlet.copyWithin(0,n)
       inlet.set(out.subarray(n,2*n),inlet.length-n)
+      spectrum.heard(inlet)
       const player=3*n+102
-      current={inlet,gaps:out.subarray(2*n,3*n),
+      current={inlet,spectrum,gaps:out.subarray(2*n,3*n),
         probe:{tip:out.subarray(3*n,3*n+6),row:out.subarray(3*n+6,player),
           player:out.subarray(player,player+jointsWidth),oral:out.subarray(player+jointsWidth)}}
       const now=context.currentTime

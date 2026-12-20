@@ -1,6 +1,7 @@
 import './duduk.css'
 import {stage,type Probe} from './dudukStage'
-import {el,get,time,label,rate,panel,overlay,strip,Pages,views,jointsWidth,breathPanel,type Take} from './dudukProbes'
+import {el,get,time,label,rate,panel,overlay,strip,Pages,views,jointsWidth,breathPanel,spectrumView,type Take} from './dudukProbes'
+import {Spectrum,orderAt,timeOffset,windowSize} from './dudukSpectrum'
 import {performer,type Instant} from './dudukLive'
 import {digitName,contactDiagram,jointAngles} from './dudukHands'
 
@@ -14,7 +15,8 @@ const play=btn('play'),cue=select('cue'),material=select('material'),seat=select
 const clock=el('clock'),frame=select('frame'),audio=new Audio()
 const hand=select('hand'),finger=select('finger')
 const idle:Probe={row:new Float32Array(96),tip:new Float32Array([300,0,0,0,0,0])}
-const empty:Float32Array=new Float32Array(2048)
+const empty:Float32Array=new Float32Array(windowSize),idleScope=new Spectrum()
+let historyMode=true
 const presets:Record<string,string>={
   low:'Low E · 490 mm · custom hole positions and a compliant apricot wall.',
   a:'A body · 442 mm · the same hands and breath on the published layout. Listen for the shifted notes.',
@@ -89,7 +91,12 @@ function changeView(next:string){
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))pressed(b,b.dataset.view===next)
   const [title,description]=views[next]!
   el('lens').textContent=next==='portrait'?live?'Apricot · Low E':material.selectedOptions[0]!.text:title
-  el('hint').textContent=description
+  const history=next==='spectrum'&&historyMode
+  el('hint').textContent=history?(live?'Inlet pressure · Last 2 seconds · 85 ms window':'Inlet pressure · 85 ms window · Tap to inspect'):description
+  el('bands').hidden=next!=='spectrum'
+  el('peak').hidden=!history
+  el('projection').hidden=next!=='modes'
+  el('ink').classList.toggle('inspectTime',next==='modes'||history&&!live)
   const drawing=['air','power','modes','spectrum','breathing'].includes(next)
   const manual=next==='hands',breathing=next==='breathing'
   for(const id of ['hand','expose','anatomy'])el(id).hidden=!manual
@@ -343,7 +350,7 @@ function animate(ms:number){
     }
     if(el('notice').textContent?.startsWith('Loading the matching'))say('')
     lastPage=pages.revision
-    inlet=pages.history(cursor,2048,2);gaps=pages.history(cursor,768,0)
+    inlet=pages.history(cursor,view==='spectrum'&&historyMode?windowSize:2048,2);gaps=pages.history(cursor,768,0)
     if(view==='air')field=pages.field(cursor)
   }
   if(!el('renderStatus').hidden)scene.draw(p,view==='bore',view==='hands',input('xray').checked)
@@ -351,7 +358,13 @@ function animate(ms:number){
   else{
     if(view==='hands')handPanel(p,live?low:take)
     else panel(p,inlet.subarray(-768),gaps)
-    overlay(scene,view,p,live?low.geometry:take.geometry,inlet,field,input('labels').checked,input('flow').checked)
+    if(view==='spectrum'&&historyMode){
+      const scope=live?lastLive?.spectrum??idleScope:pages.spectrum
+      spectrumView(scope,live?scope.end:cursor,live||pages.hasWindow(cursor)?inlet:undefined)
+    }else{
+      const bars=view==='spectrum'&&(live||pages.hasWindow(cursor,2048))?inlet.subarray(-2048):inlet.subarray(0,0)
+      overlay(scene,view,p,live?low.geometry:take.geometry,bars,field,input('labels').checked,input('flow').checked)
+    }
   }
   previous=cursor
 }
@@ -366,6 +379,26 @@ async function main(){
   btn('retry').onclick=()=>{waitPage=-1;repaint();void switchTo(!audio.paused)}
   for(const id of ['xray','flow','labels'])input(id).onchange=repaint
   new ResizeObserver(repaint).observe(el('scene'))
+  const order=el<HTMLSelectElement>('order')
+  for(let i=1;i<16;i+=2)order.add(new Option('Order '+i))
+  order.onchange=repaint
+  el('rangePa').onchange=repaint
+  for(const id of ['history','instant'])btn(id).onclick=()=>{
+    historyMode=id==='history'
+    pressed(btn('history'),historyMode);pressed(btn('instant'),!historyMode)
+    changeView('spectrum')
+  }
+  el('ink').onclick=e=>{
+    const box=el('ink').getBoundingClientRect()
+    if(view==='modes'){
+      const i=orderAt(e.clientX-box.left,e.clientY-box.top,box.width,box.height)
+      if(i!==undefined){order.selectedIndex=i;repaint()}
+      return
+    }
+    if(live||view!=='spectrum'||!historyMode)return
+    const dt=timeOffset(e.clientX-box.left,e.clientY-box.top,box.width,box.height)
+    if(dt!==undefined)seekTo(cursor+dt,true)
+  }
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))b.onclick=()=>changeView(b.dataset.view!)
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))b.onclick=()=>setLive(b.dataset.mode==='live')
   material.onchange=seat.onchange=()=>{void switchTo(!audio.paused).catch(fail)}

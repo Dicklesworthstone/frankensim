@@ -44,6 +44,9 @@ nav button:hover,.switch button:hover,.inspect button:hover{color:var(--gold)}
 #space,#ink{width:100%;height:100%;position:absolute;inset:0;display:block}
 #space{touch-action:none;cursor:grab}
 #ink,#headline,#renderStatus{pointer-events:none}
+#ink.inspectTime{pointer-events:auto;cursor:crosshair}
+#bands,#projection{display:flex;align-items:center;gap:6px}
+#peak,#coefficient{font:clamp(10px,2.6vw,13px) var(--mono);color:var(--gold);margin-left:4px}
 #headline{position:absolute;left:24px;top:19px;font-size:16px;font-weight:440;background:#101a1de0;border-radius:9px;padding:7px 11px;margin:-7px -11px;max-width:100%}
 #headline strong{font:420 21px var(--book)}
 #hint{font-size:12px;color:#b6c6c8;line-height:1.5;max-width:405px;margin-top:4px}
@@ -144,6 +147,7 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
   aside{order:2;margin-top:12px;background:#10191c}
   footer{order:3}
   #expand{position:absolute;top:auto;bottom:68px;right:9px;background:#111a1ddd}
+  #bands:not([hidden])~#expand,#projection:not([hidden])~#expand{position:static}
   #renderStatus{right:auto;left:13px;bottom:9px;font-size:9px}
 }
 @media(max-width:630px){
@@ -154,7 +158,17 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
   .rail label{font-size:10px}
   .rail input{margin-inline:1px}
   #transport,#live{margin-top:10px}
+  #seat{max-width:calc(100% - 155px)}
   #score{height:48px}
+}
+@media(max-width:480px){
+  .controls{display:grid;grid-template-columns:auto auto minmax(0,1fr)}
+  #clock{text-align:center}
+  #cue,#seat{min-width:0;max-width:100%;width:100%;padding-inline:3px}
+}
+@media(max-width:360px){
+  #projection{gap:3px}
+  #projection select{padding-inline:2px}
 }
 
 [hidden]{display:none!important}

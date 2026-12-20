@@ -17,6 +17,46 @@ speed. During **The long breath** the player rocks between A and B♭ by
 rolling one pad across a rim. The twelve marks in **Hands** show which
 parts of that rim touch the finger.
 
+Choose **High cry** at 2:00, then **Spectrum**. Watch the lowest bright
+band jump from A to G. Touch the jump to pause there, then switch to
+**Hands** and step through the exchange. The left middle finger lifts
+briefly ahead of the index. The right ring and little fingers land as
+the middle finger returns. In **The long breath** the same plot shows
+what happens when a finger rolls partway across a hole instead.
+
+## Where the pressure changes sign
+
+Pause on the first A, choose **Modes** and step through a vibration.
+The turquoise trace connects 32 pressure samples from reed to foot.
+The gold line shows how much of one ideal standing wave is present.
+Try order 3. Its first pressure node lies a third of the way along the
+tube. Watch the pressure on opposite sides of that node change in
+opposite directions. The air column in the simulation has open side
+holes, a reed and a radiating end, so its nodes can fall elsewhere.
+
+The eight bars project the signed pressure onto cosines with an odd
+number of quarter waves, using half weight at the endpoints. Their
+coefficients are in pascals. Curves and bars start at ±2,500 Pa.
+Choose a smaller range to see weak motion, especially on the gold
+body. The readout gives the signed coefficient even beyond that
+range. Choosing an order changes only the drawing. These ideal shapes
+do not predict the resonant frequencies of the fingered instrument.
+
+## Reading the spectrum
+
+**History** shows two seconds at the reed end of the air column.
+Each column ends at the indicated time and uses 4,096 pressure samples
+at 48 kHz, under a Hann window. Columns are 16 ms apart. The colour
+scale is logarithmic in peak pascals. The dot and readout use the
+strongest band between 100 Hz and 6 kHz at the cursor. The estimate
+uses the neighbouring bins to refine the frequency and amplitude of a
+single resolved tone. Two close tones or a changing note can blur
+together, and a prominent overtone can outrank the fundamental.
+**Bars** uses a shorter 2,048-sample window over the first 2 kHz.
+Both views follow the inlet pressure, so changing seats leaves them
+unchanged. In **Play it** the right edge follows the last audio packet
+played. Neither view changes the sound.
+
 ## The performance
 
 The 31 phrases in `duduk.tsv` are a reading by ear of the solo in
@@ -30,6 +70,22 @@ requests a fingering and an effort. The oscillator has no pitch input.
 Each body gets one continuous 424-second run from rest with the same
 sequence of commands. No recorded sound enters the model. The three
 instruments can play quite different notes under the same hands.
+
+### How to get across a leap
+
+At 2:01.7 the player has to open the left index hole for G while
+closing holes much farther down the tube. Try stepping across that
+instant in **Hands**. The command to lift the left middle finger leads
+the index by 8 ms. The pad hardly has time to rise before the flexor
+draws it back. Compare **Depth** with the twelve marks around the hole.
+The pad can unload while it still covers the rim.
+
+Listen to the high A falling to D around 2:12. The thumb starts to
+close while the other fingers move into place. If it seals too soon,
+an open middle hole gives a short F♯ on the way down. The player
+prepares those fingers early, lets out the lower lip and keeps blowing
+through the change. These timings are playing choices for this model.
+The forces and the time at which the pads touch come from the solve.
 
 ## Two bores and a change of material
 
