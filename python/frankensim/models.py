@@ -541,6 +541,10 @@ class CompareResult:
     budget_terms: List[Dict[str, Any]] = field(default_factory=list)
     materials: Dict[str, Any] = field(default_factory=dict)
     stages: List[Dict[str, Any]] = field(default_factory=list)
+    evidence_regime: Dict[str, Any] = field(default_factory=dict)
+    solver_path: Dict[str, Any] = field(default_factory=dict)
+    warnings_and_no_claims: Dict[str, Any] = field(default_factory=dict)
+    next_actions: List[Dict[str, Any]] = field(default_factory=list)
     driver: Optional[str] = None
     scene_hash_left: Optional[str] = None
     scene_hash_right: Optional[str] = None

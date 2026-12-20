@@ -104,10 +104,25 @@ class TestCompareClient(TestCase):
                           "packs": [{"kind": "solid", "card_left": "metal", "card_right": "foam"}]},
             "stages": [{"stage": "qoi", "left": "r1", "right": "r2", "status": "changed",
                         "differing_keys": ["qoi", "requirements"]}],
+            "evidence_regime": {"classification": "same", "changed": False,
+                                "left": {"colors": ["estimated"], "measured_budget_terms": 4,
+                                         "total_budget_terms": 8, "unmeasured_budget_terms": ["model-form"],
+                                         "verification": "sealed-evidence"},
+                                "right": {"colors": ["estimated"], "measured_budget_terms": 4,
+                                          "total_budget_terms": 8, "unmeasured_budget_terms": ["model-form"],
+                                          "verification": "sealed-evidence"}},
+            "solver_path": {"classification": "same", "changed": False, "differing_fields": []},
+            "warnings_and_no_claims": {"left_count": 2, "right_count": 2, "unchanged_count": 2,
+                                       "classification": "same", "changed": False,
+                                       "added": [], "removed": []},
+            "next_actions": [{"rank": 1, "kind": "verdict-changed",
+                              "action": "Review verdict flip", "reason": "limit flipped"}],
             "future_section": {"source": "retained", "missing": None},
         })
         result = self.compare_record(record)
-        for key in ("requirements", "budget_terms", "materials", "stages", "verification", "no_claim"):
+        for key in ("requirements", "budget_terms", "materials", "stages",
+                    "evidence_regime", "solver_path", "warnings_and_no_claims",
+                    "next_actions", "verification", "no_claim"):
             self.assertEqual(getattr(result, key), record[key])
         self.assertEqual(result.raw, record)
         self.assertIs(result.receipt, result.raw)
