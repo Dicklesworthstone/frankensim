@@ -68,6 +68,78 @@ def patches(nodes, tri):
     return normal
 
 
+def patch_fluxes(geometry, flux):
+    """Pair outward mesh components with the matching flux rows in order.
+
+    A following aperture quadrature can occupy the rest of the array.
+    Interior parts have no radiating degrees of freedom in this table.
+    """
+    offset = 0
+    for name, nodes, triangles, outside in geometry:
+        if outside:
+            end = offset+len(nodes)
+            if end > len(flux):
+                raise ValueError("Incomplete boundary flux")
+            yield name, nodes, triangles, flux[offset:end]
+            offset = end
+
+
+def normal_modes(parts, *, repeated=False):
+    """Reconstruct normal speed per modal speed at coincident mesh nodes.
+
+    A local port represents the integrated volume flow. Sum the signed
+    flux and oriented area vectors across a material seam before dividing.
+    Return distinct sites in traversal order, or the original indexing
+    for a renderer that needs both sides. Disconnected surfaces that
+    happen to touch should be passed as separate groups.
+    """
+    rows = np.vstack([np.column_stack((nodes[:, :3], patches(nodes, triangles), flux))
+                      for nodes, triangles, flux in parts])
+    _, first, index = np.unique(rows[:, :3], axis=0, return_index=True, return_inverse=True)
+    index = index.ravel()
+    totals = np.zeros((len(first), rows.shape[1]-3))
+    np.add.at(totals, index, rows[:, 3:])
+    area = np.linalg.norm(totals[:, :3], axis=1)
+    if not np.all(area > 0) or not np.isfinite(totals).all():
+        raise ValueError("Degenerate boundary patch")
+    return (totals[:, 3:]/area[:, None])[index if repeated else np.argsort(first)]
+
+
+def integrated_flows(groups, apertures, flux, neck):
+    """Integrate surface and opening flows over a shared modal basis."""
+    fields = {}
+    count = 0
+    for label, part in groups:
+        fields.setdefault(label, np.zeros(flux.shape[1]))
+        fields[label] += part.sum(axis=0)
+        count += len(part)
+    vents = []
+    for points, weights in apertures:
+        centre = np.average(points, axis=0, weights=weights)
+        flow = flux[count:count+len(points)].sum(axis=0)
+        vents.append((centre, flow))
+        count += len(points)
+    if count != len(flux):
+        raise ValueError("Boundary quadrature does not match the modes")
+    np.testing.assert_allclose(np.sum([f for _, f in vents], axis=0), neck, atol=1e-12)
+    np.testing.assert_allclose(sum(fields.values())+neck, flux.sum(axis=0), atol=1e-12)
+    return fields, vents
+
+
+def radiated_power(mean_square, resistance, damping):
+    """Diagonal outgoing power in W per mode and its angular distribution.
+
+    Resistance has one row per equal-solid-angle direction. Mean square
+    refers to the modal speeds for those same mass-normalized modes.
+    """
+    mean = resistance.mean(axis=0)
+    if (mean_square.ndim != 2 or mean_square.shape[1] != len(mean) or damping.shape != mean.shape
+            or not np.all(resistance >= 0) or not np.all(mean <= damping)
+            or not np.isfinite(mean_square).all() or not np.all(mean_square >= 0)):
+        raise ValueError("Directional radiation outside modal loss budget")
+    return mean_square*mean, resistance/np.maximum(mean, 1e-30)
+
+
 def delays(samples, gain, flux):
     """Sum signed source areas into fractional travel-time bins per mode."""
     i = np.floor(samples).astype(int)

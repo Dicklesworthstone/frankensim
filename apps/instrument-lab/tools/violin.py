@@ -214,20 +214,21 @@ def replay_count(out, model):
 PressureBank = ReceiverPlan(block=4*RATE, full_scale=FULL_SCALE)
 
 
-def pressure_bank(out, count, kernels):
-    bank = PressureBank(count, kernels)
-    work = 0.
+def reactions(out, count):
+    """Convert the recorded support reactions into eight outward loads."""
     with (out/"ports.bin").open("rb") as f:
-        for start in range(0, count, bank.block):
-            size = min(bank.block, count-start)
+        for start in range(0, count, PressureBank.block):
+            size = min(PressureBank.block, count-start)
             rows = np.fromfile(f, "<f4", 29*size).reshape(size, 29)
-            force = -rows[:, 3:11].astype(float)
-            work += np.sum(force*rows[:, 11:19])/RATE
-            bank.observe(force)
-    if not np.isfinite(work) or work <= 0:
+            yield -rows[:, 3:11].astype(float), rows[:, 11:19]
+
+
+def pressure_bank(out, count, kernels):
+    channels, work = PressureBank(count, kernels).record(reactions(out, count), RATE)
+    if work <= 0:
         raise ValueError("Invalid bridge work")
     print("work J", work)
-    return bank.finish()
+    return channels
 
 
 def concert_kernels(model, order, *, front_only=False):
@@ -244,13 +245,7 @@ def listen(out, model, order, seat=0, concert=False):
         return channels[:2].T if seat == 0 else channels[seat+1]
     count = replay_count(out, model)
     green = receiver(model, order, seat)
-    def reactions():
-        with (out/"ports.bin").open("rb") as f:
-            for start in range(0, count, PressureBank.block):
-                n = min(count-start, PressureBank.block)
-                rows = np.fromfile(f, "<f4", 29*n).reshape(n, 29)
-                yield -rows[:, 3:11].astype(float), rows[:, 11:19]
-    pressure, work = record_loads(reactions(), count, green, RATE, PressureBank.block)
+    pressure, work = record_loads(reactions(out, count), count, green, RATE, PressureBank.block)
     print("work J", work, "peak Pa", np.max(abs(pressure)))
     if work <= 0:
         raise ValueError("Invalid bridge work")

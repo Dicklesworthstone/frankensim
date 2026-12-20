@@ -17,6 +17,8 @@ from cello_receiver import C, LAB, RATE, RHO, accelerance, impacts, spacing
 import cello_shell as shell
 from cello_alloy import yellow_gold
 from cello_prelude import compand
+from modal_response import port_power, sampled_velocity
+from radiating_surface import normal_modes, patch_fluxes
 
 
 def header(data):
@@ -68,38 +70,15 @@ def plate_motion(dest, take, forces, model):
     """Low-order normal velocities from the same shell modes and eight loads."""
     body, _, flux, *_ = model
     ids = np.argsort(body[:, 0])[:16]
-    # Sum area vectors and volume flux at shared material seams before
-    # dividing. Keep the first occurrence order used by plate() in the viewer.
-    offset = 0
     pieces = {"top": [], "back": []}
-    for name, nodes, tri, outside in shell.geometry(shell.TABLE.read_bytes()):
-        if not outside:
-            continue
+    parts = patch_fluxes(shell.geometry(shell.TABLE.read_bytes()), flux)
+    for name, nodes, tri, patch in parts:
         plate = name.split("-")[0]
         if plate in pieces:
-            pieces[plate].append(np.column_stack((nodes[:, :3], shell.patches(nodes, tri),
-                                                  flux[offset:offset+len(nodes)][:, ids])))
-        offset += len(nodes)
-    shapes = []
-    for rows in pieces.values():
-        data = np.vstack(rows)
-        _, first, index = np.unique(data[:, :3], axis=0, return_index=True, return_inverse=True)
-        totals = np.zeros((len(first), 3+len(ids)))
-        np.add.at(totals, index.ravel(), data[:, 3:])
-        area = np.linalg.norm(totals[:, :3], axis=1)
-        if np.any(area <= 0):
-            raise ValueError("Degenerate plate patch")
-        shapes.append((totals[:, 3:]/area[:, None])[np.argsort(first)])
-
-    # Project the recorded reactions at full rate before the velocity
-    # recurrence. Low-pass for display only, independently of the audio.
+            pieces[plate].append((nodes, tri, patch[:, ids]))
+    shapes = [normal_modes(group) for group in pieces.values()]
     stride = 32
-    velocity = np.empty(((len(forces)+stride-1)//stride, len(ids)), dtype=float)
-    for j, i in enumerate(ids):
-        mode = body[i]
-        impulse = shell.kernels(np.array([[*mode[:2], 1.]]), np.ones((1, 1)), acceleration=False)
-        response = signal.oaconvolve(forces @ mode[2:], impulse[0])[:len(forces)]
-        velocity[:, j] = signal.resample_poly(response, 1, stride)
+    velocity = sampled_velocity(body[ids], forces, RATE, stride)
     scale = np.max(abs(velocity), axis=0)
     if not np.all((scale > 0) & np.isfinite(scale)):
         raise ValueError("Invalid modal velocity")
@@ -148,10 +127,7 @@ def bridge_power(raw):
     # The stored reactions act on the strings. The opposite forces do
     # work on the body. Multiply BEFORE reduction so an oscillating pair
     # with zero mean force and velocity can still deliver net work.
-    frames = RATE//1000
-    loads = raw[:, 3:11].reshape(-1, frames, 2, 4)
-    motion = raw[:, 11:19].reshape(loads.shape)
-    power = -np.einsum("mtpi,mtpi->mi", loads, motion, dtype=np.float64)/frames
+    power = -port_power(raw[:, 3:11], raw[:, 11:19], axes=2, width=RATE//1000)
     if not np.isfinite(power).all() or power.sum() <= 0:
         raise ValueError("Expected finite bridge power and positive total work")
     return power.astype("<f4")

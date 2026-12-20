@@ -16,22 +16,32 @@ from radiating_surface import delays
 from room_boundary import cavity_paths, paths, pressure_trains, receive_pressure, receiver_images
 
 
+def _midpoint(body, rate):
+    """Prewarped trapezoid for mass-normalized modal velocities."""
+    if (body.ndim != 2 or not len(body) or body.shape[1] < 3
+            or not np.isfinite(rate) or not rate > 0
+            or not np.isfinite(body).all() or not np.all(body[:, 0] > 0) or np.any(body[:, 1] < 0)
+            or not np.all(body[:, 0] < np.pi*rate)):
+        raise ValueError("Invalid modal basis or unresolved sample clock")
+    omega, loss = body[:, :2].T
+    w = omega/rate
+    alpha = np.sin(w)*loss/(2*omega)
+    # The finite transient has a lossless limit. An unbounded impulse
+    # tail is still refused below when constructing a finite transfer.
+    b = np.divide(alpha, loss*(1+alpha), out=np.sin(w)/(2*omega), where=loss > 0)
+    a1, a2 = -2*np.cos(w)/(1+alpha), (1-alpha)/(1+alpha)
+    return b, a1, a2
+
+
 def kernels(body, observation, acceleration=True, *, rate=48000):
     """Impulse response of each port to an arbitrary modal observation.
 
     Propagation commutes with each linear modal equation. Delay its unit
     impulse before integrating to avoid a full time-by-mode array.
     """
-    if (body.ndim != 2 or not len(body) or body.shape[1] < 3 or not rate > 0
-            or not np.isfinite(body).all() or not np.all(body[:, :2] > 0)
-            or not np.all(body[:, 0] < np.pi*rate)
-            or observation.ndim != 2 or observation.shape[1] != len(body)):
-        raise ValueError("Invalid modal basis or unresolved sample clock")
-    omega, loss = body[:, :2].T
-    w = omega/rate
-    alpha = np.sin(w)*loss/(2*omega)
-    b = alpha/(loss*(1+alpha))
-    a1, a2 = -2*np.cos(w)/(1+alpha), (1-alpha)/(1+alpha)
+    b, a1, a2 = _midpoint(body, rate)
+    if observation.ndim != 2 or observation.shape[1] != len(body):
+        raise ValueError("Incompatible observation matrix")
     # Each pole envelope falls to 1e-9. Bound memory even if a future
     # reduction contains very weakly damped or overdamped modes.
     if np.any((a2 <= 0) | (a2 >= 1) | (a1*a1 >= 4*a2)):
@@ -47,6 +57,77 @@ def kernels(body, observation, acceleration=True, *, rate=48000):
         value = rate*np.diff(velocity, prepend=0.) if acceleration else velocity
         result[:, :n] += body[i, 2:, None]*value
     return result
+
+
+class MotionSampler:
+    """Stream displacement, speed and mean-square speed from signed loads.
+
+    Each row specifies rad/s, viscous rate in 1/s and participation at
+    the force ports. An accelerometer survey of a compressor casing, a
+    strain probe on a truss and a diaphragm scan use the same recurrence.
+    The optional windows retain native-rate motion and one prior window
+    of velocity for causal field reconstruction. Outside those windows
+    storage scales with the probe clock, plus one full-rate mode.
+    """
+    def __init__(self, body, rate, window=0):
+        self.gain, self.a1, self.a2 = _midpoint(body, rate)
+        self.ports = body[:, 2:]
+        omega = body[:, 0]
+        # q/v = tan(w/2)/omega * (1+z^-1)/(1-z^-1).
+        # Use a common denominator to avoid integrating roundoff drift.
+        self.step = np.tan((omega/rate)/2)/omega
+        self.state = np.zeros((len(body), 2))
+        self.last = np.zeros_like(self.state)
+        self.history = np.zeros((len(body), window))
+
+    def sample(self, force, stride, starts=()):
+        """Return q, v, mean(v²) and a (q, v with history) pair per window.
+
+        Each block starts a sampling interval. A final short interval
+        contributes its actual number of samples to the mean square.
+        """
+        count, modes, width = len(force), *self.history.shape
+        if (force.shape != (count, self.ports.shape[1]) or count == 0 or stride <= 0
+                or not np.isfinite(force).all()
+                or any(s < 0 or width == 0 or s+width > count for s in starts)):
+            raise ValueError("Invalid observation block or window")
+        times = np.arange(0, count, stride)
+        widths = np.minimum(stride, count-times)
+        velocity = np.empty((len(times), modes))
+        position = np.empty_like(velocity)
+        square = np.empty_like(velocity)
+        windows = [(np.empty((width, modes)), np.empty((2*width, modes))) for _ in starts]
+        for i, participation in enumerate(self.ports):
+            y, self.state[i] = signal.lfilter(
+                [self.gain[i]], [1., self.a1[i], self.a2[i]],
+                force @ participation, zi=self.state[i])
+            full = np.r_[self.last[i], y]
+            speed = y-full[:-2]
+            velocity[:, i] = speed[::stride]
+            square[:, i] = np.add.reduceat(speed**2, times)/widths
+            position[:, i] = self.step[i]*(y[::stride]+2*full[1:-1:stride]+full[:-2:stride])
+            for s, (q, v) in zip(starts, windows, strict=True):
+                segment = full[s:s+width+2]
+                q[:, i] = self.step[i]*(segment[2:]+2*segment[1:-1]+segment[:-2])
+                if s < width:
+                    v[:width-s, i] = self.history[i, s:]
+                v[max(0, width-s):, i] = speed[max(0, s-width):s+width]
+            if width:
+                if count < width:
+                    self.history[i, :-count] = self.history[i, count:]
+                self.history[i, -count:] = speed[-width:]
+            self.last[i] = full[-2:]
+        return position, velocity, square, windows
+
+
+def sampled_velocity(body, forces, rate, stride):
+    """Band-limit for a slower probe after applying all signed loads."""
+    velocity = np.empty(((len(forces)+stride-1)//stride, len(body)))
+    for j, mode in enumerate(body):
+        impulse = kernels(np.array([[*mode[:2], 1.]]), np.ones((1, 1)), False, rate=rate)
+        trace = signal.oaconvolve(forces @ mode[2:], impulse[0])[:len(forces)]
+        velocity[:, j] = signal.resample_poly(trace, 1, stride)
+    return velocity
 
 
 def response(forces, kernel):
@@ -75,6 +156,37 @@ def propagation(model, point, far=False, *, rate=48000, fluid=AIR):
         combined[:len(h)] += h
         h = combined
     return h
+
+
+def outgoing_field(model, histories, directions, rate, length, *, fluid=AIR):
+    """Pressure at the one-metre reference plane for each unit direction.
+
+    Histories contain modal velocities, including the samples needed for
+    retardation. Only return the requested suffix. Verify that neither
+    cyclic wrap nor the unknown derivative at sample zero can enter it.
+    """
+    batch, n, modes = histories.shape
+    directions = np.asarray(directions)
+    if (directions.ndim != 2 or directions.shape[1] != 3 or len(directions) == 0
+            or not np.allclose(np.linalg.norm(directions, axis=1), 1., rtol=1e-12, atol=1e-12)
+            or modes != len(model[0]) or not 0 < length < n or not batch):
+        raise ValueError("Expected unit directions and matching modal histories")
+    waves = np.empty((batch, length, len(directions)), "<f4")
+    acc = rate*np.diff(histories, axis=1, prepend=0.)
+    spectra = fft.rfft(acc, axis=1)
+    for j, point in enumerate(directions):
+        h = propagation(model, point, far=True, rate=rate, fluid=fluid)
+        if len(h) > n-length:
+            raise ValueError("insufficient wavefront history")
+        signal_hz = np.einsum("ijk,jk->ij", spectra, fft.rfft(h, n, axis=0))
+        waves[:, :, j] = fft.irfft(signal_hz, n=n, axis=1)[:, n-length:]
+        if j == 0:
+            first = sum(signal.oaconvolve(x, y)[n-length:n]
+                        for x, y in zip(acc[0].T, h.T, strict=True))
+            np.testing.assert_allclose(waves[0, :, 0], first, rtol=1e-6, atol=1e-8)
+    if not np.isfinite(waves).all():
+        raise ValueError("nonfinite pressure field")
+    return waves
 
 
 def receiver(model, point, far=False, *, rate=48000, fluid=AIR):
@@ -325,6 +437,35 @@ class PressureBank:
         if self.cursor != self.channels.shape[1] or not np.isfinite(self.channels).all():
             raise ValueError("Incomplete or invalid microphone pressure")
         return self.channels
+
+    def record(self, blocks, rate):
+        """Record a load history and integrate signed port work in joules."""
+        if not np.isfinite(rate) or rate <= 0:
+            raise ValueError("Invalid observation rate")
+        work = 0.
+        for force, velocity in blocks:
+            if force.shape != velocity.shape:
+                raise ValueError("Expected one conjugate speed for every load")
+            work += np.sum(force*velocity)/rate
+            self.observe(force)
+        if not np.isfinite(work):
+            raise ValueError("Nonfinite port work")
+        return self.finish(), work
+
+
+def port_power(force, velocity, axes, width):
+    """Mean power in W by port from axis-major work-conjugate pairs.
+
+    Multiply before reduction so zero-mean oscillations still transfer
+    work. This also covers moment and angular speed, or pressure and
+    volume flow. Negative values denote returned energy.
+    """
+    if (force.ndim != 2 or force.shape != velocity.shape or min(axes, width) <= 0
+            or len(force) % width or force.shape[1] % axes):
+        raise ValueError("Incomplete or mismatched port samples")
+    shape = (len(force)//width, width, axes, force.shape[1]//axes)
+    return np.einsum("mtpi,mtpi->mi", force.reshape(shape), velocity.reshape(shape),
+                     dtype=np.float64)/width
 
 
 def record_loads(blocks, count, green, rate, block_size):

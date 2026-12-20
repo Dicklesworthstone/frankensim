@@ -8,7 +8,6 @@ import struct
 import subprocess
 
 import numpy as np
-from scipy import signal
 from scipy.io import wavfile
 from scipy.spatial import ConvexHull
 
@@ -17,50 +16,29 @@ from violin import (BRIDGE, NUT, MESH, RATE, ROOM, SOURCE, SEATS, FULL_SCALE,
                     hands as plan, instrument, listen, replay_count, shell, wolf_weight)
 from cello_alloy import yellow_gold, shielded_effusivity
 from violin_player import SCORE, GOLD_OPEN
+from modal_response import MotionSampler, outgoing_field
+from radiating_surface import integrated_flows, normal_modes, patch_fluxes, radiated_power
 
 FRAME = RATE//100
 MODES = 12
 
 
 def surfaces(flux):
-    """Combine signed patch fluxes on duplicated plate seams before division."""
-    nodes = np.vstack([np.column_stack((n[:, :3], shell.patches(n, t)))
-                       for name, n, t, outside in shell.geometry(MESH.table.read_bytes())
-                       if outside and name.startswith(("top-", "back-"))])
-    _, index = np.unique(nodes[:, :3], axis=0, return_inverse=True)
-    index = index.ravel()
-    combined = np.zeros((index.max()+1, 3+MODES))
-    np.add.at(combined, index, np.column_stack((nodes[:, 3:], flux[:len(nodes), :MODES])))
-    area = np.linalg.norm(combined[:, :3], axis=1)
-    if not np.all(area > 0):
-        raise ValueError("zero area plate")
-    return (combined[:, 3:]/area[:, None])[index]
+    parts = patch_fluxes(shell.geometry(MESH.table.read_bytes()), flux[:, :MODES])
+    return normal_modes(((n, t, f) for name, n, t, f in parts if name.startswith(("top-", "back-"))),
+                        repeated=True)
 
 
 def volume_motion(flux, neck):
-    """Signed volume flow per unit modal speed on each radiating surface."""
-    start, top = 0, []
-    fields = {k: np.zeros(MODES) for k in ("top", "back", "rib")}
-    for name, nodes, tri, outside in shell.geometry(MESH.table.read_bytes()):
-        if not outside:
-            continue
-        if name.startswith("top-"):
-            top.append((nodes, tri))
-        fields[name.split("-")[0]] += flux[start:start+len(nodes), :MODES].sum(axis=0)
-        start += len(nodes)
-    holes = []
-    for points, weights in shell.apertures(top, mesh=MESH):
-        centre = np.average(points, axis=0, weights=weights)
-        area = flux[start:start+len(points), :MODES].sum(axis=0)
-        holes.append(dict(point=centre.tolist(), flow=area.tolist()))
-        start += len(points)
-    if start != len(flux) or len(holes) != 2:
+    parts = list(patch_fluxes(shell.geometry(MESH.table.read_bytes()), flux[:, :MODES]))
+    top = [(n, t) for name, n, t, _ in parts if name.startswith("top-")]
+    groups = [(name.split("-")[0], f) for name, _, _, f in parts]
+    fields, vents = integrated_flows(groups, shell.apertures(top, mesh=MESH),
+                                     flux[:, :MODES], neck[:MODES])
+    if len(vents) != 2 or set(fields) != {"top", "back", "rib"}:
         raise ValueError("exterior order mismatch")
-    np.testing.assert_allclose(np.sum([p["flow"] for p in holes], axis=0),
-                               neck[:MODES], atol=1e-12)
-    np.testing.assert_allclose(sum(fields.values())+neck[:MODES],
-                               flux[:, :MODES].sum(axis=0), atol=1e-12)
-    return dict(holes=holes, **{k: v.tolist() for k, v in fields.items()})
+    holes = [dict(point=p.tolist(), flow=f.tolist()) for p, f in vents]
+    return dict(holes=holes, **{k: fields[k].tolist() for k in ("top", "back", "rib")})
 
 
 def encode(values, scale):
@@ -130,33 +108,9 @@ def unisons(bars, snapshots):
 
 
 def wavefronts(model, histories):
-    """Coherent, outgoing pressure on a circle transverse to the neck.
-
-    Use the same signed propagation as the hall, before wall returns.
-    The one-metre far-field reference carries its physical time of flight.
-    Keep eight extra ms so the display can evaluate distances to 3.6 m.
-    """
-    from scipy import fft
-    n = 2*WINDOW
-    waves = np.empty((len(histories), WINDOW+768, 48), "<f4")
-    # Only the last 48 ms of the circular convolution are used. Require
-    # enough prehistory that wrap-around cannot enter those samples.
-    acc = RATE*np.diff(histories, axis=1, prepend=0.)
-    spectra = fft.rfft(acc, axis=1)
-    for j in range(48):
-        a = j*np.pi/24
-        h = shell.propagation(model, np.array([np.sin(a), -np.cos(a), 0.]), far=True, rate=RATE)
-        if len(h) > WINDOW-768:
-            raise ValueError("insufficient wavefront history")
-        signal_hz = np.einsum("ijk,jk->ij", spectra, fft.rfft(h, n, axis=0))
-        waves[:, :, j] = fft.irfft(signal_hz, axis=1)[:, WINDOW-768:]
-        if j == 0:
-            first = sum(signal.oaconvolve(x, y)[WINDOW-768:n]
-                        for x, y in zip(acc[0].T, h.T, strict=True))
-            np.testing.assert_allclose(waves[0, :, 0], first, rtol=1e-6, atol=1e-8)
-    if not np.isfinite(waves).all():
-        raise ValueError("nonfinite pressure field")
-    return waves
+    """Pressure around the neck axis, with 8 ms for travel out to 3.6 m."""
+    rays = [[np.sin(a), -np.cos(a), 0.] for a in (j*np.pi/24 for j in range(48))]
+    return outgoing_field(model, histories, rays, RATE, WINDOW+768)
 
 
 def probes(src, body, samples, microphones, bars, bank=None):
@@ -173,19 +127,12 @@ def probes(src, body, samples, microphones, bars, bank=None):
     if len(tags) != samples:
         raise ValueError("edge clock mismatch")
     cycles = cycle_starts(bars)
+    if any(start < 0 or start+WINDOW > samples for _, start in cycles):
+        raise ValueError("Observation window outside the recorded performance")
     snapshots = np.empty((len(cycles), WINDOW, 44+len(body)), "<f4")
     histories = np.empty((len(cycles), 2*WINDOW, len(body)))
-    prior_tile = np.zeros((WINDOW, len(body)))
+    sampler = MotionSampler(body, RATE, WINDOW)
     edges = np.zeros(samples//16, "u1")
-    omega, loss = body[:, :2].T
-    w = omega/RATE
-    alpha = np.sin(w)*loss/(2*omega)
-    gain = alpha/(loss*(1+alpha))
-    state = np.zeros((len(body), 2))
-    last = np.zeros((len(body), 2))
-    # Prewarped trapezoid. q/v = tan(w/2)/omega * (1+z^-1)/(1-z^-1).
-    # Use the common second-order denominator to avoid integrating drift.
-    step = np.tan(w/2)/omega
     error = 0.
     checksum = hashlib.sha256()
     # Keep complete 40 ms probes inside a single block, including the
@@ -243,39 +190,13 @@ def probes(src, body, samples, microphones, bars, bank=None):
             # of the most loaded string. Do not average away brief breakaways.
             v = np.pad(raw[:, 2], (0, size*FRAME-count)).reshape(-1, 10)
             slip[j:j+size] = v[np.arange(len(v)), abs(v).argmax(axis=1)].reshape(size, -1)
-            # Reproduce the midpoint recurrence at full rate, including state
-            # across blocks. Sample the field at the start of each window.
-            velocity = np.empty((size, len(body)))
-            for i, mode in enumerate(body):
-                # Displacement and velocity share the same two delayed
-                # states. Evaluate both numerators at the displayed times.
-                y, state[i] = signal.lfilter(
-                    [gain[i]],
-                    [1., -2*np.cos(w[i])/(1+alpha[i]), (1-alpha[i])/(1+alpha[i])],
-                    forces @ mode[2:], zi=state[i])
-                prior = np.r_[last[i, 1], y[FRAME-1:count-1:FRAME]]
-                older = np.r_[last[i, 0], y[FRAME-2:count-2:FRAME]]
-                velocity[:, i] = y[::FRAME]-older
-                # The model charges each mode its own outgoing resistance.
-                # Apply that same law to every time sample, including those
-                # between images. Carry both history terms across tiles.
-                speed = y-np.r_[last[i], y[:-2]]
-                mean_square[j:j+size, i] = np.add.reduceat(
-                    speed**2, np.arange(size)*FRAME)/widths
-                q[j:j+size, i] = step[i]*(y[::FRAME]+2*prior+older)
-                for snapshot, history, span in windows:
-                    history[WINDOW:, i] = speed[span]
-                    history[:WINDOW, i] = (prior_tile[:, i] if span.start == 0
-                                            else speed[span.start-WINDOW:span.start])
-                    if i < MODES:
-                        snapshot[:, 28+i] = speed[span]
-                    # Include the two samples before the window. Its
-                    # first frame has the entire prior motion behind it.
-                    segment = np.r_[last[i], y][span.start:span.stop+2]
-                    snapshot[:, 44+i] = step[i]*(segment[2:]+2*segment[1:-1]+segment[:-2])
-                if len(speed) >= WINDOW:
-                    prior_tile[:, i] = speed[-WINDOW:]
-                last[i] = y[-2:]
+            offsets = [span.start for _, _, span in windows]
+            q[j:j+size], velocity, mean_square[j:j+size], captures = sampler.sample(
+                forces, FRAME, offsets)
+            for (snapshot, history, _), (position, trace) in zip(windows, captures, strict=True):
+                history[:] = trace
+                snapshot[:, 28:28+MODES] = trace[WINDOW:, :MODES]
+                snapshot[:, 44:] = position
             target[:, 18:] = velocity[:, :MODES]
             error = max(error, abs(velocity @ body[:, 2:]-raw[::FRAME, 11:19]).max())
         if ports.read(1) or contact.read(1):
@@ -386,17 +307,13 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
     bridge = observation["bridge"]
     direction = observation["directions"]
     resistance = observation["resistance"]
-    mean = resistance.mean(axis=0)
-    if not np.all((mean >= 0) & (mean <= body[:, 1])):
-        raise ValueError("directional radiation outside modal loss budget")
-    watts = mean_square*mean
+    watts, directivity = radiated_power(mean_square, resistance, body[:, 1])
     widths = np.minimum(FRAME, samples-np.arange(len(frames))*FRAME)
     energy = widths @ watts.sum(axis=1)/RATE
     work = widths @ frames[:, 10:14].sum(axis=1)/RATE
     print("radiated J", energy, "bridge work J", work)
     if not 0 < energy <= work:
         raise ValueError("radiation exceeds bridge work")
-    directivity = resistance/np.maximum(mean, 1e-30)
     peak_watts = np.maximum(1e-30, watts.max(axis=0))
     levels = np.rint(255*(watts/peak_watts)**.25).astype("u1")
     recovered = (levels/255.)**4*peak_watts
