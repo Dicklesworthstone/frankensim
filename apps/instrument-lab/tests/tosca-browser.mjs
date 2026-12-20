@@ -3,6 +3,7 @@
 // The first scheduled buffer must be the requested mono receiver.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { silenceSpeakers } from "./silent-speakers.mjs";
 
 const [url,engine="chromium"]=process.argv.slice(2);
 const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
@@ -11,9 +12,11 @@ const browser=await pw[engine].launch(engine==="chromium"?
 try {
   for(const seek of [false,true]){
     const page=await browser.newPage({userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+    await page.addInitScript(silenceSpeakers);
     const errors=[];
     page.on("pageerror",e=>errors.push(e.message));
     await page.goto(url);
+    assert.equal(await page.evaluate(()=>window.speakersSilenced),true);
     await page.waitForSelector("#play:enabled");
     await page.evaluate(()=>{
       window.scheduled=[];
@@ -311,6 +314,7 @@ try {
   }
   // Live Outlets shares the same stage, but must never load concert pages.
   const live=await browser.newPage({userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  await live.addInitScript(silenceSpeakers);
   // Supply MIDI events without requesting access to the host's devices.
   await live.addInitScript(()=>{
     const input={id:"test/port",type:"input"};
@@ -325,6 +329,7 @@ try {
   const downloads=[];
   live.on("request",r=>{if(new URL(r.url()).pathname.endsWith(".f32"))downloads.push(r.url());});
   await live.goto(new URL("?play&audio=buffered",url).href);
+  assert.equal(await live.evaluate(()=>window.speakersSilenced),true);
   await live.waitForSelector(".stage.lit #viewport canvas");
   await live.click('[data-view="flow"]');
   await live.selectOption("#tools select","3");
