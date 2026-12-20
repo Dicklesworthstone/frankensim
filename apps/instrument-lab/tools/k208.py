@@ -194,6 +194,10 @@ def cantabile():
         # Repeat C sharp promptly. Leave the wider interval for B.
         (16, 1344): (541, 569), (16, 1440): (876, 1038),
         (17, 384): (28, 8), (17, 768): (87, 67), (17, 1152): (16, 46),
+        # The thumb comes back promptly after the first and third high G.
+        # Let the octave open out more on the return.
+        (17, 480): (246, 269), (17, 576): (492, 512), (17, 672): (704, 744),
+        (17, 1056): (783, 759), (17, 1248): (273, 289),
         (17, 1344): (504, 550), (17, 1440): (742, 799),
         (18, 0): (128, 193), (18, 96): (490, 515), (18, 192): (787, 773),
         (18, 288): (1003, 1006), (18, 384): (92, 125),
@@ -362,6 +366,21 @@ def cantabile():
                            on=base+delay/1000, off=off, rise=rise))
 
     ornaments(result, beats, written)
+    # Finger releases relative to the next treble attack, in ms. Positive
+    # keeps a voice sounding underneath its neighbour. Sing through the
+    # F sharp into E, then leave a breath before the change of bass.
+    # The returning B has two extra passing notes on the way to F sharp.
+    treble_overlap_ms = {
+        1: {0: 45, 384: -69, 724: 180, 768: -51, 1344: 4, 1440: -65},
+        2: {0: 273, 192: 9, 532: -54, 576: 6, 916: -49, 960: 123},
+        # Gather the two rising groups, clear the leap up to A, then
+        # hold the head of the descending figure over the moving line.
+        4: {0: 218, 96: 82, 192: -48, 288: -61, 384: 63, 480: -47,
+            576: -70, 672: -134, 768: 162, 960: 42, 1056: -49,
+            1152: 295, 1248: 183, 1344: 57},
+        7: {96: -84, 192: -91, 768: 215, 864: 30, 960: 79, 1056: -45,
+            1152: 142, 1248: -50, 1344: 91},
+    }
     melody = sorted((q for q in result if not q['hand']), key=lambda q:q['on'])
     for e, following in zip(melody, melody[1:]):
         if 'gesture' in e:
@@ -385,25 +404,25 @@ def cantabile():
             # Start lifting before the next key. The jack still has to
             # fall to the wire, and damping takes time after contact.
             overlap = -.026 if step == 1 else -.012
-        if bar == 1 and local in (0, 384, 768):
-            # Carry the octave while the left hand returns. Separate the
-            # third and lift the E before the descent begins.
-            overlap = {0: .045, 384: -.069, 768: -.130}[local]
-        if bar == 2 and e['key'] == 78:
-            overlap = -.103
         if bar in (5, 8) and local == 96:
             e['off'] = beats[4*(e['playBar']-1)+1] - .074
             continue
-        if bar in (17, 18) and e['key'] == 79 and following['key'] == 67:
-            overlap = .458 if e['playBar'] >= 40 else .526
+        if e['playBar'] == 16 and local == 0:
+            overlap = .068  # clear B for the added D–E
+        elif bar in treble_overlap_ms and local in treble_overlap_ms[bar]:
+            overlap = treble_overlap_ms[bar][local] / 1000
+        elif bar == 17 or (bar == 18 and local < 384):
+            # Sustain the top of the broken chord while the thumb
+            # releases the low G early to reach back up to C sharp.
+            overlap = {70: .360, 73: .139, 76: .124, 79: .596, 67: -.068}[e['key']]
+        elif bar in (18, 19) and e['key'] == 74 and following['key'] == 65:
+            overlap = .320
         elif bar in (18, 19) and step <= 2:
             overlap = -.036 if step == 1 else -.021
         elif step > 2 and bar in (4, 7, 16, 20, 22, 24) and e['key'] >= 76:
             overlap = .172
         if bar in (2, 3, 4, 7, 11, 12, 22, 24) and following['bar'] != bar:
             overlap = -.064
-        if bar == 1 and local == 724:
-            overlap = .028
         e['off'] = following['on'] + overlap
     return seat_fingers(result)
 
@@ -504,7 +523,16 @@ def ornaments(result, beats, written):
             overlap = 26 if n % 2 else 17
             if beat == 3 and n < len(keys)-2:
                 overlap = -35 if key == 68 else -54
-            if key in (71, 73) and n >= 2 and end-at < 200:
+            if written[j] in (23, 25):
+                # Lift the leading A. Bring the alternating fingers
+                # closer together as the shake gathers speed.
+                if n == 0:
+                    overlap = -64 if written[j] == 25 else -54
+                elif n == len(keys)-3:
+                    overlap = 9 if written[j] == 25 else -24
+                elif 2 <= n < len(keys)-3 and end-at < 200:
+                    overlap = -9 if key == 71 else -4
+            elif key in (71, 73) and n >= 2 and end-at < 200:
                 overlap = -34 if key == 71 else -20
             play(j, beat, at, key, max(41, end-at+overlap), rise)
 
@@ -517,11 +545,12 @@ def ornaments(result, beats, written):
          [258, 538, 746, 896, 1048, 1160, 1253, 1339, 1412, 1480, 1552, 1637, 2230, 2472], 2875)
     turn(47, 1, [69, 71]+[73, 71]*5+[69, 68],
          [236, 441, 608, 718, 827, 916, 1004, 1086, 1150, 1227, 1281, 1362, 2002, 2265], 2730)
+    # Carry B just past the low A, releasing before the high A speaks.
     turn(38, 1, [69, 71]+[73, 71]*6+[69, 71],
-         [280, 520, 742, 885, 1040, 1149, 1243, 1326, 1403, 1468, 1534, 1612, 1704, 1806, 1912, 2260], 2790)
+         [280, 520, 742, 885, 1040, 1149, 1243, 1326, 1403, 1468, 1534, 1612, 1704, 1806, 1912, 2260], 2982)
     turn(49, 1, [69, 71]+[73, 71]*8+[69, 71],
          [275, 545, 751, 930, 1087, 1217, 1320, 1415, 1498, 1579, 1652, 1723, 1794,
-          1868, 1943, 2034, 2144, 2270, 2450, 3100], 4190)
+          1868, 1943, 2034, 2144, 2270, 2450, 3100], 4442)
 
     # Walk down to the tonic only at the first repeat. Fill the A octaves
     # with the left thumb, which can reach the top of the fifth finger's span.

@@ -120,11 +120,23 @@ test("G3. The two statements preserve the reading with different pacing", { skip
   const right = (bar) => t.events.filter((e) => e.playBar === bar && !e.hand);
   const left = (bar) => t.events.filter((e) => e.playBar === bar && e.hand);
   const keys = (notes) => notes.map((e) => e.key);
+  for (const bar of [1, 15]) {
+    const [, , lean, resolution, pickup, last] = right(bar);
+    assert.deepEqual(keys([lean, resolution, pickup, last]), [78, 76, 74, 73]);
+    assert.ok(lean.off > resolution.on + 0.1 && lean.off < resolution.off);
+    assert.ok(resolution.off < pickup.on && last.off < left(bar + 1)[0].on);
+  }
   assert.deepEqual(keys(right(2).slice(0, 2)), [71, 78]);
   assert.deepEqual(keys(right(16).slice(0, 4)), [71, 74, 76, 78]);
+  // Carry B into the leap, but make room for the D–E on the return.
+  assert.ok(right(2)[0].off > right(2)[1].on + 0.2);
+  assert.ok(right(16)[0].off < right(16)[2].on);
   for (const bar of [4, 18]) {
     assert.deepEqual(keys(left(bar).slice(0, 4)), [50, 57, 50, 57]);
     assert.deepEqual(keys(right(bar).slice(0, 8)), [66, 68, 69, 68, 71, 73, 74, 73]);
+    const line = right(bar);
+    assert.ok(line[7].off < line[8].on - 0.1);
+    assert.ok(line[12].off > line[14].on);
   }
   for (const bar of [9, 23]) {
     const bass = left(bar);
@@ -151,6 +163,8 @@ test("G3. The two statements preserve the reading with different pacing", { skip
   for (const bar of [32, 43]) {
     assert.deepEqual(keys(right(bar).filter((e) => Math.floor((e.tick % 1536) / 384) === 2)), [74, 65, 69, 74]);
     assert.deepEqual(keys(right(bar + 1).slice(0, 4)), [74, 65, 71, 74]);
+    const [d, lowF, b, nextD] = right(bar + 1);
+    assert.ok(d.off > lowF.on && d.off > b.on && d.off < nextD.on);
   }
   assert.deepEqual(keys(right(43).slice(4, 9)), [79, 77, 79, 77, 76]);
   assert.deepEqual(keys(right(44).slice(4, 9)), [77, 76, 77, 76, 74]);
@@ -184,7 +198,12 @@ test("G3. The two statements preserve the reading with different pacing", { skip
   assert.equal(right(39)[0].key, 69);
   assert.deepEqual(keys(right(50).slice(0, 2)), [81, 69]);
   assert.ok(right(50)[0].on - right(49).at(-1).off >= 0.05);
-  for (const bar of [39, 50]) assert.deepEqual(keys(cadence(bar)), [69, 71, 45, 57, 69]);
+  for (const bar of [39, 50]) {
+    const ending = cadence(bar);
+    assert.deepEqual(keys(ending), [69, 71, 45, 57, 69]);
+    const [, b, bass, , tonic] = ending;
+    assert.ok(b.off > bass.on && b.off < tonic.on);
+  }
   const wait = (bar) => cadence(bar)[2].on - cadence(bar)[1].on;
   assert.ok(wait(50) > wait(39) + 0.5);
 });
@@ -199,7 +218,10 @@ test("G3. Carry the octave but clear the descending answers in bars 17–19", { 
     for (let i = 1; i < notes.length; i++) {
       const a = notes[i - 1], b = notes[i];
       if (a.key === 79 && b.key === 67) {
-        assert.ok(a.off > b.on + 0.4);
+        const answer = notes[i + 1];
+        assert.equal(answer.key, 73);
+        assert.ok(a.off > b.on + 0.4 && a.off > answer.on);
+        assert.ok(b.off < answer.on - 0.05);
         octaves++;
       }
       if ((a.key === 79 && b.key === 77) || (a.key === 77 && b.key === 76)) {
@@ -589,7 +611,7 @@ for (const engine of ["chromium", "webkit"]) {
       const roll = page.locator("#firstRoll");
       const { width, height } = await roll.boundingBox();
       await roll.click({ position: { x: width * 0.05, y: height - 7 - ((height - 33) * 32) / 46 } });
-      assert.match(await page.locator("#attackInfo").innerText(), /^D5 .*236 ms\s+↔.*372 ms$/);
+      assert.match(await page.locator("#attackInfo").innerText(), /^D5 .*528 ms\s+↔.*624 ms$/);
       await page.locator("#bar").selectOption("12");
       await click("#loop");
       await page.locator("#speed").selectOption(".5");
