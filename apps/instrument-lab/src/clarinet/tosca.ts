@@ -200,17 +200,26 @@ function watch(on:boolean){
 type Segment={data:Page;node:AudioBufferSourceNode;time:number;at:number;until:number};
 let live:Segment|undefined,queued:Segment|undefined,stopTime:number|undefined;
 let resumeSeek=false,inspectSeek=false,leap=false,seekFrom:number|undefined;
+// Follow stays cancellable while the next pressure page is loading.
+const advancingProbes=()=>watchFrom>=0 && seekFrom===undefined;
 // The controls can change independently while pressure pages are in flight.
 // Only air and mic describe the buffers currently audible.
 let wantedAir=air,wantedMic=mic;
+const guideAction=(playing:boolean)=>playing?"Pause guide":"Resume guide";
 function transport(playing:boolean){
   play.setAttribute("aria-label",playing?"Pause":"Play");
   play.querySelector("path")!.setAttribute("d",playing?"M5 4H10V20H5ZM14 4H19V20H14Z":"M6 3L21 12L6 21Z");
+  // The new score page may still be loading, so paint() can be suspended.
+  const stop=document.getElementById("pauseGuide");
+  if(stop)stop.textContent=guideAction(playing);
+}
+function positionAt(s:Segment,time:number){
+  return Math.min(s.until,s.at+Math.max(0,time-s.time)*s.node.playbackRate.value);
 }
 function now(){
   if(!live||!ctx)return paused;
-  const s=queued && ctx.currentTime>=queued.time?queued:live;
-  return Math.min(s.until,s.at+Math.max(0,ctx.currentTime-s.time)*speed);
+  const t=ctx.currentTime;
+  return positionAt(queued && t>=queued.time?queued:live,t);
 }
 function disconnect(s:Segment|undefined){
   if(!s)return;
@@ -219,6 +228,9 @@ function disconnect(s:Segment|undefined){
 function pause(){
   watch(false);
   paused=now();
+  // The audio clock may have crossed a page or a repeat before either
+  // paint() or the old source's ended event has installed its probes.
+  if(queued && active!==queued.data && queued.data.n===numberAt(paused))mount(queued.data);
   resumeSeek=leap=false;
   disconnect(live);disconnect(queued);
   live=queued=voice=undefined;
@@ -274,13 +286,75 @@ function following(s:Segment){
   if(!stopTime && again && s.until===loopEnd)return loopStart;
   if(s.until<duration)return s.until;
 }
+function segmentEnd(s:Segment){
+  return (Math.round(s.time*rate)+Math.round((s.until-s.at)*rate/s.node.playbackRate.value))/rate;
+}
 function prepare(s:Segment){
   const next=following(s);
   if(next===undefined)return;
-  const end=(Math.round(s.time*rate)+Math.round((s.until-s.at)*rate/speed))/rate;
+  const end=segmentEnd(s);
+  // Switching Loop off and back on can leave two reads for the same
+  // continuation in flight. Only one may schedule the next source.
+  const current=()=>live===s && !queued && following(s)===next;
   void readPage(air,mic,numberAt(next)).then(data=>{
-    if(live===s && ctx!.currentTime<end)queued=segment(data,next,end);
-  }).catch(e=>{if(live===s)tell("Next passage unavailable. "+String(e));});
+    if(current() && s.node.context.currentTime<end)queued=segment(data,next,end);
+  }).catch(e=>{if(current())tell("Next passage unavailable. "+String(e));});
+}
+function loopPhrase(t:number){
+  const i=phraseAt(t);
+  loopStart=phrases[i]!;loopEnd=phrases[i+1]!;
+}
+function setLoop(on:boolean){
+  const next=live && following(live);
+  again=on;press(get("loop"),on);
+  stopTime=undefined;
+  if(!live)return;
+  if(on){
+    loopPhrase(now());
+    // The phrase can end inside either of the two scheduled buffers.
+    // Keep the note playing right up to the repeat, even during a fetch.
+    const tail=live.until>=loopEnd?live:queued;
+    if(tail && tail.until>loopEnd){
+      tail.until=loopEnd;
+      tail.node.stop(segmentEnd(tail));
+    }
+  }
+  // The audio clock can pass the queued start before the old source's
+  // ended event reaches the main thread. Keep an audible continuation.
+  if(next!==following(live) && (!queued || queued.time>queued.node.context.currentTime)){
+    disconnect(queued);
+    queued=undefined;
+    prepare(live);
+  }
+}
+// One 1/128-second tick is exactly representable in binary and contains
+// 375 frames at 48 kHz. Switch the old and new sources on the same frame.
+const nextTick=(clock:AudioContext)=>(Math.ceil(clock.currentTime*128)+1)/128;
+function handoff(){
+  if(!live||!ctx)return;
+  const tick=nextTick(ctx);
+  // At slow speeds the final half-sample can span several clock frames.
+  // Switch on the incoming page when the outgoing offset rounds to its end.
+  const ends=(s:Segment)=>Math.round(positionAt(s,tick)*rate)>=Math.round(s.until*rate);
+  const prior=queued && ends(live)?queued:live;
+  if(ends(prior))return;
+  const when=Math.max(tick,prior.time);
+  return {data:prior.data,when,at:positionAt(prior,when)};
+}
+function retire(when:number){
+  for(const part of [live,queued])if(part){
+    part.node.onended=()=>part.node.disconnect();
+    // A later stop() would override an earlier scheduled loop cut.
+    if(when<segmentEnd(part))part.node.stop(when);
+  }
+  live=queued=voice=undefined;
+}
+function playPage(when:number){
+  paused=Math.round(paused*rate)/rate;
+  live=segment(active,paused,when);
+  voice=live.node;
+  prepare(live);wake();
+  transport(true);
 }
 function start(stopAt?:number,when?:number){
   if(!ctx||!heard)return;
@@ -298,19 +372,9 @@ function start(stopAt?:number,when?:number){
   if(active.n!==numberAt(paused)){void move(paused,true);return;}
   if(buttonGold.getAttribute("aria-busy")!=="true")status();
   frame?.dispatchEvent(new Event("studio-play"));
-  if(again && !stopAt){
-    const i=phraseAt(paused);
-    loopStart=phrases[i]!;loopEnd=phrases[i+1]!;
-  }
+  if(again && !stopAt)loopPhrase(paused);
   stopTime=stopAt;
-  paused=Math.round(paused*rate)/rate;
-  // One 1/128-second tick is exactly representable in binary and
-  // contains exactly 375 frames at 48 kHz. Keep integer page joins
-  // out of the browser's fractional-delay interpolation path.
-  live=segment(active,paused,when??(Math.ceil(ctx.currentTime*128)+1)/128);
-  voice=live.node;
-  prepare(live);wake();
-  transport(true);
+  playPage(when??nextTick(ctx));
 }
 function microscope(on:boolean){
   if(on && !readings)return;
@@ -355,15 +419,16 @@ function step(n:-1|1){
 }
 get("prev").onclick=()=>step(-1);get("next").onclick=()=>step(1);
 get("speed").onchange=()=>{
-  const playing=!!voice;
-  if(playing)pause();
   speed=Number(get<HTMLSelectElement>("speed").value);
-  if(playing)start(stopTime);
+  // Keep playing the resident take while a new receiver or reed loads.
+  const next=handoff();
+  if(!next)return;
+  paused=next.at;
+  retire(next.when);
+  if(active!==next.data)mount(next.data);
+  playPage(next.when);
 };
-get("loop").onclick=()=>{
-  manual();
-  const playing=!!voice;if(playing)pause();again=!again;press(get("loop"),again);if(playing)start();
-};
+get("loop").onclick=()=>{manual();setLoop(!again);};
 frame?.addEventListener("studio-pause",suspend);
 function suspend(){
   releaseKeys?.();
@@ -405,7 +470,7 @@ function pendingState(value:boolean){
 function failed(ticket:number,e:unknown){
   if(ticket!==pending)return;
   wantedAir=air;wantedMic=mic;
-  if(seekFrom!==undefined){paused=seekFrom;seekFrom=undefined;invalidate();}
+  if(seekFrom!==undefined){watch(false);paused=seekFrom;seekFrom=undefined;invalidate();}
   pendingState(false);resumeSeek=inspectSeek=leap=false;
   transport(!!voice);
   listener.value=mic;tell("Couldn’t load that selection. Try again. "+String(e));
@@ -413,8 +478,11 @@ function failed(ticket:number,e:unknown){
 async function move(t:number,playing:boolean,inspect=false,audition=false){
   if(!active)return false;
   pause();
-  // A failed read must leave a position whose probes are actually resident.
-  seekFrom??=Math.max(active.chunk.start/rate,Math.min(paused,(active.chunk.end-1)/rate));
+  // An interior page end belongs to the next page. Keep the exact end
+  // of the piece so Play knows to restart after a failed seek.
+  const {start,end}=active.chunk;
+  const last=end===frames?duration:(end-1)/rate;
+  seekFrom??=Math.max(start/rate,Math.min(paused,last));
   // Commit the cursor before the fetch. A second contact, note step or
   // material switch must start from the position the listener just chose.
   // paint() waits for the matching pressure page before reading its probes.
@@ -449,32 +517,32 @@ async function loadSelection(){
       return true;
     }
     pendingState(true);
-    // Leave the current voice running during a cold switch. If the
-    // listener crossed a page seam, commit only the page now in earshot.
-    const at=()=>numberAt(now());
-    let [data,model]=await Promise.all([readPage(index,position,at()),modelFor(take)]);
-    while(ticket===pending && data.n!==at())data=await readPage(index,position,at());
+    // Load the page that will be audible at the switch, which can differ
+    // from the one playing now. Recheck after each asynchronous read.
+    const destination=()=>numberAt(handoff()?.at??now());
+    let [data,model]=await Promise.all([readPage(index,position,destination()),modelFor(take)]);
+    let next=handoff();
+    while(ticket===pending){
+      if(live && !next){
+        // The last samples finish before the next safe switch. Let the
+        // player reach its natural stop (or the preview's return cue).
+        const tail=live.node;
+        await new Promise(resolve=>tail.addEventListener("ended",resolve,{once:true}));
+      }else{
+        const n=numberAt(next?.at??now());
+        if(data.n===n)break;
+        data=await readPage(index,position,n);
+      }
+      next=handoff();
+    }
     if(ticket!==pending)return false;
     const playing=!!voice || resumeSeek;
     const previewEnd=voice?stopTime:undefined;
     resumeSeek=false;
-    let when:number|undefined;
-    if(live && ctx){
-      const at=(Math.ceil(ctx.currentTime*128)+1)/128;
-      const prior=queued && ctx.currentTime>=queued.time?queued:live;
-      const next=prior.at+Math.max(0,at-prior.time)*speed;
-      if(next<prior.until && numberAt(next)===data.n){
-        // Change sources on one audio frame. Both buffers retain the
-        // same Pa scale. Stop the old one only as the new one starts.
-        when=at;
-        paused=next;
-        for(const part of [live,queued])if(part){
-          part.node.onended=()=>part.node.disconnect();
-          part.node.stop(at);
-        }
-        live=queued=voice=undefined;
-      }else pause();
-    }else if(voice)pause();
+    if(next){
+      paused=next.at;
+      retire(next.when);
+    }
     if(index>=3 && air<3 && !(air===2 && beforeVent===index))previous=air;
     if(index===2 && air!==2 && !(air>=3 && previous===2))beforeVent=air;
     if(profile!==model.profile && (air>=3||index>=3))scene?.material(model.profile,index>=3);
@@ -491,12 +559,14 @@ async function loadSelection(){
     document.querySelectorAll<HTMLElement>("[data-air]").forEach(b=>press(b,air===Number(b.dataset.air)));
     play.disabled=slow.disabled=moment.disabled=experiment.disabled=buttonGold.disabled=false;
     resumeSeek=playing;
-    finishSeek(when,previewEnd);
+    finishSeek(next?.when,previewEnd);
     return true;
   }catch(e){failed(ticket,e);return false;}
 }
 function finishSeek(when?:number,previewEnd?:number){
   const playNow=resumeSeek,inspect=inspectSeek,short=leap;
+  // Time spent waiting for probes must not advance the slow-motion clock.
+  if(seekFrom!==undefined && watchFrom>=0)watchClock=performance.now();
   resumeSeek=inspectSeek=leap=false;seekFrom=undefined;
   pendingState(false);status();
   listener.value=mic;
@@ -589,7 +659,7 @@ function touring(on:boolean){
   if(on){
     if(innerWidth<=860)document.querySelector(".workbench")!.scrollIntoView({block:"start"});
     microscope(false);
-    if(again){again=false;press(get("loop"),false);pause();}
+    setLoop(false);
     if(!voice){unlock();start();}
     direct(now());
   }else select(view);
@@ -618,7 +688,7 @@ function updateTools(){
   const tools=get("tools");tools.replaceChildren();
   if(guided){configure();
     button("tools","Explore this view",manual);
-    const stop=button("tools","Pause guide",()=>{if(voice||resumeSeek)pause();else{unlock();start();}});
+    const stop=button("tools",guideAction(!!voice||resumeSeek),()=>{if(voice||resumeSeek)pause();else{unlock();start();}});
     stop.id="pauseGuide";return;}
   const option=(name:string,selected:boolean,fn:()=>void)=>{
     const b=button("tools",name,()=>{fn();updateTools();invalidate();});
@@ -901,10 +971,12 @@ function paint(){
     return;
   }
   if(!readings)return;
-  if(watchFrom>=0){
+  if(advancingProbes()){
     const i=watchFrom+Math.floor((performance.now()-watchClock)*rate/(STRIDE*200000));
-    paused=Math.min(i*STRIDE,frames-STRIDE)/rate;
-    if(i*STRIDE>=frames-STRIDE)watch(false);
+    // Let the transport finish after the last probe. The read cursor
+    // below still points inside the final block of eight samples.
+    paused=Math.min(i*STRIDE,frames)/rate;
+    if(paused===duration)watch(false);
   }
   const m=moment.selectedIndex;
   const at=Math.min(frames-1,Math.max(0,Math.round(now()*rate)));
@@ -912,9 +984,9 @@ function paint(){
   if(n!==active.n && !frozen){
     if(queued?.data.n===n)mount(queued.data);
     else if(live?.data.n===n)mount(live.data);
-    else if(watchFrom>=0){
-      watch(false);
-      void move(at/rate,false).then(ok=>{if(ok && view==="work" && !document.hidden && !voice)watch(true);});
+    else if(advancingProbes()){
+      void move(at/rate,false);
+      watch(true);
       return;
     }else return;
   }
@@ -949,7 +1021,6 @@ function paint(){
   prior=f;dirty=false;
   const t=(frozen?f:at)/rate;
   seek.valueAsNumber=t;get("time").textContent=time(t);
-  if(guided)get("pauseGuide").textContent=voice||resumeSeek?"Pause guide":"Resume guide";
   timeline(frozen?f:at);
   if(frozen){
     phase.valueAsNumber=offset;
@@ -988,7 +1059,7 @@ function paint(){
 }
 function tick(){
   scheduled=false;paint();
-  if(voice || (frozen&&!held) || watchFrom>=0)wake();
+  if(voice || (frozen&&!held) || advancingProbes())wake();
 }
 function noGraphics(e:unknown){
   scene=undefined;

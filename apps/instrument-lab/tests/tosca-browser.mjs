@@ -16,26 +16,31 @@ try {
     await page.goto(url);
     await page.waitForSelector("#play:enabled");
     await page.evaluate(()=>{
-      window.channels=[];
+      window.scheduled=[];
       const start=AudioBufferSourceNode.prototype.start;
       AudioBufferSourceNode.prototype.start=function(...args){
-        window.channels.push(this.buffer.numberOfChannels);
-        window.latest={channels:this.buffer.numberOfChannels,offset:args[1],duration:args[2]};
+        if(window.pauseAtJoin){
+          window.pauseAtJoin=false;
+          this.addEventListener("ended",()=>document.querySelector("#play").click(),{capture:true,once:true});
+        }
+        window.scheduled.push({channels:this.buffer.numberOfChannels,frames:this.buffer.length,
+          time:args[0],offset:args[1],duration:args[2],speed:this.playbackRate.value});
         return start.apply(this,args);
       };
     });
-    const {promise:gate,resolve:release}=Promise.withResolvers();
+    const scrub=seconds=>page.locator("#seek").evaluate((input,t)=>{
+      input.valueAsNumber=t;input.dispatchEvent(new Event("input"));
+    },seconds);
+    let gate=Promise.withResolvers();
     try {
-      await page.route("**/*.f32",async route=>{await gate;await route.continue();});
+      await page.route("**/*.f32",async route=>{await gate.promise;await route.continue();});
       await page.selectOption("#mic","axis");
-      if(seek)await page.locator("#seek").evaluate(input=>{
-        input.value="3.72";input.dispatchEvent(new Event("input"));
-      });
+      if(seek)await scrub(3.72);
       await page.click("#play");
-      assert.deepEqual(await page.evaluate(()=>window.channels),[]);
-    } finally { release(); }
-    await page.waitForFunction(()=>window.channels.length>0);
-    assert.equal(await page.evaluate(()=>window.channels[0]),1);
+      assert.deepEqual(await page.evaluate(()=>window.scheduled),[]);
+    } finally { gate.resolve(); }
+    await page.waitForFunction(()=>window.scheduled.length>0);
+    assert.equal(await page.evaluate(()=>window.scheduled[0].channels),1);
     assert.equal(await page.locator("#mic").inputValue(),"axis");
     // G3. Inspect a playing frame, before the idle refinement can hide a
     // resolution drop. WebGPU resolves to the screen, WebGL uses MSAA.
@@ -70,7 +75,7 @@ try {
       assert.match(await clock.getAttribute("aria-valuetext"),/tip free/);
       await page.click("#approach");
       await page.waitForSelector("#contextTrace i:visible");
-      const phrase=await page.evaluate(()=>window.latest);
+      const phrase=await page.evaluate(()=>window.scheduled.at(-1));
       assert.equal(phrase.channels,1);
       assert.equal(phrase.duration,1.95);
       assert.equal(Math.round(phrase.offset*48000),(22080-16000-1100)*48);
@@ -153,11 +158,11 @@ try {
       // G3. The second C sharp is on the next audio page. A stale
       // microscope reading would also say Mid, so check both sides.
       const seekTo=async (seconds,notation,vowel)=>{
-        await page.locator("#seek").evaluate((input,t)=>{
-          input.valueAsNumber=t;input.dispatchEvent(new Event("input"));
-        },seconds);
-        await page.waitForFunction(([text,shape])=>document.querySelector("#notation").textContent===text &&
-          document.querySelector("#lab").ariaLabel?.startsWith(shape),[notation,vowel]);
+        await scrub(seconds);
+        await page.waitForFunction(([t,text,shape])=>document.querySelector("#seek").valueAsNumber===t &&
+          document.querySelector("#gold").getAttribute("aria-busy")==="false" &&
+          document.querySelector("#notation").textContent===text &&
+          document.querySelector("#lab").ariaLabel?.startsWith(shape),[seconds,notation,vowel]);
       };
       await seekTo(7.999,"F5 in A · D5 concert","Aw");
       await seekTo(8.025,"E5 in A · C♯5 concert","Mid · short tube");
@@ -173,19 +178,132 @@ try {
 
       // A failed jump leaves the old staff in place. Restore its bar
       // selector too, so the same destination can be selected again.
-      const offline=route=>route.abort();
-      await page.route("**/*.f32",offline);
+      const failedJump=async (seconds,bar)=>{
+        const offline=route=>route.abort();
+        await page.route("**/*.f32",offline);
+        try {
+          await page.selectOption("#bar",{index:12});
+          await page.waitForFunction(t=>document.querySelector("#status").textContent.includes("Couldn’t load") &&
+            document.querySelector("#seek").valueAsNumber===t,seconds);
+          assert.equal(await page.locator("#bar").evaluate(b=>b.selectedIndex),bar);
+        } finally { await page.unroute("**/*.f32",offline); }
+      };
+      await failedJump(26.305,4);
+      // The slider rounds the last probe to 82.400. Inspect the first
+      // start after Play, since the queued page also has offset zero.
+      const replay=async ()=>{
+        const index=await page.evaluate(()=>window.scheduled.length);
+        await page.click("#play");
+        await page.waitForFunction(i=>window.scheduled.length>i,index);
+        const first=await page.evaluate(i=>window.scheduled[i],index);
+        assert.equal(first.frames,5*48000);
+        assert.equal(first.offset,0);
+        await page.waitForFunction(()=>{
+          const t=document.querySelector("#seek").valueAsNumber;
+          return t>0 && t<5 && document.querySelector("#play").ariaLabel==="Pause";
+        });
+        await page.click("#play");
+      };
+      await seekTo(82.4,"Rest","Aw");
+      await failedJump(82.4,14);
+      await replay();
+      // Pause must also cancel silent Follow while its next page is in flight.
+      await seekTo(71.999,"F5 in A · D5 concert","Aw");
+      await view("work");
+      gate=Promise.withResolvers();
       try {
-        await page.selectOption("#bar",{index:12});
-        await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Couldn’t load") &&
-          document.querySelector("#seek").valueAsNumber===26.305);
-        assert.equal(await page.locator("#bar").evaluate(b=>b.selectedIndex),4);
-      } finally { await page.unroute("**/*.f32",offline); }
+        await page.click("#watch");
+        await page.waitForSelector('#gold[aria-busy="true"]',{state:"attached"});
+        await page.click("#play");
+        await page.click('#play[aria-label="Pause"]');
+      } finally { gate.resolve(); }
+      await page.waitForSelector('#gold[aria-busy="false"]',{state:"attached"});
+      assert.equal(await page.getAttribute("#watch","aria-pressed"),"false");
+      assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+      await view("player");
+      await seekTo(82.399,"Rest","Aw");
+      await view("work");
+      await page.click("#watch");
+      await page.waitForFunction(()=>document.querySelector("#watch").getAttribute("aria-pressed")==="false" &&
+        document.querySelector("#seek").valueAsNumber===82.4);
+      await replay();
+      await view("player");
       for(const [label,vowel] of [["Before G","Ee"],["G attack","Aw"],["A crest","High"]]){
         await tool(label);
         await page.waitForFunction(v=>document.querySelector("#lab").ariaLabel?.startsWith(v),vowel);
         assert.equal(await page.getAttribute("#play","aria-label"),"Play");
       }
+    }else{
+      // The guide takes over a bounded audition without replaying the leap.
+      await page.click('[data-view="response"]');
+      await page.getByRole("button",{name:/Play the leap/}).click();
+      await page.waitForSelector('#gold[aria-busy="false"]',{state:"attached"});
+      const clip=await page.evaluate(()=>window.scheduled.length-1);
+      await page.click("#tour");
+      await page.waitForFunction(()=>document.querySelector("#seek").valueAsNumber>4.21 ||
+        document.querySelector("#play").ariaLabel==="Play");
+      const [leap,next]=await page.evaluate(i=>window.scheduled.slice(i,i+2),clip);
+      assert.equal(leap.offset,2.1);
+      assert.equal(next?.offset,4.21);
+      assert.equal(Math.round((next.time-leap.time)*48000),Math.round(leap.duration*48000));
+      assert.equal(await page.getAttribute("#play","aria-label"),"Pause");
+      // Pause before the guide can draw the destination or rebuild its tools.
+      gate=Promise.withResolvers();
+      try {
+        await page.locator("#phrases button").filter({hasText:"Piano"}).click();
+        await page.waitForSelector('#gold[aria-busy="true"]',{state:"attached"});
+        await page.click("#pauseGuide");
+        assert.equal(await page.getAttribute("#play","aria-label"),"Play");
+        assert.equal(await page.textContent("#pauseGuide"),"Resume guide");
+      } finally { gate.resolve(); }
+      // The Piano cue falls in the breath at the end of bar 10.
+      await page.waitForFunction(()=>document.querySelector("#bar").selectedIndex===9 &&
+        document.querySelector("#seek").valueAsNumber===54.5);
+      assert.equal(await page.textContent("#pauseGuide"),"Resume guide");
+      // Pause at the first repeat, before the player has processed the
+      // outgoing source's ended event. Both score pages are resident.
+      await scrub(62.55);
+      await page.waitForSelector('#gold[aria-busy="false"]',{state:"attached"});
+      await page.click("#loop");
+      await page.evaluate(()=>{window.pauseAtJoin=true;});
+      await page.click("#play");
+      await page.waitForFunction(()=>{
+        const t=document.querySelector("#seek").valueAsNumber;
+        return document.querySelector("#play").ariaLabel==="Play" &&
+          document.querySelector("#bar").selectedIndex===9 && t>=54.5 && t<55;
+      },null,{timeout:3000});
+      await page.click("#loop");
+      // Switch Loop both ways while the replacement mic is loading.
+      // The repeat and the continuation must start on the same sample.
+      await scrub(60.8);
+      await page.waitForSelector('#gold[aria-busy="false"]',{state:"attached"});
+      await page.click("#play");
+      gate=Promise.withResolvers();
+      try {
+        await page.selectOption("#mic","broad");
+        const toggle=async offset=>{
+          await page.click("#loop");
+          await page.waitForFunction(t=>window.scheduled.at(-1)?.offset===t,offset,{timeout:3000});
+          return page.evaluate(()=>window.scheduled.at(-1).time);
+        };
+        const repeat=await toggle(54.5-48);
+        assert.equal(await toggle(63-56),repeat);
+        assert.equal(await toggle(54.5-48),repeat);
+        // Halve the speed before the receiver arrives. The resident note
+        // must continue and the next repeat must move to the new time.
+        const mark=await page.evaluate(()=>window.scheduled.length);
+        await page.selectOption("#speed",".5");
+        await page.waitForFunction(i=>window.scheduled.length>=i+2,mark,{timeout:3000});
+        const [slower,returning]=await page.evaluate(i=>window.scheduled.slice(i,i+2),mark);
+        assert.equal(slower.speed,.5);
+        assert.equal(returning.offset,54.5-48);
+        assert.equal(Math.round((returning.time-slower.time)*48000),Math.round((repeat-slower.time)*96000));
+        await page.click("#tour");
+        await page.waitForFunction(()=>document.querySelector("#seek").valueAsNumber>63.05,null,{timeout:6500});
+        assert.equal(await page.getAttribute("#loop","aria-pressed"),"false");
+      } finally { gate.resolve(); }
+      await page.waitForSelector('#gold[aria-busy="false"]',{state:"attached"});
+      assert.equal(await page.inputValue("#mic"),"broad");
     }
     assert.deepEqual(errors,[]);
     console.log(engine,seek?"seek then play":"immediate play","mono");
