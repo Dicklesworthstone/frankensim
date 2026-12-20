@@ -555,6 +555,19 @@ try {
         };
         if (trial.reading === "phrased") {
           assert.equal(trial.notes[writtenIndex(2, 17, 7)][5], true);
+          // In all three statements E gives time to the answering A.
+          // Check the sounding transition too. The E can ring over the
+          // new fingering even with correct dates in the written score.
+          for (const bar of [1, 5, 35]) {
+            const i = writtenIndex(3, bar, 5);
+            const phrase = trial.notes.slice(i - 1, i + 2);
+            assert.deepEqual(phrase.map(n => n[2]), [76, 68, 69]);
+            assert(phrase[2][1] > phrase[0][1] + 0.08 * 48000);
+            const before = frequency(windowAt(i, -70, 1920, false));
+            const after = frequency(windowAt(i, 60, 1920, false));
+            assert(before > 640 && before < 680 && after > 400 && after < 430,
+              "Sarabande bar " + bar + " E–G sharp at " + before + " and " + after + " Hz");
+          }
           // Compare the returning C–E–F across unequal bar clocks.
           // The soft answer must still speak at the over-keys seat.
           const powerAt = (bar) => {
@@ -619,6 +632,15 @@ try {
           const d = writtenIndex(4, 34, 3);
           const lowE = frequency(windowAt(e, 20, 2880, false));
           assert(lowE > 315 && lowE < 345, "Corrente E attack at " + lowE + " Hz");
+          // The repeated Cs lead to a high G sharp. The second G sharp
+          // answers the low D an octave below the first.
+          for (const [ordinal, pitch, expected] of [[5, 80, 831], [8, 62, 294], [9, 68, 415]]) {
+            const i = writtenIndex(2, 15, ordinal);
+            assert.equal(trial.notes[i][2], pitch);
+            const hz = frequency(windowAt(i, 50, 2880, false));
+            assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 65,
+              "Corrente bar 15, note " + ordinal + " at " + hz + " Hz");
+          }
           assert.deepEqual(trial.notes.slice(d - 1, d + 1).map(n => n[2]), [69, 62]);
           assert(power60(d, 20) > power60(d, -90) / 4, "Bourrée low D more than 6 dB below A");
           // A–B–A, then hold G sharp until a single late turn.

@@ -38,8 +38,8 @@ type Head = {
 };
 type System = { heads: Head[]; bars: { x: number; bar: number; section: boolean }[]; end: number };
 
-// Beaming and spacing follow the edition. Show the three lower bass
-// answers and the exchanged F and G only in the oboe reading.
+// Beaming and spacing follow the edition. The oboe reading changes
+// four octaves and exchanges F and G in the Bourrée echo.
 function engrave(notes: readonly Note[]) {
   const rows = edition.trim().split(/\r?\n/).filter(r => /^\d/.test(r))
     .map(r => r.split("\t").map(Number) as [number, number, number, number, number, number])
@@ -51,10 +51,11 @@ function engrave(notes: readonly Note[]) {
     const n = notes[i]!, prev = notes[i-1];
     const bass = n[2] === midi - 12 && ((dance === 2 && (start === 42.25 || start === 44.25))
       || (dance === 4 && start === 99.5));
+    const upper = dance === 2 && start === 43.5 && midi === 68 && n[2] === 80;
     const echo = dance === 4 && bar === 10 && (
       (start === 18.75 && midi === 77 && n[2] === 79) ||
       (start === 20.25 && midi === 79 && n[2] === 77));
-    if ((!bass && !echo && n[2] !== midi) || n[3] !== bar || n[4] !== dance || n[1] <= 0 || (prev && n[0] <= prev[0]))
+    if ((!bass && !upper && !echo && n[2] !== midi) || n[3] !== bar || n[4] !== dance || n[1] <= 0 || (prev && n[0] <= prev[0]))
       throw Error("BWV 1013 performance differs at note " + (i+1));
     const system = systems[dance]!;
     const { pitch, degree, alteration } = spelling(dance, start, n[2]);
