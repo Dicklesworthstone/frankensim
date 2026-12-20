@@ -71,7 +71,7 @@ fn selected_kernel(
 }
 
 #[target_feature(enable = "avx2,fma")]
-#[inline(always)]
+#[inline]
 unsafe fn relax_unforced(
     in_ptr: *const f64,
     out_ptr: *mut f64,
