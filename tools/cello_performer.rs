@@ -273,6 +273,33 @@ mod tests {
     }
 
     #[test]
+    fn g1_light_touch_balances_both_spans_before_reaching_the_board() {
+        // At the midpoint F = 2 T sin(theta). Invert that triangle
+        // independently of the general, asymmetric contact solver.
+        let m = INDEX.mechanics(0.046, 0.051).unwrap();
+        let s = Surface {
+            right: LINE.left,
+            ..LINE
+        };
+        for goal in [0.4_f64, 2., 4., 6.] {
+            let sine = goal / (2. * s.tension);
+            let travel = s.left * sine / (1. - sine * sine).sqrt();
+            let command = m.command(s, goal);
+            let mut digit = Motion::default();
+            let mut touch = finger_contact::Touch::default();
+            for _ in 0..2400 {
+                touch = digit.step(m, s, command, 0.00025);
+            }
+            assert!(
+                (touch.force - goal).abs() < 1e-4,
+                "{goal} N, got {} N",
+                touch.force
+            );
+            assert!((touch.displacement - travel.min(s.action)).abs() < 1e-7);
+        }
+    }
+
+    #[test]
     fn g3_landing_needs_time_and_converges_on_step_refinement() {
         let m = INDEX.mechanics(0.046, 0.051).unwrap();
         let mut land = Vec::new();

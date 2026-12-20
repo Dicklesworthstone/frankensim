@@ -214,6 +214,25 @@ impl Surface {
             * (1. / self.left.hypot(displacement) + 1. / self.right.hypot(displacement))
     }
 
+    /// At a light touch only the two taut spans support the pad.
+    /// Their reaction increases with travel until the backing takes
+    /// the extra load. A rigid grip has zero travel at every load.
+    fn travel(self, goal: f64) -> f64 {
+        if goal >= self.reaction(self.action) {
+            return self.action;
+        }
+        let (mut lo, mut hi) = (0., self.action);
+        for _ in 0..24 {
+            let x = (lo + hi) / 2.;
+            if self.reaction(x) < goal {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        (lo + hi) / 2.
+    }
+
     fn touch(self, pad: Pad, movement: f64, memory: f64) -> Touch {
         let travel = movement - self.gap;
         if travel <= 0. {
@@ -275,7 +294,7 @@ impl Mechanics {
         if goal <= 0. {
             return [0.; 4];
         }
-        let position = surface.gap + surface.action + self.pad.depth(goal, None);
+        let position = surface.gap + surface.travel(goal) + self.pad.depth(goal, None);
         let needed = self.restraint(position) + goal;
         let norm: f64 = self.excursion.map(|r| r.max(0.).powi(2)).iter().sum();
         assert!(norm > 0.);
