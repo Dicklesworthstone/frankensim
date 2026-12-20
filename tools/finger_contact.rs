@@ -250,6 +250,7 @@ pub struct Motion {
     pub y: f64,
     pub speed: f64,
     memory: f64,
+    excitation: [f64; 4],
     drive: [f64; 4],
     pub tension: [f64; 4],
 }
@@ -279,12 +280,18 @@ impl Motion {
         self.push(system,before,dt/2.);
         self.y+=self.speed*dt;
         for j in 0..4 {
-            let tau = if command[j].abs() > self.drive[j].abs() {
+            // Recruitment reaches the contractile element gradually.
+            // Integrate the two first-order lags in cascade, using the
+            // time-centred excitation as the input to the second.
+            let change=(command[j]-self.excitation[j])*dt/(0.005+dt/2.);
+            let input=self.excitation[j]+change/2.;
+            self.excitation[j]+=change;
+            let tau = if input.abs() > self.drive[j].abs() {
                 0.009
             } else {
                 0.014
             };
-            self.drive[j] += (command[j] - self.drive[j]) * dt / (tau + dt/2.);
+            self.drive[j] += (input - self.drive[j]) * dt / (tau + dt/2.);
         }
         let touch = surface.touch(system.pad, self.y, self.memory);
         self.memory += (0.5*(before.depth+touch.depth)-self.memory)*dt/(RELAX+dt/2.);
