@@ -53,3 +53,33 @@ contact at 4 kHz and the flow split at 48 kHz and owns cancellation. The
 study assumes a central seal and inspiration at the corners. It neglects
 nasal flow, lung recruitment, fatigue, local strain fields and acoustic
 propagation in the tissues. Fixed scalar order. No clinical inference.
+
+## Pulp
+
+Soft tissue pressed against a rigid surface: a fingertip on a key, a string
+or a tool handle, a lip on a mouthpiece, any layered pad of tissue on bone.
+`pulp::Layered` stacks finite-strain layers in series on a rigid backing,
+each shortening `h p / (p + E)` under the contact pressure; its contact area
+grows as `pi R d` up to a cap, and `(1 + c v)+` adds loss while it is being
+compressed. `pressure` inverts the stack by a bracketed Newton solve and
+refuses a depth at or past the whole thickness. `FINGERTIP` gives the moduli
+of stratum corneum, viable epidermis, dermis and fat pad from
+doi:10.1371/journal.pone.0269722, table 2; its thicknesses are estimates.
+
+`pulp::Relaxing` is the lumped form
+`F = [a d + b (d - m) + c d^3 / max(1 - d/h, floor)]+ (1 + k v)+`, its memory
+`m` advanced by the exact update for a depth held over a step. Four
+fingertip pads written for one instrument each are this law with their own
+numbers (the cello's in `tools/finger_contact.rs`, the flute's padded lever,
+`digit::Digit::pad`, and the four-layer pad of the duduk and whistle
+players); the tests reproduce each to 1e-13 relative. They advanced the
+memory by trapezoidal, backward-Euler and forward-Euler steps of the same
+equation; `relax` is their common limit.
+
+G0 checks the two-layer stack against its closed-form root, the series
+compliance at small strain, monotone pressure and the refusal at full
+thickness. G1 checks the four reproductions and the convergence order of
+the three discrete updates. G3 checks, on a flat plate and with no music,
+that a load cycle dissipates only through the relaxing part and that a
+constant load creeps to the relaxed depth. No callers use the module yet:
+each instrument moves its pad onto it with an A/B on the same inputs.
