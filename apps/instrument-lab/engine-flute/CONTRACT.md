@@ -16,13 +16,22 @@ at low D. On wider leaps the player eases the breath to at most
 90% while changing fingering, returning to the selected level by
 125 ms. The pads close earlier on large drops to low D. A faster
 tongue release supports the upper register on upward crossings.
-These are playing choices. Vertical drags move the breath relative to the slider.
+The recital and live player share damped finger and spring strokes
+scaled to measured key transit times. A fingering change starts from
+the current openings. Re-tonguing the same note leaves any moving
+keys in flight. The linked cups share a drive on the relevant changes.
+The model prescribes travel and assumes an inelastic stop.
+
+Low D gets 22 ms of preparation from rest, 40 ms on a large drop,
+or 50 ms from D5 or E♭5. The lips stay forward while the new mode
+builds. These are playing choices. Vertical drags move the breath relative to the slider.
 An optional MIDI input uses absolute pitches 62–86, with velocity,
 CC2 or CC11 scaling breath across the same range as the slider.
-Release waits for at least 96 ms of
-attack on very short taps. A new note can interrupt immediately. A
+Release waits at least 96 ms on very short taps, counted after
+the preparation on low D. A new note can interrupt immediately. A
 quarter second of free decay precedes idle. The visual probes are
-instantaneous snapshots, sampled every sixth block at the output.
+instantaneous snapshots, sampled every second block during a key
+exchange, every sixth otherwise and once on the last decay block.
 
 The direct receiver delays each of 18 flows separately for each microphone.
 Web Audio convolves four grouped sources with reflections through order 16.

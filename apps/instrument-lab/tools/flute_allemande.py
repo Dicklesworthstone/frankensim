@@ -249,8 +249,60 @@ def ease(x):
     return y*y*(3-2*y)
 
 
+# Effective press / spring return in ms. Almeida et al., JASA 126
+# (2009), Table I. The two little-finger levers open when pressed.
+# Use the right little finger as a proxy for the unmeasured left one.
+INDEX, THUMB, MIDDLE, RING, PINKY, FIRST, SECOND, THIRD, FOOT = range(9)
+KEY_TIMES = [(11.3,15.9), (8.7,9.2), (15.2,16.9), (17.,22.2), (12.1,12.9),
+             (11.2,15.6), (8.9,15.3), (8.3,16.7), (12.1,12.9)]
+
+
+def key_travel():
+    """One millisecond knots of normalised travel to a padded stop.
+
+    Closed form of x'' + 2 z x' + x = load in natural time. The
+    spring starts from rest. A striking finger has approach velocity.
+    Damping, preload and approach speed are assumptions. Set the time
+    scale by the measured 30–70% transit, not the full stroke.
+    """
+    z, load = .45, 1.2
+    w = np.sqrt(1-z*z)
+    clock = np.linspace(0, 3, 3001)
+    strokes = []
+    for finger, times in enumerate(KEY_TIMES):
+        for returning, ms in enumerate(times):
+            speed = 0 if returning else .7
+            x = load - np.exp(-z*clock)*(load*np.cos(w*clock)
+                    + (z*load-speed)*np.sin(w*clock)/w)
+            # Inelastic seat. Keep the pad there until the next gesture.
+            x = np.minimum(1, np.maximum.accumulate(x))
+            lo, hi = np.interp([.3,.7], x, clock)
+            # Prepare the heavier ring keys first. On an exchange, let
+            # the supporting finger land before lifting its neighbour.
+            delay = [1, 3, 1, 0, 2, 2, 1, 0, 2][finger] + 3*returning
+            strokes.append(np.interp(np.arange(33)-delay, clock*.4*ms/(hi-lo), x))
+    return np.array(strokes)
+
+
+def key_drives(before, after):
+    """Map acoustic vents to the fingers carrying this particular change."""
+    # The B flat clutch follows the left middle or right index finger.
+    # Both G cups ride the ring key except for G sharp and split E.
+    # The F sharp bar can be held by any of the three right fingers.
+    def linked(j, partners, fallback):
+        return next((f for k,f in partners if before[k]==before[j] and after[k]==after[j]),
+                    fallback)
+    flat = linked(4, [(5,MIDDLE), (9,FIRST)], THUMB)
+    lower_g = linked(7, [(6,RING)], PINKY)
+    sharp = linked(8, [(9,FIRST), (10,SECOND), (11,THIRD)], FIRST)
+    fingers = [INDEX,INDEX,INDEX,THUMB,flat,MIDDLE,RING,lower_g,sharp,
+               FIRST,SECOND,THIRD,FOOT,FOOT,FOOT,FOOT]
+    return [2*f + int(bool(opened) != (f in (PINKY,FOOT)))
+            for f,opened in zip(fingers,after)]
+
+
 def player(notes):
-    # Cubic key travel, continuous lip motion. Knot centres are in ms.
+    # Damped key travel, continuous lip motion. Knot centres are in ms.
     table = measured()
     # Rehearsal objective: peak quadrature of the volume drive. Aim for
     # a quarter-period flight, keeping measured lip geometry where possible.
@@ -291,12 +343,19 @@ def player(notes):
     current = np.clip(np.searchsorted(start,t+24,side="right")-1,0,len(notes)-1)
     previous = np.maximum(0,current-1)
     dt = t-start[current]
-    # The keys close in order along the hand. Lead the opening by
-    # a few ms to let the bore speak before the next tongue release.
-    delay = np.r_[np.zeros(5), np.linspace(-4,0,PORTS)]
-    widths = np.r_[[48]*5, [13]*PORTS]
-    mix = ease(.5+(dt[:,None]-delay)/widths)
-    controls = target[previous]+(target[current]-target[previous])*mix
+    controls = target[current].copy()
+    controls[:,:5] = target[previous,:5]+(controls[:,:5]-target[previous,:5])*ease(.5+dt/48)[:,None]
+    travel = key_travel()
+    for i in range(1,len(notes)):
+        old, new = target[i-1,5:], target[i,5:]
+        # Prepare under the departing syllable. On a fast leap through
+        # the break, seat the keys before re-opening the tongue.
+        quick = pitches[i]==76 and pitches[i-1]<=66 and stop[i]-start[i]<=170
+        lead = 14 + (5 if quick and start[i]==stop[i-1] else 0)
+        a = start[i]
+        sl = slice(max(0,a-24),a+32-lead)
+        motion = travel[key_drives(old,new)][:,np.maximum(0,t[sl]-a+lead)]
+        controls[sl,5:] = old+(new-old)*motion.T
     # Length of the departing syllable. The tongue closes BEFORE
     # the next attack. A dash joins, d brushes, t separates, s lifts.
     # Each group starts on the bar line, including the two endings.
@@ -380,10 +439,6 @@ def player(notes):
                 # Both the C-E-F figure and a short E after a wide leap
                 # need a quicker crossing before the next key moves.
                 controls[a:b,1] *= 1-.08*ease((a+80-t[a:b])/63)
-            if quick_leap and not new_air and a>=16:
-                # Seat the keys 5 ms earlier under the closed tongue.
-                # The previous low mode otherwise has a head start.
-                controls[a-16:a+8,5:] = controls[a-11:a+13,5:].copy()
         if new_air or (i and key==pitches[i-1]):
             articulation = 't'
         elif step>=9 or across or (key>=86 and step>4):
@@ -407,7 +462,9 @@ def player(notes):
             elif bar in (19,20) and j==6:
                 width = 84
             elif bar in (19,20) and j==7:
-                width = 21
+                # A second E on unchanged keys. Let the tongue separate
+                # it from the resolution of the trill on the first pass.
+                width = 36 if bar==19 else 30
             elif falling:
                 width = 35
             elif repeat and bar==13 and j==4:
@@ -423,6 +480,13 @@ def player(notes):
                     width = min(width, 26)
                 if key in (77,79) and b-a<=155 and step<5:
                     width = min(width, 25)
+            if key==62 and i and pitches[i-1]==69 and not new_air:
+                # Leave the inner A audible between the vented D and
+                # the low reply, even at the quickest return in bar 26.
+                width = min(width, int(.30*(a-start[i-1])))
+            if across and pitches[i-1]==69 and not new_air:
+                # Don't cut the short bass pivot out of G–A–E.
+                width = min(width, int(.28*(a-start[i-1])))
             window = slice(max(0,a-width-10),a+54)
             u = t[window]-a
             # Release with the slot already forward at the top. A slow
@@ -430,6 +494,10 @@ def player(notes):
             # A brisk release excites the pipe as the jet clears the
             # tongue. Avoid a long ramp through a neighbouring regime.
             lift = ease((19-u)/6) if key>88 else ease((8-u)/7)
+            if articulation=='d':
+                # Brush across a running stream. Clear more gradually
+                # than a separated attack, centred on the same beat.
+                lift = ease((11-u)/13)
             if new_air or step>=12 or (key==77 and pitches[i-1]-key>=9):
                 lift = ease((11-u)/14)
             if across:
@@ -474,7 +542,11 @@ def player(notes):
                      if bar==19 else [(4,188),(312,63),(465,44),(612,35)])
             for delay_ms, dwell in turns:
                 phase = t[sl]-a-delay_ms
-                turn = ease(np.minimum(phase,dwell-phase)/16)
+                # The return spring needs a head start. Keep the short
+                # turns centred on the original ring-finger taps.
+                lift = travel[2*THIRD+1, np.clip(phase+8,0,32)]
+                fall = travel[2*THIRD, np.clip(phase-dwell+12,0,32)]
+                turn = lift*(1-fall)
                 controls[sl,5+8] = np.maximum(controls[sl,5+8],turn)
                 controls[sl,5+11] = np.maximum(controls[sl,5+11],turn)
         if b-a>500:
@@ -589,10 +661,11 @@ def player(notes):
             sl = slice(max(0,a-24),a+100)
             u = t[sl]-a
             controls[sl,1] *= 1-.11*ease((u+24)/27)*ease((100-u)/62)
-        elif key==88 and key-pitches[i-1]>4:
+        elif key==88 and key-pitches[i-1]>=4:
             sl = slice(max(0,a-24),a+110)
             u = t[sl]-a
-            controls[sl,1] *= 1-.08*ease((u+24)/26)*ease((110-u)/70)
+            focus = .04 if key-pitches[i-1]==4 else .08
+            controls[sl,1] *= 1-focus*ease((u+24)/26)*ease((110-u)/70)
         elif key>88 and b-a>500:
             # Centre the jet as pressure falls. A full roll late in the
             # fermata can lose contact with the edge and re-attack.
@@ -636,6 +709,11 @@ def phrase(notes, t, controls):
                 controls[sl,2] *= 1-.16*start_low
                 controls[sl,3] *= 1+.16*start_low
                 controls[sl,4] *= 1-.8*start_low
+            elif key==79 and pitches[i-1]==62:
+                # Re-form the high G embouchure during the intake.
+                sl = slice(a-18,a+85)
+                u = t[sl]-a
+                controls[sl,1] *= 1-.08*ease((u+18)/20)*ease((85-u)/55)
             continue
         drop = pitches[i-1]-key
         across_break = key==76 and pitches[i-1]==72
@@ -648,13 +726,30 @@ def phrase(notes, t, controls):
             # Aim between the competing modes on a fleeting E.
             # A wide climb to F already has its own forward motion.
             extra = .05 if across_break else .12
-            if key==76 and b-a<=140 and -9<drop<=-4:
+            if key==81 and drop<=-12:
+                extra = .16
+            elif key==76 and b-a<=140 and -9<drop<=-4:
                 extra = .065
             elif key==77 and drop<=-8:
-                extra = .035
+                # The jump from low G already advances the lips. A
+                # second advance can catch the third mode in cold air.
+                extra = 0 if drop==-10 else .035
             controls[sl,1] *= 1-extra*focus
             controls[sl,4] *= 1-.8*focus
-        if (63<=key<=69 and drop>=7) or (key==71 and drop>=12):
+        if key==77 and drop>=9 and b-a<180:
+            # At the quicker return in bar 8 the high D can ring
+            # over the entire front of the F. Prepare the exchange
+            # under the tongue while the long D is still dying away.
+            advance = 39
+        elif key==74 and pitches[i-1]==71 and i+1<len(notes) and pitches[i+1]==76:
+            # The thumb and left index exchange as the whole right
+            # hand comes down. Give the vented D time to establish.
+            advance = 19
+        elif key==69 and pitches[i-1]==74:
+            # Roll off the vented D into the answering A. Prepare the
+            # longer tube earlier on its own than in the descent to D4.
+            advance = 14 if i+1<len(notes) and pitches[i+1]==62 else 28
+        elif (63<=key<=69 and drop>=7) or (key==71 and drop>=12):
             advance = 32
         elif key==75 and drop>=5:
             advance = 40
@@ -665,7 +760,7 @@ def phrase(notes, t, controls):
             # E. Borrow up to another 20 ms from the longer note.
             spare = max(0,a-start[i-1]-2*(b-a))
             advance = 17+min(20,.4*spare)
-        elif 74<=key<=79 and abs(drop)>=5:
+        elif 74<=key<=79 and abs(drop)>=5 and not (key==79 and pitches[i-1]==72):
             advance = 17
         else:
             continue

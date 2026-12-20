@@ -1,7 +1,7 @@
 """Build geometry and playing positions only. No waveform or score data."""
 import json
 
-from flute_allemande import device, metal_card, player, sheet_text
+from flute_allemande import device, key_drives, key_travel, metal_card, player, sheet_text
 
 
 def card():
@@ -15,7 +15,11 @@ def card():
         positions.append(dict(pads=controls[100, 5:].tolist(),
                               attack=controls[115, :5].tolist(),
                               sustain=controls[260, :5].tolist()))
+    # Resolve clutches before entering the audio thread. A row selects
+    # one of the shared finger strokes per vent, even on a partial move.
+    drives = [[key_drives(p["pads"], q["pads"]) for q in positions] for p in positions]
     return dict(geometry={**geometry, "metal": metal},
+                travel=key_travel().tolist(), drives=drives,
                 device=list(map(float, (dimensions+" "+sheet_text(metal)).split())),
                 positions=positions)
 

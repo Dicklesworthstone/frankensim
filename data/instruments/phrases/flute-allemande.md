@@ -85,7 +85,7 @@ changing coverage. The split step has no global conservation certificate.
 
 The tube, upstream stub, blind end, chimneys and sixteen covers share
 the stock. All visible fittings change finish. The model prescribes key
-travel and ideal seals. It omits key inertia, spring loads, frame bending,
+travel and ideal seals. It omits feedback of key loads, frame bending,
 direct radiation by the walls, plasticity and failure. The largest
 sampled hoop or cover-edge stress in warm gold was 0.161 MPa rounded up,
 below the cold-worked card's proof stress. This checks acoustic motion at
@@ -124,7 +124,7 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   The player chooses supply pressure and reach for approximate quadrature
   of jet transit, delays the drive near the second-register break, overblows
   upward skips there and narrows the slot up high. The pressure bounds,
-  48 ms lip and 13 ms pad transitions, tongue, air pulses, lip aim, breaths,
+  48 ms lip transitions, tongue, air pulses, lip aim, breaths,
   phrase arches and tempo map are performance choices. The pressure
   fluctuation for the long holds uses Vauthrin Fig. 8.10. Its associated
   reach and angle changes are hypotheses. The recorded flautists and
@@ -141,7 +141,8 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   jet speed by up to 9% and reduces the opening dimensions and offset
   by up to 18%. Shortening the reach excited a whistle near 1,770 Hz
   in the continuous take even when a short trial sounded the low D.
-  On leaps up to E6 the extra advance is 8% and releases within 110 ms.
+  On leaps up to E6 the extra advance is 4% from C6 and 8% on wider
+  leaps. It releases within 110 ms.
   The rehearsal below describes the subsequent support of the bass and
   the timing of the larger leaps. The bore is the same in every rehearsal.
 - Each phrase has a pattern of crisp tongue, light tongue and slur.
@@ -154,6 +155,18 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   In the two cadences the F♯ air setting continues while vents 9 and 12
   open and close six and four times respectively. These are additional
   key movements within a written note. No pad percussion is added.
+- The recital and keyboard use the press and return times in
+  [Almeida et al., Table I](https://newt.phys.unsw.edu.au/jw/reprints/AlmeidaetalJASA09.pdf#page=6).
+  Scale a damped lever's travel so the interval from 30% to 70% of
+  the stroke is 40% of the listed time. A finger approaches at speed,
+  a spring starts from rest and the pad stays at the stop. The damping,
+  preload, 0–3 ms finger offsets and extra 3 ms for returns are estimates.
+  Use the right little finger as a proxy for the left. The B♭, G and
+  F♯ linkages select a driving finger from the change of fingering.
+  The recital starts the gesture 14 ms before the release, 19 ms on
+  quick climbs to E5 from the bass, with further anticipation by phrase.
+  Both metals use the same movements. No finger forces were measured
+  on the reference player.
 - At each caesura the player estimates air spent by integrating the
   Bickley profile. The next intake can carry a deficit. Its suction is a
   chosen gesture with a 19 m/s speed ceiling. A separate 44-cell, 170.72 mm
@@ -680,7 +693,7 @@ are unchanged.
 | Cold silver | `b18ebcc13e21a995af890613e1e56c09390d63eea493c79613d80a352668643a` |
 | Cold 14K | `52740e30322fba3f89eb3592f302fd64171f233a2aed5b10d557eb183a4d70ac` |
 
-### Timing the sounding line
+### Timing the sounding line at `0d4526ba34`
 
 The score gives a beat to aim for. A key change, a release of the tongue
 and a clear note at the listener are three different events. The previous
@@ -755,3 +768,30 @@ to their declared PCM hashes.
 | Warm 14K | `d63fd40e3097f8ce7f0fae968414b7d3546472991dbf8d2e8070e209347993a7` |
 | Cold silver | `60bbffa45ff73e7042e1669a6de6fac87225c0236aa506a3316d5e93ff05011b` |
 | Cold 14K | `010218a0340eb7baa66649fb9f12b362f5cb7d9619eb769809601d8b19e82282` |
+
+### Coordinating the keys and tongue
+
+Listen for the D6 to F5 return at 88 s and the bass replies at
+144–149 s. A light tongue now clears over 13 ms. The hand prepares
+the short F earlier and gives the A between D5 and low D time to speak.
+At 159 s the climb from G4 to F5 uses a single forward lip motion.
+Advancing twice could excite the third mode in the cold instrument.
+
+In both warm takes all 1,022 note centres were within 75 cents at
+the mouth and 1,006 at the gallery pair, previously 1,004 there.
+The median cold shift was −62 cents. In the cold gallery the second
+harmonic of the A at 20.05 s still dominates by about 13 dB.
+Against the same recording the single-channel melody check matched
+973 of 1,035 detections, previously 960. Median interval error stayed
+at 20 ms. It flagged 172 of 907 joins by at least 50 ms, previously
+154 of 884. Detection counts are sensitive to room tails and ornaments.
+
+All four runs use controls SHA-256
+`260e849ee273bb95745a9f97308b00c037980e00901bb22e92e31bf37363826f`.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `a4c9394829f979bb8acce735d936e6ba9d5b8af357d9421f6392989b150bc7bc` |
+| Warm 14K | `c78d9505774fb7c38b0e7faaf874e020aa1ccec60f7734b89e6409452a9e0dfa` |
+| Cold silver | `9d310f8a2ac688a7786ad83d7ece709c8adacbd0c3714fbe223c2ac3730b0504` |
+| Cold 14K | `8d212c6b66ce3673cedb26f66e39be687b42c859365cde82f2ffe194a7c0294e` |

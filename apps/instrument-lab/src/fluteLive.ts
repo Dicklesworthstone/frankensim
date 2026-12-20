@@ -8,6 +8,8 @@ import worklet from './fluteAudio.worklet.js?worker&url';
 declare const __FLUTE_INSTRUMENT__:{
   device:number[];
   geometry:FluteGeometry;
+  travel:number[][];
+  drives:number[][][];
   positions:{pads:number[];attack:number[];sustain:number[]}[];
 };
 declare const __FLUTE_WASM__:string;

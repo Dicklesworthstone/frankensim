@@ -103,3 +103,73 @@ test('G2/G3. Overlapping steps keep the jet flowing and capture both registers',
   for(let i=0;i<3;i++)p.render(128,false);
   assert.equal(p.next[0],0,'repeated E should re-tongue');
 });
+
+test('G3. Re-tonguing during a key exchange keeps the fingers moving',()=>{
+  const a=voice(), b=voice();
+  for(const p of [a,b]){
+    p.gesture(66,1,.5);
+    for(let i=0;i<50;i++)p.render(128,false);
+    p.gesture(67,1,.5,true);
+    for(let i=0;i<5;i++)p.render(128,false);
+    assert.ok(p.next[13]>0&&p.next[13]<1);
+  }
+  b.gesture(0,1,.5);
+  b.gesture(67,1,.5);
+  for(let i=0;i<24;i++){
+    a.render(48,false);
+    b.render(48,true);
+    assert.deepEqual(a.next.subarray(5),b.next.subarray(5));
+    assert.equal(b.next[13],b.next[16],'right ring clutch');
+    if(i===6)assert.ok(a.next[0]>0&&b.next[0]===0);
+  }
+  assert.equal(b.next[13],1);
+  assert.ok(b.next[0]>0);
+});
+
+test('G2. A short D4 tap after D5 has time to sound after the tongue opens',()=>{
+  const p=voice();
+  p.gesture(74,1,.5);
+  for(let i=0;i<78;i++)p.render(128,false);
+  p.gesture(62,1,.5);
+  p.gesture(0,1,.5);
+  const left=new Float32Array(48*48);
+  for(let i=0;i<192;i++){
+    p.render(48,false);
+    if(i>=144)for(let j=0;j<48;j++)left[(i-144)*48+j]=p.audio[2*j];
+  }
+  assert.ok(Math.abs(frequency(left)-293.66)<10);
+  assert.ok(Math.max(...left)>.008);
+  assert.equal(p.next[0],0);
+});
+
+test('G2. A5 to low D settles at the mouth and receiver in a running phrase',()=>{
+  const p=voice(), air=new Float32Array(90*128), left=air.slice();
+  let prior;
+  for(const key of [69,69,80,76,74,72,74,71,72,76,80,81,62]){
+    if(key===prior)p.gesture(0,1,.5);
+    p.gesture(key,1,.5,true);
+    for(let i=0;i<90;i++){
+      p.render(128,false);
+      air.set(p.inlet,i*128);
+      for(let j=0;j<128;j++)left[i*128+j]=p.audio[2*j];
+    }
+    prior=key;
+  }
+  for(const signal of [air,left]){
+    const hz=frequency(signal.subarray(48*120));
+    assert.ok(Math.abs(hz-293.66)<10,'low D at '+hz+' Hz');
+  }
+  // A prominent fourth-mode whistle used to last for about 80 ms.
+  // Compare its band to the low D in the *same* attack.
+  function power(hz){
+    let re=0,im=0;
+    for(let i=0;i<48*40;i++){
+      const v=left[i+48*40]*Math.sin(Math.PI*i/(48*40))**2;
+      const phase=2*Math.PI*hz*i/48000;
+      re+=v*Math.cos(phase);
+      im+=v*Math.sin(phase);
+    }
+    return re*re+im*im;
+  }
+  for(let hz=1150;hz<=1250;hz+=10)assert.ok(power(hz)<16*power(294));
+});

@@ -7,6 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, intake_pressure, device, metal_card, pads, player,
+                             key_travel, key_drives,
                              register_study, score, sheet_text)
 from flute_room import kernel
 
@@ -202,6 +203,29 @@ class Performance(unittest.TestCase):
         self.assertTrue(all(a[1]<=b[0] for a,b in zip(events,events[1:])))
         self.assertEqual(pads(88)[6:9], [1,0,0])
         self.assertEqual(pads(69), pads(81))
+
+    def test_g1_keywork(self):
+        strokes = key_travel()
+        np.testing.assert_equal(strokes[:,0], 0)
+        np.testing.assert_equal(strokes[:,-1], 1)
+        self.assertTrue((np.diff(strokes,axis=1)>=0).all())
+        def movement(old, new):
+            return strokes[key_drives(pads(old),pads(new))]
+        def duration(x):
+            a,b = np.interp([.3,.7],x,np.arange(len(x)))
+            return 2.5*(b-a)
+        # F sharp to G releases the right ring finger and its clutch.
+        up, down = movement(66,67), movement(67,66)
+        for pair in [up,down]:
+            np.testing.assert_equal(pair[8],pair[11])
+        self.assertAlmostEqual(duration(up[8]),16.7,delta=.05)
+        self.assertAlmostEqual(duration(down[8]),8.3,delta=.05)
+        # Opening D sharp is a press, closing it is a spring return.
+        self.assertAlmostEqual(duration(movement(62,63)[12]),12.1,delta=.05)
+        self.assertAlmostEqual(duration(movement(63,62)[12]),12.9,delta=.05)
+        # Exchange F and F sharp without releasing both fingers first.
+        swap = movement(65,66)
+        self.assertLess(np.argmax(swap[11]>.5), np.argmax(swap[9]>.5))
 
     def test_g3_clock_and_ornaments(self):
         notes=score()
