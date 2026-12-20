@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {writeFileSync} from "node:fs";
 import {preview} from "vite";
+import {silenceSpeakers} from "./silent-speakers.mjs";
 const [outDir,engine,prefix,url]=process.argv.slice(2);
 const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
 const phone=engine==="webkit";
@@ -19,6 +20,8 @@ try{
   page.on("request",req=>downloads.push(req.url()));
   page.on("response",r=>{if(r.status()>=400)console.log(r.status(),new URL(r.url()).pathname);});
   page.on("console",m=>{if(["error","warning"].includes(m.type()))console.log(m.text().slice(0,190));});
+  // WebKit has no --mute-audio: keep the speakers silent before the page or the taps below connect.
+  await page.addInitScript(silenceSpeakers);
   // Record the real post-room left channel. Silence only the test sink.
   // Collect on the audio thread so screenshots cannot interrupt the capture.
   await page.addInitScript(()=>{
