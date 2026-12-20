@@ -13,11 +13,13 @@
 
 #![deny(unsafe_code)]
 
-use fs_la::eigen_complex::lu_complex;
 use fs_matdb::{MaterialStateId, NormalizedMaterialCardPack, NormalizedPack, QueryPoint};
 use fs_material::{
     coating::ResolvedCoating,
-    laminate::{LaminaIntegrals, LaminaLayer, LaminateSection, LayerLaw, ReferenceSurface},
+    laminate::{
+        LaminaLayer, LaminateSection, LayerLaw, ReferenceSurface,
+        free_membrane::{FixedShapeChange, FreeMembrane, decay_times},
+    },
     plane_stress_viscosity::{
         MaterialPlane, PLANE_STRESS_VISCOSITY_PROPERTIES, PlaneStressViscosity,
     },
@@ -26,7 +28,7 @@ use fs_material::{
         ScalarAdmissibility, ScalarPropertyRequirement, resolve_material_state_point,
     },
 };
-use fs_math::{c64::C64, det};
+use fs_math::c64::C64;
 use fs_qty::{
     Density, Dims, DynViscosity, Pressure, QuantitySpec,
     semantic::{FrequencyConvention, QuantityKind, SemanticType, ValueForm},
@@ -271,45 +273,6 @@ fn resolve_film(
     Ok(ResolvedCoating::from_material(source, nu, STRAIN_LIMIT)?)
 }
 
-fn complex_abd(
-    section: &LaminateSection,
-    losses_pa: &[[f64; 9]],
-) -> Result<(Matrix, Matrix, Matrix)> {
-    let (ai, bi, di) = section.integrate_layer_matrices(losses_pa)?;
-    let combine = |real: &[f64; 9], imaginary: [f64; 9]| {
-        core::array::from_fn(|k| C64::new(real[k], imaginary[k]))
-    };
-    Ok((
-        combine(section.a_pa_m(), ai),
-        combine(section.b_pa_m2(), bi),
-        combine(section.d_pa_m3(), di),
-    ))
-}
-
-// Membrane forces are free to equilibrate: epsilon0 = -A^-1 B kappa.
-// This is not the bending law for a membrane-constrained or curved violin.
-fn free_membrane_bending(a: &Matrix, b: &Matrix, d: &Matrix) -> Result<Matrix> {
-    let factor = lu_complex(a, 3)
-        .map_err(|error| invalid(format!("complex membrane factorization failed: {error}")))?;
-    let mut effective = *d;
-    for j in 0..3 {
-        let mut column = core::array::from_fn::<_, 3, _>(|k| b[3 * k + j]);
-        factor.solve(&mut column);
-        for i in 0..3 {
-            for k in 0..3 {
-                effective[3 * i + j] = effective[3 * i + j] - b[3 * i + k] * column[k];
-            }
-        }
-    }
-    if effective
-        .iter()
-        .any(|z| !z.re.is_finite() || !z.im.is_finite())
-    {
-        return Err(invalid("nonrepresentable free-membrane bending response"));
-    }
-    Ok(effective)
-}
-
 fn matrix_record(report: &mut String, label: &str, hz: f64, name: &str, m: &Matrix) -> Result<()> {
     // Row-major engineering coordinates [xx, yy, xy]. Each cell is Re then Im.
     write!(report, "matrix\t{label}\t{hz:.17e}\t{name}")?;
@@ -325,9 +288,9 @@ fn section_records(
     label: &str,
     hz: f64,
     section: &LaminateSection,
-    abd: &(Matrix, Matrix, Matrix),
-    effective: &Matrix,
+    state: &FreeMembrane<'_>,
 ) -> Result<()> {
+    let abd = state.abd();
     writeln!(
         report,
         "inertia\t{label}\t{hz:.17e}\t{:.17e}\t{:.17e}\t{:.17e}",
@@ -339,39 +302,11 @@ fn section_records(
         ("A-Pa-m", &abd.0),
         ("B-Pa-m2", &abd.1),
         ("D-Pa-m3", &abd.2),
-        ("D-free-Pa-m3", effective),
+        ("D-free-Pa-m3", state.bending()),
     ] {
         matrix_record(report, label, hz, name, matrix)?;
     }
     Ok(())
-}
-
-fn form(q: &[f64; 9], left: &[C64; 3], right: &[C64; 3]) -> f64 {
-    let mut sum = C64::ZERO;
-    for i in 0..3 {
-        for j in 0..3 {
-            sum = sum + (left[i].conj() * right[j]).scale(q[3 * i + j]);
-        }
-    }
-    sum.re
-}
-
-// Integral of e(z)^H Q e(z), e(z)=epsilon0+z*kappa. With complex amplitudes
-// this is four times average stored energy for Q', and loss/cycle divided by
-// pi for Q''. The common amplitude normalization cancels in every ratio.
-fn layer_weight(
-    q: &[f64; 9],
-    geometry: &LaminaIntegrals,
-    epsilon: &[C64; 3],
-    curvature: &[C64; 3],
-) -> f64 {
-    let (z0, z1) = (geometry.z_bottom_m, geometry.z_top_m);
-    let m0 = z1 - z0;
-    let m1 = m0 * (z0 + z1) / 2.;
-    let m2 = m0 * (z0 * z0 + z0 * z1 + z1 * z1) / 3.;
-    m0 * form(q, epsilon, epsilon)
-        + 2. * m1 * form(q, epsilon, curvature)
-        + m2 * form(q, curvature, curvature)
 }
 
 fn directional_records(
@@ -379,58 +314,35 @@ fn directional_records(
     label: &str,
     nominal_hz: f64,
     omega: f64,
-    bare: &LaminateSection,
-    bare_effective: &Matrix,
-    section: &LaminateSection,
-    losses_pa: &[[f64; 9]],
-    abd: &(Matrix, Matrix, Matrix),
-    effective: &Matrix,
+    bare: &FreeMembrane<'_>,
+    coated: &FreeMembrane<'_>,
 ) -> Result<()> {
-    let membrane = lu_complex(&abd.0, 3)
-        .map_err(|error| invalid(format!("complex membrane factorization failed: {error}")))?;
     for (direction, index) in [("L", 0), ("R", 1)] {
         let mut curvature = [C64::ZERO; 3];
         curvature[index] = C64::ONE;
-        let mut epsilon = core::array::from_fn::<_, 3, _>(|i| -abd.1[3 * i + index]);
-        membrane.solve(&mut epsilon);
-        let mut stored = [0.; 2];
-        let mut lost = [0.; 2];
-        for (i, geometry) in section.layer_integrals().iter().enumerate() {
-            stored[i] = layer_weight(&geometry.q_bar_pa, geometry, &epsilon, &curvature);
-            lost[i] = layer_weight(&losses_pa[i], geometry, &epsilon, &curvature);
-        }
-        let storage_sum: f64 = stored.iter().sum();
-        let loss_sum: f64 = lost.iter().sum();
-        let stiffness = effective[4 * index];
-        if !(storage_sum > 0. && loss_sum > 0.)
-            || stored
-                .iter()
-                .chain(&lost)
-                .any(|v| !v.is_finite() || *v < 0.)
-            || (storage_sum - stiffness.re).abs() > 1e-10 * stiffness.re
-            || (loss_sum - stiffness.im).abs() > 1e-10 * stiffness.im
-        {
-            return Err(invalid(
-                "layer energy does not reconstruct the condensed passive section",
-            ));
-        }
-        let eta_bare = bare_effective[4 * index].im / bare_effective[4 * index].re;
-        let eta_wood = lost[0] / storage_sum;
-        let eta_film = lost[1] / storage_sum;
-        let eta = eta_wood + eta_film;
-        let mass_ratio = section.i0_kg_m2() / bare.i0_kg_m2();
-        let stiffness_ratio = stiffness.re / bare_effective[4 * index].re;
-        let frequency_ratio = det::sqrt(stiffness_ratio / mass_ratio);
-        let first_order = 0.5 * ((stiffness_ratio - 1.) - (mass_ratio - 1.));
-        let tau_bare = 2. / (omega * eta_bare);
-        let tau_coated = 2. / (omega * eta);
+        let (change, before, after) = coated.compare(bare, curvature)?;
+        let FixedShapeChange {
+            mass_ratio,
+            stiffness_ratio,
+            frequency_ratio,
+            first_order,
+        } = change;
+        let eta_bare = before.resultant.im / before.resultant.re;
+        let eta_wood = after.layers[0].im / after.storage;
+        let film = after.layers.get(1).copied().unwrap_or(C64::ZERO);
+        let eta_film = film.im / after.storage;
+        let eta = after.loss_factor;
+        let (tau_bare, t60_bare) =
+            decay_times(omega, eta_bare).ok_or_else(|| invalid("no finite bare decay time"))?;
+        let (tau_coated, t60_coated) =
+            decay_times(omega, eta).ok_or_else(|| invalid("no finite coated decay time"))?;
         writeln!(
             report,
             "direction\t{label}\t{nominal_hz:.17e}\t{:.17e}\t{direction}\t{mass_ratio:.17e}\t{stiffness_ratio:.17e}\t{frequency_ratio:.17e}\t{first_order:.17e}\t{eta_bare:.17e}\t{eta_wood:.17e}\t{eta_film:.17e}\t{eta:.17e}\t{tau_bare:.17e}\t{tau_coated:.17e}\t{:.17e}\t{:.17e}\t{:.17e}",
             omega / TAU,
-            det::ln(1000.) * tau_bare,
-            det::ln(1000.) * tau_coated,
-            stored[1] / storage_sum
+            t60_bare,
+            t60_coated,
+            film.re / after.storage
         )?;
     }
     Ok(())
@@ -496,16 +408,8 @@ fn main() -> Result<()> {
     let wood = resolve_wood(&wood_pack, wood_h, &mut report)?;
     let reference = ReferenceSurface::Offset(wood_h / 2.);
     let bare = LaminateSection::try_new(vec![wood.layer.clone()], reference)?;
-    let bare_abd = complex_abd(&bare, &[wood.loss_pa])?;
-    let bare_effective = free_membrane_bending(&bare_abd.0, &bare_abd.1, &bare_abd.2)?;
-    section_records(
-        &mut report,
-        "bare-wood",
-        1000.,
-        &bare,
-        &bare_abd,
-        &bare_effective,
-    )?;
+    let bare_state = FreeMembrane::try_new(&bare, &[wood.loss_pa])?;
+    section_records(&mut report, "bare-wood", 1000., &bare, &bare_state)?;
     for label in FILMS {
         let pack = load_pack(directory, label, &mut report)?;
         let film = resolve_film(&pack, nu, label, &mut report)?;
@@ -556,21 +460,9 @@ fn main() -> Result<()> {
                 layers.push(slice.layer);
             }
             let section = LaminateSection::try_new(layers, reference)?;
-            let abd = complex_abd(&section, &losses)?;
-            let effective = free_membrane_bending(&abd.0, &abd.1, &abd.2)?;
-            section_records(&mut report, label, omega / TAU, &section, &abd, &effective)?;
-            directional_records(
-                &mut report,
-                label,
-                nominal_hz,
-                omega,
-                &bare,
-                &bare_effective,
-                &section,
-                &losses,
-                &abd,
-                &effective,
-            )?;
+            let state = FreeMembrane::try_new(&section, &losses)?;
+            section_records(&mut report, label, omega / TAU, &section, &state)?;
+            directional_records(&mut report, label, nominal_hz, omega, &bare_state, &state)?;
         }
     }
     // No successful report is emitted until every source and section is admitted.

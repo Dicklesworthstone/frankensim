@@ -17,6 +17,29 @@
 
 ## New sections (newest first)
 
+## Free membrane resultants of a flat laminate
+
+`laminate::free_membrane::FreeMembrane` reduces a perfectly bonded,
+plane-stress stack at one supplied state. Coated housing panels, sensor
+diaphragms and free coupons use the same three engineering curvature
+coordinates. Each elastic or reduced layer supplies one passive loss
+matrix in its material axes. Resolve frequency-dependent storage and loss
+together before admission. Raw Prony layers are refused on this path.
+
+The section integrates the complex resultants in spatial order. A single
+complex LU factorization of A enforces zero in-plane resultant. Bending
+uses D − B A⁻¹ B. Recovered layer work must reproduce the condensed work
+to 1e-10 relative error, with an additional 64 machine epsilons of storage
+allowed for the imaginary part. Work ratios use the same curvature on
+both sections and translational inertia only. Decay times assume light
+damping. These estimates exclude membrane restraint, curvature of the
+reference surface, radiation and a change of mode shape.
+
+G0 checks indefinite loss and zero loss. G1 checks a rotated coupon against
+its neutral axis and closed-form bending rigidity. G3 shifts the reference
+plane of a skew three-layer stack under complex bending and twist, checking
+zero membrane force, frequency ratio and loss.
+
 ## Rate-free upper bound on molecular relaxation attenuation (`frankensim-irp-v5-instrument-realism-pexfp.371`)
 
 `relaxation::RateFreeRelaxationBound`, `relaxation::rate_free_reservoir_bound`,

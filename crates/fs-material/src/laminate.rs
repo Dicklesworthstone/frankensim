@@ -37,6 +37,8 @@ pub mod thermal;
 pub mod strength;
 /// Full harmonic membrane/bending/shear work in an explicitly fixed source profile.
 pub mod harmonic;
+/// Bending and layer losses of a reduced section free of in-plane resultants.
+pub mod free_membrane;
 
 mod shear;
 pub use shear::recovery::{LaminateShearRecovery, LayerShearResponse};
