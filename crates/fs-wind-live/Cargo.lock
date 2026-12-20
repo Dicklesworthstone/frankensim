@@ -3,6 +3,10 @@
 version = 4
 
 [[package]]
+name = "fs-biomech"
+version = "0.1.0"
+
+[[package]]
 name = "fs-math"
 version = "0.0.1"
 
@@ -10,5 +14,6 @@ version = "0.0.1"
 name = "fs-wind-live"
 version = "0.1.0"
 dependencies = [
+ "fs-biomech",
  "fs-math",
 ]

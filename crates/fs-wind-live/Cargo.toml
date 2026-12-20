@@ -13,6 +13,7 @@ layer = "L3"
 
 [features]
 fine-grid = []
+direct-contact = ["fine-grid"]
 
 [[example]]
 name = "room_audition"
@@ -23,6 +24,7 @@ name = "duduk"
 required-features = ["fine-grid"]
 
 [dependencies]
+fs-biomech = { path = "../fs-biomech" }
 fs-math = { path = "../fs-math" }
 
 [lib]

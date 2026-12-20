@@ -8,7 +8,12 @@
 //! The thumb uses CMC, MCP and IP instead of MCP, PIP and DIP.
 //! This is a constrained mechanism, not three independent torque commands.
 //! See data/instruments/phrases/duduk.md for sources and assumptions.
+#[cfg(feature = "direct-contact")]
+pub mod bare;
+
 use crate::{Refusal, Sample, Voice, SAMPLE_RATE};
+use fs_biomech::airway::Lip;
+use fs_biomech::pulp::FINGERTIP;
 use std::f64::consts::PI;
 
 const STEP: usize = 12;
@@ -21,12 +26,9 @@ pub const OBSERVATIONS: usize = N*11 + 18;
 // Nominal moduli from doi:10.1371/journal.pone.0269722, table 2.
 // Thicknesses estimated here. A densifying foundation over rigid bone,
 // with compression-rate dependent loss. No tensile adhesive force.
-const LAYERS: [(f64,f64);4] = [
-    (0.0002,1e6),(0.00032,140e3),(0.00085,80e3),(0.0051,34e3)
-];
 fn pressure(d:f64, speed:f64)->f64 {
-    let compliance:f64=LAYERS.iter().map(|(h,e)| h/e).sum();
-    let strain=d/LAYERS[3].0;
+    let compliance:f64=FINGERTIP.iter().map(|l|l.thickness_m/l.modulus_pa).sum();
+    let strain=d/FINGERTIP[3].thickness_m;
     d/compliance*(1.+2.*strain*strain)*(1.+3.*speed).max(0.)
 }
 
@@ -291,7 +293,7 @@ impl Rocker{
 enum Touch<'a>{
     Rim,
     Lever(&'a mut Rocker),
-    Rest,
+    Rest(f64),
 }
 
 impl Curl{
@@ -325,12 +327,12 @@ impl Curl{
                 // A small free distance at the closed stop.
                 -0.001+0.0065*intent
             }
-            Touch::Rest=>{
+            Touch::Rest(travel)=>{
                 self.compression=(d+f.surface).max(0.);
                 self.force=92e-6*pressure(self.compression,rate);
                 self.coverage=if self.force>0.{1.}else{0.};
                 lift_force=0.;
-                0.002
+                travel
             }
         };
 
@@ -419,23 +421,6 @@ impl Recruitment{
 // acoustic frequencies. Resolve *slow* lip preload separately. Each lip is
 // pushed against its blade by muscle, with a mobile normal mass and a soft
 // contact. Insertion changes the vibrating length. No pitch feedback.
-#[derive(Default)]
-struct Lip {
-    inward:f64, speed:f64, compression:f64, force:f64,
-}
-
-impl Lip {
-    fn step(&mut self,muscle:f64,blade:f64,mass:f64){
-        // Initial tissue modulus, 16-subject aspiration study (PMID
-        // 25186433). The upper lip uses the lower lip as a proxy.
-        const K:f64=33_700.*(0.018*0.005)/0.006;
-        self.compression=(self.inward-blade).max(0.);
-        self.force=K*self.compression;
-        self.speed+=DT*(muscle-self.force-2.9*self.speed)/mass;
-        self.inward+=DT*self.speed;
-    }
-}
-
 struct Mouth{
     free_gap:f64, bridle:f64,
     upper:Lip, lower:Lip, tonic:f64, roll:f64, roll_rate:f64, gap:f64, mean:f64, tongue:f64,
@@ -464,8 +449,8 @@ impl Mouth{
         // lower lip supplies the remainder, including the vibrato.
         let upper=self.depressors.contract(self.tonic);
         let lower=self.elevators.contract((2.*target-self.tonic).max(0.));
-        self.upper.step(upper,displacement,0.004);
-        self.lower.step(lower,displacement,0.005);
+        self.upper.step(DT,upper,displacement,0.004);
+        self.lower.step(DT,lower,displacement,0.005);
         self.roll_rate+=DT*(24_000.*(roll-self.roll)-262.*self.roll_rate);
         self.roll=(self.roll+DT*self.roll_rate).clamp(0.,1.);
         let force=0.5*(self.lower.force+self.upper.force);
@@ -586,7 +571,7 @@ impl Player{
             }
         }
         for i in 0..N{
-            let touch=if i!=9{Touch::Rim}else if let Some(k)=&mut self.key{Touch::Lever(k)}else{Touch::Rest};
+            let touch=if i!=9{Touch::Rim}else if let Some(k)=&mut self.key{Touch::Lever(k)}else{Touch::Rest(0.002)};
             self.digits[i].step(&self.hand[i],&poses[i],self.target[i],self.load[i]/STEP as f64,touch,contacts[i]);
             self.to[i]=self.digits[i].clearance;
             self.load[i]=0.;

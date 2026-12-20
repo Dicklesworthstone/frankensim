@@ -3,7 +3,7 @@
 use super::*;
 use crate::blade::alloy;
 
-#[cfg(all(target_arch = "wasm32",feature="fine-grid"))]
+#[cfg(all(target_arch = "wasm32",feature="fine-grid",not(feature="direct-contact")))]
 #[path="ghamish.rs"]
 mod ghamish;
 

@@ -103,10 +103,15 @@ pub struct Lip {
 }
 
 impl Lip {
-    pub fn step(&mut self, dt: f64, muscle: f64, surface: f64, mass: f64) {
-        const K: f64 = 33_700. * (0.018 * 0.005) / 0.006;
+    const K: f64 = 33_700. * (0.018 * 0.005) / 0.006;
+
+    fn contact(&mut self, surface: f64) {
         self.compression = (self.inward - surface).max(0.);
-        self.force = K * self.compression;
+        self.force = Self::K * self.compression;
+    }
+
+    pub fn step(&mut self, dt: f64, muscle: f64, surface: f64, mass: f64) {
+        self.contact(surface);
         self.speed += dt * (muscle - self.force - 2.9 * self.speed) / mass;
         self.inward += dt * self.speed;
     }
@@ -140,6 +145,8 @@ pub struct OralSeal {
     pub tongue: Joint,
     pub upper: Lip,
     pub lower: Lip,
+    /// Requested signed upward reaction on the supported rim (N).
+    pub support: f64,
     pub contact: f64,
     pub airway: f64,
     pub corners: f64,
@@ -174,22 +181,51 @@ impl OralSeal {
         self.corners = 2. * self.corner * drop * part * part * (3. - 2. * part);
         self.preload += dt * (0.47 + 0.00016 * blowing - self.preload) / 0.018;
         let force = self.preload - 0.000063 * blowing;
-        self.upper
-            .step(dt, force - 65. * self.upper.inward, 0., 0.002);
+        // Include the attachment spring in the static force balance.
+        // Increase the loaded side without releasing the central seal.
+        let lift = self.support * (1. + 65. / Lip::K);
+        self.upper.step(
+            dt,
+            force + (-lift).max(0.) - 65. * self.upper.inward,
+            0.,
+            0.002,
+        );
         let root = 0.17 * drop;
-        self.lower
-            .step(dt, force + 65. * (root - self.lower.inward), root, 0.0025);
+        self.lower.step(
+            dt,
+            force + lift.max(0.) + 65. * (root - self.lower.inward),
+            root,
+            0.0025,
+        );
+        self.upper.contact(0.);
+        self.lower.contact(root);
+        // During inspiration relax the elevated blade toward the lower
+        // dental arch. The moving floor already accounts for 28% of
+        // incisor travel. The blade itself can follow the other 72%.
         let clearance = self.gap + 0.28 * drop;
-        self.contact = 850. * (self.tongue.x - clearance).max(0.);
-        let goal = self.gap * closure + 0.00055 * ((closure - 0.985) / 0.015).max(0.);
+        let reaction = |x: f64| 850. * (x - clearance).max(0.);
+        let goal = self.gap * closure + 0.00055 * ((closure - 0.985) / 0.015).max(0.)
+            - 0.72 * drop * open * (1. - closure);
         self.tongue.move_to(
             dt,
             goal,
             0.0015,
             540.,
-            -self.contact - 0.000035 * blowing * closure,
+            -reaction(self.tongue.x) - 0.000035 * blowing * closure,
         );
+        // Report the reaction at the same instant as the reported gap.
+        self.contact = reaction(self.tongue.x);
         self.airway = self.width * (clearance - self.tongue.x).max(0.);
+    }
+
+    /// Equivalent area at the mouth-corner discharge coefficient (0.65).
+    /// Inhaled air also has to pass the tongue (0.68). Quadratic pressure
+    /// losses add in series. A closed blade or a closed lip stops the flow.
+    pub fn intake_area(&self, corners: f64) -> f64 {
+        if corners <= 0. || self.airway <= 0. {
+            return 0.;
+        }
+        corners * self.airway / (self.airway.powi(2) + (0.65 / 0.68 * corners).powi(2)).sqrt()
     }
 
     pub fn seal(&self) -> f64 {
@@ -241,10 +277,30 @@ mod tests {
             mouth.step(0.00025, 600., 1.);
         }
         assert!(mouth.contact > 0. && mouth.airway == 0. && mouth.seal() == 1.);
+        assert_eq!(mouth.intake_area(0.0002), 0.);
         for _ in 0..400 {
             mouth.step(0.00025, -900., 0.);
+            assert_eq!(mouth.contact > 0., mouth.airway == 0.);
         }
         assert!(mouth.contact == 0. && mouth.airway > 1.1e-4 && mouth.corners > 2e-4);
+        let area = mouth.intake_area(mouth.corners);
+        let loss = |cd: f64, a: f64| 0.5 * 1.204 * (0.004 / (cd * a)).powi(2);
+        assert!(area > 0. && area < mouth.corners);
+        assert!(
+            (loss(0.65, area) - loss(0.65, mouth.corners) - loss(0.68, mouth.airway)).abs() < 1e-9
+        );
         assert!(mouth.upper.force > 0. && mouth.lower.force > 0.);
+        for load in [-0.22, 0.63] {
+            mouth.support = load;
+            // Allow the depressed jaw to settle as well as the two lips.
+            for _ in 0..1600 {
+                mouth.step(0.00025, 450., 0.);
+            }
+            let actual = mouth.lower.force - mouth.upper.force;
+            assert!(
+                (actual - load).abs() < 1e-8,
+                "{actual} N instead of {load} N"
+            );
+        }
     }
 }

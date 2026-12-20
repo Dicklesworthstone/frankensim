@@ -2,9 +2,11 @@
 //! The normal chart is a set of open branches. No oscillator follows a score.
 #![deny(unsafe_code)]
 mod air;
-#[cfg(target_arch = "wasm32")]
+// The direct-contact binary is a player for a separate acoustic solver.
+// Do not pull the other instrument exports and their static data into it.
+#[cfg(all(target_arch = "wasm32", not(feature = "direct-contact")))]
 mod audition;
-#[cfg(all(target_arch = "wasm32", feature = "fine-grid"))]
+#[cfg(all(target_arch = "wasm32", feature = "fine-grid", not(feature = "direct-contact")))]
 mod axial_packet;
 mod bell;
 mod bending;
@@ -13,7 +15,7 @@ mod blade;
 mod field;
 #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
 mod instance;
-#[cfg(any(all(target_arch = "wasm32", not(feature = "fine-grid")), test))]
+#[cfg(any(all(target_arch = "wasm32", not(feature = "fine-grid")), feature = "direct-contact", test))]
 mod intake;
 mod jet;
 mod mutual;

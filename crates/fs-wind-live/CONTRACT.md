@@ -385,3 +385,42 @@ The reduced player assumes two degrees of freedom per digit, fixed palms
 and estimated tissue and muscle parameters. No claim of anatomical
 validation, matched concert pitch, similarity to a particular performer,
 or playability of the metal specimen follows from a successful run.
+
+## Supported open holes and fixed mouthpiece
+
+`direct-contact` enables `profile::player::bare` on the fine grid. A
+supported two-hand grip takes six drill centres and radii, in metres from
+the window, ordered from the foot. Zero bits request flexion. Each of
+the six vents sees the clearance at twelve sites on its curved rim after
+joint, tendon, web and contact loads. The same mechanism and shared
+`fs-biomech` pulp layers underlie the keyed grip. Opposed thumbs adjust
+their tendon demands for the changing forces, weight and balance. G1
+checks normal force and pitch moment at rest for four grips. The tube is
+constrained. Impulses between equilibria, axial support and wrist torques
+are taken by the constraint. This is not a prediction of slip or fatigue.
+
+In SI, call `Body::command` with signed effort and a tongue target in
+[0,1]. Initial seating runs for 200 ms without exciting the air. Call
+`advance` once per 48 kHz frame, read the six `opening` values, integrate
+the downstream duct, then call `exchange` with its actual windway flux in
+m³/s. The jaw, lip and tongue contacts and grip update at 4 kHz. The duct
+sees interpolated clearances and pressure after the mean tongue loss.
+Inspiration enters at the lip corners and passes the moving tongue.
+The two quadratic losses add in series. The slowly changing chest cancels the
+leading compact mean-flow monopole. The fluctuating neck pressure is
+retarded to the receiver. The model omits oral formants on expiration,
+nasal flow, distributed chest radiation and acoustic traction on the pads.
+
+For WebAssembly, `direct-contact` selects the player-only interface and
+omits the other wind devices. Use `fine-grid` alone for their usual
+exports. The player exports `body_init`, `body_command`, `body_advance`,
+`body_port`, `body_exchange` and `body_pose` from an instance-local heap.
+All exports are safe functions. The unsafe attributes only assign names.
+The host owns cancellation at 128-frame boundaries. It copies 16 rows of
+144 floats per block and checkpoints both WebAssembly heaps. Columns
+0–79 are ten groups of eight digit readings. Columns 80–97 hold oral and
+airflow probes, 98–117 are spread and seat bits, 118–127 are adjacent
+loads, 128–137 are respiratory measurements and controls and 138–143 are
+actual vent openings. G0 checks air balance and tongue closure. G3 opens
+each vent in turn and G5 in the application replays the whole state.
+Results describe an estimated adult, with no subject-specific validation.
