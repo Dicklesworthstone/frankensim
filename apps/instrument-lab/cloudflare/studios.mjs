@@ -53,6 +53,12 @@ async function studio(name,request,env){
       // A page that brings its own share tags keeps them.
       head.onEndTag(end=>{if(!tagged)end.before(shareTags(name,cards[name])+"\n",{html:true});});
     }});
+  if(name==="violin"){
+    // The playable violin ships independently of the recorded Chaconne.
+    rewriter.on("#scene .head h1",{element(title){
+      title.after('<a href="/violin/live/" style="display:inline-block;padding-top:5px;font-size:14px;font-weight:600">Play the violin live ↗</a>',{html:true});
+    }});
+  }
   if(name==="cello"){
     // Its script names the way back to the Explorer only at the old address.
     let first=true;

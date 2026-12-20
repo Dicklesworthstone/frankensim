@@ -1,0 +1,20 @@
+// From apps/instrument-lab, use the release Wasm and coefficients from
+// engine-violin/CONTRACT.md. Keep this site independent of Explorer builds.
+// mkdir -p dist/violin-live-site/violin/live
+// node tools/build-violin-live.mjs dist/violin-live-site/violin/live/index.html violin_live.wasm coefficients.bin
+// wrangler deploy --config cloudflare/violin-live.jsonc
+{
+  "name": "frankensim-violin-live",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dist/violin-live-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/violin/live", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/violin/live/*", "zone_name": "frankensim.org" }
+  ]
+}
