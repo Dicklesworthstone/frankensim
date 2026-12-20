@@ -298,16 +298,25 @@
               <button data-ranks="3">Both</button>
               <button data-ranks="2">Front 8′</button>
             </div>
+            <label id="touchSpeed">Touch
+              <select id="strike" aria-label="Key travel speed">
+                <option value="0.24">Gentle</option>
+                <option value="0.71" selected>Normal</option>
+                <option value="1">Brisk</option>
+              </select>
+            </label>
             <div><button id="liveMidi">MIDI</button><button id="damp" title="Release all keys (Esc)">Release all</button></div>
           </div>
           <div id="manualKeys" role="group" aria-label="Keyboard"></div>
+          <div id="bassKeys" role="group" aria-label="Lower octave"></div>
           <div id="liveGuide">
-            <span>Hold <b>A D G</b> for a chord. Change octave with <b>Z</b> and <b>X</b>, or slide across the keys.</span>
+            <span class="typingGuide"><span id="bassHint">Hold <b>C</b> for bass. </span>Play <b>A D G</b> for a chord. Shift octave with <b>Z X</b>.</span>
+            <span class="fingerGuide">Slide to play a run. Hold several keys together for a chord.</span>
             <span id="midiState"></span>
           </div>
           <details>
             <summary>How live play works</summary>
-            <p>Each key lifts two quills. Try the back 8′ alone, then both together. Listen for the two releases and watch the energy in the strings fall when you lift your fingers. The register buttons affect the next pluck. Return to the score to change the soundboard or lower the front quill.</p>
+            <p>Each key lifts two quills. Try the back 8′ alone, then both together. Listen for the two releases and watch the energy in the strings fall when you lift your fingers. The register buttons affect the next pluck. Touch changes how quickly the quill rises. A pen or MIDI keyboard supplies its own touch. Changing octave leaves held notes ringing until you release them. Return to the score to change the soundboard or lower the front quill.</p>
             <p>The browser computes each pluck and the motion of the strings in WebAssembly. The live model follows 128 soundboard modes in time and approximates higher modes at each string frequency. It simplifies the action and room and omits the cavity and lid. The score uses a more detailed offline simulation. Both use A4 = 440 Hz. MIDI spans C2 to G6.</p>
           </details>
         </section>

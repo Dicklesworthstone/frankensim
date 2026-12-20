@@ -1373,6 +1373,11 @@ function switchManual() {
   if (live) {
     live.exit();
     live = undefined;
+    if (!probes) {
+      // A direct live link has never requested any recorded motion.
+      ready = false;
+      void change();
+    }
     pick(previous);
   } else {
     previous = view;
@@ -2014,11 +2019,20 @@ async function init() {
   catalog = JSON.parse(new TextDecoder().decode(await bytes("catalog.json")));
   wantsGold &&= catalog.some((c) => c.wood === metalName);
   const first = await loadTake(selectedEntry());
-  // Start the three small motion requests before building the geometry.
-  // change() awaits this same promise and reports any failure.
-  void mechanics(first);
+  const startLive = !concert && new URLSearchParams(location.search).get("live") === "1";
+  if (!startLive) void mechanics(first);
   context = new AudioContext({ sampleRate: first.rate, latencyHint: "interactive" });
   connect(first);
+  if (startLive) {
+    // Start compilation and the port-table transfer before the GPU starts up.
+    take = first;
+    codes = new Int16Array(first.nodes.length);
+    document.body.dataset.take = first.id;
+    describe();
+    ready = true;
+    message.textContent = "";
+    switchManual();
+  }
   const rendering = createStage(el<HTMLCanvasElement>("model"), first, el("renderer"), wake)
     .then((s) => {
       stage = s;
@@ -2162,11 +2176,10 @@ async function init() {
     el("return").setAttribute("aria-pressed", String(returning));
   };
   frame();
-  await change();
+  if (!startLive) await change();
   if (!concert && ready) {
     el("liveSwitch").hidden = false;
     el("liveSwitch").onclick = switchManual;
-    if (new URLSearchParams(location.search).get("live") === "1") switchManual();
   }
   await rendering;
 }

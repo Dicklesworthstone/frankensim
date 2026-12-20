@@ -66,7 +66,22 @@ for (const engine of ["chromium", "webkit"]) {
         await page.waitForFunction(
           () => window.energy() < 1e-7 && document.querySelector("#liveEnergy").textContent === "0 µJ",
         );
+        // The lower manual remains depressed while the upper range moves.
+        await page.keyboard.down("c");
+        await page.keyboard.down("d");
+        assert.equal(await notes.textContent(), "C3  E4");
+        await page.keyboard.press("x");
+        await page.keyboard.down("a");
+        assert.equal(await notes.textContent(), "C3  E4  C5");
+        await page.keyboard.up("c");
+        await page.keyboard.up("a");
+        await page.keyboard.up("d");
+        assert.equal(await notes.textContent(), "Ready to play");
         await page.keyboard.press("z");
+        await page.keyboard.press("z");
+        await page.keyboard.press("z");
+        assert.equal(await page.locator("#bassKeys").isVisible(), false);
+        await page.keyboard.press("x");
         await page.click('[data-ranks="2"]');
         const key = (n) => page.locator('#manualKeys [data-key="' + n + '"]');
         await page.keyboard.down("a");
@@ -80,6 +95,9 @@ for (const engine of ["chromium", "webkit"]) {
         assert.equal(await notes.textContent(), "Ready to play");
         await page.setViewportSize({ width: 390, height: 844 });
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390);
+        await page.locator("#strike").selectOption("1");
+        await page.locator('#bassKeys [data-key="36"]').tap();
+        await page.waitForFunction(() => window.energy() > 1e-4);
         await key(52).tap();
         await page.waitForFunction(() => window.energy() > 1e-4);
         await page.keyboard.down("s");
@@ -91,8 +109,11 @@ for (const engine of ["chromium", "webkit"]) {
           files.filter((f) => /\.(flac|wav|mp3|ogg)$/.test(f)),
           [],
         );
+        assert.deepEqual(files.filter((f) => f.endsWith(".gz") && !f.endsWith("-score.json.gz")), []);
         await page.click("#liveSwitch");
-        await page.waitForSelector("#play");
+        await page.waitForSelector("#play:enabled");
+        await page.waitForFunction(() => !document.querySelector("#message").textContent);
+        assert.ok(files.some((f) => f.includes("-keys-")));
         assert.equal(await page.locator("#manual").isVisible(), false);
         await page.click("#liveSwitch");
         await page.keyboard.down("a");

@@ -10,6 +10,7 @@ const BLOCK: usize = 128;
 const WIRES: usize = 112;
 const WIDTH: usize = 13;
 const LOW: usize = 128;
+const STROKE: usize = 1920;
 
 #[derive(Default, Clone, Copy)]
 struct Axis {
@@ -159,11 +160,67 @@ impl Wire {
         self.travel * self.travel * (3. - 2. * self.travel)
     }
 
+    // After escape, modes evolve independently until the next
+    // gesture. Keep one mode in registers across a quantum. Contributions
+    // still reach each sample in vertical, lateral, ascending mode order.
+    fn ring(&mut self, out: &mut [[f64; 2]], pull: &mut [[f64; 2]]) {
+        self.force = 0.;
+        for _ in 0..out.len() {
+            self.travel = (self.travel + self.rise).min(1.);
+        }
+        self.age += out.len();
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        for m in &mut self.modes {
+            // Evolve the two polarizations side by side. Project onto stereo
+            // lanes before accumulation to retain scalar summation order.
+            use core::arch::wasm32::*;
+            let x = &mut m.vertical;
+            let y = &mut m.lateral;
+            let a = f64x2(x.a, y.a);
+            let b = f64x2(x.b, y.b);
+            let decay = f64x2(x.d, y.d);
+            let x0 = f64x2(x.l[0], x.r[0]);
+            let x1 = f64x2(x.l[1], x.r[1]);
+            let y0 = f64x2(y.l[0], y.r[0]);
+            let y1 = f64x2(y.l[1], y.r[1]);
+            let r = f64x2_splat(m.reaction);
+            let mut u = f64x2(x.u, y.u);
+            let mut v = f64x2(x.v, y.v);
+            let pair = |z| [f64x2_extract_lane::<0>(z), f64x2_extract_lane::<1>(z)];
+            for (p, f) in out.iter_mut().zip(pull.iter_mut()) {
+                let q = f64x2_add(f64x2_mul(a, u), f64x2_mul(b, v));
+                v = f64x2_sub(f64x2_mul(decay, v), f64x2_mul(b, u));
+                u = q;
+                let xout = f64x2_add(
+                    f64x2_mul(x0, i64x2_shuffle::<0, 0>(u, u)),
+                    f64x2_mul(x1, i64x2_shuffle::<0, 0>(v, v)),
+                );
+                let yout = f64x2_add(
+                    f64x2_mul(y0, i64x2_shuffle::<1, 1>(u, u)),
+                    f64x2_mul(y1, i64x2_shuffle::<1, 1>(v, v)),
+                );
+                *p = pair(f64x2_add(f64x2_add(f64x2(p[0], p[1]), xout), yout));
+                *f = pair(f64x2_add(f64x2(f[0], f[1]), f64x2_mul(r, u)));
+            }
+            [x.u, y.u] = pair(u);
+            [x.v, y.v] = pair(v);
+        }
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        for m in &mut self.modes {
+            for (p, f) in out.iter_mut().zip(pull.iter_mut()) {
+                m.vertical.step(0., 1., p);
+                m.lateral.step(0., 1., p);
+                f[0] += m.reaction * m.vertical.u;
+                f[1] += m.reaction * m.lateral.u;
+            }
+        }
+    }
+
     #[inline]
     fn step(&mut self, out: &mut [f64; 2]) -> [f64; 2] {
         self.age += 1;
         // Complete the stroke even when a very short tap ends during lift.
-        self.travel = if self.held || self.age < 1920 {
+        self.travel = if self.held || self.age < STROKE {
             (self.travel + self.rise).min(1.)
         } else {
             (self.travel - 1. / 1440.).max(0.)
@@ -188,7 +245,7 @@ impl Wire {
             }
         }
         self.force = force[0];
-        let shut = if !self.held && self.age >= 1920 {
+        let shut = if !self.held && self.age >= STROKE {
             (1. - h / 0.00075).max(0.).powi(2)
         } else {
             0.
@@ -306,6 +363,7 @@ struct Bank {
     wires: Vec<Wire>,
     board: Vec<PlateMode>,
     loads: Vec<[f64; LOW]>,
+    feet: Vec<[[f64; LOW]; 2]>,
     // The JS host fills these buffers once, before prepare.
     geometry: Vec<f64>,
     ports: Vec<f32>,
@@ -319,6 +377,7 @@ impl Bank {
             wires: Vec::with_capacity(WIRES),
             board: Vec::with_capacity(LOW),
             loads: vec![[0.; LOW]; BLOCK],
+            feet: vec![[[0.; LOW]; 2]; WIRES],
             geometry: vec![0.; WIRES * WIDTH],
             ports: vec![0.; LOW * (6 + 2 * WIRES) + WIRES * 80 * 12],
             output: vec![0.; BLOCK * 2 + WIRES * 3],
@@ -335,6 +394,18 @@ impl Bank {
                 w,
                 mic: std::array::from_fn(|j| f64::from(row[j + 2])),
             });
+        }
+        // The file interleaves normal and rolling coefficients as f32.
+        // Deinterleave and widen once, so the audio loop streams both rows.
+        for (foot, rows) in self
+            .feet
+            .iter_mut()
+            .zip(self.ports[LOW * 6..].chunks_exact(2 * LOW))
+        {
+            for (k, pair) in rows.chunks_exact(2).enumerate() {
+                foot[0][k] = f64::from(pair[0]);
+                foot[1][k] = f64::from(pair[1]);
+            }
         }
         let mut data = &self.ports[LOW * (6 + 2 * WIRES)..];
         for row in self.geometry.chunks_exact(WIDTH) {
@@ -364,14 +435,22 @@ impl Bank {
         loads.fill([0.; LOW]);
         for (i, w) in self.wires.iter_mut().enumerate() {
             if w.active {
-                let start = LOW * (6 + 2 * i);
-                let foot = &self.ports[start..start + 2 * LOW];
-                for (pair, load) in pressure[..frames].iter_mut().zip(loads.iter_mut()) {
-                    if w.active {
-                        let [normal, roll] = w.step(pair);
-                        for (f, coeff) in load.iter_mut().zip(foot.chunks_exact(2)) {
-                            *f += normal * f64::from(coeff[0]) + roll * f64::from(coeff[1]);
+                let foot = &self.feet[i];
+                let mut pull = [[0.; 2]; BLOCK];
+                // Even a tap completes its initial 40 ms of travel before damping.
+                if !w.loaded && (w.held || w.age + frames < STROKE) {
+                    w.ring(&mut pressure[..frames], &mut pull[..frames]);
+                } else {
+                    for (p, f) in pressure[..frames].iter_mut().zip(&mut pull) {
+                        if !w.active {
+                            break;
                         }
+                        *f = w.step(p);
+                    }
+                }
+                for ([normal, roll], load) in pull.iter().zip(loads.iter_mut()) {
+                    for (k, f) in load.iter_mut().enumerate() {
+                        *f += normal * foot[0][k] + roll * foot[1][k];
                     }
                 }
                 active += usize::from(w.active);
@@ -509,7 +588,7 @@ mod tests {
             let mut b = Bank::allocate();
             b.wires.push(pluck());
             b.wires.push(pluck());
-            b.ports[LOW * 6] = 1.;
+            b.feet[0][0][0] = 1.;
             b.board.push(PlateMode {
                 motion: Axis::new(2000., 8., 0., &[0.; 6]),
                 w: 2000.,
@@ -518,7 +597,11 @@ mod tests {
             b.key(36, 0.7, 1);
             let mut p = Vec::new();
             while p.len() < 8192 {
-                let n = size.min(8192 - p.len());
+                if p.len() == 1321 {
+                    b.key(36, 0., 1);
+                }
+                let end = if p.len() < 1321 { 1321 } else { 8192 };
+                let n = size.min(end - p.len());
                 b.render(n);
                 p.extend_from_slice(&b.output[..n]);
             }

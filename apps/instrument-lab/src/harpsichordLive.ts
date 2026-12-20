@@ -9,6 +9,8 @@ const get = <T extends HTMLElement = HTMLElement>(id: string) => document.getEle
 const button = (id: string) => get<HTMLButtonElement>(id);
 const codes = "A W S E D F T G Y H U J K O L P ;".split(" ");
 const letters = codes.map((c) => (c === ";" ? "Semicolon" : "Key" + c));
+const lower = ["KeyC", "KeyV", "KeyB", "KeyN", "KeyM", "Comma", "Period"];
+const naturals = [0, 2, 4, 5, 7, 9, 11];
 const offsets: Record<string, [number, number]> = {
   "spruce-sitka": [0, 95980],
   "cedar-western-red": [95980, 95980],
@@ -38,10 +40,14 @@ let resources: ReturnType<typeof load> | undefined;
 export function manual(context: AudioContext, take: Take, paint: () => void) {
   const panel = get("manual"),
     keys = get("manualKeys"),
+    bass = get("bassKeys"),
+    strike = get<HTMLSelectElement>("strike"),
     status = get("liveStatus");
   const field = new Uint8Array(224);
   let sounding = false;
   const holders = new Map<string, number>();
+  const visibleKeys = new Map<number, HTMLButtonElement>();
+  const bassStart = () => Math.max(2, octave - 1) * 12 + 12;
   const abort = new AbortController(),
     options = { signal: abort.signal };
   let node: AudioWorkletNode | undefined;
@@ -63,8 +69,10 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   }
   function highlight() {
     const notes = new Set(holders.values());
-    for (const k of keys.querySelectorAll<HTMLButtonElement>("button"))
-      k.setAttribute("aria-pressed", String(notes.has(Number(k.dataset.key))));
+    for (const [key, b] of visibleKeys) {
+      const pressed = String(notes.has(key));
+      if (b.getAttribute("aria-pressed") !== pressed) b.setAttribute("aria-pressed", pressed);
+    }
     get("liveNotes").textContent =
       [...notes]
         .sort((a, b) => a - b)
@@ -77,7 +85,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     if (node) send(0);
     highlight();
   }
-  function hold(id: string, key?: number, velocity = 0.71) {
+  function hold(id: string, key?: number, velocity = Number(strike.value)) {
     const old = holders.get(id);
     if (old === key) return;
     holders.delete(id);
@@ -91,27 +99,23 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     highlight();
   }
   function layout(delta: number) {
-    stopAll();
+    // Physical key-up belongs to the original note, even across an octave change.
+    // Pointer capture lives on the row, so replacing its buttons is safe.
+    visibleKeys.clear();
     octave = Math.max(2, Math.min(6, octave + delta));
     button("octDown").disabled = octave === 2;
     button("octUp").disabled = octave === 6;
     const start = (octave + 1) * 12;
     get("octave").textContent = "C" + octave;
     keys.replaceChildren();
-    let whites = 0;
-    for (let i = 0; i < 20 && start + i <= 91; i++) {
-      const key = start + i,
-        name = note(key),
-        b = document.createElement("button");
-      const sharp = [1, 3, 6, 8, 10].includes(i % 12);
+    bass.replaceChildren();
+    function addKey(row: HTMLElement, key: number, code: string) {
+      const b = document.createElement("button");
       b.dataset.key = String(key);
-      b.className = sharp ? "sharp" : "natural";
-      b.style.setProperty("--pos", String(whites));
-      if (!sharp) whites++;
-      b.setAttribute("aria-label", name);
+      b.setAttribute("aria-label", note(key));
       const hint = document.createElement("kbd");
-      hint.textContent = codes[i] ?? "";
-      b.append(name, hint);
+      hint.textContent = code;
+      b.append(note(key), hint);
       // Keyboard activation by a screen reader has no corresponding pointer.
       b.onclick = (e) => {
         if (e.detail !== 0) return;
@@ -121,50 +125,72 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
           if (!abort.signal.aborted) hold(id);
         }, 380);
       };
-      keys.append(b);
+      row.append(b);
+      visibleKeys.set(key, b);
+      return b;
+    }
+    // At the bottom stop the main row already plays the lowest C.
+    bass.hidden = get("bassHint").hidden = octave === 2;
+    if (!bass.hidden)
+      naturals.forEach((semitones, i) => addKey(bass, bassStart() + semitones, "CVBNM,."[i]!));
+    let whites = 0;
+    for (let i = 0; i < 20 && start + i <= 91; i++) {
+      const key = start + i,
+        b = addKey(keys, key, codes[i] ?? "");
+      const sharp = [1, 3, 6, 8, 10].includes(i % 12);
+      b.className = sharp ? "sharp" : "natural";
+      b.style.setProperty("--pos", String(whites));
+      if (!sharp) whites++;
     }
     keys.style.setProperty("--count", String(whites));
     highlight();
   }
 
   const pointer = (e: PointerEvent) => {
-    const key = document.elementFromPoint(e.clientX, e.clientY)?.closest<HTMLElement>("#manualKeys button");
+    const key = document
+      .elementFromPoint(e.clientX, e.clientY)
+      ?.closest<HTMLElement>("#manual button[data-key]");
     hold(
       "p" + e.pointerId,
       key ? Number(key.dataset.key) : undefined,
-      e.pointerType === "pen" && e.pressure ? e.pressure : 0.71,
+      e.pointerType === "pen" && e.pressure ? e.pressure : undefined,
     );
   };
-  keys.addEventListener(
-    "pointerdown",
-    (e) => {
-      if (e.button !== 0) return;
-      e.preventDefault();
-      keys.setPointerCapture(e.pointerId);
-      pointer(e);
-    },
-    options,
-  );
-  keys.addEventListener(
-    "pointermove",
-    (e) => {
-      if (keys.hasPointerCapture(e.pointerId)) pointer(e);
-    },
-    options,
-  );
   const release = (e: PointerEvent) => hold("p" + e.pointerId);
-  keys.addEventListener("pointerup", release, options);
-  keys.addEventListener("pointercancel", release, options);
-  keys.addEventListener("lostpointercapture", release, options);
-  keys.addEventListener("contextmenu", (e) => e.preventDefault(), options);
+  for (const row of [keys, bass]) {
+    row.addEventListener(
+      "pointerdown",
+      (e) => {
+        if (e.button !== 0) return;
+        e.preventDefault();
+        row.setPointerCapture(e.pointerId);
+        pointer(e);
+      },
+      options,
+    );
+    row.addEventListener(
+      "pointermove",
+      (e) => {
+        if (row.hasPointerCapture(e.pointerId)) pointer(e);
+      },
+      options,
+    );
+    row.addEventListener("pointerup", release, options);
+    row.addEventListener("pointercancel", release, options);
+    row.addEventListener("lostpointercapture", release, options);
+    row.addEventListener("contextmenu", (e) => e.preventDefault(), options);
+  }
   window.addEventListener(
     "keydown",
     (e) => {
       if (e.altKey || e.metaKey || e.ctrlKey || e.isComposing || get<HTMLDialogElement>("notes").open) return;
       const i = letters.indexOf(e.code);
+      const low = lower.indexOf(e.code);
       if (e.code === "Escape") stopAll();
       else if (e.code === "KeyZ" || e.code === "KeyX") {
         if (!e.repeat) layout(e.code === "KeyZ" ? -1 : 1);
+      } else if (low >= 0 && !bass.hidden) {
+        if (!e.repeat) hold(e.code, bassStart() + naturals[low]!);
       } else if (i >= 0) {
         if (!e.repeat) hold(e.code, (octave + 1) * 12 + i);
       } else return;
@@ -302,6 +328,8 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       node?.port.postMessage(null);
       node?.disconnect();
       keys.replaceChildren();
+      bass.replaceChildren();
+      visibleKeys.clear();
       panel.hidden = true;
     },
   };
