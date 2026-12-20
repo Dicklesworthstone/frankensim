@@ -17,9 +17,13 @@ Grip and Rest gap remain live. Press a key to take over, or press Escape
 to release. The browser sends gestures to the voice at audio-frame
 boundaries, including changes inside a 128-frame block. The original
 concert and its material comparisons keep their own player and recordings.
-The live edition feathers the opening leap and repeated notes, articulates
-the turn and lifts the fingers after the final decay. The displayed key
-is the intended concert note. A leaking seal can change what you hear.
+The live edition feathers the opening leap and repeated notes. It takes
+a breath between the two Gs, then carries D into E with a light touch of
+the tongue. Listen for the rise into the turn on high A and the smaller
+second swell across the tied G. The pressure gestures in `liveBreath`
+are performance choices informed by listening to Kevin Granero. They
+drive the blowing pressure and the jaw together. The displayed key is
+the intended concert note. A leaking seal can change what you hear.
 
 In **Reed**, hold A4 and vary **Rest gap**. This offsets the player's
 existing fitted lip gesture by up to 30 µm in either direction. The

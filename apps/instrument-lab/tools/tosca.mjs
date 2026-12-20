@@ -98,10 +98,10 @@ const gestures = read("descriptions/clarinet/performances/mozart-blowing.tsv")
     });
   }).flat();
 
-function pressure(ms) {
-  const j = breath.findIndex(([t]) => t >= ms);
+function pressure(ms,air) {
+  const j = air.findIndex(([t]) => t >= ms);
   if (j <= 0) return 0;
-  const [a,p] = breath[j-1], [b,q] = breath[j];
+  const [a,p] = air[j-1], [b,q] = air[j];
   const u = (ms-a)/(b-a);
   const arc=p+(q-p)*u*u*(3-2*u);
   // On sustained notes let the breath pulse with the jaw (4 Pa per
@@ -208,7 +208,7 @@ function posture(notes,ms,p){
   }
   return rest;
 }
-function opening(ms,notes) {
+function opening(ms,notes,p) {
   const j=Math.max(1,give.findIndex(([t])=>t>=ms));
   const [a,x]=give[j-1],[b,y]=give[j];
   const arc=x+(y-x)*(.5-.5*Math.cos(Math.PI*(ms-a)/(b-a)));
@@ -216,7 +216,7 @@ function opening(ms,notes) {
   // From no pressure to a supported phrase the jaw yields only while
   // blowing. Resist biting through a crescendo. The lip yields part
   // of the static closure above mezzo forte (12.4 MPa/m reference).
-  const p=pressure(ms), engaged=Math.min(1,p/1500);
+  const engaged=Math.min(1,p/1500);
   const relief=Math.max(0,p-2500)/12.4;
   // The longer posture already carries part of the yielding movement.
   // Keep a quarter of the excursion about one 25 µm step, with
@@ -253,7 +253,16 @@ const touches=new Map([
   [55575,[32,11]], [56090,[29,9]], [60000,[32,11]],
   [63940,[33,15]], [64940,[31,13]], [65655,[28,12]], [69905,[32,12]],
 ]);
-export function controls(notes, release) {
+export function controls(notes, release, phrases=[]) {
+  // Substitute whole breath gestures before sampling, so the lip yields
+  // to the same pressure the reed sees. Keep the concert reading intact.
+  const air=breath.slice();
+  for(const [first,last,...knots] of phrases){
+    const i=air.findIndex(([t])=>t===first), j=air.findIndex(([t])=>t===last);
+    if(i<0 || j<i)throw Error(`Missing breath gesture ${first}–${last} ms`);
+    air.splice(i,j-i+1,...knots);
+  }
+  if(air.some(([t],i)=>i && t<=air[i-1][0]))throw Error("Overlapping breath gestures");
   const events = [];
   for(const note of notes){
     const span=midGesture(note);
@@ -314,8 +323,8 @@ export function controls(notes, release) {
     index = e.index ?? index;
     tongue = e.tongue ?? tongue;
     const ms = Math.floor(e.at/period)*25;
-    const p=pressure(ms), q=pressure(ms+25);
-    return { at:e.at, index, close:e.at>=68744*48 && e.at<68755*48 ? 0b10010100 : 0, tongue, tract, p, q, a:opening(ms,notes), b:opening(ms+25,notes) };
+    const p=pressure(ms,air), q=pressure(ms+25,air);
+    return { at:e.at, index, close:e.at>=68744*48 && e.at<68755*48 ? 0b10010100 : 0, tongue, tract, p, q, a:opening(ms,notes,p), b:opening(ms+25,notes,q) };
   });
 }
 

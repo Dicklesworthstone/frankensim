@@ -10,6 +10,29 @@ import { score, controls, support, seats, warm, ambient, frames, rate, interval,
 const root=fileURLToPath(new URL("../",import.meta.url));
 const read=(folder,file)=>readFileSync(resolve(folder,file));
 
+// An alternate reading for the live player, rehearsed by ear against
+// Kevin Granero's phrasing. Each line replaces a span of concert knots
+// (first and last ms) with the player's chosen [ms, Pa] gestures.
+const liveBreath=[
+  // Soften the first leap, then keep blowing through the turn.
+  [3380,4230,[3380,2130],[3730,2380],[4080,2940],[4230,2310]],
+  [5510,7340,[5510,1790],[5800,2020],[6240,2430],[6380,2140],[6580,2350],[6840,2650],[6910,2430],[7220,2690],[7340,2160]],
+  // Carry D into E, then lean into the ornament at the end of high A.
+  [19420,19810,[19420,1930],[19690,1860],[19810,2200]],
+  [21960,23250,[21960,2600],[22210,2750],[22630,3040],[23070,3620],[23250,2840]],
+  // Answer the opening with a later accent on each C sharp and the repeated B.
+  [31980,32500,[31980,1990],[32190,2150],[32420,2700],[32525,2250]],
+  [35850,38100,[35850,2150],[36600,2540],[37430,2950],[38100,1730]],
+  [38900,40940,[38900,2110],[39600,2440],[40600,2100],[41100,2670]],
+  // Grow from D to G. Sustain the tie with a smaller second swell.
+  [41450,42430,[41450,2620],[41800,2050],[42310,2620],[42480,2460]],
+  [42800,45990,[42800,3020],[43560,3590],[43900,3140],[44800,2700],[45680,3070],[45880,3160],[45990,2300]],
+  // Lean through the final pickups, then let the reed fall quiet on its own.
+  [56710,57760,[56710,1940],[57340,2220],[57700,2520],[57870,2100]],
+  [74200,75060,[74200,1840],[74400,1690],[74830,2160],[75060,1900]],
+  [77400,79000,[77400,1830],[78000,1700],[78500,1570],[78900,1440],[79350,0]],
+];
+
 // Carry air through the reprise of B, the quiet E and the final D.
 // Feather their repeated notes. The original gestures strike a newly
 // seated reed hard enough to split those long lines in the live player.
@@ -17,8 +40,9 @@ const read=(folder,file)=>readFileSync(resolve(folder,file));
 export function liveScore(release){
   const brushes=[3320,4250,32010,32580,40720,55575,56090,69905];
   const portato=[25465,33425,35435,35960];
-  const line=score.map(n=>portato.includes(n.frame/48)?{...n,attack:"portato"}:n);
-  const events=controls(line,release);
+  // Use a light brush into E, without the heavier accents on the later turn.
+  const line=score.map(n=>n.frame===19810*48 || portato.includes(n.frame/48)?{...n,attack:"portato"}:n);
+  const events=controls(line,release,liveBreath);
   const lastAir=events.findLast(e=>e.p>0||e.q>0).at;
   for(const e of events){
     if(e.at>lastAir+rate/4)e.index=9; // let the last note decay before lifting

@@ -2,10 +2,29 @@ import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {instrument,probes} from "../src/clarinet/toscaLive.worklet.js";
-import {warm, seats, support, score, width, rate, frames} from "../tools/tosca.mjs";
+import {warm, seats, support, score, width, rate, frames, controls} from "../tools/tosca.mjs";
 import {liveScore} from "../tools/tosca-build.mjs";
 import {Group,Vector3} from "three";
 import {grasp,tissue} from "../src/clarinet/toscaHand.ts";
+
+test("G3 · the live player carries D into E without changing the concert reading",()=>{
+  const concert=controls(score,240),live=liveScore(240);
+  const at=(line,ms)=>line.findLast(e=>e.at<=ms*48);
+  // Leave time to breathe between the two Gs, but use a short tongue
+  // contact on the way into E. Keep pressure behind the stroke.
+  assert.equal(at(live,17500).p,0);
+  assert.ok(at(concert,19650).tongue>0);
+  assert.equal(at(live,19650).tongue,0);
+  assert.ok(at(live,19802).tongue>0);
+  assert.equal(at(live,19810).tongue,0);
+  assert.ok(live.filter(e=>e.at>=19420*48&&e.at<=19810*48).every(e=>e.p>0&&e.q>0));
+  // The lip yields with the later crescendo into A. Both settings
+  // are at the minimum opening during the earlier high tongue posture.
+  assert.ok(at(live,23050).p>at(live,22600).p);
+  assert.ok(at(live,23050).a>at(concert,23050).a);
+  assert.equal(at(live,23050).b,at(live,23075).a);
+  assert.deepEqual(controls(score,240),concert);
+});
 
 for(const fine of [false,true])test("G3 · bends preserve knuckles, bone lengths and joined skin · "+(fine?"desktop":"touch"),()=>{
   const group=new Group(),skin=tissue(group,fine),player=new Float32Array(267);
