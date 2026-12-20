@@ -12,9 +12,32 @@ from modal_response import ReceiverPlan, record_loads
 from orthotropic_panel import Collar, Sheet, reduce_panel
 from panel_cavity import disk_quadrature
 from room_boundary import compression_paths, pressure_trains, receiver_images
+from section_variation import vary_thickness
 
 
 class PanelCavity(unittest.TestCase):
+    def test_g1_tapered_cover(self):
+        # A right triangular access cover, vertices (0,0), (2,0), (0,1).
+        # One admissible translation v=y in the grain direction. Mean
+        # square displacement is 1/6, axial strain is one everywhere.
+        card = dict(density=600., young_modulus_1=12e9, young_modulus_2=1e9,
+                    poisson_ratio_12=.3, shear_modulus_12=.8e9,
+                    plane_stress_viscosity_11=9e4, plane_stress_viscosity_22=1e4,
+                    plane_stress_viscosity_66=5e3, plane_stress_viscosity_12=2e3,
+                    plane_stress_viscosity_16=0., plane_stress_viscosity_26=0.,
+                    constant_loss_reference_omega=1200.)
+        edges = np.array([[[2., 0.], [0., 1.]]])
+        q = np.zeros((1, 3, 3, 1))
+        q[0, 2, 1, 0] = 1.
+        basis = np.array([[4000., 36., 1.]])
+        for dv in (.0003, 0., -.0003):
+            mass = 1+600*dv/6
+            stiffness = 4000**2+12e9*dv/(1-.3**2/12)
+            omega = np.sqrt(stiffness/mass)
+            loss = (4000*36+9e4*1200*dv)/(mass*omega)
+            row, = vary_thickness(basis, edges, q, np.array([dv]), lambda k, _: card[k])
+            np.testing.assert_allclose(row, [omega, loss, 1/np.sqrt(mass)], rtol=1e-13)
+
     def test_g1_conveyor_cable_and_fibre_tow(self):
         # A symmetric cable carries a block at the midpoint. Choose kL/2
         # = pi/4, where the slope at the block equals k times its travel.

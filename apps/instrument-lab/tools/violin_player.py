@@ -87,6 +87,9 @@ for first, last, arcs in [
     SLURS.update(dict.fromkeys(range(first, last+1), arcs))
 
 
+THEME_ECHO = {1: 2, 2: 3, 5: 2, 6: 3, 126: 3, 249: 2, 250: 3}
+
+
 def events():
     """Expand both arpeggio signs, preserving moving voices over tied notes."""
     for bar, notes in score():
@@ -139,11 +142,13 @@ def events():
                 for i, u in enumerate((0, 1.5, 3, 4.5)):
                     yield bar, t+u, 1.5, [keys[0]+(2 if i % 2 == 0 else 0)], i == 0, 0
                 continue
-            # Use the fourth finger to sing the echo of the open A/E.
+            # Matched takes the echo one string below the open A/E.
             # Keep the closing D on the G string through the fermata.
             plane = 0 if bar == 257 or (bar, t) == (256, 60) else None
-            if keys in ([69], [76]) and t == 60 and bar in (1, 2, 5, 6, 126, 249, 250):
-                plane = OPEN.index(keys[0])-1
+            if bar in THEME_ECHO and t == 60:
+                if keys != [OPEN[THEME_ECHO[bar]]]:
+                    raise ValueError(f"unexpected echo in bar {bar}")
+                plane = THEME_ECHO[bar]-1
             yield bar, t, n, keys, not any(a < t < b for a, b in SLURS.get(bar, ())), plane
 
 
@@ -175,7 +180,7 @@ def ease(t):
 # Keep both visits to the opening and both mode changes independent. Only
 # score time enters here. No recording is needed to rehearse or play.
 CONCERT_PULSE = (
-    (1, 24, 0), (1, 60, 1.96), (2, 0, 3.18), (2, 24, 4.93), (2, 60, 7.10),
+    (1, 24, 0), (1, 60, 2.455), (2, 0, 3.18), (2, 24, 4.93), (2, 60, 7.10),
     (3, 0, 7.80), (3, 24, 9.55), (3, 60, 11.70), (4, 0, 12.59),
     (4, 48, 15.26), (5, 0, 16.64), (5, 24, 18.21), (5, 60, 20.41),
     (6, 0, 21.06), (6, 24, 22.76), (6, 60, 25.00), (7, 0, 25.70),
@@ -183,7 +188,11 @@ CONCERT_PULSE = (
     (13, 0, 52), (17, 0, 69.8), (21, 0, 87.5), (25, 0, 104.5),
     (29, 0, 117.6), (33, 0, 131), (37, 0, 145.1), (41, 0, 157.5),
     (45, 0, 170.4), (49, 0, 183.2), (53, 0, 197.4), (57, 0, 210.45),
-    (61, 0, 221.7), (65, 0, 233), (69, 0, 243.3), (73, 0, 253.3),
+    (61, 0, 221.7), (65, 0, 233.08), (65, 6, 233.52),
+    (65, 24, 234.15), (65, 54, 235.23), (66, 0, 235.83), (66, 54, 237.75),
+    (67, 0, 238.35), (67, 54, 240.20), (68, 0, 240.81), (68, 48, 242.40),
+    (69, 0, 243.3), (69, 48, 245.10), (70, 0, 245.92), (70, 48, 247.53),
+    (71, 0, 248.34), (71, 48, 250.03), (72, 0, 250.87), (73, 0, 253.3),
     (77, 0, 265.6), (81, 0, 281.6), (85, 0, 297.1), (89, 0, 309.85),
     (93, 0, 322.5), (97, 0, 334.65), (101, 0, 345.7), (105, 0, 357.25),
     (109, 0, 369.4), (113, 0, 382.45), (117, 0, 396.55), (120, 0, 408),
@@ -191,7 +200,17 @@ CONCERT_PULSE = (
     (121, 0, 411.75), (121, 12, 413.24), (121, 66, 415.51),
     (122, 0, 416.10), (122, 12, 417.13), (122, 66, 419.35),
     (123, 0, 419.92), (123, 12, 420.73), (124, 0, 423.50),
-    (125, 0, 428), (129, 0, 445.25), (132, 0, 459.3),
+    # Give the first two semiquavers their full weight, then move
+    # through the turn to the restatement. Space each bass separately.
+    (125, 0, 428.15), (125, 6, 428.62), (125, 12, 429.05), (125, 24, 429.43),
+    (125, 30, 429.75), (125, 48, 430.28), (125, 66, 430.97),
+    (126, 0, 431.34), (126, 24, 433.10), (126, 60, 435.47),
+    (127, 0, 436.19), (127, 24, 438.02), (127, 60, 439.95),
+    (128, 0, 440.68), (128, 24, 442.02), (128, 48, 443.21),
+    (129, 0, 444.5), (129, 24, 445.98), (129, 48, 447.51), (129, 60, 448.38),
+    (130, 0, 448.89), (130, 24, 450.08), (130, 48, 451.73), (130, 60, 452.48),
+    (131, 0, 453.07), (131, 24, 454.16), (131, 48, 455.78), (131, 60, 456.52),
+    (132, 0, 457.28), (132, 12, 458.34), (132, 24, 459.24), (132, 60, 463.74),
     (133, 0, 464.8), (133, 24, 468.32), (134, 0, 471.16),
     (137, 0, 483.6), (141, 0, 498.95), (145, 0, 513.4), (149, 0, 528.7),
     (153, 0, 542.45), (157, 0, 554.85), (161, 0, 566.85), (165, 0, 579.35),
@@ -211,7 +230,9 @@ CONCERT_PULSE = (
     (208, 0, 738.7), (209, 0, 743.18), (209, 24, 747.33), (210, 0, 750.6),
     (213, 0, 764), (217, 0, 780.8), (221, 0, 794.6), (225, 0, 808.05),
     (229, 0, 821.85), (233, 0, 835.45), (237, 0, 848.55), (241, 0, 860.85),
-    (245, 0, 871.2), (248, 0, 879.45), (249, 0, 882.76), (249, 24, 884.46),
+    (245, 0, 871.2), (248, 0, 879.78), (248, 6, 879.96), (248, 12, 880.23),
+    (248, 24, 880.62), (248, 42, 881.26), (248, 48, 881.51),
+    (248, 60, 882.06), (249, 0, 882.78), (249, 12, 883.91), (249, 24, 884.46),
     (249, 60, 886.16), (250, 0, 887.0), (250, 24, 888.55), (250, 60, 890.60),
     (251, 0, 891.24), (251, 24, 893.10), (252, 0, 896.32), (253, 0, 900.35),
     (254, 0, 904.65), (255, 0, 911.15), (255, 48, 915.36),
@@ -311,7 +332,9 @@ def sweep(b, t, n, concert):
         # The return after the rest strikes almost as a unit. Allow
         # more time on the bass at the first statement and the fifth.
         if b in (1, 5, 249) and t == 24:
-            return {1: 207, 5: 163, 249: 96}[b]
+            return {1: 263, 5: 163, 249: 96}[b]
+        if (b, t) == (132, 24):
+            return 480
         if 185 <= b <= 200:
             return min(130 if t == 24 else 95, n//4)
         return min(285 if t == 24 else 202, n//4)
@@ -340,6 +363,19 @@ CONCERT_DRAW = np.array([
 ])
 
 
+# Concert choices. Take the echoes on the open strings in the theme
+# and roll onto the open fifth. In the variations use a stopped fifth
+# on the second beat. Fingerings belong to the score, independent of tempo.
+STOPPED_FIFTH = {(10, 24), (14, 24), (191, 24)}
+# Hair off the strings before the C sharp and B flat basses, in ms.
+LIFT_BEFORE_BASS = {2: 360, 3: 250, 6: 350, 7: 250, 250: 390}
+# Rebound on separate strokes only. The short runs in 67 and the
+# phrases across the bar lines into 70 and 71 stay under one bow.
+REBOUND = {
+    65: (0, 24, 30, 36, 42, 48), 66: (0, 24, 30, 36, 42, 48), 67: (0, 24, 48),
+    69: (0, 18, 24, 30, 36, 42), 70: (18, 24, 30, 36, 42), 71: (18, 24, 30, 36, 42),
+}
+
 # Lowest string of each group in the chorale. In 179 play B on D,
 # then E-D on A, and A-G on D under the sustained C on A. For the
 # answering chords in 181–182 come back from A/E to D/A. The middle
@@ -362,6 +398,7 @@ CHORALE = {
 # Stationary voice by (bar, tick) and written pitch. Keep its full
 # score length through the neighbouring attacks, even across a turn.
 SUSTAIN = {
+    (132, 24): 64,
     (178, 0): 74, (178, 24): 76, (179, 0): 71, (179, 24): 72, (180, 0): 67,
     (181, 0): 74, (181, 24): 74, (182, 0): 74, (182, 24): 73, (184, 24): 64,
     (188, 24): 74, (192, 24): 74, (193, 0): 74, (196, 24): 76, (199, 0): 83,
@@ -387,15 +424,22 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
             break
         tick = 72*(b-1)+t-24
         a, z = clock[int(2*tick)], clock[int(2*(tick+n))]
-        i, stops = (fingering(keys, previous) if plane is None
-                    else (plane, [keys[0]-OPEN[plane]]))
+        if concert and t == 60 and b in THEME_ECHO:
+            plane = THEME_ECHO[b]
         if concert and t in CHORALE.get(b, {}):
-            i = CHORALE[b][t]
+            plane = CHORALE[b][t]
+        if plane is None:
+            i, stops = fingering(keys, previous)
+        else:
+            i = plane
             stops = [key-OPEN[i+j] for j, key in enumerate(keys)]
         # Take a fresh bow on the high G. Saving hair for the entire
         # three-second run starves the first few notes of the ascent.
         if concert and (b, t) == (248, 42):
             change = True
+        # Carry the inner E through the resolution of C sharp to D.
+        if concert and (b, t) == (132, 60):
+            change = False
         previous = i
         if change or not strokes or strokes[-1][1] != a:
             v = np.interp(b+t/72, bar, speed)
@@ -419,7 +463,9 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
         # the chord. The open A in the first bar has F underneath it.
         # A four-note chord rocks across three adjacent pairs.
         roll = sweep(b, t, z-a, concert)
-        if concert and keys == [61, 67, 69, 76] and z-a > 1000:
+        if concert and (b, t) in STOPPED_FIFTH:
+            if keys != [61, 67, 69, 76] or z-a <= roll+42:
+                raise ValueError(f"unplayable fifth in bar {b}")
             # Release the low pair and shift the D finger from G to A.
             # Stop the upper fifth with a single finger across D and A.
             # The gap on D is for the shift. The bow keeps travelling.
@@ -444,17 +490,25 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
     draws = []
     lifts = np.ones_like(velocity)
     # Let the player change direction during a long written note without
-    # adding another finger attack. The first change is on the A in the
-    # closing run, the second under the sustained A and E before the Ds.
+    # adding another finger attack. Turn under each long cadential pair
+    # and on the A in the closing run.
     spans = []
     for a, z, v, voices, b, t in strokes:
-        if concert and (b, t) in ((255, 0), (256, 24)):
+        if concert and (b, t) in ((132, 24), (255, 0), (256, 24)):
             turn = clock[2*72*(b-1)] if b == 255 else a+2750
             for start, end in ((a, turn), (turn, z)):
                 n = end-start
                 u = np.arange(n)
                 shape = ease(u/32)*ease((n-u)/42)
-                shape *= 1.26-.67*u/n if start == a else 1+.57*np.cos(u/n*2*np.pi)
+                if b == 132:
+                    # Spare the middle of the outward draw. On the
+                    # return let the sound bloom before D arrives.
+                    if start == a:
+                        shape *= 1.65-.97*ease((u-450)/780)
+                    else:
+                        shape *= .71+.86*ease(u/(n*.61))-.91*ease((u-.55*n)/(.32*n))
+                else:
+                    shape *= 1.26-.67*u/n if start == a else 1+.57*np.cos(u/n*2*np.pi)
                 if b == 256 and end == z:
                     lifts[start:end] = ease((n-u-145)/60)
                     shape *= lifts[start:end]
@@ -474,7 +528,13 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
             rise = min(n*.17, 23 if voices >= 3 else 36)
             fall = min(.19*n, 620 if b == 257 else 28 if n < 500 else 54)
             shape = ease(u/rise)*ease((n-u)/fall)
-            if 169 <= b <= 175 or (b == 176 and t < 30):
+            if t in REBOUND.get(b, ()):
+                # Spring off the separate low notes, carrying each
+                # scale on one bow. Keep the full stroke on the leap.
+                contact = .60 if t else .73
+                lifts[a:z] = ease((contact-w)/.13)
+                shape = ease(u/23)*ease((contact*n-u)/34)
+            elif 169 <= b <= 175 or (b == 176 and t < 30):
                 # Rebound on the four repeated bass strokes. Stay on
                 # the string longer as the answering pairs broaden.
                 contact = .82 if b == 176 else (.55 if 6 <= t <= 24 else .68) + .13*(b-169)/6
@@ -500,9 +560,22 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                 if b <= 96:
                     shape *= .89 if t % 12 == 0 else 1.09
             elif voices >= 3:
-                shape *= (1.03-.46*w+.44*ease((w-.46)/.45)
-                          +1.22*np.exp(-((u-.36*rock)/(.32*rock))**2)
-                          +1.14*np.exp(-((u-rock*(1.22 if voices == 3 else 1.70))/(.29*rock))**2))
+                # One sweep through the planes. Keep the arm moving
+                # as the wrist turns, then save hair for the release.
+                landing = rock*(voices-1)/2
+                shape *= .9+.32*ease(w)+1.55*ease((2.6*landing-u)/(1.6*landing))
+                if t == 0 and b in LIFT_BEFORE_BASS:
+                    # Let both upper notes ring as the arm comes off.
+                    # Neither the bow nor the strings restart at the bass.
+                    lifts[a:z] = ease((n-LIFT_BEFORE_BASS[b]-u)/70)
+                    shape *= lifts[a:z]
+            elif b == 248 and t in (6, 42):
+                # Gather speed towards the high G and take a new bow
+                # at the summit. Save enough hair for the long low D.
+                if t == 6:
+                    shape *= .87+.66*ease((w-.31)/.55)
+                else:
+                    shape *= .80+1.32*ease((.42-w)/.33)+.54*ease((w-.64)/.30)
             elif echo:
                 lifts[a:z] = ease((.87-w)/.12)
                 shape *= (.56+1.35*ease(w/.68))*lifts[a:z]

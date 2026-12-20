@@ -116,12 +116,44 @@ class Chaconne(unittest.TestCase):
         self.assertTrue(np.all(c[turn-90:turn, 0, 0] < .7))
         self.assertLess(c[turn-140, 0, 2]*c[turn+90, 0, 2], 0)
         a, z, _, _ = notes[3]
+        self.assertEqual((a, z), (2455, 3180))
         self.assertFalse(np.any(c[z-70:z, :, 3]))
-        a, z, _, _ = notes[10]
-        self.assertEqual([r[2:] for r in notes[10:12]], [(1, 7), (2, 7)])
-        self.assertFalse(np.any(c[a-40:a, :, 3]))
-        self.assertTrue(np.all(c[a+30:z-60, 1:3, 3] > 0))
-        self.assertTrue(np.all(np.ptp(c[a:z, 1:3, 0], axis=0) > .01))
+        # Open fifth in the theme. The two strings meet the hair in
+        # succession. The wrist can rock F below A without moving A.
+        for bar in (1, 5, 249):
+            phrase = [r for r in notes if bars[bar-1] <= r[0] < bars[bar]]
+            self.assertEqual([r[2:] for r in phrase[-3:]], [(1, 3), (2, 0), (2, 0)])
+            a, z, _, _ = phrase[-2]
+            self.assertGreater(np.ptp(c[a:z, 1, 0]), .01)
+            self.assertTrue(np.all(c[a:phrase[-1][1], 2, 0] == 1))
+            self.assertLess(c[z-40, 2, 2]*c[z+40, 2, 2], 0)
+        for bar in (2, 6, 126, 250):
+            chord = [r for r in notes if bars[bar-1] <= r[0] < bars[bar]]
+            # B flat and E ring into the lift before C sharp. The
+            # restatement in 126 goes straight to the new bass.
+            bass = chord[4][0]
+            self.assertTrue(c[bass-500, 2:, 3].all())
+            if bar == 126:
+                self.assertTrue(c[bass-60, 2:, 3].all())
+            else:
+                self.assertFalse(c[bass-300:bass, :, 3].any())
+            self.assertTrue(c[bass+40, :2, 3].all())
+            self.assertEqual([r[2:] for r in chord[-3:]], [(2, 0), (3, 0), (3, 0)])
+            self.assertLess(chord[-3][0], chord[-2][0])
+            a, z, _, _ = chord[-2]
+            self.assertGreater(z-a, 1000)
+            self.assertTrue(np.all(c[a+30:z-60, 2:, 3] > 0))
+            self.assertTrue(np.all(c[a:z, 2:, 0] == 1))
+        # In the variations, leave time to stop both notes on D/A.
+        for bar in (10, 14, 191):
+            fifth = [r for r in notes if bars[bar-1] <= r[0] < bars[bar]
+                     and r[2] in (1, 2) and r[3] == 7]
+            self.assertEqual([r[2:] for r in fifth], [(1, 7), (2, 7)])
+            a, z, _, _ = fifth[0]
+            self.assertEqual(fifth[1][:2], (a, z))
+            self.assertFalse(c[a-40:a, :, 3].any())
+            self.assertTrue(np.all(c[a+30:z-60, 1:3, 3] > 0))
+            self.assertTrue(np.all(np.ptp(c[a:z, 1:3, 0], axis=0) > .01))
         # A slur continues through a short clearance onto the open D.
         for bar in (89, 248):
             t = next(a for a, _, k, stop in notes
@@ -140,6 +172,17 @@ class Chaconne(unittest.TestCase):
         def at(bar, tick):
             return clock[2*(72*(bar-1)+tick-24)]
 
+        # Leave the strings after the octave and separate bass notes.
+        # Keep moving through the adjacent slur and across the bar line.
+        for bar, tick in ((65, 0), (65, 30), (69, 42), (71, 18)):
+            a, z = at(bar, tick), at(bar, tick+6)
+            self.assertGreater(c[a+50, :, 3].sum(), 0)
+            self.assertFalse(c[z-35:z, :, 2:].any())
+        for bar, tick in ((67, 36), (70, 0), (71, 0)):
+            a = at(bar, tick)
+            self.assertGreater(c[a-35, 0, 2]*c[a+35, 0, 2], 0)
+            self.assertGreater(c[a-35, :, 3].sum(), 0)
+
         # The bass takes appreciably more time than the same written
         # length at the head of the next two sweeps.
         bass = [at(b, 12)-at(b, 0) for b in (121, 122, 123)]
@@ -153,7 +196,7 @@ class Chaconne(unittest.TestCase):
                 self.assertGreater(c[a+40, 0, 3], 0)
                 self.assertFalse(c[z-60:z, :, 3].any())
                 self.assertFalse(c[z-60:z, :, 2].any())
-        for b, t, end, pitch in [(178, 0, 24, 74), (178, 24, 60, 76),
+        for b, t, end, pitch in [(132, 24, 72, 64), (178, 0, 24, 74), (178, 24, 60, 76),
                                   (179, 0, 24, 71), (179, 24, 60, 72),
                                   (180, 0, 24, 67), (181, 0, 24, 74), (181, 24, 60, 74),
                                   (182, 0, 24, 74), (182, 24, 60, 73), (184, 24, 72, 64),
@@ -169,6 +212,11 @@ class Chaconne(unittest.TestCase):
         for i in range(4):
             on_string = [(a, z) for a, z, k, _ in notes if k == i]
             self.assertTrue(all(z <= a for (_, z), (a, _) in zip(on_string, on_string[1:])))
+        # Change bow under C sharp, keep it going as C sharp resolves.
+        a, z = at(132, 24), at(132, 60)
+        self.assertLess(c[a+100, 0, 2]*c[z-100, 0, 2], 0)
+        self.assertGreater(c[z-50, 0, 2]*c[z+50, 0, 2], 0)
+        self.assertTrue(c[z-50:z+50, 1:3, 3].all())
         for b in (133, 209):
             a = at(b, 24)
             self.assertFalse(c[a-500:a, :, 3].any())
@@ -180,6 +228,9 @@ class Chaconne(unittest.TestCase):
         self.assertEqual(len(turns), 1)
         peak = at(248, 42)
         self.assertLess(c[peak-30, 0, 2]*c[peak+30, 0, 2], 0)
+        self.assertGreater(abs(c[peak-100, 0, 2]), abs(c[at(248, 6)+100, 0, 2]))
+        self.assertGreater(abs(c[peak+100, 0, 2]), abs(c[at(248, 66), 0, 2]))
+        self.assertGreater(abs(c[at(249, 12)-100, 0, 2]), abs(c[at(248, 66), 0, 2]))
         # The bow turns during the last pair but the fingers stay
         # down. It then lifts clear before the first of the two Ds.
         a, z = at(256, 24), at(256, 60)

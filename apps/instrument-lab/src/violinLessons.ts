@@ -3,7 +3,7 @@ import {barEnd,type Cycle,type Field,type Meta,names,noteName,open,palette} from
 const byId=(id:string)=>document.getElementById(id)!;
 const context=(id:string)=>(byId(id) as HTMLCanvasElement).getContext("2d")!;
 export const lessons:[number,string,string,number][]=[
-  [1,"A chord in motion","Watch the bow start on G and D, then roll onto D and A. The middle string holds F while two different strings take turns carrying the outer voices. Listen for the second A on the D string. On gold, both As need a finger.",1],
+  [1,"A chord in motion","Watch F hold on D as the bow rolls from G to A. Concert takes the second A on the open string. Try Matched to hear the fourth finger take that A on D. On gold, both As need a finger.",1],
   [20,"How much weight can G take?","In Concert, listen to the long E and G near the end of the bar. Pin the E string. It plays the upper G. Then pin A, which plays the lower E. The player eases the load on the thinner wire to keep the notes in tune together.",1],
   [29,"Eight notes, one draw","The second beat begins a long slur. Follow the changing stops while the bow keeps moving in the same direction. The finger shortens the speaking length to raise the pitch.",5],
   [73,"A trill under one bow","At the end of the bar, a fingertip alternates the main note with its upper neighbour. Pin G to see the short transitions without losing sight of the lower string.",5],

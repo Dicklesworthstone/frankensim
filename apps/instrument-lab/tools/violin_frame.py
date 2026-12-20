@@ -66,7 +66,9 @@ class Fittings:
         area = abs(np.linalg.det(edges))/2
         depth = bridge_depth(self.source, points[:, :, 1].mean(axis=1), area, nominal)
         dv = area*(depth-nominal)
-        get = properties("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
+        # The signed volume change redistributes the maple of the
+        # original shell basis. The neck has a separate material card.
+        get = properties("violin-maple-sycamore-sonderegger2013-shell")
         return vary_thickness(wet, edges, (dry @ wet[:, 3:].T)[tri], dv, get)
 
     def collect(self, name, nodes, normals, modes):
