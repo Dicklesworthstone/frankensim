@@ -3,12 +3,27 @@ use super::{
     rosin::{Law, Rosin},
 };
 
+#[derive(Clone, Copy)]
+struct Tap {
+    i: usize,
+    x: f64,
+}
+impl Tap {
+    fn new(delay: f64) -> Self {
+        let i = delay as usize;
+        let x = delay - i as f64;
+        Self { i, x }
+    }
+}
+
 #[derive(Clone)]
 struct Line([f64; 512]);
 impl Line {
     fn read(&self, head: usize, delay: f64) -> f64 {
-        let i = delay as usize;
-        let x = delay - i as f64;
+        self.read_tap(head, Tap::new(delay))
+    }
+
+    fn read_tap(&self, head: usize, Tap { i, x }: Tap) -> f64 {
         let at = |j| self.0[(head + 513 - i - j) & 511];
         // Continuous 4-point Lagrange delay. No current-time feedthrough.
         if i < 2 {
@@ -30,6 +45,9 @@ pub struct StringState {
     period: f64,
     beta: f64,
     twist_period: f64,
+    near_tap: Tap,
+    twist_near_tap: Tap,
+    afterlength_tap: Tap,
     torsion: f64,
     twist_loss: f64,
     pub rosin: Rosin,
@@ -59,13 +77,18 @@ impl StringState {
     pub fn new(row: &[f64]) -> Self {
         let length = row[0];
         let beta = row[6] / length;
+        let period = 2. * length * RATE * (row[2] / row[1]).sqrt();
+        let twist_period = RATE / row[7];
         let q = row[9];
         let mut string = Self {
             z: (row[1] * row[2]).sqrt(),
             length,
-            period: 2. * length * RATE * (row[2] / row[1]).sqrt(),
+            period,
             beta,
-            twist_period: RATE / row[7],
+            twist_period,
+            near_tap: Tap::new(beta * period * 0.5),
+            twist_near_tap: Tap::new(beta * twist_period),
+            afterlength_tap: Tap::new(0.055 / length * period),
             torsion: 0.5 / row[8],
             twist_loss: std::f64::consts::PI / q,
             lines: std::array::from_fn(|_| Line([0.; 512])),
@@ -146,6 +169,10 @@ impl StringState {
         self.position = (self.position + dt * self.speed).clamp(0.055, 0.595);
         self.contact = self.station + 0.010 * (self.position - 0.325);
         self.beta = self.contact / self.length;
+        // Both directions share the bridge delay until the next hand update.
+        // The stop still moves every sample, so its taps stay in advance().
+        self.near_tap = Tap::new(self.beta * self.period * 0.5);
+        self.twist_near_tap = Tap::new(self.beta * self.twist_period);
         self.twist_return = (-self.twist_loss * self.beta).exp();
         let age = self.age - self.transition;
         let depth = vibrato
@@ -178,14 +205,14 @@ impl StringState {
 
     pub fn incident(&self, head: usize) -> (f64, f64) {
         (
-            self.lines[0].read(head, self.beta * self.period * 0.5),
-            -0.998 * self.lines[3].read(head, 0.055 / self.length * self.period),
+            self.lines[0].read_tap(head, self.near_tap),
+            -0.998 * self.lines[3].read_tap(head, self.afterlength_tap),
         )
     }
 
     pub fn advance(&mut self, head: usize, law: &Law, bridge: f64, incident: (f64, f64)) {
         self.ratio += self.sweep;
-        let near = self.lines[1].read(head, self.beta * self.period * 0.5);
+        let near = self.lines[1].read_tap(head, self.near_tap);
         let delay = (self.ratio - self.beta) * self.period;
         let line = &self.lines[2];
         let middle = line.read(head, delay);
@@ -194,8 +221,7 @@ impl StringState {
         let finger = if self.destination == 1. { 0.997 } else { 0.989 };
         let far = -(finger - self.damping)
             * (0.74 * middle + 0.13 * (line.read(head, delay - 1.) + line.read(head, delay + 1.)));
-        let twist_near =
-            -self.twist_return * self.lines[4].read(head, self.beta * self.twist_period);
+        let twist_near = -self.twist_return * self.lines[4].read_tap(head, self.twist_near_tap);
         let twist_far = -self.torsion_loss
             * self.lines[5].read(head, (self.ratio - self.beta) * self.twist_period);
         let mobility = 0.5 / self.z;
