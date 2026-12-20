@@ -1,8 +1,6 @@
 //! Host-only admission of a GPU plan: no CUDA feature, driver or device needed.
 
-#[path = "../src/plan.rs"]
-#[allow(dead_code)]
-mod plan;
+use fs_surface_accelerator::{Batch, plan};
 
 use fs_vkplate::{
     BENDING_ROOT_ROWS_PER_NODE, Body, Edge, GasState, Instrument, Nonlinear, PlateSpec, kit,
@@ -13,6 +11,15 @@ fn drum(gas: GasState) -> Instrument {
     let mut spec = kit::kick();
     spec.grid *= 8.0;
     kit::drum_with_gas(&spec, &[], gas).unwrap().instrument
+}
+
+#[test]
+fn a_sliding_pair_cannot_lose_its_contact_law_during_export() {
+    let mut pair = kit::hihat_scaled(0.002, 0.0, &[], 7.0).unwrap().instrument;
+    assert!(pair.frictions.iter().any(|f| f.mu > 0.0));
+    assert!(matches!(Batch::prepare(&mut [&mut pair], 1, 64, true),
+        Err(e) if e.contains("Coulomb")));
+    assert_eq!(pair.step_index, 0);
 }
 
 #[test]

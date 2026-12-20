@@ -4833,14 +4833,14 @@ impl Instrument {
         Ok(())
     }
 
-    /// Everything one time step reads, as plain data: for a stepper outside this crate, the CUDA renderer
-    /// in apps/instrument-lab/render-gpu. A head's film law, its radiation load and a load still coming
-    /// on are not in it, so such a stepper must refuse them (render-gpu's plan does). Exporting changes nothing the steps compute, and
+    /// Plain-data operator image for consumers such as fs-surface-accelerator.
+    /// A film law, its radiation load and a load still coming on are not in it.
+    /// An external stepper must refuse them. Exporting changes nothing the steps compute, and
     /// `step` stays the reference that stepper is checked against. It prepares the microphones' taps as the
     /// first step would, so place microphones and bodies before exporting (a later move would no longer
     /// re-prepare them). A microphone's closed-body observer (pexfp.378) is not in it either, so
-    /// render-gpu's plan refuses a microphone that has one. Nor is a `RadDipole`: the kit attaches one only to
-    /// heads carrying a radiation load, which that plan refuses. Mutual radiation
+    /// the accelerator refuses a microphone that has one. A `RadDipole` and
+    /// the acoustic modes beyond the uniform pressure also require refusal. Mutual radiation
     /// also requires refusal: its presence marker survives export, not its operator.
     /// Interacting normal contacts, nonzero friction and retained Mindlin
     /// contacts are also refused: the
@@ -4850,22 +4850,39 @@ impl Instrument {
     /// (`Body::attach_shell_radiation`), which shares its form, are refused too, and so is a
     /// pillow's branches (`Body::attach_pillow`).
     pub fn image(&mut self) -> InstrumentImage {
-        assert!(self.contact_failure.is_none(), "cannot export an instrument after a refused contact step");
-        assert!(self.mics.iter().all(|m| m.pressure_fraction == 1.0),
-            "the exported stepper does not implement particle-velocity microphone paths; use Instrument::step");
-        assert!(!contact_response::requires_coupled_contacts(&self.bodies, &self.contacts),
-            "the exported stepper does not implement simultaneous interacting normal contacts; use Instrument::try_step");
-        assert!(self.frictions.iter().all(|f| f.mu == 0.0),
-            "the exported stepper does not implement simultaneous compliant normal contact and centered Coulomb friction; use Instrument::try_step");
-        assert!(self.mindlin_contacts.is_empty(),
-            "the exported stepper does not implement retained Mindlin contact memory; use Instrument::try_step");
-        assert!(self.bodies.iter().all(|b| b.shape_damping.is_none()),
-            "the exported stepper does not implement measured shape damping or shell radiation; use Instrument::step");
-        assert!(self.bodies.iter().all(|b| b.pillow.is_none()),
-            "the exported stepper does not implement a pillow's branches; use Instrument::step");
-        assert!(self.cavities.iter().filter_map(|c| c.port.as_ref()).all(|q|
-            !q.has_baffled_radiation() && q.flow_loss_coefficient() == 0.0),
-            "the exported stepper does not implement nonlinear or memory vent pressure laws; use Instrument::step");
+        self.try_image().expect("cannot export stepper image")
+    }
+
+    /// Export a prepared, physically admitted assembly, returning unsupported
+    /// operators as a refusal before any observer preparation. As for
+    /// [`Self::image`], validate the receiving stepper's additional limitations.
+    pub fn try_image(&mut self) -> Result<InstrumentImage, &'static str> {
+        if self.contact_failure.is_some() {
+            return Err("cannot export an instrument after a refused contact step");
+        }
+        if self.mics.iter().any(|m| m.pressure_fraction != 1.0) {
+            return Err("the exported stepper does not implement particle-velocity microphone paths; use Instrument::step");
+        }
+        if contact_response::requires_coupled_contacts(&self.bodies, &self.contacts) {
+            return Err("the exported stepper does not implement simultaneous interacting normal contacts; use Instrument::try_step");
+        }
+        if self.frictions.iter().any(|f| f.mu != 0.0) {
+            return Err("the exported stepper does not implement simultaneous compliant normal contact and centered Coulomb friction; use Instrument::try_step");
+        }
+        if !self.mindlin_contacts.is_empty() {
+            return Err("the exported stepper does not implement retained Mindlin contact memory; use Instrument::try_step");
+        }
+        if self.bodies.iter().any(|b| b.shape_damping.is_some()) {
+            return Err("the exported stepper does not implement measured shape damping or shell radiation; use Instrument::step");
+        }
+        if self.bodies.iter().any(|b| b.pillow.is_some()) {
+            return Err("the exported stepper does not implement a pillow's branches; use Instrument::step");
+        }
+        if self.cavities.iter().filter_map(|c| c.port.as_ref()).any(|q|
+            q.has_baffled_radiation() || q.flow_loss_coefficient() != 0.0)
+        {
+            return Err("the exported stepper does not implement nonlinear or memory vent pressure laws; use Instrument::step");
+        }
         if !self.prepared {
             self.prepare();
         }
@@ -4876,7 +4893,7 @@ impl Instrument {
             .iter()
             .map(|m| MicImage { taps: m.taps.clone(), ptaps: m.ptaps.clone(), ring_len: m.ring.len(), unbaffled: m.unbaffled, hp: m.hp })
             .collect();
-        InstrumentImage {
+        Ok(InstrumentImage {
             rate: self.rate,
             gas: self.gas,
             materials: self.materials.clone(),
@@ -4891,14 +4908,14 @@ impl Instrument {
             strikes: self.strikes.clone(),
             drives: self.drives.clone(),
             mics,
-        }
+        })
     }
 }
 
 // --------------------------------------------------------------------- export
 /// A sparse matrix as compressed rows: row `i` holds `val[ptr[i]..ptr[i + 1]]` at columns
 /// `col[ptr[i]..ptr[i + 1]]`, summed in that order.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct CsrImage {
     pub ptr: Vec<usize>,
     pub col: Vec<usize>,

@@ -803,19 +803,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fs-render-gpu"
-version = "0.0.1"
-dependencies = [
- "cudarc",
- "fs-blake3",
- "fs-evidence",
- "fs-matdb",
- "fs-qty",
- "fs-vkplate",
- "metal",
-]
-
-[[package]]
 name = "fs-rep-frep"
 version = "0.0.1"
 dependencies = [
@@ -907,6 +894,19 @@ name = "fs-substrate"
 version = "0.0.1"
 dependencies = [
  "fs-obs",
+]
+
+[[package]]
+name = "fs-surface-accelerator"
+version = "0.0.1"
+dependencies = [
+ "cudarc",
+ "fs-blake3",
+ "fs-evidence",
+ "fs-matdb",
+ "fs-qty",
+ "fs-vkplate",
+ "metal",
 ]
 
 [[package]]

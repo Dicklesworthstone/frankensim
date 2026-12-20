@@ -1,30 +1,39 @@
-# render-gpu: the drum kit on an NVIDIA GPU, or on the CPU
+# Grid acceleration and reference pressure sampling
 
-`render-gpu` renders fs-vkplate kit pieces (kick, snare, toms, hi-hat, crash, ride). When a CUDA driver and an NVIDIA GPU are present, it steps the simulation on the GPU. Otherwise it runs the ordinary CPU solver, `fs_vkplate::kit::render`.
+`fs-surface-accelerator` accepts an assembled `fs_vkplate::Instrument`.
+Use `pressure_history` for CPU pressure traces in Pa. To export one or more
+unstepped assemblies, call `Batch::prepare` with their mutable references,
+host worker budget, nodes per work item and contact ordering choice.
+The prepared batch owns one grid plan and its independent initial states.
+`metal::run` steps a batch on Apple silicon. `cuda::run` steps a selected
+range on one NVIDIA device. Their callbacks receive pressures in step,
+state, receiver order. The library tests include a driven calibration piston.
 
-The GPU path is an optional accelerator, not a second solver:
+The `render-gpu` command supplies the kit descriptions. It still accepts
+kick, snare, toms, hi-hat, crash and ride. Automatic selection falls back to
+the CPU if device preparation refuses a physical operator. Explicit devices
+and `--check` report refusal. A calculation that has started on a device
+never silently retries on the CPU.
 
-- It steps the instrument that fs-vkplate exports (`Instrument::image`).
-- It is checked against the CPU step (`--check`).
-- The CPU step stays the reference.
+The CPU step is the reference for `--check`.
 
 Gradient damping uses the native solver's centered edge-square dissipation in
 the shell SAV recovery budget. The reversible staggered-energy correction of
 the backward damping force is excluded from that credit. CUDA execution of
 this update still requires a fresh `--check` on an NVIDIA host.
 
-Normal-contact damping reads current node positions rather than a cached intermediate
-compression. Sliding friction solves the same anisotropic Coulomb disk problem as the
-CPU, so its force opposes final slip. These changes require a fresh CPU/GPU comparison;
-the historical measurements below do not qualify the corrected equations or their timbre.
+Nonzero sliding friction, coupled normal contacts and retained Mindlin
+memory require the CPU's joint solve. In particular, the current sliding
+hi-hat cannot be reproduced by these kernels. The historical timings
+and comparisons below predate this restriction.
 
-The tool is its own cargo workspace. Nothing in the main workspace builds it or links its GPU bindings (the engine-kit pattern).
+The tool is its own Cargo workspace. The main workspace does not link its GPU bindings.
 
 ## Build and run
 
 ```sh
-cargo build --release              # no CUDA toolkit needed to build; on macOS this is the CPU path only
-render-gpu PIECE HITS.csv OUT.wav SECONDS [--backend auto|cpu|cuda] [--airy f64|f32] [--device N|all] [--preset-heads]
+cargo build --release              # Metal on macOS, dynamic CUDA loading elsewhere
+render-gpu PIECE HITS.csv OUT.wav SECONDS [--backend auto|cpu|cuda|metal] [--airy f64|f32] [--device N|all] [--preset-heads]
 render-gpu PIECE HITS.csv OUT.wav SECONDS --chunks N [--preroll S]   # N overlapping chunks at once
 render-gpu --batch PIECE SECONDS OUT_PREFIX HITS1.csv HITS2.csv ...  # one simulation per list, in lockstep
 render-gpu --check PIECE SECONDS [--airy f64|f32]                    # CPU vs GPU from the same strokes
@@ -40,14 +49,13 @@ The sourced heads carry a head-radiation load, and the film loss curve's heads a
 film law on their bending operator, that this GPU path does not model (the plan
 refuses either), so render those natively with fs-vkplate's examples. `--preset-heads`
 renders the fitted heads on purpose, and the notes name them as fitted. The
-snare with its wires on refuses even then: its wires' load comes on from rest and
-this kernel holds a load constant, so it isn't ported. The cymbals and the hi-hat
-are unchanged.
+snare with its wires on needs the CPU because the load comes on from rest
+and the device kernels hold a load constant.
 
 **Options.**
 
 - `--device all` splits a batch, or a chunked render, over every GPU (one host thread each).
-- `--exact-friction-order` solves frictions in the CPU's list order instead of a coloured sweep. It is slower; `--check` always uses it.
+- `--exact-friction-order` requests the CPU ordering of exported rows. Nonzero friction requires the CPU independently of this option.
 - `--grid-scale S` multiplies the hi-hat/crash/ride mesh spacing (default `1`, resource-bounded to `0.5..=8`). Values below one refine the same physical model for convergence studies; the library still chooses and checks the integration clock and can refuse a mesh within that range. Material, contact, support and microphone parameters stay fixed. This applies to CPU, CUDA, batches, chunks and `--check`. Drum-head pieces refuse a non-default scale. A coarser grid is not evidence of equivalent sound quality.
 
 For an isolated time-refinement diagnostic, run `cargo run --release --example shell_energy_probe` from this workspace. It compares a lossless curved annulus at four time resolutions, with both initial velocity and a force pulse from rest. It reports energy drift and mass-weighted displacement error against the finest clock for linear and von Karman mechanics. This separates initialization and integration effects; it is not an instrument sound-quality test.
@@ -59,11 +67,14 @@ For an isolated time-refinement diagnostic, run `cargo run --release --example s
 - The compiled kernel is cached in `~/.cache/fs-render-gpu/`.
 - A compile takes about 5 s on an idle host. On a heavily loaded build host it can take 15 minutes. In that case, run `--precompile` elsewhere (only NVRTC is needed, no GPU) and copy the cache directory over.
 
-**Without a GPU,** `--chunks` and `--batch` run one CPU thread per simulation. On macOS (no CUDA) that is the fast path for a long piece: the Strandbar hi-hat (17.4 s, 32 chunks) took 793 s on an M5 Ultra's 36 cores, on a busy host, against 2551 s rendered continuously on one core.
+Without a GPU, `--chunks` and `--batch` run simulations in bounded CPU groups.
 
 ## How it works
 
-`fs_vkplate::Instrument::image()` exports every operator, coefficient and piece of state one time step reads. It changes nothing; a test checks that the output is bit-identical with and without an export.
+`fs_vkplate::Instrument::try_image()` prepares receiver taps without
+advancing physical time. The batch checks each assembly before using the
+export, including operators absent from the image. A test checks that
+exporting preserves the subsequent trajectory bit for bit.
 
 `plan.rs` flattens that export:
 
@@ -108,7 +119,7 @@ That is five barriers per step for a drum and six for a cymbal. A large contact 
 
 A hi-hat adds a stick contact per stroke, so chunks are padded to the same stroke count with strokes after the end. To the CPU model, such a stroke is no different from a later real one.
 
-## Measured (RTX 4090 on trj; CPU per step from one M4 core)
+## Historical measurements (RTX 4090 on trj and one M4 CPU core)
 
 ### Agreement with the CPU
 

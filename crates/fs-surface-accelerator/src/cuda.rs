@@ -5,7 +5,7 @@
 //! NVIDIA driver. The kernel is compiled at start-up for the GPU that is present, straight to its machine
 //! code (CUBIN), so a runtime compiler newer than the driver is fine.
 
-use crate::plan::{Plan, SimState, TPB};
+use crate::plan::{SimState, TPB};
 use cudarc::driver::{CudaContext, CudaSlice, CudaStream, DevicePtr, DeviceRepr, LaunchConfig, PushKernelArg, sys};
 use cudarc::nvrtc::{Ptx, result, sys as nsys};
 use std::sync::Arc;
@@ -231,11 +231,12 @@ pub struct Run {
     pub bending_loss_j: Vec<f64>,
 }
 
-/// Step every simulation of the batch `total` times; `on_block(first_step, samples)` receives the
-/// microphone samples of each launch, laid out [step][sim][mic].
+/// Step the selected range of batch states on one CUDA device. Each callback
+/// receives the first step index and pressures in Pa, ordered by step,
+/// selected state, then receiver.
 pub fn run(
-    plan: &Plan,
-    sims: &[SimState],
+    batch: &crate::Batch,
+    selection: std::ops::Range<usize>,
     total: usize,
     airy_f32: bool,
     state_f32: bool,
@@ -243,6 +244,12 @@ pub fn run(
     steps_per_launch: usize,
     mut on_block: impl FnMut(usize, &[f64]),
 ) -> Result<Run, String> {
+    if total == 0 || steps_per_launch == 0 {
+        return Err("the step count and launch size must be positive".into());
+    }
+    let plan = batch.plan();
+    let sims = batch.states().get(selection).filter(|s| !s.is_empty())
+        .ok_or("the selected batch range is empty or out of bounds")?;
     let b = sims.len();
     let eff_airy_f32 = airy_f32 || state_f32;
     let ctx = CudaContext::new(device).map_err(e)?;
@@ -421,8 +428,11 @@ pub fn run(
     p.mic_hp = m.f64(&cat(&|s| &s.mic_hp))?;
     // a GPU that also drives a display kills kernels that run for seconds: keep each launch short there
     let watchdog = ctx.attribute(sys::CUdevice_attribute::CU_DEVICE_ATTRIBUTE_KERNEL_EXEC_TIMEOUT).map_err(e)? != 0;
-    let spl = if watchdog { steps_per_launch.clamp(1, 2000) } else { steps_per_launch.max(1) };
-    let out = stream.alloc_zeros::<f64>(spl * b * plan.nm.max(1)).map_err(e)?;
+    let spl = steps_per_launch.min(total).min(if watchdog { 2000 } else { usize::MAX });
+    let out_len = spl.checked_mul(b).and_then(|n| n.checked_mul(plan.nm))
+        .filter(|&n| n <= isize::MAX as usize / size_of::<f64>())
+        .ok_or("the launch exceeds the CUDA pressure buffer range")?;
+    let out = stream.alloc_zeros::<f64>(out_len).map_err(e)?;
     p.out = m.ptr(&out);
     let bar = stream.alloc_zeros::<u32>(64).map_err(e)?;
     p.bar = m.ptr(&bar);
@@ -436,7 +446,7 @@ pub fn run(
     let cfg = LaunchConfig { grid_dim: (blocks, 1, 1), block_dim: (TPB as u32, 1, 1), shared_mem_bytes: 0 };
     let mut done = 0usize;
     let t_step = std::time::Instant::now();
-    let mut host = vec![0.0f64; spl * b * plan.nm.max(1)];
+    let mut host = vec![0.0f64; out_len];
     while done < total {
         let steps = spl.min(total - done);
         p.steps = steps as u64;

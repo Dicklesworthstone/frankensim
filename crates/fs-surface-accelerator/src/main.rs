@@ -11,12 +11,12 @@
 //! PIECE and HITS.csv are those of fs-vkplate's `perform` example. The CPU path IS `fs_vkplate::kit::render`;
 //! the GPU path steps the same exported instrument (fs_vkplate::Instrument::image) in one persistent kernel.
 
-#[allow(dead_code)]
-mod plan;
+#[cfg(any(all(feature = "cuda", not(target_os = "macos")), all(feature = "metal", target_os = "macos")))]
+use fs_surface_accelerator::Batch;
 #[cfg(all(feature = "cuda", not(target_os = "macos")))]
-mod cuda;
+use fs_surface_accelerator::cuda;
 #[cfg(all(feature = "metal", target_os = "macos"))]
-mod metal;
+use fs_surface_accelerator::metal;
 
 use fs_vkplate::kit::{self, Piece};
 use std::time::Instant;
@@ -117,7 +117,7 @@ struct Opts {
 }
 
 fn threads() -> usize {
-    std::thread::available_parallelism().map_or(4, |n| n.get())
+    std::thread::available_parallelism().map_or(1, |n| n.get().min(2))
 }
 
 /// Whether to step on the GPU: `cuda`/`metal` insists, `auto` falls back to the CPU (and says so).
@@ -192,27 +192,27 @@ fn use_gpu(o: &Opts) -> bool {
     }
 }
 
+#[cfg(any(all(feature = "cuda", not(target_os = "macos")), all(feature = "metal", target_os = "macos")))]
+fn prepare_grid(pieces: &mut [Piece], o: &Opts, devices: usize, blocks: usize) -> Result<Batch, String> {
+    let mut models: Vec<_> = pieces.iter_mut().map(|p| &mut p.instrument).collect();
+    let nodes: usize = models.first().ok_or("empty batch")?.bodies.iter().map(|b| b.n).sum();
+    let item = (nodes * models.len().div_ceil(devices)).div_ceil(blocks).next_multiple_of(32).clamp(64, 256);
+    Batch::prepare(&mut models, threads(), item, o.exact_friction)
+}
+
 /// Raw microphone samples of every simulation (internal rate, settle included) stepped on CUDA.
 #[cfg(all(feature = "cuda", not(target_os = "macos")))]
-fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
+fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Result<Vec<Vec<Vec<f64>>>, String> {
     let state_f32 = match o.state {
         StatePrecision::Auto | StatePrecision::F32 | StatePrecision::F32Comp | StatePrecision::Df => true,
         StatePrecision::F64 => false,
     };
     let airy_f32 = o.airy_f32.unwrap_or(state_f32);
     let t = Instant::now();
-    for p in pieces.iter() {
-        plan::validate_mindlin_export(&p.instrument).unwrap_or_else(|e| die(&e));
-        plan::validate_friction_export(&p.instrument.frictions).unwrap_or_else(|e| die(&e));
-    }
-    let imgs: Vec<_> = pieces.iter_mut().map(|p| p.instrument.image()).collect();
-    // nodes per work item (one block each): about one item per multiprocessor of a large GPU (128), at
-    // most a full block
-    let nodes: usize = imgs[0].bodies.iter().map(|b| b.n).sum();
-    let gpus = if o.all_devices { cuda::device_count().max(1) } else { 1 };
-    let item = (nodes * imgs.len().div_ceil(gpus)).div_ceil(128).next_multiple_of(32).clamp(64, 256);
-    let pl = plan::Plan::new(&imgs[0], &pieces[0].instrument, threads(), item, o.exact_friction).unwrap_or_else(|e| die(&e));
-    let sims: Vec<_> = imgs.iter().map(|i| pl.state(i).unwrap_or_else(|e| die(&e))).collect();
+    let gpus = if o.all_devices { cuda::device_count() } else { 1 };
+    if gpus == 0 { return Err("no CUDA devices".into()); }
+    let batch = prepare_grid(pieces, o, gpus, 128)?;
+    let (pl, sims) = (batch.plan(), batch.states());
     let nvk = pl.vk_body.len();
     eprintln!(
         "plan: {} nodes, {} plate core nodes in {nvk} Airy inverse(s) ({:.0} MB as {}), state {}, {} contacts in {} batches, {} frictions in {} batches, {:.1} s",
@@ -228,7 +228,7 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
         t.elapsed().as_secs_f64()
     );
     // the batch split over the GPUs in use, one host thread per GPU
-    let devices: Vec<usize> = if o.all_devices { (0..cuda::device_count()).collect() } else { vec![o.device] };
+    let devices: Vec<usize> = if o.all_devices { (0..gpus).collect() } else { vec![o.device] };
     let nm = pl.nm;
     let groups: Vec<std::ops::Range<usize>> = (0..devices.len())
         .map(|g| sims.len() * g / devices.len()..sims.len() * (g + 1) / devices.len())
@@ -242,12 +242,12 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
             .iter()
             .zip(&devices)
             .map(|(r, &dev)| {
-                let (pl, sims) = (&pl, &sims[r.clone()]);
+                let batch = &batch;
                 sc.spawn(move || {
-                    let b = sims.len();
+                    let b = r.len();
                     let mut raw = vec![vec![Vec::with_capacity(total); nm]; b];
                     let mut last = Instant::now();
-                    let run = cuda::run(pl, sims, total, airy_f32, state_f32, dev, spl, |first, s| {
+                    let run = cuda::run(batch, r.clone(), total, airy_f32, state_f32, dev, spl, |first, s| {
                         let steps = s.len() / (b * nm);
                         for i in 0..steps {
                             for sim in 0..b {
@@ -287,12 +287,12 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
         raw.extend(r);
     }
     eprintln!("{} simulation(s) on {} GPU(s) in {elapsed:.1} s ({:.2}x real time for the set)", raw.len(), groups.len(), audio * raw.len() as f64 / elapsed);
-    raw
+    Ok(raw)
 }
 
 /// Raw microphone samples of every simulation (internal rate, settle included) stepped on Metal.
 #[cfg(all(feature = "metal", target_os = "macos"))]
-fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
+fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Result<Vec<Vec<Vec<f64>>>, String> {
     let state_mode = match o.state {
         StatePrecision::Auto | StatePrecision::Df | StatePrecision::F64 => metal::MetalStateMode::DoubleFloat,
         StatePrecision::F32Comp => metal::MetalStateMode::DiffF32CompStencils,
@@ -300,15 +300,8 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
     };
     let airy_f32 = o.airy_f32.unwrap_or(true);
     let t = Instant::now();
-    for p in pieces.iter() {
-        plan::validate_mindlin_export(&p.instrument).unwrap_or_else(|e| die(&e));
-        plan::validate_friction_export(&p.instrument.frictions).unwrap_or_else(|e| die(&e));
-    }
-    let imgs: Vec<_> = pieces.iter_mut().map(|p| p.instrument.image()).collect();
-    let nodes: usize = imgs[0].bodies.iter().map(|b| b.n).sum();
-    let item = (nodes * imgs.len()).div_ceil(80).next_multiple_of(32).clamp(64, 256);
-    let pl = plan::Plan::new(&imgs[0], &pieces[0].instrument, threads(), item, o.exact_friction).unwrap_or_else(|e| die(&e));
-    let sims: Vec<_> = imgs.iter().map(|i| pl.state(i).unwrap_or_else(|e| die(&e))).collect();
+    let batch = prepare_grid(pieces, o, 1, 80)?;
+    let (pl, sims) = (batch.plan(), batch.states());
     let nvk = pl.vk_body.len();
     eprintln!(
         "plan: {} nodes, {} plate core nodes in {nvk} Airy inverse(s) ({:.0} MB as {}), {} contacts in {} batches, {} frictions in {} batches, {:.1} s",
@@ -327,7 +320,7 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
     let spl = ((o.launch_s * pl.rate) as usize).max(1);
     let mut raw = vec![vec![Vec::with_capacity(total); nm]; b];
     let mut last = Instant::now();
-    let run = metal::run(&pl, &sims, total, airy_f32, state_mode, spl, |first, s| {
+    let run = metal::run(&batch, total, airy_f32, state_mode, spl, |first, s| {
         let steps = s.len() / (b * nm);
         for i in 0..steps {
             for sim in 0..b {
@@ -358,32 +351,27 @@ fn gpu_raw(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
         run.aborts,
         total_bending_loss_j
     );
-    raw
+    Ok(raw)
 }
 
 #[cfg(not(any(all(feature = "cuda", not(target_os = "macos")), all(feature = "metal", target_os = "macos"))))]
-fn gpu_raw(_: &mut [Piece], _: usize, _: &Opts) -> Vec<Vec<Vec<f64>>> {
+fn gpu_raw(_: &mut [Piece], _: usize, _: &Opts) -> Result<Vec<Vec<Vec<f64>>>, String> {
     unreachable!("use_gpu is false without a GPU backend feature")
 }
 
 fn cpu_raw(p: &mut Piece, total: usize) -> Vec<Vec<f64>> {
-    let ins = &mut p.instrument;
-    let mut raw = vec![Vec::with_capacity(total); ins.mics.len()];
-    let mut buf = vec![0.0; ins.mics.len()];
-    for _ in 0..total {
-        ins.step(&mut buf);
-        for (c, v) in raw.iter_mut().zip(&buf) {
-            c.push(*v);
-        }
-    }
-    raw
+    fs_surface_accelerator::pressure_history(&mut p.instrument, total).unwrap_or_else(|e| die(&e))
 }
 
 /// Raw microphone samples of every piece, stepped `total` times: one lockstep batch on the GPU, or one
 /// thread per piece on the CPU (at most as many at once as there are cores).
 fn raws(pieces: &mut [Piece], total: usize, o: &Opts) -> Vec<Vec<Vec<f64>>> {
     if use_gpu(o) {
-        return gpu_raw(pieces, total, o);
+        match gpu_raw(pieces, total, o) {
+            Ok(output) => return output,
+            Err(e) if o.backend == Backend::Auto => eprintln!("{e}; using the CPU"),
+            Err(e) => die(&e),
+        }
     }
     let t = Instant::now();
     let mut out: Vec<Vec<Vec<f64>>> = vec![vec![]; pieces.len()];
@@ -721,7 +709,7 @@ fn check(name: &str, secs: f64, o: &Opts) {
         die("--check needs a GPU");
     }
     let tg = Instant::now();
-    let g = gpu_raw(&mut gpu, total, o).remove(0);
+    let g = gpu_raw(&mut gpu, total, o).unwrap_or_else(|e| die(&e)).remove(0);
     let wg = tg.elapsed().as_secs_f64();
     let tc = Instant::now();
     let c = cpu_raw(&mut cpu, total);
@@ -929,7 +917,14 @@ fn main() {
         return;
     }
     if use_gpu(&o) {
-        let raw = gpu_raw(std::slice::from_mut(&mut p), total, &o).remove(0);
+        let raw = match gpu_raw(std::slice::from_mut(&mut p), total, &o) {
+            Ok(mut output) => output.remove(0),
+            Err(e) if o.backend == Backend::Auto => {
+                eprintln!("{e}; using the CPU");
+                cpu_raw(&mut p, total)
+            }
+            Err(e) => die(&e),
+        };
         finish(&p, &raw, skip, &pos[2]);
     } else {
         let t = Instant::now();

@@ -12,12 +12,29 @@ use fs_vkplate::materials::KitMaterials;
 #[cfg(test)]
 mod rest_curvature_tests {
     use super::*;
+    use fs_vkplate::{Body, Edge, Nonlinear, PlateSpec};
+
+    // Two freely suspended annular shells. Isolate the geometry export from
+    // sliding contact, which needs the CPU's joint solver.
+    fn shells() -> Instrument {
+        let mut ins = Instrument::new(192_000.0);
+        for curvature in [0.2, -0.1] {
+            ins.add(Body::plate_without_surface_loss("annulus", &PlateSpec {
+                radius: 0.1, hole: 0.02, grid: 0.01, edge: Edge::Free,
+                thickness: &|_| 0.001, rest_height: &|r| curvature * r * r,
+                young: 1e11, poisson: 0.3, density: 8000.0, tension: 0.0,
+                bending: true, nonlinear: Nonlinear::VonKarman,
+                t60: [(100.0, 1.0), (1000.0, 1.0)], support: None, muffle: None,
+            }).unwrap());
+        }
+        ins
+    }
 
     #[test]
     fn packed_rest_curvatures_retain_both_plate_stencils() {
-        let mut ins = fs_vkplate::kit::hihat_scaled(0.002, 0.0, &[], 7.0).unwrap().instrument;
+        let mut ins = shells();
         let image = ins.image();
-        let plan = Plan::new(&image, &ins, 256, 256, true).unwrap();
+        let plan = Plan::new(&image, &ins, 1, 256, true).unwrap();
         let mut at = 0;
         let mut plates = 0;
         let mut nonzero = false;
@@ -48,9 +65,9 @@ mod rest_curvature_tests {
 
     #[test]
     fn batch_refuses_a_different_annular_strain_operator() {
-        let mut ins = fs_vkplate::kit::hihat_scaled(0.002, 0.0, &[], 7.0).unwrap().instrument;
+        let mut ins = shells();
         let image = ins.image();
-        let plan = Plan::new(&image, &ins, 2, 256, true).unwrap();
+        let plan = Plan::new(&image, &ins, 1, 256, true).unwrap();
         assert!(plan.state(&image).is_ok());
         for mutation in 0..4 {
             let mut changed = image.clone();
@@ -89,6 +106,41 @@ pub fn validate_mindlin_export(ins: &Instrument) -> Result<(), String> {
         return Err("this GPU stepper has no retained Mindlin contact-memory solver; render the instrument natively (--backend cpu)".into());
     }
     Ok(())
+}
+
+/// Every batch member must pass these tests before serialization. Some
+/// operators have no image field, so checking the first member alone can
+/// silently discard a member's radiation load or contact history.
+pub(crate) fn validate_assembly(ins: &Instrument) -> Result<(), String> {
+    validate_mindlin_export(ins)?;
+    validate_friction_export(&ins.frictions)?;
+    if ins.load_is_coming_on() {
+        return Err("the GPU stepper holds a load constant and cannot ramp it from rest".into());
+    }
+    if ins.mics.iter().any(|m| m.closed_body().is_some()) {
+        return Err("the GPU stepper cannot replay a closed body observer".into());
+    }
+    if ins.has_mutual_radiation() {
+        return Err("the GPU stepper has no mutual radiation load".into());
+    }
+    for body in &ins.bodies {
+        if body.head_radiation().is_some() {
+            return Err(format!("{}: this GPU stepper has no head-radiation load", body.name));
+        }
+        if body.film_law().is_some() {
+            return Err(format!("{}: this GPU stepper has no film law", body.name));
+        }
+    }
+    if !ins.air_modes.is_empty() {
+        return Err("the GPU stepper supports only uniform cavity pressure".into());
+    }
+    if ins.rad_dipole.is_some() {
+        return Err("the GPU stepper cannot replay a dipole load".into());
+    }
+    if ins.contacts.iter().any(|c| c.retardation_s.is_some()) {
+        return Err("the GPU stepper cannot replay a viscoelastic contact".into());
+    }
+    ins.validate_bending_loss_clock()
 }
 
 #[cfg(test)]
@@ -438,26 +490,18 @@ impl Plan {
     /// `exact_friction`: retain the CPU's order on all shared nodes (dependency levels)
     /// instead of a coloured sweep; for checks against the CPU.
     pub fn new(img: &InstrumentImage, ins: &Instrument, threads: usize, item: usize, exact_friction: bool) -> Result<Plan, String> {
-        validate_mindlin_export(ins)?;
-        validate_friction_export(&ins.frictions)?;
+        validate_assembly(ins)?;
         validate_friction_export(&img.frictions)?;
         let item = item.clamp(32, TPB);
         if img.step_index != 0 {
             return Err("export the instrument before its first step (the microphone rings are not exported)".into());
         }
-        if ins.load_is_coming_on() {
-            return Err("this piece's static load comes on from rest and the GPU kernel holds it constant: render the instrument natively".into());
-        }
-        if ins.mics.iter().any(|m| m.closed_body().is_some()) {
-            return Err("a microphone hears its drum as one closed body (fs_vkplate::closed_body, pexfp.378), an observer the GPU kernel does not replay: render the instrument natively".into());
-        }
-        if ins.has_mutual_radiation() || img.has_mutual_radiation {
+        if img.has_mutual_radiation {
             return Err("this GPU stepper has no mutual radiation load; render the instrument natively".into());
         }
         if img.rate != ins.rate || img.bodies.len() != ins.bodies.len() {
             return Err("exported and live instrument clocks or bodies differ".into());
         }
-        ins.validate_bending_loss_clock()?;
         let k = 1.0 / img.rate;
         if img.gas != *ins.gas() {
             return Err("exported and live instrument gas states differ".into());
@@ -491,15 +535,6 @@ impl Plan {
             let o = p.body_off[bi];
             if b.cf.len() != b.n {
                 return Err(format!("{}: no update coefficients", b.name));
-            }
-            if ins.bodies[bi].head_radiation().is_some() {
-                return Err(format!("{}: this GPU stepper has no head-radiation load; render the instrument natively", b.name));
-            }
-            if ins.bodies[bi].film_law().is_some() {
-                return Err(format!(
-                    "{}: this GPU stepper has no film law; render the instrument natively",
-                    b.name
-                ));
             }
             let source = b.viscosity.as_ref().map(|v| (v, b.viscosity_angle_rad));
             if source != ins.bodies[bi].bending_viscosity() {
@@ -782,6 +817,9 @@ impl Plan {
             if c.crush.is_some() {
                 return Err(format!("contact {j} crushes (fs_vkplate::Crush), which the GPU kernel does not solve; render it on the CPU"));
             }
+            if c.retardation_s.is_some() {
+                return Err(format!("contact {j} requires a viscoelastic solve on the CPU"));
+            }
             p.ct_a0.push(i32s(p.ct_node.len()));
             let mut comp = 0.0;
             for &(b, i, w) in &c.a {
@@ -920,6 +958,9 @@ impl Plan {
     /// The state and strikes of one simulation of this plan's instrument.
     pub fn state(&self, img: &InstrumentImage) -> Result<SimState, String> {
         validate_friction_export(&img.frictions)?;
+        if img.step_index != 0 {
+            return Err("a batch member has already advanced beyond the exported initial state".into());
+        }
         if img.has_mutual_radiation {
             return Err("a batch member has mutual radiation loading the GPU stepper cannot replay".into());
         }
@@ -930,8 +971,10 @@ impl Plan {
         if self.materials.as_deref() != img.materials.as_deref() {
             return Err("a batch member's solid material bindings differ from the first member's".into());
         }
-        if img.bodies.len() != self.nb || img.contacts.len() != self.ct_gap.len() || img.mics.len() != self.nm {
-            return Err("a batch member is a different instrument (bodies, contacts or microphones differ)".into());
+        if img.bodies.len() != self.nb || img.contacts.len() != self.ct_gap.len() || img.mics.len() != self.nm
+            || img.cavities.len() != self.cav_vol.len()
+        {
+            return Err("batch dimensions differ (bodies, contacts, cavities or microphones)".into());
         }
         for (body, source) in img.bodies.iter().zip(&self.viscosity_sources) {
             if body.viscosity.as_ref().map(|v| (v, body.viscosity_angle_rad)) != source.as_ref().map(|(v, a)| (v, *a)) {
@@ -978,7 +1021,10 @@ impl Plan {
             let weights: Vec<u64> = c.a.iter().chain(&c.b).map(|&(_, _, w)| w.to_bits()).collect();
             let (a0, end) = (self.ct_a0[j] as usize, self.ct_end[j] as usize);
             let Law::Power { k: kk, alpha, mu } = c.law;
-            if nodes != self.ct_node[a0..end]
+            if c.crush.is_some() || c.retardation_s.is_some()
+                || c.fixed_point_exit as i32 != self.ct_fx[j]
+                || c.a.len() != self.ct_b0[j] as usize - a0
+                || nodes != self.ct_node[a0..end]
                 || weights.iter().ne(self.ct_w[a0..end].iter().map(|w| w.to_bits()).collect::<Vec<_>>().iter())
                 || [c.gap, kk, alpha, mu].map(f64::to_bits) != [self.ct_gap[j], self.ct_kk[j], self.ct_alpha[j], self.ct_mu[j]].map(f64::to_bits)
             {
@@ -1012,6 +1058,11 @@ impl Plan {
         }
         let mut last = f64::NEG_INFINITY;
         for st in img.strikes.iter().filter(|st| !st.done) {
+            if !st.time.is_finite() || !st.speed.is_finite() || !st.clear.is_finite()
+                || st.contact >= img.contacts.len() || st.striker >= img.bodies.len()
+            {
+                return Err("invalid point-impact time, speed, gap, contact or body".into());
+            }
             if st.time < last {
                 return Err("strikes are not in time order".into());
             }

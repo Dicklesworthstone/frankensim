@@ -11,7 +11,7 @@
 //! memory. If Metal leaves a threadgroup unscheduled on a rare launch, `SPIN_LIMIT` trips
 //! `BAR_ABORT`, every threadgroup exits, and the host replays the stretch from its saved snapshot.
 
-use crate::plan::{Plan, SimState, TPB, from_df, to_df, to_df_slice};
+use crate::plan::{SimState, TPB, from_df, to_df, to_df_slice};
 use metal::{CompileOptions, ComputePipelineState, Device, MTLCommandBufferStatus, MTLResourceOptions, MTLSize};
 
 const KERNEL_SRC: &str = include_str!("kernel.metal");
@@ -183,7 +183,7 @@ fn write_buf<T: Copy>(b: &metal::Buffer, data: &[T]) {
 }
 
 fn read_buf<T: Copy>(b: &metal::Buffer, len: usize) -> &[T] {
-    assert!(len * std::mem::size_of::<T>() <= b.length() as usize);
+    assert!(len <= b.length() as usize / std::mem::size_of::<T>());
     unsafe { std::slice::from_raw_parts(b.contents().cast::<T>(), len) }
 }
 
@@ -217,16 +217,24 @@ pub struct Run {
     pub bending_loss_j: Vec<f64>,
 }
 
-/// Step every simulation of the batch `total` times on the Apple Silicon Metal GPU.
+/// Step the batch on Metal. Each callback receives the first step index
+/// and pressures in Pa, ordered by step, state, then receiver.
 pub fn run(
-    plan: &Plan,
-    sims: &[SimState],
+    batch: &crate::Batch,
     total: usize,
     airy_f32: bool,
     state_mode: MetalStateMode,
     steps_per_launch: usize,
     mut on_block: impl FnMut(usize, &[f64]),
 ) -> Result<Run, String> {
+    if total == 0 || steps_per_launch == 0 {
+        return Err("the step count and launch size must be positive".into());
+    }
+    if i32::try_from(total).is_err() {
+        return Err("the trajectory exceeds the Metal step index range".into());
+    }
+    let plan = batch.plan();
+    let sims = batch.states();
     if plan.nb > 64 {
         return Err(format!("Metal kernel supports at most 64 bodies per instrument (got {})", plan.nb));
     }
@@ -542,8 +550,10 @@ pub fn run(
 
     // Keep each Metal command buffer short enough to stay well below macOS GPU watchdog limits
     // while keeping launch overhead negligible.
-    let spl = steps_per_launch.clamp(1, 24_000);
-    let out_len = spl * b * plan.nm.max(1);
+    let spl = steps_per_launch.min(total).min(24_000);
+    let out_len = spl.checked_mul(b).and_then(|n| n.checked_mul(plan.nm))
+        .filter(|&n| i32::try_from(n).is_ok())
+        .ok_or("the launch exceeds the Metal pressure index range")?;
 
     let b_params = new_buffer(&device, &[p]);
     let b_cr = new_buffer(&device, &cr.buf);
