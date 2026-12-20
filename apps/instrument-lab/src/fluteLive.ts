@@ -330,9 +330,11 @@ keys.forEach((k,i)=>{
   // Assistive technology can activate a button without a keydown.
   k.onclick=e=>{
     if(e.detail!==0||held.has('Enter')||held.has('Space'))return;
-    const id='tap'+i;
-    press(id,i);
-    setTimeout(()=>release(id),280);
+    const id='tap'+i,finger={index:i};
+    // Re-tongue a repeated tap without briefly restoring a different held key.
+    if(active&&held.get(id)===active)send(0);
+    press(id,i,finger);
+    setTimeout(()=>{if(held.get(id)===finger)release(id);},280);
   };
 });
 display();

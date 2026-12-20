@@ -103,6 +103,15 @@ try{
   await page.locator('#keyboard button').nth(2).tap();
   await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
+  // Assistive activations have no keyup. The second 280 ms tap must
+  // still be held after the first one's release deadline.
+  const duringRepeat=await page.locator('#keyboard button').nth(2).evaluate(key=>new Promise(resolve=>{
+    key.click();
+    setTimeout(()=>key.click(),160);
+    setTimeout(()=>resolve(document.querySelector('#note').textContent),340);
+  }));
+  assert.equal(duringRepeat,'E5');
+  await page.waitForFunction(()=>document.querySelector('#note').textContent==='—');
   assert.equal(await page.getAttribute('#state','data-underruns'),'0');
   assert.deepEqual([files,errors],[[],[]]);
   console.log(count,'exact stereo frames, four views, register, priority, slide, touch, no queue underruns or recordings',
