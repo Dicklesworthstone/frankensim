@@ -3,7 +3,7 @@ use super::{
     DT, H,
     cushion::{self, Cushion},
     finger::{self, Action, Finger, PROBES},
-    span::{Patch, Span},
+    span::{Guide, Patch, Span},
 };
 
 pub const STATE: usize = H * 4 + 4 + finger::STATE * 5 + cushion::STATE;
@@ -22,6 +22,7 @@ pub struct StringPort {
     left: [Finger; 4],
     pad: [Patch; 4],
     crown: [Patch; 4],
+    guides: Vec<Guide>,
 }
 
 impl StringPort {
@@ -40,6 +41,7 @@ impl StringPort {
             left: [Finger::default(); 4],
             pad: [Patch::default(); 4],
             crown: [Patch::default(); 4],
+            guides: Vec::with_capacity(19),
         }
     }
 
@@ -59,6 +61,14 @@ impl StringPort {
     }
 
     fn locate(&mut self) {
+        // Only crowns on the speaking length can intercept a wave.
+        // The pinned one is already accounted for by the modal basis.
+        self.guides.clear();
+        for j in self.span.fret as usize + 1..=19 {
+            let x = self.span.length_at(j as f64);
+            self.guides
+                .push(self.span.guide(x, self.span.clearance(self.span.fret, x)));
+        }
         self.cover.locate(&self.span);
         self.pluck = self.span.patch(self.point, 0.00115);
         self.blot = [
@@ -123,7 +133,10 @@ impl StringPort {
         self.return_at = 0;
         self.pad[d] = self.left[d].prepare(&self.span);
         self.crown[d] = self.span.patch(self.span.length_at(pose[9]), 0.);
-        self.left[d].plan(&self.span, &self.pad[d], &self.crown[d]);
+        let previous = (pose[9] as usize)
+            .checked_sub(self.span.fret as usize + 2)
+            .and_then(|i| self.guides.get(i));
+        self.left[d].plan(&self.span, &self.pad[d], &self.crown[d], previous);
         if hammer {
             self.damping = 0;
         }
@@ -306,6 +319,7 @@ impl StringPort {
         if self.span.fret != before {
             self.locate();
         }
+        self.span.guard(&self.guides, rise, velocity);
         let pos = self.span.observe(&self.pluck);
         if self.right.action == Action::Stroke {
             let at = (5 + self.right.id()) * PROBES;

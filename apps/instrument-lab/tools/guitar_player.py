@@ -333,6 +333,19 @@ def performance(extended=False):
                                    finger,int(slur),len(bars)-1])
     events = settle(sorted(events))
     seats = arrange(events)
+    # Mark the fingering in both statements. In A15 the index is still
+    # holding low E. Bring the ring finger to C sharp, leaving the
+    # middle finger room to approach A on the next string. In B29 bring
+    # the bass G nearer its wire as the high A is released across it.
+    for e in events:
+        _,section,bar,_ = bars[e[8]]
+        if section[0]=="A" and bar==15 and e[1:3]==[0,2]:
+            _,cs,a = seats[e[9]:e[9]+3]
+            if cs[2:4]!=[4,2] or a[2:4]!=[3,2]:
+                raise ValueError("Expected the C sharp and A stops after low E")
+            cs[4:], a[4:] = [3,3.8], [2,16.8]
+        if section[0]=="B" and bar==29 and e[1:3]==[0,5]:
+            seats[e[9]][5] = 13.5
     for e in events:
         if bars[e[8]][3]=="turn":
             e.append(TURN_TOUCH[e[6]][1])

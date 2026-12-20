@@ -3,7 +3,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
 import {Group} from "three";
-import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,instrument,order} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,PIN,STOP,RATE,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,instrument,order} from "../src/guitar-engine.js";
 import {at,moment,solvePage} from "../src/guitar-pages.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
@@ -35,6 +35,26 @@ test("G3. The saddle keeps bearing the opening chord as each string seats",()=>{
     }
   });
   assert.equal(seated.size,3);
+});
+
+test("G3. The D string touches the fourth crown on its way to the fifth",()=>{
+  const model=instrument(a,"ten-wood"),bank=new Guitar(module,model,"wood");
+  const [on,,s]=model.player.seats.find(([,,wire,f])=>wire===2&&f===5);
+  const [,,,,,,,,nut,saddle]=model.wood.wires[s],x=2**(-4/12);
+  let nearest=Infinity;
+  bank.solve(on,()=>{});
+  for(let j=0;j<RATE*.025;j++){
+    bank.solve(1,()=>{},()=>0);
+    if(bank.row[STOP+s])break;
+    // Reconstruct the underside from the exported displacements, m.
+    let gap=saddle*(1-x)+(nut+bank.section[PIN+s])*x;
+    for(let k=0;k<HARMONICS;k++){
+      gap+=Math.sin(Math.PI*x*(k+1))*bank.section[2*HARMONICS*s+k];
+    }
+    nearest=Math.min(nearest,gap);
+  }
+  assert.ok(Math.abs(nearest)<1e-8,`closest gap ${nearest} m`);
+  assert.equal(bank.row[STOP+s],5);
 });
 
 test("G1. Expansion lowers the mean pressure and the air field varies across the top",()=>{

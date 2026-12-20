@@ -18,6 +18,15 @@ pub(super) struct Patch {
     mobility: f64,
 }
 
+/// A fixed, frictionless obstacle on one side of a taut span. Also
+/// describes cable stops, a loom guide or a backup rail under a belt.
+pub(super) struct Guide {
+    patch: Patch,
+    fraction: f64,
+    gap: f64,
+    compliance: f64,
+}
+
 impl Default for Patch {
     fn default() -> Self {
         Self {
@@ -151,6 +160,78 @@ impl Span {
     /// Static compliance at one patch to a unit load on another.
     pub fn flexibility(&self, load: &Patch, sense: &Patch) -> f64 {
         (0..self.count).map(|i| load.q[i] * sense.q[i]).sum()
+    }
+
+    pub fn guide(&self, x: f64, gap: f64) -> Guide {
+        let patch = self.patch(x, 0.);
+        let compliance = self.flexibility(&patch, &patch);
+        Guide {
+            patch,
+            fraction: x / self.length,
+            gap,
+            compliance,
+        }
+    }
+
+    /// Downward load at one patch to deflect another by `drop`. A backup
+    /// guide only carries force once its gap closes. Eliminate its upward
+    /// reaction from the two static flexibility equations in that case.
+    pub fn seating_load(
+        &self,
+        pad: &Patch,
+        target: &Patch,
+        drop: f64,
+        guide: Option<&Guide>,
+    ) -> f64 {
+        let free = self.flexibility(pad, target);
+        let Some(g) = guide else { return drop / free };
+        let coupling = self.flexibility(pad, &g.patch);
+        if coupling * drop <= g.gap * free || g.compliance <= 0. {
+            return drop / free;
+        }
+        let ratio = self.flexibility(target, &g.patch) / g.compliance;
+        // As leverage vanishes the actuator will reach its travel stop.
+        (drop - ratio * g.gap) / (free - ratio * coupling).max(f64::EPSILON)
+    }
+
+    /// Inelastic normal impact at a fixed guide. Project the sampled
+    /// displacement onto the allowed half space in the elastic energy
+    /// norm, then remove only closing normal velocity in the mass norm.
+    /// Both projections shorten their respective energy vectors when
+    /// the straight span clears the guide and the far end is stationary.
+    /// Neither can change the along-guide polarization.
+    pub fn guard(&mut self, guides: &[Guide], rise: f64, speed: f64) {
+        let active = &mut self.terms[..self.count];
+        let mut potential = active.iter().map(|h| h.motion[0][0].powi(2)).sum::<f64>();
+        for guide in guides {
+            let gap = guide.gap + rise * guide.fraction;
+            // Cauchy-Schwarz bounds deflection at each guide from the
+            // current stored energy, even with all modes in phase.
+            if gap >= 0. && gap * gap > potential * guide.compliance {
+                continue;
+            }
+            let p = &guide.patch;
+            let mut distance = gap;
+            for (i, h) in active.iter().enumerate() {
+                distance += h.motion[0][0] * p.q[i];
+            }
+            if distance > 0. || guide.compliance == 0. {
+                continue;
+            }
+            let mut closing = -speed * guide.fraction;
+            for (i, h) in active.iter().enumerate() {
+                closing -= h.motion[0][1] * p.v[i];
+            }
+            let load = -distance / guide.compliance;
+            let impulse = closing.max(0.) / p.mobility;
+            potential = 0.;
+            for (i, h) in active.iter_mut().enumerate() {
+                let [q, v] = &mut h.motion[0];
+                *q += load * p.q[i];
+                *v += impulse * p.v[i];
+                potential += *q * *q;
+            }
+        }
     }
 
     pub fn push(&mut self, p: &Patch, force: [f64; 2]) {
@@ -312,6 +393,50 @@ mod tests {
             .flatten()
             .map(|x| x * x * 0.5)
             .sum()
+    }
+
+    #[test]
+    fn g0_guide_stops_closure_but_permits_separation_and_sliding() {
+        for speed in [-0.1, 0.1] {
+            let mut s = line();
+            let guide = s.guide(0.39, 0.0005);
+            let p = guide.patch;
+            s.terms[0].motion = [[-0.001 / p.q[0], speed / p.v[0]], [0.001, 0.003]];
+            let before = energy(&s);
+            let slide = s.observe(&p)[1];
+            s.guard(&[guide], 0., 0.);
+            assert!((s.observe(&p)[0] + 0.0005).abs() < 1e-12);
+            let velocity: f64 = s
+                .terms
+                .iter()
+                .zip(p.v)
+                .map(|(h, v)| v * h.motion[0][1])
+                .sum();
+            assert!((velocity - speed.max(0.)).abs() < 1e-12);
+            assert_eq!(s.observe(&p)[1], slide);
+            assert_eq!(s.terms[0].motion[1][1], 0.003);
+            assert!(energy(&s) < before);
+        }
+    }
+
+    #[test]
+    fn g1_seating_load_agrees_with_taut_cable_over_a_backup_guide() {
+        let s = line();
+        let pad = s.patch(0.40625, 0.);
+        let eye = s.patch(0.325, 0.);
+        let free = s.seating_load(&pad, &eye, 0.0012, None);
+        let clear = s.guide(0.4875, 0.002);
+        assert_eq!(s.seating_load(&pad, &eye, 0.0012, Some(&clear)), free);
+        let stop = s.guide(0.4875, 0.0003);
+        let seated = s.seating_load(&pad, &eye, 0.0012, Some(&stop));
+        // At the eye, the new chord accounts for 2/3 of the guide
+        // offset. The remaining 1 mm requires the triangle of slopes
+        // on either side of the point load. Allow for modal truncation.
+        let expected = 60. * 0.001 * 0.4875 / (0.325 * (0.4875 - 0.40625));
+        assert!(
+            seated > free && (seated / expected - 1.).abs() < 0.02,
+            "{seated}"
+        );
     }
 
     #[test]

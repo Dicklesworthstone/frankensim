@@ -321,12 +321,18 @@ impl Finger {
         span.patch(x + inset, 0.0024)
     }
 
-    pub fn plan(&mut self, span: &Span, pad: &Patch, crown: &Patch) {
+    pub fn plan(
+        &mut self,
+        span: &Span,
+        pad: &Patch,
+        crown: &Patch,
+        guide: Option<&super::span::Guide>,
+    ) {
         let x = span.length_at(self.fret());
         let static_force =
             span.card[1] * span.clearance(0., x) * (1. / x + 1. / (span.card[0] - x));
         let load = if self.start > 0. {
-            let needed = self.start / span.flexibility(pad, crown);
+            let needed = span.seating_load(pad, crown, self.start, guide);
             static_force.max(needed)
         } else {
             static_force

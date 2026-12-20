@@ -242,7 +242,10 @@ def arrange(events, width=56):
         b.place(3.8)
     for _ in range(3):
         for a,b,gap in pairs:
-            bound=650*2**(-a.fret/12)*(2**(1/12)-1)-2.
+            # Keep useful leverage over the previous crown even when
+            # several digits have to share one fret space. This is the
+            # same reach limit as a landing onto a pinned afterlength.
+            bound=.68*(-NECK)*(2**(1/12)-1)*2**(-a.fret/12)
             a.place(min(bound,max(a.inset,b.inset+gap)))
     seats = []
     for p,d in zip(presses,digits):
