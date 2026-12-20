@@ -1,7 +1,8 @@
 import "./tosca.css";
 import { keyboard, type Rehearsal } from "./toscaLive";
 import alloyUrl from "./wind-alloy.wasm?url";
-import { NODES, WIDTH, STRIDE, RATE, type Geometry } from "./engine";
+import playerUrl from "./wind-grip.wasm?url&no-inline";
+import { NODES, WIDTH, STRIDE, RATE, LIP, readGeometry, type Geometry } from "./engine";
 import { stage, type Surface } from "./toscaStage";
 import { microscopeBench } from "./toscaReed";
 import { fingers, laboratory, type Lab, type Data, type Chunk, vent } from "./toscaPhysics";
@@ -176,6 +177,7 @@ let paused=0,slowStart=0,frozen=false,held=false,pending=0,again=false,burstInde
 let air=0,mic="salon",view="body", detail="full", selectedHole=23,station=50,labels=true,part="sum";
 let raised=true,tilt=-9,unroll=false,source=true;
 let magnify=false,arrows=true;
+let hands=true,anatomy=false;
 let plane:Surface|undefined;
 const waterfall=()=>view==="section" && unroll && frozen && !!scene;
 let point={x:.38,y:.5},dirty=true;
@@ -726,6 +728,10 @@ function updateTools(){
   // The remaining tools use concert pages, including the isolated receivers
   // in Outlets. The live worklet supplies only the close and room signals.
   if(playingLive){
+    if(scene && ["body","keys","tip"].includes(view)){
+      option("Player",hands,()=>hands=!hands);
+      if(hands && view!=="tip")option("Anatomy",anatomy,()=>anatomy=!anatomy);
+    }
     option("Annotations",labels,()=>labels=!labels);
     configure();return;
   }
@@ -808,7 +814,8 @@ function configure(){
       "Time runs toward you. Tap to freeze. Each division spans 1 ms or eight bore cells. Height and colour show ±2.6 kPa. Look for low RMS pressure over several cycles. The loop pairs tap pressure with the nearest flow probe. Watch the gold dot as the flow reverses. Magnify shows the 5 ms containing the cursor.":chapters[3]![3];
   }
   stageLayout();
-  scene?.select(roll?"history":view,selectedHole,station,detail,labels,tilt*.03,source,arrows);
+  scene?.select(roll?"history":view,selectedHole,station,detail,labels,tilt*.03,source,arrows,
+    !playingLive||!hands?0:anatomy?2:1);
   if(playingLive && view==="tip")get("guide").textContent="Reed travel ×6 · hold a note, vary breath";
 }
 function select(id:string){
@@ -1105,20 +1112,46 @@ async function open(){
       b.hidden=views.indexOf(b.dataset.view!)>=5;
       b.disabled=b.hidden;
     });
-    const api=new WebAssembly.Instance(lab.wasm,{}).exports as unknown as {
-      wind_init:(flags:number,distance:number)=>number;
+    const response=await fetch(playerUrl);
+    if(!response.ok)throw Error("Cannot load the player");
+    const wasm=await WebAssembly.compile(await response.arrayBuffer());
+    const api=new WebAssembly.Instance(wasm,{}).exports as unknown as Parameters<typeof readGeometry>[0]&{
+      wind_player:(effort:number)=>number;
+      wind_fingering:(i:number)=>number;
       wind_block:(pads:number,pressure:number,gap:number,tongue:number)=>number;
-      memory:WebAssembly.Memory;
     };
-    // Show the unblown reed at rest before the first user gesture.
-    api.wind_init(takes[0]!.flags,.5);
-    liveRow=new Float32Array(api.memory.buffer,api.wind_block(0,0,.0004,0)+128*4,WIDTH).slice();
+    const flags=takes[0]!.flags;
+    const layout=readGeometry(api,flags).layout;
+    if(layout.length!==profile.layout.length||layout.some((x,i)=>x!==profile.layout[i]))
+      throw Error("Player and clarinet geometry disagree");
+    // Resting hands and unblown reed, before the first user gesture.
+    const hand=api.wind_player(.75);
+    const block=api.wind_block(api.wind_fingering(9),0,.0004,0);
+    if(!block||!hand)throw Error("Cannot initialise the player");
+    liveRow=new Float32Array(WIDTH+144);
+    liveRow.set(new Float32Array(api.memory.buffer,block+4*(128+15*WIDTH),WIDTH));
+    liveRow.set(new Float32Array(api.memory.buffer,hand,144),WIDTH);
+    const digit=get<HTMLSelectElement>("digit");
+    for(const name of ["Left thumb","Left index","Left middle","Left ring","Right index",
+      "Right middle","Right ring","Left little","Right little","Register roll","Throat keys","Side keys"])
+      digit.add(new Option(name));
+    digit.selectedIndex=1;
+    function inspect(row:Float32Array){
+      const k=WIDTH+12*digit.selectedIndex;
+      const mm=(i:number)=>(1000*row[k+i]!).toFixed(2);
+      get("loadNow").textContent="Contact "+row[k+1]!.toFixed(2)+" N · Flexor "+row[k+2]!.toFixed(2)+" N";
+      get("pulpNow").textContent="Compression · Skin "+mm(6)+" mm · Fat pad "+mm(7)+" mm";
+      get("reedNow").textContent="Reed gap "+Math.round(row[2]!*1e6)+" µm · Lip "+row[LIP]!.toFixed(2)+" N";
+    }
+    digit.onchange=()=>inspect(liveRow!);
+    inspect(liveRow);
+    wake();
     get("liveStatus").textContent="Hold any note to begin";
-    releaseKeys=keyboard(lab.wasm,takes[0]!.flags,score,__TOSCA__.rehearsal,()=>{
+    releaseKeys=keyboard(wasm,flags,score,__TOSCA__.rehearsal,()=>{
       unlock();frame?.dispatchEvent(new Event("studio-play"));return ctx!;
     },(row,on)=>{
       blowing=on;liveRow=row;
-      get("reedNow").textContent="Reed gap "+Math.round(row[2]!*1e6)+" µm";
+      inspect(row);
       wake();
     });
     return;

@@ -13,7 +13,7 @@ export function instrument({wasm,flags,support,seats,notes}){
     throw Error("Cannot set up wind instrument");
   let hand=api.wind_player(.75),muscles;
   if(!hand)throw Error("Cannot initialise the player's hands");
-  const relaxed=notes.findIndex(n=>n.concert==="F4");
+  const relaxed=api.wind_fingering(9); // written open G
   const keys=notes.map(({index,concert,vent=0,lip})=>({
     pads:api.wind_fingering(index)|(vent?1<<(vent-1):0),lip:lip??seats[concert],concert,
     lower:concert.endsWith("3") || /^(C|D|E|F|G)#?4$/.test(concert)
@@ -79,7 +79,7 @@ export function instrument({wasm,flags,support,seats,notes}){
       const lip=Math.min(.00065,Math.max(.0004,opening+18e-6*pulse));
       const gap=ramp?rest+(lip-rest)/ramp:lip;
       // Let the column ring down before lifting off the last fingering.
-      const pads=!blowing && tail<100 ? keys[relaxed].pads : key.pads;
+      const pads=!blowing && tail<100 ? relaxed : key.pads;
       const ptr=api.wind_span(0,block,pads,tongue ? .2 : 0,0,block,pressure,p,rest,gap);
       if(!ptr)throw Error("Wind solver refused a gesture");
       pressure=p;rest=gap;

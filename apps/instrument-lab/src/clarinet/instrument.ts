@@ -508,6 +508,7 @@ function seats(profile:Geometry,outer:number[][],parts:Parts) {
 function mechanism(profile:Geometry,hardware:Parts,extension:number) {
   const moving:T.Group[]=[];
   const seals:T.Group[]=[];
+  const touches=new Map<number,{arm:T.Group;point:T.Vector3}>();
   const centers:T.Vector3[]=[];
   const postsOnBody:T.Vector3[]=[];
   const rail=(x:number,a:number)=>radial(x,20,a);
@@ -568,8 +569,10 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     }
     // Touch pieces by hand station, including the four long side keys.
     const touch=[341,339,353,348,0,0,298,0,0,236,0,281,218,0,0,0,271,0,0,136,145,260,249,137][i]!;
+    let touchPoint:T.Vector3|undefined;
     if(touch) {
       const key=vec(touch+extension-x, 6*offset,3);
+      touchPoint=key;
       // Carry the long levers clear of the axle. A coaxial rod slowly
       // emerging through its surface leaves a flashing hairline.
       const elbow=vec(0,key.y,key.z).setLength(3.05);
@@ -586,6 +589,7 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     g.rotation.x=-angle;
     g.userData.rest=-angle;
     g.userData.index=(coupled.get(id)??id)-1;
+    if(touchPoint)touches.set(id,{arm:g,point:touchPoint});
     // Axial hinge. Invert y sin(t) + z (cos(t)-1) to match the solver
     // clearance at the centre of the cup throughout the stroke.
     const pivotPoint=disk?base:home;
@@ -605,7 +609,7 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     hardware.rod(b,radial(b.x,18,angle>0?1.21:-.97),1.6);
     hardware.ball(radial(240+extension,18,angle),2.7,silver,2.6,.7,1);
   }
-  return {moving,seals,centers,postsOnBody};
+  return {moving,seals,touches,centers,postsOnBody};
 }
 
 export function instrument(profile:Geometry) {
@@ -666,7 +670,7 @@ export function instrument(profile:Geometry) {
   for(const [x,r] of [[-11,16.3],[40,16.3],[50+ext,14.5],[229+ext,15.1],[246+ext,14.9],[461+ext,16.8],[481+ext,17.3],[bell-7,34.95]] as const) {
     shell.ring(vec(x),axis,r,.36,black);
   }
-  const {moving,seals,centers,postsOnBody}=mechanism(profile,hardware,ext);
+  const {moving,seals,touches,centers,postsOnBody}=mechanism(profile,hardware,ext);
   const mechanisms=[...moving,...seals];
   for(const key of mechanisms) key.traverse(o=>{
     if(o instanceof T.Mesh) {
@@ -771,5 +775,5 @@ export function instrument(profile:Geometry) {
       colors.needsUpdate=true;
     }
   }
-  return {group,tip,bell,blade,flare,centers,postsOnBody,vents,apply,fitBlade,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
+  return {group,tip,bell,blade,flare,centers,seals,touches,postsOnBody,vents,apply,fitBlade,live:[...Object.values(finishes),pressure,...keyFinish.values()],jacket,windowed};
 }

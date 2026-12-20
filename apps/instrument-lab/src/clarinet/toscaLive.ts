@@ -7,7 +7,7 @@ const letters="ASDFGHQWERTY";
 const pitches="C C# D D# E F F# G G# A A# B".split(" ");
 const midiNumber=({concert}:Note)=>12*(Number(concert.at(-1))+1)+pitches.indexOf(concert.slice(0,-1));
 
-// The same compiled module and lip settings as the solo. Only gestures
+// Live player build of the solo's wind solver. Only gestures
 // cross from the page to the voice. No score clock or sound buffers.
 export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],settings:Rehearsal,
     context:()=>AudioContext,probe:(row:Float32Array,playing:boolean)=>void){
@@ -29,7 +29,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
   const switcher=document.getElementById("latency") as HTMLAnchorElement;
   const route=new URL(location.href);
   const mode=route.searchParams.get("audio");
-  type Gesture={note:number;breath:number;touch:boolean}|{waver:boolean};
+  type Gesture={note:number;breath:number;touch:boolean}|{waver:boolean}|{grip:number};
   const pending:Gesture[]=[];
   let send=(gesture:Gesture)=>{pending.push(gesture);};
   const name=(i:number)=>notes[i]!.concert.replace("A#","B♭").replace("#","♯");
@@ -76,6 +76,11 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     dry.gain.setTargetAtTime(1-amount,t,.012);
   }
   room.oninput=mix;
+  const grip=document.getElementById("grip") as HTMLInputElement;
+  grip.oninput=()=>{
+    document.getElementById("gripValue")!.textContent=grip.value+"%";
+    send({grip:grip.valueAsNumber/100});
+  };
   async function start(){
     if(failed)return;
     const ctx=context();

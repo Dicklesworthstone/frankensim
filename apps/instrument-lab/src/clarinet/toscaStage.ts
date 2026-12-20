@@ -1,10 +1,11 @@
 import * as T from "three";
 import { instrument, MOVING_SLICES } from "./instrument";
+import { performer } from "./toscaGrip";
 import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
 import { theatre } from "./toscaHouse";
-import { FLOW, KEYS, START, MOUTH, gapAt, type Geometry } from "./engine";
+import { FLOW, KEYS, START, MOUTH, WIDTH, gapAt, type Geometry } from "./engine";
 
 export type Surface =
   | {kind:"wave";map:Float32Array;part:string}
@@ -241,7 +242,9 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     tip:"Reed travel ×6 · tap for the last contact",
     section:"Bore colour ±1.8 kPa · tap to measure",
   };
-  function select(next:string,index:number,tap:number,position:string,labels:boolean,angle:number,showSource:boolean,showArrows:boolean){
+  let handMode=0,player:ReturnType<typeof performer>|undefined;
+  function select(next:string,index:number,tap:number,position:string,labels:boolean,angle:number,showSource:boolean,showArrows:boolean,mode:number){
+    handMode=mode;
     const changed=view!==next || focusKey!==index || detail!==position;
     if(changed){
       revision++;
@@ -516,6 +519,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   function motion(row:Float32Array){
     if(isSurface() || view==="flow" || !rendered || view==="tip" || view==="section")return true;
     if(row===rendered)return false;
+    if(handMode && row.length>WIDTH && (view==="body" || view==="keys"))return true;
     for(let j=0;j<24;j++)if(row[KEYS+j]!==rendered[KEYS+j])return true;
     // Panning or looking down the bore can bring the reed into a close-up.
     if(view==="keys" || detail==="bell"){
@@ -649,6 +653,10 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       }else{
         field.show();
         model.apply(row,view,pixels);
+        if(row.length>WIDTH){
+          player??=performer(model,profile);
+          player(row,view,handMode);
+        }
       }
       drawVectors(view,row,station,whole?Math.min(1,span*h/w/340):1,arrows);
       surface=next;

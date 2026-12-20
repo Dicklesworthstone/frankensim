@@ -80,7 +80,7 @@ impl Digit {
         let hover = if i < 7 { -0.0058 } else { -0.0014 };
         let stop = if i < 7 { 0. } else { STROKE };
         let target = if down {
-            stop - 0.0005 + effort * 0.0046
+            stop * (effort / 0.4).min(1.) - 0.0005 + effort * 0.0046
         } else {
             hover
         };
@@ -142,7 +142,7 @@ pub(super) struct Player {
     delta: [f64; HOLES],
     phase: usize,
     jaw: Motion,
-    mean_load: Option<f64>,
+    mean_load: f64,
     load: f64,
     pub(super) effort: f64,
     pub(super) report: [f32; 144],
@@ -168,7 +168,7 @@ impl Player {
                 x: voice.opening,
                 v: 0.,
             },
-            mean_load: None,
+            mean_load: 0.,
             load: 0.,
             effort: 0.75,
             report: [0.; 144],
@@ -279,13 +279,13 @@ impl Player {
             // pushes the lower lip back, avoiding a second static spring.
             let load = self.load / DIV as f64;
             // The first solved preload is already supported at rest.
-            let mean = self.mean_load.get_or_insert(load);
-            if *mean == 0. {
-                *mean = load;
+            if self.mean_load == 0. {
+                self.mean_load = load;
             }
-            *mean += (load - *mean) * DT / 0.012;
+            self.mean_load += (load - self.mean_load) * DT / 0.012;
             self.load = 0.;
-            let force = 950. * (goal - self.jaw.x) - 3.6 * self.jaw.v + 0.035 * (load - *mean);
+            let force =
+                950. * (goal - self.jaw.x) - 3.6 * self.jaw.v + 0.035 * (load - self.mean_load);
             self.jaw
                 .advance(force, 0.0035, voice.reed.minimum_rest(), 0.00065);
         }

@@ -366,6 +366,9 @@ h3{color:#f8eddc;font-weight:500}
 #keybed.piano .sharp b{font-size:15px}
 #studio p,.breathPanel{font-size:12px;color:#d5c8c4}
 #studio p{margin-top:12px}
+#handStudy{display:flex;flex-wrap:wrap;gap:5px 12px;align-items:center;border-top:1px solid var(--line);margin-top:12px;padding-top:9px;color:var(--mint);font:12px/1.5 Jet,monospace}
+#handStudy select{color:var(--honey);font-size:12px}
+#pulpNow{color:#e7d6c8}
 #studio strong{color:var(--honey);font-family:Jet,monospace;white-space:nowrap}
 .breathPanel,.breathPanel>div{display:flex;align-items:center;gap:10px}
 .breathPanel{align-items:stretch;flex-direction:column;justify-content:center}

@@ -31,10 +31,17 @@
   </div>
   <div id="keybed" role="group" aria-label="Concert pitches"></div>
   <p id="keyGuide">Hold or slide to play. Overlap notes to slur. Try <strong>A H Q W R W Q H</strong> for the opening.</p>
+  <div id="handStudy">
+   <select id="digit" aria-label="Inspect a finger or roll"></select>
+   <span id="loadNow"></span>
+   <span id="pulpNow"></span>
+  </div>
+  <p>Hold a low note and ease off the grip. A light touch can leave a key open. Switch to Anatomy to see the bones and tendons.</p>
  </div>
  <div class="breathPanel">
   <div><b id="fingering">—</b><span id="liveStatus" role="status">Opening the instrument…</span><a id="latency" hidden></a></div>
   <label>Breath <input type="range" min="2100" max="3000" step="25" value="2400" id="breath"><output id="breathValue">2.40 kPa</output></label>
+  <label>Grip <input type="range" min="0" max="100" value="75" id="grip"><output id="gripValue">75%</output></label>
   <label>Room <input type="range" min="0" max="100" value="45" id="room"><output id="roomValue">45%</output></label>
   <div><button id="retouch" aria-keyshortcuts="Space">Tongue · Space</button><button id="vibrato" aria-pressed="false" aria-keyshortcuts="V">Vibrato · V</button><button id="midi" hidden aria-pressed="false">MIDI</button></div>
   <span id="reedNow">Reed at rest</span>
