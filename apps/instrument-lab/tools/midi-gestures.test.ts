@@ -125,6 +125,25 @@ test("All Notes Off releases what is held; Reset All Controllers returns to rest
   assert.deepEqual(take(), [{ kind: "release", channel: 3, note: 67, velocity: 0 }]);
 });
 
+test("connectIfAllowed connects only when permission is already granted, and never asks", async () => {
+  for (const [answer, connects] of [["granted", true], ["prompt", false], ["denied", false], ["throws", false]] as const) {
+    let asked = 0;
+    const states: string[] = [];
+    const live = new LiveMidiInput({
+      requestAccess: async () => { ++asked; return Object.assign(new EventTarget(), { inputs: new Map() }) as unknown as MIDIAccess; },
+      queryPermission: async () => { if (answer === "throws") throw new TypeError("no such permission"); return answer; },
+      onMessage: () => {}, onReset: () => {}, onState: (state) => states.push(state.status),
+    });
+    assert.equal(await live.connectIfAllowed(), connects, answer);
+    assert.equal(asked, connects ? 1 : 0, answer);
+    // Connected with no device: it waits for one to be plugged in, as after a click.
+    assert.equal(states.at(-1), connects ? "waiting" : "disconnected", answer);
+    // A second call while connected does nothing.
+    assert.equal(await live.connectIfAllowed(), false, answer);
+    live.dispose();
+  }
+});
+
 test("LiveMidiInput delivers expressions beside the unchanged note and controller messages", async () => {
   class Input extends EventTarget {
     state = "connected";

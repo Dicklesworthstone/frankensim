@@ -81,6 +81,23 @@ try{
       return connect.call(this,target,...args);
     };
   });
+  // One MIDI keyboard whose permission the browser reports as already granted,
+  // so the console connects at load without a click, as for a returning player.
+  await page.addInitScript(()=>{
+    const input=Object.assign(new EventTarget(),{id:"k1",name:"Test keyboard",state:"connected",
+      connection:"closed",async open(){this.connection="open";return this;}});
+    const access=Object.assign(new EventTarget(),{inputs:new Map([[input.id,input]]),outputs:new Map()});
+    navigator.requestMIDIAccess=async()=>access;
+    const permissions=navigator.permissions,query=permissions?.query.bind(permissions);
+    Object.defineProperty(navigator,"permissions",{configurable:true,value:{query:d=>d?.name==="midi"
+      ?Promise.resolve({state:"granted"}):query?query(d):Promise.reject(new TypeError("unsupported"))}});
+    window.midiSend=data=>{
+      const e=new Event("midimessage");
+      Object.defineProperty(e,"data",{value:new Uint8Array(data)});
+      input.dispatchEvent(e);
+    };
+    window.midiUnplug=()=>{input.state="disconnected";access.dispatchEvent(new Event("statechange"));};
+  });
   page.setDefaultTimeout(30000);
   await page.goto(url||"http://127.0.0.1:"+server.httpServer.address().port+"/organ/play/");
   await page.waitForSelector("#board button:enabled");
@@ -553,6 +570,45 @@ try{
   }
   await up("wetyu");
   await page.setViewportSize(viewport);
+  console.log("Testing MIDI input");
+  // Connected at load with no click; one input needs no choice of device.
+  assert.equal(await page.getAttribute("#liveMidi","aria-pressed"),"true");
+  assert.equal(await page.innerText("#midiState"),"Connected to Test keyboard.");
+  assert.equal(await page.isVisible("#midiDevice"),false);
+  const midi=data=>page.evaluate(d=>midiSend(d),data);
+  const pedalsHeld=()=>page.locator('#pedals [aria-pressed="true"]').count();
+  // A note the manual has plays the manual; the pedal takes those below it.
+  await midi([0x90,60,100]);
+  await midi([0x90,48,30]);
+  assert.equal(await held(),1);
+  assert.equal(await pedalsHeld(),1);
+  assert.equal(await page.innerText("#status"),"2 of 5 held");
+  await midi([0x90,35,90]);
+  assert.equal(await page.innerText("#status"),"B1 has no pipe here: C3 to D5");
+  // Note off, and note on at velocity 0, both close the valve.
+  await midi([0x80,60,64]);
+  await midi([0x90,48,0]);
+  assert.equal(await held(),0);
+  assert.equal(await pedalsHeld(),0);
+  // All Notes Off lifts every note this input holds.
+  await midi([0x90,62,80]);
+  await midi([0x90,64,80]);
+  assert.equal(await held(),2);
+  await midi([0xb0,123,0]);
+  assert.equal(await held(),0);
+  // The button disconnects and connects again.
+  await page.click("#liveMidi");
+  assert.equal(await page.getAttribute("#liveMidi","aria-pressed"),"false");
+  await midi([0x90,67,80]);
+  assert.equal(await held(),0);
+  await page.click("#liveMidi");
+  await page.waitForFunction(()=>document.querySelector("#midiState").textContent.startsWith("Connected"));
+  // Unplugging releases its notes and waits for the same keyboard.
+  await midi([0x90,67,80]);
+  assert.equal(await held(),1);
+  await page.evaluate(()=>midiUnplug());
+  await page.waitForFunction(()=>!document.querySelector('#board [aria-pressed="true"]'));
+  assert.match(await page.innerText("#midiState"),/reconnect/);
   if(!url){
     console.log("Testing audio suspension, shutdown and local asset failures");
     // Suspend the real audio clock with a chord sounding. Key releases

@@ -65,6 +65,8 @@ interface MidiInputOptions {
   onReset: () => void;
   onState: (state: MidiInputState) => void;
   requestAccess?: () => Promise<MIDIAccess>;
+  /** The site's MIDI permission without asking for it; a rejection or "prompt" means not granted. */
+  queryPermission?: () => Promise<PermissionState>;
 }
 
 /**
@@ -132,6 +134,28 @@ export class LiveMidiInput {
     this.cancelPending = cancel;
     if (!this.access) this.report("connecting", "Waiting for MIDI input permission…");
     return pending;
+  }
+
+  /**
+   * Connect at once, without a click, when the site already holds MIDI permission (a
+   * returning player). Never prompts: anything short of "granted", or a browser that
+   * cannot say, leaves the page's MIDI button to ask. True when it connected.
+   */
+  async connectIfAllowed(): Promise<boolean> {
+    if (this.disposed || this.enabled) return false;
+    let state: PermissionState;
+    try {
+      state = await (this.options.queryPermission ?? (() => {
+        if (typeof navigator === "undefined" || typeof navigator.requestMIDIAccess !== "function"
+          || !navigator.permissions) return Promise.reject(new Error("unavailable"));
+        return navigator.permissions.query({ name: "midi" as PermissionName }).then((status) => status.state);
+      }))();
+    } catch {
+      return false;
+    }
+    if (state !== "granted" || this.disposed || this.enabled) return false;
+    await this.connect();
+    return true;
   }
 
   /** Retain this identity even while unplugged; never silently switch to another device. */

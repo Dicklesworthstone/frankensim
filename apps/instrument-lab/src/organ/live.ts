@@ -2,6 +2,8 @@ import "./live.css";
 import processor from "./live-worklet.js?url&no-inline";
 import type {Instrument} from "./take";
 import type {stage} from "./stage";
+import {LiveMidiInput} from "../live/midiInput";
+import {MidiGestures} from "../live/midiGestures";
 
 declare const __LIVE_BANK__:Instrument & {playable:string[]};
 declare const __LIVE_WASM__:string;
@@ -395,3 +397,61 @@ for(const row of [board,pedals]){
 }
 range(0);
 void prepare().catch(failed);
+
+// A MIDI keyboard plays the same valves. An organ key only opens its pipe's
+// pallet, so key velocity changes nothing here. A note the manual has plays the
+// manual; the pedal takes the notes below it.
+const byNote=new Map<number,number>();
+for(let j=2*compass-1;j>=0;--j)byNote.set(+ids[j]!%128,j);
+const lowest=Math.min(...byNote.keys()),highest=Math.max(...byNote.keys());
+const pitch=(n:number)=>notes[n%12]!+(Math.floor(n/12)-1);
+const midiState=el("midiState"),midiButton=el("liveMidi");
+const midiDevice=el("midiDevice") as HTMLSelectElement;
+let midiOn=false,midiMessage="";
+const gestures=new MidiGestures(g=>{
+  if(g.kind==="release")release("m"+g.channel+"/"+g.note);
+  if(g.kind!=="press")return;
+  const j=byNote.get(g.note);
+  if(j===undefined){
+    status.textContent=pitch(g.note)+" has no pipe here: "+pitch(lowest)+" to "+pitch(highest);
+    return;
+  }
+  // Browsers start sound only after a click or tap; a MIDI note is not one.
+  if(context.state!=="running"&&!navigator.userActivation?.hasBeenActive){
+    midiState.textContent="Click or tap the page once to start the sound";
+    return;
+  }
+  midiState.textContent=midiMessage;
+  press("m"+g.channel+"/"+g.note,j);
+});
+const midi=new LiveMidiInput({
+  onMessage(){},
+  onExpression:m=>gestures.accept(m),
+  onReset:()=>gestures.reset(),
+  onState(s){
+    midiOn=s.status!=="disconnected"&&s.status!=="error";
+    midiButton.setAttribute("aria-pressed",String(midiOn));
+    // Never suggest that another controller took over on unplug.
+    midiDevice.replaceChildren(...s.inputs.map(({id,name},i)=>new Option(
+      s.inputs.some(other=>other.name===name&&other.id!==id)?i+1+" · "+name:name,id)));
+    if(s.selectedId!==null&&!s.inputs.some(input=>input.id===s.selectedId)){
+      const absent=new Option("Disconnected",s.selectedId);
+      absent.disabled=true;
+      midiDevice.add(absent);
+    }
+    midiDevice.value=s.selectedId??"";
+    midiDevice.hidden=!midiOn||s.inputs.length<2;
+    midiMessage=s.status==="disconnected"?"":s.message;
+    midiState.textContent=midiMessage;
+  },
+});
+midiDevice.onchange=()=>midi.select(midiDevice.value);
+el("midiLine").hidden=typeof navigator.requestMIDIAccess!=="function";
+midiButton.onclick=()=>{
+  // This click is the gesture that lets later MIDI notes start the sound.
+  if(context&&context.state==="suspended")void context.resume().catch(failed);
+  if(midiOn)midi.disconnect();
+  else void midi.connect();
+};
+// A returning player whose browser already allowed MIDI plays without a click.
+void midi.connectIfAllowed();
