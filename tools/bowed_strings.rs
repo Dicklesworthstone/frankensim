@@ -17,6 +17,7 @@ fs-math = { path = "../crates/fs-math" }
 //! offsets to hold each loaded pair in plane, then pivot off the trailing side.
 #[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
 pub mod causal_transit;
+pub mod finger_contact;
 #[path = "../crates/fs-vfit/src/waveguide/guide_span.rs"]
 pub mod guide_span;
 #[path = "../crates/fs-modal/src/moving_span.rs"]
@@ -1355,13 +1356,19 @@ fn main() -> io::Result<()> {
             edges,
         })
     } else if let Some(option) = args.next() {
-        let loads = match option.as_str() {
-            "--rehearse" => None,
+        let mut input = || {
+            File::open(
+                args.next()
+                    .ok_or_else(|| io::Error::other("missing grip data"))?,
+            )
+        };
+        let (loads, grasp) = match option.as_str() {
+            "--rehearse" => (None, None),
             "--rehearse-recovery" if body.fingers.is_some() => {
-                let path = args
-                    .next()
-                    .ok_or_else(|| io::Error::other("missing grip loads"))?;
-                Some(grip_trials(File::open(path)?, &controls)?)
+                (Some(grip_trials(input()?, &controls)?), None)
+            }
+            "--rehearse-grip" if body.fingers.is_some() => {
+                (None, Some(Grasp::read(input()?, &controls)?))
             }
             _ => return Err(io::Error::other("invalid bow rehearsal or missing fingers")),
         };
@@ -1372,6 +1379,7 @@ fn main() -> io::Result<()> {
             body,
             shared,
             loads.as_deref(),
+            grasp.as_ref(),
             &mut out,
         )?;
         return out.flush();
@@ -1409,6 +1417,88 @@ fn main() -> io::Result<()> {
 
 const EFFORT: [f64; 5] = [1., 1.125, 0.875, 1.25, 0.75];
 
+// A constant grasp geometry, with five possible sets of muscle demands
+// per millisecond. The pad and tendon states belong to the player, not
+// to any one effort. The input carries no predicted contact forces.
+struct Grasp {
+    digits: Vec<(finger_contact::Mechanics, f64)>,
+    frames: Vec<[f64; 26]>,
+}
+
+impl Grasp {
+    fn read(input: impl Read, controls: &[Gesture]) -> io::Result<Self> {
+        fn row<const N: usize>(reader: &mut impl Read) -> io::Result<[f64; N]> {
+            let mut data = [0.; N];
+            for x in &mut data {
+                let mut bytes = [0; 8];
+                reader.read_exact(&mut bytes)?;
+                *x = f64::from_le_bytes(bytes);
+                if !x.is_finite() {
+                    return Err(io::Error::other("non-finite grasp input"));
+                }
+            }
+            Ok(data)
+        }
+        let mut file = io::BufReader::new(input);
+        if row::<5>(&mut file)? != EFFORT {
+            return Err(io::Error::other("unexpected grip effort order"));
+        }
+        let mut digits = Vec::with_capacity(4);
+        for _ in 0..4 {
+            let card = row(&mut file)?;
+            let middle = row(&mut file)?;
+            let [across, down, arm] = row(&mut file)?;
+            let system = finger_contact::Finger::from_card(card, Some(middle), false)
+                .and_then(|finger| finger.mechanics(across, down))
+                .ok_or_else(|| io::Error::other("unreachable grip"))?;
+            digits.push((system, arm));
+        }
+        let mut frames = Vec::with_capacity(controls.len());
+        for (index, (_, gesture)) in controls.iter().enumerate() {
+            // Weight moment, lever to the resultant, four load shares,
+            // then four recruitment targets for each effort.
+            let frame = row::<26>(&mut file)?;
+            let total = gesture.iter().map(|c| c[3]).sum::<f64>();
+            let loaded = total > 0.;
+            let share = &frame[2..6];
+            if frame[1..].iter().any(|&x| x < 0.)
+                || !total.is_finite()
+                || (loaded && index == 0)
+                || loaded != (frame[1] > 0.)
+                || share.iter().zip(gesture).any(|(&q, c)| {
+                    c[3] < 0. || (q > 0.) != (c[3] > 0.) || (q * total - c[3]).abs() > 1e-12 * total
+                })
+            {
+                return Err(io::Error::other("inconsistent grip geometry or lift"));
+            }
+            frames.push(frame);
+        }
+        if file.read(&mut [0])? != 0 {
+            return Err(io::Error::other("excess grip commands"));
+        }
+        Ok(Self { digits, frames })
+    }
+
+    fn advance(&self, hand: &mut [finger_contact::Motion; 4], t: usize, choice: usize) -> [f64; 4] {
+        let surface = finger_contact::Surface {
+            gap: 0.,
+            action: 0.,
+            tension: 0.,
+            left: 1.,
+            right: 1.,
+        };
+        let frame = &self.frames[t];
+        let mut torque = 0.;
+        for (j, &(system, arm)) in self.digits.iter().enumerate() {
+            let goal = frame[6 + 4 * choice + j];
+            torque += hand[j].millisecond(system, surface, goal).force * arm;
+        }
+        // Even in flight advance all four fingers, but exert no load.
+        let normal = (torque + frame[0]).max(0.) / if frame[1] > 0. { frame[1] } else { 1. };
+        std::array::from_fn(|k| normal * frame[2 + k])
+    }
+}
+
 // Nonlinear grip: multiplying the muscle request need not multiply the
 // force delivered to the hair. The nominal trial is already in controls.
 fn grip_trials(file: impl Read, controls: &[Gesture]) -> io::Result<Vec<Vec<[f64; 4]>>> {
@@ -1444,19 +1534,27 @@ fn grip_trials(file: impl Read, controls: &[Gesture]) -> io::Result<Vec<Vec<[f64
 
 // Rehearse from a common physical state only at a bow lift. Keep the
 // nominal gesture unless consecutive windows lose single-slip motion.
-// Emit *only* hand loads. Playback starts afresh and never splices states.
+// Emit efforts. A dynamic grip also returns the four loads for comparison
+// against a fresh replay. Playback never splices states or uses trial audio.
 fn rehearse(
     controls: &[Gesture],
     mut strings: Vec<Wire>,
     mut body: Supports,
     mut shared: Option<SharedBow>,
     loads: Option<&[Vec<[f64; 4]>]>,
+    grasp: Option<&Grasp>,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let mut begin = 0;
     let mut changes = 0;
     let mut attempts = 0;
+    let mut hand = Default::default();
     out.write_all(&1_f64.to_le_bytes())?;
+    if let Some(grasp) = grasp {
+        for force in grasp.advance(&mut hand, 0, 0) {
+            out.write_all(&force.to_le_bytes())?;
+        }
+    }
     for end in 1..controls.len() {
         if end + 1 < controls.len()
             && (controls[end].1.iter().any(|c| c[3] > 0.)
@@ -1467,12 +1565,23 @@ fn rehearse(
         let mut best = None;
         let mut score = f64::NEG_INFINITY;
         let mut gesture = controls[begin..=end].to_vec();
+        let mut selected = Vec::new();
         for (i, factor) in EFFORT.into_iter().enumerate() {
             let mut trial = strings.clone();
             let mut shell = body.clone();
             let mut bow = shared.clone();
             let mut scale = factor;
-            if let Some(loads) = loads
+            let mut fingers = hand.clone();
+            if let Some(grasp) = grasp {
+                // The common lift frame has already been integrated.
+                for (t, (_, row)) in gesture.iter_mut().enumerate().skip(1) {
+                    let forces = grasp.advance(&mut fingers, begin + t, i);
+                    for (wire, force) in row.iter_mut().zip(forces) {
+                        wire[3] = force;
+                    }
+                }
+                scale = 1.;
+            } else if let Some(loads) = loads
                 && i > 0
             {
                 for ((_, row), forces) in gesture.iter_mut().zip(&loads[i - 1][begin..=end]) {
@@ -1494,22 +1603,36 @@ fn rehearse(
             attempts += 1;
             // Still stop at the first acceptable stroke. If none passes,
             // prefer a grip that recovers over sustained multiple slips.
-            let quality = if loads.is_some() { -deficit } else { lock };
+            let quality = if loads.is_some() || grasp.is_some() {
+                -deficit
+            } else {
+                lock
+            };
             if quality > score {
-                best = Some((factor, trial, shell, bow));
+                best = Some((factor, trial, shell, bow, fingers));
+                if grasp.is_some() {
+                    selected.clear();
+                    selected.extend(gesture[1..].iter().map(|(_, row)| row.map(|c| c[3])));
+                }
                 score = quality;
             }
             if lock >= MIN_LOCK {
                 break;
             }
         }
-        let (factor, trial, shell, bow) = best.unwrap();
+        let (factor, trial, shell, bow, fingers) = best.unwrap();
         changes += usize::from(factor != 1.);
         strings = trial;
         body = shell;
         shared = bow;
-        for _ in begin..end {
+        hand = fingers;
+        for t in 0..end - begin {
             out.write_all(&factor.to_le_bytes())?;
+            if let Some(row) = selected.get(t) {
+                for force in row {
+                    out.write_all(&force.to_le_bytes())?;
+                }
+            }
         }
         begin = end;
     }
@@ -1950,6 +2073,33 @@ mod tests {
         assert!(grip_trials(&rows[..rows.len() - 1], &controls).is_err());
         controls[0].1[2][3] = 0.;
         assert!(grip_trials(rows.as_slice(), &controls).is_err());
+    }
+
+    #[test]
+    fn g3_lift_carries_grip_state_but_applies_no_string_load() {
+        // Use the same index geometry at each of four test levers.
+        let finger = finger_contact::Finger::from_card(
+            [46.3, 27., 18.3, 15.48, 10.71, 7.71, 16.78, 9.07, 8.5].map(|x| x * 0.001),
+            Some([0.0135, 0.0075]),
+            false,
+        )
+        .unwrap();
+        let mut lift = [0.; 26];
+        lift[6] = 4.;
+        let mut draw = [0.; 26];
+        draw[1..4].copy_from_slice(&[0.25, 0.75, 0.25]);
+        let grasp = Grasp {
+            digits: vec![(finger.mechanics(0.055, 0.012).unwrap(), 0.04); 4],
+            frames: vec![lift, draw],
+        };
+        let mut held = Default::default();
+        for _ in 0..90 {
+            assert_eq!(grasp.advance(&mut held, 0, 0), [0.; 4]);
+        }
+        let mut fresh = Default::default();
+        assert_eq!(grasp.advance(&mut fresh, 1, 1), [0.; 4]);
+        let [a, b, _, _] = grasp.advance(&mut held, 1, 1);
+        assert!(a > 0. && (a - 3. * b).abs() < 1e-12);
     }
 
     #[test]

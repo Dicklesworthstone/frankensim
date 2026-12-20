@@ -26,6 +26,22 @@ pub struct Finger {
 }
 
 impl Finger {
+    /// Geometry and tendon moment arms in metres, in link-card order.
+    pub fn from_card(card: [f64; 9], middle: Option<[f64; 2]>, thumb: bool) -> Option<Self> {
+        if !card.iter().all(|x| (0.001..0.1).contains(x)) {
+            return None;
+        }
+        let [a, b, c, r, s, t, u, v, radius] = card;
+        Some(Self {
+            thumb,
+            length: [a, b, c],
+            radius,
+            deep: [r, s, t],
+            superficial: [u, v],
+            middle,
+        })
+    }
+
     /// Relative joint angles at a specified normal distance below the
     /// knuckle. Flexion of the middle joint shortens the knuckle-tip
     /// chord monotonically in the permitted range. Solve for it before
@@ -312,7 +328,7 @@ impl Mechanics {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Motion {
     pub y: f64,
     pub speed: f64,
@@ -323,6 +339,16 @@ pub struct Motion {
 }
 
 impl Motion {
+    /// One motor control frame, including all four contact substeps.
+    pub fn millisecond(&mut self, system: Mechanics, surface: Surface, goal: f64) -> Touch {
+        let command = system.command(surface, goal);
+        let mut touch = Touch::default();
+        for _ in 0..4 {
+            touch = self.step(system, surface, command, 0.00025);
+        }
+        touch
+    }
+
     /// Inverse, quasistatic support at an opposed pad. The grasp gives
     /// the compressive reaction. Recover its indentation and least-norm
     /// tensile effort. Keep the pulp relaxation across changes of load.

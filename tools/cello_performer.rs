@@ -51,27 +51,11 @@ fn main() -> io::Result<()> {
     assert!(channels.fract() == 0. && (1.0..=10.).contains(&channels));
     let mut digits = Vec::new();
     for _ in 0..channels as usize {
-        let [a, b, c, r, s, t, u, v, radius] = row(&mut input)?;
-        assert!(
-            [a, b, c, r, s, t, u, v, radius]
-                .iter()
-                .all(|x| (0.001..0.1).contains(x))
-        );
-        digits.push((
-            Finger {
-                thumb: opposition,
-                length: [a, b, c],
-                radius,
-                deep: [r, s, t],
-                superficial: [u, v],
-                middle: if extended {
-                    Some(row(&mut input)?)
-                } else {
-                    None
-                },
-            },
-            Motion::default(),
-        ));
+        let card = row(&mut input)?;
+        let middle = extended.then(|| row(&mut input)).transpose()?;
+        let digit = Finger::from_card(card, middle, opposition)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "invalid finger card"))?;
+        digits.push((digit, Motion::default()));
     }
     let mut output = BufWriter::new(File::create_new(path)?);
     for frame in 0..frames as usize {
@@ -100,12 +84,7 @@ fn main() -> io::Result<()> {
                 assert!(gap == 0. && action == 0.);
                 state.support(system, goal, 0.001)
             } else {
-                let command = system.command(surface, goal);
-                let mut touch = Default::default();
-                for _ in 0..4 {
-                    touch = state.step(system, surface, command, 0.00025);
-                }
-                touch
+                state.millisecond(system, surface, goal)
             };
             let Some([base, pip, dip]) = digit.pose(across, rest + state.y) else {
                 return Err(io::Error::new(
