@@ -1,0 +1,243 @@
+//! Three articulated links at a commanded posture. SI units.
+//!
+//! The motor sets the unloaded trajectory. Contact responds to *both*
+//! the motor and the deflection of this chain under load. The linearisation
+//! holds the Jacobian and inertia at the grip for one short interaction,
+//! not the joint angles. A flexor crossing two joints loads both. There
+//! is no independent spring between the commanded tip and the object.
+//!
+//! The state is a caller-owned array: three angular deviations, their
+//! rates, the delayed strain coordinate of a fat pad and shear displacement.
+#![deny(unsafe_code)]
+
+pub const DIM: usize = 21;
+pub const DOF: usize = 8;
+type Vec3 = [f64; 3];
+
+#[derive(Clone, Copy, Default)]
+pub struct Digit {
+    inverse: [Vec3; 3],
+    tip: [Vec3; 2],
+    paths: [Vec3; 4],
+    angles: Vec3,
+    pad_depth: f64,
+    callus: f64,
+    width: f64,
+    friction: f64,
+    tone: f64,
+}
+
+fn dot(a: Vec3, b: Vec3) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross([x, y, z]: Vec3, [u, v, w]: Vec3) -> Vec3 {
+    [y * w - z * v, z * u - x * w, x * v - y * u]
+}
+
+impl Digit {
+    pub fn admit(card: &[f64]) -> bool {
+        card.len() == DIM
+            && card.iter().all(|v| v.is_finite())
+            && card[..3].iter().all(|v| (0.01..=0.08).contains(v))
+            && card[3..6].iter().all(|v| (0.002..=0.06).contains(v))
+            && card[6..12].iter().all(|v| (0.0..=0.03).contains(v))
+            && (0.003..=0.014).contains(&card[12])
+            && (0.0001..0.2 * card[12]).contains(&card[13])
+            && (0.002..=0.012).contains(&card[14])
+            && (0.0002..=0.001).contains(&card[15])
+            && (1.0e8..=8.0e9).contains(&card[16])
+            && (0.002..=0.008).contains(&card[17])
+            && card[18..20].iter().all(|v| (0.0..=0.0015).contains(v))
+            && (0.0..=1.6).contains(&card[20])
+    }
+
+    /// Absolute elevations in the plane of flexion, direction cosine
+    /// along the second transverse axis, and co-contraction (dimensionless).
+    pub fn new(card: &[f64], pose: [f64; 5], thumb: bool, left: bool) -> Option<Self> {
+        let [a, b, c, y, tone] = pose;
+        if !Self::admit(card)
+            || !pose.iter().all(|x| x.is_finite())
+            || y.abs() > 1.
+            || !(0.2..=3.).contains(&tone)
+        {
+            return None;
+        }
+        // The derivative of distal translation w.r.t. a joint is the
+        // downstream lever rotated through a right angle. Sum the kinetic
+        // energy of each translating centre plus its own rotational term.
+        let mut mass = [[0.; 3]; 3];
+        let mut horizontal = [0.; 3];
+        let mut vertical = [0.; 3];
+        let sign = if thumb { -1. } else { 1. };
+        for (i, alpha) in [a, b, c].into_iter().enumerate() {
+            let (s, v) = alpha.sin_cos();
+            let dx = card[i] * v;
+            let dz = card[i] * s;
+            for j in 0..=i {
+                for k in 0..=i {
+                    let xx = (horizontal[j] + dx * 0.5) * (horizontal[k] + dx * 0.5);
+                    let zz = (vertical[j] + dz * 0.5) * (vertical[k] + dz * 0.5);
+                    mass[j][k] += card[i + 3] * (xx + zz + card[i].powi(2) / 12.);
+                }
+            }
+            for j in 0..=i {
+                horizontal[j] += dx;
+                vertical[j] += dz;
+            }
+        }
+        let [p, q, r] = mass;
+        let adj = [cross(q, r), cross(r, p), cross(p, q)];
+        let det = dot(adj[0], p);
+        if !det.is_finite() || det <= 0. {
+            return None;
+        }
+        let deep = card[6..9].try_into().ok()?;
+        let shallow = card[9..12].try_into().ok()?;
+        // Positive moment arms flex the link. Antagonists have opposite
+        // signs. The interosseous path also helps extend the IP joints.
+        let extensor = [-0.010, -0.007, -0.0045];
+        let intrinsic = if thumb {
+            [0.015, 0., 0.]
+        } else {
+            [0.012, -0.004, -0.003]
+        };
+        Some(Self {
+            tip: [
+                horizontal.map(|x| -sign * x),
+                vertical.map(|z| sign * y * z),
+            ],
+            inverse: adj.map(|v| v.map(|x| x / det)),
+            paths: [deep, shallow, extensor, intrinsic],
+            angles: [-a * sign, sign * (a - b), sign * (b - c)],
+            pad_depth: card[17],
+            callus: card[if left { 18 } else { 19 }],
+            width: card[14],
+            friction: card[20],
+            tone,
+        })
+    }
+
+    /// Deflection caused by load, in the object's two transverse axes.
+    pub fn offset(&self, state: &[f64]) -> [f64; 2] {
+        self.tip.map(|arm| dot(arm, [state[0], state[1], state[2]]))
+    }
+
+    /// Force is that exerted ON the distal link. Returns flexor tensions
+    /// (deep and superficial) and the magnitude of ligament torque.
+    pub fn advance(&self, dt: f64, state: &mut [f64], force: [f64; 2]) -> Vec3 {
+        let q = [state[0], state[1], state[2]];
+        let u = [state[3], state[4], state[5]];
+        let mut torque = [0.; 3];
+        let mut resistance = 0.;
+        for i in 0..3 {
+            // Slack collateral and capsular tissue stiffens on approach
+            // to a joint's end stop. Subtract resting torque, which was
+            // balanced by the player at the unloaded posture.
+            let (min, max, k, b) = [
+                (-1.6, 1.7, 0.45, 0.005),
+                (-0.08, 1.94, 0.25, 0.002),
+                (-0.25, 1.36, 0.11, 0.0007),
+            ][i];
+            let limit = |a: f64| 3.5 * ((a - max).max(0.).powi(2) - (min - a).max(0.).powi(2));
+            let ligament = k * q[i] + limit(self.angles[i] + q[i]) - limit(self.angles[i]);
+            resistance += ligament * ligament;
+            torque[i] = force[0] * self.tip[0][i] + force[1] * self.tip[1][i] - ligament - b * u[i];
+        }
+        let mut tension = [0.; 4];
+        for (k, r) in self.paths.iter().enumerate() {
+            let rest = [4., 3., 3., 2.][k] * self.tone;
+            let stiffness = [14000., 11500., 10500., 9500.][k] * self.tone;
+            // Shortening unloads a tendon. The tendon cannot push.
+            let change = -stiffness * (dot(*r, q) + 0.0012 * dot(*r, u));
+            tension[k] = (rest + change).max(0.);
+            for j in 0..3 {
+                torque[j] += (tension[k] - rest) * r[j];
+            }
+        }
+        for i in 0..3 {
+            state[i + 3] += dt * dot(self.inverse[i], torque);
+            state[i] += dt * state[i + 3];
+        }
+        [tension[0], tension[1], resistance.sqrt()]
+    }
+
+    /// Compress a pad by 'depth' and shear it by a relative displacement
+    /// increment. The keratinised layer spreads the contact over more
+    /// pulp. The delayed strain is a Maxwell branch in parallel with
+    /// the nonlinear elastic skeleton. A detached pad cannot pull.
+    pub fn pad(&self, dt: f64, state: &mut [f64], depth: f64, slip: f64) -> [f64; 2] {
+        let x = depth.max(0.);
+        let strain = x / self.pad_depth;
+        let area = (self.width + 2. * self.callus) * (0.004 + 3. * self.callus);
+        let flesh = 100_000. * area / self.pad_depth;
+        let skin = 1.5e6 * area / self.callus.max(1e-6);
+        let k = 1. / (1. / flesh + 1. / skin);
+        let compression = k * (x * (1. + 10. * strain.powi(2)) + 0.85 * (x - state[6]));
+        let normal = compression.max(0.);
+        state[6] += dt / (0.009 + dt) * (x - state[6]);
+        let maximum = self.friction * normal;
+        let shear = 0.65 * k;
+        let f = (shear * (state[7] + slip)).clamp(-maximum, maximum);
+        state[7] = f / shear;
+        [normal, f]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn index(tone: f64, left: bool) -> Digit {
+        let card = [
+            0.045, 0.025, 0.020, 0.01927, 0.00603, 0.00613, 0.0154, 0.0107, 0.0076, 0.0167, 0.009,
+            0., 0.0074, 0.00111, 0.0046, 0.00052, 3e9, 0.0042, 0.00063, 0.00024, 0.69,
+        ];
+        Digit::new(&card, [0.5, -0.82, -1.41, -0.93, tone], false, left).unwrap()
+    }
+
+    #[test]
+    fn g3_bracing_the_flexors_reduces_deflection_and_the_joint_unloads() {
+        let mut soft = 0.;
+        for tone in [0.75, 1.80] {
+            let d = index(tone, true);
+            let mut state = [0.; DOF];
+            let mut load = 0.;
+            for _ in 0..12000 {
+                load = d.advance(1. / 48000., &mut state, [1., 0.])[0];
+            }
+            let x = d.offset(&state)[0];
+            assert!(
+                load > 4. * tone && x > 1e-5 && x < 0.004,
+                "{tone} {load} {x}"
+            );
+            if soft > 0. {
+                assert!(x < soft);
+            }
+            soft = x;
+            for _ in 0..16000 {
+                d.advance(1. / 48000., &mut state, [0., 0.]);
+            }
+            assert!(d.offset(&state)[0].abs() < x * 1e-3);
+        }
+    }
+
+    #[test]
+    fn g0_pad_relaxes_slips_and_separates() {
+        let mut first = 0.;
+        for left in [false, true] {
+            let d = index(1., left);
+            let mut state = [0.; DOF];
+            let dt = 1. / 48000.;
+            let [initial, t] = d.pad(dt, &mut state, 0.001, 0.01);
+            assert!(initial > first && (t - initial * 0.69).abs() < 1e-11);
+            first = initial;
+            for _ in 0..2000 {
+                d.pad(dt, &mut state, 0.001, 0.);
+            }
+            let [steady, _] = d.pad(dt, &mut state, 0.001, 0.);
+            assert!(steady > 0. && steady < initial);
+            assert_eq!(d.pad(dt, &mut state, -0.001, -0.005), [0., 0.]);
+        }
+    }
+}

@@ -2,6 +2,8 @@
 //! The two polarisations see different columns of the *same* power map.
 //! A string coordinate is relative to the affine lift of its moving end.
 use super::{Axis, BLOCK, Leaf, PI, RATE};
+#[path = "../../../tools/digit.rs"]
+mod digit;
 
 const N: usize = 6;
 const M: usize = 96;
