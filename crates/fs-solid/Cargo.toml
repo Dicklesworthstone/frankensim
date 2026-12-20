@@ -127,6 +127,10 @@ name = "rod_dynamics"
 path = "tests/rod_dynamics.rs"
 
 [[test]]
+name = "shell_moving_load_fidelity"
+path = "tests/shell_moving_load_fidelity.rs"
+
+[[test]]
 name = "solid_core_thermal"
 path = "tests/solid_core_thermal/main.rs"
 

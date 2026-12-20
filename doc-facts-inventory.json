@@ -6566,6 +6566,7 @@
     "crates/fs-solid/tests/rod_tensile_strength.rs",
     "crates/fs-solid/tests/rod_tensile_strength/combined.rs",
     "crates/fs-solid/tests/rod_thermal_field.rs",
+    "crates/fs-solid/tests/shell_moving_load_fidelity.rs",
     "crates/fs-solid/tests/shell_operator.rs",
     "crates/fs-solid/tests/shell_time.rs",
     "crates/fs-solid/tests/solid_contact_network.rs",

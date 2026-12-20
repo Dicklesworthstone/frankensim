@@ -500,9 +500,9 @@ impl ShellPlate {
                 what: "material requires E > 0, density > 0, and -1 < nu < 0.5".into(),
             });
         }
-        if self.identity.model_id.is_empty()
-            || self.identity.source_id.is_empty()
-            || self.identity.state_id.is_empty()
+        if self.identity.model_id.trim().is_empty()
+            || self.identity.source_id.trim().is_empty()
+            || self.identity.state_id.trim().is_empty()
         {
             return Err(ShellError::InvalidInput {
                 what: "model_id, source_id, and state_id are required".into(),
