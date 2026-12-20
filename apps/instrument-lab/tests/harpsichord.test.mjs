@@ -99,7 +99,10 @@ test("G5. Each soundboard binds every audio and motion asset", { skip: !dir }, a
       const stop = Math.min(first + 64, t.escapes.length);
       assert.equal(edge.length, (stop - first) * 512 * 8 * 2);
       for (let j = first; j < stop; j++) {
-        const release = t.escapes[j][0];
+        const [release, , , , work, energy] = t.escapes[j];
+        const e = t.events[Math.floor(j / 2)];
+        assert.ok(release > Math.round(e.on * t.rate) && release < Math.round(e.off * t.rate));
+        assert.ok(work > 0 && energy > 0, `${t.id} quill ${j} at ${e.on} s`);
         const k = 192 + release - Math.min(release, t.escapes[j ^ 1][0]);
         assert.ok(k >= 192 && k < 512);
         const offset = ((j - first) * 512 + k) * 16;
@@ -185,14 +188,22 @@ test("G3. The two statements preserve the reading with different pacing", { skip
     if (bar === 27) assert.ok(turn[3].on - turn[2].on > 0.19);
     assert.deepEqual(keys(turn.slice(-2)), [64, 66]);
   }
-  for (const bar of [37, 48]) {
+  for (const [bar, pairs] of [[37, 5], [48, 5], [39, 6], [50, 8]]) {
     const turn = right(bar).filter((e) => e.gesture === "turn");
-    assert.deepEqual(keys(turn.slice(0, 3)), [69, 71, 73]);
-    assert.deepEqual(keys(turn.slice(-3)), [71, 69, 68]);
-    assert.ok(turn[2].off < turn[3].on);
-    assert.ok(turn[3].off < turn[4].on);
-    assert.ok(turn[1].on - turn[0].on > 2 * (turn[9].on - turn[8].on));
-    assert.ok(turn.at(-2).on - turn.at(-3).on > 0.5);
+    const finalBar = bar === 39 || bar === 50;
+    assert.deepEqual(keys(turn), [69, 71, ...Array(pairs).fill([73, 71]).flat(), 69, finalBar ? 71 : 68]);
+    // Check finger lift on the solver clock. The B before the exit
+    // leads into a pause in bar 23 and overlaps the A in bar 25.
+    const gap = (i) => Math.round(turn[i + 1].on * t.rate) - Math.round(turn[i].off * t.rate);
+    assert.equal(gap(0), ((finalBar ? 64 : 54) * t.rate) / 1000);
+    for (let i = 2; i < turn.length - 3; i++) {
+      assert.equal(gap(i), ((turn[i].key === 71 ? 9 : 4) * t.rate) / 1000, `bar ${bar}, stroke ${i}`);
+    }
+    assert.equal(gap(turn.length - 3), ((finalBar ? -9 : 24) * t.rate) / 1000);
+    if (!finalBar) {
+      assert.ok(turn[1].on - turn[0].on > 2 * (turn[9].on - turn[8].on));
+      assert.ok(turn.at(-2).on - turn.at(-3).on > 0.5);
+    }
   }
   const cadence = (bar) => t.events.filter((e) => e.playBar === bar).slice(-5);
   assert.equal(right(39)[0].key, 69);
@@ -237,9 +248,22 @@ test("G3. Carry the octave but clear the descending answers in bars 17–19", { 
     assert.equal(answers, start === 31 ? 6 : 10);
   }
   assert.equal(repeats.length, 4);
-  // Both strings must actually quiet down before the next stroke.
-  // The second half of each 800-sample frame stores sqrt(energy).
   for (const take of takes) {
+    // Bar 17 opens out on the repeat. Time the five moved attacks
+    // from the first high G, using the earlier slip of each pair.
+    const times = (bar) => {
+      const slips = take.events.flatMap((e, i) =>
+        e.playBar === bar && !e.hand ? [Math.min(take.escapes[2 * i][0], take.escapes[2 * i + 1][0])] : [],
+      );
+      return slips.map((s) => (s - slips[3]) / take.rate);
+    };
+    const first = times(31),
+      again = times(42);
+    for (const i of [4, 5, 6, 10, 12]) {
+      assert.ok(again[i] - first[i] > 0.02, `${take.id} bar 17, attack ${i}`);
+    }
+    // Both strings must actually quiet down before the next stroke.
+    // The second half of each 800-sample frame stores sqrt(energy).
     const strip = gunzipSync(await read(take.assets.keys.file));
     const n = take.wires.length;
     for (const [a, b] of repeats) {

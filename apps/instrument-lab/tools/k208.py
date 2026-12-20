@@ -8,11 +8,23 @@ import math
 from pathlib import Path
 import subprocess
 
+# Preparation and export both use assertions for the physical checks,
+# including same-key returns, PCM range and matching scores across boards.
+if not __debug__:
+    raise RuntimeError('K.208 requires Python assertions. Disable -O and PYTHONOPTIMIZE.')
+
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / 'data/instruments'
 SCORE = DATA / 'phrases/k208.tsv'
 CARD = DATA / 'descriptions/harpsichord/description.tsv'
 RATE = 48000
+# One line per value, in plucked_bank's input order.
+ASSEMBLY_SCALARS = (
+    'mesh band pitch_m bridge_height_m tail_margin_m board_h_m bridge_kg_m '
+    'rho el er glr nu eta leaf_length_m overlap_m leaf_width_m leaf_thickness_m '
+    'leaf_e travel_m clearance_m pad_drag_kg_s wire_bending_loss air_density '
+    'sound_speed air_viscosity bridge_ei'
+).split()
 RIBS = [[y, .035, end, .009, .011] for y, end in
         [(.148,.71),(.306,.52),(.455,.381),(.657,.305),(.859,.244),(1.062,.164)]]
 
@@ -517,9 +529,8 @@ def ornaments(result, beats, written):
         assert len(keys) == len(times)
         for n, (at, key, end) in enumerate(zip(times, keys, times[1:]+[until])):
             rise = 34 if n == 0 else 31 if n >= len(keys)-2 else (24, 29, 26)[n % 3]
-            # On the way up to speed lift the alternating fingers before
-            # the next stroke. The pad closes during the 30 ms return.
-            # Keep the entry, long arrival and both exit notes joined.
+            # Finger lift starts the 30 ms key return. The falling jack
+            # determines when the pad actually reaches the wire.
             overlap = 26 if n % 2 else 17
             if beat == 3 and n < len(keys)-2:
                 overlap = -35 if key == 68 else -54
@@ -599,6 +610,15 @@ def scale(key):
             f = (key-a)/(b-a)
             return .001*x*(y/x)**f, .001*(r+(s-r)*f)
     raise ValueError(key)
+
+
+def strokes(notes, card):
+    """Wire, start and lift samples, and rise duration in samples."""
+    for e in notes:
+        first = int(e['key'] - card['first_key']) * card['ranks']
+        on, off, rise = (round(RATE * e[k]) for k in ('on', 'off', 'rise'))
+        for rank in range(card['ranks']):
+            yield first + rank, on, off, rise
 
 
 def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
@@ -685,14 +705,12 @@ def prepare(out, wood, mesh, band, ranks, study, flexible, stagger=False):
     out.mkdir(parents=True, exist_ok=True)
     with (out/'assembly.txt').open('x') as f:
         print(len(wires), len(notes)*ranks, round(seconds*RATE), file=f)
-        for name in 'mesh band pitch_m bridge_height_m tail_margin_m board_h_m bridge_kg_m rho el er glr nu eta leaf_length_m overlap_m leaf_width_m leaf_thickness_m leaf_e travel_m clearance_m pad_drag_kg_s wire_bending_loss air_density sound_speed air_viscosity'.split():
+        for name in ASSEMBLY_SCALARS:
             print(p[name], file=f)
-        print(p['bridge_ei'], file=f)
         for w in wires:
             print(*(w[k] for k in ['x','length','diameter','mu','ei','tension','pluck','clearance']), file=f)
-        for e in notes:
-            for rank in range(ranks):
-                print(int(e['key']-p['first_key'])*ranks+rank, *(round(RATE*e[k]) for k in ['on','off','rise']), file=f)
+        for stroke in strokes(notes, p):
+            print(*stroke, file=f)
         for rib in ribs:
             print(*rib,file=f)
         if metal:
@@ -839,6 +857,13 @@ def dry_modes(directory, signed, data):
     return hz.tolist(), values.tobytes()
 
 
+def decode_flac(path):
+    return subprocess.check_output(
+        ['ffmpeg', '-v', 'error', '-threads', '1', '-i', str(path.absolute()), '-f', 's16le', 'pipe:1'],
+        timeout=90,
+    )
+
+
 def package(directory, target):
     """One pressure calibration and one set of display units for both materials."""
     import numpy as np
@@ -847,20 +872,31 @@ def package(directory, target):
         return np.frombuffer(inputs.pop(name+'.f32'),'<f4')
     info = json.loads(inputs.pop('layout.json'))
     info.update(id=take, assets={}, nodes=np.loadtxt(io.BytesIO(inputs.pop('nodes.tsv')),dtype=int).tolist())
-    n, count, size = map(int, inputs.pop('assembly.txt').splitlines()[0].split())
+    assembly = inputs.pop('assembly.txt').splitlines()
+    n, count, size = map(int, assembly[0].split())
     ranks = info['card']['ranks']
     if ranks != 2:
         raise ValueError('The comparison view requires both 8-foot registers')
     assert count == len(info['events'])*ranks and n == len(info['wires'])
-    assert size == round(info['seconds']*RATE)
+    assert info['rate'] == RATE and size == round(info['seconds']*RATE)
+    # Two readings can have identical wires, counts and duration while
+    # differing by a few milliseconds of finger lift. Check both ranks
+    # after the header, scalar parameters and wires.
+    start = 1 + len(ASSEMBLY_SCALARS) + n
+    commands = strokes(info['events'], info['card'])
     slips = sorted(rows_of(inputs.pop('escapes.tsv').decode()),key=lambda s:int(s[0]))
     assert len(slips) == count
     info['escapes'] = []
-    for index, row in enumerate(slips):
+    for index, (command, row) in enumerate(zip(commands, slips, strict=True)):
+        if tuple(map(int, assembly[start + index].split())) != command:
+            raise ValueError(f'{directory}: layout disagrees with solver input at stroke {index}')
+        wire, on, off, _ = command
         i,t,w = map(int,row[:3])
-        e = info['events'][i//ranks]
-        assert i == index and info['wires'][w]['key']==e['key'] and w%ranks==i%ranks
-        assert e['on']*RATE < t < e['off']*RATE and float(row[7])>0
+        assert i == index and w == wire and info['wires'][w]['key'] == info['events'][i//ranks]['key']
+        assert on < t < off
+        work, energy = map(float, row[6:8])
+        if not (0 < work < math.inf and 0 < energy < math.inf):
+            raise ValueError(f'{directory}: invalid work or stored energy at stroke {index}')
         info['escapes'].append([t, *map(float,row[3:])])
 
     # Time pages of the dense diagnostics. Keep the compact keyboard strip
@@ -898,11 +934,15 @@ def package(directory, target):
         peak = np.abs(pcm).reshape(size, channels).max(axis=1)
         overview = np.maximum.reduceat(peak,np.arange(0,size,1200))/32768.
         pcm = pcm.astype('<i2').tobytes()
-        ff = ['ffmpeg','-v','error','-threads','1']
-        dest = target / f'{take[:12]}-{key}.flac'
-        subprocess.run(ff+['-n','-f','s16le','-ar','48000','-ac',str(channels),'-i','pipe:0',
-            '-threads','1','-c:a','flac',str(dest)],input=pcm,check=True)
-        assert subprocess.check_output(ff+['-i',str(dest),'-f','s16le','pipe:1'])==pcm
+        # FFmpeg interprets a relative path starting with '-' as an option.
+        dest = target.absolute() / f'{take[:12]}-{key}.flac'
+        subprocess.run(
+            ['ffmpeg', '-v', 'error', '-threads', '1', '-n', '-f', 's16le', '-ar', str(RATE),
+             '-ac', str(channels), '-i', 'pipe:0', '-threads', '1', '-c:a', 'flac', str(dest)],
+            input=pcm, check=True, timeout=90,
+        )
+        if decode_flac(dest) != pcm:
+            raise ValueError(f'FLAC round trip changed samples in {dest}')
         info['assets'][key] = dict(file=dest.name,sha=digest(dest.read_bytes()),take=take,
                                    pcm=digest(pcm),channels=channels,
                                    outline=np.rint(overview*255).astype('u1').tolist(),
@@ -1084,8 +1124,7 @@ def write_catalog(target, takes, extend=False):
     import numpy as np
     def pressure(asset):
         path = target / asset['file']
-        pcm = subprocess.check_output(['ffmpeg','-v','error','-threads','1','-i',str(path),
-                                       '-f','s16le','pipe:1'])
+        pcm = decode_flac(path)
         if digest(pcm) != asset['pcm']:
             raise ValueError(f'Mismatched microphone data in {path}')
         samples = np.frombuffer(pcm, '<i2')
