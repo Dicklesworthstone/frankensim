@@ -45,6 +45,7 @@ impl Axis {
         }
     }
 
+    #[cfg(any(test, not(all(target_arch = "wasm32", target_feature = "simd128"))))]
     #[inline(always)]
     fn step(&mut self, equilibrium: f64, pad: f64, out: &mut [f64; 2]) {
         let q = self.u - equilibrium;
@@ -257,14 +258,56 @@ impl Wire {
         } else {
             0.
         };
-        let mut pull = [0.; 2];
-        for m in &mut self.modes {
-            let pad = 1. - shut * (1. - m.pad);
-            m.vertical.step(m.shape * force[0], pad, out);
-            m.lateral.step(m.shape * force[1], pad, out);
-            pull[0] += m.reaction * m.vertical.u;
-            pull[1] += m.reaction * m.lateral.u;
-        }
+        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+        let pull = {
+            use core::arch::wasm32::*;
+            // The drive and reaction lanes are vertical and lateral.
+            // Only the receiver sum uses left and right lanes.
+            let drive = f64x2(force[0], force[1]);
+            let mut reaction = f64x2_splat(0.);
+            let mut p = f64x2(out[0], out[1]);
+            for m in &mut self.modes {
+                let pad = f64x2_splat(1. - shut * (1. - m.pad));
+                let x = &mut m.vertical;
+                let y = &mut m.lateral;
+                let bias = f64x2_mul(f64x2_splat(m.shape), drive);
+                let q = f64x2_sub(f64x2(x.u, y.u), bias);
+                let v = f64x2_mul(f64x2(x.v, y.v), pad);
+                let b = f64x2(x.b, y.b);
+                let u = f64x2_add(
+                    f64x2_add(f64x2_mul(f64x2(x.a, y.a), q), f64x2_mul(b, v)),
+                    bias,
+                );
+                let v = f64x2_sub(f64x2_mul(f64x2(x.d, y.d), v), f64x2_mul(b, q));
+                x.u = f64x2_extract_lane::<0>(u);
+                x.v = f64x2_extract_lane::<0>(v);
+                y.u = f64x2_extract_lane::<1>(u);
+                y.v = f64x2_extract_lane::<1>(v);
+                for axis in [x, y] {
+                    let displacement = f64x2_mul(f64x2(axis.l[0], axis.r[0]), f64x2_splat(axis.u));
+                    let velocity = f64x2_mul(f64x2(axis.l[1], axis.r[1]), f64x2_splat(axis.v));
+                    p = f64x2_add(p, f64x2_add(displacement, velocity));
+                }
+                reaction = f64x2_add(reaction, f64x2_mul(f64x2_splat(m.reaction), u));
+            }
+            *out = [f64x2_extract_lane::<0>(p), f64x2_extract_lane::<1>(p)];
+            [
+                f64x2_extract_lane::<0>(reaction),
+                f64x2_extract_lane::<1>(reaction),
+            ]
+        };
+        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+        let pull = {
+            let mut pull = [0.; 2];
+            for m in &mut self.modes {
+                let pad = 1. - shut * (1. - m.pad);
+                m.vertical.step(m.shape * force[0], pad, out);
+                m.lateral.step(m.shape * force[1], pad, out);
+                pull[0] += m.reaction * m.vertical.u;
+                pull[1] += m.reaction * m.lateral.u;
+            }
+            pull
+        };
         self.retire();
         pull
     }
