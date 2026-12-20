@@ -1,0 +1,396 @@
+import "./steinway.css";
+import {Recital,output} from "./steinwayAudio";
+import {editions,readModel,clamp,nearest,keyName,RATE,type Edition,type Mic,type Frame,type Note,type Page} from "./steinwayTrace";
+import {initial,stage,type Stage,type Lens,type Display} from "./steinwayStage";
+import {byId,write,score,choose,clock,panel,overlay,plotSample,waveform} from "./steinwayPlots";
+import {handName} from "./steinwayAnatomy";
+import {livePiano} from "./steinwayLive";
+
+const views:Record<Lens,[string,string,string,string]>={
+  grand:["Grand","The concert grand","An 88-key scale","The bars show the energy in each group of strings. Play the opening, then follow the right little finger into the first G."],
+  hands:["Hands","The pianist","Ten fingers","The hands move between planned positions. During each press the joint angles follow the solved pad and key. Turn on tendons to compare flexion with extension."],
+  touch:["Touch","Finger to key","Inside the touch","Force compresses the skin and softer tissue underneath it. The key can keep moving after the finger begins to lift. The arms and free fingers are kinematic."],
+  action:["Action","Jack to hammer","Escapement","At let-off the hammer flies free. Each curve is one string’s force on the felt. Click the trace or step one sample at a time to see the hammer rebound before the key rises."],
+  strings:["Strings","Hammer to bridge","A choir of wires","Slight differences in tuning let the members of a unison exchange energy through the bridge. The first wire moves at the displayed scale for each of the twelve most energetic notes."],
+  board:["Board","Bridge to air","The soundboard","Orange moves up, blue down. Freeze the performance to see relief. Select a bar to isolate a shape. The low modes are eigenmodes and the higher coordinates approximate collections of modes."],
+  pedal:["Pedal","Foot to damper","The right pedal","The heel stays planted. Watch the difference between the ball of the foot and the lever beneath it. As the dampers lift, even untouched strings can ring."],
+  power:["Energy","Energy balance","Where the work goes","The escaping hammers deliver energy. Some stays in the moving instrument. The rest leaves through losses in the strings, board, felt, dampers and catch. The residual measures the balance."],
+  room:["Room","Board to listener","The recital hall","Compare pressures near the piano and in the hall. Reflections travel from the vibrating plate via the lid and walls. The markers show receiver locations. The stage setting is illustrative."],
+  spectrum:["Spectrum","At the listener","Inside the sound","Each line measures one frequency in a 171 ms window centred here. The lowest note need not be the strongest. Levels are dB relative to 1 Pa, using the right channel or direct mono."],
+  live:["Keyboard","Play your own notes","Live grand","The smaller WebAssembly model starts at hammer release. Hold a key silently and strike its octave to hear sympathetic vibration."],
+};
+const symbols:Partial<Record<Lens,string>>={
+  grand:"M3 4q7 0 10 5t8 2v8H3ZM3 15h18M7 15v4m4-4v4m4-4v4",
+  hands:"M7 11V5a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v8c0 7-8 9-12 4L3 13q0-3 4 0Z",
+  touch:"M4 11a8 8 0 0 1 16 0M6 18q2-3 2-7a4 4 0 1 1 8 0q0 7-3 10m-4-1q3-4 3-9m6 8 2-5",
+  action:"M2 6h20M3 17l13-4M6 16l2 5m7-10 2-3 4 4-2 3z",
+  strings:"M3 5h18M3 10h18M3 15h18M3 20h18M7 2v20M17 2v20",
+  board:"M2 6q5-5 10 0t10 0M2 12q5-5 10 0t10 0M2 18q5-5 10 0t10 0",
+  pedal:"M3 6h18v12H3ZM7 13v7m5-7v7m5-7v7",
+  power:"M13 2 4 14h7l-1 8 10-13h-8Z",
+  room:"M4 13v-2a8 8 0 0 1 16 0v2M4 12h4v8H6q-2 0-2-2Zm16 0h-4v8h2q2 0 2-2Z",
+  spectrum:"M3 13v-2m4 6V7m5 15V2m5 16V6m4 9V9"
+};
+const materials={grand:"Concert grand",dry:"Pedal lifted",gold:"14K gold · A220"};
+const positions={hall:"Rim",bench:"Piano bench",row:"Audience",direct:"Direct · mono"};
+const button=(id:string)=>byId<HTMLButtonElement>(id);
+const select=(id:string)=>byId<HTMLSelectElement>(id);
+const input=(id:string)=>byId<HTMLInputElement>(id);
+const click=(id:string,fn:()=>void)=>button(id).onclick=fn;
+const pressed=(el:HTMLElement,on:boolean)=>el.setAttribute("aria-pressed",String(on));
+function control(where:string,name:string,action:()=>void,on?:boolean){
+  const b=document.createElement("button");b.textContent=name;b.onclick=action;
+  if(on!==undefined)pressed(b,on);
+  byId(where).append(b);return b;
+}
+function options<T extends string>(id:string,labels:Record<T,string>,keys:T[],choice:T){
+  const s=select(id);
+  s.replaceChildren(...keys.map(k=>new Option(labels[k],k)));s.value=choice;
+}
+const viewButtons=new Map<Lens,HTMLButtonElement>();
+let recital:Recital,screen3d:Stage|undefined,display=initial(),frame:Frame|undefined;
+let pinned:Note|undefined,loading=false,live:ReturnType<typeof livePiano>|undefined;
+let version=0,request=0,scheduled=0,follow=-1,loadingIndex=-1;
+let navigating=false,wasPlaying=false,eventsAt="",error="",lastVolume=.8;
+let bars:[number,number][]=[];
+let pendingModel=true;
+const status=(s:string)=>write("loading",s);
+const onError=(e:unknown)=>{
+  error=e instanceof Error?e.message:String(e);
+  byId("state").classList.add("error");write("state",error);
+  console.error(e);
+};
+function invalidate(){
+  if(!scheduled)scheduled=requestAnimationFrame(()=>{scheduled=0;paint();});
+}
+function clearError(){error="";byId("state").classList.remove("error");}
+function report(){
+  if(!recital)return;
+  const running=recital.playing;
+  button("go").querySelector("use")!.setAttribute("href",running?"#pause":"#play");
+  button("go").setAttribute("aria-label",running?"Pause":"Play");
+  pressed(button("loop"),!!recital.loop);
+  pressed(button("pin"),!!pinned);
+  pressed(button("mute"),!recital.volume);
+  if(!error)write("state",loading?"Changing performance…":recital.buffering?"Buffering…":recital.rate!==1?"Silent slow motion":recital.loop?"Looping bar":running?"Playing":"Ready");
+  invalidate();
+}
+function pin(n?:Note){
+  pinned=n;display={...display,pin:n?.key};pressed(button("pin"),!!n);
+}
+async function changeEdition(kind:Edition,mic:Mic){
+  const id=++version,old=recital;
+  const continuePlaying=old?.playing;
+  const pos=old?.position()??0;
+  old?.pause();loading=true;clearError();report();
+  byId("recital").inert=byId("score").inert=button("perform").disabled=true;
+  let next:Recital|undefined;
+  try{
+    const model=old?.model.meta.kind===kind?old.model:await readModel(kind);
+    if(!model.files[mic])mic=model.files.hall?"hall":"direct";
+    next=new Recital(model,mic,report,onError,old);
+    next.volume=old?.volume??Number(input("volume").value)/100;
+    next.rate=old?.rate??1;
+    next.loop=old?.loop;
+    const page=await next.ready(pos);
+    if(id!==version){next.dispose();return;}
+    pendingModel||=old?.model!==model;
+    old?.dispose();
+    recital=next;
+    if(pinned)pin(model.notes[pinned.id]);
+    if(display.mode>=model.meta.rank)display={...display,mode:-1};
+    bars=Array.from(model.bars);
+    select("bar").replaceChildren(...bars.map(([bar])=>new Option("Bar "+bar,String(bar))));
+    options("mic",positions,(Object.keys(positions) as Mic[]).filter(k=>!!model.files[k]),mic);
+    select("edition").value=kind;
+    input("seek").max=String(recital.end-1);
+    write("duration","/ "+clock(recital.end));
+    write("provenance",model.notes.length.toLocaleString("en-US")+" strikes · "+model.meta.rank+" board coordinates · 48 kHz");
+    follow=loadingIndex=-1;eventsAt="";
+    frame=page.at(pos,pinned?.id);
+    recital.seek(pos,continuePlaying);
+    tools();
+    if(!old){
+      pendingModel=false;
+      const first=frame;
+      void stage(byId("stage"),model,first,status).then(result=>{
+        screen3d=result;
+        write("renderer",result.canvas.dataset.renderer??"");
+        result.onPaint((d,f)=>{if(display.lens===d.lens)overlay(result,d,f,recital.mic);});
+        status("");invalidate();
+      }).catch(e=>{console.error(e);status("3D could not start. The recital and graphs are available.");});
+    }
+  }catch(e){
+    next?.dispose();onError(e);
+    if(old){select("edition").value=old.model.meta.kind;select("mic").value=old.mic;if(continuePlaying)old.play();}
+    else status("The score could not load. Reload to try again.");
+  }finally{
+    if(id===version){
+      loading=false;byId("recital").inert=byId("score").inert=button("perform").disabled=!recital;report();
+    }
+  }
+}
+function shift(options:Partial<Display>){
+  display={...display,...options};
+  tools();invalidate();
+}
+function view(lens:Lens){
+  if(!recital||loading)return;
+  if(lens!=="live" && live){
+    live.dispose();live=undefined;
+    byId("keyboard").hidden=true;byId("recital").hidden=byId("score").hidden=false;
+    button("perform").lastChild!.textContent=" Play the piano";
+  }
+  display={...display,lens,zoom:false};
+  if(lens==="live"){
+    recital.pause();
+    byId("recital").hidden=byId("score").hidden=true;
+    byId("keyboard").hidden=false;button("perform").lastChild!.textContent=" Back to Chopin";
+    live=livePiano(frame!,recital.model.meta.stations,f=>{frame=f;invalidate();});
+  }
+  tools();invalidate();
+}
+function tools(){
+  const {lens,layer,mode,mesh,open,zoom}=display;
+  for(const [k,b] of viewButtons)pressed(b,k===lens);
+  const [,label,title,lesson]=views[lens];
+  write("section",label);write("probe",title);
+  const dry=recital.model.meta.kind==="dry";
+  write("lesson",lens==="room"&&!recital.model.files.hall?"This single microphone measures pressure one metre above the board. The calculation sums the motion of the plate at the time the sound left it. This position excludes room reflections.":lens==="pedal"&&dry?"The same key strokes run with the foot removed. Only struck keys lift their dampers. Switch to Concert grand to compare the tails.":lens==="grand"&&recital.model.meta.kind==="gold"?
+    "The 14K gold wire needs a lower tension to stay below its proof stress. Listen one octave lower with a new plate, struts, bridges, hammer shanks and wire. The key strokes are the same.":lesson);
+  const switches=byId("switches");
+  switches.replaceChildren();
+  const add=(name:string,fn:()=>void,on?:boolean)=>control("switches",name,fn,on);
+  const spectrum=lens==="spectrum";
+  byId("spectrum").hidden=!spectrum;
+  byId("stage").style.visibility=spectrum?"hidden":"visible";
+  byId("overlay").hidden=spectrum;
+  byId("hint").hidden=spectrum;
+  for(const id of ["minus","plus","home"])button(id).hidden=spectrum;
+  write("legend",spectrum?"dB re 1 Pa · Hz":lens==="board"?"−  Down     /     +  Up":lens==="live"?"Live · reduced model":"");
+  if(lens==="grand"){
+    add("Keyboard",()=>shift({zoom:!zoom}),zoom);
+    add("Hide lid",()=>shift({open:!open}),open);
+    add("See hands",()=>view("hands"));
+  }
+  if(lens==="hands"||lens==="touch"||lens==="pedal"&&!dry){
+    for(const [v,label] of [["skin",lens==="pedal"?"Shoe":"Skin"],["tendons","Tendons"],["bones","Bones"]] as const)
+      add(label,()=>shift({layer:v}),layer===v);
+  }
+  if(lens==="strings"||lens==="action")add(zoom?"Whole view":lens==="action"?"Hammer close-up":"Strike point",()=>shift({zoom:!zoom}),zoom);
+  if(lens==="action"){
+    add("Slow 1/400×",()=>{
+      select("speed").value=".0025";recital.rate=.0025;void impact(frame!.note,"launch",true);tools();
+    },recital.rate===.0025);
+    for(const [probe,label] of [["force","Force"],["felt","Felt loop"],["bridge","Bridge"]] as const)
+      add(label,()=>shift({probe}),display.probe===probe);
+    if(display.probe==="felt")write("lesson","Each wire traces force against elastic compression of the felt. The dot moves out on loading and back on release. Select a point on either branch to inspect that instant.");
+    if(display.probe==="bridge")write("lesson","The strings pull on the bridge as the board moves. Positive power feeds the board. Negative power returns to the strings. This trace isolates the elastic part of the load from this key.");
+  }
+  if(lens==="strings")for(const n of [1,18,60])add(n+"×",()=>shift({wire:n}),display.wire===n);
+  if(lens==="board"){
+    const list=document.createElement("select");list.setAttribute("aria-label","Soundboard shape");
+    list.add(new Option("Played shape","-1"));
+    for(let j=0;j<recital.model.meta.rank;j++)list.add(new Option((j+1)+" · "+recital.model.modes[2*j]!.toFixed(1)+" Hz",String(j)));
+    list.value=String(mode);list.onchange=()=>shift({mode:Number(list.value)});
+    switches.append(list);add("Mesh",()=>shift({mesh:!mesh}),mesh);
+    if(mode===-1&&!mesh)for(const n of [1,500,3500])add(n+"×",()=>shift({gain:n}),display.gain===n);
+  }
+  if(lens==="room"||lens==="spectrum")for(const k of Object.keys(positions) as Mic[])if(recital.model.files[k])
+    add(positions[k],()=>void changeEdition(recital.model.meta.kind,k),recital.mic===k);
+  if(lens==="pedal"&&editions.dry)add(dry?"Bring the foot back":"Lift the foot",()=>void changeEdition(dry?"grand":"dry",recital.mic));
+  eventsAt="";byId("events").replaceChildren();
+  if(lens==="live")live?.draw();
+}
+function events(f:Frame){
+  const b=f.blow;
+  if(display.lens!=="action"||!b){
+    if(eventsAt){byId("events").replaceChildren();eventsAt="";}
+    return;
+  }
+  const key=recital.model.meta.kind+"-"+b.note.id;if(key===eventsAt)return;
+  eventsAt=key;byId("events").replaceChildren();
+  for(const [name,t] of [["Let-off",b.t],["Touch",b.hit],["Peak",b.peak],["Clear",b.clear],["Catch",b.caught-1]] as const)
+    control("events",name,()=>{pin(b.note);goTo(t,false,true);});
+  for(const [i,t] of b.touches.entries())if(i)control("events","Touch "+(i+1),()=>{pin(b.note);goTo(t,false,true);});
+}
+function goTo(sample:number,play=false,keep=false){
+  ++request;clearError();
+  if(!keep)pin();
+  recital.seek(sample,play);
+}
+async function impact(n:Note,what:"peak"|"launch"|"lead"="peak",play=false){
+  if(live||loading)return;
+  const id=++request;
+  const here=recital;
+  recital.pause();pin(n);clearError();
+  if(what==="lead"){
+    recital.rate=1;select("speed").value="1";void output().resume();
+  }
+  try{
+    const p=await here.pages.request(here.index(n.launch));
+    if(id!==request||here!==recital||live)return;
+    const b=p.flight.get(n.id);
+    if(!b)throw new Error("The hammer history is missing for "+keyName(n.key));
+    if(what==="lead"){pin();goTo(n.launch-RATE*1.25,true);tools();}
+    else goTo(what==="launch"?b.t:b.peak,play,true);
+  }catch(e){if(request===id)onError(e);}
+}
+function stepStroke(by:number){
+  if(!frame)return;
+  const all=recital.model.ordered;
+  const i=all.indexOf(frame.note);
+  void impact(all[clamp(i+by,0,all.length-1)]!);
+}
+function step(by:number){
+  if(frame){pin(frame.note);goTo(recital.position()+by,false,true);}
+}
+function goBar(i:number){
+  const ix=clamp(i,0,bars.length-1);
+  const s=ix===0?0:Math.max(0,bars[ix]![1]-Math.round(.065*RATE));
+  goTo(s,recital.playing);
+}
+function draw(f:Frame,p:Page){
+  frame=f;
+  const n=f.note;
+  const s=f.sample;
+  if(!navigating)input("seek").value=String(s);
+  write("time",clock(s));
+  write("strike",keyName(n.key));
+  write("sample",String(s));
+  const bar=recital.model.ordered[nearest(recital.model.ordered,s+3120)]!.bar;
+  if(select("bar").value!==String(bar))select("bar").value=String(bar);
+  if(display.lens==="hands"||display.lens==="touch")write("legend",handName(n.digit)+" · "+keyName(n.key));
+  if(display.lens==="action")write("legend",keyName(n.key)+" · "+((s-n.launch)/48).toFixed(2)+" ms");
+  waveform(recital,s);
+  score(recital,f);
+  panel(recital,f,p,display);events(f);
+}
+function paint(){
+  if(!recital)return;
+  if(live)live.draw();
+  else{
+    const here=recital;
+    const s=recital.position(),i=recital.index(s);
+    const p=recital.pages.get(i);
+    if(i!==follow){
+      follow=i;
+      for(const j of [i,i+1,i-1])if(j>=0&&j<recital.model.files.pages.length){
+        void here.ready(j*here.size).then(()=>{if(recital===here)invalidate();},e=>{
+          if(recital===here&&recital.index(recital.position())===j)onError(e);
+        });
+      }
+    }
+    if(p){
+      if(loadingIndex!==-1){loadingIndex=-1;report();}
+      draw(p.at(s,pinned?.id),p);
+    }else if(loadingIndex!==i){
+      loadingIndex=i;
+      if(!error)write("state","Loading motion…");
+      void recital.pages.request(i).then(invalidate,e=>{if(here===recital)onError(e);});
+    }
+    if(recital.playing)invalidate();
+    if(!p)return;
+  }
+  if(screen3d&&frame){
+    screen3d.update(display,frame,!!live||recital.playing,pendingModel?recital.model:undefined);
+    pendingModel=false;
+  }
+}
+
+function toggle(){
+  if(!recital||loading||live)return;
+  ++request;clearError();
+  if(recital.playing)recital.pause();
+  else{
+    if(recital.rate===1)pin();
+    recital.play();
+  }
+}
+function volume(value:number){
+  if(value>0)lastVolume=value;
+  input("volume").value=String(Math.round(value*100));recital.volume=value;report();
+}
+function enlarge(){
+  const wide=document.body.classList.toggle("wide");pressed(button("wide"),wide);
+  button("wide").title=wide?"Exit enlarged view":"Enlarge view";
+  button("wide").setAttribute("aria-label",button("wide").title);invalidate();
+}
+for(const k of Object.keys(symbols) as Lens[]){
+  const b=control("views",views[k][0],()=>view(k));
+  b.id="view-"+k;
+  b.insertAdjacentHTML("afterbegin",'<svg viewBox="0 0 24 24"><path d="'+symbols[k]+'"/></svg>');
+  viewButtons.set(k,b);
+}
+click("guide",()=>byId<HTMLDialogElement>("method").showModal());
+click("perform",()=>view(live?"grand":"live"));
+click("go",toggle);
+click("restart",()=>goTo(0,recital.playing));
+click("mute",()=>volume(recital.volume?0:lastVolume));
+input("volume").oninput=()=>volume(Number(input("volume").value)/100);
+select("edition").onchange=()=>void changeEdition(select("edition").value as Edition,recital.mic);
+select("mic").onchange=()=>void changeEdition(recital.model.meta.kind,select("mic").value as Mic);
+select("speed").onchange=()=>{
+  const s=recital.position();recital.rate=Number(select("speed").value);
+  goTo(s,recital.playing,recital.rate!==1);tools();
+};
+click("loop",()=>{
+  const s=recital.position(),i=select("bar").selectedIndex;
+  if(recital.loop){recital.loop=undefined;goTo(s,recital.playing,true);return;}
+  const a=i===0?0:bars[i]![1]-3120;
+  const b=bars[i+1]?bars[i+1]![1]-3120:recital.end;
+  recital.loop={from:a,to:b};goTo(a,recital.playing);
+});
+select("bar").onchange=()=>goBar(select("bar").selectedIndex);
+click("nextBar",()=>goBar(select("bar").selectedIndex+1));
+click("prevBar",()=>goBar(select("bar").selectedIndex-1));
+click("prev",()=>stepStroke(-1));click("next",()=>stepStroke(1));
+click("less",()=>step(-1));click("more",()=>step(1));
+click("inspect",()=>{view("action");void impact(frame!.note);});
+click("pin",()=>{pin(pinned?undefined:frame!.note);invalidate();});
+click("lead",()=>void impact(frame!.note,"lead",true));
+click("home",()=>screen3d?.reset());
+click("minus",()=>screen3d?.zoom(1.23));click("plus",()=>screen3d?.zoom(.813));
+click("wide",enlarge);
+const seek=input("seek");
+seek.oninput=()=>{
+  if(!navigating){wasPlaying=recital.playing;recital.pause();navigating=true;}
+  waveform(recital,Number(seek.value));write("time",clock(Number(seek.value)));
+};
+seek.onchange=()=>{
+  const s=Number(seek.value);
+  navigating=false;goTo(s,wasPlaying);wasPlaying=false;
+};
+byId("roll").onclick=e=>{
+  const n=choose(e);
+  if(n){view("action");void impact(n);}
+};
+byId("plot").onclick=e=>{
+  if(live||!frame)return;
+  if(display.lens==="board"){
+    shift({mode:clamp(Math.floor(e.offsetX/byId("plot").clientWidth*recital.model.meta.rank),0,recital.model.meta.rank-1)});
+    return;
+  }
+  const s=plotSample(e.offsetX,e.offsetY);if(s!==undefined){pin(frame.note);goTo(s,false,true);}
+};
+window.addEventListener("keydown",e=>{
+  if(e.key==="Escape"&&document.body.classList.contains("wide")){enlarge();return;}
+  if(!recital||loading||live||e.metaKey||e.ctrlKey||e.altKey||byId<HTMLDialogElement>("method").open)return;
+  if(e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return;
+  if(e.code==="Space"){
+    if(e.target instanceof HTMLButtonElement&&e.target.id!=="go")return;
+    e.preventDefault();if(!e.repeat)toggle();
+  }
+  if(e.key==="ArrowLeft"||e.key==="ArrowRight"){
+    e.preventDefault();(e.shiftKey?stepStroke:step)(e.key==="ArrowRight"?1:-1);
+  }
+});
+window.addEventListener("resize",invalidate);
+window.addEventListener("pagehide",e=>{
+  if(e.persisted){recital?.pause();if(live)view("grand");}
+  else{live?.dispose();recital?.dispose();screen3d?.dispose();}
+});
+options("edition",materials,(Object.keys(materials) as Edition[]).filter(k=>!!editions[k]),"grand");
+byId("comparisons").hidden=!editions.gold;
+select("edition").disabled=!editions.dry&&!editions.gold;
+void changeEdition("grand","hall");

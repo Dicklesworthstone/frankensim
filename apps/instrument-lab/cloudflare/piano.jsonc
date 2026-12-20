@@ -1,0 +1,17 @@
+// node tools/build-steinway.mjs OUTPUT GRAND [DRY GOLD]
+// wrangler deploy --config cloudflare/piano.jsonc --assets OUTPUT
+{
+  "name": "frankensim-piano",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dist/piano-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/piano", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/piano/*", "zone_name": "frankensim.org" }
+  ]
+}

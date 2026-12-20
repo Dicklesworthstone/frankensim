@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101416">
+<link rel="canonical" href="https://frankensim.org/piano/">
+<meta name="description" content="Play Chopin’s third sonata on a physical model of a concert grand. Follow one stroke from the fingertip to the soundboard, step through a hammer impact and try the keyboard.">
+<title>Steinway Model D · Chopin Op. 58 · FrankenSim</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='8' fill='%23101416'/%3E%3Cpath stroke='%23f4cc8a' stroke-width='4' d='M9 10v20m7-20v14m7-14v17m7-17v20'/%3E%3C/svg%3E">
+</head>
+<body>
+<svg aria-hidden="true" width="0" height="0" style="position:absolute">
+  <defs>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M6 5v14M19 5 9 12l10 7Z"/></symbol>
+    <symbol id="again" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 6M4 4v6h6"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path fill="currentColor" d="M6 4v16l14-8Z"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path stroke-width="4" d="M8 5v14M16 5v14"/></symbol>
+    <symbol id="repeat" viewBox="0 0 24 24"><path d="M4 12V9q0-3 3-3h12l-3-3m3 3-3 3m4 3v3q0 3-3 3H5l3 3m-3-3 3-3"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="keys" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="1"/><path d="M7 5v14m5-14v14m5-14v14"/><path stroke-width="3" d="M7 5v7m5-7v7"/></symbol>
+    <symbol id="sound" viewBox="0 0 24 24"><path d="M3 9h4l5-4v14l-5-4H3zm13 0q3 3 0 6m3-9q6 6 0 12"/></symbol>
+  </defs>
+</svg>
+<main id="studio">
+  <header>
+    <div class="brand"><svg viewBox="0 0 36 24"><path d="M1 21V3l6 4v14M12 21V7l6-4v18M23 21V3l6 4v14M4 6v8m11-8v8m11-8v8"/></svg> FrankenSim <span>Instrument Lab</span></div>
+    <button id="guide">About the model <span aria-hidden="true">↗</span></button>
+    <button id="perform"><svg><use href="#keys"/></svg> Play the piano</button>
+  </header>
+  <div class="mast">
+    <h1>Steinway <em>Model D</em></h1>
+    <div class="work"><div class="small">Frédéric Chopin</div><h2>Piano Sonata No. 3 in B minor, Op. 58 <i>I. Allegro maestoso</i></h2></div>
+  </div>
+  <div id="recital">
+    <div class="deck">
+      <div class="run">
+        <button id="restart" class="icon" title="Return to the beginning" aria-label="Return to the beginning"><svg><use href="#again"/></svg></button>
+        <button id="go" class="icon main" title="Play or pause (Space)" aria-label="Play"><svg><use href="#play"/></svg></button>
+        <div class="time"><output id="time">0:00</output> <span id="duration"></span></div>
+      </div>
+      <div id="timeline"><canvas id="wave" aria-hidden="true"></canvas><input type="range" id="seek" aria-label="Position in the movement" min="0" max="1" value="0"></div>
+      <div class="tempo">
+        <button id="loop" class="icon" aria-pressed="false" title="Loop the current bar" aria-label="Loop the current bar"><svg><use href="#repeat"/></svg></button>
+        <select aria-label="Playback speed" id="speed" title="Slow motion is silent">
+          <option value="1">1×</option><option value=".25">¼×</option><option value=".04">1/25×</option><option value=".0025">1/400×</option>
+        </select>
+        <button id="mute" class="icon" title="Mute" aria-pressed="false" aria-label="Mute"><svg><use href="#sound"/></svg></button>
+        <input type="range" id="volume" min="0" max="100" value="80" aria-label="Volume">
+      </div>
+    </div>
+    <div class="settings">
+      <label>Instrument <select id="edition" aria-label="Instrument"></select></label>
+      <label>Listen from <select id="mic" aria-label="Listening position"></select></label>
+      <div class="barControls">
+        <button class="icon" id="prevBar" aria-label="Previous bar"><svg><use href="#back"/></svg></button>
+        <select id="bar" aria-label="Bar"></select>
+        <button class="icon flip" id="nextBar" aria-label="Next bar"><svg><use href="#back"/></svg></button>
+      </div>
+      <span id="state" role="status">Opening the score…</span>
+    </div>
+  </div>
+  <section class="instrument">
+    <nav aria-label="Study views" id="views"></nav>
+    <div id="workspace">
+      <div class="scene">
+        <div id="stage"><canvas aria-label="Concert grand in 3D. Drag to orbit, shift-drag to pan, pinch or scroll to zoom."></canvas></div>
+        <canvas id="overlay" aria-hidden="true"></canvas>
+        <canvas id="spectrum" hidden aria-label="Spectrum of the pressure at the selected listener"></canvas>
+        <div id="loading" role="status">Preparing the instrument…</div>
+        <div id="legend"></div>
+        <div class="tools">
+          <button id="minus" aria-label="Zoom out" title="Zoom out">−</button>
+          <button id="plus" aria-label="Zoom in" title="Zoom in">+</button>
+          <button id="home" aria-label="Reset camera" title="Reset camera"><svg><use href="#again"/></svg></button>
+          <button id="wide" aria-label="Enlarge view" title="Enlarge view" aria-pressed="false"><svg><use href="#expand"/></svg></button>
+        </div>
+        <div class="caption"><span id="renderer"></span><span id="hint">Drag to turn · Shift to pan</span></div>
+      </div>
+      <aside id="panel">
+        <div id="section"></div>
+        <h3 id="probe"></h3>
+        <div id="switches"></div>
+        <div id="plotHeader"><span id="plotName"></span><output id="plotValue"></output></div>
+        <canvas id="plot"></canvas>
+        <dl id="metrics"></dl>
+        <p id="lesson"></p>
+        <div id="events"></div>
+      </aside>
+    </div>
+    <div id="score">
+      <div class="readout">
+        <span class="small">Strike</span>
+        <button class="icon" id="prev" aria-label="Previous strike" title="Previous strike"><svg><use href="#back"/></svg></button>
+        <output id="strike"></output>
+        <button class="icon flip" id="next" aria-label="Next strike" title="Next strike"><svg><use href="#back"/></svg></button>
+        <button id="inspect">Inspect impact</button><button id="lead">Hear lead-in</button>
+        <button id="pin" aria-pressed="false" title="Follow just this stroke">Pin</button>
+        <div class="fine"><button id="less" title="One sample back (left arrow)">−1</button><output id="sample" title="Audio sample number">0</output><button id="more" title="One sample forward (right arrow)">+1</button></div>
+      </div>
+      <canvas id="roll" aria-label="Piano roll. Select a note to see its peak hammer force."></canvas>
+      <div class="key"><span>Left hand</span><span>Right hand</span><span>Sustain</span><small>Choose a note to stop at impact</small></div>
+    </div>
+    <div id="keyboard" hidden></div>
+  </section>
+  <footer>
+    <span id="provenance">Physical model · 48 kHz</span>
+    <a href="https://www.youtube.com/watch?v=OiM2w9DOQxo" target="_blank" rel="noreferrer">Listen to Kissin’s recording ↗</a>
+  </footer>
+  <dialog id="method">
+    <form method="dialog"><button aria-label="Close">×</button></form>
+    <div class="small">FrankenSim · Instrument Lab</div>
+    <h2>Inside the concert grand</h2>
+    <p>The score starts at rest. A virtual pianist moves ten fingers and one foot. A compressible pad pushes each key, a jack releases the hammer, and the strings drive a ribbed soundboard. Listen for the moment the music keeps ringing after the fingers lift.</p>
+    <h4>What you hear</h4>
+    <p>Every sound in the recital comes from the simulation. The score adapts <a href="https://github.com/ksnortum/chopin-opus-58/releases/tag/v0.2">Knute Snortum’s engraving</a> under <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>. The interpretation draws on Evgeny Kissin’s recording, linked for comparison. The fingering, anatomy, touch and room are estimates. The instrument is a reconstruction, with no affiliation with the manufacturer or pianist.</p>
+    <p>The room uses travel times from the moving soundboard, two radiating faces, a raised lid and image sources in a rectangular hall. Direct is a single baffled receiver. All positions share one pressure scale. Sound takes time to reach each seat. Compare them without moving the playhead.</p>
+    <h4>What you see</h4>
+    <p>Finger and pedal loads come from a reduced mechanical model at 2,000 observations per second. Bones keep their lengths. Reach, sleeves, the shoe, and the visible jack linkage are kinematic illustrations. A planner chooses the fingering and can miss collisions.</p>
+    <p>In Action, step by 20.83 µs through hammer contact and rebound. Each wire connects its measured strike point to the two ends with straight segments. Strings and Board show snapshots at 120 Hz, so fast vibrations can appear to reverse.</p>
+    <p id="comparisons" hidden>The pedal comparison removes the foot while preserving the strikes. In the gold experiment the panel, bracing, bridges, strings and hollow hammer shanks change. At concert pitch the specified wire would exceed its proof stress, so its nominal A is 220 Hz. Felt and keys stay in place. Each version runs from rest.</p>
+    <h4>Try the keyboard</h4>
+    <p>Live play uses a smaller Rust engine in WebAssembly. It accepts hammer speeds after release and uses its own board, tuning and direct receiver. Computer keys and MIDI velocity are uncalibrated. Start with low volume.</p>
+    <p>Space plays or pauses. The arrow keys step one audio sample. Shift and an arrow jump between strikes. Slow motion is silent. Drag the piano to turn it, hold Shift to pan and double-click to reset.</p>
+    <a href="https://github.com/Dicklesworthstone/frankensim/blob/main/data/instruments/phrases/op58.md" target="_blank" rel="noreferrer">Construction, readings and limits ↗</a>
+  </dialog>
+</main>
+<script type="module" src="./src/steinway.ts"></script>
+</body>
+</html>

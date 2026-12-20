@@ -16,7 +16,7 @@ import json
 import math
 from pathlib import Path
 
-from steinway_player import Reading, Stroke, pedal_moves
+from steinway_player import Reading, Stroke, pedal_arcs
 
 WHITE = 23.5
 BLACK = frozenset((1, 3, 6, 8, 10))
@@ -29,13 +29,28 @@ SIGN = {"L": -1, "R": 1}
 TRANSFER = {
     "L": {246, 336, 865, 876, 887, 898, 909, 1472, 1557, 1956, 2630,
           3534, 3545, 3556, 4089, 4174},
-    "R": {247, 337, 1473, 1558, 1958, 2625, 2673, 2674, 2689, 4090, 4175},
+    "R": {247, 337, 1473, 1558, 1958, 2625, 2673, 2674, 2689, 3070, 4090, 4175, 4180},
 }
 # Chosen fingerings, numbered from each thumb. Pivot over 1 on the B,
 # then land on 4 on the held F# to leave two fingers for the answer.
-FINGER = {"0": 5, "1": 4, "2": 3, "3": 1, "4": 4, "301": 2,
+FINGER = {"0": 5, "1": 4, "2": 3, "3": 1, "4": 4,
+          "301": 2, "314": 2, "316": 1, "327": 2, "341": 2,
+          "456": 1, "459": 2, "462": 3, "465": 4,
+          "550": 5, "554": 4, "602": 5, "605": 2, "606": 4,
+          "707": 2, "708": 5, "710": 1, "711": 4,
+          "1505": 1, "1506": 5, "1846": 5, "1849": 4, "2599": 1, "2600": 3,
+          "2066": 5, "2067": 4, "2070": 3, "2071": 5,
+          "2631": 5, "2636": 5, "2641": 5,
           "2671": 3, "2672": 5, "2673": 1, "2674": 2,
-          "4108": 1, "4109": 5, "4110": 2, "4111": 4, "4112": 1, "4113": 5}
+          "3328": 1, "3329": 5, "3331": 2, "3332": 4,
+          "3361": 3, "3362": 5, "3364": 2, "3365": 4,
+          "3422": 1, "3427": 5, "3471": 5, "3472": 2, "3473": 4, "3895": 2,
+          "4108": 1, "4109": 5, "4110": 2, "4111": 4, "4112": 1, "4113": 5,
+          "4471": 5, "4473": 2, "4474": 5}
+# Keep the lower mordent in the thumb and middle finger. A continuous
+# 3-2 here puts the second joint against the neighbouring raised key.
+for turn in range(1,12):
+    FINGER[f"2163.{turn:02d}"] = 3 if turn%2 else 1
 
 # Approximate relaxed lateral projections, outer bounds about the knuckle
 # arch and interdigital reach of a large, trained adult hand. The articulated
@@ -179,7 +194,7 @@ def transition(prior, new, at):
         if pose_cost(trial, prior, at) is not None:
             shape = trial
         else:
-            lifts.append((old.index, approach - 30))
+            lifts.append((old.index, approach - 18))
     solved = pose_cost(shape, prior, at)
     if solved is None:
         return None
@@ -246,17 +261,33 @@ def plan(events):
                                         x=x*sign, z=z, centre=node.centre*sign, up=s.up)
     previous = {}
     out = [strokes[i] for i in range(len(events))]
-    for a, s in sorted(zip(out, events), key=lambda e: e[1].launch):
+    # The release written into the reading refers to damper return. In
+    # a physical action the finger must start up *before* that instant.
+    # Leave the shortest notes on the key long enough for aftertouch.
+    for a, s in zip(out, events):
+        a["up"] = min(a["up"], max(s.launch+26, s.up-43))
+        # In the spread tenth at the coda hand the first note over
+        # to the pedal before traversing to the top C sharp.
+        if a["id"] == "4770":
+            a["up"] = min(a["up"],s.launch+181)
+    for i in sorted(range(len(events)), key=lambda j: events[j].launch):
+        a, s = out[i], events[i]
         # A release may precede several intervening notes of another
         # digit. Reserve the whole return flight, including these cases.
         for identity in (s.key, (a["hand"], a["digit"])):
             if identity in previous:
-                b = previous[identity]
-                transfer = math.hypot(b["x"]-a["x"], b["z"]-a["z"]) / 2.4
-                rest = 37 if identity == s.key else 21
-                lead = min(132, 78 / s.velocity) + rest + transfer
-                b["up"] = min(b["up"], s.launch - lead)
-            previous[identity] = a
+                j = previous[identity]
+                b = out[j]
+                transfer = math.hypot(b["x"]-a["x"], b["z"]-a["z"]) / 2.1
+                # A second take on this same lever can start before a
+                # full return. Reserve time for the jack to slip under
+                # the roller. Rehearsal checks the actual return state.
+                if identity == s.key:
+                    lead = 55 + 49/s.velocity
+                else:
+                    lead = 32 + min(145, 57/s.velocity + 22) + transfer
+                b["up"] = min(b["up"], max(events[j].launch+20, s.launch - lead))
+            previous[identity] = i
     # Leave a position as a hand. A bass currently held by 4 can also
     # prevent the wrist moving to the next triad on 1, 2 and 3.
     for side in "LR":
@@ -272,6 +303,25 @@ def plan(events):
                     b["up"] = min(b["up"], max(events[i].launch+24, arrive-transport))
             active = [i for i in active if out[i]["up"] > arrive-210]
             active.extend(i for i, _ in group)
+    # Make space before threading a high thumb between the hands or
+    # closing a semitone. The new finger is already on the way down
+    # before let-off. Preserve simultaneous attacks and true held parts.
+    for i, (a, s) in enumerate(zip(out, events)):
+        for j in range(i-1,-1,-1):
+            other = events[j]
+            gap = s.launch - other.launch
+            if gap > 4000:
+                break
+            b = out[j]
+            if gap < 58 or b["up"] < s.launch-130:
+                continue
+            pinch = abs(s.key-other.key)==1 and a["hand"]==b["hand"]
+            crossed = a["hand"]!=b["hand"] and (a["x"]-b["x"])*SIGN[a["hand"]]<32
+            over = (a["hand"]==b["hand"] and
+                    (a["digit"]-b["digit"])*(a["x"]-b["x"])*SIGN[a["hand"]]<0)
+            if pinch or crossed or over:
+                lead = (66 if over else 49) + min(110, 54/s.velocity + 16)
+                b["up"] = min(b["up"],max(other.launch+22,s.launch-lead))
     for a, s in zip(out, events):
         if a["up"] - s.launch < 18:
             raise ValueError(f"no dwell at {s.source}, {a['up']-s.launch:.1f} ms")
@@ -295,11 +345,12 @@ def write_plan(out):
                              mass[s.key], SIGN[a["hand"]]*(a["x"]-a["centre"])*.001, a["z"]*.001))
     with (out / "foot.csv").open("x") as file:
         file.write("begin_s,lift_s,depth\n")
-        moves = list(pedal_moves(reading))
-        for i in range(0, len(moves), 22):
-            start = moves[i][0]-5
-            end = moves[i+21][0]
-            file.write(f"{start*.001},{end*.001},{moves[i+11][1]}\n")
+        last = 0.
+        for start, end, depth in pedal_arcs(reading):
+            if start < last or end-start < 110:
+                raise ValueError(f"pedal change too close at {start} ms")
+            last = end
+            file.write(f"{start*.001},{end*.001},{depth}\n")
     with (out / "fingers.json").open("x") as file:
         json.dump(choices, file, separators=(",", ":"))
     print(Counter((a["hand"], a["digit"]) for a in choices))

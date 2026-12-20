@@ -1,0 +1,97 @@
+// Standalone assets Worker. Only original simulated pressure and solved
+// fields enter the release. Build into a fresh directory, one file at a time.
+import {createHash} from "node:crypto";
+import {readFileSync,mkdirSync,readdirSync,writeFileSync} from "node:fs";
+import {gzipSync} from "node:zlib";
+import {resolve,dirname,join} from "node:path";
+import {fileURLToPath} from "node:url";
+import {build} from "vite";
+
+const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
+const [target,...sources]=process.argv.slice(2);
+if(!target||!sources.length||sources.length>3)
+  throw Error("Usage: node tools/build-steinway.mjs OUTPUT GRAND [DRY GOLD]");
+const out=resolve(target);
+mkdirSync(out);
+// Shared macOS volumes add AppleDouble metadata beside every asset.
+writeFileSync(join(out,".assetsignore"),"**/._*\n**/.DS_Store\n._*\n.DS_Store\n**/.AppleDouble/**\n",{flag:"wx"});
+const site=join(out,"piano");
+mkdirSync(site);
+const hash=a=>createHash("sha256").update(a).digest("hex").slice(0,20);
+let bytes=0,count=0;
+const folders=new Set([site]);
+function emit(name,data){
+  if(data.length>24*1024**2)throw Error("Asset too large for a page: "+name);
+  const folder=dirname(join(site,name));
+  if(!folders.has(folder)){mkdirSync(folder,{recursive:true});folders.add(folder);}
+  writeFileSync(join(site,name),data,{flag:"wx"});
+  bytes+=data.length;count++;return "./"+name;
+}
+function header(bytes){
+  if(bytes.toString("ascii",0,4)!=="D274")throw Error("Expected D274 header");
+  return JSON.parse(bytes.subarray(8,8+bytes.readUInt32LE(4)));
+}
+const editions={};
+let identity;
+for(const [i,dir] of sources.entries()){
+  const kind=["grand","dry","gold"][i];
+  const files=new Set(readdirSync(dir));
+  const data=readFileSync(join(dir,"model.d274"));
+  const meta=header(data);
+  const notes=meta.fields.ticks[1]/5;
+  if(meta.kind!==kind||meta.hz!==48000||meta.samples!==27813600||notes!==4848||meta.page<=0)
+    throw Error("Expected a complete Op. 58 performance for "+kind);
+  const first=8+data.readUInt32LE(4);
+  const times=data.subarray(first+meta.fields.ticks[0],first+meta.fields.ticks[0]+notes*20);
+  const clock=[meta.pa,meta.page,meta.samples,hash(times)].join("/");
+  if(identity&&identity!==clock)throw Error("Mismatched pressure scale or key times");
+  identity=clock;
+  const pack=(key,b)=>{
+    const payload=gzipSync(b,{level:6});
+    return emit(kind+"/"+key+"-"+hash(payload)+".bin",payload);
+  };
+  const entry={model:pack("model",data),pages:[]};
+  const tracks=["direct","hall","bench","row"].filter(k=>k==="direct"||files.has(k+"0.flac"));
+  for(const k of tracks)entry[k]=[];
+  for(let j=0,lo=0;lo<meta.samples;j++,lo+=meta.page){
+    const page=readFileSync(join(dir,"p"+j+".d274"));
+    const h=header(page),n=Math.min(meta.page,meta.samples-lo);
+    if(h.start>lo||h.stop<lo+n||h.fields.ledger[1]!==19*(h.end-h.first))
+      throw Error("Incomplete physical fields at "+lo);
+    entry.pages.push(pack("p"+j,page));
+    for(const k of tracks){
+      const file=k+j+".flac";
+      const a=readFileSync(join(dir,file));
+      // FLAC STREAMINFO encodes rate (20 bits), channels - 1 (3),
+      // bit depth - 1 (5), and the total number of samples (36).
+      const block=a.readBigUInt64BE(18);
+      if(a.toString("ascii",0,4)!=="fLaC"||(a[4]&127)!==0||Number(block>>44n)!==meta.hz||
+        Number((block>>41n)&7n)!==(k==="direct"?0:1)||Number(block&0xfffffffffn)!==n)
+        throw Error("Invalid FLAC clock or channels in "+file);
+      entry[k].push(emit(kind+"/"+k+j+"-"+hash(a)+".flac",a));
+    }
+  }
+  editions[kind]=entry;
+  console.log(kind,notes,"strikes",entry.pages.length,"pages",tracks.join(", "),clock);
+}
+for(const path of ["sink-worklet.js","gas-sources.js","piano/worker.js","piano/engine.js",
+  "piano/engine_bg.wasm","piano/boards.js","piano/engine-factory.js"]){
+  emit("live/"+path,readFileSync(join(root,"public/live",path)));
+}
+const bundle=await build({
+  root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
+  define:{__STEINWAY__:JSON.stringify(editions)},
+  build:{emptyOutDir:false,write:false,rollupOptions:{input:join(root,"steinway.html")}}
+});
+for(const it of bundle.output){
+  const file=it.fileName==="steinway.html"?"index.html":it.fileName;
+  emit(file,Buffer.from(it.type==="chunk"?it.code:it.source));
+}
+writeFileSync(join(out,"_headers"),`/piano/
+  Cache-Control: no-cache
+/piano/*.wasm
+  Content-Type: application/wasm
+/piano/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+`+Object.keys(editions).map(k=>"/piano/"+k+"/*\n  Cache-Control: public, max-age=31536000, immutable\n").join(""),{flag:"wx"});
+console.log(count,"piano assets",bytes,"bytes",site);

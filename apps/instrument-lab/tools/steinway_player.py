@@ -196,11 +196,26 @@ class Reading:
 
 CANTABILE = {*range(41, 61), *range(76, 84), *range(151, 171), *range(186, 194)}
 INDIVIDUAL = {
-    "0": 4.03, "1": 3.32, "2": 3.27, "3": 3.06, "4": 3.68,
+    # Let the hand fall through the fourth finger onto the long F sharp.
+    "0": 4.36, "1": 3.51, "2": 3.42, "3": 3.23, "4": 4.27,
+    "5": 1.83, "6": 2.08, "7": 3.16,
+    "8": 2.22, "9": 2.43, "11": 2.30, "12": 3.72,
+    "17": 1.21, "18": 3.81, "25": 4.18,
+    "56": 2.26, "59": 3.30, "62": 2.91, "63": 4.50,
+    "64": 1.98, "67": 2.87, "68": 2.98, "71": 4.22,
+    "72": 1.50, "77": 1.91, "79": 3.63, "80": 1.78,
+    "84": 2.43, "85": 2.65, "86": 4.11,
     "87": 2.52, "88": 3.71, "89": 3.12, "90": 3.05, "91": 2.89, "92": 3.36,
     "1225": 3.15, "1303": 2.34, "1304": 2.09, "1305": 1.98,
     "1995": 1.52, "1996": 1.35, "1997": 1.29, "1998": 1.56, "1999": 1.95,
     "4621": 1.73, "4622": 1.52, "4623": 1.45, "4624": 1.61, "4625": 1.97,
+    # Without the right hand, the left becomes the singer. The repeated
+    # rocking figure changes colour when the upper note turns to A sharp.
+    "2778": 1.44, "2779": 1.68, "2780": 1.43, "2781": 1.32,
+    "2782": 1.19, "2783": 1.59, "2784": 1.42, "2785": 1.31,
+    "2786": 1.24, "2787": 1.84, "2788": 1.51, "2789": 1.40,
+    "2790": 1.35, "2791": 1.68, "2792": 1.58, "2793": 1.47,
+    "2794": 1.32, "2795": 1.87,
 }
 RELEASE = {
     # Release one side of a spread chord to the pedal before changing
@@ -218,10 +233,11 @@ RELEASE = {
 # In addition to the printed pedal. Tuples hold bar, start in quarters,
 # duration in quarters and pedal height. The dry gaps are intentional.
 FOOT = [
-    (0, 0, 1.83, .91), (1, 1, .89, .86), (1, 2, .92, .93), (1, 3, .9, .93),
-    (2, 0, 1.24, 1), (2, 1.5, .79, .75), (2, 2.5, .91, .84),
-    (3, 0, 1.91, 1), (3, 2, 1.36, .95), (4, 0, 2.69, 1), (4, 3, 1.84, .89),
-    (5, 1, .93, .83), (5, 2, .92, .88), (5, 3, .92, .9), (6, 0, 1.27, 1),
+    (0, 0, .93, .91), (1, 0, 2, .86), (1, 2, 1, .93), (1, 3, 1, .93),
+    (2, 0, 1.13, 1), (2, 1.5, .49, .75), (2, 2.5, 1.5, .84),
+    (3, 0, 2, 1), (3, 2, 1.43, .95), (3, 3.5, .5, .81),
+    (4, 0, 2.19, 1), (4, 3, .92, .89),
+    (5, 0, 2, .83), (5, 2, 1, .88), (5, 3, 1, .9), (6, 0, 1.13, 1),
     (6, 2, .69, .84), (6, 3, .77, .87), (7, 0, 1.82, 1), (7, 2, 1.31, .95),
     (8, 0, 1.64, .91), (8, 2, .62, 1), (8, 3, 1.76, .81), (10, 0, 1.09, .88),
     (11, 0, 1.71, .95), (11, 2, 1.33, .84), (12, 0, 1.71, .86),
@@ -247,7 +263,7 @@ FOOT = [
 ]
 
 
-def pedal_moves(reading):
+def pedal_arcs(reading):
     pedal = [(int(r["bar"]), int(r["tick"]) / PPQ, int(r["length"]) / PPQ, 1.)
              for r in table("pedal")]
     for first, last, depth in ((31, 34, .81), (57, 60, .83), (119, 120, .8),
@@ -263,8 +279,17 @@ def pedal_moves(reading):
         # Change while the new harmony is held with the fingers. The
         # dampers reach the strings between lifts, even on a quick change.
         onset = reading.time(start)
-        down = onset + (43 if i and intervals[i-1][1] == start else -22)
-        stop = reading.time(end)
+        # In the maestoso, clear the old chord just *after* the fingers
+        # have struck the new one. Time includes the return of the lever.
+        follow = i+1 < len(intervals) and intervals[i+1][0] == end
+        change = i and intervals[i-1][1] == start
+        down = onset + (76 if change and start < reading.starts[7] else 43 if change else -22)
+        stop = reading.time(end) + (62 if follow and end < reading.starts[7] else 0)
+        yield down, stop, depth
+
+
+def pedal_moves(reading):
+    for down, stop, depth in pedal_arcs(reading):
         for j in range(1, 13):
             yield down + 5*j, depth * (.5 - .5 * math.cos(math.pi * j/12))
         for j in range(1, 11):

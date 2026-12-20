@@ -1,0 +1,182 @@
+#!/usr/bin/env python3
+"""Build a playable 14K substitution *before* solving.
+
+Dimensions, coordinates, bearing regions and winding pattern come from the
+same description as the wooden grand. A hollow shank and a rebalanced head
+keep the actual reflected inertia felt at the keyboard. The felt coverings,
+damper pads and bearings stay compliant. This is a vibrating-parts study.
+"""
+import argparse
+import csv
+import json
+from math import pi, hypot, isfinite
+from pathlib import Path
+
+from cello_alloy import yellow_gold
+from steinway_fingering import SCALE
+
+
+def concert_scale(destination):
+    """Pin C4–B4 to equal temperament and tune outward in 4:2 octaves.
+
+    For a simply supported stiff string, partial k has squared frequency
+    k² (T + k² B) / M with M = 4 L² μ and B = π² EI / L². Match the
+    fourth partial of the lower string to the second of the upper one.
+    These targets are for isolated wires, before loading at the bridge.
+    """
+    concert_a = 441.
+    with SCALE.open() as file:
+        rows = list(csv.DictReader(line for line in file if not line.startswith("#")))
+    constants, tension = {}, {}
+    for row in rows:
+        key = int(row["midi"])
+        length = float(row["length_m"])
+        constants[key] = (4*length**2*float(row["linear_density_kg_m"]),
+                          pi**2*float(row["flexural_rigidity_nm2"])/length**2)
+    for key in range(60,72):
+        mass, bend = constants[key]
+        tension[key] = mass*(concert_a*2**((key-69)/12))**2-bend
+    for keys,step,p,q in ((range(59,20,-1),12,4,2),(range(72,109),-12,2,4)):
+        for key in keys:
+            mass,bend = constants[key]
+            other,stiffness = constants[key+step]
+            tension[key] = (q/p)**2*(tension[key+step]+q*q*stiffness)*mass/other-p*p*bend
+    if len(rows)!=88 or not all(isfinite(t) and t>0 for t in tension.values()):
+        raise ValueError("invalid 88-key tension map")
+    with destination.open("x") as file:
+        file.write(f"# RT-0425 D scale, pinned A4={concert_a}\n")
+        writer = csv.DictWriter(file,rows[0].keys(),lineterminator="\n")
+        writer.writeheader()
+        for row in rows:
+            row["tension_n"] = tension[int(row["midi"])]
+            writer.writerow(row)
+
+
+def board(source, out, metal):
+    """Keep the mesh and section dimensions, replace constitutive fields."""
+    counts = {}
+    with out.open("x") as f:
+        for line in source.read_text().splitlines():
+            fields = line.split(",")
+            tag = fields[0]
+            if tag == "source":
+                fields = ["source","mixed","Model D geometry in 14K yellow gold PX 0314. "
+                          "Isotropic elastic proxy. Assembled loss factor assumed."]
+            elif tag in ("loss-share","loss-unknown"):
+                fields = ["loss-share",fields[1],metal.loss,1,20000,"extrapolate-frequency",
+                          "gold-14k-px0314 scenario. Same loss on all strains"]
+            elif tag in ("loss-proxy","loss-source-bracket","loss-sensitivity"):
+                continue
+            elif tag == "triangle":
+                if len(fields)!=12:
+                    raise ValueError("plate field order changed")
+                fields[6:11] = [metal.density,metal.young,metal.young,metal.poisson,metal.shear]
+            elif tag == "stiffener":
+                if len(fields)!=10:
+                    raise ValueError("beam field order changed")
+                fields[1:3] = metal.young,metal.shear
+                fields[7] = metal.density
+            counts[tag] = counts.get(tag,0)+1
+            f.write(",".join(map(str,fields))+"\n")
+    if (counts.get("radiation-loss")!=1 or counts.get("damping")!=1 or
+            counts.get("bridge")!=88 or not counts.get("triangle") or not counts.get("stiffener")):
+        raise ValueError("expected a complete resolved grand with total losses")
+    return counts
+
+
+def tube(metal):
+    """Same outer section area as the original round stock, 0.25 mm wall.
+    Use the beam's actual rotational mass as well as the rigid translation.
+    """
+    length, head_arm = .086,.04
+    outer = (32.38e-6/pi)**.5
+    inner = outer-.00025
+    area = pi*(outer**2-inner**2)
+    moment = pi/4*(outer**4-inner**4)
+    old = 560.*(32.38e-6*length/3 + 83.44e-12/length)
+    beam = metal.density*(area*length/3+moment/length)
+    trim = (beam-old)/(1+(head_arm/length)**2)
+    # Cowper shear correction for an annular cross section.
+    nu, a = metal.poisson,(inner/outer)**2
+    k = 6*(1+nu)*(1+a)**2/((7+6*nu)*(1+a)**2+(20+12*nu)*a)
+    return [area,moment,metal.density,metal.young,metal.shear,k,.5*metal.loss],trim
+
+
+def wire_geometry():
+    source = SCALE.parent/"constructions/steel-copper-wound-rt0425.csv"
+    positions = {}
+    for row in csv.reader(source.read_text().splitlines()):
+        if not row or not row[0].isdigit():
+            continue
+        key = int(row[0])
+        if row[1] == "core":
+            positions[key] = [float(row[2]),0.]
+        elif row[1] == "wrap" and row[4]=="close":
+            positions[key][1] = float(row[3])
+        else:
+            raise ValueError(f"unexpected section at {key}")
+    return positions
+
+
+def section(metal, radius, wrap, length, f):
+    """Slipping single-layer winding adds helical mass, no bending EI."""
+    axial_area = pi*radius**2
+    helical_area = pi*wrap/4*hypot(2*pi*(radius+wrap/2),wrap)
+    mu = metal.density*(axial_area+helical_area)
+    rigidity = metal.young*pi*radius**4/4
+    tension = mu*(2*length*f)**2-rigidity*(pi/length)**2
+    return mu,rigidity,tension,tension/axial_area
+
+
+def build(mesh,out):
+    out.mkdir(parents=True,exist_ok=False)
+    gold = yellow_gold()
+    geometry = board(mesh,out/"gold.fsb",gold)
+    beam,trim = tube(gold)
+    with (out/"beam.txt").open("x") as f:
+        f.write(" ".join(map(str,beam))+"\n")
+    sections = wire_geometry()
+    over = []
+    extremes = []
+    stress = []
+    with SCALE.open() as scale, (out/"gold.csv").open("x") as file:
+        reader = csv.DictReader(line for line in scale if not line.startswith("#"))
+        writer = csv.DictWriter(file,reader.fieldnames,lineterminator="\n")
+        writer.writeheader()
+        for row in reader:
+            key = int(row["midi"])
+            f = 440*2**((key-69)/12)
+            length = float(row["length_m"])
+            r,d = sections[key]
+            # The sharpest member has the greatest tension.
+            cents = (int(row["unison"])-1)*.5*float(row["detune_cents"])
+            high = f*2**(cents/1200)
+            hot = section(gold,r,d,length,high)[3]
+            if hot>=gold.proof:
+                over.append(key)
+            mu,ei,t,_ = section(gold,r,d,length,f*.5)
+            peak = section(gold,r,d,length,high*.5)[3]
+            m = float(row["hammer_mass_kg"])-trim
+            if not (t>0 and peak<min(gold.proof,gold.ultimate) and m>0):
+                raise ValueError(f"unbuildable course at {key}")
+            row.update(tension_n=t,linear_density_kg_m=mu,flexural_rigidity_nm2=ei,hammer_mass_kg=m)
+            extremes.append(peak)
+            stress.append([key,hot,peak,t])
+            writer.writerow(row)
+    record = dict(mesh=geometry,beam=beam,headTrimKg=trim,proofPa=gold.proof,
+                  nominalOverProof=over,operatingAHz=220,maxStressPa=max(extremes),
+                  stressTable=stress)
+    with (out/"alloy.json").open("x") as f:
+        json.dump(record,f,indent=2)
+    print("Over proof at concert pitch",len(over),"of",len(stress),
+          "maximum stress at A=220",round(max(extremes)/1e6,2),"MPa",
+          "head trim",round(1000*trim,4),"g")
+
+
+if __name__ == "__main__":
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("mesh",type=Path)
+    p.add_argument("out",type=Path)
+    args = p.parse_args()
+    build(args.mesh,args.out)
+    concert_scale(args.out/"concert.csv")

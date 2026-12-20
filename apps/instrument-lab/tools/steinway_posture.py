@@ -16,6 +16,7 @@ from scipy import sparse as sp
 from scipy.interpolate import BSpline
 from scipy.sparse.linalg import spsolve
 from steinway_fingering import BLACK, SIGN, key_x
+from steinway_trace import Action, HZ, LIMB
 
 # In each hand's local frame x points to the little finger, y up and z
 # away from the bench. Digit 1 starts at the saddle joint, the others
@@ -32,6 +33,15 @@ BEND = np.deg2rad([72, 105, 105, 105, 105])
 COUPLE = np.array([.69, .6, .6, .6, .6])
 KNOT = .05
 ANGLE = 65.
+
+
+def opposition(abduction):
+    """CMC axial rotation while the thumb tucks under the fingers.
+
+    This chosen thumb opposition leaves the pad fixed and carries the
+    metacarpal radially around the saddle-to-pad line.
+    """
+    return np.clip(1.24*(abduction+np.deg2rad(38)),0.,np.deg2rad(62))
 
 
 def arc(digit, flex):
@@ -77,7 +87,7 @@ def rowmap(matrix, weight):
     return matrix.multiply(np.broadcast_to(weight, matrix.shape[0])[:, None]).tocsr()
 
 
-def fit(seq, begin, launch, end, *, rounds=13):
+def fit(seq, begin, launch, end, *, measured=None, rounds=17):
     # Sample both ends and several points of every hold. A fast change
     # in the middle of a sustaining chord must not break contact.
     n = len(seq)
@@ -88,15 +98,41 @@ def fit(seq, begin, launch, end, *, rounds=13):
     key = np.array([key_x(f["key"]) for f in seq]) * side
     x, z = coords(seq)
     x *= side
+    # When the thumb has to play a black key, play the inner naturals
+    # between the sharps. Respect their narrower and asymmetric slot.
+    rear = np.zeros(n,dtype=bool)
+    # Set the E between the sharps under the held B flat.
+    rear |= np.array([f["id"]=="4119" for f in seq])
+    for i in np.flatnonzero(black & (d==0)):
+        rear |= (abs(launch-launch[i])<.046)&(side==side[i])&~black&(d>0)&(d<4)
+    z[rear] = 68.
     top = black*12 + PULP[d]
     times, ids, phase = [], [], []
     for i in range(n):
-        h = np.linspace(launch[i], end[i], max(2, 1+int(np.ceil((end[i]-launch[i])/.042))))
-        times.extend((begin[i], (begin[i]+launch[i])*.5, *h))
-        ids.extend([i]*(2+len(h)))
-        phase.extend((0., .45, *([1.]*len(h))))
+        h = np.linspace(launch[i], end[i], max(2, 1+int(np.ceil((end[i]-launch[i])/.030))))
+        instants = np.r_[begin[i], (begin[i]+launch[i])*.5, h]
+        if measured is not None:
+            # Include peak compression near the landing in addition to
+            # the release. An intercepted key need not start at the top.
+            u = measured[i]
+            t = measured.times(i)
+            instants = np.r_[instants, t[u[:,0].argmax()]]
+            travel = np.interp(instants,t,u[:,0])*1000
+            phase.extend(travel / (10*(246-z[i])/226+2.4))
+        else:
+            phase.extend((0., .45, *([1.]*len(h))))
+        times.extend(instants)
+        ids.extend([i]*len(instants))
     times, ids, phase = map(np.asarray, (times, ids, phase))
     digit = d[ids]
+    # The black keys on either side of each white key. The rear part
+    # of the natural has room for a fingertip, but a curled DIP above
+    # it can still touch a sharp. Work in reflected palm coordinates.
+    ebony = np.array([key_x(i) for i in range(21,109) if i%12 in BLACK])
+    position = key[ids]*side[ids]
+    sharp = np.searchsorted(ebony,position)
+    neighbors = [ebony[np.clip(sharp+i,0,len(ebony)-1)]*side[ids] for i in (-1,0)]
+    radius = np.array([9.,7.,7.2,7.,6.2])[digit]
     timespan = (max(end)-min(begin))
     knots = np.arange(-3, 5+int(np.ceil(timespan/KNOT)))*KNOT + min(begin)-1e-6
     p = len(knots)-4
@@ -106,15 +142,25 @@ def fit(seq, begin, launch, end, *, rounds=13):
                       sp.hstack([sp.csr_matrix((right.sum(),p)), spline(times[right], knots)])],
                      format="csr")[np.argsort(right, kind="stable").argsort()]
     pick = sp.csr_matrix((np.ones(len(ids)), (np.arange(len(ids)), ids)), shape=(len(ids), n))
+    # A two-second bass chord must keep the hand on its keys until
+    # release, even when the *next* attack is several octaves away.
+    # Only interpolate across spline spans with no contacts.
+    coverage = np.asarray(palm.sum(axis=0)).ravel()
+    seed = palm.T @ centre[ids] / np.maximum(1.e-12,coverage)
     init = []
-    for r in (-1, 1):
-        take = np.flatnonzero(side == r)
-        t = launch[take]
-        order = np.argsort(t)
-        init.extend(np.interp(knots[2:-2], t[order], centre[take][order]))
+    for start in (0,p):
+        valid = np.flatnonzero(coverage[start:start+p] > 1.e-5)
+        if len(valid):
+            init.extend(np.interp(np.arange(p),valid,seed[start+valid]))
+        else:
+            init.extend([176.]*p)
     # Unknowns are spline control points, then individual fingertip
     # placement on the top of each key. Scale twist to rim travel.
-    baseline = np.r_[init, np.full(k, 50.), np.full(k, -18.), np.zeros(k), x, z]
+    # During a rest, lift and open space for the other hand to pass.
+    # A fraction of a second away from either contact is a full rest.
+    retreat = np.interp(coverage,[0.,.25,1.],[1.,.35,0.])
+    baseline = np.r_[np.asarray(init)+68.*retreat, 50.+19.*retreat,
+                     -18.-17.*retreat, np.zeros(k), x, z]
     u = baseline.copy()
 
     # Smoothing penalties on wrist speed and acceleration. The free
@@ -137,10 +183,32 @@ def fit(seq, begin, launch, end, *, rounds=13):
     # lane has been reflected, so the signed separation is their sum.
     sep = sp.hstack([sp.eye(p), sp.eye(p), sp.csr_matrix((p, 3*k+2*n))], format="csr")
     bound = sp.eye(len(u), format="csr")
+    margin = np.where(black,3.9,11.50-PULP[d])
+    left,right_edge = key-margin,key+margin
+    for i in np.flatnonzero(rear):
+        q=seq[i]["key"]
+        for direction in (-1,1):
+            if (q+direction)%12 not in BLACK:
+                continue
+            edge = (key_x(q+direction)-direction*(5.2+PULP[d[i]]))*side[i]
+            if direction*side[i]>0:
+                right_edge[i] = min(right_edge[i],edge)
+            else:
+                left[i] = max(left[i],edge)
     lower = np.r_[np.full(k, -680.),np.full(k,33.),np.full(k,-68.),np.full(k,-33.),
-                  key-np.where(black,2.4,5.),np.where(black,55.,13.)]
+                  left,np.where(black,53.,np.where(rear,53.,12.))]
     upper = np.r_[np.full(k, 680.),np.full(k,78.),np.full(k,42.),np.full(k,33.),
-                  key+np.where(black,2.4,5.),np.where(black,105.,41.)]
+                  right_edge,np.where(black,105.,np.where(rear,90.,40.))]
+    # Play the high E of the wide left-hand tenth on the front lip.
+    # In the three curled inner voices, avoid catching a sharp against
+    # the back of the nail as the wrist starts its next turn.
+    for i, choice in enumerate(seq):
+        note = choice["id"]
+        if note=="3300":
+            lower[4*k+n+i] = PULP[0]+.3
+            upper[4*k+n+i] = PULP[0]+1.
+        elif note in ("619","4110"):
+            upper[4*k+n+i] = 31.
     shortest = np.hypot(*arc(digit,BEND[digit]))
     longest = LENGTH[digit].sum(axis=1)
     for iteration in range(rounds):
@@ -164,16 +232,19 @@ def fit(seq, begin, launch, end, *, rounds=13):
 
         penalty(bound, u-np.clip(u,lower,upper),weight*2)
         penalty(sep, np.minimum(sep@u-95,0),weight)
+        # Leave a lane for the thumbs in the approach to a close
+        # position. The hand can still reach across the centre line.
+        penalty(sep, np.minimum(sep@u-163,0),.080)
         # Chain rule from local distance and abduction constraints to
         # the four palm coordinates and two fixed fingertip coordinates.
-        def local(error, gx, gy, gz, scale):
+        def local(error, gx, gy, gz, scale, *, twist=0., lateral=0., depth=0.):
             mask = np.flatnonzero(error)
             if not len(mask):
                 return
             a = (gx*c+gz*s)
             b = (gz*c-gx*s)
-            jac = [-a,np.broadcast_to(gy,dx.shape),-b,(gz*X-gx*Z)/ANGLE,
-                   a,b-gy*phase*(10/226)]
+            jac = [-a,np.broadcast_to(gy,dx.shape),-b,(gz*X-gx*Z+twist)/ANGLE,
+                   a+lateral,b-gy*phase*(10/226)+depth]
             J.append(sp.hstack([rowmap(m[mask], col[mask]) for col,m in
                                 zip(jac,[palm]*4+[pick]*2)],format="csr")*scale)
             values.append(error[mask]*scale)
@@ -181,7 +252,53 @@ def fit(seq, begin, launch, end, *, rounds=13):
         local(length-np.clip(length,shortest+1.,longest-1.7),
               dx/length,dy/length,dz/length,weight)
         local(length-.85*longest,dx/length,dy/length,dz/length,.028)
-        for angles, direction in ((LOW+.033,-1),(HIGH-.033,1),(YAW,0)):
+        # A curled-under nail cannot transmit a normal blow. Keep the
+        # endpoint clear of the zero moment arm under the knuckles.
+        reach = np.hypot(dx,dz)
+        local(np.minimum(reach-.36*longest,0.),dx/reach,0.,dz/reach,weight*.85)
+        # Clear the front of the raised keys with the distal joint
+        # as well as the pad. Differentiate the three-link closure.
+        # The distal inclination is atan2(down,reach) - arg(arc) + g*curl.
+        if iteration >= 2:
+            _,q,beta,gamma = solve_angles(digit,dx,dy,dz).T
+            l2,l3 = LENGTH[digit,1:].T
+            g = 1+COUPLE[digit]
+            last = q+beta+gamma
+            u0,v0 = arc(digit,beta)
+            u1 = -l2*np.sin(beta)-g*l3*np.sin(g*beta)
+            v1 = l2*np.cos(beta)+g*l3*np.cos(g*beta)
+            turn = (g-(u0*v1-v0*u1)/(u0*u0+v0*v0)) / np.minimum(-660.,u0*u1+v0*v1)
+            da = -dy/length**2 + turn*reach
+            db = reach/length**2 + turn*dy
+            az = np.arctan2(dx,dz)+wrist[:,3]/ANGLE
+            lateral, back = np.sin(az), np.cos(az)
+            tip_z = tz-l3*np.cos(last)*back
+            tip_x = tx-l3*np.cos(last)*lateral
+            tip_y = top[ids]-downstroke+l3*np.sin(last)
+            for edge in neighbors:
+                faces = np.column_stack((np.abs(tip_x-edge)-5.2,tip_y-12.,48.7-tip_z))
+                normal = np.maximum(0.,faces)
+                dist = np.linalg.norm(normal,axis=1)
+                inner = np.flatnonzero(dist<1.e-8)
+                face = faces[inner].argmax(axis=1)
+                normal[inner,face] = 1.
+                normal /= np.where(dist>1.e-8,dist,1.)[:,None]
+                dist[inner] = faces[inner,face]
+                nx,ny,nz = normal.T
+                nx = nx*np.sign(tip_x-edge)
+                nz = -nz
+                tang = l3*np.cos(last)*(nz*lateral-nx*back)
+                radial = l3*(np.sin(last)*(nx*lateral+nz*back)+ny*np.cos(last))
+                collision = np.where(black[ids],0.,np.minimum(dist-radius-.55,0.))
+                local(collision,(radial*da*dx+tang*dz/reach)/reach,
+                      radial*db,(radial*da*dz-tang*dx/reach)/reach,
+                      min(weight*.4,1.65),twist=tang,lateral=nx,depth=nz+ny*phase*(10/226))
+            # The first metacarpal emerges on the radial side of the
+            # palm. Let the thumb go under for a turn, not through MCP II.
+            sidewall = np.deg2rad(-22.)
+            gx,gz = np.cos(sidewall),-np.sin(sidewall)
+            local(np.where(digit==0,np.maximum(0.,gx*dx+gz*dz),0.),gx,0.,gz,min(weight*.25,.48))
+        for angles, direction in ((LOW+.045,-1),(HIGH-.045,1),(YAW,0)):
             gx, gz = np.cos(angles[digit]), -np.sin(angles[digit])
             r = gx*dx + gz*dz
             local(np.where(direction*r<0,0.,r),gx,0.,gz,weight if direction else .016)
@@ -190,9 +307,10 @@ def fit(seq, begin, launch, end, *, rounds=13):
         # either its curl or its extension limit.
         step = spsolve((J.T@J+bound*(.002+.012*weight**2)).tocsc(),
                        J.T@np.concatenate(values))
-        u -= np.clip(step,-30.,30.) * (.85 if iteration<rounds-2 else 1.)
+        limit = 35. if iteration<4 else (12. if iteration<10 else 3.)
+        u -= np.clip(step,-limit,limit)*(.8 if iteration<rounds-2 else .62)
     ctrl = u[:4*k].reshape(4,k).T
-    x,z = u[4*k:].reshape(2,n)
+    x,z = np.clip(u[4*k:],lower[4*k:],upper[4*k:]).reshape(2,n)
     return knots, ctrl, x*side, z
 
 
@@ -203,19 +321,31 @@ def palms_at(knots, ctrl, t, side):
     return np.where((side>0)[:,None],right,left)
 
 
-def rehearse(plan, dest, stop):
+def rehearse(plan, dest, stop, measured=None):
     choices = json.loads((plan/"fingers.json").read_text())[:stop]
-    a = np.loadtxt(plan/"intent.csv", delimiter=",", skiprows=1, ndmin=2)[:stop]
+    a = np.loadtxt(plan/"intent.csv", delimiter=",", skiprows=1, ndmin=2)[:stop,:9]
     launch = a[:,3]
-    begin = launch - .082/a[:,5]
+    begin = launch - (.056/a[:,5] + .017 + a[:,8]*.12)
     end = a[:,4]+.012
-    knots, ctrl, x, z = fit(choices,begin,launch,end)
+    if measured is not None:
+        if (len(measured.notes)!=len(choices) or
+                not np.array_equal(a[:,1:3],np.column_stack(
+                    (measured.notes["key"],measured.notes["digit"]))) or
+                np.max(abs(measured.notes["launch"]-HZ*launch))>.500001):
+            raise ValueError("rehearsal does not match this fingering")
+        begin = measured.notes["start"]/HZ
+        end = begin + np.array([np.flatnonzero(measured[i][:,4]>0.)[-1]+1
+                                for i in range(len(choices))])*LIMB/HZ
+    knots, ctrl, x, z = fit(choices,begin,launch,end,measured=measured)
     d = np.array([f["digit"]-1 for f in choices])
     side = np.array([SIGN[f["hand"]] for f in choices])
     black = np.array([f["key"]%12 in BLACK for f in choices])
     top = black*12+PULP[d]
     max_error = np.zeros(len(d))
     for t, y in ((begin,top), (launch,top-10*(246-z)/226-2.4),(end,top-10*(246-z)/226-2.4)):
+        if measured is not None:
+            y = top - 1000*np.array([np.interp(t[i],measured.times(i),measured[i][:,0])
+                                      for i in range(len(choices))])
         palms = palms_at(knots,ctrl,t,side)
         dx,dy,dz = contact_local(palms,d,x*side,y,z)
         length = np.sqrt(dx*dx+dy*dy+dz*dz)
@@ -225,6 +355,7 @@ def rehearse(plan, dest, stop):
         max_error = np.maximum(max_error,err)
         if t is launch:
             pitch = np.cumsum(angles[:,1:],axis=1)
+            roll = np.where(d==0,opposition(angles[:,0]),0.)
             a[:,7] = (x*side-palms[:,0])*.001
         print("length error mm",np.round(err.max(),3),sum(err>.1),
               "abduction excess °",np.round(aerr.max(),2),sum(aerr>1.),
@@ -238,9 +369,9 @@ def rehearse(plan, dest, stop):
     with (dest/"intent.csv").open("x") as file:
         writer = csv.writer(file,lineterminator="\n")
         writer.writerow(["index","key","digit","launch_s","release_s","goal_m_s",
-                         "hammer_kg","offset_m","depth_m","pitch1","pitch2","pitch3"])
-        for row,angles in zip(a,pitch):
-            writer.writerow([*map(int,row[:3]),*row[3:],*angles])
+                         "hammer_kg","offset_m","depth_m","pitch1","pitch2","pitch3","opposition"])
+        for row,angles,r in zip(a,pitch,roll):
+            writer.writerow([*map(int,row[:3]),*row[3:],*angles,r])
     with (dest/"fingers.json").open("x") as file:
         json.dump(choices,file,separators=(",",":"))
     with (dest/"posture.npz").open("xb") as file:
@@ -254,5 +385,6 @@ if __name__ == "__main__":
     cli.add_argument("plan",type=Path)
     cli.add_argument("out",type=Path)
     cli.add_argument("--limit",type=int)
+    cli.add_argument("--action",type=Path)
     args = cli.parse_args()
-    rehearse(args.plan,args.out,args.limit)
+    rehearse(args.plan,args.out,args.limit,Action(args.action) if args.action else None)
