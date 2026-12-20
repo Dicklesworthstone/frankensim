@@ -1,0 +1,21 @@
+// From apps/instrument-lab, build into a fresh directory and deploy its parent.
+// node tools/guitar-build.mjs assembly.json guitar.wasm takes dist/guitar-site/classical-guitar
+// wrangler deploy --config cloudflare/classical-guitar.jsonc
+{
+  "name": "frankensim-classical-guitar",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "main": "./classical-guitar.mjs",
+  "services": [{ "binding": "SITE", "service": "frankensim-site" }],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../dist/guitar-site",
+    "run_worker_first": ["/classical-guitar"],
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/classical-guitar*", "zone_name": "frankensim.org" }
+  ]
+}
