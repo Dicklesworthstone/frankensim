@@ -1,4 +1,4 @@
-// Use the same k208_build.mjs output as harpsichord.test.mjs.
+// Use the same k208_build.mjs output as harpsichord.test.mjs or a deployed K208_LIVE_URL.
 import test from "node:test";
 import assert from "node:assert/strict";
 import { existsSync } from "node:fs";
@@ -6,13 +6,14 @@ import { join, dirname } from "node:path";
 import { preview } from "vite";
 
 const dir = process.env.K208_SITE;
+const liveUrl = process.env.K208_LIVE_URL?.trim();
 for (const engine of ["chromium", "webkit"]) {
   test(
     "G3. " + engine + " live audio, keyboard, glissando, touch and return to score",
-    { skip: !dir },
+    { skip: !dir && !liveUrl },
     async () => {
       const driver = (await import(process.env.PLAYWRIGHT_MODULE ?? "playwright"))[engine];
-      const server = await preview({
+      const server = liveUrl ? null : await preview({
         configFile: false,
         root: dirname(dir),
         build: { outDir: dir },
@@ -24,7 +25,11 @@ for (const engine of ["chromium", "webkit"]) {
           : {},
       );
       try {
-        const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, hasTouch: true });
+        const page = await browser.newPage({
+          viewport: { width: 1280, height: 850 },
+          hasTouch: true,
+          userAgent: liveUrl ? "frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)" : undefined,
+        });
         const errors = [],
           files = [];
         page.on("pageerror", (e) => errors.push(e.message));
@@ -82,10 +87,10 @@ for (const engine of ["chromium", "webkit"]) {
             return dest;
           };
         });
-        const url =
-          process.env.K208_LIVE_URL ??
-          server.resolvedUrls.local[0] + (existsSync(join(dir, "index.html")) ? "" : "harpsichord.html");
-        await page.goto(url + "?live=1");
+        const url = new URL(liveUrl ||
+          server.resolvedUrls.local[0] + (existsSync(join(dir, "index.html")) ? "" : "harpsichord.html"));
+        url.searchParams.set("live", "1");
+        await page.goto(url.href);
         await page.waitForSelector("#manualKeys button");
         const notes = page.locator("#liveNotes");
         await page.keyboard.down("a");
@@ -376,7 +381,7 @@ for (const engine of ["chromium", "webkit"]) {
         assert.deepEqual(errors, []);
       } finally {
         await browser.close();
-        await server.close();
+        await server?.close();
       }
     },
   );
