@@ -8,7 +8,10 @@
 //! modules change; the output path must not exist.
 //!
 //! usage: gen_board OUT.bin [source_band_hz=2400] [spec=pod,32,16,16,8000] [mesh=16,0.03] [damping=total] [gas_record=reference] [acoustic_levels=0]
-//! Each level quarters the cells used for radiation loss and microphone integration.
+//! Each level splits the cells used for radiation loss and microphone integration into four.
+//! Append `--export DIR` for just the declared mesh, or `--geometry FILE.fsb`
+//! to solve a material substitution in that mesh. A supplied FSB owns all
+//! support, loss and gas records and must cover the scale's bridge points.
 //! `spec` is the reference's --board-reduction. The live boards take N/2 exact low modes and the
 //! POD of every key's static and 16 harmonic bridge responses from the first unprotected mode to
 //! 8 kHz (`pod,N,N/2,16,8000`). Above 2 kHz they follow the complete slice about 3x more closely
@@ -111,6 +114,27 @@ fn main() {
         }
     }
     .expect("board geometry");
+    let preset = match args.get(8..).unwrap_or_default() {
+        [] => preset,
+        [option, dir] if option == "--export" => {
+            let root = std::path::Path::new(dir);
+            std::fs::create_dir(root).expect("new mesh directory");
+            for (file, body) in [("board.fsb", preset.geometry), ("board.obj", preset.obj)] {
+                std::fs::File::create_new(root.join(file))
+                    .and_then(|mut w| w.write_all(body.as_bytes()))
+                    .expect("mesh file");
+            }
+            return;
+        }
+        [option, path] if option == "--geometry" => steinway_d::Preset {
+            geometry: std::fs::read_to_string(path).expect("declared board geometry"),
+            obj: String::new(),
+        },
+        _ => {
+            eprintln!("expected --export DIR or --geometry FILE.fsb");
+            std::process::exit(2);
+        }
+    };
     let courses = geometry::read_scale(fs_live_piano::kernel::SCALE_CSV).expect("embedded scale");
     let start = std::time::Instant::now();
     let (desc, receipt) =

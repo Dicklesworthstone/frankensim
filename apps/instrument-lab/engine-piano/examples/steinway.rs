@@ -4,7 +4,9 @@
 //!
 //! steinway BOARD.bin PERFORMANCE.csv SECONDS NEW_DIRECTORY [options]
 //!     --felt-pack | --rt-contact, --tune, --axial, --una-corda, --dry
-//!     --bank HZ, --modes N, --scale FILE.csv, --sound-only
+//!     --bank HZ, --modes N, --scale FILE.csv, --sound-only, --wire-packs DIR
+//!     --shank FILE with area, second moment, density, Young and shear
+//!       moduli, shear factor and damping ratio, space separated in SI.
 //!
 //! See tools/steinway_player.py for event units. Each observation follows step
 //! n, including for n = 0. Never seek the solver to the middle of a phrase.
@@ -132,6 +134,7 @@ fn main() -> Result<(), Failure> {
     cfg.partitioned_receiver = true;
     let (mut tune, mut axial, mut shift, mut dry, mut observe) = (false, false, false, false, true);
     let mut scale = None;
+    let mut wire = None;
     let mut flags = args[4..].iter();
     while let Some(flag) = flags.next() {
         match flag.as_str() {
@@ -152,6 +155,56 @@ fn main() -> Result<(), Failure> {
                 cfg.course_mode_budget = flags.next().ok_or("missing mode count")?.parse()?
             }
             "--scale" => scale = Some(fs::read_to_string(flags.next().ok_or("missing scale")?)?),
+            "--shank" => {
+                let spec = fs::read_to_string(flags.next().ok_or("missing shank")?)?;
+                let parts = spec
+                    .split_whitespace()
+                    .map(str::parse::<f64>)
+                    .collect::<Result<Vec<_>, _>>()?;
+                let [
+                    area_m2,
+                    inertia_m4,
+                    density_kg_m3,
+                    young_pa,
+                    shear_pa,
+                    shear_factor,
+                    damping_ratio,
+                ] = parts[..]
+                else {
+                    return Err("expected seven shank fields".into());
+                };
+                use fs_live_piano::refmods::shank::Geometry;
+                cfg.hammer_shank = Some(Geometry {
+                    area_m2,
+                    inertia_m4,
+                    density_kg_m3,
+                    young_pa,
+                    shear_pa,
+                    shear_factor,
+                    damping_ratio,
+                    ..Geometry::published()
+                });
+            }
+            "--wire-packs" => {
+                let root = Path::new(flags.next().ok_or("missing pack directory")?);
+                let steel = fs::read(
+                    root.join("steel-music-wire-string-heptonstall-ligo-p1400229.fsmatpk"),
+                )?;
+                let copper = fs::read(root.join("copper-pure-nbs-c447-string-wrap.fsmatpk"))?;
+                let strength =
+                    fs::read(root.join("steel-music-wire-min-strength-qq-w-470b.fsmatpk"))?;
+                let sections = include_str!("../data/constructions/steel-copper-wound-rt0425.csv");
+                let point =
+                    preparation::materials::operating_point("T", 293.15, "frequency", 1000.)?;
+                let bound = preparation::materials::StringMaterials::from_packs(
+                    &[&steel, &copper, &strength],
+                    sections,
+                    &point,
+                    "bending_loss_tangent",
+                )?;
+                wire = Some(std::sync::Arc::new(bound));
+                cfg.rt0425_string_damping = false;
+            }
             _ => return Err(format!("unknown option {flag}").into()),
         }
     }
@@ -161,13 +214,23 @@ fn main() -> Result<(), Failure> {
     let courses =
         geometry::read_scale(scale.as_deref().unwrap_or(fs_live_piano::kernel::SCALE_CSV))?;
     let mut desc = Description::from_board_bytes(courses, &fs::read(&args[0])?)?;
-    if tune {
-        let tuning = preparation::Tuning::new(440., [0., 1., 0., 0.], [1., 0., 0., 0.], None)?;
-        println!(
-            "{}",
-            preparation::prepare(&mut desc, None, Some(tuning))?.json()
+    if wire.is_some() && (axial || scale.is_some()) {
+        return Err(
+            "this wire construction requires the original scale and transverse formulation".into(),
         );
     }
+    let tuning = if tune {
+        Some(preparation::Tuning::new(
+            440.,
+            [0., 1., 0., 0.],
+            [1., 0., 0., 0.],
+            None,
+        )?)
+    } else {
+        None
+    };
+    let prep = preparation::prepare_with_materials(&mut desc, None, tuning, wire.as_deref())?;
+    println!("{}", prep.json());
     if axial {
         cfg.string_stretching = Some(stretch::plain_steel_waves_spec(
             &desc.courses,
@@ -177,7 +240,15 @@ fn main() -> Result<(), Failure> {
         ));
         cfg.stretch_dormancy_ratio = 1e-6;
     }
-    let mut piano = LivePiano::new(&desc, cfg)?;
+    let mut piano = if let Some(wire) = wire {
+        let mut words =
+            fs_live_piano::refmods::steinway_d::ENVIRONMENT_RECORD.split_ascii_whitespace();
+        let gas = fs_material::gas_species::input::read_gas_record(&mut words, None, None)
+            .map_err(|e| format!("environment record: {e}"))?;
+        LivePiano::new_with_materials(&desc, cfg, *gas.state(), wire)?
+    } else {
+        LivePiano::new(&desc, cfg)?
+    };
     piano.set_una_corda(shift);
     let description = fs_live_piano::describe(&piano);
     println!("{description}");

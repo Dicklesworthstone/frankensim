@@ -70,3 +70,33 @@ fn earlier_contact_and_more_force_when_the_same_hammer_is_thrown_harder() {
     let loud = strike(4.5);
     assert!(soft.0 > loud.0 && soft.1 < loud.1 && soft.2 < loud.2);
 }
+
+#[test]
+fn g3_the_beam_stock_affects_contact_and_must_be_admissible() {
+    use fs_live_piano::refmods::shank::Geometry;
+    let desc = Description::embedded().unwrap();
+    let mut cfg = Config::live(48_000);
+    let blow = |cfg| {
+        let mut piano = LivePiano::new(&desc, cfg).unwrap();
+        piano.note_on(70, 3.0).unwrap();
+        let forces = (0..500)
+            .map(|_| {
+                piano.step();
+                piano.hammer_force(70).unwrap()
+            })
+            .collect::<Vec<_>>();
+        assert!(forces.iter().any(|&x| x > 0.));
+        assert!(piano.close_ledger().residual_j.abs() < 1e-8);
+        forces
+    };
+    let original = blow(cfg.clone());
+    let mut beam = Geometry::published();
+    cfg.hammer_shank = Some(beam);
+    assert_eq!(blow(cfg.clone()), original);
+    beam.young_pa *= 2.;
+    cfg.hammer_shank = Some(beam);
+    assert_ne!(blow(cfg.clone()), original);
+    beam.area_m2 = f64::NAN;
+    cfg.hammer_shank = Some(beam);
+    assert!(LivePiano::new(&desc, cfg).is_err());
+}

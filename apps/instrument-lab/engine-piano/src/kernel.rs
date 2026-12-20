@@ -139,6 +139,9 @@ pub struct Config {
     /// with the hammer mass from the same pack. It takes precedence over the
     /// RT-0425 and legacy felt cards. The browser plays it.
     pub felt_pack_hammers: bool,
+    /// Optional beam stock for the whole action, in SI. The head
+    /// mass still comes from the prepared scale or selected felt pack.
+    pub hammer_shank: Option<shank::Geometry>,
     /// Silent strings. Every partial up to this frequency of every string that is not
     /// sounding moves, as a bank of damped modes driven by the bridge (0: the rigid-chord
     /// image alone). Every retained partial participates in the same reciprocal
@@ -230,6 +233,7 @@ impl Config {
             rt0425_hammer_stiffness: false,
             rt0425_hammer_dissipation: false,
             felt_pack_hammers: false,
+            hammer_shank: None,
             silent_bank_hz: 0.0,
             string_stretching: None,
             stretch_dormancy_ratio: 0.0,
@@ -2271,7 +2275,7 @@ impl LivePiano {
             }
         }
         // Hammers: the reference preset's shank geometry and per-key felt cards.
-        let geometry = shank::Geometry::published();
+        let geometry = cfg.hammer_shank.unwrap_or_else(shank::Geometry::published);
         if cfg.rt0425_hammer_dissipation && !cfg.rt0425_hammer_stiffness {
             return Err("hammer dissipation R_H requires RT-0425's per-string stiffness K_H".into());
         }
