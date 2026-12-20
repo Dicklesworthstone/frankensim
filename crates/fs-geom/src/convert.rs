@@ -272,11 +272,265 @@ pub struct SampledSdf {
     source_lipschitz: f64,
 }
 
+/// Canonical binary artifact schema for serialized [`SampledSdf`] charts.
+pub const SAMPLED_SDF_ARTIFACT_SCHEMA_V1: &str = "fs-geom/sampled-sdf-artifact/v1";
+
+/// Canonical domain separator for content-complete sampled-SDF conversion lineage.
+pub const SAMPLED_SDF_CONVERSION_SCHEMA_V2: &str = "convert/sampled-sdf/v2";
+
+/// Canonical SI length / Cartesian frame identifier bound into geometry artifacts.
+pub const CANONICAL_GEOMETRY_UNITS_FRAME_V1: &str = "m/world-cartesian-v1";
+
+/// Structured refusal when decoding a serialized [`SampledSdf`] artifact.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SampledSdfDecodeError {
+    /// Byte stream ended before the expected field completed.
+    Truncated {
+        /// Field that could not be read in full.
+        field: &'static str,
+    },
+    /// Schema header did not match [`SAMPLED_SDF_ARTIFACT_SCHEMA_V1`].
+    UnknownSchema {
+        /// Observed schema identifier (lossy UTF-8, bounded).
+        found: String,
+    },
+    /// Units/frame header did not match [`CANONICAL_GEOMETRY_UNITS_FRAME_V1`].
+    UnsupportedUnitsFrame {
+        /// Observed units/frame tag (lossy UTF-8, bounded).
+        found: String,
+    },
+    /// Decoded grid, box, authority tag, or sample payload violates [`SampledSdf`] invariants.
+    MalformedPayload {
+        /// Stable diagnostic reason.
+        reason: &'static str,
+    },
+    /// Extra unconsumed bytes remained after the canonical payload.
+    TrailingBytes {
+        /// Count of unexpected trailing bytes.
+        remaining: usize,
+    },
+}
+
+impl fmt::Display for SampledSdfDecodeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Truncated { field } => {
+                write!(f, "truncated SampledSdf artifact while reading {field}")
+            }
+            Self::UnknownSchema { found } => {
+                write!(
+                    f,
+                    "unknown SampledSdf artifact schema {found:?} (expected {SAMPLED_SDF_ARTIFACT_SCHEMA_V1:?})"
+                )
+            }
+            Self::UnsupportedUnitsFrame { found } => {
+                write!(
+                    f,
+                    "unsupported SampledSdf units/frame {found:?} (expected {CANONICAL_GEOMETRY_UNITS_FRAME_V1:?})"
+                )
+            }
+            Self::MalformedPayload { reason } => {
+                write!(f, "malformed SampledSdf artifact payload: {reason}")
+            }
+            Self::TrailingBytes { remaining } => {
+                write!(
+                    f,
+                    "SampledSdf artifact contains {remaining} unexpected trailing byte(s)"
+                )
+            }
+        }
+    }
+}
+
+impl core::error::Error for SampledSdfDecodeError {}
+
 impl SampledSdf {
     /// Grid resolution per axis.
     #[must_use]
     pub fn resolution(&self) -> u32 {
         self.n
+    }
+
+    /// Encode this sampled-SDF chart into deterministic, self-describing
+    /// canonical bytes suitable for content-addressed transport and replay.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(
+            128 + (self.axis_nodes[0].len()
+                + self.axis_nodes[1].len()
+                + self.axis_nodes[2].len()
+                + self.values.len())
+                * 8,
+        );
+        push_len_bytes(&mut out, SAMPLED_SDF_ARTIFACT_SCHEMA_V1.as_bytes());
+        push_len_bytes(&mut out, CANONICAL_GEOMETRY_UNITS_FRAME_V1.as_bytes());
+        push_aabb_bytes(&mut out, self.box_);
+        out.extend_from_slice(&self.n.to_le_bytes());
+        for axis in &self.axis_nodes {
+            out.extend_from_slice(&(axis.len() as u64).to_le_bytes());
+            for &coord in axis {
+                out.extend_from_slice(&coord.to_bits().to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(self.values.len() as u64).to_le_bytes());
+        for &val in &self.values {
+            out.extend_from_slice(&val.to_bits().to_le_bytes());
+        }
+        out.extend_from_slice(&self.nominal_field_bound.to_bits().to_le_bytes());
+        out.push(numerical_kind_tag(self.nominal_field_bound_kind));
+        out.push(numerical_kind_tag(self.abstract_distance_kind));
+        match self.abstract_distance_bound {
+            None => out.push(0),
+            Some(bound) => {
+                out.push(1);
+                out.extend_from_slice(&bound.to_bits().to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&self.source_lipschitz.to_bits().to_le_bytes());
+        out
+    }
+
+    /// Content-addressed digest of [`Self::canonical_bytes`].
+    #[must_use]
+    pub fn content_digest(&self) -> ProvenanceHash {
+        ProvenanceHash::of_bytes(&self.canonical_bytes())
+    }
+
+    /// Decode and strictly validate a [`SampledSdf`] from [`Self::canonical_bytes`].
+    ///
+    /// # Errors
+    /// [`SampledSdfDecodeError`] on unknown schema, unsupported units/frame,
+    /// truncation, trailing bytes, or invariant violations.
+    pub fn from_canonical_bytes(bytes: &[u8]) -> Result<Self, SampledSdfDecodeError> {
+        let mut cursor = 0usize;
+        let schema = read_len_string(bytes, &mut cursor, "schema")?;
+        if schema != SAMPLED_SDF_ARTIFACT_SCHEMA_V1 {
+            return Err(SampledSdfDecodeError::UnknownSchema { found: schema });
+        }
+        let units_frame = read_len_string(bytes, &mut cursor, "units_frame")?;
+        if units_frame != CANONICAL_GEOMETRY_UNITS_FRAME_V1 {
+            return Err(SampledSdfDecodeError::UnsupportedUnitsFrame { found: units_frame });
+        }
+        let box_ = read_aabb(bytes, &mut cursor)?;
+        let n = read_u32(bytes, &mut cursor, "n")?;
+        if !(2..=SAMPLED_SDF_MAX_RESOLUTION).contains(&n) {
+            return Err(SampledSdfDecodeError::MalformedPayload {
+                reason: "grid resolution n outside [2, SAMPLED_SDF_MAX_RESOLUTION]",
+            });
+        }
+        let n_usize = n as usize;
+        let mut axis_nodes: [Vec<f64>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        let endpoints = [
+            (box_.min.x, box_.max.x),
+            (box_.min.y, box_.max.y),
+            (box_.min.z, box_.max.z),
+        ];
+        for (axis_idx, (lo, hi)) in endpoints.into_iter().enumerate() {
+            if !lo.is_finite() || !hi.is_finite() || lo >= hi {
+                return Err(SampledSdfDecodeError::MalformedPayload {
+                    reason: "box endpoints must be finite and strictly ordered",
+                });
+            }
+            let len = read_u64(bytes, &mut cursor, "axis_nodes.len")? as usize;
+            if len != n_usize {
+                return Err(SampledSdfDecodeError::MalformedPayload {
+                    reason: "axis_nodes length does not match resolution n",
+                });
+            }
+            let mut nodes = Vec::with_capacity(len);
+            for i in 0..len {
+                let v = read_f64(bytes, &mut cursor, "axis_nodes[i]")?;
+                if !v.is_finite() {
+                    return Err(SampledSdfDecodeError::MalformedPayload {
+                        reason: "axis node must be finite",
+                    });
+                }
+                if i > 0 && v <= nodes[i - 1] {
+                    return Err(SampledSdfDecodeError::MalformedPayload {
+                        reason: "axis nodes must be strictly increasing",
+                    });
+                }
+                nodes.push(v);
+            }
+            if nodes[0].to_bits() != lo.to_bits() || nodes[len - 1].to_bits() != hi.to_bits() {
+                return Err(SampledSdfDecodeError::MalformedPayload {
+                    reason: "axis node endpoints must exactly match box bounds",
+                });
+            }
+            axis_nodes[axis_idx] = nodes;
+        }
+        let expected_values = n_usize
+            .checked_mul(n_usize)
+            .and_then(|v| v.checked_mul(n_usize))
+            .ok_or(SampledSdfDecodeError::MalformedPayload {
+                reason: "value count overflow",
+            })?;
+        let values_len = read_u64(bytes, &mut cursor, "values.len")? as usize;
+        if values_len != expected_values {
+            return Err(SampledSdfDecodeError::MalformedPayload {
+                reason: "values length does not equal n^3",
+            });
+        }
+        let mut values = Vec::with_capacity(values_len);
+        for _ in 0..values_len {
+            let v = read_f64(bytes, &mut cursor, "values[i]")?;
+            if !v.is_finite() {
+                return Err(SampledSdfDecodeError::MalformedPayload {
+                    reason: "sampled signed-distance value must be finite",
+                });
+            }
+            values.push(v);
+        }
+        let nominal_field_bound = read_f64(bytes, &mut cursor, "nominal_field_bound")?;
+        if !nominal_field_bound.is_finite() || nominal_field_bound < 0.0 {
+            return Err(SampledSdfDecodeError::MalformedPayload {
+                reason: "nominal_field_bound must be finite and nonnegative",
+            });
+        }
+        let nominal_field_bound_kind =
+            decode_numerical_kind(read_u8(bytes, &mut cursor, "nominal_field_bound_kind")?)?;
+        let abstract_distance_kind =
+            decode_numerical_kind(read_u8(bytes, &mut cursor, "abstract_distance_kind")?)?;
+        let has_abs = read_u8(bytes, &mut cursor, "abstract_distance_bound.tag")?;
+        let abstract_distance_bound = match has_abs {
+            0 => None,
+            1 => {
+                let bound = read_f64(bytes, &mut cursor, "abstract_distance_bound")?;
+                if !bound.is_finite() || bound < 0.0 {
+                    return Err(SampledSdfDecodeError::MalformedPayload {
+                        reason: "abstract_distance_bound must be finite and nonnegative",
+                    });
+                }
+                Some(bound)
+            }
+            _ => {
+                return Err(SampledSdfDecodeError::MalformedPayload {
+                    reason: "invalid option tag for abstract_distance_bound",
+                });
+            }
+        };
+        let source_lipschitz = read_f64(bytes, &mut cursor, "source_lipschitz")?;
+        if !source_lipschitz.is_finite() || source_lipschitz < 0.0 {
+            return Err(SampledSdfDecodeError::MalformedPayload {
+                reason: "source_lipschitz must be finite and nonnegative",
+            });
+        }
+        if cursor != bytes.len() {
+            return Err(SampledSdfDecodeError::TrailingBytes {
+                remaining: bytes.len() - cursor,
+            });
+        }
+        Ok(Self {
+            box_,
+            n,
+            axis_nodes,
+            values,
+            nominal_field_bound,
+            nominal_field_bound_kind,
+            abstract_distance_kind,
+            abstract_distance_bound,
+            source_lipschitz,
+        })
     }
 
     /// Actual representable coordinates retained on one sampling axis.
@@ -717,10 +971,35 @@ impl<C: Chart> Convert<SampledSdf> for C {
         // exists, otherwise the finite nominal-field reconstruction bound. Its
         // numerical class prevents the latter from being mistaken for
         // abstract-distance authority.
-        let mut provenance_parents = vec![ProvenanceHash::of_bytes(self.name().as_bytes())];
-        if let Some(clip) = explicit_clip {
-            provenance_parents.push(aabb_provenance(clip));
-        }
+        // Content-complete conversion lineage (bead frankensim-epic-foundations-huq.10.1):
+        // commits to the source chart descriptor + support, the complete
+        // conversion policy (schema/version, SI units/frame, error budget,
+        // clip/domain, resolution cap & realized resolution, Lipschitz bound,
+        // and authority grades), AND the destination/sampled field bytes so two
+        // charts with the same name but different geometry or policy can never
+        // collide on provenance.
+        let source_descriptor_digest = source_chart_descriptor_provenance(
+            self.name(),
+            self.differentiability(),
+            self.trace_step_claim(),
+            raw_support,
+        );
+        let policy_digest = sampled_sdf_policy_provenance(
+            budget,
+            explicit_clip,
+            box_,
+            n,
+            l_max,
+            nominal_field_bound,
+            chart.nominal_field_bound_kind,
+            abstract_distance_kind,
+            abstract_distance_bound,
+        );
+        let artifact_digest = chart.content_digest();
+        let provenance = ProvenanceHash::chain(
+            SAMPLED_SDF_CONVERSION_SCHEMA_V2,
+            &[source_descriptor_digest, policy_digest, artifact_digest],
+        );
         let qoi = abstract_distance_bound.unwrap_or(nominal_field_bound);
         let numerical = match abstract_distance_kind {
             NumericalKind::Exact | NumericalKind::Enclosure => {
@@ -739,7 +1018,7 @@ impl<C: Chart> Convert<SampledSdf> for C {
             statistical: fs_evidence::StatisticalCertificate::None,
             model: fs_evidence::ModelEvidence::none(),
             sensitivity: fs_evidence::SensitivitySummary::default(),
-            provenance: ProvenanceHash::chain("convert/sampled-sdf", &provenance_parents),
+            provenance,
             adjoint_ref: None,
             value: chart,
         })
@@ -1003,16 +1282,187 @@ fn sample_abstract_distance_authority(sample: &ChartSample) -> (NumericalKind, O
     }
 }
 
-fn aabb_provenance(box_: Aabb) -> ProvenanceHash {
-    let mut bytes = [0u8; 48];
-    for (index, value) in [
+fn push_len_bytes(out: &mut Vec<u8>, data: &[u8]) {
+    out.extend_from_slice(&(data.len() as u64).to_le_bytes());
+    out.extend_from_slice(data);
+}
+
+fn push_aabb_bytes(out: &mut Vec<u8>, box_: Aabb) {
+    for value in [
         box_.min.x, box_.min.y, box_.min.z, box_.max.x, box_.max.y, box_.max.z,
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let start = index * 8;
-        bytes[start..start + 8].copy_from_slice(&value.to_bits().to_le_bytes());
+    ] {
+        out.extend_from_slice(&value.to_bits().to_le_bytes());
+    }
+}
+
+fn numerical_kind_tag(kind: NumericalKind) -> u8 {
+    match kind {
+        NumericalKind::Exact => 0,
+        NumericalKind::Enclosure => 1,
+        NumericalKind::Estimate => 2,
+        NumericalKind::NoClaim => 3,
+    }
+}
+
+fn decode_numerical_kind(tag: u8) -> Result<NumericalKind, SampledSdfDecodeError> {
+    match tag {
+        0 => Ok(NumericalKind::Exact),
+        1 => Ok(NumericalKind::Enclosure),
+        2 => Ok(NumericalKind::Estimate),
+        3 => Ok(NumericalKind::NoClaim),
+        _ => Err(SampledSdfDecodeError::MalformedPayload {
+            reason: "unknown NumericalKind tag",
+        }),
+    }
+}
+
+fn differentiability_tag(diff: Differentiability) -> u8 {
+    match diff {
+        Differentiability::Unknown => 0,
+        Differentiability::C0 => 1,
+        Differentiability::C1 => 2,
+        Differentiability::Smooth => 3,
+    }
+}
+
+fn trace_step_claim_tag(claim: TraceStepClaim) -> u8 {
+    match claim {
+        TraceStepClaim::NoClaim => 0,
+        TraceStepClaim::ExactDistance => 1,
+        TraceStepClaim::LipschitzImplicit => 2,
+    }
+}
+
+fn read_exact<'a>(
+    bytes: &'a [u8],
+    cursor: &mut usize,
+    len: usize,
+    field: &'static str,
+) -> Result<&'a [u8], SampledSdfDecodeError> {
+    let end = cursor
+        .checked_add(len)
+        .ok_or(SampledSdfDecodeError::Truncated { field })?;
+    if end > bytes.len() {
+        return Err(SampledSdfDecodeError::Truncated { field });
+    }
+    let slice = &bytes[*cursor..end];
+    *cursor = end;
+    Ok(slice)
+}
+
+fn read_u8(bytes: &[u8], cursor: &mut usize, field: &'static str) -> Result<u8, SampledSdfDecodeError> {
+    Ok(read_exact(bytes, cursor, 1, field)?[0])
+}
+
+fn read_u32(
+    bytes: &[u8],
+    cursor: &mut usize,
+    field: &'static str,
+) -> Result<u32, SampledSdfDecodeError> {
+    let raw: [u8; 4] = read_exact(bytes, cursor, 4, field)?
+        .try_into()
+        .map_err(|_| SampledSdfDecodeError::Truncated { field })?;
+    Ok(u32::from_le_bytes(raw))
+}
+
+fn read_u64(
+    bytes: &[u8],
+    cursor: &mut usize,
+    field: &'static str,
+) -> Result<u64, SampledSdfDecodeError> {
+    let raw: [u8; 8] = read_exact(bytes, cursor, 8, field)?
+        .try_into()
+        .map_err(|_| SampledSdfDecodeError::Truncated { field })?;
+    Ok(u64::from_le_bytes(raw))
+}
+
+fn read_f64(
+    bytes: &[u8],
+    cursor: &mut usize,
+    field: &'static str,
+) -> Result<f64, SampledSdfDecodeError> {
+    Ok(f64::from_bits(read_u64(bytes, cursor, field)?))
+}
+
+fn read_len_string(
+    bytes: &[u8],
+    cursor: &mut usize,
+    field: &'static str,
+) -> Result<String, SampledSdfDecodeError> {
+    let len = read_u64(bytes, cursor, field)? as usize;
+    if len > 256 {
+        return Err(SampledSdfDecodeError::MalformedPayload {
+            reason: "header string exceeds maximum length",
+        });
+    }
+    let raw = read_exact(bytes, cursor, len, field)?;
+    Ok(String::from_utf8_lossy(raw).into_owned())
+}
+
+fn read_aabb(bytes: &[u8], cursor: &mut usize) -> Result<Aabb, SampledSdfDecodeError> {
+    let min_x = read_f64(bytes, cursor, "box.min.x")?;
+    let min_y = read_f64(bytes, cursor, "box.min.y")?;
+    let min_z = read_f64(bytes, cursor, "box.min.z")?;
+    let max_x = read_f64(bytes, cursor, "box.max.x")?;
+    let max_y = read_f64(bytes, cursor, "box.max.y")?;
+    let max_z = read_f64(bytes, cursor, "box.max.z")?;
+    Ok(Aabb {
+        min: Point3::new(min_x, min_y, min_z),
+        max: Point3::new(max_x, max_y, max_z),
+    })
+}
+
+fn source_chart_descriptor_provenance(
+    name: &str,
+    differentiability: Differentiability,
+    trace_step_claim: TraceStepClaim,
+    raw_support: Aabb,
+) -> ProvenanceHash {
+    let mut bytes = Vec::with_capacity(96 + name.len());
+    push_len_bytes(&mut bytes, b"fs-geom/source-chart-descriptor/v1");
+    push_len_bytes(&mut bytes, name.as_bytes());
+    bytes.push(differentiability_tag(differentiability));
+    bytes.push(trace_step_claim_tag(trace_step_claim));
+    push_aabb_bytes(&mut bytes, raw_support);
+    ProvenanceHash::of_bytes(&bytes)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sampled_sdf_policy_provenance(
+    budget: ErrBudget,
+    explicit_clip: Option<Aabb>,
+    domain_bounds: Aabb,
+    resolution: u32,
+    source_lipschitz: f64,
+    nominal_field_bound: f64,
+    nominal_field_bound_kind: NumericalKind,
+    abstract_distance_kind: NumericalKind,
+    abstract_distance_bound: Option<f64>,
+) -> ProvenanceHash {
+    let mut bytes = Vec::with_capacity(256);
+    push_len_bytes(&mut bytes, SAMPLED_SDF_CONVERSION_SCHEMA_V2.as_bytes());
+    push_len_bytes(&mut bytes, CANONICAL_GEOMETRY_UNITS_FRAME_V1.as_bytes());
+    bytes.extend_from_slice(&budget.abs_sd_error.to_bits().to_le_bytes());
+    match explicit_clip {
+        None => bytes.push(0),
+        Some(clip) => {
+            bytes.push(1);
+            push_aabb_bytes(&mut bytes, clip);
+        }
+    }
+    push_aabb_bytes(&mut bytes, domain_bounds);
+    bytes.extend_from_slice(&SAMPLED_SDF_MAX_RESOLUTION.to_le_bytes());
+    bytes.extend_from_slice(&resolution.to_le_bytes());
+    bytes.extend_from_slice(&source_lipschitz.to_bits().to_le_bytes());
+    bytes.extend_from_slice(&nominal_field_bound.to_bits().to_le_bytes());
+    bytes.push(numerical_kind_tag(nominal_field_bound_kind));
+    bytes.push(numerical_kind_tag(abstract_distance_kind));
+    match abstract_distance_bound {
+        None => bytes.push(0),
+        Some(bound) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&bound.to_bits().to_le_bytes());
+        }
     }
     ProvenanceHash::of_bytes(&bytes)
 }

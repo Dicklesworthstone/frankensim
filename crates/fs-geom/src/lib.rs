@@ -62,7 +62,11 @@ pub mod sheaf_merge;
 pub mod sheaf_repair;
 pub mod surface;
 
-pub use convert::{Convert, ConvertDiag, ErrBudget, SagittaEnclosure, SampledSdf};
+pub use convert::{
+    CANONICAL_GEOMETRY_UNITS_FRAME_V1, Convert, ConvertDiag, ErrBudget,
+    SAMPLED_SDF_ARTIFACT_SCHEMA_V1, SAMPLED_SDF_CONVERSION_SCHEMA_V2, SagittaEnclosure, SampledSdf,
+    SampledSdfDecodeError,
+};
 pub use cross_examine::{
     AmbiguityReason, AmbiguityWitness, CROSS_EXAMINER_DEFAULT_MAX_CHART_EVALS,
     CROSS_EXAMINER_DEFAULT_MAX_DEPTH, CROSS_EXAMINER_DEFAULT_MAX_PREDICATE_CALLS,
@@ -96,11 +100,13 @@ pub use sheaf::{
 };
 
 pub use router::{
-    Binding, ChainOutcome, ConverterSpec, CostOracle, CostOracleError, EdgeEvidenceClass,
+    Binding, CONVERSION_WITNESS_NODE_DOMAIN_V1, CONVERSION_WITNESS_ROOT_DOMAIN_V1, ChainOutcome,
+    ChartArtifact, ConversionWitnessDag, ConversionWitnessNode, ConverterSpec, CostOracle,
+    CostOracleError, DEFAULT_MAX_LINEAGE_BYTES, DEFAULT_MAX_LINEAGE_NODES, EdgeEvidenceClass,
     EdgeOutcome, EdgeOutcomeError, EdgeRunner, ErrorModel, ExecuteError, ExecuteErrorKind,
-    MAX_MEMORY_ORACLE_EDGES, MAX_ROUTER_ID_BYTES, MemoryCostOracle, RouteCandidate,
-    RouteExplanation, RoutePlan, RoutePlanError, RouteRefusal, RouteRequest, Router, RouterError,
-    ValidatedEdgeObservation,
+    LineageBudget, MAX_MEMORY_ORACLE_EDGES, MAX_ROUTER_ID_BYTES, MemoryCostOracle, RouteCandidate,
+    RouteExplanation, RoutePlan, RoutePlanError, RouteRefusal, RouteRequest, RoutedChartValue,
+    Router, RouterError, TransportEdgeRunner, ValidatedEdgeObservation,
 };
 
 /// Crate version, re-exported for provenance stamping.

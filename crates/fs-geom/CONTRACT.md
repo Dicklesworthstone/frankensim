@@ -1855,3 +1855,41 @@ default: every consumer takes `Option<ReferenceState>` and refuses `None`.
     continuum descent authority prior to `sj31i.44.2`/`44.3`.
   - `Cx` cancellation aborts with `CrossExamineError::Cancelled` and publishes
     no partial verdict; budget exhaustion yields `CrossExaminerVerdict::Unknown`.
+
+## Routed Chart Transport & Replay-Complete Sampled-SDF Lineage (`frankensim-epic-foundations-huq.10.1`)
+
+- **`SampledSdf` canonical bytes & content-complete lineage (`convert.rs`):**
+  - `SampledSdf::canonical_bytes` / `from_canonical_bytes` / `content_digest`
+    encode and strictly validate the complete grid (`fs-geom/sampled-sdf-artifact/v1`,
+    SI units/frame `m/world-cartesian-v1`, box endpoints, resolution, strictly
+    increasing axis nodes, all `n^3` finite signed-distance samples, error
+    bounds, authority grades, and `source_lipschitz`), refusing unknown
+    schemas, truncation, trailing bytes, or malformed payloads.
+  - `Convert<SampledSdf>::convert_with_domain` commits `Evidence.provenance`
+    under `convert/sampled-sdf/v2` to three ordered content digests: source
+    chart descriptor (`name`, `differentiability`, `trace_step_claim`, raw
+    support AABB), full conversion policy (units/frame, error budget, clip &
+    domain AABBs, resolution cap & realized resolution, Lipschitz bound, and
+    achieved authority grades), and `SampledSdf::content_digest()`. Charts
+    sharing a name with different geometry or policy never share provenance.
+- **Typed chart transport & rooted conversion-witness DAG (`router.rs`):**
+  - `ChartArtifact` bundles representation kind, schema ID, units/frame,
+    canonical bytes, `ProvenanceHash` content digest, and optional live `Arc<dyn Chart>`.
+  - `Router::execute_transport` executes an admitted `RoutePlan` across
+    `TransportEdgeRunner`s under an explicit `LineageBudget { max_lineage_nodes,
+    max_lineage_bytes }` (checked with overflow-safe arithmetic before
+    retaining every node/artifact) and returns a single `RoutedChartValue`
+    carrying `ChainOutcome`, source/intermediate/destination `ChartArtifact`s,
+    and a `ConversionWitnessDag` whose `verify_closure` checks every byte
+    digest, representation kind, cardinality, node digest, and root digest
+    before any oracle write or publication.
+  - Missing artifacts (`MissingArtifact`), tampered/wrong-kind/stale/duplicate
+    artifacts (`ArtifactMismatch`), lineage cap exhaustion
+    (`LineageBudgetExceeded`), and cancellation (`Cancelled`) fail closed with
+    zero partial oracle commits or publications.
+  - Legacy `Router::execute` remains backwards-compatible for existing
+    `fs-plan`/`fs-query` scalar runners and automatically retains and verifies
+    any `ChartArtifact` attached via `EdgeOutcome::with_artifact`.
+  - **No-claim boundary:** Hashing proves content identity and replay
+    completeness only, never geometric/topological correctness or
+    advanced-BREP/NURBS authority.

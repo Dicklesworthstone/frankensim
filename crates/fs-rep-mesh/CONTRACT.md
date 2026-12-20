@@ -493,3 +493,22 @@ schema lint and wire validation remain fail-closed.
 - **No-claim boundary:** `DualWindingMeshBvh` provides geometric two-sided
   collision acceleration (`Estimate`-class thin-sheet contact/raycast geometry),
   not closed-solid interior generalized-winding topology.
+
+## Replay-Complete Mesh-to-SDF Conversion Lineage (`frankensim-epic-foundations-huq.10.1`)
+
+- `convert::mesh_to_sdf` commits `Evidence.provenance` under
+  `convert/mesh-to-sdf/v2` to three ordered content digests:
+  1. `mesh_soup_content_digest` (chart name, support AABB, every vertex
+     coordinate in IEEE-754 bits, and every triangle index);
+  2. `mesh_to_sdf_policy_digest` (conversion schema/version, SI units/frame
+     `m/world-cartesian-v1`, `target_h`, `MeshQuality` diagnostic counts,
+     destination `TiledSdf` grid dimensions, realized steps, and achieved
+     error/authority grades); and
+  3. `TiledSdf::content_digest()` over the exact serialized destination grid
+     bytes (`fs-rep-sdf/tiled-sdf-artifact/v1`).
+- Two soups sharing a chart name (`"mesh"`) with different geometry or
+  different `target_h` can never collide on provenance; deterministic replay
+  reproduces identical `TiledSdf::canonical_bytes()` and identical provenance.
+- Winding-sign authority remains capped at `NumericalKind::Estimate` (or
+  `NoClaim`); hashing proves identity and replay completeness only, never
+  mesh topology or sign certification.

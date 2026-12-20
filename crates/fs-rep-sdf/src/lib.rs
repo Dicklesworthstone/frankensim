@@ -38,7 +38,9 @@ pub use adaptive::{ADAPTIVE_MAX_NODES, AdaptiveSdf, AdaptiveStats};
 pub use band::{
     BandStats, NARROW_BAND_MAX_SAMPLES_PER_AXIS, NARROW_BAND_MAX_SCAN_SAMPLES, NarrowBand,
 };
-pub use dense::{DENSE_MAX_SAMPLES_PER_AXIS, EikonalStats, SdfBuildError, TiledSdf};
+pub use dense::{
+    DENSE_MAX_SAMPLES_PER_AXIS, EikonalStats, SdfBuildError, TILED_SDF_ARTIFACT_SCHEMA_V1, TiledSdf,
+};
 pub use flat_vdb::{
     FLAT_VDB_MASK_WORDS, FLAT_VDB_TILE_DIM, FLAT_VDB_TILE_LOG2, FLAT_VDB_TILE_VOLUME, Face6,
     FlatVdbError, FlatVdbGrid, FlatVdbStats, FlatVdbTile, MAX_FLAT_VDB_TILES, MAX_SPLAT_GRID_COORD,

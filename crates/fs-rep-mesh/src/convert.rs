@@ -172,6 +172,92 @@ impl Chart for MeshSamplingEstimate<'_> {
 ///
 /// # Errors
 /// [`SdfBuildError`] refusals from the dense sampler (teaching text).
+/// Canonical domain separator for content-complete mesh-to-SDF conversion lineage.
+pub const MESH_TO_SDF_CONVERSION_SCHEMA_V2: &str = "convert/mesh-to-sdf/v2";
+
+/// Content-addressed digest committing to a mesh's full geometry (name, support
+/// AABB, every vertex coordinate in IEEE-754 bits, and every triangle index).
+#[must_use]
+pub fn mesh_soup_content_digest(soup: &Soup, chart_name: &str, support: Aabb) -> ProvenanceHash {
+    let mut bytes = Vec::with_capacity(
+        128 + chart_name.len() + soup.positions.len() * 24 + soup.triangles.len() * 12,
+    );
+    let tag = b"fs-rep-mesh/soup-content/v1";
+    bytes.extend_from_slice(&(tag.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(tag);
+    bytes.extend_from_slice(&(chart_name.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(chart_name.as_bytes());
+    for v in [
+        support.min.x,
+        support.min.y,
+        support.min.z,
+        support.max.x,
+        support.max.y,
+        support.max.z,
+    ] {
+        bytes.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    bytes.extend_from_slice(&(soup.positions.len() as u64).to_le_bytes());
+    for p in &soup.positions {
+        bytes.extend_from_slice(&p.x.to_bits().to_le_bytes());
+        bytes.extend_from_slice(&p.y.to_bits().to_le_bytes());
+        bytes.extend_from_slice(&p.z.to_bits().to_le_bytes());
+    }
+    bytes.extend_from_slice(&(soup.triangles.len() as u64).to_le_bytes());
+    for &[a, b, c] in &soup.triangles {
+        bytes.extend_from_slice(&a.to_le_bytes());
+        bytes.extend_from_slice(&b.to_le_bytes());
+        bytes.extend_from_slice(&c.to_le_bytes());
+    }
+    ProvenanceHash::of_bytes(&bytes)
+}
+
+/// Content-addressed digest committing to the complete mesh-to-SDF conversion
+/// policy (schema/version, SI units/frame, `target_h`, mesh quality counts,
+/// grid dimensions, realized steps, and achieved error/authority bounds).
+#[must_use]
+pub fn mesh_to_sdf_policy_digest(
+    target_h: f64,
+    quality: MeshQuality,
+    sdf: &TiledSdf,
+) -> ProvenanceHash {
+    let mut bytes = Vec::with_capacity(256);
+    bytes.extend_from_slice(&(MESH_TO_SDF_CONVERSION_SCHEMA_V2.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(MESH_TO_SDF_CONVERSION_SCHEMA_V2.as_bytes());
+    let uf = fs_geom::CANONICAL_GEOMETRY_UNITS_FRAME_V1;
+    bytes.extend_from_slice(&(uf.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(uf.as_bytes());
+    bytes.extend_from_slice(&target_h.to_bits().to_le_bytes());
+    bytes.extend_from_slice(&(quality.invalid_triangles as u64).to_le_bytes());
+    bytes.extend_from_slice(&(quality.boundary_edges as u64).to_le_bytes());
+    bytes.extend_from_slice(&(quality.nonmanifold_edges as u64).to_le_bytes());
+    bytes.extend_from_slice(&(quality.orientation_conflicts as u64).to_le_bytes());
+    bytes.push(u8::from(quality.outward_oriented));
+    for dim in sdf.dimensions() {
+        bytes.extend_from_slice(&dim.to_le_bytes());
+    }
+    for step in sdf.steps() {
+        bytes.extend_from_slice(&step.to_bits().to_le_bytes());
+    }
+    bytes.extend_from_slice(&sdf.nominal_field_bound().to_bits().to_le_bytes());
+    bytes.push(match sdf.abstract_distance_kind() {
+        NumericalKind::Exact => 0,
+        NumericalKind::Enclosure => 1,
+        NumericalKind::Estimate => 2,
+        NumericalKind::NoClaim => 3,
+    });
+    match sdf.abstract_distance_bound() {
+        None => bytes.push(0),
+        Some(bound) => {
+            bytes.push(1);
+            bytes.extend_from_slice(&bound.to_bits().to_le_bytes());
+        }
+    }
+    ProvenanceHash::of_bytes(&bytes)
+}
+
+/// Convert a mesh chart to a dense tiled SDF with an honesty-graded receipt
+/// and content-complete conversion lineage (`convert/mesh-to-sdf/v2`).
 pub fn mesh_to_sdf(
     chart: &MeshChart,
     target_h: f64,
@@ -179,7 +265,7 @@ pub fn mesh_to_sdf(
 ) -> Result<Evidence<TiledSdf>, MeshSdfError> {
     let quality = assess_quality(chart.soup());
     let sdf = TiledSdf::build(&MeshSamplingEstimate { chart }, target_h, cx)?;
-    Ok(mesh_sdf_evidence(chart, quality, sdf))
+    Ok(mesh_sdf_evidence(chart, target_h, quality, sdf))
 }
 
 fn cap_generic_mesh_authority(sdf: &mut TiledSdf) {
@@ -188,6 +274,7 @@ fn cap_generic_mesh_authority(sdf: &mut TiledSdf) {
 
 fn mesh_sdf_evidence(
     chart: &MeshChart,
+    target_h: f64,
     quality: MeshQuality,
     mut sdf: TiledSdf,
 ) -> Evidence<TiledSdf> {
@@ -197,9 +284,12 @@ fn mesh_sdf_evidence(
     let qoi = sdf
         .abstract_distance_bound()
         .unwrap_or(sdf.nominal_field_bound());
+    let source_digest = mesh_soup_content_digest(chart.soup(), chart.name(), chart.support());
+    let policy_digest = mesh_to_sdf_policy_digest(target_h, quality, &sdf);
+    let dst_digest = sdf.content_digest();
     let provenance = ProvenanceHash::chain(
-        "convert/mesh-to-sdf",
-        &[ProvenanceHash::of_bytes(chart.name().as_bytes())],
+        MESH_TO_SDF_CONVERSION_SCHEMA_V2,
+        &[source_digest, policy_digest, dst_digest],
     );
     let numerical = match receipt_kind {
         NumericalKind::Exact | NumericalKind::Enclosure => {

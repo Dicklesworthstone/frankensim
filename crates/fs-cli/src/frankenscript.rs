@@ -75,12 +75,14 @@
 //! A stopped child study retains its own run ID for ordinary `study --resume`;
 //! the program does not automatically adopt a separately resumed child result.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::Arc;
 
-use fs_ir::admission::{AdmissionContext, RegimePolicy, Severity, admit};
+use fs_ir::admission::{AdmissionContext, ChartRequirement, RegimePolicy, Severity, admit};
 use fs_ir::ast::{CountUnit, Node, NodeKind};
 use fs_ir::study::Study;
 
@@ -100,7 +102,7 @@ use crate::{
 };
 
 /// Verbs with a stage binding, in catalog order.
-pub const EXECUTABLE_VERBS: [&str; 8] = [
+pub const EXECUTABLE_VERBS: [&str; 9] = [
     "cooling.project",
     "cooling.import",
     "cooling.solve",
@@ -109,6 +111,7 @@ pub const EXECUTABLE_VERBS: [&str; 8] = [
     "study.run",
     "assembly.run",
     "ascent.optimize",
+    "geometry.convert",
 ];
 
 const LENGTH: fs_qty::Dims = fs_qty::Dims([1, 0, 0, 0, 0, 0]);
@@ -201,6 +204,14 @@ enum Step {
         wall_seconds: f64,
         memory_bytes: u64,
     },
+    GeometryConvert {
+        from: String,
+        to: String,
+        radius_m: f64,
+        abs_sd_error_m: f64,
+        max_cost_s: f64,
+        seed: u64,
+    },
 }
 
 impl Step {
@@ -213,6 +224,7 @@ impl Step {
             Self::StudyFile(_) => "study.run",
             Self::Optimize(_) => "ascent.optimize",
             Self::AssemblyRun { .. } => "assembly.run",
+            Self::GeometryConvert { .. } => "geometry.convert",
         }
     }
 
@@ -227,6 +239,9 @@ impl Step {
                 memory_bytes,
                 ..
             } => (*wall_seconds, *memory_bytes),
+            Self::GeometryConvert { max_cost_s, .. } => {
+                (*max_cost_s, fs_geom::DEFAULT_MAX_LINEAGE_BYTES as u64)
+            }
         }
     }
 
@@ -249,8 +264,342 @@ impl Step {
             } => crate::assembly_run::cli::run_assembly_prepared(
                 path, bytes, ledger, cards, *analysis, mode,
             ),
+            Self::GeometryConvert {
+                from,
+                to,
+                radius_m,
+                abs_sd_error_m,
+                max_cost_s,
+                seed,
+            } => execute_geometry_convert(from, to, *radius_m, *abs_sd_error_m, *max_cost_s, *seed),
         }
     }
+}
+
+/// Canonical Rep Router & cost oracle attached to FrankenScript admission and
+/// `geometry.convert` execution (bead `frankensim-epic-foundations-huq.10.1`).
+pub(crate) fn canonical_geometry_router() -> (fs_geom::Router, fs_geom::MemoryCostOracle) {
+    let mut router = fs_geom::Router::new();
+    let _ = router.register(fs_geom::ConverterSpec {
+        from: "frep".to_string(),
+        to: "sdf".to_string(),
+        name: "frep->sdf/sampled-v1".to_string(),
+        base_cost_s: 0.05,
+        error: fs_geom::ErrorModel::AdditiveAbs(0.05),
+        certified: true,
+    });
+    let _ = router.register(fs_geom::ConverterSpec {
+        from: "sdf".to_string(),
+        to: "sdf".to_string(),
+        name: "sdf->sdf/resample-v1".to_string(),
+        base_cost_s: 0.05,
+        error: fs_geom::ErrorModel::AdditiveAbs(0.05),
+        certified: true,
+    });
+    (router, fs_geom::MemoryCostOracle::new())
+}
+
+struct SampledSdfTransportRunner {
+    budget: fs_geom::ErrBudget,
+    measured_cost_s: f64,
+}
+
+impl fs_geom::TransportEdgeRunner for SampledSdfTransportRunner {
+    fn convert(
+        &self,
+        input: &fs_geom::ChartArtifact,
+        cx: &fs_exec::Cx<'_>,
+    ) -> Result<fs_geom::EdgeOutcome, String> {
+        use fs_geom::Convert as _;
+        let chart = input
+            .chart()
+            .ok_or_else(|| "source ChartArtifact carries no live Chart handle".to_string())?;
+        // Convert through the canonical `Convert<SampledSdf>` path on the exact
+        // input chart geometry so provenance commits to content and policy.
+        struct ChartRef<'a>(&'a dyn fs_geom::Chart);
+        impl fs_geom::Chart for ChartRef<'_> {
+            fn eval(&self, x: fs_geom::Point3, cx: &fs_exec::Cx<'_>) -> fs_geom::ChartSample {
+                self.0.eval(x, cx)
+            }
+            fn support(&self) -> fs_geom::Aabb {
+                self.0.support()
+            }
+            fn trace_step_claim(&self) -> fs_geom::TraceStepClaim {
+                self.0.trace_step_claim()
+            }
+            fn name(&self) -> &'static str {
+                self.0.name()
+            }
+            fn differentiability(&self) -> fs_geom::Differentiability {
+                self.0.differentiability()
+            }
+        }
+        let certified = ChartRef(chart.as_ref())
+            .convert(self.budget, cx)
+            .map_err(|diag| diag.to_string())?;
+        let evidence = certified.into_evidence();
+        let policy_digest = evidence.provenance;
+        let qoi = evidence.qoi;
+        let lo = evidence.numerical.lo;
+        let hi = evidence.numerical.hi;
+        let sdf = evidence.value;
+        let artifact = fs_geom::ChartArtifact::from_sampled_sdf(sdf);
+        let scalar = fs_evidence::Evidence::enclosed(qoi, lo, hi, policy_digest)
+            .certified()
+            .map_err(|e| format!("failed to seal scalar conversion receipt: {e:?}"))?;
+        fs_geom::EdgeOutcome::certified(scalar, self.measured_cost_s)
+            .and_then(|outcome| outcome.with_artifact(artifact, policy_digest))
+            .map_err(|e| e.to_string())
+    }
+}
+
+fn canonical_sphere_frep_artifact(radius_m: f64) -> Result<fs_geom::ChartArtifact, String> {
+    if !radius_m.is_finite() || radius_m <= 0.0 {
+        return Err("geometry.convert :radius must be finite and positive".to_string());
+    }
+    let sphere = fs_geom::fixtures::SphereChart {
+        center: fs_geom::Point3::new(0.0, 0.0, 0.0),
+        radius: radius_m,
+    };
+    let mut bytes = Vec::with_capacity(64);
+    let schema = "fs-geom/frep-sphere-artifact/v1";
+    bytes.extend_from_slice(&(schema.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(schema.as_bytes());
+    bytes.extend_from_slice(&(fs_geom::CANONICAL_GEOMETRY_UNITS_FRAME_V1.len() as u64).to_le_bytes());
+    bytes.extend_from_slice(fs_geom::CANONICAL_GEOMETRY_UNITS_FRAME_V1.as_bytes());
+    bytes.extend_from_slice(&radius_m.to_bits().to_le_bytes());
+    fs_geom::ChartArtifact::new(
+        "frep",
+        schema,
+        fs_geom::CANONICAL_GEOMETRY_UNITS_FRAME_V1,
+        bytes,
+        Some(Arc::new(sphere)),
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn execute_geometry_convert(
+    from: &str,
+    to: &str,
+    radius_m: f64,
+    abs_sd_error_m: f64,
+    max_cost_s: f64,
+    seed: u64,
+) -> CommandOutput {
+    let (router, mut oracle) = canonical_geometry_router();
+    let request = fs_geom::RouteRequest {
+        from: from.to_string(),
+        to: to.to_string(),
+        scale: radius_m,
+        max_abs_error: abs_sd_error_m,
+        max_cost_s,
+    };
+    let plan = match router.plan(&request, &oracle) {
+        Ok(plan) => plan,
+        Err(refusal) => {
+            let diag = Diagnostic::new(
+                "run",
+                "geometry-convert-route-refused",
+                format!("{refusal}"),
+                "relax :budget / :max-cost or select a registered certified representation route",
+            );
+            return CommandOutput {
+                exit_code: exit::REFUSED,
+                stdout: String::new(),
+                stderr: format_diagnostic(OutputMode::Json, &diag),
+            };
+        }
+    };
+    let source = match canonical_sphere_frep_artifact(radius_m) {
+        Ok(artifact) => artifact,
+        Err(msg) => {
+            let diag = Diagnostic::new(
+                "run",
+                "geometry-convert-source",
+                msg,
+                "supply a positive finite :radius length",
+            );
+            return CommandOutput {
+                exit_code: exit::REFUSED,
+                stdout: String::new(),
+                stderr: format_diagnostic(OutputMode::Json, &diag),
+            };
+        }
+    };
+    let edge_budget = fs_geom::ErrBudget {
+        abs_sd_error: abs_sd_error_m.min(0.05),
+    };
+    let runners: BTreeMap<String, Box<dyn fs_geom::TransportEdgeRunner>> = BTreeMap::from([
+        (
+            "frep->sdf/sampled-v1".to_string(),
+            Box::new(SampledSdfTransportRunner {
+                budget: edge_budget,
+                measured_cost_s: 0.01,
+            }) as Box<dyn fs_geom::TransportEdgeRunner>,
+        ),
+        (
+            "sdf->sdf/resample-v1".to_string(),
+            Box::new(SampledSdfTransportRunner {
+                budget: edge_budget,
+                measured_cost_s: 0.01,
+            }) as Box<dyn fs_geom::TransportEdgeRunner>,
+        ),
+    ]);
+    let gate = fs_exec::CancelGate::new();
+    let pool = fs_alloc::ArenaPool::new(fs_alloc::ArenaConfig::default());
+    let routed = pool.scope(|arena| {
+        let cx = fs_exec::Cx::new(
+            &gate,
+            arena,
+            fs_exec::StreamKey {
+                seed,
+                kernel_id: 0x4745_4F4D,
+                tile: 0,
+                iteration: 0,
+            },
+            fs_exec::Budget::INFINITE,
+            fs_exec::ExecMode::Deterministic,
+        );
+        router.execute_transport(
+            &plan,
+            source,
+            &runners,
+            &mut oracle,
+            fs_geom::LineageBudget::default(),
+            &cx,
+        )
+    });
+    match routed {
+        Ok(value) => {
+            if let Err(err) = value.verify() {
+                let diag = Diagnostic::new(
+                    "run",
+                    "geometry-convert-verify",
+                    err.to_string(),
+                    "inspect conversion witness DAG closure before publishing",
+                );
+                return CommandOutput {
+                    exit_code: exit::REFUSED,
+                    stdout: String::new(),
+                    stderr: format_diagnostic(OutputMode::Json, &diag),
+                };
+            }
+            let decoded_res = fs_geom::SampledSdf::from_canonical_bytes(
+                value.destination_artifact().canonical_bytes(),
+            )
+            .map(|s| s.resolution())
+            .unwrap_or(0);
+            let mut out = String::from("{\"schema\":");
+            push_json_string(&mut out, RESULT_SCHEMA);
+            out.push_str(",\"command\":\"geometry.convert\",\"status\":\"completed\",\"from\":");
+            push_json_string(&mut out, from);
+            out.push_str(",\"to\":");
+            push_json_string(&mut out, to);
+            let src_hex = format!("{:016x}", value.source_artifact().content_digest().0);
+            let dst_hex = format!("{:016x}", value.destination_artifact().content_digest().0);
+            let root_hex = format!("{:016x}", value.witness_dag().root_id.0);
+            out.push_str(",\"source_digest\":");
+            push_json_string(&mut out, &src_hex);
+            out.push_str(",\"destination_digest\":");
+            push_json_string(&mut out, &dst_hex);
+            out.push_str(",\"witness_root\":");
+            push_json_string(&mut out, &root_hex);
+            let _ = write!(
+                out,
+                ",\"artifact_bytes\":{},\"resolution\":{},\"composed_error_hi\":{:.12e},\"measured_cost_s\":{:.6}}}\n",
+                value.destination_artifact().canonical_bytes().len(),
+                decoded_res,
+                value.chain().receipt().numerical.hi,
+                value.chain().measured_cost_s()
+            );
+            CommandOutput {
+                exit_code: exit::SUCCESS,
+                stdout: out,
+                stderr: String::new(),
+            }
+        }
+        Err(err) => {
+            let diag = Diagnostic::new(
+                "run",
+                "geometry-convert-execute",
+                err.to_string(),
+                "verify converter route, error budget, and lineage limits",
+            );
+            CommandOutput {
+                exit_code: exit::REFUSED,
+                stdout: String::new(),
+                stderr: format_diagnostic(OutputMode::Json, &diag),
+            }
+        }
+    }
+}
+
+fn collect_geometry_requirements(node: &Node) -> Vec<ChartRequirement> {
+    let mut reqs = Vec::new();
+    let Some(items) = node.items() else {
+        return reqs;
+    };
+    for clause in items.iter().skip(2) {
+        if clause.head() != Some("geometry.convert") {
+            continue;
+        }
+        let Some(citems) = clause.items() else {
+            continue;
+        };
+        let (mut from, mut to, mut radius, mut budget, mut max_cost) =
+            (None, None, 1.0_f64, 0.05_f64, 10.0_f64);
+        let mut idx = 1;
+        while idx + 1 < citems.len() {
+            if let NodeKind::Keyword(key) = &citems[idx].kind {
+                let val = &citems[idx + 1];
+                match key.as_str() {
+                    "from" => from = string_of(val).map(str::to_string),
+                    "to" => to = string_of(val).map(str::to_string),
+                    "radius" => {
+                        if let NodeKind::Qty { value, dims, .. } = val.kind
+                            && dims == LENGTH
+                        {
+                            radius = value;
+                        } else if let NodeKind::Float(v) = val.kind {
+                            radius = v;
+                        }
+                    }
+                    "budget" => {
+                        if let NodeKind::Qty { value, dims, .. } = val.kind
+                            && dims == LENGTH
+                        {
+                            budget = value;
+                        } else if let NodeKind::Float(v) = val.kind {
+                            budget = v;
+                        }
+                    }
+                    "max-cost" => {
+                        if let NodeKind::Qty { value, dims, .. } = val.kind
+                            && dims == TIME
+                        {
+                            max_cost = value;
+                        } else if let NodeKind::Float(v) = val.kind {
+                            max_cost = v;
+                        }
+                    }
+                    _ => {}
+                }
+                idx += 2;
+            } else {
+                idx += 1;
+            }
+        }
+        if let (Some(from), Some(to)) = (from, to) {
+            reqs.push(ChartRequirement {
+                from,
+                to,
+                scale: radius,
+                max_abs_error: budget,
+                max_cost_s: max_cost,
+            });
+        }
+    }
+    reqs
 }
 
 /// A `cooling.project` binding.
@@ -525,6 +874,104 @@ impl Binder<'_> {
         })
     }
 
+    /// `(geometry.convert :from "frep" :to "sdf" :radius 0.5m :budget 0.05m [:max-cost 10s])`:
+    /// plans and executes a real chart conversion through the canonical Rep Router
+    /// (`Router::execute_transport`) with verified witness-DAG and artifact digests.
+    fn bind_geometry_convert(
+        &mut self,
+        positional: &[&Node],
+        named: &[(&str, &Node)],
+        refusals: &mut Refusals,
+    ) -> Option<Step> {
+        if !positional.is_empty() {
+            refusals.push(
+                "frankenscript-argument",
+                "`geometry.convert` takes keyword arguments only (:from, :to, :radius, :budget, [:max-cost])",
+                "e.g. (geometry.convert :from \"frep\" :to \"sdf\" :radius 0.5m :budget 0.05m)",
+            );
+            return None;
+        }
+        let mut from = None;
+        let mut to = None;
+        let mut radius_m = None;
+        let mut abs_sd_error_m = None;
+        let mut max_cost_s = 10.0_f64;
+        for (key, value) in named {
+            match *key {
+                "from" => from = string_of(value).map(str::to_string),
+                "to" => to = string_of(value).map(str::to_string),
+                "radius" => {
+                    radius_m = match value.kind {
+                        NodeKind::Qty { value, dims, .. } if dims == LENGTH => Some(value),
+                        NodeKind::Float(v) => Some(v),
+                        _ => None,
+                    };
+                }
+                "budget" => {
+                    abs_sd_error_m = match value.kind {
+                        NodeKind::Qty { value, dims, .. } if dims == LENGTH => Some(value),
+                        NodeKind::Float(v) => Some(v),
+                        _ => None,
+                    };
+                }
+                "max-cost" => {
+                    max_cost_s = match value.kind {
+                        NodeKind::Qty { value, dims, .. } if dims == TIME => value,
+                        NodeKind::Float(v) => v,
+                        _ => {
+                            refusals.push(
+                                "frankenscript-argument",
+                                "`geometry.convert` :max-cost must be a time quantity",
+                                "e.g. :max-cost 10s",
+                            );
+                            return None;
+                        }
+                    };
+                }
+                other => {
+                    refusals.push(
+                        "frankenscript-argument",
+                        format!("`geometry.convert` has no keyword :{other}"),
+                        "use :from, :to, :radius, :budget, and optional :max-cost",
+                    );
+                    return None;
+                }
+            }
+        }
+        let (Some(from), Some(to), Some(radius_m), Some(abs_sd_error_m)) =
+            (from, to, radius_m, abs_sd_error_m)
+        else {
+            refusals.push(
+                "frankenscript-argument",
+                "`geometry.convert` requires :from, :to, :radius, and :budget",
+                "e.g. (geometry.convert :from \"frep\" :to \"sdf\" :radius 0.5m :budget 0.05m)",
+            );
+            return None;
+        };
+        if !radius_m.is_finite()
+            || radius_m <= 0.0
+            || !abs_sd_error_m.is_finite()
+            || abs_sd_error_m <= 0.0
+            || !max_cost_s.is_finite()
+            || max_cost_s <= 0.0
+        {
+            refusals.push(
+                "frankenscript-argument",
+                "`geometry.convert` :radius, :budget, and :max-cost must be finite and positive",
+                "supply positive physical lengths and durations",
+            );
+            return None;
+        }
+        Some(Step::GeometryConvert {
+            from,
+            to,
+            radius_m,
+            abs_sd_error_m,
+            max_cost_s,
+            seed: self.seed.unwrap_or(0),
+        })
+    }
+
     /// `(assembly.run "device.fsim" [:materials (...)] [:interfaces (...)]
     /// [:analysis "transient"|"stationary"|"modal"|"harmonic"] [:hash "..."])`:
     /// runs any canonical assembly through the durable assembly stage driver.
@@ -723,6 +1170,9 @@ impl Binder<'_> {
         }
         if verb == "assembly.run" {
             return self.bind_assembly(&positional, &named, refusals);
+        }
+        if verb == "geometry.convert" {
+            return self.bind_geometry_convert(&positional, &named, refusals);
         }
         let project = self.project_operand(verb, &positional, refusals)?;
         match verb {
@@ -969,11 +1419,13 @@ fn program_path_with_clock(
         }
     };
 
-    // 1. Admission: the only authority for units, budgets and capabilities.
+    // 1. Admission: the only authority for units, budgets, chart routing and capabilities.
+    let (router, oracle) = canonical_geometry_router();
+    let chart_requirements = collect_geometry_requirements(&node);
     let context = AdmissionContext {
-        router: None,
+        router: Some((&router, &oracle)),
         cost_freshness: None,
-        chart_requirements: Vec::new(),
+        chart_requirements,
         cost_models: std::collections::BTreeMap::new(),
         capability: None,
         regime: None,

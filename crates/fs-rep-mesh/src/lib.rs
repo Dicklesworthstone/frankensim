@@ -65,7 +65,10 @@ pub use contour::{
     DcOptions, DcStats, NoLipschitz, Placement, bracket_certificate, dual_contour,
     dual_contour_clipped,
 };
-pub use convert::{IncrementalMeshSdf, MeshQuality, MeshSdfError, assess_quality, mesh_to_sdf};
+pub use convert::{
+    IncrementalMeshSdf, MESH_TO_SDF_CONVERSION_SCHEMA_V2, MeshQuality, MeshSdfError,
+    assess_quality, mesh_soup_content_digest, mesh_to_sdf, mesh_to_sdf_policy_digest,
+};
 pub use dual_winding::{
     DegeneratePolicy, DualWindingError, DualWindingHit, DualWindingMeshBvh, EdgeValenceReport,
     Side, SideFilter,

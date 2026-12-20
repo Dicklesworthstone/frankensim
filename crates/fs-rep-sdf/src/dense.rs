@@ -18,6 +18,9 @@ use fs_geom::{
     TraceStepClaim, Vec3,
 };
 
+/// Canonical binary artifact schema for serialized [`TiledSdf`] charts.
+pub const TILED_SDF_ARTIFACT_SCHEMA_V1: &str = "fs-rep-sdf/tiled-sdf-artifact/v1";
+
 /// A dense signed-field grid over a box. Finite sampled Lipschitz values admit
 /// a nominal reconstruction; rigorous abstract-distance authority additionally
 /// requires the source's global `ExactDistance` theorem.
@@ -896,6 +899,82 @@ impl TiledSdf {
     #[must_use]
     pub fn steps(&self) -> [f64; 3] {
         self.h
+    }
+
+    /// Samples per axis `[nx, ny, nz]`.
+    #[must_use]
+    pub const fn dimensions(&self) -> [u32; 3] {
+        self.n
+    }
+
+    /// Encode this dense tiled SDF into deterministic, self-describing
+    /// canonical bytes suitable for content-addressed transport and replay.
+    #[must_use]
+    pub fn canonical_bytes(&self) -> Vec<u8> {
+        let total_samples =
+            (self.n[0] as usize) * (self.n[1] as usize) * (self.n[2] as usize);
+        let axis_len =
+            self.axis_nodes[0].len() + self.axis_nodes[1].len() + self.axis_nodes[2].len();
+        let mut out = Vec::with_capacity(160 + axis_len * 8 + total_samples * 4);
+        let push_str = |buf: &mut Vec<u8>, s: &str| {
+            buf.extend_from_slice(&(s.len() as u64).to_le_bytes());
+            buf.extend_from_slice(s.as_bytes());
+        };
+        push_str(&mut out, TILED_SDF_ARTIFACT_SCHEMA_V1);
+        push_str(&mut out, fs_geom::CANONICAL_GEOMETRY_UNITS_FRAME_V1);
+        for v in [
+            self.box_.min.x,
+            self.box_.min.y,
+            self.box_.min.z,
+            self.box_.max.x,
+            self.box_.max.y,
+            self.box_.max.z,
+        ] {
+            out.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+        for dim in self.n {
+            out.extend_from_slice(&dim.to_le_bytes());
+        }
+        for step in self.h {
+            out.extend_from_slice(&step.to_bits().to_le_bytes());
+        }
+        for axis in &self.axis_nodes {
+            out.extend_from_slice(&(axis.len() as u64).to_le_bytes());
+            for &coord in axis {
+                out.extend_from_slice(&coord.to_bits().to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&(total_samples as u64).to_le_bytes());
+        for k in 0..self.n[2] {
+            for j in 0..self.n[1] {
+                for i in 0..self.n[0] {
+                    out.extend_from_slice(&self.field.get([i, j, k]).to_bits().to_le_bytes());
+                }
+            }
+        }
+        out.extend_from_slice(&self.nominal_field_bound.to_bits().to_le_bytes());
+        out.push(match self.abstract_distance_kind {
+            NumericalKind::Exact => 0,
+            NumericalKind::Enclosure => 1,
+            NumericalKind::Estimate => 2,
+            NumericalKind::NoClaim => 3,
+        });
+        match self.abstract_distance_bound {
+            None => out.push(0),
+            Some(b) => {
+                out.push(1);
+                out.extend_from_slice(&b.to_bits().to_le_bytes());
+            }
+        }
+        out.extend_from_slice(&self.source_lipschitz.to_bits().to_le_bytes());
+        out.push(u8::from(self.has_global_lipschitz_theorem));
+        out
+    }
+
+    /// Content-addressed digest of [`Self::canonical_bytes`].
+    #[must_use]
+    pub fn content_digest(&self) -> fs_evidence::ProvenanceHash {
+        fs_evidence::ProvenanceHash::of_bytes(&self.canonical_bytes())
     }
 
     /// Re-sample every grid sample whose position lies inside `region`
