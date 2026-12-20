@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, intake_pressure, device, metal_card, pads, player,
-                             perform, register_study, score, sheet_text)
+                             perform, register_study, score, sheet_text, syllables)
 from flute_room import kernel
 
 
@@ -16,6 +16,12 @@ def pitch(signal):
         raise ValueError("silent port")
     spectrum = abs(np.fft.rfft(signal*np.hanning(len(signal)), RATE))
     return np.argmax(spectrum[100:])+100
+
+
+def continuity(flow, onset):
+    """Quietest to strongest 10 ms of oscillatory flow around a key change."""
+    rms = flow[(onset-40)*48:(onset+40)*48].reshape(8,-1).std(axis=1)
+    return rms.min()/rms.max()
 
 
 class Performance(unittest.TestCase):
@@ -227,6 +233,36 @@ class Performance(unittest.TestCase):
         swap = movement(65,66)
         self.assertLess(np.argmax(swap[11]>.5), np.argmax(swap[9]>.5))
 
+    def test_g2_g3_slurred_turn_and_tongued_repeats(self):
+        notes = score()
+        u = player(notes)
+        marks = [s for _,_,s in syllables(notes)]
+        for i,(a,_,key,_) in enumerate(notes):
+            if marks[i]=='-':
+                self.assertEqual(notes[i-1][1], a)
+                self.assertNotEqual(notes[i-1][2], key)
+                self.assertTrue(np.all(u[a-36:a+20,0]>0), (i,a))
+        # The return brushes the C where the first pass keeps blowing.
+        turns = [i for i,(j,_,_) in enumerate(syllables(notes)) if notes[i][3]==1 and j==1]
+        self.assertEqual([marks[i+1:i+4] for i in turns], [list('---'),list('--d')])
+        for i in (294,589):
+            a = notes[i][0]
+            self.assertEqual(notes[i-1][2], notes[i][2])
+            self.assertEqual(u[a-40:a+5,0].min(), 0)
+
+        # A held supply alone does not guarantee an audible slur. At
+        # A–G sharp–A, listen to the solved flow in consecutive 10 ms
+        # windows across both key exchanges, the five-cup descent
+        # to E and the separate bass attack.
+        flow = self.run_pipe("turn", u[:notes[8][0]+1], metal="silver", law="transport")[:,1]
+        for i in (1,2,3):
+            a,b,key,_ = notes[i]
+            hz = pitch(flow[(a+45)*48:(b-25)*48])
+            self.assertLess(abs(1200*np.log2(hz/440)-100*(key-69)), 50)
+        self.assertGreater(min(continuity(flow,notes[i][0]) for i in (2,3)), .25)
+        self.assertGreater(continuity(flow,notes[6][0]), .15)
+        self.assertLess(continuity(flow,notes[7][0]), .15)
+
     def test_g3_clock_and_ornaments(self):
         notes=score()
         u=player(notes)
@@ -323,9 +359,10 @@ class Performance(unittest.TestCase):
         warm = [(43,64), (52,74), (96,65), (149,82), (175,62), (319,76), (322,64),
                 (328,76), (405,74), (521,76), (523,76), (553,74), (980,79), (981,62),
                 (817,68), (995,71), (1001,76), (220,74), (734,74),
-                (303,76), (559,79), (693,62), (709,62), (742,74), (834,79)]
+                (303,76), (559,79), (693,62), (709,62), (742,74), (834,79),
+                (114,76), (272,76), (431,79), (567,76)]
         cold_crossings = [(212,76,True), (226,76,True), (312,76,True), (331,77,True), (758,77,True),
-                          (647,75,True), (944,75,True)]
+                          (647,75,True), (944,75,True), (982,77,True)]
         for i, midi, cold in [(i,m,False) for i,m in warm] + cold_crossings:
             onset, end, actual, _ = notes[i]
             with self.subTest(onset=onset, cold=cold):
@@ -337,6 +374,14 @@ class Performance(unittest.TestCase):
                 hz = pitch(data[(body-start)*48:,1])
                 target = 440*2**((midi-69)/12)
                 self.assertLess(abs(1200*np.log2(hz/target)), 75)
+                if i == 220:
+                    # D to F sharp with a moving index vent, two notes earlier.
+                    self.assertGreater(continuity(data[:,1],notes[218][0]-start), .15)
+                if i == 431:
+                    # The G starting the slur into high C can linger
+                    # on G4. Its late pitch alone misses the split.
+                    attack = data[(onset-start)*48:(onset-start+40)*48,1]
+                    self.assertLess(abs(1200*np.log2(pitch(attack)/target)), 75)
                 if i == 709:
                     # The four upper answers over the returning bass
                     # build from F to F sharp. Check solved flow, not
@@ -346,10 +391,10 @@ class Performance(unittest.TestCase):
                         return data[(offset+50)*48:(offset+115)*48,1].std()
                     self.assertGreater(answer(690), answer(682))
                     self.assertGreater(min(answer(698),answer(706)), answer(690))
-                if i in (43,303,312,331,559,742,834):
-                    # A high partial can dominate the E4 attack. On the
-                    # repeat E5, F5 and G5 can split high or drop an
-                    # octave. Also catch a late mid-phrase D or G.
+                if i in (43,114,272,303,312,331,559,567,742,834,982):
+                    # A high partial can dominate E4 or the E5 entering
+                    # a slur from C or G. F5 and G5 can split high or
+                    # drop an octave. Also catch a late D or G.
                     attack = data[(onset-start+45)*48:(onset-start+95)*48,1]
                     self.assertLess(abs(1200*np.log2(pitch(attack)/target)), 75)
                 if i==96:

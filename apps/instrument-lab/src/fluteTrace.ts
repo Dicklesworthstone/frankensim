@@ -13,7 +13,7 @@ export type FluteGeometry = Pick<Metadata,'length'|'stub'|'holes'|'bore'|'cells'
   metal:Pick<Metadata['metal'],'card'|'gauge'>;
 };
 export type Metadata = Omit<Binding,'data'|'parts'|'card'> & {
-  notes:Event[]; length:number; stub:number; holes:number[][]; bore:number[];
+  notes:Event[]; articulation?:string; length:number; stub:number; holes:number[][]; bore:number[];
   cells:number; frames:number; samples:number; rate:number; hz:number;
   gas:number[]; scale:number[]; playback:number[]; cold:boolean; room:string; study:boolean;
   windows:number[]; pitch?:number[]; fullScale:number;
@@ -40,7 +40,7 @@ export function compatible(x:Metadata,y:Metadata){
      x.fullScale!==y.fullScale||JSON.stringify([x.holes,x.bore])!==JSON.stringify([y.holes,y.bore])||
      x.jetLaw!==y.jetLaw||
      (x.study===y.study&&(x.controls!==y.controls||x.samples!==y.samples||x.intake!==y.intake||x.suction!==y.suction||
-       JSON.stringify(x.notes)!==JSON.stringify(y.notes)||JSON.stringify(x.windows)!==JSON.stringify(y.windows)))||
+       x.articulation!==y.articulation||JSON.stringify(x.notes)!==JSON.stringify(y.notes)||JSON.stringify(x.windows)!==JSON.stringify(y.windows)))||
      (x.cold===y.cold&&JSON.stringify(x.gas)!==JSON.stringify(y.gas)))
     throw Error('Unpaired flute data');
 }
@@ -124,6 +124,8 @@ export function loadTrace(data:ArrayBuffer,id:Edition,binding:Binding) {
       meta.metal?.card!==binding.card || binding.card!==(gold?'gold-14k-px0314':'silver-pure-smith-fickett-nist1995') ||
       meta.audio!==binding.audio || meta.cold!==(gas==='cold') || meta.holes.length!==16 ||
       meta.study!==(gas==='study') || meta.notes.length!==(meta.study?0:1022) ||
+      (meta.articulation!==undefined && (meta.articulation.length!==meta.notes.length ||
+        !/^[tds][tds-]*$/.test(meta.articulation))) ||
       meta.samples!==(meta.study?17600:meta.notes.at(-1)![1]+2600)*48 ||
       (meta.study&&meta.pitch?.length!==176) ||
       meta.windows.length!==(meta.study?176:2044) || meta.hz!==120 || meta.rate!==48000 ||

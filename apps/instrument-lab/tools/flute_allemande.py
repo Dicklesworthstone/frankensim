@@ -270,6 +270,69 @@ def perform(intent, *, score_timing=False):
     return np.frombuffer(result.stdout, "<f4").reshape(rows.shape).copy()
 
 
+def syllables(notes):
+    """Resolve the two readings into attacks before shaping the breath.
+
+    Each sign belongs to the departing note, including across a bar line.
+    A dash carries the jet, d brushes, t separates, s lifts. These are
+    playing choices after listening to BQE9_Sb24io, not marks by Bach.
+    """
+    strokes = {
+        # Carry the turn up to C. Answer with a light consonant on C.
+        1: 'd-----dtd--d--t',  2: '-d-td---s--sd---',  3: 'ds-st--ds--st---',
+        4: '---s-ttd--dsd---', 5: 's--td--sts--d---',  6: '--t--dst---d----',
+        7: 's--d-s--t--d--st', 8: '--t--ds--dt--tss',  9: 'st--dtdtdt--st--',
+        10:'td--ss--tt--st-d',11:'dt--dtttt------s',  12: 's---d--s---t---d',
+        13:'sd--t---st--d---',14: '---ts--d---tt--s', 15: '--dtt--tss-dt---',
+        16:'s--tt--td--dt---',17: 'ss-st--tt--dt--d', 18: 's---d--t---ts---',
+        19:'---sttds',        20: '---ststd---dt--',  21: 'ttttssssts--t--s',
+        22:'s--sd---d--s---s',23: '--dsd---s--td---', 24: '---tds-dts-dt---',
+        25:'---dt-d-dt-dtd--',26: 's---tsdsd---t--d', 27: 'd---t--td---d--s',
+        28:'td-----st--tt---',29: 'ss--tsdtdt--st--', 30: 'ts--st-sdt--t--t',
+        31:'tt--d--dt---t---',32: 's---d--d----d---', 33: 'st--s--td-----s-',
+        34:'st----tdt--tt---',35: 'ds-st--d---dt---', 36: 'ss--t--tst--d---',
+        # Descending scale and long rising answer before the high calls.
+        37:'t--ts---d-------',38: '--tt---td---ssst', 39: 'tt-dst-ss--sss--',
+        40:'s---sd--s--td---',41: 's-dt---td--ts---', 42: 'ss-dtt--ds-tt--t',
+        43:'t---d--td---d---',44: 'd-s--tt-sdddtttt', 45: 'd--stdtds---ttdt',
+        46:'tstst---s--dt--d',47: '-s-tssts-',
+    }
+    answer = {
+        # Tongue the drop from F to G sharp in bar 3. The shorter F on
+        # the repeat leaves no time for the first pass's full lift.
+        1: 't--ds--td----s-',  2: 'dt-tt--dtd-sd--t',  3: '--dtt---t--st---',
+        4: 's--sd--d--dsd--d', 5: 's--sd--st--d---d',  6: '-dt--tt---sd---d',
+        7: 's---tdt--dt---ss', 8: '-dd--tsd--d--ts-',  9: 'st--ddsst---t-st',
+        10:'d---st--td--dtsd',11: 'tt--dtts---d---s', 12: 'ss--d---dt----dt',
+        13:'sd--t--td---ts--',14: 'st-std-t---td--s', 15: '--sdt--tss-dt--s',
+        16:'t--tt--st--dt--s',17: 'st-tt--tt--dt--d', 18: 's--td---d--sst--',
+    }
+    repeat = False
+    departure = 't'
+    for i,(a,_,key,bar) in enumerate(notes):
+        if not i or bar!=notes[i-1][3]:
+            j = 0
+            repeat |= bool(i and bar==1)
+            group = answer[bar] if repeat and bar < 19 else strokes[bar]
+        attack, departure = departure, group[j]
+        if not i or a>notes[i-1][1] or key==notes[i-1][2]:
+            attack = 't'
+        else:
+            old = notes[i-1][2]
+            step = abs(key-old)
+            # Free the lower mode on the E6 to B flat descent. Give
+            # leaps and the second-register E a fresh launch.
+            if old==88 and key==82:
+                attack = 't'
+            elif step>=9 or (old<=73 and key==76) or (key>=86 and step>4):
+                if attack!='s':
+                    attack = 't'
+            elif step>=7 and attack=='-':
+                attack = 'd'
+        yield j, repeat, attack
+        j += 1
+
+
 def player(notes, *, positions_only=False):
     # These are the desired mouth positions and fingering commands.
     table = measured()
@@ -293,7 +356,7 @@ def player(notes, *, positions_only=False):
     # Keep the vents and receiver running through the longest gallery
     # image path after release (50 traversals of the 16.7 m wall).
     t = np.arange(notes[-1][1]+2601)
-    start, stop, pitches, bars = np.array(notes).T
+    start, stop, pitches, _ = np.array(notes).T
     # Advance the lips as the column shortens. Vary jet dimensions
     # together at constant W/h, and pressure as the square of reach
     # to keep flight time and the hydrodynamic Strouhal number.
@@ -321,37 +384,6 @@ def player(notes, *, positions_only=False):
         a = start[i]
         controls[max(0,a-24):max(0,a-lead),5:] = target[i-1,5:]
         controls[max(0,a-lead):a,5:] = target[i,5:]
-    # Length of the departing syllable. The tongue closes BEFORE
-    # the next attack. A dash joins, d brushes, t separates, s lifts.
-    # Each group starts on the bar line, including the two endings.
-    # The return answers in a different articulation, with no cyclic
-    # substitution of slurs. Readings by ear, both strains of BQE9_Sb24io.
-    strokes = {
-        1: 'dttds-dtdtsttst',  2: 'sdttdsttsttsdttt',  3: 'dsdststtstssttdt',
-        4: '-d-s-ttd--dsdttd', 5: 's-ttdttststttttd',  6: 'ddt-tdst-dtdt-dd',
-        7: 'ddd-ss-tt-stddst', 8: 'ddt-tts-sdtdttss',  9: 'sttd-tdt-ttdstt-',
-        10:'-d-tss--tt-s-std',11: 'dtttdtttt-dtddts', 12: 'sdddttts-ttt-ttt',
-        13:'sddstddtstdttsd-',14: '-d-ts-dddtttttts', 15: 'dtdttdttssttdtst',
-        16:'s-tttt-tdtsd-dtt',17: 'sssstttttt--t-td', 18: 'sd-ddd-tdddts-dt',
-        19:'---sttds',        20: 'd-dststdtdtstst',  21: 'ttttsssstsstttts',
-        22:'sttsddtd--s-sdts',23: 'stdsdttd-sdtdsds', 24: 's-t-tstdtsdttdts',
-        25:'d-dddt-ddttttdts',26: 's-tttsdsdtttttsd', 27: '-dddtddtdt-dddds',
-        28:'-d-dtdds-tttttst',29: '-ssttsdtdtdstts-', 30: 'tsd-sttsdtd-tddt',
-        31:'-tdsdd-t-dttdts-',32: 'ss-d-dd-dttt-dd-', 33: 'stttsddtdt--tts-',
-        34:'stts--tdddtttd-s',35: 'ds-s-ddd-dttdts-', 36: 'ssddttttst-tdttt',
-        37:'tdttsddtttdddd-d',38: '--tt-dttdtttssst', 39: 'tt--st-ss--ssst-',
-        40:'s---sd-ssddtt-st',41: '-ddt-ddtd-ttstsd', 42: 'sssdtt-ddsttsttt',
-        43:'ttdttttddttt-ddd',44: 'ddssdt--tdddtttt', 45: 'd-dstdtdsttdtd-t',
-        46:'tststt--sdtdt-td',47: '-sttstss-',
-    }
-    answer = {
-        1: 'tttdsttt-dttds-',  2: 'dt-ttddtsd-s--tt',  3: 'ds-dtt-tt-dsttst',
-        4: 'sddsdsdt--ds--td', 5: 's-tsdttsttt-dttd',  6: '-dtttttdd-sdt-dd',
-        7: 's-dstdtdt-tdttss', 8: 'ddd-dtsdt-tddts-',  9: 'st-dddssddtttsst',
-        10:'dt-tst-t-d-d-tsd',11: 'ttdsdtts-ddt-dts', 12: 'tsd-d-ttdttt-d-t',
-        13:'sdssttttdtddtsdt',14: 'st-s--dt--dt-tts', 15: '-dsdt-ttss-dttts',
-        16:'tttttd-sttt-d-ts',17: 'ststtdtttd--tt-d', 18: 's-dtddtt-d-sst-t',
-    }
     # A long phrase arc and an answering voice on the repeat.
     energy = np.interp(t/1000,
         [0,2,4,6,7,10,14,16,20,26,31,36,39,44,48,55,59,62,63,67,70,77,83,88,
@@ -383,15 +415,10 @@ def player(notes, *, positions_only=False):
                         np.arange(len(body)), body-np.median(body))
     valve = np.ones(len(t))
     valve[:start[0]] = 0
-    repeat = False
-    departure = 't'
+    marks = list(syllables(notes))
+    joined = [stroke=='-' for _,_,stroke in marks]
     for i,(a,b,key,bar) in enumerate(notes):
-        if not i or bar!=bars[i-1]:
-            j = 0
-            repeat |= bool(i and bar==1)
-        articulation = departure
-        group = answer[bar] if repeat and bar < 19 else strokes[bar]
-        departure = group[j]
+        j, repeat, articulation = marks[i]
         step = abs(key-pitches[i-1]) if i else 0
         new_air = i==0 or a>stop[i-1]
         across = i>0 and pitches[i-1]<=73 and key==76
@@ -404,18 +431,7 @@ def player(notes, *, positions_only=False):
                 # Both the C-E-F figure and a short E after a wide leap
                 # need a quicker crossing before the next key moves.
                 controls[a:b,1] *= 1-.08*ease((a+80-t[a:b])/63)
-        if new_air or (i and key==pitches[i-1]):
-            articulation = 't'
-        elif step>=9 or across or (key>=86 and step>4):
-            if articulation != 's':
-                articulation = 't'
-        elif step>=7 and articulation=='-':
-            articulation = 'd'
-        # Release the E6 before returning to the B flat. Otherwise the
-        # third mode can persist through the change of fingering.
         falling = i > 0 and key == 82 and pitches[i-1] == 88 and not new_air
-        if falling:
-            articulation = 't'
         # Time to leave the tongue seated, then to clear the jet.
         if articulation!='-':
             clear = key>=76 and step<7 and b-a>=146
@@ -479,16 +495,18 @@ def player(notes, *, positions_only=False):
         progress = (t[sl]-a)/(b-a)
         lean = (.055,.012,-.024,-.009)[(j+(bar==1))%4]
         energy[sl] *= 1+lean*np.sin(np.pi*progress)
-        if b-a<500:
-            # Shape each syllable with a softer departure. The lips narrow
-            # with the fall in pressure. Leave enough support over the break.
-            depth = .11 if articulation in ('t','s') else .075 if articulation=='d' else .042
-            if key>=76 and not across and articulation=='-':
-                depth = .11
-            energy[sl] *= 1+depth*(np.sin(np.pi*progress**.74)-.68)
-        # Inflect the air stream across the note. Pull off the edge at
-        # phrase ends, maintaining a supported core through slurred groups.
-        controls[sl,4] += .000066*np.cos(2*np.pi*(.82*progress+.14))
+        if not joined[i]:
+            # One breath accent and one roll of the lips per syllable.
+            # The fingers and metric accents can move inside this arc.
+            end = i
+            while end+1<len(notes) and joined[end+1]:
+                end += 1
+            span = slice(a,stop[end])
+            arc = (t[span]-a)/(stop[end]-a)
+            if b-a<500:
+                depth = .075 if end!=i or articulation=='d' else .11
+                energy[span] *= 1+depth*(np.sin(np.pi*arc**.74)-.68)
+            controls[span,4] += .000066*np.cos(2*np.pi*(.82*arc+.14))
         if key>88:
             # Advance towards the knife edge to shorten convection and
             # avoid locking to the lower mode. Pull back as the column
@@ -539,7 +557,6 @@ def player(notes, *, positions_only=False):
             valve[b:start[i+1] if i+1<len(notes) else None] = 0
             length = min((b-a)*.32,110 if key>88 else 215)
             valve[sl] *= ease((b-t[sl])/length)
-        j+=1
     # The inward variant of the jet-turn experiment in wind_phrase.
     # The measured Vauthrin fluctuation is a pressure, not audio.
     # Bound travel by Onogi's player offsets as a fraction of jet height.
@@ -649,7 +666,7 @@ def player(notes, *, positions_only=False):
             controls[sl,1] *= 1-.04*push
             controls[sl,2] *= 1+.18*push
     if len(notes)>1:
-        phrase(notes, t, controls)
+        phrase(notes, t, controls, joined)
         counterpoint(notes, controls)
         # The timing edits above move the whole gesture. Finish preparing
         # the slower finger attacks relative to that final tongue clock.
@@ -658,6 +675,36 @@ def player(notes, *, positions_only=False):
             if a>stop[i-1] and key<=65:
                 # Seat the long column in advance during the intake.
                 controls[max(stop[i-1],a-60):a,5:] = target[i,5:]
+            elif joined[i] and old==81 and key==76:
+                # On A5 down to E5, let the slower left ring finger
+                # start closing the G cups before the right hand lands.
+                # Otherwise the jet keeps flowing but the sound dies.
+                first = max(start[i-1],a-60)
+                controls[first:a,11:13] = controls[first+9:a+9,11:13]
+            elif joined[i] and ((old in (74,75) and (key<=69 or key>=77))
+                                or (key in (74,75) and old>=78) or (old==85 and key==79)):
+                # Seat the left index before lifting the right fingers
+                # off vented D or E flat. Lead with it too when landing
+                # from open C sharp. Into D, wait for the right hand,
+                # including the extra G sharp lever on that descent.
+                lead = 10
+                if key in (74,75):
+                    lead = -20 if old==80 else -10
+                first = max(start[i-1]+20,a-68)
+                controls[first:a,7] = controls[first+lead:a+lead,7]
+            elif a==stop[i-1] and ((key==62 and old-key>=12) or (old==62 and key==77)):
+                # G5 down to D4 and back up to F5. Place lips and
+                # fingers under the tongue on both sides of the bass.
+                # Moving the pressure with them excites a high mode.
+                lead_ms, before, after = (30,70,96) if key==62 else (18,69,114)
+                sl = slice(max(start[i-1],a-before),min(stop[i],a+after))
+                u = t[sl]-a
+                ramp = 31 if key==62 else 36
+                lead = lead_ms*ease((u+before)/ramp)*ease((after-u)/(2*ramp))
+                for col in range(1,controls.shape[1]):
+                    controls[sl,col] = np.interp(u+lead,u,controls[sl,col])
+                if key==62:
+                    controls[sl,0] *= (1-.22*ease((u+25)/26)*ease((96-u)/70))**2
             elif a==stop[i-1]:
                 # Give the left ring time to land on the low E. Coming
                 # from G into vented D the index must lift as the three
@@ -683,7 +730,7 @@ def player(notes, *, positions_only=False):
     return controls.astype("<f4") if positions_only else perform(controls, score_timing=True)
 
 
-def phrase(notes, t, controls):
+def phrase(notes, t, controls, joined):
     """Carry gestures across the jumps between Bach's implied voices."""
     start, stop, pitches, _ = np.array(notes).T
 
@@ -702,6 +749,15 @@ def phrase(notes, t, controls):
                 controls[sl,2] *= 1-.16*start_low
                 controls[sl,3] *= 1+.16*start_low
                 controls[sl,4] *= 1-.8*start_low
+            elif key==76 and pitches[i-1]==76:
+                # The E after the long E at the repeat starts on the
+                # same keys. Aim the jet closer to the edge and a little
+                # forward so the lower mode does not take the attack.
+                sl = slice(a-54,a+135)
+                u = t[sl]-a
+                focus = ease((u+50)/40)*ease((125-u)/82)
+                controls[sl,1] *= 1-.035*focus
+                controls[sl,4] *= 1-.4*focus
             elif key==79 and pitches[i-1]==62:
                 # Re-form the high G embouchure during the intake.
                 sl = slice(a-18,a+85)
@@ -721,17 +777,25 @@ def phrase(notes, t, controls):
             extra = .05 if across_break else .12
             if key==81 and drop<=-12:
                 extra = .16
+            elif key==79 and 69<=pitches[i-1]<=72:
+                # On the repeated skips to G, a full advance catches
+                # the third resonance while the fingers are opening.
+                extra = .07
+            elif across_break and notes[i][3]==8:
+                # Ease off the C–E in the climb to F. The preceding
+                # three-note slur leaves a strong air column here.
+                extra = .025
             elif key==76 and b-a<=140 and -9<drop<=-4:
                 extra = .065
             elif (key==76 and drop in (-9,-7) and i+1<len(notes)
                   and pitches[i+1] in (72,73)):
                 # When E turns straight back to C or C sharp, start
                 # rolling out sooner. A full advance can catch mode 3.
-                extra = .095
+                extra = .05 if drop==-9 else .095
             elif key==77 and drop<=-8:
                 # The jump from low G already advances the lips. A
                 # second advance can catch the third mode in cold air.
-                extra = 0 if drop==-10 or (drop==-9 and notes[i][3]==3) else .035
+                extra = 0 if drop in (-15,-10) or (drop==-9 and notes[i][3]==3) else .035
             controls[sl,1] *= 1-extra*focus
             controls[sl,4] *= 1-.8*focus
         if key==77 and drop>=9 and b-a<180:
@@ -764,7 +828,11 @@ def phrase(notes, t, controls):
             # E. Borrow up to another 20 ms from the longer note.
             spare = max(0,a-start[i-1]-2*(b-a))
             advance = 17+min(20,.4*spare)
-        elif 74<=key<=79 and abs(drop)>=5 and not (key==79 and pitches[i-1]==72):
+        elif 74<=key<=79 and abs(drop)>=5:
+            # On the upward C–G fifth, save the early opening for a
+            # slur. The G must settle before the fingers move again.
+            if key==79 and drop==-7 and not (i+1<len(notes) and joined[i+1]):
+                continue
             advance = 17
         else:
             continue
@@ -807,9 +875,9 @@ def phrase(notes, t, controls):
             controls[sl,4] *= 1-(.62 if key==72 else .22)*body
             if key!=73:
                 controls[sl,2] *= 1+.08*body
-        if b-a<485 and i+1<len(notes) and b==start[i+1]:
-            # Ease the lips on the departure. Keep the tongue under
-            # the sole control of the articulation written above.
+        if b-a<485 and i+1<len(notes) and b==start[i+1] and not joined[i+1]:
+            # Only back away for a consonant. Carry the lip support
+            # through a slur, even when the fingers move ahead of it.
             flowing = np.min(controls[b-30:b+5,0])>90
             left = b-t[sl]
             weight = np.interp(key,[64,68,72,74,76,80,84,86,88,93],
@@ -1095,6 +1163,7 @@ def solve(out, binary, notes, cells=128, sub=4, cold=False, study=False, metal=N
         windows = list(range(0,len(controls)-1,100))
     else:
         controls = player(notes)
+        geo["articulation"] = ''.join(stroke for _,_,stroke in syllables(notes))
         windows = [ms for a,b,_,_ in notes for ms in (a, (a+b)//2-12)]
     if not study:
         geo["tract"] = AIRWAY

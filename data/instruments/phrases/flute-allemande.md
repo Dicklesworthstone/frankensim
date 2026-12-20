@@ -6,7 +6,7 @@ start in gold. Choose **Concert view** for a guided pass
 through the piece. Escape returns to the lab. All sound comes from offline
 solutions. The browser plays the original lossless tracks at unity.
 
-## Four ways in
+## Five ways in
 
 1. **One fingering, two notes** starts a separate experiment. Listen to
    the two 1.5 s holds, then the uninterrupted sweep. The 16 key openings,
@@ -45,6 +45,12 @@ solutions. The browser plays the original lossless tracks at unity.
    rims, then use **Wall traces** to compare the mean displacements.
    Switch metals at the frozen instant. An open vent transfers no pressure
    to its cover in this model. The foot stays open throughout.
+5. Choose **Two voices, one player** and play the opening. In **Player**,
+   follow the first arc over A–G♯–A–C–A–E. Watch the pressure as the
+   fingers change notes, then listen for the low A. Choose **Hear repeat**.
+   This time the tongue brushes the stream on C. Try the turn yourself
+   in [the playable flute](https://frankensim.org/flute/play/). In **High**,
+   tap **G T G** close together in **Legato**, then try **Tongued**.
 
 ## From a material card to the air column
 
@@ -933,3 +939,60 @@ All four runs use controls SHA-256
 | Warm 14K | `5b91a9477cbc92a832008181177244b14fd5861df2a3d4bd8207644fb7e1038d` |
 | Cold silver | `01d2c2437e1769370af9bffbe45238d771f62dfb499be073ba79f1da8d9bc083` |
 | Cold 14K | `aa2380fa70dbb5d6d43a035d581446c0f284743aca764e9f86278151e9c77923` |
+
+### Playing through a turn on one breath
+
+The pitches, timing and breaths of the previous 1,022 notes are unchanged.
+The player now gives a slurred group one breath accent and one roll of the
+lips. The accents of the metre still run through it. At 2.410 s the left
+ring finger starts closing the G cups 9 ms earlier. Holding the jet open
+alone left a hole in the sound on the way from A to E. The low A at
+2.630 s gets a separate attack. Listen again from 62.960 s for the
+shorter first slur on the return.
+
+These are playing choices after listening to Emmanuel Pahud. In
+`flute_allemande.syllables` each sign describes how to leave a note.
+The player resolves rests, repetitions and changes of register before
+sending the attack on each arriving note to the plot. There are 517
+legato changes (`-`) in 228 groups, 131 brushes (`d`), 254 tongue
+strokes (`t`, including starts) and 120 lifts (`s`). A blue arc turns
+white as the player reaches it. The curve below shows the pressure
+from the solve. The room, microphones and solver are unchanged.
+
+For a G3 comparison with the previous performance, I measured supply
+pressure from 65 ms before to 15 ms after each change of pitch without
+a rest. It stayed positive through 622 of 990 changes, up from 356.
+At the 517 marked slurs it stayed positive through all 517, up from
+268. To check what sounded, I divided the 80 ms centred on each change
+into eight 10 ms windows and compared the smallest and largest standard
+deviations of mouth flow. In warm silver the median ratio was 0.521
+under a slur and 0.096 for a tongue stroke. On A–G♯–A the two ratios
+rose from 0.104 and 0.070 to 0.627 and 0.617. The low A stayed distinct
+(0.059 before and 0.056 after).
+
+For G2, the strongest peak in the last 60% of all 1,022 note bodies
+at the mouth was within 75 cents of the score in both warm runs.
+Cold air lowered the median by 61 cents in both metals. In each cold
+run 86 notes fell outside 75 cents and all were within 115 cents.
+At the warm gallery pair, 1,004 of 1,022 were within 75 cents on each
+metal, against 1,010 in the previous warm silver run measured the same
+way. This comparison averages the two channels' Hann spectrum magnitudes
+before picking the peak. An overtone or a reflection can win the window.
+Warm silver in **Direct** gave 1,022 of 1,022.
+
+I listened through all 16 passages beside the recording and the previous
+performance. The melody tracker matched 965 of 1,035 detections, down
+from 976. The median difference between successive attacks held at 20 ms.
+150 of 884 intervals differed by at least 50 ms, down from 185 of 909.
+The tracker divides some slurs and the single sustained final A
+differently between performances.
+
+All four runs use controls SHA-256
+`4189d9d655e50ab617d07fbe825da50f8b8c3a5ed7f160c92af6f73d1001e88f`.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `ce3b6c5e4473aa5ec6aaf767b4a094a7cf5c07e3d16137701041bac4fa249416` |
+| Warm 14K | `f5c481bc22f4e2f7d139b97063d0f8297ba21208dd8ca9dcbcc5a22b80009edf` |
+| Cold silver | `605488420298be67d0328fc5729152f76a6c71b428d582b4d7bbc13735661dda` |
+| Cold 14K | `c7889c7f825d6bf460850bdf68f8691b51528c479b2603854d2e3454355bb755` |

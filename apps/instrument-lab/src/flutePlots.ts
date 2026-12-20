@@ -698,12 +698,26 @@ export function playerRoll(take:Take,s:number,lo:number,hi:number,n:number){
   const begin=Math.floor(first*120),end=Math.ceil(last*120);
   const now=Math.min(m.frames-1,Math.floor(s*120));
   const at=(i:number,k:number)=>breath[i*5+k]!;
-  const base=h*.385,top=40,y=(midi:number)=>base-(midi-61)*(base-top)/33;
+  const marks=m.articulation;
+  const base=h*.385,top=marks?54:40,y=(midi:number)=>base-(midi-61)*(base-top)/33;
   const cx=Math.min(r,Math.max(l,x(s)));
   const values=at(now,4)>.05?'Drawing '+at(now,4).toFixed(1)+' L/s':
     at(now,0)>0?'Blowing '+Math.round(at(now,3)*1000)+' mL/s':'Air off';
-  label(wide?'THE TWO VOICES  ·  BAR '+notes[lo]![3]:'THE LINE',l,18,mint);
+  const current=notes[n],stroke=current&&s*1000>=current[0]&&s*1000<current[1]?marks?.[n]:undefined;
+  const touch=stroke==='-'?'LEGATO':stroke==='d'?'BRUSH':stroke==='s'?'LIFT':stroke==='t'?'TONGUE':'THE LINE';
+  label(wide?'BAR '+notes[lo]![3]+'  ·  '+touch:touch,l,18,mint);
   label(values,r,18,'#fff','right');
+  // Use the player's actual slurs, including continuations from another
+  // bar. The pressure plot below stays independent of these score marks.
+  if(marks)for(let i=lo;i<hi;){
+    const first=i++;
+    while(i<hi&&marks[i]==='-')i++;
+    if(i===first+1&&marks[first]!=='-'&&marks[i]!=='-')continue;
+    const centre=(j:number)=>x((notes[j]![0]+notes[j]![1])/2000);
+    const a=marks[first]==='-'?l:centre(first),b=marks[i]==='-'?r:centre(i-1);
+    c.beginPath();c.moveTo(a,39);c.quadraticCurveTo((a+b)/2,24,b,39);
+    c.strokeStyle=stroke&&n>=first&&n<i?'#fff':blue;c.lineWidth=1.7;c.stroke();
+  }
   // The two colours simply divide at D5. No second audio voice.
   for(const k of [62,69,74,81,86,93]){
     line(l,y(k),r,y(k));
@@ -713,7 +727,7 @@ export function playerRoll(take:Take,s:number,lo:number,hi:number,n:number){
     const [a,b,k,bar]=notes[i]!;
     const A=x(a/1000),B=x(b/1000),col=k>=74?amber:mint;
     const sounding=n===i&&s*1000>=a&&s*1000<b;
-    if(i+1<hi&&b===notes[i+1]![0])line(B-1,y(k),B+1,y(notes[i+1]![2]),'#c5dfed73',1.2);
+    if(i+1<hi&&marks?.[i+1]==='-')line(B-1,y(k),B+1,y(notes[i+1]![2]),'#c5dfed73',1.2);
     if(sounding){c.fillStyle=col+'12';c.fillRect(A,top-10,B-A,h-top-16);}
     line(A,y(k),B-1,y(k),sounding?'#fff':col,sounding?5:3);
     dot(A,y(k),sounding?3.8:2.3,col);

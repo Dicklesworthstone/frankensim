@@ -265,7 +265,7 @@ async function start(){
         'At the line, compare the two tube walls. Below, a closed cover bends like a tiny drumhead. Choose a pair and find its strongest bend. The curves and bars are sampled at 120 Hz.',
       lens?'Time runs down both maps. Amber marks compression and blue marks rarefaction. The arrows follow air velocity. Click a stripe to stop at that place and instant.':
         'Time runs down the maps. Amber travels towards the foot, blue towards the lips. Brightness shows RMS pressure over 8.33 ms. Click to follow a position. Choose Slow motion to see individual waves.',
-      'Mint notes lie below D5. Amber notes lie above the break. Watch for dips in pressure as the tongue touches. A mint peak shows air drawn in during a rest.',
+      'Follow a blue slur. The fingers change notes while the air keeps moving. A tongue stroke dips the pressure. A mint peak shows an intake of breath.',
     ][view]!;
     prior=-1;last=performance.now();
     update(last,reset,scale);
@@ -656,7 +656,7 @@ async function start(){
       if(take.meta.study&&!await switchTo(edition,mic))return;
       const n=events.findIndex(e=>e[3]===Number(b.dataset.at))+Number(b.dataset.index??0);
       const [a,end]=events[n]!;
-      go((a+end)/2000,!!source);
+      go('onset' in b.dataset?a/1000:(a+end)/2000,!!source);
       const target=Number(b.dataset.view);
       vent=target===7?3:b.dataset.at==='19'&&target===1?8:6;
       automatic=false;
