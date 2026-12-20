@@ -437,6 +437,7 @@ impl Lip {
 }
 
 struct Mouth{
+    free_gap:f64, bridle:f64,
     upper:Lip, lower:Lip, tonic:f64, roll:f64, roll_rate:f64, gap:f64, mean:f64, tongue:f64,
     elevators:Recruitment,depressors:Recruitment,
 }
@@ -444,7 +445,7 @@ impl Mouth{
     fn new(rest:f64)->Self{
         Self{
             upper:Lip::default(), lower:Lip::default(),tonic:0.,roll:0.,roll_rate:0.,
-            gap:rest,mean:rest,tongue:0.,elevators:Recruitment::new(1,0.016),
+            free_gap:rest,bridle:rest,gap:rest,mean:rest,tongue:0.,elevators:Recruitment::new(1,0.016),
             depressors:Recruitment::new(2,0.027),
         }
     }
@@ -468,7 +469,12 @@ impl Mouth{
         self.roll_rate+=DT*(24_000.*(roll-self.roll)-262.*self.roll_rate);
         self.roll=(self.roll+DT*self.roll_rate).clamp(0.,1.);
         let force=0.5*(self.lower.force+self.upper.force);
-        self.gap=(unloaded-ARM*force/(k*(1.+1.915*self.roll))).max(0.);
+        // The bridle shifts the spring's rest position. The lips still
+        // act from the same anchor and receive the same muscle command.
+        // Allow 150 ms to move the regulator across its full trial
+        // range. A slider jump should not strike the blades.
+        crate::slew(&mut self.free_gap,self.bridle,400e-6*DT);
+        self.gap=(self.free_gap-ARM*force/(k*(1.+1.915*self.roll))).max(0.);
         self.tongue+=(tongue-self.tongue)*(DT/0.004);
     }
 }
@@ -525,6 +531,16 @@ impl Player{
 
     /// Geometry for forward kinematics in the viewer. One row per digit.
     pub fn skeleton(&self)->[[f64;15];N]{self.hand.map(Linkage::coordinates)}
+
+    /// Set the unloaded slit in metres. The trial spans ±10% of the
+    /// nominal 0.30 mm. The manual adjustment moves at up to 400 µm/s.
+    pub fn set_bridle(&mut self, free_gap_m: f64) -> Result<(), Refusal> {
+        if !(270e-6..=330e-6).contains(&free_gap_m) {
+            return Err(Refusal::Opening);
+        }
+        self.lips.bridle = free_gap_m;
+        Ok(())
+    }
 
     /// Bits and partial stroke describe neural targets. None of these
     /// positions or times is imposed on the air column.
@@ -710,12 +726,43 @@ mod tests {
     }
 
     #[test]
+    fn g3_duduk_bridle_changes_the_spring_under_identical_breath_and_lips() {
+        let mut narrow = duduk_player(DUDUK_LOW).unwrap();
+        let mut wide = duduk_player(DUDUK_LOW).unwrap();
+        narrow.set_bridle(270e-6).unwrap();
+        wide.set_bridle(330e-6).unwrap();
+        for p in [&mut narrow, &mut wide] {
+            p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        }
+        let mut acoustic_difference = 0.;
+        for frame in 0..9600 {
+            let a = narrow.sample().unwrap();
+            let b = wide.sample().unwrap();
+            if frame == 2399 {
+                assert!((narrow.lips.free_gap-280e-6).abs() < 1e-7);
+                assert!((wide.lips.free_gap-320e-6).abs() < 1e-7);
+            }
+            acoustic_difference += (a.inlet - b.inlet).powi(2);
+        }
+        assert_eq!(narrow.lips.free_gap, 270e-6);
+        assert_eq!(wide.lips.free_gap, 330e-6);
+        assert_eq!(narrow.lips.tonic, wide.lips.tonic);
+        assert_eq!(narrow.lips.roll, wide.lips.roll);
+        assert!(narrow.lips.gap < wide.lips.gap);
+        assert!(acoustic_difference / 9600. > 1.);
+    }
+
+    #[test]
     fn g5_duduk_rejected_commands_leave_live_probes_unchanged() {
         let mut reference = duduk_player(DUDUK_LOW).unwrap();
         let mut played = duduk_player(DUDUK_LOW).unwrap();
         reference.voice.observe_outlets();
         for p in [&mut reference, &mut played] {
             p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        }
+        played.set_bridle(300e-6).unwrap();
+        for gap in [f64::NAN, f64::INFINITY, 269e-6, 331e-6] {
+            assert!(played.set_bridle(gap).is_err());
         }
         assert!(played.breathe([1., f64::NAN, 0.]).is_err());
         assert!(played.command(0, 0., 300e-6, 0., 0., Some((6, 0.3))).is_err());

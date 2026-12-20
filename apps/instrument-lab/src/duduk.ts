@@ -252,7 +252,8 @@ function setLive(on:boolean){
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))pressed(b,(b.dataset.mode==='live')===on)
   document.querySelector<HTMLButtonElement>('[data-view=air]')!.disabled=on
   material.disabled=on;el('transport').hidden=on;el('live').hidden=!on
-  el('material').closest<HTMLElement>('.material')!.style.visibility=on?'hidden':'visible'
+  material.closest<HTMLElement>('.material')!.hidden=on
+  el('contact').closest<HTMLElement>('.jump')!.hidden=on
   btn('contact').disabled=btn('before').disabled=on||!take.contacts.length
   btn('release').disabled=on||!take.releases.length
   if(on){
@@ -261,7 +262,7 @@ function setLive(on:boolean){
       scene.build(low.geometry,false,low.grip)
       nameFingers(low)
     }
-    el('caption').textContent='Live · low E · direct microphone, no room. Press a note and vary the air or lip support.'
+    el('caption').textContent='Live · low E · direct mic. The bridle sets the resting gap. Try narrowing it on A3 (F), then G4 (C).'
   }else{
     live?.close();live=undefined;lastLive=undefined;say('')
     if(model!=='low'){

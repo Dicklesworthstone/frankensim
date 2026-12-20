@@ -1,17 +1,19 @@
 # SAFETY: fs-wind-live Wasm exports
 
-The two entry modules exist only on `wasm32`. Only the exported names use
+The entry modules exist only on `wasm32`. Only the exported names use
 `#[unsafe(no_mangle)]`. Neither module contains an `unsafe` block, an
 `unsafe fn`, a raw pointer read or write in Rust, or an imported host
 function. The rest of the crate denies unsafe code.
 
 ## Invariants
 
-- The default module has 14 unique `wind_*` exports. The fine-grid module
-  has three unique names, `oboe_init`, `oboe_block` and `oboe_stereo`.
+- The default module has unique `wind_*` exports. The fine-grid module
+  exports `oboe_init`, `oboe_block`, `oboe_stereo`, `duduk_open`,
+  `duduk_bridle` and `duduk_play`.
 - No export takes a pointer. Every returned pointer comes from a `Vec` or array
   owned by the thread-local `INSTANCE` in `instance.rs`, `PLAYER` in
-  `oboe.rs` or `AUDITION` in `audition.rs`, or is null.
+  `oboe.rs`, `LIVE` in `profile/ghamish.rs` or `AUDITION` in `audition.rs`,
+  or is null.
 
 ## Aliasing assumptions
 
@@ -26,7 +28,7 @@ All shared buffers are `f32`, allocated by Rust with the alignment of `f32`.
 
 ## Lifetime assumptions
 
-A returned pointer is valid until the next export call. Either initializer replaces
+A returned pointer is valid until the next export call. Each initializer replaces
 the engine, so older voice pointers are stale after it. Growing
 the wasm memory detaches JavaScript views, so the host must rebuild its view.
 

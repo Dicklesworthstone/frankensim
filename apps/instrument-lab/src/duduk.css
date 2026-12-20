@@ -100,6 +100,13 @@ dialog::backdrop{background:#000a;backdrop-filter:blur(5px)}
 dialog h2,dialog h3{margin:16px 0 10px}
 dialog p{color:#c7d2d2;margin-bottom:14px}
 #close{float:right}
+.liveLine{flex-wrap:wrap;gap:8px 14px}
+.liveLine label{white-space:nowrap}
+.liveLine input{width:clamp(82px,10vw,150px);min-height:28px}
+.regulator{display:flex;align-items:center;gap:6px}
+#freeGap{color:var(--gold);font:12px var(--mono);white-space:nowrap}
+#neutral{padding:4px 8px;font-size:12px}
+#speed{min-width:29ch}
 #keys{gap:6px;margin:15px 0 0}
 #keys button{flex:1;touch-action:none;padding:10px 3px;user-select:none}
 #keys small{display:block;color:var(--dim);margin-top:6px}
@@ -116,7 +123,17 @@ main{padding:0 12px 16px}header{height:59px;gap:8px}.brand{font-size:14px;gap:5p
 #about{font-size:0}#about:after{content:'Info';font-size:12px}.heading{gap:12px;flex-wrap:wrap;margin:16px 0}.eyebrow{font-size:9px}h1{font-size:46px}.piece{padding-left:12px}.piece h2{font-size:17px}.piece p{font-size:10px}.material{margin:0;display:flex;gap:10px;align-items:center;width:100%}.material label{margin:0}.material select{flex:1;font-size:12px}
 nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padding:4px}#scene{min-height:285px}#headline{left:13px;top:10px}#headline strong{font-size:17px}#hint{font-size:11px;max-width:300px}
 .rail{padding:8px;gap:7px}.rail button,.rail select{font-size:11px;padding:3px 6px}aside{padding:12px;gap:8px 14px}.tag,.tiny,#beat{font-size:9px;letter-spacing:0}.led{margin-right:4px}.readings,.traceLabel{font-size:10px;gap:4px;flex-wrap:wrap}.readings b,.traceLabel b{font-size:11px}#detail,#trace{height:65px}#fingers i{width:8%}.jump button{font-size:10px}.jump{gap:4px}
-#transport,#live{padding:11px}.controls{gap:6px}#clock{font-size:12px}#cue{max-width:calc(100% - 157px);margin-left:auto}#play{width:38px;height:38px}.controls button,.controls select{font-size:11px;padding:5px}.inspect{margin:0}.inspect button{min-width:26px}#seat{margin-left:auto;max-width:32%}#note{display:none}footer{align-items:start;flex-direction:column}.tiny{flex-wrap:wrap}#keys{flex-wrap:wrap}#keys button{min-width:14%}
+#transport,#live{padding:11px}.controls{gap:6px}#clock{font-size:12px}#cue{max-width:calc(100% - 157px);margin-left:auto}#play{width:38px;height:38px}.controls button,.controls select{font-size:11px;padding:5px}.inspect{margin:0}.inspect button{min-width:26px}#seat{margin-left:auto;max-width:32%}#note{display:none}footer{align-items:start;flex-direction:column}.tiny{flex-wrap:wrap}
+.liveLine{display:grid;grid-template-columns:1fr 1fr;font-size:12px;gap:3px 12px}
+.liveLine label{display:flex;gap:6px;align-items:center}
+.liveLine input{min-width:0;width:0;flex:1}
+.regulator{grid-column:1/-1}
+#speed{min-width:0;grid-area:1/2;text-align:right;font-size:10px}
+#keys{display:grid;grid-template-columns:repeat(14,minmax(0,1fr));gap:5px;margin-top:8px}
+#keys button{grid-column:span 2;padding:6px 0;font-size:12px;min-height:44px}
+#keys button:nth-child(8){grid-column:2/span 2}
+#keys small{margin-top:2px}
+@media(pointer:coarse){#keys small{display:none}}
 }
 @media(max-width:385px){.heading{gap:8px}.piece{padding-left:8px}.piece h2{font-size:15px}#beat{display:none}.tiny{font-size:8px}.rail label{font-size:10px}}
 @media(max-width:880px){

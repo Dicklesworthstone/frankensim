@@ -362,6 +362,15 @@ use the low E player. A successful block exposes 128 microphone samples
 snapshot of 6 reed, 96 duct, 128 player and 41 airway values. The caller
 must copy before the next call. Failure returns zero.
 
+`Player::set_bridle` accepts the unloaded slit in metres. Its Wasm
+counterpart `duduk_bridle` accepts µm after `duduk_open`, returning one
+on success or zero without changing the setting on refusal. The trial
+spans 270–330 µm. The bridle shifts the reed spring's rest position
+independently of the player's muscle targets. G3 compares two openings
+under the same breath and lip commands. G5 checks rejection and replay.
+The scale is an assumed adjustment range, with no calibration to the
+position of a real bridle.
+
 The [performance notes](../../data/instruments/phrases/duduk.md) distinguish
 the published A geometry, authored low E and 14K material experiment.
 The reduced player assumes two degrees of freedom per digit, fixed palms

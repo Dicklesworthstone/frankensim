@@ -60,6 +60,23 @@ is a radial compliance. Shell radiation, bending, yield and manufacture
 are outside this experiment. Grain, binding and the shape of the bridle
 are visual interpretations.
 
+## Try the same breath on two openings
+
+The [bridle](https://www.duduk.com/duduk-faq/) regulates the opening of
+the double reed. In **Play it**, select **Reed** and hold A3 (keyboard F).
+Move the bridle to 270 µm, then 330 µm. Press Reset and repeat on G4
+(keyboard C). Leave Air and Lip alone. Which note speaks more easily
+with the narrower opening? Watch the gap trace as the blades meet.
+
+The slider sets the distance between the unloaded blades. In the model
+this changes the spring's rest position. Breath pressure and lip muscle
+commands stay the same, while contact forces, airflow and the sound can
+all change. The range is a trial of ±10% around 300 µm. The study gives
+the nominal gap. We have no calibration from the position of the loop
+along this cane to its tip opening. For a hand adjustment we assume
+at least 150 ms to cross the full range. The three performances use
+the nominal setting throughout.
+
 ## What the hands and mouth solve
 
 Every 2 ms the score specifies movement goals. At 4 kHz the player

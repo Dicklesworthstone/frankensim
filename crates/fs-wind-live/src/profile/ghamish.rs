@@ -23,6 +23,14 @@ pub extern "C" fn duduk_open()->usize{
 
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
+pub extern "C" fn duduk_bridle(free_gap_um: f64) -> u32 {
+    LIVE.with_borrow_mut(|live| {
+        u32::from(live.as_mut().is_some_and(|v| v.person.set_bridle(free_gap_um / 1e6).is_ok()))
+    })
+}
+
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
 pub extern "C" fn duduk_play(mask:u32,pa:f64,gap_um:f64,support:f64,tongue:f64,shade:f64)->*const f32{
     LIVE.with_borrow_mut(|l|{
         let Live{person,packet}=l.as_mut()?;

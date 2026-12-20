@@ -96,7 +96,17 @@
 <div class="tiny"><span id="sample">48,000 samples / s</span><span id="note">Solo part · 31 phrases</span><button class="text" id="return">Jump to the return · 5:26 →</button></div>
 </section>
 <section id="live" hidden>
-<div class="liveLine"><b>Hold a key to blow</b><label>Air <input id="air" type="range" min=".39" max=".69" value=".50" step=".005"></label><label>Lip <input id="lip" type="range" min="-.07" max=".18" step=".01" value="0"></label><span id="speed">48 kHz · axial microphone</span></div>
+<div class="liveLine">
+  <b>Hold a key to blow</b>
+  <label>Air <input id="air" type="range" min=".39" max=".69" value=".50" step=".005"></label>
+  <label>Lip <input id="lip" type="range" min="-.07" max=".18" step=".01" value="0"></label>
+  <div class="regulator"><label for="bridle">Bridle</label>
+    <input id="bridle" type="range" min="270" max="330" value="300" step="1">
+    <output id="freeGap" for="bridle">300 µm</output>
+    <button id="neutral" aria-label="Reset bridle to 300 micrometres">Reset</button>
+  </div>
+  <span id="speed">48 kHz · axial microphone</span>
+</div>
 <div id="keys"></div>
 </section>
 <footer><span id="caption">Loading the performance…</span><a href="https://www.youtube.com/watch?v=2BOvIMEXAYE" target="_blank" rel="noopener">Reference recording ↗</a></footer>
@@ -107,6 +117,7 @@
 <h3>A reading of the solo</h3><p>These 31 phrases follow Arsen Petrosyan’s solo in Hans Zimmer’s <em>Only I Will Remain</em>, performed at Royan. I read the low line under the orchestra at 4:08–5:23 as a circular breath rocking between A and B♭. The accompaniment masks several notes here. The breath refills, lip motion and finger timing are playing choices. Every sound comes from the simulation.</p>
 <h3>Two bodies and a metal experiment</h3><p>The low E design changes the length and drillings to reach the score. Compare the original A dimensions under the same gestures. The first two openings use one vent pattern for two high notes, changing lip support. Gold exchanges both the vibrating cane and the body for a 14K alloy. Listen for the loss of sustained vibration as the reed stiffens.</p>
 <p>The model uses the <a href="https://acta-acustica.edpsciences.org/articles/aacus/pdf/2024/01/aacus240044.pdf">Maugeais and Dalmont study</a>, including the authors’ fitted reed resonance and damping. The plain cylinder includes the reed region. The model approximates the two blades by one relative coordinate and the wall by radial compliance. Reed contour, bridle, binding and finish are illustrative. The player’s anatomy and the instrument in the video have not been measured.</p>
+<h3>Try the bridle</h3><p>In Play it, hold A3 (F on your keyboard) and narrow the reed. Try again on G4 (C). The bridle sets the opening of the resting blades. Watch how far they actually move against your lips and breath in the reed view. Reset returns to the study’s 300 µm gap. The range is an experiment on the low E model.</p>
 <h3>Listening in the room</h3><p>Each stereo seat receives the delayed sum from ten holes and the open end in a simulated timber room. Play it runs the wind solver in your browser with a single direct microphone. <a href="./method.md">Read the method and limits</a>.</p>
 </dialog>
 </main>

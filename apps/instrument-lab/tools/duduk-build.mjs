@@ -1,7 +1,7 @@
 // Build only the duduk, using a fresh output directory and three complete
 // solver exports. A change of recording or probe pages changes the manifest.
 import { build } from "vite"
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs"
+import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { createHash } from "node:crypto"
 import { dirname, resolve, join } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -25,6 +25,8 @@ await build({root,configFile:false,base:"./",publicDir:false,
   define:{"import.meta.env.DUDUK_SETS":JSON.stringify(bundles),"import.meta.env.DUDUK_WASM":JSON.stringify(hash(wasm))},
   build:{outDir:resolve(out),target:"es2022",emptyOutDir:false,rollupOptions:{input:join(root,"duduk.html")}}})
 copy(join(out,"duduk.html"),join(out,"index.html"))
+if(resolve(out).endsWith("/duduk"))writeFileSync(join(out,"../_headers"),
+  "/duduk/*\n  Cross-Origin-Opener-Policy: same-origin\n  Cross-Origin-Embedder-Policy: require-corp\n",{flag:"wx"})
 copy(wasm,join(out,"wind.wasm"))
 for(const [i,id] of ["low","a","gold"].entries()){
   const dest=join(out,id)

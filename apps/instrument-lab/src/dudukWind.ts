@@ -6,17 +6,21 @@ import {jointsWidth} from './dudukProbes'
 type Solver = {
   memory:WebAssembly.Memory
   duduk_open():number
+  duduk_bridle(freeGap:number):number
   duduk_play(mask:number,pressure:number,opening:number,support:number,tongue:number,shade:number):number
 }
-export type Gesture={key:number,mask:number,pressure:number,lip:number,gap:number,shade:number}
+export type Gesture={key:number,mask:number,pressure:number,lip:number,gap:number,shade:number,bridle:number}
 const samples=128,blocks=6,count=samples*blocks,width=102+jointsWidth+41
 const worker=self as unknown as {postMessage(data:unknown,transfer?:Transferable[]):void}
 const channel=new MessageChannel()
+let speaker:MessagePort,generation=0
+let filled:Int32Array|undefined,back=0
+const slots:Float32Array[]=[]
 let voice:Solver|undefined,credit=0,working=false
 let now:Gesture|undefined,hold=0,attack=0,release=0,lastAir=0
 const requests:Gesture[]=[]
 function wake(){
-  if(working||!voice||!credit||(!requests.length&&!hold&&now?.key===-1))return
+  if(working||!voice||!credit||(!requests.length&&!hold&&(!now||now.key===-1)))return
   working=true
   channel.port2.postMessage(null)
 }
@@ -26,8 +30,10 @@ function failed(err:unknown){
 }
 // Give the fingers time to settle before the first breath. Send a real
 // resting pose even when the audio graph is still suspended.
-function prepare(s:Solver){
-  if(s.duduk_open()!==samples)throw Error('Cannot open the reed model')
+function prepare(s:Solver,bridle:number){
+  generation++
+  speaker.postMessage({reset:true})
+  if(s.duduk_open()!==samples||!s.duduk_bridle(bridle))throw Error('Cannot open the reed model')
   let ptr=0
   for(let i=0;i<42;i++){
     ptr=s.duduk_play(0,0,300,0,0,1)
@@ -35,28 +41,36 @@ function prepare(s:Solver){
   }
   const pose=new Float32Array(s.memory.buffer,ptr+12*samples,width).slice()
   requests.length=0;hold=0;attack=0;release=0;lastAir=0;now=undefined;credit=7
-  worker.postMessage({ready:true,pose},[pose.buffer])
+  speaker.postMessage({ready:true,pose,bridle,generation},[pose.buffer])
 }
 channel.port1.onmessage=()=>{
   working=false
   if(!voice)return
   try{
+    if(filled&&Atomics.load(filled,0)===slots.length){
+      // Only the worker waits. Return to its task queue for any input
+      // even when the audio context is suspended.
+      Atomics.wait(filled,0,slots.length,20)
+      wake();return
+    }
     // Preserve a light tap and leave time for the tongue to intervene
     // between repeated notes. A held fingering can change legato.
     const waiting=requests[0]?.key
     if(waiting!==undefined&&(!hold||now?.key===waiting||now?.key===-1&&hold<=16||
         now?.key!==-1&&waiting>=0&&hold>3&&hold<=10)){
       const next=requests.shift()!
+      if(!voice.duduk_bridle(next.bridle))throw Error('Bridle outside the trial range')
       if(next.key!==now?.key){
         attack=next.key>=0&&(!now||now.key===-1)?63:0
         release=next.key<0?32:0
         hold=next.key<0?20:attack?14:3
-      }
+      }else if(next.key<0&&next.bridle!==now.bridle)hold=Math.max(hold,12)
       now=next
     }
     if(!now)return
     const {mask,pressure,gap,lip,shade}=now
-    const t=performance.now(),out=new Float32Array(count*3+width)
+    const slot=slots[back]
+    const t=performance.now(),out=slot?slot.subarray(3):new Float32Array(count*3+width)
     for(let j=0;j<blocks;j++){
       // A short initial push against the closed tongue, followed by
       // a 104 ms relaxation. The column and blades have to start on
@@ -75,22 +89,38 @@ channel.port1.onmessage=()=>{
       if(j+1===blocks)out.set(v.subarray(3*samples),3*count)
     }
     if(hold)hold--
-    credit--
-    worker.postMessage({out,elapsed:performance.now()-t,tail:now.key===-1&&!hold},[out.buffer])
+    const elapsed=performance.now()-t,tail=now.key===-1&&!hold
+    if(filled&&slot){
+      slot[0]=generation;slot[1]=elapsed;slot[2]=Number(tail)
+      back=(back+1)%slots.length
+      Atomics.add(filled,0,1)
+    }else{
+      credit--
+      speaker.postMessage({out,elapsed,tail,generation},[out.buffer])
+    }
     wake()
   }catch(err){failed(err)}
 }
 self.onmessage=async e=>{
   try{
     if(e.data.module){
+      speaker=e.data.speaker
+      const {ring,stride}=e.data
+      if(ring){
+        filled=new Int32Array(ring,0,1)
+        for(let offset=4;offset<ring.byteLength;offset+=4*stride)
+          slots.push(new Float32Array(ring,offset,stride))
+      }
+      speaker.onmessage=({data})=>{
+        if(data===generation){credit++;wake()}
+      }
       const {instance}=await WebAssembly.instantiate(e.data.module as ArrayBuffer)
       voice=instance.exports as unknown as Solver
-      prepare(voice)
+      prepare(voice,e.data.bridle)
       return
     }
-    if(e.data.credit)credit++
     if(e.data.reset&&voice){
-      prepare(voice)
+      prepare(voice,e.data.bridle)
       return
     }
     if(e.data.shape){

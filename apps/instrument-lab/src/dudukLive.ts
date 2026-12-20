@@ -1,33 +1,35 @@
 import {el,get,label,rate,jointsWidth,type Take} from './dudukProbes'
 import type {Probe} from './dudukStage'
 import type {Gesture} from './dudukWind'
+import outputURL from './dudukAudio.worklet.js?worker&url'
 
 export type Instant={probe:Probe,inlet:Float32Array,gaps:Float32Array}
 export function performer(take:Take,report:(message:string)=>void){
-  const context=new AudioContext({latencyHint:'interactive'})
+  const context=new AudioContext({latencyHint:'interactive',sampleRate:rate})
   const worker=new Worker(new URL('./dudukWind.ts',import.meta.url),{type:'module'})
   const keys='asdfghjklzxcv'
   const notes=Object.keys(take.chart).map(Number)
   const list=el('keys')
   const held=new Map<string,number>()
-  const shape:Gesture={key:-1,mask:0,pressure:0,lip:0,gap:230,shade:1}
-  const queue:{at:number,out:Float32Array,n:number}[]=[]
-  const playing=new Set<AudioBufferSourceNode>()
+  const shape:Gesture={key:-1,mask:0,pressure:0,lip:0,gap:300,shade:1,bridle:300}
+  const frames=768
+  let output:AudioWorkletNode|undefined
   let current:Instant|undefined,ready=false,resetting=false,done=false,failed=false
-  let queued=0,average=0,late=0,lastDisplay=0
-  let tail=true
+  let average=0,lastDisplay=0
   const speed=el('speed')
   const air=el<HTMLInputElement>('air'),lip=el<HTMLInputElement>('lip')
-  function clear(){
-    for(const source of playing){source.onended=null;source.stop();source.disconnect()}
-    playing.clear();queue.length=0;queued=0;tail=true;current=undefined
+  const bridle=el<HTMLInputElement>('bridle')
+  function disconnect(){
+    output?.disconnect();output?.port.close()
+    worker.terminate();context.onstatechange=null
+    if(context.state!=='closed')void context.close()
   }
   function highlight(key:number){
     Array.from(list.children).forEach((b,i)=>b.setAttribute('aria-pressed',String(i===key)))
   }
   function fail(error:unknown){
     if(done||failed)return
-    failed=true;clear();highlight(-1);worker.terminate()
+    failed=true;disconnect();highlight(-1)
     for(const b of list.querySelectorAll('button'))b.disabled=true
     speed.textContent='Sound unavailable'
     report(String(error)+' · Select Play it to retry')
@@ -36,7 +38,9 @@ export function performer(take:Take,report:(message:string)=>void){
     if(done||failed)return
     const key=Array.from(held.values()).at(-1)??-1
     highlight(key)
-    if(!ready||resetting||context.state!=='running'||key===shape.key&&!force)return
+    if(!ready||resetting||context.state!=='running')return
+    if(key===shape.key&&!force&&shape.bridle===bridle.valueAsNumber)return
+    shape.bridle=bridle.valueAsNumber
     shape.key=key
     if(key<0)shape.pressure=0
     else{
@@ -62,15 +66,16 @@ export function performer(take:Take,report:(message:string)=>void){
   function stop(){
     held.clear();highlight(-1)
     if(done||failed||resetting||!ready)return
-    clear();shape.key=-1;resetting=true
-    worker.postMessage({reset:true})
+    current=undefined;resetting=true
+    Object.assign(shape,{key:-1,mask:0,pressure:0,lip:0,gap:300,shade:1})
+    worker.postMessage({reset:true,bridle:bridle.valueAsNumber})
   }
-  worker.onmessage=e=>{
+  function heard(e:MessageEvent){
     if(done||failed)return
-    if(e.data.error){fail(e.data.error);return}
     if(e.data.ready){
       const pose:Float32Array=e.data.pose
-      current={inlet:new Float32Array(2048),gaps:new Float32Array(768).fill(pose[0]!),
+      shape.bridle=e.data.bridle
+      current={inlet:new Float32Array(2048),gaps:new Float32Array(frames).fill(pose[0]!),
         probe:{tip:pose.subarray(0,6),row:pose.subarray(6,102),player:pose.subarray(102,102+jointsWidth),oral:pose.subarray(102+jointsWidth)}}
       ready=true;resetting=false
       speed.textContent='Ready · direct microphone'
@@ -78,45 +83,52 @@ export function performer(take:Take,report:(message:string)=>void){
     }
     if(resetting)return
     try{
-      const data:Float32Array=e.data.out
-      const n=(data.length-102-jointsWidth-41)/3
-      if(n!==768)throw Error('Incompatible wind packet')
-      const buf=context.createBuffer(1,n,rate)
-      buf.getChannelData(0).set(data.subarray(0,n))
-      const source=context.createBufferSource()
-      source.buffer=buf;source.connect(context.destination)
+      const out:Float32Array=e.data.out
+      const n=(out.length-102-jointsWidth-41)/3
+      if(n!==frames)throw Error('Incompatible wind packet')
+      const inlet=current!.inlet
+      inlet.copyWithin(0,n)
+      inlet.set(out.subarray(n,2*n),inlet.length-n)
+      const player=3*n+102
+      current={inlet,gaps:out.subarray(2*n,3*n),
+        probe:{tip:out.subarray(3*n,3*n+6),row:out.subarray(3*n+6,player),
+          player:out.subarray(player,player+jointsWidth),oral:out.subarray(player+jointsWidth)}}
       const now=context.currentTime
-      if(queued<now+.001){
-        if(!tail)late++
-        queued=now+(late?.086:.052)
-      }
-      tail=e.data.tail
-      playing.add(source)
-      source.onended=()=>{
-        if(!playing.delete(source))return
-        source.disconnect()
-        if(!done&&!failed&&!resetting)worker.postMessage({credit:1})
-      }
-      source.start(queued)
-      queued+=buf.duration
-      queue.push({at:queued,out:data,n})
       average=average?.94*average+.06*e.data.elapsed:e.data.elapsed
-      if(now-lastDisplay>.145){
+      if(now-lastDisplay>.145||e.data.tail){
         lastDisplay=now
-        speed.textContent=(1000*buf.duration/average).toFixed(2)+'× real time'+(late?' · '+late+' gaps':' · direct mic')
+        const gaps=e.data.gaps
+        speed.textContent=(1000*n/rate/average).toFixed(2)+'× real time'+(gaps?' · '+gaps+(gaps===1?' gap':' gaps'):' · direct mic')
       }
     }catch(err){fail(err)}
   }
+  worker.onmessage=e=>fail(e.data.error)
   worker.onerror=e=>fail(e.message)
   context.onstatechange=()=>{
     if(context.state==='running')gesture()
-    else if(playing.size||shape.key>=0)stop()
+    else stop()
   }
   speed.textContent='Opening wind solver…'
   void context.resume().catch(fail)
-  void get('./wind.wasm',import.meta.env.DUDUK_WASM).then(module=>{
-    if(!done&&!failed)worker.postMessage({module},[module])
-  }).catch(fail)
+  async function connect(){
+    if(!context.audioWorklet||context.sampleRate!==rate)throw Error('Live playing needs 48 kHz Web Audio on HTTPS or localhost')
+    const [module]=await Promise.all([get('./wind.wasm',import.meta.env.DUDUK_WASM),context.audioWorklet.addModule(outputURL)])
+    if(done||failed)return
+    // Some browsers deliver even worker-to-worklet port messages via
+    // the page event loop. Keep three more blocks behind the four
+    // at the speaker, with the same total latency on either transport.
+    const stride=3+3*frames+102+jointsWidth+41
+    const ring=window.crossOriginIsolated&&typeof SharedArrayBuffer==='function'
+      ?new SharedArrayBuffer(4*(1+3*stride)):undefined
+    output=new AudioWorkletNode(context,'duduk-output',{numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],processorOptions:{frames,ring,stride}})
+    const {port1,port2}=new MessageChannel()
+    output.port.onmessage=heard
+    output.onprocessorerror=()=>fail('Audio output stopped')
+    output.port.postMessage(port1,[port1])
+    output.connect(context.destination)
+    worker.postMessage({module,speaker:port2,ring,stride,bridle:bridle.valueAsNumber},[module,port2])
+  }
+  void connect().catch(fail)
   list.replaceChildren()
   notes.forEach((note,i)=>{
     const button=document.createElement('button'),shortcut=document.createElement('small')
@@ -157,29 +169,27 @@ export function performer(take:Take,report:(message:string)=>void){
   window.addEventListener('blur',stop)
   document.addEventListener('visibilitychange',visible)
   air.oninput=lip.oninput=()=>{if(held.size)gesture(true)}
+  function adjust(){
+    const value=bridle.value+' µm'
+    el('freeGap').textContent=value
+    bridle.setAttribute('aria-valuetext',value+' unloaded opening')
+    gesture()
+  }
+  bridle.oninput=adjust
+  el('neutral').onclick=()=>{bridle.value='300';adjust()}
+  adjust()
   return {
     stop,
     get failed(){return failed},
-    read(){
-      while(queue.length&&queue[0]!.at<=context.currentTime){
-        const {out,n}=queue.shift()!
-        const inlet=new Float32Array(2048)
-        if(current)inlet.set(current.inlet.subarray(n))
-        inlet.set(out.subarray(n,2*n),2048-n)
-        const player=3*n+102
-        current={inlet,gaps:out.subarray(2*n,3*n),
-          probe:{tip:out.subarray(3*n,3*n+6),row:out.subarray(3*n+6,player),
-            player:out.subarray(player,player+jointsWidth),oral:out.subarray(player+jointsWidth)}}
-      }
-      return current
-    },
+    read:()=>current,
     close(){
-      done=true;clear();worker.terminate();context.onstatechange=null;void context.close()
+      done=true;disconnect()
       window.removeEventListener('keydown',onKey)
       window.removeEventListener('keyup',onKey)
       window.removeEventListener('blur',stop)
       document.removeEventListener('visibilitychange',visible)
-      air.oninput=lip.oninput=null
+      air.oninput=lip.oninput=bridle.oninput=null
+      el('neutral').onclick=null
       list.replaceChildren()
     }
   }
