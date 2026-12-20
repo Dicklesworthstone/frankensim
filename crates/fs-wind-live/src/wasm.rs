@@ -7,7 +7,9 @@
 use super::instance;
 
 /// Opt into the articulated Boehm player after init. Subsequent calls set
-/// effort without resetting the hand. Returns 12 rows of 12 probes.
+/// effort without resetting the hand. Returns 12 rows of 12 motion
+/// probes, 12 rows of 10 tissue and rim observations, then dynamic
+/// lip reaction (N), thickness change in compression and spread (m).
 #[unsafe(no_mangle)]
 pub extern "C" fn wind_player(effort: f64) -> *const f32 {
     instance::wind_player(effort)

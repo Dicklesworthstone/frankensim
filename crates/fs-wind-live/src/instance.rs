@@ -5,6 +5,7 @@ use super::*;
 use std::cell::RefCell;
 
 mod grip;
+mod pad;
 
 const FRAMES: usize = BLOCK;
 const STRIDE: usize = 8;

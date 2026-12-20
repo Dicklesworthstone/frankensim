@@ -1,9 +1,12 @@
 //! Reduced hand and lower lip for the 24-port B-flat clarinet. SI units.
 //! See data/instruments/descriptions/clarinet/performer.md for assumptions.
-use super::{Drive, HOLES, Refusal, SAMPLE_RATE, Sample, Voice};
+use super::{
+    Drive, HOLES, Refusal, SAMPLE_RATE, Sample, Voice,
+    pad::{Contact, Mesh, Pad},
+};
 
 const DIV: usize = 8;
-const DT: f64 = DIV as f64 / SAMPLE_RATE as f64;
+pub(super) const DT: f64 = DIV as f64 / SAMPLE_RATE as f64;
 const STROKE: f64 = 0.0022; // touch-piece travel, before the lever ratio
 // Thumb / index / middle / ring, then two little fingers and three rolls.
 // One-based port numbers throughout. The right thumb bears on a fixed rest.
@@ -28,33 +31,14 @@ impl Motion {
     }
 }
 
-#[derive(Clone, Copy, Default)]
 struct Digit {
+    pad: Pad,
     tip: Motion,
     command: f64,
+    held: f64,
     key: usize,
     old: usize,
     slide: f64,
-}
-
-// Skin and finite-depth pulp in series. d = F/Ks + h F/(F + Kf h).
-// Positive root in cancellation-safe form. Both layers unload on separation.
-fn tissue(d: f64) -> (f64, f64) {
-    if d <= 0. {
-        return (0., 0.);
-    }
-    const H: f64 = 0.0028;
-    const KS: f64 = 3400.;
-    const F0: f64 = 165. * H;
-    let b = KS * (H - d) + F0;
-    let c = d * KS * F0;
-    let disc = (b * b + 4. * c).sqrt();
-    let f = if b >= 0. {
-        2. * c / (b + disc)
-    } else {
-        (disc - b) * 0.5
-    };
-    (f, f / KS)
 }
 
 impl Digit {
@@ -65,8 +49,10 @@ impl Digit {
         seat: Motion,
         web: f64,
         effort: f64,
+        extension: f64,
+        mesh: &Mesh,
         out: &mut [f32],
-    ) -> f64 {
+    ) -> Result<Contact, Refusal> {
         let thumb = i == 0 || i == 9;
         // A digit must lift clear before traversing the adjacent spatulas.
         // Don't retarget in mid-flight, even on an interrupted trill.
@@ -77,7 +63,24 @@ impl Digit {
         }
         self.slide = (self.slide + DT / 0.010).min(1.);
         let down = request == self.key && self.slide == 1.;
-        let hover = if i < 7 { -0.0058 } else { -0.0014 };
+        // A phasic flexor burst lands a free finger, then gives way to
+        // tonic support. A held note does not trigger a second landing.
+        self.held = if down {
+            (self.held + DT).min(0.060)
+        } else {
+            0.
+        };
+        let effort = if i > 0 && i < 7 {
+            let u = ((self.held - 0.011) / 0.049).clamp(0., 1.);
+            effort * (1.22 - 0.37 * u * u * (3. - 2. * u))
+        } else {
+            effort
+        };
+        let hover = match i {
+            0 => -0.0058,
+            1..=6 => -0.0058 - extension,
+            _ => -0.0014,
+        };
         let stop = if i < 7 { 0. } else { STROKE };
         let target = if down {
             stop * (effort / 0.4).min(1.) - 0.0005 + effort * 0.0046
@@ -113,9 +116,8 @@ impl Digit {
         let flex = (0.35 + k * strain).clamp(0., 38.);
         let ext = (0.35 - k * strain).clamp(0., 32.);
         let torque = (flex - ext) * arm - 0.084 * angle;
-        let d = (self.tip.x - seat.x).max(0.);
-        let (elastic, skin) = tissue(d);
-        let contact = (elastic + (self.tip.v - seat.v) * 480. * d).max(0.);
+        let pad = self.pad.press(mesh, self.tip.x - seat.x, i < 7)?;
+        let contact = pad.force;
         let force = torque / jac + web - 1.68 * (mass * 1050_f64).sqrt() * self.tip.v - contact;
         out.copy_from_slice(&[
             self.tip.x as f32,
@@ -124,46 +126,64 @@ impl Digit {
             (angle * q[0]) as f32,
             (angle * q[1]) as f32,
             (angle * q[2]) as f32,
-            skin as f32,
-            (d - skin) as f32,
+            pad.skin as f32,
+            pad.fat as f32,
             self.key as f32,
             self.old as f32,
             self.slide as f32,
             ext as f32,
         ]);
-        self.tip.advance(force, mass, -0.0075, stop + 0.0036);
-        contact
+        let limit = if (1..=6).contains(&i) {
+            -0.012
+        } else {
+            -0.0075
+        };
+        self.tip.advance(force, mass, limit, stop + 0.0036);
+        Ok(pad)
     }
 }
 
 pub(super) struct Player {
+    mesh: Mesh,
     fingers: [Digit; 12],
     keys: [Motion; HOLES],
     delta: [f64; HOLES],
     phase: usize,
+    command_mask: u32,
+    elapsed: f64,
+    interval: f64,
     jaw: Motion,
+    lip: Pad,
     mean_load: f64,
     load: f64,
     pub(super) effort: f64,
-    pub(super) report: [f32; 144],
+    pub(super) report: [f32; 267],
 }
 
 impl Player {
     pub(super) fn new(voice: &Voice) -> Self {
+        let mesh = Mesh::new();
         Self {
             fingers: std::array::from_fn(|i| {
                 let x = if i < 7 { -0.0058 } else { -0.0014 };
                 Digit {
+                    pad: Pad::new(&mesh),
                     tip: Motion { x, v: 0. },
                     command: x,
+                    held: 0.,
                     key: HOME[i],
                     old: HOME[i],
                     slide: 1.,
                 }
             }),
+            lip: Pad::new(&mesh),
+            mesh,
             keys: [Motion::default(); HOLES],
             delta: [0.; HOLES],
             phase: 0,
+            command_mask: voice.pads,
+            elapsed: 1.,
+            interval: 1.,
             jaw: Motion {
                 x: voice.opening,
                 v: 0.,
@@ -171,11 +191,21 @@ impl Player {
             mean_load: 0.,
             load: 0.,
             effort: 0.75,
-            report: [0.; 144],
+            report: [0.; 267],
         }
     }
 
-    fn hand(&mut self, voice: &Voice) {
+    fn hand(&mut self, voice: &Voice) -> Result<(), Refusal> {
+        // Rapid alternation recruits more extension in the free fingers.
+        // Use only prior changes of fingering. Relax back to the low hover
+        // when a note is sustained. The thumb stays by the register key.
+        self.elapsed = (self.elapsed + DT).min(1.);
+        if self.command_mask != voice.pads {
+            self.interval = self.elapsed;
+            self.elapsed = 0.;
+            self.command_mask = voice.pads;
+        }
+        let extension = 0.0058 * (1. - self.interval.max(self.elapsed) / 0.4).max(0.);
         let open = |n: usize| voice.pads & (1u32 << (n - 1)) != 0;
         let mut wanted = HOME;
         for key in &mut wanted[..7] {
@@ -231,19 +261,25 @@ impl Player {
             } else {
                 self.keys[digit.key - 1]
             };
-            let force = digit.step(
+            let pad = digit.step(
                 i,
                 wanted[i],
                 seat,
                 web[i],
                 self.effort,
+                extension,
+                &self.mesh,
                 &mut self.report[i * 12..i * 12 + 12],
-            );
+            )?;
+            let base = 144 + i * 10;
+            self.report[base] = pad.spread as f32;
+            self.report[base + 1] = pad.gap as f32;
+            self.report[base + 2..base + 10].copy_from_slice(&pad.sectors.map(|x| x as f32));
             let j = digit.key - 1;
             if i < 7 {
-                lift[j] = (-digit.tip.x / voice.geometry.holes[j].rise).clamp(0., 1.);
+                lift[j] = (pad.gap / voice.geometry.holes[j].rise).clamp(0., 1.);
             } else {
-                load[j] = force;
+                load[j] = pad.force;
             }
         }
         for id in LEVERS {
@@ -263,6 +299,7 @@ impl Player {
         for j in 0..HOLES {
             self.delta[j] = (lift[j] - voice.lifts[j]) / DIV as f64;
         }
+        Ok(())
     }
 
     pub(super) fn step(
@@ -272,7 +309,10 @@ impl Player {
         rest: f64,
     ) -> Result<Sample, Refusal> {
         if self.phase == 0 {
-            self.hand(voice);
+            if let Err(e) = self.hand(voice) {
+                voice.failed = true;
+                return Err(e);
+            }
             let goal = line.map_or(rest, |(d, t)| d.at(t, 1).1);
             // Jaw compliance in equivalent tip-gap coordinates. Tonic
             // support carries the mean reed preload. Only the fluctuation
@@ -284,8 +324,14 @@ impl Player {
             }
             self.mean_load += (load - self.mean_load) * DT / 0.012;
             self.load = 0.;
-            let force =
-                950. * (goal - self.jaw.x) - 3.6 * self.jaw.v + 0.035 * (load - self.mean_load);
+            let lip = self
+                .lip
+                .support(&self.mesh, 0.035 * (load - self.mean_load))
+                .inspect_err(|_| voice.failed = true)?;
+            self.report[264] = lip.force as f32;
+            self.report[265] = (lip.skin + lip.fat) as f32;
+            self.report[266] = lip.spread as f32;
+            let force = 950. * (goal - self.jaw.x) - 3.6 * self.jaw.v + lip.force;
             self.jaw
                 .advance(force, 0.0035, voice.reed.minimum_rest(), 0.00065);
         }
