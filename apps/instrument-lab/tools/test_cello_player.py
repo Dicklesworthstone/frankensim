@@ -234,6 +234,18 @@ class Cellist(unittest.TestCase):
             def samples(key, *shape):
                 return np.memmap(folder/key, mode="r", dtype="<f8").reshape(-1, *shape)
             paths = samples("returns.f64", 4, 4)
+            if (folder/"grip-commands.f64").is_file():
+                # G3. Replay through the separate player executable must
+                # give the same loads, including the first frame after
+                # each change of effort. Compare the inputs to the hair,
+                # before ribbon compliance changes the contact reactions.
+                trial = samples("hand.f64", 5)
+                c = samples("controls.f64")
+                frames, modes = int(c[0])+1, int(c[1])
+                start = 46 + 10*modes
+                replay = c[start:start+17*frames].reshape(frames, 17)
+                self.assertTrue(np.isin(trial[:, 0], hand.EFFORT).all())
+                np.testing.assert_array_equal(trial[:, 1:], replay[:, 4::4])
             # Every string seats fully at least once. The strongest
             # direct return loses just the declared finger-side fraction.
             np.testing.assert_allclose(paths[:, :, 1].max(axis=0),

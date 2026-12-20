@@ -795,12 +795,19 @@ def run(args):
     grip_rehearsal = getattr(args, "grip_rehearsal", False)
     if grip_rehearsal and (not performer or args.hand is not None):
         raise ValueError("Grip rehearsal requires a performer and a fresh pressure plan")
+    notes, strokes, duration = score(args.bars, recital=args.recital)
+    pressure = args.hand or args.output / "hand.f64"
+    # A conventional plan stores one effort per frame. An articulated
+    # grip rehearsal also stores four loads for checking the replay.
+    dynamic = grip_rehearsal or (args.hand is not None and
+                                 pressure.stat().st_size == 5 * (duration+1) * 8)
+    if dynamic and not performer:
+        raise ValueError("A saved grip rehearsal requires the articulated performer")
     metal = yellow_gold() if args.gold else None
     wires = strings(metal)
     model = shell.modes(args.basis, wires, args.elements, metal,
                         lined=args.experimental_physics, matched=args.experimental_physics)
     bridge = model[0]
-    notes, strokes, duration = score(args.bars, recital=args.recital)
     tuning=GOLD_OPEN if metal else OPEN
     written=notes
     fingering=None
@@ -820,46 +827,43 @@ def run(args):
             if args.split_ribbon:
                 np.asarray([2], dtype="<f8").tofile(f)
 
-    # Rehearsal has no receiver. Its only output is a pressure choice
-    # per stroke. Replay continuously from rest, including every release.
+    # Rehearsal has no receiver. Replay the chosen effort continuously
+    # from rest, including every release.
     weight = wolf_weight(strings())
     if metal:
         # Same volume as the brass accessory, assuming 8500 kg/m³ brass.
         weight = (*weight[:2], weight[2]*metal.density/8500.)
     draft = args.output / "gestures.f64"
-    pressure = args.hand or args.output / "hand.f64"
     settings = list(map(str, weight))
     if performer:
         radii=np.array([card["diameter_"+tag]/2 for _,tag,card in string_cards()])
         performance=cello_player.play(performer,args.output,notes,strokes,fingering,
                                       wires,radii,transfers(notes,strokes),control,bow,
-                                      fingertip_losses(wires,tuning),tuning=tuning)
+                                      fingertip_losses(wires,tuning),tuning=tuning,
+                                      grip_rehearsal=dynamic)
         settings.extend(["--fingers",args.output/"returns.f64"])
         print("Prepared both hands,",len(strokes),"bows")
     if args.shared_bow:
         settings.extend(["--shared-bow", *map(str, bow_stations(wires)),
                          "--roll", *map(str, bow_roll(wires))])
     write_inputs(draft)
+    commands = args.output / "grip-commands.f64" if grip_rehearsal else None
+    demands = performance.grip_choices(commands) if dynamic else None
     if args.hand is None:
-        rehearsal = ["--rehearse"]
-        if grip_rehearsal:
-            # Rehearse with the pressures that the hand can supply. Muscle
-            # activation and the limit on index torque make this nonlinear.
-            loads = args.output / "grip-loads.f64"
-            trial = control.copy()
-            with loads.open("xb") as stream:
-                for effort in (1.125, .875, 1.25, .75):
-                    trial[:, :, 3] = performance.target * effort
-                    performance.press(performer, args.output, trial, f"trial-{effort}")
-                    np.asarray([effort], dtype="<f8").tofile(stream)
-                    trial[:, :, 3].astype("<f8").tofile(stream)
-            rehearsal = ["--rehearse-recovery", loads]
+        rehearsal = ["--rehearse-grip", commands] if dynamic else ["--rehearse"]
         subprocess.run([args.solver, draft, pressure, *settings, *rehearsal],
                        check=True, timeout=1100)
-    factors=np.frombuffer(pressure.read_bytes(), "<f8")
+    trial = np.frombuffer(pressure.read_bytes(), "<f8").reshape(-1, 5 if dynamic else 1)
+    factors = trial[:, 0]
     apply_hand(control,factors)
     if performer:
-        performance.finish(performer,args.output,control,factors)
+        performance.finish(performer,args.output,control,factors,demands=demands)
+        if dynamic:
+            # These loads are a check only. The independent replay above
+            # supplies every control frame sent to the vibrating strings.
+            different = np.flatnonzero((control[:, :, 3] != trial[:, 1:]).any(axis=1))
+            if different.size:
+                raise ValueError(f"Trial and replay grip disagree at {different[0]} ms")
         del performance
         print("Replayed the grip and packed joint histories")
     path = args.output / "controls.f64"

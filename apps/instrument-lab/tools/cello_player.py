@@ -917,14 +917,17 @@ CANE=np.column_stack(([.0195,.0212,.0223,.0233],[.0049,.0052,.0052,.0042]))
 CANE[:,0]-=.00054
 # Reach from the base of each opposed thumb to the uncompressed pad.
 SUPPORT=np.array([[.076,.030],[.080,.049]])
+EFFORT=np.array([1.,1.125,.875,1.25,.75])
 
 
-def grip_commands(control,angle,distance):
-    """Solve inverse statics of the grip before muscle dynamics."""
-    load=control[:,:,3]
+def bow_weight(angle):
     # Assume a 22 degree lean from vertical. Project weight onto the
     # plane normal, leaving the arm to carry the longitudinal component.
-    weight=MASS*9.80665*np.sin(np.deg2rad(22.))*np.cos(angle)
+    return MASS*9.80665*np.sin(np.deg2rad(22.))*np.cos(angle)
+
+
+def recruitment(load,weight,distance):
+    """Solve inverse statics of the grip before muscle dynamics."""
     moment=(load*distance).sum(axis=1)-weight*BALANCE
     pinch=np.array([.38,.78,.52,.48])
     torque=moment-pinch@LEVERS
@@ -938,8 +941,14 @@ def grip_commands(control,angle,distance):
              + np.minimum(torque,0.)[:,None]*negative/(negative@negative))
     # Lead the activation, as the fingers prepare a bow reversal.
     drive=soften(desired,5)
-    drive=np.vstack((drive[13:],np.repeat(drive[-1:],13,axis=0)))
-    rows=np.zeros((len(load),4,8))
+    return np.vstack((drive[13:],np.repeat(drive[-1:],min(13,len(drive)),axis=0)))
+
+
+def grip_commands(control,angle,distance,*,drive=None):
+    weight=bow_weight(angle)
+    if drive is None:
+        drive=recruitment(control[:,:,3],weight,distance)
+    rows=np.zeros((len(control),4,8))
     # Curled grasp, H through the stick towards the hair. No string
     # action under these four pads. Retain the opposition preload.
     rows[:,:,:2]=GRASP
@@ -948,19 +957,26 @@ def grip_commands(control,angle,distance):
     return weight,rows
 
 
-def press_bow(control,distance,weight,motion):
-    # The load shares describe the player's roll. Recover the normal
-    # force from the actual pad moments, including the weight of the bow.
-    force=control[:,:,3]
+def bearings(force,distance):
+    """Load shares from the player's roll and their resultant lever."""
     net=force.sum(axis=1)
     share=force/np.where(net>0.,net,1.)[:,None]
     arm=np.sum(share*distance,axis=1)
     if np.any((arm<=0.) & (net>0.)):
         raise ValueError("The player has run out of bow")
-    torque=motion[:,:,4]@LEVERS + weight*BALANCE
+    return arm,share
+
+
+def press_bow(control,distance,weight,motion,*,rehearsed=False):
+    force=control[:,:,3]
+    arm,share=bearings(force,distance)
+    # Match the trial's four moments in digit order, independent of
+    # the machine's dot-product reduction. Preserve the stock player.
+    pads=motion[:,:,4]
+    torque=(np.sum(pads*LEVERS,axis=1) if rehearsed else pads@LEVERS) + weight*BALANCE
     actual=np.maximum(0.,torque)/np.where(arm>0.,arm,1.)
     force[:]=actual[:,None]*share
-    return motion[:,:,4].sum(axis=1)+weight-force.sum(axis=1)
+    return pads.sum(axis=1)+weight-force.sum(axis=1)
 
 
 @dataclass
@@ -975,19 +991,43 @@ class Performance:
     target: np.ndarray
     wires: list
 
-    def press(self,solver,folder,control,name):
-        weight,rows=grip_commands(control,self.angle,self.distance)
+    def grip_choices(self,path):
+        # Prepare muscle targets, not five independent finger histories.
+        # The bow solver carries the chosen state through every lift.
+        weight=bow_weight(self.angle)
+        demands=np.empty((len(self.target),len(EFFORT),4))
+        for i,effort in enumerate(EFFORT):
+            demands[:,i]=recruitment(self.target*effort,weight,self.distance)
+        if path is None:
+            return demands
+        arm,share=bearings(self.target,self.distance)
+        with path.open("xb") as stream:
+            for part in (EFFORT,np.column_stack((GRIP,GRASP,LEVERS)),
+                         np.column_stack((weight*BALANCE,arm,share,demands.reshape(len(self.target),-1)))):
+                np.asarray(part,dtype="<f8").tofile(stream)
+        return demands
+
+    def press(self,solver,folder,control,name,*,drive=None):
+        weight,rows=grip_commands(control,self.angle,self.distance,drive=drive)
         grip=simulate(solver,folder,name,GRIP,rows)
-        reaction=press_bow(control,self.distance,weight,grip)
+        reaction=press_bow(control,self.distance,weight,grip,rehearsed=drive is not None)
         if reaction.min()<0.:
             raise ValueError("The thumb cannot pull on the bow")
         return grip,reaction
 
-    def finish(self,solver,folder,control,factors):
+    def finish(self,solver,folder,control,factors,*,demands=None):
         # The rehearsal changes muscle demand. Let the fingers and
         # their soft tissue respond again, including activation lag.
-        control[:,:,3]=self.target*factors[:,None]
-        grip,reaction=self.press(solver,folder,control,"grip")
+        drive=None
+        if demands is None:
+            control[:,:,3]=self.target*factors[:,None]
+        else:
+            select=factors[:,None]==EFFORT
+            if not select.any(axis=1).all():
+                raise ValueError("Unrehearsed bow effort")
+            drive=demands[np.arange(len(control)),select.argmax(axis=1)]
+            control[:,:,3]=self.target
+        grip,reaction=self.press(solver,folder,control,"grip",drive=drive)
         rows=np.zeros((len(grip),2,8))
         rows[:,:,:2]=SUPPORT
         rows[:,:,5:7]=1.
@@ -1047,7 +1087,8 @@ class Performance:
             codes.astype("<i2").tofile(out)
 
 
-def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,finger_losses,*,tuning=None):
+def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,finger_losses,*,tuning=None,
+         grip_rehearsal=False):
     left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning)
     motion=simulate(solver,folder,"stopping",LINKS,left.rows)
     _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,finger_losses)
@@ -1058,5 +1099,6 @@ def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,fin
     frog,angle,lift,distance=right_arm(control,bow,wires,radii)
     performance=Performance(left,motion,roll,frog,angle,lift,distance,control[:,:,3].copy(),
                             [stop.wire for stop in (*stops,*left.damping)])
-    performance.press(solver,folder,control,"trial")
+    if not grip_rehearsal:
+        performance.press(solver,folder,control,"trial")
     return performance
