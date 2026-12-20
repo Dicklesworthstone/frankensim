@@ -54,6 +54,11 @@ pub const MAX_RAYLEIGH_POWER_POLAR_ORDER: usize = 128;
 /// triangle or capping the parent modal slice at `MAX_MODAL_RAYLEIGH_FIELDS`.
 pub const MAX_DIAGONAL_RADIATION_ORDER: usize = 512;
 
+/// Single-field resistance streams directions over three linear vectors
+/// (x, y, area times shape). At most 1.5 MiB, including a board refined
+/// once in both directions. Never use this for the pair-distance triangle.
+pub const MAX_DIAGONAL_RADIATION_CELLS: usize = 65_536;
+
 /// Single-mode baffled Rayleigh radiation resistance at one modal frequency.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct DiagonalRadiationResistance {

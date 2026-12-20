@@ -610,8 +610,8 @@ pub(super) fn diagonal_resistance(
         ));
     }
     let count = positions_m.len();
-    if count == 0 || count > MAX_MODAL_RAYLEIGH_CELLS {
-        return Err(HelmholtzError::WorkCap { panels: count });
+    if count == 0 || count > MAX_DIAGONAL_RADIATION_CELLS {
+        return Err(invalid("Rayleigh diagonal cell count outside 1..=65536"));
     }
     if areas_m2.len() != count || mode_shape.len() != count {
         return Err(invalid(
@@ -698,6 +698,7 @@ pub(super) fn diagonal_resistance(
         let (n_polar, n_az, bound_factor) = diagonal_orders(kd)?;
         let polar_half = n_polar.div_ceil(2);
         let n_dirs = polar_half * n_az;
+        admit_modal_work((count as u128) * (n_dirs as u128))?;
         let (nodes, weights) = super::super::gauss_legendre(n_polar);
         let mut dx = Vec::with_capacity(count);
         let mut dy = Vec::with_capacity(count);

@@ -601,6 +601,31 @@ fn g0_direct_power_single_point_nulls_cancellation_and_refusals() {
 }
 
 #[test]
+fn g3_diagonal_radiation_resistance_streams_a_refined_surface() {
+    // Split both weights into identical subcells. The signed cancellation
+    // and power must survive even across the dense preparation limit.
+    let n = MAX_DIAGONAL_RADIATION_CELLS;
+    let xy = [[0., 0.], [0.075, 0.]];
+    let a = [0.0004, 0.0002];
+    let v = [1., -1.5];
+    let w = TAU * 500.;
+    let pair = diagonal_radiation_resistance(&xy, &a, &v, w, air(), 2).unwrap();
+    let fine = diagonal_radiation_resistance(
+        &xy.repeat(n / 2),
+        &a.map(|x| x / (n / 2) as f64).repeat(n / 2),
+        &v.repeat(n / 2),
+        w,
+        air(),
+        2,
+    )
+    .unwrap();
+    assert!((fine.resistance_per_s / pair.resistance_per_s - 1.).abs() < 1e-12);
+    assert!(diagonal_radiation_resistance(
+        &vec![xy[0]; n + 1], &vec![a[0]; n + 1], &vec![v[0]; n + 1], w, air(), 2
+    ).is_err());
+}
+
+#[test]
 fn g1_diagonal_radiation_resistance_matches_power_consistent_impedance_and_high_kd_sinc() {
     // 1. Low- and mid-kd comparison against PreparedSurface::power_consistent_impedance
     // on both monopole and cancelling quadrupole fields across the kd = 0.5 boundary.
