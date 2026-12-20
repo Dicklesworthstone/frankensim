@@ -896,6 +896,9 @@ def run(args):
     performer=getattr(args,"performer",None)
     if performer and not args.recital:
         raise ValueError("The articulated player requires the recital score")
+    grip_rehearsal = getattr(args, "grip_rehearsal", False)
+    if grip_rehearsal and (not performer or args.hand is not None):
+        raise ValueError("Grip rehearsal requires a performer and a fresh pressure plan")
     metal = yellow_gold() if args.gold else None
     wires = strings(metal)
     model = shell.modes(args.basis, wires, args.elements, metal,
@@ -942,7 +945,20 @@ def run(args):
                          "--roll", *map(str, bow_roll(wires))])
     write_inputs(draft)
     if args.hand is None:
-        subprocess.run([args.solver, draft, pressure, *settings, "--rehearse"],
+        rehearsal = ["--rehearse"]
+        if grip_rehearsal:
+            # Rehearse with the pressures that the hand can supply. Muscle
+            # activation and the limit on index torque make this nonlinear.
+            loads = args.output / "grip-loads.f64"
+            trial = control.copy()
+            with loads.open("xb") as stream:
+                for effort in (1.125, .875, 1.25, .75):
+                    trial[:, :, 3] = performance.target * effort
+                    performance.press(performer, args.output, trial, f"trial-{effort}")
+                    np.asarray([effort], dtype="<f8").tofile(stream)
+                    trial[:, :, 3].astype("<f8").tofile(stream)
+            rehearsal = ["--rehearse-recovery", loads]
+        subprocess.run([args.solver, draft, pressure, *settings, *rehearsal],
                        check=True, timeout=1100)
     factors=np.frombuffer(pressure.read_bytes(), "<f8")
     apply_hand(control,factors)
@@ -975,6 +991,8 @@ if __name__ == "__main__":
                         help="Reuse hand.f64 from the same score instead of rehearsing again")
     parser.add_argument("--performer", type=Path,
                         help="Path to a compiled tools/cello_performer.rs for --recital")
+    parser.add_argument("--grip-rehearsal", action="store_true",
+                        help="Solve each trial grip and favour recovery from repeated slips")
     physics = parser.add_mutually_exclusive_group()
     physics.add_argument("--experimental-physics", action="store_true",
                          help="Test independent ribbon loads, linings and shared fluid inertia")

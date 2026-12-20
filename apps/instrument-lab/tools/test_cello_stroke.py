@@ -70,6 +70,15 @@ class CelloStroke(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "range"):
             apply_hand(control, np.full(4, np.nan))
 
+    def test_grip_rehearsal_requires_fresh_finger_controls(self):
+        """G0. Refuse a missing hand or a fixed replay before building the shell."""
+        from argparse import Namespace
+        from cello_prelude import run
+        for player, stored in [(None, None), ("cello_performer", "hand.f64")]:
+            args = Namespace(performer=player, recital=True, hand=stored, grip_rehearsal=True)
+            with self.assertRaisesRegex(ValueError, "fresh pressure plan"):
+                run(args)
+
     def test_bearing_strings(self):
         """G0. Both contacts survive rounding, with no phantom contact at lift."""
         import numpy as np

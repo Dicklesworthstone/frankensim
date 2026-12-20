@@ -1539,11 +1539,16 @@ struct Grip {
     travel: f64,
     previous: Option<f64>,
     weakest: Option<f64>,
+    samples: usize,
+    deficit: f64,
 }
+
+const MIN_LOCK: f64 = 0.5;
 
 impl Grip {
     fn observe(&mut self, transit: f64, slip: f64) {
         self.phase += 1. / transit;
+        self.samples += 1;
         let (s, c) = (2. * PI * self.phase).sin_cos();
         self.moment[0] += slip.abs() * c;
         self.moment[1] += slip.abs() * s;
@@ -1554,7 +1559,11 @@ impl Grip {
             if let Some(old) = self.previous {
                 let pair = old.max(lock);
                 self.weakest = Some(self.weakest.unwrap_or(pair).min(pair));
+                // Charge the current window once, only if both failed.
+                // Six trips last longer on a low string than a high one.
+                self.deficit += self.samples as f64 * (MIN_LOCK - pair).max(0.);
             }
+            self.samples = 0;
             self.previous = Some(lock);
             self.moment = [0.; 2];
             self.travel = 0.;
@@ -1782,8 +1791,25 @@ fn main() -> io::Result<()> {
             edges,
         })
     } else if let Some(option) = args.next() {
-        assert_eq!(option, "--rehearse");
-        rehearse(&controls, strings.to_vec(), body, shared, &mut out)?;
+        let loads = match option.as_str() {
+            "--rehearse" => None,
+            "--rehearse-recovery" if body.fingers.is_some() => {
+                let path = args
+                    .next()
+                    .ok_or_else(|| io::Error::other("missing grip loads"))?;
+                Some(grip_trials(File::open(path)?, &controls)?)
+            }
+            _ => return Err(io::Error::other("invalid bow rehearsal or missing fingers")),
+        };
+        assert!(args.next().is_none());
+        rehearse(
+            &controls,
+            strings.to_vec(),
+            body,
+            shared,
+            loads.as_deref(),
+            &mut out,
+        )?;
         return out.flush();
     } else {
         None
@@ -1817,6 +1843,41 @@ fn main() -> io::Result<()> {
     out.flush()
 }
 
+const EFFORT: [f64; 5] = [1., 1.125, 0.875, 1.25, 0.75];
+
+// Nonlinear grip: multiplying the muscle request need not multiply the
+// force delivered to the hair. The nominal trial is already in controls.
+fn grip_trials(file: impl Read, controls: &[Gesture]) -> io::Result<Vec<Vec<[f64; 4]>>> {
+    let mut input = io::BufReader::new(file);
+    let mut value = || {
+        let mut bytes = [0; 8];
+        input.read_exact(&mut bytes)?;
+        Ok::<_, io::Error>(f64::from_le_bytes(bytes))
+    };
+    let mut trials = Vec::new();
+    for &factor in &EFFORT[1..] {
+        if value()? != factor {
+            return Err(io::Error::other("wrong grip effort"));
+        }
+        let mut loads = Vec::with_capacity(controls.len());
+        for (_, row) in controls {
+            let mut forces = [0.; 4];
+            for (force, gesture) in forces.iter_mut().zip(row) {
+                *force = value()?;
+                if !force.is_finite() || *force < 0. || (*force > 0. && gesture[3] == 0.) {
+                    return Err(io::Error::other("invalid grip force or lift"));
+                }
+            }
+            loads.push(forces);
+        }
+        trials.push(loads);
+    }
+    if input.read(&mut [0])? != 0 {
+        return Err(io::Error::other("excess grip data"));
+    }
+    Ok(trials)
+}
+
 // Rehearse from a common physical state only at a bow lift. Keep the
 // nominal gesture unless consecutive windows lose single-slip motion.
 // Emit *only* hand loads. Playback starts afresh and never splices states.
@@ -1825,6 +1886,7 @@ fn rehearse(
     mut strings: Vec<Wire>,
     mut body: Supports,
     mut shared: Option<SharedBow>,
+    loads: Option<&[Vec<[f64; 4]>]>,
     out: &mut impl Write,
 ) -> io::Result<()> {
     let mut begin = 0;
@@ -1839,14 +1901,26 @@ fn rehearse(
             continue;
         }
         let mut best = None;
-        let mut score = -1.;
-        for factor in [1., 1.125, 0.875, 1.25, 0.75] {
+        let mut score = f64::NEG_INFINITY;
+        let mut gesture = controls[begin..=end].to_vec();
+        for (i, factor) in EFFORT.into_iter().enumerate() {
             let mut trial = strings.clone();
             let mut shell = body.clone();
             let mut bow = shared.clone();
-            let (_, lock) = play(
-                &controls[begin..=end],
-                factor,
+            let mut scale = factor;
+            if let Some(loads) = loads
+                && i > 0
+            {
+                for ((_, row), forces) in gesture.iter_mut().zip(&loads[i - 1][begin..=end]) {
+                    for (wire, &force) in row.iter_mut().zip(forces) {
+                        wire[3] = force;
+                    }
+                }
+                scale = 1.;
+            }
+            let (_, lock, deficit) = play(
+                &gesture,
+                scale,
                 &mut trial,
                 &mut shell,
                 bow.as_mut(),
@@ -1854,11 +1928,14 @@ fn rehearse(
                 None,
             )?;
             attempts += 1;
-            if lock > score {
+            // Still stop at the first acceptable stroke. If none passes,
+            // prefer a grip that recovers over sustained multiple slips.
+            let quality = if loads.is_some() { -deficit } else { lock };
+            if quality > score {
                 best = Some((factor, trial, shell, bow));
-                score = lock;
+                score = quality;
             }
-            if score >= 0.5 {
+            if lock >= MIN_LOCK {
                 break;
             }
         }
@@ -1902,7 +1979,7 @@ fn play(
     mut shared: Option<&mut SharedBow>,
     mut out: Option<&mut BufWriter<File>>,
     mut contacts: Option<&mut ContactHistory>,
-) -> io::Result<(f64, f64)> {
+) -> io::Result<(f64, f64, f64)> {
     let split =
         strings[4].independent.is_some() || shared.as_ref().is_some_and(|b| b.far.is_some());
     // When running without a shared modal span or per-wire flexure, use ONE
@@ -1922,6 +1999,7 @@ fn play(
         };
     let mut grips: [Grip; 4] = Default::default();
     let mut lock = 1_f64;
+    let mut deficit = 0.;
     let mut unloading = [0_u32; 4];
     let mut longest = 0;
     let mut adjusted = controls.iter().map(|&(x, mut row)| {
@@ -2044,6 +2122,7 @@ fn play(
                             );
                         } else if grips[k].phase != 0. || grips[k].previous.is_some() {
                             lock = lock.min(grips[k].weakest.unwrap_or(1.));
+                            deficit += grips[k].deficit;
                             grips[k] = Grip::default();
                         }
                     }
@@ -2094,8 +2173,9 @@ fn play(
     }
     for g in grips {
         lock = lock.min(g.weakest.unwrap_or(1.));
+        deficit += g.deficit;
     }
-    Ok((work, lock))
+    Ok((work, lock, deficit))
 }
 
 #[cfg(test)]
@@ -2286,6 +2366,41 @@ mod tests {
             }
             assert!(one.weakest.unwrap() > 0.98);
             assert!(two.weakest.unwrap() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn g0_grip_trials_keep_the_lift_and_effort_order() {
+        let mut controls = [(0., [[0.; 4]; 4]); 2];
+        controls[0].1[2][3] = 0.7;
+        let mut rows = Vec::new();
+        for &effort in &EFFORT[1..] {
+            for value in [effort, 0., 0., 0.6 * effort, 0., 0., 0., 0., 0.] {
+                rows.extend(value.to_le_bytes());
+            }
+        }
+        let loads = grip_trials(rows.as_slice(), &controls).unwrap();
+        assert_eq!(loads[2][0][2], 0.75);
+        assert_eq!(loads[3][1], [0.; 4]);
+        assert!(grip_trials(&rows[9 * 8..], &controls).is_err());
+        assert!(grip_trials(&rows[..rows.len() - 1], &controls).is_err());
+        controls[0].1[2][3] = 0.;
+        assert!(grip_trials(rows.as_slice(), &controls).is_err());
+    }
+
+    #[test]
+    fn g1_grip_charges_time_after_two_consecutive_failures() {
+        // Binary periods give exact six-trip boundaries. Opposite slips
+        // cancel completely, so a failed pair costs half a window.
+        for period in [64, 128] {
+            let mut grip = Grip::default();
+            for (double, failures) in [(true, 0), (false, 0), (true, 0), (true, 1), (false, 1)] {
+                for i in 0..6 * period {
+                    let slip = i % period == 0 || (double && i % period == period / 2);
+                    grip.observe(period as f64, f64::from(slip));
+                }
+                assert!((grip.deficit - (failures * 3 * period) as f64).abs() < 1e-10);
+            }
         }
     }
 
