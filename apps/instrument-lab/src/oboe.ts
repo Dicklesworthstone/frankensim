@@ -939,12 +939,13 @@ function init() {
         el("opening").onclick = listen(notes[0]!);
         const leaps = notes.filter((n, i) =>
           n[4] === 1 && n[3] === 1 && n[2] === 81 && n[5] && notes[i - 1]?.[2] === 76);
+        const freezePlayer = (frame: number) => () => {
+          comparing = false;
+          el("scale").querySelector<HTMLButtonElement>('[data-span=".2"]')!.click();
+          playPassage(frame / rate, "player", "tone", 5, false);
+        };
         ["firstSlur", "secondSlur"].forEach((id, i) => {
-          el(id).onclick = () => {
-            comparing = false;
-            el("scale").querySelector<HTMLButtonElement>('[data-span=".2"]')!.click();
-            playPassage(leaps[i]![0] / rate, "player", "tone", 5, false);
-          };
+          el(id).onclick = freezePlayer(leaps[i]![0]);
         });
         el("breathe").onclick = listen(schedules[4]![entrance]!, 4);
         el("carry").onclick = listen(schedules[5]![entrance]!);
@@ -967,6 +968,22 @@ function init() {
             el("octaves").onclick = octaveCue(corrente.find(n => n[3] === 14)!, true);
             el("upperSharp").onclick = octaveCue(corrente.find(n => n[3] === 15 && n[2] === 80)!, false);
             el("lowerSharp").onclick = octaveCue(corrente.find(n => n[3] === 15 && n[2] === 68)!, false);
+            // Only offer the comparison on a reading that carries both
+            // descents through F. The flute edition has its own slurs.
+            const line = schedules[5]!;
+            const falls = line.filter(([,, pitch, bar, dance], i) =>
+              dance === 2 && (bar === 34 || bar === 41) && pitch === 65 &&
+              line[i - 1]?.[2] === 67 && takes[5]!.joined?.[i]);
+            if (falls.length === 2) {
+              const [start, length] = falls[0]!;
+              const pickup = corrente.find(n => n[3] === 35)!;
+              el("breathGap").textContent = Math.round((pickup[0] - start - length) * 1000 / rate) + " ms";
+              el("fallRest").onclick = listen(corrente.find(n => n[3] === 34)!);
+              el("fallLeap").onclick = listen(corrente.find(n => n[3] === 40)!);
+              // Fit the 125 ms tongue hold and its release in the 200 ms window.
+              el("windReturn").onclick = freezePlayer(pickup[0] - Math.round(0.055 * rate));
+              el("twoFalls").hidden = false;
+            }
             el("bassLine").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 48)!);
             el("brokenChords").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 7)!);
           }

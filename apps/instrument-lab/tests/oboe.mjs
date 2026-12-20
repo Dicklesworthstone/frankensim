@@ -715,6 +715,24 @@ try {
               "Corrente bar " + bar + " descent sounded at " + hz + " Hz");
           }
           console.log("PASS six connected Corrente descents");
+          // G3. The two G–F descents must speak through the change
+          // even though only the first F releases into a breath.
+          for (const [bar, ordinal] of [[34, 12], [41, 1]]) {
+            const i = writtenIndex(2, bar, ordinal);
+            const [g, f, e] = trial.notes.slice(i - 1, i + 2);
+            assert.deepEqual([g[2], f[2], e[2]], [67, 65, bar === 34 ? 64 : 76]);
+            checkSlur(i, 30, 1 / 16, "Break before F in Corrente bar " + bar);
+            const hz = frequency(windowAt(i, 30, 2880, false));
+            assert(hz > 338 && hz < 362, "Corrente F landed at " + hz + " Hz");
+            const gap = e[0] - f[0] - f[1];
+            if (bar === 34) {
+              assert(gap > 0.35 * 48000 && gap < 0.4 * 48000);
+              assert(power60(i, 320) > power60(i, 60) / 4, "Low F faded before the breath");
+              assert.equal(await page.textContent("#breathGap"), Math.round(gap / 48) + " ms");
+            } else assert.equal(gap, 0);
+          }
+          checkSlur(writtenIndex(2, 34, 9), 20, 1 / 25, "Break before B in Corrente bar 34");
+          console.log("PASS both Corrente F attacks, release and pickup");
           // The repeated Cs lead to a high G sharp. The second G sharp
           // answers the low D an octave below the first.
           for (const [ordinal, pitch, expected] of [[5, 80, 831], [8, 62, 294], [9, 68, 415]]) {
@@ -998,7 +1016,8 @@ try {
             assert(trial.notes[i + 1][0] - trial.notes[i][0] - trial.notes[i][1] > 0.4 * 48000);
             assert.equal(trial.notes[i + 1][5], false);
           }
-          for (const [id, dance, bar] of [["cadence",1,20],["turn",3,33],["octaves",2,14],["bassLine",4,48],["brokenChords",4,7]]) {
+          for (const [id, dance, bar] of [["cadence",1,20],["turn",3,33],["octaves",2,14],
+            ["fallRest",2,34],["fallLeap",2,40],["bassLine",4,48],["brokenChords",4,7]]) {
             const n = await page.evaluate(() => buffers.length);
             await page.click("#" + id);
             await page.waitForFunction(i => buffers.length > i, n);
@@ -1006,6 +1025,20 @@ try {
             assert.equal(Math.round((await page.evaluate(i => buffers[i].args[1], n)) * 48000), t % 192000);
             await page.click("#play");
           }
+          // The centre is in contact before low E, but the bevel still passes air.
+          await page.click("#windReturn");
+          const pickup = trial.notes.find(n => n[4] === 2 && n[3] === 35)[0];
+          await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
+            (Math.floor((pickup - 55 * 48) / 800) / 60).toFixed(5) + " s");
+          assert.equal(await page.evaluate(() => document.activeElement.id), "player");
+          assert.equal(await page.getAttribute('[data-gas="5"]', "aria-pressed"), "true");
+          assert(Math.abs(Number(await page.inputValue("#seek")) - (pickup / 48000 - 0.055)) <= 0.0005);
+          assert.equal(await page.textContent("#score .written"), "Breath");
+          assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
+          assert.equal(await page.getAttribute('[data-span=".2"]', "aria-pressed"), "true");
+          assert(parseFloat(await page.textContent("#slit")) < 0);
+          assert(parseFloat((await page.textContent("#flow")).split(" ")[1]) > 0);
+          await snap("wind-return");
           for (const [id, name, lift] of [["upperSharp", "G♯5", 100], ["lowerSharp", "G♯4", 0]]) {
             await page.click("#" + id);
             await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="octave"]');

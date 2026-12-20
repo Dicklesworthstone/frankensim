@@ -369,7 +369,9 @@ DWELL = {
         (3, 1): (60, 0), (4, 1): (182, 57), (10, 1): (110, 0),
         (16, 12): (30, 0), (17, 1): (148, 54), (22, 9): (184, 88),
         (22, 10): (34, 0), (25, 1): (50, 0), (26, 5): (96, 38),
-        (34, 12): (90, 48), (42, 3): (108, 52), (44, 1): (104, 36),
+        # Finish the descent on F before breathing. Keep the E pickup
+        # in its place by taking the extra time out of the rest.
+        (34, 12): (90, 38), (42, 3): (108, 52), (44, 1): (104, 36),
         (46, 1): (60, 26), (53, 1): (40, 0), (57, 1): (108, 54),
         (62, 8): (58, 21),
     },
@@ -470,10 +472,13 @@ def phrase(notes, rows, dance):
         for i, (note, _) in enumerate(group, 1):
             if air or (dance == 1 and ((bar == 3 and i in (3, 7, 10)) or (bar == 17 and i == 13))):
                 note[5] = False
-            elif dance == 2 and (bar, i) in ((10, 2), (16, 1), (17, 6), (28, 4), (34, 11), (40, 12)):
-                # Slur out of the trill into G, across the bar line
-                # into A, and through four A–G pairs as heard in Park.
-                # Keep the tongued Gs in the answering figures.
+            elif dance == 2 and (bar, i) in (
+                (10, 2), (16, 1), (17, 6), (28, 4),
+                (34, 9), (34, 11), (34, 12), (40, 12), (41, 1),
+            ):
+                # Carry the air through C–B and A–G–F before the breath
+                # in 34. The next descent crosses into 41 without a
+                # breath. Keep the tongued Gs in the answering figures.
                 note[5] = True
             elif dance == 3 and bar == 2 and i == 1:
                 # Carry A down to the held F without damping the blades.
