@@ -371,7 +371,7 @@ pub struct StringState {
     station: f64,
     pub contact: f64,
     destination: f64,
-    open: bool,
+    pad_open: Option<bool>,
     age: f64,
     reach_scale: f64,
     direction: f64,
@@ -420,7 +420,7 @@ impl StringState {
             rosin: [Rosin::new(), Rosin::new()],
             ratio: 1.,
             destination: 1.,
-            open: true,
+            pad_open: None,
             age: 0.,
             reach_scale: 1.,
             active: false,
@@ -607,7 +607,7 @@ impl StringState {
         // Loss when a new stop seats, retained while its position is changing.
         self.shift = (self.shift - dt).max(0.);
         self.damping = (self.shift * 220.).min(0.85);
-        self.open = player.map_or(self.destination == 1., |g| g.pad_force == 0.);
+        self.pad_open = player.map(|g| g.pad_force == 0.);
         if let Some(g) = player {
             // A soft stop absorbs the incoming wave while the finger
             // is coming down. At the board the pad presents its loaded
@@ -672,7 +672,12 @@ impl StringState {
         self.ratio += self.sweep;
         let segment = self.ratio - self.beta - self.offset;
         let delay = segment * self.period - self.planes[0].finger.delay;
-        let reflection = if self.open { 0.997 } else { 0.989 };
+        // In Independent a stop can arrive between two hand steps.
+        let reflection = if self.pad_open.unwrap_or(self.destination == 1.) {
+            0.997
+        } else {
+            0.989
+        };
         let a = self.near_weight();
         let b = 1. - a;
         let [lateral, normal] = &mut self.planes;
