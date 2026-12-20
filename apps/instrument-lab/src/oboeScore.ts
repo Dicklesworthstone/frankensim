@@ -38,8 +38,8 @@ type Head = {
 };
 type System = { heads: Head[]; bars: { x: number; bar: number; section: boolean }[]; end: number };
 
-// Beaming, spelling and spacing follow the edition. Only the cursor,
-// teal breath marks and attack labels use the player's sample clock.
+// Beaming and spacing follow the edition. Show the three lower bass
+// answers and the exchanged F and G only in the oboe reading.
 function engrave(notes: readonly Note[]) {
   const rows = edition.trim().split(/\r?\n/).filter(r => /^\d/.test(r))
     .map(r => r.split("\t").map(Number) as [number, number, number, number, number, number])
@@ -49,10 +49,15 @@ function engrave(notes: readonly Note[]) {
   const accidentals = new Map<number, string>();
   rows.forEach(([dance, bar, start, length, midi, slur], i) => {
     const n = notes[i]!, prev = notes[i-1];
-    if (n[2] !== midi || n[3] !== bar || n[4] !== dance || n[1] <= 0 || (prev && n[0] <= prev[0]))
+    const bass = n[2] === midi - 12 && ((dance === 2 && (start === 42.25 || start === 44.25))
+      || (dance === 4 && start === 99.5));
+    const echo = dance === 4 && bar === 10 && (
+      (start === 18.75 && midi === 77 && n[2] === 79) ||
+      (start === 20.25 && midi === 79 && n[2] === 77));
+    if ((!bass && !echo && n[2] !== midi) || n[3] !== bar || n[4] !== dance || n[1] <= 0 || (prev && n[0] <= prev[0]))
       throw Error("BWV 1013 performance differs at note " + (i+1));
     const system = systems[dance]!;
-    const { pitch, degree, alteration } = spelling(dance, start, midi);
+    const { pitch, degree, alteration } = spelling(dance, start, n[2]);
     const pickup = dance === 2 || dance === 4 ? .5 : 0;
     const beat = start - (bar-1) * meters[dance]! - pickup;
     const breath = !!prev && dance === prev[4] && n[0] - (prev[0] + prev[1]) > RATE * .12;
@@ -190,6 +195,7 @@ function drawHead(c: Pen, h: Head, color: string) {
   if (h.beam) c.fill(h.beam);
   if (h.arc) c.fill(h.arc);
   for (let line=TOP-10; line>=y; line-=10) c.fillRect(x-10,line-.7,20,1.4);
+  for (let line=BOTTOM+10; line<=y; line+=10) c.fillRect(x-10,line-.7,20,1.4);
   if (h.breath) {
     c.fillStyle=TEAL;
     c.font="italic bold 25px Georgia,serif";

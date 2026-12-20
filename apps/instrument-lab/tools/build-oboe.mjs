@@ -51,14 +51,28 @@ if (extra[3]) {
   const trial = JSON.parse(readFileSync(resolve(dir, "index.json")));
   for (const field of ["format", "seconds", "rate", "fs", "rooms", "step", "dances", "score"])
     assert.deepEqual(trial[field], data[field], "Mismatched reed study " + field);
-  // All bar lines stay aligned. The soaked player spends the breath
-  // before Corrente 54 on the preceding twelve sixteenths instead.
+  // The original soaked player redistributes one breath. The phrased
+  // player keeps the first and last attacks of each dance aligned.
+  const phrased = trial.reading === "phrased";
   assert.equal(trial.notes.length, data.notes.length);
   const timing = [];
+  const substitutions = [];
   trial.notes.forEach((n, i) => {
     const original = data.notes[i];
-    assert.deepEqual(n.slice(2, 5), original.slice(2, 5));
+    assert.deepEqual(n.slice(3, 5), original.slice(3, 5));
+    if (phrased && n[2] !== original[2]) substitutions.push([i, n[2]]);
+    else assert.equal(n[2], original[2], "Unexpected pitch change at " + i);
     assert.equal(typeof n[5], "boolean");
+    if (phrased) {
+      const previous = trial.notes[i - 1];
+      assert(Number.isSafeInteger(n[0]) && Number.isSafeInteger(n[1]) && n[1] > 0);
+      if (previous?.[4] !== n[4]) assert.equal(n[0], original[0]);
+      if (trial.notes[i + 1]?.[4] !== n[4]) assert.deepEqual(n.slice(0, 2), original.slice(0, 2));
+      const gap = n[0] - (previous ? previous[0] + previous[1] : 0);
+      assert(gap === 0 || (gap >= 6000 && !n[5]), "Overlap or incomplete breath at note " + i);
+      if (n[0] !== original[0] || n[1] !== original[1]) timing.push([i, n[0], n[1]]);
+      return;
+    }
     if (n[0] !== original[0] || n[1] !== original[1]) {
       assert(n[4] === 2 && n[3] === 53, "Unexpected change to the performance clock");
       assert.equal(n[0], original[0] + timing.length * 960);
@@ -67,13 +81,25 @@ if (extra[3]) {
       timing.push([i, n[0], n[1]]);
     }
   });
-  assert(timing.length === 0 || timing.length === 12);
+  if (!phrased) assert(timing.length === 0 || timing.length === 12);
   assert.deepEqual(trial.geometry.holes, data.geometry.holes);
   assert.equal(trial.geometry.bore.length, 31);
   assert.deepEqual(trial.geometry.bore.slice(17), data.geometry.bore.slice(3));
   assert.equal(trial.takes.length, 1);
   const [take] = trial.takes;
   assert.equal(take.gas, "soaked");
+  if (phrased) take.player = trial.reading;
+  if (phrased) {
+    // Three bass answers and the exchange of F and G in the echo.
+    const at = (dance, bar, ordinal) =>
+      data.notes.findIndex(n => n[4] === dance && n[3] === bar) + ordinal - 1;
+    const bass = [[at(2, 14, 12), 64], [at(2, 15, 8), 62], [at(4, 50, 4), 60]];
+    const echo = [[at(4, 10, 2), 79], [at(4, 10, 8), 77]];
+    assert.deepEqual(bass.map(([i]) => data.notes[i][2]), [76, 74, 72]);
+    assert.deepEqual(echo.map(([i]) => data.notes[i][2]), [77, 79]);
+    assert.deepEqual(substitutions, [bass[0], bass[1], ...echo, bass[2]]);
+    take.substitutions = substitutions;
+  }
   take.bore = trial.geometry.bore;
   take.joined = trial.notes.map((n) => n[5]);
   if (timing.length) take.timing = timing;

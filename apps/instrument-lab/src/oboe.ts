@@ -23,7 +23,7 @@ import {
 } from "./oboeLab";
 
 type Note = [number, number, number, number, number, boolean];
-type Take = { gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][] };
+type Take = { gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][]; substitutions?: [number, number][] };
 type Index = {
   rate: number;
   fs: number;
@@ -140,7 +140,9 @@ let closeUp = false,
   dragging = false,
   returnTo = 0;
 const take = () => (study ? studies[trial]! : takes[gas]!);
-const variant = () => take().player ?? take().gas;
+// The phrased player still uses the soaked reed and its measured inlet.
+// Cantabile alone has a separate view on the warm instrument.
+const variant = () => take().player === "cantabile" ? "cantabile" : take().gas;
 const running = () => playing || waiting;
 const cache = new Map<string, Promise<Float32Array>>();
 let display: Float32Array | undefined,
@@ -148,23 +150,28 @@ let display: Float32Array | undefined,
 const pageAt = (t: number) => Math.min(Math.floor(t / step), Math.ceil(seconds / step) - 1);
 // Preserve the original clock for the three identical-input material
 // studies. A player's timing applies to the roll, staff and note seeks.
-const schedules = takes.map(({ timing }) => {
-  if (!timing) return recital.notes;
+const schedules = takes.map(({ timing, substitutions }) => {
+  if (!timing && !substitutions) return recital.notes;
   const adjusted = recital.notes.slice();
-  for (const [i, start, duration] of timing) {
+  for (const [i, start, duration] of timing ?? []) {
     const [, , pitch, bar, dance, joined] = recital.notes[i]!;
+    adjusted[i] = [start, duration, pitch, bar, dance, joined];
+  }
+  for (const [i, pitch] of substitutions ?? []) {
+    const [start, duration, , bar, dance, joined] = adjusted[i]!;
     adjusted[i] = [start, duration, pitch, bar, dance, joined];
   }
   return adjusted;
 });
 let notes = schedules[gas]!;
-const bars = notes
+const barSchedules = schedules.map((notes) => notes
   .filter((n, i) => !i || n[3] !== notes[i - 1]![3] || n[4] !== notes[i - 1]![4])
-  .map((n) => {
+  .map((n, i, starts) => {
     const [name, time] = dances[n[4] - 1]!;
-    const first = notes.find((v) => v[4] === n[4]);
-    return { start: (n === first ? time : n[0]) / rate, label: n[3] ? "Bar " + n[3] : "Pickup", name };
-  });
+    const first = starts[i - 1]?.[4] !== n[4];
+    return { start: (first ? time : n[0]) / rate, label: n[3] ? "Bar " + n[3] : "Pickup", name };
+  }));
+let bars = barSchedules[gas]!;
 function barIndex(time: number) {
   let i = 0;
   while (i + 1 < bars.length && bars[i + 1]!.start <= time + 0.000001) i++;
@@ -518,9 +525,9 @@ function scope(next: string) {
   buttons("mode").forEach((b) => pressed(b, b.dataset.mode === mode));
   paint();
 }
-const estimates = takes.map((t) =>
+const estimates = takes.map((t, player) =>
   t.pitches.map((series) =>
-    series.map((f, i) => (f === null ? null : 1200 * Math.log2(f / 440) - 100 * (notes[i]![2] - 69))),
+    series.map((f, i) => (f === null ? null : 1200 * Math.log2(f / 440) - 100 * (schedules[player]![i]![2] - 69))),
   ),
 );
 let misses = estimates[gas]![room]!;
@@ -630,7 +637,7 @@ function timeline(t: number) {
         inkEnd = (frame + len) / rate;
       } else if (frame > t * rate) inkEnd = Math.min(inkEnd, frame / rate);
       else inkStart = (frame + len) / rate;
-      const y = h - 5 - ((pitch - 62) * (h - 10)) / 31;
+      const y = h - 5 - ((pitch - 60) * (h - 10)) / 33;
       c.fillStyle = active ? "#fff3d6" : frame <= t * rate ? "#ffc374" : "#819b9e";
       c.fillRect(
         x(frame / rate),
@@ -841,6 +848,7 @@ function alternate(newStudy: boolean, index: number, at: number, run: boolean, l
   else {
     gas = index;
     notes = schedules[gas]!;
+    bars = barSchedules[gas]!;
     score.follow(notes);
   }
   seconds = study ? 4 : recital.seconds;
@@ -914,7 +922,7 @@ function init() {
       el("heldA").onclick = listen(notes.filter(([, , m, , dance]) => m === 69 && dance === 3).at(-1)!);
       el("echo").onclick = listen(notes.find(([, , , bar, dance]) => dance === 4 && bar === 39)!);
       if (takes[5]?.timing) {
-        const entrance = notes.find(([, , , bar, dance]) => dance === 2 && bar === 53)!;
+        const entrance = notes.findIndex(([, , , bar, dance]) => dance === 2 && bar === 53);
         el("breathGuide").hidden = false;
         el("opening").onclick = listen(notes[0]!);
         const leaps = notes.filter((n, i) =>
@@ -926,8 +934,18 @@ function init() {
             playPassage(leaps[i]![0] / rate, "player", "tone", 5, false);
           };
         });
-        el("breathe").onclick = listen(entrance, 4);
-        el("carry").onclick = listen(entrance);
+        el("breathe").onclick = listen(schedules[4]![entrance]!, 4);
+        el("carry").onclick = listen(schedules[5]![entrance]!);
+        if (takes[5].player === "phrased") {
+          el("phrasing").hidden = false;
+          el("cadence").onclick = listen(notes.find((n) => n[4] === 1 && n[3] === 20)!);
+          el("turn").onclick = listen(notes.find((n) => n[4] === 3 && n[3] === 33)!);
+          if (takes[5].substitutions) {
+            el("registers").hidden = false;
+            el("bassLine").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 48)!);
+            el("brokenChords").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 7)!);
+          }
+        }
         el("reply").onclick = listen(notes.find(([, , , bar, dance]) => dance === 3 && bar === 31)!);
       }
       el<HTMLSelectElement>("nativeTake").add(new Option("Soaked reed"));
@@ -1270,7 +1288,14 @@ function init() {
         stage?.reset();
         if (mark.view === "player") buttons("span")[0]!.click();
         zoomScore(true);
-        alternate(false, gas, mark.at, false, mark);
+        // Follow the sampled key travel in this performance. A 20 ms
+        // observation from the other player's clock can show a seated pad.
+        const moment = takes[gas]?.player !== "phrased" ? mark
+          : mark.hole === 6 ? { ...mark, at: 189.6 }
+          : mark.hole === 3 ? { ...mark, at: 472.85,
+              prompt: "Watch hole 3 shut on the descent from E to C. Does the microphone fall silent as soon as the vent closes?" }
+          : mark;
+        alternate(false, gas, moment.at, false, moment);
         el("choices").scrollIntoView({ block: "start" });
       };
       row.append(inspect);

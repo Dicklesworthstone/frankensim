@@ -5,6 +5,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { resolve, extname } from "node:path";
 import { gunzipSync } from "node:zlib";
+import { frequency } from "../tools/oboe-pitch.mjs";
 const [, , root, folder, engine, prefix, gold, foil, line, soaked] = process.argv;
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const index = JSON.parse(readFileSync(resolve(folder, "pages/index.json")));
@@ -524,33 +525,150 @@ try {
       const start = index.dances[2][1] / 48000;
       const phrasePage = Math.floor(start / index.step);
       const pairs = [[index, 0, folder], [alt, 4, line]];
+      function windowAt(note, delayMs, length, hann = true) {
+        let pageId, raw;
+        return Float64Array.from({ length }, (_, i) => {
+          const frame = trial.notes[note][0] + delayMs * 48 + i;
+          const sec = Math.floor(frame / 48000);
+          const hash = trial.takes[0].pages[Math.floor(sec / trial.step)];
+          if (hash !== pageId) {
+            pageId = hash;
+            raw = gunzipSync(readFileSync(resolve(soaked, "pages", hash + ".bin")));
+          }
+          return raw.readFloatLE(4 * ((sec % trial.step) * stride + frame % 48000)) *
+            (hann ? 0.5 - 0.5 * Math.cos(2 * Math.PI * i / length) : 1);
+        });
+      }
       const leaps = soaked && trial.notes.filter((n, i, all) =>
         n[4] === 1 && n[3] === 1 && n[2] === 81 && n[5] && all[i - 1]?.[2] === 76);
       if (soaked) {
         assert.equal(trial.geometry.bore.length, 31);
         // G3. Check overblown low notes, the lower branch under high A
         // and the weak B flat, Cs and held F sharps in earlier runs.
-        for (const [at, midi, tolerance = 75] of [
-          [53.700, 66], [78.741, 63], [175.325, 93], [210.957, 87, 50], [240.253, 82], [242.578, 66],
-          [244.159, 84], [284.974, 84], [339.335, 67], [421.038, 66], [446.394, 66],
+        // Locate the same attacks in either reading by dance, bar and
+        // one-based written note. Their wall times change with the pulse.
+        const writtenIndex = (dance, bar, ordinal) => {
+          const start = trial.notes.findIndex(n => n[4] === dance && n[3] === bar);
+          const i = start + ordinal - 1;
+          assert(start >= 0 && trial.notes[i][3] === bar && trial.notes[i][4] === dance);
+          return i;
+        };
+        if (trial.reading === "phrased") {
+          assert.equal(trial.notes[writtenIndex(2, 17, 7)][5], true);
+          // Compare the returning C–E–F across unequal bar clocks.
+          // The soft answer must still speak at the over-keys seat.
+          const powerAt = (bar) => {
+            const i = writtenIndex(1, bar, 2);
+            const frames = trial.notes[i + 3][0] - trial.notes[i][0];
+            return windowAt(i, 0, frames, false).reduce((s, x) => s + x * x, 0) / frames;
+          };
+          const echo = 10 * Math.log10(powerAt(3) / powerAt(2));
+          assert(echo > -12 && echo < -3, "Allemande reply was " + echo + " dB");
+          // A short B after the breath made the next leap rush ahead.
+          const highB = writtenIndex(1, 17, 2);
+          assert.equal(trial.notes[highB][2], 83);
+          assert(trial.notes[highB][1] > 0.36 * 48000);
+          const sharp = writtenIndex(3, 28, 5);
+          const [held, flick, next] = trial.notes.slice(sharp, sharp + 3);
+          assert.deepEqual([held[2], flick[2], next[2]], [80, 81, 68]);
+          assert(held[1] > 0.75 * 48000 && flick[1] < 0.15 * 48000);
+          assert(next[0] - flick[0] - flick[1] > 0.55 * 48000);
+          // The fingering alone leaves a loud second accent on A.
+          const power60 = (i, ms) => windowAt(i, ms, 2880, false).reduce((sum, x) => sum + x * x, 0);
+          // In the opening slur the reed used to lose its oscillation
+          // just as the pad moved. Check the onset against the new E.
+          const connected = writtenIndex(3, 2, 2);
+          assert.equal(trial.notes[connected][2], 64);
+          assert.equal(trial.notes[connected][5], true);
+          assert(power60(connected, 0) > 0.10 * power60(connected, 120),
+            "Sarabande E drops out after the held F");
+          // Seven connected fingerings. With both vents changing on every
+          // alternation the microphone lost over 12 dB between D and E.
+          const trill = writtenIndex(3, 8, 2);
+          const roll = windowAt(trill, 50, 84 * 480, false);
+          const energy = Array.from({ length: 84 }, (_, i) =>
+            roll.subarray(i * 480, (i + 1) * 480).reduce((s, v) => s + v * v, 0));
+          assert(Math.min(...energy) > 0.1 * energy.reduce((s, x) => s + x, 0) / energy.length,
+            "The Sarabande D–E trill breaks apart");
+          for (const [ms, expected] of [[70, 587], [305, 659], [405, 587], [505, 659],
+            [595, 587], [695, 659], [855, 587]]) {
+            const hz = frequency(roll.subarray((ms - 50) * 48, ms * 48));
+            assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 60,
+              "Sarabande trill at +" + ms + " ms sounded at " + hz + " Hz");
+          }
+          const release = power60(sharp + 1, 20) / power60(sharp, 180);
+          assert(release > 0.01 && release < 0.4, "Sarabande A release power ratio " + release);
+          // Compare the two broken chords and their quieter repetition.
+          const phrasePower = bar => {
+            const i = writtenIndex(4, bar, 1);
+            const frames = trial.notes[i + 16][0] - trial.notes[i][0];
+            return windowAt(i, 0, frames, false).reduce((s, x) => s + x * x, 0) / frames;
+          };
+          const answer = 10 * Math.log10(phrasePower(9) / phrasePower(7));
+          assert(answer > -12 && answer < -4, "Bourrée first echo was " + answer + " dB");
+          for (const [ordinal, midi] of [[2, 79], [8, 77]]) {
+            const i = writtenIndex(4, 10, ordinal);
+            assert.equal(trial.notes[i][2], midi);
+            const hz = frequency(windowAt(i, 30, 2880, false));
+            assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (midi - 69)) < 60,
+              "Wrong upper note in Bourrée bar 10 at " + ordinal + ", got " + hz);
+          }
+          // The usual pitch estimate looks well past both attacks. Listen
+          // for an E still up an octave and a D lost under the preceding A.
+          const e = writtenIndex(2, 14, 12);
+          const d = writtenIndex(4, 34, 3);
+          const lowE = frequency(windowAt(e, 20, 2880, false));
+          assert(lowE > 315 && lowE < 345, "Corrente E attack at " + lowE + " Hz");
+          assert.deepEqual(trial.notes.slice(d - 1, d + 1).map(n => n[2]), [69, 62]);
+          assert(power60(d, 20) > power60(d, -90) / 4, "Bourrée low D more than 6 dB below A");
+          // A–B–A, then hold G sharp until a single late turn.
+          const turn = writtenIndex(4, 69, 7);
+          for (const [note, ms, midi] of [
+            [turn - 1, 120, 71], [turn, 180, 68], [turn, 360, 68],
+            [turn, 600, 69], [turn, 680, 68], [turn + 1, 120, 69],
+          ]) {
+            const hz = frequency(windowAt(note, ms, 1920, false));
+            assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (midi - 69)) < 60,
+              "Bourrée cadence at note " + note + " + " + ms + " ms sounded at " + hz + " Hz");
+          }
+          // This long F sharp settles before the normal pitch window
+          // even when the first half second is an octave too high.
+          const descent = writtenIndex(3, 42, 1);
+          assert.equal(trial.notes[descent][5], true);
+          const low = frequency(windowAt(descent, 210, 4800, false));
+          assert(low > 350 && low < 390, "Sarabande F sharp began at " + low + " Hz");
+          // The later pitch window can miss an octave sounding over
+          // the first half of the short low E. Check both statements.
+          for (const bar of [3, 57]) {
+            const i = writtenIndex(4, bar, 5);
+            assert.deepEqual(trial.notes.slice(i - 1, i + 1).map(n => n[2]), [76, 64]);
+            const hz = frequency(windowAt(i, 30, 2400, false));
+            assert(hz > 315 && hz < 345, "Bourrée bar " + bar + " low E began at " + hz + " Hz");
+          }
+        }
+        for (const [dance, bar, ordinal, midi, tolerance = 75] of [
+          [1, 15, 5, 66], [1, 22, 5, 63], [1, 47, 9, 93], [2, 17, 1, 87, 50],
+          // The tongue can throw the final G–F sharp descent up an octave.
+          ...(trial.reading === "phrased" ? [
+            [2, 17, 7, 66, 50], [2, 14, 12, 64], [2, 15, 8, 62], [4, 50, 4, 60],
+          ] : []),
+          [2, 31, 11, 82], [2, 33, 1, 66], [2, 33, 11, 84], [2, 53, 9, 84],
+          [3, 10, 1, 67], [3, 34, 2, 66], [3, 42, 1, 66],
           // Two detached C sharps fell more than half a semitone flat
           // before the breath change in the Bourrée.
-          [494.303, 73, 50], [495.563, 73, 50],
+          [4, 24, 6, 73, 50], [4, 25, 6, 73, 50],
         ]) {
-          const i = trial.notes.findIndex(([f, , m]) => m === midi && Math.abs(f / 48000 - at) < .001);
-          assert(i >= 0, "Missing score event at " + at);
+          const i = writtenIndex(dance, bar, ordinal);
+          assert.equal(trial.notes[i][2], midi);
+          const at = trial.notes[i][0] / 48000;
           const hz = trial.takes[0].pitches[0][i];
           assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (midi - 69)) < tolerance,
             "Unexpected over-keys pitch at " + at + " s, got " + hz);
         }
         // The sustained G passed the pitch check even with an audible
         // second line at 758 Hz beside its second harmonic. Compare band
-        // energies over 339.5–340 s on the unscaled over-keys microphone.
-        const hash = trial.takes[0].pages[Math.floor(339 / trial.step)];
-        const g = gunzipSync(readFileSync(resolve(soaked, "pages", hash + ".bin")));
-        const samples = Float64Array.from({ length: 24000 }, (_, i) =>
-          g.readFloatLE(4 * ((339 % trial.step) * stride + 24000 + i)) *
-          (0.5 - 0.5 * Math.cos(2 * Math.PI * i / 24000)));
+        // energies 165–665 ms into G on the unscaled over-keys microphone.
+        const samples = windowAt(writtenIndex(3, 10, 1), 165, 24000);
         function power(lo, hi, wave = samples) {
           let total = 0;
           for (let hz = lo; hz < hi; hz += 2) {
@@ -594,13 +712,8 @@ try {
         assert(fundamental > competing, "Opening A4 is split at the attack");
         console.log("PASS first A4, competing band", (10 * Math.log10(competing / fundamental)).toFixed(1), "dB");
         // G3. The middle of the Corrente D sharp passed while the
-        // attack spoke C for nearly 200 ms. Listen over the keys from
-        // 211.000 to 211.100 s, 43 ms after the written attack.
-        const pageId = trial.takes[0].pages[Math.floor(211 / trial.step)];
-        const peak = gunzipSync(readFileSync(resolve(soaked, "pages", pageId + ".bin")));
-        const attack = Float64Array.from({ length: 4800 }, (_, i) =>
-          peak.readFloatLE(4 * ((211 % trial.step) * stride + i)) *
-          (0.5 - 0.5 * Math.cos(2 * Math.PI * i / 4800)));
+        // attack spoke C for nearly 200 ms. Listen 43–143 ms after onset.
+        const attack = windowAt(writtenIndex(2, 17, 1), 43, 4800);
         const lower = power(995, 1095, attack), upper = power(1195, 1295, attack);
         assert(upper > 10 * lower, "High D sharp starts in the wrong mode, C/D sharp power " + lower / upper);
         console.log("PASS Corrente D sharp attack, C/D sharp power", (10 * Math.log10(lower / upper)).toFixed(1), "dB");
@@ -694,6 +807,15 @@ try {
         assert.equal(held.length, prior.length);
         assert(pulse(held) < pulse(prior), "Excessive pulsing on sustained A4");
         console.log("PASS 460.3–462.7 s RMS variation", pulse(prior).toFixed(3), "→", pulse(held).toFixed(3));
+        if (trial.reading === "phrased") {
+          // G3. The two breath oscillations made the held D in bar 4
+          // sound repeatedly struck. Measure half a second of raw RMS.
+          const d = trial.notes.findIndex(n => n[4] === 3 && n[3] === 4 && n[2] === 74);
+          assert(d >= 0 && trial.notes[d][1] >= 0.61 * 48000);
+          const variation = pulse(windowAt(d, 100, 17 * 1440, false));
+          assert(variation < 0.2, "Pulsing D5 at the start of Sarabande bar 4");
+          console.log("PASS sustained D5 RMS variation", variation.toFixed(3));
+        }
         for (const id of ['[data-mode="tone"]', '[data-view="player"]', '[data-span="4"]', '[data-gas="5"]'])
           assert.equal(await page.getAttribute(id, "aria-pressed"), "true");
         await page.click("#play");
@@ -718,17 +840,53 @@ try {
         console.log("PASS Bourrée echo", level.toFixed(1), "dB");
         await page.click("#play");
         await snap("echo");
-        // G3. At 285.55 s one player is breathing, the other still
-        // playing D. Both must reach the B on the same sample.
+        // G3. The D runs into B only in the soaked reading.
         const first = index.notes.findIndex(n => n[3] === 53 && n[4] === 2);
         assert(first >= 0);
-        for (let i = first; i < first + 12; i++) {
-          const [t, d, ...score] = index.notes[i];
-          assert.deepEqual(trial.notes[i], [t + (i - first) * 960, d + 960, ...score]);
-        }
         const last = first + 11;
-        assert.equal(trial.notes[last][0] + trial.notes[last][1], index.notes[last + 1][0]);
-        assert.deepEqual(trial.notes[last + 1], index.notes[last + 1]);
+        if (trial.reading === "phrased") {
+          // Park breathes AFTER the cadential note, including the low E
+          // in the middle of bar 54 before the Bourrée pickup.
+          for (const [dance, bar, midi, next] of [[1,21,64,71],[2,17,87,69],[2,22,64,71],
+            [3,40,64,66],[4,54,64,76]]) {
+            const i = trial.notes.findIndex(n => n[4] === dance && n[3] === bar && n[2] === midi);
+            assert(i > 0 && trial.notes[i + 1][2] === next);
+            assert.equal(trial.notes[i][0], trial.notes[i - 1][0] + trial.notes[i - 1][1]);
+            assert(trial.notes[i + 1][0] - trial.notes[i][0] - trial.notes[i][1] > 0.4 * 48000);
+            assert.equal(trial.notes[i + 1][5], false);
+          }
+          for (const [id, dance, bar] of [["cadence",1,20],["turn",3,33],["bassLine",4,48],["brokenChords",4,7]]) {
+            const n = await page.evaluate(() => buffers.length);
+            await page.click("#" + id);
+            await page.waitForFunction(i => buffers.length > i, n);
+            const t = trial.notes.find(v => v[4] === dance && v[3] === bar)[0];
+            assert.equal(Math.round((await page.evaluate(i => buffers[i].args[1], n)) * 48000), t % 192000);
+            await page.click("#play");
+          }
+          // A low C needs its own ledger line and pitch comparator.
+          // Check that the roll and staff agree after a long seek.
+          await page.click("#focus");
+          await page.waitForFunction(() => Number(document.querySelector("#seek").max) === 557);
+          // The time label follows the most recent 60 Hz field sample.
+          for (const [at, name, stamp] of [["477.47", "G5", "477.46667 s"], ["478.25", "F5", "478.25000 s"]]) {
+            await page.locator("#seek").fill(at);
+            await page.waitForFunction(t => document.querySelector("#stamp").textContent === t, stamp);
+            assert.equal(await page.textContent("#score .written"), name);
+            assert((await page.textContent("#note")).startsWith(name + " · Mic "));
+          }
+          await page.locator("#seek").fill("525.1");
+          await page.waitForFunction(() => document.querySelector("#stamp").textContent === "525.10000 s");
+          assert.equal(await page.textContent("#score .written"), "C4");
+          assert.match(await page.textContent("#note"), /^C4 · Mic 26\d Hz/);
+          await snap("low-c");
+        } else {
+          for (let i = first; i <= last; i++) {
+            const [t, d, ...score] = index.notes[i];
+            assert.deepEqual(trial.notes[i], [t + (i - first) * 960, d + 960, ...score]);
+          }
+          assert.deepEqual(trial.notes[last + 1], index.notes[last + 1]);
+        }
+        assert.equal(trial.notes[last][0] + trial.notes[last][1], trial.notes[last + 1][0]);
         const reply = await page.evaluate(() => buffers.length);
         await page.click("#reply");
         await page.waitForFunction(i => buffers.length >= i + 2, reply);
@@ -758,17 +916,24 @@ try {
           await page.click("#" + control);
           await page.waitForFunction(i => buffers.length >= i + 2, n);
           await page.click("#play");
-          const [offset, energy] = await page.evaluate(i => {
-            // The second scheduled page starts at 284 s.
-            const part = buffers[i + 1].samples.subarray(72000, 75360);
+          // Compare the same 70 ms at both cadences, 160 ms before B.
+          const probe = clock.notes[last + 1][0] - 7680;
+          const [offset, energy] = await page.evaluate(([i, frame]) => {
+            const start = frame % 192000;
+            const part = buffers[i + 1].samples.subarray(start, start + 3360);
+            if (part.length !== 3360) throw Error("Cadence outside second page");
             return [buffers[i].args[1], part.reduce((s, x) => s + x * x, 0)];
-          }, n);
-          assert.equal(Math.round(offset * 48000), index.notes[first][0] % (4 * 48000));
+          }, [n, probe]);
+          assert.equal(Math.round(offset * 48000), clock.notes[first][0] % (4 * 48000));
           levels.push(energy);
           await page.click("#focus");
           await page.waitForFunction(() => Number(document.querySelector("#seek").max) === 557);
-          await page.locator("#seek").fill("285.55");
-          await page.waitForFunction(() => document.querySelector("#stamp").textContent === "285.55000 s");
+          // Pick a 50 ms tick inside the probe so both the 1 ms slider
+          // and the 60 Hz field readout can name the exact same instant.
+          const time = Math.round((probe / 48000 + 0.035) * 20) / 20;
+          await page.locator("#seek").fill(String(time));
+          await page.waitForFunction(t => document.querySelector("#stamp").textContent === t,
+            time.toFixed(5) + " s");
           assert.equal(await page.textContent("#score .written"), written);
           assert.equal((await page.textContent("#note")).split(" · ")[0], written === "Breath" ? "Rest" : written);
           await snap(control);
@@ -806,6 +971,18 @@ try {
           assert(Math.abs(Number(await page.inputValue("#seek")) - at) <= 0.2 / width + 0.0005);
         }
         console.log("PASS both opening slurs, command cursor and sampled response clocks");
+        if (trial.reading === "phrased") {
+          for (const [i, at, hole] of [[2, 189.6, 6], [4, 472.85, 3]]) {
+            await bookmarks.nth(i).click();
+            await page.waitForFunction(t => {
+              const now = parseFloat(document.querySelector("#stamp").textContent);
+              return now >= t && now < t + 0.02;
+            }, at);
+            const label = await page.textContent("#portLabel");
+            assert(label.startsWith("Hole " + hole + " · "));
+            assert.match(label, /4[89]%|5[01]%/);
+          }
+        }
       }
       console.log("PASS", pairs.length, "Sarabande gestures at the same frame and seat");
     }

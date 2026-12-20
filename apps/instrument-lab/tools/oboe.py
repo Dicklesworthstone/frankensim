@@ -18,6 +18,7 @@ RATE = 48_000
 # start from Ob2's mf to ff arpeggios. The valve's own oscillation and
 # register under repeated change of keys govern the final fingering.
 FINGER = {
+    60: (7340032, 6000, 290, 0),  # low C, open holes 21–23
     62: (8126464, 5467, 272, 0.22),
     63: (7733248, 5040, 282, 0),
     64: (3473408, 6400, 368, 0),
@@ -242,7 +243,171 @@ def mark(dance, position, column):
     return knots[-1][column]
 
 
-def schedule(soaked=False):
+# Park reading, timed by ear and checked at 20 ms resolution against the
+# performance cited in bwv1013.md. Centiseconds from downbeat to downbeat,
+# including air. Start at the pickup for II and IV. I skips ending 1.
+# Stop at the last attack, retaining the studio's fermata and room tail.
+BAR_TIME = {
+    1: [
+        348, 338, 360, 364, 366, 386, 432, 366, 476, 358,
+        374, 418, 378, 342, 346, 386, 450, 344, None, 450,
+        644, 368, 382, 374, 378, 484, 350, 370, 458, 338,
+        380, 416, 348, 378, 356, 398, 344, 392, 378, 348,
+        366, 508, 316, 496, 440, 436, 276,
+    ],
+    2: [
+        30, 150, 180, 218, 266, 168, 174, 176, 160, 164, 192,
+        178, 176, 184, 172, 186, 196, 240, 172, 178, 170,
+        172, 366, 182, 184, 190, 202, 174, 172, 172, 198,
+        198, 182, 186, 276, 202, 186, 182, 180, 186, 186,
+        224, 286, 200, 226, 194, 232, 188, 202, 194, 208,
+        188, 210, 230, 186, 180, 202, 324, 210, 202, 192, 210, 218,
+    ],
+    3: [
+        358, 370, 296, 470, 322, 332, 284, 316, 336, 350,
+        320, 340, 310, 304, 314, 480, 346, 308, 284, 342,
+        300, 306, 278, 282, 330, 424, 304, 354, 284, 346,
+        358, 290, 270, 588, 350, 344, 274, 318, 356, 348,
+        326, 342, 304, 302, 424,
+    ],
+    4: [
+        30, 110, 130, 130, 106, 106, 138, 122, 106, 102, 110,
+        114, 116, 106, 118, 116, 114, 106, 102, 120, 132,
+        116, 120, 110, 118, 110, 122, 110, 148, 120, 104,
+        114, 106, 114, 180, 114, 122, 114, 134, 132, 118,
+        122, 120, 112, 120, 116, 202, 118, 146, 116, 144,
+        118, 120, 160, 336, 118, 138, 130, 112, 116, 124,
+        112, 122, 132, 118, 124, 114, 112, 116, 194,
+    ],
+}
+
+# (bar, one-based written attack): (time to next attack, of which air).
+# Commas follow the sounding note, including those just AFTER a bar line.
+# The remaining notes share the unmarked pulse in their written proportions.
+DWELL = {
+    1: {
+        (3, 1): (50, 16), (7, 1): (100, 54), (9, 1): (110, 55),
+        (12, 1): (86, 40), (17, 1): (90, 40), (17, 2): (41, 0),
+        (17, 3): (33, 0), (17, 4): (26, 0), (17, 5): (34, 0),
+        (17, 9): (28, 0), (17, 13): (22, 0), (20, 6): (86, 0),
+        (20, 7): (44, 0), (20, 8): (46, 0), (20, 15): (44, 0),
+        (21, 1): (270, 150), (26, 1): (112, 55), (29, 1): (92, 49),
+        (32, 1): (96, 53), (36, 1): (82, 40), (42, 1): (110, 52),
+        (44, 9): (90, 50), (46, 9): (84, 44), (47, 8): (76, 0),
+    },
+    2: {
+        (3, 1): (60, 0), (4, 1): (182, 57), (10, 1): (110, 0),
+        (16, 12): (30, 0), (17, 1): (148, 54), (22, 9): (184, 88),
+        (22, 10): (34, 0), (25, 1): (50, 0), (26, 5): (96, 38),
+        (34, 12): (90, 48), (42, 3): (108, 52), (44, 1): (104, 36),
+        (46, 1): (60, 26), (53, 1): (40, 0), (57, 1): (108, 54),
+        (62, 8): (58, 21),
+    },
+    3: {
+        (1, 1): (94, 0), (2, 1): (244, 0), (4, 5): (204, 84),
+        (5, 1): (88, 0),
+        (6, 1): (112, 0), (6, 2): (109, 0), (7, 1): (78, 0),
+        (8, 1): (102, 0), (8, 2): (103, 0), (8, 3): (58, 0),
+        (10, 1): (198, 58), (12, 1): (184, 42),
+        (15, 6): (80, 0), (16, 1): (480, 207), (20, 4): (136, 43),
+        (25, 1): (90, 39), (26, 6): (154, 72),
+        (28, 1): (49, 0), (28, 2): (46, 0), (28, 3): (49, 0),
+        (28, 4): (58, 0), (28, 5): (80, 0), (28, 6): (72, 60),
+        (29, 1): (72, 0),
+        (31, 1): (118, 54), (34, 1): (186, 0), (34, 3): (334, 171),
+        (35, 1): (94, 0), (36, 2): (140, 0), (40, 1): (196, 58),
+        (42, 1): (186, 48), (45, 9): (80, 0),
+    },
+    4: {
+        (2, 3): (68, 24), (3, 1): (32, 0), (6, 4): (76, 29),
+        (14, 4): (60, 21), (20, 1): (106, 43), (26, 4): (64, 21),
+        (28, 4): (86, 35), (34, 3): (88, 44), (38, 5): (42, 16),
+        (39, 1): (32, 0), (40, 1): (26, 0), (41, 1): (30, 0),
+        (42, 1): (26, 0), (46, 3): (94, 55), (48, 4): (50, 18),
+        (50, 4): (50, 13), (54, 4): (246, 119), (56, 3): (74, 26),
+        (57, 1): (30, 0), (60, 4): (48, 17),
+        (69, 1): (34, 0), (69, 2): (17, 0), (69, 3): (14, 0), (69, 4): (15, 0),
+        (69, 5): (13, 0), (69, 6): (25, 0), (69, 7): (76, 0),
+    },
+}
+
+# Each ornament is relative to its written host. The entries specify
+# successive finger dwell times in parts of the host, including the
+# resolution. Some start on the upper auxiliary, some on the main note.
+FIGURES = {
+    # dance, bar, attack: auxiliary, relative lengths (even count starts above)
+    (1, 20, 6): (79, (26, 9, 10, 9, 9, 23)),
+    (2, 4, 1): (81, (25, 16, 12, 9, 11, 10, 9, 10, 9, 26)),
+    (2, 10, 1): (72, (26, 10, 12, 9, 10, 36)),
+    (3, 6, 2): (77, (22, 16, 11, 10, 9, 10, 30)),
+    (3, 8, 2): (76, (28, 11, 10, 9, 10, 9, 26)),
+    (3, 15, 6): (77, (21, 12, 10, 10, 11, 16)),
+    (3, 34, 1): (69, (34, 20, 18, 10, 13, 9, 11, 9, 10, 52)),
+    (3, 36, 2): (77, (23, 17, 14, 11, 13, 10, 11, 41)),
+    (3, 37, 4): (76, (16, 16)),
+    (4, 36, 3): (76, (19, 10, 10)),
+    (4, 54, 1): (69, (9, 8, 9, 14)),
+    # Turn back to B inside A. Hold G sharp almost to the resolution.
+    (4, 69, 6): (71, (9, 8, 8)),
+    (4, 69, 7): (69, (58, 9, 9)),
+}
+
+
+def phrase(notes, rows, dance):
+    """Distribute the movement across its original studio endpoints."""
+    first_bar = int(rows[0]["bar"])
+    spans = BAR_TIME[dance]
+    start, final = notes[0][0], notes[-1][0]
+    scale = (final - start) / sum(v for v in spans if v)
+    bars = {}
+    for note, row in zip(notes[:-1], rows[:-1], strict=True):
+        bars.setdefault(note[3], []).append((note, row))
+    clock = 0
+    air = 0
+    for bar, group in bars.items():
+        span = spans[bar - first_bar]
+        marks = DWELL[dance]
+        fixed = {}
+        weights = {}
+        for i, (note, row) in enumerate(group, 1):
+            if (bar, i) in marks:
+                fixed[i] = marks[bar, i]
+                continue
+            weight = float(row["duration"])
+            if dance == 1:
+                # Lean into the bass and release the answering sixteenths.
+                if bar == 1:
+                    weight = note[1]
+                elif i in (1, 9) or (i in (5, 13) and note[2] <= 72):
+                    weight *= 1.8
+                elif i == len(group):
+                    weight *= 1.15
+            elif dance == 3 and i == 1:
+                weight *= 1.36
+            elif i == 1:
+                weight *= 1.16
+            weights[i] = weight
+        free = span - sum(d for d, _ in fixed.values())
+        assert (free > 0 if weights else free == 0), (dance, bar, free)
+        unit = free / sum(weights.values()) if weights else 0
+        elapsed = 0
+        for i, (note, _) in enumerate(group, 1):
+            if air or (dance == 1 and ((bar == 3 and i in (3, 7, 10)) or (bar == 17 and i == 13))):
+                note[5] = False
+            elif dance == 4 and bar == 69 and i >= 4:
+                note[5] = True
+            width, air = fixed[i] if i in fixed else (weights[i] * unit, 0)
+            note[0] = start + round(scale * (clock + elapsed))
+            elapsed += width
+            note[1] = start + round(scale * (clock + elapsed - air)) - note[0]
+            assert note[1] > 0 and (not air or air * scale >= 6000)
+        clock += span
+    assert start + round(clock * scale) == final
+    if air:
+        notes[-1][5] = False
+
+
+def schedule(soaked=False, *, phrased=False):
     with SCORE.open() as data:
         score = list(csv.DictReader((s for s in data if not s.startswith("#")), delimiter="\t"))
     assert len(score) == 2117
@@ -258,6 +423,15 @@ def schedule(soaked=False):
         cursor += 0.32
         for i, row in enumerate(rows):
             midi, bar = int(row["midi"]), int(row["bar"])
+            # Park drops three answers into the bass. Keep the source
+            # edition intact. The new register changes the fingering,
+            # lip, wind and approach from the preceding note.
+            if phrased and (j, float(row["start"])) in ((2, 42.25), (2, 44.25), (4, 99.5)):
+                midi -= 12
+            if phrased and j == 4 and bar == 10:
+                # Park repeats the upper notes of bar 8 in the echo.
+                # The flute edition exchanges F and G the second time.
+                midi = {18.75: 79, 20.25: 77}.get(float(row["start"]), midi)
             beat = (float(row["start"]) - (0.5 if j in (2, 4) else 0)) % meter
             if not i and j == 1:
                 cursor += 0.21
@@ -314,7 +488,7 @@ def schedule(soaked=False):
             leap = abs(midi - prior)
             joined = (
                 i
-                and not breath
+                and (not breath or phrased)
                 and leap
                 and (
                     row["slur"] == "1"
@@ -326,17 +500,23 @@ def schedule(soaked=False):
             )
             if (midi <= 65 and prior > 65) or (j == 2 and 64 <= midi <= 67 and prior != midi):
                 joined = False
-            if soaked and prior == 64 and midi == 65 and not breath:
+            if phrased and midi == 66 and (j, bar, prior) in ((2, 17, 67), (3, 42, 72)):
+                # Carry air into F sharp from G and from the Sarabande's
+                # descending C. Re-tonguing here jumps a register.
+                joined = True
+            if soaked and prior == 64 and midi == 65 and (not breath or phrased):
                 # Carry the lower mode through the E–F turn without a tongue stop.
                 joined = True
             t = round(cursor * RATE)
             cursor += length
             notes.append([t, round(cursor * RATE) - t, midi, bar, j, bool(joined)])
+        if phrased:
+            phrase(notes[-len(rows):], rows, j)
         cursor += 3
     return notes, dances, math.ceil(cursor)
 
 
-def events(notes):
+def events(notes, *, phrased=False):
     # upper auxiliary and count, Shapiro's trills and short upper mordents
     turns = {
         (2, 4, 80): (81, 9),
@@ -346,7 +526,25 @@ def events(notes):
         (3, 36, 76): (77, 3),
     }
     previous_bar = None
+    attack = 0
     for t, d, m, b, j, join in notes:
+        attack = attack + 1 if previous_bar == (j, b) else 1
+        if phrased:
+            previous_bar = j, b
+            figure = FIGURES.get((j, b, attack))
+            if not figure:
+                yield t, d, m, b, j, join
+                continue
+            auxiliary, weights = figure
+            boundary = t
+            elapsed = 0
+            for step, weight in enumerate(weights):
+                elapsed += weight
+                end = t + round(d * elapsed / sum(weights))
+                pitch = m if (len(weights) - step) % 2 else auxiliary
+                yield boundary, end - boundary, pitch, b, j, bool(step or join)
+                boundary = end
+            continue
         sign = turns.get((j, b, m))
         # Both Corrente trills sit on the downbeat. The same pitch
         # returns as an unmarked sixteenth later in each bar.
@@ -389,12 +587,20 @@ def soaked_stiffness_ratio():
     return (bend * float(wet[4]) / float(values["E_L_wet"]["value"]) + arch) / (bend + arch)
 
 
-def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False):
+def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False, phrased=False):
     if bass_reply and not soaked:
         raise ValueError("The bass reply uses the soaked reed and its opening fingerings")
     result = []
     clock = 0
-    track = list(events(notes))
+    track = list(events(notes, phrased=phrased))
+    # The first A in bar 3 closes the previous line. The C after the
+    # breath starts a piano answer to bar 2, growing back into bar 4.
+    echo = next((i + 1 for i, n in enumerate(track) if n[4] == 1 and n[3] == 3), None) if phrased else None
+    final_turn = notes[-2] if phrased else None
+    if phrased:
+        # E, ornamented D, C. Keep the gesture tied to written score
+        # boundaries even though D expands into several finger changes.
+        lead_in, trill, resolution = [n[0] for n in notes if n[4] == 3 and n[3] == 8][:3]
     cantabile = cantabile or soaked
     stiffness = soaked_stiffness_ratio() if soaked else 1
     compliance = unloaded_compliance() / stiffness if soaked else 0
@@ -496,9 +702,15 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
         return k, p, gap, z
 
     def lead(i):
-        t, _, m, _, _, joined = track[i]
+        t, _, m, b, j, joined = track[i]
         if not i or t > track[i - 1][0] + track[i - 1][1]:
             return 6000
+        if phrased and (j, b, m) == (1, 17, 69) and track[i - 1][2] == 70:
+            # Briefly touch the reed while the B flat key closes.
+            return round(0.005 * RATE)
+        if phrased and joined and m == 66 and (j, b) in ((2, 17), (3, 42)):
+            # Keep the full key lead even though the tongue stays off.
+            return round(0.020 * RATE)
         return round(RATE * (0.005 if joined else 0.012 if m > 73 else 0.030 if m <= 65 else 0.020))
 
     for i, (t, d, m, b, j, join) in enumerate(track):
@@ -523,6 +735,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
         short_sharp = soaked and m == 66 and span < 0.5
         if short_sharp:
             touch = 0.70
+        single_pulse = phrased and j == 3 and m in (71, 72, 74, 76) and span > 0.4
         fermata = cantabile and m == 93
         if fermata:
             touch, z = 0.34, 2.23 if soaked else 2.10
@@ -547,7 +760,18 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
                 depth = max(0, min(1, ((clock - t) / RATE - 0.25) / 0.45))
                 if m not in (65, 69, 71, 72):
                     depth = 0
-                if m == 69:
+                if single_pulse:
+                    # On the Sarabande's sustained middle notes, grow
+                    # one continuous breath pulse within the phrase.
+                    # Restarting a second oscillation on each key change
+                    # can almost silence the blades between crests.
+                    age = max(0, clock - t)
+                    swell += 0.052 * (math.sin(math.pi * (age / d)) - 0.5)
+                    strength = min(1, age / (0.35 * RATE), (end - clock) / (0.25 * RATE))
+                    roll = 0.018 * strength * math.sin(phase)
+                    pressure *= 1 + swell + roll
+                    height *= 1 + swell + 0.75 * roll
+                elif m == 69:
                     # Use one breath pulse on A. The jaw follows that same
                     # pulse, with a smaller, slightly later movement. A
                     # second note-local oscillation can repeatedly throw
@@ -558,6 +782,8 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
                     # the next attack or breath.
                     roll = max(0, min(1, (clock - t) / (0.55 * RATE), (end - clock) / (0.34 * RATE)))
                     roll *= math.sin(phase)
+                    if phrased and (j, b) == (4, 70):
+                        roll *= 0.5
                     support = max(0, support + 0.02 + 0.07 * roll)
                     pressure *= (1 + swell + pulse) * (1 + 0.03 * roll)
                     height *= (1 + swell + 0.75 * pulse - 0.003 * depth * math.cos(phase)) * (1 + 0.014 * roll)
@@ -665,6 +891,17 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
                         support = 0.5 * (support + 0.08)
                         pressure += 1200 * advance
             pads = k
+            if echo is not None and echo <= i < echo + 15:
+                v = max(0, min(1, (clock - track[echo][0]) / (2.8 * RATE)))
+                # Keep a little more support on D and the low G sharp.
+                depth = 0.08 if m == 74 else 0.10 if m == 68 else 0.21
+                level = 1 - depth * (1 - v * v * (3 - 2 * v))
+                pressure *= level
+                height *= level
+                if m == 68 and clock - t < 0.010 * RATE:
+                    pads |= (1 << 8) | (1 << 9) | (1 << 10)
+                if i - echo in (0, 2, 3, 4, 6, 7, 10) and 0 < end - clock < 0.043 * RATE:
+                    tongue = 0.29
             if soaked and j == 1 and i:
                 previous = track[i - 1][2]
                 age = (clock - t) / RATE
@@ -694,6 +931,66 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
                 # jaw in with the wind so the high D still speaks.
                 pressure *= 0.79
                 height *= 0.79
+            if phrased and (j, b, m) == (1, 17, 73):
+                # Carry C sharp to the upward leap without pinching.
+                pressure *= 1.03
+            if phrased and (j, b, m) == (3, 2, 65):
+                # Start the next breath gesture under the sustained F.
+                # Waiting for the fingers leaves the reed open while
+                # the mouth pressure is still catching up on low E.
+                advance = max(0, 1 - (end - clock) / (0.140 * RATE))
+                level = 1 + 0.235 * advance**2 * (3 - 2 * advance)
+                pressure *= level
+                height *= level
+            if phrased and (j, b) == (3, 28) and m in (80, 81):
+                # Ease off G sharp into a fleeting A before breathing.
+                # Without the extra release, A gets the main accent.
+                age = max(0, clock - t) / d
+                level = 1 - 0.41 * age**2 if m == 80 else 0.51
+                pressure *= level
+                height *= level
+            if phrased and (j, b, m) == (3, 29, 68):
+                # Start the new line quietly an octave below.
+                level = 1 - 0.20 * (1 - max(0, clock - t) / d) ** 2
+                pressure *= level
+                height *= level
+            if phrased and j == 4 and b in (9, 10):
+                # Echo bars 7–8 with a shorter stroke. Hold a little
+                # more pressure under the low G in each broken chord.
+                level = 0.87 if m == 67 else 0.79
+                pressure *= level
+                height *= level
+                if track[i + 1][3] <= 10 and 0 < end - clock <= 0.036 * RATE:
+                    tongue = 0.32
+            if phrased and (j, b, m) == (4, 11, 67) and span > 0.2 and clock - t >= 0.088 * RATE:
+                # Lift before the repeated G. Keep the finger down.
+                tongue = 0.48
+            if phrased and j == 4 and m == 64 and span < 0.2 and track[i - 1][2] == 76:
+                # On both octave drops in the Bourrée's E–F figure,
+                # push through the tongue release. E5 otherwise hangs
+                # on for most of the short low E. The longer entry
+                # after the breath uses its own attack.
+                pressure *= 1 + 0.095 * max(0, 1 - max(0, clock - t) / (0.060 * RATE))
+            if phrased and (j, b, m) == (2, 14, 64):
+                # Roll in on the short E after high C. The usual gap
+                # leaves only the tail of this bass note audible.
+                height *= 0.94
+            if phrased and (j, b, m) == (4, 34, 62):
+                # Keep the low D speaking as the wind falls before air.
+                height *= 0.935
+            if final_turn and (j, b) == (4, 69) and t >= final_turn[0]:
+                # One breath across the whole ornament, with a little
+                # more room at the resolution. No new tongue strokes.
+                phase_in_turn = max(0, clock - final_turn[0]) / final_turn[1]
+                level = 1 - 0.08 * (1 + math.sin(math.pi * phase_in_turn))
+                pressure *= level
+                height *= level
+            if phrased and j == 4 and b == 70:
+                if clock < t:
+                    tongue = 0.12
+                level = 1 - 0.32 * (max(0, clock - t) / d) ** 2
+                pressure *= level
+                height *= level
             if soaked and j == 4 and b in (41, 42):
                 # Echo the preceding descent. Back off the wind and close
                 # the jaw together, keeping more support under the bass.
@@ -707,6 +1004,31 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
                     _, _, _, next_bar, _, slurred = track[i + 1]
                     if not slurred and next_bar in (41, 42):
                         tongue = 0.32
+            if phrased and j == 3 and b in (1, 3, 5) and m == 68:
+                # Lean away from the attack, easing into the G sharp.
+                level = 1 - 0.22 * (1 - max(0, clock - t) / d) ** 2
+                pressure *= level
+                height *= level
+            if phrased and (j, b, m) == (3, 7, 67) and span > 0.5:
+                # A short lift at the end of the low G before A.
+                pressure *= 0.95
+                height *= 0.95
+                if 0 < end - clock <= 0.080 * RATE:
+                    tongue = 0.32
+            if phrased and (j, b) == (3, 8) and lead_in < clock and t < resolution:
+                # Hold the lower octave vent open through D–E. Switching
+                # to the half-hole on each D briefly interrupts the upper
+                # register. Only the two lower keys alternate in the trill.
+                if m == 74:
+                    pads = (1 << 2) | (1 << 18) | (7 << 20)
+                blend = max(0, min(1, (clock - lead_in - 0.05 * RATE) / (0.25 * RATE),
+                                    (resolution - clock) / (0.10 * RATE)))
+                sec = clock / RATE
+                pulse = 1 + 0.021 * math.sin(math.tau * (5.1 * sec + 0.22 * math.sin(3 * sec)))
+                breath = pulse * (1 - 0.06 * (clock - trill) / (resolution - trill))
+                pressure += blend * (7000 * breath - pressure)
+                height += blend * (378 * breath - height)
+                support += blend * (0.03 - support)
             until(frame, pads, pressure, height, support, tongue, shade)
 
         if t - lead_frames > clock:
@@ -730,6 +1052,8 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
                 * math.sin(math.pi * v) ** 0.7
                 * min(1, span * 1.6)
             )
+            if single_pulse:
+                pulse = 0
             target = p * (1 + 0.018 * math.cos(math.pi * v) + 0.025 * pulse)
             opening = g * (1 + 0.008 * math.cos(math.pi * v) - 0.006 * pulse)
             arch = math.sin(math.pi * v)
@@ -834,21 +1158,25 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False)
 
 
 if __name__ == "__main__":
-    modes = ("--cantabile", "--soaked", "--bass-reply")
+    modes = ("--cantabile", "--soaked", "--bass-reply", "--phrased")
     if len(sys.argv) not in (2, 3) or (len(sys.argv) == 3 and sys.argv[2] not in modes):
-        sys.exit("usage: oboe.py NEW_FOLDER [--cantabile|--soaked|--bass-reply]")
+        sys.exit("usage: oboe.py NEW_FOLDER [--cantabile|--soaked|--bass-reply|--phrased]")
     folder = Path(sys.argv[1])
     folder.mkdir(parents=True, exist_ok=False)
     mode = sys.argv[2] if len(sys.argv) == 3 else None
-    soaked = mode in ("--soaked", "--bass-reply")
-    notes, dances, seconds = schedule(soaked=soaked)
-    assert len(list(events(notes))) == 2109 + 2 * 8 + 3 * 2
-    controls = gestures(notes, seconds, cantabile=bool(mode), soaked=soaked, bass_reply=mode == "--bass-reply")
+    phrased = mode == "--phrased"
+    soaked = mode in ("--soaked", "--bass-reply", "--phrased")
+    notes, dances, seconds = schedule(soaked=soaked, phrased=phrased)
+    extra = sum(len(weights) - 1 for _, weights in FIGURES.values()) if phrased else 22
+    assert len(list(events(notes, phrased=phrased))) == 2109 + extra
+    controls = gestures(notes, seconds, cantabile=bool(mode), soaked=soaked,
+                        bass_reply=mode == "--bass-reply", phrased=phrased)
     (folder / "gestures").write_bytes(controls)
     (folder / "score.json").write_text(
         json.dumps(
             {
                 "notes": notes,
+                **({"reading": "phrased"} if phrased else {}),
                 "dances": dances,
                 "seconds": seconds,
                 "score": sha256(SCORE.read_bytes()).hexdigest(),
