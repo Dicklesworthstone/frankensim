@@ -1,4 +1,4 @@
-// node tools/organ_live_build.mjs ORGAN_DIR WARM_EXPORT organ_live.wasm
+// node tools/organ_live_build.mjs ORGAN_DIR WARM_EXPORT fs_jet_bank_live.wasm
 // Standalone so rebuilding the console never needs to repack the recital.
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";

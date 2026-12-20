@@ -9,10 +9,11 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from scipy.signal import oaconvolve, resample_poly
+from scipy.signal import oaconvolve
 
 from organ import PERFORMANCE_FRAMES, RATE, score, boundary, frame, inspection, ports, stock, sheet_text
-from room_boundary import air_propagation, diffuse_wall, paths
+from room_boundary import diffuse_wall
+from duct_observation import image_rays, pressure_response, compact_pressures, supported_tube
 
 FULL_SCALE_PA = 2.
 # Dimensions in metres, pickup relative to front rank, diffuse absorption.
@@ -65,55 +66,24 @@ def propagation(src, temp, name):
     """
     close = name in ("loftL","loftR")
     extent, pickup, alpha = ROOMS["nave" if close else name]
+    look = None
     if close:
         side = -1. if name=="loftL" else 1.
         pickup = (.085*side,2.8,2.38)
-    origin = np.array([extent[0]/2, 2., 0.])
-    order = 26
-    grid = np.arange(-order, order+1)
-    cells = np.stack(np.meshgrid(grid, grid, grid), axis=-1).reshape(-1, 3)
-    cells = cells[np.abs(cells).sum(1) <= order]
-    image = cells*extent + np.where(cells%2, extent-(origin+pickup), origin+pickup)
-    delta = image-(src+origin)
-    dist = np.linalg.norm(delta, axis=1)
-    gain = paths(cells, delta, [(diffuse_wall(a),)*2 for a in alpha])/dist
-    if close:
-        # ORTF pair. Reflect the receiving axis once for each crossing
-        # of a parallel wall. delta points from source to image capsule.
         theta = math.radians(55)
-        axis = np.array([side*math.sin(theta),-math.cos(theta),0.])
-        axis_images = np.where(cells%2,-axis,axis)
-        gain *= .5*(1-(delta*axis_images).sum(axis=1)/dist)
-    t = dist*RATE/math.sqrt(1.4*287.05*temp)
+        look = [side*math.sin(theta),-math.cos(theta),0.]
+    origin = np.array([extent[0]/2, 2., 0.])
+    rays = image_rays(extent, np.asarray(src) + origin, origin + pickup,
+                      [(diffuse_wall(a),)*2 for a in alpha], 26, look)
     # 20 C reference relaxation law. Cold case uses the same approximate
     # excess attenuation, changing wave speed and density throughout.
-    pole = air_propagation(RATE, 64, .5)
-    lengths = np.rint(dist).astype(int)
-    taps = np.fft.irfft(np.exp(-np.arange(lengths.max()+1)[:, None]*pole))
-    lag = t.astype(int)
-    frac = t-lag
-    direct = np.zeros(lag.max()+66)
-    reflected = np.zeros_like(direct)
-    for dest, mask in [(direct, (cells == 0).all(1)), (reflected, (cells != 0).any(1))]:
-        for k in range(64):
-            u = lag[mask]+k
-            v = gain[mask]*taps[lengths[mask], k]
-            np.add.at(dest, u, v*(1-frac[mask]))
-            np.add.at(dest, u+1, v*frac[mask])
-    return direct[:lag.min()+66], direct+reflected
+    return pressure_response(*rays, math.sqrt(1.4*287.05*temp), RATE)
 
 
 def sources(flux, card):
-    sub = card[-1]
-    # Compact monopole p = rho/(4 pi r) dQ/dt at retarded time.
-    # Centered derivative at the mechanical clock, anti-alias before
-    # sampling at the audio clock. Edge pressure is already in Pa at 1 m.
-    factor = 101325/(287.05*card[9])*RATE*sub/(4*math.pi)
-    for i in range(2):
-        pressure = np.gradient(flux[:, i])*factor
-        if i == 0:
-            pressure += flux[:, 2]
-        yield resample_poly(pressure, 1, sub)
+    # The third channel is diagnostic only. Edge forces already act on Q.
+    yield from compact_pressures((flux[:, 0], flux[:, 1]), 101325/(287.05*card[9]),
+                                 RATE, card[-1])
 
 
 def listen(flux, run, key, rooms):
@@ -188,6 +158,7 @@ def export(folder, dest, rooms, read_ports=ports, pending_run=None):
             raise ValueError(f"Wrong card or gesture for pipe {key}")
     dest.mkdir()
     run["positions"] = layout(run["bank"])
+    run["receiver"] = "compact-volume-flow-v1"
     run["capped"] = [k for k in run["bank"] if int(k)//128==2]
     run["bars"] = [frame(tick) for tick in range(0,234*384,4*384)]
     count = run["count"]
@@ -285,12 +256,10 @@ def export(folder, dest, rooms, read_ports=ports, pending_run=None):
             card = run["bank"][key][0]
             length, r, t = card[0],card[1],card[7]
             peak = float(abs(x[:,71:]).max())
-            hoop = sheet["young"]*peak/r
-            base = sheet["density"]*9.80665*length
-            if not peak or hoop+base >= sheet.get("proof",math.inf):
+            wall = supported_tube(sheet, length, r, t, peak)
+            if not peak or wall["hoopPa"] + wall["basePa"] >= sheet.get("proof",math.inf):
                 raise ValueError(f"Check wall excursion and support of pipe {key}")
-            run["walls"][key] = dict(peakM=peak,hoopPa=hoop,basePa=base,
-                kg=sheet["density"]*math.pi*((r+t)**2-r**2)*length)
+            run["walls"][key] = wall
             scales[71:] = peak
         codes=np.rint(x/scales*32767).astype("<i2")
         payload=bytes.fromhex(run["take"])+scales.astype("<f4").tobytes()+codes.tobytes()

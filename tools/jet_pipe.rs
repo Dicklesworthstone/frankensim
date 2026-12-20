@@ -2,20 +2,20 @@
 [package]
 edition = "2024"
 [dependencies]
-fs-math = { path = "../crates/fs-math" }
-fs-rand = { path = "../crates/fs-rand" }
+fs-jet-column-live = { path = "../crates/fs-jet-column-live" }
 ---
 #![forbid(unsafe_code)]
-//! Offline moving-port experiment. Compose the actual leaf sources, without
-//! pulling the full flagship workspace into the standalone Cargo script.
+//! Offline moving-port experiment using the shared column and observer.
 //! The input is geometry and pressure/slot/pad trajectories, never pitches.
-include!("jet_pipe/voice.rs");
+use fs_jet_column_live::{JetColumn, SlotDrive, SuctionBoundary, duct::*};
 use std::{
     env,
     fs::File,
     io::{BufWriter, Write},
     path::Path,
 };
+
+const RATE: usize = 48_000;
 
 fn write(out: &mut impl Write, x: f64) -> std::io::Result<()> {
     if !(x as f32).is_finite() {
@@ -65,19 +65,7 @@ fn intake(dir: &Path, air: GasMedium) -> Result<(), Box<dyn std::error::Error>> 
         },
         dt,
     );
-    let mut turbulence = noise::ConstrictionNoise::new_fricative(
-        noise::ConstrictionNoiseCard {
-            seed: 14,
-            duct_radius_m: (area / PI).sqrt(),
-        },
-        dt,
-    )?;
-    let loss = 0.5 * air.density / constriction.powi(2);
-    // Terminate the proximal port in an incident flow wave plus the
-    // impedance of a continuing airway. Without that impedance a bare
-    // Bernoulli resistance vanishes at rest: the whole column keeps
-    // coasting into the lungs long after the player has resumed blowing.
-    let load_z = air.density * air.sound_speed() / constriction;
+    let mut load_port = SuctionBoundary::new(air, area, constriction, dt, 14)?;
     let mut out = BufWriter::new(File::create_new(dir.join("intake.f32"))?);
     for (ms, pair) in load.windows(2).enumerate() {
         if ms % 100 == 0 && dir.join("STOP").exists() {
@@ -87,19 +75,7 @@ fn intake(dir: &Path, air: GasMedium) -> Result<(), Box<dyn std::error::Error>> 
             let mut flux = 0.;
             for j in 0..4 {
                 let p = pair[0] + (pair[1] - pair[0]) * (4 * i + j) as f64 / 192.;
-                // Evaluate the speech jet/obstacle model on the mean
-                // Bernoulli flow, never on its own random fluctuation.
-                let mean = (p / loss).sqrt();
-                let drive = if p > 0. {
-                    turbulence.pressure_pa_stevens_scaled(mean, constriction, area)
-                } else {
-                    0.
-                };
-                turbulence.record(mean);
-                duct.step(&[], |free, z| {
-                    solve_quadratic_flow(free + p + load_z * mean + drive, z + load_z, loss)
-                });
-                flux += duct.end_flow();
+                flux += load_port.draw(&mut duct, &[], p)?;
             }
             write(&mut out, flux / 4.)?;
         }
@@ -135,16 +111,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .try_exists()?
         .then(|| read("sheet.txt"))
         .transpose()?;
-    let Instrument {
-        geometry,
-        mut bore,
-        mut mouth,
-        law,
-        sub,
-        dt,
-        throat,
-        depth,
-    } = instrument(&read("device.txt")?, sheet.as_deref(), &mode)?;
+    let mut column = JetColumn::experiment(&read("device.txt")?, sheet.as_deref(), &mode)?;
+    let geometry = column.geometry().clone();
+    let sub = column.substeps();
     let cells = geometry.cells;
     let count = geometry.side_ports.len();
     let inlet = geometry.node_areas_m2[0];
@@ -167,11 +136,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .collect(),
             exterior: geometry.gas_exterior,
             multi_aperture: true,
-            early_reflections: false,
+            enclosure: None,
         },
-        dt,
+        column.step_seconds(),
         RATE,
-    );
+    )?;
     let mut taps = BufWriter::new(File::create_new(dir.join("ports.f32"))?);
     let mut field = BufWriter::new(File::create_new(dir.join("field.f32"))?);
     let mut envelope = BufWriter::new(File::create_new(dir.join("rms.f32"))?);
@@ -240,7 +209,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let impedance = (gas.density * gas.bulk_modulus).sqrt();
-    let mut initial_work = mouth.work;
+    let mut initial_work = column.aperture_work_j();
     let mut axial_sample = [0.; 33];
     let mut waves = [[0.; 33]; 2];
     for (ms, pair) in knots.windows(2 * stride).step_by(stride).enumerate() {
@@ -256,40 +225,46 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             for (j, x) in u.iter_mut().enumerate() {
                 *x = pair[j] + a * (pair[stride + j] - pair[j]);
             }
-            let drive = u[..5].try_into().unwrap();
-            let jet = AuvrayJet::new(law.clone(), u[2], u[1])?;
-            flux.fill(0.);
-            let before = mouth.work;
+            let drive = SlotDrive {
+                pressure_pa: u[0],
+                flight_m: u[1],
+                height_m: u[2],
+                width_m: u[3],
+                offset_m: u[4],
+            };
+            let before = column.aperture_work_j();
             let record = expose;
-            for tick in 0..sub {
-                if (record || live.is_some()) && tick + 1 == sub {
-                    for (i, x) in previous.iter_mut().enumerate() {
-                        *x = bore.pressure((i * cells + 16) / 32);
+            column.advance_frame::<Box<dyn std::error::Error>>(
+                drive,
+                &u[5..],
+                &mut flux,
+                record,
+                true,
+                |tick, bore, centres, reading| {
+                    // Pressure at the previous half of the last staggered pair.
+                    // The interchange always has at least two steps per sample.
+                    if (record || live.is_some()) && tick + 2 == sub {
+                        for (i, x) in previous.iter_mut().enumerate() {
+                            *x = bore.pressure((i * cells + 16) / 32);
+                        }
                     }
-                }
-                bore.step(&u[5..], |p, z| {
-                    signal = mouth.step(p, z, gas, dt, &jet, drive, throat, depth, record);
-                    signal[0]
-                });
-                if record && tick + 1 < sub {
-                    for x in mouth.centres {
-                        write(&mut flight, x)?;
+                    if record && tick + 1 < sub {
+                        for &x in centres {
+                            write(&mut flight, x)?;
+                        }
                     }
-                }
-                mic.step(&bore, signal[0], 0.);
-                // Integrate volume through each aperture over the output
-                // interval for the image-source receiver. Do not sum rms.
-                flux[0] += signal[0];
-                flux[1] += bore.end_flow();
-                for (j, q) in flux[2..].iter_mut().enumerate() {
-                    *q += bore.port_flow(j);
-                }
-            }
+                    signal = reading;
+                    mic.step(bore, signal[0]);
+                    Ok(())
+                },
+            )?;
+            let bore = column.duct();
+            let work = column.aperture_work_j();
             let t = ms * 48 + s;
             if let Some(out) = &mut live {
                 for (i, prev) in previous.iter().enumerate() {
                     let p = 0.5 * (prev + bore.pressure((i * cells + 16) / 32));
-                    let v = velocity(&bore, i);
+                    let v = velocity(bore, i);
                     if t % 400 == 0 {
                         axial_sample[i] = v;
                     }
@@ -297,10 +272,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     waves[1][i] += (0.5 * (p - impedance * v)).powi(2);
                 }
                 if t % 400 == 399 {
-                    for (sum, old) in mouth.work.iter().zip(initial_work) {
+                    for (sum, old) in work.iter().zip(initial_work) {
                         write(out, (sum - old) * RATE as f64 / 400.)?;
                     }
-                    initial_work = mouth.work;
+                    initial_work = work;
                     for v in axial_sample {
                         write(out, v)?;
                     }
@@ -313,22 +288,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             if record {
                 for (i, &p) in previous.iter().enumerate() {
                     write(&mut scope, 0.5 * (p + bore.pressure((i * cells + 16) / 32)))?;
-                    write(&mut axial, velocity(&bore, i))?;
+                    write(&mut axial, velocity(bore, i))?;
                 }
-                for x in mouth.centres {
+                for x in column.profile_m() {
                     write(&mut scope, x)?;
                 }
-                for (sum, old) in mouth.work.iter().zip(before) {
+                for (sum, old) in work.iter().zip(before) {
                     write(&mut scope, (sum - old) * RATE as f64)?;
                 }
             }
             write(&mut taps, mic.decimated_pressure())?;
-            write(&mut taps, flux[0] / sub as f64)?;
+            write(&mut taps, flux[0])?;
             for &x in &signal[1..] {
                 write(&mut taps, x)?;
             }
             for &x in &flux[1..] {
-                write(&mut taps, x / sub as f64)?;
+                write(&mut taps, x)?;
             }
             for (i, p) in power.iter_mut().enumerate() {
                 *p += bore.pressure(i).powi(2);
@@ -369,7 +344,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(mut w) = wall_motion {
         w.flush()?;
     }
-    let [duct, jet, inertia, radiation, separation] = mouth.work;
+    let [duct, jet, inertia, radiation, separation] = column.aperture_work_j();
     let residual = duct + jet - inertia - radiation - separation;
     println!(
         "mouth J: duct={duct:e} jet={jet:e} inertia={inertia:e} radiation={radiation:e} separation={separation:e} residual={residual:e}"

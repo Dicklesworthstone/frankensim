@@ -8,8 +8,9 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import oaconvolve, resample_poly
-from room_boundary import air_propagation, diffuse_wall, paths
+from scipy.signal import resample_poly
+from room_boundary import diffuse_wall
+from duct_observation import image_rays, volume_response, receive_flows, peak_sheet_stress
 from flute_allemande import FS_PA, RATE, PORTS, digest, sheet_text, metal_card
 
 # Assumed shoeboxes. Dimensions in metres, mouth origin, absorption and
@@ -31,59 +32,28 @@ SPEED, RHO = 343.233814, 1.20410543
 
 def kernel(room, x, angle=0):
     size, origin, absorption, order = ROOMS[room]
-    axis = np.arange(-order, order+1)
-    cells = np.stack(np.meshgrid(axis, axis, axis), -1).reshape(-1, 3)
-    cells = cells[abs(cells).sum(axis=1) <= order]
     theta = np.deg2rad(angle)
     distance = 1. if room in ("salon","direct") else 1.524
-    listener = np.array(origin)+distance*np.array([np.sin(theta),np.cos(theta),0.])
-    delta = cells*size + np.where(cells%2, size-listener, listener) - origin - [x, 0., 0.]
-    r = np.linalg.norm(delta, axis=1)
+    radial = np.array([np.sin(theta), np.cos(theta), 0.])
+    look = -radial if room in ("gallery", "free") else None
+    if room == "cardioid":
+        look = [0., -1., 0.]
     wall = diffuse_wall(absorption)
-    reflection = paths(cells, delta, [(wall, wall)]*2 + [(diffuse_wall(.10), wall)])
-    gain = reflection * RHO/(4*np.pi*r)
-    if room in ("gallery", "free"):
-        # Cardioids aimed individually at the lip plate. Unfolding
-        # reflects their axes along with their positions in each cell.
-        cosine = (delta[:,0]*np.where(cells[:,0]%2,-1.,1.)*np.sin(theta) +
-                  delta[:,1]*np.where(cells[:,1]%2,-1.,1.)*np.cos(theta))/r
-        gain *= .5*(1+cosine)
-    elif room == "cardioid":
-        # Aim the first-order pressure/velocity receiver at the lip plate.
-        # Unfolding the microphone flips the final ray at every y bounce.
-        gain *= .5*(1+delta[:,1]*np.where(cells[:,1]%2,-1.,1.)/r)
-    delay = r*RATE/SPEED
-    i = delay.astype(int)
-    # Keep each sub-sample time of flight. Group only the excess atmospheric
-    # loss and dispersion within one metre of path length (50% RH).
-    air = air_propagation(RATE, 512, .50)
-    result = np.zeros(i.max()+514)
-    bands = np.rint(r/2).astype(int)
-    for band in np.unique(bands):
-        selected = bands == band
-        at = i[selected]
-        start = at.min()
-        train = np.zeros(at.max()-start+2)
-        frac = delay[selected]-at
-        np.add.at(train, at-start, gain[selected]*(1-frac))
-        np.add.at(train, at-start+1, gain[selected]*frac)
-        impulse = np.fft.irfft(np.exp(-air*r[selected].mean()))
-        result[start:start+len(train)+511] += np.convolve(train, impulse)
-    return result
+    r, gain, polar, _ = image_rays(
+        size, [x, 0., 0.], distance * radial,
+        [(wall, wall)] * 2 + [(diffuse_wall(.10), wall)], order, look, np.array(origin))
+    return volume_response(r, gain, polar, RHO, SPEED, RATE)
 
 
 def receive(taps, geometry, room, angle=0, intake=None):
     xs = [0, geometry["length"], *(h[0] for h in geometry["holes"])]
     if len(xs) != len(FLOW):
         raise ValueError("Missing aperture")
-    p = np.zeros(len(taps))
     sources = [(taps[:,col],x) for col,x in zip(FLOW,xs)]
     if intake is not None:
         sources.append((intake, -.008))  # lip aperture next to the riser
-    for flux, x in sources:
-        derivative = np.diff(flux.astype(float), prepend=0.)*RATE
-        p += oaconvolve(derivative, kernel(room, x, angle))[:len(p)]
-    return p
+    return receive_flows(((flux, kernel(room, x, angle)) for flux, x in sources),
+                         RATE, len(taps))
 
 
 def observe(output, name, taps, geo, room, angle, raw, intake=None):
@@ -201,10 +171,8 @@ def produce(run, room, output, audio_only=False):
         stock["coverPeak"] = float(np.max(abs(moving[:,nodes:])))
         # Thin ring hoop stress and clamped plate edge stress at the
         # recorded instants. This is not a guarantee between samples.
-        hoop = np.abs(moving[:,:nodes]).max(axis=0)*stock["young"]/geo["bore"]
-        flex = np.abs(moving[:,nodes:]).max(axis=0)*12*stock["young"]*stock["gauge"]/(
-            (1-stock["poisson"]**2)*np.square(np.asarray(geo["holes"])[:,1]))
-        stock["stressPa"] = float(max(hoop.max(), flex.max()))
+        stock["stressPa"] = peak_sheet_stress(
+            moving[:,:nodes], moving[:,nodes:], stock, geo["bore"], np.asarray(geo["holes"])[:,1])
         if alloy == "gold":
             from cello_alloy import yellow_gold
             if stock["stressPa"] >= yellow_gold().proof:

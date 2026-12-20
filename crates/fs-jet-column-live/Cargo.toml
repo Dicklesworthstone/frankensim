@@ -1,8 +1,12 @@
 [package]
-name = "flute-live"
+name = "fs-jet-column-live"
 version = "0.1.0"
 edition = "2024"
 publish = false
+description = "Moving slot jet coupled to a vented elastic duct and retarded pressure receivers"
+
+[package.metadata.frankensim]
+layer = "L3"
 
 [workspace]
 
@@ -15,9 +19,9 @@ doctest = false
 bench = false
 
 [dependencies]
-fs-control = { path = "../../../crates/fs-control" }
-fs-math = { path = "../../../crates/fs-math" }
-random = { package = "fs-rand", path = "../../../crates/fs-rand" }
+fs-control = { path = "../fs-control" }
+fs-math = { path = "../fs-math" }
+random = { package = "fs-rand", path = "../fs-rand" }
 
 [features]
 live-noise = []

@@ -11,7 +11,7 @@ import { packetSize } from '../src/flutePlayer.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url));
 
 export async function buildKeyboard(outDir){
-  const bytes=readFileSync(process.env.FLUTE_WASM||resolve(root,'engine-flute/target/wasm32-unknown-unknown/release/flute_live.wasm'));
+  const bytes=readFileSync(process.env.FLUTE_WASM||resolve(root,'../../crates/fs-jet-column-live/target/wasm32-unknown-unknown/release/fs_jet_column_live.wasm'));
   const module=new WebAssembly.Module(bytes);
   const exports=WebAssembly.Module.exports(module).map(e=>e.name);
   if(WebAssembly.Module.imports(module).length||!['buffer','setup','render','touch','live_noise'].every(k=>exports.includes(k)))

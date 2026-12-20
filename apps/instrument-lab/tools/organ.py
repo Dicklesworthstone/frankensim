@@ -13,6 +13,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
+from duct_observation import span_rms
 
 RATE = 48000
 # Keep the complete room decay and the same playback span in all four takes.
@@ -239,18 +240,6 @@ def hz(i):
     if i//128==5:
         return 2*hz(i%128)
     return 440*2**((i%128+(24 if i>=384 else 0)-69)/12)
-
-
-def span_rms(width, slit, reach):
-    """RMS pressure of a span average relative to one local fluctuation."""
-    # Hypothesis for these flues: the lateral covariance falls as sech²(s/b)
-    # over the jet half-width b at the lip (JetEdgeExciter::new). Integrate
-    # 2 (width-s) sech²(s/b) / width² from 0 to width. This scales both
-    # stochastic forces before stepping the plug, leaving mean flow alone.
-    u = width / (.45*slit + .08748866*reach)
-    if u < 1e-4:
-        return 1 - u*u/12
-    return math.sqrt(2*(u + math.log1p(math.exp(-2*u)) - math.log(2))) / u
 
 
 def blank(i):

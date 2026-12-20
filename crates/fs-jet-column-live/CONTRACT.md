@@ -1,4 +1,26 @@
-# Play the flute
+# fs-jet-column-live
+
+## Slot and duct
+
+`JetColumn::assemble` joins a moving sheet jet to a sampled duct profile,
+including its gas, termination, side branches, optional stub and elastic
+wall. A `JetAperture` describes throat area, projection width, plate depth,
+clearance and contraction. Each interval receives a supply pressure in
+pascals, slot geometry in metres and a slice of dimensionless openings.
+The caller gets mean outward volume flows in m³/s, in the order returned
+by `outlets_m()`. The observer never enters the momentum solve.
+`SuctionBoundary` instead draws air through an orifice with a continuing
+line impedance and a flow-dependent fluctuating load.
+
+The moving jet uses a convective history, a reduced shear-layer closure
+and a lumped aperture plug. The duct resolves axial waves, with no
+claim to resolve 3D turbulence, wide-angle scattering or local shocks.
+The substep clock must resolve both the axial grid and the shear layer.
+G0 closes local aperture work in a blind test cavity. G1 checks transit
+through a suction line. G3 checks probe independence. Replay requires the
+same build, feature set, clock, seed and ordered input samples.
+
+## Play the flute
 
 One Wasm instance represents one silver concert flute. An input frame is
 pressure (Pa), jet length, slot height, width and offset (m), then the
@@ -79,12 +101,18 @@ From apps/instrument-lab, with the same prerequisites as the recital,
 the wasm32-unknown-unknown target and a fresh output path, run
 
 ```sh
-cargo test --locked --manifest-path engine-flute/Cargo.toml --features live-noise
-RUSTFLAGS="-Ctarget-feature=+simd128" cargo build --release --locked --manifest-path engine-flute/Cargo.toml --target wasm32-unknown-unknown --features live-noise
-export FLUTE_WASM="${CARGO_TARGET_DIR:-engine-flute/target}/wasm32-unknown-unknown/release/flute_live.wasm"
+cargo test --locked --manifest-path ../../crates/fs-jet-column-live/Cargo.toml --features live-noise
+RUSTFLAGS="-Ctarget-feature=+simd128" cargo build --release --locked --manifest-path ../../crates/fs-jet-column-live/Cargo.toml --target wasm32-unknown-unknown --features live-noise
+export FLUTE_WASM="${CARGO_TARGET_DIR:-../../crates/fs-jet-column-live/target}/wasm32-unknown-unknown/release/fs_jet_column_live.wasm"
 node --test tests/flute-live.test.mjs
 node tools/build-flute-live.mjs dist/play
 ```
+
+For a paired G5 replay, supply `FLUTE_REFERENCE_WASM` and `FLUTE_RECITAL`
+to the same Node test. The recital directory contains `device.txt`,
+`sheet.txt` and the complete 1 ms `controls.f32` trajectory. This compares
+both builds' pressure, inlet flow and every 128-frame probe packet bit
+for bit. Both builds must support the same live turbulent load sampler.
 
 The recital's `build-flute.mjs --site` includes the keyboard under
 `/flute/play/` and sets cross-origin isolation headers for that path.

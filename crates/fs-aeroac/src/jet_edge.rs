@@ -50,7 +50,7 @@ pub struct JetEdgeSpec {
     pub enable_channel_inertia: bool,
     /// Enable Howe / Fabre–Hirschberg sharp-edge quadratic vortex shedding.
     pub enable_vortex_shedding: bool,
-    /// Enable dual-path Strouhal shear-layer & edge-impingement turbulence.
+    /// Enable the Strouhal shear-layer pressure load on the aperture.
     pub enable_turbulence: bool,
     /// Deterministic PRNG seed for the turbulence stream.
     pub seed: u64,
@@ -75,9 +75,6 @@ pub struct JetEdgeReading {
     pub tip_displacement: f64,
     /// Spreading Bickley jet half-width at the edge `b(W)` `[m]`.
     pub edge_half_width: f64,
-    /// Direct exterior edge-impingement dipole pressure referenced to 1 m `[Pa*m]`.
-    pub direct_noise_at_1m: f64,
-
     /// Upstream pressure drive force across channel exit `P_drive * A_chan` `[N]`.
     pub force_drive: f64,
     /// Interior duct acoustic back-pressure force on aperture plug `p_0 * S_m` `[N]`.
@@ -260,8 +257,6 @@ pub struct JetEdgeExciter {
     q_aperture: f64,
     rng: DetRng,
     loop_bp: SvfBandpass,
-    dir_bp_lo: SvfBandpass,
-    dir_bp_hi: SvfBandpass,
 }
 
 impl JetEdgeExciter {
@@ -342,8 +337,6 @@ impl JetEdgeExciter {
             q_aperture: 0.0,
             rng: DetRng::new(spec.seed),
             loop_bp: SvfBandpass::new(),
-            dir_bp_lo: SvfBandpass::new(),
-            dir_bp_hi: SvfBandpass::new(),
         }
     }
 
@@ -465,9 +458,10 @@ impl JetEdgeExciter {
         self.dq_in_filt += diff_a * (dq_raw - self.dq_in_filt);
         let p_jet_drive = -rho * (self.dipole_distance / self.aperture_area) * self.dq_in_filt;
 
-        // 4. Dual-path Strouhal shear-layer & edge-impingement turbulence
+        // 4. Reduced shear-layer pressure load. It acts on the same plug as
+        // the jet dipole. The exterior receives only the resulting flows.
         let edge_speed = u_core * self.lip_speed_ratio;
-        let (p_turb_loop, direct_noise_at_1m) = if self.turbulence_enabled && edge_speed > 0.4 {
+        let p_turb_loop = if self.turbulence_enabled && edge_speed > 0.4 {
             let u_core = edge_speed;
             let q_dyn = 0.5 * rho * u_core * u_core;
             let q_eff = q_dyn / (1.0 + 0.0022 * q_dyn);
@@ -477,27 +471,15 @@ impl JetEdgeExciter {
             let edge_impinge = 0.45 + 0.85 * sech2;
 
             let n1 = self.rng.normal();
-            let n2 = self.rng.normal();
+            // Keep the original two-draw stride of the load stream, so
+            // existing pressure and flux traces replay sample for sample.
+            let _ = self.rng.normal();
             let f_loop = (0.20 * u_core / self.h_out).clamp(320.0, 6500.0);
             let w_loop = self.loop_bp.step(n1, f_loop, 0.78, dt);
-            let p_loop = self.turbulence_gain * 0.19 * q_eff * re_gate * edge_impinge * w_loop;
-
-            let f_dir_lo = (0.24 * u_core / self.h_out).clamp(600.0, 5500.0);
-            let f_dir_hi = (0.48 * u_core / self.h_out).clamp(1400.0, 9500.0);
-            let w_dir = 0.65 * self.dir_bp_lo.step(n2, f_dir_lo, 0.85, dt)
-                + 0.45 * self.dir_bp_hi.step(n1, f_dir_hi, 1.05, dt);
-            let p_dir = self.turbulence_gain
-                * 0.14
-                * q_eff
-                * self.aperture_area.sqrt()
-                / (4.0 * PI)
-                * re_gate
-                * edge_impinge
-                * w_dir;
-            (p_loop, p_dir)
+            self.turbulence_gain * 0.19 * q_eff * re_gate * edge_impinge * w_loop
         } else {
             let _ = self.rng.normal();
-            (0.0, 0.0)
+            0.0
         };
 
         // 5. Implicit aperture air-plug momentum solve (duct + jet dipole + Howe vortex + rad)
@@ -535,7 +517,6 @@ impl JetEdgeExciter {
             aperture_flow: q_mid,
             tip_displacement: tip_eta,
             edge_half_width: self.b_edge,
-            direct_noise_at_1m,
             force_drive: p_drive_pa.max(0.0) * self.chan_area,
             force_duct: p_duct_actual * s_m,
             force_jet_dipole: p_jet_drive * s_m,

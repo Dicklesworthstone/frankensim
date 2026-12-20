@@ -2,25 +2,20 @@
 [package]
 edition = "2024"
 [dependencies]
-fs-math = { path = "../crates/fs-math" }
+fs-jet-bank-live = { path = "../crates/fs-jet-bank-live" }
 ---
 #![forbid(unsafe_code)]
 //! Pressure-driven flues with open or rigidly capped resonators.
 //! Same leaf sources as the live device, without its key slew or room taps.
 //! One row per physical resonator, not per note. Controls in integer audio
 //! samples, all geometry in metres. See data/instruments/phrases/bwv525.md.
-#[path = "../crates/fs-duct/src/live_duct.rs"]
-#[allow(dead_code)]
-mod duct;
-#[path = "../crates/fs-aeroac/src/jet_edge.rs"]
-#[allow(dead_code)]
-mod edge;
+use fs_jet_bank_live::{duct, edge, slot};
 
-use duct::{BranchedDuct, BranchedDuctSpec, GasMedium, TerminationKind};
-use edge::{JetEdgeExciter, JetEdgeMedium, JetEdgeReading, JetEdgeSpec};
+use duct::{BranchedDuct, TerminationKind};
+use edge::JetEdgeReading;
+use slot::{SHORT_STROKE, SlotTube, discharge};
 use std::{
     env,
-    f64::consts::PI,
     fs::File,
     io::{self, BufWriter, Write},
     path::Path,
@@ -55,61 +50,20 @@ fn solve(row: &str, dir: &Path, stream: bool) -> io::Result<()> {
             .parse::<f64>()
             .unwrap()
     };
-    let [
-        length,
-        radius,
-        width,
-        height,
-        reach,
-        offset,
-        channel,
-        wall,
-        pressure,
-        temp,
-        noise,
-    ] = std::array::from_fn(|_| read());
-    let [cells, sub, count]: [usize; 3] = std::array::from_fn(|_| read() as usize);
-    assert!((8..=512).contains(&cells) && (2..=16).contains(&sub) && count <= RATE * 300);
-    assert!(
-        [
-            length, radius, width, height, reach, channel, wall, pressure, temp
-        ]
-        .iter()
-        .all(|&v| v.is_finite() && v > 0.)
-    );
-    let dt = 1. / (sub * RATE) as f64;
-    // Ideal dry air, SI. Dynamic viscosity from Sutherland's law.
-    let rho = 101325. / (287.05 * temp);
-    let nu = 1.716e-5 * (temp / 273.15).powf(1.5) * 383.55 / (temp + 110.4) / rho;
-    let gas = GasMedium {
-        density: rho,
-        bulk_modulus: 1.4 * 101325.,
-        kinematic_viscosity: nu,
-        prandtl: 0.71,
-        gamma: 1.4,
+    let tube = SlotTube::read(std::array::from_fn(|_| read())).map_err(io::Error::other)?;
+    let (cells, sub, count) = (tube.cells, tube.substeps, read() as usize);
+    assert!(sub >= 2 && count <= RATE * 300);
+    let termination = if capped {
+        TerminationKind::Closed
+    } else {
+        TerminationKind::Unflanged
     };
-    assert!(gas.sound_speed() * dt * (cells as f64) < 0.9 * length);
-    let medium = JetEdgeMedium {
-        density: rho,
-        sound_speed: gas.sound_speed(),
-        kinematic_viscosity: nu,
-    };
-    let spec = BranchedDuctSpec {
-        length_m: length,
-        cells,
-        node_areas_m2: vec![PI * radius * radius; cells + 1],
-        gas_inlet: gas,
-        gas_outlet: gas,
-        gas_exterior: gas,
-        side_ports: vec![],
-        corrected_branches: true,
-        upstream_stub: None,
-        termination: if capped {
-            TerminationKind::Closed
-        } else {
-            TerminationKind::Unflanged
-        },
-    };
+    let seed = 20261218_u64
+        .checked_add(id as u64)
+        .ok_or_else(|| io::Error::other("seed overflow"))?;
+    let (spec, mut jet, dt) = tube
+        .assemble(RATE, termination, seed, spreading)
+        .map_err(io::Error::other)?;
     // An absent sheet retains the historical rigid-bore control. The
     // cylinder gauge is the same stock as the mouth. A stopped pipe has
     // a solid, supported plug, not a freely vibrating membrane.
@@ -132,37 +86,13 @@ fn solve(row: &str, dir: &Path, stream: bool) -> io::Result<()> {
                 young,
                 poisson,
                 loss,
-                thickness: wall,
+                thickness: tube.wall_m,
             },
         )
         .map_err(io::Error::other)?
     } else {
         BranchedDuct::new(&spec, dt)
     };
-    let mut jet = JetEdgeExciter::new(
-        &JetEdgeSpec {
-            channel_length_m: channel,
-            channel_width_m: width,
-            channel_height_in_m: height,
-            channel_height_out_m: height,
-            cutup_length_m: reach,
-            aperture_width_m: width,
-            aperture_wall_m: wall,
-            edge_offset_m: offset,
-            vena_contracta_alpha: 0.6,
-            turbulence_gain: noise,
-            enable_channel_inertia: true,
-            enable_vortex_shedding: true,
-            enable_turbulence: true,
-            seed: 20261218 + id as u64,
-        },
-        medium,
-        medium,
-        dt,
-    );
-    if spreading {
-        jet.apply_linear_spreading();
-    }
     let controls: Vec<usize> = fields.map(|s| s.parse().unwrap()).collect();
     assert!(
         controls.len() >= 2 && controls.len() % 2 == 0 && controls.windows(2).all(|w| w[0] < w[1])
@@ -207,28 +137,21 @@ fn solve(row: &str, dir: &Path, stream: bool) -> io::Result<()> {
                 let t = ((frame - controls[event - 1]) * sub + k) as f64 * dt;
                 // Measured short attack of Castellengo's foot and the
                 // release ramp from the matching performance card.
-                drive = if event % 2 == 1 {
-                    let open = 125. / 360. * (t / 0.009).min(1.)
-                        + 235. / 360. * ((t - 0.009) / 0.036).clamp(0., 1.);
-                    start + (pressure - start) * open
-                } else {
-                    start * (1. - t / 0.0105).max(0.)
-                };
+                drive = SHORT_STROKE.pressure_pa(t, start, tube.feed_pa, event % 2 == 1);
             }
-            bore.step(&[], |p, z| {
-                edge = jet.step(drive, p, z);
-                edge.aperture_flow
-            });
+            edge = discharge(&mut bore, &mut jet, drive);
+            // Retain the three-column interchange width. Only the two
+            // volume velocities radiate. The last column is a force probe.
             record(
                 &mut flows,
-                &[edge.aperture_flow, bore.end_flow(), edge.direct_noise_at_1m],
+                &[edge.aperture_flow, bore.end_flow(), edge.force_turbulence],
             )?;
             energy += bore.pressure(cells / 2).powi(2);
         }
         if let Some((a, b, trace)) = &mut window
             && (*a..*b).contains(&frame)
         {
-            let u = edge.aperture_flow / (reach * width);
+            let u = edge.aperture_flow / (tube.reach_m * tube.width_m);
             // Signed powers on the plug. Positive means work on the plug.
             record(
                 trace,
@@ -310,6 +233,8 @@ fn main() -> io::Result<()> {
 // stream at the port has the opposite sign to the duct's outward flow.
 #[test]
 fn aperture_work_closes() {
+    use edge::{JetEdgeExciter, JetEdgeMedium, JetEdgeSpec};
+    use std::f64::consts::PI;
     let dt = 1. / 96000.;
     let air = JetEdgeMedium {
         density: 1.2,

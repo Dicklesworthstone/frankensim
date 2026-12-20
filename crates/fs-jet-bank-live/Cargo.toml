@@ -1,18 +1,21 @@
 [package]
-name = "organ-live"
+name = "fs-jet-bank-live"
 version = "0.1.0"
 edition = "2024"
 publish = false
+description = "Jet-excited columns on a common or independent pneumatic supply"
+
+[package.metadata.frankensim]
+layer = "L3"
 
 [workspace]
 
 [lib]
 crate-type = ["cdylib", "rlib"]
-test = false
 doctest = false
 
 [dependencies]
-fs-math = { path = "../../../crates/fs-math" }
+fs-math = { path = "../fs-math" }
 
 [profile.release]
 lto = "fat"

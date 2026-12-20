@@ -7,7 +7,7 @@ import json
 import numpy as np
 
 from organ import RATE, frame, hz, peak, ports, run, score, span_rms, stock
-from organ_observer import export, layout, propagation
+from organ_observer import export, layout, propagation, sources
 
 
 def direct_pitch(ports, card, position):
@@ -24,7 +24,7 @@ def direct_pitch(ports, card, position):
                  for offset in ([0.,card[1],0.], [0.,0.,card[0]])]
     lag = (distances[1]-distances[0])*fs/c
     base = np.arange(len(ports))
-    pressure = np.gradient(ports[:,0])*fs*rho/(4*math.pi)+ports[:,2]
+    pressure = np.gradient(ports[:,0])*fs*rho/(4*math.pi)
     pressure /= distances[0]
     pressure += np.interp(base-lag, base, np.gradient(ports[:,1]))*fs*rho/(4*math.pi*distances[1])
     return peak(pressure[round(.048*fs):-round(.004*fs)],fs)
@@ -161,8 +161,12 @@ def check_duct(binary, root, meta):
     coherent[10] = 1.
     reference = trial("coherent",coherent)
     # The pressure fluctuation moves the plug and travels to the far end.
-    # A change to only the directly radiated edge term would fail here.
+    # Neither new force diagnostics nor legacy edge traces drive the receiver.
     assert all(not np.array_equal(x[:,i],reference[:,i]) for i in range(3))
+    diagnostics = np.zeros_like(x)
+    diagnostics[:,2] = reference[:,2]
+    assert np.any(diagnostics[:,2])
+    assert all(not np.any(channel) for channel in sources(diagnostics,card))
     assert not trial("idle",card,(RATE,RATE+1)).any()
     try:
         peak(np.zeros(RATE),RATE)

@@ -3,17 +3,8 @@
 version = 4
 
 [[package]]
-name = "flute-live"
+name = "fs-jet-bank-live"
 version = "0.1.0"
-dependencies = [
- "fs-control",
- "fs-math",
- "fs-rand",
-]
-
-[[package]]
-name = "fs-control"
-version = "0.0.1"
 dependencies = [
  "fs-math",
 ]
@@ -21,10 +12,3 @@ dependencies = [
 [[package]]
 name = "fs-math"
 version = "0.0.1"
-
-[[package]]
-name = "fs-rand"
-version = "0.0.1"
-dependencies = [
- "fs-math",
-]

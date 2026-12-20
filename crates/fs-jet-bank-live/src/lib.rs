@@ -1,23 +1,25 @@
-//! Fixed-rate instrument binding. Geometry enters once. Key and supply
-//! commands cross the audio boundary during play. Buffers belong to the bank.
+//! Pneumatic supply, staged valves and slot-driven tubes.
+//! The browser packet adapter provides the rack and chamber geometry.
 #![deny(unsafe_op_in_unsafe_fn)]
 
-#[path = "../../../../crates/fs-duct/src/live_duct.rs"]
+#[path = "../../fs-duct/src/live_duct.rs"]
 #[allow(dead_code)]
-mod duct;
-#[path = "../../../../crates/fs-aeroac/src/jet_edge.rs"]
+pub mod duct;
+#[path = "../../fs-aeroac/src/jet_edge.rs"]
 #[allow(dead_code)]
-mod edge;
-#[path = "../../../../crates/fs-aeroac/src/room.rs"]
+pub mod edge;
+#[path = "../../fs-aeroac/src/room.rs"]
 #[allow(dead_code)]
 mod room;
+pub mod slot;
 
 use duct::{
     ApertureReceiver, ApertureReceiverSpec, BranchedDuct, BranchedDuctSpec, GasMedium,
     StubCavitySpec, TerminationKind,
 };
-use edge::{JetEdgeExciter, JetEdgeMedium, JetEdgeSpec};
-use std::{cell::RefCell, f64::consts::PI};
+use edge::JetEdgeExciter;
+use slot::{SHORT_STROKE, SlotTube, ValveStroke, air, discharge};
+use std::cell::RefCell;
 
 const RATE: usize = 48_000;
 const BLOCK: usize = 128;
@@ -25,42 +27,91 @@ const MAX: usize = 64;
 const CHEST_PA: f64 = 240.;
 type Card = [f64; 13];
 
-fn air(temp: f64) -> GasMedium {
-    let rho = 101325. / (287.05 * temp);
-    GasMedium {
-        density: rho,
-        bulk_modulus: 1.4 * 101325.,
-        kinematic_viscosity: 1.716e-5 * (temp / 273.15).powf(1.5) * 383.55
-            / (temp + 110.4)
-            / rho,
-        prandtl: 0.71,
-        gamma: 1.4,
-    }
-}
+/// A feed pipe opening into a constant-pressure reservoir. Independent
+/// consumers share one junction. Pressure is relative to the undisturbed
+/// supply, and a positive demand draws air out of the junction.
+pub struct SupplyLine(BranchedDuct);
 
-// Junction at node 0. The far end opens into a large reservoir, the
-// blind branch represents the rack's 49.8 L of air. See bwv525.md.
-fn trunk() -> BranchedDuct {
-    let gas = air(293.15);
-    BranchedDuct::new(
-        &BranchedDuctSpec {
-            length_m: 2.60,
-            cells: 32,
-            node_areas_m2: vec![0.222 * 0.098; 33],
+impl SupplyLine {
+    pub fn new(
+        length_m: f64,
+        area_m2: f64,
+        gas: GasMedium,
+        pocket: Option<StubCavitySpec>,
+        cells: usize,
+        dt_s: f64,
+    ) -> Result<Self, &'static str> {
+        let positive = |x: f64| x.is_finite() && x > 0.;
+        if !(8..=512).contains(&cells)
+            || ![
+                length_m,
+                area_m2,
+                dt_s,
+                gas.density,
+                gas.bulk_modulus,
+                gas.kinematic_viscosity,
+                gas.prandtl,
+                gas.gamma,
+            ]
+            .into_iter()
+            .all(positive)
+            || gas.sound_speed() * dt_s * cells as f64 >= 0.9 * length_m
+            || pocket.is_some_and(|s| {
+                ![s.length_m, s.area_near_m2, s.area_far_m2]
+                    .into_iter()
+                    .all(positive)
+            })
+        {
+            return Err("invalid feed line or unstable time step");
+        }
+        let spec = BranchedDuctSpec {
+            length_m,
+            cells,
+            node_areas_m2: vec![area_m2; cells + 1],
             gas_inlet: gas,
             gas_outlet: gas,
             gas_exterior: gas,
             side_ports: vec![],
             corrected_branches: true,
-            upstream_stub: Some(StubCavitySpec {
-                length_m: 1.66,
-                area_near_m2: 0.030,
-                area_far_m2: 0.030,
-            }),
+            upstream_stub: pocket,
             termination: TerminationKind::Unflanged,
-        },
+        };
+        Ok(Self(BranchedDuct::new(&spec, dt_s)))
+    }
+
+    pub fn pressure_pa(&self) -> f64 {
+        self.0.pressure(0)
+    }
+
+    /// Apply each load's mean volume flow over the same elapsed interval.
+    pub fn step(&mut self, demands_m3_s: &[f64]) -> Result<f64, &'static str> {
+        let draw = demands_m3_s.iter().sum::<f64>();
+        if !draw.is_finite() {
+            return Err("nonfinite demand");
+        }
+        let pressure = self.0.step(&[], |_, _| draw);
+        if !pressure.is_finite() {
+            return Err("nonfinite supply pressure");
+        }
+        Ok(draw)
+    }
+}
+
+// The browser rack has a 49.8 L pocket. See bwv525.md.
+fn trunk() -> SupplyLine {
+    SupplyLine::new(
+        2.60,
+        0.222 * 0.098,
+        air(293.15),
+        Some(StubCavitySpec {
+            length_m: 1.66,
+            area_near_m2: 0.030,
+            area_far_m2: 0.030,
+        }),
+        32,
         1. / RATE as f64,
     )
+    .expect("valid rack dimensions")
 }
 
 pub struct Pipe {
@@ -70,6 +121,8 @@ pub struct Pipe {
     cells: usize,
     sub: usize,
     supply: f64,
+    connected: bool,
+    stroke: ValveStroke,
     held: bool,
     elapsed: usize,
     start: f64,
@@ -77,108 +130,77 @@ pub struct Pipe {
 }
 
 impl Pipe {
-    pub fn new(id: usize, card: Card) -> Option<Self> {
-        let [
-            length,
-            radius,
-            width,
-            height,
-            reach,
-            offset,
-            channel,
-            wall,
-            pressure,
-            temp,
-            noise,
-            cells,
-            sub,
-        ] = card;
-        if !card.iter().all(|v| v.is_finite() && *v > 0.)
-            || temp != 293.15
-            || !matches!(cells, 16. | 48.)
-            || !matches!(sub, 2. | 4. | 8.)
+    pub fn from_slot(
+        tube: SlotTube,
+        termination: TerminationKind,
+        stroke: ValveStroke,
+        connected: bool,
+        seed: u64,
+        microphone_m: [f64; 3],
+    ) -> Result<Self, &'static str> {
+        if ![stroke.first_s, stroke.second_s, stroke.release_s]
+            .iter()
+            .all(|t| t.is_finite() && *t > 0.)
+            || !(0.0..=1.).contains(&stroke.first_fraction)
         {
-            return None;
+            return Err("invalid valve stroke");
         }
-        let (cells, sub) = (cells as usize, sub as usize);
-        let dt = 1. / (sub * RATE) as f64;
-        let gas = air(temp);
-        if gas.sound_speed() * dt * cells as f64 >= 0.9 * length {
-            return None;
-        }
-        let medium = JetEdgeMedium {
-            density: gas.density,
-            sound_speed: gas.sound_speed(),
-            kinematic_viscosity: gas.kinematic_viscosity,
-        };
-        let mut jet = JetEdgeExciter::new(
-            &JetEdgeSpec {
-                channel_length_m: channel,
-                channel_width_m: width,
-                channel_height_in_m: height,
-                channel_height_out_m: height,
-                cutup_length_m: reach,
-                aperture_width_m: width,
-                aperture_wall_m: wall,
-                edge_offset_m: offset,
-                vena_contracta_alpha: 0.6,
-                turbulence_gain: noise,
-                enable_channel_inertia: true,
-                enable_vortex_shedding: true,
-                enable_turbulence: true,
-                seed: 20261218 + id as u64,
-            },
-            medium,
-            medium,
-            dt,
-        );
-        jet.apply_linear_spreading();
-        let bore = BranchedDuct::new(
-            &BranchedDuctSpec {
-                length_m: length,
-                cells,
-                node_areas_m2: vec![PI * radius * radius; cells + 1],
-                gas_inlet: gas,
-                gas_outlet: gas,
-                gas_exterior: gas,
-                side_ports: vec![],
-                corrected_branches: true,
-                upstream_stub: None,
-                termination: if id / 128 == 2 {
-                    TerminationKind::Closed
-                } else {
-                    TerminationKind::Unflanged
-                },
-            },
-            dt,
-        );
+        let (spec, jet, dt) = tube.assemble(RATE, termination, seed, true)?;
+        let bore = BranchedDuct::new(&spec, dt);
         // A compact source for the common room. Include relative flight
         // time and interference between the mouth and top at one metre.
         let mic = ApertureReceiver::new(
             &ApertureReceiverSpec {
-                mic_position_m: [0., 1., 0.],
-                inlet_position_m: [0., radius, 0.],
-                end_position_m: [0., 0., length],
+                mic_position_m: microphone_m,
+                inlet_position_m: [0., tube.radius_m, 0.],
+                end_position_m: [0., 0., tube.length_m],
                 port_positions_m: vec![],
-                exterior: gas,
+                exterior: spec.gas_exterior,
                 multi_aperture: true,
-                early_reflections: false,
+                enclosure: None,
             },
             dt,
             RATE,
-        );
-        Some(Self {
+        )?;
+        Ok(Self {
             bore,
             jet,
             mic,
-            cells,
-            sub,
-            supply: pressure,
+            cells: tube.cells,
+            sub: tube.substeps,
+            supply: tube.feed_pa,
+            connected,
+            stroke,
             held: false,
             elapsed: 0,
             start: 0.,
             drive: 0.,
         })
+    }
+
+    /// Compatibility adapter for the 13-number rack description.
+    pub fn new(id: usize, card: Card) -> Option<Self> {
+        let tube = SlotTube::read(card).ok()?;
+        if tube.kelvin != 293.15
+            || !matches!(tube.cells, 16 | 48)
+            || !matches!(tube.substeps, 2 | 4 | 8)
+        {
+            return None;
+        }
+        let termination = if id / 128 == 2 {
+            TerminationKind::Closed
+        } else {
+            TerminationKind::Unflanged
+        };
+        Self::from_slot(
+            tube,
+            termination,
+            SHORT_STROKE,
+            id / 128 != 4,
+            20261218_u64.checked_add(id as u64)?,
+            [0., 1., 0.],
+        )
+        .ok()
     }
 
     pub fn press(&mut self, down: bool) {
@@ -193,30 +215,26 @@ impl Pipe {
         self.advance(0.).0
     }
 
-    fn advance(&mut self, delta_pa: f64) -> (f32, f64) {
+    /// Receiver pressure in Pa and the mean supply demand in m³/s.
+    pub fn advance(&mut self, delta_pa: f64) -> (f32, f64) {
         let dt = 1. / (self.sub * RATE) as f64;
         let mut draw = 0.;
         for _ in 0..self.sub {
             let t = self.elapsed as f64 * dt;
             self.elapsed = self.elapsed.saturating_add(1);
-            self.drive = if self.held {
-                let lift = 125. / 360. * (t / 0.009).min(1.)
-                    + 235. / 360. * ((t - 0.009) / 0.036).clamp(0., 1.);
-                self.start + (self.supply - self.start) * lift
-            } else {
-                self.start * (1. - t / 0.0105).max(0.)
-            };
+            self.drive = self
+                .stroke
+                .pressure_pa(t, self.start, self.supply, self.held);
             // The commanded fraction remains independent of the supply.
             // A shut valve must block even a large pressure fluctuation.
-            let foot = self.drive + (self.drive / self.supply) * delta_pa;
-            let mut edge = edge::JetEdgeReading::default();
-            self.bore.step(&[], |p, z| {
-                edge = self.jet.step(foot, p, z);
-                edge.aperture_flow
-            });
+            let foot = if self.connected {
+                self.drive + (self.drive / self.supply) * delta_pa
+            } else {
+                self.drive
+            };
+            let edge = discharge(&mut self.bore, &mut self.jet, foot);
             draw += edge.jet_flow;
-            self.mic
-                .step(&self.bore, edge.aperture_flow, edge.direct_noise_at_1m);
+            self.mic.step(&self.bore, edge.aperture_flow);
         }
         (self.mic.decimated_pressure() as f32, draw / self.sub as f64)
     }
@@ -230,7 +248,7 @@ struct Bank {
     probes: Vec<f32>,
     impulse: Vec<f32>,
     shared: bool,
-    trunk: Option<BranchedDuct>,
+    trunk: Option<SupplyLine>,
     wind: [f32; 3],
 }
 
@@ -238,7 +256,7 @@ thread_local! { static BANK: RefCell<Bank> = RefCell::new(Bank::default()); }
 
 // Setup and room construction precede all JS views into Wasm memory.
 // No allocation or host pointer dereference on the render path.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn buffer(which: u32) -> usize {
     BANK.with_borrow_mut(|b| match which {
         0 => b.config.as_mut_ptr() as usize,
@@ -250,7 +268,7 @@ pub extern "C" fn buffer(which: u32) -> usize {
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn add_pipe(id: usize) -> bool {
     BANK.with_borrow_mut(|b| {
         // The lower manual's 2′ rank has its own high-pressure feed.
@@ -270,7 +288,7 @@ pub extern "C" fn add_pipe(id: usize) -> bool {
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn press(index: usize, down: bool) {
     BANK.with_borrow_mut(|b| {
         if let Some(pipe) = b.pipes.get_mut(index) {
@@ -279,12 +297,12 @@ pub extern "C" fn press(index: usize, down: bool) {
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn shared_wind(enabled: bool) {
     BANK.with_borrow_mut(|b| b.shared = enabled);
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn render(frames: usize) -> bool {
     BANK.with_borrow_mut(|b| {
         if frames == 0 || frames > b.audio.len() {
@@ -313,31 +331,27 @@ pub extern "C" fn render(frames: usize) -> bool {
         let mut high = f64::NEG_INFINITY;
         let mut sum = 0.;
         for y in &mut b.audio[..frames] {
-            let pressure = trunk.pressure(0);
+            let pressure = trunk.pressure_pa();
             let delta = if b.shared { pressure } else { 0. };
             low = low.min(pressure);
             high = high.max(pressure);
             *y = 0.;
-            let mut draw = 0.;
-            for &i in &active[..n] {
+            let mut demands = [0.; MAX];
+            for (j, &i) in active[..n].iter().enumerate() {
                 let pipe = &mut b.pipes[i];
-                // Only the two foundations and the pedal flute share
-                // the 240 Pa chest. The 360 Pa stop neither draws from
-                // it nor sees its pressure disturbance.
-                let connected = pipe.supply == CHEST_PA;
-                let (sound, flow) = pipe.advance(if connected { delta } else { 0. });
+                let (sound, flow) = pipe.advance(delta);
                 *y += sound;
-                if connected {
-                    draw += flow;
+                if pipe.connected {
+                    demands[j] = flow;
                 }
                 energy[i] += pipe.bore.pressure(pipe.cells / 2).powi(2);
             }
             // Positive inlet flow leaves the trunk. Sum all substep
             // volumes before advancing, so key order cannot privilege a pipe.
             // Track the load even on fixed wind for a continuous switch.
-            if !trunk.step(&[], |_, _| draw).is_finite() {
+            let Ok(draw) = trunk.step(&demands[..n]) else {
                 return false;
-            }
+            };
             sum += draw;
         }
         b.wind = [low as f32, high as f32, (sum / frames as f64) as f32];
@@ -353,7 +367,7 @@ pub extern "C" fn render(frames: usize) -> bool {
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn chamber() -> usize {
     use room::{MicPlacement, MicPolar, RoomSpec, SourcePlacement, compute_room_impulse};
     let spec = RoomSpec {

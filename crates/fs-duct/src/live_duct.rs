@@ -12,7 +12,9 @@ use std::f64::consts::{PI, TAU};
 
 const WALL_POLES: usize = 5;
 const FIR_TAPS: usize = 65;
-const DELAY_CAP: usize = 2048;
+#[path = "flow_receiver.rs"]
+mod flow_receiver;
+pub use flow_receiver::{Capsule, FlowReceiver, ReflectionBox};
 
 /// Thermodynamic and transport properties of a compressible acoustic gas medium.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1007,119 +1009,45 @@ pub struct ApertureReceiverSpec {
     pub exterior: GasMedium,
     /// Include side ports and far-end radiation coherently (when `false`, inlet aperture only).
     pub multi_aperture: bool,
-    /// Enable labeled early-reflection timber room bank (OFF for pure anechoic).
-    pub early_reflections: bool,
-}
-
-#[derive(Copy, Clone)]
-struct RetardedPath {
-    lag: usize,
-    first: f64,
-    second: f64,
-    frac: f64,
-    inv_dist: f64,
-}
-
-impl RetardedPath {
-    fn new(src: [f64; 3], dst: [f64; 3], gas: GasMedium, dt: f64) -> Self {
-        let dx = dst[0] - src[0];
-        let dy = dst[1] - src[1];
-        let dz = dst[2] - src[2];
-        let dist = (dx * dx + dy * dy + dz * dz).sqrt().max(0.05);
-        let samples = (dist / (gas.sound_speed() * dt)).clamp(1.0, (DELAY_CAP - 3) as f64);
-        let weight = gas.density / (4.0 * PI * dist);
-        let frac = samples.fract();
-        Self {
-            lag: samples as usize,
-            first: weight * (1.0 - frac),
-            second: weight * frac,
-            frac,
-            inv_dist: 1.0 / dist,
-        }
-    }
-
-    #[inline]
-    fn send_flow(self, cursor: usize, flow: f64, delay: &mut [f64]) {
-        let j = cursor + self.lag;
-        delay[j % DELAY_CAP] += flow * self.first;
-        delay[(j + 1) % DELAY_CAP] += flow * self.second;
-    }
-
-    #[inline]
-    fn send_direct(self, cursor: usize, p_at_1m: f64, delay: &mut [f64]) {
-        let j = cursor + self.lag;
-        let p = p_at_1m * self.inv_dist;
-        delay[j % DELAY_CAP] += p * (1.0 - self.frac);
-        delay[(j + 1) % DELAY_CAP] += p * self.frac;
-    }
-}
-
-struct EarlyReflections {
-    buf: Vec<f64>,
-    pos: usize,
-    lp: f64,
-}
-
-impl EarlyReflections {
-    fn new() -> Self {
-        Self {
-            buf: vec![0.0; 2048],
-            pos: 0,
-            lp: 0.0,
-        }
-    }
-
-    #[inline]
-    fn process(&mut self, anechoic_pa: f64) -> f64 {
-        const TAPS: [(usize, f64); 6] = [
-            (312, 0.14),
-            (468, -0.11),
-            (691, 0.09),
-            (947, -0.075),
-            (1183, 0.06),
-            (1429, -0.045),
-        ];
-        let len = self.buf.len();
-        let mut wet = 0.0;
-        for &(lag, gain) in &TAPS {
-            wet += gain * self.buf[(self.pos + len - lag) % len];
-        }
-        self.lp += 0.35 * (wet - self.lp);
-        self.buf[self.pos] = anechoic_pa + 0.28 * self.lp;
-        self.pos = (self.pos + 1) % len;
-        anechoic_pa + self.lp
-    }
+    /// First-order specular paths, or free field when absent.
+    pub enclosure: Option<ReflectionBox>,
 }
 
 /// Coherent retarded-time multi-aperture exterior microphone receiver with
 /// anti-aliasing decimation FIR.
 pub struct ApertureReceiver {
-    inlet: RetardedPath,
-    end: RetardedPath,
-    ports: Vec<RetardedPath>,
-    multi_aperture: bool,
-    dt: f64,
-    flow_delay: Vec<f64>,
-    direct_delay: Vec<f64>,
-    base: usize,
-    prev_flow_sum: f64,
+    receiver: FlowReceiver,
     history: [f64; FIR_TAPS],
     filter: [f64; FIR_TAPS],
     pos: usize,
-    room: Option<EarlyReflections>,
 }
 
 impl ApertureReceiver {
     /// Construct a multi-aperture receiver decimating from `1/dt` to `output_rate_hz`.
-    #[must_use]
-    pub fn new(spec: &ApertureReceiverSpec, dt: f64, output_rate_hz: usize) -> Self {
-        let inlet = RetardedPath::new(spec.inlet_position_m, spec.mic_position_m, spec.exterior, dt);
-        let end = RetardedPath::new(spec.end_position_m, spec.mic_position_m, spec.exterior, dt);
-        let ports = spec
-            .port_positions_m
-            .iter()
-            .map(|&p| RetardedPath::new(p, spec.mic_position_m, spec.exterior, dt))
-            .collect();
+    pub fn new(
+        spec: &ApertureReceiverSpec,
+        dt: f64,
+        output_rate_hz: usize,
+    ) -> Result<Self, &'static str> {
+        if output_rate_hz == 0 || dt * output_rate_hz as f64 > 1. {
+            return Err("invalid receiver decimation rate");
+        }
+        let mut sources = vec![spec.inlet_position_m];
+        if spec.multi_aperture {
+            sources.push(spec.end_position_m);
+            sources.extend_from_slice(&spec.port_positions_m);
+        }
+        let receiver = FlowReceiver::new(
+            &sources,
+            Capsule {
+                position_m: spec.mic_position_m,
+                look: None,
+            },
+            spec.enclosure,
+            spec.exterior.density,
+            spec.exterior.sound_speed(),
+            1. / dt,
+        )?;
 
         let mut filter = [0.0; FIR_TAPS];
         let cutoff = 0.40 * output_rate_hz as f64 * dt;
@@ -1138,66 +1066,34 @@ impl ApertureReceiver {
             *c /= dc;
         }
 
-        Self {
-            inlet,
-            end,
-            ports,
-            multi_aperture: spec.multi_aperture,
-            dt,
-            flow_delay: vec![0.0; DELAY_CAP],
-            direct_delay: vec![0.0; DELAY_CAP],
-            base: 0,
-            prev_flow_sum: 0.0,
+        Ok(Self {
+            receiver,
             history: [0.0; FIR_TAPS],
             filter,
             pos: 0,
-            room: spec.early_reflections.then(EarlyReflections::new),
-        }
+        })
     }
 
-    /// Accumulate one sub-step of retarded-time aperture flows and direct dipole pressure.
+    /// Accumulate one sub-step of retarded-time aperture flows.
     #[inline]
-    pub fn step(&mut self, duct: &BranchedDuct, inlet_flow: f64, direct_p_at_1m: f64) {
-        self.inlet.send_flow(self.base, inlet_flow, &mut self.flow_delay);
-        if direct_p_at_1m != 0.0 {
-            self.inlet.send_direct(self.base, direct_p_at_1m, &mut self.direct_delay);
-        }
-        if self.multi_aperture {
-            let q_end = duct.end_flow();
-            if q_end != 0.0 {
-                self.end.send_flow(self.base, q_end, &mut self.flow_delay);
-            }
-            for (j, path) in self.ports.iter().enumerate() {
-                let q = duct.port_flow(j);
-                if q != 0.0 {
-                    path.send_flow(self.base, q, &mut self.flow_delay);
-                }
-            }
-        }
-        let flow_sum = std::mem::take(&mut self.flow_delay[self.base]);
-        let direct_p = std::mem::take(&mut self.direct_delay[self.base]);
-        let monopole_p = (flow_sum - self.prev_flow_sum) / self.dt;
-        self.prev_flow_sum = flow_sum;
-
-        self.history[self.pos] = monopole_p + direct_p;
+    pub fn step(&mut self, duct: &BranchedDuct, inlet_flow: f64) {
+        self.history[self.pos] = self.receiver.advance(|i| match i {
+            0 => inlet_flow,
+            1 => duct.end_flow(),
+            _ => duct.port_flow(i - 2),
+        });
         self.pos = (self.pos + 1) % FIR_TAPS;
-        self.base = (self.base + 1) % DELAY_CAP;
     }
 
     /// Return the decimated acoustic pressure at the exterior receiver `[Pa]`.
     #[inline]
-    pub fn decimated_pressure(&mut self) -> f64 {
+    pub fn decimated_pressure(&self) -> f64 {
         let (older, newer) = self.history.split_at(self.pos);
-        let anechoic: f64 = newer
+        newer
             .iter()
             .chain(older.iter())
             .zip(self.filter.iter())
             .map(|(a, b)| a * b)
-            .sum();
-        if let Some(room) = self.room.as_mut() {
-            room.process(anechoic)
-        } else {
-            anechoic
-        }
+            .sum()
     }
 }

@@ -1,9 +1,11 @@
-//! The recital instrument behind a frame-clocked buffer API. No I/O,
-//! MIDI, pitch, note loops or PCM data in the solver.
+//! Slot-driven duct and single-instance browser adapter.
+//! The physical interface is JetColumn::advance. Only the host adapter
+//! fixes the vent count, acquisition geometry and digit-to-valve linkage.
 use std::cell::RefCell;
 
-#[path = "../../../../tools/player/touch.rs"]
+#[path = "../../../tools/player/touch.rs"]
 mod touch;
+pub use touch::actuation;
 
 // The borrowed turbulence module imports fs_rand::{StreamKey, Stream}.
 // Select fs-rand's fast Gaussian explicitly for interactive builds only.
@@ -46,83 +48,44 @@ impl StreamKey {
     }
 }
 
-include!("../../../../tools/jet_pipe/voice.rs");
+include!("column.rs");
 
 const BLOCK: usize = 128;
 const VENTS: usize = 16;
 const N: usize = VENTS + 2;
 const DEVICE: usize = 11 + 128 + 4 * VENTS;
 const MIC: usize = 2;
-const RING: usize = 512;
 type Drive = [f64; 5 + VENTS];
 
-/// Direct cardioid pair on the gallery arc. One fractional delay per
-/// outlet and ear. Keep the distance, air and level of the recital.
-/// Reflections are separate from this free-field observation.
-struct Receiver {
-    taps: [[(usize, f64, f64); N]; MIC],
-    history: Vec<[f64; N]>,
-    last: [f64; N],
-    cursor: usize,
-}
-
-impl Receiver {
-    fn new(spec: &BranchedDuctSpec) -> Self {
-        let gas = spec.gas_exterior;
-        let taps = [28_f64, 34.].map(|angle| {
-            let sin = angle.to_radians().sin();
-            std::array::from_fn(|i| {
-                let x = match i {
-                    0 => 0.,
-                    1 => spec.length_m,
-                    _ => spec.side_ports[i - 2].x_m,
-                };
-                let r = (1.524_f64.powi(2) + x * x - 2. * 1.524 * x * sin).sqrt();
-                let gain = gas.density * 0.5 * (1. + (1.524 - x * sin) / r) / (4. * PI * r);
-                let delay = r * RATE as f64 / gas.sound_speed();
-                let k = delay as usize;
-                assert!(k + 1 < RING);
-                (k, gain * (1. - delay.fract()), gain * delay.fract())
-            })
-        });
-        Self {
-            taps,
-            history: vec![[0.; N]; RING],
-            last: [0.; N],
-            cursor: 0,
-        }
-    }
-
-    fn pressure(&mut self, flow: &[f64; N]) -> [f32; MIC] {
-        let t = self.cursor;
-        for (j, &q) in flow.iter().enumerate() {
-            self.history[t][j] = (q - self.last[j]) * RATE as f64;
-        }
-        self.last = *flow;
-        self.cursor = (t + 1) % RING;
-        std::array::from_fn(|ear| {
-            let mut p = 0.;
-            for (j, &(k, a, b)) in self.taps[ear].iter().enumerate() {
-                let now = (RING + t - k) % RING;
-                p += a * self.history[now][j] + b * self.history[(now + RING - 1) % RING][j];
-            }
-            (p / 2.) as f32
-        })
-    }
-}
-
 pub struct Voice {
-    pipe: Instrument,
-    mic: Receiver,
+    pipe: JetColumn,
+    mic: [FlowReceiver; MIC],
 }
 
 impl Voice {
     pub fn new(device: &[f64], sheet: &[f64]) -> Result<Self, &'static str> {
-        if device.len() != DEVICE || device[..3] != [128., 4., 16.] || device[3] > 1. {
-            return Err("expected concert flute geometry");
+        if device.len() != DEVICE || device[..3] != [128., 4., 16.] {
+            return Err("geometry does not fit the 128-cell, 16-vent browser packet");
         }
-        let pipe = instrument(device, Some(sheet), "transport")?;
-        let mic = Receiver::new(&pipe.geometry);
+        let pipe = JetColumn::new(device, Some(sheet))?;
+        let sites = pipe
+            .outlets_m()
+            .into_iter()
+            .map(|p| p[0])
+            .collect::<Vec<_>>();
+        let gas = pipe.geometry.gas_exterior;
+        // Both gallery capsules face the inlet. Reflections are separate.
+        let gallery = |degrees: f64| {
+            FlowReceiver::radial(
+                &sites,
+                1.524,
+                degrees.to_radians().sin(),
+                gas.density,
+                gas.sound_speed(),
+                RATE as f64,
+            )
+        };
+        let mic = [gallery(28.)?, gallery(34.)?];
         Ok(Self { pipe, mic })
     }
 
@@ -131,44 +94,17 @@ impl Voice {
         u: &Drive,
         observe: bool,
     ) -> Result<([f32; MIC], [f64; N]), &'static str> {
-        let Instrument {
-            geometry,
-            bore,
-            mouth,
-            law,
-            sub,
-            dt,
-            throat,
-            depth,
-        } = &mut self.pipe;
-        let drive = u[..5].try_into().unwrap();
-        let jet = AuvrayJet::new(law.clone(), u[2], u[1])?;
+        let inlet = SlotDrive {
+            pressure_pa: u[0],
+            flight_m: u[1],
+            height_m: u[2],
+            width_m: u[3],
+            offset_m: u[4],
+        };
         let mut flux = [0.; N];
-        for tick in 0..*sub {
-            bore.step(&u[5..], |p, z| {
-                let q = mouth.step(
-                    p,
-                    z,
-                    geometry.gas_inlet,
-                    *dt,
-                    &jet,
-                    drive,
-                    *throat,
-                    *depth,
-                    observe && tick + 1 == *sub,
-                )[0];
-                flux[0] += q;
-                q
-            });
-            flux[1] += bore.end_flow();
-            for (j, q) in flux[2..].iter_mut().enumerate() {
-                *q += bore.port_flow(j);
-            }
-        }
-        for q in &mut flux {
-            *q /= *sub as f64;
-        }
-        let audio = self.mic.pressure(&flux);
+        self.pipe.advance(inlet, &u[5..], &mut flux, observe)?;
+        let [left, right] = &mut self.mic;
+        let audio = [left.pressure(&flux)?, right.pressure(&flux)?].map(|pa| (pa / 2.) as f32);
         if !audio[0].is_finite() || !audio[1].is_finite() {
             return Err("nonfinite receiver pressure");
         }
@@ -203,12 +139,12 @@ thread_local! {
 // Wasm instance-local linear memory. The host writes only config before
 // setup, one pose per player knot and n control rows per block.
 #[cfg(feature = "live-noise")]
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn live_noise() -> bool {
     true
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn buffer(which: u32) -> usize {
     BUFFERS.with_borrow_mut(|b| match which {
         0 => b.config.as_mut_ptr() as usize,
@@ -223,7 +159,7 @@ pub extern "C" fn buffer(which: u32) -> usize {
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn setup() -> bool {
     PLAYER.set(None);
     let voice = BUFFERS.with_borrow(|b| Voice::new(&b.config[..DEVICE], &b.config[DEVICE..]).ok());
@@ -234,7 +170,7 @@ pub extern "C" fn setup() -> bool {
 }
 
 /// Resolve buffer 6 in place at 1 kHz. Return whether a key is moving.
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn touch() -> bool {
     PLAYER.with_borrow_mut(|state| {
         BUFFERS.with_borrow_mut(|b| {
@@ -247,7 +183,7 @@ pub extern "C" fn touch() -> bool {
     })
 }
 
-#[unsafe(no_mangle)]
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn render(n: usize, observe: bool) -> bool {
     VOICE.with_borrow_mut(|state| {
         let Some(voice) = state else { return false };

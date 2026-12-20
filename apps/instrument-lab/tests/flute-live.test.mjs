@@ -4,12 +4,53 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import { Flutist, LiveVoice, packetSize } from '../src/flutePlayer.mjs';
 
 const card=JSON.parse(execFileSync('python3',[fileURLToPath(new URL('../tools/flute_live.py',import.meta.url))]));
 const module=new WebAssembly.Module(readFileSync(process.env.FLUTE_WASM||
-  new URL('../engine-flute/target/wasm32-unknown-unknown/release/flute_live.wasm',import.meta.url)));
+  new URL('../../../crates/fs-jet-column-live/target/wasm32-unknown-unknown/release/fs_jet_column_live.wasm',import.meta.url)));
 const voice=()=>new Flutist(module,card);
+
+// A recital directory retains the solved 1 ms physical commands. This
+// exercises both Wasm builds without replaying an audio file or requiring
+// the archived control model to implement today's keyboard gestures.
+if(process.env.FLUTE_REFERENCE_WASM && process.env.FLUTE_RECITAL){
+  test('G5. Replay the complete archived performance through both engines',()=>{
+    const read=name=>readFileSync(join(process.env.FLUTE_RECITAL,name));
+    const values=['device.txt','sheet.txt'].flatMap(name=>read(name).toString().trim().split(/\s+/).map(Number));
+    const data=read('controls.f32');
+    const control=new Float32Array(data.buffer,data.byteOffset,data.length/4);
+    assert.equal(values.length,208);
+    assert.ok(data.length>84 && data.length%84===0);
+    const reference=new WebAssembly.Module(readFileSync(process.env.FLUTE_REFERENCE_WASM));
+    function bind(binary){
+      const x=new WebAssembly.Instance(binary).exports;
+      new Float64Array(x.memory.buffer,x.buffer(0),208).set(values);
+      assert.ok(x.live_noise() && x.setup());
+      const bits=(which,n)=>new Uint32Array(x.memory.buffer,x.buffer(which),n);
+      return {x,input:new Float64Array(x.memory.buffer,x.buffer(1),128*21),
+        stereo:bits(2,256),flow:bits(4,128),fields:bits(3,160)};
+    }
+    const a=bind(reference),b=bind(module),frames=(control.length/21-1)*48;
+    for(let start=0;start<frames;start+=128){
+      const n=Math.min(128,frames-start);
+      for(let i=0;i<n;i++){
+        const t=start+i,row=Math.floor(t/48)*21,alpha=t%48/48;
+        for(let j=0;j<21;j++){
+          const x=control[row+j];
+          a.input[i*21+j]=x+alpha*(control[row+j+21]-x);
+        }
+      }
+      b.input.set(a.input);
+      assert.ok(a.x.render(n,1) && b.x.render(n,1));
+      assert.deepEqual(a.stereo.subarray(0,2*n),b.stereo.subarray(0,2*n),'pressure at '+start);
+      assert.deepEqual(a.flow.subarray(0,n),b.flow.subarray(0,n),'inlet at '+start);
+      assert.deepEqual(a.fields,b.fields,'probe at '+start);
+    }
+    console.log(frames,'matching stereo frames and inlet flows');
+  });
+}
 
 test('G5. A quick tap speaks and releases, independent of block boundaries and probes',()=>{
   function tap(size,observe){

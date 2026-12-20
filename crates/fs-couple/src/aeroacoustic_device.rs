@@ -12,7 +12,7 @@
 use fs_aeroac::jet_edge::{JET_NODES, JetEdgeExciter, JetEdgeMedium, JetEdgeReading, JetEdgeSpec};
 use fs_duct::live_duct::{
     ApertureReceiver, ApertureReceiverSpec, BranchedDuct, BranchedDuctSpec, GasMedium,
-    SideBranchPortSpec, StubCavitySpec, TerminationKind,
+    ReflectionBox, SideBranchPortSpec, StubCavitySpec, TerminationKind,
 };
 use fs_geom::Point3;
 use fs_math::det;
@@ -37,7 +37,7 @@ pub const DEVICE_JET_NODES: usize = JET_NODES;
 pub const FLAG_UNCORRECTED_BRANCHES: u32 = 1 << 0;
 /// Disable sharp-edge Howe / Fabre–Hirschberg quadratic vortex shedding.
 pub const FLAG_NO_VORTEX_SHEDDING: u32 = 1 << 1;
-/// Disable dual-path Strouhal jet-edge turbulence.
+/// Disable the unsteady shear-layer load on the aperture.
 pub const FLAG_NO_TURBULENCE: u32 = 1 << 2;
 /// Disable unsteady channel fluid inertia `L dU/dt`.
 pub const FLAG_NO_CHANNEL_INERTIA: u32 = 1 << 3;
@@ -45,7 +45,7 @@ pub const FLAG_NO_CHANNEL_INERTIA: u32 = 1 << 3;
 pub const FLAG_AMBIENT_GAS: u32 = 1 << 4;
 /// Radiate from inlet aperture only (omit coherent multi-aperture sum).
 pub const FLAG_SINGLE_APERTURE: u32 = 1 << 5;
-/// Enable labeled early-reflection room tap bank.
+/// Enable the first image from each face of the declared enclosure.
 pub const FLAG_EARLY_REFLECTIONS: u32 = 1 << 6;
 /// Replace CSG-sampled bore/stub geometry with uniform circular bore and no stub.
 pub const FLAG_UNIFORM_BORE: u32 = 1 << 7;
@@ -113,6 +113,8 @@ pub struct AeroacousticDeviceSpec {
     pub mic_position_m: [f64; 3],
     /// Whether multi-aperture coherent summation is declared on by default.
     pub multi_aperture: bool,
+    /// Room corners in the same coordinates as the duct and receiver.
+    pub enclosure: ReflectionBox,
     /// Declarative operating presets parsed from `.fsim`.
     pub presets: Vec<DevicePreset>,
 }
@@ -166,6 +168,14 @@ impl AeroacousticDeviceSpec {
         let mut wedge_angle_rad = 0.436_332_313;
         let mut mic_position_m = [0.13, 0.41, 0.285];
         let mut multi_aperture = true;
+        // Backward-compatible reference room for the optional reflection
+        // control. The 4.8 × 6.2 × 3.1 m studio has an assumed 36% energy
+        // absorption at each wall. Free field remains the default.
+        let mut enclosure = ReflectionBox {
+            low_m: [-1.91, -2.23, -1.54],
+            high_m: [2.89, 3.97, 1.56],
+            reflection: [[0.8; 2]; 3],
+        };
         let mut presets = Vec::new();
 
         for clause in &items[2..] {
@@ -291,6 +301,15 @@ impl AeroacousticDeviceSpec {
                     if let Some(ma) = kw_str_opt(args, ":multi-aperture") {
                         multi_aperture = ma != "false";
                     }
+                    if let Some(low) = kw_vec3_opt(args, ":room-low")? {
+                        enclosure.low_m = low;
+                    }
+                    if let Some(high) = kw_vec3_opt(args, ":room-high")? {
+                        enclosure.high_m = high;
+                    }
+                    if let Some(r) = kw_qty_opt(args, ":wall-reflection")? {
+                        enclosure.reflection = [[r; 2]; 3];
+                    }
                 }
                 "preset" => {
                     let label = atom_str(parts.get(1), "preset label")?.to_string();
@@ -339,6 +358,7 @@ impl AeroacousticDeviceSpec {
             wedge_angle_rad,
             mic_position_m,
             multi_aperture,
+            enclosure,
             presets,
         })
     }
@@ -367,14 +387,49 @@ pub struct AeroacousticDevice {
     exciter: JetEdgeExciter,
     receiver: ApertureReceiver,
     openings: Vec<f64>,
+    control: PacketControl,
+}
+
+// The legacy browser controls are prescribed actuator commands. None of
+// these timing or pressure limits is a constitutive law of the device.
+#[derive(Default)]
+struct PacketControl {
     open_mask: u32,
     drive_pa: f64,
     target_drive_pa: f64,
     articulation: f64,
     target_articulation: f64,
-    vibrato_phase: f64,
-    vibrato_depth: f64,
-    vibrato_rate_hz: f64,
+    phase: f64,
+    modulation: f64,
+}
+
+impl PacketControl {
+    fn trajectory(&mut self, openings: &mut [f64]) -> [f64; DEVICE_SUBSTEPS] {
+        let port_step = 1.0 / (0.0075 * DEVICE_SAMPLE_RATE as f64);
+        for (j, open) in openings.iter_mut().enumerate() {
+            let target = ((self.open_mask >> j) & 1) as f64;
+            slew(open, target, port_step);
+        }
+        self.phase += TAU * 5.4 / DEVICE_SAMPLE_RATE as f64;
+        if self.phase > TAU {
+            self.phase -= TAU;
+        }
+        let scale = 1.0 + self.modulation * det::sin(self.phase);
+        std::array::from_fn(|_| {
+            let rate = if self.target_drive_pa > self.drive_pa {
+                22_000.0
+            } else {
+                9_500.0
+            };
+            slew(&mut self.drive_pa, self.target_drive_pa, rate * DEVICE_DT);
+            slew(
+                &mut self.articulation,
+                self.target_articulation,
+                180.0 * DEVICE_DT,
+            );
+            (self.drive_pa * scale * (1.0 - 0.85 * self.articulation)).max(0.0)
+        })
+    }
 }
 
 impl AeroacousticDevice {
@@ -522,11 +577,11 @@ impl AeroacousticDevice {
                 port_positions_m,
                 exterior: spec.gas_exterior,
                 multi_aperture,
-                early_reflections,
+                enclosure: early_reflections.then_some(spec.enclosure),
             },
             DEVICE_DT,
             DEVICE_SAMPLE_RATE,
-        );
+        )?;
 
         let n_ports = side_ports.len();
         Ok(Self {
@@ -535,14 +590,7 @@ impl AeroacousticDevice {
             exciter,
             receiver,
             openings: vec![0.0; n_ports],
-            open_mask: 0,
-            drive_pa: 0.0,
-            target_drive_pa: 0.0,
-            articulation: 0.0,
-            target_articulation: 0.0,
-            vibrato_phase: 0.0,
-            vibrato_depth: 0.0,
-            vibrato_rate_hz: 5.4,
+            control: PacketControl::default(),
         })
     }
 
@@ -568,10 +616,13 @@ impl AeroacousticDevice {
         if !(turbulence_gain.is_finite() && (0.0..=3.0).contains(&turbulence_gain)) {
             return Err("turbulence_gain out of valid range [0, 3]".into());
         }
-        self.open_mask = open_mask;
-        self.target_drive_pa = drive_pa;
-        self.target_articulation = articulation.clamp(0.0, 1.0);
-        self.vibrato_depth = vibrato_depth.clamp(0.0, 0.25);
+        if !articulation.is_finite() || !vibrato_depth.is_finite() {
+            return Err("nonfinite control command".into());
+        }
+        self.control.open_mask = open_mask;
+        self.control.target_drive_pa = drive_pa;
+        self.control.target_articulation = articulation.clamp(0.0, 1.0);
+        self.control.modulation = vibrato_depth.clamp(0.0, 0.25);
         self.spec.jet_edge.edge_offset_m = edge_offset_m;
         self.exciter.set_edge_offset(edge_offset_m);
         self.exciter.set_turbulence_gain(turbulence_gain);
@@ -580,7 +631,7 @@ impl AeroacousticDevice {
 
     /// Snap a side-branch port opening directly (`0.0` closed .. `1.0` open).
     pub fn set_port_opening(&mut self, port: usize, opening: f64) {
-        if let Some(slot) = self.openings.get_mut(port) {
+        if let Some(slot) = self.openings.get_mut(port).filter(|_| opening.is_finite()) {
             *slot = opening.clamp(0.0, 1.0);
         }
     }
@@ -621,52 +672,48 @@ impl AeroacousticDevice {
         self.spec.csg.classify(Point3::new(x, y, z))
     }
 
-    /// Advance one `48 kHz` audio sample (`4` internal `192 kHz` physical sub-steps).
+    /// Apply the legacy actuator commands for one 48 kHz interval.
     pub fn sample(&mut self) -> DeviceSample {
-        let port_step = 1.0 / (0.0075 * DEVICE_SAMPLE_RATE as f64);
-        for (j, open) in self.openings.iter_mut().enumerate() {
-            let target = ((self.open_mask >> j) & 1) as f64;
-            slew(open, target, port_step);
-        }
+        let supply = self.control.trajectory(&mut self.openings);
+        self.respond(supply)
+    }
 
-        self.vibrato_phase += TAU * self.vibrato_rate_hz / DEVICE_SAMPLE_RATE as f64;
-        if self.vibrato_phase > TAU {
-            self.vibrato_phase -= TAU;
+    /// Advance the device from measured or externally computed pressures
+    /// and actual port openings. A pressure value in Pa is supplied for
+    /// every mechanical substep. The packet controller is bypassed.
+    ///
+    /// # Errors
+    /// Invalid counts, nonfinite data and inadmissible boundary values
+    /// fail before any state or receiver history advances.
+    pub fn advance(
+        &mut self,
+        supply_pa: [f64; DEVICE_SUBSTEPS],
+        openings: &[f64],
+    ) -> Result<DeviceSample, &'static str> {
+        if openings.len() != self.openings.len()
+            || openings.iter().any(|x| !(0.0..=1.0).contains(x))
+            || supply_pa.iter().any(|x| !x.is_finite() || *x < 0.0)
+        {
+            return Err("invalid port openings or pressure boundary");
         }
-        let vib = 1.0 + self.vibrato_depth * det::sin(self.vibrato_phase);
+        self.openings.copy_from_slice(openings);
+        Ok(self.respond(supply_pa))
+    }
 
+    fn respond(&mut self, supply_pa: [f64; DEVICE_SUBSTEPS]) -> DeviceSample {
         let mut jet_reading = JetEdgeReading::default();
         let mut inlet_p = 0.0;
-        let mut eff_drive = 0.0;
-
-        for _ in 0..DEVICE_SUBSTEPS {
-            let rate = if self.target_drive_pa > self.drive_pa {
-                22_000.0
-            } else {
-                9_500.0
-            };
-            slew(&mut self.drive_pa, self.target_drive_pa, rate * DEVICE_DT);
-            slew(
-                &mut self.articulation,
-                self.target_articulation,
-                180.0 * DEVICE_DT,
-            );
-            eff_drive = (self.drive_pa * vib * (1.0 - 0.85 * self.articulation)).max(0.0);
-
+        for eff_drive in supply_pa {
             inlet_p = self.duct.step(&self.openings, |p_free, z0| {
                 jet_reading = self.exciter.step(eff_drive, p_free, z0);
                 jet_reading.aperture_flow
             });
-            self.receiver.step(
-                &self.duct,
-                jet_reading.aperture_flow,
-                jet_reading.direct_noise_at_1m,
-            );
+            self.receiver.step(&self.duct, jet_reading.aperture_flow);
         }
 
         DeviceSample {
             microphone_pa: self.receiver.decimated_pressure(),
-            drive_pressure_pa: eff_drive,
+            drive_pressure_pa: supply_pa[DEVICE_SUBSTEPS - 1],
             inlet_duct_pressure_pa: inlet_p,
             jet: jet_reading,
             end_flow_m3_s: self.duct.end_flow(),
@@ -768,4 +815,45 @@ fn parse_u64_seed(atom: &str) -> Result<u64, String> {
         s.parse::<u64>()
     };
     parsed.map_err(|_| format!("invalid seed `{atom}`"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g3_pressure_boundary_and_receiver_are_independent() {
+        let specimen = include_str!(
+            "../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim"
+        );
+        let mut spec = AeroacousticDeviceSpec::parse_fsim(specimen).unwrap();
+        spec.presets.clear();
+        let openings = vec![0.3; spec.side_ports.len()];
+        let mut direct = AeroacousticDevice::from_spec(spec.clone(), 0).unwrap();
+        let mut reflected = AeroacousticDevice::from_spec(spec, FLAG_EARLY_REFLECTIONS).unwrap();
+        assert!(
+            direct
+                .advance([f64::NAN; DEVICE_SUBSTEPS], &openings)
+                .is_err()
+        );
+        assert!(direct.advance([0.; DEVICE_SUBSTEPS], &[]).is_err());
+        // External pressure samples bypass the packet trajectory entirely.
+        direct.set_control(0, 200., 0., 1., 0.2, 1.).unwrap();
+        reflected.set_control(1, 0., 0., 0., 0., 1.).unwrap();
+        let mut delta = 0_f64;
+        for tick in 0..2048 {
+            let pulse = if tick < 300 {
+                [90., 95., 100., 110.]
+            } else {
+                [0.; DEVICE_SUBSTEPS]
+            };
+            let a = direct.advance(pulse, &openings).unwrap();
+            let b = reflected.advance(pulse, &openings).unwrap();
+            assert_eq!(a.drive_pressure_pa, pulse[DEVICE_SUBSTEPS - 1]);
+            assert_eq!(a.jet.aperture_flow, b.jet.aperture_flow);
+            assert_eq!(a.inlet_duct_pressure_pa, b.inlet_duct_pressure_pa);
+            delta = delta.max((a.microphone_pa - b.microphone_pa).abs());
+        }
+        assert!(delta.is_finite() && delta > 0.);
+    }
 }

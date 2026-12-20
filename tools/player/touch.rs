@@ -1,6 +1,9 @@
 //! Reduced digit on a spring-loaded touchpiece. SI units. No score,
 //! pitches, microphone, or acoustic feedback enter this controller.
 use fs_control::actuators::muscle::MuscleDynParams;
+#[path = "../../crates/fs-jet-column-live/src/actuation.rs"]
+pub mod actuation;
+use actuation::{LeverState, PaddedLever, Tendon, TravelLimits};
 
 const DT: f64 = 0.00025;
 const THROW: f64 = 0.003;
@@ -9,21 +12,13 @@ const GAP: f64 = 0.0003;
 #[derive(Clone, Copy)]
 struct Digit {
     // Normal displacement is J q for concerted flexion q (rad).
-    jacobian: f64,
-    inertia: f64,
-    flexor: f64,
-    extensor: f64,
+    lever: PaddedLever,
+    state: LeverState,
+    flexor: Tendon,
+    extensor: Tendon,
     recruitment: f64,
-    excursion: f64,
-    spring: f64,
-    q: f64,
-    omega: f64,
     flex: f64,
     extend: f64,
-    pulp: f64,
-    contact: f64,
-    key: f64,
-    speed: f64,
 }
 
 impl Digit {
@@ -61,21 +56,36 @@ impl Digit {
         }
         let excursion = if thumb { 0.0039 } else { 0.0032 };
         Self {
-            jacobian,
-            inertia,
-            flexor,
-            extensor,
+            lever: PaddedLever {
+                inertia_kg_m2: inertia,
+                jacobian_m_rad: jacobian,
+                gap_m: GAP,
+                travel_m: THROW,
+                slider_kg: 0.004,
+                preload_n: spring,
+                spring_rise_fraction: 0.5,
+                drag_n_s_m: 0.22,
+                relaxation_s: 0.006,
+                relaxed_n_m: 220.,
+                transient_n_m: 420.,
+                cubic_n_m3: 1.2e8,
+            },
+            state: LeverState::default(),
+            flexor: Tendon {
+                arm_m: flexor,
+                stiffness_n_m: 24000.,
+                prestretch_m: 0.0001,
+                excursion_m: excursion,
+            },
+            extensor: Tendon {
+                arm_m: -extensor,
+                stiffness_n_m: 18000.,
+                prestretch_m: 0.00018,
+                excursion_m: 0.0035,
+            },
             recruitment,
-            excursion,
-            spring,
-            q: 0.,
-            omega: 0.,
             flex: 0.,
             extend: 0.,
-            pulp: 0.,
-            contact: 0.,
-            key: 0.,
-            speed: 0.,
         }
     }
 
@@ -92,32 +102,13 @@ impl Digit {
             let extend = if down { 0. } else { (self.flex * 3.).min(1.) };
             self.flex += DT * muscle.activation_rate(flex, self.flex);
             self.extend += DT * muscle.activation_rate(extend, self.extend);
-            let f = 24000. * (0.0001 + self.excursion * self.flex - self.flexor * self.q).max(0.);
-            let e = 18000. * (0.00018 + 0.0035 * self.extend + self.extensor * self.q).max(0.);
-            let ligament = self.q * (0.12 + 15. * self.q * self.q);
-            let torque = self.flexor * f
-                - self.extensor * e
+            let q = self.state.angle_rad;
+            let ligament = q * (0.12 + 15. * q * q);
+            let torque = self.flexor.torque_nm(q, self.flex)
+                + self.extensor.torque_nm(q, self.extend)
                 - ligament
-                - 4.5 * self.jacobian.powi(2) * self.omega;
-
-            // Compliant pulp with a relaxing branch under a progressively
-            // tightening skin envelope. Release carries no adhesive load.
-            let depth = (self.jacobian * self.q - GAP - self.key).max(0.);
-            self.pulp += DT * (depth - self.pulp) / 0.006;
-            let fat = 220. * depth + 420. * (depth - self.pulp);
-            let skin = 1.2e8 * depth.powi(3);
-            self.contact = (fat + skin).max(0.);
-            self.omega += DT * (torque - self.jacobian * self.contact) / self.inertia;
-            self.q += DT * self.omega;
-
-            // Spring preload, viscous pivot loss, two inelastic stops.
-            let restoring = self.spring * (1. + 0.5 * self.key / THROW);
-            self.speed += DT * (self.contact - restoring - 0.22 * self.speed) / 0.004;
-            self.key += DT * self.speed;
-            if self.key <= 0. || self.key >= THROW {
-                self.key = self.key.clamp(0., THROW);
-                self.speed = 0.;
-            }
+                - 4.5 * self.lever.jacobian_m_rad.powi(2) * self.state.speed_rad_s;
+            self.lever.advance(&mut self.state, torque, DT);
         }
     }
 }
@@ -155,26 +146,13 @@ impl Lips {
             let dv = [0.060, 0.012, 0.038, 0.015][j];
             let x = &mut self.position[j];
             let v = &mut self.velocity[j];
-            let d = (scale * u[1 + j] - *x) * 1000.;
-            // The remaining distance must accommodate the sequence
-            // v, v-dv, ... down to zero. Invert the triangular sum.
-            let braking_speed = |distance: f64| {
-                let steps = ((0.25 + 2. * distance / dv).sqrt() + 0.5).floor().max(1.);
-                distance / steps + 0.5 * (steps - 1.) * dv
-            };
-            // Follow an attainable moving target without braking to
-            // rest at each sample. Reserve room at the physical limits.
-            let lo = [0.001, 0.0001, 0.0005, -0.0008][j];
-            let hi = [0.009874, 0.0018, 0.008, 0.001][j];
-            let goal = if (d - *v).abs() <= dv {
-                d
-            } else {
-                braking_speed(d.abs()).copysign(d)
-            };
-            let limit = if goal > 0. { hi - *x } else { *x - lo };
-            let safe = speed.min(braking_speed(1000. * limit.max(0.)));
-            *v = goal.clamp(-safe, safe).clamp(*v - dv, *v + dv);
-            *x += *v * 0.001;
+            TravelLimits {
+                lower_m: [0.001, 0.0001, 0.0005, -0.0008][j],
+                upper_m: [0.009874, 0.0018, 0.008, 0.001][j],
+                speed_m_s: speed,
+                speed_increment_m_s: dv,
+            }
+            .track(x, v, scale * u[1 + j], 1000.);
             u[j + 1] = *x / scale;
         }
     }
@@ -208,8 +186,8 @@ impl Player {
     #[allow(dead_code)] // Exported by the browser binding only.
     pub fn loads(&self) -> [f32; 9] {
         let order = [1, 0, 2, 3, 4, 5, 6, 7, 8];
-        let mut loads = order.map(|i| self.digits[i].contact as f32);
-        loads[0] += self.digits[9].contact as f32;
+        let mut loads = order.map(|i| self.digits[i].state.contact_n as f32);
+        loads[0] += self.digits[9].state.contact_n as f32;
         loads
     }
 
@@ -239,7 +217,7 @@ impl Player {
         let mut keys = [0.; 10];
         for (i, d) in self.digits.iter_mut().enumerate() {
             d.advance(down[i]);
-            keys[i] = d.key / THROW;
+            keys[i] = d.state.slider_m / THROW;
             motion |= keys[i] != f64::from(down[i]);
         }
         // A normally open cup seats under the most depressed of its
@@ -291,26 +269,26 @@ mod tests {
         let (scale, tau, preload) = ACTION[0];
         let mut normal = Digit::new(scale, false, tau, preload);
         let mut stiff = normal;
-        stiff.spring *= 3.;
+        stiff.lever.preload_n *= 3.;
         let mut unloaded = normal;
-        unloaded.flexor = 0.;
+        unloaded.flexor.arm_m = 0.;
         for _ in 0..16 {
             normal.advance(true);
             stiff.advance(true);
             unloaded.advance(true);
         }
-        assert!(normal.key > stiff.key && stiff.key > 0.);
-        assert_eq!(unloaded.key, 0.);
+        assert!(normal.state.slider_m > stiff.state.slider_m && stiff.state.slider_m > 0.);
+        assert_eq!(unloaded.state.slider_m, 0.);
         for _ in 0..150 {
             normal.advance(true);
         }
-        assert_eq!(normal.key, THROW);
-        assert!(normal.pulp > 0. && normal.contact > 1.5 * preload);
+        assert_eq!(normal.state.slider_m, THROW);
+        assert!(normal.state.relaxation_m > 0. && normal.state.contact_n > 1.5 * preload);
         for _ in 0..150 {
             normal.advance(false);
         }
-        assert_eq!(normal.contact, 0.);
-        assert_eq!(normal.key, 0.);
+        assert_eq!(normal.state.contact_n, 0.);
+        assert_eq!(normal.state.slider_m, 0.);
     }
 
     #[test]

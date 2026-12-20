@@ -1,4 +1,27 @@
-use organ_live::{Pipe, chamber};
+use fs_jet_bank_live::{Pipe, SupplyLine, chamber, slot::air};
+
+#[test]
+fn g3_air_header_supplies_two_pneumatic_tools() {
+    // A pressure gauge at an unregulated tee reads the same perturbation
+    // with either two intermittent loads or one equivalent downstream flow.
+    let line = || SupplyLine::new(1.8, 0.002, air(296.), None, 24, 1. / 48000.).unwrap();
+    let (mut tee, mut combined, mut balanced) = (line(), line(), line());
+    assert!(tee.step(&[f64::NAN]).is_err());
+    assert_eq!(tee.pressure_pa(), 0.);
+    for t in 0..1500 {
+        let drill = if t < 160 { 1e-4 } else { 0. };
+        let ejector = if (80..300).contains(&t) { 2e-4 } else { 0. };
+        let total = drill + ejector;
+        assert_eq!(tee.step(&[drill, ejector]).unwrap(), total);
+        combined.step(&[total]).unwrap();
+        balanced.step(&[total, -total]).unwrap();
+        assert_eq!(tee.pressure_pa(), combined.pressure_pa());
+        assert_eq!(balanced.pressure_pa(), 0.);
+        if t == 0 {
+            assert!(tee.pressure_pa() < 0.);
+        }
+    }
+}
 
 // G2. The recital's lower-manual E-flat, in SI units. Only geometry,
 // environment and wind enter the pipe. Pitch is measured at the receiver.
