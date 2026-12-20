@@ -42,10 +42,10 @@ REPORT_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_
 printf '%s\n' "$REPORT_OUT"
 printf '%s\n' "$REPORT_OUT" | grep -q "3 passed; 0 failed"
 
-# 2. fs-cli::explain_card unit tests (3/3 must pass).
+# 2. fs-cli::explain_card unit tests (4/4 must pass).
 CLI_UNIT_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-cli --lib explain_card -- --nocapture)"
 printf '%s\n' "$CLI_UNIT_OUT"
-printf '%s\n' "$CLI_UNIT_OUT" | grep -q "3 passed; 0 failed"
+printf '%s\n' "$CLI_UNIT_OUT" | grep -q "4 passed; 0 failed"
 
 # 3. Build frankensim + xtask and run live L0..L3 CLI checks + offline package replay.
 run_with_timeout 300 cargo "$CARGO_BUILD_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-cli --bin frankensim

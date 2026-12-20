@@ -7,11 +7,18 @@ use std::path::Path;
 
 use fs_blake3::hash_bytes;
 use fs_evidence::ColorRank;
+use fs_evidence::uncertainty::EngineeringUncertaintyKind as Uk;
 use fs_ledger::Ledger;
 use fs_report::{DecisionCard, DecisionCardWitness, ExplainLevel};
 
+use crate::assembly_run::adaptive::{
+    ActionCostModel, BudgetRefinementState, RefinementAction, RefinementLossMatrix,
+    select_min_expected_loss_action,
+};
 use crate::assembly_run::budget::EvaluatedQoiBudget;
+use crate::assembly_run::certified_enclosure::EnclosureAuthority;
 use crate::assembly_run::explain_assembly_run;
+use crate::assembly_run::ldfi_hdd::analyze_explained_run_ldfi_cutsets;
 use crate::cli_output::{CommandOutput, Diagnostic, OutputMode, exit, refusal};
 use crate::json_read::JsonValue;
 use crate::solve::SolveRunId;
@@ -154,32 +161,36 @@ pub(crate) fn render_explain_decision_card(
     let mut nominal_margin = None;
     let mut margin_unit = "dimensionless".to_string();
     let mut dominant_uncertainties: Vec<(String, f64)> = Vec::new();
-    let mut unmeasured_action: Option<String> = None;
+    let mut has_unmeasured = false;
+    let mut voi_action: Option<String> = None;
 
     if let Some(raw_qb) = &exp.qoi_budget_json
         && let Ok(qb) = EvaluatedQoiBudget::from_json(raw_qb)
     {
-        if let Some(req) = qb.requirements.first() {
+        if let Some(req) = qb
+            .requirements
+            .iter()
+            .filter(|r| r.nominal_margin.is_finite())
+            .min_by(|a, b| a.nominal_margin.total_cmp(&b.nominal_margin))
+            .or_else(|| qb.requirements.first())
+        {
             nominal_margin = Some(req.nominal_margin);
             if !req.unit.trim().is_empty() {
                 margin_unit = req.unit.clone();
             }
-            if !req.unmeasured_terms.is_empty() {
-                unmeasured_action = Some(format!(
-                    "refine unmeasured budget terms: {}",
-                    req.unmeasured_terms.join(", ")
-                ));
-            }
-        }
-        let total_mag: f64 = qb
-            .terms
-            .iter()
-            .filter_map(|t| t.value.filter(|v| v.is_finite()).map(f64::abs))
-            .sum();
-        if total_mag > 0.0 {
-            for t in &qb.terms {
-                if let Some(v) = t.value.filter(|v| v.is_finite()) {
-                    dominant_uncertainties.push((t.kind.clone(), v.abs() / total_mag));
+            has_unmeasured = !req.unmeasured_terms.is_empty();
+            voi_action = recommend_voi_refinement_action(&qb, req);
+            let total_mag: f64 = qb
+                .terms
+                .iter()
+                .filter(|t| t.qoi == req.qoi)
+                .filter_map(|t| t.value.filter(|v| v.is_finite()).map(f64::abs))
+                .sum();
+            if total_mag > 0.0 {
+                for t in qb.terms.iter().filter(|t| t.qoi == req.qoi) {
+                    if let Some(v) = t.value.filter(|v| v.is_finite()) {
+                        dominant_uncertainties.push((t.kind.clone(), v.abs() / total_mag));
+                    }
                 }
             }
         }
@@ -197,7 +208,13 @@ pub(crate) fn render_explain_decision_card(
         }
     }
 
-    let authority_color = if exp.stages_completed >= 6 && unmeasured_action.is_none() {
+    // Collect real LDFI minimal failure cut-sets directly from the retained budget + ledger DAG.
+    let ldfi_cutsets: Vec<Vec<String>> = analyze_explained_run_ldfi_cutsets(&ledger, &exp)
+        .filter(|rep| !rep.minimal_cutset_names.is_empty())
+        .map(|rep| vec![rep.minimal_cutset_names])
+        .unwrap_or_default();
+
+    let authority_color = if exp.stages_completed >= 6 && !has_unmeasured {
         ColorRank::Verified
     } else {
         ColorRank::Estimated
@@ -215,7 +232,7 @@ pub(crate) fn render_explain_decision_card(
         policy_id: Some("policy:frankensim-assembly-v1".into()),
         trace_id: Some(format!("trace:run:{run_id}")),
         dominant_uncertainties,
-        recommended_action: unmeasured_action.or_else(|| {
+        recommended_action: voi_action.or_else(|| {
             Some(format!(
                 "verify retained ledger offline via `frankensim replay-audit {} {}`",
                 path.display(),
@@ -224,7 +241,7 @@ pub(crate) fn render_explain_decision_card(
         }),
         no_claim: "Assembly explain card projects retained ledger artifacts only; unmeasured uncertainty terms render NO-DATA and never upgrade authority.".into(),
         why_provenance_sets,
-        ldfi_cutsets: Vec::new(),
+        ldfi_cutsets,
         krawczyk_contraction_ratio: None,
         mondrian_coverage: None,
         ville_e_value: None,
@@ -245,6 +262,92 @@ pub(crate) fn render_explain_decision_card(
     };
 
     render_card_output(DecisionCard::new(witness), level, mode, exit::SUCCESS)
+}
+
+/// Compute the decision-theoretic min-expected-loss next refinement action (or
+/// [`crate::assembly_run::adaptive::IrreducibleUnknownCertificate`] halt) for an
+/// evaluated requirement's 8-term uncertainty budget.
+fn recommend_voi_refinement_action(
+    qb: &EvaluatedQoiBudget,
+    req: &fs_report::RequirementReportItem,
+) -> Option<String> {
+    let mut term_widths: [Option<f64>; 8] = [None; 8];
+    for term in qb.terms.iter().filter(|t| t.qoi == req.qoi) {
+        let Some(idx) = Uk::ALL.iter().position(|k| k.name() == term.kind) else {
+            continue;
+        };
+        term_widths[idx] = match term.state.as_str() {
+            "no-data" => None,
+            "negligible" => Some(0.0),
+            _ => term.value.filter(|v| v.is_finite() && *v >= 0.0),
+        };
+    }
+
+    let state = BudgetRefinementState::from_terms(
+        req.nominal_margin,
+        term_widths,
+        EnclosureAuthority::Estimate,
+    );
+    if !state.verdict.is_indeterminate() {
+        return None;
+    }
+
+    let model_idx = Uk::ALL
+        .iter()
+        .position(|k| *k == Uk::ModelForm)
+        .unwrap_or(6);
+    let param_idx = Uk::ALL
+        .iter()
+        .position(|k| *k == Uk::Parameters)
+        .unwrap_or(4);
+    let costs = [
+        ActionCostModel {
+            action: RefinementAction::PromoteDdEft,
+            expected_reduction_fraction: 0.99,
+            estimated_wall_s: 0.25,
+            available: true,
+        },
+        ActionCostModel {
+            action: RefinementAction::TightenNewton,
+            expected_reduction_fraction: 0.90,
+            estimated_wall_s: 0.5,
+            available: true,
+        },
+        ActionCostModel {
+            action: RefinementAction::HalveDt,
+            expected_reduction_fraction: 0.75,
+            estimated_wall_s: 2.0,
+            available: true,
+        },
+        ActionCostModel {
+            action: RefinementAction::BisectKrawczyk,
+            expected_reduction_fraction: 0.50,
+            estimated_wall_s: 3.0,
+            available: term_widths[param_idx].is_some_and(|w| w > 0.0),
+        },
+        ActionCostModel {
+            action: RefinementAction::RaiseRung,
+            expected_reduction_fraction: 0.50,
+            estimated_wall_s: 8.0,
+            available: term_widths[model_idx].is_some_and(|w| w > 0.0),
+        },
+    ];
+
+    let (action, expected_loss, cert) =
+        select_min_expected_loss_action(&state, &costs, RefinementLossMatrix::default());
+    if let Some(cert) = cert {
+        Some(format!(
+            "irreducible uncertainty certificate ({}): {}",
+            state.authority.as_str(),
+            cert.reason
+        ))
+    } else {
+        let target = action.target_term().map(Uk::name).unwrap_or("unknown");
+        Some(format!(
+            "expected-loss VOI next action: `{}` targeting `{target}` (E[L]={expected_loss:.2})",
+            action.as_str()
+        ))
+    }
 }
 
 /// Execute `frankensim vv-scorecard [<scorecard.json>]` (either raw summary or
@@ -362,6 +465,23 @@ pub(crate) fn wrap_command_output_as_decision_card(
         .or_else(|| extract_kv_line(raw, "run"))
         .or_else(|| extract_kv_line(raw, "run_id"));
 
+    // For a completed assembly `run`, upgrade directly to the real ledger-backed
+    // explain DecisionCard so `--explain-level` surfaces true QoI margins,
+    // VOI next actions, why-provenance sets, and LDFI minimal failure cut-sets.
+    if verb == "run"
+        && output.exit_code == exit::SUCCESS
+        && let (Some(rid), Some(lpath)) = (&run_id, ledger_hint)
+        && let Some(parsed) = SolveRunId::parse_hex(rid)
+        && let Ok(ledger) = Ledger::open(lpath)
+        && explain_assembly_run(&ledger, parsed).is_ok()
+    {
+        return render_explain_decision_card(rid, Some(Path::new(lpath)), level, mode);
+    }
+
+    let dro_cvar_upper_bound = parsed_json
+        .as_ref()
+        .and_then(|v| json_find_f64(v, "dro_cvar_upper_bound"));
+
     let package_root = parsed_json
         .as_ref()
         .and_then(|v| {
@@ -475,7 +595,7 @@ pub(crate) fn wrap_command_output_as_decision_card(
         mondrian_coverage: None,
         ville_e_value: None,
         false_acceptance_count: None,
-        dro_cvar_upper_bound: None,
+        dro_cvar_upper_bound,
         sos_barrier_margin: None,
         package_merkle_root: package_root,
         offline_checker_cmd,
@@ -778,5 +898,128 @@ mod tests {
                 .contains("claim:vv-scorecard:empirical-calibration")
         );
         assert!(sc_out.stdout.contains("NO-DATA"));
+    }
+
+    #[test]
+    fn explain_card_wires_voi_expected_loss_irreducible_cert_ldfi_and_live_run_ledger() {
+        use fs_report::{BudgetTermItem, RequirementReportItem};
+
+        // 1. Numerical-dominated indeterminate budget selects exact VOI min-expected-loss action.
+        let req = RequirementReportItem {
+            id: "r_temp".into(),
+            qoi: "tip.max".into(),
+            region: "tip".into(),
+            effective_limit: 400.0,
+            required_margin: 0.0,
+            nominal_margin: 2.0,
+            unit: "K".into(),
+            outcome: "indeterminate".into(),
+            unmeasured_terms: Vec::new(),
+            decision_headroom: Some(0.5),
+        };
+        let make_term = |kind: &str, state: &str, value: Option<f64>| BudgetTermItem {
+            qoi: "tip.max".into(),
+            kind: kind.into(),
+            state: state.into(),
+            value,
+            reason: "test".into(),
+            owner: "test".into(),
+        };
+        let num_qb = EvaluatedQoiBudget {
+            requirements: vec![req.clone()],
+            terms: vec![
+                make_term("roundoff", "negligible", Some(0.0)),
+                make_term("solver-algebraic", "measured", Some(3.0)),
+                make_term("discretization", "measured", Some(0.5)),
+                make_term("geometry", "negligible", Some(0.0)),
+                make_term("parameters", "negligible", Some(0.0)),
+                make_term("boundary-conditions", "negligible", Some(0.0)),
+                make_term("model-form", "negligible", Some(0.0)),
+                make_term("measurement", "negligible", Some(0.0)),
+            ],
+        };
+        let num_rec = recommend_voi_refinement_action(&num_qb, &req)
+            .expect("indeterminate numerical budget recommends VOI action");
+        assert!(
+            num_rec.contains("expected-loss VOI next action: `tighten_newton`"),
+            "expected tighten_newton VOI recommendation, got: {num_rec}"
+        );
+
+        // 2. Unstated physical uncertainty emits an IrreducibleUnknownCertificate instead of futile refinement.
+        let phys_qb = EvaluatedQoiBudget {
+            requirements: vec![req.clone()],
+            terms: vec![
+                make_term("roundoff", "negligible", Some(0.0)),
+                make_term("solver-algebraic", "measured", Some(0.2)),
+                make_term("discretization", "measured", Some(0.2)),
+                make_term("geometry", "no-data", None),
+                make_term("parameters", "negligible", Some(0.0)),
+                make_term("boundary-conditions", "negligible", Some(0.0)),
+                make_term("model-form", "negligible", Some(0.0)),
+                make_term("measurement", "negligible", Some(0.0)),
+            ],
+        };
+        let phys_rec = recommend_voi_refinement_action(&phys_qb, &req)
+            .expect("unstated physical budget emits irreducible certificate");
+        assert!(
+            phys_rec.contains("irreducible uncertainty certificate (Estimate)"),
+            "expected irreducible certificate, got: {phys_rec}"
+        );
+
+        // 3. Live `frankensim run ... --explain-level 2` delegates to the retained ledger card.
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let tmp = std::env::temp_dir().join(format!("fs_g12_live_run_card_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let ledger = tmp.join("live_run_card.db");
+        let assembly = root.join("examples/assemblies/steel316_heated_bar.fsim");
+        let mat_pack = root.join("examples/system/steel316/stainless-316-nasa.fsmcdpk");
+
+        let run_card = crate::run([
+            "--json".into(),
+            "run".into(),
+            assembly.to_string_lossy().into_owned(),
+            ledger.to_string_lossy().into_owned(),
+            "--materials".into(),
+            mat_pack.to_string_lossy().into_owned(),
+            "--explain-level".into(),
+            "2".into(),
+        ]);
+        assert_eq!(run_card.exit_code, exit::SUCCESS, "stderr={}", run_card.stderr);
+        assert!(
+            run_card.stdout.contains("\"claim_id\":\"claim:assembly:"),
+            "live run --explain-level 2 must upgrade to ledger-backed assembly DecisionCard: {}",
+            run_card.stdout
+        );
+        assert!(
+            run_card.stdout.contains("irreducible uncertainty certificate")
+                || run_card.stdout.contains("expected-loss VOI next action")
+                || run_card.stdout.contains("frankensim replay-audit"),
+            "missing VOI/replay recommendation: {}",
+            run_card.stdout
+        );
+
+        // 4. `study --explain-level 2` surfaces real DRO-CVaR upper bound from JSON output.
+        let study_out = CommandOutput {
+            exit_code: exit::SUCCESS,
+            stdout: r#"{"study":"uq_demo","run":"study-deadbeef","dro_cvar_upper_bound":361.25}"#
+                .into(),
+            stderr: String::new(),
+        };
+        let wrapped = wrap_command_output_as_decision_card(
+            "study",
+            "uq_demo.fsim",
+            Some("/tmp/study.db"),
+            study_out,
+            ExplainLevel::Level2MathWitness,
+            OutputMode::Json,
+        );
+        assert_eq!(wrapped.exit_code, exit::SUCCESS);
+        assert!(
+            wrapped.stdout.contains("361.25"),
+            "study DecisionCard must preserve dro_cvar_upper_bound: {}",
+            wrapped.stdout
+        );
     }
 }

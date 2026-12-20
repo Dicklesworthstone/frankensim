@@ -422,10 +422,18 @@ impl DecisionCard {
                 .map_or_else(|| "\"NO-DATA\"".into(), |x| format!("{x:.17e}")),
             escape_json(&w.margin_unit),
         );
+        if level >= ExplainLevel::Level1Diagnostic {
+            let _ = write!(
+                out,
+                ",\"recommended_action\":{},\"no_claim\":{}",
+                escape_json(opt_str(w.recommended_action.as_deref())),
+                escape_json(&w.no_claim),
+            );
+        }
         if level >= ExplainLevel::Level2MathWitness {
             let _ = write!(
                 out,
-                ",\"claim_id\":{},\"evidence_id\":{},\"policy_id\":{},\"trace_id\":{},\"krawczyk_ratio\":{},\"false_acceptance_count\":{},\"sos_barrier_margin\":{}",
+                ",\"claim_id\":{},\"evidence_id\":{},\"policy_id\":{},\"trace_id\":{},\"krawczyk_ratio\":{},\"false_acceptance_count\":{},\"dro_cvar_upper_bound\":{},\"sos_barrier_margin\":{},\"why_provenance_sets\":",
                 escape_json(opt_str(w.claim_id.as_deref())),
                 escape_json(opt_str(w.evidence_id.as_deref())),
                 escape_json(opt_str(w.policy_id.as_deref())),
@@ -433,8 +441,12 @@ impl DecisionCard {
                 escape_json(&opt_f64(w.krawczyk_contraction_ratio)),
                 w.false_acceptance_count
                     .map_or_else(|| "\"NO-DATA\"".into(), |c| c.to_string()),
+                escape_json(&opt_f64(w.dro_cvar_upper_bound)),
                 escape_json(&opt_f64(w.sos_barrier_margin)),
             );
+            write_nested_string_arrays(&mut out, &w.why_provenance_sets);
+            out.push_str(",\"ldfi_cutsets\":");
+            write_nested_string_arrays(&mut out, &w.ldfi_cutsets);
         }
         if level >= ExplainLevel::Level3CryptographicReplay {
             let _ = write!(
@@ -448,6 +460,24 @@ impl DecisionCard {
         out.push('}');
         out
     }
+}
+
+fn write_nested_string_arrays(out: &mut String, sets: &[Vec<String>]) {
+    out.push('[');
+    for (i, set) in sets.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push('[');
+        for (j, item) in set.iter().enumerate() {
+            if j > 0 {
+                out.push(',');
+            }
+            out.push_str(&escape_json(item));
+        }
+        out.push(']');
+    }
+    out.push(']');
 }
 
 #[cfg(test)]
@@ -581,6 +611,10 @@ mod tests {
         let json3 = card.render_json(ExplainLevel::Level3CryptographicReplay);
         assert!(json3.contains("\"verdict\":\"INDETERMINATE\""));
         assert!(json3.contains("\"margin\":\"NO-DATA\""));
+        assert!(json3.contains("\"recommended_action\":\"NO-DATA\""));
+        assert!(json3.contains("\"dro_cvar_upper_bound\":\"NO-DATA\""));
+        assert!(json3.contains("\"why_provenance_sets\":[]"));
+        assert!(json3.contains("\"ldfi_cutsets\":[]"));
     }
 
     #[test]
@@ -594,6 +628,11 @@ mod tests {
         assert!(md.contains("aabbccddeeff00112233445566778899"));
         assert!(md.contains("frankensim --json package run-0001 ledger.db"));
         assert!(md.contains("apps/observatory/demo.yaml"));
+        let json3 = card.render_json(ExplainLevel::Level3CryptographicReplay);
+        assert!(json3.contains("\"recommended_action\":\"accept\""));
+        assert!(json3.contains("\"dro_cvar_upper_bound\":\"342.1000\""));
+        assert!(json3.contains("\"ldfi_cutsets\":[[\"card:steel316\",\"bc:robin\"]]"));
+        assert!(json3.contains("\"why_provenance_sets\":[[\"card:steel316\",\"bc:robin\"]]"));
         assert_eq!(ExplainLevel::parse("3"), Some(ExplainLevel::Level3CryptographicReplay));
         assert_eq!(ExplainLevel::parse("9"), None);
     }

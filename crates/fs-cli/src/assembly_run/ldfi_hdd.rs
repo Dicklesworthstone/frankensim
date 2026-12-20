@@ -284,6 +284,16 @@ pub(crate) fn analyze_assembly_run_ldfi_cutsets(
     let parsed_id = crate::SolveRunId::parse_hex(run_id)?;
     let ledger = fs_ledger::Ledger::open(ledger_path.to_str()?).ok()?;
     let exp = super::explain_assembly_run(&ledger, parsed_id).ok()?;
+    analyze_explained_run_ldfi_cutsets(&ledger, &exp)
+}
+
+/// Run LDFI minimal failure cut-set discovery directly against an already-opened
+/// ledger and [`super::AssemblyExplanation`] record (avoids re-opening SQLite when
+/// projecting a Decision Card).
+pub(crate) fn analyze_explained_run_ldfi_cutsets(
+    ledger: &fs_ledger::Ledger,
+    exp: &super::AssemblyExplanation,
+) -> Option<LdfiCutsetReport> {
     let budget_json = exp.qoi_budget_json.as_deref()?;
     let budget = super::budget::EvaluatedQoiBudget::from_json(budget_json).ok()?;
 

@@ -4,7 +4,7 @@
 
 #![allow(clippy::result_large_err)]
 
-mod adaptive;
+pub(crate) mod adaptive;
 pub(crate) mod budget;
 pub(crate) mod certified_enclosure;
 pub(crate) mod cli;
