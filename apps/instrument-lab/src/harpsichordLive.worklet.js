@@ -21,7 +21,9 @@ class PluckedManual extends AudioWorkletProcessor {
     if (!b.pluck_prepare(ports.length)) throw Error("Incompatible bridge data");
     this.bank = b;
     this.out = new Float32Array(b.memory.buffer, b.pluck_output(), 592);
-    this.probes = new Uint8Array(224);
+    // Two 112-wire strips (travel and energy), then the row that drives
+    // each of the 56 shared keys. Both rows have the same cam when paired.
+    this.probes = new Uint8Array(2 * 112 + 56);
     this.queue = [];
     this.active = false;
     this.dead = false;
@@ -42,6 +44,10 @@ class PluckedManual extends AudioWorkletProcessor {
       while (this.queue.length && this.queue[0].frame <= currentFrame + i) {
         const event = this.queue.shift();
         b.pluck_key(event.key, event.velocity, event.ranks);
+        // Keep the selection through key-up. A previous rank can still be
+        // returning when a fresh stroke starts on the other rank.
+        if (event.velocity > 0 && event.key >= 36 && event.key <= 91)
+          this.probes[224 + event.key - 36] = event.ranks === 2 ? 1 : 0;
       }
       // Preserve sub-block ordering. Late arrivals take the first available sample.
       const end = Math.min(

@@ -43,9 +43,10 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     bass = get("bassKeys"),
     strike = get<HTMLSelectElement>("strike"),
     status = get("liveStatus");
-  const field = new Uint8Array(224);
+  const field = new Uint8Array(2 * take.wires.length + take.wires.length / take.card.ranks);
   let sounding = false;
   const holders = new Map<string, number>();
+  const tapReleases = new Map<number, number>();
   const visibleKeys = new Map<number, HTMLButtonElement>();
   const bassStart = () => Math.max(2, octave - 1) * 12 + 12;
   const abort = new AbortController(),
@@ -80,6 +81,8 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         .join("  ") || "Ready to play";
   }
   function stopAll() {
+    for (const timer of tapReleases.values()) window.clearTimeout(timer);
+    tapReleases.clear();
     holders.clear();
     pending.length = 0;
     if (node) send(0);
@@ -120,10 +123,18 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       b.onclick = (e) => {
         if (e.detail !== 0) return;
         const id = "click" + key;
+        // A second accessible activation is a new stroke. Cancel the old
+        // release even when the octave controls have rebuilt the button.
+        if (tapReleases.has(key)) {
+          window.clearTimeout(tapReleases.get(key));
+          hold(id);
+        }
         hold(id, key);
-        setTimeout(() => {
+        const timer = window.setTimeout(() => {
+          tapReleases.delete(key);
           if (!abort.signal.aborted) hold(id);
         }, 380);
+        tapReleases.set(key, timer);
       };
       row.append(b);
       visibleKeys.set(key, b);
@@ -306,8 +317,11 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
           status.textContent = "Live · 48 kHz";
           return;
         }
+        // The last visible energy byte can round down long before the wire
+        // retires. Wake the stage on silence so it can finish refinement.
+        const settled = sounding && data.energy === 0;
         sounding = data.energy > 0;
-        const changed = field.some((n, i) => n !== data.field[i]);
+        const changed = settled || field.some((n, i) => n !== data.field[i]);
         field.set(data.field);
         get("liveEnergy").textContent = Math.round(data.energy * 1e6) + " µJ";
         if (changed) paint();

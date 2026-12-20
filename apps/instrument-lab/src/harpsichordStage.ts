@@ -1185,8 +1185,10 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     for (let i = 0; i < keyCount; i++) {
       let energy = 0;
       // The score stores jack heights relative to the back row's lift.
-      // The live bank reports normalized key travel for each engaged row.
-      let dip = read(i * ranks);
+      // Live travel is normalized per jack. The worklet identifies the
+      // row struck most recently so a returning jack cannot mask a repeat.
+      const row = motion === "manual" ? read(2 * n + i) : 0;
+      const dip = read(i * ranks + row);
       for (let j = i * ranks; j < (i + 1) * ranks; j++) {
         const a = read(n + j) / 255;
         energy += a * a;
@@ -1194,7 +1196,6 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         const follower = jacks[j % ranks]!.instanceMatrix.array;
         const wire = take.wires[j]!;
         const travel = read(j);
-        if (motion === "manual") dip = Math.max(dip, travel);
         const lift = motion === "manual" ? wire.lift : card.travel_m;
         const height = Math.fround(h - wire.clearance + (lift * travel) / 255);
         if (follower[16 * i + 13] !== height) {
@@ -1755,7 +1756,7 @@ export async function createStage(
     const stamp = close ? [close.id, close.returning, close.sample].join("/") : "";
     const changed = stamp !== actionStamp || dirty || index !== lastFrame || take.id !== lastId;
     if (!changed && (live || !refine)) return;
-    const stride = 2 * take.wires.length;
+    const offset = motion === "manual" ? 0 : index * 2 * take.wires.length;
     if (changed) {
       if (current.action) current.action.root.visible = !!close;
       actionStamp = stamp;
@@ -1766,14 +1767,14 @@ export async function createStage(
         action.root.visible = true;
         action.draw(close);
       } else {
-        instrument.frame(take, table, index * stride, view, codes, split, motion);
+        instrument.frame(take, table, offset, view, codes, split, motion);
         instrument.strings(
           camera,
           Math.max(1, el.clientHeight) * T.MathUtils.clamp(devicePixelRatio, 1, 4),
           rev,
           view === "field" || view === "air" || !!split,
           table,
-          index * stride,
+          offset,
         );
       }
       // Lighting probes may still be settling when Cinematic tries to

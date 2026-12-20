@@ -34,6 +34,7 @@ for (const engine of ["chromium", "webkit"]) {
           const connect = AudioWorkletNode.prototype.connect;
           AudioWorkletNode.prototype.connect = function (dest, ...args) {
             if (dest !== this.context.destination) return connect.call(this, dest, ...args);
+            window.manualPort = this.port;
             const analyser = this.context.createAnalyser();
             const silent = this.context.createGain();
             silent.gain.value = 0;
@@ -63,9 +64,39 @@ for (const engine of ["chromium", "webkit"]) {
         await page.keyboard.up("a");
         await page.keyboard.up("d");
         await page.keyboard.up("g");
-        await page.waitForFunction(
-          () => window.energy() < 1e-7 && document.querySelector("#liveEnergy").textContent === "0 µJ",
-        );
+        const waitForQuiet = () =>
+          page.waitForFunction(
+            () => window.energy() < 1e-7 && document.querySelector("#liveEnergy").textContent === "0 µJ",
+          );
+        await waitForQuiet();
+        // Two accessible activations before the first tap's release timer.
+        // The slower front jack must drive the repeat even while lower.
+        await page.evaluate(() => {
+          const c4 = document.querySelector('#manualKeys [data-key="60"]');
+          const strike = document.querySelector("#strike");
+          // Capture the overlap on the audio clock, even if the display misses it.
+          const port = window.manualPort;
+          let row;
+          const capture = ({ data: { field } }) => {
+            if (field && field[48] > field[49] && field[49] > 0) row = field[224 + 24];
+          };
+          port.addEventListener("message", capture);
+          window.finishRepeat = () => {
+            port.removeEventListener("message", capture);
+            return row;
+          };
+          document.querySelector('[data-ranks="1"]').click();
+          strike.value = "1";
+          c4.click();
+          document.querySelector('[data-ranks="2"]').click();
+          strike.value = "0.24";
+          c4.click();
+          document.querySelector('[data-ranks="3"]').click();
+          strike.value = "0.71";
+        });
+        await page.waitForFunction(() => document.querySelector("#liveNotes").textContent === "Ready to play");
+        assert.equal(await page.evaluate(() => window.finishRepeat()), 1);
+        await waitForQuiet();
         // The lower manual remains depressed while the upper range moves.
         await page.keyboard.down("c");
         await page.keyboard.down("d");
@@ -115,9 +146,11 @@ for (const engine of ["chromium", "webkit"]) {
         await page.waitForFunction(() => !document.querySelector("#message").textContent);
         assert.ok(files.some((f) => f.includes("-keys-")));
         assert.equal(await page.locator("#manual").isVisible(), false);
+        // The previous analyser may still contain audio from the last tap.
+        await page.evaluate(() => { window.energy = undefined; });
         await page.click("#liveSwitch");
         await page.keyboard.down("a");
-        await page.waitForFunction(() => window.energy() > 0.01);
+        await page.waitForFunction(() => window.energy?.() > 0.01);
         await page.keyboard.up("a");
         assert.deepEqual(errors, []);
       } finally {
