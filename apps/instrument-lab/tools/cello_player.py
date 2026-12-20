@@ -586,6 +586,33 @@ def simulate(solver,folder,name,cards,rows,*,opposition=False):
     return result
 
 
+def vibrato(notes,stops,left,motion):
+    """One longitudinal roll for the whole hand while a voice is seated."""
+    onset=np.full(len(motion),-1,dtype=np.int32)
+    for (a,b,*_),pad in zip(notes,stops):
+        if not pad.finger or b-a<300:
+            continue
+        # A fifth or a held trill can use an earlier note's press.
+        # Do not follow this finger to its next station on an early lift.
+        i=pad.finger-1
+        press=left.assigned[a,i]
+        if press<0:
+            continue
+        span=slice(a+30,b-30)
+        seated=(left.assigned[span,i]==press)&(motion[span,i,3]>=left.rows[span,i,3])
+        onset[span][seated]=a
+    # Overlapping voices share one phase. Ease in and out of each
+    # continuous contact, even if a shift cuts a long note short.
+    roll=np.zeros(len(motion))
+    edges=np.flatnonzero(np.diff(np.r_[False,onset>=0,False]))
+    for start,end in edges.reshape(-1,2):
+        t=np.arange(start,end)
+        window=ease((t-start)/110)*ease((end-t)/65)
+        rate=5.5+.4*np.cos(onset[start]/530)
+        roll[start:end]=.0032*window*np.sin(2*np.pi*rate*t/1000)
+    return roll
+
+
 def string_ends(control,notes,stops,left,motion,wires,losses):
     """Frontmost stopping pad and the boundary immediately behind it.
 
@@ -603,16 +630,7 @@ def string_ends(control,notes,stops,left,motion,wires,losses):
     behind=np.ones((count,4))
     past=np.ones((count,4))
     owner=np.full((count,4),-1,dtype=np.int32)
-    roll=np.zeros(count)
-    for a,b,i,note,_ in notes:
-        if b-a<300:
-            continue
-        u=np.arange(b-a)
-        window=ease((u-30)/110)*ease((b-a-u-30)/65)
-        # Rock the hand about a seated pad. The same roll is applied
-        # to both stops of a fifth. Stop at the approach to a shift.
-        active=(window>0)&(roll[a:b]==0)
-        roll[a:b][active]=(.0032*window*np.sin(2*np.pi*(5.5+.4*np.cos(a/530))*(a+u)/1000))[active]
+    roll=vibrato(notes,stops,left,motion)
     stops=[*stops,*left.damping]
     order=[(stops[j].stop,j,i,event) for i,seq in enumerate(left.presses)
            for event in seq for j in event.indexes]

@@ -77,6 +77,28 @@ class Cellist(unittest.TestCase):
         self.assertEqual(past[200, 0], 0.)
         self.assertTrue((front+past <= 1.).all())
 
+    def test_vibrato_needs_a_seated_voice(self):
+        """G3. An open string cannot start or prolong the hand roll."""
+        w = p.strings()
+        notes = [[100, 800, 1, 43, 1], [200, 700, 2, 52, 1]]
+        stops = [hand.Fingering(1, 0, 0., .12),
+                 hand.Fingering(2, 1, w[2, 0]*(1-2**(-2/12)), .12)]
+        left = hand.prepare(notes, stops, 900, w, np.full(4, .0006), [])
+        motion = np.zeros((901, 4, 12))
+        action = left.rows[300, 0, 3]
+        motion[190:680, 0, 3] = action/2
+        motion[280:560, 0, 3] = action
+        motion[280:560, 0, 4] = 10.
+        c = np.zeros((901, 4, 4))
+        _, roll, ratio, *_ = hand.string_ends(c, notes, stops, left, motion, w, np.zeros(4))
+        self.assertFalse(roll[:280].any() or roll[560:].any())
+        self.assertGreater(abs(roll).max(), .003)
+        self.assertLess(abs(np.diff(roll)).max(), .00015)
+        self.assertFalse(hand.vibrato(notes[:1], stops[:1], left, motion).any())
+        np.testing.assert_array_equal(roll, hand.vibrato(notes[1:], stops[1:], left, motion))
+        np.testing.assert_allclose((1-ratio[280:560, 2])*w[2, 0],
+                                   stops[1].stop+roll[280:560])
+
     def test_gold_changes_the_wire_but_keeps_the_same_fingertip(self):
         """G3. In the solid-wire model tension is lossless. A stop is not."""
         wood = p.strings()
