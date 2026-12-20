@@ -1,10 +1,10 @@
 """Il Cannone's fittings and measured bridge sections. SI at the frame boundary."""
 import numpy as np
-from scipy.linalg import eigh
 
-from cello_alloy import properties
 from cello_shell import geometry, timber
+from elastic_alloy import properties
 from elastic_attachment import Frame, arm, half_space, patch_frame, rectangle
+from section_variation import vary_thickness
 
 # Two spruce blocks. The scan separates the lower but not the upper
 # block. The latter is an assumed rectangular mortise support.
@@ -67,37 +67,7 @@ class Fittings:
         depth = bridge_depth(self.source, points[:, :, 1].mean(axis=1), area, nominal)
         dv = area*(depth-nominal)
         get = properties("violin-maple-sycamore-sonderegger2013-shell-laemmlein")
-        rho = get("density", "kg/m^3")
-        # Consistent triangle mass. Integrals of barycentric products
-        # are area/6 at the same vertex and area/12 across an edge.
-        q = (dry @ wet[:, 3:].T)[tri]
-        total = q.sum(axis=1)
-        dm = rho/12*(np.einsum("tfcm,tfcn,t->mn", q, q, dv, optimize=True)
-                     + np.einsum("tcm,tcn,t->mn", total, total, dv, optimize=True))
-        # Grain along Y, transverse X, engineering shear.
-        grad = np.einsum("tab,tbcm->tacm", np.linalg.inv(edges), q[:, 1:, :2]-q[:, :1, :2])
-        strain = np.stack((grad[:, 1, 1], grad[:, 0, 0], grad[:, 0, 1]+grad[:, 1, 0]), axis=1)
-
-        def change(form):
-            return np.einsum("tam,ab,tbn,t->mn", strain, form, strain, dv, optimize=True)
-
-        long, radial = (get("young_modulus_"+i, "Pa") for i in "12")
-        nu = get("poisson_ratio_12", "1")
-        d = 1-nu**2*radial/long
-        elastic = np.array([[long/d, nu*radial/d, 0], [nu*radial/d, radial/d, 0],
-                            [0, 0, get("shear_modulus_12", "Pa")]])
-        viscous = np.array([[get("plane_stress_viscosity_"+"".join(sorted(i+j)), "Pa*s")
-                             for j in "126"] for i in "126"])
-        loss_form = viscous*get("constant_loss_reference_omega", "rad/s")
-        w, loss = wet[:, :2].T
-        values, modes = eigh(np.diag(w*w)+change(elastic), np.eye(len(w))+dm)
-        if not np.all(values > 0):
-            raise ValueError("Unstable bridge projection")
-        omega = np.sqrt(values)
-        rate = np.diag(modes.T @ (np.diag(w*loss)+change(loss_form)) @ modes)/omega
-        if not np.all(rate > 0):
-            raise ValueError("Nonpositive structural damping")
-        return np.column_stack((omega, rate, modes.T @ wet[:, 2:]))
+        return vary_thickness(wet, edges, (dry @ wet[:, 3:].T)[tri], dv, get)
 
     def collect(self, name, nodes, normals, modes):
         p = nodes[:, :3]
