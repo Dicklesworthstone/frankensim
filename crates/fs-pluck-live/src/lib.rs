@@ -200,8 +200,8 @@ impl Wire {
         true
     }
 
-    // After escape, modes evolve independently until the next
-    // gesture. Keep one mode in registers across a quantum. Contributions
+    // With zero drive and constant damping, modes evolve independently.
+    // Keep one mode in registers across a quantum. Contributions
     // still reach each sample in vertical, lateral, ascending mode order.
     fn ring<const DAMPED: bool>(&mut self, out: &mut [[f64; 2]], pull: &mut [[f64; 2]]) {
         self.force = 0.;
@@ -527,6 +527,12 @@ impl Bank {
         if frames > BLOCK {
             return 0;
         }
+        // A zero-length split has no last sample. In particular, do not
+        // enter ring() and clear the force of a still-loaded quill.
+        if frames == 0 {
+            return self.wires.iter().filter(|w| w.active).count()
+                + usize::from(self.salon.remaining > 0);
+        }
         let mut pressure = [[0.; 2]; BLOCK];
         let mut active = 0;
         let data = &mut self.output;
@@ -709,6 +715,23 @@ mod tests {
             assert!(!wire.active);
             assert_eq!(wire.energy(), 0.);
         }
+    }
+
+    #[test]
+    fn g5_empty_block_preserves_loaded_quill() {
+        let mut b = Bank::allocate();
+        b.wires.push(pluck());
+        b.key(36, 0.7, 1);
+        for _ in 0..STROKE / 32 {
+            let active = b.render(32);
+            if b.output[2 * BLOCK + 2 * WIRES] > 0. {
+                let before = b.output.clone();
+                assert_eq!(b.render(0), active);
+                assert_eq!(b.output, before);
+                return;
+            }
+        }
+        panic!("expected a loaded quill");
     }
 
     #[test]

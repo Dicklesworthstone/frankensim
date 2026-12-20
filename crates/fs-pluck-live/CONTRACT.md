@@ -33,10 +33,12 @@ attributes opt out of the unsafe-code lint. There are no unsafe memory
 operations in Rust. The host must copy plate data before configuring
 the wires, and read the two 128-frame channels and probes after rendering.
 No memory growth, I/O, locks or allocation during audio rendering.
-The bank widens the interleaved bridge coefficients once at setup. Between
-escape and damper contact the wire modes are independent. For each such
-block Wasm SIMD advances the two transverse components together, adding
-their receiver contributions in the original order. Gestures split blocks
-at the requested sample. Contact and damping still use the sample loop.
+The bank widens the interleaved bridge coefficients once at setup. Wasm
+SIMD advances the two transverse components together, adding their receiver
+contributions in the original order. Gestures split blocks at the requested
+sample. An empty block leaves the last output and probes intact. Quill
+contact and changing damper pressure use the sample loop. With zero drive
+and constant drag the solver batches each mode across the free interval
+or up to the next retirement check under a fully seated damper.
 G1 checks pole frequency and free decay. G3 checks pluck, return and
 re-strike. G5 compares different block partitions on the same target.

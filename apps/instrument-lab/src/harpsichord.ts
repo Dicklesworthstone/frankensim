@@ -1440,7 +1440,7 @@ function frame() {
   scheduled = false;
   if (document.hidden) return;
   if (live) {
-    stage?.update(take, live.field, 0, codes, undefined, undefined, live.sounding);
+    stage?.update(take, live.field, 0, codes, undefined, undefined, live.sounding, "manual");
     const canvas = el("model");
     if (canvas.dataset.take === take.id && canvas.dataset.view === view)
       canvas.style.visibility = "visible";

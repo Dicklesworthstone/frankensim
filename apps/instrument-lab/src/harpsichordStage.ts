@@ -1163,6 +1163,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
     view: View,
     fieldCodes: Int16Array,
     split?: CrossSection,
+    motion: "score" | "manual" = "score",
   ) {
     root.visible = !split;
     cut.root.visible = !!split;
@@ -1183,19 +1184,26 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
       keyboardDirty = false;
     for (let i = 0; i < keyCount; i++) {
       let energy = 0;
+      // The score stores jack heights relative to the back row's lift.
+      // The live bank reports normalized key travel for each engaged row.
+      let dip = read(i * ranks);
       for (let j = i * ranks; j < (i + 1) * ranks; j++) {
         const a = read(n + j) / 255;
         energy += a * a;
 
         const follower = jacks[j % ranks]!.instanceMatrix.array;
-        const height = Math.fround(h - take.wires[j]!.clearance + (card.travel_m * read(j)) / 255);
+        const wire = take.wires[j]!;
+        const travel = read(j);
+        if (motion === "manual") dip = Math.max(dip, travel);
+        const lift = motion === "manual" ? wire.lift : card.travel_m;
+        const height = Math.fround(h - wire.clearance + (lift * travel) / 255);
         if (follower[16 * i + 13] !== height) {
           follower[16 * i + 13] = height;
           moved = true;
         }
       }
       const key = keys[i]!;
-      const lit = energy > 0 || read(i * ranks) > 0;
+      const lit = energy > 0 || dip > 0;
       if (lit !== key.visible) {
         keyboardDirty = true;
         key.visible = lit;
@@ -1206,7 +1214,7 @@ function build(scene: T.Scene, layout: Layout, floor: T.Group) {
         }
       }
       if (!lit) continue;
-      key.rotation.x = Math.atan2((card.travel_m * read(i * ranks)) / 255, pivot + wires[i * ranks]!.pluck);
+      key.rotation.x = Math.atan2((card.travel_m * dip) / 255, pivot + wires[i * ranks]!.pluck);
       key.material.emissiveIntensity = 2.5 * Math.sqrt(energy);
     }
     if (keyboardDirty) {
@@ -1741,6 +1749,7 @@ export async function createStage(
     split?: CrossSection,
     close?: ActionFrame,
     live = false,
+    motion: "score" | "manual" = "score",
   ) {
     if (busy || (diagram(view) && !close)) return;
     const stamp = close ? [close.id, close.returning, close.sample].join("/") : "";
@@ -1757,7 +1766,7 @@ export async function createStage(
         action.root.visible = true;
         action.draw(close);
       } else {
-        instrument.frame(take, table, index * stride, view, codes, split);
+        instrument.frame(take, table, index * stride, view, codes, split, motion);
         instrument.strings(
           camera,
           Math.max(1, el.clientHeight) * T.MathUtils.clamp(devicePixelRatio, 1, 4),
