@@ -157,24 +157,39 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   const ray=new T.Raycaster();
   const mount=canvas.parentElement!;
   const contacts=new Set<number>();
+  let touchOrbit=false;
   let down: {x:number;y:number;id:number}|undefined;
   mount.addEventListener("pointerdown",e=>{
-    // A finger on the keyboard can be the page's primary pointer. Only
-    // a second contact on the canvas turns a pick into a camera gesture.
     if(e.target!==canvas){down=undefined;return;}
+    // OrbitControls keeps pinch positions only for touch pointers. Admit
+    // one mouse/pen or up to two fingers before it sees the event. The
+    // page's primary touch may already be playing the keyboard.
+    if(!contacts.size)touchOrbit=e.pointerType==="touch";
+    else if(!touchOrbit||e.pointerType!=="touch"||contacts.size===2){
+      down=undefined;
+      e.stopPropagation();
+      return;
+    }
     contacts.add(e.pointerId);
     down=contacts.size===1 && e.button===0?
       {x:e.clientX,y:e.clientY,id:e.pointerId}:undefined;
+  },true);
+  mount.addEventListener("pointercancel",e=>{
+    if(e.target!==canvas)return;
+    if(!contacts.delete(e.pointerId))e.stopPropagation();
+    down=undefined;
+  },true);
+  mount.addEventListener("lostpointercapture",e=>{
+    // Normal releases have already removed the contact. Unexpected
+    // capture loss also needs to clear OrbitControls' document listeners.
+    if(!contacts.has(e.pointerId))return;
+    contacts.clear();down=undefined;
+    orbit.disconnect();
+    orbit.connect(canvas);
   });
-  function cancel(e:PointerEvent){
-    contacts.delete(e.pointerId);
-    if(down?.id===e.pointerId)down=undefined;
-  }
-  mount.addEventListener("pointercancel",cancel);
-  mount.addEventListener("lostpointercapture",cancel);
   // OrbitControls listens on document during a drag. Keep key slides
-  // and releases out of it after their own handlers have run.
-  const page=mount.closest("main")!;
+  // and other pointers out of it, including in the page margins.
+  const page=document.documentElement;
   page.addEventListener("pointermove",e=>{
     if(!contacts.size)return;
     if(!contacts.has(e.pointerId)){e.stopPropagation();return;}

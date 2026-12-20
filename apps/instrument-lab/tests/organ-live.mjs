@@ -318,6 +318,32 @@ try{
     assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
     assert.equal(await page.innerText("#notes"),"E4 · G4");
     await tap(stop);
+    // Keep simultaneous mouse and touch input separate. Neither release
+    // order may throw or turn the overlap into a stop change.
+    await page.mouse.move(other.x,other.y);
+    await page.mouse.down();
+    await touch("touchStart",...chord,knob);
+    await page.mouse.up();
+    await touch("touchEnd",knob);
+    await touch("touchStart",...chord,knob);
+    await page.mouse.down();
+    await touch("touchEnd",knob);
+    await page.mouse.up();
+    assert.deepEqual(errors,[]);
+    assert.equal(await page.getAttribute("#treble","aria-pressed"),"true");
+    // Losing capture ends a drag even if the mouse button stays down.
+    await page.locator("#organ").evaluate(canvas=>{
+      canvas.addEventListener("gotpointercapture",e=>canvas.releasePointerCapture(e.pointerId),{once:true});
+    });
+    await page.mouse.down();
+    await page.mouse.move(other.x+1,other.y);
+    await page.mouse.move(other.x+2,other.y);
+    await tap(knob);
+    await page.mouse.up();
+    assert.deepEqual(errors,[]);
+    assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
+    assert.equal(await page.innerText("#notes"),"E4 · G4");
+    await tap(stop);
     await tap(await control("#whole"));
     await tap(release);
     assert.equal(await held(),0);
