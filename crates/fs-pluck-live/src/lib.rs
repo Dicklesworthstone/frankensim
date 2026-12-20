@@ -11,6 +11,7 @@ const WIRES: usize = 112;
 const WIDTH: usize = 13;
 const LOW: usize = 128;
 const STROKE: usize = 1920;
+const DAMPER_LIFT: f64 = 0.00075;
 
 #[derive(Default, Clone, Copy)]
 struct Axis {
@@ -158,7 +159,38 @@ impl Wire {
     }
 
     fn height(&self) -> f64 {
-        self.travel * self.travel * (3. - 2. * self.travel)
+        Self::curve(self.travel)
+    }
+
+    fn curve(travel: f64) -> f64 {
+        travel * travel * (3. - 2. * travel)
+    }
+
+    fn advance_key(&self, travel: f64, age: usize) -> f64 {
+        // Even a tap completes the stroke before damping.
+        if self.held || age < STROKE {
+            (travel + self.rise).min(1.)
+        } else {
+            (travel - 1. / 1440.).max(0.)
+        }
+    }
+
+    // Several blocks of return travel can pass before the pad touches.
+    // Only commit the travel if the damper stays clear for every sample.
+    fn free_block(&mut self, frames: usize) -> bool {
+        if self.loaded || self.travel == 0. {
+            return false;
+        }
+        let mut travel = self.travel;
+        for i in 1..=frames {
+            let age = self.age + i;
+            travel = self.advance_key(travel, age);
+            if !self.held && age >= STROKE && Self::curve(travel) * self.lift < DAMPER_LIFT {
+                return false;
+            }
+        }
+        self.travel = travel;
+        true
     }
 
     // After escape, modes evolve independently until the next
@@ -166,11 +198,6 @@ impl Wire {
     // still reach each sample in vertical, lateral, ascending mode order.
     fn ring<const DAMPED: bool>(&mut self, out: &mut [[f64; 2]], pull: &mut [[f64; 2]]) {
         self.force = 0.;
-        if !DAMPED {
-            for _ in 0..out.len() {
-                self.travel = (self.travel + self.rise).min(1.);
-            }
-        }
         self.age += out.len();
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
         for m in &mut self.modes {
@@ -227,12 +254,7 @@ impl Wire {
     #[inline]
     fn step(&mut self, out: &mut [f64; 2]) -> [f64; 2] {
         self.age += 1;
-        // Complete the stroke even when a very short tap ends during lift.
-        self.travel = if self.held || self.age < STROKE {
-            (self.travel + self.rise).min(1.)
-        } else {
-            (self.travel - 1. / 1440.).max(0.)
-        };
+        self.travel = self.advance_key(self.travel, self.age);
         let h = self.height() * self.lift;
         let mut force = [0.; 2];
         if self.loaded && h > self.clearance {
@@ -254,7 +276,7 @@ impl Wire {
         }
         self.force = force[0];
         let shut = if !self.held && self.age >= STROKE {
-            (1. - h / 0.00075).max(0.).powi(2)
+            (1. - h / DAMPER_LIFT).max(0.).powi(2)
         } else {
             0.
         };
@@ -507,8 +529,7 @@ impl Bank {
             if w.active {
                 let foot = &self.feet[i];
                 let mut pull = [[0.; 2]; BLOCK];
-                // Even a tap completes its initial 40 ms of travel before damping.
-                if !w.loaded && (w.held || w.age + frames < STROKE) {
+                if w.free_block(frames) {
                     w.ring::<false>(&mut pressure[..frames], &mut pull[..frames]);
                 } else if !w.held && !w.loaded && w.travel == 0. && w.age >= STROKE {
                     // A fully seated damper has constant drag. Never step past
