@@ -339,6 +339,7 @@ for (const engine of ["chromium", "webkit"]) {
         AudioBufferSourceNode.prototype.start = function (...args) {
           window.playerStarts++;
           window.lastSource = this;
+          window.lastOffset = args[1];
           window.lastBuffer = this.buffer;
           return start.apply(this, args);
         };
@@ -499,6 +500,18 @@ for (const engine of ["chromium", "webkit"]) {
         document.getElementById("next").click();
       });
       await page.waitForSelector('#detail[data-event="' + 2 * a.events.findIndex((e) => e.on > 75) + '"]');
+      // A bar jump cues the recording ahead of the key. Audition it in
+      // the same turn, before the next frame or the new probes arrive.
+      const bar17 = a.events.findIndex((e) => e.playBar === 31);
+      await page.evaluate(() => {
+        const bar = document.getElementById("bar");
+        bar.value = "30";
+        bar.dispatchEvent(new Event("change"));
+        document.getElementById("audition").click();
+        document.getElementById("audition").click();
+      });
+      assert.equal(await page.evaluate(() => window.lastOffset), a.events[bar17].on - 0.095);
+      await page.waitForSelector('#detail[data-event="' + 2 * bar17 + '"]');
       // Pin a late ornament, crossing both the stroke and time page rings.
       const turn = a.events.findIndex((e) => e.playBar === 29 && e.key === 70);
       assert.ok(turn > 96);
@@ -736,6 +749,9 @@ for (const engine of ["chromium", "webkit"]) {
         await onFrame(a.id, "case");
         await page.waitForFunction(() => document.querySelector("#bar").value === "15");
         assert.equal(await player.getAttribute("aria-label"), "Play");
+        await click("#holdKey");
+        const repeat = a.events.findIndex((e) => e.playBar === 16);
+        await page.waitForSelector('#detail[data-event="' + 2 * repeat + '"]');
       }
     } finally {
       await browser.close();

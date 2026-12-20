@@ -779,7 +779,7 @@ function pick(v: View, saved?: ReturnType<typeof inspection>) {
   detail.hidden = v === "jack" && macro;
   const microView = microscope(v),
     field = v === "field" || v === "air";
-  if (microView && ready && !pinned) inspectIndex = eventAt(now());
+  if (microView && ready && !pinned) inspectIndex = inspectionAt(now());
   for (const b of document.querySelectorAll<HTMLButtonElement>("#views button"))
     b.setAttribute("aria-pressed", String(b.dataset.view === v));
   el("inspect").hidden = !microView;
@@ -929,7 +929,7 @@ async function change(listen = false) {
     document.body.dataset.voicing = voicing.value;
     el("pairSwap").textContent = take.card.stagger_m ? "Level quills" : "Lower front";
     el("run").textContent =
-      "Solved 19 Dec 2026 UTC · " +
+      "Solved performance · " +
       take.wood +
       (take.card.stagger_m ? " · Lowered front" : " · Level quills") +
       " · " +
@@ -962,10 +962,19 @@ function eventAt(t: number) {
   }
   return Math.max(0, lo - 1);
 }
+// A bar cue leaves 35 ms before the first key goes down. At rest, trace
+// that key. During playback keep following the last actual key down.
+function inspectionAt(t: number) {
+  const i = eventAt(t);
+  const next = take.events[i + 1];
+  if (!source && next && next.playBar !== take.events[i]!.playBar && t >= starts[next.playBar - 1]!)
+    return i + 1;
+  return i;
+}
 // A seek can precede the next painted frame. Only a pinned note or a
 // manual inspection should keep following the previous stroke.
 function currentStroke() {
-  return pinned || manual ? inspectIndex : eventAt(now());
+  return pinned || manual ? inspectIndex : inspectionAt(now());
 }
 const overview = document.createElement("canvas");
 let overviewKey: Float32Array | undefined;
@@ -1493,7 +1502,7 @@ function frame() {
   }
   if (source || slow > 0) wake();
   if (!take) return;
-  const s = now(), i = eventAt(s);
+  const s = now(), i = inspectionAt(s);
   if (!manual && !pinned) inspectIndex = i;
   if (!manual && sampleView()) trackSample(inspectIndex, s);
   if (ready && buffer) {
@@ -2064,7 +2073,7 @@ async function init() {
   // even if the separate score assets are still loading or unavailable.
   take = first;
   // A sample can be pinned before the first recorded frame arrives.
-  inspectIndex = eventAt(position);
+  inspectIndex = inspectionAt(position);
   codes = new Int16Array(first.nodes.length);
   document.body.dataset.take = first.id;
   describe();
