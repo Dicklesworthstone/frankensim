@@ -66,6 +66,22 @@ test('G0 resting, ringing, sleeping and restarting a shared bridge',()=>{
   assert(rms(play(20000)[3])>.01)
 })
 
+test('G5 sleep and reattack do not depend on the last block size',()=>{
+  const phrase=n=>{
+    const {v,play}=violin()
+    v.note(0,0,1,0)
+    const first=play(15001,n)[0]
+    v.note(0,0,0,0)
+    const release=play(96128,n)[0]
+    assert(release.subarray(96000).every(x=>x===0),'sound after two seconds')
+    v.note(0,0,1,0)
+    const next=play(512,n)[0]
+    assert(next.every((x,i)=>x===first[i]),'hand clock did not restart')
+    return release
+  }
+  assert.deepEqual(phrase(83),phrase(128))
+})
+
 test('G3 fundamental in each open and stopped bridge reaction',()=>{
   for(const [i,midi] of [55,62,69,76].entries())for(const s of [0,3,7,12]){
     const {v,play}=violin()

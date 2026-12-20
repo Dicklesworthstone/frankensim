@@ -28,6 +28,7 @@ button:hover{border-color:var(--sun)}
 #picture{position:relative;height:clamp(200px,29vh,316px);background:radial-gradient(ellipse at 40% 45%,#58342370,transparent 62%),linear-gradient(116deg,#151919,#0a1418 78%)}
 #picture{touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair;overflow:hidden}
 #picture svg{width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 9px 9px #0008)}
+#fingers circle:not([cx]){visibility:hidden}
 #gesture{position:absolute;width:25px;height:25px;border-radius:50%;transform:translate(-50%,-50%);border:2px solid var(--sea);box-shadow:0 0 12px #70ffee80;pointer-events:none}
 #guide{position:absolute;top:10px;left:12px;pointer-events:none;color:#d6d6c6;font:12px/1.4 system-ui,sans-serif;text-shadow:0 1px 4px black}
 #heard,.caption{position:absolute;right:16px;pointer-events:none}
@@ -105,6 +106,7 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #meter{grid-template-columns:minmax(0,1fr) repeat(3,auto)}
 }
 @media(max-width:370px){
+ #guide{top:auto;bottom:6px}
  #controls .row:last-child span{font-size:0}
  #controls .row:last-child span:after{content:"Slide";font-size:12px}
  #board span,#board .sharp span{font-size:10px}

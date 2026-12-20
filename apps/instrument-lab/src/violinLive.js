@@ -39,6 +39,12 @@ function makeKey(parent,midi,string){
   pitch.textContent=string===undefined?(sharp?'':label(midi)):names[midi%12]
   b.append(pitch)
   b.oncontextmenu=e=>e.preventDefault()
+  // Assistive activation can send a click without pointer or key events.
+  b.onclick=e=>{
+    if(e.detail!==0)return
+    down('activation',midi,string)
+    release('activation')
+  }
   $(parent).append(b)
   const row=string===undefined?pianoKeys:stringKeys[string]
   row[midi]=buttons.length
@@ -62,7 +68,7 @@ for(let i=0;i<=24;i++){
   b.append(k)
 }
 
-let context,node,opening,analyser,samples,ready=false,sliding=false,latest=0
+let context,node,opening,analyser,samples,roomTimer,ready=false,sliding=false,latest=0
 const playing=new Map()
 const message=(s,fail=false)=>{$('message').textContent=s;$('message').classList.toggle('error',fail)}
 function bytes(id){
@@ -146,7 +152,12 @@ function stop(){
   playing.clear()
   showNotes()
 }
+function checkClosed(){
+  // A new gesture can arrive before the old context's statechange event.
+  if(context?.state==='closed')fail(Error('Audio closed. Play a note to restart.'))
+}
 function down(id,midi,explicit,stop,weight=1){
+  checkClosed()
   let string=explicit
   const last=held.get(id)
   if(string===undefined){
@@ -165,20 +176,22 @@ function fail(error){
   ready=false
   stop()
   const old=context
-  context=node=opening=undefined
-  old?.close().catch(()=>{})
+  context=node=opening=analyser=samples=undefined
+  resetMeters()
+  if(old && old.state!=='closed')old.close().catch(()=>{})
   $('start').textContent='Retry sound'
   $('start').disabled=false
   $('start').classList.remove('on')
-  message('Audio unavailable. '+error.message+' Try the page in a secure browser window.',true)
+  message('Audio unavailable. '+error.message,true)
 }
 async function boot(ctx){
   const card=model.slice(0,8864)
   // A file: page has an opaque origin. Use a data module so the browser
   // can load the worklet even with file-to-file access disabled.
   const url='data:text/javascript;charset=utf-8,'+encodeURIComponent($('worklet').textContent)
-  if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable.')
+  if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable. Try a secure browser window.')
   const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
+  if(ctx!==context)return
   const unit=new AudioWorkletNode(ctx,'cannone',{numberOfInputs:0,numberOfOutputs:4,outputChannelCount:[1,1,1,1],processorOptions:{module,card}})
   const started=new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('Timed out starting the bow.')),8000)
@@ -211,16 +224,33 @@ async function boot(ctx){
   tap.connect(stereo,1,1)
   stereo.connect(ctx.destination)
   await started
+  if(ctx!==context)return
   node=unit
-  unit.onprocessorerror=()=>fail(Error('The audio processor stopped.'))
+  unit.onprocessorerror=()=>{if(node===unit)fail(Error('The audio processor stopped.'))}
   unit.port.onmessage=({data})=>{
+    if(node!==unit)return
     if(data==='fault'){fail(Error('The bow went out of range.'));return}
+    if(data==='sleep'){
+      resetMeters()
+      // The bridge is asleep. Only the one-second room response is left.
+      const end=ctx.currentTime+1+samples.length/ctx.sampleRate
+      function ring(){
+        if(ctx.state!=='running'||node!==unit)return
+        trace()
+        if(ctx.currentTime<end)roomTimer=setTimeout(ring,1000/30)
+        else roomTimer=undefined
+      }
+      ring()
+      return
+    }
     if(!(data instanceof Float32Array))return
-    probes(data)
+    if(roomTimer!==undefined){clearTimeout(roomTimer);roomTimer=undefined}
+    if(ctx.state==='running')probes(data)
     unit.port.postMessage(data,[data.buffer])
   }
 }
 function enable(){
+  checkClosed()
   if(opening){
     if(context.state!=='running')context.resume().catch(()=>{})
     return opening
@@ -229,16 +259,24 @@ function enable(){
     if(!context)context=new AudioContext({sampleRate:48000,latencyHint:'interactive'})
     const ctx=context
     ctx.onstatechange=()=>{
-      if(ctx!==context||!ready)return
+      if(ctx!==context)return
+      if(ctx.state==='closed'){checkClosed();return}
+      if(!ready)return
       const running=ctx.state==='running'
       $('start').disabled=running
       $('start').textContent=running?'Sound on':'Resume sound'
-      if(!running)stop()
+      $('start').classList.toggle('on',running)
+      if(!running){stop();resetMeters()}
     }
     const awake=ctx.resume()
     if(!ready)message('Preparing strings and room…')
     opening=Promise.all([awake,ready?null:boot(ctx)]).then(()=>{
       if(ctx!==context)return
+      if(ctx.state!=='running'){
+        // An interruption while building the room must not queue a late attack.
+        fail(Error('Audio was interrupted. Play a note to restart.'))
+        return
+      }
       if(!ready){
         ready=true
         options()
@@ -257,9 +295,19 @@ function enable(){
       $('start').classList.add('on')
       message('Ready · Play Z X C V B N K , for G major. Try Z and B together.')
       opening=undefined
-    }).catch(fail)
+    }).catch(error=>{if(ctx===context)fail(error)})
     return opening
   }catch(e){fail(e)}
+}
+function resetMeters(){
+  clearTimeout(roomTimer)
+  roomTimer=undefined
+  $('speed').textContent='0.00 m/s'
+  $('load').textContent='0.00 N'
+  $('heat').textContent='0.0 K'
+  $('bow').setAttribute('opacity',.66)
+  traceSamples=undefined
+  trace(false)
 }
 function probes(p){
   const k=7*latest
@@ -303,8 +351,8 @@ function trace(sample=true){
   g.strokeStyle='#8fe8d6'
   g.lineWidth=1.2*scale
   if(sample){
-    traceSamples=analyser?samples:undefined
-    if(analyser)analyser.getFloatTimeDomainData(samples)
+    traceSamples=analyser&&(!context||context.state==='running')?samples:undefined
+    if(traceSamples)analyser.getFloatTimeDomainData(traceSamples)
   }
   if(traceSamples){
     for(let i=0;i<traceSamples.length;i++)g.lineTo(w*i/1024,h*(.5-Math.max(-.5,Math.min(.5,traceSamples[i]*3))))

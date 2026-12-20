@@ -71,6 +71,8 @@ class ViolinProcessor extends AudioWorkletProcessor {
       this.packet=null
       this.countdown=1600
     }
+    // Always notify the display, even if the last probe is still in flight.
+    if(!this.running && this.clock>=this.until)this.port.postMessage('sleep')
     return true
   }
 }

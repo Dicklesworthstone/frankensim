@@ -66,7 +66,13 @@ impl Violin {
             out.fill(0.);
             return true;
         }
-        for i in 0..n {
+        // Sleep at the exact release sample even if it splits the host block.
+        let frames = if self.pending == 0 {
+            n.min(self.tail)
+        } else {
+            n
+        };
+        for i in 0..frames {
             self.sample();
             self.sample();
             // 96 -> 48 kHz Hamming-windowed half-band FIR.
@@ -86,6 +92,11 @@ impl Violin {
             }
         }
         for (i, s) in self.strings.iter().enumerate() {
+            if frames < n {
+                // The rest of this channel, including its end probes, is idle.
+                out[i * CHANNEL + frames..(i + 1) * CHANNEL].fill(0.);
+                continue;
+            }
             let start = i * CHANNEL + FRAMES;
             let force = out[i * CHANNEL + n - 1];
             out[start..start + PROBES].copy_from_slice(&[
@@ -102,6 +113,7 @@ impl Violin {
             self.tail = self.tail.saturating_sub(n);
             if self.tail == 0 {
                 self.active = false;
+                self.step = 0;
                 self.shell.clear();
                 self.filter.fill([0.; 4]);
                 CARD.with_borrow(|card| {
