@@ -1,0 +1,77 @@
+// A single persistent 96 kHz instrument, no fetching or allocation per note.
+// Post the solved state at 30 Hz. Keep one packet in flight at a time.
+class ViolinProcessor extends AudioWorkletProcessor {
+  constructor({processorOptions: {module,card}}){
+    super()
+    if(sampleRate!==48000)throw Error('Use a 48 kHz audio context')
+    const v=this.v=new WebAssembly.Instance(module).exports
+    new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(card)
+    v.init()
+    this.output=new Float32Array(v.memory.buffer,v.buffer(),540)
+    this.packet=new Float32Array(28)
+    this.countdown=0
+    this.running=0
+    this.clock=0
+    this.release=0
+    this.earliest=new Float64Array(4)
+    this.port.onmessage=({data:m})=>{
+      if(m instanceof Float32Array){this.packet=m;return}
+      if(m.type==='controls')v.controls(m.level,m.vibrato,m.pressure)
+      if(m.type==='stop'){
+        for(let i=0;i<4;i++)if(this.running&(1<<i))this.lift(i)
+      }
+      if(m.type==='note'){
+        const i=m.string,bit=1<<i
+        if(m.effort){
+          v.note(i,m.stop,m.effort,m.slide)
+          if(!m.slide||!(this.running&bit))this.earliest[i]=this.clock+2880
+          this.running|=bit
+          this.release&=~bit
+        }else if(this.running&bit){
+          // A fast tap can deliver both events in a single quantum.
+          if(this.clock<this.earliest[i])this.release|=bit
+          else this.lift(i)
+        }
+        this.countdown=0
+      }
+    }
+    this.until=0
+    this.port.postMessage('ready')
+  }
+  lift(i){
+    this.v.note(i,0,0,false)
+    this.running&=~(1<<i)
+    this.release&=~(1<<i)
+    this.until=this.clock+96000
+  }
+  process(_,outputs){
+    if(!this.running && this.clock>=this.until)return true
+    const n=outputs[0][0].length
+    for(let offset=0;offset<n;offset+=128){
+      if(this.release)for(let i=0;i<4;i++){
+        if((this.release&(1<<i))&&this.clock>=this.earliest[i])this.lift(i)
+      }
+      const block=Math.min(n-offset,128)
+      this.clock+=block
+      if(!this.v.render(block)){
+        this.port.postMessage('fault')
+        return false
+      }
+      for(let i=0;i<4;i++){
+        const dst=outputs[i][0]
+        for(let j=0;j<block;j++)dst[offset+j]=this.output[135*i+j]
+      }
+    }
+    this.countdown-=n
+    if(this.packet && this.countdown<=0){
+      for(let i=0;i<4;i++){
+        for(let j=0;j<7;j++)this.packet[7*i+j]=this.output[i*135+128+j]
+      }
+      this.port.postMessage(this.packet,[this.packet.buffer])
+      this.packet=null
+      this.countdown=1600
+    }
+    return true
+  }
+}
+registerProcessor('cannone',ViolinProcessor)

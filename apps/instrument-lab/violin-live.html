@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#0e1619">
+<title>Play Il Cannone · FrankenSim</title>
+<style>@@STYLE@@</style>
+</head><body>
+<header><a href="@@STUDIO@@"><svg width="30" height="24" viewBox="0 0 34 28" fill="none" stroke="currentColor" stroke-width="2"><path d="M1 14h4l4-9 6 19 6-21 5 18 3-7h4"/></svg> FrankenSim <span> / Instrument Lab</span></a>
+<a href="@@STUDIO@@" class="back">Chaconne studio ↗</a></header>
+<main>
+<div id="heading">
+<div><div class="eyebrow">Live violin · Guarneri del Gesù, 1743</div>
+<h1>Play <em>Il Cannone</em></h1></div>
+<div id="transport">
+<button id="start">Enable sound</button><button id="stop" title="Release all notes (Escape)">All off <kbd>Esc</kbd></button>
+</div>
+</div>
+<div id="message" role="status">Hold a key or touch a string to begin. Start with a comfortable volume.</div>
+<section id="stage" aria-label="Bowed violin and live controls">
+<div id="stageLeft">
+<div id="picture" title="Drag right for more bow speed, up for more pressure">
+<svg viewBox="-293 -125 631 250" aria-label="Measured violin outline with live finger and bow positions" role="img">
+<defs>
+<radialGradient id="varnish" cx=".46" cy=".34" r=".62"><stop stop-color="#ffd384"/><stop offset=".43" stop-color="#c87638"/><stop offset=".8" stop-color="#84391b"/><stop offset="1" stop-color="#59251c"/></radialGradient>
+<linearGradient id="ebony" x1="0" y1="0" x2="0" y2="1"><stop stop-color="#07090a"/><stop offset=".23" stop-color="#444344"/><stop offset=".5" stop-color="#1b1c20"/><stop offset="1" stop-color="#080a0f"/></linearGradient>
+<linearGradient id="hair"><stop stop-color="#fcbd7b"/><stop offset=".45" stop-color="#fff0c3"/><stop offset="1" stop-color="#bb8c59"/></linearGradient>
+<path id="rim" d="@@RIM@@"/>
+<clipPath id="edge"><use href="#rim"/></clipPath>
+<pattern id="grain" width="10" height="9" patternUnits="userSpaceOnUse">
+<path d="M0 0H10M0 1.8H10M0 3.8H10M0 7H10" stroke="#381909" stroke-width=".5" opacity=".37"/>
+<path d="M0 2.6H10M0 5.6H10" stroke="#fff0bc" stroke-width=".5" opacity=".44"/></pattern>
+</defs>
+<g stroke-linejoin="round">
+<path d="M28 -18 L239 -11 L283 -16 L294 -7 L296 8 L280 16 L228 11 L28 18Z" fill="url(#varnish)" stroke="#eead68" stroke-width="1.5"/>
+<g id="pegs" fill="url(#ebony)" stroke="#706256" stroke-width=".5"></g>
+<use href="#rim" y="4" fill="#371812" stroke="#512412" stroke-width="4"/>
+<use href="#rim" fill="url(#varnish)" stroke="#e8a265" stroke-width="2.2"/>
+<use href="#rim" fill="url(#grain)" stroke="#381d12" stroke-width="9" clip-path="url(#edge)"/>
+<use href="#rim" fill="none" stroke="#eaa966" stroke-width="6" clip-path="url(#edge)"/>
+<use href="#rim" fill="none" stroke="#642f17" stroke-width="2.5"/>
+<path d="@@HOLES@@" stroke="#200e0d" stroke-width=".72"/>
+<path d="M-264 -4L-244 -5Q-225 -6 -170 -17Q-161 0 -170 17Q-225 6 -244 5L-264 4Z" fill="url(#ebony)" stroke="#161414"/>
+<path d="M-56 -22L220 -12L220 12L-56 22Z" fill="url(#ebony)" stroke="#9e7455" stroke-width=".7"/>
+<path d="M221 -13L225 -13L225 13L221 13Z" fill="#dba877"/>
+<rect x="231" y="-8" width="53" height="16" rx="6" fill="#471b0b"/>
+<circle cx="299" cy="0" r="17" fill="url(#varnish)" stroke="#e6a569" stroke-width="2"/>
+<path d="M298 0a3 3 0 1 0 4 -4a7 7 0 1 0 -7 12a11 11 0 1 0 -3 -19" stroke="#572813" stroke-width="2" fill="none"/>
+<path d="M-106 -24V24" stroke="#5b331a" stroke-width="7"/>
+<path d="M-107 -24V24" stroke="#ffdb98" stroke-width="4"/>
+<g id="strings"></g>
+<g id="bow" opacity=".80"><path d="M-87 -340h8V340h-8Z" fill="url(#hair)"/>
+<path d="M-68 -340Q-76 0 -68 340" stroke="#73311d" stroke-width="5" fill="none"/>
+<path d="M-67 -340Q-75 0 -67 340" stroke="#de9051" stroke-width="1" fill="none"/>
+<path d="M-79 -340h15v40h-15Z" fill="#27232a" stroke="#ebc99c"/><path d="M-89 337h23l-3 -27Z" fill="#b75c39"/></g>
+<g id="fingers"></g></g>
+</svg>
+<span id="heard">—</span><span class="caption" id="where">Four strings · G D A E</span>
+<span id="guide">Drag ↔ dynamics &nbsp; ↕ pressure</span><i id="gesture" hidden></i>
+</div>
+<div id="meter"><canvas id="trace" aria-label="Stereo mix, left pressure waveform"></canvas>
+<div><small>Bow speed</small><output id="speed">0.00 m/s</output></div>
+<div><small>Hair load</small><output id="load">0.00 N</output></div>
+<div><small>Rosin rise</small><output id="heat">0.0 K</output></div>
+</div></div>
+<div id="controls"><div class="row"><h2>Bow hand</h2><button id="reset">Reset</button></div>
+<label>Dynamics <output id="dval"></output><input id="dynamic" type="range" value="58"></label>
+<label>Pressure <output id="pval"></output><input id="pressure" type="range" min="65" max="130" value="100"></label>
+<label>Vibrato <output id="vval"></output><input id="vibrato" type="range" value="44"></label>
+<div class="row"><span>Slide between notes</span><button class="switch" id="glide" aria-pressed="false">Off</button></div>
+</div>
+</section>
+<section id="play" aria-label="Play notes">
+<div class="row"><h2 id="instrument">Fingerboard</h2>
+<div id="toggle"><button aria-pressed="true" id="showStrings">Strings</button><button aria-pressed="false" id="showKeys">Piano keys</button></div></div>
+<p id="tip">Hold a note, then drag along its string. Touch two strings together to play a pair.</p>
+<div id="board" aria-label="Four violin strings"></div>
+<div id="keys" hidden aria-label="Keyboard"></div>
+<div class="hints"><span><kbd>Z</kbd> to <kbd>,</kbd> G3 – G4 &nbsp; <kbd>Q</kbd> to <kbd>I</kbd> G4 – G5</span><span><kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd> <kbd>6</kbd> <kbd>8</kbd> and <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> for sharps</span></div>
+</section>
+<details><summary>Inside the live violin</summary>
+<p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A tap gives a short stroke of at least 60 ms.</p>
+<p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
+<p>The plate outline and sound holes come from the Il Cannone scan. Dots mark the stops. The bow and meters follow the most recent string. The drawing is schematic. Each string has its own virtual bow, so you can play combinations that one bow cannot reach. The trace shows the left microphone.</p>
+<p>The body retains 178 coupled modes from the Concert assembly. Web Audio applies the calculated stereo pressure response of each bridge notch in the room, with one second of decay. No recorded notes are used. This model simplifies string losses and uses a single contact point per string, pinned afterlengths and transverse motion in one plane. The studio performance also solves hair flexure, two edges, a second polarization and more detailed propagation.</p>
+</details>
+<footer>FrankenSim · WebAssembly + Web Audio <a href="@@STUDIO@@">Hear Bach’s Chaconne ↗</a></footer>
+</main>
+<script id="model" type="application/octet-stream">@@MODEL@@</script>
+<script id="wasm" type="application/octet-stream">@@WASM@@</script>
+<script id="worklet" type="text/plain">@@WORKLET@@</script>
+<script>@@PLAYER@@</script>
+</body></html>

@@ -1,0 +1,374 @@
+'use strict'
+const $=id=>document.getElementById(id)
+const names=['C','C♯','D','D♯','E','F','F♯','G','G♯','A','A♯','B']
+const label=midi=>names[midi%12]+(Math.floor(midi/12)-1)
+const roots=[55,62,69,76]
+const codes=['Z','S','X','D','C','V','G','B','H','N','M','K',',','Q','2','W','3','E','R','5','T','6','Y','U','8','I']
+const map=new Map(codes.map((key,index)=>[key===','?'Comma':(/^\d$/.test(key)?'Digit':'Key')+key,55+index-(index>12?1:0)]))
+const held=new Map(), buttons=[], strings=[], dots=[]
+let expression
+const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
+const ns='http://www.w3.org/2000/svg'
+function shape(group,tag,attrs){
+  const el=document.createElementNS(ns,tag)
+  for(const [name,value] of Object.entries(attrs))el.setAttribute(name,value)
+  $(group).append(el)
+  return el
+}
+function yString(i,x){
+  const w=(x+106)/328
+  return (1.5-i)*(11.6*(1-w)+5.7*w)
+}
+for(let i=0;i<4;i++){
+  const x=235+i*14,sgn=i%2?1:-1
+  shape('pegs','path',{d:'M'+(x-2)+' 0v'+(sgn*25)+'h4V0Z'})
+  shape('pegs','ellipse',{cx:x,cy:sgn*26,rx:6,ry:9})
+  strings.push(shape('strings','path',{d:'M-170 '+(1.5-i)*8+' L-106 '+yString(i,-106)+' L222 '+yString(i,222)+' L'+x+' 0',
+    fill:'none','stroke-width':1.4-.19*i,stroke:'#ffe1ad'}))
+  dots.push(shape('fingers','circle',{r:5.7,fill:'#82e1cd',stroke:'#0f2225','stroke-width':1.5,opacity:0}))
+}
+function makeKey(parent,midi,string){
+  const b=document.createElement('button')
+  const sharp=names[midi%12].includes('♯')
+  b.dataset.midi=midi
+  if(string!==undefined)b.dataset.string=string
+  if(sharp)b.classList.add('sharp')
+  b.setAttribute('aria-label',label(midi)+(string===undefined?'':' on '+label(roots[string])))
+  const pitch=document.createElement('span')
+  pitch.textContent=string===undefined?(sharp?'':label(midi)):names[midi%12]
+  b.append(pitch)
+  b.oncontextmenu=e=>e.preventDefault()
+  $(parent).append(b)
+  buttons.push(b)
+  return b
+}
+for(let i=3;i>=0;i--){
+  for(let stop=0;stop<=12;stop++){
+    const b=makeKey('board',roots[i]+stop,i)
+    if(!stop){b.classList.add('open');b.firstChild.textContent=label(roots[i])}
+    b.style.setProperty('--gauge',(3-.6*i)+'px')
+  }
+}
+let white=0
+for(let i=0;i<=24;i++){
+  const b=makeKey('keys',55+i)
+  if(b.classList.contains('sharp'))b.style.left=100*white/15+'%'
+  else white++
+  const k=document.createElement('kbd')
+  k.textContent=i===12?', Q':codes[i+(i>12?1:0)]
+  b.append(k)
+}
+
+let context,node,opening,analyser,samples,ready=false,sliding=false,latest=0
+const playing=new Map()
+const message=(s,fail=false)=>{$('message').textContent=s;$('message').classList.toggle('error',fail)}
+function bytes(id){
+  const encoded=$(id).textContent.trim()
+  if(Uint8Array.fromBase64)return Uint8Array.fromBase64(encoded)
+  const raw=atob(encoded),data=new Uint8Array(raw.length)
+  for(let i=0;i<raw.length;i++)data[i]=raw.charCodeAt(i)
+  return data
+}
+const model=bytes('model'),binary=bytes('wasm')
+const firstTouches=new Map()
+const post=m=>node.port.postMessage(m)
+function options(){
+  const [d,p,v]=sliders.map(s=>Number(s.value))
+  $('dval').textContent=d+'%'
+  $('pval').textContent=p+'%'
+  $('vval').textContent=v+'%'
+  if(ready)post({type:'controls',level:d/100,pressure:p/100,vibrato:v/100})
+}
+function showNotes(){
+  const notes=Array.from(playing.values()).map(v=>label(v.midi))
+  $('heard').textContent=notes.length?notes.join(' · '):'—'
+  for(const b of buttons){
+    const active=b.dataset.string===undefined?Array.from(playing.values()).some(h=>h.midi===Number(b.dataset.midi)):
+        playing.get(Number(b.dataset.string))?.midi===Number(b.dataset.midi)
+    b.classList.toggle('down',active)
+    if(b.getAttribute('aria-pressed')!==String(active))b.setAttribute('aria-pressed',String(active))
+  }
+  $('where').textContent=notes.length?label(roots[latest])+' string · '+(playing.get(latest).stop.toFixed(1))+' st':'Four strings · G D A E'
+  for(let i=0;i<4;i++){
+    strings[i].setAttribute('stroke',playing.has(i)?'#97fff3':'#ffe1ad')
+    dots[i].setAttribute('opacity',playing.has(i)?'1':'0')
+  }
+}
+function sync(){
+  const next=new Map()
+  for(const h of held.values()){
+    next.set(h.string,h)
+    latest=h.string
+  }
+  for(let i=0;i<4;i++){
+    const old=playing.get(i),h=next.get(i)
+    if(h===old)continue
+    if(h)playing.set(i,h)
+    else playing.delete(i)
+    const m={type:'note',string:i,stop:h?.stop||0,effort:h?.weight||0,slide:!!old&&sliding}
+    if(ready)post(m)
+    else if(h)firstTouches.set(i,m)
+  }
+  showNotes()
+}
+function release(id){if(held.delete(id))sync()}
+function stop(){
+  firstTouches.clear()
+  held.clear()
+  expression=undefined
+  $('gesture').hidden=true
+  if(ready)post({type:'stop'})
+  playing.clear()
+  showNotes()
+}
+function down(id,midi,explicit,stop,weight=1){
+  let string=explicit
+  const last=held.get(id)
+  if(string===undefined){
+    const allowed=[3,2,1,0].filter(i=>midi>=roots[i]&&midi<=roots[i]+12)
+    const busy=new Set(Array.from(held).filter(([k])=>id!==k).map(([,h])=>h.string))
+    string=allowed.find(i=>!busy.has(i))??allowed[0]
+  }
+  stop=stop??midi-roots[string]
+  if(last?.string===string&&last.stop===stop&&last.weight===weight)return
+  held.delete(id)
+  held.set(id,{string,stop,midi,weight})
+  sync()
+  if(!ready||context.state!=='running')enable()
+}
+function fail(error){
+  ready=false
+  stop()
+  const old=context
+  context=node=opening=undefined
+  old?.close().catch(()=>{})
+  $('start').textContent='Retry sound'
+  $('start').disabled=false
+  $('start').classList.remove('on')
+  message('Audio unavailable. '+error.message+' Try the page in a secure browser window.',true)
+}
+async function boot(ctx){
+  const card=model.slice(0,8864)
+  // A file: page has an opaque origin. Use a data module so the browser
+  // can load the worklet even with file-to-file access disabled.
+  const url='data:text/javascript;charset=utf-8,'+encodeURIComponent($('worklet').textContent)
+  if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable.')
+  const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
+  const unit=new AudioWorkletNode(ctx,'cannone',{numberOfInputs:0,numberOfOutputs:4,outputChannelCount:[1,1,1,1],processorOptions:{module,card}})
+  const started=new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Timed out starting the bow.')),8000)
+    unit.onprocessorerror=()=>{clearTimeout(timer);reject(Error('The bow processor failed to start.'))}
+    unit.port.onmessage=({data})=>{if(data==='ready'){clearTimeout(timer);resolve()}}
+  })
+  const mix=ctx.createGain()
+  mix.gain.value=.5
+  const kernels=new Float32Array(model.buffer,8864)
+  for(let i=0;i<4;i++){
+    const path=ctx.createConvolver(),ir=ctx.createBuffer(2,48000,48000)
+    path.normalize=false
+    for(let c=0;c<2;c++){
+      const offset=(2*i+c)*48000
+      ir.copyToChannel(kernels.subarray(offset,offset+48000),c)
+    }
+    path.buffer=ir
+    unit.connect(path,i)
+    path.connect(mix)
+  }
+  const tap=ctx.createChannelSplitter(2)
+  analyser=ctx.createAnalyser()
+  analyser.fftSize=1024
+  samples=new Float32Array(1024)
+  mix.connect(tap)
+  tap.connect(analyser,0)
+  // Keep both channels on a pulled path even on WebKit.
+  const stereo=ctx.createChannelMerger(2)
+  analyser.connect(stereo,0,0)
+  tap.connect(stereo,1,1)
+  stereo.connect(ctx.destination)
+  await started
+  node=unit
+  unit.onprocessorerror=()=>fail(Error('The audio processor stopped.'))
+  unit.port.onmessage=({data})=>{
+    if(data==='fault'){fail(Error('The bow went out of range.'));return}
+    if(!(data instanceof Float32Array))return
+    probes(data)
+    unit.port.postMessage(data,[data.buffer])
+  }
+}
+function enable(){
+  if(opening){
+    if(context.state!=='running')context.resume().catch(()=>{})
+    return opening
+  }
+  try{
+    if(!context)context=new AudioContext({sampleRate:48000,latencyHint:'interactive'})
+    const ctx=context
+    ctx.onstatechange=()=>{
+      if(ctx!==context||!ready)return
+      const running=ctx.state==='running'
+      $('start').disabled=running
+      $('start').textContent=running?'Sound on':'Resume sound'
+      if(!running)stop()
+    }
+    const awake=ctx.resume()
+    if(!ready)message('Preparing strings and room…')
+    opening=Promise.all([awake,ready?null:boot(ctx)]).then(()=>{
+      if(ctx!==context)return
+      if(!ready){
+        ready=true
+        options()
+        // A tap may finish before the context is running. Send both edges
+        // and let the same minimum bow gesture handle it on the audio clock.
+        for(const [i,m] of firstTouches)if(!playing.has(i)){
+          post(m)
+          post({type:'note',string:i,stop:0,effort:0,slide:false})
+        }
+        firstTouches.clear()
+        playing.clear()
+        sync()
+      }
+      $('start').textContent='Sound on'
+      $('start').disabled=true
+      $('start').classList.add('on')
+      message('Ready · Play Z X C V B N K , for G major. Try Z and B together.')
+      opening=undefined
+    }).catch(fail)
+    return opening
+  }catch(e){fail(e)}
+}
+function probes(p){
+  const k=7*latest
+  const active=p[k+2]>.001
+  $('speed').textContent=(active?Math.abs(p[k+1]):0).toFixed(2)+' m/s'
+  $('load').textContent=p[k+2].toFixed(2)+' N'
+  $('heat').textContent=p[k+5].toFixed(1)+' K'
+  for(const i of playing.keys()){
+    const x=-106+p[7*i]*328
+    dots[i].setAttribute('cx',x)
+    dots[i].setAttribute('cy',yString(i,x))
+  }
+  const offset=(p[k+3]-.325)*1000
+  const station=p[k+4]*1000-106
+  $('bow').setAttribute('transform','rotate(-.573 '+station+' '+yString(latest,station)+') translate('+(station+83)+' '+offset+')')
+  $('bow').setAttribute('opacity',active?1:.66)
+  trace()
+}
+function trace(){
+  const c=$('trace'),g=c.getContext('2d'),scale=Math.min(devicePixelRatio,2)
+  const w=Math.round(c.clientWidth*scale),h=Math.round(c.clientHeight*scale)
+  if(!w||!h)return
+  if(w!==c.width||h!==c.height){c.width=w;c.height=h}
+  g.clearRect(0,0,w,h)
+  g.beginPath()
+  g.moveTo(0,h/2)
+  g.strokeStyle='#8fe8d6'
+  g.lineWidth=1.2*scale
+  if(analyser){
+    analyser.getFloatTimeDomainData(samples)
+    for(let i=0;i<samples.length;i++)g.lineTo(w*i/1024,h*(.5-Math.max(-.5,Math.min(.5,samples[i]*3))))
+  }else g.lineTo(w,h/2)
+  g.stroke()
+}
+
+for(const area of [$('board'),$('keys')]){
+  function touch(e){
+    const b=document.elementFromPoint(e.clientX,e.clientY)?.closest('button')
+    if(!b||b.parentElement!==area)return
+    const midi=Number(b.dataset.midi),s=b.dataset.string
+    let semis
+    if(s!==undefined && sliding){
+      const box=b.getBoundingClientRect()
+      semis=Math.max(0,Math.min(12,midi-roots[s]+(e.clientX-box.left)/box.width-.5))
+    }
+    down(e.pointerId,midi,s===undefined?undefined:Number(s),semis)
+  }
+  area.onpointerdown=e=>{
+    if(e.button!==0)return
+    if(!document.elementFromPoint(e.clientX,e.clientY)?.closest('button'))return
+    e.preventDefault()
+    area.setPointerCapture(e.pointerId)
+    touch(e)
+  }
+  area.onpointermove=e=>{if(held.has(e.pointerId)&&area.hasPointerCapture(e.pointerId))touch(e)}
+  area.onpointerup=e=>{
+    if(opening)enable()
+    release(e.pointerId)
+  }
+  area.onpointercancel=area.onlostpointercapture=e=>{
+    if(e.type==='pointercancel'||e.target===area)release(e.pointerId)
+  }
+  area.onkeydown=e=>{
+    if(e.code!=='Space'&&e.code!=='Enter')return
+    e.preventDefault()
+    const b=e.target,s=b.dataset.string
+    if(!e.repeat)down(e.code,Number(b.dataset.midi),s===undefined?undefined:Number(s))
+  }
+}
+function toggle(keyboard){
+  stop()
+  $('showStrings').setAttribute('aria-pressed',String(!keyboard))
+  $('showKeys').setAttribute('aria-pressed',String(keyboard))
+  $('board').hidden=keyboard
+  $('keys').hidden=!keyboard
+  $('instrument').textContent=keyboard?'Keyboard':'Fingerboard'
+  $('tip').textContent=keyboard?'Play with both hands. White keys follow the letter rows, black keys the rows above.':'Hold a note, then drag along its string. Touch two strings together to play a pair.'
+}
+$('showStrings').onclick=()=>toggle(false)
+$('showKeys').onclick=()=>toggle(true)
+function slide(on){
+  sliding=on
+  $('glide').setAttribute('aria-pressed',String(on))
+  $('glide').textContent=on?'On':'Off'
+}
+$('glide').onclick=()=>slide(!sliding)
+// Adjust both bow controls with a second finger while the first plays.
+// Relative travel preserves the current effort at the start of each drag.
+const surface=$('picture')
+surface.onpointerdown=e=>{
+  if(e.button!==0||expression)return
+  e.preventDefault()
+  surface.setPointerCapture(e.pointerId)
+  expression={id:e.pointerId,x:e.clientX,y:e.clientY,d:+sliders[0].value,p:+sliders[1].value}
+  $('gesture').hidden=false
+  surface.onpointermove(e)
+}
+surface.onpointermove=e=>{
+  const start=expression
+  if(!start||start.id!==e.pointerId)return
+  const r=surface.getBoundingClientRect()
+  sliders[0].value=Math.round(start.d+140*(e.clientX-start.x)/r.width)
+  sliders[1].value=Math.round(start.p+75*(start.y-e.clientY)/r.height)
+  $('gesture').style.left=Math.min(r.width,Math.max(0,e.clientX-r.left))+'px'
+  $('gesture').style.top=Math.min(r.height,Math.max(0,e.clientY-r.top))+'px'
+  options()
+}
+surface.onpointerup=surface.onlostpointercapture=surface.onpointercancel=e=>{
+  if(e.pointerId!==expression?.id)return
+  expression=undefined
+  $('gesture').hidden=true
+}
+$('reset').onclick=()=>{sliders.forEach(s=>s.value=s.defaultValue);slide(false);options()}
+sliders.forEach(s=>s.oninput=options)
+$('start').onclick=enable
+$('stop').onclick=stop
+window.addEventListener('keydown',e=>{
+  if(e.code==='Escape')stop()
+  if(e.metaKey||e.ctrlKey||e.altKey)return
+  if(held.size&&e.code.startsWith('Arrow')&&e.target.tagName!=='INPUT'){
+    e.preventDefault()
+    const slide=sliders[e.code==='ArrowLeft'||e.code==='ArrowRight'?0:1]
+    slide.value=Number(slide.value)+(e.code==='ArrowUp'||e.code==='ArrowRight'?3:-3)
+    options()
+    return
+  }
+  if(e.repeat||!map.has(e.code))return
+  e.preventDefault()
+  down(e.code,map.get(e.code))
+})
+window.addEventListener('keyup',e=>release(e.code))
+window.addEventListener('blur',stop)
+window.addEventListener('pagehide',stop)
+document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
+window.addEventListener('resize',trace)
+options()
+trace()
