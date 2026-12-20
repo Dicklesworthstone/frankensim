@@ -6,6 +6,7 @@ import json
 
 import numpy as np
 
+from duct_observation import ideal_gas, receive_pressures
 from organ import RATE, frame, hz, peak, ports, run, score, span_rms, stock
 from organ_observer import export, layout, propagation, sources
 
@@ -144,6 +145,20 @@ def check_player_and_span(bank):
 
 
 def check_duct(binary, root, meta):
+    # G1. Opposed vents of an extraction line, a pressure-release
+    # reflection and a receiver outside the observation window.
+    rho, c = ideal_gas(90_000, 300, 300, 1.2)
+    assert rho == 1 and abs(rho*c*c - 108_000) < 1e-9
+    pulse = np.array([2., 0., 0., 0.], dtype=np.float32)
+    def near(site):
+        return np.array([0., .5]), np.array([0., .5, 0., -.25])
+    def far(site):
+        return np.zeros(7), np.array([0., 0., 0., 0., 0., .125])
+    vents = [(0, pulse), (1, -pulse)]
+    assert not np.any(receive_pressures(vents, [near], len(pulse), direct=0))
+    traces = receive_pressures(vents[:1], [far, near], len(pulse), direct=1)
+    assert np.allclose(traces, [[0,1,0,0], [0,0,0,0], [0,1,0,-.5]], atol=1e-6)
+
     # G1 / G3. Independent open-pipe length law, then the same pipe in
     # cold air. Keep the mouth and all key events identical.
     root.mkdir()

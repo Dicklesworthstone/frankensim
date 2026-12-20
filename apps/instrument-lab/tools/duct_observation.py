@@ -7,6 +7,14 @@ from scipy.signal import oaconvolve, resample_poly
 from room_boundary import air_propagation, paths
 
 
+def ideal_gas(pressure_pa, kelvin, specific_r, gamma):
+    """Density and isentropic wave speed of a calorically perfect gas."""
+    if not (gamma > 1 and all(math.isfinite(v) and v > 0
+                              for v in (pressure_pa, kelvin, specific_r, gamma))):
+        raise ValueError("Invalid ideal gas state")
+    return pressure_pa / (specific_r * kelvin), math.sqrt(gamma * specific_r * kelvin)
+
+
 def image_rays(size, source, receiver, walls, order, look=None, origin=0):
     """Unfold a rectangular enclosure around an arbitrary source and capsule.
 
@@ -88,6 +96,33 @@ def receive_flows(sources, rate, frames):
         derivative = np.diff(flux.astype(float), prepend=0.) * rate
         pressure += oaconvolve(derivative, response)[:frames]
     return pressure
+
+
+def receive_pressures(sources, receivers, frames, *, direct=None):
+    """Coherently sum compact pressures at fixed receivers.
+
+    Each (site, signal) supplies pressure at 1 m. Each receiver maps a site
+    to its direct and total impulse responses. Requesting a direct trace
+    prepends one row for that receiver, in the same clock and units.
+    """
+    extra = int(direct is not None)
+    if direct is not None and not 0 <= direct < len(receivers):
+        raise ValueError("Unknown direct receiver")
+    out = np.zeros((len(receivers) + extra, frames), dtype=np.float32)
+    for site, pressure in sources:
+        if len(pressure) != frames:
+            raise ValueError("Inconsistent pressure duration")
+        for j, response in enumerate(receivers):
+            free, total = response(site)
+            if j == direct:
+                arrivals = np.flatnonzero(free[:frames])
+                if arrivals.size:
+                    offset = arrivals[0]
+                    out[0, offset:] += np.convolve(
+                        pressure, free[offset:].astype("f"))[:frames-offset]
+            if np.any(total[:frames]):
+                out[j+extra] += oaconvolve(pressure, total.astype("f"))[:frames]
+    return out
 
 
 def compact_pressures(flows, density, rate, substeps):

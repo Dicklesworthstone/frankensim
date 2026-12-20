@@ -9,11 +9,11 @@ import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-from scipy.signal import oaconvolve
 
 from organ import PERFORMANCE_FRAMES, RATE, score, boundary, frame, inspection, ports, stock, sheet_text
 from room_boundary import diffuse_wall
-from duct_observation import image_rays, pressure_response, compact_pressures, supported_tube
+from duct_observation import (ideal_gas, image_rays, pressure_response, compact_pressures,
+                              receive_pressures, supported_tube)
 
 FULL_SCALE_PA = 2.
 # Dimensions in metres, pickup relative to front rank, diffuse absorption.
@@ -77,33 +77,28 @@ def propagation(src, temp, name):
                       [(diffuse_wall(a),)*2 for a in alpha], 26, look)
     # 20 C reference relaxation law. Cold case uses the same approximate
     # excess attenuation, changing wave speed and density throughout.
-    return pressure_response(*rays, math.sqrt(1.4*287.05*temp), RATE)
+    _, speed = ideal_gas(101325, temp, 287.05, 1.4)
+    return pressure_response(*rays, speed, RATE)
 
 
 def sources(flux, card):
     # The third channel is diagnostic only. Edge forces already act on Q.
-    yield from compact_pressures((flux[:, 0], flux[:, 1]), 101325/(287.05*card[9]),
-                                 RATE, card[-1])
+    density, _ = ideal_gas(101325, card[9], 287.05, 1.4)
+    yield from compact_pressures((flux[:, 0], flux[:, 1]), density, RATE, card[-1])
 
 
 def listen(flux, run, key, rooms):
     card = run["bank"][key][0]
     pos = np.array(run["positions"][key])
-    count = run["count"]
-    out = np.zeros((len(rooms)+1, count), dtype=np.float32)
-    for end, pressure in enumerate(sources(flux, card)):
-        if end and int(key)//128==2:
-            if np.any(pressure):
-                raise ValueError("Flow through a sealed stopper")
-            continue
-        src = pos+[0, 0 if end else card[1], card[0] if end else 0]
-        for j, room in enumerate(rooms):
-            direct, hall = propagation(src, card[9], room)
-            if not j:
-                offset = np.flatnonzero(direct)[0]
-                out[0, offset:] += np.convolve(pressure, direct[offset:].astype("f"))[:count-offset]
-            out[j+1] += oaconvolve(pressure, hall.astype("f"))[:count]
-    return out
+    def outlets():
+        for end, pressure in enumerate(sources(flux, card)):
+            if end and int(key)//128==2:
+                if np.any(pressure):
+                    raise ValueError("Flow through a sealed stopper")
+                continue
+            yield pos+[0, 0 if end else card[1], card[0] if end else 0], pressure
+    receivers = [lambda src, room=room: propagation(src, card[9], room) for room in rooms]
+    return receive_pressures(outlets(), receivers, run["count"], direct=0)
 
 
 def encode(dest, signal):
