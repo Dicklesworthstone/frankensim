@@ -1565,9 +1565,18 @@ export async function createStage(
   }
   async function render(sample = 0, steady = false) {
     if ("renderAsync" in driver) {
-      const start = rev;
-      await driver.renderAsync(scene, camera);
-      if (start === rev) present?.show(sample, start, steady);
+      const start = rev, active = driver;
+      try {
+        await active.renderAsync(scene, camera);
+      } catch (error) {
+        // Rapid resizes can leave old targets charged until the GPU
+        // finishes their last frame. Drain once, then retry only this view.
+        if ((error as { code?: string } | null)?.code !== "GPU_TARGET_BUDGET") throw error;
+        await active.backend.device.queue.onSubmittedWorkDone();
+        if (start !== rev || driver !== active) return;
+        await active.renderAsync(scene, camera);
+      }
+      if (start === rev && driver === active) present?.show(sample, start, steady);
     } else {
       driver.render(scene, camera);
       glOutput?.drawImage(driver.domElement, 0, 0, el.width, el.height);
@@ -1711,6 +1720,9 @@ export async function createStage(
     lens = name;
     select(view);
   }
+  function cameraOffset() {
+    return { yaw, alt, dolly, pan: pan.clone() };
+  }
   const caster = new T.Raycaster();
   function probe(x: number, y: number) {
     caster.setFromCamera(new T.Vector2((2 * x) / el.clientWidth - 1, 1 - (2 * y) / el.clientHeight), camera);
@@ -1827,6 +1839,13 @@ export async function createStage(
     update,
     zoom,
     aim,
+    cameraOffset,
+    restoreCamera(offset: ReturnType<typeof cameraOffset>) {
+      // Reproject the user's adjustments at the current canvas size.
+      ({ yaw, alt, dolly } = offset);
+      pan.copy(offset.pan);
+      pose();
+    },
     // Read the current canvas size once per synchronous label or picking pass.
     get project() {
       const width = el.clientWidth,

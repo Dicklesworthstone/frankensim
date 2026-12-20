@@ -752,7 +752,11 @@ function aim(next: typeof shot) {
     b.setAttribute("aria-pressed", String(shot === b.dataset.shot));
   stage?.aim(next);
 }
-function pick(v: View) {
+function inspection() {
+  const camera = !diagram(view) || (view === "jack" && macro) ? stage?.cameraOffset() : undefined;
+  return { view, manual, returning, sample: micro.value, selected, band, split, shot, camera };
+}
+function pick(v: View, saved?: ReturnType<typeof inspection>) {
   probes?.wanted.clear();
   view = v;
   delete detail.dataset.event;
@@ -760,9 +764,9 @@ function pick(v: View) {
   delete detail.dataset.clock;
   delete detail.dataset.load;
   slow = 0;
-  manual = false;
-  selected = -1;
-  band = 0;
+  manual = saved?.manual ?? false;
+  selected = saved?.selected ?? -1;
+  band = saved?.band ?? 0;
   el("space").hidden = v !== "jack";
   el("inspect").classList.toggle("macro", v === "jack" && macro);
   detail.hidden = v === "jack" && macro;
@@ -773,7 +777,7 @@ function pick(v: View) {
     b.setAttribute("aria-pressed", String(b.dataset.view === v));
   el("inspect").hidden = !microView;
   el("target").hidden = v !== "bridge";
-  if (v === "bridge" && pinned) selected = take.events[inspectIndex]!.key;
+  if (v === "bridge" && pinned && !saved) selected = take.events[inspectIndex]!.key;
   watch.value = String(selected);
   el("modeTools").hidden = v !== "modes";
   el("tickAhead").hidden = el("tickBack").hidden = !sampleView();
@@ -789,9 +793,11 @@ function pick(v: View) {
   el("pairTools").hidden = v !== "pair";
   el("analysis").hidden = v !== "pair" && v !== "touch" && v !== "spectrum" && v !== "modes";
   el("return").hidden = v !== "jack";
-  returning = false;
-  el("return").setAttribute("aria-pressed", "false");
-  micro.max = v === "release" ? "511" : sampleView() ? "768" : v === "wire" ? "32" : "320";
+  returning = saved?.returning ?? false;
+  el("return").setAttribute("aria-pressed", String(returning));
+  micro.max = v === "release" ? "511" : sampleView() ? "768" : v === "wire" ? "32" : returning ? "383" : "320";
+  // Restore the range first. The keyboard view clamps the slider to 320.
+  if (saved) micro.value = saved.sample;
   el("followBand").hidden = v !== "spectrum";
   for (const id of ["model", "pins", "stagefoot", "renderer", "reading", "annotate"])
     el(id).hidden = diagram(v);
@@ -812,12 +818,13 @@ function pick(v: View) {
       "Follow the cut end of the wire. The jack rises, the leaf curls and the wire moves clear of its edge. Step through the force drop. The grid behind the action has a 1 mm pitch. The cloth, pivot and holder are illustrative. On return only the root is shown.";
   }
   if (!field) split = undefined;
+  else if (saved) split = saved.split;
   cutawayCaption();
   if (!diagram(v)) {
     el("model").style.visibility = "hidden";
     stage?.select(view);
     stage?.open(!!split);
-    aim("desk");
+    aim(saved?.shot ?? "desk");
     refreshLayer();
   }
   last = -1;
@@ -843,8 +850,8 @@ async function change(listen = false) {
   const receiver = mic.value;
   const request =
     listen || !!source || waitingForSound || position > 0 || view === "spectrum" || sampleView();
-  message.classList.toggle("busy", !!take);
-  message.textContent = take
+  message.classList.toggle("busy", !!probes);
+  message.textContent = probes
     ? listen
       ? "Opening recording…"
       : "Preparing comparison…"
@@ -1051,6 +1058,25 @@ function timeline(t: number, e: Stroke) {
   write("part", (bar <= 28 ? "I" : "II") + (bar > 39 || (bar > 14 && bar <= 28) ? " · repeat" : " · first"));
 }
 
+// The score supplies the sample clock even while the recording and
+// measurements are loading. Never step from a previous view's slider.
+function trackSample(index: number, s: number) {
+  if (view === "release") {
+    micro.value = String(slipMark(index) - 1);
+    return;
+  }
+  const slip = view === "sound" ? earlierSlip(index) : take.escapes[2 * index + Number(rank.value)]![0];
+  micro.value = String(clamp(Math.floor(s * take.rate + 1e-6) - slip, 768));
+}
+function stepSample(delta: number) {
+  if (!manual && !source) {
+    if (!pinned) inspectIndex = eventAt(position);
+    trackSample(inspectIndex, position);
+  }
+  freezeSample();
+  micro.value = String(+micro.value + delta);
+}
+
 // Cross section in millimetres. Reconstruct the loaded leaf from the
 // measured bending displacement and cantilever shape at the contact.
 function inspect(index: number, s: number) {
@@ -1071,20 +1097,12 @@ function inspect(index: number, s: number) {
   const string = view === "wire",
     sampled = sampleView(),
     snap = view === "release",
-    origin = view === "sound" ? Math.min(front, back) : release,
     tick = Math.floor(s * take.rate + 1e-6),
     max = snap ? 511 : sampled ? 768 : string ? 32 : returning ? 383 : 320;
-  if (!manual)
+  if (!manual && !sampled)
     micro.value = String(
-      snap
-        ? slipMark(index) - 1
-        : sampled
-          ? clamp(tick - origin, 768)
-          : string
-            ? clamp(Math.floor((tick - release) / 24), 32)
-            : returning
-              ? 240
-              : Math.max(0, Math.ceil(elapsed * 8) - 1),
+      string ? clamp(Math.floor((tick - release) / 24), 32)
+        : returning ? 240 : Math.max(0, Math.ceil(elapsed * 8) - 1),
     );
   if (slow) {
     // Start at the first displayed sample, even on a cold audio or probe load.
@@ -1367,22 +1385,31 @@ let last = -1,
   overlayKey = "";
 let scheduled = false;
 let live: ReturnType<typeof liveManual> | undefined;
-let previous: View = "case";
+let previous: ReturnType<typeof inspection>;
 function switchManual() {
-  if (concert || !ready || loading) return;
+  if (concert || !take) return;
   if (live) {
     live.exit();
     live = undefined;
-    if (!probes) {
-      // A direct live link has never requested any recorded motion.
-      ready = false;
-      void change();
-    }
-    pick(previous);
+    pick(previous.view, previous);
+    if (previous.camera) stage?.restoreCamera(previous.camera);
+    // Direct links and interrupted score loads still need the recorded
+    // motion. Restore the view first so it requests the right probes.
+    if (!ready) void change();
   } else {
-    previous = view;
+    previous = inspection();
     stop();
     previewUntil = 0;
+    // Live synthesis uses the last loaded instrument. An abandoned
+    // comparison must not replace it, even if a probe failure already
+    // cleared the loading flag while the comparison was in flight.
+    turn++;
+    if (loading) {
+      loading = ready = false;
+      play.disabled = true;
+    }
+    message.classList.remove("busy");
+    message.textContent = "";
     pick("keys");
     el("stage").removeAttribute("aria-busy");
     live = liveManual(context, take, () => {
@@ -1439,6 +1466,11 @@ window.addEventListener(
 function frame() {
   scheduled = false;
   if (document.hidden) return;
+  const densityChanged = devicePixelRatio !== prevDensity;
+  if (densityChanged) {
+    prevDensity = devicePixelRatio;
+    stage?.resize();
+  }
   if (live) {
     stage?.update(take, live.field, 0, codes, undefined, undefined, live.sounding, "manual");
     const canvas = el("model");
@@ -1447,6 +1479,10 @@ function frame() {
     return;
   }
   if (source || slow > 0) wake();
+  if (!take) return;
+  const s = now(), i = eventAt(s);
+  if (!manual && !pinned) inspectIndex = i;
+  if (!manual && sampleView()) trackSample(inspectIndex, s);
   if (ready && buffer) {
     const useSound = position > 0 || view === "spectrum" || sampleView();
     if (!recording && useSound) {
@@ -1454,11 +1490,7 @@ function frame() {
       // Data arrival or render completion schedules the next paused frame.
       return;
     }
-    const s = now(),
-      i = eventAt(s),
-      f = Math.floor((s * take.rate + 1e-6) / 800) - 1;
-    const densityChanged = devicePixelRatio !== prevDensity;
-    if (densityChanged) stage?.resize();
+    const f = Math.floor((s * take.rate + 1e-6) / 800) - 1;
     const dirty =
       densityChanged || s !== last || score.clientWidth !== prevWidth || score.clientHeight !== prevHeight;
     const model = el("model");
@@ -1501,9 +1533,7 @@ function frame() {
       last = s;
       prevWidth = score.clientWidth;
       prevHeight = score.clientHeight;
-      prevDensity = devicePixelRatio;
     }
-    if (!manual && !pinned) inspectIndex = i;
     const index = Math.max(0, inspectIndex);
     updateTrail(index);
     const microView = microscope(view);
@@ -1883,12 +1913,8 @@ function connect(t: Take) {
     ["forward", 1],
   ] as const)
     el(id).onclick = () => {
+      if (sampleView()) return stepSample(k);
       if (!ready) return;
-      if (sampleView()) {
-        freezeSample();
-        micro.value = String(+micro.value + k);
-        return;
-      }
       stop();
       move((Math.floor(position * 60 + 1e-6) + k) / 60);
     };
@@ -2023,14 +2049,20 @@ async function init() {
   if (!startLive) void mechanics(first);
   context = new AudioContext({ sampleRate: first.rate, latencyHint: "interactive" });
   connect(first);
+  // The instrument is playable as soon as its construction is known,
+  // even if the separate score assets are still loading or unavailable.
+  take = first;
+  // A sample can be pinned before the first recorded frame arrives.
+  inspectIndex = eventAt(position);
+  codes = new Int16Array(first.nodes.length);
+  document.body.dataset.take = first.id;
+  describe();
+  if (!concert) {
+    el("liveSwitch").hidden = false;
+    el("liveSwitch").onclick = switchManual;
+  }
   if (startLive) {
     // Start compilation and the port-table transfer before the GPU starts up.
-    take = first;
-    codes = new Int16Array(first.nodes.length);
-    document.body.dataset.take = first.id;
-    describe();
-    ready = true;
-    message.textContent = "";
     switchManual();
   }
   const rendering = createStage(el<HTMLCanvasElement>("model"), first, el("renderer"), wake)
@@ -2126,7 +2158,6 @@ async function init() {
     ["escaped", 0],
   ] as const)
     el(id).onclick = () => {
-      if (!ready) return;
       freeze();
       micro.value = String(slipMark(inspectIndex) + offset);
     };
@@ -2142,21 +2173,14 @@ async function init() {
     ["tickAhead", 1],
     ["tickBack", -1],
   ] as const)
-    el(item).onclick = () => {
-      freeze();
-      micro.value = String(+micro.value + step);
-    };
+    el(item).onclick = () => stepSample(step);
   el("space").onclick = () => {
     macro = !macro;
     el("space").textContent = macro ? "2D" : "3D";
     el("space").setAttribute("aria-pressed", String(macro));
-    const sample = micro.value;
-    const keep = [manual, returning, slow, inspectIndex] as const;
-    pick("jack");
-    [manual, returning, slow, inspectIndex] = keep;
-    el("return").setAttribute("aria-pressed", String(returning));
-    micro.max = String(returning ? 383 : 320);
-    micro.value = sample;
+    const keep = [slow, inspectIndex] as const;
+    pick("jack", inspection());
+    [slow, inspectIndex] = keep;
   };
   micro.oninput = freeze;
   el("replay").onclick = () => {
@@ -2177,10 +2201,6 @@ async function init() {
   };
   frame();
   if (!startLive) await change();
-  if (!concert && ready) {
-    el("liveSwitch").hidden = false;
-    el("liveSwitch").onclick = switchManual;
-  }
   await rendering;
 }
 function freezeSample() {

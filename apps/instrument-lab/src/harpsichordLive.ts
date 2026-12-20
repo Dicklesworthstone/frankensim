@@ -11,26 +11,51 @@ const codes = "A W S E D F T G Y H U J K O L P ;".split(" ");
 const letters = codes.map((c) => (c === ";" ? "Semicolon" : "Key" + c));
 const lower = ["KeyC", "KeyV", "KeyB", "KeyN", "KeyM", "Comma", "Period"];
 const naturals = [0, 2, 4, 5, 7, 9, 11];
+// A physical Enter or Space press can outlast its note and the whole
+// manual. Don't let repeats activate a different control after Escape,
+// focus changes or a return to the score. A fresh press after a missed
+// key-up (for example, outside the window) always belongs to its new target.
+const activationKeys = new Set<string>();
+window.addEventListener("keydown", (e) => {
+  if (!e.repeat) activationKeys.delete(e.code);
+  else if (activationKeys.has(e.code)) {
+    e.preventDefault();
+    e.stopPropagation();
+  }
+}, true);
+window.addEventListener("keyup", (e) => {
+  if (activationKeys.delete(e.code)) e.preventDefault();
+}, true);
 const offsets: Record<string, [number, number]> = {
   "spruce-sitka": [0, 95980],
   "cedar-western-red": [95980, 95980],
   "gold-14k-px0314": [191960, 95848],
 };
-async function bytes(url: string) {
-  const r = await fetch(url);
+async function bytes(url: string, signal: AbortSignal) {
+  const r = await fetch(url, { signal });
   if (!r.ok) throw Error("Missing instrument construction");
   return r.arrayBuffer();
 }
-async function load(context: AudioContext) {
+let resources: ReturnType<typeof registerProcessor> | undefined;
+async function load(context: AudioContext, signal: AbortSignal) {
+  if (resources) return resources;
   if (!context.audioWorklet) throw Error("Live play needs AudioWorklet over HTTPS or localhost.");
   const [module, data] = await Promise.all([
-    bytes(wasm).then((src) => WebAssembly.compile(src)),
-    bytes(table),
+    bytes(wasm, signal).then((src) => WebAssembly.compile(src)),
+    bytes(table, signal),
   ]);
-  // A failed download can be retried. Register the processor only once,
-  // after all constructions are present.
+  // Compilation can finish after the player has returned to the score.
+  signal.throwIfAborted();
   if (Object.values(offsets).some(([base, count]) => 4 * (base + count) > data.byteLength))
     throw Error("Incomplete instrument construction.");
+  // Downloads belong to this visit. Registration belongs to the audio
+  // context and must be shared even if the keyboard reopens mid-registration.
+  return resources ??= registerProcessor(context, module, data).catch((e) => {
+    resources = undefined;
+    throw e;
+  });
+}
+async function registerProcessor(context: AudioContext, module: WebAssembly.Module, data: ArrayBuffer) {
   const url = URL.createObjectURL(new Blob([processor], { type: "text/javascript" }));
   try {
     await context.audioWorklet.addModule(url);
@@ -39,7 +64,6 @@ async function load(context: AudioContext) {
     URL.revokeObjectURL(url);
   }
 }
-let resources: ReturnType<typeof load> | undefined;
 
 export function manual(context: AudioContext, take: Take, paint: () => void) {
   const panel = get("manual"),
@@ -62,14 +86,41 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     ranks = 3;
   let connected = false;
   type Stroke = { frame: number; key: number; velocity: number; ranks: number };
-  // A late worklet would play every overdue event in the same sample.
-  // Start from the keys still down, preserving each stroke's touch and ranks.
+  // A late or suspended worklet would play every overdue event in the
+  // same sample. Preserve only attacks still held, with their touch and ranks.
   const pending = new Map<number, Stroke>();
   function send(key: number, velocity = 0) {
     const event = { frame: Math.round(context.currentTime * context.sampleRate), key, velocity, ranks };
-    if (node) node.port.postMessage(event);
-    else if (velocity > 0) pending.set(key, event);
-    else pending.delete(key);
+    if (velocity > 0 && (!node || context.state !== "running")) {
+      pending.set(key, event);
+      return;
+    }
+    // Releases must still reach any wires held before the clock stopped.
+    if (!velocity && pending.delete(key)) return;
+    node?.port.postMessage(event);
+  }
+  function flushAttacks() {
+    if (!node || context.state !== "running") return;
+    for (const event of pending.values()) node.port.postMessage(event);
+    pending.clear();
+  }
+  // Browsers can wait for the first gesture with a suspended clock at zero.
+  const interrupted = () => context.state !== "running" && context.currentTime > 0;
+  function clockChanged() {
+    if (!node) return;
+    const meter = get("liveEnergy");
+    if (interrupted()) {
+      status.textContent = "Audio paused. Play a key to resume.";
+      meter.textContent = "—";
+      sounding = false;
+      field.fill(0);
+      paint();
+    } else {
+      flushAttacks();
+      status.textContent = context.state === "running" ? "Live · 48 kHz" : "Play a key to start audio.";
+      if (meter.textContent === "—") meter.textContent = "0 µJ";
+    }
+    highlight();
   }
   function unlock() {
     if (context.state !== "running")
@@ -83,11 +134,12 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       const pressed = String(notes.has(key));
       if (b.getAttribute("aria-pressed") !== pressed) b.setAttribute("aria-pressed", pressed);
     }
-    get("liveNotes").textContent =
-      [...notes]
-        .sort((a, b) => a - b)
-        .map(note)
-        .join("  ") || (failed ? "Audio unavailable" : node ? "Ready to play" : "Preparing strings…");
+    const idle = failed
+      ? "Audio unavailable"
+      : !node
+        ? "Preparing strings…"
+        : interrupted() ? "Audio paused" : "Ready to play";
+    get("liveNotes").textContent = [...notes].sort((a, b) => a - b).map(note).join("  ") || idle;
   }
   function stopAll() {
     // Capture can outlive Escape or a window blur. Require a fresh press
@@ -219,7 +271,10 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         if (!(e.target instanceof HTMLButtonElement) || !e.target.matches("#manual button[data-key]")) return;
         // Treat a held key like a letter shortcut. Native button clicks
         // repeat on Enter and wait until key-up on Space.
-        if (!e.repeat) hold(e.code, Number(e.target.dataset.key));
+        if (!e.repeat) {
+          activationKeys.add(e.code);
+          hold(e.code, Number(e.target.dataset.key));
+        }
       } else if (e.code === "Escape") stopAll();
       else if (e.code === "KeyZ" || e.code === "KeyX") {
         if (!e.repeat) layout(e.code === "KeyZ" ? -1 : 1);
@@ -255,10 +310,16 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   register(3);
   layout(0);
 
+  // A controller can release its channel or disappear while another
+  // channel, a finger or a typing key still holds the same note.
+  function releaseMidi(channel?: number) {
+    const prefix = channel === undefined ? "m" : "m" + channel + "/";
+    for (const id of holders.keys()) if (id.startsWith(prefix)) hold(id);
+  }
   const midi = new LiveMidiInput({
     onMessage(m) {
       if (m.kind === "cc") {
-        if (m.controller === 120 || m.controller === 123) stopAll();
+        if (m.controller === 120 || m.controller === 123) releaseMidi(m.channel);
       } else {
         const id = "m" + m.channel + "/" + m.key;
         hold(id, m.kind === "noteon" ? m.key : undefined, m.velocity / 127);
@@ -269,7 +330,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       button("liveMidi").setAttribute("aria-pressed", String(connected));
       get("midiState").textContent = s.status === "disconnected" ? "" : s.message;
     },
-    onReset: stopAll,
+    onReset: releaseMidi,
   });
   button("liveMidi").hidden = !navigator.requestMIDIAccess;
   button("liveMidi").onclick = () => {
@@ -318,12 +379,8 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     panel.inert = false;
     highlight();
     status.textContent = "Preparing strings… Hold a key to play when ready.";
-    resources ??= load(context).catch((e) => {
-      resources = undefined;
-      throw e;
-    });
     try {
-      const { module, data } = await resources;
+      const { module, data } = await load(context, abort.signal);
       if (abort.signal.aborted) return;
       const [start, count] = offsets[take.wood]!;
       const ports = new Float32Array(data, 4 * start, count);
@@ -363,10 +420,11 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
           return;
         }
         if (data === "ready") {
-          status.textContent = "Live · 48 kHz";
-          highlight();
+          context.addEventListener("statechange", clockChanged, options);
+          clockChanged();
           return;
         }
+        if (context.state !== "running") return;
         // The last visible energy byte can round down long before the wire
         // retires. Wake the stage on silence so it can finish refinement.
         const settled = sounding && data.energy === 0;
@@ -377,8 +435,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         if (changed) paint();
       };
       node.connect(context.destination);
-      for (const event of pending.values()) node.port.postMessage(event);
-      pending.clear();
+      flushAttacks();
     } catch (error) {
       fail(error);
     }
