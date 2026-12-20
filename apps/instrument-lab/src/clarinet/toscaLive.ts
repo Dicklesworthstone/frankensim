@@ -29,7 +29,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
   const switcher=document.getElementById("latency") as HTMLAnchorElement;
   const route=new URL(location.href);
   const mode=route.searchParams.get("audio");
-  type Gesture={note:number;breath:number;touch:boolean}|{waver:boolean}|{grip:number};
+  type Gesture={note:number;breath:number;touch:boolean}|{waver:boolean}|{grip:number}|{lipTrim:number};
   const pending:Gesture[]=[];
   let send=(gesture:Gesture)=>{pending.push(gesture);};
   const name=(i:number)=>notes[i]!.concert.replace("A#","B♭").replace("#","♯");
@@ -80,6 +80,12 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
   grip.oninput=()=>{
     document.getElementById("gripValue")!.textContent=grip.value+"%";
     send({grip:grip.valueAsNumber/100});
+  };
+  const trim=document.getElementById("lipTrim") as HTMLInputElement;
+  trim.oninput=()=>{
+    const lipTrim=trim.valueAsNumber;
+    document.getElementById("lipValue")!.textContent=(lipTrim>0?"+":"")+lipTrim+" µm";
+    send({lipTrim});
   };
   async function start(){
     if(failed)return;
@@ -205,7 +211,8 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     if(e.code==="Escape"){release();return;}
     if(e.key.toUpperCase()==="V"){if(!e.repeat)vibrato.click();return;}
     if(selected>=0 && (e.key==="ArrowUp"||e.key==="ArrowDown") &&
-        !(e.target instanceof HTMLInputElement || e.target===document.getElementById("viewport"))){
+        !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement ||
+          e.target===document.getElementById("viewport"))){
       e.preventDefault();
       breath.valueAsNumber+=e.key==="ArrowUp"?50:-50;
       breath.dispatchEvent(new Event("input"));

@@ -1125,12 +1125,12 @@ async function open(){
     if(layout.length!==profile.layout.length||layout.some((x,i)=>x!==profile.layout[i]))
       throw Error("Player and clarinet geometry disagree");
     // Resting hands and unblown reed, before the first user gesture.
-    const hand=api.wind_player(.75);
+    if(!api.wind_player(.75))throw Error("Cannot initialise the player");
     const block=api.wind_block(api.wind_fingering(9),0,.0004,0);
-    if(!block||!hand)throw Error("Cannot initialise the player");
+    if(!block)throw Error("Cannot sound the instrument");
     liveRow=new Float32Array(WIDTH+144);
     liveRow.set(new Float32Array(api.memory.buffer,block+4*(128+15*WIDTH),WIDTH));
-    liveRow.set(new Float32Array(api.memory.buffer,hand,144),WIDTH);
+    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),144),WIDTH);
     const digit=get<HTMLSelectElement>("digit");
     for(const name of ["Left thumb","Left index","Left middle","Left ring","Right index",
       "Right middle","Right ring","Left little","Right little","Register roll","Throat keys","Side keys"])
@@ -1141,7 +1141,8 @@ async function open(){
       const mm=(i:number)=>(1000*row[k+i]!).toFixed(2);
       get("loadNow").textContent="Contact "+row[k+1]!.toFixed(2)+" N · Flexor "+row[k+2]!.toFixed(2)+" N";
       get("pulpNow").textContent="Compression · Skin "+mm(6)+" mm · Fat pad "+mm(7)+" mm";
-      get("reedNow").textContent="Reed gap "+Math.round(row[2]!*1e6)+" µm · Lip "+row[LIP]!.toFixed(2)+" N";
+      get("reedNow").textContent="Gap "+Math.round(row[2]!*1e6)+" µm · Rest "+
+        Math.round(row[LIP+1]!*1e6)+" µm · Lip "+row[LIP]!.toFixed(2)+" N";
     }
     digit.onchange=()=>inspect(liveRow!);
     inspect(liveRow);

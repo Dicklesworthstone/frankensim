@@ -5,7 +5,7 @@ import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
 import { theatre } from "./toscaHouse";
-import { FLOW, KEYS, START, MOUTH, WIDTH, gapAt, type Geometry } from "./engine";
+import { FLOW, KEYS, LIP, START, MOUTH, WIDTH, gapAt, type Geometry } from "./engine";
 
 export type Surface =
   | {kind:"wave";map:Float32Array;part:string}
@@ -256,6 +256,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     slant=angle;source=showSource;arrows=showArrows;
     view=next; focusKey=index; station=tap;detail=position;overlays=labels;
     document.getElementById("guide")!.textContent=guides[view]??"";
+    if(handMode===2 && (view==="body"||view==="keys"))
+      document.getElementById("guide")!.textContent="Flexor in red · extensor in teal · fat pad in gold";
     container.dataset.lens=view;
     if(!isSurface())viewport.removeAttribute("aria-description");
     if(changed)reset();
@@ -460,11 +462,12 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const y=-8.3+profile.blade[0]!.lay*1000-6000*Math.max(0,row[2]!);
       tag(new T.Vector3(model.tip,y,0),Math.round(row[2]!*1e6)+" µm gap",true,"#ffd68a");
       tag(new T.Vector3(model.tip+19,-4,0),Math.round(row[MOUTH]!-row[1]!)+" Pa drop",false,"#8cded6");
+      if(handMode && w>540)tag(new T.Vector3(model.tip+14,-14,4),"Lip · "+row[LIP]!.toFixed(2)+" N",true,"#ffb5a4");
     }else if(view==="section"){
       const x=1000*(profile.length*station/152-profile.barrel);
       tag(new T.Vector3(x,0,0),Math.round(row[START+station]!)+" Pa",true);
     }else if(view==="body" && detail==="full"){
-      if(w>560 && row[0]!>0 && zoom<=1.4){
+      if(!handMode && w>560 && row[0]!>0 && zoom<=1.4){
         trace(-h*.137,h/26000);
         g.save();
         const fade=g.createRadialGradient(28,49,64,28,49,145);
@@ -519,7 +522,14 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   function motion(row:Float32Array){
     if(isSurface() || view==="flow" || !rendered || view==="tip" || view==="section")return true;
     if(row===rendered)return false;
-    if(handMode && row.length>WIDTH && (view==="body" || view==="keys"))return true;
+    if(handMode && row.length>WIDTH && (view==="body" || view==="keys")){
+      // The lip and fingers settle while the bore is still oscillating.
+      // Compare to the last submitted pose, so small motions accumulate.
+      if(rendered.length!==row.length)return true;
+      for(let k=WIDTH;k<row.length;k+=12)
+        if(Math.abs(row[k]!-rendered[k]!) * 1000*pixels>.25 ||
+          row[k+8]!==rendered[k+8] || row[k+10]!==rendered[k+10])return true;
+    }
     for(let j=0;j<24;j++)if(row[KEYS+j]!==rendered[KEYS+j])return true;
     // Panning or looking down the bore can bring the reed into a close-up.
     if(view==="keys" || detail==="bell"){
@@ -610,7 +620,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const tilt=whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
       const diagonal=w<610 && whole ? Math.hypot(w-66,h-160) : w;
       const extent=view==="wave"?Math.max(2310,1110*w/(h-135)):Math.max(824,441*w/(h-134));
-      const span=(isSurface()?extent:whole?(view==="section"?760:view==="body"?636:790)*w/diagonal:
+      const span=(isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
         view==="body"?(detail==="bell"?Math.max(167,115*w/h):Math.max(154,66*w/h)):view==="keys"?Math.max(94,56*w/h):Math.max(72,52*w/h))/zoom;
       const focus=whole?(model.tip+model.bell)*.5:view==="body"?(detail==="bell"?model.bell-42:model.tip+63):view==="keys"?points[focusKey]!.x:model.tip+22;
       // Keep detailed views close to the physical lens's plane of focus.

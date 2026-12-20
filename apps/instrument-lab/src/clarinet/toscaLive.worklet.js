@@ -11,8 +11,8 @@ export function instrument({wasm,flags,support,seats,notes}){
   const api=new WebAssembly.Instance(wasm,{}).exports;
   if(!api.wind_init(flags,.5)||!api.wind_spot(-.30,Math.hypot(.29,.09)))
     throw Error("Cannot set up wind instrument");
-  let hand=api.wind_player(.75),muscles;
-  if(!hand)throw Error("Cannot initialise the player's hands");
+  let effortSetting=.75,muscles;
+  if(!api.wind_player(effortSetting))throw Error("Cannot initialise the player's hands");
   const relaxed=api.wind_fingering(9); // written open G
   const keys=notes.map(({index,concert,vent=0,lip})=>({
     pads:api.wind_fingering(index)|(vent?1<<(vent-1):0),lip:lip??seats[concert],concert,
@@ -20,11 +20,14 @@ export function instrument({wasm,flags,support,seats,notes}){
   }));
   let key=keys[0],blowing=false,tract=1024,prepare=false;
   let rest=.0004,pressure=0,target=0,opening=rest,ramp=0,tongue=0,tail=0,age=0,releasing=false;
-  let vibrato=false,depth=0,phase=0;
-  function play({note,breath,touch,waver,grip}){
+  let vibrato=false,depth=0,phase=0,bias=0;
+  function play({note,breath,touch,waver,grip,lipTrim}){
+    if(lipTrim!==undefined){
+      if(Number.isFinite(lipTrim))bias=Math.min(30,Math.max(-30,lipTrim))*1e-6;
+      return;
+    }
     if(grip!==undefined){
-      const ptr=api.wind_player(grip);
-      if(ptr)hand=ptr;
+      if(api.wind_player(grip))effortSetting=grip;
       return;
     }
     if(waver!==undefined){vibrato=waver;return;}
@@ -76,7 +79,7 @@ export function instrument({wasm,flags,support,seats,notes}){
       const pulse=depth*Math.sin(2*Math.PI*phase);
       const effort=blowing?(target-Math.max(0,target-2225)*(1-swell))*(1+.035*Math.sin(Math.PI*lean)**2-.027*pulse):0;
       const p=tongue>6?pressure-pressure/(tongue-6):ramp?pressure+(effort-pressure)/ramp:effort;
-      const lip=Math.min(.00065,Math.max(.0004,opening+18e-6*pulse));
+      const lip=Math.min(.00065,Math.max(.0004,opening+(blowing?bias:0)+18e-6*pulse));
       const gap=ramp?rest+(lip-rest)/ramp:lip;
       // Let the column ring down before lifting off the last fingering.
       const pads=!blowing && tail<100 ? relaxed : key.pads;
@@ -98,6 +101,9 @@ export function instrument({wasm,flags,support,seats,notes}){
     if(report||last){
       const offset=stereo?2*size:size;
       out.set(row.subarray(block+15*width,block+16*width),offset);
+      // Consume each pointer before calling another export. Reapplying
+      // the effort only returns the current probes, never resets a hand.
+      const hand=api.wind_player(effortSetting);
       if(!muscles||muscles.buffer!==api.memory.buffer||muscles.byteOffset!==hand)
         muscles=new Float32Array(api.memory.buffer,hand,probes-width);
       out.set(muscles,offset+width);

@@ -107,6 +107,36 @@ test("G3 · thumb rolls, compression and loss of seal under reduced effort",()=>
   voice.play({grip:.75});
   play(30);
   assert.ok(row[183]===0 && row[166]===0 && row[189]===1);
+  const normal=row[422];
+  voice.play({lipTrim:30});
+  play(43);
+  assert.ok(row[423]>.00047 && row[422]<normal);
+  voice.play({lipTrim:-30});
+  play(43);
+  assert.ok(row[423]<.00043 && row[422]>normal);
+  assert.ok(row[183]===0 && row[166]===0 && row[189]===1);
+});
+
+test("G3 · one little finger must unload and cross before pressing its next paddle",()=>{
+  const voice=make(),frame=new Float32Array(128+probes);
+  const little=frame.subarray(128+width+8*12);
+  let previous=1;
+  for(const [concert,id] of [["D3",1],["E3",2],["F#3",4],["D3",1]]){
+    voice.play({note:notes.findIndex(n=>n.concert===concert),breath:2400});
+    let crossed=false;
+    for(let i=0;i<16;i++){
+      voice.render(frame,128);
+      if(little[10]>0 && little[10]<1){
+        assert.equal(little[9],previous);
+        assert.equal(little[8],id);
+        assert.equal(little[1],0);
+        crossed=true;
+      }
+    }
+    assert.equal(crossed,previous!==id);
+    assert.ok(little[8]===id && little[10]===1 && little[1]>0);
+    previous=id;
+  }
 });
 
 test("G3 · a quick tap speaks and buffered and direct synthesis are sample-identical",()=>{
