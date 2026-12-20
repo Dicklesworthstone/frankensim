@@ -11,8 +11,9 @@ fs-math = { path = "../crates/fs-math" }
 //! Cargo script. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
 //! Optional `--short-spans` follows the sleeve and `--bend-guide`, before
-//! the termination or bow. Resolve short dispersive paths from the contact
-//! to the bridge and back. Leave moving paths and the afterlength unchanged.
+//! the termination or bow. Resolve reciprocal short dispersive paths from
+//! contact to bridge and, with `--termination`, on both sides of a point
+//! load. Moving paths and unsplit round trips keep their original transfer.
 //! Use `--pivot-clear SECONDS` instead of `--roll` with the same three geometric
 //! offsets to hold each loaded pair in plane, then pivot off the trailing side.
 #[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
@@ -90,6 +91,22 @@ impl Path {
             arrivals: vec![Default::default(); (time * GRID).ceil() as usize + 2].into(),
             attenuation: (-PI * eta * share).exp(),
         }
+    }
+
+    // Both directions of one stationary span have the same material,
+    // length and surrounding medium. Resolve once before either end moves.
+    fn prepare_pair(&self, reverse: &Self, port: usize) -> io::Result<()> {
+        if self.medium.bend > 0. && self.nominal <= 32. {
+            let h = self
+                .medium
+                .short_span(self.nominal, &self.fluid, RATE)
+                .map_err(|e| {
+                    io::Error::other(format!("path {port} ({} steps): {e}", self.nominal))
+                })?;
+            self.fixed.set(h.clone()).unwrap();
+            reverse.fixed.set(h).unwrap();
+        }
+        Ok(())
     }
 
     fn read(&self, samples: f64) -> f64 {
@@ -577,16 +594,18 @@ impl Wire {
     // Split the distal round trip into two one-way paths. A point
     // attachment divides the guide, so split only the span beyond it.
     // Called once on the resting line before any filter is evaluated.
-    fn split_return(&mut self) -> Path {
+    fn split_return(&mut self) -> io::Result<Path> {
         let (path, time) = match &mut self.weight {
             Some(w) => (&mut w.far, &mut w.far_time),
             None => (&mut self.tail, &mut self.tail_time),
         };
-        assert!(path.fixed.get().is_none() && *time >= 4.);
+        if path.fixed.get().is_some() || !(4.0..1800.0).contains(time) {
+            return Err(io::Error::other("unresolved or active terminal span"));
+        }
         *time *= 0.5;
         path.nominal = *time;
         path.attenuation = path.attenuation.sqrt();
-        path.clone()
+        Ok(path.clone())
     }
 
     fn send(&mut self, wave: f64, terminal: Option<(&mut Path, f64)>) {
@@ -1032,9 +1051,25 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn new(strings: &mut [Wire; PORTS], modes: Vec<Mode>) -> io::Result<Self> {
-        let response = Body::new(modes, strings.each_ref().map(|w| w.z)).map_err(io::Error::other)?;
-        let outward = strings.iter_mut().map(Wire::split_return).collect();
+    fn new(strings: &mut [Wire; PORTS], modes: Vec<Mode>, short_spans: bool) -> io::Result<Self> {
+        let response =
+            Body::new(modes, strings.each_ref().map(|w| w.z)).map_err(io::Error::other)?;
+        let outward = strings
+            .iter_mut()
+            .map(Wire::split_return)
+            .collect::<io::Result<Vec<_>>>()?;
+        if short_spans {
+            // Splitting changes the delay. Prepare each pair only after
+            // the split, including the segment before a point mass.
+            for (i, (span, wire)) in outward.iter().zip(strings).enumerate() {
+                if let Some(load) = &wire.weight {
+                    wire.tail.prepare_pair(&load.outward, i)?;
+                    span.prepare_pair(&load.far, i)?;
+                } else {
+                    span.prepare_pair(&wire.tail, i)?;
+                }
+            }
+        }
         Ok(Self {
             response,
             outward,
@@ -1175,18 +1210,8 @@ fn main() -> io::Result<()> {
             // Each polarization has a reciprocal pair of fixed paths.
             // The guide can shorten one pair without changing the other.
             for k in [i, i + 4] {
-                let wire = &mut strings[k];
-                let path = &wire.to_bridge;
-                if path.medium.bend > 0. && path.nominal <= 32. {
-                    let h = path
-                        .medium
-                        .short_span(path.nominal, &path.fluid, RATE)
-                        .map_err(|e| {
-                            io::Error::other(format!("path {k} ({} steps): {e}", path.nominal))
-                        })?;
-                    path.fixed.set(h.clone()).unwrap();
-                    wire.from_bridge.fixed.set(h).unwrap();
-                }
+                let wire = &strings[k];
+                wire.to_bridge.prepare_pair(&wire.from_bridge, k)?;
             }
         }
     }
@@ -1210,7 +1235,7 @@ fn main() -> io::Result<()> {
             })
             .collect::<Result<Vec<_>, _>>()
             .map_err(io::Error::other)?;
-        Some(Terminal::new(&mut strings, modes)?)
+        Some(Terminal::new(&mut strings, modes, short_spans)?)
     } else {
         None
     };
@@ -1949,10 +1974,37 @@ mod tests {
     }
 
     #[test]
+    fn g0_split_span_preserves_static_reaction() {
+        // A short loaded conveyor belt. Each propagation leg must carry a
+        // steady characteristic unchanged, including beyond a point load.
+        let row = [0.65, 100., 0.01, 5.6e-5, 0., 0., 0.05, 0., 0., 0.];
+        let gap = 15.9 * 100. / RATE;
+        let mut wires = guides(false);
+        wires[0] = Wire::new(row, [16000., 1., 0.61], gap, [0.012, 0.003]);
+        wires[1] = Wire::new(row, [16000., 1., 0.61], 2. * gap, [0.012, 0.003]);
+        wires[1].attach(row, 2. * gap, gap, 0.002);
+        let mut bank = Terminal::new(&mut wires, vec![], true).unwrap();
+        let [first, second, ..] = &mut *wires;
+        let w = second.weight.as_mut().unwrap();
+        for leg in bank.outward.iter_mut().take(2).chain([
+            &mut w.far,
+            &mut w.outward,
+            &mut first.tail,
+            &mut second.tail,
+        ]) {
+            leg.line.fill(1.);
+            let dc = leg.read(leg.nominal);
+            assert!((dc - 1.).abs() < 1e-13, "static transfer {dc}");
+        }
+        let mut wire = Wire::new(row, [16000., 1., 0.61], 190. / RATE, [0.012, 0.003]);
+        assert!(wire.split_return().is_err());
+    }
+
+    #[test]
     fn g1_two_fixed_returns_have_the_right_delay_and_polarity() {
         for weighted in [false, true] {
             let mut wires = guides(weighted);
-            let mut bank = Terminal::new(&mut wires, vec![]).unwrap();
+            let mut bank = Terminal::new(&mut wires, vec![], false).unwrap();
             let arrival = if weighted { 0.075 } else { 0.1 };
             let steps = (arrival * RATE / 100.).round() as usize;
             for frame in 0..=steps + 1 {
@@ -1972,7 +2024,7 @@ mod tests {
         for damping in [0., 21.] {
             let mut wires = guides(false);
             let mode = Mode::new(900., damping, [1., -0.75, 0., 0., 0., 0.35, 0., 0.], RATE).unwrap();
-            let mut bank = Terminal::new(&mut wires, vec![mode]).unwrap();
+            let mut bank = Terminal::new(&mut wires, vec![mode], false).unwrap();
             let mut total = 0.;
             let mut movement = 0.;
             for i in 0..1000 {
