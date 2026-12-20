@@ -35,7 +35,7 @@ pub struct Finger {
     age: f64,
     start: f64,
     last: f64,
-    side: f64,
+    pub(super) side: f64,
     pub(super) pressure: f64,
     landing: f64,
     // Observer only, refreshed at each contact, never checkpointed.

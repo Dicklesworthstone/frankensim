@@ -364,8 +364,8 @@ impl BoxBank {
                 row[22 + i * 10 + 8] = (force[i] * normal + force[N + i] * lateral) as f32;
                 // The moving pin supplies the same quasi-static reaction
                 // on both half kicks. Only the modal part has drifted.
-                force[i] = s.pin_reaction;
-                force[N + i] = 0.;
+                force[i] = s.pin_reaction[0];
+                force[N + i] = s.pin_reaction[1];
                 for h in &mut s.span.terms[..s.span.count] {
                     h.motion[0][0] -= DT * h.beta * normal;
                     h.motion[1][0] -= DT * h.beta * lateral;

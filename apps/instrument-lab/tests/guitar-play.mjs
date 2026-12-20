@@ -16,6 +16,27 @@ const a=JSON.parse(readFileSync(process.argv[2]));
 const module=new WebAssembly.Module(readFileSync(process.argv[3]));
 const {digits}=a.player;
 
+test("G3. The saddle keeps bearing the opening chord as each string seats",()=>{
+  const model=instrument(a,"ten-wood"),bank=new Guitar(module,model,"wood");
+  const before=new Float64Array(bank.count),seated=new Set();
+  bank.solve(model.player.events[0][0]+RATE/16,(_,row,n)=>{
+    for(let j=0;j<n;j++)for(let s=0;s<bank.count;s++){
+      const k=j*STRIDE,f=row[k+STOP+s],force=row[k+22+s*10+5];
+      if(f&&!seated.has(s)){
+        // The new pinned basis has no linear ramp. Dropping that
+        // reaction would unload the bridge in a single sample.
+        const [scale,tension,,,,,,,nut,saddle]=model.wood.wires[s];
+        const reaction=tension/scale*(saddle*(2**(f/12)-1)+nut);
+        assert.ok(before[s]<-0.5*reaction);
+        assert.ok(Math.abs(force-before[s])<0.1*reaction);
+        seated.add(s);
+      }
+      before[s]=force;
+    }
+  });
+  assert.equal(seated.size,3);
+});
+
 test("G1. Expansion lowers the mean pressure and the air field varies across the top",()=>{
   // Restrict the volume observation to the coordinates exported in each
   // row. This leaves the full mechanical system and its excitation intact.

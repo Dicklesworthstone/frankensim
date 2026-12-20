@@ -72,6 +72,21 @@ impl Span {
         t * (self.clearance(0., self.length)) * (1. / self.length + 1. / (scale - self.length))
     }
 
+    /// Force at the near end of a tensioned span from the straight line
+    /// joining its supports, relative to the unloaded line. A sliding
+    /// guide on a belt, a stay with an intermediate clamp, and a cable
+    /// redirected over a roller all have this static reaction in addition
+    /// to the waves. The sine modes alone vanish on a straight ramp.
+    pub fn end_force(&self, rise: f64, side: f64) -> [f64; 2] {
+        let depression = if self.fret == 0. {
+            0.
+        } else {
+            self.clearance(0., self.length)
+        };
+        let k = self.card[1] / self.length;
+        [k * (rise - depression), k * side]
+    }
+
     pub fn tune(&mut self, fret: f64) -> bool {
         let [scale, t, mu, ei, b, f, drag, diameter, ..] = self.card;
         if scale <= 0.
@@ -297,6 +312,20 @@ mod tests {
             .flatten()
             .map(|x| x * x * 0.5)
             .sum()
+    }
+
+    #[test]
+    fn g1_offset_cable_guide_splits_the_load_between_anchors() {
+        let mut s = line();
+        assert_eq!(s.end_force(0., 0.), [0.; 2]);
+        assert!(s.tune(12.));
+        // A guide at midspan drops (0.3 + 6)/2 mm and slides 1 mm.
+        // Each anchor takes half the applied transverse load.
+        let [normal, side] = s.end_force(0., 0.001);
+        assert!((normal + 60. * 0.00315 / 0.325).abs() < 1e-12);
+        assert!((side - 60. * 0.001 / 0.325).abs() < 1e-12);
+        assert!((2. * normal + s.fret_load()).abs() < 1e-12);
+        assert!(s.end_force(0.00315, 0.)[0].abs() < 1e-12);
     }
 
     #[test]

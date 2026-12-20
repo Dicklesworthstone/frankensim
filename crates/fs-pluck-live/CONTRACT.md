@@ -85,7 +85,11 @@ digit and room cards plus sample-timed gestures. This feature uses the
 shared `fs-biomech` digit for the loaded joints, tendons, opposing
 support and deformable fingertip. Finger, nail and fret
 contacts and a compliant two-patch palm edge act on the strings. The palm
-path is prescribed. The pressure on each wire is solved. A static load
+path is prescribed. The pressure on each wire is solved. The saddle
+reaction includes the slope of the straight span between its supports
+in both axes, relative to the open line, as well as the travelling waves.
+Changing the sounding length projects the residual motion onto the new
+finite basis. This truncation can lose vibration energy. A static load
 changes equilibrium but contributes no steady radiated pressure. The
 opposing thumb reports support and does not drive the acoustic solve.
 For a new pluck on a moving string, the pad begins on the near side of

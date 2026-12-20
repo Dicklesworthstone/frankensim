@@ -12,7 +12,7 @@ pub struct StringPort {
     pub span: Span,
     pub cover: Cushion,
     pub rise: f64,
-    pub pin_reaction: f64,
+    pub pin_reaction: [f64; 2],
     point: f64,
     damping: usize,
     return_at: usize,
@@ -30,7 +30,7 @@ impl StringPort {
             span: Span::new([0.; 10]),
             cover: Cushion::default(),
             rise: 0.,
-            pin_reaction: 0.,
+            pin_reaction: [0.; 2],
             point: 0.11,
             damping: 0,
             return_at: 0,
@@ -255,7 +255,7 @@ impl StringPort {
         let before = self.span.fret;
         let mut rise = 0.;
         let mut velocity = 0.;
-        let mut support = 0.;
+        let mut side = 0.;
         if self.return_at > 0 {
             self.return_at -= 1;
             let next = self.highest(20.);
@@ -275,9 +275,6 @@ impl StringPort {
                 let weight = t * t * (3. - 2. * t);
                 rise = full * weight;
                 velocity = full * 6. * t * (1. - t) / (RETURN as f64 * DT);
-                // The deflected pin carries part of the pad load. Give
-                // that share to the bridge as the finger lets go.
-                support = -self.span.card[1] * sag * weight / self.span.length;
             }
         }
         for j in 0..4 {
@@ -298,6 +295,9 @@ impl StringPort {
                     if !self.left[j].bear(&mut self.span, next, p) {
                         return None;
                     }
+                    if self.left[j].action == Action::Draw {
+                        side = self.left[j].side;
+                    }
                 }
                 Action::Peel => self.left[j].peel(&mut self.span, &self.pad[j], p),
                 Action::Stroke => return None,
@@ -315,7 +315,9 @@ impl StringPort {
             self.span.push(&self.pluck, force);
         }
         self.rise = rise;
-        self.pin_reaction = support;
+        // restop removes the endpoint ramp from the modal displacement.
+        // Its slope still transmits load, also during a quiet lift.
+        self.pin_reaction = self.span.end_force(rise, side);
         self.cover.press(&mut self.span, rise, velocity);
         if self.damping > 0 {
             let visc = 1.7 * ((1280 - self.damping) as f64 / 320.).min(1.);
@@ -324,7 +326,7 @@ impl StringPort {
             }
             self.damping -= 1;
         }
-        let mut reaction = [support, 0.];
+        let mut reaction = self.pin_reaction;
         let mut energy = 0.;
         for h in &self.span.terms[..self.span.count] {
             for (r, [u, v]) in reaction.iter_mut().zip(h.motion) {
