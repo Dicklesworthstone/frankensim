@@ -346,6 +346,30 @@ class Performance(unittest.TestCase):
             self.assertLess(rms(attack-80, attack-10), body/10)
             self.assertGreater(rms(attack+90, attack+190), body/10)
 
+    def test_g2_cadence_breath(self):
+        # The held E and high A should sing into their middle, then
+        # release. Measure the oscillating mouth flow, not the pressure
+        # command. Start before the trill and before the ascent to A.
+        notes = score()
+        u = player(notes)
+        for i, key in [(294,76), (1021,93)]:
+            start, end, midi, _ = notes[i]
+            self.assertEqual(midi, key)
+            origin = max(b for (_,b,_,_), (a,*_) in zip(notes,notes[1:]) if b<a<start)
+            flow = self.run_pipe(f"cadence-{i}", u[origin:end+1],
+                                 metal="silver", law="transport")[:,1]
+            if i==294:
+                # First E: do not spend half the note starting the jet
+                # again after the last turn of the right ring finger.
+                at = notes[i-1][0]-origin
+                early = flow[(at+25)*48:(at+85)*48]
+                self.assertLess(abs(pitch(early)-659), 15)
+                self.assertGreater(early.std(), flow[(at+130)*48:(at+190)*48].std()/3)
+            sections = np.array_split(flow[(start-origin)*48:], 6)
+            first, _, body, _, _, release = map(np.std, sections)
+            self.assertGreater(body, first)
+            self.assertGreater(first, release)
+
     def test_g2_allemande_register_crossings(self):
         # Start at a breath. Starting from rest in the middle of F4
         # can leave the wrong mode ringing through the drop to D4.
@@ -359,7 +383,7 @@ class Performance(unittest.TestCase):
         warm = [(43,64), (52,74), (96,65), (149,82), (175,62), (319,76), (322,64),
                 (328,76), (405,74), (521,76), (523,76), (553,74), (980,79), (981,62),
                 (817,68), (995,71), (1001,76), (220,74), (734,74),
-                (303,76), (559,79), (693,62), (709,62), (742,74), (834,79),
+                (303,76), (559,79), (693,62), (709,62), (742,74), (804,78), (834,79),
                 (114,76), (272,76), (431,79), (567,76)]
         cold_crossings = [(212,76,True), (226,76,True), (312,76,True), (331,77,True), (758,77,True),
                           (647,75,True), (944,75,True), (982,77,True)]
@@ -401,7 +425,7 @@ class Performance(unittest.TestCase):
                     # F4 after the intake used to spend its first half on F5.
                     first = pitch(data[(onset-start+40)*48:(onset-start+145)*48,1])
                     self.assertLess(abs(1200*np.log2(first/target)), 75)
-                if i in (43,52,220,693,709,734,817,1001):
+                if i in (43,52,220,693,709,734,804,817,1001):
                     # These had the right late pitch while the preceding
                     # note covered the attack. Measure coherent flow at the
                     # written pitch, so neither hiss nor an octave counts.
@@ -420,6 +444,13 @@ class Performance(unittest.TestCase):
                         self.assertGreater(early, late/3)
                     else:
                         self.assertGreater(early, late/5)
+                    if i==804:
+                        # The F sharp under the bar line once sounded only
+                        # in the last few cycles before G sharp. Compare
+                        # to the A that the listener is still hearing.
+                        at = (onset-start)*48
+                        upper = fundamental(data[at-100*48:at-30*48,1], 880)
+                        self.assertGreater(early, upper/3)
                     if i in (220,734):
                         # A D that stays weak throughout can pass the
                         # attack/tail ratio and still be buried by G.

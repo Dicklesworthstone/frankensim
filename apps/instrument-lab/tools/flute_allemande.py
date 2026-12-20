@@ -285,11 +285,15 @@ def syllables(notes):
         10:'td--ss--tt--st-d',11:'dt--dtttt------s',  12: 's---d--s---t---d',
         13:'sd--t---st--d---',14: '---ts--d---tt--s', 15: '--dtt--tss-dt---',
         16:'s--tt--td--dt---',17: 'ss-st--tt--dt--d', 18: 's---d--t---ts---',
-        19:'---sttds',        20: '---ststd---dt--',  21: 'ttttssssts--t--s',
+        # Resolve each trill into E on the same stream. Only the
+        # second E has a new consonant.
+        19:'---st-ds',        20: '---st-td---dt--',  21: 'ttttssssts--t--s',
         22:'s--sd---d--s---s',23: '--dsd---s--td---', 24: '---tds-dts-dt---',
         25:'---dt-d-dt-dtd--',26: 's---tsdsd---t--d', 27: 'd---t--td---d--s',
         28:'td-----st--tt---',29: 'ss--tsdtdt--st--', 30: 'ts--st-sdt--t--t',
-        31:'tt--d--dt---t---',32: 's---d--d----d---', 33: 'st--s--td-----s-',
+        # Carry the ascent over the A and through the lower neighbour
+        # into bar 34. Breathe after G sharp.
+        31:'tt--d--dt---t---',32: 's---d--d----d---', 33: 'st--s--td-------',
         34:'st----tdt--tt---',35: 'ds-st--d---dt---', 36: 'ss--t--tst--d---',
         # Descending scale and long rising answer before the high calls.
         37:'t--ts---d-------',38: '--tt---td---ssst', 39: 'tt-dst-ss--sss--',
@@ -402,6 +406,12 @@ def player(notes, *, positions_only=False):
     source = DATA/"descriptions/players/flute-a5-vauthrin-fig8-10-pressure.txt"
     pulse = np.fromstring(' '.join(r for r in source.read_text().splitlines()
                                     if not r.startswith('#')), sep=' ')
+    # Equivalent sinusoidal amplitude over the three developed cycles
+    # in the source gesture. Fletcher (1975), §V, measured a pressure
+    # excursion around a tenth of the mean. Use that *fraction* on
+    # sustained vowels, keeping Vauthrin's uneven cycle and build-up.
+    pulse_depth = np.sqrt(2*np.mean(pulse[46:106]**2))
+    supported = np.zeros_like(t,dtype=float)
     wave = np.zeros_like(t,dtype=float)
     # Carry a single air stream through groups. Read deviations about the
     # median of the *player's* independent D4 pressure trace at its native
@@ -530,19 +540,25 @@ def player(notes, *, positions_only=False):
                 last = a+delay_ms+dwell-23
                 controls[first:last,5+8] = 1
                 controls[first:last,5+11] = 1
-        if b-a>500:
+        answering_a = bar==44 and key==81 and b-a>360
+        if b-a>500 or answering_a:
             u = np.arange(b-a)
             # Carry the oscillation through the long fermata without
             # restarting the quiet beginning of the source gesture.
             rate = 1+.12*np.sin(np.pi*progress)-.18*progress**2
-            clock = np.cumsum(rate)
+            clock = np.cumsum(rate) + (200 if answering_a else 0)
             # Repeat at a pair of descending zero crossings. Ease back
             # to the stream of the next figure before leaving the hold.
             phase = np.where(clock<1066,clock,463+(clock-1066)%603)
             weight = ease(u/36)*ease((b-a-u)/62)
             wave[sl] += weight*(np.interp(phase,10*np.arange(len(pulse)),pulse)-wave[sl])
             energy[sl] *= 1+.045*np.sin(np.pi*progress)-.045*progress**3
-            controls[sl,1] *= 1-(.14 if key>88 else .07)*wave[sl]/45.
+            if (len(notes)>1 and key in (64,76,93)) or answering_a:
+                supported[sl] = weight*wave[sl]
+                roll_depth = .09 if key>88 else .04
+            else:
+                roll_depth = .14 if key>88 else .07
+            controls[sl,1] *= 1-roll_depth*wave[sl]/45.
             if key>88:
                 # Change both the opening and the aim during the release.
                 controls[sl,2] *= 1+.18*wave[sl]/45.*ease((u-280)/320)*ease((b-a-u)/270)
@@ -555,13 +571,14 @@ def player(notes, *, positions_only=False):
                 energy[sl] *= 1+.105*progress**3-.035*ease((progress-.73)/.27)
         if i+1==len(notes) or start[i+1]>b:
             valve[b:start[i+1] if i+1<len(notes) else None] = 0
-            length = min((b-a)*.32,110 if key>88 else 215)
+            release = 110 if key>88 else 215
+            length = min((b-a)*.32,68 if answering_a else release)
             valve[sl] *= ease((b-t[sl])/length)
-    # The inward variant of the jet-turn experiment in wind_phrase.
-    # The measured Vauthrin fluctuation is a pressure, not audio.
+    # Roll inward in the running line, outward with the diaphragm on
+    # the sustained answers. Ease through neutral between the two.
     # Bound travel by Onogi's player offsets as a fraction of jet height.
     travel = np.minimum(.49*controls[:,2]-controls[:,4], controls[:,4]+.01*controls[:,2])
-    controls[:,4] -= travel*np.clip(wave/(.1*controls[:,0]),-1,1)
+    controls[:,4] -= travel*np.clip((wave-2*supported)/(.1*controls[:,0]),-1,1)
     # At a slur the lips never teleport between two targets. Integrate
     # the short muscle gesture over half a measured 43 Hz frame either
     # side of its centre. Keep the tongue independent of that motion.
@@ -570,7 +587,8 @@ def player(notes, *, positions_only=False):
         return np.convolve(np.pad(x,12,mode='edge'),window/window.sum(),mode='valid')
     controls[:,4] = glide(controls[:,4])
     energy = glide(energy)
-    controls[:,0] = valve*(np.minimum(controls[:,0]*energy**2,1500)+wave)
+    mean = np.minimum(controls[:,0]*energy**2,1500)
+    controls[:,0] = valve*(mean*(1+.1*supported/pulse_depth) + wave-supported)
     controls[:,1:4] *= energy[:,None]
     # Pivot farther forward for D6 and E6, keeping the time of flight
     # while reducing the air spent on these short hand-offs.
@@ -895,8 +913,14 @@ def phrase(notes, t, controls, joined):
             controls[attack,2] *= 1-.18*open_lip
             controls[attack,3] *= 1+.18*open_lip
             controls[attack,4] *= 1-.70*open_lip
-        if key in (76,93) and b-a>600:
-            reach *= 1-.11*ease((u-280)/(b-a-260))
+        if key==81 and bar==44 and b-a>360:
+            reach *= 1+.19*ease((u+20)/147)*ease((b-a+20-u)/131)
+        if key in (64,76,93) and b-a>600:
+            # Let the cadences expand before rolling the lips back.
+            # Low E and the final A already have considerable support.
+            phase = u/(b-a)
+            swell = {64:.12,76:.20,93:.10}[key]
+            reach *= 1+swell*ease((phase-.035)/.43)*ease((1-phase)/.40)-.11*ease((phase-.65)/.35)
         # Move the lips with jet speed to preserve the flight phase.
         controls[sl,0] *= reach**2
         controls[sl,1:5] *= reach[:,None]
@@ -987,6 +1011,7 @@ def counterpoint(notes, controls):
     x, y = [], []
     previous = 0
     repeat = False
+    delayed_release = None
     for i,(a,b,key,bar) in enumerate(notes):
         if i == 0 or bar != previous:
             repeat |= bar == 1 and previous != 0
@@ -1003,6 +1028,8 @@ def counterpoint(notes, controls):
                 controls[sl,1] *= 1+.072*focus
             elif key==76 and repeat and bar==2 and i-first==2:
                 controls[sl,1] *= 1-.025*focus
+            elif key==76 and repeat and bar==3 and i-first==9:
+                delayed_release = a
             # Re-form the opening during the intake. The G needs
             # a shorter jet, the E after C a longer one.
             elif a>notes[i-1][1]:
@@ -1027,6 +1054,13 @@ def counterpoint(notes, controls):
             controls[attack,2] *= 1-.20*press
             controls[attack,3] *= 1+.20*press
             controls[attack,4] *= 1-.86*press
+        if key==84 and 0<i<len(notes)-1 and notes[i-1][2]==notes[i+1][2]==81:
+            # A–C–A is a turn within one voice. Roll out on the crest
+            # instead of putting a fresh accent on it.
+            sl = slice(a-12,b+12)
+            u = np.arange(sl.start,sl.stop)-a
+            roll = ease((u+12)/35)*ease((b-a+12-u)/46)
+            controls[sl,4] += roll*(.39*controls[sl,2]-controls[sl,4])
         if i-first in reading:
             x.append(a+min(65,(b-a)*.38))
             y.append(.01*reading[i-first])
@@ -1061,6 +1095,14 @@ def counterpoint(notes, controls):
     controls[:,3] *= 1+breath
     controls[:,4] *= reach
     controls[:,1] = np.minimum(.009874,controls[:,1])
+    # On the quicker return, let the fingers lead the tongue on C–E
+    # going up to G sharp. Advancing all three together can seed the
+    # third resonance before the new fingering seals in cold air.
+    if delayed_release is not None:
+        sl = slice(delayed_release-35,delayed_release+100)
+        u = t[sl]-delayed_release
+        wait = 8*ease((u+35)/24)*ease((u[-1]-u)/60)
+        controls[sl,0] = np.interp(u-wait,u,controls[sl,0])
 
 
 def digest(path):

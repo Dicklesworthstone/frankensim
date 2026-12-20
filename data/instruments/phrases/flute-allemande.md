@@ -996,3 +996,48 @@ All four runs use controls SHA-256
 | Warm 14K | `f5c481bc22f4e2f7d139b97063d0f8297ba21208dd8ca9dcbcc5a22b80009edf` |
 | Cold silver | `605488420298be67d0328fc5729152f76a6c71b428d582b4d7bbc13735661dda` |
 | Cold 14K | `c7889c7f825d6bf460850bdf68f8691b51528c479b2603854d2e3454355bb755` |
+
+## Carrying a phrase through the trill
+
+In both statements of the cadence the turning finger lands on E in
+the current breath. The tongue distinguishes the next E. On the faster
+return through bar 3 the fingers lead the tongue by another 8 ms.
+This gives the pads time to seal. Earlier air briefly excited the
+third mode of the cold tube. In bar 33 the player takes 60 ms from A
+for the F sharp below G sharp and keeps the tongue clear across the
+bar. The high C inside an A–C–A turn gets a small outward roll. These
+are playing choices. There are 520 changes under 229 slurs, 131
+brushes, 253 full tongue strokes and 118 lifts. Pressure stays above
+233 Pa from 65 ms before to 15 ms after each slurred change.
+
+The longer E and A notes use the varying cycle and onset of
+[Vauthrin's independent pressure trace](https://www.lam.jussieu.fr/Publications/Theses/these-camille-vauthrin.pdf#page=185).
+I took the equivalent sinusoidal amplitude over three developed
+cycles and used a tenth of the local mean supply pressure as the
+corresponding amplitude in the gesture. This is the scale reported
+by [Fletcher, 1975, §V](https://newt.phys.unsw.edu.au/music/people/publications/Fletcher1975.pdf#page=4).
+The time of the swell, roll direction and release are interpretive
+choices. These motions enter before the lip and air solves. They are
+not measurements of Pahud's pressure or of his embouchure.
+
+In G2 all 1,022 warm note bodies on each metal stay within 75 cents
+at the aperture. The cold median falls 61 cents. In cold silver 85
+and in cold gold 86 lie outside 75 cents, all within 115 cents. No
+note longer than 110 ms starts over 250 cents away in the 45–95 ms
+window. At the warm silver gallery pair, 1,006 of 1,022 body peaks
+fall within 75 cents, and 1,022 in Direct. The tracker matches
+967 of 1,028 detections in the reference with a 20 ms median interval
+difference and 60 ms at the 90th percentile. Listening through the
+16 passages, the F sharp speaks and both Es are distinct. High calls
+still ring out over the lower line. The breath in the long break
+and the changes of colour on the final A remain subtle.
+
+Controls SHA-256 for all four runs is
+`0fa4ff7eb8676368174eeb897daeff129255d38a7afeac3f1e5537ede2d5246e`.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `3344fddd0ff0b13be83777431a440eb46cf88b6b32a1a58ae05659cdca9820e4` |
+| Warm 14K | `160f6d88245f37dd06cc398568a862490504b72c2dd8064e05daf7df130c51a7` |
+| Cold silver | `e1d5a83827cd6035b9fbd807fa03cb70990270e0eb22a8853db8b4d0c3698276` |
+| Cold 14K | `cab51dd7e9e5d525317fce197c2c21c3f1b29ecb4ca91b5ac909f5406f0739a2` |
