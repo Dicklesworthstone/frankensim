@@ -293,6 +293,28 @@ function releaseAll(){
 el("release").onclick=releaseAll;
 el("manual").onclick=()=>range(0);
 el("pedal").onclick=()=>range(compass);
+// Browsers can omit clicks for every finger in a multi-touch gesture,
+// even the first one. Remember the overlap until the next primary touch,
+// since all the keys may lift before the finger on a control does.
+let multiTouch=false;
+window.addEventListener("pointerdown",e=>{
+  if(e.pointerType==="touch")multiTouch=!e.isPrimary;
+},true);
+for(const button of document.querySelectorAll<HTMLButtonElement>("#camera button,.meter button,.controls button")){
+  let tapped:number|undefined;
+  button.onpointerdown=()=>{tapped=undefined;};
+  button.onpointerup=e=>{
+    if(e.pointerType!=="touch"||!multiTouch)return;
+    tapped=e.pointerId;
+    // Touch capture keeps pointerup on the button even after a slide off.
+    if(button.contains(document.elementFromPoint(e.clientX,e.clientY)))button.click();
+  };
+  // Suppress a matching native click on engines that do emit both.
+  button.addEventListener("click",e=>{
+    if(e instanceof PointerEvent&&e.pointerType==="touch"&&e.pointerId===tapped)
+      e.stopImmediatePropagation();
+  },true);
+}
 window.addEventListener("blur",releaseAll);
 window.addEventListener("pagehide",releaseAll);
 document.addEventListener("visibilitychange",()=>{if(document.hidden)releaseAll();});

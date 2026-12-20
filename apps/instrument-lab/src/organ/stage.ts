@@ -156,14 +156,36 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   }
   const ray=new T.Raycaster();
   const mount=canvas.parentElement!;
+  const contacts=new Set<number>();
   let down: {x:number;y:number;id:number}|undefined;
   mount.addEventListener("pointerdown",e=>{
-    down=e.isPrimary && e.target===canvas && e.button===0?
+    // A finger on the keyboard can be the page's primary pointer. Only
+    // a second contact on the canvas turns a pick into a camera gesture.
+    if(e.target!==canvas){down=undefined;return;}
+    contacts.add(e.pointerId);
+    down=contacts.size===1 && e.button===0?
       {x:e.clientX,y:e.clientY,id:e.pointerId}:undefined;
   });
-  mount.addEventListener("pointerup",e=>{
-    if(!bank.visible || !down || down.id!==e.pointerId || Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)return;
+  function cancel(e:PointerEvent){
+    contacts.delete(e.pointerId);
+    if(down?.id===e.pointerId)down=undefined;
+  }
+  mount.addEventListener("pointercancel",cancel);
+  mount.addEventListener("lostpointercapture",cancel);
+  // OrbitControls listens on document during a drag. Keep key slides
+  // and releases out of it after their own handlers have run.
+  const page=mount.closest("main")!;
+  page.addEventListener("pointermove",e=>{
+    if(!contacts.size)return;
+    if(!contacts.has(e.pointerId)){e.stopPropagation();return;}
+    if(down&&Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)down=undefined;
+  });
+  page.addEventListener("pointerup",e=>{
+    if(!contacts.size)return;
+    if(!contacts.delete(e.pointerId)){e.stopPropagation();return;}
+    const tap=down;
     down=undefined;
+    if(!bank.visible||!tap||tap.id!==e.pointerId||Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>5)return;
     const rect=canvas.getBoundingClientRect();
     ray.setFromCamera(new T.Vector2((e.clientX-rect.left)/rect.width*2-1,
       1-2*(e.clientY-rect.top)/rect.height),camera);
@@ -306,6 +328,7 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
     console.warn("Organ WebGPU unavailable",reason);
     resolve=undefined;
     orbit.dispose();
+    contacts.clear();down=undefined;
     const next=canvas.cloneNode(false) as HTMLCanvasElement;
     canvas.replaceWith(next);canvas=next;
     orbit=controlsFor();

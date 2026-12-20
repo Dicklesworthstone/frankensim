@@ -277,6 +277,67 @@ try{
   await page.mouse.move(x(1),foot.y+.8*foot.height);
   assert.equal(await held(),0);assert.equal(await bass(),1);
   await page.mouse.up();assert.equal(await bass(),0);
+  // G3. A third finger can change a stop or release a touch chord.
+  // A single touchscreen.tap() never exercises a non-primary contact.
+  if(engine==="chromium"){
+    const cdp=await page.context().newCDPSession(page);
+    const touch=(type,...touchPoints)=>cdp.send("Input.dispatchTouchEvent",{type,touchPoints});
+    const chord=[{id:1,x:x(0),y},{id:2,x:x(2),y}];
+    const control=async selector=>{
+      const box=await page.locator(selector).boundingBox();
+      return {id:3,x:box.x+box.width/2,y:box.y+box.height/2};
+    };
+    const stop=await control("#treble"),release=await control("#release");
+    await touch("touchStart",...chord);
+    assert.equal(await page.innerText("#notes"),"C4 · E4");
+    const tap=async finger=>{
+      await touch("touchStart",...chord,finger);
+      await touch("touchEnd",finger);
+    };
+    await tap(stop);
+    assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
+    await tap(stop);
+    assert.equal(await page.getAttribute("#treble","aria-pressed"),"true");
+    assert.equal(await held(),2);
+    // The porcelain 2′ knob must stay under the fingertip even if a
+    // different finger slides from C4 to G4. Two canvas touches orbit.
+    await tap(await control("#keys"));
+    await page.waitForSelector('#organ[data-ready="keys"]');
+    const box=await page.locator("#organ").boundingBox();
+    const knob={id:3,x:box.x+.324*box.width,y:box.y+.19*box.height};
+    const other={id:4,x:box.x+.6*box.width,y:box.y+.5*box.height};
+    await touch("touchStart",...chord,knob);
+    await touch("touchStart",...chord,knob,other);
+    await touch("touchEnd",other);
+    await touch("touchEnd",knob);
+    assert.equal(await page.getAttribute("#treble","aria-pressed"),"true");
+    await touch("touchStart",...chord,knob);
+    chord[0].x=x(4);
+    await touch("touchMove",...chord,knob);
+    await touch("touchEnd",knob);
+    assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
+    assert.equal(await page.innerText("#notes"),"E4 · G4");
+    await tap(stop);
+    await tap(await control("#whole"));
+    await tap(release);
+    assert.equal(await held(),0);
+    await touch("touchEnd");
+    // The control can land first and lift either before or after the keys.
+    await touch("touchStart",release);
+    await touch("touchStart",release,...chord);
+    assert.equal(await held(),2);
+    await touch("touchEnd",release);
+    assert.equal(await held(),0);
+    await touch("touchEnd");
+    await touch("touchStart",stop);
+    await touch("touchStart",stop,...chord);
+    for(const key of chord)await touch("touchEnd",key);
+    await touch("touchEnd",stop);
+    assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
+    await page.touchscreen.tap(stop.x,stop.y);
+    assert.equal(await page.getAttribute("#treble","aria-pressed"),"true");
+    await cdp.detach();
+  }
   const c4=page.locator("#board button").first();
   // A camera change moves focus inside the page. Only key-up should
   // release this pipe. Repeating Enter must not flip the new control.
