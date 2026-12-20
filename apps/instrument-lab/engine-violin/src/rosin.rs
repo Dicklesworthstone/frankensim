@@ -14,6 +14,7 @@ pub struct Law {
     scale: f64,
     bow: f64,
     rates: [(f64, f64, f64); N],
+    cooling_diag: f64,
 }
 
 impl Law {
@@ -51,11 +52,17 @@ impl Law {
                 weight * (1.4_f64 * 3000. * 1000.).sqrt() / (RATE + r),
             )
         });
+        // With the bow lifted, b is zero at every rate. Keep the solve's sum order.
+        let mut cooling_diag = RATE * CAPACITY;
+        for &(_, _, a) in &rates {
+            cooling_diag += RATE * a;
+        }
         Self {
             strength,
             scale,
             bow,
             rates,
+            cooling_diag,
         }
     }
 }
@@ -120,7 +127,15 @@ impl Rosin {
             if self.rise < 1e-5 {
                 return 0.;
             }
-            (0., 0., 0.)
+            for (&(_, _, a), &[x, y]) in law.rates.iter().zip(&self.film) {
+                rhs += RATE * (a * x + 0. * y);
+            }
+            self.rise = rhs / law.cooling_diag;
+            for (&(r, _, _), [x, y]) in law.rates.iter().zip(&mut self.film) {
+                *x = (RATE * *x + r * self.rise) / (RATE + r);
+                *y = 0.;
+            }
+            return 0.;
         };
         for (&(r, weight, a), &[x, y]) in law.rates.iter().zip(&self.film) {
             let b = weight * bow / (RATE + r + turnover);
