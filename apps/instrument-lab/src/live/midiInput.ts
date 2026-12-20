@@ -19,6 +19,38 @@ export function decodeMidiMessage(data: ArrayLike<number> | null): MidiChannelMe
   }
 }
 
+/**
+ * Every channel voice message a controller sends while playing, MIDI 1.0 with MPE.
+ * Pitch bend is the signed 14-bit value, -8192 to 8191; pressures are 0 to 127.
+ */
+export type MidiExpressionMessage =
+  | MidiChannelMessage
+  | { kind: "pitchbend"; channel: number; value: number }
+  | { kind: "channelpressure"; channel: number; value: number }
+  | { kind: "polypressure"; channel: number; key: number; value: number };
+
+const dataByte = (x: number | undefined): x is number => Number.isInteger(x) && x! >= 0 && x! <= 127;
+
+/**
+ * decodeMidiMessage, and also pitch bend, channel pressure and polyphonic pressure.
+ * Program change, system messages, running status and malformed packets refuse.
+ * decodeMidiMessage itself is unchanged: its consumers treat every non-controller
+ * message as a note.
+ */
+export function decodeMidiExpression(data: ArrayLike<number> | null): MidiExpressionMessage | null {
+  if (!data || data.length < 2) return null;
+  const status = data[0];
+  if (!Number.isInteger(status) || status! < 0x80 || status! > 0xef) return null;
+  const type = status! & 0xf0, channel = status! & 0x0f;
+  if (type === 0xd0) {
+    return data.length === 2 && dataByte(data[1]) ? { kind: "channelpressure", channel, value: data[1] } : null;
+  }
+  if (data.length !== 3 || !dataByte(data[1]) || !dataByte(data[2])) return null;
+  if (type === 0xa0) return { kind: "polypressure", channel, key: data[1], value: data[2] };
+  if (type === 0xe0) return { kind: "pitchbend", channel, value: ((data[2] << 7) | data[1]) - 8192 };
+  return decodeMidiMessage(data);
+}
+
 export interface MidiInputState {
   status: "disconnected" | "connecting" | "connected" | "waiting" | "error";
   inputs: { id: string; name: string }[];
@@ -28,6 +60,8 @@ export interface MidiInputState {
 
 interface MidiInputOptions {
   onMessage: (message: MidiChannelMessage, timeStamp: number, inputId: string) => void;
+  /** Optional: every message decodeMidiExpression reads, including bend and pressure. */
+  onExpression?: (message: MidiExpressionMessage, timeStamp: number, inputId: string) => void;
   onReset: () => void;
   onState: (state: MidiInputState) => void;
   requestAccess?: () => Promise<MIDIAccess>;
@@ -201,6 +235,10 @@ export class LiveMidiInput {
       if (!current() || input.state !== "connected" || input.connection !== "open") return;
       const message = decodeMidiMessage(event.data);
       if (message) this.options.onMessage(message, event.timeStamp, input.id);
+      if (this.options.onExpression) {
+        const expression = decodeMidiExpression(event.data);
+        if (expression) this.options.onExpression(expression, event.timeStamp, input.id);
+      }
     };
     const opening: Promise<void> = Promise.resolve().then(async () => {
       if (!current()) return;
