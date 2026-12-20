@@ -41,14 +41,17 @@ const rows = Array.from({length:240}, (_, i) => {
 const sample = rows.reduce((best, row) => row[2] > best[2] ? row : best);
 assert.equal(rows.indexOf(sample),225); // maximum centre gap at 0.61875 s
 
-// Expose the scene builder only to the in-memory Vite bundle. No changes to
+// Expose the scene and score only to the in-memory Vite bundle. No changes to
 // the player and no dev server, cache, or generated JS in the checkout.
 async function bundle() {
   const stage = resolve(root, "src/oboeStage.ts");
   const {output} = await build({
     root, configFile:false, publicDir:false, envFile:false, logLevel:"error",
     plugins:[{name:"oboe-portrait", enforce:"pre", transform(code,id) {
-      if(id===stage) return code + "\nwindow.still = {T, studio, instrument, loadRenderer, threeGPU:()=>import('three/webgpu')};";
+      if(id===resolve(root,"src/oboeScore.ts")) return code + "\nexport {engrave, staff};";
+      if(id===stage) return code + `
+        import {engrave,staff} from "./oboeScore";
+        window.still = {T, studio, instrument, loadRenderer, engrave, staff, threeGPU:()=>import('three/webgpu')};`;
     }}],
     build:{write:false, minify:false, rollupOptions:{input:stage}}
   });
@@ -56,7 +59,7 @@ async function bundle() {
 }
 
 const files = await bundle();
-async function photographs(shots) {
+async function photograph(shot) {
   const src = [...files.keys()].find(p => p.includes("/oboeStage-"));
   assert.ok(src);
   const browser = await chromium.launch({headless:true, executablePath:process.env.CHROME_BIN,
@@ -72,6 +75,26 @@ async function photographs(shots) {
       return route.abort();
     });
     await page.goto("http://localhost/");
+    // Use the player's engraving, with the opening E lit at the reed pose.
+    const music = await page.evaluate(notes => {
+      const {engrave,staff}=window.still;
+      const opening=engrave(notes)[1], first=opening.heads[0];
+      const strip=document.createElement("canvas");
+      strip.width=320*4;
+      strip.height=112*4;
+      const ctx=strip.getContext("2d");
+      ctx.setTransform(4,0,0,4,0,-4*18);
+      staff(ctx,320,1,84,opening,first.x,first,undefined,false);
+      const edge=ctx.createLinearGradient(0,18,0,130);
+      edge.addColorStop(0,"transparent");
+      edge.addColorStop(.25,"white");
+      edge.addColorStop(.94,"white");
+      edge.addColorStop(1,"transparent");
+      ctx.globalCompositeOperation="destination-in";
+      ctx.fillStyle=edge;
+      ctx.fillRect(0,18,320,112);
+      return strip.toDataURL();
+    },index.notes);
     await page.evaluate(async ({geometry,sample}) => {
       const {T, studio, instrument,loadRenderer} = window.still;
       const canvas = document.createElement("canvas");
@@ -92,10 +115,10 @@ async function photographs(shots) {
       oboe.model.traverseVisible(mesh=>{
         const m=mesh.material;
         if(m?.roughnessMap){
-          m.color.setRGB(1.9,1.7,1.6);
-          m.specularIntensity=.31;
-          m.clearcoat=.094;
-          m.clearcoatRoughness=.24;
+          m.color.setRGB(1.52,1.48,1.45);
+          m.specularIntensity=.27;
+          m.clearcoat=.10;
+          m.clearcoatRoughness=.21;
         }
         if(m?.map && m.roughness===.89){
           const {data,width}=m.map.image, original=data.slice();
@@ -113,7 +136,7 @@ async function photographs(shots) {
           m.color.setRGB(1.35,1.15,1);
         }
         if(m?.map && m.roughness===.5){
-          m.color.setRGB(1.7,1.3,1.18);
+          m.color.setRGB(2.04,1.14,1.13);
         }
       });
       // Long soft boxes and narrow edge lights, reflected in the keywork.
@@ -169,45 +192,32 @@ async function photographs(shots) {
         return canvas.toDataURL();
       };
     },{geometry:index.geometry,sample});
-    const plates={};
-    for(const shot of shots){
-      const url = await page.evaluate(s=>window.expose(s),shot);
-      const png = Buffer.from(url.split(",")[1],"base64");
-      const plate=await sharp(png).resize(1200).png().toBuffer();
-      const shadow=await sharp(plate).linear([0,0,0,.77],[0,4,12,0]).blur(shot.near?8:16).png().toBuffer();
-      plates[shot.name+shot.h]={plate,shadow};
-    }
-    return plates;
+    const score=await sharp(Buffer.from(music.split(",")[1],"base64")).resize(400).png().toBuffer();
+    const url = await page.evaluate(s=>window.expose(s),shot);
+    const png = Buffer.from(url.split(",")[1],"base64");
+    const plate=await sharp(png).resize(1200).png().toBuffer();
+    const shadow=await sharp(plate).linear([0,0,0,.77],[0,4,12,0]).blur(16).png().toBuffer();
+    return {plate,shadow,score};
   }finally{await browser.close();}
 }
 
-// Place the whole instrument under the type. The macro looks from the
-// tip towards the upper joint. Use a wider diagonal on the shorter cover.
-// Release the supersampled targets before moving to the next aspect ratio.
-const plates={...await photographs([
-  {name:"body",h:630,start:[624,524],end:[74,524],tilt:54,roll:-19,reach:.815,ev:.535,near:648,far:0},
-  {name:"reed",h:630,start:[633,114],end:[946,596],tilt:23,roll:-8,reach:.245,ev:.8,near:0,far:252},
-]), ...await photographs([
-  {name:"body",h:600,start:[638,500],end:[74,500],tilt:56,roll:-19,reach:.82,ev:.535,near:648,far:0},
-  {name:"reed",h:600,start:[611,103],end:[945,572],tilt:23,roll:-8,reach:.254,ev:.8,near:0,far:252},
-])};
 const faces=[["Display","fraunces-normal"],["Italic","fraunces-italic"],["Sans","inter-normal"]]
   .map(([name,file])=>({name,data:readFileSync(resolve(scratch,file+".ttf"))}));
 const cream="#fff4db",honey="#ffd080",aqua="#84ebdf";
 const path=(d,stroke,strokeWidth=1,opacity=1)=>h("path",{d,stroke,strokeWidth,opacity,fill:"none"});
 const solid=(d,fill)=>h("path",{d,fill});
-// Space the 64 taps radially. Angle is time and displacement from each
-// ellipse is pressure, scaled to that tap's own peak. Catmull-Rom segments
-// pass through the actual probe values. The last point is the pose above.
+// Sweep the 64 taps up behind the keys. Each line follows one pressure
+// history, normalized to that tap's peak and ending at the photographed pose.
 function field(height){
   const lines=[];
   for(let j=0;j<64;j++){
-    const samples=rows.slice(152,226).map(r=>r[51+j]);
+    const samples=rows.slice(173,226).map(r=>r[51+j]);
     const peak=Math.max(...samples.map(Math.abs));
     const pts=samples.map((p,i)=>{
-      const a=(i/(samples.length-1)*1.94+.365)*Math.PI;
-      const r=154+3.76*j+58*p/peak;
-      return [760+r*1.37*Math.cos(a),(275+r*Math.sin(a))*height/630];
+      const t=i/(samples.length-1), s=j/63;
+      const wave=71*p/peak;
+      return [116+1220*t+56*Math.sin(s*3+t*5),
+        (424-608*t+452*s+385*s**3*t+91*Math.sin(10*t-4*s)+wave)*height/630];
     });
     let d="M"+pts[0].join(" ");
     for(let i=1;i<pts.length;i++){
@@ -216,9 +226,23 @@ function field(height){
       d+="C"+pt(b[0]+(c[0]-a[0])/6,b[1]+(c[1]-a[1])/6)+" "+
         pt(c[0]-(e[0]-b[0])/6,c[1]-(e[1]-b[1])/6)+" "+pt(...c);
     }
-    lines.push(path(d,j<14?"#ffcb73":j<36?"#8ffff4":"#67cfef",j%16===0?1.7:.86,j%16===0?.85:.49));
+    lines.push(path(d,j<24?"#ffb656":j<34?"#ffe2a4":"#64f3ea",j%16===0?1.55:1,j%16===0?.92:.67));
   }
   return lines;
+}
+
+// A light dusting of gold in the stage light. Keep the typography clear.
+function lights(height){
+  let seed=1013;
+  const random=()=>((seed=Math.imul(seed,1664525)+1013904223)>>>0)/4294967296;
+  const dots=[];
+  for(let i=0;i<330;i++){
+    const x=375+825*random(), y=height*random();
+    if(x<562 && y>100) continue;
+    const r=.38+1.5*random()**6;
+    dots.push(h("circle",{cx:x,cy:y,r,fill:y<height*.6?"#ffe0a0":"#87ffe8",opacity:.18+.58*random()}));
+  }
+  return dots;
 }
 
 async function cover(name,height){
@@ -229,36 +253,43 @@ async function cover(name,height){
     style:rect(x,y,w,ht),fill:"none"},...children);
   const label=(value,x,y,fontFamily,fontSize,color,letterSpacing=0)=>h("div",{style:{
     display:"flex",position:"absolute",left:x,top:y,fontFamily,fontSize,letterSpacing,color,lineHeight:1}},value);
-  const image=(buffer,dy=0)=>h("img",{src:"data:image/png;base64,"+buffer.toString("base64"),
-    width:1200,height,style:rect(0,dy,1200,height)});
-  const reed=plates["reed"+height], body=plates["body"+height];
-  const corner=(x,y,s,t)=>svg(x,y,66,66,
-    path(`M${s?58:8} ${t?0:66}v${t?47:-47}l${s?-11:11} ${t?11:-11}h${s?-47:47}`,honey,1.6),
-    path(`M${s?50:16} ${t?21:45}v${t?18:-18}l${s?-11:11} ${t?11:-11}h${s?-18:18}`,honey,1,.8),
-    solid(`M${s?58:8} ${t?52:2}l6 6l-6 6l-6 -6Z`,honey));
+  const image=(buffer,x,y,w,hgt)=>h("img",{src:"data:image/png;base64,"+buffer.toString("base64"),
+    width:w,height:hgt,style:rect(x,y,w,hgt)});
+  // Release the 3× WebGPU targets before reframing for the shorter card.
+  const {plate,shadow,score}=await photograph({h:height,start:short?[1086,83]:[1090,88],
+    end:short?[695,540]:[692,563],tilt:27,roll:11,reach:.198,ev:.79,near:0,far:225});
+  // Fine grain breaks up banding in the large areas between contours.
+  const grain=Buffer.alloc(1200*height*4);
+  let seed=1723;
+  for(let i=0;i<grain.length;i+=4){
+    seed=(Math.imul(seed,1664525)+1013904223)>>>0;
+    grain[i]=grain[i+1]=grain[i+2]=seed>>>31?255:0;
+    grain[i+3]=(seed>>>16)%10;
+  }
+  const paper=await sharp(grain,{raw:{width:1200,height,channels:4}}).png().toBuffer();
   const card=h("div",{style:{display:"flex",position:"relative",width:1200,height,
-      overflow:"hidden",backgroundColor:"#050e1a"}},
-    layer("radial-gradient(ellipse 595px 565px at 73% 51%,#18868b 0%,#0c3d4e 47%,rgba(14,38,58,0) 99%)"),
-    layer("radial-gradient(ellipse 411px 315px at 61% 17%,rgba(255,178,81,.94) 0%,rgba(222,93,45,0.27) 55%,rgba(165,73,20,0) 100%)"),
+      overflow:"hidden",backgroundColor:"#060e19"}},
+    layer("radial-gradient(ellipse 550px 450px at 80% 69%,#11a598 0%,#033d42 48%,rgba(14,38,58,0) 100%)"),
+    layer("radial-gradient(ellipse 455px 412px at 69% 23%,#ffae49 0%,rgba(165,56,34,.59) 47%,rgba(102,21,42,0) 100%)"),
     svg(0,0,1200,height,...field(height)),
-    layer("linear-gradient(90deg,#050d17 0%,#061423 32%,rgba(6,20,35,.94) 41%,rgba(6,20,35,0) 66%)"),
-    layer("radial-gradient(ellipse 200px 182px at 52% 18%,rgba(96,40,28,1) 0%,rgba(150,59,20,.49) 56%,rgba(123,54,20,0) 100%)"),
-    layer("radial-gradient(ellipse 535px 470px at 22% 62%,rgba(12,56,70,.61) 0%,rgba(14,56,66,0) 100%)"),
-    layer("radial-gradient(ellipse 379px 97px at 30% 83%,rgba(81,196,192,.31) 0%,rgba(14,56,66,0) 100%)"),
-    layer("radial-gradient(ellipse 105px 55px at 9% 83%,rgba(255,191,83,.21) 0%,rgba(255,191,83,0) 100%)"),
-    image(reed.shadow,20),image(body.shadow,10),
-    svg(0,0,1200,height,path(`M80 22H1120M1178 80V${height-80}M1120 ${height-22}H80M22 ${height-80}V80`,honey,1,.46)),
-    corner(14,14,false,false),corner(1120,14,true,false),
-    corner(14,height-80,false,true),corner(1120,height-80,true,true),
-    image(reed.plate),image(body.plate),
-    svg(76,short?53:58,45,50,solid("M9 2L20 4L21 30H16ZM35 2L24 4L23 30H28ZM15 32H29V35H15ZM16 37H28V40H16ZM18 42H26V47H18Z",honey),
-      path("M2 8L10 28 M42 8L34 28",honey,2)),
-    label("FRANKENSIM",138,short?64:69,"Sans",26,cream,5.4),
-    label("Oboe",64,short?96:105,"Display",198,cream,-6),
-    label("Partita in A minor",73,short?294:308,"Italic",66,honey,-1),
-    label("J. S. BACH",77,short?389:410,"Sans",28,aqua,4),
-    svg(305,short?393:414,23,23,solid("M11 0L17 11L11 22L5 11Z",honey)),
-    label("BWV 1013",373,short?389:410,"Sans",28,aqua,4)
+    layer("linear-gradient(90deg,#080d1e 0%,rgba(15,17,37,.98) 24%,rgba(28,12,30,.91) 40%,rgba(48,14,28,0) 57%)"),
+    layer("radial-gradient(ellipse 544px 400px at 11% 100%,rgba(9,95,100,.42) 0%,rgba(11,66,73,0) 97%)"),
+    layer("radial-gradient(ellipse 130px 110px at 92% 12%,rgba(9,9,28,.88) 0%,rgba(9,9,28,0) 100%)"),
+    svg(0,0,1200,height,...lights(height)),
+    layer("radial-gradient(circle 52px at 52% 21%,#ffd37e 0%,rgba(255,167,71,.19) 20%,rgba(233,115,26,0) 100%)"),
+    svg(596,height*.21-28,56,56,
+      solid("M28 1L29 26L55 28L29 29L28 55L27 29L1 28L27 26Z",honey),
+      solid("M15 15L28 26L41 15L30 28L41 41L28 30L15 41L26 28Z",cream)),
+    image(paper,0,0,1200,height),
+    image(shadow,0,19,1200,height),
+    image(plate,0,0,1200,height),
+    svg(66,short?49:54,47,42,path("M1 21H46 M2 22C9 -1 16 -1 24 21S39 43 45 20 M2 20C9 43 16 43 24 21S39 -1 45 22",honey,2.4)),
+    label("FrankenSim",126,short?53:58,"Sans",30,cream,-1),
+    label("J. S. BACH  ·  BWV 1013",68,short?136:147,"Sans",23,aqua,4.1),
+    label("Oboe",54,short?157:172,"Display",203,cream,-7),
+    svg(490,short?303:318,32,32,h("circle",{cx:16,cy:16,r:15.5,fill:honey})),
+    label("Partita in A minor",64,short?355:375,"Italic",65,honey,-1.4),
+    image(score,62,height-171,400,140)
   );
   const rendered=await new ImageResponse(card,{width:1200,height,fonts:faces}).arrayBuffer();
   const png=await sharp(Buffer.from(rendered)).removeAlpha().png({compressionLevel:9,adaptiveFiltering:true}).toBuffer();
