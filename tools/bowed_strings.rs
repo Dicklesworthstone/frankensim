@@ -8,6 +8,9 @@ double-rate = []
 //! Offline force probes for the travelling-wave bow junction. No audio input.
 //! Cargo script, std only. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
+//! Optional `--short-spans` follows the sleeve and `--bend-guide`, before
+//! the termination or bow. Resolve short dispersive paths from the contact
+//! to the bridge and back. Leave moving paths and the afterlength unchanged.
 mod causal_transit;
 mod guide_span;
 mod moving_span;
@@ -1541,6 +1544,7 @@ fn main() -> io::Result<()> {
             strings[i].bend(rows[i], ribbon[0], count);
         }
     }
+    let short_spans = args.next_if(|s| s == "--short-spans").is_some();
     for i in 0..4 {
         let fluid = std::sync::Arc::new(std::array::from_fn(|_| {
             let (r, x) = (extra.next().unwrap(), extra.next().unwrap());
@@ -1549,6 +1553,24 @@ fn main() -> io::Result<()> {
         }));
         strings[i].immerse(fluid.clone());
         strings[i + 4].immerse(fluid);
+        if short_spans {
+            // Each polarization has a reciprocal pair of fixed paths.
+            // The guide can shorten one pair without changing the other.
+            for k in [i, i + 4] {
+                let wire = &mut strings[k];
+                let path = &wire.to_bridge;
+                if path.medium.bend > 0. && path.nominal <= 32. {
+                    let h = path
+                        .medium
+                        .short_span(path.nominal, &path.fluid, RATE)
+                        .map_err(|e| {
+                            io::Error::other(format!("path {k} ({} steps): {e}", path.nominal))
+                        })?;
+                    path.fixed.set(h.clone()).unwrap();
+                    wire.from_bridge.fixed.set(h).unwrap();
+                }
+            }
+        }
     }
     // Same row layout as the bridge. An empty bank is the clamped
     // comparison on exactly the same two one-way propagation paths.
