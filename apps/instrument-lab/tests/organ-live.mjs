@@ -97,6 +97,12 @@ try{
     assert.ok(targets.includes("rgba16float×4"));
     assert.ok(targets.includes("depth32float×4"));
   }
+  await page.keyboard.press("2");
+  assert.equal(await page.innerText("#status"),"Try A + Z C B");
+  assert.match(await page.innerText("#playHelp"),/Hold A for bass and play Z C B above it/);
+  assert.match(await page.innerText("#windHelp"),/Hold Z and add a low A/);
+  await page.keyboard.press("1");
+  assert.equal(await page.innerText("#status"),"Try Z + A D G");
   // G5. The first key opens two real pipes. Keep the browser tap live
   // through a stop change to detect restarts of the foundation pipe.
   await down("a");
@@ -239,7 +245,14 @@ try{
     await page.mouse.move(x(2),y);
     assert.equal(await held(),0,`${button} drag played E4`);
     await page.waitForFunction(()=>document.querySelector("#draw").textContent==="0.00 L/s");
+    // A fresh primary press is also a pointermove in this state.
+    await page.mouse.down();
+    assert.equal(await page.innerText("#notes"),"E4");
+    await page.waitForFunction(()=>parseFloat(document.querySelector("#draw").textContent)>0.1);
     await page.mouse.up({button});
+    assert.equal(await held(),1);
+    await page.mouse.up();
+    assert.equal(await held(),0);
   }
   await page.waitForTimeout(1600);
   await page.evaluate(()=>{samples.length=0;});

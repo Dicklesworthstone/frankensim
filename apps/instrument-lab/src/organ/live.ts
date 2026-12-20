@@ -211,7 +211,7 @@ async function prepare(){
   keys.forEach(k=>k.disabled=false);
   pressure();
   el("notes").textContent="Ready";
-  status.textContent="Try Z + A D G";
+  playingHints();
 }
 
 function display(){
@@ -219,6 +219,15 @@ function display(){
     (paused?"Play to resume":"Ready");
   status.textContent=paused?"Audio paused":pressed.size?pressed.size+" of "+limit+" held":"Ready to play";
   pressure();
+}
+function playingHints(){
+  // Keep the bass on pedal C3 and the triad on manual C4, E4 and G4.
+  const shortcut=(i:number)=>keys[i]!.getAttribute("aria-keyshortcuts")!;
+  const bass=shortcut(compass),chord=[0,4,7].map(shortcut).join(" ");
+  el("manualRoot").textContent=shortcut(0);
+  el("pedalRoot").textContent=el("bassKey").textContent=bass;
+  el("chordKeys").textContent=chord;
+  if(!played)status.textContent="Try "+bass+" + "+chord;
 }
 function range(base:number){
   bindings.clear();
@@ -234,6 +243,8 @@ function range(base:number){
   // Only preview the assignment before the first note. Remapping keys
   // must preserve the last pipe's decay and any audio startup error.
   if(!played){selected=base;pressure();}
+  // During audio failure the recovery message replaces the playing hints.
+  if(!keys[0]!.disabled)playingHints();
   el("manual").setAttribute("aria-pressed",String(!base));
   el("pedal").setAttribute("aria-pressed",String(!!base));
 }
@@ -329,28 +340,31 @@ const keys=ids.slice(0,2*compass).map((_,j)=>{
     press(source,j);
     tapTimer=window.setTimeout(()=>release(source),450);
   };
-  key.onpointerdown=e=>{
-    if(e.button!==0)return;
-    e.preventDefault();
-    row.setPointerCapture(e.pointerId);
-    fingers.add(e.pointerId);
-    press("p"+e.pointerId,j);
-  };
+  key.onpointerdown=e=>{if(e.button===0)startPointer(row,e,j);};
   row.append(key);
   return key;
 });
+function startPointer(row:HTMLElement,e:PointerEvent,j:number){
+  e.preventDefault();
+  row.setPointerCapture(e.pointerId);
+  fingers.add(e.pointerId);
+  press("p"+e.pointerId,j);
+}
 function liftPointer(e:PointerEvent){
   if(fingers.delete(e.pointerId))release("p"+e.pointerId);
 }
 for(const row of [board,pedals]){
   row.onpointermove=e=>{
-    if(!fingers.has(e.pointerId))return;
-    // With a mouse or pen, pointerup waits for the last button. End the
-    // stroke as soon as the primary button or pen tip lifts.
+    // With another button down, both edges of the primary button arrive
+    // as pointermove. Only a fresh press may start a new stroke.
+    const active=fingers.has(e.pointerId);
+    if(!active&&(e.button!==0||e.buttons<=1))return;
     if(e.pointerType!=="touch"&&(e.buttons&1)===0)return liftPointer(e);
     const button=document.elementFromPoint(e.clientX,e.clientY)?.closest("button");
     const j=button?keys.indexOf(button):-1;
-    if(j<0)release("p"+e.pointerId);else press("p"+e.pointerId,j);
+    if(j<0)release("p"+e.pointerId);
+    else if(!active)startPointer(row,e,j);
+    else press("p"+e.pointerId,j);
   };
   row.onlostpointercapture=row.onpointerup=row.onpointercancel=liftPointer;
   row.oncontextmenu=e=>e.preventDefault();
