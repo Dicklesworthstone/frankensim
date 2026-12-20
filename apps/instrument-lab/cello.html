@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#111718">
-  <title>Cello · Struck Instrument Lab</title>
+  <title>Bach on a simulated cello · FrankenSim Instrument Lab</title>
+  <meta name="description" content="Hear Bach’s fourth cello suite on wood and gold. Follow the bow hair, vibrating plates and sound field through the Prelude.">
   <link rel="icon" href="./favicon.svg" type="image/svg+xml">
 </head>
 <body>
@@ -20,7 +21,18 @@
       <p id="composer">J. S. Bach &nbsp; · &nbsp; BWV 1010</p>
       <h2 id="piece">Cello Suite No. 4 in E♭ major <i>Prelude</i></h2>
     </div>
-    <button id="switch">Open D₃</button>
+    <div class="actions">
+      <select id="guide" aria-label="Play a guided passage" hidden disabled>
+        <option value="">Listening guide</option>
+        <option value="1">1 · The opening leap</option>
+        <option value="49">49 · Let the room ring</option>
+        <option value="61">61 · Two fingers, one bow</option>
+        <option value="81">81 · Two strings together</option>
+        <option value="90">90 · The last descent</option>
+        <option value="91">91 · A rolled chord</option>
+      </select>
+      <button id="switch">Open D₃</button>
+    </div>
   </section>
   <section id="materials" hidden aria-label="Compare performances">
     <button id="material" type="button" aria-pressed="false" disabled>
@@ -55,6 +67,11 @@
     <p>Green dots mark contact. Try Slow motion at a late lift to see the first string still pressing after the hand moves on.</p>
   </section>
   <div class="bench">
+    <div id="listen-note" hidden>
+      <p></p>
+      <button id="replay-passage">Replay</button>
+      <button id="dismiss-passage" aria-label="Close listening guide">×</button>
+    </div>
     <section class="transport" aria-label="Playback">
       <button id="play" disabled>Play</button>
       <div class="track">
@@ -117,8 +134,8 @@
       </button>
       <div class="camera" role="group" aria-label="Frame the cello">
         <button id="bow-detail" aria-pressed="false" aria-controls="instrument" hidden>Bow</button>
-        <button id="body" aria-pressed="false" aria-controls="instrument">Body</button>
-        <button id="full" aria-pressed="true" aria-controls="instrument">Full cello</button>
+        <button id="body" aria-pressed="true" aria-controls="instrument">Body</button>
+        <button id="full" aria-pressed="false" aria-controls="instrument">Full cello</button>
         <button id="neck" aria-pressed="false" aria-controls="instrument">Neck</button>
       </div>
       <div class="zoom" role="group" aria-label="Camera distance">
@@ -200,6 +217,24 @@
         <div class="figures">
           <button id="contact" aria-label="Jump to next change in bow contact" title="Next contact change">Contact</button>
           <span>Load <output id="normal">—</output></span><span>Slip <output id="slip">—</output></span>
+        </div>
+        <div id="hair" hidden>
+          <div class="hair-key">
+            <strong>Bow hair</strong>
+            <span>Grip</span><span>Slip</span><span>Lift</span>
+            <button id="magnify" type="button" aria-pressed="false" hidden>48 kHz</button>
+          </div>
+          <div class="hair-rows">
+            <span>Bridge</span><span>Fingerboard</span>
+            <canvas id="edges" aria-label="Contact along the two edges of the bow hair"></canvas>
+          </div>
+          <div class="hair-step">
+            <output id="edge-state"></output>
+            <button id="less-hair" aria-label="Previous ribbon sample">−</button>
+            <button id="more-hair" aria-label="Next ribbon sample">+</button>
+            <button id="change-hair" aria-label="Next change at either edge">Next change</button>
+          </div>
+          <p id="edge-clock"></p>
         </div>
       </section>
       <section class="bridge">
@@ -289,7 +324,8 @@
         <p>Air moving with the body adds inertia. Pressure on the curved body also redirects sound. Try switching microphones while the low E♭ rings.</p>
         <p>The three microphones and Spectrum include reflections in an 8.6 × 12.7 × 5.7 m recital room. A timber wall behind the player returns the first waves. Tiny holes in panels over 8 and 24 mm air pockets dissipate energy at the sides, rear and ceiling. Sound also loses energy as it travels through air at 50% relative humidity. Both cellos use the same room. The Pressure map isolates the direct wave.</p>
         <p>Choose Neck detail and rotate the instrument. The curved heel meets the top block under the fingerboard. The four strings share one nut. Follow a string to see how its length depends on where it crosses the bridge.</p>
-        <p data-ribbon>The neck and fingerboard bend. End blocks transfer force and torque between the plates. Three soft supports approximate contact with the player. As the plates vibrate, standing waves inside the body push back on the plates and the air in the f-holes. The model retains structural modes up to 5 kHz. The display shows 3,000 readings per second.</p>
+        <p data-ribbon>The neck and fingerboard bend. End blocks transfer force and torque between the plates. Three soft supports approximate contact with the player. As the plates vibrate, standing waves inside the body push back on the plates and the air in the f-holes. The model retains structural modes up to 5 kHz. The mechanical traces show 3,000 readings per second.</p>
+        <p data-ribbon>Read the hair from left to right. On the string carrying the greatest load, one edge can grip while the other slips. With independent edge loads it can even lift free. Select a stripe to pause there. When available, 48 kHz lets you step between two mechanical probes. Choose Bow to see the two colored rings at the contact points. Only the rings and the hair chart advance between probes.</p>
         <p>The simulation runs offline at 48 kHz. Playback drives the 3D scene and the reduced traces in real time. The strip shows the written notes in each bar. The bow path between strings is illustrative. Slow playback also lowers pitch. The separate open D₃ study exposes every solver sample.</p>
       </section>
     </div>

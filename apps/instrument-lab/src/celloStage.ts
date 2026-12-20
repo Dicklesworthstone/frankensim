@@ -10,6 +10,7 @@ import { bowModel, carvedBridge, plate, recitalStage, varnish } from "./luthier"
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
   signal:ForceSample;
+  edge?:number;
   shares?:number[];
   links:number[]; index:number; time:number; live:boolean; pair:boolean;
   modes?:PlateModes; solo?:number; glyphs?:boolean;
@@ -813,6 +814,36 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     const j=[2,1,0,3][i]!;
     return nuts[j]!.clone().sub(notches[j]!).normalize();
   });
+  // Sample the two Gauss points on the solver's actual bearing string.
+  // Render as annotation rings so the player can see through the stick.
+  const edges=[-1,1].map(sign=>{
+    const ring=new T.Mesh(new T.RingGeometry(.54,1,40),new T.MeshBasicMaterial({
+      transparent:true,depthWrite:false,depthTest:false,toneMapped:false,
+    }));
+    // Keep a dark rim on both sides of the band. The contact may
+    // project onto pale horsehair, the stick or a bearing marker.
+    const rim=new T.Mesh(new T.RingGeometry(.32,1.19,40),new T.MeshBasicMaterial({
+      color:0x0d1617,transparent:true,depthWrite:false,depthTest:false,toneMapped:false,
+    }));
+    rim.renderOrder=6;
+    ring.add(rim);
+    ring.renderOrder=7;
+    ring.visible=false;
+    parent.add(ring);
+    return {sign,ring};
+  });
+  function edgeMarkers(camera:T.Camera,pixel:number,tag?:number){
+    for(const [i,{sign,ring}] of edges.entries()){
+      ring.visible=!!tag;
+      if(!tag)continue;
+      const k=(tag>>4)-1;
+      const state=(tag>>(2*i))&3;
+      ring.position.copy(points[k]!).addScaledVector(directions[k]!,sign*ribbonWidth/(2*Math.sqrt(3)));
+      ring.quaternion.copy(camera.quaternion);
+      ring.material.color.set(state===1 ? 0x6ddac1 : state===2 ? 0xffbf72 : 0xabbbc2);
+      ring.scale.setScalar(Math.min(.0029,8*pixel));
+    }
+  }
   function temperature(camera:T.Camera,pixel:number,rise?:number[],bridgeSide=false) {
     for (const [i,bead] of spots.entries()) {
       const string=[2,1,0,3][i]!;
@@ -886,7 +917,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   }
   return { material,finish:applyFinish,openBody, stick, contact, notches, perform, feet, stressMap, pick, mark, plateField, axes, temperature, strings, history, bowPlane:()=>bow.rotation.y,
     bowCentre:points[1]!.clone().lerp(points[2]!,.5),
-    bar: anchor("bass-bar","y",.038), post: anchor("soundpost","z",-.082) };
+    edgeMarkers,bar: anchor("bass-bar","y",.038), post: anchor("soundpost","z",-.082) };
 }
 
 // The Explorer build requires the sibling renderer. An isolated Lab checkout
@@ -937,7 +968,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   light(v(.34,.47,-.8),0xffb66b,3.1);
   light(v(.65,-.38,.52),0xc0dfff,.72);
   light(v(-.84,-.28,-.67),0x8dcaff,1.8);
-  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
+  const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   const separation=feet[1]!.x-feet[0]!.x;
   const lever=axes.map((a,i)=>{
@@ -963,7 +994,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   const vectors=forcePlate(layer,lensCamera);
   const toggle=document.querySelector<HTMLButtonElement>("#show-forces")!;
   let inspection:Inspection|undefined, load=0;
-  let detail=false, roll=0, framing="full";
+  let detail=false, roll=0, framing="body";
   const moment=document.getElementById("torque")!, pair=document.getElementById("feet")!;
   let azimuth = .32, elevation = .08, span = 1.62, height = span;
   let renderer: Renderer;
@@ -1127,6 +1158,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     const pixel=height/Math.max(canvas.clientHeight,1);
     const signal=show ? inspection?.signal : undefined;
     temperature(camera,pixel,show && lens!=="power" ? inspection?.rise : undefined,inspection?.bridgeSide);
+    edgeMarkers(camera,pixel,lens==="whole" && framing==="bow-detail" ? inspection?.edge : undefined);
     history(lens==="whole" ? signal : undefined,pixel);
     strings(pixel,heat || lens==="power" ? undefined : signal?.levels);
     vectors(lens,signal,contact,stroke.bowDistance ? bowPlane() : 0,notches,axes,feet,load,heat,lever);
@@ -1279,14 +1311,14 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     if(framing==="bow-detail"){
       target.copy(bowCentre);
       span=.145;
-      elevation=-.42;
+      elevation=-.64;
       azimuth=.15;
       return;
     }
     target.set(0,detail ? .365 : body ? -.206 : room ? -.127 : -.058,detail ? -.055 : body ? .049 : -.039);
-    span=detail ? .704 : body ? .789 : 1.46;
+    span=detail ? .704 : body ? .855 : 1.46;
     elevation=detail ? .045 : body ? -.32 : room ? .12 : -.23;
-    azimuth=detail ? 1.12 : body ? .57 : room ? .326 : .49;
+    azimuth=detail ? 1.12 : body ? .395 : room ? .326 : .49;
   }
   function distance(value:number, redraw=true) {
     zoom=T.MathUtils.clamp(value,.5,6);

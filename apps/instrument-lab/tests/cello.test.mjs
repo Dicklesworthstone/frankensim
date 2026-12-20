@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
-import { decodePrelude, readContacts, verifyRecording } from "../src/celloPrelude.ts";
+import { decodePrelude, readContacts, readEdges, verifyRecording } from "../src/celloPrelude.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
 import { Group, Vector3, Float32BufferAttribute } from "three";
@@ -224,7 +224,12 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
   const data = packed.buffer.slice(packed.byteOffset,packed.byteOffset+packed.byteLength);
   const music = decodePrelude(data);
   assert.deepEqual(Array.from(new Set(music.notes.map(n=>n[4]))),Array.from({length:91},(_,i)=>i+1));
-  assert.equal(music.notes.length,826+2*8);
+  if(music.reading==="recital") {
+    assert.equal(music.notes.length,826+23+12+12);
+    const lastTurn=music.notes.filter(n=>n[4]===90);
+    assert.deepEqual(lastTurn.slice(0,14).map(n=>n[3]),[62,63,62,63,62,63,62,63,62,63,62,63,62,58]);
+    assert.ok(music.edges);
+  } else assert.equal(music.notes.length,826+2*8);
   assert.equal(music.weight.string,1);
   assert.equal(music.weight.distance,.045);
   assert.equal(music.ribbon,["BWV8","BWV9"].includes(packed.toString("ascii",0,4)));
@@ -253,7 +258,9 @@ test("G3. The Prelude follows the score, keeps the bass ringing and rolls the la
     "centre has an independent radiation path");
   const end = music.notes.find(n=>n[4]===91)[0];
   assert.equal(music.at(3*(end+60)).crossing,.5);
-  assert.equal(music.at(3*(end+220)).crossing,2.5);
+  const roll=music.reading==="recital"?350:210;
+  assert.equal(music.notes.find(n=>n[4]===91 && n[2]===3)[0]-end,roll);
+  assert.equal(music.at(3*(end+roll+10)).crossing,2.5);
   assert.equal(music.at(3*(end+2000)).crossing,2.5);
   assert.equal(music.contact(music.count-1),"Released");
   assert.ok(music.positions[2].some((x,i)=>Math.abs(x-music.positions[0][i])>.001));
@@ -299,6 +306,40 @@ function checkRibbon(music) {
     assert.ok(Math.abs(mid.crossing-(a.crossing+b.crossing)/2)<1e-8);
   }
 }
+
+test("G3. Hair grip, slip and lift agree on the two probe clocks",async()=>{
+  for(const folder of ["","gold","shared"]){
+    const bytes=name=>{
+      const b=readFileSync(join(performanceDir,folder,name));
+      return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
+    };
+    const piece=decodePrelude(bytes("cello-prelude.bin"),true);
+    if(!piece.ribbon)continue;
+    assert.equal(piece.edgeStates(0),0);
+    const edge=piece.transfers.flatMap(ms=>Array.from({length:216},(_,i)=>3*ms-72+i));
+    assert.ok(edge.some(i=>piece.edgeStates(i)===5));
+    assert.ok(edge.some(i=>[6,9].includes(piece.edgeStates(i))));
+    if(piece.bridgeShare)assert.ok(edge.some(i=>[1,2,4,8].includes(piece.edgeStates(i))));
+    if(!piece.edges)continue;
+    const raw=bytes("cello-edges.bin");
+    const tags=await readEdges(raw,piece);
+    if(piece.bearing) {
+      assert.ok(piece.bearing.length>100);
+      for(const [index,wire] of piece.bearing) {
+        assert.equal(piece.bearingAt(index),wire);
+        assert.notEqual(piece.bearingAt(index-1),wire);
+        assert.equal(tags[16*index]>>4,wire);
+      }
+    }
+    assert.ok(tags.some((tag,i)=>i%16 && tag!==tags[i-i%16]));
+    assert.equal(tags.find(t=>t!==0)>>4,1);
+    await assert.rejects(readEdges(raw.slice(16),piece),/Incomplete/);
+    tags[1]=0x15;
+    await assert.rejects(readEdges(raw,piece),/another performance/);
+    tags[0]=0x15;
+    await assert.rejects(readEdges(raw,{...piece,edges:createHash("sha256").update(tags).digest("hex")}),/out of step/);
+  }
+});
 
 test("G3. Seeking through compact probes preserves both force histories and absolute microphone time",()=>{
   for(const folder of ["","gold"]){

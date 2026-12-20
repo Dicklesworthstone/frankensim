@@ -192,11 +192,56 @@ READINGS = {(29,0):46, (32,10):44, (32,12):48, (32,14):41,
             (35,2):58, (35,4):56, (35,6):52}
 
 
-def score(bars=91):
+# An alternate reading, transcribed by ear from Ma (see bwv1010.md).
+# Milliseconds per finger, including the final held principal. The first
+# turn starts on the upper neighbour. These are hand instructions, never
+# samples of the reference or changes to the resulting pressure.
+TURNS = {
+    (61, 8): (1, [170, 250, 180, 170, 150, 130, 115, 110, 105, 100,
+                  95, 95, 90, 90, 90, 90, 90, 90, 85, 85, 85, 85, 90, 920]),
+    (81, 8): (0, [230, 150, 110, 95, 90, 80, 80, 75, 75, 70, 70, 70, 680]),
+    (90, 0): (0, [270, 175, 140, 115, 100, 90, 85, 80, 80, 75, 75, 75, 850]),
+}
+
+
+# First statement, answer, changed harmony, answer. Durations in ms
+# and relative right-arm speeds *at* those eight attacks. These and the
+# markings below are performance choices, independent of material.
+OPENING = (
+    ([1140,600,385,390,270,340,335,615], [1.,1.,.90,.74,1.28,.75,.80,.67]),
+    ([510,410,290,340,275,350,265,600], [.78,.93,.80,.68,.90,.76,.67,.75]),
+    ([615,430,340,370,250,350,270,380], [1.,1.10,.98,.87,1.13,.89,.90,.91]),
+    ([510,380,335,370,255,320,260,440], [.86,.94,.86,.70,1.07,.67,.79,.63]),
+)
+
+# Like PHRASING, in half notes/minute and m/s. Bring out the long
+# lines over the repeated figures. Gather pace between the rolled
+# chords and pull well back before the return of the opening.
+RECITAL_PHRASING = np.array([
+    (1,37,.16), (3,41,.22), (5,41,.20), (6,41,.15), (7,42,.19),
+    (8,40,.14), (9,40,.16), (10,39,.13), (11,37,.21), (13,44,.24),
+    (14,40,.17), (15,39,.20), (17,44,.16), (18,40,.185), (20,41,.145),
+    (21,42,.17), (23,43,.205), (24,41,.215), (25,40,.125), (27,41,.19),
+    (28,43,.15), (29,44,.22), (30,42,.17), (31,38,.235), (32,40,.18),
+    (34,40,.165), (36,43,.20), (37,42,.16), (38,37,.19), (39,37,.145),
+    (39.7,44,.085), (41,44,.19), (43,43,.23), (44,38,.185), (45,41,.135),
+    (47,42,.195), (48,37,.17), (49,30,.135), (50,44,.12), (51,43,.155),
+    (52,39,.115), (53,43,.155), (54,43,.135), (55,41,.185), (56,43,.21),
+    (57,48,.17), (58,46,.145), (59,39,.19), (60,38,.205), (61,39,.20),
+    (62,29,.095), (63,37,.125), (64,38,.17), (66,40,.15), (68,40,.205),
+    (69,39,.15), (70,37,.22), (71,49,.175), (73,50,.145), (75,48,.21),
+    (76,39,.195), (77,46,.175), (79,46,.205), (80,37,.22), (81,38,.17),
+    (82,38,.165), (83,43,.13), (84,45,.205), (85,45,.165), (86,42,.21),
+    (87,40,.18), (88,39,.195), (89,42,.21), (90,35,.17), (91,29,.18), (92,29,.20),
+]).T
+
+
+def score(bars=91, *, recital=False):
     lines = (DATA / "instruments/phrases/bwv1010-prelude.tsv").read_text().splitlines()
     notes = []
     strokes = []
     t = 80.
+    phrasing = RECITAL_PHRASING if recital else PHRASING
     for line in (line for line in lines if not line.startswith("#")):
         bar, events = line.split("\t")
         bar = int(bar)
@@ -205,7 +250,7 @@ def score(bars=91):
         # Broad half-note pulse. Leave the opening bass and the return
         # of the same figure time to speak before crossing three strings.
         beat = np.arange(16)/16
-        beats = 60_000/np.interp(bar+beat, *PHRASING[:2])/8
+        beats = 60_000/np.interp(bar+beat, *phrasing[:2])/8
         if len(events.split()) == 8 and bar not in SLURS:
             # Leave room for the sweep across the strings after the bass.
             beats[:2] *= 1.13
@@ -223,8 +268,40 @@ def score(bars=91):
             beats[0] *= 2.5
         if bar in (59,60):
             beats[:4] *= 1.8
+        if recital:
+            if bar <= len(OPENING):
+                beats = np.repeat(OPENING[bar-1][0], 2)/2
+            elif len(events.split()) == 8 and bar not in SLURS:
+                # Place the apex of the line, let the middle notes
+                # run and leave time to come back to the bass.
+                timing = ([1.,1.10,.97,.92,.96,.94,.89,1.22] if bar < 40 or bar >= 82
+                          else [1.,.88,.91,1.01,1.10,.91,1.06,1.13])
+                shaped = beats*np.repeat(timing, 2)
+                beats = shaped*(beats.sum()/shaped.sum())
+            if bar == 49:
+                beats[:6] = 305
+                beats[6:10] = 490
+                beats[10:] = [445, 325, 210, 190, 170, 155]
+            if bar in (59, 60):
+                beats[:4] *= 1.34
+            if bar == 62:
+                beats[:2] *= 1.7
+            if bar == 80:
+                beats[:5] *= 1.62
+            if bar == 61:
+                # Broaden the rolled chord, breathe after the resolution.
+                beats[:8] = [455, 455, 455, 330, 240, 245, 310, 480]
+                beats[14:] = 820
+            if bar == 81:
+                beats[14:] = 705
+            for (measure, pos), (_, fingers) in TURNS.items():
+                if bar == measure:
+                    span = 5 if bar == 90 else 6
+                    beats[pos:pos+span] = sum(fingers)/span
         grid = np.rint(t + np.r_[0, beats.cumsum()]).astype(int).tolist()
         t += sum(beats)
+        if recital and bar in (61, 81):
+            t += 610 if bar == 61 else 245
         chords = {}
         for part in events.split():
             pos, length, pitch = map(int, part.split(":"))
@@ -236,7 +313,8 @@ def score(bars=91):
         grouped = (bar not in SLURS and sorted(chords) == list(range(0,16,2))
                    and all(len(c) == 1 and c[0][1] == 2 for c in chords.values()))
         for pos, chord in sorted(chords.items()):
-            if pos in SLURS.get(bar, (0,2,8,12) if grouped else chords):
+            if (pos in SLURS.get(bar, (0,2,8,12) if grouped else chords)
+                    or recital and bar in (61, 81) and pos == 14):
                 strokes.append(grid[pos])
             below = 4
             for rank, (pitch, length) in enumerate(sorted(chord, reverse=True)):
@@ -252,15 +330,27 @@ def score(bars=91):
                 # the lower strings with the bow, leave them free to ring.
                 bass = rank >= len(chord)-2
                 roll = 210 if bar == 91 else 320 if len(chord) == 4 else 125 if len(chord) == 3 else 0
+                if recital and bar == 91:
+                    roll = 350
                 start = grid[pos] + (0 if bass else roll)
                 if bar == 91:
                     # Fermata. Sustain the upper pair through the third beat.
                     length = 12
                 end = grid[pos+length] if rank < 2 else grid[pos]+roll
                 trill = bar in (61, 81) and pos == 8 and length == 6
-                edges = np.rint(np.linspace(start, end, 10)).astype(int).tolist() if trill else [start, end]
+                upper = 0
+                if recital and (trill or bar == 90 and pos == 0):
+                    upper, fingers = TURNS[bar, pos]
+                    edges = [start, *(start+np.cumsum(fingers)).tolist()]
+                    assert edges[-1] == end
+                    if bar == 90:
+                        strokes.append(edges[-2])
+                elif trill:
+                    edges = np.rint(np.linspace(start, end, 10)).astype(int).tolist()
+                else:
+                    edges = [start, end]
                 for i, (a, b) in enumerate(zip(edges, edges[1:])):
-                    notes.append([a, b, wire, pitch+i%2, bar])
+                    notes.append([a, b, wire, pitch+(i+upper)%2, bar])
     return sorted(notes), strokes, round(t+1450)
 
 
@@ -301,7 +391,7 @@ def finger_release(notes, j, duration, wires, tuning=OPEN):
     return duration-155
 
 
-def gestures(notes, strokes, duration, wires, tuning=OPEN):
+def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False):
     finger_losses = strings()[:,4] if tuning == GOLD_OPEN else wires[:,4]
     control = np.zeros((duration+1, 4, 4))
     control[:, :, :2] = 1.
@@ -315,7 +405,43 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
     bars = [next(n[0] for n in notes if n[4] == bar)
             for bar in range(1, notes[-1][4]+1)] + [duration-1450]
     marking = np.interp(np.arange(duration+1), bars, np.arange(1, len(bars)+1))
-    bow_speed = np.interp(marking, PHRASING[0], PHRASING[2])
+    phrasing = RECITAL_PHRASING if recital else PHRASING
+    bow_speed = np.interp(marking, phrasing[0], phrasing[2])
+    eighth = {}
+    if recital:
+        # The accent follows the written note, even when a long first
+        # note displaces the whole group. Count a double stop only once.
+        for bar in range(1, len(bars)):
+            onsets = sorted({a for a,*_,k in notes if k == bar})
+            if len(onsets) == 8 and bar not in SLURS:
+                eighth.update((a,i) for i,a in enumerate(onsets))
+        stop = bars[min(len(OPENING), len(bars)-1)]
+        entries = [a for a in eighth if a < stop]
+        speeds = [v for _, row in OPENING for v in row]
+        first = notes[0][1]
+        bow_speed[:first] *= .65+.64*ease((np.arange(first)-bars[0])/745)
+        bow_speed[first:stop] *= np.interp(np.arange(first,stop), [*entries,stop],
+                                            [*speeds[:len(entries)],1.])
+        # Let the G resolve softly after the long trill. Keep the bow
+        # moving across both strings on the B-flat pedal in bar 81.
+        for bar, times, draws in (
+                (61, [0,210,1200,1640], [.057,.063,.048,.027]),
+                (81, [0,330,1100,1410], [.107,.131,.122,.088])):
+            if bar < len(bars):
+                a = max(t for t,*_,k in notes if k == bar)
+                bow_speed[a:a+times[-1]] = np.interp(np.arange(times[-1]), times, draws)
+        if 90 < len(bars):
+            a = bars[89]
+            length = sum(TURNS[90,0][1])
+            bow_speed[a:a+length] = np.interp(np.arange(length), [0,375,1400,1580,2030,length-1],
+                                              [.135,.177,.205,.124,.106,.13])
+    if recital and len(bars) > 49:
+        # Let the C-sharp die away. Pick up the scale with very little
+        # hair speed, opening the arm as the fingers gather pace.
+        a, b = bars[48:50]
+        pickup = next(t for t, *_, bar in notes if bar == 49 and t > a)
+        bow_speed[a:b] = np.interp(np.arange(a,b), [a, pickup, pickup+445, b],
+                                   [.16, .068, .091, bow_speed[b]])
     # Allocate a stroke by hand effort. For comparable stick/slip motion
     # the load scale is Z v / beta and the work rate scales as Z v² / beta.
     # Use open D as the player's reference speed. Double stops share
@@ -341,7 +467,7 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
         retreat = np.clip((end-start-u)/fall, 0, 1)
         arc = (np.sin(np.pi/2*rise)*np.sin(np.pi/2*retreat))**1.35
         # In the arpeggios lean into the high note, then draw away.
-        slot = int(8*(marking[start] % 1) + .5) % 8
+        slot = eighth.get(start, int(8*(marking[start] % 1) + .5) % 8)
         emphasis = (.83, 1.15, 1., .87, 1.06, .93, .77, .79)[slot]
         phase = (u/(end-start))**(1.28 if slot < 2 else .67)
         pulse = bow_speed[start:end]*(.85+.48*np.sin(np.pi*phase))
@@ -349,13 +475,20 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN):
             # Spend some hair seating the bass pair. Save enough for the
             # arm to accelerate through the upper pair before lifting.
             pulse = bow_speed[start:end]*(.62+.8*ease((265-u)/140)+1.6*ease(u/(end-start))**3)
+            if recital:
+                pulse = bow_speed[start:end]*(.7+1.1*ease((380-u)/120)+1.5*ease(u/(end-start))**3)
         pulse *= np.sqrt(resistance[2]/effort)
         if 300 < end-start < 900:
             pulse *= emphasis
         room = .575-x if sign > 0 else x-.04
-        if room < min(.25, max(.06, (arc @ pulse)/1000)):
+        # The hair stiffens near either end. Leave a hand's breadth in
+        # reserve through a long turn, or the string can lose contact
+        # before the resolution even while the player presses.
+        margin = .105 if recital and int(marking[start]) in (61, 81, 90) and end-start > 1150 else 0.
+        if room-margin < min(.25-margin, max(.06, (arc @ pulse)/1000)):
             sign *= -1
             room = .575-x if sign > 0 else x-.04
+        room -= margin
         # Recover hair gradually after unequal slurs instead of arriving
         # at the frog with no room left for the next down-bow.
         pulse *= 1 + sign*(.30-x)
@@ -621,6 +754,17 @@ def probe_codes(traces, scales):
     return codes
 
 
+def bearing_changes(edges):
+    """The highest-load wire, in runs on the 3 kHz display clock.
+
+    Encode the solver's tie break before load quantization. Zero means
+    no contact. One to four are C, G, D and the treble wire.
+    """
+    tags = np.frombuffer(edges, dtype=np.uint8)[::16] >> 4
+    changes = np.flatnonzero(np.diff(tags, prepend=np.uint8(0)))
+    return np.column_stack((changes, tags[changes])).tolist()
+
+
 def export(args, notes, strokes, bow, wires, weight, model):
     width = 28 if args.split_ribbon else 27
     raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, width+1)
@@ -692,6 +836,15 @@ def export(args, notes, strokes, bow, wires, weight, model):
     if args.shared_bow:
         header["sharedBowOffsetsM"] = bow_stations(wires).tolist()
         header["sharedBowRollM"] = bow_roll(wires).tolist()
+    if args.recital:
+        # One exact regime byte per native audio frame, before the
+        # display decimator or float32 conversion in bowed_strings.
+        edges = (args.output/"cello-edges.bin").read_bytes()
+        if len(edges) != len(raw):
+            raise ValueError("Incomplete ribbon edge history")
+        header["edges"] = hashlib.sha256(edges).hexdigest()
+        header["bearing"] = bearing_changes(edges)
+        header["reading"] = "recital"
     meta = json.dumps(header, separators=(",", ":")).encode()
     with (args.output/"cello-prelude.bin").open("xb") as out:
         tag = b"BWV9" if args.split_ribbon else b"BWV8"
@@ -717,8 +870,9 @@ def run(args):
     model = shell.modes(args.basis, wires, args.elements, metal,
                         lined=args.experimental_physics, matched=args.experimental_physics)
     bridge = model[0]
-    notes, strokes, duration = score(args.bars)
-    control, bow = gestures(notes, strokes, duration, wires, GOLD_OPEN if metal else OPEN)
+    notes, strokes, duration = score(args.bars, recital=args.recital)
+    control, bow = gestures(notes, strokes, duration, wires, GOLD_OPEN if metal else OPEN,
+                            recital=args.recital)
     args.output.mkdir()
     def write_inputs(path):
         with path.open("xb") as f:
@@ -751,8 +905,10 @@ def run(args):
     path = args.output / "controls.f64"
     write_inputs(path)
     probes = args.output / "probes.f32"
-    if args.shared_bow:
+    if args.shared_bow or args.recital:
         settings.extend(["--contact-loads", args.output/"contacts.f32"])
+    if args.recital:
+        settings.extend(["--edge-states", args.output/"cello-edges.bin"])
     subprocess.run([args.solver, path, probes, *settings], check=True, timeout=900)
     print(len(bridge), "modes,", len(notes), "events,", duration, "ms")
     export(args, notes, strokes, bow, wires, weight, model)
@@ -765,6 +921,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     parser.add_argument("--elements", type=Path, required=True)
     parser.add_argument("--gold", action="store_true")
+    parser.add_argument("--recital", action="store_true",
+                        help="Play the three accelerating turns and cadential breaths")
     parser.add_argument("--hand", type=Path,
                         help="Reuse hand.f64 from the same score instead of rehearsing again")
     physics = parser.add_mutually_exclusive_group()

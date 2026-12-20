@@ -3,6 +3,7 @@
 type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
 type Recording = "cello-prelude.mp3" | "cello-centre.flac";
 type Header = {
+  edges?:string; reading?:"recital"; bearing?:[number,number][];
   room?:{size:[number,number,number];source:[number,number,number]};
   material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
   audio?:Record<Recording,string>;
@@ -100,6 +101,23 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
   // mechanical probes in their original signed bytes and expand a moving
   // window, with room for both the trailing and centred 24 ms histories.
   const codes=new Int8Array(bytes,offset);
+  // Wire changes include every complete lift. Never infer a string from
+  // the sheet music: the old one can still be carrying most of the load.
+  const bearing=h.bearing;
+  if(bearing && (!Array.isArray(bearing) || !bearing.every((row,i)=>
+    Array.isArray(row) && row.length===2 && row.every(Number.isInteger) &&
+    row[0]>(i ? bearing[i-1]![0] : -1) && row[0]<h.count && row[1]>=0 && row[1]<=4)))
+    throw new Error("Invalid ribbon bearing");
+  function bearingAt(sample:number) {
+    if(!bearing)return 0;
+    let lo=0, hi=bearing.length;
+    while(lo<hi){
+      const mid=(lo+hi)>>1;
+      if(bearing[mid]![0]<=sample)lo=mid+1;
+      else hi=mid;
+    }
+    return lo ? bearing[lo-1]![1] : 0;
+  }
   const span=windowed ? Math.min(3072,h.count) : h.count;
   const values=h.scales.map((scale,j)=>Float32Array.from({length:256},(_,k)=>{
     const x=(k-128)/127;
@@ -151,6 +169,15 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     const i=sample*width;
     return split && !!codes[i+1] && (codes[i+27]===0 || codes[i+27]===127);
   }
+  // Archived takes have no native history. Read only their actual
+  // decimated contact samples. A detached edge can have nonzero slip.
+  function edgeStates(sample:number) {
+    const i=sample*width;
+    if(!ribbon || !codes[i+1])return 0;
+    const near=split && !codes[i+27] ? 0 : codes[i+26] ? 2 : 1;
+    const far=split && codes[i+27]===127 ? 0 : codes[i+2] ? 2 : 1;
+    return near | (far<<2);
+  }
   const load = fields[1]!, slip = fields[2]!;
   const transfers = new Set(ribbon ? h.transfers : []);
   const groups:Note[][] = [];
@@ -195,7 +222,8 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     const bowOffset=offsets ? offsets[i]!+(crossing-i)*(offsets[i+1]!-offsets[i]!) : 0;
     return {
       bar:current[4], string:order[current[2]]!, crossing, bowOffset,
-      label:active.map(n=>name(n[3])).join("·") || (t < h.notes[0]![0] ? name(current[3]) : "—"),
+      label:active.map(n=>n[4]===61 && n[3]===54 ? "F♯₃" : name(n[3])).join("·")
+        || (t < h.notes[0]![0] ? name(current[3]) : "—"),
       stops:held.map(n=>({string:order[n[2]]!, ratio:2**((tuning[n[2]]!-n[3])/12)})),
     };
   }
@@ -205,7 +233,7 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     // Undo the independent file scales and use a single 4 Pa full-scale
     // microphone for the material experiment. Preserve legacy playback.
     micGain:h.material ? h.scalePa/4 : 1,
-    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, oneEdge, at, inspect,
+    positions, velocities, normalLinks, rise, bridgeRise, bridgeSlip, bridgeShare, oneEdge, edgeStates, bearingAt, at, inspect,
     peak:(data:Float32Array)=>peaks.get(data)!,
     resultant:order.map(i=>combined[i]!),
     bowStation:(h.spans[0]![0]*h.spans[0]![2]-h.bowDistance)/h.spans[0]![0],
@@ -221,6 +249,26 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
   };
 }
 export type PerformanceFrame = ReturnType<ReturnType<typeof decodePrelude>["at"]>;
+
+// The high nibble names the most heavily loaded string in C G D A order.
+// Compare the native and display clocks at every common sample so a
+// shifted export cannot silently contradict the traction probe.
+export async function readEdges(bytes:ArrayBuffer, piece:ReturnType<typeof decodePrelude>) {
+  if (!piece.edges || bytes.byteLength!==piece.count*16)throw new Error("Incomplete bow history");
+  const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));
+  if (Array.from(digest,x=>x.toString(16).padStart(2,"0")).join("")!==piece.edges)
+    throw new Error("Ribbon belongs to another performance");
+  const tags=new Uint8Array(bytes);
+  for(let i=0;i<tags.length;i++){
+    const tag=tags[i]!;
+    if(tag && (tag<16 || tag>=80 || !(tag&15) || (tag&3)===3 || (tag&12)===12))
+      throw new Error("Invalid bow edge state");
+    if(i%16===0 && ((tag&15)!==piece.edgeStates(i/16) ||
+        piece.bearing && tag>>4!==piece.bearingAt(i/16)))
+      throw new Error("Ribbon and traction are out of step");
+  }
+  return tags;
+}
 
 export function scoreStrip(notes:Note[], jump:(n:number)=>void) {
   const bars = document.querySelector<HTMLSelectElement>("#bars")!;

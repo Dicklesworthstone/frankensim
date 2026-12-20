@@ -6,6 +6,55 @@ import cello_stroke as cello
 
 
 class CelloStroke(unittest.TestCase):
+    def test_bearing_changes(self):
+        """G0. Lift, re-contact and a changed leader between two loaded probes."""
+        from cello_prelude import bearing_changes
+        # Ignore every intervening native frame, including transient recontacts.
+        frames = b"".join(bytes([tag])+b"\x15"*15 for tag in (0, 0x26, 0x29, 0x45, 0, 0x45))
+        self.assertEqual(bearing_changes(frames), [[1,2], [3,4], [4,0], [5,4]])
+
+    def test_recital_cadences(self):
+        """G3. The new fingerings leave room for a bowed resolution and a rest."""
+        import numpy as np
+        import cello_prelude as p
+        notes, strokes, duration = p.score(recital=True)
+        self.assertEqual(len(notes), 826+23+12+12)
+        self.assertEqual(strokes, sorted(set(strokes)))
+        bars = {bar: [n for n in notes if n[4] == bar] for bar in range(1, 92)}
+        self.assertEqual(len(p.transfers(notes, strokes)), 207)
+        self.assertEqual([n[3] for n in bars[1]], [n[3] for n in bars[2]])
+        self.assertGreater(bars[1][0][1]-bars[1][0][0], 2*(bars[2][0][1]-bars[2][0][0]))
+        self.assertEqual([n[0] in strokes for n in bars[1]],
+                         [True, True, False, False, True, False, True, False])
+        self.assertEqual({n[0]-bars[91][0][0] for n in bars[91]}, {0,350})
+        self.assertEqual([n[3] for n in bars[61][-25:]], [55, 54]*12+[55])
+        self.assertEqual([n[3] for n in bars[90][:14]], [62, 63]*6+[62, 58])
+        self.assertIn(bars[90][12][0], strokes)
+        # The lower B-flat continues under every D/E-flat alternation.
+        bass, = [n for n in bars[81] if n[2] == 1]
+        top = [n for n in bars[81] if n[2] == 2 and n[0] >= bass[0]]
+        self.assertEqual([n[3] for n in top], [50, 51]*7)
+        self.assertEqual((top[0][0],top[-1][1]),tuple(bass[:2]))
+        for bar, delay in ((61, 610), (81, 245)):
+            end = max(n[1] for n in bars[bar])
+            self.assertEqual(bars[bar+1][0][0]-end, delay)
+        for metal in (None, p.yellow_gold()):
+            controls, x = p.gestures(notes, strokes, duration, p.strings(metal),
+                                     p.GOLD_OPEN if metal else p.OPEN, recital=True)
+            self.assertTrue(np.all((x>0) & (x<p.hair()[2])))
+            self.assertTrue(np.allclose(2000*np.diff(x),controls[:-1,0,2]+controls[1:,0,2]))
+            a,b = bars[1][1][0], bars[1][3][1]
+            self.assertTrue((controls[a+8:b,0,2] < 0).all())
+            # Real vibrator motion changes travel time on a held stop.
+            self.assertGreater(np.ptp(controls[a:bars[1][1][1]-30,3,0]), .008)
+            for start, end in [(bars[49][0][1], bars[49][1][0]),
+                               (bars[61][-1][1], bars[62][0][0]),
+                               (bars[81][-1][1], bars[82][0][0])]:
+                self.assertFalse(controls[start:end,:,2:].any())
+            a,b = bars[90][0][0], bars[90][12][0]
+            self.assertGreater(x[a:b].min(), .14)
+            self.assertLess(x[a:b].max(), .475)
+
     def test_fixed_hand(self):
         """G3. Both strings share one multiplier across the entire crossing."""
         import numpy as np

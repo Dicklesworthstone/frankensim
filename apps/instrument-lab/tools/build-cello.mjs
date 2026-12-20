@@ -3,40 +3,59 @@
 import { build } from "vite";
 import { fileURLToPath } from "node:url";
 import { dirname, resolve } from "node:path";
-import { accessSync, copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { gzipSync } from "node:zlib";
 const root = fileURLToPath(new URL("../",import.meta.url));
 const outDir = resolve(process.argv[2]);
 const sibling = resolve(root,"../../..","franken_threed");
-for (const name of ["cello-stroke.bin","cello-rocking.bin","cello-bridge.bin"])
-  accessSync(resolve(root,"src",name));
-for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-stroke.bin","cello-air-prelude.bin","cello-modes.bin","cello-power.bin"])
-  accessSync(resolve(root,"src/cello-performance",name));
-for (const folder of ["gold","shared"])
-  for (const name of ["cello-prelude.bin","cello-prelude.mp3","cello-centre.flac","cello-air-prelude.bin","cello-modes.bin","cello-power.bin",
-                      folder==="gold" ? "cello-bridge.bin" : "cello-contacts.bin"])
-    accessSync(resolve(root,"src/cello-performance",folder,name));
+const performanceDir=resolve(process.env.CELLO_PERFORMANCE_DIR ?? resolve(root,"src/cello-performance"));
 // Keep the original signed samples and scales. Include the extra second
 // on either side used by Spectrum, plus the centred FFT and travel delays.
 const pages=[];
-function emit(name,bytes){
+function emit(name,bytes,ext="bin"){
   const hash=createHash("sha256").update(bytes).digest("hex").slice(0,20);
-  const file="assets/"+name+"-"+hash+".bin";
+  const file="assets/"+name+"-"+hash+"."+ext;
   writeFileSync(resolve(outDir,file),bytes);
   pages.push(file);
   return "./"+file;
 }
 mkdirSync(resolve(outDir,"assets"),{recursive:true});
 const pageIndex={};
+const assets={};
+function asset(path,file){
+  const [name,ext]=path.split("/").at(-1).split(".");
+  assets["./"+path]=emit(name,readFileSync(file),ext);
+}
+for(const name of ["cello-stroke.bin","cello-rocking.bin","cello-bridge.bin","cello-performance/cello-air-stroke.bin"])
+  asset(name,resolve(root,"src",name));
+let score;
 for(const folder of ["","gold","shared"]){
-  const source=readFileSync(resolve(root,"src/cello-performance",folder,"cello-air-prelude.bin"));
+  const dir=resolve(performanceDir,folder);
+  const prefix="cello-performance/"+(folder ? folder+"/" : "");
+  const source=readFileSync(resolve(dir,"cello-air-prelude.bin"));
   const base=8+source.readUInt32LE(4);
   const meta=JSON.parse(source.toString("utf8",8,base));
   if(source.toString("ascii",0,4)!=="ACF3" || meta.rate!==12000 ||
      meta.count%2 || source.length!==base+7*meta.count)throw new Error("Invalid ACF3 export");
   const step=4*meta.rate, pad=13200, urls=[];
-  const take=readFileSync(resolve(root,"src/cello-performance",folder,"cello-prelude.bin"));
+  const take=readFileSync(resolve(dir,"cello-prelude.bin"));
+  const header=JSON.parse(take.toString("utf8",8,8+take.readUInt32LE(4)));
+  const timeline=JSON.stringify([header.count,header.notes]);
+  score??=timeline;
+  if(score!==timeline)throw new Error("Cannot switch bodies across different Prelude readings");
+  let edges;
+  if(header.edges){
+    const bytes=readFileSync(resolve(dir,"cello-edges.bin"));
+    if(bytes.length!==header.count*16 || createHash("sha256").update(bytes).digest("hex")!==header.edges)
+      throw new Error("Bow history does not match the performance");
+    edges=emit("edges",gzipSync(bytes));
+    assets["./"+prefix+"cello-edges.bin"]=emit("cello-edges",bytes);
+  }
+  for(const name of ["cello-prelude.mp3","cello-centre.flac","cello-modes.bin","cello-power.bin",
+      ...(folder==="gold" ? ["cello-bridge.bin"] : folder==="shared" ? ["cello-contacts.bin"] : [])])
+    asset(prefix+name,resolve(dir,name));
+  assets["./"+prefix+"cello-prelude.bin"]=emit("cello-prelude",take);
   if(createHash("sha256").update(take).digest("hex")!==meta.take)
     throw new Error("Pressure grid does not match the performance");
   // The CDN serves octet-stream without compression. Preserve the original
@@ -49,11 +68,17 @@ for(const folder of ["","gold","shared"]){
     bytes.writeUInt32LE(header.length,4);
     urls.push(emit("pressure",bytes));
   }
-  pageIndex[folder || "wood"]={step,urls,compressed,byteLength:take.byteLength};
+  pageIndex[folder || "wood"]={step,urls,compressed,byteLength:take.byteLength,edges};
 }
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",
   define:{__CELLO_PAGES__:JSON.stringify(pageIndex)},
+  plugins:[{
+    name:"cello-performance",
+    load(id){
+      if(id===resolve(root,"src/celloAssets.ts"))return "export const assets="+JSON.stringify(assets);
+    },
+  }],
   build: {
     outDir, emptyOutDir: false, write: false,
     rollupOptions: {input: resolve(root,"cello.html")},

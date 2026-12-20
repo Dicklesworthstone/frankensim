@@ -1,6 +1,8 @@
 import "./cello.css";
 import { decodeStroke, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
 import { celloStage } from "./celloStage";
+import { hairScope } from "./celloHair";
+import { assets } from "./celloAssets";
 import { decodePrelude, readContacts, scoreStrip, verifyRecording } from "./celloPrelude";
 import { readAir, readModes, readPower, secondMoment, type Air, type PlateModes } from "./celloAcoustics";
 import { frequencyAt, spectralView } from "./celloSpectrum";
@@ -8,6 +10,7 @@ import { frequencyAt, spectralView } from "./celloSpectrum";
 const el = <E extends HTMLElement = HTMLElement>(id: string) => document.getElementById(id) as E;
 const status = el("status"), play = el<HTMLButtonElement>("play"), loop = el("loop");
 const seek = el<HTMLInputElement>("seek"), rate = el<HTMLSelectElement>("rate");
+const guide=el<HTMLSelectElement>("guide"), replay=el<HTMLButtonElement>("replay-passage");
 const pressed = (button: HTMLElement, state: boolean) => button.setAttribute("aria-pressed", String(state));
 // Replacing the text node between pointerdown and pointerup can cancel
 // a click in WebKit. Keep the hit target stable through animation frames.
@@ -30,6 +33,12 @@ if (frame && new URLSearchParams(location.search).has("embed")) {
   }).observe(main);
 }
 const params = new URLSearchParams(location.search);
+if (location.pathname.startsWith("/cello/")) {
+  const back=document.querySelector<HTMLAnchorElement>("header a")!;
+  back.href="/";
+  back.textContent="← FrankenSim";
+  back.setAttribute("aria-label","FrankenSim home");
+}
 if (location.pathname.startsWith("/instrument-tests/cello/")) {
   const back=document.querySelector<HTMLAnchorElement>("header a")!;
   back.href="../#/f/cello";
@@ -47,7 +56,7 @@ const takePath=(key:Edition)=>"./cello-performance/"+(key==="wood" ? "" : key+"/
 const bridgePath=(metal:boolean)=>metal ? takePath("gold")+"cello-bridge.bin" : "./cello-bridge.bin";
 // The standalone Explorer build publishes time-local sections. Development
 // and older Lab builds can still open the original single-file exports.
-declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];compressed:string;byteLength:number}>;
+declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];compressed:string;byteLength:number;edges?:string}>;
 const pages=typeof __CELLO_PAGES__==="undefined" ? undefined : __CELLO_PAGES__;
 const hint = music
   ? "Jump to a bar or drag through the Prelude. Auto follows the bow. Pick a string to keep watching it ring."
@@ -76,10 +85,6 @@ function clock(seconds:number) {
 }
 
 async function start() {
-  // Other Lab instruments can be built without these generated native traces.
-  const assets = import.meta.glob<string>(["./cello-stroke.bin","./cello-rocking.bin","./cello-bridge.bin",
-    "./cello-performance/**/cello-*.bin","./cello-performance/**/cello-prelude.mp3",
-    "./cello-performance/**/cello-centre.flac"],{query:"?url", import:"default", eager:true});
   const sharedAvailable=!!assets[takePath("shared")+"cello-contacts.bin"];
   if(!sharedAvailable && edition==="shared")edition="wood";
   async function load(path: string, signal?:AbortSignal) {
@@ -93,12 +98,15 @@ async function start() {
     const entry=pages?.[key];
     if(!entry || typeof DecompressionStream==="undefined")
       return load(takePath(key)+"cello-prelude.bin");
-    const response=await fetch(entry.compressed,{priority:key===edition ? "high" : "low"});
+    return inflate(entry.compressed,entry.byteLength,key);
+  }
+  async function inflate(url:string,length:number,key:Edition) {
+    const response=await fetch(url,{priority:key===edition ? "high" : "low"});
     if(!response.ok || !response.body)throw new Error("Missing performance");
     // Inflate straight into the immutable probe store. Avoid retaining both
     // a complete compressed response and the expanded 23 MB take on mobile.
     const reader=response.body.pipeThrough(new DecompressionStream("gzip")).getReader();
-    const out=new Uint8Array(entry.byteLength);
+    const out=new Uint8Array(length);
     let offset=0;
     for(;;){
       const {done,value}=await reader.read();
@@ -280,6 +288,13 @@ async function start() {
   const bowDetail=el<HTMLButtonElement>("bow-detail");
   bowDetail.hidden=!music;
   const loads=document.querySelectorAll<HTMLElement>("#loads span");
+  const hair=hairScope(i=>go(i,true),paint);
+  function attachHair(){
+    const key=edition, url=pages?.[key]?.edges, length=take.count*16;
+    hair.attach(ribbon,()=>url && typeof DecompressionStream!=="undefined"
+      ? inflate(url,length,key) : load(takePath(key)+"cello-edges.bin"));
+  }
+  attachHair();
   function describeMaterial(){
     if(!prelude) return;
     const gold=edition==="gold";
@@ -314,8 +329,9 @@ async function start() {
     el("comparison").textContent=gold
       ? "Au585 · Top string tuned to E₃ and stopped higher. Same mic gain as wood."
       : contacts ? "One ribbon loads both strings until the departing string lets go."
-      : "Experimental · Compare the same passage at the same microphone gain.";
-    el("material-action").textContent=gold ? "Return to the wooden cello" : "What if the entire cello were made out of gold?";
+      : "Same passage and mic gain for each comparison.";
+    el("material-action").textContent=gold ? "Return to wood" : "Try a 14K gold cello";
+    materialButton.title=gold ? "Return to the wooden cello" : "What if the entire cello were made out of gold?";
     pressed(materialButton,gold);
     document.documentElement.dataset.material=gold ? "gold" : "wood";
   }
@@ -498,6 +514,7 @@ async function start() {
     requested=currentSection;
   }
   function paint() {
+    hair.draw(sample);
     const note = prelude?.at(sample);
     if (note) {
       score!(note,sample);
@@ -599,7 +616,7 @@ async function start() {
     }
     if(!airView() || currentSection===requested)stage?.update(take.position(sample),!take.load[at],
       {links:reactions.map(row=>row[at]!),index,time:sample/take.rate,live:Boolean(source),pair:rocking,shares,
-       modes:lens==="modes" ? modes : undefined,solo:Number(mode.value),glyphs:glyphs.getAttribute("aria-pressed")==="true",
+       edge:hair.tag(),modes:lens==="modes" ? modes : undefined,solo:Number(mode.value),glyphs:glyphs.getAttribute("aria-pressed")==="true",
        signal:{at,string,stringName:(prelude?.stringNames ?? strokeStringNames)[string]!,
          power:flow && { ...flow, names:prelude!.stringNames },
          normal:!!normal,resultant:combined,phase:phase.getAttribute("aria-pressed")==="true",rate:take.rate,traction:take.traction,
@@ -743,13 +760,13 @@ async function start() {
   }
   function readyAudio(key:Edition) {
     if(!music || recordings.has(key))return;
-    play.disabled=leadIn.disabled=true;
+    play.disabled=leadIn.disabled=guide.disabled=replay.disabled=true;
     buttonLabel(play,"Loading");
     void loadRecordings(key).catch(()=>{
       if(key===edition)status.textContent="Could not load audio. Press Play to retry.";
     }).finally(()=>{
       if(key===edition){
-        play.disabled=leadIn.disabled=false;
+        play.disabled=leadIn.disabled=guide.disabled=replay.disabled=false;
         buttonLabel(play,sample===take.count-1 ? "Replay" : "Play");
       }
     });
@@ -762,7 +779,7 @@ async function start() {
       const ticket = ++request;
       frame?.dispatchEvent(new Event("studio-play"));
       context ??= new AudioContext();
-      play.disabled = leadIn.disabled = materialButton.disabled = bowButton.disabled = true;
+      play.disabled=leadIn.disabled=guide.disabled=replay.disabled=materialButton.disabled=bowButton.disabled=true;
       const resumeAudio=context.resume();
       if (!gains.length) {
         if(!music)buffer = context.createBuffer(positions.length,take.count,take.rate);
@@ -797,7 +814,7 @@ async function start() {
       console.error(error);
       pause();
       status.textContent = "Playback unavailable. Check browser audio permissions or drag through the waveform.";
-    } finally { play.disabled=leadIn.disabled=false; materialButton.disabled=bowButton.disabled=!prelude?.material; }
+    } finally { play.disabled=leadIn.disabled=guide.disabled=replay.disabled=false; materialButton.disabled=bowButton.disabled=!prelude?.material; }
   };
   materialButton.onclick=()=>switchTake(otherMaterial(),materialButton);
   bowButton.onclick=()=>switchTake(contacts ? "wood" : "shared",bowButton);
@@ -807,7 +824,7 @@ async function start() {
     pause();
     const ticket=request;
     const bench=document.querySelector<HTMLElement>(".bench")!;
-    el("handoff").inert=bench.inert=materialButton.disabled=bowButton.disabled=true;
+    guide.inert=el("handoff").inert=bench.inert=materialButton.disabled=bowButton.disabled=true;
     button.setAttribute("aria-busy","true");
     el("comparison").textContent="Loading "+(key==="shared" ? "the shared bow" : "the "+key+" cello")+" at "+clock(sample/take.rate)+"…";
     try {
@@ -830,6 +847,7 @@ async function start() {
       contacts=probe;
       raw=bytes;
       take=prelude=ribbon=next;
+      attachHair();
       play.disabled=false;
       readyAudio(key);
       power=undefined;
@@ -857,6 +875,7 @@ async function start() {
       el("comparison").textContent="Could not load the comparison. Try again.";
     } finally {
       button.removeAttribute("aria-busy");
+      guide.inert=false;
       el("handoff").inert=bench.inert=materialButton.disabled=bowButton.disabled=false;
       if(focused && document.activeElement===document.body) button.focus({preventScroll:true});
       if(playing && ticket===request) run(); else paint();
@@ -896,9 +915,10 @@ async function start() {
     go(hit.target-take.rate);
     play.click();
   };
-  function go(i: number) {
+  function go(i: number, fromHair=false) {
     preview.hidden=true;
     pause();
+    if(!fromHair)hair.reset();
     airTime=undefined;
     sample = Math.min(take.count-1,Math.max(0,i));
     paint();
@@ -909,6 +929,38 @@ async function start() {
     go(i);
     if (playing) run();
   }
+  // Use score landmarks, so the same invitation works with either
+  // reading, all three instruments and any duration of the fermata.
+  const passages = new Map<number,[string,string]>([
+    [1, ["whole","The bow leaps from C to A. Watch the low string’s reaction after the bow leaves it."]],
+    [49, ["air","Listen through the rest. The map shows the direct wave. The microphones also hear the room."]],
+    [61, ["spectrum","Follow the bright bands as the fingers alternate F♯ and G. The higher bands make the pitch change easier to see."]],
+    [81, ["power","Follow the G and D notches. One finger holds B♭ while another alternates D and E♭."]],
+    [90, ["whole","Watch the stopped notes descend from high D. Each jump to another string changes the angle of the bow."]],
+    [91, ["inside","The bow rolls from the low pair to the high pair. Watch the two feet of the bridge rock the top plate."]],
+  ]);
+  const invitation=el("listen-note");
+  guide.hidden=!prelude;
+  guide.onchange=replay.onclick=()=>{
+    const bar=Number(guide.value), passage=passages.get(bar);
+    invitation.hidden=!passage;
+    if(!prelude || !passage)return;
+    const [view,description]=passage;
+    invitation.querySelector("p")!.textContent="Bar "+bar+" · "+description;
+    const start=prelude.notes.find(n=>n[4]===bar)![0];
+    go(3*Math.max(0,start-80));
+    follow=true;
+    document.querySelector<HTMLButtonElement>('[data-view="'+view+'"]')!.click();
+    if(view==="whole")el("body").click();
+    if(!play.disabled)play.click();
+    if(!frame && visual.getBoundingClientRect().bottom>innerHeight)
+      invitation.scrollIntoView({block:"start"});
+  };
+  el("dismiss-passage").onclick=()=>{
+    invitation.hidden=true;
+    guide.value="";
+    guide.focus({preventScroll:true});
+  };
   let resume = false;
   seek.oninput = () => {
     resume ||= Boolean(source);
@@ -982,6 +1034,7 @@ async function start() {
     inspectCrossing(params.get("edge")==="1" ? initial.edge ?? initial.target : initial.target);
   }
   play.disabled = seek.disabled = false;
+  guide.disabled=false;
   materialButton.disabled=bowButton.disabled=!prelude?.material;
   status.textContent = hint;
   readyAudio(edition);
