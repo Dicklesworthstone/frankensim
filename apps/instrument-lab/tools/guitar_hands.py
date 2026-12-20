@@ -6,7 +6,9 @@ Then solve for four distinct digits, a shared palm, and time to move. The
 actual string is loaded by the Rust digit at each contact.
 """
 from dataclasses import dataclass, field
+import json
 from math import hypot, sqrt
+from pathlib import Path
 
 RATE = 48000
 NECK = -650.0
@@ -358,25 +360,16 @@ def wrist_path(seats, events, samples, extended=False):
 
 
 def anatomy():
-    """One adult study hand. Identical bones on left and right.
-    Layout per digit, SI: link lengths to the loaded part of the distal
-    pad, link masses, deep and superficial flexor moment arms. FPL on
-    the thumb. See guitar-k146.md for data and assumptions.
-    """
-    dimensions = [
-        [48,33,25, 32,14,8,  0,16.6,11.7,0,0,0],
-        [45,25,20, 19.27,6.03,6.13, 15.4,10.7,7.6,16.7,9.,0],
-        [49,28,21, 17.69,7.27,6.2, 13.,11.8,7.7,13.2,8.6,0],
-        [46,26,20, 14.99,5.8,5.58, 15.1,9.4,7.,16.5,8.4,0],
-        [38,20,18, 9.13,3.34,4.23, 12.8,8.6,8.6,12.4,6.7,0],
-    ]
-    # Nail free span including bed compliance, overlap, engaged width,
-    # thickness, Young modulus, pad depth, left/right callus, skin drag.
-    surface = []
-    for i,(span,bite,width,thick,depth) in enumerate([
-            (8.3,1.24,6.5,.56,5.1), (7.4,1.11,4.6,.52,4.2),
-            (7.6,1.16,5.0,.54,4.4), (7.8,1.23,4.7,.51,4.1),
-            (7.1,1.,4.0,.45,3.9)]):
-        surface.append([span/1000,bite/1000,width/1000,thick/1000,3.e9,
-                        depth/1000,.00063 if i else .00032,.00024,.69])
-    return [[v/1000 for v in dim]+pad for dim,pad in zip(dimensions,surface)]
+    """Pack the shared hand in fs_biomech::digit order, SI throughout."""
+    path = Path(__file__).resolve().parents[3] / "data/anatomy/human/hand.json"
+    hand = json.loads(path.read_text(encoding="utf-8"))
+    callus = hand["callus_m"]
+    cards = []
+    for digit in hand["digits"]:
+        nail = digit["nail_mm"]
+        dims = (digit["link_mm"] + digit["mass_g"] + digit["deep_mm"] +
+                digit["superficial_mm"] + [nail[k] for k in ("span", "overlap", "width", "thickness")])
+        left = callus["left_thumb" if digit["name"] == "thumb" else "left_finger"]
+        cards.append([v/1000 for v in dims] + [hand["nail_modulus_Pa"], digit["pad_mm"]/1000,
+                     left, callus["right"], hand["friction"]])
+    return cards

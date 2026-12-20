@@ -1,0 +1,15 @@
+[package]
+name = "fs-biomech"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Articulated human motion and soft tissue contact"
+
+[package.metadata.frankensim]
+layer = "L3"
+
+[workspace]
+
+[[test]]
+name = "digit"
+path = "../../tools/digit.rs"

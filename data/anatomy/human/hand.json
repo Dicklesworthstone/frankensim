@@ -1,0 +1,39 @@
+{
+  "description": "Adult study hand. Identical link dimensions on each side. No subject-specific measurements.",
+  "sources": {
+    "mass_g": "Non-thumb link masses from Table 1, https://ms.copernicus.org/articles/11/357/2020/ms-11-357-2020.pdf#page=4",
+    "deep_mm, superficial_mm": "FDP, FDS and FPL moment arms from Fig. 2, Franko et al., https://orrinfrankomd.com/wp-content/uploads/2016/02/Flexor-Moment-Arm-J-Biomechanics-11.pdf#page=4. A zero denotes an uncrossed joint.",
+    "link_mm": "Assumed distances to successive joint centres and loaded distal pad. The thumb starts at CMC, the fingers at MCP.",
+    "assumed": "Thumb masses, nail span including bed compliance, overlap, engaged strip width, thickness, modulus, pad depth, calluses, friction, extensor and intrinsic paths, activation and passive restraint parameters are illustrative."
+  },
+  "nail_modulus_Pa": 3000000000,
+  "friction": 0.69,
+  "callus_m": {"left_thumb": 0.00032, "left_finger": 0.00063, "right": 0.00024},
+  "digits": [
+    {
+      "name": "thumb", "link_mm": [48,33,25], "mass_g": [32,14,8],
+      "deep_mm": [0,16.6,11.7], "superficial_mm": [0,0,0],
+      "nail_mm": {"span": 8.3, "overlap": 1.24, "width": 6.5, "thickness": 0.56}, "pad_mm": 5.1
+    },
+    {
+      "name": "index", "link_mm": [45,25,20], "mass_g": [19.27,6.03,6.13],
+      "deep_mm": [15.4,10.7,7.6], "superficial_mm": [16.7,9,0],
+      "nail_mm": {"span": 7.4, "overlap": 1.11, "width": 4.6, "thickness": 0.52}, "pad_mm": 4.2
+    },
+    {
+      "name": "middle", "link_mm": [49,28,21], "mass_g": [17.69,7.27,6.2],
+      "deep_mm": [13,11.8,7.7], "superficial_mm": [13.2,8.6,0],
+      "nail_mm": {"span": 7.6, "overlap": 1.16, "width": 5, "thickness": 0.54}, "pad_mm": 4.4
+    },
+    {
+      "name": "ring", "link_mm": [46,26,20], "mass_g": [14.99,5.8,5.58],
+      "deep_mm": [15.1,9.4,7], "superficial_mm": [16.5,8.4,0],
+      "nail_mm": {"span": 7.8, "overlap": 1.23, "width": 4.7, "thickness": 0.51}, "pad_mm": 4.1
+    },
+    {
+      "name": "little", "link_mm": [38,20,18], "mass_g": [9.13,3.34,4.23],
+      "deep_mm": [12.8,8.6,8.6], "superficial_mm": [12.4,6.7,0],
+      "nail_mm": {"span": 7.1, "overlap": 1, "width": 4, "thickness": 0.45}, "pad_mm": 3.9
+    }
+  ]
+}

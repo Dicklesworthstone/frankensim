@@ -2,9 +2,8 @@
 //! The two polarisations see different columns of the *same* power map.
 //! A string coordinate is relative to the affine lift of its moving end.
 use super::{Axis, BLOCK, Leaf, PI, RATE};
+use fs_biomech::digit;
 mod cushion;
-#[path = "../../../tools/digit.rs"]
-mod digit;
 mod span;
 
 // Reserve a fixed, seekable ABI. Inactive columns have no dynamics,

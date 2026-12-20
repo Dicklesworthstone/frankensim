@@ -10,8 +10,11 @@ layer = "L3"
 
 [workspace]
 
+[dependencies]
+fs-biomech = { path = "../fs-biomech", optional = true }
+
 [features]
-soundbox = []
+soundbox = ["dep:fs-biomech"]
 
 [lib]
 crate-type = ["cdylib", "rlib"]

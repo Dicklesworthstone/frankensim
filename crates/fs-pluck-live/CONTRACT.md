@@ -80,7 +80,9 @@ vectorization is selected via
 The optional `soundbox` feature adds a separate `box_*` ABI for the K.146
 guitar study. Six to ten strings, each with up to 48 harmonics per axis,
 exchange power through a common 96-mode body. The host supplies construction,
-digit and room cards plus sample-timed gestures. Finger, nail and fret
+digit and room cards plus sample-timed gestures. This feature uses the
+shared `fs-biomech` digit for the loaded joints, tendons, opposing
+support and deformable fingertip. Finger, nail and fret
 contacts and a compliant two-patch palm edge act on the strings. The palm
 path is prescribed. The pressure on each wire is solved. A static load
 changes equilibrium but contributes no steady radiated pressure. The
