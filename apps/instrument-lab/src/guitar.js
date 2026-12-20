@@ -32,7 +32,7 @@ function locate(list,t,lead=0){
 }
 const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
 let transport,stage,collection,assembly,player,voices,ordered;
-let chord="Open",shape,move;
+let chord="Open",shape;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false;
 let instrumentFrame="full",detailPlayer=false;
@@ -54,13 +54,27 @@ function identify(section,row,event){
   }
   return digit;
 }
-let bar=0,scheduled=false,loading=true,preview=null;
+let bar=0,scheduled=false,loading=true;
 const hand=[],strings=[],keys=[],codes=Array.from("ASDFGHTREW",letter=>"Key"+letter);
 const active=new Map();
-function fail(e){
+function fail(e,retry=()=>location.reload()){
   transport?.stop();
+  if(transport?.live){
+    active.clear();
+    transport.hand(false);
+    manualControls(false);
+    retry=manual;
+  }
+  if(transport&&!transport.pages.worker){
+    loading=true;
+    lock(true);
+    $("build").disabled=$("courses").disabled=false;
+    title("status","Could not load this instrument.");
+    retry=change;
+  }
   $("error").hidden=false;
-  title("error",e.message||String(e));
+  title("reason",e.message||String(e));
+  $("retry").onclick=()=>{$("error").hidden=true;retry();};
   title("play","Play");
   console.error(e);
 }
@@ -89,7 +103,7 @@ function render(){
     if(follow)selected=s;
   }
   if(!manual){
-    bar=Math.max(0,locate(player.bars,t+LEAD));
+    bar=barAt(t);
     $("seek").value=t;
     $("bars").value=String(bar);
     $("marker").style.left=100*t/tr.limit+"%";
@@ -106,7 +120,7 @@ function render(){
   const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,
     field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
     showHands,cut:view==="hands"&&cut,digit,palm,
-    moving:tr.playing||manual,manual,ear:tr.ear,player,move,shape,section};
+    moving:tr.playing||manual,manual,ear:tr.ear,player,plan:tr.plan,section};
   const captions={
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
       (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
@@ -147,12 +161,9 @@ function render(){
     tr.name==="bridge"?"Right wrist at 51% of the original distance":"Nylon trebles · wound basses · drop D";
   const x=manual?event[5]:stationAt(event[5],event[6],tr.name==="bridge");
   const gesture=resting?"Palm · "+row[COVER+selected].toFixed(3)+" N":
-    event[7]?(event[10]>0?"Hammer-on":"Pull-off"):event[0]<0?"":("pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle");
+    event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
+      "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle";
   title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
-  if(preview!==null&&tr.playing&&t>=preview){
-    const target=preview;preview=null;
-    tr.move(target,false).catch(fail);
-  }
 }
 
 function show(name){
@@ -209,14 +220,15 @@ function lock(disabled){
 function select(s,auto){
   selected=s;follow=auto;press("follow",auto);redraw();
 }
-function barStart(i){return Math.max(0,player.bars[i][0]-1600);}
+const pickup=1600;
+function barStart(i){return Math.max(0,player.bars[i][0]-pickup);}
+function barAt(t){return Math.max(0,locate(player.bars,t+pickup));}
 function loopAt(i){
   return [barStart(i),player.bars[i+1]?barStart(i+1):player.samples];
 }
 function go(t,play=transport.playing){
-  preview=null;
   if(transport.loop){
-    const i=Math.max(0,locate(player.bars,t+1600));
+    const i=barAt(t);
     transport.loop=loopAt(i);
     t=Math.max(t,transport.loop[0]);
   }
@@ -229,17 +241,29 @@ function toBar(i){
 }
 async function change(){
   loading=true;lock(true);
+  $("error").hidden=true;
   title("status","Loading physical checkpoints…");
+  const prefix=$("courses").value,build=$("build").value;
   try{
-    const version=$("courses").value+$("build").value;
-    assembly=instrument(collection,version);
+    const version=prefix+build,next=instrument(collection,version);
+    await transport.load(version,next);
+    if(!transport.pages.worker)return;
+    assembly=next;
     if(player!==assembly.player)stringControls(assembly.player);
-    await transport.load(version,assembly);
     const card=transport.name==="gold"?assembly.gold:assembly.wood;
     $("mode").replaceChildren(...card.modes.slice(0,16).map(([w],i)=>new Option((i+1)+" · "+(w/(2*Math.PI)).toFixed(1)+" Hz",String(i))));
     $("mode").value=String(mode);
     loading=false;lock(false);redraw();
-  } catch(e){fail(e);$("build").disabled=$("courses").disabled=false;}
+  }catch(e){
+    fail(e,()=>{
+      $("courses").value=prefix;$("build").value=build;change();
+    });
+    if(transport.pages.worker&&transport.a===assembly){
+      $("courses").value=player.tuning.length===10?"ten-":"";
+      $("build").value=transport.name;
+      loading=false;lock(false);redraw();
+    }
+  }
 }
 async function catchRelease(){
   const tr=transport,now=tr.current();
@@ -292,17 +316,18 @@ function playHand(s,dir=0){
   const tr=transport;
   const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
   const depth=Number($("depth").value);
-  move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),assembly.wood.wires);
+  const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),assembly.wood.wires);
   tr.send({move});
   for(let i=0;i<strings.length;i++){
     if(dir?shape.frets[i]<0:i!==s)continue;
-    hand[i]=[tr.liveTime+LEAD,i,shape.frets[i],Infinity,depth,x,move.d,0,0];
+    hand[i]=[tr.liveTime+LEAD,i,shape.frets[i],Infinity,depth,move.x,move.d,0,0];
   }
   if(follow&&!dir)selected=s;
 }
 function pluck(id,s){
   if(!transport.live||!shape||active.has(id)||s>=strings.length||shape.frets[s]<0)return;
   prepare(s);
+  keys[s].classList.add("held");
   if(activeHas(s)){active.set(id,s);return;}
   active.set(id,s);playHand(s);
 }
@@ -311,12 +336,14 @@ function release(id){
   if(s==null)return;
   active.delete(id);
   if(activeHas(s))return;
+  keys[s].classList.remove("held");
   transport.send({up:s});
   hand[s][3]=transport.liveTime;
 }
 function allUp(){
   active.clear();
   if(!transport.live)return;
+  for(const key of keys)key.classList.remove("held");
   transport.send({hush:true});
   for(const e of hand)e[3]=transport.liveTime;
 }
@@ -325,22 +352,29 @@ function sweep(dir){
   active.clear();
   playHand(dir>0?shape.first:5,dir);
 }
+function manualControls(on){
+  $("pad").hidden=!on;$("piece").hidden=on;
+  for(const id of ["prev","bars","next","loop","rate","before","after","step","catch"])$(id).hidden=on;
+  title("manual",on?"Back to score":"Play by hand");press("manual",on);
+  lock(false);$("build").disabled=$("courses").disabled=on;
+  show(view);
+}
 async function manual(){
   const on=!transport.manual;
-  $("manual").disabled=true;lock(true);
+  $("error").hidden=true;
+  lock(true);
   allUp();
-  shape=move=null;
+  shape=null;
   for(let i=0;i<strings.length;i++)hand[i]=empty(i);
   try{
     await transport.hand(on);
     if(on)choose(chord);
-    $("pad").hidden=!on;$("piece").hidden=on;
-    for(const id of ["prev","bars","next","loop","rate","before","after","step","catch"])$(id).hidden=on;
-    $("build").disabled=on;
-    title("manual",on?"Back to score":"Play by hand");press("manual",on);
-    show(view);
-  }catch(e){await transport.hand(false);fail(e);}
-  finally{lock(false);$("build").disabled=$("courses").disabled=!!transport.manual;}
+    manualControls(on);
+  }catch(e){
+    await transport.hand(false);
+    manualControls(false);
+    fail(e,manual);
+  }
 }
 function setup(){
   const tr=transport;
@@ -355,11 +389,11 @@ function setup(){
     redraw();
   };
   $("seek").onchange=()=>{go(Number($("seek").value),seeking);seeking=undefined;};
-  $("prev").onclick=()=>toBar(bar-1);$("next").onclick=()=>toBar(bar+1);
+  $("prev").onclick=()=>toBar(barAt(tr.current())-1);$("next").onclick=()=>toBar(barAt(tr.current())+1);
   $("bars").onchange=()=>toBar(Number($("bars").value));
   $("play").onclick=()=>go(tr.current()>=tr.limit-1?0:tr.t,!tr.playing);
   $("loop").onclick=()=>{
-    tr.loop=tr.loop?null:loopAt(bar);
+    tr.loop=tr.loop?null:loopAt(barAt(tr.current()));
     press("loop",!!tr.loop);
     go(tr.loop?tr.loop[0]:tr.current());
   };
@@ -483,7 +517,11 @@ function stringControls(source){
     k.setAttribute("aria-label","Pluck string "+stringName(i));
     k.onpointerdown=e=>{e.preventDefault();k.setPointerCapture(e.pointerId);pluck(e.pointerId,i);};
     k.onlostpointercapture=k.onpointercancel=k.onpointerup=e=>release(e.pointerId);
-    k.onkeydown=e=>{if(["Space","Enter"].includes(e.code)){e.preventDefault();if(!e.repeat)pluck(e.code,i);}};
+    k.onkeydown=e=>{if(["Space","Enter","NumpadEnter"].includes(e.code)){e.preventDefault();if(!e.repeat)pluck(e.code,i);}};
+    k.onclick=e=>{
+      // Assistive activation without the pointer or keyboard pair.
+      if(!e.detail){pluck(k,i);release(k);}
+    };
     $("strings").append(s);$("keys").append(k);
   }
   const [,lens,lead]=description(view);

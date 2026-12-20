@@ -5,11 +5,11 @@ import {stroke} from "./guitar-engine.js";
 
 export const grips={
   Open:[0,0,0,0,0,0],
-  D:[0,0,0,[2,1,11],[3,3,6],[2,2,5]],
+  D:[0,0,0,[2,1,14],[3,3,6],[2,2,4]],
   Dm:[0,0,0,[2,2,5],[3,3,6],[1,1,5]],
   G:[[5,3,15],[5,4,4],0,0,0,[3,1,5]],
-  Em:[[2,1,16],[2,2,5],[2,3,16],0,0,0],
-  A7:[-1,0,[2,1,10],0,[2,2,6],0],
+  Em:[[2,1,26],[2,2,15],[2,3,4],0,0,0],
+  A7:[-1,0,[2,1,15],0,[2,2,4],0],
   Am:[-1,0,[2,2,15],[2,3,4],[1,1,6],0],
   C:[-1,[3,3,6],[2,2,6],0,[1,1,5],0],
 };
@@ -28,14 +28,14 @@ export function grasp(digits,name,fret=0,string=5,wires){
     if(frets[s]>0)seats.push([0,Infinity,s,...stop]);
   });
   const middle=wireY(2.5,-585,count);
-  let wrist=[-585,55+middle,110,-34,0],best=Infinity;
+  let wrist=[-585,55+middle,104,middle-25,0],best=Infinity;
   if(seats.length){
     const targets=seats.map(e=>boardPoint(e,wires));
-    const [folded,outstretched]=spanLimits(0,digits[0]);
+    const [folded,outstretched]=spanLimits(0,digits[0],true);
     const center=targets.reduce((sum,p,i)=>sum+p[0]-[0,-29,-9,10,28][seats[i][4]],0)/seats.length;
     // Only evaluate the full IK at the winning palm.
     for(let u=-3;u<=3;u++)for(let j=-6;j<=6;j++)for(let v=40;v<=77+middle;v+=3){
-      const path=[center+j*3,v,110,-34,u*.165];
+      const path=[center+j*3,v,104,middle-25,u*.165];
       // The opposing thumb needs room to flex around the heel. Reserve
       // travel for pulp deformation when the chord takes a load.
       const {tip}=thumbBehind(path,count);
@@ -65,23 +65,30 @@ export function grasp(digits,name,fret=0,string=5,wires){
   return {id:[name,...frets].join("/"),name,frets,first,seats,stops,wrist,support:brace(digits,wrist,count)};
 }
 
-// A manual pluck specifies its actual contact point (mm), independent
-// of digit. In a sweep the palm and nail travel together across the wires.
-export function motion(digits,grip,s,x,depth,direction=0,speed=1,wires){
+// A single palm carries p-i-m-a. The slider places the hand, leaving
+// room between the four nails. The thumb moves with the wrist to the
+// extended register. In a brush the whole palm crosses the strings.
+export function motion(digits,grip,s,centre,depth,direction=0,speed=1,wires){
   const brush=direction!==0;
   const d=brush?(direction===1?0:1):s>=6?0:Math.max(0,s-2);
+  // Translate the group at the saddle. Clamping an individual nail
+  // here would close the gap between the middle and ring fingers.
+  const anchor=Math.max(34,centre);
+  const x=brush?centre:Math.min(199,anchor+[34,8,-6,-21][d]);
   const y=brush?0:wireY(s,-x,wires?.length);
   const wrist=grip.wrist.slice();
-  wrist[2]=x-(d===0?54:d===1?14:d===2?0:-13);
-  wrist[3]=y-[14,28,37,43][d];
+  wrist[2]=brush?x-(d?12:43):anchor-6;
+  const home=wireY(2.5,-anchor,wires?.length)-25;
+  wrist[3]=brush?(d?-28:-14):s<6?home:Math.min(home,y+6);
   const z=wires&&!brush?wireZ(wires[s],-x,grip.frets[s]):11;
   const pose=articulate(knuckle(wrist,false,d),[-x,y,z],d,false,digits[d]);
   if(pose.error>.02)throw Error("Hand span exceeded");
   const params=stroke(pose);
   if(brush){
     params[5]=1.37;params[6]=depth/1000;params[7]=direction*.57;
-    return {wrist,d,x,depth,direction,params:[
-      direction===1?grip.first:5,direction===1?5:grip.first,speed,...params,x/1000,pose.roll
+    const first=direction===1?grip.first:5,last=direction===1?5:grip.first;
+    return {wrist,d,x,depth,direction,home:[anchor-6,home],params:[
+      first,last,speed,...params,x/1000,pose.roll
     ]};
   }
   params[6]*=depth/1000;

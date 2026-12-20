@@ -1,6 +1,6 @@
 // Read-only instruments. A trace and its cursor use the same sample clock
 // as the sound. A missing page is a gap, never a zero in a measured line.
-import {RATE,FINGERS,TIP,SURFACE,LEAD,STOP,COVER,HARMONICS,stringName,order} from "./guitar-engine.js";
+import {RATE,FINGERS,TIP,SURFACE,PIN,LEAD,STOP,COVER,HARMONICS,stringName,order} from "./guitar-engine.js";
 const amber="#ffca80",teal="#8ddccc",ink="#111917",paper="#efe6d1",faint="#92a39a";
 const {PI,cos,sin,abs,min,max,log10}=Math;
 const mono='"JetBrains Mono",monospace';
@@ -62,7 +62,12 @@ function flight(c,w,h,d){
   const curves=[];
   for(let lane=0;lane<2;lane++){
     const values=new Float64Array(193);
+    // Modes are relative to the moving line between the supports.
+    // Include its rise as the fingertip lifts off the crown.
+    if(!lane)values[192]=1000*d.section[PIN+d.s];
+    maxMm=max(maxMm,abs(values[192]));
     for(let i=1;i<192;i++){
+      values[i]=values[192]*i/192;
       for(let j=0;j<HARMONICS;j++)
         values[i]+=1000*d.section[a+lane*HARMONICS+j]*sin((j+1)*PI*i/192);
       maxMm=max(maxMm,abs(values[i]));

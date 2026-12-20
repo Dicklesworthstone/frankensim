@@ -2,7 +2,8 @@
 
 ## Purpose and layer
 
-Layer: `L3` standalone leaf (`[workspace]` root, `cdylib` + `rlib`, pure Rust `std` only).
+Layer: `L3` standalone leaf (`[workspace]` root, `cdylib` + `rlib`, pure Rust).
+The default build uses only `std`. The `soundbox` feature also uses `fs-biomech`.
 
 This standalone L3 leaf is the real-time companion to the K.208 study.
 A wire takes SI construction data, a finite cantilever, a bridge load
@@ -87,6 +88,9 @@ contacts and a compliant two-patch palm edge act on the strings. The palm
 path is prescribed. The pressure on each wire is solved. A static load
 changes equilibrium but contributes no steady radiated pressure. The
 opposing thumb reports support and does not drive the acoustic solve.
+For a new pluck on a moving string, the pad begins on the near side of
+the wire with zero initial compression. The wire can then move into or
+away from the pad. A brush instead approaches across the string array.
 
 Blocks are bounded by 128 frames at 48 kHz. Check `box_channels`,
 `box_section_size` and `box_count` before reading probes or loading a
@@ -109,7 +113,7 @@ with no anatomical or absolute sound-level validation.
 
 ## No-claim boundaries
 
-This is a weak-loading approximation. It omits high plate free transients,
+The default K.208 bank uses a weak-loading approximation. It omits high plate free transients,
 sympathetic coupling back to other strings, moving ends, the jack follower
 dynamics, axial strain, afterlengths, cavity and lid. The pressure quadrature
 applies to a narrow band around each mode. The stereo receivers include

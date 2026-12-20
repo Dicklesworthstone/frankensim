@@ -7,6 +7,7 @@ import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP,STUDIO,HALL,SWEEP,
 import {at,moment,solvePage} from "../src/guitar-pages.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
+import {rightAt} from "../src/guitar-gesture.js";
 import {makeHands} from "../src/guitar-hands.js";
 import {articulate,contact,wireY,wireZ} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
@@ -289,7 +290,91 @@ test("G3/G5. The closing hand lands across the fan, replays in contact and holds
 test("G3/G5. One loaded digit crosses a moving chord in either direction at any block size",()=>{
   const take=strum("wood",128);
   assert.deepEqual(take,strum("wood",53));
+  assert.deepEqual(take,strum("wood",83));
+  assert.deepEqual(take,strum("wood",1));
   assert.notDeepEqual(take,strum("gold",128));
+});
+
+test("G3. Live reaches keep bone lengths and follow queued releases across the fingerboard",()=>{
+  for(const version of ["wood","ten-wood"]){
+    const model=instrument(a,version),{wires}=model.wood;
+    const live=new Session(module,model,"wood"),poseAt=movements(model);
+    const gap=(p,q)=>Math.hypot(...p.map((v,i)=>v-q[i]));
+    const edges=[];
+    let previous;
+    function advance(ms){
+      const end=live.now+ms*48;
+      while(live.now<end){
+        const next=live.now+96;
+        live.render(96,(start,r,n)=>{
+          for(let i=0;i<n;i++)for(let s=0;s<wires.length;s++)
+            if(r[i*STRIDE+31+10*s])edges.push([s,start+i]);
+          if(start+n!==next)return;
+          const row=r.subarray((n-1)*STRIDE,n*STRIDE);
+          const {poses}=poseAt({t:next-1,row,section:live.guitar.section,
+            manual:true,plan:live.plan,card:model.wood,build:"wood"});
+          for(const {id,d,joints} of poses)for(let i=1;i<=3;i++){
+            assert.ok(Math.abs(gap(joints[i-1],joints[i])-1000*digits[d][i-1])<1e-6);
+            if(previous)assert.ok(gap(joints[i],previous[id].joints[i])<9,
+              version+" digit "+id+" skipped at "+next);
+          }
+          previous=poses;
+        },(_,n,b)=>b.box_section(n-1));
+      }
+    }
+    const play=(name,s,fret=0,dir=0)=>{
+      const shape=grasp(digits,name,fret,s,wires);
+      live.command({shape,move:motion(digits,shape,s,110,1.4,dir,1,wires)});
+    };
+    live.render(0,()=>assert.fail("Advanced an empty block"));
+    for(const f of [1,12,6]){play("Open",2,f);advance(300);}
+    for(const name of ["Em","A7"]){play(name,2);advance(250);}
+    edges.length=0;
+    for(const s of [0,3,4,5])play("D",s);
+    advance(250);
+    assert.deepEqual(edges.map(([s])=>s).sort(),[0,3,4,5]);
+    edges.length=0;
+    const low=wires.length===10?[9,8,7,6,0]:[0,1,2];
+    for(const s of low)play("Open",s);
+    play("Open",0,0,1);
+    advance(560);
+    assert.deepEqual(edges.map(([s])=>s),low.concat(order(wires.length)));
+    assert.equal(live.plan.arm.off,edges.at(-1)[1]);
+    assert.equal(live.plan.fingers[0].off,edges.at(-1)[1]);
+    play("Open",5,0,-1);advance(60);
+    const home=live.plan.arm.home;
+    const before=rightAt(live.plan,live.now);
+    live.command({hush:true});
+    assert.deepEqual(rightAt(live.plan,live.now),before);
+    advance(200);
+    assert.deepEqual(rightAt(live.plan,live.now),home);
+    assert.ok(!live.playing.some(Boolean));
+  }
+});
+
+test("G0/G3. Replanting on a returning wire starts unloaded",()=>{
+  const model=instrument(a,"ten-gold"),{wires}=model.gold;
+  const live=new Session(module,model,"gold"),s=1;
+  const shape=grasp(digits,"Open",7,s,wires);
+  let nearest=0;
+  for(const depth of [2.1,.4,1.4]){
+    const move=motion(digits,shape,s,175,depth,0,1,wires);
+    live.command({shape,move});
+    const {time}=live.queue.find(e=>e.op==="pluck");
+    let releases=0;
+    live.render(time-live.now+2100,(t,r,n)=>{
+      const k=22+10*s;
+      if(t===time){
+        const angle=move.params[7];
+        const x=-r[k]*Math.cos(angle)+r[k+1]*Math.sin(angle);
+        nearest=Math.min(nearest,x);
+        assert.equal(r[k+2],0,"initial force on the moving wire");
+      }
+      for(let i=0;i<n;i++)releases+=r[i*STRIDE+k+9];
+    });
+    assert.equal(releases,1);
+  }
+  assert.ok(nearest<-.002,"exercise a return through the nominal stroke origin");
 });
 
 test("G0/G3. The extended register is reachable, re-entrant and coupled even when unplayed",()=>{

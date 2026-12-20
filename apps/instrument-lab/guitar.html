@@ -34,7 +34,7 @@
   <h1>Sonata in G major <i>K. 146</i></h1></div>
   <p class="credit">Domenico Scarlatti<br><span>After the <a href="https://www.youtube.com/watch?v=vHQbhvevnm0" target="_blank" rel="noreferrer">Narciso Yepes performance ↗</a></span></p>
 </section>
-<div id="error" role="alert" hidden></div>
+<div id="error" role="alert" hidden><span id="reason"></span> <button id="retry">Retry</button></div>
 <section class="workbench">
  <div class="stage">
   <nav id="views" aria-label="Physics view">
@@ -121,7 +121,7 @@
  </div>
  <div class="touch">
   <label>Solo fret <input id="fret" type="range" min="0" max="12" value="0"><output id="fretNumber">0</output></label>
-  <label>From saddle <input type="range" id="point" min="55" max="175" value="110"><output id="mm">110 mm</output></label>
+  <label>Hand position <input type="range" id="point" min="55" max="175" value="110"><output id="mm">110 mm</output></label>
   <label>Stroke <input type="range" id="depth" min="0.4" max="2.1" step=".1" value="1.4"><output id="stroke">1.4 mm</output></label>
  </div>
 </section>

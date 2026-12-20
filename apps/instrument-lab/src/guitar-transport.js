@@ -21,17 +21,21 @@ class Pages {
     this.version=0;
     this.notify=notify;this.fail=fail;
   }
-  async open(version){
+  async open(version,assembly){
     const name=baseName(version);
+    // Keep the previous bank and its seek pages usable on a failed download.
+    const states=await read(version+".bin");
+    const replay=new Guitar(this.module,assembly,name);
+    if(states.byteLength!==Math.ceil(assembly.player.samples/INTERVAL)*replay.state.byteLength)
+      throw Error("Incomplete "+version+" checkpoints");
+    const worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
     const generation=++this.version;
     this.worker?.terminate();
-    this.worker=null;
+    this.worker=worker;
+    this.a=assembly;
+    this.replay=replay;
     for(const callback of this.pending.values())callback(null);
     this.pages.clear();this.pending.clear();
-    const states=await read(version+".bin");
-    if(this.version!==generation)return false;
-    this.replay=new Guitar(this.module,this.a,name);
-    const worker=this.worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
     const abort=e=>{
       if(this.version!==generation)return;
       for(const callback of this.pending.values())callback(null);
@@ -50,7 +54,6 @@ class Pages {
       this.notify(d.index);
     };
     worker.postMessage({module:this.module,assembly:this.a,states,name,generation},[states]);
-    return true;
   }
   request(index){
     if(!this.worker||index<0||index*INTERVAL>=this.a.player.samples)return null;
@@ -200,9 +203,21 @@ export class Transport {
     const token=this.revision;
     const ctx=await this.context();
     if(!ctx.audioWorklet)throw Error("Live play needs HTTPS or localhost and an AudioWorklet.");
-    await (this.worklet??=ctx.audioWorklet.addModule(liveURL));
+    if(!this.worklet){
+      try{
+        await ctx.audioWorklet.addModule(liveURL);
+      }catch(e){
+        // A failed fetch stays in this worklet's module map. Retrying
+        // in the same context can fail without another network request.
+        if(this.ctx===ctx)this.ctx=null;
+        await ctx.close();
+        throw e;
+      }
+      this.worklet=true;
+    }
     if(token!==this.revision)return;
     this.liveTime=0;
+    this.plan=null;
     this.section=null;
     this.history.fill(0);
     this.stamps.fill(-1);
@@ -223,6 +238,7 @@ export class Transport {
       this.history.set(d.probes.subarray(0,first*STRIDE),(d.frame%8192)*STRIDE);
       if(first<n)this.history.set(d.probes.subarray(first*STRIDE));
       this.liveTime=d.frame+n-1;
+      if(d.plan)this.plan=d.plan;
       this.section=d.section;
       live.port.postMessage({returned:d.probes},[d.probes.buffer]);
       this.redraw();
@@ -231,10 +247,11 @@ export class Transport {
   }
   async load(version,a){
     const replay=this.playing;
-    this.stop();this.name=baseName(version);
-    this.a=this.pages.a=a;
+    this.stop();
+    await this.pages.open(version,a);
+    this.name=baseName(version);
+    this.a=a;
     this.limit=a.player.samples;
-    if(!await this.pages.open(version))return;
     if(this.manual)await this.hand(true);
     else await this.move(this.t,replay);
   }

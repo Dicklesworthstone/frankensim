@@ -3,19 +3,12 @@
 // Each three-link chain has a plane of flexion and an abduction angle.
 // The player coordinates the interphalangeal joints, opening the last
 // one in tight grips. Rust integrates deviations under string force.
-const {hypot,cos,sin,atan2}=Math;
+import {articulate} from "./anatomy/digit.js";
+export {articulate,spanLimits} from "./anatomy/digit.js";
+const {cos,sin}=Math;
 const offsets=[0, -29,-9,10,28];
 const station=[54,12,-3,-18];
 const slide=[8,1,-2,-5];
-
-function flexion(d){
-  return d?[.67,2.025]:[.66,1.48];
-}
-export function spanLimits(d,model){
-  const [q,a]=flexion(d);
-  const [l,m,n]=model.slice(0,3).map(v=>1000*v);
-  return [hypot(l+m*cos(a)+n*cos(a*(1+q)),m*sin(a)+n*sin(a*(1+q))),l+m+n];
-}
 
 export function wristAt(player,t){
   const {knots:k,step}=player.wrist;
@@ -109,60 +102,12 @@ export function knuckle([x,y,r,v,slope],left,d,near){
   return [center+[0,-16,1,17,32][d],v+[0,-3,0,4,6][d],[0,67,69,67,62][d]];
 }
 
-// In a flexion plane, the squared distance between the two ends of
-// this chain decreases monotonically over the admitted range.
-export function articulate(base,tip,d,left,model,twist,elastic){
-  const lengths=model.slice(0,3).map(v=>1000*v);
-  const [l,m,n]=lengths;
-  const [x,y,z]=tip.map((t,j)=>t-base[j]), r=hypot(x,y), reach=hypot(r,z);
-  const open=l+m+n;
-  const [coupling,limit]=flexion(d);
-  // The opposing thumb wraps behind the neck. The plucking thumb
-  // reaches forward, with most of the bend at its MCP joint. Let the
-  // IP joint contribute when reaching back for an outer bass.
-  const ratio=d?coupling:left?.16:.24+.42*Math.min(1,Math.max(0,(.91-reach/open)/.20));
-  let lo=0,hi=limit;
-  for(let i=0;i<24;i++){
-    const a=(lo+hi)/2;
-    const h=l*l+m*m+n*n+2*(l*m*cos(a)+m*n*cos(a*ratio)+l*n*cos(a*(1+ratio)));
-    if(h>reach*reach)lo=a;
-    else hi=a;
+export function restingTip(b,d,left){
+  if(left){
+    return [b[0]+[0,-10,-4,4,11][d],b[1]-[0,54,60,56,44][d],25+Math.abs(d-2)*2];
   }
-  let pip=(lo+hi)/2,dip=pip*ratio;
-  const elevation=atan2(z,r);
-  const raised=()=>elevation+atan2(m*sin(pip)+n*sin(pip+dip),l+m*cos(pip)+n*cos(pip+dip));
-  let a=raised();
-  // Aim the last link within 15 degrees of vertical on the folded
-  // side. Otherwise its shaft can catch the next wire. Resolve the
-  // remaining two links to the same pad, reserving flexion under load.
-  const steep=-105*Math.PI/180;
-  if(left&&d&&a-pip-dip<steep&&pip<1.9){
-    const x2=r-n*cos(steep),z2=z-n*sin(steep);
-    const cosine=(x2*x2+z2*z2-l*l-m*m)/(2*l*m);
-    pip=Math.min(1.9,Math.acos(Math.max(-1,Math.min(1,cosine))));
-    const u=l+m*cos(pip),v=m*sin(pip),b=hypot(u,v);
-    const bend=(reach*reach-b*b-n*n)/(2*b*n);
-    dip=Math.acos(Math.max(-1,Math.min(1,bend)))+atan2(v,u)-pip;
-    a=raised();
-  }
-  const angles=[a,a-pip,a-pip-dip];
-  const plane=[r?x/r:0,r?y/r:1];
-  const yaw=atan2(plane[1],plane[0]);
-  const roll=twist??(d===0?(left?1.66:.38):left?
-    -.52*atan2(x,-y)+(d-2.5)*.165:.76*atan2(x,y)-(d-2.5)*.046);
-  const [cx,cy]=plane,cl=cos(elevation),sl=sin(elevation),cr=cos(roll),sr=sin(roll);
-  const along=[cl*cx,cl*cy,sl];
-  const bend=[-sl*cx*cr-cy*sr,-sl*cy*cr+cx*sr,cl*cr];
-  const joints=[base];
-  let deflection=0;
-  for(let i=0;i<3;i++){
-    if(elastic)deflection+=elastic[i];
-    const angle=angles[i]-elevation-deflection;
-    const u=lengths[i]*cos(angle),v=lengths[i]*sin(angle);
-    joints.push(joints[i].map((p,k)=>p+u*along[k]+v*bend[k]));
-  }
-  const error=hypot(...joints[3].map((q,j)=>q-tip[j]));
-  return {d,left,angles,plane,joints,reach,open,error,pip,dip,yaw,roll,along,bend};
+  if(!d)return [b[0]-48,b[1]+60,30];
+  return [b[0]+[0,4,3,5,10][d],b[1]+[0,42,51,54,50][d],18+[0,5,3,7,18][d]];
 }
 
 export function contact(player,t,event,left,near=false,wires){

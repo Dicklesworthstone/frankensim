@@ -2,7 +2,8 @@
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
 import {LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,HARMONICS,PIN,stroke} from "./guitar-engine.js";
-import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,palmEdge,palmCrossing} from "./guitar-posture.js";
+import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,palmEdge,palmCrossing,restingTip} from "./guitar-posture.js";
+import {leftAt,rightAt,fingerAt} from "./guitar-gesture.js";
 
 const {min,max,sin,cos,abs,hypot}=Math;
 const clamp=(q,l=0,h=1)=>min(h,max(l,q));
@@ -109,14 +110,6 @@ function playingTip(frame,s,left,p){
   return [x,y,z];
 }
 
-function relaxed(b,d,left){
-  if(left){
-    return [b[0]+[0,-10,-4,4,11][d],b[1]-[0,54,60,56,44][d],25+abs(d-2)*2];
-  }
-  if(!d)return [b[0]-48,b[1]+60,30];
-  return [b[0]+[0,4,3,5,10][d],b[1]+[0,42,51,54,50][d],18+[0,5,3,7,18][d]];
-}
-
 // Roll the whole metacarpal frame, including the flexion planes. The
 // fingers open within this frame so phalanx lengths never interpolate.
 // Only the approach and departure are free flight. While the edge is
@@ -185,7 +178,7 @@ function clearNeighbours(goals){
     if(!changed)break;
   }
   for(let d=2;d<=3;d++){
-    if(goals[d].active)continue;
+    if(goals[d].active||goals[d].fixed)continue;
     const a=goals[d-1].target,b=goals[d+1].target;
     const space=b[0]-a[0];
     const u=ease((65-space)/47)*ease((goals[d].target[2]-10)/17);
@@ -223,13 +216,14 @@ export function movements(assembly){
   const full=sequence(player,assembly.wood.wires,false);
   const near=sequence(player,assembly.wood.wires,true);
   return frame=>{
-    const {t,row,section,manual,move,shape}=frame;
+    const {t,row,section,manual,plan}=frame;
     const close=!manual&&frame.build==="bridge";
     const tracks=close?near:full;
-    const wrist=manual?(shape?.wrist.slice()||[-540,60,110,-30,0]):wristAt(player,t);
-    if(manual&&move){
-      wrist[2]=move.wrist[2];wrist[3]=move.wrist[3];
-      if(row[SWEEP+1])wrist[3]+=1000*row[SWEEP];
+    const hold=manual&&plan?.change?leftAt(plan.change,t,section):null;
+    const wrist=manual?(hold?.wrist.slice()||[-585,55,104,-25,0]):wristAt(player,t);
+    if(manual&&plan){
+      const y=row[SWEEP+1]?1000*row[SWEEP]:undefined;
+      [wrist[2],wrist[3]]=rightAt(plan,t,y);
     }
     const poses=[],goals=[];
     for(let i=0;i<10;i++){
@@ -246,14 +240,23 @@ export function movements(assembly){
         target=[tip[0],tip[1]-slope*dz,tip[2]+dz];
       }
       else if(active)target=playingTip(frame,s,left,p);
+      else if(manual&&plan){
+        if(left){
+          target=hold?.targets[d]?.slice()||restingTip(base,d,true);
+          free=hold?.mobile?.[d]??(hold?.targets[d]?0:1);
+        }else{
+          const [x,y,z]=fingerAt(plan.fingers[d],t,d);
+          target=[x-wrist[2],y+wrist[3],z];
+        }
+      }
       else{
-        const rest=relaxed(base,d,left);
+        const rest=restingTip(base,d,left);
         const open=(model[0]+model[1]+model[2])*1000;
         const [prev,next]=manual?[]:pair(tracks[i],t);
         target=flight(t,rest,prev,next,base,open,left,d);
         free=ease(min(prev?t-prev.off:Infinity,next?next.on-t:Infinity)/1900);
       }
-      goals.push({active,s,k,i,d,left,model,target,base,free});
+      goals.push({active,s,k,i,d,left,model,target,base,free,fixed:manual&&left&&!free});
     }
     clearNeighbours(goals);
     const palm=manual?null:rollHand(player,frame,close,goals);

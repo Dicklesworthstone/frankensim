@@ -37,6 +37,15 @@ and [extensor bands](https://teachmeanatomy.info/upper-limb/misc/extensor-mechan
 illustrate the paths across the moving joints. Their shapes are inferred.
 The pulleys do not add forces on top of the measured moment arms.
 
+Play by hand uses the same [anatomy card](../../anatomy/human/hand.json)
+and [loaded digit](../../../crates/fs-biomech/src/digit.rs) as the score.
+The [reach planner](../../../apps/instrument-lab/src/guitar-gesture.js)
+moves free fingertips and the wrist between contacts. A chord change
+releases the old stops before seating the new ones. Adjacent nails can
+play together. A thumb reaching for a distant bass must finish its last
+stroke first. Actual nail escape starts the follow-through, so the
+gesture and the sound share the sample clock.
+
 ## Instrument
 
 The [1964 Esteso geometry](../geometry/guitar-esteso-1964-zimmer2024/specimen.tsv)

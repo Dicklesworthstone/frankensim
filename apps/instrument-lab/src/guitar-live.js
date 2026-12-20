@@ -27,7 +27,9 @@ class Live extends AudioWorkletProcessor {
           // queue unbounded copies or hold up audio.
           if(this.heap.length){
             const probes=this.packet;
-            this.port.postMessage({frame:t+offset-PACKET,probes,section:this.session.guitar.section.slice()},[probes.buffer]);
+            const plan=this.session.changed?this.session.plan:null;
+            this.port.postMessage({frame:t+offset-PACKET,probes,plan,section:this.session.guitar.section.slice()},[probes.buffer]);
+            this.session.changed=false;
             this.packet=this.heap.pop();
           }
           this.used=0;

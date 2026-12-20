@@ -217,6 +217,7 @@ impl Finger {
         let sign = s.signum();
         let normal = [-c, s];
         let along = [-s.abs(), -sign * c];
+        let x = dot(normal, dz);
         let u = self.age / (0.0135 + 0.65 * self.pose[6]);
         let (advance, sweep) = if let Some(across) = passage {
             // The strum has one path through space, in the plane of
@@ -224,13 +225,19 @@ impl Finger {
             let depth = self.pose[6];
             (depth * c + across * s.abs(), across * c - depth * s.abs())
         } else {
+            // Plant on the near surface of a returning wire. Inserting
+            // a fresh pad at the rest line through a moving wire would
+            // create stored energy before the motor had done any work.
+            // Keep the intended destination if the wire is moving away.
+            if self.age == 0. {
+                self.start = x.min(0.);
+            }
             // The wrist starts to lift as the leading edge clears the pulp.
             (
-                self.pose[6] * ease(u),
+                self.start + (self.pose[6] - self.start) * ease(u),
                 leaf.overlap * 6. * (u - 0.62).max(0.),
             )
         };
-        let x = dot(normal, dz);
         let y = dot(along, dz) + sweep;
         if passage.is_some() && y < -self.model.radius() - 2. * leaf.overlap {
             self.surface = [advance, sweep, 0., 0., x, y, advance - 0.00045, self.age];
