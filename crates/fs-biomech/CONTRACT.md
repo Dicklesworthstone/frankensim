@@ -54,6 +54,17 @@ study assumes a central seal and inspiration at the corners. It neglects
 nasal flow, lung recruitment, fatigue, local strain fields and acoustic
 propagation in the tissues. Fixed scalar order. No clinical inference.
 
+`respiration::OpenBreath` joins these two clocks for a respiratory
+trainer, a spirometer with a mouth seal, or a flow resistance in a
+breathing mask. At each millisecond supply a pressure in Pa (positive
+expiratory head or negative inspiratory effort) and the outgoing volume
+rate in m³/s. The jaw and tongue set two openings in series with the
+fixed effective throat area. The model returns mean inspired volume
+rate in m³/s. It refuses conflicting flows and insufficient lung reserve.
+G1 checks total volume and the settled trainer pressure drop from the
+three individual restrictions and the parallel lung resistance. No claim
+of a measured airway or tissue response for a particular individual.
+
 ## Pulp
 
 Soft tissue pressed against a rigid surface: a fingertip on a key, a string
