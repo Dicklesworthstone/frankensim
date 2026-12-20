@@ -1,0 +1,250 @@
+//! Respiratory pump and soft contact at a mouthpiece, e.g. a spirometer.
+//! SI. The caller supplies pressure effort and returns the *actual* flow
+//! leaving the mouth. There is no prescribed air use or sound envelope.
+
+/// Volumes above residual. Resistances in Pa s/m³, compliance in m³/Pa.
+#[derive(Clone, Copy)]
+pub struct Chest {
+    pub capacity: f64,
+    pub initial: f64,
+    pub resting: f64,
+    pub compliance: f64,
+    pub left_fraction: f64,
+    pub resistance: [f64; 2],
+    pub diaphragm_fraction: f64,
+    pub diaphragm_area: f64,
+}
+
+pub struct Thorax {
+    card: Chest,
+    resistance: f64,
+    pub left: f64,
+    pub right: f64,
+    pub recoil: f64,
+    pub muscle: f64,
+    pub net: f64,
+}
+
+impl Thorax {
+    pub fn new(card: Chest) -> Option<Self> {
+        let [rl, rr] = card.resistance;
+        if !(0.002..=0.01).contains(&card.capacity)
+            || !(0.0004..card.capacity).contains(&card.resting)
+            || !(0.0..=card.capacity).contains(&card.initial)
+            || !(2e-7..=5e-6).contains(&card.compliance)
+            || !(0.25..=0.75).contains(&card.left_fraction)
+            || !(20_000.0..=2e6).contains(&rl)
+            || !(20_000.0..=2e6).contains(&rr)
+            || !(0.0..=1.).contains(&card.diaphragm_fraction)
+            || !(0.01..=0.08).contains(&card.diaphragm_area)
+        {
+            return None;
+        }
+        Some(Self {
+            card,
+            resistance: rl * rr / (rl + rr),
+            left: card.left_fraction * card.initial,
+            right: (1. - card.left_fraction) * card.initial,
+            recoil: (card.initial - card.resting) / card.compliance,
+            muscle: 0.,
+            net: 0.,
+        })
+    }
+
+    pub fn descent(&self) -> f64 {
+        self.card.diaphragm_fraction * (self.left + self.right - self.card.resting)
+            / self.card.diaphragm_area
+    }
+
+    /// Approaching residual volume limits available expiratory pressure.
+    pub fn limit(&self) -> f64 {
+        let support = ((self.left + self.right) / 0.001).clamp(0., 1.);
+        (self.recoil + 8000. * support - self.resistance * self.net).max(0.)
+    }
+
+    /// Positive root of s = R Q + rho/2 (Q/CdA)^2 for an inspiratory effort
+    /// in Pa. The two corners of the mouth have total area in m².
+    pub fn inspiration(&self, effort: f64, area: f64) -> f64 {
+        if effort <= 0. || area <= 0. {
+            return 0.;
+        }
+        let available = ((self.card.capacity - self.left - self.right) / 0.00055).clamp(0., 1.);
+        let s = effort.min(available * 5000.);
+        let r = self.resistance;
+        2. * s / (r + (r * r + 2. * 1.204 * s / (0.65 * area).powi(2)).sqrt())
+    }
+
+    /// Two compliant compartments with a common pleural pressure, which
+    /// cancels in the flow split. Outflow and inspired flow are in m³/s.
+    pub fn advance(&mut self, dt: f64, out: f64, incoming: f64, head: f64, area: f64) {
+        let a = self.card;
+        let [rl, rr] = a.resistance;
+        let q = out - incoming;
+        let l = (self.left / a.left_fraction - a.resting) / a.compliance;
+        let r = (self.right / (1. - a.left_fraction) - a.resting) / a.compliance;
+        let ql = (l - r + rr * q) / (rl + rr);
+        self.left -= dt * ql;
+        self.right -= dt * (q - ql);
+        self.recoil = (l * rr + r * rl) / (rl + rr);
+        self.net += dt / 0.010 * (q - self.net);
+        let suction = 0.5 * 1.204 * (incoming / (0.65 * area.max(1e-6))).powi(2);
+        self.muscle = head - suction + self.resistance * self.net - self.recoil;
+    }
+}
+
+/// Normal motion against a hard surface. Initial modulus from the
+/// lower-lip aspiration study PMID 25186433. The upper lip is a proxy.
+#[derive(Default)]
+pub struct Lip {
+    pub inward: f64,
+    speed: f64,
+    pub compression: f64,
+    pub force: f64,
+}
+
+impl Lip {
+    pub fn step(&mut self, dt: f64, muscle: f64, surface: f64, mass: f64) {
+        const K: f64 = 33_700. * (0.018 * 0.005) / 0.006;
+        self.compression = (self.inward - surface).max(0.);
+        self.force = K * self.compression;
+        self.speed += dt * (muscle - self.force - 2.9 * self.speed) / mass;
+        self.inward += dt * self.speed;
+    }
+}
+
+#[derive(Default)]
+pub struct Joint {
+    pub x: f64,
+    pub v: f64,
+}
+
+impl Joint {
+    fn move_to(&mut self, dt: f64, goal: f64, mass: f64, spring: f64, force: f64) {
+        let drag = 2. * (mass * spring).sqrt();
+        self.v += dt * (spring * (goal - self.x) - drag * self.v + force) / mass;
+        self.x += dt * self.v;
+    }
+}
+
+/// The anterior tongue blade moves against the upper alveolar ridge.
+/// The jaw opens about its hinge. Both lips bear on a rigid rim while
+/// the corners can open for inspiration.
+#[derive(Default)]
+pub struct OralSeal {
+    lever: f64,
+    gap: f64,
+    width: f64,
+    corner: f64,
+    preload: f64,
+    pub jaw: Joint,
+    pub tongue: Joint,
+    pub upper: Lip,
+    pub lower: Lip,
+    pub contact: f64,
+    pub airway: f64,
+    pub corners: f64,
+}
+
+impl OralSeal {
+    pub fn new(lever: f64, gap: f64, width: f64, corner: f64) -> Option<Self> {
+        if !(0.07..=0.125).contains(&lever)
+            || !(0.001..=0.012).contains(&gap)
+            || !(0.008..=0.035).contains(&width)
+            || !(0.004..=0.017).contains(&corner)
+        {
+            return None;
+        }
+        Some(Self {
+            lever,
+            gap,
+            width,
+            corner,
+            ..Self::default()
+        })
+    }
+
+    /// Positive effort exhales. Closure runs from zero to one.
+    pub fn step(&mut self, dt: f64, effort: f64, closure: f64) {
+        let blowing = effort.max(0.);
+        let inhaling = (-effort).max(0.);
+        let open = (inhaling / 800.).min(1.);
+        self.jaw.move_to(dt, 0.105 * open, 0.00048, 4.8, 0.);
+        let drop = self.lever * self.jaw.x.sin();
+        let part = (inhaling / 600.).min(1.);
+        self.corners = 2. * self.corner * drop * part * part * (3. - 2. * part);
+        self.preload += dt * (0.47 + 0.00016 * blowing - self.preload) / 0.018;
+        let force = self.preload - 0.000063 * blowing;
+        self.upper
+            .step(dt, force - 65. * self.upper.inward, 0., 0.002);
+        let root = 0.17 * drop;
+        self.lower
+            .step(dt, force + 65. * (root - self.lower.inward), root, 0.0025);
+        let clearance = self.gap + 0.28 * drop;
+        self.contact = 850. * (self.tongue.x - clearance).max(0.);
+        let goal = self.gap * closure + 0.00055 * ((closure - 0.985) / 0.015).max(0.);
+        self.tongue.move_to(
+            dt,
+            goal,
+            0.0015,
+            540.,
+            -self.contact - 0.000035 * blowing * closure,
+        );
+        self.airway = self.width * (clearance - self.tongue.x).max(0.);
+    }
+
+    pub fn seal(&self) -> f64 {
+        (self.upper.force.min(self.lower.force) / 0.12).clamp(0., 1.)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g1_two_compartments_relax_at_constant_total_volume() {
+        let card = Chest {
+            capacity: 0.005,
+            initial: 0.003,
+            resting: 0.0014,
+            compliance: 1e-6,
+            left_fraction: 0.45,
+            resistance: [300_000., 250_000.],
+            diaphragm_fraction: 0.6,
+            diaphragm_area: 0.03,
+        };
+        assert!(
+            Thorax::new(Chest {
+                initial: 0.009,
+                ..card
+            })
+            .is_none()
+        );
+        let mut chest = Thorax::new(card).unwrap();
+        chest.left += 0.0002;
+        chest.right -= 0.0002;
+        let tau = card.compliance * 0.45 * 0.55 * 550_000.;
+        for _ in 0..9600 {
+            chest.advance(1. / 48000., 0., 0., 0., 0.);
+        }
+        let expected = 0.45 * 0.003 + 0.0002 * (-0.2 / tau).exp();
+        assert!((chest.left - expected).abs() < 6e-9);
+        assert!((chest.left + chest.right - 0.003).abs() < 1e-15);
+        assert!((chest.descent() - 0.032).abs() < 1e-12);
+        assert_eq!(chest.inspiration(500., 0.), 0.);
+    }
+
+    #[test]
+    fn g0_tongue_opposes_air_and_contact_releases() {
+        let mut mouth = OralSeal::new(0.095, 0.0055, 0.020, 0.012).unwrap();
+        for _ in 0..400 {
+            mouth.step(0.00025, 600., 1.);
+        }
+        assert!(mouth.contact > 0. && mouth.airway == 0. && mouth.seal() == 1.);
+        for _ in 0..400 {
+            mouth.step(0.00025, -900., 0.);
+        }
+        assert!(mouth.contact == 0. && mouth.airway > 1.1e-4 && mouth.corners > 2e-4);
+        assert!(mouth.upper.force > 0. && mouth.lower.force > 0.);
+    }
+}

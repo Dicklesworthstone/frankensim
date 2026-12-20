@@ -34,3 +34,22 @@ The inertia and Jacobian are local linearizations. Pad area and passive
 restraints are estimates for short interactions. No claim of a complete
 limb, subject-specific material validation, large-rotation accuracy or a
 registered native Component v1 owner.
+
+## Airway and oral contact
+
+`airway::Thorax` splits the measured or computed flow at a mouthpiece
+between two compliant, resistive compartments. Volumes are above residual.
+The parallel branches share pleural pressure. Descent is a volume estimate
+from diaphragm area and fraction. The caller limits the effort, resolves
+the mouthpiece and returns flow. G1 compares redistribution against the
+closed-form exponential and checks conservation. The study card in
+`data/anatomy/human/airway.json` names the estimates and their sources.
+
+`Lip` closes against a moving surface. `OralSeal` couples two such masses
+to the jaw and a tongue blade. G0 checks no tensile contact, occlusion
+and release. Use seconds, metres, m³/s and Pa, finite signed effort from
+−3000 to 2500 Pa and intended closure in [0, 1]. The caller steps oral
+contact at 4 kHz and the flow split at 48 kHz and owns cancellation. The
+study assumes a central seal and inspiration at the corners. It neglects
+nasal flow, lung recruitment, fatigue, local strain fields and acoustic
+propagation in the tissues. Fixed scalar order. No clinical inference.

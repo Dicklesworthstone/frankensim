@@ -1,0 +1,22 @@
+{
+  "description": "Adult two-compartment respiratory system and oral contact. Volumes are above residual. No measurement of the performer.",
+  "sources": {
+    "lip": "Initial lower lip modulus 33.7 kPa, 16-subject aspiration study, https://pubmed.ncbi.nlm.nih.gov/25186433/ . Upper lip uses the same proxy.",
+    "respiration": "Playing volumes and deliberate pressure changes are motivated by https://www.sciencedirect.com/science/article/pii/S0034568700001110 . These are assumed values for one simulated adult.",
+    "landmarks": "Oral anatomy https://www.ncbi.nlm.nih.gov/books/NBK545271/ and thorax https://www.ncbi.nlm.nih.gov/books/NBK470197/ . Geometry, joint inertia, lever arms, soft tissue thicknesses and activation times are estimates."
+  },
+  "vital_capacity_m3": 0.005,
+  "initial_m3": 0.004,
+  "resting_m3": 0.0014,
+  "residual_m3": 0.0012,
+  "compliance_m3_per_cmH2O": 0.0001,
+  "left_fraction": 0.45,
+  "left_resistance_Pa_s_m3": 300000,
+  "right_resistance_Pa_s_m3": 250000,
+  "diaphragm_fraction": 0.6,
+  "diaphragm_area_m2": 0.03,
+  "mandible_lever_m": 0.095,
+  "tongue_rest_gap_m": 0.0055,
+  "tongue_width_m": 0.020,
+  "corner_width_m": 0.012
+}
