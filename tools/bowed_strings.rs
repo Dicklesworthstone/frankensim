@@ -8,7 +8,9 @@ double-rate = []
 //! Offline force probes for the travelling-wave bow junction. No audio input.
 //! Cargo script, std only. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
+mod guide_span;
 mod moving_span;
+use guide_span::GuideSpan;
 use moving_span::{Contact, MovingSpan, SharedFollower};
 use std::{
     env,
@@ -683,6 +685,7 @@ struct Wire {
     twist: Option<Twist>,
     rosin: [Rosin; 2],
     inner: Span,
+    guide: Option<(GuideSpan, f64)>,
 }
 
 impl Wire {
@@ -751,7 +754,39 @@ impl Wire {
             twist,
             rosin: [Rosin::new(), Rosin::new()],
             inner: Span::new(separation * RATE / speed),
+            guide: None,
         }
+    }
+
+    // Replace the short flexible path and its two adjoining boundary
+    // layers in the draw plane only. Retain the actual tap positions for
+    // twist, thermal contact and the separate normal-plane solve.
+    fn bend(&mut self, row: [f64; 10], width: f64, modes: usize) {
+        let [length, tension, density, ei, eta, eta_b, bow, ..] = row;
+        if ei == 0. {
+            return;
+        }
+        let speed = (tension / density).sqrt();
+        let separation = width / 3.0_f64.sqrt();
+        // End moment errors decay on sqrt(EI/T). Keep at least half
+        // the clear guide to either support for wave propagation.
+        let room = bow.min(length - bow) - separation / 2.;
+        let layer = (4. * (ei / tension).sqrt()).min(room / 2.);
+        let span = separation + 2. * layer;
+        let flight = span * RATE / speed;
+        self.short = (bow - span / 2.) * RATE / speed;
+        let path = |t| Path::new(t, speed, ei / tension, eta, eta_b, t / (2. * self.full));
+        self.to_bridge = path(self.short);
+        self.from_bridge = self.to_bridge.clone();
+        self.stop = path(2. * (self.full - self.short - flight));
+        let guide = GuideSpan::new(
+            [span, separation],
+            [tension, density, ei],
+            [eta, eta_b],
+            RATE,
+            modes,
+        );
+        self.guide = Some((guide, flight));
     }
 
     fn attach(&mut self, row: [f64; 10], length: f64, distance: f64, mass: f64) {
@@ -780,14 +815,38 @@ impl Wire {
         });
     }
 
-    fn send(&mut self, wave: f64) {
+    // Split the distal round trip into two one-way paths. A point
+    // attachment divides the guide, so split only the span beyond it.
+    // Called once on the resting line before any filter is evaluated.
+    fn split_return(&mut self) -> Path {
+        let (path, time) = match &mut self.weight {
+            Some(w) => (&mut w.far, &mut w.far_time),
+            None => (&mut self.tail, &mut self.tail_time),
+        };
+        assert!(path.fixed.get().is_none() && *time >= 4.);
+        *time *= 0.5;
+        path.nominal = *time;
+        path.attenuation = path.attenuation.sqrt();
+        path.clone()
+    }
+
+    fn send(&mut self, wave: f64, terminal: Option<(&mut Path, f64)>) {
         if let Some(w) = &mut self.weight {
             let a = w.outward.read(self.tail_time);
-            let b = -w.far.read(w.far_time);
+            let arrival = w.far.read(w.far_time);
+            let b = if terminal.is_some() { arrival } else { -arrival };
             let (near, far) = w.scatter(self.z, a, b);
             self.tail.push(near);
-            w.far.push(far);
+            if let Some((outward, reflection)) = terminal {
+                outward.push(far);
+                w.far.push(reflection);
+            } else {
+                w.far.push(far);
+            }
             w.outward.push(wave);
+        } else if let Some((outward, reflection)) = terminal {
+            outward.push(wave);
+            self.tail.push(reflection);
         } else {
             self.tail.push(wave);
         }
@@ -809,12 +868,13 @@ impl Wire {
     }
 
     fn outside(&self, ratio: f64, reflection: f64) -> [f64; 2] {
+        let flight = self.guide.as_ref().map_or(self.inner.delay, |(_, t)| *t);
         [
             self.from_bridge.read(self.short),
             -reflection
                 * self
                     .stop
-                    .read(2. * (self.full * ratio - self.short - self.inner.delay)),
+                    .read(2. * (self.full * ratio - self.short - flight)),
         ]
     }
 
@@ -854,14 +914,27 @@ impl Wire {
         Ok(self.finish(port, force, slip, loads))
     }
 
-    fn tangent(&self, [ratio, reflection, speed, _]: [f64; 4], response: [[f64; 2]; 2]) -> Tangent {
+    fn tangent(
+        &mut self,
+        [ratio, reflection, speed, _]: [f64; 4],
+        response: [[f64; 2]; 2],
+    ) -> Tangent {
         assert!((0.0..=1.).contains(&reflection));
         let waves = self.outside(ratio, reflection);
-        let inner = self.inner.incoming(waves);
         let mobility = response[0][1];
-        let mut free = std::array::from_fn(|i| speed - response[i][0] - waves[i] - inner[i]);
-        let mut diagonal = [0.5 / self.z + mobility; 2];
-        let mut cross = self.inner.direct() * 0.5 / self.z;
+        let (mut free, mut diagonal, mut cross) = if let Some((guide, _)) = &mut self.guide {
+            let (v, y, link) = guide.predict(waves);
+            let slip = std::array::from_fn(|i| speed - response[i][0] - v[i]);
+            (slip, [y + mobility; 2], link)
+        } else {
+            let inner = self.inner.incoming(waves);
+            let slip = std::array::from_fn(|i| speed - response[i][0] - waves[i] - inner[i]);
+            (
+                slip,
+                [0.5 / self.z + mobility; 2],
+                self.inner.direct() * 0.5 / self.z,
+            )
+        };
         let mut twist = [0.; 2];
         if let Some(t) = &self.twist {
             twist = t.incident(
@@ -959,7 +1032,11 @@ impl Wire {
     }
 
     fn scatter(&mut self, waves: [f64; 2], force: [f64; 2]) {
-        let [near, far] = self.inner.scatter(waves, force.map(|f| f / (2. * self.z)));
+        let [near, far] = if let Some((guide, _)) = &mut self.guide {
+            guide.accept(waves, force)
+        } else {
+            self.inner.scatter(waves, force.map(|f| f / (2. * self.z)))
+        };
         self.to_bridge.push(near);
         self.stop.push(far);
     }
@@ -1227,8 +1304,8 @@ fn dot(a: Ports, b: Ports) -> f64 {
     (0..PORTS).map(|i| a[i] * b[i]).sum()
 }
 
-// Unit-mass shell + air coordinates. The same signed notch shapes map
-// forces into this coordinate and its velocity back to all four strings.
+// Unit-mass coordinates. The same signed port shapes map forces into
+// this coordinate and its velocity back to all connected guides.
 #[derive(Clone)]
 struct Mode {
     shape: Ports,
@@ -1277,8 +1354,8 @@ struct Body {
 
 impl Body {
     fn new(modes: Vec<Mode>, impedance: Ports) -> Self {
-        // F = Z (incoming - v), v = history + B F. Both spans end
-        // at the same notch. Factor Z^-1 + B once, positive definite
+        // F = Z (incoming - v), v = history + B F. Z is the sum at
+        // this port. Factor Z^-1 + B once, positive definite
         // even when the retained modes span fewer than eight ports.
         let mut lower = [[0.; PORTS]; PORTS];
         for i in 0..PORTS {
@@ -1335,6 +1412,40 @@ type Gesture = (f64, [[f64; 4]; 4]);
 
 // The player feels the slip of the hair. A single short release at the
 // same point of each wave round trip has a circular mean near unity.
+// Distal end of a bank of guides. Each port terminates ONE span, so
+// F = Z (2a-v), unlike the bridge where F = 2Z (a_left+a_right-v).
+// The returning velocity wave is b = v-a. Hence F v = Z (a²-b²).
+#[derive(Clone)]
+struct Terminal {
+    response: Body,
+    outward: Vec<Path>,
+    work: f64,
+}
+
+impl Terminal {
+    fn new(strings: &mut [Wire; PORTS], modes: Vec<Mode>) -> Self {
+        let response = Body::new(modes, strings.each_ref().map(|w| w.z));
+        let outward = strings.iter_mut().map(Wire::split_return).collect();
+        Self { response, outward, work: 0. }
+    }
+
+    fn reflect(&mut self) -> (Ports, Ports, Ports) {
+        let a: Ports = std::array::from_fn(|i| {
+            let p = &self.outward[i];
+            p.read(p.nominal)
+        });
+        let (f, v) = self.response.step(a.map(|x| 2. * x));
+        self.work += dot(f, v) / RATE;
+        (std::array::from_fn(|i| v[i] - a[i]), f, v)
+    }
+}
+
+#[derive(Clone)]
+struct Supports {
+    bridge: Body,
+    terminal: Option<Terminal>,
+}
+
 // Two equally strong, opposite releases cancel. No mic or pitch input.
 #[derive(Default)]
 struct Grip {
@@ -1413,7 +1524,13 @@ fn main() -> io::Result<()> {
     let modes = (0..n)
         .map(|_| Mode::new(read(), read(), std::array::from_fn(|_| read())))
         .collect();
-    let mut body = Body::new(modes, strings.each_ref().map(|s| 2. * s.z));
+    let bridge = Body::new(modes, strings.each_ref().map(|s| 2. * s.z));
+    if args.next_if(|s| s == "--bend-guide").is_some() {
+        let count = args.next().unwrap().parse().expect("number of guide modes");
+        for i in 0..4 {
+            strings[i].bend(rows[i], ribbon[0], count);
+        }
+    }
     for i in 0..4 {
         let fluid = std::sync::Arc::new(std::array::from_fn(|_| {
             let (r, x) = (extra.next().unwrap(), extra.next().unwrap());
@@ -1423,6 +1540,26 @@ fn main() -> io::Result<()> {
         strings[i].immerse(fluid.clone());
         strings[i + 4].immerse(fluid);
     }
+    // Same row layout as the bridge. An empty bank is the clamped
+    // comparison on exactly the same two one-way propagation paths.
+    let terminal = if args.next_if(|arg| arg == "--termination").is_some() {
+        const SIZE: usize = 8 * (PORTS + 2);
+        let mut rows = Vec::new();
+        File::open(args.next().expect("mode file"))?
+            .take((SIZE * 256 + 1) as u64)
+            .read_to_end(&mut rows)?;
+        if !rows.len().is_multiple_of(SIZE) {
+            return Err(io::Error::other("invalid terminal mode bank"));
+        }
+        let modes = rows.chunks_exact(SIZE).map(|row| {
+            let value = |i: usize| f64::from_le_bytes(row[8*i..8*i+8].try_into().unwrap());
+            Mode::new(value(0), value(1), std::array::from_fn(|i| value(i+2)))
+        }).collect();
+        Some(Terminal::new(&mut strings, modes))
+    } else {
+        None
+    };
+    let mut body = Supports { bridge, terminal };
     // Optional blocks: four effusivities, then six mechanical parameters
     // with an optional transverse strip count (absent means one).
     // Old controls (no mechanical block) retain both original laws for A/B.
@@ -1547,7 +1684,12 @@ fn main() -> io::Result<()> {
     }
     // For each prewarped midpoint mode the excess of input work over
     // dissipation is nonnegative stored energy (scaled by its time warp).
-    let loss = body.dissipated();
+    if let Some(t) = body.terminal {
+        let loss = t.response.dissipated();
+        assert!(loss <= t.work + 1e-9 * t.work.abs().max(1.));
+        eprintln!("terminal work {:.9} J, loss {loss:.9} J", t.work);
+    }
+    let loss = body.bridge.dissipated();
     assert!(loss <= work + 1e-9 * work.abs().max(1.));
     eprintln!("shell work {work:.9} J, solid + diagonal radiation loss {loss:.9} J");
     out.flush()
@@ -1559,7 +1701,7 @@ fn main() -> io::Result<()> {
 fn rehearse(
     controls: &[Gesture],
     mut strings: Vec<Wire>,
-    mut body: Body,
+    mut body: Supports,
     mut shared: Option<SharedBow>,
     out: &mut impl Write,
 ) -> io::Result<()> {
@@ -1634,7 +1776,7 @@ fn play(
     controls: &[Gesture],
     factor: f64,
     strings: &mut [Wire],
-    body: &mut Body,
+    body: &mut Supports,
     mut shared: Option<&mut SharedBow>,
     mut out: Option<&mut BufWriter<File>>,
     mut contacts: Option<&mut ContactHistory>,
@@ -1675,9 +1817,10 @@ fn play(
             let tail: Ports = std::array::from_fn(|i| {
                 let s = &strings[i];
                 let wave = s.tail.read(s.tail_time);
-                if s.weight.is_some() { wave } else { -wave }
+                if s.weight.is_some() || body.terminal.is_some() { wave } else { -wave }
             });
-            let (loads, bridge) = body.step(std::array::from_fn(|i| incoming[i] + tail[i]));
+            let reflection = body.terminal.as_mut().map(Terminal::reflect);
+            let (loads, bridge) = body.bridge.step(std::array::from_fn(|i| incoming[i] + tail[i]));
             work += dot(loads, bridge) / RATE;
             let mut largest = 0.;
             let mut tag = 0;
@@ -1780,7 +1923,10 @@ fn play(
                 row[3 + i] = -loads[i];
                 row[3 + PORTS + i] = bridge[i];
                 s.from_bridge.push(bridge[i] - incoming[i]);
-                s.send(bridge[i] - tail[i]);
+                let terminal = body.terminal.as_mut().map(|t| {
+                    (&mut t.outward[i], reflection.as_ref().unwrap().0[i])
+                });
+                s.send(bridge[i] - tail[i], terminal);
             }
             if let Some(edges) = contacts.as_mut().and_then(|c| c.edges.as_mut()) {
                 edges.write_all(&[tag])?;
