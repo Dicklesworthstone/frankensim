@@ -14,8 +14,11 @@ use std::path::Path;
 use fs_blake3::ContentHash;
 use fs_ledger::Ledger;
 
+use crate::assembly_run::budget::EvaluatedQoiBudget;
+use crate::assembly_run::{AssemblyExplanation, explain_assembly_run};
 use crate::json_read::JsonValue;
 use crate::report::{LoadedExport, load_export_from, open_export_ledger, refuse};
+use crate::solve::SolveRunId;
 use crate::{CommandOutput, OutputMode, RESULT_SCHEMA, escape_text, exit, push_json_string};
 
 const COMMAND: &str = "compare";
@@ -1476,6 +1479,59 @@ pub fn compare_path(
         Ok(v) => v,
         Err(output) => return output,
     };
+
+    // Native `(assembly ...)` runs retain their own 6-stage lineage rather than
+    // legacy 7-stage `fsim-project` solve receipts. Detect them first so users
+    // can compare any two completed assembly runs through the exact same
+    // canonical `compare` schema without replaying physics.
+    let left_asm = SolveRunId::parse_hex(left_run)
+        .and_then(|id| explain_assembly_run(&ledger, id).ok());
+    let right_asm = SolveRunId::parse_hex(right_run)
+        .and_then(|id| explain_assembly_run(&ledger, id).ok());
+    match (left_asm, right_asm) {
+        (Some(l), Some(r)) => {
+            let comparison = match build_from_assembly_explanations(&l, &r) {
+                Ok(v) => v,
+                Err(BuildError::Shape(why)) => return shape_refusal(mode, &subject, why),
+                Err(BuildError::Incomparable(why)) => {
+                    return refuse(
+                        mode,
+                        COMMAND,
+                        exit::REFUSED,
+                        "cli-compare-project-mismatch",
+                        &subject,
+                        format!(
+                            "the assembly runs share no common probe QoI to diff: {why}; left={} right={}",
+                            l.run, r.run
+                        ),
+                        "compare two assembly runs sharing at least one named probe",
+                    );
+                }
+            };
+            let stdout = match mode {
+                OutputMode::Json => render_json(&comparison, &subject),
+                OutputMode::Text => render_text(&comparison, &subject),
+            };
+            return CommandOutput {
+                exit_code: exit::SUCCESS,
+                stdout,
+                stderr: String::new(),
+            };
+        }
+        (Some(_), None) | (None, Some(_)) => {
+            return refuse(
+                mode,
+                COMMAND,
+                exit::REFUSED,
+                "cli-compare-project-mismatch",
+                &subject,
+                "cannot compare an `(assembly ...)` run against a non-assembly run",
+                "compare two completed assembly runs or two completed cooling-project runs",
+            );
+        }
+        (None, None) => {}
+    }
+
     let left = match load_export_from(COMMAND, left_run, &ledger, dir.clone(), mode) {
         Ok(v) => v,
         Err(output) => return output,
@@ -1514,6 +1570,296 @@ pub fn compare_path(
         stdout,
         stderr: String::new(),
     }
+}
+
+const ASSEMBLY_STAGE_ORDER: [&str; 6] = ["admit", "lower", "plan", "run", "probe", "report"];
+
+fn extract_assembly_probe_qois(
+    exp: &AssemblyExplanation,
+    side: &str,
+) -> Result<BTreeMap<String, QoiValue>, String> {
+    let raw = exp
+        .probe_series_json
+        .as_deref()
+        .ok_or_else(|| format!("{side} assembly run `{}` has no retained probe series", exp.run))?;
+    let doc = JsonValue::parse(raw)
+        .map_err(|e| format!("{side} assembly probe series JSON invalid: {e}"))?;
+    let probes = required_array(&doc, "probes", &format!("{side} assembly probe series"))?;
+    let mut out = BTreeMap::new();
+    let probe_receipt_id = exp
+        .stages
+        .iter()
+        .find(|(name, _, _)| name == "probe")
+        .map_or_else(|| exp.run.clone(), |(_, _, h)| h.clone());
+
+    for row in probes {
+        let name = required_str(row, "name", &format!("{side} assembly probe"))?;
+        let unit = required_str(row, "unit", &format!("{side} assembly probe"))?;
+        let count = row
+            .get("count")
+            .and_then(JsonValue::as_f64)
+            .map_or(1usize, |v| v.max(0.0) as usize);
+        let final_raw = required_number(row, "final", &format!("{side} assembly probe `{name}`"))?;
+        let final_val = final_raw
+            .parse::<f64>()
+            .map_err(|e| format!("{side} probe `{name}` final value: {e}"))?;
+        let final_key = format!("{name}.final");
+        if out
+            .insert(
+                final_key.clone(),
+                QoiValue {
+                    unit: unit.clone(),
+                    nominal: final_raw,
+                    value: final_val,
+                    color: "estimated".to_string(),
+                    identity: probe_receipt_id.clone(),
+                },
+            )
+            .is_some()
+        {
+            return Err(format!("{side} assembly probe series contains duplicate `{final_key}`"));
+        }
+        if count > 1 {
+            let peak_raw =
+                required_number(row, "peak", &format!("{side} assembly probe `{name}`"))?;
+            let peak_val = peak_raw
+                .parse::<f64>()
+                .map_err(|e| format!("{side} probe `{name}` peak value: {e}"))?;
+            let peak_key = format!("{name}.peak");
+            if out
+                .insert(
+                    peak_key.clone(),
+                    QoiValue {
+                        unit,
+                        nominal: peak_raw,
+                        value: peak_val,
+                        color: "estimated".to_string(),
+                        identity: probe_receipt_id.clone(),
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!(
+                    "{side} assembly probe series contains duplicate `{peak_key}`"
+                ));
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn extract_assembly_budget(
+    exp: &AssemblyExplanation,
+    side: &str,
+) -> Result<(BTreeMap<String, RequirementValue>, BTreeMap<String, TermValue>), String> {
+    let mut reqs = BTreeMap::new();
+    let mut terms = BTreeMap::new();
+    let Some(raw) = exp.qoi_budget_json.as_deref() else {
+        return Ok((reqs, terms));
+    };
+    let qb = EvaluatedQoiBudget::from_json(raw)
+        .map_err(|e| format!("{side} assembly qoi budget JSON invalid: {e}"))?;
+    for r in qb.requirements {
+        let val = RequirementValue {
+            outcome: r.outcome,
+            nominal_margin: format!("{:.17e}", r.nominal_margin),
+            effective_limit: format!("{:.17e}", r.effective_limit),
+        };
+        if reqs.insert(r.id.clone(), val).is_some() {
+            return Err(format!("{side} assembly budget contains duplicate requirement `{}`", r.id));
+        }
+    }
+    for t in qb.terms {
+        let key = format!("{}:{}", t.qoi, t.kind);
+        let hw = if t.state == "no-data" {
+            None
+        } else {
+            t.value.filter(|v| v.is_finite()).map(|v| format!("{v:.17e}"))
+        };
+        if terms
+            .insert(
+                key.clone(),
+                TermValue {
+                    state: t.state,
+                    half_width: hw,
+                },
+            )
+            .is_some()
+        {
+            return Err(format!("{side} assembly budget contains duplicate term `{key}`"));
+        }
+    }
+    Ok((reqs, terms))
+}
+
+fn build_from_assembly_explanations(
+    left: &AssemblyExplanation,
+    right: &AssemblyExplanation,
+) -> Result<Comparison, BuildError> {
+    if left.stages_completed < 5 || right.stages_completed < 5 {
+        return Err(BuildError::Shape(format!(
+            "assembly runs must complete at least through `probe` (left={}, right={})",
+            left.stages_completed, right.stages_completed
+        )));
+    }
+    let left_qois = extract_assembly_probe_qois(left, "left").map_err(BuildError::Shape)?;
+    let right_qois = extract_assembly_probe_qois(right, "right").map_err(BuildError::Shape)?;
+    let common_count = left_qois
+        .keys()
+        .filter(|k| right_qois.contains_key(*k))
+        .count();
+    if common_count == 0 {
+        return Err(BuildError::Incomparable(
+            "left and right assemblies share zero common probe QoIs".to_string(),
+        ));
+    }
+
+    let mut qoi = Vec::new();
+    for name in union_keys(&left_qois, &right_qois) {
+        let mut row = QoiDiff {
+            left: left_qois.get(&name).map(|v| QoiValue {
+                unit: v.unit.clone(),
+                nominal: v.nominal.clone(),
+                value: v.value,
+                color: v.color.clone(),
+                identity: v.identity.clone(),
+            }),
+            right: right_qois.get(&name).map(|v| QoiValue {
+                unit: v.unit.clone(),
+                nominal: v.nominal.clone(),
+                value: v.value,
+                color: v.color.clone(),
+                identity: v.identity.clone(),
+            }),
+            name,
+            delta: None,
+            rel_delta: None,
+            delta_unit: None,
+            reason: None,
+        };
+        set_delta(&mut row);
+        qoi.push(row);
+    }
+
+    let (left_reqs, left_terms) =
+        extract_assembly_budget(left, "left").map_err(BuildError::Shape)?;
+    let (right_reqs, right_terms) =
+        extract_assembly_budget(right, "right").map_err(BuildError::Shape)?;
+
+    let mut requirements = Vec::new();
+    for id in union_keys(&left_reqs, &right_reqs) {
+        requirements.push(RequirementDiff {
+            left: left_reqs.get(&id).map(|v| RequirementValue {
+                outcome: v.outcome.clone(),
+                nominal_margin: v.nominal_margin.clone(),
+                effective_limit: v.effective_limit.clone(),
+            }),
+            right: right_reqs.get(&id).map(|v| RequirementValue {
+                outcome: v.outcome.clone(),
+                nominal_margin: v.nominal_margin.clone(),
+                effective_limit: v.effective_limit.clone(),
+            }),
+            id,
+        });
+    }
+
+    let mut terms = Vec::new();
+    for kind in union_keys(&left_terms, &right_terms) {
+        terms.push(TermDiff {
+            left: left_terms.get(&kind).map(|v| TermValue {
+                state: v.state.clone(),
+                half_width: v.half_width.clone(),
+            }),
+            right: right_terms.get(&kind).map(|v| TermValue {
+                state: v.state.clone(),
+                half_width: v.half_width.clone(),
+            }),
+            kind,
+        });
+    }
+
+    let mut stages = Vec::new();
+    for &stage in &ASSEMBLY_STAGE_ORDER {
+        let l_hash = left
+            .stages
+            .iter()
+            .find(|(n, _, _)| n == stage)
+            .map_or_else(String::new, |(_, _, h)| h.clone());
+        let r_hash = right
+            .stages
+            .iter()
+            .find(|(n, _, _)| n == stage)
+            .map_or_else(String::new, |(_, _, h)| h.clone());
+        if l_hash.is_empty() && r_hash.is_empty() {
+            continue;
+        }
+        let differing_keys = if l_hash == r_hash {
+            Vec::new()
+        } else {
+            vec!["receipt".to_string()]
+        };
+        stages.push(StageDiff {
+            stage,
+            left: l_hash,
+            right: r_hash,
+            differing_keys,
+        });
+    }
+
+    let project_hash_left = left
+        .lowering_receipt_hash
+        .clone()
+        .or_else(|| left.plan_hash.clone())
+        .unwrap_or_else(|| left.run.clone());
+    let project_hash_right = right
+        .lowering_receipt_hash
+        .clone()
+        .or_else(|| right.plan_hash.clone())
+        .unwrap_or_else(|| right.run.clone());
+    let same_project = project_hash_left == project_hash_right;
+    let verification = "retained-assembly-receipts";
+    let evidence_regime = EvidenceRegimeDiff {
+        left: evidence_regime_side(&qoi, &terms, true, verification),
+        right: evidence_regime_side(&qoi, &terms, false, verification),
+        incomparable: qoi.iter().any(|row| row.classification() == "incomparable"),
+    };
+    let solver_side = |exp: &AssemblyExplanation| SolverPathSide {
+        conduction_schema: Some(format!("assembly:{}", exp.analysis)),
+        solver_stop_reason: exp.plan_hash.clone(),
+        conduction_authority: Some("Estimate".to_string()),
+        ..SolverPathSide::default()
+    };
+    let solver_path = SolverPathDiff::from_sides(solver_side(left), solver_side(right));
+    let warnings = WarningsDiff::default();
+    let lowering_changed = left.lowering_receipt_hash != right.lowering_receipt_hash;
+    let next_actions = compute_next_actions(
+        same_project,
+        &qoi,
+        &requirements,
+        &evidence_regime,
+        &solver_path,
+        &warnings,
+        lowering_changed,
+    );
+
+    Ok(Comparison {
+        left_run: left.run.clone(),
+        right_run: right.run.clone(),
+        project_hash_left,
+        project_hash_right,
+        verification,
+        qoi,
+        requirements,
+        terms,
+        pack_set_root_left: left.lowering_receipt_hash.clone().unwrap_or_default(),
+        pack_set_root_right: right.lowering_receipt_hash.clone().unwrap_or_default(),
+        packs: Vec::new(),
+        stages,
+        evidence_regime,
+        solver_path,
+        warnings,
+        next_actions,
+    })
 }
 
 #[cfg(test)]

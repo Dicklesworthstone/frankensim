@@ -670,3 +670,97 @@ fn incomplete_run_without_completed_stages_refuses_fail_closed() {
     assert!(!output.stdout.contains("\"qoi_diffs\":"), "{}", output.stdout);
     assert!(!output.stdout.contains("\"changed\":"), "{}", output.stdout);
 }
+
+/// Native `(assembly ...)` runs compare cleanly through `frankensim compare`
+/// (self-compare = identical, stiffened variant = exact probe + requirement
+/// margin deltas + 8-term budget diff, unrelated assembly = fail-closed
+/// `cli-compare-project-mismatch`).
+#[test]
+fn assembly_runs_compare_cleanly_for_self_variant_and_incomparable_refusal() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let osc = root.join("examples/assemblies/forced_oscillator.fsim");
+    let bar = root.join("examples/assemblies/steel316_heated_bar.fsim");
+    let wire_pack =
+        root.join("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk");
+    let steel_pack = root.join("examples/system/steel316/stainless-316-nasa.fsmcdpk");
+
+    let dir = scratch("assembly-compare");
+    let ledger = dir.join("asm_compare.db");
+    let stiff_osc = dir.join("forced_oscillator_stiff.fsim");
+    let osc_src = std::fs::read_to_string(&osc).expect("read forced_oscillator.fsim");
+    std::fs::write(
+        &stiff_osc,
+        osc_src.replace(":stiffness 200N/m", ":stiffness 350N/m"),
+    )
+    .expect("write stiff variant");
+
+    let run_asm = |fsim: &std::path::Path, pack: &std::path::Path| -> String {
+        let out = run(args(&[
+            "--json",
+            "run",
+            fsim.to_string_lossy().as_ref(),
+            ledger.to_string_lossy().as_ref(),
+            "--materials",
+            pack.to_string_lossy().as_ref(),
+        ]));
+        assert_eq!(
+            out.exit_code,
+            exit::SUCCESS,
+            "stdout={} stderr={}",
+            out.stdout,
+            out.stderr
+        );
+        let parsed = parse_canonical_json(&out.stdout).expect("parse assembly run json");
+        match parsed {
+            JsonValue::Object(map) => match map.get("run") {
+                Some(JsonValue::String(s)) => s.clone(),
+                other => panic!("missing run field: {other:?}"),
+            },
+            other => panic!("expected object json: {other:?}"),
+        }
+    };
+
+    let run_a = run_asm(&osc, &wire_pack);
+    let run_b = run_asm(&stiff_osc, &wire_pack);
+    let run_bar = run_asm(&bar, &steel_pack);
+
+    // 1. Self-compare: identical with zero diffs.
+    let same = compare_json(&run_a, &run_a, &ledger);
+    assert_eq!(same.exit_code, exit::SUCCESS, "{}", same.stderr);
+    assert!(same.stdout.contains("\"changed\":false"), "{}", same.stdout);
+    assert!(
+        same.stdout.contains("\"mass_pos.final\""),
+        "{}",
+        same.stdout
+    );
+
+    // 2. Nominal vs stiffened spring: non-zero deltas on probe QoIs & requirement margins + text mode.
+    let diff = compare_json(&run_a, &run_b, &ledger);
+    assert_eq!(diff.exit_code, exit::SUCCESS, "{}", diff.stderr);
+    assert!(diff.stdout.contains("\"changed\":true"), "{}", diff.stdout);
+    assert!(diff.stdout.contains("\"mass_pos.peak\""), "{}", diff.stdout);
+    assert!(diff.stdout.contains("\"pos_limit\""), "{}", diff.stdout);
+    assert!(
+        diff.stdout.contains("\"verification\":\"retained-assembly-receipts\""),
+        "{}",
+        diff.stdout
+    );
+
+    let diff_txt = run(args(&[
+        "compare",
+        &run_a,
+        &run_b,
+        ledger.to_string_lossy().as_ref(),
+    ]));
+    assert_eq!(diff_txt.exit_code, exit::SUCCESS, "{}", diff_txt.stderr);
+    assert!(diff_txt.stdout.contains("mass_pos.peak"), "{}", diff_txt.stdout);
+
+    // 3. Unrelated assemblies with zero common probes refuse cleanly.
+    let mismatch = compare_json(&run_a, &run_bar, &ledger);
+    assert_eq!(mismatch.exit_code, exit::REFUSED, "{}", mismatch.stderr);
+    assert!(
+        mismatch.stderr.contains("cli-compare-project-mismatch"),
+        "{}",
+        mismatch.stderr
+    );
+}

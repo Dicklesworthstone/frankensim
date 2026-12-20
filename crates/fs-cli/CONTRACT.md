@@ -8781,3 +8781,14 @@ refinement of a nonuniform grid.
   recording `"worst_scenario"` and `"scenario_results"` on `best_design` / `doe_ranking`,
   routing `:method auto` to authorized `fs-dfo`, and auditing `optimum_qoi_budget` and
   `GoodhartGuard` at the binding worst-case scenario.
+
+## Native Assembly Run Comparison (`frankensim [--json] compare`)
+
+- `frankensim [--json] compare <left-run> <right-run> <ledger.db>` detects completed
+  `(assembly ...)` runs retained via `assembly_run::explain_assembly_run` and projects
+  their retained `assembly-probe-series` (`.final` and `.peak` QoIs), `assembly-qoi-budget`
+  requirement verdicts/margins, 8-term uncertainty terms (keeping `no-data` as `null`),
+  and 6-stage receipt hashes into the exact canonical `compare` JSON/text schema
+  (`verification = "retained-assembly-receipts"`) without replaying physics.
+- Comparing two assemblies with zero common probe QoIs, or mixing an assembly run with
+  a non-assembly run, fails closed with `cli-compare-project-mismatch`.
