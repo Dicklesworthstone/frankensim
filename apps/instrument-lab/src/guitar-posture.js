@@ -8,6 +8,15 @@ const offsets=[0, -29,-9,10,28];
 const station=[39,12,-3,-18];
 const slide=[8,1,-2,-5];
 
+function flexion(d){
+  return d?[.67,2.025]:[.66,1.48];
+}
+export function spanLimits(d,model){
+  const [q,a]=flexion(d);
+  const [l,m,n]=model.slice(0,3).map(v=>1000*v);
+  return [hypot(l+m*cos(a)+n*cos(a*(1+q)),m*sin(a)+n*sin(a*(1+q))),l+m+n];
+}
+
 export function wristAt(player,t){
   const {knots:k,step}=player.wrist;
   const v=Math.max(0,Math.min(k.length-1,t/step)),i=Math.floor(v),u=v-i;
@@ -21,6 +30,28 @@ export function stationAt(point,d,near){
 
 export function wireY(s,x,count=6){
   return ((s<6?s:5-s)-2.5+(count-6)/2)*(11.7+2.9*x/650);
+}
+
+// Same elliptical sections as the neck mesh, in saddle coordinates.
+// The thumb follows the palm a little towards the treble edge as the
+// wrist turns. Avoid the two ends where the profile becomes the heel.
+export function thumbBehind(w,count){
+  const x=Math.max(-635,Math.min(-388,w[0]-13));
+  const y=.23*(w[1]-57)-3+wireY(2.5,x,count)*.52;
+  const a=x+321.96;
+  const near=a< -285;
+  const u=near?(x+650)/43.04:(a+285)/210;
+  const depth=near?17+u*.6:17.6+2.4*u;
+  const width=(near?25.5+.5*u:26+3*u)+wireY(2.5,x,count);
+  const z=Math.sqrt(1-(y/width)**2);
+  return {tip:[x,y,.3-depth*z],slope:depth*y/(width*width*z)};
+}
+
+export function brace(digits,wrist,count){
+  const {tip,slope}=thumbBehind(wrist,count);
+  const pose=articulate(knuckle(wrist,true,0),tip,0,true,digits[0]);
+  if(pose.error>.05)throw Error("Opposing thumb out of reach");
+  return [...pose.angles,pose.yaw,2.1,pose.roll,slope];
 }
 
 // Heights in the same frame as the player's bones. Extend the line
@@ -60,9 +91,9 @@ export function articulate(base,tip,d,left,model,twist,elastic){
   const lengths=model.slice(0,3).map(v=>1000*v);
   const [l,m,n]=lengths;
   const [x,y,z]=tip.map((t,j)=>t-base[j]), r=hypot(x,y), reach=hypot(r,z);
-  const ratio=d?.67:.66;
+  const [ratio,limit]=flexion(d);
   const open=l+m+n;
-  let lo=0,hi=d?2.025:1.48;
+  let lo=0,hi=limit;
   for(let i=0;i<24;i++){
     const a=(lo+hi)/2;
     const h=l*l+m*m+n*n+2*(l*m*cos(a)+m*n*cos(a*ratio)+l*n*cos(a*(1+ratio)));

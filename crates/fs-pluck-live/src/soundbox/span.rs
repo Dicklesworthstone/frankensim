@@ -145,6 +145,46 @@ impl Span {
         }
     }
 
+    /// Slide the far support along a fret. Both lengths contribute
+    /// static tension. On the sounding side the instantaneous force
+    /// also includes the vibration arriving at this end. The projection
+    /// of x/L has alternating sign (the bridge uses 1-x/L).
+    ///
+    /// The sticking trial puts skin and string in series. Projection on
+    /// the friction interval gives the sliding solution. Use the end of
+    /// the increment for the traction so contact cannot create energy.
+    pub fn slide(&mut self, gap: f64, side: &mut f64, skin: f64, demand: f64, limit: f64) -> f64 {
+        let terms = &mut self.terms[..self.count];
+        let spring = self.card[1] * (1. / self.length + 1. / gap);
+        let mut resisting = spring * *side;
+        let mut tangent = spring;
+        for (i, h) in terms.iter().enumerate() {
+            let arm = if i % 2 == 0 { h.beta } else { -h.beta };
+            resisting -= arm * h.motion[1][0];
+            tangent += arm * arm;
+        }
+        let trial = (tangent * demand + skin * resisting) / (tangent + skin);
+        let force = trial.clamp(-limit, limit);
+        let step = (force - resisting) / tangent;
+        *side += step;
+        for (i, h) in terms.iter_mut().enumerate() {
+            let arm = if i % 2 == 0 { h.beta } else { -h.beta };
+            h.motion[1][0] -= arm * step;
+        }
+        force
+    }
+
+    /// Upward force on the pin, including the incoming wave. Treat
+    /// the other length as straight until the wire leaves the crown.
+    pub fn support(&self, gap: f64, depression: f64) -> f64 {
+        let mut force = self.card[1] * (1. / self.length + 1. / gap) * depression;
+        for (i, h) in self.terms[..self.count].iter().enumerate() {
+            let arm = if i % 2 == 0 { h.beta } else { -h.beta };
+            force += arm * h.motion[0][0];
+        }
+        force
+    }
+
     /// Viscous contact against an arrested object. Implicit in velocity.
     /// This removes work, including across a modal node when the neighbouring
     /// patch of the fingertip touches the span.
@@ -244,6 +284,27 @@ mod tests {
         assert!((v * 2f64.sqrt() - 0.13).abs() < 1e-12);
         assert!((2. * energy(&s) - before).abs() < 1e-12);
     }
+    #[test]
+    fn g1_moving_stop_accounts_for_returning_wave_and_contact_work() {
+        let mut s = line();
+        assert!(s.tune(5.));
+        let gap = s.card[0] - s.length;
+        let k = s.card[1] * (s.length.recip() + gap.recip());
+        let mut side = 0.00031;
+        s.terms[1].motion[1][0] = 0.013;
+        let before = energy(&s) + 0.5 * k * side * side;
+        let y = side;
+        let grip = s.slide(gap, &mut side, 500., 3., 0.65);
+        let after = energy(&s) + 0.5 * k * side * side;
+        assert_eq!(grip, 0.65);
+        let change = side - y;
+        let slope = k + s.terms.iter().map(|h| h.beta * h.beta).sum::<f64>();
+        let work = grip * change - 0.5 * slope * change * change;
+        assert!((after - before - work).abs() < 1e-15);
+        let _ = s.slide(gap, &mut side, 500., 0., 0.);
+        assert!(energy(&s) + 0.5 * k * side * side <= after);
+    }
+
     #[test]
     fn g1_released_kink_stores_the_work_of_the_two_lengths() {
         let mut s = line();

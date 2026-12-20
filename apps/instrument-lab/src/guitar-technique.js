@@ -1,6 +1,6 @@
 // Drop D, low to high. A stop gives fret, finger, inset behind the crown
 // (mm). An x on the chart excludes that string from the sweep.
-import {articulate,knuckle,boardPoint,wireY,wireZ} from "./guitar-posture.js";
+import {articulate,knuckle,boardPoint,wireY,wireZ,brace,thumbBehind,spanLimits} from "./guitar-posture.js";
 import {stroke} from "./guitar-engine.js";
 
 export const grips={
@@ -31,10 +31,17 @@ export function grasp(digits,name,fret=0,string=5,wires){
   let wrist=[-585,55+middle,110,-34,0],best=Infinity;
   if(seats.length){
     const targets=seats.map(e=>boardPoint(e,wires));
+    const [folded,outstretched]=spanLimits(0,digits[0]);
     const center=targets.reduce((sum,p,i)=>sum+p[0]-[0,-29,-9,10,28][seats[i][4]],0)/seats.length;
     // Only evaluate the full IK at the winning palm.
     for(let u=-3;u<=3;u++)for(let j=-6;j<=6;j++)for(let v=40;v<=77+middle;v+=3){
       const path=[center+j*3,v,110,-34,u*.165];
+      // The opposing thumb needs room to flex around the heel. Reserve
+      // travel for pulp deformation when the chord takes a load.
+      const {tip}=thumbBehind(path,count);
+      const cmc=knuckle(path,true,0);
+      const reach=Math.hypot(...tip.map((y,k)=>y-cmc[k]));
+      if(reach<folded+1||reach>outstretched-1000*digits[0][17])continue;
       let cost=j*j+u*u+Math.max(0,40+middle-v)**2*4;
       for(let i=0;i<targets.length;i++){
         const d=seats[i][4],base=knuckle(path,true,d);
@@ -46,6 +53,7 @@ export function grasp(digits,name,fret=0,string=5,wires){
       }
       if(cost<best){best=cost;wrist=path;}
     }
+    if(!Number.isFinite(best))throw Error("Unsupported chord shape");
   }
   const stops=seats.map(seat=>{
     const [,,s,f,d,inset]=seat;
@@ -54,7 +62,7 @@ export function grasp(digits,name,fret=0,string=5,wires){
     return [s,d,...pose.angles,pose.yaw,1.68,.0025,0,inset/1000,f,pose.roll];
   });
   const first=name==="Open"&&count>6?count-1:frets[0]<0?1:0;
-  return {id:[name,...frets].join("/"),name,frets,first,seats,stops,wrist};
+  return {id:[name,...frets].join("/"),name,frets,first,seats,stops,wrist,support:brace(digits,wrist,count)};
 }
 
 // A manual pluck specifies its actual contact point (mm), independent

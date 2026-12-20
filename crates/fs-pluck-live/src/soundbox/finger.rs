@@ -20,6 +20,7 @@ pub enum Action {
     Hammer,
     Pressed,
     Draw,
+    Peel,
 }
 
 #[derive(Clone, Copy, Default)]
@@ -35,7 +36,7 @@ pub struct Finger {
     start: f64,
     last: f64,
     side: f64,
-    pressure: f64,
+    pub(super) pressure: f64,
     landing: f64,
     // Observer only, refreshed at each contact, never checkpointed.
     surface: [f64; 8],
@@ -140,6 +141,7 @@ impl Finger {
                 3. => Action::Hammer,
                 4. => Action::Pressed,
                 5. => Action::Draw,
+                6. => Action::Peel,
                 _ => return false,
             };
             if !self.setup(hand, a, (&*p).try_into().unwrap(), span) {
@@ -402,6 +404,42 @@ impl Finger {
         true
     }
 
+    fn rolling(&self) -> (f64, f64) {
+        let travel = self.pose[7] * ease(self.age / 0.010);
+        let r = self.model.radius();
+        let rise = r - (r * r - travel * travel).max(0.).sqrt();
+        let depth = self.pose[6] - (self.pose[6] + 0.001) * ease(self.age / 0.010) - rise;
+        (travel, depth)
+    }
+
+    /// The wire has risen off the fret but may still be touching flesh.
+    /// The pad leaves the longer vibrating span through slip or loss of
+    /// normal contact. Until then it can absorb energy from the string.
+    pub fn peel(&mut self, span: &mut Span, pad: &Patch, probe: &mut [f32]) {
+        let (travel, depth) = self.rolling();
+        let x = span.length_at(self.fret()) + self.pose[8];
+        let clearance = span.clearance(span.fret, x).max(0.);
+        let offset = self.model.offset(&self.joints);
+        let v = span.observe(pad);
+        let compression = depth + clearance + v[0] - offset[0];
+        let slip = travel + offset[1] - v[1];
+        let [n, t] = self
+            .model
+            .pad(DT, &mut self.joints, compression, slip - self.last);
+        self.last = slip;
+        self.side = v[1];
+        self.surface = [-depth, travel, -n, t, v[0], v[1], clearance, self.age];
+        if n <= 0. || slip >= self.model.edge(compression) {
+            self.action = Action::Clear;
+            self.pressure = 0.;
+            self.respond([0.; 2], 0., probe);
+        } else {
+            self.pressure = n;
+            span.push(pad, [-n, t]);
+            self.respond([n, -t], compression, probe);
+        }
+    }
+
     /// The rigid crown carries the normal reaction while the pad grips
     /// the round string. In a pull-off the two lengths resist the sliding
     /// pin in parallel. After sticking or sliding, the edge rolls off.
@@ -409,19 +447,12 @@ impl Finger {
     pub fn bear(&mut self, span: &mut Span, next_fret: f64, probe: &mut [f32]) -> bool {
         let drawing = self.action == Action::Draw;
         let offset = self.model.offset(&self.joints);
-        let travel = if drawing {
-            self.pose[7] * ease(self.age / 0.012)
-        } else {
-            0.
-        };
         // Roll up the curved rim of the fingertip. Unloading the
         // pulp reduces both the friction cone and the contact patch.
-        let depth = if drawing {
-            let r = self.model.radius();
-            let rise = r - (r * r - travel * travel).max(0.).sqrt();
-            self.pose[6] - rise
+        let (travel, depth) = if drawing {
+            self.rolling()
         } else {
-            self.advance_to_fret() - self.start
+            (0., self.advance_to_fret() - self.start)
         };
         let compression = depth - offset[0];
         let y = travel + offset[1];
@@ -434,22 +465,22 @@ impl Finger {
             if other <= l {
                 return false;
             }
-            let k = span.card[1] * (1. / l + 1. / (other - l));
             let skin = self.model.shear();
-            let demand = skin * (self.joints[7] + y - self.last + self.side);
+            let demand = skin * (self.joints[7] + y - self.last);
             let bound = self.model.grip(n);
-            shear = (demand / (1. + skin / k)).clamp(-bound, bound);
-            self.side = shear / k;
+            shear = span.slide(other - l, &mut self.side, skin, demand, bound);
             self.joints[7] = shear / skin;
             self.last = y;
             // The obstacle clips the pad footprint. Roll the outside
             // of the callus over the string, then lift the digit clear.
-            if y - self.side >= self.model.edge(compression) {
-                let dz = -span.clearance(next_fret, l);
+            let dz = -span.clearance(next_fret, l);
+            let clear = y - self.side >= self.model.edge(compression);
+            if clear || n <= span.support(other - l, -dz) {
                 if !span.restop(next_fret, [dz, self.side]) {
                     return false;
                 }
-                self.action = Action::Clear;
+                self.last = y - self.side;
+                self.action = if clear { Action::Clear } else { Action::Peel };
             }
         }
         self.surface = [
@@ -457,5 +488,77 @@ impl Finger {
         ];
         self.respond([n, -shear], compression, probe);
         true
+    }
+}
+
+/// Opposition at the back of a rigid curved handle. The fretting
+/// digits supply the applied load. Resolve its reaction along the local
+/// normal and let the arm carry the remaining moment and transverse load.
+/// This inverse support estimate does not prescribe the fret forces.
+pub const SUPPORT: usize = 7 + digit::DOF;
+
+#[derive(Default)]
+pub struct Opposition {
+    model: Digit,
+    pose: [f64; 7],
+    joints: [f64; digit::DOF],
+}
+impl Opposition {
+    pub fn mount(&mut self, card: &[f64], pose: [f64; 7]) -> bool {
+        let [a, b, c, yaw, tone, roll, slope] = pose;
+        if !(-1.0..=1.0).contains(&slope) {
+            return false;
+        }
+        let Some(model) = Digit::new(&card[..digit::DIM], [a, b, c, yaw, tone, roll], true, true)
+        else {
+            return false;
+        };
+        self.pose = pose;
+        self.model = model;
+        true
+    }
+    pub fn checkpoint(&mut self, card: &[f64], state: &mut [f64], restore: bool) -> bool {
+        let (pose, joints) = state.split_at_mut(7);
+        if restore {
+            if pose[4] == 0. {
+                *self = Self::default();
+                return true;
+            }
+            if !self.mount(card, (&*pose).try_into().unwrap()) {
+                return false;
+            }
+            self.joints.copy_from_slice(joints);
+        } else {
+            pose.copy_from_slice(&self.pose);
+            joints.copy_from_slice(&self.joints);
+        }
+        true
+    }
+    pub fn support(&mut self, normal: f64, probe: &mut [f32]) {
+        if self.pose[4] == 0. {
+            return;
+        }
+        let slope = self.pose[6];
+        let reaction = [-normal, normal * slope];
+        let magnitude = normal * (1. + slope * slope).sqrt();
+        let depth = self.model.support(DT, &mut self.joints, magnitude);
+        let loads = self.model.advance(DT, &mut self.joints, reaction);
+        let delta = self.model.offset(&self.joints);
+        for (dst, v) in probe.iter_mut().zip([
+            self.joints[0],
+            self.joints[1],
+            self.joints[2],
+            loads[0],
+            loads[1],
+            loads[2],
+            depth,
+            magnitude,
+            delta[0],
+            delta[1],
+            slope,
+            if normal > 0. { 7. } else { 0. },
+        ]) {
+            *dst = v as f32;
+        }
     }
 }

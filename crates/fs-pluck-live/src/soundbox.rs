@@ -14,12 +14,13 @@ const H: usize = 48;
 const RADIATOR: usize = 2 + 2 * N;
 const MODE: usize = RADIATOR + 8;
 const DETAIL: usize = 22 + N * 10 + 2;
-const CHANNELS: usize = DETAIL + 10 * finger::PROBES + 2 * N;
+const SWEEP: usize = DETAIL + 10 * finger::PROBES + 2 * N;
+const CHANNELS: usize = SWEEP + 3;
 const END: usize = 10 * N + MODE * M;
 const HAND: usize = END + 96;
 const CARD: usize = HAND + 5 * digit::DIM;
 const DELAY: usize = 2816;
-const STATE: usize = N * port::STATE + 2 * M + DELAY + 1;
+const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + DELAY + 1;
 const SECTION: usize = N * 2 * H + 10 * 12;
 const DT: f64 = 1. / RATE;
 
@@ -75,10 +76,10 @@ impl Sweep {
         let s = self.string;
         let lane = Self::lane(s);
         let across = (self.y - (f64::from(lane) - self.mid) * self.spacing) * self.speed.signum();
+        row[SWEEP] = self.y as f32;
+        row[SWEEP + 1] = self.speed as f32;
+        row[SWEEP + 2] = s as f32;
         let (audio, hand) = row.split_at_mut(DETAIL);
-        hand[0] = self.y as f32;
-        hand[1] = self.speed as f32;
-        hand[2] = s as f32;
         let at = (5 + self.digit.id()) * finger::PROBES;
         if !ports[s].brush(
             &mut self.digit,
@@ -109,6 +110,7 @@ struct BoxBank {
     watch: usize,
     strings: Vec<StringPort>,
     sweep: Option<Sweep>,
+    opposition: finger::Opposition,
     body: [(Pole, [f64; 2]); M],
     emission: Vec<f64>,
     now: usize,
@@ -124,6 +126,7 @@ impl BoxBank {
             watch: BLOCK,
             strings: (0..N).map(|_| StringPort::new()).collect(),
             sweep: None,
+            opposition: finger::Opposition::default(),
             body: [(Pole::default(), [0.; 2]); M],
             emission: vec![0.; DELAY],
             now: 0,
@@ -138,6 +141,7 @@ impl BoxBank {
         self.now = 0;
         self.watch = BLOCK;
         self.sweep = None;
+        self.opposition = finger::Opposition::default();
         self.emission.fill(0.);
         self.state.fill(0.);
         self.strings.resize_with(count, StringPort::new);
@@ -235,6 +239,14 @@ impl BoxBank {
             }
         }
         let mut i = N * port::STATE;
+        if !self.opposition.checkpoint(
+            &self.card[HAND..],
+            &mut self.state[i..i + finger::SUPPORT],
+            restore,
+        ) {
+            return false;
+        }
+        i += finger::SUPPORT;
         let mut transfer = |x: &mut [f64]| {
             let r = &mut self.state[i..i + x.len()];
             if restore {
@@ -292,6 +304,7 @@ impl BoxBank {
             }
             let mut force = [0.; 2 * N];
             let mut velocity = [0.; 2 * N];
+            let mut pinch = 0.;
             for (i, s) in self.strings.iter_mut().enumerate() {
                 let (audio, hand) = row.split_at_mut(DETAIL);
                 let Some([x, y]) = s.load(&mut audio[22 + i * 10..], hand) else {
@@ -300,6 +313,7 @@ impl BoxBank {
                 };
                 force[i] = x;
                 force[N + i] = y;
+                pinch += s.pressure();
                 if j == watch {
                     s.snapshot(
                         i,
@@ -310,6 +324,8 @@ impl BoxBank {
                 hand[10 * finger::PROBES + i] = s.span.fret as f32;
                 hand[10 * finger::PROBES + N + i] = s.span.fret_load() as f32;
             }
+            self.opposition
+                .support(pinch, &mut row[DETAIL..DETAIL + finger::PROBES]);
             // Kick, drift, kick for the skew-symmetric interconnection.
             // Evaluate the common bridge speed at the half step.
             let mut pa = [0.; 3];
@@ -456,6 +472,23 @@ mod abi {
     #[unsafe(no_mangle)]
     pub extern "C" fn box_prepare(count: usize) -> bool {
         BOX.with_borrow_mut(|b| b.prepare(count))
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn box_brace(
+        a: f64,
+        b: f64,
+        c: f64,
+        yaw: f64,
+        tone: f64,
+        roll: f64,
+        slope: f64,
+    ) -> bool {
+        BOX.with_borrow_mut(|bank| {
+            bank.ready
+                && bank
+                    .opposition
+                    .mount(&bank.card[HAND..], [a, b, c, yaw, tone, roll, slope])
+        })
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn box_render(n: usize) -> bool {

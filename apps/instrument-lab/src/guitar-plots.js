@@ -233,10 +233,12 @@ export function probes(d){
     $("axis").textContent=axis;$("end").textContent=last;
   };
   if(d.view==="hands"){
-    const j=FINGERS+TIP*d.digit,active=d.section[SURFACE+TIP*d.digit]>0;
+    const j=FINGERS+TIP*d.digit,thumb=d.digit===0;
+    const active=thumb?d.row[j+7]>0:d.section[SURFACE+TIP*d.digit]>0;
     const rows=[
-      [d.digit===5?"Long flexor":"Deep flexor",d.row[j+3]," N",18,"#ff8870"],
-      [d.digit===5?"No second path":"Superficial",d.row[j+4]," N",18,teal],
+      [d.digit%5===0?"Long flexor":"Deep flexor",d.row[j+3]," N",18,"#ff8870"],
+      thumb?["Hand load",d.row[j+7]/Math.hypot(1,d.row[j+10])," N",14,teal]:
+        [d.digit===5?"No second path":"Superficial",d.row[j+4]," N",18,teal],
       ["Ligament",d.row[j+5]*1000," mNm",22,"#e9c793"],
       ["Pad squash",d.row[j+6]*1000," mm",3,amber]
     ];
@@ -247,8 +249,8 @@ export function probes(d){
       if(active&&value>0)line(c,x,y,x+(end-x)*min(1,value/limit),y,hue,4);
       print(c,active&&(i!==1||d.digit!==5)?value.toFixed(2)+unit:"–",w,y,hue,"right");
     }
-    label("Pulp force",active?d.row[j+7].toFixed(3)+" N":"No contact","Sample "+d.t.toLocaleString("en-US"),
-      active?"String "+stringName(d.section[SURFACE+TIP*d.digit]-1):"Free flight");
+    label(thumb?"Thumb force":"Pulp force",active?d.row[j+7].toFixed(3)+" N":"No contact","Sample "+d.t.toLocaleString("en-US"),
+      thumb?"Neck support":active?"String "+stringName(d.section[SURFACE+TIP*d.digit]-1):"Free flight");
     return;
   }
   if(d.view==="whole"){

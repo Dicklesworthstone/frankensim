@@ -23,6 +23,7 @@ export class Session {
     const {b}=this.guitar;
     const {s,params}=e;
     switch(e.op){
+      case "brace": return b.box_brace(...params);
       case "damp": b.box_stop(s);return true;
       case "silence":
         b.box_lift_wrist();
@@ -48,7 +49,7 @@ export class Session {
   command(e,stamp=this.now){
     const t=Math.max(this.now,Math.floor(stamp));
     if(e.hush){
-      this.queue=this.queue.filter(c=>c.op==="seat"||c.op==="lift");
+      this.queue=this.queue.filter(c=>c.op==="seat"||c.op==="lift"||c.op==="brace");
       this.add(t,"silence");
       this.busy.fill(t);
       this.release.fill(0);
@@ -68,6 +69,7 @@ export class Session {
           planting=t+480;
         }
       }
+      this.add(planting,"brace",0,shape.support);
       for(const [s,...params] of shape.stops)this.add(planting,"seat",s,params);
       this.ready=planting+(shape.stops.length?739:0);
       this.grip=shape.id;

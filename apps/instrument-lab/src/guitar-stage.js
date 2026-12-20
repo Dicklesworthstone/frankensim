@@ -103,6 +103,7 @@ export async function makeStage(canvas,a,report) {
       body:[.249,0,-.016,.628,.462,-.06,.32,PI-.16],
       hands:[.057,0,.022,.81,.37,-.02,.2,PI-.17],
       left:[-.205,.03,.03,.218,.154,-.42,.34,PI-.23],
+      thumb:[-.222,.014,-.026,.225,.173,-.15,PI-.48,-.13],
       right:[.205,-.019,.032,.238,.182,-.76,.72,PI-.11],
       saddle:[.312,0,.004,.251,.232,.17,-.6,.12],
       plate:[.244,0,0,.609,.462,0,0,0],
@@ -129,6 +130,7 @@ export async function makeStage(canvas,a,report) {
       target.x=a.saddle+grip.wrist[0]*.001;
       target.y=grip.wrist[1]*.001-.024;
     }
+    if(grip&&framing==="thumb")target.x=a.saddle+grip.poses[0].target[0]*.001;
     if(grip&&framing==="right"){
       target.x=a.saddle-grip.wrist[2]*(latest.build==="bridge"&&!latest.manual?.00051:.001);
       target.y=grip.wrist[3]*.0005;

@@ -1,12 +1,12 @@
 // One sample clock and event dispatch for the offline and browser solves.
-import {contact,stationAt} from "./guitar-posture.js";
+import {contact,stationAt,brace} from "./guitar-posture.js";
 export const RATE = 48000, CAPACITY=10, INTERVAL = RATE;
 // Both audio routes have the same fixed scale. Probe rows stay in Pa.
 export const PA_FULL_SCALE = 2;
 export const LEAD = 685;
 export const STUDIO=22+10*CAPACITY, HALL=STUDIO+1;
 export const FINGERS = HALL+1, TIP = 12, STOP = FINGERS + 10 * TIP;
-export const STRIDE=STOP+2*CAPACITY;
+export const SWEEP=STOP+2*CAPACITY, STRIDE=SWEEP+3;
 export const HARMONICS=48, SURFACE=CAPACITY*2*HARMONICS, SECTION=SURFACE+10*TIP;
 const builds=["wood","bridge","gold"];
 export const variants = [...builds,...builds.map(s=>"ten-"+s)];
@@ -44,6 +44,10 @@ export function cue(bank,s,kind,params) {
 
 function gestures(player,near,wires){
   const list=[],hammers=new Set(),ties=new Set(),last=[];
+  const {step,knots}=player.wrist;
+  for(let i=0;i*step<player.samples;i++){
+    list.push([i*step,6,-1,brace(player.digits,knots[i],wires.length)]);
+  }
   for(const e of player.events){
     const [t,s,f,,depth,x,d,, ,id,change]=e;
     if(change){
@@ -52,7 +56,9 @@ function gestures(player,near,wires){
       if(change>0)hammers.add(id);
       else {
         const finger=player.seats[prev[9]][4];
-        list.push([t-425,3,s,[finger,0,0,0,0,0,0.0046+depth*0.00072]]);
+        const reach=[0,.89,.96,1,.92][finger];
+        const draw=(1.8+depth*.82)*reach;
+        list.push([t-425,3,s,[finger,0,0,0,0,0,draw/1000]]);
       }
     }else{
       const pose=contact(player,t,e,false,near,wires);
@@ -107,7 +113,9 @@ export class Guitar {
     while (this.sample < end) {
       while (this.events[this.cursor]?.[0] === this.sample) {
         const [,cmd,s,args] = this.events[this.cursor++];
-        if(!cmd)this.b.box_stop(s);
+        if(cmd===6){
+          if(!this.b.box_brace(...args))throw Error("Unsupported grip at "+this.sample);
+        }else if(!cmd)this.b.box_stop(s);
         else if(!cue(this.b,s,[0,4,1,3,2,0][cmd],args)){
           throw Error("Unplayable at "+this.sample/RATE+" s on string "+stringName(s)+" gesture "+cmd+" "+args);
         }

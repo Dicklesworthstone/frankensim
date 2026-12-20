@@ -79,6 +79,26 @@ impl Digit {
     pub fn grip(&self, pressure: f64) -> f64 {
         self.friction * pressure
     }
+
+    /// Inverse of the same relaxing pad in a supported pinch. Find the
+    /// approach required to carry the reaction. Memory survives changes
+    /// of load and grip, including the rebound between two occupations.
+    pub fn support(&self, dt: f64, state: &mut [f64], force: f64) -> f64 {
+        let mut x = 0.;
+        if force > 0. {
+            let target = force / self.stiffness() + 0.85 * state[6];
+            let a = 10. / self.pad_depth.powi(2);
+            // Both the linear and cubic balances give upper bounds.
+            // Monotone Newton descent on the convex part of the cubic.
+            x = (target / 1.85).min((target / a).cbrt());
+            for _ in 0..6 {
+                let b = a * x * x;
+                x -= (x * (1.85 + b) - target) / (1.85 + 3. * b);
+            }
+        }
+        self.pad(dt, state, x, 0.);
+        x
+    }
     pub fn radius(&self) -> f64 {
         1.7 * self.pad_depth
     }
@@ -256,6 +276,30 @@ mod tests {
             0., 0.0074, 0.00111, 0.0046, 0.00052, 3e9, 0.0042, 0.00063, 0.00024, 0.69,
         ];
         Digit::new(&card, [0.5, -0.82, -1.41, -1.21, tone, 0.], false, left).unwrap()
+    }
+
+    #[test]
+    fn g1_opposed_pad_balances_and_creeps_under_constant_load() {
+        let d = index(1.2, true);
+        let dt = 1. / 48000.;
+        let mut q = [0.; DOF];
+        let mut first = 0.;
+        for i in 0..2400 {
+            let mut other = q;
+            let x = d.support(dt, &mut q, 3.);
+            if i == 0 {
+                first = x;
+            }
+            let [f, _] = d.pad(dt, &mut other, x, 0.);
+            assert!((f - 3.).abs() < 1e-12);
+            assert_eq!(q, other);
+            if i == 2399 {
+                assert!(x > first);
+            }
+        }
+        let memory = q[6];
+        assert_eq!(d.support(dt, &mut q, 0.), 0.);
+        assert!(q[6] > 0. && q[6] < memory);
     }
 
     #[test]

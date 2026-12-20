@@ -1,8 +1,8 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,TIP,SURFACE,FINGERS,STOP} from "./guitar-engine.js";
-import {articulate,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint} from "./guitar-posture.js";
+import {LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP} from "./guitar-engine.js";
+import {articulate,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind} from "./guitar-posture.js";
 
 const {min,max,sin,cos,abs,hypot}=Math;
 const clamp=(q,l=0,h=1)=>min(h,max(l,q));
@@ -89,13 +89,6 @@ function playingTip(frame,s,left,p){
   return [x,y,z];
 }
 
-function thumbBehind(w,count){
-  const x=clamp(w[0]-13,-635,-388);
-  const y=clamp(.12*(w[1]-57)-3,-8,7)+wireY(2.5,x,count)*.65;
-  const depth=17+3*clamp((x+650)/250);
-  return [x,y,.3-depth*Math.sqrt(1-(y/(28+4.4*(count-6)))**2)];
-}
-
 function relaxed(b,d,left){
   if(left){
     return [b[0]+[0,-10,-4,4,11][d],b[1]-[0,54,60,56,44][d],25+abs(d-2)*2];
@@ -130,12 +123,23 @@ function clearNeighbours(goals){
     if(goals[d].active)continue;
     const a=goals[d-1].target,b=goals[d+1].target;
     const space=b[0]-a[0];
-    const u=ease((33-space)/14)*ease((goals[d].target[2]-11)/14);
+    const u=ease((49-space)/31)*ease((goals[d].target[2]-11)/14);
     if(u>0){
       const p=goals[d].target;
       p[0]+=.80*u*((a[0]+b[0])/2-p[0]);
-      p[2]+=u*max(0,(d===2?53:43)-p[2]);
+      p[2]+=u*max(0,(d===2?43:40)-p[2]);
     }
+  }
+  // When two free pads would cross during a substitution, keep one
+  // just behind the other. Leave an occupied tip exactly where it was.
+  for(let d=1;d<4;d++){
+    const a=goals[d],b=goals[d+1];
+    const x=a.target,y=b.target;
+    const gap=hypot(...x.map((t,k)=>t-y[k]));
+    if(gap>=14)continue;
+    const delta=(14-gap)/max(.24,a.free+b.free);
+    x[0]-=a.free*delta;
+    y[0]+=b.free*delta;
   }
   for(let d=1;d<=4;d++){
     const {active,base,target,model}=goals[d];
@@ -160,16 +164,22 @@ export function movements(assembly){
     const wrist=manual?(shape?.wrist.slice()||[-540,60,110,-30,0]):wristAt(player,t);
     if(manual&&move){
       wrist[2]=move.wrist[2];wrist[3]=move.wrist[3];
-      if(row[FINGERS+1])wrist[3]+=1000*row[FINGERS];
+      if(row[SWEEP+1])wrist[3]+=1000*row[SWEEP];
     }
     const poses=[],goals=[];
     for(let i=0;i<10;i++){
       const d=i%5,left=i<5,model=player.digits[d];
       const base=knuckle(wrist,left,d,close);
       const p=SURFACE+i*TIP,k=FINGERS+i*TIP,s=section[p]-1;
-      const active=s>=0;
+      const active=i===0?row[k+7]>0:s>=0;
       let target,free=0;
-      if(left&&!d)target=thumbBehind(wrist,assembly.wood.wires.length);
+      if(left&&!d){
+        // Inverse support. The deformed pad stays on the neck. Its
+        // unloaded surface extends beyond that contact by the indentation.
+        const {tip,slope}=thumbBehind(wrist,assembly.wood.wires.length);
+        const dz=1000*row[k+6]/hypot(1,slope);
+        target=[tip[0],tip[1]-slope*dz,tip[2]+dz];
+      }
       else if(active)target=playingTip(frame,s,left,p);
       else{
         const rest=relaxed(base,d,left);
@@ -183,7 +193,7 @@ export function movements(assembly){
     clearNeighbours(goals);
     for(const {active,s,k,i,d,left,model,target,base} of goals){
       const elastic=active?row.subarray(k,k+3):null;
-      const pose=articulate(base,target,d,left,model,undefined,elastic);
+      const pose=articulate(base,target,d,left,model,undefined,i===0?null:elastic);
       pose.target=target;
       pose.s=s;
       pose.k=k;

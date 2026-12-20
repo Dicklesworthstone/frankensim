@@ -56,7 +56,7 @@ impl StringPort {
             self.span.patch(self.point + 0.0035, 0.0016),
         ];
         for (d, f) in self.left.iter().enumerate() {
-            if matches!(f.action, Action::Seat | Action::Hammer) {
+            if matches!(f.action, Action::Seat | Action::Hammer | Action::Peel) {
                 self.pad[d] = f.prepare(&self.span);
                 self.crown[d] = self.span.patch(self.span.length_at(f.fret()), 0.);
             }
@@ -130,7 +130,7 @@ impl StringPort {
     fn highest(&self, below: f64) -> f64 {
         self.left
             .iter()
-            .filter(|f| f.action != Action::Clear && f.fret() < below)
+            .filter(|f| matches!(f.action, Action::Pressed | Action::Draw) && f.fret() < below)
             .map(Finger::fret)
             .fold(0., f64::max)
     }
@@ -155,6 +155,14 @@ impl StringPort {
     pub fn mute(&mut self) {
         self.damping = 1280;
         self.right.action = Action::Clear;
+    }
+
+    pub fn pressure(&self) -> f64 {
+        self.left
+            .iter()
+            .filter(|f| f.action != Action::Clear)
+            .map(|f| f.pressure)
+            .sum()
     }
 
     /// Coefficients of the physical displacement in sin(m pi x/L),
@@ -254,6 +262,7 @@ impl StringPort {
                         return None;
                     }
                 }
+                Action::Peel => self.left[j].peel(&mut self.span, &self.pad[j], p),
                 Action::Stroke => return None,
             }
         }

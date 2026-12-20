@@ -1,5 +1,5 @@
 import "./guitar.css";
-import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,instrument,stringName,order} from "./guitar-engine.js";
+import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,instrument,stringName,order} from "./guitar-engine.js";
 import {grips,grasp,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
@@ -35,7 +35,7 @@ let transport,stage,collection,assembly,player,voices,ordered;
 let chord="Open",shape,move;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0;
 let closeUp="left",playerOn=true,cut=false;
-const fingers=["","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
+const fingers=["Thumb","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
 function identify(section,row,event){
   const fixed=Number($("digit").value);
   if(fixed>=0)return fixed;
@@ -82,8 +82,8 @@ function render(){
   if(!manual&&follow){
     const k=locate(ordered,t,LEAD);
     selected=ordered[Math.max(0,k)]?.[1]??4;
-  }else if(manual&&row[FINGERS+1]){
-    const s=row[FINGERS+2];
+  }else if(manual&&row[SWEEP+1]){
+    const s=row[SWEEP+2];
     if(follow)selected=s;
   }
   if(!manual){
@@ -105,7 +105,7 @@ function render(){
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
       (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
     hands:(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
-      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off"][row[FINGERS+digit*TIP+11]],
+      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing"][row[FINGERS+digit*TIP+11]],
     release:"Nail section  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"Top braces  ·  11     /     Back bars  ·  4",
     air:"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",
@@ -126,7 +126,7 @@ function render(){
       const note=shape?.frets[s]??0;
       keys[s].disabled=note<0;
       keys[s].lastChild.textContent=note<0?"×":pitch(n+(chord==="Open"?Number($("fret").value):note));
-      keys[s].classList.toggle("held",activeHas(s)||!!row[FINGERS+1]&&s===row[FINGERS+2]);
+      keys[s].classList.toggle("held",activeHas(s)||!!row[SWEEP+1]&&s===row[SWEEP+2]);
     }
   }
   probes(d);
@@ -158,14 +158,17 @@ function show(name){
   for(const id of ["full","body","neck","player"])$(id).hidden=view!=="whole";
   for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
   $("layers").hidden=transport?.manual&&graph;
-  if(stage&&!graph)stage.frame(view==="whole"?"full":view==="hands"?closeUp:view);
+  if(stage&&!graph)stage.frame(view==="whole"?"full":view==="hands"?gripView():view);
   redraw();
 }
 function description(view){
+  if(view==="hands"&&$("digit").value==="0")return ["The player","Across the neck",
+    "The four fingertips press down. The thumb braces the neck from behind. Compare one held note to a chord and watch the amber pad compress as the load rises."];
   if(view==="whole"&&player.tuning.length===10)return [views.whole[0],"Ten strings, one body",
     "Follow the four outer basses. Even a string the player misses picks up energy through the bridge. In A1 bar 31 the thumb reaches out to the tenth."];
   return views[view];
 }
+function gripView(){return $("digit").value==="0"?"thumb":closeUp;}
 function lock(disabled){
   for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","manual","build","courses"])
     $(id).disabled=disabled;
@@ -350,7 +353,9 @@ function setup(){
   function frame(id){
     closeUp=id;
     for(const f of frames)press(f,id===f);
-    stage?.frame(id);
+    stage?.frame(gripView());
+    const [,lens,lead]=description(view);
+    title("lens",lens);title("lead",lead);
     redraw();
   }
   for(const id of frames)$(id).onclick=()=>{
@@ -358,8 +363,8 @@ function setup(){
   };
   $("digit").onchange=()=>{
     const choice=Number($("digit").value);
-    if(choice>0)frame(choice<5?"left":"right");
-    else redraw();
+    if(choice>=0)frame(choice<5?"left":"right");
+    else frame(closeUp);
   };
   for(const id of ["full","body","neck"])$(id).onclick=()=>stage?.frame(id);
   for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>show(b.dataset.view);
@@ -445,7 +450,7 @@ async function start(){
   const loadingSound=change();
   makeStage($("model"),collection,fail).then(s=>{
     stage=s;
-    if(view!=="whole"&&!$("model").hidden&&!(view==="spectrum"||view==="release"))stage.frame(view==="hands"?closeUp:view);
+    if(view!=="whole"&&!$("model").hidden&&!(view==="spectrum"||view==="release"))stage.frame(view==="hands"?gripView():view);
     redraw();
   }).catch(e=>{
     title("renderer","3D unavailable · "+e.message);

@@ -2,7 +2,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP,STUDIO,instrument,order} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP,STUDIO,SWEEP,instrument,order} from "../src/guitar-engine.js";
 import {at,moment,solvePage} from "../src/guitar-pages.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
@@ -32,6 +32,13 @@ test("G1. Finger deflection under load agrees with kinematics, including thumb o
         assert.ok(Math.abs(length-digits[p.d][i]*1000)<1e-7);
       }
       if(!p.active)continue;
+      if(p.id===0){
+        const load=hands.poses.slice(1,5).reduce((sum,d)=>sum+d.pressure,0);
+        const vertical=p.pressure/Math.hypot(1,row[p.k+10]);
+        assert.ok(Math.abs(load-vertical)<1e-5 && p.indent>0);
+        used.add(0);
+        continue;
+      }
       const event=p.left?
         a.player.seats.find(([start,end,s,,d])=>s===p.s&&d===p.d&&start<=t&&end>t):
         a.player.events.find(([when,s,,,,,d])=>s===p.s&&d===p.d&&Math.abs(when-t)<750);
@@ -50,7 +57,7 @@ test("G1. Finger deflection under load agrees with kinematics, including thumb o
       used.add(p.id);
     }
   }
-  assert.ok(used.has(5)&&[...used].some(i=>i<5)&&[...used].some(i=>i>5));
+  assert.ok(used.has(0)&&used.has(5)&&[...used].some(i=>i>0&&i<5)&&[...used].some(i=>i>5));
 });
 
 test("G1. Integrating a wire section over the fingertip recovers the measured deflection",()=>{
@@ -107,8 +114,8 @@ function strum(name,chunk){
       for(let j=0;j<n;j++){
         const k=j*STRIDE;
         heard.push(row[k+STUDIO]);
-        if(!row[k+FINGERS+1])continue;
-        const s=row[k+FINGERS+2],wire=k+22+10*s;
+        if(!row[k+SWEEP+1])continue;
+        const s=row[k+SWEEP+2],wire=k+22+10*s;
         if(row[wire+2]>0)active++;
         if(row[wire+9]){
           edges.push(s);
