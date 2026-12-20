@@ -38,6 +38,9 @@ pub mod cavity_gas;
 pub mod cohesive;
 #[cfg(feature = "contact")]
 pub mod contact;
+/// Resolved local continuum escalation and anti-double-indentation ownership
+/// for finite-patch normal contact (bead `frankensim-b8bxd.5.3`).
+pub mod contact_patch;
 /// Rest-state surface dual-area contact quadrature weights (`flexvert_weight0`)
 /// and deterministic pair-multiplicity stiffness divisors for 1D/2D/3D meshes.
 pub mod contact_weights;

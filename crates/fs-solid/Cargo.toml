@@ -73,6 +73,10 @@ path = "tests/contact.rs"
 required-features = ["contact"]
 
 [[test]]
+name = "contact_patch"
+path = "tests/contact_patch.rs"
+
+[[test]]
 name = "contact_weights_der_rod"
 path = "tests/contact_weights_der_rod.rs"
 
