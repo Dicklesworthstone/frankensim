@@ -1011,12 +1011,12 @@ async function start() {
   // Use score landmarks, so the same invitation works with either
   // reading, all three instruments and any duration of the fermata.
   const passages = new Map<number,[string,string]>([
-    [1, ["whole","The bow leaps from C to A. Watch the low string’s reaction after the bow leaves it."]],
+    [1, ["whole","The bow leaps from the lowest string to the highest. Watch the C string keep ringing after the bow leaves it."]],
     [49, ["air","Listen through the rest. The map shows the direct wave. The microphones also hear the room."]],
     [61, ["spectrum","Follow the bright bands as the fingers alternate F♯ and G. The higher bands make the pitch change easier to see."]],
-    [81, ["power","Follow the G and D notches. One finger holds B♭ while another alternates D and E♭."]],
+    [81, ["power","Follow the G and D notches. One finger holds B♭ while another taps E♭ and lifts to let the open D ring."]],
     [90, ["whole","Watch the stopped notes descend from high D. Each jump to another string changes the angle of the bow."]],
-    [91, ["inside","The bow rolls from the low pair to the high pair. Watch the two feet of the bridge rock the top plate."]],
+    [91, ["inside","The bow rolls from E♭ and B♭ up to G and E♭. Watch the two feet of the bridge rock the top plate."]],
   ]);
   const invitation=el("listen-note");
   guide.hidden=!prelude;

@@ -443,7 +443,7 @@ summary::marker { color: var(--gold); }
 }
 .visual nav [aria-pressed=true] { color: #ffcd90; background: #392c21; border-color: #745335; }
 .visual #player-view[aria-pressed=false] { color: var(--sea); }
-.visual:not([data-lens=player]) :is(.hands-camera,.hands-panel),
+.visual:not([data-lens=player]) :is(.hands-camera,.hands-panel,#pad-location),
 .visual[data-lens=player] :is(#scene-note,#show-forces,#forces,#renderer) { display:none; }
 .hands-camera,.hands-controls div { display:flex; gap:2px; }
 .hands-camera {
@@ -562,7 +562,7 @@ summary::marker { color: var(--gold); }
 #experiment button { padding-inline: 10px; font-size: 12px; }
 #experiment [aria-pressed=true], #isolate[aria-pressed=true] { color: var(--gold); background: #443122; border-color: #ac7c49; }
 [data-lens=spectrum] #experiment, [data-lens=air] #show-forces,
-.visual[data-lens=whole] .stage:has(#neck[aria-pressed=true],#bow-detail[aria-pressed=true]) + .lesson #show-forces,
+.visual[data-lens=whole]:has(#neck[aria-pressed=true],#bow-detail[aria-pressed=true]) #show-forces,
 .visual:not([data-lens=air]) :is(.mics,.map-key,#rocking,#relief),
 .visual:not([data-lens=spectrum]) .analysis, .visual:not([data-lens=inside]) .bridge-load,
 .visual[data-lens=spectrum] :is(.zoom,.controls-help),
@@ -570,7 +570,7 @@ summary::marker { color: var(--gold); }
 .visual:is([data-lens=inside],[data-lens=bridge]) #scene-note,
 .visual[data-lens=inside] #renderer { display: none; }
 .visual[data-lens=spectrum] :is(#instrument,#forces) { visibility: hidden; }
-#instrument[aria-busy], #instrument[aria-busy] ~ :is(#forces,.part) { visibility:hidden; }
+#instrument[aria-busy], #instrument[aria-busy] ~ :is(#forces,.part,#pad-location) { visibility:hidden; }
 .visual:not([data-lens=spectrum]) .stage:has(#instrument[aria-busy]):has(#scene-error:empty)::after {
   content:"Drawing the new instrument…"; position:absolute; inset:48% 10% auto;
   text-align:center; color:#ffe5aa; font-size:14px; pointer-events:none;
