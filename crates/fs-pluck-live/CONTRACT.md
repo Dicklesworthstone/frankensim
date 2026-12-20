@@ -1,10 +1,20 @@
-# Live plucked strings
+# Live plucked strings (`fs-pluck-live`)
+
+## Purpose and layer
+
+Layer: `L3` standalone leaf (`[workspace]` root, `cdylib` + `rlib`, pure Rust `std` only).
 
 This standalone L3 leaf is the real-time companion to the K.208 study.
 A wire takes SI construction data, a finite cantilever, a bridge load
 and key gestures. Output is a stereo pressure estimate at 48 kHz. Each
 key controls two separately regulated wires. State belongs to the audio
 thread. The host supplies one construction before the first block.
+
+## Public types and semantics
+
+The crate exposes six `extern "C"` Wasm ABI entry points operating on a single
+thread-local audio-thread `Bank` instance (`pluck_geometry`, `pluck_ports`,
+`pluck_prepare`, `pluck_key`, `pluck_output`, `pluck_render`).
 
 The cutoff is the lower of 80 modes per wire and 16.5 kHz. Two transverse
 directions use mass-normalised pinned stiff-string modes. The constant
@@ -18,6 +28,67 @@ mass and stiffness matrix, with diagonal loss, local air impedance and
 two baffled receivers. They contain neither samples nor a performance.
 See `apps/instrument-lab/tools/k208_live.py`.
 
+## Invariants
+
+- Audio sample rate is fixed at 48 kHz (`RATE = 48_000`), maximum render block
+  is 128 frames (`BLOCK = 128`), maximum wire count is 112 (`WIRES = 112`),
+  and retained plate mode count is 128 (`LOW = 128`).
+- The host must copy plate data before configuring the wires, and read the two
+  128-frame channels and probes after rendering.
+- No memory growth, I/O, locks or allocation during audio rendering.
+- The bank widens the interleaved bridge coefficients once at setup. Wasm
+  SIMD advances the two transverse components together, adding their receiver
+  contributions in the original order.
+- Gestures split blocks at the requested sample. An empty block leaves the
+  last output and probes intact.
+- Quill contact and changing damper pressure use the sample loop. With zero
+  drive and constant drag the solver batches each mode across the free interval
+  or up to the next retirement check under a fully seated damper.
+
+## Error model
+
+- `pluck_prepare(count)` returns `false` and rejects configuration if `count`
+  exceeds `WIRES` or supplied construction/table data fails admission; it
+  never mutates live audio output on refusal.
+- Invalid key indices or zero-frame render calls are bounded no-ops that leave
+  previously buffered output and probes intact.
+
+## Determinism class
+
+Same-ISA deterministic (`G5`): identical gesture schedules and constructions
+produce identical stereo output independent of render block partitioning on
+the same target (`g5_pressure_independent_of_block_size`).
+
+## Cancellation behavior
+
+Synchronous bounded per-block audio rendering (`<= 128` frames per `pluck_render`
+call); no background threads, async tasks, or blocking I/O exist inside the leaf.
+
+## Unsafe boundary
+
+`[lints.rust] unsafe_code = "deny"` across the crate. The Wasm exports operate
+on one thread-local instance. Only the `#[unsafe(no_mangle)]` export attributes
+in `mod abi` opt out of the unsafe-code lint. There are no unsafe memory
+operations in Rust, and no foreign pointers enter Rust.
+
+## Feature flags
+
+None (single default feature set; Wasm `simd128` vectorization is selected via
+`#[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]`).
+
+## Conformance tests
+
+- `g1_damped_pole` (G1): checks pole frequency and free decay against the exact
+  analytical damped harmonic oscillator.
+- `g3_tap_rings_then_damps_and_can_restrike` (G3): checks pluck, return,
+  damping retirement, and re-strike lifecycle.
+- `g5_empty_block_preserves_loaded_quill` (G5): verifies zero-frame render
+  preserves loaded quill state and output buffers.
+- `g5_pressure_independent_of_block_size` (G5): compares different block
+  partitions (128 vs 37 frames) on the same target for exact equality.
+
+## No-claim boundaries
+
 This is a weak-loading approximation. It omits high plate free transients,
 sympathetic coupling back to other strings, moving ends, the jack follower
 dynamics, axial strain, afterlengths, cavity and lid. The pressure quadrature
@@ -27,18 +98,3 @@ images. Panel-covered wall area is approximated as fully absorbing.
 Calibration is 3 Pa per full scale for all constructions. Attack transients
 and output level have no accuracy guarantee. The full score remains a
 different, offline solver.
-
-The Wasm exports operate on one thread-local instance. Only the export
-attributes opt out of the unsafe-code lint. There are no unsafe memory
-operations in Rust. The host must copy plate data before configuring
-the wires, and read the two 128-frame channels and probes after rendering.
-No memory growth, I/O, locks or allocation during audio rendering.
-The bank widens the interleaved bridge coefficients once at setup. Wasm
-SIMD advances the two transverse components together, adding their receiver
-contributions in the original order. Gestures split blocks at the requested
-sample. An empty block leaves the last output and probes intact. Quill
-contact and changing damper pressure use the sample loop. With zero drive
-and constant drag the solver batches each mode across the free interval
-or up to the next retirement check under a fully seated damper.
-G1 checks pole frequency and free decay. G3 checks pluck, return and
-re-strike. G5 compares different block partitions on the same target.

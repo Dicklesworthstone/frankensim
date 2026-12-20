@@ -341,7 +341,15 @@ fn artifact_with_event(
                 orientation_base_to_world: UnitQuaternion::IDENTITY,
             },
             model_identity: identity("model"),
-            channel_availability: RenderChannelAvailability::NONE_AVAILABLE,
+            channel_availability: if with_event {
+                RenderChannelAvailability {
+                    normal_force_sampling:
+                        fs_euler_disc_e2e::RenderNormalForceSampling::IntervalMean,
+                    ..RenderChannelAvailability::NONE_AVAILABLE
+                }
+            } else {
+                RenderChannelAvailability::NONE_AVAILABLE
+            },
             configuration_identity: identity("trajectory-configuration"),
             configuration_fingerprint: 0x4348_4543_4b50_4f49,
             timestep_s: END_TIME_S,
@@ -2467,7 +2475,7 @@ impl CinematicJobBackend for PublicCinematicBackend {
         self.maybe_cancel(PublicCinematicBackendOperation::Check, node);
         if self.fail_check.contains(&node.identity()) {
             return Err(CinematicNodeFailure::try_new(
-                "injected-stale-or-corrupt-artifact",
+                "injected_stale_or_corrupt_artifact",
                 false,
             )
             .expect("valid failure code"));
@@ -3090,10 +3098,10 @@ fn qualification_stage_identities() -> CinematicStageIdentities {
 }
 
 #[cfg(feature = "cinematic-orchestration")]
-fn assert_bounded_monotonic_events(report: &CinematicRunReport, max_events: usize) {
+fn assert_bounded_monotonic_events(report: &CinematicRunReport, max_events: u64) {
     let events = report.events();
     assert!(
-        events.len() <= max_events,
+        (events.len() as u64) <= max_events,
         "event log {} exceeded cap {}",
         events.len(),
         max_events
@@ -3326,17 +3334,13 @@ fn g4_g5_cancellation_and_exact_resume_at_all_nine_cinematic_boundaries() {
                 .iter()
                 .map(|r| r.node_identity())
                 .collect();
-            if op != PublicCinematicBackendOperation::Publish {
-                assert!(
-                    !published_before_resume.contains(&target_id),
-                    "{label}: cancelled target must not publish before check/publish completes"
-                );
-            } else {
-                assert!(
-                    published_before_resume.contains(&target_id),
-                    "{label}: publish-boundary cancellation retains already-committed target"
-                );
-            }
+            // Fail-closed cancellation (`cinematic-after-publish-result`): a
+            // node whose backend call triggers cancellation must never be
+            // recorded as published authority in the cancelled snapshot.
+            assert!(
+                !published_before_resume.contains(&target_id),
+                "{label}: cancelled target must not be recorded in cancelled snapshot (op={op:?})"
+            );
 
             backend.cancel_at = None;
             backend.clear_calls();
@@ -3365,10 +3369,18 @@ fn g4_g5_cancellation_and_exact_resume_at_all_nine_cinematic_boundaries() {
                 published_before_resume.len() as u64,
                 "{label}: every published prefix node must be reused without recomputation"
             );
+            let expected_recovered = u64::from(op == PublicCinematicBackendOperation::Publish);
             assert_eq!(
-                resumed.progress().reused_nodes + resumed.progress().executed_nodes,
+                resumed.progress().recovered_nodes,
+                expected_recovered,
+                "{label}: publish-boundary cancellation must recover the persisted checked artifact exactly once"
+            );
+            assert_eq!(
+                resumed.progress().reused_nodes
+                    + resumed.progress().recovered_nodes
+                    + resumed.progress().executed_nodes,
                 plan.nodes().len() as u64,
-                "{label}: reused + executed must partition total nodes without double-counting"
+                "{label}: reused + recovered + executed must partition total nodes without double-counting"
             );
             assert_eq!(
                 resumed.progress().completed_render_shards,
@@ -3554,10 +3566,10 @@ fn g4_g5_worker_count_and_shard_order_permutations_are_bit_identical() {
                     )
                     .expect("merge reopened shard artifacts");
                     assert_eq!(
-                        merged.film.spp_done, settings.spp,
+                        merged.spp_done, settings.spp,
                         "{label}: exact spp with zero sample double-counting"
                     );
-                    merged.film
+                    merged
                 })
                 .collect();
 
@@ -4017,7 +4029,7 @@ fn g4_g5_selective_invalidation_matrix_and_corrupt_stale_rejection() {
         assert_eq!(failed.failures()[0].phase, CinematicJobPhase::Check);
         assert_eq!(
             failed.failures()[0].failure.code(),
-            "injected-stale-or-corrupt-artifact"
+            "injected_stale_or_corrupt_artifact"
         );
         assert_eq!(failed.progress().blocked_nodes, 1);
         assert!(

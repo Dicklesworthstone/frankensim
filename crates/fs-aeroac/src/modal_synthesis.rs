@@ -232,7 +232,7 @@ impl ModalSynthesisCheckpoint {
 
     /// Content identity of the exact model, sample boundary, and modal state.
     #[must_use]
-    pub(crate) fn identity(&self) -> ContentHash {
+    pub fn identity(&self) -> ContentHash {
         let mut bytes = Vec::with_capacity(52 + self.states.len() * 20);
         bytes.extend_from_slice(&MODAL_SYNTHESIS_ALGORITHM_VERSION.to_le_bytes());
         bytes.extend_from_slice(self.model_identity.as_bytes());
