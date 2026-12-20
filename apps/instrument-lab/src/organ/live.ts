@@ -410,7 +410,8 @@ const midiDevice=el("midiDevice") as HTMLSelectElement;
 let midiOn=false,midiMessage="";
 const gestures=new MidiGestures(g=>{
   if(g.kind==="release")release("m"+g.channel+"/"+g.note);
-  if(g.kind!=="press")return;
+  // Like the keys: nothing before the pipes are ready or after audio failed.
+  if(g.kind!=="press"||keys[0]!.disabled)return;
   const j=byNote.get(g.note);
   if(j===undefined){
     status.textContent=pitch(g.note)+" has no pipe here: "+pitch(lowest)+" to "+pitch(highest);
