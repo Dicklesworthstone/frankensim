@@ -234,6 +234,17 @@ impl SeriesImpedance {
         self.frame_at_flow(flow, pressure, reflected, quadratic_power)
     }
 
+    fn next_storage(&self, flow: f64, effort: f64) -> ImpedanceState {
+        ImpedanceState {
+            inertive_flow_m3_s: if self.spec.inertance_pa_s2_m3 > 0.0 {
+                2.0 * flow - self.state.inertive_flow_m3_s
+            } else {
+                0.0
+            },
+            compliance_pressure_pa: effort,
+        }
+    }
+
     fn frame_at_flow(
         &self,
         flow: f64,
@@ -241,19 +252,12 @@ impl SeriesImpedance {
         reflected: f64,
         quadratic_power: f64,
     ) -> Result<ImpedanceFrame, WaveguideError> {
-        let old = self.state;
-        let state = ImpedanceState {
-            inertive_flow_m3_s: if self.spec.inertance_pa_s2_m3 > 0.0 {
-                2.0 * flow - old.inertive_flow_m3_s
-            } else {
-                0.0
-            },
-            compliance_pressure_pa: if self.spec.compliance_m3_pa.is_some() {
-                old.compliance_pressure_pa + 2.0 * (self.compliance_coefficient * flow)
-            } else {
-                0.0
-            },
+        let effort = if self.spec.compliance_m3_pa.is_some() {
+            self.state.compliance_pressure_pa + 2.0 * (self.compliance_coefficient * flow)
+        } else {
+            0.0
         };
+        let state = self.next_storage(flow, effort);
         let stored_energy_j = self.energy_at(state);
         let frame = ImpedanceFrame {
             state,
@@ -319,5 +323,111 @@ impl SeriesImpedance {
         let frame = self.preview_step(incident)?;
         self.accept_frame(frame);
         Ok(frame)
+    }
+}
+
+/// One translating mount shared by any number of incident lines. The
+/// effort/flow pair here is force and linear velocity. A unit-area piston
+/// maps this to the series owner without changing power or stored energy.
+/// The sum of the line impedances is a boundary load, never material drag.
+#[derive(Clone, Copy, Debug)]
+pub struct TranslatingMount {
+    load: SeriesImpedance,
+    stiffness: f64,
+    displacement: f64,
+    rate: f64,
+    resistance: f64,
+    mobility: f64,
+}
+
+impl TranslatingMount {
+    /// Bind a point mass, viscous restraint and elastic support to a port.
+    /// For a pivoted bar use its inertia divided by the lever arm squared.
+    ///
+    /// # Errors
+    /// Refuses negative, nonfinite or unrepresentable coefficients.
+    pub fn new(
+        mass_kg: f64,
+        drag_n_s_m: f64,
+        stiffness_n_m: f64,
+        line_impedance_n_s_m: f64,
+        dt_s: f64,
+    ) -> Result<Self, WaveguideError> {
+        let spec = SeriesImpedanceSpec {
+            resistance_pa_s_m3: drag_n_s_m,
+            inertance_pa_s2_m3: mass_kg,
+            compliance_m3_pa: (stiffness_n_m != 0.).then(|| stiffness_n_m.recip()),
+        };
+        let load = SeriesImpedance::new(spec, line_impedance_n_s_m, dt_s)?;
+        let resistance = load.affine_pressure()?.1 + line_impedance_n_s_m;
+        let rate = dt_s.recip();
+        let mobility = resistance.recip();
+        if !rate.is_finite() || !mobility.is_finite() || mobility <= 0. {
+            return Err(WaveguideError("unrepresentable mechanical mobility"));
+        }
+        Ok(Self {
+            load, stiffness: stiffness_n_m, displacement: 0., rate, resistance, mobility,
+        })
+    }
+
+    /// Solve for common midpoint velocity in m/s. Supply the sum of
+    /// blocked forces (2 Z a for each incident velocity wave a). Each
+    /// reflected velocity is v - a, so sum Z(a² - (v-a)²) equals F v.
+    ///
+    /// # Errors
+    /// No state changes when the underlying energy or port solve refuses.
+    #[inline]
+    pub fn advance(&mut self, blocked_force_n: f64) -> Result<f64, WaveguideError> {
+        // Stay in displacement coordinates. Updating force by integrating
+        // k*v instead changes rounding and the time a dry contact releases.
+        let history = self.load.affine_pressure()?.0;
+        let net = blocked_force_n - history;
+        let v = if self.stiffness == 0. {
+            net / self.resistance
+        } else {
+            self.mobility * net
+        };
+        let x = self.displacement + v / self.rate;
+        let state = self.load.next_storage(v, self.stiffness * x);
+        if !v.is_finite() || !x.is_finite() || !self.load.energy_at(state).is_finite() {
+            return Err(WaveguideError("unrepresentable mechanical storage"));
+        }
+        self.load.state = state;
+        self.displacement = x;
+        Ok(v)
+    }
+
+    /// Translation from the rest position, in metres.
+    #[must_use]
+    pub fn displacement_m(&self) -> f64 { self.displacement }
+
+    /// Kinetic plus elastic energy of this mount.
+    #[must_use]
+    pub fn stored_energy_j(&self) -> f64 { self.load.stored_energy_j() }
+}
+
+#[cfg(test)]
+mod mount_tests {
+    use super::TranslatingMount;
+
+    #[test]
+    fn g0_unequal_cables_exchange_work_at_a_suspended_payload() {
+        let dt = 0.0002;
+        let z = [7., 3., 12.];
+        let mut load = TranslatingMount::new(2., 0., 400., z.iter().sum(), dt).unwrap();
+        let mut work = 0.;
+        for n in 0..3000 {
+            let a = [if n < 100 { 0.2 } else { 0. }, 0., if n < 40 { -0.1 } else { 0. }];
+            let f = (0..3).map(|i| 2. * z[i] * a[i]).sum();
+            let v = load.advance(f).unwrap();
+            for (incident, impedance) in a.into_iter().zip(z) {
+                work += dt * impedance * (incident * incident - (v - incident).powi(2));
+            }
+            assert!((work - load.stored_energy_j()).abs() < 1e-14);
+        }
+        let before = load.stored_energy_j();
+        assert!(before > 0.);
+        assert!(load.advance(f64::NAN).is_err());
+        assert_eq!(before.to_bits(), load.stored_energy_j().to_bits());
     }
 }

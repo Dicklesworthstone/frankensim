@@ -1,7 +1,7 @@
 // From apps/instrument-lab, use the release Wasm and coefficients from
-// engine-violin/CONTRACT.md. Keep this site independent of Explorer builds.
+// ../../crates/fs-sliding-spans/CONTRACT.md. Keep this site independent of Explorer builds.
 // mkdir -p dist/violin-live-site/violin/live
-// node tools/build-violin-live.mjs dist/violin-live-site/violin/live/index.html violin_live.wasm coefficients.bin
+// node tools/build-violin-live.mjs dist/violin-live-site/violin/live/index.html fs_sliding_spans.wasm coefficients.bin
 // wrangler deploy --config cloudflare/violin-live.jsonc
 {
   "name": "frankensim-violin-live",

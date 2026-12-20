@@ -52,7 +52,7 @@ button:hover{border-color:var(--sun)}
 @media(max-width:620px){
  #angles{gap:3px;padding:5px}
  #angles button{font-size:12px;padding:4px 7px}
- #renderState:not(:empty){width:100%;font-size:10px;text-align:center}
+ #renderState:not(:empty){width:100%;padding-top:4px;font-size:10px;text-align:center}
  #picture:has(#instrument:not([hidden])){height:clamp(218px,67vw,340px)}
 }
 #picture{position:relative;height:clamp(200px,29vh,316px);background:radial-gradient(ellipse at 40% 45%,#58342370,transparent 62%),linear-gradient(116deg,#151919,#0a1418 78%)}

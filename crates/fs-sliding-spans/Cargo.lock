@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
-name = "violin-live"
+name = "fs-sliding-spans"
 version = "0.1.0"
+dependencies = [
+ "fs-math",
+]
+
+[[package]]
+name = "fs-math"
+version = "0.0.1"

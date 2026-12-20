@@ -1,0 +1,23 @@
+[package]
+name = "fs-sliding-spans"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Coupled stiff strings, moving friction contacts and a passive modal termination"
+
+[package.metadata.frankensim]
+layer = "L3"
+
+[workspace]
+
+[dependencies]
+fs-math = { path = "../fs-math" }
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[profile.release]
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = true

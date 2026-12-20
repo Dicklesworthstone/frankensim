@@ -8,18 +8,19 @@ import assert from 'node:assert/strict'
 const path=process.env.VIOLIN_LIVE_PAGE
 const test=(name,body)=>run(name,{skip:path?false:'Set VIOLIN_LIVE_PAGE to a built Play-Violin.html'},body)
 const html=path&&readFileSync(path,'utf8')
-function bytes(id){
+function bytes(id,page=html){
   const tag='<script id="'+id+'" type="application/octet-stream">'
-  const begin=html.indexOf(tag)
+  const begin=page.indexOf(tag)
   assert(begin>=0)
-  return Buffer.from(html.slice(begin+tag.length,html.indexOf('</script>',begin)),'base64')
+  return Buffer.from(page.slice(begin+tag.length,page.indexOf('</script>',begin)),'base64')
 }
 const module=path&&new WebAssembly.Module(bytes('wasm'))
 const model=path&&bytes('model')
+const cardBytes=path&&model.length-16*48000*4
 function violin(){
   const v=new WebAssembly.Instance(module).exports
-  new Uint8Array(v.memory.buffer,v.card(),14560).set(model.subarray(0,14560))
-  v.init()
+  new Uint8Array(v.memory.buffer,v.card(),cardBytes).set(model.subarray(0,cardBytes))
+  assert(v.init(cardBytes))
   v.controls(.58,0,1)
   const block=new Float32Array(v.memory.buffer,v.buffer(),1080)
   const times=[]
@@ -38,20 +39,102 @@ function violin(){
 }
 const rms=a=>Math.sqrt(a.reduce((s,x)=>s+x*x,0)/a.length)
 
-function processor(){
+test('G0 a single suspended line excites only its two physical ports',()=>{
+  const v=new WebAssembly.Instance(module).exports
+  // A bare lab wire on a flexible support. One oblique mode couples the
+  // axes. Leave the other six ports disconnected, including at the sensor.
+  const data=new Float64Array([
+    1,.32,0,.01,.1,1e-5,1100,2,
+    .7,.009,.003,1200,36,90,7e9,2e6,24,48,
+    .32,45,.002,2e-5,0,0,.026,1500,1.2,10,0,.055,0,0,.998,.997,.989,.13,
+    1950,12,1,0,0,0,.2,0,0,0
+  ])
+  new Float64Array(v.memory.buffer,v.card(),data.length).set(data)
+  assert(v.init(data.byteLength))
+  const block=new Float32Array(v.memory.buffer,v.buffer(),1080)
+  v.note(3,0,1,false)
+  assert(v.render(128))
+  assert(block.every(x=>x===0))
+  v.note(0,0,1,false)
+  const energy=new Float64Array(8)
+  for(let n=0;n<84;n++){
+    assert(v.render(128))
+    for(let i=0;i<8;i++){
+      const q=block.subarray(135*i,135*i+128)
+      assert(q.every(Number.isFinite))
+      energy[i]+=rms(q)**2
+    }
+  }
+  assert(energy[0]>0&&energy[4]>0)
+  for(const i of [1,2,3,5,6,7])assert.equal(energy[i],0)
+})
+
+test('G0 refuse unresolved or incomplete assemblies without replaying the last block',()=>{
+  const {v,play,block}=violin()
+  v.note(0,0,1,false)
+  play(4608)
+  assert(block.some(x=>x!==0))
+  const card=new Float64Array(v.memory.buffer,v.card(),cardBytes/8)
+  for(const [i,x] of [[0,0],[0,1.5],[0,5],[1,NaN],[4,0],[9,-1],[12,1e200],[13,1.2],[17,513],[19,-1],[20,2],[21,1e250],[30,.1],[31,-1],[32,1.01],[90,0],[91,-1]]){
+    const saved=card[i]
+    card[i]=x
+    assert(!v.init(cardBytes),'field '+i)
+    assert(!v.render(128))
+    assert(block.every(x=>x===0))
+    card[i]=saved
+  }
+  for(const length of [0,cardBytes-1,cardBytes-8,v.capacity()+8])assert(!v.init(length))
+  assert(v.init(cardBytes))
+  assert(v.render(128))
+  assert(block.every(x=>x===0))
+})
+
+function processor(page=html){
   // Run the embedded worklet and solver on a deterministic audio clock.
+  const binary=page===html?module:new WebAssembly.Module(bytes('wasm',page))
+  const input=page===html?model:bytes('model',page)
   let Processor
-  runInNewContext(html.split('<script id="worklet" type="text/plain">')[1].split('</script>')[0],{
+  runInNewContext(page.split('<script id="worklet" type="text/plain">')[1].split('</script>')[0],{
     sampleRate:48000,AudioWorkletProcessor:class {port={postMessage(){}}},
     registerProcessor:(_,type)=>{Processor=type}
   })
-  const p=new Processor({processorOptions:{module,card:model.subarray(0,14560)}})
+  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4)}})
   const outputs=Array.from({length:8},()=>[new Float32Array(128)])
   const send=data=>p.port.onmessage({data})
   const advance=n=>{for(let i=0;i<n;i++)assert(p.process([],outputs))}
   send({type:'controls',level:.58,vibrato:0,pressure:1})
-  return {p,send,advance}
+  return {p,send,advance,outputs,room:input.subarray(-16*48000*4)}
 }
+
+// Supply a saved, self-contained page to compare both releases on the
+// same audio clock without embedding a control performance in production.
+if(process.env.VIOLIN_REFERENCE_PAGE)test('G5 the reference phrase retains every force sample and room coefficient',()=>{
+  const baseline=processor(readFileSync(process.env.VIOLIN_REFERENCE_PAGE,'utf8'))
+  const current=processor()
+  assert(current.room.equals(baseline.room),'room transfer changed')
+  const notes=runInNewContext(html.split('const exercise=')[1].split('function finishPhrase')[0],
+    {roots:[55,62,69,76]})
+  assert(notes.length>0)
+  for(const host of [baseline,current]){
+    host.send({type:'player',firmness:1})
+    host.send({type:'controls',level:.58,vibrato:.64,pressure:1})
+    host.send({type:'phrase',serial:1,notes})
+  }
+  const frames=notes.reduce((total,n)=>total+n.frames,0)+96000
+  let peak=0
+  for(let i=0;i<frames;i+=128){
+    for(const host of [baseline,current]){
+      for(const [output] of host.outputs)output.fill(0)
+      host.advance(1)
+    }
+    for(let k=0;k<8;k++){
+      const a=baseline.outputs[k][0],b=current.outputs[k][0]
+      assert(Buffer.from(a.buffer).equals(Buffer.from(b.buffer)), 'port '+k+' at frame '+i)
+      for(const f of b)peak=Math.max(peak,Math.abs(f))
+    }
+  }
+  assert(Number.isFinite(peak)&&peak>0)
+})
 
 test('G3 a tap over a held key reaches the string before it returns',()=>{
   const {p,send,advance}=processor()
@@ -253,7 +336,7 @@ test('G5 phrase forces agree through a short rest inside one host quantum',()=>{
 test('G5 reinitializing the bank preserves already mapped worklet views',()=>{
   const {v,block}=violin()
   for(let k=0;k<5;k++){
-    v.init()
+    assert(v.init(cardBytes))
     assert.equal(block.buffer,v.memory.buffer)
     assert.equal(block.length,1080)
   }

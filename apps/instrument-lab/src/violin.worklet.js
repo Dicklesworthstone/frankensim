@@ -1,12 +1,13 @@
 // A single persistent 96 kHz instrument. No fetching or per-note audio buffers.
 // Post the solved state at 30 Hz. Keep one packet in flight at a time.
-class ViolinProcessor extends AudioWorkletProcessor {
+class MovingContactProcessor extends AudioWorkletProcessor {
   constructor({processorOptions: {module,card}}){
     super()
     if(sampleRate!==48000)throw Error('Use a 48 kHz audio context')
     const v=this.v=new WebAssembly.Instance(module).exports
+    if(card.byteLength>v.capacity())throw Error('Mechanical assembly too large')
     new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(card)
-    v.init()
+    if(!v.init(card.byteLength))throw Error('Mechanical assembly rejected')
     this.output=new Float32Array(v.memory.buffer,v.buffer(),1080)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
     this.packet=new Float32Array(79)
@@ -150,4 +151,4 @@ class ViolinProcessor extends AudioWorkletProcessor {
     return true
   }
 }
-registerProcessor('cannone',ViolinProcessor)
+registerProcessor('moving-contact',MovingContactProcessor)

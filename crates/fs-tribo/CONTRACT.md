@@ -2005,6 +2005,21 @@ source-card/patch replay mutation, and a no-target-field source scan.
 
 `tests/sw_calibration_law.rs` (no feature) covers the calibration curves: the eq. (13) curve equals `FrictionLaw::ShiftedPower` bit for bit, `Hyperbolic` maps to rounding, the eq. (13) calibration reproduces eq. (13) through Eq. (20) at relative 1e-12 and its steady sliding approaches eq. (13), an over-fast decay and the other laws refuse by name.
 
+## Sliding film with bounded diffusion memory
+
+`rosin_thermal::finite_memory` resolves two sliding contacts on a common
+reciprocal support. Each patch has a temperature and 36 diffusion rates
+on each side. `RosinContact::diffusive_layer` maps the thermal solids,
+radius and layer thickness into those coefficients. The API takes
+loads in N, velocities in m/s and mobility in (m/s)/N. It returns two
+tractions in N. A lifted edge contributes no new heat. A band drive,
+a sliding carriage or a fabric transport roller with a resin coating
+can present this interface. G0 checks heat input in partial slip, G1
+compares sliding friction to the direct power law and G3 swaps the
+detached edge. The steady fit extrapolates above 0.3 m/s and the yield
+table saturates at its 5 m/s endpoint. The bounded reduction carries
+none of the full-history model's error guarantees.
+
 ## No-claim boundaries
 
 The rate-and-state and LuGre benchmarks carry synthetic parameters. The Smith

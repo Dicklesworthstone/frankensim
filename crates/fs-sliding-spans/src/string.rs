@@ -1,7 +1,11 @@
 use super::{
-    RATE,
-    moving_span::{Contact, MovingSpan},
+    Invalid, RATE,
+    assembly::{Strip, Supports, Wire},
+    flexural::{FlexuralTransit as Bend, Flexure},
+    impedance::TranslatingMount,
+    moving_span::Contact,
     rosin::{Law, Rosin},
+    section::AllpassSection,
 };
 
 #[derive(Clone, Copy)]
@@ -14,58 +18,6 @@ impl Tap {
         let i = delay as usize;
         let x = delay - i as f64;
         Self { i, x }
-    }
-}
-
-// Low-frequency travelling root of μω² = T k² + EI k⁴, as in the
-// offline Medium::propagation in tools/bowed_strings.rs. In digital
-// radians, phase lag over t samples is t*(w - bend*w³/2 + O(w⁵)).
-// One first-order allpass contributes d*w - (d³-d)*w³/12. Subtract
-// its DC delay from the line so bending does not detune the string.
-struct Bend<const N: usize> {
-    memory: [f64; N],
-    time: f64,
-    delay: f64,
-    a: f64,
-    b: f64,
-}
-
-impl<const N: usize> Bend<N> {
-    fn new() -> Self {
-        Self {
-            memory: [0.; N],
-            time: 0.,
-            delay: 0.,
-            a: 0.,
-            b: 1.,
-        }
-    }
-
-    fn tune(&mut self, time: f64, bend: f64) -> f64 {
-        // Each path belongs to one wire, so its bend parameter is fixed.
-        if self.time == time {
-            return time - self.delay;
-        }
-        self.time = time;
-        let target = 6. * bend * time / N as f64;
-        let mut d = (target + 1.).cbrt();
-        for _ in 0..4 {
-            d -= (d * d * d - d - target) / (3. * d * d - 1.);
-        }
-        self.a = (1. - d) / (1. + d);
-        self.b = (1. - self.a * self.a).sqrt();
-        self.delay = N as f64 * d;
-        time - self.delay
-    }
-
-    fn pass(&mut self, mut x: f64) -> f64 {
-        // Orthogonal scattering preserves stored energy as the finger moves.
-        for s in &mut self.memory {
-            let y = self.a * x + self.b * *s;
-            *s = self.b * x - self.a * *s;
-            x = y;
-        }
-        x
     }
 }
 
@@ -92,56 +44,47 @@ impl<const N: usize> Line<N> {
     }
 }
 
-// Same G afterlength setup as the Concert assembly (violin.py::wolf_weight).
-// Its location and tuning were fitted in the studio, not measured on Il Cannone.
+// A point mass transfers momentum between adjacent sections. No target
+// frequency is involved in the scattering or the construction of the load.
 struct Sleeve {
     outward: Line<64>,
     inward: Line<64>,
-    speed: f64,
+    mount: TranslatingMount,
     out_bend: Bend<4>,
     in_bend: Bend<4>,
     tap: Tap,
-    inertia: f64,
 }
 
 impl Sleeve {
-    const DISTANCE: f64 = 0.034;
-    fn new(row: &[f64], period: f64, bend: f64) -> Self {
-        let far = AFTER - Self::DISTANCE;
+    fn new(wire: &Wire, period: f64, bend: Flexure) -> Result<Self, Invalid> {
         let mut out_bend = Bend::new();
         let mut in_bend = Bend::new();
-        let time = Self::DISTANCE * period / (2. * row[0]);
-        let tap = Tap::new(out_bend.tune(time, bend));
-        in_bend.tune(time, bend);
-        let omega = std::f64::consts::TAU * 440. * 2.0_f64.powf(4. / 12.);
-        let k = omega * (row[2] / row[1]).sqrt();
-        let stiffness = row[1] * k * (1. / (k * Self::DISTANCE).tan() + 1. / (k * far).tan());
-        Self {
+        let time = wire.station * period / (2. * wire.propagation[0]);
+        let tap = Tap::new(out_bend.tune(time, bend).map_err(|_| Invalid::Singular)?);
+        in_bend.follow(&out_bend);
+        let z = (wire.propagation[1] * wire.propagation[2]).sqrt();
+        Ok(Self {
             outward: Line([0.; 64]),
             inward: Line([0.; 64]),
-            speed: 0.,
+            mount: TranslatingMount::new(wire.mass, 0., 0., 2. * z, 1. / RATE)
+                .map_err(|_| Invalid::Singular)?,
             out_bend,
             in_bend,
             tap,
-            inertia: RATE * stiffness / (omega * omega),
-        }
+        })
     }
 
-    fn scatter(&mut self, head: usize, wave: f64, b: f64, z: f64) -> f64 {
+    fn scatter(&mut self, head: usize, wave: f64, b: f64, z: f64) -> Option<f64> {
         let a = self.out_bend.pass(self.outward.read_tap(head, self.tap));
         // Midpoint work at the two ports changes the sleeve's kinetic energy.
-        let v = (self.inertia * self.speed + z * (a + b)) / (self.inertia + z);
-        self.speed = 2. * v - self.speed;
+        let v = self.mount.advance(2. * z * (a + b)).ok()?;
         self.outward.0[head & 63] = wave;
         self.inward.0[head & 63] = v - a;
-        v - b
+        Some(v - b)
     }
 }
 
-const AFTER: f64 = 0.055;
-
-// A moving termination needs two one-way paths. G's last leg starts at
-// the sleeve. The other three start at their respective bridge notches.
+// The last leg starts at an optional sleeve or at the bridge notch.
 struct Leg {
     tap: Tap,
     outward: Line<64>,
@@ -151,18 +94,18 @@ struct Leg {
 }
 
 impl Leg {
-    fn new(time: f64, bend: f64) -> Self {
+    fn new(time: f64, bend: Flexure) -> Result<Self, Invalid> {
         let mut out_bend = Bend::new();
         let mut in_bend = Bend::new();
-        let tap = Tap::new(out_bend.tune(time, bend));
-        in_bend.tune(time, bend);
-        Self {
+        let tap = Tap::new(out_bend.tune(time, bend).map_err(|_| Invalid::Singular)?);
+        in_bend.follow(&out_bend);
+        Ok(Self {
             tap,
             outward: Line([0.; 64]),
             inward: Line([0.; 64]),
             out_bend,
             in_bend,
-        }
+        })
     }
 
     fn returning(&mut self, head: usize) -> f64 {
@@ -174,58 +117,43 @@ impl Leg {
 // swings of a rigid bar pivoted at the tailgut. For a uniform bar, the
 // head sees I/L² = m/3 and the axial preload gives stiffness sum(T)/L.
 // The four slots have the same velocity in each plane. No roll or flex.
-pub struct Tailpiece {
-    inertia: f64,
-    stiffness: f64,
-    mobility: f64,
-    position: [f64; 2],
-    speed: [f64; 2],
+pub struct PivotBar {
+    axes: [TranslatingMount; 2],
 }
-impl Tailpiece {
-    pub fn new(card: &[f64]) -> Self {
-        // Il Cannone part-volumes.tsv (mm³), assumed ebony as on the
-        // fingerboard. Pivot and string row at the drawing's two ends.
-        let inertia = 2. * RATE * 13706.5e-9 * 1210. / 3.;
+impl PivotBar {
+    pub fn new(support: Supports, wires: &[Wire]) -> Result<Self, Invalid> {
+        let mass = support.volume * support.density / 3.;
         let mut stiffness = 0.;
         let mut impedance = 0.;
-        for row in card[..40].as_chunks::<10>().0 {
-            stiffness += row[1] / 0.105;
+        for wire in &wires[..support.count] {
+            let row = &wire.propagation;
+            stiffness += row[1] / support.pivot;
             impedance += (row[1] * row[2]).sqrt();
         }
-        Self {
-            inertia,
-            stiffness,
-            mobility: 1. / (inertia + stiffness / (2. * RATE) + impedance),
-            position: [0.; 2],
-            speed: [0.; 2],
-        }
+        let axis = TranslatingMount::new(mass, 0., stiffness, impedance, 1. / RATE)
+            .map_err(|_| Invalid::Singular)?;
+        Ok(Self { axes: [axis; 2] })
     }
 
-    fn midpoint(&mut self, plane: usize, drive: f64) -> f64 {
-        // Each incident velocity wave a contributes Z(2a - v) to the
-        // head. The four -Zv terms are on the left, in mobility.
-        let v = self.mobility
-            * (self.inertia * self.speed[plane] - self.stiffness * self.position[plane] + drive);
-        self.position[plane] += v / RATE;
-        self.speed[plane] = 2. * v - self.speed[plane];
-        v
-    }
-
-    pub fn step(&mut self, strings: &mut [StringState; 4], head: usize) {
+    pub fn step(&mut self, strings: &mut [StringState], head: usize) -> bool {
         for j in 0..2 {
             let mut drive = 0.;
-            let incoming = strings.each_mut().map(|s| {
+            let mut incoming = [0.; 4];
+            for (s, slot) in strings.iter_mut().zip(&mut incoming) {
                 let leg = &mut s.planes[j].leg;
                 let a = leg.out_bend.pass(leg.outward.read_tap(head, leg.tap));
                 drive += 2. * s.z * a;
-                a
-            });
-            let v = self.midpoint(j, drive);
+                *slot = a;
+            }
+            let Ok(v) = self.axes[j].advance(drive) else {
+                return false;
+            };
             for (s, a) in strings.iter_mut().zip(incoming) {
                 // Retain the round-trip attenuation of the fixed support.
-                s.planes[j].leg.inward.0[head & 63] = 0.998 * (v - a);
+                s.planes[j].leg.inward.0[head & 63] = s.wire.tail_return * (v - a);
             }
         }
+        true
     }
 }
 
@@ -233,7 +161,7 @@ impl Tailpiece {
 // interior-node reduction of Strip::predict in tools/bowed_strings.rs.
 // SI values from matdb/seed-v1/bow-hair-horse-pitteroff-woodhouse-acustica1998.
 #[derive(Default)]
-struct Hair {
+struct AxialNode {
     lag: f64,
     rate: f64,
     stiffness: f64,
@@ -241,23 +169,17 @@ struct Hair {
     drive: f64,
 }
 
-impl Hair {
-    // Half the ribbon mass per strip.
-    const MASS: f64 = 0.0045 / 2.;
-    const LENGTH: f64 = 0.65;
-    const AREA: f64 = Self::MASS / (1100. * Self::LENGTH);
-    const INERTIA: f64 = 2. * RATE * Self::MASS / 3.;
-
-    fn position(&mut self, x: f64, acceleration: f64) {
-        let geometry = Self::AREA * (1. / x + 1. / (Self::LENGTH - x));
-        self.stiffness = 9e9 * geometry;
-        let damping = 1_146_268.288_196_476 * geometry;
-        self.mobility = 1. / (Self::INERTIA + damping + self.stiffness / (2. * RATE));
-        self.drive = Self::MASS * acceleration / 2.;
+impl AxialNode {
+    fn position(&mut self, strip: Strip, x: f64, acceleration: f64) {
+        let geometry = strip.area * (1. / x + 1. / (strip.length - x));
+        self.stiffness = strip.modulus * geometry;
+        let damping = strip.viscosity * geometry;
+        self.mobility = 1. / (strip.inertia + damping + self.stiffness / (2. * RATE));
+        self.drive = strip.mass * acceleration / 2.;
     }
 
-    fn free(&self) -> f64 {
-        self.mobility * (Self::INERTIA * self.rate - self.stiffness * self.lag + self.drive)
+    fn free(&self, inertia: f64) -> f64 {
+        self.mobility * (inertia * self.rate - self.stiffness * self.lag + self.drive)
     }
 
     fn advance(&mut self, free: f64, traction: f64) {
@@ -275,26 +197,33 @@ struct Span {
     queue: [[f64; 2]; 8],
     n: usize,
     slot: usize,
-    a: f64,
-    b: f64,
+    section: Option<AllpassSection>,
     state: [f64; 2],
 }
 
 impl Span {
-    fn new(time: f64) -> Self {
-        let a = (1. - time.fract()) / (1. + time.fract());
-        Self {
+    fn new(time: f64) -> Result<Self, Invalid> {
+        if !(0. ..9.).contains(&time) {
+            return Err(Invalid::Singular);
+        }
+        Ok(Self {
             queue: [[0.; 2]; 8],
             n: time as usize,
             slot: 0,
-            a,
-            b: (1. - a * a).sqrt(),
+            section: (time.fract() != 0.)
+                .then(|| AllpassSection::from_delay(time.fract()))
+                .transpose()
+                .map_err(|_| Invalid::Singular)?,
             state: [0.; 2],
-        }
+        })
     }
 
     fn direct(&self) -> f64 {
-        if self.n == 0 { self.a } else { 0. }
+        if self.n == 0 {
+            self.section.map_or(1., |s| s.coefficient())
+        } else {
+            0.
+        }
     }
 
     fn incoming(&self, outside: [f64; 2]) -> [f64; 2] {
@@ -303,7 +232,10 @@ impl Span {
         } else {
             self.queue[self.slot]
         };
-        std::array::from_fn(|i| self.a * x[1 - i] + self.b * self.state[1 - i])
+        std::array::from_fn(|i| {
+            self.section
+                .map_or(x[1 - i], |s| s.scatter(x[1 - i], self.state[1 - i]).0)
+        })
     }
 
     fn scatter(&mut self, outside: [f64; 2], jump: [f64; 2]) -> [f64; 2] {
@@ -316,13 +248,60 @@ impl Span {
                 self.slot = 0;
             }
         }
-        self.state = std::array::from_fn(|i| self.b * x[i] - self.a * self.state[i]);
+        if let Some(section) = self.section {
+            self.state = std::array::from_fn(|i| section.scatter(x[i], self.state[i]).1);
+        }
         [back[0] + jump[0], back[1] + jump[1]]
     }
 }
 
 // Half-width times the two-point Gauss coordinate gives the offset.
-const GAUSS: f64 = 0.5773502691896258;
+pub(super) const GAUSS: f64 = 0.5773502691896258;
+
+// A masked circular-buffer index cannot distinguish a physical transit
+// from one that has wrapped. Admit each path before the first substep.
+pub(super) fn resolved(wire: &Wire, strip: Strip, player: bool) -> bool {
+    let [length, tension, mu, ei, _, _, at, twist, torsion, q] = wire.propagation;
+    let samples = RATE * (mu / tension).sqrt();
+    let Ok(bend) = Flexure::new(ei, tension, mu, RATE) else {
+        return false;
+    };
+    let edge = strip.edge();
+    let twist_period = RATE / twist;
+    // Each crossing must fit in the line after accounting for flexure.
+    let (near, far, shortest, twist_near) = if player {
+        (0.018, 0.042, 0.45 * length, 0.020)
+    } else {
+        (at, at, length, at)
+    };
+    let short = (near - edge) * samples;
+    if !samples.is_normal()
+        || !(1. ..9.).contains(&(2. * edge * samples))
+        || shortest <= far + edge
+        || 2. * length * samples >= 509.
+        || wire.after * samples >= 512.
+    {
+        return false;
+    }
+    let tail = Bend::<2>::new().tune((wire.after - wire.station) * samples, bend);
+    let approach = Bend::<1>::new().tune(short, bend);
+    let stopped = Bend::<24>::new().tune(2. * (shortest - far - edge) * samples, bend);
+    (0. ..9.).contains(&(edge * twist_period / length))
+        && tail.is_ok_and(|x| (1. ..62.).contains(&x))
+        && (wire.mass == 0.
+            || Bend::<4>::new()
+                .tune(wire.station * samples, bend)
+                .is_ok_and(|x| (1. ..62.).contains(&x)))
+        && approach.is_ok_and(|x| x >= 1.)
+        && stopped.is_ok_and(|x| x >= 2.)
+        && (near..=far).contains(&at)
+        && (twist_near - edge) * twist_period >= length
+        && (shortest - far - edge) * twist_period >= length
+        && twist_period < 510.
+        && (tension * mu).is_normal()
+        && (0.5 / torsion).is_normal()
+        && (std::f64::consts::PI / q).is_normal()
+}
 
 // A single rocking wrist for all stopped strings. Motion follows the
 // Concert player's changing rate and reach (violin_player.py).
@@ -344,6 +323,7 @@ impl Wrist {
 
 // The two transverse polarizations share the geometry and material.
 struct Plane {
+    spreading: f64,
     to_bridge: Bend<1>,
     from_bridge: Bend<1>,
     finger: Bend<24>,
@@ -353,18 +333,23 @@ struct Plane {
     span: Span,
 }
 impl Plane {
-    fn new(row: &[f64], period: f64, bend: f64, g_string: bool, distance: f64) -> Self {
-        let leg = Leg::new(distance * period / (2. * row[0]), bend);
-        let sleeve = g_string.then(|| Sleeve::new(row, period, bend));
-        Self {
+    fn new(wire: &Wire, period: f64, bend: Flexure, edge: f64) -> Result<Self, Invalid> {
+        let row = &wire.propagation;
+        let distance = wire.after - wire.station;
+        let leg = Leg::new(distance * period / (2. * row[0]), bend)?;
+        let sleeve = (wire.mass > 0.)
+            .then(|| Sleeve::new(wire, period, bend))
+            .transpose()?;
+        Ok(Self {
+            spreading: wire.spreading,
             to_bridge: Bend::new(),
             from_bridge: Bend::new(),
             finger: Bend::new(),
             leg,
             sleeve,
             lines: std::array::from_fn(|_| Line([0.; 512])),
-            span: Span::new(0.005 * GAUSS * period / row[0]),
-        }
+            span: Span::new(edge * period / row[0])?,
+        })
     }
     fn incident(&mut self, head: usize, near: Tap) -> (f64, f64) {
         let tail = if let Some(s) = &mut self.sleeve {
@@ -390,7 +375,8 @@ impl Plane {
         let line = &self.lines[2];
         // The two taps flank the desired arrival to avoid extra delay.
         let read = |d| {
-            0.74 * line.read(head, d) + 0.13 * (line.read(head, d - 1.) + line.read(head, d + 1.))
+            (1. - 2. * self.spreading) * line.read(head, d)
+                + self.spreading * (line.read(head, d - 1.) + line.read(head, d + 1.))
         };
         let far = if let Some((time, gain)) = rear {
             -self
@@ -409,11 +395,14 @@ impl Plane {
         waves: [f64; 2],
         jump: [f64; 2],
         z: f64,
-    ) {
+    ) -> bool {
         let [left, right] = self.span.scatter(waves, jump);
         let mut tail = bridge - incident.1;
         if let Some(sleeve) = &mut self.sleeve {
-            tail = sleeve.scatter(head, tail, self.leg.returning(head), z);
+            let Some(sent) = sleeve.scatter(head, tail, self.leg.returning(head), z) else {
+                return false;
+            };
+            tail = sent;
         }
         self.leg.outward.0[head & 63] = tail;
         for (line, y) in self
@@ -423,14 +412,8 @@ impl Plane {
         {
             line.0[head] = y;
         }
+        true
     }
-}
-
-// Same split as violin.py::bow and bowed_strings::SharedBow. The
-// unbonded hairs share tension and mass, not a solid rectangular EI.
-pub fn ribbon_strip() -> MovingSpan {
-    let ei = 9e9 * Hair::AREA.powi(2) / (4. * std::f64::consts::PI * 100.);
-    MovingSpan::new(RATE, Hair::LENGTH, Hair::MASS, 30., ei, 20., 64)
 }
 
 // Midpoint contact of the moving hair with the normal string port,
@@ -441,12 +424,12 @@ struct Follower {
     gap: f64,
 }
 impl Follower {
-    fn press(&mut self, drive: f64, free: f64, mobility: f64) -> f64 {
+    fn press(&mut self, drive: f64, free: f64, mobility: f64, inertia: f64) -> f64 {
         if drive == 0. {
             *self = Self::default();
             return 0.;
         }
-        let y = 1. / (2. * Hair::INERTIA);
+        let y = 1. / (2. * inertia);
         let closing = self.speed + y * drive - free - self.gap * RATE;
         let reaction = closing.max(0.) / (y + mobility);
         self.gap = (-closing / RATE).max(0.);
@@ -466,16 +449,19 @@ struct Rear {
 }
 
 pub struct StringState {
+    wire: Wire,
+    strip: Strip,
+    max_load: f64,
     pub z: f64,
     pub traction: f64,
     pub reactions: [f64; 2],
     length: f64,
     period: f64,
-    bend: f64,
+    bend: Flexure,
     planes: [Plane; 2],
     follower: Follower,
     vertical: [f64; 2],
-    hair: [Hair; 2],
+    axial: [AxialNode; 2],
     twist_span: Span,
     offset: f64,
     beta: f64,
@@ -513,35 +499,34 @@ pub struct StringState {
 }
 
 impl StringState {
-    pub fn new(row: &[f64], i: usize) -> Self {
-        let g_string = i == 0;
+    pub fn new(wire: Wire, strip: Strip, max_load: f64) -> Result<Self, Invalid> {
+        let row = &wire.propagation;
         let length = row[0];
         let beta = row[6] / length;
         let period = 2. * length * RATE * (row[2] / row[1]).sqrt();
         let twist_period = RATE / row[7];
         let q = row[9];
-        let bend = row[3] * row[2] * (RATE / row[1]).powi(2);
-        let distance = if g_string {
-            AFTER - Sleeve::DISTANCE
-        } else {
-            AFTER
-        };
+        let bend = Flexure::new(row[3], row[1], row[2], RATE).map_err(|_| Invalid::Singular)?;
         let mut string = Self {
-            // Signed distances along the bridge arc at the card's
-            // nominal 26 mm bow station, from violin.py::bow.
-            hair_offset: [0.01690406, 0.00529954, -0.00557650, -0.01690406][i],
+            wire,
+            strip,
+            max_load,
+            hair_offset: wire.offset,
             traction: 0.,
             reactions: [0.; 2],
             z: (row[1] * row[2]).sqrt(),
             length,
             period,
             bend,
-            planes: std::array::from_fn(|_| Plane::new(row, period, bend, g_string, distance)),
+            planes: [
+                Plane::new(&wire, period, bend, strip.edge())?,
+                Plane::new(&wire, period, bend, strip.edge())?,
+            ],
             follower: Follower::default(),
             vertical: [0.; 2],
-            hair: [Hair::default(), Hair::default()],
-            twist_span: Span::new(0.005 * GAUSS * twist_period / length),
-            offset: 0.005 * GAUSS / length,
+            axial: [AxialNode::default(), AxialNode::default()],
+            twist_span: Span::new(strip.edge() * twist_period / length)?,
+            offset: strip.edge() / length,
             beta,
             twist_period,
             near_tap: Tap::new(beta * period * 0.5),
@@ -575,7 +560,45 @@ impl StringState {
             torsion_loss: 1.,
         };
         string.twist_return = (-string.twist_loss * beta).exp();
-        string
+        Ok(string)
+    }
+
+    /// Prescribed sliding boundary at a fixed cable station. No player,
+    /// stop motion, oscillator, note events or output-level control.
+    pub fn drive(&mut self, position: f64, speed: f64, normal: f64) -> Option<()> {
+        self.position = position;
+        self.pressure = normal;
+        let acceleration = (speed - self.speed) * RATE;
+        self.speed = speed;
+        for node in &mut self.axial {
+            node.position(self.strip, position + self.hair_offset, acceleration);
+        }
+        self.pad_open = Some(true);
+        self.torsion_loss = (-self.twist_loss * (1. - self.beta - self.offset)).exp();
+        self.update_transit()
+    }
+
+    fn update_transit(&mut self) -> Option<()> {
+        let short = (self.beta - self.offset) * self.period * 0.5;
+        let [side, normal] = &mut self.planes;
+        self.near_tap = Tap::new(side.to_bridge.tune(short, self.bend).ok()?);
+        side.finger
+            .tune(
+                (self.ratio - self.beta - self.offset) * self.period,
+                self.bend,
+            )
+            .ok()?;
+        for path in [
+            &mut side.from_bridge,
+            &mut normal.to_bridge,
+            &mut normal.from_bridge,
+        ] {
+            path.follow(&side.to_bridge);
+        }
+        normal.finger.follow(&side.finger);
+        self.twist_near_tap = Tap::new((self.beta - self.offset) * self.twist_period);
+        self.twist_return = (-self.twist_loss * (self.beta - self.offset)).exp();
+        Some(())
     }
 
     pub fn stop(&mut self, semitones: f64, effort: f64, slide: bool) {
@@ -627,7 +650,7 @@ impl StringState {
         dt: f64,
         balance: f64,
         player: Option<super::player::Gesture>,
-    ) -> f64 {
+    ) -> Option<f64> {
         self.age += dt;
         // The hand eases toward the two ends of the usable hair. A small
         // skew of the stroke also moves the contact point along the string.
@@ -682,8 +705,8 @@ impl StringState {
             } else {
                 0.
             };
-        for hair in &mut self.hair {
-            hair.position(at, change / dt);
+        for node in &mut self.axial {
+            node.position(self.strip, at, change / dt);
         }
         // Work nearer the bridge on a loaded stroke, retreat to the
         // fingerboard when playing lightly. Keep the E twist return causal.
@@ -697,26 +720,7 @@ impl StringState {
         self.beta = self.contact / self.length;
         // Both directions share the bridge delay until the next hand update.
         // The stop still moves every sample, so its taps stay in advance().
-        let short = (self.beta - self.offset) * self.period * 0.5;
-        let [side, normal] = &mut self.planes;
-        self.near_tap = Tap::new(side.to_bridge.tune(short, self.bend));
-        side.finger.tune(
-            (self.ratio - self.beta - self.offset) * self.period,
-            self.bend,
-        );
-        // Copy coefficients only. Each direction stores its own wave energy.
-        for path in [
-            &mut side.from_bridge,
-            &mut normal.to_bridge,
-            &mut normal.from_bridge,
-        ] {
-            path.a = side.to_bridge.a;
-            path.b = side.to_bridge.b;
-        }
-        normal.finger.a = side.finger.a;
-        normal.finger.b = side.finger.b;
-        self.twist_near_tap = Tap::new((self.beta - self.offset) * self.twist_period);
-        self.twist_return = (-self.twist_loss * (self.beta - self.offset)).exp();
+        self.update_transit()?;
         let depth = if self.active {
             wrist.reach * self.reach_scale * ease((age - 0.016) / 0.104)
         } else {
@@ -770,12 +774,13 @@ impl StringState {
                 self.damping = self.damping.max(loss(p));
                 self.bearing = g.seating;
                 if g.seating < 1. {
-                    let (ratio, reflection) = g
-                        .behind
-                        .map_or((1., 0.997), |(stop, f)| (1. - stop, 0.989 - loss(f)));
+                    let (ratio, reflection) =
+                        g.behind.map_or((1., self.wire.open_return), |(stop, f)| {
+                            (1. - stop, self.wire.pad_return - loss(f))
+                        });
                     let segment = ratio - self.beta - self.offset;
                     self.rear = Some(Rear {
-                        time: segment * self.period - self.planes[0].finger.delay,
+                        time: segment * self.period - self.planes[0].finger.delay(),
                         twist: segment * self.twist_period,
                         weight: (1. - g.seating).powi(2),
                         reflection,
@@ -784,7 +789,7 @@ impl StringState {
                 }
             }
             if !self.active || g.load == 0. {
-                return 0.;
+                return Some(0.);
             }
             let drive = self.z * self.ratio / self.beta;
             // The soloist lightens at each turn and gathers load as the
@@ -801,16 +806,16 @@ impl StringState {
                 // The duration of a live note isn't known in advance.
                 // Lean only once the player has held it, as in Concert.
                 let lean = ease((age - 0.18) / 0.42) * ease(1. - speed / 0.55);
-                return pressure * g.load * (grip + (0.42 * drive * speed).min(0.52) * lean);
+                return Some(pressure * g.load * (grip + (0.42 * drive * speed).min(0.52) * lean));
             }
             // Look ahead on the arm's actual draw, including on chords.
             // The separate bows have a different speed and momentum.
             let grip = 0.17
                 + drive * (0.66 * g.ahead + 0.43 * self.speed.abs())
                 + 0.46 * ease(1. - age / 0.09);
-            return pressure * grip * ease(age / 0.014) * g.load;
+            return Some(pressure * grip * ease(age / 0.014) * g.load);
         }
-        if moving {
+        Some(if moving {
             let drive = self.z * self.ratio / self.beta;
             let pinch = 0.66 * ease(1. - age / 0.09);
             let lead = motion(age + 0.032);
@@ -818,7 +823,7 @@ impl StringState {
             effort * ease(age / 0.008) * pressure
         } else {
             0.
-        }
+        })
     }
 
     pub fn load(&mut self, grip: f64, dt: f64) {
@@ -832,7 +837,7 @@ impl StringState {
     // Tilt the bow towards the fingerboard for a light stroke, as in
     // Concert ribbon_load. Lay the hair flat as the hand bears down.
     fn near_weight(&self) -> f64 {
-        0.5 * (1. - GAUSS * (1. - self.pressure / 2.3).max(0.))
+        0.5 * (1. - GAUSS * (1. - self.pressure / self.max_load).max(0.))
     }
 
     pub fn rise(&self) -> f64 {
@@ -847,9 +852,9 @@ impl StringState {
     fn reflection(&self) -> f64 {
         // In Independent a stop can arrive between two hand steps.
         let reflection = if self.pad_open.unwrap_or(self.destination == 1.) {
-            0.997
+            self.wire.open_return
         } else {
-            0.989
+            self.wire.pad_return
         };
         self.bearing * (reflection - self.damping)
     }
@@ -857,7 +862,7 @@ impl StringState {
     pub fn contact_ports(&mut self, head: usize, engaged: f64) -> [Contact; 2] {
         self.ratio += self.sweep;
         let segment = self.ratio - self.beta - self.offset;
-        let delay = segment * self.period - self.planes[0].finger.delay;
+        let delay = segment * self.period - self.planes[0].finger.delay();
         // A steady load on the real ribbon must come to rest against
         // the nut or fingerboard. As in Concert, only the sliding plane
         // sees pad loss. Independent retains the free follower model.
@@ -872,7 +877,7 @@ impl StringState {
         let arriving = normal.span.incoming(self.vertical);
         let near = self.near_weight();
         std::array::from_fn(|k| Contact {
-            fraction: (self.position + self.hair_offset) / Hair::LENGTH,
+            fraction: (self.position + self.hair_offset) / self.strip.length,
             drive: engaged * self.pressure * [near, 1. - near][k],
             mobility: 0.5 / self.z,
             free: self.vertical[k] + arriving[k],
@@ -883,9 +888,12 @@ impl StringState {
         let a = self.near_weight();
         let b = 1. - a;
         let free = a * ports[0].free + b * ports[1].free;
-        let load = self
-            .follower
-            .press(self.pressure, free, ports[0].mobility * (a * a + b * b));
+        let load = self.follower.press(
+            self.pressure,
+            free,
+            ports[0].mobility * (a * a + b * b),
+            self.strip.inertia,
+        );
         [a * load, b * load]
     }
 
@@ -898,18 +906,20 @@ impl StringState {
         loads: [f64; 2],
     ) -> bool {
         let segment = self.ratio - self.beta - self.offset;
-        let delay = segment * self.period - self.planes[0].finger.delay;
+        let delay = segment * self.period - self.planes[0].finger.delay();
         let side = self.reflection();
         let mobility = 0.5 / self.z;
         let [lateral, normal] = &mut self.planes;
-        normal.scatter(
+        if !normal.scatter(
             head,
             bridge[1],
             incident[1],
             self.vertical,
             loads.map(|f| f * mobility),
             self.z,
-        );
+        ) {
+            return false;
+        }
         let rear = self
             .rear
             .as_ref()
@@ -927,7 +937,10 @@ impl StringState {
         ];
         let back = lateral.span.incoming(waves);
         let twist = self.twist_span.incoming(spin);
-        let lag = self.hair.each_ref().map(Hair::free);
+        let lag = self
+            .axial
+            .each_ref()
+            .map(|node| node.free(self.strip.inertia));
         let free =
             std::array::from_fn(|i| self.speed - lag[i] - waves[i] - back[i] - spin[i] - twist[i]);
         let Some(force) = Rosin::pair(
@@ -935,7 +948,7 @@ impl StringState {
             law,
             loads,
             free,
-            mobility + self.torsion + self.hair[0].mobility,
+            mobility + self.torsion + self.axial[0].mobility,
             self.twist_span.direct() * self.torsion,
         ) else {
             return false;
@@ -943,16 +956,18 @@ impl StringState {
         self.traction = force[0] + force[1];
         for i in 0..2 {
             self.reactions[i] += loads[i];
-            self.hair[i].advance(lag[i], force[i]);
+            self.axial[i].advance(lag[i], force[i]);
         }
-        lateral.scatter(
+        if !lateral.scatter(
             head,
             bridge[0],
             incident[0],
             waves,
             force.map(|f| f * mobility),
             self.z,
-        );
+        ) {
+            return false;
+        }
         let spin_out = self
             .twist_span
             .scatter(spin, force.map(|f| f * self.torsion));
@@ -975,7 +990,23 @@ mod tests {
             row[2] = 0.002 / (i + 1) as f64;
         }
         let z: [f64; 4] = std::array::from_fn(|i| (card[10 * i + 1] * card[10 * i + 2]).sqrt());
-        let mut bar = Tailpiece::new(&card);
+        let mut bar = PivotBar::new(
+            Supports {
+                count: 4,
+                pivot: 0.105,
+                volume: 13706.5e-9,
+                density: 1210.,
+                board: 0.33,
+                spacing: 0.006,
+                slope: 0.01,
+                load: 2.,
+            },
+            &std::array::from_fn::<_, 4, _>(|i| Wire {
+                propagation: card[i * 10..][..10].try_into().unwrap(),
+                ..Wire::default()
+            }),
+        )
+        .unwrap();
         let mut work = 0.;
         for n in 0..2048 {
             let mut incident = [0.; 4];
@@ -983,17 +1014,15 @@ mod tests {
                 incident[n / 128] = (n as f64 * 0.023).sin();
             }
             let drive = (0..4).map(|i| 2. * z[i] * incident[i]).sum();
-            let v = bar.midpoint(0, drive);
+            let v = bar.axes[0].advance(drive).unwrap();
             for (a, impedance) in incident.into_iter().zip(z) {
                 work += impedance * (a * a - (v - a).powi(2)) / RATE;
             }
-            let mass = bar.inertia / (2. * RATE);
-            let energy =
-                0.5 * (mass * bar.speed[0].powi(2) + bar.stiffness * bar.position[0].powi(2));
+            let energy = bar.axes[0].stored_energy_j();
             assert!((energy - work).abs() < 1e-15);
         }
         assert!(work > 0.);
-        assert_eq!(bar.midpoint(1, 0.), 0.);
+        assert_eq!(bar.axes[1].advance(0.).unwrap(), 0.);
     }
 
     #[test]
@@ -1001,7 +1030,9 @@ mod tests {
         // Measure the actual impulse response, including the compensating delay.
         let (time, bend) = (430., 0.5166);
         let mut path = Bend::<24>::new();
-        let delay = path.tune(time, bend);
+        let delay = path
+            .tune(time, Flexure::new(bend, 1., 1., 1.).unwrap())
+            .unwrap();
         let w = std::f64::consts::TAU * 1000. / RATE;
         let root = (2. / (1. + (1. + 4. * bend * w * w).sqrt())).sqrt();
         let (mut re, mut im) = (0., 0.);
@@ -1019,9 +1050,10 @@ mod tests {
         let mut path = Bend::<24>::new();
         let mut output = 0.;
         for n in 0..128 {
-            path.tune(430. - n as f64, 0.5166);
+            path.tune(430. - n as f64, Flexure::new(0.5166, 1., 1., 1.).unwrap())
+                .unwrap();
             output += path.pass(if n == 0 { 1. } else { 0. }).powi(2);
-            let stored: f64 = path.memory.iter().map(|x| x * x).sum();
+            let stored = path.storage();
             assert!((output + stored - 1.).abs() < 1e-12);
         }
     }

@@ -44,6 +44,8 @@ use fs_sparse::{Coo, Csr, DirectOrdering, LdltError, LdltFactor, LdltOptions, Sy
 
 /// Exact zero-order-hold realization of mass-normalized damped modes (moved from fs-couple, M1.1-W1a).
 pub mod time;
+/// Reciprocal wave-port closure for mass-normalized modes.
+pub mod wave_ports;
 
 /// Physical displacement/momentum transfer between source modal bases.
 pub mod transfer;

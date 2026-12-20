@@ -70,6 +70,9 @@ use core::f64::consts::PI;
 use fs_math::det;
 use std::sync::Arc;
 
+/// Bounded diffusive-state reduction for coupled sliding patches.
+pub mod finite_memory;
+
 /// Largest admitted history capacity, in steps.
 pub const MAX_HISTORY_STEPS: usize = 1 << 22;
 const CHUNK: usize = 1024;
@@ -201,6 +204,25 @@ impl RosinContact {
     #[must_use]
     pub fn radius_at_m(&self, normal_n: f64) -> f64 {
         self.radius_m * det::sqrt(normal_n / self.reference_normal_n)
+    }
+
+    /// Use the same contact geometry and thermal solids in the bounded
+    /// diffusion model. Supply the film's volumetric heat capacity in J/(m³ K).
+    pub fn diffusive_layer(&self, volumetric_capacity: f64) -> Result<finite_memory::Layer, TriboError> {
+        self.validate()?;
+        let effusivity = |solid: ThermalSolid| {
+            checked(det::sqrt(solid.conductivity_w_per_m_k * solid.density_kg_per_m3
+                * solid.specific_heat_j_per_kg_k), "layer_effusivity")
+        };
+        let capacity = volumetric_capacity * self.layer_thickness_m;
+        positive_finite(capacity, "layer_capacity")?;
+        let radius_m = self.radius_at_m(1.);
+        positive_finite(radius_m, "layer_radius")?;
+        Ok(finite_memory::Layer {
+            radius_m,
+            capacity,
+            effusivity: [effusivity(self.stationary)?, effusivity(self.moving)?],
+        })
     }
 }
 

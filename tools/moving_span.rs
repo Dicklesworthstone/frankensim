@@ -116,6 +116,32 @@ struct Mode {
 }
 
 impl MovingSpan {
+    /// Test the first and last natural frequencies before reserving modes.
+    /// With nonnegative tension and bending rigidity the spectrum increases
+    /// monotonically. This lets a host refuse an unresolved material card.
+    pub fn resolved(
+        rate: f64,
+        length: f64,
+        mass: f64,
+        tension: f64,
+        ei: f64,
+        quality: f64,
+        count: usize,
+    ) -> bool {
+        count > 0 && tension >= 0. && ei >= 0.
+            && [rate, length, mass, quality].iter().all(|x| x.is_normal() && *x > 0.)
+            && [1, count].iter().all(|&n| {
+                let k = PI * n as f64 / length;
+                let omega = Self::omega2(k, tension, ei, length, mass).sqrt();
+                omega > 0. && omega < PI * rate && (omega / quality).is_finite()
+            })
+    }
+
+    fn omega2(k: f64, tension: f64, ei: f64, length: f64, mass: f64) -> f64 {
+        let k2 = k * k;
+        (tension + ei * k2) * k2 * length / mass
+    }
+
     /// `mass` is the mass of the entire span. `rate` is steps per second.
     /// Quality factor Q sets the viscous decay coefficient ω/Q in each mode.
     pub fn new(
@@ -181,8 +207,7 @@ impl MovingSpan {
         let modes: Vec<Mode> = (1..=count)
             .map(|n| {
                 let k = PI * n as f64 / length;
-                let k2 = k * k;
-                let omega2 = (tension + ei * k2) * k2 * length / mass;
+                let omega2 = Self::omega2(k, tension, ei, length, mass);
                 let loss = omega2.sqrt() / quality;
                 assert!(omega2 > 0. && omega2.sqrt() < PI * rate && loss.is_finite());
                 let mobility = 1. / (2. * rate + loss + omega2 / (2. * rate));
@@ -446,6 +471,22 @@ impl MovingSpan {
         ports: [Contact; N],
         departing: Option<usize>,
     ) -> [f64; N] {
+        self.try_press(ports, departing).expect("unresolved span contact")
+    }
+
+    /// Fallible path for streaming hosts. On refusal discard the interrupted
+    /// step and clear the span before continuing. No partial contact vector
+    /// is available to drive the connected bodies.
+    pub fn try_press<const N: usize>(
+        &mut self,
+        ports: [Contact; N],
+        departing: Option<usize>,
+    ) -> Option<[f64; N]> {
+        if departing.is_some_and(|i| i >= N) || ports.iter().any(|p| {
+            !(0. ..=1.).contains(&p.fraction) || !p.free.is_finite()
+                || !p.drive.is_finite() || p.drive < 0. || !p.mobility.is_finite()
+                || p.mobility < 0.
+        }) { return None; }
         if self.seats.len() < N {
             self.seats.resize(N, Seat::default());
         }
@@ -457,7 +498,6 @@ impl MovingSpan {
         let mut slots = [0; N];
         let mut count = 0;
         for (i, p) in ports.iter().enumerate() {
-            assert!(p.drive >= 0. && p.mobility > 0.);
             if p.drive == 0. && departing != Some(i) {
                 self.seats[i] = Seat::default();
             } else {
@@ -472,7 +512,7 @@ impl MovingSpan {
                 m.q += mid / self.rate;
                 m.v = 2. * mid - m.v;
             }
-            return reactions;
+            return Some(reactions);
         }
         if active.len() == 1 {
             let i = active[0];
@@ -480,12 +520,14 @@ impl MovingSpan {
             let first = self.predict(p.fraction, 0.);
             let closing = self.seats[i].closing(p, first, self.rate);
             let a = first[1] + p.mobility;
+            if !closing.is_finite() || !a.is_normal() || a <= 0. { return None; }
             reactions[i] = closing.max(0.) / a;
+            if !reactions[i].is_finite() { return None; }
             self.seats[i] = Seat {
                 gap: (-closing / self.rate).max(0.),
                 displacement: Some(self.accept(p.drive - reactions[i])),
             };
-            return reactions;
+            return Some(reactions);
         }
         if active.len() == 2 {
             let (i, j) = (active[0], active[1]);
@@ -497,19 +539,7 @@ impl MovingSpan {
             let b = other[1] + q.mobility;
             let u = closing + cross * q.drive;
             let v = self.seats[j].closing(q, other, self.rate) + cross * p.drive;
-            let (left, right) = if u <= 0. && v <= 0. {
-                (0., 0.)
-            } else if u > 0. && v <= cross * (u / a) {
-                (u / a, 0.)
-            } else if v > 0. && u <= cross * (v / b) {
-                (0., v / b)
-            } else {
-                let det = a * b - cross * cross;
-                (
-                    ((b * u - cross * v) / det).max(0.),
-                    ((a * v - cross * u) / det).max(0.),
-                )
-            };
+            let (left, right) = two_reactions(a, b, cross, u, v)?;
             let [x, y] = self.accept_pair(p.drive - left, q.drive - right);
             for (k, load, displacement, residual) in [
                 (i, left, x, cross * right - u),
@@ -525,7 +555,7 @@ impl MovingSpan {
                     displacement: Some(displacement),
                 };
             }
-            return reactions;
+            return Some(reactions);
         }
         // General k >= 3 active pinned-span contacts via exact SPD active-set LCP.
         let k = active.len();
@@ -570,7 +600,7 @@ impl MovingSpan {
                 mat[b_idx * k + a_idx] = val;
             }
         }
-        let (sol, opening) = solve_spd_lcp(&mat, &rhs, k);
+        let (sol, opening) = solve_spd_lcp(&mat, &rhs, k)?;
         for (m_idx, m) in self.modes.iter_mut().enumerate() {
             let mut r_proj = 0.;
             for (a_idx, &r) in sol.iter().enumerate() {
@@ -595,7 +625,7 @@ impl MovingSpan {
                 displacement: Some(disp),
             };
         }
-        reactions
+        Some(reactions)
     }
 
     /// Advance a translationally & rotationally balanced strip with carrier force/torque
@@ -608,6 +638,7 @@ impl MovingSpan {
         point_loads: &[(f64, f64)],
     ) -> [f64; N] {
         self.press_balanced_subset(ports, None, carrier_force, carrier_torque, point_loads)
+            .expect("unresolved balanced span contact")
     }
 
     fn press_balanced_subset<const N: usize>(
@@ -617,15 +648,17 @@ impl MovingSpan {
         carrier_force: f64,
         carrier_torque: f64,
         point_loads: &[(f64, f64)],
-    ) -> [f64; N] {
-        let mut c = self.carrier.expect("balanced carrier required");
+    ) -> Option<[f64; N]> {
+        let mut c = self.carrier?;
+        if ports.iter().any(|p| !p.mobility.is_finite() || p.mobility < 0.) {
+            return None;
+        }
         if self.seats.len() < N {
             self.seats.resize(N, Seat::default());
         }
         let mut reactions = [0.; N];
         let active: Vec<usize> = (0..N)
             .filter(|&i| {
-                assert!(ports[i].mobility >= 0.);
                 let keep = ports[i].drive != 0.
                     || carrier_force != 0.
                     || carrier_torque != 0.
@@ -733,7 +766,7 @@ impl MovingSpan {
             }
         }
         let (sol, opening) = if k > 0 {
-            solve_spd_lcp(&mat, &rhs, k)
+            solve_spd_lcp(&mat, &rhs, k)?
         } else {
             (Vec::new(), Vec::new())
         };
@@ -774,7 +807,7 @@ impl MovingSpan {
                 displacement: Some(w_new),
             };
         }
-        reactions
+        Some(reactions)
     }
 }
 
@@ -872,7 +905,8 @@ impl<const N: usize> SharedFollower<N> {
                 mat[b * k + a] = val;
             }
         }
-        let (sol, opening) = solve_spd_lcp(&mat, &rhs, k);
+        let (sol, opening) = solve_spd_lcp(&mat, &rhs, k)
+            .expect("unresolved follower contact");
         let mut reactions = [0.; N];
         let mut r_tot = 0.;
         let mut r_tau = 0.;
@@ -893,37 +927,54 @@ impl<const N: usize> SharedFollower<N> {
     }
 }
 
+// The two-port case also runs inside real-time contact loops. The four
+// active sets use the same inequalities here and in the general solver.
+fn two_reactions(a: f64, b: f64, cross: f64, u: f64, v: f64) -> Option<(f64, f64)> {
+    let det = a * b - cross * cross;
+    if !det.is_finite() || det <= 0. || a <= 0. || b <= 0. || !u.is_finite() || !v.is_finite() {
+        return None;
+    }
+    let reactions = if u <= 0. && v <= 0. {
+        (0., 0.)
+    } else if u > 0. && v <= cross * (u / a) {
+        (u / a, 0.)
+    } else if v > 0. && u <= cross * (v / b) {
+        (0., v / b)
+    } else {
+        let left = (b * u - cross * v) / det;
+        let right = (a * v - cross * u) / det;
+        if !left.is_finite() || !right.is_finite() { return None; }
+        (left.max(0.), right.max(0.))
+    };
+    (reactions.0.is_finite() && reactions.1.is_finite()).then_some(reactions)
+}
+
 /// Active-set Cholesky QP solver for SPD LCP `M r - c = w >= 0, r >= 0, r^T w = 0`.
-pub fn solve_spd_lcp(matrix: &[f64], rhs: &[f64], n: usize) -> (Vec<f64>, Vec<f64>) {
+/// Refuse invalid dimensions, unresolved active pivots or a spent iteration budget.
+pub fn solve_spd_lcp(matrix: &[f64], rhs: &[f64], n: usize) -> Option<(Vec<f64>, Vec<f64>)> {
+    if n != rhs.len() || matrix.len() != n.checked_mul(n)?
+        || !matrix.iter().chain(rhs).all(|x| x.is_finite()) { return None; }
     if n == 1 {
+        if matrix[0] <= 0. { return None; }
         let r0 = (rhs[0] / matrix[0]).max(0.);
         let w0 = if r0 > 0. { 0. } else { (-rhs[0]).max(0.) };
-        return (vec![r0], vec![w0]);
+        return r0.is_finite().then(|| (vec![r0], vec![w0]));
     }
     if n == 2 {
         let (a, cross, b) = (matrix[0], 0.5 * (matrix[1] + matrix[2]), matrix[3]);
-        let det = a * b - cross * cross;
-        assert!(a > 0. && b > 0. && det > 0.);
         let (u, v) = (rhs[0], rhs[1]);
-        let (r0, r1) = if u <= 0. && v <= 0. {
-            (0., 0.)
-        } else if u > 0. && v <= cross * (u / a) {
-            (u / a, 0.)
-        } else if v > 0. && u <= cross * (v / b) {
-            (0., v / b)
-        } else {
-            (((b * u - cross * v) / det).max(0.), ((a * v - cross * u) / det).max(0.))
-        };
+        let (r0, r1) = two_reactions(a, b, cross, u, v)?;
         let w0 = if r0 > 0. { 0. } else { (a * r0 + cross * r1 - u).max(0.) };
         let w1 = if r1 > 0. { 0. } else { (cross * r0 + b * r1 - v).max(0.) };
-        return (vec![r0, r1], vec![w0, w1]);
+        return (w0.is_finite() && w1.is_finite()).then(|| (vec![r0, r1], vec![w0, w1]));
     }
     let mut r = vec![0.; n];
     let mut active = vec![false; n];
     let scale = rhs.iter().fold(1.0_f64, |acc, v| acc.max(v.abs()));
     let tol = 1e-13 * scale;
     let mut w = vec![0.; n];
-    for _ in 0..(n * n * 8).max(32) {
+    let budget = matrix.len().checked_mul(8)?.max(32);
+    for _ in 0..budget {
         let mut enter = None;
         let mut best = -tol;
         for i in 0..n {
@@ -931,6 +982,7 @@ pub fn solve_spd_lcp(matrix: &[f64], rhs: &[f64], n: usize) -> (Vec<f64>, Vec<f6
             for j in 0..n {
                 sum += matrix[i * n + j] * r[j];
             }
+            if !sum.is_finite() { return None; }
             w[i] = sum;
             if !active[i] && sum < best {
                 best = sum;
@@ -946,12 +998,12 @@ pub fn solve_spd_lcp(matrix: &[f64], rhs: &[f64], n: usize) -> (Vec<f64>, Vec<f6
                     w[i] = w[i].max(0.);
                 }
             }
-            return (r, w);
+            return Some((r, w));
         };
         active[p] = true;
-        for _ in 0..(n * n * 8).max(32) {
+        for _ in 0..budget {
             let idx: Vec<usize> = (0..n).filter(|&i| active[i]).collect();
-            let s = cholesky_subset(matrix, rhs, n, &idx);
+            let s = cholesky_subset(matrix, rhs, n, &idx)?;
             if s.iter().all(|&v| v > 0.) {
                 r.fill(0.);
                 for (&i, &v) in idx.iter().zip(&s) {
@@ -983,17 +1035,16 @@ pub fn solve_spd_lcp(matrix: &[f64], rhs: &[f64], n: usize) -> (Vec<f64>, Vec<f6
                     .iter()
                     .zip(&s)
                     .min_by(|a, b| a.1.total_cmp(b.1))
-                    .map(|(&i, _)| i)
-                    .unwrap();
+                    .map(|(&i, _)| i)?;
                 r[drop] = 0.;
                 active[drop] = false;
             }
         }
     }
-    panic!("SPD LCP active set did not converge");
+    None
 }
 
-fn cholesky_subset(matrix: &[f64], rhs: &[f64], n: usize, idx: &[usize]) -> Vec<f64> {
+fn cholesky_subset(matrix: &[f64], rhs: &[f64], n: usize, idx: &[usize]) -> Option<Vec<f64>> {
     let m = idx.len();
     let mut lower = vec![0.; m * m];
     for i in 0..m {
@@ -1003,7 +1054,7 @@ fn cholesky_subset(matrix: &[f64], rhs: &[f64], n: usize, idx: &[usize]) -> Vec<
                 sum -= lower[i * m + p] * lower[j * m + p];
             }
             if i == j {
-                assert!(sum.is_finite() && sum > 0., "singular LCP compliance");
+                if !sum.is_finite() || sum <= 0. { return None; }
                 lower[i * m + i] = sum.sqrt();
             } else {
                 lower[i * m + j] = sum / lower[j * m + j];
@@ -1026,7 +1077,7 @@ fn cholesky_subset(matrix: &[f64], rhs: &[f64], n: usize, idx: &[usize]) -> Vec<
         }
         x[i] = sum / lower[i * m + i];
     }
-    x
+    x.iter().all(|v| v.is_finite()).then_some(x)
 }
 
 #[cfg(test)]
@@ -1035,6 +1086,31 @@ mod tests {
 
     fn energy(span: &MovingSpan) -> f64 {
         span.total_energy()
+    }
+
+    #[test]
+    fn g0_three_rollers_resolve_only_compressive_loads() {
+        // Manufactured solution for a coupled guide, with the middle roller lifted.
+        let mobility = [2., 0.5, 0.25, 0.5, 1., 0.5, 0.25, 0.5, 2.];
+        let speed = [2.5, 1., 4.25];
+        let (force, opening) = solve_spd_lcp(&mobility, &speed, 3).unwrap();
+        for (i, expected) in [1., 0., 2.].into_iter().enumerate() {
+            let relative = (0..3).map(|j| mobility[3 * i + j] * force[j]).sum::<f64>() - speed[i];
+            assert!((force[i] - expected).abs() < 1e-14);
+            assert!((relative - opening[i]).abs() < 1e-14);
+            assert!(opening[i] >= 0. && force[i] * opening[i] == 0.);
+        }
+    }
+
+    #[test]
+    fn g4_unresolvable_contacts_are_refused() {
+        let mut span = MovingSpan::new(48000., 2., 1., 125., 0., 12., 4);
+        let pinned = Contact { fraction: 0., drive: 1., free: 0., mobility: 0. };
+        assert!(span.try_press([pinned], None).is_none());
+        assert_eq!(span.total_energy(), 0.);
+        assert!(solve_spd_lcp(&[1.; 4], &[1., 1.], 2).is_none());
+        assert!(solve_spd_lcp(&[0.; 9], &[1.; 3], 3).is_none());
+        assert!(solve_spd_lcp(&[1.; 9], &[1.; 2], 3).is_none());
     }
 
     #[test]

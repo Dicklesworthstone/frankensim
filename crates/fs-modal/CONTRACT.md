@@ -1787,6 +1787,19 @@ pivots, max residual, wall time); plus the FrankenScipy `eigvalsh` oracle
 cross-check on the dense strategy (deterministic seeded fixture, 1e-9
 agreement gate).
 
+## Implicit wave ports
+
+`wave_ports::ModalJunction<N>` couples characteristic lines to signed,
+mass-normalized modal shapes. It accepts free terminal velocities in m/s
+and summed characteristic impedances in N s/m. The result is the load in
+N and collocated velocity in m/s. At construction a prewarped bilinear
+mobility is condensed in port order. Each step costs O(N² + N × modes)
+with fixed storage. A pump skid on isolators, a machinery foundation
+and a suspension platform can use the same ports. G1 checks the
+first step of a loaded foundation analytically. G3 checks reciprocal
+transfer among three feet. This model omits unresolved modes and any
+validity guarantee for a supplied modal basis.
+
 ## No-claim boundaries
 - Certified damping covers lightly damped (underdamped) modes only. A real
   pole refuses, and so does a non-PSD diagonal. The radii are floating-point

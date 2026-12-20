@@ -740,6 +740,24 @@ the scalar rational fixture and the same grid. The threshold is about
 Twice that advance refuses the same entry with ratio 15.68. These values
 apply to that grid, data and declared tail bound.
 
+## Mechanical wave boundaries and flexure
+
+`impedance::TranslatingMount` uses the series load in mechanical units.
+Any number of characteristic lines can act on a common mass, spring and
+viscous restraint. Pass their summed impedance in N s/m and blocked force
+in N. The returned midpoint velocity in m/s is power conjugate to force.
+The elastic state advances in displacement coordinates. G0 checks net
+incident work against stored energy for three unequal cables carrying
+a payload. The boundary also describes a sliding fixture or a pivoted
+bar reflected through its lever arm. It has one translational coordinate.
+
+`waveguide::flexural` approximates the travelling root of a tensioned
+Euler–Bernoulli member. Suspension cables, conveyor belts and tensioned
+filaments use the same inputs. G1 checks belt phase, G0 checks wave
+storage and refusal of unresolved transit. Low-frequency phase agrees
+through the cubic term. The caller owns the residual propagation delay,
+losses, moving-boundary work and high-frequency convergence.
+
 ## No-claim boundaries
 
 - MIMO covers vector fitting, realization, passivity and the causality test

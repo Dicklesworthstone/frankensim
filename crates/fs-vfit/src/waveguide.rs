@@ -16,6 +16,7 @@ pub mod fractional;
 use fractional::FractionalPair;
 /// Authored lossless dispersion with retained bidirectional allpass storage.
 pub mod dispersion;
+pub mod flexural;
 use dispersion::DispersionStage;
 
 /// Parameters of an initially quiescent bidirectional characteristic line.
@@ -33,16 +34,9 @@ pub struct WaveguideSpec {
     pub max_memory_bytes: usize,
 }
 
-/// Invalid admission or a refused, uncommitted numerical step.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct WaveguideError(pub &'static str);
-
-impl core::fmt::Display for WaveguideError {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.write_str(self.0)
-    }
-}
-impl std::error::Error for WaveguideError {}
+mod error;
+pub use error::WaveguideError;
+mod section;
 
 /// Simultaneous port observations and end-of-step wave storage.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]

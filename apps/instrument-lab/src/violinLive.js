@@ -297,17 +297,17 @@ function fail(error){
   message('Audio unavailable. '+error.message,true)
 }
 async function boot(ctx){
-  const card=model.slice(0,14560)
+  const card=model.slice(0,setup.cardBytes)
   // A file: page has an opaque origin. Use a data module so the browser
   // can load the worklet even with file-to-file access disabled.
   const url='data:text/javascript;charset=utf-8,'+encodeURIComponent($('worklet').textContent)
   if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable. Try a secure browser window.')
   const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
   if(ctx!==context)return
-  const unit=new AudioWorkletNode(ctx,'cannone',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card}})
+  const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card}})
   const mix=ctx.createGain()
   mix.gain.value=.5
-  const kernels=new Float32Array(model.buffer,14560)
+  const kernels=new Float32Array(model.buffer,setup.cardBytes)
   for(let i=0;i<8;i++){
     const path=ctx.createConvolver(),ir=ctx.createBuffer(2,48000,48000)
     path.normalize=false

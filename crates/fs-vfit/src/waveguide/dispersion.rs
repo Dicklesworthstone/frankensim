@@ -16,44 +16,22 @@
 use super::{PassiveWaveguide, WaveguideError, WaveguideSpec, fractional::FractionalTransit};
 use fs_math::det;
 
-/// Immutable admitted section; neither coefficients nor memories can be reset
-/// during propagation. Zero a is an exact extra sample of transit, not bypass.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct AllpassSection {
-    a: f64,
-    b: f64,
-}
+pub use super::section::AllpassSection;
 
 impl AllpassSection {
-    /// Admit a stable allpass coefficient without allocating. An endpoint
-    /// coefficient has an unobservable/cancelled pole and is refused.
-    pub fn new(a: f64) -> Result<Self, WaveguideError> {
-        if !a.is_finite() || a.abs() >= 1.0 {
-            return Err(WaveguideError("allpass coefficient must be finite and strictly inside (-1,1)"));
-        }
-        let b = det::sqrt((1.0 - a) * (1.0 + a));
-        if !b.is_finite() || b <= 0.0 {
-            return Err(WaveguideError("allpass scattering coefficient is not representable"));
-        }
-        Ok(Self { a: if a == 0.0 { 0.0 } else { a }, b })
-    }
-
-    #[must_use]
-    pub const fn coefficient(&self) -> f64 { self.a }
-
     /// Unwrapped positive phase lag in radians under `exp(+i omega n)`.
     /// `omega` is normalized angular frequency [rad/sample], below Nyquist.
     pub fn phase_lag_rad(&self, omega: f64) -> Result<f64, WaveguideError> {
         frequency(omega)?;
         let (sin, cos) = det::sin_cos(0.5 * omega);
-        Ok(2.0 * det::atan2((1.0 - self.a) * sin, (1.0 + self.a) * cos))
+        Ok(2.0 * det::atan2((1.0 - self.coefficient()) * sin, (1.0 + self.coefficient()) * cos))
     }
 
     /// Analytic derivative of the unwrapped lag [samples]. Half-angle squares
     /// avoid cancellation at DC for a near -1 and near Nyquist for a near +1.
     pub fn group_delay_samples(&self, omega: f64) -> Result<f64, WaveguideError> {
         frequency(omega)?;
-        allpass_group_delay(self.a, omega)
+        allpass_group_delay(self.coefficient(), omega)
     }
 }
 
@@ -92,9 +70,8 @@ impl DispersionStage {
     pub const fn state_pa(&self) -> [f64; 2] { self.state }
 
     fn trial(&self, input: [f64; 2]) -> ([f64; 2], [f64; 2]) {
-        let AllpassSection { a, b } = self.section;
-        (std::array::from_fn(|i| a * input[i] + b * self.state[i]),
-         std::array::from_fn(|i| b * input[i] - a * self.state[i]))
+        let [x, y] = std::array::from_fn(|i| self.section.scatter(input[i], self.state[i]));
+        ([x.0, y.0], [x.1, y.1])
     }
 
     pub(super) fn commit(&mut self, input: [f64; 2]) -> [f64; 2] {

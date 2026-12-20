@@ -1,0 +1,23 @@
+{
+  "provenance": "Il Cannone Concert, BWV 1004. Scan registration, uniform ebony pivoting at the tailgut. The brass sleeve mass and position are fitted choices (bar 99), not measurements. Return factors and spreading are loss assumptions.",
+  "bridge": [[-0.01701,-0.051375,-0.106262937],[-0.00526,-0.054375,-0.106262937],[0.00599,-0.053125,-0.106262937],[0.01724,-0.049375,-0.106262937]],
+  "nut": [[-0.00393,-0.00935,0.214],[0.00195,-0.00864,0.2219],[0.00759,-0.00805,0.2221],[0.01254,-0.00685,0.2219]],
+  "radii": [0.00040275,0.000399,0.0003405,0.000132],
+  "bow_offsets_m": [0.01690406,0.00529954,-0.00557650,-0.01690406],
+  "board_m": 0.328,
+  "nut_spacing_m": 0.0057,
+  "clearance_slope": 0.014,
+  "tailpiece": {"length_m": 0.105, "volume_m3": 0.0000137065, "density_kg_m3": 1210},
+  "max_normal_load_n": 2.3,
+  "band": {
+    "source": "Pitteroff and Woodhouse, Acustica (1998), horsehair card. Each half is a separate unbonded bundle. Viscosity and Q use the Concert reduction.",
+    "length_m": 0.65, "width_m": 0.01,
+    "strip_mass_kg": 0.00225, "density_kg_m3": 1100, "strip_tension_n": 30,
+    "fibres_per_strip": 100, "young_pa": 9e9, "viscosity_pa_s": 1146268.288196476,
+    "quality": 20, "modes": 64
+  },
+  "afterlength_m": 0.055,
+  "sleeve": {"string": 0, "distance": 0.034, "mass": 0.00022015405392517928},
+  "return": {"tail": 0.998, "nut": 0.997, "pad": 0.989, "spreading": 0.13},
+  "body_modes": 178
+}

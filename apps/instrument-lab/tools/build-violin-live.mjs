@@ -11,9 +11,10 @@ const bytes=fs.readFileSync(wasmPath)
 const mod=new WebAssembly.Module(bytes)
 if(WebAssembly.Module.imports(mod).length)throw Error('Expected a self-contained WASM module')
 const v=new WebAssembly.Instance(mod).exports
-for(const name of ['note','melody','controls','card','buffer','render','init','musician','bowed','landed','pose','bones'])if(!v[name])throw Error('Missing '+name)
+for(const name of ['note','melody','controls','capacity','card','buffer','render','init','musician','bowed','landed','pose','bones'])if(!v[name])throw Error('Missing '+name)
+const desc=JSON.parse(read('../../data/instruments/descriptions/violin/cannone-live.json'))
 const data=fs.readFileSync(dataPath)
-const header=8*(40+178*10)
+const header=8*(40+desc.body_modes*10)
 const length=(data.length-header)/64
 const keep=48000
 if(length<keep||!Number.isInteger(length))throw Error('Expected 8 x 2 complete acoustic paths')
@@ -21,26 +22,21 @@ const card=new Float64Array(data.buffer,data.byteOffset,header/8)
 if(!card.every(Number.isFinite)){
   throw Error('Non-finite violin coefficients')
 }
-// The shell recurrence divides by both angular frequency and loss.
-// A zero in either field would otherwise ship a page that fails on play.
-for(let i=40;i<card.length;i+=10){
-  if(card[i]<=0||card[i+1]<=0)throw Error('Invalid frequency or loss in violin mode '+(i-40)/10)
+// Drawing and wave ports use the same mounts. The solver owns admission.
+const tail=desc.tailpiece,loss=desc.return,band=desc.band
+const rows=[4,desc.board_m,desc.nut_spacing_m,desc.clearance_slope,
+  tail.length_m,tail.volume_m3,tail.density_kg_m3,desc.max_normal_load_n,
+  band.length_m,band.width_m,band.strip_mass_kg,band.density_kg_m3,band.strip_tension_n,
+  band.fibres_per_strip,band.young_pa,band.viscosity_pa_s,band.quality,band.modes]
+for(let i=0;i<4;i++){
+  const mass=desc.sleeve?.string===i?desc.sleeve:null
+  rows.push(...card.subarray(10*i,10*i+10),desc.bow_offsets_m[i],desc.afterlength_m,
+    mass?.distance??0,mass?.mass??0,loss.tail,loss.nut,loss.pad,loss.spreading)
 }
-// The normal port assumes at least one transverse sample between
-// contacts. Both propagation queues have eight slots per direction.
-for(let i=0;i<40;i+=10){
-  if(card[i]<=0||card[i+1]<=0||card[i+2]<=0||card[i+3]<0||
-     card[i+7]<=0||card[i+8]<=0||card[i+9]<=0){
-    throw Error('Invalid propagation coefficients on string '+i/10)
-  }
-  const half=.005/Math.sqrt(3)
-  const across=2*half*96000*Math.sqrt(card[i+2]/card[i+1])
-  const twist=card[i]*card[i+7]/96000
-  if(!(across>=1&&across<9&&half/twist>0&&half/twist<9&&
-       half+twist<=Math.min(.042,card[i+6]))){
-    throw Error('Unresolved ribbon transit on string '+i/10)
-  }
-}
+const assembly=new Float64Array([...rows,...card.subarray(40)])
+if(assembly.byteLength>v.capacity())throw Error('Assembly exceeds the worklet capacity')
+new Float64Array(v.memory.buffer,v.card(),assembly.length).set(assembly)
+if(!v.init(assembly.byteLength))throw Error('Invalid or unresolved mechanical assembly')
 const kernels=[]
 for(let k=0;k<16;k++){
   const h=new Float32Array(data.buffer,data.byteOffset+header+4*k*length,length)
@@ -68,20 +64,17 @@ if(output.length!==1||chunk.type!=='chunk'||!chunk.exports.includes('start')||
 // Concert geometry in metres from cello_shell.setup and violin_fields.
 // The acoustic card supplies the four bow stations and speaking lengths.
 const setup={
-  bridge:[[-.01701,-.051375,-.106262937],[-.00526,-.054375,-.106262937],
-    [.00599,-.053125,-.106262937],[.01724,-.049375,-.106262937]],
-  nut:[[-.00393,-.00935,.214],[.00195,-.00864,.2219],[.00759,-.00805,.2221],[.01254,-.00685,.2219]],
-  station:[card[6],card[16],card[26],card[36]],hair:.010,radii:[.00040275,.000399,.0003405,.000132],
-  sleeve:{string:0,distance:.034,mass:.00022015405392517934},room:[9.6,14.7,6.2],source:[4.3,4.7,1.48]
+  bridge:desc.bridge,nut:desc.nut,cardBytes:assembly.byteLength,
+  station:[card[6],card[16],card[26],card[36]],hair:band.width_m,radii:desc.radii,
+  sleeve:desc.sleeve,room:[9.6,14.7,6.2],source:[4.3,4.7,1.48]
 }
 for(const [i,nut] of setup.nut.entries()){
   if(Math.abs(Math.hypot(...nut.map((x,j)=>x-setup.bridge[i][j]))-card[10*i])>1e-7)
     throw Error('Speaking length does not match Concert string '+i)
 }
 // Show the actual rest pose even before the first audio gesture.
-new Uint8Array(v.memory.buffer,v.card(),header).set(data.subarray(0,header))
-v.init()
 const vars={
+  MODES:desc.body_modes,
   STAGE:gzipSync(chunk.code).toString('base64'),SETUP:JSON.stringify(setup),
   LENGTHS:JSON.stringify([card[0],card[10],card[20],card[30]]),
   BONES:JSON.stringify([...new Float64Array(v.memory.buffer,v.bones(),12)]),
@@ -89,7 +82,7 @@ const vars={
   STYLE:read('src/violinLive.css'), PLAYER:read('src/violinLive.js'),
   WORKLET:read('src/violin.worklet.js'),
   BODY:fs.readFileSync(resolve(root,'src/violinBody.webp')).toString('base64'),
-  WASM:bytes.toString('base64'), MODEL:Buffer.concat([data.subarray(0,header),...kernels]).toString('base64'),
+  WASM:bytes.toString('base64'), MODEL:Buffer.concat([Buffer.from(assembly.buffer),...kernels]).toString('base64'),
   STUDIO:(process.env.VIOLIN_STUDIO||'https://frankensim.org/violin/')
     .replaceAll('&','&amp;').replaceAll('"','&quot;')
 }

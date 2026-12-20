@@ -1,4 +1,15 @@
-# Playing Il Cannone live
+# Tensioned spans under moving friction contacts
+
+The worklet connects the same physical owners available to native callers.
+The terminal waves of suspended cables, belt spans and loaded fibres see
+the force and velocity of an `fs-vfit` translating mount. A machine on a
+flexible floor, a panel on isolators and a cable-supported platform can
+use `fs-modal` wave ports. The friction law in `fs-tribo` resolves a
+temperature-sensitive resin contact. Other materials require their own
+evidence. The real-time host budgets four lanes with two polarizations
+and up to 512 modes. Its player and the page below are one application.
+
+## Playing Il Cannone live
 
 Open the built `Play-Violin.html` in a current browser. Sound starts on the
 first gesture. Hold Z for the low open G. Z X C V B N K comma plays G major.
@@ -51,13 +62,17 @@ recording is an input.
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 export BEAM_ELEMENTS=/path/to/beam_elements
 export CARGO_TARGET_DIR=/path/to/build
-RUSTFLAGS="-C target-feature=+simd128" cargo build --manifest-path engine-violin/Cargo.toml --release --locked -j 2 --target wasm32-unknown-unknown
+RUSTFLAGS="-C target-feature=+simd128" cargo build --manifest-path ../../crates/fs-sliding-spans/Cargo.toml --release --locked -j 2 --target wasm32-unknown-unknown
 python3 -B tools/violin_live.py /path/to/cannone.bin "$CARGO_TARGET_DIR/coefficients.bin"
 node tools/build-violin-live.mjs "$CARGO_TARGET_DIR/Play-Violin.html" \
-    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/violin_live.wasm" \
+    "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/fs_sliding_spans.wasm" \
     "$CARGO_TARGET_DIR/coefficients.bin"
 VIOLIN_LIVE_PAGE="$CARGO_TARGET_DIR/Play-Violin.html" node --test tests/violin-live.test.mjs
 ```
+
+Set `VIOLIN_REFERENCE_PAGE` to the previous self-contained page to run
+the phrase through both worklets, including the release. The comparison
+checks every force sample and every stereo transfer coefficient.
 
 The page can also be served over HTTPS or localhost. Set `VIOLIN_STUDIO`
 at build time to point all three return links to a companion Chaconne studio.
@@ -160,8 +175,9 @@ The transverse paths approximate the low-frequency travelling root of
 μω² = T k² + EI k⁴ with allpass sections. The phase matches through
 cubic order. The delay lines give up the time spent in the sections.
 The 55 mm G afterlength includes the Concert brass sleeve. Its 34 mm
-position and fixed-end C♯5 tuning are fitted setup choices from
-`violin.py::wolf_weight`. The mass scatters waves on both sides.
+position and 0.220154 g mass come from the fitted fixed-end setup in
+`data/instruments/descriptions/violin/cannone-live.json`. The mass
+scatters waves on both sides. The solver receives no tuning frequency.
 Those settings have no claim to be measurements of Il Cannone.
 All four afterlengths carry waves to and from one swinging tailpiece.
 The rigid bar pivots at the tailgut. Its two transverse motions share
@@ -199,11 +215,22 @@ from the assembly and room reflections through order 32. Cutting the response
 at one second omits less than three parts per million of its energy per channel.
 Playback uses 2 Pa full scale. It has no automatic gain control.
 
-The binary card begins with 4 by 10 little-endian doubles from
+The studio coefficient file begins with 4 by 10 little-endian doubles from
 `violin.instrument(True)` and 178 by 10 from the assembled modes. The
 remaining data is eight stereo paths of 48 kHz floats, channel-major.
-Regenerate the card when upgrading from the four-port version.
-The worklet copies only the first 14,560 bytes into Wasm. Eight output
+The page builder joins these coefficients to the mechanical description.
+The worklet copies only the mechanical part into Wasm, checks `capacity()`
+in bytes and calls `init(cardBytes)`. The first eight doubles specify count,
+board travel, spacing, slope, pivot arm, volume, density and maximum load.
+The next ten give band length, full width, strip mass, material density,
+strip tension, fibre count per strip, Young's modulus, axial viscosity,
+quality factor and retained transverse modes per strip.
+Each lane adds its ten propagation coefficients, lateral offset, return
+length, point mass station and mass, three boundary return factors and
+spreading. A modal row gives angular frequency, viscous rate and eight
+signed mass-normalized port components. Unused components must be zero.
+Invalid geometry, unresolved delay lines, nonfinite data or a failed
+junction solve refuse initialization. Eight output
 rows have 128 force samples (N) and seven probe slots each. The first
 four carry sideways forces and length fraction, draw speed (m/s), hand
 load (N), hair position (m), contact distance from the bridge (m),
@@ -232,6 +259,18 @@ summed over the strings and averaged over the audio block, then the
 mask of strings that made contact at any time during that block.
 
 ## Limits and checks
+
+Native callers can skip the player and room through `SpanNetwork::new`
+and `advance`. The band can be a wiping belt on a guide wire, a moving
+fibre bundle on a textile machine or a tensioned strip crossing a cable.
+Each step accepts position, sliding speed and normal drive in SI units
+and reports frame loads and velocities, normal reactions, tractions and
+temperature rises. The caller owns the kinematic consistency of the
+prescribed motion. The G1 test in `tests/crossings.rs` checks the
+first belt reaction by summing odd modes at midspan. The G3 test
+removes normal force and checks for zero heating and load transfer.
+The thermal law describes a resin film. Quantitative use for a different
+material requires a calibrated constitutive law.
 
 This is a separate live model for the wood violin with the solid steel E.
 Independent mode permits combinations one ribbon cannot reach. The

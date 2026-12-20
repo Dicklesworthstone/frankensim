@@ -1,0 +1,543 @@
+//! Bounded network of tensioned spans driven by moving friction contacts.
+//! The browser ABI is a host for this assembly. Compile the owner's leaves
+//! directly here, as in fs-wind-live, so the worklet needs no JS imports,
+//! native executor or calibration/history allocation.
+mod assembly;
+use assembly::{Assembly, CAPACITY};
+pub use assembly::{Band, Cable, Invalid, Pivot};
+#[path = "../../fs-vfit/src/waveguide/flexural.rs"]
+pub mod flexural;
+#[path = "../../fs-vfit/src/impedance.rs"]
+pub mod impedance;
+#[path = "../../../tools/moving_span.rs"]
+pub mod moving_span;
+mod player;
+#[path = "../../fs-vfit/src/quadratic_loss.rs"]
+pub mod quadratic_loss;
+#[path = "../../fs-tribo/src/rosin_thermal/finite_memory.rs"]
+pub mod rosin;
+#[path = "../../fs-vfit/src/waveguide/section.rs"]
+pub mod section;
+mod string;
+#[path = "../../fs-modal/src/wave_ports.rs"]
+pub mod wave_ports;
+#[path = "../../fs-vfit/src/waveguide/error.rs"]
+pub mod waveguide;
+use player::Stroke;
+use rosin::Law;
+use std::cell::RefCell;
+use string::{PivotBar, StringState, Wrist};
+use wave_ports::ModalJunction;
+
+/// Integration rate in Hz. Each delay line is admitted at this rate.
+pub const RATE: f64 = 96000.;
+const FRAMES: usize = 128;
+const PROBES: usize = 7;
+const CHANNEL: usize = FRAMES + PROBES;
+/// Tangential ports 0–3 followed by normal ports 4–7.
+pub type Ports = [f64; 8];
+
+/// A moving bundle in contact with tensioned cables on a flexible support.
+/// All port variables are in SI units. No player or acoustic sink is needed.
+pub struct SpanNetwork {
+    assembly: Assembly,
+    shell: ModalJunction<8>,
+    pivot: PivotBar,
+    ribbon: [moving_span::MovingSpan; 2],
+    strings: Vec<StringState>,
+    law: Law,
+    step: usize,
+    failed: bool,
+}
+
+/// Collocated port observations of a single integration step. Positive
+/// support power is force times speed. Unconnected channels are zero.
+#[derive(Debug)]
+pub struct Response {
+    pub force_n: Ports,
+    pub velocity_m_s: Ports,
+    pub normal_reaction_n: [f64; 4],
+    pub traction_n: [f64; 4],
+    pub temperature_rise_k: [f64; 4],
+}
+
+struct LiveControl {
+    system: SpanNetwork,
+    player: player::Player,
+    elapsed: f64,
+    filter: [Ports; 16],
+    dynamic: f64,
+    vibrato: f64,
+    pressure: f64,
+    active: bool,
+    tail: usize,
+    pending: u8,
+}
+impl SpanNetwork {
+    /// Each mass-normalized mode supplies ω in rad/s, viscous loss in
+    /// 1/s, then signed participation at each of the eight support ports.
+    /// Up to four cable crossings and 512 modes fit the fixed live budget.
+    pub fn new(
+        band: Band,
+        pivot: Pivot,
+        cables: &[Cable],
+        modes: &[[f64; 10]],
+        coating: rosin::Layer,
+    ) -> Result<Self, Invalid> {
+        let assembly = Assembly::mechanical(band, pivot, cables)?;
+        Self::prepare(assembly, modes.as_flattened(), coating)
+    }
+
+    fn prepare(assembly: Assembly, modes: &[f64], coating: rosin::Layer) -> Result<Self, Invalid> {
+        assembly.check_modes(modes)?;
+        let support = assembly.supports;
+        let strings: Vec<_> = assembly.wires[..support.count]
+            .iter()
+            .map(|&wire| StringState::new(wire, assembly.strip, support.load))
+            .collect::<Result<_, _>>()?;
+        // The two spans at each port contribute in parallel. Unused ports
+        // have zero participation, zero incident waves and no physical load.
+        let z = std::array::from_fn(|i| strings.get(i % 4).map_or(1., |s| 2. * s.z));
+        let shell = ModalJunction::new(modes, z, RATE).map_err(|_| Invalid::Singular)?;
+        Ok(Self {
+            strings,
+            shell,
+            pivot: PivotBar::new(support, &assembly.wires)?,
+            ribbon: std::array::from_fn(|_| {
+                let mut strip = assembly.strip.span();
+                // Allocate the contact seats before the real-time callback.
+                strip.press_contacts([OPEN; 4]);
+                strip
+            }),
+            assembly,
+            law: Law::prepare(RATE, coating).ok_or(Invalid::Singular)?,
+            step: 0,
+            failed: false,
+        })
+    }
+
+    /// Advance one step at a prescribed band position and tangential speed,
+    /// under the supplied normal forces. The contact position on each cable
+    /// stays fixed. The caller supplies consistent motion and work.
+    ///
+    /// Invalid controls leave the state unchanged. A refused internal solve
+    /// latches the failure, requiring a reset before continuing.
+    pub fn advance(
+        &mut self,
+        position_m: f64,
+        speed_m_s: f64,
+        normal_n: &[f64],
+    ) -> Result<Response, Invalid> {
+        if self.failed {
+            return Err(Invalid::Singular);
+        }
+        if normal_n.len() != self.strings.len()
+            || !(speed_m_s * RATE).is_finite()
+            || normal_n.iter().any(|&x| !x.is_finite() || x < 0.)
+            || self.assembly.wires[..normal_n.len()].iter().any(|w| {
+                let x = position_m + w.offset;
+                !(x > 0. && x < self.assembly.strip.length)
+            })
+        {
+            return Err(Invalid::Drive);
+        }
+        self.failed = true;
+        for (s, &load) in self.strings.iter_mut().zip(normal_n) {
+            s.drive(position_m, speed_m_s, load).ok_or(Invalid::Drive)?;
+            s.reactions = [0.; 2];
+        }
+        let (force_n, velocity_m_s) = self.solve(Some([1.; 4])).ok_or(Invalid::Singular)?;
+        let mut result = Response {
+            force_n,
+            velocity_m_s,
+            normal_reaction_n: [0.; 4],
+            traction_n: [0.; 4],
+            temperature_rise_k: [0.; 4],
+        };
+        for (i, s) in self.strings.iter().enumerate() {
+            result.normal_reaction_n[i] = s.reactions.iter().sum();
+            result.traction_n[i] = s.traction;
+            result.temperature_rise_k[i] = s.rise();
+        }
+        self.failed = false;
+        Ok(result)
+    }
+
+    /// Clear mechanical and thermal storage without rebuilding the modal basis.
+    pub fn reset(&mut self) -> Result<(), Invalid> {
+        self.step = 0;
+        self.shell.clear();
+        for strip in &mut self.ribbon {
+            strip.clear();
+        }
+        self.pivot = PivotBar::new(self.assembly.supports, &self.assembly.wires)?;
+        for (s, wire) in self.strings.iter_mut().zip(self.assembly.wires) {
+            *s = StringState::new(wire, self.assembly.strip, self.assembly.supports.load)?;
+        }
+        self.failed = false;
+        Ok(())
+    }
+}
+
+impl LiveControl {
+    fn new(card: &[f64]) -> Result<Self, Invalid> {
+        let (assembly, modes) = Assembly::read(card, true)?;
+        Ok(Self {
+            player: player::Player::new(&assembly),
+            system: SpanNetwork::prepare(assembly, modes, rosin::Layer::reference())?,
+            elapsed: 0.,
+            filter: [[0.; 8]; 16],
+            dynamic: 0.58,
+            vibrato: 0.64,
+            pressure: 1.,
+            active: false,
+            tail: 0,
+            pending: 0,
+        })
+    }
+
+    fn sample(&mut self) -> bool {
+        let step = self.system.step;
+        if step.is_multiple_of(8) {
+            let dt = 8. / RATE;
+            self.elapsed += dt;
+            let wrist = Wrist::at(self.elapsed, self.vibrato);
+            // Split the player's kinetic energy between independent draws.
+            let count = self.pending.count_ones();
+            let stroke = 0.13 + 0.47 * self.dynamic;
+            let draw = stroke / (count.max(1) as f64).sqrt();
+            if self.player.enabled {
+                self.player.step(stroke, self.pressure);
+            }
+            // Independent draws can give the top voice more speed.
+            let duet = count == 2 && !self.player.enabled;
+            let mut grips = [0.; 4];
+            for (i, string) in self.system.strings.iter_mut().enumerate() {
+                let balance = if !duet || self.pending & (1 << i) == 0 {
+                    0.
+                } else if self.pending >> i == 1 {
+                    0.24
+                } else {
+                    -0.16
+                };
+                let Some(grip) = string.hand(
+                    draw,
+                    &wrist,
+                    self.pressure,
+                    dt,
+                    balance,
+                    self.player.enabled.then_some(self.player.gesture[i]),
+                ) else {
+                    return false;
+                };
+                grips[i] = grip;
+            }
+            // Keep the requested balance as more fingers join a chord.
+            let effort = (grips.iter().sum::<f64>() / self.system.assembly.supports.load).max(1.);
+            for (s, grip) in self.system.strings.iter_mut().zip(grips) {
+                s.load(grip / effort, dt);
+            }
+        }
+        let engagement = self
+            .player
+            .enabled
+            .then(|| self.player.gesture.map(|g| g.load));
+        let Some((loads, _)) = self.system.solve(engagement) else {
+            return false;
+        };
+        self.filter[step & 15] = loads;
+        if self.player.enabled {
+            for s in &self.system.strings {
+                self.player.react(s.traction);
+            }
+        }
+        true
+    }
+}
+
+impl SpanNetwork {
+    fn solve(&mut self, engagement: Option<[f64; 4]>) -> Option<(Ports, Ports)> {
+        let head = self.step & 511;
+        if !self.pivot.step(&mut self.strings, head) {
+            return None;
+        }
+        let incoming = std::array::from_fn::<_, 8, _>(|i| {
+            self.strings
+                .get_mut(i % 4)
+                .map_or((0., 0.), |s| s.incident(i / 4, head))
+        });
+        let (loads, v) = self.shell.step(incoming.map(|(a, b)| a + b));
+        // Close all normal gaps on the common band before advancing
+        // tangential tractions. Independent followers use local drives.
+        let ports: [_; 4] = std::array::from_fn(|i| {
+            self.strings.get_mut(i).map_or([OPEN; 2], |s| {
+                s.contact_ports(head, engagement.map_or(0., |e| e[i]))
+            })
+        });
+        let reactions: [_; 2] = if engagement.is_some() {
+            [
+                self.ribbon[0].try_press(ports.map(|p| p[0]), None)?,
+                self.ribbon[1].try_press(ports.map(|p| p[1]), None)?,
+            ]
+        } else {
+            let independent: [_; 4] = std::array::from_fn(|i| {
+                self.strings
+                    .get_mut(i)
+                    .map_or([0.; 2], |s| s.press_independent(ports[i]))
+            });
+            std::array::from_fn(|k| independent.map(|p| p[k]))
+        };
+        for (i, s) in self.strings.iter_mut().enumerate() {
+            if !s.advance(
+                head,
+                &self.law,
+                [v[i], v[i + 4]],
+                [incoming[i], incoming[i + 4]],
+                [reactions[0][i], reactions[1][i]],
+            ) {
+                return None;
+            }
+        }
+        self.step = self.step.wrapping_add(1);
+        Some((loads, v))
+    }
+}
+
+impl LiveControl {
+    fn render(&mut self, out: &mut [f32], n: usize) -> bool {
+        if !self.active {
+            out.fill(0.);
+            return true;
+        }
+        // Sleep at the exact release sample even if it splits the host block.
+        let frames = if self.pending == 0 {
+            n.min(self.tail)
+        } else {
+            n
+        };
+        for s in &mut self.system.strings {
+            s.reactions = [0.; 2];
+        }
+        for i in 0..frames {
+            if !self.sample() || !self.sample() {
+                out.fill(0.);
+                self.active = false;
+                return false;
+            }
+            // 96 -> 48 kHz Hamming-windowed half-band FIR.
+            let k = (self.system.step & 15) + 16;
+            for j in 0..8 {
+                let x = |back: usize| self.filter[(k - 1 - back) & 15][j];
+                let y = 0.501872920 * x(7) + 0.304947517 * (x(6) + x(8))
+                    - 0.068411777 * (x(4) + x(10))
+                    + 0.016179253 * (x(2) + x(12))
+                    - 0.003651454 * (x(0) + x(14));
+                if !y.is_finite() || y.abs() > 100. {
+                    out.fill(0.);
+                    self.active = false;
+                    return false;
+                }
+                out[j * CHANNEL + i] = y as f32;
+            }
+        }
+        for i in 0..8 {
+            if i % 4 >= self.system.strings.len() {
+                out[i * CHANNEL..(i + 1) * CHANNEL].fill(0.);
+                continue;
+            }
+            if frames < n {
+                // The rest of this channel, including its end probes, is idle.
+                out[i * CHANNEL + frames..(i + 1) * CHANNEL].fill(0.);
+                continue;
+            }
+            if i >= 4 {
+                // Two 96 kHz solves per audio frame. Measure contact,
+                // including lift-off, independently of the hand command.
+                let mean = self.system.strings[i - 4]
+                    .reactions
+                    .map(|f| (f / (2 * n) as f64) as f32);
+                let start = i * CHANNEL + FRAMES;
+                out[start..start + 2].copy_from_slice(&mean);
+                continue;
+            }
+            let s = &self.system.strings[i];
+            let start = i * CHANNEL + FRAMES;
+            let force = out[i * CHANNEL + n - 1];
+            out[start..start + PROBES].copy_from_slice(&[
+                s.ratio as f32,
+                s.speed as f32,
+                s.pressure as f32,
+                s.position as f32,
+                s.contact as f32,
+                s.rise() as f32,
+                force,
+            ]);
+        }
+        if self.pending == 0 {
+            self.tail = self.tail.saturating_sub(n);
+            if self.tail == 0 {
+                self.active = false;
+                self.elapsed = 0.;
+                self.filter.fill([0.; 8]);
+                // Use the admitted snapshot, never mutable host input.
+                if self.system.reset().is_err() {
+                    return false;
+                }
+                let mut fresh = player::Player::new(&self.system.assembly);
+                fresh.enabled = self.player.enabled;
+                fresh.firmness = self.player.firmness;
+                self.player = fresh;
+            }
+        }
+        true
+    }
+}
+
+const OPEN: moving_span::Contact = moving_span::Contact {
+    fraction: 0.5,
+    drive: 0.,
+    free: 0.,
+    mobility: 1.,
+};
+
+// One worklet owns one Wasm instance. The host copies coefficient rows
+// before initialization. The first four rows carry lateral forces and
+// probes. The next four carry normal forces with the same channel stride.
+thread_local! {
+    static POSE:RefCell<[f32;48]>=const {RefCell::new([0.;48])};
+    static CARD:RefCell<[f64;CAPACITY]>=const {RefCell::new([0.;CAPACITY])};
+    static ENGINE:RefCell<Option<LiveControl>>=const {RefCell::new(None)};
+    static BLOCK:RefCell<[f32;CHANNEL*8]>=const {RefCell::new([0.;CHANNEL*8])};
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn bones() -> *const f64 {
+    player::BONES.as_ptr().cast()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn pose() -> *const f32 {
+    POSE.with_borrow_mut(|out| {
+        ENGINE.with_borrow(|v| {
+            if let Some(v) = v {
+                v.player.read(out);
+            }
+        });
+        out.as_ptr()
+    })
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn bowed() -> u8 {
+    ENGINE.with_borrow(|v| v.as_ref().map_or(0, |v| v.player.sounding()))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn landed() -> u8 {
+    ENGINE.with_borrow(|v| v.as_ref().map_or(0, |v| v.player.landed()))
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn card() -> *mut f64 {
+    CARD.with_borrow_mut(|x| x.as_mut_ptr())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn buffer() -> *mut f32 {
+    BLOCK.with_borrow_mut(|x| x.as_mut_ptr())
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn capacity() -> usize {
+    CAPACITY * std::mem::size_of::<f64>()
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn init(bytes: usize) -> bool {
+    ENGINE.with_borrow_mut(|v| {
+        // Free the old bank before packing the next one. Memory growth
+        // would detach a host's already-mapped audio and pose buffers.
+        *v = None;
+        BLOCK.with_borrow_mut(|block| block.fill(0.));
+        POSE.with_borrow_mut(|pose| pose.fill(0.));
+        if bytes > capacity() || !bytes.is_multiple_of(8) {
+            return false;
+        }
+        *v = CARD.with_borrow(|card| LiveControl::new(&card[..bytes / 8]).ok());
+        v.is_some()
+    })
+}
+// Legacy standalone hosts use independent bows until they opt in.
+#[unsafe(no_mangle)]
+pub extern "C" fn musician(firmness: f64) {
+    ENGINE.with_borrow_mut(|v| {
+        if let Some(v) = v
+            && firmness.is_finite()
+        {
+            if v.pending == 0 {
+                if v.player.enabled != (firmness > 0.) {
+                    for strip in &mut v.system.ribbon {
+                        strip.clear();
+                    }
+                }
+                v.player.enabled = firmness > 0.;
+            }
+            if firmness > 0. {
+                v.player.firmness = firmness.clamp(0.1, 2.);
+            }
+        }
+    });
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn controls(dynamic: f64, vibrato: f64, pressure: f64) {
+    ENGINE.with_borrow_mut(|v| {
+        if let Some(v) = v
+            && dynamic.is_finite()
+            && vibrato.is_finite()
+            && pressure.is_finite()
+        {
+            v.dynamic = dynamic.clamp(0., 1.);
+            v.vibrato = vibrato.clamp(0., 1.);
+            v.pressure = pressure.clamp(0.5, 1.5);
+        }
+    });
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn note(i: usize, stop: f64, weight: f64, slide: bool) {
+    change(i, stop, weight, slide, Stroke::Standard);
+}
+// A slur keeps the draw. An explicit slide also favours the same finger.
+#[unsafe(no_mangle)]
+pub extern "C" fn melody(i: usize, stop: f64, slide: bool, join: bool) {
+    let stroke = if join { Stroke::Slur } else { Stroke::Separate };
+    change(i, stop, 1., slide, stroke);
+}
+fn change(i: usize, stop: f64, weight: f64, slide: bool, stroke: Stroke) {
+    if i >= 4 || !stop.is_finite() || !weight.is_finite() {
+        return;
+    }
+    ENGINE.with_borrow_mut(|v| {
+        if let Some(v) = v {
+            if i >= v.system.strings.len() {
+                return;
+            }
+            let w = weight.clamp(0., 1.);
+            if v.player.enabled {
+                v.player
+                    .request(i, stop.clamp(0., 12.), w > 0., slide, stroke);
+            }
+            let joined = stroke == Stroke::Slur && v.player.enabled;
+            v.system.strings[i].stop(stop.clamp(0., 12.), w, slide || joined);
+            if w > 0. {
+                v.active = true;
+                v.pending |= 1 << i;
+            } else {
+                v.pending &= !(1 << i);
+            }
+            v.tail = 96000;
+        }
+    });
+}
+#[unsafe(no_mangle)]
+pub extern "C" fn render(n: usize) -> bool {
+    if n == 0 || n > FRAMES {
+        return false;
+    }
+    ENGINE.with_borrow_mut(|v| {
+        v.as_mut()
+            .is_some_and(|v| BLOCK.with_borrow_mut(|b| v.render(b, n)))
+    })
+}

@@ -551,9 +551,7 @@ impl FrictionLaw {
     /// zero-speed limit `0.2 * 0.011^-0.4` (about 1.215) and the asymptote is 0.
     #[must_use]
     pub fn rosin_woodhouse_galluzzo_2025_eq13() -> Self {
-        const COEFFICIENT: f64 = 0.2;
-        const OFFSET_M_S: f64 = 0.011;
-        const EXPONENT: f64 = 0.4;
+        use rosin_thermal::finite_memory::{COEFFICIENT, EXPONENT, OFFSET_M_S};
         Self::ShiftedPower {
             static_mu: COEFFICIENT * det::pow(OFFSET_M_S, -EXPONENT),
             kinetic_mu: 0.0,

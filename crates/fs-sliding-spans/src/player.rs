@@ -1,13 +1,13 @@
 //! The player's task coordinates are the stop locations and bow travel.
 //! SI throughout. The hand is a reduced flexion synergy, not a tissue mesh.
 //! Geometry, player assumptions and sources are in CONTRACT.md.
-use super::RATE;
+use super::{
+    RATE,
+    assembly::{Assembly, Supports},
+};
 
 const DT: f64 = 8. / RATE;
 const REST: f64 = 0.0016;
-// Longitudinal coordinate on the common fingerboard drawing. Each
-// wire has its own 3D path length for compliance and propagation.
-const BOARD: f64 = 0.328;
 const HOME: [f64; 4] = [0.028, 0.059, 0.084, 0.107];
 const SPREAD: [f64; 4] = [0.028, 0.018, 0.018, 0.016];
 // Proximal, middle and distal phalanx lengths, then FDP moment arms at
@@ -185,6 +185,7 @@ pub struct Gesture {
 }
 
 struct Arm {
+    neutral: f64,
     reaction_impulse: f64,
     position: f64,
     speed: f64,
@@ -204,7 +205,7 @@ fn ease(a: f64) -> f64 {
 }
 
 impl Arm {
-    fn new() -> Self {
+    fn new(neutral: f64) -> Self {
         let mut arm = Self {
             reaction_impulse: 0.,
             position: 0.122,
@@ -214,7 +215,8 @@ impl Arm {
             shoulder: 0.,
             wrist: 0.,
             roll: 0.,
-            station: 0.026,
+            neutral,
+            station: neutral,
             age: 0.,
             reverse: false,
         };
@@ -276,7 +278,7 @@ impl Arm {
         self.reaction_impulse = 0.;
         self.position += DT * self.speed;
         self.station += DT
-            * ((0.026 + 0.020 * (1. - pressure) + 0.013 * (self.position - 0.325)
+            * ((self.neutral + 0.020 * (1. - pressure) + 0.013 * (self.position - 0.325)
                 - 0.0015 * ease(self.age / 0.27))
             .clamp(0.020, 0.042)
                 - self.station)
@@ -290,6 +292,7 @@ impl Arm {
 }
 
 pub struct Player {
+    supports: Supports,
     lengths: [f64; 4],
     tension: [f64; 4],
     stops: [f64; 4],
@@ -333,7 +336,10 @@ impl Player {
     pub fn landed(&self) -> u8 {
         let mut mask = 0;
         for (i, g) in self.gesture.iter().enumerate() {
-            if g.load > 0. && g.seating > 0.96 && (g.stop * BOARD - self.target[i]).abs() < 0.0005 {
+            if g.load > 0.
+                && g.seating > 0.96
+                && (g.stop * self.supports.board - self.target[i]).abs() < 0.0005
+            {
                 mask |= 1 << i;
             }
         }
@@ -375,14 +381,15 @@ impl Player {
         }
     }
 
-    pub fn new(card: &[f64]) -> Self {
+    pub fn new(assembly: &Assembly) -> Self {
         let mut digits = [Digit::default(); 4];
         for (i, d) in digits.iter_mut().enumerate() {
             d.configure(i, 0., 0.);
         }
         Self {
-            lengths: std::array::from_fn(|i| card[10 * i]),
-            tension: std::array::from_fn(|i| card[10 * i + 1]),
+            supports: assembly.supports,
+            lengths: assembly.wires.map(|w| w.propagation[0]),
+            tension: assembly.wires.map(|w| w.propagation[1]),
             stops: [0.; 4],
             target: [0.; 4],
             down: 0,
@@ -392,7 +399,7 @@ impl Player {
             digits,
             anchor: 0.,
             goal: 0.,
-            arm: Arm::new(),
+            arm: Arm::new(assembly.wires[0].propagation[6]),
             dwell: 0.,
             firmness: 1.,
             enabled: false,
@@ -410,7 +417,7 @@ impl Player {
         let before = self.down;
         if pressed {
             self.down |= 1 << i;
-            self.target[i] = BOARD * (1. - (-stop / 12.).exp2());
+            self.target[i] = self.supports.board * (1. - (-stop / 12.).exp2());
             self.connected[i] = slide && before & (1 << i) != 0;
             self.stroke = stroke;
             if !slur && !self.connected[i] && (before == 0 || before & (1 << i) != 0) {
@@ -448,7 +455,7 @@ impl Player {
             self.touch[i] = id;
             self.stops[i] = stop;
             if old != UP && old != id && self.digits[old].force > 0. {
-                self.carry = Some((i, old, self.gesture[i].stop * BOARD));
+                self.carry = Some((i, old, self.gesture[i].stop * self.supports.board));
             }
             return;
         }
@@ -465,7 +472,7 @@ impl Player {
                 self.touch[i] = old;
                 self.connected[i] = true;
             } else if self.anchor == self.goal {
-                self.carry = Some((i, old, self.gesture[i].stop * BOARD));
+                self.carry = Some((i, old, self.gesture[i].stop * self.supports.board));
                 self.touch[i] = self.fingers[i];
             }
         }
@@ -530,7 +537,8 @@ impl Player {
                         && j != UP
                         && pos == self.anchor
                     {
-                        let dx = self.target[first] - self.gesture[first].stop * BOARD;
+                        let dx =
+                            self.target[first] - self.gesture[first].stop * self.supports.board;
                         if (dx > 0.007 && j > old) || (dx < -0.007 && j < old) {
                             cost -= 0.020;
                         }
@@ -609,7 +617,8 @@ impl Player {
                 used |= 1 << id;
                 let paired = i < 3 && self.fingers[i + 1] == id;
                 let pads = if paired { 2. } else { 1. };
-                let lane = (1.5 - i as f64 - 0.5 * (pads - 1.)) * 0.0057;
+                let centre = 0.5 * (self.supports.count - 1) as f64;
+                let lane = (centre - i as f64 - 0.5 * (pads - 1.)) * self.supports.spacing;
                 let spread = x - HOME[id] - self.goal;
                 let moving = spread != d.spread || lane != d.lane;
                 d.spread += (spread - d.spread).clamp(-DT * 1.4, DT * 1.4);
@@ -626,13 +635,13 @@ impl Player {
                 } else {
                     x
                 };
-                let fraction = at / BOARD;
+                let fraction = at / self.supports.board;
                 let stiffness =
                     |j: usize| self.tension[j] / (self.lengths[j] * fraction * (1. - fraction));
                 let wire = stiffness(i) + if paired { stiffness(i + 1) } else { 0. };
                 d.step(
                     wire,
-                    0.014 * at,
+                    self.supports.slope * at,
                     if grip { self.firmness } else { 0. },
                     pads,
                 );
@@ -642,7 +651,7 @@ impl Player {
             self.stops[i] = if d.force == 0. {
                 0.
             } else if self.connected[i] {
-                pad.clamp(0., BOARD * 0.5)
+                pad.clamp(0., self.supports.board * 0.5)
             } else {
                 x
             };
@@ -671,12 +680,13 @@ impl Player {
                 let next = self.touch[i];
                 if next == UP || self.digits[next].force == 0. || self.stops[i] < stop {
                     if next != UP && self.digits[next].force > 0. {
-                        behind[i] = Some((self.stops[i] / BOARD, self.digits[next].force));
+                        behind[i] =
+                            Some((self.stops[i] / self.supports.board, self.digits[next].force));
                     }
                     boundary[i] = id;
                     sounding[i] = stop;
                 } else {
-                    behind[i] = Some((stop / BOARD, old_force));
+                    behind[i] = Some((stop / self.supports.board, old_force));
                 }
             }
         }
@@ -730,7 +740,7 @@ impl Player {
                 ahead,
                 station: self.arm.station,
                 load: if engaged & (1 << i) != 0 { 1. } else { 0. },
-                stop: sounding[i] / BOARD,
+                stop: sounding[i] / self.supports.board,
                 behind: behind[i],
                 seating: if id == UP { 1. } else { self.digits[id].seated },
                 pad_force: if id == UP { 0. } else { self.digits[id].force },
