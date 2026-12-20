@@ -2,6 +2,9 @@
 //! MIDI, pitch, note loops or PCM data in the solver.
 use std::cell::RefCell;
 
+#[path = "../../../../tools/player/touch.rs"]
+mod touch;
+
 // The borrowed turbulence module imports fs_rand::{StreamKey, Stream}.
 // Select fs-rand's fast Gaussian explicitly for interactive builds only.
 // Same bank and target variances, different draws. The default build
@@ -176,6 +179,7 @@ impl Voice {
 const PROBES: usize = 129 + 13 + N;
 struct Buffers {
     config: [f64; DEVICE + 5],
+    pose: Drive,
     control: [Drive; BLOCK],
     audio: [[f32; MIC]; BLOCK],
     probes: [f32; PROBES],
@@ -187,15 +191,16 @@ struct Buffers {
 
 thread_local! {
     static BUFFERS: RefCell<Buffers> = const { RefCell::new(Buffers {
-        config: [0.; DEVICE + 5], control: [[0.; 21]; BLOCK],
+        config: [0.; DEVICE + 5], pose: [0.; 21], control: [[0.; 21]; BLOCK],
         audio: [[0.; MIC]; BLOCK], probes: [0.; PROBES], inlet: [0.; BLOCK],
         reflected_sources: [[0.; BLOCK]; 4], previous: [0.; 4],
     }) };
     static VOICE: RefCell<Option<Voice>> = const { RefCell::new(None) };
+    static PLAYER: RefCell<Option<touch::Player>> = const { RefCell::new(None) };
 }
 
 // Wasm instance-local linear memory. The host writes only config before
-// setup and the first n control rows before rendering. No pointer inputs.
+// setup, one pose per player knot and n control rows per block.
 #[cfg(feature = "live-noise")]
 #[unsafe(no_mangle)]
 pub extern "C" fn live_noise() -> bool {
@@ -211,17 +216,29 @@ pub extern "C" fn buffer(which: u32) -> usize {
         3 => b.probes.as_ptr() as usize,
         4 => b.inlet.as_ptr() as usize,
         5 => b.reflected_sources.as_ptr() as usize,
+        6 => b.pose.as_mut_ptr() as usize,
         _ => 0,
     })
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn setup() -> bool {
+    PLAYER.set(None);
     let voice = BUFFERS.with_borrow(|b| Voice::new(&b.config[..DEVICE], &b.config[DEVICE..]).ok());
     let ok = voice.is_some();
     BUFFERS.with_borrow_mut(|b| b.previous.fill(0.));
     VOICE.set(voice);
     ok
+}
+
+/// Resolve buffer 6 in place at 1 kHz. Return whether a key is moving.
+#[unsafe(no_mangle)]
+pub extern "C" fn touch() -> bool {
+    PLAYER.with_borrow_mut(|state| {
+        BUFFERS.with_borrow_mut(|b| {
+            state.get_or_insert_with(|| touch::Player::new(&b.pose)).step(&mut b.pose)
+        })
+    })
 }
 
 #[unsafe(no_mangle)]

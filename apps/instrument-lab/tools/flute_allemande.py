@@ -1,6 +1,7 @@
 """Offline score player for the moving-port jet experiment. See flute-allemande.md."""
 import argparse
 import csv
+import functools
 import hashlib
 import json
 import os
@@ -249,60 +250,27 @@ def ease(x):
     return y*y*(3-2*y)
 
 
-# Effective press / spring return in ms. Almeida et al., JASA 126
-# (2009), Table I. The two little-finger levers open when pressed.
-# Use the right little finger as a proxy for the unmeasured left one.
-INDEX, THUMB, MIDDLE, RING, PINKY, FIRST, SECOND, THIRD, FOOT = range(9)
-KEY_TIMES = [(11.3,15.9), (8.7,9.2), (15.2,16.9), (17.,22.2), (12.1,12.9),
-             (11.2,15.6), (8.9,15.3), (8.3,16.7), (12.1,12.9)]
+@functools.cache
+def touch_binary():
+    build = subprocess.run(["cargo", "-Zscript", "build", "--release", "--jobs", "2",
+                            "--manifest-path", "tools/key_touch.rs", "--message-format=json"],
+                           cwd=ROOT, capture_output=True, text=True, timeout=120)
+    if build.returncode:
+        raise RuntimeError(build.stderr + build.stdout[-2000:])
+    return next(r["executable"] for r in map(json.loads, build.stdout.splitlines())
+                if r.get("executable") and r["target"]["name"] == "key_touch")
 
 
-def key_travel():
-    """One millisecond knots of normalised travel to a padded stop.
-
-    Closed form of x'' + 2 z x' + x = load in natural time. The
-    spring starts from rest. A striking finger has approach velocity.
-    Damping, preload and approach speed are assumptions. Set the time
-    scale by the measured 30–70% transit, not the full stroke.
-    """
-    z, load = .45, 1.2
-    w = np.sqrt(1-z*z)
-    clock = np.linspace(0, 3, 3001)
-    strokes = []
-    for finger, times in enumerate(KEY_TIMES):
-        for returning, ms in enumerate(times):
-            speed = 0 if returning else .7
-            x = load - np.exp(-z*clock)*(load*np.cos(w*clock)
-                    + (z*load-speed)*np.sin(w*clock)/w)
-            # Inelastic seat. Keep the pad there until the next gesture.
-            x = np.minimum(1, np.maximum.accumulate(x))
-            lo, hi = np.interp([.3,.7], x, clock)
-            # Prepare the heavier ring keys first. On an exchange, let
-            # the supporting finger land before lifting its neighbour.
-            delay = [1, 3, 1, 0, 2, 2, 1, 0, 2][finger] + 3*returning
-            strokes.append(np.interp(np.arange(33)-delay, clock*.4*ms/(hi-lo), x))
-    return np.array(strokes)
+def perform(intent):
+    """Resolve key contacts and lip motion on the player's 1 ms clock."""
+    rows = np.ascontiguousarray(intent, dtype="<f4")
+    result = subprocess.run([touch_binary()], input=rows.tobytes(), stdout=subprocess.PIPE,
+                            check=True, timeout=45)
+    return np.frombuffer(result.stdout, "<f4").reshape(rows.shape).copy()
 
 
-def key_drives(before, after):
-    """Map acoustic vents to the fingers carrying this particular change."""
-    # The B flat clutch follows the left middle or right index finger.
-    # Both G cups ride the ring key except for G sharp and split E.
-    # The F sharp bar can be held by any of the three right fingers.
-    def linked(j, partners, fallback):
-        return next((f for k,f in partners if before[k]==before[j] and after[k]==after[j]),
-                    fallback)
-    flat = linked(4, [(5,MIDDLE), (9,FIRST)], THUMB)
-    lower_g = linked(7, [(6,RING)], PINKY)
-    sharp = linked(8, [(9,FIRST), (10,SECOND), (11,THIRD)], FIRST)
-    fingers = [INDEX,INDEX,INDEX,THUMB,flat,MIDDLE,RING,lower_g,sharp,
-               FIRST,SECOND,THIRD,FOOT,FOOT,FOOT,FOOT]
-    return [2*f + int(bool(opened) != (f in (PINKY,FOOT)))
-            for f,opened in zip(fingers,after)]
-
-
-def player(notes):
-    # Damped key travel, continuous lip motion. Knot centres are in ms.
+def player(notes, *, positions_only=False):
+    # These are the desired mouth positions and fingering commands.
     table = measured()
     # Rehearsal objective: peak quadrature of the volume drive. Aim for
     # a quarter-period flight, keeping measured lip geometry where possible.
@@ -345,17 +313,13 @@ def player(notes):
     dt = t-start[current]
     controls = target[current].copy()
     controls[:,:5] = target[previous,:5]+(controls[:,:5]-target[previous,:5])*ease(.5+dt/48)[:,None]
-    travel = key_travel()
     for i in range(1,len(notes)):
-        old, new = target[i-1,5:], target[i,5:]
-        # Prepare under the departing syllable. On a fast leap through
-        # the break, seat the keys before re-opening the tongue.
+        # Begin muscle recruitment under the departing syllable.
         quick = pitches[i]==76 and pitches[i-1]<=66 and stop[i]-start[i]<=170
-        lead = 14 + (5 if quick and start[i]==stop[i-1] else 0)
+        lead = 20 + (5 if quick and start[i]==stop[i-1] else 0)
         a = start[i]
-        sl = slice(max(0,a-24),a+32-lead)
-        motion = travel[key_drives(old,new)][:,np.maximum(0,t[sl]-a+lead)]
-        controls[sl,5:] = old+(new-old)*motion.T
+        controls[max(0,a-24):max(0,a-lead),5:] = target[i-1,5:]
+        controls[max(0,a-lead):a,5:] = target[i,5:]
     # Length of the departing syllable. The tongue closes BEFORE
     # the next attack. A dash joins, d brushes, t separates, s lifts.
     # Each group starts on the bar line, including the two endings.
@@ -541,14 +505,12 @@ def player(notes):
             turns = ([(4,190),(300,69),(455,49),(571,46),(682,40),(780,37)]
                      if bar==19 else [(4,188),(312,63),(465,44),(612,35)])
             for delay_ms, dwell in turns:
-                phase = t[sl]-a-delay_ms
-                # The return spring needs a head start. Keep the short
-                # turns centred on the original ring-finger taps.
-                lift = travel[2*THIRD+1, np.clip(phase+8,0,32)]
-                fall = travel[2*THIRD, np.clip(phase-dwell+12,0,32)]
-                turn = lift*(1-fall)
-                controls[sl,5+8] = np.maximum(controls[sl,5+8],turn)
-                controls[sl,5+11] = np.maximum(controls[sl,5+11],turn)
+                # Release and re-press the right ring finger. The spring
+                # and shared F sharp bar carry their own state through the turn.
+                first = max(0,a+delay_ms-14)
+                last = a+delay_ms+dwell-18
+                controls[first:last,5+8] = 1
+                controls[first:last,5+11] = 1
         if b-a>500:
             u = np.arange(b-a)
             # Carry the oscillation through the long fermata without
@@ -687,7 +649,7 @@ def player(notes):
             controls[sl,2] *= 1+.18*push
     if len(notes)>1:
         phrase(notes, t, controls)
-    return controls.astype("<f4")
+    return controls.astype("<f4") if positions_only else perform(controls)
 
 
 def phrase(notes, t, controls):

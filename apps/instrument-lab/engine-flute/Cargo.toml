@@ -15,6 +15,7 @@ doctest = false
 bench = false
 
 [dependencies]
+fs-control = { path = "../../../crates/fs-control" }
 fs-math = { path = "../../../crates/fs-math" }
 random = { package = "fs-rand", path = "../../../crates/fs-rand" }
 

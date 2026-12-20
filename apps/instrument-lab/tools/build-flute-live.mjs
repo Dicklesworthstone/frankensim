@@ -13,7 +13,7 @@ export async function buildKeyboard(outDir){
   const bytes=readFileSync(process.env.FLUTE_WASM||resolve(root,'engine-flute/target/wasm32-unknown-unknown/release/flute_live.wasm'));
   const module=new WebAssembly.Module(bytes);
   const exports=WebAssembly.Module.exports(module).map(e=>e.name);
-  if(WebAssembly.Module.imports(module).length||!['buffer','setup','render','live_noise'].every(k=>exports.includes(k)))
+  if(WebAssembly.Module.imports(module).length||!['buffer','setup','render','touch','live_noise'].every(k=>exports.includes(k)))
     throw Error('Build the self-contained flute engine with --features live-noise');
   const wasm='flute-'+createHash('sha256').update(bytes).digest('hex').slice(0,16)+'.wasm';
   const card=JSON.parse(execFileSync('python3',[resolve(root,'tools/flute_live.py')],{encoding:'utf8'}));

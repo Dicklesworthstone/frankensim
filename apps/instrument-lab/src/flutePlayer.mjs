@@ -14,8 +14,6 @@ export class Flutist {
     this.probes=new Float32Array(x.memory.buffer,x.buffer(3),160);
     this.inlet=new Float32Array(x.memory.buffer,x.buffer(4),128);
     this.positions=card.positions;
-    this.travel=card.travel;
-    this.drives=card.drives;
     this.key=69;
     this.down=false;
     this.releasePending=false;
@@ -26,14 +24,13 @@ export class Flutist {
     this.level=this.breath=1;
     this.vibrato=this.depth=.5;
     const p=this.positions[this.key-62];
-    this.next=new Float64Array([...p.attack,...p.pads]);
+    this.next=new Float64Array(x.memory.buffer,x.buffer(6),21);
+    this.next.set(p.attack);
+    this.next.set(p.pads,5);
     this.next[0]=0;
+    this.moving=x.touch();
     this.prev=this.next.slice();
     this.from=this.next.slice();
-    this.padStart=this.next.slice(5);
-    this.stroke=new Uint8Array(16);
-    this.padTick=new Uint8Array(16);
-    this.moving=false;
   }
 
   gesture(key,breath,vibrato,overlap=false) {
@@ -58,19 +55,7 @@ export class Flutist {
     // lowest D a fresh launch to keep the previous mode from ringing on.
     this.slur=overlap&&this.down&&!this.releasePending&&this.next[0]>0&&
       key!==62&&Math.abs(this.key-key)<=5;
-    if(key!==this.key){
-      const before=this.positions[this.key-62].pads, after=this.positions[key-62].pads;
-      const drive=this.drives[this.key-62][key-62];
-      for(let j=0;j<16;j++){
-        // A finger that is already travelling to the correct stop
-        // keeps its drive and progress through the next change.
-        if(before[j]===after[j])continue;
-        this.padStart[j]=this.next[j+5];
-        this.stroke[j]=drive[j];
-        this.padTick[j]=0;
-        this.moving=true;
-      }
-    }
+    if(key!==this.key)this.moving=true;
     // The tongue can interrupt a sustained air supply without resetting
     // the embouchure or the phase of the player's diaphragm.
     this.repeat=key===this.key&&this.next[0]>0;
@@ -125,18 +110,6 @@ export class Flutist {
     const air=++this.airAge;
     const phase=air*.00535+.085*Math.sin(.004*air);
     const pulse=this.vibrato*ease((air-140)/230)*Math.sin(Math.PI*2*phase);
-    // Start from the actual cup opening, including interrupted slides.
-    // A repeated tongue stroke never restarts a moving key.
-    if(this.moving){
-      this.moving=false;
-      for(let j=0;j<16;j++){
-        if(u[5+j]===p.pads[j])continue;
-        const path=this.travel[this.stroke[j]];
-        const tick=++this.padTick[j];
-        u[5+j]=tick===path.length-1?p.pads[j]:mix(this.padStart[j],p.pads[j],path[tick]);
-        if(u[5+j]!==p.pads[j])this.moving=true;
-      }
-    }
     // Only bottom D needs the gentler sustained setting. The other
     // bass notes meet their ordinary fingering at the end of the attack.
     const bottom=this.key===62;
@@ -193,7 +166,13 @@ export class Flutist {
   render(frames,observe){
     for(let i=0;i<frames;i++){
       const sub=this.time++%48;
-      if(!sub)this.knot();
+      if(!sub){
+        this.knot();
+        // The fingering is a command. A new note never resets the
+        // tendon, fingertip, key or lip velocities in the Wasm player.
+        this.next.set(this.positions[this.key-62].pads,5);
+        this.moving=this.x.touch();
+      }
       for(let j=0;j<21;j++)this.input[i*21+j]=mix(this.prev[j],this.next[j],sub/48);
     }
     if(!this.x.render(frames,Number(observe)))throw Error('Invalid flute pressure');
