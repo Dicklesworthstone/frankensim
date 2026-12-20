@@ -151,7 +151,7 @@ const flesh:Section[]=[
   [3,7.13,6.97],[3.14,6.89,6.72],[3.27,6.54,6.25],[3.33,6.28,5.94],[3.38,5.96,5.63],
   [3.46,5.12,4.72],[3.54,3.63,3.15],[3.58,2.36,2.14],[3.61,.02,.02]
 ]
-function contour(shell:Loft,r:Rig,scale:number,plate:number,compression:number){
+function contour(shell:Loft,r:Rig,scale:number,plate:number,compression:number,radius:number){
   const thumb=r.side<0
   const breadth=thumb?1.16:Math.sqrt(scale),tip=r.joints[3]!
   for(const [station,width,h,value=1] of flesh){
@@ -177,7 +177,7 @@ function contour(shell:Loft,r:Rig,scale:number,plate:number,compression:number){
         const influence=T.MathUtils.smoothstep(-co,.25,.69)*T.MathUtils.smoothstep(t,2.15,2.7)
           *(1-T.MathUtils.smoothstep(t,3.16,3.57))
         const soft=(1-influence)*r.side*p.z+influence*(r.side*tip.z-contour)
-        const wall=plate?plate-Math.min(1.65,(p.y*p.y/31+x*x/74)):Math.sqrt(Math.max(0,121-p.y*p.y))
+        const wall=plate?plate-Math.min(1.65,(p.y*p.y/31+x*x/74)):Math.sqrt(Math.max(0,radius*radius-p.y*p.y))
         p.z=r.side*Math.max(wall,soft)
       }
       const keratinColor=station>=3.33?0xf8dbc1:station<2.64?0xeab29e:0xde958a
@@ -310,11 +310,12 @@ export function digitName(i:number,grip:number[][]){
   return (i<5?'Left ':'Right ')+['thumb','index','middle','ring','little'][index]
 }
 
-export function hands(grip:number[][],shape:Geometry){
+// A plain cylindrical grip has neither a lever nor a knee stop.
+export function hands(grip:number[][],shape:Geometry|undefined,radius=11){
   const group=new T.Group(),outside=new T.Group(),inside=new T.Group()
   const fleshMat=new T.MeshStandardMaterial({vertexColors:true,roughness:.61,side:T.DoubleSide})
   const anatomy=new T.MeshStandardMaterial({vertexColors:true,roughness:.41,side:T.DoubleSide})
-  const long=shape[10]![0]>.45
+  const long=!!shape&&shape[10]![0]>.45
   group.add(outside,inside)
   const wrist=new Loft(fleshMat),palms=new Loft(fleshMat)
   const bones=new Loft(anatomy)
@@ -337,7 +338,7 @@ export function hands(grip:number[][],shape:Geometry){
   // The unkeyed A has a knee hole. Show a patch of the supporting cloth
   // at its solved normal displacement, leaving the right thumb at rest.
   const knee=new T.Mesh(new T.SphereGeometry(1,44,32),new T.MeshStandardMaterial({color:0x395666,roughness:.96}))
-  knee.scale.set(23,45,20);knee.visible=!long;group.add(knee)
+  knee.scale.set(23,45,20);knee.visible=!!shape&&!long;group.add(knee)
   const digits=grip.map((g,i)=>{
     const bank=new Loft(anatomy),cover=new Loft(fleshMat)
     bank.mesh.userData.digit=cover.mesh.userData.digit=i
@@ -359,7 +360,7 @@ export function hands(grip:number[][],shape:Geometry){
       if(cut){
         skeleton(bank,r,scale,anchors[i]!,flex,ext);bank.finish()
       }else{
-        contour(cover,r,scale,plate,d);cover.finish()
+        contour(cover,r,scale,plate,d,radius);cover.finish()
       }
       return true
     }
@@ -378,7 +379,7 @@ export function hands(grip:number[][],shape:Geometry){
         }
         webs.finish()
       }
-      if(!long){
+      if(shape&&!long){
         const z=-31-Math.max(0,p[87]!)
         if(Math.abs(knee.position.z-z)>.005)changed=true
         knee.position.set(shape[9]![0]*1000,0,z)
