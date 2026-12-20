@@ -29,6 +29,9 @@ use fs_exec::Cx;
 pub struct EndpointEvaluation {
     /// Euclidean norm of C(T - T_old) + dt (K(T)T - b), on free nodes, J.
     pub residual_norm_j: f64,
+    /// The smallest such norm the stored temperatures can be held to, J: the
+    /// rounding cost of writing them in kelvin and evaluating the rows.
+    pub residual_rounding_j: f64,
     /// Number of free temperature degrees of freedom in that norm.
     pub free_dofs: usize,
     /// Full 1^T C(T - T_old), including prescribed nodes, J.
@@ -237,8 +240,11 @@ impl BackwardEuler<'_> {
         )?;
         let energy_residual_j = finite(stored_energy_change_j - dt_s * net_input_w)?;
         poll(cx, n)?;
+        let residual_rounding_j =
+            self.endpoint_rounding_j(&physical.system, old, candidate, dt_s, &dofs)?;
         Ok((EndpointEvaluation {
             residual_norm_j: physical.norm,
+            residual_rounding_j,
             free_dofs: dofs.n(),
             stored_energy_change_j,
             source_w,

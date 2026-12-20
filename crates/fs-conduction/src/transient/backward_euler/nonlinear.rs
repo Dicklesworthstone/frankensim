@@ -82,8 +82,9 @@ pub struct NonlinearStepSolution {
     /// Recomputed norm of F(T_new) on the published field, joules.
     pub residual_j: f64,
     /// Fixed atol + rtol * initial_residual_j gate, joules. `residual_j`
-    /// exceeds it only when a contact Newton stopped at the field's
-    /// resolution (`advance_nonlinear_prescribed_with_temperature_contacts`).
+    /// exceeds it only when the last line search was rejected with the field
+    /// already at the resolution of its stored temperatures
+    /// ([`super::EndpointEvaluation::residual_rounding_j`]).
     pub threshold_j: f64,
 }
 
@@ -195,9 +196,10 @@ impl BackwardEuler<'_> {
         let mut work = 0;
         let mut backtracks = 0_usize;
         let mut worst_linear_residual = 0.0_f64;
+        let mut at_rounding = false;
         loop {
             poll(cx, updates)?;
-            if ev.norm <= threshold_j {
+            if ev.norm <= threshold_j || at_rounding {
                 let residual_j = ev.norm;
                 let radiation = pointwise.map(|owner| owner.load_and_report(cx, &temperature)).transpose()?;
                 let step = self.finish_step_with_external_heat(cx, problem, interfaces, old, dt_s, config,
@@ -264,6 +266,14 @@ impl BackwardEuler<'_> {
                     }
                 }
                 if rejected == nonlinear.line_search.max_backtracks {
+                    // No trial reduced the residual. When it is already what
+                    // storing the temperatures in kelvin costs, no step can:
+                    // the field goes to the unchanged energy gate.
+                    at_rounding = ev.norm
+                        <= self.endpoint_rounding_j(&ev.system, old, &temperature, dt_s, &dofs)?;
+                    if at_rounding {
+                        break;
+                    }
                     return Err(ConductionError::LineSearchFailed {
                         iteration: updates,
                         backtracks: rejected,
@@ -277,7 +287,9 @@ impl BackwardEuler<'_> {
                     .ok_or_else(|| invalid("nonlinear backtrack count overflow"))?;
                 alpha *= nonlinear.line_search.shrink;
             }
-            updates += 1;
+            if !at_rounding {
+                updates += 1;
+            }
         }
     }
 
@@ -297,9 +309,9 @@ impl BackwardEuler<'_> {
     /// The accepted endpoint is returned only after the original nonlinear
     /// residual and energy gates pass, with one exception for the residual
     /// gate: a final line search rejected with its smallest trial equal to the
-    /// field bit for bit. The Newton step then moves no free temperature (the
-    /// field's floating-point resolution along the Newton direction), so that
-    /// field goes to the unchanged energy gate, and its `residual_j` stays
+    /// field bit for bit, or with the residual within the rounding limit of the
+    /// stored temperatures. No Newton step then resolves a lower residual, so
+    /// that field goes to the unchanged energy gate, and its `residual_j` stays
     /// above `threshold_j` in the report. Every other stall refuses. Callers
     /// keep their own physical gates. Geometry, pressure and all nonthermal
     /// source coordinates remain fixed for the step.
@@ -450,10 +462,21 @@ impl BackwardEuler<'_> {
                     // that trial is the field to the bit, the Newton step moves
                     // no free temperature: the field is at its floating-point
                     // resolution along the Newton direction, where a target
-                    // below the residual's rounding floor cannot be met. That
+                    // below the residual's rounding floor cannot be met. So is
+                    // a field whose residual is already what storing it in
+                    // kelvin costs, though a last bit may still flip. Either
                     // field goes to the unchanged energy gate in finish_step.
-                    at_resolution = dofs.free().iter()
-                        .all(|&vertex| trial[vertex].to_bits() == temperature[vertex].to_bits());
+                    at_resolution =
+                        dofs.free().iter().all(|&vertex| {
+                            trial[vertex].to_bits() == temperature[vertex].to_bits()
+                        }) || ev.norm
+                            <= self.endpoint_rounding_j(
+                                &ev.system,
+                                old,
+                                &temperature,
+                                dt_s,
+                                &dofs,
+                            )?;
                     if at_resolution {
                         break;
                     }
@@ -474,6 +497,37 @@ impl BackwardEuler<'_> {
                 updates += 1;
             }
         }
+    }
+
+    /// The smallest free residual norm, in J, that stored temperatures can be
+    /// held to. Each row costs `eps * sum |C| |T|` to store `T` in kelvin and
+    /// `gamma * sum |C| |T - T_old|` to evaluate the storage change, plus `dt`
+    /// times the heat row's own limit. Radiation adds rounding not counted here.
+    pub(super) fn endpoint_rounding_j(
+        &self,
+        system: &AssembledSystem,
+        old: &[f64],
+        temperature: &[f64],
+        dt: f64,
+        dofs: &DofMap,
+    ) -> Result<f64, ConductionError> {
+        let rows: Vec<f64> = dofs
+            .free()
+            .iter()
+            .map(|&vertex| {
+                let (columns, entries) = self.capacity.row(vertex);
+                let (mut stored, mut changed) = (0.0_f64, 0.0_f64);
+                for (&column, &entry) in columns.iter().zip(entries) {
+                    stored += entry.abs() * temperature[column].abs();
+                    changed += entry.abs() * (temperature[column] - old[column]).abs();
+                }
+                let terms = (columns.len() as f64 + 3.0) * f64::EPSILON;
+                f64::EPSILON * stored
+                    + terms / (1.0 - terms) * changed
+                    + dt * system.heat_row_rounding(vertex, temperature)
+            })
+            .collect();
+        finite(norm2(&rows))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -7,7 +7,7 @@ cooperative wall budgets or exact accepted-state continuation:
 ```sh
 cargo run --release -p fs-marquee --bin fs-marquee-elasticity-stress -- \
   --projected ./authored-study 1e12 3 30 0.6 8 0 300 \
-  --initial-field ./initial.csv --youngs 2 --poisson 0.3 \
+  --initial-field ./initial.csv --youngs 2048 --poisson 0.3 \
   --load 2 --load-band 0.125 --pause-after 1
 ```
 
@@ -19,8 +19,10 @@ that HALF width, not its total width. Loads and moduli share the normalized
 model's units, not implicitly pascals or newtons. The canonical material law
 refuses unsupported near-incompressible parameters.
 
-Defaults preserve the original beam, load 1, half width 0.125, Young's modulus 1,
-and Poisson ratio 0.3. Each optional flag may appear only once. The field CSV uses
+Defaults: the original beam, load 1, half width 0.125, Young's modulus 1024 and
+Poisson ratio 0.3. The solve refuses any strain above the small-strain limit, so
+keep the modulus hundreds of times the load; a modulus of 1 under load 1 strains
+this beam by more than 100 %. Each optional flag may appear only once. The field CSV uses
 `x_normalized,y_normalized,phi_normalized` followed by exactly `(2^level+1)^2`
 finite nodal rows in x-fastest order. Existing elasticity exports are accepted
 without resampling. Coordinates must match the requested lattice; missing,

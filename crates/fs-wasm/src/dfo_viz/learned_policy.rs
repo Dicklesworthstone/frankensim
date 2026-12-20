@@ -752,7 +752,7 @@ mod trainer_tests {
         assert_eq!(baseline[2], 0.0, "packet must report success, not a refusal");
         assert_eq!(
             baseline[3] as u32,
-            super::G1_PACKET_KIND_TRACE,
+            super::super::G1_PACKET_KIND_TRACE,
             "packet must declare the trace kind the browser decoder expects"
         );
         assert!(

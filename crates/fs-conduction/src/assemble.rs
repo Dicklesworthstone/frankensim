@@ -93,6 +93,27 @@ impl AssembledSystem {
             .sum();
         (transport, self.relative_load[vertex])
     }
+
+    /// The smallest [`Self::heat_residual_row`], in W, that a stored field can
+    /// be held to. Temperatures are stored in kelvin, so writing an update back
+    /// moves the row by up to `eps * sum |a| |T|`. The row itself is evaluated on
+    /// temperature differences: one subtraction, one product and the sum of `m`
+    /// terms cost `gamma * (sum |a| |T - T_ref| + |load|)`, `gamma = (m + 3) eps`
+    /// to first order. A bound on arithmetic, not on the assembled entries.
+    pub(crate) fn heat_row_rounding(&self, vertex: usize, temperature: &[f64]) -> f64 {
+        let (columns, entries) = self.operator.row(vertex);
+        let mut stored = 0.0f64;
+        let mut evaluated = self.relative_load[vertex].abs();
+        for (&column, &entry) in columns.iter().zip(entries) {
+            let value = temperature[column];
+            stored = entry.abs().mul_add(value.abs(), stored);
+            evaluated = entry
+                .abs()
+                .mul_add((value - self.temperature_reference).abs(), evaluated);
+        }
+        let terms = (columns.len() as f64 + 3.0) * f64::EPSILON;
+        f64::EPSILON.mul_add(stored, terms / (1.0 - terms) * evaluated)
+    }
 }
 
 /// Already integrated physical tensors from an original constitutive owner.

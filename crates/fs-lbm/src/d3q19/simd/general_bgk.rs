@@ -25,6 +25,9 @@ pub(super) type GeneralBgkKernel = for<'input, 'output> fn(
     f64,
 ) -> Result<(), (usize, CollisionError3)>;
 
+pub(super) type UnforcedBgkKernel =
+    for<'input, 'output> fn(&TileInput<'input>, &mut TileOutput<'output>, f64) -> bool;
+
 /// Effective implementation selected for general-force masked D3Q19 BGK tile
 /// collision (`BoundaryGrid3` and `SparseGrid3`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,6 +55,7 @@ impl D3q19GeneralBgkSimdTier {
 struct Dispatch {
     tier: D3q19GeneralBgkSimdTier,
     kernel: GeneralBgkKernel,
+    unforced_kernel: Option<UnforcedBgkKernel>,
 }
 
 static DISPATCH: OnceLock<Dispatch> = OnceLock::new();
@@ -76,8 +80,20 @@ pub(super) fn collide_general_bgk_tile(
         let first_fluid = (!solid_mask).trailing_zeros() as usize;
         return Err((first_fluid, err));
     }
+    let table = dispatch();
+    if solid_mask == 0 {
+        if let Some(fast) = table.unforced_kernel {
+            let all_pos_zero_force = (0..TILE_CELLS).all(|lane| {
+                let f = force_for_lane(lane);
+                f[0].to_bits() == 0 && f[1].to_bits() == 0 && f[2].to_bits() == 0
+            });
+            if all_pos_zero_force && fast(input, output, tau) {
+                return Ok(());
+            }
+        }
+    }
     let macros = prepare_masked_tile(input, solid_mask, force_for_lane)?;
-    (dispatch().kernel)(input, output, &macros, solid_mask, tau)
+    (table.kernel)(input, output, &macros, solid_mask, tau)
 }
 
 #[cfg(any(test, miri, not(target_arch = "aarch64")))]
@@ -146,6 +162,7 @@ fn build_dispatch() -> Dispatch {
     Dispatch {
         tier: D3q19GeneralBgkSimdTier::Scalar,
         kernel: scalar_kernel,
+        unforced_kernel: None,
     }
 }
 
@@ -154,13 +171,18 @@ fn build_dispatch() -> Dispatch {
     Dispatch {
         tier: D3q19GeneralBgkSimdTier::Neon,
         kernel: neon::selected_kernel,
+        unforced_kernel: Some(neon::unforced_kernel),
     }
 }
 
 #[cfg(all(not(miri), target_arch = "x86_64"))]
 fn build_dispatch() -> Dispatch {
-    let (kernel, tier) = x86::select_kernel();
-    Dispatch { tier, kernel }
+    let (kernel, unforced_kernel, tier) = x86::select_kernel();
+    Dispatch {
+        tier,
+        kernel,
+        unforced_kernel,
+    }
 }
 
 #[cfg(all(not(miri), not(any(target_arch = "aarch64", target_arch = "x86_64"))))]
@@ -168,6 +190,7 @@ fn build_dispatch() -> Dispatch {
     Dispatch {
         tier: D3q19GeneralBgkSimdTier::Scalar,
         kernel: scalar_kernel,
+        unforced_kernel: None,
     }
 }
 

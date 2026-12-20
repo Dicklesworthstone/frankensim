@@ -1137,11 +1137,18 @@ energy tolerances. The returned contact receipts therefore describe the exact
 published temperature field; no outer Picard replacement solve is hidden.
 A Newton run whose final line search is rejected skips the solver's numerical
 residual gate only when the smallest trial, which the line search evaluates
-last, equals the field bit for bit. The Newton step then moves no free
-temperature, and a numerical target below the residual's rounding floor cannot
-be met at that field. That field still meets the step's energy gate and the
-fresh contact audit above, and its report keeps `residual_j` above
-`threshold_j`. Every other stall refuses.
+last, equals the field bit for bit, or when the residual is within the rounding
+limit of the stored temperatures: per free row with `m` capacity entries,
+`EPSILON * sum_j |C_ij*T_j| + gamma_(m+3) * sum_j |C_ij*(T_j-T_old,j)|` plus `dt`
+times the heat row's own limit
+`EPSILON * sum_j |A_ij*T_j| + gamma_(k+3) * (|b'_i| + sum_j |A_ij*(T_j-T_ref)|)`
+for its `k` entries (`b'` is the load relative to the reference `T_ref`), in the
+Euclidean norm. A numerical target below that limit cannot be met at that field.
+That field still meets the step's energy gate and the fresh contact audit above,
+whose own residual target is unchanged, and its report keeps `residual_j` above
+`threshold_j`. `EndpointEvaluation` reports both `residual_norm_j` and
+`residual_rounding_j`. Every other stall refuses. `advance_nonlinear` and
+`advance_nonlinear_prescribed` use the same limit.
 Geometry, pressure, contact area and all nonthermal source coordinates remain
 fixed. This is backward Euler with constant prepared heat capacity; variable
 caloric storage and latent heat remain owned by the primary-enthalpy path.

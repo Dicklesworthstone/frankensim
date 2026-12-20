@@ -377,7 +377,7 @@ mod tests {
         field(&input, &geometry).unwrap();
         let arguments = vec![output.to_string_lossy().into_owned(), "3".into(), "1".into(),
             "0.6".into(), "1".into(), "--initial-field".into(), input.to_string_lossy().into_owned(),
-            "--youngs".into(), "2".into(), "--load".into(), "1.5".into()];
+            "--youngs".into(), "2048".into(), "--load".into(), "1.5".into()];
         assert!(matches!(run(&arguments).unwrap(), 0 | 11));
         let baseline = fs_marquee::level_set_csv::read_field(&output.join("baseline-level-set.csv"), 8).unwrap();
         for j in 0..=8 {
@@ -386,7 +386,7 @@ mod tests {
             }
         }
         let summary = std::fs::read_to_string(output.join("summary.json")).unwrap();
-        assert!(summary.contains(&format!("\"youngs\":{:.17e}", 2.0)));
+        assert!(summary.contains(&format!("\"youngs\":{:.17e}", 2048.0)));
         assert!(summary.contains(&format!("\"load\":{:.17e}", 1.5)));
         assert!(summary.contains(&json_string(&input.to_string_lossy())));
     }
@@ -433,7 +433,7 @@ mod tests {
         let first = root.join("first");
         let second = root.join("second");
         let arguments = vec![first.to_string_lossy().into_owned(), "3".into(), "2".into(),
-            "0.6".into(), "1".into(), "--youngs".into(), "2".into(), "--load".into(),
+            "0.6".into(), "1".into(), "--youngs".into(), "2048".into(), "--load".into(),
             "1.5".into(), "--max-updates".into(), "0".into()];
         assert_eq!(run(&arguments).unwrap(), 0);
         let source = first.join(checkpoint::filename(0));
@@ -446,7 +446,7 @@ mod tests {
         let summary = std::fs::read_to_string(second.join("summary.json")).unwrap();
         assert!(summary.contains("\"status\":\"paused\""));
         assert!(summary.contains("\"baseline_scope\":\"segment\""));
-        assert!(summary.contains(&format!("\"youngs\":{:.17e}", 2.0)));
+        assert!(summary.contains(&format!("\"youngs\":{:.17e}", 2048.0)));
         assert!(summary.contains(&format!("\"load\":{:.17e}", 1.5)));
         assert!(summary.contains("\"candidate_budget_per_update\":1"));
         assert!(run(&arguments).is_err(), "existing output is never overwritten");

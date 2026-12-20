@@ -68,6 +68,68 @@ fn known_nonuniform_endpoint_uses_new_temperature_conductivity_and_replays() {
     });
 }
 
+/// A target no stored temperature can meet: the step ends at the rounding limit
+/// of the field, still exact, and the report shows the target was not met.
+#[test]
+fn a_target_below_the_rounding_limit_ends_at_that_limit() {
+    let mesh = mesh();
+    let boundary = ThermalBoundaryBuilder::new(&mesh)
+        .adiabatic_remainder()
+        .finish()
+        .unwrap();
+    let material = curve();
+    let source = manufactured_source();
+    let old = [299.0, 299.5, 300.2, 300.4];
+    with_cx(&CancelGate::new_clock_free(), |cx| {
+        let engine =
+            BackwardEuler::uniform(cx, &mesh, VolumetricHeatCapacity::declared(100.0).unwrap())
+                .unwrap();
+        let p = ConductionProblem {
+            mesh: &mesh,
+            boundary: &boundary,
+            material: &material,
+            element_materials: None,
+            source: &source,
+        };
+        let unreachable = NonlinearStepConfig {
+            residual_rtol: 1e-300,
+            residual_atol_j: 0.0,
+            ..NonlinearStepConfig::default()
+        };
+        let a = engine
+            .advance_nonlinear(cx, p, None, &old, 0.4, config(), unreachable)
+            .unwrap();
+        let end = engine
+            .evaluate_prescribed_endpoint(
+                cx,
+                p,
+                None,
+                &old,
+                &a.step.temperature,
+                0.4,
+                config(),
+                None,
+            )
+            .unwrap();
+        assert!(a.threshold_j < end.residual_rounding_j);
+        assert!(
+            a.residual_j <= end.residual_rounding_j,
+            "{:e} > {:e}",
+            a.residual_j,
+            end.residual_rounding_j
+        );
+        // 4 nodes of 25/6 J/K near 300 K: storing them costs 5.6e-13 J.
+        assert!(
+            end.residual_rounding_j < 1e-12,
+            "{:e}",
+            end.residual_rounding_j
+        );
+        for (&t, exact) in a.step.temperature.iter().zip([300., 301., 302., 303.]) {
+            close(t, exact, 1e-12);
+        }
+    });
+}
+
 #[test]
 fn constant_material_matches_the_existing_linear_robin_step() {
     let mesh = mesh();

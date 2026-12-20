@@ -49,7 +49,12 @@ pub struct OptimizeSettings {
     pub nucleation_period: usize,
     /// Nucleation hole radius (in cells).
     pub hole_radius_cells: f64,
-    /// Young's modulus; must be finite and positive.
+    /// Young's modulus, in the unit of the load; must be finite and positive.
+    /// The solve refuses a design whose strain exceeds the small-strain limit, so
+    /// the modulus must be large against the load. The default, 1024, keeps the
+    /// unit-load cantilevers of this crate below 1 % strain (a modulus of 1 gave
+    /// 140 to 516 %). Scaling it by a power of two scales every compliance by the
+    /// inverse and leaves the stresses and the design path unchanged.
     pub youngs: f64,
     /// Poisson ratio in the canonical certified plane-strain regime:
     /// `(lambda + 2*mu) / mu <= 4` (equivalently `nu <= 1/3`).
@@ -69,7 +74,7 @@ impl Default for OptimizeSettings {
             sobolev_alpha: 2.0,
             nucleation_period: 8,
             hole_radius_cells: 2.5,
-            youngs: 1.0,
+            youngs: 1024.0,
             poisson: 0.3,
         }
     }

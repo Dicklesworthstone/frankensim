@@ -21,7 +21,7 @@
 use std::collections::BTreeSet;
 use std::io::Read as _;
 
-use fs_exec::{CancelGate, TilePool};
+use fs_exec::{CancelGate, KernelRunner, TilePool};
 use fs_lbm::d3q19::sparse::{SparseGrid3, SparseSweepObservation, morton3};
 use fs_lbm::perf::{
     D3Q19_PERF_MODEL_VERSION, D3q19PerfRow, D3q19TrafficModel, EvidenceClass, LaneShape,
@@ -441,33 +441,22 @@ fn kernel_name(shape: LaneShape) -> &'static str {
     }
 }
 
-struct SparseSweepKernel {
+struct SparseSweepKernel<'p, P: KernelRunner> {
     grid: SparseGrid3,
-    pool: TilePool,
+    pool: &'p P,
     gate: CancelGate,
     shape: LaneShape,
-    placement_identity: String,
     observations: Vec<SparseSweepObservation>,
 }
 
-impl SparseSweepKernel {
-    fn new(shape: LaneShape) -> Result<Self, String> {
+impl<'p, P: KernelRunner> SparseSweepKernel<'p, P> {
+    fn new(shape: LaneShape, pool: &'p P) -> Result<Self, String> {
         shape.validate().map_err(|error| error.to_string())?;
         let coordinates = active_coordinates(shape)?;
         let mut grid = SparseGrid3::new(shape.dims[0], shape.dims[1], shape.dims[2], 0.8, [0.0; 3])
             .map_err(|error| error.to_string())?;
         grid.activate_tiles(&coordinates)
             .map_err(|error| error.to_string())?;
-        let active_tiles = shape.active_tiles().map_err(|error| error.to_string())?;
-        let seed = 0x7120_d3a1_9000_0000_u64
-            ^ u64::try_from(active_tiles).map_err(|_| "active tile count exceeds u64")?
-            ^ u64::try_from(shape.workers).map_err(|_| "worker count exceeds u64")?;
-        let pool = TilePool::for_host(shape.workers, seed);
-        let placement_identity = format!(
-            "{};tile-edge={};active-tiles={active_tiles};runner=spawn-per-pass",
-            pool.placement_identity(),
-            fs_lbm::d3q19::TILE,
-        );
         let mut observations = Vec::new();
         observations
             .try_reserve_exact(MEASUREMENT_INVOCATIONS)
@@ -477,7 +466,6 @@ impl SparseSweepKernel {
             pool,
             gate: CancelGate::new(),
             shape,
-            placement_identity,
             observations,
         })
     }
@@ -495,7 +483,7 @@ impl SparseSweepKernel {
     }
 }
 
-impl RooflineKernel for SparseSweepKernel {
+impl<P: KernelRunner> RooflineKernel for SparseSweepKernel<'_, P> {
     fn spec(&self) -> KernelSpec {
         let model = D3q19TrafficModel::default();
         KernelSpec {
@@ -524,7 +512,7 @@ impl RooflineKernel for SparseSweepKernel {
         }
         let observation = self
             .grid
-            .step_pooled_observed(&self.pool, &self.gate)
+            .step_pooled_observed(self.pool, &self.gate)
             .map_err(|error| error.to_string())?;
         self.observations.push(observation);
         Ok(())
@@ -539,9 +527,23 @@ struct MeasuredLane {
 }
 
 fn measure_lane(shape: LaneShape, axes: &MachineAxes) -> Result<MeasuredLane, String> {
-    let mut kernel = SparseSweepKernel::new(shape)?;
-    let attainment = measure(&mut kernel, WARMUP_REPETITIONS, TIMED_REPETITIONS, axes)?;
-    let observations = kernel.take_timed_observations()?;
+    shape.validate().map_err(|error| error.to_string())?;
+    let active_tiles = shape.active_tiles().map_err(|error| error.to_string())?;
+    let seed = 0x7120_d3a1_9000_0000_u64
+        ^ u64::try_from(active_tiles).map_err(|_| "active tile count exceeds u64")?
+        ^ u64::try_from(shape.workers).map_err(|_| "worker count exceeds u64")?;
+    let pool = TilePool::for_host(shape.workers, seed);
+    let placement_identity = format!(
+        "{};tile-edge={};active-tiles={active_tiles};runner=parked-crew",
+        pool.placement_identity(),
+        fs_lbm::d3q19::TILE,
+    );
+    let (attainment, observations) = pool.with_parked_crew_local(|parked| {
+        let mut kernel = SparseSweepKernel::new(shape, parked)?;
+        let attainment = measure(&mut kernel, WARMUP_REPETITIONS, TIMED_REPETITIONS, axes)?;
+        let observations = kernel.take_timed_observations()?;
+        Ok::<_, String>((attainment, observations))
+    })?;
     if observations.len() != attainment.reps {
         return Err("roofline repetition count disagrees with retained sweep telemetry".to_owned());
     }
@@ -557,7 +559,7 @@ fn measure_lane(shape: LaneShape, axes: &MachineAxes) -> Result<MeasuredLane, St
     Ok(MeasuredLane {
         attainment,
         shape,
-        placement_identity: kernel.placement_identity,
+        placement_identity,
         critical_paths,
     })
 }

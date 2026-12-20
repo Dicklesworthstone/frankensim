@@ -747,21 +747,24 @@ fn sparse_sweep_throughput_profile_bounded() {
         for &workers in &worker_counts {
             let mut grid = SparseGrid3::new(128, 128, 128, 0.8, [0.0; 3]).expect("dims");
             grid.activate_tiles(coords).expect("activate");
+            let reps = 5usize;
             let pool = TilePool::for_host(workers, 0x7127);
             let gate = CancelGate::new();
 
-            for _ in 0..2 {
-                grid.step_pooled(&pool, &gate).expect("warmup");
-            }
-            let reps = 5usize;
-            let t0 = Instant::now();
-            for _ in 0..reps {
-                grid.step_pooled(&pool, &gate).expect("timed step");
-            }
-            let elapsed_s = t0.elapsed().as_secs_f64();
+            let (elapsed_s, obs) = pool.with_parked_crew_local(|parked| {
+                for _ in 0..2 {
+                    grid.step_pooled(parked, &gate).expect("warmup");
+                }
+                let t0 = Instant::now();
+                for _ in 0..reps {
+                    grid.step_pooled(parked, &gate).expect("timed step");
+                }
+                let elapsed_s = t0.elapsed().as_secs_f64();
+                let obs = grid.step_pooled_observed(parked, &gate).expect("observed");
+                (elapsed_s, obs)
+            });
             let glups = (active_cells as f64 * reps as f64) / (elapsed_s * 1.0e9);
 
-            let obs = grid.step_pooled_observed(&pool, &gate).expect("observed");
             let local_sum_ns: u64 = obs
                 .stream_groups
                 .iter()
@@ -769,7 +772,7 @@ fn sparse_sweep_throughput_profile_bounded() {
                 .sum();
             let halo_sum_ns: u64 = obs.stream_groups.iter().map(|g| g.halo_wall_ns).sum();
             println!(
-                "sparse_profile label={label} workers={workers} cells={active_cells} reps={reps} \
+                "sparse_profile runner=parked-crew label={label} workers={workers} cells={active_cells} reps={reps} \
                  glups={glups:.6} step_ms={:.3} collide_ms={:.3} stream_ms={:.3} \
                  local_group_sum_ms={:.3} halo_group_sum_ms={:.3} pub_us={:.1}",
                 (elapsed_s / reps as f64) * 1.0e3,

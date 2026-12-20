@@ -128,7 +128,7 @@ mod tests {
         let mut args = vec![output.to_string_lossy().into_owned()];
         args.extend(["1e12", "3", "2", "0.6", "8", "0", "300", "--initial-field"].map(str::to_string));
         args.push(source.to_string_lossy().into_owned());
-        args.extend(["--load", "2", "--youngs", "2", "--poisson", "0.3", "--load-band", "0.125",
+        args.extend(["--load", "2", "--youngs", "2048", "--poisson", "0.3", "--load-band", "0.125",
             "--checkpoint"].map(str::to_string));
         args
     }
@@ -169,7 +169,7 @@ mod tests {
             assert_eq!(std::fs::read(full.join(name)).unwrap(), joined, "{name}");
         }
         let summary = std::fs::read_to_string(second.join("summary.json")).unwrap();
-        assert!(summary.contains(&format!("\"youngs\":{:.17e}", 2.0)));
+        assert!(summary.contains(&format!("\"youngs\":{:.17e}", 2048.0)));
         assert!(summary.contains(&format!("\"traction_y\":{:.17e}", -2.0)));
         assert!(summary.contains("\"initial_field\":null"));
     }
@@ -184,14 +184,14 @@ mod tests {
         let mut args = vec![output.to_string_lossy().into_owned()];
         args.extend(["1e12", "3", "1", "0.6", "8", "0", "300", "--initial-field"].map(str::to_string));
         args.push(source.to_string_lossy().into_owned());
-        args.extend(["--load", "2", "--youngs", "3", "--poisson", "0.2", "--load-band", "0.1",
+        args.extend(["--load", "2", "--youngs", "3072", "--poisson", "0.2", "--load-band", "0.1",
             "--pause-after", "0"].map(str::to_string));
         assert_eq!(invoke(&args).unwrap(), 6);
         let baseline = read_field(&output.join("baseline-level-set.csv"), 8).unwrap();
         for j in 0..=8 { for i in [0, 8] {
             assert_eq!(baseline.node(i, j).to_bits(), geometry.node(i, j).to_bits());
         }}
-        let settings = OptimizeSettings { level: 3, youngs: 3.0, poisson: 0.2, ..OptimizeSettings::default() };
+        let settings = OptimizeSettings { level: 3, youngs: 3072.0, poisson: 0.2, ..OptimizeSettings::default() };
         let expected = fs_topols::evaluate_sampled_stress(&baseline,
             Cantilever { load: 2.0, band: 0.1 }, settings).unwrap();
         let summary = std::fs::read_to_string(output.join("summary.json")).unwrap();
