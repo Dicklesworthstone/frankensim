@@ -1740,6 +1740,9 @@ body:not(.playing-live) :is(#liveHeading, #liveNotes, #liveEnergy),
 #manualKeys .sharp[aria-pressed="true"] { background: linear-gradient(#975224,#ffcb7f); }
 #liveGuide, #manual details { font-size: 13px; color: var(--text); }
 #liveGuide { margin: 15px 0 7px; }
+#midiChoice { display: flex; align-items: center; gap: 6px; max-width: 100%; }
+#midiDevice { min-width: 0; max-width: 22ch; text-overflow: ellipsis; }
+#midiState { overflow-wrap: anywhere; }
 #liveGuide b, #manual summary { color: var(--gold); }
 #manual details { border: 0; padding: 0; }
 #manual summary { font: inherit; cursor: pointer; }

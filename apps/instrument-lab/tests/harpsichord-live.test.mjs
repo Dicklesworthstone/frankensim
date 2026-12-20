@@ -33,6 +33,22 @@ for (const engine of ["chromium", "webkit"]) {
         });
         page.on("request", (r) => files.push(new URL(r.url()).pathname));
         await page.addInitScript(() => {
+          // Only the ports are virtual. Keep the browser's real worklet and synth.
+          const inputs = new Map(["keys", "keys/2"].map((id) => [
+            id, Object.assign(new EventTarget(), {
+              id, name: "Keyboard", state: "connected", connection: "open",
+              async open() { return this; },
+            }),
+          ]));
+          const access = Object.assign(new EventTarget(), { inputs });
+          Object.defineProperty(navigator, "requestMIDIAccess", { value: async () => access });
+          window.midi = (id, ...bytes) => inputs.get(id).dispatchEvent(
+            Object.assign(new Event("midimessage"), { data: Uint8Array.from(bytes) }),
+          );
+          window.plug = (id, state) => {
+            inputs.get(id).state = state;
+            access.dispatchEvent(new Event("statechange"));
+          };
           // Tap the real stereo node before the device mixer. Silence the test speaker.
           const connect = AudioWorkletNode.prototype.connect;
           AudioWorkletNode.prototype.connect = function (dest, ...args) {
@@ -105,6 +121,42 @@ for (const engine of ["chromium", "webkit"]) {
           page.waitForFunction(
             () => window.energy() < 1e-7 && document.querySelector("#liveEnergy").textContent === "0 µJ",
           );
+        await waitForQuiet();
+        // G3. Change keyboards mid-chord and keep a shared typing note.
+        await page.click("#liveMidi");
+        await page.waitForFunction(() => document.querySelector("#midiState").textContent.startsWith("Connected"));
+        const device = page.getByRole("combobox", { name: "MIDI input" });
+        assert.equal(new Set(await device.locator("option").allTextContents()).size, 2);
+        await page.keyboard.down("a");
+        await page.evaluate(() => {
+          window.midi("keys", 0x90, 60, 92);
+          window.midi("keys", 0x91, 64, 95);
+        });
+        assert.equal(await notes.textContent(), "C4  E4");
+        await device.selectOption("keys/2");
+        assert.equal(await notes.textContent(), "C4");
+        await page.keyboard.up("a");
+        await waitForQuiet();
+        await page.evaluate(() => {
+          window.midi("keys", 0x90, 60, 100);
+          window.midi("keys/2", 0x91, 67, 100);
+        });
+        assert.equal(await notes.textContent(), "G4");
+        await page.waitForFunction(() => window.energy() > 0.01);
+        await page.evaluate(() => window.plug("keys/2", "disconnected"));
+        assert.equal(await notes.textContent(), "Ready to play");
+        assert.equal(await device.inputValue(), "keys/2");
+        assert.ok(await device.locator("option:checked").isDisabled());
+        await device.selectOption("keys");
+        await page.evaluate(() => {
+          window.plug("keys/2", "connected");
+          window.midi("keys/2", 0x91, 67, 100);
+          window.midi("keys", 0x91, 64, 100);
+        });
+        assert.equal(await notes.textContent(), "E4");
+        await page.click("#liveMidi");
+        assert.equal(await notes.textContent(), "Ready to play");
+        assert.ok(await device.isHidden());
         await waitForQuiet();
         // Two accessible activations before the first tap's release timer.
         // The slower front jack must drive the repeat even while lower.

@@ -316,6 +316,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     const prefix = channel === undefined ? "m" : "m" + channel + "/";
     for (const id of holders.keys()) if (id.startsWith(prefix)) hold(id);
   }
+  const device = get<HTMLSelectElement>("midiDevice");
   const midi = new LiveMidiInput({
     onMessage(m) {
       if (m.kind === "cc") {
@@ -328,10 +329,26 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     onState(s) {
       connected = s.status !== "disconnected" && s.status !== "error";
       button("liveMidi").setAttribute("aria-pressed", String(connected));
-      get("midiState").textContent = s.status === "disconnected" ? "" : s.message;
+      // Never suggest that another controller took over on unplug. The
+      // subscription waits for this ID until the player chooses a new one.
+      device.replaceChildren(...s.inputs.map(({ id, name }, i) => {
+        const duplicate = s.inputs.some((input) => input.name === name && input.id !== id);
+        return new Option(duplicate ? `${i + 1} · ${name}` : name, id);
+      }));
+      if (s.selectedId !== null && !s.inputs.some((input) => input.id === s.selectedId)) {
+        const absent = new Option("Disconnected", s.selectedId);
+        absent.disabled = true;
+        device.add(absent);
+      }
+      device.value = s.selectedId ?? "";
+      get("midiChoice").hidden = !s.inputs.length;
+      device.title = device.selectedOptions[0]?.text ?? "";
+      get("midiState").textContent =
+        s.status === "disconnected" ? "" : s.status === "connected" ? "Connected" : s.message;
     },
     onReset: releaseMidi,
   });
+  device.addEventListener("change", () => midi.select(device.value), options);
   button("liveMidi").hidden = !navigator.requestMIDIAccess;
   button("liveMidi").onclick = () => {
     unlock();
