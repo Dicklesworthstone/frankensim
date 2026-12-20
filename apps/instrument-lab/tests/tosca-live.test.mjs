@@ -74,6 +74,52 @@ const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
   JSON.parse(readFileSync(new URL("../src/clarinet/toscaKeys.json",import.meta.url),"utf8")));
 const make=()=>instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support});
 const page=new Float32Array(512+probes);
+
+test("G3/G5 · only the two microphones hear the intake between Gs",()=>{
+  const full=liveScore(240),breaths=full.filter(e=>e.inhale);
+  assert.equal(breaths.length,5);
+  for(const e of breaths){
+    assert.equal(full.findLast(ev=>ev.at===e.at),e);
+    assert.ok(full.filter(v=>v.at>=e.at&&v.at<e.at+e.inhale).every(v=>!v.p&&!v.q));
+    assert.ok(full.some(v=>v.at===e.at+e.inhale && v.q>0));
+  }
+  const from=rate*17,events=full.filter(e=>e.at>=from).map(e=>({...e,at:e.at-from}));
+  const player=enabled=>{
+    const voice=instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support,
+      events:enabled?events:events.map(e=>({...e,inhale:0})),total:frames-from});
+    voice.play({perform:1});
+    return voice;
+  };
+  const a=player(true),b=player(false);
+  const block=new Float32Array(256+probes),batch=new Float32Array(1024+probes);
+  const heard=[false,false];
+  const intake=events.find(e=>e.inhale);
+  let drawn=0;
+  for(let j=0;j<rate;j+=512){
+    b.render(batch,512,true);
+    for(let k=0;k<512;k+=128){
+      a.render(block,128,true);
+      drawn+=block.at(-3)*128/rate;
+      for(let ch=0;ch<2;ch++)for(let i=0;i<128;i++){
+        if(block[ch*128+i]!==batch[ch*512+k+i]){
+          const t=j+k+i;
+          assert.ok(t>=intake.at && t<intake.at+intake.inhale+rate*.032);
+          heard[ch]=true;
+        }
+      }
+    }
+    assert.deepEqual(block.subarray(256,-3),batch.subarray(1024,-3));
+  }
+  assert.deepEqual(heard,[true,true]);
+  assert.ok(drawn>0 && drawn<0.001);
+  a.play({perform:2});
+  for(let j=0;j<intake.at+intake.inhale/2;j+=128)a.render(block,128,true);
+  assert.ok(block.at(-3)>0);
+  a.play({note:0,breath:2400});
+  a.render(block,128,true);
+  assert.equal(block.at(-3),0);
+  assert.ok(!a.performing());
+});
 const hz=[370,392,440,466,494,554,587,659,698,740,784,880];
 
 // G2. Search across registers, including the very first part of the sound.

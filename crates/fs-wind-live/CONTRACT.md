@@ -130,10 +130,18 @@ lateral motion, room reflections or the microphone polar response.
 - `Sample`, `Reading` and `Airway` are observations. Reading them does not
   change the solution.
 - `profile` embeds the geometry cards and the fingering chart from `data/`.
-- The default Wasm build exports 14 `wind_*` functions for one voice per
+- The default Wasm build exports 17 `wind_*` functions for one voice per
   instance through `src/wasm.rs`. The fine-grid build exports `oboe_init`,
   `oboe_block` and `oboe_stereo` through `src/oboe.rs`. Both use the room
   observer in `src/audition.rs`.
+- After `wind_player`, `wind_inhale(frames)` requests a breath of 25 ms to
+  2 s. It returns false for an overlap, invalid duration or mouth-to-receiver
+  distance outside 0.1–5 m. Zero clears the air balance and pending sound.
+  `wind_inflow()` reads the current inward flow (m³/s). The assumed isolated
+  lip openings radiate only to the on-axis and spot pressure channels, at
+  distances sampled when the breath starts. This is a lumped estimate.
+  G0 checks air accounting and G1 checks delay and spherical spreading.
+  No measured lung mechanics or coupling back into the instrument is claimed.
 
 ## Invariants
 

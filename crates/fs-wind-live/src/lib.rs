@@ -11,6 +11,8 @@ mod blade;
 mod field;
 #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
 mod instance;
+#[cfg(any(all(target_arch = "wasm32", not(feature = "fine-grid")), test))]
+mod intake;
 mod jet;
 mod mutual;
 #[cfg(all(target_arch = "wasm32", feature = "fine-grid"))]

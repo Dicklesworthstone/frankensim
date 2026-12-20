@@ -25,6 +25,28 @@ are performance choices informed by listening to Kevin Granero. They
 drive the blowing pressure and the jaw together. The displayed key is
 the intended concert note. A leaking seal can change what you hear.
 
+Listen between the two Gs at 17.5 s. The player draws air beside the
+mouthpiece, and the hand readout briefly shows the intake in L/s. The
+five breaths use complete intervals of zero blowing pressure between
+phrases. A tongued separation under pressure keeps the breath going.
+Taking over at the keyboard cancels the scored inhalation.
+
+The solver adds up the volume spent through the reed. The player's
+squared-sine intake gesture can replace at most that much air, with a
+1,500 Pa effort ceiling. Any deficit carries to the next breath. We assume
+two 10 × 5 mm openings through 5 mm of lip, a contraction factor of 0.65,
+a 3.5 cm² oral passage 45 mm long and a matched airway behind it. These
+are playing assumptions. We have no measurements of Granero's anatomy.
+The tongue isolates the reed while air enters beside it.
+
+[Forgacs, Nathoo and Richardson](https://thorax.bmj.com/content/26/3/288)
+motivate upper-airway turbulence as a source of audible breath. We
+extrapolate the voice card's Oldham–Ukpoho duct spectrum to the incoming
+jet. Lip inertance, flow resistance and oral compliance determine its
+acoustic motion. The resulting volume acceleration reaches the close and
+axial microphones after propagation through air. The room hears the axial
+signal. There is no sampled breath or separate breath gain.
+
 In **Reed**, hold A4 and vary **Rest gap**. This offsets the player's
 existing fitted lip gesture by up to 30 µm in either direction. The
 command stays within the 400–650 µm range of this setup. The displayed
@@ -152,7 +174,8 @@ one-based lever IDs, slide fraction and extensor force (N). At offset 144
 come 12 rows of spread and mean rim gap (m), then eight sector forces (N).
 Offset 264 holds basal lip reaction (N), compression and spread (m).
 The worklet appends these to the ordinary 495 probes followed by the
-score frame (−1 outside the solo) and run number. The input masks are the supported
+inward flow (m³/s), score frame (−1 outside the solo) and run number.
+The input masks are the supported
 live fingerings. Arbitrary independent pad combinations are outside this
 player's contract.
 

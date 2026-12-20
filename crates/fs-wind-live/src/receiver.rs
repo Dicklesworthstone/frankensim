@@ -403,6 +403,11 @@ pub(crate) struct Spot {
 }
 
 impl Spot {
+    #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
+    pub(crate) fn mouth_distance(&self, length: f64) -> f64 {
+        (length + self.point[0]).hypot(self.point[1])
+    }
+
     pub fn new(profile: &Profile, directional: bool) -> Self {
         Self {
             active: Receiver::new(profile, 0.35, 0.35, directional),

@@ -1135,7 +1135,7 @@ async function open(){
     if(!api.wind_player(.75))throw Error("Cannot initialise the player");
     const block=api.wind_block(api.wind_fingering(9),0,.0004,0);
     if(!block)throw Error("Cannot sound the instrument");
-    liveRow=new Float32Array(WIDTH+267);
+    liveRow=new Float32Array(WIDTH+268);
     liveRow.set(new Float32Array(api.memory.buffer,block+4*(128+15*WIDTH),WIDTH));
     liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),267),WIDTH);
     const digit=get<HTMLSelectElement>("digit");
@@ -1147,7 +1147,10 @@ async function open(){
     function inspect(row:Float32Array){
       const k=WIDTH+12*digit.selectedIndex;
       const mm=(i:number)=>(1000*row[k+i]!).toFixed(2);
-      get("loadNow").textContent="Contact "+row[k+1]!.toFixed(2)+" N · Flexor "+row[k+2]!.toFixed(2)+" N";
+      const intake=row[WIDTH+267]!*1000;
+      get("loadNow").textContent=intake>0
+        ?"Inhaling beside the reed · "+intake.toFixed(2)+" L/s"
+        :"Contact "+row[k+1]!.toFixed(2)+" N · Flexor "+row[k+2]!.toFixed(2)+" N";
       get("pulpNow").textContent="Compression · Skin "+mm(6)+" mm · Fat pad "+mm(7)+" mm";
       const edge=WIDTH+144+10*digit.selectedIndex;
       let peak=0;

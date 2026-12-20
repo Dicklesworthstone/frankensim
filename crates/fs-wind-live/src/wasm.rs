@@ -15,6 +15,19 @@ pub extern "C" fn wind_player(effort: f64) -> *const f32 {
     instance::wind_player(effort)
 }
 
+/// Inward breath beside the beak for this many 48 kHz samples.
+/// Zero clears the intake on score restart or manual takeover.
+#[unsafe(no_mangle)]
+pub extern "C" fn wind_inhale(frames: u32) -> bool {
+    instance::wind_inhale(frames)
+}
+
+/// Mean inward flow at the latest sample, m³/s.
+#[unsafe(no_mangle)]
+pub extern "C" fn wind_inflow() -> f64 {
+    instance::wind_inflow()
+}
+
 /// Spaced omnidirectional pair in the existing 9 × 6.5 × 3.2 m small club.
 /// Requested only on a separate preview instance. Never allocate an image
 /// lattice or evaluate a room response on the audio thread.

@@ -17,6 +17,9 @@ const liveBreath=[
   // Soften the first leap, then keep blowing through the turn.
   [3380,4230,[3380,2130],[3730,2380],[4080,2940],[4230,2310]],
   [5510,7340,[5510,1790],[5800,2020],[6240,2430],[6380,2140],[6580,2350],[6840,2650],[6910,2430],[7220,2690],[7340,2160]],
+  // Take air up to the tongue's preparation of the repeated G. Use the
+  // same 25 ms control clock before the pickup in the final phrase.
+  [17600,17600,[17750,0]],
   // Carry D into E, then lean into the ornament at the end of high A.
   [19420,19810,[19420,1930],[19690,1860],[19810,2200]],
   [21960,23250,[21960,2600],[22210,2750],[22630,3040],[23070,3620],[23250,2840]],
@@ -29,6 +32,7 @@ const liveBreath=[
   [42800,45990,[42800,3020],[43560,3590],[43900,3140],[44800,2700],[45680,3070],[45880,3160],[45990,2300]],
   // Lean through the final pickups, then let the reed fall quiet on its own.
   [56710,57760,[56710,1940],[57340,2220],[57700,2520],[57870,2100]],
+  [62990,62990,[63150,0]],
   // Approach G more quietly to leave room for the rise to A.
   [64600,65500,[64600,2830],[64950,2360],[65100,2460],[65400,3060],[65560,2600]],
   [74200,75060,[74200,1840],[74400,1690],[74830,2160],[75060,1900]],
@@ -46,7 +50,15 @@ export function liveScore(release){
   const line=score.map(n=>n.frame===19810*48 || portato.includes(n.frame/48)?{...n,attack:"portato"}:n);
   const events=controls(line,release,liveBreath);
   const lastAir=events.findLast(e=>e.p>0||e.q>0).at;
+  // Breathe beside the beak only in complete, unpressurised intervals
+  // between phrases. A tongue stroke alone is not an opportunity for air.
+  let blowing=false,rest;
   for(const e of events){
+    if(e.p>0 || e.q>0){
+      if(rest)rest.inhale=e.at-rest.at;
+      rest=undefined;
+      blowing=true;
+    }else if(blowing && !rest)rest=e;
     if(e.at>lastAir+rate/4)e.index=9; // let the last note decay before lifting
     if(!e.tongue)continue;
     const ms=e.at/48;

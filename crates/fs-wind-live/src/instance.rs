@@ -27,6 +27,7 @@ const PROBES: usize = STAND + 2;
 struct Engine {
     voice: Voice,
     player: Option<Box<grip::Player>>,
+    intake: Option<Box<intake::Intake>>,
     setup: Setup,
     test: Option<Pulse>,
     map: Option<field::Field>,
@@ -217,6 +218,7 @@ pub(crate) fn wind_init(flags: u32, distance: f64) -> *const f32 {
         *slot.borrow_mut() = Some(Engine {
             voice,
             player: None,
+            intake: None,
             setup,
             test: None,
             map: None,
@@ -239,8 +241,39 @@ pub(crate) fn wind_player(effort: f64) -> *const f32 {
         let player = engine
             .player
             .get_or_insert_with(|| Box::new(grip::Player::new(&engine.voice)));
+        engine
+            .intake
+            .get_or_insert_with(|| Box::new(intake::Intake::new()));
         player.effort = effort;
         player.report.as_ptr()
+    })
+}
+
+pub(crate) fn wind_inhale(frames: u32) -> bool {
+    INSTANCE.with(|slot| {
+        let mut binding = slot.borrow_mut();
+        let Some(e) = binding.as_mut() else {
+            return false;
+        };
+        let length = e.voice.geometry.length;
+        e.intake.as_mut().is_some_and(|breath| {
+            breath.start(
+                frames as usize,
+                [
+                    length + e.setup.microphone_m,
+                    e.voice.spot.mouth_distance(length),
+                ],
+            )
+        })
+    })
+}
+
+pub(crate) fn wind_inflow() -> f64 {
+    INSTANCE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .and_then(|e| e.intake.as_ref())
+            .map_or(0., |b| b.flow)
     })
 }
 
@@ -406,6 +439,7 @@ fn render(
         let Some(Engine {
             voice,
             player,
+            intake,
             block,
             setup,
             ..
@@ -453,11 +487,12 @@ fn render(
             let Ok(s) = result else {
                 return std::ptr::null();
             };
-            *sample = s.microphone as f32;
+            let [axis, close] = intake.as_mut().map_or([0.; 2], |b| b.step(s.reed.jet));
+            *sample = (s.microphone + axis) as f32;
             side[i] = s.broadside as f32;
             side[FRAMES + i] = s.bell_pressure[0] as f32;
             side[2 * FRAMES + i] = s.bell_pressure[1] as f32;
-            spot[i] = s.spot.0 as f32;
+            spot[i] = (s.spot.0 + close) as f32;
             spot[FRAMES + i] = s.spot.1 as f32;
             stand[i] = s.stand.0 as f32;
             stand[FRAMES + i] = s.stand.1 as f32;

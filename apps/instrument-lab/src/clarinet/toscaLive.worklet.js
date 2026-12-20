@@ -5,7 +5,7 @@
 // on the current quantum with no page queue.
 const block=128, width=495, frames=4*block, startPages=8, bank=startPages+4, extra=14;
 const handWidth=12*(12+10)+3;
-export const probes=width+handWidth+2; // score frame and performance number
+export const probes=width+handWidth+3; // intake flow, score frame and performance number
 const words=2*frames+probes, capacity=bank+extra;
 // WebKit can defer MessagePort transfers during a long main-thread draw.
 // On isolated pages the producer and the audio callback share the same
@@ -69,11 +69,13 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     }
     if(waver!==undefined){vibrato=waver;return;}
     if(perform && events.length && total){
+      api.wind_inhale(0);
       cursor=event=0;run=perform;blowing=true;releasing=false;
       prepare=false;tongue=ramp=tail=age=depth=0;
       return;
     }
     if(cursor>=0){
+      api.wind_inhale(0);
       cursor=-1;age=21;
       if(!keys[note])releasing=true;
       else {blowing=false;touch=true;}
@@ -110,7 +112,9 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     while(start<block){
       const frame=cursor+start;
       while(events[event+1]?.at<=frame)event++;
-      const {index,close,tongue,tract:code,p,q,a,b}=events[event];
+      const {at,inhale,index,close,tongue,tract:code,p,q,a,b}=events[event];
+      if(inhale && frame===at && !api.wind_inhale(inhale))
+        throw Error("Wind solver refused the intake at "+frame);
       if(code!==tract && !api.wind_voice(code))throw Error("Unknown vocal tract");
       tract=code;
       const end=Math.min(block,(events[event+1]?.at??total)-cursor);
@@ -183,6 +187,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       if(!muscles||muscles.buffer!==api.memory.buffer||muscles.byteOffset!==hand)
         muscles=new Float32Array(api.memory.buffer,hand,handWidth);
       out.set(muscles,offset+width);
+      out[offset+probes-3]=api.wind_inflow();
       out[offset+probes-2]=cursor;
       out[offset+probes-1]=run;
     }

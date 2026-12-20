@@ -26,6 +26,10 @@ pub(crate) struct Jet {
 impl Jet {
     pub fn new(profile: &Profile, density: f64) -> Self {
         let [seed, r] = profile.noise;
+        Self::duct(seed as u64, r, density)
+    }
+
+    pub(crate) fn duct(seed: u64, r: f64, density: f64) -> Self {
         let card = include_str!(
             "../../../data/instruments/descriptions/voice/stevens-shadle-1985.preset.tsv"
         );
@@ -66,7 +70,7 @@ impl Jet {
             trend,
             radius: r,
             half_density: 0.5 * density,
-            key: seed as u64,
+            key: seed,
             counter: 0,
         }
     }
