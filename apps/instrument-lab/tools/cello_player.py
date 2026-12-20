@@ -909,10 +909,10 @@ class Performance:
             codes.astype("<i2").tofile(out)
 
 
-def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow):
+def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,finger_losses):
     left=prepare(notes,stops,len(bow)-1,wires,radii,crossings)
     motion=simulate(solver,folder,"stopping",LINKS,left.rows)
-    _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,wires[:,4])
+    _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,finger_losses)
     with (folder/"returns.f64").open("xb") as stream:
         np.stack(paths,axis=-1).astype("<f8").tofile(stream)
     distribute_bow(strokes,control,bow)

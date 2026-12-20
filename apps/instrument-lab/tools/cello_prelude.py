@@ -395,8 +395,14 @@ def finger_release(notes, j, duration, wires, tuning=OPEN):
     return duration-155
 
 
+def fingertip_losses(wires, tuning):
+    # Keep the same empirical finger-side loss proxy for the same hand.
+    # Au585 has zero tension loss in the wire, not a lossless fingertip.
+    return strings()[:,4] if tuning == GOLD_OPEN else wires[:,4]
+
+
 def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False):
-    finger_losses = strings()[:,4] if tuning == GOLD_OPEN else wires[:,4]
+    finger_losses = fingertip_losses(wires, tuning)
     control = np.zeros((duration+1, 4, 4))
     control[:, :, :2] = 1.
     # Smooth changes of bow direction. Re-centre within the usable hair
@@ -927,7 +933,8 @@ def run(args):
     if performer:
         radii=np.array([card["diameter_"+tag]/2 for _,tag,card in string_cards()])
         performance=cello_player.play(performer,args.output,notes,strokes,fingering,
-                                      wires,radii,transfers(notes,strokes),control,bow)
+                                      wires,radii,transfers(notes,strokes),control,bow,
+                                      fingertip_losses(wires,tuning))
         settings.extend(["--fingers",args.output/"returns.f64"])
         print("Prepared both hands,",len(strokes),"bows")
     if args.shared_bow:

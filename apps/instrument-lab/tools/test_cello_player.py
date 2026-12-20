@@ -66,6 +66,15 @@ class Cellist(unittest.TestCase):
         self.assertEqual(past[200, 0], 0.)
         self.assertTrue((front+past <= 1.).all())
 
+    def test_gold_changes_the_wire_but_keeps_the_same_fingertip(self):
+        """G3. In the solid-wire model tension is lossless. A stop is not."""
+        wood = p.strings()
+        gold = p.strings(p.yellow_gold())
+        losses = p.fingertip_losses(gold, p.GOLD_OPEN)
+        self.assertTrue((gold[:, 4] == 0.).all())
+        self.assertTrue((losses > 0.).all())
+        np.testing.assert_array_equal(losses, p.fingertip_losses(wood, p.OPEN))
+
     def test_trill_lifts_the_finger_without_lifting_the_bow(self):
         """G3. A fast return to the same stop needs no lateral travel."""
         notes = [[100, 175, 3, 63, 90], [175, 250, 3, 62, 90],
@@ -151,6 +160,10 @@ class Cellist(unittest.TestCase):
             def samples(key, *shape):
                 return np.memmap(folder/key, mode="r", dtype="<f8").reshape(-1, *shape)
             paths = samples("returns.f64", 4, 4)
+            # Every string seats fully at least once. The strongest
+            # direct return loses just the declared finger-side fraction.
+            np.testing.assert_allclose(paths[:, :, 1].max(axis=0),
+                                       np.exp(-2*np.pi*p.strings()[:, 4]), rtol=1e-12)
             motion = samples("stopping-motion.f64", 4, 12)
             grips = samples("grip-motion.f64", 4, 12)
             thumbs = samples("thumbs-motion.f64", 2, 12)
