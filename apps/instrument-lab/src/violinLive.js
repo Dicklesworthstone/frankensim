@@ -278,9 +278,23 @@ function probes(p){
   $('bow').setAttribute('opacity',active?1:.66)
   trace()
 }
-function trace(){
-  const c=$('trace'),g=c.getContext('2d'),scale=Math.min(devicePixelRatio,2)
-  const w=Math.round(c.clientWidth*scale),h=Math.round(c.clientHeight*scale)
+const scope=$('trace')
+let scopeWidth,scopeHeight,traceSamples
+function measureTrace(){
+  scopeWidth=scope.clientWidth
+  scopeHeight=scope.clientHeight
+}
+// Mobile meter columns can resize the scope as their text changes. Repaint
+// before display with the same samples, without forcing layout on every probe.
+const scopeObserver=typeof ResizeObserver==='function'?new ResizeObserver(()=>{
+  const w=scopeWidth,h=scopeHeight
+  measureTrace()
+  if(w!==scopeWidth||h!==scopeHeight)trace(false)
+}):null
+function trace(sample=true){
+  const c=scope,g=c.getContext('2d'),scale=Math.min(devicePixelRatio,2)
+  if(!scopeObserver||!scopeWidth||!scopeHeight)measureTrace()
+  const w=Math.round(scopeWidth*scale),h=Math.round(scopeHeight*scale)
   if(!w||!h)return
   if(w!==c.width||h!==c.height){c.width=w;c.height=h}
   g.clearRect(0,0,w,h)
@@ -288,9 +302,12 @@ function trace(){
   g.moveTo(0,h/2)
   g.strokeStyle='#8fe8d6'
   g.lineWidth=1.2*scale
-  if(analyser){
-    analyser.getFloatTimeDomainData(samples)
-    for(let i=0;i<samples.length;i++)g.lineTo(w*i/1024,h*(.5-Math.max(-.5,Math.min(.5,samples[i]*3))))
+  if(sample){
+    traceSamples=analyser?samples:undefined
+    if(analyser)analyser.getFloatTimeDomainData(samples)
+  }
+  if(traceSamples){
+    for(let i=0;i<traceSamples.length;i++)g.lineTo(w*i/1024,h*(.5-Math.max(-.5,Math.min(.5,traceSamples[i]*3))))
   }else g.lineTo(w,h/2)
   g.stroke()
 }
@@ -394,6 +411,7 @@ window.addEventListener('keyup',e=>release(e.code))
 window.addEventListener('blur',stop)
 window.addEventListener('pagehide',stop)
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
-window.addEventListener('resize',trace)
+window.addEventListener('resize',()=>{measureTrace();trace()})
 options()
 trace()
+scopeObserver?.observe(scope)
