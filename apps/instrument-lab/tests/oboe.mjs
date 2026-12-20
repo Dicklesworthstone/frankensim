@@ -628,6 +628,16 @@ try {
           assert(held[1] > 0.75 * 48000 && flick[1] < 0.15 * 48000);
           assert(next[0] - flick[0] - flick[1] > 0.55 * 48000);
           const power60 = (i, ms) => windowAt(i, ms, 2880, false).reduce((sum, x) => sum + x * x, 0);
+          // Compare every 10 ms across the key change with the mean
+          // power 60–120 ms into the new note, at the same microphone.
+          const checkSlur = (i, leadMs, minFraction, message) => {
+            const crossing = windowAt(i, -leadMs, (leadMs + 40) * 48, false);
+            const body = power60(i, 60) / 6;
+            for (let f = 0; f < crossing.length; f += 480) {
+              const energy = crossing.subarray(f, f + 480).reduce((s, x) => s + x * x, 0);
+              assert(energy > body * minFraction, message);
+            }
+          };
           // G3. The first E should speak softly and grow before the leap.
           // Compare the two slurred As at the same age, well before G sharp.
           const swell = 10 * Math.log10(power60(0, 280) / power60(0, 90));
@@ -640,12 +650,7 @@ try {
           for (const ordinal of [7, 15]) {
             const i = writtenIndex(1, 1, ordinal);
             assert.deepEqual([trial.notes[i - 1][2], trial.notes[i][2], trial.notes[i][5]], [81, 76, true]);
-            const join = windowAt(i, -20, 2880, false);
-            const body = power60(i, 60) / 6;
-            for (let f = 0; f < join.length; f += 480) {
-              const energy = join.subarray(f, f + 480).reduce((s, x) => s + x * x, 0);
-              assert(energy > body / 16, "Break in opening A–E slur at note " + ordinal);
-            }
+            checkSlur(i, 20, 1 / 16, "Break in opening A–E slur at note " + ordinal);
             const onset = windowAt(i, 20, 1200);
             assert(power(615, 715, onset) > 4 * power(825, 925, onset), "Late E at note " + ordinal);
           }
@@ -698,6 +703,18 @@ try {
           const d = writtenIndex(4, 34, 3);
           const lowE = frequency(windowAt(e, 20, 2880, false));
           assert(lowE > 315 && lowE < 345, "Corrente E attack at " + lowE + " Hz");
+          // G3. Listen across each descent. The old tongue strokes lost
+          // 17–20 dB even though the pitch in the body was correct.
+          for (const [bar, ordinal] of [[10, 2], [16, 1], [17, 6], [28, 4], [34, 11], [40, 12]]) {
+            const i = writtenIndex(2, bar, ordinal);
+            const midi = bar === 16 ? 69 : 67;
+            assert.deepEqual(trial.notes[i].slice(2), [midi, bar, 2, true]);
+            checkSlur(i, 30, 1 / 25, "Broken descent in Corrente bar " + bar);
+            const hz = frequency(windowAt(i, 30, 2880, false));
+            assert(hz && Math.abs(1200 * Math.log2(hz / 440) - 100 * (midi - 69)) < 65,
+              "Corrente bar " + bar + " descent sounded at " + hz + " Hz");
+          }
+          console.log("PASS six connected Corrente descents");
           // The repeated Cs lead to a high G sharp. The second G sharp
           // answers the low D an octave below the first.
           for (const [ordinal, pitch, expected] of [[5, 80, 831], [8, 62, 294], [9, 68, 415]]) {

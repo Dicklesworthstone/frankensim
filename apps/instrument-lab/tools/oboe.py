@@ -470,6 +470,11 @@ def phrase(notes, rows, dance):
         for i, (note, _) in enumerate(group, 1):
             if air or (dance == 1 and ((bar == 3 and i in (3, 7, 10)) or (bar == 17 and i == 13))):
                 note[5] = False
+            elif dance == 2 and (bar, i) in ((10, 2), (16, 1), (17, 6), (28, 4), (34, 11), (40, 12)):
+                # Slur out of the trill into G, across the bar line
+                # into A, and through four A–G pairs as heard in Park.
+                # Keep the tongued Gs in the answering figures.
+                note[5] = True
             elif dance == 3 and bar == 2 and i == 1:
                 # Carry A down to the held F without damping the blades.
                 note[5] = True
