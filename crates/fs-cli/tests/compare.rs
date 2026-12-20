@@ -624,6 +624,13 @@ fn ledger_relocation_preserves_byte_identical_comparison_and_semantic_sections()
     assert_eq!(original.exit_code, exit::SUCCESS, "{}", original.stderr);
 
     std::fs::copy(&ledger_a, &ledger_b).expect("copy ledger to relocated path");
+    for suffix in ["-wal", "-shm"] {
+        let src_sidecar = dir.join(format!("orig-ledger.db{suffix}"));
+        if src_sidecar.exists() {
+            let dst_sidecar = relocated_dir.join(format!("copied-ledger.db{suffix}"));
+            std::fs::copy(&src_sidecar, &dst_sidecar).expect("copy sqlite sidecar");
+        }
+    }
     let relocated = compare_json(&run_id, &run_id, &ledger_b);
     assert_eq!(relocated.exit_code, exit::SUCCESS, "{}", relocated.stderr);
     assert_eq!(original.stdout, relocated.stdout);
@@ -648,7 +655,7 @@ fn ledger_relocation_preserves_byte_identical_comparison_and_semantic_sections()
     assert!(
         relocated
             .stdout
-            .contains("\"kind\":\"missing-budget-terms\""),
+            .contains("\"category\":\"missing-budget-terms\""),
         "{}",
         relocated.stdout
     );

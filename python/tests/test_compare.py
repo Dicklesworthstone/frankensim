@@ -115,7 +115,7 @@ class TestCompareClient(TestCase):
             "warnings_and_no_claims": {"left_count": 2, "right_count": 2, "unchanged_count": 2,
                                        "classification": "same", "changed": False,
                                        "added": [], "removed": []},
-            "next_actions": [{"rank": 1, "kind": "verdict-changed",
+            "next_actions": [{"rank": 1, "category": "verdict-changed",
                               "action": "Review verdict flip", "reason": "limit flipped"}],
             "future_section": {"source": "retained", "missing": None},
         })

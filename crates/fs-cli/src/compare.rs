@@ -289,7 +289,7 @@ impl WarningsDiff {
 
 struct NextAction {
     rank: usize,
-    kind: &'static str,
+    category: &'static str,
     action: String,
     reason: String,
 }
@@ -831,12 +831,12 @@ fn compute_next_actions(
     materials_changed: bool,
 ) -> Vec<NextAction> {
     let mut actions = Vec::new();
-    let mut push = |kind: &'static str, action: String, reason: String| {
+    let mut push = |category: &'static str, action: String, reason: String| {
         if actions.len() < MAX_NEXT_ACTIONS {
             let rank = actions.len() + 1;
             actions.push(NextAction {
                 rank,
-                kind,
+                category,
                 action,
                 reason,
             });
@@ -1305,8 +1305,8 @@ fn render_json(comparison: &Comparison, subject: &str) -> String {
         if i > 0 {
             out.push(',');
         }
-        let _ = write!(out, "{{\"rank\":{},\"kind\":", action.rank);
-        push_json_string(&mut out, action.kind);
+        let _ = write!(out, "{{\"rank\":{},\"category\":", action.rank);
+        push_json_string(&mut out, action.category);
         out.push_str(",\"action\":");
         push_json_string(&mut out, &action.action);
         out.push_str(",\"reason\":");
@@ -1446,7 +1446,7 @@ fn render_text(c: &Comparison, subject: &str) -> String {
             out,
             "next_action.{}={} action={} reason={}",
             action.rank,
-            action.kind,
+            action.category,
             escape_text(&action.action),
             escape_text(&action.reason)
         );
@@ -1830,9 +1830,9 @@ mod tests {
             &warnings,
             true,
         );
-        let kinds: Vec<&str> = actions.iter().map(|a| a.kind).collect();
+        let categories: Vec<&str> = actions.iter().map(|a| a.category).collect();
         assert_eq!(
-            kinds,
+            categories,
             vec![
                 "incomparable-qoi",
                 "missing-budget-terms",
