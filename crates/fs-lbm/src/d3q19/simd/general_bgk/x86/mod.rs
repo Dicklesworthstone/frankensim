@@ -7,15 +7,15 @@
 #![allow(unsafe_code)] // registered capsule; SAFETY.md is adjacent
 
 use core::arch::x86_64::{
-    __m256d, _mm256_add_pd, _mm256_blendv_pd, _mm256_castpd_si256, _mm256_div_pd, _mm256_loadu_pd,
-    _mm256_mul_pd, _mm256_or_pd, _mm256_set1_pd, _mm256_storeu_pd, _mm256_sub_pd,
-    _mm256_testz_si256, _mm256_xor_pd,
+    __m256d, _CMP_GT_OQ, _mm256_add_pd, _mm256_and_pd, _mm256_blendv_pd, _mm256_castpd_si256,
+    _mm256_cmp_pd, _mm256_div_pd, _mm256_loadu_pd, _mm256_movemask_pd, _mm256_mul_pd, _mm256_or_pd,
+    _mm256_set1_pd, _mm256_storeu_pd, _mm256_sub_pd, _mm256_testz_si256, _mm256_xor_pd,
 };
 
 use super::super::{MaskedTileMacros, TileInput, TileOutput};
 use super::{
-    D3q19GeneralBgkSimdTier, GeneralBgkKernel, scalar_kernel, selected_x86_tier_for,
-    validate_output,
+    D3q19GeneralBgkSimdTier, GeneralBgkKernel, UnforcedBgkKernel, scalar_kernel,
+    selected_x86_tier_for, validate_output,
 };
 use crate::d3q19::{CollisionError3, E3, Q3, TILE_CELLS, W3};
 
@@ -28,15 +28,29 @@ struct Avx2BgkConsts {
     tau_v: __m256d,
 }
 
-pub(super) fn select_kernel() -> (GeneralBgkKernel, D3q19GeneralBgkSimdTier) {
+pub(super) fn select_kernel() -> (
+    GeneralBgkKernel,
+    Option<UnforcedBgkKernel>,
+    D3q19GeneralBgkSimdTier,
+) {
     let avx2_available = std::arch::is_x86_feature_detected!("avx2");
     let fma_available = std::arch::is_x86_feature_detected!("fma");
     let tier = selected_x86_tier_for(avx2_available, fma_available);
     if tier == D3q19GeneralBgkSimdTier::Avx2 {
-        (selected_kernel, tier)
+        (selected_kernel, Some(unforced_kernel), tier)
     } else {
-        (scalar_kernel, D3q19GeneralBgkSimdTier::Scalar)
+        (scalar_kernel, None, D3q19GeneralBgkSimdTier::Scalar)
     }
+}
+
+fn unforced_kernel(input: &TileInput<'_>, output: &mut TileOutput<'_>, tau: f64) -> bool {
+    assert!(
+        TILE_CELLS.is_multiple_of(4),
+        "D3Q19 AVX2 tile extent must be a multiple of four"
+    );
+    // SAFETY: `unforced_kernel` enters the dispatch table only through
+    // `select_kernel` after AVX2+FMA feature detection.
+    unsafe { collide_unforced_256(input, output, tau) }
 }
 
 fn selected_kernel(
@@ -50,16 +64,6 @@ fn selected_kernel(
         TILE_CELLS.is_multiple_of(4),
         "D3Q19 AVX2 tile extent must be a multiple of four"
     );
-    if solid_mask == 0 && macros.forced_mask == 0 {
-        // SAFETY: `selected_kernel` enters the dispatch table only through
-        // `select_kernel` after AVX2+FMA feature detection.
-        let all_finite = unsafe { kernel_256_unforced_unmasked(input, output, macros, tau) };
-        return if all_finite {
-            Ok(())
-        } else {
-            validate_output(output, solid_mask)
-        };
-    }
     // SAFETY: `selected_kernel` enters the dispatch table only through
     // `select_kernel` after AVX2+FMA feature detection.
     unsafe { kernel_256(input, output, macros, solid_mask, tau) };
@@ -67,7 +71,7 @@ fn selected_kernel(
 }
 
 #[target_feature(enable = "avx2,fma")]
-#[inline]
+#[inline(always)]
 unsafe fn relax_unforced(
     in_ptr: *const f64,
     out_ptr: *mut f64,
@@ -97,12 +101,15 @@ unsafe fn relax_unforced(
     }
 }
 
-/// Direction-outer, lane-inner AVX2 unforced unmasked BGK collision.
+/// Fused AVX2 moment-reduction + unforced unmasked BGK collision.
+///
+/// Processes four cells at a time directly from `input` to `output` with zero
+/// intermediate `MaskedTileMacros` or scratch-array traffic, preserving exact
+/// ascending `E3[0..19]` reduction order and IEEE-754 rounding.
 #[target_feature(enable = "avx2,fma")]
-unsafe fn kernel_256_unforced_unmasked(
+unsafe fn collide_unforced_256(
     input: &TileInput<'_>,
     output: &mut TileOutput<'_>,
-    macros: &MaskedTileMacros,
     tau: f64,
 ) -> bool {
     const LANES: usize = 4;
@@ -121,58 +128,61 @@ unsafe fn kernel_256_unforced_unmasked(
         let wf = _mm256_set1_pd(W3[1]);
         let we = _mm256_set1_pd(W3[7]);
         let mut nonfinite = c.zero;
-        let mut usq15_arr = [0.0f64; TILE_CELLS];
-        let mut wf_rho_arr = [0.0f64; TILE_CELLS];
-        let mut we_rho_arr = [0.0f64; TILE_CELLS];
+        let mut rho_ok = _mm256_cmp_pd::<_CMP_GT_OQ>(c.one, c.zero);
 
         for offset in (0..TILE_CELLS).step_by(LANES) {
-            let rho = _mm256_loadu_pd(macros.rho.as_ptr().add(offset));
-            let ux = _mm256_loadu_pd(macros.velocity[0].as_ptr().add(offset));
-            let uy = _mm256_loadu_pd(macros.velocity[1].as_ptr().add(offset));
-            let uz = _mm256_loadu_pd(macros.velocity[2].as_ptr().add(offset));
-            let usq = _mm256_add_pd(
-                _mm256_add_pd(_mm256_mul_pd(ux, ux), _mm256_mul_pd(uy, uy)),
-                _mm256_mul_pd(uz, uz),
-            );
-            let usq15 = _mm256_mul_pd(one_point_five, usq);
-            _mm256_storeu_pd(usq15_arr.as_mut_ptr().add(offset), usq15);
-            _mm256_storeu_pd(wf_rho_arr.as_mut_ptr().add(offset), _mm256_mul_pd(wf, rho));
-            _mm256_storeu_pd(we_rho_arr.as_mut_ptr().add(offset), _mm256_mul_pd(we, rho));
+            let ld = |q: usize| _mm256_loadu_pd(input[q].as_ptr().add(offset));
+            let f0 = ld(0);
+            let mut rho = _mm256_add_pd(c.zero, f0);
+            let (mut mx, mut my, mut mz) = (c.zero, c.zero, c.zero);
+            macro_rules! acc {
+                ($q:expr, $ex:expr, $ey:expr, $ez:expr) => {{
+                    let v = ld($q);
+                    rho = _mm256_add_pd(rho, v);
+                    if $ex == 1 { mx = _mm256_add_pd(mx, v); } else if $ex == -1 { mx = _mm256_sub_pd(mx, v); }
+                    if $ey == 1 { my = _mm256_add_pd(my, v); } else if $ey == -1 { my = _mm256_sub_pd(my, v); }
+                    if $ez == 1 { mz = _mm256_add_pd(mz, v); } else if $ez == -1 { mz = _mm256_sub_pd(mz, v); }
+                }};
+            }
+            acc!(1, 1, 0, 0);   acc!(2, -1, 0, 0);  acc!(3, 0, 1, 0);   acc!(4, 0, -1, 0);
+            acc!(5, 0, 0, 1);   acc!(6, 0, 0, -1);  acc!(7, 1, 1, 0);   acc!(8, -1, -1, 0);
+            acc!(9, 1, -1, 0);  acc!(10, -1, 1, 0); acc!(11, 1, 0, 1);  acc!(12, -1, 0, -1);
+            acc!(13, 1, 0, -1); acc!(14, -1, 0, 1); acc!(15, 0, 1, 1);  acc!(16, 0, -1, -1);
+            acc!(17, 0, 1, -1); acc!(18, 0, -1, 1);
 
-            let pop0 = _mm256_loadu_pd(input[0].as_ptr().add(offset));
-            let eq0 = _mm256_mul_pd(_mm256_mul_pd(w0, rho), _mm256_sub_pd(c.one, usq15));
-            let rel0 = _mm256_div_pd(_mm256_sub_pd(eq0, pop0), c.tau_v);
-            let val0 = _mm256_add_pd(_mm256_add_pd(pop0, rel0), c.zero);
+            rho_ok = _mm256_and_pd(rho_ok, _mm256_cmp_pd::<_CMP_GT_OQ>(rho, c.zero));
+            nonfinite = _mm256_or_pd(nonfinite, _mm256_sub_pd(rho, rho));
+            let ux = _mm256_div_pd(_mm256_add_pd(mx, c.zero), rho);
+            let uy = _mm256_div_pd(_mm256_add_pd(my, c.zero), rho);
+            let uz = _mm256_div_pd(_mm256_add_pd(mz, c.zero), rho);
+            let u_nf = _mm256_or_pd(_mm256_sub_pd(ux, ux), _mm256_or_pd(_mm256_sub_pd(uy, uy), _mm256_sub_pd(uz, uz)));
+            nonfinite = _mm256_or_pd(nonfinite, u_nf);
+
+            let usq = _mm256_add_pd(_mm256_add_pd(_mm256_mul_pd(ux, ux), _mm256_mul_pd(uy, uy)), _mm256_mul_pd(uz, uz));
+            let u15 = _mm256_mul_pd(one_point_five, usq);
+            let eq0 = _mm256_mul_pd(_mm256_mul_pd(w0, rho), _mm256_sub_pd(c.one, u15));
+            let val0 = _mm256_add_pd(_mm256_add_pd(f0, _mm256_div_pd(_mm256_sub_pd(eq0, f0), c.tau_v)), c.zero);
             nonfinite = _mm256_or_pd(nonfinite, _mm256_sub_pd(val0, val0));
             _mm256_storeu_pd(output[0].as_mut_ptr().add(offset), val0);
-        }
 
-        for (axis, pos, neg) in [(0usize, 1usize, 2usize), (1, 3, 4), (2, 5, 6)] {
-            let u_ptr = macros.velocity[axis].as_ptr();
-            for offset in (0..TILE_CELLS).step_by(LANES) {
-                let u = _mm256_loadu_pd(u_ptr.add(offset));
-                let wr = _mm256_loadu_pd(wf_rho_arr.as_ptr().add(offset));
-                let u15 = _mm256_loadu_pd(usq15_arr.as_ptr().add(offset));
-                relax_unforced(input[pos].as_ptr().add(offset), output[pos].as_mut_ptr().add(offset), wr, u, u15, c, &mut nonfinite);
-                relax_unforced(input[neg].as_ptr().add(offset), output[neg].as_mut_ptr().add(offset), wr, _mm256_xor_pd(u, neg_zero), u15, c, &mut nonfinite);
+            let (wrf, wre) = (_mm256_mul_pd(wf, rho), _mm256_mul_pd(we, rho));
+            let (nux, nuy, nuz) = (_mm256_xor_pd(ux, neg_zero), _mm256_xor_pd(uy, neg_zero), _mm256_xor_pd(uz, neg_zero));
+            macro_rules! rel {
+                ($q:expr, $wr:expr, $eu:expr) => {
+                    relax_unforced(input[$q].as_ptr().add(offset), output[$q].as_mut_ptr().add(offset), $wr, $eu, u15, c, &mut nonfinite);
+                };
             }
-        }
-
-        for (a, b, d) in [(0usize, 1usize, [7usize, 8, 9, 10]), (0, 2, [11, 12, 13, 14]), (1, 2, [15, 16, 17, 18])] {
-            let (ua_p, ub_p) = (macros.velocity[a].as_ptr(), macros.velocity[b].as_ptr());
-            for offset in (0..TILE_CELLS).step_by(LANES) {
-                let (ua, ub) = (_mm256_loadu_pd(ua_p.add(offset)), _mm256_loadu_pd(ub_p.add(offset)));
-                let (nua, nub) = (_mm256_xor_pd(ua, neg_zero), _mm256_xor_pd(ub, neg_zero));
-                let wr = _mm256_loadu_pd(we_rho_arr.as_ptr().add(offset));
-                let u15 = _mm256_loadu_pd(usq15_arr.as_ptr().add(offset));
-                let eus = [_mm256_add_pd(ua, ub), _mm256_add_pd(nua, nub), _mm256_add_pd(ua, nub), _mm256_add_pd(nua, ub)];
-                for i in 0..4 {
-                    relax_unforced(input[d[i]].as_ptr().add(offset), output[d[i]].as_mut_ptr().add(offset), wr, eus[i], u15, c, &mut nonfinite);
-                }
-            }
+            rel!(1, wrf, ux);  rel!(2, wrf, nux); rel!(3, wrf, uy);  rel!(4, wrf, nuy);
+            rel!(5, wrf, uz);  rel!(6, wrf, nuz);
+            rel!(7, wre, _mm256_add_pd(ux, uy));   rel!(8, wre, _mm256_add_pd(nux, nuy));
+            rel!(9, wre, _mm256_add_pd(ux, nuy));  rel!(10, wre, _mm256_add_pd(nux, uy));
+            rel!(11, wre, _mm256_add_pd(ux, uz));  rel!(12, wre, _mm256_add_pd(nux, nuz));
+            rel!(13, wre, _mm256_add_pd(ux, nuz)); rel!(14, wre, _mm256_add_pd(nux, uz));
+            rel!(15, wre, _mm256_add_pd(uy, uz));  rel!(16, wre, _mm256_add_pd(nuy, nuz));
+            rel!(17, wre, _mm256_add_pd(uy, nuz)); rel!(18, wre, _mm256_add_pd(nuy, uz));
         }
         let bits = _mm256_castpd_si256(nonfinite);
-        _mm256_testz_si256(bits, bits) != 0
+        _mm256_testz_si256(bits, bits) != 0 && _mm256_movemask_pd(rho_ok) == 0b1111
     }
 }
 
@@ -250,31 +260,16 @@ unsafe fn kernel_256(
                 let forcing = if chunk_forced == 0 {
                     zero
                 } else {
-                    let eu_force =
+                    let eu_f =
                         _mm256_add_pd(_mm256_add_pd(_mm256_add_pd(zero, ex_ux), ey_uy), ez_uz);
-                    let tx = _mm256_mul_pd(
-                        _mm256_add_pd(
-                            _mm256_div_pd(_mm256_sub_pd(ex, ux), cs2_v),
-                            _mm256_div_pd(_mm256_mul_pd(eu_force, ex), cs4_v),
-                        ),
-                        fx,
-                    );
-                    let ty = _mm256_mul_pd(
-                        _mm256_add_pd(
-                            _mm256_div_pd(_mm256_sub_pd(ey, uy), cs2_v),
-                            _mm256_div_pd(_mm256_mul_pd(eu_force, ey), cs4_v),
-                        ),
-                        fy,
-                    );
-                    let tz = _mm256_mul_pd(
-                        _mm256_add_pd(
-                            _mm256_div_pd(_mm256_sub_pd(ez, uz), cs2_v),
-                            _mm256_div_pd(_mm256_mul_pd(eu_force, ez), cs4_v),
-                        ),
-                        fz,
-                    );
-                    let projection = _mm256_add_pd(_mm256_add_pd(_mm256_add_pd(zero, tx), ty), tz);
-                    _mm256_mul_pd(_mm256_mul_pd(coefficient, weight), projection)
+                    let proj = |e, u, f| {
+                        let a = _mm256_div_pd(_mm256_sub_pd(e, u), cs2_v);
+                        let b = _mm256_div_pd(_mm256_mul_pd(eu_f, e), cs4_v);
+                        _mm256_mul_pd(_mm256_add_pd(a, b), f)
+                    };
+                    let (tx, ty, tz) = (proj(ex, ux, fx), proj(ey, uy, fy), proj(ez, uz, fz));
+                    let p = _mm256_add_pd(_mm256_add_pd(_mm256_add_pd(zero, tx), ty), tz);
+                    _mm256_mul_pd(_mm256_mul_pd(coefficient, weight), p)
                 };
                 let relaxed = _mm256_div_pd(_mm256_sub_pd(equilibrium, population), tau_v);
                 let value = _mm256_add_pd(_mm256_add_pd(population, relaxed), forcing);
