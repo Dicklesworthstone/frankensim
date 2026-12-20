@@ -4517,7 +4517,7 @@ impl LivePiano {
     pub fn stations() -> usize { SHAPE_STATIONS }
 
     /// Flat snapshot for drawing. Layout (f32):
-    /// `[n_keys, stations, board_modes, sustain, ledger x10, counters x4,`
+    /// `[n_keys, stations, board_modes, sustain, ledger x10, counters x4, coupling_j,`
     /// ` board coordinates (bare, m sqrt(kg)) x board_modes,`
     /// ` per key: midi, held, damped, hammer_y_m, hammer_force_n, relative_energy_j,`
     /// `          partials, strings, bridge_m, y(x_j) x stations ]`.
