@@ -205,8 +205,21 @@ function lessonCues(notes, take) {
   const tick = data.rate / 60, ms = data.rate / 1000;
   const cues = {};
   take.cues = cues;
-  let onset, release, vents;
-  return (at, mask, tongue) => {
+  const turn = note(3, 36, 76), strokes = [], key = 1 << 15;
+  let onset, release, vents, interrupted = false;
+  return (at, mask, tongue, shaded) => {
+    // Stop halfway through each of the first three fingerings. Only
+    // offer the comparison if just hole 16 opens and closes again.
+    if (turn && at >= turn[0] && at < turn[0] + turn[1] && !interrupted && strokes.length < 4) {
+      interrupted = tongue > 0 || shaded;
+      if (!interrupted && mask !== strokes.at(-1)?.mask) strokes.push({ at, mask });
+      if (strokes.length === 4) {
+        const [a, b, c] = strokes;
+        const settled = strokes.slice(1).every((x, i) => x.at - strokes[i].at >= 6 * tick);
+        if (settled && !(a.mask & key) && (a.mask ^ b.mask) === key && a.mask === c.mask)
+          cues.trill = [a, b, c].map((x, i) => Math.round((x.at + strokes[i + 1].at) / (2 * tick)) * tick);
+      }
+    }
     const open = mask & 6; // Bits 1 and 2 are holes 2 and 3.
     if (tongue > 0) onset ??= at;
     else if (onset !== undefined) {
@@ -248,7 +261,7 @@ function player(dir, take, seconds) {
     const row = line.split(" ").map(Number);
     assert(row.length === 6 || row.length === 8);
     assert(row[0] > 0 && (row.length === 6 || (row[6] >= 0 && row[6] < 23)));
-    cue?.(frames, row[1], row[4]);
+    cue?.(frames, row[1], row[4], row.length === 8);
     frames += row[0];
     // Encode an absent shaded hole as zero. The solver numbers from zero.
     if (row.length === 8) row[6]++;

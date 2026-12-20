@@ -1,4 +1,6 @@
 import "./oboe.css";
+// @ts-expect-error Shared post-solve autocorrelation in the Partita packer.
+import { frequency } from "../tools/oboe-pitch.mjs";
 import { createOboeStage } from "./oboeStage";
 import { createScore } from "./oboeScore";
 import { tipStudy } from "./oboeTip";
@@ -26,7 +28,7 @@ type Note = [number, number, number, number, number, boolean];
 type Take = {
   gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][];
   tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][]; substitutions?: [number, number][];
-  cues?: { ventBefore?: number; sharpTouch?: number; windReturn?: number };
+  cues?: { ventBefore?: number; sharpTouch?: number; windReturn?: number; trill?: number[] };
 };
 type Index = {
   rate: number;
@@ -181,6 +183,8 @@ let notes = schedules[gas]!;
 const ventSteps = el("ventSteps");
 const ventButtons = buttons("vent-frame");
 let ventFrames: number[] = [];
+const trillSteps = el("trillSteps"), trillButtons = buttons("trill-step");
+const trillFrames = takes[5]?.cues?.trill ?? [];
 const barSchedules = schedules.map((notes) => notes
   .filter((n, i) => !i || n[3] !== notes[i - 1]![3] || n[4] !== notes[i - 1]![4])
   .map((n, i, starts) => {
@@ -571,7 +575,7 @@ function summarize() {
 // on every animation frame.
 const ink = document.createElement("canvas");
 let inkKey = "", inkLabel = "", inkStart = 0, inkEnd = 0;
-function timeline(t: number) {
+function timeline(t: number, micLabel: string) {
   const { ctx: c, w, h } = drawing(roll);
   const span = closeUp ? Math.min(seconds, w < 490 ? 4 : 8) : seconds;
   if (!dragging) {
@@ -629,6 +633,9 @@ function timeline(t: number) {
     buttons("dance").forEach((btn, i) => pressed(btn, i === d));
     if (bar.selectedIndex !== current) bar.selectedIndex = current;
     el("context").textContent = b.name + (Number(speed.value) === 1 ? "" : " · speed lowers pitch");
+    // The score ink and flags stay fixed through an ornament. The
+    // pitch at the microphone can change many times within that note.
+    if (label !== "Rest") label += " · Mic " + micLabel;
     score.draw(t);
   }
   c.fillStyle = "#ffcf8e";
@@ -673,10 +680,7 @@ function timeline(t: number) {
         c.fillStyle = "#ef8574";
         c.fillRect(x(frame / rate), h - 3, 2, 3);
       }
-      if (active) {
-        const hz = take().pitches[room]![i];
-        name = pitchName(pitch) + " · Mic " + (hz ? Math.round(hz) + " Hz" : "—");
-      }
+      if (active) name = pitchName(pitch);
     }
     for (const [, f] of dances) {
       c.fillStyle = "#678184";
@@ -786,6 +790,20 @@ function comparisonAt(t: number, row: Float32Array) {
   el("cutFoot").textContent = "20 ms from "+(Math.floor(4*t)/4+.1).toFixed(3)+
     " s · centre gap, same scale · mean jet · "+(room===4 ? "left " : "")+"mic RMS"+wall;
 }
+// Use the continuous 20 ms intervals in Tone, including the final
+// second of a short page. The aperture microscope only samples four
+// such windows per second and can miss a whole turn.
+let pitchPage: Float32Array | undefined, pitchBin = -1, pitchLabel = "—";
+function micPitch(page: Float32Array, bin: number) {
+  if (page !== pitchPage || bin !== pitchBin) {
+    const start = Math.floor(bin / 50) * stride + (bin % 50) * 960;
+    const hz = frequency(page.subarray(start, start + 960), { liveMic: true });
+    pitchLabel = hz ? Math.round(hz) + " Hz" : "—";
+    pitchPage = page;
+    pitchBin = bin;
+  }
+  return pitchLabel;
+}
 function paint() {
   const time = Math.min(now(), seconds - 1 / rate);
   if (!display || pageAt(time) !== onPage) return;
@@ -797,16 +815,23 @@ function paint() {
   const { p } = frame,
     t = second + frame.time;
   cursorTime = inspecting ? t : time;
-  const atVent = !running() && !inspecting && view === "octave" && pin === 1 && !study && gas === 5
-    ? ventFrames.indexOf(Math.round(cursorTime * rate)) : -1;
-  if (atVent >= 0 || !ventSteps.hidden) {
+  const tone = bench.toneAt(display, cursorTime - onPage * step);
+  const pitch = study ? "" : micPitch(display, tone.cursor);
+  const stopped = !running() && !inspecting && !study && gas === 5;
+  const sample = Math.round(cursorTime * rate);
+  const atVent = stopped && view === "octave" && pin === 1 ? ventFrames.indexOf(sample) : -1;
+  const atTrill = stopped && view === "keys" && pin === 15 ? trillFrames.indexOf(sample) : -1;
+  if (atVent >= 0 || atTrill >= 0 || !ventSteps.hidden || !trillSteps.hidden) {
     ventSteps.hidden = atVent < 0;
-    el("viewHint").hidden = atVent >= 0;
+    trillSteps.hidden = atTrill < 0;
+    el("viewHint").hidden = atVent >= 0 || atTrill >= 0;
+    trillButtons.forEach((button, i) => pressed(button, i === atTrill));
+    if (atTrill >= 0) el("trillPitch").textContent = (frame.stereo ? "Left " : "Mic ") + pitch;
     ventButtons.forEach((button, i) => pressed(button, i === atVent));
     if (atVent >= 0) {
       // On a phone the Tone chart is below the score. Show the same
       // measured interval beside the keys, even with the stage expanded.
-      const { pressure, cursor } = bench.toneAt(display, cursorTime - onPage * step);
+      const { pressure, cursor } = tone;
       el("ventLevel").textContent = (frame.stereo ? "Left " : "Mic ") + pressure[cursor]!.toFixed(2) + " mPa";
     }
   }
@@ -848,7 +873,7 @@ function paint() {
     scrub.value = String(slowFrame);
     el("elapsed").textContent = (slowFrame / 12).toFixed(3) + " / 20 ms";
   }
-  timeline(cursorTime);
+  timeline(cursorTime, pitch);
 }
 function loop() {
   if (playing) {
@@ -937,7 +962,8 @@ function playPassage(at: number, camera: string, scopeName: string, player = gas
       } else {
         target.focus({ preventScroll: true });
         // On short displays, include the lower traces or the key label.
-        const detail = camera === "player" ? target : ventSteps.hidden ? el("keystrip") : ventSteps;
+        const detail = camera === "player" ? target :
+          !ventSteps.hidden ? ventSteps : !trillSteps.hidden ? trillSteps : el("keystrip");
         detail.scrollIntoView({ block: "nearest" });
       }
     };
@@ -1006,6 +1032,19 @@ function init() {
             el("answerSharp").onclick = listen(sarabande[0]!);
             el("sharpTouch").onclick = freezePlayer(sharpTouch);
             el("sharpGuide").hidden = false;
+          }
+          if (trillFrames.length === 3) {
+            const lead = schedules[5]!.find(n => n[4] === 3 && n[3] === 36)!;
+            const focusTrill = (frame: number, run: boolean) => () => {
+              comparing = false;
+              playPassage(frame / rate, "keys", "tone", 5, run, 15);
+            };
+            el("hearTrill").onclick = focusTrill(lead[0], true);
+            el("followTrill").onclick = focusTrill(trillFrames[0]!, false);
+            trillButtons.forEach((button, i) => {
+              button.onclick = () => void start(trillFrames[i]! / rate, false);
+            });
+            el("trillGuide").hidden = false;
           }
           el("phrasing").hidden = false;
           el("cadence").onclick = listen(notes.find((n) => n[4] === 1 && n[3] === 20)!);

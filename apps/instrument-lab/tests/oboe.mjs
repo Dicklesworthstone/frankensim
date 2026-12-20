@@ -15,6 +15,16 @@ const audioWidth = 6 * 48000,
 assert.equal(index.format, 2);
 assert.equal(index.notes.length, 2109);
 assert.equal(index.studies.length, 2);
+// G1. At the small-club seat the first E of the turn can be about
+// 14 dB below its octave. A lone upper tone must still read as high.
+for (const level of [0, 0.18]) {
+  const wave = Float32Array.from({ length: 960 }, (_, i) => {
+    const phase = 2 * Math.PI * 659 * i / 48000;
+    return level * Math.sin(phase) + Math.sin(2 * phase);
+  });
+  const hz = frequency(wave, { liveMic: true });
+  assert(hz && Math.abs(hz - (level ? 659 : 1318)) < 3, "Mic octave choice at " + hz);
+}
 let swap = false;
 const server = http.createServer((req, res) => {
   const pathname = new URL(req.url, "http://localhost").pathname;
@@ -664,6 +674,15 @@ try {
           const response = 10 * Math.log10(power60(9, 90) / power60(1, 90));
           assert(swell > 5 && swell < 15, "First E growth was " + swell + " dB");
           assert(response < -3 && response > -10, "Opening A response was " + response + " dB");
+          // G3. A late first E can pass the swell check. Listen 40–100 ms
+          // into E, then compare the third harmonic of the slurred A to
+          // its fundamental over 40–160 ms, before the quieter answer.
+          assert(power60(0, 40) > power60(0, 280) / 16, "First E barely speaks after tongue release");
+          const firstA = windowAt(1, 40, 5760);
+          const third = power(2540, 2740, firstA) / power(820, 940, firstA);
+          assert(third < 0.04, "First high A has a strong third harmonic, power ratio " + third);
+          console.log("PASS opening E swell and first A third harmonic in dB",
+            [swell, 10 * Math.log10(third)].map(x => x.toFixed(1)));
           // G3. The A–E returns could go quiet for 50 ms even when
           // both rising fourths passed. Check continuity and make sure
           // it's the new E sounding, not the old A ringing over it.
@@ -705,6 +724,24 @@ try {
             const hz = frequency(roll.subarray((ms - 50) * 48, ms * 48));
             assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 60,
               "Sarabande trill at +" + ms + " ms sounded at " + hz + " Hz");
+          }
+          // G3. The staff has a single E at each turn. Check the actual
+          // order down to the short strokes, including the F-led turn.
+          for (const [bar, ordinal, starts] of [
+            [6, 2, [80, 255, 380, 475, 555, 615, 675, 738, 910]],
+            [15, 6, [85, 245, 335, 405, 462, 515, 580, 695]],
+            [36, 2, [105, 310, 460, 575, 670, 760, 840, 910, 1050]],
+          ]) {
+            const i = writtenIndex(3, bar, ordinal);
+            assert.equal(trial.notes[i][2], 76);
+            const sound = windowAt(i, 0, trial.notes[i][1], false);
+            const pair = bar === 15 ? [698, 659] : [659, 698];
+            for (const [j, ms] of starts.entries()) {
+              const hz = frequency(sound.subarray(ms * 48, (ms + 35) * 48));
+              const expected = pair[j % 2];
+              assert(hz && Math.abs(1200 * Math.log2(hz / expected)) < 35,
+                "Sarabande " + bar + " at +" + ms + " ms sounded at " + hz + " Hz");
+            }
           }
           const release = power60(sharp + 1, 20) / power60(sharp, 180);
           assert(release > 0.01 && release < 0.4, "Sarabande A release power ratio " + release);
@@ -1096,6 +1133,7 @@ try {
             await page.waitForFunction(t => document.querySelector("#stamp").textContent === t + " s", time);
             await page.waitForSelector('#oboe[data-ready="octave"]');
             assert.equal(await vent.nth(i).getAttribute("aria-pressed"), "true");
+            assert.equal(await page.isVisible("#viewHint"), false);
             assert.equal(await page.textContent("#portLabel"), "Hole 2 · " + (i ? 0 : 100) + "% lift");
             assert.equal(await page.textContent("#score .written"), "A6");
             assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
@@ -1123,12 +1161,33 @@ try {
           await page.waitForFunction(() => document.querySelector("#stamp").textContent === "2.11000 s");
           assert.equal(await page.textContent("#portLabel"), "Hole 3 · 0% lift");
           console.log("PASS high A vent, microphone in mPa RMS", levels);
+          await page.click("#followTrill");
+          await page.waitForSelector('#oboe[data-ready="keys"]');
+          const pitches = [];
+          for (const [i, lift] of [0, 100, 0].entries()) {
+            const stop = page.locator("#trillSteps button").nth(i);
+            if (i) await stop.click();
+            await page.waitForFunction(i =>
+              document.querySelectorAll("#trillSteps button")[i].getAttribute("aria-pressed") === "true", i);
+            assert.equal(await page.textContent("#score .written"), "E5");
+            assert.equal(await page.textContent("#portLabel"), "Hole 16 · " + lift + "% lift");
+            assert.equal(await page.isVisible("#viewHint"), false);
+            const label = await page.textContent("#trillPitch");
+            assert.equal(await page.textContent("#note"), "E5 · " + label);
+            const hz = Number(label.split(" ")[1]);
+            assert(Math.abs(hz - (lift ? 698 : 659)) < 12, label);
+            pitches.push(hz);
+            await snap("trill-" + i);
+          }
+          console.log("PASS one written E, hole 16 closed, open and closed again in Hz", pitches);
           for (const [id, name, lift] of [["upperSharp", "G♯5", 100], ["lowerSharp", "G♯4", 0]]) {
             await page.click("#" + id);
             await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="octave"]');
             await page.waitForFunction(name => document.querySelector("#score .written").textContent === name, name);
             assert.equal(await page.textContent("#portLabel"), "Hole 3 · " + lift + "% lift");
             assert.equal(await page.isVisible("#ventSteps"), false);
+            assert.equal(await page.isVisible("#trillSteps"), false);
+            assert.equal(await page.isVisible("#viewHint"), true);
             assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
             assert((await page.textContent("#note")).startsWith(name + " · Mic "));
             await snap(id);

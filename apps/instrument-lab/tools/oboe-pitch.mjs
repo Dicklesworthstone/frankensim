@@ -1,6 +1,7 @@
 // Post-solve display only. No expected pitch enters the lag search.
-// A 48 kHz window is centred three fifths of the way through each attack.
-export function frequency(samples){
+// All inputs are 48 kHz. Score flags use the original longer windows
+// centred three fifths of the way through each written note.
+export function frequency(samples, { liveMic = false } = {}){
   const n=samples.length;
   let mean=0;
   for(let i=0;i<n;i++)mean+=samples[i];
@@ -34,7 +35,25 @@ export function frequency(samples){
   for(let i=25;i+1<r.length;i++)if(r[i]>r[i-1] && r[i]>=r[i+1])peaks.push(i);
   const best=Math.max(...peaks.map(i=>r[i]));
   if(best<.35*r[0])return null;
-  const i=peaks.find(i=>r[i]>.86*best);
+  let i=peaks.find(i=>r[i]>.86*best);
+  if(liveMic && r[i]<best && best>.86*r[0]){
+    // The room can suppress the fundamental. Prefer a stronger full
+    // period to its half only with independent evidence for that tone.
+    // Integrate over whole cycles to reject the octave. A longer lag
+    // alone also fits echoes and can halve the pitch of a clean note.
+    const full=peaks.find(lag=>r[lag]===best);
+    if(Math.abs(full-2*i)<=1){
+      const count=n-n%full;
+      let re=0,im=0;
+      for(let k=0;k<count;k++){
+        const angle=2*Math.PI*k/full;
+        re+=signal[k]*Math.cos(angle);
+        im+=signal[k]*Math.sin(angle);
+      }
+      // Require at least 1% of the window energy at the lower frequency.
+      if(2*(re*re+im*im)>=.01*count*r[0])i=full;
+    }
+  }
   const lag=i+.5*(r[i-1]-r[i+1])/(r[i-1]-2*r[i]+r[i+1]);
   return Math.round(480000/lag)/10;
 }

@@ -389,7 +389,9 @@ DWELL = {
         (28, 4): (58, 0), (28, 5): (80, 0), (28, 6): (72, 60),
         (29, 1): (72, 0),
         (31, 1): (118, 54), (34, 1): (186, 0), (34, 3): (334, 171),
-        (36, 2): (140, 0), (40, 1): (196, 58),
+        # Resolve the turn a little earlier on its return. Leave a
+        # full beat to sing the D without moving the next downbeat.
+        (36, 1): (118, 0), (36, 2): (119, 0), (40, 1): (196, 58),
         (42, 1): (186, 48), (45, 9): (80, 0),
     },
     4: {
@@ -413,11 +415,11 @@ FIGURES = {
     (1, 20, 6): (79, (26, 9, 10, 9, 9, 23)),
     (2, 4, 1): (81, (25, 16, 12, 9, 11, 10, 9, 10, 9, 26)),
     (2, 10, 1): (72, (26, 10, 12, 9, 10, 36)),
-    (3, 6, 2): (77, (22, 16, 11, 10, 9, 10, 30)),
+    (3, 6, 2): (77, (23, 16, 11, 10, 8, 5, 8, 6, 33)),
     (3, 8, 2): (76, (28, 11, 10, 9, 10, 9, 26)),
-    (3, 15, 6): (77, (21, 12, 10, 10, 11, 16)),
+    (3, 15, 6): (77, (22, 12, 7, 7, 5, 6, 8, 16)),
     (3, 34, 1): (69, (34, 20, 18, 10, 13, 9, 11, 9, 10, 52)),
-    (3, 36, 2): (77, (23, 17, 14, 11, 13, 10, 11, 41)),
+    (3, 36, 2): (77, (25, 16, 14, 9, 10, 8, 8, 6, 22)),
     (3, 37, 4): (76, (16, 16)),
     (4, 36, 3): (76, (19, 10, 10)),
     (4, 54, 1): (69, (9, 8, 9, 14)),
@@ -711,7 +713,7 @@ def soaked_stiffness_ratio():
 # opening. Leave room to swell *after* releasing the tongue. The low As have
 # their own change of register and don't follow this upper line.
 OPENING = (
-    (0.05, 0.60), (0.17, 0.61), (0.32, 1.03), (0.62, 0.97),
+    (0.14, 0.72), (0.275, 1.03), (0.62, 0.97),
     (0.81, 0.86), (0.97, 1.00), (1.17, 0.92), (1.37, 0.95),
     (1.57, 1.07), (2.04, 1.09), (2.13, 1.06), (2.30, 0.68),
     (2.52, 0.80), (2.72, 0.73), (2.92, 0.82), (3.13, 0.79), (3.33, 0.85),
@@ -721,6 +723,61 @@ OPENING = (
 def ease(u):
     u = min(1, max(0, u))
     return u * u * (3 - 2 * u)
+
+
+def sarabande_turn(bar, pitch, clock, attack, end, bounds, pads, wind, gap, support):
+    """Play the E–F turns with a single finger, through the release to D."""
+    start, down = bounds
+    if attack < start and pitch not in (77, 79, 81):
+        return pads, wind, gap, support
+    if pitch in (79, 81):
+        # Give the G and A before the shorter turn distinct releases
+        # without tonguing either change.
+        if pitch == 79:
+            v = ease(1 + (clock - end) / (0.30 * RATE))
+            wind *= 1 - 0.29 * v
+            gap *= 1 - 0.21 * v
+        else:
+            v = ease(((clock - end) / RATE + 0.19) / 0.15)
+            wind *= 1 - 0.18 * v
+            gap *= 1 - 0.12 * v
+    elif pitch in (76, 77):
+        # Hold the E fingering. Vent its fork through hole 16 on F.
+        # A new lip position for every upper note can choke the reed.
+        pads = FINGER[76][0] | (1 << 19)
+        if pitch == 77:
+            pads |= 1 << 15
+        sec = clock / RATE
+        phase = math.tau * (5.1 * sec + 0.22 * math.sin(3 * sec))
+        progress = max(0, (clock - start) / (down - start))
+        short = bar == 15
+        level = 1 - (0.04 if short else 0.06) * progress + 0.024 * math.sin(phase)
+        mix = ease(((down - clock) / RATE - 0.005) / 0.125)
+        wind += mix * ((6660 if short else 6510) * level - wind)
+        gap += mix * ((396 if short else 383) * level - gap)
+        support += mix * ((0.065 if short else 0.08) - support)
+        if attack < start:
+            # On the long F, swell early and let the jaw follow the air.
+            v = max(0, (clock - attack) / (start - attack))
+            arch = ease(v / 0.32) * (1 - ease((v - 0.43) / 0.47)) - 0.55 * (1 - ease(v / 0.26))
+            # The second statement has a broader arch and less ripple.
+            roll = 0.5 if bar == 6 else 0.33
+            roll *= ease((v - 0.15) / 0.26) * (1 - ease((v - 0.72) / 0.28))
+            jaw = roll * math.sin(phase - 1.1)
+            swell = 1 if bar == 6 else 1 + 0.13 * arch
+            wind *= swell * (1 + 0.18 * arch) * (1 + 0.075 * roll * math.sin(phase))
+            gap *= swell * (1 + 0.12 * arch) * (1 + 0.04 * jaw)
+            support += 0.12 * arch + 0.03 * jaw
+        elif short:
+            wind *= 1 - 0.05 * (1 - ease((clock - start) / (0.125 * RATE)))
+
+    # The D fingering starts 5 ms before the beat. Let the lower keys
+    # settle for 20 ms before uncovering the half-hole with the left index.
+    since = (clock - (down - RATE // 200)) / RATE
+    if pitch == 74 and attack == down and since < 0.020:
+        pads &= ~(1 << 5)
+    lean = ease(1 + since / 0.04) * (1 - ease((since - 0.03) / 0.10))
+    return pads, wind * (1 + 0.06 * lean), gap * (1 + 0.045 * lean), support
 
 
 def high_a_breath(elapsed, span):
@@ -763,6 +820,13 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         # E, ornamented D, C. Keep the gesture tied to written score
         # boundaries even though D expands into several finger changes.
         lead_in, trill, resolution = [n[0] for n in notes if n[4] == 3 and n[3] == 8][:3]
+        turns = {}
+        for (movement, bar, index), (upper, _) in FIGURES.items():
+            if movement == 3 and upper == 77:
+                written = [n for n in notes if n[4] == movement and n[3] == bar]
+                turn, down = written[index - 1:index + 1]
+                assert turn[2] == 76 and down[2] == 74 and down[5]
+                turns[bar] = turn[0], down[0]
     cantabile = cantabile or soaked
     stiffness = soaked_stiffness_ratio() if soaked else 1
     compliance = unloaded_compliance() / stiffness if soaked else 0
@@ -1214,6 +1278,20 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 level = 1
                 if j == 1 and b == 1 and m > 69:
                     level = opening_breath((clock - track[0][0]) / RATE)
+                    # A firmer lip lets the first A bloom without the
+                    # high buzzing edge. Keep the reply light. Ease the
+                    # lip back on the last A before the descent below.
+                    if ordinal == 2:
+                        level *= 0.95 + 0.23 * ease(progress / 0.78)
+                        support += 0.19
+                    elif ordinal == 3:
+                        pressure *= 1.06
+                        support += 0.06
+                    elif ordinal in (4, 6):
+                        level *= 1 + 0.12 * math.sin(math.pi * progress)
+                        height *= 1.01
+                        release = ease((progress - 0.54) / 0.41) if ordinal == 6 else 0
+                        support += 0.18 * (1 - release)
                     # Carry the air across each descending A–E fourth.
                     # Ease the lip before the fingers move, then let the
                     # wind settle once the new fingering is in place.
@@ -1304,6 +1382,10 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 pressure += blend * (7000 * breath - pressure)
                 height += blend * (378 * breath - height)
                 support += blend * (0.03 - support)
+            if phrased and j == 3 and b in turns:
+                pads, pressure, height, support = sarabande_turn(
+                    b, m, clock, t, end, turns[b], pads, pressure, height, support,
+                )
             if phrased and (j, b) == (1, 47) and ordinal in (7, 8):
                 # Broaden the second C. Release some wind as the lips
                 # prepare the narrower opening for the held E.
