@@ -654,15 +654,14 @@ def player(notes, *, positions_only=False):
         # the slower finger attacks relative to that final tongue clock.
         for i in range(1,len(notes)):
             a, key, old = start[i], pitches[i], pitches[i-1]
-            if a>stop[i-1]:
-                # Set the new keys during the intake.
+            if a>stop[i-1] and key<=65:
+                # Seat the long column in advance during the intake.
                 controls[max(stop[i-1],a-60):a,5:] = target[i,5:]
-            elif key==64 and old-key>=9:
-                # On the wide descent the left ring is last to land.
-                controls[a-86:a,5:] = controls[a-79:a+7,5:]
-            elif key in (76,79) and old<74:
-                # Start closing before the jet crosses the break.
-                controls[a-66:a,5:] = controls[a-61:a+5,5:]
+            elif key==64 and old-key>=9 and i+1<len(notes) and pitches[i+1]==74:
+                # Prepare the short E before the vented D. Give the
+                # slower left ring time to land through the exchange.
+                first = max(start[i-1],a-86)
+                controls[first:a,5:] = controls[first+7:a+7,5:]
     return controls.astype("<f4") if positions_only else perform(controls, score_timing=True)
 
 

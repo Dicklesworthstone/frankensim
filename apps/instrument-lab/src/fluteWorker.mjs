@@ -1,10 +1,10 @@
-import { LiveVoice } from './flutePlayer.mjs';
+import { LiveVoice, packetSize } from './flutePlayer.mjs';
 
 // Time a disposable voice, including probe and room sends. Require
 // substantial headroom inside 128 / 48000 s for mixing and scheduling.
 // Batch four calls so reduced timer precision cannot admit a slow CPU.
 function fits(module,card){
-  const voice=new LiveVoice(module,card),packet=new Float32Array(951);
+  const voice=new LiveVoice(module,card),packet=new Float32Array(packetSize);
   let total=0;
   for(let i=0;i<16;i++){
     if(i===0||i===8)voice.play({key:i?76:69,breath:1,vibrato:.5});
@@ -52,9 +52,9 @@ self.onmessage=({data})=>{
     port=data.port;
     if(data.ring){
       count=new Int32Array(data.ring,0,2);
-      for(let i=0;i<data.blocks;i++)pool.push(new Float32Array(data.ring,8+i*3804,951));
+      for(let i=0;i<data.blocks;i++)pool.push(new Float32Array(data.ring,8+i*4*packetSize,packetSize));
     }else{
-      for(let i=0;i<data.blocks;i++)pool.push(new Float32Array(951));
+      for(let i=0;i<data.blocks;i++)pool.push(new Float32Array(packetSize));
       port.onmessage=({data})=>{pool.push(data);pump();};
     }
     self.postMessage('ready');

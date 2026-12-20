@@ -157,6 +157,15 @@ pub fn commands(u: &[f64;21]) -> [bool;10] {
 }
 
 impl Player {
+    // Forces at the finger pads in newtons, in playing order. Both
+    // axes of the left thumb act through the same pad.
+    pub fn loads(&self) -> [f32;9] {
+        let order = [1,0,2,3,4,5,6,7,8];
+        let mut loads = order.map(|i| self.digits[i].contact as f32);
+        loads[0]+=self.digits[9].contact as f32;
+        loads
+    }
+
     pub fn new(u: &[f64;21]) -> Self {
         // Prepare the initial pose before the clock starts.
         let down=commands(u);

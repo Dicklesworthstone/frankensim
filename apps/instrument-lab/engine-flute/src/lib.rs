@@ -180,6 +180,7 @@ const PROBES: usize = 129 + 13 + N;
 struct Buffers {
     config: [f64; DEVICE + 5],
     pose: Drive,
+    loads: [f32; 9],
     control: [Drive; BLOCK],
     audio: [[f32; MIC]; BLOCK],
     probes: [f32; PROBES],
@@ -191,7 +192,7 @@ struct Buffers {
 
 thread_local! {
     static BUFFERS: RefCell<Buffers> = const { RefCell::new(Buffers {
-        config: [0.; DEVICE + 5], pose: [0.; 21], control: [[0.; 21]; BLOCK],
+        config: [0.; DEVICE + 5], pose: [0.; 21], loads: [0.;9], control: [[0.; 21]; BLOCK],
         audio: [[0.; MIC]; BLOCK], probes: [0.; PROBES], inlet: [0.; BLOCK],
         reflected_sources: [[0.; BLOCK]; 4], previous: [0.; 4],
     }) };
@@ -217,6 +218,7 @@ pub extern "C" fn buffer(which: u32) -> usize {
         4 => b.inlet.as_ptr() as usize,
         5 => b.reflected_sources.as_ptr() as usize,
         6 => b.pose.as_mut_ptr() as usize,
+        7 => b.loads.as_ptr() as usize,
         _ => 0,
     })
 }
@@ -237,7 +239,10 @@ pub extern "C" fn touch() -> bool {
     PLAYER.with_borrow_mut(|state| {
         BUFFERS.with_borrow_mut(|b| {
             let commands = touch::commands(&b.pose);
-            state.get_or_insert_with(|| touch::Player::new(&b.pose)).step(&mut b.pose, commands)
+            let player=state.get_or_insert_with(|| touch::Player::new(&b.pose));
+            let moving=player.step(&mut b.pose, commands);
+            b.loads=player.loads();
+            moving
         })
     })
 }

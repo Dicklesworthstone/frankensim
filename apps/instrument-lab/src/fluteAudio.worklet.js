@@ -1,4 +1,4 @@
-import { LiveVoice } from './flutePlayer.mjs';
+import { LiveVoice, packetSize } from './flutePlayer.mjs';
 
 // On capable devices render only when the audio graph asks. Otherwise
 // consume the identical packets from a worker with a short prefill.
@@ -14,7 +14,7 @@ class FluteOutput extends AudioWorkletProcessor {
     this.missed=0;
     if(module){
       this.voice=new LiveVoice(module,card);
-      this.queue[0]=new Float32Array(951);
+      this.queue[0]=new Float32Array(packetSize);
       this.snapshot=this.queue[0].subarray(768);
       this.port.onmessage=({data})=>{
         this.voice.play(data);
@@ -24,7 +24,7 @@ class FluteOutput extends AudioWorkletProcessor {
     }
     if(ring){
       this.shared=new Int32Array(ring,0,2);
-      for(let i=0;i<blocks;i++)this.queue[i]=new Float32Array(ring,8+i*3804,951);
+      for(let i=0;i<blocks;i++)this.queue[i]=new Float32Array(ring,8+i*4*packetSize,packetSize);
       return;
     }
     this.port.onmessage=event=>{
