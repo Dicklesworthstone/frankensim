@@ -8,7 +8,10 @@ class ViolinProcessor extends AudioWorkletProcessor {
     new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(card)
     v.init()
     this.output=new Float32Array(v.memory.buffer,v.buffer(),1080)
-    this.packet=new Float32Array(28)
+    this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
+    this.packet=new Float32Array(76)
+    this.human=false
+    this.waiting=0
     this.countdown=0
     this.running=0
     this.clock=0
@@ -17,6 +20,10 @@ class ViolinProcessor extends AudioWorkletProcessor {
     this.returnTo=[null,null,null,null]
     this.port.onmessage=({data:m})=>{
       if(m instanceof Float32Array){this.packet=m;return}
+      if(m.type==='player'){
+        this.human=m.firmness>0
+        v.musician(m.firmness)
+      }
       if(m.type==='controls')v.controls(m.level,m.vibrato,m.pressure)
       if(m.type==='stop'){
         for(let i=0;i<4;i++)if(this.running&(1<<i))this.lift(i)
@@ -40,7 +47,12 @@ class ViolinProcessor extends AudioWorkletProcessor {
     const i=m.string,bit=1<<i
     this.v.note(i,m.stop,m.effort,m.slide)
     if(m.interrupted)this.earliest[i]=this.clock
-    else if(!(this.running&bit)||m.attack||(!m.slide&&!m.restore))this.earliest[i]=this.clock+2880
+    else if(!(this.running&bit)||m.attack||(!m.slide&&!m.restore)){
+      // Time a short tap from contact. Bound the wait if an incoming
+      // chord supersedes the note while the hand is still shifting.
+      if(this.human)this.waiting|=bit
+      this.earliest[i]=this.clock+(this.human?19200:2880)
+    }
     this.running|=bit
     this.release&=~bit
     this.returnTo[i]=null
@@ -48,6 +60,7 @@ class ViolinProcessor extends AudioWorkletProcessor {
   lift(i){
     this.v.note(i,0,0,false)
     this.running&=~(1<<i)
+    this.waiting&=~(1<<i)
     this.release&=~(1<<i)
     this.returnTo[i]=null
     this.until=this.clock+96000
@@ -68,6 +81,11 @@ class ViolinProcessor extends AudioWorkletProcessor {
         this.port.postMessage('fault')
         return false
       }
+      if(this.waiting){
+        const landed=this.waiting&this.v.bowed()
+        for(let i=0;i<4;i++)if(landed&(1<<i))this.earliest[i]=this.clock+2880
+        this.waiting&=~landed
+      }
       for(let i=0;i<8;i++){
         const dst=outputs[i][0]
         for(let j=0;j<block;j++)dst[offset+j]=this.output[135*i+j]
@@ -78,6 +96,8 @@ class ViolinProcessor extends AudioWorkletProcessor {
       for(let i=0;i<4;i++){
         for(let j=0;j<7;j++)this.packet[7*i+j]=this.output[i*135+128+j]
       }
+      this.v.pose()
+      this.packet.set(this.pose,28)
       this.port.postMessage(this.packet,[this.packet.buffer])
       this.packet=null
       this.countdown=1600

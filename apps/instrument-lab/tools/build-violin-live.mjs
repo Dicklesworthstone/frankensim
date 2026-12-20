@@ -14,7 +14,7 @@ const bytes=fs.readFileSync(wasmPath)
 const mod=new WebAssembly.Module(bytes)
 if(WebAssembly.Module.imports(mod).length)throw Error('Expected a self-contained WASM module')
 const v=new WebAssembly.Instance(mod).exports
-for(const name of ['note','controls','card','buffer','render','init'])if(!v[name])throw Error('Missing '+name)
+for(const name of ['note','controls','card','buffer','render','init','musician','bowed','pose'])if(!v[name])throw Error('Missing '+name)
 const data=fs.readFileSync(dataPath)
 const header=8*(40+178*10)
 const length=(data.length-header)/64
@@ -49,7 +49,11 @@ for(let k=0;k<16;k++){
   kernels.push(Buffer.from(h.buffer,h.byteOffset,keep*4))
 }
 const html=read('violin-live.html')
+// Show the actual rest pose even before the first audio gesture.
+new Uint8Array(v.memory.buffer,v.card(),header).set(data.subarray(0,header))
+v.init()
 const vars={
+  REST:JSON.stringify([...new Float32Array(v.memory.buffer,v.pose(),48)]),
   STYLE:read('src/violinLive.css'), PLAYER:read('src/violinLive.js'),
   WORKLET:read('src/violin.worklet.js'), RIM:'M'+path.join('L')+'Z',HOLES:holes,
   WASM:bytes.toString('base64'), MODEL:Buffer.concat([data.subarray(0,header),...kernels]).toString('base64'),

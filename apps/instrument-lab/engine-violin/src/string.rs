@@ -483,7 +483,7 @@ impl StringState {
     }
 
     // The player controls travel and contact load. Neither is a sound envelope.
-    pub fn hand(&mut self, draw: f64, wrist: &Wrist, pressure: f64, dt: f64, balance: f64) -> f64 {
+    pub fn hand(&mut self, draw: f64, wrist: &Wrist, pressure: f64, dt: f64, balance: f64, player:Option<super::player::Gesture>) -> f64 {
         self.age += dt;
         // The hand eases toward the two ends of the usable hair. A small
         // skew of the stroke also moves the contact point along the string.
@@ -521,9 +521,17 @@ impl StringState {
         let moving = self.active && self.age >= self.transition;
         let wanted = if moving { self.direction * speed } else { 0. };
         let tau = if self.active { 0.007 } else { 0.016 };
-        let change = (wanted - self.speed) * (dt / tau).min(1.);
-        self.speed += change;
-        self.position = (self.position + dt * self.speed).clamp(0.055, 0.595);
+        let change = if let Some(g)=player {
+            let dv=g.speed-self.speed;
+            self.speed=g.speed;
+            self.position=g.position;
+            dv
+        }else{
+            let dv=(wanted - self.speed) * (dt / tau).min(1.);
+            self.speed += dv;
+            self.position = (self.position + dt * self.speed).clamp(0.055, 0.595);
+            dv
+        };
         for hair in &mut self.hair {
             hair.position(self.position, change / dt);
         }
@@ -533,7 +541,7 @@ impl StringState {
             - 0.0015 * ease(age / 0.27);
         let minimum = self.length * (self.offset + 1. / self.twist_period);
         let target = (distance * self.destination.sqrt()).clamp(0.018_f64.max(minimum), 0.042);
-        self.contact += (target - self.contact) * (dt / 0.062);
+        self.contact = player.map_or(self.contact+(target-self.contact)*(dt/0.062),|g| g.station);
         self.beta = self.contact / self.length;
         // Both directions share the bridge delay until the next hand update.
         // The stop still moves every sample, so its taps stay in advance().
@@ -572,12 +580,29 @@ impl StringState {
         };
         let position =
             self.destination + (excursion * wrist.sine + scoop).min(1. - self.destination);
-        let glide = if self.active { self.glide } else { 0.04 };
+        let (position,glide)=if let Some(g)=player {
+            let rolling=if g.pad_force>0. { g.seating*excursion*wrist.sine }else{0.};
+            ((1.-g.stop+rolling).min(1.),0.0009)
+        }else{(position,if self.active { self.glide } else { 0.04 })};
         self.sweep = (position - self.ratio) * (dt / glide.max(dt)).min(1.) / 8.;
         self.torsion_loss = (-self.twist_loss * (self.ratio - self.beta - self.offset)).exp();
         // Loss when a new stop seats, retained while its position is changing.
         self.shift = (self.shift - dt).max(0.);
         self.damping = (self.shift * 220.).min(0.85);
+        if let Some(g)=player {
+            // A soft stop absorbs the incoming wave while the finger
+            // is coming down. At the board the pad presents its loaded
+            // tangent stiffness times a relaxation time as an impedance.
+            let p=g.pad_force;
+            if p>0. {
+                let impedance=super::player::pad_impedance(p);
+                self.damping=self.damping.max((1.-g.seating)*0.8+g.seating*2.*self.z/(self.z+impedance));
+            }
+            if !self.active || g.load==0. {return 0.;}
+            let drive=self.z*self.ratio/self.beta;
+            let grip=0.17+drive*(0.66*motion(age+0.032)+0.43*self.speed.abs())+0.66*ease(1.-age/0.09);
+            return pressure*grip*ease(age/0.008)*g.load;
+        }
         if moving {
             let drive = self.z * self.ratio / self.beta;
             let pinch = 0.66 * ease(1. - age / 0.09);

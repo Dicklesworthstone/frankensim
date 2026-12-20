@@ -76,17 +76,38 @@
 <section id="play" aria-label="Play notes">
 <div class="row"><h2 id="instrument">Fingerboard</h2>
 <div id="toggle"><button aria-pressed="true" id="showStrings">Strings</button><button aria-pressed="false" id="showKeys">Piano keys</button></div></div>
-<p id="tip">Hold a note, then drag along its string. Touch two strings together to play a pair.</p>
+<p id="tip">Hold a note, then drag along its string. Try two neighboring strings or roll a chord.</p>
 <div id="board" aria-label="Four violin strings"></div>
 <div id="keys" hidden aria-label="Keyboard"></div>
 <div class="hints"><span><kbd>Z</kbd> to <kbd>,</kbd> G3 – G4 &nbsp; <kbd>Q</kbd> to <kbd>I</kbd> G4 – G5</span><span><kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd> <kbd>6</kbd> <kbd>8</kbd> and <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> for sharps</span></div>
 <p id="colour">Try <kbd>B</kbd> for open D, then <kbd>Shift</kbd> + <kbd>B</kbd> for the same pitch on G. On the fingerboard, play D on each of the bottom two rows.</p>
 </section>
+<section id="player" aria-label="Player mechanics">
+<div class="row"><h2>Under the skin</h2>
+<button id="physical" aria-pressed="true" class="switch">One bow</button></div>
+<p id="teach">Hold <kbd>X</kbd> for A on G. Change finger pressure and watch the pad compress. Add <kbd>B</kbd> for open D.</p>
+<div id="anatomy" data-rest='@@REST@@'>
+<div class="study">
+<div class="row"><small>Stopping hand</small><output id="digits"></output></div>
+<canvas id="fingerStudy" width="1080" height="448" aria-label="Selected finger, side view with skin, cushion, bones, tendon and joint ligaments"></canvas>
+<div class="row readings"><span>Pad <output id="pad"></output></span><span>Tendon <output id="tension"></output></span><span>Indent <output id="indent"></output></span></div>
+<label for="firm">Finger pressure <output id="firmValue"></output></label>
+<input id="firm" type="range" min="20" max="180" value="100">
+</div>
+<div class="study">
+<div class="row"><small>Bow arm</small><output id="onHair"></output></div>
+<canvas id="armStudy" width="1080" height="448" aria-label="Arm and bow in the plane of the stroke with a separate view of contact across the strings"></canvas>
+<div class="row readings"><span>Shoulder <output id="shoulder"></output></span><span>Elbow <output id="elbow"></output></span><span>Wrist <output id="wrist"></output></span></div>
+<p>Hold <kbd>Z</kbd> <kbd>B</kbd> <kbd>W</kbd> <kbd>Y</kbd> together. Follow the bow from G across the bridge to the upper pair.</p>
+</div>
+</div>
+</section>
 <details><summary>Inside the live violin</summary>
 <p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A tap gives a short stroke of at least 60 ms.</p>
 <p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
 <p>The plate outline and sound holes come from the Il Cannone scan. Dots mark the stops. The bow and meters follow the most recent string. The drawing is schematic. The trace shows the left microphone.</p>
-<p>Hold a low note and add a higher one. The hand shares up to 2.3 N across the strings and gives the upper voice more bow travel. The draws move independently, so you can play combinations a single ribbon cannot reach.</p>
+<p>In One bow the finger joints bend against passive resistance. The tendon pulls three linked bones. The skin and fatty pad deform in series. The string must reach the fingerboard before the bow can bear down. Increase finger pressure to shorten the attack. The readings show modeled forces and angles. They describe a simplified player, not a particular violinist.</p>
+<p>One bow shares up to 2.3 N between adjacent strings. It rolls wider chords and shifts when a pair exceeds the hand’s reach. The keys show requests. The arm view shows which strings the bow has reached. Switch to Independent for the previous four separate draws. Switching releases the notes.</p>
 <p>Try increasing pressure on a sustained note. The player moves closer to the bridge and lays the hair flatter. Two points across the ribbon can grip or slip separately. Rosin rise shows their average warming weighted by the share of the load. When the string springs away from the hair, the force on it can drop to zero even while the hand is pressing.</p>
 <p>The bow hair stretches under friction. String bending lets shorter waves travel faster. The brass sleeve on G moves with the string behind the bridge. It changes the way the whole bridge responds, even when you play C♯ on A. Its size and position follow the Concert experiment.</p>
 <p>Both the sideways pull and the downward push at each notch drive the same 178 body and air modes. Web Audio carries those eight forces to a stereo pair 1.6 m away, using a second of calculated room response. No recorded notes are used. This model simplifies string losses, hair flexure and the tailpiece. The studio performance also solves bow motion across strings and more detailed wave propagation.</p>
