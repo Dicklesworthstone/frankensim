@@ -239,9 +239,9 @@ pub extern "C" fn touch() -> bool {
     PLAYER.with_borrow_mut(|state| {
         BUFFERS.with_borrow_mut(|b| {
             let commands = touch::commands(&b.pose);
-            let player=state.get_or_insert_with(|| touch::Player::new(&b.pose));
-            let moving=player.step(&mut b.pose, commands);
-            b.loads=player.loads();
+            let player = state.get_or_insert_with(|| touch::Player::new(&b.pose));
+            let moving = player.step(&mut b.pose, commands);
+            b.loads = player.loads();
             moving
         })
     })

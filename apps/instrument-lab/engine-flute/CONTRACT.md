@@ -16,12 +16,23 @@ at low D. On wide leaps outside the prepared bass attacks below,
 the player eases the breath to at most 90% while changing fingering,
 returning to the selected level by 125 ms. A faster tongue release
 supports the upper register on upward crossings.
-The recital and live player share damped finger and spring strokes
-scaled to measured key transit times. A fingering change starts from
-the current openings. A cup already moving to its target keeps its
-drive and progress through a slide or a repeated tongue stroke.
-The linked cups share a drive on the relevant changes.
-The model prescribes travel and assumes an inelastic stop.
+
+The recital and keyboard share `tools/player/touch.rs`. Once a millisecond
+the host writes a requested pose (21 doubles, buffer 6). `touch()` takes
+four 0.25 ms steps for the fingers and keys, limits lip velocity and
+acceleration, and writes the resulting pose back. Buffer 7 holds nine
+estimated contact forces in newtons (float32, left thumb through little
+finger, then right index through little finger) at that knot. The audio
+interpolates between knots, so the most recent forces can lead the
+acoustic probes by up to 1 ms. A silent player can still hold a fingering.
+
+Muscle activation loads opposing elastic tendons. The coupled joint
+angles give each digit one flexion coordinate. Compressed fingertip
+tissue loads a spring-return key with inelastic stops. A slide or a
+reversed gesture retains velocities, activation and tissue deformation.
+The B♭, split E and F♯ linkages combine the resulting strokes. Calibration
+uses key transit times. The anatomy, forces and lip motion limits are
+estimates. See `data/instruments/phrases/flute-allemande.md`.
 
 Low D gets 22 ms of preparation from rest, 40 ms on a drop from B4
 or higher, or 50 ms directly from a sounding D5 or E♭5. The player

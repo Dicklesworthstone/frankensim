@@ -155,18 +155,38 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   In the two cadences the F♯ air setting continues while vents 9 and 12
   open and close six and four times respectively. These are additional
   key movements within a written note. No pad percussion is added.
-- The recital and keyboard use the press and return times in
-  [Almeida et al., Table I](https://newt.phys.unsw.edu.au/jw/reprints/AlmeidaetalJASA09.pdf#page=6).
-  Scale a damped lever's travel so the interval from 30% to 70% of
-  the stroke is 40% of the listed time. A finger approaches at speed,
-  a spring starts from rest and the pad stays at the stop. The damping,
-  preload, 0–3 ms finger offsets and extra 3 ms for returns are estimates.
-  Use the right little finger as a proxy for the left. The B♭, G and
-  F♯ linkages select a driving finger from the change of fingering.
-  The recital starts the gesture 14 ms before the release, 19 ms on
-  quick climbs to E5 from the bass, with further anticipation by phrase.
-  Both metals use the same movements. No finger forces were measured
-  on the reference player.
+- The recital and keyboard share `tools/player/touch.rs`. In the recital
+  `tools/key_touch.rs` runs once on the continuous gesture before the
+  acoustic solve. It starts recruitment 20 ms before the note, 25 ms on
+  quick climbs from the bass to E5, with further anticipation by phrase.
+  Individual press commands lag by 0–4 ms and releases by 4–9 ms. Live
+  input skips this scheduling and runs the same mechanical steps in Wasm.
+- Each finger flexes around a curved resting pose. The three phalanges
+  contribute inertia and leverage about the knuckle and two finger joints.
+  Their angles move in a fixed ratio. The index lengths and flexor and
+  extensor moment arms follow [Pollard & Gilbert, figures 8–9](https://graphics.cs.cmu.edu/nsp/papers/icra02.hands.pdf#page=7).
+  Other sizes, masses, posture and the two-link thumb are approximations.
+  The left thumb also rocks onto the B♭ lever. The right thumb is a fixed
+  support. The model assumes the player can reach the touchpieces.
+- At 4 kHz, `fs-control` muscle activation changes the pull of two elastic
+  tendons against passive ligament torque. Compressed pulp has an elastic
+  and a relaxing component. Skin adds a cubic restoring force. Contact
+  ends when the force would become tensile. [Finger pad compression
+  experiments](https://pmc.ncbi.nlm.nih.gov/articles/PMC5332579/) motivate
+  nonlinear contact. The tissue law, coefficients, 0.3 mm clearance,
+  3 mm stroke, key inertia, damping and inelastic stops are assumptions.
+  The B♭, split E and F♯ linkages combine strokes without reflecting the
+  extra loads back to the digits.
+- Activation time and spring preload are fitted to the press and return
+  times in [Almeida et al., Table I](https://newt.phys.unsw.edu.au/jw/reprints/AlmeidaetalJASA09.pdf#page=6).
+  The effective time is 2.5 times the interval between 30% and 70%
+  travel. The left little finger uses the right as a proxy. These data
+  constrain timing. They do not identify the forces or tissue properties.
+- The lips track jet length, half-height, half-width and centre at 1 kHz.
+  Assumed speed ceilings are 0.32, 0.065, 0.20 and 0.075 m/s respectively.
+  Acceleration limits are 60, 12, 38 and 15 m/s². Each coordinate reserves
+  room to brake before its travel limit. This is a kinematic constraint.
+  We have no measurement of Pahud’s individual finger forces or lip paths.
 - At each caesura the player estimates air spent by integrating the
   Bickley profile. The next intake can carry a deficit. Its suction is a
   chosen gesture with a 19 m/s speed ceiling. A separate 44-cell, 170.72 mm
