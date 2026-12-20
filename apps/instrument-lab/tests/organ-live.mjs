@@ -279,7 +279,10 @@ try{
     await page.keyboard.down(key);
     await page.keyboard.up(key);
     assert.equal(await treble.getAttribute("aria-pressed"),"true");
-    await page.keyboard.press(key);
+    // A new physical press activates the stop exactly once, even if held.
+    await page.keyboard.down(key);
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
     assert.equal(await treble.getAttribute("aria-pressed"),"false");
     await page.keyboard.press(key);
     if(key==="NumpadEnter")await up("sdfgh");
@@ -366,6 +369,20 @@ try{
   assert.ok(coupled[1]>=150 && coupled[1]<155);
   assert.equal(coupled[2],-1,"2′ supply must be isolated");
   assert.ok(coupled[3]>=150 && coupled[3]<155,"4′ flute must draw from the chest");
+  // Landscape phones must fit five accidentals without moving the keys
+  // when the longer shared pressure readout replaces the fixed pressure.
+  const viewport=page.viewportSize();
+  await page.setViewportSize({width:740,height:360});
+  await down("wetyu");
+  assert.ok(await page.locator("#notes").evaluate(e=>e.scrollWidth<=e.clientWidth));
+  const top=async()=>(await page.locator("#board").boundingBox()).y;
+  const before=await top();
+  await page.click("#shared");
+  await page.waitForFunction(()=>document.querySelector("#chest").textContent.startsWith("Min "));
+  assert.equal(await top(),before);
+  await page.click("#shared");
+  await up("wetyu");
+  await page.setViewportSize(viewport);
   if(!url){
     console.log("Testing audio suspension, shutdown and local asset failures");
     // Suspend the real audio clock with a chord sounding. Key releases

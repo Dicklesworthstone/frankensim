@@ -287,12 +287,14 @@ document.addEventListener("visibilitychange",()=>{if(document.hidden)releaseAll(
 // note refused). Keep its repeats out of whichever control takes focus.
 const noteKeys=new Set<string>();
 window.addEventListener("keydown",e=>{
-  const focused=(e.key===" "||e.key==="Enter")&&e.target instanceof HTMLButtonElement
-    ?keys.indexOf(e.target):-1;
+  const button=(e.key===" "||e.key==="Enter")&&e.target instanceof HTMLButtonElement
+    ?e.target:undefined;
   if(e.repeat){
-    if(focused>=0||noteKeys.has(e.code))e.preventDefault();
+    // Native Enter repeats would cycle stops and cameras under a held key.
+    if(button||noteKeys.has(e.code))e.preventDefault();
     return;
   }
+  const focused=button?keys.indexOf(button):-1;
   // A previous key-up may have happened outside the window.
   noteKeys.delete(e.code);
   if(focused<0&&(e.altKey||e.ctrlKey||e.metaKey))return;

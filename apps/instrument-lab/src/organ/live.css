@@ -104,9 +104,14 @@ summary{cursor:pointer}
 @media(max-height:520px) and (orientation:landscape){
   header,.meter p,.meter .eyebrow,.console p{display:none}
   .hall{grid-template-columns:1fr 30%}article{min-height:40svh}
-  .meter{display:block;padding:6px}#notes{margin:0 0 5px;font-size:min(9cqw,18px)}
+  .meter{display:block;padding:6px}#notes{margin:0 0 5px;font-size:min(6.9cqw,18px)}
   svg{max-height:48px}.console{padding:7px}#board{height:26svh}
   #pedals{height:19svh}
   #board button:not(.sharp){flex-direction:row;align-items:end;justify-content:center}
-  .supply{flex-wrap:wrap;margin-top:4px;padding-top:4px;font-size:10px}#sag{height:20px}
+  .supply{margin-top:4px;padding-top:4px;font-size:10px}#sag{height:20px}
+  /* Keep the keys still when “240 Pa” becomes “Min 240.0 Pa”. */
+  @container (max-width:245px){
+    .supply{display:grid;grid-template-columns:1fr 12ch;row-gap:0;text-align:right}
+    #shared{grid-row:span 2;justify-self:start}
+  }
 }
