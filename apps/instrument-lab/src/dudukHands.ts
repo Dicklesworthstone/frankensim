@@ -202,7 +202,49 @@ function webbing(shell:Loft,a:Rig,b:Rig){
   }
 }
 
-function skeleton(x:Loft,r:Rig,scale:number,palm:Point,flex:number,ext:number){
+// Section through the volar pulp. Keep the far half in the dissection so
+// the four exposed bands meet the same cylinder as the uncut surface.
+// The 16 and 12 mm curvature radii and the compliance fractions come from
+// Linkage::rim and pressure(). Lobules and septa are illustrative.
+function pulp(x:Loft,r:Rig,scale:number,radius:number){
+  const tip=r.joints[3]!,axis=new V(r.dx,r.dy,0)
+  function section(u:number,v:number){
+    const p=tip.clone().addScaledVector(axis,u).addScaledVector(r.across,v)
+    const free=tip.z*r.side-7.6+(u*u/32+v*v/24)/scale
+    const contact=Math.sqrt(Math.max(0,radius*radius-p.y*p.y))
+    const depth=Math.max(0,contact-free)
+    const dist=Math.min(1,((u/scale+2)/10)**2+(v/(6.7*scale))**2)
+    const taper=Math.sqrt(1-dist)
+    const under=Math.max(contact,free)
+    const upper=tip.z*r.side-1.13-.32*u+.042*u*u/scale
+    const height=Math.max(.08,upper-under)*taper
+    const skin=Math.min(height*.8,(1.37-depth*.0795)*taper)
+    return (h:number)=>p.clone().setZ(r.side*(under+(h<1?h*skin:skin+(h-1)*(height-skin))))
+  }
+  // Sweep a closed D-shaped section over the half ellipse. Duplicate
+  // vertices at the cut so the internal and external normals stay sharp.
+  for(let i=0;i<=40;i++){
+    const t=-cos(pi*i/40),u=scale*(10*t-2),w=6.7*scale*sin(pi*i/40)
+    const edge=section(u,0)
+    const band=[0,0,.146,.146,.38,.38,1,1,1.3,1.62,2,2]
+    const colours=[0xffdda9,0xffdda9,0xf4be93,0xc35e42,0xb44936,0xfb9869,
+      0xe57f58,0xe2a243,0xffc967,0xf7bd53,0xc77a35,0xc77a35]
+    x.ring(44,i===0,q=>{
+      const k=Math.round(44*q)
+      if(k<12){
+        const septum=k>6&&k<11?.95+.12*cos(1.92*u-.64*k):1
+        x.point(edge(band[k]!),colours[k]!,septum)
+      }else if(k<29)x.point(section(u,-w*sin(pi*(k-12)/32))(2),0xd59747)
+      else x.point(section(u,-w*cos(pi*(k-28)/32))(0),pad,.88+.12*cos(.82*u))
+    })
+  }
+  for(let j=-3;j<3;j++){
+    const u=j*2.65+.3
+    x.cord([section(u-.27,.07)(1),section(u+.38,.07)(1.35),section(u+.72,.07)(2)],.13,0xf9dfaa)
+  }
+}
+
+function skeleton(x:Loft,r:Rig,scale:number,palm:Point,flex:number,ext:number,radius?:number){
   const width=[5.9,5.15,4.4]
   for(let i=0;i<3;i++)x.shaft(r.joints[i]!,r.joints[i+1]!,width[i]!*scale)
   if(r.side===1)x.shaft(palm,r.joints[0]!,6.25*scale)
@@ -217,9 +259,21 @@ function skeleton(x:Loft,r:Rig,scale:number,palm:Point,flex:number,ext:number){
     const k=side*scale
     const path=[palm.clone().add(new V(0,0,r.side*k*6)),r.at(-.12,0,k*6.35),
       r.at(0,0,k*7.1),r.at(.45,0,k*6.3),r.at(.82,0,k*6),r.at(1,0,k*6.65),
-      r.at(1.35,0,k*4.95),r.at(1.75,0,k*4.6),r.at(2,0,k*5.62),r.at(2.34,0,k*4.5),
-      r.at(side===1?2.45:2.79,0,k*2.75)]
+      r.at(1.35,0,k*4.95),r.at(1.75,0,k*4.6),r.at(2,0,k*5.62)]
+    if(radius){
+      path.push(r.at(2.1,0,k*4.1),r.at(side===1?2.19:2.26,0,k*1.5))
+    }else path.push(r.at(2.34,0,k*4.5),r.at(side===1?2.45:2.79,0,k*2.75))
     x.cord(path,side===1?1.16:1.45,side===1?extensor:flexor,.48+.7*edge((side===1?ext:flex)/6))
+  }
+  if(radius){
+    // Superficialis divides around profundus and inserts on the middle
+    // phalanx. The thumb has only flexor pollicis longus at its tip.
+    if(r.side>0)for(const k of [-scale,scale])
+      x.cord([r.at(.14,0,-7.5*scale),r.at(.56,k*2.6,-6.1*scale),
+        r.at(1,k*3.5,-5*scale),r.at(1.29,k*3.45,-3*scale),r.at(1.46,k*1.5,-1.3*scale)],
+        .9,0xf4aa79,.58+.6*edge(flex/6))
+    pulp(x,r,scale,radius)
+    return
   }
   // A section of the distal pulp under the tuft, amber adipose tissue
   // against a thin dermal margin. See the diagram for compressed depths.
@@ -358,7 +412,7 @@ export function hands(grip:number[][],shape:Geometry|undefined,radius=11){
       const plate=long&&i===9?18.35-27*sin(p[85]!):0
       target.copy(r.joints[3]!)
       if(cut){
-        skeleton(bank,r,scale,anchors[i]!,flex,ext);bank.finish()
+        skeleton(bank,r,scale,anchors[i]!,flex,ext,shape?undefined:radius);bank.finish()
       }else{
         contour(cover,r,scale,plate,d,radius);cover.finish()
       }
@@ -369,10 +423,11 @@ export function hands(grip:number[][],shape:Geometry|undefined,radius=11){
   const fingers=[0,5].map(i=>digits.slice(i,i+5).filter((_,k)=>grip[i+k]![5]!>0))
   group.visible=false
   return {group,tip:(i:number)=>digits[i]!.target,
-    pose(p:Float32Array,cut:boolean){
+    pose(p:Float32Array,cut:boolean,focus=-1){
       let changed=inside.visible!==cut
+      bones.mesh.visible=wrist.mesh.visible=focus<0
       inside.visible=cut;outside.visible=!cut
-      for(const d of digits)if(d.set(p,cut))changed=true
+      for(const [i,d] of digits.entries())if((focus<0||focus===i)&&d.set(p,cut))changed=true
       if(changed&&!cut){
         for(const row of fingers){
           for(let j=1;j<row.length;j++)webbing(webs,row[j-1]!.rig,row[j]!.rig)
