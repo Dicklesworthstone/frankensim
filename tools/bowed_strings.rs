@@ -661,6 +661,67 @@ struct Tangent {
     cross: f64,
 }
 
+// During a landing a transverse wave may return directly from the new
+// pad, or pass under it twice on the way to a lower stop (or the nut).
+// Store lengths separately: interpolating from one finger's distance
+// to another's in a millisecond would sweep through unplayed pitches.
+#[derive(Clone, Copy)]
+struct Returns {
+    front: [f64; 2],
+    rear: [f64; 2],
+}
+
+impl Returns {
+    fn valid(self) -> bool {
+        [self.front, self.rear]
+            .into_iter()
+            .all(|[length, gain]| (0.3..=1.).contains(&length) && (0.0..=1.).contains(&gain))
+            && self.front[1] + self.rear[1] <= 1.
+    }
+
+    fn at(mut self, mut next: Self, t: f64) -> Self {
+        // At a trill the held lower stop changes slots when the upper
+        // finger lands or lifts. Pair the continuing ray by distance.
+        // Blending the two different lengths would play a chirp and
+        // duplicate the lower reflection at the instant of transfer.
+        let continues = |one: Self, pair: Self| {
+            one.rear[1] == 0.
+                && pair.rear[1] > 0.
+                && (one.front[0] - pair.rear[0]).abs() < (one.front[0] - pair.front[0]).abs()
+        };
+        if continues(self, next) {
+            std::mem::swap(&mut self.front, &mut self.rear);
+        } else if continues(next, self) {
+            std::mem::swap(&mut next.front, &mut next.rear);
+        }
+        let interpolate = |[a, x]: [f64; 2], [b, y]: [f64; 2]| {
+            let length = if x == 0. {
+                b
+            } else if y == 0. {
+                a
+            } else {
+                a + t * (b - a)
+            };
+            [length, x + t * (y - x)]
+        };
+        Self {
+            front: interpolate(self.front, next.front),
+            rear: interpolate(self.rear, next.rear),
+        }
+    }
+
+    fn reflect(self, wave: impl Fn(f64) -> f64) -> f64 {
+        let ray = |[distance, gain]: [f64; 2]| {
+            if gain == 0. {
+                0.
+            } else {
+                -gain * wave(distance)
+            }
+        };
+        ray(self.front) + ray(self.rear)
+    }
+}
+
 #[derive(Clone)]
 struct Wire {
     follower: Follower,
@@ -679,6 +740,7 @@ struct Wire {
     to_bridge: Path,
     from_bridge: Path,
     stop: Path,
+    returns: Option<Returns>,
     tail: Path,
     tail_time: f64,
     weight: Option<Weight>,
@@ -746,6 +808,7 @@ impl Wire {
             from_bridge: to_bridge.clone(),
             to_bridge,
             stop: path(2. * (length - far) * RATE / speed),
+            returns: None,
             // One round trip to a fixed tailpiece. The shorter segment's
             // fundamental sees a full cycle of material loss per return.
             tail: Path::new(tail_time, speed, ei / tension, eta, eta_b, 1.),
@@ -834,7 +897,11 @@ impl Wire {
         if let Some(w) = &mut self.weight {
             let a = w.outward.read(self.tail_time);
             let arrival = w.far.read(w.far_time);
-            let b = if terminal.is_some() { arrival } else { -arrival };
+            let b = if terminal.is_some() {
+                arrival
+            } else {
+                -arrival
+            };
             let (near, far) = w.scatter(self.z, a, b);
             self.tail.push(near);
             if let Some((outward, reflection)) = terminal {
@@ -869,13 +936,12 @@ impl Wire {
 
     fn outside(&self, ratio: f64, reflection: f64) -> [f64; 2] {
         let flight = self.guide.as_ref().map_or(self.inner.delay, |(_, t)| *t);
-        [
-            self.from_bridge.read(self.short),
-            -reflection
-                * self
-                    .stop
-                    .read(2. * (self.full * ratio - self.short - flight)),
-        ]
+        let wave = |r| self.stop.read(2. * (self.full * r - self.short - flight));
+        let back = match self.returns {
+            Some(paths) => paths.reflect(wave),
+            None => -reflection * wave(ratio),
+        };
+        [self.from_bridge.read(self.short), back]
     }
 
     fn bow(&mut self, control: [f64; 4], position: f64, loads: [f64; 2]) -> io::Result<[f64; 4]> {
@@ -937,9 +1003,11 @@ impl Wire {
         };
         let mut twist = [0.; 2];
         if let Some(t) = &self.twist {
-            twist = t.incident(
-                -reflection * t.finger.read(t.full * ratio - t.short - 2. * t.inner.delay),
-            );
+            let wave = |r| t.finger.read(t.full * r - t.short - 2. * t.inner.delay);
+            twist = t.incident(match self.returns {
+                Some(paths) => paths.reflect(wave),
+                None => -reflection * wave(ratio),
+            });
             let back = t.inner.incoming(twist);
             for i in 0..2 {
                 free[i] -= twist[i] + back[i];
@@ -1319,21 +1387,32 @@ struct Mode {
 }
 impl Mode {
     fn new(omega: f64, loss: f64, shape: Ports) -> Self {
-        assert!((0.0..PI * RATE).contains(&omega) && omega > 0. && loss > 0.);
+        assert!((0.0..PI * RATE).contains(&omega) && omega > 0. && loss >= 0.);
         assert!(shape.iter().all(|v| v.is_finite()) && loss.is_finite());
         // Prewarped bilinear discretization of s/(s² + loss s + omega²).
-        let w = omega / RATE;
-        let alpha = w.sin() * loss / (2. * omega);
+        let (sin, cos) = Self::phase(omega / RATE);
+        let alpha = sin * loss / (2. * omega);
         Self {
             shape,
             loss,
             sum_square: 0.,
-            b: alpha / (loss * (1. + alpha)),
-            a1: 2. * w.cos() / (1. + alpha),
+            b: if loss == 0. {
+                sin / (2. * omega)
+            } else {
+                alpha / (loss * (1. + alpha))
+            },
+            a1: 2. * cos / (1. + alpha),
             a2: (alpha - 1.) / (1. + alpha),
             s1: 0.,
             s2: 0.,
         }
+    }
+    // Keep the paired evaluation used by the damped bridge. Separate
+    // sin and cos calls can change an ulp of a pole on Apple Silicon.
+    // Inlining across the lossless branch can separate them again.
+    #[inline(never)]
+    fn phase(w: f64) -> (f64, f64) {
+        w.sin_cos()
     }
     fn accept(&mut self, force: f64) -> f64 {
         let x = self.b * force;
@@ -1410,8 +1489,6 @@ impl Body {
 
 type Gesture = (f64, [[f64; 4]; 4]);
 
-// The player feels the slip of the hair. A single short release at the
-// same point of each wave round trip has a circular mean near unity.
 // Distal end of a bank of guides. Each port terminates ONE span, so
 // F = Z (2a-v), unlike the bridge where F = 2Z (a_left+a_right-v).
 // The returning velocity wave is b = v-a. Hence F v = Z (a²-b²).
@@ -1426,7 +1503,11 @@ impl Terminal {
     fn new(strings: &mut [Wire; PORTS], modes: Vec<Mode>) -> Self {
         let response = Body::new(modes, strings.each_ref().map(|w| w.z));
         let outward = strings.iter_mut().map(Wire::split_return).collect();
-        Self { response, outward, work: 0. }
+        Self {
+            response,
+            outward,
+            work: 0.,
+        }
     }
 
     fn reflect(&mut self) -> (Ports, Ports, Ports) {
@@ -1444,8 +1525,12 @@ impl Terminal {
 struct Supports {
     bridge: Body,
     terminal: Option<Terminal>,
+    fingers: Option<std::rc::Rc<[[Returns; 4]]>>,
+    frame: usize,
 }
 
+// The player feels the slip of the hair. A single short release at the
+// same point of each wave round trip has a circular mean near unity.
 // Two equally strong, opposite releases cancel. No mic or pitch input.
 #[derive(Default)]
 struct Grip {
@@ -1522,7 +1607,11 @@ fn main() -> io::Result<()> {
         strings[4 + i].attach(rows[i], afterlength, distance, mass);
     }
     let modes = (0..n)
-        .map(|_| Mode::new(read(), read(), std::array::from_fn(|_| read())))
+        .map(|_| {
+            let (omega, loss) = (read(), read());
+            assert!(loss > 0.);
+            Mode::new(omega, loss, std::array::from_fn(|_| read()))
+        })
         .collect();
     let bridge = Body::new(modes, strings.each_ref().map(|s| 2. * s.z));
     if args.next_if(|s| s == "--bend-guide").is_some() {
@@ -1551,15 +1640,48 @@ fn main() -> io::Result<()> {
         if !rows.len().is_multiple_of(SIZE) {
             return Err(io::Error::other("invalid terminal mode bank"));
         }
-        let modes = rows.chunks_exact(SIZE).map(|row| {
-            let value = |i: usize| f64::from_le_bytes(row[8*i..8*i+8].try_into().unwrap());
-            Mode::new(value(0), value(1), std::array::from_fn(|i| value(i+2)))
-        }).collect();
+        let modes = rows
+            .chunks_exact(SIZE)
+            .map(|row| {
+                let value =
+                    |i: usize| f64::from_le_bytes(row[8 * i..8 * i + 8].try_into().unwrap());
+                Mode::new(value(0), value(1), std::array::from_fn(|i| value(i + 2)))
+            })
+            .collect();
         Some(Terminal::new(&mut strings, modes))
     } else {
         None
     };
-    let mut body = Supports { bridge, terminal };
+    let fingers = if args.next_if(|arg| arg == "--fingers").is_some() {
+        let file = File::open(args.next().expect("finger contact file"))?;
+        if file.metadata()?.len() != ((count + 1) * 4 * 4 * 8) as u64 {
+            return Err(io::Error::other("incomplete finger history"));
+        }
+        let mut file = io::BufReader::new(file);
+        let mut frames = Vec::with_capacity(count + 1);
+        for _ in 0..=count {
+            let mut bytes = [0; 128];
+            file.read_exact(&mut bytes)?;
+            let value = |j: usize| f64::from_le_bytes(bytes[8 * j..8 * j + 8].try_into().unwrap());
+            let paths: [Returns; 4] = std::array::from_fn(|j| Returns {
+                front: [value(4 * j), value(4 * j + 1)],
+                rear: [value(4 * j + 2), value(4 * j + 3)],
+            });
+            if !paths.iter().all(|p| p.valid()) {
+                return Err(io::Error::other("invalid finger return"));
+            }
+            frames.push(paths);
+        }
+        Some(frames.into())
+    } else {
+        None
+    };
+    let mut body = Supports {
+        bridge,
+        terminal,
+        fingers,
+        frame: 0,
+    };
     // Optional blocks: four effusivities, then six mechanical parameters
     // with an optional transverse strip count (absent means one).
     // Old controls (no mechanical block) retain both original laws for A/B.
@@ -1786,16 +1908,18 @@ fn play(
     // When running without a shared modal span or per-wire flexure, use ONE
     // shared translational+rotational inertial follower across all four strings
     // so overlapping crossings never duplicate body momentum.
-    let mut shared_follower = if shared.is_none()
-        && strings[4].flexure.is_none()
-        && strings[4].independent.is_none()
-    {
-        let mass = 2. * strings[4].hair_density * strings[4].hair_length / 3.;
-        let inertia = mass * strings[4].hair_length * strings[4].hair_length / 12.;
-        Some(SharedFollower::new(mass, inertia, [0.024, 0.008, -0.008, -0.024]))
-    } else {
-        None
-    };
+    let mut shared_follower =
+        if shared.is_none() && strings[4].flexure.is_none() && strings[4].independent.is_none() {
+            let mass = 2. * strings[4].hair_density * strings[4].hair_length / 3.;
+            let inertia = mass * strings[4].hair_length * strings[4].hair_length / 12.;
+            Some(SharedFollower::new(
+                mass,
+                inertia,
+                [0.024, 0.008, -0.008, -0.024],
+            ))
+        } else {
+            None
+        };
     let mut grips: [Grip; 4] = Default::default();
     let mut lock = 1_f64;
     let mut unloading = [0_u32; 4];
@@ -1817,10 +1941,16 @@ fn play(
             let tail: Ports = std::array::from_fn(|i| {
                 let s = &strings[i];
                 let wave = s.tail.read(s.tail_time);
-                if s.weight.is_some() || body.terminal.is_some() { wave } else { -wave }
+                if s.weight.is_some() || body.terminal.is_some() {
+                    wave
+                } else {
+                    -wave
+                }
             });
             let reflection = body.terminal.as_mut().map(Terminal::reflect);
-            let (loads, bridge) = body.bridge.step(std::array::from_fn(|i| incoming[i] + tail[i]));
+            let (loads, bridge) = body
+                .bridge
+                .step(std::array::from_fn(|i| incoming[i] + tail[i]));
             work += dot(loads, bridge) / RATE;
             let mut largest = 0.;
             let mut tag = 0;
@@ -1829,6 +1959,22 @@ fn play(
             let controls = std::array::from_fn(|k| {
                 std::array::from_fn(|j| start[k][j] + t * (end[k][j] - start[k][j]))
             });
+            if let Some(fingers) = body.fingers.as_ref() {
+                for k in 0..4 {
+                    let paths = fingers[body.frame][k].at(fingers[body.frame + 1][k], t);
+                    strings[k].returns = Some(paths);
+                    // Normal support is rigid once seated on the board.
+                    let mut normal = paths;
+                    if shared.as_ref().is_some_and(|b| b.board) {
+                        if normal.rear[1] == 0. {
+                            normal.front[1] = 1.;
+                        } else if normal.front[1] == 0. {
+                            normal.rear[1] = 1.;
+                        }
+                    }
+                    strings[k + 4].returns = Some(normal);
+                }
+            }
             let reactions = match shared.as_deref_mut() {
                 Some(bow) => bow.press(&mut strings[4..], controls, position),
                 None => {
@@ -1923,9 +2069,10 @@ fn play(
                 row[3 + i] = -loads[i];
                 row[3 + PORTS + i] = bridge[i];
                 s.from_bridge.push(bridge[i] - incoming[i]);
-                let terminal = body.terminal.as_mut().map(|t| {
-                    (&mut t.outward[i], reflection.as_ref().unwrap().0[i])
-                });
+                let terminal = body
+                    .terminal
+                    .as_mut()
+                    .map(|t| (&mut t.outward[i], reflection.as_ref().unwrap().0[i]));
                 s.send(bridge[i] - tail[i], terminal);
             }
             if let Some(edges) = contacts.as_mut().and_then(|c| c.edges.as_mut()) {
@@ -1940,6 +2087,7 @@ fn play(
         }
         start = end;
         x = next;
+        body.frame += 1;
     }
     if out.is_some() && shared.is_some() {
         eprintln!("longest contact after hand transfer: {longest} samples");
@@ -1953,6 +2101,133 @@ fn play(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g3_trill_keeps_the_lower_stop_at_its_own_delay_both_ways() {
+        let low = Returns {
+            front: [0.75, 0.98],
+            rear: [1., 0.],
+        };
+        let both = Returns {
+            front: [0.66, 0.1],
+            rear: [0.75, 0.98 * 0.9 * 0.9],
+        };
+        for i in 0..=10 {
+            let t = i as f64 / 10.;
+            for mid in [low.at(both, t), both.at(low, 1. - t)] {
+                assert!(mid.valid());
+                assert_eq!(mid.front[0], 0.66);
+                assert_eq!(mid.rear[0], 0.75);
+                assert!((mid.front[1] - 0.1 * t).abs() < 1e-15);
+                assert!((mid.rear[1] - 0.98 * (1. - 0.19 * t)).abs() < 1e-15);
+            }
+        }
+    }
+
+    #[test]
+    fn g0_partial_finger_passes_a_wave_both_ways_without_inserting_a_glissando() {
+        let open = Returns {
+            front: [1., 0.],
+            rear: [1., 1.],
+        };
+        let stopped = Returns {
+            front: [0.75, 1.],
+            rear: [1., 0.],
+        };
+        for i in 0..=100 {
+            let x = i as f64 / 100.;
+            let mid = open.at(stopped, x);
+            assert!(mid.valid());
+            assert_eq!(mid.front[0], 0.75);
+            let wave = |r| if r == 0.75 { 1. } else { -1. };
+            assert!((mid.reflect(wave) - (1. - 2. * x)).abs() < 1e-14);
+            let partial = Returns {
+                front: [0.75, x],
+                rear: [1., (1. - x).powi(2)],
+            };
+            assert!(partial.valid());
+            assert!(partial.reflect(|_| 1.).abs() <= 1.);
+        }
+        assert!(
+            !Returns {
+                front: [0.75, 0.99],
+                ..open
+            }
+            .valid()
+        );
+        assert!(
+            !Returns {
+                front: [f64::NAN, 0.],
+                ..open
+            }
+            .valid()
+        );
+    }
+
+    fn guides(weight: bool) -> Box<[Wire; PORTS]> {
+        let row = [0.65, 100., 0.01, 0., 0., 0., 0.05, 0., 0., 0.];
+        (0..PORTS)
+            .map(|_| {
+                let mut w = Wire::new(row, [16000., 1., 0.61], 0.1, [0.012, 0.003]);
+                if weight {
+                    w.attach(row, 0.1, 0.025, 0.004);
+                }
+                w
+            })
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+            .try_into()
+            .ok()
+            .unwrap()
+    }
+
+    #[test]
+    fn g1_two_fixed_returns_have_the_right_delay_and_polarity() {
+        for weighted in [false, true] {
+            let mut wires = guides(weighted);
+            let mut bank = Terminal::new(&mut wires, vec![]);
+            let arrival = if weighted { 0.075 } else { 0.1 };
+            let steps = (arrival * RATE / 100.).round() as usize;
+            for frame in 0..=steps + 1 {
+                let (back, f, v) = bank.reflect();
+                let a = if frame == steps { 1. } else { 0. };
+                assert!((back[0] + a).abs() < 1e-12);
+                assert!((f[0] - 2. * a).abs() < 1e-12);
+                assert_eq!(v, [0.; PORTS]);
+                bank.outward[0].push(f64::from(frame == 0));
+            }
+            assert_eq!(bank.work, 0.);
+        }
+    }
+
+    #[test]
+    fn g3_suspended_end_moves_an_idle_wire_and_balances_power() {
+        for damping in [0., 21.] {
+            let mut wires = guides(false);
+            let mode = Mode::new(900., damping, [1., -0.75, 0., 0., 0., 0.35, 0., 0.]);
+            let mut bank = Terminal::new(&mut wires, vec![mode]);
+            let mut total = 0.;
+            let mut movement = 0.;
+            for i in 0..1000 {
+                let a: Ports =
+                    std::array::from_fn(|j| bank.outward[j].read(bank.outward[j].nominal));
+                let (b, f, v) = bank.reflect();
+                let balance = dot(a, a) - dot(b, b);
+                assert!((balance - dot(f, v)).abs() < 1e-14);
+                total += balance / RATE;
+                assert!(total >= bank.response.dissipated() - 1e-16);
+                movement += v[1].abs();
+                for (j, w) in wires.iter_mut().enumerate() {
+                    w.send(
+                        f64::from(j == 0 && i < 48),
+                        Some((&mut bank.outward[j], b[j])),
+                    );
+                }
+            }
+            assert!(movement > 0.);
+            assert!((bank.work - total).abs() < 1e-16);
+        }
+    }
 
     #[test]
     fn g0_loaded_slip_is_distinct_from_flight_and_sub_float_motion() {
