@@ -3,7 +3,7 @@
 // Each three-link chain has a plane of flexion and an abduction angle.
 // A prescribed PIP:DIP coordination resolves the redundant degree of
 // freedom. The Rust digit integrates deviations under the string force.
-const {hypot,cos,sin,atan2,sqrt}=Math;
+const {hypot,cos,sin,atan2}=Math;
 const offsets=[0, -29,-9,10,28];
 const station=[39,12,-3,-18];
 const slide=[8,1,-2,-5];
@@ -33,22 +33,21 @@ export function wireZ(card,x,f){
   return crownZ(x)+1000*(card[7]*.5+card[9])+(card[9]-(f?0:card[8]))*x/end;
 }
 
-export function boardPoint([,,s,f,,behind]){
+export function boardPoint([,,s,f,,behind],wires){
   const x=-650*2**(-f/12)-behind;
-  return [x,wireY(s,x),7.5];
+  return [x,wireY(s,x),crownZ(x)+(wires?1000*wires[s][7]:.9)];
 }
 
-export function nailPoint([,s,f,,,point,d],near){
+export function nailPoint([,s,f,,,point,d],near,wires){
   const x=-stationAt(point,d,near);
-  const lift=(f?7.46:8.19)-11.35;
-  return [x,wireY(s,x),11.35-lift*x*2**(f/12)/650];
+  return [x,wireY(s,x),wires?wireZ(wires[s],x,f):11];
 }
 
 export function knuckle([x,y,r,v,slope],left,d,near){
   if(left){
-    if(!d)return [x-23, y+1, -65];
+    if(!d)return [x-29, y-5, -62];
     const off=offsets[d];
-    return [x+off*cos(slope),y+off*sin(slope)+[0,0,2,1,-3][d],22];
+    return [x+off*cos(slope),y+off*sin(slope)+[0,0,2,1,-3][d],[0,24,29,26,22][d]];
   }
   const center=-r*(near?.51:1);
   if(!d)return [center-24,v-56,68];
@@ -57,7 +56,7 @@ export function knuckle([x,y,r,v,slope],left,d,near){
 
 // In a flexion plane, the squared distance between the two ends of
 // this chain decreases monotonically over the admitted range.
-export function articulate(base,tip,d,left,model){
+export function articulate(base,tip,d,left,model,twist,elastic){
   const lengths=model.slice(0,3).map(v=>1000*v);
   const [l,m,n]=lengths;
   const [x,y,z]=tip.map((t,j)=>t-base[j]), r=hypot(x,y), reach=hypot(r,z);
@@ -72,22 +71,31 @@ export function articulate(base,tip,d,left,model){
   }
   const pip=(lo+hi)/2,dip=pip*ratio;
   const turn=atan2(m*sin(pip)+n*sin(pip+dip),l+m*cos(pip)+n*cos(pip+dip));
-  const side=d?1:-1;
-  const a=atan2(z,r)+turn*side;
-  const angles=[a,a-pip*side,a-(pip+dip)*side];
+  const elevation=atan2(z,r);
+  const a=elevation+turn;
+  const angles=[a,a-pip,a-pip-dip];
   const plane=[r?x/r:0,r?y/r:1];
+  const yaw=atan2(plane[1],plane[0]);
+  const roll=twist??(d===0?(left?-2.42:.94):left?
+    -.52*atan2(x,-y)+(d-2.5)*.165:.35*atan2(x,y)-(d-2.5)*.046);
+  const [cx,cy]=plane,cl=cos(elevation),sl=sin(elevation),cr=cos(roll),sr=sin(roll);
+  const along=[cl*cx,cl*cy,sl];
+  const bend=[-sl*cx*cr-cy*sr,-sl*cy*cr+cx*sr,cl*cr];
   const joints=[base];
+  let deflection=0;
   for(let i=0;i<3;i++){
-    const length=lengths[i],p=joints[i],depth=length*cos(angles[i]);
-    joints.push([p[0]+depth*plane[0],p[1]+depth*plane[1],p[2]+length*sin(angles[i])]);
+    if(elastic)deflection+=elastic[i];
+    const angle=angles[i]-elevation-deflection;
+    const u=lengths[i]*cos(angle),v=lengths[i]*sin(angle);
+    joints.push(joints[i].map((p,k)=>p+u*along[k]+v*bend[k]));
   }
   const error=hypot(...joints[3].map((q,j)=>q-tip[j]));
-  return {d,left,angles,plane,joints,reach,open,error,pip,dip};
+  return {d,left,angles,plane,joints,reach,open,error,pip,dip,yaw,roll,along,bend};
 }
 
-export function contact(player,t,event,left,near=false){
+export function contact(player,t,event,left,near=false,wires){
   const d=event[left?4:6];
   const base=knuckle(wristAt(player,t),left,d,near);
-  const tip=left?boardPoint(event):nailPoint(event,near);
+  const tip=left?boardPoint(event,wires):nailPoint(event,near,wires);
   return articulate(base,tip,d,left,player.digits[d]);
 }

@@ -462,13 +462,14 @@ mod abi {
         depth: f64,
         angle: f64,
         point: f64,
+        roll: f64,
     ) -> bool {
         BOX.with_borrow_mut(|bank| {
             bank.sweep(
                 first,
                 last,
                 speed,
-                [d, a, b, c, y, tone, depth, angle, point, 0.],
+                [d, a, b, c, y, tone, depth, angle, point, 0., roll],
             )
         })
     }
@@ -492,6 +493,7 @@ mod abi {
         angle: f64,
         point: f64,
         fret: f64,
+        roll: f64,
     ) -> bool {
         BOX.with_borrow_mut(|bank| {
             if !bank.ready || i >= N {
@@ -499,7 +501,7 @@ mod abi {
             }
             let port = &mut bank.strings[i];
             let hand = &bank.card[HAND..];
-            let pose = [d, a, b, c, y, tone, depth, angle, point, fret];
+            let pose = [d, a, b, c, y, tone, depth, angle, point, fret, roll];
             match kind {
                 0 => port.attack(hand, pose, false),
                 1 | 2 => port.place(hand, pose, kind == 2),

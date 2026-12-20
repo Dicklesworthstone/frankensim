@@ -352,7 +352,7 @@ function vibratingWire(root,card,index,material){
   const k=index*2*HARMONICS;
   return d=>{
     const fret=d.row[STOP+index],wire=d.card.wires[index],radius=wire[7]/2;
-    const length=wire[0]*pow(2,-fret/12),scale=d.field?6:1;
+    const length=wire[0]*pow(2,-fret/12),scale=d.field&&!d.showHands?6:1;
     let side=0,inset=.006;
     for(let j=1;j<=4;j++){
       const p=SURFACE+j*TIP;
@@ -369,7 +369,7 @@ function vibratingWire(root,card,index,material){
       let dy=side*f,dz=0;
       if(!back){
         let a=(n-i)*HARMONICS;
-        for(let j=0;j<HARMONICS;j++){
+      for(let j=0;j<HARMONICS;j++){
           const s=basis[a++];
           dz+=s*d.section[k+j];dy+=s*d.section[k+j+HARMONICS];
         }
@@ -442,7 +442,7 @@ export function makeGuitar(scene,a){
   const label=pixels(c);label.colorSpace=T.SRGBColorSpace;
   const stock=new T.MeshBasicMaterial({map:label,color:0x49392c});
   const tag=mesh(cavity,new T.PlaneGeometry(.075,.041),stock,.132,0,-.091);
-  tag.scale.y=-1;
+  tag.scale.x=-1;
   stock.side=T.DoubleSide;
   rib(sides,edge,wood);
   // Section dimensions from the lining drawing. Block pitch is visual.

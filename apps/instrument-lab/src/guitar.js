@@ -1,5 +1,5 @@
 import "./guitar.css";
-import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP} from "./guitar-engine.js";
+import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP} from "./guitar-engine.js";
 import {grips,grasp,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
@@ -13,6 +13,7 @@ const pitch=n=>["C","C♯","D","E♭","E","F","F♯","G","G♯","A","B♭","B"][
 const elapsed=t=>Math.floor(t/(60*RATE))+":"+String(Math.floor(t/RATE)%60).padStart(2,"0");
 const views={
   whole:["The instrument","Six strings, one body","Watch the quiet strings. A pluck moves the bridge beneath all six, so even a string the player missed can pick up energy."],
+  hands:["The player","Under the fingertip","Choose Anatomy. Red and teal flexors pull across more than one joint. The gold pad flattens against the string. In a pull-off, the callus rolls away until the string slips free."],
   release:["The attack","Over the edge","The nail bends as it pushes. Its curve shortens the reach of the tip. Catch a release, then step back one sample to see the last load on the string."],
   plate:["The soundboard","The bridge gives back","Gold and teal mark opposite motions of the top. Below zero, power flows back from the saddle into the selected string. Turn on Motion to lift the surface."],
   inside:["The cutaway","A diagonal in the fan","Eleven supports stiffen the top. Look across the hole at the long diagonal. It ties the two sides together at different distances from the bridge. The deeper bars support the back."],
@@ -33,6 +34,24 @@ const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
 let transport,stage,assembly,player,voices,ordered;
 let chord="Open",shape,move;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0;
+let closeUp="left",playerOn=true,cut=false;
+const fingers=["","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
+function identify(section,row,event){
+  const fixed=Number($("digit").value);
+  if(fixed>=0)return fixed;
+  const right=closeUp==="right";
+  let digit=right?5+event[6]:player.seats[event[9]]?.[4]||1;
+  let priority=-1;
+  for(let i=1;i<=9;i++){
+    if((i>=5&&closeUp==="left")||(i<5&&right))continue;
+    const s=section[SURFACE+i*TIP]-1;
+    if(s<0)continue;
+    const k=FINGERS+i*TIP;
+    const rank=(s===selected?100:0)+(row[k+11]!==4?50:0)+row[k+7];
+    if(rank>priority){priority=rank;digit=i;}
+  }
+  return digit;
+}
 let bar=0,scheduled=false,loading=true,preview=null;
 const hand=Array.from({length:6},(_,s)=>empty(s)),strings=[],keys=[],codes=["KeyA","KeyS","KeyD","KeyF","KeyG","KeyH"];
 const active=new Map();
@@ -77,11 +96,16 @@ function render(){
   }
   const gold=tr.name==="gold";
   const card=gold?assembly.gold:assembly.wood;
-  const d={t,at:tr.at,row,hands,s:selected,view,mode,field:motion,mesh,card,build:tr.name,
+  const digit=identify(section,row,hands[selected]);
+  const showHands=view==="hands"||(view==="whole"&&playerOn);
+  const d={t,at:tr.at,row,hands,s:selected,view,mode,field:motion&&view!=="hands",mesh:mesh&&view!=="hands",card,build:tr.name,
+    showHands,cut:view==="hands"&&cut,digit,
     moving:tr.playing||manual,manual,ear:tr.ear,player,move,shape,section};
   const captions={
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
-      (motion?"  /  motion ×6":""),
+      (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
+    hands:(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
+      ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off"][row[FINGERS+digit*TIP+11]],
     release:"Nail section  ·  string "+(6-selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"Top braces  ·  11     /     Back bars  ·  4",
     air:"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",
@@ -131,9 +155,10 @@ function show(name){
   $("mode").hidden=view!=="modes";
   $("mesh").hidden=!["whole","plate","modes"].includes(view);
   $("field").hidden=!["whole","plate"].includes(view);
-  for(const id of ["full","body","neck"])$(id).hidden=view!=="whole";
+  for(const id of ["full","body","neck","player"])$(id).hidden=view!=="whole";
+  for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
   $("layers").hidden=transport?.manual&&graph;
-  if(stage&&!graph)stage.frame(view==="whole"?"full":view);
+  if(stage&&!graph)stage.frame(view==="whole"?"full":view==="hands"?closeUp:view);
   redraw();
 }
 function lock(disabled){
@@ -198,7 +223,7 @@ function activeHas(s){
 }
 function prepare(s=selected){
   const fret=Number($("fret").value);
-  const next=grasp(player.digits,chord,fret,s);
+  const next=grasp(player.digits,chord,fret,s,assembly.wood.wires);
   if(next.id!==shape?.id){
     for(const e of hand)e[3]=transport.liveTime;
     active.clear();
@@ -219,7 +244,7 @@ function playHand(s,dir=0){
   const tr=transport;
   const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
   const depth=Number($("depth").value);
-  move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value));
+  move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),assembly.wood.wires);
   tr.send({move});
   for(let i=0;i<6;i++){
     if(dir?i<shape.first:i!==s)continue;
@@ -307,6 +332,23 @@ function setup(){
   $("field").onclick=()=>{motion=!motion;press("field",motion);redraw();};
   $("mesh").onclick=()=>{mesh=!mesh;press("mesh",mesh);redraw();};
   $("mode").onchange=()=>{mode=Number($("mode").value);redraw();};
+  $("player").onclick=()=>{playerOn=!playerOn;press("player",playerOn);redraw();};
+  $("cut").onclick=()=>{cut=!cut;press("cut",cut);redraw();};
+  const frames=["left","right","hands"];
+  function frame(id){
+    closeUp=id;
+    for(const f of frames)press(f,id===f);
+    stage?.frame(id);
+    redraw();
+  }
+  for(const id of frames)$(id).onclick=()=>{
+    $("digit").value="-1";frame(id);
+  };
+  $("digit").onchange=()=>{
+    const choice=Number($("digit").value);
+    if(choice>0)frame(choice<5?"left":"right");
+    else redraw();
+  };
   for(const id of ["full","body","neck"])$(id).onclick=()=>stage?.frame(id);
   for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>show(b.dataset.view);
   for(let i=0;i<6;i++){
@@ -376,7 +418,7 @@ async function start(){
   const loadingSound=change();
   makeStage($("model"),assembly,fail).then(s=>{
     stage=s;
-    if(view!=="whole"&&!$("model").hidden&&!(view==="spectrum"||view==="release"))stage.frame(view);
+    if(view!=="whole"&&!$("model").hidden&&!(view==="spectrum"||view==="release"))stage.frame(view==="hands"?closeUp:view);
     redraw();
   }).catch(e=>{
     title("renderer","3D unavailable · "+e.message);

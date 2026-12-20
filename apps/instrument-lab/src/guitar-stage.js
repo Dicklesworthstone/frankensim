@@ -1,5 +1,6 @@
 import * as T from "three";
 import {makeGuitar,v} from "./guitar-luthier.js";
+import {makeHands} from "./guitar-hands.js";
 
 const [loadRenderer]=Object.values(import.meta.glob("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 const {PI,cos,sin,exp,min,max}=Math;
@@ -50,18 +51,44 @@ export async function makeStage(canvas,a,report) {
   const stand=new T.Group();
   scene.add(stand);
   const instrument=makeGuitar(stand,a);
+  const player=makeHands(stand,a);
   const backdrop=salon(scene);
   const camera=new T.PerspectiveCamera(27,1,.007,8);
   const target=v(0,0,0);
+  // Perspective fit in the starting orbit. Include peg buttons, back
+  // and heel, so varying the tilt on a phone never crops a bout.
+  const envelope=[];
+  for(const [x,y] of a.outline)for(const z of [-.103,.013])envelope.push(v(x,y,z));
+  for(const x of [-.461,-.34])for(const y of [-.055,.055]){
+    envelope.push(v(x,y,-.047),v(x,y,.003));
+  }
+  const corner=v();
+  function fit(aim,distance){
+    let projected=0;
+    for(let pass=0;pass<3;pass++){
+      let x0=8,x1=-8,y0=8,y1=-8;
+      for(const point of envelope){
+        corner.copy(point).applyQuaternion(stand.quaternion).sub(aim);
+        const ratio=distance/(distance-corner.z),x=corner.x*ratio,y=corner.y*ratio;
+        x0=min(x0,x);x1=max(x1,x);y0=min(y0,y);y1=max(y1,y);
+      }
+      aim.x+=(x0+x1)*.5;aim.y+=(y0+y1)*.5;
+      projected=max((x1-x0)/camera.aspect*1.06,(y1-y0)*1.12);
+    }
+    return projected;
+  }
   let yaw,pitch,basePitch,baseYaw,tilt,span,vertical,zoom=1,framing;
   let renderer,latest,pending=false,running=false,settle=0,width=0,height=0,device;
   let drag=null,lost=false;
   function reframe(name) {
     framing=name;zoom=1;
     const pose={
-      full:[.073,-.072,-.024,1.035,.508,.30,-.32,.29],
-      neck:[-.176,0,0,.623,.223,.1,-.39,.11],
-      body:[.249,0,-.016,.628,.462,.06,-.32,.16],
+      full:[.044,.056,-.024,1.06,.54,-.17,.22,PI-.246],
+      neck:[-.176,0,0,.623,.223,-.1,.39,PI-.11],
+      body:[.249,0,-.016,.628,.462,-.06,.32,PI-.16],
+      hands:[.057,0,.022,.81,.37,-.02,.2,PI-.17],
+      left:[-.205,.03,.03,.218,.154,-.42,.34,PI-.23],
+      right:[.205,-.019,.032,.238,.182,-.76,.72,PI-.11],
       saddle:[.312,0,.004,.251,.232,.17,-.6,.12],
       plate:[.244,0,0,.609,.462,0,0,0],
       inside:[.244,0,-.052,.612,.467,-.19,-.38,.08],
@@ -73,7 +100,7 @@ export async function makeStage(canvas,a,report) {
     yaw=pitch=0;
     draw();
   }
-  function layout(){
+  function layout(grip){
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w||!h)return false;
     if(width!==w||height!==h){
@@ -83,12 +110,16 @@ export async function makeStage(canvas,a,report) {
     }
     camera.aspect=w/h;
     const compact=framing==="full"?T.MathUtils.smoothstep(1.9-camera.aspect,0,.72):0;
-    stand.rotation.set(basePitch,-baseYaw,-tilt-.37*compact,"ZXY");
+    if(grip&&framing==="left")target.x=a.saddle+grip.wrist[0]*.001;
+    if(grip&&framing==="right"){
+      target.x=a.saddle-grip.wrist[2]*(latest.build==="bridge"&&!latest.manual?.00051:.001);
+      target.y=grip.wrist[3]*.0005;
+    }
+    stand.rotation.set(basePitch,-baseYaw,-tilt+.37*compact,"ZXY");
     const aim=target.clone().applyQuaternion(stand.quaternion);
-    aim.x+=.029*compact;
-    aim.y-=.014*compact;
     const distance=1.2;
-    camera.fov=360/PI*Math.atan(max((span-.038*compact)/camera.aspect,vertical+.268*compact)/(zoom*2*distance));
+    const size=framing==="full"?fit(aim,distance):max(span/camera.aspect,vertical);
+    camera.fov=360/PI*Math.atan(size/(zoom*2*distance));
     camera.position.set(sin(yaw)*cos(pitch),sin(pitch),cos(yaw)*cos(pitch)).multiplyScalar(distance).add(aim);
     camera.lookAt(aim);
     camera.updateProjectionMatrix();camera.updateMatrixWorld();
@@ -146,10 +177,11 @@ export async function makeStage(canvas,a,report) {
   async function draw(refinements=48) {
     clearTimeout(settle);
     if(running){pending=true;return;}
-    if(!renderer||!latest||lost||canvas.hidden||!layout())return;
+    if(!renderer||!latest||lost||canvas.hidden)return;
     running=true;
     const d=latest;
     try {
+      if(!layout(player(d)))return;
       instrument(d);
       backdrop(d);
       if(device)await renderer.renderAsync(scene,camera);
@@ -282,7 +314,7 @@ function salon(scene){
   roof.rotation.x=PI/2;room.add(roof);
   let last;
   return d=>{
-    room.visible=["whole","inside","air"].includes(d.view);
+    room.visible=["whole","hands","inside","air"].includes(d.view);
     if(last===d.ear)return;
     last=d.ear;
     const [width,length,height,x,z,y]=d.ear===83?[7.5,9.2,4.8,3.55,3.1,1.12]:[4.8,5.6,3.1,2.1,1.9,1.12];

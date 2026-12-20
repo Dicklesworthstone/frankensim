@@ -8,7 +8,7 @@ use super::{
 };
 
 pub const PROBES: usize = 12;
-pub const WIDTH: usize = 10;
+pub const WIDTH: usize = 11;
 pub const STATE: usize = WIDTH + digit::DOF + 7;
 
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -24,8 +24,8 @@ pub enum Action {
 
 #[derive(Clone, Copy, Default)]
 pub struct Finger {
-    // index, three link angles, flexion plane cosine, tone, excursion,
-    // direction, point (inset on left), target fret.
+    // index, three link angles, yaw, tone, excursion, direction, point
+    // (inset on left), target fret, roll.
     pub pose: [f64; WIDTH],
     pub action: Action,
     model: Digit,
@@ -87,7 +87,8 @@ impl Finger {
         let left = action != Action::Stroke;
         let point = pose[8];
         if left {
-            if !(0.001..=0.018).contains(&point) || pose[9] == 0. {
+            let width = span.length_at(pose[9] - 1.) - span.length_at(pose[9]);
+            if !(0.001..=width).contains(&point) || pose[9] == 0. {
                 return false;
             }
         } else if !(0.010..=0.20).contains(&point) || point >= span.length_at(pose[9]) {
@@ -96,7 +97,8 @@ impl Finger {
         let d = pose[0] as usize;
         let at = d * digit::DIM;
         let card = &hand[at..at + digit::DIM];
-        let Some(model) = Digit::new(card, pose[1..6].try_into().unwrap(), d == 0, left) else {
+        let mount = [pose[1], pose[2], pose[3], pose[4], pose[5], pose[10]];
+        let Some(model) = Digit::new(card, mount, d == 0, left) else {
             return false;
         };
         let nail =
@@ -412,11 +414,16 @@ impl Finger {
         } else {
             0.
         };
-        let compression = if drawing {
-            self.pose[6]
+        // Roll up the curved rim of the fingertip. Unloading the
+        // pulp reduces both the friction cone and the contact patch.
+        let depth = if drawing {
+            let r = self.model.radius();
+            let rise = r - (r * r - travel * travel).max(0.).sqrt();
+            self.pose[6] - rise
         } else {
             self.advance_to_fret() - self.start
-        } - offset[0];
+        };
+        let compression = depth - offset[0];
         let y = travel + offset[1];
         let [n, _] = self.model.pad(DT, &mut self.joints, compression, 0.);
         self.pressure = n;
@@ -446,18 +453,7 @@ impl Finger {
             }
         }
         self.surface = [
-            if drawing {
-                -self.pose[6]
-            } else {
-                self.start - self.advance_to_fret()
-            },
-            travel,
-            -n,
-            shear,
-            0.,
-            self.side,
-            self.start,
-            self.age,
+            -depth, travel, -n, shear, 0., self.side, self.start, self.age,
         ];
         self.respond([n, -shear], compression, probe);
         true

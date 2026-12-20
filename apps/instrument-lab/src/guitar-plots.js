@@ -1,6 +1,6 @@
 // Read-only instruments. A trace and its cursor use the same sample clock
 // as the sound. A missing page is a gap, never a zero in a measured line.
-import {RATE} from "./guitar-engine.js";
+import {RATE,FINGERS,TIP,SURFACE,LEAD,STOP,HARMONICS} from "./guitar-engine.js";
 const amber="#ffca80",teal="#8ddccc",ink="#111917",paper="#efe6d1",faint="#92a39a";
 const {PI,cos,sin,abs,min,max,log10}=Math;
 const mono='"JetBrains Mono",monospace';
@@ -49,65 +49,114 @@ export function score(canvas,{events,samples,bars,tuning}){
   }
 }
 
+// Pressing left or flying free. Show both travelling coordinates
+// on the actual speaking span while no nail is at the selected wire.
+function flight(c,w,h,d){
+  const fret=d.row[STOP+d.s];
+  const length=1000*d.card.wires[d.s][0]*2**(-fret/12);
+  const a=2*HARMONICS*d.s;
+  const start=36,end=w-36;
+  const x=i=>start+i/192*(end-start);
+  const mid=h*.49;
+  let maxMm=.02;
+  const curves=[];
+  for(let lane=0;lane<2;lane++){
+    const values=new Float64Array(193);
+    for(let i=1;i<192;i++){
+      for(let j=0;j<HARMONICS;j++)
+        values[i]+=1000*d.section[a+lane*HARMONICS+j]*sin((j+1)*PI*i/192);
+      maxMm=max(maxMm,abs(values[i]));
+    }
+    curves.push(values);
+  }
+  for(let i=0;i<=8;i++)line(c,x(i*24),mid-h*.25,x(i*24),mid+h*.25,"#deebcd14");
+  line(c,start,mid,end,mid,"#ffffff40");
+  for(let lane=0;lane<2;lane++)
+    path(c,192,i=>[x(i),mid-.238*h*curves[lane][i]/maxMm],lane?teal:amber,2);
+  print(c,d.hands[d.s][7]?"LEFT-HAND SLUR":"NAIL CLEAR",18,48,amber);
+  print(c,length.toFixed(1)+" mm",w-18,48,paper,"right");
+  print(c,"Saddle",start,mid+h*.29);
+  print(c,fret?"Fret "+fret:"Nut",end,mid+h*.29,faint,"right");
+  print(c,"Normal",18,h-49,amber);print(c,"Lateral",88,h-49,teal);
+  print(c,"±"+maxMm.toFixed(3)+" mm",w-18,h-49,paper,"right");
+}
+
+// The sample contains the actual contact coordinates in the frame of
+// the nail. Horizontal distance is projected length. Normal motion is
+// down. Solve for arc length lost to bending before drawing the edge.
 function release(canvas,d){
   const [c,w,h]=panel(canvas);
-  const k=22+10*d.s;
-  // In the rotated coordinate frame of the nail, normal travel is down.
-  // Positive slip advances toward its free edge. All lengths below in mm.
-  const e=d.hands[d.s], age=d.t-e[0]+550;
-  const angle=e[6]===0?.68:-.90;
-  const v=1000*(cos(angle)*d.row[k]+sin(angle)*d.row[k+1]);
-  const y=1000*(cos(angle)*d.row[k+1]-sin(angle)*d.row[k]);
-  const contact=d.row[k+2],bend=d.row[k+4]*1000,edge=d.row[k+3]*1000;
-  const touching=contact>0;
-  const departed=d.row[k+9]===1;
-  const atNail=!e[7]&&age>=0&&age<750&&(touching||departed||edge!==0);
-  const scale=min((w-74)/12.5,(h-115)/4.6);
-  const x0=(w-9*scale)/2-0.33*scale, base=h*.44;
-  const X=mm=>x0+scale*mm, Y=mm=>base+scale*mm;
-  for(let i=0;i<=9;i++){
-    const x=X(i);
-    line(c,x,Y(-1.05),x,Y(2.27),"#deebcd12");
-    if(!(i%3)){print(c,i===9?"9 mm":""+i,x,Y(-1.05)-10,faint,"center");}
+  const k=22+10*d.s,b=d.section;
+  let id=5;
+  while(id<10&&b[SURFACE+id*TIP]!==d.s+1)id++;
+  if(id===10)return flight(c,w,h,d);
+  const p=SURFACE+id*TIP,card=d.player.digits[id-5];
+  const L=1000*card[12],overlap=1000*card[13],thick=1000*card[15];
+  const force=d.row[k+2],edge=1000*d.row[k+3],bend=1000*d.row[k+4];
+  const finger=FINGERS+id*TIP;
+  const offset=1000*b[p+9],shank=1000*b[p+10];
+  const x=L-overlap+offset,v=1000*b[p+8];
+  const escaped=d.row[k+9]===1;
+  const under=x>0&&bend>0;
+  const lost=z=>{
+    if(!under)return 0;
+    const u=min(1,z/x);
+    return 1.125*bend*bend/x*(4*u**3/3-u**4+u**5/5+max(0,z/x-1));
+  };
+  let lo=0,hi=L;
+  for(let j=0;j<24;j++){
+    const z=(lo+hi)/2;
+    if(z+lost(z)<L)lo=z;else hi=z;
   }
-  for(let i=-1;i<=2;i++)line(c,X(-.25),Y(i),X(9.4),Y(i),"#deebcd14");
-  line(c,X(0),Y(0),X(10),Y(0),"#e3dec044");
-  if(atNail){
-    const x=8+y+3*max(0,age/600-.64);
-    const travel=e[4]*(1-cos(PI*min(1,age/600)))/2;
-    const deflection=z=>z<=x ?
-      bend*z*z*(3*x-z)/(2*x*x*x) : bend*(1+1.5*(z-x)/x);
-    const nail=z=>{
-      // First-order inextensibility of the beam, accounting for
-      // the lost projected length from the small-slope elastica.
-      const b=min(1,z/x);
-      const shortening=1.125*bend*bend/x*(4*b**3/3-b**4+b**5/5)+max(z-x,0)*1.125*(bend/x)**2;
-      return [X(z-shortening),Y(travel-deflection(z)-.275)];
-    };
-    path(c,112,i=>nail(9*i/112),"#b89674",.55*scale);
-    path(c,112,i=>nail(9*i/112),"#fae4be",.44*scale);
-    const end=nail(9);
-    line(c,end[0],end[1]-.36*scale,end[0],end[1]+.34*scale,amber,1.6);
-    c.fillStyle="#b9956b";c.fillRect(x0-.43*scale,Y(travel-.86),.42*scale,.99*scale);
-    const radius=500*d.card.wires[d.s][7]*scale;
-    const centerX=X(x),centerY=Y(v)+radius;
-    c.fillStyle=departed?amber:teal;
-    c.beginPath();c.arc(centerX,centerY,radius,0,PI*2);c.fill();
-    if(touching){
-      const reach=min(contact*scale*1.4,h*.15);
-      const y1=centerY+radius+4;
-      line(c,centerX,y1,centerX,y1+reach,teal,2);
-      for(const dir of [-1,1])line(c,centerX,y1+reach,centerX+dir*4,y1+reach-5,teal,2);
-    }
-    print(c,"Bend "+bend.toFixed(3)+" mm",18,h-47,paper);
-    print(c,"Edge "+(edge>=0?"+":"")+edge.toFixed(4)+" mm",w-18,h-47,teal,"right");
-  } else {
-    c.font="15px "+mono;
-    print(c,e[7]?"Left-hand slur":"String in free flight",w*.5,h*.49,teal,"center");
-    c.font="11px "+mono;
-    if(!d.manual)print(c,"Catch a release to see contact",w*.5,h*.49+26,faint,"center");
+  const end=(lo+hi)*.5;
+  const flex=z=>!under?0:z<x?bend*z*z*(3*x-z)/(2*x*x*x):bend*(1+1.5*(z-x)/x);
+  const radius=500*d.card.wires[d.s][7];
+  const left=min(-.7,x-1),right=max(L+1.4,x+1);
+  const high=min(-1.2,shank-thick-bend-1.1,v-.54),low=max(2.25,shank+1,v+2*radius+1.36);
+  const scale=min((w-44)/(right-left),(h-152)/(low-high));
+  const X=q=>w*.5+(q-(left+right)*.5)*scale,Y=q=>(h+12)*.5+(q-(low+high)*.5)*scale;
+  for(let i=Math.ceil(left);i<=Math.floor(right);i++){
+    line(c,X(i),Y(high),X(i),Y(low),"#deebcd14");
+    if(i>=0&&i<=L&&i%2===0)print(c,i+"",X(i),Y(high)-9,faint,"center");
   }
-  print(c,departed?"EDGE CLEARED":touching?"IN CONTACT":atNail?"APPROACH":"FREE",18,48,departed?amber:teal);
+  for(let i=Math.ceil(high);i<low;i++)line(c,X(left),Y(i),X(right),Y(i),i?"#deebcd18":"#deebcd48");
+  const overhang=X(L);
+  c.setLineDash([3,4]);line(c,overhang,Y(high),overhang,Y(low),"#f7bc766e");
+  c.setLineDash([]);
+  const matrix=c.createLinearGradient(X(-.57),0,X(0),0);
+  matrix.addColorStop(0,"#9a5043");matrix.addColorStop(1,"#f7b382");
+  c.fillStyle=matrix;c.fillRect(X(-.58),Y(shank-thick-.24),.64*scale,scale*(thick+.5));
+  // Bottom and top surfaces follow the same centreline. Their visible
+  // separation is the effective strip thickness of this particular nail.
+  c.beginPath();
+  for(let j=0;j<=128;j++){
+    const z=end*j/128;
+    c.lineTo(X(z),Y(shank-flex(z)));
+  }
+  for(let j=128;j>=0;j--){
+    const z=end*j/128;
+    c.lineTo(X(z),Y(shank-flex(z)-thick));
+  }
+  c.closePath();
+  const keratin=c.createLinearGradient(X(0),0,X(L),0);
+  keratin.addColorStop(0,"#d59b73");keratin.addColorStop(.7,"#edc49a");keratin.addColorStop(1,"#ffefcb");
+  c.fillStyle=keratin;c.fill();
+  c.strokeStyle="#f6e6bb";c.lineWidth=1;c.stroke();
+  const endY=shank-flex(end);
+  line(c,X(end),Y(endY-thick-.14),X(end),Y(endY+.14),amber,2);
+  const cx=X(x),cy=Y(v+radius),r=radius*scale;
+  const metal=c.createRadialGradient(cx-r*.36,cy-r*.48,.05,cx,cy,r);
+  metal.addColorStop(0,"#fef7d7");metal.addColorStop(.45,escaped?amber:teal);metal.addColorStop(1,escaped?"#875938":"#2d6a69");
+  c.fillStyle=metal;c.beginPath();c.arc(cx,cy,r,0,2*PI);c.fill();
+  if(force>0){
+    const bottom=cy+r+2,reach=min(.89*scale,scale*force*.84);
+    line(c,cx,bottom,cx,bottom+reach,teal,2);
+    for(const dir of [-1,1])line(c,cx,bottom+reach,cx+dir*4,bottom+reach-5,teal,2);
+  }
+  print(c,escaped?"EDGE CLEARED":force>0?d.row[finger+7]>0?"PULP ENGAGED":"ON THE NAIL":"APPROACH",18,48,escaped?amber:teal);
+  print(c,"pima·"[id-5]+" · "+L.toFixed(2)+" mm",w-18,48,paper,"right");
+  print(c,"Bend "+bend.toFixed(3)+" mm",18,h-49,paper);
+  print(c,"Edge "+(edge>=0?"+":"")+edge.toFixed(4)+" mm",w-18,h-49,teal,"right");
 }
 
 // Hann-window spectrum on the selected acoustic channel. Pressure
@@ -183,6 +232,25 @@ export function probes(d){
     $("quantity").textContent=name;$("value").textContent=val;
     $("axis").textContent=axis;$("end").textContent=last;
   };
+  if(d.view==="hands"){
+    const j=FINGERS+TIP*d.digit,active=d.section[SURFACE+TIP*d.digit]>0;
+    const rows=[
+      [d.digit===5?"Long flexor":"Deep flexor",d.row[j+3]," N",18,"#ff8870"],
+      [d.digit===5?"No second path":"Superficial",d.row[j+4]," N",18,teal],
+      ["Ligament",d.row[j+5]*1000," mNm",22,"#e9c793"],
+      ["Pad squash",d.row[j+6]*1000," mm",3,amber]
+    ];
+    for(const [i,[key,value,unit,limit,hue]] of rows.entries()){
+      const y=(i+.5)*h/4,x=min(w*.4,109),end=w-80;
+      print(c,key,0,y,faint);
+      line(c,x,y,end,y,"#ffffff19",4);
+      if(active&&value>0)line(c,x,y,x+(end-x)*min(1,value/limit),y,hue,4);
+      print(c,active&&(i!==1||d.digit!==5)?value.toFixed(2)+unit:"–",w,y,hue,"right");
+    }
+    label("Pulp force",active?d.row[j+7].toFixed(3)+" N":"No contact","Sample "+d.t.toLocaleString("en-US"),
+      active?"String "+(7-d.section[SURFACE+TIP*d.digit]):"Free flight");
+    return;
+  }
   if(d.view==="whole"){
     for(let i=0;i<6;i++){
       const energy=d.row[22+i*10+7]*1e6;
@@ -211,9 +279,11 @@ export function probes(d){
   let first,last,ch,format,name,axis,other;
   if(d.view==="release"){
     release($("plot"),d);
-    ch=k+2;name="Nail force";format=p=>p.toFixed(4)+" N";
-    first=d.manual?d.t-960:d.hands[d.s][0]-580;
-    last=d.manual?d.t:first+960;axis="20 ms window";
+    ch=k+2;name="Contact force";format=p=>p.toFixed(4)+" N";
+    const view=d.hands[d.s][0]-LEAD;
+    const window=d.manual||d.t>view+1410||d.t<view||d.hands[d.s][7];
+    first=window?d.t-1439:view-48;
+    last=first+1439;axis="30 ms window";
   } else if(d.view==="plate"||d.view==="inside"){
     first=d.t-960;last=d.t;
     if(d.view==="plate"){

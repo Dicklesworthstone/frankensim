@@ -80,7 +80,9 @@ def occupations(events):
                     presses[p].lock = min(presses[p].lock,prev[3])
         p = planted.get((s,f))
         lock = min(t+2250,end)
-        if p is not None and (change < 0 or on <= p.off+720):
+        # No finger substitution in a gap shorter than a lift and
+        # descent. The right hand can still mute the note in that gap.
+        if p is not None and (change < 0 or on <= p.off+1800):
             p.lock, p.off = lock, end
             ev[9] = events[p.attacks[-1]][9]
         else:
@@ -94,11 +96,13 @@ def occupations(events):
         # Stagger adjacent tips sharing one fret. This leaves each digit
         # independent (no barre needed for this reading).
         for other in presses[max(0, i-8):i]:
-            if (p.fret == other.fret and abs(p.wire-other.wire)==1 and
+            if (p.fret == other.fret and p.wire != other.wire and
                     max(p.on,other.on) < min(p.off,other.off)):
                 first, second = (p,other) if p.wire<other.wire else (other,p)
-                first.place(15.)
-                second.place(4.5)
+                # The IP joints above two tips on separated strings
+                # also need clearance, even across a skipped string.
+                first.place(min(17., 650*2**(-p.fret/12)*(2**(1/12)-1)-2.))
+                second.place(4.)
     return presses
 
 
@@ -168,11 +172,24 @@ def arrange(events, width=56):
                     penalty += dist**2 / (85+max(gap,0)/155)**2
                     if a == d:
                         penalty += (travel/3600)**2/(1+max(gap,0)/4800)
+                    elif p.fret!=q.fret:
+                        span = (p.xy[0]-q.xy[0])*(1 if d>a else -1)
+                        cross = max(0,14*abs(a-d)-span)
+                        if cross>0:
+                            clear = round(RATE*(.020+1.875*cross/2200))
+                            if p.on-clear >= q.lock:
+                                travel = max(travel,clear)
+                            elif gap < clear:
+                                penalty += 8*((clear-max(0,gap))/clear)**2
+                                travel = max(travel,p.on-q.lock)
                     if gap >= travel:
                         continue
                     if a != d and not travel and compatible(d,p,a,q):
                         u,v = bounds(q,a)
                         if max(lo,u) <= min(hi,v):
+                            room = 14*abs(a-d) - abs(p.xy[0]-q.xy[0])
+                            if abs(a-d)>1 and room>0:
+                                penalty += .038*room**2
                             lo,hi = max(lo,u),min(hi,v)
                             continue
                     lift = p.on - travel
@@ -201,6 +218,27 @@ def arrange(events, width=56):
             q.off = min(q.off,lift)
             ev = events[q.attacks[-1]]
             ev[3] = min(ev[3],lift)
+    # Put the shorter-fret-side finger farther behind the wire. In a
+    # shift across a trill the index may land on either side of the
+    # middle finger in string number, but not in longitudinal order.
+    pairs=[]
+    for j,p in enumerate(presses):
+        for i in range(max(0,j-8),j):
+            q=presses[i]
+            if (p.fret==q.fret and p.wire!=q.wire and
+                    max(p.on,q.on)<=min(p.off,q.off)+2000 and
+                    digits[j]!=digits[i]):
+                a,b=(p,q) if digits[j]<digits[i] else (q,p)
+                pairs.append((a,b,10. if abs(a.wire-b.wire)>3 else 13.))
+    # A long bass can be shared by two successive grips. Place its
+    # neighbours as a group in the available fret space.
+    for a,b,_ in pairs:
+        a.place(3.8)
+        b.place(3.8)
+    for _ in range(3):
+        for a,b,gap in pairs:
+            bound=650*2**(-a.fret/12)*(2**(1/12)-1)-2.
+            a.place(min(bound,max(a.inset,b.inset+gap)))
     seats = []
     for p,d in zip(presses,digits):
         seats.append([p.on,p.off,p.wire,p.fret,d+1,p.inset])
@@ -275,7 +313,7 @@ def wrist_path(seats, events, samples):
         hit = slice(start//step,1+(end+step-1)//step)
         px,py = position(s,f,inset)
         dx = px-left[hit]-MCP[d-1]*np.cos(turn[hit])
-        z2 = dx**2 + 14.5**2
+        z2 = dx**2 + ((24,29,26,22)[d-1]-7.5)**2
         mid = py-MCP[d-1]*np.sin(turn[hit])-(0,2,1,-3)[d-1]
         r = (87.,94.,89.,73.)[d-1]
         lower = mid + np.sqrt(np.maximum(0,(44.,48.,45.,37.)[d-1]**2-z2))

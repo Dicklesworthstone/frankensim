@@ -1,0 +1,200 @@
+// Motor paths between contacts, in the saddle frame (mm). The solver
+// owns every touch. Free fingers anticipate the next one, or come back to
+// a relaxed arch. Time is random access in either direction.
+import {LEAD,TIP,SURFACE,FINGERS,STOP} from "./guitar-engine.js";
+import {articulate,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint} from "./guitar-posture.js";
+
+const {min,max,sin,cos,abs,hypot}=Math;
+const clamp=(q,l=0,h=1)=>min(h,max(l,q));
+const ease=t=>(t=clamp(t),t*t*t*(10+t*(-15+6*t)));
+const mix=(p,q,u)=>p.map((v,i)=>v+u*(q[i]-v));
+
+function pair(list,t){
+  let lo=0,hi=list.length;
+  while(lo<hi){
+    const m=(lo+hi)>>>1;
+    if(list[m].on<=t)lo=m+1;else hi=m;
+  }
+  return [list[lo-1],list[lo]];
+}
+
+function flight(t,rest,prev,next,mcp,open,left) {
+  // Longer rests return to the natural arch of the hand. Short gaps
+  // use one lift, translation and descent, with zero endpoint velocities.
+  const dt=prev?t-prev.off:Infinity, until=next?next.on-t:Infinity;
+  const time=left?5450:3940;
+  if(prev&&dt<=0)return prev.end.slice();
+  if(next&&until<=0)return next.start.slice();
+  let target;
+  if(dt+until<time*1.31){
+    const u=dt/(dt+until);
+    target=mix(prev.end,next.start,ease(u));
+    const up=16*(u*(1-u))**2;
+    target[2]+=up*min(left?13:17,(dt+until)*.0035);
+    if(!left)target[1]+=up*prev.dir*6;
+  }else{
+    const a=prev?ease(1-dt/time):0;
+    const b=next?ease(1-until/time):0;
+    target=rest.slice();
+    if(prev&&a>0)target=mix(target,prev.end,a);
+    if(next&&b>0)target=mix(target,next.start,b);
+    if(!left&&a&&prev)target[1]+=prev.dir*8*4*a*(1-a);
+  }
+  const gap=hypot(...target.map((x,i)=>x-mcp[i]));
+  return gap>open-.1?mix(mcp,target,(open-.1)/gap):target;
+}
+
+function sequence(player,wires,near){
+  const tracks=Array.from({length:10},()=>[]);
+  const hammers=new Set(),drawn=new Set(),last=[];
+  for(const e of player.events){
+    const [t,s,, ,depth,,d,,,,change]=e;
+    if(change>0)hammers.add(e[9]);
+    if(change<0)drawn.add(last[s]);
+    last[s]=e[9];
+    if(change)continue;
+    const start=nailPoint(e,near,wires);
+    const dir=d===0?1:-1;
+    const end=start.slice();
+    end[1]+=dir*((d===0?2.36:2.18)*depth*.76+.8);
+    end[2]-=.68*depth;
+    tracks[5+d].push({on:t-LEAD,off:t+30,start,end,dir,s});
+  }
+  player.seats.forEach((seat,i)=>{
+    const [on,off,s,f,d]=seat;
+    const end=boardPoint(seat,wires),start=end.slice();
+    const wire=wires[s];
+    start[2]+=Math.max(0,wireZ(wire,-650*2**(-f/12),0)-crownZ(-650*2**(-f/12))-wire[7]*500);
+    if(drawn.has(i))end[1]+=3;
+    tracks[d].push({on:on-(hammers.has(i)?48:0),off,start,end,s});
+  });
+  for(const list of tracks)list.sort((a,b)=>a.on-b.on);
+  return tracks;
+}
+
+function playingTip(frame,s,left,p){
+  const {section:b,row:r,card}=frame;
+  const wire=card.wires[s], f=b[p+2];
+  const x=-1000*b[p+1]-(left?650*2**(-f/12):0);
+  let y=wireY(s,x),z;
+  const u=b[p+4]*1000,v=b[p+5]*1000;
+  if(left){
+    z=crownZ(x)+wire[7]*1000+u;
+    y+=v;
+  }else{
+    const theta=b[p+3],a=sin(theta),c=cos(theta);
+    z=wireZ(wire,x,r[STOP+s])-u*c+v*abs(a);
+    y+=u*a+v*Math.sign(a)*c;
+  }
+  return [x,y,z];
+}
+
+function thumbBehind(w){
+  const x=clamp(w[0]-13,-635,-388);
+  const y=clamp(.12*(w[1]-57)-3,-8,7);
+  const depth=17+3*clamp((x+650)/250);
+  return [x,y,.3-depth*Math.sqrt(1-(y/28)**2)];
+}
+
+function relaxed(b,d,left){
+  if(left){
+    return [b[0]+[0,-10,-4,4,11][d],b[1]-[0,54,60,56,44][d],25+abs(d-2)*2];
+  }
+  if(!d)return [b[0]-19,b[1]+60,26];
+  return [b[0]+[0,3,1,2,7][d],b[1]+[0,29,39,45,42][d],18+[0,4,2,5,18][d]];
+}
+
+function clearNeighbours(goals){
+  // Only a free finger can yield its path. Retain a minimum arch and
+  // enough space between relaxed digits for the intermediate phalanges.
+  // A planted string is a constraint, so distribute correction to the
+  // other digits. This is a kinematic controller, not a skin force.
+  for(let pass=0;pass<6;pass++){
+    let changed=false;
+    for(let d=1;d<4;d++){
+      const a=goals[d],b=goals[d+1];
+      if(a.active&&b.active)continue;
+      const x=a.target,y=b.target;
+      const crossing=ease((abs(y[1]-x[1])-27)/14);
+      const width=13.2+4*min(1,a.free+b.free)-.004*min(625,(x[2]-y[2])**2)+11*crossing;
+      const delta=width+x[0]-y[0];
+      if(delta<.02)continue;
+      changed=true;
+      const scale=delta/max(.24,a.free+b.free);
+      x[0]-=a.free*scale;
+      y[0]+=b.free*scale;
+    }
+    if(!changed)break;
+  }
+  for(let d=2;d<=3;d++){
+    if(goals[d].active)continue;
+    const a=goals[d-1].target,b=goals[d+1].target;
+    const space=b[0]-a[0];
+    const u=ease((33-space)/14)*ease((goals[d].target[2]-11)/14);
+    if(u>0){
+      const p=goals[d].target;
+      p[0]+=.80*u*((a[0]+b[0])/2-p[0]);
+      p[2]+=u*max(0,(d===2?53:43)-p[2]);
+    }
+  }
+  for(let d=1;d<=4;d++){
+    const {active,base,target,model}=goals[d];
+    if(active)continue;
+    const reach=hypot(...base.map((u,i)=>u-target[i]));
+    const open=(model[0]+model[1]+model[2])*1000;
+    if(reach>open*.965){
+      const dx=target[0]-base[0],dz=target[2]-base[2];
+      target[1]=base[1]-Math.sqrt(max(1,(open*.965)**2-dx*dx-dz*dz));
+    }
+  }
+}
+
+export function movements(assembly){
+  const {player}=assembly;
+  const full=sequence(player,assembly.wood.wires,false);
+  const near=sequence(player,assembly.wood.wires,true);
+  return frame=>{
+    const {t,row,section,manual,move,shape}=frame;
+    const close=!manual&&frame.build==="bridge";
+    const tracks=close?near:full;
+    const wrist=manual?(shape?.wrist.slice()||[-540,60,110,-30,0]):wristAt(player,t);
+    if(manual&&move){
+      wrist[2]=move.wrist[2];wrist[3]=move.wrist[3];
+      if(row[FINGERS+1])wrist[3]+=1000*row[FINGERS];
+    }
+    const poses=[],goals=[];
+    for(let i=0;i<10;i++){
+      const d=i%5,left=i<5,model=player.digits[d];
+      const base=knuckle(wrist,left,d,close);
+      const p=SURFACE+i*TIP,k=FINGERS+i*TIP,s=section[p]-1;
+      const active=s>=0;
+      let target,free=0;
+      if(left&&!d)target=thumbBehind(wrist);
+      else if(active)target=playingTip(frame,s,left,p);
+      else{
+        const rest=relaxed(base,d,left);
+        const open=(model[0]+model[1]+model[2])*1000;
+        const [prev,next]=manual?[]:pair(tracks[i],t);
+        target=flight(t,rest,prev,next,base,open,left);
+        free=ease(min(prev?t-prev.off:Infinity,next?next.on-t:Infinity)/1900);
+      }
+      goals.push({active,s,k,i,d,left,model,target,base,free});
+    }
+    clearNeighbours(goals);
+    for(const {active,s,k,i,d,left,model,target,base} of goals){
+      const elastic=active?row.subarray(k,k+3):null;
+      const pose=articulate(base,target,d,left,model,undefined,elastic);
+      pose.target=target;
+      pose.s=s;
+      pose.k=k;
+      pose.id=i;
+      pose.active=active;
+      pose.pressure=active?row[k+7]:0;
+      pose.indent=active?1000*row[k+6]:0;
+      pose.flexion=elastic;
+      pose.bone=model;
+      poses.push(pose);
+    }
+    return {wrist,poses};
+  };
+}

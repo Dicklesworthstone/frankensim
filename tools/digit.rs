@@ -104,13 +104,13 @@ impl Digit {
             && (0.0..=1.6).contains(&card[20])
     }
 
-    /// Absolute elevations in the plane of flexion, direction cosine
-    /// along the second transverse axis, and co-contraction (dimensionless).
-    pub fn new(card: &[f64], pose: [f64; 5], thumb: bool, left: bool) -> Option<Self> {
-        let [a, b, c, y, tone] = pose;
+    /// Link elevations, azimuth of reach, muscle tone and rotation of the
+    /// flexion plane about the base-to-contact line. Angles in radians.
+    pub fn new(card: &[f64], pose: [f64; 6], thumb: bool, left: bool) -> Option<Self> {
+        let [a, b, c, yaw, tone, roll] = pose;
         if !Self::admit(card)
             || !pose.iter().all(|x| x.is_finite())
-            || y.abs() > 1.
+            || yaw.abs().max(roll.abs()) > std::f64::consts::PI
             || !(0.2..=3.).contains(&tone)
         {
             return None;
@@ -121,7 +121,6 @@ impl Digit {
         let mut mass = [[0.; 3]; 3];
         let mut horizontal = [0.; 3];
         let mut vertical = [0.; 3];
-        let sign = if thumb { -1. } else { 1. };
         for (i, alpha) in [a, b, c].into_iter().enumerate() {
             let (s, v) = alpha.sin_cos();
             let dx = card[i] * v;
@@ -154,14 +153,28 @@ impl Digit {
         } else {
             [0.012, -0.004, -0.003]
         };
+        // Transport the planar Jacobian into the opposed grip. Rotating
+        // about the line of reach leaves the target and inertia unchanged
+        // but changes the work done by a given transverse force.
+        let (sl, cl) = vertical[0].atan2(horizontal[0]).sin_cos();
+        let (sy, cy) = yaw.sin_cos();
+        let (sr, cr) = roll.sin_cos();
+        let along = [sl, sy * cl];
+        let bend = [cl * cr, cy * sr - sy * sl * cr];
+        let mut tip = [[0.; 3]; 2];
+        for i in 0..3 {
+            let radial = vertical[i] * cl - horizontal[i] * sl;
+            let normal = horizontal[i] * cl + vertical[i] * sl;
+            for j in 0..2 {
+                tip[j][i] = along[j] * radial - bend[j] * normal;
+            }
+        }
+        let palm = if left && !thumb { 1.2 } else { 0. };
         Some(Self {
-            tip: [
-                horizontal.map(|x| -sign * x),
-                vertical.map(|z| sign * y * z),
-            ],
+            tip,
             inverse: adj.map(|v| v.map(|x| x / det)),
             paths: [deep, shallow, extensor, intrinsic],
-            angles: [-a * sign, sign * (a - b), sign * (b - c)],
+            angles: [palm - a, a - b, b - c],
             pad_depth: card[17],
             callus: card[if left { 18 } else { 19 }],
             width: card[14],
@@ -242,7 +255,7 @@ mod tests {
             0.045, 0.025, 0.020, 0.01927, 0.00603, 0.00613, 0.0154, 0.0107, 0.0076, 0.0167, 0.009,
             0., 0.0074, 0.00111, 0.0046, 0.00052, 3e9, 0.0042, 0.00063, 0.00024, 0.69,
         ];
-        Digit::new(&card, [0.5, -0.82, -1.41, -0.93, tone], false, left).unwrap()
+        Digit::new(&card, [0.5, -0.82, -1.41, -1.21, tone, 0.], false, left).unwrap()
     }
 
     #[test]

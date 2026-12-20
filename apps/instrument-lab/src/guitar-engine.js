@@ -15,16 +15,16 @@ export function cards(a, name) {
 // A stroke describes motor motion. Contact loads, endpoint transfers
 // and the edge release itself belong to the Rust port.
 export function stroke(p,near=false){
-  const {d,angles,plane}=p;
+  const {d,angles,yaw}=p;
   const dir=d===0?1:-1;
-  return [d,...angles,plane[1],d===0?1.3:1.,
+  return [d,...angles,yaw,d===0?1.3:1.,
     (d===0?2.36:2.18),dir*(0.87+0.17*Math.cos(angles[2])+(near?.1:0))];
 }
 export function cue(bank,s,kind,params) {
   return bank.box_touch(s,kind,...params);
 }
 
-function gestures(player,near){
+function gestures(player,near,wires){
   const list=[],hammers=new Set(),ties=new Set(),last=[];
   for(const e of player.events){
     const [t,s,f,,depth,x,d,, ,id,change]=e;
@@ -37,19 +37,19 @@ function gestures(player,near){
         list.push([t-425,3,s,[finger,0,0,0,0,0,0.0046+depth*0.00072]]);
       }
     }else{
-      const pose=contact(player,t,e,false,near);
+      const pose=contact(player,t,e,false,near,wires);
       const arm=stroke(pose,near);
       arm[6]*=depth/1000;
-      list.push([t-LEAD,5,s,[...arm,stationAt(x,d,near)/1000,f]]);
+      list.push([t-LEAD,5,s,[...arm,stationAt(x,d,near)/1000,f,pose.roll]]);
     }
     last[s]=e;
   }
   for(const e of player.events)if(!ties.has(e))list.push([e[3],0,e[1]]);
   player.seats.forEach((seat,id)=>{
     const [on,off,s,f,d,inset]=seat;
-    const {angles,plane}=contact(player,on,seat,true);
+    const {angles,yaw,roll}=contact(player,on,seat,true,false,wires);
     const hit=hammers.has(id);
-    const params=[d,...angles,plane[1],1.68,hit?.00285:.0025,0,inset/1000,f];
+    const params=[d,...angles,yaw,1.68,hit?.00285:.0025,0,inset/1000,f,roll];
     list.push([on-(hit?48:0),hit?4:2,s,params]);
     list.push([off,1,s,[d]]);
   });
@@ -69,7 +69,7 @@ export class Guitar {
     if(b.box_section_size()!==SECTION)throw Error("Wrong wire section size");
     this.section=new Float32Array(b.memory.buffer,b.box_section(128),SECTION);
     this.sample = this.cursor = 0;
-    this.events=live?[]:gestures(assembly.player,name==="bridge");
+    this.events=live?[]:gestures(assembly.player,name==="bridge",assembly[name==="gold"?"gold":"wood"].wires);
   }
   save() {
     if (!this.b.box_checkpoint(false)) throw Error("Cannot save");

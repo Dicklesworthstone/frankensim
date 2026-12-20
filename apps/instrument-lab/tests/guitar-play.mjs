@@ -5,11 +5,53 @@ import {readFileSync} from "node:fs";
 import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP} from "../src/guitar-engine.js";
 import {at,moment,solvePage} from "../src/guitar-pages.js";
 import {grasp,motion} from "../src/guitar-technique.js";
+import {movements} from "../src/guitar-movement.js";
+import {articulate,contact} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
 
 const a=JSON.parse(readFileSync(process.argv[2]));
 const module=new WebAssembly.Module(readFileSync(process.argv[3]));
 const {digits}=a.player;
+
+test("G1. Finger deflection under load agrees with kinematics, including thumb opposition",()=>{
+  const bank=new Guitar(module,a,"wood");
+  const poseAt=movements(a);
+  const used=new Set();
+  const b=a.player.events[0][0];
+  bank.solve(b-1000,()=>{});
+  for(let index=0;index<100;index++){
+    bank.solve(44,()=>{});
+    const t=bank.sample;
+    // A score event can split the block. Retrieve the exact last sample.
+    bank.solve(1,()=>{},()=>0);
+    const row=bank.row.subarray(0,STRIDE);
+    const hands=poseAt({t,card:a.wood,build:"wood",section:bank.section,row});
+    for(const p of hands.poses){
+      for(let i=0;i<3;i++){
+        const length=Math.hypot(...p.joints[i+1].map((x,j)=>x-p.joints[i][j]));
+        assert.ok(Math.abs(length-digits[p.d][i]*1000)<1e-7);
+      }
+      if(!p.active)continue;
+      const event=p.left?
+        a.player.seats.find(([start,end,s,,d])=>s===p.s&&d===p.d&&start<=t&&end>t):
+        a.player.events.find(([when,s,,,,,d])=>s===p.s&&d===p.d&&Math.abs(when-t)<750);
+      assert.ok(event);
+      const mount=contact(a.player,event[0],event,p.left,false,a.wood.wires);
+      const u=mount.joints[0],v=mount.joints[3];
+      // Symmetric perturbation of the actual articulated links,
+      // independent of the Rust Jacobian used at this contact.
+      const tip=h=>articulate(u,v,p.d,p.left,p.bone,mount.roll,
+        p.flexion.map(x=>x*h)).joints[3];
+      const hi=tip(.001),lo=tip(-.001);
+      for(let axis=0;axis<2;axis++){
+        const actual=(hi[2-axis]-lo[2-axis])/2;
+        assert.ok(Math.abs(actual-row[p.k+8+axis])<1e-7);
+      }
+      used.add(p.id);
+    }
+  }
+  assert.ok(used.has(5)&&[...used].some(i=>i<5)&&[...used].some(i=>i>5));
+});
 
 test("G1. Integrating a wire section over the fingertip recovers the measured deflection",()=>{
   const b=new Guitar(module,a,"wood");

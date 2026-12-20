@@ -1,7 +1,7 @@
 // Build seekable states, never prerecorded sound, for the site. Also write
 // local three-receiver WAV files to audition the very same solve.
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
-import {Guitar, RATE, INTERVAL, STRIDE, variants} from "../src/guitar-engine.js";
+import {Guitar, RATE, INTERVAL, STRIDE, FINGERS, TIP, STOP, variants} from "../src/guitar-engine.js";
 import {strict as assert} from "node:assert";
 
 const [json, wasm, dir, version, seconds] = process.argv.slice(2);
@@ -17,11 +17,24 @@ for (const name of version ? [version] : variants) {
   const states = new Float64Array(Math.ceil(count/INTERVAL)*bank.state.length);
   const start = performance.now();
   let peak = 0, square = 0, releases = 0, first, work = 0, back = 0;
+  let press=0, excursion=0, tendon=0, checked=0;
+  const notes=assembly.player.events;
   for (let i=0; i<count; i+=INTERVAL) {
     states.set(bank.save(), (i/INTERVAL)*bank.state.length);
     bank.solve(Math.min(INTERVAL,count-i),(t,row,n)=>{
       for(let j=0; j<n; j++){
         const k=j*STRIDE;
+        // Verify the active termination just after the attack. A
+        // missed hammer-on need not cause any numerical failure.
+        while(checked<notes.length && notes[checked][0]+624<=t+j) {
+          const [when,s,f]=notes[checked++];
+          assert.equal(row[k+STOP+s],f,"missed fret "+f+" at "+when/RATE);
+        }
+        if(!(j%8))for(let p=k+FINGERS;p<k+STOP;p+=TIP){
+          press=Math.max(press,row[p+7]);
+          tendon=Math.max(tendon,row[p+3],row[p+4]);
+          excursion=Math.max(excursion,Math.abs(row[p]),Math.abs(row[p+1]),Math.abs(row[p+2]));
+        }
         for (let s=0; s<6; s++) {
           const base=k+22+10*s;
           if(row[base+9]) {
@@ -40,7 +53,7 @@ for (const name of version ? [version] : variants) {
       }
     });
   }
-  console.log(name,{first,releases,peak,rms:Math.sqrt(square/pcm.length),work,back,
+  console.log(name,{first,releases,checked,press,tendon,excursion,peak,rms:Math.sqrt(square/pcm.length),work,back,
                      seconds:(performance.now()-start)/1000});
   // Seek into a ringing note. Check all three channels and final state.
   const i=Math.floor(0.52*count/INTERVAL)*INTERVAL;

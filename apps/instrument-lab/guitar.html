@@ -22,7 +22,7 @@
 <section class="workbench">
  <div class="stage">
   <nav id="views" aria-label="Physics view">
-   <button data-view="whole" aria-pressed="true">Instrument</button><button data-view="release">Nail</button>
+   <button data-view="whole" aria-pressed="true">Instrument</button><button data-view="hands">Hands</button><button data-view="release">Nail</button>
    <button data-view="plate">Top</button><button data-view="inside">Bracing</button>
    <button data-view="modes">Modes</button><button data-view="air">Air</button>
    <button data-view="spectrum">Spectrum</button>
@@ -35,6 +35,18 @@
   </div>
   <div id="layers">
    <button id="full">Full</button><button id="body">Body</button><button id="neck">Neck</button>
+   <button id="player" aria-pressed="true">Player</button>
+   <button id="hands" aria-pressed="false" hidden>Both</button>
+   <button id="left" aria-pressed="true" hidden>Fretting</button>
+   <button id="right" aria-pressed="false" hidden>Plucking</button>
+   <button id="cut" aria-pressed="false" hidden>Anatomy</button>
+   <select id="digit" aria-label="Digit to inspect" hidden>
+    <option value="-1">Auto finger</option>
+    <optgroup label="Fretting hand"><option value="1">Index · 1</option><option value="2">Middle · 2</option>
+     <option value="3">Ring · 3</option><option value="4">Little · 4</option></optgroup>
+    <optgroup label="Plucking hand"><option value="5">Thumb · p</option><option value="6">Index · i</option>
+     <option value="7">Middle · m</option><option value="8">Ring · a</option></optgroup>
+   </select>
    <button id="field" aria-pressed="false">Motion</button><button id="mesh" aria-pressed="false">Mesh</button>
    <select id="mode" aria-label="Normal mode" hidden></select>
    <button id="catch">Catch a release</button>
@@ -92,6 +104,9 @@
  <p>This is a new six-string reading in drop D. The clock follows Yepes through both repeats. The recording supplies phrasing and notes. Every sound you hear here starts with a moving string.</p>
  <h3>Catch the instant of release</h3>
  <p>Try “Catch a release” during a run. Step back one sample. The nail is bent and the string still pushes against it. Step forward. The force vanishes as the string clears the edge. Follow the energy into the top, then look at the other strings.</p>
+ <h3>Follow a finger</h3>
+ <p>In Hands, choose Fretting or Plucking. Select Anatomy. The red tendon draws the last bone in towards the palm. The teal pair pulls on the middle bone. Cream bands mark the extensor path, ochre bands the collateral ligaments, and amber pads the soft pulp beneath the callus. Try the first run in bar 17 at one twentieth speed. Watch how a fingertip plants before the higher one lifts.</p>
+ <p>Fingering is reconstructed. A planner chooses grips and sets the unloaded paths. Contact deflects the three-link fingers against elastic tendons and joint limits, compresses the layered pad and bends the nail. Only the digits touching a string carry measured loads here. The visible skin, tendon routes, thumb support behind the neck and sleeves illustrate the posture. This is a model of a player, without tracking of the performer’s actual hands.</p>
  <h3>Listen to the geometry</h3>
  <p>“Near the bridge” brings the right wrist to 51% of its original distance. Each finger has its own reach. Compare a repeated bar. The shorter leverage changes both the load and which partials respond. In gold, plates, bars, bridge, rib supports and wires take the properties of 14-karat alloy. Solid gold at high E would exceed the strength limit, so all six are tuned down an octave. This is a thought experiment without a structural safety claim.</p>
  <h3>What the model can show</h3>
