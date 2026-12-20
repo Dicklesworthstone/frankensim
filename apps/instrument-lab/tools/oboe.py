@@ -843,6 +843,8 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         ordinal = i - bar_start + 1
         k, p, g, z = position(i)
         span = d / RATE
+        opening_bass = j == 1 and b in (1, 2) and m == 69 and i > 0 and track[i - 1][2] == 76
+        clear_attack = not join and not opening_bass and (m == 68 or (m == 69 and span < 0.5))
         # On A, B-flat and sustained C the old lip motion excited competing
         # registers. The player aims for 46% of static closure under the
         # applied wind. No feedback from the sounding note.
@@ -1162,7 +1164,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 level = 1
                 if j == 1 and b == 1 and m > 69:
                     level = opening_breath((clock - track[0][0]) / RATE)
-                elif j == 1 and b in (1, 2) and m == 69 and track[i - 1][2] == 76:
+                elif opening_bass:
                     # Leave hole 17 open on the two bass replies. Bring
                     # the air back after venting the upper resonance.
                     pads |= 1 << 16
@@ -1192,8 +1194,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 # resonance beating against the new note. Clear holes
                 # 9–11 briefly, then relax the jaw. Keep the two opening
                 # bass releases above, and don't interrupt slurs.
-                opening_bass = j == 1 and b in (1, 2) and m == 69 and track[i - 1][2] == 76
-                if not join and not opening_bass and (m == 68 or (m == 69 and span < 0.5)):
+                if clear_attack:
                     if age < 0.015:
                         pads |= 7 << 8
                     hold, relax = (0.04, 0.15) if j == 3 else (0.025, 0.10)
