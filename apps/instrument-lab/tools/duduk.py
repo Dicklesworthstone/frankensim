@@ -10,7 +10,7 @@ SCORE = Path(__file__).resolve().parents[3] / "data/instruments/phrases/duduk.ts
 # Keep the right hand on the tube in the upper register.
 CHART = {
     52: (0, .034, 218), 54: (512, .037, 223), 55: (768, .050, 218),
-    57: (896, .051, 224), 58: (960, .008, 261), 59: (960, .283, 207),
+    57: (896, .051, 224), 58: (960, .039, 225), 59: (960, .247, 207),
     60: (992, .051, 221), 61: (560, .040, 219), 62: (536, .095, 220),
     64: (540, .067, 189), 66: (542, .022, 197),
     67: (542, .318, 168), 69: (543, .175, 216)
@@ -19,7 +19,7 @@ CHART = {
 # the extra effort at a crest. Rehearsed on this model without a receiver.
 AIR = {
     52: (.445, .034), 54: (.451, .037), 55: (.453, .046),
-    57: (.435, .044), 58: (.519, .050), 59: (.491, .040),
+    57: (.448, .039), 58: (.464, .04), 59: (.491, .040),
     60: (.439, .043), 61: (.437, .047), 62: (.446, .050),
     64: (.454, .036), 66: (.491, .028), 67: (.460, .045), 69: (.485, .044)
 }
@@ -44,14 +44,19 @@ def effort_at(t,knots):
         if t<e: return a+(b-a)*ramp((t-s)/(e-s))
     return knots[-1][1]
 
+def neighbour(notes,t,j):
+    if j and (j+1==len(notes) or t<(notes[j][0]+notes[j+1][0])*.5):
+        return j
+    return j+1
+
 def transition(notes, t, j):
     """Open from the foot, shading the first speaking hole through the turn."""
     key = notes[j][1]
     mask = CHART[key][0]
     # Changes in the hand and the embouchure need not be simultaneous.
-    idx = j if j and t - notes[j][0] < .083 else j + 1
-    if idx >= len(notes) or notes[idx][0] - t > .086:
-        return mask, 6 if key == 58 else -1, .40
+    idx=neighbour(notes,t,j)
+    if idx >= len(notes) or abs(notes[idx][0] - t) > .133:
+        return mask, 6 if key == 58 else -1, .397
     when, dest = notes[idx]
     src = notes[idx - 1][1]
     before, after = CHART[src][0], CHART[dest][0]
@@ -59,20 +64,20 @@ def transition(notes, t, j):
         return mask, -1, 0.
     if 58 in (src,dest):
         # Roll the middle finger off one edge, keep ring and little raised.
-        u = ramp((t - when + .074) / .152)
+        u = ramp((t - when + .142) / .211)
         lift = u if dest == 58 else 1 - u
-        return 960, 6, .40 * lift
+        return 960, 6, .397 * lift
     # The uppermost changed finger is rolled off over the interval. The
     # lower fingers follow it with a few ms' spread, even in a quick flick.
     first = ((before ^ after) & -(before ^ after)).bit_length() - 1
     turn = when - notes[idx-1][0] < .28
     travel = .019 if turn else .035 + .010 * math.sin(when)
-    phase = (t - when) / travel
+    phase = (t - when + .022) / travel
     up = bool(after & (1 << first))
     lift = ramp(phase+.36) if up else ramp(.64-phase)
     for h in range(first+1,10):
         delay = .18*travel + .0023*(h-first) if up else -.0017*(h-first)
-        flag = after if t >= when+delay else before
+        flag = after if t >= when+delay-.019 else before
         mask = (mask & ~(1 << h)) | (flag & (1 << h))
     return mask | (1 << first), first, lift
 
@@ -82,17 +87,17 @@ def lips(notes, t, j):
     key = notes[j][1]
     def pose(n):
         return (*CHART[n][1:], *AIR[n])
-    idx = j if j and t-notes[j][0]<.09 else j+1
+    idx = neighbour(notes,t,j)
     if idx >= len(notes):
         return pose(key)
     when, b = notes[idx]
     a = notes[idx-1][1]
     if {a,b} == {66,67}:
-        lead, span = .042, .124
+        lead, span = .056, .100
     elif b == 69:
-        lead, span = .052, .084
+        lead, span = .066, .090
     else:
-        lead, span = .032, .083
+        lead, span = .049, .094
     u = ramp((t - when + lead) / span)
     return tuple(x+(y-x)*u for x,y in zip(pose(a),pose(b)))
 
@@ -119,13 +124,20 @@ def play(score, seconds):
         phase = math.tau*line['rate']*(t-start)+.74*math.sin(3*t)+.45*math.sin(5.3*t)
         dwell = min(age, left, notes[j+1][0]-t if j+1<len(notes) else left)
         swell = .67+.22*math.sin(t*1.64)+.11*math.sin(t*2.8)
-        swing = line['jaw']*swell*ramp((dwell-.06)/.78)
+        swing = line['jaw']*swell*ramp((dwell-.08)/.81)
         jaw = swing*(math.sin(phase)+.14*math.sin(2*phase+.34))
         scoop = (1-ramp(age/.35)) if not j else 0
-        travel = .086 if note in (67,59) else .031
-        support = max(0,load + travel*jaw + .025*(level-.45) - min(load,.032)*scoop)
-        opening = gap*(.715+.625*level+.011*jaw+.015*scoop)
-        ratio = floor+reach*level+.002*jaw
+        # Fingerings share some notes. Lip roll and a squeeze on the
+        # lower blade carry the vibrato. The diaphragm moves more slowly.
+        travel, pinch = {
+            67:(.222,.135), 66:(.096,.072), 64:(.110,.094),
+            62:(.104,.086), 59:(.132,.081), 61:(.085,.064),
+        }.get(note,(.054,.052))
+        base = max(0,load + .025*(level-.45) - min(load,.032)*scoop)
+        support = max(0,base + travel*jaw)
+        tonic = gap*(.715+.625*level+.014*scoop)
+        opening = tonic*(1-pinch*jaw)
+        ratio = floor+reach*level+.005*jaw
 
         # Let the column relax before large lower slurs. Keep pressure up
         # on the short upper turns so the oscillation follows the new vent.
@@ -161,7 +173,7 @@ def play(score, seconds):
                 old_gap *= .715+.625*last_level
             opening = old_gap+u*(opening-old_gap)
             support = old_load+u*(support-old_load)
-        pressure = opening*15*(1+1.915*support)/(1-.30*support)*ratio
+        pressure = tonic*15*(1+1.915*base)/(1-.30*base)*ratio
         pressure *= ramp(elapsed/(.58*lead))*ramp(left/(.28*line['release']))
         tongue = (.105 if low else .062)*ramp(elapsed/.03)*ramp((.61*lead-elapsed)/.028)
         yield f'96 {mask} {pressure:.5f} {opening:.5f} {tongue:.6f} {support:.7f} {finger} {shade:.7f}\n'
@@ -178,8 +190,12 @@ def listen(raw, out, seconds, sample=False):
     n=131072
     b=n//2
     h=np.fromfile(raw/'room.f32','<f4').reshape(6,11,-1)
-    if sample: h=h[2:4]
-    assert h.shape[-1]<=b
+    if sample is True: h=h[2:4]
+    else:
+        dry=np.fromfile(raw/'direct.f32','<f4').reshape(2,11,-1)
+        h=dry if sample=='direct' else np.concatenate((h,dry))
+    if h.shape[-1]>b or not np.isfinite(h).all():
+        raise ValueError('Invalid observer impulse')
     H=rfft(h,n,axis=-1)
     flow=np.memmap(raw/'flow.f32','<f4','r',shape=(seconds*RATE,11))
     previous=np.zeros((1,11),np.float32)
@@ -195,19 +211,22 @@ def listen(raw, out, seconds, sample=False):
         pa[:,:b]+=tail
         tail=pa[:,b:]
         values=pa[:,:len(src)]
-        assert np.isfinite(values).all()
+        if not np.isfinite(values).all():
+            raise ValueError('Nonfinite pressure at listener')
         peak=max(peak,float(abs(values).max()))
-        assert peak<2.,peak
+        if peak>=2.:
+            raise ValueError(f"Clipped at {peak:.4f} Pa")
         audio[:,i:i+b]=np.rint(values*(32767/2))
     print('max Pa',peak,flush=True)
     if sample:
         write(raw/'sample.wav',RATE,audio[0])
         return
     assets={}
-    for pos,name in enumerate(['foot','centre','reed']):
+    for pos,name in enumerate(['foot','centre','reed','direct']):
         target=out/(name+'.flac')
         subprocess.run(['ffmpeg','-v','error','-n','-f','s16le','-ar','48000','-ac','2',
-            '-i','pipe:0',str(target)],input=audio[2*pos:2*pos+2].T.tobytes(),check=True)
+            '-i','pipe:0','-threads','1','-compression_level','9',str(target)],
+            input=audio[2*pos:2*pos+2].T.tobytes(),check=True)
         assets[name]=digest(target.read_bytes())
     return assets
 

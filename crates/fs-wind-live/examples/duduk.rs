@@ -9,19 +9,29 @@ fn file(dir:&Path,name:&str)->BufWriter<File>{
     BufWriter::new(File::create_new(dir.join(name)).unwrap())
 }
 
-fn room(dir:&Path,p:&Profile){
+fn room(dir:&Path,p:&Profile,space:&str){
     let mut f=file(dir,"room.f32");
     let mut spec=RoomSpec::small_club();
     spec.scatter_sigma=0.;
-    spec.size_m=[8.6,12.7,5.7];
-    spec.wall_reflection=[[0.84_f64.sqrt();2],[0.84_f64.sqrt();2],[0.90_f64.sqrt(),0.78_f64.sqrt()]];
-    spec.provenance="estimated timber recital room".into();
+    // Four estimates, fixed listener and outlet positions in every one.
+    // A side wall coefficient of zero removes its entire image family.
+    let (size,walls)=match space{
+        "recital"=>([8.6,12.7,5.7],[[0.84_f64.sqrt();2],[0.84_f64.sqrt();2],[0.90_f64.sqrt(),0.78_f64.sqrt()]]),
+        "stage"=>([14.,18.,7.],[[0.,0.],[0.62,0.],[0.95,0.48]]),
+        "hall"=>([14.4,22.1,8.7],[[0.92,0.94],[0.88,0.77],[0.91,0.89]]),
+        "studio"=>([7.,7.,3.6],[[0.64,0.70],[0.65,0.52],[0.83,0.59]]),
+        _=>panic!("expected recital, stage, hall or studio")
+    };
+    spec.size_m=size;
+    spec.wall_reflection=walls;
+    spec.provenance=format!("estimated {space}");
     let mut geo=file(dir,"shape.tsv");
     for h in &p.holes[..p.ports] {
         writeln!(geo,"{}\t{}\t{}\t{}\t{}",h.x,h.radius,h.chimney,h.bore,h.azimuth).unwrap();
     }
     writeln!(geo,"{}\t{}\t0\t0\t0",p.length,p.pieces[0].r1).unwrap();
     // x along the instrument, y towards the audience. Three pairs of omnis.
+    let mut dry=file(dir,"direct.f32");
     for seat in [-1.,0.,1.] {
         for ear in [-0.085,0.085] {
             let mic=MicPlacement{position_m:[4.3+seat+ear,3.9,1.35],polar:MicPolar::omni()};
@@ -30,6 +40,11 @@ fn room(dir:&Path,p:&Profile){
                 let source=SourcePlacement{position_m:[4.3+x-p.length/2.,2.75+y,1.18+z],directivity:None};
                 let ir=compute_room_impulse(&spec,source,mic,SAMPLE_RATE as u32,7).unwrap();
                 let mut response=ir.reflected_ir;
+                if seat==0.{
+                    for value in ir.direct_ir.iter().copied().chain(std::iter::repeat(0.)).take(response.len()){
+                        dry.write_all(&(value as f32).to_le_bytes()).unwrap();
+                    }
+                }
                 for (r,d) in response.iter_mut().zip(ir.direct_ir){*r+=d;}
                 for r in response{f.write_all(&(r as f32).to_le_bytes()).unwrap();}
             }
@@ -52,7 +67,7 @@ fn main() {
             writeln!(anatomy).unwrap();
         }
         let v=&mut player.voice;
-        room(dir,&v.geometry);
+        room(dir,&v.geometry,args.next().as_deref().unwrap_or("recital"));
         v.observe_outlets();
         let load=v.airway();
         let mut profile=file(dir,"vocal.tsv");
