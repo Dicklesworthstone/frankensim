@@ -7,8 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, intake_pressure, device, metal_card, pads, player,
-                             perform,
-                             register_study, score, sheet_text)
+                             perform, register_study, score, sheet_text)
 from flute_room import kernel
 
 
@@ -330,6 +329,11 @@ class Performance(unittest.TestCase):
                 hz = pitch(data[(body-start)*48:,1])
                 target = 440*2**((midi-69)/12)
                 self.assertLess(abs(1200*np.log2(hz/target)), 75)
+                if i==43:
+                    # A high partial can dominate the E4 attack and
+                    # disappear just in time for the note-body test.
+                    attack = data[(onset-start+45)*48:(onset-start+95)*48,1]
+                    self.assertLess(abs(1200*np.log2(pitch(attack)/target)), 75)
                 if i==96:
                     # F4 after the intake used to spend its first half on F5.
                     first = pitch(data[(onset-start+40)*48:(onset-start+145)*48,1])

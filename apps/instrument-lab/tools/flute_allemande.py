@@ -657,11 +657,19 @@ def player(notes, *, positions_only=False):
             if a>stop[i-1] and key<=65:
                 # Seat the long column in advance during the intake.
                 controls[max(stop[i-1],a-60):a,5:] = target[i,5:]
-            elif key==64 and old-key>=9 and i+1<len(notes) and pitches[i+1]==74:
-                # Prepare the short E before the vented D. Give the
-                # slower left ring time to land through the exchange.
+            elif a==stop[i-1]:
+                # Give the left ring time to land on the low E. Coming
+                # from G into vented D the index must lift as the three
+                # right fingers come down, before the tongue releases.
+                if key==64 and old-key>=9 and i+1<len(notes) and pitches[i+1]==74:
+                    # Borrow less of the upper note in the quicker repeat.
+                    lead = 8 if a-start[i-1]>=190 else 7
+                elif key==74 and old==67 and b-a<200:
+                    lead = 9
+                else:
+                    continue
                 first = max(start[i-1],a-86)
-                controls[first:a,5:] = controls[first+7:a+7,5:]
+                controls[first:a,5:] = controls[first+lead:a+lead,5:]
     return controls.astype("<f4") if positions_only else perform(controls, score_timing=True)
 
 
@@ -705,6 +713,11 @@ def phrase(notes, t, controls):
                 extra = .16
             elif key==76 and b-a<=140 and -9<drop<=-4:
                 extra = .065
+            elif (key==76 and drop in (-9,-7) and i+1<len(notes)
+                  and pitches[i+1] in (72,73)):
+                # When E turns straight back to C or C sharp, start
+                # rolling out sooner. A full advance can catch mode 3.
+                extra = .095
             elif key==77 and drop<=-8:
                 # The jump from low G already advances the lips. A
                 # second advance can catch the third mode in cold air.

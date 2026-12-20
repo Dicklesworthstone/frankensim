@@ -98,6 +98,7 @@ test('G2. All 25 fingerings speak in their intended register on a continuous sca
       for(let j=0;j<128;j++)left[i*128+j]=p.audio[j*2];
     }
     assert.ok(left.every(x=>Math.abs(x)<1));
+    assert.deepEqual([...p.next.subarray(5)],card.positions[key-62].pads,'settled fingering '+key);
     const hz=frequency(left.subarray(3900));
     assert.ok(Math.abs(1200*Math.log2(hz/440)-100*(key-69))<50,key+' at '+hz+' Hz');
   }

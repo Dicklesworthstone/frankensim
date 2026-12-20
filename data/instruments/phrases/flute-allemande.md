@@ -815,3 +815,32 @@ All four runs use controls SHA-256
 | Warm 14K | `c78d9505774fb7c38b0e7faaf874e020aa1ccec60f7734b89e6409452a9e0dfa` |
 | Cold silver | `9d310f8a2ac688a7786ad83d7ece709c8adacbd0c3714fbe223c2ac3730b0504` |
 | Cold 14K | `8d212c6b66ce3673cedb26f66e39be687b42c859365cde82f2ffe194a7c0294e` |
+
+### Fingertip contact and lip travel
+
+Listen to the low E at 9.425 s and the answering E an octave higher at
+70.542 s. A fast landing can let a high partial cover the first E.
+The hand now borrows 8 ms from the preceding upper voice, 7 ms in the
+quicker repeat. Both warm takes have all 1,022 note bodies within
+75 cents at the mouth, and 1,003 at the gallery pair (previously 1,006).
+The gallery still carries the preceding G into the D at 154.529 s.
+In both cold versions the median shift is −62 cents. Seven early windows
+per cold take have a dominant component over 250 cents from the written
+note between 45 and 95 ms. Neither warm take shows that deviation.
+
+The single-channel melody comparison with Pahud matched 974 of 1,035
+detections. The median interval difference was 20 ms, with 171 of 909
+joins differing by at least 50 ms. It detected 178 brief changes to
+another pitch, down from 206, against 109 in the recording. These counts
+include ornaments and harmonics. The simulated articulation still sounds
+more even, especially in the alternating registers around 144–162 s.
+
+All four continuous runs use controls SHA-256
+`74c5c9c35f94e49d247f75cc2e4114cb70b9c04fa9d481fda9a3d87035864f14`.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `d95d88eb08212c09f1b26a0ead0143696802450fa2c1443bead980d5d4b4c12e` |
+| Warm 14K | `1c86cde6243dc340098c1028d658a23e8936bf61d47633cc804c550660173208` |
+| Cold silver | `796d4c604cc9124169118a0c415dc5df4344a3bfe87609c3a355e1098c9b17e2` |
+| Cold 14K | `6799737cc5c58bc465c63dfab23575bc71100a6fab5dd4633efa559e5ee02db4` |
