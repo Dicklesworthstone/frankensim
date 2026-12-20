@@ -54,6 +54,8 @@ test("G2 · each live fingering speaks from rest and through a connected scale",
 
 test("G2 · D3 to B♭5 and register jumps through the live two-mic path",()=>{
   const voice=make(),room=voice.room();
+  const chart=new WebAssembly.Instance(wasm,{}).exports;
+  assert.ok(chart.wind_init(warm,.5));
   assert.ok(room.length>2*rate/10 && room.every(Number.isFinite));
   assert.notDeepEqual(room.subarray(0,room.length/2),room.subarray(room.length/2));
   const block=new Float32Array(2*256+probes),audio=new Float32Array(256*36);
@@ -69,9 +71,42 @@ test("G2 · D3 to B♭5 and register jumps through the live two-mic path",()=>{
     }
     assert.ok(block.every(Number.isFinite));
     assert.ok(block.subarray(256,512).some(s=>s!==0));
+    // All 24 mechanisms must actually reach the requested fingering.
+    const {index,vent}=notes[note];
+    const mask=chart.wind_fingering(index)|(vent?1<<(vent-1):0);
+    for(let i=0;i<24;i++)assert.ok(Math.abs(block[512+166+i]-((mask>>i)&1))<1e-5,
+      concert+" did not seat or lift hole "+(i+1));
     const hz=strongest(audio.subarray(4800));
     assert.ok(Math.abs(hz-440*2**((midi-69)/12))<12,concert+" sounded at "+hz);
   }
+});
+
+test("G3 · thumb rolls, compression and loss of seal under reduced effort",()=>{
+  const voice=make(),frame=new Float32Array(128+probes);
+  const row=frame.subarray(128),hand=row.subarray(width);
+  const play=n=>{for(let i=0;i<n;i++)voice.render(frame,128);};
+  voice.play({note:2,breath:2400}); // A4, all closed except the register vent
+  play(1);
+  assert.equal(hand[1],0);
+  assert.equal(row[183],1);
+  play(2);
+  assert.ok(row[183]>0 && row[183]<1 && row[189]>0 && row[189]<1);
+  assert.notEqual(row[183],row[166]);
+  play(25);
+  assert.equal(row[183],0);
+  assert.equal(row[189],1);
+  assert.ok(hand[9*12+1]>0 && hand[1]>.3 && hand[1]<2);
+  assert.ok(hand[2]>hand[1] && hand[6]>0 && hand[7]>hand[6]);
+  assert.ok(Math.abs(hand[0]-hand[6]-hand[7])<1e-6);
+  assert.ok(row[422]>0 && row[423]>.0004 && row[423]<.00065);
+  voice.play({grip:0});
+  play(30);
+  assert.equal(hand[1],0);
+  assert.equal(hand[7],0);
+  assert.ok(row[183]>0 && row[166]===1 && row[189]===0);
+  voice.play({grip:.75});
+  play(30);
+  assert.ok(row[183]===0 && row[166]===0 && row[189]===1);
 });
 
 test("G3 · a quick tap speaks and buffered and direct synthesis are sample-identical",()=>{
