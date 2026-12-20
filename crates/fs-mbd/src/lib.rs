@@ -272,6 +272,8 @@ pub enum DynamicsError {
     UnsupportedReferenceOffset,
     /// A step duration must be finite and strictly positive.
     InvalidStepDuration,
+    /// A per-second damping loss fraction must be finite and lie in `[0, 1]`.
+    InvalidDampingFraction,
     /// The bounded implicit rotational solve did not converge; reduce the step.
     RotationalSolveFailed,
 }
@@ -304,6 +306,8 @@ impl fmt::Display for DynamicsError {
             Self::InvalidStepDuration => {
                 formatter.write_str("step duration must be finite and positive")
             }
+            Self::InvalidDampingFraction => formatter
+                .write_str("damping loss fraction per second must be finite and lie in [0, 1]"),
             Self::RotationalSolveFailed => formatter.write_str(
                 "implicit rotational midpoint did not converge; reduce the step duration",
             ),
@@ -863,6 +867,223 @@ impl MassProperties {
         )
         .map(|_| ())
     }
+}
+
+/// Relative principal-inertia conditioning ratio floor (`32 * f64::EPSILON`).
+///
+/// Scale-free: a micro-scale MEMS or watch-gear body with principal moments
+/// around `1e-18 kg·m^2` passes conditioning as long as `I_min > 32 * eps * I_max`,
+/// without any dimensional absolute cutoff.
+pub const PRINCIPAL_INERTIA_RELATIVE_FLOOR: f64 = 32.0 * f64::EPSILON;
+
+/// Compute inverse principal inertia `[1/I_x, 1/I_y, 1/I_z]` under a scale-free
+/// relative conditioning test `I_min > 0 && I_min > 32 * f64::EPSILON * I_max`.
+///
+/// Refuses non-finite, non-positive, or relatively singular tensors with
+/// [`DynamicsError::InvalidPrincipalInertia`] while admitting well-conditioned
+/// micro-scale bodies (e.g. `1e-18 kg·m^2`) cleanly.
+pub fn principal_inverse_inertia_conditioned(
+    principal_moments: [f64; 3],
+) -> Result<[f64; 3], DynamicsError> {
+    if principal_moments.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return Err(DynamicsError::InvalidPrincipalInertia);
+    }
+    let i_max = principal_moments[0]
+        .max(principal_moments[1])
+        .max(principal_moments[2]);
+    let i_min = principal_moments[0]
+        .min(principal_moments[1])
+        .min(principal_moments[2]);
+    if !(i_min > PRINCIPAL_INERTIA_RELATIVE_FLOOR * i_max) {
+        return Err(DynamicsError::InvalidPrincipalInertia);
+    }
+    let inv = [
+        1.0 / principal_moments[0],
+        1.0 / principal_moments[1],
+        1.0 / principal_moments[2],
+    ];
+    if inv.iter().any(|v| !v.is_finite() || *v <= 0.0) {
+        return Err(DynamicsError::InvalidPrincipalInertia);
+    }
+    Ok(inv)
+}
+
+/// Opt-in mass properties for explicitly admitted degenerate point-mass or
+/// collinear-line sub-models where one or more principal rotational axes have
+/// zero or relatively singular moment of inertia.
+///
+/// Unlike [`MassProperties`] (which remains strictly symmetric positive-definite
+/// for 3D solid volumes), [`LockedAxisMassProperties`] locks each singular
+/// principal axis (`I_k == 0` or `I_k <= 32 * eps * I_max`) to exact `0.0`
+/// inverse inertia rather than inventing a fictitious unit-sphere inertia.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LockedAxisMassProperties {
+    mass: f64,
+    principal_moments: [f64; 3],
+    inverse_principal_moments: [f64; 3],
+    locked_axes: [bool; 3],
+    principal_to_body: UnitQuaternion,
+}
+
+impl LockedAxisMassProperties {
+    /// Validate mass and principal moments (`>= 0`), locking any zero or
+    /// relatively singular principal axis to exact `0.0` inverse inertia.
+    pub fn new(
+        mass: f64,
+        principal_moments: [f64; 3],
+        principal_to_body: UnitQuaternion,
+    ) -> Result<Self, DynamicsError> {
+        if !mass.is_finite() || mass <= 0.0 {
+            return Err(DynamicsError::InvalidMass);
+        }
+        if principal_moments.iter().any(|v| !v.is_finite() || *v < 0.0) {
+            return Err(DynamicsError::InvalidPrincipalInertia);
+        }
+        let i_max = principal_moments[0]
+            .max(principal_moments[1])
+            .max(principal_moments[2]);
+        let mut inverse_principal_moments = [0.0; 3];
+        let mut locked_axes = [false; 3];
+        for k in 0..3 {
+            let ik = principal_moments[k];
+            if ik == 0.0 || (i_max > 0.0 && ik <= PRINCIPAL_INERTIA_RELATIVE_FLOOR * i_max) {
+                locked_axes[k] = true;
+                inverse_principal_moments[k] = 0.0;
+            } else {
+                let inv = 1.0 / ik;
+                if !inv.is_finite() || inv <= 0.0 {
+                    return Err(DynamicsError::InvalidPrincipalInertia);
+                }
+                inverse_principal_moments[k] = inv;
+            }
+        }
+        Ok(Self {
+            mass,
+            principal_moments,
+            inverse_principal_moments,
+            locked_axes,
+            principal_to_body,
+        })
+    }
+
+    /// Mass in kilograms (`> 0`).
+    #[must_use]
+    pub const fn mass(self) -> f64 {
+        self.mass
+    }
+
+    /// Principal moments `[I_x, I_y, I_z]` in kg·m² (`>= 0`).
+    #[must_use]
+    pub const fn principal_moments(self) -> [f64; 3] {
+        self.principal_moments
+    }
+
+    /// Inverse principal moments `[1/I_x, 1/I_y, 1/I_z]` (`0.0` on locked axes).
+    #[must_use]
+    pub const fn inverse_principal_moments(self) -> [f64; 3] {
+        self.inverse_principal_moments
+    }
+
+    /// Per-axis lock mask (`true` where the principal axis has exact `0.0` inverse inertia).
+    #[must_use]
+    pub const fn locked_axes(self) -> [bool; 3] {
+        self.locked_axes
+    }
+
+    /// Fixed orientation mapping principal coordinates into body coordinates.
+    #[must_use]
+    pub const fn principal_axes_to_body(self) -> UnitQuaternion {
+        self.principal_to_body
+    }
+
+    /// Convert body-frame angular momentum into body-frame angular velocity,
+    /// producing exact zero angular velocity along every locked principal axis.
+    #[must_use]
+    pub fn angular_velocity_body(self, angular_momentum_body: Vec3) -> Vec3 {
+        let p = self
+            .principal_to_body
+            .rotate_world_to_body(angular_momentum_body);
+        let omega_principal = Vec3::new(
+            p.x * self.inverse_principal_moments[0],
+            p.y * self.inverse_principal_moments[1],
+            p.z * self.inverse_principal_moments[2],
+        );
+        self.principal_to_body
+            .rotate_body_to_world(omega_principal)
+    }
+}
+
+/// Convert a physical 1-second velocity loss fraction `c in [0, 1]` into an
+/// effective per-step linear damping rate `r_eff` \[1/s\] such that applying
+/// `v_{k+1} = v_k * (1 - r_eff * dt_s)` over `N = 1 / dt_s` substeps yields
+/// `v(1.0) = v_0 * (1 - c)` identically across arbitrary step sizes `dt_s`.
+///
+/// Uses a 4-term Maclaurin expansion for `c < 1e-8` (avoiding `1 - c`
+/// cancellation) and composes with `fs_math::det::ln` +
+/// `fs_math::decay::decayed_fraction` for cross-ISA determinism. Saturates at
+/// `1 / dt_s` when `c == 1.0`.
+pub fn step_invariant_damping_rate(
+    fraction_lost_per_sec: f64,
+    dt_s: f64,
+) -> Result<f64, DynamicsError> {
+    if !fraction_lost_per_sec.is_finite() {
+        return Err(DynamicsError::NonFinite("fraction_lost_per_sec"));
+    }
+    if !(0.0..=1.0).contains(&fraction_lost_per_sec) {
+        return Err(DynamicsError::InvalidDampingFraction);
+    }
+    if !dt_s.is_finite() || dt_s <= 0.0 {
+        return Err(DynamicsError::InvalidStepDuration);
+    }
+    if fraction_lost_per_sec == 0.0 {
+        return Ok(0.0);
+    }
+    if fraction_lost_per_sec == 1.0 {
+        let rate = 1.0 / dt_s;
+        if !rate.is_finite() {
+            return Err(DynamicsError::InvalidStepDuration);
+        }
+        return Ok(rate);
+    }
+    let f = fraction_lost_per_sec;
+    let neg_ln_1m = if f < 1.0e-8 {
+        // Exact 4-term Maclaurin series for -ln(1 - f) = f + f^2/2 + f^3/3 + f^4/4
+        // (truncation error <= f^5 / 5 < 2e-41 for f < 1e-8).
+        f * (1.0 + f * (0.5 + f * ((1.0 / 3.0) + f * 0.25)))
+    } else {
+        -fs_math::det::ln(1.0 - f)
+    };
+    let exposure = dt_s * neg_ln_1m;
+    if !exposure.is_finite() || exposure < 0.0 {
+        return Err(DynamicsError::InvalidStepDuration);
+    }
+    let decayed = fs_math::decay::decayed_fraction(exposure);
+    let rate = decayed / dt_s;
+    if !rate.is_finite() || rate < 0.0 {
+        return Err(DynamicsError::InvalidStepDuration);
+    }
+    Ok(rate)
+}
+
+/// Apply one substep of exact step-size-invariant exponential damping to a
+/// scalar velocity component using [`step_invariant_damping_rate`].
+pub fn apply_step_invariant_damping(
+    velocity: f64,
+    fraction_lost_per_sec: f64,
+    dt_s: f64,
+) -> Result<f64, DynamicsError> {
+    if !velocity.is_finite() {
+        return Err(DynamicsError::NonFinite("velocity"));
+    }
+    let rate = step_invariant_damping_rate(fraction_lost_per_sec, dt_s)?;
+    if fraction_lost_per_sec == 1.0 {
+        return Ok(0.0);
+    }
+    let next = velocity * (1.0 - rate * dt_s);
+    if !next.is_finite() {
+        return Err(DynamicsError::NonFinite("damped velocity"));
+    }
+    Ok(next)
 }
 
 /// Momentum-form state of one unconstrained rigid body.

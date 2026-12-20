@@ -358,6 +358,586 @@ impl ConvexSupportMap for ConvexOrientedBox {
     }
 }
 
+/// Exact compile-time `2^-44` binary64 rounding cushion (avoids runtime `powi`).
+const TWO_POW_NEG_44: f64 = 1.0 / ((1u64 << 44) as f64);
+
+fn point_is_finite(p: Point3) -> bool {
+    p.x.is_finite() && p.y.is_finite() && p.z.is_finite()
+}
+
+/// Scale-safe unit direction helper with zero `.mul_add` / FMA.
+fn unit_direction(direction: Vec3) -> Option<Vec3> {
+    if !(direction.x.is_finite() && direction.y.is_finite() && direction.z.is_finite()) {
+        return None;
+    }
+    let peak = direction
+        .x
+        .abs()
+        .max(direction.y.abs())
+        .max(direction.z.abs());
+    if !(peak > 0.0 && peak.is_finite()) {
+        return None;
+    }
+    let sx = direction.x / peak;
+    let sy = direction.y / peak;
+    let sz = direction.z / peak;
+    let norm = (sx * sx + sy * sy + sz * sz).sqrt();
+    if !(norm > 0.0 && norm.is_finite()) {
+        return None;
+    }
+    let u = Vec3::new(sx / norm, sy / norm, sz / norm);
+    (u.x.is_finite() && u.y.is_finite() && u.z.is_finite()).then_some(u)
+}
+
+/// Zero-thickness planar triangle as an exact [`ConvexSupportMap`].
+///
+/// Pairing a [`ConvexTriangle`] with [`MinkowskiMarginShape`] produces a
+/// shell-inflated triangle plate with exact flat faces and a positive
+/// [`ConvexSupportMap::contained_ball_radius`] without inward bevel collapse.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConvexTriangle {
+    vertices: [Point3; 3],
+}
+
+impl ConvexTriangle {
+    /// Construct a validated triangle support map from three finite 3D vertices.
+    ///
+    /// # Errors
+    /// [`QueryError::ConvexInvalidShape`] if any vertex coordinate is non-finite.
+    pub fn new(vertices: [Point3; 3]) -> Result<Self, QueryError> {
+        if !vertices.iter().copied().all(point_is_finite) {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "triangle vertices must all be finite",
+            });
+        }
+        Ok(Self { vertices })
+    }
+
+    /// Return the three triangle vertices.
+    #[must_use]
+    pub const fn vertices(&self) -> [Point3; 3] {
+        self.vertices
+    }
+
+    /// Exact axis-aligned bounding box of the triangle.
+    #[must_use]
+    pub fn aabb(&self) -> Aabb {
+        let [a, b, c] = self.vertices;
+        Aabb {
+            min: Point3::new(
+                a.x.min(b.x).min(c.x),
+                a.y.min(b.y).min(c.y),
+                a.z.min(b.z).min(c.z),
+            ),
+            max: Point3::new(
+                a.x.max(b.x).max(c.x),
+                a.y.max(b.y).max(c.y),
+                a.z.max(b.z).max(c.z),
+            ),
+        }
+    }
+}
+
+impl ConvexSupportMap for ConvexTriangle {
+    fn support_point(&self, direction: Vec3) -> Point3 {
+        let Some(u) = unit_direction(direction) else {
+            return self.vertices[0];
+        };
+        let mut best_idx = 0usize;
+        let v0 = self.vertices[0];
+        let mut best_dot = u.x * v0.x + u.y * v0.y + u.z * v0.z;
+        for idx in 1..3 {
+            let v = self.vertices[idx];
+            let d = u.x * v.x + u.y * v.y + u.z * v.z;
+            if d > best_dot {
+                best_dot = d;
+                best_idx = idx;
+            }
+        }
+        self.vertices[best_idx]
+    }
+
+    fn interior_point(&self) -> Point3 {
+        let [a, b, c] = self.vertices;
+        Point3::new(
+            a.x / 3.0 + b.x / 3.0 + c.x / 3.0,
+            a.y / 3.0 + b.y / 3.0 + c.y / 3.0,
+            a.z / 3.0 + b.z / 3.0 + c.z / 3.0,
+        )
+    }
+
+    fn support_slack(&self) -> f64 {
+        0.0
+    }
+
+    fn contained_ball_radius(&self, _center: Point3) -> Option<f64> {
+        None
+    }
+
+    fn name(&self) -> &'static str {
+        "convex/triangle"
+    }
+}
+
+/// Zero-thickness line segment as an exact [`ConvexSupportMap`].
+///
+/// Wrapping a [`ConvexSegment`] in [`MinkowskiMarginShape`] yields an exact
+/// capsule (`segment ⊕ B(0, r)`) without shrinking its core endpoints.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ConvexSegment {
+    endpoints: [Point3; 2],
+}
+
+impl ConvexSegment {
+    /// Construct a validated line-segment support map from two finite 3D endpoints.
+    ///
+    /// # Errors
+    /// [`QueryError::ConvexInvalidShape`] if either endpoint is non-finite.
+    pub fn new(endpoints: [Point3; 2]) -> Result<Self, QueryError> {
+        if !endpoints.iter().copied().all(point_is_finite) {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "segment endpoints must both be finite",
+            });
+        }
+        Ok(Self { endpoints })
+    }
+
+    /// Return the two segment endpoints.
+    #[must_use]
+    pub const fn endpoints(&self) -> [Point3; 2] {
+        self.endpoints
+    }
+
+    /// Exact axis-aligned bounding box of the segment.
+    #[must_use]
+    pub fn aabb(&self) -> Aabb {
+        let [a, b] = self.endpoints;
+        Aabb {
+            min: Point3::new(a.x.min(b.x), a.y.min(b.y), a.z.min(b.z)),
+            max: Point3::new(a.x.max(b.x), a.y.max(b.y), a.z.max(b.z)),
+        }
+    }
+}
+
+impl ConvexSupportMap for ConvexSegment {
+    fn support_point(&self, direction: Vec3) -> Point3 {
+        let Some(u) = unit_direction(direction) else {
+            return self.endpoints[0];
+        };
+        let a = self.endpoints[0];
+        let b = self.endpoints[1];
+        let da = u.x * a.x + u.y * a.y + u.z * a.z;
+        let db = u.x * b.x + u.y * b.y + u.z * b.z;
+        if db > da { b } else { a }
+    }
+
+    fn interior_point(&self) -> Point3 {
+        let [a, b] = self.endpoints;
+        Point3::new(
+            0.5 * a.x + 0.5 * b.x,
+            0.5 * a.y + 0.5 * b.y,
+            0.5 * a.z + 0.5 * b.z,
+        )
+    }
+
+    fn support_slack(&self) -> f64 {
+        0.0
+    }
+
+    fn contained_ball_radius(&self, _center: Point3) -> Option<f64> {
+        None
+    }
+
+    fn name(&self) -> &'static str {
+        "convex/segment"
+    }
+}
+
+impl ConvexSupportMap for crate::hull::ConvexHull {
+    fn support_point(&self, direction: Vec3) -> Point3 {
+        if direction.x.is_finite()
+            && direction.y.is_finite()
+            && direction.z.is_finite()
+            && (direction.x != 0.0 || direction.y != 0.0 || direction.z != 0.0)
+        {
+            let (_, v) = self.support_local([direction.x, direction.y, direction.z], None);
+            Point3::new(v[0], v[1], v[2])
+        } else {
+            let v = self.vertices()[0];
+            Point3::new(v[0], v[1], v[2])
+        }
+    }
+
+    fn interior_point(&self) -> Point3 {
+        let c = self.center();
+        Point3::new(c[0], c[1], c[2])
+    }
+
+    fn support_slack(&self) -> f64 {
+        0.0
+    }
+
+    fn contained_ball_radius(&self, center: Point3) -> Option<f64> {
+        if !point_is_finite(center) {
+            return None;
+        }
+        let verts = self.vertices();
+        let hull_center = self.center();
+        let hull_center_pt = Point3::new(hull_center[0], hull_center[1], hull_center[2]);
+        let center_scale = center.x.abs().max(center.y.abs()).max(center.z.abs());
+        let hull_scale = self.bounding_radius();
+        let guard = ((center_scale + hull_scale) * TWO_POW_NEG_44).next_up();
+        if !guard.is_finite() {
+            return None;
+        }
+        let mut min_radius = f64::INFINITY;
+        let mut any_face = false;
+        for &[i0, i1, i2] in self.triangles() {
+            let p0 = verts[i0 as usize];
+            let p1 = verts[i1 as usize];
+            let p2 = verts[i2 as usize];
+            let v0 = Point3::new(p0[0], p0[1], p0[2]);
+            let v1 = Point3::new(p1[0], p1[1], p1[2]);
+            let v2 = Point3::new(p2[0], p2[1], p2[2]);
+            let mut raw_n = cross(v1.delta_from(v0), v2.delta_from(v0));
+            let n_hi = norm_upper(raw_n);
+            if !(n_hi > 0.0 && n_hi.is_finite()) {
+                continue;
+            }
+            // Verify outward orientation relative to the guaranteed interior centroid.
+            let outward_check = raw_n.dot(v0.delta_from(hull_center_pt));
+            if outward_check < 0.0 {
+                raw_n = Vec3::new(-raw_n.x, -raw_n.y, -raw_n.z);
+            }
+            let delta = v0.delta_from(center);
+            let clearance = (dot_lower(raw_n, delta) / n_hi - guard).next_down();
+            if !clearance.is_finite() {
+                return None;
+            }
+            any_face = true;
+            min_radius = min_radius.min(clearance);
+        }
+        (any_face && min_radius > 0.0 && min_radius.is_finite()).then_some(min_radius)
+    }
+
+    fn name(&self) -> &'static str {
+        "convex/hull"
+    }
+}
+
+/// Outer Minkowski-ball shell wrapper `core ⊕ B(0, margin_radius_m)` over any
+/// [`ConvexSupportMap`].
+///
+/// Unlike [`crate::gjk_epa::PosedConvex::margin`] (which uses a stripped-core
+/// `0.5 * margin` convention during shrunk-core GJK), `margin_radius_m` here is
+/// the **full** outer Minkowski shell radius `r >= 0` added outside `core`:
+///
+/// - `support_point(d) = core.support_point(d) + r * d / ||d||` (preserves
+///   exact sharp core vertices and works cleanly on zero-thickness
+///   [`ConvexTriangle`] and [`ConvexSegment`] cores without bevel collapse);
+/// - [`Self::offset_supporting_face`] shifts every core supporting-face vertex
+///   outward by `+r * n` into caller-owned storage (preserving exact flat-on-flat
+///   MultiCCD contact patch area);
+/// - mass properties remain strictly those of `core` (the outer collision shell
+///   adds zero fictitious mass).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MinkowskiMarginShape<S> {
+    core: S,
+    margin_radius_m: f64,
+    extra_slack: f64,
+}
+
+impl<S: ConvexSupportMap> MinkowskiMarginShape<S> {
+    /// Wrap `core` in an outer Minkowski ball of full radius `margin_radius_m >= 0`.
+    ///
+    /// # Errors
+    /// [`QueryError::ConvexInvalidShape`] if `margin_radius_m` is negative or
+    /// non-finite, or if `core` reports a non-finite slack or cardinal support.
+    pub fn new(core: S, margin_radius_m: f64) -> Result<Self, QueryError> {
+        if !margin_radius_m.is_finite() || margin_radius_m < 0.0 {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "MinkowskiMarginShape margin_radius_m must be finite and >= 0",
+            });
+        }
+        let core_slack = core.support_slack();
+        if !core_slack.is_finite() || core_slack < 0.0 {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "MinkowskiMarginShape core support_slack must be finite and >= 0",
+            });
+        }
+        let cardinal = [
+            Vec3::new(1.0, 0.0, 0.0),
+            Vec3::new(-1.0, 0.0, 0.0),
+            Vec3::new(0.0, 1.0, 0.0),
+            Vec3::new(0.0, -1.0, 0.0),
+            Vec3::new(0.0, 0.0, 1.0),
+            Vec3::new(0.0, 0.0, -1.0),
+        ];
+        let mut max_coord = 0.0_f64;
+        for dir in cardinal {
+            let p = core.support_point(dir);
+            if !point_is_finite(p) {
+                return Err(QueryError::ConvexInvalidShape {
+                    reason: "MinkowskiMarginShape core produced a non-finite support point",
+                });
+            }
+            max_coord = max_coord.max(p.x.abs()).max(p.y.abs()).max(p.z.abs());
+        }
+        let extra_slack = if margin_radius_m == 0.0 {
+            0.0
+        } else {
+            let scale = max_coord + core_slack + margin_radius_m;
+            let slack = (scale * TWO_POW_NEG_44).next_up();
+            if !slack.is_finite() || !(core_slack + slack).next_up().is_finite() {
+                return Err(QueryError::ConvexInvalidShape {
+                    reason: "MinkowskiMarginShape support slack overflowed binary64",
+                });
+            }
+            slack
+        };
+        Ok(Self {
+            core,
+            margin_radius_m,
+            extra_slack,
+        })
+    }
+
+    /// Borrow the wrapped core shape (mass properties come strictly from this core).
+    #[must_use]
+    pub const fn core(&self) -> &S {
+        &self.core
+    }
+
+    /// Consume the wrapper and recover the inner core shape.
+    #[must_use]
+    pub fn into_core(self) -> S {
+        self.core
+    }
+
+    /// Full outer Minkowski shell radius in metres (`>= 0`).
+    #[must_use]
+    pub const fn margin_radius_m(&self) -> f64 {
+        self.margin_radius_m
+    }
+
+    /// Outer shape inner radius `core_inner_radius_m + margin_radius_m`.
+    ///
+    /// # Errors
+    /// [`QueryError::ConvexInvalidShape`] if `core_inner_radius_m` is negative
+    /// or non-finite, or the sum overflows.
+    pub fn inner_radius(&self, core_inner_radius_m: f64) -> Result<f64, QueryError> {
+        if !core_inner_radius_m.is_finite() || core_inner_radius_m < 0.0 {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "core_inner_radius_m must be finite and >= 0",
+            });
+        }
+        let total = core_inner_radius_m + self.margin_radius_m;
+        if !total.is_finite() {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "MinkowskiMarginShape inner radius overflowed",
+            });
+        }
+        Ok(total)
+    }
+
+    /// Expand a core axis-aligned bounding box outward by `margin_radius_m` on
+    /// every face (using outward rounding when `margin_radius_m > 0`).
+    ///
+    /// # Errors
+    /// [`QueryError::ConvexInvalidShape`] if `core_aabb` is non-finite/inverted
+    /// or expansion overflows.
+    pub fn expanded_aabb(&self, core_aabb: Aabb) -> Result<Aabb, QueryError> {
+        if !point_is_finite(core_aabb.min)
+            || !point_is_finite(core_aabb.max)
+            || core_aabb.min.x > core_aabb.max.x
+            || core_aabb.min.y > core_aabb.max.y
+            || core_aabb.min.z > core_aabb.max.z
+        {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "core_aabb must be finite and non-inverted",
+            });
+        }
+        if self.margin_radius_m == 0.0 {
+            return Ok(core_aabb);
+        }
+        let r = self.margin_radius_m;
+        let expanded = Aabb {
+            min: Point3::new(
+                (core_aabb.min.x - r).next_down(),
+                (core_aabb.min.y - r).next_down(),
+                (core_aabb.min.z - r).next_down(),
+            ),
+            max: Point3::new(
+                (core_aabb.max.x + r).next_up(),
+                (core_aabb.max.y + r).next_up(),
+                (core_aabb.max.z + r).next_up(),
+            ),
+        };
+        if !point_is_finite(expanded.min) || !point_is_finite(expanded.max) {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "expanded AABB overflowed binary64",
+            });
+        }
+        Ok(expanded)
+    }
+
+    /// Shift every vertex of a world-space core supporting face outward by
+    /// `+margin_radius_m * normalize(outward_normal_world)` into caller-owned
+    /// `out` storage (zero heap allocations).
+    ///
+    /// Preserves exact polygon area and edge lengths for flat-on-flat MultiCCD
+    /// clipping. For callers holding an opposing/inward search direction `d`
+    /// (such as Jolt's `GetSupportingFace(d)`), use
+    /// [`Self::offset_supporting_face_opposing`].
+    ///
+    /// # Errors
+    /// [`QueryError::ConvexInvalidShape`] if `out` is smaller than
+    /// `core_face_world`, `outward_normal_world` is zero/non-finite, or any
+    /// vertex is non-finite.
+    pub fn offset_supporting_face(
+        &self,
+        core_face_world: &[[f64; 3]],
+        outward_normal_world: [f64; 3],
+        out: &mut [[f64; 3]],
+    ) -> Result<usize, QueryError> {
+        if out.len() < core_face_world.len() {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "offset_supporting_face output buffer is smaller than input face",
+            });
+        }
+        let Some(unit) = unit_direction(Vec3::new(
+            outward_normal_world[0],
+            outward_normal_world[1],
+            outward_normal_world[2],
+        )) else {
+            return Err(QueryError::ConvexInvalidShape {
+                reason: "outward_normal_world must be finite and nonzero",
+            });
+        };
+        let shift = [
+            unit.x * self.margin_radius_m,
+            unit.y * self.margin_radius_m,
+            unit.z * self.margin_radius_m,
+        ];
+        for (dst, src) in out.iter_mut().zip(core_face_world.iter()) {
+            if !(src[0].is_finite() && src[1].is_finite() && src[2].is_finite()) {
+                return Err(QueryError::ConvexInvalidShape {
+                    reason: "core_face_world contains non-finite vertex",
+                });
+            }
+            let shifted = [src[0] + shift[0], src[1] + shift[1], src[2] + shift[2]];
+            if !(shifted[0].is_finite() && shifted[1].is_finite() && shifted[2].is_finite()) {
+                return Err(QueryError::ConvexInvalidShape {
+                    reason: "offset supporting face vertex overflowed",
+                });
+            }
+            *dst = shifted;
+        }
+        Ok(core_face_world.len())
+    }
+
+    /// Shift every vertex of a world-space core supporting face along
+    /// `-margin_radius_m * normalize(opposing_direction_world)` (Jolt
+    /// `MarginShape::GetSupportingFace(d)` sign convention) into caller-owned
+    /// `out` storage.
+    pub fn offset_supporting_face_opposing(
+        &self,
+        core_face_world: &[[f64; 3]],
+        opposing_direction_world: [f64; 3],
+        out: &mut [[f64; 3]],
+    ) -> Result<usize, QueryError> {
+        self.offset_supporting_face(
+            core_face_world,
+            [
+                -opposing_direction_world[0],
+                -opposing_direction_world[1],
+                -opposing_direction_world[2],
+            ],
+            out,
+        )
+    }
+}
+
+impl<S: ConvexSupportMap> ConvexSupportMap for MinkowskiMarginShape<S> {
+    fn support_point(&self, direction: Vec3) -> Point3 {
+        let base = self.core.support_point(direction);
+        if self.margin_radius_m == 0.0 {
+            return base;
+        }
+        if let Some(u) = unit_direction(direction) {
+            base.offset(u.scale(self.margin_radius_m))
+        } else {
+            base.offset(Vec3::new(self.margin_radius_m, 0.0, 0.0))
+        }
+    }
+
+    fn interior_point(&self) -> Point3 {
+        self.core.interior_point()
+    }
+
+    fn support_slack(&self) -> f64 {
+        if self.margin_radius_m == 0.0 {
+            self.core.support_slack()
+        } else {
+            (self.core.support_slack() + self.extra_slack).next_up()
+        }
+    }
+
+    fn contained_ball_radius(&self, center: Point3) -> Option<f64> {
+        if !point_is_finite(center) {
+            return None;
+        }
+        if let Some(core_r) = self.core.contained_ball_radius(center) {
+            if self.margin_radius_m == 0.0 {
+                return Some(core_r);
+            }
+            let r = (core_r + self.margin_radius_m).next_down();
+            return (r > 0.0 && r.is_finite()).then_some(r);
+        }
+        if self.margin_radius_m == 0.0 {
+            return None;
+        }
+        // `core.interior_point()` is guaranteed inside `core`, so the outer
+        // Minkowski shell contains the entire ball `B(interior_point, r)` even
+        // when `core` has zero 3D thickness (triangle or line segment).
+        let dist_hi = norm_upper(center.delta_from(self.core.interior_point()));
+        if !dist_hi.is_finite() {
+            return None;
+        }
+        let r = (self.margin_radius_m - dist_hi).next_down();
+        (r > 0.0 && r.is_finite()).then_some(r)
+    }
+
+    fn name(&self) -> &'static str {
+        "convex/minkowski-margin"
+    }
+}
+
+/// Cap any internal GJK rounding radius for a zero-margin box strictly at
+/// `min(slop_m, 0.5 * min_half_extent_m)` so diagonal corner shortening
+/// `(sqrt(3) - 1) * r` remains strictly below `slop_m` and thin slabs never
+/// invert their core extents.
+///
+/// # Errors
+/// [`QueryError::ConvexInvalidShape`] if `min_half_extent_m <= 0`, `slop_m < 0`,
+/// or either value is non-finite.
+pub fn zero_margin_box_rounding_cap(
+    min_half_extent_m: f64,
+    slop_m: f64,
+) -> Result<f64, QueryError> {
+    if !min_half_extent_m.is_finite() || min_half_extent_m <= 0.0 {
+        return Err(QueryError::ConvexInvalidShape {
+            reason: "min_half_extent_m must be finite and strictly positive",
+        });
+    }
+    if !slop_m.is_finite() || slop_m < 0.0 {
+        return Err(QueryError::ConvexInvalidShape {
+            reason: "slop_m must be finite and nonnegative",
+        });
+    }
+    Ok(slop_m.min(0.5 * min_half_extent_m))
+}
+
 fn cross(a: Vec3, b: Vec3) -> Vec3 {
     Vec3::new(
         a.y * b.z - a.z * b.y,
@@ -723,5 +1303,232 @@ mod tests {
         assert!(pen.lo > 0.05 && pen.hi >= pen.lo);
         // Minkowski A - B outward normal points +X (toward B), so -normal pushes A away from B
         assert!(pen.normal[0] > 0.5, "expected +X normal, got {:?}", pen.normal);
+    }
+
+    #[test]
+    fn minkowski_margin_shape_satisfies_support_sublinearity_on_all_cores() {
+        use super::{ConvexBox, ConvexSegment, ConvexTriangle, MinkowskiMarginShape};
+        use crate::hull::ConvexHull;
+        use fs_geom::Aabb;
+
+        let bx = MinkowskiMarginShape::new(
+            ConvexBox::new(Aabb {
+                min: Point3::new(-0.5, -0.25, -0.1),
+                max: Point3::new(0.5, 0.25, 0.1),
+            })
+            .unwrap(),
+            0.03,
+        )
+        .unwrap();
+        let tri = MinkowskiMarginShape::new(
+            ConvexTriangle::new([
+                Point3::new(0.0, 0.0, 0.0),
+                Point3::new(1.0, 0.0, 0.0),
+                Point3::new(0.2, 0.8, 0.0),
+            ])
+            .unwrap(),
+            0.02,
+        )
+        .unwrap();
+        let seg = MinkowskiMarginShape::new(
+            ConvexSegment::new([Point3::new(-0.4, 0.1, 0.2), Point3::new(0.6, -0.3, 0.5)]).unwrap(),
+            0.05,
+        )
+        .unwrap();
+        let hull = MinkowskiMarginShape::new(
+            ConvexHull::from_points(&[
+                [0.0, 0.0, 0.0],
+                [1.0, 0.0, 0.0],
+                [0.0, 1.0, 0.0],
+                [0.0, 0.0, 1.0],
+                [0.6, 0.5, 0.4],
+            ])
+            .unwrap(),
+            0.015,
+        )
+        .unwrap();
+
+        let dirs = [
+            Vec3::new(1.0, 0.2, -0.3),
+            Vec3::new(-0.4, 1.1, 0.5),
+            Vec3::new(0.3, -0.7, 1.2),
+            Vec3::new(-0.8, -0.6, -0.9),
+            Vec3::new(0.0, 0.0, 1.0),
+        ];
+
+        fn assert_sublinear<S: ConvexSupportMap>(shape: &S, dirs: &[Vec3]) {
+            let support_fn = |d: Vec3| -> f64 {
+                let p = shape.support_point(d);
+                d.x * p.x + d.y * p.y + d.z * p.z
+            };
+            for &d1 in dirs {
+                for &d2 in dirs {
+                    let sum = Vec3::new(d1.x + d2.x, d1.y + d2.y, d1.z + d2.z);
+                    let lhs = support_fn(sum);
+                    let rhs = support_fn(d1) + support_fn(d2);
+                    let tol = 1.0e-12 * (1.0 + lhs.abs() + rhs.abs());
+                    assert!(
+                        lhs <= rhs + tol,
+                        "{}: sublinearity violated: S(d1+d2)={lhs} > S(d1)+S(d2)={rhs}",
+                        shape.name()
+                    );
+                }
+            }
+        }
+
+        assert_sublinear(&bx, &dirs);
+        assert_sublinear(&tri, &dirs);
+        assert_sublinear(&seg, &dirs);
+        assert_sublinear(&hull, &dirs);
+    }
+
+    #[test]
+    fn minkowski_margin_preserves_exact_distances_and_flat_patch_area_on_sharp_shapes() {
+        use super::{
+            CONVEX_SEPARATION_DEFAULT_ITERATIONS, ConvexBox, ConvexSegment, ConvexTriangle,
+            MinkowskiMarginShape, convex_separation, zero_margin_box_rounding_cap,
+        };
+        use crate::{convex_overlap_witness, convex_penetration_depth};
+        use fs_alloc::{ArenaConfig, ArenaPool};
+        use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+        use fs_geom::Aabb;
+
+        // Sharp unit box at x in [-0.5, 0.5] with outer shell r_a = 0.02 vs
+        // zero-thickness planar triangle at x = 0.70 with outer shell r_b = 0.03.
+        // Core separation = 0.20 m -> outer separation = 0.20 - 0.05 = 0.15 m.
+        let box_a = MinkowskiMarginShape::new(
+            ConvexBox::new(Aabb {
+                min: Point3::new(-0.5, -0.5, -0.5),
+                max: Point3::new(0.5, 0.5, 0.5),
+            })
+            .unwrap(),
+            0.02,
+        )
+        .unwrap();
+        let tri_b = MinkowskiMarginShape::new(
+            ConvexTriangle::new([
+                Point3::new(0.70, -0.4, -0.4),
+                Point3::new(0.70, 0.4, -0.4),
+                Point3::new(0.70, 0.0, 0.4),
+            ])
+            .unwrap(),
+            0.03,
+        )
+        .unwrap();
+        // Segment at z = 0.80 with r_c = 0.05 -> gap from box_a (z_max = 0.50 + 0.02) = 0.23 m.
+        let seg_c = MinkowskiMarginShape::new(
+            ConvexSegment::new([Point3::new(-0.2, 0.0, 0.80), Point3::new(0.2, 0.0, 0.80)])
+                .unwrap(),
+            0.05,
+        )
+        .unwrap();
+
+        let pool = ArenaPool::new(ArenaConfig::default());
+        let gate = CancelGate::new_clock_free();
+        pool.scope(|arena| {
+            let cx = Cx::new(
+                &gate,
+                arena,
+                StreamKey {
+                    seed: 42,
+                    kernel_id: 2,
+                    tile: 0,
+                    iteration: 0,
+                },
+                Budget::INFINITE,
+                ExecMode::Deterministic,
+            );
+            let sep_tri =
+                convex_separation(&box_a, &tri_b, CONVEX_SEPARATION_DEFAULT_ITERATIONS, &cx)
+                    .unwrap();
+            assert!(sep_tri.separation_proven);
+            assert!(
+                sep_tri.lo <= 0.15 + 1.0e-12 && sep_tri.hi >= 0.15 - 1.0e-12,
+                "expected bracket around 0.15, got [{}, {}]",
+                sep_tri.lo,
+                sep_tri.hi
+            );
+            assert!(
+                sep_tri.hi - sep_tri.lo < 2.0e-2,
+                "nonsmooth Frank-Wolfe bracket too wide: [{}, {}]",
+                sep_tri.lo,
+                sep_tri.hi
+            );
+            // Exact support plane separation along +X / -X equals 0.15 m to rounding precision
+            // (sharp box corner x = 0.5 + 0.02 = 0.52; inflated triangle x = 0.70 - 0.03 = 0.67).
+            let exact_plane_gap = tri_b.support_point(Vec3::new(-1.0, 0.0, 0.0)).x
+                - box_a.support_point(Vec3::new(1.0, 0.0, 0.0)).x;
+            assert!(
+                (exact_plane_gap - 0.15).abs() < 1.0e-14,
+                "outer Minkowski support gap mismatch: {exact_plane_gap}"
+            );
+
+            let sep_seg =
+                convex_separation(&box_a, &seg_c, CONVEX_SEPARATION_DEFAULT_ITERATIONS, &cx)
+                    .unwrap();
+            assert!(sep_seg.separation_proven);
+            assert!(
+                sep_seg.lo <= 0.23 + 1.0e-12 && sep_seg.hi >= 0.23 - 1.0e-12,
+                "expected bracket around 0.23, got [{}, {}]",
+                sep_seg.lo,
+                sep_seg.hi
+            );
+
+            // Overlapping shell-inflated 0-thickness triangle at x = 0.51 with r = 0.03
+            // overlaps box_a (x_max = 0.52) by 0.04 m around x = 0.50.
+            let tri_overlap = MinkowskiMarginShape::new(
+                ConvexTriangle::new([
+                    Point3::new(0.51, -0.3, -0.3),
+                    Point3::new(0.51, 0.3, -0.3),
+                    Point3::new(0.51, 0.0, 0.3),
+                ])
+                .unwrap(),
+                0.03,
+            )
+            .unwrap();
+            let witness = convex_overlap_witness(&box_a, &tri_overlap, Point3::new(0.495, 0.0, -0.1))
+                .expect("margin-inflated planar triangle must provide a positive common ball");
+            assert!(witness.inradius_lower() > 0.005);
+            let pen = convex_penetration_depth(&box_a, &tri_overlap, &witness, 64, &cx).unwrap();
+            assert!(
+                pen.lo <= 0.04 + 1.0e-9 && pen.hi >= 0.04 - 1.0e-9,
+                "expected penetration ~0.04, got [{}, {}]",
+                pen.lo,
+                pen.hi
+            );
+        });
+
+        // Supporting face offset preserves exact polygon area (zero bevel shrinking)
+        let core_face = [
+            [0.5, -0.5, -0.5],
+            [0.5, 0.5, -0.5],
+            [0.5, 0.5, 0.5],
+            [0.5, -0.5, 0.5],
+        ];
+        let mut shifted = [[0.0; 3]; 4];
+        let n = box_a
+            .offset_supporting_face(&core_face, [1.0, 0.0, 0.0], &mut shifted)
+            .unwrap();
+        assert_eq!(n, 4);
+        for (s, c) in shifted.iter().zip(core_face.iter()) {
+            assert!((s[0] - (c[0] + 0.02)).abs() < 1.0e-15);
+            assert_eq!(s[1], c[1]);
+            assert_eq!(s[2], c[2]);
+        }
+        let mut shifted_opp = [[0.0; 3]; 4];
+        box_a
+            .offset_supporting_face_opposing(&core_face, [-1.0, 0.0, 0.0], &mut shifted_opp)
+            .unwrap();
+        assert_eq!(shifted, shifted_opp);
+
+        // Zero-margin box rounding cap bounds diagonal corner loss < slop
+        let cap_bulky = zero_margin_box_rounding_cap(0.5, 1.0e-4).unwrap();
+        assert_eq!(cap_bulky, 1.0e-4);
+        assert!((3.0_f64.sqrt() - 1.0) * cap_bulky < 1.0e-4);
+        let cap_thin = zero_margin_box_rounding_cap(1.0e-4, 1.0e-4).unwrap();
+        assert_eq!(cap_thin, 5.0e-5);
+        assert!(zero_margin_box_rounding_cap(0.0, 1.0e-4).is_err());
+        assert!(zero_margin_box_rounding_cap(0.1, -1.0).is_err());
+        assert!(MinkowskiMarginShape::new(box_a.into_core(), -1.0e-6).is_err());
     }
 }

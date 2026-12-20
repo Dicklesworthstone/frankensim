@@ -804,3 +804,25 @@ mass integration:
   wheel, hollow cylinder, concave impact crater) with recess probe clearance,
   scale/translation metamorphics, budget/cancellation/non-solid refusals, and
   bitwise replay determinism.
+
+### Outer Minkowski Margin Wrapper & Grazing EPA Verification (`frankensim-physika-uplift-root-0vyf4.4`)
+
+- `MinkowskiMarginShape<S: ConvexSupportMap>` wraps any compact convex core
+  (`ConvexBox`, `ConvexOrientedBox`, `ConvexHull`, `ConvexTriangle`,
+  `ConvexSegment`, or custom `ConvexSupportMap`) with an explicit **full** outer
+  Minkowski ball radius `r >= 0`: `S_outer(d) = S_core(d) + r * d / ||d||`.
+  Unlike `gjk_epa::PosedConvex::margin` (which strips `0.5 * margin` from each
+  side during shrunk-core GJK), `MinkowskiMarginShape` never bevels sharp box
+  corners inward, gives zero-thickness triangles and segments a certified
+  positive `contained_ball_radius` around `core.interior_point()`, shifts core
+  supporting faces outward via `offset_supporting_face` /
+  `offset_supporting_face_opposing` into caller-owned storage without heap
+  allocation, and adds zero fictitious mass to the core.
+- `zero_margin_box_rounding_cap(min_half_extent_m, slop_m)` caps internal GJK
+  rounding radii on zero-margin boxes at `min(slop_m, 0.5 * min_half_extent_m)`
+  so diagonal corner shortening `(sqrt(3) - 1) * r` remains strictly below
+  `slop_m`.
+- `tests/epa_grazing.rs` continuously guards 24 grazing-contact EPA cases
+  (box-on-box and hull-on-hull at origin and `(1e6, -1e6, 1e6)` m world offsets,
+  depths `1e-3`/`1e-6` m, tilts `0`/`1e-11`/`1e-9` rad) against `NoContact` or
+  depth drift beyond `2 * eps * R`.

@@ -61,6 +61,80 @@ pub const DEFAULT_RAY_SHRINK_EPS: f64 = 1.0e-5;
 /// Default GJK/CCD tolerance \[m\] used inside speculative advancement.
 pub const DEFAULT_SPECULATIVE_CCD_TOLERANCE: f64 = 1.0e-6;
 
+/// Maximum penetration slop cap \[m\] returned by [`GeometryTolerances::from_min_half_extent`].
+pub const MAX_GEOMETRY_SLOP_M: f64 = 1.0e-4;
+
+/// Positive lower floor \[m\] on geometry-scaled slop for valid nonzero shapes.
+pub const MIN_GEOMETRY_SLOP_M: f64 = 1.0e-12;
+
+/// Maximum speculative contact capture distance cap \[m\].
+pub const MAX_SPECULATIVE_DISTANCE_M: f64 = 5.0e-3;
+
+/// Aspect ratio (`max_half_extent / inner_radius`) above which thin sheets /
+/// dominoes trigger per-island velocity iteration elevation.
+pub const SLENDER_ASPECT_THRESHOLD: f64 = 50.0;
+
+/// Minimum velocity-solver sweep budget applied to slender-aspect islands.
+pub const SLENDER_MIN_VELOCITY_ITERATIONS: usize = 20;
+
+/// Geometry-scaled penetration slop and speculative contact distance derived
+/// from a shape's thinnest half-extent so millimeter/watch parts never inherit
+/// metre-scale tolerances.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GeometryTolerances {
+    /// Allowed position-correction slop `clamp(0.02 * h_min, 1e-12, 1e-4)` \[m\].
+    pub slop_m: f64,
+    /// Speculative contact activation distance `min(h_min, 5e-3)` \[m\].
+    pub speculative_distance_m: f64,
+}
+
+impl GeometryTolerances {
+    /// Derive geometry-scaled slop and speculative capture distance from the
+    /// thinnest half-extent `thinnest_half_extent_m > 0` of a body or pair.
+    ///
+    /// # Errors
+    /// [`SpeculativeError::InvalidConfig`] if `thinnest_half_extent_m` is
+    /// non-finite or non-positive.
+    pub fn from_min_half_extent(thinnest_half_extent_m: f64) -> Result<Self, SpeculativeError> {
+        if !thinnest_half_extent_m.is_finite() || thinnest_half_extent_m <= 0.0 {
+            return Err(SpeculativeError::InvalidConfig {
+                reason: "thinnest_half_extent_m must be finite and strictly positive",
+            });
+        }
+        let slop_m = (0.02 * thinnest_half_extent_m)
+            .min(MAX_GEOMETRY_SLOP_M)
+            .max(MIN_GEOMETRY_SLOP_M);
+        let speculative_distance_m = thinnest_half_extent_m.min(MAX_SPECULATIVE_DISTANCE_M);
+        Ok(Self {
+            slop_m,
+            speculative_distance_m,
+        })
+    }
+}
+
+/// Elevate per-island velocity solver sweeps to [`SLENDER_MIN_VELOCITY_ITERATIONS`]
+/// (`20`) when a slender body has `inner_radius_m > 0` and
+/// `max_half_extent_m > 50 * inner_radius_m` (and `base_iters < 20`), allowing
+/// impulse chains across thin plates and domino stacks to converge without
+/// penalizing bulky islands.
+#[must_use]
+pub fn slender_velocity_iterations_override(
+    max_half_extent_m: f64,
+    inner_radius_m: f64,
+    base_iters: usize,
+) -> usize {
+    if max_half_extent_m.is_finite()
+        && inner_radius_m.is_finite()
+        && inner_radius_m > 0.0
+        && max_half_extent_m > SLENDER_ASPECT_THRESHOLD * inner_radius_m
+        && base_iters < SLENDER_MIN_VELOCITY_ITERATIONS
+    {
+        SLENDER_MIN_VELOCITY_ITERATIONS
+    } else {
+        base_iters
+    }
+}
+
 /// Minimum admissible denominator matching MuJoCo `mjMINVAL`.
 const MIN_VAL: f64 = 1.0e-15;
 

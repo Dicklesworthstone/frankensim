@@ -119,8 +119,9 @@ pub use inflation::{ContactInflation, ContactInflationError};
 
 pub use convex::{
     CONVEX_SEPARATION_DEFAULT_ITERATIONS, CONVEX_SEPARATION_MAX_ITERATIONS, ConvexBox,
-    ConvexOrientedBox, ConvexSeparation, ConvexSphere, ConvexSupportMap, convex_separation,
-    convex_separation_with_inflation,
+    ConvexOrientedBox, ConvexSegment, ConvexSeparation, ConvexSphere, ConvexSupportMap,
+    ConvexTriangle, MinkowskiMarginShape, convex_separation, convex_separation_with_inflation,
+    zero_margin_box_rounding_cap,
 };
 pub use convex_decomp::{
     DEFAULT_DECOMP_MAX_BYTES, DEFAULT_DECOMP_MAX_DEPTH, DEFAULT_DECOMP_MAX_PARTS,

@@ -11059,3 +11059,11 @@ zero-allocation `fs_ports::Component` v1 elements:
   - **Explicit First-Law energy & sleep accounting:** Any kinetic energy removed/imparted by normal-velocity stripping (`thin_sheet.total_kinetic_delta_j`) and gravitational potential energy shifted by pose recovery (`thin_sheet.total_potential_delta_j`) are explicitly booked in `RigidMoreauJeanThinSheetOutput` so `combined_energy_residual_j` closes to `<= 1e-12 J`, and sleeping bodies swept by moving kinematic panels wake deterministically in `sleeping_after`.
   - **No-claim boundary (`NumericalKind::Estimate`):** Post-step geometric containment guard (`thin_sheet.authority == NumericalKind::Estimate`), not a certified spacetime non-intersection theorem; retry-pure and cancellation-atomic via `Cx`.
 
+## Scale-Free Principal-Inertia Conditioning, Locked-Axis Sub-Models & Step-Invariant Exponential Damping (`frankensim-physika-uplift-root-0vyf4.4`)
+
+- `fs_mbd::MassProperties` remains strictly symmetric positive-definite (`I_min > 0`) for 3D solid volumes.
+- `fs_mbd::principal_inverse_inertia_conditioned` checks scale-free relative conditioning (`I_min > 32 * f64::EPSILON * I_max`), admitting micro-scale bodies (down to `1e-18 kg·m^2` and below) without any dimensional absolute cutoff while refusing ill-conditioned/singular tensors with `DynamicsError::InvalidPrincipalInertia`.
+- `fs_mbd::LockedAxisMassProperties` provides an explicit opt-in mass wrapper for degenerate point-mass or collinear-line sub-models, locking singular principal axes to exact `0.0` inverse inertia rather than inventing fictitious unit-sphere inertia.
+- `fs_mbd::{step_invariant_damping_rate, apply_step_invariant_damping}` compose `fs_math::det::ln` (with a 4-term Maclaurin expansion below `1e-8` to eliminate `1 - c` cancellation) and `fs_math::decay::decayed_fraction` so 1-second velocity decay `v(1.0) = v_0 * (1 - c)` is invariant across arbitrary substep counts (e.g. `10`, `60`, `480` Hz to `< 1e-13`).
+- `MoreauJeanConfig::auto_inertia_scale` honors `config.contact.inertia_trace_floor` (`MujocoMinVal` default; `ScaleFreePositive` opt-in for micro-scale watch/MEMS islands) across both rigid and articulated Moreau--Jean paths.
+

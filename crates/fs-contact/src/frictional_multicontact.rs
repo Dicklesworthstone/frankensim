@@ -73,14 +73,59 @@ pub const MAX_RANGE_VARIABLES: usize = MAX_SPD_VARIABLES;
 /// `src/engine/engine_solver.c:716-726`).
 pub const MIN_INERTIA_TRACE: f64 = 1.0e-15;
 
-/// Compute MuJoCo 4.1.1's dynamic per-island inverse inertia trace
-/// `1.0 / max(MIN_INERTIA_TRACE, sum_{dof in island} M_{dof,dof})`.
+/// Subnormal-safety floor for [`InertiaTraceFloor::ScaleFreePositive`]
+/// (`f64::MIN_POSITIVE * 1e6`). Any strictly positive normal-range inertia
+/// trace (including `1e-18 kg·m^2` MEMS / watch-gear islands) is scaled
+/// exactly without dimensional clamping.
+pub const SCALE_FREE_MIN_INERTIA_TRACE: f64 = f64::MIN_POSITIVE * 1.0e6;
+
+/// Policy controlling how the generalized inertia trace `tr(M)` is floored
+/// before taking `inertia_scale = 1 / tr(M)`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum InertiaTraceFloor {
+    /// Default MuJoCo 4.1.1 `mjMINVAL` floor (`1e-15`), preserving exact
+    /// MuJoCo parity for macroscopic mechanisms.
+    #[default]
+    MujocoMinVal,
+    /// Scale-free positive floor (`f64::MIN_POSITIVE * 1e6`), accepting any
+    /// positive normal-range trace (e.g. `1e-18 kg·m^2` MEMS/watch islands)
+    /// and refusing only non-positive, subnormal, or non-finite traces.
+    ScaleFreePositive,
+}
+
+impl InertiaTraceFloor {
+    /// Convert a validated nonnegative generalized inertia trace into
+    /// `inertia_scale = 1 / tr_eff` according to this floor policy.
+    #[must_use]
+    pub fn scale_from_trace(self, trace_f64: f64) -> Option<f64> {
+        if !trace_f64.is_finite() || trace_f64 < 0.0 {
+            return None;
+        }
+        let denom = match self {
+            Self::MujocoMinVal => trace_f64.max(MIN_INERTIA_TRACE),
+            Self::ScaleFreePositive => {
+                if trace_f64 <= SCALE_FREE_MIN_INERTIA_TRACE {
+                    return None;
+                }
+                trace_f64
+            }
+        };
+        let scale = 1.0 / denom;
+        (scale.is_finite() && scale > 0.0).then_some(scale)
+    }
+}
+
+/// Compute per-island inverse inertia trace `1 / tr_eff` under an explicit
+/// [`InertiaTraceFloor`] policy.
 ///
-/// Matches `/tmp/mujoco/src/engine/engine_solver.c:716-726`. Returns `None` if
-/// any diagonal inertia entry is non-finite or negative, or if the accumulated
-/// trace overflows to infinity.
+/// Returns `None` if any diagonal entry is non-finite or negative, if the
+/// compensated sum overflows, or if [`InertiaTraceFloor::ScaleFreePositive`]
+/// rejects a zero/subnormal trace.
 #[must_use]
-pub fn compute_inertia_scale(dof_inertia_diagonal: &[f64]) -> Option<f64> {
+pub fn compute_inertia_scale_with_floor(
+    dof_inertia_diagonal: &[f64],
+    floor: InertiaTraceFloor,
+) -> Option<f64> {
     let mut trace = Dd::ZERO;
     for &entry in dof_inertia_diagonal {
         if !entry.is_finite() || entry < 0.0 {
@@ -91,29 +136,52 @@ pub fn compute_inertia_scale(dof_inertia_diagonal: &[f64]) -> Option<f64> {
             return None;
         }
     }
-    let trace_f64 = trace.to_f64();
-    if !trace_f64.is_finite() {
-        return None;
-    }
-    let scale = 1.0 / trace_f64.max(MIN_INERTIA_TRACE);
-    (scale.is_finite() && scale > 0.0).then_some(scale)
+    floor.scale_from_trace(trace.to_f64())
+}
+
+/// Compute MuJoCo 4.1.1's dynamic per-island inverse inertia trace
+/// `1.0 / max(MIN_INERTIA_TRACE, sum_{dof in island} M_{dof,dof})`.
+///
+/// Matches `/tmp/mujoco/src/engine/engine_solver.c:716-726`. Returns `None` if
+/// any diagonal inertia entry is non-finite or negative, or if the accumulated
+/// trace overflows to infinity.
+#[must_use]
+pub fn compute_inertia_scale(dof_inertia_diagonal: &[f64]) -> Option<f64> {
+    compute_inertia_scale_with_floor(dof_inertia_diagonal, InertiaTraceFloor::MujocoMinVal)
+}
+
+/// Fallible wrapper around [`compute_inertia_scale_with_floor`] returning a
+/// typed refusal on invalid, overflowing, or (under `ScaleFreePositive`)
+/// non-positive/subnormal inertia traces.
+pub fn island_inertia_scale_with_floor(
+    dof_inertia_diagonal: &[f64],
+    floor: InertiaTraceFloor,
+) -> Result<f64, FrictionalContactError> {
+    compute_inertia_scale_with_floor(dof_inertia_diagonal, floor).ok_or(match floor {
+        InertiaTraceFloor::MujocoMinVal => {
+            FrictionalContactError::Invalid("finite nonnegative island inertia diagonal required")
+        }
+        InertiaTraceFloor::ScaleFreePositive => FrictionalContactError::Invalid(
+            "finite strictly positive normal-range island inertia trace required",
+        ),
+    })
 }
 
 /// Fallible wrapper around [`compute_inertia_scale`] returning a typed refusal
 /// on negative, non-finite, or overflowing inertia diagonal entries.
 pub fn island_inertia_scale(dof_inertia_diagonal: &[f64]) -> Result<f64, FrictionalContactError> {
-    compute_inertia_scale(dof_inertia_diagonal)
-        .ok_or(FrictionalContactError::Invalid("finite nonnegative island inertia diagonal required"))
+    island_inertia_scale_with_floor(dof_inertia_diagonal, InertiaTraceFloor::MujocoMinVal)
 }
 
 /// Estimate an inverse inertia trace directly from positive normal diagonals of
-/// a `3N x 3N` row-major Delassus mobility matrix:
-/// `1.0 / max(MIN_INERTIA_TRACE, sum_{i: W_{3i,3i} > 0} 1 / W_{3i,3i})`.
-///
-/// Scales identically (`1 / alpha`) under uniform mass scaling `M -> alpha * M`
-/// (`W -> W / alpha`).
+/// a `3N x 3N` row-major Delassus mobility matrix under an explicit
+/// [`InertiaTraceFloor`] policy.
 #[must_use]
-pub fn mobility_inertia_scale(delassus: &[f64], contact_count: usize) -> Option<f64> {
+pub fn mobility_inertia_scale_with_floor(
+    delassus: &[f64],
+    contact_count: usize,
+    floor: InertiaTraceFloor,
+) -> Option<f64> {
     let d = contact_count.checked_mul(3)?;
     if d.checked_mul(d) != Some(delassus.len()) {
         return None;
@@ -135,12 +203,18 @@ pub fn mobility_inertia_scale(delassus: &[f64], contact_count: usize) -> Option<
             }
         }
     }
-    let trace_f64 = trace.to_f64();
-    if !trace_f64.is_finite() {
-        return None;
-    }
-    let scale = 1.0 / trace_f64.max(MIN_INERTIA_TRACE);
-    (scale.is_finite() && scale > 0.0).then_some(scale)
+    floor.scale_from_trace(trace.to_f64())
+}
+
+/// Estimate an inverse inertia trace directly from positive normal diagonals of
+/// a `3N x 3N` row-major Delassus mobility matrix:
+/// `1.0 / max(MIN_INERTIA_TRACE, sum_{i: W_{3i,3i} > 0} 1 / W_{3i,3i})`.
+///
+/// Scales identically (`1 / alpha`) under uniform mass scaling `M -> alpha * M`
+/// (`W -> W / alpha`).
+#[must_use]
+pub fn mobility_inertia_scale(delassus: &[f64], contact_count: usize) -> Option<f64> {
+    mobility_inertia_scale_with_floor(delassus, contact_count, InertiaTraceFloor::MujocoMinVal)
 }
 
 pub(crate) fn scale_newton_config(
@@ -385,6 +459,12 @@ pub struct FrictionalContactConfig {
     /// threshold `tolerance / scale`). Velocity tolerances remain unscaled.
     /// When `None`, tolerances are raw absolute SI units (`scale = 1.0`).
     pub inertia_scale: Option<f64>,
+    /// Floor policy used when deriving `inertia_scale` automatically from
+    /// per-island inertia diagonals or Delassus mobility diagonals. Defaults to
+    /// [`InertiaTraceFloor::MujocoMinVal`] (`1e-15`) for exact MuJoCo parity;
+    /// set [`InertiaTraceFloor::ScaleFreePositive`] for micro-scale watch/MEMS
+    /// islands below `1e-15 kg·m^2`.
+    pub inertia_trace_floor: InertiaTraceFloor,
     /// Maximum residual, analytic Jacobian and right-preconditioner calls,
     /// shared across all branch probes. Actions use quadratic work; the PSD
     /// lane caches one numerical right inverse per Newton point (dense SVD for
@@ -424,12 +504,15 @@ impl FrictionalContactConfig {
     }
 
     /// Attach a dynamic per-island `inertia_scale` computed from the island's
-    /// generalized inertia diagonal `M_{dof,dof}`.
+    /// generalized inertia diagonal `M_{dof,dof}` using [`Self::inertia_trace_floor`].
     pub fn with_island_inertia(
         mut self,
         dof_inertia_diagonal: &[f64],
     ) -> Result<Self, FrictionalContactError> {
-        self.inertia_scale = Some(island_inertia_scale(dof_inertia_diagonal)?);
+        self.inertia_scale = Some(island_inertia_scale_with_floor(
+            dof_inertia_diagonal,
+            self.inertia_trace_floor,
+        )?);
         Ok(self)
     }
 
@@ -484,6 +567,7 @@ impl Default for FrictionalContactConfig {
             maximum_contacts: 21,
             maximum_range_variables: DEFAULT_RANGE_VARIABLES,
             inertia_scale: None,
+            inertia_trace_floor: InertiaTraceFloor::MujocoMinVal,
             maximum_evaluations: 32768,
             maximum_newton_iterations: 96,
             velocity_tolerance: 1e-9,
@@ -1097,8 +1181,12 @@ fn solve_islands_in_scratch(
         match inertia {
             IslandInertia::Unscaled => {}
             IslandInertia::FromMobility => {
-                let scale = mobility_inertia_scale(&workspace.island_delassus, k)
-                    .ok_or(E::Invalid("finite nonnegative normal mobility diagonal required"))?;
+                let scale = mobility_inertia_scale_with_floor(
+                    &workspace.island_delassus,
+                    k,
+                    config.inertia_trace_floor,
+                )
+                .ok_or(E::Invalid("finite positive normal mobility diagonal required"))?;
                 island_config.inertia_scale = Some(scale);
             }
             IslandInertia::FromDofDiagonal {
@@ -1118,15 +1206,17 @@ fn solve_islands_in_scratch(
                         return Err(E::Invalid("island inertia trace overflow"));
                     }
                 }
-                let trace_f64 = trace.to_f64();
-                let scale = 1.0 / trace_f64.max(MIN_INERTIA_TRACE);
-                if !scale.is_finite() || scale <= 0.0 {
-                    return Err(E::Invalid("island inertia scale out of range"));
-                }
+                let scale = config
+                    .inertia_trace_floor
+                    .scale_from_trace(trace.to_f64())
+                    .ok_or(E::Invalid("island inertia scale out of range"))?;
                 island_config.inertia_scale = Some(scale);
             }
             IslandInertia::PerIslandDiagonal(diags) => {
-                island_config.inertia_scale = Some(island_inertia_scale(diags[slot])?);
+                island_config.inertia_scale = Some(island_inertia_scale_with_floor(
+                    diags[slot],
+                    config.inertia_trace_floor,
+                )?);
             }
         }
         let island_surface = match surface_velocities {
@@ -2465,4 +2555,320 @@ fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<(), FrictionalContactErr
     } else {
         Ok(())
     }
+}
+
+/// Converged per-contact-point reaction record extracted directly from a solved
+/// impulse vector (`lambda_n * n + lambda_t * t`, never inferred from `m * dv`),
+/// with TOI lever arms and normal-weighted patch friction attribution.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ContactReactionRecord {
+    /// Canonical contact identifier (used for deterministic sorting).
+    pub contact_id: u64,
+    /// Receiving dynamic body index.
+    pub body_a: usize,
+    /// Counterpart dynamic body index (`None` for a static environment surface).
+    pub body_b: Option<usize>,
+    /// Sub-shape / compound-leaf identifier on `body_a`.
+    pub sub_shape_a: u32,
+    /// Sub-shape / compound-leaf identifier on `body_b` (or environment feature).
+    pub sub_shape_b: u32,
+    /// Lever arm on `body_a` in `body_a`'s local frame (evaluated at TOI for CCD).
+    pub r_a_local: [f64; 3],
+    /// Lever arm on `body_b` in `body_b`'s local frame (evaluated at TOI for CCD).
+    pub r_b_local: [f64; 3],
+    /// World-space contact witness position \[m\].
+    pub point_world: [f64; 3],
+    /// Outward unit contact normal from `body_b` toward `body_a`.
+    pub normal_world: [f64; 3],
+    /// Converged normal impulse magnitude `lambda_{n,i} >= 0` \[N·s\].
+    pub normal_impulse_ns: f64,
+    /// Converged tangential friction impulse vector in world coordinates \[N·s\].
+    pub friction_impulse_ns: [f64; 3],
+    /// Converged contact-normal torsional / spin impulse \[N·m·s\].
+    pub spin_impulse_nms: f64,
+    /// Effective Coulomb friction coefficient `mu >= 0`.
+    pub mu: f64,
+    /// Normal-weighted total support impulse at this patch point \[N·s\]:
+    /// `n * lambda_{n,i} + (lambda_{n,i} / sum_k lambda_{n,k}) * total_patch_friction`
+    /// (zero when `sum_k lambda_{n,k} == 0`).
+    pub normal_weighted_support_impulse_ns: [f64; 3],
+    /// Normal approach speed at time-of-impact (`<= 0` when closing) \[m/s\].
+    pub toi_approach_speed_mps: f64,
+}
+
+/// Caller-supplied geometric & solved-impulse inputs for one contact point in a
+/// flat contact patch passed to [`build_patch_reaction_records`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PatchReactionPointInput {
+    /// Canonical contact identifier for deterministic ordering.
+    pub contact_id: u64,
+    /// Receiving dynamic body index.
+    pub body_a: usize,
+    /// Counterpart dynamic body index (`None` for static environment).
+    pub body_b: Option<usize>,
+    /// Sub-shape / leaf tag on `body_a`.
+    pub sub_shape_a: u32,
+    /// Sub-shape / leaf tag on `body_b`.
+    pub sub_shape_b: u32,
+    /// Local-frame lever arm on `body_a` \[m\].
+    pub r_a_local: [f64; 3],
+    /// Local-frame lever arm on `body_b` \[m\].
+    pub r_b_local: [f64; 3],
+    /// World-space contact point \[m\].
+    pub point_world: [f64; 3],
+    /// Converged normal impulse magnitude `lambda_{n,i} >= 0` \[N·s\].
+    pub normal_impulse_ns: f64,
+    /// Converged spin impulse \[N·m·s\].
+    pub spin_impulse_nms: f64,
+    /// Normal approach speed at TOI \[m/s\].
+    pub toi_approach_speed_mps: f64,
+}
+
+/// Compute the world-space lever arm at the exact time-of-impact fraction
+/// `toi_fraction in [0, 1]`:
+/// `r_toi = hit_point_world - (com0_world + toi_fraction * linear_displacement_m)`.
+///
+/// Using the TOI COM instead of the post-step COM avoids injecting penetration
+/// slop or position-correction drift into fracture/wear impact torques.
+pub fn toi_lever_arm_world(
+    hit_point_world: [f64; 3],
+    com0_world: [f64; 3],
+    linear_displacement_m: [f64; 3],
+    toi_fraction: f64,
+) -> Result<[f64; 3], FrictionalContactError> {
+    if !toi_fraction.is_finite()
+        || !(0.0..=1.0).contains(&toi_fraction)
+        || hit_point_world.iter().any(|v| !v.is_finite())
+        || com0_world.iter().any(|v| !v.is_finite())
+        || linear_displacement_m.iter().any(|v| !v.is_finite())
+    {
+        return Err(FrictionalContactError::Invalid(
+            "TOI lever arm requires finite vectors and toi_fraction in [0, 1]",
+        ));
+    }
+    let com_toi = [
+        com0_world[0] + toi_fraction * linear_displacement_m[0],
+        com0_world[1] + toi_fraction * linear_displacement_m[1],
+        com0_world[2] + toi_fraction * linear_displacement_m[2],
+    ];
+    let arm = [
+        hit_point_world[0] - com_toi[0],
+        hit_point_world[1] - com_toi[1],
+        hit_point_world[2] - com_toi[2],
+    ];
+    if arm.iter().any(|v| !v.is_finite()) {
+        return Err(FrictionalContactError::NonFinite);
+    }
+    Ok(arm)
+}
+
+/// Attribute a converged patch friction impulse across manifold points in exact
+/// proportion to each point's normal impulse `w_i = lambda_{n,i} / sum_k lambda_{n,k}`:
+///
+/// - `out_friction_ns[i] = w_i * total_patch_friction_ns`
+/// - `out_support_impulses_ns[i] = normal_world * lambda_{n,i} + out_friction_ns[i]`
+///
+/// Unloaded points (`lambda_{n,i} == 0`) always receive exact zero tangential
+/// impulse, guaranteeing `||f_{t,i}|| <= mu * lambda_{n,i}` whenever the patch
+/// resultant lies inside the Coulomb cone `||F_t|| <= mu * sum_k lambda_{n,k}`.
+/// When `sum_k lambda_{n,k} == 0`, every point receives exact `[0.0; 3]`.
+/// Writes directly into caller-owned slices with zero heap allocation.
+pub fn distribute_patch_friction_normal_weighted(
+    normal_impulses_ns: &[f64],
+    normal_world: [f64; 3],
+    total_patch_friction_ns: [f64; 3],
+    friction_mu: f64,
+    out_friction_ns: &mut [[f64; 3]],
+    out_support_impulses_ns: &mut [[f64; 3]],
+) -> Result<usize, FrictionalContactError> {
+    let n = normal_impulses_ns.len();
+    if out_friction_ns.len() < n || out_support_impulses_ns.len() < n {
+        return Err(FrictionalContactError::Invalid(
+            "patch friction output slice is shorter than normal_impulses_ns",
+        ));
+    }
+    if !friction_mu.is_finite()
+        || friction_mu < 0.0
+        || normal_world.iter().any(|v| !v.is_finite())
+        || total_patch_friction_ns.iter().any(|v| !v.is_finite())
+    {
+        return Err(FrictionalContactError::Invalid(
+            "patch friction distribution requires finite normal, friction vector, and mu >= 0",
+        ));
+    }
+    let n_norm_sq = normal_world[0] * normal_world[0]
+        + normal_world[1] * normal_world[1]
+        + normal_world[2] * normal_world[2];
+    if !n_norm_sq.is_finite() || (n_norm_sq.sqrt() - 1.0).abs() > 1.0e-6 {
+        return Err(FrictionalContactError::Invalid(
+            "patch friction distribution requires a unit normal_world",
+        ));
+    }
+
+    let mut total_normal = Dd::ZERO;
+    for &ln in normal_impulses_ns {
+        if !ln.is_finite() || ln < 0.0 {
+            return Err(FrictionalContactError::Invalid(
+                "normal impulses must be finite and nonnegative",
+            ));
+        }
+        total_normal = total_normal + Dd::from_f64(ln);
+        if !total_normal.hi.is_finite() || !total_normal.lo.is_finite() {
+            return Err(FrictionalContactError::NonFinite);
+        }
+    }
+    let sum_n = total_normal.to_f64();
+
+    if sum_n == 0.0 {
+        for i in 0..n {
+            out_friction_ns[i] = [0.0; 3];
+            out_support_impulses_ns[i] = [0.0; 3];
+        }
+        return Ok(n);
+    }
+
+    for i in 0..n {
+        let ln = normal_impulses_ns[i];
+        let ft = if ln == 0.0 {
+            [0.0; 3]
+        } else {
+            let w = ln / sum_n;
+            [
+                w * total_patch_friction_ns[0],
+                w * total_patch_friction_ns[1],
+                w * total_patch_friction_ns[2],
+            ]
+        };
+        let support = [
+            normal_world[0] * ln + ft[0],
+            normal_world[1] * ln + ft[1],
+            normal_world[2] * ln + ft[2],
+        ];
+        if ft.iter().any(|v| !v.is_finite()) || support.iter().any(|v| !v.is_finite()) {
+            return Err(FrictionalContactError::NonFinite);
+        }
+        out_friction_ns[i] = ft;
+        out_support_impulses_ns[i] = support;
+    }
+    Ok(n)
+}
+
+/// Build canonically ordered [`ContactReactionRecord`] entries for a contact
+/// patch directly from converged solver impulses, guaranteeing bitwise-identical
+/// outputs regardless of input point permutation.
+///
+/// Writes into caller-owned `out` (`out.len() >= points.len()`) with zero heap
+/// allocations on the hot path.
+pub fn build_patch_reaction_records(
+    points: &[PatchReactionPointInput],
+    normal_world: [f64; 3],
+    total_patch_friction_ns: [f64; 3],
+    friction_mu: f64,
+    out: &mut [ContactReactionRecord],
+) -> Result<usize, FrictionalContactError> {
+    let n = points.len();
+    if out.len() < n {
+        return Err(FrictionalContactError::Invalid(
+            "reaction record output slice is shorter than points",
+        ));
+    }
+    if !friction_mu.is_finite()
+        || friction_mu < 0.0
+        || normal_world.iter().any(|v| !v.is_finite())
+        || total_patch_friction_ns.iter().any(|v| !v.is_finite())
+    {
+        return Err(FrictionalContactError::Invalid(
+            "build_patch_reaction_records requires finite inputs and mu >= 0",
+        ));
+    }
+    let n_norm_sq = normal_world[0] * normal_world[0]
+        + normal_world[1] * normal_world[1]
+        + normal_world[2] * normal_world[2];
+    if !n_norm_sq.is_finite() || (n_norm_sq.sqrt() - 1.0).abs() > 1.0e-6 {
+        return Err(FrictionalContactError::Invalid(
+            "build_patch_reaction_records requires a unit normal_world",
+        ));
+    }
+
+    // Populate in caller slice and sort canonically BEFORE compensated normal
+    // summation so floating-point summation order is bitwise permutation-invariant.
+    for (dst, p) in out[..n].iter_mut().zip(points.iter()) {
+        if !p.normal_impulse_ns.is_finite()
+            || p.normal_impulse_ns < 0.0
+            || !p.spin_impulse_nms.is_finite()
+            || !p.toi_approach_speed_mps.is_finite()
+            || p.r_a_local.iter().any(|v| !v.is_finite())
+            || p.r_b_local.iter().any(|v| !v.is_finite())
+            || p.point_world.iter().any(|v| !v.is_finite())
+        {
+            return Err(FrictionalContactError::Invalid(
+                "patch reaction point contains invalid or non-finite field",
+            ));
+        }
+        *dst = ContactReactionRecord {
+            contact_id: p.contact_id,
+            body_a: p.body_a,
+            body_b: p.body_b,
+            sub_shape_a: p.sub_shape_a,
+            sub_shape_b: p.sub_shape_b,
+            r_a_local: p.r_a_local,
+            r_b_local: p.r_b_local,
+            point_world: p.point_world,
+            normal_world,
+            normal_impulse_ns: p.normal_impulse_ns,
+            friction_impulse_ns: [0.0; 3],
+            spin_impulse_nms: p.spin_impulse_nms,
+            mu: friction_mu,
+            normal_weighted_support_impulse_ns: [0.0; 3],
+            toi_approach_speed_mps: p.toi_approach_speed_mps,
+        };
+    }
+
+    out[..n].sort_unstable_by_key(|r| {
+        (
+            r.contact_id,
+            r.body_a,
+            r.body_b,
+            r.sub_shape_a,
+            r.sub_shape_b,
+            r.point_world[0].to_bits(),
+            r.point_world[1].to_bits(),
+            r.point_world[2].to_bits(),
+        )
+    });
+
+    let mut total_normal = Dd::ZERO;
+    for r in &out[..n] {
+        total_normal = total_normal + Dd::from_f64(r.normal_impulse_ns);
+        if !total_normal.hi.is_finite() || !total_normal.lo.is_finite() {
+            return Err(FrictionalContactError::NonFinite);
+        }
+    }
+    let sum_n = total_normal.to_f64();
+    if sum_n > 0.0 {
+        for r in &mut out[..n] {
+            let ln = r.normal_impulse_ns;
+            let ft = if ln == 0.0 {
+                [0.0; 3]
+            } else {
+                let w = ln / sum_n;
+                [
+                    w * total_patch_friction_ns[0],
+                    w * total_patch_friction_ns[1],
+                    w * total_patch_friction_ns[2],
+                ]
+            };
+            let support = [
+                normal_world[0] * ln + ft[0],
+                normal_world[1] * ln + ft[1],
+                normal_world[2] * ln + ft[2],
+            ];
+            if ft.iter().any(|v| !v.is_finite()) || support.iter().any(|v| !v.is_finite()) {
+                return Err(FrictionalContactError::NonFinite);
+            }
+            r.friction_impulse_ns = ft;
+            r.normal_weighted_support_impulse_ns = support;
+        }
+    }
+    Ok(n)
 }

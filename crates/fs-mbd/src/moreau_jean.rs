@@ -42,8 +42,8 @@ use fs_contact::frictional_multicontact::warmstart::{
 };
 use fs_contact::frictional_multicontact::{
     FrictionalContact, FrictionalContactConfig, FrictionalContactError, FrictionalContactResiduals,
-    FrictionalContactWorkspace, IslandInertia, MIN_INERTIA_TRACE, NormalVelocityLaw,
-    connected_contact_islands,
+    FrictionalContactWorkspace, IslandInertia, NormalVelocityLaw, connected_contact_islands,
+    mobility_inertia_scale_with_floor,
 };
 use fs_contact::manifold_cache::{
     ContactFrame, ContactManifoldCache, FrictionBound, ManifoldCacheError, ManifoldKey,
@@ -190,7 +190,7 @@ pub struct MoreauJeanConfig {
     /// per-island dynamic `inertia_scale` (`FromDofDiagonal`) when solving
     /// isotropic circular Coulomb contacts.
     pub use_island_decomposition: bool,
-    /// Attach total-system `inertia_scale = 1 / max(MIN_INERTIA_TRACE, trace(M))`
+    /// Attach total-system `inertia_scale` using `contact.inertia_trace_floor`
     /// when `contact.inertia_scale` is `None`.
     pub auto_inertia_scale: bool,
     /// When `true` (default), if a genuinely loaded redundant non-coplanar or
@@ -1690,7 +1690,15 @@ pub fn step_rigid_moreau_jean<E>(
                                 for dof in dofs {
                                     tr = tr + Dd::from_f64(dof_diag[dof]);
                                 }
-                                icfg.inertia_scale = Some(1.0 / tr.to_f64().max(MIN_INERTIA_TRACE));
+                                let scale = icfg
+                                    .inertia_trace_floor
+                                    .scale_from_trace(tr.to_f64())
+                                    .ok_or(MoreauJeanError::Contact(
+                                        FrictionalContactError::Invalid(
+                                            "island inertia scale out of range",
+                                        ),
+                                    ))?;
+                                icfg.inertia_scale = Some(scale);
                             }
                             let resolved = resolve_single_island(
                                 &sub_c,
@@ -2406,7 +2414,7 @@ pub fn step_articulated_moreau_jean<E>(
         if config.auto_inertia_scale
             && s_cfg.inertia_scale.is_none()
             && let Some(scale) =
-                fs_contact::frictional_multicontact::mobility_inertia_scale(&delassus, na)
+                mobility_inertia_scale_with_floor(&delassus, na, s_cfg.inertia_trace_floor)
         {
             s_cfg.inertia_scale = Some(scale);
         }

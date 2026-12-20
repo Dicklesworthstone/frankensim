@@ -21,7 +21,8 @@ use super::elliptic::{
 use super::{
     FrictionalContact, FrictionalContactConfig, FrictionalContactError, FrictionalContactResult,
     FrictionalContactWorkspace, FrictionalIslandReport, FrictionalIslandsResult, IslandInertia,
-    connected_contact_islands, island_inertia_scale, mobility_inertia_scale, poll,
+    connected_contact_islands, island_inertia_scale_with_floor,
+    mobility_inertia_scale_with_floor, poll,
     solve_in_scratch_with_warmstart, validate_config,
 };
 use crate::manifold_cache::{FrictionBound, ManifoldQueryReceipt};
@@ -688,9 +689,12 @@ pub fn solve_frictional_contact_islands_warmstarted(
         match inertia {
             IslandInertia::Unscaled => {}
             IslandInertia::FromMobility => {
-                let scale = mobility_inertia_scale(&workspace.island_delassus, k).ok_or(
-                    E::Invalid("finite nonnegative normal mobility diagonal required"),
-                )?;
+                let scale = mobility_inertia_scale_with_floor(
+                    &workspace.island_delassus,
+                    k,
+                    config.inertia_trace_floor,
+                )
+                .ok_or(E::Invalid("finite positive normal mobility diagonal required"))?;
                 island_config.inertia_scale = Some(scale);
             }
             IslandInertia::FromDofDiagonal {
@@ -710,14 +714,17 @@ pub fn solve_frictional_contact_islands_warmstarted(
                         return Err(E::Invalid("island inertia trace overflow"));
                     }
                 }
-                let scale = 1.0 / trace.to_f64().max(super::MIN_INERTIA_TRACE);
-                if !scale.is_finite() || scale <= 0.0 {
-                    return Err(E::Invalid("island inertia scale out of range"));
-                }
+                let scale = config
+                    .inertia_trace_floor
+                    .scale_from_trace(trace.to_f64())
+                    .ok_or(E::Invalid("island inertia scale out of range"))?;
                 island_config.inertia_scale = Some(scale);
             }
             IslandInertia::PerIslandDiagonal(diags) => {
-                island_config.inertia_scale = Some(island_inertia_scale(diags[slot])?);
+                island_config.inertia_scale = Some(island_inertia_scale_with_floor(
+                    diags[slot],
+                    config.inertia_trace_floor,
+                )?);
             }
         }
         let island_surface = match surface_velocities {
