@@ -1254,7 +1254,11 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         singing = cantabile and j in (1, 3) and span > 0.4 and m in (69, 76, 88, 93)
         prepare_leap = cantabile and m == 88 and not rest and track[i + 1][2] == 93
         support = z
-        for f in range(t, stop, 240):
+        # On the final high A the clamped lip follows even tiny jaw
+        # changes. A 5 ms staircase drives a separate 1.2 kHz tone as
+        # the wind dies. Sample the same motion at 24 kHz here.
+        stride = 2 if phrased and fermata else 240
+        for f in range(t, stop, stride):
             v = (f - t) / d
             cycles = (4.85 + 0.36 * v) * (f - t) / RATE
             if singing:
@@ -1371,7 +1375,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 shade = shading.get(m, "")
                 if m == 71 and join and not soaked:
                     shade = " 7 0.75"
-            deliver(min(stop, f + 240), target, opening, z, tongue, shade)
+            deliver(min(stop, f + stride), target, opening, z, tongue, shade)
     until(seconds * RATE, k, 0, g, z, 0)
     return "".join(result).encode()
 

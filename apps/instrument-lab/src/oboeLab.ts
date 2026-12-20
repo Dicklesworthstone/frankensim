@@ -992,6 +992,7 @@ export function performanceChart() {
       ["Tongue", 0.75, 1, "N", rose, undefined],
     ] as const;
     const cursor = x(time);
+    const pixels = c.getTransform().a;
     for (let j = 0; j < 4; j++) {
       const [label, max, scale, units, color, marker] = lanes[j]!;
       const top = first + j * dy,
@@ -1010,12 +1011,26 @@ export function performanceChart() {
       }
       rule(c, 14, base, w - 14, base);
       c.beginPath();
-      for (let i = from; i <= to; i += 8) {
-        const a = x(Math.max(left, table[i]!)),
-          b = x(Math.min(left + span, table[i + 8] ?? duration));
-        const v = y(table[i + j + 1]! / scale);
-        c.lineTo(a, v);
-        c.lineTo(b, v);
+      // The fermata can put dozens of commands in one physical pixel.
+      // Keep the first, both extrema in time order and the final held
+      // value. The cursor still reads the exact command above.
+      const level = (i: number) => table[i + j + 1]!;
+      const point = (i: number) => c.lineTo(x(Math.max(left, table[i]!)), y(level(i) / scale));
+      for (let i = from; i <= to;) {
+        const edge = (Math.floor(x(Math.max(left, table[i]!)) * pixels) + 1) / pixels;
+        let last = i, lo = i, hi = i;
+        while (last < to && x(table[last + 8]!) < edge) {
+          last += 8;
+          if (level(last) < level(lo)) lo = last;
+          if (level(last) > level(hi)) hi = last;
+        }
+        point(i);
+        if (lo > hi) [lo, hi] = [hi, lo];
+        if (lo > i && lo < last) point(lo);
+        if (hi > i && hi < last) point(hi);
+        if (last !== i) point(last);
+        i = last + 8;
+        c.lineTo(x(Math.min(left + span, table[i] ?? duration)), y(level(last) / scale));
       }
       c.strokeStyle = color;
       c.lineWidth = 1.5;

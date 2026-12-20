@@ -566,6 +566,12 @@ try {
         };
         if (trial.reading === "phrased") {
           assert.equal(trial.notes[writtenIndex(2, 17, 7)][5], true);
+          // G3. The last high A can pass a pitch check with a second,
+          // unrelated tone as the lip rolls back. Look during the decay.
+          const highATail = windowAt(writtenIndex(1, 47, 9), 2020, 9600);
+          const leak = power(1160, 1240, highATail) / power(1660, 1860, highATail);
+          assert(leak < 0.003, "Lower tone in the high A release, power ratio " + leak);
+          console.log("PASS high A release, lower tone", (10 * Math.log10(leak)).toFixed(1), "dB");
           // G3. A reliable pitch in the middle of D used to hide an
           // octave at the start. Check the first 20–85 ms at the mic.
           for (const [bar, ordinal] of [[4, 13], [26, 9], [27, 1], [27, 9], [28, 1]]) {
