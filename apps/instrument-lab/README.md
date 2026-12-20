@@ -64,9 +64,13 @@ The classes match the other demos:
 
 ## Live assembly explorer
 
-Build the runtime with `bash apps/instrument-lab/tools/build-runtime-wasm.sh web`,
-start the dev server, and open `assemblies.html`. The production build includes
-this page and the instrument lab links to it.
+Open `assemblies.html` for the explorer or `?engine=assembly#live-drum` for the
+two-head impact experiment. Both pages use the same `fs-runtime-wasm` module.
+Vite first looks for the web binding under `public/live/assembly`. If absent,
+it uses the default-feature runtime listed in [the WASM manifest](../wasm-manifest.json)
+at `apps/pocket-watch/public/assembly`. The JavaScript glue and WASM must come
+from the same directory. A partial pair fails explicitly. For a checkout
+without either generated pair, build the module below before starting Vite.
 
 Choose the forced oscillator or two-body thermal example, or select your own
 `.fsim` file and material/interface packs. The example source and packs are
@@ -91,24 +95,29 @@ node --test apps/instrument-lab/tests/assembly-explorer-worker.test.mjs
 
 ## Generic assembly drum
 
-Build the generic runtime from the repository root, with the pinned sibling
-checkouts, Rust WASM target, and matching `wasm-bindgen` CLI already installed:
+To generate a fresh web binding, run this from the repository root with the
+pinned sibling checkouts, Rust WASM target and matching `wasm-bindgen` CLI installed.
 
 ```bash
 bash apps/instrument-lab/tools/build-runtime-wasm.sh web
 ```
 
-This stages the WASM module, shared JavaScript session adapter, drum assembly and
-material packs together. The tracked module worker also accompanies a custom
-`OUT_DIR`. Start the instrument-lab dev server and open
-`live-drum-dev.html?engine=assembly` to use this backend.
+This stages the module, session adapter, assembly and material packs together.
+A custom `OUT_DIR` also receives the worker scripts. The dev server serves the
+adapter, `drum_strike.fsim` and its three material packs directly from their
+current sources. The production build includes them and the selected runtime
+in the same content hash as their workers. The standalone development URL
+`live-drum-dev.html?engine=assembly` also remains available.
 
 The worker reads microphone offsets and interactive inputs from the runtime's
 descriptors, advances the shared kernel at 48 kHz, and sends its pressure samples
-to the existing AudioWorklet sink. Batter, resonant, split stereo and unit-gain
-sum monitoring use the declared fixed full-scale pressure; there is no added
-limiter, resampling or synthesized decay. Snapshots include the kernel's probes
-and conservation ledger.
+to the existing AudioWorklet sink. The assembly panel uses 500 Pa per full
+scale for both outputs. The original 50 Pa setting remains selectable. On the
+default assembly strike the top microphone reached 446 Pa and 16 of its first
+48,000 samples exceeded 50 Pa. Changing playback scale leaves the microphone
+readings and energy ledger unchanged. There is no limiter, resampling or
+synthesized decay. The drawing triggers the assembly's fixed impact. Only the
+interactive diaphragm view at `#live-drum` displays a moving mesh.
 
 A strike restores the runtime's initial checkpoint and plays the assembly's
 declared strike. Reset restores that checkpoint and stays silent until the next
@@ -132,6 +141,9 @@ node --test apps/instrument-lab/tests/assembly-inputs.test.mjs
 
 Native/WASM physics parity remains covered separately by
 `tests/drum-assembly-runtime.test.mjs` with a built Node WASM package.
+With Playwright installed, run `node tests/percussion-live-browser.mjs http://localhost:5199/`
+from this app to exercise both views against the dev server. The same test
+accepts a production preview URL including its deployment base path.
 
 ## Shared live hi-hat
 

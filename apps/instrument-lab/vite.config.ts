@@ -1,8 +1,10 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync } from "node:fs";
+import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { defineConfig, type Plugin } from "vite";
+import matrix from "../wasm-manifest.json" with { type: "json" };
+import { DRUM_STRIKE_ASSETS } from "./src/live/assemblyRuntime.mjs";
 
 // Public URL for the share cards (%VITE_SITE_URL% in index.html); the Cloudflare build sets
 // VITE_SITE_URL=https://frankensim.org/music/ and --base /music/.
@@ -15,14 +17,42 @@ const hasHarpsichord = existsSync(resolve(here, "public/data/k208-cantabile/cata
 const ductModule = process.env.AEROACOUSTIC_WASM && resolve(process.env.AEROACOUSTIC_WASM);
 if (ductModule && !statSync(ductModule).isFile()) throw new Error("AEROACOUSTIC_WASM must be a file");
 
-/** SHA-256 over every file under `dir` (relative path and bytes, in path order), first 12 hex digits. */
-function treeHash(dir: string): string {
+// The two assembly workers import the same adapter and wasm-bindgen pair from
+// their own directory. Always read the current assembly and material sources.
+function assemblyFiles(local: string): Map<string, string> {
+  const files = new Map([["assemblyRuntime.mjs", join(here, "src/live/assemblyRuntime.mjs")]]);
+  for (const path of [DRUM_STRIKE_ASSETS.assembly, ...DRUM_STRIKE_ASSETS.packs]) {
+    files.set(basename(path), resolve(here, "../..", path));
+  }
+  const shared = matrix.entries.find(e => e.crate_dir === "crates/fs-runtime-wasm" && e.features === "default");
+  const candidates = [local];
+  if (shared) candidates.push(dirname(resolve(here, "../..", shared.output_wasm)));
+  const pair = ["fs_runtime_wasm.js", "fs_runtime_wasm_bg.wasm"];
+  for (const dir of candidates) {
+    if (!pair.some(name => existsSync(join(dir, name)))) continue;
+    for (const name of pair) {
+      const path = join(dir, name);
+      if (!existsSync(path)) throw new Error(`Incomplete assembly binding: missing ${path}. Run bash tools/build-runtime-wasm.sh web`);
+      if (dir !== local) files.set(name, path);
+    }
+    return files;
+  }
+  console.warn("Assembly pages require fs-runtime-wasm. Run bash tools/build-runtime-wasm.sh web in apps/instrument-lab.");
+  return files;
+}
+
+/** SHA-256 over every shipped file (relative path and bytes, in path order), first 12 hex digits. */
+function treeHash(dir: string, assembly?: Map<string, string>): string {
   const h = createHash("sha256");
   const walk = (d: string): void => {
-    for (const name of readdirSync(d).sort()) {
-      const p = join(d, name);
+    const files = new Map(readdirSync(d).map(name => [name, join(d, name)]));
+    if (assembly && d === join(dir, "assembly")) {
+      for (const [name, path] of assembly) files.set(name, path);
+    }
+    for (const name of [...files.keys()].sort()) {
+      const p = files.get(name)!;
       if (statSync(p).isDirectory()) walk(p);
-      else h.update(relative(dir, p).split(sep).join("/")).update("\0").update(readFileSync(p)).update("\0");
+      else h.update(relative(dir, join(d, name)).split(sep).join("/")).update("\0").update(readFileSync(p)).update("\0");
     }
   };
   walk(dir);
@@ -68,14 +98,28 @@ function assetHashes(): Plugin {
  */
 function versionedLive(): Plugin {
   const source = join(here, "public", "live");
+  const assembly = assemblyFiles(join(source, "assembly"));
   let version = "";
   let outDir = "";
   let log: (msg: string) => void = () => {};
   return {
     name: "struck:versioned-live",
-    apply: "build",
-    config() {
-      version = treeHash(source);
+    configureServer(server) {
+      const prefix = `${server.config.base}live/assembly/`;
+      server.middlewares.use((req, res, next) => {
+        if (!req.url?.startsWith(prefix)) return next();
+        const name = req.url.slice(prefix.length).split("?")[0]!;
+        const path = assembly.get(name);
+        if (!path) return next();
+        res.setHeader("Content-Type", name.endsWith(".wasm") ? "application/wasm"
+          : name.endsWith("js") ? "text/javascript" : "application/octet-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.end(readFileSync(path));
+      });
+    },
+    config(_, env) {
+      if (env.command !== "build") return;
+      version = treeHash(source, assembly);
       return { define: { "import.meta.env.VITE_LIVE_VERSION": JSON.stringify(version) } };
     },
     configResolved(config) {
@@ -83,8 +127,10 @@ function versionedLive(): Plugin {
       log = (msg) => config.logger.info(msg);
     },
     closeBundle() {
+      if (!version) return;
       const live = join(outDir, "live");
       if (!existsSync(live)) throw new Error(`versioned-live: ${live} was not copied from public/`);
+      for (const [name, path] of assembly) copyFileSync(path, join(live, "assembly", name));
       const parked = join(outDir, `.live-${version}`);
       renameSync(live, parked);
       mkdirSync(live);
@@ -92,8 +138,8 @@ function versionedLive(): Plugin {
       // what ships must be exactly what the version was computed from (a file changed during the build
       // would otherwise ship under a name that promises other bytes)
       const shipped = treeHash(join(live, version));
-      if (shipped !== version || treeHash(source) !== version) {
-        throw new Error(`versioned-live: live/${version}/ does not hold exactly public/live as hashed (shipped ${shipped}): public/live changed during the build, or the output directory was not emptied; build again`);
+      if (shipped !== version || treeHash(source, assembly) !== version) {
+        throw new Error(`versioned-live: live/${version}/ does not match its inputs (shipped ${shipped}). Check for changed live or assembly files, or a reused output directory and build again.`);
       }
       log(`live engines served from live/${version}/`);
     },

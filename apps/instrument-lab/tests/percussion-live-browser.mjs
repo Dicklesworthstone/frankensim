@@ -64,6 +64,36 @@ try {
     null, { timeout: 60_000 });
   await page.locator(".ld-strike-btn").click();
   await page.waitForFunction(() => parseFloat(document.querySelector('.ld [data-s="peak"]').textContent) > 0);
+  // A linked panel can run the same description through the general assembly
+  // runtime. No fallback to the fast diaphragm solver may hide a failed load.
+  const before = bindings.length;
+  const assembly = new URL(url);
+  assembly.searchParams.set("engine", "assembly");
+  assembly.hash = "live-drum";
+  await page.goto(assembly.href);
+  await start.click();
+  await page.waitForFunction(() => !document.querySelector(".ld-strike-btn").disabled ||
+    document.querySelector(".ld-start").textContent === "Try again", null, { timeout: 60_000 });
+  assert.ok(await page.locator(".ld-strike-btn").isEnabled(), await page.innerText(".ld-note-status"));
+  assert.match(await page.innerText(".ld-status"), /drum_strike\.fsim/);
+  const scale = page.getByLabel("Assembly playback scale");
+  assert.equal(await scale.inputValue(), "500");
+  assert.ok(await page.locator(".ld").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+  await page.locator(".ld-strike-btn").click();
+  await page.waitForFunction(() => parseFloat(document.querySelector('.ld [data-s="peak"]').textContent) > 0);
+  assert.match(await page.innerText('.ld [data-k="relative"]'), /fs-runtime window ledger/);
+  const rawPeak = parseFloat(await page.innerText('.ld [data-s="peak"]'));
+  assert.ok(rawPeak < 500 && rawPeak > 50);
+  for (const pressure of ["50", "500"]) {
+    await scale.selectOption(pressure);
+    // Rapid retriggers rewind a single simulation. The displayed pressure
+    // comes from the probe and must stay independent of the listening scale.
+    await page.locator(".ld-strike-btn").click({ clickCount: 4 });
+    await page.waitForFunction(expected =>
+      parseFloat(document.querySelector('.ld [data-s="peak"]').textContent) === expected, rawPeak);
+  }
+  assert.equal(bindings.length, before);
+  console.log("Assembly", await page.innerText('.ld [data-s="peak"]'), await page.innerText('.ld [data-k="relative"]'));
   assert.deepEqual(errors, []);
 } finally {
   await browser.close();
