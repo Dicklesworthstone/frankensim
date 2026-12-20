@@ -13,9 +13,10 @@
 //   conditions   the catapult launch is chosen on the panel and flown
 //   keyboard     the keys move the controls, Space recentres them, a focused slider keeps its arrows
 //   mobile       a phone's bar, menu and panel work by touch, upright and on its side
+//   instruments  About origin disclosures and built bundle never fabricate evidence badges/digests
 //
 // Exit: 0 pass · 3 a check failed · 4 the falsifier failed · 5 setup refusal.
-import { existsSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import puppeteer from "puppeteer-core";
 import { makeArtifactDir, startVitePreview } from "./serve.mjs";
@@ -23,7 +24,7 @@ import { makeArtifactDir, startVitePreview } from "./serve.mjs";
 const SUITE = "wf-page-e2e";
 const argv = process.argv.slice(2);
 const rowArg = argv.find((a) => a.startsWith("--row="))?.slice(6) ?? "all";
-const ROWS = ["welcome", "recorded", "determinism", "restart", "conditions", "keyboard", "mobile"];
+const ROWS = ["welcome", "recorded", "determinism", "restart", "conditions", "keyboard", "mobile", "instruments"];
 if (rowArg !== "all" && !ROWS.includes(rowArg)) {
   console.error(JSON.stringify({ suite: SUITE, verdict: "REFUSED", code: "BAD_ROW", row: rowArg, rows: ROWS }));
   process.exit(5);
@@ -491,6 +492,58 @@ async function rowMobile(baseUrl, chromeBin) {
   }
 }
 
+async function rowInstruments(baseUrl, chromeBin) {
+  // Static falsifier on the BUILT dist/ bundle: zero synthetic repeated-hex digests or fabricated passes.
+  const assetsDir = path.resolve(import.meta.dirname, "../dist/assets");
+  const jsFiles = existsSync(assetsDir) ? readdirSync(assetsDir).filter((f) => f.endsWith(".js")) : [];
+  let syntheticDigestHits = 0;
+  for (const file of jsFiles) {
+    const text = readFileSync(path.join(assetsDir, file), "utf8");
+    if (text.includes("a".repeat(64)) || text.includes("b".repeat(64))) syntheticDigestHits += 1;
+  }
+  check("instruments: built bundle has no synthetic repeated-hex digests", jsFiles.length > 0 && syntheticDigestHits === 0, {
+    jsFiles: jsFiles.length,
+    syntheticDigestHits,
+  }, { falsifier: true });
+
+  // Live headless Chrome check on built page with ?inst=badges,scorecard,applicability,tracers,eigenmodes,sweeps:
+  const boot = await Boot.open(
+    baseUrl,
+    "inst=badges,scorecard,applicability,tracers,eigenmodes,sweeps",
+    DESKTOP,
+    chromeBin,
+  );
+  try {
+    await boot.settle(1500);
+    await boot.page.click("button[aria-label='About']");
+    const aboutOpen = await boot.until((s) => s.panels.includes("About this model"), 5000);
+    check("instruments: About panel opens on the built page", aboutOpen.ok, { panels: aboutOpen.state?.panels ?? [] });
+
+    const domAudit = await boot.page.evaluate(() => {
+      const panel = document.querySelector("aside.panel[aria-label='About this model']");
+      const details = panel?.querySelector("details");
+      if (details) details.open = true;
+      const panelText = panel?.textContent ?? "";
+      const fullText = document.body.textContent ?? "";
+      return {
+        panelText,
+        hasNoReceiptSource: panelText.includes("NO_RECEIPT_SOURCE"),
+        hasUnavailableBadges: panelText.includes("Evidence badges & scorecard") && panelText.includes("unavailable"),
+        hasIllustrationDisclosure: panelText.includes("Field instruments") && panelText.includes("ILLUSTRATION"),
+        hasSyntheticA64: fullText.includes("a".repeat(64)),
+        hasSyntheticB64: fullText.includes("b".repeat(64)),
+      };
+    });
+    check("instruments: About panel discloses Evidence badges & scorecard as unavailable (NO_RECEIPT_SOURCE)", domAudit.hasNoReceiptSource && domAudit.hasUnavailableBadges, domAudit, { falsifier: true });
+    check("instruments: About panel discloses Field instruments as ILLUSTRATION", domAudit.hasIllustrationDisclosure, domAudit, { falsifier: true });
+    check("instruments: live DOM contains zero fabricated 64-hex digests", !domAudit.hasSyntheticA64 && !domAudit.hasSyntheticB64, domAudit, { falsifier: true });
+    await boot.shot("instruments-01-about-disclosures");
+    check("instruments: nothing went wrong in Chrome", boot.problems.length === 0, { problems: boot.problems });
+  } finally {
+    await boot.close("instruments");
+  }
+}
+
 /* --------------------------------- main --------------------------------- */
 
 /** A Chrome to drive: the one the environment names, else the usual places. Null when there is none. */
@@ -517,7 +570,7 @@ const rows = rowArg === "all" ? ROWS : [rowArg];
 try {
   for (const row of rows) {
     console.log(JSON.stringify({ suite: SUITE, step: `row ${row}: start`, ms: Date.now() - startedAt }));
-    await { welcome: rowWelcome, recorded: rowRecorded, determinism: rowDeterminism, restart: rowRestart, conditions: rowConditions, keyboard: rowKeyboard, mobile: rowMobile }[
+    await { welcome: rowWelcome, recorded: rowRecorded, determinism: rowDeterminism, restart: rowRestart, conditions: rowConditions, keyboard: rowKeyboard, mobile: rowMobile, instruments: rowInstruments }[
       row
     ](serve.baseUrl, chromeBin);
   }
