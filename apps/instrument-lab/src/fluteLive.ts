@@ -226,6 +226,10 @@ function wake(){
 function press(id:string,index:number,finger:Finger={index}){
   if(failed)return;
   wake();
+  // Another MIDI note-on or assistive tap can arrive before release.
+  // Re-tongue that pitch without briefly restoring a different held key.
+  // A slide reuses the same finger and keeps the air moving.
+  if(active&&held.get(id)===active&&finger!==active&&key===(finger.pitch??base()+index))send(0);
   held.delete(id);
   held.set(id,finger);
   display();
@@ -393,8 +397,6 @@ keys.forEach((k,i)=>{
     // Ignore a duplicate activation only on the button already held.
     if(e.detail!==0||activationCodes.some(code=>held.get(code)?.index===i))return;
     const id='tap'+i,finger={index:i};
-    // Re-tongue a repeated tap without briefly restoring a different held key.
-    if(active&&held.get(id)===active)send(0);
     press(id,i,finger);
     setTimeout(()=>{if(held.get(id)===finger)release(id);},280);
   };
