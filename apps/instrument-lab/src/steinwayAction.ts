@@ -111,21 +111,56 @@ export function hammerTip(f:Frame,c:Course){
   return c.crown.clone().add(v(0,y,R*(1-Math.cos(t))+H*Math.sin(t)));
 }
 
-// Roll a flat-faced strip of felt around the moulding for the isolated
-// hammer. Only the measured string ordinates constrain the face. The
-// interpolation between contact lines is illustrative, never fed back.
+// The strip is pressed around a wooden core then sliced into individual
+// heads. Keep the long straight cut through the cheek, turn the short
+// edges in, and put the apex of the wrap exactly at the strike ordinate.
+function wrap(detailed:boolean){
+  const path=new T.Path();
+  path.moveTo(4.8,4.1);
+  path.bezierCurveTo(6.5,4.2,10.9,19.5,10.7,27.2);
+  path.bezierCurveTo(10.6,34,6,40,0,40);
+  path.bezierCurveTo(-6,40,-10.6,34,-10.7,27.2);
+  path.bezierCurveTo(-10.9,19.5,-6.5,4.2,-4.8,4.1);
+  const outline=path.getPoints(detailed?20:6),n=outline.length;
+  const vertices:number[]=[],cells:number[]=[];
+  function slice(x:number,k:number){
+    const base=vertices.length/3;
+    for(let i=0;i<n;i++){
+      const p=outline[i]!;
+      vertices.push(.001*x,.001*(22+(p.y-22)*k),-R+.001*p.x*k);
+      if(base){
+        const a=base+i,b=base+(i+1)%n;
+        cells.push(a-n,a,b, a-n,b,b-n);
+      }
+    }
+  }
+  slice(-5.65,.945);slice(-5.54,.981);
+  const across=detailed?88:1;
+  for(let i=0;i<=across;i++)slice(5.17*(2*i/across-1),1);
+  slice(5.54,.981);slice(5.65,.945);
+  const end=vertices.length/3-n;
+  for(const j of [0,end]){
+    const centre=vertices.length/3;
+    vertices.push(j?.00565:-.00565,.022,-R);
+    for(let i=0;i<n;i++){
+      const a=j+i,b=j+(i+1)%n;
+      if(j)cells.push(centre,b,a);else cells.push(centre,a,b);
+    }
+  }
+  const shape=new T.BufferGeometry();
+  shape.setIndex(cells);
+  shape.setAttribute("position",new T.Float32BufferAttribute(vertices,3));
+  shape.computeVertexNormals();
+  return shape;
+}
+
+// Only the measured string ordinates constrain the face. Interpolation
+// between the contact lines is illustrative and never fed back.
 function feltFace(parent:T.Group,m:Finishes){
-  const shape=new T.SphereGeometry(1,80,64);
-  shape.rotateZ(Math.PI/2);
+  const shape=wrap(true);
   const pos=shape.getAttribute("position") as T.BufferAttribute;
   pos.setUsage(T.DynamicDrawUsage);
   const xyz=pos.clone();
-  for(let i=0;i<xyz.count;i++){
-    const x=xyz.getX(i),scale=1/Math.sqrt(1e-8+1-x*x);
-    const edge=Math.max(0,(Math.abs(x)-.76)/.24);
-    const r=scale*Math.sqrt(1-edge*edge);
-    xyz.setXYZ(i,x*.00565,.022+.018*r*xyz.getY(i),-R+.0112*r*xyz.getZ(i));
-  }
   const face=mesh(parent,shape,m.crown);face.frustumCulled=false;
   function update(c:Course,pivot:T.Vector3,angle:number,u?:Float32Array){
     face.position.copy(pivot);face.rotation.x=angle;
@@ -151,34 +186,214 @@ function feltFace(parent:T.Group,m:Finishes){
   return {face,update};
 }
 
+// Side profiles in millimetres, extruded across a single action centre.
+function cheek(p:T.Group,m:T.Material,s:T.Shape,width:number,z=0,edge=.16){
+  s.closePath();
+  const geo=new T.ExtrudeGeometry(s,{depth:width-2*edge,steps:1,curveSegments:10,
+    bevelThickness:edge,bevelSize:edge,bevelSegments:2});
+  geo.rotateY(Math.PI/2);geo.translate(edge-width/2,0,0);
+  geo.scale(.001,.001,.001);geo.translate(0,0,z);
+  mesh(p,geo,m);
+}
+function axle(g:T.Group,mat:T.Material,y:number,z:number,half:number,r:number){
+  peg(g,mat,v(-half,y,z),v(half,y,z),r,r,20);
+}
+
 function makeHammer(p:T.Group,m:Finishes){
-  // At the string plane the shank is horizontal. This is the same
-  // 86 mm lever and 40 mm crown offset used for the reflected inertia.
-  peg(p,m.maple,v(0,0,.004),v(0,0,-.095),.00365,.0029,14);
-  peg(p,m.steel,v(-.0058,0,0),v(.0058,0,0),.0023);
-  peg(p,m.maple,v(-.0049,-.004,-.022),v(.0049,-.004,-.022),.0046);
-  peg(p,m.crown,v(-.0043,-.004,-.022),v(.0043,-.004,-.022),.0057,.0057,16);
-  box(p,m.maple,0,.011,-R,.009,.037,.012,.0025);
-  // Pear-shaped felt, with underfelt and a hardwood moulding.
-  // Flat cut ends expose the underfelt and moulding on each cheek.
-  for(const [finish,width,y,h,w] of [
-    [m.felt,.01136,.021,.014,.00875],[m.maple,.01142,.017,.013,.0064],
-  ] as const){
-    const core=new T.CylinderGeometry(1,1,width,32);
-    core.rotateZ(Math.PI/2);core.scale(1,h,w);core.translate(0,y,-R);
-    mesh(p,core,finish);
+  // At the string plane the shank is horizontal. These are the 86 mm
+  // lever and 40 mm crown offset used for the reflected inertia.
+  peg(p,m.maple,v(0,0,.003),v(0,0,-.092),.00365,.0029,18);
+  box(p,m.maple,0,0,-.002,.007,.0078,.012,.0016);
+  axle(p,m.steel,0,0,.0064,.0012);
+  box(p,m.maple,0,-.002,-.022,.008,.005,.003,.0005);
+  axle(p,m.crown,-.004,-.022,.0047,.0057);
+  axle(p,m.walnut,-.004,-.022,.00482,.00375);
+  const under=new T.Shape();
+  under.moveTo(-4.4,4.6);
+  under.bezierCurveTo(-5.8,11.4,-8.1,20,-7.5,25.5);
+  under.bezierCurveTo(-7,30.4,-3.6,32.6,0,32.6);
+  under.bezierCurveTo(5,32.6,7.4,29.6,7.4,24.2);
+  under.bezierCurveTo(7.5,19,5.1,9.7,4.5,4.6);
+  cheek(p,m.felt,under,11.46,-R,.07);
+  const wood=new T.Shape();
+  wood.moveTo(-4.5,-4.4);
+  wood.bezierCurveTo(-4.7,6,-5.9,21,-5.3,24.4);
+  wood.bezierCurveTo(-4.6,29.9,4.5,30.3,5.1,24.3);
+  wood.bezierCurveTo(5.4,19,4.2,4.5,4.5,0);
+  wood.quadraticCurveTo(4.6,-6,2.2,-12.4);
+  wood.lineTo(-.2,-12.4);
+  wood.quadraticCurveTo(-3.8,-9.5,-4.5,-4.4);
+  cheek(p,m.maple,wood,11.64,-R,.09);
+  axle(p,m.walnut,0,-R,.00593,.00299);
+  axle(p,m.maple,0,-R,.006,.00267);
+  // The staple goes through the folded skirt, below the playing surface.
+  for(const side of [-1,1]){
+    const a=v(.0037*side,.0105,-R+.0076);
+    peg(p,m.bronze,a,a.clone().add(v(0,0,-.0152)),.0004);
   }
-  box(p,m.walnut,0,-.006,-R,.009,.009,.011,.001);
+}
+
+const rear=.055,drop=.041,whipLength=.038,jackLength=.0211,roller=.0057;
+function makeWippen(p:T.Group,m:Finishes){
+  // The repetition centre, heel and jack all ride on this member.
+  const body=new T.Shape();
+  body.moveTo(3,2.8);body.lineTo(-13,2.2);body.lineTo(-22,3.6);
+  body.lineTo(-39,2.8);body.lineTo(-40,-2);body.lineTo(-37,-2);
+  body.quadraticCurveTo(-36,-3,-36,-7.6);
+  body.lineTo(-28,-7.6);body.quadraticCurveTo(-25,-1,3,-2.7);
+  cheek(p,m.maple,body,8);
+  axle(p,m.brass,0,0,.0062,.0011);
+  box(p,m.crown,0,-.0088,.032,.0078,.00245,.012,.00075);
+  box(p,m.maple,0,.007,.016,.0075,.012,.006,.00075);
+  axle(p,m.steel,.012,.016,.0056,.001);
+  // Bent repetition spring and two coils around the stem.
+  for(const side of [-1,1]){
+    const a=v(side*.0032,.004,.009);
+    peg(p,m.bronze,a,v(side*.0032,.011,.016),.00036);
+    peg(p,m.bronze,a,v(side*.0032,.007,.036),.00036);
+  }
+  peg(p,m.brass,v(0,.002,.008),v(0,.013,.008),.00076);
+  bead(p,m.felt,v(0,.012,.008),.0023,.0014,.0025);
+}
+function makeRepetition(p:T.Group,m:Finishes){
+  bar(p,m.maple,v(0,-.003,-.010),v(0,.004,.016),.0087,.0034,.0006);
+  for(const s of [-1,1])
+    bar(p,m.maple,v(.00385*s,.0038,.014),v(.00385*s,.008,.033),.0019,.0035,.00046);
+  box(p,m.maple,0,.008,.033,.0095,.0036,.003,.00052);
+  box(p,m.forest,0,.0054,.014,.008,.001,.005,.00028);
 }
 function makeJack(p:T.Group,m:Finishes){
-  box(p,m.maple,0,.003,-.031,.008,.006,.065,.0007);
-  peg(p,m.steel,v(-.005,0,0),v(.005,0,0),.0021);
-  box(p,m.maple,0,.012,-.048,.006,.014,.005);
-  bar(p,m.maple,v(0,.017,-.049),v(0,.022,-.012),.008,.003);
-  bead(p,m.forest,v(0,.021,-.010),.003,.002,.004);
-  peg(p,m.brass,v(0,.004,-.063),v(0,.017,-.063),.00115);
-  box(p,m.maple,0,.004,-.016,.008,.015,.011,.001);
-  box(p,m.crown,0,-.004,-.016,.008,.005,.01,.0007);
+  box(p,m.maple,0,jackLength*.5,0,.0052,jackLength,.0042,.00065);
+  axle(p,m.steel,0,0,.00565,.0011);
+  box(p,m.maple,0,.0016,.0075,.0052,.0045,.019,.0008);
+  box(p,m.felt,0,.0042,.015,.0054,.0015,.0044,.0005);
+  box(p,m.walnut,0,jackLength-.00065,0,.00535,.0013,.00435,.00046);
+}
+
+// Close the wippen / jack triangle to the underside of the knuckle while
+// it is driven. At let-off the jack toes meet the regulating buttons and
+// swing clear. The roller then follows the measured free flight alone.
+function drive(q:number,flightSamples:number){
+  const lever=clamp(q/.0088,0,1);
+  const t=crownAngle(-.047+.045*lever),c=Math.cos(t),s=Math.sin(t);
+  const y=drop-.004*c+.022*s,z=rear-.004*s-.022*c;
+  const len=Math.hypot(y,z),reach=jackLength+roller;
+  const bend=Math.atan2(y,z)-Math.acos(clamp(
+    (len*len+whipLength**2-reach**2)/(2*len*whipLength),-1,1));
+  const tipY=whipLength*Math.sin(bend),tipZ=whipLength*Math.cos(bend);
+  const align=Math.atan2(z-tipZ,y-tipY);
+  // The regulating button is a kinematic detail. Continue the toe
+  // rotation for the first 1.5 ms of flight and reset as the key rises.
+  const u=clamp(flightSamples/72,0,1);
+  const slip=u*u*(3-2*u)*clamp((q-.003)/.0058,0,1);
+  return {bend,tipY,tipZ,jack:align+(.64-align)*slip};
+}
+
+export function actionPoints(f:Frame,c:Course){
+  const p=f.key.get(c.key);
+  const q=p?.u[2]??0;
+  const d=drive(q,p?f.sample-p.note.launch:0);
+  const pivot=c.crown.clone().add(v(0,-H,R));
+  const tip=pivot.clone().add(v(0,d.tipY-drop,d.tipZ-rear));
+  const jack=tip.add(v(0,.017*Math.cos(d.jack),.017*Math.sin(d.jack)));
+  const heel=pivot.clone().add(v(0,-drop+.032*Math.sin(d.bend),-rear+.032*Math.cos(d.bend)));
+  const check=c.crown.clone().add(v(0,-H-.044-(c.crown.z+BALANCE-.0046)*q/TOUCH,-.0046));
+  return {pivot,jack,heel,check};
+}
+// At the front of the speaking length the strings bear against an
+// agraffe (bass and tenor) or the underside of the capo (treble).
+// The short lengths beyond it are silent in the isolated contact view.
+function bearings(g:T.Group,m:Finishes){
+  const lead=group(g);
+  const capo=assemble(lead,p=>{
+    box(p,m.plate,0,.011,0,.024,.012,.012,.0018);
+    for(const side of [-1,1])bar(p,m.plate,v(side*.010,.011,.001),v(side*.014,-.013,.020),.005,.006,.0008);
+    axle(p,m.brass,.003,0,.011,.003);
+  });
+  const agraffe=assemble(lead,p=>{
+    box(p,m.brass,0,-.0024,0,.012,.0046,.004,.0008);
+    box(p,m.brass,0,.0007,0,.012,.002,.004,.0009);
+    peg(p,m.brass,v(0,-.014),v(),.0032);
+  });
+  const bend=assemble(lead,p=>{
+    box(p,m.maple,0,-.023,.039,.036,.020,.078,.0016);
+    box(p,m.plate,0,-.0115,.039,.036,.005,.078,.001);
+  });
+  const bridge=assemble(g,p=>{
+    box(p,m.maple,0,-.011,0,.023,.022,.028,.00065);
+    box(p,m.walnut,0,-.002,0,.023,.0038,.028,.00054);
+  });
+  const pins=Array.from({length:3},(_,i)=>{
+    const pin=assemble(lead,p=>{
+      peg(p,m.steel,v(0,-.017),v(0,.012),.0035,.0031,24);
+      box(p,m.steel,0,.014,0,.005,.006,.005,.0007);
+      for(let j=0;j<3;j++)peg(p,m.bronze,v(0,-.0034+.0012*j),v(0,-.00236+.0012*j),.0042,.0042,24);
+    });
+    const wire=peg(lead,m.steel,v(),v(0,1),1,1,12);
+    function set(c:Course){
+      pin.visible=wire.visible=i<c.count;
+      if(!pin.visible)return;
+      const x=c.pins[i]!.dot(c.lateral);
+      pin.position.set(x*2.4,-.0002,.031+.017*i);
+      const a=v(x,c.radius,0),b=pin.position.clone().add(v(.0034,-.0014)),axis=b.clone().sub(a);
+      wire.position.lerpVectors(a,b,.5);
+      wire.scale.set(c.radius,axis.length(),c.radius);
+      wire.quaternion.setFromUnitVectors(v(0,1),axis.normalize());
+    }
+    return set;
+  });
+  function set(c:Course){
+    lead.position.copy(c.start);bridge.position.copy(c.end);
+    lead.rotation.y=bridge.rotation.y=-Math.asin(c.along.x);
+    capo.visible=c.key>=75;agraffe.visible=!capo.visible;
+    capo.position.y=2*c.radius;
+    agraffe.position.y=c.radius;
+    bend.position.y=c.radius;
+    for(const pin of pins)pin(c);
+  }
+  return set;
+}
+
+// The underlever is behind the key stick. Its forward end bears on
+// the key-end felt. The damper wire slides in a fixed guide bushing.
+function damperLink(parent:T.Group,m:Finishes){
+  const all=group(parent);
+  const guide=assemble(all,p=>{
+    box(p,m.maple,0,0,-.005,.017,.013,.023,.0009);
+    peg(p,m.forest,v(0,-.007),v(0,.007),.0024);
+  });
+  const block=assemble(all,p=>{
+    box(p,m.walnut,0,-.006,-.005,.024,.022,.015,.0011);
+    for(const s of [-1,1])box(p,m.maple,s*.0054,0,.005,.0026,.010,.021,.0009);
+    axle(p,m.brass,0,.011,.007,.0014);
+  });
+  const link=group(all);
+  box(link,m.maple,0,0,.5,.008,.009,1);
+  const flange=assemble(all,p=>{
+    box(p,m.maple,0,.007,0,.0087,.016,.010,.0009);
+    axle(p,m.steel,0,0,.00473,.0014);
+    axle(p,m.brass,.010,0,.0052,.0016);
+  });
+  const wire=peg(all,m.steel,v(),v(0,1),.00106,.00106,16);
+  const axis=v(),rod=v(),tip=v(),root=v();
+  function update(c:Course,p?:T.Vector3){
+    all.visible=!!p;
+    if(!p)return;
+    guide.position.copy(p);guide.position.y=c.start.y-.023;
+    const lift=p.y-c.start.y-2*c.radius;
+    rod.copy(p);rod.y=-.022+lift;
+    flange.position.copy(rod);
+    wire.position.copy(p);wire.position.y=(p.y+rod.y+.012)*.5;
+    wire.scale.y=p.y-rod.y+.006;
+    tip.copy(c.crown);tip.z-=.032;
+    tip.y=-.025+lift*1.75;
+    root.lerpVectors(tip,rod,7/3);
+    block.position.copy(root);block.position.z-=.011;
+    axis.subVectors(tip,root);
+    link.position.copy(root);link.scale.z=axis.length();
+    link.quaternion.setFromUnitVectors(v(0,0,1),axis.normalize());
+  }
+  return update;
 }
 
 // Rest and key return are a kinematic drawing of the lumped transfer.
@@ -186,6 +401,12 @@ function makeJack(p:T.Group,m:Finishes){
 export function action(parent:T.Group,m:Finishes,keys:Course[]){
   const tops=group(parent),levers=group(parent),bank=group(parent),damper=group(parent);
   const keyboard=keytops(tops,m,keys);
+  const bear=bearings(levers,m),lift=damperLink(levers,m);
+  const frontRail=assemble(levers,g=>{
+    box(g,m.maple,0,-.049,0,.030,.017,.038,.001);
+    peg(g,m.forest,v(0,-.0405),v(0,-.038),.008,.008,20);
+    peg(g,m.steel,v(0,-.04),v(0,-.015),.00158);
+  });
   // Keep the two bearings when sectioning the action to a single key.
   const balanceRail=assemble(levers,g=>{
     box(g,m.maple,0,-.049,0,.032,.017,.054,.002);
@@ -198,8 +419,17 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
     for(const s of [-1,1])box(g,m.maple,s*.0049,0,.003,.0024,.009,.015,.001);
     peg(g,m.brass,v(0,.005,.014),v(0,-.011,.014),.002);
     box(g,m.walnut,0,-.018,.013,.034,.012,.022,.0015);
-    box(g,m.maple,0,-.05,.005,.011,.013,.024,.001);
-    bar(g,m.walnut,v(0,-.021,.019),v(0,-.05,.014),.011,.008,.001);
+    peg(g,m.brass,v(0,-.012,.006),v(0,-.023,-.001),.001);
+    axle(g,m.maple,-.022,-.001,.0045,.0025);
+    box(g,m.felt,0,-.024,-.001,.007,.001,.005,.00036);
+    for(const side of [-1,1]){
+      const x=side*.00517;
+      bar(g,m.maple,v(x,-.032,-rear+.011),v(x,-drop,-rear-.002),.00195,.006,.0006);
+    }
+    box(g,m.walnut,-.010,-.029,-rear+.011,.015,.007,.013,.0013);
+    peg(g,m.brass,v(-.006,-.024,-rear+.01),v(-.006,-.034,-rear+.01),.0014);
+    // Section through the bracket on the far side of the moving parts.
+    bar(g,m.walnut,v(-.013,-.018,.013),v(-.013,-.029,-rear+.012),.004,.006,.0007);
   });
   const sticks=keys.map((c,i)=>{
     const a=keys[i-1],b=keys[i+1];
@@ -208,28 +438,31 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
     const z=c.crown.z+BALANCE;
     const arm=assemble(levers,p=>{
       bar(p,m.maple,v(cx,-.019,.094),v(0,-.023,0),.009,.022,.0005);
-      bar(p,m.maple,v(0,-.023,.003),v(dx,-.031,z-.009),.009,.018,.0006);
-      const balance=v(dx,-.021,z+.063);
-      const jack=balance.clone();jack.y=c.crown.y-H-.046;
-      peg(p,m.brass,balance,jack,.0023);
-      bead(p,m.brass,jack,.0037,.0019,.0037,8);
-      bar(p,m.steel,v(dx,-.028,z+.009),v(dx,c.crown.y-.085,z+.026),.003,.002,0);
-      box(p,m.maple,dx,c.crown.y-.084,z+.026,.009,.013,.009,.0015);
-      box(p,m.felt,dx,c.crown.y-.081,z+.022,.009,.009,.003,.0008);
+      const foot=v(dx,-.043,z+.053);
+      bar(p,m.maple,v(0,-.023,.003),foot,.010,.018,.0006);
+      bar(p,m.maple,foot.clone().add(v(0,0,.002)),v(dx,-.043,z-.039),.010,.018,.0006);
+      box(p,m.maple,0,-.009,0,.010,.009,.027,.0012);
+      box(p,m.felt,0,-.004,0,.005,.0015,.012,.0004);
+      const cap=v(dx,c.crown.y-H-drop-.0117,z+R-rear+.032);
+      peg(p,m.brass,v(dx,-.037,cap.z),cap,.0023);
+      bead(p,m.brass,cap,.0035,.0022,.0035,14);
+      // The checked tail bears on the leather behind the hammer.
+      const post=v(dx,c.crown.y-H-.044,z-.0046);
+      peg(p,m.steel,v(dx,-.036,z-.018),post,.00144);
+      const stop=box(p,m.maple,post.x,post.y,post.z,.010,.014,.008,.0015);
+      const pad=box(p,m.felt,post.x,post.y,post.z+.0045,.010,.013,.0025,.00065);
+      stop.rotation.x=pad.rotation.x=-.505;
+      box(p,m.forest,dx,-.032,z-.031,.010,.004,.016,.0006);
     });
     arm.position.set(c.x,0,-BALANCE);
     return arm;
   });
   const heads=repeat(bank,88,p=>makeHammer(p,m));
-  const faces=repeat(bank,88,p=>bead(p,m.crown,v(0,.022,-R),.00565,.018,.0112,20));
+  const faces=repeat(bank,88,p=>mesh(p,wrap(false),m.crown));
   const detail=feltFace(bank,m);
-  const whip=repeat(bank,88,p=>makeJack(p,m));
-  const jacks=repeat(bank,88,p=>{
-    box(p,m.maple,0,.012,0,.0058,.026,.005,.0006);
-    peg(p,m.brass,v(-.004,0,0),v(.004,0,0),.0014);
-    box(p,m.maple,0,.002,.009,.005,.004,.02,.0007);
-    box(p,m.felt,0,.025,0,.0055,.002,.004);
-  });
+  const whip=repeat(bank,1,p=>makeWippen(p,m));
+  const jacks=repeat(bank,1,p=>makeJack(p,m));
+  const repetition=repeat(bank,1,p=>makeRepetition(p,m));
   // The three parts translate together but have different lengths. Keep
   // one batch per part, with an unscaled rod at the rear edge of the felt.
   const lifts=keys.filter(c=>c.key<=88).map(c=>{
@@ -244,11 +477,15 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
   const pivots=keys.map(c=>c.crown.clone().add(v(0,-H,R)));
   const dip=new Float32Array(88),light=new Float32Array(88);
   const p=v();
+  let sectionKey:number|undefined;
   function update(f:Frame,open:boolean,solo?:number){
     levers.visible=open;
-    if(solo!==undefined){
-      balanceRail.position.set(keys[solo]!.x,0,-BALANCE);
+    if(solo!==undefined&&solo!==sectionKey){
+      const c=keys[solo]!;
+      balanceRail.position.set(c.x,0,-BALANCE);
+      frontRail.position.set(c.x,0,c.ebony?-.064:-.022);
       flange.position.copy(pivots[solo]!);
+      bear(c);sectionKey=solo;
     }
     balanceRail.visible=flange.visible=solo!==undefined;
     detail.face.visible=solo!==undefined;
@@ -278,17 +515,23 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
       if(solo===undefined)faces.put(n,pivot,t);
       else detail.update(c,pivot,t,fly?.u);
       if(open){
+        lift(c,h?.rod);
         arm.rotation.x=angle(q);
-        const bend=clamp(q/.010,0,1);
-        p.copy(pivot).add(v(0,-.049,-.005));
-        whip.put(n,p,bend*.18-.055);
-        p.copy(pivot).add(v(0,-.045+.011*bend,-.022));
-        jacks.put(n,p,held?-.42*bend:0);
+        const path=drive(q,press?f.sample-press.note.launch:0);
+        p.copy(pivot).add(v(0,-drop,-rear));
+        whip.put(n,p,-path.bend);
+        const y=p.y,z=p.z;
+        p.y+=path.tipY;p.z+=path.tipZ;
+        jacks.put(n,p,path.jack);
+        const a=path.bend,co=Math.cos(a),si=Math.sin(a);
+        p.y=y+.012*co+.016*si;p.z=z-.012*si+.016*co;
+        repetition.put(n,p,-a+(held?clamp(q/.0088,0,1)*.22:0));
       }
       n++;
     }
     heads.done(n);faces.done(solo===undefined?n:0);whip.done(open?n:0);jacks.done(open?n:0);
-    caps.done(lifted);pads.done(lifted);rods.done(lifted);
+    repetition.done(open?n:0);
+    caps.done(lifted);pads.done(lifted);rods.done(open?0:lifted);
     keyboard.update(dip,light,solo);
   }
   return {tops,bank,damper,levers,update};

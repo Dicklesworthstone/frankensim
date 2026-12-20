@@ -21,7 +21,7 @@ function pigment(hex:number){
 // One dynamic mesh per material. Keep the GPU buffers across seeks.
 // Centred differences follow the deformed surface, including changes
 // in radius and the flattened patch at a loaded fingertip.
-class Surface {
+export class Surface {
   private readonly capacity=40000;
   private readonly xyz=new Float32Array(3*this.capacity);
   private readonly rgb:Float32Array;
@@ -53,11 +53,11 @@ class Surface {
   }
   begin(){this.vertices=this.count=0;}
   mark(){return {v:this.vertices,k:this.count};}
-  vertex(p:V,shade:number,flush=0) {
+  vertex(p:V,shade:number,flush=0,color=SKIN) {
     if(this.vertices>=this.capacity)throw new RangeError("Palm surface budget");
     const index=this.vertices++, i=3*index;
     p.toArray(this.xyz,i);
-    const c=pigment(SKIN);
+    const c=pigment(color);
     this.rgb[i]=c.r*shade*(1+.12*flush);
     this.rgb[i+1]=c.g*shade*(1-.24*flush);
     this.rgb[i+2]=c.b*shade*(1-.05*flush);
@@ -475,7 +475,7 @@ function joint(s:Surface,a:V,b:V,c:V,side:V,r:number) {
   }
 }
 
-function anatomyLayer(s:Surface,hand:Hand,tendons:boolean) {
+export function anatomyLayer(s:Surface,hand:Hand,tendons:boolean) {
   const {digits,wrist,elbow}=hand;
   const {across,dorsal,centre}=palm(hand);
   const wristAxis=axis(elbow,wrist);
@@ -562,7 +562,7 @@ function anatomyLayer(s:Surface,hand:Hand,tendons:boolean) {
   });
 }
 
-function sleeve(s:Surface,hand:Hand){
+export function sleeve(s:Surface,hand:Hand){
   const {wrist:w,elbow:e,shoulder:a}=hand;
   const armAxis=axis(e,w);
   const seam=cross(axis(e,a),armAxis);

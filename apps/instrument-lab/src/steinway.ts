@@ -78,11 +78,17 @@ function report(){
 function pin(n?:Note){
   pinned=n;display={...display,pin:n?.key};pressed(button("pin"),!!n);
 }
+function listeningControls(){
+  const busy=loading||!!live||!recital;
+  select("edition").disabled=busy||(!editions.dry&&!editions.gold);
+  select("mic").disabled=busy||select("mic").options.length<2;
+}
 async function changeEdition(kind:Edition,mic:Mic){
+  if(loading||live)return;
   const id=++version,old=recital;
   const continuePlaying=old?.playing;
   const pos=old?.position()??0;
-  old?.pause();loading=true;clearError();report();
+  old?.pause();loading=true;listeningControls();clearError();report();
   byId("recital").inert=byId("score").inert=button("perform").disabled=true;
   let next:Recital|undefined;
   try{
@@ -126,7 +132,8 @@ async function changeEdition(kind:Edition,mic:Mic){
     else status("The score could not load. Reload to try again.");
   }finally{
     if(id===version){
-      loading=false;byId("recital").inert=byId("score").inert=button("perform").disabled=!recital;report();
+      loading=false;listeningControls();
+      byId("recital").inert=byId("score").inert=button("perform").disabled=!recital;report();
     }
   }
 }
@@ -141,13 +148,14 @@ function view(lens:Lens){
     byId("keyboard").hidden=true;byId("recital").hidden=byId("score").hidden=false;
     button("perform").lastChild!.textContent=" Play the piano";
   }
-  display={...display,lens,zoom:false};
+  display={...display,lens,zoom:false,jack:false};
   if(lens==="live"){
     recital.pause();
     byId("recital").hidden=byId("score").hidden=true;
     byId("keyboard").hidden=false;button("perform").lastChild!.textContent=" Back to Chopin";
     live=livePiano(frame!,recital.model.meta.stations,f=>{frame=f;invalidate();});
   }
+  listeningControls();
   tools();invalidate();
 }
 function tools(){
@@ -174,11 +182,16 @@ function tools(){
     add("See hands",()=>view("hands"));
   }
   if(lens==="hands"||lens==="touch"||lens==="pedal"&&!dry){
-    for(const [v,label] of [["skin",lens==="pedal"?"Shoe":"Skin"],["tendons","Tendons"],["bones","Bones"]] as const)
+    const foot=lens==="pedal";
+    if(foot)add("Shoe",()=>shift({layer:"skin",barefoot:false}),layer==="skin"&&!display.barefoot);
+    add("Skin",()=>shift({layer:"skin",barefoot:foot||display.barefoot}),layer==="skin"&&(!foot||!!display.barefoot));
+    for(const [v,label] of [["tendons","Tendons"],["bones","Bones"]] as const)
       add(label,()=>shift({layer:v}),layer===v);
+    add("Labels",()=>shift({labels:display.labels===false}),display.labels!==false);
   }
-  if(lens==="strings"||lens==="action")add(zoom?"Whole view":lens==="action"?"Hammer close-up":"Strike point",()=>shift({zoom:!zoom}),zoom);
+  if(lens==="strings"||lens==="action")add(zoom?"Whole view":lens==="action"?"Hammer close-up":"Strike point",()=>shift({zoom:!zoom,jack:false}),zoom);
   if(lens==="action"){
+    add(display.jack?"Whole view":"Jack close-up",()=>shift({zoom:false,jack:!display.jack}),!!display.jack);
     add("Slow 1/400×",()=>{
       select("speed").value=".0025";recital.rate=.0025;void impact(frame!.note,"launch",true);tools();
     },recital.rate===.0025);
@@ -198,7 +211,10 @@ function tools(){
   }
   if(lens==="room"||lens==="spectrum")for(const k of Object.keys(positions) as Mic[])if(recital.model.files[k])
     add(positions[k],()=>void changeEdition(recital.model.meta.kind,k),recital.mic===k);
-  if(lens==="pedal"&&editions.dry)add(dry?"Bring the foot back":"Lift the foot",()=>void changeEdition(dry?"grand":"dry",recital.mic));
+  if(lens==="pedal"&&recital.model.meta.kind==="gold")
+    add("Wooden grand",()=>void changeEdition("grand",recital.mic));
+  else if(lens==="pedal"&&editions.dry)
+    add(dry?"Bring the foot back":"Lift the foot",()=>void changeEdition(dry?"grand":"dry",recital.mic));
   eventsAt="";byId("events").replaceChildren();
   if(lens==="live")live?.draw();
 }
@@ -210,7 +226,7 @@ function events(f:Frame){
   }
   const key=recital.model.meta.kind+"-"+b.note.id;if(key===eventsAt)return;
   eventsAt=key;byId("events").replaceChildren();
-  for(const [name,t] of [["Let-off",b.t],["Touch",b.hit],["Peak",b.peak],["Clear",b.clear],["Catch",b.caught-1]] as const)
+  for(const [name,t] of [["Drive",Math.floor((b.note.start+b.t)/2)],["Let-off",b.t],["Touch",b.hit],["Peak",b.peak],["Clear",b.clear],["Catch",b.caught-1]] as const)
     control("events",name,()=>{pin(b.note);goTo(t,false,true);});
   for(const [i,t] of b.touches.entries())if(i)control("events","Touch "+(i+1),()=>{pin(b.note);goTo(t,false,true);});
 }
@@ -391,6 +407,7 @@ window.addEventListener("pagehide",e=>{
   else{live?.dispose();recital?.dispose();screen3d?.dispose();}
 });
 options("edition",materials,(Object.keys(materials) as Edition[]).filter(k=>!!editions[k]),"grand");
-byId("comparisons").hidden=!editions.gold;
-select("edition").disabled=!editions.dry&&!editions.gold;
+byId("comparisons").hidden=!editions.gold&&!editions.dry;
+byId("goldStudy").hidden=!editions.gold;
+byId("dryStudy").hidden=!editions.dry;
 void changeEdition("grand","hall");

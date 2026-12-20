@@ -2,14 +2,14 @@
 // the same rigid links and palm frame as steinway_posture.py. Dimensions
 // of the hand are carried in the recital, not inferred from the note name.
 import * as T from "three";
-import {hands,type Layer} from "./celloHands";
+import {Surface,sleeve,anatomyLayer,type Layer} from "./celloHands";
+import {handTendons,keyHand} from "./steinwaySkin";
 import type {Hand, DigitChain} from "./celloAnatomy";
 import {v} from "./steinwayCraft";
 import {angle,black,leverTop} from "./steinwayAction";
 import {clamp,type Frame,type Model} from "./steinwayTrace";
 
 export type {Layer};
-type Pose={left:Hand;right:Hand};
 type Palette=Model["meta"];
 const rad=Math.PI/180;
 
@@ -51,7 +51,8 @@ function palm(meta:Palette,f:Frame,hand:number){
     if(press){
       const {u,note}=press;
       const x=note.x*s-a;
-      const z=note.z+(246-note.z)*(1-Math.cos(angle(u[2]!)))-b;
+      const roll=angle(u[2]!);
+      const z=note.z+(246-note.z)*(1-Math.cos(roll))-(black(note.key)?12:0)*Math.sin(roll)-b;
       const y=(black(note.key)?12:0)+pad-1000*u[0]!;
       [yaw,p,q]=close(lengths[0]!,lengths[1]!,lengths[2]!,ratio,rad*(k?105:72),
         x*c-z*d-anchor[0]!,h+anchor[1]!-y,x*d+z*c-anchor[2]!);
@@ -129,14 +130,33 @@ export function playerPose(meta:Palette,f:Frame){
 }
 
 export function pianist(parent:T.Group,meta:Palette) {
-  // Share the cello's continuous webbed skin, cuffs, skeleton and tendon
-  // tubes. Their only inputs are the two hands. No bow poses are needed.
-  const draw=hands(parent) as (pose:Pose|undefined,layer:Layer)=>void;
-  let shown=false;
+  const group=new T.Group();
+  group.name="Pianist";
+  parent.add(group);
+  const tissue=new Surface(group,.56),nails=new Surface(group,.31);
+  const cloth=new Surface(group,.91,true);
+  let sample=-1,mode:Layer|undefined;
+  let pose:ReturnType<typeof playerPose>|undefined;
   function update(f:Frame,layer:Layer,visible:boolean){
-    if(visible)draw(playerPose(meta,f),layer);
-    else if(shown)draw(undefined,layer);
-    shown=visible;
+    group.visible=visible;
+    if(!visible||(f.sample===sample && layer===mode))return;
+    sample=f.sample;mode=layer;
+    pose=playerPose(meta,f);
+    tissue.begin();nails.begin();cloth.begin();
+    for(const [i,hand] of [pose.left,pose.right].entries()){
+      if(layer==="skin")keyHand(tissue,nails,hand,pose.centres[i]!,i?1:-1,meta.radii,meta.pulp);
+      else{
+        anatomyLayer(tissue,hand,false);
+        if(layer==="tendons")handTendons(nails,hand,pose.centres[i]!,i?1:-1,meta.radii,meta.pulp);
+      }
+      sleeve(cloth,hand);
+    }
+    tissue.finish();nails.finish();cloth.finish();
   }
-  return {update};
+  function digit(which:number){
+    if(!pose||!group.visible)return;
+    const hand=which<0?pose.left:pose.right;
+    return hand.digits[(Math.abs(which)+3)%5];
+  }
+  return {update,digit};
 }

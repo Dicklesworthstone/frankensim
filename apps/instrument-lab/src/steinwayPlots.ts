@@ -4,7 +4,8 @@ import type {Display,Stage} from "./steinwayStage";
 import {near} from "./steinwayCabinet";
 import {v} from "./steinwayCraft";
 import {handName} from "./steinwayAnatomy";
-import {hammerTip} from "./steinwayAction";
+import {tendonPoints} from "./steinwaySkin";
+import {actionPoints,hammerTip} from "./steinwayAction";
 
 export const byId=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T;
 export function write(id:string,value:string){
@@ -352,21 +353,69 @@ export function overlay(stage:Stage,d:Display,f:Frame,mic:Recital["mic"]){
   const {c,w,h}=surface("overlay");
   if(!w||!h)return;
   const key=stage.keys[(d.pin??f.note.key)-21]!;
+  const labels:{a:number;b:number;width:number}[]=[];
   function mark(p:ReturnType<typeof near>,name:string,dx:number,dy:number,col=ice){
     const {x,y,z}=stage.project(p);
     if(z< -1||z>1||x<0||x>w||y<0||y>h)return;
     c.font="12px -apple-system,sans-serif";
     const width=c.measureText(name).width+16;
-    const a=clamp(x+dx,7,w-width-7),b=clamp(y+dy,65,h-44);
+    const a=clamp(x+dx,7,w-width-7);
+    const b=[0,-30,30,-60,60].map(offset=>clamp(y+dy+offset,65,h-44)).find(b=>
+      labels.every(p=>Math.abs(b-p.b)>27||a>p.a+p.width+4||p.a>a+width+4));
+    if(b===undefined)return;
+    labels.push({a,b,width});
     rule(c,x,y,a+width/2,b,col);
     c.fillStyle=col;c.beginPath();c.arc(x,y,3,0,2*Math.PI);c.fill();
     c.fillStyle="#090f15eb";c.beginPath();c.roundRect(a,b-12,width,24,5);c.fill();
     c.fillStyle=col;c.fillText(name,a+8,b+4);
   }
   if(d.lens==="action"){
-    mark(hammerTip(f,key),"Felt · "+keyName(key.key),-62,-64,honey);
-    mark(key.crown.clone().add(v(0,-.04,.086)),"Pivot",-88,67);
-    if(!d.zoom&&w>450)mark(v(key.x,-.02,-.246),"Balance pin",-90,62);
+    const p=actionPoints(f,key);
+    if(d.jack){
+      mark(p.jack,"Jack",-105,62,honey);
+      mark(p.check,"Backcheck",9,64);
+      if(w>440)mark(p.heel,"Wippen",-19,89);
+      mark(p.pivot,"Pivot",-55,-55);
+    }else{
+      mark(hammerTip(f,key),"Felt · "+keyName(key.key),-62,-64,honey);
+      if(!d.zoom){
+        mark(p.pivot,"Pivot",-88,67);
+        if(w>450)mark(v(key.x,-.02,-.246),"Balance pin",-90,62);
+      }
+    }
+  }else if(d.lens==="pedal"&&d.labels!==false){
+    const foot=stage.foot();
+    if(!foot)return;
+    if(d.layer==="tendons"){
+      mark(foot.achilles,"Achilles · "+force(f.foot[8]!),-116,-77,"#ffa08b");
+      mark(foot.tibialis,"Tibialis anterior",41,-64);
+      mark(foot.ball,"Pad · "+force(f.foot[4]!),-37,65,honey);
+    }else if(d.layer==="bones"){
+      mark(foot.heel,"Calcaneus",-97,56);
+      mark(foot.ankle,"Ankle",22,-57);
+      mark(foot.hallux,"Big toe",32,-69,honey);
+    }else{
+      mark(foot.heel,"Heel",-83,52);
+      mark(foot.ball,"Load · "+force(f.foot[4]!),-20,71,honey);
+    }
+  }else if((d.lens==="touch"||d.lens==="hands")&&d.labels!==false){
+    const n=f.note,chain=stage.digit(n.digit);
+    if(!chain)return;
+    const dir=n.digit<0?1:-1;
+    const thumb=Math.abs(n.digit)===1;
+    if(d.lens==="touch"&&d.layer==="bones"){
+      mark(chain.origin,thumb?"Thumb saddle":"Knuckle",dir*75-36,-43);
+      mark(chain.pip,thumb?"MCP":"PIP",dir*73-15,-29);
+      mark(chain.dip,thumb?"IP":"DIP",dir*84-18,32);
+    }else if(d.lens==="touch"&&d.layer==="tendons"){
+      const points=tendonPoints(chain);
+      if(points){
+        mark(points.extensor,"Extensor",dir*93-27,-52);
+        mark(points.flexor,"Flexor",dir*97-26,27,"#ffa08b");
+      }
+    }
+    const load=chain.probe.force;
+    if(load>0)mark(chain.contact,keyName(n.key)+" · "+force(load),dir*79-35,64,honey);
   }else if(d.lens==="strings"){
     mark(key.crown,"Strike · "+keyName(key.key),-56,-67,honey);
     mark(key.end,"Bridge",12,69);

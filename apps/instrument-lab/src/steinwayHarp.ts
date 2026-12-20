@@ -2,9 +2,9 @@
 // and heights are a reconstruction. Bridge footpoints, speaking lengths,
 // strike fractions, plate triangles and beam sections come from the solve.
 import * as T from "three";
-import {assemble, bar, bead, box, drawing, group, line, material, mesh, peg, section, tau,
+import {assemble, bar, bead, box, group, line, material, mesh, peg, rim, section, tau,
         v, type Finishes} from "./steinwayCraft";
-import {BOARD_Y,FALL,near} from "./steinwayCabinet";
+import {BOARD_Y,FALL,casePath,near} from "./steinwayCabinet";
 import {clamp,course,type Frame,type Model} from "./steinwayTrace";
 
 export type Course = {
@@ -104,64 +104,122 @@ function soundboard(parent:T.Group,m:Finishes,model:Model,gold:boolean) {
   return {panel,beams,map,grid,field};
 }
 
-// Cast frame. The top rails lie over the tuning block. Capo bar and
-// agraffes sit at the individual starting positions of the wires.
+// The cast perimeter follows the inside of the bent rim. The core prints
+// are holes through the casting, leaving the spruce visible underneath.
+function web(g:T.Group,m:Finishes){
+  const holes=[
+    [-.090,-2.394,.032],[-.031,-2.221,.043],[-.002,-2.038,.042],
+    [.029,-1.752,.048],[.060,-1.534,.048],[.103,-1.32,.041],
+    [.237,-1.05,.035],[.355,-.93,.029],
+  ] as const;
+  const edge=casePath(-.091).filter(([,z])=>z!<-.209);
+  const core=new T.CatmullRomCurve3([
+    [.653,-.215],[.653,-.562],[.625,-.628],[.391,-.731],[.241,-.833],
+    [.094,-.986],[.002,-1.144],[-.065,-1.342],[-.115,-1.555],
+    [-.074,-1.699],[-.095,-1.865],[-.145,-2.075],[-.214,-2.23],
+    [-.302,-2.32],[-.415,-2.372],[-.529,-2.374],[-.615,-2.318],
+    [-.651,-2.19],[-.654,-1.607],[-.654,-.218]
+  ].map(([x,z])=>v(x,0,z))).getPoints(216);
+  section(g,m.plate,[...edge,...core.map(p=>[p.x,p.z])],.041,.022,.002,holes);
+  line(g,m.plate,core.map(p=>p.clone().setY(.064)),.006,10,1);
+  const lip=casePath(-.105).filter(([,z])=>z!<-.212).map(([x,z])=>v(x,.081,z));
+  line(g,m.plate,lip,.019,14,1);
+  line(g,m.brass,lip.map(p=>p.clone().setY(.098)),.003,8,1);
+  const curb=new T.CatmullRomCurve3(lip);
+  for(let i=0;i<=28;i++){
+    const p=curb.getPointAt((i+.16)/28.32);
+    peg(g,m.plate,p.clone().setY(.062),p.clone().setY(.10),.023,.017,20);
+    bolt(g,m,p.setY(.10));
+  }
+  for(const [x,z,r] of holes){
+    rim(g,m.plate,v(x,.062,z),r+.009,.009);
+    rim(g,m.brass,v(x,.0695,z),r+.007,.0017);
+    rim(g,m.plate,v(x,.063,z),r+.023,.0026);
+  }
+}
+
+function bolt(g:T.Group,m:Finishes,p:T.Vector3){
+  const at=(y:number)=>p.clone().add(v(0,y));
+  peg(g,m.bronze,p,at(.0015),.011,.011,20);
+  peg(g,m.steel,at(.0015),at(.006),.007,.007,6);
+  peg(g,m.brass,at(.006),at(.0066),.004,.004,16);
+  box(g,m.dark,p.x,p.y+.00665,p.z,.006,.00012,.0009);
+}
+
+// Rounded top flanges and tapered gussets carry the cross-bracing
+// above both string planes. The bass and treble scale cross underneath.
+function struts(g:T.Group,m:Finishes){
+  const at=(x:number,z:number)=>v(x,.138,z);
+  const fork=at(-.340,-.498),cross=at(-.49,-1.782);
+  const heel=at(-.599,-2.454),toe=at(-.335,-2.516);
+  const front=[at(-.662,-.225),at(-.342,-.225),at(.145,-.225),at(.426,-.225),at(.661,-.225)];
+  const low=at(-.662,-.431),mid=at(.145,-.522),high=at(.426,-.55),last=at(.667,-.572);
+  const waist=at(.11,-1.942),notch=at(.146,-1.003),corner=at(.426,-.89);
+  function brace(a:T.Vector3,b:T.Vector3,w=.017){
+    const top=v(0,.012);
+    bar(g,m.plate,a,b,w,.029,.004);
+    bar(g,m.plate,a.clone().add(top),b.clone().add(top),w+.004,.009,.003);
+    bar(g,m.brass,a.clone().add(v(0,.016)),b.clone().add(v(0,.016)),.005,.002,.0008);
+  }
+  for(const [i,p] of [low,fork,mid,high,last].entries()){
+    const base=front[i]!;
+    brace(base,p);
+    peg(g,m.plate,base.clone().setY(.052),base.clone().setY(.154),.028,.021,28);
+    bolt(g,m,base.clone().setY(.154));
+  }
+  for(const [a,b] of [[low,cross],[cross,toe],[fork,cross],[cross,heel],[fork,waist],
+                      [fork,notch],[mid,notch],[high,corner],[low,fork],[fork,mid],[mid,high],[high,last]] as const)
+    brace(a,b,a===fork&&b===notch?.012:.017);
+  for(const p of [heel,toe,notch,waist,corner,low,last]){
+    peg(g,m.plate,p.clone().setY(.057),p.clone().setY(.154),.032,.018,24);
+    bolt(g,m,p.clone().setY(.154));
+  }
+  for(const p of [cross,fork,mid,high]){
+    peg(g,m.plate,p.clone().setY(.122),p.clone().setY(.155),.021,.019,24);
+    bolt(g,m,p.clone().setY(.155));
+  }
+  section(g,m.plate,[[-.397,-.219],[-.294,-.219],[-.338,-.492],[-.348,-.492]],.127,.024,.003);
+  section(g,m.plate,[[-.617,-2.527],[-.342,-2.57],[-.389,-2.294],[-.49,-1.858],
+    [-.518,-2.123]],.12,.024,.002,[[-.466,-2.359,.056]]);
+  rim(g,m.plate,v(-.466,.144,-2.359),.059,.005);
+}
+
+// Cast frame. Capo bar and agraffes follow individual wire starts.
 function casting(parent:T.Group,m:Finishes,keys:Course[]){
   return assemble(parent,g=>{
     const gild=m.plate;
+    web(g,m);
+    box(g,m.walnut,0,.026,-.273,1.36,.052,.145,.005);
+    box(g,gild,0,.053,-.223,1.347,.024,.046,.003);
     const groups=[keys.slice(0,20),keys.slice(20,47),keys.slice(47,70),keys.slice(70)];
     for(const range of groups) {
       const a=range.map(k=>k.start.clone());
       a[0]!.x-=.021;a.at(-1)!.x+=.023;
       const rail=a.map(k=>[k.x,k.z+.009]);
-      const pinblock=[...rail,...rail.slice().reverse().map(([x,z])=>[x!,Math.max(z!+.10,-.196)])];
+      const pinblock=[...rail,[a.at(-1)!.x,-.216],[a[0]!.x,-.216]];
       section(g,gild,pinblock,a[0]!.y-.048,.032,.002);
       line(g,m.brass,a.map(x=>x.clone().add(v(0,-.005,.003))),.005,8,1);
       line(g,m.felt,a.map(x=>x.clone().add(v(0,-.010,.035))),.006,8,1);
     }
-    const braces=[
-      [[-.69,.114,-.201],[-.679,.117,-1.07],[-.676,.115,-2.49]],
-      [[-.347,.121,-.205],[-.455,.128,-1.23],[-.58,.123,-2.477]],
-      [[.067,.112,-.209],[.037,.123,-1.25],[.05,.108,-2.43]],
-      [[.424,.112,-.237],[.355,.118,-.832],[.177,.111,-1.598]],
-      [[.702,.111,-.235],[.679,.11,-.732],[.493,.107,-.91]],
-    ];
-    for(const outline of braces) {
-      const p=outline.map(t=>v(t[0],t[1],t[2]));
-      for(let j=0;j<2;j++) {
-        const a=p[j]!,b=p[j+1]!;
-        bar(g,gild,a,b,.05,.052,.008);
-        bar(g,m.brass,a.clone().add(v(0,.027)),b.clone().add(v(0,.027)),.022,.004,.001);
+    // Maple caps under the bridge pins and the recessed hitch-pin lands.
+    const hitch=(c:Course)=>c.duplex>0?clamp(c.duplex,.024,.1):c.key<=40?.057:.063;
+    for(const range of [keys.slice(0,20),keys.slice(20)]){
+      const bass=range[0]!.key===21;
+      const seats=range.map(c=>c.end.clone());
+      const land=range.map(c=>c.end.clone().addScaledVector(c.along,hitch(c)));
+      for(const [j,c] of range.entries()){
+        const b=seats[j]!,t=land[j]!;
+        if(j){
+          const a=seats[j-1]!,s=land[j-1]!;
+          const height=bass?.024:.011;
+          const below=v(0,-height*.5);
+          bar(g,m.maple,a.clone().add(below),b.clone().add(below),.023,height,.0006);
+          bar(g,m.plate,s.clone().setY(b.y-.021),t.clone().setY(b.y-.021),.036,.02,.001);
+        }
+        if(j%4===0)peg(g,m.plate,t.clone().setY(.035),t.clone().add(v(0,-.018)),.016,.014,16);
       }
-      for(const q of [p[0]!,p[2]!]){
-        peg(g,gild,q.clone().add(v(0,-.05)),q.clone().add(v(0,.027)),.044,.037,18);
-        peg(g,m.bronze,q.clone().add(v(0,.027)),q.clone().add(v(0,.029)),.014,.014,14);
-        peg(g,m.steel,q.clone().add(v(0,.029)),q.clone().add(v(0,.033)),.008,.008,6);
-      }
+      if(bass)line(g,m.felt,range.map(c=>c.end.clone().addScaledVector(c.along,.031)),.007,10,2);
     }
-    const rail=[[-.68,-2.26],[-.64,-2.43],[-.51,-2.533],[-.274,-2.56],
-      [-.092,-2.54],[.034,-2.452],[.092,-2.32],[.163,-1.731],[.21,-1.365],[.286,-1.149],
-      [.426,-.98],[.565,-.872],[.681,-.747],[.69,-.608]].map(([x,z])=>v(x,.082,z));
-    line(g,m.plate,rail,.031,16,3);
-    line(g,m.brass,rail.map(p=>p.clone().add(v(0,.029))),.005,10,3);
-    for(const point of rail){
-      peg(g,m.bronze,point.clone().add(v(0,.026)),point.clone().add(v(0,.031)),.013,.013,16);
-      peg(g,m.brass,point.clone().add(v(0,.031)),point.clone().add(v(0,.037)),.009,.009,6);
-    }
-    // Raised ribs and medallion in the bass opening.
-    const badge=v(-.499,.119,-.687);
-    peg(g,gild,badge.clone().add(v(0,-.062)),badge,.079,.07,32);
-    const seal=drawing(512,512,c=>{
-      c.fillStyle="#c48940";c.fillRect(0,0,512,512);
-      c.strokeStyle="#66380e";c.lineWidth=6;c.fillStyle="#4b2b10";
-      for(const r of [193,216,232]){
-        c.beginPath();c.arc(256,256,r,0,tau);c.stroke();
-      }
-      c.textAlign="center";c.font="bold 140px Georgia";c.fillText("D",256,247);
-      c.font="66px Georgia";c.fillText("274",256,334);
-    });
-    const disk=mesh(g,new T.CircleGeometry(.065,44),new T.MeshStandardMaterial({map:seal,roughness:.37,metalness:.42}));
-    disk.rotation.x=-Math.PI/2;disk.position.copy(badge);disk.position.y+=.0004;
     for(const c of keys){
       const bass=c.key<=40;
       const start=c.start;
@@ -173,15 +231,22 @@ function casting(parent:T.Group,m:Finishes,keys:Course[]){
       c.pins.forEach((offset,j)=>{
         const a=start.clone().add(offset);
         const b=c.end.clone().add(offset);
-        const p=a.clone().addScaledVector(c.along,-(.046+j*.021+(c.key%2)*.010));
-        p.x+=(j-1)*.002;
+        const travel=Math.min(.10,Math.max(.026,-a.z-.212));
+        const p=a.clone().addScaledVector(c.along,-travel*(.43+j*.21+(c.key%2)*.099));
+        p.x+=(j-(c.count-1)/2)*.0016;
+        a.y+=c.radius;b.y+=c.radius;
         peg(g,m.steel,p.clone().add(v(0,-.022)),p.clone().add(v(0,.011)),.0032,.0028,7);
         peg(g,m.bronze,p.clone().add(v(0,-.003)),p.clone().add(v(0,.001)),.004,.004,8);
         peg(g,m.steel,a,p,.00058,.00058,5);
-        const tail=b.clone().addScaledVector(c.along,bass?.051:Math.min(.079,Math.max(.032,c.duplex)));
+        const tail=b.clone().addScaledVector(c.along,hitch(c));
+        tail.y-=.003;
         peg(g,m.brass,tail.clone().add(v(0,-.019)),tail.clone().add(v(0,.006)),.0025,.0023,7);
         peg(g,m.steel,b,tail,bass?.00086:.00054,bass?.00086:.00054,5);
-        peg(g,m.steel,b.clone().add(v(.001,-.011)),b.clone().add(v(-.001,.004)),.0013,.0013,5);
+        for(const s of [-1,1]){
+          const pin=b.clone().addScaledVector(c.along,.005*s).addScaledVector(c.lateral,s*(c.radius+.001));
+          peg(g,m.steel,pin.clone().addScaledVector(c.lateral,s*.002).add(v(0,-.012)),
+            pin.clone().add(v(0,.004)),.0011,.001,7);
+        }
       });
     }
   });
@@ -300,7 +365,9 @@ function strings(parent:T.Group,model:Model,keys:Course[],gold:boolean) {
 export function soundbox(parent:T.Group,m:Finishes,keys:Course[],model:Model,gold:boolean){
   const g=group(parent);
   const board=soundboard(g,m,model,gold);
-  const frame=casting(g,m,keys);
+  const frame=group(g);
+  casting(frame,m,keys);
+  const braces=assemble(frame,h=>struts(h,m));
   const wire=strings(g,model,keys,gold);
-  return {g,board,frame,wire};
+  return {g,board,frame,wire,braces};
 }

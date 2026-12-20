@@ -39,13 +39,41 @@ export function bead(g:T.Object3D,m:T.Material,p:T.Vector3,a:number,b=a,c=a,n=14
 export function line(g:T.Object3D,m:T.Material,points:T.Vector3[],r:number,n=8,detail=2) {
   return mesh(g,new T.TubeGeometry(new T.CatmullRomCurve3(points),points.length*detail,r,n),m);
 }
-export function section(g:T.Object3D,m:T.Material,points:number[][],y:number,height:number,edge=.001) {
+export function section(g:T.Object3D,m:T.Material,points:number[][],y:number,height:number,edge=.001,
+                        bores:ReadonlyArray<readonly [number,number,number]>=[]) {
   const s=new T.Shape(points.map(([x,z])=>new T.Vector2(x!,-z!)));
   s.closePath();
+  for(const [x,z,r] of bores){
+    const core=new T.Path();
+    core.absarc(x,-z,r,0,tau,true);
+    s.holes.push(core);
+  }
   const geo=new T.ExtrudeGeometry(s,{depth:height-2*edge,bevelEnabled:edge>0,
-    steps:1,bevelSize:edge,bevelThickness:edge,bevelSegments:2});
+    steps:1,curveSegments:32,bevelSize:edge,bevelThickness:edge,bevelSegments:3});
   geo.rotateX(-Math.PI/2);geo.translate(0,y+edge,0);
   return mesh(g,geo,m);
+}
+// Draw a rounded rectangular cross-section along a vertical profile.
+// Radius varies along the same surface, including the shoulder fillets.
+export function moulding(g:T.Group,m:T.Material,profile:number[][],power=9,segments=48){
+  const surface=loft(g,m,profile.length,segments);
+  const pos=surface.item.geometry.getAttribute("position");
+  for(const [j,row] of profile.entries()){
+    const [height,w,d=w,z=0]=row;
+    for(let i=0;i<segments;i++){
+      const c=Math.cos(tau*i/segments),s=Math.sin(tau*i/segments);
+      const k=Math.pow(Math.abs(c)**power+Math.abs(s)**power,-1/power);
+      pos.setXYZ(j*segments+i,w!*c*k,height!,z-d!*s*k);
+    }
+  }
+  surface.finish();
+  return surface.item;
+}
+export function rim(g:T.Group,m:T.Material,p:T.Vector3,r:number,t:number,axis=up,n=56) {
+  const ring=mesh(g,new T.TorusGeometry(r,t,10,n),m);
+  ring.quaternion.setFromUnitVectors(v(0,0,1),axis);
+  ring.position.copy(p);
+  return ring;
 }
 // Batch static geometry by finish. Keep only matrices for what actually
 // moves. A part may also have a child assembled relative to a pivot.
@@ -84,7 +112,7 @@ export function drawing(w:number,h:number,draw:(p:CanvasRenderingContext2D)=>voi
   return t;
 }
 
-export function grain(base:number,scale:number,height:number,rough=.37) {
+export function grain(base:number,scale:number,height:number,rough=.37,boards=false) {
   const mat=material(0xffffff,rough);
   mat.map=drawing(1024,512,p=>{
     const data=p.createImageData(1024,512);
@@ -94,7 +122,10 @@ export function grain(base:number,scale:number,height:number,rough=.37) {
       const h=62*t+3*Math.sin(t*3+u)+.48*Math.sin(t*8+u*2)+.42*Math.cos(5*u-2*t);
       const late=Math.max(0,Math.cos(h))**9;
       const pore=Math.sin(t*182+Math.cos(u*5))*Math.cos(t*51-u*3);
-      const light=.971-.14*late+.023*pore+.044*Math.sin(3*t)+.025*Math.cos(14*t+Math.sin(u));
+      // Put the gaps between planks in the mip chain. Subpixel coplanar
+      // boxes here cause sparkling lines from the far end of the room.
+      const plank=boards?(y%64===0?.53:.97+.075*Math.sin(7*Math.floor(y/64))):1;
+      const light=plank*(.971-.14*late+.023*pore+.044*Math.sin(3*t)+.025*Math.cos(14*t+Math.sin(u)));
       const k=(x+y*1024)*4;
       for(let j=0;j<3;j++)data.data[k+j]=rgb[j]!*light;
       data.data[k+3]=255;
