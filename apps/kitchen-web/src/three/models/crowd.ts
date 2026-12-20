@@ -115,6 +115,9 @@ class Heap {
   get size(): number {
     return this.n;
   }
+  clear(): void {
+    this.n = 0;
+  }
   push(key: number, val: number): void {
     if (this.n === this.k.length) {
       const k2 = new Float64Array(this.n * 2);
@@ -176,6 +179,17 @@ export interface PathOptions {
 /** NavGrid's clearance cap, metres: no body or rule here looks further from a wall than this. */
 const CLR_CAP = 4;
 
+const DI = [1, -1, 0, 0, 1, 1, -1, -1];
+const DJ = [0, 0, 1, -1, 1, -1, 1, -1];
+const DW = [1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2];
+
+interface KeepRightPrep {
+  pts: { x: number; z: number; nx: number; nz: number; s: number }[];
+  total: number;
+  right: Float64Array;
+  left: Float64Array;
+}
+
 export class NavGrid {
   readonly cell: number;
   readonly x0: number;
@@ -184,6 +198,20 @@ export class NavGrid {
   readonly nz: number;
   /** Exact clearance at each cell centre, metres (negative inside an obstacle), capped at 4 m. */
   readonly clr: Float32Array;
+  private readonly rMinX: Float64Array;
+  private readonly rMinZ: Float64Array;
+  private readonly rMaxX: Float64Array;
+  private readonly rMaxZ: Float64Array;
+  // Reusable O(1)-reset scratch buffers for synchronous `route()` searches.
+  private readonly sCost: Float32Array;
+  private readonly sFrom: Int32Array;
+  private readonly sRoom: Float32Array;
+  private readonly sCostGen: Uint32Array;
+  private readonly sClosedGen: Uint32Array;
+  private readonly sBlockedGen: Uint32Array;
+  private readonly sBlockedVal: Uint8Array;
+  private readonly sHeap = new Heap();
+  private sEpoch = 0;
 
   /** `bounds` is the room's inside face of its walls; `rects` the obstacles on the floor. */
   constructor(
@@ -196,11 +224,31 @@ export class NavGrid {
     this.z0 = bounds.minZ;
     this.nx = Math.max(2, Math.ceil((bounds.maxX - bounds.minX) / cell));
     this.nz = Math.max(2, Math.ceil((bounds.maxZ - bounds.minZ) / cell));
+    const nRects = rects.length;
+    this.rMinX = new Float64Array(nRects);
+    this.rMinZ = new Float64Array(nRects);
+    this.rMaxX = new Float64Array(nRects);
+    this.rMaxZ = new Float64Array(nRects);
+    for (let i = 0; i < nRects; i++) {
+      const r = rects[i]!;
+      this.rMinX[i] = r.minX;
+      this.rMinZ[i] = r.minZ;
+      this.rMaxX[i] = r.maxX;
+      this.rMaxZ[i] = r.maxZ;
+    }
     const { nx, nz, x0, z0 } = this;
+    const N = nx * nz;
+    this.sCost = new Float32Array(N);
+    this.sFrom = new Int32Array(N);
+    this.sRoom = new Float32Array(N);
+    this.sCostGen = new Uint32Array(N);
+    this.sClosedGen = new Uint32Array(N);
+    this.sBlockedGen = new Uint32Array(N);
+    this.sBlockedVal = new Uint8Array(N);
     // clearance() at every cell centre, capped at 4 m. A rectangle 4 m or more from a cell cannot lower the capped
     // value, so each is measured only from the cells within 4 m of it (and a cell's margin); the walls from every cell.
     // A minimum is exact in any order, so every cell gets the same number as clearance() gives it.
-    const d = new Float64Array(nx * nz);
+    const d = new Float64Array(N);
     for (let j = 0; j < nz; j++) {
       const z = z0 + (j + 0.5) * cell;
       for (let i = 0; i < nx; i++) {
@@ -228,7 +276,7 @@ export class NavGrid {
         }
       }
     }
-    this.clr = new Float32Array(nx * nz);
+    this.clr = new Float32Array(N);
     for (let k = 0; k < d.length; k++) this.clr[k] = Math.min(CLR_CAP, d[k]!);
   }
 
@@ -236,8 +284,25 @@ export class NavGrid {
   clearance(x: number, z: number): number {
     const b = this.bounds;
     let d = Math.min(x - b.minX, b.maxX - x, z - b.minZ, b.maxZ - z);
-    for (const r of this.rects) {
-      const q = rectDistance(r, x, z);
+    const minX = this.rMinX;
+    const minZ = this.rMinZ;
+    const maxX = this.rMaxX;
+    const maxZ = this.rMaxZ;
+    const n = minX.length;
+    for (let i = 0; i < n; i++) {
+      const rx0 = minX[i]!;
+      const rx1 = maxX[i]!;
+      const rz0 = minZ[i]!;
+      const rz1 = maxZ[i]!;
+      const dx = x < rx0 ? rx0 - x : x > rx1 ? x - rx1 : 0;
+      const dz = z < rz0 ? rz0 - z : z > rz1 ? z - rz1 : 0;
+      let q: number;
+      if (dx > 0 || dz > 0) {
+        if (dx >= d || dz >= d) continue;
+        q = Math.hypot(dx, dz);
+      } else {
+        q = -Math.min(x - rx0, rx1 - x, z - rz0, rz1 - z);
+      }
       if (q < d) d = q;
     }
     return d;
@@ -245,21 +310,28 @@ export class NavGrid {
 
   /** A fast lower bound on the clearance at a point, from the four cells round it (clearance is 1-Lipschitz). */
   clearanceLB(x: number, z: number): number {
-    const fx = (x - this.x0) / this.cell - 0.5;
-    const fz = (z - this.z0) / this.cell - 0.5;
-    const i0 = Math.floor(fx);
-    const j0 = Math.floor(fz);
+    const cell = this.cell;
+    const nx = this.nx;
+    const nz = this.nz;
+    const i0 = Math.floor((x - this.x0) / cell - 0.5);
+    const j0 = Math.floor((z - this.z0) / cell - 0.5);
+    const clr = this.clr;
+    const dx0 = x - (this.x0 + (i0 + 0.5) * cell);
+    const dz0 = z - (this.z0 + (j0 + 0.5) * cell);
     let best = -Infinity;
-    for (let dj = 0; dj <= 1; dj++)
+    for (let dj = 0; dj <= 1; dj++) {
+      const j = j0 + dj;
+      if (j < 0 || j >= nz) continue;
+      const dz = dj === 0 ? dz0 : dz0 - cell;
+      const row = j * nx;
       for (let di = 0; di <= 1; di++) {
         const i = i0 + di;
-        const j = j0 + dj;
-        if (i < 0 || j < 0 || i >= this.nx || j >= this.nz) continue;
-        const cx = this.x0 + (i + 0.5) * this.cell;
-        const cz = this.z0 + (j + 0.5) * this.cell;
-        const lb = this.clr[j * this.nx + i]! - Math.hypot(x - cx, z - cz);
+        if (i < 0 || i >= nx) continue;
+        const dx = di === 0 ? dx0 : dx0 - cell;
+        const lb = clr[row + i]! - Math.sqrt(dx * dx + dz * dz);
         if (lb > best) best = lb;
       }
+    }
     return best === -Infinity ? this.clearance(x, z) : best;
   }
 
@@ -272,12 +344,24 @@ export class NavGrid {
 
   /** Whether the straight segment a-b keeps clearance r (and of the dynamic obstacles), checked every quarter cell. */
   segmentClear(ax: number, az: number, bx: number, bz: number, r: number, dyn?: DynamicClearance): boolean {
-    const len = Math.hypot(bx - ax, bz - az);
+    const dx = bx - ax;
+    const dz = bz - az;
+    const len = Math.hypot(dx, dz);
     const n = Math.max(1, Math.ceil(len / (this.cell * 0.25)));
+    // Probe interior bisection points first (exact boolean conjunction, rejects blocked sightlines in 1-3 checks).
+    if (n >= 4) {
+      for (const k of [n >> 1, n >> 2, (3 * n) >> 2]) {
+        const u = k / n;
+        const x = ax + dx * u;
+        const z = az + dz * u;
+        if (this.clearanceLB(x, z) < r && this.clearance(x, z) < r) return false;
+        if (dyn && dyn(x, z) < r) return false;
+      }
+    }
     for (let k = 0; k <= n; k++) {
       const u = k / n;
-      const x = ax + (bx - ax) * u;
-      const z = az + (bz - az) * u;
+      const x = ax + dx * u;
+      const z = az + dz * u;
       if (this.clearanceLB(x, z) < r && this.clearance(x, z) < r) return false;
       if (dyn && dyn(x, z) < r) return false;
     }
@@ -320,7 +404,9 @@ export class NavGrid {
   /** `findPath` for several keep-right fractions at the cost of one search: a path (or null) for each. */
   findPaths(from: XZ, to: XZ, r: number, fracs: readonly number[], dyn?: DynamicClearance): (XZ[] | null)[] {
     const path = this.route(from, to, r, dyn);
-    return fracs.map((f) => path && this.keepRight(path, r, f, dyn));
+    if (!path) return fracs.map(() => null);
+    const prep = this.prepareKeepRight(path, r, dyn);
+    return fracs.map((f) => this.applyKeepRight(path, prep, r, f, dyn));
   }
 
   /**
@@ -329,20 +415,113 @@ export class NavGrid {
    */
   *findPathsSteps(from: XZ, to: XZ, r: number, fracs: readonly number[], dyn?: DynamicClearance, chunk = 1500): Generator<void, (XZ[] | null)[]> {
     const path = yield* this.routeSteps(from, to, r, dyn, chunk);
+    const prep = path ? this.prepareKeepRight(path, r, dyn) : null;
     const out: (XZ[] | null)[] = [];
     for (const f of fracs) {
       yield;
-      out.push(path && this.keepRight(path, r, f, dyn));
+      out.push(path && this.applyKeepRight(path, prep, r, f, dyn));
     }
     return out;
   }
 
-  /** The string-pulled shortest comfortable path, before any keeping to the right. */
+  /** The string-pulled shortest comfortable path, before any keeping to the right (synchronous, O(1)-reset scratch). */
   private route(from: XZ, to: XZ, r: number, dyn?: DynamicClearance): XZ[] | null {
-    const it = this.routeSteps(from, to, r, dyn, 0);
-    let x = it.next();
-    while (!x.done) x = it.next();
-    return x.value;
+    if (this.clearance(from[0], from[1]) < r || (dyn && dyn(from[0], from[1]) < r)) return null;
+    if (this.clearance(to[0], to[1]) < r || (dyn && dyn(to[0], to[1]) < r)) return null;
+    if (this.segmentClear(from[0], from[1], to[0], to[1], r, dyn)) return [from, to];
+    const s = this.nearestFree(from[0], from[1], r, 0.12, dyn);
+    const g = this.nearestFree(to[0], to[1], r, 0.12, dyn);
+    if (!s || !g) return null;
+    const { nx, nz, x0, z0, cell, clr } = this;
+    if (++this.sEpoch === 0xffff_ffff) {
+      this.sCostGen.fill(0);
+      this.sClosedGen.fill(0);
+      this.sBlockedGen.fill(0);
+      this.sEpoch = 1;
+    }
+    const ep = this.sEpoch;
+    const cost = this.sCost;
+    const from_ = this.sFrom;
+    const room = this.sRoom;
+    const costGen = this.sCostGen;
+    const closedGen = this.sClosedGen;
+    const blockedGen = this.sBlockedGen;
+    const blockedVal = this.sBlockedVal;
+    const heap = this.sHeap;
+    heap.clear();
+    const start = s[1] * nx + s[0];
+    const goal = g[1] * nx + g[0];
+    const gi = g[0];
+    const gj = g[1];
+    const comfy = 0.25;
+    const diagDelta = Math.SQRT2 - 1;
+    cost[start] = 0;
+    from_[start] = -1;
+    costGen[start] = ep;
+    {
+      const dx = Math.abs(s[0] - gi);
+      const dz = Math.abs(s[1] - gj);
+      heap.push(cell * (Math.max(dx, dz) + diagDelta * Math.min(dx, dz)), start);
+    }
+    const free = (c: number): boolean => {
+      if (blockedGen[c] === ep) return blockedVal[c] === 2;
+      blockedGen[c] = ep;
+      let q = clr[c]!;
+      if (q >= r && dyn) {
+        const px = x0 + ((c % nx) + 0.5) * cell;
+        const pz = z0 + (((c / nx) | 0) + 0.5) * cell;
+        const dq = dyn(px, pz);
+        if (dq < q) q = dq;
+      }
+      room[c] = q;
+      const ok = q >= r;
+      blockedVal[c] = ok ? 2 : 1;
+      return ok;
+    };
+    let found = false;
+    let pops = 0;
+    while (heap.size) {
+      const c = heap.pop();
+      if (closedGen[c] === ep) continue;
+      closedGen[c] = ep;
+      if (c === goal) {
+        found = true;
+        break;
+      }
+      if (++pops > 400000) break;
+      const i = c % nx;
+      const j = (c / nx) | 0;
+      const baseCost = cost[c]!;
+      for (let q = 0; q < 8; q++) {
+        const di = DI[q]!;
+        const dj = DJ[q]!;
+        const ii = i + di;
+        const jj = j + dj;
+        if (ii < 0 || jj < 0 || ii >= nx || jj >= nz) continue;
+        const n = jj * nx + ii;
+        if (closedGen[n] === ep || !free(n)) continue;
+        if (di !== 0 && dj !== 0 && (!free(j * nx + ii) || !free(jj * nx + i))) continue;
+        const spare = room[n]! - r;
+        const k = spare < comfy ? 1 + 1.5 * ((comfy - spare) / comfy) : 1;
+        const nc = baseCost + DW[q]! * cell * k;
+        if (costGen[n] !== ep || nc < cost[n]!) {
+          cost[n] = nc;
+          costGen[n] = ep;
+          from_[n] = c;
+          const dx = Math.abs(ii - gi);
+          const dz = Math.abs(jj - gj);
+          heap.push(nc + cell * (Math.max(dx, dz) + diagDelta * Math.min(dx, dz)), n);
+        }
+      }
+    }
+    if (!found) return null;
+    const cells: XZ[] = [];
+    for (let c = goal; c !== -1; c = from_[c]!) cells.push(this.centre(c % nx, (c / nx) | 0));
+    cells.reverse();
+    const pts: XZ[] = [from, ...cells, to];
+    if (!this.segmentClear(from[0], from[1], cells[0]![0], cells[0]![1], r, dyn)) return null;
+    if (!this.segmentClear(to[0], to[1], cells[cells.length - 1]![0], cells[cells.length - 1]![1], r, dyn)) return null;
+    return this.pull(pts, r, dyn);
   }
 
   /** The search behind `route`, yielding after every `chunk` cells expanded (never, for 0). */
@@ -441,10 +620,18 @@ export class NavGrid {
 
   /** String pulling: from each kept point, jump to the farthest later point in clear sight. */
   pull(pts: readonly XZ[], r: number, dyn?: DynamicClearance): XZ[] {
-    const it = this.pullSteps(pts, r, dyn, 0);
-    let x = it.next();
-    while (!x.done) x = it.next();
-    return x.value;
+    const out: XZ[] = [pts[0]!];
+    let i = 0;
+    const last = pts.length - 1;
+    while (i < last) {
+      const ax = pts[i]![0];
+      const az = pts[i]![1];
+      let j = last;
+      while (j > i + 1 && !this.segmentClear(ax, az, pts[j]![0], pts[j]![1], r, dyn)) j--;
+      out.push(pts[j]!);
+      i = j;
+    }
+    return out;
   }
 
   /** `pull`, yielding after every `chunk` sight lines it tests (never, for 0). */
@@ -464,13 +651,9 @@ export class NavGrid {
     return out;
   }
 
-  /**
-   * Walk to the right of the aisle's middle: resample the path, move each point towards its right by `frac` of the
-   * room there (eased in and out over the first and last 0.6 m, smoothed along the path), drop the points that are
-   * not needed, and keep the result only if every part of it keeps clearance r; else the path as it was.
-   */
-  keepRight(path: readonly XZ[], r: number, frac: number, dyn?: DynamicClearance): XZ[] {
-    if (frac <= 0 || path.length < 2) return path.slice();
+  /** Precompute resampled points and left/right room once per path so `findPaths` shares sphere tracing across all fractions. */
+  private prepareKeepRight(path: readonly XZ[], r: number, dyn?: DynamicClearance): KeepRightPrep | null {
+    if (path.length < 2) return null;
     const step = 0.2;
     const pts: { x: number; z: number; nx: number; nz: number; s: number }[] = [];
     let s = 0;
@@ -489,54 +672,82 @@ export class NavGrid {
     const last = path[path.length - 1]!;
     pts.push({ x: last[0], z: last[1], nx: pts[pts.length - 1]?.nx ?? 0, nz: pts[pts.length - 1]?.nz ?? 0, s });
     const total = s;
-    if (total < 1.4) return path.slice();
-    const clearAt = (x: number, z: number) => Math.min(this.clearance(x, z), dyn ? dyn(x, z) : Infinity);
-    /**
-     * How far a point may move along (nx, nz), up to 1 m, keeping clearance r + 1 cm: marched by sphere tracing
-     * (clearance is 1-Lipschitz, so every point within the clearance's excess of a checked one is clear too).
-     */
-    const room = (p: { x: number; z: number }, nx: number, nz: number) => {
+    if (total < 1.4) return null;
+    const rPlus = r + 0.01;
+    const room = (px: number, pz: number, nx: number, nz: number) => {
       let u = 0.02;
-      let last = 0;
+      let best = 0;
       while (u <= 1) {
-        const c = clearAt(p.x + nx * u, p.z + nz * u) - (r + 0.01);
+        const qx = px + nx * u;
+        const qz = pz + nz * u;
+        let clr = this.clearance(qx, qz);
+        if (dyn) {
+          const dq = dyn(qx, qz);
+          if (dq < clr) clr = dq;
+        }
+        const c = clr - rPlus;
         if (c < 0) break;
-        last = Math.min(1, u + c);
-        u = last + 0.01;
+        best = Math.min(1, u + c);
+        u = best + 0.01;
       }
-      return last;
+      return best;
     };
-    const right = pts.map((p) => room(p, p.nx, p.nz));
-    const left = pts.map((p) => room(p, -p.nx, -p.nz));
-    const clamp = (v: number, i: number) => Math.max(-left[i]!, Math.min(right[i]!, v));
+    const m = pts.length;
+    const right = new Float64Array(m);
+    const left = new Float64Array(m);
+    for (let i = 0; i < m; i++) {
+      const p = pts[i]!;
+      right[i] = room(p.x, p.z, p.nx, p.nz);
+      left[i] = room(p.x, p.z, -p.nx, -p.nz);
+    }
+    return { pts, total, right, left };
+  }
+
+  private applyKeepRight(path: readonly XZ[], prep: KeepRightPrep | null, r: number, frac: number, dyn?: DynamicClearance): XZ[] {
+    if (frac <= 0 || !prep) return path.slice();
+    const { pts, total, right, left } = prep;
+    const m = pts.length;
+    const last = path[path.length - 1]!;
+    const shift = new Float64Array(m);
+    const sm = new Float64Array(m);
+    const clear = (q: readonly XZ[]) => {
+      for (let k = 0; k < q.length - 1; k++) if (!this.segmentClear(q[k]![0], q[k]![1], q[k + 1]![0], q[k + 1]![1], r, dyn)) return false;
+      return true;
+    };
     const attempt = (f: number): XZ[] | null => {
-      const shift = pts.map((p, i) => {
+      for (let i = 0; i < m; i++) {
+        const p = pts[i]!;
         const ease = Math.min(1, p.s / 0.6, (total - p.s) / 0.6);
-        if (ease <= 0) return 0;
-        // The middle of the aisle is (right - left) / 2 off the path; go `f` of the way from it to the right edge.
-        const mid = (right[i]! - left[i]!) / 2;
-        return clamp(mid + f * (right[i]! - mid), i) * ease;
-      });
-      // Smooth the shifts along the path (a body does not zig-zag), never beyond what each point allows.
-      const sm = shift.map((_, i) => {
+        if (ease <= 0) {
+          shift[i] = 0;
+          continue;
+        }
+        const ri = right[i]!;
+        const li = left[i]!;
+        const mid = (ri - li) / 2;
+        const v = mid + f * (ri - mid);
+        shift[i] = Math.max(-li, Math.min(ri, v)) * ease;
+      }
+      for (let i = 0; i < m; i++) {
         let a = 0;
         let w = 0;
-        for (let k = -3; k <= 3; k++) {
-          const v = shift[i + k];
-          if (v === undefined) continue;
-          const wk = 4 - Math.abs(k);
-          a += v * wk;
+        const lo = i > 3 ? i - 3 : 0;
+        const hi = i + 3 < m ? i + 3 : m - 1;
+        for (let k = lo; k <= hi; k++) {
+          const wk = 4 - Math.abs(k - i);
+          a += shift[k]! * wk;
           w += wk;
         }
-        return clamp(a / w, i);
-      });
-      const moved: XZ[] = pts.map((p, i) => [p.x + p.nx * sm[i]!, p.z + p.nz * sm[i]!] as const);
+        sm[i] = Math.max(-left[i]!, Math.min(right[i]!, a / w));
+      }
+      const moved: XZ[] = new Array(m);
       moved[0] = path[0]!;
-      moved[moved.length - 1] = last;
-      const clear = (q: readonly XZ[]) => {
-        for (let k = 0; k < q.length - 1; k++) if (!this.segmentClear(q[k]![0], q[k]![1], q[k + 1]![0], q[k + 1]![1], r, dyn)) return false;
-        return true;
-      };
+      for (let i = 1; i < m - 1; i++) {
+        const p = pts[i]!;
+        const d = sm[i]!;
+        moved[i] = [p.x + p.nx * d, p.z + p.nz * d];
+      }
+      moved[m - 1] = last;
       const simple = this.simplify(moved, 0.03);
       if (clear(simple)) return simple;
       return clear(moved) ? moved : null;
@@ -546,6 +757,16 @@ export class NavGrid {
       if (q) return q;
     }
     return path.slice();
+  }
+
+  /**
+   * Walk to the right of the aisle's middle: resample the path, move each point towards its right by `frac` of the
+   * room there (eased in and out over the first and last 0.6 m, smoothed along the path), drop the points that are
+   * not needed, and keep the result only if every part of it keeps clearance r; else the path as it was.
+   */
+  keepRight(path: readonly XZ[], r: number, frac: number, dyn?: DynamicClearance): XZ[] {
+    if (frac <= 0 || path.length < 2) return path.slice();
+    return this.applyKeepRight(path, this.prepareKeepRight(path, r, dyn), r, frac, dyn);
   }
 
   /** Ramer-Douglas-Peucker simplification within `tol` metres. */
@@ -682,13 +903,16 @@ export interface LegCandidate {
 }
 
 const _a = { x: 0, z: 0 };
-const _b = { x: 0, z: 0 };
-const _c = { x: 0, z: 0 };
-const _d = { x: 0, z: 0 };
+const _L_A0 = { x: 0, z: 0, yaw: 0, shape: 0 };
+const _L_A1 = { x: 0, z: 0, yaw: 0, shape: 0 };
+const _L_B0 = { x: 0, z: 0, yaw: 0, shape: 0 };
+const _L_B1 = { x: 0, z: 0, yaw: 0, shape: 0 };
 
 export class Crowd {
   readonly agents: AgentInfo[] = [];
   readonly tracks: Track[] = [];
+  private readonly shapeReaches: number[][] = [];
+  private readonly agentMaxReach: number[] = [];
   private timed: TimedRect[] = [];
   private gates = new Map<string, Gate>();
 
@@ -706,6 +930,11 @@ export class Crowd {
   addAgent(info: AgentInfo, x: number, z: number, yaw: number, shape: number, k = 0): number {
     this.agents.push(info);
     this.tracks.push(new Track(k, x, z, yaw, shape));
+    const reaches = info.shapes.map(footprintReach);
+    this.shapeReaches.push(reaches);
+    let maxR = 0;
+    for (let i = 0; i < reaches.length; i++) if (reaches[i]! > maxR) maxR = reaches[i]!;
+    this.agentMaxReach.push(maxR);
     return this.agents.length - 1;
   }
 
@@ -757,12 +986,18 @@ export class Crowd {
 
   /** Footprint clearance from the static floor for a person `id` at a pose: min over circles of clearance - r. */
   staticRoom(id: number, x: number, z: number, yaw: number, shape: number): number {
+    const circles = this.agents[id]!.shapes[shape];
+    if (!circles || circles.length === 0) return Infinity;
+    const s = Math.sin(yaw);
+    const co = Math.cos(yaw);
     let worst = Infinity;
-    for (const c of this.agents[id]!.shapes[shape] ?? []) {
-      circleWorld(c, x, z, yaw, _a);
+    for (let i = 0; i < circles.length; i++) {
+      const c = circles[i]!;
+      const wx = x + co * c.x + s * c.z;
+      const wz = z - s * c.x + co * c.z;
       const g = c.high ? this.tall : this.grid;
-      const q = g.clearanceLB(_a.x, _a.z);
-      const room = (q >= c.r + STATIC_MARGIN ? q : g.clearance(_a.x, _a.z)) - c.r;
+      const q = g.clearanceLB(wx, wz);
+      const room = (q >= c.r + STATIC_MARGIN ? q : g.clearance(wx, wz)) - c.r;
       if (room < worst) worst = room;
     }
     return worst;
@@ -774,26 +1009,73 @@ export class Crowd {
    * for the shift; a door that shuts again in a moment is left to the timing, `planLeg`). Returns the clearance.
    */
   standingObstacles(id: number, k: number, longHold = 10, ignore: readonly string[] = []): DynamicClearance {
-    const circles: { x: number; z: number; r: number }[] = [];
+    let totalCircles = 0;
     for (let j = 0; j < this.tracks.length; j++) {
       if (j === id) continue;
-      const p = this.poseAt(j, this.tracks[j]!.end);
-      for (const c of this.agents[j]!.shapes[p.shape] ?? []) {
-        circleWorld(c, p.x, p.z, p.yaw, _a);
-        circles.push({ x: _a.x, z: _a.z, r: c.r + PAIR_MARGIN });
+      const tr = this.tracks[j]!;
+      const shapes = this.agents[j]!.shapes[tr.shape[tr.x.length - 1]!];
+      if (shapes) totalCircles += shapes.length;
+    }
+    const cx = new Float64Array(totalCircles);
+    const cz = new Float64Array(totalCircles);
+    const cr = new Float64Array(totalCircles);
+    let nc = 0;
+    for (let j = 0; j < this.tracks.length; j++) {
+      if (j === id) continue;
+      const tr = this.tracks[j]!;
+      const last = tr.x.length - 1;
+      const px = tr.x[last]!;
+      const pz = tr.z[last]!;
+      const yaw = tr.yaw[last]!;
+      const s = Math.sin(yaw);
+      const co = Math.cos(yaw);
+      const shapes = this.agents[j]!.shapes[tr.shape[last]!];
+      if (!shapes) continue;
+      for (let i = 0; i < shapes.length; i++) {
+        const c = shapes[i]!;
+        cx[nc] = px + co * c.x + s * c.z;
+        cz[nc] = pz - s * c.x + co * c.z;
+        cr[nc] = c.r + PAIR_MARGIN;
+        nc++;
       }
     }
     // Gates are closed to a search unless it means to pass one (and then the timing is left to `planLeg`).
     const rects = this.timed.filter((r) => r.owner !== id && r.k1 >= k + longHold / this.dt && !(r.key && ignore.includes(r.key))).map((r) => r.rect);
     for (const [key, g] of this.gates) if (!ignore.includes(key)) rects.push(g.rect);
+    if (rects.length === 0) {
+      return (x, z) => {
+        let d = Infinity;
+        for (let i = 0; i < nc; i++) {
+          const r = cr[i]!;
+          const lim = d + r;
+          const dx = x - cx[i]!;
+          if (dx >= lim || -dx >= lim) continue;
+          const dz = z - cz[i]!;
+          if (dz >= lim || -dz >= lim) continue;
+          const d2 = dx * dx + dz * dz;
+          if (lim < Infinity && d2 >= lim * lim) continue;
+          const q = Math.hypot(dx, dz) - r;
+          if (q < d) d = q;
+        }
+        return d;
+      };
+    }
     return (x, z) => {
       let d = Infinity;
-      for (const c of circles) {
-        const q = Math.hypot(x - c.x, z - c.z) - c.r;
+      for (let i = 0; i < nc; i++) {
+        const r = cr[i]!;
+        const lim = d + r;
+        const dx = x - cx[i]!;
+        if (dx >= lim || -dx >= lim) continue;
+        const dz = z - cz[i]!;
+        if (dz >= lim || -dz >= lim) continue;
+        const d2 = dx * dx + dz * dz;
+        if (lim < Infinity && d2 >= lim * lim) continue;
+        const q = Math.hypot(dx, dz) - r;
         if (q < d) d = q;
       }
-      for (const r of rects) {
-        const q = rectDistance(r, x, z);
+      for (let i = 0; i < rects.length; i++) {
+        const q = rectDistance(rects[i]!, x, z);
         if (q < d) d = q;
       }
       return d;
@@ -805,18 +1087,24 @@ export class Crowd {
    * STATIC_MARGIN from a checked position of itself, keeps every circle clear of the static floor by STATIC_MARGIN.
    */
   motionClearOfRoom(id: number, m: Motion): boolean {
-    const shapes = this.agents[id]!.shapes;
+    const reaches = this.shapeReaches[id]!;
     for (let i = 0; i < m.n; i++) {
-      if (this.staticRoom(id, m.x[i]!, m.z[i]!, m.yaw[i]!, m.shape[i]!) < STATIC_MARGIN) return false;
+      const xi = m.x[i]!;
+      const zi = m.z[i]!;
+      const yawi = m.yaw[i]!;
+      const si = m.shape[i]!;
+      if (this.staticRoom(id, xi, zi, yawi, si) < STATIC_MARGIN) return false;
       if (i + 1 >= m.n) continue;
-      const dyaw = wrapPi(m.yaw[i + 1]! - m.yaw[i]!);
-      const reach = footprintReach(shapes[m.shape[i]!] ?? []);
+      const dyaw = wrapPi(m.yaw[i + 1]! - yawi);
+      const reach = reaches[si] ?? 0;
       // The farthest any circle moves over the step: the root's travel plus the turn swept at the circle's reach.
-      const sweep = Math.hypot(m.x[i + 1]! - m.x[i]!, m.z[i + 1]! - m.z[i]!) + Math.abs(dyaw) * reach;
+      const dx = m.x[i + 1]! - xi;
+      const dz = m.z[i + 1]! - zi;
+      const sweep = Math.hypot(dx, dz) + Math.abs(dyaw) * reach;
       const sub = Math.max(2, Math.ceil(sweep / STATIC_MARGIN));
       for (let q = 1; q < sub; q++) {
         const u = q / sub;
-        if (this.staticRoom(id, m.x[i]! + (m.x[i + 1]! - m.x[i]!) * u, m.z[i]! + (m.z[i + 1]! - m.z[i]!) * u, m.yaw[i]! + dyaw * u, m.shape[i]!) < STATIC_MARGIN / 2) return false;
+        if (this.staticRoom(id, xi + dx * u, zi + dz * u, yawi + dyaw * u, si) < STATIC_MARGIN / 2) return false;
       }
     }
     return true;
@@ -829,52 +1117,83 @@ export class Crowd {
    */
   legClear(id: number, k0: number, delay: number, m: Motion): boolean {
     const me = this.tracks[id]!;
-    const startPose = this.poseAt(id, me.end);
+    const meLast = me.x.length - 1;
+    const spX = me.x[meLast]!;
+    const spZ = me.z[meLast]!;
+    const spYaw = me.yaw[meLast]!;
+    const spShape = me.shape[meLast]!;
     const kStart = k0 + delay;
-    const kMine = kStart + m.n - 1;
+    const mLast = m.n - 1;
+    const kMine = kStart + mLast;
     const myShapes = this.agents[id]!.shapes;
-    const myReach = Math.max(...myShapes.map(footprintReach));
+    const myReach = this.agentMaxReach[id]!;
+    const mx = m.x;
+    const mz = m.z;
+    const myaw = m.yaw;
+    const mshape = m.shape;
     const mine = (k: number, out: { x: number; z: number; yaw: number; shape: number }) => {
       if (k < kStart) {
-        out.x = startPose.x;
-        out.z = startPose.z;
-        out.yaw = startPose.yaw;
-        out.shape = startPose.shape;
+        out.x = spX;
+        out.z = spZ;
+        out.yaw = spYaw;
+        out.shape = spShape;
         return;
       }
-      const i = Math.min(m.n - 1, k - kStart);
-      out.x = m.x[i]!;
-      out.z = m.z[i]!;
-      out.yaw = m.yaw[i]!;
-      out.shape = m.shape[i]!;
+      const i = k - kStart;
+      const idx = i < mLast ? i : mLast;
+      out.x = mx[idx]!;
+      out.z = mz[idx]!;
+      out.yaw = myaw[idx]!;
+      out.shape = mshape[idx]!;
     };
-    const A0 = { x: 0, z: 0, yaw: 0, shape: 0 };
-    const A1 = { x: 0, z: 0, yaw: 0, shape: 0 };
-    const B0 = { x: 0, z: 0, yaw: 0, shape: 0 };
-    const B1 = { x: 0, z: 0, yaw: 0, shape: 0 };
+    const A0 = _L_A0;
+    const A1 = _L_A1;
+    const B0 = _L_B0;
+    const B1 = _L_B1;
+    const pairMarginSpeed = PAIR_MARGIN + 2 * MAX_SPEED * this.dt;
     for (let j = 0; j < this.tracks.length; j++) {
       if (j === id) continue;
       const other = this.tracks[j]!;
       const theirShapes = this.agents[j]!.shapes;
-      const reach = myReach + Math.max(...theirShapes.map(footprintReach)) + PAIR_MARGIN + 2 * MAX_SPEED * this.dt;
-      const kEnd = Math.max(kMine, other.end) + 1;
+      const reach = myReach + this.agentMaxReach[j]! + pairMarginSpeed;
+      const reachSq = reach * reach;
+      const ox = other.x;
+      const oz = other.z;
+      const oyaw = other.yaw;
+      const oshape = other.shape;
+      const ok0 = other.k0;
+      const oLast = ox.length - 1;
+      const otherEnd = ok0 + oLast;
+      const kEnd = (kMine > otherEnd ? kMine : otherEnd) + 1;
       for (let k = k0; k < kEnd; k++) {
+        // When both agents are stationary before kStart (neither moves until kStart), one step covers the whole span.
+        if (k > k0 && k + 1 < kStart && k >= otherEnd) {
+          k = kStart - 2;
+          continue;
+        }
         mine(k, A0);
+        const iaRaw = k - ok0;
+        const ia = iaRaw < 0 ? 0 : iaRaw > oLast ? oLast : iaRaw;
+        const bx0 = ox[ia]!;
+        const bz0 = oz[ia]!;
+        const dx = A0.x - bx0;
+        const dz = A0.z - bz0;
+        if (dx * dx + dz * dz > reachSq) continue;
         mine(k + 1, A1);
-        const ia = other.index(k);
-        const ib = other.index(k + 1);
-        B0.x = other.x[ia]!;
-        B0.z = other.z[ia]!;
-        B0.yaw = other.yaw[ia]!;
-        B0.shape = other.shape[ia]!;
-        B1.x = other.x[ib]!;
-        B1.z = other.z[ib]!;
-        B1.yaw = other.yaw[ib]!;
-        B1.shape = other.shape[ib]!;
-        if (Math.hypot(A0.x - B0.x, A0.z - B0.z) > reach) continue;
+        const ibRaw = iaRaw + 1;
+        const ib = ibRaw < 0 ? 0 : ibRaw > oLast ? oLast : ibRaw;
+        B0.x = bx0;
+        B0.z = bz0;
+        B0.yaw = oyaw[ia]!;
+        B0.shape = oshape[ia]!;
+        B1.x = ox[ib]!;
+        B1.z = oz[ib]!;
+        B1.yaw = oyaw[ib]!;
+        B1.shape = oshape[ib]!;
         if (!pairClear(myShapes, A0, A1, theirShapes, B0, B1)) return false;
       }
     }
+    if (this.timed.length === 0 && (!m.timed || m.timed.length === 0) && this.gates.size === 0) return true;
     // What this leg takes over stops being an obstacle the step its hands take it.
     const released = new Map<string, number>();
     for (const r of m.release ?? []) released.set(r.key, kStart + r.k);
@@ -984,11 +1303,34 @@ export class Crowd {
    * it. Person `id` must have been committed up to k0 - 1 (its track's end is k0 - 1 or later is not allowed).
    */
   planLeg(id: number, k0: number, candidates: readonly LegCandidate[], maxDelay = 8): LegVerdict {
-    const it = this.planLegSteps(id, k0, candidates, maxDelay);
-    for (;;) {
-      const r = it.next();
-      if (r.done) return r.value;
+    const t = this.tracks[id]!;
+    if (t.end >= k0) return { ok: false, reason: `track already committed to ${t.end} >= ${k0}` };
+    const maxD = Math.round(maxDelay / this.dt);
+    const nCands = candidates.length;
+    const made: (Motion | null | undefined)[] = new Array(nCands);
+    const stepSmall = Math.max(1, Math.round(0.25 / this.dt));
+    const stepLarge = Math.round(1 / this.dt);
+    const smallLimit = 2 / this.dt;
+    let any = false;
+    for (let d = 0; d <= maxD; d += d < smallLimit ? stepSmall : stepLarge) {
+      for (let ci = 0; ci < nCands; ci++) {
+        let m = made[ci];
+        if (m === undefined) {
+          const c = candidates[ci]!;
+          const raw = c.motion !== undefined ? c.motion : (c.realize?.() ?? null);
+          m = raw && this.motionClearOfRoom(id, raw) ? raw : null;
+          made[ci] = m;
+        }
+        if (!m) continue;
+        any = true;
+        if (this.legClear(id, k0, d, m)) {
+          this.commit(id, k0, d, m);
+          const c = candidates[ci]!;
+          return { ok: true, delay: d * this.dt, speed: c.speed, variant: c.variant };
+        }
+      }
     }
+    return { ok: false, reason: any ? "every slot meets someone" : "no candidate keeps clear of the room" };
   }
 
   /**
@@ -1030,6 +1372,87 @@ export class Crowd {
   }
 
   /**
+   * Measure the least gap between any two people's circles (beyond their radii) over steps k0..k1 on the committed
+   * tracks — identical to `audit(k0, k1).minPairGap`, skipping static-room/rect/gate work when callers only need pair gap.
+   */
+  minPairGap(k0: number, k1: number): number {
+    const nAgents = this.tracks.length;
+    if (nAgents < 2) return Infinity;
+    let maxCircles = 0;
+    for (let i = 0; i < nAgents; i++) {
+      for (const sh of this.agents[i]!.shapes) if (sh.length > maxCircles) maxCircles = sh.length;
+    }
+    const stride = Math.max(1, maxCircles);
+    const wx = new Float64Array(nAgents * stride);
+    const wz = new Float64Array(nAgents * stride);
+    const wr = new Float64Array(nAgents * stride);
+    const counts = new Int32Array(nAgents);
+    const rx = new Float64Array(nAgents);
+    const rz = new Float64Array(nAgents);
+    const reaches = new Float64Array(nAgents);
+    let minPairGap = Infinity;
+    for (let k = k0; k <= k1; k++) {
+      for (let i = 0; i < nAgents; i++) {
+        const tr = this.tracks[i]!;
+        const idx = tr.index(k);
+        const ax = tr.x[idx]!;
+        const az = tr.z[idx]!;
+        const ayaw = tr.yaw[idx]!;
+        const ashape = tr.shape[idx]!;
+        rx[i] = ax;
+        rz[i] = az;
+        reaches[i] = this.shapeReaches[i]![ashape] ?? 0;
+        const sh = this.agents[i]!.shapes[ashape];
+        const base = i * stride;
+        if (!sh || sh.length === 0) {
+          counts[i] = 0;
+          continue;
+        }
+        const s = Math.sin(ayaw);
+        const co = Math.cos(ayaw);
+        counts[i] = sh.length;
+        for (let ci = 0; ci < sh.length; ci++) {
+          const c = sh[ci]!;
+          wx[base + ci] = ax + co * c.x + s * c.z;
+          wz[base + ci] = az - s * c.x + co * c.z;
+          wr[base + ci] = c.r;
+        }
+      }
+      for (let i = 0; i < nAgents; i++) {
+        const na = counts[i]!;
+        if (na === 0) continue;
+        const baseA = i * stride;
+        const axi = rx[i]!;
+        const azi = rz[i]!;
+        const ri = reaches[i]!;
+        for (let j = i + 1; j < nAgents; j++) {
+          const nb = counts[j]!;
+          if (nb === 0) continue;
+          if (minPairGap < Infinity) {
+            const bound = minPairGap + ri + reaches[j]! + 1e-9;
+            if (bound > 0) {
+              const rdx = axi - rx[j]!;
+              const rdz = azi - rz[j]!;
+              if (rdx * rdx + rdz * rdz >= bound * bound) continue;
+            }
+          }
+          const baseB = j * stride;
+          for (let a = 0; a < na; a++) {
+            const cax = wx[baseA + a]!;
+            const caz = wz[baseA + a]!;
+            const car = wr[baseA + a]!;
+            for (let b = 0; b < nb; b++) {
+              const g = Math.hypot(cax - wx[baseB + b]!, caz - wz[baseB + b]!) - car - wr[baseB + b]!;
+              if (g < minPairGap) minPairGap = g;
+            }
+          }
+        }
+      }
+    }
+    return minPairGap;
+  }
+
+  /**
    * Measure the invariants over steps k0..k1 on the committed tracks: the least gap between any two people's
    * circles (beyond their radii), and the least static room of any circle (beyond its radius).
    */
@@ -1039,29 +1462,92 @@ export class Crowd {
     let minRectGap = Infinity;
     let gateIntrusions = 0;
     let pair: [number, number] | null = null;
+    const nAgents = this.tracks.length;
+    let maxCircles = 0;
+    for (let i = 0; i < nAgents; i++) {
+      for (const sh of this.agents[i]!.shapes) if (sh.length > maxCircles) maxCircles = sh.length;
+    }
+    const stride = Math.max(1, maxCircles);
+    const wx = new Float64Array(nAgents * stride);
+    const wz = new Float64Array(nAgents * stride);
+    const wr = new Float64Array(nAgents * stride);
+    const counts = new Int32Array(nAgents);
+    const rx = new Float64Array(nAgents);
+    const rz = new Float64Array(nAgents);
+    const reaches = new Float64Array(nAgents);
+    const hasTimed = this.timed.length > 0;
+    const hasGates = this.gates.size > 0;
     for (let k = k0; k <= k1; k++) {
-      for (let i = 0; i < this.tracks.length; i++) {
-        const a = this.poseAt(i, k);
-        minStaticRoom = Math.min(minStaticRoom, this.staticRoom(i, a.x, a.z, a.yaw, a.shape));
-        // Timed rectangles not this person's own (I4), and gates outside this person's windows (I6).
-        for (const c of this.agents[i]!.shapes[a.shape] ?? []) {
-          circleWorld(c, a.x, a.z, a.yaw, _a);
-          for (const tr of this.timed) {
-            if (tr.owner === i || k < tr.k0 || k > tr.k1) continue;
-            minRectGap = Math.min(minRectGap, rectDistance(tr.rect, _a.x, _a.z) - c.r);
+      for (let i = 0; i < nAgents; i++) {
+        const tr = this.tracks[i]!;
+        const idx = tr.index(k);
+        const ax = tr.x[idx]!;
+        const az = tr.z[idx]!;
+        const ayaw = tr.yaw[idx]!;
+        const ashape = tr.shape[idx]!;
+        rx[i] = ax;
+        rz[i] = az;
+        reaches[i] = this.shapeReaches[i]![ashape] ?? 0;
+        const sh = this.agents[i]!.shapes[ashape];
+        const base = i * stride;
+        if (!sh || sh.length === 0) {
+          counts[i] = 0;
+          continue;
+        }
+        const s = Math.sin(ayaw);
+        const co = Math.cos(ayaw);
+        counts[i] = sh.length;
+        for (let ci = 0; ci < sh.length; ci++) {
+          const c = sh[ci]!;
+          const cx = ax + co * c.x + s * c.z;
+          const cz = az - s * c.x + co * c.z;
+          wx[base + ci] = cx;
+          wz[base + ci] = cz;
+          wr[base + ci] = c.r;
+          const gGrid = c.high ? this.tall : this.grid;
+          const qlb = gGrid.clearanceLB(cx, cz);
+          const room = (qlb >= c.r + STATIC_MARGIN ? qlb : gGrid.clearance(cx, cz)) - c.r;
+          if (room < minStaticRoom) minStaticRoom = room;
+          if (hasTimed) {
+            for (const trRect of this.timed) {
+              if (trRect.owner === i || k < trRect.k0 || k > trRect.k1) continue;
+              const rg = rectDistance(trRect.rect, cx, cz) - c.r;
+              if (rg < minRectGap) minRectGap = rg;
+            }
           }
-          for (const g of this.gates.values()) {
-            if (g.windows.some((w) => w.owner === i && w.k0 <= k && k <= w.k1)) continue;
-            if (rectDistance(g.rect, _a.x, _a.z) < c.r) gateIntrusions++;
+          if (hasGates) {
+            for (const g of this.gates.values()) {
+              if (g.windows.some((w) => w.owner === i && w.k0 <= k && k <= w.k1)) continue;
+              if (rectDistance(g.rect, cx, cz) < c.r) gateIntrusions++;
+            }
           }
         }
-        for (let j = i + 1; j < this.tracks.length; j++) {
-          const b = this.poseAt(j, k);
-          for (const ca of this.agents[i]!.shapes[a.shape] ?? []) {
-            circleWorld(ca, a.x, a.z, a.yaw, _a);
-            for (const cb of this.agents[j]!.shapes[b.shape] ?? []) {
-              circleWorld(cb, b.x, b.z, b.yaw, _b);
-              const g = Math.hypot(_a.x - _b.x, _a.z - _b.z) - ca.r - cb.r;
+      }
+      for (let i = 0; i < nAgents; i++) {
+        const na = counts[i]!;
+        if (na === 0) continue;
+        const baseA = i * stride;
+        const axi = rx[i]!;
+        const azi = rz[i]!;
+        const ri = reaches[i]!;
+        for (let j = i + 1; j < nAgents; j++) {
+          const nb = counts[j]!;
+          if (nb === 0) continue;
+          if (minPairGap < Infinity) {
+            const bound = minPairGap + ri + reaches[j]! + 1e-9;
+            if (bound > 0) {
+              const rdx = axi - rx[j]!;
+              const rdz = azi - rz[j]!;
+              if (rdx * rdx + rdz * rdz >= bound * bound) continue;
+            }
+          }
+          const baseB = j * stride;
+          for (let a = 0; a < na; a++) {
+            const cax = wx[baseA + a]!;
+            const caz = wz[baseA + a]!;
+            const car = wr[baseA + a]!;
+            for (let b = 0; b < nb; b++) {
+              const g = Math.hypot(cax - wx[baseB + b]!, caz - wz[baseB + b]!) - car - wr[baseB + b]!;
               if (g < minPairGap) {
                 minPairGap = g;
                 pair = [i, j];
@@ -1101,19 +1587,32 @@ function pairClear(
   const fb1 = b1.shape !== b0.shape ? (sb[b1.shape] ?? []) : null;
   const na = fa.length + (fa1?.length ?? 0);
   const nb = fb.length + (fb1?.length ?? 0);
+  if (na === 0 || nb === 0) return true;
+  const sa0 = Math.sin(a0.yaw);
+  const ca0 = Math.cos(a0.yaw);
+  const sa1 = Math.sin(a1.yaw);
+  const ca1 = Math.cos(a1.yaw);
+  const sb0 = Math.sin(b0.yaw);
+  const cb0 = Math.cos(b0.yaw);
+  const sb1 = Math.sin(b1.yaw);
+  const cb1 = Math.cos(b1.yaw);
   for (let i = 0; i < na; i++) {
     const ca = i < fa.length ? fa[i]! : fa1![i - fa.length]!;
-    circleWorld(ca, a0.x, a0.z, a0.yaw, _a);
-    circleWorld(ca, a1.x, a1.z, a1.yaw, _c);
+    const ax0 = a0.x + ca0 * ca.x + sa0 * ca.z;
+    const az0 = a0.z - sa0 * ca.x + ca0 * ca.z;
+    const ax1 = a1.x + ca1 * ca.x + sa1 * ca.z;
+    const az1 = a1.z - sa1 * ca.x + ca1 * ca.z;
     for (let j = 0; j < nb; j++) {
       const cb = j < fb.length ? fb[j]! : fb1![j - fb.length]!;
-      circleWorld(cb, b0.x, b0.z, b0.yaw, _b);
-      circleWorld(cb, b1.x, b1.z, b1.yaw, _d);
+      const bx0 = b0.x + cb0 * cb.x + sb0 * cb.z;
+      const bz0 = b0.z - sb0 * cb.x + cb0 * cb.z;
+      const bx1 = b1.x + cb1 * cb.x + sb1 * cb.z;
+      const bz1 = b1.z - sb1 * cb.x + cb1 * cb.z;
       // Relative motion p(u) = p0 + (p1 - p0) u, u in [0, 1].
-      const px = _a.x - _b.x;
-      const pz = _a.z - _b.z;
-      const vx = _c.x - _d.x - px;
-      const vz = _c.z - _d.z - pz;
+      const px = ax0 - bx0;
+      const pz = az0 - bz0;
+      const vx = ax1 - bx1 - px;
+      const vz = az1 - bz1 - pz;
       const vv = vx * vx + vz * vz;
       const u = vv > 1e-12 ? Math.max(0, Math.min(1, -(px * vx + pz * vz) / vv)) : 0;
       const dx = px + vx * u;

@@ -364,12 +364,27 @@ export const START_GAP_S = 7;
  */
 export const MORNINGS: readonly number[] = [5, START_GAP_S, 9];
 
+const navGridCache = new WeakMap<Kitchen, Map<number, NavGrid>>();
+function cachedNavGrid(k: Kitchen, cell: number): NavGrid {
+  let byCell = navGridCache.get(k);
+  if (!byCell) {
+    byCell = new Map();
+    navGridCache.set(k, byCell);
+  }
+  let grid = byCell.get(cell);
+  if (!grid) {
+    grid = new NavGrid(k.bounds, obstacles(k), cell);
+    byCell.set(cell, grid);
+  }
+  return grid;
+}
+
 /**
  * One crew's run: `crew` cooks in kitchen `k` for `seconds`, counting pans packed after `from` seconds. With `ghosts`
  * the cooks walk through each other (the same walks, never delayed, nobody ever in the way).
  */
 export function runCrowd(k: Kitchen, crew: number, seconds = RUN_S, from = FROM_S, ghosts = false, cell = CELL, stagger = START_GAP_S): CrowdRun {
-  const grid = new NavGrid(k.bounds, obstacles(k), cell);
+  const grid = cachedNavGrid(k, cell);
   const crowd = new Crowd(grid, DT);
   // Who has each place: the cook at it or on the way to it.
   const claimed = new Map<number, number>();
@@ -576,7 +591,7 @@ export function runCrowd(k: Kitchen, crew: number, seconds = RUN_S, from = FROM_
       let lo = Infinity;
       for (const q of cooks) lo = Math.min(lo, q.readyK, crowd.end(q.id));
       if (lo - audited > 200) {
-        minGap = Math.min(minGap!, crowd.audit(audited, lo).minPairGap);
+        minGap = Math.min(minGap!, crowd.minPairGap(audited, lo));
         crowd.prune(lo);
         audited = lo;
       }
@@ -595,7 +610,7 @@ export function runCrowd(k: Kitchen, crew: number, seconds = RUN_S, from = FROM_
   if (!ghosts) {
     let hi = 0;
     for (const q of cooks) hi = Math.max(hi, crowd.end(q.id));
-    if (hi > audited) minGap = Math.min(minGap!, crowd.audit(audited, hi).minPairGap);
+    if (hi > audited) minGap = Math.min(minGap!, crowd.minPairGap(audited, hi));
   }
   const span = Math.max(1, seconds - from);
   return {
