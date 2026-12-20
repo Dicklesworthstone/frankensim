@@ -72,7 +72,7 @@ export function motion(digits,grip,s,x,depth,direction=0,speed=1,wires){
   const d=brush?(direction===1?0:1):s>=6?0:Math.max(0,s-2);
   const y=brush?0:wireY(s,-x,wires?.length);
   const wrist=grip.wrist.slice();
-  wrist[2]=x-(d===0?26:d===1?14:d===2?0:-13);
+  wrist[2]=x-(d===0?54:d===1?14:d===2?0:-13);
   wrist[3]=y-[14,28,37,43][d];
   const z=wires&&!brush?wireZ(wires[s],-x,grip.frets[s]):11;
   const pose=articulate(knuckle(wrist,false,d),[-x,y,z],d,false,digits[d]);

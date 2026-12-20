@@ -33,7 +33,7 @@ function locate(list,t,lead=0){
 const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
 let transport,stage,collection,assembly,player,voices,ordered;
 let chord="Open",shape,move;
-let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0;
+let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false;
 const fingers=["Thumb","Index · 1","Middle · 2","Ring · 3","Little · 4","Thumb · p","Index · i","Middle · m","Ring · a","Little"];
 function identify(section,row,event){
@@ -100,7 +100,9 @@ function render(){
   const palm=resting&&view==="hands"&&closeUp!=="left"&&$("digit").value==="-1";
   const digit=palm?9:identify(section,row,hands[selected]);
   const showHands=view==="hands"||(view==="whole"&&playerOn);
-  const d={t,at:tr.at,row,hands,s:selected,view,mode,field:motion&&view!=="hands",mesh:mesh&&view!=="hands",card,build:tr.name,
+  const airMap=view==="air"&&pressure;
+  const d={t,at:tr.at,row,hands,s:selected,view,mode,airMap,card,build:tr.name,
+    field:motion&&!$("field").hidden,mesh:mesh&&!$("mesh").hidden,
     showHands,cut:view==="hands"&&cut,digit,palm,
     moving:tr.playing||manual,manual,ear:tr.ear,player,move,shape,section};
   const captions={
@@ -110,7 +112,7 @@ function render(){
       ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off","Leaving fret","Bracing"][row[FINGERS+digit*TIP+11]],
     release:"Nail section  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"Top braces  ·  11     /     Back bars  ·  4",
-    air:"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",
+    air:airMap?"Inside top  ·  16 modes  /  ±12 Pa":"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",
     modes:"Mode "+(mode+1)+"  ·  "+(card.modes[mode][0]/(2*Math.PI)).toFixed(1)+" Hz  /  basis",
     plate:"Top  ·  16 modes  /  ±8 µm"+(motion?"  /  relief":""),
     spectrum:"Pressure · dB re 1 Pa  /  11.72 Hz bins"
@@ -161,16 +163,19 @@ function show(name){
   const graph=["release","spectrum"].includes(view);
   $("plot").hidden=!graph;$("renderer").hidden=$("stageTools").hidden=graph;
   $("mode").hidden=view!=="modes";
-  $("mesh").hidden=!["whole","plate","modes"].includes(view);
+  $("pressure").hidden=view!=="air";
+  $("mesh").hidden=!["whole","plate","modes"].includes(view)&&!(view==="air"&&pressure);
   $("field").hidden=!["whole","plate"].includes(view);
   for(const id of ["full","body","neck","player"])$(id).hidden=view!=="whole";
   for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
   $("rest").hidden=view!=="hands"||transport.manual;
   $("layers").hidden=transport?.manual&&graph;
-  if(stage&&!graph)stage.frame(view==="whole"?"full":view==="hands"?gripView():view);
+  if(stage&&!graph)stage.frame(cameraView());
   redraw();
 }
 function description(view){
+  if(view==="air"&&pressure)return ["The cavity","Inside the box",
+    "Gold marks compression under the top. Teal marks expansion. Pause and step 1 ms to watch the pattern change. The loop traces mean pressure against air speed at the hole."];
   if(view==="hands"&&$("digit").value==="0")return ["The player","Across the neck",
     "The four fingertips press down. The thumb braces the neck from behind. Compare one held note to a chord and watch the amber pad compress as the load rises."];
   if(view==="whole"&&player.tuning.length===10)return [views.whole[0],"Ten strings, one body",
@@ -178,6 +183,10 @@ function description(view){
   return views[view];
 }
 function gripView(){return $("digit").value==="0"?"thumb":closeUp;}
+function cameraView(){
+  if(view==="air"&&pressure)return "modes";
+  return view==="whole"?"full":view==="hands"?gripView():view;
+}
 function lock(disabled){
   for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","manual","build","courses"])
     $(id).disabled=disabled;
@@ -355,6 +364,7 @@ function setup(){
   $("follow").onclick=()=>select(selected,!follow);
   $("field").onclick=()=>{motion=!motion;press("field",motion);redraw();};
   $("mesh").onclick=()=>{mesh=!mesh;press("mesh",mesh);redraw();};
+  $("pressure").onclick=()=>{pressure=!pressure;press("pressure",pressure);show("air");};
   $("mode").onchange=()=>{mode=Number($("mode").value);redraw();};
   $("player").onclick=()=>{playerOn=!playerOn;press("player",playerOn);redraw();};
   $("cut").onclick=()=>{cut=!cut;press("cut",cut);redraw();};
@@ -466,7 +476,7 @@ async function start(){
   const loadingSound=change();
   makeStage($("model"),collection,fail).then(s=>{
     stage=s;
-    if(view!=="whole"&&!$("model").hidden&&!(view==="spectrum"||view==="release"))stage.frame(view==="hands"?gripView():view);
+    if(view!=="whole"&&!$("model").hidden&&!(view==="spectrum"||view==="release"))stage.frame(cameraView());
     redraw();
   }).catch(e=>{
     title("renderer","3D unavailable · "+e.message);

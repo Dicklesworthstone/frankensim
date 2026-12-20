@@ -1,8 +1,8 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,HARMONICS,PIN} from "./guitar-engine.js";
-import {articulate,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,palmEdge,palmCrossing} from "./guitar-posture.js";
+import {LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,HARMONICS,PIN,stroke} from "./guitar-engine.js";
+import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,palmEdge,palmCrossing} from "./guitar-posture.js";
 
 const {min,max,sin,cos,abs,hypot}=Math;
 const clamp=(q,l=0,h=1)=>min(h,max(l,q));
@@ -18,27 +18,43 @@ function pair(list,t){
   return [list[lo-1],list[lo]];
 }
 
-function flight(t,rest,prev,next,mcp,open,left) {
+function flight(t,rest,prev,next,mcp,open,left,d) {
   // Longer rests return to the natural arch of the hand. Short gaps
   // use one lift, translation and descent, with zero endpoint velocities.
   const dt=prev?t-prev.off:Infinity, until=next?next.on-t:Infinity;
-  const time=left?5450:3940;
-  if(prev&&dt<=0)return prev.end.slice();
+  const time=left?5450:d?5140:5750;
   if(next&&until<=0)return next.start.slice();
   let target;
-  if(dt+until<time*1.31){
+  if(prev&&dt<=0)target=prev.end.slice();
+  else if(dt+until<time*1.31){
     const u=dt/(dt+until);
     target=mix(prev.end,next.start,ease(u));
     const up=16*(u*(1-u))**2;
     target[2]+=up*min(left?13:17,(dt+until)*.0035);
-    if(!left)target[1]+=up*prev.dir*6;
   }else{
     const a=prev?ease(1-dt/time):0;
     const b=next?ease(1-until/time):0;
     target=rest.slice();
     if(prev&&a>0)target=mix(target,prev.end,a);
     if(next&&b>0)target=mix(target,next.start,b);
-    if(!left&&a&&prev)target[1]+=prev.dir*8*4*a*(1-a);
+  }
+  if(prev&&dt>0&&!left){
+    // Carry the nail past the wire and then uncurl. The player does
+    // not brake to a stop over the point at which the nail let go.
+    // An adjacent note shortens both the excursion and the recovery.
+    const span=min(time,dt+until);
+    const u=clamp(dt/span),follow=6.75*u*(1-u)**2;
+    // Already curled over a bass string, the index has little motion
+    // left across it. A long thumb stroke has the opposite constraint.
+    const room=d?target[1]-mcp[1]-11:open-hypot(...mcp.map((v,j)=>v-target[j]));
+    const throwMm=follow*min(d?14:9,span*.004,.68*max(0,room));
+    target[1]+=prev.dir*throwMm;
+    target[2]+=follow*(d?6:4);
+  }else if(prev&&dt>0){
+    // Clear the fret before following the wrist down the neck.
+    // In the first 10 ms the pin also rises in StringPort.
+    const u=clamp(dt/min(time,dt+until));
+    target[2]+=min(4.6,.002*(dt+until))*ease(dt/820)*(1-ease(u));
   }
   const gap=hypot(...target.map((x,i)=>x-mcp[i]));
   return gap>open-.1?mix(mcp,target,(open-.1)/gap):target;
@@ -56,9 +72,13 @@ function sequence(player,wires,near){
     const start=nailPoint(e,near,wires);
     const dir=d===0?1:-1;
     const end=start.slice();
-    end[1]+=dir*((d===0?2.36:2.18)*depth*.76+.8);
-    end[2]-=.68*depth;
-    tracks[5+d].push({on:t-LEAD,off:t+30,start,end,dir,s});
+    // At the free edge continue along the same normal and tangent as
+    // the stroke. During contact the sampled solver position takes over.
+    const arm=stroke(contact(player,t,e,false,near,wires),near,e[11]);
+    const travel=depth*arm[6],angle=arm[7],overlap=player.digits[d][13]*1000;
+    end[1]+=travel*sin(angle)+dir*overlap*cos(angle);
+    end[2]+=overlap*abs(sin(angle))-travel*cos(angle);
+    tracks[5+d].push({on:t-LEAD,off:t-96,start,end,dir,s});
   }
   player.seats.forEach((seat,i)=>{
     const [on,off,s,f,d]=seat;
@@ -93,8 +113,8 @@ function relaxed(b,d,left){
   if(left){
     return [b[0]+[0,-10,-4,4,11][d],b[1]-[0,54,60,56,44][d],25+abs(d-2)*2];
   }
-  if(!d)return [b[0]-19,b[1]+60,26];
-  return [b[0]+[0,3,1,2,7][d],b[1]+[0,29,39,45,42][d],18+[0,4,2,5,18][d]];
+  if(!d)return [b[0]-48,b[1]+60,30];
+  return [b[0]+[0,4,3,5,10][d],b[1]+[0,42,51,54,50][d],18+[0,5,3,7,18][d]];
 }
 
 // Roll the whole metacarpal frame, including the flexion planes. The
@@ -120,12 +140,12 @@ function rollHand(player,{t,section,row,card},near,goals){
     return [p*cos(yaw)-r*sin(yaw),r*cos(yaw)+p*sin(yaw),q*cos(pitch)+b*sin(pitch)];
   };
   const point=p=>rotate(p.map((a,j)=>a-base[j])).map((a,j)=>origin[j]+a);
-  const reach=[[-21,59,-40],[-4,76,-33],[-3,79,-36],[-2,76,-25],[1.2,75.9,-.5]];
+  const reach=[[-44,54,-42],[-4,76,-33],[-3,79,-36],[-2,76,-25],[1.2,75.9,-.5]];
   for(const g of goals.slice(5)){
     const target=g.base.map((a,j)=>a+reach[g.d][j]);
     g.target=mix(g.target,target,u);
   }
-  const wrist=rotate(mix([8,-81,26],[-12,-81,-4],u));
+  const wrist=rotate(mix([-4,-82,18],[-12,-81,-4],u));
   const loads=row.subarray(COVER,COVER+count);
   // Upper surface of each displaced wire at its crossing. The tissue
   // follows the wire where loaded, leaving clearances elsewhere.
@@ -152,12 +172,13 @@ function clearNeighbours(goals){
       const a=goals[d],b=goals[d+1];
       if(a.active&&b.active)continue;
       const x=a.target,y=b.target;
-      const crossing=ease((abs(y[1]-x[1])-27)/14);
-      const width=13.2+4*min(1,a.free+b.free)-.004*min(625,(x[2]-y[2])**2)+11*crossing;
+      const crossing=ease((x[1]-y[1]-20)/18);
+      const width=13.2+4*min(1,a.free+b.free)-.004*min(625,(x[2]-y[2])**2)+10*crossing;
       const delta=width+x[0]-y[0];
       if(delta<.02)continue;
       changed=true;
-      const scale=delta/max(.24,a.free+b.free);
+      const mobility=a.free+b.free;
+      const scale=delta*(.24+.76*min(1,mobility))/max(1,mobility);
       x[0]-=a.free*scale;
       y[0]+=b.free*scale;
     }
@@ -167,7 +188,7 @@ function clearNeighbours(goals){
     if(goals[d].active)continue;
     const a=goals[d-1].target,b=goals[d+1].target;
     const space=b[0]-a[0];
-    const u=ease((49-space)/31)*ease((goals[d].target[2]-11)/14);
+    const u=ease((65-space)/47)*ease((goals[d].target[2]-10)/17);
     if(u>0){
       const p=goals[d].target;
       p[0]+=.80*u*((a[0]+b[0])/2-p[0]);
@@ -181,7 +202,7 @@ function clearNeighbours(goals){
     const x=a.target,y=b.target;
     const gap=hypot(...x.map((t,k)=>t-y[k]));
     if(gap>=14)continue;
-    const delta=(14-gap)/max(.24,a.free+b.free);
+    const delta=(14-gap)/max(1,a.free+b.free);
     x[0]-=a.free*delta;
     y[0]+=b.free*delta;
   }
@@ -229,7 +250,7 @@ export function movements(assembly){
         const rest=relaxed(base,d,left);
         const open=(model[0]+model[1]+model[2])*1000;
         const [prev,next]=manual?[]:pair(tracks[i],t);
-        target=flight(t,rest,prev,next,base,open,left);
+        target=flight(t,rest,prev,next,base,open,left,d);
         free=ease(min(prev?t-prev.off:Infinity,next?next.on-t:Infinity)/1900);
       }
       goals.push({active,s,k,i,d,left,model,target,base,free});
@@ -249,6 +270,7 @@ export function movements(assembly){
       pose.s=s;
       pose.k=k;
       pose.id=i;
+      if(!i)pose.slope=thumbBehind(wrist,assembly.wood.wires.length).slope;
       pose.active=active;
       pose.pressure=active?row[k+7]:0;
       pose.indent=active?1000*row[k+6]:0;

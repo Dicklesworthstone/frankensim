@@ -315,9 +315,9 @@ function heatMap(scene,a){
   return (d)=>{
     const single=d.view==="modes";
     grid.visible=d.mesh;
-    top.visible=d.field||single||d.view==="plate";
+    top.visible=d.field||single||d.view==="plate"||d.airMap;
     if(!top.visible&&!grid.visible)return;
-    const shapes=d.card.shapes;
+    const shapes=d.airMap?d.card.air:d.card.shapes;
     let peak=0;
     for(let i=0;i<count;i++){
       let z=0;
@@ -328,7 +328,7 @@ function heatMap(scene,a){
     // Fixed displacement scale for a playing plate. Only the basis view
     // (whose normalization is arbitrary) uses a unit peak.
     for(let i=0;i<count;i++){
-      const z=values[i], f=single?z/(peak||1):z/8e-6;
+      const z=values[i], f=single?z/(peak||1):z/(d.airMap?12:8e-6);
       const u=Math.min(1,Math.abs(f));
       colour.copy(dark).lerp(f>0?warm:cool,Math.min(1,1.6*u)).lerp(pale,Math.max(0,u-.65)*2);
       colors.setXYZ(i,colour.r,colour.g,colour.b);
@@ -518,13 +518,13 @@ export function makeGuitar(scene,a){
     }
     const map=d.view==="plate"||d.view==="modes";
     const open=d.view==="inside";
-    const face=d.field&&d.view==="whole";
+    const face=(d.field&&d.view==="whole")||d.airMap;
     top.visible=!map&&!open&&!face;
     back.visible=sides.visible=!map;
     lining.visible=open;
     cavity.visible=!map&&!open;
-    bars.visible=!map;
-    neck.visible=foot.visible=wires.visible=!map&&!open;
+    bars.visible=!map&&!d.airMap;
+    neck.visible=foot.visible=wires.visible=!map&&!open&&!d.airMap;
     surface.visible=!open;
     shade(d);
     if(wires.visible)for(const update of guides)update(d);

@@ -1,0 +1,57 @@
+# Playing Scarlatti’s K. 146
+
+The [performance map](guitar-k146.tsv) follows the [Narciso Yepes
+recording](https://www.youtube.com/watch?v=vHQbhvevnm0) by ear, with a
+cross-check against Staupe’s keyboard MIDI. Each row covers three beats.
+Read A twice (34 bars), then B twice (36 bars). The two clocks give absolute
+milliseconds from the beginning of the recording, including the opening
+silence. No audio from that performance goes into the instrument.
+
+Read each token as pairs of decimal digits in sounding MIDI pitch. For
+example, `555962` asks for G3, B3 and D4 together. A leading `~` asks the
+fretting hand to change pitch on the same wire. The 1,476 pitches include
+324 such slurs. The clock locates a gesture. Individual notes can fall to
+either side of it, and the nail can only leave when the string slips free.
+
+## Player
+
+[The player](../../../apps/instrument-lab/tools/guitar_player.py) chooses
+strings, shading, attack order and articulation. Compare the spread of the
+opening chords on their return. The wrist shifts the plucking position,
+and the thumb and three nails approach at different angles. Eight pauses
+and endings bring the little-finger side of the hand across the strings.
+These are playable interpretations. The recording does not identify every
+finger, contact point or force.
+
+[The hand](../../../apps/instrument-lab/tools/guitar_hands.py) assigns
+overlapping stops to distinct fingers, with time for preparation. In a
+pull-off the lower stop can already be in place. The nominal link lengths,
+thumb masses, joint restraints, pad, nail and callus dimensions describe an
+assumed adult. The other segment masses use published [finger data, table
+1](https://ms.copernicus.org/articles/11/357/2020/ms-11-357-2020.pdf#page=4).
+Flexor lever arms use [Franko et al., Fig. 2](https://orrinfrankomd.com/wp-content/uploads/2016/02/Flexor-Moment-Arm-J-Biomechanics-11.pdf#page=4).
+These sources concern different hands. Joint targets are prescribed,
+contact deflections are integrated, and tendon loads are model estimates.
+In the anatomical cutaway, the [flexor pulleys](https://pmc.ncbi.nlm.nih.gov/articles/PMC9483560/)
+and [extensor bands](https://teachmeanatomy.info/upper-limb/misc/extensor-mechanism/)
+illustrate the paths across the moving joints. Their shapes are inferred.
+The pulleys do not add forces on top of the measured moment arms.
+
+## Instrument
+
+The [1964 Esteso geometry](../geometry/guitar-esteso-1964-zimmer2024/specimen.tsv)
+adapts the [construction plan](https://doi.org/10.5281/zenodo.11383935) by
+Stefan Zimmer and Robert Mores, HAW Hamburg, 2024, under
+[CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). The original has
+six strings. The wider neck and bridge fittings for ten are adaptations.
+The measured resonances provide an independent check on the six-string
+calculation. They do not identify the instrument in the recording.
+
+The sixth is tuned to D. The [wound bass data](../descriptions/guitar/wound-basses.tsv)
+include Woodhouse’s effective bending stiffness and fitted losses for EJ46C
+strings, with EJ46 diameters as proxies. The extra C2, B♭2, A♭2 and G♭2
+use [La Bella 10MT gauges and loads](https://www.stringsbymail.com/la-bella-10mt-ten-string-yepes-modern-tuning-guitar-strings-full-set-790.html).
+Their bending stiffness extrapolates the nearest documented wire at a
+fixed core fraction. Neither the winding construction nor the original
+room is known. The listening positions are calculated from the moving
+instrument surfaces and sound hole. Studio and hall add early reflections.

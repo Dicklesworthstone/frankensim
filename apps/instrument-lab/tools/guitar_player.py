@@ -109,6 +109,11 @@ TURN_SPREAD = [
     {1:6, 3:1, 7:-11},
     {1:2, 3:5, 7:-14},
 ]
+# The outside fingers lean into a turn. The index gives way under the
+# melody but comes forward when it takes an alternating note itself.
+# Each pair is travel relative to the phrase and the fraction of the
+# usual angle from the normal. These are playing choices for p i m a.
+TURN_TOUCH = [(.82,1.), (.66,1.), (1.18,.68), (1.45,.38)]
 # Duration of upper dyads relative to available space, with the thumb
 # independent. A quick release at the head of a reply makes space for
 # the second voice. Third occurrence carries straight into the cadence.
@@ -161,7 +166,8 @@ def articulation(take, bar, kind, i, low, gap, span):
             return (.86,1.03,.73,.92)[i-1], (.099,.174,.117,.176)[i-1], 5
         if i == 5:
             return (.84 if low else 1.10), gap * (.87,.94,.78,.89)[take], 2
-        return (.81 if low else 1.14), gap * (.65,.56,.63,.58)[take], (-3,3,1,-4)[take]
+        dwell = (.94,.89,.85,.92) if low else (.65,.56,.63,.58)
+        return (.81 if low else 1.14), gap * dwell[take], (-3,3,1,-4)[take]
     if kind == "fall":
         arc = (1.24,1.04,.99,1.03,.93,1.04,.97,1.09,1.21)
         hold = (.35 if i<4 else .41) if i<8 else gap*(.42,.38,.48,.44)[take]
@@ -282,6 +288,10 @@ def performance(extended=False):
                 raise ValueError(f"Wrong number of grips at bar {j+1}")
             for i,(token,when,grip_id) in enumerate(zip(groups,attacks,grips)):
                 depth, point = right_hand(take,j+1,(when-start)/length)
+                if kind=="turn" and i==6:
+                    # Leave the wrist free to swing towards the sound hole
+                    # for the answer. Retain room to return for the descent.
+                    point += (32,24,20,26)[take]
                 gap = (attacks[i+1] if i+1<len(attacks) else start+length)-when
                 raw = token.lstrip("~")
                 pitches = [int(raw[k:k+2]) for k in range(0,len(raw),2)]
@@ -308,6 +318,8 @@ def performance(extended=False):
                         raise ValueError((when,n,s,f))
                     low = k<len(strings)-1
                     weight, hold, spread = articulation(take,j+1,kind,i,low,gap,length)
+                    if kind=="turn" and (low or finger!=1):
+                        weight *= TURN_TOUCH[finger][0]
                     if fan and i==0 and low:
                         hold = .90*length
                     t = when - (len(strings)-1-k)*spread*.001
@@ -321,6 +333,9 @@ def performance(extended=False):
                                    finger,int(slur),len(bars)-1])
     events = settle(sorted(events))
     seats = arrange(events)
+    for e in events:
+        if bars[e[8]][3]=="turn":
+            e.append(TURN_TOUCH[e[6]][1])
     if not all(t<end for t,_,_,end,*_ in events):
         raise ValueError("A finger would have to lift before the attack")
     samples = round(48000*DURATION)

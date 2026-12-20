@@ -398,7 +398,10 @@ impl BoxBank {
                     // term. A static bridge load cannot radiate pressure.
                     *a += f[0] * (v - previous) * RATE - f[1] * rate;
                 }
-                cavity += output[6] * u;
+                // The card stores outward swept volume times the bulk
+                // stiffness. Expansion lowers the pressure inside but
+                // drives a positive outward volume source outside.
+                cavity -= output[6] * u;
                 monopole += output[6] * r[0] * (v - previous) * RATE;
                 flow += output[7] * rate / r[0];
                 energy += 0.5 * (u * u + v * v);

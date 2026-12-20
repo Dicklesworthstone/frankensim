@@ -301,7 +301,7 @@ export function probes(d){
       name="Bridge load";ch=k+5;other=k+6;format=p=>p.toFixed(3)+" N";axis="Normal / lateral";
     }
   } else if(d.view==="air"){
-    name="Cavity pressure";ch=3;format=p=>p.toFixed(3)+" Pa";axis="Air speed at hole";
+    name="Mean pressure";ch=3;format=p=>p.toFixed(3)+" Pa";axis="Air speed at hole";
     first=d.t-1440;last=d.t;
     label(name,format(d.row[ch]),axis,d.row[4].toFixed(3)+" m/s");
     line(c,w/2,0,w/2,h,"#ffffff30");line(c,0,mid,w,mid,"#ffffff30");

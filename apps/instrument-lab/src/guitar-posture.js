@@ -1,11 +1,11 @@
 // Player geometry in mm, origin at the saddle projected onto the top.
 // A material contact and the view use the SAME inverse kinematics.
 // Each three-link chain has a plane of flexion and an abduction angle.
-// A prescribed PIP:DIP coordination resolves the redundant degree of
-// freedom. The Rust digit integrates deviations under the string force.
+// The player coordinates the interphalangeal joints, opening the last
+// one in tight grips. Rust integrates deviations under string force.
 const {hypot,cos,sin,atan2}=Math;
 const offsets=[0, -29,-9,10,28];
-const station=[39,12,-3,-18];
+const station=[54,12,-3,-18];
 const slide=[8,1,-2,-5];
 
 function flexion(d){
@@ -98,12 +98,14 @@ export function nailPoint([,s,f,,,point,d],near,wires){
 
 export function knuckle([x,y,r,v,slope],left,d,near){
   if(left){
-    if(!d)return [x-29, y-5, -62];
+    // Opposing CMC at the radial edge of the carpus. As the palm
+    // wraps, the heel follows only half the lateral knuckle travel.
+    if(!d)return [x-17, 55+.5*y, -59];
     const off=offsets[d];
     return [x+off*cos(slope),y+off*sin(slope)+[0,0,2,1,-3][d],[0,24,29,26,22][d]];
   }
   const center=-r*(near?.51:1);
-  if(!d)return [center-24,v-56,68];
+  if(!d)return [center-15,v-48,72];
   return [center+[0,-16,1,17,32][d],v+[0,-3,0,4,6][d],[0,67,69,67,62][d]];
 }
 
@@ -113,8 +115,12 @@ export function articulate(base,tip,d,left,model,twist,elastic){
   const lengths=model.slice(0,3).map(v=>1000*v);
   const [l,m,n]=lengths;
   const [x,y,z]=tip.map((t,j)=>t-base[j]), r=hypot(x,y), reach=hypot(r,z);
-  const [ratio,limit]=flexion(d);
   const open=l+m+n;
+  const [coupling,limit]=flexion(d);
+  // The opposing thumb wraps behind the neck. The plucking thumb
+  // reaches forward, with most of the bend at its MCP joint. Let the
+  // IP joint contribute when reaching back for an outer bass.
+  const ratio=d?coupling:left?.16:.24+.42*Math.min(1,Math.max(0,(.91-reach/open)/.20));
   let lo=0,hi=limit;
   for(let i=0;i<24;i++){
     const a=(lo+hi)/2;
@@ -122,15 +128,28 @@ export function articulate(base,tip,d,left,model,twist,elastic){
     if(h>reach*reach)lo=a;
     else hi=a;
   }
-  const pip=(lo+hi)/2,dip=pip*ratio;
-  const turn=atan2(m*sin(pip)+n*sin(pip+dip),l+m*cos(pip)+n*cos(pip+dip));
+  let pip=(lo+hi)/2,dip=pip*ratio;
   const elevation=atan2(z,r);
-  const a=elevation+turn;
+  const raised=()=>elevation+atan2(m*sin(pip)+n*sin(pip+dip),l+m*cos(pip)+n*cos(pip+dip));
+  let a=raised();
+  // Aim the last link within 15 degrees of vertical on the folded
+  // side. Otherwise its shaft can catch the next wire. Resolve the
+  // remaining two links to the same pad, reserving flexion under load.
+  const steep=-105*Math.PI/180;
+  if(left&&d&&a-pip-dip<steep&&pip<1.9){
+    const x2=r-n*cos(steep),z2=z-n*sin(steep);
+    const cosine=(x2*x2+z2*z2-l*l-m*m)/(2*l*m);
+    pip=Math.min(1.9,Math.acos(Math.max(-1,Math.min(1,cosine))));
+    const u=l+m*cos(pip),v=m*sin(pip),b=hypot(u,v);
+    const bend=(reach*reach-b*b-n*n)/(2*b*n);
+    dip=Math.acos(Math.max(-1,Math.min(1,bend)))+atan2(v,u)-pip;
+    a=raised();
+  }
   const angles=[a,a-pip,a-pip-dip];
   const plane=[r?x/r:0,r?y/r:1];
   const yaw=atan2(plane[1],plane[0]);
-  const roll=twist??(d===0?(left?-2.42:.94):left?
-    -.52*atan2(x,-y)+(d-2.5)*.165:.35*atan2(x,y)-(d-2.5)*.046);
+  const roll=twist??(d===0?(left?1.66:.38):left?
+    -.52*atan2(x,-y)+(d-2.5)*.165:.76*atan2(x,y)-(d-2.5)*.046);
   const [cx,cy]=plane,cl=cos(elevation),sl=sin(elevation),cr=cos(roll),sr=sin(roll);
   const along=[cl*cx,cl*cy,sl];
   const bend=[-sl*cx*cr-cy*sr,-sl*cy*cr+cx*sr,cl*cr];

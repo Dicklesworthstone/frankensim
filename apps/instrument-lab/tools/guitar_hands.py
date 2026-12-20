@@ -229,7 +229,10 @@ def arrange(events, width=56):
                     max(p.on,q.on)<=min(p.off,q.off)+2000 and
                     digits[j]!=digits[i]):
                 a,b=(p,q) if digits[j]<digits[i] else (q,p)
-                pairs.append((a,b,10. if abs(a.wire-b.wire)>3 else 13.))
+                # When reaching across the whole neck the distal link
+                # of the nearer finger passes beside the far one's
+                # proximal shaft. Reserve room there as well as at the pads.
+                pairs.append((a,b,15. if abs(a.wire-b.wire)>3 else 13.))
     # A long bass can be shared by two successive grips. Place its
     # neighbours as a group in the available fret space.
     for a,b,_ in pairs:
@@ -292,9 +295,12 @@ def wrist_path(seats, events, samples, extended=False):
 
     w = np.zeros(n)
     x,y,turn,leverage = np.zeros((4,n))
+    outside = np.zeros((2,n),dtype=bool)
     lo,hi = np.full(n,-700.),np.full(n,-200.)
     for start,end,s,f,d,inset in seats:
         hit = slice(start//step,1+(end+step-1)//step)
+        if s in (0,5):
+            outside[s//5,hit] = True
         px,py = position(s,f,inset)
         w[hit] += 1
         x[hit] += px-HOME[d-1]
@@ -309,7 +315,15 @@ def wrist_path(seats, events, samples, extended=False):
         lo[hit] = np.maximum(lo[hit],low)
         hi[hit] = np.minimum(hi[hit],high)
     left = fit(x,w,lo,hi,58.)
-    turn = fit(turn/900,leverage/900+.22,-.55,.55,48.)
+    # A full-width grip leaves no room to unwind early for the next
+    # shift. Keep at least the static rotation of the occupied knuckles
+    # until one outer course is free. Smooth the approach and recovery.
+    weight = leverage/900+.22
+    angle = np.clip(turn/np.maximum(leverage,1.),-.55,.55)
+    wide = outside.all(axis=0)
+    lower = np.where(wide & (angle>0),angle,-.55)
+    upper = np.where(wide & (angle<0),angle,.55)
+    turn = fit(turn/900,weight,lower,upper,48.)
     # Keep the distal tip over the crown and the heel clear of the edge.
     # Upper and lower bounds constrain the curl at the two IP joints.
     low_y = np.maximum(38+29*np.sin(turn),41-28*np.sin(turn))+offset(left)

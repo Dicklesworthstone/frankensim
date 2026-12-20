@@ -2,16 +2,83 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
+import {Group} from "three";
 import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP,STUDIO,HALL,SWEEP,COVER,PALM,instrument,order} from "../src/guitar-engine.js";
 import {at,moment,solvePage} from "../src/guitar-pages.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
-import {articulate,contact,wireY} from "../src/guitar-posture.js";
+import {makeHands} from "../src/guitar-hands.js";
+import {articulate,contact,wireY,wireZ} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
 
 const a=JSON.parse(readFileSync(process.argv[2]));
 const module=new WebAssembly.Module(readFileSync(process.argv[3]));
 const {digits}=a.player;
+
+test("G1. Expansion lowers the mean pressure and the air field varies across the top",()=>{
+  // Restrict the volume observation to the coordinates exported in each
+  // row. This leaves the full mechanical system and its excitation intact.
+  const wood=structuredClone(a.wood);
+  const {air,modes}=wood;
+  assert.equal(air.length,16);
+  for(const shape of air)assert.equal(shape.length,a.vertices.length);
+  for(const m of modes.slice(16))m[m.length-2]=0;
+  const bank=new Guitar(module,{...a,wood},"wood");
+  const mean=modes.slice(0,16).map(m=>-m.at(-2)*m[0]);
+  // At the lowest air resonance the entire face shares the sign
+  // of the bulk compression, regardless of the eigenvector sign.
+  assert.ok(air[0].every(x=>x*mean[0]>0));
+  bank.solve(a.player.events[0][0],()=>{});
+  let peak=0,spread=0;
+  bank.solve(4800,(_,r,n)=>{
+    for(let i=0;i<n;i++){
+      const k=STRIDE*i;
+      const sum=f=>mean.reduce((v,x,j)=>v+r[k+6+j]*f(x,j),0);
+      const pressure=sum(x=>x);
+      assert.ok(Math.abs(r[k+3]-pressure)<1e-5);
+      peak=Math.max(peak,Math.abs(pressure));
+      spread=Math.max(spread,Math.abs(sum((_,j)=>air[j][0]-air[j][a.outline.length>>1])));
+    }
+  });
+  assert.ok(peak>0.1&&spread>0.01);
+});
+
+test("G2. First three six-string poles lie within 10% of the measured Esteso resonances",()=>{
+  const table=new URL("../../../data/instruments/geometry/guitar-esteso-1964-zimmer2024/signature-modes.tsv",import.meta.url);
+  const measured=readFileSync(table,"utf8").trim().split("\n").slice(2,5);
+  assert.equal(measured.length,3);
+  for(const [i,row] of measured.entries()){
+    const [name,hz]=row.split("\t"),pole=a.wood.modes[i][0]/(2*Math.PI);
+    assert.ok(Math.abs(pole/Number(hz)-1)<.1,`${name} measured ${hz}, simulated ${pole} Hz`);
+  }
+});
+
+test("G3. The middle knuckle clears the open courses during both wide G grips",()=>{
+  for(const build of ["wood","ten-wood"]){
+    const model=instrument(a,build),poseAt=movements(model);
+    const {wires}=model.wood;
+    for(const strain of ["B1","B2"]){
+      // Begin with the first finger landing for bar 33, after the slurs.
+      const [start]=model.player.bars.find(([,name,bar])=>name===strain&&bar===33);
+      const [on,off]=model.player.seats.find(([a,b,s])=>a<start&&b>start&&s===0);
+      const bank=new Guitar(module,model,"wood"),t=off-144;
+      bank.seek(on,bank.save());
+      bank.solve(t-on,()=>{});
+      bank.solve(1,()=>{},()=>0);
+      const row=bank.row.subarray(0,STRIDE);
+      const {poses}=poseAt({t,card:model.wood,build:"wood",section:bank.section,row});
+      assert.equal(poses[2].s,5);
+      assert.equal(poses[4].s,0);
+      const [x,y,z]=poses[2].joints[2];
+      for(const s of [3,4]){
+        const wire=wires[s];
+        assert.equal(row[STOP+s],0);
+        const gap=Math.hypot(y-wireY(s,x,wires.length),z-wireZ(wire,x,0))-500*wire[7];
+        assert.ok(gap>8,`string ${6-s} has only ${gap} mm to the joint centre`);
+      }
+    }
+  }
+});
 
 test("G1. Finger deflection under load agrees with kinematics, including thumb opposition",()=>{
   const bank=new Guitar(module,a,"wood");
@@ -58,6 +125,55 @@ test("G1. Finger deflection under load agrees with kinematics, including thumb o
     }
   }
   assert.ok(used.has(0)&&used.has(5)&&[...used].some(i=>i>0&&i<5)&&[...used].some(i=>i>5));
+});
+
+test("G0/G5. Each hand has a continuous skin and seeking through the cutaway preserves contact",()=>{
+  const ten=instrument(a,"ten-wood"),root=new Group();
+  const draw=makeHands(root,ten),b=new Guitar(module,ten,"wood");
+  const t=ten.player.events[0][0]+114;
+  b.solve(t,()=>{});
+  b.solve(1,()=>{},()=>0);
+  const frame={t,card:ten.wood,build:"wood",section:b.section.slice(),row:b.row.slice(0,STRIDE),showHands:true,cut:false};
+  const {poses}=draw(frame);
+  assert.ok(poses[0].active&&poses[0].pressure>0);
+  const skin=root.children[0].children[0].geometry;
+  const edges=new Set(),indices=skin.index.array;
+  for(let i=0;i<indices.length;i++){
+    const x=indices[i],y=indices[i%3===2?i-2:i+1];
+    const key=x*skin.attributes.position.count+y;
+    if(!edges.delete(y*skin.attributes.position.count+x)){
+      assert.ok(!edges.has(key));
+      edges.add(key);
+    }
+  }
+  // All unmatched edges must form two rings, one inside each cuff.
+  const n=skin.attributes.position.count,arcs=new Map();
+  const original=skin.attributes.position.array.slice();
+  for(const e of edges)arcs.set(Math.floor(e/n),e%n);
+  assert.equal(arcs.size,edges.size);
+  let rings=0;
+  while(arcs.size){
+    const start=arcs.keys().next().value;
+    let at=start;
+    do{
+      const next=arcs.get(at);
+      assert.ok(arcs.delete(at));
+      at=next;
+    }while(at!==start);
+    rings++;
+  }
+  assert.equal(rings,2);
+  const [on]=ten.player.covers.at(-1);
+  b.seek(on,new Guitar(module,ten,"wood").save());
+  b.solve(2400,()=>{});b.solve(1,()=>{},()=>0);
+  const rest={...frame,t:on+2400,row:b.row,section:b.section,cut:true};
+  assert.equal(draw(rest).palm.u,1);
+  for(const obj of root.children[0].children)if(obj.visible)
+    assert.ok(obj.geometry.attributes.position.array.every(Number.isFinite));
+  draw({...rest,cut:false});
+  draw(frame);
+  const mismatch=skin.attributes.position.array.findIndex((x,i)=>x!==original[i]);
+  assert.equal(mismatch,-1,"skin coordinate changed after seek at "+mismatch);
 });
 
 test("G1. Integrating a wire section over the fingertip recovers the measured deflection",()=>{

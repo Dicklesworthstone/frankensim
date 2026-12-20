@@ -33,11 +33,11 @@ export function cards(a, name) {
 
 // A stroke describes motor motion. Contact loads, endpoint transfers
 // and the edge release itself belong to the Rust port.
-export function stroke(p,near=false){
+export function stroke(p,near=false,slant=1){
   const {d,angles,yaw}=p;
   const dir=d===0?1:-1;
   return [d,...angles,yaw,d===0?1.3:1.,
-    (d===0?2.36:2.18),dir*(0.87+0.17*Math.cos(angles[2])+(near?.1:0))];
+    (d===0?2.36:2.18),dir*slant*(0.87+0.17*Math.cos(angles[2])+(near?.1:0))];
 }
 export function cue(bank,s,kind,params) {
   return bank.box_touch(s,kind,...params);
@@ -50,7 +50,7 @@ function gestures(player,near,wires){
     list.push([i*step,6,-1,brace(player.digits,knots[i],wires.length)]);
   }
   for(const e of player.events){
-    const [t,s,f,,depth,x,d,, ,id,change]=e;
+    const [t,s,f,,depth,x,d,, ,id,change,slant]=e;
     if(change){
       const prev=last[s];
       ties.add(prev);
@@ -63,7 +63,7 @@ function gestures(player,near,wires){
       }
     }else{
       const pose=contact(player,t,e,false,near,wires);
-      const arm=stroke(pose,near);
+      const arm=stroke(pose,near,slant);
       arm[6]*=depth/1000;
       list.push([t-LEAD,5,s,[...arm,stationAt(x,d,near)/1000,f,pose.roll]]);
     }
