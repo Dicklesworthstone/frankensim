@@ -598,6 +598,10 @@ def schedule(soaked=False, *, phrased=False):
             )
             if (midi <= 65 and prior > 65) or (j == 2 and 64 <= midi <= 67 and prior != midi):
                 joined = False
+            if phrased and j == 1 and prior == 69 and midi == 62:
+                # Carry the bass down from A. A tongue stop lets the
+                # octave dominate the first part of each low D.
+                joined = True
             if phrased and midi == 66 and (j, bar, prior) in ((2, 17, 67), (3, 42, 72)):
                 # Carry air into F sharp from G and from the Sarabande's
                 # descending C. Re-tonguing here jumps a register.
@@ -835,6 +839,8 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         if phrased and joined and m == 66 and (j, b) in ((2, 17), (3, 42)):
             # Keep the full key lead even though the tongue stays off.
             return round(0.020 * RATE)
+        if phrased and joined and j == 1 and m == 62 and track[i - 1][2] == 69:
+            return round(0.030 * RATE)
         return round(RATE * (0.005 if joined else 0.012 if m > 73 else 0.030 if m <= 65 else 0.020))
 
     for i, (t, d, m, b, j, join) in enumerate(track):
@@ -1187,9 +1193,26 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                         # Start the cascading thirds under the sustained
                         # voice, growing into the descending answer.
                         level = 0.74 + 0.28 * ease((ordinal - 2 + progress) / 5)
+                    elif (b, m) in ((16, 72), (18, 76)) and span > 2 and clock >= t:
+                        # Carry the long C and E over a crest, then let
+                        # the breath recede. Use less jaw motion than
+                        # pressure variation on each breath pulse.
+                        level += 0.075 * math.sin(math.tau * progress) - 0.12 * ease((progress - 0.33) / 0.62)
+                        phase = math.tau * age * (4.7 + 0.34 * progress)
+                        roll = (0.025 if m == 72 else 0.042) * math.sin(math.pi * progress) ** 1.4 * math.sin(phase)
+                        pressure *= level + roll
+                        height *= level + 0.7 * roll
+                        level = 1
                 elif j == 4 and b in (3, 4, 57, 58) and m in (72, 74, 76):
                     # Let the upper answer lift clear of the low E–F turn.
                     level = 1 - 0.15 * ease(progress)
+                elif j == 4 and b == 30 and m == 73 and track[i - 1][2] == 69:
+                    # Support the short C sharp on the way back up from A.
+                    support += 0.07
+                elif j == 4 and b == 54 and m == 66:
+                    # Keep the lower mode through the slurred G sharp turn.
+                    height *= 0.93
+                    support += 0.025
                 # A tongued low G sharp or A can start with an upper
                 # resonance beating against the new note. Clear holes
                 # 9–11 briefly, then relax the jaw. Keep the two opening

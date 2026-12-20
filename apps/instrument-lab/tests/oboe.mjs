@@ -566,6 +566,17 @@ try {
         };
         if (trial.reading === "phrased") {
           assert.equal(trial.notes[writtenIndex(2, 17, 7)][5], true);
+          // G3. A reliable pitch in the middle of D used to hide an
+          // octave at the start. Check the first 20–85 ms at the mic.
+          for (const [bar, ordinal] of [[4, 13], [26, 9], [27, 1], [27, 9], [28, 1]]) {
+            const i = writtenIndex(1, bar, ordinal);
+            assert.deepEqual([trial.notes[i - 1][2], trial.notes[i][2], trial.notes[i][5]], [69, 62, true]);
+            const onset = windowAt(i, 20, 3120);
+            assert(power(268, 330, onset) > 0.08 * power(564, 626, onset),
+              "Weak low D after A in Allemande bar " + bar + " note " + ordinal);
+          }
+          const lowSharp = windowAt(writtenIndex(4, 54, 2), 20, 3120);
+          assert(power(332, 404, lowSharp) > 0.1 * power(684, 764, lowSharp), "Missing low F sharp in Bourrée turn");
           // Check the first 35 ms after the register change, before the
           // pitch estimate in the body of the note can hide an upper start.
           for (const bar of [2, 3]) {
