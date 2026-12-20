@@ -17,6 +17,36 @@ pub struct Law {
     cooling_diag: f64,
 }
 
+// Share a midpoint while adjacent grid indices have the same bracket.
+// Only the indices need to be ordered, even if the curve turns back.
+fn bisect_grid(
+    out: &mut [f64],
+    first: usize,
+    mut lo: f64,
+    mut hi: f64,
+    steps: usize,
+    scaled: &impl Fn(f64) -> f64,
+) {
+    let last = first + out.len() - 1;
+    for remaining in (0..steps).rev() {
+        let mid = (lo + hi) * 0.5;
+        let x = scaled(mid);
+        if x < first as f64 {
+            lo = mid;
+        } else if x < last as f64 {
+            // first <= x < last. Equality keeps hi = mid, so split strictly above x.
+            let split = x as usize + 1;
+            let (left, right) = out.split_at_mut(split - first);
+            bisect_grid(left, first, lo, mid, remaining, scaled);
+            bisect_grid(right, split, mid, hi, remaining, scaled);
+            return;
+        } else {
+            hi = mid;
+        }
+    }
+    out.fill(hi);
+}
+
 impl Law {
     pub fn new() -> Self {
         let steady = |v: f64| 0.2 * (v + 0.011).powf(-0.4);
@@ -30,18 +60,14 @@ impl Law {
                     + bow * (3. / (8. * AREA_RADIUS)).sqrt())
         };
         let scale = GRID as f64 / equilibrium(5.);
-        let strength = std::array::from_fn(|i| {
-            let (mut lo, mut hi) = (0., 5.);
-            for _ in 0..42 {
-                let mid = (lo + hi) * 0.5;
-                if equilibrium(mid) * scale < i as f64 {
-                    lo = mid
-                } else {
-                    hi = mid
-                }
-            }
-            steady(hi) / (0.5 * (hi + 0.27).powf(-0.4))
+        let mut strength = [0.; GRID + 1];
+        bisect_grid(&mut strength, 0, 0., 5., 42, &|mid| {
+            equilibrium(mid) * scale
         });
+        for value in &mut strength {
+            let hi = *value;
+            *value = steady(hi) / (0.5 * (hi + 0.27).powf(-0.4));
+        }
         let step = 0.5 * std::f64::consts::LN_10;
         let rates = std::array::from_fn(|i| {
             let r = ((i as f64 - 11.5) * step).exp();
