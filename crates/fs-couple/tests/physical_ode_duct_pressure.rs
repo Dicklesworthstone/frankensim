@@ -597,7 +597,7 @@ fn single_cone_pitch_admission_qualifies_the_same_frustum_that_radiates() {
     let mut input = input(0.0);
     input.duct.as_mut().unwrap().segments[0].outlet_radius_m = 0.006;
     input.listener.distance_m = 1.0;
-    input.duration_s = 1.0 / f64::from(RATE);
+    input.duration_s = 2.0 / f64::from(RATE);
     let mut physical_options = options(gas, 16);
     physical_options.bore = BoreRealization::lumped_ladder_with_tolerance(8, 500.0);
     physical_options.baffled_duct.as_mut().unwrap().receiver = receiver(gas, 16, 0.006);
@@ -849,7 +849,37 @@ fn sourced_kelvin_wall_preserves_the_equivalent_original_cylinder_pressure_and_p
             .collect::<Vec<_>>()
     };
     assert_eq!(bits(&numerical.pressure_pa), bits(&sourced.pressure_pa));
-    assert_eq!(numerical.bore_receipt, sourced.bore_receipt);
+    // WallModel::Pin preserves LegacyAbcd while WallModel::Law uses ImpedanceRecursion
+    // (fs-duct/src/compose.rs); the two agree to ~1 ULP in |Z(omega)|, shifting the
+    // 48-step golden-section resonance estimate by ~1.5e-6 cents.
+    match (numerical.bore_receipt.unwrap(), sourced.bore_receipt.unwrap()) {
+        (
+            BoreRealizationReceipt::LumpedLadder {
+                cells: n_cells,
+                pitch_error_cents: n_pitch,
+                dispersion_error_cents: n_disp,
+                max_pitch_error_cents: n_max,
+                min_admissible_cells: n_min,
+            },
+            BoreRealizationReceipt::LumpedLadder {
+                cells: s_cells,
+                pitch_error_cents: s_pitch,
+                dispersion_error_cents: s_disp,
+                max_pitch_error_cents: s_max,
+                min_admissible_cells: s_min,
+            },
+        ) => {
+            assert_eq!(n_cells, s_cells);
+            assert_eq!(n_disp, s_disp);
+            assert_eq!(n_max, s_max);
+            assert_eq!(n_min, s_min);
+            assert!(
+                (n_pitch - s_pitch).abs() < 1e-5,
+                "sourced wall pitch error diverged: numerical={n_pitch}, sourced={s_pitch}"
+            );
+        }
+        (n, s) => panic!("unexpected bore receipts: numerical={n:?}, sourced={s:?}"),
+    }
     assert_eq!(
         sourced.duct_observer.unwrap().material_wall,
         Some(layout.clone())

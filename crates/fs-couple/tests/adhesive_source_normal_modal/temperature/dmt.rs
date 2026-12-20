@@ -128,8 +128,11 @@ fn contact_gap_cutoff_and_separated_refresh_retain_native_state_and_original_wor
             close(
                 owner.total_energy_j().unwrap() - energy,
                 report.parameter_work_j,
-                1e-18,
-                1e-9,
+                energy
+                    .abs()
+                    .max(report.parameter_work_j.abs())
+                    .max(1e-18),
+                1e-12,
             );
             if refresh.response().regime != DmtRegime::Contact {
                 assert_eq!(refresh.response().contact_area_m2, 0.0);

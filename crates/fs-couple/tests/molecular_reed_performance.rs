@@ -7,9 +7,11 @@ const OPENINGS: &str = include_str!("../examples/reed-molecular-openings-synthet
 const STRAIGHT: &str = include_str!("../examples/reed-molecular-synthetic.performance");
 
 fn input(source: &str) -> String {
+    // Keep the 3rd bore resonance (~2766 Hz) inside the passband (u <= 0.50 * Nyquist)
+    // rather than inside the [0.50, 0.95] Nyquist rolloff transition band.
     source
-        .replace("audio 48000 9606", "audio 8000 1601")
-        .replace("diffusive 32 0.0001 160000", "diffusive 16 0.0001 30000")
+        .replace("audio 48000 9606", "audio 16000 3201")
+        .replace("diffusive 32 0.0001 160000", "diffusive 16 0.0001 60000")
 }
 
 fn performance(source: &str, block: usize) -> ReedPerformance {
@@ -100,7 +102,7 @@ fn each_mouth_keeps_its_own_receiver_range_and_observation_cannot_change_reed_fe
         let distance = p[0].hypot(p[1]).hypot(p[2]);
         assert_eq!(observer.filter.range_m, distance);
         assert!(observer.filter.range_m > filtered.observer().filter.range_m);
-        assert_eq!(observer.filter.sample_rate_hz, 8000);
+        assert_eq!(observer.filter.sample_rate_hz, 16000);
         assert!(!observer.internal_part_unpropagated);
         assert!(observer.range_spread_m.unwrap() > 0.0);
         assert!(observer.filter.receiver_delay_s > 0.0);

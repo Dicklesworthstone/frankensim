@@ -181,8 +181,11 @@ fn common_material_compiler_refuses_ambiguous_unrouted_and_invalid_wall_sources(
         surface_density_kg_m2: 1.0, stiffness_pa_per_m: 1e8, resistance_pa_s_per_m: 0.0,
     });
     assert!(compile(&authored, binding.clone()).is_err());
+    // Above h/r = 0.05 an isotropic wall takes Lame's thick-walled cylinder (5fcf451ac0);
+    // non-positive thickness, narrow band, missing Maxwell claims, and over-budget arms refuse.
+    assert!(compile(&template, DuctWallMaterialBinding { thickness_m: 0.001, ..binding.clone() }).is_ok());
     for wall in [
-        DuctWallMaterialBinding { thickness_m: 0.001, ..binding.clone() },
+        DuctWallMaterialBinding { thickness_m: 0.0, ..binding.clone() },
         DuctWallMaterialBinding { band_hz: [1e-6, 9000.0], ..binding.clone() },
         DuctWallMaterialBinding {
             constitutive: WallConstitutiveSource::Isotropic(WallMaterialLossSource::Maxwell {
@@ -524,9 +527,15 @@ fn material_wall_refuses_conflicting_and_unsupported_bindings() {
     let narrow = MaterialWallLayout::Uniform(material_wall(3e7, None, [1e-6, 1000.0]));
     assert!(realize_assembly_with_options(&input,
         &options(BaffledDuctObserver { material_wall: Some(&narrow), ..bound })).is_err());
+    // Above h/r = 0.05 an isotropic wall takes Lame's thick cylinder (5fcf451ac0);
+    // non-positive radius still refuses.
     let duct = input.duct.as_mut().unwrap();
     duct.segments[0].radius_m = 0.0005;
     duct.segments[0].outlet_radius_m = 0.0005;
+    assert!(realize_assembly_with_options(&input, &options(bound)).is_ok());
+    let duct = input.duct.as_mut().unwrap();
+    duct.segments[0].radius_m = 0.0;
+    duct.segments[0].outlet_radius_m = 0.0;
     assert!(realize_assembly_with_options(&input, &options(bound)).is_err());
 }
 
@@ -621,7 +630,11 @@ fn segmented_material_compiler_refuses_missing_and_unsupported_local_sources() {
     for count in [0, 1, 3, 257] {
         assert!(compile(vec![source.clone(); count]).is_err());
     }
-    let bad = DuctWallMaterialBinding { thickness_m: 0.001, ..source.clone() };
+    // Above h/r = 0.05 an isotropic wall takes Lame's thick cylinder (5fcf451ac0);
+    // non-positive thickness still refuses on the failing segment.
+    let thick = DuctWallMaterialBinding { thickness_m: 0.001, ..source.clone() };
+    assert!(compile(vec![source.clone(), thick]).is_ok());
+    let bad = DuctWallMaterialBinding { thickness_m: 0.0, ..source.clone() };
     assert!(matches!(compile(vec![source.clone(), bad]),
         Err(MaterialAssemblyError::Binding { component, .. }) if component == "duct wall segment 1"));
     let outside = QueryPoint::new().with("T", 330.0).unwrap().with("omega", 1000.0).unwrap();

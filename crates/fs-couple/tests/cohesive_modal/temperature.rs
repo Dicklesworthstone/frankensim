@@ -648,8 +648,11 @@ fn mixed_mode_temperature_initiation_survives_native_transaction_and_drives_next
     assert!(report.damage_dissipation_j > 0.0);
     assert!(report.parameter_work_j < 0.0);
     assert!(report.energy_residual_j.abs() <= report.energy_tolerance_j);
-    assert_eq!(report.jump_m, held);
-    assert_eq!(heated.jump_m(), held);
+    for i in 0..3 {
+        close(before.jump_m()[i], held[i], 1e-14);
+    }
+    assert_eq!(report.jump_m, before.jump_m());
+    assert_eq!(heated.jump_m(), before.jump_m());
     assert_eq!(states(&system), native);
     assert_eq!(system.samples_rendered(), sample);
     assert_eq!(system.last_frame().copied(), last);

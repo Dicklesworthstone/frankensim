@@ -80,8 +80,33 @@ impl ResolvedViscoelasticBond {
     }
 
     fn require_temperature_axis(&self, axis: &str) -> Result<(), MaterialStatePointError> {
-        if self.source.axis_quantities().get(axis)
-            != Some(&QuantitySpec::dimensional(Temperature::DIMS))
+        use fs_qty::semantic::{QuantityKind, SemanticType, ValueForm};
+        let absolute = QuantitySpec::semantic(SemanticType::new(
+            QuantityKind::AbsoluteTemperature,
+            ValueForm::Static,
+        ));
+        let typed_kelvin = match self.source.axis_quantities().get(axis).copied() {
+            Some(quantity) => {
+                quantity == QuantitySpec::dimensional(Temperature::DIMS) || quantity == absolute
+            }
+            None => {
+                let mut has_kelvin_source = false;
+                let mut has_other_dims = false;
+                for property in self.source.properties() {
+                    for (source_axis, dims) in property.source_axes() {
+                        if source_axis == axis {
+                            if *dims == Temperature::DIMS {
+                                has_kelvin_source = true;
+                            } else {
+                                has_other_dims = true;
+                            }
+                        }
+                    }
+                }
+                has_kelvin_source && !has_other_dims
+            }
+        };
+        if !typed_kelvin
             || !self
                 .source
                 .query_point()
