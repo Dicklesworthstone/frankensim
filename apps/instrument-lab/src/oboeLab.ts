@@ -279,6 +279,13 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
   const waves = waveMap(holes, length);
   const history = spectrogram();
   let tone: ReturnType<typeof toneHistory> | undefined;
+  function toneAt(page: Float32Array, seconds: number) {
+    if (tone?.page !== page) tone = toneHistory(page);
+    // A 20 ms bin can start between two 60 Hz pictures. Keep the
+    // selected bin on the audio clock even when the picture lags.
+    const cursor = Math.min(tone.count - 1, Math.floor(seconds * 50 + 1e-8));
+    return { ...tone, cursor };
+  }
   const rms = new Float64Array(24);
   let previous: Float32Array | undefined,
     spec = new Float64Array(0),
@@ -460,18 +467,15 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
         "Gold drives the blades. Teal gives energy back. On the blue curve, can you find where a larger pressure drop chokes off the flow?",
       );
     } else if (mode === "tone") {
-      if (tone?.page !== frame.page) tone = toneHistory(frame.page);
-      const { count, breath, power, pressure } = tone;
-      // A 20 ms bin can start between two 60 Hz pictures. Keep the
-      // selected bin on the audio clock even when the picture lags.
-      const cursor = Math.min(count - 1, Math.floor((cursorTime - pageStart) * 50 + 1e-8));
+      const { count, breath, power, pressure, cursor } = toneAt(frame.page, cursorTime - pageStart);
       trace(0, "Breath", "kPa", gold, count, cursor, (i) => breath[i]!, 2);
       trace(1, "Into the bore", "mW", teal, count, cursor, (i) => power[i]!, 2);
       trace(2, frame.stereo ? "Left mic RMS" : "Mic RMS", "mPa", blue, count, cursor, (i) => pressure[i]!, 2);
       meter(
         pageStart + "–" + (pageStart + count / 50) + " s · 20 ms",
-        "At " + (pageStart + (cursor + 0.5) / 50).toFixed(3) + " s the mic reads " +
-          pressure[cursor]!.toFixed(2) + " mPa RMS. Tap a peak or a dip. Did the breath change too?",
+        "At " + (pageStart + (cursor + 0.5) / 50).toFixed(3) + " s · " +
+          (frame.stereo ? "Left mic " : "Mic ") + pressure[cursor]!.toFixed(2) +
+          " mPa RMS over 20 ms. Tap a peak or a dip. Did the breath change too?",
       );
     } else if (mode === "work") {
       const cursor = Math.min(249, Math.floor((frame.time % 0.25) * 1000 + 0.00001));
@@ -538,7 +542,7 @@ export function createBench(holes: number[][], length: number, pick: (k: number)
       pointerY + (key === "ArrowUp" ? -0.01 : key === "ArrowDown" ? 0.01 : 0),
     );
   }
-  return { render, locate, nudge };
+  return { render, locate, nudge, toneAt };
 }
 
 // Project the 24 monopoles onto the instrument axis. For e^(iωt),
@@ -784,7 +788,7 @@ export function leader(point: Projection | undefined, port: number) {
   rule(c, x + Math.abs(dy) * dir, y + dy, end, y + dy, teal);
   c.fillStyle = "#071625f0";
   c.fillRect(end - 22, y + dy - 12, 44, 24);
-  text(c, end, y + dy + 4, "№ " + (port + 1), teal, 12, "center");
+  text(c, end, y + dy + 4, "#" + (port + 1), teal, 12, "center");
 }
 
 // The drawn slit is the effective flow section. The same clearance

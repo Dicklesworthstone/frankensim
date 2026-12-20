@@ -46,6 +46,7 @@ if (extra[2]) {
   data.takes.push(take);
   sources.set(take, dir);
 }
+let phrasedNotes;
 if (extra[3]) {
   const dir = resolve(extra[3], "pages");
   const trial = JSON.parse(readFileSync(resolve(dir, "index.json")));
@@ -88,8 +89,9 @@ if (extra[3]) {
   assert.equal(trial.takes.length, 1);
   const [take] = trial.takes;
   assert.equal(take.gas, "soaked");
-  if (phrased) take.player = trial.reading;
   if (phrased) {
+    take.player = trial.reading;
+    phrasedNotes = trial.notes;
     // Three bass answers, the high G sharp and the F/G exchange in the echo.
     const at = (dance, bar, ordinal) =>
       data.notes.findIndex(n => n[4] === dance && n[3] === bar) + ordinal - 1;
@@ -194,17 +196,50 @@ function stream(raw, seconds, start, size, level = 2) {
   assert.equal(j, count);
   return save(gzipSync(planes, { level }));
 }
+// Two performances can share a score and still use different venting
+// and articulation. Only teach gestures present in this command archive.
+function lessonCues(notes, take) {
+  const note = (dance, bar, pitch) =>
+    notes.find(n => n[4] === dance && n[3] === bar && n[2] === pitch);
+  const high = note(1, 47, 93), sharp = note(3, 1, 68)?.[0], low = note(2, 35, 64)?.[0];
+  const tick = data.rate / 60, ms = data.rate / 1000;
+  const cues = {};
+  take.cues = cues;
+  let onset, release, vents;
+  return (at, mask, tongue) => {
+    const open = mask & 6; // Bits 1 and 2 are holes 2 and 3.
+    if (tongue > 0) onset ??= at;
+    else if (onset !== undefined) {
+      if (high && open === 6 && onset <= high[0] && at > high[0]) release = at;
+      if (at - onset === 5 * ms && at <= sharp && sharp - onset <= 30 * ms &&
+          Math.floor(onset / tick) * tick < onset && at < Math.ceil(onset / tick) * tick)
+        cues.sharpTouch = (onset + at) / 2;
+      if (at === low && at - onset === 125 * ms) cues.windReturn = at - 55 * ms;
+      onset = undefined;
+    }
+    // Last field tick strictly before the closing command, including
+    // the case where a command lands exactly on a field sample.
+    const before = (Math.ceil(at / tick) - 1) * tick;
+    if (high && release !== undefined && vents === 6 && open === 4 && !tongue &&
+        before >= release && before + 7 * tick < high[0] + high[1])
+      cues.ventBefore ??= before;
+    vents = open;
+  };
+}
+
 // Keep the native text archive authoritative. Send Player exact columns
 // instead of making it split and parse 100,000 rows on the audio clock.
 const players = new Map();
-function player(dir, hash, seconds) {
+function player(dir, take, seconds) {
+  const hash = take.commands;
   const archive = readFileSync(resolve(dir, hash + ".bin"));
   assert.equal(digest(archive), hash);
   const prior = players.get(hash);
   if (prior) {
     assert.equal(seconds, prior.seconds);
-    return prior.packed;
+    if (take.player !== "phrased") return prior.packed;
   }
+  const cue = take.player === "phrased" ? lessonCues(phrasedNotes, take) : undefined;
   const rows = gunzipSync(archive).toString().trimEnd().split("\n");
   const scale = [1, 1, 1, 1e9, 1e5, 1e5, 1, 1e5];
   const words = Buffer.alloc(rows.length * 32);
@@ -213,6 +248,7 @@ function player(dir, hash, seconds) {
     const row = line.split(" ").map(Number);
     assert(row.length === 6 || row.length === 8);
     assert(row[0] > 0 && (row.length === 6 || (row[6] >= 0 && row[6] < 23)));
+    cue?.(frames, row[1], row[4]);
     frames += row[0];
     // Encode an absent shaded hole as zero. The solver numbers from zero.
     if (row.length === 8) row[6]++;
@@ -234,7 +270,7 @@ for (const take of [...data.takes, ...data.studies]) {
   const dir = sources.get(take) ?? pages;
   const duration = data.studies.includes(take) ? 4 : data.seconds;
   assert.equal(take.pages.length, Math.ceil(duration / data.step));
-  take.commands = player(dir, take.commands, duration);
+  take.commands = player(dir, take, duration);
   take.pages = take.pages.map((hash, index) => {
     const bytes = readFileSync(resolve(dir, hash + ".bin"));
     assert.equal(digest(bytes), hash);

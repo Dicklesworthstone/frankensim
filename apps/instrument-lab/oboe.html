@@ -25,7 +25,7 @@
   <div id="choices">
     <nav id="dances" aria-label="Movements"></nav>
     <div id="studies" hidden>
-      <div class="swap"><button data-take="0" aria-pressed="true">Open vent ③</button><button data-take="1" aria-pressed="false">Plug it</button></div>
+      <div class="swap"><button data-take="0" aria-pressed="true">Open hole 3</button><button data-take="1" aria-pressed="false">Plug it</button></div>
       <button id="freeze">Freeze after closure</button><button id="recover">After the drop</button>
     </div>
     <div id="gas" class="swap" role="group" aria-label="Instrument and air">
@@ -138,12 +138,15 @@
         <div class="caption">
           <div id="viewHint"><span class="kicker" id="topic"></span> <span id="caption"></span></div>
           <div id="ventSteps" hidden>
-            <div class="swap" role="group" aria-label="High A at hole 2">
-              <button data-vent-frame="0">Before</button>
-              <button data-vent-frame="1">+17 ms</button>
-              <button data-vent-frame="7">+117 ms</button>
+            <div class="ventRow">
+              <div class="swap" role="group" aria-label="High A at hole 2">
+                <button data-vent-frame="0">Before</button>
+                <button data-vent-frame="1">+17 ms</button>
+                <button data-vent-frame="7">+117 ms</button>
+              </div>
+              <output id="ventLevel" aria-label="Microphone pressure, 20 ms RMS"></output>
             </div>
-            Watch the pad above hole 2. When does the microphone level rise?
+            Watch hole 2. Does the pressure (20 ms RMS) jump as soon as the pad closes?
           </div>
         </div>
       </section>
@@ -309,7 +312,7 @@
       <p>Choose Cycle and Inspect. The top curve follows opening against the force of the air. On a gold segment, force and motion have the same sign and the air drives the blade. On a teal segment, the blade gives energy back. The second curve shows how the jet can slow even as pressure rises, because the aperture is closing.</p>
     </details>
     <details><summary>Why can one fingering give two notes?</summary>
-      <p>Each fingering favours several standing waves. The tiny third vent lets pressure escape near a high-pressure part of one mode. A mode with less pressure there is less affected. Try the experiment and freeze just after closure. The two runs have the same input and open holes then, yet the waves already in the tube differ. Even the player’s tongue stays still.</p>
+      <p>Each fingering favours several standing waves. A tiny vent at hole 3 lets pressure escape near a high-pressure part of one mode. A mode with less pressure there is less affected. Try the experiment and freeze just after closure. The two runs have the same input and open holes then, yet the waves already in the tube differ. Even the player’s tongue stays still.</p>
       <p>Choose Waves. Read down one column to see pressure change at one place, or across a row for the shape of the wave at an instant. Count cycles at the tip. A pressure node looks like a persistent dark stripe. The faint envelope plots the root mean square at each tap on a linear scale.</p>
       <p>The warm run uses a temperature and gas profile along the bore. Dry air substitutes uniform room air at 20 °C. Changing the speed of sound shifts the resonances. Try both on a leap. The lips, tongue, breath and fingers make exactly the same gestures in each run.</p>
     </details>

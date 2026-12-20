@@ -23,7 +23,11 @@ import {
 } from "./oboeLab";
 
 type Note = [number, number, number, number, number, boolean];
-type Take = { gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][]; tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][]; substitutions?: [number, number][] };
+type Take = {
+  gas: string; player?: string; key: string; commands: string; pages: string[][]; pitches: (number | null)[][];
+  tip?: string; bore?: number[][]; joined?: boolean[]; timing?: [number, number, number][]; substitutions?: [number, number][];
+  cues?: { ventBefore?: number; sharpTouch?: number; windReturn?: number };
+};
 type Index = {
   rate: number;
   fs: number;
@@ -194,10 +198,7 @@ const score = createScore(el("score"), notes, (t) => void start(t, true), (i) =>
 const bench = createBench(geometry.holes, geometry.bore.at(-1)![0]!, (k) => {
   if (view === "player") choose(k === 23 ? "instrument" : "keys");
   pin = pin === k ? -1 : k;
-  if (view !== "field" && view !== "bore") {
-    if (k === 23) stage?.reset();
-    else stage?.focusPort(pin < 0 ? null : pin);
-  }
+  if (k === 23 && view !== "field" && view !== "bore") stage?.reset();
   paint();
 });
 
@@ -332,7 +333,9 @@ function stop() {
 }
 function fail(e: unknown) {
   stop();
-  el("console").removeAttribute("data-loading");
+  // A failed seat change or seek must not relabel the last page's
+  // pressures and field as belonging to the requested seat or time.
+  el("console").toggleAttribute("data-loading", !display || onPage !== pageAt(position));
   notice.textContent = String(e) + " · Playback stopped. Press play to retry.";
   loading.textContent = "Performance unavailable";
 }
@@ -438,7 +441,6 @@ function inspectMoment(mark: Landmark, data: Float32Array, page: number) {
     }
   }
   freeze(index);
-  if (pin >= 0) stage?.focusPort(pin);
   el("moment").textContent = mark.title;
   el("questionText").textContent = mark.prompt;
   el("questionBar").hidden = false;
@@ -508,8 +510,8 @@ function toggle() {
     paint();
   } else void start(position >= seconds ? 0 : position, true);
 }
-function choose(name: string) {
-  if (view !== name) pin = -1;
+function choose(name: string, port = view === name ? pin : -1) {
+  pin = port;
   view = name;
   buttons("view").forEach((b) => pressed(b, b.dataset.view === name));
   const [topic, caption] = labels[name]!;
@@ -553,7 +555,7 @@ function summarize() {
   el("jump").toggleAttribute("disabled", !large);
   el("jump").hidden = study;
   el("comparison").textContent = study
-    ? "Vent ③ · 0.81 mm across · 129 mm from the tip · estimates every 20 ms"
+    ? "Hole 3 · 0.81 mm across · 129 mm from the tip · estimates every 20 ms"
     : venue.options[room]!.text +
       " · " +
       large +
@@ -595,10 +597,10 @@ function timeline(t: number) {
     el("context").textContent = trial
       ? "Plugged throughout"
       : t < 1.1
-        ? "Third vent sealed"
+        ? "Hole 3 sealed"
         : t < 2.1
-          ? "Vent opens"
-          : "Vent closes";
+          ? "Hole 3 opens"
+          : "Hole 3 closes";
     trialPlot(
       studies.map((take) => take.pitches[room]!),
       trial,
@@ -638,6 +640,9 @@ function timeline(t: number) {
     inkStart = 0;
     inkEnd = seconds;
     let name = "Rest";
+    // Match the staff's sample clock. For example, the first A of
+    // bar 47 falls just below its integer frame after a trip via seconds.
+    const cursor = Math.floor(t * rate + 1e-7);
     if (repeatBar) {
       c.fillStyle = "#73e4cd30";
       c.fillRect(x(repeatFrom), 0, ((limit - repeatFrom) * w) / span, h);
@@ -646,14 +651,14 @@ function timeline(t: number) {
       const [frame, len, pitch] = n;
       if (frame + len < left * rate) continue;
       if (frame > (left + span) * rate) break;
-      const active = frame <= t * rate && frame + len > t * rate;
+      const active = frame <= cursor && frame + len > cursor;
       if (active) {
         inkStart = frame / rate;
         inkEnd = (frame + len) / rate;
-      } else if (frame > t * rate) inkEnd = Math.min(inkEnd, frame / rate);
+      } else if (frame > cursor) inkEnd = Math.min(inkEnd, frame / rate);
       else inkStart = (frame + len) / rate;
       const y = h - 5 - ((pitch - 60) * (h - 10)) / 33;
-      c.fillStyle = active ? "#fff3d6" : frame <= t * rate ? "#ffc374" : "#819b9e";
+      c.fillStyle = active ? "#fff3d6" : frame <= cursor ? "#ffc374" : "#819b9e";
       c.fillRect(
         x(frame / rate),
         y,
@@ -793,18 +798,24 @@ function paint() {
     t = second + frame.time;
   cursorTime = inspecting ? t : time;
   const atVent = !running() && !inspecting && view === "octave" && pin === 1 && !study && gas === 5
-    ? ventFrames.indexOf(Math.round(t * rate)) : -1;
+    ? ventFrames.indexOf(Math.round(cursorTime * rate)) : -1;
   if (atVent >= 0 || !ventSteps.hidden) {
     ventSteps.hidden = atVent < 0;
     el("viewHint").hidden = atVent >= 0;
     ventButtons.forEach((button, i) => pressed(button, i === atVent));
+    if (atVent >= 0) {
+      // On a phone the Tone chart is below the score. Show the same
+      // measured interval beside the keys, even with the stage expanded.
+      const { pressure, cursor } = bench.toneAt(display, cursorTime - onPage * step);
+      el("ventLevel").textContent = (frame.stereo ? "Left " : "Mic ") + pressure[cursor]!.toFixed(2) + " mPa";
+    }
   }
   if (view === "player") chart.render(commands.get(take().commands), p, cursorTime, t, seconds, span);
   else if (view === "bore") {
-    stage?.draw(view, p, variant(), tap, inspecting && peaks ? frame.window : undefined);
+    stage?.draw(view, p, variant(), { tap, window: inspecting && peaks ? frame.window : undefined });
     el("extremes").textContent = inspecting ? "20 ms peaks" : "Inspect peaks";
     pressed(el("extremes"), inspecting && peaks);
-  } else if (view !== "field" && view !== "waves") stage?.draw(view, p, variant());
+  } else if (view !== "field" && view !== "waves") stage?.draw(view, p, variant(), { port: pin });
   comparisonAt(t, p);
   const k = bench.render(frame, mode, view, pin, Number(harmonic.value), isolate, tap, onPage * step, cursorTime);
   if (view === "instrument") {
@@ -902,10 +913,10 @@ function setRepeat(on: boolean) {
 function jumpBar(i: number) {
   void start(bars[Math.max(0, Math.min(bars.length - 1, i))]!.start, running());
 }
-function playPassage(at: number, camera: string, scopeName: string, player = gas, run = true) {
+function playPassage(at: number, camera: string, scopeName: string, player = gas, run = true, port = -1) {
   setRepeat(false);
   speed.value = "1";
-  choose(camera);
+  choose(camera, port);
   scope(scopeName);
   zoomScore(true);
   const ready = alternate(false, player, at, run);
@@ -913,10 +924,24 @@ function playPassage(at: number, camera: string, scopeName: string, player = gas
   else {
     // The canvas is hidden while the new page is being verified.
     const own = token, from = document.activeElement;
-    void ready.then(() => {
-      if (own === token && document.activeElement === from && display && view === camera)
-        el(camera === "player" ? "player" : "oboe").focus({ preventScroll: true });
-    });
+    // Hiding the previous view can return focus to the body one frame
+    // later. Respect a listener who moved to another control meanwhile.
+    const obscured = from && getComputedStyle(from).visibility === "hidden";
+    const focus = () => {
+      if (own !== token || !display || view !== camera) return;
+      if (document.activeElement !== from && !(obscured && document.activeElement === document.body)) return;
+      const target = el(camera === "player" ? "player" : "oboe");
+      // A verified page can arrive before the first visible 3D frame.
+      if (camera !== "player" && target.dataset.ready !== camera) {
+        target.parentElement!.addEventListener("oboe-frame", focus, { once: true });
+      } else {
+        target.focus({ preventScroll: true });
+        // On short displays, include the lower traces or the key label.
+        const detail = camera === "player" ? target : ventSteps.hidden ? el("keystrip") : ventSteps;
+        detail.scrollIntoView({ block: "nearest" });
+      }
+    };
+    void ready.then(focus);
   }
   el("choices").scrollIntoView({ block: "start" });
 }
@@ -961,19 +986,15 @@ function init() {
         el("carry").onclick = listen(schedules[5]![entrance]!);
         if (takes[5].player === "phrased") {
           const ascent = schedules[5]!.filter(n => n[4] === 1 && n[3] === 47);
-          const highA = ascent.find(n => n[2] === 93);
-          if (highA) {
+          const { ventBefore, sharpTouch, windReturn } = takes[5].cues ?? {};
+          if (ventBefore !== undefined) {
             // Bracket the key command on the native 60 Hz field clock.
             // The 12 kHz microscope windows miss this particular closure.
-            const step = rate / 60;
-            const before = Math.floor((highA[0] + 0.230 * rate) / step);
-            ventFrames = ventButtons.map(b => (before + Number(b.dataset.ventFrame)) * step);
+            ventFrames = ventButtons.map(b => ventBefore + Number(b.dataset.ventFrame) * (rate / 60));
             el("lastLeap").onclick = listen(ascent[0]!);
             el("followVent").onclick = () => {
               comparing = false;
-              playPassage(ventFrames[0]! / rate, "octave", "tone", 5, false);
-              pin = 1;
-              stage?.focusPort(pin);
+              playPassage(ventFrames[0]! / rate, "octave", "tone", 5, false, 1);
             };
             ventButtons.forEach((button, i) => {
               button.onclick = () => void start(ventFrames[i]! / rate, false);
@@ -981,12 +1002,9 @@ function init() {
             el("highAGuide").hidden = false;
           }
           const sarabande = schedules[5]!.filter(n => n[4] === 3 && n[3] === 1);
-          const sharp = sarabande.find(n => n[2] === 68);
-          if (sharp) {
+          if (sharpTouch !== undefined) {
             el("answerSharp").onclick = listen(sarabande[0]!);
-            // Centre the cursor on the 5 ms tongue stroke that starts
-            // 20 ms before the note. It fits between two display frames.
-            el("sharpTouch").onclick = freezePlayer(sharp[0] - Math.round(0.0175 * rate));
+            el("sharpTouch").onclick = freezePlayer(sharpTouch);
             el("sharpGuide").hidden = false;
           }
           el("phrasing").hidden = false;
@@ -999,7 +1017,6 @@ function init() {
             const corrente = schedules[5]!.filter(n => n[4] === 2);
             const octaveCue = (note: Note, play: boolean) => () => {
               comparing = false;
-              pin = -1;
               const frame = note[0] + (play ? 0 : Math.floor(note[1] / 2));
               playPassage(frame / rate, "octave", "tone", 5, play);
               stage?.reset();
@@ -1013,14 +1030,14 @@ function init() {
             const falls = line.filter(([,, pitch, bar, dance], i) =>
               dance === 2 && (bar === 34 || bar === 41) && pitch === 65 &&
               line[i - 1]?.[2] === 67 && takes[5]!.joined?.[i]);
-            if (falls.length === 2) {
+            if (falls.length === 2 && windReturn !== undefined) {
               const [start, length] = falls[0]!;
               const pickup = corrente.find(n => n[3] === 35)!;
               el("breathGap").textContent = Math.round((pickup[0] - start - length) * 1000 / rate) + " ms";
               el("fallRest").onclick = listen(corrente.find(n => n[3] === 34)!);
               el("fallLeap").onclick = listen(corrente.find(n => n[3] === 40)!);
               // Fit the 125 ms tongue hold and its release in the 200 ms window.
-              el("windReturn").onclick = freezePlayer(pickup[0] - Math.round(0.055 * rate));
+              el("windReturn").onclick = freezePlayer(windReturn);
               el("twoFalls").hidden = false;
             }
             el("bassLine").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 48)!);
@@ -1155,7 +1172,9 @@ function init() {
     setRepeat(false);
     if (!study) {
       returnTo = now();
-      choose("octave");
+      // The experiment moves hole 3 even if the listener was inspecting
+      // the high A on hole 2 in the same camera view.
+      choose("octave", -1);
       scope("wave");
       alternate(true, 0, 0, true);
     } else {
@@ -1171,7 +1190,7 @@ function init() {
     ["recover", 2.36],
   ] as const) {
     el(id).onclick = () => {
-      choose("octave");
+      choose("octave", -1);
       void start(t, false, 120);
     };
   }
@@ -1513,16 +1532,18 @@ function init() {
   choose(view);
 }
 init();
+// Let the transport own the clock from the first click. Warming up
+// the 3D renderer must never start a second seek over a listener's cue.
+void start(position, false);
+play.disabled = false;
+setInterval(() => void ahead(), 100);
+requestAnimationFrame(loop);
 createOboeStage(canvas, { ...geometry, foil: recital.alloy, soaked: takes[5]?.bore })
-  .then(async (result) => {
+  .then((result) => {
     stage = result;
-    if (!running() && !inspecting) await start(position, false);
-    else paint();
-    play.disabled = false;
-    setInterval(() => void ahead(), 100);
-    requestAnimationFrame(loop);
+    paint();
   })
   .catch((e) => {
-    loading.textContent = "3D view unavailable · " + String(e);
-    notice.textContent = "Check WebGPU or WebGL 2 support.";
+    el("renderer").textContent = "3D unavailable · Check WebGPU or WebGL 2 support";
+    notice.textContent = "3D view unavailable · " + String(e);
   });

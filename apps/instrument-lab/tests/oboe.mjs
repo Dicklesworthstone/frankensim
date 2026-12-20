@@ -1065,15 +1065,31 @@ try {
           assert(parseFloat(await page.textContent("#slit")) < 0);
           assert(parseFloat((await page.textContent("#flow")).split(" ")[1]) > 0);
           await snap("wind-return");
+          await page.setViewportSize({ width: 320, height: 650 });
           await page.click("#sharpTouch");
           const gSharp = trial.notes.find(n => n[4] === 3 && n[3] === 1 && n[2] === 68)[0];
           await page.waitForFunction(() => document.activeElement.id === "player"
             && document.querySelector("#score .written").textContent === "E5");
           assert(Math.abs(Number(await page.inputValue("#seek")) - (gSharp / 48000 - 0.0175)) <= 0.0005);
           assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
+          assert(await page.locator("#player").evaluate(e => e.getBoundingClientRect().bottom <= innerHeight + 1));
           await snap("sharp-touch");
-          await page.click("#followVent");
+          // 8,286,961 / 48000 * 48000 lands just shy of the A5.
+          // A paused bar seek must agree with the written score.
+          await page.selectOption("#bar", { label: "Bar 47" });
+          await page.waitForFunction(() => document.querySelector("#score .written").textContent === "A5"
+            && document.querySelector("#stamp").textContent === "172.63333 s");
+          assert.match(await page.textContent("#note"), /^A5 · Mic /);
+          // Switch through the player faster than the next camera can draw.
+          await page.click('[data-view="reed"]');
+          await page.waitForSelector('#oboe[data-ready="reed"]');
+          await page.evaluate(() => {
+            document.querySelector("#sharpTouch").click();
+            document.querySelector("#followVent").click();
+          });
+          await page.waitForFunction(() => document.activeElement.id === "oboe");
           const vent = page.locator("#ventSteps button");
+          const highA = trial.notes.findIndex(n => n[4] === 1 && n[3] === 47 && n[2] === 93);
           const levels = [];
           for (const [i, time] of ["175.55000", "175.56667", "175.66667"].entries()) {
             if (i) await vent.nth(i).click();
@@ -1083,10 +1099,29 @@ try {
             assert.equal(await page.textContent("#portLabel"), "Hole 2 · " + (i ? 0 : 100) + "% lift");
             assert.equal(await page.textContent("#score .written"), "A6");
             assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
-            levels.push(Number((await page.textContent("#reading")).match(/([\d.]+) mPa RMS/)[1]));
+            // Compare both meters against the same 960 native samples.
+            const start = Math.floor(Number(time) * 50) * 960;
+            const samples = windowAt(highA, (start - trial.notes[highA][0]) / 48, 960, false);
+            const level = (1000 * Math.sqrt(samples.reduce((s, x) => s + x * x, 0) / 960)).toFixed(2);
+            assert.equal(await page.textContent("#ventLevel"), "Mic " + level + " mPa");
+            assert((await page.textContent("#reading")).includes(level + " mPa RMS"));
+            levels.push(Number(level));
             if (i !== 1) await snap("high-a-" + i);
           }
           assert(levels[2] > 2 * Math.max(levels[0], levels[1]), "High A did not grow after vent closure");
+          await page.setViewportSize({ width: 390, height: 844 });
+          await page.click('[data-mode="wave"]');
+          await vent.first().click();
+          await page.waitForFunction(() => document.querySelector("#stamp").textContent === "175.55000 s");
+          assert.equal(await page.textContent("#ventLevel"), "Mic " + levels[0].toFixed(2) + " mPa");
+          // Same camera name, different experiment and key.
+          await page.click("#study");
+          await page.waitForSelector('#oboe[data-variant="vent"][data-ready="octave"]');
+          assert.match(await page.textContent("#portLabel"), /^Hole 3 ·/);
+          await page.locator("#ports button").nth(1).click();
+          await page.click("#freeze");
+          await page.waitForFunction(() => document.querySelector("#stamp").textContent === "2.11000 s");
+          assert.equal(await page.textContent("#portLabel"), "Hole 3 · 0% lift");
           console.log("PASS high A vent, microphone in mPa RMS", levels);
           for (const [id, name, lift] of [["upperSharp", "G♯5", 100], ["lowerSharp", "G♯4", 0]]) {
             await page.click("#" + id);

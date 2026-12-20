@@ -79,6 +79,9 @@ h3{font-size:23px}
 #dances button:hover,.tabs button:hover{background:#ffffff0d}
 .swap button:not(:first-child){border-radius:0 7px 7px 0}
 .swap button:not(:last-child){border-radius:7px 0 0 7px}
+.swap button:not(:first-child):not(:last-child){border-radius:0}
+.ventRow{display:flex;align-items:center;flex-wrap:wrap;gap:5px 10px;margin-bottom:5px}
+#ventLevel{font:11px var(--mono);color:var(--aqua);white-space:nowrap}
 #console{border:1px solid var(--rule);border-radius:15px;background:var(--desk);overflow:hidden}
 .player,.strip,.tabs,.caption,#micro,#score,#trial,.summary{border-top:1px solid var(--rule)}
 .player{gap:16px;padding:12px 16px;border-top:none}
@@ -211,6 +214,7 @@ aside .tabs button{padding-inline:4px;font-size:12px}
 #listening p,#method p{color:var(--sub);line-height:1.68;margin-block:12px;max-width:86ch}
 #passages{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;margin-top:24px}
 #passages article{background:var(--desk);border:1px solid var(--rule);border-radius:10px;padding:19px;display:flex;flex-direction:column}
+#soakedGuide h3{margin-top:24px}
 #passages h3{margin-top:7px}
 #passages p{flex:1}
 #passages button{color:var(--gold)}
@@ -312,6 +316,7 @@ summary{font-size:16px;cursor:pointer;font-weight:550}
   #probe strong{font-size:12px}
   .radiating #overlay{top:54px}
   #readout,.caption{padding:9px 10px}
+  .ventRow button{padding-inline:6px;font-size:12px}
   #trial,#passages{grid-template-columns:minmax(0,1fr)}
   .compare{flex-wrap:wrap}
   #elapsed{order:4}
@@ -328,4 +333,8 @@ summary{font-size:16px;cursor:pointer;font-weight:550}
 @media(max-width:570px){
   #views{display:grid;grid-template-columns:repeat(5,1fr);gap:0}
   #views button{padding-inline:1px}
+  /* Holes 1–12 on the upper joint, 13–23 and the bell below. */
+  #ports{grid-template-columns:repeat(12,1fr);row-gap:3px}
+  #ports button{font-size:10px;min-height:36px}
+  #lineGuide > .swap button{flex:1;padding-inline:4px;font-size:12px;white-space:normal}
 }

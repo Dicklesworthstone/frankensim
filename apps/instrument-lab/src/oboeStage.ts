@@ -1081,16 +1081,12 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     framing=false;
   }
   function reset() {
-    focus=undefined;
+    // Home and double-click restore the pose around the selected key.
+    // A new selection (including the full instrument) comes from draw().
     reframe();
     request();
   }
-  function focusPort(index:number|null) {
-    if(disposed || view==="reed" || view==="bore")return;
-    focus=index===null ? undefined : keys[index];
-    reframe();
-    request();
-  }
+
   function zoom(factor:number) {
     if(disposed || !Number.isFinite(factor) || factor<=0)return;
     const offset=camera.position.clone().sub(controls.target);
@@ -1347,7 +1343,8 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   return {
     get backend(){return backend},
     blankVolume, rings,
-    draw(name:string, probe:Float32Array, next:string, tap=0, window?:Float32Array) {
+    draw(name:string, probe:Float32Array, next:string,
+      {tap=0, window, port=-1}: {tap?:number; window?:Float32Array; port?:number} = {}) {
       if (disposed) return;
       const count=probe.length>=sample.length ? sample.length : hydraulic;
       const row=probe.length===count ? probe : probe.subarray(0,count);
@@ -1366,8 +1363,11 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
         canvas.setAttribute("aria-busy","true");
         canvas.removeAttribute("data-ready");
       }
-      if (view!==name) {
-        focus=undefined;
+      // The previous pose may still be a reed close-up while a new
+      // page loads. Frame the requested key together with the new view.
+      const key = name==="reed" || name==="bore" ? undefined : keys[port];
+      if (view!==name || focus!==key) {
+        focus=key;
         view=name;
         reframe();
       } else if (!probeChanged && !switched && drawn===view && presented===variant && (count>hydraulic || sample[spread]===0) && row.every((v,i)=>v===sample[i])) return;
@@ -1380,6 +1380,6 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       tip=on;
       reset();
     },
-    reset,zoom,focusPort,portPoint,axisPoint,dispose,
+    reset,zoom,portPoint,axisPoint,dispose,
   };
 }
