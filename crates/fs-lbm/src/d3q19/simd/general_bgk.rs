@@ -325,6 +325,28 @@ mod tests {
     }
 
     #[test]
+    fn g2_unforced_bgk_reports_first_nonfinite_lane_then_direction() {
+        // BoundaryGrid3 rejects nonfinite inputs at the setter. Exercise the
+        // dispatcher's checked fallback directly, before any grid validation.
+        let (mut pop, _) = seeded_tile(0x4BEB);
+        pop[0][11] = f64::NAN;
+        pop[1][6] = f64::INFINITY;
+        pop[2][6] = f64::NEG_INFINITY;
+        let mut out = [[0.0; TILE_CELLS]; Q3];
+        let err =
+            collide_general_bgk_tile(&pop.each_ref(), &mut out.each_mut(), 0, 0.8, |_| [0.0; 3])
+                .expect_err("opposing infinities must not be reported as invalid density");
+        assert!(
+            matches!(
+                err,
+                (6, CollisionError3::NonFinitePopulation { direction: 1, value })
+                    if value == f64::INFINITY
+            ),
+            "{err:?}"
+        );
+    }
+
+    #[test]
     fn general_bgk_x86_tier_table_requires_avx2_and_fma() {
         assert_eq!(
             selected_x86_tier_for(true, true),

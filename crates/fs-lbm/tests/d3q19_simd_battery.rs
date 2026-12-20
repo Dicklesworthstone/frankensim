@@ -441,7 +441,8 @@ fn g2_unforced_bgk_refuses_macroscopic_errors_in_canonical_lane_order() {
     let pool = TilePool::for_host(1, 0x4BEB);
     let gate = CancelGate::new();
 
-    // 1. NonFinitePopulation (including +Inf / -Inf cancellation in rho)
+    // Finite populations can still overflow the density reduction. The
+    // internal tile test covers nonfinite inputs forbidden by the setter.
     let mut g_inf = BoundaryGrid3::with_collision_model(
         4,
         4,
@@ -450,27 +451,26 @@ fn g2_unforced_bgk_refuses_macroscopic_errors_in_canonical_lane_order() {
         [0.0; 3],
         periodic_box_spec(),
     );
-    let mut inf_cancel = [0.0; Q3];
-    inf_cancel[1] = f64::INFINITY;
-    inf_cancel[2] = f64::NEG_INFINITY;
-    inf_cancel[3] = 1.0;
-    g_inf.set_populations(3, 2, 0, &inf_cancel);
-    g_inf.set_populations(2, 1, 0, &inf_cancel);
+    let mut overflowing = [0.0; Q3];
+    overflowing[1] = f64::MAX;
+    overflowing[2] = f64::MAX;
+    g_inf.set_populations(3, 2, 0, &overflowing);
+    g_inf.set_populations(2, 1, 0, &overflowing);
     let err = g_inf
         .step_pooled(&pool, &gate)
-        .expect_err("non-finite unforced input must refuse");
+        .expect_err("overflowing density must refuse");
     assert!(
         matches!(
             err,
             BoundaryStepError3::Collision {
                 cell: [2, 1, 0],
-                source: fs_lbm::d3q19::CollisionError3::NonFinitePopulation { direction: 1, .. }
-            }
+                source: fs_lbm::d3q19::CollisionError3::NonPositiveDensity { rho }
+            } if rho == f64::INFINITY
         ),
-        "expected canonical [2,1,0] NonFinitePopulation at direction 1, got {err:?}"
+        "expected overflowing density at [2,1,0], got {err:?}"
     );
 
-    // 2. NonPositiveDensity (rho == 0.0 and rho < 0.0)
+    // The earlier lane has zero density and the later lane has negative density.
     let mut g_zero = BoundaryGrid3::with_collision_model(
         4,
         4,
@@ -479,7 +479,7 @@ fn g2_unforced_bgk_refuses_macroscopic_errors_in_canonical_lane_order() {
         [0.0; 3],
         periodic_box_spec(),
     );
-    g_zero.set_populations(3, 0, 1, &[0.0; Q3]);
+    g_zero.set_populations(3, 0, 1, &[-1.0; Q3]);
     g_zero.set_populations(1, 2, 0, &[-0.0; Q3]);
     let err = g_zero
         .step_pooled(&pool, &gate)
@@ -495,7 +495,8 @@ fn g2_unforced_bgk_refuses_macroscopic_errors_in_canonical_lane_order() {
         "expected canonical [1,2,0] NonPositiveDensity, got {err:?}"
     );
 
-    // 3. NonFiniteVelocity (positive subnormal rho with finite momentum overflowing mx/rho)
+    // Put the small residual after the cancelling pair so density stays
+    // positive while momentum divided by density overflows.
     let mut g_vel = BoundaryGrid3::with_collision_model(
         4,
         4,
@@ -505,12 +506,8 @@ fn g2_unforced_bgk_refuses_macroscopic_errors_in_canonical_lane_order() {
         periodic_box_spec(),
     );
     let mut huge_vel = [0.0; Q3];
-    huge_vel[0] = 1.0e-300;
     huge_vel[1] = 1.0e100;
     huge_vel[2] = -1.0e100;
-    // Note: 1e100 - 1e100 = 0.0 in rho, while 1e-300 + 1e100 - 1e100 drops 1e-300;
-    // put positive residual in q=3 after cancellation so rho = 1e-300 > 0 and mx = 2e100!
-    huge_vel[0] = 0.0;
     huge_vel[3] = 1.0e-300;
     g_vel.set_populations(2, 0, 0, &huge_vel);
     let err = g_vel
