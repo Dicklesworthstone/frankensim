@@ -369,18 +369,25 @@ try{
   assert.ok(coupled[1]>=150 && coupled[1]<155);
   assert.equal(coupled[2],-1,"2′ supply must be isolated");
   assert.ok(coupled[3]>=150 && coupled[3]<155,"4′ flute must draw from the chest");
-  // Landscape phones must fit five accidentals without moving the keys
-  // when the longer shared pressure readout replaces the fixed pressure.
+  // Phones and tablets must fit five accidentals and the longer wind
+  // readout. Measure layout independently of scrolling to the switch.
   const viewport=page.viewportSize();
-  await page.setViewportSize({width:740,height:360});
+  const top=()=>page.locator("#board").evaluate(e=>e.offsetTop);
   await down("wetyu");
-  assert.ok(await page.locator("#notes").evaluate(e=>e.scrollWidth<=e.clientWidth));
-  const top=async()=>(await page.locator("#board").boundingBox()).y;
-  const before=await top();
-  await page.click("#shared");
-  await page.waitForFunction(()=>document.querySelector("#chest").textContent.startsWith("Min "));
-  assert.equal(await top(),before);
-  await page.click("#shared");
+  for(const [width,height] of [[320,568],[390,320],[740,360],[1024,768]]){
+    await page.setViewportSize({width,height});
+    const before=await top();
+    await page.click("#shared");
+    await page.waitForFunction(()=>document.querySelector("#chest").textContent.startsWith("Min "));
+    assert.equal(await top(),before,`keyboard moved at ${width}px`);
+    assert.ok(await page.evaluate(()=>{
+      const right=s=>document.querySelector(s).getBoundingClientRect().right;
+      const notes=document.querySelector("#notes");
+      return notes.scrollWidth<=notes.clientWidth && right("#chest")<=right(".meter") &&
+        right("#release")<=right("#board");
+    }),`clipped console at ${width}px`);
+    await page.click("#shared");
+  }
   await up("wetyu");
   await page.setViewportSize(viewport);
   if(!url){

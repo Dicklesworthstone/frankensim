@@ -100,18 +100,23 @@ summary{cursor:pointer}
   header .eyebrow{font-size:9px;letter-spacing:.08em}
   .supply{font-size:10px}
   .keyboard kbd{font-size:11px}
+  .controls>div{gap:2px}
+  .controls button{padding-inline:3px}
+  #status{width:75px}
 }
-@media(max-height:520px) and (orientation:landscape){
+@media(min-width:390px) and (max-height:520px) and (orientation:landscape){
   header,.meter p,.meter .eyebrow,.console p{display:none}
-  .hall{grid-template-columns:1fr 30%}article{min-height:40svh}
+  .hall{grid-template-columns:1fr max(145px,30%)}article{min-height:40svh}
+  @media(max-width:450px){nav button{padding-inline:4px}}
   .meter{display:block;padding:6px}#notes{margin:0 0 5px;font-size:min(6.9cqw,18px)}
   svg{max-height:48px}.console{padding:7px}#board{height:26svh}
   #pedals{height:19svh}
   #board button:not(.sharp){flex-direction:row;align-items:end;justify-content:center}
   .supply{margin-top:4px;padding-top:4px;font-size:10px}#sag{height:20px}
-  /* Keep the keys still when “240 Pa” becomes “Min 240.0 Pa”. */
-  @container (max-width:245px){
-    .supply{display:grid;grid-template-columns:1fr 12ch;row-gap:0;text-align:right}
-    #shared{grid-row:span 2;justify-self:start}
-  }
+}
+/* The meter can be narrow on tablets too. Reserve both readings so
+   “Min 240.0 Pa” never pushes the keyboard out from under a finger. */
+@container (max-width:250px){
+  .supply{display:grid;grid-template-columns:1fr 12ch;row-gap:0;text-align:right}
+  #shared{grid-row:span 2;justify-self:start}
 }
