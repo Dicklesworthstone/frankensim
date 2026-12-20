@@ -1,0 +1,472 @@
+import * as T from 'three'
+import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
+
+export type Geometry = [number,number,number,number,number][]
+export type Probe = {row:Float32Array,tip:Float32Array}
+type GPURenderer = T.WebGLRenderer & {init():Promise<void>,renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>}
+type Factory = {createWebGPURendererClass(lib:typeof import('three/webgpu'),options:object):new(o:T.WebGLRendererParameters)=>GPURenderer}
+const [load] = Object.values(import.meta.glob<Factory>('../../../../franken_threed/tools/ingest/three_renderer.mjs'))
+const tau=2*Math.PI
+const V=T.Vector3
+
+// Longitudinal strips, earlywood, pores and the dark end of the binding.
+function timber(cane:boolean){
+  const width=cane?512:2048,height=512,bytes=new Uint8Array(width*height*4)
+  let state=115
+  const noise=()=>((state=Math.imul(1664525,state)+1013904223>>>0)/4294967296-.5)
+  const fibre=Array.from({length:height},()=>noise())
+  const base=cane?[218,177,122]:[104,49,31]
+  for(let j=0;j<height;j++)for(let i=0;i<width;i++){
+    const t=i/width,v=j/height*tau
+    const curl=Math.sin(t*9+v*2)+.41*Math.sin(t*26+v*4)
+    const u=j+(cane?.48:5.9)*curl+1.4*Math.sin(11*t+v*6)
+    const k=(j*width+i)*4,rnd=fibre[(Math.floor(u)+height)%height]!
+    const ray=Math.cos(u*.577+Math.sin(t*18+v*4))
+    const figure=Math.sin(v*12+.86*curl+.3*Math.sin(t*18+v*2))
+    const fleck=rnd<-.19&&Math.sin(v*45+t*400)+noise()>.64?.73:1
+    const grain=.23*rnd+.06*ray+.097*figure+.075*noise()+.105*Math.cos(u*tau/64+curl)
+    const f=cane?(1+grain*.47)*(.9+.24*(1-t)):(1+grain)*fleck
+    for(let c=0;c<3;c++)bytes[k+c]=Math.min(255,base[c]!*f)
+    bytes[k+3]=255
+  }
+  const tex=new T.DataTexture(bytes,width,height)
+  tex.wrapT=T.RepeatWrapping
+  tex.colorSpace=T.SRGBColorSpace
+  tex.anisotropy=4
+  tex.magFilter=T.LinearFilter;tex.minFilter=T.LinearMipmapLinearFilter;tex.generateMipmaps=true;tex.needsUpdate=true
+  return tex
+}
+
+function reflection(){
+  const data=new Uint16Array(512*256*4)
+  for(let j=0;j<256;j++)for(let i=0;i<512;i++){
+    const x=i/512,y=j/256
+    const strip=(u:number,v:number,w:number,h:number)=>Math.exp(-(((x-u)/w)**8+((y-v)/h)**8))
+    const a=4*strip(.7,.7,.19,.073)+1.9*strip(.22,.38,.052,.24)+.32*strip(.49,.87,.4,.12)
+    const b=5*strip(.52,.63,.031,.28)+2*strip(.25,.19,.23,.045)
+    const k=(j*512+i)*4
+    ;[.06+a+.45*b,.055+.8*a+.8*b,.05+.5*a+b,1].forEach((v,n)=>data[k+n]=T.DataUtils.toHalfFloat(v))
+  }
+  const tex=new T.DataTexture(data,512,256,T.RGBAFormat,T.HalfFloatType)
+  tex.mapping=T.EquirectangularReflectionMapping;tex.needsUpdate=true
+  return tex
+}
+
+// Coordinates in mm along the instrument and radians around it. The
+// angular subdivisions agree along every patch boundary, including the
+// edges of each pierced patch. Normals follow the continuous turned stock.
+function body(shape:Geometry,cut:boolean){
+  const L=shape[10]![0]*1000
+  const R=1000*(shape[0]![2]+shape[0]![3]),r=shape[0]![3]*1000
+  const xyz:number[]=[],uv:number[]=[],colors:number[]=[],ids:number[]=[],normals:number[]=[]
+  const point=(x:number,a:number,rho:number,shade:number,n?:T.Vector3)=>{
+    const v=n??new V(0,Math.sin(a),Math.cos(a))
+    xyz.push(x,rho*Math.sin(a),rho*Math.cos(a));uv.push(x/L,a/tau)
+    colors.push(shade,shade,shade)
+    normals.push(v.x,v.y,v.z)
+  }
+  const grid=(na:number,nb:number,emit:(a:number,b:number)=>void,inv=false)=>{
+    const base=xyz.length/3
+    for(let j=0;j<=nb;j++)for(let i=0;i<=na;i++){
+      emit(i/na,j/nb)
+      if(i<na&&j<nb){
+        const k=base+i+j*(na+1),l=k+na+1
+        if(inv)ids.push(k,l,k+1,l,l+1,k+1)
+        else ids.push(k,k+1,l,l,k+1,l+1)
+      }
+    }
+  }
+  // The annulus meets the cylinder along a rectangle in the unwrapped
+  // chart. The inner edge is a true round drilling, even on the inside.
+  const square=(u:number)=>{
+    const f=4*u
+    const [s,t]=f<=1?[1,2*f-1]:f<=2?[3-2*f,1]:f<=3?[-1,5-2*f]:[2*f-7,-1]
+    const d=Math.hypot(s,t)
+    return {s,t,c:s/d,y:t/d}
+  }
+  const N=48,margin=5.75,fillet=.52
+  const far=L-1.4,near=89.4
+  const stops=[near,...shape.slice(0,10).flatMap(([x])=>[x*1000-margin,x*1000+margin]),far]
+  for(let k=1;k<stops.length;k++){
+    const start=stops[k-1]!,end=stops[k]!
+    const h=k%2===0?shape[(k-2)/2]:undefined
+    for(const centre of (cut?[Math.PI]:[0,Math.PI])){
+      const hole=h&&h[4]===centre
+      const sign=centre===0?1:-1
+      const radial=(a:number)=>new V(0,Math.sin(a),Math.cos(a))
+      for(const radius of [R,r]){
+        const inner=radius===r
+        const shade=inner?.037:1
+        const half=Math.asin(5.42/radius)
+        const nx=hole?N:1
+        for(const side of [-1,1]){
+          grid(nx,28,(u,v)=>{
+            const a=centre+side*(half+(Math.PI/2-half)*(side>0?v:1-v))
+            point(start+(end-start)*u,a,radius,shade,radial(a).multiplyScalar(inner?-1:1))
+          },inner)
+        }
+        if(!hole){
+          grid(1,N,(u,v)=>{
+            const a=centre+(2*v-1)*half
+            point(start+(end-start)*u,a,radius,shade,radial(a).multiplyScalar(inner?-1:1))
+          },inner)
+          continue
+        }
+        const x=h[0]*1000,d=h[1]*1000+(inner?0:fillet)
+        grid(4*N,3,(u,v)=>{
+          const {s,t,c,y}=square(u)
+          const a=centre+t*half*(1-v)+Math.asin(y*d/radius)*v
+          point(x+s*margin*(1-v)+c*d*v,a,radius,shade,radial(a).multiplyScalar(inner?-1:1))
+        },inner)
+      }
+      if(hole){
+        const x=h[0]*1000,d=h[1]*1000
+        grid(4*N,7,(u,v)=>{
+          const {c,y}=square(u),phi=v*Math.PI/2
+          const dia=d+fillet*(1-Math.sin(phi)),rho=R-fillet*(1-Math.cos(phi))
+          const a=centre+Math.asin(dia*y/rho)
+          const n=radial(a).multiplyScalar(Math.cos(phi))
+            .addScaledVector(new V(-c,-sign*y,0),Math.sin(phi)).normalize()
+          point(x+c*dia,a,rho,1-.52*v,n)
+        })
+        grid(4*N,6,(u,v)=>{
+          const {c,y}=square(u),rho=R-fillet-(R-fillet-r)*v
+          point(x+d*c,centre+Math.asin(d*y/rho),rho,.038+.442*(1-v)**3,new V(-c,-sign*y,0))
+        })
+      }
+    }
+    if(cut)for(const s of [-1,1])grid(1,1,(u,v)=>point(start+(end-start)*u,s*Math.PI/2,r+(R-r)*v,.9,new V(0,0,1)),s===-1)
+  }
+  // Round over both exposed ends. Preserve the circumferential divisions
+  // of the adjoining chart on both sides of the wall.
+  for(const centre of (cut?[Math.PI]:[0,Math.PI]))for(const s of [-1,1]){
+    const anchor=s>0?far:near
+    for(const band of [-1,0,1]){
+      const az=(u:number,rad:number)=>{
+        const span=Math.asin(5.42/rad)
+        return centre+(band===0?(u*2-1)*span:band*(span+(Math.PI/2-span)*(band<0?1-u:u)))
+      }
+      grid(band===0?N:28,17,(u,v)=>{
+        const i=Math.round(17*v)
+        const phi=Math.min(8,Math.max(0,i<=8?i:17-i))*Math.PI/16
+        const inside=i>=9
+        const a=az(u,inside?r:R)
+        const normal=new V(s*Math.sin(phi),0,0)
+        const factor=(inside?-1:1)*Math.cos(phi)
+        normal.setY(factor*Math.sin(a));normal.setZ(factor*Math.cos(a))
+        const rho=(inside?r:R)+(inside?1:-1)*1.4*(1-Math.cos(phi))
+        point(anchor+s*1.4*Math.sin(phi),a,rho,inside?.043+.58*Math.sin(phi):1-.31*Math.sin(phi),normal)
+      },s===1)
+    }
+  }
+  const g=new T.BufferGeometry()
+  g.setIndex(ids)
+  for(const [name,arr,stride] of [['position',xyz,3],['normal',normals,3],['uv',uv,2],['color',colors,3]] as const)
+    g.setAttribute(name,new T.Float32BufferAttribute(arr,stride))
+  return g
+}
+
+// The two skins share a mean separation and a 60 µm skew across
+// the 18 mm working slit. Wings outside the slit are bound together.
+// Section between the tip and regulator is illustrative. Nothing in
+// this geometric interpolation is fed into the acoustic solve.
+function blade(side:number,material:T.Material){
+  const g=new T.BufferGeometry(),base:number[]=[],uv:number[]=[],ids:number[]=[]
+  const tint:number[]=[],edge:number[]=[],weight:number[]=[]
+  const nx=44,ny=60,per=(nx+1)*(ny+1)
+  for(let skin=0;skin<2;skin++)for(let j=0;j<=ny;j++)for(let i=0;i<=nx;i++){
+    const t=i/nx,x=88*t,y=2*j/ny-1
+    const f=T.MathUtils.smoothstep(t,.04,1)
+    const w=14.1-6.3*f
+    const depth=7.8*Math.pow(t,1.32)
+    const gauge=.22+.56*f
+    const span=w-gauge*skin
+    const a=y*Math.PI/2
+    const bow=Math.cos(a)
+    const v=span*Math.sin(a)
+    const z=bow*(depth+gauge*(1-skin))
+    base.push(x,v,side*z);uv.push(t,.5+y*.46)
+    const shade=skin?.22:(.54+.46*Math.sqrt(Math.max(0,bow)))*(1-.21*f)
+    tint.push(shade,shade,shade)
+    weight.push((1-T.MathUtils.smoothstep(x,0,41))*(1-T.MathUtils.smoothstep(Math.abs(v),9,13.4)))
+    edge.push(.03*T.MathUtils.clamp(v/9,-1,1))
+    const k=skin*per+j*(nx+1)+i,l=k+nx+1
+    if(i<nx&&j<ny){
+      if((side>0)!==!!skin)ids.push(k,k+1,l,l,k+1,l+1)
+      else ids.push(k,l,k+1,l,l+1,k+1)
+    }
+    if(skin===0&&i===0&&j<ny){
+      if(side>0)ids.push(k,l,k+per,l,l+per,k+per)
+      else ids.push(k,k+per,l,l,k+per,l+per)
+    }
+  }
+  const p=new T.Float32BufferAttribute(base,3)
+  g.setIndex(ids);g.setAttribute('position',p)
+  g.setAttribute('uv',new T.Float32BufferAttribute(uv,2))
+  g.setAttribute('color',new T.Float32BufferAttribute(tint,3))
+  const normal=new T.Float32BufferAttribute(new Float32Array(base.length),3)
+  g.setAttribute('normal',normal)
+  // Recompute the shading normals on both faces as the opening moves.
+  function bend(gap:number,magnification:number){
+    for(let i=0;i<p.count;i++){
+      const open=Math.max(0,gap+edge[i]!)
+      p.setZ(i,base[3*i+2]!+side*weight[i]!*open*magnification*.5)
+    }
+    g.computeVertexNormals()
+    p.needsUpdate=true
+  }
+  bend(.30,1)
+  return {mesh:new T.Mesh(g,material),bend}
+}
+
+// The key is a lever on two stationary lugs. The foot cup travels by
+// exactly one radius from the seated position at full lift.
+function extension(at:number,r:number,silver:T.Material,pad:T.Material){
+  const frame=new T.Group(),lever=new T.Group()
+  const pivot=at-38
+  const rod=(a:T.Vector3,b:T.Vector3,rad:number,parent:T.Group,m=silver)=>{
+    const delta=b.clone().sub(a)
+    const piece=new T.Mesh(new T.CylinderGeometry(rad,rad,delta.length(),24),m)
+    piece.position.copy(a).lerp(b,.5)
+    piece.quaternion.setFromUnitVectors(new V(0,1,0),delta.normalize())
+    parent.add(piece)
+  }
+  for(const y of [-3.5,3.5]){
+    rod(new V(pivot,y,-9.7),new V(pivot,y,-16.7),1.32,frame)
+    rod(new V(pivot,y,-10.3),new V(pivot,y,-11.5),2.25,frame)
+  }
+  rod(new V(pivot,-5.18,-16.7),new V(pivot,5.18,-16.7),1.47,frame)
+  lever.position.set(pivot,0,-16.7)
+  rod(new V(-27,0,0),new V(36.6,0,0),1.07,lever)
+  const cup=(x:number,y:number,z:number,w:number,d:number,thickness:number)=>{
+    const disc=new T.Mesh(new T.SphereGeometry(1,36,18),silver)
+    disc.scale.set(w,d,thickness)
+    disc.position.set(x,y,z);lever.add(disc)
+  }
+  cup(-27,0,0,7.9,5.1,1.65)
+  cup(38,0,1.97,r+1.75,r+1.75,2.22)
+  rod(new V(38,0,2.1),new V(38,0,4.1),r+1.6,lever)
+  rod(new V(38,0,4.1),new V(38,0,5.7),r+1.5,lever,pad)
+  for(const x of [-19,-17,19,21])rod(new V(x,0,0),new V(x+.76,0,0),1.37,lever)
+  frame.add(lever)
+  return {frame,lever}
+}
+
+export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
+  const scene=new T.Scene(),pivot=new T.Group(),instrument=new T.Group()
+  scene.add(pivot);pivot.add(instrument)
+  const camera=new T.PerspectiveCamera(32,1,.5,2800)
+  const wood=timber(false),cane=timber(true)
+  scene.environment=reflection();scene.environmentIntensity=.52
+  const lamp=(x:number,y:number,z:number,color:number,power:number)=>{
+    const light=new T.DirectionalLight(color,power);light.position.set(x,y,z);scene.add(light)
+  }
+  lamp(-3,5,4,0xffebda,1.33);lamp(1,3,-2,0x99dfff,2.67);lamp(2,-4,-2,0xffbf88,.95)
+  scene.add(new T.HemisphereLight(0xf6efe1,0x413339,.33))
+  let renderer:T.WebGLRenderer|undefined,gpu:GPURenderer|undefined
+  const api=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu
+  try{
+    const adapter=await api?.requestAdapter()
+    if(adapter&&load){
+      const [{createWebGPURendererClass},lib]=await Promise.all([load(),import('three/webgpu')])
+      const GPU=createWebGPURendererClass(lib,{firstAdapter:{gpu:api,adapter},maxDraws:100,
+        visualPreset:'cinematic',visualStaging:'none',autoIbl:'none',agxLook:'punchy',idleRefine:true,idleMaxSamples:20})
+      gpu=new GPU({canvas,alpha:true,antialias:true})
+      await gpu.init();renderer=gpu
+    }
+  }catch(e){console.warn('FrankenThreeD initialization',e);gpu=undefined}
+  if(!renderer){
+    renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true})
+    renderer.toneMapping=T.AgXToneMapping;renderer.toneMappingExposure=1.12
+  }
+  status.textContent=gpu?'FrankenThreeD · WebGPU':'WebGL 2 · fallback'
+  canvas.dataset.renderer=status.textContent
+  const engine=renderer
+  let skin:T.Mesh,section:T.Mesh,bindings:T.Group,blades:ReturnType<typeof blade>[]=[]
+  let key:ReturnType<typeof extension>|undefined
+  let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0,drag=false
+  let dx=0,dy=0,w=0,h=0,pending=false,dirty=true
+  let stopper:T.Group
+  function build(shape:Geometry,gold:boolean){
+    const materials=new Set<T.Material>()
+    instrument.traverse(obj=>{
+      if(obj instanceof T.Mesh){obj.geometry.dispose();materials.add(obj.material)}
+    })
+    materials.forEach(m=>m.dispose());instrument.clear()
+    length=shape[10]![0]*1000
+    const mat=(color:number,metalness=0,roughness=.44,map:T.Texture|null=null,vertexColors=false)=>
+      new T.MeshStandardMaterial({color:gold?0xf0bb58:color,metalness:gold?.94:metalness,
+        roughness:gold?.235:roughness,map:gold?null:map,vertexColors,side:T.DoubleSide})
+    const shaft=mat(0xfff4eb,.035,.425,wood,true)
+    skin=new T.Mesh(body(shape,false),shaft)
+    section=new T.Mesh(body(shape,true),shaft)
+    instrument.add(skin,section)
+    const reed=mat(0xfff5e1,0,.57,cane,true)
+    blades=[-1,1].map(sign=>blade(sign,reed))
+    instrument.add(...blades.map(b=>b.mesh))
+    bindings=new T.Group();instrument.add(bindings)
+    const brass=mat(0xdcb170,.88,.29),dark=mat(0x21130f,.05,.59),cord=mat(0x994529,.05,.59)
+    key=length>450?extension(shape[9]![0]*1000,shape[9]![1]*1000,mat(0xdddedd,.93,.185),dark):undefined
+    if(key)instrument.add(key.frame)
+    const pieces=new Map<T.Material,T.BufferGeometry[]>()
+    function band(x:number,y:number,z:number,wire:number,m:T.Material){
+      const ring=new T.TorusGeometry(1,wire/10,10,96)
+      const p=ring.attributes.position!
+      for(let i=0;i<p.count;i++){
+        const a=Math.atan2(p.getY(i),p.getX(i)),dr=10*(Math.hypot(p.getX(i),p.getY(i))-1)
+        p.setXYZ(i,x+10*p.getZ(i),(y+dr)*Math.cos(a),(z+dr)*Math.sin(a))
+      }
+      ring.computeVertexNormals()
+      if(!pieces.has(m))pieces.set(m,[])
+      pieces.get(m)!.push(ring)
+    }
+    for(const x of [90,98,104,length-23,length-13,length-4]){
+      band(x,11,11,.38,dark)
+      band(x+1,10.92,10.92,.35,brass)
+    }
+    for(let i=0;i<25;i++)band(69+i*.73,8.69-i*.029,5.78+i*.093,.41,i%6===0?cord:dark)
+    for(let i=0;i<10;i++)band(42+i*.78,11.55-i*.083,3.32+i*.079,.45,i===0||i===9?brass:cord)
+    for(const side of [-1,1]){
+      // Narrow folded tapes reinforce the outside of the ghamish.
+      const seam=Array.from({length:28},(_,j)=>{
+        const x=3+j*2.5
+        return new V(x,side*(14.1-6.3*T.MathUtils.smoothstep(x/88,.04,1)),0)
+      })
+      bindings.add(new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(seam),50,.43,10),dark))
+    }
+    for(const [m,parts] of pieces){
+      bindings.add(new T.Mesh(mergeGeometries(parts),m));parts.forEach(g=>g.dispose())
+    }
+    for(const sign of [-1,1]){
+      const rail=new T.Mesh(new T.CapsuleGeometry(1.26,24,6,20),cord)
+      rail.position.set(46,0,sign*4.26);rail.rotation.z=.039
+      bindings.add(rail)
+    }
+    // Diamond and chevron lines cut around the narrow brown foot band.
+    const inlay=[]
+    for(const sign of [-1,1]){
+      const points=Array.from({length:33},(_,j)=>{
+        const a=j*Math.PI/16
+        return new V(length-17.4+sign*(j%2?2.7:0),11.02*Math.sin(a),11.02*Math.cos(a))
+      })
+      inlay.push(new T.TubeGeometry(new T.CatmullRomCurve3(points),224,.205,6))
+    }
+    bindings.add(new T.Mesh(mergeGeometries(inlay),brass));inlay.forEach(g=>g.dispose())
+    // Tethered protective cap, shown removed from the speaking end.
+    // Its pose, like the instrument's pose, is illustrative.
+    stopper=new T.Group()
+    bindings.add(stopper)
+    const cap=mat(0xd2aa79,.08,.42,cane)
+    const cordPath=(points:T.Vector3[],rad:number,m:T.Material)=>
+      new T.Mesh(new T.TubeGeometry(new T.CatmullRomCurve3(points),36,rad,8),m)
+    const ties=[
+      [new V(45,-11,0),new V(52,-18,-5),new V(71,-23,-11),new V(79,-27,-13)],
+      [new V(48,-11,0),new V(58,-15,-3),new V(72,-20,-9),new V(79,-27,-13)]
+    ]
+    for(const path of ties)stopper.add(cordPath(path,.39,dark))
+    const cover=new T.Group()
+    cover.position.set(79,-27,-13)
+    cover.rotation.set(.79,.24,.33)
+    const plate=new T.Mesh(new T.CapsuleGeometry(2.72,23,8,32),cap)
+    plate.scale.x=1.8;plate.position.y=-10.8
+    cover.add(plate)
+    for(const x of [-2,2]){
+      const flank=new T.Mesh(new T.CapsuleGeometry(1.07,22,6,20),brass)
+      flank.position.set(x,-10.8,.02)
+      flank.scale.z=4.5;cover.add(flank)
+    }
+    for(const y of [-.8,-1.8,-20.3,-21.3]){
+      const seam=new T.Mesh(new T.TorusGeometry(4.67,.34,6,36),dark)
+      seam.rotation.x=Math.PI/2;seam.position.y=y;cover.add(seam)
+    }
+    stopper.add(cover)
+    dirty=true
+  }
+  function reset(next=focus){
+    focus=next;roll=next==='tip'?Math.PI/2:next==='foot'?-2.54:next==='holes'?-.22:-.77
+    yaw=next==='tip'?.91:next==='foot'?-.41:next==='holes'?-.26:.43
+    zoom=1;slope=pan=0;dirty=true
+  }
+  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=true;dx=e.clientX;dy=e.clientY}
+  canvas.onpointermove=e=>{
+    if(!drag)return
+    if(e.shiftKey){pan+=(dx-e.clientX)*.45;slope+=(dy-e.clientY)*.003}
+    else{roll+=(dy-e.clientY)*.012;yaw=T.MathUtils.clamp(yaw+(dx-e.clientX)*.008,-1.5,1.5)}
+    dx=e.clientX;dy=e.clientY;dirty=true
+  }
+  canvas.onlostpointercapture=()=>{drag=false}
+  canvas.onwheel=e=>{
+    e.preventDefault();zoom=T.MathUtils.clamp(zoom*Math.exp(-e.deltaY*.001),.58,6);dirty=true
+  }
+  let wasCut=false,lastGap=NaN,lastLift=-1
+  // Fit the two ends and rims in camera space. A fixed camera distance
+  // would clip the nearer end of a long tube on a wide screen.
+  const fit=(cut:boolean)=>{
+    const [center,span]=focus==='tip'?[19,44]:focus==='holes'?[length*.59,length*.57]:
+      focus==='collar'?[55,107]:focus==='foot'?[length-58,135]:[length/2,length]
+    instrument.position.x=-center-pan
+    const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(.62*h/w)):focus==='tip'?-.083:.135)
+    pivot.rotation.set(cut?0:roll,yaw,tilt,'ZYX')
+    pivot.updateMatrixWorld(true)
+    const reach=focus==='tip'?11:focus==='foot'?19:14
+    camera.fov=focus==='tip'?19:32
+    const points:T.Vector3[]=[]
+    for(const side of [-1,1])for(let i=0;i<16;i++){
+      const u=i*Math.PI/8
+      const slim=focus==='tip'
+      points.push(new V(side*span/2,(slim?15:reach)*Math.sin(u),(slim?6:reach)*Math.cos(u)).applyQuaternion(pivot.quaternion))
+    }
+    const tan=Math.tan(camera.fov*Math.PI/360)
+    const bounds=(distance:number)=>{
+      let x1=Infinity,x2=-Infinity,y1=Infinity,y2=-Infinity
+      for(const p of points){
+        const z=tan*Math.max(.01,distance-p.z)
+        const u=p.x/(z*camera.aspect),v=p.y/z
+        x1=Math.min(x1,u);x2=Math.max(x2,u);y1=Math.min(y1,v);y2=Math.max(y2,v)
+      }
+      return {dx:(x1+x2)*.5,dy:(y1+y2)*.5,fits:x2-x1<1.85&&y2-y1<1.47}
+    }
+    let lo=Math.max(...points.map(p=>p.z))+2,hi=2100
+    for(let i=0;i<16;i++){
+      const d=.5*(hi+lo)
+      if(bounds(d).fits)hi=d;else lo=d
+    }
+    const {dx,dy}=bounds(hi)
+    camera.position.set(0,0,hi/zoom)
+    camera.setViewOffset(w,h,dx*w*.5,-(dy+.059)*h*.5,w,h)
+    camera.updateMatrixWorld()
+  }
+  function draw(probe:Probe,cut:boolean){
+    if(!skin||pending)return
+    const gap=probe.tip[0]!*.001,lift=probe.row[20]!
+    const close=focus==='tip'
+    const resize=canvas.clientWidth!==w||canvas.clientHeight!==h
+    const pose=dirty||resize||wasCut!==cut
+    if(!pose&&Math.abs(gap-lastGap)<(close?.0007:.09)&&lift===lastLift)return
+    dirty=false;wasCut=cut;lastGap=gap;lastLift=lift
+    if(resize){
+      w=Math.max(1,canvas.clientWidth);h=Math.max(1,canvas.clientHeight)
+      engine.setPixelRatio(Math.min(Math.max(devicePixelRatio,1.5),2,Math.sqrt(2900000/(w*h))))
+      engine.setSize(w,h,false);camera.aspect=w/h
+    }
+    if(pose)fit(cut)
+    skin.visible=!cut;section.visible=cut;bindings.visible=!cut
+    stopper.visible=focus!=='tip'
+    if(key){
+      key.frame.visible=!cut
+      key.lever.rotation.y=Math.asin(4.5*lift/38)
+    }
+    for(const b of blades)b.bend(gap,close?12:1)
+    if(gpu){
+      pending=true
+      gpu.renderAsync(scene,camera).then(()=>{canvas.dataset.ready='1'}).catch(e=>{
+        status.textContent='WebGPU interrupted · reload the scene';console.error(e)
+      }).finally(()=>{pending=false})
+    }else{engine.render(scene,camera);canvas.dataset.ready='1'}
+  }
+  function project(x:number,y=0,z=0){
+    const p=new V(x,y,z).applyMatrix4(instrument.matrixWorld).project(camera)
+    return {x:(1+p.x)*w/2,y:(1-p.y)*h/2,front:p.z<=1&&p.z>=-1}
+  }
+  return {build,draw,project,reset,turn(){roll+=Math.PI;dirty=true}}
+}

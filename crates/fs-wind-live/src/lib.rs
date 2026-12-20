@@ -510,7 +510,7 @@ impl Voice {
     fn integrate<const EXTRA_MICS: bool>(
         &mut self,
         line: Option<(Drive, u32)>,
-        mut observe: impl FnMut(&Self, Reading, f64),
+        observe: impl FnMut(&Self, Reading, f64),
     ) -> Result<Sample, Refusal> {
         if self.failed {
             return Err(Refusal::NonConvergent);
@@ -529,6 +529,16 @@ impl Voice {
             let u = *phase;
             self.lifts[i] = (u * u * (3.0 - 2.0 * u)).clamp(0.0, 1.0);
         }
+        self.propagate::<EXTRA_MICS>(line, observe)
+    }
+
+    // The articulated player supplies clearances directly. Both kinds
+    // of actuator enter the *same* pressure and moving reed solve.
+    fn propagate<const EXTRA_MICS: bool>(
+        &mut self,
+        line: Option<(Drive, u32)>,
+        mut observe: impl FnMut(&Self, Reading, f64),
+    ) -> Result<Sample, Refusal> {
         let mut reed = Reading::default();
         let mut inlet = 0.0;
         let mut power = [0.; 3];

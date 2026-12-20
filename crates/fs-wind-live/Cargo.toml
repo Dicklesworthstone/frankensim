@@ -18,6 +18,10 @@ fine-grid = []
 name = "room_audition"
 required-features = ["fine-grid"]
 
+[[example]]
+name = "duduk"
+required-features = ["fine-grid"]
+
 [dependencies]
 fs-math = { path = "../fs-math" }
 

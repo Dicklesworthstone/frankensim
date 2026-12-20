@@ -2,6 +2,13 @@
 //! for geometry. Short measured sections do not set the audio step size.
 use std::f64::consts::PI;
 
+mod straight;
+#[cfg(feature = "fine-grid")]
+pub mod player;
+pub use straight::{DUDUK, DUDUK_GOLD, DUDUK_LOW, duduk_setup};
+#[cfg(feature="fine-grid")]
+pub use straight::duduk_player;
+
 pub const CARD: &str = include_str!(
     "../../../data/instruments/descriptions/clarinet/performances/BbClar.mf.D3.performance"
 );
@@ -469,6 +476,9 @@ impl Description {
     }
 
     pub fn lower(self, use_card_pull: bool) -> Profile {
+        if self.performance == DUDUK.performance {
+            return straight::lower(self);
+        }
         if self.paired() {
             return self.lower_pair();
         }
