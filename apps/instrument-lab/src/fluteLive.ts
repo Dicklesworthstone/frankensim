@@ -306,8 +306,10 @@ keyboard.onpointermove=e=>{
 };
 keyboard.onpointerup=keyboard.onpointercancel=keyboard.onlostpointercapture=e=>release('p'+e.pointerId);
 keyboard.oncontextmenu=e=>e.preventDefault();
+// The two Enter keys activate the same button but have independent keyups.
+const activationCodes=['Space','Enter','NumpadEnter'];
 function targetKey(e:KeyboardEvent){
-  if(e.code==='Space'||e.code==='Enter')return indexAt(e.target as Element);
+  if(activationCodes.includes(e.code))return indexAt(e.target as Element);
   return e.code.startsWith('Key')?codes.indexOf(e.code.slice(3)):-1;
 }
 window.addEventListener('keydown',e=>{
@@ -330,7 +332,7 @@ keys.forEach((k,i)=>{
   // Assistive technology can activate a button without a keydown.
   k.onclick=e=>{
     // Ignore a duplicate activation only on the button already held.
-    if(e.detail!==0||held.get('Enter')?.index===i||held.get('Space')?.index===i)return;
+    if(e.detail!==0||activationCodes.some(code=>held.get(code)?.index===i))return;
     const id='tap'+i,finger={index:i};
     // Re-tongue a repeated tap without briefly restoring a different held key.
     if(active&&held.get(id)===active)send(0);

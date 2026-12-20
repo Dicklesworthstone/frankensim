@@ -104,9 +104,9 @@ try{
   await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
   // Assistive activations have no keyup. A repeated E must outlast the
-  // first 280 ms tap, then return to any note held with Space or Enter.
+  // first 280 ms tap, then return to any note held on the focused key.
   await page.locator('#keyboard button').nth(7).focus();
-  for(const code of [null,'Space','Enter']){
+  for(const code of [null,'Space','Enter','NumpadEnter']){
     if(code)await page.keyboard.down(code);
     const resting=code?'A5':'—';
     assert.equal(await page.textContent('#note'),resting);
@@ -116,7 +116,8 @@ try{
       setTimeout(()=>resolve(document.querySelector('#note').textContent),340);
     }));
     assert.equal(duringRepeat,'E5',`repeating E5 over ${code??'silence'}`);
-    await page.waitForFunction(note=>document.querySelector('#note').textContent===note,resting);
+    await page.waitForFunction(()=>document.querySelector('#note').textContent!=='E5');
+    assert.equal(await page.textContent('#note'),resting,`after E5 releases over ${code??'silence'}`);
     if(code)await page.keyboard.up(code);
     assert.equal(await page.textContent('#note'),'—');
   }
