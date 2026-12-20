@@ -638,6 +638,18 @@ try {
               assert(energy > body * minFraction, message);
             }
           };
+          // G3. Carry the five Sarabande replies through the key change
+          // and build toward the next note without sounding a B first.
+          for (const [bar, ordinal] of [[1, 5], [3, 1], [5, 5], [19, 3], [35, 5]]) {
+            const i = writtenIndex(3, bar, ordinal);
+            assert.equal(trial.notes[i][2], 68);
+            checkSlur(i, 20, 1 / 16, "Break before G sharp in Sarabande bar " + bar);
+            const onset = windowAt(i, 0, 1440);
+            assert(power(395, 460, onset) > power(470, 515, onset), "High start in Sarabande bar " + bar);
+            const late = Math.floor(trial.notes[i][1] / 48) - 105;
+            assert(power60(i, late) > 2 * power60(i, 60), "No swell into the reply in Sarabande bar " + bar);
+          }
+          console.log("PASS five rising G sharps in the Sarabande");
           // G3. The first E should speak softly and grow before the leap.
           // Compare the two slurred As at the same age, well before G sharp.
           const swell = 10 * Math.log10(power60(0, 280) / power60(0, 90));
@@ -660,6 +672,12 @@ try {
           const connected = writtenIndex(3, 2, 2);
           const heldF = connected - 1;
           assert.deepEqual(trial.notes[heldF].slice(2), [65, 2, 3, true]);
+          // G3. Let the A grow without starving the F after the fingers
+          // move. The first 30 ms alone can still contain the ringing A.
+          const risingA = heldF - 1;
+          assert.equal(trial.notes[risingA][2], 69);
+          assert(power60(risingA, 390) > 2 * power60(risingA, 60), "Flat A after the opening G sharp");
+          assert(power60(heldF, 20) > power60(heldF, 120) / 3, "Late F after the rising A");
           const energy30 = ms => windowAt(heldF, ms, 1440, false).reduce((sum, x) => sum + x * x, 0);
           assert(energy30(-15) > energy30(120) / 5, "Tongue cut the A–F slur in Sarabande bar 2");
           assert.equal(trial.notes[connected][2], 64);
@@ -1016,7 +1034,7 @@ try {
             assert(trial.notes[i + 1][0] - trial.notes[i][0] - trial.notes[i][1] > 0.4 * 48000);
             assert.equal(trial.notes[i + 1][5], false);
           }
-          for (const [id, dance, bar] of [["cadence",1,20],["turn",3,33],["octaves",2,14],
+          for (const [id, dance, bar] of [["answerSharp",3,1],["cadence",1,20],["turn",3,33],["octaves",2,14],
             ["fallRest",2,34],["fallLeap",2,40],["bassLine",4,48],["brokenChords",4,7]]) {
             const n = await page.evaluate(() => buffers.length);
             await page.click("#" + id);
@@ -1039,6 +1057,13 @@ try {
           assert(parseFloat(await page.textContent("#slit")) < 0);
           assert(parseFloat((await page.textContent("#flow")).split(" ")[1]) > 0);
           await snap("wind-return");
+          await page.click("#sharpTouch");
+          const gSharp = trial.notes.find(n => n[4] === 3 && n[3] === 1 && n[2] === 68)[0];
+          await page.waitForFunction(() => document.activeElement.id === "player"
+            && document.querySelector("#score .written").textContent === "E5");
+          assert(Math.abs(Number(await page.inputValue("#seek")) - (gSharp / 48000 - 0.0175)) <= 0.0005);
+          assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
+          await snap("sharp-touch");
           for (const [id, name, lift] of [["upperSharp", "G♯5", 100], ["lowerSharp", "G♯4", 0]]) {
             await page.click("#" + id);
             await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="octave"]');

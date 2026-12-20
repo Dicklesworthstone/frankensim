@@ -861,6 +861,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         span = d / RATE
         opening_bass = j == 1 and b in (1, 2) and m == 69 and i > 0 and track[i - 1][2] == 76
         clear_attack = not join and not opening_bass and (m == 68 or (m == 69 and span < 0.5))
+        rising_sharp = phrased and j == 3 and b in (1, 3, 5, 19, 35) and m == 68 and not join
         # On A, B-flat and sustained C the old lip motion excited competing
         # registers. The player aims for 46% of static closure under the
         # applied wind. No feedback from the sounding note.
@@ -1169,9 +1170,11 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                     _, _, _, next_bar, _, slurred = track[i + 1]
                     if not slurred and next_bar in (41, 42) and (not phrased or m == 67):
                         tongue = 0.32
-            if phrased and j == 3 and b in (1, 3, 5) and m == 68:
-                # Lean away from the attack, easing into the G sharp.
-                level = 1 - 0.22 * (1 - max(0, clock - t) / d) ** 2
+            if rising_sharp:
+                # Carry the swell into the answering note. Let the jaw
+                # open with the wind so the blades keep speaking softly.
+                v = max(0, clock - t) / d
+                level = (1 - 0.22 * (1 - v) ** 2) * (0.935 + 0.14 * ease(v / 0.82))
                 pressure *= level
                 height *= level
             if phrased:
@@ -1205,7 +1208,13 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                     level = 0.83 + 0.15 * ease((ordinal - 5 + progress) / 7)
                 elif j == 3:
                     if b in (1, 5, 35) and m == 69:
-                        level = 0.90 + 0.13 * ease(progress)
+                        if b == 1 and join and track[i - 1][2] == 68:
+                            # Lean into the A after G sharp, then give back
+                            # some wind before the fingers drop to low F.
+                            level = 0.80 + 0.30 * ease(progress / 0.72)
+                            level -= 0.06 * ease((progress - 0.66) / 0.34)
+                        else:
+                            level = 0.90 + 0.13 * ease(progress)
                         height *= 0.977 + 0.023 * ease(progress)
                     elif b in (1, 3, 5, 35) and m in (71, 72, 74, 76):
                         level = 0.91 + 0.09 * ease(progress)
@@ -1238,7 +1247,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 # 9–11 briefly, then relax the jaw. Keep the two opening
                 # bass releases above, and don't interrupt slurs.
                 if clear_attack:
-                    if age < 0.015:
+                    if clock < t or (not rising_sharp and age < 0.015):
                         pads |= 7 << 8
                     hold, relax = (0.04, 0.15) if j == 3 else (0.025, 0.10)
                     height *= 1 - 0.04 * (1 - ease((age - hold) / relax))
@@ -1264,6 +1273,12 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 pressure += blend * (7000 * breath - pressure)
                 height += blend * (378 * breath - height)
                 support += blend * (0.03 - support)
+            if rising_sharp and clock < t:
+                # Break the upper resonance with a 5 ms touch during
+                # the 20 ms key lead. Close holes 9–11 on the beat.
+                # Holding them open past it gives a brief B before G sharp.
+                until(clock + RATE // 200, pads, pressure, height, support, tongue, shade)
+                tongue = 0
             until(frame, pads, pressure, height, support, tongue, shade)
 
         if t - lead_frames > clock:

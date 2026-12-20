@@ -950,6 +950,15 @@ function init() {
         el("breathe").onclick = listen(schedules[4]![entrance]!, 4);
         el("carry").onclick = listen(schedules[5]![entrance]!);
         if (takes[5].player === "phrased") {
+          const sarabande = schedules[5]!.filter(n => n[4] === 3 && n[3] === 1);
+          const sharp = sarabande.find(n => n[2] === 68);
+          if (sharp) {
+            el("answerSharp").onclick = listen(sarabande[0]!);
+            // Centre the cursor on the 5 ms tongue stroke that starts
+            // 20 ms before the note. It fits between two display frames.
+            el("sharpTouch").onclick = freezePlayer(sharp[0] - Math.round(0.0175 * rate));
+            el("sharpGuide").hidden = false;
+          }
           el("phrasing").hidden = false;
           el("cadence").onclick = listen(notes.find((n) => n[4] === 1 && n[3] === 20)!);
           el("turn").onclick = listen(notes.find((n) => n[4] === 3 && n[3] === 33)!);
