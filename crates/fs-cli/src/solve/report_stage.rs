@@ -26,9 +26,9 @@ use fs_ledger::{EdgeRole, Ledger, OpArtifactEdge};
 use fs_package::{Claim, EvidencePackage, Provenance};
 use fs_project::spec::ProjectSpec;
 use fs_report::{
-    BudgetTermItem, ConvergenceResult, ConvergenceStatus, EngineeringReport, LineageItem,
-    MaterialReportItem, MeshRung, NoClaimItem, QoiReportItem, ReportProvenance,
-    RequirementReportItem, StageReceiptItem,
+    BudgetAttributionItem, BudgetTermItem, ConvergenceResult, ConvergenceStatus, EngineeringReport,
+    LineageItem, MaterialReportItem, MeshRung, NextActionItem, NoClaimItem, QoiReportItem,
+    ReportProvenance, RequirementReportItem, StageReceiptItem,
 };
 
 use super::{
@@ -769,6 +769,8 @@ pub(super) fn report_receipt(
             owner: term.str_field("owner").unwrap_or("").to_string(),
         });
     }
+    let mut attribution_items: Vec<BudgetAttributionItem> = Vec::new();
+    let mut next_action_items: Vec<NextActionItem> = Vec::new();
     if budget_items.len() == fs_evidence::uncertainty::EngineeringUncertaintyKind::ALL.len() {
         let mut reconstructed_terms = Vec::with_capacity(budget_items.len());
         for item in &budget_items {
@@ -788,6 +790,12 @@ pub(super) fn report_receipt(
                 .expect("non-empty role");
                 let reason = if item.reason.trim().is_empty() {
                     "retained-qoi-receipt"
+                } else if item.reason.len() > fs_evidence::uncertainty::MAX_UNCERTAINTY_TEXT_BYTES {
+                    let mut end = fs_evidence::uncertainty::MAX_UNCERTAINTY_TEXT_BYTES;
+                    while !item.reason.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    &item.reason[..end]
                 } else {
                     item.reason.as_str()
                 };
@@ -795,7 +803,7 @@ pub(super) fn report_receipt(
                     ("negligible", _) => fs_evidence::uncertainty::TermValue::negligible(reason),
                     (_, Some(half_width)) => {
                         let hw = half_width.abs();
-                        fs_evidence::uncertainty::TermValue::interval(-hw, hw)
+                        fs_evidence::uncertainty::TermValue::interval(0.0, hw)
                     }
                     _ => fs_evidence::uncertainty::TermValue::unknown(reason),
                 };
@@ -829,10 +837,58 @@ pub(super) fn report_receipt(
             && let Ok(compliance_verdict) =
                 reconstructed_budget.assess_requirement(qoi_value, &scalar_requirement, &[])
         {
-            let _attribution =
-                reconstructed_budget.attribute_requirement(qoi_value, &scalar_requirement, &[]);
-            let _voi_recommendations =
-                fs_voi::recommend_unknown_resolutions(&compliance_verdict, &[]);
+            if let Ok(attribution) =
+                reconstructed_budget.attribute_requirement(qoi_value, &scalar_requirement, &[])
+            {
+                for entry in attribution
+                    .known_budget_ranked()
+                    .iter()
+                    .chain(attribution.unknown_budget().iter())
+                {
+                    match entry.contribution() {
+                        fs_evidence::uncertainty::BudgetContribution::Known {
+                            conservative_half_width,
+                            share_of_known,
+                        } => {
+                            attribution_items.push(BudgetAttributionItem {
+                                group: entry.group().label().to_string(),
+                                state: "known".to_string(),
+                                half_width: Some(*conservative_half_width),
+                                share_of_known: *share_of_known,
+                                reason: String::new(),
+                            });
+                        }
+                        fs_evidence::uncertainty::BudgetContribution::Unknown { reason } => {
+                            attribution_items.push(BudgetAttributionItem {
+                                group: entry.group().label().to_string(),
+                                state: "unknown".to_string(),
+                                half_width: None,
+                                share_of_known: None,
+                                reason: reason.clone(),
+                            });
+                        }
+                    }
+                }
+            }
+            for rec in fs_voi::recommend_unknown_resolutions(&compliance_verdict, &[]) {
+                let suggested_action = match &rec.recommended_evidence {
+                    fs_voi::RecommendedEvidence::Priced {
+                        action,
+                        action_kind,
+                        ..
+                    } => format!("{action} ({action_kind:?})"),
+                    fs_voi::RecommendedEvidence::Unpriced { suggested_action } => {
+                        format!("{suggested_action:?}")
+                    }
+                };
+                next_action_items.push(NextActionItem {
+                    unknown: rec.unknown.name().to_string(),
+                    required_magnitude: rec.required_magnitude,
+                    unit: qoi_unit.to_string(),
+                    suggested_action,
+                    reason: rec.reason,
+                });
+            }
         }
     }
     let lineage = qoi
@@ -950,6 +1006,12 @@ pub(super) fn report_receipt(
     }
     for item in budget_items {
         report = report.with_budget_term(item);
+    }
+    for item in attribution_items {
+        report = report.with_budget_attribution(item);
+    }
+    for item in next_action_items {
+        report = report.with_next_action(item);
     }
     if let Some(no_claim) = conduction
         .value

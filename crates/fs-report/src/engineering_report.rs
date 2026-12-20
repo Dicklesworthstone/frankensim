@@ -167,6 +167,36 @@ pub struct ReportProvenance {
     pub mem_budget_bytes: u64,
 }
 
+/// One uncertainty-attribution row derived from `fs_evidence::uncertainty::UncertaintyAttribution`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BudgetAttributionItem {
+    /// Stable human-readable attribution group label.
+    pub group: String,
+    /// `"known"` when a finite conservative half-width is admitted, `"unknown"` otherwise.
+    pub state: String,
+    /// Conservative half-width in the QoI's unit when known.
+    pub half_width: Option<f64>,
+    /// Fraction of the total known budget in `[0, 1]` when known and nonzero.
+    pub share_of_known: Option<f64>,
+    /// Reason recorded for unknown sources (empty for known sources).
+    pub reason: String,
+}
+
+/// One VOI-recommended evidence action for a verdict-flipping unknown.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NextActionItem {
+    /// Engineering uncertainty kind keeping the verdict indeterminate.
+    pub unknown: String,
+    /// Minimum adverse magnitude attributed to this unknown by flip analysis.
+    pub required_magnitude: f64,
+    /// Unit shared with the QoI and requirement.
+    pub unit: String,
+    /// Evidence action label or priced action identifier.
+    pub suggested_action: String,
+    /// Named evidence gap retained by the uncertainty budget.
+    pub reason: String,
+}
+
 /// Comprehensive engineering report data structure.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EngineeringReport {
@@ -192,6 +222,10 @@ pub struct EngineeringReport {
     pub requirements: Vec<RequirementReportItem>,
     /// Engineering uncertainty budget terms copied from the producer.
     pub budget_terms: Vec<BudgetTermItem>,
+    /// Ranked uncertainty-attribution rows from `fs-evidence`.
+    pub budget_attribution: Vec<BudgetAttributionItem>,
+    /// VOI-recommended next evidence actions from `fs-voi`.
+    pub next_actions: Vec<NextActionItem>,
     /// Retained stage receipts this report was projected from.
     pub stages: Vec<StageReceiptItem>,
     /// Lineage pointers (project, solution, receipts) by content hash.
@@ -253,6 +287,8 @@ impl EngineeringReport {
             replay_command: String::new(),
             requirements: Vec::new(),
             budget_terms: Vec::new(),
+            budget_attribution: Vec::new(),
+            next_actions: Vec::new(),
             stages: Vec::new(),
             lineage: Vec::new(),
         }
@@ -283,6 +319,20 @@ impl EngineeringReport {
     #[must_use]
     pub fn with_budget_term(mut self, item: BudgetTermItem) -> Self {
         self.budget_terms.push(item);
+        self
+    }
+
+    /// Add one uncertainty attribution entry.
+    #[must_use]
+    pub fn with_budget_attribution(mut self, item: BudgetAttributionItem) -> Self {
+        self.budget_attribution.push(item);
+        self
+    }
+
+    /// Add one VOI-recommended next evidence action.
+    #[must_use]
+    pub fn with_next_action(mut self, item: NextActionItem) -> Self {
+        self.next_actions.push(item);
         self
     }
 
@@ -379,22 +429,22 @@ impl EngineeringReport {
         let _ = write!(
             html,
             "<tr><td>Code Version</td><td><code>{}</code></td></tr>\n",
-            self.provenance.code_version
+            escape_html(&self.provenance.code_version)
         );
         let _ = write!(
             html,
             "<tr><td>Constellation Lock</td><td><code>{}</code></td></tr>\n",
-            self.provenance.constellation_lock
+            escape_html(&self.provenance.constellation_lock)
         );
         let _ = write!(
             html,
             "<tr><td>Machine Fingerprint</td><td><code>{}</code></td></tr>\n",
-            self.provenance.machine_fingerprint
+            escape_html(&self.provenance.machine_fingerprint)
         );
         let _ = write!(
             html,
             "<tr><td>Units System</td><td>{}</td></tr>\n",
-            self.provenance.units_system
+            escape_html(&self.provenance.units_system)
         );
         let _ = write!(
             html,
@@ -487,6 +537,48 @@ impl EngineeringReport {
                 );
             }
             html.push_str("</table>\n");
+        }
+
+        // 2c. Uncertainty Attribution & Recommended Next Actions (VOI)
+        if !self.budget_attribution.is_empty() || !self.next_actions.is_empty() {
+            html.push_str(
+                "<h3>2c. Uncertainty Attribution &amp; Recommended Next Actions (VOI)</h3>\n",
+            );
+            if !self.budget_attribution.is_empty() {
+                html.push_str("<table>\n<tr><th>Source Group</th><th>State</th><th>Conservative Half-Width</th><th>Share of Known</th><th>Notes</th></tr>\n");
+                for a in &self.budget_attribution {
+                    let hw = a.half_width.map_or_else(|| "NO-DATA".to_string(), html_num);
+                    let share = a.share_of_known.map_or_else(
+                        || "—".to_string(),
+                        |s| format!("{:.1}%", s * 100.0),
+                    );
+                    let _ = write!(
+                        html,
+                        "<tr><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td></tr>\n",
+                        escape_html(&a.group),
+                        escape_html(&a.state),
+                        hw,
+                        share,
+                        escape_html(&a.reason)
+                    );
+                }
+                html.push_str("</table>\n");
+            }
+            if !self.next_actions.is_empty() {
+                html.push_str("<table>\n<tr><th>Flipping Unknown</th><th>Flip Threshold</th><th>Unit</th><th>Suggested Action</th><th>Gap Reason</th></tr>\n");
+                for act in &self.next_actions {
+                    let _ = write!(
+                        html,
+                        "<tr><td><code>{}</code></td><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td></tr>\n",
+                        escape_html(&act.unknown),
+                        html_num(act.required_magnitude),
+                        escape_html(&act.unit),
+                        escape_html(&act.suggested_action),
+                        escape_html(&act.reason)
+                    );
+                }
+                html.push_str("</table>\n");
+            }
         }
 
         // 3. Discretization Convergence Section
@@ -682,7 +774,7 @@ impl EngineeringReport {
             json,
             "  \"schema\": \"frankensim.report.engineering.v1\",\n"
         );
-        let _ = write!(json, "  \"run_id\": \"{}\",\n", self.run_id);
+        let _ = write!(json, "  \"run_id\": \"{}\",\n", escape_json(&self.run_id));
         let _ = write!(
             json,
             "  \"project_name\": \"{}\",\n",
@@ -694,22 +786,22 @@ impl EngineeringReport {
         let _ = write!(
             json,
             "    \"code_version\": \"{}\",\n",
-            self.provenance.code_version
+            escape_json(&self.provenance.code_version)
         );
         let _ = write!(
             json,
             "    \"constellation_lock\": \"{}\",\n",
-            self.provenance.constellation_lock
+            escape_json(&self.provenance.constellation_lock)
         );
         let _ = write!(
             json,
             "    \"machine_fingerprint\": \"{}\",\n",
-            self.provenance.machine_fingerprint
+            escape_json(&self.provenance.machine_fingerprint)
         );
         let _ = write!(
             json,
             "    \"units_system\": \"{}\",\n",
-            self.provenance.units_system
+            escape_json(&self.provenance.units_system)
         );
         let _ = write!(json, "    \"rng_seed\": {},\n", self.provenance.rng_seed);
         let _ = write!(
@@ -797,6 +889,48 @@ impl EngineeringReport {
             );
         }
         json.push_str("\n  ],\n");
+
+        // Uncertainty attribution (omitted when empty for schema backward compatibility)
+        if !self.budget_attribution.is_empty() {
+            json.push_str("  \"budget_attribution\": [\n");
+            for (i, a) in self.budget_attribution.iter().enumerate() {
+                if i > 0 {
+                    json.push_str(",\n");
+                }
+                let hw = a.half_width.map_or_else(|| "null".to_string(), json_num);
+                let share = a.share_of_known.map_or_else(|| "null".to_string(), json_num);
+                let _ = write!(
+                    json,
+                    "    {{\"group\": \"{}\", \"state\": \"{}\", \"half_width\": {}, \"share_of_known\": {}, \"reason\": \"{}\"}}",
+                    escape_json(&a.group),
+                    escape_json(&a.state),
+                    hw,
+                    share,
+                    escape_json(&a.reason)
+                );
+            }
+            json.push_str("\n  ],\n");
+        }
+
+        // VOI-recommended next actions (omitted when empty for schema backward compatibility)
+        if !self.next_actions.is_empty() {
+            json.push_str("  \"next_actions\": [\n");
+            for (i, act) in self.next_actions.iter().enumerate() {
+                if i > 0 {
+                    json.push_str(",\n");
+                }
+                let _ = write!(
+                    json,
+                    "    {{\"unknown\": \"{}\", \"required_magnitude\": {}, \"unit\": \"{}\", \"suggested_action\": \"{}\", \"reason\": \"{}\"}}",
+                    escape_json(&act.unknown),
+                    json_num(act.required_magnitude),
+                    escape_json(&act.unit),
+                    escape_json(&act.suggested_action),
+                    escape_json(&act.reason)
+                );
+            }
+            json.push_str("\n  ],\n");
+        }
 
         // Stage receipts
         json.push_str("  \"stages\": [\n");
@@ -1046,6 +1180,9 @@ fn escape_json(input: &str) -> String {
             '\n' => out.push_str("\\n"),
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
             _ => out.push(ch),
         }
     }

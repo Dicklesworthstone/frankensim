@@ -4,7 +4,10 @@
 
 use fs_evidence::Color;
 use fs_ladder::{ConvergenceEvaluator, ConvergencePlan, MeshRung};
-use fs_report::{EngineeringReport, MaterialReportItem, NoClaimItem, QoiReportItem};
+use fs_report::{
+    BudgetAttributionItem, EngineeringReport, MaterialReportItem, NextActionItem, NoClaimItem,
+    QoiReportItem, ReportProvenance,
+};
 use fs_uq::{ParameterUncertainty, PropagationMethod, UqPlan, UqPropagator};
 
 #[test]
@@ -148,7 +151,16 @@ fn test_engineering_report_determinism() {
 
 #[test]
 fn test_engineering_report_escaping() {
-    let mut r = EngineeringReport::new("run_injection", "<script>alert('xss')</script>");
+    let mut r = EngineeringReport::new("run_\"inj\"\x01", "<script>alert('xss')</script>")
+        .with_provenance(ReportProvenance {
+            code_version: "1.0<img src=x>\"v\"".to_string(),
+            constellation_lock: "lock&<script>".to_string(),
+            machine_fingerprint: "cpu=\"arm64\"<tag>".to_string(),
+            units_system: "SI & <K>".to_string(),
+            rng_seed: 7,
+            wall_budget_s: 30,
+            mem_budget_bytes: 64 * 1024 * 1024,
+        });
     r.no_claims.push(NoClaimItem {
         component: "<b>bold</b>".to_string(),
         status: "Unmodeled & Risky".to_string(),
@@ -157,12 +169,57 @@ fn test_engineering_report_escaping() {
 
     let html = r.render_html();
     assert!(
-        !html.contains("<script>alert('xss')</script>"),
-        "script tag must be escaped"
+        !html.contains("<script>"),
+        "script tags in title or provenance must be escaped"
     );
+    assert!(!html.contains("<img src=x>"), "provenance HTML injection must be escaped");
     assert!(html.contains("&lt;script&gt;alert(&#39;xss&#39;)&lt;/script&gt;"));
+    assert!(html.contains("1.0&lt;img src=x&gt;&quot;v&quot;"));
+    assert!(html.contains("lock&amp;&lt;script&gt;"));
+    assert!(html.contains("SI &amp; &lt;K&gt;"));
     assert!(html.contains("&lt;b&gt;bold&lt;/b&gt;"));
-    assert!(html.contains("&amp;"));
+
+    let json = r.render_json();
+    assert!(json.contains("\"run_id\": \"run_\\\"inj\\\"\\u0001\""), "{json}");
+    assert!(json.contains("\"code_version\": \"1.0<img src=x>\\\"v\\\"\""), "{json}");
+    assert!(json.contains("\"machine_fingerprint\": \"cpu=\\\"arm64\\\"<tag>\""), "{json}");
+}
+
+#[test]
+fn test_engineering_report_attribution_and_voi_next_actions() {
+    let r = EngineeringReport::new("run_voi", "VOI Wired Report")
+        .with_budget_attribution(BudgetAttributionItem {
+            group: "boundary-conditions".to_string(),
+            state: "known".to_string(),
+            half_width: Some(0.5),
+            share_of_known: Some(1.0),
+            reason: String::new(),
+        })
+        .with_budget_attribution(BudgetAttributionItem {
+            group: "model-form".to_string(),
+            state: "unknown".to_string(),
+            half_width: None,
+            share_of_known: None,
+            reason: "radiation unmodeled".to_string(),
+        })
+        .with_next_action(NextActionItem {
+            unknown: "model-form".to_string(),
+            required_magnitude: 4.25,
+            unit: "K".to_string(),
+            suggested_action: "RepresentationEscalation".to_string(),
+            reason: "radiation unmodeled".to_string(),
+        });
+    let html = r.render_html();
+    assert!(html.contains("2c. Uncertainty Attribution &amp; Recommended Next Actions (VOI)"));
+    assert!(html.contains("boundary-conditions") && html.contains("100.0%"));
+    assert!(html.contains("RepresentationEscalation") && html.contains("4.2500"));
+
+    let json = r.render_json();
+    assert!(json.contains("\"budget_attribution\": ["), "{json}");
+    assert!(json.contains("\"group\": \"boundary-conditions\""), "{json}");
+    assert!(json.contains("\"next_actions\": ["), "{json}");
+    assert!(json.contains("\"suggested_action\": \"RepresentationEscalation\""), "{json}");
+    assert_eq!(r.content_hash(), r.clone().content_hash());
 }
 
 #[test]

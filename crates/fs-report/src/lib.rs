@@ -60,8 +60,9 @@ pub use decision_card::{
 };
 
 pub use engineering_report::{
-    BudgetTermItem, EngineeringReport, LineageItem, MaterialReportItem, NoClaimItem, QoiReportItem,
-    ReportProvenance, RequirementReportItem, StageReceiptItem,
+    BudgetAttributionItem, BudgetTermItem, EngineeringReport, LineageItem, MaterialReportItem,
+    NextActionItem, NoClaimItem, QoiReportItem, ReportProvenance, RequirementReportItem,
+    StageReceiptItem,
 };
 
 /// Estimator identity used by package declarations that retain demotion receipts.
