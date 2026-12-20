@@ -749,6 +749,10 @@ for (const engine of ["chromium", "webkit"]) {
         await onFrame(a.id, "case");
         await page.waitForFunction(() => document.querySelector("#bar").value === "15");
         assert.equal(await player.getAttribute("aria-label"), "Play");
+        // D3 is cued, but C sharp is still the last key played.
+        await page.waitForFunction(() => document.querySelector("#observed").textContent.startsWith("Last pair"));
+        assert.equal(await page.textContent("#observed"), "Last pair · C♯5");
+        assert.equal(await page.textContent("#holdKey"), "Trace D3 →");
         await click("#holdKey");
         const repeat = a.events.findIndex((e) => e.playBar === 16);
         await page.waitForSelector('#detail[data-event="' + 2 * repeat + '"]');

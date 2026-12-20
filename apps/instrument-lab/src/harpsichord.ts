@@ -964,8 +964,7 @@ function eventAt(t: number) {
 }
 // A bar cue leaves 35 ms before the first key goes down. At rest, trace
 // that key. During playback keep following the last actual key down.
-function inspectionAt(t: number) {
-  const i = eventAt(t);
+function inspectionAt(t: number, i = eventAt(t)) {
   const next = take.events[i + 1];
   if (!source && next && next.playBar !== take.events[i]!.playBar && t >= starts[next.playBar - 1]!)
     return i + 1;
@@ -1502,8 +1501,10 @@ function frame() {
   }
   if (source || slow > 0) wake();
   if (!take) return;
-  const s = now(), i = inspectionAt(s);
-  if (!manual && !pinned) inspectIndex = i;
+  // Only the inspection controls anticipate a cued attack. The string
+  // energy and Last pair label describe the instrument at this instant.
+  const s = now(), i = eventAt(s);
+  if (!manual && !pinned) inspectIndex = inspectionAt(s, i);
   if (!manual && sampleView()) trackSample(inspectIndex, s);
   if (ready && buffer) {
     const useSound = position > 0 || view === "spectrum" || sampleView();
