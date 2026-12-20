@@ -16,15 +16,67 @@ impl Tap {
     }
 }
 
+// Low-frequency travelling root of μω² = T k² + EI k⁴, as in the
+// offline Medium::propagation in tools/bowed_strings.rs. In digital
+// radians, phase lag over t samples is t*(w - bend*w³/2 + O(w⁵)).
+// One first-order allpass contributes d*w - (d³-d)*w³/12. Subtract
+// its DC delay from the line so bending does not detune the string.
+struct Bend<const N: usize> {
+    memory: [f64; N],
+    time: f64,
+    delay: f64,
+    a: f64,
+    b: f64,
+}
+
+impl<const N: usize> Bend<N> {
+    fn new() -> Self {
+        Self {
+            memory: [0.; N],
+            time: 0.,
+            delay: 0.,
+            a: 0.,
+            b: 1.,
+        }
+    }
+
+    fn tune(&mut self, time: f64, bend: f64) -> f64 {
+        // Each path belongs to one wire, so its bend parameter is fixed.
+        if self.time == time {
+            return time - self.delay;
+        }
+        self.time = time;
+        let target = 6. * bend * time / N as f64;
+        let mut d = (target + 1.).cbrt();
+        for _ in 0..4 {
+            d -= (d * d * d - d - target) / (3. * d * d - 1.);
+        }
+        self.a = (1. - d) / (1. + d);
+        self.b = (1. - self.a * self.a).sqrt();
+        self.delay = N as f64 * d;
+        time - self.delay
+    }
+
+    fn pass(&mut self, mut x: f64) -> f64 {
+        // Orthogonal scattering preserves stored energy as the finger moves.
+        for s in &mut self.memory {
+            let y = self.a * x + self.b * *s;
+            *s = self.b * x - self.a * *s;
+            x = y;
+        }
+        x
+    }
+}
+
 #[derive(Clone)]
-struct Line([f64; 512]);
-impl Line {
+struct Line<const N: usize = 512>([f64; N]);
+impl<const N: usize> Line<N> {
     fn read(&self, head: usize, delay: f64) -> f64 {
         self.read_tap(head, Tap::new(delay))
     }
 
     fn read_tap(&self, head: usize, Tap { i, x }: Tap) -> f64 {
-        let at = |j| self.0[(head + 513 - i - j) & 511];
+        let at = |j| self.0[(head + N + 1 - i - j) & (N - 1)];
         // Continuous 4-point Lagrange delay. No current-time feedthrough.
         if i < 2 {
             return at(1) * (1. - x) + at(2) * x;
@@ -39,19 +91,279 @@ impl Line {
     }
 }
 
+// Same G afterlength setup as the Concert assembly (violin.py::wolf_weight).
+// Its location and tuning were fitted in the studio, not measured on Il Cannone.
+struct Sleeve {
+    outward: Line<64>,
+    far: Line<64>,
+    speed: f64,
+    out_bend: Bend<4>,
+    far_bend: Bend<4>,
+    far_tap: Tap,
+    inertia: f64,
+}
+
+impl Sleeve {
+    const DISTANCE: f64 = 0.034;
+    fn new(row: &[f64], period: f64, bend: f64) -> Self {
+        let far = 0.055 - Self::DISTANCE;
+        let mut out_bend = Bend::new();
+        out_bend.tune(Self::DISTANCE * period / (2. * row[0]), bend);
+        let mut far_bend = Bend::new();
+        let far_tap = Tap::new(far_bend.tune(far * period / row[0], bend));
+        let omega = std::f64::consts::TAU * 440. * 2.0_f64.powf(4. / 12.);
+        let k = omega * (row[2] / row[1]).sqrt();
+        let stiffness = row[1] * k * (1. / (k * Self::DISTANCE).tan() + 1. / (k * far).tan());
+        Self {
+            outward: Line([0.; 64]),
+            far: Line([0.; 64]),
+            speed: 0.,
+            out_bend,
+            far_bend,
+            far_tap,
+            inertia: RATE * stiffness / (omega * omega),
+        }
+    }
+
+    fn scatter(&mut self, head: usize, tap: Tap, wave: f64, z: f64) -> f64 {
+        let a = self.out_bend.pass(self.outward.read_tap(head, tap));
+        let b = -0.998 * self.far_bend.pass(self.far.read_tap(head, self.far_tap));
+        // Midpoint work at the two ports changes the sleeve's kinetic energy.
+        let v = (self.inertia * self.speed + z * (a + b)) / (self.inertia + z);
+        self.speed = 2. * v - self.speed;
+        self.outward.0[head & 63] = wave;
+        self.far.0[head & 63] = v - b;
+        v - a
+    }
+}
+
+// Two axial elements from frog to contact to tip. This is the single
+// interior-node reduction of Strip::predict in tools/bowed_strings.rs.
+// SI values from matdb/seed-v1/bow-hair-horse-pitteroff-woodhouse-acustica1998.
+#[derive(Default)]
+struct Hair {
+    lag: f64,
+    rate: f64,
+    stiffness: f64,
+    mobility: f64,
+    drive: f64,
+}
+
+impl Hair {
+    // Half the ribbon mass per strip.
+    const MASS: f64 = 0.0045 / 2.;
+    const LENGTH: f64 = 0.65;
+    const AREA: f64 = Self::MASS / (1100. * Self::LENGTH);
+    const INERTIA: f64 = 2. * RATE * Self::MASS / 3.;
+
+    fn position(&mut self, x: f64, acceleration: f64) {
+        let geometry = Self::AREA * (1. / x + 1. / (Self::LENGTH - x));
+        self.stiffness = 9e9 * geometry;
+        let damping = 1_146_268.288_196_476 * geometry;
+        self.mobility = 1. / (Self::INERTIA + damping + self.stiffness / (2. * RATE));
+        self.drive = Self::MASS * acceleration / 2.;
+    }
+
+    fn free(&self) -> f64 {
+        self.mobility * (Self::INERTIA * self.rate - self.stiffness * self.lag + self.drive)
+    }
+
+    fn advance(&mut self, free: f64, traction: f64) {
+        let speed = free + self.mobility * traction;
+        self.lag += speed / RATE;
+        self.rate = 2. * speed - self.rate;
+    }
+}
+
+// Waves between two quadrature points on the 10 mm Pitteroff ribbon.
+// The transverse crossing takes 1.26 to 4.38 steps on these wires,
+// the torsional crossing less than one. As in bowed_strings::Span,
+// scatter the fractional delay orthogonally in both directions.
+struct Span {
+    queue: [[f64; 2]; 8],
+    n: usize,
+    slot: usize,
+    a: f64,
+    b: f64,
+    state: [f64; 2],
+}
+
+impl Span {
+    fn new(time: f64) -> Self {
+        let a = (1. - time.fract()) / (1. + time.fract());
+        Self {
+            queue: [[0.; 2]; 8],
+            n: time as usize,
+            slot: 0,
+            a,
+            b: (1. - a * a).sqrt(),
+            state: [0.; 2],
+        }
+    }
+
+    fn direct(&self) -> f64 {
+        if self.n == 0 { self.a } else { 0. }
+    }
+
+    fn incoming(&self, outside: [f64; 2]) -> [f64; 2] {
+        let x = if self.n == 0 {
+            outside
+        } else {
+            self.queue[self.slot]
+        };
+        std::array::from_fn(|i| self.a * x[1 - i] + self.b * self.state[1 - i])
+    }
+
+    fn scatter(&mut self, outside: [f64; 2], jump: [f64; 2]) -> [f64; 2] {
+        let mut x = [outside[0] + jump[0], outside[1] + jump[1]];
+        let back = self.incoming(x);
+        if self.n > 0 {
+            std::mem::swap(&mut x, &mut self.queue[self.slot]);
+            self.slot += 1;
+            if self.slot == self.n {
+                self.slot = 0;
+            }
+        }
+        self.state = std::array::from_fn(|i| self.b * x[i] - self.a * self.state[i]);
+        [back[0] + jump[0], back[1] + jump[1]]
+    }
+}
+
+// Half-width times the two-point Gauss coordinate gives the offset.
+const GAUSS: f64 = 0.5773502691896258;
+
+// A single rocking wrist for all stopped strings. Motion follows the
+// Concert player's changing rate and reach (violin_player.py).
+pub struct Wrist {
+    reach: f64,
+    sine: f64,
+}
+
+impl Wrist {
+    pub fn at(t: f64, vibrato: f64) -> Self {
+        let phase =
+            std::f64::consts::TAU * (5.95 * t - 0.27 * (2.4 * t).cos() - 0.048 * (6.1 * t).sin());
+        Self {
+            sine: phase.sin(),
+            reach: vibrato * 0.0044 * (0.83 + 0.21 * (3.3 * t).sin() - 0.10 * (8.4 * t).cos()),
+        }
+    }
+}
+
+// The two transverse polarizations share the geometry and material.
+struct Plane {
+    to_bridge: Bend<1>,
+    from_bridge: Bend<1>,
+    finger: Bend<24>,
+    tail: Bend<4>,
+    after: Tap,
+    sleeve: Option<Sleeve>,
+    lines: [Line; 4],
+    span: Span,
+}
+impl Plane {
+    fn new(row: &[f64], period: f64, bend: f64, g_string: bool, distance: f64) -> Self {
+        let mut tail = Bend::new();
+        let after = Tap::new(tail.tune(distance / row[0] * period, bend));
+        let sleeve = g_string.then(|| Sleeve::new(row, period, bend));
+        Self {
+            to_bridge: Bend::new(),
+            from_bridge: Bend::new(),
+            finger: Bend::new(),
+            tail,
+            after,
+            sleeve,
+            lines: std::array::from_fn(|_| Line([0.; 512])),
+            span: Span::new(0.005 * GAUSS * period / row[0]),
+        }
+    }
+    fn incident(&mut self, head: usize, near: Tap) -> (f64, f64) {
+        let tail = self.tail.pass(self.lines[3].read_tap(head, self.after));
+        (
+            self.to_bridge.pass(self.lines[0].read_tap(head, near)),
+            if self.sleeve.is_some() {
+                tail
+            } else {
+                -0.998 * tail
+            },
+        )
+    }
+
+    fn outside(&mut self, head: usize, near: Tap, delay: f64, reflection: f64) -> [f64; 2] {
+        let near = self.from_bridge.pass(self.lines[1].read_tap(head, near));
+        let line = &self.lines[2];
+        let middle = line.read(head, delay);
+        // The two taps flank the desired arrival to avoid extra delay.
+        let far = -reflection
+            * self.finger.pass(
+                0.74 * middle + 0.13 * (line.read(head, delay - 1.) + line.read(head, delay + 1.)),
+            );
+        [near, far]
+    }
+    fn scatter(
+        &mut self,
+        head: usize,
+        bridge: f64,
+        incident: (f64, f64),
+        waves: [f64; 2],
+        jump: [f64; 2],
+        z: f64,
+    ) {
+        let [left, right] = self.span.scatter(waves, jump);
+        let mut tail = bridge - incident.1;
+        if let Some(sleeve) = &mut self.sleeve {
+            tail = sleeve.scatter(head, self.after, tail, z);
+        }
+        for (line, y) in self
+            .lines
+            .iter_mut()
+            .zip([left, bridge - incident.0, right, tail])
+        {
+            line.0[head] = y;
+        }
+    }
+}
+
+// Midpoint contact of the moving hair with the normal string port,
+// following tools/bowed_strings.rs::Follower. A lifted bow cannot pull.
+#[derive(Default)]
+struct Follower {
+    speed: f64,
+    gap: f64,
+}
+impl Follower {
+    fn press(&mut self, drive: f64, free: f64, mobility: f64) -> f64 {
+        if drive == 0. {
+            *self = Self::default();
+            return 0.;
+        }
+        let y = 1. / (2. * Hair::INERTIA);
+        let closing = self.speed + y * drive - free - self.gap * RATE;
+        let reaction = closing.max(0.) / (y + mobility);
+        self.gap = (-closing / RATE).max(0.);
+        self.speed += 2. * y * (drive - reaction);
+        reaction
+    }
+}
+
 pub struct StringState {
     pub z: f64,
     length: f64,
     period: f64,
+    bend: f64,
+    planes: [Plane; 2],
+    follower: Follower,
+    hair: [Hair; 2],
+    twist_span: Span,
+    offset: f64,
     beta: f64,
     twist_period: f64,
     near_tap: Tap,
     twist_near_tap: Tap,
-    afterlength_tap: Tap,
     torsion: f64,
     twist_loss: f64,
-    pub rosin: Rosin,
-    lines: [Line; 6],
+    rosin: [Rosin; 2],
+    twist: [Line; 2],
     pub ratio: f64,
     pub speed: f64,
     pub pressure: f64,
@@ -60,12 +372,13 @@ pub struct StringState {
     pub contact: f64,
     destination: f64,
     age: f64,
-    elapsed: f64,
+    reach_scale: f64,
     direction: f64,
     active: bool,
     transition: f64,
     weight: f64,
     glide: f64,
+    landing: f64,
     twist_return: f64,
     damping: f64,
     shift: f64,
@@ -74,39 +387,51 @@ pub struct StringState {
 }
 
 impl StringState {
-    pub fn new(row: &[f64]) -> Self {
+    pub fn new(row: &[f64], g_string: bool) -> Self {
         let length = row[0];
         let beta = row[6] / length;
         let period = 2. * length * RATE * (row[2] / row[1]).sqrt();
         let twist_period = RATE / row[7];
         let q = row[9];
+        let bend = row[3] * row[2] * (RATE / row[1]).powi(2);
+        let distance = if g_string {
+            Sleeve::DISTANCE * 0.5
+        } else {
+            0.055
+        };
         let mut string = Self {
             z: (row[1] * row[2]).sqrt(),
             length,
             period,
+            bend,
+            planes: std::array::from_fn(|_| Plane::new(row, period, bend, g_string, distance)),
+            follower: Follower::default(),
+            hair: [Hair::default(), Hair::default()],
+            twist_span: Span::new(0.005 * GAUSS * twist_period / length),
+            offset: 0.005 * GAUSS / length,
             beta,
             twist_period,
             near_tap: Tap::new(beta * period * 0.5),
             twist_near_tap: Tap::new(beta * twist_period),
-            afterlength_tap: Tap::new(0.055 / length * period),
             torsion: 0.5 / row[8],
             twist_loss: std::f64::consts::PI / q,
-            lines: std::array::from_fn(|_| Line([0.; 512])),
-            rosin: Rosin::new(),
+            twist: std::array::from_fn(|_| Line([0.; 512])),
+            rosin: [Rosin::new(), Rosin::new()],
             ratio: 1.,
             destination: 1.,
             age: 0.,
-            elapsed: 0.,
+            reach_scale: 1.,
             active: false,
             direction: -1.,
             speed: 0.,
             pressure: 0.,
-            position: 0.325,
+            position: 0.122,
             station: row[6],
             contact: row[6],
             transition: 0.,
             weight: 0.,
             glide: 0.,
+            landing: 0.,
             twist_return: 0.,
             damping: 0.,
             shift: 0.,
@@ -124,6 +449,11 @@ impl StringState {
         }
         let target = (-semitones / 12.).exp2();
         if !self.active || !slide {
+            // The player places the lifted hair back on the string.
+            // A short pause can end before the grip has decayed to zero.
+            if !self.active {
+                self.follower = Follower::default();
+            }
             self.age = 0.;
             self.direction = if self.position > 0.43 {
                 -1.
@@ -140,21 +470,32 @@ impl StringState {
             self.shift = if self.transition > 0. { 0.008 } else { 0. };
             self.active = true;
             self.glide = 0.0009;
+            // Start a new stop a little below pitch. A connected slide
+            // follows the player's finger without a second approach.
+            self.landing = 0.0021 * target / self.length;
         } else {
             self.glide = 0.005;
+            self.landing = 0.;
         }
         self.destination = target;
+        self.reach_scale = target.powf(0.6);
         self.weight = effort;
     }
 
     // The player controls travel and contact load. Neither is a sound envelope.
-    pub fn hand(&mut self, dynamic: f64, vibrato: f64, pressure: f64, dt: f64) {
-        self.elapsed += dt;
+    pub fn hand(&mut self, draw: f64, wrist: &Wrist, pressure: f64, dt: f64, balance: f64) -> f64 {
         self.age += dt;
         // The hand eases toward the two ends of the usable hair. A small
         // skew of the stroke also moves the contact point along the string.
         let stroke = (self.position - 0.325) / 0.24;
-        let speed = (0.13 + 0.34 * dynamic) * self.weight * (1. - 0.21 * stroke * stroke);
+        // A deliberate singing stroke. Catch the string, then open the
+        // arm over the first part of the draw. These are player inputs.
+        let age = self.age - self.transition;
+        let ease = |t: f64| {
+            let t = t.clamp(0., 1.);
+            t * t * (3. - 2. * t)
+        };
+        let draw = draw * self.weight;
         // Reverse before the frog or tip. Slow down across the turn.
         if self.active
             && ((self.position > 0.564 && self.direction > 0.)
@@ -162,88 +503,217 @@ impl StringState {
         {
             self.direction = -self.direction;
         }
+        // Spend more hair through the middle of a sustained draw. Let the
+        // initial impulse carry the hand, then gather speed for the phrase.
+        let span = 1. - stroke * stroke;
+        let motion = |t| {
+            let impulse = 1.04 * (1. - ease(t / 0.135));
+            let weight = 1. + balance * ease(t / 0.21);
+            // Reserve hair for a long note. Let the arm settle after
+            // the first swell, with a smaller swell on subsequent draws.
+            let sustain = ease((t - 0.74) / 0.94);
+            let opening = 0.73 + 0.12 * span + 0.43 * span * ease(t / 0.48) + impulse;
+            let long = 0.52 + 0.19 * span;
+            (draw * (opening + (long - opening) * sustain) * weight)
+                .min(0.80 / (1. + balance.abs()))
+        };
+        let speed = motion(age);
         let moving = self.active && self.age >= self.transition;
         let wanted = if moving { self.direction * speed } else { 0. };
-        let tau = if self.active { 0.010 } else { 0.016 };
-        self.speed += (wanted - self.speed) * (dt / tau).min(1.);
+        let tau = if self.active { 0.007 } else { 0.016 };
+        let change = (wanted - self.speed) * (dt / tau).min(1.);
+        self.speed += change;
         self.position = (self.position + dt * self.speed).clamp(0.055, 0.595);
-        self.contact = self.station + 0.010 * (self.position - 0.325);
+        for hair in &mut self.hair {
+            hair.position(self.position, change / dt);
+        }
+        // Work nearer the bridge on a loaded stroke, retreat to the
+        // fingerboard when playing lightly. Keep the E twist return causal.
+        let distance = self.station + 0.020 * (1. - pressure) + 0.013 * (self.position - 0.325)
+            - 0.0015 * ease(age / 0.27);
+        let minimum = self.length * (self.offset + 1. / self.twist_period);
+        let target = (distance * self.destination.sqrt()).clamp(0.018_f64.max(minimum), 0.042);
+        self.contact += (target - self.contact) * (dt / 0.062);
         self.beta = self.contact / self.length;
         // Both directions share the bridge delay until the next hand update.
         // The stop still moves every sample, so its taps stay in advance().
-        self.near_tap = Tap::new(self.beta * self.period * 0.5);
-        self.twist_near_tap = Tap::new(self.beta * self.twist_period);
-        self.twist_return = (-self.twist_loss * self.beta).exp();
-        let age = self.age - self.transition;
-        let depth = vibrato
-            * ((age - 0.067) / 0.15).clamp(0., 1.)
-            * if self.active && self.destination < 0.9999 {
-                1.
-            } else {
-                0.
-            };
-        let phase = self.elapsed * std::f64::consts::TAU * 5.8 - 0.55 * (self.elapsed * 3.2).sin();
-        let position = self.destination * (1. + depth * 0.019 * phase.sin());
-        let glide = if self.active { self.glide } else { 0.04 };
-        self.sweep = (position - self.ratio) * (dt / glide.max(dt)).min(1.) / 8.;
-        self.torsion_loss = (-self.twist_loss * (self.ratio - self.beta)).exp();
-        let grip = if moving {
-            let drive = self.z * self.ratio / self.beta;
-            let attack = (1. - age / 0.06).max(0.);
-            (0.14 + drive * (0.95 * self.speed.abs() + 0.14 * speed) + 0.31 * attack) * pressure
+        let short = (self.beta - self.offset) * self.period * 0.5;
+        let [side, normal] = &mut self.planes;
+        self.near_tap = Tap::new(side.to_bridge.tune(short, self.bend));
+        side.finger.tune(
+            (self.ratio - self.beta - self.offset) * self.period,
+            self.bend,
+        );
+        // Copy coefficients only. Each direction stores its own wave energy.
+        for path in [
+            &mut side.from_bridge,
+            &mut normal.to_bridge,
+            &mut normal.from_bridge,
+        ] {
+            path.a = side.to_bridge.a;
+            path.b = side.to_bridge.b;
+        }
+        normal.finger.a = side.finger.a;
+        normal.finger.b = side.finger.b;
+        self.twist_near_tap = Tap::new((self.beta - self.offset) * self.twist_period);
+        self.twist_return = (-self.twist_loss * (self.beta - self.offset)).exp();
+        let depth = if self.active {
+            wrist.reach * self.reach_scale * ease((age - 0.016) / 0.104)
         } else {
             0.
         };
-        self.pressure += (grip - self.pressure) * (dt / if moving { 0.004 } else { 0.003 }).min(1.);
-        if !self.active && self.pressure < 1e-5 {
-            self.pressure = 0.;
-        }
+        // Slide admits stops arbitrarily close to the nut. Limit both sides
+        // of the excursion so the oscillation stays centred on the stop.
+        let excursion = (depth / self.length).min(1. - self.destination);
+        let scoop = if self.active {
+            self.landing * (1. - ease(age / 0.045))
+        } else {
+            0.
+        };
+        let position =
+            self.destination + (excursion * wrist.sine + scoop).min(1. - self.destination);
+        let glide = if self.active { self.glide } else { 0.04 };
+        self.sweep = (position - self.ratio) * (dt / glide.max(dt)).min(1.) / 8.;
+        self.torsion_loss = (-self.twist_loss * (self.ratio - self.beta - self.offset)).exp();
         // Loss when a new stop seats, retained while its position is changing.
         self.shift = (self.shift - dt).max(0.);
         self.damping = (self.shift * 220.).min(0.85);
+        if moving {
+            let drive = self.z * self.ratio / self.beta;
+            let pinch = 0.66 * ease(1. - age / 0.09);
+            let lead = motion(age + 0.032);
+            let effort = 0.17 + drive * (0.66 * lead + 0.43 * self.speed.abs()) + pinch;
+            effort * ease(age / 0.008) * pressure
+        } else {
+            0.
+        }
     }
 
-    pub fn incident(&self, head: usize) -> (f64, f64) {
-        (
-            self.lines[0].read_tap(head, self.near_tap),
-            -0.998 * self.lines[3].read_tap(head, self.afterlength_tap),
-        )
+    pub fn load(&mut self, grip: f64, dt: f64) {
+        self.pressure +=
+            (grip - self.pressure) * (dt / if grip > 0. { 0.004 } else { 0.003 }).min(1.);
+        if !self.active && self.pressure < 1e-5 {
+            self.pressure = 0.;
+        }
     }
 
-    pub fn advance(&mut self, head: usize, law: &Law, bridge: f64, incident: (f64, f64)) {
+    // Tilt the bow towards the fingerboard for a light stroke, as in
+    // Concert ribbon_load. Lay the hair flat as the hand bears down.
+    fn near_weight(&self) -> f64 {
+        0.5 * (1. - GAUSS * (1. - self.pressure / 2.3).max(0.))
+    }
+
+    pub fn rise(&self) -> f64 {
+        let near = self.near_weight();
+        near * self.rosin[0].rise + (1. - near) * self.rosin[1].rise
+    }
+
+    pub fn incident(&mut self, plane: usize, head: usize) -> (f64, f64) {
+        self.planes[plane].incident(head, self.near_tap)
+    }
+
+    pub fn advance(
+        &mut self,
+        head: usize,
+        law: &Law,
+        bridge: [f64; 2],
+        incident: [(f64, f64); 2],
+    ) -> bool {
         self.ratio += self.sweep;
-        let near = self.lines[1].read_tap(head, self.near_tap);
-        let delay = (self.ratio - self.beta) * self.period;
-        let line = &self.lines[2];
-        let middle = line.read(head, delay);
-        // Symmetric low-pass at the stop. The two taps flank the desired
-        // arrival, so the loss filter introduces no extra transit time.
-        let finger = if self.destination == 1. { 0.997 } else { 0.989 };
-        let far = -(finger - self.damping)
-            * (0.74 * middle + 0.13 * (line.read(head, delay - 1.) + line.read(head, delay + 1.)));
-        let twist_near = -self.twist_return * self.lines[4].read_tap(head, self.twist_near_tap);
-        let twist_far = -self.torsion_loss
-            * self.lines[5].read(head, (self.ratio - self.beta) * self.twist_period);
+        let segment = self.ratio - self.beta - self.offset;
+        let delay = segment * self.period - self.planes[0].finger.delay;
+        let reflection = if self.destination == 1. { 0.997 } else { 0.989 };
+        let a = self.near_weight();
+        let b = 1. - a;
+        let [lateral, normal] = &mut self.planes;
         let mobility = 0.5 / self.z;
-        let free = near + far + twist_near + twist_far;
-        let force = self.rosin.contact(
-            law,
-            self.pressure,
-            self.speed - free,
-            mobility + self.torsion,
+        let vertical = normal.outside(head, self.near_tap, delay, reflection - self.damping);
+        let arriving = normal.span.incoming(vertical);
+        let free = a * (vertical[0] + arriving[0]) + b * (vertical[1] + arriving[1]);
+        let load = self
+            .follower
+            .press(self.pressure, free, mobility * (a * a + b * b));
+        let loads = [a * load, b * load];
+        normal.scatter(
+            head,
+            bridge[1],
+            incident[1],
+            vertical,
+            loads.map(|f| f * mobility),
+            self.z,
         );
-        let jump = force * mobility;
-        let spin = force * self.torsion;
-        let outgoing = [
-            far + jump,
-            bridge - incident.0,
-            near + jump,
-            bridge - incident.1,
-            twist_far + spin,
-            twist_near + spin,
+        let waves = lateral.outside(head, self.near_tap, delay, reflection - self.damping);
+        let spin = [
+            -self.twist_return * self.twist[0].read_tap(head, self.twist_near_tap),
+            -self.torsion_loss * self.twist[1].read(head, segment * self.twist_period),
         ];
-        for (line, y) in self.lines.iter_mut().zip(outgoing) {
+        let back = lateral.span.incoming(waves);
+        let twist = self.twist_span.incoming(spin);
+        let lag = self.hair.each_ref().map(Hair::free);
+        let free =
+            std::array::from_fn(|i| self.speed - lag[i] - waves[i] - back[i] - spin[i] - twist[i]);
+        let Some(force) = Rosin::pair(
+            &mut self.rosin,
+            law,
+            loads,
+            free,
+            mobility + self.torsion + self.hair[0].mobility,
+            self.twist_span.direct() * self.torsion,
+        ) else {
+            return false;
+        };
+        for i in 0..2 {
+            self.hair[i].advance(lag[i], force[i]);
+        }
+        lateral.scatter(
+            head,
+            bridge[0],
+            incident[0],
+            waves,
+            force.map(|f| f * mobility),
+            self.z,
+        );
+        let spin_out = self
+            .twist_span
+            .scatter(spin, force.map(|f| f * self.torsion));
+        for (line, y) in self.twist.iter_mut().zip(spin_out) {
             line.0[head] = y;
+        }
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g1_bent_g_matches_the_travelling_root_at_one_khz() {
+        // Measure the actual impulse response, including the compensating delay.
+        let (time, bend) = (430., 0.5166);
+        let mut path = Bend::<24>::new();
+        let delay = path.tune(time, bend);
+        let w = std::f64::consts::TAU * 1000. / RATE;
+        let root = (2. / (1. + (1. + 4. * bend * w * w).sqrt())).sqrt();
+        let (mut re, mut im) = (0., 0.);
+        for n in 0..256 {
+            let y = path.pass(if n == 0 { 1. } else { 0. });
+            let phase = w * (n as f64 + delay - time * root);
+            re += y * phase.cos();
+            im += y * phase.sin();
+        }
+        assert!((re - 1.).abs() < 1e-6 && im.abs() < 0.001);
+    }
+
+    #[test]
+    fn g0_changing_bend_delay_preserves_wave_energy() {
+        let mut path = Bend::<24>::new();
+        let mut output = 0.;
+        for n in 0..128 {
+            path.tune(430. - n as f64, 0.5166);
+            output += path.pass(if n == 0 { 1. } else { 0. }).powi(2);
+            let stored: f64 = path.memory.iter().map(|x| x * x).sum();
+            assert!((output + stored - 1.).abs() < 1e-12);
         }
     }
 }

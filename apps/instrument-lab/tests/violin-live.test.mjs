@@ -2,6 +2,7 @@
 // G0/G3/G5 on the shipping WebAssembly instance and its actual physical cards.
 import {readFileSync} from 'node:fs'
 import {test as run} from 'node:test'
+import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
 
 const path=process.env.VIOLIN_LIVE_PAGE
@@ -17,25 +18,61 @@ const module=path&&new WebAssembly.Module(bytes('wasm'))
 const model=path&&bytes('model')
 function violin(){
   const v=new WebAssembly.Instance(module).exports
-  new Uint8Array(v.memory.buffer,v.card(),8864).set(model.subarray(0,8864))
+  new Uint8Array(v.memory.buffer,v.card(),14560).set(model.subarray(0,14560))
   v.init()
   v.controls(.58,0,1)
-  const block=new Float32Array(v.memory.buffer,v.buffer(),540)
+  const block=new Float32Array(v.memory.buffer,v.buffer(),1080)
   const times=[]
   function play(count,quantum=128){
-    const out=Array.from({length:4},()=>new Float32Array(count))
+    const out=Array.from({length:8},()=>new Float32Array(count))
     for(let j=0;j<count;j+=quantum){
       const n=Math.min(quantum,count-j)
       const begin=performance.now()
       assert(v.render(n))
       times.push(performance.now()-begin)
-      for(let i=0;i<4;i++)out[i].set(block.subarray(135*i,135*i+n),j)
+      for(let i=0;i<8;i++)out[i].set(block.subarray(135*i,135*i+n),j)
     }
     return out
   }
   return {v,play,times,block}
 }
 const rms=a=>Math.sqrt(a.reduce((s,x)=>s+x*x,0)/a.length)
+
+test('G3 a tap over a held key reaches the string before it returns',()=>{
+  // Run the embedded worklet and solver on a deterministic audio clock.
+  let Processor
+  runInNewContext(html.split('<script id="worklet" type="text/plain">')[1].split('</script>')[0],{
+    sampleRate:48000,AudioWorkletProcessor:class {port={postMessage(){}}},
+    registerProcessor:(_,type)=>{Processor=type}
+  })
+  const p=new Processor({processorOptions:{module,card:model.subarray(0,14560)}})
+  const outputs=Array.from({length:8},()=>[new Float32Array(128)])
+  const send=data=>p.port.onmessage({data})
+  const advance=n=>{for(let i=0;i<n;i++)assert(p.process([],outputs))}
+  send({type:'controls',level:.58,vibrato:0,pressure:1})
+  for(const slide of [false,true]){
+    const g={type:'note',string:0,stop:0,effort:1,slide}
+    const tap=()=>{
+      send({...g,stop:2,attack:true})
+      send({...g,restore:true})
+    }
+    send(g)
+    advance(40)
+    tap()
+    advance(20)
+    assert(Math.abs(p.output[128]-2**(-2/12))<.001,'A3 speaking length')
+    advance(20)
+    assert(Math.abs(p.output[128]-1)<.001,'open G3 restored')
+    tap()
+    send({...g,effort:0})
+    advance(40)
+    assert.equal(p.output[130],0,'released G must not start again')
+    send(g)
+    send({...g,effort:0,interrupted:true})
+    advance(10)
+    assert.equal(p.output[130],0,'a cancelled touch must not bow the string')
+  }
+})
 
 test('G5 same gestures, including stops and vibrato, across block boundaries',()=>{
   function phrase(n){
@@ -48,6 +85,22 @@ test('G5 same gestures, including stops and vibrato, across block boundaries',()
     return [attack,play(21000,n)]
   }
   assert.deepEqual(phrase(128),phrase(83))
+})
+
+test('G0 vibrato on a fractional stop stays on the fingerboard',()=>{
+  const {v,block}=violin()
+  const stop=.05,center=2**(-stop/12)
+  v.controls(.58,1,1)
+  v.note(0,stop,1,1)
+  let min=1,max=0
+  for(let i=0;i<240;i++){
+    assert(v.render(128))
+    if(i<100)continue
+    min=Math.min(min,block[128])
+    max=Math.max(max,block[128])
+  }
+  assert(max<=1,'vibrato passed the nut')
+  assert(min<center&&max>center,'the finger must still oscillate around the stop')
 })
 
 test('G0 resting, ringing, sleeping and restarting a shared bridge',()=>{
@@ -64,6 +117,21 @@ test('G0 resting, ringing, sleeping and restarting a shared bridge',()=>{
   assert.equal(rms(tail.subarray(-512)),0)
   v.note(3,0,1,0)
   assert(rms(play(20000)[3])>.01)
+})
+
+test('G3 a short lift reseats the bow before the next stop on G',()=>{
+  const {v,play}=violin()
+  v.controls(.58,.64,1)
+  for(const stop of [0,2,4,5]){
+    v.note(0,stop,1,0)
+    const normal=play(24576)[4]
+    // A 28 ms lift previously left the follower in flight. The next
+    // catch drove the normal notch above 12 N for a 2.3 N hand.
+    const peak=normal.reduce((m,x)=>Math.max(m,Math.abs(x)),0)
+    assert(peak>1&&peak<4,'normal bridge reaction '+peak+' N')
+    v.note(0,stop,0,0)
+    play(1344)
+  }
 })
 
 test('G5 sleep and reattack do not depend on the last block size',()=>{
@@ -116,6 +184,9 @@ test('G0 four active strings, repeated turns, pressure and travel',t=>{
     const a=play(4800)
     assert(a.every(b=>Number.isFinite(rms(b))))
     if(Math.sign(block[129])!==direction)turned=true
+    let load=0
+    for(let i=0;i<4;i++)load+=block[135*i+130]
+    assert(load<=2.300001,'total bow load '+load+' N')
     assert(block[131]>=.054&&block[131]<=.596&&block[133]>0)
   }
   assert(turned)

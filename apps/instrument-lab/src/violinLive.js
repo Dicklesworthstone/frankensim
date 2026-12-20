@@ -79,7 +79,7 @@ function bytes(id){
   return data
 }
 const model=bytes('model'),binary=bytes('wasm')
-const firstTouches=new Map()
+const startupTaps=new Map()
 const post=m=>node.port.postMessage(m)
 let shownDynamics,shownPressure,shownVibrato
 function options(){
@@ -125,7 +125,7 @@ function showNotes(){
   }
   litStrings=mask
 }
-function sync(){
+function sync(interruptedString){
   const next=new Map()
   for(const h of held.values()){
     next.set(h.string,h)
@@ -137,14 +137,30 @@ function sync(){
     if(h)playing.set(i,h)
     else playing.delete(i)
     const m={type:'note',string:i,stop:h?.stop||0,effort:h?.weight||0,slide:!!old&&sliding}
+    if(i===interruptedString)m.interrupted=true
+    if(old&&h&&old.id!==h.id){
+      // A different key is taking over the same string. Distinguish a new
+      // press from returning to a key underneath the one just released.
+      if(held.get(old.id)===old)m.attack=true
+      else m.restore=true
+    }
     if(ready)post(m)
-    else if(h)firstTouches.set(i,m)
   }
   showNotes()
 }
-function release(id){if(held.delete(id))sync()}
+function release(id,cancelled=false){
+  const h=held.get(id)
+  if(!h)return
+  held.delete(id)
+  // Only a completed tap needs replay. Moving across a row or cancelling
+  // a touch during startup must not add a second bow to the first chord.
+  if(!ready&&!cancelled&&playing.get(h.string)===h&&!startupTaps.has(h.string)){
+    startupTaps.set(h.string,h)
+  }
+  sync(cancelled?h.string:undefined)
+}
 function stop(){
-  firstTouches.clear()
+  startupTaps.clear()
   held.clear()
   expression=undefined
   $('gesture').hidden=true
@@ -156,20 +172,30 @@ function checkClosed(){
   // A new gesture can arrive before the old context's statechange event.
   if(context?.state==='closed')fail(Error('Audio closed. Play a note to restart.'))
 }
-function down(id,midi,explicit,stop,weight=1){
+function fingering(id,midi,lower=false){
+  const allowed=[3,2,1,0].filter(i=>midi>=roots[i]&&midi<=roots[i]+12)
+  if(lower)allowed.reverse()
+  const busy=new Set(Array.from(held).filter(([k])=>id!==k).map(([,h])=>h.string))
+  return allowed.find(i=>!busy.has(i))??allowed[0]
+}
+function down(id,midi,explicit,stop,weight=1,lower=false){
   checkClosed()
   let string=explicit
   const last=held.get(id)
   if(string===undefined){
-    const allowed=[3,2,1,0].filter(i=>midi>=roots[i]&&midi<=roots[i]+12)
-    const busy=new Set(Array.from(held).filter(([k])=>id!==k).map(([,h])=>h.string))
-    string=allowed.find(i=>!busy.has(i))??allowed[0]
+    // Motion within one piano key must not reassign a sustained note
+    // when a different finger frees up another string.
+    if(last?.midi===midi&&last.weight===weight)return
+    string=fingering(id,midi,lower)
   }
   stop=stop??midi-roots[string]
   if(last?.string===string&&last.stop===stop&&last.weight===weight)return
+  if(!ready)startupTaps.delete(string)
   held.delete(id)
-  held.set(id,{string,stop,midi,weight})
-  sync()
+  held.set(id,{id,string,stop,midi,weight})
+  // The same finger crossed strings. Lift the old bow at once, so a
+  // sweep cannot turn into a chord of minimum-duration taps.
+  sync(last?.string!==string?last?.string:undefined)
   if(!ready||context.state!=='running')enable()
 }
 function fail(error){
@@ -185,14 +211,14 @@ function fail(error){
   message('Audio unavailable. '+error.message,true)
 }
 async function boot(ctx){
-  const card=model.slice(0,8864)
+  const card=model.slice(0,14560)
   // A file: page has an opaque origin. Use a data module so the browser
   // can load the worklet even with file-to-file access disabled.
   const url='data:text/javascript;charset=utf-8,'+encodeURIComponent($('worklet').textContent)
   if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable. Try a secure browser window.')
   const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
   if(ctx!==context)return
-  const unit=new AudioWorkletNode(ctx,'cannone',{numberOfInputs:0,numberOfOutputs:4,outputChannelCount:[1,1,1,1],processorOptions:{module,card}})
+  const unit=new AudioWorkletNode(ctx,'cannone',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card}})
   const started=new Promise((resolve,reject)=>{
     const timer=setTimeout(()=>reject(Error('Timed out starting the bow.')),8000)
     unit.onprocessorerror=()=>{clearTimeout(timer);reject(Error('The bow processor failed to start.'))}
@@ -200,8 +226,8 @@ async function boot(ctx){
   })
   const mix=ctx.createGain()
   mix.gain.value=.5
-  const kernels=new Float32Array(model.buffer,8864)
-  for(let i=0;i<4;i++){
+  const kernels=new Float32Array(model.buffer,14560)
+  for(let i=0;i<8;i++){
     const path=ctx.createConvolver(),ir=ctx.createBuffer(2,48000,48000)
     path.normalize=false
     for(let c=0;c<2;c++){
@@ -280,14 +306,14 @@ function enable(){
       if(!ready){
         ready=true
         options()
-        // A tap may finish before the context is running. Send both edges
-        // and let the same minimum bow gesture handle it on the audio clock.
-        for(const [i,m] of firstTouches)if(!playing.has(i)){
-          post(m)
-          post({type:'note',string:i,stop:0,effort:0,slide:false})
-        }
-        firstTouches.clear()
+        // Replay the last completed tap per string. Then sync sends its
+        // release or restores the key still underneath on the audio clock.
         playing.clear()
+        for(const [i,h] of startupTaps){
+          post({type:'note',string:i,stop:h.stop,effort:h.weight,slide:false})
+          playing.set(i,h)
+        }
+        startupTaps.clear()
         sync()
       }
       $('start').textContent='Sound on'
@@ -385,10 +411,10 @@ for(const area of [$('board'),$('keys')]){
     release(e.pointerId)
   }
   area.onpointercancel=area.onlostpointercapture=e=>{
-    if(e.type==='pointercancel'||e.target===area)release(e.pointerId)
+    if(e.type==='pointercancel'||e.target===area)release(e.pointerId,true)
   }
   area.onkeydown=e=>{
-    if(e.code!=='Space'&&e.code!=='Enter')return
+    if(e.code!=='Space'&&e.code!=='Enter'&&e.code!=='NumpadEnter')return
     e.preventDefault()
     const b=e.target,s=b.dataset.string
     if(!e.repeat)down(e.code,Number(b.dataset.midi),s===undefined?undefined:Number(s))
@@ -453,7 +479,8 @@ window.addEventListener('keydown',e=>{
   }
   if(e.repeat||!map.has(e.code))return
   e.preventDefault()
-  down(e.code,map.get(e.code))
+  const midi=map.get(e.code)
+  down(e.code,midi,undefined,undefined,1,e.shiftKey)
 })
 window.addEventListener('keyup',e=>release(e.code))
 window.addEventListener('blur',stop)

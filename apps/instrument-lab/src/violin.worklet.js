@@ -7,13 +7,14 @@ class ViolinProcessor extends AudioWorkletProcessor {
     const v=this.v=new WebAssembly.Instance(module).exports
     new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(card)
     v.init()
-    this.output=new Float32Array(v.memory.buffer,v.buffer(),540)
+    this.output=new Float32Array(v.memory.buffer,v.buffer(),1080)
     this.packet=new Float32Array(28)
     this.countdown=0
     this.running=0
     this.clock=0
     this.release=0
     this.earliest=new Float64Array(4)
+    this.returnTo=[null,null,null,null]
     this.port.onmessage=({data:m})=>{
       if(m instanceof Float32Array){this.packet=m;return}
       if(m.type==='controls')v.controls(m.level,m.vibrato,m.pressure)
@@ -22,26 +23,33 @@ class ViolinProcessor extends AudioWorkletProcessor {
       }
       if(m.type==='note'){
         const i=m.string,bit=1<<i
-        if(m.effort){
-          v.note(i,m.stop,m.effort,m.slide)
-          if(!m.slide||!(this.running&bit))this.earliest[i]=this.clock+2880
-          this.running|=bit
-          this.release&=~bit
-        }else if(this.running&bit){
-          // A fast tap can deliver both events in a single quantum.
-          if(this.clock<this.earliest[i])this.release|=bit
-          else this.lift(i)
-        }
+        // Release and return-to-held-key can both arrive before a tap's
+        // first sample. A fresh attack still takes the string immediately.
+        if(!m.interrupted&&(this.running&bit)&&(!m.effort||m.restore)&&this.clock<this.earliest[i]){
+          this.returnTo[i]=m.effort?m:null
+          this.release|=bit
+        }else if(m.effort)this.play(m)
+        else if(this.running&bit)this.lift(i)
         this.countdown=0
       }
     }
     this.until=0
     this.port.postMessage('ready')
   }
+  play(m){
+    const i=m.string,bit=1<<i
+    this.v.note(i,m.stop,m.effort,m.slide)
+    if(m.interrupted)this.earliest[i]=this.clock
+    else if(!(this.running&bit)||m.attack||(!m.slide&&!m.restore))this.earliest[i]=this.clock+2880
+    this.running|=bit
+    this.release&=~bit
+    this.returnTo[i]=null
+  }
   lift(i){
     this.v.note(i,0,0,false)
     this.running&=~(1<<i)
     this.release&=~(1<<i)
+    this.returnTo[i]=null
     this.until=this.clock+96000
   }
   process(_,outputs){
@@ -49,7 +57,10 @@ class ViolinProcessor extends AudioWorkletProcessor {
     const n=outputs[0][0].length
     for(let offset=0;offset<n;offset+=128){
       if(this.release)for(let i=0;i<4;i++){
-        if((this.release&(1<<i))&&this.clock>=this.earliest[i])this.lift(i)
+        if((this.release&(1<<i))&&this.clock>=this.earliest[i]){
+          if(this.returnTo[i])this.play(this.returnTo[i])
+          else this.lift(i)
+        }
       }
       const block=Math.min(n-offset,128)
       this.clock+=block
@@ -57,7 +68,7 @@ class ViolinProcessor extends AudioWorkletProcessor {
         this.port.postMessage('fault')
         return false
       }
-      for(let i=0;i<4;i++){
+      for(let i=0;i<8;i++){
         const dst=outputs[i][0]
         for(let j=0;j<block;j++)dst[offset+j]=this.output[135*i+j]
       }

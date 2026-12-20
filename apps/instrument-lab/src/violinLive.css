@@ -67,7 +67,8 @@ input{width:100%;accent-color:var(--sun);display:block;cursor:pointer;margin:4px
 #keys button:hover{border-color:#e5b355}
 kbd{font:12px var(--mono);background:#223139;color:#f6e6c9;border:1px solid #3d4c51;border-bottom-width:2px;padding:2px 5px;border-radius:5px}
 #keys kbd{margin-top:8px}
-.hints{margin:14px 0 24px;flex-wrap:wrap;font-size:13px}
+.hints{margin:14px 0;flex-wrap:wrap;font-size:13px}
+#colour{margin:14px 0 22px;color:var(--mute);font-size:13px;line-height:1.9}
 details,footer{border-top:1px solid var(--line);padding:17px 0}
 summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90ch}
 @media(max-width:850px){
@@ -83,6 +84,8 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  h1{font-size:33px}.eyebrow{font-size:10px}
  button{padding:7px 11px}#transport{font-size:13px;gap:8px}
  #transport button{min-height:35px}
+ /* Keep the fingerboard under the first touch as sound starts. */
+ #start{width:9.5em}
  #message,#tip,.back,footer{font-size:12px}
  #message{margin-bottom:9px}#heard{font-size:19px;top:6px;right:9px}
  #guide{font-size:10px;left:8px;top:6px}
@@ -101,6 +104,7 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  footer{gap:5px;flex-wrap:wrap}
 }
 @media(max-width:460px){
+ #message{min-height:2lh}
  #controls output{float:none;display:block}
  #board span,#board .sharp span{font-size:11px;padding:1px}
  #meter{grid-template-columns:minmax(0,1fr) repeat(3,auto)}

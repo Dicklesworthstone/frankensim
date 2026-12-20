@@ -1,5 +1,5 @@
-//! Single-station version of the Woodhouse/Galluzzo thermal law used in
-//! tools/bowed_strings.rs. One common yield curve, four independent heat stores.
+//! Woodhouse/Galluzzo thermal law as in tools/bowed_strings.rs.
+//! One yield curve, independent temperatures at the two ribbon stations.
 use super::RATE;
 use std::f64::consts::PI;
 
@@ -10,6 +10,7 @@ const N: usize = 36;
 const GRID: usize = 1024;
 
 pub struct Law {
+    drag: [[f64; 2]; 9 * 32],
     strength: [f64; GRID + 1],
     scale: f64,
     bow: f64,
@@ -83,13 +84,43 @@ impl Law {
         for &(_, _, a) in &rates {
             cooling_diag += RATE * a;
         }
+        let drag = std::array::from_fn(|i| {
+            let mid = f64::from_bits(0.25_f64.to_bits() + ((2 * i as u64 + 1) << 46));
+            [mid.recip(), mid.powf(-0.4)]
+        });
         Self {
+            drag,
             strength,
             scale,
             bow,
             rates,
             cooling_diag,
         }
+    }
+
+    // Fractional power in every sliding iteration. Centre 32 intervals
+    // per binary octave, then expand (1+t)^(-2/5) with |t| <= 1/65.
+    // First omitted term < 6e-18. Use the original law outside the table.
+    fn drag(&self, x: f64) -> f64 {
+        let i = (x.to_bits().wrapping_sub(0.25_f64.to_bits()) >> 47) as usize;
+        let Some(&[inv, scale]) = self.drag.get(i) else {
+            return x.powf(-0.4);
+        };
+        let t = x * inv - 1.;
+        let mut p = 0.127531008;
+        for c in [
+            -0.13787136,
+            0.1507968,
+            -0.167552,
+            0.1904,
+            -0.224,
+            0.28,
+            -0.4,
+            1.,
+        ] {
+            p = p * t + c;
+        }
+        scale * p
     }
 }
 
@@ -109,7 +140,7 @@ impl Rosin {
     }
     // Positive traction times relative slip is heat. Follow the fast
     // branch until the turning point, then stick within the static cone.
-    fn slip(&mut self, delta: f64, a: f64) -> f64 {
+    fn slip(&mut self, law: &Law, delta: f64, a: f64) -> f64 {
         let v = delta.abs();
         let b = 0.27_f64;
         if v <= a * b.powf(-0.4)
@@ -124,7 +155,7 @@ impl Rosin {
         self.sliding = true;
         let mut u = v;
         for _ in 0..12 {
-            let drag = a * (u + b).powf(-0.4);
+            let drag = a * law.drag(u + b);
             let change = (u + drag - v) / (1. - 0.4 * drag / (u + b)).max(1e-12);
             u = (u - change).clamp(0., v);
             if change.abs() < 1e-9 {
@@ -134,24 +165,79 @@ impl Rosin {
         u.copysign(delta)
     }
 
-    pub fn contact(&mut self, law: &Law, load: f64, delta: f64, mobility: f64) -> f64 {
+    fn strength(&self, law: &Law) -> f64 {
+        let x = (self.rise * law.scale).clamp(0., GRID as f64);
+        let i = (x as usize).min(GRID - 1);
+        law.strength[i] + (x - i as f64) * (law.strength[i + 1] - law.strength[i])
+    }
+
+    // Eliminate the other traction at fixed slip (bowed_strings::tractions).
+    // Both strips have equal mobility. Twist crosses the ribbon in less
+    // than one step so the off-diagonal term acts in this same solve.
+    pub fn pair(
+        film: &mut [Self; 2],
+        law: &Law,
+        loads: [f64; 2],
+        free: [f64; 2],
+        mobility: f64,
+        cross: f64,
+    ) -> Option<[f64; 2]> {
+        if loads[1] < 1e-7 {
+            for r in film {
+                r.heat(law, 0., 0., 0.);
+            }
+            return Some([0.; 2]);
+        }
+        let coupling = cross / mobility;
+        let effective = mobility - coupling * cross;
+        let bounds: [f64; 2] =
+            std::array::from_fn(|i| 0.5 * loads[i] * effective * film[i].strength(law));
+        let mut slip = [0.; 2];
+        let mut force = [0.; 2];
+        for step in 0..64 {
+            let old = slip[1];
+            for i in 0..2 {
+                let delta = free[i] - coupling * (free[1 - i] - slip[1 - i]);
+                slip[i] = film[i].slip(law, delta, bounds[i]);
+                force[i] = (delta - slip[i]) / effective;
+            }
+            if (coupling * (old - slip[1])).abs() < 1e-10 {
+                for i in 0..2 {
+                    film[i].heat(law, loads[i], force[i], slip[i]);
+                }
+                return Some(force);
+            }
+            // Accelerate only a stable sliding pair. Differentiate the
+            // two slip equations to predict the next far-edge iterate.
+            // Still require the same residual on a fresh traction solve.
+            if step < 8 && slip[0] != 0. && slip[1] != 0. {
+                let slope =
+                    |i: usize| 1. - 0.4 * force[i].abs() * effective / (slip[i].abs() + 0.27);
+                let gain = coupling * coupling / (slope(0) * slope(1));
+                if (0.0..0.5).contains(&gain) {
+                    let correction = (slip[1] - old) * gain / (1. - gain);
+                    if correction.abs() < slip[1].abs() {
+                        slip[1] += correction;
+                    }
+                }
+            }
+        }
+        // Never use an unbalanced pair to drive the instrument.
+        None
+    }
+
+    fn heat(&mut self, law: &Law, load: f64, force: f64, slip: f64) {
         let mut rhs = RATE * CAPACITY * self.rise;
         let mut diag = RATE * CAPACITY;
-        let (force, turnover, bow) = if load > 1e-7 {
-            let x = (self.rise * law.scale).clamp(0., GRID as f64);
-            let i = (x as usize).min(GRID - 1);
-            let strength =
-                law.strength[i] + (x - i as f64) * (law.strength[i + 1] - law.strength[i]);
-            let slip = self.slip(delta, 0.5 * load * mobility * strength);
-            let force = (delta - slip) / mobility;
+        let (turnover, bow) = if load > 0. {
             let travel = slip.abs() / (AREA_RADIUS * load.sqrt());
             rhs += PRESSURE * force * slip / load;
             diag += CAPACITY * travel / PI;
-            (force, 0.375 * travel, law.bow)
+            (0.375 * travel, law.bow)
         } else {
             self.sliding = false;
             if self.rise < 1e-5 {
-                return 0.;
+                return;
             }
             for (&(_, _, a), &[x, y]) in law.rates.iter().zip(&self.film) {
                 rhs += RATE * (a * x + 0. * y);
@@ -161,7 +247,7 @@ impl Rosin {
                 *x = (RATE * *x + r * self.rise) / (RATE + r);
                 *y = 0.;
             }
-            return 0.;
+            return;
         };
         for (&(r, weight, a), &[x, y]) in law.rates.iter().zip(&self.film) {
             let b = weight * bow / (RATE + r + turnover);
@@ -177,6 +263,39 @@ impl Rosin {
                 0.
             };
         }
-        force
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g1_sliding_power_matches_the_direct_law() {
+        let law = Law::new();
+        for i in 0..=9216 {
+            let x = 0.25 * (i as f64 / 1024.).exp2();
+            assert!((law.drag(x) / x.powf(-0.4) - 1.).abs() < 1e-15);
+        }
+    }
+
+    #[test]
+    fn g0_slip_heats_only_the_moving_strip() {
+        let law = Law::new();
+        let mut pair = [Rosin::new(), Rosin::new()];
+        let load = [0.2, 0.8];
+        let free = [1.3, 0.1];
+        let strength = pair[0].strength(&law);
+        let [a, b] = Rosin::pair(&mut pair, &law, load, free, 2., 0.4).unwrap();
+        let slip = free[0] - 2. * a - 0.4 * b;
+        assert!(
+            slip > 0. && (a - 0.5 * load[0] * strength * (0.27 + slip).powf(-0.4)).abs() < 1e-10
+        );
+        assert!((free[1] - 0.4 * a - 2. * b).abs() < 1e-10);
+        assert!(pair[0].rise > 0. && pair[1].rise == 0.);
+        assert_eq!(
+            Rosin::pair(&mut pair, &law, [0.; 2], free, 2., 0.4),
+            Some([0.; 2])
+        );
     }
 }

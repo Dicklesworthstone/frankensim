@@ -49,6 +49,9 @@
 <path d="M-106 -24V24" stroke="#5b331a" stroke-width="7"/>
 <path d="M-107 -24V24" stroke="#ffdb98" stroke-width="4"/>
 <g id="strings"></g>
+<g transform="translate(-140 14.5) rotate(4.8)"><title>Brass wolf suppressor on G · 0.220 g</title>
+<rect x="-3" y="-2.6" width="6" height="5.2" rx="1" fill="#db9b43" stroke="#4a2b0e"/>
+<path d="M-2 -1.2H2" stroke="#ffe8a1"/></g>
 <g id="bow" opacity=".80"><path d="M-87 -340h8V340h-8Z" fill="url(#hair)"/>
 <path d="M-68 -340Q-76 0 -68 340" stroke="#73311d" stroke-width="5" fill="none"/>
 <path d="M-67 -340Q-75 0 -67 340" stroke="#de9051" stroke-width="1" fill="none"/>
@@ -60,14 +63,14 @@
 </div>
 <div id="meter"><canvas id="trace" aria-label="Stereo mix, left pressure waveform"></canvas>
 <div><small>Bow speed</small><output id="speed">0.00 m/s</output></div>
-<div><small>Hair load</small><output id="load">0.00 N</output></div>
+<div><small>Hand load</small><output id="load">0.00 N</output></div>
 <div><small>Rosin rise</small><output id="heat">0.0 K</output></div>
 </div></div>
 <div id="controls"><div class="row"><h2>Bow hand</h2><button id="reset">Reset</button></div>
 <label for="dynamic">Dynamics <output id="dval"></output><input id="dynamic" type="range" value="58"></label>
 <label for="pressure">Pressure <output id="pval"></output><input id="pressure" type="range" min="65" max="130" value="100"></label>
-<label for="vibrato">Vibrato <output id="vval"></output><input id="vibrato" type="range" value="44"></label>
-<div class="row"><span>Slide between notes</span><button class="switch" id="glide" aria-pressed="false">Off</button></div>
+<label for="vibrato">Vibrato <output id="vval"></output><input id="vibrato" type="range" value="64"></label>
+<div class="row"><span>Slide between notes</span><button class="switch" id="glide" aria-label="Slide between notes" aria-pressed="false">Off</button></div>
 </div>
 </section>
 <section id="play" aria-label="Play notes">
@@ -77,12 +80,16 @@
 <div id="board" aria-label="Four violin strings"></div>
 <div id="keys" hidden aria-label="Keyboard"></div>
 <div class="hints"><span><kbd>Z</kbd> to <kbd>,</kbd> G3 – G4 &nbsp; <kbd>Q</kbd> to <kbd>I</kbd> G4 – G5</span><span><kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd> <kbd>6</kbd> <kbd>8</kbd> and <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> for sharps</span></div>
+<p id="colour">Try <kbd>B</kbd> for open D, then <kbd>Shift</kbd> + <kbd>B</kbd> for the same pitch on G. On the fingerboard, play D on each of the bottom two rows.</p>
 </section>
 <details><summary>Inside the live violin</summary>
 <p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A tap gives a short stroke of at least 60 ms.</p>
 <p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
-<p>The plate outline and sound holes come from the Il Cannone scan. Dots mark the stops. The bow and meters follow the most recent string. The drawing is schematic. Each string has its own virtual bow, so you can play combinations that one bow cannot reach. The trace shows the left microphone.</p>
-<p>The body retains 178 coupled modes from the Concert assembly. Web Audio applies the calculated stereo pressure response of each bridge notch in the room, with one second of decay. No recorded notes are used. This model simplifies string losses and uses a single contact point per string, pinned afterlengths and transverse motion in one plane. The studio performance also solves hair flexure, two edges, a second polarization and more detailed propagation.</p>
+<p>The plate outline and sound holes come from the Il Cannone scan. Dots mark the stops. The bow and meters follow the most recent string. The drawing is schematic. The trace shows the left microphone.</p>
+<p>Hold a low note and add a higher one. The hand shares up to 2.3 N across the strings and gives the upper voice more bow travel. The draws move independently, so you can play combinations a single ribbon cannot reach.</p>
+<p>Try increasing pressure on a sustained note. The player moves closer to the bridge and lays the hair flatter. Two points across the ribbon can grip or slip separately. Rosin rise shows their average warming weighted by the share of the load. When the string springs away from the hair, the force on it can drop to zero even while the hand is pressing.</p>
+<p>The bow hair stretches under friction. String bending lets shorter waves travel faster. The brass sleeve on G moves with the string behind the bridge. It changes the way the whole bridge responds, even when you play C♯ on A. Its size and position follow the Concert experiment.</p>
+<p>Both the sideways pull and the downward push at each notch drive the same 178 body and air modes. Web Audio carries those eight forces to a stereo pair 1.6 m away, using a second of calculated room response. No recorded notes are used. This model simplifies string losses, hair flexure and the tailpiece. The studio performance also solves bow motion across strings and more detailed wave propagation.</p>
 </details>
 <footer>FrankenSim · WebAssembly + Web Audio <a href="@@STUDIO@@">Hear Bach’s Chaconne ↗</a></footer>
 </main>

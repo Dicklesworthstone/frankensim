@@ -1,15 +1,15 @@
-//! Live bow and passive four-port instrument. Build as a standalone cdylib.
+//! Live bow and passive eight-port instrument. Build as a standalone cdylib.
 mod rosin;
 mod shell;
 mod string;
 use rosin::Law;
-use shell::{Four, Shell};
+use shell::{Ports, Shell};
 use std::cell::RefCell;
-use string::StringState;
+use string::{StringState, Wrist};
 
 const RATE: f64 = 96000.;
 const FRAMES: usize = 128;
-const COUNT: usize = 40 + 178 * 6;
+const COUNT: usize = 40 + 178 * 10;
 const PROBES: usize = 7;
 const CHANNEL: usize = FRAMES + PROBES;
 struct Violin {
@@ -17,7 +17,8 @@ struct Violin {
     strings: [StringState; 4],
     law: Law,
     step: usize,
-    filter: [Four; 16],
+    elapsed: f64,
+    filter: [Ports; 16],
     dynamic: f64,
     vibrato: f64,
     pressure: f64,
@@ -27,16 +28,17 @@ struct Violin {
 }
 impl Violin {
     fn new(card: &[f64; COUNT]) -> Self {
-        let strings = std::array::from_fn(|i| StringState::new(&card[i * 10..][..10]));
-        let shell = Shell::new(&card[40..], strings.each_ref().map(|s| s.z));
+        let strings = std::array::from_fn(|i| StringState::new(&card[i * 10..][..10], i == 0));
+        let shell = Shell::new(&card[40..], std::array::from_fn(|i| strings[i % 4].z));
         Self {
             strings,
             shell,
             law: Law::new(),
             step: 0,
-            filter: [[0.; 4]; 16],
+            elapsed: 0.,
+            filter: [[0.; 8]; 16],
             dynamic: 0.58,
-            vibrato: 0.4,
+            vibrato: 0.64,
             pressure: 1.,
             active: false,
             tail: 0,
@@ -44,21 +46,52 @@ impl Violin {
         }
     }
 
-    fn sample(&mut self) {
+    fn sample(&mut self) -> bool {
         let step = self.step;
         let head = step & 511;
-        if step % 8 == 0 {
-            for s in &mut self.strings {
-                s.hand(self.dynamic, self.vibrato, self.pressure, 8. / RATE);
+        if step.is_multiple_of(8) {
+            let dt = 8. / RATE;
+            self.elapsed += dt;
+            let wrist = Wrist::at(self.elapsed, self.vibrato);
+            // Split the player's kinetic energy between independent draws.
+            let count = self.pending.count_ones();
+            let draw = (0.13 + 0.47 * self.dynamic) / (count.max(1) as f64).sqrt();
+            // On a double stop give the top voice the longer draw and
+            // let the lower voice recede after the initial roll.
+            let duet = count == 2;
+            let grips = std::array::from_fn::<_, 4, _>(|i| {
+                let balance = if !duet || self.pending & (1 << i) == 0 {
+                    0.
+                } else if self.pending >> i == 1 {
+                    0.24
+                } else {
+                    -0.16
+                };
+                self.strings[i].hand(draw, &wrist, self.pressure, dt, balance)
+            });
+            // The Concert player has up to 2.3 N to share between strings.
+            // Keep the requested balance as more fingers join a chord.
+            let effort = (grips.iter().sum::<f64>() / 2.3).max(1.);
+            for (s, grip) in self.strings.iter_mut().zip(grips) {
+                s.load(grip / effort, dt);
             }
         }
-        let incoming = self.strings.each_ref().map(|s| s.incident(head));
+        let incoming =
+            std::array::from_fn::<_, 8, _>(|i| self.strings[i % 4].incident(i / 4, head));
         let (loads, v) = self.shell.step(incoming.map(|(a, b)| a + b));
         self.filter[step & 15] = loads;
         for (i, s) in self.strings.iter_mut().enumerate() {
-            s.advance(head, &self.law, v[i], incoming[i]);
+            if !s.advance(
+                head,
+                &self.law,
+                [v[i], v[i + 4]],
+                [incoming[i], incoming[i + 4]],
+            ) {
+                return false;
+            }
         }
         self.step = step.wrapping_add(1);
+        true
     }
 
     fn render(&mut self, out: &mut [f32], n: usize) -> bool {
@@ -73,11 +106,14 @@ impl Violin {
             n
         };
         for i in 0..frames {
-            self.sample();
-            self.sample();
+            if !self.sample() || !self.sample() {
+                out.fill(0.);
+                self.active = false;
+                return false;
+            }
             // 96 -> 48 kHz Hamming-windowed half-band FIR.
             let k = (self.step & 15) + 16;
-            for j in 0..4 {
+            for j in 0..8 {
                 let x = |back: usize| self.filter[(k - 1 - back) & 15][j];
                 let y = 0.501872920 * x(7) + 0.304947517 * (x(6) + x(8))
                     - 0.068411777 * (x(4) + x(10))
@@ -91,12 +127,16 @@ impl Violin {
                 out[j * CHANNEL + i] = y as f32;
             }
         }
-        for (i, s) in self.strings.iter().enumerate() {
+        for i in 0..8 {
             if frames < n {
                 // The rest of this channel, including its end probes, is idle.
                 out[i * CHANNEL + frames..(i + 1) * CHANNEL].fill(0.);
                 continue;
             }
+            if i >= 4 {
+                continue;
+            }
+            let s = &self.strings[i];
             let start = i * CHANNEL + FRAMES;
             let force = out[i * CHANNEL + n - 1];
             out[start..start + PROBES].copy_from_slice(&[
@@ -105,7 +145,7 @@ impl Violin {
                 s.pressure as f32,
                 s.position as f32,
                 s.contact as f32,
-                s.rosin.rise as f32,
+                s.rise() as f32,
                 force,
             ]);
         }
@@ -114,11 +154,12 @@ impl Violin {
             if self.tail == 0 {
                 self.active = false;
                 self.step = 0;
+                self.elapsed = 0.;
                 self.shell.clear();
-                self.filter.fill([0.; 4]);
+                self.filter.fill([0.; 8]);
                 CARD.with_borrow(|card| {
                     for (i, s) in self.strings.iter_mut().enumerate() {
-                        *s = StringState::new(&card[i * 10..][..10]);
+                        *s = StringState::new(&card[i * 10..][..10], i == 0);
                     }
                 });
             }
@@ -128,11 +169,12 @@ impl Violin {
 }
 
 // One worklet owns one Wasm instance. The host copies coefficient rows
-// before initialization. Output and probes are fixed-size planar buffers.
+// before initialization. The first four rows carry lateral forces and
+// probes. The next four carry normal forces with the same channel stride.
 thread_local! {
     static CARD:RefCell<[f64;COUNT]>=const {RefCell::new([0.;COUNT])};
     static ENGINE:RefCell<Option<Violin>>=const {RefCell::new(None)};
-    static BLOCK:RefCell<[f32;CHANNEL*4]>=const {RefCell::new([0.;CHANNEL*4])};
+    static BLOCK:RefCell<[f32;CHANNEL*8]>=const {RefCell::new([0.;CHANNEL*8])};
 }
 
 #[unsafe(no_mangle)]
@@ -150,12 +192,14 @@ pub extern "C" fn init() {
 #[unsafe(no_mangle)]
 pub extern "C" fn controls(dynamic: f64, vibrato: f64, pressure: f64) {
     ENGINE.with_borrow_mut(|v| {
-        if let Some(v) = v {
-            if dynamic.is_finite() && vibrato.is_finite() && pressure.is_finite() {
-                v.dynamic = dynamic.clamp(0., 1.);
-                v.vibrato = vibrato.clamp(0., 1.);
-                v.pressure = pressure.clamp(0.5, 1.5);
-            }
+        if let Some(v) = v
+            && dynamic.is_finite()
+            && vibrato.is_finite()
+            && pressure.is_finite()
+        {
+            v.dynamic = dynamic.clamp(0., 1.);
+            v.vibrato = vibrato.clamp(0., 1.);
+            v.pressure = pressure.clamp(0.5, 1.5);
         }
     });
 }
