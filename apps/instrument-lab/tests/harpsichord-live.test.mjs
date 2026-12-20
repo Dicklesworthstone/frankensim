@@ -35,6 +35,19 @@ for (const engine of ["chromium", "webkit"]) {
           AudioWorkletNode.prototype.connect = function (dest, ...args) {
             if (dest !== this.context.destination) return connect.call(this, dest, ...args);
             window.manualPort = this.port;
+            // Record the first moving keys on the audio clock. A stale tap
+            // can finish before the next animation frame.
+            window.firstKeys = undefined;
+            const firstMotion = ({ data }) => {
+              if (!data.field) return;
+              const moving = [];
+              for (let i = 0; i < 112; i += 2)
+                if (data.field[i] || data.field[i + 1]) moving.push(36 + i / 2);
+              if (!moving.length) return;
+              window.firstKeys = moving;
+              this.port.removeEventListener("message", firstMotion);
+            };
+            this.port.addEventListener("message", firstMotion);
             const analyser = this.context.createAnalyser();
             const silent = this.context.createGain();
             silent.gain.value = 0;
@@ -97,6 +110,19 @@ for (const engine of ["chromium", "webkit"]) {
         await page.waitForFunction(() => document.querySelector("#liveNotes").textContent === "Ready to play");
         assert.equal(await page.evaluate(() => window.finishRepeat()), 1);
         await waitForQuiet();
+        const key = (n) => page.locator('#manualKeys [data-key="' + n + '"]');
+        // Holding a focused button is one stroke, even across auto-repeat
+        // and the release deadline used for assistive clicks.
+        for (const code of ["Enter", "Space"]) {
+          await key(60).focus();
+          await page.keyboard.down(code);
+          assert.equal(await notes.textContent(), "C4");
+          await page.keyboard.down(code);
+          await page.waitForTimeout(450);
+          assert.equal(await notes.textContent(), "C4");
+          await page.keyboard.up(code);
+          assert.equal(await notes.textContent(), "Ready to play");
+        }
         // The lower manual remains depressed while the upper range moves.
         await page.keyboard.down("c");
         await page.keyboard.down("d");
@@ -114,7 +140,6 @@ for (const engine of ["chromium", "webkit"]) {
         assert.equal(await page.locator("#bassKeys").isVisible(), false);
         await page.keyboard.press("x");
         await page.click('[data-ranks="2"]');
-        const key = (n) => page.locator('#manualKeys [data-key="' + n + '"]');
         await page.keyboard.down("a");
         await key(48).hover();
         await page.mouse.down();
@@ -122,6 +147,12 @@ for (const engine of ["chromium", "webkit"]) {
         assert.equal(await notes.textContent(), "C3");
         await key(49).hover();
         assert.equal(await notes.textContent(), "C♯3");
+        await page.keyboard.press("Escape");
+        await key(50).hover();
+        assert.equal(await notes.textContent(), "Ready to play");
+        await page.mouse.up();
+        await page.mouse.down();
+        assert.equal(await notes.textContent(), "D3");
         await page.mouse.up();
         assert.equal(await notes.textContent(), "Ready to play");
         await page.setViewportSize({ width: 390, height: 844 });
@@ -152,6 +183,36 @@ for (const engine of ["chromium", "webkit"]) {
         await page.keyboard.down("a");
         await page.waitForFunction(() => window.energy?.() > 0.01);
         await page.keyboard.up("a");
+        // Interrupt a cold start with a key already down. The retry must
+        // discard this stroke and any input while audio was unavailable.
+        const blocked = Promise.withResolvers();
+        await page.route("**/*.bin", (route) => blocked.promise.then(() => route.abort()), { times: 1 });
+        await page.setViewportSize({ width: 844, height: 390 });
+        await page.reload();
+        await key(60).waitFor();
+        await page.keyboard.down("a");
+        blocked.resolve();
+        const retry = page.getByRole("button", { name: "Retry audio" });
+        await retry.waitFor();
+        await page.keyboard.down("d");
+        assert.equal(await notes.textContent(), "Audio unavailable");
+        assert.equal(await page.locator('#manual [data-key][aria-pressed="true"]').count(), 0);
+        const download = Promise.withResolvers();
+        await page.route("**/*.bin", (route) => download.promise.then(() => route.continue()), { times: 1 });
+        await retry.click();
+        // A tap released during loading must not turn into a chord with G.
+        await page.keyboard.press("s");
+        await page.keyboard.down("g");
+        assert.equal(await notes.textContent(), "G4");
+        download.resolve();
+        await page.waitForFunction(() => document.querySelector("#liveStatus").textContent.includes("48 kHz"));
+        assert.equal(await page.locator("#liveHeading").isVisible(), false);
+        await page.waitForFunction(() => window.firstKeys && window.energy() > 0.01);
+        assert.deepEqual(await page.evaluate(() => window.firstKeys), [67]);
+        await page.keyboard.up("g");
+        await page.keyboard.up("a");
+        await page.keyboard.up("d");
+        assert.equal(await notes.textContent(), "Ready to play");
         assert.deepEqual(errors, []);
       } finally {
         await browser.close();

@@ -23,13 +23,17 @@ async function bytes(url: string) {
 }
 async function load(context: AudioContext) {
   if (!context.audioWorklet) throw Error("Live play needs AudioWorklet over HTTPS or localhost.");
+  const [module, data] = await Promise.all([
+    bytes(wasm).then((src) => WebAssembly.compile(src)),
+    bytes(table),
+  ]);
+  // A failed download can be retried. Register the processor only once,
+  // after all constructions are present.
+  if (Object.values(offsets).some(([base, count]) => 4 * (base + count) > data.byteLength))
+    throw Error("Incomplete instrument construction.");
   const url = URL.createObjectURL(new Blob([processor], { type: "text/javascript" }));
   try {
-    const [module, data] = await Promise.all([
-      bytes(wasm).then((src) => WebAssembly.compile(src)),
-      bytes(table),
-      context.audioWorklet.addModule(url),
-    ]);
+    await context.audioWorklet.addModule(url);
     return { module, data };
   } finally {
     URL.revokeObjectURL(url);
@@ -45,7 +49,9 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     status = get("liveStatus");
   const field = new Uint8Array(2 * take.wires.length + take.wires.length / take.card.ranks);
   let sounding = false;
+  let failed = false;
   const holders = new Map<string, number>();
+  const pointers = new Set<number>();
   const tapReleases = new Map<number, number>();
   const visibleKeys = new Map<number, HTMLButtonElement>();
   const bassStart = () => Math.max(2, octave - 1) * 12 + 12;
@@ -56,16 +62,19 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     ranks = 3;
   let connected = false;
   type Stroke = { frame: number; key: number; velocity: number; ranks: number };
-  const pending: Stroke[] = [];
+  // A late worklet would play every overdue event in the same sample.
+  // Start from the keys still down, preserving each stroke's touch and ranks.
+  const pending = new Map<number, Stroke>();
   function send(key: number, velocity = 0) {
     const event = { frame: Math.round(context.currentTime * context.sampleRate), key, velocity, ranks };
     if (node) node.port.postMessage(event);
-    else pending.push(event);
+    else if (velocity > 0) pending.set(key, event);
+    else pending.delete(key);
   }
   function unlock() {
     if (context.state !== "running")
       void context.resume().catch(() => {
-        status.textContent = "Audio paused. Tap a key to resume.";
+        if (!failed && !abort.signal.aborted) status.textContent = "Audio paused. Tap a key to resume.";
       });
   }
   function highlight() {
@@ -78,17 +87,21 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       [...notes]
         .sort((a, b) => a - b)
         .map(note)
-        .join("  ") || "Ready to play";
+        .join("  ") || (failed ? "Audio unavailable" : node ? "Ready to play" : "Preparing strings…");
   }
   function stopAll() {
+    // Capture can outlive Escape or a window blur. Require a fresh press
+    // before movement can start another glissando.
+    pointers.clear();
     for (const timer of tapReleases.values()) window.clearTimeout(timer);
     tapReleases.clear();
     holders.clear();
-    pending.length = 0;
+    pending.clear();
     if (node) send(0);
     highlight();
   }
   function hold(id: string, key?: number, velocity = Number(strike.value)) {
+    if (failed || abort.signal.aborted) return;
     const old = holders.get(id);
     if (old === key) return;
     holders.delete(id);
@@ -119,9 +132,9 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       const hint = document.createElement("kbd");
       hint.textContent = code;
       b.append(note(key), hint);
-      // Keyboard activation by a screen reader has no corresponding pointer.
+      // Assistive activation can arrive without a keydown or pointer.
       b.onclick = (e) => {
-        if (e.detail !== 0) return;
+        if (e.detail !== 0 || failed || abort.signal.aborted) return;
         const id = "click" + key;
         // A second accessible activation is a new stroke. Cancel the old
         // release even when the octave controls have rebuilt the button.
@@ -167,7 +180,10 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
       e.pointerType === "pen" && e.pressure ? e.pressure : undefined,
     );
   };
-  const release = (e: PointerEvent) => hold("p" + e.pointerId);
+  const release = (e: PointerEvent) => {
+    pointers.delete(e.pointerId);
+    hold("p" + e.pointerId);
+  };
   for (const row of [keys, bass]) {
     row.addEventListener(
       "pointerdown",
@@ -175,6 +191,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         if (e.button !== 0) return;
         e.preventDefault();
         row.setPointerCapture(e.pointerId);
+        pointers.add(e.pointerId);
         pointer(e);
       },
       options,
@@ -182,7 +199,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     row.addEventListener(
       "pointermove",
       (e) => {
-        if (row.hasPointerCapture(e.pointerId)) pointer(e);
+        if (pointers.has(e.pointerId) && row.hasPointerCapture(e.pointerId)) pointer(e);
       },
       options,
     );
@@ -194,10 +211,16 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
   window.addEventListener(
     "keydown",
     (e) => {
-      if (e.altKey || e.metaKey || e.ctrlKey || e.isComposing || get<HTMLDialogElement>("notes").open) return;
+      if (failed || e.altKey || e.metaKey || e.ctrlKey || e.isComposing || get<HTMLDialogElement>("notes").open)
+        return;
       const i = letters.indexOf(e.code);
       const low = lower.indexOf(e.code);
-      if (e.code === "Escape") stopAll();
+      if (e.code === "Enter" || e.code === "NumpadEnter" || e.code === "Space") {
+        if (!(e.target instanceof HTMLButtonElement) || !e.target.matches("#manual button[data-key]")) return;
+        // Treat a held key like a letter shortcut. Native button clicks
+        // repeat on Enter and wait until key-up on Space.
+        if (!e.repeat) hold(e.code, Number(e.target.dataset.key));
+      } else if (e.code === "Escape") stopAll();
       else if (e.code === "KeyZ" || e.code === "KeyX") {
         if (!e.repeat) layout(e.code === "KeyZ" ? -1 : 1);
       } else if (low >= 0 && !bass.hidden) {
@@ -262,19 +285,45 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         ? "Red cedar"
         : "Sitka spruce") + (take.card.stagger_m ? " · Lower front" : " · Level quills");
   panel.hidden = false;
-  status.textContent = "Preparing strings…";
+  function disconnect() {
+    if (!node) return;
+    node.onprocessorerror = null;
+    node.port.onmessage = null;
+    node.port.postMessage(null);
+    node.disconnect();
+    node = undefined;
+  }
   const fail = (error: unknown) => {
-    if (abort.signal.aborted) return;
-    status.textContent =
-      error instanceof Error ? error.message : "Audio interrupted. Reopen live play to try again.";
+    if (failed || abort.signal.aborted) return;
+    failed = true;
+    disconnect();
+    stopAll();
+    sounding = false;
+    field.fill(0);
+    get("liveEnergy").textContent = "0 µJ";
+    paint();
+    panel.inert = true;
+    const retry = document.createElement("button");
+    retry.textContent = "Retry audio";
+    retry.onclick = () => {
+      if (!failed || abort.signal.aborted) return;
+      unlock();
+      void prepare();
+    };
+    status.replaceChildren(error instanceof Error ? error.message + " " : "Audio interrupted. ", retry);
     console.error(error);
   };
-  resources ??= load(context).catch((e) => {
-    resources = undefined;
-    throw e;
-  });
-  void resources
-    .then(({ module, data }) => {
+  async function prepare() {
+    failed = false;
+    panel.inert = false;
+    highlight();
+    status.textContent = "Preparing strings… Hold a key to play when ready.";
+    resources ??= load(context).catch((e) => {
+      resources = undefined;
+      throw e;
+    });
+    try {
+      const { module, data } = await resources;
       if (abort.signal.aborted) return;
       const [start, count] = offsets[take.wood]!;
       const ports = new Float32Array(data, 4 * start, count);
@@ -315,6 +364,7 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         }
         if (data === "ready") {
           status.textContent = "Live · 48 kHz";
+          highlight();
           return;
         }
         // The last visible energy byte can round down long before the wire
@@ -327,10 +377,13 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
         if (changed) paint();
       };
       node.connect(context.destination);
-      for (const event of pending) node.port.postMessage(event);
-      pending.length = 0;
-    })
-    .catch(fail);
+      for (const event of pending.values()) node.port.postMessage(event);
+      pending.clear();
+    } catch (error) {
+      fail(error);
+    }
+  }
+  void prepare();
   return {
     field,
     get sounding() {
@@ -338,9 +391,9 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     },
     exit() {
       abort.abort();
+      disconnect();
+      stopAll();
       midi.dispose();
-      node?.port.postMessage(null);
-      node?.disconnect();
       keys.replaceChildren();
       bass.replaceChildren();
       visibleKeys.clear();

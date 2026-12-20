@@ -1772,7 +1772,7 @@ body:not(.playing-live) :is(#liveHeading, #liveNotes, #liveEnergy),
 }
 @media (max-height: 540px) and (orientation: landscape) {
   .playing-live header { min-height: 36px; height: 38px; padding-block: 2px; }
-  .playing-live .heading, .playing-live #views { display: none; }
+  .playing-live .heading:not(:has(#liveStatus button)), .playing-live #views { display: none; }
   .playing-live #stage { height: clamp(90px, calc(100svh - 273px), 250px); }
   .playing-live .liveTools { padding: 5px 0; }
   #manualKeys { height: 102px; }
