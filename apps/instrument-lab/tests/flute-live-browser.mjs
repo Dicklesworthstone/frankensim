@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { Flutist } from '../src/flutePlayer.mjs';
+import { Flutist, packetSize } from '../src/flutePlayer.mjs';
 
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||'playwright');
 const browser=await chromium.launch({executablePath:process.env.CHROME,
@@ -77,6 +77,19 @@ try{
   await page.waitForFunction(()=>parseFloat(document.querySelector('#left-loads b').textContent)>0&&
     parseFloat(document.querySelector('#lip-size').textContent)>0);
   assert.equal(await page.locator('.hands b').count(),9);
+  // The right ring finger operates F sharp. G lifts it even while
+  // the keyboard shortcut for F sharp stays held.
+  const contact=pressed=>page.waitForFunction(expected=>{
+    const force=parseFloat(document.querySelectorAll('#right-loads b')[2].textContent);
+    return expected ? force>0 : force===0;
+  },pressed);
+  await page.keyboard.down('r');
+  await contact(true);
+  await page.keyboard.down('f');
+  await contact(false);
+  await page.keyboard.up('f');
+  await contact(true);
+  await page.keyboard.up('r');
   await page.evaluate(()=>document.querySelector('#player').open=false);
   for(const view of ['Keys','Jet','Bore','Flute']){
     const n=await page.evaluate(()=>samples.length);
@@ -153,6 +166,26 @@ try{
     assert.equal(await page.textContent('#note'),'—');
   }
   assert.equal(await page.getAttribute('#state','data-underruns'),'0');
+  // A short tail after a stall cannot reach the usual six-block prefill.
+  // Run the actual worklet with one published terminal block.
+  if(transport==='shared'){
+    const final=await page.evaluate(async size=>{
+      const ring=new SharedArrayBuffer(8+12*4*size);
+      const packet=new Float32Array(ring,8,size);
+      packet[949]=128;packet[950]=1;packet[951]=.5;
+      Atomics.store(new Int32Array(ring,0,2),0,1);
+      const tail=new AudioWorkletNode(playback,'flute-output',{
+        processorOptions:{blocks:12,ring},numberOfInputs:0,
+        numberOfOutputs:5,outputChannelCount:[2,1,1,1,1],
+      });
+      const snapshot=new Promise(resolve=>{tail.port.onmessage=({data})=>resolve(data);});
+      tail.connect(playback.destination,0);
+      const frame=await Promise.race([snapshot,new Promise(resolve=>setTimeout(resolve,2000))]);
+      tail.disconnect();
+      return frame&&[frame[181],frame[183]];
+    },packetSize);
+    assert.deepEqual(final,[128,.5]);
+  }
   assert.deepEqual([files,errors],[[],[]]);
   console.log(count,'exact stereo frames, four views, register, priority, slide, touch, no queue underruns or recordings',
     await page.evaluate(()=>playback.playbackStats?.toJSON?.()??'device statistics unavailable'));

@@ -77,7 +77,9 @@ export class Flutist {
     this.land=bottom ? !this.repeat&&(!blowing||dropping) :
       blowing&&key<=66&&drop>=9;
     this.octave=this.land&&blowing&&(drop===12||(bottom&&drop===13));
-    this.rise=blowing&&this.key<74&&key>=76;
+    // Include vented E♭5. A slow release from low D can spend most
+    // of a short note on the intervening resonance.
+    this.rise=blowing&&this.key<74&&key>=75;
     this.lead=this.repeat?7:blowing?13:0;
     if(this.land){
       // A slide through a low fingering already started clearing the
@@ -144,6 +146,15 @@ export class Flutist {
       if(j===1)d=Math.min(d,.009874);
       if(j===4)d+=.000055*pulse;
       u[j]=mix(this.from[j],d,move);
+    }
+    // On the climb into E5 or F5 the lower mode of the same fingering
+    // can take the attack. Bring the lips forward as the keys seat,
+    // then relax the reach once the upper register has caught.
+    if(this.rise&&(this.key===76||this.key===77)){
+      // Soft E needs the extra travel. At full pressure this would
+      // push the jet past the useful phase of the upper mode.
+      const advance=.15+(this.key===76 ? .05*ease((1-this.level)/.14) : 0);
+      u[1]*=1-advance*ease((a+11)/12)*ease((135-a)/80);
     }
     if(this.slur){
       u[0]=mix(this.from[0],pressure,ease(t/16));

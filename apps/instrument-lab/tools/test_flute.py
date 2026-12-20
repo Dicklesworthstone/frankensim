@@ -227,13 +227,20 @@ class Performance(unittest.TestCase):
         swap = movement(65,66)
         self.assertLess(np.argmax(swap[11]>.5), np.argmax(swap[9]>.5))
 
-
     def test_g3_clock_and_ornaments(self):
         notes=score()
         u=player(notes)
         # The same pitch sequence returns, with different stresses.
         entrances=[a for a,b,key,k in notes if k==1]
         self.assertFalse(np.array_equal(np.diff(entrances[:15]),np.diff(entrances[15:])))
+        # The quick G4–D5 jumps need the vent clear earlier than the
+        # longer ones, regardless of the duration of the final fermata.
+        jumps = [(a,b) for (_,end,old,_),(a,b,key,_) in zip(notes,notes[1:])
+                 if end==a and (old,key)==(67,74)]
+        self.assertEqual(len(jumps),5)
+        for a,b in jumps:
+            seated = np.array_equal(u[a-12,5:],pads(74))
+            self.assertEqual(seated, b-a<200, f'D5 at {a} ms')
         for a,b,key,bar in notes:
             if key==78 and bar in (19,20) and b-a>500:
                 moving=u[a+10:b-24,13]
@@ -315,7 +322,7 @@ class Performance(unittest.TestCase):
         # anticipated fingering keeps testing the same musical leap.
         warm = [(43,64), (52,74), (96,65), (149,82), (175,62), (319,76), (322,64),
                 (328,76), (405,74), (521,76), (523,76), (553,74), (980,79), (981,62),
-                (817,68), (995,71), (1001,76)]
+                (817,68), (995,71), (1001,76), (220,74), (734,74)]
         cold_crossings = [(212,76,True), (226,76,True), (331,77,True), (758,77,True),
                           (647,75,True), (944,75,True)]
         for i, midi, cold in [(i,m,False) for i,m in warm] + cold_crossings:
@@ -338,19 +345,25 @@ class Performance(unittest.TestCase):
                     # F4 after the intake used to spend its first half on F5.
                     first = pitch(data[(onset-start+40)*48:(onset-start+145)*48,1])
                     self.assertLess(abs(1200*np.log2(first/target)), 75)
-                if i in (43,52,817,1001):
+                if i in (43,52,220,734,817,1001):
                     # These had the right late pitch while the preceding
                     # note covered the attack. Measure coherent flow at the
                     # written pitch, so neither hiss nor an octave counts.
-                    def fundamental(x):
+                    def fundamental(x, hz=target):
                         w = np.hanning(len(x))
-                        phase = 2j*np.pi*target*np.arange(len(x))/RATE
+                        phase = 2j*np.pi*hz*np.arange(len(x))/RATE
                         return abs(np.dot(x*w,np.exp(phase)))/w.sum()
 
                     note = data[(onset-start)*48:,1]
                     early = fundamental(note[30*48:100*48])
                     late = fundamental(note[-85*48:-15*48])
                     self.assertGreater(early, late/5)
+                    if i in (220,734):
+                        # A D that stays weak throughout can pass the
+                        # attack/tail ratio and still be buried by G.
+                        at = (onset-start)*48
+                        g = fundamental(data[at-140*48:at-70*48,1], 392)
+                        self.assertGreater(fundamental(note[60*48:130*48]), g/4)
 
     def test_g2_g5_edge_and_tract(self):
         u=player(self.notes)

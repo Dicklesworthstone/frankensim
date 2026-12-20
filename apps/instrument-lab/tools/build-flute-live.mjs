@@ -16,6 +16,10 @@ export async function buildKeyboard(outDir){
   const exports=WebAssembly.Module.exports(module).map(e=>e.name);
   if(WebAssembly.Module.imports(module).length||!['buffer','setup','render','touch','live_noise'].every(k=>exports.includes(k)))
     throw Error('Build the self-contained flute engine with --features live-noise');
+  // The first touch-enabled engine returned zero for unknown buffers.
+  // A Float32Array at that address would silently read unrelated memory.
+  if(!new WebAssembly.Instance(module).exports.buffer(7))
+    throw Error('Rebuild the live flute engine with fingertip force output');
   const wasm='flute-'+createHash('sha256').update(bytes).digest('hex').slice(0,16)+'.wasm';
   const card=JSON.parse(execFileSync('python3',[resolve(root,'tools/flute_live.py')],{encoding:'utf8'}));
   card.packetSize=packetSize;

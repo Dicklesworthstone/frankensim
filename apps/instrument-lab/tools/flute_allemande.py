@@ -664,8 +664,16 @@ def player(notes, *, positions_only=False):
                 if key==64 and old-key>=9 and i+1<len(notes) and pitches[i+1]==74:
                     # Borrow less of the upper note in the quicker repeat.
                     lead = 8 if a-start[i-1]>=190 else 7
-                elif key==74 and old==67 and b-a<200:
+                elif key==74 and old==67 and stop[i]-a<200:
                     lead = 9
+                    # The brief vented D can fade behind the departing G
+                    # even with its fingering seated. Aim closer to the
+                    # edge and move forward as the tongue opens.
+                    attack = slice(max(0,a-24),min(stop[i],a+120))
+                    u = t[attack]-a
+                    focus = ease((u+24)/24)*ease((120-u)/70)
+                    controls[attack,1] *= 1-.09*focus
+                    controls[attack,4] *= 1-.65*focus
                 else:
                     continue
                 first = max(start[i-1],a-86)

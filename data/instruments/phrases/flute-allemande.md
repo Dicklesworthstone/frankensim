@@ -844,3 +844,27 @@ All four continuous runs use controls SHA-256
 | Warm 14K | `1c86cde6243dc340098c1028d658a23e8936bf61d47633cc804c550660173208` |
 | Cold silver | `796d4c604cc9124169118a0c415dc5df4344a3bfe87609c3a355e1098c9b17e2` |
 | Cold 14K | `6799737cc5c58bc465c63dfab23575bc71100a6fab5dd4633efa559e5ee02db4` |
+
+### Short G4 to D5 jumps
+
+At 44.689 and 154.529 s the player prepares the fingers 9 ms earlier
+and moves the lips forward while centring the jet. The timing test used
+to read the end of the final fermata instead of the end of the current D.
+The three longer jumps keep their original timing.
+
+At 154.529 s the D is now stronger than the preceding G in the warm
+gallery note window. Both warm takes have 1,004 of 1,022 note bodies
+within 75 cents there and all 1,022 at the mouth. The extra G attack
+at 154.62 s disappeared from the melody comparison. It still matches
+974 of 1,035 detections, with 170 of 910 joins differing by at least
+50 ms. The alternating registers still sound more even than Pahud's.
+
+All four runs use controls SHA-256
+`ca3eef063669aaf6d2d8e87522cc1ed965cfffedf7e7c211544ebefc909156ae`.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `cdd4ea94a065f34d37aeb413bf6b832f0c535fde42d899ce5712c69f967673d6` |
+| Warm 14K | `c2e18703d57f57328470eaa4342b3035ec68bfd3e815fef27f638f1368531d32` |
+| Cold silver | `d60fd0f23b56fc198d0f5506d8dc4bad2dee4f618da74b4c205b806617fe586d` |
+| Cold 14K | `5aa96e0257826bc32d4cc66a0cc578a8016426d5f7a32d06e485710447181a95` |

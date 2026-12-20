@@ -32,15 +32,17 @@ class FluteOutput extends AudioWorkletProcessor {
       this.source.onmessage=({data})=>{
         this.queue[(this.front+this.count)%this.queue.length]=data;
         this.count++;
-        if(this.count>=this.prefill||data[950])this.running=true;
       };
     };
   }
   process(_,outputs){
     const left=outputs[0][0],right=outputs[0][1];
-    if(this.shared){
-      this.count=Atomics.load(this.shared,0);
-      if(this.count>=this.prefill)this.running=true;
+    if(this.shared)this.count=Atomics.load(this.shared,0);
+    if(!this.voice&&!this.running&&this.count){
+      // After an underrun the worker may reach rest before a full
+      // prefill. Drain the published tail, including the last exposure.
+      const last=(this.front+this.count-1)%this.queue.length;
+      this.running=this.count>=this.prefill||!!this.queue[last][950];
     }
     for(let i=0;i<left.length&&this.running;){
       if(this.voice&&!this.offset){

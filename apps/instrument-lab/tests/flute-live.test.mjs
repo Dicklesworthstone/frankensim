@@ -191,6 +191,25 @@ test('G2. Low D survives a second tap under the tongue and interrupted slides',(
   }
 });
 
+test('G2. Soft climbs clear the lower resonance while the keys change',()=>{
+  for(const [from,to,start] of [[62,75,80],[66,76,150],[69,76,150],[64,77,150]]){
+    const p=voice(),left=new Float32Array(4800),air=left.slice();
+    p.gesture(from,.86,.5);
+    for(let i=0;i<78;i++)p.render(128,false);
+    p.gesture(to,.86,.5,true);
+    for(let i=0;i<start+100;i++){
+      p.render(48,false);
+      if(i<start)continue;
+      const offset=(i-start)*48;
+      air.set(p.inlet.subarray(0,48),offset);
+      for(let j=0;j<48;j++)left[offset+j]=p.audio[2*j];
+    }
+    const hz=440*2**((to-69)/12);
+    for(const signal of [left,air])assert.ok(Math.abs(frequency(signal)-hz)<15,
+      `soft climb from ${from} to ${to}`);
+  }
+});
+
 test('G2. Wide descents settle in the bass register at the mouth and receiver',()=>{
   for(const [top,bass] of [[74,64],[86,63]]){
     const p=voice();
