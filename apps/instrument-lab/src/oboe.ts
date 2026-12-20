@@ -892,8 +892,8 @@ function playPassage(at: number, camera: string, scopeName: string, player = gas
     // The canvas is hidden while the new page is being verified.
     const own = token, from = document.activeElement;
     void ready.then(() => {
-      if (own === token && document.activeElement === from && display)
-        el("player").focus({ preventScroll: true });
+      if (own === token && document.activeElement === from && display && view === camera)
+        (camera === "player" ? el("player") : canvas).focus({ preventScroll: true });
     });
   }
   el("choices").scrollIntoView({ block: "start" });
@@ -942,6 +942,19 @@ function init() {
           el("turn").onclick = listen(notes.find((n) => n[4] === 3 && n[3] === 33)!);
           if (takes[5].substitutions) {
             el("registers").hidden = false;
+            // Read both instants on the oboe clock, even when the visitor
+            // comes from a different player, a loop or the vent experiment.
+            const corrente = schedules[5]!.filter(n => n[4] === 2);
+            const octaveCue = (note: Note, play: boolean) => () => {
+              comparing = false;
+              pin = -1;
+              const frame = note[0] + (play ? 0 : Math.floor(note[1] / 2));
+              playPassage(frame / rate, "octave", "tone", 5, play);
+              stage?.reset();
+            };
+            el("octaves").onclick = octaveCue(corrente.find(n => n[3] === 14)!, true);
+            el("upperSharp").onclick = octaveCue(corrente.find(n => n[3] === 15 && n[2] === 80)!, false);
+            el("lowerSharp").onclick = octaveCue(corrente.find(n => n[3] === 15 && n[2] === 68)!, false);
             el("bassLine").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 48)!);
             el("brokenChords").onclick = listen(notes.find((n) => n[4] === 4 && n[3] === 7)!);
           }

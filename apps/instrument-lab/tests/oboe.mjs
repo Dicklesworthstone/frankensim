@@ -643,6 +643,31 @@ try {
           }
           assert.deepEqual(trial.notes.slice(d - 1, d + 1).map(n => n[2]), [69, 62]);
           assert(power60(d, 20) > power60(d, -90) / 4, "Bourrée low D more than 6 dB below A");
+          // Across the beat the player slurs G into F sharp. A tongue
+          // stroke left a 12–14 dB hole relative to the 100 ms mean.
+          for (const bar of [39, 40, 41, 42]) {
+            const i = writtenIndex(4, bar, bar === 41 ? 6 : 5);
+            assert.deepEqual(trial.notes.slice(i - 1, i + 1).map(n => n[2]), [79, 78]);
+            assert.equal(trial.notes[i][5], true);
+            const crossing = windowAt(i, -50, 4800, false);
+            const mean = crossing.reduce((sum, x) => sum + x * x, 0) / 10;
+            for (let t = 0; t < crossing.length; t += 480) {
+              const power = crossing.subarray(t, t + 480).reduce((sum, x) => sum + x * x, 0);
+              assert(power > mean / 5, "Break before F sharp in Bourrée bar " + bar);
+            }
+          }
+          // The low D faded early and C could split at its release.
+          // Test the tail as well as the body of each bass answer.
+          for (const [bar, midi, hz] of [[48, 62, 294], [50, 60, 262]]) {
+            const i = writtenIndex(4, bar, 4);
+            assert.equal(trial.notes[i][2], midi);
+            assert(power60(i, 220) > power60(i, 90) / 2, "Short bass in Bourrée bar " + bar);
+            for (const ms of [30, 230]) {
+              const pitch = frequency(windowAt(i, ms, 2400, false));
+              assert(pitch && Math.abs(1200 * Math.log2(pitch / hz)) < 65,
+                "Bourrée bar " + bar + " bass at +" + ms + " ms sounded at " + pitch + " Hz");
+            }
+          }
           // A–B–A, then hold G sharp until a single late turn.
           const turn = writtenIndex(4, 69, 7);
           for (const [note, ms, midi] of [
@@ -877,13 +902,22 @@ try {
             assert(trial.notes[i + 1][0] - trial.notes[i][0] - trial.notes[i][1] > 0.4 * 48000);
             assert.equal(trial.notes[i + 1][5], false);
           }
-          for (const [id, dance, bar] of [["cadence",1,20],["turn",3,33],["bassLine",4,48],["brokenChords",4,7]]) {
+          for (const [id, dance, bar] of [["cadence",1,20],["turn",3,33],["octaves",2,14],["bassLine",4,48],["brokenChords",4,7]]) {
             const n = await page.evaluate(() => buffers.length);
             await page.click("#" + id);
             await page.waitForFunction(i => buffers.length > i, n);
             const t = trial.notes.find(v => v[4] === dance && v[3] === bar)[0];
             assert.equal(Math.round((await page.evaluate(i => buffers[i].args[1], n)) * 48000), t % 192000);
             await page.click("#play");
+          }
+          for (const [id, name, lift] of [["upperSharp", "G♯5", 100], ["lowerSharp", "G♯4", 0]]) {
+            await page.click("#" + id);
+            await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="octave"]');
+            await page.waitForFunction(name => document.querySelector("#score .written").textContent === name, name);
+            assert.equal(await page.textContent("#portLabel"), "Hole 3 · " + lift + "% lift");
+            assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
+            assert((await page.textContent("#note")).startsWith(name + " · Mic "));
+            await snap(id);
           }
           // A low C needs its own ledger line and pitch comparator.
           // Check that the roll and staff agree after a long seek.

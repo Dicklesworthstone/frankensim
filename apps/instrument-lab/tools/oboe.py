@@ -468,6 +468,14 @@ def phrase(notes, rows, dance):
         for i, (note, _) in enumerate(group, 1):
             if air or (dance == 1 and ((bar == 3 and i in (3, 7, 10)) or (bar == 17 and i == 13))):
                 note[5] = False
+            elif dance == 4 and 39 <= bar <= 42 and note[2] == 78:
+                # Park carries G through F sharp across the beat in
+                # both descents and their lighter answers.
+                note[5] = True
+            elif dance == 4 and bar in (39, 40) and note[2] in (76, 75):
+                # Carry the first pair through E, D sharp and E.
+                # The echo separates those last three notes.
+                note[5] = True
             elif dance == 4 and bar == 69 and i >= 4:
                 note[5] = True
             width, air = fixed[i] if i in fixed else (weights[i] * unit, 0)
@@ -1053,9 +1061,14 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 # Roll in on the short E after high C. The usual gap
                 # leaves only the tail of this bass note audible.
                 height *= 0.94
-            if phrased and (j, b, m) == (4, 34, 62):
-                # Keep the low D speaking as the wind falls before air.
+            if phrased and j == 4 and b in (34, 48) and m == 62:
+                # Roll in on both low Ds before air. On the second,
+                # the upper mode can persist after the drop from F.
                 height *= 0.935
+            if phrased and (j, b, m) == (4, 50, 60):
+                # Ease off as low C speaks. Holding the full attack
+                # pressure through the note can split it at the tail.
+                pressure *= 1 - 0.04 * min(1, max(0, (clock - t) / (0.15 * RATE)))
             if final_turn and (j, b) == (4, 69) and t >= final_turn[0]:
                 # One breath across the whole ornament, with a little
                 # more room at the resolution. No new tongue strokes.
@@ -1080,7 +1093,7 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                     height *= 1.02
                 if not rest and 0 < end - clock <= 0.039 * RATE:
                     _, _, _, next_bar, _, slurred = track[i + 1]
-                    if not slurred and next_bar in (41, 42):
+                    if not slurred and next_bar in (41, 42) and (not phrased or m == 67):
                         tongue = 0.32
             if phrased and j == 3 and b in (1, 3, 5) and m == 68:
                 # Lean away from the attack, easing into the G sharp.
@@ -1181,7 +1194,11 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 elif m in (71, 72):
                     target = min(target, 5400 if m == 71 else 5200)
             if rest:
-                target *= min(1, (end - f) / min(0.31 * RATE, d * 0.4))
+                # The two bass replies need a quick release before air.
+                # A long taper leaves only the attack of the low C.
+                bass_cut = phrased and j == 4 and (b, m) in ((48, 62), (50, 60))
+                release = 0.060 * RATE if bass_cut else min(0.31 * RATE, d * 0.4)
+                target *= min(1, (end - f) / release)
             else:
                 dp = 0 if j == 3 and m == 65 and span > 0.43 else other[1] - target
                 ahead = max(0.024, abs(dp) / (29000 if dp < 0 else 79000))
