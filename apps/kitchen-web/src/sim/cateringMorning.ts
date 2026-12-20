@@ -318,6 +318,10 @@ interface Batch {
   portions: number;
   pans: number;
   stages: readonly Stage[];
+  stageMins: number[];
+  tails: number[];
+  hotAt: Uint8Array;
+  lastCook: number;
   next: number;
   busy: boolean;
   ready: number;
@@ -339,18 +343,168 @@ const stageMin = (s: Stage, b: { portions: number; pans: number }) =>
 const handsOf = (s: Stage, b: { portions: number; pans: number }) =>
   s.at === "table" ? s.min * b.portions : s.at === "range" ? s.min * (s.hands ?? 1) : 2 * b.pans * (s.perPan ?? 0);
 
+/** Exact ready-queue priority comparator: hot desc, remaining tail desc, slot asc, batch index asc. */
+function batchBefore(a: Batch, b: Batch): boolean {
+  const ha = a.hotAt[a.next]!;
+  const hb = b.hotAt[b.next]!;
+  if (ha !== hb) return ha > hb;
+  const ta = a.tails[a.next]!;
+  const tb = b.tails[b.next]!;
+  if (ta !== tb) return ta > tb;
+  if (a.slot !== b.slot) return a.slot < b.slot;
+  return a.i < b.i;
+}
+
+/** Flat binary min-heap of (batch, stageIdx) entries ordered by `batchBefore`, with lazy stale skipping. */
+class ReadyHeap {
+  private bs: Batch[] = [];
+  private ns: number[] = [];
+
+  push(b: Batch, stage: number): void {
+    const bs = this.bs;
+    const ns = this.ns;
+    let i = bs.length;
+    bs.push(b);
+    ns.push(stage);
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (!batchBefore(b, bs[p]!)) break;
+      bs[i] = bs[p]!;
+      ns[i] = ns[p]!;
+      i = p;
+    }
+    bs[i] = b;
+    ns[i] = stage;
+  }
+
+  private popRaw(): Batch {
+    const bs = this.bs;
+    const ns = this.ns;
+    const top = bs[0]!;
+    const lastB = bs.pop()!;
+    const lastN = ns.pop()!;
+    const len = bs.length;
+    if (len > 0) {
+      let i = 0;
+      for (;;) {
+        const l = (i << 1) + 1;
+        if (l >= len) break;
+        let c = l;
+        const r = l + 1;
+        if (r < len && batchBefore(bs[r]!, bs[l]!)) c = r;
+        if (!batchBefore(bs[c]!, lastB)) break;
+        bs[i] = bs[c]!;
+        ns[i] = ns[c]!;
+        i = c;
+      }
+      bs[i] = lastB;
+      ns[i] = lastN;
+    }
+    return top;
+  }
+
+  peekValid(): Batch | null {
+    const bs = this.bs;
+    const ns = this.ns;
+    while (bs.length > 0) {
+      const b = bs[0]!;
+      if (!b.busy && b.next === ns[0]!) return b;
+      this.popRaw();
+    }
+    return null;
+  }
+
+  popValid(): Batch | null {
+    const b = this.peekValid();
+    if (!b) return null;
+    this.popRaw();
+    return b;
+  }
+}
+
+/** Flat binary min-heap of held batches ordered by `release` ascending. */
+class HeldHeap {
+  private bs: Batch[] = [];
+
+  get length(): number {
+    return this.bs.length;
+  }
+
+  peek(): Batch | undefined {
+    return this.bs[0];
+  }
+
+  push(b: Batch): void {
+    const bs = this.bs;
+    let i = bs.length;
+    bs.push(b);
+    const rel = b.release;
+    while (i > 0) {
+      const p = (i - 1) >> 1;
+      if (rel >= bs[p]!.release) break;
+      bs[i] = bs[p]!;
+      i = p;
+    }
+    bs[i] = b;
+  }
+
+  pop(): Batch {
+    const bs = this.bs;
+    const top = bs[0]!;
+    const last = bs.pop()!;
+    const len = bs.length;
+    if (len > 0) {
+      const rel = last.release;
+      let i = 0;
+      for (;;) {
+        const l = (i << 1) + 1;
+        if (l >= len) break;
+        let c = l;
+        const r = l + 1;
+        if (r < len && bs[r]!.release < bs[l]!.release) c = r;
+        if (rel <= bs[c]!.release) break;
+        bs[i] = bs[c]!;
+        i = c;
+      }
+      bs[i] = last;
+    }
+    return top;
+  }
+}
+
 /** The batches a dish is cooked in for these portions: as few as its batch size allows, the portions shared evenly. */
 function batchesFor(d: MorningDish, slot: number, portions: number, ahead: boolean): Batch[] {
   if (portions <= 0) return [];
   const stages = ahead && d.reheat ? d.reheat : ahead ? d.stages.filter((s) => !s.keeps) : d.stages;
+  const sLen = stages.length;
+  let firstCook = -1;
+  let lastCook = -1;
+  const hotAt = new Uint8Array(sLen);
+  for (let j = 0; j < sLen; j++) {
+    if (stages[j]!.at !== "table") {
+      if (firstCook < 0) firstCook = j;
+      lastCook = j;
+    }
+    if (j > 0 && stages[j - 1]!.at !== "table") hotAt[j] = 1;
+  }
   const n = Math.ceil(portions / d.batch - EPS);
   const out: Batch[] = [];
   let left = portions;
   for (let i = 0; i < n; i++) {
     const p = Math.round(left / (n - i));
     left -= p;
-    const firstCook = stages.findIndex((s) => s.at !== "table");
-    out.push({ id: 0, slot, i, portions: p, pans: Math.ceil(p / d.pan - EPS), stages, next: 0, busy: false, ready: 0, release: 0, started: -1, firstCook, cooked: -1, packed: -1 });
+    const pans = Math.ceil(p / d.pan - EPS);
+    const dim = { portions: p, pans };
+    const stageMins = new Array<number>(sLen);
+    for (let j = 0; j < sLen; j++) stageMins[j] = stageMin(stages[j]!, dim);
+    // Match exact forward-sum order of `tail(b)` for bit-exact tie comparisons.
+    const tails = new Array<number>(sLen);
+    for (let j = 0; j < sLen; j++) {
+      let m = 0;
+      for (let k = j; k < sLen; k++) m += stageMins[k]!;
+      tails[j] = m;
+    }
+    out.push({ id: 0, slot, i, portions: p, pans, stages, stageMins, tails, hotAt, lastCook, next: 0, busy: false, ready: 0, release: 0, started: -1, firstCook, cooked: -1, packed: -1 });
   }
   return out;
 }
@@ -365,12 +519,22 @@ export function portionsFor(meals: number): number[] {
 
 function schedule(s: MorningSettings, shift: readonly number[], fresh: boolean, keep?: Keep): Morning {
   const dishes = dishesOf(s);
+  const kit = kitOf(s);
   /** Each combi's times out, in order. */
-  const downs = Array.from({ length: kitOf(s).ovens }, (_, o) => (s.out ?? []).filter((u) => u.oven === o && u.t1 > u.t0).sort((a, b) => a.t0 - b.t0));
+  const hasOut = (s.out?.length ?? 0) > 0;
+  const downs = Array.from({ length: kit.ovens }, (_, o) => (hasOut ? (s.out ?? []).filter((u) => u.oven === o && u.t1 > u.t0).sort((a, b) => a.t0 - b.t0) : []));
   const door = doorOf(s);
   const portions = s.portions ?? portionsFor(s.meals);
-  const batches = dishes.flatMap((d, k) => batchesFor(d, k, portions[k]!, s.ahead));
-  batches.forEach((b, i) => (b.id = i));
+  const batchesBySlot: Batch[][] = dishes.map((d, k) => batchesFor(d, k, portions[k]!, s.ahead));
+  const batches: Batch[] = [];
+  for (let k = 0; k < batchesBySlot.length; k++) {
+    const slotBatches = batchesBySlot[k]!;
+    for (let j = 0; j < slotBatches.length; j++) {
+      const b = slotBatches[j]!;
+      b.id = batches.length;
+      batches.push(b);
+    }
+  }
   // The work moved to the day before: the prep that keeps, or all but the packing of a dish that keeps.
   let aheadMin = 0;
   if (s.ahead)
@@ -381,41 +545,42 @@ function schedule(s: MorningSettings, shift: readonly number[], fresh: boolean, 
   // Each batch's cooking starts as early as lets it be cooked (out of its pot, its oven program done) just as its
   // holding time runs back from lunch, but no more than EARLY before just in time for the van (its stages from the
   // first off the table to the end); its shift moves that earlier, only as far as its holding time allows if `fresh`.
-  for (const b of batches) {
+  for (let bi = 0; bi < batches.length; bi++) {
+    const b = batches[bi]!;
     if (b.firstCook < 0) continue;
     const d = dishes[b.slot]!;
-    let last = b.firstCook;
-    let tailMin = 0;
-    for (let j = b.firstCook; j < b.stages.length; j++) {
-      if (b.stages[j]!.at !== "table") last = j;
-      tailMin += stageMin(b.stages[j]!, b);
-    }
+    const last = b.lastCook;
+    const tailMin = b.tails[b.firstCook]!;
     let chain = 0;
     for (let j = b.firstCook; j <= last; j++) {
       const st = b.stages[j]!;
-      chain += st.at === "oven" ? st.min + b.pans * (st.perPan ?? 0) : stageMin(st, b);
+      chain += st.at === "oven" ? st.min + b.pans * (st.perPan ?? 0) : b.stageMins[j]!;
     }
     const floor = SERVE - d.holdMin - chain;
     const soon = door - tailMin - EARLY;
     const sh = shift[b.slot] ?? 0;
     b.release = keep?.[b.id] ?? Math.max(0, fresh ? Math.max(floor, soon - sh) : Math.max(floor, soon) - sh);
   }
-  const kit = kitOf(s);
   const nBurners = kit.ranges * RANGE_BURNERS;
-  const tail = (b: Batch) => {
-    let m = 0;
-    for (let j = b.next; j < b.stages.length; j++) m += stageMin(b.stages[j]!, b);
-    return m;
-  };
 
   const spare = new Array<number>(s.cooks).fill(1);
   /** Whether combi o is out at time t; and when a program put in it at `a` for `min` minutes ends, its minutes run only
    *  while the combi is not out. */
-  const downAt = (o: number, t: number) => downs[o]!.some((d) => t >= d.t0 - EPS && t < d.t1 - EPS);
+  const downAt = (o: number, tNow: number) => {
+    const ds = downs[o]!;
+    for (let i = 0; i < ds.length; i++) {
+      const d = ds[i]!;
+      if (tNow >= d.t0 - EPS && tNow < d.t1 - EPS) return true;
+    }
+    return false;
+  };
   const progEnd = (o: number, a: number, min: number) => {
+    const ds = downs[o]!;
+    if (ds.length === 0) return a + min;
     let at = a;
     let left = min;
-    for (const d of downs[o]!) {
+    for (let i = 0; i < ds.length; i++) {
+      const d = ds[i]!;
       if (d.t1 <= at) continue;
       if (at + left <= d.t0) break;
       left -= Math.max(0, d.t0 - at);
@@ -424,34 +589,74 @@ function schedule(s: MorningSettings, shift: readonly number[], fresh: boolean, 
     return at + left;
   };
   /** Where each cook last worked: the station, and on the range the burner column (0..2). */
-  const where: { at: Station | null; col: number; spot: number }[] = Array.from({ length: s.cooks }, (_, c) => ({ at: null, col: c % 3, spot: c % TABLE_SPOTS }));
+  const whereAt: (Station | null)[] = new Array(s.cooks).fill(null);
+  const whereCol = new Int32Array(s.cooks);
+  const whereSpot = new Int32Array(s.cooks);
+  for (let c = 0; c < s.cooks; c++) {
+    whereCol[c] = c % 3;
+    whereSpot[c] = c % TABLE_SPOTS;
+  }
   const burner: (Batch | null)[] = new Array(nBurners).fill(null);
+  const rangeFreeCount = new Int32Array(kit.ranges).fill(RANGE_BURNERS);
   /** The cook at each half of each range (-1: free), and the pans each cook has on it. */
-  const place: number[] = new Array(kit.ranges * RANGE_PLACES).fill(-1);
-  const onRange = new Array<number>(s.cooks).fill(0);
-  /** A burner free on range r. */
-  const rangeFree = (r: number) => {
-    for (let k = r * RANGE_BURNERS; k < (r + 1) * RANGE_BURNERS; k++) if (!burner[k]) return true;
-    return false;
-  };
+  const place = new Int32Array(kit.ranges * RANGE_PLACES).fill(-1);
+  const cookPlace = new Int32Array(s.cooks).fill(-1);
+  const onRange = new Int32Array(s.cooks);
   const table: boolean[] = new Array(TABLE_SPOTS).fill(false);
+  let freeTableCount = TABLE_SPOTS;
   type Oven = { phase: "idle" | "load" | "run" | "wait" | "unload"; load: Load | null; batches: Batch[]; stage: Stage | null; until: number };
   const ovens: Oven[] = Array.from({ length: kit.ovens }, () => ({ phase: "idle", load: null, batches: [], stage: null, until: 0 }));
   type Run = { end: number; done: () => void };
+  // Descending by `end`; ties keep older entry closer to the tail so `pop()` matches stable sort + shift().
   const running: Run[] = [];
+  const pushRun = (r: Run) => {
+    let i = running.length;
+    running.push(r);
+    while (i > 0 && running[i - 1]!.end <= r.end) {
+      running[i] = running[i - 1]!;
+      i--;
+    }
+    running[i] = r;
+  };
   const jobs: Job[] = [];
   const burns: Burn[] = [];
   const loads: Load[] = [];
   const waits: Wait[] = [];
   let handsMin = 0;
 
-  const pickCook = (need: number, at: Station, prefer: (c: number) => number): number => {
+  const tableQ = new ReadyHeap();
+  const ovenQ = new ReadyHeap();
+  const rangeFullQ = new ReadyHeap();
+  const rangePartQ = new ReadyHeap();
+  const heldQ = new HeldHeap();
+  let remaining = batches.length;
+  let t = 0;
+
+  const enqueueReady = (b: Batch) => {
+    const st = b.stages[b.next]!;
+    if (st.at === "table") tableQ.push(b, b.next);
+    else if (st.at === "oven") ovenQ.push(b, b.next);
+    else if ((st.hands ?? 1) >= 1 - EPS) rangeFullQ.push(b, b.next);
+    else rangePartQ.push(b, b.next);
+  };
+
+  for (let i = 0; i < batches.length; i++) {
+    const b = batches[i]!;
+    if (b.next >= b.stages.length) {
+      remaining--;
+    } else if (b.next === b.firstCook && b.release > EPS) {
+      heldQ.push(b);
+    } else {
+      enqueueReady(b);
+    }
+  }
+
+  const pickCookTable = (): number => {
     let best = -1;
     let bestScore = Infinity;
     for (let c = 0; c < s.cooks; c++) {
-      if (spare[c]! < need - EPS) continue;
-      // At the station already first, then (on the range) a cook minding a pot already, then the lowest number.
-      const score = (where[c]!.at === at ? 0 : 10) + prefer(c) + c * 0.01;
+      if (spare[c]! < 1 - EPS) continue;
+      const score = (whereAt[c] === "table" ? 0 : 10) + c * 0.01;
       if (score < bestScore) {
         bestScore = score;
         best = c;
@@ -459,38 +664,95 @@ function schedule(s: MorningSettings, shift: readonly number[], fresh: boolean, 
     }
     return best;
   };
-  const advance = (b: Batch, t: number) => {
-    const st = b.stages[b.next]!;
-    if (st.at !== "table" && b.stages.slice(b.next + 1).every((x) => x.at === "table")) b.cooked = t;
-    b.next++;
-    b.busy = false;
-    b.ready = t;
-    if (b.next >= b.stages.length) b.packed = t;
+  const pickCookOven = (o: number): number => {
+    let best = -1;
+    let bestScore = Infinity;
+    for (let c = 0; c < s.cooks; c++) {
+      if (spare[c]! < 1 - EPS) continue;
+      const atOven = whereAt[c] === "oven";
+      const score = (atOven ? 0 : 10) + (atOven && whereSpot[c] === o ? -1 : 0) + c * 0.01;
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
+  };
+  const findFreeRangePlace = (): number => {
+    for (let p = 0; p < place.length; p++) if (place[p] === -1 && rangeFreeCount[(p / RANGE_PLACES) | 0]! > 0) return p;
+    return -1;
+  };
+  const pickCookRange = (hands: number, free: number): number => {
+    let best = -1;
+    let bestScore = Infinity;
+    for (let c = 0; c < s.cooks; c++) {
+      if (spare[c]! < hands - EPS) continue;
+      const p = cookPlace[c]!;
+      const pref = p >= 0 ? (rangeFreeCount[(p / RANGE_PLACES) | 0]! > 0 ? -5 : Infinity) : free < 0 ? Infinity : 0;
+      const score = (whereAt[c] === "range" ? 0 : 10) + pref + c * 0.01;
+      if (score < bestScore) {
+        bestScore = score;
+        best = c;
+      }
+    }
+    return best;
+  };
+  const maxRangeSpare = (): number => {
+    const free = findFreeRangePlace();
+    let best = 0;
+    for (let c = 0; c < s.cooks; c++) {
+      const sp = spare[c]!;
+      if (sp <= best) continue;
+      const p = cookPlace[c]!;
+      const ok = p >= 0 ? rangeFreeCount[(p / RANGE_PLACES) | 0]! > 0 : free >= 0;
+      if (ok) best = sp;
+    }
+    return best;
   };
 
-  const tryStart = (b: Batch, t: number): boolean => {
+  const advance = (b: Batch, endT: number) => {
+    if (b.next === b.lastCook) b.cooked = endT;
+    b.next++;
+    b.busy = false;
+    b.ready = endT;
+    if (b.next >= b.stages.length) {
+      b.packed = endT;
+      remaining--;
+    } else if (b.next === b.firstCook && b.release > t + EPS) {
+      heldQ.push(b);
+    } else {
+      enqueueReady(b);
+    }
+  };
+
+  const tryStart = (b: Batch, tNow: number): boolean => {
     const st = b.stages[b.next]!;
-    const d = stageMin(st, b);
+    const d = b.stageMins[b.next]!;
     if (st.at === "table") {
-      const spot = table.indexOf(false);
-      if (spot < 0) return false;
-      const c = pickCook(1, "table", () => 0);
+      if (freeTableCount === 0) return false;
+      const c = pickCookTable();
       if (c < 0) return false;
+      let spot = -1;
+      for (let k = 0; k < TABLE_SPOTS; k++) if (!table[k]) { spot = k; break; }
       // The place this cook last had, when it is free.
-      const mine = !table[where[c]!.spot] ? where[c]!.spot : spot;
+      const mine = !table[whereSpot[c]!] ? whereSpot[c]! : spot;
       table[mine] = true;
+      freeTableCount--;
       spare[c] = 0;
-      where[c] = { at: "table", col: where[c]!.col, spot: mine };
+      whereAt[c] = "table";
+      whereSpot[c] = mine;
       b.busy = true;
       const kind = b.next === b.stages.length - 1 ? "pack" : "prep";
-      jobs.push({ cook: c, batch: b.id, at: "table", spot: mine, slot: b.slot, verb: st.verb, kind, t0: t, t1: t + d, hands: 1 });
+      const endT = tNow + d;
+      jobs.push({ cook: c, batch: b.id, at: "table", spot: mine, slot: b.slot, verb: st.verb, kind, t0: tNow, t1: endT, hands: 1 });
       handsMin += d;
-      running.push({
-        end: t + d,
+      pushRun({
+        end: endT,
         done: () => {
           table[mine] = false;
+          freeTableCount++;
           spare[c] = 1;
-          advance(b, t + d);
+          advance(b, endT);
         },
       });
       return true;
@@ -499,17 +761,19 @@ function schedule(s: MorningSettings, shift: readonly number[], fresh: boolean, 
       const hands = st.hands ?? 1;
       // Only two cooks fit at a range: one there already, minding a pan, takes the second beside it on the same range;
       // a new one comes only to a free half of a range with a burner free.
-      let free = -1;
-      for (let p = 0; p < place.length && free < 0; p++) if (place[p] === -1 && rangeFree(Math.floor(p / RANGE_PLACES))) free = p;
-      const c = pickCook(hands, "range", (k) => {
-        const p = place.indexOf(k);
-        return p >= 0 ? (rangeFree(Math.floor(p / RANGE_PLACES)) ? -5 : Infinity) : free < 0 ? Infinity : 0;
-      });
+      const free = findFreeRangePlace();
+      const c = pickCookRange(hands, free);
       if (c < 0) return false;
-      if (!place.includes(c)) place[free] = c;
-      const side = place.indexOf(c);
-      const r0 = Math.floor(side / RANGE_PLACES) * RANGE_BURNERS;
+      let side = cookPlace[c]!;
+      if (side < 0) {
+        place[free] = c;
+        cookPlace[c] = free;
+        side = free;
+      }
+      const rIdx = (side / RANGE_PLACES) | 0;
+      const r0 = rIdx * RANGE_BURNERS;
       const half = side % RANGE_PLACES;
+      const front = (st.vessel ?? "pot") === "skillet" || hands >= 1;
       let bi = -1;
       let bd = Infinity;
       for (let k = r0; k < r0 + RANGE_BURNERS; k++) {
@@ -518,7 +782,6 @@ function schedule(s: MorningSettings, shift: readonly number[], fresh: boolean, 
         // throughout) to the front row, in reach, and a pot only minded to the back.
         const col = (k - r0) % 3;
         const back = k - r0 >= 3;
-        const front = (st.vessel ?? "pot") === "skillet" || hands >= 1;
         const dist = (half === 0 ? col : 2 - col) + (front ? (back ? 0.6 : 0) : back ? 0 : 0.3);
         if (dist < bd) {
           bd = dist;
@@ -526,67 +789,90 @@ function schedule(s: MorningSettings, shift: readonly number[], fresh: boolean, 
         }
       }
       burner[bi] = b;
-      spare[c] -= hands;
+      rangeFreeCount[rIdx]!--;
+      spare[c]! -= hands;
       onRange[c]!++;
-      where[c] = { at: "range", col: side, spot: where[c]!.spot };
+      whereAt[c] = "range";
+      whereCol[c] = side;
       b.busy = true;
-      if (b.next === b.firstCook) b.started = t;
-      jobs.push({ cook: c, batch: b.id, at: "range", spot: bi, side, slot: b.slot, verb: st.verb, kind: "range", t0: t, t1: t + d, hands });
-      burns.push({ burner: bi, batch: b.id, slot: b.slot, vessel: st.vessel ?? "pot", t0: t, t1: t + d });
+      if (b.next === b.firstCook) b.started = tNow;
+      const endT = tNow + d;
+      jobs.push({ cook: c, batch: b.id, at: "range", spot: bi, side, slot: b.slot, verb: st.verb, kind: "range", t0: tNow, t1: endT, hands });
+      burns.push({ burner: bi, batch: b.id, slot: b.slot, vessel: st.vessel ?? "pot", t0: tNow, t1: endT });
       handsMin += d * hands;
-      running.push({
-        end: t + d,
+      pushRun({
+        end: endT,
         done: () => {
           burner[bi] = null;
-          spare[c] += hands;
-          if (--onRange[c]! === 0) place[place.indexOf(c)] = -1;
-          advance(b, t + d);
+          rangeFreeCount[rIdx]!++;
+          spare[c]! += hands;
+          if (--onRange[c]! === 0) {
+            place[cookPlace[c]!] = -1;
+            cookPlace[c] = -1;
+          }
+          advance(b, endT);
         },
       });
       return true;
     }
     // An oven: the first idle one; the load is every batch of this dish ready for this stage, up to its pans.
-    const o = ovens.findIndex((x, k) => x.phase === "idle" && !downAt(k, t));
+    let o = -1;
+    for (let k = 0; k < kit.ovens; k++) {
+      if (ovens[k]!.phase === "idle" && !downAt(k, tNow)) {
+        o = k;
+        break;
+      }
+    }
     if (o < 0) return false;
-    const c = pickCook(1, "oven", (k) => (where[k]!.at === "oven" && where[k]!.spot === o ? -1 : 0));
+    const c = pickCookOven(o);
     if (c < 0) return false;
     const group: Batch[] = [b];
+    const groupIds: number[] = [b.id];
     let pans = b.pans;
-    for (const x of batches) {
-      if (x === b || x.busy || x.slot !== b.slot || x.next !== b.next || x.ready > t + EPS || x.next >= x.stages.length) continue;
-      if (x.next === x.firstCook && x.release > t + EPS) continue;
+    const slotBatches = batchesBySlot[b.slot]!;
+    for (let xi = 0; xi < slotBatches.length; xi++) {
+      const x = slotBatches[xi]!;
+      if (x === b || x.busy || x.next !== b.next || x.ready > tNow + EPS || x.next >= x.stages.length) continue;
+      if (x.next === x.firstCook && x.release > tNow + EPS) continue;
       if (pans + x.pans > OVEN_PANS) continue;
       group.push(x);
+      groupIds.push(x.id);
       pans += x.pans;
     }
     const per = st.perPan ?? 0;
     const tl = pans * per;
     const ov = ovens[o]!;
-    const t2 = progEnd(o, t + tl, st.min);
-    const load: Load = { oven: o, batches: group.map((x) => x.id), slot: b.slot, verb: st.verb, pans, t0: t, t1: t + tl, t2, tu: t2, t3: t2 };
+    const t1 = tNow + tl;
+    const t2 = progEnd(o, t1, st.min);
+    const load: Load = { oven: o, batches: groupIds, slot: b.slot, verb: st.verb, pans, t0: tNow, t1, t2, tu: t2, t3: t2 };
     loads.push(load);
     ov.phase = "load";
     ov.load = load;
     ov.batches = group;
     ov.stage = st;
-    for (const x of group) {
+    for (let gi = 0; gi < group.length; gi++) {
+      const x = group[gi]!;
       x.busy = true;
-      if (x.next === x.firstCook) x.started = t;
+      if (x.next === x.firstCook) x.started = tNow;
     }
     spare[c] = 0;
-    where[c] = { at: "oven", col: where[c]!.col, spot: o };
-    jobs.push({ cook: c, batch: b.id, at: "oven", spot: o, slot: b.slot, verb: `Load: ${st.verb.toLowerCase()}`, kind: "load", t0: t, t1: t + tl, hands: 1 });
+    whereAt[c] = "oven";
+    whereSpot[c] = o;
+    jobs.push({ cook: c, batch: b.id, at: "oven", spot: o, slot: b.slot, verb: `Load: ${st.verb.toLowerCase()}`, kind: "load", t0: tNow, t1, hands: 1 });
     handsMin += tl;
-    running.push({
-      end: t + tl,
+    pushRun({
+      end: t1,
       done: () => {
         spare[c] = 1;
         ov.phase = "run";
-        running.push({
+        pushRun({
           end: load.t2,
           done: () => {
             ov.phase = "wait";
-            for (const x of group) if (x.stages.slice(x.next + 1).every((y) => y.at === "table")) x.cooked = load.t2;
+            for (let gi = 0; gi < group.length; gi++) {
+              const x = group[gi]!;
+              if (x.next === x.lastCook) x.cooked = load.t2;
+            }
           },
         });
       },
@@ -594,101 +880,165 @@ function schedule(s: MorningSettings, shift: readonly number[], fresh: boolean, 
     return true;
   };
 
-  const tryUnload = (o: number, t: number): boolean => {
+  const tryUnload = (o: number, tNow: number): boolean => {
     const ov = ovens[o]!;
-    const c = pickCook(1, "oven", (k) => (where[k]!.at === "oven" && where[k]!.spot === o ? -1 : 0));
+    const c = pickCookOven(o);
     if (c < 0) return false;
     const load = ov.load!;
     const tl = load.pans * (ov.stage!.perPan ?? 0);
-    load.tu = t;
+    const endT = tNow + tl;
+    load.tu = tNow;
     ov.phase = "unload";
     spare[c] = 0;
-    where[c] = { at: "oven", col: where[c]!.col, spot: o };
-    jobs.push({ cook: c, batch: load.batches[0]!, at: "oven", spot: o, slot: load.slot, verb: "Unload", kind: "unload", t0: t, t1: t + tl, hands: 1 });
+    whereAt[c] = "oven";
+    whereSpot[c] = o;
+    jobs.push({ cook: c, batch: load.batches[0]!, at: "oven", spot: o, slot: load.slot, verb: "Unload", kind: "unload", t0: tNow, t1: endT, hands: 1 });
     handsMin += tl;
-    running.push({
-      end: t + tl,
+    pushRun({
+      end: endT,
       done: () => {
         spare[c] = 1;
-        load.t3 = t + tl;
+        load.t3 = endT;
         const group = ov.batches;
         ov.phase = "idle";
         ov.load = null;
         ov.batches = [];
-        for (const x of group) {
+        for (let gi = 0; gi < group.length; gi++) {
+          const x = group[gi]!;
           const cooked = x.cooked;
-          advance(x, t + tl);
-          x.cooked = cooked >= 0 ? cooked : x.cooked;
+          advance(x, endT);
+          if (cooked >= 0) x.cooked = cooked;
         }
       },
     });
     return true;
   };
 
-  /** The stages that could start now, the most pressing first: food just off the heat is panned up first, then the
-   * stage with the most work still behind it. */
-  const hot = (b: Batch) => (b.next > 0 && b.stages[b.next - 1]!.at !== "table" ? 1 : 0);
-  const readyNow = (t: number) =>
-    batches
-      .filter((b) => !b.busy && b.next < b.stages.length && b.ready <= t + EPS && !(b.next === b.firstCook && b.release > t + EPS))
-      .sort((a, b) => hot(b) - hot(a) || tail(b) - tail(a) || a.slot - b.slot || a.i - b.i);
-
-  let t = 0;
+  const deferredPart: Batch[] = [];
   let finished = false;
   for (let guard = 0; guard < 200000; guard++) {
     // Finish what ends now, in the order it ends.
-    running.sort((a, b) => a.end - b.end);
-    while (running.length && running[0]!.end <= t + EPS) running.shift()!.done();
+    while (running.length > 0 && running[running.length - 1]!.end <= t + EPS) running.pop()!.done();
+    // Move newly released batches into their station ready queues.
+    while (heldQ.length > 0 && heldQ.peek()!.release <= t + EPS) enqueueReady(heldQ.pop());
     // Start what can: ovens waiting to be unloaded first, then the ready stages, least time to spare first.
-    for (let again = true; again; ) {
-      again = false;
-      for (let o = 0; o < kit.ovens; o++) if (ovens[o]!.phase === "wait" && tryUnload(o, t)) again = true;
-      const ready = readyNow(t);
-      for (const b of ready)
-        if (tryStart(b, t)) {
-          again = true;
-          break;
-        }
+    for (let o = 0; o < kit.ovens; o++) if (ovens[o]!.phase === "wait") tryUnload(o, t);
+    for (;;) {
+      let maxSp = 0;
+      for (let c = 0; c < s.cooks; c++) if (spare[c]! > maxSp) maxSp = spare[c]!;
+      if (maxSp < EPS) break;
+      const hasFullCook = maxSp >= 1 - EPS;
+      const canTable = hasFullCook && freeTableCount > 0;
+      let canOven = false;
+      if (hasFullCook) {
+        for (let k = 0; k < kit.ovens; k++) if (ovens[k]!.phase === "idle" && !downAt(k, t)) { canOven = true; break; }
+      }
+      const rSp = maxRangeSpare();
+      const canRangeFull = rSp >= 1 - EPS;
+      const canRangePart = rSp > EPS;
+
+      let best: Batch | null = null;
+      let src = 0;
+      if (canTable) {
+        const b = tableQ.peekValid();
+        if (b) { best = b; src = 1; }
+      }
+      if (canOven) {
+        const b = ovenQ.peekValid();
+        if (b && (!best || batchBefore(b, best))) { best = b; src = 2; }
+      }
+      if (canRangeFull) {
+        const b = rangeFullQ.peekValid();
+        if (b && (!best || batchBefore(b, best))) { best = b; src = 3; }
+      }
+      if (canRangePart) {
+        const b = rangePartQ.peekValid();
+        if (b && (!best || batchBefore(b, best))) { best = b; src = 4; }
+      }
+      if (!best) break;
+      if (src === 1) tableQ.popValid();
+      else if (src === 2) ovenQ.popValid();
+      else if (src === 3) rangeFullQ.popValid();
+      else rangePartQ.popValid();
+
+      if (!tryStart(best, t)) {
+        // Only possible for non-standard partial range hands > rSp.
+        deferredPart.push(best);
+      }
     }
-    if (batches.every((b) => b.next >= b.stages.length)) {
+    if (deferredPart.length > 0) {
+      for (let i = 0; i < deferredPart.length; i++) {
+        const b = deferredPart[i]!;
+        rangePartQ.push(b, b.next);
+      }
+      deferredPart.length = 0;
+    }
+    if (remaining === 0) {
       finished = true;
       break;
     }
     // The next moment anything can change: a stage ending, or a release coming due.
-    let next = Infinity;
-    for (const r of running) next = Math.min(next, r.end);
-    for (const b of batches) if (!b.busy && b.next === b.firstCook && b.release > t + EPS) next = Math.min(next, b.release);
+    let next = running.length > 0 ? running[running.length - 1]!.end : Infinity;
+    if (heldQ.length > 0) {
+      const hr = heldQ.peek()!.release;
+      if (hr < next) next = hr;
+    }
     // A combi that is out comes back.
-    for (const ds of downs) for (const d of ds) if (d.t1 > t + EPS) next = Math.min(next, d.t1);
+    if (hasOut) {
+      for (let o = 0; o < downs.length; o++) {
+        const ds = downs[o]!;
+        for (let i = 0; i < ds.length; i++) {
+          const d = ds[i]!;
+          if (d.t1 > t + EPS && d.t1 < next) next = d.t1;
+        }
+      }
+    }
     if (!Number.isFinite(next) || next > HORIZON) break;
     // Cooks with their hands free while work is ready: none of it could start, so it waits for room at its station.
-    const idle: number[] = [];
-    for (let c = 0; c < s.cooks; c++) if (spare[c]! > 1 - EPS) idle.push(c);
-    if (idle.length && next > t + EPS) {
-      const stuck = readyNow(t);
-      if (stuck.length) {
-        const at = stuck[0]!.stages[stuck[0]!.next]!.at;
-        const w = waits[waits.length - 1];
-        if (w && Math.abs(w.t1 - t) < EPS && w.at === at && w.cooks.join() === idle.join()) w.t1 = next;
-        else waits.push({ t0: t, t1: next, cooks: idle, at });
+    if (next > t + EPS) {
+      let idleCount = 0;
+      for (let c = 0; c < s.cooks; c++) if (spare[c]! > 1 - EPS) idleCount++;
+      if (idleCount > 0) {
+        let stuck: Batch | null = tableQ.peekValid();
+        let cand = ovenQ.peekValid();
+        if (cand && (!stuck || batchBefore(cand, stuck))) stuck = cand;
+        cand = rangeFullQ.peekValid();
+        if (cand && (!stuck || batchBefore(cand, stuck))) stuck = cand;
+        cand = rangePartQ.peekValid();
+        if (cand && (!stuck || batchBefore(cand, stuck))) stuck = cand;
+        if (stuck) {
+          const idle: number[] = [];
+          for (let c = 0; c < s.cooks; c++) if (spare[c]! > 1 - EPS) idle.push(c);
+          const at = stuck.stages[stuck.next]!.at;
+          const w = waits[waits.length - 1];
+          let sameCooks = w !== undefined && Math.abs(w.t1 - t) < EPS && w.at === at && w.cooks.length === idle.length;
+          if (sameCooks) {
+            for (let i = 0; i < idle.length; i++) if (w!.cooks[i] !== idle[i]) { sameCooks = false; break; }
+          }
+          if (sameCooks) w!.t1 = next;
+          else waits.push({ t0: t, t1: next, cooks: idle, at });
+        }
       }
     }
     t = Math.max(t, next);
   }
 
-  const last = batches.reduce((m, b) => Math.max(m, b.packed), 0);
+  let last = 0;
+  for (let i = 0; i < batches.length; i++) if (batches[i]!.packed > last) last = batches[i]!.packed;
   // The hotel pans each batch fills when packed: a dish's portions go into whole pans in the order they are packed,
   // so three skillets of cutlets fill one pan between them.
   const packPans = new Array<number>(batches.length).fill(0);
-  dishes.forEach((d, k) => {
+  for (let k = 0; k < dishes.length; k++) {
+    const d = dishes[k]!;
     let cum = 0;
-    const mine = batches.filter((b) => b.slot === k).sort((a, b) => (a.packed < 0 ? Infinity : a.packed) - (b.packed < 0 ? Infinity : b.packed) || a.i - b.i);
-    for (const b of mine) {
+    const mine = batchesBySlot[k]!.slice().sort((a, b) => (a.packed < 0 ? Infinity : a.packed) - (b.packed < 0 ? Infinity : b.packed) || a.i - b.i);
+    for (let i = 0; i < mine.length; i++) {
+      const b = mine[i]!;
       const before = Math.ceil(cum / d.pan - EPS);
       cum += b.portions;
       packPans[b.id] = Math.ceil(cum / d.pan - EPS) - before;
     }
-  });
+  }
   const depart = finished ? Math.max(door, last) : HORIZON;
   const late = depart - door;
   const lunch = SERVE + late;
