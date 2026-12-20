@@ -1,4 +1,5 @@
-import {Guitar,INTERVAL,STRIDE} from "./guitar-engine.js";
+import {Guitar,INTERVAL} from "./guitar-engine.js";
+import {solvePage} from "./guitar-pages.js";
 let bank, samples, states, generation;
 self.onmessage=({data:m})=>{
   try {
@@ -14,8 +15,8 @@ self.onmessage=({data:m})=>{
     const start=m.index*INTERVAL;
     const off=m.index*bank.state.length;
     bank.seek(start,states.subarray(off,off+bank.state.length));
-    const result=new Float32Array(STRIDE*Math.min(INTERVAL,samples-start));
-    bank.solve(result.length/STRIDE,(t,row,n)=>result.set(row.subarray(0,n*STRIDE),(t-start)*STRIDE));
-    postMessage({generation,index:m.index,result},[result.buffer]);
+    const result=solvePage(bank,Math.min(INTERVAL,samples-start));
+    postMessage({generation,index:m.index,result},[result.checkpoints.buffer,result.traces.buffer,
+      result.points.buffer,result.sections.buffer]);
   } catch(e) {postMessage({generation,error:String(e)});}
 };

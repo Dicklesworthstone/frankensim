@@ -1,7 +1,11 @@
 // One sample clock and event dispatch for the offline and browser solves.
 import {contact,stationAt} from "./guitar-posture.js";
 export const RATE = 48000, STRIDE = 216, INTERVAL = RATE;
+// Both audio routes have the same fixed scale. Probe rows stay in Pa.
+export const PA_FULL_SCALE = 2;
+export const LEAD = 685;
 export const FINGERS = 84, TIP = 12, STOP = FINGERS + 10 * TIP;
+export const HARMONICS=48, SURFACE=6*2*HARMONICS, SECTION=SURFACE+10*TIP;
 export const variants = ["wood", "bridge", "gold"];
 export function cards(a, name) {
   const b = name === "gold" ? a.gold : a.wood;
@@ -36,7 +40,7 @@ function gestures(player,near){
       const pose=contact(player,t,e,false,near);
       const arm=stroke(pose,near);
       arm[6]*=depth/1000;
-      list.push([t-685,5,s,[...arm,stationAt(x,d,near)/1000,f]]);
+      list.push([t-LEAD,5,s,[...arm,stationAt(x,d,near)/1000,f]]);
     }
     last[s]=e;
   }
@@ -53,7 +57,7 @@ function gestures(player,near){
 }
 
 export class Guitar {
-  constructor(module, assembly, name) {
+  constructor(module, assembly, name, live=false) {
     const b = this.b = new WebAssembly.Instance(module).exports;
     const card = cards(assembly, name);
     if (card.length !== 2373 || b.box_channels() !== STRIDE) throw Error("Wrong soundbox ABI");
@@ -62,8 +66,10 @@ export class Guitar {
     if (!b.box_prepare()) throw Error("Invalid soundbox");
     this.state = new Float64Array(b.memory.buffer, b.box_state(), b.box_count());
     this.row = new Float32Array(b.memory.buffer, b.box_output(), 128 * STRIDE);
+    if(b.box_section_size()!==SECTION)throw Error("Wrong wire section size");
+    this.section=new Float32Array(b.memory.buffer,b.box_section(128),SECTION);
     this.sample = this.cursor = 0;
-    this.events=gestures(assembly.player,name==="bridge");
+    this.events=live?[]:gestures(assembly.player,name==="bridge");
   }
   save() {
     if (!this.b.box_checkpoint(false)) throw Error("Cannot save");
@@ -77,7 +83,7 @@ export class Guitar {
     this.cursor = this.events.findIndex(e=>e[0]>=sample);
     if (this.cursor < 0) this.cursor = this.events.length;
   }
-  solve(count, visit) {
+  solve(count, visit, capture) {
     const end = this.sample + count;
     while (this.sample < end) {
       while (this.events[this.cursor]?.[0] === this.sample) {
@@ -88,8 +94,10 @@ export class Guitar {
         }
       }
       const n = Math.min(128, end-this.sample, (this.events[this.cursor]?.[0] ?? end)-this.sample);
+      const watch=capture?capture(this.sample,n):-1;
+      if(watch>=0&&watch<n)this.b.box_section(watch);
       if (n <= 0 || !this.b.box_render(n)) throw Error("Outside contact domain at " + this.sample);
-      visit(this.sample, this.row, n);
+      visit(this.sample, this.row, n,watch);
       this.sample += n;
     }
   }

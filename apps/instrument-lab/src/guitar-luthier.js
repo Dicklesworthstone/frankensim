@@ -4,6 +4,8 @@
 import * as T from "three";
 import {RoundedBoxGeometry} from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import {crownZ,wireY,wireZ} from "./guitar-posture.js";
+import {HARMONICS,SURFACE,TIP,FINGERS,STOP} from "./guitar-engine.js";
 
 const {PI,cos,sin,pow}=Math;
 export const v=(...p)=>new T.Vector3(...p);
@@ -114,8 +116,10 @@ function rosette(){
   return [g,new T.MeshPhysicalMaterial({map,roughness:.46,clearcoat:.78,clearcoatRoughness:.29})];
 }
 
-function fingerboard(parent,wood,nut){
+function fingerboard(parent,wood,plan){
   const {ebony,bone,steel,cedar,brass,rose,string}=wood;
+  const nut=plan.saddle-.65;
+  const zAt=x=>crownZ((x-plan.saddle)*1000)/1000;
   const width=x=>.051+(x-nut)*(.009/-nut);
   const board=new T.Shape();
   board.moveTo(nut,.0255);
@@ -123,12 +127,19 @@ function fingerboard(parent,wood,nut){
   // The last fret has to clear the soundhole.
   board.quadraticCurveTo(.097,0,.115,-width(.115)/2);
   board.lineTo(nut,-.0255);board.closePath();
-  plank(parent,board,.0004,.0056,ebony);
+  const slab=plank(parent,board,.0004,.0056,ebony);
+  const pos=slab.geometry.attributes.position;
+  for(let j=0;j<pos.count;j++){
+    const z=pos.getZ(j);
+    pos.setZ(j,z*(zAt(pos.getX(j))-.0015)/.0056);
+  }
+  slab.geometry.computeVertexNormals();
   for(let f=1;f<=19;f++){
     const x=nut+.65*(1-pow(2,-f/12));
     const w=width(x)/2-.00044;
     const gap=f===19?.015:0;
-    for(const sign of [-1,1])rod(parent,[x,gap*sign,.00614],[x,w*sign,.00614],.00086,steel);
+    const z=zAt(x)-.00086;
+    for(const sign of [-1,1])rod(parent,[x,gap*sign,z],[x,w*sign,z],.00086,steel);
   }
   carved(parent,[.004,.051,.0081],bone,[nut-.002,0,.004],.00038);
   // Half-ellipses sweep into the wide heel. Its taper is visible through
@@ -180,9 +191,10 @@ function fingerboard(parent,wood,nut){
       rod(head,[x,sign*.038,-.007],[x,sign*.045,-.007],.0018,brass);
       bead(head,[x,sign*.048,-.007],[.0085,.004,.0055],bone);
       const s=sign===-1?i:5-i;
-      const y=sign*(.021-.0084*i);
+      const y=wireY(s,-650)/1000;
       const target=head.localToWorld(v(x,sign*(.019-.002*i),-.0024));
-      rod(parent,[nut,y,.00819],target.toArray(),.00047,string[s]);
+      const wire=plan.wood.wires[s];
+      rod(parent,[nut,y,wireZ(wire,-650,0)/1000],target.toArray(),wire[7]/2,string[s]);
       const coil=[];
       for(let k=0;k<=72;k++){
         const a=k*PI/12;
@@ -208,13 +220,15 @@ function bridge(parent,wood,a){
   const foot=plank(parent,outline,.00035,.0039,rose);
   foot.position.x=center;
   carved(parent,[.009,.0808,.0044],ebony,[a.saddle,0,.0064]);
-  carved(parent,[.0024,.079,.003],bone,[a.saddle,0,.00945],.00037);
+  const bass=a.wood.wires[0][9],treble=a.wood.wires[5][9];
+  const saddle=carved(parent,[.0024,.079,.004],bone,[a.saddle,0,.00235+(bass+treble)/2],.00037);
+  saddle.rotation.x=Math.atan2(treble-bass,a.stations[5]-a.stations[0]);
   carved(parent,[.013,.0808,.00435],rose,[center+.007,0,.00655]);
   for(const dx of [.001,.013])carved(parent,[.001,.0805,.0007],bone,[center+dx,0,.00865],.00014);
   for(let i=0;i<6;i++){
     const y=a.stations[i];
     const x=center+.007;
-    const row=[[a.saddle,y,.01135],[x-.007,y,.00446],[x+.006,y,.0044],
+    const row=[[a.saddle,y,wireZ(a.wood.wires[i],0,0)/1000],[x-.007,y,.00446],[x+.006,y,.0044],
       [x+.0074,y,.0077],[x+.005,y+.001,.0095],[x-.0065,y+.0015,.0095],
       [x-.008,y+.0004,.0075],[x-.007,y-.001,.0089],[x+.005,y-.0016,.0095],
       [x+.0078,y-.0027,.008],[x+.0079,y-.006,.0076]];
@@ -308,10 +322,17 @@ function heatMap(scene,a){
   };
 }
 
+// A full sine expansion on the active span. Pin the ends exactly. The
+// silent side is straight between supports and carries no fitted waveform.
+const divisions=192;
+const basis=Float32Array.from({length:(divisions+1)*HARMONICS},(_,i)=>{
+  const step=Math.floor(i/HARMONICS);
+  return step===0||step===divisions?0:sin(PI*(i%HARMONICS+1)*step/divisions);
+});
+
 function vibratingWire(root,card,index,material){
-  const radius=card.wood.wires[index][7]/2;
-  const sides=10,n=104;
-  const coords=new T.BufferAttribute(new Float32Array((n+1)*sides*3),3);
+  const sides=12,tail=24,n=tail+divisions;
+  const coords=new T.BufferAttribute(new Float32Array((n+1)*sides*3),3).setUsage(T.DynamicDrawUsage);
   const normals=new T.BufferAttribute(new Float32Array(coords.array.length),3);
   const g=new T.BufferGeometry();
   const faces=[];
@@ -324,40 +345,47 @@ function vibratingWire(root,card,index,material){
   }
   g.setAttribute("position",coords);g.setAttribute("normal",normals);g.setIndex(faces);
   const line=mesh(root,g,material);
-  // A filament subtends less than a single shadow-map texel at the
-  // full-instrument framing. Retain its contact occlusion in screen space.
   line.castShadow=false;
   line.frustumCulled=false;
-  const dot=mesh(root,new T.TorusGeometry(.00345,.00054,8,28),new T.MeshBasicMaterial({color:0xffca74}));
-  const saddle=card.saddle, y=card.stations[index];
-  return (d)=>{
-    const event=d.hands[index],fret=event[2];
-    const length=.65*pow(2,-fret/12);
-    const point=event[5]/1000;
-    const stopHeight=fret?.007+radius:.00819;
-    const yAt=distance=>y*(1-(1-.042/.0585)*distance/.65);
-    const scale=d.view==="release"?1:d.field?6:1;
-    const k=22+index*10;
-    const inactive=fret?12:0;
-    for(let i=0;i<=n;i++){
-      const u=(i-inactive)/(n-inactive);
-      const dist=u<0?.65+(length-.65)*i/inactive:length*(1-u);
-      // Linear guide through the solved two-axis observation at the
-      // plucking point. The guide does not reconstruct higher harmonics.
-      const lift=u<0?0:Math.min(dist/point,(length-dist)/(length-point));
-      const z=u<0?T.MathUtils.lerp(.00819,stopHeight,i/inactive):T.MathUtils.lerp(stopHeight,.01135,u);
-      const yy=yAt(dist)+scale*lift*d.row[k+1],zz=z+scale*lift*d.row[k];
+  const dot=mesh(root,new T.TorusGeometry(.00345,.00054,10,40),new T.MeshBasicMaterial({color:0xffca74}));
+  dot.castShadow=false;
+  const k=index*2*HARMONICS;
+  return d=>{
+    const fret=d.row[STOP+index],wire=d.card.wires[index],radius=wire[7]/2;
+    const length=wire[0]*pow(2,-fret/12),scale=d.field?6:1;
+    let side=0,inset=.006;
+    for(let j=1;j<=4;j++){
+      const p=SURFACE+j*TIP;
+      if(d.section[p]===index+1&&d.section[p+2]===fret){
+        side=d.row[FINGERS+TIP*j+10];
+        inset=d.section[p+1];
+      }
+    }
+    const first=fret?0:tail;
+    g.setDrawRange(first*6*sides,(n-first)*6*sides);
+    for(let i=first;i<=n;i++){
+      const back=i<tail, f=back?i/tail:(n-i)/divisions;
+      const x=back?(length-wire[0])*f+wire[0]:length*f;
+      let dy=side*f,dz=0;
+      if(!back){
+        let a=(n-i)*HARMONICS;
+        for(let j=0;j<HARMONICS;j++){
+          const s=basis[a++];
+          dz+=s*d.section[k+j];dy+=s*d.section[k+j+HARMONICS];
+        }
+      }
+      const z=back?(crownZ(-1000*x)*.001+radius+wire[8]*(1-f)):wireZ(wire,-1000*x,fret)*.001;
+      const y=wireY(index,-1000*x)*.001;
       for(let j=0;j<sides;j++){
         const s=i*sides+j;
-        coords.setXYZ(s,saddle-dist,yy+normals.getY(s)*radius,zz+normals.getZ(s)*radius);
+        coords.setXYZ(s,card.saddle-x,y+scale*dy+normals.getY(s)*radius,z+scale*dz+normals.getZ(s)*radius);
       }
     }
     coords.needsUpdate=true;
-    dot.position.set(saddle-length-.006,yAt(length),.009);
-    dot.visible=fret>0&&event[3]>d.t&&event[0]<=d.t;
+    dot.position.set(card.saddle-length-inset,wireY(index,-1000*length)*.001,crownZ(-1000*length)*.001+.0015);
+    dot.visible=fret>0&&!d.showHands;
   };
 }
-
 export function makeGuitar(scene,a){
   const instrument=group(scene);
   const spruce=timber(false),rose=timber(true);
@@ -452,7 +480,7 @@ export function makeGuitar(scene,a){
   consolidate(bars);
   consolidate(back);
   bridge(foot,wood,a);
-  fingerboard(neck,wood,a.saddle-.65);
+  fingerboard(neck,wood,a);
   const guides=wood.string.map((m,i)=>vibratingWire(wires,a,i,m));
   const shade=heatMap(surface,a);
   const metal=new T.MeshPhysicalMaterial({color:0xf4bd60,roughness:.25,metalness:.96,

@@ -23,6 +23,16 @@ export function wireY(s,x){
   return ((s<6?s:5-s)-2.5)*(11.7+2.9*x/650);
 }
 
+// Heights in the same frame as the player's bones. Extend the line
+// of the fret crowns to the saddle as the datum for action dimensions.
+export function crownZ(x){
+  return 4.35-2.85*x/650;
+}
+export function wireZ(card,x,f){
+  const end=card[0]*2**(-f/12);
+  return crownZ(x)+1000*(card[7]*.5+card[9])+(card[9]-(f?0:card[8]))*x/end;
+}
+
 export function boardPoint([,,s,f,,behind]){
   const x=-650*2**(-f/12)-behind;
   return [x,wireY(s,x),7.5];

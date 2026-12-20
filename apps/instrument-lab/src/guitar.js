@@ -1,5 +1,7 @@
 import "./guitar.css";
-import {RATE,STRIDE,INTERVAL} from "./guitar-engine.js";
+import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP} from "./guitar-engine.js";
+import {grips,grasp,motion as command} from "./guitar-technique.js";
+import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
 import {score,probes} from "./guitar-plots.js";
@@ -28,7 +30,8 @@ function locate(list,t,lead=0){
   return lo-1;
 }
 const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
-let transport,stage,assembly,player,voices;
+let transport,stage,assembly,player,voices,ordered;
+let chord="Open",shape,move;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0;
 let bar=0,scheduled=false,loading=true,preview=null;
 const hand=Array.from({length:6},(_,s)=>empty(s)),strings=[],keys=[],codes=["KeyA","KeyS","KeyD","KeyF","KeyG","KeyH"];
@@ -50,19 +53,22 @@ function render(){
   const tr=transport;
   if(!tr||loading)return;
   const manual=tr.manual;
-  const t=manual?tr.liveTime:tr.current();
-  const off=(t%8192)*STRIDE;
-  const row=manual?tr.history.subarray(off,off+STRIDE):tr.pages.row(t);
+  const off=(tr.liveTime%8192)*STRIDE;
+  const tick=manual?{sample:tr.liveTime,row:tr.history.subarray(off,off+STRIDE),section:tr.section}:
+    tr.pages.moment(tr.current(),tr.playing);
   if(tr.playing)redraw();
-  if(!row)return;
-  const e=player.events;
-  const hands=manual?hand:voices.map((list,i)=>list[locate(list,t,550)]||empty(i));
+  if(!tick?.section)return;
+  const {sample:t,row,section}=tick;
+  const hands=manual?hand:voices.map((list,i)=>list[locate(list,t,LEAD)]||empty(i));
   if(!manual&&follow){
-    const k=locate(e,t,550);
-    selected=e[Math.max(0,k)]?.[1]??4;
+    const k=locate(ordered,t,LEAD);
+    selected=ordered[Math.max(0,k)]?.[1]??4;
+  }else if(manual&&row[FINGERS+1]){
+    const s=row[FINGERS+2];
+    if(follow)selected=s;
   }
   if(!manual){
-    bar=Math.max(0,locate(player.bars,t+550));
+    bar=Math.max(0,locate(player.bars,t+LEAD));
     $("seek").value=t;
     $("bars").value=String(bar);
     $("marker").style.left=100*t/tr.limit+"%";
@@ -72,7 +78,7 @@ function render(){
   const gold=tr.name==="gold";
   const card=gold?assembly.gold:assembly.wood;
   const d={t,at:tr.at,row,hands,s:selected,view,mode,field:motion,mesh,card,build:tr.name,
-    moving:tr.playing||manual,manual,ear:tr.ear};
+    moving:tr.playing||manual,manual,ear:tr.ear,player,move,shape,section};
   const captions={
     whole:(gold?"14K gold · −8va":tr.name==="bridge"?"Sul ponticello":"Spruce · rosewood")+
       (motion?"  /  motion ×6":""),
@@ -86,21 +92,26 @@ function render(){
   title("caption",captions[view]);
   for(let s=0;s<6;s++){
     const n=player.tuning[s]-(gold?12:0);
-    const sounding=hands[s][3]>t;
-    const f=sounding?hands[s][2]:0;
+    const f=row[STOP+s],sounding=f>0||hands[s][3]>t;
     const button=strings[s];
     button.setAttribute("aria-pressed",String(selected===s));
     button.style.setProperty("--activity",Math.min(100,14*Math.log1p(1e6*row[22+s*10+7]))+"%");
     button.firstChild.textContent=pitch(n+f);
     button.lastChild.textContent=sounding?"f"+f:"S"+(6-s);
-    if(manual)keys[s].lastChild.textContent=pitch(n+Number($("fret").value));
+    if(manual){
+      const note=shape?.frets[s]??0;
+      keys[s].disabled=note<0;
+      keys[s].lastChild.textContent=note<0?"×":pitch(n+(chord==="Open"?Number($("fret").value):note));
+      keys[s].classList.toggle("held",activeHas(s)||!!row[FINGERS+1]&&s===row[FINGERS+2]);
+    }
   }
   probes(d);
   stage?.render(d);
   const event=hands[selected];
-  const message=manual?"Playing by hand · A S D F G H":tr.name==="gold"?"14K gold · solid wires tuned one octave down":
-    tr.name==="bridge"?"Right hand at 40% of the original distance":"Nylon trebles · wound basses · drop D";
-  const gesture=event[7]?"Left-hand slur":event[0]<0?"":("pima"[event[6]]+" · "+event[5].toFixed(1)+" mm from saddle");
+  const message=manual?"Playing by hand · "+chord:tr.name==="gold"?"14K gold · solid wires tuned one octave down":
+    tr.name==="bridge"?"Right wrist at 51% of the original distance":"Nylon trebles · wound basses · drop D";
+  const x=manual?event[5]:stationAt(event[5],event[6],tr.name==="bridge");
+  const gesture=event[7]?(event[10]>0?"Hammer-on":"Pull-off"):event[0]<0?"":("pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle");
   title("status",message+"   /   String "+(6-selected)+(gesture?" · "+gesture:""));
   if(preview!==null&&tr.playing&&t>=preview){
     const target=preview;preview=null;
@@ -170,9 +181,10 @@ async function catchRelease(){
   const [t,s]=event;
   title("status","Finding the next free edge…");
   await tr.warm(t);
-  await tr.pages.request(Math.floor((t-550)/INTERVAL));
+  await tr.pages.request(Math.floor((t-LEAD)/INTERVAL));
+  await tr.pages.request(Math.floor((t+600)/INTERVAL));
   if(token!==tr.revision)return;
-  for(let sample=t-550;sample<t+200;sample++){
+  for(let sample=t-LEAD;sample<t+600;sample++){
     if(tr.at(sample,22+10*s+9)===1){
       select(s,false);
       tr.t=sample;show("release");return;
@@ -180,40 +192,82 @@ async function catchRelease(){
   }
   throw Error("No edge crossing on this stroke");
 }
-function pluck(id,s){
+function activeHas(s){
+  for(const j of active.values())if(j===s)return true;
+  return false;
+}
+function prepare(s=selected){
+  const fret=Number($("fret").value);
+  const next=grasp(player.digits,chord,fret,s);
+  if(next.id!==shape?.id){
+    for(const e of hand)e[3]=transport.liveTime;
+    active.clear();
+    shape=next;
+    transport.send({shape});
+  }
+}
+function choose(name){
+  chord=name;
+  if(chord!=="Open"){$("fret").value="0";title("fretNumber","0");}
+  for(const b of $("chords").children)b.setAttribute("aria-pressed",String(b.textContent===name));
+  title("hints",chord==="Open"?
+    "A S D F G H pluck individual strings. ← and → set one fret. ↓ and ↑ strum. Space mutes all.":
+    "Pick a chord tone with A S D F G H. Sweep down with ↓ or back with ↑. Space mutes all.");
+  prepare();redraw();
+}
+function playHand(s,dir=0){
   const tr=transport;
-  if(!tr.live||active.has(id))return;
-  active.set(id,s);
-  const f=Number($("fret").value),depth=Number($("depth").value)/1000;
-  const x=Number($("point").value)*(tr.name==="bridge"?.4:1)/1000;
-  tr.live.port.postMessage({s,f,depth,x,down:true});
-  hand[s]=[tr.liveTime+550,s,f,Infinity,depth*1000,x*1000,s<3?0:1,0,0];
-  keys[s].classList.add("held");
-  if(follow)selected=s;
+  const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
+  const depth=Number($("depth").value);
+  move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value));
+  tr.send({move});
+  for(let i=0;i<6;i++){
+    if(dir?i<shape.first:i!==s)continue;
+    hand[i]=[tr.liveTime+LEAD,i,shape.frets[i],Infinity,depth,x,move.d,0,0];
+  }
+  if(follow&&!dir)selected=s;
+}
+function pluck(id,s){
+  if(!transport.live||active.has(id)||s<shape?.first)return;
+  prepare(s);
+  if(activeHas(s)){active.set(id,s);return;}
+  active.set(id,s);playHand(s);
 }
 function release(id){
   const s=active.get(id);
   if(s==null)return;
   active.delete(id);
-  if([...active.values()].includes(s))return;
-  transport.live?.port.postMessage({s,down:false});
+  if(activeHas(s))return;
+  transport.send({up:s});
   hand[s][3]=transport.liveTime;
-  keys[s].classList.remove("held");
 }
-function allUp(){for(const id of active.keys())release(id);}
+function allUp(){
+  active.clear();
+  if(!transport.live)return;
+  transport.send({hush:true});
+  for(const e of hand)e[3]=transport.liveTime;
+}
+function sweep(dir){
+  if(!transport.live)return;
+  active.clear();
+  playHand(dir>0?shape.first:5,dir);
+}
 async function manual(){
   const on=!transport.manual;
-  $("manual").disabled=true;
+  $("manual").disabled=true;lock(true);
   allUp();
+  shape=move=null;
+  for(let i=0;i<6;i++)hand[i]=empty(i);
   try{
     await transport.hand(on);
+    if(on)choose(chord);
     $("pad").hidden=!on;$("piece").hidden=on;
     for(const id of ["prev","bars","next","loop","rate","before","after","step","catch"])$(id).hidden=on;
     $("build").disabled=on;
     title("manual",on?"Back to score":"Play by hand");press("manual",on);
     show(view);
   }catch(e){await transport.hand(false);fail(e);}
-  finally{$("manual").disabled=false;}
+  finally{lock(false);$("build").disabled=!!transport.manual;}
 }
 function setup(){
   const tr=transport;
@@ -267,15 +321,33 @@ function setup(){
     $("strings").append(s);$("keys").append(k);strings.push(s);keys.push(k);
   }
   $("manual").onclick=manual;
-  for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"]]){
-    $(id).oninput=()=>{title(out,$(id).value+unit);redraw();};
+  for(const name of Object.keys(grips)){
+    const b=document.createElement("button");
+    b.textContent=name;
+    b.onclick=()=>choose(name);
+    $("chords").append(b);
+  }
+  $("down").onclick=()=>sweep(1);
+  $("up").onclick=()=>sweep(-1);
+  $("hush").onclick=allUp;
+  for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"]]){
+    $(id).oninput=()=>{
+      title(out,$(id).value+unit);
+      if(id==="fret")choose("Open");
+      redraw();
+    };
   }
   window.addEventListener("blur",allUp);
   document.addEventListener("visibilitychange",()=>{if(document.hidden)allUp();});
   window.addEventListener("keydown",e=>{
     if(e.repeat||e.altKey||e.metaKey||e.ctrlKey||$("notes").open)return;
     if(tr.manual){
+      if(!tr.live||!shape)return;
       if(codes.includes(e.code)){e.preventDefault();pluck(e.code,codes.indexOf(e.code));}
+      if(e.code==="Space"&&!e.target.matches("select,input")){e.preventDefault();allUp();}
+      if(["ArrowUp","ArrowDown"].includes(e.code)&&!e.target.matches("select,input")){
+        e.preventDefault();sweep(e.code==="ArrowDown"?1:-1);
+      }
       if(["ArrowLeft","ArrowRight"].includes(e.code)&&!e.target.matches("select,input")){
         e.preventDefault();
         $("fret").value=Number($("fret").value)+(e.code==="ArrowLeft"?-1:1);
@@ -296,7 +368,9 @@ async function start(){
   const [bytes,module]=await Promise.all([read("assembly.json"),read("guitar.wasm").then(b=>WebAssembly.compile(b))]);
   assembly=JSON.parse(new TextDecoder().decode(bytes));
   player=assembly.player;
-  voices=player.tuning.map((_,i)=>player.events.filter(e=>e[1]===i));
+  const start=e=>e[0]-(e[7]?0:LEAD);
+  ordered=player.events.slice().sort((a,b)=>start(a)-start(b));
+  voices=player.tuning.map((_,i)=>ordered.filter(e=>e[1]===i));
   transport=new Transport(module,assembly,redraw,fail);
   setup();
   const loadingSound=change();

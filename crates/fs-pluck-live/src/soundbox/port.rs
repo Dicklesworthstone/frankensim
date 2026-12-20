@@ -63,17 +63,38 @@ impl StringPort {
         }
     }
 
+    pub fn arm(&mut self, point: f64) {
+        self.point = point;
+        self.damping = 0;
+        self.return_at = 0;
+        self.locate();
+    }
+
     pub fn attack(&mut self, hand: &[f64], pose: [f64; finger::WIDTH], free: bool) -> bool {
-        if !self.right.setup(hand, Action::Stroke, pose, &self.span) {
+        let mut finger = Finger::default();
+        if !finger.setup(hand, Action::Stroke, pose, &self.span) {
             return false;
         }
         if self.span.fret != pose[9] && (!free || !self.span.restop(pose[9], [0.; 2])) {
             return false;
         }
-        self.point = pose[8];
-        self.damping = 0;
-        self.return_at = 0;
-        self.locate();
+        self.right = finger;
+        self.arm(pose[8]);
+        true
+    }
+
+    pub fn brush(
+        &mut self,
+        finger: &mut Finger,
+        across: f64,
+        trace: &mut [f32],
+        probe: &mut [f32],
+    ) -> bool {
+        let pos = self.span.observe(&self.pluck);
+        let Some(force) = finger.strike(pos, trace, probe, Some(across)) else {
+            return false;
+        };
+        self.span.push(&self.pluck, force);
         true
     }
 
@@ -134,6 +155,26 @@ impl StringPort {
     pub fn mute(&mut self) {
         self.damping = 1280;
         self.right.action = Action::Clear;
+    }
+
+    /// Coefficients of the physical displacement in sin(m pi x/L),
+    /// after any fret transfer, before propagating over the sample.
+    pub fn snapshot(&self, i: usize, buf: &mut [f32], released: bool) {
+        let (waves, hand) = buf.split_at_mut(super::N * 2 * H);
+        let norm = (2. / (self.span.card[2] * self.span.length)).sqrt();
+        let base = i * 2 * H;
+        for (j, h) in self.span.terms[..self.span.count].iter().enumerate() {
+            waves[base + j] = (h.motion[0][0] * norm / h.w) as f32;
+            waves[base + j + H] = (h.motion[1][0] * norm / h.w) as f32;
+        }
+        if self.right.action != Action::Clear || released {
+            self.right.snapshot(i, true, hand);
+        }
+        for f in &self.left {
+            if f.action != Action::Clear {
+                f.snapshot(i, false, hand);
+            }
+        }
     }
 
     pub fn checkpoint(&mut self, hand: &[f64], data: &mut [f64], restore: bool) -> bool {
@@ -222,7 +263,9 @@ impl StringPort {
         let pos = self.span.observe(&self.pluck);
         if self.right.action == Action::Stroke {
             let at = (5 + self.right.id()) * PROBES;
-            let force = self.right.strike(pos, trace, &mut probe[at..at + PROBES])?;
+            let force = self
+                .right
+                .strike(pos, trace, &mut probe[at..at + PROBES], None)?;
             self.span.push(&self.pluck, force);
         }
         if self.damping > 0 {

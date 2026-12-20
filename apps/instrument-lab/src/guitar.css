@@ -110,6 +110,15 @@ footer span:last-child{white-space:nowrap}
 #keys button{touch-action:none;user-select:none;-webkit-user-select:none}
 #keys button.held{background:var(--amber);color:var(--ink)}
 #keys button.held span{color:var(--ink)}
+.strumming,#chords,.strumming label{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#chords button{flex:1;min-width:43px}
+#pad #hints{margin:12px 0}
+.strumming{margin-top:12px}
+.strumming button:not(#hush){color:var(--amber);border-color:#eebd7666;min-width:86px}
+.strumming label{font-size:12px;color:var(--muted);margin-left:auto;min-width:220px;flex-wrap:nowrap}
+.strumming input{flex:1}
+#velocity{min-width:68px}
+.touch label{white-space:nowrap}
 .touch{justify-content:space-between;flex-wrap:wrap;margin-top:16px}
 output{font:12px var(--mono);color:var(--amber);min-width:45px}
 input[type=range]{width:100%}
@@ -190,6 +199,9 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #settings label select{min-width:0}
  footer span:last-child{display:none}
  .touch label{width:100%}
+ .strumming label{width:100%}
+ .strumming button{flex:1}
+ #chords button{min-width:20%;padding-inline:4px}
  .touch input{flex:1}
  #strings button,#keys button{font-size:12px}
 }

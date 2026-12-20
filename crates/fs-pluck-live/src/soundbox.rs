@@ -16,6 +16,7 @@ const HAND: usize = END + 96;
 const CARD: usize = HAND + 5 * digit::DIM;
 const DELAY: usize = 2816;
 const STATE: usize = N * port::STATE + 2 * M + DELAY + 1;
+const SECTION: usize = N * 2 * H + 10 * 12;
 const DT: f64 = 1. / RATE;
 
 #[derive(Default, Clone, Copy)]
@@ -41,11 +42,59 @@ impl Pole {
 mod finger;
 mod port;
 use port::StringPort;
+
+/// A single wrist translation. Joint inertia and tendon tensions carry
+/// through the gaps. Only the wire which is under the pad changes.
+struct Sweep {
+    digit: finger::Finger,
+    spacing: f64,
+    speed: f64,
+    y: f64,
+    string: usize,
+    last: usize,
+}
+
+impl Sweep {
+    fn center(spacing: f64, i: usize) -> f64 {
+        (i as f64 - 2.5) * spacing
+    }
+    fn step(&mut self, ports: &mut [StringPort], row: &mut [f32]) -> Option<bool> {
+        let s = self.string;
+        let across = (self.y - Self::center(self.spacing, s)) * self.speed.signum();
+        let (audio, hand) = row.split_at_mut(DETAIL);
+        hand[0] = self.y as f32;
+        hand[1] = self.speed as f32;
+        hand[2] = s as f32;
+        let at = (5 + self.digit.id()) * finger::PROBES;
+        if !ports[s].brush(
+            &mut self.digit,
+            across,
+            &mut audio[22 + 10 * s..],
+            &mut hand[at..at + finger::PROBES],
+        ) || across > self.spacing
+        {
+            return None;
+        }
+        self.y += self.speed * DT;
+        if self.digit.action == finger::Action::Clear {
+            if s == self.last {
+                return Some(true);
+            }
+            self.string = if self.speed > 0. { s + 1 } else { s - 1 };
+            self.digit.action = finger::Action::Stroke;
+        }
+        Some(false)
+    }
+}
+
 struct BoxBank {
     card: Vec<f64>,
     state: Vec<f64>,
     output: Vec<f32>,
+    section: Vec<f32>,
+    watch: usize,
     strings: Vec<StringPort>,
+    sweep: Option<Sweep>,
     body: [(Pole, [f64; 2]); M],
     emission: Vec<f64>,
     now: usize,
@@ -57,7 +106,10 @@ impl BoxBank {
             card: vec![0.; CARD],
             state: vec![0.; STATE],
             output: vec![0.; CHANNELS * BLOCK],
+            section: vec![0.; SECTION],
+            watch: BLOCK,
             strings: (0..N).map(|_| StringPort::new()).collect(),
+            sweep: None,
             body: [(Pole::default(), [0.; 2]); M],
             emission: vec![0.; DELAY],
             now: 0,
@@ -70,6 +122,8 @@ impl BoxBank {
             return false;
         }
         self.now = 0;
+        self.watch = BLOCK;
+        self.sweep = None;
         self.emission.fill(0.);
         if self.card[HAND..]
             .chunks_exact(digit::DIM)
@@ -101,10 +155,52 @@ impl BoxBank {
         self.ready = true;
         true
     }
+    fn sweep(&mut self, first: usize, last: usize, speed: f64, pose: [f64; finger::WIDTH]) -> bool {
+        if !self.ready
+            || first >= N
+            || last >= N
+            || first == last
+            || !(0.18..=2.1).contains(&speed)
+            || !(0.0002..=0.0022).contains(&pose[6])
+        {
+            return false;
+        }
+        let sign = if first < last { 1. } else { -1. };
+        let mut digit = finger::Finger::default();
+        if !(0.3..=1.).contains(&(pose[7] * sign))
+            || !digit.setup(
+                &self.card[HAND..],
+                finger::Action::Stroke,
+                pose,
+                &self.strings[first].span,
+            )
+        {
+            return false;
+        }
+        let spacing = 0.0117 - 0.0029 * pose[8] / self.strings[first].span.card[0];
+        for port in &mut self.strings[first.min(last)..=first.max(last)] {
+            port.right.action = finger::Action::Clear;
+            port.arm(pose[8]);
+        }
+        let y = Sweep::center(spacing, first) - sign * 0.004;
+        self.sweep = Some(Sweep {
+            digit,
+            spacing,
+            speed: sign * speed,
+            y,
+            string: first,
+            last,
+        });
+        true
+    }
     // Only numbers cross this boundary. Restore the propagators from
     // the card and the active frets. No host pointers or allocator state.
     fn checkpoint(&mut self, restore: bool) -> bool {
-        if !self.ready || (restore && self.state.iter().any(|v| !v.is_finite())) {
+        // Sweeps belong to interactive playing and aren't score checkpoints.
+        if !self.ready
+            || self.sweep.is_some()
+            || (restore && self.state.iter().any(|v| !v.is_finite()))
+        {
             return false;
         }
         self.ready = false;
@@ -144,8 +240,35 @@ impl BoxBank {
         if !self.ready || frames > BLOCK {
             return false;
         }
-        for row in self.output.chunks_exact_mut(CHANNELS).take(frames) {
+        let watch = std::mem::replace(&mut self.watch, BLOCK);
+        for (j, row) in self
+            .output
+            .chunks_exact_mut(CHANNELS)
+            .take(frames)
+            .enumerate()
+        {
             row.fill(0.);
+            if j == watch {
+                self.section.fill(0.);
+            }
+            let brushing = self.sweep.is_some();
+            if let Some(sweep) = &mut self.sweep {
+                let active = sweep.string;
+                let result = sweep.step(&mut self.strings, row);
+                if j == watch {
+                    sweep
+                        .digit
+                        .snapshot(active, true, &mut self.section[2 * H * N..]);
+                }
+                match result {
+                    Some(true) => self.sweep = None,
+                    Some(false) => (),
+                    None => {
+                        self.ready = false;
+                        return false;
+                    }
+                }
+            }
             let mut force = [0.; 2 * N];
             let mut velocity = [0.; 2 * N];
             for (i, s) in self.strings.iter_mut().enumerate() {
@@ -156,6 +279,13 @@ impl BoxBank {
                 };
                 force[i] = x;
                 force[N + i] = y;
+                if j == watch {
+                    s.snapshot(
+                        i,
+                        &mut self.section,
+                        !brushing && audio[22 + i * 10 + 9] != 0.,
+                    );
+                }
                 hand[10 * finger::PROBES + i] = s.span.fret as f32;
                 hand[10 * finger::PROBES + N + i] = s.span.fret_load() as f32;
             }
@@ -291,6 +421,17 @@ mod abi {
         BOX.with_borrow(|b| b.output.as_ptr())
     }
     #[unsafe(no_mangle)]
+    pub extern "C" fn box_section(frame: usize) -> *const f32 {
+        BOX.with_borrow_mut(|b| {
+            b.watch = frame;
+            b.section.as_ptr()
+        })
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn box_section_size() -> usize {
+        SECTION
+    }
+    #[unsafe(no_mangle)]
     pub extern "C" fn box_prepare() -> bool {
         BOX.with_borrow_mut(|b| b.prepare())
     }
@@ -305,6 +446,36 @@ mod abi {
                 s.mute();
             }
         });
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn box_sweep(
+        first: usize,
+        last: usize,
+        speed: f64,
+        d: f64,
+        a: f64,
+        b: f64,
+        c: f64,
+        y: f64,
+        tone: f64,
+        depth: f64,
+        angle: f64,
+        point: f64,
+    ) -> bool {
+        BOX.with_borrow_mut(|bank| {
+            bank.sweep(
+                first,
+                last,
+                speed,
+                [d, a, b, c, y, tone, depth, angle, point, 0.],
+            )
+        })
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn box_lift_wrist() {
+        BOX.with_borrow_mut(|bank| bank.sweep = None);
     }
 
     #[unsafe(no_mangle)]

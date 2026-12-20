@@ -37,6 +37,8 @@ pub struct Finger {
     side: f64,
     pressure: f64,
     landing: f64,
+    // Observer only, refreshed at each contact, never checkpointed.
+    surface: [f64; 8],
 }
 
 fn ease(f: f64) -> f64 {
@@ -59,6 +61,17 @@ impl Finger {
     }
     pub fn fret(&self) -> f64 {
         self.pose[9]
+    }
+    pub fn snapshot(&self, s: usize, right: bool, buffer: &mut [f32]) {
+        let id = self.id() + if right { 5 } else { 0 };
+        let out = &mut buffer[12 * id..12 * (id + 1)];
+        out[0] = (s + 1) as f32;
+        out[1] = self.pose[8] as f32;
+        out[2] = self.pose[9] as f32;
+        out[3] = self.pose[7] as f32;
+        for (x, y) in out[4..].iter_mut().zip(self.surface) {
+            *x = y as f32;
+        }
     }
     pub fn setup(&mut self, hand: &[f64], action: Action, pose: [f64; WIDTH], span: &Span) -> bool {
         if pose.iter().any(|x| !x.is_finite())
@@ -177,6 +190,12 @@ impl Finger {
         self.age += DT;
     }
 
+    fn airborne(&mut self, probe: &mut [f32]) {
+        self.pressure = 0.;
+        self.model.pad(DT, &mut self.joints, 0., 0.);
+        self.respond([0.; 2], 0., probe);
+    }
+
     /// Slide from the round pulp onto a free nail edge. An extended thumb
     /// sweeps in the opposite direction from a flexing finger. The rotations
     /// below transform positions and forces by mutually transposed maps.
@@ -185,6 +204,7 @@ impl Finger {
         pos: [f64; 2],
         trace: &mut [f32],
         probe: &mut [f32],
+        passage: Option<f64>,
     ) -> Option<[f64; 2]> {
         let leaf = self.nail?;
         let offset = self.model.offset(&self.joints);
@@ -194,38 +214,91 @@ impl Finger {
         let normal = [-c, s];
         let along = [-s.abs(), -sign * c];
         let u = self.age / (0.0135 + 0.65 * self.pose[6]);
-        let advance = self.pose[6] * ease(u);
-        // The wrist starts to lift as the leading edge clears the pulp.
-        let sweep = leaf.overlap * 6. * (u - 0.62).max(0.);
+        let (advance, sweep) = if let Some(across) = passage {
+            // The strum has one path through space, in the plane of
+            // the strings. Project onto the pad normal and nail tangent.
+            let depth = self.pose[6];
+            (depth * c + across * s.abs(), across * c - depth * s.abs())
+        } else {
+            // The wrist starts to lift as the leading edge clears the pulp.
+            (
+                self.pose[6] * ease(u),
+                leaf.overlap * 6. * (u - 0.62).max(0.),
+            )
+        };
         let x = dot(normal, dz);
         let y = dot(along, dz) + sweep;
+        if passage.is_some() && y < -self.model.radius() - 2. * leaf.overlap {
+            self.surface = [advance, sweep, 0., 0., x, y, advance - 0.00045, self.age];
+            self.last = y;
+            self.side = y;
+            self.airborne(probe);
+            return Some([0.; 2]);
+        }
         let h = leaf.length - leaf.overlap + y;
         let distance = leaf.overlap - y;
-        let pad = advance - x - 0.0018 * ease(1. - distance / (1.15 * leaf.overlap));
-        let [pulp, friction] = self.model.pad(DT, &mut self.joints, pad, self.last - y);
-        self.last = y;
-        let shank = advance - 0.00045;
-        if h <= 0. || (shank - x).max(0.) >= 0.55 * h {
+        let (pad, pulp, normal_pad, friction) = if passage.is_some() {
+            // A returning wire can meet the *side* of the pulp well
+            // before it reaches the underside of the nail. Use signed
+            // radial distance, and shear in the local tangent plane.
+            let r = self.model.radius();
+            let p = x - advance + r;
+            let q = y + 2. * leaf.overlap;
+            let dist = p.hypot(q).max(1e-10);
+            let t = r * q.atan2(p);
+            let [f, g] = self
+                .model
+                .pad(DT, &mut self.joints, r - dist, self.last - t);
+            self.last = t;
+            (r - dist, f, (p * f - q * g) / dist, (p * g + q * f) / dist)
+        } else {
+            let pad = advance - x - 0.0018 * ease(1. - distance / (1.15 * leaf.overlap));
+            let [f, g] = self.model.pad(DT, &mut self.joints, pad, self.last - y);
+            self.last = y;
+            (pad, f, f, g)
+        };
+        let shank = if passage.is_some() {
+            x + ease(1. + y / leaf.overlap) * (advance - 0.00045 - x)
+        } else {
+            advance - 0.00045
+        };
+        let covered = passage.is_some() && y <= -leaf.overlap;
+        if !covered
+            && (h <= 0. || (shank - x).max(0.) >= 0.55 * h || !h.is_finite() || !shank.is_finite())
+        {
             return None;
         }
-        let tip = leaf.touch(shank, [x, y]);
+        let tip = if covered {
+            Default::default()
+        } else {
+            leaf.touch(shank, [x, y])
+        };
         let escaped = tip.released || y >= leaf.overlap;
-        let n = if escaped { 0. } else { tip.force[0] + pulp };
+        let n = if escaped {
+            0.
+        } else {
+            tip.force[0] + normal_pad
+        };
         let tangential = if escaped { 0. } else { tip.force[1] + friction };
         let force = [
             n * normal[0] + tangential * along[0],
             n * normal[1] + tangential * along[1],
         ];
         self.side = y;
-        self.pressure = pulp;
+        self.surface = [advance, sweep, force[0], force[1], x, y, shank, self.age];
+        self.pressure = if escaped { 0. } else { pulp };
         self.respond(force.map(|x| -x), pad, probe);
         trace[2] = n.hypot(tangential) as f32;
-        trace[3] = (tip.station - leaf.length) as f32;
+        trace[3] = if covered {
+            (h - leaf.length) as f32
+        } else {
+            (tip.station - leaf.length) as f32
+        };
         trace[4] = tip.bend as f32;
         if escaped {
             trace[9] = 1.;
             self.action = Action::Clear;
-        } else if u > 1.55 {
+        } else if passage.is_none() && u > 1.55 {
             return None;
         }
         Some(force)
@@ -285,6 +358,16 @@ impl Finger {
             .pad(DT, &mut self.joints, compression, y - self.last);
         self.pressure = n;
         self.last = y;
+        self.surface = [
+            self.start - stroke,
+            0.,
+            -n,
+            t,
+            v[0],
+            v[1],
+            self.start,
+            self.age,
+        ];
         self.respond([n, -t], compression, probe);
         if !pressing {
             if self.age >= self.landing {
@@ -362,6 +445,20 @@ impl Finger {
                 self.action = Action::Clear;
             }
         }
+        self.surface = [
+            if drawing {
+                -self.pose[6]
+            } else {
+                self.start - self.advance_to_fret()
+            },
+            travel,
+            -n,
+            shear,
+            0.,
+            self.side,
+            self.start,
+            self.age,
+        ];
         self.respond([n, -shear], compression, probe);
         true
     }

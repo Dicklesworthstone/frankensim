@@ -79,9 +79,12 @@ impl Digit {
     pub fn grip(&self, pressure: f64) -> f64 {
         self.friction * pressure
     }
+    pub fn radius(&self) -> f64 {
+        1.7 * self.pad_depth
+    }
     pub fn edge(&self, x: f64) -> f64 {
         // Half chord on a round finger, string initially under its rim.
-        let r = 1.7 * self.pad_depth;
+        let r = self.radius();
         0.46 * (x.max(0.) * (2. * r - x.min(r))).sqrt()
     }
 

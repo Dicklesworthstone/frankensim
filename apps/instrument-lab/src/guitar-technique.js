@@ -1,0 +1,75 @@
+// Drop D, low to high. A stop gives fret, finger, inset behind the crown
+// (mm). An x on the chart excludes that string from the sweep.
+import {articulate,knuckle,boardPoint,wireY} from "./guitar-posture.js";
+import {stroke} from "./guitar-engine.js";
+
+export const grips={
+  Open:[0,0,0,0,0,0],
+  D:[0,0,0,[2,1,11],[3,3,6],[2,2,5]],
+  Dm:[0,0,0,[2,2,5],[3,3,6],[1,1,5]],
+  G:[[5,3,15],[5,4,4],0,0,0,[3,1,5]],
+  Em:[[2,1,16],[2,2,5],[2,3,16],0,0,0],
+  A7:[-1,0,[2,1,10],0,[2,2,6],0],
+  Am:[-1,0,[2,2,15],[2,3,4],[1,1,6],0],
+  C:[-1,[3,3,6],[2,2,6],0,[1,1,5],0],
+};
+
+// Solve the small set of hand shapes once per change. The palm must
+// approach from the treble side while every occupied digit can reach.
+export function grasp(digits,name,fret=0,string=5){
+  const shape=grips[name].slice();
+  if(name==="Open"&&fret)shape[string]=[fret,2,6];
+  const frets=shape.map(f=>typeof f==="number"?f:f[0]);
+  const seats=[];
+  shape.forEach((stop,s)=>{
+    if(frets[s]>0)seats.push([0,Infinity,s,...stop]);
+  });
+  let wrist=[-585,55,110,-34,0],best=Infinity;
+  if(seats.length){
+    const targets=seats.map(boardPoint);
+    const center=targets.reduce((sum,p,i)=>sum+p[0]-[0,-29,-9,10,28][seats[i][4]],0)/seats.length;
+    // Only evaluate the full IK at the winning palm.
+    for(let u=-3;u<=3;u++)for(let j=-6;j<=6;j++)for(let v=40;v<=77;v+=3){
+      const path=[center+j*3,v,110,-34,u*.165];
+      let cost=j*j+u*u;
+      for(let i=0;i<targets.length;i++){
+        const d=seats[i][4],base=knuckle(path,true,d);
+        const [x,y,z]=base.map((t,k)=>t-targets[i][k]);
+        const r=Math.hypot(x,y,z);
+        const l=1000*(digits[d][0]+digits[d][1]+digits[d][2]);
+        const stretch=Math.max(0,r-.93*l,.53*l-r);
+        cost+=stretch**2*500+x*x*.45+(r-.68*l)**2;
+      }
+      if(cost<best){best=cost;wrist=path;}
+    }
+  }
+  const stops=seats.map(seat=>{
+    const [,,s,f,d,inset]=seat;
+    const pose=articulate(knuckle(wrist,true,d),boardPoint(seat),d,true,digits[d]);
+    if(pose.error>.02)throw Error("Hand span exceeded");
+    return [s,d,...pose.angles,pose.plane[1],1.68,.0025,0,inset/1000,f];
+  });
+  return {id:[name,...frets].join("/"),name,frets,first:frets[0]<0?1:0,seats,stops,wrist};
+}
+
+// A manual pluck specifies its actual contact point (mm), independent
+// of digit. In a sweep the palm and nail travel together across the wires.
+export function motion(digits,grip,s,x,depth,direction=0,speed=1){
+  const brush=direction!==0;
+  const d=brush?(direction===1?0:1):Math.max(0,s-2);
+  const y=brush?0:wireY(s,-x);
+  const wrist=grip.wrist.slice();
+  wrist[2]=x-(d===0?26:d===1?14:d===2?0:-13);
+  wrist[3]=y-[14,28,37,43][d];
+  const pose=articulate(knuckle(wrist,false,d),[-x,y,11],d,false,digits[d]);
+  if(pose.error>.02)throw Error("Hand span exceeded");
+  const params=stroke(pose);
+  if(brush){
+    params[5]=1.37;params[6]=depth/1000;params[7]=direction*.57;
+    return {wrist,d,x,depth,direction,params:[
+      direction===1?grip.first:5,direction===1?5:grip.first,speed,...params,x/1000
+    ]};
+  }
+  params[6]*=depth/1000;
+  return {wrist,d,x,depth,s,direction,params:[...params,x/1000,grip.frets[s]]};
+}

@@ -1,4 +1,5 @@
-import {RATE,STRIDE,INTERVAL} from "./guitar-engine.js";
+import {Guitar,RATE,STRIDE,INTERVAL,PA_FULL_SCALE} from "./guitar-engine.js";
+import {at,moment} from "./guitar-pages.js";
 import liveURL from "./guitar-live.js?worker&url";
 
 export const channels=[0,1,2,82,83];
@@ -28,6 +29,7 @@ class Pages {
     this.pages.clear();this.pending.clear();
     const states=await read(name+".bin");
     if(this.version!==generation)return false;
+    this.replay=new Guitar(this.module,this.a,name);
     const worker=this.worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
     const abort=e=>{
       if(this.version!==generation)return;
@@ -39,7 +41,7 @@ class Pages {
     worker.onmessage=({data:d})=>{
       if(d.generation!==this.version)return;
       if(d.error){abort(Error(d.error));return;}
-      const page={row:d.result,buffers:new Map()};
+      const page={...d.result,buffers:new Map()};
       this.pages.set(d.index,page);
       while(this.pages.size>5)this.pages.delete(this.pages.keys().next().value);
       this.pending.get(d.index)?.(page);
@@ -66,11 +68,12 @@ class Pages {
   }
   at(t,ch){
     if(t<0)return 0;
-    return this.pages.get(Math.floor(t/INTERVAL))?.row[(t%INTERVAL)*STRIDE+ch]??NaN;
+    const page=this.pages.get(Math.floor(t/INTERVAL));
+    return page?at(page,t,ch):NaN;
   }
-  row(t){
-    const i=t%INTERVAL*STRIDE;
-    return this.pages.get(Math.floor(t/INTERVAL))?.row.subarray(i,i+STRIDE);
+  moment(t,moving){
+    const page=this.pages.get(Math.floor(t/INTERVAL));
+    return page?moment(this.replay,page,t,moving):null;
   }
 }
 
@@ -85,9 +88,10 @@ export class Transport {
       if(Math.abs(i-Math.floor(this.t/INTERVAL))<=1)redraw();
     },fail);
     this.history=new Float32Array(8192*STRIDE);
+    this.stamps=new Float64Array(8192);
     this.at=(t,ch)=>{
       if(this.manual){
-        if(t<0||t<=this.liveTime-8192||t>this.liveTime)return NaN;
+        if(t<0||this.stamps[t%8192]!==t)return NaN;
         return this.history[(t%8192)*STRIDE+ch];
       }
       return this.pages.at(t,ch);
@@ -146,9 +150,9 @@ export class Transport {
           if(sample>=end)throw Error("Empty loop interval");
           let buffer=page.buffers.get(this.ear);
           if(!buffer){
-            buffer=ctx.createBuffer(1,page.row.length/STRIDE,RATE);
+            buffer=ctx.createBuffer(1,page.length,RATE);
             const out=buffer.getChannelData(0);
-            for(let j=0;j<out.length;j++)out[j]=page.row[j*STRIDE+this.ear];
+            for(let j=0;j<out.length;j++)out[j]=at(page,j,this.ear)/PA_FULL_SCALE;
             page.buffers.set(this.ear,buffer);
           }
           const node=ctx.createBufferSource();
@@ -178,11 +182,16 @@ export class Transport {
     };
     await fill();
   }
+  send(message){
+    if(!this.live)return;
+    this.live.port.postMessage({...message,frame:Math.round(this.ctx.currentTime*RATE)+151});
+  }
   async hand(on){
     this.stop();
     this.manual=on;
     if(this.live){
       this.live.port.onmessage=null;
+      this.live.onprocessorerror=null;
       this.live.port.postMessage({close:true});
       this.live.disconnect();this.live=null;
     }
@@ -193,20 +202,29 @@ export class Transport {
     await (this.worklet??=ctx.audioWorklet.addModule(liveURL));
     if(token!==this.revision)return;
     this.liveTime=0;
+    this.section=null;
     this.history.fill(0);
+    this.stamps.fill(-1);
+    const {wood,gold,rooms,player}=this.a;
+    const {wires,modes}=this.name==="gold"?gold:wood;
+    const assembly={wood:{wires,modes},gold:{wires,modes},rooms,player:{digits:player.digits}};
     const live=this.live=new AudioWorkletNode(ctx,"nylon",{
       numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],
-      processorOptions:{module:this.module,assembly:this.a,name:this.name,listener:this.ear}
+      processorOptions:{module:this.module,assembly,name:this.name,listener:this.ear}
     });
     live.onprocessorerror=()=>this.fail(Error("AudioWorklet stopped"));
     live.port.onmessage=({data:d})=>{
       if(this.live!==live)return;
       if(d.error){this.fail(Error(d.error));return;}
       const n=d.probes.length/STRIDE;
+      for(let j=0;j<n;j++)this.stamps[(d.frame+j)%8192]=d.frame+j;
       const first=Math.min(n,8192-d.frame%8192);
       this.history.set(d.probes.subarray(0,first*STRIDE),(d.frame%8192)*STRIDE);
       if(first<n)this.history.set(d.probes.subarray(first*STRIDE));
-      this.liveTime=d.frame+n-1;this.redraw();
+      this.liveTime=d.frame+n-1;
+      this.section=d.section;
+      live.port.postMessage({returned:d.probes},[d.probes.buffer]);
+      this.redraw();
     };
     live.connect(ctx.destination);
   }

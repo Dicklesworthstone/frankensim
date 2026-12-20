@@ -70,10 +70,16 @@
  </div>
 </section>
 <section id="pad" hidden>
- <p>Hold a key or press a string. Move the fret with ← and →. Release to damp.</p>
+ <div id="chords" aria-label="Chord shape"></div>
+ <p id="hints">Hold A–H to pluck. Release to damp. Strum with ↓ or ↑. Space mutes all.</p>
  <div id="keys"></div>
+ <div class="strumming">
+  <button id="down">↓ Thumb</button><button id="up">↑ Index</button>
+  <button id="hush">Mute</button>
+  <label>Speed <input type="range" min=".4" max="1.8" step=".05" value="1" id="speed"><output id="velocity">1 m/s</output></label>
+ </div>
  <div class="touch">
-  <label>Fret <input id="fret" type="range" min="0" max="12" value="0"><output id="fretNumber">0</output></label>
+  <label>Solo fret <input id="fret" type="range" min="0" max="12" value="0"><output id="fretNumber">0</output></label>
   <label>From saddle <input type="range" id="point" min="55" max="175" value="110"><output id="mm">110 mm</output></label>
   <label>Stroke <input type="range" id="depth" min="0.4" max="2.1" step=".1" value="1.4"><output id="stroke">1.4 mm</output></label>
  </div>
@@ -87,7 +93,7 @@
  <h3>Catch the instant of release</h3>
  <p>Try “Catch a release” during a run. Step back one sample. The nail is bent and the string still pushes against it. Step forward. The force vanishes as the string clears the edge. Follow the energy into the top, then look at the other strings.</p>
  <h3>Listen to the geometry</h3>
- <p>“Near the bridge” moves the right hand to 40% of its original distance. Compare a repeated bar. The shorter leverage changes both the load and which partials respond. In gold, plates, bars, bridge, rib supports and wires take the properties of 14-karat alloy. Solid gold at high E would exceed the strength limit, so all six are tuned down an octave. This is a thought experiment without a structural safety claim.</p>
+ <p>“Near the bridge” brings the right wrist to 51% of its original distance. Each finger has its own reach. Compare a repeated bar. The shorter leverage changes both the load and which partials respond. In gold, plates, bars, bridge, rib supports and wires take the properties of 14-karat alloy. Solid gold at high E would exceed the strength limit, so all six are tuned down an octave. This is a thought experiment without a structural safety claim.</p>
  <h3>What the model can show</h3>
  <p>Plan geometry comes from the 1964 Esteso documented by Zimmer. It is a proxy for the guitar in the recording. Two transverse polarisations per string drive a shared 96-mode reduction of the braced plates and cavity. The neck and tuners are visual. Fretting preserves energy in retained modes and uses a brief fingertip force for slurs. The nail is a flexible leaf. These are idealisations of hands.</p>
  <p>The top map sums the first sixteen modes at the selected sample. Colours encode opposite signs. The single-mode view magnifies a basis shape, independent of the sound. String lines illustrate deflection at the hand. The air model resolves bulk compression and flow through the hole. Wood properties above 2 kHz are extrapolated. Studio and hall add first and second specular reflections to the direct sound, without a diffuse tail.</p>
