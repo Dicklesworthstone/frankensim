@@ -634,6 +634,22 @@ try {
           const response = 10 * Math.log10(power60(9, 90) / power60(1, 90));
           assert(swell > 5 && swell < 15, "First E growth was " + swell + " dB");
           assert(response < -3 && response > -10, "Opening A response was " + response + " dB");
+          // G3. The A–E returns could go quiet for 50 ms even when
+          // both rising fourths passed. Check continuity and make sure
+          // it's the new E sounding, not the old A ringing over it.
+          for (const ordinal of [7, 15]) {
+            const i = writtenIndex(1, 1, ordinal);
+            assert.deepEqual([trial.notes[i - 1][2], trial.notes[i][2], trial.notes[i][5]], [81, 76, true]);
+            const join = windowAt(i, -20, 2880, false);
+            const body = power60(i, 60) / 6;
+            for (let f = 0; f < join.length; f += 480) {
+              const energy = join.subarray(f, f + 480).reduce((s, x) => s + x * x, 0);
+              assert(energy > body / 16, "Break in opening A–E slur at note " + ordinal);
+            }
+            const onset = windowAt(i, 20, 1200);
+            assert(power(615, 715, onset) > 4 * power(825, 925, onset), "Late E at note " + ordinal);
+          }
+          console.log("PASS both descending fourths in the opening slur");
           // In the opening slur the reed used to lose its oscillation
           // just as the pad moved. Check the onset against the new E.
           const connected = writtenIndex(3, 2, 2);

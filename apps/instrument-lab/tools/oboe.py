@@ -1170,6 +1170,16 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 level = 1
                 if j == 1 and b == 1 and m > 69:
                     level = opening_breath((clock - track[0][0]) / RATE)
+                    # Carry the air across each descending A–E fourth.
+                    # Ease the lip before the fingers move, then let the
+                    # wind settle once the new fingering is in place.
+                    if m == 81 and not rest and track[i + 1][2] == 76 and track[i + 1][5]:
+                        remaining = (end - clock) / RATE
+                        prepare = min(1, max(0, (0.090 - remaining) / 0.080))
+                        support -= 0.30 * prepare
+                        pressure *= 1 + 0.08 * prepare
+                    elif m == 76 and join and track[i - 1][2] == 81:
+                        pressure *= 1 + 0.08 * min(1, max(0, (0.065 - age) / 0.062))
                 elif opening_bass:
                     # Leave hole 17 open on the two bass replies. Bring
                     # the air back after venting the upper resonance.
