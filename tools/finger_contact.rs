@@ -17,6 +17,8 @@ pub struct Finger {
     pub radius: f64,
     pub deep: [f64; 3],
     pub superficial: [f64; 2],
+    /// The thumb chain starts one joint earlier, at the CMC.
+    pub thumb: bool,
 }
 
 impl Finger {
@@ -93,11 +95,18 @@ impl Finger {
             v += b;
         }
         debug_assert!(u.abs() < 1e-6 && (v - 1.).abs() < 1e-6);
+        // Thumb extension and opposition arms from the same Table III
+        // as the two thumb flexors on the hand card.
+        let (extensor, intrinsic) = if self.thumb {
+            ([-0.0081, -0.0089, -0.0041], [0.0129, 0., 0.])
+        } else {
+            ([-0.0086, -0.0026, -0.0019], [0.010, -0.004, -0.002])
+        };
         let moment = [
             self.deep,
             [self.superficial[0], self.superficial[1], 0.],
-            [-0.0086, -0.0026, -0.0019], // extensor
-            [0.010, -0.004, -0.002],     // lumbrical via extensor hood
+            extensor,
+            intrinsic,
         ];
         let excursion = moment.map(|r| (0..3).map(|j| r[j] * derivative[j]).sum::<f64>());
         let pad = Pad::new(self.radius);
@@ -138,11 +147,14 @@ impl Pad {
         let skin = self.skin * depth.powi(3) / (1. - depth / self.height).max(0.04);
         (fat + skin).max(0.)
     }
-    fn settled_depth(self, force: f64) -> f64 {
+    fn depth(self, force: f64, memory: Option<f64>) -> f64 {
+        if force == 0. {
+            return 0.;
+        }
         let (mut lo, mut hi) = (0., self.height);
         for _ in 0..22 {
             let x = (lo + hi) / 2.;
-            if self.force(x, x) < force {
+            if self.force(x, memory.unwrap_or(x)) < force {
                 lo = x;
             } else {
                 hi = x;
@@ -231,7 +243,7 @@ impl Mechanics {
         if goal <= 0. {
             return [0.; 4];
         }
-        let position = surface.gap + surface.action + self.pad.settled_depth(goal);
+        let position = surface.gap + surface.action + self.pad.depth(goal, None);
         let needed = self.restraint(position) + goal;
         let norm: f64 = self.excursion.map(|r| r.max(0.).powi(2)).iter().sum();
         assert!(norm > 0.);
@@ -256,14 +268,34 @@ pub struct Motion {
 }
 
 impl Motion {
+    /// Inverse, quasistatic support at an opposed pad. The grasp gives
+    /// the compressive reaction. Recover its indentation and least-norm
+    /// tensile effort. Keep the pulp relaxation across changes of load.
+    /// This is a force balance, not a second prescribed grip force.
+    pub fn support(&mut self, system: Mechanics, force: f64, dt: f64) -> Touch {
+        let depth = system.pad.depth(force, Some(self.memory));
+        self.speed = (depth - self.y) / dt;
+        self.y = depth;
+        self.memory += (depth - self.memory) * dt / (RELAX + dt / 2.);
+        let effort = force + system.restraint(depth);
+        let flex = system.excursion.map(|r| r.max(0.));
+        let norm: f64 = flex.iter().map(|r| r * r).sum();
+        self.tension = flex.map(|r| effort * r / norm);
+        Touch {
+            depth,
+            displacement: 0.,
+            force,
+        }
+    }
+
     fn push(&mut self, system: Mechanics, touch: Touch, half: f64) {
         let mut force = -system.restraint(self.y) - touch.force;
-        for (j,r) in system.excursion.into_iter().enumerate() {
-            self.tension[j] = SERIES[j]*(self.drive[j]-r*self.y).max(0.);
-            force += r*self.tension[j];
+        for (j, r) in system.excursion.into_iter().enumerate() {
+            self.tension[j] = SERIES[j] * (self.drive[j] - r * self.y).max(0.);
+            force += r * self.tension[j];
         }
-        let drag = half*system.dissipation/2.;
-        self.speed = ((system.mass-drag)*self.speed+half*force)/(system.mass+drag);
+        let drag = half * system.dissipation / 2.;
+        self.speed = ((system.mass - drag) * self.speed + half * force) / (system.mass + drag);
     }
 
     /// Centred kick-drift-kick, with trapezoidal viscous damping in
@@ -276,27 +308,27 @@ impl Motion {
         command: [f64; 4],
         dt: f64,
     ) -> Touch {
-        let before=surface.touch(system.pad,self.y,self.memory);
-        self.push(system,before,dt/2.);
-        self.y+=self.speed*dt;
+        let before = surface.touch(system.pad, self.y, self.memory);
+        self.push(system, before, dt / 2.);
+        self.y += self.speed * dt;
         for j in 0..4 {
             // Recruitment reaches the contractile element gradually.
             // Integrate the two first-order lags in cascade, using the
             // time-centred excitation as the input to the second.
-            let change=(command[j]-self.excitation[j])*dt/(0.005+dt/2.);
-            let input=self.excitation[j]+change/2.;
-            self.excitation[j]+=change;
+            let change = (command[j] - self.excitation[j]) * dt / (0.005 + dt / 2.);
+            let input = self.excitation[j] + change / 2.;
+            self.excitation[j] += change;
             let tau = if input.abs() > self.drive[j].abs() {
                 0.009
             } else {
                 0.014
             };
-            self.drive[j] += (input - self.drive[j]) * dt / (tau + dt/2.);
+            self.drive[j] += (input - self.drive[j]) * dt / (tau + dt / 2.);
         }
         let touch = surface.touch(system.pad, self.y, self.memory);
-        self.memory += (0.5*(before.depth+touch.depth)-self.memory)*dt/(RELAX+dt/2.);
-        let after=surface.touch(system.pad,self.y,self.memory);
-        self.push(system,after,dt/2.);
+        self.memory += (0.5 * (before.depth + touch.depth) - self.memory) * dt / (RELAX + dt / 2.);
+        let after = surface.touch(system.pad, self.y, self.memory);
+        self.push(system, after, dt / 2.);
         after
     }
 }

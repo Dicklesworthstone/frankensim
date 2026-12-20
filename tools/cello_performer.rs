@@ -29,9 +29,10 @@ fn row<const N: usize>(input: &mut impl Read) -> io::Result<[f64; N]> {
 }
 
 fn main() -> io::Result<()> {
-    let mut names = std::env::args_os().skip(1);
+    let mut names = std::env::args_os().skip(1).peekable();
     let mut input = BufReader::new(File::open(names.next().expect("input"))?);
     let path = names.next().expect("output");
+    let opposition = names.next_if(|key| key == "--opposition").is_some();
     assert!(names.next().is_none());
     let mut signature = [0; 4];
     input.read_exact(&mut signature)?;
@@ -49,6 +50,7 @@ fn main() -> io::Result<()> {
         );
         digits.push((
             Finger {
+                thumb: opposition,
                 length: [a, b, c],
                 radius,
                 deep: [r, s, t],
@@ -72,15 +74,34 @@ fn main() -> io::Result<()> {
                 right,
             };
             let rest = down - gap;
-            let system=digit.mechanics(across,down+0.5*action).unwrap_or_else(||
-                panic!("unreachable digit {i} at {frame} ms, span {across}, height {down}, action {action}"));
-            let command = system.command(surface, goal);
-            let mut touch = Default::default();
-            for _ in 0..4 {
-                touch = state.step(system, surface, command, 0.00025);
-            }
-            let [base,pip,dip] = digit.pose(across,rest+state.y).unwrap_or_else(||
-                panic!("joint limit at digit {i}, {frame} ms, span {across}, height {rest}, displacement {}",state.y));
+            let Some(system) = digit.mechanics(across, down + 0.5 * action) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "unreachable digit {i} at {frame} ms, span {across}, height {down}, action {action}"
+                    ),
+                ));
+            };
+            let touch = if opposition {
+                assert!(gap == 0. && action == 0.);
+                state.support(system, goal, 0.001)
+            } else {
+                let command = system.command(surface, goal);
+                let mut touch = Default::default();
+                for _ in 0..4 {
+                    touch = state.step(system, surface, command, 0.00025);
+                }
+                touch
+            };
+            let Some([base, pip, dip]) = digit.pose(across, rest + state.y) else {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    format!(
+                        "joint limit at digit {i}, {frame} ms, span {across}, height {rest}, displacement {}",
+                        state.y
+                    ),
+                ));
+            };
             let [deep, superficial, extensor, lumbrical] = state.tension;
             for value in [
                 state.y,
@@ -112,6 +133,7 @@ mod tests {
     // Franko et al., Table 1. Tests use an index finger and a generic
     // fixed wire, independent of any note or desired timing.
     const INDEX: Finger = Finger {
+        thumb: false,
         length: [0.0463, 0.027, 0.0183],
         radius: 0.0085,
         deep: [0.01548, 0.01071, 0.00771],
@@ -124,6 +146,39 @@ mod tests {
         left: 0.1,
         right: 0.6,
     };
+
+    #[test]
+    fn g1_opposed_thumb_balances_load_and_g3_pad_creeps_at_fixed_load() {
+        let thumb = Finger {
+            thumb: true,
+            length: [0.044, 0.031, 0.023],
+            radius: 0.010,
+            deep: [0.0143, 0.0136, 0.0047],
+            superficial: [0.0114, 0.0018],
+        };
+        let m = thumb.mechanics(0.074, 0.035).unwrap();
+        let mut digit = Motion::default();
+        let start = digit.support(m, 6., 0.001);
+        for _ in 0..300 {
+            digit.support(m, 6., 0.001);
+        }
+        assert!(digit.y > start.depth && digit.y < 0.006);
+        let rigid = Surface {
+            gap: 0.,
+            action: 0.,
+            ..LINE
+        };
+        let restored = m.command(rigid, 6.);
+        let mut driven = Motion::default();
+        for _ in 0..2000 {
+            driven.step(m, rigid, restored, 0.00025);
+        }
+        assert!((driven.y - digit.y).abs() < 1e-7);
+        for (x, y) in digit.tension.into_iter().zip(driven.tension) {
+            assert!(x >= 0. && (x - y).abs() < 1e-4);
+        }
+        assert!(digit.support(m, 0., 0.001).depth == 0.);
+    }
 
     #[test]
     fn g0_reach_closes_the_three_bone_loop_or_refuses() {
