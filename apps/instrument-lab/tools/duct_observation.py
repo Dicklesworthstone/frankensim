@@ -4,7 +4,7 @@ import math
 import numpy as np
 from scipy.signal import oaconvolve, resample_poly
 
-from room_boundary import air_propagation, paths
+from room_boundary import air_propagation, image_sites, paths
 
 
 def ideal_gas(pressure_pa, kelvin, specific_r, gamma):
@@ -21,12 +21,8 @@ def image_rays(size, source, receiver, walls, order, look=None, origin=0):
     Positions are relative to origin. The optional unit look vector makes
     the capsule cardioid. Each crossing mirrors its axis as well as its site.
     """
-    axis = np.arange(-order, order + 1)
-    cells = np.stack(np.meshgrid(axis, axis, axis), -1).reshape(-1, 3)
-    cells = cells[abs(cells).sum(axis=1) <= order]
-    pickup = np.asarray(receiver) + origin
-    image = cells * size + np.where(cells % 2, size - pickup, pickup)
-    delta = image - origin - source
+    cells, image = image_sites(size, receiver, order, origin=origin)
+    delta = image - source
     distance = np.linalg.norm(delta, axis=1)
     if not (np.all(distance > 0) and np.all(np.isfinite(distance))):
         raise ValueError("Coincident source and receiver or invalid length")
