@@ -4,6 +4,8 @@
 mod air;
 #[cfg(target_arch = "wasm32")]
 mod audition;
+#[cfg(all(target_arch = "wasm32", feature = "fine-grid"))]
+mod axial_packet;
 mod bell;
 mod bending;
 mod blade;
@@ -15,8 +17,6 @@ mod instance;
 mod intake;
 mod jet;
 mod mutual;
-#[cfg(all(target_arch = "wasm32", feature = "fine-grid"))]
-mod oboe;
 pub mod profile;
 mod receiver;
 mod reed;

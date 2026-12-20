@@ -1,12 +1,12 @@
-//! Live double reed. One voice per Wasm instance, no host pointers.
-//! The only unsafe attributes reserve the three oboe_* names.
+//! Axial microphone and final-state projection for a paired blade.
+//! The browser keeps its three original names at the export boundary.
 #![allow(unsafe_code)]
 use super::*;
 use std::cell::RefCell;
 
 /// Frames per channel, decay time, then two planar impulse responses.
-#[unsafe(no_mangle)]
-pub extern "C" fn oboe_stereo() -> *const f32 {
+#[unsafe(export_name = "oboe_stereo")]
+pub extern "C" fn stereo() -> *const f32 {
     audition::wind_stereo()
 }
 
@@ -20,8 +20,8 @@ thread_local! {
 
 /// [frames/s, quantum, cells, bore stations, holes], then pairs
 /// (axial position, diameter) and triples (position, diameter, height).
-#[unsafe(no_mangle)]
-pub extern "C" fn oboe_init() -> *const f32 {
+#[unsafe(export_name = "oboe_init")]
+pub extern "C" fn init() -> *const f32 {
     // Fixed voicing and integrate::<false> need only the active tract
     // and the axial microphone. Skip the two off-axis bell patterns.
     let Ok(voice) = Voice::build::<false>(Setup {
@@ -58,8 +58,8 @@ pub extern "C" fn oboe_init() -> *const f32 {
 
 /// One 48 kHz block from the on-axis receiver and a final probe row.
 /// Interpolate player controls across the block at the solver rate.
-#[unsafe(no_mangle)]
-pub extern "C" fn oboe_block(
+#[unsafe(export_name = "oboe_block")]
+pub extern "C" fn block(
     pads: u32,
     pascals: f64,
     opening: f64,

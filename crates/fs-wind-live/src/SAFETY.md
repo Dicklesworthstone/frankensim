@@ -1,7 +1,7 @@
 # SAFETY: fs-wind-live Wasm exports
 
 The entry modules exist only on `wasm32`. Only the exported names use
-`#[unsafe(no_mangle)]`. Neither module contains an `unsafe` block, an
+`#[unsafe(no_mangle)]` or `#[unsafe(export_name = "...")]`. No module contains an `unsafe` block, an
 `unsafe fn`, a raw pointer read or write in Rust, or an imported host
 function. The rest of the crate denies unsafe code.
 
@@ -12,7 +12,7 @@ function. The rest of the crate denies unsafe code.
   `duduk_bridle` and `duduk_play`.
 - No export takes a pointer. Every returned pointer comes from a `Vec` or array
   owned by the thread-local `INSTANCE` in `instance.rs`, `PLAYER` in
-  `oboe.rs`, `LIVE` in `profile/ghamish.rs` or `AUDITION` in `audition.rs`,
+  `axial_packet.rs`, `LIVE` in `profile/ghamish.rs` or `AUDITION` in `audition.rs`,
   or is null.
 
 ## Aliasing assumptions

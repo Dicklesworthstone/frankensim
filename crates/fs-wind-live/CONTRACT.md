@@ -132,7 +132,7 @@ lateral motion, room reflections or the microphone polar response.
 - `profile` embeds the geometry cards and the fingering chart from `data/`.
 - The default Wasm build exports 17 `wind_*` functions for one voice per
   instance through `src/wasm.rs`. The fine-grid build exports `oboe_init`,
-  `oboe_block` and `oboe_stereo` through `src/oboe.rs`. Both use the room
+  `oboe_block` and `oboe_stereo` through `src/axial_packet.rs`. Both use the room
   observer in `src/audition.rs`.
 - After `wind_player`, `wind_inhale(frames)` requests a breath of 25 ms to
   2 s. It returns false for an overlap, invalid duration or mouth-to-receiver
