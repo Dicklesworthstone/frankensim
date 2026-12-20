@@ -72,9 +72,9 @@ for(const [key,b] of Object.entries(records)){
     for(const bar of [26,58]){
       const note=reply(b.notes,bar),second=Math.floor(note.start/375);
       const packets=await Promise.all([second-1,second].map(i=>unpack(b.pages[i].state,b.digest)));
-      const g={...held,bar,width:15};
+      const g={...held,bar,width:20};
       const [a,c]=[false,true].map(edit=>trial(g,edit,packets,note));
-      const first=375*(second-1),length=note.end-first,at=a.release-15;
+      const first=375*(second-1),length=note.end-first,at=a.release-g.width;
       assert.ok(Buffer.from(a.mic.buffer,0,length*512).equals(mic.subarray(first*512,note.end*512)));
       assert.ok(Buffer.from(a.rows.buffer,0,length*16*664).equals(
         Buffer.concat([original("page"+(second-1)),original("page"+second)]).subarray(0,length*16*664)));
@@ -89,24 +89,23 @@ for(const [key,b] of Object.entries(records)){
         assert.equal(a.detail[index-166],c.detail[index-166]);
         assert.notEqual(a.detail[index],c.detail[index]);
       }
-      if(key==="concert")assert.deepEqual(marks.map(m=>m.elapsed),[0,12,32,bar===26?71:74]);
+      if(key==="concert")assert.deepEqual(marks.map(m=>m.elapsed),[0,11,32,bar===26?72:71]);
       assert.ok(c.mic.subarray(at*128).some((x,j)=>x!==a.mic[at*128+j]));
       for(let i=0;i<750;i++){
         assert.equal(c.inputs[i*2],a.inputs[i*2]);
         assert.equal(c.inputs[i*2+1],i>=at&&i<a.release?1:a.inputs[i*2+1]);
         for(let h=152;h<158;h++)assert.equal(c.rows[i*16*166+h],a.rows[i*16*166+h]);
       }
-      // Both trials now include a real rest before the first B. At
-      // 10.7 ms after the strike check both period estimates, including
-      // the indeterminate attack on the E-flat with the longer gesture.
+      // Both attacks pass through the A fingering. At 10.7 ms the
+      // period should still be short, even with the longer closure.
       const early={
-        concert:[[1064,1072],[2113,0]],
-        clare:[[1040,1062],[1004,1991]],
-        cool:[[2060,2059],[1049,1088]],
+        concert:[[1896,1894],[1912,1905]],
+        clare:[[1814,1808],[1797,1799]],
+        cool:[[1854,1859],[1870,1877]],
       }[b.body][bar===26?0:1];
       for(const [i,t] of [a,c].entries()){
         const hz=t.frequencies[t.release+4];
-        assert.ok(early[i]?Math.abs(hz-early[i])<3:hz===0,key+" onset "+bar);
+        assert.ok(Math.abs(hz-early[i])<3,key+" onset "+bar);
         assert.ok(t.frequencies[t.release+40]>1950,key+" recovered upper B");
       }
       assert.ok(Math.abs(c.frequencies[c.release+40]-a.frequencies[a.release+40])<10,key+" recovery");

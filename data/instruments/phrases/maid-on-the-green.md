@@ -60,7 +60,7 @@ at rest.
 | Step through **Power** with the jet still in view. | The air can work against the edge even while the edge is sustaining the note over a cycle. The sign of a force alone cannot tell you which way energy is going. Look for the loss that always has the same sign. |
 | In **Radiation** watch a crest leave the inner circle. | The sound has already travelled a metre at the inner circle. The coloured field continues it outwards. The instrument inside is enlarged to show orientation. Compare the polar plots on two notes. The open holes and foot do not all arrive in phase. |
 | Choose **High run**, loop bar 19 and open **Spectrum**. | Follow the moving fundamental with the pointer. Compare it with the spacing of the other bright lines. Change from warm E♭ to warm D at the same passage. Listen for the step down. Then compare warm and dry E♭. |
-| From **Call**, choose **Next breath** and press Play. | Follow the amber band. How long after the fingered note ends does the room keep ringing? Loop bar 12 to start right on the silent downbeat. Compare the recovery in bar 44. |
+| From **Call**, choose **Next breath** and press Play. | Follow the amber band. How long after the fingered note ends does the room keep ringing? Loop bar 12 to hear the low F♯ before the break. Compare the three As in bar 44. |
 | Change **Listener** after the first call. | Listen to the space before the pickup. **Near the player** gives the free-air signal. Try **Hall · left mic** and **Hall · right mic** separately, then hear the pair together. Each capsule receives a different direct wave and a different set of reflections. The scope and spectrum follow the selected microphone, using the left one for stereo. |
 
 ### Change the fingers on a single breath
@@ -182,17 +182,17 @@ request can leave the performance unchanged. The drive and every finger command
 stay fixed. The second packet supplies commands only. Both runs ease off
 over 32 ms after the repeated B. These two-second excerpts start mid-phrase.
 
-Listen for the little hitch at the repeat. On warm E♭, 10.7 ms into
-bar 27 the period estimates are 1,064 Hz in A and 1,072 Hz with 40 ms
-of full closure in B. Both return to 2,115 Hz by 107 ms. Compare bar 59.
-There A is already at 2,113 Hz at the early reading. B has no reliable
-period yet. Both reach 2,116 Hz. The lab follows the selected
+Listen for the lift through A into the repeated B. On warm E♭, 10.7 ms
+into bar 27 the period estimates are 1,896 Hz in A and 1,894 Hz with
+53.3 ms of full closure in B. Both reach 2,115 Hz by 107 ms. Compare
+bar 59. The early readings are 1,912 and 1,905 Hz and both reach
+2,116 Hz. The lab follows the selected
 tube, air and material, with the near microphone at the same 2.5 Pa scale.
 
 Select **Mic** below the comparison, then step back once. The marker
-locates the first different float32 pressure. With the 40 ms gesture on
+locates the first different float32 pressure. With the 53.3 ms gesture on
 warm E♭, mouth, bore station 41, foot and microphone first differ after
-0, 12, 32 and 71 samples respectively in bar 26. The last figure is 74 in
+0, 11, 32 and 72 samples respectively in bar 26. The last figure is 71 in
 bar 58. These differences can be tiny. Rounding, the numerical propagation
 scheme and the phase of the note all matter. They do not measure a hearing
 threshold or give a precise speed of sound.
@@ -209,41 +209,51 @@ the tube compare RMS pressure over the same 16 readings per control tick.
 
 ## The playing
 
+Press Play at [bar 12](https://frankensim.org/tin-whistle/?bar=12)
+for the low F♯, [bar 19](https://frankensim.org/tin-whistle/?bar=19)
+for the high turn, or [bar 44](https://frankensim.org/tin-whistle/?bar=44)
+for the altered return. A `?bar=` link opens paused at the first note
+of any bar from 1 through 64. Choose Loop to repeat just that bar.
+
 The recording is the musical reference for the call, answer, jig and second
 circuit. On the recording the first tune gives way to another tune near 57 s.
-Here the player settles on G and releases. The score uses D-whistle note
+Here the player lifts from G to the last B and releases before that change.
+The score uses D-whistle note
 names throughout. Written G sounds A♭ on the smaller E♭ instrument.
 The model makes no identification of the maker, key or dimensions of the
 instrument in the video.
 
 | Start in this take | Written music and performance decision |
 | --- | --- |
-| 0.000 s | Hold the first call for 211 ms. Give the pickup from 1.365 to 1.672 s. |
+| 0.000 s | Hold the first call for 171 ms. Give the pickup from 1.365 to 1.672 s. |
 | 1.859 s · bar 1 | Scoop up to G from F♯. Lift a finger and strike back into the note. Reach across two holes to separate the answering Es. |
 | 8.811 s · bar 9 | Repeat A with a changed G figure and a different recovery before the low F♯. |
 | 15.589 s · bar 17 | Open the B strain with the octave turn. Press into the high B at bar 19. Ease the support as the run descends. |
 | 22.456 s · bar 25 | Vary the pickup to the high run. Join the return to the lower register with short finger separations. |
 | 29.283 s · bar 33 | Drop to D inside the opening G. Carry the low line across the bar from 35 to 36. |
-| 36.136 s · bar 41 | Change the timing of the long notes. Take air on the downbeat of bar 44. |
-| 42.997 s · bar 49 | Sing the high line again with a different first group. Compare bars 17 and 49. |
+| 36.136 s · bar 41 | Take air after the low F♯ in bar 44. Start the G early in bar 45 and let D sound between the two Gs. |
+| 42.997 s · bar 49 | Sing the high line again with a different first group. Compare bars 17 and 49. Listen for the extra G after F♯ in bar 52. |
 | 49.789 s · bar 57 | Give D space between the two Gs. Ease off the final note before the release. |
 
 [The tune](../../../apps/instrument-lab/src/tin-whistle/jig.ts) supplies the
 underlying setting. [The player](../../../apps/instrument-lab/src/tin-whistle/piper.ts)
 changes pitches and repetitions before placing the eight strains on the
-375 Hz command clock. There are 352 events. Their lead gestures comprise
-212 slurs, 43 cuts, 25 tongues, 15 strikes, 12 rolls, 11 breath entries and
-34 turns. The archived score groups two repeated attacks in bars 12 and
+375 Hz command clock. There are 366 events. Their lead gestures comprise
+231 slurs, 43 cuts, 20 tongues, 9 strikes, 13 rolls, 15 breath entries and
+35 turns. The archived score groups two repeated attacks in bars 12 and
 44 with the cuts. The studio checks the actual opening of the lower
 hole during each interruption. A finger closing that hole makes a strike.
 One event can contain several movements. The finger offsets reach
 two command intervals either side of a beat. The covers have their own
 response time in the instrument.
 
-The five longer rests span 160 ms in bar 12, 221 ms going into 19,
-192 ms in 26, 147 ms in 44 and 176 ms in 58. These are gaps between
-score events, rounded to the millisecond. The low F♯ in bars 8 and 16
-gets just 24 ms of separation at release, rising to 32 ms in 40 and 48.
+At 11.35 and 38.73 s in the recording the quiet low F♯ carries a strong
+third harmonic near 2,360 Hz. In both phrases the downbeat sounds,
+then comes the break before the three As. The five longer rests span
+45 ms in bar 12, 221 ms going into 19, 192 ms in 26, 43 ms in 44
+and 176 ms in 58. These are gaps between score events, rounded to the
+millisecond. The low F♯ in bars 8, 16 and 24 gets just 24 ms of
+separation at release, rising to 32 ms in bars 32, 40, 48, 56 and 64.
 Eleven approaches to D pass through a short all-open C♯. Timing comes
 from listening through the whole first tune, including the second circuit.
 These are playing choices. No silent samples were inserted.
@@ -263,8 +273,16 @@ the command accounts for that residual when delivering the target pressure.
 Starting B after a long rest with its holes already open let the lower
 mode catch. The player builds support for 48 ms behind the tongue, keeps
 the A fingering for the first 16 ms of the attack and lifts into B.
-On the repeated high B in bars 26 and 58 the left ring finger strikes.
-The tongue narrows for the previous 13 and 11 command ticks respectively.
+On the repeated high B in bars 26 and 58, the left middle finger closes
+the second hole from the head to return through A. The tongue narrows
+for the previous 14 and 13 command ticks respectively.
+
+In bars 19, 21, 27, 29, 51, 53, 59 and 61 the descending line turns
+back from G to high B before settling on A. Lifting two fingers at G's
+pressure produced a chirp near 1,090 Hz. The player now supports the
+turn as a separate note lasting 51 to 69 ms. Listen in **Spectrum** for
+the short upward step and check it at the near microphone. The pitch
+test covers all eight of these notes, including both returns.
 No measured pitch steers the instrument.
 
 The pauses, inequality within a group, trajectories of the fingers and tongue,
@@ -495,18 +513,18 @@ peak to count. The estimator receives no score pitches. A second estimator
 uses lag correlation. Only after estimating a frequency do the checks
 compare it with the written note, transposition and A4 = 440 Hz.
 
-| Measurement over 352 centres | Left | Right | Near |
+| Measurement over 366 centres | Left | Right | Near |
 | --- | ---: | ---: | ---: |
-| Warm E♭, worst absolute spectral error in cents, either material | 31.68 | 33.33 | 33.33 |
-| Warm D, worst absolute spectral error in cents, either material | 33.45 | 33.45 | 33.45 |
-| Dry E♭, worst absolute spectral error in cents, either material | 68.30 | 71.67 | 71.67 |
-| Warm E♭, raw lag estimates within 45 cents, brass / gold | 351 / 350 | 344 / 344 | 352 / 352 |
-| Warm E♭, spectral estimates within 45 cents, each material | 352 | 352 | 352 |
+| Warm E♭, worst absolute spectral error in cents, either material | 33.33 | 33.33 | 33.33 |
+| Warm D, worst absolute spectral error in cents, either material | 33.45 | 33.45 | 31.70 |
+| Dry E♭, worst absolute spectral error in cents, either material | 68.30 | 73.36 | 71.67 |
+| Warm E♭, raw lag estimates within 45 cents, brass / gold | 366 / 365 | 360 / 360 | 366 / 366 |
+| Warm E♭, spectral estimates within 45 cents, each material | 366 | 366 | 366 |
 
 The dry experiment drops the median by about 38 cents. A reflected
-note can dominate the longer lags. In dry air, 248 left, 267 right
-and 261 near spectral centres fall within 45 cents for brass.
-For gold those counts are 247, 267 and 260.
+note can dominate the longer lags. In dry air, 260 left, 283 right
+and 270 near spectral centres fall within 45 cents for brass.
+For gold those counts are 259, 282 and 270.
 The estimators cannot grade the quality of
 an attack or the phrasing of a roll.
 
@@ -516,7 +534,7 @@ that position with a central platform and then with more panel coverage
 on the side walls exposed a strong reflection over the short D at
 50.315 s. The lined hall retained the ringing upper notes and resolved
 the D in both ears in that earlier take. The new warm E♭ pair peaks at
-1.405 Pa in the standard build and 1.406 Pa in gold. The acoustic difference was much harder to
+1.417 Pa in the standard build and 1.418 Pa in gold. The acoustic difference was much harder to
 pick out than the change in mass. Bergin's recording has more audible
 breath between notes and more variation at the onset of high notes.
 
@@ -545,7 +563,7 @@ do
 done
 CACHE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/frankensim-whistle"
 mkdir -p "$CACHE"
-export WHISTLE_LIBRARY="$CACHE/5752957f15eb6fd848389f2c4764471c17b1f6a443378938a7389df0000964b3"
+export WHISTLE_LIBRARY="$CACHE/25595a5bce848f454518f2e159d5a3af5db201a345b62e5c2a9f74a56ba2730c"
 timeout -k 5s 240s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
 python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
 node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
@@ -599,12 +617,12 @@ digest. Investigate that difference before publishing.
 | SHA-256 | Identity |
 | --- | --- |
 | Device WebAssembly | `cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf` |
-| Warm E♭ controls | `bd182237182bd5e43a3bee5481b17314cc7184809f8aebb2251de773799704b3` |
-| Warm E♭ performance | `201bbec5e6e54e7f8f179a94eb350efd3f05b430a65508bf1073a5c71e5b9c35` |
-| Gold E♭ performance | `17a2e2c325bedd21c06d095a22c1c8907065e5fee93ef06c3bd5704528449454` |
-| Standard interleaved stereo float32, Pa / 2.5 | `eab3d54d226b51fa40a5d70ed3bc2eb1c19851bbecd954e4dba9166752559e9f` |
-| Gold interleaved stereo float32, Pa / 2.5 | `5d4b7d70d6986d108cbb120b5ca16d9f92216ef7c8ec68e3062e2a98ffb7db8c` |
-| Web library manifest | `5752957f15eb6fd848389f2c4764471c17b1f6a443378938a7389df0000964b3` |
+| Warm E♭ controls | `da16b0ddb4731c59d2c53f6808d8d135b5eb1941dafe34443900852b5e636e81` |
+| Warm E♭ performance | `410ece0fd667c961c55ad4a170b79fed3aad50ee9f7658ba9f42f3560b2a4343` |
+| Gold E♭ performance | `f92099fe837376c66d2a7b357fb761230301caa1111bf5b9c50e9f4585429d1a` |
+| Standard interleaved stereo float32, Pa / 2.5 | `68511803cfa0eac682daf9cd162bcd834f7ca3c64bfc3c6f806806a96f4994a3` |
+| Gold interleaved stereo float32, Pa / 2.5 | `0e9236636d833f54c7de9df262a5bf63fc14bd1a84429e41666e662662225c9d` |
+| Web library manifest | `25595a5bce848f454518f2e159d5a3af5db201a345b62e5c2a9f74a56ba2730c` |
 
 ## Earlier free-air control
 

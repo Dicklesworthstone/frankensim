@@ -115,19 +115,25 @@ test("scaled card moves flue and fluid together and preserves the pocket floor",
 });
 
 test("the player anticipates the turn and deliberately changes the second circuit",()=>{
-  assert.equal(notes.length,352);assert.equal(controls.length,21591);
+  assert.equal(notes.length,366);assert.equal(controls.length,21591);
   assert.ok(notes.every((n,i)=>n.end>n.start && (!i||n.start>=notes[i-1].end)));
   assert.ok(controls.every(c=>c.mask>=0&&c.mask<64&&Number.isFinite(c.pa)&&c.pa>=0));
-  assert.equal(sha(JSON.stringify(controls)),"bd182237182bd5e43a3bee5481b17314cc7184809f8aebb2251de773799704b3");
+  assert.equal(sha(JSON.stringify(controls)),"da16b0ddb4731c59d2c53f6808d8d135b5eb1941dafe34443900852b5e636e81");
   assert.ok(controls.every(c=>c.tongue>=0&&c.tongue<=1));
   const gaps=notes.slice(1).map((n,i)=>[n.bar,n.beat,n.start-notes[i].end]).filter(row=>row[2]);
-  assert.deepEqual(gaps,[[0,3,433],[1,0,70],[8,3,9],[12,1,60],[16,3,9],
-    [19,0,83],[26,5,72],[40,3,12],[44,1,55],[48,3,12],[58,5,66]]);
-  for(const n of notes.filter(n=>n.downbeat!==undefined)){
-    assert.equal(n.downbeat,notes[notes.indexOf(n)-1].end);
-    assert.equal(n.name,"A5");
-    assert.ok(controls.slice(n.downbeat,n.start).every(c=>c.pa===0));
+  assert.deepEqual(gaps,[[0,3,448],[1,0,70],[8,3,9],[12,1,17],[16,3,9],
+    [19,0,83],[24,3,9],[26,5,72],[32,3,12],[40,3,12],[44,1,16],
+    [48,3,12],[56,3,12],[58,5,66],[64,3,12]]);
+  const line=bar=>notes.filter(n=>n.bar===bar).map(n=>n.name);
+  for(const bar of [12,44]){
+    assert.deepEqual(line(bar).slice(0,4),["F♯5","A5","A5","A5"]);
+    const [f,a]=notes.filter(n=>n.bar===bar);
+    assert.equal(f.beat,0);
+    assert.ok(controls.slice(f.end,a.start).every(c=>c.pa===0));
   }
+  assert.deepEqual(line(45).slice(0,3),["G6","D6","G6"]);
+  assert.deepEqual(line(52).slice(-4),["G6","F♯6","G6","A6"]);
+  assert.deepEqual(line(64).slice(-2),["G5","B5"]);
   const passing=notes.filter(n=>n.name==="C♯6");
   assert.deepEqual(passing.map(n=>n.bar),[4,8,12,16,24,32,36,40,44,48,56]);
   for(const n of passing)assert.ok(controls.slice(n.start+2,n.end-2).every(c=>c.mask===63));
@@ -139,8 +145,9 @@ test("the player anticipates the turn and deliberately changes the second circui
   }
   for(const bar of [26,58]){
     const repeat=notes.find(n=>n.bar===bar&&n.name==="B6");
-    assert.equal(controls.slice(repeat.end-16,repeat.end).filter(c=>c.tongue>.95).length,bar===26?13:11);
-    assert.equal(controls[repeat.end+2].mask,23);
+    assert.equal(controls.slice(repeat.end-16,repeat.end).filter(c=>c.tongue>.95).length,bar===26?14:13);
+    assert.equal(controls[repeat.end+2].mask,15);
+    assert.equal(controls[repeat.end+6].mask,31);
   }
   const first=notes[2];
   assert.equal(first.start,697);
@@ -153,9 +160,23 @@ test("the player anticipates the turn and deliberately changes the second circui
   assert.ok(open.every((p,i)=>p<350 && (i===0||p>open[i-1])));
 });
 
-test("repeat names follow actual valve movement through both circuits",()=>{
+test("the near mic sounds the low replies and high turns, and the valves distinguish cuts from strikes",()=>{
   const end=controls.length;
-  const {fields}=solve(voice(),controls.slice(0,end));
+  const {fields,pcm}=solve(voice(),controls);
+  // B5 and B6 have the same open holes. A correct mask alone used
+  // to hide a drop into the low register between G6 and A6.
+  const hz=n=>pitch(pcm,Math.round((n.start+n.end)/2+3)*128);
+  const turns=notes.filter(n=>n.beat===2.625);
+  assert.deepEqual(turns.map(n=>n.bar),[19,21,27,29,51,53,59,61]);
+  for(const n of turns){
+    const i=notes.indexOf(n);
+    assert.deepEqual(notes.slice(i-1,i+2).map(t=>t.name),["G6","B6","A6"]);
+    assert.ok(hz(n)>1950&&hz(n)<2200,"high turn, bar "+n.bar+" at "+hz(n)+" Hz");
+  }
+  for(const bar of [12,44]){
+    const f=notes.find(n=>n.bar===bar);
+    assert.ok(hz(f)>760&&hz(f)<810,"low reply, bar "+bar+" at "+hz(f)+" Hz");
+  }
   const summary=new Float32Array(end*8);
   for(let i=0;i<end;i++)summary.set(fields.subarray(166*i+152,166*i+158),8*i+1);
   const strikes=[];

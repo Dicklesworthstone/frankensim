@@ -22,7 +22,7 @@ const returnAt=[
   26,20,16,25,34,39,43,40,
   42,40,51,50,52,59,55,60,
   38,43,49,42,42,52,54,52,
-  66,68,68,76,82,75,73,80,
+  66,68,68,76,67,75,73,80,
   81,69,72,75,80,83,74,70,
   77,64,60,67,76,88,82,80,0
 ];
@@ -46,20 +46,23 @@ export function variation(notes:Note[]){
     const split=(beat:number,key:string)=>notes.splice(notes.indexOf(n)+1,0,
       {...sample(key),bar:b,beat,part:n.part});
     if(n.name==="E6" && j===3 && b!==22)split(4,"E6");
-    if(b===17 && j===0){ split(2,"G6"); split(1,"D6"); }
+    if((b===17||b===45)&&j===0){ split(2,"G6"); split(1,"D6"); }
     if([13,25].includes(b)&&[1,2].includes(j))notes.splice(notes.indexOf(n),1);
     if(b===57&&j===1)change("D6");
-    if((b===20 || b===52)&&j===4)change("F♯6");
+    if((b===20||b===52)&&j===4)change("F♯6");
     if([11,35].includes(b)&&j===4)change("B5");
     if(b===36&&j===2)change("G5");
     if(b===44&&j===2)change("A5");
-    if((b===12||b===44)&&j===0)notes.splice(notes.indexOf(n),1);
+    // The quiet downbeat below G has a prominent third harmonic. Both
+    // returns go through low F sharp before the three separate As.
+    if((b===12||b===44)&&j===0)change("F♯5");
+    if(b===64&&j===3)split(5,"B5");
   }
 }
 
 export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa:number}){
   variation(notes);
-  notes[0]!.end=79;
+  notes[0]!.end=64;
   notes[1]!.start=512;
   notes[1]!.end=627;
   let at=697;
@@ -70,7 +73,11 @@ export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa
     // The first G of the reply and the returning D pull against one
     // another. Give the return room, stealing from its pickup. Keep a
     // long third under the turn up to high B.
-    const durations=b===57?[1.07,.72,1.17,1.07,.92,1.05]:
+    const durations=b===57?[.65,1.10,1.21,1.07,.92,1.05]:
+      b===37?[.58,1.29,1.13,1.03,.91,1.06]:
+      b===17?[.81,.81,1.32,1.15,.83,1.08]:
+      b===45?[.62,1.34,1.13,1.03,.74,1.14]:
+      b===52?[1,.88,1.08,.64,1.4,1]:
       bar.at(-2)?.name==="B5"&&bar.at(-1)?.name==="D6" ?
       [1.13,.85,1.04,1.03,.99,.96]
       :lead==="B6" ? [1.22,.63,1.29,.96,.87,1.03]
@@ -85,15 +92,28 @@ export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa
       n.end=beat(bar[j+1]?.beat??6);
     }
     // The low F sharp sounds through the turn. Catch a little air on
-    // its release in the A strain only. The long catches in the high
+    // its release before the G. The long catches in the high
     // reply come *after* A, before the first B, even on the repeat.
-    if([8,16,40,48].includes(b))bar[2]!.end-=b<32?9:12;
+    if([8,16,24,32,40,48,56,64].includes(b))bar[2]!.end-=b<32?9:12;
     if(b===18)bar[1]!.end=at+246;
     if(b===26||b===58)bar[1]!.end=bar[2]!.start-(b===26?72:66);
     if(b===12||b===44){
-      // A silent downbeat. Keep its clock so the bar can still loop.
-      bar[0]!.downbeat=at;
-      bar[0]!.start=at+(b===12?60:55);
+      bar[0]!.end=at+(b===12?44:49);
+      bar[1]!.start=at+(b===12?61:65);
+    }
+    // A second flick up from F sharp, only on the return.
+    if(b===52){
+      const f=bar[4]!,g=bar[3]!;
+      notes.splice(notes.indexOf(f)+1,0,{...g,beat:4.5,start:f.start+29,end:f.end});
+      f.end=f.start+29;
+    }
+    // The lifted B needs its own breath support, even in a short turn.
+    if(lead==="B6"){
+      const g=bar[2]!,a=bar[3]!;
+      const width=b===29||b===61?26:b===19||b===51?19:22;
+      a.start+=b===29||b===61?15:b===19||b===51?5:8;
+      g.end=a.start-width;
+      notes.splice(notes.indexOf(a),0,{...bar[0]!,beat:2.625,start:g.end,end:a.start});
     }
     // A sounding, all-open C sharp on the approach to vented D.
     // Split the quaver so the fingering, score and pitch check agree.
@@ -132,11 +152,11 @@ export function mouthPressure(head:number,areaMm2:number,slotMm2:number,rho:numb
 // shape alone. A second player could read this set differently. No
 // pressure, formant or waveform is transcribed from the reference.
 // d = dip to vented D, a = flash A on the way down to D,
-// e = reach across two fingers in the E pair, r = rebound to A,
-// b = cross the high G through B, l = low cut into the response.
+// e = reach across two fingers in the E pair,
+// l = low cut into the response.
 const ornaments=[
-  ".el..el.", "de..rel.", "a.b.b.e.", "a.b.b.e.",
-  "d.l.r.l.", "de..del.", "a.b.b.e.", "r.b.b.e.",
+  ".el..el.", "de...el.", "a.....e.", "a.....e.",
+  "d.l...l.", "de...el.", "a.....e.", "a.....e.",
 ];
 function grace(n:Note,marks:Uint8Array){
   if(!n.bar)return;
@@ -151,13 +171,15 @@ function grace(n:Note,marks:Uint8Array){
   }
   if(figure==="d"&&beat===0&&name==="G6"&&dur>110){
     marks.fill(n.mask,start+4,end-3);
-    move(start+Math.round(.24*dur),bar===45?24:25,32);
+    move(start+Math.round(.24*dur),25,32);
   }
+  // Lift the last finger on the low replies. The cut is on the
+  // approach to B and resolves down, unlike a strike from below.
+  if(name==="B5"&&beat===0&&[3,7,11,15,24,32,35,39,43,47,56,64].includes(bar))
+    move(start,bar===64?9:bar===32||bar===47?17:14,63);
   if(figure==="a"&&name==="F♯6"&&beat===4)move(end-15,10,15);
   if(figure==="e"&&name==="E6"&&beat===1)move(end-8,6,7);
   if(figure==="l"&&name==="G5"&&beat===1)move(end-10,6,15);
-  if(figure==="b"&&name==="G6"&&beat===2)move(end-18,16,31);
-  if(figure==="r"&&name==="G6"&&beat===0)move(end-14,9,15);
 }
 
 // Each half-strain is conducted in two gestures, with its own pickup,
@@ -220,7 +242,7 @@ export function playLine(notes:Note[],scale:number):Command[]{
     const pick=(b*7+Math.floor(b/8)*3+j)%5;
     const finger=1<<Math.floor(Math.log2(m));
     const cut=m+1;
-    const tap=again&&answer || (j===3 && n.name==="A6" && long);
+    const tap=again&&answer&&next?.name==="E6" || (j===3 && n.name==="A6" && long);
     const attack=first || down && !repeated && (!octave || phraseStart);
     // Repeated attacks carry the written cut sign until a strike is resolved.
     // The studio resolves the actual cut or strike from the moving valve.
@@ -238,9 +260,10 @@ export function playLine(notes:Note[],scale:number):Command[]{
       }
     }
     if(peak && repeated){
-      // There is no adjacent stable upper note for this cut. Cover the
-      // left ring finger for the break and keep the column oscillating.
-      flick(s-2,s+5,8,false);
+      // Return through A under the tongue, as on the first high B.
+      // Closing a hole farther down leaves a forked fingering that
+      // catches in the lower register on the second attack.
+      flick(s-2,s+6,16,false);
       n.gesture="strike";
     } else if(roll){
       const top=s+Math.round(dur*(b===1?.40:again?.35:.27));
@@ -280,7 +303,7 @@ export function playLine(notes:Note[],scale:number):Command[]{
       const u=(k-s)/dur;
       const drive=(1+(rise-1)*Math.exp(-5*u))*(1-(long?.105:.045)*u);
       const wave=long?.036*Math.sin(Math.PI*2*(k-s)/hz*4.6)*Math.sin(u*Math.PI):0;
-      const tail=lengthen?Math.min(1,(e-k)/86):(!next||next.start!==e)?Math.min(1,(e-k)/10):1;
+      const tail=lengthen?Math.min(1,(e-k)/18):(!next||next.start!==e)?Math.min(1,(e-k)/10):1;
       // After the initial push the jet can stay in the upper register
       // at a pressure that cannot start it there. Relax on the way down.
       const upper=octave&&n.name!=="D6";
@@ -296,7 +319,7 @@ export function playLine(notes:Note[],scale:number):Command[]{
       if(next&&e===next.start&&!lengthen){
         const last=e-k;
         const highRun=n.part.startsWith("B")&&octave;
-        const joint=roll?15:j===2&&octave?(n.gesture==="turn"?4:11):
+        const joint=next.name===n.name||next.beat===2.625?0:roll?8:j===2&&octave?(n.gesture==="turn"?4:11):
           j===5&&next.name==="G6"?(highRun?7:14):
           j===5&&next.name==="B5"?9:
           j===3&&b%2===1&&!highRun?6:0;
@@ -312,7 +335,7 @@ export function playLine(notes:Note[],scale:number):Command[]{
     }
     // Shorten the first B with the tongue while keeping support behind
     // the strike. The two replies are not held for the same duration.
-    if(peak&&next?.name===n.name)throat.fill(4,e-(b===26?13:11),e);
+    if(peak&&next?.name===n.name)throat.fill(4,e-(b===26?14:13),e);
     if(e<(next?.start??end)){
       masks.fill(m,e,next?.start??end);
       throat.fill(0,e,next?.start??end);

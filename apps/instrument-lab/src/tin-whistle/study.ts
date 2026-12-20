@@ -310,6 +310,13 @@ async function choose(id:Body,aurum=gold){
   const token=++intent;
   loading=true;bad=false;
   const m=book(id,aurum);
+  // Prime the requested bar's actual checkpoint on a cold link. Later
+  // changes of body or material must follow the player's current time.
+  if(!a&&!sweep&&query.has("bar")&&!query.has("breath")){
+    const requested=query.get("bar");
+    const first=m.notes.find(n=>n.bar>0&&String(n.bar)===requested);
+    if(first){time=(first.downbeat??first.start)/375;cue=false;}
+  }
   const ear=sweep?-1:Number(leaving?savedSide:receiver.value);
   document.body.dataset.ready="loading";
   write("status","Checking the performance and its field recordings…");
@@ -451,7 +458,7 @@ btn("turn").onclick=()=>{
 };
 btn("height").onclick=()=>{
   show("spectrum");barJump(19);
-  hint("The high B opens almost the entire pipe. Watch the ridge descend, then flick upwards.");
+  hint("Listen for G–B–A in the middle of the run. Follow the short rise back to B in the spectrum.");
 };
 btn("rest").onclick=()=>{
   if(!a?.room||loading||bad)return;

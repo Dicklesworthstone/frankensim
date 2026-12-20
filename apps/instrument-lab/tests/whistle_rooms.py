@@ -68,6 +68,18 @@ def centres(samples, notes, transpose, estimator=fundamental):
     return np.array(errors)
 
 
+def check_turns(key, pressure, notes):
+    # A high B fingered on G's breath can fall an octave for just
+    # 40 ms. Check the measured attack and release as well as the centre.
+    turns = [n for n in notes if n["beat"] == 2.625]
+    require([n["bar"] for n in turns] == [19,21,27,29,51,53,59,61], "Missing high turn")
+    for n in turns:
+        first, last = n["start"]*128, n["end"]*128
+        for at in (first+5*128, (first+last)//2, last-3*128):
+            hz = harmonic(pressure[at-384:at+384])
+            require(1820 < hz < 2220, f"{key} bar {n['bar']} turn at {at/FS:.4f}s fell to {hz:.1f} Hz")
+
+
 def check(solves, library):
     manifest = json.loads((library/"library.json").read_bytes())
     errors = {}
@@ -109,6 +121,7 @@ def check(solves, library):
         pressure = np.frombuffer(mic, "<f4")
         source = b["source"]
         if b["room"]:
+            check_turns(key, pressure, b["notes"])
             info, pair, rays = inputs(folder)
             require(info == source, "Wrong source")
             actual, paths, first = observe("lined", source, pair, rays)
@@ -174,7 +187,7 @@ def check(solves, library):
     for side in ("left","right","near"):
         for prefix in ("","gold-"):
             d = errors[prefix+"concert",side]
-            require(len(d)==352 and max(abs(d))<45, "Check every pitch and octave")
+            require(len(d)==366 and max(abs(d))<45, "Check every pitch and octave")
             require(max(abs(errors[prefix+"clare",side]))<45, "D tuning")
             require(abs(np.median(errors[prefix+"clare",side]-d)) < 15, "Expected a semitone")
             require(-55 < np.median(errors[prefix+"cool",side]-d) < -25, "Cooling perturbation")

@@ -2,6 +2,9 @@ import {type Recording} from "./studyArchive.ts";
 import {paper,gold,mint,milk,muted,clamp} from "./observatory.ts";
 import type {Note} from "./jig.ts";
 const height:Record<string,number>={"F♯5":0,G5:1,A5:2,B5:3,"C♯6":4,D6:5,E6:6,"F♯6":7,G6:8,A6:9,B6:10};
+// 40 ms separates the short lifts between notes from the longer
+// breaks a listener can visit with Next breath.
+const breathTicks=15;
 export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElement){
   const bars=a.notes.filter(n=>n.beat===0||n.downbeat!==undefined)
     .map(n=>({...n,start:n.downbeat??n.start}));
@@ -9,7 +12,7 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
   // the attack can be heard together. Skip the two introductory calls.
   const rests=a.notes.flatMap((note,i)=>{
     const end=a.notes[i-1]?.end;
-    if(note.bar<2||end===undefined||note.start-end<30)return [];
+    if(note.bar<2||end===undefined||note.start-end<breathTicks)return [];
     return [{bar:note.bar,entry:note.name,at:end-125,ms:Math.round((note.start-end)/.375)}];
   });
   function nextRest(t:number){
@@ -57,7 +60,7 @@ export function scoreView(a:Recording,wave:HTMLCanvasElement,roll:HTMLCanvasElem
       const beat=x(n.downbeat??n.start);
       const first=n.beat===0||n.downbeat!==undefined;
       if(first||n.beat===3)p.line(beat,0,beat,p.h,first?"#fff3":"#fff1");
-      if(n.start-previous>=30){
+      if(n.start-previous>=breathTicks){
         // The score marks the player's rest. Ringing pressure can
         // continue through it in the physical traces and microphone.
         const start=x(previous);

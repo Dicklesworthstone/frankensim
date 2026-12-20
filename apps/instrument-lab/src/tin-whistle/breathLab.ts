@@ -202,7 +202,7 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     put("hear-a",bar?"▶ A · Strike":"▶ A · Gentle");
     put("hear-b",bar?"▶ B · Longer":"▶ B · Firm");
     put("release",bar?"Repeat":hold.valueAsNumber?"Release":"600 ms");
-    put("try-next",bar?"The player already closes the tongue for "+(bar===26?"34.7":"29.3")+" ms. A shorter stroke changes nothing. Try 40 ms, then 53 ms and compare the first few cycles.":
+    put("try-next",bar?"The player already closes the tongue for "+(bar===26?"37.3":"34.7")+" ms. A shorter stroke changes nothing. Try 40 ms, then 53 ms and compare the first few cycles.":
       "Try 560 Pa, then 680 Pa with a 32 ms closure on both paths. Compare when each jet settles. A gap in the Hz trace means no clear period.");
     put("verdict","Solving both air columns…");put("field-key","");put("at-sample","");
     const gesture={bar,pressure:drive.valueAsNumber,width:hold.valueAsNumber,closure:depth.valueAsNumber};
@@ -225,7 +225,7 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
   }
   function choose(next:Gesture["bar"]){
     bar=next;select(bar?1:0);change(bar?"edge":"column");
-    hold.value=bar?"15":"0";depth.value="100";drive.value="560";update();
+    hold.value=bar?"20":"0";depth.value="100";drive.value="560";update();
   }
   for(const b of phrases)b.onclick=()=>choose(Number(b.dataset.phrase) as Gesture["bar"]);
   for(const b of cuts)b.onclick=()=>change(b.dataset.cut as Cut);
