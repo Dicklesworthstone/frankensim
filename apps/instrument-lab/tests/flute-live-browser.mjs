@@ -103,15 +103,23 @@ try{
   await page.locator('#keyboard button').nth(2).tap();
   await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
-  // Assistive activations have no keyup. The second 280 ms tap must
-  // still be held after the first one's release deadline.
-  const duringRepeat=await page.locator('#keyboard button').nth(2).evaluate(key=>new Promise(resolve=>{
-    key.click();
-    setTimeout(()=>key.click(),160);
-    setTimeout(()=>resolve(document.querySelector('#note').textContent),340);
-  }));
-  assert.equal(duringRepeat,'E5');
-  await page.waitForFunction(()=>document.querySelector('#note').textContent==='—');
+  // Assistive activations have no keyup. A repeated E must outlast the
+  // first 280 ms tap, then return to any note held with Space or Enter.
+  await page.locator('#keyboard button').nth(7).focus();
+  for(const code of [null,'Space','Enter']){
+    if(code)await page.keyboard.down(code);
+    const resting=code?'A5':'—';
+    assert.equal(await page.textContent('#note'),resting);
+    const duringRepeat=await page.locator('#keyboard button').nth(2).evaluate(key=>new Promise(resolve=>{
+      key.click();
+      setTimeout(()=>key.click(),160);
+      setTimeout(()=>resolve(document.querySelector('#note').textContent),340);
+    }));
+    assert.equal(duringRepeat,'E5',`repeating E5 over ${code??'silence'}`);
+    await page.waitForFunction(note=>document.querySelector('#note').textContent===note,resting);
+    if(code)await page.keyboard.up(code);
+    assert.equal(await page.textContent('#note'),'—');
+  }
   assert.equal(await page.getAttribute('#state','data-underruns'),'0');
   assert.deepEqual([files,errors],[[],[]]);
   console.log(count,'exact stereo frames, four views, register, priority, slide, touch, no queue underruns or recordings',

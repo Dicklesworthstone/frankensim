@@ -329,7 +329,8 @@ keys.forEach((k,i)=>{
   k.querySelector('kbd')!.textContent=codes[i]!;
   // Assistive technology can activate a button without a keydown.
   k.onclick=e=>{
-    if(e.detail!==0||held.has('Enter')||held.has('Space'))return;
+    // Ignore a duplicate activation only on the button already held.
+    if(e.detail!==0||held.get('Enter')?.index===i||held.get('Space')?.index===i)return;
     const id='tap'+i,finger={index:i};
     // Re-tongue a repeated tap without briefly restoring a different held key.
     if(active&&held.get(id)===active)send(0);
