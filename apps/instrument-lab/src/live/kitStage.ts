@@ -812,6 +812,8 @@ export function mountLiveKit(root: HTMLElement): void {
       running = true;
       midiButton.disabled = !midiSupported;
       if (midiSupported) midiStatus.textContent = "Kit ready. Connect a MIDI drum controller to play its pads and pedal.";
+      // A browser that already allows MIDI needs no second click: the pads play now.
+      if (midiSupported) void midiInput.connectIfAllowed();
       if (hatForceN !== initialHatForceN) lives.get("hihat")?.lane?.pedal(hatForceN, HIHAT_TRANSITION_SECONDS);
       const gas = lives.get("kick")?.ready?.info.gas;
       atmosphereStatus.textContent = `${environment.label}. ${gas

@@ -355,6 +355,8 @@ export function manual(context: AudioContext, take: Take, paint: () => void) {
     if (connected) midi.disconnect();
     else void midi.connect();
   };
+  // A browser that already allows MIDI needs no click: the keyboard plays the manual now.
+  void midi.connectIfAllowed();
   get("liveEnergy").textContent = "0 µJ";
   get("liveWood").textContent =
     (take.wood.startsWith("gold")

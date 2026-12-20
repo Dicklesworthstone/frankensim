@@ -810,6 +810,8 @@ export class LivePianoSection {
       this.syncPedals(true);
       this.announce(`Live piano ready in ${Math.round(client.initMs)} milliseconds. Play the keys, or use the computer keyboard.`);
       this.kick();
+      // A browser that already allows MIDI needs no second click: the keyboard plays now.
+      void this.midiInput.connectIfAllowed();
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error);
       status.textContent = `The engine did not start: ${message}`;
