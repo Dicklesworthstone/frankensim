@@ -1,0 +1,181 @@
+"""Offline finite-screen extension of the fs-couple baffled pressure integral.
+
+For a vibrating machine cover, an enclosure hatch or a pressure test panel,
+the signed normal velocities on a plane drive both acoustic half spaces.
+Include the direct image and one specular bounce off an optional rigid
+screen for each unfolded room receiver. No edge diffraction, scattering
+back onto the structure or fit to the sound. The native free-space pressure
+from fs_couple::baffled_pressure remains an independent check.
+"""
+from dataclasses import dataclass
+from functools import lru_cache
+
+import numpy as np
+from scipy import fft, sparse
+
+from room_boundary import cavity_paths, receiver_images
+
+
+@dataclass(frozen=True)
+class Screen:
+    """A plane inclined about a line parallel to y in the surface frame.
+
+    The two profile columns are longitudinal station (m) and width (m)
+    measured along the sloping plane. The source is on the negative side.
+    """
+    hinge: np.ndarray
+    angle: float
+    profile: np.ndarray
+
+    @property
+    def normal(self):
+        return np.array([-np.sin(self.angle), 0., np.cos(self.angle)])
+
+    def intercept(self, surface, p):
+        signed = (p-self.hinge) @ self.normal
+        if signed <= 0.:
+            return None
+        u = surface.clearance/(surface.clearance-signed)
+        y = surface.y + u*(p[1]-surface.y) - self.hinge[1]
+        x = (surface.x-self.hinge[0]+u*(p[0]-surface.x))/np.cos(self.angle)
+        width = np.interp(y, self.profile[:, 0], self.profile[:, 1], left=-1., right=-1.)
+        return (x >= 0.) & (x <= width)
+
+
+def image_paths(size, origin, mic, centre, order, walls, gas, screen):
+    """Each ray carries its own complex wall and air impulse response."""
+    origin = np.asarray(origin)
+    cells, points = receiver_images(size, origin, origin+mic, order)
+    rank = np.argsort(np.linalg.norm(points-centre, axis=1))
+    cells, points = cells[rank], points[rank]
+    for reflected in ((False, True) if screen is not None else (False,)):
+        source, sites, contacts = centre, points, cells
+        if reflected:
+            hinge, normal = screen.hinge, screen.normal
+            flip = np.eye(3)-2*np.outer(normal, normal)
+            below = (points-hinge)@normal < 0
+            sites, contacts = points[below], cells[below]
+            source = hinge + (centre-hinge)@flip
+        # Wall incidence and atmospheric loss use the centre ray. Phase,
+        # shadowing and spreading use every surface quadrature point.
+        delta = sites-source
+        for i in range(0, len(sites), 96):
+            s = slice(i, i+96)
+            filt = cavity_paths(contacts[s], delta[s], walls, gas)
+            if not np.isfinite(filt).all() or abs(filt[:, -16:]).max() > 1.e-7:
+                raise ValueError("Wave memory exceeds transform")
+            for p, h in zip(sites[s], filt, strict=True):
+                yield hinge+(p-hinge)@flip if reflected else p, reflected, h
+
+
+@lru_cache(maxsize=16)
+def cardinal(sub):
+    # The delay bin is one of 'sub' fractional phases. Keep unit response
+    # at DC. Relative time zero is at tap 12.
+    x = np.arange(-12,13)[None,:]-np.arange(sub)[:,None]/sub
+    sinc = np.sinc(x) * np.kaiser(25,8.)[None,:]
+    return sinc / np.sum(sinc,axis=1,keepdims=True)
+
+
+class BaffledSurface:
+    """Quadrature rows [x, y, z, area, normal mode shapes...] in SI units."""
+    def __init__(self, surface, rho, c, rate, *, centre, screen=None):
+        if not (min(rho, c, rate) > 0 and np.isfinite([rho, c, rate]).all()
+                and surface.ndim == 2 and len(surface) and surface.shape[1] > 4
+                and np.isfinite(surface).all() and np.all(surface[:, 3] >= 0)):
+            raise ValueError("Invalid surface, clock or medium")
+        self.rho = rho
+        self.rate = rate
+        self.centre = np.asarray(centre)
+        self.screen = screen
+        self.c = c
+        self.x,self.y,self.z = np.ascontiguousarray(surface[:,:3].T,dtype=float)
+        self.area = np.asarray(surface[:,3],float)
+        self.shapes = np.ascontiguousarray(surface[:,4:],dtype=float)
+        self.cols = np.arange(len(self.area),dtype="i")
+        if screen is not None:
+            n = screen.normal
+            self.clearance = (self.x-screen.hinge[0])*n[0]+(self.z-screen.hinge[2])*n[2]
+
+    def ray(self, p, reflected, *, sub=16, free=False):
+        hit = None if free or self.screen is None else self.screen.intercept(self, p)
+        if reflected and (hit is None or not hit.any()):
+            return None
+        if not reflected and hit is not None and hit.all():
+            return None
+        d = np.sqrt((self.x-p[0])**2+(self.y-p[1])**2+(self.z-p[2])**2)
+        if not np.all(np.isfinite(d) & (d > 0)):
+            raise ValueError("Invalid ray length")
+        scale = (1 if p[2]>0. else -1)*self.rho/(2*np.pi)
+        weight = self.area*scale/d
+        if hit is not None:
+            weight[hit != reflected] = 0.
+        delays = np.rint(d*(self.rate*sub/self.c)).astype("i")
+        start = int(delays.min()//sub)
+        if start < 12:
+            raise ValueError("Flight shorter than the fractional-delay stencil")
+        width = int(delays.max()//sub-start+1)
+        # Factor the integral into a signed area sum at each delay
+        # and a shared band-limited interpolation of those delayed sources.
+        transfer = sparse.csr_matrix((weight,(delays-start*sub,self.cols)),
+                                     shape=(width*sub,len(self.area)))
+        grouped = (transfer@self.shapes).reshape(width,sub,-1)
+        h = np.zeros((width+24,self.shapes.shape[1]))
+        for j,col in enumerate(cardinal(sub).T):
+            h[j:j+width] += col@grouped
+        return start-12,h
+
+    def free_space(self, mic):
+        """Unscreened integral for comparison against a native direct probe."""
+        start, m = self.ray(np.asarray(mic), False, free=True, sub=256)
+        return np.pad(m, ((start, 0), (0, 0))), 1
+
+    def response(self, mic, dimensions, origin, order, walls, gas):
+        result = np.zeros((2048, self.shapes.shape[1]))
+        count = 0
+        paths = image_paths(dimensions, origin, mic, self.centre, order, walls, gas, self.screen)
+        for p, refl, h in paths:
+            ray = self.ray(p, refl, sub=32 if np.linalg.norm(p-self.centre) < 15 else 8)
+            if ray is None:
+                continue
+            offset,m = ray
+            size = len(m)+len(h)-1
+            n = fft.next_fast_len(size,real=True)
+            transfer = fft.rfft(m,n,axis=0)*fft.rfft(h,n)[:,None]
+            if offset+size>len(result):
+                result = np.pad(result,((0,offset+size-len(result)+4096),(0,0)))
+            result[offset:offset+size] += fft.irfft(transfer,n,axis=0)[:size]
+            count += 1
+        nonzero = np.flatnonzero(np.any(result != 0, axis=1))
+        length = nonzero[-1]+1 if len(nonzero) else 1
+        return result[:length], count
+
+
+def observe(velocity, kernels, rate):
+    """Return pressure in Pa from signed modal velocity, using overlap-save.
+
+    The symmetric differentiator has the native probe's numerical delay
+    of 80 samples. All channels share that delay and the source transform.
+    """
+    h = np.arange(-64,65)
+    deriv = np.zeros(len(h))
+    nz = h != 0
+    deriv[nz] = rate * (-1.)**h[nz] / h[nz]
+    deriv *= np.kaiser(len(h),9.)
+    support = max(map(len,kernels))+len(h)+16
+    n = 2**max(14,int(np.ceil(np.log2(2*support))))
+    block = n - support
+    w = fft.rfft(np.pad(deriv,(16,0)),n).astype(np.complex64)
+    transfers = [fft.rfft(k.astype(np.float32),n,axis=0)*w[:,None] for k in kernels]
+    out = np.empty((len(velocity),len(kernels)),np.float32)
+    y = np.zeros((n,velocity.shape[1]),np.float32)
+    for i in range(0,len(out),block):
+        j = min(i+block,len(out))
+        y.fill(0)
+        lo = max(0,i-support)
+        y[support+lo-i:support+j-i] = velocity[lo:j]
+        f = fft.rfft(y,axis=0)
+        for k,g in enumerate(transfers):
+            spectrum = np.einsum("ij,ij->i",f,g)
+            out[i:j,k] = fft.irfft(spectrum,n)[support:support+j-i]
+    return out

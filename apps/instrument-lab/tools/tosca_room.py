@@ -5,8 +5,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from scipy.signal import oaconvolve
-from room_boundary import air_propagation, cavity_paths, diffuse_wall
+from duct_observation import receive_flows, volume_paths
+from room_boundary import air_propagation, diffuse_wall, receiver_images
 
 # Dimensions in metres, diffuse absorption estimates (walls, floor, ceiling).
 # Timber recital room with plaster walls, or treated studio with carpet.
@@ -33,29 +33,12 @@ def outlets(layout):
 
 
 def images(dimensions, mic=MIC, order=ORDER):
-    cells = np.indices([2*order+1]*3).reshape(3, -1).T-order
-    hits = abs(cells).sum(axis=1)
-    cells = cells[(hits > 0) & (hits <= order)]
-    return cells, cells*dimensions+np.where(cells % 2, dimensions-mic, mic)
+    return receiver_images(dimensions, (0., 0., 0.), mic, order, indexing="ij", direct=False)
 
 
 def reflected_kernel(cells, delta, walls, air):
-    distance = np.linalg.norm(delta, axis=1)
-    # Match the native receiver's 30 substep aperture delay. The backward
-    # difference on outlet samples contributes half an output frame.
-    time = distance*RATE/C + 30/3 - .5
-    kernel = np.zeros(int(time.max())+SIZE+2)
-    for i in range(0, len(time), 512):
-        b = slice(i, i+512)
-        impulses = cavity_paths(cells[b], delta[b], walls, air)
-        integer = time[b].astype(int)
-        indices = integer[:, None]+np.arange(SIZE)
-        pressure = impulses*(RHO/(4*np.pi*distance[b, None]))
-        fraction = (time[b]-integer)[:, None]
-        for off, weight in enumerate((1-fraction, fraction)):
-            kernel += np.bincount((indices+off).ravel(), (pressure*weight).ravel(),
-                                  minlength=len(kernel))
-    return kernel
+    # The native aperture is 30 time steps at three steps per sample.
+    return volume_paths(cells, delta, walls, air, RHO, C, RATE, aperture_delay=30/3)
 
 
 def solve(folder, room):
@@ -86,7 +69,7 @@ def solve(folder, room):
     order = 32 if pair else ORDER
     for mic in microphones:
         cells, positions = images(dimensions, mic, order)
-        pressure = read("flare" if pair else "broad").astype(float)
+        sources = []
         for j, location in enumerate(locations):
             delta = positions-location
             if pair and j < 24:
@@ -97,9 +80,9 @@ def solve(folder, room):
                                            np.vstack((mic-location, delta)), walls, air)
             else:
                 impulse = reflected_kernel(cells, delta, walls, air)
-            acceleration = RATE*np.diff(ports[:, j].astype(float), prepend=0.)
-            pressure += oaconvolve(acceleration, impulse)[:count]
-        channels.append(pressure)
+            sources.append((ports[:, j], impulse))
+        channels.append(receive_flows(sources, RATE, count,
+                                      direct=read("flare" if pair else "broad")))
     receiver = np.stack(channels, axis=1).astype("<f4")
     if not np.isfinite(receiver).all() or abs(receiver).max() >= 20:
         raise ValueError("Receiver outside playback range")

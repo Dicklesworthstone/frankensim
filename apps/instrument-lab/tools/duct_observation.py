@@ -4,7 +4,7 @@ import math
 import numpy as np
 from scipy.signal import oaconvolve, resample_poly
 
-from room_boundary import air_propagation, image_sites, paths
+from room_boundary import air_propagation, cavity_paths, image_sites, paths
 
 
 def ideal_gas(pressure_pa, kelvin, specific_r, gamma):
@@ -83,9 +83,43 @@ def pressure_response(distance, gain, polar, direct_paths, speed, rate):
     return direct[:lag[direct_paths].max() + 66], direct + reflected
 
 
-def receive_flows(sources, rate, frames):
-    """Sum independent volume fluxes convolved with their own impulse paths."""
-    pressure = np.zeros(frames)
+def volume_paths(cells, delta, walls, air, density, speed, rate, *, aperture_delay):
+    """Pressure [Pa] per compact-source volume acceleration [m³/s²].
+
+    Unlike the binned free-field approximation, retain each ray's full
+    frequency-dependent wall and air response. A backward difference
+    accounts for half a sample of a receiver's aperture delay. For example
+    these sources can be valve vents, pump discharges or cooling ports.
+    """
+    distance = np.linalg.norm(delta, axis=1)
+    if not len(distance):
+        return np.zeros(1)
+    if (not np.all(np.isfinite(distance) & (distance > 0))
+            or not min(density, speed, rate) > 0 or len(air) < 2):
+        raise ValueError("Invalid medium, clock or propagation distance")
+    size = 2*(len(air)-1)
+    time = distance*rate/speed + aperture_delay - .5
+    if not np.all(time >= 0):
+        raise ValueError("Aperture or propagation delay needs a finer step")
+    kernel = np.zeros(int(time.max())+size+2)
+    for i in range(0, len(time), 512):
+        b = slice(i, i+512)
+        impulses = cavity_paths(cells[b], delta[b], walls, air)
+        integer = time[b].astype(int)
+        indices = integer[:, None]+np.arange(size)
+        pressure = impulses*(density/(4*np.pi*distance[b, None]))
+        fraction = (time[b]-integer)[:, None]
+        for off, weight in enumerate((1-fraction, fraction)):
+            kernel += np.bincount((indices+off).ravel(), (pressure*weight).ravel(),
+                                  minlength=len(kernel))
+    return kernel
+
+
+def receive_flows(sources, rate, frames, *, direct=None):
+    """Sum volume flux paths at a probe, retaining any resolved direct pressure."""
+    pressure = np.zeros(frames) if direct is None else np.array(direct, dtype=float, copy=True)
+    if pressure.shape != (frames,):
+        raise ValueError("Inconsistent pressure clock")
     for flux, response in sources:
         if len(flux) != frames:
             raise ValueError("Inconsistent source duration")

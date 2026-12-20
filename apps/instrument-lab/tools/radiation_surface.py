@@ -13,8 +13,8 @@ import sys
 from pathlib import Path
 
 import numpy as np
-from room_boundary import air_propagation, cavity_paths, diffuse_wall, vented_panel
-from scipy.signal import oaconvolve
+from room_boundary import (air_propagation, diffuse_wall, panel_coverage,
+                           pressure_trains, receive_pressure, receiver_images, vented_panel)
 
 FS = 48000
 C = np.sqrt(141855 / 1.204)
@@ -60,13 +60,7 @@ def incident(venue, point, n):
     size, origin, fraction, order = VENUES[venue]
     origin = np.array(origin)
     mic = origin + (point[0]*AXIS + point[1]*np.array([0.,1.,0.]) + point[2]*UP)*.001
-    if not np.all((0 < mic) & (mic < size)):
-        raise ValueError("Listener outside room")
-    axis = np.arange(-order, order+1)
-    q = np.stack(np.meshgrid(axis, axis, axis), axis=-1).reshape(-1, 3)
-    rank = abs(q).sum(axis=1)
-    q = q[(0 < rank) & (rank <= order)]
-    delta = q * size + np.where(q % 2, size - mic, mic) - origin
+    q, delta = receiver_images(size, origin, mic, order, direct=False)
     r = np.linalg.norm(delta, axis=1)
     if r.min() <= 1:
         raise ValueError("Image inside the pressure surface")
@@ -79,28 +73,12 @@ def incident(venue, point, n):
     floor = diffuse_wall(.10)
     wall = diffuse_wall(.20)
     def treatment(coverage, gap):
-        return (1-coverage)*wall + coverage*vented_panel(FS, length, 1.204, C, depth=gap)
+        return panel_coverage(wall, coverage, vented_panel(FS, length, 1.204, C, depth=gap))
     side = treatment(fraction, .014)
     back = treatment(.56, .024)
     ceiling = treatment(.44, .008)
     walls = [(side, side), (wall, back), (floor, ceiling)]
-    result = np.zeros((n, int(samples.max())+length+2))
-    # cavity_paths includes propagation in air from the origin. The
-    # pressure surface includes geometric spreading and phase but uses
-    # ideal gas propagation with no atmospheric excess loss.
-    for j in range(0, len(q), 256):
-        sel = slice(j, j+256)
-        response = cavity_paths(q[sel], delta[sel], walls, air)
-        if not np.isfinite(response).all() or np.max(abs(response[:, -16:])) > 1.e-8:
-            raise ValueError("Unresolved wall response")
-        delay = samples[sel]
-        k = delay.astype(int)
-        frac = (delay-k)[:, None]
-        at = k[:, None] + np.arange(length)
-        direction = ray[sel, None]
-        pressure = response / r[sel, None]
-        np.add.at(result, (direction, at), (1-frac)*pressure)
-        np.add.at(result, (direction, at+1), frac*pressure)
+    result = pressure_trains(q, delta, ray, n, walls, air, FS, C)
     if np.any(result[:, :int(samples.min())]):
         raise ValueError("Noncausal reflection")
     return result, len(q), samples.min()/FS
@@ -116,14 +94,8 @@ def observe(venue, info, pair, outgoing):
     for position, direct in zip(info["pair"], pair, strict=True):
         boundary, paths, arrival = incident(venue, position, len(outgoing))
         first = min(first, arrival)
-        x = np.zeros(len(direct)+boundary.shape[1]-1)
-        for ray, propagator in zip(outgoing, boundary, strict=True):
-            x += oaconvolve(ray, propagator)
-        x[:len(direct)] += direct
-        tail = x[len(direct):]
-        if max(abs(tail)) > 2.e-5:
-            raise ValueError("Lengthen the release")
-        result.append(x[:len(direct)].astype("<f4"))
+        x = receive_pressure(outgoing, boundary, direct, tail_limit=2.e-5)
+        result.append(x.astype("<f4"))
     return np.column_stack(result), paths, first
 
 

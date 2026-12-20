@@ -3,14 +3,59 @@ import unittest
 
 import numpy as np
 
+from baffled_radiation import BaffledSurface, Screen, observe
+from duct_observation import volume_paths, receive_flows
 from elastic_alloy import axial_load, distributed_mass, yellow_gold
 from enclosed_fluid import Fluid, compression_form, wall_loss
 from orthotropic_panel import Collar, Sheet, reduce_panel
 from panel_cavity import disk_quadrature
-from room_boundary import compression_paths
+from room_boundary import compression_paths, pressure_trains, receiver_images
 
 
 class PanelCavity(unittest.TestCase):
+    def test_g1_shaker_in_a_baffle(self):
+        # One area element on the centreline, exactly 100 samples from
+        # each pressure probe. Opposite faces have opposite normal velocity.
+        area, rho, c, rate = .006, 1.2, 320., 32000
+        face = BaffledSurface(np.array([[0., 0., 0., area, 1.]]), rho, c, rate,
+                             centre=np.zeros(3))
+        upper, lower = [face.free_space([0., 0., z])[0] for z in (1., -1.)]
+        self.assertAlmostEqual(upper.sum(), rho*area/(2*np.pi))
+        np.testing.assert_array_equal(upper, -lower)
+        self.assertEqual(np.argmax(abs(upper)), 100)
+        t = np.arange(36000)/rate
+        omega = 2*np.pi*500
+        pressure = observe(np.sin(omega*t)[:, None], [upper, lower], rate)
+        analytic = rho*area/(2*np.pi)*omega*np.cos(omega*(t-180/rate))
+        np.testing.assert_allclose(pressure[300:, 0], analytic[300:], atol=2.e-4)
+        np.testing.assert_array_equal(pressure[:, 0], -pressure[:, 1])
+
+    def test_g3_screen_blocks_direct_and_returns_specular_ray(self):
+        # A horizontal hatch at 1 m covers the normal ray. Reflecting a
+        # receiver at .5 m in that hatch puts its image at 1.5 m.
+        screen = Screen(np.array([-.5, 0., 1.]), 0., np.array([[-1., 1.], [1., 1.]]))
+        face = BaffledSurface(np.array([[0., 0., 0., .01, 1.]]), 1.2, 320., 32000,
+                             centre=np.zeros(3), screen=screen)
+        image = np.array([0., 0., 1.5])
+        self.assertIsNone(face.ray(image, False))
+        offset, kernel = face.ray(image, True)
+        self.assertEqual(offset+np.argmax(kernel), 150)
+        self.assertAlmostEqual(kernel.sum(), 1.2*.01/(2*np.pi*1.5))
+
+    def test_g1_compressor_discharge_and_pressure_boundary(self):
+        # Same compact source, observed once from its flow and once from
+        # the pressure crossing a 0.5 m sphere. No wall hits or air losses.
+        cells, delta = receiver_images([6., 5., 4.], [1., 2., 1.], [3., 2., 1.], 0)
+        air = np.zeros(65)
+        walls = [(0., 0.)]*3
+        h = volume_paths(cells, delta, walls, air, 1.2, 320., 32000, aperture_delay=.5)
+        y = receive_flows([(np.ones(512)/32000, h)], 32000, 512)
+        self.assertEqual(np.argmax(y), 200)
+        self.assertAlmostEqual(y.sum(), 1.2/(4*np.pi*2))
+        h, = pressure_trains(cells, delta, [0], 1, walls, air, 32000, 320., radius=.5)
+        self.assertEqual(np.argmax(h), 150)
+        self.assertAlmostEqual(h.sum(), .25)
+
     def test_g1_hatch_on_soft_seal(self):
         # A metre-square cover tends to a rigid piston. Its side wall moves
         # linearly from the cover to the fixed frame, adding 1/3 of its mass.

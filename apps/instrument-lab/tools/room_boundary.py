@@ -3,9 +3,10 @@ from functools import lru_cache
 
 import numpy as np
 from scipy.optimize import brentq
+from scipy.signal import oaconvolve
 
 
-def image_sites(size, site, order, *, origin=0, lexicographic=False):
+def image_sites(size, site, order, *, origin=0, lexicographic=False, indexing="xy"):
     """Unfold one point in a shoebox. Index parity sets the mirror axes.
 
     All lengths are in metres. Source and receiver unfolding are reciprocal.
@@ -17,7 +18,8 @@ def image_sites(size, site, order, *, origin=0, lexicographic=False):
             or not np.all(np.isfinite(size)) or not np.all((0 <= point) & (point <= size))):
         raise ValueError("Invalid rectangular cavity or image source")
     axis = np.arange(-order, order+1)
-    indexing = "ij" if lexicographic else "xy"
+    if lexicographic:
+        indexing = "ij"
     cells = np.stack(np.meshgrid(axis, axis, axis, indexing=indexing), -1).reshape(-1, 3)
     cells = cells[abs(cells).sum(axis=1) <= order]
     if lexicographic:
@@ -25,6 +27,31 @@ def image_sites(size, site, order, *, origin=0, lexicographic=False):
     else:
         positions = cells*size + np.where(cells%2, size-point, point)
     return cells, positions-origin
+
+
+def receiver_images(size, source, receiver, order, *, indexing="xy", direct=True,
+                    baffled=False):
+    """Ray displacements from an interior source or a radiator in the floor.
+
+    The baffle excludes the negative half-space, including the spurious
+    second copy of the source that a floor reflection would put at z=0.
+    A separately observed direct pressure must be excluded here.
+    """
+    receiver = np.asarray(receiver)
+    if not np.all((0 < receiver) & (receiver < size)):
+        raise ValueError("Receiver outside the room")
+    cells, sites = image_sites(size, receiver, order, indexing=indexing)
+    select = np.any(cells != 0, axis=1)
+    if baffled:
+        if source[2] != 0:
+            raise ValueError("Baffle must coincide with the z=0 wall")
+        select &= cells[:, 2] >= 0
+        if direct:
+            return (np.vstack(([0, 0, 0], cells[select])),
+                    np.vstack((receiver, sites[select]))-source)
+    elif direct:
+        return cells, sites-source
+    return cells[select], sites[select]-source
 
 
 def compression_paths(size, source, receiver_offset, absorption, order, volume, speed, rate):
@@ -112,15 +139,20 @@ def vented_panel(rate, size, rho, speed, *, depth=.014, radius=60e-6,
     return rho*speed*u*v/(inertance*u*u+resistance*u*v+v*v/compliance)
 
 
+def panel_coverage(bare, fraction, panel):
+    """Equal pressure on adjoining patches, so their volume flows add."""
+    if not 0 <= fraction <= 1:
+        raise ValueError("Invalid panel coverage")
+    return (1-fraction)*bare + fraction*panel
+
+
 def lined_paths(cells, delta, floor, wall, panel, fraction):
     """Pressure impulse of each path, excluding free flight.
 
     Each bottom hit sees the unlined floor. Elsewhere, small adjoining
     areas experience the same pressure and their normal flows add.
     """
-    if not 0 <= fraction <= 1:
-        raise ValueError("Invalid panel coverage")
-    admittance = (1-fraction)*wall + fraction*panel
+    admittance = panel_coverage(wall, fraction, panel)
     return cavity_paths(cells, delta, [(admittance, admittance)]*2+[(floor, admittance)],
                         np.zeros_like(panel))
 
@@ -163,3 +195,76 @@ def cavity_paths(cells, delta, walls, air):
             transfer *= reflection(cosine, left)**n
             transfer *= reflection(cosine, right)**(hits[:, axis:axis+1]-n)
     return np.fft.irfft(transfer, axis=1)
+
+
+def pressure_trains(cells, delta, channel, count, walls, air, rate, speed, *,
+                    radius=1., pickup=None, block=256, interleaved=False):
+    """Continue outgoing spherical pressure samples to a receiver.
+
+    Each ray selects a channel of the measured or simulated pressure
+    boundary. A source at radius R already includes R/c of flight and
+    1/R spreading. Use radius=None when the source was sampled at the
+    receiver image itself. Boundary scattering and excess air loss are
+    evaluated on the full ray in either case. Interleaved accumulation
+    preserves the summation order of streaming, one-ray-at-a-time inputs.
+
+    Applicable to fan enclosures, machinery noise and outdoor test sources
+    in baffled chambers. One-way specular radiation, no diffraction.
+    """
+    if not (count > 0 and block > 0 and rate > 0 and speed > 0
+            and (radius is None or radius > 0) and len(air) > 1):
+        raise ValueError("Invalid pressure boundary or clock")
+    if not len(cells):
+        return np.zeros((count, 1))
+    channel = np.asarray(channel)
+    if (channel.shape != (len(cells),) or not np.issubdtype(channel.dtype, np.integer)
+            or np.any((channel < 0) | (channel >= count))):
+        raise ValueError("Invalid pressure channel")
+    distance = np.linalg.norm(delta, axis=1)
+    if not np.all(np.isfinite(distance) & (distance > (radius or 0))):
+        raise ValueError("Ray ends inside the pressure boundary")
+    delay = np.zeros_like(distance) if radius is None else (distance-radius)*rate/speed
+    memory = 2*(len(air)-1)
+    response = np.zeros((count, int(delay.max())+memory+2))
+    for first in range(0, len(cells), block):
+        take = slice(first, first+block)
+        h = cavity_paths(cells[take], delta[take], walls, air)
+        if pickup is not None:
+            h *= pickup[take, None]
+        if not np.isfinite(h).all() or abs(h[:, -16:]).max() > 1.e-8:
+            raise ValueError("Unresolved wall response")
+        t = delay[take]
+        k = channel[take]
+        if interleaved:
+            for row, j, arrival, dist in zip(h, k, t, distance[take], strict=True):
+                i = int(arrival)
+                ratio = dist/radius if radius is not None else 1.
+                response[j, i:i+memory] += row * ((1-(arrival-i))/ratio)
+                response[j, i+1:i+memory+1] += row * ((arrival-i)/ratio)
+        else:
+            if radius is not None:
+                h /= distance[take, None]/radius
+            i = t.astype(int)
+            u = (t-i)[:, None]
+            at = i[:, None]+np.arange(memory)
+            np.add.at(response, (k[:, None], at), h*(1-u))
+            np.add.at(response, (k[:, None], at+1), h*u)
+    return response
+
+
+def receive_pressure(outgoing, transfer, direct=None, *, tail_limit=None, dtype=None):
+    """Sum retarded pressures and any separately resolved direct path in Pa."""
+    frames = len(outgoing[0])
+    width = transfer.shape[1]-1 if tail_limit is not None else 0
+    result = np.zeros(frames+width)
+    for source, h in zip(outgoing, transfer, strict=True):
+        if len(source) != frames:
+            raise ValueError("Inconsistent boundary pressure clocks")
+        result += oaconvolve(np.asarray(source, dtype=dtype), h)[:len(result)]
+    if direct is not None:
+        if len(direct) != frames:
+            raise ValueError("Inconsistent direct pressure clock")
+        result[:frames] += direct
+    if width and np.max(abs(result[frames:])) > tail_limit:
+        raise ValueError("Lengthen the release")
+    return result[:frames]
