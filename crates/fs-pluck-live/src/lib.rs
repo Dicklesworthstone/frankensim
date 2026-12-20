@@ -549,11 +549,18 @@ impl Bank {
                         i = end;
                     }
                 } else {
-                    for (p, f) in pressure[..frames].iter_mut().zip(&mut pull) {
-                        if !w.active {
+                    let mut i = 0;
+                    while i < frames && w.active {
+                        let loaded = w.loaded;
+                        pull[i] = w.step(&mut pressure[i]);
+                        i += 1;
+                        // Escape can fall anywhere in the block. The escape
+                        // sample itself still belongs to the contact solver.
+                        if loaded && !w.loaded && w.active && i < frames && w.free_block(frames - i)
+                        {
+                            w.ring::<false>(&mut pressure[i..frames], &mut pull[i..frames]);
                             break;
                         }
-                        *f = w.step(p);
                     }
                 }
                 // Reuse each modal coefficient for two adjacent frames.
