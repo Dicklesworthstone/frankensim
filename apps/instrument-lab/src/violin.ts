@@ -367,7 +367,7 @@ function paint(force=false){
     const k=selected>=0?selected:view===1&&state&&state.owner>=0?state.owner:weights.indexOf(Math.max(...weights));
     const result=view===7?undefined:stage?.show(take,row,view,Number(view===6?partial.value:mode.value),{
       string:k,arrows:pressed("forces"),wire:pressed("mesh"),axes:pressed("axes"),isolate:pressed("isolate"),
-      gain:pressed("bend")?100:0,sample,frame:i,coordinates:pose?.q});
+      gain:pressed("bend")?100:0,sample,frame:i,playing:!force&&!paused&&!cycle&&!take.player.seeking,coordinates:pose?.q});
     if(result){
       if(view===6)el("explain").textContent=cycle?"Direct pressure · 1–3.6 m · enlarged violin":result.air.sum>0?
         powerText(result.air.sum)+" · strongest ray "+(result.air.high/result.air.sum).toFixed(2)+"× mean":"No radiated power";
@@ -465,9 +465,20 @@ function chooseView(i:number,redraw=true){
     "Select a band to inspect its radiation"][i]!;
   if(redraw)paint(true);
 }
+function playbackClock(){
+  const {player}=take;
+  // After the last frame WebKit can replace duration with the next
+  // seek target and stick there. Reopen the already verified blob
+  // before rewinding, including a direct replay or the last bar's loop.
+  if(player.ended&&navigator.vendor.startsWith("Apple")){
+    player.load();
+    player.playbackRate=Number(speed.value);
+  }
+  return player;
+}
 function stopSlow(){
   if(pressed("slow")){
-    moving(false);stoppedProbe=Math.floor(slowTime*take.scope.rate+1e-5);take.player.currentTime=slowTime;
+    moving(false);stoppedProbe=Math.floor(slowTime*take.scope.rate+1e-5);playbackClock().currentTime=slowTime;
   }
 }
 function seekTo(t:number,restart=true){
@@ -481,7 +492,7 @@ function seekTo(t:number,restart=true){
   if(cycle&&(n<cycle.start||n>=cycle.end))leaveCycle();
   stoppedProbe=take.player.paused?Math.round(target*take.scope.rate):-1;
   if(pressed("slow"))slowTime=target;
-  else take.player.currentTime=target;
+  else playbackClock().currentTime=target;
   if(restart){
     const next=take.meta.bars.findIndex(n=>n>1000*target+1e-5);
     loopAt=next<0?take.meta.bars.length-1:Math.max(1,next);
@@ -489,7 +500,7 @@ function seekTo(t:number,restart=true){
   paint(true);
 }
 function failed(e:unknown){status.textContent=String(e);console.error(e)}
-function playTake(){leaveCycle();stopSlow();initial=false;stoppedProbe=-1;take.player.play().catch(failed)}
+function playTake(){leaveCycle();stopSlow();initial=false;stoppedProbe=-1;playbackClock().play().catch(failed)}
 function modes(menu:HTMLSelectElement,frequencies:number[]){
   const previous=menu.selectedIndex;
   menu.length=1;

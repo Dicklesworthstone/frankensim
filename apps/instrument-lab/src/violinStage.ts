@@ -1,9 +1,10 @@
 import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {OrbitControls} from "three/examples/jsm/controls/OrbitControls.js";
-import {plate, varnish, bowModel, recitalStage} from "./luthier";
+import {plate, varnish, bowModel, bridgeMap, recitalStage} from "./luthier";
 import {flex} from "./violinBridge";
 import {galleryLight} from "./violinLight";
+import {film} from "./clarinet/toscaOptics";
 import {rose,wavefront} from "./violinRadiation";
 import {type Meta, type Field, names, palette, pairAngle, volumeFlow} from "./violinReplay";
 import table from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/shell-assembly-h6.tsv?raw";
@@ -12,7 +13,7 @@ import fingerboard from "../../../data/instruments/geometry/violin-cannone-guarn
 import seams from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/linings-sections.tsv?raw";
 import tailblock from "../../../data/instruments/geometry/violin-cannone-guarneri-1743-esrf2026/tail-block-sections.tsv?raw";
 
-export type Display={arrows:boolean;wire:boolean;axes:boolean;isolate:boolean;gain:number;string:number;sample:number;frame:number;coordinates?:Float32Array};
+export type Display={arrows:boolean;wire:boolean;axes:boolean;isolate:boolean;gain:number;string:number;sample:number;frame:number;playing:boolean;coordinates?:Float32Array};
 type Part={name:string;vertices:T.Vector3[];normals:T.Vector3[];faces:number[];thickness:number};
 const V=T.Vector3;
 const vec=(p:number[])=>new V(p[0],p[2],-p[1]!);
@@ -61,26 +62,54 @@ function solid(p:Part){
         if(!borders.delete(id)) borders.set(id,[a,b]);
       });
     }
-    for(const [a,b] of borders.values())ix.push(a,b,b+n,a,b+n,a+n);
+    // The face and the cut edge meet at a sharp corner. Sharing their
+    // normals pulls long triangular highlights across the bridge.
+    for(const [a,b] of borders.values()){
+      const j=v.length;
+      v.push(v[a]!,v[b]!,v[b+n]!,v[a+n]!);
+      ix.push(j,j+1,j+2,j,j+2,j+3);
+    }
   }
   const g=new T.BufferGeometry().setFromPoints(v);
   g.setIndex(ix);
-  g.setAttribute("uv",new T.Float32BufferAttribute(v.flatMap(a=>[.5+a.z*5+a.x*3,.62+a.y*2]),2));
+  g.setAttribute("uv",new T.Float32BufferAttribute(v.flatMap(a=>p.name==="bridge"?
+    [.5+(a.x+.45*(a.y+.106))/.057,(a.z-.012+.5*(a.y+.106))/.063]:[.5+a.z*5+a.x*3,.62+a.y*2]),2));
   g.computeVertexNormals();
   return g;
 }
 
 // Loft the measured section bounds. Cross-section profiles, peg hardware
 // and tailpiece contours are illustrative where the shell ends.
-function loft(rows:number[][],board=false){
+function loft(rows:number[][],kind:"round"|"board"|"neck"="round"){
   const pts:T.Vector3[]=[],ix:number[]=[],uv:number[]=[];
-  const steps=40;
-  rows.forEach((r,j)=>{
+  const steps=80;
+  // One continuous U-shaped section through the pegbox. Its floor and
+  // cheeks used to be separate capped solids meeting on two common planes.
+  const channel=new T.CatmullRomCurve3([
+    [1,.55],[.98,.89],[.90,1],[.73,.98],[.67,.88],[.62,.24],[.51,.18],[0,.16],
+    [-.51,.18],[-.62,.24],[-.67,.88],[-.73,.98],[-.9,1],[-.98,.89],[-1,.55],
+    [-.94,.18],[-.72,.055],[0,0],[.72,.055],[.94,.18]
+  ].map(([a,b])=>new V(a,b,0)),true);
+  const section=Array.from({length:steps},(_,i)=>channel.getPoint(i/steps));
+  // Interpolate the measured sections, retaining the exact sample rows.
+  const sections=kind==="neck"?4:1;
+  for(let j=0;j<=(rows.length-1)*sections;j++){
+    const k=Math.floor(j/sections),t=j/sections-k;
+    const r=rows[k]!.map((v,l)=>{
+      if(!t)return v;
+      const next=rows[k+1]![l]!;
+      const a=(next-rows[Math.max(0,k-1)]![l]!)/2;
+      const b=(rows[Math.min(rows.length-1,k+2)]![l]!-v)/2;
+      return l===0?T.MathUtils.lerp(v,next,t):v+(next-v)*t*t*(3-2*t)+t*(1-t)*(a*(1-t)-b*t);
+    });
     const [y,x,w,low,high]=r as [number,number,number,number,number];
+    const cut=kind==="neck"?T.MathUtils.smoothstep(y,217,232)*(1-T.MathUtils.smoothstep(y,280,292)):0;
     for(let i=0;i<steps;i++){
-      const u=2*Math.PI*i/steps, a=Math.cos(u), b=Math.sin(u);
-      const z=board ? high-(high-low)*(.65*a*a+.35*(1-Math.sign(b)*Math.sqrt(Math.abs(b)))/2)
-        : low+(high-low)*(.5+b/2);
+      // Align the two shoulders of the channel with the oval neck.
+      const f=i/steps,u=Math.PI*(f<.7?f/.7:1+(f-.7)/.3);
+      const a=T.MathUtils.lerp(Math.cos(u),section[i]!.x,cut),b=Math.sin(u);
+      const z=kind==="board" ? high-(high-low)*(.65*a*a+.35*(1-Math.sign(b)*Math.sqrt(Math.abs(b)))/2)
+        : low+(high-low)*T.MathUtils.lerp(.5+b/2,section[i]!.y,cut);
       pts.push(new V(x+w*a,y,z).multiplyScalar(.001));
       uv.push(.5+(x+w*a)/260,.12+y/450);
       if(j){
@@ -88,8 +117,18 @@ function loft(rows:number[][],board=false){
         ix.push(k-steps,k,next,next,next-steps,k-steps);
       }
     }
-  });
-  for(const k of [0,pts.length-steps])for(let i=1;i<steps-1;i++)ix.push(k,k+i,k+i+1);
+  }
+  // The underside of the board is concave. A fan from one corner
+  // overlaps itself. Triangulate in the section plane and give the end
+  // grain its own vertices to keep its normals off the polished surface.
+  for(const k of [0,pts.length-steps]){
+    const rim=pts.slice(k,k+steps),base=pts.length;
+    pts.push(...rim);uv.push(...uv.slice(2*k,2*(k+steps)));
+    for(const tri of T.ShapeUtils.triangulateShape(rim.map(p=>new T.Vector2(p.x,p.z)),[])){
+      if(k)tri.reverse();
+      ix.push(...tri.map(i=>base+i));
+    }
+  }
   const g=new T.BufferGeometry().setFromPoints(pts);
   g.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
   g.setIndex(ix);g.computeVertexNormals();return g;
@@ -158,7 +197,8 @@ function batch(group:T.Group,movable:T.Mesh[]=[]){
   }
 }
 
-function violin(m:Meta){
+type Setup=Pick<Meta,"nut"|"bridge"|"radii"|"hair"|"station"|"sleeve"|"material"|"room"|"source">;
+function violin(m:Meta|Setup){
   const group=new T.Group(),front=new T.Group(),back=new T.Group(), fittings=new T.Group();
   const structure=new T.Group();group.add(structure);
   const map=new T.Group(), stick=new T.Group(), wires=new T.Group();
@@ -171,21 +211,26 @@ function violin(m:Meta){
   front.scale.setScalar(.5);back.scale.setScalar(.5);
   plate(front,enlarged,true,spruce);
   const inside=plate(back,enlarged,false,maple);
-  const lining=new T.MeshStandardMaterial({color:0x110906,roughness:.88,side:T.DoubleSide});
+  const bareMaple=bridgeMap();
+  const lining=new T.MeshStandardMaterial({color:0x110906,map:bareMaple,roughness:.88,side:T.DoubleSide});
   const wall=object(back,inside.piece.geometry,lining);
   wall.position.z=.003;
-  const ebony=new T.MeshPhysicalMaterial({color:0x100e0e,roughness:.45,clearcoat:.16,side:T.DoubleSide});
+  // The grain modulates the sheen of polished ebony, without tinting
+  // it with the colour of the spruce plate.
+  const ebony=new T.MeshPhysicalMaterial({color:0x120e0d,roughness:.66,roughnessMap:spruce.roughnessMap,
+    clearcoat:.23,clearcoatRoughness:.32,side:T.DoubleSide});
   const silver=new T.MeshStandardMaterial({color:0xd4c5ad,metalness:.52,roughness:.28});
   const gold=new T.MeshStandardMaterial({color:0xf7b658,metalness:.45,roughness:.33});
-  const pale=new T.MeshStandardMaterial({color:0xf1cb8b,roughness:.49,side:T.DoubleSide});
+  const pale=new T.MeshStandardMaterial({color:0xffebd1,map:bareMaple,roughness:.58,side:T.DoubleSide});
   const inner=new T.Group();group.add(inner);
   interior(inner,new T.MeshStandardMaterial({color:0xd5a76b,roughness:.78,side:T.DoubleSide}));
   const wooden=parts.find(p=>p.name==="bridge")!;
   const flexure=flex(wooden.vertices,wooden.faces);
-  const radiation=rose(m);
-  radiation.group.position.set(0,-.106,.021);
+  const radiation="directions" in m?rose(m):undefined;
+  radiation?.group.position.set(0,-.106,.021);
   const waves=wavefront();
-  group.add(radiation.group,waves.mesh);
+  if(radiation)group.add(radiation.group);
+  group.add(waves.mesh);
   group.add(flexure.mesh);
   const panels:T.Vector3[]=[],indices:number[]=[];
   // Pick one actual vertex per 26 mm square on each plate. Shared seams
@@ -202,48 +247,43 @@ function violin(m:Meta){
       indices.push(...p.faces.map(i=>i+start));
     }else if(p!==wooden)object(structure,solid(p),p.name==="rib"?maple:pale);
   }
-  const carved=object(structure,solid(wooden),pale);
-  if(panels.length!==m.vertices)throw Error("Plate probe order does not match the violin");
+  const bridgeWood=new T.MeshStandardMaterial({map:bareMaple,roughness:.62,side:T.DoubleSide});
+  const carved=object(structure,solid(wooden),bridgeWood);
+  if("vertices" in m&&panels.length!==m.vertices)throw Error("Plate probe order does not match the violin");
   const skin=new T.BufferGeometry().setFromPoints(panels);
   skin.setIndex(indices);
   const colors=new T.BufferAttribute(new Float32Array(3*panels.length),3);
   skin.setAttribute("color",colors);
-  object(map,skin,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide}));
+  // Bias only the filled faces. The grid stays on the measured surface,
+  // with ordinary depth testing so the far side remains hidden.
+  object(map,skin,new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,
+    polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:2}));
   const grid=new T.LineSegments(new T.WireframeGeometry(skin),
-    new T.LineBasicMaterial({color:0xdff7ff,transparent:true,opacity:.13,depthWrite:false}));
+    new T.LineBasicMaterial({color:0xdff7ff,transparent:true,opacity:.32,depthWrite:false}));
   map.add(grid);
   const speeds=new Float32Array(panels.length);
   const headstock=new T.Group(); group.add(headstock);
-  const stock=sections(neck);
-  object(headstock,loft(stock.filter(p=>p[0]!<=225)),maple);
-  const slot=stock.filter(p=>p[0]!>=225&&p[0]!<=285);
-  const box=slot.map(([y,x,w,lo])=>[y!,x!,w!,lo!,lo!+5]);
-  object(headstock,loft(box),maple);
-  object(headstock,loft(stock.filter(p=>p[0]!>=285)),maple);
-  for(const side of [-1,1]){
-    const cheek=slot.map(([y,x,w,lo,hi])=>[y!,x!+side*(w!-2.4),2.4,lo!,hi!]);
-    object(headstock,loft(cheek),maple);
-  }
+  object(headstock,loft(sections(neck),"neck"),maple);
   // The equivalent beam carries scroll mass. These carved volutes
   // describe the visual finish around its scanned section bounds.
-  const ridge=new T.MeshPhysicalMaterial({color:0x8b3513,clearcoat:.48,roughness:.36});
+  const ridge=new T.MeshPhysicalMaterial({color:0x812b0e,clearcoat:.48,roughness:.36});
   for(const sign of [-1,1]){
     const spiral=Array.from({length:130},(_,j)=>{
       const t=j/129, a=4*Math.PI*t, radius=.018-.016*t;
       return new V(.0054+sign*(.011+.011*t),.300-radius*Math.cos(a),-.030+radius*Math.sin(a));
     });
     object(headstock,new T.TubeGeometry(new T.CatmullRomCurve3(spiral),128,.0025,12,false),ridge);
-    rod(headstock,new V(.0054,.3,-.03),new V(.0054+sign*.024,.3,-.03),.012,ridge,.0045);
-    const lip=spiral.map(p=>p.clone().add(new V(sign*.0018,0,.00065)));
+    rod(headstock,new V(.0054+sign*.003,.3,-.03),new V(.0054+sign*.024,.3,-.03),.012,ridge,.0045);
+    const lip=spiral.map(p=>p.clone().add(new V(sign*.00235,0,.00065)));
     object(headstock,new T.TubeGeometry(new T.CatmullRomCurve3(lip),128,.00048,8,false),pale);
   }
-  object(fittings,loft(sections(fingerboard),true),ebony);
+  object(fittings,loft(sections(fingerboard),"board"),ebony);
   object(fittings,loft([[-266,0,5,5,10],[-238,0,8,12,20],[-215,0,10,17,25],
     [-188,0,15,24,31],[-172,0,19,28,36],[-161,0,19,29,37]]),ebony);
   rod(fittings,new V(-.018,-.166,.036),new V(.018,-.166,.036),.0008,gold);
   // Tail gut, saddle, end button and four inlaid string holes.
   const tailButton=new V(.001,-.271,-.007);
-  rod(fittings,new V(.001,-.26,-.007),tailButton,.0036,ebony,.005);
+  rod(fittings,new V(.001,-.26,-.007),new V(.001,-.2716,-.007),.0036,ebony,.0046);
   rod(fittings,tailButton,new V(.001,-.273,-.007),.0048,ebony,.004);
   rod(fittings,new V(-.017,-.261,.010),new V(.017,-.261,.010),.0026,ebony);
   for(const side of [-1,1]){
@@ -259,11 +299,16 @@ function violin(m:Meta){
   const strings=bridge.map((b,i)=>{
     const j=[0,2,3,1][i]!, y=.234+j*.015, dir=i<2?-1:1, z=[-.012,-.015,-.026,-.034][j]!;
     const shaft=new V(.005+dir*.029,y,z), ferrule=new V(.005+dir*.022,y,z);
-    rod(headstock,new V(.005-dir*.016,y,z),shaft,.0029,ebony);
-    rod(headstock,ferrule,shaft,.0038,gold);
-    const peg=object(headstock,new T.SphereGeometry(.009,24,14),ebony);
-    peg.position.copy(shaft);peg.position.x+=dir*.004;peg.scale.set(.94,1,.44);
-    rod(headstock,shaft.clone().add(new V(.011*dir,0,0)),shaft.clone().add(new V(.013*dir,0,0)),.0023,pale,.0018);
+    rod(headstock,new V(.005-dir*.016,y,z),shaft.clone().lerp(ferrule,.45),.0029,ebony);
+    const along=(mm:number)=>shaft.clone().add(new V(dir*mm*.001,0,0));
+    rod(headstock,ferrule,along(-3),.0033,ebony,.004);
+    rod(headstock,along(-6.5),along(-5.8),.00365,gold,.00378);
+    rod(headstock,along(-4.8),along(-4.3),.00394,gold);
+    const peg=object(headstock,new T.SphereGeometry(.009,40,24),ebony);
+    peg.position.copy(along(4));peg.scale.set(.94,1,.44);
+    rod(headstock,along(11),along(12.6),.0028,gold,.0024);
+    const eye=object(headstock,new T.SphereGeometry(.00194,24,16),pale);
+    eye.position.copy(along(12.45));eye.scale.x=.44;
     const axle=new V(.005+(i-1.5)*.0045,y,z+.0031);
     rod(fittings,nuts[i]!,axle,.00031,silver);
     const coil=Array.from({length:85},(_,k)=>new V(axle.x-dir*.003*k/84,
@@ -271,7 +316,7 @@ function violin(m:Meta){
     object(headstock,new T.TubeGeometry(new T.CatmullRomCurve3(coil),84,.00043,7,false),gold);
     const tail=new V((i-1.5)*.0095,-.161,.036);
     afterlength.push(rod(fittings,tail,b,m.radii[i]!,silver));
-    rod(fittings,tail,b.clone().lerp(tail,.68),.00066,new T.MeshStandardMaterial({color:[0x992713,0x472e94,0x294096,0xa27b2a][i]!}));
+    rod(fittings,tail.clone().lerp(b,.015),b.clone().lerp(tail,.68),.00066,new T.MeshStandardMaterial({color:[0x992713,0x472e94,0x294096,0xa27b2a][i]!}));
     const pin=object(fittings,new T.SphereGeometry(.0016),gold);pin.position.copy(tail);
     const ring=object(fittings,new T.TorusGeometry(.0021,.00036,8,32),silver);ring.position.copy(tail);
     return rod(wires,b,nuts[i]!,m.radii[i]!,silver);
@@ -296,7 +341,7 @@ function violin(m:Meta){
       // catch different widths of the same gallery reflection.
       alloy=new T.MeshStandardMaterial({
         color:recessed?0x925622:brushed?0xc38b3e:0xffce72,
-        roughness:recessed?.54:brushed?.34:polished?.116:original===pale?.27:.166,
+        roughness:recessed?.54:brushed?.34:polished?.18:original===pale||original===bridgeWood?.29:.21,
         metalness:.98,side:original.side,envMapIntensity:1.32,vertexColors:original.vertexColors
       });
       finishes.set(original,alloy);
@@ -333,8 +378,8 @@ function violin(m:Meta){
     const dot=object(wires,new T.SphereGeometry(.002,20,12),new T.MeshBasicMaterial({color:0x77ecdc}));
     dot.position.copy(pt);return dot;
   });
-  let installed:Meta|undefined;
-  function fit(meta:Meta){
+  let installed:Setup|undefined;
+  function fit(meta:Setup){
     if(installed?.material!==meta.material||!installed)
       for(const {part,original,alloy,woodGeometry,goldGeometry} of surfaces){
         part.material=meta.material?alloy:original;
@@ -351,13 +396,14 @@ function violin(m:Meta){
       sleeve.quaternion.copy(wire.quaternion);
       sleeve.position.copy(bridge[i]!).addScaledVector(new V(0,1,0).applyQuaternion(wire.quaternion),-distance);
     }
+    ribbon(meta);
+  }
+  function ribbon(meta:Setup,station?:number){
     // The alloy changes bow station as well as gauge. Reconstruct all
     // four contact points and local axes exactly as cello_shell.bow_axes.
     for(let i=0;i<4;i++){
-      const pt=bridge[i]!,nut=nuts[i]!,ratio=meta.radii[i]!/m.radii[i]!;
-      strings[i]!.scale.set(ratio,1,ratio);
-      afterlength[i]!.scale.set(ratio,1,ratio);
-      contact[i]!.copy(pt).lerp(nut,meta.station[i]!/pt.distanceTo(nut));
+      const pt=bridge[i]!,nut=nuts[i]!;
+      contact[i]!.copy(pt).lerp(nut,(station??meta.station[i]!)/pt.distanceTo(nut));
       touches[i]!.position.copy(contact[i]!);
     }
     const plane=contact.slice(1).map((p,i)=>Math.atan2(p.z-contact[i]!.z,p.x-contact[i]!.x));
@@ -365,12 +411,27 @@ function violin(m:Meta){
     [3*a-b,a+b,b+c,3*c-b].forEach((t,i)=>axes[i]!.set(Math.cos(t/2),0,Math.sin(t/2)));
     for(let i=1;i<4;i++){
       const dx=contact[i]!.x-contact[i-1]!.x,dz=contact[i]!.z-contact[i-1]!.z;
-      arc[i]=arc[i-1]!+Math.hypot(dx,dz);
+      // The live solver measures these offsets at the nominal station.
+      if(station===undefined)arc[i]=arc[i-1]!+Math.hypot(dx,dz);
       const angle=pairAngle(dx,dz,meta.radii[i-1]!,meta.radii[i]!);
       pairs[i-1]!.set(Math.cos(angle),0,Math.sin(angle));
     }
   }
   fit(m);
+  // A subpixel cylinder can miss every coverage sample at a shallow
+  // angle. Resolve at least one pixel across the speaking length at
+  // the focus plane. Preserve the actual radii for contact and close-ups.
+  function resolveStrings(pixel:number){
+    const radii=installed!.radii;
+    const minimum=Math.min(.00095,pixel*.53);
+    for(let i=0;i<4;i++){
+      const r=Math.max(radii[i]!,minimum)/m.radii[i]!;
+      strings[i]!.scale.set(r,1,r);
+      // Leave clearance for the coloured silk winding.
+      const tail=Math.max(radii[i]!,Math.min(.00053,minimum))/m.radii[i]!;
+      afterlength[i]!.scale.set(tail,1,tail);
+    }
+  }
   const flow=bridge.map(pt=>{
     const arrow=new T.Group();
     const material=new T.MeshBasicMaterial();
@@ -390,6 +451,7 @@ function violin(m:Meta){
   const teal=new T.Color(0x2edbc3),amber=new T.Color(0xff8234),zero=new T.Color(0x102332);
   const tint=new T.Color();
   function pose(field:Field,r:Float32Array,view:number,mode:number,options:Display){
+    if(!radiation)throw Error("Recorded field needs a studio assembly");
     if(installed!==field.meta)fit(field.meta);
     const cut=view===3, heat=view===2, inspect=view===4;
     inner.visible=cut;
@@ -406,7 +468,7 @@ function violin(m:Meta){
     flexure.mesh.visible=inspect;carved.visible=!inspect;
     structure.visible=headstock.visible=!isolated;
     wires.visible=!isolated&&!heat&&!cut;
-    lining.color.setHex(cut?0x613421:0x100806);
+    lining.color.setHex(cut?0xd9bf9b:0x100806);
     front.visible=!isolated&&!cut&&!heat;back.visible=!isolated&&!heat;map.visible=heat;
     fittings.visible=!isolated&&!cut&&!heat;stick.visible=view===0||view===1;
     const weights=r.subarray(6,10);
@@ -422,22 +484,9 @@ function violin(m:Meta){
       }
     }
     const index=load>0?Math.min(3,center/load):field.carry[at]!/85;
-    const lo=Math.min(2,Math.floor(index)), frac=index-lo;
-    const pt=contact[lo]!.clone().lerp(contact[lo+1]!,frac);
-    // The hair coordinate increases from the frog towards the tip (-X).
-    const axis=weights[lo]!>0&&weights[lo+1]!>0?pairs[lo]!:
-      axes[lo]!.clone().lerp(axes[lo+1]!,frac).normalize();
-    // Bring the underside of luthier.bowModel's ribbon to the wire
-    // surface. A single G or E uses the extrapolated outer tangent.
-    const normal=new V(-axis.z,0,axis.x);
-    let surface=-Infinity;
-    for(let i=0;i<4;i++)surface=Math.max(surface,normal.dot(contact[i]!)+field.meta.radii[i]!);
-    const underside=.00075-.00021-.00006;
     const clearance=load?0:.0005*field.carry[at+1]!;
-    pt.addScaledVector(normal,surface-normal.dot(pt)-underside+clearance);
-    stick.quaternion.setFromUnitVectors(new V(1,0,0),axis);
-    const offset=arc[3]!/2-T.MathUtils.lerp(arc[lo]!,arc[lo+1]!,frac);
-    stick.position.copy(pt).addScaledVector(axis,r[0]!+offset);
+    const lo=Math.min(2,Math.floor(index));
+    bow(index,weights[lo]!>0&&weights[lo+1]!>0,r[0]!,clearance,true);
     for(let i=0;i<4;i++){
       // Signed power, instantaneous in a cycle and averaged in the overview.
       // Positive power points into the body. Length saturates at 40 mm.
@@ -470,24 +519,59 @@ function violin(m:Meta){
     }
     return {strain:result,air:radiation.reading()};
   }
+  function bow(index:number,pair:boolean,travel:number,clearance:number,centred:boolean){
+    const lo=Math.min(2,Math.floor(index)),frac=index-lo;
+    const pt=contact[lo]!.clone().lerp(contact[lo+1]!,frac);
+    const axis=pair?pairs[lo]!:axes[lo]!.clone().lerp(axes[lo+1]!,frac).normalize();
+    // Bring the underside of the ribbon to the wire surface.
+    const normal=new V(-axis.z,0,axis.x);
+    let surface=-Infinity;
+    for(let i=0;i<4;i++)surface=Math.max(surface,normal.dot(contact[i]!)+installed!.radii[i]!);
+    const underside=.00075-.00021-.00006;
+    pt.addScaledVector(normal,surface-normal.dot(pt)-underside+clearance);
+    stick.quaternion.setFromUnitVectors(new V(1,0,0),axis);
+    // The studio and the shared live arm report travel at bridge
+    // centre. Only Independent measures at the individual string.
+    const offset=centred?arc[3]!/2-T.MathUtils.lerp(arc[lo]!,arc[lo+1]!,frac):0;
+    stick.position.copy(pt).addScaledVector(axis,travel+offset);
+  }
+  function live(p:Float32Array,lane:number,stops:number,shared:boolean){
+    map.visible=inner.visible=flexure.mesh.visible=false;
+    const k=7*lane,index=shared?T.MathUtils.clamp(p[33]!,0,3):lane;
+    const mask=shared?p[34]!:p[k+2]!>0?1<<lane:0;
+    // Place the bow from the arm command. Mark only strings that
+    // actually pressed back during the audio block.
+    const touched=shared?p[78]!:p[78]!&(1<<lane);
+    ribbon(m,p[k+4]!);
+    bow(index,!!(mask&(mask>>1)),p[k+3]!,mask?0:.004,shared);
+    for(let i=0;i<4;i++){
+      flow[i]!.arrow.visible=false;
+      touches[i]!.visible=!!(touched&(1<<i));
+      markers[i]!.visible=!!(stops&(1<<i));
+      markers[i]!.position.copy(bridge[i]!).lerp(nuts[i]!,p[7*i]!);
+    }
+  }
   const centre=(name:string)=>{const p=parts.find(p=>p.name===name)!.vertices;
     return p.reduce((a,b)=>a.add(b),new V()).divideScalar(p.length)};
-  return {group,pose,release,flexure,bridge,contact,markers,post:centre("soundpost"),
+  return {group,pose,live,release,resolveStrings,flexure,bridge,contact,markers,post:centre("soundpost"),
     bar:centre("bass-bar"),radiation,axes,panels,probes};
 }
 
 type CanvasRenderer=Pick<T.WebGLRenderer,"setDrawingBufferSize"|"render"|"dispose"|"shadowMap">;
 type GPU=CanvasRenderer & {init():Promise<void>;renderAsync(s:T.Scene,c:T.Camera):Promise<void>;onDeviceLost:()=>void;
-  info:{f3d:{visualPreset:{name:string;gi?:{capturedProbes:number;probeCount:number;state:string}};idle?:{reason:string;samples:number}}}};
+  backend:{device:GPUDevice};toneMappingExposure:number;
+  info:{f3d:{visualPreset:{name:string;internalReversedZ:boolean;specularAA:string;gi?:{capturedProbes:number;probeCount:number;state:string}};
+    idle?:{reason:string;samples:number};sessionDiagnostics?:{renderer?:{visualPasses:number;bentNormalActive:boolean}}}}};
 type RendererAPI={createWebGPURendererClass(t:typeof import("three/webgpu"),opt:object):new(opt:object)=>GPU};
 const [load]=Object.values(import.meta.glob<RendererAPI>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 
-export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElement,refresh:()=>void){
+export async function start(canvas:HTMLCanvasElement,meta:Meta|Setup,status:HTMLElement,refresh:()=>void){
+  const interactive=!("vertices" in meta);
   const gpu=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
   const requestAdapter=()=>gpu?.requestAdapter().catch(()=>null);
   const initialAdapter=requestAdapter();
-  const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.001,28);
-  const {group,pose,release,flexure,bridge,contact,markers,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
+  const scene=new T.Scene(),camera=new T.PerspectiveCamera(32,1,.006,28);
+  const {group,pose,live,release,resolveStrings,flexure,bridge,contact,markers,post,bar,radiation,axes,panels,probes}=violin(meta);scene.add(group);
   const room=recitalStage({size:meta.room,source:meta.source});
   // The bakes never change. CanvasTexture tells the renderer to expect
   // new pixels every frame and prevents still-camera refinement.
@@ -495,29 +579,44 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   for(const p of room.children)if(p instanceof T.Mesh&&p.material.map instanceof T.CanvasTexture){
     const original=p.material.map;
     if(!bakes.has(original)){
-      const bake=new T.Texture(original.image);
+      // Soften only the distant walls. Reduce by powers of two so even
+      // browsers without canvas filters integrate the fine timber slats.
+      // The floor keeps its grain, and the instrument stays in focus
+      // from the wide shot down to individual strings.
+      let pixels=original.image;
+      if(!p.receiveShadow){
+        while(pixels.width>64){
+          const half=document.createElement("canvas");
+          half.width=pixels.width/2;half.height=pixels.height/2;
+          half.getContext("2d")!.drawImage(pixels,0,0,half.width,half.height);
+          pixels=half;
+        }
+      }
+      const bake=new T.Texture(pixels);
       bake.colorSpace=original.colorSpace;bake.anisotropy=original.anisotropy;
       bake.needsUpdate=true;bakes.set(original,bake);
     }
     p.material.map=bakes.get(original);
-    if(!p.receiveShadow)p.material.color.setHex(0x737477);
+    if(!p.receiveShadow)p.material.color.setHex(0x827e86);
   }
   const [width,length,height]=meta.room,[sx,sy,sz]=meta.source;
   const ceiling=object(room,new T.PlaneGeometry(width,length),new T.MeshBasicMaterial({color:0x101622}));
   ceiling.position.set(width/2-sx!,height-sz!,length/2-sy!);
   ceiling.rotation.x=Math.PI/2;ceiling.castShadow=false;
   batch(room);
-  scene.add(room);scene.environment=galleryLight();scene.environmentIntensity=.43;
+  scene.add(room);
   const hud=document.querySelector<HTMLCanvasElement>("#hud")!;
-  const miniature=document.querySelector<HTMLCanvasElement>("#miniature")!.getContext("2d")!;
-  const ctx=hud.getContext("2d")!;
-  const sky=new T.HemisphereLight(0xfff7ed,0xffc39e,.78);scene.add(sky);
-  for(const [x,y,z,color,power] of [[-.6,.55,.65,0xffe6c4,3.1],[.6,.1,.35,0xd2ebff,1.35],[0,.4,-.6,0xffce8e,3.2]] as const){
+  const miniature=document.querySelector<HTMLCanvasElement>("#miniature")?.getContext("2d");
+  const ctx=hud?.getContext("2d");
+  const history=new Float64Array(145);
+  const sky=new T.HemisphereLight(0xd8edff,0xf4b683,.52);scene.add(sky);
+  for(const [x,y,z,color,power] of [[-.6,.55,.65,0xffebd4,3],[.6,.1,.35,0xb8d9ff,1.13],[0,.4,-.6,0xffd498,3.6]] as const){
     const light=new T.DirectionalLight(color,power);light.position.set(x,y,z);
     if(x<0){
       light.castShadow=true;
       Object.assign(light.shadow.camera,{left:-.43,right:.43,top:.43,bottom:-.43,near:.01,far:2});
       light.shadow.mapSize.set(2048,2048);light.shadow.bias=-.00008;
+      light.shadow.normalBias=.00024;
     }
     scene.add(light);
   }
@@ -525,7 +624,13 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   controls.minDistance=.024;controls.maxDistance=2.3;
   controls.zoomToCursor=true;
   let renderer:CanvasRenderer, cinematic:GPU|undefined;
+  let present:ReturnType<typeof film>|undefined;
   let busy=false,queued=false,current=0,dead=false,still=0,pending=0,recovering=false;
+  let displayHeight=1,revision=0;
+  // The displayed transform and take define the filter history. A seek,
+  // camera cut or material change must never inherit the previous image.
+  const lastCamera=new T.Matrix4();
+  let lastMs=-1,timeMs=0,lastTake:Setup|undefined,take=meta,lastView=-1,playing=false;
   let objects=0;
   scene.traverse(child=>{if(child instanceof T.Mesh||child instanceof T.Line)objects++});
   // Size per-pipeline storage from the entire scene, counting even
@@ -534,13 +639,20 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   canvas.dataset.drawBudget=objects+"/"+capacity;
   async function install(adapter:unknown){
     const [api,web]=await Promise.all([load!(),import("three/webgpu")]);
+    // An explicit equirectangular environment selects the native node
+    // route for the whole scene, bypassing projection jitter and probe GI.
+    // Use the renderer's own area reflections. Keep close studies in focus.
     const Cinema=api.createWebGPURendererClass(web,{visualPreset:"cinematic",visualStaging:"none",
-      autoIbl:"none",agxLook:"punchy",idleRefine:true,idleMaxSamples:16,maxDraws:capacity,
-      firstAdapter:{gpu,adapter},dof:{focusDistance:.84,fStop:13,focalLengthMm:55,maxCocPx:2}});
-    const device=new Cinema({canvas,alpha:true,antialias:true});
+      autoIbl:"studio-softbox",agxLook:"punchy",idleRefine:true,idleMaxSamples:24,maxDraws:capacity,
+      firstAdapter:{gpu,adapter}});
+    const source=document.createElement("canvas");
+    const device=new Cinema({canvas:source,alpha:true,antialias:true});
+    device.toneMappingExposure=.90;
     await device.init();
     if(dead){device.dispose();return}
+    present=film(device.backend.device,source,canvas);
     device.shadowMap.enabled=true;
+    device.shadowMap.type=T.PCFShadowMap;
     device.onDeviceLost=()=>{
       if(dead||recovering||device!==renderer)return;
       recovering=true;cancelAnimationFrame(pending);
@@ -557,6 +669,7 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
         console.error(e);
       });
     };
+    lastMs=-1;
     renderer=cinematic=device;
     status.textContent="Preparing WebGPU scene…";
   }
@@ -564,9 +677,11 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   if(adapter&&load){
     await install(adapter);
   }else{
+    scene.environment=galleryLight();scene.environmentIntensity=.43;
     const fallback=new T.WebGLRenderer({canvas,alpha:true,antialias:true});
     fallback.toneMapping=T.ACESFilmicToneMapping;
     fallback.shadowMap.enabled=true;
+    fallback.shadowMap.type=T.PCFShadowMap;
     fallback.outputColorSpace=T.SRGBColorSpace;fallback.toneMappingExposure=1.15;renderer=fallback;
     status.textContent="WebGL fallback · WebGPU unavailable";
   }
@@ -574,20 +689,43 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   async function draw(refine=false){
     if(dead||recovering)return;
     if(!refine){
+      revision++;
       still=0;cancelAnimationFrame(pending);
       // The HUD and the force meters describe the same probe. Draw
       // both in this frame even if WebGPU is finishing an older pose.
       group.updateWorldMatrix(true,false);
       camera.updateMatrixWorld();
+      // Fit the shadow cascades to the specimen in the analytical views.
+      // Otherwise the smallest cascade covers metres of empty auditorium.
+      const distance=camera.position.length();
+      const far=room.visible?28:distance+.9;
+      const near=Math.max(.004,distance-.9);
+      if(camera.near!==near||camera.far!==far){
+        camera.near=near;camera.far=far;camera.updateProjectionMatrix();
+      }
+      resolveStrings(2*controls.getDistance()/(camera.projectionMatrix.elements[5]*displayHeight));
       drawOverlay();
     }
     if(busy){queued=true;return}
     busy=true;
     try{
-      if(cinematic)await cinematic.renderAsync(scene,camera);
-      else renderer.render(scene,camera);
       if(cinematic){
-        const {idle,visualPreset}=cinematic.info.f3d;
+        const device=cinematic,frame=revision;
+        await device.renderAsync(scene,camera);
+        if(device!==cinematic||recovering||dead)return;
+        const {idle,visualPreset,sessionDiagnostics}=device.info.f3d;
+        if(frame!==revision)return;
+        // Average the jittered exposures of a still. During normal playback
+        // only the shaded views use the clipped, motion-rejecting filter.
+        // A force or strain sample must never blend with another instant.
+        // Allow two frames at 60 Hz with headroom for the worklet.
+        const continuous=playing&&(current===0||current===1||current===5)&&lastView===current&&
+          lastTake===take&&lastMs>=0&&timeMs>lastMs&&timeMs-lastMs<=50&&
+          lastCamera.equals(camera.matrixWorld);
+        if(idle?.reason!=="converged-reuse")
+          present!(refine?"refine":continuous?"orbit":"fresh");
+        lastCamera.copy(camera.matrixWorld);
+        lastMs=timeMs;lastTake=take;lastView=current;
         if(visualPreset.name!=="cinematic")throw Error("Cinematic renderer unavailable");
         if(status.textContent!=="FrankenThreeD · WebGPU · Cinematic")status.textContent="FrankenThreeD · WebGPU · Cinematic";
         canvas.dataset.preset=visualPreset.name;
@@ -595,14 +733,18 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
         canvas.dataset.samples=String(idle?.samples??0);
         const gi=visualPreset.gi;
         if(gi)canvas.dataset.lighting=gi.state+" "+gi.capturedProbes+"/"+gi.probeCount;
+        const pipeline=sessionDiagnostics?.renderer;
+        if(pipeline)status.title=[pipeline.visualPasses+" passes",visualPreset.internalReversedZ?"Reversed Z":"",
+          visualPreset.specularAA==="kaplanyan-hill"?"Specular AA":"",pipeline.bentNormalActive?"Bent normals":"",
+          canvas.dataset.lighting,idle?.reason].filter(Boolean).join(" · ");
         // Each frame captures only a small batch of lighting probes.
-        // Allow one per frame plus settling and the 16 AA samples.
+        // Allow one per frame plus settling and still accumulation.
         // Stop on convergence, a hidden scene, or the finite budget.
         if(!queued&&idle&&idle.reason!=="converged-reuse"&&still++<(gi?.probeCount??256)+64)
           pending=requestAnimationFrame(()=>{
             if(!document.hidden&&canvas.checkVisibility({visibilityProperty:true}))void draw(true);
           });
-      }
+      }else renderer.render(scene,camera);
       if(canvas.dataset.renderer!==status.textContent)canvas.dataset.renderer=status.textContent!;
       if(!canvas.dataset.ready)canvas.dataset.ready="yes";
     }catch(e){status.textContent="3D render failed. Reload to retry.";console.error(e)}
@@ -610,12 +752,12 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   }
   function reset(view=current,focus=""){
     current=view;
-    const close=view===1, portrait=view===0, narrow=camera.aspect<1;
+    const close=view===1, portrait=view===0, narrow=camera.aspect<1.23;
     room.visible=portrait||view===5;
-    group.rotation.z=portrait?(narrow?-.38:-1.03):view===4?0:view===5?-Math.PI/2:close?-.15:-.49;
+    group.rotation.z=portrait?(narrow?-.66:-1.03):view===4?0:view===5?-Math.PI/2:close?-.15:-.49;
     controls.target.set(0,portrait?-.021:close?-.08:-.09,close?.046:.013).applyEuler(group.rotation);
-    let size=portrait?(narrow?.73:Math.max(.425,.77/camera.aspect)):close?.135:.464;
-    let direction=close?new V(.34,-.94,.48):view===3?new V(.61,-.69,.68):new V(-.24,-.27,1);
+    let size=portrait?(narrow?Math.max(.64,.54/camera.aspect):Math.max(.43,.729/camera.aspect)):close?.112:.464;
+    let direction=portrait?new V(-.07,-.39,1):close?new V(.58,-.70,.86):new V(-.24,-.27,1);
     if(view===4){
       size=Math.max(.059,.070/camera.aspect);direction=new V(.16,-1,.42);
       controls.target.set(0,-.106,.037);
@@ -646,17 +788,33 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
   function resize(){
     const w=canvas.clientWidth,h=canvas.clientHeight;
     if(!w || !h)return;
-    const density=Math.min(Math.max(2,window.devicePixelRatio),3,Math.sqrt(2850000/(w*h)));
+    const dpr=Math.max(1,window.devicePixelRatio);
+    const density=Math.min(present?Math.max(3,2*dpr):Math.max(2,dpr),
+      Math.sqrt((w<600?3100000:5100000)/(w*h)),4096/Math.max(w,h));
+    lastMs=-1;
+    displayHeight=Math.round(h*Math.min(dpr,density));
+    if(present){
+      canvas.width=Math.round(w*Math.min(dpr,density));
+      canvas.height=displayHeight;
+    }
     renderer.setDrawingBufferSize(w,h,density);
-    hud.width=Math.round(w*density);hud.height=Math.round(h*density);
-    ctx.setTransform(density,0,0,density,0,0);
+    canvas.dataset.buffer=Math.floor(w*density)+"×"+Math.floor(h*density);
+    // CSS downsamples the HUD with a bilinear filter. Keep it to two
+    // texels per display pixel to avoid skipping fine strokes at 1×.
+    const overlayDensity=Math.min(2*dpr,density);
+    if(hud&&ctx){
+      hud.width=Math.round(w*overlayDensity);hud.height=Math.round(h*overlayDensity);
+      ctx.setTransform(hud.width/w,0,0,hud.height/h,0,0);
+      ctx.lineJoin=ctx.lineCap="round";
+    }
     camera.aspect=w/h;camera.updateProjectionMatrix();reset();
   }
   controls.addEventListener("change",()=>void draw());
   // ResizeObserver sends an initial size. A second synchronous resize
   // would allocate two sets of full-resolution render targets.
   const observer=new ResizeObserver(resize);observer.observe(canvas);
-  function overlay(field:Field,r:Float32Array,opt:Display,mode:number){
+  function overlay(ctx:CanvasRenderingContext2D,field:Field,r:Float32Array,opt:Display,mode:number){
+    if(!radiation)return;
     const w=canvas.clientWidth,h=canvas.clientHeight;
     ctx.clearRect(0,0,w,h);
     if(!opt.arrows&&current<4&&current!==2)return;
@@ -779,6 +937,8 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
         (1000*high/(4*Math.PI)).toFixed(2)+" µW/sr","#ffca8a",false,h*.19);
       return;
     }
+    // From the back, neither contact is visible through the plates.
+    if(camera.position.z<0)return;
     const anchor=current===5?markers[k]!.position:contact[k]!;
     const [x,y]=project(anchor);
     if(x<0||x>w||y<0||y>h)return;
@@ -804,17 +964,29 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
           "Nut side","#94bcff",false,h-(w<540?72:90));
       }
     }else callout(anchor,names[k]+" · "+hand.toFixed(2)+" N","Bow force",ink,false,w<540?29:35);
-    if(Number.isFinite(across)){
-      callout(bridge[k]!,names[k]+" · "+Math.hypot(across,down).toFixed(2)+" N","Bridge load","#ffd080",true,h-86);
+    if(!Number.isFinite(across))return;
+    callout(bridge[k]!,names[k]+" · "+Math.hypot(across,down).toFixed(2)+" N","Bridge load","#ffd080",true,h-86);
+    // Plot the signed reaction on a linear scale. Leave gaps for missing pages.
+    const width=Math.min(202,Math.floor(w*.44)),left=w-12-width,top=h-163;
+    const cycle=field.scope.cycle;
+    let peak=.5;
+    for(let j=0;j<history.length;j++){
+      const v=field.scope.read(opt.sample-j*(cycle?4:1),k+1);
+      history[j]=v;
+      if(Number.isFinite(v))peak=Math.max(peak,Math.abs(v));
     }
-    // The history ribbon starts at the notch. Height is signed
-    // tangential reaction. Keep a gap while a page is in flight.
-    const [bx,by]=project(bridge[k]!);
-    const sign=bx<w/2?1:-1;
-    ctx.strokeStyle="#ffda91";ctx.beginPath();
-    for(let j=0;j<=144;j++){
-      const v=field.scope.read(opt.sample-j*(field.scope.cycle?4:1),k+1);
-      if(Number.isFinite(v))ctx.lineTo(bx+sign*j*w*.0015,by-27*v);
+    ctx.fillStyle="#091119e8";ctx.beginPath();ctx.roundRect(left,top,width,52,7);ctx.fill();
+    ctx.fillStyle="#f7ddab";ctx.font="11px 'JetBrains Mono',monospace";
+    ctx.fillText("Sideways · "+(cycle?6:24)+" ms",left+9,top+14);
+    ctx.fillStyle="#ffecbc52";ctx.fillRect(left+9,top+32,width-18,1);
+    ctx.strokeStyle="#ffda91";ctx.lineWidth=1.25;ctx.beginPath();
+    let connected=false;
+    for(let j=history.length-1;j>=0;j--){
+      const v=history[j]!;
+      if(!Number.isFinite(v)){connected=false;continue}
+      const u=left+9+(1-j/(history.length-1))*(width-18),y=top+32-13*v/peak;
+      if(connected)ctx.lineTo(u,y);else ctx.moveTo(u,y);
+      connected=true;
     }
     ctx.stroke();
   }
@@ -840,12 +1012,18 @@ export async function start(canvas:HTMLCanvasElement,meta:Meta,status:HTMLElemen
       child.geometry.dispose();
       for(const mat of [child.material].flat()){mat.map?.dispose();mat.dispose()}
     }});
+  },play(p:Float32Array,lane:number,stops:number,shared:boolean,view:number){
+    if(!interactive||dead||recovering||document.hidden)return;
+    timeMs=performance.now();playing=true;
+    live(p,lane,stops,shared);
+    if(current!==view)reset(view);else void draw();
   },show(field:Field,r:Float32Array,view:number,mode:number,opt:Display){
+    timeMs=opt.sample/6;take=field.meta;playing=opt.playing;
     const material=field.meta.material??"wood";
     if(canvas.dataset.material!==material)canvas.dataset.material=material;
     const result=pose(field,r,view,mode,opt);
-    if(view===0||view===1)flexure.thumbnail(miniature);
-    drawOverlay=()=>overlay(field,r,opt,mode);
+    if(miniature&&(view===0||view===1))flexure.thumbnail(miniature);
+    drawOverlay=()=>{if(ctx)overlay(ctx,field,r,opt,mode)};
     if(current!==view)reset(view);else void draw();
     return result;
   }};

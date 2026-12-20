@@ -98,6 +98,17 @@ test("G1. A cycle separates calibrated notch and seat lines without DC or cursor
   assert.ok(cycle.spectrum(14).every(v=>v===0));
 });
 
+test("G0. Adjacent bridge elements share one grid edge but keep independent colours",()=>{
+  const points=[[0,0],[1,0],[1,1],[0,1]].map(([x,z])=>new Vector3(x,0,z));
+  const {mesh}=flex(points,[0,1,2,0,2,3]);
+  const grid=mesh.children.find(child=>child.isLineSegments);
+  assert.equal(mesh.geometry.getAttribute("color").count,6);
+  assert.equal(grid.geometry.index.count,10);
+  assert.equal(grid.geometry.getAttribute("position"),mesh.geometry.getAttribute("position"));
+  assert.ok(mesh.material.polygonOffset);
+  assert.equal(grid.material.depthWrite,false);
+});
+
 test("G1. An affine displacement has the same principal strain at any display gain",()=>{
   const points=[new Vector3(1,0,0),new Vector3(3,0,1),new Vector3(2,0,4)];
   const bridge=flex(points,[0,1,2]);

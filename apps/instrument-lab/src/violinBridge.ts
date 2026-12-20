@@ -10,14 +10,23 @@ export function flex(vertices:T.Vector3[],faces:number[]){
   const rgb=new T.BufferAttribute(new Float32Array(3*n),3);
   const geo=new T.BufferGeometry();
   geo.setAttribute("position",xyz);geo.setAttribute("color",rgb);
-  const material=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide});
+  const material=new T.MeshBasicMaterial({vertexColors:true,side:T.DoubleSide,
+    polygonOffset:true,polygonOffsetFactor:1,polygonOffsetUnits:2});
   const mesh=new T.Mesh(geo,material);
   mesh.frustumCulled=false;
   const edges=new T.BufferGeometry();
   edges.setAttribute("position",xyz);
-  edges.setIndex(faces.flatMap((_,i)=>[i,i%3===2?i-2:i+1]));
+  // Colour is discontinuous across elements, position is not. Draw a
+  // shared edge only once, including when its neighbours have opposite strain.
+  const seen=new Set<number>(),segments:number[]=[];
+  for(let i=0;i<n;i++){
+    const j=i%3===2?i-2:i+1,a=faces[i]!,b=faces[j]!;
+    const key=Math.min(a,b)*count+Math.max(a,b);
+    if(!seen.has(key)){seen.add(key);segments.push(i,j)}
+  }
+  edges.setIndex(segments);
   const lines=new T.LineSegments(edges,new T.LineBasicMaterial({color:0xd0e7ee,
-    transparent:true,opacity:.17,depthWrite:false}));
+    transparent:true,opacity:.52,depthWrite:false}));
   lines.frustumCulled=false;
   mesh.add(lines);
   const delta=new Float64Array(3*count);
@@ -62,7 +71,7 @@ export function flex(vertices:T.Vector3[],faces:number[]){
     return {values,low,high};
   }
   const outline=new T.Line(new T.BufferGeometry().setFromPoints(Array.from({length:4},()=>new T.Vector3())),
-    new T.LineBasicMaterial({color:0xffefcf,depthTest:false}));
+    new T.LineBasicMaterial({color:0xffefcf,depthTest:false,depthWrite:false}));
   outline.frustumCulled=false;outline.renderOrder=5;mesh.add(outline);
   function update(f:Field,frame:number,gain:number,wire:boolean,coordinates?:Float32Array){
     if(f.meta.nodes!==count)throw Error("Bridge mesh mismatch");
