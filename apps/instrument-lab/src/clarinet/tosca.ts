@@ -346,10 +346,12 @@ play.onclick=()=>{
 };
 seek.oninput=()=>jump(seek.valueAsNumber);
 get("home").onclick=()=>jump(0);
-function step(n:number){
+function step(n:-1|1){
   const frame=frozen?starts[burstIndex]!+phase.valueAsNumber*STRIDE:Math.round(now()*rate);
   const i=score.filter(s=>s.frame<=frame).length-1;
-  jump((score[i+n]?.frame??(n>0?frames:0))/rate);
+  // In a breath or the final decay, i is already the previous note.
+  const target=n<0 && i>=0 && frame>=score[i]!.end ? i : i+n;
+  jump((score[target]?.frame??(n>0?frames:0))/rate);
 }
 get("prev").onclick=()=>step(-1);get("next").onclick=()=>step(1);
 get("speed").onchange=()=>{
@@ -809,8 +811,10 @@ function staff(f:number){
   const sounding=note.frame<=f && f<note.end;
   nextScoreChange=f<note.frame?note.frame:sounding?note.end:(score[k+1]?.frame??frames);
   const canvas=get("staff"),key=[k,sounding,canvas.clientWidth,devicePixelRatio].join("/");
+  // A failed bar jump rolls back to the same cached staff drawing.
+  if(bar.selectedIndex!==i)bar.selectedIndex=i;
   if(staffKey===key)return;
-  staffKey=key;bar.selectedIndex=i;
+  staffKey=key;
   get("stroke").textContent=sounding?note.attack+"  /  down a minor third":"Written → concert";
   get("transpose").textContent=mark(note.written)+"  →  "+mark(note.concert);
   const {g,w}=plot("staff");

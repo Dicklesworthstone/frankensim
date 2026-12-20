@@ -164,6 +164,23 @@ try {
       // This release falls between two regular field samples.
       await seekTo(30.461,"A5 in A · F♯5 concert","Aw");
       await seekTo(30.462,"Rest","Aw");
+      await page.click("#prev");
+      await page.waitForFunction(()=>document.querySelector("#stroke").textContent.startsWith("tenuto"));
+      assert.equal(await page.inputValue("#seek"),"27.885");
+      await page.click("#prev");
+      await page.waitForFunction(()=>document.querySelector("#stroke").textContent.startsWith("slur"));
+      assert.equal(await page.inputValue("#seek"),"26.305");
+
+      // A failed jump leaves the old staff in place. Restore its bar
+      // selector too, so the same destination can be selected again.
+      const offline=route=>route.abort();
+      await page.route("**/*.f32",offline);
+      try {
+        await page.selectOption("#bar",{index:12});
+        await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("Couldn’t load") &&
+          document.querySelector("#seek").valueAsNumber===26.305);
+        assert.equal(await page.locator("#bar").evaluate(b=>b.selectedIndex),4);
+      } finally { await page.unroute("**/*.f32",offline); }
       for(const [label,vowel] of [["Before G","Ee"],["G attack","Aw"],["A crest","High"]]){
         await tool(label);
         await page.waitForFunction(v=>document.querySelector("#lab").ariaLabel?.startsWith(v),vowel);
