@@ -1,7 +1,7 @@
 import * as T from "three";
 import { KEYS, WIDTH, gapAt, type Geometry } from "./engine";
 import type { instrument } from "./instrument";
-import { carpus, forearm, grasp, radii, tissue, type Contact } from "./toscaHand";
+import { carpus, forearm, grasp, indexBanks, indexRoll, radii, sideFace, tissue, type Contact } from "./toscaHand";
 import { airwayAnatomy } from "./airwayAnatomy";
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
@@ -44,7 +44,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   const shafts=batch(new T.LatheGeometry([
     new T.Vector2(0,-.5),new T.Vector2(.74,-.46),new T.Vector2(.92,-.36),
     new T.Vector2(1,.12),new T.Vector2(.97,.39),new T.Vector2(.78,.46),new T.Vector2(0,.5)
-  ],18),2*(4*45+25+2)+31);
+  ],18),2*(4*45+25+2)+31+4);
   function place(mesh:T.InstancedMesh,c:number,x:number,y:number,z:number){
     pose.scale.set(x,y,z);
     pose.updateMatrix();
@@ -89,6 +89,16 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
     return point;
   }
   const normal=p.holes.map(h=>v(0,Math.sin(h.azimuth),Math.cos(h.azimuth)));
+  // Rounded side touches. The inward flat is the same plane used by
+  // the distal skin fit. Its long axis follows the index's radial lift.
+  const outline=new T.Shape();
+  outline.moveTo(-4,-5);outline.lineTo(-4,5);
+  outline.quadraticCurveTo(-4,8,0,8);outline.quadraticCurveTo(4,8,4,5);
+  outline.lineTo(4,-5);
+  outline.quadraticCurveTo(4,-8,0,-8);outline.quadraticCurveTo(-4,-8,-4,-5);
+  const plate=new T.ExtrudeGeometry(outline,{depth:1,bevelThickness:.3,bevelSize:.3,bevelSegments:3});
+  plate.translate(0,0,-.5);plate.rotateY(Math.PI/2);
+  const sides=batch(plate,4);
   function keywork(row:Float32Array){
     for(const [id,{arm,point}] of model.touches){
       const touch=point.clone().applyQuaternion(arm.quaternion).add(arm.position);
@@ -107,14 +117,25 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         link(shaft,corner,silver,.93);
         link(corner,touch,silver,.93);
       }
-      oval(tip,silver,5,2.2,4.1,v(0,tip.y,tip.z).normalize());
-      landings.set(id,tip);
+      const bank=indexBanks.find(b=>b.minus===id||b.plus===id);
+      if(bank){
+        const n=normal[bank.hole-1]!;
+        const center=model.centers[bank.hole-1]!.clone().addScaledVector(n,2.1+radii[0]+4.5);
+        center.x+=(id===bank.minus?-1:1)*(sideFace(lift)+.8);
+        link(tip,center.clone().addScaledVector(n,-6),silver,1.12,1);
+        pose.position.copy(center);
+        pose.quaternion.setFromAxisAngle(v(1),Math.atan2(n.z,n.y));
+        place(sides,silver,1,1,1);
+      }else{
+        oval(tip,silver,5,2.2,4.1,v(0,tip.y,tip.z).normalize());
+        landings.set(id,tip);
+      }
     }
   }
   function hand(row:Float32Array,left:boolean,cut:boolean){
     const contacts:Contact[]=[];
     for(const i of left?[1,2,3,7,0]:[4,5,6,8,-1]){
-      const thumb=i<=0,little=i===7||i===8;
+      const little=i===7||i===8;
       const k=WIDTH+12*i;
       const probe=(j:number)=>i<0?0:row[k+j]!;
       const id=probe(8);
@@ -133,28 +154,29 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         axis=normal[id-1]!.clone();
         point=model.centers[id-1]!.clone().addScaledVector(axis,(id===11?0:2.1)+Math.max(0,-1000*probe(0)));
       }
-      // A thumb can rock onto the vent while the primary hole stays
-      // closed. The two index rolls instead move onto their side banks.
-      const roll=i===0?9:i===1?10:i===4?11:-1;
-      if(roll>=0){
-        const j=WIDTH+12*roll;
-        // Index cushion reaches the side touch before it starts
-        // depressing the spring. The thumb rocks through the stroke.
-        const u=clamp((row[j]!+.0014)/(thumb?.0036:.0014),0,1);
+      // Keep the primary stroke while the side of the index works a
+      // second lever. The lateral coordinate is a displacement, not a
+      // fraction of the distance to the far end of the linkage.
+      const bank=indexBanks.find(b=>b.digit===i);
+      const flanks=bank?indexRoll(bank,row.subarray(WIDTH),row.subarray(KEYS)):undefined;
+      if(flanks)point.x+=flanks.shift;
+      if(i===0){
+        const j=WIDTH+12*9;
+        const u=clamp((row[j]!+.0014)/.0036,0,1);
         if(u>.001){
           const key=transfer(row[j+9]!,row[j+8]!,row[j+10]!);
           const n=v(0,key.y,key.z).normalize();
           const seat=key.clone().addScaledVector(n,2.2+Math.max(0,-1000*row[j]!));
           // A thumb rocks between adjacent seats. Keep the ulnar
           // edge on the thumb hole when opening the register vent.
-          const weight=thumb?.25*u:u;
+          const weight=.25*u;
           point.lerp(seat,weight);axis.lerp(n,weight).normalize();
           compression=T.MathUtils.lerp(compression,1000*(row[j+6]!+row[j+7]!),weight);
         }
       }
       const depth=radius-compression;
       const bulge=i<0?0:1000*row[WIDTH+144+i*10]!;
-      contacts.push({center:point.addScaledVector(axis,depth),normal:axis,depth,bulge,id:i});
+      contacts.push({center:point.addScaledVector(axis,depth),normal:axis,depth,bulge,id:i,flanks});
     }
     const palm=grasp(left,offset,contacts,row.subarray(WIDTH));
     if(!cut){surface.hand(palm);return;}
@@ -175,7 +197,8 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       const path=bones.slice();
       if(j<4)path.unshift(carpus(palm,j));
       const end=path.at(-1)!;
-      oval(end,pulp,radius*.85+touch.bulge,touch.depth,radius*.86+touch.bulge,touch.normal);
+      const lateral=touch.flanks?Math.min(radius,touch.flanks.minus,touch.flanks.plus):radius*.85+touch.bulge;
+      oval(end,pulp,lateral,touch.depth,radius*.86+touch.bulge,touch.normal);
       // The opposed thumb takes the radial side of the wrist. Keep the
       // two runs on opposite faces as they round the carpal arch.
       const laneX=j===4?-14:(j-1.5)*5;
@@ -257,7 +280,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
     }
     const current=view==="tip"||section.visible?0:mode;
     if(current!==lastMode || !saved.every((x,i)=>x===row[i<264?WIDTH+i:KEYS+i-264])){
-      joints.count=shafts.count=0;
+      joints.count=shafts.count=sides.count=0;
       if(current){
         keywork(row);
         hand(row,true,mode===2);hand(row,false,mode===2);
@@ -265,7 +288,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       surface.update(current===1);
       saved.set(row.subarray(WIDTH,WIDTH+264));saved.set(row.subarray(KEYS,KEYS+24),264);
       lastMode=current;
-      for(const m of [joints,shafts]){
+      for(const m of [joints,shafts,sides]){
         m.visible=m.count>0;
         if(!m.visible)continue;
         m.instanceMatrix.needsUpdate=m.instanceColor!.needsUpdate=true;

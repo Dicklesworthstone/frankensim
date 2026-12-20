@@ -140,9 +140,27 @@ function dermis(){
   return {material,w,h};
 }
 
-export type Contact={center:V;normal:V;depth:number;bulge:number;id:number};
+type Flanks={shift:number;minus:number;plus:number};
+export type Contact={center:V;normal:V;depth:number;bulge:number;id:number;flanks?:Flanks};
 export type Chain={bones:V[];width:V;radius:number;touch:Contact};
 export const radii=[8.1,8.45,7.95,6.7,9.6] as const;
+// The two index rolls are projections along the instrument axis.
+// Each pair of extended touches faces the sides of the same cushion.
+// Millimetres. Rest clearance and stop match Digit::step and STROKE.
+export const indexBanks=[
+  {digit:1,hole:16,roll:10,minus:20,plus:21},
+  {digit:4,hole:8,roll:11,minus:17,plus:12}
+] as const;
+type Bank=typeof indexBanks[number];
+const hover=1.4;
+export const sideFace=(lift:number)=>radii[0]+hover+2.2*lift;
+export function indexRoll(bank:Bank,player:Float32Array,lifts:Float32Array):Flanks{
+  const k=12*bank.roll;
+  const sign=(id:number)=>id===bank.minus?-1:1;
+  const direction=T.MathUtils.lerp(sign(player[k+9]!),sign(player[k+8]!),player[k+10]!);
+  const shift=direction*(hover+1000*player[k]!);
+  return {shift,minus:sideFace(lifts[bank.minus-1]!)+shift,plus:sideFace(lifts[bank.plus-1]!)-shift};
+}
 export type Palm={side:number;wrist:V;across:V;back:V;long:V;digits:Chain[]};
 
 // Match the end of a rigid three-link chain to the cushion. For a given
@@ -294,7 +312,7 @@ function tailoring(){
 // only to the coarse cage leaves a visible gap after smoothing. Work
 // in normal and tangent coordinates so a roll can change the plane.
 function cushion(xyz:Float32Array,indices:number[],digit:Chain){
-  const {center:c,normal:n,depth,bulge}=digit.touch;
+  const {center:c,normal:n,depth,bulge,flanks}=digit.touch;
   const radius=digit.radius;
   let low=Infinity;
   for(const k of indices){
@@ -315,6 +333,25 @@ function cushion(xyz:Float32Array,indices:number[],digit:Chain){
     xyz[k]=xyz[k]!+wide*(x-d*n.x)+push*n.x;
     xyz[k+1]=xyz[k+1]!+wide*(y-d*n.y)+push*n.y;
     xyz[k+2]=xyz[k+2]!+wide*(z-d*n.z)+push*n.z;
+  }
+  if(!flanks)return;
+  // Seat the lateral skin independently of the tone-hole surface.
+  // The shaft direction is orthogonal to the radial hole normal, so
+  // this fit cannot lift a loaded pad off its primary ring.
+  let minus=0,plus=0;
+  for(const k of indices){
+    const y=xyz[k+1]!-c.y,z=xyz[k+2]!-c.z;
+    if(y*y+z*z>.22*radius*radius)continue;
+    const x=xyz[k]!-c.x;
+    minus=Math.max(minus,-x);plus=Math.max(plus,x);
+  }
+  for(const k of indices){
+    const x=xyz[k]!-c.x,y=xyz[k+1]!-c.y,z=xyz[k+2]!-c.z;
+    const span=x<0?minus:plus,limit=x<0?flanks.minus:flanks.plus;
+    const r2=(y*y+z*z)/(radius*radius);
+    const w=1-T.MathUtils.smoothstep(r2,.22,1.65);
+    const reach=Math.abs(x)*(1+w*(radius/Math.max(1,span)-1));
+    xyz[k]=c.x+Math.sign(x)*Math.min(reach,limit+Math.max(0,r2-1)*radius);
   }
 }
 

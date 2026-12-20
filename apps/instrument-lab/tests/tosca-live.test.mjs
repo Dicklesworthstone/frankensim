@@ -5,7 +5,7 @@ import {gestures,instrument,probes} from "../src/clarinet/toscaLive.worklet.js";
 import {warm, seats, support, score, width, rate, frames, controls} from "../tools/tosca.mjs";
 import {liveScore} from "../tools/tosca-build.mjs";
 import {Group,Vector3} from "three";
-import {grasp,tissue} from "../src/clarinet/toscaHand.ts";
+import {grasp,indexBanks,indexRoll,radii,tissue} from "../src/clarinet/toscaHand.ts";
 import {MotionCapture} from "../src/clarinet/motionCapture.ts";
 
 test("G3 · the live player carries D into E without changing the concert reading",()=>{
@@ -34,11 +34,12 @@ for(const fine of [false,true])test("G3 · bends preserve knuckles, bone lengths
     [[162,5,24],[195,5,25],[218,4,21],[247,32,17],[149,-2,-28]],
     [[273,5,25],[300,5,25],[322,5,25],[342,-24,24],[258,-3,-31]]
   ];
-  const pose=move=>sets.map((set,i)=>grasp(i===0,0,set.map(([x,y,z],j)=>{
+  const pose=(move,flanks)=>sets.map((set,i)=>grasp(i===0,0,set.map(([x,y,z],j)=>{
     const center=new Vector3(x,y,z);
     if(move&&j===0)center.set(...(i===0?[145,30,17]:[269,-30,17]));
     if(move&&j===1)center.z+=11;
-    return {id:j,center,normal:new Vector3(0,center.y,center.z).normalize(),depth:7,bulge:.1};
+    return {id:j,center,normal:new Vector3(0,center.y,center.z).normalize(),depth:7,bulge:.1,
+      flanks:j===0?flanks?.[i]:undefined};
   }),player));
   const old=pose(false),next=pose(true);
   for(const [i,palm] of next.entries())for(const [j,d] of palm.digits.entries()){
@@ -68,6 +69,22 @@ for(const fine of [false,true])test("G3 · bends preserve knuckles, bone lengths
     }
     assert.ok(Math.abs(gap)<.05,`pad ${touch.id} gap ${gap} mm`);
   }
+  // Independent lateral and radial fits. Inspect the skin after both
+  // operations on opposite flanks, including the mirrored hand.
+  const rolled=pose(false,[{minus:6.5,plus:14,shift:-4},{minus:14,plus:6.5,shift:4}]);
+  rolled.forEach(skin.hand);skin.update(true);
+  for(const [i,palm] of rolled.entries()){
+    const {touch}=palm.digits[0];
+    let side=Infinity,ring=Infinity;
+    for(let j=0;j<pos.count;j++){
+      point.fromBufferAttribute(pos,j).sub(touch.center);
+      if(point.lengthSq()>144)continue;
+      if(point.y**2+point.z**2<16)side=Math.min(side,6.5-(i===0?-1:1)*point.x);
+      const h=point.dot(touch.normal);
+      if(point.lengthSq()-h*h<16)ring=Math.min(ring,h+touch.depth);
+    }
+    assert.ok(Math.abs(side)<.05 && Math.abs(ring)<.05,`index gaps ${side}, ${ring} mm`);
+  }
 });
 
 const wasm=new WebAssembly.Module(readFileSync(process.env.TOSCA_PLAYER_WASM??new URL("../src/clarinet/wind-grip.wasm",import.meta.url)));
@@ -75,6 +92,34 @@ const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
   JSON.parse(readFileSync(new URL("../src/clarinet/toscaKeys.json",import.meta.url),"utf8")));
 const make=()=>instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support});
 const page=new Float32Array(512+probes);
+
+test("G3 · index rolls reach both flanks without jumping across the linkage",()=>{
+  const voice=make(),block=new Float32Array(128+probes);
+  const row=block.subarray(128),lifts=row.subarray(166,190),player=row.subarray(width);
+  const previous=[0,0],loaded=new Set();
+  let overlap=false;
+  for(const concert of ["A4","F#4","G4","G#4","A4","D4","E4"]){
+    voice.play({note:notes.findIndex(n=>n.concert===concert),breath:2400});
+    for(let frame=0;frame<40;frame++){
+      voice.render(block,128);
+      for(const [i,bank] of indexBanks.entries()){
+        const {shift,minus,plus}=indexRoll(bank,player,lifts);
+        const k=bank.roll*12,key=player[k+8];
+        assert.ok(Math.abs(shift-previous[i])<2.2,"one quantum cannot skip a whole key stroke");
+        previous[i]=shift;
+        if(player[k+1]>.03 && player[bank.digit*12+1]>.03)overlap=true;
+        if(frame!==39 || player[k+1]<.5)continue;
+        const clearance=key===bank.minus?minus:plus;
+        const squeeze=(player[k+6]+player[k+7])*1000;
+        assert.ok(Math.abs(radii[0]-clearance-squeeze)<.01,"side squeeze follows the active key");
+        assert.ok((key===bank.minus?plus:minus)>radii[0]);
+        loaded.add(key);
+      }
+    }
+  }
+  assert.ok(overlap,"the ring and side lever can both carry force during a roll");
+  assert.deepEqual(loaded,new Set([12,17,20,21]));
+});
 
 test("G5 · ordered gestures cross the shared bank without dropping a release",()=>{
   const memory=new SharedArrayBuffer(8192),producer=gestures(memory),consumer=gestures(memory);

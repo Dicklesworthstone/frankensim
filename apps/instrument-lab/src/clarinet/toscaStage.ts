@@ -1,6 +1,7 @@
 import * as T from "three";
 import { instrument, MOVING_SLICES } from "./instrument";
 import { performer } from "./toscaGrip";
+import { indexBanks, radii, sideFace } from "./toscaHand";
 import { lungPose } from "./airwayAnatomy";
 import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
@@ -233,7 +234,9 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     yaw=view==="body"?(detail==="bell"?-.91:detail==="head"?-.24:-.53):view==="keys"?-.32:0;
     roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-.78:0;
     if(handMode && view==="body" && detail==="full"){roll=-.23;yaw=-.45;}
-    if(handSide()){yaw=handSide()>0?-.24:.32;roll=handSide()>0?-1.08:-.07;}
+    // Look into the contact from the opposite side of each palm. A
+    // face-on view of the right wrist crops the index and side keys.
+    if(handSide()){yaw=handSide()>0?-.24:.32;roll=-1.08*handSide();}
     if(oral()){yaw=-.09;roll=-.08;}
     if(chest()){yaw=-1.24;roll=0;}
     if(handMode && view==="keys" && [4,5,7].includes(focusKey))roll=.68;
@@ -501,9 +504,19 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     }else if(view==="body" && detail!=="full"){
       if(detail==="bell")tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
       else if(handSide()){
-        const id=handSide()>0?1:4;
-        const contact=row[WIDTH+12*id+1]!;
-        tag(points[id===1?15:7]!,"Index · "+contact.toFixed(2)+" N",handSide()<0);
+        const bank=indexBanks[handSide()>0?0:1],ring=points[bank.hole-1]!;
+        const k=WIDTH+12*bank.digit,j=WIDTH+12*bank.roll;
+        const contact=row[k+1]!,side=row[j+1]!;
+        // A rolling index can load both surfaces at once. Display the
+        // two reactions at their own contacts, never as one resultant.
+        if(side<.005 || contact>=.005)
+          tag(ring,"Index · "+contact.toFixed(2)+" N",handSide()<0);
+        if(side>=.005){
+          const id=row[j+8]!,n=new T.Vector3(0,ring.y,ring.z).normalize();
+          const flank=ring.clone().addScaledVector(n,2.1+radii[0]-1000*row[k]!);
+          flank.x+=(id===bank.minus?-1:1)*sideFace(row[KEYS+id-1]!);
+          tag(flank,(bank.roll===10?"Throat key":"Side key")+" · "+side.toFixed(2)+" N",handSide()>0,"#98eee3");
+        }
       }else tag(new T.Vector3(model.tip+47,11,0),"Ligature",true);
     }
   }
@@ -645,7 +658,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const tilt=oral()||chest()?0:whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
       const diagonal=w<610 && whole ? Math.hypot(w-66,h-160) : w;
       const extent=view==="wave"?Math.max(2310,1110*w/(h-135)):Math.max(824,441*w/(h-134));
-      const span=(oral()?Math.max(174,135*w/h):chest()?Math.max(340,366*w/h):handSide()?Math.max(180,167*w/h):isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
+      const span=(oral()?Math.max(174,135*w/h):chest()?Math.max(340,366*w/h):handSide()?Math.max(165,116*w/h):isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
         view==="body"?(detail==="bell"?Math.max(167,115*w/h):Math.max(154,66*w/h)):view==="keys"?Math.max(94,56*w/h):Math.max(72,52*w/h))/zoom;
       const focus=whole?(model.tip+model.bell)*.5:view==="body"?(detail==="bell"?model.bell-42:model.tip+63):view==="keys"?points[focusKey]!.x:model.tip+22;
       // Keep detailed views close to the physical lens's plane of focus.

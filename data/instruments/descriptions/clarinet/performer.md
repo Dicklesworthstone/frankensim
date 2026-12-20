@@ -12,6 +12,12 @@ in gold. In **Full instrument**, choose **Left hand** or **Right hand**
 to watch a single hand and its index contact force. Drag to see the
 opposed thumb. Switch to **Anatomy** in the same pose.
 
+In **Left hand**, alternate A and S on the Tosca keyboard to see
+F♯4 and G4. The index rolls between two throat keys. In **Right hand**,
+press 1 for the low range and hold K for D4. The teal marker shows
+the side load. The gold marker tracks the ring when it carries force,
+including the brief interval when both contacts are loaded.
+
 **Last touch ×⅛** replays the most recent landing or release. Drag to
 inspect the original poses in 2.67 ms steps. **Back to live** rejoins
 the sound. The audio keeps running during inspection. If a large stroke
@@ -94,6 +100,12 @@ travel sixfold. The lip surface illustrates the support patch.
   metacarpal. Skin and cutaway share the same joint centres. Subdivision
   joins the webs and palm, and the nails follow the distal skin. The
   right thumb rests under the instrument with an assumed 1 mm compression.
+  For the two index fingers the rendering places extended paddle faces
+  on opposite flanks of the cushion. The projection along the bore uses
+  the roll displacement, 1.4 mm rest clearance and 2.2 mm lever travel.
+  The radial coordinate still follows the primary finger. The opposed
+  extensions illustrate the two contacts in the reduced model. Their
+  shape and position are estimates, not measured specimen keywork.
   These reconstructed poses, tendon routes and skin folds illustrate the
   reduced model. They lack measured hand scans and whole-hand collision
   dynamics. The rendering has no feedback path into the voice.
