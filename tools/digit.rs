@@ -13,6 +13,7 @@
 pub const DIM: usize = 21;
 pub const DOF: usize = 8;
 type Vec3 = [f64; 3];
+const TENDON: [f64; 4] = [14000., 11500., 10500., 9500.];
 
 #[derive(Clone, Copy, Default)]
 pub struct Digit {
@@ -45,6 +46,35 @@ impl Digit {
 
     pub fn shear(&self) -> f64 {
         0.65 * self.stiffness()
+    }
+
+    /// Motor command for a desired static preload. Linearise the joints
+    /// with taut tendons. Add the inverse nonlinear pad law. This is a
+    /// feed-forward estimate only, not a constraint on the resulting force.
+    pub fn travel(&self, load: f64) -> f64 {
+        let mut k = [[0.45, 0., 0.], [0., 0.25, 0.], [0., 0., 0.11]];
+        for (r, t) in self.paths.iter().zip(TENDON) {
+            for i in 0..3 {
+                for j in 0..3 {
+                    k[i][j] += self.tone * t * r[i] * r[j];
+                }
+            }
+        }
+        let [p, q, r] = k;
+        let adj = [cross(q, r), cross(r, p), cross(p, q)];
+        let arm = self.tip[0];
+        let compliance = dot(arm, adj.map(|row| dot(row, arm))) / dot(adj[0], p);
+        let mut lo = 0.;
+        let mut hi = self.pad_depth;
+        for _ in 0..20 {
+            let x = (lo + hi) * 0.5;
+            if self.stiffness() * x * (1. + 10. * (x / self.pad_depth).powi(2)) < load {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        hi + load * compliance
     }
     pub fn grip(&self, pressure: f64) -> f64 {
         self.friction * pressure
@@ -166,7 +196,7 @@ impl Digit {
         let mut tension = [0.; 4];
         for (k, r) in self.paths.iter().enumerate() {
             let rest = [4., 3., 3., 2.][k] * self.tone;
-            let stiffness = [14000., 11500., 10500., 9500.][k] * self.tone;
+            let stiffness = TENDON[k] * self.tone;
             // Shortening unloads a tendon. The tendon cannot push.
             let change = -stiffness * (dot(*r, q) + 0.0012 * dot(*r, u));
             tension[k] = (rest + change).max(0.);

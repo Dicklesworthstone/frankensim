@@ -225,15 +225,19 @@ def settle(events):
     """Stop expired voices, fingers that must move and strings reused by
     another stroke. Slurs have an exact handover, never a gap.
     """
-    ringing = {}
+    ringing, previous = {}, {}
     for ev in events:
         t,s,f = ev[:3]
         slur = ev[7]
-        if s in ringing:
-            prior = ringing.pop(s)
-            prior[3] = t if slur else min(prior[3], t - 1060)
+        if s in previous:
+            prior = previous[s]
+            # Allow the former pad to roll clear and the new nail to
+            # prepare before this attack on the same string.
+            prior[3] = t if slur else min(prior[3], t - 1330)
         elif slur:
             raise ValueError(f"Orphan slur at {t}")
+        previous[s] = ev
+        ringing.pop(s,None)
         reach = lambda n: .65 * 2**(-n/12)
         for wire, prior in list(ringing.items()):
             p = prior[2]

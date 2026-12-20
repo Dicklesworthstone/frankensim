@@ -1,29 +1,69 @@
 // One sample clock and event dispatch for the offline and browser solves.
-export const RATE = 48000, STRIDE = 84, INTERVAL = RATE;
+import {contact,stationAt} from "./guitar-posture.js";
+export const RATE = 48000, STRIDE = 216, INTERVAL = RATE;
+export const FINGERS = 84, TIP = 12, STOP = FINGERS + 10 * TIP;
 export const variants = ["wood", "bridge", "gold"];
 export function cards(a, name) {
   const b = name === "gold" ? a.gold : a.wood;
-  return new Float64Array([...b.wires.flat(), ...b.modes.flat(), ...a.rooms.flat(2)]);
+  return new Float64Array([...b.wires.flat(), ...b.modes.flat(), ...a.rooms.flat(2), ...a.player.digits.flat()]);
+}
+
+// A stroke describes motor motion. Contact loads, endpoint transfers
+// and the edge release itself belong to the Rust port.
+export function stroke(p,near=false){
+  const {d,angles,plane}=p;
+  const dir=d===0?1:-1;
+  return [d,...angles,plane[1],d===0?1.3:1.,
+    (d===0?2.36:2.18),dir*(0.87+0.17*Math.cos(angles[2])+(near?.1:0))];
+}
+export function cue(bank,s,kind,params) {
+  return bank.box_touch(s,kind,...params);
+}
+
+function gestures(player,near){
+  const list=[],hammers=new Set(),ties=new Set(),last=[];
+  for(const e of player.events){
+    const [t,s,f,,depth,x,d,, ,id,change]=e;
+    if(change){
+      const prev=last[s];
+      ties.add(prev);
+      if(change>0)hammers.add(id);
+      else {
+        const finger=player.seats[prev[9]][4];
+        list.push([t-425,3,s,[finger,0,0,0,0,0,0.0046+depth*0.00072]]);
+      }
+    }else{
+      const pose=contact(player,t,e,false,near);
+      const arm=stroke(pose,near);
+      arm[6]*=depth/1000;
+      list.push([t-685,5,s,[...arm,stationAt(x,d,near)/1000,f]]);
+    }
+    last[s]=e;
+  }
+  for(const e of player.events)if(!ties.has(e))list.push([e[3],0,e[1]]);
+  player.seats.forEach((seat,id)=>{
+    const [on,off,s,f,d,inset]=seat;
+    const {angles,plane}=contact(player,on,seat,true);
+    const hit=hammers.has(id);
+    const params=[d,...angles,plane[1],1.68,hit?.00285:.0025,0,inset/1000,f];
+    list.push([on-(hit?48:0),hit?4:2,s,params]);
+    list.push([off,1,s,[d]]);
+  });
+  return list.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);
 }
 
 export class Guitar {
   constructor(module, assembly, name) {
     const b = this.b = new WebAssembly.Instance(module).exports;
     const card = cards(assembly, name);
-    if (card.length !== 2256 || b.box_channels() !== STRIDE) throw Error("Wrong soundbox ABI");
+    if (card.length !== 2373 || b.box_channels() !== STRIDE) throw Error("Wrong soundbox ABI");
     const pointer = b.box_card();
     new Float64Array(b.memory.buffer, pointer, card.length).set(card);
     if (!b.box_prepare()) throw Error("Invalid soundbox");
     this.state = new Float64Array(b.memory.buffer, b.box_state(), b.box_count());
     this.row = new Float32Array(b.memory.buffer, b.box_output(), 128 * STRIDE);
-    this.events = [];
     this.sample = this.cursor = 0;
-    const near = name === "bridge" ? 0.4 : 1;
-    for (const [t,s,f,end,d,x,finger,slur] of assembly.player.events) {
-      this.events.push([t - (slur ? 0 : 550), 1, s, f, near*x/1000, slur ? 0 : d/1000, finger]);
-      this.events.push([end, 0, s]);
-    }
-    this.events.sort((a,b)=>a[0]-b[0] || a[1]-b[1]);
+    this.events=gestures(assembly.player,name==="bridge");
   }
   save() {
     if (!this.b.box_checkpoint(false)) throw Error("Cannot save");
@@ -41,9 +81,11 @@ export class Guitar {
     const end = this.sample + count;
     while (this.sample < end) {
       while (this.events[this.cursor]?.[0] === this.sample) {
-        const [,play,s,f,x,d,finger] = this.events[this.cursor++];
-        if (!play) this.b.box_stop(s);
-        else if (!this.b.box_play(s,f,x,d,finger)) throw Error("Unplayable at " + this.sample);
+        const [,cmd,s,args] = this.events[this.cursor++];
+        if(!cmd)this.b.box_stop(s);
+        else if(!cue(this.b,s,[0,4,1,3,2,0][cmd],args)){
+          throw Error("Unplayable at "+this.sample/RATE+" s on string "+(6-s)+" gesture "+cmd+" "+args);
+        }
       }
       const n = Math.min(128, end-this.sample, (this.events[this.cursor]?.[0] ?? end)-this.sample);
       if (n <= 0 || !this.b.box_render(n)) throw Error("Outside contact domain at " + this.sample);

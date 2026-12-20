@@ -72,8 +72,8 @@ def occupations(events):
         on = t - {-1: 1900, 0: 1430, 1: 0}[change]
         if old is not None and not change:
             prev = events[old]
-            if prev[3] > on-300 and before != f:
-                prev[3] = min(prev[3], on-300)
+            if prev[3] > on-530 and before != f:
+                prev[3] = min(prev[3], on-530)
                 if before:
                     p = prev[9]
                     presses[p].off = prev[3]

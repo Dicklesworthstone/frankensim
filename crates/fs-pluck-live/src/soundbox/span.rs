@@ -30,7 +30,7 @@ impl Default for Patch {
 
 #[derive(Clone)]
 pub(super) struct Span {
-    pub card: [f64; 8],
+    pub card: [f64; 10],
     pub fret: f64,
     pub length: f64,
     pub terms: [Harmonic; H],
@@ -42,7 +42,7 @@ fn sinc(x: f64) -> f64 {
 }
 
 impl Span {
-    pub fn new(card: [f64; 8]) -> Self {
+    pub fn new(card: [f64; 10]) -> Self {
         Self {
             card,
             fret: 0.,
@@ -56,15 +56,11 @@ impl Span {
         self.card[0] * 2f64.powf(-fret / 12.)
     }
 
-    /// Height of the centreline above the fret crown. The saddle and
+    /// Height of the underside above the fret crown. The saddle and
     /// nut dimensions also define the geometry of the unfretted line.
     pub fn clearance(&self, fret: f64, x: f64) -> f64 {
-        let bridge = 0.00435 - 0.5 * self.card[7];
-        let end = if fret == 0. {
-            0.00119 - 0.5 * self.card[7]
-        } else {
-            0.
-        };
+        let bridge = self.card[9];
+        let end = if fret == 0. { self.card[8] } else { 0. };
         bridge + (end - bridge) * x / self.length_at(fret)
     }
 
@@ -77,7 +73,7 @@ impl Span {
     }
 
     pub fn tune(&mut self, fret: f64) -> bool {
-        let [scale, t, mu, ei, b, f, drag, diameter] = self.card;
+        let [scale, t, mu, ei, b, f, drag, diameter, ..] = self.card;
         if scale <= 0.
             || t <= 0.
             || mu <= 0.
@@ -135,6 +131,11 @@ impl Span {
             x[1] += p.q[i] * h.motion[1][0];
         }
         x
+    }
+
+    /// Static compliance at one patch to a unit load on another.
+    pub fn flexibility(&self, load: &Patch, sense: &Patch) -> f64 {
+        (0..self.count).map(|i| load.q[i] * sense.q[i]).sum()
     }
 
     pub fn push(&mut self, p: &Patch, force: [f64; 2]) {
@@ -220,7 +221,7 @@ mod tests {
     use super::*;
 
     fn line() -> Span {
-        let mut s = Span::new([0.65, 60., 0.001, 0., 0., 0., 1., 0.0008]);
+        let mut s = Span::new([0.65, 60., 0.001, 0., 0., 0., 1., 0.0008, 0.0003, 0.006]);
         assert!(s.tune(0.));
         s
     }

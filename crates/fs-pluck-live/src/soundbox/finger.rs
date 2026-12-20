@@ -36,7 +36,7 @@ pub struct Finger {
     last: f64,
     side: f64,
     pressure: f64,
-    work: f64,
+    landing: f64,
 }
 
 fn ease(f: f64) -> f64 {
@@ -136,7 +136,7 @@ impl Finger {
             self.last = h[3];
             self.side = h[4];
             self.pressure = h[5];
-            self.work = h[6];
+            self.landing = h[6];
         } else if self.action == Action::Clear {
             buffer.fill(0.);
         } else {
@@ -149,7 +149,7 @@ impl Finger {
                 self.last,
                 self.side,
                 self.pressure,
-                self.work,
+                self.landing,
             ]);
         }
         true
@@ -237,24 +237,42 @@ impl Finger {
         span.patch(x + inset, 0.0024)
     }
 
+    pub fn plan(&mut self, span: &Span, pad: &Patch, crown: &Patch) {
+        let x = span.length_at(self.fret());
+        let static_force =
+            span.card[1] * span.clearance(0., x) * (1. / x + 1. / (span.card[0] - x));
+        let load = if self.start > 0. {
+            let needed = self.start / span.flexibility(pad, crown);
+            static_force.max(needed)
+        } else {
+            static_force
+        };
+        self.landing = if self.action == Action::Hammer {
+            0.004
+        } else {
+            0.015
+        };
+        let target = (load + 1.25).max(2.2);
+        self.pose[6] = self.model.travel(target).clamp(self.pose[6], 0.009);
+    }
+
+    fn advance_to_fret(&self) -> f64 {
+        let u = self.age / self.landing;
+        let progress = if self.landing < 0.01 {
+            1. - (1. - u.min(1.)).powi(2)
+        } else {
+            ease(u)
+        };
+        progress * (self.start + self.pose[6])
+    }
+
     /// An incoming fingertip stops the speaking span only when it reaches
     /// the crown. A lower finger can be planted on the afterlength before
     /// the higher one departs.
     pub fn land(&mut self, span: &mut Span, pad: &Patch, crown: &Patch, probe: &mut [f32]) -> bool {
         let pressing = self.fret() > span.fret;
         let delta = self.model.offset(&self.joints);
-        let u = self.age
-            / if self.action == Action::Hammer {
-                0.004
-            } else {
-                0.019
-            };
-        let down = if self.action == Action::Hammer {
-            1. - (1. - u.min(1.)).powi(2)
-        } else {
-            ease(u)
-        };
-        let stroke = down * (self.start + self.pose[6]);
+        let stroke = self.advance_to_fret();
         let v = if pressing {
             span.observe(pad)
         } else {
@@ -269,7 +287,7 @@ impl Finger {
         self.last = y;
         self.respond([n, -t], compression, probe);
         if !pressing {
-            if u >= 1. {
+            if self.age >= self.landing {
                 self.action = Action::Pressed;
             }
             return true;
@@ -280,7 +298,6 @@ impl Finger {
                 return false;
             }
             self.action = Action::Pressed;
-            self.age = 0.;
             self.last = 0.;
             self.joints[7] = 0.;
         }
@@ -312,7 +329,11 @@ impl Finger {
         } else {
             0.
         };
-        let compression = self.pose[6] - offset[0];
+        let compression = if drawing {
+            self.pose[6]
+        } else {
+            self.advance_to_fret() - self.start
+        } - offset[0];
         let y = travel + offset[1];
         let [n, _] = self.model.pad(DT, &mut self.joints, compression, 0.);
         self.pressure = n;

@@ -22,7 +22,7 @@ pub struct StringPort {
 impl StringPort {
     pub fn new() -> Self {
         Self {
-            span: Span::new([0.; 8]),
+            span: Span::new([0.; 10]),
             point: 0.11,
             damping: 0,
             return_at: 0,
@@ -36,7 +36,7 @@ impl StringPort {
     }
 
     pub fn prepare(&mut self, card: &[f64]) -> bool {
-        self.span = Span::new(card[..8].try_into().unwrap());
+        self.span = Span::new(card[..10].try_into().unwrap());
         self.right = Finger::default();
         self.left = [Finger::default(); 4];
         self.damping = 0;
@@ -91,6 +91,7 @@ impl StringPort {
         self.return_at = 0;
         self.pad[d] = self.left[d].prepare(&self.span);
         self.crown[d] = self.span.patch(self.span.length_at(pose[9]), 0.);
+        self.left[d].plan(&self.span, &self.pad[d], &self.crown[d]);
         if hammer {
             self.damping = 0;
         }

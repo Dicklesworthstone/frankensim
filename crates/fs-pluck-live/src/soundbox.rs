@@ -11,7 +11,7 @@ const M: usize = 96;
 const H: usize = 48;
 const DETAIL: usize = 22 + N * 10 + 2;
 const CHANNELS: usize = DETAIL + 10 * finger::PROBES + 2 * N;
-const END: usize = 8 * N + 22 * M;
+const END: usize = 10 * N + 22 * M;
 const HAND: usize = END + 96;
 const CARD: usize = HAND + 5 * digit::DIM;
 const DELAY: usize = 2816;
@@ -83,7 +83,7 @@ impl BoxBank {
         {
             return false;
         }
-        for (s, r) in self.strings.iter_mut().zip(self.card.chunks_exact(8)) {
+        for (s, r) in self.strings.iter_mut().zip(self.card.chunks_exact(10)) {
             if !s.prepare(r) {
                 return false;
             }
@@ -91,7 +91,7 @@ impl BoxBank {
         for (m, r) in self
             .body
             .iter_mut()
-            .zip(self.card[N * 8..].chunks_exact(22))
+            .zip(self.card[N * 10..END].chunks_exact(22))
         {
             if !(1.0..PI * RATE).contains(&r[0]) || !(0.0..2. * r[0]).contains(&r[1]) {
                 return false;
@@ -170,7 +170,7 @@ impl BoxBank {
             for (i, ((_, p), r)) in self
                 .body
                 .iter_mut()
-                .zip(self.card[N * 8..].chunks_exact(22))
+                .zip(self.card[N * 10..END].chunks_exact(22))
                 .enumerate()
             {
                 before[i] = p[1];
@@ -202,7 +202,7 @@ impl BoxBank {
             for (i, ((pole, p), r)) in self
                 .body
                 .iter_mut()
-                .zip(self.card[N * 8..].chunks_exact(22))
+                .zip(self.card[N * 10..END].chunks_exact(22))
                 .enumerate()
             {
                 let previous = before[i];

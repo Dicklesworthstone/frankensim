@@ -68,7 +68,13 @@ def wires(gold):
             eta,loss,drag=METAL.loss,0,0
         else:
             tension=mu*(2*length*440*2**((note-69)/12))**2-ei*(np.pi/length)**2
-        result.append([length,tension,mu,ei,eta,loss,drag,diameter])
+        # Setup, not a measurement of this surviving instrument. Specify
+        # the underside of each string at frets 1 and 12, in metres.
+        low=1-i/5
+        first=.0006+.0002*low
+        octave=.0031+.0009*low
+        nut=octave-(octave-first)/((2**(-1/12)-.5)*2)
+        result.append([length,tension,mu,ei,eta,loss,drag,diameter,nut,2*octave-nut])
     return result
 
 def functions(xy,degree):
