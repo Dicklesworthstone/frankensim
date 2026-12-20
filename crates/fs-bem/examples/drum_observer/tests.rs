@@ -344,6 +344,32 @@ fn t1c_card_drums_match_the_numpy_route_per_line_and_n2_misses() {
 // ------------------------------------------------------------------ mesh admission
 
 #[test]
+fn pressure_vessel_has_exact_faceted_volume_and_opposite_end_normals() {
+    let (a, length, n) = (0.3, 1.2, 17);
+    let boundary = panels(a, length, n, 4, 1.25).unwrap();
+    let surface = SpherePanels::from_triangles(boundary.iter().map(|p| p.vertices).collect()).unwrap();
+    assert_eq!(GeometryPolicy::new(&surface).unwrap().first_dirichlet_bounds().len(), 1);
+    let mut volume = 0.0;
+    for (i, panel) in boundary.iter().enumerate() {
+        let normal = surface.normals()[i];
+        assert_eq!(normal[2], match panel.region {
+            Region::PositiveCap => 1.0,
+            Region::NegativeCap => -1.0,
+            Region::Wall => 0.0,
+        });
+        volume += dot(surface.centroids()[i], normal) * surface.areas()[i] / 3.0;
+    }
+    let exact = 0.5 * n as f64 * a * a * (TAU / n as f64).sin() * length;
+    assert!((volume - exact).abs() < 2e-14);
+    assert!(panels(a, length, 2, 4, 1.25).is_err());
+    assert!(panels(a, length, usize::MAX, 4, 1.25).is_err());
+    assert!(panels(a, length, n, 4, 1e-20).is_err());
+    assert!(panels(f64::NAN, length, n, 4, 1.25).is_err());
+    assert!(panels(f64::MAX, length, n, 4, 1.25).is_err());
+    assert!(panels(a, length, 4, 20, 1.25).is_err(), "a folded cap must refuse");
+}
+
+#[test]
 fn drum_scenes_are_closed_disjoint_bodies_with_the_kit_band_tops() {
     for (piece, f_expected) in [("kick", 532.0), ("snare", 1067.0), ("tom-12", 1018.0), ("tom-14", 687.0)] {
         let card = card(piece).unwrap();

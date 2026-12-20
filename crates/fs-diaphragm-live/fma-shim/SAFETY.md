@@ -46,5 +46,5 @@ relaxed-simd at all.
 
 ## Evidence
 
-`engine-drum/tests` and the browser test page compare the hardware-FMA build
+`fs-diaphragm-live/tests` and the browser test page compare the hardware-FMA build
 against the baseline build bit-for-bit on rendered audio (see the report).

@@ -1,0 +1,39 @@
+# fs-diaphragm-live
+
+This standalone L6 binding composes the finite-element, contact, gas and
+acoustic owners for an impacted diaphragm cell. The browser keeps its
+`LiveDrum` interface. Native callers can use the independent surface maps
+or supply a cell description to `LiveDiaphragms::from_params`.
+
+## State and inputs
+
+- `surface::nodal_areas` integrates affine fields on counter-clockwise planar
+  triangles. `radiation_samples` maps a node-major basis to signed normal
+  velocity and area at each moving node. `BaffledPressure` observes that
+  surface at the declared receiver. Both clocks are integer multiples of
+  48 kHz. The audio boundary only scales the two pressures by a declared
+  full scale and counts overs.
+- `surface::sphere_contact` subtracts two arbitrary displacement traces.
+  The transpose maps the contact force back to the coordinates. The contact
+  owner evaluates elastic or dissipative Hertz contact. The negative and
+  positive traces can overlap. The solver accepts 1 to 256 coordinates.
+- The reference assembly uses two circular films, their compression-weighted
+  uniform gas spring and a free impactor. A piecewise-linear radius profile,
+  density, pivot and contact station set inertia. Radius and reduced modulus
+  set tip stiffness. A finite positive gap sets free flight. The flat browser
+  profile accepts 2 to 32 (station, radius) pairs in metres.
+- The mechanical owner retains at most 63 film coordinates. Launch and catch
+  preserve film states and book input and recovered kinetic energy. A contact
+  defers a further launch until separation. A refused rebuild keeps the
+  previous accepted description, mechanics and receiver history.
+
+## Evidence and limits
+
+G0 and G3 tests cover the virtual-work map, probe inertia, mass scaling,
+invalid declarations, signed pressure and deterministic block replay.
+The G1 rectangular duct test checks the discrete quadrature for constant
+acceleration and equal path lengths. It supplies no error bound for coarse
+meshes, high modes, near-field diffraction or real specimens. The lumped
+cavity omits internal acoustic modes. The pressure probe applies no radiation
+reaction. Default dimensions and loss assumptions are estimates. The
+optional native `kernel` graph refuses contact dissipation.

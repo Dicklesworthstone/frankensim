@@ -871,7 +871,7 @@ impl KitMaterials {
                 self.striker.poisson_ratio(),
             )
         };
-        crate::kit::hertz_pair(
+        crate::hertz::sphere_law(
             self.striker_tip_radius_m,
             tip,
             (

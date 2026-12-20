@@ -1,7 +1,7 @@
 // Live drum-kit piece worker (ES module Worker): owns one fs-vkplate piece (engine.js) and
-// feeds one lane of fs-live-mix. Samples are microphone pressure [Pa] times a fixed gain, which the
-// page sets for the 5x grid; on the grid picked here it is scaled so that a stroke is as loud as on
-// 5x (levels.js, engine_levels.json beside the wasm).
+// feeds one lane of fs-live-mix. Samples are microphone pressure [Pa]
+// times a fixed receiver sensitivity [FS/Pa]. Omitting gain requests common
+// pressure. A supplied mixer fader requests the established listening mix.
 //
 // Main thread -> worker
 //   {type:'init', piece, port, gasRecord?, gasSources?, materials?, hihatPedal?, gain?, aheadFrames?, chunk?, scales?, minRealtime?, benchMs?, fieldHz?, fieldFrames?, bursts?}
@@ -36,11 +36,10 @@
 //   {type:'stopScore'}                      drop the rest of the score (ringing continues)
 //   {type:'resync', epoch}                  render for the clock as it is now (after a mix flush)
 //   {type:'stop'}                           end the sequence (ringing continues)
-//   {type:'gain', gain}                     a new page gain (scaled by the same levelFix)
+//   {type:'gain', gain}                     a new receiver sensitivity [FS/Pa]
 // Worker -> main thread
 //   {type:'ready', info, gasRecord?, hihatPedal?, xy:Float32Array, h, radius, scale, realtime, levelFix, levels, refused}
-//       levelFix  the factor on the page's gain for this grid (1 on 5x); levels: 'ok', or 'none' when
-//                 engine_levels.json is missing or was measured with another wasm (gain unscaled)
+//       pressureGain is the final FS/Pa. Common pressure always has levelFix=1.
 //       refused   [{scale, message}]: each grid of the search whose build refused, with the engine's own
 //                 text (the closed hi-hat's pedal load that never settles, for example); [] when none did
 //   {type:'burst', frame, stepMs, count, v:Float32Array}    the first milliseconds after a stroke: `count`
@@ -51,12 +50,12 @@
 //   {type:'error', message}
 import init, { KitPiece } from './engine.js';
 import { createLane } from '../lane.js';
-import { levelFix, settleSnare } from './levels.js';
+import { pressureGain, levelFix, settleSnare } from './levels.js';
 import { gasSourcePacket } from '../gas-sources.js';
 
 let piece = null;
 let lane = null;
-let gain = 0.03; // = the page's gain times fix
+let gain;
 let fix = 1;
 let fieldEvery = 1000 / 30;
 let fieldFrames = 0; // > 0: fields paced by audio frames instead of wall time
@@ -95,14 +94,17 @@ function bench(p, benchMs, minRealtime) {
   }
 }
 
-// The level table, only if it was measured with this very wasm (a stale table would scale wrongly).
-async function loadLevels(wasmBytes) {
+// Only use monitor measurements for this actual binary. A missing table,
+// stale binary or unavailable digest leaves the explicit channel fader alone.
+async function monitorLevels(wasm) {
   try {
-    const r = await fetch(new URL('./engine_levels.json', import.meta.url));
+    if (!globalThis.crypto?.subtle) return null;
+    const [bytes, r] = await Promise.all([
+      wasm.clone().arrayBuffer(), fetch(new URL('./engine_levels.json', import.meta.url)),
+    ]);
     if (!r.ok) return null;
     const table = await r.json();
-    if (!globalThis.crypto || !crypto.subtle) return table; // plain-http dev server: cannot check
-    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', await wasmBytes));
+    const h = new Uint8Array(await crypto.subtle.digest('SHA-256', bytes));
     return Array.from(h, (b) => b.toString(16).padStart(2, '0')).join('') === table.wasmSha256 ? table : null;
   } catch {
     return null;
@@ -298,10 +300,12 @@ self.onmessage = async (event) => {
   try {
     if (m.type === 'init') {
       const wasm = await fetch(new URL('./engine_bg.wasm', import.meta.url));
-      const levels = loadLevels(wasm.clone().arrayBuffer());
+      gain = pressureGain(m.gain);
+      const mixed = m.gain !== undefined && m.piece !== 'hihat'
+        && m.materials === undefined && m.gasSources === undefined;
+      const levels = mixed ? monitorLevels(wasm) : null;
       await init({ module_or_path: wasm });
       const table = await levels;
-      const pageGain = Number.isFinite(m.gain) ? m.gain : gain;
       if (Number.isFinite(m.fieldHz)) fieldEvery = m.fieldHz > 0 ? 1000 / m.fieldHz : Infinity;
       if (Number(m.fieldFrames) > 0) { fieldFrames = Math.max(128, Math.round(Number(m.fieldFrames))); fieldEvery = Infinity; }
       if (m.bursts === false) bursts = false;
@@ -313,14 +317,9 @@ self.onmessage = async (event) => {
       const pick = choose(m.piece, m.scales || [2.5, 3, 3.5, 4, 5, 6, 7, 8], m.minRealtime || 1.7, Number(m.benchMs) > 0 ? Number(m.benchMs) : 112, gasRecord, materials, gasSources, hihatPedal, refused);
       const selected = pick.piece || makePiece(m.piece, pick.scale, gasRecord, materials, gasSources, hihatPedal);
       piece = m.piece === 'snare' ? settleSnare(selected) : selected;
-      // The grid correction table describes the original material presets.
-      // A source-bound swap keeps the declared pressure gain; it is never
-      // normalized back to a bronze/Mylar stroke's level.
-      // The shared pedal trajectory has no measured level table; keep its declared gain.
-      const measuredLevels = m.piece !== 'hihat' && materials === undefined && gasSources === undefined
-        && (m.piece !== 'snare' || table?.snarePreloadSettled === true);
-      fix = measuredLevels ? levelFix(table, m.piece, pick.scale, pageGain) : 1;
-      gain = pageGain * fix;
+      const calibrated = table && (m.piece !== 'snare' || table.snarePreloadSettled === true);
+      fix = calibrated ? levelFix(table, m.piece, pick.scale, gain) : 1;
+      gain *= fix;
       const engine = {
         idle: () => piece.asleep(),
         apply: (e) => {
@@ -383,7 +382,7 @@ self.onmessage = async (event) => {
       };
       lane = createLane(m.port, engine, { aheadFrames: m.aheadFrames || 1024, chunk: m.chunk });
       const xy = piece.surfaceXY();
-      post({ type: 'ready', info: JSON.parse(piece.info()), gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, levelFix: fix, levels: table && measuredLevels ? 'ok' : 'none', refused }, [xy.buffer]);
+      post({ type: 'ready', info: JSON.parse(piece.info()), gasRecord, hihatPedal, xy, h: piece.surfaceH(), radius: piece.radius(), scale: pick.scale, realtime: pick.realtime, pressureGain: gain, levelFix: fix, levels: calibrated ? 'ok' : 'none', refused }, [xy.buffer]);
     } else if (!piece || !lane) {
       return;
     } else if (m.type === 'strike') {
@@ -401,7 +400,7 @@ self.onmessage = async (event) => {
     } else if (m.type === 'stop') {
       lane.stopSequence();
     } else if (m.type === 'gain') {
-      gain = (Number(m.gain) || 0) * fix;
+      gain = pressureGain(m.gain) * fix;
     }
   } catch (e) {
     post({ type: 'error', message: e && e.message ? String(e.message) : String(e) });

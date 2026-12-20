@@ -9,7 +9,7 @@ export const SNAPSHOT_DESCRIPTOR_SCHEMA = 'frankensim.runtime.snapshot_descripto
 export const WINDOW_LEDGER_SCHEMA = 'frankensim.window_ledger.v1';
 
 /**
- * Parse a URL query string to choose between the legacy `engine-drum` crate and
+ * Parse a URL query string to choose between `fs-diaphragm-live` and
  * the generic `fs-runtime-wasm` assembly binding (`?engine=assembly`).
  *
  * @param {string | undefined} [search]

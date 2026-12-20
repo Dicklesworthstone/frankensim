@@ -276,6 +276,7 @@ impl From<FmmError> for BemError {
     }
 }
 
+pub mod closed_cylinder;
 pub mod exterior_observer;
 pub mod helmholtz;
 /// Closed lathed bodies with named aperture patches, for exterior observation of solved flows.

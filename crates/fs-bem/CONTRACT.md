@@ -9,6 +9,17 @@ and retains the small-argument derivative series and coincident-node value.
 The quadrature, pair accumulation order, and power and reciprocity checks
 follow the same native operator.
 
+## Closed cylinder (`closed_cylinder`)
+
+`panels` constructs an oriented polar triangle mesh for a cylinder in
+metres. Region tags distinguish both end caps from the wall, and the
+caps and wall use identical rim vertices. It admits the panel count
+before allocating the boundary. Downstream panel and geometry owners
+check facet validity and closure. G0 and G3 tests compare the faceted
+volume to the regular polygon prism and verify the existing floor-image
+orientation and frequency bounds. This supplies no guarantee of acoustic
+accuracy from geometry alone.
+
 ## Unified exterior-observer service (`exterior_observer`)
 
 - `ExteriorLoadRealization::from_exterior_modes` connects signed panel and

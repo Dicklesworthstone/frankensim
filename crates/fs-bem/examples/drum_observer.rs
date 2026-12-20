@@ -11,9 +11,8 @@
 //!
 //! Sources: every clamped-membrane shape `J_m(j_mn r/a) cos|sin(m theta)`
 //! with `j_mn <= ZERO_LIMIT` on each head, normalized to unit mean square as
-//! fs-vkplate's `radiation::ModeShape` (duplicated here, since fs-vkplate is
-//! a standalone workspace; the table's `probe` rows let fs-vkplate refuse any
-//! difference). A source's trace is the shape's value at each head panel's
+//! the shared disk eigenbasis (the table's probes guard against version
+//! drift). A source's trace is the shape's value at each head panel's
 //! centroid: outward normal velocity per unit modal rate [m/s].
 //!
 //! Producer: `fs_bem::observation_transfers::BemObservation::new_routed`
@@ -48,6 +47,7 @@
 //! `--workers` declares fs-bem's dense workers (bit-identical for every
 //! count). A bake refused after its solves leaves the rows in
 //! OUT.tsv.refused-rows (exact bits).
+use fs_bem::closed_cylinder::{Region, panels};
 use fs_bem::helmholtz::bc::Admittance;
 use fs_bem::helmholtz::bc::incident::{IncidentField, Monopole, RigidImagePlane, solve_scattering};
 use fs_bem::helmholtz::{Formulation, HelmholtzError, Medium, PanelRule};
@@ -166,101 +166,11 @@ fn card(piece: &str) -> Option<Card> {
 
 // ------------------------------------------------------------------ shapes
 
-/// `J_m(x)`, `x >= 0`, by Miller's backward recurrence normalized with
-/// `1 = J_0 + 2 sum J_2k` (fs-vkplate's `radiation::bessel_j`).
-fn bessel_j(order: usize, x: f64) -> f64 {
-    if x == 0.0 {
-        return if order == 0 { 1.0 } else { 0.0 };
-    }
-    let span = order.max(x as usize);
-    let top = 2 * ((span + 24 + (40.0 * span as f64).sqrt() as usize) / 2);
-    let (mut above, mut at) = (0.0, 1.0);
-    let mut even = if top % 2 == 0 { at } else { 0.0 };
-    let mut value = if order == top { at } else { 0.0 };
-    for k in (1..=top).rev() {
-        let below = 2.0 * k as f64 / x * at - above;
-        above = at;
-        at = below;
-        let index = k - 1;
-        if index == order {
-            value = at;
-        }
-        if index >= 2 && index % 2 == 0 {
-            even += at;
-        }
-        if at.abs() > 1e250 {
-            at *= 1e-250;
-            above *= 1e-250;
-            even *= 1e-250;
-            value *= 1e-250;
-        }
-    }
-    value / (at + 2.0 * even)
-}
-
-fn bessel_zero(order: usize, index: usize) -> f64 {
-    let mut found = 0;
-    let (mut x, step) = (order as f64 + 0.5, 0.05);
-    let mut previous = bessel_j(order, x);
-    loop {
-        let next = x + step;
-        let value = bessel_j(order, next);
-        if previous == 0.0 || previous.signum() != value.signum() {
-            found += 1;
-            if found == index {
-                let (mut lo, mut hi) = (x, next);
-                let lo_sign = previous.signum();
-                for _ in 0..200 {
-                    let mid = 0.5 * (lo + hi);
-                    if mid <= lo || mid >= hi {
-                        break;
-                    }
-                    if bessel_j(order, mid).signum() == lo_sign {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                return 0.5 * (lo + hi);
-            }
-        }
-        x = next;
-        previous = value;
-    }
-}
-
-/// Unit mean-square shape on the unit disk (fs-vkplate's `ModeShape`).
-#[derive(Clone, Debug)]
-struct Shape {
-    m: usize,
-    n: usize,
-    zero: f64,
-    scale: f64,
-}
-
-impl Shape {
-    fn new(m: usize, n: usize) -> Shape {
-        let zero = bessel_zero(m, n);
-        let angular = if m == 0 { 1.0 } else { 2.0_f64.sqrt() };
-        Shape { m, n, zero, scale: angular / bessel_j(m + 1, zero).abs() }
-    }
-    fn value(&self, x: f64, y: f64, sine: bool) -> f64 {
-        let r2 = x * x + y * y;
-        if r2 >= 1.0 || (self.m == 0 && sine) {
-            return 0.0;
-        }
-        if r2 == 0.0 {
-            return if self.m == 0 { self.scale } else { 0.0 };
-        }
-        let r = r2.sqrt();
-        let (c, s) = (x / r, y / r);
-        let (mut re, mut im) = (1.0, 0.0);
-        for _ in 0..self.m {
-            (re, im) = (re * c - im * s, re * s + im * c);
-        }
-        self.scale * bessel_j(self.m, self.zero * r) * if sine { im } else { re }
-    }
-}
+#[path = "../../fs-math/src/special/disk_modes.rs"]
+mod disk_modes;
+use disk_modes::ModeShape as Shape;
+#[cfg(test)]
+use disk_modes::bessel_j;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Part {
@@ -345,6 +255,7 @@ fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
     a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
 }
+#[cfg(test)]
 fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
 }
@@ -356,15 +267,6 @@ fn centroid(t: &[[f64; 3]; 3]) -> [f64; 3] {
 }
 
 impl Mesh {
-    /// Push a triangle oriented so its normal has a positive component on `outward`.
-    fn push(&mut self, mut t: [[f64; 3]; 3], outward: [f64; 3], part: Part, body: usize) {
-        if dot(cross(sub(t[1], t[0]), sub(t[2], t[0])), outward) < 0.0 {
-            t.swap(1, 2);
-        }
-        self.tris.push(t);
-        self.part.push(part);
-        self.body.push(body);
-    }
     fn append(&mut self, other: &Mesh) {
         self.tris.extend_from_slice(&other.tris);
         self.part.extend_from_slice(&other.part);
@@ -373,6 +275,7 @@ impl Mesh {
 }
 
 /// `count` points of the unit circle, the first at angle 0.
+#[cfg(test)]
 fn circle(count: usize) -> Vec<(f64, f64)> {
     (0..count)
         .map(|j| {
@@ -382,73 +285,19 @@ fn circle(count: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 
-/// Triangulate the annulus between two concentric rings (inner may be one point).
-fn zipper(mesh: &mut Mesh, inner: &[[f64; 3]], outer: &[[f64; 3]], outward: [f64; 3], part: Part) {
-    let (p, q) = (inner.len(), outer.len());
-    if p == 1 {
-        for o in 0..q {
-            mesh.push([inner[0], outer[o], outer[(o + 1) % q]], outward, part, 0);
-        }
-        return;
-    }
-    let (mut i, mut o) = (0, 0);
-    while i < p || o < q {
-        // advance the ring whose next vertex comes first in angle: (o+1)/q <= (i+1)/p
-        if o < q && (i >= p || (o + 1) * p <= (i + 1) * q) {
-            mesh.push([inner[i % p], outer[o % q], outer[(o + 1) % q]], outward, part, 0);
-            o += 1;
-        } else {
-            mesh.push([inner[i % p], outer[o % q], inner[(i + 1) % p]], outward, part, 0);
-            i += 1;
-        }
-    }
-}
-
-/// The rigid closed drum: two polar-ring caps welded to a ringed shell at
-/// exactly shared rim vertices.
+/// The preset owns only the mapping of surface regions to named ports.
 fn drum_body(radius: f64, depth: f64, sectors: usize, cap_rings: usize) -> Mesh {
-    let rim = circle(sectors);
+    let boundary = panels(radius, depth, sectors, cap_rings, SHELL_ASPECT)
+        .expect("the fixed presets fit the panel budget");
     let mut mesh = Mesh::default();
-    for (z, sign, part) in [(0.0, 1.0, Part::Batter), (-depth, -1.0, Part::Resonant)] {
-        let outward = [0.0, 0.0, sign];
-        let mut inner = vec![[0.0, 0.0, z]];
-        for i in 1..=cap_rings {
-            let ring: Vec<[f64; 3]> = if i == cap_rings {
-                rim.iter().map(|&(c, s)| [radius * c, radius * s, z]).collect()
-            } else {
-                let r = radius * i as f64 / cap_rings as f64;
-                let count = ((sectors * i) as f64 / cap_rings as f64).round().max(3.0) as usize;
-                circle(count).into_iter().map(|(c, s)| [r * c, r * s, z]).collect()
-            };
-            zipper(&mut mesh, &inner, &ring, outward, part);
-            inner = ring;
-        }
-    }
-    let panel = TAU * radius / sectors as f64;
-    let rings = (depth / (SHELL_ASPECT * panel)).ceil().max(1.0) as usize;
-    let height = |k: usize| {
-        if k == 0 {
-            0.0
-        } else if k == rings {
-            -depth
-        } else {
-            -depth * k as f64 / rings as f64
-        }
-    };
-    for k in 0..rings {
-        let (z0, z1) = (height(k), height(k + 1));
-        for j in 0..sectors {
-            let (c0, s0) = rim[j];
-            let (c1, s1) = rim[(j + 1) % sectors];
-            let a = [radius * c0, radius * s0, z0];
-            let b = [radius * c1, radius * s1, z0];
-            let c = [radius * c1, radius * s1, z1];
-            let d = [radius * c0, radius * s0, z1];
-            let (sm, cm) = det::sin_cos(TAU * (j as f64 + 0.5) / sectors as f64);
-            let outward = [cm, sm, 0.0];
-            mesh.push([a, b, c], outward, Part::Shell, 0);
-            mesh.push([a, c, d], outward, Part::Shell, 0);
-        }
+    for panel in boundary {
+        mesh.tris.push(panel.vertices);
+        mesh.body.push(0);
+        mesh.part.push(match panel.region {
+            Region::PositiveCap => Part::Batter,
+            Region::NegativeCap => Part::Resonant,
+            Region::Wall => Part::Shell,
+        });
     }
     mesh
 }

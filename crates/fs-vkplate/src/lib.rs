@@ -42,6 +42,9 @@ pub mod port;
 pub use port::Port;
 mod port_receiver;
 
+/// Rigid cylindrical pressure modes, aperture averages and wall dissipation.
+pub mod cylinder;
+
 pub use fs_material::gas::GasState;
 pub use fs_material::plane_stress_viscosity::PlaneStressViscosity;
 
@@ -2460,7 +2463,7 @@ const LAYER_REACTANCE_WEIGHT: f64 = 0.1;
 pub const LAYER_FIT_TOLERANCE: f64 = 0.01;
 
 /// The wall boundary layers of a set of `AirModes` (opt-in): Pierce's two layers with their half-order law
-/// (Acoustics 1981, sec. 10-4), each mode's share taken from `kit::cylinder_mode_wall_sigma_parts`.
+/// (Acoustics 1981, sec. 10-4), each mode's share taken from `cylinder::cylinder_mode_wall_sigma_parts`.
 /// - The viscous layer dissipates in proportion to `sqrt(omega)` times the air's kinetic energy in the mode. It
 ///   acts on the air coordinate's own velocity `V` as the impedance `A_v sqrt(i omega)`.
 /// - The thermal layer dissipates in proportion to `sqrt(omega)` times the air's potential (pressure) energy.

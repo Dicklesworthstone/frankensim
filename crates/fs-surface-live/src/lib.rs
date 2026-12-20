@@ -1,8 +1,10 @@
-//! Browser binding for the live drum kit: one `KitPiece` per kit piece, each the fs-vkplate
-//! solver on a coarser grid (see `fs_vkplate::live`). A Worker owns each piece and steps it ahead
-//! of playback; the page never post-processes its samples.
+//! Bindings for impact and nodal actuation of plate and membrane structures.
+//! Native callers can bind an arbitrary [Instrument] via [Live::from_assembly].
+//! The browser retains its `KitPiece` ABI and declarative presets, using the
+//! same solver, contact law and pressure receiver.
 
-pub use fs_vkplate::live::{Live, PIECES};
+pub use fs_vkplate::live::{ImpactInterface, Live, PIECES, SurfaceImpact};
+pub use fs_vkplate::{Body, Instrument, Law, Mic, PlateSpec};
 pub use fs_vkplate::materials::KitMaterials;
 
 /// Preset drum heads keep their recording-fitted loss in the live kit until a
@@ -393,8 +395,8 @@ mod tests {
     use super::*;
 
     const HEAD_FILM: &[u8] =
-        include_bytes!("../../../../crates/fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
-    const HICKORY: &[u8] = include_bytes!("../../../../crates/fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
+        include_bytes!("../../fs-vkplate/packs/head-film-pet-mylar-dupont-matsuzawa1959.fsmatpk");
+    const HICKORY: &[u8] = include_bytes!("../../fs-vkplate/packs/stick-hickory-shagbark-fpl-gtr282.fsmatpk");
 
     #[test]
     fn preset_drums_label_their_fitted_head_loss_and_a_card_route_states_its_own() {

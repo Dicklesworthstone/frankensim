@@ -7,9 +7,8 @@
 //! the error of fs-vkplate's compact volume model.
 //!
 //! With `rho = c = a = 1` the angular frequency IS `ka`. Polar cells carry
-//! each shape at their centroid. The shapes here duplicate fs-vkplate's
-//! `radiation::ModeShape` (fs-vkplate is a standalone workspace); the table's
-//! `probe` rows let fs-vkplate refuse any difference.
+//! each shape at their centroid. The producer and the receiving plate solver
+//! use the same disk basis. The table's probes guard against version drift.
 //!
 //! Measured here and written into the table:
 //! - `zmid` rows: diagonal samples at every geometric midpoint of the ka
@@ -52,105 +51,9 @@ const RUNGS: [usize; 3] = [24, 33, 45];
 /// it to count as resolved.
 const RESOLVED_LADDER_CHANGE: f64 = 0.05;
 
-/// `J_m(x)`, `x >= 0`, by Miller's backward recurrence normalized with
-/// `1 = J_0 + 2 sum J_2k` (fs-vkplate's `radiation::bessel_j`).
-fn bessel_j(order: usize, x: f64) -> f64 {
-    if x == 0.0 {
-        return if order == 0 { 1.0 } else { 0.0 };
-    }
-    let span = order.max(x as usize);
-    let top = 2 * ((span + 24 + (40.0 * span as f64).sqrt() as usize) / 2);
-    let (mut above, mut at) = (0.0, 1.0);
-    let mut even = if top % 2 == 0 { at } else { 0.0 };
-    let mut value = if order == top { at } else { 0.0 };
-    for k in (1..=top).rev() {
-        let below = 2.0 * k as f64 / x * at - above;
-        above = at;
-        at = below;
-        let index = k - 1;
-        if index == order {
-            value = at;
-        }
-        if index >= 2 && index % 2 == 0 {
-            even += at;
-        }
-        if at.abs() > 1e250 {
-            at *= 1e-250;
-            above *= 1e-250;
-            even *= 1e-250;
-            value *= 1e-250;
-        }
-    }
-    value / (at + 2.0 * even)
-}
-
-fn bessel_zero(order: usize, index: usize) -> f64 {
-    let mut found = 0;
-    let (mut x, step) = (order as f64 + 0.5, 0.05);
-    let mut previous = bessel_j(order, x);
-    loop {
-        let next = x + step;
-        let value = bessel_j(order, next);
-        if previous == 0.0 || previous.signum() != value.signum() {
-            found += 1;
-            if found == index {
-                let (mut lo, mut hi) = (x, next);
-                let lo_sign = previous.signum();
-                for _ in 0..200 {
-                    let mid = 0.5 * (lo + hi);
-                    if mid <= lo || mid >= hi {
-                        break;
-                    }
-                    if bessel_j(order, mid).signum() == lo_sign {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                return 0.5 * (lo + hi);
-            }
-        }
-        x = next;
-        previous = value;
-    }
-}
-
-/// Unit mean-square shape on the unit disk (fs-vkplate's `ModeShape`).
-struct Shape {
-    m: usize,
-    n: usize,
-    zero: f64,
-    scale: f64,
-}
-
-impl Shape {
-    fn new(m: usize, n: usize) -> Shape {
-        let zero = bessel_zero(m, n);
-        let angular = if m == 0 { 1.0 } else { 2.0_f64.sqrt() };
-        Shape {
-            m,
-            n,
-            zero,
-            scale: angular / bessel_j(m + 1, zero).abs(),
-        }
-    }
-    fn value(&self, x: f64, y: f64, sine: bool) -> f64 {
-        let r2 = x * x + y * y;
-        if r2 >= 1.0 || (self.m == 0 && sine) {
-            return 0.0;
-        }
-        if r2 == 0.0 {
-            return if self.m == 0 { self.scale } else { 0.0 };
-        }
-        let r = r2.sqrt();
-        let (c, s) = (x / r, y / r);
-        let (mut re, mut im) = (1.0, 0.0);
-        for _ in 0..self.m {
-            (re, im) = (re * c - im * s, re * s + im * c);
-        }
-        self.scale * bessel_j(self.m, self.zero * r) * if sine { im } else { re }
-    }
-}
+#[path = "../../fs-math/src/special/disk_modes.rs"]
+mod disk_modes;
+use disk_modes::{ModeShape as Shape, bessel_j};
 
 /// Polar cells of the unit disk with `rings` rings: (centroid, area).
 /// Every ring's sector count is a multiple of this. The cell set is then

@@ -231,9 +231,10 @@ export interface KitReady {
   radius: number;
   scale: number;
   realtime: number;
-  /** Factor on the page's gain (set for the 5x grid) that keeps a stroke as loud on `scale`; 1 on 5x. */
+  /** Receiver sensitivity [FS/Pa] applied to physical pressure. */
+  pressureGain?: number;
+  /** Monitor calibration. Common pressure always reports 1 and "none". */
   levelFix?: number;
-  /** "none": no level table for this wasm, so the gain is unscaled. */
   levels?: "ok" | "none";
   /** Grids of the search whose build refused, with the engine's text; empty when none did (absent from an older worker). */
   refused?: { scale: number; message: string }[];
@@ -304,7 +305,7 @@ export class KitLane {
    * `hihatPedal`: settle the shared `hihat` under this force before benchmarking and playing it.
    * The same gas/material sources and cymbal motion are retained through later pedal commands.
    */
-  constructor(mix: LiveMix, piece: string, opts: { gain: number; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; scales?: number[]; minRealtime?: number; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean }) {
+  constructor(mix: LiveMix, piece: string, opts: { gain?: number; gasRecord?: string; gasSources?: GasSourceOptions; materials?: KitMaterialOptions; hihatPedal?: { initialForceN: number }; aheadFrames?: number; chunk?: number; scales?: number[]; minRealtime?: number; benchMs?: number; fieldHz?: number; fieldFrames?: number; bursts?: boolean }) {
     this.piece = piece;
     this.lane = new LaneWorker<KitReady>(`${LIVE_BASE_URL}/kit/worker.js`, `kit-${piece}`, `the ${piece} engine`, mix, piece, (m) => {
       if (m.type === "field") this.onField?.(m as unknown as KitField);

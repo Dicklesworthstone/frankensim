@@ -7,7 +7,7 @@
 //! both head coordinates are positive downward, and the signed modal areas
 //! integrate cavity COMPRESSION (+ for the batter head, - for the resonant).
 
-use crate::params::{DrumParams, HeadParams, MAX_HEAD_MODES, Refusal};
+use crate::params::{DiaphragmParams, HeadParams, MAX_HEAD_MODES, Refusal, StrikerSpec};
 use fs_couple::render::plate::impact::striker::{RadiusStation, StrikerProperties};
 use fs_plate::shell::head::{TensionedDisk, TensionedDiskSpec};
 use fs_plate::shell::profile::ProfileBudget;
@@ -15,8 +15,7 @@ use fs_plate::{ModePair, SliceOptions};
 
 /// Launch gap between the stick tip and the membrane surface [m] (reference: 0.2 mm).
 pub const LAUNCH_GAP_M: f64 = 0.0002;
-/// Hertz exponent of the reference's estimated tip.
-pub const HERTZ_ALPHA: f64 = 1.5;
+pub use crate::surface::HERTZ_ALPHA;
 
 /// One prepared head: the film pencil, its retained modes and derived rows.
 pub struct Head {
@@ -49,7 +48,7 @@ impl Head {
     }
 }
 
-/// The estimated stick and its contact card (identical to the reference).
+/// Rigid impactor inertia and contact law obtained from its input profile.
 #[derive(Debug, Clone, Copy)]
 pub struct StickCard {
     /// Whole stick mass [kg].
@@ -63,7 +62,7 @@ pub struct StickCard {
 /// A complete built instrument. Immutable until the next rebuild.
 pub struct Instrument {
     /// The admitted declaration this instrument was built from.
-    pub params: DrumParams,
+    pub params: DiaphragmParams,
     /// Batter then resonant head.
     pub heads: [Head; 2],
     /// Shared mesh node coordinates [m] (both heads use the same geometric mesh).
@@ -83,27 +82,31 @@ fn mesh_budget() -> ProfileBudget {
     ProfileBudget { max_nodes: 10_000, max_triangles: 20_000, max_feature_evaluations: 100_000 }
 }
 
-/// The reference's estimated Z5A-shaped stick (main.rs `stick_with_speed`).
-/// Only total length / maximum shaft diameter are published data; stations and
-/// density are editable estimates, not a manufacturer drawing.
-fn stick_card() -> Result<StickCard, Refusal> {
-    let profile = [
-        (0.0, 0.0068), (0.015, 0.007_112), (0.280, 0.007_112), (0.365, 0.0035),
-        (0.380, 0.0025), (0.393, 0.0045), (0.403, 0.0035), (0.4064, 0.0),
-    ]
-    .map(|(position_m, radius_m)| RadiusStation { position_m, radius_m });
-    let mass = StrikerProperties::from_profile(&profile, 800.0, 0.12, 0.400)
-        .map_err(|e| Refusal::new("stick_refused", e.to_string()))?;
-    Ok(StickCard {
-        full_mass_kg: mass.mass_kg,
-        effective_mass_kg: mass.contact_effective_mass_kg,
-        // Hertz research approximation K = 4 E_eff sqrt(R_tip) / 3 with
-        // E_eff = 0.8 GPa and R = 3 mm: estimates, not measured hickory.
-        hertz_stiffness: 4.0 / 3.0 * 0.8e9 * 0.003_f64.sqrt(),
-    })
+impl StrikerSpec {
+    /// Compute I / lever² and the Hertz sphere-on-plane stiffness. Keep
+    /// native profile admission aligned with the 64-scalar browser array.
+    pub fn resolve(&self) -> Result<StickCard, Refusal> {
+        if !(2..=32).contains(&self.profile_m.len())
+            || [self.tip_radius_m, self.effective_modulus_pa, self.launch_gap_m]
+                .iter().any(|x| !x.is_finite() || *x <= 0.0)
+        {
+            return Err(Refusal::new("stick_refused",
+                "need 2..=32 radius stations and positive finite tip radius, reduced modulus and release gap"));
+        }
+        let profile: Vec<_> = self.profile_m.iter()
+            .map(|&[position_m, radius_m]| RadiusStation { position_m, radius_m }).collect();
+        let mass = StrikerProperties::from_profile(&profile, self.density_kg_m3, self.pivot_m, self.contact_m)
+            .map_err(|e| Refusal::new("stick_refused", e.to_string()))?;
+        let hertz_stiffness = crate::surface::sphere_stiffness(self.effective_modulus_pa, self.tip_radius_m)?;
+        Ok(StickCard {
+            full_mass_kg: mass.mass_kg,
+            effective_mass_kg: mass.contact_effective_mass_kg,
+            hertz_stiffness,
+        })
+    }
 }
 
-fn build_head(params: &DrumParams, head: &HeadParams, index: usize) -> Result<Head, Refusal> {
+fn build_head(params: &DiaphragmParams, head: &HeadParams, index: usize) -> Result<Head, Refusal> {
     let name = if index == 0 { "batter" } else { "resonant" };
     // The section owner remains the authority on E, nu, h, rho.
     fs_plate::PlateSection::isotropic(params.young_pa, params.poisson, head.thickness_m, params.density_kg_m3)
@@ -125,7 +128,7 @@ fn build_head(params: &DrumParams, head: &HeadParams, index: usize) -> Result<He
     .map_err(|e| Refusal::new("geometry_refused", format!("{name} head: {e}")))?;
     let tau = core::f64::consts::TAU;
     let window = ((tau * params.band_low_hz).powi(2), (tau * params.band_high_hz).powi(2));
-    let modes = fs_modal::slice_window(&film.model.k, &film.model.m, window, &SliceOptions::default())
+    let modes = fs_plate::modes(&film.model, window, &SliceOptions::default())
         .map_err(|e| Refusal::new("eigen_refused", format!("{name} head eigen-solve: {e}")))?
         .modes;
     if modes.is_empty() {
@@ -163,7 +166,7 @@ impl Instrument {
     ///
     /// # Errors
     /// Parameter admission, FE assembly, eigen-solve, empty window or mode budget.
-    pub fn build(params: DrumParams) -> Result<Self, Refusal> {
+    pub fn build(params: DiaphragmParams) -> Result<Self, Refusal> {
         params.validate()?;
         // Refuse a hopeless window before the eigen-solve spends seconds on
         // modes it could never be allowed to keep (a refused 80-mode solve
@@ -192,30 +195,22 @@ impl Instrument {
         if resonant.film.mesh.nodes.len() != nodes.len() || resonant.film.mesh.tris.len() != tris.len() {
             return Err(Refusal::new("geometry_refused", "the two heads did not produce the same geometric mesh"));
         }
-        let mut nodal_area_m2 = vec![0.0; nodes.len()];
-        for tri in &batter.film.mesh.tris {
-            let [a, b, c] = tri.map(|i| batter.film.mesh.nodes[i]);
-            let area = 0.5 * ((b.0 - a.0) * (c.1 - a.1) - (c.0 - a.0) * (b.1 - a.1));
-            if !area.is_finite() || area <= 0.0 {
-                return Err(Refusal::new("geometry_refused", "head mesh has a non-positive facet"));
-            }
-            for &node in tri {
-                nodal_area_m2[node] += area / 3.0;
-            }
-        }
-        let stick = stick_card()?;
+        let nodal_area_m2 = crate::surface::nodal_areas(&nodes, &tris)?;
+        let stick = params.striker.resolve()?;
         let heads = [batter, resonant];
         let coupled_frequencies_hz = coupled_frequencies(&params, &heads);
         Ok(Self { params, heads, nodes, tris, nodal_area_m2, stick, coupled_frequencies_hz })
     }
 
     /// Adopt parameters that describe the SAME heads, mesh and window (see
-    /// `DrumParams::same_structure`): depth, gas, clock and observation only.
+    /// `DiaphragmParams::same_structure`): depth, gas, striker, clock and observation.
     /// The eigen-solve is reused; the coupled diagnostic is recomputed.
-    pub fn retarget(&mut self, params: DrumParams) {
+    pub(crate) fn retarget(&mut self, params: DiaphragmParams) -> Result<(), Refusal> {
         debug_assert!(params.same_structure(&self.params));
+        self.stick = params.striker.resolve()?;
         self.params = params;
         self.coupled_frequencies_hz = coupled_frequencies(&self.params, &self.heads);
+        Ok(())
     }
 
     /// Batter + resonant retained coordinates.
@@ -263,7 +258,7 @@ impl Instrument {
 
 /// Diagnostic only: what the two heads plus the sealed-air spring ring at for
 /// vanishing amplitude and no stick. The time stepper never reads these.
-fn coupled_frequencies(params: &DrumParams, heads: &[Head; 2]) -> Vec<f64> {
+fn coupled_frequencies(params: &DiaphragmParams, heads: &[Head; 2]) -> Vec<f64> {
     let n = heads[0].mode_count() + heads[1].mode_count();
     let mut areas = heads[0].areas.clone();
     areas.extend(heads[1].areas.iter().map(|a| -a));

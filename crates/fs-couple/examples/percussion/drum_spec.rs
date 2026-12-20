@@ -159,7 +159,7 @@ impl Spec {
         self.admit_clock(dt_s,audio)?;
         let mut films = Vec::with_capacity(2);
         let mut modes = Vec::with_capacity(2);
-        let pi = std::f64::consts::PI;
+        let window = self.band_hz.map(|f| (std::f64::consts::TAU * f).powi(2));
         for i in 0..2 {
             let film = self.head(i)?;
             if let Some(source) = &self.head_materials[i] {
@@ -169,8 +169,7 @@ impl Spec {
                 eprintln!("head {i}: base tension {} N/m, equilibrated tensor variation {:?}; fixed rim, no inferred lug forces or measured-map claim",
                     self.heads[i].tension_n_m,self.tension_variation[i]);
             }
-            let pairs = fs_modal::slice_window(&film.model.k,&film.model.m,
-                ((2.0*pi*self.band_hz[0]).powi(2),(2.0*pi*self.band_hz[1]).powi(2)),
+            let pairs = fs_plate::modes(&film.model, (window[0], window[1]),
                 &fs_plate::SliceOptions::default())?.modes;
             if pairs.is_empty() { return Err(format!("head {i} frequency window is empty; no fallback modes are inserted").into()); }
             films.push(film); modes.push(pairs);

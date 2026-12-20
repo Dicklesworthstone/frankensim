@@ -7,6 +7,13 @@ use std::sync::LazyLock;
 
 use crate::*;
 use crate::coil::{CoilGeometry, CoilWire};
+use crate::hertz::sphere_law;
+pub use crate::cylinder::{
+    CylinderAirMode, bessel_jprime_zeros, cylinder_air_modes,
+    cylinder_mode_wall_sigma, cylinder_mode_wall_sigma_parts,
+};
+#[cfg(test)]
+use crate::cylinder::cylinder_port_shape;
 use crate::kit_card;
 use crate::materials::KitMaterials;
 use fs_material::state_point::IsotropicElasticStatePoint;
@@ -159,7 +166,8 @@ pub fn lower_hybrid_hz(s: &DrumSpec, densities: (f64, f64), gas: &GasState, air_
     let k = [stiffness(s.batter) + cavity, cavity, stiffness(s.reso) + cavity];
     let m = [densities.0 * s.batter.thickness * area + air, densities.1 * s.reso.thickness * area + air];
     let modes: Vec<(f64, f64, f64)> = air_modes_f_max
-        .map_or_else(Vec::new, |f_max| cylinder_air_modes(a, depth, c, f_max))
+        .map(|f_max| cylinder::Cylinder { radius: a, depth }.modes(c, f_max))
+        .transpose()?.unwrap_or_default()
         .into_iter()
         .filter(|md| md.m == 0)
         .map(|md| {
@@ -219,13 +227,7 @@ pub static DECLARED_STICK_LOSS_S_M: LazyLock<f64> =
 pub(crate) fn hertz_stick(tip_radius: f64, e_target: f64, nu_target: f64) -> Law {
     let card = kit_card::shipped();
     // hickory tip on the target: K = 4/3 E* sqrt(R)
-    hertz_pair(tip_radius, card.preset_hickory, (e_target, nu_target), card.fitted_stick_loss_s_m)
-}
-
-/// The existing two-elastic-half-space contact, shared by presets and sources.
-pub(crate) fn hertz_pair(tip_radius: f64, (e_w, nu_w): (f64, f64), (e_target, nu_target): (f64, f64), loss_s_m: f64) -> Law {
-    let es = 1.0 / ((1.0 - nu_w * nu_w) / e_w + (1.0 - nu_target * nu_target) / e_target);
-    Law::Power { k: 4.0 / 3.0 * es * tip_radius.sqrt(), alpha: 1.5, mu: loss_s_m }
+    sphere_law(tip_radius, card.preset_hickory, (e_target, nu_target), card.fitted_stick_loss_s_m)
 }
 
 fn elastic_values(material: &IsotropicElasticStatePoint) -> (f64, f64, f64) {
@@ -1067,7 +1069,7 @@ fn build_cymbal(c: &CymbalSpec, hits: &[(f64, f64, f64, f64)], gas: GasState, ma
         let fp = ins.bodies[ci].footprint(rf * c.radius, 0.0, 0.0);
         // the stick comes down onto the upper surface: plate on side a
         let law = striker.map_or_else(
-            || materials.map_or_else(|| hertz_pair(tip, kit_card::shipped().preset_hickory, (elastic.0, elastic.1), iface.stick_loss_s_m), KitMaterials::impact_law),
+            || materials.map_or_else(|| sphere_law(tip, kit_card::shipped().preset_hickory, (elastic.0, elastic.1), iface.stick_loss_s_m), KitMaterials::impact_law),
             |(_, l, _)| l,
         );
         let mut con = Contact::new(fp.into_iter().map(|(n_, w)| (ci, n_, w)).collect(), vec![(st, 0, 1.0)], 0.0, law);
@@ -1303,7 +1305,7 @@ fn build_hihat(gap: f64, pedal_n: f64, hits: &[(f64, f64)], rim: Law, from: f64,
     for &(t, v) in hits {
         let fp = ins.bodies[ti].footprint(0.85 * ts.radius, 0.0, 0.0);
         let tip = iface.hat_stick_tip_m;
-        let law = materials.map_or_else(|| hertz_pair(tip, kit_card::shipped().preset_hickory, (primary.0, primary.1), iface.stick_loss_s_m), KitMaterials::impact_law);
+        let law = materials.map_or_else(|| sphere_law(tip, kit_card::shipped().preset_hickory, (primary.0, primary.1), iface.stick_loss_s_m), KitMaterials::impact_law);
         let mut con = Contact::new(fp.into_iter().map(|(n_, w)| (ti, n_, w)).collect(), vec![(st, 0, 1.0)], 0.0, law);
         con.active = false;
         ins.contacts.push(con);
@@ -1348,201 +1350,6 @@ pub fn attach_closed_body(p: &mut Piece, spec: &DrumSpec, text: &str) -> Result<
     p.notes.retain(|n| n != OVERHEAD_HEARS_BATTER_ONLY_RECEIPT);
     p.notes.push(receipt);
     Ok(())
-}
-
-/// One acoustic mode of a rigid closed cylinder of radius `a` and depth `L`:
-/// `psi = J_m(alpha r / a) {cos, sin}(m theta) cos(p pi z / L)`, `J_m'(alpha) = 0`, at angular frequency
-/// `c sqrt((alpha / a)^2 + (p pi / L)^2)`; `lambda` is the volume mean of `psi^2`.
-#[derive(Clone, Copy, Debug)]
-pub struct CylinderAirMode {
-    pub m: usize,
-    pub n: usize,
-    pub p: usize,
-    pub sine: bool,
-    pub alpha: f64,
-    pub omega: f64,
-    pub lambda: f64,
-}
-
-/// The positive zeros of `J_m'` below `x_max` (for `m = 0`, those of `J_1`), by a 0.005 scan and bisection.
-pub fn bessel_jprime_zeros(m: usize, x_max: f64) -> Vec<f64> {
-    use crate::radiation::bessel_j;
-    let d = |x: f64| if m == 0 { -bessel_j(1, x) } else { 0.5 * (bessel_j(m - 1, x) - bessel_j(m + 1, x)) };
-    let mut out = vec![];
-    let start = if m == 0 { 1e-3 } else { m as f64 }; // J_m' > 0 on (0, j'_m1) and j'_m1 > m
-    let (mut x0, mut f0) = (start, d(start));
-    let mut x = x0;
-    while x < x_max {
-        x += 5e-3;
-        let f1 = d(x);
-        if f0 == 0.0 || f0.signum() != f1.signum() {
-            let (mut lo, mut hi, mut flo) = (x0, x, f0);
-            for _ in 0..200 {
-                let mid = 0.5 * (lo + hi);
-                if mid <= lo || mid >= hi {
-                    break;
-                }
-                let fm = d(mid);
-                if fm.signum() == flo.signum() {
-                    lo = mid;
-                    flo = fm;
-                } else {
-                    hi = mid;
-                }
-            }
-            let z = 0.5 * (lo + hi);
-            if z < x_max {
-                out.push(z);
-            }
-        }
-        x0 = x;
-        f0 = f1;
-    }
-    out
-}
-
-/// Every mode of the rigid closed cylinder below `f_max` except the uniform (0, 0, 0) one, which a `Cavity`
-/// carries as its lumped term; cosine and sine partners both for `m >= 1`. Sorted by frequency.
-pub fn cylinder_air_modes(radius: f64, depth: f64, sound_speed: f64, f_max: f64) -> Vec<CylinderAirMode> {
-    use crate::radiation::bessel_j;
-    let kmax = 2.0 * PI * f_max / sound_speed;
-    let mut out = vec![];
-    for m in 0.. {
-        let mut alphas: Vec<(usize, f64)> = bessel_jprime_zeros(m, kmax * radius).into_iter().enumerate().map(|(i, a)| (i + 1, a)).collect();
-        if m == 0 {
-            alphas.insert(0, (0, 0.0));
-        }
-        if alphas.is_empty() || (m > 0 && alphas[0].1 > kmax * radius) {
-            break;
-        }
-        for &(n, alpha) in &alphas {
-            let radial = if m == 0 {
-                if n == 0 { 1.0 } else { bessel_j(0, alpha).powi(2) }
-            } else {
-                0.5 * (1.0 - (m * m) as f64 / (alpha * alpha)) * bessel_j(m, alpha).powi(2)
-            };
-            for p in 0.. {
-                let kz = p as f64 * PI / depth;
-                let k2 = (alpha / radius).powi(2) + kz * kz;
-                if k2 > kmax * kmax {
-                    break;
-                }
-                if m == 0 && n == 0 && p == 0 {
-                    continue;
-                }
-                let axial = if p == 0 { 1.0 } else { 0.5 };
-                let omega = sound_speed * k2.sqrt();
-                for sine in if m == 0 { vec![false] } else { vec![false, true] } {
-                    out.push(CylinderAirMode { m, n, p, sine, alpha, omega, lambda: radial * axial });
-                }
-            }
-        }
-    }
-    out.sort_by(|a, b| a.omega.total_cmp(&b.omega).then(a.m.cmp(&b.m)).then(a.p.cmp(&b.p)).then(a.sine.cmp(&b.sine)));
-    out
-}
-
-// Mean of a cylindrical pressure mode over a circular, uniform-flow aperture
-// in the far head. Graf's addition theorem leaves only J_0 on the local
-// azimuthal average; integrating r J_0 gives 2 J_1(k_r b)/(k_r b).
-// References: DLMF 10.23.7 and 10.22.1. This is an aperture average, not
-// the point pressure at its centre, and retains the far head's axial sign.
-fn cylinder_port_shape(mode: &CylinderAirMode, radius: f64, port: &Port) -> f64 {
-    use crate::radiation::bessel_j;
-    let radial_wave_number = mode.alpha / radius;
-    let r = port.pos[0].hypot(port.pos[1]);
-    let theta = port.pos[1].atan2(port.pos[0]);
-    let angular = if mode.m == 0 { 1.0 }
-        else if mode.sine { (mode.m as f64 * theta).sin() }
-        else { (mode.m as f64 * theta).cos() };
-    let z = radial_wave_number * (port.area / PI).sqrt();
-    let average = if z.abs() < 1e-4 {
-        // 2 J_1(z)/z, including the exact axial-mode and vanishing-hole limit.
-        1.0 - z * z / 8.0 + z.powi(4) / 192.0
-    } else { 2.0 * bessel_j(1, z) / z };
-    let axial = if mode.p % 2 == 0 { 1.0 } else { -1.0 };
-    axial * bessel_j(mode.m, radial_wave_number * r) * angular * average
-}
-
-/// The viscothermal boundary-layer loss of one rigid-cylinder air mode (`cylinder_air_modes`), as the free
-/// mode's amplitude decay rate sigma [1/s] (Q = omega / (2 sigma)).
-///
-/// The law: A. D. Pierce, Acoustics: An Introduction to Its Physical Principles and Applications (McGraw-Hill
-/// 1981; ASA reprint 1989), Sec. 10-4, Eq. (10-4.16). It gives the power the acoustic mode loses per unit
-/// area of a rigid wall held at ambient temperature:
-/// (omega rho mu / 2)^(1/2) <v_T^2> + (gamma - 1) (omega rho kappa / (2 c_p))^(1/2) <p^2> / (rho c)^2.
-/// Here v_T is the tangential velocity and p the pressure just outside the layers. The page is 594 of the
-/// retypeset PDF read (jontalle.web.engr.illinois.edu/Public/BOOKS/Pierce-Acoustics.81.pdf); the equation
-/// number is the book's.
-///
-/// Take p = A psi cos(omega t), so v = A grad(psi) sin(omega t) / (rho omega), and the stored energy
-/// A^2 int psi^2 dV / (2 rho c^2). The energy balance then gives
-/// sigma = [ (c / omega)^2 (omega rho mu / 2)^(1/2) int_S |grad_T psi|^2 dS
-///         + (gamma - 1) (omega rho kappa / (2 c_p))^(1/2) int_S psi^2 dS ] / (2 rho int psi^2 dV).
-///
-/// For psi = J_m(alpha r / a) {cos, sin}(m theta) cos(p pi z / L) with J_m'(alpha) = 0, every integral is
-/// closed:
-/// - On the shell (r = a): psi^2, and its azimuthal and axial gradients.
-/// - On both heads (z = 0 and z = L, where cos^2 = 1): int psi^2 dA = R Theta, and
-///   int |grad psi|^2 dA = (alpha / a)^2 R Theta, by Green's identity with the Neumann rim. Here
-///   R = int_0^a J_m^2 r dr = a^2 (1 - m^2 / alpha^2) J_m(alpha)^2 / 2, or a^2 / 2 for the axial modes.
-///
-/// The heads count as rigid walls at ambient temperature. Pierce's criteria (10-4.4a, b) hold for the film:
-/// its thermal effusivity is about 10^4 times the air's, and a 0.19 mm film is about 10^3 times
-/// (10-4.4b)'s bound at 600 Hz. The layers' share of the heads' own motion is not modelled.
-///
-/// Values come from the gas record: viscosity, conductivity, c_p, gamma, density and sound speed. Nothing is
-/// fitted. A non-finite or negative property is refused; zero viscosity and conductivity give sigma = 0,
-/// so Q is infinite.
-pub fn cylinder_mode_wall_sigma(md: &CylinderAirMode, radius: f64, depth: f64, gas: &crate::GasState) -> Result<f64, String> {
-    let (viscous, thermal, scale) = cylinder_mode_wall_terms(md, radius, depth, gas)?;
-    Ok((viscous + thermal) / scale)
-}
-
-/// `cylinder_mode_wall_sigma`'s two terms as decay rates [1/s]: (viscous, thermal), the shares of the free
-/// mode's sigma from the viscous layer (the tangential velocity, so the air's kinetic energy) and from the
-/// thermal layer (the pressure, so its potential energy). Their sum is the sigma to rounding. `AirLayers`
-/// steps each share with its half-order law.
-pub fn cylinder_mode_wall_sigma_parts(md: &CylinderAirMode, radius: f64, depth: f64, gas: &crate::GasState) -> Result<(f64, f64), String> {
-    let (viscous, thermal, scale) = cylinder_mode_wall_terms(md, radius, depth, gas)?;
-    Ok((viscous / scale, thermal / scale))
-}
-
-/// The two wall-loss integrals of Eq. (10-4.16) for one mode and their common divisor `2 rho int psi^2 dV`.
-fn cylinder_mode_wall_terms(md: &CylinderAirMode, radius: f64, depth: f64, gas: &crate::GasState) -> Result<(f64, f64, f64), String> {
-    use crate::radiation::bessel_j;
-    let (rho, c) = (gas.density, gas.sound_speed);
-    let (mu, kap, cp, gamma) = (gas.dynamic_viscosity, gas.thermal_conductivity, gas.specific_heat_cp, gas.gamma);
-    for (name, v) in [("dynamic viscosity", mu), ("thermal conductivity", kap)] {
-        if !(v.is_finite() && v >= 0.0) {
-            return Err(format!("cavity wall loss: the gas record's {name} {v} must be finite and not negative"));
-        }
-    }
-    if !(rho.is_finite() && rho > 0.0 && c.is_finite() && c > 0.0 && cp.is_finite() && cp > 0.0 && gamma.is_finite() && gamma >= 1.0) {
-        return Err(format!("cavity wall loss: gas density {rho}, sound speed {c}, c_p {cp}, gamma {gamma} out of range"));
-    }
-    if !(radius > 0.0 && depth > 0.0 && md.omega.is_finite() && md.omega > 0.0) {
-        return Err(format!("cavity wall loss: mode {md:?} in a {radius} x {depth} m cylinder is out of range"));
-    }
-    let m = md.m as f64;
-    let axial_only = md.m == 0 && md.n == 0;
-    let jm2 = if axial_only { 1.0 } else { bessel_j(md.m, md.alpha).powi(2) };
-    // int over theta of cos^2 (or sin^2) m theta, and of the derivative's sin^2 (or cos^2): equal for m >= 1
-    let theta = if md.m == 0 { 2.0 * PI } else { PI };
-    let (zc, zs) = if md.p == 0 { (depth, 0.0) } else { (0.5 * depth, 0.5 * depth) };
-    let rr = if axial_only {
-        0.5 * radius * radius
-    } else {
-        0.5 * radius * radius * (1.0 - m * m / (md.alpha * md.alpha)) * jm2
-    };
-    let (kr, kz) = (md.alpha / radius, md.p as f64 * PI / depth);
-    let volume_sq = rr * theta * zc;
-    let surface_sq = jm2 * radius * theta * zc + 2.0 * rr * theta;
-    let surface_grad = jm2 * radius * theta * ((m / radius).powi(2) * zc + kz * kz * zs) + 2.0 * kr * kr * rr * theta;
-    let w = md.omega;
-    let viscous = (c / w).powi(2) * (w * rho * mu / 2.0).sqrt() * surface_grad;
-    let thermal = (gamma - 1.0) * (w * rho * kap / (2.0 * cp)).sqrt() * surface_sq;
-    Ok((viscous, thermal, 2.0 * rho * volume_sq))
 }
 
 /// Replace the kit builder's frozen vent radiation resistance with a causal
@@ -1592,110 +1399,29 @@ pub fn attach_cavity_modes(p: &mut Piece, spec: &DrumSpec, f_max: f64) -> Result
 ///   about `sigma (omega / omega_m)^2` of the air spring's share.
 /// - The form landed in 9d3b26242, which damped the air coordinate's own velocity and overcharged it below them.
 ///
+/// The heads count as rigid walls at ambient temperature. Pierce's criteria (10-4.4a, b) hold for the film:
+/// its thermal effusivity is about 10^4 times the air's, and a 0.19 mm film is about 10^3 times
+/// (10-4.4b)'s bound at 600 Hz. The layers' share of the heads' own motion is not modelled.
+///
 /// Without `wall_loss` the result is
 /// `attach_cavity_modes`'s, bit for bit.
 pub fn attach_cavity_modes_with(p: &mut Piece, spec: &DrumSpec, f_max: f64, wall_loss: bool) -> Result<String, String> {
-    use crate::radiation::bessel_j;
-    if !(f_max.is_finite() && f_max > 0.0) {
-        return Err(format!("cavity modes: f_max {f_max} Hz must be positive"));
-    }
-    if p.instrument.step_index != 0 {
-        return Err("cavity modes: attach the pressure basis before the first integration step".into());
-    }
     let find = |head: &str| p.instrument.bodies.iter().position(|b| b.name == format!("{} {head}", spec.name));
     let (Some(batter), Some(resonant)) = (find("batter"), find("resonant")) else {
         return Err(format!("cavity modes: {} has no batter and resonant head bodies", spec.name));
     };
-    // Sealed cavities have no vent identity; the head pair owns its pressure basis.
-    if p.instrument.air_modes.iter().any(|air| {
-        air.heads.iter().any(|(body, _, _)| *body == batter)
-            && air.heads.iter().any(|(body, _, _)| *body == resonant)
-    }) {
-        return Err("cavity modes: attach a drum's pressure basis only once".into());
-    }
+    let index = p.instrument.cavities.iter().position(|cavity| {
+        cavity.heads.len() == 2 && cavity.heads.contains(&batter) && cavity.heads.contains(&resonant)
+    }).ok_or("cavity modes: missing enclosed air between the two heads")?;
     let (rho, c) = (p.instrument.gas.density, p.instrument.gas.sound_speed);
     let (a, l) = (spec.radius, spec.depth);
-    let volume = PI * a * a * l;
-    let modes = cylinder_air_modes(a, l, c, f_max);
-    if let Some(bad) = modes.iter().find(|md| !(md.lambda > 0.0 && md.omega.is_finite())) {
-        return Err(format!("cavity modes: mode {bad:?} has no positive mean square"));
-    }
-    if modes.is_empty() {
-        return Err(format!("cavity modes: none below {f_max} Hz"));
-    }
-    let mut ports = vec![];
-    for (index, cavity) in p.instrument.cavities.iter().enumerate() {
-        if cavity.heads.len() != 2 || !cavity.heads.contains(&batter) || !cavity.heads.contains(&resonant) {
-            continue;
-        }
-        if let Some(port) = &cavity.port {
-            if !port.area.is_finite() || port.area <= 0.0
-                || !port.length.is_finite() || port.length <= 0.0
-                || !port.interior_end_correction.is_finite() || port.interior_end_correction < 0.0
-                || port.length - port.interior_end_correction <= 0.0
-                || !port.pos.iter().all(|x| x.is_finite())
-                || (port.pos[2] + l).abs() > 64.0 * f64::EPSILON * l
-                || port.pos[0].hypot(port.pos[1]) + (port.area / PI).sqrt() > a {
-                return Err("cavity modes: a circular vent must fit inside the resonant head and have finite positive area and inertance length".into());
-            }
-            if p.instrument.air_modes.iter().any(|air| air.ports.iter().any(|(cavity, _)| *cavity == index)) {
-                return Err("cavity modes: attach a vent's pressure basis once, before the first integration step".into());
-            }
-            let shape: Vec<f64> = modes.iter().map(|mode| cylinder_port_shape(mode, a, port)).collect();
-            if shape.iter().any(|g| !g.is_finite()) {
-                return Err("cavity modes: vent pressure projection is not representable".into());
-            }
-            ports.push((index, shape));
-        }
-    }
-    let k = 1.0 / p.instrument.rate;
-    // modes that differ only in their axial order p share one shape on a head: J_m(alpha r / a) {cos, sin}(m th)
-    let mut keys: Vec<(usize, usize, bool, f64)> = vec![];
-    let mut shape = Vec::with_capacity(modes.len());
-    for md in &modes {
-        let s = match keys.iter().position(|q| (q.0, q.1, q.2) == (md.m, md.n, md.sine)) {
-            Some(s) => s,
-            None => {
-                keys.push((md.m, md.n, md.sine, md.alpha));
-                keys.len() - 1
-            }
-        };
-        shape.push(s);
-    }
-    let ns = keys.len();
-    let mut heads = vec![];
-    for (body, at_far_end) in [(batter, false), (resonant, true)] {
-        let b = &p.instrument.bodies[body];
-        let mut g = vec![0.0; ns * b.n];
-        for (s, &(m, _, sine, alpha)) in keys.iter().enumerate() {
-            for i in 0..b.n {
-                let (x, y) = (b.origin[0] + b.xy[i][0], b.origin[1] + b.xy[i][1]);
-                let r = (x * x + y * y).sqrt().min(a);
-                let th = y.atan2(x);
-                let ang = if m == 0 { 1.0 } else if sine { (m as f64 * th).sin() } else { (m as f64 * th).cos() };
-                g[s * b.n + i] = b.h * b.h * bessel_j(m, alpha * r / a) * ang;
-            }
-        }
-        let sign: Vec<f64> = modes.iter().map(|md| if at_far_end && md.p % 2 == 1 { -1.0 } else { 1.0 }).collect();
-        heads.push((body, g, sign));
-    }
-    let kappa: Vec<f64> = modes.iter().map(|md| rho * c * c / (volume * md.lambda)).collect();
-    let wt2: Vec<f64> = modes.iter().map(|md| (2.0 - 2.0 * (md.omega * k).cos()) / (k * k)).collect();
-    let nm = modes.len();
-    let gas = p.instrument.gas.clone();
-    let sigma: Vec<f64> = if wall_loss {
-        modes.iter().map(|md| cylinder_mode_wall_sigma(md, a, l, &gas)).collect::<Result<_, _>>()?
-    } else {
-        vec![]
-    };
-    let layers = if wall_loss {
-        let parts: Vec<(f64, f64)> = modes.iter().map(|md| cylinder_mode_wall_sigma_parts(md, a, l, &gas)).collect::<Result<_, _>>()?;
-        let (sv, st): (Vec<f64>, Vec<f64>) = parts.into_iter().unzip();
-        Some(AirLayers::new(k, &kappa, &wt2, &sv, &st).map_err(|e| format!("cavity wall loss: {e}"))?)
-    } else {
-        None
-    };
-    let loss = if let Some(layers) = &layers {
+    let (slot, modes) = cylinder::Cylinder { radius: a, depth: l }
+        .attach(&mut p.instrument, index, f_max, wall_loss)?;
+    let air = &p.instrument.air_modes[slot];
+    let (nm, ns) = (modes.len(), air.q.len());
+    let gas = &p.instrument.gas;
+    let sigma = &air.sigma;
+    let loss = if let Some(layers) = &air.layers {
         let q = |i: usize| modes[i].omega / (2.0 * sigma[i]);
         let (lo, hi) = (0..nm).fold((0, 0), |(lo, hi), i| (if q(i) < q(lo) { i } else { lo }, if q(i) > q(hi) { i } else { hi }));
         let band: Vec<usize> = (0..nm).filter(|&i| (2000.0..=8000.0).contains(&(modes[i].omega / (2.0 * PI)))).collect();
@@ -1713,29 +1439,6 @@ pub fn attach_cavity_modes_with(p: &mut Piece, spec: &DrumSpec, f_max: f64, wall
     } else {
         "shell rigid, air lossless (no boundary-layer loss: a lower bound)".to_string()
     };
-    // At low frequency mode m contributes kappa_m g_m^2 / wt2_m to
-    // the vent inertance. Keeping the lumped inner correction as well would
-    // count the same near-aperture air twice as the pressure basis converges.
-    // Retain throat + exterior correction, with no fitted residual inertia.
-    // All fallible preparation is complete before changing an existing port.
-    for (cavity, _) in &ports {
-        let port = p.instrument.cavities[*cavity].port.as_mut().expect("admitted vent");
-        port.length -= port.interior_end_correction;
-        port.interior_end_correction = 0.0;
-    }
-    p.instrument.air_modes.push(AirModes {
-        kappa,
-        wt2,
-        x: vec![0.0; nm],
-        xp: vec![0.0; nm],
-        shape,
-        heads,
-        ports,
-        y: vec![0.0; nm],
-        q: vec![0.0; ns],
-        sigma,
-        layers,
-    });
     let first: Vec<String> = modes.iter().filter(|md| !md.sine).take(10)
         .map(|md| format!("({},{},{}) {:.0} Hz", md.m, md.n, md.p, md.omega / (2.0 * PI))).collect();
     Ok(format!(

@@ -13,6 +13,7 @@ import { parsePianoSnapshot } from "../live/pianoClient";
 import { decodeMidi, MAX_MIDI_BYTES } from "../midi/smf";
 import { arrange, gmInstrument, hiHatEventsFrom, hiHatPerformance, pianoEventsFrom, PIECE_NAMES, type Arrangement, type PieceId } from "../midi/arrange";
 import { HIHAT_CLOSED_FORCE_N, HIHAT_TRANSITION_SECONDS } from "../live/hiHat";
+import { KIT_MONITOR as KIT_GAIN } from "../live/kitMonitor";
 import { RollView } from "./roll";
 import { SoundboardView } from "./soundboard3d";
 import { KitView, fmtJ } from "./kit3d";
@@ -32,8 +33,6 @@ const LEAD_WARM_S = 0.85;
 const PIANO_GAIN = 0.8;
 /** Standard stick speeds [m/s] and the live kit's per-piece gains (src/live/kitStage.ts). */
 const STICK: Record<PieceId, number> = { kick: 3.0, snare: 4.5, "snare-off": 4.5, "tom-12": 3.5, "tom-14": 3.5, hihat: 2.5, crash: 6.0, ride: 2.5 };
-// the live kit section's gains (src/live/kitStage.ts), re-derived for the retuned kit (fs-vkplate 96ccf8f1b)
-const KIT_GAIN: Record<PieceId, number> = { kick: 0.0319, snare: 0.0129, "snare-off": 0.0115, "tom-12": 0.0276, "tom-14": 0.0267, hihat: 0.134, crash: 0.0496, ride: 0.182 };
 const IDLE_DISPOSE_MS = 90_000;
 /**
  * Each piece's grid choice: the grid coarsenings it may use (finest first) and the speed it must
@@ -1189,7 +1188,7 @@ function evidenceBody(): HTMLElement {
       p("The engines have limits, and the roll keeps within them where it can: a chord of more than ten notes keeps its bass, its top and its loudest notes; no more than sixteen strikes in any quarter second. The piano simulates 24 sounding keys at once; beyond that the quietest strings are retired early.")),
     el("div", {},
       el("h4", {}, "What is computed"),
-      p("The piano is engine-piano, the grand's own hammer, string, damper and soundboard equations for the keys that are sounding, on the largest soundboard this device keeps up with (16 to 128 coordinates, chosen for this device when the engines start). Each drum piece is fs-vkplate, the plate solver of the drum kit above, on a grid several times coarser, chosen per piece for this device when the engines start. Only the pieces a file uses are started."),
+      p("The piano uses fs-impact-strings to solve hammer contact, strings, dampers and the soundboard for sounding keys. At startup it selects a soundboard size of 16 to 128 coordinates for this device. Each kit part uses fs-vkplate through fs-surface-live, on a coarser grid chosen separately for that part. Only the pieces a file uses are started."),
       p(`Levels: one fixed gain per instrument. The piano plays at 0.8 of its engine's full scale (10 Pa at the microphone). Other kit pieces keep the live kit's gains and existing grid-specific level tables. The shared hi-hat uses the declared gain ${KIT_GAIN.hihat}, with no measured grid-specific loudness table yet. Its pedal changes contact mechanics without an audio fade or gain change. Previous kit-balance and mix-headroom measurements used the separate fixed open/closed hats; the shared pedal pair has not yet been remeasured. There is no reverb, no equaliser and no limiter.`),
       p("The roll's library comes from a jazz chord-progression editor: its chord charts, played as choruses through that editor's own bass and comping generators (the same voicings and grooves it plays), with drum parts written for each groove. Uploaded files go through that editor's MIDI salvage pass, which repairs re-struck, orphaned and unterminated notes and says so, and its rules for naming chords and track roles."),
       p("The soundboard view is the engine's modal sum on its own surface points, heights exaggerated by the factor shown. The kit shows each piece's computed surface velocity; each piece's colour scale follows its own motion down as it decays.")));

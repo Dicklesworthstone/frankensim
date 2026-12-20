@@ -2,9 +2,46 @@
 //! runs (the wasm surface is a thin shell over `LiveDrumCore`).
 use fs_couple::modal_acoustic_time::ModalAcousticState;
 use fs_exec::CancelGate;
-use fs_live_drum::engine::{StrikeOutcome, compile_system};
-use fs_live_drum::instrument::LAUNCH_GAP_M;
-use fs_live_drum::{DrumParams, Instrument, LiveDrumCore};
+use fs_diaphragm_live::engine::{StrikeOutcome, compile_system};
+use fs_diaphragm_live::instrument::LAUNCH_GAP_M;
+use fs_diaphragm_live::{DiaphragmParams as DrumParams, Instrument, LiveDiaphragms as LiveDrumCore};
+
+/// G1/G3. A solid cylindrical test pendulum driving the same sealed pressure
+/// cell. Check transverse inertia about one end independently of quadrature.
+#[test]
+fn a_cylindrical_probe_changes_delivered_work_without_retuning_the_cell() {
+    let mut cell = LiveDrumCore::new(r#"{
+        "striker_profile_m":[0,0.005,0.15,0.005],"striker_density_kg_m3":1200,
+        "striker_pivot_m":0,"striker_contact_m":0.15,"tip_radius_m":0.005,
+        "tip_effective_modulus_pa":100000000,"launch_gap_m":0.0005,"substeps":4
+    }"#).unwrap();
+    let assembly = cell.instrument();
+    let frequencies = assembly.coupled_frequencies_hz.clone();
+    let m = 1200.0 * std::f64::consts::PI * 0.005_f64.powi(2) * 0.15;
+    let effective = m * (1.0 / 3.0 + 0.005_f64.powi(2) / (4.0 * 0.15_f64.powi(2)));
+    assert!((assembly.stick.full_mass_kg / m - 1.0).abs() < 1e-13);
+    assert!((assembly.stick.effective_mass_kg / effective - 1.0).abs() < 1e-13);
+    let roundtrip = DrumParams::default().overlay_json(&assembly.params.to_json()).unwrap();
+    assert_eq!(assembly.params, roundtrip);
+    cell.strike(0.02, 0.0, 1.0).unwrap();
+    let reference = cell.render_f32(512);
+    assert!(reference.iter().any(|p| *p != 0.0));
+    let first = cell.snapshot();
+    assert!((first.ledger.supplied_j / (0.5 * effective) - 1.0).abs() < 1e-13);
+    for invalid in [r#"{"striker_profile_m":[0,1,2]}"#, r#"{"striker_pivot_m":0.15}"#,
+        r#"{"tip_radius_m":0}"#, r#"{"tip_effective_modulus_pa":-1}"#, r#"{"launch_gap_m":-0.1}"#] {
+        assert!(cell.rebuild(invalid).is_err());
+        assert_eq!(cell.snapshot().q, first.q);
+        assert_eq!(cell.instrument().params, roundtrip);
+    }
+    assert!(!cell.rebuild(r#"{"striker_density_kg_m3":2400}"#).unwrap());
+    assert_eq!(cell.instrument().coupled_frequencies_hz, frequencies);
+    cell.strike(0.02, 0.0, 1.0).unwrap();
+    let pressure = cell.render_f32(512);
+    assert_ne!(reference, pressure);
+    assert!((cell.snapshot().ledger.supplied_j / effective - 1.0).abs() < 1e-13);
+    assert!(cell.take_refusal().is_none());
+}
 
 /// G3: the same geometry receives a new atmosphere through the actual browser
 /// rebuild path. Cavity mechanics, receiver timing and PCM all follow it.
@@ -240,12 +277,12 @@ fn info_json_is_parseable_and_declares_scope() {
     let info = drum.info_json();
     assert!(info.starts_with('{') && info.ends_with('}'));
     for needle in ["\"mechanical_rate_hz\":768000", "\"frequencies_hz\":[204.6", "\"no_claim\":", "\"provenance\":",
-        "\"snapshot_layout\":", "\"coupled_frequencies_hz\":[218.0", fs_live_drum::live::HEAD_LOSS_RECEIPT] {
+        "\"snapshot_layout\":", "\"coupled_frequencies_hz\":[218.0", fs_diaphragm_live::live::HEAD_LOSS_RECEIPT] {
         assert!(info.contains(needle), "{needle} missing from {info}");
     }
     // The page shows no_claim, so the fitted head loss is labelled wherever the
     // offline drum would print its STATED UNKNOWN receipt.
-    assert!(fs_live_drum::live::NO_CLAIM.contains(fs_live_drum::live::HEAD_LOSS_RECEIPT));
+    assert!(fs_diaphragm_live::live::NO_CLAIM.contains(fs_diaphragm_live::live::HEAD_LOSS_RECEIPT));
     // Balanced braces/brackets outside strings: a cheap structural check.
     let (mut depth, mut in_string, mut escape) = (0i32, false, false);
     for ch in info.chars() {

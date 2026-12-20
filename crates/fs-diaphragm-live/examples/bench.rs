@@ -13,10 +13,10 @@
 use fs_couple::modal_acoustic_time::ModalAcousticState;
 use fs_exec::CancelGate;
 #[cfg(feature = "kernel")]
-use fs_live_drum::engine::compile_graph;
-use fs_live_drum::engine::{Voice, compile_system};
-use fs_live_drum::instrument::{Instrument, LAUNCH_GAP_M};
-use fs_live_drum::{DrumParams, LiveDrumCore, Mechanics};
+use fs_diaphragm_live::engine::compile_graph;
+use fs_diaphragm_live::engine::{Voice, compile_system};
+use fs_diaphragm_live::instrument::{Instrument, LAUNCH_GAP_M};
+use fs_diaphragm_live::{DiaphragmParams as DrumParams, LiveDiaphragms as LiveDrumCore, Mechanics};
 use std::io::Write;
 use std::time::Instant;
 
@@ -111,7 +111,7 @@ fn rt(arg: Option<&String>) -> Result<(), Error> {
     Ok(())
 }
 
-fn render(p: DrumParams, frames: usize, strikes: &[(usize, [f64; 2], f64)]) -> Result<(Vec<f64>, Vec<f64>, fs_live_drum::Ledger), Error> {
+fn render(p: DrumParams, frames: usize, strikes: &[(usize, [f64; 2], f64)]) -> Result<(Vec<f64>, Vec<f64>, fs_diaphragm_live::Ledger), Error> {
     let mut drum = LiveDrumCore::new(&p.to_json())?;
     let mut a = Vec::with_capacity(frames);
     let mut b = Vec::with_capacity(frames);

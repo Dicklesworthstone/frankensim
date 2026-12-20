@@ -1,4 +1,4 @@
-//! Declared SI inputs of the live drum and their typed refusals.
+//! Declared SI inputs of a gas-backed pair of circular diaphragms.
 //!
 //! Every field is a physical or numerical-resolution input. There is no pitch,
 //! gain, normalization or "tone" parameter: frequencies come only from the
@@ -139,13 +139,29 @@ impl Mechanics {
 pub(crate) fn kernel_unavailable() -> Refusal {
     Refusal::new(
         "kernel_unavailable",
-        "this build has no kernel mechanics: build fs-live-drum with the cargo feature kernel",
+        "this build has no kernel mechanics: build fs-diaphragm-live with the cargo feature kernel",
     )
 }
 
-/// Complete declared instrument, numerics and observation.
+/// Rigid body of revolution striking the first diaphragm. Sections are
+/// piecewise-linear (axial position, radius) in metres. Contact curvature
+/// is independent of the resolution used to integrate the mass profile.
 #[derive(Debug, Clone, PartialEq)]
-pub struct DrumParams {
+pub struct StrikerSpec {
+    pub profile_m: Vec<[f64; 2]>,
+    pub density_kg_m3: f64,
+    pub pivot_m: f64,
+    pub contact_m: f64,
+    pub tip_radius_m: f64,
+    /// Reduced elastic modulus of the two contacting solids [Pa].
+    pub effective_modulus_pa: f64,
+    /// Clearance from the actual moving surface at release [m].
+    pub launch_gap_m: f64,
+}
+
+/// Complete declared transducer, numerics and observation.
+#[derive(Debug, Clone, PartialEq)]
+pub struct DiaphragmParams {
     /// Clear vibrating head radius [m].
     pub radius_m: f64,
     /// Shell depth = head separation [m]; sets the sealed air volume.
@@ -178,6 +194,8 @@ pub struct DrumParams {
     pub mic_resonant_m: [f64; 3],
     /// Fixed pressure that maps to float sample 1.0 [Pa]. Not adaptive.
     pub full_scale_pa: f64,
+    /// Geometry and inertial and elastic data of the impactor.
+    pub striker: StrikerSpec,
     /// Hunt-Crossley internal contact loss chi [s/m]; 0 = the reference's elastic Hertz tip.
     pub contact_loss_s_m: f64,
     /// Separation at which the departing stick is caught by the player [m].
@@ -192,7 +210,7 @@ pub const MAX_HEAD_MODES: usize = 63;
 /// Fixed audio output rate [Hz].
 pub const OUTPUT_RATE_HZ: u32 = 48_000;
 
-impl Default for DrumParams {
+impl Default for DiaphragmParams {
     /// The offline reference's estimated 14 x 6.5 inch drum (drum_spec.rs
     /// `Spec::reference`), its 5 x 32 mesh and its 80-500 Hz head window.
     fn default() -> Self {
@@ -222,6 +240,20 @@ impl Default for DrumParams {
             // peaks at 191 Pa at this microphone and a 4 m/s stroke at 441 Pa.
             // Fixed, never adaptive; overs are counted, not limited.
             full_scale_pa: 400.0,
+            // Estimated hickory profile, grip and contact. Only total length
+            // and maximum shaft diameter follow the published Z5A dimensions.
+            striker: StrikerSpec {
+                profile_m: vec![
+                    [0.0, 0.0068], [0.015, 0.007_112], [0.280, 0.007_112], [0.365, 0.0035],
+                    [0.380, 0.0025], [0.393, 0.0045], [0.403, 0.0035], [0.4064, 0.0],
+                ],
+                density_kg_m3: 800.0,
+                pivot_m: 0.12,
+                contact_m: 0.400,
+                tip_radius_m: 0.003,
+                effective_modulus_pa: 0.8e9,
+                launch_gap_m: crate::instrument::LAUNCH_GAP_M,
+            },
             contact_loss_s_m: 0.0,
             catch_gap_m: 0.005,
             mechanics: Mechanics::Module,
@@ -283,7 +315,7 @@ fn harmonics(key: &str, value: &Value) -> Result<[[f64;2]; TENSION_HARMONIC_COUN
     }
 }
 
-impl DrumParams {
+impl DiaphragmParams {
     /// Overlay a flat JSON object on `self`. Unknown keys are refused, so a
     /// misspelled slider cannot silently leave the instrument unchanged.
     ///
@@ -334,6 +366,21 @@ impl DrumParams {
                 "mic_batter_m" => self.mic_batter_m = vector(k, value)?,
                 "mic_resonant_m" => self.mic_resonant_m = vector(k, value)?,
                 "full_scale_pa" => self.full_scale_pa = scalar(k, value)?,
+                "striker_profile_m" => {
+                    let Value::Numbers(flat) = value else {
+                        return Err(bad("striker_profile_m needs axial position and radius pairs in metres"));
+                    };
+                    if flat.len() < 4 || flat.len() % 2 != 0 {
+                        return Err(bad("striker_profile_m needs at least two complete position and radius pairs"));
+                    }
+                    self.striker.profile_m = flat.chunks_exact(2).map(|p| [p[0], p[1]]).collect();
+                }
+                "striker_density_kg_m3" => self.striker.density_kg_m3 = scalar(k, value)?,
+                "striker_pivot_m" => self.striker.pivot_m = scalar(k, value)?,
+                "striker_contact_m" => self.striker.contact_m = scalar(k, value)?,
+                "tip_radius_m" => self.striker.tip_radius_m = scalar(k, value)?,
+                "tip_effective_modulus_pa" => self.striker.effective_modulus_pa = scalar(k, value)?,
+                "launch_gap_m" => self.striker.launch_gap_m = scalar(k, value)?,
                 "contact_loss_s_m" => self.contact_loss_s_m = scalar(k, value)?,
                 "catch_gap_m" => self.catch_gap_m = scalar(k, value)?,
                 "mechanics" => {
@@ -346,7 +393,7 @@ impl DrumParams {
                 _ => {
                     return Err(Refusal::new(
                         "unknown_parameter",
-                        format!("\"{k}\" is not a parameter of the live drum"),
+                        format!("\"{k}\" is not a diaphragm or striker parameter"),
                     ));
                 }
             }
@@ -401,6 +448,7 @@ impl DrumParams {
         self.atmosphere.state().validate_coherence()
             .map_err(|e| Refusal::new("gas_refused", e.to_string()))?;
         positive("full_scale_pa", self.full_scale_pa)?;
+        self.striker.resolve()?;
         for (name, mic) in [("mic_batter_m", self.mic_batter_m), ("mic_resonant_m", self.mic_resonant_m)] {
             if mic.iter().any(|v| !v.is_finite()) || mic[2] < 0.05 || mic.iter().any(|v| v.abs() > 20.0) {
                 return Err(bad(format!("{name} must be finite, within 20 m, and at least 0.05 m off its head plane")));
@@ -491,6 +539,8 @@ impl DrumParams {
             json::numbers(&all)
         };
         let n = json::number;
+        let striker = &self.striker;
+        let profile = striker.profile_m.iter().flatten().copied().collect::<Vec<_>>();
         format!(
             concat!(
                 "{{\"radius_m\":{},\"depth_m\":{},",
@@ -504,6 +554,9 @@ impl DrumParams {
                 "\"band_low_hz\":{},\"band_high_hz\":{},\"substeps\":{},",
                 "\"gas\":{},",
                 "\"mic_batter_m\":{},\"mic_resonant_m\":{},\"full_scale_pa\":{},",
+                "\"striker_profile_m\":{},\"striker_density_kg_m3\":{},",
+                "\"striker_pivot_m\":{},\"striker_contact_m\":{},",
+                "\"tip_radius_m\":{},\"tip_effective_modulus_pa\":{},\"launch_gap_m\":{},",
                 "\"contact_loss_s_m\":{},\"catch_gap_m\":{},\"mechanics\":{}}}"
             ),
             n(self.radius_m), n(self.depth_m),
@@ -517,6 +570,9 @@ impl DrumParams {
             n(self.band_low_hz), n(self.band_high_hz), self.substeps,
             json::string(self.atmosphere.declaration()),
             json::numbers(&self.mic_batter_m), json::numbers(&self.mic_resonant_m), n(self.full_scale_pa),
+            json::numbers(&profile), n(striker.density_kg_m3),
+            n(striker.pivot_m), n(striker.contact_m),
+            n(striker.tip_radius_m), n(striker.effective_modulus_pa), n(striker.launch_gap_m),
             n(self.contact_loss_s_m), n(self.catch_gap_m), json::string(self.mechanics.name()),
         )
     }
@@ -525,6 +581,7 @@ impl DrumParams {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::DiaphragmParams as DrumParams;
 
     #[test]
     fn defaults_are_the_reference_drum_and_round_trip_through_json() {

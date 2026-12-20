@@ -43,116 +43,9 @@ pub const GEOMETRY: &str = "unit-disk-in-infinite-rigid-baffle";
 /// the compact volume model's error (`R_compact / R_baffled`), never applied.
 pub const MODE_SET: &str = "clamped-membrane-bessel";
 
-/// `J_m(x)` for `x >= 0` by Miller's backward recurrence, normalized with
-/// `1 = J_0 + 2 sum J_2k`. Accurate to about 1e-14 of the largest value for
-/// the orders and arguments of the table (`x` below about 60).
-pub fn bessel_j(order: usize, x: f64) -> f64 {
-    if !(x.is_finite() && x >= 0.0) {
-        return f64::NAN;
-    }
-    if x == 0.0 {
-        return if order == 0 { 1.0 } else { 0.0 };
-    }
-    let span = order.max(x as usize);
-    let top = 2 * ((span + 24 + (40.0 * span as f64).sqrt() as usize) / 2);
-    let (mut above, mut at) = (0.0, 1.0);
-    let mut even = if top % 2 == 0 { at } else { 0.0 };
-    let mut value = if order == top { at } else { 0.0 };
-    for k in (1..=top).rev() {
-        let below = 2.0 * k as f64 / x * at - above;
-        above = at;
-        at = below;
-        let index = k - 1;
-        if index == order {
-            value = at;
-        }
-        if index >= 2 && index % 2 == 0 {
-            even += at;
-        }
-        if at.abs() > 1e250 {
-            at *= 1e-250;
-            above *= 1e-250;
-            even *= 1e-250;
-            value *= 1e-250;
-        }
-    }
-    value / (at + 2.0 * even)
-}
-
-/// The `index`-th positive zero of `J_order` (`index >= 1`), by bracketing
-/// and bisection to adjacent floating-point values.
-pub fn bessel_zero(order: usize, index: usize) -> f64 {
-    let mut found = 0;
-    let (mut x, step) = (order as f64 + 0.5, 0.05);
-    let mut previous = bessel_j(order, x);
-    loop {
-        let next = x + step;
-        let value = bessel_j(order, next);
-        if previous == 0.0 || previous.signum() != value.signum() {
-            found += 1;
-            if found == index {
-                let (mut lo, mut hi) = (x, next);
-                let lo_sign = previous.signum();
-                for _ in 0..200 {
-                    let mid = 0.5 * (lo + hi);
-                    if mid <= lo || mid >= hi {
-                        break;
-                    }
-                    if bessel_j(order, mid).signum() == lo_sign {
-                        lo = mid;
-                    } else {
-                        hi = mid;
-                    }
-                }
-                return 0.5 * (lo + hi);
-            }
-        }
-        x = next;
-        previous = value;
-    }
-}
-
-/// One clamped-membrane shape `J_m(j r) cos(m theta)` (or `sin`) on the unit
-/// disk, scaled so its mean square over the disk is one: the integral of its
-/// square over a disk of radius `a` is `pi a^2`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct ModeShape {
-    pub m: usize,
-    pub n: usize,
-    pub zero: f64,
-    scale: f64,
-}
-
-impl ModeShape {
-    pub fn new(m: usize, n: usize) -> ModeShape {
-        let zero = bessel_zero(m, n);
-        // integral_0^1 J_m(j r)^2 r dr = J_{m+1}(j)^2 / 2, and the angular
-        // mean square of cos(m theta) is 1/2 for m >= 1 (1 for m = 0).
-        let angular = if m == 0 { 1.0 } else { 2.0_f64.sqrt() };
-        let scale = angular / bessel_j(m + 1, zero).abs();
-        ModeShape { m, n, zero, scale }
-    }
-
-    /// Value at `(x, y)` in disk radii; zero on and outside the rim. An
-    /// `m = 0` shape has no sine parity.
-    pub fn value(&self, x: f64, y: f64, sine: bool) -> f64 {
-        let r2 = x * x + y * y;
-        if r2 >= 1.0 || (self.m == 0 && sine) {
-            return 0.0;
-        }
-        if r2 == 0.0 {
-            return if self.m == 0 { self.scale } else { 0.0 };
-        }
-        let r = r2.sqrt();
-        // cos(m theta) + i sin(m theta) = ((x + i y) / r)^m, by multiplication.
-        let (c, s) = (x / r, y / r);
-        let (mut re, mut im) = (1.0, 0.0);
-        for _ in 0..self.m {
-            (re, im) = (re * c - im * s, re * s + im * c);
-        }
-        self.scale * bessel_j(self.m, self.zero * r) * if sine { im } else { re }
-    }
-}
+#[path = "../../fs-math/src/special/disk_modes.rs"]
+mod disk_modes;
+pub use disk_modes::{ModeShape, bessel_j, bessel_zero};
 
 /// A parsed table: family blocks of `zhat` at increasing `ka` samples.
 #[derive(Clone, Debug)]
@@ -1156,19 +1049,6 @@ impl ModalAirLoad {
                     Some((r_c, m_c))
                 } else {
                     None
-                };
-                let viscous_resistance = match viscous {
-                    Some((areal_density, coincidence_hz)) => {
-                        let layer = crate::air_loss::plate_viscous_layer(
-                            areal_density,
-                            omega,
-                            omega / (2.0 * std::f64::consts::PI * coincidence_hz),
-                            2,
-                            gas,
-                        )?;
-                        layer.loss_factor * modal_mass * omega
-                    }
-                    None => 0.0,
                 };
                 let viscous_resistance = match viscous {
                     Some((areal_density, coincidence_hz)) => {

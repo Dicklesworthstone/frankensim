@@ -9,6 +9,7 @@ import { createLiveMix, KitLane, type GasSourceOptions, type KitBurst, type KitF
 import { HIHAT_CLOSED_FORCE_N, HIHAT_TRANSITION_SECONDS } from "./hiHat";
 import { LiveMidiInput, type MidiInputState } from "./midiInput";
 import { LiveKitMidi, type LiveKitPieceId as PieceId } from "./kitMidi";
+import { KIT_MONITOR } from "./kitMonitor";
 
 /** Slow-motion factor for the replay of each stroke's first milliseconds. */
 const SLOW = 60;
@@ -20,8 +21,6 @@ interface PieceDef {
   key: string;
   /** Default stick or beater speed, m/s. */
   speed: number;
-  /** Fixed output gain (Pa to full scale), see the evidence note. */
-  gain: number;
   kind: "drum" | "kick" | "cymbal" | "hat";
   /** Finish of a drum shell, or bronze tone of a cymbal. */
   finish?: string;
@@ -60,21 +59,18 @@ const HAT_SCALES = [2.5, 3, 3.5, 4, 4.5, 6, 7, 8];
  */
 const DONOR = { kick: [6, 7, 8], rack: [5, 6], floor: [4, 5, 6] };
 
-// Gains: each piece's 50 ms loudness matched to the real kit's (Salamander overheads), capped so a
-// standard stroke peaks at 0.55 of full scale (the live cymbals' attacks are too sharp to match).
-const SNARE: PieceDef = { id: "snare", name: "Snare", key: "S", speed: 4.5, gain: 0.0129, kind: "drum", finish: "#c9cdd3", benchMs: 450, scales: [6, 7, 8] };
+const SNARE: PieceDef = { id: "snare", name: "Snare", key: "S", speed: 4.5, kind: "drum", finish: "#c9cdd3", benchMs: 450, scales: [6, 7, 8] };
 const PIECES: PieceDef[] = [
-  { id: "kick", name: "Kick", key: "B", speed: 3.0, gain: 0.0319, kind: "kick", finish: "#5c1d1a", scales: DONOR.kick },
+  { id: "kick", name: "Kick", key: "B", speed: 3.0, kind: "kick", finish: "#5c1d1a", scales: DONOR.kick },
   SNARE,
-  { id: "tom-12", name: "Rack tom", key: "T", speed: 3.5, gain: 0.0276, kind: "drum", finish: "#5c1d1a", scales: DONOR.rack },
-  { id: "tom-14", name: "Floor tom", key: "F", speed: 3.5, gain: 0.0267, kind: "drum", finish: "#5c1d1a", scales: DONOR.floor },
-  { id: "hihat", name: "Hi-hat", key: "H", speed: 2.5, gain: 0.134, kind: "hat", scales: HAT_SCALES },
-  { id: "crash", name: "Crash", key: "C", speed: 6.0, gain: 0.0496, kind: "cymbal" },
-  { id: "ride", name: "Ride", key: "R", speed: 2.5, gain: 0.182, kind: "cymbal" },
+  { id: "tom-12", name: "Rack tom", key: "T", speed: 3.5, kind: "drum", finish: "#5c1d1a", scales: DONOR.rack },
+  { id: "tom-14", name: "Floor tom", key: "F", speed: 3.5, kind: "drum", finish: "#5c1d1a", scales: DONOR.floor },
+  { id: "hihat", name: "Hi-hat", key: "H", speed: 2.5, kind: "hat", scales: HAT_SCALES },
+  { id: "crash", name: "Crash", key: "C", speed: 6.0, kind: "cymbal" },
+  { id: "ride", name: "Ride", key: "R", speed: 2.5, kind: "cymbal" },
 ];
-// One visible snare, two independent histories. Use the MIDI player's wires-off
-// gain and offer the same grids and stick speed to both live simulations.
-const VOICES: PieceDef[] = [...PIECES, { ...SNARE, id: "snare-off", name: "Snare, wires off", gain: 0.0115 }];
+// One visible snare, two independent pressure histories and monitor faders.
+const VOICES: PieceDef[] = [...PIECES, { ...SNARE, id: "snare-off", name: "Snare, wires off" }];
 
 /** Where each piece sits, in a 1000-wide design space: centre, radii (perspective ellipse), draw order. */
 interface Spot { cx: number; cy: number; rx: number; ry: number; z: number }
@@ -152,7 +148,12 @@ export function mountLiveKit(root: HTMLElement): void {
   const dynLabel = el("span", { class: "num small" }, "mf");
   dyn.addEventListener("input", () => { dynLabel.textContent = dynName(Number(dyn.value)); });
   const buttons = el("div", { class: "kit-keys" });
+  const output = el("select", { "aria-label": "Kit playback scale" },
+    el("option", { value: "monitor" }, "Listening mix"),
+    el("option", { value: "headroom" }, "Listening mix · −3 dB"),
+    el("option", { value: "pressure" }, "Common pressure · 200 Pa"));
   const controls = el("div", { class: "kit-controls" },
+    el("label", {}, el("span", { class: "small muted" }, "Playback "), output),
     el("label", { class: "kit-dyn" }, el("span", { class: "small muted" }, "Stroke"), dyn, dynLabel),
     snareMode,
     hatMode, el("label", { class: "kit-dyn" }, el("span", { class: "small muted" }, "Pedal force"), hatForce, hatForceLabel));
@@ -392,7 +393,8 @@ export function mountLiveKit(root: HTMLElement): void {
     el("p", { class: "small" }, "Choose Wires on or Wires off, then press S or tap the snare. Each setting has its own simulated drum and can keep ringing while you play the other. The surface shows the last one struck. The buttons do not move wires on a vibrating drum."),
     el("p", { class: "small" }, "Each piece is the same finite-difference solver as the drum kit above: tensioned Mylar heads with the air between them, von Kármán bronze shells, Hertz stick contacts, a felt beater, snare wires and a pedal-clamped hi-hat whose rims rub with dry friction. Here it runs on a grid several times coarser (picked per piece for this device when you start), so it is cheaper and loses detail above a few kHz. A piece that has gone quiet is not stepped until it is struck again."),
     el("p", { class: "small" }, "Press H or touch the hi-hat to strike it. O releases the pedal; P presses it. The force slider moves the same pull rod between 0 and 80 N over 120 ms, preserving both cymbals' motion. Closing a ringing hat brings its rims into contact; pedal-only actions add no stick strike. The starting force is settled before playback."),
-    el("p", { class: "small muted" }, "The colours are the computed transverse velocity of the surface (warm up, cool down), drawn from the solver state about 20 ms ahead of what you hear. Energy is the kinetic energy of the piece; force is the peak stick force of the last stroke. Levels use one fixed gain per piece. Where a measured table exists, gain is rescaled for the chosen grid; the shared hi-hat keeps its declared gain throughout pedal motion and has no open/closed level correction."));
+    el("p", { class: "small muted" }, "The colours show computed transverse surface velocity (warm up, cool down) about 20 ms ahead of the sound. Energy is the kinetic energy of the piece. Force is the peak stick force of the last stroke."),
+    el("p", { class: "small muted" }, "Choose playback before starting. Listening mix uses a fixed fader per channel and the available grid calibrations to keep quiet parts audible. Overlapping hits can exceed full scale. The −3 dB option gives the whole mix more headroom. Common pressure maps 200 Pa to full scale on every channel and grid. All three play the same simulated microphone pressures."));
   root.replaceChildren(el("div", { class: "panel kit-live" }, stage, el("div", { class: "kit-bar" }, controls, buttons), midiPanel, atmosphere, materialsPanel, hud, evidence));
   root.style.minHeight = "0";
 
@@ -407,6 +409,7 @@ export function mountLiveKit(root: HTMLElement): void {
 
   let ctx: AudioContext | null = null;
   let mix: LiveMix | null = null;
+  let outputTrim: GainNode | null = null;
   let running = false;
   let W = 0, H = 0, S = 1, layout = WIDE, ox = 0, oy = 0;
   let paintStatic = true;
@@ -692,11 +695,14 @@ export function mountLiveKit(root: HTMLElement): void {
     for (const L of lives.values()) { L.lane?.dispose(); L.lane = null; L.field = null; L.kinetic = 0; L.replay = null; L.lastStrike = null; L.failure = null; }
     mix?.dispose();
     mix = null;
+    outputTrim?.disconnect();
+    outputTrim = null;
     // nothing plays: the audio device rests until the next start resumes it
     if (ctx?.state === "running") void ctx.suspend();
     overlay.hidden = false;
     start.textContent = "▶ Start the kit";
     start.disabled = false;
+    output.disabled = false;
     hud.textContent = "";
     readout.hidden = true;
   };
@@ -716,6 +722,9 @@ export function mountLiveKit(root: HTMLElement): void {
     claimPlayback(onClaimed);
     const my = ++session;
     const initialHatForceN = hatForceN;
+    const monitor = output.value !== "pressure";
+    const headroom = output.value === "headroom";
+    output.disabled = true;
     start.disabled = true;
     start.textContent = "Building the kit…";
     atmosphereStatus.textContent = `Building in ${environment.label}…`;
@@ -727,13 +736,20 @@ export function mountLiveKit(root: HTMLElement): void {
       const materials = await selectedMaterials.load();
       const gasSources = await environment.load?.();
       if (my !== session) return;
-      const m = await createLiveMix(ctx, ctx.destination);
+      const trim = headroom ? ctx.createGain() : null;
+      const m = await createLiveMix(ctx, trim ?? ctx.destination);
       if (my !== session) { m.dispose(); return; }
+      if (trim) {
+        trim.gain.value = 10 ** (-3 / 20);
+        trim.connect(ctx.destination);
+        outputTrim = trim;
+      }
       mix = m;
       let built = 0;
       await Promise.all(VOICES.map(async (def) => {
         const L = lives.get(def.id)!;
-        const lane = new KitLane(m, def.id, { gain: def.gain, gasRecord: environment.record, gasSources, materials,
+        const lane = new KitLane(m, def.id, { gasRecord: environment.record, gasSources, materials,
+          gain: monitor ? KIT_MONITOR[def.id] : undefined,
           ...(def.id === "hihat" ? { hihatPedal: { initialForceN: initialHatForceN } } : {}),
           aheadFrames: KIT_AHEAD_FRAMES, minRealtime: 1.7, benchMs: def.benchMs, scales: def.scales, fieldHz: 45 });
         L.lane = lane;

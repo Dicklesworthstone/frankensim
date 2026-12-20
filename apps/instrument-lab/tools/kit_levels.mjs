@@ -1,11 +1,11 @@
-// Loudness and peak of each live kit piece's standard stroke on every grid a page may pick, measured
-// with the kit wasm itself, for public/live/kit/levels.js (grid-independent output level).
-// usage: node tools/kit_levels.mjs KIT_DIR > KIT_DIR/engine_levels.json   (engine-kit/build-wasm.sh)
+// Offline diagnostic of pressure and grid sensitivity for the listening mix.
+// Common-pressure playback bypasses the table entirely.
+// usage: node tools/kit_levels.mjs KIT_DIR > KIT_DIR/engine_levels.json
 //
 // The standard stroke is the live kit's: src/live/kitStage.ts hitCentre() at the piece's default
 // stick speed (the player's STICK). Loudness is the largest RMS over a 400 ms window (20 ms hop) of
 // the first second at unit gain [Pa]; peak is the largest |sample| [Pa]. The table records the wasm's
-// SHA-256, and the Worker uses it only beside that exact wasm.
+// SHA-256 so comparisons can identify the solver binary.
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
@@ -70,7 +70,7 @@ for (const name of JSON.parse(mod.pieces())) {
           for (let k = 0; k < FRAMES; k += 128) {
             if (state.foot && state.force > 0 && k === 1920) p.setPedalForce(80, .005);
             const out = p.render(128, 1);
-            if (!out.every(Number.isFinite)) throw new Error(`${name}@${scale}: nonfinite calibration audio`);
+            if (!out.every(Number.isFinite)) throw new Error(`${name}@${scale}: nonfinite pressure`);
             for (let i = 0; i < out.length; i++) { const v = out[i]; cs[k + i + 1] = cs[k + i] + v * v; peak = Math.max(peak, Math.abs(v)); }
           }
           for (let i = 0; i + WINDOW <= FRAMES; i += HOP) level = Math.max(level, Math.sqrt((cs[i + WINDOW] - cs[i]) / WINDOW));

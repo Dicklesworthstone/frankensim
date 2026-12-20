@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { test } from "node:test";
-import { settleSnare } from "../public/live/kit/levels.js";
+import { pressureGain, settleSnare } from "../public/live/kit/levels.js";
 
 // Run the production worker and audio-frame scheduler. Only WASM physics and
 // browser ports are substituted; native rod/contact trajectories have Rust tests.
@@ -88,7 +88,7 @@ async function kit(options: Record<string, unknown> = {}, prepare = true,
     .replace(/^import .*;\n/gm, "")
     .replaceAll("import.meta.url", '"https://example.invalid/live/kit/worker.js"');
   runInNewContext(`${lane}\n${worker}`, {
-    self, KitPiece: Piece, init: async () => {}, MessageChannel: Channel, setInterval: () => 0, settleSnare,
+    self, KitPiece: Piece, init: async () => {}, MessageChannel: Channel, setInterval: () => 0, settleSnare, pressureGain,
     performance: { now: () => wall }, URL, Float32Array, Uint8Array,
     fetch: async () => ({ ok: true, clone() { return this; },
       arrayBuffer: async () => new ArrayBuffer(0), json: async () => ({ measured: true }) }),

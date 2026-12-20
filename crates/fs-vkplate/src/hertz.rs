@@ -14,6 +14,25 @@
 
 use std::f64::consts::PI;
 
+#[path = "../../fs-dcontact/src/hertz_sphere.rs"]
+pub mod sphere;
+
+fn isotropic_compliance(a: (f64, f64), b: (f64, f64)) -> f64 {
+    (1.0 - a.1 * a.1) / a.0 + (1.0 - b.1 * b.1) / b.0
+}
+
+/// Spherical normal contact on two admitted half-spaces. Material pairs
+/// hold (Young's modulus [Pa], Poisson's ratio). The normal loss coefficient
+/// multiplies closing speed in the Hunt–Crossley law.
+pub(crate) fn sphere_law(radius_m: f64, a: (f64, f64), b: (f64, f64), loss_s_m: f64) -> crate::Law {
+    let modulus = 1.0 / isotropic_compliance(a, b);
+    crate::Law::Power {
+        k: sphere::coefficient(modulus, radius_m),
+        alpha: sphere::EXPONENT,
+        mu: loss_s_m,
+    }
+}
+
 /// Quadrature points over the circle; resolves contact ellipses with b/a in [1e-2, 1e2].
 const QUADRATURE: usize = 4096;
 
@@ -87,7 +106,7 @@ impl EllipticHertz {
     /// The contact of two isotropic bodies, (E, nu) each, whose gap has principal radii `r2`
     /// along x2 and `r3` along x3 [m] (a flat against a body of those radii).
     pub fn isotropic(a: (f64, f64), b: (f64, f64), r2: f64, r3: f64) -> Result<Self, String> {
-        let h = ((1.0 - a.1 * a.1) / a.0 + (1.0 - b.1 * b.1) / b.0) / PI;
+        let h = isotropic_compliance(a, b) / PI;
         Self::solve(h, h, 0.5 / r2, 0.5 / r3)
     }
 

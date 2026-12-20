@@ -6,7 +6,7 @@
 //! owns is the honest bookkeeping around that owner in a never-ending live
 //! session:
 //!
-//! - **One stick.** A strike launches the stick 0.2 mm above the current
+//! - **One striker.** A strike launches the tip at the declared gap above the current
 //!   membrane surface with the declared downward speed (kinetic energy, not a
 //!   force pulse). After the tip has rebounded and separated by `catch_gap_m`
 //!   the player catches it: the stick leaves the mechanical system and its
@@ -18,7 +18,7 @@
 //!   accepted head states carried over bit-for-bit. The sealed-air spring and
 //!   the elastic contact have no hidden history, so nothing is reset.
 //!
-//! **The kernel mechanics** (`DrumParams::mechanics = Kernel`, cargo feature
+//! **The kernel mechanics** (`DiaphragmParams::mechanics = Kernel`, cargo feature
 //! `kernel`). The same description ([`describe`]) is declared on fs-system's
 //! composition kernel by fs-couple's `ImpactGraph` ([`compile_graph`]): the
 //! stick a modal structure, both heads and the sealed air one exact
@@ -30,10 +30,11 @@
 //! owner: neither couples radiation back into the heads. The kernel's
 //! contact has no heat port, so these mechanics refuse a contact loss.
 
-use crate::instrument::{HERTZ_ALPHA, Instrument, LAUNCH_GAP_M};
+use crate::instrument::{HERTZ_ALPHA, Instrument};
 use crate::params::{Mechanics, OUTPUT_RATE_HZ, Refusal};
 use fs_couple::modal_acoustic_time::{ModalAcousticState, ModalAcousticTimeBudget};
-use fs_couple::pcm_wav::baffled::{BaffledPressure, RayleighMedium, SurfaceSample};
+use crate::surface::{Trace, radiation_samples, sphere_contact};
+use fs_couple::pcm_wav::baffled::{BaffledPressure, RayleighMedium};
 #[cfg(feature = "kernel")]
 use fs_couple::render::plate::impact::graph::ImpactGraph;
 use fs_couple::render::plate::impact::linear::{LinearImpactConfig, LinearImpactSystem, VolumeConnection};
@@ -239,18 +240,14 @@ pub fn describe(
             initial: vec![state],
             damping_per_s: vec![0.0],
         });
-        let mut contact = vec![0.0; total];
-        contact[0] = weight;
-        for (i, shape) in row.iter().enumerate() {
-            contact[1 + i] = -shape;
-        }
-        let obstacle = Obstacle::new(
-            contact, 1, total, vec![0.0], vec![1.0], inst.stick.hertz_stiffness, HERTZ_ALPHA,
-            "estimated isotropic Hertz tip: E_eff=0.8GPa, R=3mm; not identified hickory-shell contact".into(),
-        )
-        .and_then(|o| o.with_internal_loss(inst.params.contact_loss_s_m))
-        .map_err(mechanics_refusal)?;
-        contacts.push(obstacle);
+        contacts.push(sphere_contact(
+            total,
+            Trace { offset: 0, coefficients: &[weight] },
+            Trace { offset: 1, coefficients: row },
+            inst.params.striker.effective_modulus_pa,
+            inst.params.striker.tip_radius_m,
+            inst.params.contact_loss_s_m,
+        )?);
     }
     let mut offset = 0;
     for head in &inst.heads {
@@ -337,7 +334,7 @@ struct StepEnergy {
     residual_j: f64,
 }
 
-/// The owner that steps a voice's mechanics (`DrumParams::mechanics`).
+/// The owner that steps a voice's mechanics (`DiaphragmParams::mechanics`).
 // One owner per voice, moved only when a launch or catch rebuilds it, so the
 // module's larger image stays inline rather than behind a box on every step.
 #[allow(clippy::large_enum_variant)]
@@ -427,19 +424,7 @@ fn microphone(inst: &Instrument, head: usize, rate_hz: u32) -> Result<BaffledPre
     // Outward normal velocity: the batter radiates upward (coordinates are
     // positive DOWNWARD, hence -phi); the resonant head radiates downward (+phi).
     let sign = if head == 0 { -1.0 } else { 1.0 };
-    let mut surface = Vec::with_capacity(inst.nodes.len());
-    for (node, point) in inst.nodes.iter().enumerate() {
-        let shapes = &h.node_shapes[node * count..(node + 1) * count];
-        // Fixed-rim nodes do not move and radiate nothing.
-        if shapes.iter().all(|s| *s == 0.0) {
-            continue;
-        }
-        surface.push(SurfaceSample {
-            position_m: [point[0], point[1], 0.0],
-            area_m2: inst.nodal_area_m2[node],
-            mode_shape: shapes.iter().map(|s| sign * s).collect(),
-        });
-    }
+    let surface = radiation_samples(&inst.nodes, &inst.nodal_area_m2, &h.node_shapes, count, sign)?;
     let position = if head == 0 { inst.params.mic_batter_m } else { inst.params.mic_resonant_m };
     BaffledPressure::new_multirate(
         &surface,
@@ -625,7 +610,7 @@ impl Voice {
         Ok(())
     }
 
-    /// Launch the stick 0.2 mm above the CURRENT membrane surface.
+    /// Release at the declared clearance above the current membrane surface.
     fn launch(&mut self, inst: &Instrument, strike: Strike) -> Result<(), Refusal> {
         let heads = self.head_states();
         let mut membrane = 0.0;
@@ -633,7 +618,7 @@ impl Voice {
             membrane += shape * state.displacement_m_sqrt_kg;
         }
         let tip = ModalAcousticState {
-            displacement_m_sqrt_kg: (membrane - LAUNCH_GAP_M) * self.sqrt_mass,
+            displacement_m_sqrt_kg: (membrane - inst.params.striker.launch_gap_m) * self.sqrt_mass,
             velocity_m_sqrt_kg_per_s: strike.speed_m_s * self.sqrt_mass,
         };
         let system = Owner::compile(inst, self.rate_hz, &heads, Some((tip, &strike.row)), &self.gate)?;

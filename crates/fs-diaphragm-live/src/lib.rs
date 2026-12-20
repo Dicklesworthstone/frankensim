@@ -1,18 +1,16 @@
-//! fs-live-drum: the live, in-browser two-head drum.
+//! Real-time impact on two tensioned diaphragms coupled by a sealed gas volume.
 //!
-//! This crate is the REDUCED REAL-TIME MODEL shown on the FrankenSim demo
-//! site, explicitly separate from the offline reference render. It contains no
-//! physics of its own: it ports the minimal `drum-modal` construction of
-//! `crates/fs-couple/examples/percussion` onto the public library API and adds
-//! only the live-session bookkeeping (stick lifecycle, energy ledger, typed
-//! refusals, a flat browser boundary).
+//! Geometry, prestress, gas, rigid impactor profile, contact and receivers
+//! are independent inputs. The browser retains its LiveDrum export and the
+//! default description for the percussion page. Native callers can supply
+//! a different transducer to [LiveDiaphragms::from_params].
 //!
 //! | Stage | Owner |
 //! |---|---|
 //! | Circular film mesh, DKT bending + membrane prestress pencil | `fs-plate` `TensionedDisk` |
 //! | Eigenmodes inside the declared window | `fs-modal` `slice_window` |
 //! | Exact-ZOH modal bodies + sealed-air spring + tip contact | `fs-couple` `LinearImpactSystem` |
-//! | The same description as a graph on the composition kernel (`DrumParams::mechanics`, cargo feature `kernel`) | `fs-couple` `ImpactGraph` on `fs-system` |
+//! | The same description as a graph on the composition kernel (`DiaphragmParams::mechanics`, cargo feature `kernel`) | `fs-couple` `ImpactGraph` on `fs-system` |
 //! | Hertz (optionally Hunt-Crossley) contact potential | `fs-dcontact` `Obstacle` |
 //! | Pressure at the microphones, anti-aliased to 48 kHz | `fs-couple` `BaffledPressure` + `Decimator` |
 //!
@@ -23,11 +21,12 @@ pub mod instrument;
 pub mod json;
 pub mod live;
 pub mod params;
+pub mod surface;
 
 pub use engine::{BenchReport, Ledger, Snapshot, StrikeOutcome, Voice};
 pub use instrument::Instrument;
-pub use live::LiveDrumCore;
-pub use params::{Atmosphere, DrumParams, Mechanics, Refusal};
+pub use live::LiveDiaphragms;
+pub use params::{Atmosphere, DiaphragmParams, Mechanics, Refusal, StrikerSpec};
 
 /// Which fused multiply-add executes FrankenSim's `f64::mul_add` chains in
 /// this build. Results are bit-identical on every path; only speed differs.
@@ -53,8 +52,8 @@ pub fn fma_path() -> &'static str {
 #[cfg(target_arch = "wasm32")]
 mod wasm {
     use crate::engine::StrikeOutcome;
-    use crate::live::{LiveDrumCore, flatten_snapshot};
-    use crate::params::{DrumParams, Refusal};
+    use crate::live::{LiveDiaphragms, flatten_snapshot};
+    use crate::params::{DiaphragmParams, Refusal};
     use wasm_bindgen::prelude::*;
 
     /// A typed refusal as a JS `Error` with `name = "FsRefusal"` and a
@@ -69,7 +68,7 @@ mod wasm {
     /// The live drum. All inputs are SI; see `info()` for the built instrument.
     #[wasm_bindgen]
     pub struct LiveDrum {
-        core: LiveDrumCore,
+        core: LiveDiaphragms,
     }
 
     #[wasm_bindgen]
@@ -78,7 +77,7 @@ mod wasm {
         /// (`"{}"` builds the offline reference's 14 x 6.5 inch drum).
         #[wasm_bindgen(constructor)]
         pub fn new(params_json: &str) -> Result<LiveDrum, JsValue> {
-            LiveDrumCore::new(params_json).map(|core| Self { core }).map_err(|r| refuse(&r))
+            LiveDiaphragms::new(params_json).map(|core| Self { core }).map_err(|r| refuse(&r))
         }
 
         /// The same, with the atmosphere resolved from `gas_record` through
@@ -87,7 +86,7 @@ mod wasm {
         #[wasm_bindgen(js_name = withGasSources)]
         pub fn with_gas_sources(params_json: &str, gas_record: &str, bytes: &[u8], lengths: &[u32],
             water_species: &str, phase: &str) -> Result<LiveDrum, JsValue> {
-            LiveDrumCore::with_gas_sources(params_json, gas_record, bytes, lengths, water_species, phase)
+            LiveDiaphragms::with_gas_sources(params_json, gas_record, bytes, lengths, water_species, phase)
                 .map(|core| Self { core }).map_err(|r| refuse(&r))
         }
 
@@ -242,7 +241,7 @@ mod wasm {
     /// The reference defaults as the flat JSON object the constructor accepts.
     #[wasm_bindgen]
     pub fn default_params() -> String {
-        DrumParams::default().to_json()
+        DiaphragmParams::default().to_json()
     }
 
     /// Provenance and no-claim text, `{"provenance":..,"no_claim":..}`.

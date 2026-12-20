@@ -2,7 +2,7 @@
 
 ## Purpose and layer
 
-`fs-vkplate` is a standalone L4 physics and acoustics crate (`[package.metadata.frankensim] layer = "L4"`, own Cargo workspace) providing a time-domain finite-difference solver for struck thin plates, clamped membranes, and shallow shells forming a drum kit.
+`fs-vkplate` is a standalone L4 physics and acoustics crate (`[package.metadata.frankensim] layer = "L4"`, own Cargo workspace) providing a time-domain finite-difference solver for struck thin plates, clamped membranes and shallow shells.
 
 It owns:
 
@@ -15,6 +15,11 @@ Dependencies stay strictly Franken-only (`fs-contact`, `fs-la`, `fs-material`, `
 
 ## Public types and semantics
 
+- `live::Live::from_assembly` binds an unstepped structure with one receiver to a surface index, a free point probe, an inactive or newly declared power contact and an optional signed force at an independent node. The solver clock must be an integer multiple of 48 kHz up to 32×. It admits up to 8.5 s of preload and a stability ratio below 0.95. `schedule_force` starts from the current signed force. Nonpositive or nonfinite strike speeds leave the state unchanged. The G3 inspection-cover case checks reversed actuation pressure, arbitrary body ordering, quiescence and an independently launched probe.
+- The Bessel basis in `fs-math/src/special/disk_modes.rs` is shared by the plate loading and both BEM table producers. Its finite-order Miller recurrence is scoped to the tabulated disk modes. The circular waveguide test checks two cutoff roots and angular parity.
+- `live::Live::launch_probe` accepts a normal traction patch by node and weight. The weights are nonnegative and sum to one. They serve as both a displacement trace and its work-conjugate force map. The interactive `strike` wrapper applies its own pointer bounds before using this same connection.
+- `read_pressure` continues native assemblies through silent free flight. Browser presets opt into suspension after sustained quiet to conserve their worklet budget.
+- `cylinder::Cylinder` computes the rigid-wall pressure basis, the Pierce viscous and thermal wall integrals and the area-mean pressure on a circular vent. `attach` takes the index of a lumped cavity, derives axial phase from each moving end surface and replaces the vent's inner end correction exactly once. Dimensions are metres. The frequency cutoff is in Hz and below the time step's Nyquist limit. Preparation admits at most 65,536 modes, radial argument 128 and 16,777,216 projection coefficients. The G1 calibration-tube case checks the first two axial frequencies, pressure parity and reaction on one moving end. These are reduced linear acoustics with rigid isothermal wall layers and staircase area quadrature.
 - Core solver (`src/lib.rs`): `Body`, `Instrument`, `PlateSpec`, `Mic`, `standard_gas()`, stability admission (`stability()`), stepping (`step`, `try_step`), and discrete energy / dissipation accounts (`discrete_energy`, `dissipated_j`, etc.).
 - Kit presets and sourced assemblies (`src/kit.rs`, `src/kit_card.rs`): drum and cymbal builders, printed-weight shell scaling, cavity-mode and causal-vent attachments (`attach_cavity_modes`, `attach_baffled_vent_radiation`, `attach_shell_radiation`). All hardcoded drum, cymbal, snare-wire, alloy, striker/rim interface, and Skrodzka (2006) Table 1 preset tables are loaded bit-for-bit via `OnceLock` / `LazyLock` from `data/instruments/descriptions/kit/salamander-kit.preset.tsv` (`frankensim.instrument-preset.v1`) with per-row canonical provenance classes (`tests/preset_cards.rs`).
 - Source-bound material and striker definitions (`src/materials.rs`, `src/reference_inertia.rs`): `PlateReferenceDensity` (`Volumetric` and `Areal`), re-exported `GasState` and `PlaneStressViscosity`.

@@ -48,6 +48,14 @@ export interface DrumParams {
   mic_resonant_m: [number, number, number];
   /** Pressure that maps to sample value 1.0 [Pa]. Fixed; never adaptive. */
   full_scale_pa: number;
+  /** Alternating axial positions and radii [m] along the rigid impactor. */
+  striker_profile_m: number[];
+  striker_density_kg_m3: number;
+  striker_pivot_m: number;
+  striker_contact_m: number;
+  tip_radius_m: number;
+  tip_effective_modulus_pa: number;
+  launch_gap_m: number;
   /** Hunt-Crossley contact loss chi [s/m]; 0 = the reference's elastic Hertz tip. */
   contact_loss_s_m: number;
   /** Separation at which the departing stick is caught [m]. */

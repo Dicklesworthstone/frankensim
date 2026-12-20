@@ -16,8 +16,8 @@
 //! `tests/impact_graph.rs` gates `ImpactGraph::step`), the browser build
 //! (the default and wasm builds have no kernel), timing (`examples/bench.rs`).
 
-use fs_live_drum::engine::StrikeOutcome;
-use fs_live_drum::{LiveDrumCore, Mechanics};
+use fs_diaphragm_live::engine::StrikeOutcome;
+use fs_diaphragm_live::{LiveDiaphragms as LiveDrumCore, Mechanics};
 
 const KERNEL: &str = r#"{"substeps":4,"mechanics":"kernel"}"#;
 

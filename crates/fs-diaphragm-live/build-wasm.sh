@@ -1,29 +1,21 @@
 #!/bin/zsh
-# Build the live drum engine for the browser and install it under
+# Build the two-diaphragm binding from this checkout and install it under
 # apps/instrument-lab/public/live/drum/ as engine.js + engine_bg.wasm.
-#
-# The real checkout cannot resolve its sibling repos (they drifted off their
-# pins), so the crate is mirrored into the build-only export and built there.
-# Nothing under the export's crates/ tree is touched.
 #
 #   ./build-wasm.sh            wasm release build + wasm-bindgen + wasm-opt
 #   ./build-wasm.sh native     native release build of the bench example + tests
 set -eu
 HERE=${0:A:h}
-B=${FSIM_BUILD_ROOT:-/var/folders/vt/n2xyn_s51b97_j3yh2qbqcnc0000gn/T/fsim-build/frankensim}
-TARGET=${FSIM_LIVE_DRUM_TARGET:-/var/folders/vt/n2xyn_s51b97_j3yh2qbqcnc0000gn/T/rch_target_frankensim_live_drum}
-OUT=$HERE/../public/live/drum
-MIRROR=$B/apps/instrument-lab/engine-drum
+TARGET=${FSIM_LIVE_DRUM_TARGET:-${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_diaphragm_live}
+OUT=$HERE/../../apps/instrument-lab/public/live/drum
 
 # Never inherit a different dependency graph from a previous build.
 if [[ ! -f $HERE/Cargo.lock ]]; then
-  echo "error: missing engine-drum/Cargo.lock" >&2
+  echo "error: missing fs-diaphragm-live/Cargo.lock" >&2
   exit 1
 fi
-mkdir -p $MIRROR
-rsync -a --delete --exclude target $HERE/ $MIRROR/
-cd $MIRROR
-run() { env RCH_SHIM_LOCAL_IDE=1 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8} CARGO_TARGET_DIR=$TARGET cargo "$@"; }
+cd $HERE
+run() { timeout 3000 env CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} CARGO_TARGET_DIR=$TARGET cargo "$@"; }
 
 if [[ "${1:-wasm}" == "native" ]]; then
   run build --locked --release --example bench
@@ -34,7 +26,7 @@ fi
 
 STAGE=$TARGET/bindgen-stage
 mkdir -p $STAGE $OUT
-RAW=$TARGET/wasm32-unknown-unknown/release/fs_live_drum.wasm
+RAW=$TARGET/wasm32-unknown-unknown/release/fs_diaphragm_live.wasm
 WASM_OPT_FLAGS=(-O3 --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext
   --enable-mutable-globals --enable-reference-types --enable-multivalue)
 

@@ -4,15 +4,16 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { runInNewContext } from 'node:vm';
+import { createHash, webcrypto } from 'node:crypto';
 import { gasSourcePacket } from '../public/live/gas-sources.js';
-import { settleSnare } from '../public/live/kit/levels.js';
+import { pressureGain, settleSnare } from '../public/live/kit/levels.js';
 
 const url = new URL('../public/live/kit/worker.js', import.meta.url);
 const source = (await readFile(url, 'utf8'))
   .replace(/^import .*;\n/gm, '')
   .replaceAll('import.meta.url', JSON.stringify(url.href));
 
-async function run(gasRecord, { copies = true, slowFirst = false, refuseFine = false,
+async function run(gasRecord, { copies = true, slowFirst = false, refuseFine = false, gain, monitorTable,
   missingWithGas = false, refuseGas = false, scales = [3, 5], materials,
   missingWithMaterials = false, refuseMaterials = false,
   missingWithBendingLoss = false, refuseBendingLoss = false, gasSources,
@@ -116,16 +117,34 @@ async function run(gasRecord, { copies = true, slowFirst = false, refuseFine = f
     KitPiece.withMaterialBendingLossAndGasSources = undefined;
   }
   const self = { postMessage(message) { messages.push(message); } };
-  runInNewContext(source, { self, KitPiece, init: async () => {}, gasSourcePacket, settleSnare,
+  const requests = [];
+  runInNewContext(source, { self, KitPiece, init: async () => {}, gasSourcePacket, settleSnare, pressureGain, crypto: webcrypto,
     createLane: () => { attached++; return { frame: 0 }; }, levelFix: () => { correctionCalls++; return 2; },
     Float32Array, Uint8Array, Uint32Array, URL, TextEncoder,
     performance: { now() { clock += slowFirst && active === 1 ? 10 : 1; return clock; } },
-    fetch: async () => ({ ok: true, clone() { return this; }, arrayBuffer: async () => new ArrayBuffer(0),
-      json: async () => ({}) }),
+    fetch: async (url) => {
+      requests.push(url.pathname.split('/').at(-1));
+      return { ok: true, clone() { return this; }, arrayBuffer: async () => new ArrayBuffer(0),
+        json: async () => monitorTable };
+    },
   });
-  await self.onmessage({ data: { type: 'init', piece: 'snare', gasRecord, gasSources, materials, port: {}, scales, minRealtime: 1.7 } });
-  return { calls, messages, kept, attached, correctionCalls };
+  await self.onmessage({ data: { type: 'init', piece: 'snare', gasRecord, gasSources, materials, gain, port: {}, scales, minRealtime: 1.7 } });
+  return { calls, messages, kept, attached, correctionCalls, requests };
 }
+
+test('only a listening mix requests the matching preloaded calibration', async () => {
+  const monitorTable = { wasmSha256: createHash('sha256').digest('hex'), snarePreloadSettled: true };
+  const raw = await run(undefined, { monitorTable });
+  assert.deepEqual(raw.requests, ['engine_bg.wasm']);
+  assert.equal(raw.messages.at(-1).pressureGain, 1 / 200);
+  const mixed = await run(undefined, { monitorTable, gain: 0.0129 });
+  assert.deepEqual(mixed.requests, ['engine_bg.wasm', 'engine_levels.json']);
+  assert.equal(mixed.correctionCalls, 1);
+  assert.equal(mixed.messages.at(-1).pressureGain, 0.0129 * 2);
+  const stale = await run(undefined, { monitorTable: { ...monitorTable, wasmSha256: 'stale' }, gain: 0.0129 });
+  assert.equal(stale.correctionCalls, 0);
+  assert.equal(stale.messages.at(-1).pressureGain, 0.0129);
+});
 
 const materialInput = Object.freeze({
   surfacePack: new Uint8Array([1, 2, 3]), secondaryPack: new Uint8Array([4, 5]),
@@ -217,6 +236,7 @@ test('canonical gas bytes compose with both solid routes through every grid, ret
         assert.equal(call.at(-1), 'frozen');
       }
       assert.equal(result.correctionCalls, 0, 'source atmosphere retains physical pressure gain');
+      assert.equal(result.messages.at(-1).pressureGain, 1 / 200);
       assert.equal(result.messages.at(-1).levels, 'none');
       if (materials) assert.equal(result.messages.at(-1).info.materials.importedPacks, 3);
       if (materials?.bendingLoss) assert.equal(result.messages.at(-1).info.materials.bendingLoss.model, bendingLoss.model);

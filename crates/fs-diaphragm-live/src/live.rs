@@ -1,12 +1,12 @@
-//! The platform-neutral live drum: one built instrument plus one running
+//! Platform-neutral diaphragm pair: one immutable assembly and one running
 //! voice. The wasm-bindgen surface in lib.rs is a thin shell over this type,
 //! so every behaviour here is exercised natively by `cargo test` and the
 //! `bench` example.
 
 use crate::engine::{BenchReport, Snapshot, StrikeOutcome, Voice};
-use crate::instrument::{HERTZ_ALPHA, Instrument, LAUNCH_GAP_M};
+use crate::instrument::{HERTZ_ALPHA, Instrument};
 use crate::json;
-use crate::params::{DrumParams, OUTPUT_RATE_HZ, Refusal};
+use crate::params::{DiaphragmParams, OUTPUT_RATE_HZ, Refusal};
 
 /// What the site may say about this engine, verbatim.
 pub const PROVENANCE: &str = "Reduced real-time model. FrankenSim's own code compiled to WebAssembly: \
@@ -38,7 +38,7 @@ ideal gas shared by the cavity and exterior, with the material owner's compositi
 no gas evolution, thermal exchange, gas damping or atmospheric absorption is modeled here.";
 
 /// One built instrument and its running voice.
-pub struct LiveDrumCore {
+pub struct LiveDiaphragms {
     inst: Instrument,
     voice: Voice,
     batter: Vec<f64>,
@@ -47,13 +47,13 @@ pub struct LiveDrumCore {
     builds: u64,
 }
 
-impl LiveDrumCore {
+impl LiveDiaphragms {
     /// Build from the reference defaults overlaid with a flat JSON object.
     ///
     /// # Errors
     /// Any typed refusal of parameters, geometry, eigen-solve or owners.
     pub fn new(params_json: &str) -> Result<Self, Refusal> {
-        Self::from_params(DrumParams::default().overlay_json(params_json)?)
+        Self::from_params(DiaphragmParams::default().overlay_json(params_json)?)
     }
 
     /// As `new`, with the atmosphere resolved from `gas_record` through its
@@ -64,14 +64,15 @@ impl LiveDrumCore {
     /// Any typed refusal, including `gas_refused` for the record or packet.
     pub fn with_gas_sources(params_json: &str, gas_record: &str, bytes: &[u8], lengths: &[u32],
         water_species: &str, phase: &str) -> Result<Self, Refusal> {
-        let mut params = DrumParams::default().overlay_json(params_json)?;
+        let mut params = DiaphragmParams::default().overlay_json(params_json)?;
         params.atmosphere = crate::params::Atmosphere::from_source_packet(
             gas_record, bytes, lengths, water_species, phase)?;
         params.validate()?;
         Self::from_params(params)
     }
 
-    fn from_params(params: DrumParams) -> Result<Self, Refusal> {
+    /// Assemble an explicit pair of films, atmosphere, striker and observers.
+    pub fn from_params(params: DiaphragmParams) -> Result<Self, Refusal> {
         let inst = Instrument::build(params)?;
         let voice = Voice::new(&inst, inst.params.substeps)?;
         Ok(Self { inst, voice, batter: Vec::new(), resonant: Vec::new(), refusal: None, builds: 1 })
@@ -91,7 +92,7 @@ impl LiveDrumCore {
         params.validate()?;
         if params.same_structure(&self.inst.params) {
             let previous = self.inst.params.clone();
-            self.inst.retarget(params);
+            self.inst.retarget(params)?;
             match Voice::new(&self.inst, self.inst.params.substeps) {
                 Ok(voice) => {
                     self.voice = voice;
@@ -100,7 +101,7 @@ impl LiveDrumCore {
                     Ok(false)
                 }
                 Err(refusal) => {
-                    self.inst.retarget(previous);
+                    self.inst.retarget(previous)?;
                     Err(refusal)
                 }
             }
@@ -236,7 +237,7 @@ impl LiveDrumCore {
         let gas = p.atmosphere.state();
         format!(
             concat!(
-                "{{\"model\":\"reduced real-time model\",\"engine\":\"fs-live-drum {}\",\"fma\":{},",
+                "{{\"model\":\"reduced real-time model\",\"engine\":\"fs-diaphragm-live {}\",\"fma\":{},",
                 "\"sample_rate_hz\":{},\"substeps\":{},\"mechanical_rate_hz\":{},",
                 "\"params\":{},",
                 "\"atmosphere\":{{\"temperature_k\":{},\"pressure_pa\":{},\"density_kg_m3\":{},\"sound_speed_m_s\":{},\"gamma\":{}}},",
@@ -261,7 +262,7 @@ impl LiveDrumCore {
             inst.nodes.len(), inst.tris.len(), p.radial_intervals, p.azimuths,
             json::number(inst.stick.full_mass_kg), json::number(inst.stick.effective_mass_kg),
             json::number(inst.stick.hertz_stiffness), json::number(HERTZ_ALPHA),
-            json::number(p.contact_loss_s_m), json::number(LAUNCH_GAP_M), json::number(p.catch_gap_m),
+            json::number(p.contact_loss_s_m), json::number(p.striker.launch_gap_m), json::number(p.catch_gap_m),
             json::number(p.volume_m3()), json::number(p.bulk_modulus_pa()),
             json::number(p.full_scale_pa), json::numbers(&filter),
             travel[0].0, travel[0].1, travel[1].0, travel[1].1,

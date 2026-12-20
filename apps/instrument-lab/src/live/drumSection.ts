@@ -30,7 +30,8 @@ import { LiveRefusal } from './liveAudio';
 import { DrumStage, type StageMode, type StageView } from './drumStage';
 
 type PresetName = keyof typeof DRUM_PRESETS;
-type ParamKey = 'batter_tension_n_m' | 'resonant_tension_n_m' | 'radius_m' | 'depth_m' | 'batter_thickness_m' | 'damping_ratio';
+type ParamKey = 'batter_tension_n_m' | 'resonant_tension_n_m' | 'radius_m' | 'depth_m'
+  | 'batter_thickness_m' | 'damping_ratio' | 'striker_density_kg_m3' | 'tip_radius_m';
 
 interface SliderSpec {
   key: ParamKey | 'speed';
@@ -65,6 +66,8 @@ const DRUM_SLIDERS: SliderSpec[] = [
     format: (v) => `${(v * 1000).toFixed(3)} mm · ${(v / 0.0000254).toFixed(1)} mil`,
   },
   { key: 'damping_ratio', label: 'Damping ratio', min: 0.0003, max: 0.01, step: 0.01, initial: 0.001, log: true, format: (v) => `ζ ${v.toPrecision(2)}` },
+  { key: 'striker_density_kg_m3', label: 'Impactor density', min: 300, max: 1200, step: 5, initial: 800, format: (v) => `${v.toFixed(0)} kg/m³` },
+  { key: 'tip_radius_m', label: 'Tip radius', min: 0.001, max: 0.01, step: 0.0001, initial: 0.003, format: (v) => `${(1000 * v).toFixed(1)} mm` },
 ];
 
 const PRESET_TEXT: Record<PresetName, { title: string; band: string; mesh: string }> = {
@@ -219,7 +222,7 @@ class LiveDrumSection {
       el(
         'p',
         'muted',
-        'No-claim boundary: this ?engine=assembly session runs the fixed declared drum_strike.fsim assembly (two Mylar heads, N2 cavity, hickory stick, baffled-pressure microphones mb and mr). Head-mesh animation and geometry/tension/atmosphere sliders belong to the legacy engine-drum path and are disabled here.',
+        'The assembly view runs the declared drum_strike.fsim setup (two Mylar heads, N₂ cavity, hickory stick and two baffled pressure receivers). The interactive mesh and geometry, tension, impactor and atmosphere controls require the fs-diaphragm-live view.',
       ),
     );
     details.append(body);
@@ -857,7 +860,7 @@ class LiveDrumSection {
 
   private scheduleRebuild(): void {
     if (this.assemblyClient) {
-      this.status('Geometry, preset, and atmosphere rebuilds apply only to the legacy engine-drum backend; ?engine=assembly runs the declared drum_strike.fsim assembly.');
+      this.status('Geometry, preset and atmosphere controls apply to fs-diaphragm-live. The assembly view runs the declared drum_strike.fsim setup.');
       return;
     }
     if (!this.client) {
@@ -888,7 +891,10 @@ class LiveDrumSection {
     this.stage.setAim(this.aim[0], this.aim[1], this.aimVisible);
     // Controls show the instrument that actually exists.
     for (const spec of DRUM_SLIDERS) {
-      if (!(spec.key in this.pending)) this.setSlider(spec.key, paramValue(params, spec.key));
+      const value = paramValue(params, spec.key);
+      // Older cached builds cannot configure a tip. Show only supported inputs.
+      if (!Number.isFinite(value)) this.sliders.get(spec.key)!.input.disabled = true;
+      else if (!(spec.key in this.pending)) this.setSlider(spec.key, value);
     }
     if (info.atmosphere) {
       const gas = info.atmosphere;
@@ -1161,7 +1167,10 @@ class LiveDrumSection {
     if (this.client) {
       this.pending = {};
       const params = this.client.info.params;
-      for (const spec of DRUM_SLIDERS) this.setSlider(spec.key, paramValue(params, spec.key));
+      for (const spec of DRUM_SLIDERS) {
+        const value = paramValue(params, spec.key);
+        if (Number.isFinite(value)) this.setSlider(spec.key, value);
+      }
       const preset = presetOf(params);
       for (const button of this.root.querySelectorAll<HTMLElement>('[data-preset]')) button.setAttribute('aria-pressed', String(button.dataset.preset === preset));
     }
