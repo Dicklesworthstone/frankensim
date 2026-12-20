@@ -38,7 +38,7 @@ function violin(){
 }
 const rms=a=>Math.sqrt(a.reduce((s,x)=>s+x*x,0)/a.length)
 
-test('G3 a tap over a held key reaches the string before it returns',()=>{
+function processor(){
   // Run the embedded worklet and solver on a deterministic audio clock.
   let Processor
   runInNewContext(html.split('<script id="worklet" type="text/plain">')[1].split('</script>')[0],{
@@ -50,6 +50,11 @@ test('G3 a tap over a held key reaches the string before it returns',()=>{
   const send=data=>p.port.onmessage({data})
   const advance=n=>{for(let i=0;i<n;i++)assert(p.process([],outputs))}
   send({type:'controls',level:.58,vibrato:0,pressure:1})
+  return {p,send,advance}
+}
+
+test('G3 a tap over a held key reaches the string before it returns',()=>{
+  const {p,send,advance}=processor()
   for(const slide of [false,true]){
     const g={type:'note',string:0,stop:0,effort:1,slide}
     const tap=()=>{
@@ -72,6 +77,84 @@ test('G3 a tap over a held key reaches the string before it returns',()=>{
     advance(10)
     assert.equal(p.output[130],0,'a cancelled touch must not bow the string')
   }
+})
+
+test('G0 a quick high stop waits for the shift and gets a full stroke, unless cancelled',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const note={type:'note',string:3,stop:12,effort:1,slide:false}
+  send(note)
+  send({...note,effort:0})
+  advance(5)
+  assert.equal(p.v.bowed(),0)
+  assert.equal(p.output[405+128],1)
+  let strokes=0
+  for(let i=0;i<70;i++){
+    advance(1)
+    if(p.v.bowed()===8)strokes++
+  }
+  assert(strokes>=23 && strokes<=25,'60 ms from landing to within one audio block')
+  assert.equal(p.v.bowed(),0)
+  send({...note,stop:1})
+  send({...note,effort:0,interrupted:true})
+  advance(45)
+  assert.equal(p.output[405+130],0)
+})
+
+test('G3 pad pressure changes both tissue layers, joint torque and the returned waves',()=>{
+  function touch(firmness){
+    const {v,play,block}=violin()
+    v.musician(firmness)
+    v.note(0,2,1,0)
+    play(48)
+    assert.equal(block[128],1)
+    assert.equal(v.bowed(),0)
+    play(4200)
+    const finger=new Float32Array(v.memory.buffer,v.pose(),48).slice(8,18)
+    assert.equal(finger[0],1)
+    assert.equal(finger[5],1)
+    assert.equal(v.bowed(),1)
+    assert(Math.abs(block[128]-2**(-2/12))<.001)
+    const force=play(1200)[0]
+    v.note(0,0,0,0)
+    play(48)
+    assert(block[128]<.91,'loaded fingertip cannot vanish in one millisecond')
+    play(3000)
+    assert(block[128]>.999 && v.bowed()===0)
+    return {finger,force}
+  }
+  const light=touch(.2),firm=touch(1.8)
+  for(const i of [2,3,4,6,7,8,9])assert(firm.finger[i]>light.finger[i])
+  assert.notDeepEqual(light.force,firm.force)
+})
+
+test('G0 one arm rolls four strings, splits a wide stretch and can stop a fifth',()=>{
+  function chord(stops){
+    const {v,block}=violin()
+    v.musician(.2)
+    stops.forEach((x,i)=>v.note(i,x,1,0))
+    const sequence=new Set()
+    for(let j=0;j<140;j++){
+      assert(v.render(128))
+      const p=new Float32Array(v.memory.buffer,v.pose(),48)
+      if(v.bowed())sequence.add(v.bowed())
+      for(let i=1;i<4;i++){
+        for(const k of [129,131,132])assert.equal(block[k],block[135*i+k])
+      }
+      const [s,e,w]=p.subarray(2,5)
+      assert(Math.abs(.302*Math.cos(s)+.255*Math.cos(s+e)-(block[131]-.195))<.0001)
+      assert(Math.abs(.302*Math.sin(s)+.255*Math.sin(s+e)-.287)<.0001)
+      assert(Math.abs(s+e+w-1.9)<1e-6)
+    }
+    return {sequence:[...sequence],pose:new Float32Array(v.memory.buffer,v.pose(),48)}
+  }
+  assert.deepEqual(chord([0,0,0,0]).sequence,[3,6,12])
+  assert.deepEqual(chord([1,12]).sequence,[1,2])
+  const fifth=chord([2,2])
+  assert.deepEqual(fifth.sequence,[3])
+  assert.equal(fifth.pose[8],3)
+  // The little finger must clear the outer lane even at the lightest setting.
+  assert.deepEqual(chord([0,0,0,7]).sequence,[3,6,12])
 })
 
 test('G5 same gestures, including stops and vibrato, across block boundaries',()=>{

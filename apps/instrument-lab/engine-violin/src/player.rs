@@ -5,6 +5,9 @@ use super::RATE;
 
 const DT: f64 = 8. / RATE;
 const REST: f64 = 0.0016;
+// Longitudinal coordinate on the common fingerboard drawing. Each
+// wire has its own 3D path length for compliance and propagation.
+const BOARD: f64 = 0.328;
 const HOME: [f64; 4] = [0.028, 0.059, 0.084, 0.107];
 const SPREAD: [f64; 4] = [0.028, 0.018, 0.018, 0.016];
 // Proximal, middle and distal phalanx lengths, then FDP moment arms at
@@ -353,7 +356,7 @@ impl Player {
         let before = self.down;
         if pressed {
             self.down |= 1 << i;
-            self.target[i] = self.lengths[i] * (1. - (-stop / 12.).exp2());
+            self.target[i] = BOARD * (1. - (-stop / 12.).exp2());
             self.connected[i] = slide && before & (1 << i) != 0;
             if !self.connected[i] && (before == 0 || before & (1 << i) != 0) {
                 self.arm.reverse = true;
@@ -518,8 +521,9 @@ impl Player {
                 } else {
                     x
                 };
+                let fraction = at / BOARD;
                 let stiffness =
-                    |j: usize| self.tension[j] * self.lengths[j] / (at * (self.lengths[j] - at));
+                    |j: usize| self.tension[j] / (self.lengths[j] * fraction * (1. - fraction));
                 let wire = stiffness(i) + if paired { stiffness(i + 1) } else { 0. };
                 d.step(
                     wire,
@@ -533,7 +537,7 @@ impl Player {
             self.stops[i] = if d.force == 0. {
                 0.
             } else if self.connected[i] {
-                pad.clamp(0., self.lengths[i] * 0.5)
+                pad.clamp(0., BOARD * 0.5)
             } else {
                 x
             };
@@ -560,7 +564,7 @@ impl Player {
                 } else {
                     0.
                 },
-                stop: self.stops[i] / self.lengths[i],
+                stop: self.stops[i] / BOARD,
                 seating: if id == UP { 1. } else { self.digits[id].seated },
                 pad_force: if id == UP { 0. } else { self.digits[id].force },
             };
