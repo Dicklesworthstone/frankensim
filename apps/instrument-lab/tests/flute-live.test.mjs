@@ -126,6 +126,45 @@ test('G3. Re-tonguing during a key exchange keeps the fingers moving',()=>{
   assert.ok(b.next[0]>0);
 });
 
+test('G3. Sliding on to A leaves the F sharp to G clutch in flight',()=>{
+  const a=voice(), b=voice();
+  for(const p of [a,b]){
+    p.gesture(66,1,.5);
+    for(let i=0;i<60;i++)p.render(128,false);
+    p.gesture(67,1,.5,true);
+    for(let i=0;i<12;i++)p.render(48,false);
+  }
+  b.gesture(69,1,.5,true);
+  for(let i=0;i<32;i++){
+    a.render(48,false);
+    b.render(48,false);
+    assert.equal(b.next[13],a.next[13]);
+    assert.equal(b.next[16],a.next[16]);
+  }
+  assert.deepEqual([...b.next.subarray(5)],card.positions[69-62].pads);
+});
+
+test('G2. Low D survives a second tap under the tongue and an interrupted slide',()=>{
+  for(const [upper,via,ms] of [[74,62,2],[86,64,35]]){
+    const p=voice();
+    p.gesture(upper,1,.5);
+    for(let i=0;i<202;i++)p.render(48,false);
+    p.gesture(via,1,.5,true);
+    for(let i=0;i<ms;i++)p.render(48,false);
+    if(via===62)p.gesture(0,1,.5);
+    p.gesture(62,1,.5,true);
+    const left=new Float32Array(48*90), air=left.slice();
+    for(let i=0;i<210;i++){
+      p.render(48,false);
+      if(i<120)continue;
+      const offset=(i-120)*48;
+      air.set(p.inlet.subarray(0,48),offset);
+      for(let j=0;j<48;j++)left[offset+j]=p.audio[2*j];
+    }
+    for(const signal of [left,air])assert.ok(Math.abs(frequency(signal)-293.66)<10);
+  }
+});
+
 test('G2. A short D4 tap after D5 has time to sound after the tongue opens',()=>{
   const p=voice();
   p.gesture(74,1,.5);

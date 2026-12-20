@@ -2,6 +2,7 @@
 // are interpolated across render calls, including partial quanta.
 const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x*x*(3-2*x);
 const mix = (a,b,t) => a+(b-a)*t;
+const tapMs = 96;
 
 export class Flutist {
   constructor(module, card) {
@@ -21,6 +22,7 @@ export class Flutist {
     this.time=0;
     this.age=1000;
     this.airAge=0;
+    this.upperUntil=0;
     this.level=this.breath=1;
     this.vibrato=this.depth=.5;
     const p=this.positions[this.key-62];
@@ -29,7 +31,9 @@ export class Flutist {
     this.prev=this.next.slice();
     this.from=this.next.slice();
     this.padStart=this.next.slice(5);
-    this.padAge=Infinity;
+    this.stroke=new Uint8Array(16);
+    this.padTick=new Uint8Array(16);
+    this.moving=false;
   }
 
   gesture(key,breath,vibrato,overlap=false) {
@@ -41,15 +45,31 @@ export class Flutist {
       this.releasePending=this.down;
       return;
     }
-    if(this.down&&key===this.key&&!this.releasePending)return;
+    if(this.down&&key===this.key){
+      if(!this.releasePending)return;
+      // A second press before the tongue opens belongs to the same
+      // attack. Any pressure still falling here is from the previous note.
+      if(!this.slur&&this.age<=this.lead){
+        this.releasePending=false;
+        return;
+      }
+    }
     // Overlapping fingers share a breath. Give wide leaps and the
     // lowest D a fresh launch to keep the previous mode from ringing on.
     this.slur=overlap&&this.down&&!this.releasePending&&this.next[0]>0&&
       key!==62&&Math.abs(this.key-key)<=5;
     if(key!==this.key){
-      this.stroke=this.drives[this.key-62][key-62];
-      for(let j=0;j<16;j++)this.padStart[j]=this.next[j+5];
-      this.padAge=0;
+      const before=this.positions[this.key-62].pads, after=this.positions[key-62].pads;
+      const drive=this.drives[this.key-62][key-62];
+      for(let j=0;j<16;j++){
+        // A finger that is already travelling to the correct stop
+        // keeps its drive and progress through the next change.
+        if(before[j]===after[j])continue;
+        this.padStart[j]=this.next[j+5];
+        this.stroke[j]=drive[j];
+        this.padTick[j]=0;
+        this.moving=true;
+      }
     }
     // The tongue can interrupt a sustained air supply without resetting
     // the embouchure or the phase of the player's diaphragm.
@@ -61,18 +81,22 @@ export class Flutist {
     this.down=true;
     const blowing=this.from[0]>0;
     this.leap=blowing&&Math.abs(this.key-key)>5;
-    this.land=key===62&&!this.repeat&&(!blowing||this.key-key>=9);
+    // An intervening key during a slide does not instantly silence
+    // the high mode. Allow one minimum tap for the lower note to settle.
+    if(blowing&&this.key>=71)this.upperUntil=this.time+tapMs*48;
+    const dropping=this.time<this.upperUntil;
+    this.land=key===62&&!this.repeat&&(!blowing||dropping);
     this.octave=this.land&&blowing&&(this.key===74||this.key===75);
     this.rise=blowing&&this.key<74&&key>=76;
     this.lead=this.repeat?7:blowing?13:0;
-    if(this.land)this.lead=this.octave?50:blowing?40:22;
+    if(this.land)this.lead=this.octave?50:dropping?40:22;
     this.key=key;
   }
 
   knot(){
     // On a low D landing the tongue may still be closed for the
     // first 50 ms. Count the minimum tap from when it opens.
-    if(this.releasePending&&this.age>=96+(this.land?this.lead:0)){
+    if(this.releasePending&&this.age>=tapMs+(this.land?this.lead:0)){
       this.releasePending=false;
       this.down=false;
       this.from.set(this.next);
@@ -94,11 +118,14 @@ export class Flutist {
     const pulse=this.vibrato*ease((air-140)/230)*Math.sin(Math.PI*2*phase);
     // Start from the actual cup opening, including interrupted slides.
     // A repeated tongue stroke never restarts a moving key.
-    if(this.padAge<this.travel[0].length-1){
-      const tick=++this.padAge;
+    if(this.moving){
+      this.moving=false;
       for(let j=0;j<16;j++){
+        if(u[5+j]===p.pads[j])continue;
         const path=this.travel[this.stroke[j]];
-        u[5+j]=mix(this.padStart[j],p.pads[j],path[tick]);
+        const tick=++this.padTick[j];
+        u[5+j]=tick===path.length-1?p.pads[j]:mix(this.padStart[j],p.pads[j],path[tick]);
+        if(u[5+j]!==p.pads[j])this.moving=true;
       }
     }
     if(this.land){
@@ -184,8 +211,7 @@ export class LiveVoice extends Flutist {
     // Request its probes before rendering so they match the packet timestamp.
     // Take two extra snapshots per visual frame during short key strokes.
     const block=this.block++;
-    const moving=this.padAge<this.travel[0].length-1;
-    const inspect=block%(moving?2:6)===0||this.remaining<=128;
+    const inspect=block%(this.moving?2:6)===0||this.remaining<=128;
     this.render(128,inspect);
     packet.set(this.audio);
     packet.set(this.sources,256);

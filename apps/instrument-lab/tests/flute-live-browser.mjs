@@ -88,6 +88,23 @@ try{
   await page.keyboard.up('Shift');
   await page.keyboard.up('g');
   await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
+  // Holding a note while moving focus must not activate the gallery
+  // on Enter repeat or Space release. A fresh press still works.
+  const room=page.locator('#room');
+  for(const code of ['Enter','NumpadEnter','Space']){
+    const before=await room.getAttribute('aria-pressed');
+    await page.locator('#keyboard button').nth(7).focus();
+    await page.keyboard.down(code);
+    await room.focus();
+    await page.keyboard.down(code);
+    assert.equal(await page.textContent('#note'),'A4');
+    await page.keyboard.up(code);
+    assert.equal(await page.textContent('#note'),'—');
+    assert.equal(await room.getAttribute('aria-pressed'),before);
+    await page.keyboard.press(code);
+    assert.notEqual(await room.getAttribute('aria-pressed'),before);
+    await page.keyboard.press(code);
+  }
   const key=await page.locator('#keyboard button').nth(7).boundingBox();
   const x=key.x+key.width/2,y=key.y+key.height-14;
   await page.mouse.move(x,y);

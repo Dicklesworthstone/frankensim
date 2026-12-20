@@ -315,6 +315,8 @@ function targetKey(e:KeyboardEvent){
   return e.code.startsWith('Key')?codes.indexOf(e.code.slice(3)):-1;
 }
 window.addEventListener('keydown',e=>{
+  // A held note still owns its repeats if focus moves to a control.
+  if(e.repeat&&held.has(e.code)){e.preventDefault();return;}
   if(e.ctrlKey||e.altKey||e.metaKey)return;
   if(e.key==='Shift'){shift=true;display();return;}
   const i=targetKey(e);
@@ -324,6 +326,7 @@ window.addEventListener('keydown',e=>{
 });
 window.addEventListener('keyup',e=>{
   if(e.key==='Shift'){shift=e.shiftKey;display();}
+  if(held.has(e.code))e.preventDefault();
   release(e.code);
 });
 window.addEventListener('blur',releaseAll);
