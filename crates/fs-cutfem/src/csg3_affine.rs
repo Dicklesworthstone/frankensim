@@ -519,6 +519,8 @@ mod tests {
         let mut cb_aff = |_| ControlFlow::Continue(());
         let mut ctrl_plain = QuadratureControl3::new(opts, &mut cb_plain).unwrap();
         let mut ctrl_aff = QuadratureControl3::new(opts, &mut cb_aff).unwrap();
+        ctrl_plain.set_unresolved_refinement_limit(3).unwrap();
+        ctrl_aff.set_unresolved_refinement_limit(3).unwrap();
 
         let min = [-1.4, -0.8, -0.7];
         let max = [1.4, 0.8, 0.7];

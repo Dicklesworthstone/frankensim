@@ -222,28 +222,39 @@ struct ClusterNode {
     right: Option<usize>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum DenseBlockKind {
+    /// Full `row_len x col_len` row-major block (general or non-mirrored).
+    Full,
+    /// Strictly upper-triangle off-diagonal block of a symmetric operator;
+    /// stored row-major (`row_len x col_len`) and its transpose `(col, row)`
+    /// is applied during matvec without duplicating storage.
+    SymmetricOffDiag,
+    /// Diagonal block (`row_len == col_len`) of a symmetric operator; stored
+    /// as packed row-major upper triangle (`m * (m + 1) / 2` entries), halving
+    /// diagonal leaf storage with zero approximation loss.
+    SymmetricDiag,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct DenseBlockMeta {
-    row_start: usize,
-    row_len: usize,
-    col_start: usize,
-    col_len: usize,
-    offset: usize,
-    /// When `true`, this block lives strictly above the diagonal of a symmetric
-    /// operator and its transpose `(col, row)` is applied during matvec without
-    /// duplicating storage.
-    symmetric_mirror: bool,
+    row_start: u32,
+    row_len: u32,
+    col_start: u32,
+    col_len: u32,
+    offset: u32,
+    kind: DenseBlockKind,
 }
 
 #[derive(Debug, Clone, Copy)]
 struct LowRankBlockMeta {
-    row_start: usize,
-    row_len: usize,
-    col_start: usize,
-    col_len: usize,
-    rank: usize,
-    u_offset: usize,
-    v_offset: usize,
+    row_start: u32,
+    row_len: u32,
+    col_start: u32,
+    col_len: u32,
+    rank: u32,
+    u_offset: u32,
+    v_offset: u32,
     symmetric_mirror: bool,
 }
 
@@ -267,7 +278,7 @@ pub struct HMatrixInverse {
     dof_count: usize,
     symmetric: bool,
     /// `perm[p]` = original DOF index stored at permuted slot `p`.
-    perm: Vec<usize>,
+    perm: Vec<u32>,
     /// Flat row-major payload of all dense near-field blocks.
     dense_data: Vec<f64>,
     dense_blocks: Vec<DenseBlockMeta>,
@@ -340,6 +351,9 @@ impl HMatrixInverse {
         if n == 0 {
             return Err(HMatrixError::EmptySystem);
         }
+        if u32::try_from(n).is_err() {
+            return Err(HMatrixError::InvalidBudget("dof_count exceeds u32::MAX"));
+        }
         validate_budget(budget)?;
         for (dof, c) in coords.iter().enumerate() {
             if !c[0].is_finite() || !c[1].is_finite() || !c[2].is_finite() {
@@ -382,7 +396,7 @@ impl HMatrixInverse {
         }
 
         let base_overhead_bytes = n
-            .saturating_mul(core::mem::size_of::<usize>())
+            .saturating_mul(core::mem::size_of::<u32>())
             .saturating_add(
                 dense_specs
                     .len()
@@ -396,10 +410,27 @@ impl HMatrixInverse {
         for &(rc, cc, mirror) in &dense_specs {
             let r = &clusters[rc];
             let c = &clusters[cc];
-            let block_elems = r.len.checked_mul(c.len).ok_or(HMatrixError::BudgetExceeded {
-                required_bytes: usize::MAX,
-                max_bytes: budget.max_bytes,
-            })?;
+            let kind = if symmetric && rc == cc {
+                DenseBlockKind::SymmetricDiag
+            } else if mirror {
+                DenseBlockKind::SymmetricOffDiag
+            } else {
+                DenseBlockKind::Full
+            };
+            let block_elems = if kind == DenseBlockKind::SymmetricDiag {
+                r.len
+                    .checked_mul(r.len.saturating_add(1))
+                    .map(|v| v / 2)
+                    .ok_or(HMatrixError::BudgetExceeded {
+                        required_bytes: usize::MAX,
+                        max_bytes: budget.max_bytes,
+                    })?
+            } else {
+                r.len.checked_mul(c.len).ok_or(HMatrixError::BudgetExceeded {
+                    required_bytes: usize::MAX,
+                    max_bytes: budget.max_bytes,
+                })?
+            };
             let block_bytes = block_elems
                 .checked_mul(core::mem::size_of::<f64>())
                 .ok_or(HMatrixError::BudgetExceeded {
@@ -419,13 +450,19 @@ impl HMatrixInverse {
                 });
             }
             running_bytes = next_bytes;
+            let offset_u32 = u32::try_from(dense_total_elems).map_err(|_| {
+                HMatrixError::BudgetExceeded {
+                    required_bytes: usize::MAX,
+                    max_bytes: budget.max_bytes,
+                }
+            })?;
             dense_blocks.push(DenseBlockMeta {
-                row_start: r.start,
-                row_len: r.len,
-                col_start: c.start,
-                col_len: c.len,
-                offset: dense_total_elems,
-                symmetric_mirror: mirror,
+                row_start: r.start as u32,
+                row_len: r.len as u32,
+                col_start: c.start as u32,
+                col_len: c.len as u32,
+                offset: offset_u32,
+                kind,
             });
             dense_total_elems = dense_total_elems
                 .checked_add(block_elems)
@@ -440,7 +477,7 @@ impl HMatrixInverse {
         // keeping transient build memory small.
         let max_cache_cols = {
             let col_bytes = n.saturating_mul(core::mem::size_of::<f64>()).max(1);
-            (budget.max_bytes / 4 / col_bytes).clamp(4, 128).min(n)
+            (budget.max_bytes / 4 / col_bytes).clamp(4, 512).min(n)
         };
         let mut col_cache = ColumnRingCache::new(max_cache_cols);
         let mut row_cache = ColumnRingCache::new(if symmetric { 0 } else { max_cache_cols });
@@ -452,7 +489,9 @@ impl HMatrixInverse {
         //    Group dense block indices by column start..end.
         let mut dense_by_col: Vec<Vec<usize>> = vec![Vec::new(); n];
         for (bi, meta) in dense_blocks.iter().enumerate() {
-            for col_p in meta.col_start..(meta.col_start + meta.col_len) {
+            let col_start = meta.col_start as usize;
+            let col_len = meta.col_len as usize;
+            for col_p in col_start..(col_start + col_len) {
                 dense_by_col[col_p].push(bi);
             }
         }
@@ -471,10 +510,24 @@ impl HMatrixInverse {
             )?;
             for &bi in touching_blocks {
                 let meta = dense_blocks[bi];
-                let local_c = col_p - meta.col_start;
-                for local_r in 0..meta.row_len {
-                    let orig_row = perm[meta.row_start + local_r];
-                    dense_data[meta.offset + local_r * meta.col_len + local_c] = col_buf[orig_row];
+                let row_start = meta.row_start as usize;
+                let row_len = meta.row_len as usize;
+                let col_start = meta.col_start as usize;
+                let col_len = meta.col_len as usize;
+                let local_c = col_p - col_start;
+                let base = meta.offset as usize;
+                if meta.kind == DenseBlockKind::SymmetricDiag {
+                    for local_r in 0..=local_c {
+                        let orig_row = perm[row_start + local_r];
+                        let tri_idx =
+                            local_r * (2 * row_len - local_r + 1) / 2 + (local_c - local_r);
+                        dense_data[base + tri_idx] = col_buf[orig_row];
+                    }
+                } else {
+                    for local_r in 0..row_len {
+                        let orig_row = perm[row_start + local_r];
+                        dense_data[base + local_r * col_len + local_c] = col_buf[orig_row];
+                    }
                 }
             }
             // Seed the bounded cache with a subset of columns to accelerate Phase B.
@@ -545,13 +598,23 @@ impl HMatrixInverse {
                                 }
                             }
                         }
+                        let offset_u32 = u32::try_from(offset).map_err(|_| {
+                            HMatrixError::BudgetExceeded {
+                                required_bytes: usize::MAX,
+                                max_bytes: budget.max_bytes,
+                            }
+                        })?;
                         dense_blocks.push(DenseBlockMeta {
-                            row_start: r_node.start,
-                            row_len: r_node.len,
-                            col_start: c_node.start,
-                            col_len: c_node.len,
-                            offset,
-                            symmetric_mirror: mirror,
+                            row_start: r_node.start as u32,
+                            row_len: r_node.len as u32,
+                            col_start: c_node.start as u32,
+                            col_len: c_node.len as u32,
+                            offset: offset_u32,
+                            kind: if mirror {
+                                DenseBlockKind::SymmetricOffDiag
+                            } else {
+                                DenseBlockKind::Full
+                            },
                         });
                     } else {
                         let block_bytes = lr_elems
@@ -565,8 +628,18 @@ impl HMatrixInverse {
                             });
                         }
                         running_bytes = next_bytes;
-                        let u_offset = lr_u.len();
-                        let v_offset = lr_v.len();
+                        let u_offset = u32::try_from(lr_u.len()).map_err(|_| {
+                            HMatrixError::BudgetExceeded {
+                                required_bytes: usize::MAX,
+                                max_bytes: budget.max_bytes,
+                            }
+                        })?;
+                        let v_offset = u32::try_from(lr_v.len()).map_err(|_| {
+                            HMatrixError::BudgetExceeded {
+                                required_bytes: usize::MAX,
+                                max_bytes: budget.max_bytes,
+                            }
+                        })?;
                         for col in &u_cols {
                             lr_u.extend_from_slice(col);
                         }
@@ -574,11 +647,11 @@ impl HMatrixInverse {
                             lr_v.extend_from_slice(col);
                         }
                         lr_blocks.push(LowRankBlockMeta {
-                            row_start: r_node.start,
-                            row_len: r_node.len,
-                            col_start: c_node.start,
-                            col_len: c_node.len,
-                            rank,
+                            row_start: r_node.start as u32,
+                            row_len: r_node.len as u32,
+                            col_start: c_node.start as u32,
+                            col_len: c_node.len as u32,
+                            rank: rank as u32,
                             u_offset,
                             v_offset,
                             symmetric_mirror: mirror,
@@ -621,13 +694,23 @@ impl HMatrixInverse {
                             dense_data[offset + local_r * c_node.len + local_c] = full_col[orig_r];
                         }
                     }
+                    let offset_u32 = u32::try_from(offset).map_err(|_| {
+                        HMatrixError::BudgetExceeded {
+                            required_bytes: usize::MAX,
+                            max_bytes: budget.max_bytes,
+                        }
+                    })?;
                     dense_blocks.push(DenseBlockMeta {
-                        row_start: r_node.start,
-                        row_len: r_node.len,
-                        col_start: c_node.start,
-                        col_len: c_node.len,
-                        offset,
-                        symmetric_mirror: mirror,
+                        row_start: r_node.start as u32,
+                        row_len: r_node.len as u32,
+                        col_start: c_node.start as u32,
+                        col_len: c_node.len as u32,
+                        offset: offset_u32,
+                        kind: if mirror {
+                            DenseBlockKind::SymmetricOffDiag
+                        } else {
+                            DenseBlockKind::Full
+                        },
                     });
                 }
                 Err(err) => return Err(err),
@@ -639,7 +722,7 @@ impl HMatrixInverse {
             .saturating_mul(core::mem::size_of::<f64>());
         let total_bytes = perm
             .len()
-            .saturating_mul(core::mem::size_of::<usize>())
+            .saturating_mul(core::mem::size_of::<u32>())
             .saturating_add(
                 dense_data
                     .len()
@@ -675,10 +758,11 @@ impl HMatrixInverse {
             total_bytes as f64 / dense_equiv_bytes as f64
         };
 
+        let perm_u32: Vec<u32> = perm.into_iter().map(|i| i as u32).collect();
         let mut hmat = Self {
             dof_count: n,
             symmetric,
-            perm,
+            perm: perm_u32,
             dense_data,
             dense_blocks,
             lr_u,
@@ -829,94 +913,7 @@ impl HMatrixInverse {
             });
         }
 
-        // Gather b into permuted order.
-        for (p, &orig) in self.perm.iter().enumerate() {
-            ws.b_perm[p] = b[orig];
-        }
-        ws.x_perm.fill(0.0);
-
-        // 1. Dense near-field blocks (contiguous row-major).
-        for blk in &self.dense_blocks {
-            let b_col = &ws.b_perm[blk.col_start..blk.col_start + blk.col_len];
-            let x_row = &mut ws.x_perm[blk.row_start..blk.row_start + blk.row_len];
-            let data = &self.dense_data[blk.offset..blk.offset + blk.row_len * blk.col_len];
-            for r in 0..blk.row_len {
-                let row_slice = &data[r * blk.col_len..(r + 1) * blk.col_len];
-                let mut acc = 0.0_f64;
-                for (&a, &bv) in row_slice.iter().zip(b_col) {
-                    acc += a * bv;
-                }
-                x_row[r] += acc;
-            }
-            if blk.symmetric_mirror {
-                let b_row = &ws.b_perm[blk.row_start..blk.row_start + blk.row_len];
-                let x_col = &mut ws.x_perm[blk.col_start..blk.col_start + blk.col_len];
-                for r in 0..blk.row_len {
-                    let br = b_row[r];
-                    if br != 0.0 {
-                        let row_slice = &data[r * blk.col_len..(r + 1) * blk.col_len];
-                        for (xc, &a) in x_col.iter_mut().zip(row_slice) {
-                            *xc += a * br;
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Low-rank far-field blocks (contiguous column-major U and V).
-        for blk in &self.lr_blocks {
-            if blk.rank == 0 {
-                continue;
-            }
-            let b_col = &ws.b_perm[blk.col_start..blk.col_start + blk.col_len];
-            let t = &mut ws.rank_buf[..blk.rank];
-            for (k, tk) in t.iter_mut().enumerate() {
-                let v_col =
-                    &self.lr_v[blk.v_offset + k * blk.col_len..blk.v_offset + (k + 1) * blk.col_len];
-                let mut acc = 0.0_f64;
-                for (&vj, &bj) in v_col.iter().zip(b_col) {
-                    acc += vj * bj;
-                }
-                *tk = acc;
-            }
-            let x_row = &mut ws.x_perm[blk.row_start..blk.row_start + blk.row_len];
-            for (k, &tk) in t.iter().enumerate() {
-                if tk != 0.0 {
-                    let u_col = &self.lr_u
-                        [blk.u_offset + k * blk.row_len..blk.u_offset + (k + 1) * blk.row_len];
-                    for (xr, &ui) in x_row.iter_mut().zip(u_col) {
-                        *xr += tk * ui;
-                    }
-                }
-            }
-            if blk.symmetric_mirror {
-                let b_row = &ws.b_perm[blk.row_start..blk.row_start + blk.row_len];
-                for (k, tk) in t.iter_mut().enumerate() {
-                    let u_col = &self.lr_u
-                        [blk.u_offset + k * blk.row_len..blk.u_offset + (k + 1) * blk.row_len];
-                    let mut acc = 0.0_f64;
-                    for (&ui, &bi) in u_col.iter().zip(b_row) {
-                        acc += ui * bi;
-                    }
-                    *tk = acc;
-                }
-                let x_col = &mut ws.x_perm[blk.col_start..blk.col_start + blk.col_len];
-                for (k, &tk) in t.iter().enumerate() {
-                    if tk != 0.0 {
-                        let v_col = &self.lr_v
-                            [blk.v_offset + k * blk.col_len..blk.v_offset + (k + 1) * blk.col_len];
-                        for (xc, &vj) in x_col.iter_mut().zip(v_col) {
-                            *xc += tk * vj;
-                        }
-                    }
-                }
-            }
-        }
-
-        // Scatter x back into original DOF order.
-        for (p, &orig) in self.perm.iter().enumerate() {
-            x[orig] = ws.x_perm[p];
-        }
+        self.apply_raw_slices(b, x, &mut ws.b_perm, &mut ws.x_perm, &mut ws.rank_buf);
         Ok(())
     }
 
@@ -1007,31 +1004,57 @@ impl HMatrixInverse {
         rank_buf: &mut [f64],
     ) {
         for (p, &orig) in self.perm.iter().enumerate() {
-            b_perm[p] = b[orig];
+            b_perm[p] = b[orig as usize];
         }
         x_perm.fill(0.0);
 
         for blk in &self.dense_blocks {
-            let b_col = &b_perm[blk.col_start..blk.col_start + blk.col_len];
-            let x_row = &mut x_perm[blk.row_start..blk.row_start + blk.row_len];
-            let data = &self.dense_data[blk.offset..blk.offset + blk.row_len * blk.col_len];
-            for r in 0..blk.row_len {
-                let row_slice = &data[r * blk.col_len..(r + 1) * blk.col_len];
-                let mut acc = 0.0_f64;
-                for (&a, &bv) in row_slice.iter().zip(b_col) {
-                    acc += a * bv;
+            let row_start = blk.row_start as usize;
+            let row_len = blk.row_len as usize;
+            let col_start = blk.col_start as usize;
+            let col_len = blk.col_len as usize;
+            let base = blk.offset as usize;
+            match blk.kind {
+                DenseBlockKind::SymmetricDiag => {
+                    let b_blk = &b_perm[row_start..row_start + row_len];
+                    let x_blk = &mut x_perm[row_start..row_start + row_len];
+                    let mut cursor = base;
+                    for r in 0..row_len {
+                        let br = b_blk[r];
+                        let mut acc = self.dense_data[cursor] * br;
+                        cursor += 1;
+                        for c in (r + 1)..row_len {
+                            let a = self.dense_data[cursor];
+                            cursor += 1;
+                            acc += a * b_blk[c];
+                            x_blk[c] += a * br;
+                        }
+                        x_blk[r] += acc;
+                    }
                 }
-                x_row[r] += acc;
-            }
-            if blk.symmetric_mirror {
-                let b_row = &b_perm[blk.row_start..blk.row_start + blk.row_len];
-                let x_col = &mut x_perm[blk.col_start..blk.col_start + blk.col_len];
-                for r in 0..blk.row_len {
-                    let br = b_row[r];
-                    if br != 0.0 {
-                        let row_slice = &data[r * blk.col_len..(r + 1) * blk.col_len];
-                        for (xc, &a) in x_col.iter_mut().zip(row_slice) {
-                            *xc += a * br;
+                DenseBlockKind::Full | DenseBlockKind::SymmetricOffDiag => {
+                    let b_col = &b_perm[col_start..col_start + col_len];
+                    let x_row = &mut x_perm[row_start..row_start + row_len];
+                    let data = &self.dense_data[base..base + row_len * col_len];
+                    for r in 0..row_len {
+                        let row_slice = &data[r * col_len..(r + 1) * col_len];
+                        let mut acc = 0.0_f64;
+                        for (&a, &bv) in row_slice.iter().zip(b_col) {
+                            acc += a * bv;
+                        }
+                        x_row[r] += acc;
+                    }
+                    if blk.kind == DenseBlockKind::SymmetricOffDiag {
+                        let b_row = &b_perm[row_start..row_start + row_len];
+                        let x_col = &mut x_perm[col_start..col_start + col_len];
+                        for r in 0..row_len {
+                            let br = b_row[r];
+                            if br != 0.0 {
+                                let row_slice = &data[r * col_len..(r + 1) * col_len];
+                                for (xc, &a) in x_col.iter_mut().zip(row_slice) {
+                                    *xc += a * br;
+                                }
+                            }
                         }
                     }
                 }
@@ -1039,46 +1062,49 @@ impl HMatrixInverse {
         }
 
         for blk in &self.lr_blocks {
-            if blk.rank == 0 {
+            let rank = blk.rank as usize;
+            if rank == 0 {
                 continue;
             }
-            let b_col = &b_perm[blk.col_start..blk.col_start + blk.col_len];
-            let t = &mut rank_buf[..blk.rank];
+            let row_start = blk.row_start as usize;
+            let row_len = blk.row_len as usize;
+            let col_start = blk.col_start as usize;
+            let col_len = blk.col_len as usize;
+            let u_base = blk.u_offset as usize;
+            let v_base = blk.v_offset as usize;
+            let b_col = &b_perm[col_start..col_start + col_len];
+            let t = &mut rank_buf[..rank];
             for (k, tk) in t.iter_mut().enumerate() {
-                let v_col =
-                    &self.lr_v[blk.v_offset + k * blk.col_len..blk.v_offset + (k + 1) * blk.col_len];
+                let v_col = &self.lr_v[v_base + k * col_len..v_base + (k + 1) * col_len];
                 let mut acc = 0.0_f64;
                 for (&vj, &bj) in v_col.iter().zip(b_col) {
                     acc += vj * bj;
                 }
                 *tk = acc;
             }
-            let x_row = &mut x_perm[blk.row_start..blk.row_start + blk.row_len];
+            let x_row = &mut x_perm[row_start..row_start + row_len];
             for (k, &tk) in t.iter().enumerate() {
                 if tk != 0.0 {
-                    let u_col = &self.lr_u
-                        [blk.u_offset + k * blk.row_len..blk.u_offset + (k + 1) * blk.row_len];
+                    let u_col = &self.lr_u[u_base + k * row_len..u_base + (k + 1) * row_len];
                     for (xr, &ui) in x_row.iter_mut().zip(u_col) {
                         *xr += tk * ui;
                     }
                 }
             }
             if blk.symmetric_mirror {
-                let b_row = &b_perm[blk.row_start..blk.row_start + blk.row_len];
+                let b_row = &b_perm[row_start..row_start + row_len];
                 for (k, tk) in t.iter_mut().enumerate() {
-                    let u_col = &self.lr_u
-                        [blk.u_offset + k * blk.row_len..blk.u_offset + (k + 1) * blk.row_len];
+                    let u_col = &self.lr_u[u_base + k * row_len..u_base + (k + 1) * row_len];
                     let mut acc = 0.0_f64;
                     for (&ui, &bi) in u_col.iter().zip(b_row) {
                         acc += ui * bi;
                     }
                     *tk = acc;
                 }
-                let x_col = &mut x_perm[blk.col_start..blk.col_start + blk.col_len];
+                let x_col = &mut x_perm[col_start..col_start + col_len];
                 for (k, &tk) in t.iter().enumerate() {
                     if tk != 0.0 {
-                        let v_col = &self.lr_v
-                            [blk.v_offset + k * blk.col_len..blk.v_offset + (k + 1) * blk.col_len];
+                        let v_col = &self.lr_v[v_base + k * col_len..v_base + (k + 1) * col_len];
                         for (xc, &vj) in x_col.iter_mut().zip(v_col) {
                             *xc += tk * vj;
                         }
@@ -1088,7 +1114,7 @@ impl HMatrixInverse {
         }
 
         for (p, &orig) in self.perm.iter().enumerate() {
-            x[orig] = x_perm[p];
+            x[orig as usize] = x_perm[p];
         }
     }
 }
@@ -1418,7 +1444,12 @@ fn compress_block_aca_plus_svd(
     // Allow slight ACA oversampling before exact SVD recompression so near-cap
     // blocks still succeed when true numerical rank <= budget.max_rank.
     let aca_limit = (budget.max_rank + 8).min(max_possible);
-    let eps_aca = (0.25 * budget.eps).max(1.0e-14);
+    // Split the block error budget across ACA+ (<= 0.10 * eps) and optimal
+    // Eckart-Young SVD recompression (<= 0.90 * eps) so the combined
+    // triangle-inequality block error stays within `budget.eps` while giving
+    // SVD the dominant share for minimal rank.
+    let eps_aca = (0.10 * budget.eps).max(1.0e-14);
+    let eps_svd = (0.90 * budget.eps).max(1.0e-14);
 
     let mut u_aca: Vec<Vec<f64>> = Vec::new();
     let mut v_aca: Vec<Vec<f64>> = Vec::new();
@@ -1698,7 +1729,7 @@ fn compress_block_aca_plus_svd(
     }
 
     // Recompress (U_aca, V_aca) via thin QR + one-sided Jacobi SVD.
-    let (u_comp, v_comp, tail_rel) = recompress_uv_svd(&u_aca, &v_aca, budget.eps, budget.max_rank);
+    let (u_comp, v_comp, tail_rel) = recompress_uv_svd(&u_aca, &v_aca, eps_svd, budget.max_rank);
     let rank = u_comp.len();
 
     // Verify honestly that we did not exceed the rank cap on a non-low-rank block.
@@ -2262,6 +2293,7 @@ mod tests {
         ];
 
         let mut x_exact = vec![0.0; n];
+        let mut x_corr = vec![0.0; n];
         for (label, rhs) in cases {
             band.solve(&rhs, &mut x_exact);
             op.apply(&x_exact, &mut r_check);
@@ -2269,6 +2301,13 @@ mod tests {
                 *rc = bi - *rc;
             }
             let band_res = norm2(&r_check) / norm2(&rhs);
+            // Refine the direct Cholesky reference once so the reference oracle
+            // does not carry ~1e-12 O(kappa * eps_mach) forward drift on the
+            // ill-conditioned biharmonic operator when grading `solve_refined`.
+            band.solve(&r_check, &mut x_corr);
+            for (xe, &dc) in x_exact.iter_mut().zip(&x_corr) {
+                *xe += dc;
+            }
 
             hmat.apply_with_workspace(&rhs, &mut x_raw, &mut ws)
                 .expect("raw apply");
@@ -2279,7 +2318,7 @@ mod tests {
             );
 
             let rep = hmat
-                .solve_refined(&op, &rhs, &mut x_ref, &mut ws, 2, 1.0e-12)
+                .solve_refined(&op, &rhs, &mut x_ref, &mut ws, 2, 1.0e-13)
                 .expect("refined solve");
             let ref_sol_err = rel_diff_l2(&x_ref, &x_exact);
             assert!(
@@ -2537,9 +2576,19 @@ mod tests {
             })
             .expect("biharmonic scaling build");
 
+            // Smooth clamped plate mode vanishing with zero slope on the
+            // boundary so `rhs = A x_true` has physical O(1) conditioning
+            // (unlike a nonzero-boundary function which creates O(m^3.5)
+            // boundary spikes under the homogeneous clamped biharmonic stencil).
+            let pi = core::f64::consts::PI;
             let x_true: Vec<f64> = coords
                 .iter()
-                .map(|c| 1.0 + (4.0 * c[0]).sin() * (3.0 * c[1]).cos())
+                .map(|c| {
+                    let sx = (pi * c[0]).sin();
+                    let sy = (pi * c[1]).sin();
+                    let env = sx * sx * sy * sy;
+                    env * (1.0 + 0.4 * (2.0 * pi * c[0]).sin() * (2.0 * pi * c[1]).cos())
+                })
                 .collect();
             let mut rhs = vec![0.0; n];
             op.apply(&x_true, &mut rhs);

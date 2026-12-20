@@ -172,14 +172,26 @@ impl AaDuct {
         [m[0] / rho, m[1] / rho, (m[2] + 0.5 * self.gz) / rho]
     }
 
-    /// Total conserved lattice mass across the single buffer.
+    /// Total conserved lattice mass across the single buffer (Neumaier
+    /// compensated sum to eliminate uniform-weight scalar-fold drift).
     #[must_use]
     pub fn total_mass(&self) -> f64 {
-        self.f
-            .iter()
-            .flat_map(|field| field.iter())
-            .map(|tile| tile.0.iter().sum::<f64>())
-            .sum()
+        let mut sum = 0.0_f64;
+        let mut comp = 0.0_f64;
+        for field in &self.f {
+            for tile in field {
+                for &v in &tile.0 {
+                    let t = sum + v;
+                    if sum.abs() >= v.abs() {
+                        comp += (sum - t) + v;
+                    } else {
+                        comp += (v - t) + sum;
+                    }
+                    sum = t;
+                }
+            }
+        }
+        sum + comp
     }
 
     /// Deterministic density perturbation identical to [`super::Duct::perturb`]
@@ -384,10 +396,22 @@ mod tests {
         let tau = 0.8;
         let gz = 1.0e-5;
         let mut aa = AaDuct::new(nx, ny, nz, tau, gz);
+        let mut two_grid = Duct::new(nx, ny, nz, tau, gz);
         let initial_mass = aa.total_mass();
         aa.run(600);
+        two_grid.run(600);
 
-        assert!((aa.total_mass() - initial_mass).abs() < 1.0e-11);
+        let final_mass = aa.total_mass();
+        let rel_drift = (final_mass - initial_mass).abs() / initial_mass;
+        assert!(
+            rel_drift < 1.0e-12,
+            "relative mass drift {rel_drift:.3e} (init={initial_mass:.16}, final={final_mass:.16})"
+        );
+        let two_grid_mass = two_grid.total_mass();
+        assert!(
+            (final_mass - two_grid_mass).abs() < 1.0e-11,
+            "AA mass diverged from two-grid Duct after 600 steps: aa={final_mass:.16} duct={two_grid_mass:.16}"
+        );
         let center_num = aa.velocity(3, 3, 0)[2];
         let center_exact = duct_analytic(gz, aa.viscosity(), nx, ny, 3, 3);
         let rel = (center_num - center_exact).abs() / center_exact;
