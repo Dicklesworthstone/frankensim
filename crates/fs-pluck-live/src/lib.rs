@@ -181,6 +181,10 @@ impl Wire {
         if self.loaded || self.travel == 0. {
             return false;
         }
+        // A held key at the stop cannot move until a key event.
+        if self.held && self.travel == 1. {
+            return true;
+        }
         let mut travel = self.travel;
         for i in 1..=frames {
             let age = self.age + i;
