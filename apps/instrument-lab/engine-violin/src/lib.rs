@@ -14,7 +14,7 @@ const COUNT: usize = 40 + 178 * 10;
 const PROBES: usize = 7;
 const CHANNEL: usize = FRAMES + PROBES;
 struct Violin {
-    player:player::Player,
+    player: player::Player,
     shell: Shell,
     strings: [StringState; 4],
     law: Law,
@@ -33,7 +33,7 @@ impl Violin {
         let strings = std::array::from_fn(|i| StringState::new(&card[i * 10..][..10], i == 0));
         let shell = Shell::new(&card[40..], std::array::from_fn(|i| strings[i % 4].z));
         Self {
-            player:player::Player::new(card),
+            player: player::Player::new(card),
             strings,
             shell,
             law: Law::new(),
@@ -58,9 +58,11 @@ impl Violin {
             let wrist = Wrist::at(self.elapsed, self.vibrato);
             // Split the player's kinetic energy between independent draws.
             let count = self.pending.count_ones();
-            let stroke=0.13+0.47*self.dynamic;
+            let stroke = 0.13 + 0.47 * self.dynamic;
             let draw = stroke / (count.max(1) as f64).sqrt();
-            if self.player.enabled {self.player.step(stroke,self.pressure);}
+            if self.player.enabled {
+                self.player.step(stroke, self.pressure);
+            }
             // On a double stop give the top voice the longer draw and
             // let the lower voice recede after the initial roll.
             let duet = count == 2;
@@ -72,8 +74,14 @@ impl Violin {
                 } else {
                     -0.16
                 };
-                self.strings[i].hand(draw, &wrist, self.pressure, dt, balance,
-                    self.player.enabled.then_some(self.player.gesture[i]))
+                self.strings[i].hand(
+                    draw,
+                    &wrist,
+                    self.pressure,
+                    dt,
+                    balance,
+                    self.player.enabled.then_some(self.player.gesture[i]),
+                )
             });
             // The Concert player has up to 2.3 N to share between strings.
             // Keep the requested balance as more fingers join a chord.
@@ -164,10 +172,10 @@ impl Violin {
                 self.shell.clear();
                 self.filter.fill([0.; 8]);
                 CARD.with_borrow(|card| {
-                    let mut fresh=player::Player::new(card);
-                    fresh.enabled=self.player.enabled;
-                    fresh.firmness=self.player.firmness;
-                    self.player=fresh;
+                    let mut fresh = player::Player::new(card);
+                    fresh.enabled = self.player.enabled;
+                    fresh.firmness = self.player.firmness;
+                    self.player = fresh;
                     for (i, s) in self.strings.iter_mut().enumerate() {
                         *s = StringState::new(&card[i * 10..][..10], i == 0);
                     }
@@ -193,15 +201,19 @@ pub extern "C" fn bones() -> *const f64 {
     player::BONES.as_ptr().cast()
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn pose()->*const f32{
+pub extern "C" fn pose() -> *const f32 {
     POSE.with_borrow_mut(|out| {
-        ENGINE.with_borrow(|v|if let Some(v)=v { v.player.read(out); });
+        ENGINE.with_borrow(|v| {
+            if let Some(v) = v {
+                v.player.read(out);
+            }
+        });
         out.as_ptr()
     })
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn bowed()->u8 {
-    ENGINE.with_borrow(|v|v.as_ref().map_or(0,|v|v.player.sounding()))
+pub extern "C" fn bowed() -> u8 {
+    ENGINE.with_borrow(|v| v.as_ref().map_or(0, |v| v.player.sounding()))
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn card() -> *mut f64 {
@@ -217,11 +229,17 @@ pub extern "C" fn init() {
 }
 // Legacy standalone hosts use independent bows until they opt in.
 #[unsafe(no_mangle)]
-pub extern "C" fn musician(firmness:f64){
-    ENGINE.with_borrow_mut(|v|{
-        if let Some(v)=v && firmness.is_finite() {
-            if v.pending==0 {v.player.enabled=firmness>0.;}
-            if firmness>0. {v.player.firmness=firmness.clamp(0.1,2.);}
+pub extern "C" fn musician(firmness: f64) {
+    ENGINE.with_borrow_mut(|v| {
+        if let Some(v) = v
+            && firmness.is_finite()
+        {
+            if v.pending == 0 {
+                v.player.enabled = firmness > 0.;
+            }
+            if firmness > 0. {
+                v.player.firmness = firmness.clamp(0.1, 2.);
+            }
         }
     });
 }
@@ -247,7 +265,9 @@ pub extern "C" fn note(i: usize, stop: f64, weight: f64, slide: bool) {
     ENGINE.with_borrow_mut(|v| {
         if let Some(v) = v {
             let w = weight.clamp(0., 1.);
-            if v.player.enabled {v.player.request(i,stop.clamp(0.,12.),w>0.,slide);}
+            if v.player.enabled {
+                v.player.request(i, stop.clamp(0., 12.), w > 0., slide);
+            }
             v.strings[i].stop(stop.clamp(0., 12.), w, slide);
             if w > 0. {
                 v.active = true;

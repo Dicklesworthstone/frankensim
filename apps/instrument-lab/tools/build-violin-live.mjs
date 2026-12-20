@@ -14,7 +14,7 @@ const bytes=fs.readFileSync(wasmPath)
 const mod=new WebAssembly.Module(bytes)
 if(WebAssembly.Module.imports(mod).length)throw Error('Expected a self-contained WASM module')
 const v=new WebAssembly.Instance(mod).exports
-for(const name of ['note','controls','card','buffer','render','init','musician','bowed','pose'])if(!v[name])throw Error('Missing '+name)
+for(const name of ['note','controls','card','buffer','render','init','musician','bowed','pose','bones'])if(!v[name])throw Error('Missing '+name)
 const data=fs.readFileSync(dataPath)
 const header=8*(40+178*10)
 const length=(data.length-header)/64

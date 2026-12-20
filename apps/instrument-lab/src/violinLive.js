@@ -330,6 +330,10 @@ function enable(){
 }
 function resetMeters(){
   if(physical)study(rest)
+  for(let i=0;i<4;i++){
+    dots[i].setAttribute('opacity','0')
+    numbers[i].textContent=''
+  }
   clearTimeout(roomTimer)
   roomTimer=undefined
   $('speed').textContent='0.00 m/s'
@@ -534,7 +538,7 @@ function section(id){
   return {g,path,spot,label}
 }
 function fingerView(p,id,k){
-  const {path,spot,label}=section('fingerStudy')
+  const {g,path,spot,label}=section('fingerStudy')
   const joints=[[57,104]],tendon=[]
   let a=0
   for(let j=0;j<3;j++){
@@ -551,10 +555,14 @@ function fingerView(p,id,k){
   path([[0,board+5],[338,board+5]],'#6b5142',8)
   path([[0,205],[x,touch],[338,205]],p[k+6]?gold:quiet,2.5)
   const skin=[[-27,123],...joints]
+  const bottom=p[k+6]?touch-1:Math.min(y+16,touch-2)
+  g.save()
+  g.beginPath()
+  g.rect(0,0,340,bottom)
+  g.clip()
   path(skin,'#d19470',55)
   path(skin,'#523835',51)
   // Flatten the volar pad against the string as compression increases.
-  const bottom=p[k+6]?touch-1:y+16
   spot([x,bottom-15+deform/2],25+deform*.7,'#dfa47f',16-deform/2)
   spot([x,bottom-15+deform/2],22+deform*.7,'#d58b40',13-deform/2)
   path(skin,ink,13)
@@ -567,7 +575,15 @@ function fingerView(p,id,k){
     path([[u-10,v+8],[u,v+3],[u+11,v-7]],mint,3)
   }
   spot(joints[3],7,ink)
-  path([[-6,143],...tendon],coral,5)
+  g.beginPath()
+  g.moveTo(-6,143)
+  for(let i=0;i<5;i++){
+    const [u,v]=tendon[i],[w,z]=tendon[i+1]
+    g.quadraticCurveTo(u,v,(u+w)/2,(v+z)/2)
+  }
+  g.lineTo(...tendon[5])
+  g.strokeStyle=coral;g.lineWidth=5;g.stroke()
+  g.restore()
   for(const [j,[s,c]] of [['Skin','#dfa47f'],['Fat','#d58b40'],['Bone',ink],['Ligament',mint],['Flexor',coral]].entries()){
     spot([365,31+j*27],5,c);label(s,381,37+j*27,c)
   }
@@ -591,10 +607,10 @@ function armView(p){
   spot(hand,11,gold)
   spot([at,y+4],6,p[34]?mint:quiet)
   label('Grip',x-45,y-11,gold)
-  label('Elbow',elbow[0]-70,elbow[1]+5)
+  label('Elbow',elbow[0]-67,elbow[1]-14)
   label('Shoulder',240,196)
-  label('Bow travel',16,176)
-  label(Math.round(p[3]*1000)+' mm',16,199,ink)
+  label('Bow travel',16,182)
+  label(Math.round(p[3]*1000)+' mm',16,205,ink)
   // Transverse projection of the shared ribbon over the curved bridge.
   const u=365+43*p[33],v=116+5.6*(p[33]-1.5)**2
   const slope=11.2*(p[33]-1.5)/43
