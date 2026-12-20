@@ -16,7 +16,7 @@ from enclosed_fluid import cylinder_impedance
 from modal_response import (ReceiverPlan, cardioid, crossed_pair, cube_directions,
                             record_loads, room_response)
 from room_boundary import air_propagation, diffuse_wall
-from violin_player import OPEN, GOLD_OPEN, perform
+from violin_player import CONCERT_EFFORT, CONCERT_STATION, HANDOVER_MS, OPEN, GOLD_OPEN, perform
 from cello_alloy import yellow_gold, shielded_effusivity
 from violin_frame import Fittings
 
@@ -38,9 +38,11 @@ def digest(path):
 
 # The dispersive precursor on the solid gold G must resolve between
 # bridge and near edge of the hair. 26 mm fails the transit DC check.
-def instrument(steel=False, station=None, metal=None):
+def instrument(steel=False, station=None, metal=None, *, concert=False):
+    if concert and not steel:
+        raise ValueError("Concert requires the solid E")
     if station is None:
-        station = .028 if metal is not None else .026
+        station = CONCERT_STATION if concert else (.028 if metal is not None else .026)
     if steel and metal is not None:
         raise ValueError("A solid gold violin cannot have a steel E")
     description = DATA/"instruments/descriptions/violin/cannone-h6-bow-hair.material-strings"
@@ -101,12 +103,15 @@ def bow(wires):
 
 
 def hands(wires, bars, pressure, metal, concert=False):
-    # Keep the same right-hand motion and force plan on all three
-    # instruments. The gold player's left hand compensates for retuning.
-    if metal is None:
-        return perform(instrument(station=wires[0, 6])[0], bars, pressure, concert=concert)
     if concert:
-        raise ValueError("Gold uses the matched bowing")
+        if metal is not None:
+            raise ValueError("Gold uses the matched bowing")
+        # Plan the stroke against the impedance of the actual steel E.
+        return perform(wires, bars, pressure*CONCERT_EFFORT, concert=True)
+    # The three matched instruments share the wound set's force plan.
+    # The gold player's left hand compensates for retuning.
+    if metal is None:
+        return perform(instrument(station=wires[0, 6])[0], bars, pressure)
     position, controls, clock, notes = perform(wires, bars, pressure, GOLD_OPEN)
     controls[:, :, 3] = perform(instrument()[0], bars, pressure)[1][:, :, 3]
     return position, controls, clock, notes
@@ -145,9 +150,11 @@ def solve(out, binary, wires, fluid, body, bars, pressure, metal=None, concert=F
     print(len(notes), "notes", clock[-1]/1000, "s", flush=True)
     axes = shell.bow_axes(BRIDGE[:, :2], wires[:, 6], wires[:, 0], MESH)
     roll = -np.diff(offsets)*np.diff(np.arctan2(axes[:, 1], axes[:, 0]))/2
+    tilt = ["--pivot-clear", str(HANDOVER_MS/1000)] if concert else ["--roll"]
     subprocess.run([binary, out/"drive.bin", out/"ports.bin", *map(str, sleeve),
+                    *(["--short-spans"] if concert else []),
                     "--shared-bow", *map(str, offsets),
-                    "--roll", *map(str, roll), "--board", "--contact-loads", out/"contact.bin",
+                    *tilt, *map(str, roll), "--board", "--contact-loads", out/"contact.bin",
                     "--edge-states", out/"edges.bin"],
                    check=True, timeout=3200)
     if (out/"ports.bin").stat().st_size != (len(position)-1)*96*29*4:
@@ -256,7 +263,8 @@ def main():
     p.add_argument("out", type=Path)
     p.add_argument("--solver", type=Path)
     p.add_argument("--elements", type=Path, default=os.environ.get("BEAM_ELEMENTS"))
-    p.add_argument("--station", type=float, help="bow station from bridge, m (wood .026, gold .028)")
+    p.add_argument("--station", type=float,
+                   help="bow station from bridge, m (Concert .020, matched wood .026, gold .028)")
     p.add_argument("--bars", type=int, default=257)
     p.add_argument("--pressure", type=float, default=1.)
     p.add_argument("--steel", action="store_true")
@@ -273,7 +281,7 @@ def main():
     if not args.solver and args.room is None:
         p.error("Choose --solver or --room")
     metal = yellow_gold() if args.gold else None
-    wires, fluid, sections = instrument(args.steel, args.station, metal)
+    wires, fluid, sections = instrument(args.steel, args.station, metal, concert=args.concert)
     model = assembly(args.basis, wires, args.elements, {}, metal, concert=args.concert)
     if args.solver:
         args.out.mkdir()

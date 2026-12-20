@@ -11,6 +11,12 @@ GOLD_OPEN = (55, 62, 64, 66)
 # The stopped final D leaves the open D free to ring sympathetically.
 # Continue integrating the same assembly after the hand has let go.
 RING_MS = 5000
+# One transfer between adjacent supports, including the 18 ms approach.
+HANDOVER_MS = 32
+# Concert uses the 20 mm forte station of Askenfelt's second player.
+# This lighter hand is an interpretation, not a measured force history.
+CONCERT_STATION = .020
+CONCERT_EFFORT = 2/3
 # Phrases: score bar, quarter notes/minute and intended draw speed (m/s).
 # Performance choices. No reference or receiver signal enters this module.
 PHRASES = np.array([
@@ -688,8 +694,8 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
             continue
         before = control[t-18:t, k]
         before[:, :2] = control[t, k, :2]
-        region = control[t-18:t+14, :, 3]
-        w = ease(np.arange(32)/31)
+        region = control[t-18:t-18+HANDOVER_MS, :, 3]
+        w = ease(np.arange(HANDOVER_MS)/(HANDOVER_MS-1))
         force = (1-w)*region[0, i]+w*region[-1, k]
         region[:, i] = (1-w)*force
         region[:, k] = w*force

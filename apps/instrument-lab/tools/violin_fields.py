@@ -297,7 +297,7 @@ def export(basis, src, dest, steel, elements, gold=False, concert=False):
     order = 32
     observation = {}
     metal = yellow_gold() if gold else None
-    wires, _, sections = instrument(steel, metal=metal)
+    wires, _, sections = instrument(steel, metal=metal, concert=concert)
     model = assembly(basis, wires, elements, observation, metal, concert=concert)
     body, _, flux, neck, _ = model
     hands = np.load(src/"hands.npz")

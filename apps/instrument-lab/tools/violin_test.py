@@ -96,9 +96,10 @@ class Chaconne(unittest.TestCase):
 
     def test_concert_reading(self):
         """G3. Preserve the written pitches through the shift and re-bowing."""
-        wires = instrument(True)[0]
+        wires = instrument(True, concert=True)[0]
+        np.testing.assert_array_equal(wires[:, 6], .020)
         x, c, bars, notes = plan(wires, 257, 1., None, concert=True)
-        _, _, study, matched = plan(wires, 257, 1., None)
+        _, _, study, matched = plan(instrument(True)[0], 257, 1., None)
         self.assertEqual([OPEN[k]+s for _, _, k, s in notes], [OPEN[k]+s for _, _, k, s in matched])
         self.assertGreater(bars[1], study[1])
         self.assertEqual(len(x), bars[-1]+RING_MS+1)
@@ -167,7 +168,7 @@ class Chaconne(unittest.TestCase):
         clock = tempo(257, True)
         self.assertGreater(np.diff(clock).min(), 0)
         np.testing.assert_array_equal(tempo(121, True), clock[:2*(121*72-24)+1])
-        _, c, bars, notes = plan(instrument(True)[0], 257, 1., None, concert=True)
+        _, c, bars, notes = plan(instrument(True, concert=True)[0], 257, 1., None, concert=True)
 
         def at(bar, tick):
             return clock[2*(72*(bar-1)+tick-24)]
