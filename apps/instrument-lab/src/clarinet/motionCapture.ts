@@ -73,7 +73,20 @@ export class MotionCapture {
       const reach=to[k+10]!-start;
       if(reach>span){span=reach;axis=k+10;mid=(start+to[axis]!)/2;lever=k+8;}
     }
-    if(axis<0)return to;
+    if(axis<0){
+      // A repeated articulation can touch and release between two
+      // refreshes without moving any finger. Show its strongest actual
+      // sample once, keeping every other probe on the same timestamp.
+      const tip=this.base+274;
+      if(a[tip]!>.001 || to[tip]!>.001)return to;
+      let peak=to;
+      for(const row of this.ring){
+        const t=row.at(-4)!;
+        if(t>a.at(-4)! && t<end && row.at(-1)===to.at(-1) &&
+          row[tip]!>.001 && row[tip]!>peak[tip]!)peak=row;
+      }
+      return peak;
+    }
     let best=to,error=Math.abs(to[axis]!-mid)*.5;
     for(const row of this.ring){
       const t=row.at(-4)!;

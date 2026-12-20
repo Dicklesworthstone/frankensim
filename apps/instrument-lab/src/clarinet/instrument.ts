@@ -201,17 +201,29 @@ function loft(n:number,m:number,section:(i:number,j:number)=>T.Vector3,blade=fal
   return g;
 }
 
+// Millimetres from the tip. The player and the loft share the same
+// slope, transverse radius and truncation at the table.
+function beakSection(x:number,base:number){
+  const t=Math.min(1,x/43),r=6.7+6.4*t;
+  const crown=-4.85+17.95*(1-(1-t)**1.45);
+  return {r,crown,depth:Math.min(r,crown-base)};
+}
+export function beakHeight(profile:Geometry,x:number,z:number){
+  const base=-8.3+1000*profile.blade[Math.round(2*x)]!.lay;
+  const {r,crown,depth}=beakSection(x,base);
+  return crown-depth*(1-Math.sqrt(Math.max(0,1-(z/r)**2)));
+}
+
 function mouthpiece(x0:number,parts:Parts,profile:Geometry) {
   const socket=1000*profile.socket, shoulder=1000*profile.mouthpieceLength-socket;
   const slices=profile.blade;
   const station=(i:number)=>Math.min(shoulder,i/2);
   const face=(i:number)=>-8.3+(slices[i]?.lay??0)*1000;
   const surface=(i:number,a:number)=>{
-    const x=station(i), t=Math.min(1,x/43);
-    const r=6.7+6.4*t;
-    const crown=-4.85+17.95*(1-(1-t)**1.45);
+    const x=station(i);
     const base=face(i)-Math.max(0,x-67.5)*1.16;
-    const y=crown-Math.min(r,crown-base)*(1-Math.sin(a));
+    const {r,crown,depth}=beakSection(x,base);
+    const y=crown-depth*(1-Math.sin(a));
     return vec(x0+x, Math.max(base,y),r*Math.cos(a));
   };
   const cap=new T.Mesh(loft(144,128,(i,j)=>surface(i,2*Math.PI*j/128)),ebonite);
@@ -746,7 +758,7 @@ export function instrument(profile:Geometry) {
       key.children[1]!.visible=pixelsPerMm<=2;
     }
     cut.visible=section;
-    chamber.visible=windowed && view==="tip";
+    chamber.visible=windowed && (view==="tip" || view==="mouth");
     cap.visible=!section && !chamber.visible;
     exterior.visible=keys.visible=blade.visible=!section;
     if(!section) bend(t,profile,view==="tip"?6:1);

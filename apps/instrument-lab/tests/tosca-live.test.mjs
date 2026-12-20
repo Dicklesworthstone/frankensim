@@ -99,6 +99,68 @@ const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
 const make=()=>instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support});
 const page=new Float32Array(512+probes);
 
+test("G3 · a repeated tongue stroke survives a missed display refresh exactly once",()=>{
+  const voice=make(),history=new MotionCapture(width),block=new Float32Array(128+probes);
+  const pose=i=>{
+    voice.render(block,128);
+    const row=block.slice(128);
+    row[probes-4]=i*128/rate;history.push(row);return row;
+  };
+  voice.play({note:2,breath:2400});
+  for(let i=1;i<50;i++)pose(i);
+  const a=pose(50);
+  voice.play({note:2,breath:2400,touch:true});
+  const stroke=Array.from({length:8},(_,i)=>pose(51+i)),b=stroke.at(-1);
+  const tip=width+274,peak=stroke.reduce((p,q)=>q[tip]>p[tip]?q:p);
+  assert.ok(a[tip]===0 && b[tip]===0 && peak[tip]>.1);
+  assert.equal(history.crossing(a,b),peak);
+  assert.equal(history.crossing(b,pose(59)),history.at(1));
+  assert.equal(history.crossing(a,pose(90)),history.at(1),"ignore stale contact after a stall");
+});
+
+test("G3 · the bite stays seated as the jaw pivots and lip corners open",async t=>{
+  // Load the real scene through the same raw geometry imports as the page.
+  const {createServer}=await import("vite");
+  const server=await createServer({root:import.meta.dirname+"/..",configFile:false,appType:"custom",
+    server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true}});
+  t.after(()=>server.close());
+  const {readGeometry}=await server.ssrLoadModule("/src/clarinet/engine.ts");
+  const {airwayAnatomy,reedBack}=await server.ssrLoadModule("/src/clarinet/airwayAnatomy.ts");
+  const {beakHeight}=await server.ssrLoadModule("/src/clarinet/instrument.ts");
+  const api=new WebAssembly.Instance(wasm,{}).exports;
+  api.wind_init(warm,.5);
+  const p=readGeometry(api,warm),group=new Group(),draw=airwayAnatomy(group,0,p);
+  const voice=make(),block=new Float32Array(128+probes),row=block.subarray(128);
+  const min=(name,f)=>{
+    const mesh=group.getObjectByName(name),pos=mesh.geometry.attributes.position,q=new Vector3();
+    let value=Infinity;
+    for(let i=0;i<pos.count;i++){
+      q.fromBufferAttribute(pos,i).applyMatrix4(mesh.matrixWorld);
+      value=Math.min(value,f(q.x,q.y,q.z));
+    }
+    return value;
+  };
+  voice.play({note:2,breath:2400});
+  for(const lipTrim of [-30,30]){
+    voice.play({lipTrim});
+    for(let i=0;i<40;i++)voice.render(block,128);
+    for(const intake of [0,.003,0]){
+      row[width+276]=intake;draw(row,false);group.updateMatrixWorld(true);
+      const hinge=new Vector3(-76,-22,0);
+      assert.ok(group.getObjectByName("Mandible").localToWorld(hinge.clone()).distanceTo(hinge)<1e-6);
+      // Outside the beak radius the lips meet one another.
+      for(const name of ["Upper incisor","Upper lip"]){
+        const clearance=min(name,(x,y,z)=>Math.abs(z)<=6.7+6.4*x/43?y-beakHeight(p,x,z):Infinity);
+        assert.ok(Math.abs(clearance)<.001,`${name} clearance ${clearance} mm`);
+      }
+      assert.ok(Math.abs(min("Rolled lip",(x,y,z)=>Math.abs(z)<6?reedBack(row,p,x,z)-y:Infinity))<.001);
+      const side=sign=>(x,y,z)=>z < -14 && x>13 && x<17?sign*y:Infinity;
+      const gap=min("Upper lip",side(1))+min("Rolled lip",side(-1));
+      assert.ok(intake?gap>4 && gap<=5:Math.abs(gap)<.001,`corner gap ${gap} mm`);
+    }
+  }
+});
+
 for(const fine of [false,true])test("G3 · thumb seats independently on hole 18 and the register key · "+(fine?"desktop":"touch"),()=>{
   const {group,skin,pose}=handFixture(fine);
   const voice=make(),block=new Float32Array(128+probes);

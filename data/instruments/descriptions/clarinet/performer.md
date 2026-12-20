@@ -39,8 +39,16 @@ if another finger lands. These thresholds only locate the clip.
 
 In **Embouchure**, hold D and press Space to follow the tongue, jaw and
 lower lip through another attack. When a note button has keyboard focus,
-Enter and Space instead play that button until release. Hold the first
-note through startup. **Breathing** shows changes in lung volume during
+Enter and Space instead play that button until release. The tongue
+label shows clearance in millimetres until contact and then force in
+millinewtons. The lip label points to the middle of the reed support.
+The cutaway shows the slot and bore pressure at the blade's natural
+scale. Amber shows compression and cyan shows rarefaction. If a complete
+tongue stroke falls between two paints with no large finger movement,
+the display shows the strongest recorded touch for one refresh. The
+replay retains the original samples.
+
+Hold the first note through startup. **Breathing** shows changes in lung volume during
 play, scored intakes and quiet recovery after release. The sections
 show estimated anatomy. They do not reconstruct the soloist's body.
 
@@ -162,6 +170,15 @@ travel sixfold. The lip surface illustrates the support patch.
   damping act on the jaw. Tissue Δ shows the change in thickness.
   These are assumed parameters. Lip load is the integrated reaction
   at the reed.
+- The upper incisor seats as a rigid body on the curved beak. The
+  mandible pivots at an estimated joint 85 mm behind the lower incisor.
+  We map the change in jaw opening to incisor travel about a 0.47 mm
+  reference. The lower lip folds over the teeth onto the moving reed.
+  The surface follows the reed's longitudinal bend and transverse
+  thickness, with compression and spread from the lip probes. The
+  corners part with the fraction of peak intake capacity, up to 5 mm
+  total separation. This is an illustration of intake flow. The jet
+  calculation uses the nominal area throughout the breath.
 - A 1.5 g tongue tip moves through 2 mm of clearance under a 450 N/m
   actuator. An additional 800 N/m compressive contact and critical damping
   determine the force transmitted to the reed. These are estimates for a

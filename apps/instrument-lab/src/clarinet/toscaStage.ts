@@ -2,7 +2,7 @@ import * as T from "three";
 import { instrument, MOVING_SLICES } from "./instrument";
 import { performer } from "./toscaGrip";
 import { indexBanks, radii, registerTouch, ringFace, sideFace } from "./toscaHand";
-import { lungPose } from "./airwayAnatomy";
+import { lungPose, reedBack } from "./airwayAnatomy";
 import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
@@ -270,7 +270,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     slant=angle;source=showSource;arrows=showArrows;
     view=next; focusKey=index; station=tap;detail=position;overlays=labels;
     document.getElementById("guide")!.textContent=guides[view]??"";
-    if(oral())document.getElementById("guide")!.textContent="Estimated section · tongue, palate, teeth and rolled lip";
+    if(oral())document.getElementById("guide")!.textContent="Estimated section · reed motion at actual scale";
     else if(chest())document.getElementById("guide")!.textContent="Estimated anatomy · bronchi in teal · diaphragm below";
     else if(handMode===2 && (view==="body"||view==="keys"))
       document.getElementById("guide")!.textContent="Flexor in red · extensor in teal · fat pad in gold";
@@ -503,8 +503,12 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       tag(points[23]!,"Vent · "+(row[KEYS+23]!*vent.rise*1000).toFixed(2)+" mm",true,"#8ce6da");
       if(w>540)tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
     }else if(oral()){
-      tag(new T.Vector3(model.tip,-9,0),"Tongue · "+Math.round(1000*row[WIDTH+274]!)+" mN",true,"#ffbd9e");
-      if(w>530)tag(new T.Vector3(model.tip+14,-12,2),"Lip · "+row[LIP]!.toFixed(2)+" N",false,"#8ce6da");
+      const gap=Math.max(0,2-1000*row[WIDTH+272]!),force=1000*row[WIDTH+274]!;
+      const x=500*(profile.lipStart+profile.lipEnd);
+      tag(new T.Vector3(model.tip,reedBack(row,profile,0)-gap,0),
+        "Tongue · "+(force>0?Math.round(force)+" mN":gap.toFixed(2)+" mm clear"),true,"#ffbd9e");
+      tag(new T.Vector3(model.tip+x,reedBack(row,profile,x),0),
+        "Lip · "+row[LIP]!.toFixed(2)+" N",false,"#8ce6da");
     }else if(chest()){
       const {reserve,length,radial,carina}=lungPose(row);
       tag(new T.Vector3(model.tip-69+7*radial,carina-26*length,50*radial),reserve.toFixed(2)+" L reserve",false,"#8ce6da");
@@ -711,7 +715,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         }else field.history(next.rows,next.first,next.count,next.sample,station,next.origin);
       }else{
         field.show();
-        model.apply(row,view,pixels);
+        model.apply(row,oral()?"mouth":view,pixels);
         if(row.length>WIDTH){
           player??=performer(model,profile);
           player(row,view,handMode,detail);

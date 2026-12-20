@@ -1,9 +1,9 @@
 import * as T from "three";
-import { KEYS, WIDTH, gapAt, type Geometry } from "./engine";
+import { KEYS, WIDTH, type Geometry } from "./engine";
 import type { instrument } from "./instrument";
 import { carpus, forearm, grasp, indexBanks, indexRoll, radii, registerTouch, ringFace, seatThumb,
   sideFace, thumbRoll, tissue, type Contact } from "./toscaHand";
-import { airwayAnatomy } from "./airwayAnatomy";
+import { airwayAnatomy, reedBack } from "./airwayAnatomy";
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const up=v(0,1,0);
@@ -308,18 +308,17 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         m.computeBoundingSphere();
       }
     }
+    // The anatomical section already shows the folded lip on the cane.
+    lip.visible=!section.visible;
+    if(!lip.visible)return;
     // Section through the lower lip. Follow the same moving underside
     // and magnification as bend(), spanning the solver's support patch.
     const center=500*(p.lipStart+p.lipEnd),half=500*(p.lipEnd-p.lipStart);
     const depth=6-1000*row[WIDTH+265]!,pos=lip.geometry.getAttribute("position");
-    const edge=(i:number)=>{
-      const blade=p.blade[i]!;
-      return -8.3+1000*(blade.lay-blade.thickness[0]!-gapAt(row,p,i)*(view==="tip"?6:1));
-    };
     for(let i=0;i<pos.count;i++){
-      const dx=rest.getY(i)*7,x=center+dx,j=Math.floor(2*x);
-      const face=T.MathUtils.lerp(edge(j),edge(j+1),2*x-j);
+      const dx=rest.getY(i)*7,x=center+dx;
       const z=-rest.getZ(i)*(10+1000*row[WIDTH+266]!); // preserve outward winding
+      const face=reedBack(row,p,x,z,view==="tip"?6:1);
       const free=depth*(rest.getX(i)-.63)+.19*dx;
       const patch=-.085*Math.max(0,Math.abs(dx)-half)**2-.035*z*z;
       pos.setXYZ(i,model.tip+x,face+Math.min(free,patch),z);

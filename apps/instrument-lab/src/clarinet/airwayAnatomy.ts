@@ -1,5 +1,6 @@
 import * as T from "three";
 import { AIRWAY, LIP, WIDTH, gapAt, type Geometry } from "./engine";
+import { beakHeight } from "./instrument";
 
 // Sagittal section at the blade. Millimetres, +x towards the bell, +y
 // towards the palate, +z towards the player's right. Anatomical landmarks
@@ -34,16 +35,29 @@ function tube(parent:T.Group,path:Point[],r:number,mat:T.Material){
   return part(parent,new T.TubeGeometry(curve,path.length*4,r,10,false),mat);
 }
 // A bevelled, sectioned solid with a smooth boundary through landmarks.
-function section(parent:T.Group,profile:number[][],depth:number,z:number,mat:T.Material){
+function section(parent:T.Group,profile:number[][],depth:number,z:number,mat:T.Material,steps=1){
   const curve=new T.CatmullRomCurve3(profile.map(([x,y])=>v(x!,y!)),true);
   const poly=new T.Shape(curve.getPoints(profile.length*6).map(p=>new T.Vector2(p.x,p.y)));
-  const mesh=part(parent,new T.ExtrudeGeometry(poly,{depth,bevelSegments:4,bevelSize:.38,bevelThickness:.5}),mat);
+  const mesh=part(parent,new T.ExtrudeGeometry(poly,{depth,steps,bevelSegments:4,bevelSize:.38,bevelThickness:.5}),mat);
   mesh.position.z=z-depth;
   return mesh;
 }
 
+// Interpolate the moving blade's half-millimetre stations and the
+// transverse scrape. Beyond the cane, continue at its edge thickness.
+export function reedBack(row:Float32Array,p:Geometry,x:number,z=0,scale=1){
+  const sample=(i:number)=>{
+    const b=p.blade[i]!,u=Math.min(8,Math.abs(z)*.008/b.radius),j=Math.min(7,Math.floor(u));
+    const depth=T.MathUtils.lerp(b.thickness[j]!,b.thickness[j+1]!,u-j);
+    return -8.3+1000*(b.lay-depth-gapAt(row,p,i)*scale);
+  };
+  const i=Math.floor(2*x);
+  return T.MathUtils.lerp(sample(i),sample(i+1),2*x-i);
+}
+
 export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
   const head=new T.Group(),thorax=new T.Group(),jaw=new T.Group(),upper=new T.Group();
+  jaw.name="Mandible";
   head.position.x=tip;head.add(jaw,thorax);parent.add(head);
   head.add(upper);
   // The far buccal wall closes the cavity behind the section plane.
@@ -65,22 +79,36 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
     const root=side===1?head:jaw;
     for(let i=0;i<6;i++){
       const x=9-2.28*i-1.39*i*i,z=-4-5.6*i;
-      const y=side===1?(i===0?.7:3+1.9*i):(-19-1.58*i);
+      const y=side===1?3+1.9*i:-19-1.58*i;
       const crown=section(root,[[-2.4,1],[-1.6,0],[1.8,0],[2.5,1],[3.2,7],
         [2.8,11],[.2,21],[-2.1,13],[-3.5,9]],7,3.5,ivory);
       crown.position.x=x;crown.position.y=y;crown.position.z+=z;
       crown.rotation.y=-.21*i;crown.scale.y=side*(i<2?1:.8);
       if(i>1)crown.scale.x=1.45;
+      if(side===1 && i===0){
+        crown.name="Upper incisor";
+        // Seat the rigid incisal edge as a whole, including the bevel.
+        const edge=crown.geometry.getAttribute("position");
+        let stop=-Infinity;
+        for(let j=0;j<edge.count;j++){
+          const h=beakHeight(profile,x+edge.getX(j),crown.position.z+edge.getZ(j));
+          stop=Math.max(stop,h-edge.getY(j));
+        }
+        crown.position.y=stop;
+      }
     }
   }
-  section(upper,[[12,14],[13,2.3],[16,3.6],[23,7],[24,12],[21,17],[19,25],[15,26]],10,0,lining);
-  section(upper,[[15,3.2],[19,4.3],[23,6],[24,10],[22,13],[19,9],[15,8]],8,1,lip);
-  section(upper,[[16,10],[20,11],[21,16],[18,21],[15,17]],6,1,muscle);
+  const seal=section(upper,[[12,14],[13,2.3],[16,3.6],[23,7],[24,12],[21,17],[19,25],[15,26]],20,0,lining,20);
+  const border=section(upper,[[15,3.2],[19,4.3],[23,6],[24,10],[22,13],[19,9],[15,8]],20,1,lip,20);
+  seal.name="Upper lip";
+  section(upper,[[16,10],[20,11],[21,16],[18,21],[15,17]],6,.5,muscle);
   section(head,[[14,24],[21,16],[23,20],[24,26],[34,32],[32,37],[25,38],[15,34]],
     13,0,material(0xd89774));
-  section(jaw,[[1,-25],[4,-19],[7,-18],[12,-19],[19,-14],[22,-17],[19,-26],[15,-34],[11,-30]],10,0,lining);
+  section(jaw,[[1,-25],[4,-19],[7,-18],[12,-19],[19,-14],[22,-17],[19,-26],[15,-34],[11,-30]],10,-1,lining);
   section(jaw,[[14,-18],[19,-13],[22,-15],[23,-20],[17,-24],[15,-23]],9,1,lip);
-  section(jaw,[[9,-16],[8,-13],[14,-10],[19,-10],[21,-15],[18,-19],[14,-17]],9,1,lining);
+  const fold=section(head,[[4,-18],[5,-13],[8,-9],[11,-8],[15,-8.5],[19,-10],[22,-14],
+    [20,-19],[15,-21],[11,-19],[8,-19]],20,.35,lining,20);
+  fold.name="Rolled lip";
   section(jaw,[[18,-23],[21,-20],[22,-27],[24,-34],[20,-45],[10,-50],
     [-15,-54],[7,-43],[15,-33]],10,-.5,material(0xd89774));
   // Geniohyoid and mylohyoid sling under the tongue.
@@ -174,20 +202,65 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
       }),.74,fibre);
     }
   }
-  let seen=NaN,open=NaN;
+  // The beak is fixed. Bake the transverse contour once and let the
+  // lip corners separate beside it, leaving the centre seal in place.
+  const ease=T.MathUtils.smoothstep;
+  const corner=(z:number)=>ease(Math.abs(z),10,13);
+  const commissure=-4; // estimated meeting height beside the mouthpiece
+  const lips=[seal,border].map(mesh=>{
+    const p=mesh.geometry.getAttribute("position");
+    const closed=new Float32Array(p.count),weight=new Float32Array(p.count);
+    for(let i=0;i<p.count;i++){
+      const x=p.getX(i),y=p.getY(i),z=p.getZ(i)+mesh.position.z;
+      const top=beakHeight(profile,x,0),side=corner(z);
+      const face=T.MathUtils.lerp(beakHeight(profile,x,z),commissure,side);
+      const mobile=1-ease(y-top,1,14);
+      closed[i]=Math.max(face,y+(face-top)*mobile);
+      weight[i]=side*mobile;
+    }
+    return {mesh,p,closed,weight};
+  });
+  const pad=fold.geometry.getAttribute("position"),padRest=pad.clone();
+  const start=1000*profile.lipStart,end=1000*profile.lipEnd;
+  const hinge=v(-76,-22);
+  let seen=NaN,open=NaN,previousIntake=NaN;
   return (row:Float32Array,chest:boolean)=>{
     thorax.visible=chest;inlet.visible=chest;
     const {length,radial,carina}=lungPose(row);
     trachea.scale.y=(-108-carina)/119;
     lungs.position.set(-69,carina,0);
     lungs.scale.set(radial,length,radial);
-    const gap=row[LIP+1]!*1000;
-    jaw.rotation.z=(.47-gap)/85;
-    jaw.position.y=(.47-gap);
-    const intake=row[WIDTH+276]!*1000;
-    // Only the corners unseal. Keep the midline on the beak.
-    upper.rotation.x=.11*intake;
-    upper.scale.x=1+row[0]!/300000;
+    // Pivot about the condyle. The 85 mm arm reaches the incisor at
+    // x=9. Applying a second translation would move the hinge too.
+    const lift=.47-row[LIP+1]!*1000;
+    jaw.rotation.z=lift/85;
+    jaw.position.copy(hinge).applyQuaternion(jaw.quaternion).negate().add(hinge);
+    // Scale the illustrative corner opening against the solver's intake
+    // capacity (two 10 x 5 mm slots, 0.65 contraction, 1500 Pa).
+    const capacity=.65*2*.010*.005*Math.sqrt(2*1500/1.204);
+    const halfGap=2.5*T.MathUtils.clamp(row[WIDTH+276]!/capacity,0,1);
+    if(halfGap!==previousIntake){
+      for(const {mesh,p,closed,weight} of lips){
+        for(let i=0;i<p.count;i++)p.setY(i,closed[i]!+halfGap*weight[i]!);
+        p.needsUpdate=true;mesh.geometry.computeVertexNormals();
+      }
+      previousIntake=halfGap;
+    }
+    // Roll the lower lip over the incisors. The deep face follows the
+    // jaw while the shallow face yields against the moving reed.
+    const depth=1000*row[WIDTH+265]!,spread=1000*row[WIDTH+266]!;
+    for(let i=0;i<pad.count;i++){
+      const x=padRest.getX(i),y=padRest.getY(i),mobile=ease(y,-19,-10);
+      const z=(padRest.getZ(i)+fold.position.z)*(1+mobile*spread/10);
+      const side=corner(z);
+      const distance=Math.max(0,start-x,x-end);
+      const back=reedBack(row,profile,x,z)-.085*distance*distance;
+      const face=T.MathUtils.lerp(back,commissure-halfGap,side);
+      const free=y+(1-mobile)*lift+mobile*(face+9.3-depth);
+      pad.setY(i,Math.min(face,free));
+      pad.setZ(i,z-fold.position.z);
+    }
+    pad.needsUpdate=true;fold.geometry.computeVertexNormals();
     const n=row[AIRWAY+2]!;
     const area=(u:number)=>n?row[AIRWAY+3+Math.round((n-1)*u)]!*1e6:200;
     const height=T.MathUtils.clamp((200-area(.74))/25,-9,7);
