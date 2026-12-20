@@ -4,15 +4,16 @@ import {book,wallAt,type Recording} from "./studyArchive.ts";
 import type {View} from "./model.ts";
 import {seatNames} from "./inspector.ts";
 
-export type Lens=Exclude<View,"radiation">|"work"|"space"|"spectrum"|"sweep";
+export type Lens=Exclude<View,"radiation">|"work"|"space"|"spectrum"|"sweep"|"player";
 type Channel=[string,number,number,string,string,number];
 type Lesson={title:string;description:string;scale:string;signals:Channel[]};
 const sound:Channel=["Sound pressure",-1,1000,"mPa",blue,2];
-const wind:Channel=["Mouth pressure",0,1,"Pa",gold,1];
+const wind:Channel=["Windway inlet",0,1,"Pa",gold,1];
 const drive:Channel=["Edge force",10,1000,"mN",mint,1];
 const jet:Channel=["Jet tip",7,1000,"mm",gold,2];
 const local:Channel=["Bore pressure",16,1,"Pa",gold,1];
 const lessons:Record<Lens,Lesson>={
+  player:{title:"Anatomy",scale:"Model",description:"",signals:[]},
   whistle:{title:"How breath becomes a note",scale:"Live traces",
     description:"The player blows into a narrow windway. The jet swings across a sharp edge and pushes air in the window. Follow one push from the mouth to the listener.",
     signals:[wind,drive,sound]},
@@ -35,10 +36,10 @@ const lessons:Record<Lens,Lesson>={
     description:"A moving ridge is a changing pitch. Fainter parallel ridges are overtones. A short vertical streak can reveal a tongue or finger attack. Point at a frequency to measure it.",
     signals:[sound]},
   sweep:{title:"One breath, two octaves",scale:"9 seconds",
-    description:"Hold three holes open. Raise the breath pressure, then ease back. The note jumps up and stays high past the pressure where it first jumped. Compare the two passes near 566 Pa.",
+    description:"Hold three holes open. Raise the breath pressure, then ease back. The note jumps up and stays high past the pressure where it first jumped. Compare the two passes near 559 Pa at the windway.",
     signals:[wind]},
 };
-export const cameraFor=(lens:Lens):View=>lens==="work"?"edge":lens==="space"?"radiation":lens==="spectrum"?"whistle":lens==="sweep"?"column":lens;
+export const cameraFor=(lens:Lens):View=>lens==="player"?"holes":lens==="work"?"edge":lens==="space"?"radiation":lens==="spectrum"?"whistle":lens==="sweep"?"column":lens;
 const get=(id:string)=>document.getElementById(id)!;
 export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void,
   focus={probe:38,hole:4}){
@@ -77,7 +78,7 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
     const lesson=lessons[lens];
     get("measure").hidden=next==="whistle";
     get("flexure").hidden=next!=="column";
-    get("chapter").textContent=({whistle:"01 · The player",holes:"02 · Articulation",edge:"03 · Feedback",column:"04 · Resonance",work:"05 · Energy",space:"06 · Direction",spectrum:"07 · Sound",sweep:"Experiment · Memory"})[lens];
+    get("chapter").textContent=({whistle:"01 · Air",player:"Anatomy · Player",holes:"02 · Articulation",edge:"03 · Feedback",column:"04 · Resonance",work:"05 · Energy",space:"06 · Direction",spectrum:"07 · Sound",sweep:"Experiment · Memory"})[lens];
     get("lesson").textContent=lesson.title;
     get("span").textContent=lesson.scale;
     get("explain").textContent=lesson.description;
@@ -129,6 +130,7 @@ export function instruction(a:Recording,seek:(time:number)=>void,change:()=>void
     const hz=measure&&ready?pitch(a.mic,j):0;
     const reading=hz?Math.round(hz)+" Hz":"No stable pitch";
     const tags:Record<Lens,string>={
+      player:"Anatomy",
       whistle:"Near mic  ·  "+(ready?reading:"…")+"  ·  drag to rotate",
       edge:detail?"Jet · step 20.83 µs":"Jet · step 166.67 µs",
       column:"Pressure  ·  blue −1 kPa   gold +1 kPa",

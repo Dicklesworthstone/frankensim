@@ -1,5 +1,6 @@
 import {instrument,solve} from "./take.ts";
 import type {Command,Note} from "./jig.ts";
+import {fingerLead} from "./piper.ts";
 
 export type Stroke={mode:"written"|"straight"|"lift"|"tap"|"pair";cut:number;strike:number;width:number};
 
@@ -33,10 +34,11 @@ export function rollExperiment(wasm:WebAssembly.Module,card:string,packets:Array
         continue;
       }
       let mask=data.getUint8(i);
-      if(mode!=="written"&&k>=s+4&&k<e-4){
+      const target=k+(v.body?fingerLead:0);
+      if(mode!=="written"&&k>=s&&target>=s+4&&target<e-4){
         mask=7;
-        if((mode==="lift"||mode==="pair")&&k>=lift&&k<lift+width)mask=15;
-        if((mode==="tap"||mode==="pair")&&k>=tap&&k<tap+width)mask=3;
+        if((mode==="lift"||mode==="pair")&&target>=lift&&target<lift+width)mask=15;
+        if((mode==="tap"||mode==="pair")&&target>=tap&&target<tap+width)mask=3;
       }
       commands.push({mask,pa:data.getFloat64(i+1,true),tongue:data.getFloat64(i+9,true)});
     }

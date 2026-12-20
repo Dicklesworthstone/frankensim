@@ -1,4 +1,10 @@
 import {ticksPerSecond as hz,type Command,type Note} from "./jig.ts";
+import {mouthPressure} from "../windBoundary.ts";
+export {mouthPressure};
+
+// Finger motor commands lead the written gesture by 13 1/3 ms. Use
+// the same lead in the workshop. Actual contact still depends on load.
+export const fingerLead=5;
 
 // These are eight individually conducted strains. Each number is one bar
 // in the 375 Hz native player clock. Expansion at the end of a sentence
@@ -60,7 +66,7 @@ export function variation(notes:Note[]){
   }
 }
 
-export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa:number}){
+export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa:number},articulated=false){
   variation(notes);
   notes[0]!.end=64;
   notes[1]!.start=512;
@@ -101,6 +107,16 @@ export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa
       bar[0]!.end=at+(b===12?44:49);
       bar[1]!.start=at+(b===12?61:65);
     }
+    if(articulated){
+      // Keep the low F sharp, then take a quick catch before the answer.
+      // Release the long A on the return as well as the first time through.
+      if(b%8===0&&b!==64 || b===12 || b===44){
+        const j=b%8===0?2:0;
+        bar[j]!.end-=b%8===0?18:13;
+        bar[j+1]!.start+=5;
+      }
+      if(b===50)bar[1]!.end-=69;
+    }
     // A second flick up from F sharp, only on the return.
     if(b===52){
       const f=bar[4]!,g=bar[3]!;
@@ -126,26 +142,6 @@ export function conduct(notes:Note[],passing:{name:string;mask:number;pressurePa
     }
     at+=len;
   }
-}
-
-// Quasi-steady series throttles. The windway is represented here only
-// to calculate the split in pressure between the upstream constriction
-// and the device. The actual windway momentum is integrated by fs-aeroac.
-// No signal from the listener or pitch estimate is fed to the player.
-export function mouthPressure(head:number,areaMm2:number,slotMm2:number,rho:number){
-  if(!(areaMm2>0 && head>0))return 0;
-  // Use the same hydraulic diameter, Reynolds number and developing
-  // loss as JetEdgeExciter. Supplied slot is the *actual* exit area.
-  const scale=Math.sqrt(slotMm2/(8*1.48));
-  const length=.02455*scale,h=.00174*scale,w=.008*scale;
-  const dh=2*w*h/(w+h),nu=1.655e-5;
-  let u=Math.sqrt(2*head/(rho*1.25));
-  const loss=.5*rho*(slotMm2/(.68*areaMm2))**2;
-  for(let j=0;j<3;j++){
-    const visc=12*rho*nu*length/(h*h)*(1+.044*Math.sqrt(u*dh*dh/(nu*length)));
-    u=2*head/(visc+Math.sqrt(visc*visc+4*(loss+.625*rho)*head));
-  }
-  return Math.max(0,head-loss*u*u);
 }
 
 // A letter names the ornament in each bar, a dot leaves the written
@@ -217,10 +213,11 @@ function lean(n:Note,u:number){
     (1+(accent?.18:.11)*Math.sin(u*Math.PI*2)-.10*Math.sin(u*Math.PI*.5));
 }
 
-export function playLine(notes:Note[],scale:number):Command[]{
+export function playLine(notes:Note[],scale:number,articulated=false):Command[]{
   const end=notes.at(-1)!.end+hz;
   const target=new Float64Array(end);
   const throat=new Float64Array(end).fill(110);
+  const inspiration=new Float64Array(end);
   const masks=new Uint8Array(end);
   const moves=[-1,1,0,-2,0,1];
   function flick(first:number,last:number,bit:number,opening:boolean){
@@ -286,11 +283,13 @@ export function playLine(notes:Note[],scale:number):Command[]{
     }
     grace(n,masks);
     if(first&&peak){
-      // Refill behind the tongue for 48 ms. Leave the A fingering
+      // Rebuild pressure behind the tongue. Leave the A fingering
       // under the attack and lift into B 16 ms after release. A bare
       // cold start on B lets the lower mode catch during the ramp.
-      target.fill(n.pressure*1.2,s-18,s);
+      target.fill(n.pressure*1.2,s-(articulated?10:18),s);
       throat.fill(6,s-18,s);
+      // Let the mandible come back up before pressing against the blade.
+      if(articulated)throat.fill(0,s-19,s-3);
       masks.fill(15,s-18,s+6);
     }
     // Keep the air up at the approach to B. Lean into G, let the
@@ -312,6 +311,10 @@ export function playLine(notes:Note[],scale:number):Command[]{
       if(b===0)target[k]=target[k]!*(i===0?1.28:1.15);
       if(b>0 && upper && !long && j!==0 && !peak)
         target[k]=target[k]!*(1-.125*Math.sin(Math.PI*u));
+      // On an upward fourth, several pads must land while the register
+      // changes. Support the beginning of E even if the end has a turn.
+      if(articulated&&prev?.name==="B5"&&n.name==="E6")
+        target[k]=target[k]!*(1+.145*Math.exp(-3*u));
       // Slur the first three notes of the high descent. Separate the
       // answering three with one tongue stroke, then run through the
       // bar line. A lift into the second E is entirely in the fingers.
@@ -339,6 +342,28 @@ export function playLine(notes:Note[],scale:number):Command[]{
     if(e<(next?.start??end)){
       masks.fill(m,e,next?.start??end);
       throat.fill(0,e,next?.start??end);
+      if(articulated&&next&&next.start-e>=30){
+        // Draw through the corners. Leave room for the tongue to prepare
+        // the high attack. The first audible intake follows the long decay.
+        const firstCall=i===0;
+        // The closing tail of the note rings while the jaw starts down.
+        // Start that movement a little earlier on the wider windway.
+        // Both the lip corners and the tongue slot restrict a catch.
+        // Let the A ring while the player starts to draw. Start earlier
+        // on the wider D, which spends more air for the same phrase.
+        const from=firstCall?355:e-(b===0?(scale===1?6:1):scale===1?10:4);
+        const to=next.start-(firstCall?34:b===0?5:next.name==="B6"?13:2);
+        // A slow intake between the calls, then shorter catches. The
+        // quick breaths reach full effort before the jaw finishes opening.
+        const suction=firstCall?1180:b===0?1350:3000;
+        for(let k=from;k<to;k++){
+          const u=(k-from+.5)/(to-from);
+          const attack=b===0?5:next.name==="B6"?5:4;
+          inspiration[k]=suction*(firstCall?Math.sin(Math.PI*u)**2:
+            Math.min(1,(k-from+1)/attack,(to-k)/(attack+1)));
+          throat[k]=110;
+        }
+      }
     }
   }
   // Advance the respiratory effort with a two-pole muscle response.
@@ -349,6 +374,17 @@ export function playLine(notes:Note[],scale:number):Command[]{
     const request=target[Math.min(i+5,end-1)]!;
     muscle+=(request-muscle)*(1-Math.exp(-1/(hz*.008)));
     pressure+=(muscle-pressure)*(1-Math.exp(-1/(hz*.006)));
+    if(articulated){
+      // Lead finger activation by 13 ms and tongue elevation by 2.7 ms.
+      // Send the intended tongue stroke. The body solves the actual gap.
+      const mask=masks[Math.min(end-1,i+fingerLead)]!;
+      const draw=inspiration[i]!;
+      // The high entrance prepares the tongue after the score loop has
+      // written its preceding rest. Finish drawing before closing it.
+      const tongue=draw&&inspiration[i+1]?0:1-throat[Math.min(end-1,i+1)]!/110;
+      commands.push({mask,pa:draw?-draw:pressure,tongue});
+      continue;
+    }
     // The slow drive cannot follow a tongue stroke. Resolve a short
     // constriction on the device's independent articulation valve. Share
     // the pressure drop between that valve and respiratory support, never

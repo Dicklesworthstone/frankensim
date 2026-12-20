@@ -8,10 +8,11 @@ import {createHash} from "node:crypto";
 import {instrument,columns} from "../src/tin-whistle/take.ts";
 import {plan,observe,ratio,specimen,centre} from "../src/tin-whistle/concert.ts";
 import {tick,ticksPerSecond} from "../src/tin-whistle/jig.ts";
+import {deviceBytes} from "./whistle-microscope.mjs";
 
 const [dir,id,command="probes"]=process.argv.slice(2);
 import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
-const edition="19";
+const edition="20";
 const types=["concert","clare","cool","sweep"];
 const gold=id?.startsWith("gold-"),body=gold?id.slice(5):id;
 if(!dir||!types.includes(body))throw Error("Give an output directory and one of "+types);
@@ -25,14 +26,14 @@ const read=s=>readFileSync(resolve(root,s));
 const dest=resolve(dir,id);
 const scale=body==="clare"?1:ratio;
 const template=specimen(read("../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim").toString(),scale,true);
-const wasm=read("src/tin-whistle/aeroacoustic.wasm");
+const wasm=deviceBytes(read("src/tin-whistle/aeroacoustic.wasm"),read("src/windContact.wasm"));
 const module=new WebAssembly.Module(wasm);
 const original=instrument(module,template,"breath");
 const wall=assembly(original.geometry,inventory(template,original.geometry),gold);
-const card=loadWall(template,wall.area,body==="cool");
+const card=loadWall(template,wall.area,body==="cool",wall);
 const voice=point=>instrument(module,observe(card,point),"breath");
 const v=voice(centre);
-const {notes,controls}=plan(v.keys,body==="sweep"?"climb":"jig",scale);
+const {notes,controls}=plan(v.keys,body==="sweep"?"climb":"jig",scale,true);
 const hash=b=>createHash("sha256").update(b).digest("hex");
 const write=(f,b)=>writeFileSync(resolve(dest,f),b,{flag:"wx"});
 const load=f=>readFileSync(resolve(dest,f));
@@ -70,7 +71,7 @@ function fold(h,b){
 let source;
 if(command==="probes"){
   mkdirSync(dest);
-  const fields=createHash("sha256"),live=new Float32Array(controls.length*columns);
+  const fields=createHash("sha256"),motion=createHash("sha256"),live=new Float32Array(controls.length*columns);
   const direct=new Float32Array(samples);
   const rows=16*ticksPerSecond;
   const page=new Float32Array(rows*columns);
@@ -81,6 +82,9 @@ if(command==="probes"){
   for(const [i,c] of controls.entries()){
     if(i===first)write("state"+first/ticksPerSecond,v.snapshot());
     const b=v.step(c);
+    const pose=v.body.pose;
+    if(!pose.every(Number.isFinite))throw Error("Invalid player state");
+    motion.update(pose);
     if(!b.every(Number.isFinite)||b[0]!==b[tick+164])throw Error("Broken solver packet");
     direct.set(b.subarray(0,tick),i*tick);
     live.set(b.subarray(tick,tick+columns),i*columns);
@@ -103,7 +107,7 @@ if(command==="probes"){
   write("direct",direct);
   write("frames",live);
   write("envelope",envelope);
-  write("source.json",JSON.stringify({...identity,key,fields:fields.digest("hex"),
+  write("source.json",JSON.stringify({...identity,key,fields:fields.digest("hex"),motion:motion.digest("hex"),
     pcm:hash(direct),frames:hash(live),envelope:hash(envelope),geometry:hash(v.geometry),score:hash(JSON.stringify(notes))}));
   console.log(id,key,controls.length,"steps");
 }else{

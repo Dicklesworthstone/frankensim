@@ -7,8 +7,9 @@ import {overlays} from "./inspector.ts";
 import {clamp} from "./observatory.ts";
 import type {Inset,stage} from "./recitalStage.ts";
 import {columns} from "./take.ts";
+import {poseWidth} from "../windBoundary.ts";
 
-type Cut="column"|"edge"|"holes";
+type Cut="column"|"edge"|"holes"|"mouth";
 type Scene=Awaited<ReturnType<typeof stage>>;
 const get=(id:string)=>document.getElementById(id)!;
 const button=(id:string)=>get(id) as HTMLButtonElement;
@@ -19,7 +20,11 @@ const put=(id:string,s:string)=>{if(get(id).textContent!==s)get(id).textContent=
 function fields(a:Recording,t:Trial){
   const at=(rows:Float32Array,i:number)=>i>=0&&i*columns<rows.length?
     rows.subarray(i*columns,(i+1)*columns):undefined;
-  return {...a,sample:(i:number)=>at(t.rows,i),instant:(j:number)=>at(t.detail,j-t.start),
+  function player(i:number){
+    if(t.rig&&i>=0&&i*poseWidth<t.motion.length)
+      return {rig:t.rig,pose:t.motion.subarray(i*poseWidth,(i+1)*poseWidth)};
+  }
+  return {...a,player,sample:(i:number)=>at(t.rows,i),instant:(j:number)=>at(t.detail,j-t.start),
     rms:(k:number,i:number)=>t.rms[k*111+i]!};
 }
 
@@ -49,11 +54,12 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
   function draw(){
     if(!pair||!active())return;
     const t=pair[which],v=views[which]!;
-    const detail=v.instant(j);
-    const row=detail??v.sample(Math.floor(j/8))!;
+    const detail=v.instant(j),step=Math.floor(j/8);
+    const row=detail??v.sample(step)!;
+    const body=cut==="holes"||cut==="mouth"?v.player(step):undefined;
     time.value=String(j);
     time.setAttribute("aria-valuetext",(j/48).toFixed(3)+" milliseconds");
-    put("at-sample",(j/48).toFixed(3)+" ms · "+(detail?"48":"6")+" kHz");
+    put("at-sample",(j/48).toFixed(3)+" ms · "+(detail?"48":"6")+" kHz"+(body&&detail?" · body 6 kHz":""));
     dialog.dataset.sample=String(j);
     dialog.dataset.branch=which?"B":"A";
     if(point>=0){
@@ -65,15 +71,16 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     }
     const k=Math.floor(j/128);
     const tip=(row[7]!-a.g[26]!)*1000;
-    const title=cut==="edge"?"Jet tip "+Math.abs(tip).toFixed(3)+" mm "+(tip<0?"below":"above")+" the blade. Deflection starts at the windway axis.":
+    const title=cut==="mouth"&&body?"Tongue gap "+body.pose[83]!.toFixed(2)+" mm² · Contact "+body.pose[86]!.toFixed(2)+" N":
+      cut==="edge"?"Jet tip "+Math.abs(tip).toFixed(3)+" mm "+(tip<0?"below":"above")+" the blade. Deflection starts at the windway axis.":
       cut==="holes"?"Open area below each signed flow in mL/s":"Compare A and B below. Drag the surface to follow a crest.";
-    put("field-key",(which?"B":"A")+" · Drive "+Math.round(t.inputs[k*2]!)+" Pa · Mouth "+
+    put("field-key",(which?"B":"A")+" · Drive "+Math.round(t.inputs[k*2]!)+" Pa · Inlet "+
       Math.round(row[0]!)+" Pa · "+title);
     plot.draw(pair,j,zoom);
-    scene.show(cut,row,true,cut==="column"?age=>{
+    scene.show(cut==="mouth"?"holes":cut,row,true,cut==="column"?age=>{
       const s=j-age*8;
       return s%8===0?v.sample(s/8):v.instant(s);
-    }:undefined);
+    }:undefined,body?{...body,region:cut==="mouth"?"mouth":"grip",hole:4,labels:cut==="mouth"}:undefined);
   }
   function halt(){
     cancelAnimationFrame(frame);
@@ -148,7 +155,7 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
   }
   function clearPoint(){
     point=-1;
-    put("arrival-info","Jump to the first unequal reading after the tongue moves. Even inaudible differences count.");
+    put("arrival-info","Jump to the first unequal reading after the tongue command changes. Even inaudible differences count.");
     for(const b of get("arrival-buttons").children)press(b as HTMLElement,false);
   }
   function markers(takes:Pair){
@@ -158,7 +165,7 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
     buttons.replaceChildren();
     for(const [i,mark] of marks.entries()){
       const b=document.createElement("button");
-      b.textContent=["Mouth",Math.round(a.g[8]!*1000*40/110)+" mm","Foot","Mic"][i]+
+      b.textContent=["Inlet",Math.round(a.g[8]!*1000*40/110)+" mm","Foot","Mic"][i]+
         " · "+(mark.elapsed/48).toFixed(3)+" ms";
       b.onclick=()=>{
         clearPoint();change(i?"column":"edge");
@@ -196,13 +203,13 @@ export function breathLab(context:()=>AudioContext,restore:()=>void){
       slider.setAttribute("aria-valuetext",value);
       dialog.querySelector("output[for="+slider.id+"]")!.textContent=value;
     }
-    put("question",bar?"Can the tongue interrupt a high B?":"One pressure, two notes?");
-    put("challenge",bar?"A is the performed strike into bar "+(bar+1)+". B extends the tongue closure before it. The drive and fingers stay the same.":
+    put("question",bar?"Can the tongue interrupt a high B?":"One drive, two notes?");
+    put("challenge",bar?"A is the performed strike into bar "+(bar+1)+". B can deepen or extend the stroke. Both receive the same breath and finger instructions.":
       "Start gently at 230 Pa or firmly at 1,000 Pa. Hold three holes open and meet at the same drive. Can you still hear where each note began?");
     put("hear-a",bar?"▶ A · Strike":"▶ A · Gentle");
-    put("hear-b",bar?"▶ B · Longer":"▶ B · Firm");
+    put("hear-b",bar?"▶ B · Edited":"▶ B · Firm");
     put("release",bar?"Repeat":hold.valueAsNumber?"Release":"600 ms");
-    put("try-next",bar?"The player already closes the tongue for "+(bar===26?"37.3":"34.7")+" ms. A shorter stroke changes nothing. Try 40 ms, then 53 ms and compare the first few cycles.":
+    put("try-next",bar?"A narrows the passage for "+(bar===26?"37.3":"34.7")+" ms and starts to release 2.7 ms early. In Mouth, compare the target with the gap under load. Try a short stroke at full closure.":
       "Try 560 Pa, then 680 Pa with a 32 ms closure on both paths. Compare when each jet settles. A gap in the Hz trace means no clear period.");
     put("verdict","Solving both air columns…");put("field-key","");put("at-sample","");
     const gesture={bar,pressure:drive.valueAsNumber,width:hold.valueAsNumber,closure:depth.valueAsNumber};

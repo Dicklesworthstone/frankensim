@@ -1,6 +1,6 @@
 # The Tin Whistle
 
-[Open the visualization](https://frankensim.org/tin-whistle/). This URL opens the performance directly and accepts `?gold`, `?breath`, `?breath=26` and `?breath=58`. The Explorer still loads its own copy at `/instrument-tests/tin-whistle/`. Both pages use the standalone URL as their canonical link when built.
+[Open the visualization](https://frankensim.org/tin-whistle/) or [play the D whistle](https://frankensim.org/tin-whistle/?live). Add `?gold` for the heavy instrument, `?breath`, `?breath=26` or `?breath=58` for a two-take experiment, or [open the mouth at bar 12](https://frankensim.org/tin-whistle/?bar=12&player=mouth). The player views are `player`, `grip`, `joints`, `pad`, `balance`, `mouth`, `seal` and `chest`. The Explorer loads its own edition at `/instrument-tests/tin-whistle/`. Both pages use the standalone URL as their canonical link when built.
 
 ## Publish the standalone page
 

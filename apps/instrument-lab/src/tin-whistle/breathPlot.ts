@@ -54,7 +54,7 @@ export function breathPlot(canvas:HTMLCanvasElement){
     const x=(t:number)=>left+(w-left-right)*(t-begin)/(end-begin);
     const step=(h-27)/4;
     const y=(i:number,v:number)=>3+step*(i+.96-.84*clamp(v));
-    const names=["Tongue","Mouth","Jet","Mic"];
+    const names=["Target","Inlet","Jet","Mic"];
     const scales=[100,1800,50,2500];
     const units=["%","Pa","m/s","Hz"];
     function value(t:Trial,i:number,s:number){

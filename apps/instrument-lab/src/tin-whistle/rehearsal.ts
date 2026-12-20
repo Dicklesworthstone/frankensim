@@ -1,6 +1,7 @@
 import {columns,fullScalePa,instrument} from "./take.ts";
 import {tick,ticksPerSecond as hz,type Command,type Note} from "./jig.ts";
 import {pitch} from "./observatory.ts";
+import {poseWidth} from "../windBoundary.ts";
 
 export type Gesture={bar:0|26|58;pressure:number;width:number;closure:number};
 export type Reply=Pick<Note,"start"|"end"|"name"|"mask"|"bar">;
@@ -65,6 +66,7 @@ export function rehearse(wasm:WebAssembly.Module,observer:WebAssembly.Module,car
 
   const n=commands.length,voice=instrument(wasm,card,"breath");
   if(state)voice.restore(state);
+  const rig=voice.body?.rig,motion=new Float32Array(rig?n*16*poseWidth:0);
   const mic=new Float32Array(n*tick),rows=new Float32Array(n*16*columns);
   const inputs=new Float32Array(n*2),rms=new Float32Array(n*111);
   const start=(release-detailTicks)*tick;
@@ -86,6 +88,7 @@ export function rehearse(wasm:WebAssembly.Module,observer:WebAssembly.Module,car
     if(k===release-detailTicks)sensor.restore(voice.snapshot());
     inputs[k*2]=c.pa;inputs[k*2+1]=c.tongue;
     const block=voice.step(c);
+    if(voice.body)motion.set(voice.body.pose,k*16*poseWidth);
     mic.set(block.subarray(0,tick),k*tick);
     rows.set(block.subarray(tick),k*columns*16);
     for(let i=0;i<111;i++){
@@ -96,10 +99,10 @@ export function rehearse(wasm:WebAssembly.Module,observer:WebAssembly.Module,car
     if(k>=release-detailTicks&&k<release+detailTicks)sensor.step(c);
   }
   if(seen!==2*detailTicks*tick||!mic.every(x=>Math.abs(x)<fullScalePa)||
-    !rows.every(Number.isFinite)||!detail.every(Number.isFinite))throw Error("Invalid trial");
+    !rows.every(Number.isFinite)||!motion.every(Number.isFinite)||!detail.every(Number.isFinite))throw Error("Invalid trial");
   // Independent of the commanded note. A zero means no reliable period.
   const frequencies=Float32Array.from(commands,(_,i)=>pitch(mic,i*tick));
-  return {mic,rows,rms,inputs,frequencies,detail,start,release};
+  return {mic,rows,rms,inputs,frequencies,detail,start,release,rig,motion};
 }
 export type Trial=ReturnType<typeof rehearse>;
 

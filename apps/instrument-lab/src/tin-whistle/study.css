@@ -148,6 +148,15 @@ body[data-lens="whistle"] #stage {filter:drop-shadow(7px 19px 9px #05091070)}
 #tools {border-block:1px solid var(--line);background:#0b171e;padding:7px 9px}
 #tools button,#events button {font-size:12px;height:31px;padding:0 10px}
 #tools button[data-pose][aria-pressed=true] {color:var(--gold);border-color:#a7814a;background:#3e3121}
+nav [data-view="player"]:not([aria-pressed=true]) {color:var(--mint);border-color:#437667}
+#physiology,#model-note,body[data-lens="player"] #scopes {display:none}
+body[data-lens="player"] #physiology {display:grid;grid-template-columns:1fr auto;align-items:center;gap:7px 6px;border-top:1px solid var(--line);padding-top:11px;font-size:12px;color:#bfd5d5}
+#physiology output {color:var(--mint);text-align:right}
+body[data-lens="player"] #model-note {display:block;color:var(--muted);font-size:11px;line-height:1.4}
+#body-moment {color:var(--gold);border-color:#95754b}
+body[data-solving] #physiology {visibility:hidden}
+body[data-lens="player"] #measure {min-height:172px}
+body[data-lens="player"] #tools button {padding:0 8px}
 #bench-readout {display:grid;grid-template-columns:1.45fr 1fr;border-top:1px solid var(--line);background:#0b161d;align-items:center;padding:12px 22px;gap:24px}
 #bench-readout>div {min-width:0}
 #history {width:100%;height:134px;cursor:crosshair;min-width:0}

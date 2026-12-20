@@ -70,6 +70,7 @@
       <section class="bench">
         <nav id="views" aria-label="Explore the simulation">
           <button data-view="whistle" aria-pressed="true">Whistle</button>
+          <button data-view="player">Player</button>
           <button data-view="holes">Fingers</button>
           <button data-view="edge">Jet</button>
           <button data-view="column">Bore</button>
@@ -104,6 +105,8 @@
         <p id="explain"></p>
         <div id="measure"><canvas id="diagram"></canvas></div>
         <div id="actions"></div>
+        <div id="physiology" aria-label="Player measurements"></div>
+        <p id="model-note">Illustrated adult anatomy. Joint, tissue and airflow readings come from the model. No player was scanned or motion-captured.</p>
         <div id="scopes"></div>
         <div id="flexure" hidden>
           <div class="scale"><span id="region"></span><span>Radial RMS · 2.67 ms</span></div>
@@ -135,10 +138,10 @@
     <details>
       <summary>Inside this performance</summary>
       <article>
-        <section><h3>The music</h3><p>Two turns of a traditional Irish double jig in 6/8. Listen for the clipped call, the pickup and the different ways the player separates repeated notes. The score names fingerings on a D whistle. On the smaller E♭ instrument they sound a semitone higher. The jig ends here on a held G. The recording goes into another tune.</p>
-        <p>Choose Next breath. In bars 12 and 44, listen for the low F♯ just before the short break and three As. In bars 19, 26 and 58 the player builds pressure behind the tongue before a high B. The amber bands mark these breaks. The pipe and room can still ring.</p>
-        <p>This is an interpretation of the phrasing in Mary Bergin’s performance. The solver receives respiratory pressure, a tongue gesture and six finger commands. It models air leaving the player. You won’t hear a separate inhalation between the calls.</p></section>
-        <section><h3>The instrument</h3><p id="dimensions"></p><p>The tapered head, flue position and gas conditions are estimates. The alternative offset is 0.203 mm on the D. The E♭ is a scale experiment using the same proportions. Neither identifies Bergin’s own whistle. The finish, finger discs and backdrop are illustrations.</p>
+        <section><h3>The music</h3><p>Two turns of a traditional Irish double jig in 6/8. Listen for the clipped call, the pickup and the different ways the player separates repeated notes. The score names fingerings on a D whistle. On the smaller E♭ instrument they sound a semitone higher. After the last G there’s a short B. The recording goes into another tune.</p>
+        <p>Choose Next breath. In bars 12 and 44, listen for the low F♯ just before the short break and three As. In bars 19, 26, 51 and 58 the player builds pressure behind the tongue before a high B. Listen for quick breaths before low G at phrase endings. Amber bands mark breaks. The pipe and room can still ring.</p>
+        <p>The phrasing takes its cue from Mary Bergin’s recording. The player is anonymous. Listen for air drawn in through the corners of the mouth between the calls. Each breath replaces some of the air that left through the whistle.</p></section>
+        <section><h3>The instrument</h3><p id="dimensions"></p><p>The tapered head, flue position and gas conditions are estimates. The alternative offset is 0.203 mm on the D. The E♭ is a scale experiment using the same proportions. Neither identifies Bergin’s own whistle. The finish and backdrop are illustrations.</p>
         <p>Switch to dry air for the same controls with a different density and sound speed inside the bore. Listen for a shift in tuning or a register that resists speaking.</p></section>
         <section><h3>Reading the traces</h3><p>Pause Jet or Power for one step per 48 kHz sample. Four internal fluid steps occur between these samples. Other views step by eight samples. Slow motion is silent. Each bore profile has 111 simultaneous readings. The 25-point jet line has symbolic thickness. The work plot covers six forces on the window air, only part of the energy in the instrument.</p>
         <p>The teal jet spans one model half-width on either side. Brightness follows the relative speed across the profile. The model assumes the same profile across the slot. At the lip, more of the stream enters the pipe when the gold centre line dips below the blade.</p>
@@ -149,7 +152,9 @@
         <p id="metal-detail"></p><p>The head includes the mouthpiece, windway, lip and collar. The gold tube includes the six drilled openings. The standard head uses PVC as a proxy for the plastic. The engraving and polish on the outer edges are illustrative. The cutaway shows the drill dimensions used in the calculation.</p></section>
         <section><h3>Why so little change in sound?</h3>
         <p>The air is far easier to compress than either wall. We calculate how the head, socket and bare tube expand under pressure and include their combined flexibility in the bore. The instrument and microphones run again at the same scale. Temperature, geometry and playing stay fixed.</p>
-        <p>The 14K density comes from PX 0314. Elastic properties are estimates. The model omits wall resonances, heat exchange with the hands and flexing of the lip.</p></section>
+        <p>The 14K density comes from PX 0314. Elastic properties are estimates. The model omits wall resonances, heat exchange with the hands and flexing of the instrument’s edge.</p></section>
+        <section><h3>The player</h3><p>On each digit, flexor and extensor tendons pull against passive joint restraints. Three linked segments bend together. Sideways motion and contact with neighbours change the landing. Twelve points around each hole resolve skin and fat compression and any remaining air gap.</p>
+        <p>The jaw, tongue blade and both lips move under load. The tongue throttles the air before it reaches the windway. Two compliant lung compartments supply the flow. The ribs, diaphragm, tooth rows and muscle contours illustrate this reduced model. It does not resolve every muscle, the full vocal tract acoustics or airflow in every bronchial branch.</p></section>
       </article>
     </details>
     <a href="https://www.youtube.com/watch?v=rdJYbOkbetQ" target="_blank" rel="noopener">Hear Mary Bergin’s recording ↗</a>
@@ -174,7 +179,7 @@
     <button id="silence">Stop</button>
   </div>
   <p id="difference" role="status"></p>
-  <p>Both takes start before the pickup with the same air in the pipe. Only the fingers change. Each ends with the same 32 ms breath release on G.</p>
+  <p>The sliders set the intended timing. The muscles start 13.3 ms ahead. A very short stroke can end before the pad clears or seals the hole. Follow the actual opening on the graph. Both takes start from the same breath and end with the same 32 ms release.</p>
 </dialog>
 <dialog id="breath-lab" aria-labelledby="question">
   <div class="name"><small id="specimen"></small><button id="leave-lab">Close</button></div>
@@ -197,7 +202,7 @@
           <button id="inspect-a">See A</button><button id="inspect-b">See B</button>
         </div>
         <div class="cluster" role="group" aria-label="Inspect a field">
-          <button data-cut="column">Bore</button><button data-cut="edge">Jet</button><button data-cut="holes">Fingers</button>
+          <button data-cut="column">Bore</button><button data-cut="edge">Jet</button><button data-cut="holes">Fingers</button><button data-cut="mouth">Mouth</button>
         </div>
       </div>
       <div class="scene" id="air-section" aria-label="Trial cutaway"></div>
@@ -238,6 +243,9 @@
   <div class="scene" id="live-scene">
     <div id="live-lenses" role="group" aria-label="Live view">
       <button data-live-view="holes" aria-pressed="true">Fingers</button>
+      <button data-live-view="joints" aria-pressed="false">Joints</button>
+      <button data-live-view="mouth" aria-pressed="false">Mouth</button>
+      <button data-live-view="chest" aria-pressed="false">Lungs</button>
       <button data-live-view="column" aria-pressed="false">Bore</button>
       <button data-live-view="edge" aria-pressed="false">Jet</button>
     </div>
@@ -255,9 +263,11 @@
     <label>Breath <input id="live-pressure" type="range" min="80" max="120" value="100" aria-label="Breath effort in percent"><output id="effort">100%</output></label>
     <button id="live-cut">Cut <kbd>C</kbd></button>
     <button id="live-tongue">Tongue <kbd>Space</kbd></button>
+    <button id="live-inhale">Breathe <kbd>I</kbd></button>
   </div>
   <p id="live-help" role="status">Building the instrument…</p>
-  <p class="player-note">Drag across notes or overlap keys to slur. Use ↑ ↓ to change breath. The dots show the holes opening from head to foot.</p>
+  <p class="player-note"><b>MIDI</b> · <span id="live-midi"></span> <span id="live-range"></span></p>
+  <p class="player-note">Drag or overlap notes to slur. Use ↑ ↓ to change effort. Release the note and press I to draw breath. The player also inhales between notes when running low. Lit dots mark covered holes.</p>
 </dialog>
 </body>
 </html>

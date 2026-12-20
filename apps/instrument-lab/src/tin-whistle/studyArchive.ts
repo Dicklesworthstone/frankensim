@@ -6,12 +6,14 @@ import {reply,type Gesture,type Trial} from "./rehearsal.ts";
 type FileRef={sha:string;path:string;length:number};
 export type Body="concert"|"clare"|"cool"|"sweep";
 import {meshBytes} from "./meshBytes.ts";
+import {poseWidth} from "../windBoundary.ts";
 
 type Stock={card:string;rho:number;E:number;nu:number};
 type Wall={aurum:boolean;grams:number;balance:number;headG:number;tubeG:number;
   free:number;nose:number;socket:{area:number};area:number;ringHz:number;head:Stock;tube:Stock};
-type Chunk={state:FileRef;pair:FileRef|null;pressure:string;fields:string;detail:string;seats:FileRef[]};
+type Chunk={state:FileRef;pair:FileRef|null;pressure:string;fields:string;motion:string;detail:string;seats:FileRef[]};
 type Manifest={
+  events:number[][];
   id:string;body:Body;digest:string;n:number;notes:Note[];geometry:number[];peakPa:number;
   source:{key:string;solver:string;commands:string;wall:Wall};
   room:null|{first:number;images:number;peak:number};
@@ -72,7 +74,7 @@ export function loadHead(b:Manifest){
   return models.get(b.meshTag)!;
 }
 
-type Result={rows:Float32Array;mic:Float32Array;rms:Float32Array};
+type Result={rows:Float32Array;mic:Float32Array;rms:Float32Array;motion:Float32Array;rig:number[][]};
 type Task={accept:(r:Result)=>void;fail:(reason:Error)=>void};
 let worker:Worker,serial=0,engine:Promise<WebAssembly.Module>|undefined;
 let workerFailure:Error|undefined;
@@ -120,7 +122,8 @@ export async function tryBreath(b:Recording,gesture:Gesture,second:boolean){
   const job=serial++;
   return new Promise<Trial>((accept,fail)=>{
     jobs.set(job,{accept:r=>{
-      if("detail" in r&&"inputs" in r&&"frequencies" in r)accept(r as Trial);
+      if("detail" in r&&"inputs" in r&&"frequencies" in r&&"start" in r&&"release" in r&&
+        "motion" in r&&r.rig&&r.motion.length===r.mic.length/8*poseWidth)accept(r as Trial);
       else fail(Error("Incomplete breath trial"));
     },fail});
     try{worker.postMessage({job,gesture,second,wasm,observer:sensor,packets,note,card:b.near},packets);}
@@ -138,7 +141,7 @@ async function solve(b:Manifest,k:number,detail=false){
   return new Promise<Result>((accept,fail)=>{
     jobs.set(job,{accept,fail});
     try{
-      worker.postMessage({raw,job,n,wasm,fields:p.fields,pressure:p.pressure,key:b.digest,card:b.near,
+      worker.postMessage({raw,job,n,wasm,fields:p.fields,motion:p.motion,pressure:p.pressure,key:b.digest,card:b.near,
         observer:sensor,detail:p.detail},[raw]);
     }catch(e){jobs.delete(job);fail(e);}
   });
@@ -287,6 +290,11 @@ export async function openTake(b:Manifest){
     const t=Math.max(0,Math.min(b.n*16-1,Math.round(frame)));
     return history.get(Math.floor(t/6000))?.rows.subarray(t%6000*166,(t%6000+1)*166);
   }
+  function player(frame:number){
+    const t=Math.max(0,Math.min(b.n*16-1,Math.round(frame)));
+    const second=history.get(Math.floor(t/6000)),offset=t%6000*poseWidth;
+    if(second?.rig)return {rig:second.rig,pose:second.motion.subarray(offset,offset+poseWidth)};
+  }
   function pressure(j:number,side:number){
     if(j<0||j>=count)return 0;
     if(!b.room)return mic[j]!;
@@ -301,7 +309,7 @@ export async function openTake(b:Manifest){
     return arcs.get(k)?.[(Math.min(375,b.n-k*375)+frame%6000)*17+j]??NaN;
   }
   return {...b,id:b.body,g:Float32Array.from(b.geometry),count,summary,watts,mic,
-    page,stereo,radiation,ray,pressure,sample,microscope,instant,nextCrossing,
+    page,stereo,radiation,ray,pressure,sample,player,microscope,instant,nextCrossing,
     hasDetail:(k:number)=>second===k,receiver,seatAt,duration:count/48000,
     focus:(k:number)=>{visible=k;},
     inFlight:(k:number,side:number,space:boolean)=>pending.has("f"+k)||

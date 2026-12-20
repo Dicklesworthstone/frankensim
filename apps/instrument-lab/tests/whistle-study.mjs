@@ -73,7 +73,7 @@ try{
   async function shot(id){
     await page.waitForFunction(()=>{
       const {lens,precision}=document.body.dataset;
-      const camera=({work:"edge",spectrum:"whistle",space:"radiation",sweep:"column"})[lens]??lens;
+      const camera=({work:"edge",spectrum:"whistle",space:"radiation",sweep:"column",player:"holes"})[lens]??lens;
       const canvas=document.querySelector("#stage canvas");
       return canvas?.dataset.coverage==="8"&&canvas.dataset.camera===camera&&
         getComputedStyle(canvas).visibility==="visible"&&
@@ -168,6 +168,23 @@ try{
   await click("done");assert.equal(await at(),saved);
   assert.equal(await page.inputValue("#listener"),"0");
   assert.equal(await page.isDisabled("#silence"),true);
+  await lens("player");
+  await shot("player");
+  for(const region of ["grip","joints","pad","balance","mouth","seal","chest"]){
+    await page.locator('[data-region="'+region+'"]').click();
+    if(region==="pad")await page.locator("[data-finger='6']").click();
+    const old=await at();
+    await click("body-moment");
+    await page.waitForFunction(i=>+document.body.dataset.frame!==i,old);
+    await shot("body-"+region);
+    const values=await page.locator("#physiology output").allTextContents();
+    assert.equal(values.length,6);
+    assert.ok(values.every(v=>v.length&&!/undefined|NaN|Infinity/.test(v)));
+    if(region==="mouth")assert.match(await page.innerText("#context"),/touching/);
+    if(region==="chest")assert.match(await page.innerText("#context"),/^In /);
+    if(region==="pad")assert.match(await page.innerText("#context"),/touching/);
+  }
+  console.log("PASS eight body views and event seeks");
   for(const l of ["edge","work","column","space","spectrum"]){
     await lens(l);await shot(l);
     if(l==="edge"){
@@ -207,7 +224,7 @@ try{
       // Independently measured in the uninterrupted gold-concert solve.
       // One crossing is the last sample of a packet, the other the first.
       for(const [second,before,hit,after] of [
-        [2,95986,95999,96015],[47,2255984,2256000,2256013]
+        [13,623979,623999,624017],[9,431985,432000,432014]
       ]){
         await page.evaluate(t=>{
           const s=document.getElementById("seek");s.value=String(t*6000-1);
@@ -255,7 +272,8 @@ try{
   await click("crawl");await page.waitForTimeout(500);await click("crawl");
   assert.ok((await at())>f);
   await click("call");
-  for(const [bar,ms] of [[12,45],[19,221],[26,192],[44,43],[58,176],[12,45]]){
+  for(const [bar,ms] of [[8,85],[12,93],[16,85],[19,221],[24,85],[26,192],[32,93],
+    [40,93],[44,91],[48,93],[51,184],[56,93],[58,176],[8,85]]){
     await click("rest");
     assert.match(await page.innerText("#hint"),new RegExp("Bar "+bar+" · "+ms+" ms"));
   }
@@ -264,12 +282,12 @@ try{
     const s=document.getElementById("seek");s.value=String(j);
     s.dispatchEvent(new Event("input"));s.dispatchEvent(new Event("change"));
   },frame);
-  for(const [bar,start,end] of [[12,4255,4299],[44,14514,14563]]){
+  for(const [bar,start,end] of [[12,4255,4286],[44,14514,14550]]){
     await page.selectOption("#bar",String(bar));
     await waitAt(start*16);
     assert.equal(await page.innerText("#symbol"),"F♯5");
     await seekTo(end*16);await waitAt(end*16);
-    assert.equal(await page.innerText("#gesture"),"rest");
+    assert.equal(await page.textContent("#gesture"),"rest");
     assert.equal(await page.innerText("#symbol"),"—");
   }
   await shot("rest");
@@ -442,7 +460,7 @@ try{
     assert.equal(Number(await lab.getAttribute("data-sample")),j);
     assert.match(await page.innerText("#at-sample"),/48 kHz/);
     if(bar){
-      for(const [i,delay] of [0,11,32,bar===26?72:71].entries()){
+      for(const [i,delay] of (bar===26?[8,20,40,82]:[4,16,37,81]).entries()){
         await page.locator("#arrival-buttons button").nth(i).click();
         assert.equal(Number(await lab.getAttribute("data-sample")),j-20*128+delay);
         const delta=Number((await page.innerText("#arrival-info")).match(/is (\S+) Pa/)?.[1]);
@@ -454,21 +472,33 @@ try{
     }
     await click("drift");await page.waitForFunction(j=>+document.querySelector("#breath-lab").dataset.sample>j,j);
     await click("drift");
-    for(const view of ["edge","holes","column"])await page.locator(`[data-cut="${view}"]`).click();
+    for(const view of ["edge","holes","mouth","column"]){
+      await page.locator(`[data-cut="${view}"]`).click();
+      if(view==="mouth"){
+        await click("release");
+        assert.match(await page.innerText("#field-key"),/Tongue gap/);
+        if(bar){
+          assert.match(await page.innerText("#field-key"),/gap 0\.00 mm²/);
+          await click("inspect-a");
+          assert.match(await page.innerText("#field-key"),/gap 61\.1[45] mm²/);
+          await click("inspect-b");
+        }
+      }
+    }
     assert.equal(await canvas.getAttribute("data-renderer"),expected);
   };
-  assert.match(await page.innerText("#verdict"),/863 Hz and 1657 Hz/);
-  await compare(0,["cb94251334743b3e4473049c369f9faf524001af37d4936d275300cc6514cb79",
-    "66709a113a3ae37056eacbcb5c10664a79705b93b387749b1a12378201b69d29"]);
+  assert.match(await page.innerText("#verdict"),/863 Hz and 1656 Hz/);
+  await compare(0,["af8c69f552862a7816663250045ac6a49ed58e1a8634db0c2fed9cb42f4bbc32",
+    "f6afd0bf4ba7f4356afd32b2042f89307ce2cc73217c71eb0cb70c11dafff666"]);
   await page.locator("#drive").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/converge/);
-  await compare(26,["9e96ee3412d8b5b79fd40602371caf6ca42a7845e2495a6b29c0dd0b282db4cd",
-    "e114107232120d3e2892795921c77a748a7273a51366dcaea91812834efb1b57"]);
+  await compare(26,["71bf1630c0c6ed85118f014561c6eb2dd01c3fad9a8276a036e9900f154a9554",
+    "a513d32cc9f824aca9723d412a62daf67234096e4caa66434b2b855275f127c9"]);
   await page.locator("#depth").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/Every microphone sample matches/);
   assert.equal(await page.isVisible("#arrivals"),false);
-  await compare(58,["039554b6a5b9f733c9f2a442d64883a614355b36ee35b84b124c67965ebcaaeb",
-    "6ca4ba29df1159a06d92f305f5faf553ea74c60adc72f0abce1a75f912aec72e"]);
+  await compare(58,["864ef36e7796fe3f2ba083bdea7d529d90fffcbea9a499c66cb4245ea67e36a7",
+    "396b30d8f7234fa6da7e1682cbcc26d2d03e76c8e62b8776cfd212b6d2a9a8fe"]);
   await click("leave-lab");assert.equal(await at(),resting);
   assert.equal(await canvas.evaluate(c=>c===document.querySelector(".bench #stage canvas")),true);
   await click("breathe");await page.locator("#hold").press("End");
@@ -476,8 +506,10 @@ try{
   await click("play");await page.waitForFunction(()=>+document.body.dataset.frame>500);await click("play");
   assert.deepEqual(errors,[]);
   console.log("PASS breath lab, six exact buffers, both clocks and shared 3D stage");
-  await page.goto(url+"?bar=12",{waitUntil:"domcontentloaded"});
+  await page.goto(url+"?bar=12&player=mouth",{waitUntil:"domcontentloaded"});
   await ready("concert");await waitAt(4255*16);
+  assert.equal(await page.getAttribute("body","data-lens"),"player");
+  await page.locator('[data-region="mouth"][aria-pressed="true"]').waitFor();
   assert.equal(await page.locator("#bar").inputValue(),"12");
   assert.equal(await page.innerText("#symbol"),"F♯5");
   assert.equal(await page.getAttribute("#play","aria-label"),"Play");

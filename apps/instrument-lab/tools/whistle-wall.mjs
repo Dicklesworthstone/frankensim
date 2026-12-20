@@ -49,7 +49,7 @@ export function assembly(g,vol,aurum){
 // Integrate pressure storage per unit bore volume. dV/V = dp/K + dA/A.
 // The wall contributes only to the inside. Keep the same gas, viscosity,
 // exterior speed, listener and driving history for both material choices.
-export function loadWall(text,area,dry){
+export function loadWall(text,area,dry,load){
   if(!(area>=0&&area<1e-6))throw Error("Unphysical wall");
   const exterior=text.match(/\(medium "exterior"([^()]+)\)/)?.[1];
   let count=0;
@@ -63,5 +63,7 @@ export function loadWall(text,area,dry){
     return '(medium "'+name+'"'+next+')';
   });
   if(count!==2)throw Error("Expected two inside media");
-  return card;
+  // Player-side data in SI. Keep it alongside the geometry on round trip
+  // without changing the stock acoustic device's input grammar.
+  return load?`; support-kg-m ${load.grams/1000} ${load.balance/1000}\n`+card:card;
 }

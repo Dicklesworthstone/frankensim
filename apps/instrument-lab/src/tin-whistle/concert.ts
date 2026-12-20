@@ -40,13 +40,13 @@ export function observe(text:string,point:Point3){
 
 export const centre:Point3=[-150,410,245];
 
-export function plan(keys:Voice["keys"],programme:Programme,scale=1){
+export function plan(keys:Voice["keys"],programme:Programme,scale=1,articulated=false){
   if(programme==="climb")return climb(keys);
   const notes=score(keys);
   const passing=keys.find(k=>k.name==="C♯6");
   if(!passing)throw Error("Missing all-open C sharp");
-  conduct(notes,passing);
-  const controls=playLine(notes,scale);
+  conduct(notes,passing,articulated);
+  const controls=playLine(notes,scale,articulated);
   return {notes,controls};
 }
 

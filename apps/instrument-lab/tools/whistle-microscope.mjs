@@ -5,13 +5,22 @@
 // unfamiliar compiler output rather than guessing at local numbers.
 import {execFileSync} from "node:child_process";
 import {createHash} from "node:crypto";
+import {connect,packPlayer} from "./flue-boundary.mjs";
 
 export function microscope(wasm){
+  return deviceBytes(wasm,null,true);
+}
+export function deviceBytes(wasm,player,trace=false){
   if(createHash("sha256").update(wasm).digest("hex")!==
      "cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf")
     throw Error("Review telemetry ABI before building the 48 kHz observer");
   const run=(command,args,input)=>execFileSync(command,args,{input,maxBuffer:16<<20});
-  const wat=run("wasm2wat",["-"],wasm).toString();
+  const raw=run("wasm2wat",["-"],wasm).toString();
+  const wat=player?connect(raw):raw;
+  const output=run("wat2wasm",["-","-o","-"],trace?observe(wat):wat);
+  return player?packPlayer(output,player):output;
+}
+function observe(wat){
   const start=wat.indexOf("  (func $device_step_block ");
   const end=wat.indexOf("\n  (func ",start+1);
   if(start<0||end<0)throw Error("No device step");
@@ -30,7 +39,6 @@ export function microscope(wasm){
   lines.splice(last+3,0,"local.get 53","local.get 56","call $observe");
   const insert=wat.indexOf("\n  (func ");
   if(insert<0||insert>=start)throw Error("Missing module header");
-  const output=wat.slice(0,insert)+'\n  (import "trace" "row" (func $observe (param i32 i32)))'+
+  return wat.slice(0,insert)+'\n  (import "trace" "row" (func $observe (param i32 i32)))'+
     wat.slice(insert,start)+lines.join("\n")+wat.slice(end);
-  return run("wat2wasm",["-","-o","-"],output);
 }

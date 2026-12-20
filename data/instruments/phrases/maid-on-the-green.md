@@ -19,6 +19,16 @@ at the attack and watch **Fingers** and **Jet** as you play.
 | ↑ ↓ or Breath | Player pressure from 80% to 120% of the nominal effort |
 | Cut | Briefly lift a finger, or close a hole on the highest fingerings and vented D |
 | Tongue | Interrupt the air for seven control blocks |
+| I or Breathe | Release the keys first. Draw a fresh breath through the lip corners. |
+| MIDI | Play the D major scale from D5 to B6, or the same keys two octaves lower. On E♭, move up a semitone. Other pitches are silent. |
+
+When prompted, allow MIDI input to play from a connected controller. Each
+port keeps its own held notes. The last key wins. Velocity shapes the attack,
+release velocity the decay. CC2 controls the air supply, CC1 triggers a cut
+and CC11 scales effort. Key and channel pressure, CC74, soft pedal and bend
+also change effort. Sustain and sostenuto can hold a fingering. These are
+uncalibrated playing choices. Pitch bend cannot retune the whistle directly.
+On browsers without MIDI, the keys and touch pads still work.
 
 The [live player](../../../apps/instrument-lab/src/tin-whistle/playable.worklet.js)
 runs a continuous WebAssembly device on the audio thread. Every block of
@@ -29,12 +39,58 @@ view. It never loads a performance to supply notes. The waveform shows
 1,024 microphone samples and the readout estimates pitch from that signal.
 The view uses the last simultaneous field in the block.
 
-The player builds pressure in about 8 ms. On detached upper A and B it
-holds the tongue closed longer. B begins on the A fingering for 56 ms
-before the finger lifts. A quick tap gives the jet at least 64 ms to
-speak (about 91 ms for that B). A new note can interrupt immediately.
-Releasing the last key lets the column ring down for 640 ms. The pitch
-and register can change with pressure and the preceding fingering.
+The keyboard effort rises with an 8 ms time constant. A detached upper B
+starts on the A fingering for 24 ms before the lift command. A quick tap
+gives the jet at least 64 ms to speak (about 91 ms for that B). A new note
+can interrupt immediately. Releasing the last key lets the column ring for
+640 ms. Below 3.5 L of usable air, the player also draws breath and the
+tail lasts about 1.39 s. A manual draw takes up to 400 ms. A new key or a
+nearly full chest shortens the intake. Holding one note can exhaust the
+supply. Select **Lungs** to see the air you have left.
+
+## See the player
+
+Open [the overview](https://frankensim.org/tin-whistle/?player) and choose
+**Next intake**. Try **Lips** and **Lungs** at the same instant. The lips
+remain on the beak while the jaw drops and the corners open. The diaphragm
+descends and air enters the two lungs. The whistle can still ring. Step
+through [a tongue stroke](https://frankensim.org/tin-whistle/?player=mouth&bar=12)
+and compare the pressure behind the tongue with the pressure at the windway.
+
+In [Pad](https://frankensim.org/tin-whistle/?player=pad), select a finger,
+then **Next contact**. One of twelve arcs may light up while air still
+escapes. Advance by a few samples. As more of the rim seats, the opening
+and the contact load change together. Switch to **Tendons** to see the
+opposing pulls. In **Balance**, swap materials and compare the two thumb
+loads and the force at the lips.
+
+### What moves and what drives the sound
+
+The [hand model](../../../crates/fs-wind-live/src/profile/player/bare.rs)
+has ten fingers rooted in two palms. Flexor and extensor pulls act against
+joint restraints. Curl and spread move linked bones. Soft tissue between
+neighbours resists crowding. The six playing pads load the curved tube
+through layered skin and pulp. The remaining gap around each hole drives
+its acoustic port. The thumbs, right little finger and beak share the
+support load. The instrument pose is constrained, so the model cannot
+predict a dropped instrument or hand slip.
+
+The [airway](../../../crates/fs-biomech/src/airway.rs) responds to the
+requested effort and tongue movement. The actual aperture, gas and taper
+determine the pressure loss. A closed tongue can isolate the instrument.
+The jet draws from a finite chest. Inspiration encounters both the corner
+and tongue openings. [Air moving through the narrow opening](../../../crates/fs-wind-live/src/intake.rs)
+also radiates a fluctuating pressure with a separate delay to each receiver.
+
+The [adult dimensions](../../anatomy/human/airway.json) describe a model
+player. Tissue properties draw on [fingertip indentation](https://doi.org/10.1371/journal.pone.0269722)
+and [lip measurements](https://pubmed.ncbi.nlm.nih.gov/25186433/).
+The [anatomical drawing](../../../apps/instrument-lab/src/windAnatomy.ts)
+follows the simulation. It illustrates the tooth rows, airway, ribs,
+ligaments and fat compartments. Joint angles share a curl coordinate,
+the tongue has a moving blade, and the lungs are two compliant volumes.
+The surfaces, musculature, timing, airway turbulence and loads have no
+individual scan, motion capture or measurement of this performer behind them.
 
 ## Follow one breath
 
@@ -131,12 +187,12 @@ open for eight seconds. The imposed pressure rises from 170 Pa to 1,020 Pa,
 holds and falls. A second of release follows. No finger, tongue or register
 event cues either jump.
 
-Choose **Rising**. At about 566.2 Pa the microphone is near 864 Hz.
-Choose **Falling**. At 566.5 Pa it is near 1,657 Hz. Check the bore
+Choose **Rising**. At about 558.4 Pa the microphone is near 862 Hz.
+Choose **Falling**. At 559.3 Pa it is near 1,657 Hz. Check the bore
 profile and listen on either side. The upper mode survives on the way down
 through a pressure that could not start it on the way up. This is hysteresis.
 The values need not be an exact octave. The displayed pressure is the
-player's current drive. The pitch estimate also needs a short span of sound.
+pressure reaching the windway. The pitch estimate also needs a short span of sound.
 The two measurements refer to different observables.
 
 The sweep makes a prediction you can check against the performance.
@@ -155,15 +211,15 @@ same drive the air column has kept two different patterns of vibration.
 
 | Experiment on the warm E♭ | What to listen for |
 | --- | --- |
-| 560 Pa, no tongue stroke | At 1.059 s the lag estimates are 863 and 1,657 Hz. Independent 200 ms microphone spectra from 1.000 s peak at 865 and 1,655 Hz on a 5 Hz grid. |
+| 560 Pa, no tongue stroke | At 1.059 s both windway pressures read 552.74 Pa. The lag estimates are 863 and 1,656 Hz. |
 | 260 Pa, no tongue stroke | The higher note falls. By the same instant both readings are near 840 Hz. |
-| 680 Pa, 32 ms, full closure | The softer approach can hang low after the interruption, then jump up. Step back from **Release** and compare the tongue command with the mouth pressure. |
+| 680 Pa, 32 ms, full closure | At the release command the tongue is still in contact. One tick later the gap is about 57 mm². At 0.853 s the estimates are 871 and 1,664 Hz. By 1.059 s both are high. |
 
 The [player](../../../apps/instrument-lab/src/tin-whistle/rehearsal.ts)
 uses 375 commands per second. The drive rises over 17 ticks to 230 or
 1,000 Pa. Between ticks 140 and 205 it moves linearly to the chosen drive.
-The optional tongue command ends at tick 225 on both paths. Even a full
-command leaves a residual opening in the valve model. The player releases
+The optional tongue command ends at tick 225 on both paths. The tongue
+can seal against the palate and takes time to lift off again. The player releases
 the drive over ticks 506 to 530 and lets the instrument ring to tick 600.
 These timings are experimental choices. The controls contain no pitch.
 The displayed mouth pressure and jet speed come from the device. The
@@ -183,17 +239,18 @@ stay fixed. The second packet supplies commands only. Both runs ease off
 over 32 ms after the repeated B. These two-second excerpts start mid-phrase.
 
 Listen for the lift through A into the repeated B. On warm E♭, 10.7 ms
-into bar 27 the period estimates are 1,896 Hz in A and 1,894 Hz with
+into bar 27 the period estimates are 1,898 Hz in A and 1,904 Hz with
 53.3 ms of full closure in B. Both reach 2,115 Hz by 107 ms. Compare
-bar 59. The early readings are 1,912 and 1,905 Hz and both reach
+bar 59. The early readings are 1,899 and 1,909 Hz and both reach
 2,116 Hz. The lab follows the selected
 tube, air and material, with the near microphone at the same 2.5 Pa scale.
 
 Select **Mic** below the comparison, then step back once. The marker
 locates the first different float32 pressure. With the 53.3 ms gesture on
 warm E♭, mouth, bore station 41, foot and microphone first differ after
-0, 11, 32 and 72 samples respectively in bar 26. The last figure is 71 in
-bar 58. These differences can be tiny. Rounding, the numerical propagation
+8, 20, 40 and 82 samples respectively in bar 26, measured from the first
+changed command. In bar 58 the delays are 4, 16, 37 and 81 samples.
+These differences can be tiny. Rounding, the numerical propagation
 scheme and the phase of the note all matter. They do not measure a hearing
 threshold or give a precise speed of sound.
 
@@ -238,44 +295,46 @@ instrument in the video.
 [The tune](../../../apps/instrument-lab/src/tin-whistle/jig.ts) supplies the
 underlying setting. [The player](../../../apps/instrument-lab/src/tin-whistle/piper.ts)
 changes pitches and repetitions before placing the eight strains on the
-375 Hz command clock. There are 366 events. Their lead gestures comprise
-231 slurs, 43 cuts, 20 tongues, 9 strikes, 13 rolls, 15 breath entries and
-35 turns. The archived score groups two repeated attacks in bars 12 and
-44 with the cuts. The studio checks the actual opening of the lower
-hole during each interruption. A finger closing that hole makes a strike.
+375 Hz command clock. There are 366 events. The displayed lead gestures
+comprise 231 slurs, 41 cuts, 20 tongues, 10 strikes, 13 rolls, 16 breath
+entries and 35 turns. The studio checks the actual opening of the lower
+hole during a repeated attack. A finger closing that hole makes a strike.
 One event can contain several movements. The finger offsets reach
 two command intervals either side of a beat. The covers have their own
 response time in the instrument.
 
 At 11.35 and 38.73 s in the recording the quiet low F♯ carries a strong
 third harmonic near 2,360 Hz. In both phrases the downbeat sounds,
-then comes the break before the three As. The five longer rests span
-45 ms in bar 12, 221 ms going into 19, 192 ms in 26, 43 ms in 44
-and 176 ms in 58. These are gaps between score events, rounded to the
-millisecond. The low F♯ in bars 8, 16 and 24 gets just 24 ms of
-separation at release, rising to 32 ms in bars 32, 40, 48, 56 and 64.
+then comes the break before the three As. The thirteen gaps reached with
+**Next breath** after the pickup give the player time to draw air.
+
+| Bar | 8 | 12 | 16 | 19 | 24 | 26 | 32 | 40 | 44 | 48 | 51 | 56 | 58 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Gap between events, ms | 85 | 93 | 85 | 221 | 85 | 192 | 93 | 93 | 91 | 93 | 184 | 93 | 176 |
+
+Including the two opening calls gives fifteen intakes. The first event
+starts with air already in the lungs. **Next intake** seeks the onset of
+actual inflow, which can overlap the end of a note.
 Eleven approaches to D pass through a short all-open C♯. Timing comes
 from listening through the whole first tune, including the second circuit.
 These are playing choices. No silent samples were inserted.
 
-The player prepares an interval five ticks ahead. Two first-order responses,
-8 and 6 ms, advance respiratory effort. A prescribed changing constriction
-in series with an approximate windway divides that pressure between the
-tongue and the mouth of the device. It uses the slot area, a 0.68 discharge
-coefficient, estimated inlet losses and a developing-flow estimate. The
-pressure split uses the D windway length and mean height for both models,
-scaling the exit area for the smaller instrument. This approximate player
-uses the same inlet density for both air settings so the dry comparison
-holds the commands fixed. The simulated windway then evolves under the
-delivered pressure. The player divides a fast constriction between support
-and the separate tongue valve. The valve retains 15% at full closure, so
-the command accounts for that residual when delivering the target pressure.
+The player prepares the fingers and interval five ticks ahead and the
+tongue one tick ahead. Two first-order responses, 8 and 6 ms, advance
+respiratory effort. The mechanical player runs at 4 kHz. At the 48 kHz
+audio clock the device receives the interpolated opening of each hole
+and the delivered pressure. It returns the actual jet flux to the chest.
+The D player starts some draws sooner to supply the larger windway.
+
 Starting B after a long rest with its holes already open let the lower
-mode catch. The player builds support for 48 ms behind the tongue, keeps
-the A fingering for the first 16 ms of the attack and lifts into B.
+mode catch. The player prepares support behind the tongue, starts on the
+A fingering and lifts into B. The written change comes 16 ms after the
+beat. The hand begins the movement in advance.
 On the repeated high B in bars 26 and 58, the left middle finger closes
 the second hole from the head to return through A. The tongue narrows
-for the previous 14 and 13 command ticks respectively.
+for 14 and 13 command ticks respectively. The command relaxes one tick
+before the beat. At the beat the opening has reached about 61 mm² in
+both cases. Compare the lab's extended closure, which still seals then.
 
 In bars 19, 21, 27, 29, 51, 53, 59 and 61 the descending line turns
 back from G to high B before settling on A. Lifting two fingers at G's
@@ -292,9 +351,9 @@ run, return and ending. Several stronger separations broke the upper
 register. Preparing the next pressure before releasing the tongue kept the
 leap connected. Applying 1.7 and 3 times the nominal turbulence in the
 exciter made the sounding notes rougher. It could not generate an intake
-while the jet was off. The performance retains the nominal model. The
-recorded upper attacks have more air around them. The device models
-exhalation through the windway and has no separate inhaling human source.
+while the jet was off. The performance retains the nominal jet turbulence.
+You can now hear the draw through the corners between the two calls.
+The recorded upper attacks still have more air around them.
 
 ## From the device to each ear
 
@@ -303,7 +362,7 @@ exhalation through the windway and has no separate inhaling human source.
 | Survey | [Clare D dimensions](../geometry/tinwhistle-clare-d-davies2006/dimensions.tsv) supply the tube, holes, taper, window and flue. The [description](../descriptions/tin-whistle/clare-d-davies2006.fsim) and [unknowns](../geometry/tinwhistle-clare-d-davies2006/unknowns.tsv) separate these from the assumed head and pocket. |
 | Head geometry | [The specimen builder](../../../apps/instrument-lab/src/tin-whistle/concert.ts) lowers the D windway by 148 µm from the initial estimate. The alternative 0.203 mm edge offset is a documented geometry hypothesis. Both the cut in the head and the fluid volume move. The labium stays fixed. A geometry test checks the separating floor. |
 | Size | Scale every length on the modified D by 2^(−1/12) for the E♭ experiment, including hole positions, drill sizes, wall, flue, jet path and offset. Keep angles, gas and observation points fixed. Transposition is an expectation for a similar tube. The microphone has to demonstrate it. |
-| Air | For both warm tubes, air enters warm and humid at 34 °C and falls to 27 °C at the foot. The dry E♭ uses the 20 °C exterior gas throughout. Its commands match the warm E♭ byte for byte. The D has the same score and gesture times. Its slot area changes the pressure split at the mouth. |
+| Air | For both warm tubes, air enters warm and humid at 34 °C and falls to 27 °C at the foot. The dry E♭ uses the 20 °C exterior gas throughout. Its commands match the warm E♭ byte for byte. The D has the same notes and a different intake lead. Its slot area changes the pressure split at the mouth. |
 | Excitation and bore | The same Rust/WebAssembly device as the interactive whistle lab integrates a developing windway, a convected sheet jet with edge, vortex and turbulence forces, a window air plug, and a viscothermal duct with moving side branches. There are 110 cells along the bore. The duct is one-dimensional and includes the mean area compliance of the walls. |
 | Receiver | The free-air microphone sits at (−150, 410, 245) mm in instrument coordinates. The origin is at the window, with positive x towards the foot. The 17 cm horizontal stereo pair straddles that position. The tube points down 24°. The window, six finger holes and foot each have their own path and flight time. |
 | Room | An illustrative 7.2 × 10.8 × 4.5 m hall. The window is at (3.1, 3.4, 1.56) m. Perforated panels cover 68% of the two side walls. Surface treatments and air propagation use [the shared room laws](../../../apps/instrument-lab/tools/room_boundary.py). The wall treatments, orientation and microphone placement are assumptions. We have no survey of the recording space. |
@@ -370,7 +429,7 @@ Each instrument and gas combination has a separate original and gold solve.
 | Clock | Evidence |
 | --- | --- |
 | 375 Hz | 21,591 control intervals per jig. The overview carries inlet pressure, six covers, microphone RMS and six signed work averages. |
-| 6 kHz | 345,456 simultaneous rows of 166 floats per jig. These include 111 axial pressures, 25 jet positions, opening and flow at each hole, window forces and direct microphone pressure. The radiation view also uses 17 signed pressures at one metre. |
+| 6 kHz | 345,456 simultaneous rows per jig. Each has 166 acoustic values and 144 player values. These include 111 axial pressures, 25 jet positions, opening and flow at each hole, window forces, direct microphone pressure, joint motion, pad seating, mouth forces and chest volumes. The radiation view also uses 17 signed pressures at one metre. |
 | 48 kHz | 2,763,648 samples per microphone. Select the pair, either capsule, the near mic or three directions in free air. Sound pressure divided by 2.5 Pa goes to unit-rate buffers. No recorded sound, equalisation, pitch adjustment, gain matching, splice or added effects enter this path. |
 
 A 6 kHz view cannot resolve frequencies above 3 kHz unambiguously. Display
@@ -401,7 +460,7 @@ model. There is no resolved three-dimensional turbulence field here.
 ### Replaying a second without losing the preceding phrase
 
 The [worker](../../../apps/instrument-lab/src/tin-whistle/fieldWorker.ts)
-restores the device's WebAssembly memory as it stood on the original
+restores both the device and player WebAssembly memories from the original
 timeline. It advances the exact binary commands for the requested second.
 The near microphone and all field rows must match the saved SHA-256 values
 before display. The packer checks the same replay against the original
@@ -473,9 +532,11 @@ The overlay stays on the current sample throughout. This resolve is
 independent of the renderer's idle counter, which can stay at zero
 while the indirect lighting probes are updating.
 
-The web build measured 492.3 MB across all eight performances. A cold
-localhost opening requested 9.79 MB including code and geometry. The
-renderer checks the transformed head bounds after each camera move.
+The full library and app occupy about 508 MB across all eight performances.
+The browser fetches the selected performance a page at a time. In the
+earlier edition without the body, a cold localhost opening requested
+9.79 MB including code and geometry. The following timings describe that
+earlier edition. The renderer checks the transformed head bounds after each camera move.
 Skipping this geometry outside the frame took Fingers from 43 to 60
 animation callbacks per second in Chromium and from 20 to 44 in WebKit
 in these runs. The stationary detail pass stops after the last projection.
@@ -515,16 +576,15 @@ compare it with the written note, transposition and A4 = 440 Hz.
 
 | Measurement over 366 centres | Left | Right | Near |
 | --- | ---: | ---: | ---: |
-| Warm E♭, worst absolute spectral error in cents, either material | 33.33 | 33.33 | 33.33 |
-| Warm D, worst absolute spectral error in cents, either material | 33.45 | 33.45 | 31.70 |
-| Dry E♭, worst absolute spectral error in cents, either material | 68.30 | 73.36 | 71.67 |
-| Warm E♭, raw lag estimates within 45 cents, brass / gold | 366 / 365 | 360 / 360 | 366 / 366 |
+| Warm E♭, worst absolute spectral error in cents, either material | 36.63 | 34.98 | 33.33 |
+| Warm D, worst absolute spectral error in cents, either material | 33.45 | 33.45 | 33.45 |
+| Dry E♭, worst absolute spectral error in cents, either material | 71.67 | 73.36 | 71.67 |
+| Warm E♭, raw lag estimates within 45 cents, brass / gold | 366 / 366 | 363 / 363 | 366 / 366 |
 | Warm E♭, spectral estimates within 45 cents, each material | 366 | 366 | 366 |
 
 The dry experiment drops the median by about 38 cents. A reflected
-note can dominate the longer lags. In dry air, 260 left, 283 right
-and 270 near spectral centres fall within 45 cents for brass.
-For gold those counts are 259, 282 and 270.
+note can dominate the longer lags. In dry air, 265 left, 284 right
+and 279 near spectral centres fall within 45 cents for each material.
 The estimators cannot grade the quality of
 an attack or the phrasing of a roll.
 
@@ -534,7 +594,7 @@ that position with a central platform and then with more panel coverage
 on the side walls exposed a strong reflection over the short D at
 50.315 s. The lined hall retained the ringing upper notes and resolved
 the D in both ears in that earlier take. The new warm E♭ pair peaks at
-1.417 Pa in the standard build and 1.418 Pa in gold. The acoustic difference was much harder to
+1.409 Pa in the standard build and 1.408 Pa in gold. The acoustic difference was much harder to
 pick out than the change in mass. Bergin's recording has more audible
 breath between notes and more variation at the onset of high notes.
 
@@ -554,7 +614,7 @@ OUT=$(mktemp -d "${BIG_SCRATCH:-${TMPDIR:-/tmp}}/whistle.XXXXXXXX")
 mkdir "$OUT/solves"
 for id in concert gold-concert clare gold-clare cool gold-cool sweep gold-sweep
 do
-  timeout -k 5s 120s node tools/whistle-performance.mjs "$OUT/solves" "$id"
+  timeout -k 5s 180s node tools/whistle-performance.mjs "$OUT/solves" "$id"
   if [ "${id#gold-}" != sweep ]
   then
     timeout -k 5s 1500s node tools/whistle-performance.mjs "$OUT/solves" "$id" 0
@@ -563,10 +623,10 @@ do
 done
 CACHE="${BIG_SCRATCH:-${TMPDIR:-/tmp}}/frankensim-whistle"
 mkdir -p "$CACHE"
-export WHISTLE_LIBRARY="$CACHE/25595a5bce848f454518f2e159d5a3af5db201a345b62e5c2a9f74a56ba2730c"
-timeout -k 5s 240s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
-python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
-node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
+export WHISTLE_LIBRARY="$CACHE/d9790453daeff5b6b7b0e95e05ec9edd72d82a51f7f4d879fb7330d2878d757c"
+timeout -k 5s 890s node tools/whistle-bundle.mjs pack "$OUT/solves" "$WHISTLE_LIBRARY" web
+timeout -k 5s 380s python3 -BP tests/whistle_rooms.py "$OUT/solves" "$WHISTLE_LIBRARY"
+timeout -k 5s 620s node tests/whistle-replay.mjs "$OUT/solves" "$WHISTLE_LIBRARY"
 node --test tests/whistle.test.mjs tests/whistle-air.test.mjs tests/whistle-wall.test.mjs
 node_modules/.bin/tsc --noEmit
 node tools/build-whistle.mjs "$OUT/page"
@@ -599,7 +659,7 @@ node tests/whistle-sink.mjs "$STUDIO_URL" "$OUT/solves" gold-concert
 The [standalone visualization](https://frankensim.org/tin-whistle/) and
 the Explorer use the same builder. The standalone route has a separate
 [deployment and cover rendering guide](../../../apps/instrument-lab/tin-whistle-share/README.md).
-Publish both when revising the performance.
+The Explorer is a separate publication and can carry an earlier edition.
 
 The Explorer publisher looks for the reviewed manifest in this cache by
 default. Set `WHISTLE_LIBRARY` to use another location. For a second
@@ -614,15 +674,40 @@ The web builder accepts only the reviewed manifest. A different FFT
 implementation or floating point environment may produce a different
 digest. Investigate that difference before publishing.
 
+The [link step](../../../apps/instrument-lab/tools/flue-boundary.mjs)
+accepts one pinned acoustic binary. It replaces the original valve inputs
+with the linked player's solved openings and pressure, returns the duct
+flux to the chest, and includes the intake contribution at the microphone.
+The separate observer reads this same device. To reproduce the checked-in
+player in a fresh external output directory, use the Rust sources at
+`cbb7d5225e`, rustc `3659db0d3` and Binaryen 125. From the repository root
+with `OUT` set as above, run
+
+```sh
+R="$PWD"
+(
+  cd crates/fs-wind-live
+  export CARGO_TARGET_DIR="$OUT/target"
+  export RUSTFLAGS="--remap-path-prefix=$R=/frankensim --remap-path-prefix=$HOME=/home/user"
+  timeout -k 5s 300s cargo build --locked -j 1 --target wasm32-unknown-unknown --lib \
+    --features direct-contact -Z unstable-options --artifact-dir "$OUT/export"
+  wasm-opt --all-features -O3 --strip-debug --strip-producers \
+    "$OUT/export/fs_wind_live.wasm" -o "$OUT/windContact.wasm"
+)
+cmp "$OUT/windContact.wasm" apps/instrument-lab/src/windContact.wasm
+```
+
 | SHA-256 | Identity |
 | --- | --- |
-| Device WebAssembly | `cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf` |
-| Warm E♭ controls | `da16b0ddb4731c59d2c53f6808d8d135b5eb1941dafe34443900852b5e636e81` |
-| Warm E♭ performance | `410ece0fd667c961c55ad4a170b79fed3aad50ee9f7658ba9f42f3560b2a4343` |
-| Gold E♭ performance | `f92099fe837376c66d2a7b357fb761230301caa1111bf5b9c50e9f4585429d1a` |
-| Standard interleaved stereo float32, Pa / 2.5 | `68511803cfa0eac682daf9cd162bcd834f7ca3c64bfc3c6f806806a96f4994a3` |
-| Gold interleaved stereo float32, Pa / 2.5 | `0e9236636d833f54c7de9df262a5bf63fc14bd1a84429e41666e662662225c9d` |
-| Web library manifest | `25595a5bce848f454518f2e159d5a3af5db201a345b62e5c2a9f74a56ba2730c` |
+| Acoustic WebAssembly before linking | `cfaee07afe41218acefcdc3eb7202020ccbbd4443c17e03c03c0442f2d3dd5bf` |
+| Player WebAssembly | `d673f9cb41e8b16907b744baa81724fbc5e56a9cfa84a992b534d35b2be3c79b` |
+| Linked device | `f2367e5e74843c883003d6402626079d898e75e113753cf140e1130db4b4ed7a` |
+| Warm E♭ controls | `e07b2697535288532d6c7fd9c535473667f950e7349961e4099e0f1565b3ea77` |
+| Warm E♭ performance | `56be1e7a22133c58992d7dc3e1e3b907221b42f1beb134e2f59e28a9ecc71628` |
+| Gold E♭ performance | `a4ee43a0f2087e6e19514c93362c4d29ad25c5fcbc1a8c610113abafcf3da8b1` |
+| Standard interleaved stereo float32, Pa / 2.5 | `39d22054d0cb86ca8810afb7a28d8d9662bfcbbad3fbd6642e150134ad02d960` |
+| Gold interleaved stereo float32, Pa / 2.5 | `d192711d7aa908252178cd9079c6a4b4b6f14896eb62136b4e9b9547bb2b13d9` |
+| Web library manifest | `d9790453daeff5b6b7b0e95e05ec9edd72d82a51f7f4d879fb7330d2878d757c` |
 
 ## Earlier free-air control
 

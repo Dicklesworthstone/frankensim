@@ -31,7 +31,8 @@
 #live-controls input {flex:1;min-width:65px;cursor:ew-resize;accent-color:var(--mint)}
 #live-controls output {min-width:5ch;color:var(--gold);font:13px var(--mono)}
 #live-controls button {touch-action:manipulation;color:var(--mint)}
-#live p {font-size:13px}
+#live p {font-size:13px;overflow-wrap:anywhere}
+#live .player-note b {color:var(--gold)}
 #live .player-note {color:#b3c7c7}
 @media(max-width:760px){
   #live-keys>div {gap:3px}
@@ -45,6 +46,10 @@
   #live-lenses button {height:25px}
 }
 @media(max-width:480px){
+  #live-lenses {left:4px;right:4px;gap:2px}
+  #live-lenses button {flex:auto;padding:0 3px;font-size:10px}
+  #live-controls button {padding:0 4px;font-size:11px}
+  #live-reading {left:5px;font-size:10px}
   #play-live {padding:0 9px;font-size:12px}
   #live h2 {font-size:21px}
   #live small {font-size:9px}

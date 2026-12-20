@@ -1,9 +1,9 @@
 // node tests/whistle-sink.mjs STUDIO_URL SOLVES concert|gold-concert
 // Capture actual Chromium Web Audio quanta. Nothing reaches the output
-// except a silent worklet. Exercise all seven views while the score runs.
+// except a silent worklet. Exercise all eight views while the score runs.
 import assert from "node:assert/strict";
 import {createHash} from "node:crypto";
-import {readFileSync} from "node:fs";
+import {readFileSync,writeFileSync} from "node:fs";
 import {createRequire} from "node:module";
 import {resolve} from "node:path";
 import {fullScalePa} from "../src/tin-whistle/take.ts";
@@ -69,6 +69,7 @@ try{
     const start=AudioBufferSourceNode.prototype.start,connect=AudioNode.prototype.connect;
     AudioBufferSourceNode.prototype.start=function(...args){
       window.firstSample??=Math.round(args[0]*48000);
+      (window.starts??=[]).push([Math.round(args[0]*48000),Math.round(ctx.currentTime*48000)]);
       return start.apply(this,args);
     };
     AudioNode.prototype.connect=function(dest,...args){
@@ -78,8 +79,8 @@ try{
   });
   await page.click("#play");
   await page.waitForSelector("#play.active");
-  for(const v of ["holes","edge","work","column","space","spectrum","whistle"]){
-    await page.waitForTimeout(6900);
+  for(const v of ["player","holes","edge","work","column","space","spectrum","whistle"]){
+    await page.waitForTimeout(6000);
     await page.click('[data-view="'+v+'"]');
     console.log(v,await page.innerText("#precise"),await page.innerText("#status"));
   }
@@ -90,6 +91,9 @@ try{
   assert.equal(expected.length,2763648*8);
   for(let i=0;i<expected.length;i+=4)expected.writeFloatLE(expected.readFloatLE(i)/fullScalePa,i);
   const start=await page.evaluate(()=>window.firstSample);
+  const starts=await page.evaluate(()=>window.starts);
+  const late=starts.filter(([at,now],i)=>at!==start+i*48000||at<now);
+  if(late.length)console.log("First scheduling gap",late[0],"of",late.length);
   assert.ok(packets.length);
   const first=packets[0][0];
   let at=first;
@@ -100,10 +104,15 @@ try{
     return bytes;
   }));
   const lead=(start-first)*8;
+  if(process.env.WHISTLE_CAPTURE){
+    console.log("Capture",captured.length/8,"frames including",lead/8,"of preroll");
+    writeFileSync(process.env.WHISTLE_CAPTURE,captured,{flag:"wx"});
+  }
   assert.ok(lead>=0&&lead<1024*8);
   assert.ok(!captured.subarray(0,lead).some(Boolean),"Unexpected preroll");
   assert.ok(!captured.subarray(lead+expected.length).some(Boolean),"Unexpected tail");
   const actual=captured.subarray(lead,lead+expected.length);
   console.log(body,actual.length/8,"frames",createHash("sha256").update(actual).digest("hex"));
   assert.ok(actual.equals(expected),"Web Audio output differs from the calibrated solver pressure");
+  assert.equal(late.length,0,"Noncontiguous audio schedule");
 }finally{await browser.close();}

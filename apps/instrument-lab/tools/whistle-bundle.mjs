@@ -14,7 +14,8 @@ import {validatePage,assertIdentity} from "./whistle-check.mjs";
 import {meshBytes} from "../src/tin-whistle/meshBytes.ts";
 import {instrument} from "../src/tin-whistle/take.ts";
 import {resume} from "../src/tin-whistle/checkpoint.ts";
-import {microscope} from "./whistle-microscope.mjs";
+import {poseWidth} from "../src/windBoundary.ts";
+import {deviceBytes} from "./whistle-microscope.mjs";
 import {sharePage} from "./whistle-share.mjs";
 import {microscopePage} from "../src/tin-whistle/microscope.ts";
 import {assembly,inventory,loadWall} from "./whistle-wall.mjs";
@@ -22,7 +23,7 @@ import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
-const reviewed="25595a5bce848f454518f2e159d5a3af5db201a345b62e5c2a9f74a56ba2730c";
+const reviewed="d9790453daeff5b6b7b0e95e05ec9edd72d82a51f7f4d879fb7330d2878d757c";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);
@@ -52,10 +53,12 @@ const bytes=a=>Buffer.from(a.buffer,a.byteOffset,a.byteLength);
 const json=b=>JSON.parse(b.toString("utf8"));
 
 const common=new Map();
-const wasm=readFileSync(resolve(root,"src/tin-whistle/aeroacoustic.wasm"));
+const rawDevice=readFileSync(resolve(root,"src/tin-whistle/aeroacoustic.wasm"));
+const player=readFileSync(resolve(root,"src/windContact.wasm"));
+const wasm=mode==="pack"?deviceBytes(rawDevice,player):null;
 const template=readFileSync(resolve(root,"../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim"),"utf8");
 const bodies=["concert","clare","cool","sweep"];
-const probe=mode==="pack"?microscope(wasm):null;
+const probe=mode==="pack"?deviceBytes(rawDevice,player,true):null;
 const observer=probe?new WebAssembly.Module(probe):null;
 function pack(id) {
   const gold=id.startsWith("gold-"),body=gold?id.slice(5):id;
@@ -82,7 +85,7 @@ function pack(id) {
   const live=floats(frames),mic=floats(direct);
   const base=specimen(template,size,true);
   const wall=assembly(g,inventory(base,g),gold);
-  if(JSON.stringify(wall)!==JSON.stringify(src.wall)||card!==loadWall(base,wall.area,body==="cool"))
+  if(JSON.stringify(wall)!==JSON.stringify(src.wall)||card!==loadWall(base,wall.area,body==="cool",wall))
     throw Error("Wrong wall, medium or solid");
   const near=get("near.fsim").toString();
   if(near!==observe(card,centre))throw Error("Wrong observer");
@@ -112,10 +115,15 @@ function pack(id) {
   // Retain signed samples at the full probe clock for the expanding field.
   const boundary=new Float32Array(room?n*16*17:0);
   // Fill the boundary and the polar RMS in one pass over each checked ray.
-  const pages=[],h=createHash("sha256");
+  const pages=[],h=createHash("sha256"),motion=createHash("sha256");
   const rms=floats(envelope);
   const stats=new Float32Array(n*6);
   const commands=json(checked("commands.json",src.commands));
+  // Index the first loaded sector and the peaks of actual tongue contact
+  // and incoming flow. The study can jump straight to these short events
+  // even if no neighbouring page is decoded.
+  const events=Array.from({length:8},()=>[]);
+  const last=new Float64Array(8);
   if(commands.length!==n)throw Error("Player clock changed");
   const summary=new Float32Array(n*8);
   let peakPa=0;
@@ -141,6 +149,21 @@ function pack(id) {
     // Reconstruct it before serialising, including the final partial page.
     const livePressure=direct.subarray(first*512,(first+ticks)*512);
     const replay=resume(voice,state,ticks);
+    motion.update(replay.motion);
+    for(let j=0;j<ticks*16;j++){
+      const at=j*poseWidth;
+      if(replay.motion[at+134]!==a[166*j])throw Error("Upstream pressure disagrees");
+      for(let h=0;h<6;h++)if(replay.motion[at+138+h]!==a[166*j+152+h])throw Error("Finger port disagrees");
+      for(const [i,k] of [96,86,10,18,26,42,50,58].entries()){
+        const value=replay.motion[at+k],previous=last[i];
+        const track=events[i];
+        if(value>0){
+          if(previous===0)track.push(16*first+j);
+          else if(i<2&&value>previous)track[track.length-1]=16*first+j;
+        }
+        last[i]=i<2&&value>0?Math.max(value,previous):value;
+      }
+    }
     if(!bytes(replay.mic).equals(livePressure)||!bytes(replay.rows).equals(data))
       throw Error("Checkpoint disagrees with solve "+id+"/"+index);
     const full=microscopePage(observer,near,state,ticks);
@@ -152,11 +175,12 @@ function pack(id) {
     }
     const pressure=hash(livePressure);
     const pair=stereo?asset("ears"+index,stereo.subarray(first*1024,(first+ticks)*1024)):null;
-    pages.push({state:asset("part"+index,state),pressure,fields:hash(data),pair,
+    pages.push({state:asset("part"+index,state),pressure,fields:hash(data),motion:hash(replay.motion),pair,
       detail:hash(bytes(full.rows)),seats:[]});
     for(let j=164;j<a.length;j+=166)a[j]=0;
     h.update(data);
   }
+  if(motion.digest("hex")!==src.motion)throw Error("Body replay disagrees with solve "+id);
   if(h.digest("hex")!==src.fields)throw Error("Microscope fields do not belong to this performance");
   const polar=new Float32Array(n*17);
   if(room){
@@ -198,7 +222,7 @@ function pack(id) {
     bytes(polar.subarray(j*375*17,(j+1)*375*17)),bytes(boundary.subarray(j*6000*17,(j+1)*6000*17))]))):[];
   const overview=asset("overview",Buffer.concat([bytes(summary),bytes(stats),...room?[]:[direct]]));
   console.log(id,digest,pages.length,"pages");
-  return {id,body,digest,n,notes,room,pages,geometry:[...g],source:src,...common.get(size),
+  return {id,body,digest,n,notes,room,pages,events,geometry:[...g],source:src,...common.get(size),
     wasm:common.get("device"),observer:common.get("observer"),near,overview,rays,peakPa};
 }
 if(mode==="pack"){

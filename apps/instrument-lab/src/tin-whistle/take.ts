@@ -1,4 +1,5 @@
 import {rate,tick,type Command} from "./jig.ts";
+import {playerPort} from "../windBoundary.ts";
 
 // ABI v2. This is the same Rust module used in the worklet. Nothing in the
 // render path reads reference-hz. Store all pressure samples and the first
@@ -16,9 +17,12 @@ export function performanceCard(card:string) {
 }
 export function instrument(module:WebAssembly.Module, text:string, variant:Variant,
   observe?:(i:number,row:Float32Array)=>void) {
-  const device = new WebAssembly.Instance(module,observe?{trace:{
+  const port=playerPort(module);
+  const imports:WebAssembly.Imports=port?{player:port.player}:{};
+  if(observe)imports.trace={
     row(i:number,at:number){observe(i,new Float32Array(device.memory.buffer,at,columns));}
-  }}:{}).exports as {
+  };
+  const device = new WebAssembly.Instance(module,imports).exports as {
     memory:WebAssembly.Memory;
     device_alloc:(size:number)=>number;
     device_load_fsim:(size:number, flags:number)=>number;
@@ -36,6 +40,7 @@ export function instrument(module:WebAssembly.Module, text:string, variant:Varia
   const geometry=new Float32Array(device.memory.buffer,p,headerLength).slice();
   if (![2,rate,tick,8,columns,110,24,6].every((x,i)=>geometry[i]===x))
     throw Error("Unsupported bore, jet or telemetry layout");
+  const body=port?.fit(geometry,text,variant==="ambient");
   const keys=Array.from(text.matchAll(/^\s*\(preset "([^"]+)"/gm),([,name],i)=>({
     name:name!,mask:device.device_preset_mask(i),pressurePa:device.device_preset_drive(i),
   }));
@@ -44,17 +49,30 @@ export function instrument(module:WebAssembly.Module, text:string, variant:Varia
   const turbulence=Number(text.match(/:turbulence-gain\s+([\d.]+)/)?.[1]);
   if (!Number.isFinite(edge+turbulence)) throw Error("Missing edge or turbulence data");
   function step({mask,pa,tongue}:Command) {
-    const offset=device.device_step_block(mask,pa,edge,tongue,0,turbulence);
+    if(port&&(!Number.isInteger(mask)||mask<0||mask>63||!port.player.body_command(mask,pa,tongue)))
+      throw Error("Player refused controls");
+    const offset=device.device_step_block(mask,port?Math.max(0,pa):pa,edge,tongue,0,turbulence);
     if (!offset) throw Error("Solver refused controls");
     return new Float32Array(device.memory.buffer,offset,tick+columns*tick/8);
   }
-  return {geometry,keys,step,edge,turbulence,
-    // The device's entire mutable state resides in this instance. A
-    // checkpoint is portable only between identical card and module bytes.
-    snapshot:()=>new Uint8Array(device.memory.buffer).slice(),
+  const heaps=port?[device.memory,port.player.memory]:[device.memory];
+  const size=()=>heaps.reduce((n,m)=>n+m.buffer.byteLength,0);
+  return {geometry,keys,step,edge,turbulence,body,
+    // Capture both the instrument and the body, including the incoming
+    // source and its flight time. Only portable for the same card and ABI.
+    snapshot:()=>{
+      const bytes=new Uint8Array(size());
+      let i=0;
+      for(const m of heaps){bytes.set(new Uint8Array(m.buffer),i);i+=m.buffer.byteLength;}
+      return bytes;
+    },
     restore:(bytes:Uint8Array)=>{
-      if(bytes.byteLength!==device.memory.buffer.byteLength)throw Error("Device state size");
-      new Uint8Array(device.memory.buffer).set(bytes);
+      if(bytes.byteLength!==size())throw Error("Device state size");
+      let i=0;
+      for(const m of heaps){
+        new Uint8Array(m.buffer).set(bytes.subarray(i,i+m.buffer.byteLength));
+        i+=m.buffer.byteLength;
+      }
     }};
 }
 

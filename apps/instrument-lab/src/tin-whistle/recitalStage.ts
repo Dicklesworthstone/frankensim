@@ -1,5 +1,6 @@
 import * as T from "three";
 import {model,type History,type View} from "./model.ts";
+import {anatomy,anatomyLabels,type Gesture} from "../windAnatomy.ts";
 
 type Cinema = Pick<T.WebGLRenderer,"setDrawingBufferSize"|"dispose"|"shadowMap"> & {
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
@@ -98,6 +99,10 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
   const {group:solid,display,material,relief,mouthpiece}=model(master,heads,!!inset);
   const clip=new T.Matrix4(),frustum=new T.Frustum();
   group.add(solid);
+  // Retain one dimensioned rig per grip. The hands, blade and thorax
+  // stay adult-sized when the instrument changes size.
+  const players=new Map<number,ReturnType<typeof anatomy>>();
+  let player:ReturnType<typeof anatomy>|undefined,gesture:Gesture|undefined;
   // First frame only needs the intact portrait. Avoid compiling and
   // submitting the cutaway, jet, pressure strip and six caps underneath.
   material(initialGold);
@@ -140,6 +145,11 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       return [(1+p.x)*w/2,(1-p.y)*h/2] as const;
     };
     const home=!roll&&!yaw&&zoom===1&&!(view==="whistle"&&pose);
+    if(gesture&&player){
+      if(gesture.labels&&!roll&&!yaw&&zoom===1)anatomyLabels(ink,point,w,h,player,gesture);
+      if(!gesture.labels&&gesture.region==="grip"&&inset)inset(ink,point,w,h,view,row,home);
+      return;
+    }
     if(home&&relief.mesh.visible){
       ink.save();
       const size=relief.mesh.scale.y*solid.scale.x;
@@ -244,10 +254,12 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
       const height=Math.max(span/camera.aspect,fit)/solid.scale.x;
       relief.mesh.scale.set(1,height,height);
     }
-    const distance=Math.max(span/camera.aspect,edge?10:fit)/(2*Math.tan(Math.PI/15)*zoom);
+    const frame=gesture&&player?player.framing(gesture):undefined;
+    const distance=(frame?Math.max(frame[1]/camera.aspect,frame[2]):Math.max(span/camera.aspect,edge?10:fit))/(2*Math.tan(Math.PI/15)*zoom);
     camera.position.z=distance*metresPerMm;
-    camera.near=Math.max(1,distance-340)*metresPerMm;
-    camera.far=(distance+340)*metresPerMm;
+    const depth=gesture?.region==="player"?530:340;
+    camera.near=Math.max(1,distance-depth)*metresPerMm;
+    camera.far=(distance+depth)*metresPerMm;
     camera.updateProjectionMatrix();
     group.position.set(-(edge?0:holes?(mm(28)+mm(48))/2:start+len/2),edge?-mm(25):0,0);
     if(close)group.position.x=-[0,(start+mm(13)+mm(27))*.5,mm(44),mm(8)-.13*len][pose]!;
@@ -260,6 +272,25 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     pivot.position.set(intact?-half*foreshortening*Math.cos(tilt):0,
       intact?-half*foreshortening*Math.sin(tilt):0,0);
     if(close)pivot.position.set(0,0,0);
+    if(frame){
+      group.position.copy(frame[0]).negate();
+      pivot.position.set(0,0,0);
+      // Rotate the tilted instrument into playing posture before turning
+      // the thorax towards the viewer.
+      pivot.rotation.set(frame[3]+roll,frame[4]+yaw,frame[5],"YXZ");
+      soft.position.set(-.32,.41,.39);
+    }
+    if(inset){
+      // Fit the shadow map to the dissection. Reusing the instrument
+      // frustum cuts off an arm and loses the tooth and finger shadows.
+      const radius=frame?Math.max(frame[1],frame[2])*.00068:.19;
+      const c=soft.shadow.camera;
+      if(c.right!==radius){
+        Object.assign(c,{left:-radius,right:radius,top:radius,bottom:-radius,
+          near:frame?.045:.16,far:frame?1.34:.92});
+        c.updateProjectionMatrix();
+      }
+    }
     // The head has over a million triangles. Exclude it from both
     // passes when the camera only sees the moving fingers or the foot.
     // Check the transformed bounds again after every orbit and zoom.
@@ -291,7 +322,9 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     const Render=f3d.createWebGPURendererClass(three,{
       firstAdapter:{gpu,adapter},visualPreset:"cinematic",visualStaging:"none",autoIbl:"none",
       agxLook:"punchy",idleRefine:true,idleMaxSamples:stillSamples,maxDraws:96,
-      scene:{maxGeometryBytes:128*1024*1024},
+      // Both cut and intact heads remain resident across changes of
+      // view. The two adult rigs add 12.4 MiB each including indices.
+      scene:{maxGeometryBytes:160*1024*1024},
     });
     const r=new Render({canvas:target,antialias:true,alpha:true});
     r.shadowMap.enabled=!!inset;r.shadowMap.type=T.PCFShadowMap;
@@ -340,6 +373,7 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     screen.globalCompositeOperation="copy";
     screen.drawImage(i<0?target:sum,0,0);
     canvas.dataset.camera=view;
+    canvas.dataset.region=gesture?.region??"";
     canvas.dataset.coverage=String(i<0?1:stillSamples);
     canvas.style.visibility="";
   }
@@ -411,6 +445,8 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     canvas.dataset.coverage="0";
     ink.clearRect(0,0,width,height);
     snapshot=undefined;
+    gesture=undefined;
+    if(player)player.root.visible=false;
   }
   host.onkeydown=e=>{
     if(!["ArrowUp","ArrowDown","ArrowLeft","ArrowRight"].includes(e.key)) return;
@@ -433,17 +469,33 @@ export async function stage(host:HTMLElement,indicator:HTMLElement,geometry:Floa
     finish=gold;
     invalidate();
     material(gold);request();
-  },show(next:View,row:Float32Array,showWidth=false,history?:History) {
-    const same=next===view&&!!snapshot;
-    if(next!==view) { view=next; adjust(0); }
+  },show(next:View,row:Float32Array,showWidth=false,history?:History,body?:Gesture) {
+    const switched=next!==view||gesture?.region!==body?.region||gesture?.hole!==body?.hole;
+    const same=!switched&&!!snapshot;
+    if(switched) { view=next; adjust(0); }
+    gesture=body;
+    let moved=false;
+    if(body){
+      const key=geometry[8]!;
+      let model=players.get(key);
+      if(!model){
+        model=anatomy(geometry,body.rig);
+        players.set(key,model);group.add(model.root);
+        if(inset)model.grip.group.traverse(mesh=>{mesh.castShadow=mesh.receiveShadow=true;});
+      }
+      if(player&&player!==model)player.root.visible=false;
+      player=model;player.root.visible=true;
+      moved=player.pose(body);
+    }else if(player)player.root.visible=false;
+    solid.visible=body?.region!=="chest";
     // Only the annotation layer moves here. Keep the converged WebGPU
     // surface intact until a camera, size, cover or material changes.
-    const still=same&&(view==="whistle"||view==="radiation"||
+    const still=same&&(body?!moved&&body.region!=="mouth":view==="whistle"||view==="radiation"||
       (view==="holes"&&row.subarray(152,158).every((v,i)=>v===snapshot![152+i])));
     snapshot=row;
     if(still&&width&&height){overlay(width,height);return;}
     relief.update(next==="column"?history:undefined);
-    display(view,row,solid.scale.x,showWidth);
+    display(body?(body.region==="mouth"||body.region==="player"?"edge":"whistle"):view,row,solid.scale.x,showWidth);
     request();
   }};
 }

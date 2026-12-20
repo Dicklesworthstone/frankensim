@@ -22,10 +22,34 @@ const phone=engine==="webkit";
 let browser;
 try{
   browser=await pw[engine].launch({headless:true,...phone?{}:{channel:"chromium",args:["--mute-audio","--enable-unsafe-webgpu","--use-angle=metal"]}});
-  const page=await browser.newPage({hasTouch:true,viewport:phone?{width:390,height:844}:{width:1360,height:960}});
+  const page=await browser.newPage({hasTouch:true,viewport:phone?{width:390,height:844}:{width:1360,height:960},
+    userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
   const errors=[],assets=[];
   page.on("pageerror",e=>{errors.push(e.message);console.error(e.message)});
   page.on("request",r=>{if(r.url().includes("/air/"))assets.push(r.url())});
+  // Inject port events, never audio. Only the worklet can produce the
+  // sound checked below. Leave WebKit on its own capability path.
+  if(!phone)await page.addInitScript(()=>{
+    const bus=new EventTarget();
+    bus.inputs=new Map();
+    navigator.requestMIDIAccess=async ({sysex})=>{
+      if(sysex!==false)throw Error("Unexpected exclusive access");
+      return bus;
+    };
+    window.plug=(id,connected=true)=>{
+      if(connected){
+        const p=Object.assign(new EventTarget(),{id,name:id,state:"connected",connection:"closed",
+          async open(){this.connection="open";return this}});
+        bus.inputs.set(id,p);
+      }else bus.inputs.delete(id);
+      bus.dispatchEvent(new Event("statechange"));
+    };
+    window.sendBytes=(id,...messages)=>{
+      for(const data of messages)bus.inputs.get(id).dispatchEvent(
+        Object.assign(new Event("midimessage"),{data:Uint8Array.from(data)}));
+    };
+    window.plug("Keys");
+  });
   // Inspect real audio at the destination, with a silent physical output.
   await page.addInitScript(()=>{
     const connect=AudioNode.prototype.connect;
@@ -39,6 +63,7 @@ try{
           const a=window.meter=this.context.createAnalyser();
           window.level=0;
           this.port.addEventListener("message",({data})=>{
+            window.pose=data.subarray(1190);
             for(let i=0;i<1024;i++)window.level=Math.max(window.level,Math.abs(data[i]));
           });
           connect.call(a,mute);
@@ -81,6 +106,30 @@ try{
   await page.screenshot({path:prefix+"-held.png"});
   await page.keyboard.up("f");await check("D5",550,630);
   await page.keyboard.up("a");await off();
+  for(const view of ["joints","mouth","chest"]){
+    await page.locator("[data-live-view="+view+"]").click();
+    await page.waitForSelector('#live-scene canvas[data-region="'+view+'"]');
+  }
+  await page.click("#live-inhale");
+  await page.waitForFunction(()=>window.pose?.[96]>0);
+  assert.equal(await page.evaluate(()=>window.pose[134]),0);
+  if(phone)assert.match(await page.textContent("#live-midi"),/Unavailable/);
+  else {
+    await page.evaluate(()=>window.plug("Pads"));
+    await page.waitForFunction(()=>document.querySelector("#live-midi").textContent==="Keys · Pads");
+    await page.evaluate(()=>window.sendBytes("Keys",[0x91,79,65],[0xb0,64,127],[0x81,79,82]));
+    await check("G5",730,830);
+    await page.evaluate(()=>window.sendBytes("Pads",[0x9f,57,66]));
+    await check("A5",820,935);
+    await page.evaluate(()=>window.plug("Pads",false));
+    await check("G5",730,830);
+    await page.evaluate(()=>window.sendBytes("Keys",[0xb0,64,0]));
+    await off();
+    await page.evaluate(()=>window.sendBytes("Keys",[0x90,50,63]));
+    await check("D5",550,630);
+    await page.evaluate(()=>window.plug("Keys",false));await off();
+    console.log("PASS two MIDI event inputs, sustain, hot plug and held-note removal");
+  }
   await page.keyboard.down("r");await check("G6",1450,1690);
   await page.locator("[data-live-view=edge]").click();
   await page.waitForSelector("#live-scene canvas[data-camera=edge]");

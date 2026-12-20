@@ -4,6 +4,7 @@ import {inspector,overlays} from "./inspector.ts";
 import {workshop} from "./workshop.ts";
 import {breathLab} from "./breathLab.ts";
 import {playable} from "./playable.ts";
+import {playerLesson} from "./playerLesson.ts";
 import {stage,type Inset} from "./recitalStage.ts";
 import {labels} from "./annotations.ts";
 import {openTake,loadHead,book,useWorker,performedGesture,type Body,type Recording} from "./studyArchive.ts";
@@ -32,6 +33,7 @@ let time=0,from=0,stamp=0,saved=0,cue=true;
 hall(el("hall") as HTMLCanvasElement);
 let sample=0,microJob="";
 const controls=overlays();
+const anatomy=playerLesson(schedule,t=>{stop();jump(t);});
 const jetView=()=>lens==="edge"||lens==="work";
 const inspection=inspector(controls,schedule,i=>scene?.frameAt(i),(index,play)=>{
   if(!a||loading||bad)return;
@@ -69,7 +71,9 @@ const position=()=>{
   return time;
 };
 function stop(){
-  time=Math.min(position(),a?.duration??0);
+  // Before the first take is attached, time can already be the requested
+  // bar. There is no previous transport to stop or clamp in that case.
+  if(a)time=Math.min(position(),a.duration);
   source?.stop();source=undefined;
   slow=false;
   btn("play").classList.remove("active");
@@ -92,6 +96,7 @@ function schedule(){
 const inset:Inset=(...args)=>{
   if(live.active())return;
   if(breath.active())return breath.inset(...args);
+  if(lens==="player")return;
   if(a&&teacher)labels(a,frame,teacher.probe(),guide,lens==="work",controls,sample,side())(...args);
 };
 function render(){
@@ -104,7 +109,7 @@ function render(){
   const exact=fine?Math.floor(index/8):clamp(Math.round(t*6000),0,a.n*16-1);
   const second=Math.floor(exact/6000);
   a.focus(second);
-  const span=lens==="spectrum"?4300:110;
+  const span=lens==="spectrum"?4300:lens==="player"?3000:110;
   const left=exact%6000<span,right=exact%6000>=6000-span||!!source||slow;
   const key=[a.digest,second,lens,side(),left,right].join(":");
   const available=a.hasPage(second)&&a.hasAudio(second,side())&&(lens!=="space"||a.hasRays(second));
@@ -161,11 +166,15 @@ function render(){
   document.body.dataset.precision=detail?"48000":"6000";
   write("precise",fine&&!detail?"Resolving jet…":cue?"Preview · 75 ms":(sample/48).toFixed(3)+" ms");
   write("resolution",detail?"48 kHz":"6 kHz");
-  teacher.draw(frame,k,capsule(side()),sample,detail,controls.partials);
+  if(lens==="player")anatomy.draw(frame);
+  else teacher.draw(frame,k,capsule(side()),sample,detail,controls.partials);
   inspection.draw(a,sample,row,side(),teacher.probe(),!!detail);
   const camera=cameraFor(lens);
+  const player=camera==="holes"?a.player(frame):undefined;
+  const region=lens==="player"?anatomy.view():{region:"grip" as const,hole:teacher.focus().hole};
   scene?.show(camera,row,controls.width,camera==="column"&&controls.relief?
-    age=>age>exact?undefined:a?.sample(exact-age):undefined);
+    age=>age>exact?undefined:a?.sample(exact-age):undefined,
+    player?{...player,...region,labels:guide&&lens==="player"}:undefined);
   document.body.dataset.frame=String(frame);
   if(source||slow)schedule();
 }
@@ -212,14 +221,16 @@ function show(next:Lens){
   inspection.show(next);
   write("crawl",jetView()?"▷ 1/400":"▷ 1/200");
   teacher.show(lens);
+  if(lens==="player"&&a)anatomy.controls(a);
   for(const b of views){
     if(b.dataset.view==="whistle")b.textContent=a?.id==="sweep"?"Octaves":"Whistle";
     b.setAttribute("aria-pressed",String(b.dataset.view===(lens==="sweep"?"whistle":lens)));
   }
   if(a?.id==="sweep")hint("Choose Octaves, then Rising and Falling. At almost the same pressure, count the blue bulges.");
   else hint({
-    whistle:"Two calls, then a jig in 6/8. Listen for the little catch in the first long G.",
-    holes:"A filled disc means a hole is shut. Pick a finger below the graph to check its flow.",
+    whistle:"Two calls, then a jig in 6/8. Open Player to follow the breath between the calls.",
+    player:"Choose a region and jump to a contact or intake. Use 1/200 to slow the motion, or press . to advance one sample.",
+    holes:"Pick a finger below the graph to check its flow. Choose Player → Pad to inspect the seal.",
     column:"Try Head, then Tube. Gold stiffens the head but the thin gold tube flexes more than brass. Each pair of bars shares a scale.",
     edge:"Pause, then choose Next crossing. Step back one sample to see which side of the lip the jet was on.",
     work:"Watch the dipole arrow reverse. The sign of work also depends on the direction of the flow.",
@@ -451,7 +462,7 @@ for(const b of views)b.onclick=()=>{
   const next=b.dataset.view as Lens;
   show(a?.id==="sweep"&&next==="whistle"?"sweep":next);
 };
-btn("call").onclick=()=>{show("whistle");jump(0);hint("Listen to the silence between the call and the pickup.");};
+btn("call").onclick=()=>{show("whistle");jump(0);hint("Listen for the intake between the two calls.");};
 btn("turn").onclick=()=>{
   show("holes");jump((score.bars[1]!.start+42)/375);
   hint("Follow L3 and R1 through the cut and strike. Use −1 and +1 to inspect the finger motion.");
@@ -465,7 +476,8 @@ btn("rest").onclick=()=>{
   const rest=score.nextRest(position());
   if(!rest)return;
   show("whistle");jump(rest.at/375);
-  const entry=rest.entry==="A5"?"Listen for three As on one breath.":"Watch the pressure rise just before the high B.";
+  const entry=rest.entry==="A5"?"Listen for three As on one breath.":
+    rest.entry==="G5"?"Hear the quick intake before returning to G.":"Watch the pressure rise just before the high B.";
   hint("Bar "+rest.bar+" · "+rest.ms+" ms rest. "+entry);
 };
 btn("guide").onclick=()=>{guide=!guide;toggle("guide",guide);schedule();};
@@ -512,5 +524,8 @@ if(query.has("live")){
   if(!bad&&a&&scene&&query.has("breath")){
     const value=query.get("breath");
     breath.open(a,scene,value==="26"?26:value==="58"?58:0);
+  }else if(!bad&&a&&query.has("player")){
+    anatomy.select(query.get("player")!);
+    show("player");
   }
 });

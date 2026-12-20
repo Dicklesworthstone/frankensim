@@ -8,6 +8,7 @@ import {resolve} from "node:path";
 import {gunzipSync} from "node:zlib";
 import {readBound} from "../src/tin-whistle/studyArchive.ts";
 import {instrument} from "../src/tin-whistle/take.ts";
+import {poseWidth} from "../src/windBoundary.ts";
 import {resume} from "../src/tin-whistle/checkpoint.ts";
 import {rollExperiment} from "../src/tin-whistle/rollExperiment.ts";
 import {rehearse,reply,arrivals} from "../src/tin-whistle/rehearsal.ts";
@@ -52,6 +53,19 @@ for(const [key,b] of Object.entries(records)){
   assert.equal(b.pages.length,Math.ceil(b.n/375));
   assert.equal(hash(mic),b.source.pcm);
   if(b.room){
+    // G3 · read the achieved apertures independently of the six command
+    // bits. A rapid ornament must still leave room for the written note.
+    const apertures=original("frames");
+    assert.equal(b.notes.length,366);
+    for(const note of b.notes){
+      let hit=false;
+      for(let k=note.start;k<note.end&&!hit;k++){
+        let mask=0;
+        for(let h=0;h<6;h++)if(apertures.readFloatLE(4*(k*166+152+h))>.5)mask|=1<<h;
+        hit=mask===note.mask;
+      }
+      assert.ok(hit,key+" missed "+note.name+" in bar "+note.bar);
+    }
     const trial=(g,second,packets,note)=>rehearse(wasm,observer,b.near,g,second,packets,note);
     const held={bar:0,pressure:560,width:0,closure:100};
     assert.throws(()=>trial({...held,width:21},true),/gesture/);
@@ -59,7 +73,10 @@ for(const [key,b] of Object.entries(records)){
     const [soft,firm]=[false,true].map(high=>trial(held,high));
     assert.deepEqual(soft.inputs.subarray(410),firm.inputs.subarray(410));
     const frequencies=[soft,firm].map(t=>{
-      assert.equal(t.rows[397*16*166],560);
+      const inlet={concert:552.7405395507812,clare:550.8148803710938,cool:552.6810302734375}[b.body];
+      assert.equal(t.inputs[397*2],560);
+      assert.equal(t.motion[397*16*poseWidth+134],inlet);
+      assert.equal(t.rows[397*16*166],inlet);
       const hz=peak(t.mic);
       assert.ok(Math.abs(hz-t.frequencies[397])<6,key+" microphone spectrum");
       return hz;
@@ -82,14 +99,19 @@ for(const [key,b] of Object.entries(records)){
       assert.deepEqual(arrivals(a,a),[]);
       const marks=arrivals(a,c);
       assert.equal(marks[3].sample,c.mic.findIndex((v,i)=>v!==a.mic[i]));
-      assert.equal(marks[0].elapsed,0);
+      // The muscle updates at 4 kHz. The first pressure response waits
+      // for its next tick, even when the motor command is already present.
+      assert.equal(marks[0].elapsed,bar===26?8:4);
       for(const [j,m] of marks.entries()){
         if(j)assert.ok(m.elapsed>marks[j-1].elapsed);
         const index=(m.sample-a.start)*166+m.col;
         assert.equal(a.detail[index-166],c.detail[index-166]);
         assert.notEqual(a.detail[index],c.detail[index]);
       }
-      if(key==="concert")assert.deepEqual(marks.map(m=>m.elapsed),[0,11,32,bar===26?72:71]);
+      if(key==="concert")assert.deepEqual(marks.map(m=>m.elapsed),bar===26?[8,20,40,82]:[4,16,37,81]);
+      const mid=(a.release-3)*16*poseWidth;
+      assert.ok(a.motion[mid+83]>0&&a.motion[mid+86]===0);
+      assert.ok(c.motion[mid+83]===0&&c.motion[mid+86]>0);
       assert.ok(c.mic.subarray(at*128).some((x,j)=>x!==a.mic[at*128+j]));
       for(let i=0;i<750;i++){
         assert.equal(c.inputs[i*2],a.inputs[i*2]);
@@ -99,9 +121,9 @@ for(const [key,b] of Object.entries(records)){
       // Both attacks pass through the A fingering. At 10.7 ms the
       // period should still be short, even with the longer closure.
       const early={
-        concert:[[1896,1894],[1912,1905]],
-        clare:[[1814,1808],[1797,1799]],
-        cool:[[1854,1859],[1870,1877]],
+        concert:[[1898,1904],[1899,1909]],
+        clare:[[1792,1807],[1792,1801]],
+        cool:[[1855,1861],[1861,1866]],
       }[b.body][bar===26?0:1];
       for(const [i,t] of [a,c].entries()){
         const hz=t.frequencies[t.release+4];
@@ -147,6 +169,14 @@ for(const [key,b] of Object.entries(records)){
     const audio=Buffer.from(result.mic.buffer),rows=Buffer.from(result.rows.buffer);
     assert.equal(hash(audio),p.pressure);
     assert.equal(hash(rows),p.fields);
+    assert.equal(hash(result.motion),p.motion);
+    for(let i=0;i<n*16;i++){
+      const m=i*poseWidth,v=result.motion;
+      assert.equal(v[m+134],result.rows[i*166]);
+      if(v[m+86]>0)assert.equal(v[m+83],0,"Contact requires a closed slot");
+      if(v[m+96]>0)assert.ok(v[m+83]>0&&v[m+87]>0&&v[m+134]===0,"Intake needs both gaps open");
+      assert.ok(v[m+128]>=0&&v[m+129]>=0&&v[m+128]+v[m+129]<=5000.001,"Chest volume");
+    }
     assert.ok(audio.equals(mic.subarray(k*192000,(k+1)*192000)),key+" microphone "+k);
     assert.ok(rows.equals(original("page"+k)),key+" probes "+k);
     const raw=microscopePage(observer,b.near,packet,n);
