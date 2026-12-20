@@ -57,7 +57,9 @@ export class MidiGestures {
   private lowerMembers = 15;
   private upperMembers = 0;
 
-  constructor(private readonly emit: (gesture: MidiGesture, timeStamp: number) => void) {
+  private readonly emit: (gesture: MidiGesture, timeStamp: number) => void;
+  constructor(emit: (gesture: MidiGesture, timeStamp: number) => void) {
+    this.emit = emit;
     this.restore();
   }
 
@@ -65,6 +67,11 @@ export class MidiGestures {
   isMember(channel: number): boolean {
     return (channel >= 1 && channel <= this.lowerMembers)
       || (this.upperMembers > 0 && channel >= 15 - this.upperMembers && channel <= 14);
+  }
+
+  /** The channel whose controls apply to the whole zone, or this channel outside a zone. */
+  manager(channel: number): number {
+    return this.isMember(channel) ? (channel <= this.lowerMembers ? 0 : 15) : channel;
   }
 
   bendRange(channel: number): number {

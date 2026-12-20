@@ -90,7 +90,9 @@ export class LiveMidiInput {
   private readonly requestAccess: () => Promise<MIDIAccess>;
   private readonly onAccessState = (): void => { void this.reconcile(); };
 
-  constructor(private readonly options: MidiInputOptions) {
+  private readonly options: MidiInputOptions;
+  constructor(options: MidiInputOptions) {
+    this.options = options;
     this.requestAccess = options.requestAccess ?? (() => {
       if (typeof navigator === "undefined" || typeof navigator.requestMIDIAccess !== "function") {
         return Promise.reject(new Error("MIDI input is unavailable in this browser."));
