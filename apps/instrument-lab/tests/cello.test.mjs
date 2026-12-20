@@ -334,6 +334,18 @@ test("G3. The solved fingers follow their own take through seeks, shifts and dou
       }
       assert.ok(pressed,`${folder||"wood"} stopped note ${i} at ${start} ms`);
     }
+    // A pause in the notation is not a command to lift the fingers.
+    const rest=piece.played.find(([,,,m,bar])=>bar===49 && m===37)[1]+500;
+    assert.deepEqual(piece.at(3*rest).stops,[]);
+    const held=player.at(rest).left.slice(0,4);
+    assert.deepEqual(held.map(f=>f.mask),[1,2,4,8]);
+    assert.ok(held.every(f=>f.force>0 && f.travel>0));
+    if(folder==="gold"){
+      const turn=piece.played.find(([,,,m,bar])=>bar===61 && m===52)[1]+500;
+      const middle=player.at(turn).left[1];
+      assert.equal(middle.mask,8);
+      assert.ok(middle.force>0 && middle.travel>0);
+    }
     // Seek backwards and between 200 Hz frames. The display must never
     // stretch a bone to make the hand reach the string or the cane.
     for(const ms of [end,54000.5,200,end/2,0]){

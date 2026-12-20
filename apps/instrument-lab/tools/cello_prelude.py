@@ -937,7 +937,7 @@ def run(args):
         radii=np.array([card["diameter_"+tag]/2 for _,tag,card in string_cards()])
         performance=cello_player.play(performer,args.output,notes,strokes,fingering,
                                       wires,radii,transfers(notes,strokes),control,bow,
-                                      fingertip_losses(wires,tuning))
+                                      fingertip_losses(wires,tuning),tuning=tuning)
         settings.extend(["--fingers",args.output/"returns.f64"])
         print("Prepared both hands,",len(strokes),"bows")
     if args.shared_bow:

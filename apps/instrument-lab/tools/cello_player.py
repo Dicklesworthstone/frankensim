@@ -46,7 +46,7 @@ def phrases(notes):
         yield a, tuple(sorted(held, key=lambda j: notes[j][3]))
 
 
-def fingering(notes, strokes, wires, tuning):
+def fingering(notes, strokes, wires, tuning, *, on_string=None):
     """Shortest path through reachable stops. Keep a sounding finger down.
 
     A bow contacting two strings must bear on neighbours. Two adjacent
@@ -96,6 +96,14 @@ def fingering(notes, strokes, wires, tuning):
     for a, group in phrases(notes):
         row = options(tuple(notes[i][3] for i in group), tuple(notes[i][2] for i in group))
         centre, cost, digits, ids, distance = row
+        # A marked string constrains this occurrence only. The same
+        # pitches elsewhere still share the unconstrained options.
+        if on_string:
+            for column, i in enumerate(group):
+                if i in on_string:
+                    cost = np.where(ids[:, column] == on_string[i], cost, np.inf)
+            if not np.isfinite(cost).any():
+                raise ValueError(f"Unreachable string choice at {a} ms")
         if not track:
             parent = None
             total = cost.copy()
@@ -218,7 +226,7 @@ class Press:
     begin: int
     end: int
     indexes: list
-    last: int
+    last: int | None  # Last sounding note, or None for a damping touch.
 
 
 def shifts(notes,stops,duration,crossings):
@@ -343,6 +351,47 @@ class Left:
     assigned: np.ndarray
     points: np.ndarray
     presses: list
+    damping: list
+
+
+def damp_strings(notes,stops,presses,wrist,tuning):
+    """Rest free fingertips on ringing strings, without bowing new notes."""
+    damping=[]
+
+    def touch(begin,end,wire,digit):
+        row=presses[digit-1]
+        # Leave room for the approach and release of both gestures.
+        if any(e.end+125>begin and e.begin-125<end for e in row):
+            raise ValueError(f"Finger {digit} is busy at {begin} ms")
+        if any(k==wire and b>begin and a<end for a,b,k,_,_ in notes):
+            raise ValueError(f"Cannot damp a bowed string at {begin} ms")
+        position=wrist[begin]
+        if np.any(wrist[begin:end]!=position):
+            raise ValueError(f"Cannot hold a damping touch across a shift at {begin} ms")
+        # The spare finger falls at its natural extension. Its placement
+        # follows the sounding stops in the geometry table only.
+        row.append(Press(begin,end,[len(stops)+len(damping)],None))
+        row.sort(key=lambda e:e.begin)
+        damping.append(Fingering(wire,digit,position+OFFSETS[digit-1],position))
+
+    for j,(a,b,_,pitch,bar) in enumerate(notes):
+        if bar==49 and pitch==37 and j+1<len(notes):
+            # Hold C sharp through the rest. Lift the damping fingers
+            # first, then leave the hand time to shift to the pickup.
+            lift=notes[j+1][0]-380
+            if lift<=b:
+                continue
+            finger=stops[j].finger
+            bass=next(e for e in presses[finger-1] if j in e.indexes)
+            bass.end=lift
+            for wire in (1,2,3):
+                touch(a+210,lift-190,wire,wire+1)
+        if bar==61 and pitch==52 and tuning is not None and tuning[3]==pitch:
+            # The open E can sing sympathetically even when the approach
+            # is played on D. The trill occupies fingers three and four.
+            end=max(t for _,t,_,_,m in notes if m==bar)
+            touch(a+75,end-140,3,2)
+    return damping
 
 
 def lateral_position(knuckles,aim,rows,assigned,desired):
@@ -402,15 +451,18 @@ def fan(knuckles,aim,mobility):
     aim[:,:,1]=np.where(free,knuckles[:,:,1]+span*np.sin(direction),aim[:,:,1])
 
 
-def prepare(notes,stops,duration,wires,radii,crossings):
+def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
-    points = np.zeros((len(notes),4))
-    for j,s in enumerate(stops):
+    wrist,release=shifts(notes,stops,duration,crossings)
+    presses=contacts(notes,stops,crossings,release)
+    damping=damp_strings(notes,stops,presses,wrist,tuning)
+    targets=[*stops,*damping]
+    points = np.zeros((len(targets),4))
+    for j,s in enumerate(targets):
         if s.finger:
             points[j,:3],points[j,3]=contact(wires,radii,s.wire,s.stop)
     groups=list(phrases(notes))
-    wrist,release=shifts(notes,stops,duration,crossings)
     across = glide([(a-42,float(points[list(g),0].mean())) for a,g in groups],duration,72)
     knuckles=np.tile(MCP,(count,1,1))
     knuckles[:,:,1]+=wrist[:,None]
@@ -426,12 +478,11 @@ def prepare(notes,stops,duration,wires,radii,crossings):
     rows=np.zeros((count,4,8))
     rows[:,:,2]=.0032
     rows[:,:,5:7]=1.
-    presses=contacts(notes,stops,crossings,release)
     for i,sequence in enumerate(presses):
         # Finish the final roll with the left hand still down. Opening a
         # vibrating string at bow lift would sound the open pitch. Keep
         # the low fifth only when the upper pair needs no shift or reuse.
-        if sequence and notes[sequence[-1].last][4]==91:
+        if sequence and sequence[-1].last is not None and notes[sequence[-1].last][4]==91:
             tail=sequence[-1]
             held={stops[j].wire for j in tail.indexes}
             if all(s.position==stops[tail.last].position and s.wire not in held
@@ -441,11 +492,11 @@ def prepare(notes,stops,duration,wires,radii,crossings):
         for q,event in enumerate(sequence):
             j=event.indexes[0]
             pad=points[event.indexes,:3].mean(axis=0)
-            s=stops[j]
+            s=targets[j]
             length=wires[s.wire,0]
             action=points[j,3]
-            load=sum(seat_force(wires[stops[k].wire,1],points[k,3],stops[k].stop,
-                                wires[stops[k].wire,0]) for k in event.indexes)
+            load=sum(seat_force(wires[targets[k].wire,1],points[k,3],targets[k].stop,
+                                wires[targets[k].wire,0]) for k in event.indexes)
             tension=load/seat_force(1.,action,s.stop,length)
             begin,end=event.begin,event.end
             if end<=begin:
@@ -470,8 +521,17 @@ def prepare(notes,stops,duration,wires,radii,crossings):
             last=leave
             assigned[arrive:leave,i]=j
             rows[arrive:leave,i,3:7]=[action,tension,s.stop,length-s.stop]
-            # Additional squeeze after seating, independent of pitch.
-            rows[begin:end,i,7]=load+1.15
+            command=rows[begin:end,i,7]
+            if event.last is None:
+                # A light touch takes only part of the string reaction.
+                t=np.arange(end-begin)
+                command[:]=.36*load*ease(np.minimum(t,t[::-1])/77)
+            else:
+                # Additional squeeze after seating, independent of pitch.
+                command[:]=load+1.15
+                if notes[event.last][1]<end<count:
+                    taper=min(130,end-notes[event.last][1])
+                    command[-taper:]*=1.-ease(np.arange(taper)/taper)
     aim[:,:,0]+=across[:,None]
     aim[:,:,1]+=wrist[:,None]
     side=lateral_position(knuckles,aim,rows,assigned,across)
@@ -493,7 +553,7 @@ def prepare(notes,stops,duration,wires,radii,crossings):
     fan(knuckles,aim,mobility)
     rows[:,:,0]=np.linalg.norm((knuckles-aim)[:,:,:2],axis=2)
     rows[:,:,1]=knuckles[:,:,2]-aim[:,:,2]
-    return Left(knuckles,aim,rows,assigned,points,presses)
+    return Left(knuckles,aim,rows,assigned,points,presses,damping)
 
 
 def simulate(solver,folder,name,cards,rows,*,opposition=False):
@@ -541,6 +601,7 @@ def string_ends(control,notes,stops,left,motion,wires,losses):
         # to both stops of a fifth. Stop at the approach to a shift.
         active=(window>0)&(roll[a:b]==0)
         roll[a:b][active]=(.0032*window*np.sin(2*np.pi*(5.5+.4*np.cos(a/530))*(a+u)/1000))[active]
+    stops=[*stops,*left.damping]
     order=[(stops[j].stop,j,i,event) for i,seq in enumerate(left.presses)
            for event in seq for j in event.indexes]
     for _,j,i,event in sorted(order,key=lambda e:e[0]):
@@ -569,7 +630,11 @@ def string_ends(control,notes,stops,left,motion,wires,losses):
 
 
 def reaches(notes,strokes,wires,tuning):
-    stops=fingering(notes,strokes,wires,tuning)
+    # On the retuned instrument an open E would continue to sound
+    # through the quiet turn. Play the approach on D instead.
+    on_string={i:2 for i,(_,_,_,pitch,bar) in enumerate(notes)
+               if bar==61 and pitch==52 and tuning[3]==pitch}
+    stops=fingering(notes,strokes,wires,tuning,on_string=on_string)
     played=[[a,b,s.wire,m,bar] for (a,b,_,m,bar),s in zip(notes,stops)]
     # A single bow cannot jump the intermediate string while loaded.
     groups=list(phrases(played))
@@ -644,6 +709,8 @@ def coordinate(notes,control,bow,left):
     elapsed=np.arange(len(bow))
     for seq in left.presses:
         for event in seq:
+            if event.last is None:
+                continue
             for j in set([*event.indexes,event.last]):
                 a,b,k,_,_=notes[j]
                 if event.end < b-9:
@@ -918,8 +985,8 @@ class Performance:
             codes.astype("<i2").tofile(out)
 
 
-def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,finger_losses):
-    left=prepare(notes,stops,len(bow)-1,wires,radii,crossings)
+def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,finger_losses,*,tuning=None):
+    left=prepare(notes,stops,len(bow)-1,wires,radii,crossings,tuning=tuning)
     motion=simulate(solver,folder,"stopping",LINKS,left.rows)
     _,roll,*paths=string_ends(control,notes,stops,left,motion,wires,finger_losses)
     with (folder/"returns.f64").open("xb") as stream:
@@ -928,6 +995,6 @@ def play(solver,folder,notes,strokes,stops,wires,radii,crossings,control,bow,fin
     coordinate(notes,control,bow,left)
     frog,angle,lift,distance=right_arm(control,bow,wires,radii)
     performance=Performance(left,motion,roll,frog,angle,lift,distance,control[:,:,3].copy(),
-                            [stop.wire for stop in stops])
+                            [stop.wire for stop in (*stops,*left.damping)])
     performance.press(solver,folder,control,"trial")
     return performance

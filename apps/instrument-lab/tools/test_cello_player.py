@@ -23,6 +23,17 @@ class Cellist(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "reach"):
                 hand.right_arm(control, np.full(25, .3), p.strings(), np.zeros(4))
 
+    def test_marked_string(self):
+        """G0. Two appearances of one pitch can call for different strings."""
+        notes = [[50, 500, 2, 52, 1], [500, 950, 2, 52, 2]]
+        args = notes, [50, 500], p.strings(p.yellow_gold()), p.GOLD_OPEN
+        stops = hand.fingering(*args, on_string={0: 2, 1: 3})
+        self.assertEqual([s.wire for s in stops], [2, 3])
+        self.assertGreater(stops[0].finger, 0)
+        self.assertEqual(stops[1].finger, 0)
+        with self.assertRaisesRegex(ValueError, "Unreachable string"):
+            hand.fingering(*args, on_string={0: 0})
+
     def test_trill_then_fifth(self):
         """G3. Do not flatten a finger early, masking a lower neighbour."""
         same = hand.Fingering(1, 2, .14, .15)
@@ -108,7 +119,23 @@ class Cellist(unittest.TestCase):
             self.assertAlmostEqual(tuning[s.wire]-12*np.log2(1-s.stop/w[s.wire, 0]), pitch)
             self.assertEqual(s.finger == 0, s.stop == 0.)
         c, x = p.gestures(notes, strokes, duration, w, tuning, recital=True)
-        left = hand.prepare(notes, stops, duration, w, radii, p.transfers(notes, strokes))
+        left = hand.prepare(notes, stops, duration, w, radii, p.transfers(notes, strokes),
+                            tuning=tuning)
+        # The damping touches have contact geometry but no score events.
+        self.assertEqual(len(notes), len(score))
+        self.assertEqual([s.wire for s in left.damping], [1, 2, 3] + ([3] if metal else []))
+        bass = next(j for j, n in enumerate(notes) if n[4] == 49 and n[3] == 37)
+        rest = notes[bass][1] + 500
+        self.assertEqual(left.assigned[rest, 0], bass)
+        np.testing.assert_array_equal(left.assigned[rest, 1:], np.arange(3)+len(notes))
+        self.assertFalse(c[rest, :, 3].any())
+        if metal:
+            lead = next(j for j, n in enumerate(notes) if n[4] == 61 and n[3] == 52)
+            turn = [s for n, s in zip(notes[lead:], stops[lead:]) if n[4] == 61]
+            self.assertEqual({s.wire for s in turn}, {2})
+            self.assertEqual({s.finger for s in turn}, {1, 3, 4})
+            self.assertEqual(len({s.position for s in turn}), 1)
+            self.assertEqual(left.assigned[notes[lead][1]+500, 1], len(notes)+3)
         # The standard tuning can hold the low fifth under the final
         # pair. The alloy fingering must leave it to reach the top.
         sustained = [k for seq in left.presses for e in seq if e.end == duration+1
@@ -184,6 +211,24 @@ class Cellist(unittest.TestCase):
             grips = samples("grip-motion.f64", 4, 12)
             thumbs = samples("thumbs-motion.f64", 2, 12)
             force = np.memmap(folder/"contacts.f32", mode="r", dtype="<f4").reshape(-1, 4)
+            # During the rest only C sharp is seated. The other strings
+            # have a partial return from the pad and a path to the nut.
+            if card["notes"][-1][4] >= 49:
+                rest = next(b for _, b, _, m, bar in card["notes"] if bar == 49 and m == 37)+500
+                self.assertGreater(paths[rest, 0, 1], .99)
+                self.assertTrue((paths[rest, 1:, 1] > 0).all())
+                self.assertTrue((paths[rest, 1:, 3] > 0).all())
+                self.assertTrue((motion[rest, :, 4] > 0).all())
+                self.assertFalse(force[3*rest].any())
+            if name == "gold" and card["notes"][-1][4] >= 61:
+                # Sound the turn entirely on D. The middle finger touches
+                # E lightly even while the bow is bearing on its neighbour.
+                turn = next(b for _, b, _, m, bar in card["notes"] if bar == 61 and m == 52)+500
+                self.assertGreater(motion[turn, 1, 4], 0.)
+                self.assertGreater(paths[turn, 3, 1], 0.)
+                self.assertGreater(paths[turn, 3, 3], 0.)
+                self.assertGreater(force[3*turn, 2], .1)
+                self.assertEqual(force[3*turn, 3], 0.)
             for m in (motion, grips, thumbs):
                 self.assertEqual(len(m), len(paths))
                 self.assertTrue(np.isfinite(m).all())
