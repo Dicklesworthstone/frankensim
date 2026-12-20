@@ -19,7 +19,7 @@ const code=(c:string)=>c===","?"Comma":c==="."?"Period":"Key"+c;
 const bindings=new Map<string,number>();
 const held=new Map<string,number>(),pressed=new Set<string>();
 const index=organ.keys.map(k=>ids.indexOf(k));
-let selected=0,played=false,lens:"organ"|"keys"="organ";
+let selected=0,played=false,paused=false,lens:"organ"|"keys"="organ";
 // A picked pipe can belong to a rank outside the playable compass. Its
 // camera label follows the case index, while the graph follows the last key.
 let framed:number|undefined;
@@ -84,7 +84,7 @@ void gallery().catch(()=>{
 function pressure(){
   const p=18*selected;
   el("probe").textContent=name(selected);
-  el("rms").textContent=keys[0]!.disabled?"— Pa RMS":probes[p]!.toFixed(1)+" Pa RMS";
+  el("rms").textContent=paused||keys[0]!.disabled?"— Pa RMS":probes[p]!.toFixed(1)+" Pa RMS";
   el("end").textContent=selected<compass?"Open top":"Stopper";
   let path="";
   for(let j=0;j<=16;j++){
@@ -119,6 +119,15 @@ function drawHistory(){
   el("swing").setAttribute("d",top+bottom+"Z");
   el("chest").textContent=linked?"Min "+(240+Math.min(...lows)).toFixed(1)+" Pa":"240 Pa";
 }
+function resetWind(){
+  lows.fill(0);highs.fill(0);
+  lowY.fill(windY(0));highY.fill(windY(0));
+  if(paused||keys[0]!.disabled){
+    el("swing").removeAttribute("d");
+    el("draw").textContent="— L/s";
+    el("chest").textContent="— Pa";
+  }else drawHistory();
+}
 let context:AudioContext,voice:AudioWorkletNode;
 function failed(error:unknown){
   console.error(error);
@@ -131,9 +140,7 @@ function failed(error:unknown){
   shared.setAttribute("disabled","");
   probes.fill(0);
   pressure();
-  el("swing").removeAttribute("d");
-  el("draw").textContent="— L/s";
-  el("chest").textContent="— Pa";
+  resetWind();
   el("notes").textContent="No audio";
   status.textContent="Audio unavailable";
   el("playHelp").textContent="Check your connection and reload the console. Playback requires a browser with WebAssembly, AudioWorklet and 48 kHz audio support.";
@@ -165,15 +172,14 @@ async function prepare(){
     outputChannelCount:[1],processorOptions:{module,pipes,limit,stops}});
   voice.onprocessorerror=failed;
   voice.port.onmessage=({data})=>{
+    if(paused)return;
     if(data.probes){probes=data.probes;pressure();}
     if(data.windRevision===windRevision)supply(data.low,data.high,data.flow);
   };
   shared.onclick=()=>{
     linked=!linked;
     shared.setAttribute("aria-pressed",String(linked));
-    lows.fill(0);highs.fill(0);
-    lowY.fill(windY(0));highY.fill(windY(0));
-    drawHistory();
+    resetWind();
     // A queued report from two toggles ago has the same shared flag.
     voice.port.postMessage([-2,linked,++windRevision]);
   };
@@ -191,7 +197,16 @@ async function prepare(){
   });
   voice.connect(receiver).connect(context.destination);
   context.onstatechange=()=>{
-    if(context.state==="closed")failed(Error("Audio context closed"));
+    if(context.state==="closed"){failed(Error("Audio context closed"));return;}
+    // An initial gesture may be required to start the clock. Once playing,
+    // don't present a frozen worklet snapshot as live during an interruption.
+    const stopped=context.state!=="running";
+    if(!played||paused===stopped)return;
+    paused=stopped;
+    if(paused)probes.fill(0);
+    else el("draw").textContent="0.00 L/s";
+    resetWind();
+    display();
   };
   keys.forEach(k=>k.disabled=false);
   pressure();
@@ -200,8 +215,9 @@ async function prepare(){
 }
 
 function display(){
-  el("notes").textContent=Array.from(pressed,k=>name(ids.indexOf(k))).join(" · ")||"Ready";
-  status.textContent=pressed.size?pressed.size+" of "+limit+" held":"Ready to play";
+  el("notes").textContent=Array.from(pressed,k=>name(ids.indexOf(k))).join(" · ")||
+    (paused?"Play to resume":"Ready");
+  status.textContent=paused?"Audio paused":pressed.size?pressed.size+" of "+limit+" held":"Ready to play";
   pressure();
 }
 function range(base:number){
@@ -268,7 +284,13 @@ window.addEventListener("blur",releaseAll);
 window.addEventListener("pagehide",releaseAll);
 document.addEventListener("visibilitychange",()=>{if(document.hidden)releaseAll();});
 window.addEventListener("keydown",e=>{
-  if(e.repeat||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.repeat){
+    // A view or stop can take focus while Enter still holds a pipe.
+    // Its auto-repeat must not activate the newly focused control.
+    if(held.has(e.code))e.preventDefault();
+    return;
+  }
+  if(e.altKey||e.ctrlKey||e.metaKey)return;
   if(e.code==="Escape")releaseAll();
   if(e.code==="Digit1"||e.code==="Digit2")range(e.code==="Digit1"?0:compass);
   if(e.code==="Digit3"||e.code==="Digit4")stopButtons[e.code==="Digit3"?0:1]!.click();
@@ -291,7 +313,6 @@ const keys=ids.slice(0,2*compass).map((_,j)=>{
       e.preventDefault();if(!e.repeat)press(e.code,j);
     }
   };
-  key.onblur=()=>{release("Space");release("Enter");release("NumpadEnter");};
   let tapTimer:number|undefined;
   key.onclick=e=>{
     if(e.detail!==0)return;

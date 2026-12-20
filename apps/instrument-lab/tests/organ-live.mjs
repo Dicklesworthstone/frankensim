@@ -249,8 +249,22 @@ try{
   await page.mouse.move(x(1),foot.y+.8*foot.height);
   assert.equal(await held(),0);assert.equal(await bass(),1);
   await page.mouse.up();assert.equal(await bass(),0);
-  // A second accessible activation owns its full tap after Release all.
   const c4=page.locator("#board button").first();
+  // A camera change moves focus inside the page. Only key-up should
+  // release this pipe. Repeating Enter must not flip the new control.
+  for(const key of ["Space","Enter","NumpadEnter"]){
+    await c4.focus();
+    await page.keyboard.down(key);
+    await page.click("#field");
+    await page.keyboard.down(key);
+    assert.equal(await c4.getAttribute("aria-pressed"),"true");
+    await page.waitForFunction(()=>parseFloat(document.querySelector("#rms").textContent)>1);
+    await page.keyboard.up(key);
+    assert.equal(await held(),0);
+    assert.equal(await page.getAttribute("#field","aria-pressed"),"true");
+    await page.click("#field");
+  }
+  // A second accessible activation owns its full tap after Release all.
   assert.equal(await c4.evaluate(async key=>{
     const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     key.click();await wait(250);
@@ -333,7 +347,29 @@ try{
   assert.equal(coupled[2],-1,"2′ supply must be isolated");
   assert.ok(coupled[3]>=150 && coupled[3]<155,"4′ flute must draw from the chest");
   if(!url){
-    console.log("Testing intentional audio shutdown and local asset failures");
+    console.log("Testing audio suspension, shutdown and local asset failures");
+    // Suspend the real audio clock with a chord sounding. Key releases
+    // and wind switches still arrive while the worklet is stopped.
+    await down("ag");
+    await page.waitForFunction(()=>parseFloat(document.querySelector("#draw").textContent)>0.1);
+    await page.evaluate(()=>window.rec.context.suspend());
+    await page.waitForFunction(()=>document.querySelector("#status").textContent==="Audio paused");
+    assert.equal(await held(),2);
+    await up("ag");
+    await page.click("#shared");
+    assert.equal(await held(),0);
+    assert.equal(await page.innerText("#status"),"Audio paused");
+    assert.equal(await page.innerText("#rms"),"— Pa RMS");
+    assert.equal(await page.innerText("#draw"),"— L/s");
+    assert.equal(await page.innerText("#chest"),"— Pa");
+    assert.equal(await page.getAttribute("#swing","d"),null);
+    await down("z");
+    await page.waitForFunction(()=>rec.context.state==="running" &&
+      parseFloat(document.querySelector("#rms").textContent)>1 &&
+      parseFloat(document.querySelector("#draw").textContent)>0.1);
+    assert.equal(await page.innerText("#status"),"1 of 5 held");
+    assert.equal(await page.innerText("#probe"),"C3");
+    await up("z");
     await down("ag");
     await page.waitForFunction(()=>parseFloat(document.querySelector("#draw").textContent)>0.1);
     await page.evaluate(()=>window.rec.context.close());
