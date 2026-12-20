@@ -6,6 +6,7 @@ const roots=[55,62,69,76]
 const codes=['Z','S','X','D','C','V','G','B','H','N','M','K',',','Q','2','W','3','E','R','5','T','6','Y','U','8','I']
 const map=new Map(codes.map((key,index)=>[key===','?'Comma':(/^\d$/.test(key)?'Digit':'Key')+key,55+index-(index>12?1:0)]))
 const held=new Map(), buttons=[], strings=[], dots=[]
+const stringKeys=roots.map(()=>[]), pianoKeys=[]
 let expression
 const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
 const ns='http://www.w3.org/2000/svg'
@@ -39,6 +40,8 @@ function makeKey(parent,midi,string){
   b.append(pitch)
   b.oncontextmenu=e=>e.preventDefault()
   $(parent).append(b)
+  const row=string===undefined?pianoKeys:stringKeys[string]
+  row[midi]=buttons.length
   buttons.push(b)
   return b
 }
@@ -79,15 +82,30 @@ function options(){
   $('vval').textContent=v+'%'
   if(ready)post({type:'controls',level:d/100,pressure:p/100,vibrato:v/100})
 }
+let pressed
 function showNotes(){
-  const notes=Array.from(playing.values()).map(v=>label(v.midi))
-  $('heard').textContent=notes.length?notes.join(' · '):'—'
-  for(const b of buttons){
-    const active=b.dataset.string===undefined?Array.from(playing.values()).some(h=>h.midi===Number(b.dataset.midi)):
-        playing.get(Number(b.dataset.string))?.midi===Number(b.dataset.midi)
-    b.classList.toggle('down',active)
-    if(b.getAttribute('aria-pressed')!==String(active))b.setAttribute('aria-pressed',String(active))
+  const notes=[], next=new Set()
+  for(const [string,{midi}] of playing){
+    notes.push(label(midi))
+    const stop=stringKeys[string][midi]
+    if(stop!==undefined)next.add(stop)
+    // Two strings can sound the same key, and the board extends above the keyboard.
+    if(pianoKeys[midi]!==undefined)next.add(pianoKeys[midi])
   }
+  $('heard').textContent=notes.length?notes.join(' · '):'—'
+  // Initialize aria-pressed on first display, then paint only changes in DOM order.
+  const changed=[]
+  if(pressed){
+    for(const i of pressed)if(!next.has(i))changed.push(i)
+    for(const i of next)if(!pressed.has(i))changed.push(i)
+    changed.sort((a,b)=>a-b)
+  }
+  for(const i of pressed?changed:buttons.keys()){
+    const b=buttons[i],active=next.has(i)
+    b.classList.toggle('down',active)
+    b.setAttribute('aria-pressed',String(active))
+  }
+  pressed=next
   $('where').textContent=notes.length?label(roots[latest])+' string · '+(playing.get(latest).stop.toFixed(1))+' st':'Four strings · G D A E'
   for(let i=0;i<4;i++){
     strings[i].setAttribute('stroke',playing.has(i)?'#97fff3':'#ffe1ad')
