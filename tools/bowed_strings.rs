@@ -16,7 +16,15 @@ double-rate = []
 mod causal_transit;
 mod guide_span;
 mod moving_span;
+#[path = "../crates/fs-tribo/src/rosin_thermal/finite_memory.rs"]
+pub mod finite_memory;
+#[path = "../crates/fs-modal/src/wave_ports.rs"]
+pub mod wave_ports;
 use causal_transit::{Fluid, HISTORY, Medium};
+use finite_memory::{
+    Layer,
+    coupled_patches::{PairedMobility, ResolvedFilm as Rosin, linked_pairs},
+};
 use guide_span::GuideSpan;
 use moving_span::{Contact, MovingSpan, SharedFollower};
 use std::{
@@ -33,147 +41,9 @@ const RATE: f64 = if cfg!(feature = "double-rate") {
 };
 const BLOCK: usize = RATE as usize / 1000;
 
-// Woodhouse & Galluzzo (2025), eqs. 9, 11, 13 and 14. A steady sliding
-// curve cannot describe the jump from sticking: the contact is still cold.
-// Galluzzo et al. (2017), table 2, cello rig. Quantities per unit area.
-const RADIUS: f64 = 250e-6; // m at 1 N
-const CAPACITY: f64 = 1010. * 250. * 1e-6; // J/m²/K, 1 µm active rosin
-const PRESSURE: f64 = 1. / (PI * RADIUS * RADIUS);
-const POLES: usize = 36;
-
-fn steady(v: f64) -> f64 {
-    0.2 * (v + 0.011).powf(-0.4)
-}
-
-// Infer the contact effusivity from the authors' reported crossing
-// temperature (26.2 K above ambient), not from any musical recording.
-fn bow_effusivity() -> f64 {
-    let ratio = 0.4_f64.powf(2.5);
-    let v = (0.27 * ratio - 0.011) / (1. - ratio);
-    (PRESSURE * steady(v) / 26.2 - CAPACITY / (PI * RADIUS)) * (8. * RADIUS * v / 3.).sqrt()
-}
-
-fn equilibrium(v: f64) -> f64 {
-    PRESSURE * steady(v) * v.sqrt()
-        / (CAPACITY * v.sqrt() / (PI * RADIUS) + bow_effusivity() * (3. / (8. * RADIUS)).sqrt())
-}
-
-#[derive(Clone)]
-struct Rosin {
-    rise: f64,
-    sliding: bool,
-    // Temperatures of diffusion modes on each side of the sliding layer.
-    surface: [[f64; 2]; POLES],
-    rates: [(f64, f64); POLES],
-    bow: f64,
-    string: f64,
-    yield_table: [f64; 1025],
-}
-
-impl Rosin {
-    fn new() -> Self {
-        // Tabulate Y(T)/Y(T0). Eq. 13 is an extrapolation above 0.3 m/s.
-        // Hold the last tabulated yield above the 5 m/s end of Fig. 7.
-        let yield_table = std::array::from_fn(|i| {
-            let t = i as f64 * equilibrium(5.) / 1024.;
-            let (mut lo, mut hi) = (0., 5.);
-            for _ in 0..48 {
-                let v = (lo + hi) / 2.;
-                if equilibrium(v) < t { lo = v } else { hi = v }
-            }
-            steady(hi) / (0.5 * (hi + 0.27).powf(-0.4))
-        });
-        let step = 0.5 * std::f64::consts::LN_10;
-        Self {
-            rise: 0.,
-            sliding: false,
-            surface: [[0.; 2]; POLES],
-            rates: std::array::from_fn(|i| {
-                let rate = ((i as f64 + 0.5 - 12.) * step).exp();
-                (rate, step * rate.sqrt() / PI)
-            }),
-            bow: bow_effusivity(),
-            // Shielded string, Woodhouse (2003) Table I.
-            string: (1.4_f64 * 3000. * 1000.).sqrt(),
-            yield_table,
-        }
-    }
-
-    fn strength(&self) -> f64 {
-        let index = (self.rise * 1024. / equilibrium(5.)).min(1024.);
-        let i = (index as usize).min(1023);
-        self.yield_table[i] + (index - i as f64) * (self.yield_table[i + 1] - self.yield_table[i])
-    }
-
-    // Diffusive representation of a half-space: admittance e sqrt(s)
-    // = e/pi integral sqrt(r) s/(s+r) d log r. On the moving side,
-    // replace material at rate 3|v|/(8a), giving e sqrt(s+3|v|/(8a)).
-    // Thus steady sliding recovers Eq. 5. Solve all heat sinks implicitly.
-    fn heat(&mut self, normal: f64, traction: f64, slip: f64) {
-        let (source, turnover, advection) = if normal > 0. {
-            let travel = slip.abs() / (RADIUS * normal.sqrt());
-            (
-                PRESSURE * traction * slip / normal,
-                0.375 * travel,
-                CAPACITY * travel / PI,
-            )
-        } else {
-            // The hair leaves. Rosin on the string still conducts into it.
-            (0., 0., 0.)
-        };
-        let mut rhs = RATE * CAPACITY * self.rise + source;
-        let mut diagonal = RATE * CAPACITY + advection;
-        let bow = if normal > 0. { self.bow } else { 0. };
-        for (&(r, weight), &[x, y]) in self.rates.iter().zip(&self.surface) {
-            let a = self.string * weight / (RATE + r);
-            let b = bow * weight / (RATE + r + turnover);
-            diagonal += RATE * a + (RATE + turnover) * b;
-            rhs += RATE * (a * x + b * y);
-        }
-        self.rise = rhs / diagonal;
-        for (&(r, _), [x, y]) in self.rates.iter().zip(&mut self.surface) {
-            *x = (RATE * *x + r * self.rise) / (RATE + r);
-            *y = if normal > 0. {
-                (RATE * *y + r * self.rise) / (RATE + r + turnover)
-            } else {
-                0.
-            };
-        }
-    }
-}
-
-// F = 2 Z (v - v_free). Continue the high-speed sliding root until its
-// turning point, otherwise use stick whenever the static cone admits it.
-fn contact(delta: f64, load: f64, z: f64, sliding: &mut bool) -> (f64, f64) {
-    if load == 0. {
-        *sliding = false;
-        return (0., delta);
-    }
-    let v = delta.abs();
-    let a = 0.5 * load / (2. * z);
-    let b: f64 = 0.27;
-    let limit = a * b.powf(-0.4);
-    if v <= limit {
-        let turn = (0.4 * a).powf(1. / 1.4) - b;
-        if !*sliding || turn <= 0. || v < turn + (turn + b) / 0.4 {
-            *sliding = false;
-            return (2. * z * delta, 0.);
-        }
-    }
-    // On the stable branch this convex function has a nonnegative
-    // derivative. Starting from v bounds the decreasing Newton iterates.
-    let mut u = v;
-    for _ in 0..16 {
-        let drag = a * (u + b).powf(-0.4);
-        let change = (u + drag - v) / (1. - 0.4 * drag / (u + b)).max(1e-12);
-        u = (u - change).clamp(0., v);
-        if change.abs() < 1e-12 {
-            break;
-        }
-    }
-    *sliding = true;
-    let slip = u.copysign(delta);
-    (2. * z * (delta - slip), slip)
+fn patches(layer: Layer) -> [Rosin; 2] {
+    let film = Rosin::prepare(RATE, layer).expect("invalid thermal layer");
+    [film.clone(), film]
 }
 
 const GRID: f64 = 8.;
@@ -381,72 +251,18 @@ fn ribbon_load(normal: f64) -> [f64; 2] {
     [part * normal, (1. - part) * normal]
 }
 
-// Solve both tractions before advancing heat or wave storage.
-// Sub-step transmission couples even two sticking contacts.
 fn tractions(
     free: [f64; 2],
     loads: [f64; 2],
-    mobility: [f64; 2],
+    diagonal: [f64; 2],
     cross: f64,
     film: &mut [Rosin; 2],
 ) -> io::Result<([f64; 2], [f64; 2])> {
-    if loads == [0.; 2] {
-        for r in film {
-            r.sliding = false;
-            r.heat(0., 0., 0.);
-        }
-        return Ok(([0.; 2], free));
-    }
-    // At a lifted edge the force vanishes exactly. The remaining point
-    // sees its own mobility, without a second sticking constraint.
-    for i in 0..2 {
-        if loads[i] == 0. {
-            let j = 1 - i;
-            let mut force = [0.; 2];
-            let mut slip = free;
-            let limit = loads[j] * film[j].strength();
-            (force[j], slip[j]) = contact(free[j], limit, 0.5 / mobility[j], &mut film[j].sliding);
-            slip[i] -= cross * force[j];
-            film[i].sliding = false;
-            film[i].heat(0., 0., 0.);
-            film[j].heat(loads[j], force[j], slip[j]);
-            return Ok((force, slip));
-        }
-    }
-    let bound = [loads[0] * film[0].strength(), loads[1] * film[1].strength()];
-    let mut force = [0.; 2];
-    let mut slip = [0.; 2];
-    // Eliminate the other force at *fixed other slip*. The resulting
-    // Schur complement stays positive. Iterating on the two forces
-    // instead can oscillate near the stick/slide turning point.
-    let ratio = [cross / mobility[1], cross / mobility[0]];
-    let effective = [
-        mobility[0] - ratio[0] * cross,
-        mobility[1] - ratio[1] * cross,
-    ];
-    assert!(effective[0] > 0. && effective[1] > 0.);
-    for _ in 0..2048 {
-        for i in 0..2 {
-            (force[i], slip[i]) = contact(
-                free[i] - ratio[i] * (free[1 - i] - slip[1 - i]),
-                bound[i],
-                0.5 / effective[i],
-                &mut film[i].sliding,
-            );
-        }
-        if (0..2).all(|i| {
-            (free[i] - slip[i] - mobility[i] * force[i] - cross * force[1 - i]).abs() < 1e-10
-        }) {
-            for i in 0..2 {
-                assert!(force[i] * slip[i] >= -1e-13);
-                film[i].heat(loads[i], force[i], slip[i]);
-            }
-            return Ok((force, slip));
-        }
-    }
-    Err(io::Error::other(format!(
-        "contact imbalance {free:?} {slip:?} {force:?} {bound:?} {mobility:?} {cross}"
-    )))
+    PairedMobility { free, diagonal, cross }
+        .solve(loads, film)
+        .map_err(|why| io::Error::other(format!(
+            "{why} {free:?} {loads:?} {diagonal:?} {cross}"
+        )))
 }
 
 // Brass wolf suppressor. A point mass separates the short span returning
@@ -732,7 +548,7 @@ impl Wire {
             tail_time,
             weight: None,
             twist,
-            rosin: [Rosin::new(), Rosin::new()],
+            rosin: patches(Layer::reference()),
             inner: Span::new(separation * RATE / speed),
             guide: None,
         }
@@ -1027,80 +843,19 @@ impl Wire {
     }
 }
 
-// Two edges on each string. A string couples its two edges, and each
-// strip of hair couples the same edge across strings. In sum/difference
-// coordinates across the ribbon this mobility is two 2x2 blocks.
 fn double_stop(
     ports: [Tangent; 2],
     loads: [[f64; 2]; 2],
     link: f64,
     films: [&mut [Rosin; 2]; 2],
 ) -> io::Result<[([f64; 2], [f64; 2]); 2]> {
-    let mut inverse = [[0.; 4]; 4];
-    for sign in [1., -1.] {
-        let [a, b] = ports.map(|p| p.diagonal[0] + sign * p.cross);
-        let det = a * b - link * link;
-        assert!(a > 0. && b > 0. && det > 0.);
-        let block = [[b, -link], [-link, a]];
-        for (i, row) in inverse.iter_mut().enumerate() {
-            for (j, value) in row.iter_mut().enumerate() {
-                let parity = if i % 2 == j % 2 { 1. } else { sign };
-                *value += 0.5 * parity * block[i / 2][j / 2] / det;
-            }
-        }
-    }
-    // The reflected short path reduces the near-edge mobility more
-    // than the far edge's. Add the two nonnegative differences to
-    // the parity solution by successive Sherman-Morrison updates.
-    for (k, port) in ports.iter().enumerate() {
-        let difference = port.diagonal[1] - port.diagonal[0];
-        if difference != 0. {
-            let row = inverse[2 * k + 1];
-            let gain = difference / (1. + difference * row[2 * k + 1]);
-            for i in 0..4 {
-                for j in 0..4 {
-                    inverse[i][j] -= gain * row[i] * row[j];
-                }
-            }
-        }
-    }
-    let bound =
-        std::array::from_fn::<_, 4, _>(|i| loads[i / 2][i % 2] * films[i / 2][i % 2].strength());
-    let free = std::array::from_fn::<_, 4, _>(|i| ports[i / 2].free[i % 2]);
-    let mut slip = [0.; 4];
-    let mut f = [0.; 4];
-    for _ in 0..2048 {
-        // F = inverse * (free - slip). Eliminate the other three
-        // forces at fixed neighbouring slip as in tractions().
-        for i in 0..4 {
-            let z = inverse[i][i];
-            let mut delta = free[i];
-            for j in 0..4 {
-                if j != i {
-                    delta += inverse[i][j] / z * (free[j] - slip[j]);
-                }
-            }
-            (f[i], slip[i]) = contact(delta, bound[i], 0.5 * z, &mut films[i / 2][i % 2].sliding);
-        }
-        if (0..4).all(|i| {
-            let p = ports[i / 2];
-            (free[i] - slip[i] - p.diagonal[i % 2] * f[i] - p.cross * f[i ^ 1] - link * f[i ^ 2])
-                .abs()
-                < 1e-10
-        }) {
-            for i in 0..4 {
-                assert!(f[i] * slip[i] >= -1e-13);
-                films[i / 2][i % 2].heat(loads[i / 2][i % 2], f[i], slip[i]);
-            }
-            return Ok([
-                ([f[0], f[1]], [slip[0], slip[1]]),
-                ([f[2], f[3]], [slip[2], slip[3]]),
-            ]);
-        }
-    }
-    Err(io::Error::other(format!(
-        "double stop imbalance {free:?} {slip:?} {f:?} {bound:?} {link}"
-    )))
+    let contacts = ports.map(|p| PairedMobility {
+        free: p.free,
+        diagonal: p.diagonal,
+        cross: p.cross,
+    });
+    linked_pairs(contacts, loads, link, films)
+        .map_err(|why| io::Error::other(format!("{why} {contacts:?} {loads:?} {link}")))
 }
 
 #[derive(Clone)]
@@ -1298,120 +1053,8 @@ fn dot(a: Ports, b: Ports) -> f64 {
     (0..PORTS).map(|i| a[i] * b[i]).sum()
 }
 
-// Unit-mass coordinates. The same signed port shapes map forces into
-// this coordinate and its velocity back to all connected guides.
-#[derive(Clone)]
-struct Mode {
-    shape: Ports,
-    loss: f64,
-    sum_square: f64,
-    b: f64,
-    a1: f64,
-    a2: f64,
-    s1: f64,
-    s2: f64,
-}
-impl Mode {
-    fn new(omega: f64, loss: f64, shape: Ports) -> Self {
-        assert!((0.0..PI * RATE).contains(&omega) && omega > 0. && loss >= 0.);
-        assert!(shape.iter().all(|v| v.is_finite()) && loss.is_finite());
-        // Prewarped bilinear discretization of s/(s² + loss s + omega²).
-        let (sin, cos) = Self::phase(omega / RATE);
-        let alpha = sin * loss / (2. * omega);
-        Self {
-            shape,
-            loss,
-            sum_square: 0.,
-            b: if loss == 0. {
-                sin / (2. * omega)
-            } else {
-                alpha / (loss * (1. + alpha))
-            },
-            a1: 2. * cos / (1. + alpha),
-            a2: (alpha - 1.) / (1. + alpha),
-            s1: 0.,
-            s2: 0.,
-        }
-    }
-    // Keep the paired evaluation used by the damped bridge. Separate
-    // sin and cos calls can change an ulp of a pole on Apple Silicon.
-    // Inlining across the lossless branch can separate them again.
-    #[inline(never)]
-    fn phase(w: f64) -> (f64, f64) {
-        w.sin_cos()
-    }
-    fn accept(&mut self, force: f64) -> f64 {
-        let x = self.b * force;
-        let velocity = x + self.s1;
-        self.sum_square += velocity * velocity;
-        self.s1 = self.a1 * velocity + self.s2;
-        self.s2 = self.a2 * velocity - x;
-        velocity
-    }
-}
-
-#[derive(Clone)]
-struct Body {
-    modes: Vec<Mode>,
-    history: Ports,
-    lower: [Ports; PORTS],
-}
-
-impl Body {
-    fn new(modes: Vec<Mode>, impedance: Ports) -> Self {
-        // F = Z (incoming - v), v = history + B F. Z is the sum at
-        // this port. Factor Z^-1 + B once, positive definite
-        // even when the retained modes span fewer than eight ports.
-        let mut lower = [[0.; PORTS]; PORTS];
-        for i in 0..PORTS {
-            for j in 0..=i {
-                let mut a = if i == j { 1. / impedance[i] } else { 0. };
-                for m in &modes {
-                    a += m.b * m.shape[i] * m.shape[j];
-                }
-                a -= dot(lower[i], lower[j]);
-                lower[i][j] = if i == j { a.sqrt() } else { a / lower[j][j] };
-            }
-            assert!(lower[i][i].is_finite() && lower[i][i] > 0.);
-        }
-        Self {
-            modes,
-            history: [0.; PORTS],
-            lower,
-        }
-    }
-
-    fn step(&mut self, incoming: Ports) -> (Ports, Ports) {
-        let mut force = [0.; PORTS];
-        for i in 0..PORTS {
-            force[i] =
-                (incoming[i] - self.history[i] - dot(self.lower[i], force)) / self.lower[i][i];
-        }
-        for i in (0..PORTS).rev() {
-            for j in i + 1..PORTS {
-                force[i] -= self.lower[j][i] * force[j];
-            }
-            force[i] /= self.lower[i][i];
-        }
-        let mut velocity = [0.; PORTS];
-        self.history = [0.; PORTS];
-        for m in &mut self.modes {
-            let speed = m.accept(dot(m.shape, force));
-            for (i, &c) in m.shape.iter().enumerate() {
-                velocity[i] += c * speed;
-                self.history[i] += c * m.s1;
-            }
-        }
-        (force, velocity)
-    }
-
-    fn dissipated(&self) -> f64 {
-        self.modes
-            .iter()
-            .map(|m| m.loss * m.sum_square / RATE)
-            .sum()
-    }
-}
+type Mode = wave_ports::DampedMode<PORTS>;
+type Body = wave_ports::FactoredJunction<PORTS>;
 
 type Gesture = (f64, [[f64; 4]; 4]);
 
@@ -1426,14 +1069,14 @@ struct Terminal {
 }
 
 impl Terminal {
-    fn new(strings: &mut [Wire; PORTS], modes: Vec<Mode>) -> Self {
-        let response = Body::new(modes, strings.each_ref().map(|w| w.z));
+    fn new(strings: &mut [Wire; PORTS], modes: Vec<Mode>) -> io::Result<Self> {
+        let response = Body::new(modes, strings.each_ref().map(|w| w.z)).map_err(io::Error::other)?;
         let outward = strings.iter_mut().map(Wire::split_return).collect();
-        Self {
+        Ok(Self {
             response,
             outward,
             work: 0.,
-        }
+        })
     }
 
     fn reflect(&mut self) -> (Ports, Ports, Ports) {
@@ -1545,10 +1188,11 @@ fn main() -> io::Result<()> {
         .map(|_| {
             let (omega, loss) = (read(), read());
             assert!(loss > 0.);
-            Mode::new(omega, loss, std::array::from_fn(|_| read()))
+            Mode::new(omega, loss, std::array::from_fn(|_| read()), RATE)
         })
-        .collect();
-    let bridge = Body::new(modes, strings.each_ref().map(|s| 2. * s.z));
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(io::Error::other)?;
+    let bridge = Body::new(modes, strings.each_ref().map(|s| 2. * s.z)).map_err(io::Error::other)?;
     if args.next_if(|s| s == "--bend-guide").is_some() {
         let count = args.next().unwrap().parse().expect("number of guide modes");
         for i in 0..4 {
@@ -1599,10 +1243,11 @@ fn main() -> io::Result<()> {
             .map(|row| {
                 let value =
                     |i: usize| f64::from_le_bytes(row[8 * i..8 * i + 8].try_into().unwrap());
-                Mode::new(value(0), value(1), std::array::from_fn(|i| value(i + 2)))
+                Mode::new(value(0), value(1), std::array::from_fn(|i| value(i + 2)), RATE)
             })
-            .collect();
-        Some(Terminal::new(&mut strings, modes))
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(io::Error::other)?;
+        Some(Terminal::new(&mut strings, modes)?)
     } else {
         None
     };
@@ -1644,9 +1289,9 @@ fn main() -> io::Result<()> {
         for wire in &mut strings[..4] {
             let e = extra.next().unwrap();
             assert!(e.is_finite() && e > 0.);
-            for film in &mut wire.rosin {
-                film.string = e;
-            }
+            let mut layer = Layer::reference();
+            layer.effusivity[0] = e;
+            wire.rosin = patches(layer);
         }
     }
     let mut shared = None;
@@ -2099,8 +1744,8 @@ fn play(
                         };
                         largest = load;
                     }
-                    row[3 + 2 * PORTS + i] = s.rosin[1].rise;
-                    row[7 + 2 * PORTS + i] = s.rosin[0].rise;
+                    row[3 + 2 * PORTS + i] = s.rosin[1].temperature_rise();
+                    row[7 + 2 * PORTS + i] = s.rosin[0].temperature_rise();
                 }
                 row[3 + i] = -loads[i];
                 row[3 + PORTS + i] = bridge[i];
@@ -2222,7 +1867,7 @@ mod tests {
     fn g1_two_fixed_returns_have_the_right_delay_and_polarity() {
         for weighted in [false, true] {
             let mut wires = guides(weighted);
-            let mut bank = Terminal::new(&mut wires, vec![]);
+            let mut bank = Terminal::new(&mut wires, vec![]).unwrap();
             let arrival = if weighted { 0.075 } else { 0.1 };
             let steps = (arrival * RATE / 100.).round() as usize;
             for frame in 0..=steps + 1 {
@@ -2241,8 +1886,8 @@ mod tests {
     fn g3_suspended_end_moves_an_idle_wire_and_balances_power() {
         for damping in [0., 21.] {
             let mut wires = guides(false);
-            let mode = Mode::new(900., damping, [1., -0.75, 0., 0., 0., 0.35, 0., 0.]);
-            let mut bank = Terminal::new(&mut wires, vec![mode]);
+            let mode = Mode::new(900., damping, [1., -0.75, 0., 0., 0., 0.35, 0., 0.], RATE).unwrap();
+            let mut bank = Terminal::new(&mut wires, vec![mode]).unwrap();
             let mut total = 0.;
             let mut movement = 0.;
             for i in 0..1000 {
@@ -2407,12 +2052,12 @@ mod tests {
     #[test]
     fn g0_detached_edge_carries_neither_friction_nor_heat_input() {
         for i in 0..2 {
-            let mut film = [Rosin::new(), Rosin::new()];
+            let mut film = patches(Layer::reference());
             let mut loads = [0.8; 2];
             loads[i] = 0.;
             let (f, u) = tractions([2., -2.], loads, [1.58; 2], 0.26, &mut film).unwrap();
-            assert_eq!((f[i], film[i].rise), (0., 0.));
-            assert!(f[1 - i] * u[1 - i] > 0. && film[1 - i].rise > 0.);
+            assert_eq!((f[i], film[i].temperature_rise()), (0., 0.));
+            assert!(f[1 - i] * u[1 - i] > 0. && film[1 - i].temperature_rise() > 0.);
             for j in 0..2 {
                 assert!(([2., -2.][j] - u[j] - 1.58 * f[j] - 0.26 * f[1 - j]).abs() < 1e-10);
             }
@@ -2524,14 +2169,14 @@ mod tests {
             ..port
         };
         let loads = [ribbon_load(0.5), ribbon_load(1.)];
-        let mut first = [Rosin::new(), Rosin::new()];
+        let mut first = patches(Layer::reference());
         let mut second = first.clone();
         let link = 0.2;
         let [(f, u), (g, v)] =
             double_stop([moving, port], loads, link, [&mut first, &mut second]).unwrap();
-        assert!(u.iter().all(|s| *s > 0.) && first.iter().all(|r| r.rise > 0.));
+        assert!(u.iter().all(|s| *s > 0.) && first.iter().all(|r| r.temperature_rise() > 0.));
         assert_eq!(v, [0.; 2]);
-        assert!(second.iter().all(|r| r.rise == 0.));
+        assert!(second.iter().all(|r| r.temperature_rise() == 0.));
         assert!(g[0].abs() + g[1].abs() > 1e-4);
         for i in 0..2 {
             assert!(
@@ -2551,12 +2196,12 @@ mod tests {
         )
         .unwrap();
         assert_eq!(f[0], 0.);
-        assert!(!first[0].sliding && f[1] > 0. && g[1] < 0.);
+        assert!(!first[0].is_sliding() && f[1] > 0. && g[1] < 0.);
     }
 
     #[test]
     fn g0_coupled_slip_uses_the_other_contact_velocity() {
-        let mut r = [Rosin::new(), Rosin::new()];
+        let mut r = patches(Layer::reference());
         let mut partial = false;
         for i in 0..1024 {
             let t = i as f64 * 0.012;
@@ -2568,47 +2213,9 @@ mod tests {
                 assert!((v[j] - u[j] - 1.58 * f[j] - 0.26 * f[1 - j]).abs() < 1e-10);
             }
         }
-        assert!(partial && r[0].rise != r[1].rise);
+        assert!(partial && r[0].temperature_rise() != r[1].temperature_rise());
     }
 
-    #[test]
-    fn g3_higher_effusivity_cools_both_during_and_after_sliding() {
-        let mut a = Rosin::new();
-        let mut b = a.clone();
-        b.string *= 2.;
-        for n in 0..480 {
-            let load = if n < 240 { 1. } else { 0. };
-            for film in [&mut a, &mut b] {
-                film.heat(load, 0.2 * load, 0.1);
-            }
-            assert!(b.rise > 0. && b.rise < a.rise);
-        }
-    }
-
-    #[test]
-    fn g1_diffusion_reaches_sliding_equilibrium_then_cools() {
-        let mut r = Rosin::new();
-        let cold = r.strength();
-        // In the stationary half-space the steady flux vanishes. Remove
-        // that sink here to check the moving half-space in isolation.
-        r.string = 0.;
-        for _ in 0..2400 {
-            r.heat(1., steady(0.3), 0.3);
-        }
-        assert!((r.rise / equilibrium(0.3) - 1.).abs() < 0.01);
-        assert!(r.strength() < cold);
-        let mut r = Rosin::new();
-        for _ in 0..500 {
-            r.heat(1., steady(0.3), 0.3);
-        }
-        let hot = r.rise;
-        for _ in 0..48000 {
-            let previous = r.rise;
-            r.heat(0., 0., 0.);
-            assert!(r.rise < previous);
-        }
-        assert!(r.rise > 0. && r.rise < hot / 10.);
-    }
 
     #[test]
     fn g1_stiff_string_transit_preserves_phase_and_loss() {
@@ -2764,24 +2371,10 @@ mod tests {
     }
 
     #[test]
-    fn g0_contact_power_balance() {
-        let mut sliding = false;
-        for i in (-500..500).chain((-500..500).rev()) {
-            let (z, normal) = (0.67, 1.4);
-            let delta = i as f64 * 0.01;
-            let (f, slip) = contact(delta, normal, z, &mut sliding);
-            assert!(slip * f >= 0.);
-            assert!((f - 2. * z * (delta - slip)).abs() < 1e-10);
-            if slip != 0. {
-                assert!((f.abs() - normal * 0.5 * (slip.abs() + 0.27).powf(-0.4)).abs() < 1e-8);
-            }
-        }
-    }
-    #[test]
     fn g3_opposite_notch_loads_rock_the_body_and_conserve_port_work() {
         let shape = [1., 0.25, -0.25, -1., 0.5, 0.2, -0.2, -0.5];
         let z = [3., 2., 2., 3., 3., 2., 2., 3.];
-        let mut body = Body::new(vec![Mode::new(1200., 31., shape)], z);
+        let mut body = Body::new(vec![Mode::new(1200., 31., shape, RATE).unwrap()], z).unwrap();
         let mut total = 0.;
         for i in 0..2000 {
             let mut input = [0.; PORTS];
@@ -2804,11 +2397,11 @@ mod tests {
         let pulse = |port: usize| {
             let mut body = Body::new(
                 vec![
-                    Mode::new(900., 25., [2., 1., 0., -1., -2., 0., -1., 0.]),
-                    Mode::new(1260., 40., [1.; PORTS]),
+                    Mode::new(900., 25., [2., 1., 0., -1., -2., 0., -1., 0.], RATE).unwrap(),
+                    Mode::new(1260., 40., [1.; PORTS], RATE).unwrap(),
                 ],
                 [1.; PORTS],
-            );
+            ).unwrap();
             let mut input = [0.; PORTS];
             input[port] = 1.;
             body.step(input).1
@@ -2824,7 +2417,7 @@ mod tests {
     fn g1_mode_at_resonance() {
         let loss = 400. * PI / 20.;
         let shape = (0.07 * loss).sqrt();
-        let mut mode = Mode::new(400. * PI, loss, [shape; PORTS]);
+        let mut mode = Mode::new(400. * PI, loss, [shape; PORTS], RATE).unwrap();
         let mut error = 0.;
         for i in 0..500 * BLOCK {
             let f = (400. * PI * i as f64 / RATE).sin();

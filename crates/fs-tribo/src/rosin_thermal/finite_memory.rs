@@ -1,8 +1,11 @@
 //! Woodhouse–Galluzzo sliding film with bounded memory. A logarithmic
 //! quadrature of diffusion rates replaces the complete Green history.
-//! This reduction is for two sliding contacts on a common substrate.
+//! This reduction is for sliding patches on reciprocal supports.
 //! It does not replace the full history owner's calibration or bounds.
 use std::f64::consts::PI;
+
+#[path = "coupled_patches.rs"]
+pub mod coupled_patches;
 
 const N: usize = 36;
 const GRID: usize = 1024;
@@ -120,6 +123,10 @@ impl Law {
     /// Returns None if any pressure, heat sink or time scale is unresolved.
     #[must_use]
     pub fn prepare(rate: f64, layer: Layer) -> Option<Self> {
+        Self::calibrate(rate, layer, false)
+    }
+
+    fn calibrate(rate: f64, layer: Layer, direct: bool) -> Option<Self> {
         let pressure = layer.pressure();
         let scale = GRID as f64 / layer.equilibrium(5.);
         if [
@@ -138,9 +145,28 @@ impl Law {
             return None;
         }
         let mut strength = [0.; GRID + 1];
-        bisect_grid(&mut strength, 0, 0., 5., 42, &|mid| {
-            layer.equilibrium(mid) * scale
-        });
+        if direct {
+            // In the higher precision reduction, compare temperatures in K
+            // before scaling. Changing which side is rounded moves a bound.
+            let maximum = layer.equilibrium(5.);
+            for (i, target) in strength.iter_mut().enumerate() {
+                let rise = i as f64 * maximum / GRID as f64;
+                let (mut lo, mut hi) = (0., 5.);
+                for _ in 0..48 {
+                    let mid = (lo + hi) / 2.;
+                    if layer.equilibrium(mid) < rise {
+                        lo = mid;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                *target = hi;
+            }
+        } else {
+            bisect_grid(&mut strength, 0, 0., 5., 42, &|mid| {
+                layer.equilibrium(mid) * scale
+            });
+        }
         for value in &mut strength {
             let hi = *value;
             *value = steady(hi) / (0.5 * (hi + 0.27).powf(-0.4));
@@ -227,6 +253,18 @@ impl Rosin {
     // Positive traction times relative slip is heat. Follow the fast
     // branch until the turning point, then stick within the static cone.
     fn slip(sliding: &mut bool, law: &Law, delta: f64, a: f64) -> f64 {
+        Self::root(sliding, delta, a, 12, 1e-9, |x| law.drag(x))
+    }
+
+    #[inline]
+    fn root(
+        sliding: &mut bool,
+        delta: f64,
+        a: f64,
+        steps: usize,
+        tolerance: f64,
+        power: impl Fn(f64) -> f64,
+    ) -> f64 {
         let v = delta.abs();
         let b = 0.27_f64;
         if v <= a * b.powf(-0.4)
@@ -240,11 +278,11 @@ impl Rosin {
         }
         *sliding = true;
         let mut u = v;
-        for _ in 0..12 {
-            let drag = a * law.drag(u + b);
+        for _ in 0..steps {
+            let drag = a * power(u + b);
             let change = (u + drag - v) / (1. - 0.4 * drag / (u + b)).max(1e-12);
             u = (u - change).clamp(0., v);
-            if change.abs() < 1e-9 {
+            if change.abs() < tolerance {
                 break;
             }
         }
@@ -253,10 +291,18 @@ impl Rosin {
 
     fn strength(&self, law: &Law) -> f64 {
         let x = (self.rise * law.scale).clamp(0., GRID as f64);
-        let i = (x as usize).min(GRID - 1);
-        law.strength[i] + (x - i as f64) * (law.strength[i + 1] - law.strength[i])
+        law.strength_at(x)
     }
+}
 
+impl Law {
+    fn strength_at(&self, x: f64) -> f64 {
+        let i = (x as usize).min(GRID - 1);
+        self.strength[i] + (x - i as f64) * (self.strength[i + 1] - self.strength[i])
+    }
+}
+
+impl Rosin {
     /// Two Coulomb constraints sharing a reciprocal mobility matrix with
     /// identical diagonal entries. Loads are in N, velocities in m/s and
     /// mobilities in (m/s)/N. Returns tractions (N), or None on refusal.
@@ -344,7 +390,7 @@ impl Rosin {
     ) -> Option<[f64; 2]> {
         let mut next = [(0., 0.); 2];
         for i in 0..2 {
-            let (rise, turnover) = film[i].thermal_step(law, loads[i], force[i], slip[i]);
+            let (rise, turnover) = film[i].thermal_step(law, loads[i], force[i], slip[i], 1e-5);
             if !force[i].is_finite() || !turnover.is_finite() || !rise.is_finite() || rise < 0. {
                 return None;
             }
@@ -355,21 +401,34 @@ impl Rosin {
             if loads[i] == 0. && patch.rise < 1e-5 {
                 continue;
             }
-            let (rise, turnover) = next[i];
-            patch.rise = rise;
-            for (&(r, _, _), [x, y]) in law.rates.iter().zip(&mut patch.film) {
-                *x = (law.rate * *x + r * rise) / (law.rate + r);
-                *y = if loads[i] > 0. {
-                    (law.rate * *y + r * rise) / (law.rate + r + turnover)
-                } else {
-                    0.
-                };
-            }
+            patch.accept(law, loads[i], next[i]);
         }
         Some(force)
     }
 
-    fn thermal_step(&self, law: &Law, load: f64, force: f64, slip: f64) -> (f64, f64) {
+    fn accept(&mut self, law: &Law, load: f64, (rise, turnover): (f64, f64)) {
+        self.rise = rise;
+        for (&(r, _, _), [x, y]) in law.rates.iter().zip(&mut self.film) {
+            *x = (law.rate * *x + r * rise) / (law.rate + r);
+            *y = if load > 0. {
+                (law.rate * *y + r * rise) / (law.rate + r + turnover)
+            } else {
+                0.
+            };
+        }
+    }
+
+    // Each half-space contributes e sqrt(s). In the moving solid
+    // material turns over at 3 |v| / (8 a). Eliminate both histories
+    // implicitly, then update them only if the entire contact closes.
+    fn thermal_step(
+        &self,
+        law: &Law,
+        load: f64,
+        force: f64,
+        slip: f64,
+        idle_limit: f64,
+    ) -> (f64, f64) {
         let rate = law.rate;
         let mut rhs = rate * law.layer.capacity * self.rise;
         let mut diag = rate * law.layer.capacity;
@@ -379,7 +438,7 @@ impl Rosin {
             diag += law.layer.capacity * travel / PI;
             (0.375 * travel, law.layer.effusivity[1])
         } else {
-            if self.rise < 1e-5 {
+            if self.rise < idle_limit {
                 return (self.rise, 0.);
             }
             for (&(_, _, a), &[x, _]) in law.rates.iter().zip(&self.film) {

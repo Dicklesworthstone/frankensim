@@ -1800,6 +1800,13 @@ first step of a loaded foundation analytically. G3 checks reciprocal
 transfer among three feet. This model omits unresolved modes and any
 validity guarantee for a supplied modal basis.
 
+`wave_ports::FactoredJunction<N>` uses the same collocated modal law
+and a Cholesky factor for repeated triangular solves. Each
+`DampedMode<N>` retains the squared-speed sum for integrated viscous
+loss in joules. All modes share a clock. With no modes the support is
+clamped. G1 compares both solvers on a two-foot foundation and checks
+that accumulated port work equals dissipation after free decay.
+
 ## No-claim boundaries
 - Certified damping covers lightly damped (underdamped) modes only. A real
   pole refuses, and so does a non-PSD diagonal. The radii are floating-point

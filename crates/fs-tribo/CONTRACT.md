@@ -2020,6 +2020,16 @@ detached edge. The steady fit extrapolates above 0.3 m/s and the yield
 table saturates at its 5 m/s endpoint. The bounded reduction carries
 none of the full-history model's error guarantees.
 
+`finite_memory::coupled_patches` uses the same branch and thermal update
+for unequal patch mobilities and two pairs coupled across a split backing.
+It evaluates the fractional power directly and continues cooling through
+separation. The four-patch reduction assumes a common cross-link between
+corresponding patches and positive definite even and odd reference blocks.
+It accepts only balanced velocities (residual below 1e-10 m/s) and commits
+all patch histories together. G1 checks reactions and lift on unequal rail
+shoes. G0 verifies that refusal leaves all four hot surfaces unchanged. G3
+varies substrate effusivity at 48 and 96 kHz.
+
 ## No-claim boundaries
 
 The rate-and-state and LuGre benchmarks carry synthetic parameters. The Smith

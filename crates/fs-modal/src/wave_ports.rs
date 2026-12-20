@@ -8,6 +8,7 @@ fn dot<const N: usize>(a: [f64; N], b: [f64; N]) -> f64 {
     a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
+#[derive(Clone)]
 struct Mode<const N: usize> {
     shape: [f64; N],
     b: f64,
@@ -15,6 +16,174 @@ struct Mode<const N: usize> {
     a2: f64,
     s: f64,
     t: f64,
+}
+
+impl<const N: usize> Mode<N> {
+    fn new(
+        omega: f64,
+        loss: f64,
+        shape: [f64; N],
+        rate: f64,
+        phase: impl FnOnce(f64) -> (f64, f64),
+    ) -> Result<Self, &'static str> {
+        let w = omega / rate;
+        if N == 0
+            || !rate.is_finite()
+            || rate <= 0.
+            || !loss.is_finite()
+            || loss < 0.
+            || !(w > 0. && w < std::f64::consts::PI)
+            || !shape.iter().all(|x| x.is_finite())
+        {
+            return Err("mode outside the passive resolved band");
+        }
+        let (sin, cos) = phase(w);
+        let alpha = sin * loss / (2. * omega);
+        let mode = Self {
+            shape,
+            b: if loss == 0. {
+                sin / (2. * omega)
+            } else {
+                alpha / (loss * (1. + alpha))
+            },
+            a1: 2. * cos / (1. + alpha),
+            a2: (alpha - 1.) / (alpha + 1.),
+            s: 0.,
+            t: 0.,
+        };
+        if !(mode.b > 0. && mode.b.is_finite() && mode.a2.is_finite()) {
+            return Err("unrepresentable modal admittance");
+        }
+        Ok(mode)
+    }
+
+    #[inline]
+    fn advance(&mut self, force: f64) -> f64 {
+        let drive = self.b * force;
+        let speed = drive + self.s;
+        self.s = self.a1 * speed + self.t;
+        self.t = self.a2 * speed - drive;
+        speed
+    }
+}
+
+/// A mass-normalized mode retaining the time integral of dissipated power.
+/// Its collocated shape is shared by the velocity and force projections.
+#[derive(Clone)]
+pub struct DampedMode<const N: usize> {
+    pole: Mode<N>,
+    loss: f64,
+    rate: f64,
+    sum_square: f64,
+}
+
+// Keep the paired evaluation at preparation. A separate sine and cosine
+// can move an ulp on some ISAs and change a later contact branch.
+#[inline(never)]
+fn paired_phase(w: f64) -> (f64, f64) {
+    w.sin_cos()
+}
+
+impl<const N: usize> DampedMode<N> {
+    /// Angular frequency in rad/s, viscous rate in 1/s, clock in Hz.
+    /// # Errors
+    /// Rejects nonpassive, unresolved or nonfinite source data.
+    pub fn new(omega: f64, loss: f64, shape: [f64; N], rate: f64) -> Result<Self, &'static str> {
+        let pole = Mode::new(omega, loss, shape, rate, paired_phase)?;
+        Ok(Self {
+            pole,
+            loss,
+            rate,
+            sum_square: 0.,
+        })
+    }
+
+    /// Advance one sample under the projected generalized force.
+    #[inline]
+    pub fn accept(&mut self, force: f64) -> f64 {
+        let velocity = self.pole.advance(force);
+        self.sum_square += velocity * velocity;
+        velocity
+    }
+}
+
+/// Solve the port mobility with a Cholesky factor. This keeps the actual
+/// per-mode velocities and cumulative loss observable. Unlike precomputing
+/// the inverse, it preserves triangular-solve rounding at nonlinear ports.
+#[derive(Clone)]
+pub struct FactoredJunction<const N: usize> {
+    modes: Vec<DampedMode<N>>,
+    history: [f64; N],
+    lower: [[f64; N]; N],
+}
+
+impl<const N: usize> FactoredJunction<N> {
+    /// Sum incident characteristic impedances at each port in N s/m.
+    /// An empty modal bank gives a fixed support.
+    ///
+    /// # Errors
+    /// Rejects inconsistent clocks, nonpositive impedances and bad pivots.
+    pub fn new(modes: Vec<DampedMode<N>>, impedance: [f64; N]) -> Result<Self, &'static str> {
+        if N == 0
+            || impedance.iter().any(|&z| z <= 0. || !z.is_finite())
+            || modes.windows(2).any(|pair| pair[0].rate != pair[1].rate)
+        {
+            return Err("invalid modal impedances or inconsistent clock");
+        }
+        let mut lower = [[0.; N]; N];
+        for i in 0..N {
+            for j in 0..=i {
+                let mut a = if i == j { 1. / impedance[i] } else { 0. };
+                for m in &modes {
+                    a += m.pole.b * m.pole.shape[i] * m.pole.shape[j];
+                }
+                a -= dot(lower[i], lower[j]);
+                lower[i][j] = if i == j { a.sqrt() } else { a / lower[j][j] };
+            }
+            if !lower[i][i].is_finite() || lower[i][i] <= 0. {
+                return Err("unresolved modal port pivot");
+            }
+        }
+        Ok(Self {
+            modes,
+            history: [0.; N],
+            lower,
+        })
+    }
+
+    /// Map free velocities [m/s] to port forces [N] and velocities [m/s].
+    pub fn step(&mut self, incoming: [f64; N]) -> ([f64; N], [f64; N]) {
+        let mut force = [0.; N];
+        for i in 0..N {
+            force[i] =
+                (incoming[i] - self.history[i] - dot(self.lower[i], force)) / self.lower[i][i];
+        }
+        for i in (0..N).rev() {
+            for j in i + 1..N {
+                force[i] -= self.lower[j][i] * force[j];
+            }
+            force[i] /= self.lower[i][i];
+        }
+        let mut velocity = [0.; N];
+        self.history = [0.; N];
+        for m in &mut self.modes {
+            let speed = m.accept(dot(m.pole.shape, force));
+            for (i, &c) in m.pole.shape.iter().enumerate() {
+                velocity[i] += c * speed;
+                self.history[i] += c * m.pole.s;
+            }
+        }
+        (force, velocity)
+    }
+
+    /// Integrated viscous dissipation [J] over all active modes.
+    #[must_use]
+    pub fn dissipated(&self) -> f64 {
+        self.modes
+            .iter()
+            .map(|m| m.loss * m.sum_square / m.rate)
+            .sum()
+    }
 }
 
 /// Prepared structure connected to N positive characteristic impedances.
@@ -48,29 +217,8 @@ impl<const N: usize> ModalJunction<N> {
         let modes: Vec<_> = rows
             .chunks_exact(stride)
             .map(|row| {
-                let omega = row[0];
-                let loss = row[1];
-                let w = omega / rate;
-                if w <= 0. || w >= std::f64::consts::PI || loss < 0. {
-                    return Err("mode outside the passive resolved band");
-                }
-                let alpha = w.sin() * loss / (2. * omega);
-                let mode = Mode::<N> {
-                    shape: std::array::from_fn(|i| row[2 + i]),
-                    b: if loss == 0. {
-                        w.sin() / (2. * omega)
-                    } else {
-                        alpha / (loss * (1. + alpha))
-                    },
-                    a1: 2. * w.cos() / (1. + alpha),
-                    a2: (alpha - 1.) / (alpha + 1.),
-                    s: 0.,
-                    t: 0.,
-                };
-                if !(mode.b > 0. && mode.b.is_finite() && mode.a2.is_finite()) {
-                    return Err("unrepresentable modal admittance");
-                }
-                Ok(mode)
+                let shape = std::array::from_fn(|i| row[2 + i]);
+                Mode::new(row[0], row[1], shape, rate, |w| (w.sin(), w.cos()))
             })
             .collect::<Result<_, _>>()?;
         let mobility = z.map(f64::recip);
@@ -146,6 +294,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn g1_machine_foundation_balance_from_independent_port_work() {
+        let rate = 4800.;
+        let z = [300., 80.];
+        let rows = [740., 60., 0.4, -0.2, 930., 75., 0.1, 0.6];
+        let modes = rows
+            .chunks_exact(4)
+            .map(|r| DampedMode::new(r[0], r[1], [r[2], r[3]], rate).unwrap())
+            .collect();
+        let mut factored = FactoredJunction::new(modes, z).unwrap();
+        let mut inverse = ModalJunction::new(&rows, z, rate).unwrap();
+        let mut work = 0.;
+        for i in 0..4800 {
+            let free = if i < 6 { [0.01, -0.02] } else { [0.; 2] };
+            let (force, vel) = factored.step(free);
+            let (f, v) = inverse.step(free);
+            for j in 0..2 {
+                assert!((force[j] - f[j]).abs() < 1e-12);
+                assert!((vel[j] - v[j]).abs() < 1e-14);
+            }
+            work += dot(force, vel) / rate;
+            assert!(factored.dissipated() <= work + 1e-18);
+        }
+        assert!(work > 0. && (factored.dissipated() / work - 1.).abs() < 1e-12);
+        let mut clamp = FactoredJunction::new(vec![], [4.]).unwrap();
+        assert_eq!(clamp.step([0.5]), ([2.], [0.]));
+        assert!(FactoredJunction::new(vec![], [0.]).is_err());
+    }
+
+    #[test]
     fn g1_single_mount_matches_a_flexible_foundation() {
         let omega = 750.;
         let rate = 4000.;
@@ -190,10 +367,7 @@ mod bank {
     pub(super) fn step<const N: usize>(modes: &mut [Batch<N>], force: [f64; N]) -> [f64; N] {
         let mut history = [0.; N];
         for m in modes {
-            let drive = m.b * dot(force, m.shape);
-            let speed = drive + m.s;
-            m.s = m.a1 * speed + m.t;
-            m.t = m.a2 * speed - drive;
+            m.advance(dot(force, m.shape));
             for (h, c) in history.iter_mut().zip(m.shape) {
                 *h += c * m.s;
             }
