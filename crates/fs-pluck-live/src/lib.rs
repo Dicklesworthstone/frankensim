@@ -528,8 +528,20 @@ impl Bank {
                         *f = w.step(p);
                     }
                 }
-                for ([normal, roll], load) in pull.iter().zip(loads.iter_mut()) {
-                    for (k, f) in load.iter_mut().enumerate() {
+                // Reuse each modal coefficient for two adjacent frames.
+                let (pairs, rest) = loads.as_chunks_mut::<2>();
+                for ([a, b], forces) in pairs.iter_mut().zip(pull.as_chunks::<2>().0) {
+                    let [[n0, r0], [n1, r1]] = *forces;
+                    for k in 0..LOW {
+                        let n = foot[0][k];
+                        let r = foot[1][k];
+                        a[k] += n0 * n + r0 * r;
+                        b[k] += n1 * n + r1 * r;
+                    }
+                }
+                if let [last] = rest {
+                    let [normal, roll] = pull[frames - 1];
+                    for (k, f) in last.iter_mut().enumerate() {
                         *f += normal * foot[0][k] + roll * foot[1][k];
                     }
                 }
