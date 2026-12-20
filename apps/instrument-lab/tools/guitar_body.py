@@ -7,7 +7,7 @@ import json
 import sys
 import numpy as np
 from scipy.spatial import cKDTree
-from elastic_alloy import axial_load, distributed_mass, yellow_gold
+from elastic_alloy import axial_load, circular_rigidity, distributed_mass, yellow_gold
 from enclosed_fluid import AIR, CAVITY_LIMIT
 from radiating_surface import components, geometry
 from panel_cavity import boundary, reduce_cavity
@@ -67,7 +67,7 @@ def wires(gold,extended=False):
             row=next(l.split() for l in (CARDS/f'esteso-{tag}.material-strings').read_text().splitlines() if l.startswith('string '))
             diameter=2*float(row[3])
             mu=card['density']*np.pi*diameter**2/4
-            ei=card['young_modulus']*np.pi*diameter**4/64
+            ei=circular_rigidity(diameter/2,card['young_modulus'])
             eta=.25e9/card['young_modulus']
             drag=loss=0.
         if gold:

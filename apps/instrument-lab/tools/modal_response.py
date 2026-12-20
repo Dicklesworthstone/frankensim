@@ -13,7 +13,7 @@ from scipy.signal import resample_poly
 
 from enclosed_fluid import AIR
 from radiating_surface import delays
-from room_boundary import paths, pressure_trains, receive_pressure, receiver_images
+from room_boundary import cavity_paths, paths, pressure_trains, receive_pressure, receiver_images
 
 
 def kernels(body, observation, acceleration=True, *, rate=48000):
@@ -86,14 +86,26 @@ def microphone(model, forces, angle):
     return response(forces, receiver(model, [np.sin(angle), -np.cos(angle), 0.]))
 
 
-def cardioid(cells, delta, axis):
+def cardioid(cells, delta, axis, *, unit_axis=False):
     """Unit on axis. Undo the mirror reflections at the receiving end."""
     incoming = delta*np.where(cells % 2 == 0, 1., -1.)
-    norm = np.linalg.norm(axis)*np.linalg.norm(delta, axis=1)
+    scale = np.linalg.norm(axis)
+    if unit_axis and abs(scale-1.) > 1.e-12:
+        raise ValueError("Expected a unit arrival axis")
+    norm = np.linalg.norm(delta, axis=1)
+    if not unit_axis:
+        norm *= scale
     if not np.all(np.isfinite(norm) & (norm > 0)):
         raise ValueError("Invalid capsule axis or receiver distance")
     cosine = (incoming @ axis)/norm
     return .5*(1+np.clip(cosine, -1., 1.))
+
+
+def oriented_images(size, source, mic, order, frame, *, axis, unit_axis=False):
+    """Receiver images in the radiator frame, sensitivity in the room frame."""
+    cells, delta = receiver_images(size, source, mic, order)
+    pickup = cardioid(cells, delta, axis, unit_axis=unit_axis)
+    return cells, delta @ frame, pickup
 
 
 def crossed_pair(source, axis, distance, *, spacing, opening):
@@ -162,28 +174,105 @@ def room_response(model, size, source, mic, order, frame, walls, rate, *,
             observation[:len(p)] += gain*p
         return kernels(model[0], observation, rate=rate)
 
+    terms = scattered_paths(model, cells, delta, points, rays, pickup, walls, air, rate,
+                            exact_order=exact_order, fluid=fluid)
+    return project_paths(model[0], terms, rate)
+
+
+def scattered_paths(model, cells, delta, points, rays, pickup, walls, air, rate, *,
+                    exact_order=1, fluid=AIR, exact_first=False, block=512,
+                    tail_limit=1.e-8):
+    """Yield a retarded field and a wall impulse per observation direction.
+
+    Delta is in the wall frame, points in the radiator frame. Exact-first
+    reduction takes the unpadded local images first, then the preweighted
+    spherical trains. Retain the selected order throughout a comparison.
+    """
     near = np.abs(cells).sum(axis=1) <= exact_order
     if rays is None:
         near[:] = True
-        rays = np.empty((0, 3))
-        bins = np.empty(len(cells), dtype=int)
-    else:
-        bins = np.argmax(points @ rays.T, axis=1)
-    bins[near] = len(rays)+np.arange(near.sum())
-    terms = []
-    for i, point in enumerate(np.vstack((rays, points[near]))):
-        ids = np.flatnonzero(bins == i)
-        if not len(ids):
-            continue
-        far = i < len(rays)
-        kernel = propagation(model, point, far=far, rate=rate, fluid=fluid)
-        train, = pressure_trains(cells[ids], delta[ids], np.zeros(len(ids), dtype=int),
-                                 1, walls, air, rate, fluid.speed, block=512,
-                                 radius=1. if far else None,
-                                 pickup=None if pickup is None else pickup[ids])
-        # The last guard tap used by the two-phase scatter is always zero.
-        terms.append((kernel, train[:-1]))
-    return project_paths(model[0], terms, rate)
+    far = ~near
+    if np.any(far):
+        nearest = np.argmax(points[far] @ rays.T, axis=1)
+        indices = np.flatnonzero(far)
+
+    def local():
+        ids = np.flatnonzero(near)
+        for start in range(0, len(ids), block):
+            ix = ids[start:start+block]
+            impulses = cavity_paths(cells[ix], delta[ix], walls, air)
+            if not np.isfinite(impulses).all() or np.max(abs(impulses[:, -16:])) > tail_limit:
+                raise ValueError("Unresolved local wall response")
+            for i, h in zip(ix, impulses, strict=True):
+                if pickup is not None:
+                    if exact_first and not pickup[i]:
+                        continue
+                    h = h*pickup[i]
+                # The streaming two-phase delay line has one zero guard
+                # tap after a local impulse with integral arrival.
+                yield (propagation(model, points[i], rate=rate, fluid=fluid),
+                       h if exact_first else np.pad(h, (0, 1)))
+
+    if exact_first:
+        yield from local()
+    if np.any(far):
+        for j, ray in enumerate(rays):
+            ix = indices[nearest == j]
+            if not len(ix):
+                continue
+            sensitivity = None if pickup is None else pickup[ix]
+            gain = None
+            if exact_first and sensitivity is not None:
+                gain = sensitivity/np.linalg.norm(delta[ix], axis=1)
+                sensitivity = None
+            train, = pressure_trains(cells[ix], delta[ix], np.zeros(len(ix), dtype=int),
+                                     1, walls, air, rate, fluid.speed, block=block,
+                                     pickup=sensitivity, range_gain=gain, tail_limit=tail_limit)
+            yield propagation(model, ray, far=True, rate=rate, fluid=fluid), train[:-1]
+    if not exact_first:
+        yield from local()
+
+
+def specular_receivers(model, forces, images, rays, rate, *, fluid=AIR, cache_bytes=1 << 30):
+    """Constant wall admittance, exact first images and directional far field.
+
+    For weak damping, the outgoing fields can be many seconds long. Share
+    compact transfers across probes and stream the long ones ray by ray.
+    """
+    def distant(ray):
+        return receiver(model, ray, far=True, rate=rate, fluid=fluid)
+    bank = [distant(rays[0])]
+    if len(rays)*bank[0].nbytes <= cache_bytes:
+        bank.extend(distant(ray) for ray in rays[1:])
+    for points, gain, order in images:
+        late = order >= 2
+        distance = np.linalg.norm(points[late], axis=1)
+        if np.any(distance < 1.):
+            raise ValueError("An image lies inside the far-field reference sphere")
+        nearest = np.argmax(points[late] @ rays.T, axis=1)
+        delay = (distance-1)*rate/fluid.speed
+        strength = gain[late]/distance
+        result = np.zeros((len(bank[0]), bank[0].shape[1]+int(delay.max(initial=0.))+2))
+        for point, wall in zip(points[~late], gain[~late], strict=True):
+            path = receiver(model, point, rate=rate, fluid=fluid)
+            if path.shape[1] > result.shape[1]:
+                result = np.pad(result, ((0, 0), (0, path.shape[1]-result.shape[1])))
+            result[:, :path.shape[1]] += wall*path
+        for i, ray in enumerate(rays):
+            subset = nearest == i
+            if not subset.any():
+                continue
+            kernel = bank[i] if i < len(bank) else distant(ray)
+            t = delay[subset]
+            k = t.astype(int)
+            train = np.zeros(k.max()+2)
+            np.add.at(train, k, strength[subset]*(1-(t-k)))
+            np.add.at(train, k+1, strength[subset]*(t-k))
+            path = signal.fftconvolve(kernel, train[None, :], axes=1)
+            if path.shape[1] > result.shape[1]:
+                result = np.pad(result, ((0, 0), (0, path.shape[1]-result.shape[1])))
+            result[:, :path.shape[1]] += path
+        yield response(forces, result)
 
 
 def resample_kernels(kernels, up, down):

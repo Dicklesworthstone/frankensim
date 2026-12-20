@@ -198,7 +198,8 @@ def cavity_paths(cells, delta, walls, air):
 
 
 def pressure_trains(cells, delta, channel, count, walls, air, rate, speed, *,
-                    radius=1., pickup=None, block=256, interleaved=False):
+                    radius=1., pickup=None, block=256, interleaved=False,
+                    range_gain=None, tail_limit=1.e-8):
     """Continue outgoing spherical pressure samples to a receiver.
 
     Each ray selects a channel of the measured or simulated pressure
@@ -207,13 +208,21 @@ def pressure_trains(cells, delta, channel, count, walls, air, rate, speed, *,
     receiver image itself. Boundary scattering and excess air loss are
     evaluated on the full ray in either case. Interleaved accumulation
     preserves the summation order of streaming, one-ray-at-a-time inputs.
+    Supply either a capsule pickup or a complete range_gain (including
+    spherical spreading), never both. The latter keeps the reduction
+    order of precomputed image weights without applying spreading twice.
 
     Applicable to fan enclosures, machinery noise and outdoor test sources
     in baffled chambers. One-way specular radiation, no diffraction.
     """
     if not (count > 0 and block > 0 and rate > 0 and speed > 0
-            and (radius is None or radius > 0) and len(air) > 1):
+            and (radius is None or radius > 0) and len(air) > 1 and tail_limit > 0):
         raise ValueError("Invalid pressure boundary or clock")
+    if range_gain is not None:
+        range_gain = np.asarray(range_gain)
+        if (pickup is not None or range_gain.shape != (len(cells),)
+                or not np.isfinite(range_gain).all()):
+            raise ValueError("Expected one complete gain per path")
     if not len(cells):
         return np.zeros((count, 1))
     channel = np.asarray(channel)
@@ -231,18 +240,20 @@ def pressure_trains(cells, delta, channel, count, walls, air, rate, speed, *,
         h = cavity_paths(cells[take], delta[take], walls, air)
         if pickup is not None:
             h *= pickup[take, None]
-        if not np.isfinite(h).all() or abs(h[:, -16:]).max() > 1.e-8:
+        if not np.isfinite(h).all() or abs(h[:, -16:]).max() > tail_limit:
             raise ValueError("Unresolved wall response")
+        if range_gain is not None:
+            h *= range_gain[take, None]
         t = delay[take]
         k = channel[take]
         if interleaved:
             for row, j, arrival, dist in zip(h, k, t, distance[take], strict=True):
                 i = int(arrival)
-                ratio = dist/radius if radius is not None else 1.
+                ratio = dist/radius if radius is not None and range_gain is None else 1.
                 response[j, i:i+memory] += row * ((1-(arrival-i))/ratio)
                 response[j, i+1:i+memory+1] += row * ((arrival-i)/ratio)
         else:
-            if radius is not None:
+            if radius is not None and range_gain is None:
                 h /= distance[take, None]/radius
             i = t.astype(int)
             u = (t-i)[:, None]

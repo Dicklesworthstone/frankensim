@@ -7,11 +7,15 @@ import subprocess
 import struct
 
 import numpy as np
-from scipy import fft, signal, special
+from scipy import signal
 from scipy.io import wavfile
 from cello_receiver import LAB, RATE, C, RHO
 import cello_shell as shell
-from room_boundary import air_propagation, cavity_paths, diffuse_wall, paths, vented_panel
+from elastic_alloy import axial_load, fibre_section, point_inertia
+from enclosed_fluid import cylinder_impedance
+from modal_response import (cube_directions, oriented_images, project_paths,
+                            scattered_paths, specular_receivers)
+from room_boundary import air_propagation, diffuse_wall, panel_coverage, paths, vented_panel
 from cello_alloy import shielded_effusivity, yellow_gold
 
 DATA = LAB.parents[1] / "data"
@@ -31,16 +35,6 @@ def string_cards():
         card = {r[3]: float(r[4]) for r in (line.split("\t") for line in
                 path.read_text().splitlines()) if r[0] == "scalar"}
         yield midi, tag, card
-
-
-def cylinder_impedance(radius, omega, rho, viscosity):
-    """Transverse force / (length × velocity) for a no-slip cylinder.
-
-    Same unsteady Stokes problem as fs-couple::air_path::cylinder.
-    Evaluate its defining K1/K0 ratio at positive angular frequencies.
-    """
-    z = radius*np.sqrt(1j*omega*rho/viscosity)
-    return np.pi*viscosity*(z*z+4*z*special.kve(1,z)/special.kve(0,z))
 
 
 def fluid_loading(wires, metal=None):
@@ -69,7 +63,7 @@ def strings(metal=None):
         bending = card["bending_stiffness_" + tag]
         # Tune before playing, including first-order bending stiffness.
         hz = 440 * 2**((midi-69)/12)
-        tension = density*(2*length*hz)**2 - bending*(np.pi/length)**2
+        tension = axial_load(length, density, bending, 2*length*hz)
         eta = card[("loss_factor_tension_" if g else "loss_friction_") + tag]
         eta_b = card[("loss_factor_bending_" if g else "loss_bending_") + tag]
         twist = [0., 0., 0.]
@@ -133,10 +127,8 @@ def ribbon_modes():
     """Transverse bundle and axial skin. Mansour et al. Part 2, Table I."""
     card = hair_card()
     mass = card["cello_bow_hair_ribbon_mass"]
-    # Match the total moving mass. Unbonded round fibres bend about
-    # their own centroids, without a parallel-axis contribution.
-    area = mass/(card["density"]*card["cello_bow_hair_length_frog_to_tip"])
-    inertia = area**2/(4*np.pi*card["cello_bow_hair_count_estimate"])
+    _, inertia = fibre_section(mass, card["density"], card["cello_bow_hair_length_frog_to_tip"],
+                               card["cello_bow_hair_count_estimate"])
     return [mass, 70., card["young_modulus_dynamic"]*inertia, 20., 64, 10.]
 
 
@@ -146,10 +138,7 @@ def wolf_weight(wires):
     distance = .045  # clamp centre from bridge, player setup in metres
     _, tension, density = wires[index, :3]
     omega = 2*np.pi*194  # fixed-end accessory tuning, not a shell frequency
-    # Transverse dynamic stiffness of each taut segment is T k cot(k L).
-    k = omega*np.sqrt(density/tension)
-    stiffness = tension*k*sum(1/np.tan(k*d) for d in (distance, AFTERLENGTH-distance))
-    mass = stiffness/omega**2
+    mass = point_inertia(AFTERLENGTH, distance, tension, density, omega)
     if not 0 < mass < .02:
         raise ValueError("Cannot tune this afterlength with a small brass weight")
     return index, distance, mass
@@ -611,18 +600,10 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False):
 
 
 def room_paths(angle, order, length, origin):
-    """Unfold the listener through specular walls, in shell coordinates."""
-    index = np.arange(-order, order+1)
-    cells = np.stack(np.meshgrid(index, index, index), axis=-1).reshape(-1, 3)
-    cells = cells[np.abs(cells).sum(axis=1) <= order]
+    """One-metre cardioid aimed back toward the shell."""
     mic = origin+[np.sin(angle), np.cos(angle), 0.]
-    delta = cells*length + np.where(cells%2 == 0, mic, length-mic) - origin
-    # Aim each cardioid at the instrument. A mirror reverses the
-    # corresponding component of the final leg at every bounce.
-    arriving = delta*np.where(cells%2 == 0,1.,-1.)
-    cosine = (arriving @ (mic-origin))/np.linalg.norm(delta,axis=1)
-    pickup = (1+np.clip(cosine,-1,1))/2
-    return cells, delta*[1., -1., 1.], pickup
+    return oriented_images(length, origin, mic, order, np.diag([1., -1., 1.]),
+                           axis=mic-origin, unit_axis=True)
 
 
 def images(angle, order):
@@ -635,39 +616,8 @@ def images(angle, order):
 
 
 def chamber_microphones(model, forces):
-    """Exact paths to first reflections. Group distant images by departure angle."""
-    rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
-    rays = rays[np.any(rays, axis=1)]
-    rays = rays/np.linalg.norm(rays, axis=1)[:, None]
-    # The 26 far-field kernels alone would retain 12.7 GiB on the alloy
-    # model. Cache short responses only and stream longer ones per mic.
-    kernels = [shell.receiver(model, rays[0], far=True)]
-    if len(rays)*kernels[0].nbytes <= 1 << 30:
-        kernels.extend(shell.receiver(model, ray, far=True) for ray in rays[1:])
-    for angle in (-np.pi/4, 0., np.pi/4):
-        points, gain, order = images(angle, 60)
-        late = order >= 2
-        distance = np.linalg.norm(points[late], axis=1)
-        nearest = np.argmax(points[late] @ rays.T, axis=1)
-        delay = (distance-1)*RATE/C
-        strength = gain[late]/distance
-        result = np.zeros((len(kernels[0]), kernels[0].shape[1]+int(delay.max())+2))
-        for point, wall in zip(points[~late], gain[~late]):
-            path = shell.receiver(model, point)
-            result[:, :path.shape[1]] += wall*path
-        for i, ray in enumerate(rays):
-            kernel = kernels[i] if i < len(kernels) else shell.receiver(model, ray, far=True)
-            subset = nearest == i
-            t = delay[subset]
-            k = t.astype(int)
-            train = np.zeros(k.max()+2)
-            np.add.at(train, k, strength[subset]*(1-(t-k)))
-            np.add.at(train, k+1, strength[subset]*(t-k))
-            path = signal.fftconvolve(kernel, train[None, :], axes=1)
-            if path.shape[1] > result.shape[1]:
-                result = np.pad(result, ((0, 0), (0, path.shape[1]-result.shape[1])))
-            result[:, :path.shape[1]] += path
-        yield shell.response(forces, result)
+    probes = (images(angle, 60) for angle in (-np.pi/4, 0., np.pi/4))
+    yield from specular_receivers(model, forces, probes, cube_directions(1), RATE)
 
 
 RECITAL = dict(size=[8.6, 12.7, 5.7], source=[3.65, 2.55, .88], order=54,
@@ -675,77 +625,23 @@ RECITAL = dict(size=[8.6, 12.7, 5.7], source=[3.65, 2.55, .88], order=54,
 
 
 def recital_paths(model, angle, rays):
-    """Accumulate each wall encounter before applying any bridge loads."""
     cells, points, pickup = room_paths(angle, RECITAL["order"], np.array(RECITAL["size"]),
                                        np.array(RECITAL["source"]))
-    late = abs(cells).sum(axis=1) >= 2
     floor, wall = diffuse_wall(.10), diffuse_wall(.15)
     size = 1024
     air = air_propagation(RATE, size, RECITAL["humidity"])
     shallow, deep = (vented_panel(RATE, size, RHO, C, depth=d/1000) for d in RECITAL["gapsMm"])
-
-    def lined(fraction, panel):
-        if not 0 <= fraction <= 1:
-            raise ValueError("Invalid wall coverage")
-        return (1-fraction)*wall + fraction*panel
-
     # Low Y is the stage reflector behind the player. The rear wall
-    # faces the player. Adjacent patches share pressure and add flows.
-    side = lined(RECITAL["sides"], shallow)
-    walls = [(side, side), (floor, lined(RECITAL["rear"], deep)),
-             (floor, lined(RECITAL["ceiling"], (shallow+deep)/2))]
-    first = cavity_paths(cells[~late], points[~late], walls, air)
-    if np.max(abs(first[:, -16:])) > 1e-9:
-        raise ValueError("First arrivals exceed the transform window")
-    for point, weight, h in zip(points[~late], pickup[~late], first):
-        if weight:
-            yield shell.propagation(model, point), weight*h
-
-    # All later images retain their own distance, wall history and
-    # incidence. Only the far-field source directivity is quantized.
-    distance = np.linalg.norm(points[late], axis=1)
-    nearest = np.argmax(points[late] @ rays.T, axis=1)
-    delay = (distance-1)*RATE/C
-    gain = pickup[late]/distance
-    cells, points = cells[late], points[late]
-    for i, ray in enumerate(rays):
-        indices = np.flatnonzero(nearest == i)
-        if not len(indices):
-            continue
-        train = np.zeros(int(delay[indices].max())+size+1)
-        for start in range(0, len(indices), 1024):
-            ix = indices[start:start+1024]
-            impulses = cavity_paths(cells[ix], points[ix], walls, air)
-            if np.max(abs(impulses[:, -16:])) > 1e-9:
-                raise ValueError("Wall memory exceeds the transform window")
-            t = delay[ix]
-            k = t.astype(int)
-            bins = k[:, None]+np.arange(impulses.shape[1])
-            pressure = impulses*gain[ix, None]
-            np.add.at(train, bins, pressure*(1-(t-k))[:, None])
-            np.add.at(train, bins+1, pressure*(t-k)[:, None])
-        yield shell.propagation(model, ray, far=True), train
+    # faces the player. Flipping the local Y direction preserves incidence.
+    side = panel_coverage(wall, RECITAL["sides"], shallow)
+    walls = [(side, side), (floor, panel_coverage(wall, RECITAL["rear"], deep)),
+             (floor, panel_coverage(wall, RECITAL["ceiling"], (shallow+deep)/2))]
+    yield from scattered_paths(model, cells, points, points, rays, pickup, walls, air, RATE,
+                               exact_first=True, block=1024, tail_limit=1.e-9)
 
 
 def recital_kernel(model, angle):
-    # Sum delayed observations BEFORE integrating the modal impulse.
-    # A weakly damped metal mode then needs just one long recurrence.
-    # The cube's boundary gives 98 distinct outgoing directions.
-    rays = np.stack(np.mgrid[-2:3, -2:3, -2:3], axis=-1).reshape(-1, 3)
-    rays = rays[np.max(abs(rays), axis=1) == 2]
-    rays = rays/np.linalg.norm(rays, axis=1)[:, None]
-    paths = list(recital_paths(model, angle, rays))
-    length = max(len(h)+len(w)-1 for h, w in paths)
-    total = np.zeros((length, len(model[0])))
-    size = fft.next_fast_len(length, real=True)
-    # Bound temporary storage independently of modal count.
-    for start in range(0, total.shape[1], 32):
-        span = slice(start, start+32)
-        spectrum = 0.
-        for h, w in paths:
-            spectrum += fft.rfft(h[:, span].T, size)*fft.rfft(w, size)
-        total[:, span] = fft.irfft(spectrum, size)[:, :length].T
-    return shell.kernels(model[0], total)
+    return project_paths(model[0], recital_paths(model, angle, cube_directions(2)), RATE, tile=32)
 
 
 def microphones(model, forces):

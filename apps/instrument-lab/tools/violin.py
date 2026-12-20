@@ -10,7 +10,9 @@ import numpy as np
 from scipy.io import wavfile
 
 import cello_shell as shell
-from cello_prelude import DATA, cylinder_impedance, hair_card
+from cello_prelude import DATA, hair_card
+from elastic_alloy import axial_load, circular_rigidity, drawn_radius, fibre_section, point_inertia
+from enclosed_fluid import cylinder_impedance
 from modal_response import (ReceiverPlan, cardioid, crossed_pair, cube_directions,
                             record_loads, room_response)
 from room_boundary import air_propagation, diffuse_wall
@@ -56,9 +58,9 @@ def instrument(steel=False, station=None, metal=None):
              if s[0] == "scalar"}
         length = lengths[i]
         mu = np.pi*r*r*c["density"]
-        ei = c["young_modulus"]*np.pi*r**4/4
+        ei = circular_rigidity(r, c["young_modulus"])
         freq = 440*2**((OPEN[i]-69)/12)
-        tension = mu*(2*length*freq)**2-ei*(np.pi/length)**2
+        tension = axial_load(length, mu, ei, 2*length*freq)
         twist = np.sqrt(c["shear_modulus"]/c["density"])
         q = c["shear_modulus"]/(c["kelvin_voigt_shear_viscosity"]
                                 * c["shear_viscosity_constant_loss_reference_omega"])
@@ -66,12 +68,8 @@ def instrument(steel=False, station=None, metal=None):
             wires.append([length, tension, mu, ei, 0., 0., station, twist/(2*length), mu*twist/2, q])
         else:
             # Draw each wire to keep the steel-E setup's static preload.
-            # T = a A - b A² for area A. Use the smaller, flexible root.
             hz = 440*2**((GOLD_OPEN[i]-69)/12)
-            a = metal.density*(2*length*hz)**2
-            b = metal.young*np.pi/(4*length**2)
-            area = 2*tension/(a+np.sqrt(a*a-4*b*tension))
-            r = np.sqrt(area/np.pi)
+            r = drawn_radius(length, metal.density, metal.young, tension, hz)
             wires.append(metal.wire(length, 2*r, GOLD_OPEN[i], station))
             sections[i] = ("gold-14k-px0314", r)
             mu = wires[-1][2]
@@ -93,8 +91,7 @@ def bow(wires):
     c = hair_card()
     mass = c["violin_bow_hair_ribbon_mass"]
     length = c["violin_bow_hair_length_frog_to_tip"]
-    area = mass/(c["density"]*length)
-    inertia = area**2/(4*np.pi*c["violin_bow_hair_count_estimate"])
+    area, inertia = fibre_section(mass, c["density"], length, c["violin_bow_hair_count_estimate"])
     young = c["young_modulus_dynamic"]
     axial = [young*area, c["kelvin_voigt_young_viscosity_pw98_model"]*area, length]
     transverse = [mass, 60., young*inertia, 20., 64, 10., 2.]
@@ -127,10 +124,7 @@ def wolf_weight(wires):
     # In the actual solve both polarizations scatter at the mass and the
     # bridge moves. No frequency or damping of the shell is edited.
     omega = 2*np.pi*440*2**(4/12)
-    k = omega*np.sqrt(mu/tension)
-    mass = tension*k*sum(1/np.tan(k*d) for d in (distance, AFTERLENGTH-distance))/omega**2
-    if not np.isfinite(mass) or mass <= 0:
-        raise ValueError("G afterlength requires a positive finite sleeve mass")
+    mass = point_inertia(AFTERLENGTH, distance, tension, mu, omega)
     return 0, distance, mass
 
 

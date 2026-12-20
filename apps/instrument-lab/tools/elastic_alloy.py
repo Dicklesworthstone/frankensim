@@ -34,6 +34,61 @@ def circular_section(diameter, density, young):
     return area, density*area, young*area*diameter**2/16
 
 
+def circular_rigidity(radius, young):
+    """EI in N m² of a round section specified by its outer radius."""
+    if not (radius > 0 and young > 0):
+        raise ValueError("Expected a positive radius and modulus")
+    return young*np.pi*radius**4/4
+
+
+def drawn_radius(length, density, young, load, frequency):
+    """Flexible branch of the pinned-span dispersion relation at fixed load.
+
+    For a uniform round wire T = a A - b A². Use the rationalized
+    smaller root so the negligible-bending limit remains well resolved.
+    """
+    values = (length, density, young, load, frequency)
+    if not (np.isfinite(values).all() and min(values) > 0):
+        raise ValueError("Invalid round wire or frequency")
+    a = density*(2*length*frequency)**2
+    b = young*np.pi/(4*length**2)
+    discriminant = a*a-4*b*load
+    if discriminant < 0 or not np.isfinite(discriminant):
+        raise ValueError("The specified dispersion and load admit no real section")
+    area = 2*load/(a+np.sqrt(discriminant))
+    return np.sqrt(area/np.pi)
+
+
+def fibre_section(mass, density, length, count):
+    """Area and second moment of identical, freely sliding circular fibres.
+
+    In a tow, brush or unbonded strand each fibre bends about its own
+    centroid. Bonded laminates require the parallel-axis term instead.
+    """
+    values = (mass, density, length, count)
+    if not (np.isfinite(values).all() and min(values) > 0):
+        raise ValueError("Invalid unbonded fibre bundle")
+    area = mass/(density*length)
+    return area, area**2/(4*np.pi*count)
+
+
+def point_inertia(length, station, load, line_mass, omega):
+    """Mass balancing the two dynamic stiffnesses of a taut fixed-end span.
+
+    SI, angular frequency in rad/s. Ideal point clamp on a taut cable,
+    belt or stay. Each adjacent segment exerts T k cot(k d) per metre.
+    """
+    values = (length, station, load, line_mass, omega)
+    if not (np.isfinite(values).all() and min(values) > 0 and station < length):
+        raise ValueError("Expected an interior station on a tensile span")
+    k = omega*np.sqrt(line_mass/load)
+    stiffness = load*k*sum(1/np.tan(k*d) for d in (station, length-station))
+    mass = stiffness/omega**2
+    if not np.isfinite(mass) or mass <= 0:
+        raise ValueError("No positive point mass at this station and frequency")
+    return mass
+
+
 @dataclass(frozen=True)
 class Alloy:
     density: float

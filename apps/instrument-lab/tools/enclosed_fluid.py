@@ -7,6 +7,7 @@ Wall perturbations assume a thin, linear thermoviscous boundary layer.
 from dataclasses import dataclass
 
 import numpy as np
+from scipy import special
 from scipy.linalg import eigh
 
 
@@ -30,6 +31,22 @@ class Fluid:
 # Gas state from the native render at 293.15 K and 101325 Pa.
 AIR = Fluid(1.2041474027085484, 343.2239003386122, 1.813e-5, .0257, 1005., .4)
 CAVITY_LIMIT = 2*np.pi*2000/AIR.speed
+
+
+def cylinder_impedance(radius, omega, rho, viscosity):
+    """Unconfined transverse force per length per velocity in Pa s.
+
+    Offline frequency samples of fs-couple::air_path::cylinder's no-slip
+    Stokes continuum. The scaled Bessel functions cancel the common
+    exponential at high frequencies. Do not add a second air load to
+    a section whose measured losses already include this fluid.
+    """
+    omega = np.asarray(omega)
+    if not (np.isfinite([radius, rho, viscosity]).all() and min(radius, rho, viscosity) > 0
+            and np.all(np.isfinite(omega) & (omega > 0))):
+        raise ValueError("Expected a round section, viscous fluid and positive frequencies")
+    z = radius*np.sqrt(1j*omega*rho/viscosity)
+    return np.pi*viscosity*(z*z+4*z*special.kve(1,z)/special.kve(0,z))
 
 
 def standing_waves(points, weights, boundary, *, matched=False, limit=None, fluid=AIR,

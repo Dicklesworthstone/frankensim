@@ -5,7 +5,8 @@ import numpy as np
 
 from baffled_radiation import BaffledSurface, Screen, observe
 from duct_observation import volume_paths, receive_flows
-from elastic_alloy import axial_load, distributed_mass, yellow_gold
+from elastic_alloy import (axial_load, circular_rigidity, distributed_mass, drawn_radius,
+                           fibre_section, point_inertia, yellow_gold)
 from enclosed_fluid import Fluid, compression_form, wall_loss
 from modal_response import ReceiverPlan, record_loads
 from orthotropic_panel import Collar, Sheet, reduce_panel
@@ -14,6 +15,28 @@ from room_boundary import compression_paths, pressure_trains, receiver_images
 
 
 class PanelCavity(unittest.TestCase):
+    def test_g1_conveyor_cable_and_fibre_tow(self):
+        # A symmetric cable carries a block at the midpoint. Choose kL/2
+        # = pi/4, where the slope at the block equals k times its travel.
+        length, tension, mu = 2., 144., .25
+        k = np.pi/(2*length)
+        omega = k*np.sqrt(tension/mu)
+        mass = point_inertia(length, length/2, tension, mu, omega)
+        self.assertAlmostEqual(mass*omega**2, 2*tension*k)
+        with self.assertRaises(ValueError):
+            point_inertia(length, 0., tension, mu, omega)
+        # Splitting a rod into sixteen equal, free filaments keeps the
+        # mass and axial stiffness but divides the bending stiffness by 16.
+        r, rho, e = .001, 7800., 2.e11
+        rod_mass = rho*length*np.pi*r*r
+        area, second = fibre_section(rod_mass, rho, length, 16)
+        self.assertAlmostEqual(area/(np.pi*r*r), 1.)
+        self.assertAlmostEqual(16*e*second/circular_rigidity(r, e), 1.)
+        speed = np.sqrt((tension+e*np.pi*r**4/4*(np.pi/length)**2)/(rod_mass/length))
+        self.assertAlmostEqual(drawn_radius(length, rho, e, tension, speed/(2*length))/r, 1.)
+        with self.assertRaises(ValueError):
+            drawn_radius(length, rho, e, tension, .001)
+
     def test_g1_rig_force_measurement_across_partitions(self):
         # A three-axis shaker applies timed impulses. The last response
         # arrives after three block boundaries, even on the partial block.
