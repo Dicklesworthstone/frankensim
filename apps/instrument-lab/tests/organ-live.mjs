@@ -264,6 +264,26 @@ try{
     assert.equal(await page.getAttribute("#field","aria-pressed"),"true");
     await page.click("#field");
   }
+  // A cancelled or refused note must still consume its key's repeats.
+  // A fresh press on the same stop should then work normally.
+  const treble=page.locator("#treble");
+  for(const key of ["Space","Enter","NumpadEnter"]){
+    if(key==="NumpadEnter")await down("sdfgh");
+    await c4.focus();
+    await page.keyboard.down(key);
+    if(key==="Space")await page.click("#release");
+    if(key==="Enter")await page.keyboard.press("Escape");
+    assert.equal(await c4.getAttribute("aria-pressed"),"false");
+    assert.equal(await held(),key==="NumpadEnter"?5:0);
+    await treble.focus();
+    await page.keyboard.down(key);
+    await page.keyboard.up(key);
+    assert.equal(await treble.getAttribute("aria-pressed"),"true");
+    await page.keyboard.press(key);
+    assert.equal(await treble.getAttribute("aria-pressed"),"false");
+    await page.keyboard.press(key);
+    if(key==="NumpadEnter")await up("sdfgh");
+  }
   // A second accessible activation owns its full tap after Release all.
   assert.equal(await c4.evaluate(async key=>{
     const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));

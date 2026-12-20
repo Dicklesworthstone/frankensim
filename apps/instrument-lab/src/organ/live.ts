@@ -283,21 +283,29 @@ el("pedal").onclick=()=>range(compass);
 window.addEventListener("blur",releaseAll);
 window.addEventListener("pagehide",releaseAll);
 document.addEventListener("visibilitychange",()=>{if(document.hidden)releaseAll();});
+// A physical key can outlive its note (Escape, Release all or a sixth
+// note refused). Keep its repeats out of whichever control takes focus.
+const noteKeys=new Set<string>();
 window.addEventListener("keydown",e=>{
+  const focused=(e.key===" "||e.key==="Enter")&&e.target instanceof HTMLButtonElement
+    ?keys.indexOf(e.target):-1;
   if(e.repeat){
-    // A view or stop can take focus while Enter still holds a pipe.
-    // Its auto-repeat must not activate the newly focused control.
-    if(held.has(e.code))e.preventDefault();
+    if(focused>=0||noteKeys.has(e.code))e.preventDefault();
     return;
   }
-  if(e.altKey||e.ctrlKey||e.metaKey)return;
+  // A previous key-up may have happened outside the window.
+  noteKeys.delete(e.code);
+  if(focused<0&&(e.altKey||e.ctrlKey||e.metaKey))return;
   if(e.code==="Escape")releaseAll();
   if(e.code==="Digit1"||e.code==="Digit2")range(e.code==="Digit1"?0:compass);
   if(e.code==="Digit3"||e.code==="Digit4")stopButtons[e.code==="Digit3"?0:1]!.click();
-  const j=bindings.get(e.code);
-  if(j!==undefined){e.preventDefault();press(e.code,j);}
+  const j=focused>=0?focused:bindings.get(e.code);
+  if(j!==undefined){e.preventDefault();noteKeys.add(e.code);press(e.code,j);}
 });
-window.addEventListener("keyup",e=>release(e.code));
+window.addEventListener("keyup",e=>{
+  if(noteKeys.delete(e.code))e.preventDefault();
+  release(e.code);
+});
 const keys=ids.slice(0,2*compass).map((_,j)=>{
   const row=j<compass?board:pedals;
   const note=j%compass;
@@ -308,11 +316,6 @@ const keys=ids.slice(0,2*compass).map((_,j)=>{
   key.style.left=lower.slice(0,note).replaceAll(" ","").length*100/9+"%";
   key.innerHTML="<span>"+name(j)+"</span><kbd></kbd>";
   key.setAttribute("aria-pressed","false");
-  key.onkeydown=e=>{
-    if(e.key===" "||e.key==="Enter"){
-      e.preventDefault();if(!e.repeat)press(e.code,j);
-    }
-  };
   let tapTimer:number|undefined;
   key.onclick=e=>{
     if(e.detail!==0)return;
