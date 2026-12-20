@@ -19,6 +19,10 @@ pub struct Finger {
     pub superficial: [f64; 2],
     /// The thumb chain starts one joint earlier, at the CMC.
     pub thumb: bool,
+    /// Bearing on the palm side of the middle link, measured from
+    /// the proximal interphalangeal joint along and normal to the bone.
+    /// None uses the distal pulp instead.
+    pub middle: Option<[f64; 2]>,
 }
 
 impl Finger {
@@ -29,6 +33,26 @@ impl Finger {
     pub fn pose(&self, across: f64, down: f64) -> Option<[f64; 3]> {
         let [a, b, c] = self.length;
         let chord2 = across * across + down * down;
+        if let Some([s, h]) = self.middle {
+            // An eccentric point rigidly attached to link two. The
+            // finger curls *over* the support. Its free distal link
+            // still has mass and follows the DIP/PIP coupling.
+            if !(across > 0. && 0. < s && s <= b && h > 0. && h <= self.radius) {
+                return None;
+            }
+            let l = s.hypot(h);
+            let cosine = (chord2 - a * a - l * l) / (2. * a * l);
+            if cosine.abs() >= 1. {
+                return None;
+            }
+            let elbow = cosine.acos();
+            let pip = elbow - h.atan2(s);
+            if !(0.0..=110_f64.to_radians()).contains(&pip) {
+                return None;
+            }
+            let base = down.atan2(across) - (l * elbow.sin()).atan2(a + l * cosine);
+            return Some([base, pip, COUPLING * pip]);
+        }
         if !(across > 0. && down > 0. && chord2 < (a + b + c).powi(2)) {
             return None;
         }
@@ -59,7 +83,7 @@ impl Finger {
 
     /// Linearise the linkage in the direction of travel, with the
     /// transverse position set by the arm. Joint rates follow from the
-    /// inverse 2×2 fingertip Jacobian. Project segment inertia, ligament
+    /// inverse 2×2 contact Jacobian. Project segment inertia, ligament
     /// stiffness and tendon excursions onto the same coordinate.
     pub fn mechanics(&self, across: f64, down: f64) -> Option<Mechanics> {
         let q = self.pose(across, down)?;
@@ -68,8 +92,15 @@ impl Finger {
             angle += q[j];
             (self.length[j] * angle.cos(), self.length[j] * angle.sin())
         });
-        let dx = -links[1].1 - (1. + COUPLING) * links[2].1;
-        let dy = links[1].0 + (1. + COUPLING) * links[2].0;
+        let (dx, dy) = if self.middle.is_some() {
+            // Rotate the offset from the PIP to the *bearing point*.
+            (links[0].1 - down, across - links[0].0)
+        } else {
+            (
+                -links[1].1 - (1. + COUPLING) * links[2].1,
+                links[1].0 + (1. + COUPLING) * links[2].0,
+            )
+        };
         let det = -down * dy - across * dx;
         if det < 1e-6 {
             return None;
@@ -94,7 +125,8 @@ impl Finger {
             u += a;
             v += b;
         }
-        debug_assert!(u.abs() < 1e-6 && (v - 1.).abs() < 1e-6);
+        debug_assert!((-down * derivative[0] + dx * derivative[1]).abs() < 1e-6);
+        debug_assert!((across * derivative[0] + dy * derivative[1] - 1.).abs() < 1e-6);
         // Thumb extension and opposition arms from the same Table III
         // as the two thumb flexors on the hand card.
         let (extensor, intrinsic) = if self.thumb {

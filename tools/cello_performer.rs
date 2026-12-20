@@ -34,9 +34,18 @@ fn main() -> io::Result<()> {
     let path = names.next().expect("output");
     let opposition = names.next_if(|key| key == "--opposition").is_some();
     assert!(names.next().is_none());
-    let mut signature = [0; 4];
-    input.read_exact(&mut signature)?;
-    assert_eq!(&signature, b"FGR1");
+    let mut format = [0; 4];
+    input.read_exact(&mut format)?;
+    let extended = match &format {
+        b"FGR1" => false,
+        b"FGR2" => true,
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "expected FGR1 or FGR2",
+            ));
+        }
+    };
     let [frames, channels] = row(&mut input)?;
     assert!(frames.fract() == 0. && (1.0..=600001.).contains(&frames));
     assert!(channels.fract() == 0. && (1.0..=10.).contains(&channels));
@@ -55,6 +64,11 @@ fn main() -> io::Result<()> {
                 radius,
                 deep: [r, s, t],
                 superficial: [u, v],
+                middle: if extended {
+                    Some(row(&mut input)?)
+                } else {
+                    None
+                },
             },
             Motion::default(),
         ));
@@ -134,6 +148,7 @@ mod tests {
     // fixed wire, independent of any note or desired timing.
     const INDEX: Finger = Finger {
         thumb: false,
+        middle: None,
         length: [0.0463, 0.027, 0.0183],
         radius: 0.0085,
         deep: [0.01548, 0.01071, 0.00771],
@@ -151,6 +166,7 @@ mod tests {
     fn g1_opposed_thumb_balances_load_and_g3_pad_creeps_at_fixed_load() {
         let thumb = Finger {
             thumb: true,
+            middle: None,
             length: [0.044, 0.031, 0.023],
             radius: 0.010,
             deep: [0.0143, 0.0136, 0.0047],
@@ -178,6 +194,38 @@ mod tests {
             assert!(x >= 0. && (x - y).abs() < 1e-4);
         }
         assert!(digit.support(m, 0., 0.001).depth == 0.);
+    }
+
+    #[test]
+    fn g1_middle_link_bears_on_the_rod_while_the_distal_link_curls_past_it() {
+        let (s, h) = (0.014, 0.0075);
+        let grip = Finger {
+            middle: Some([s, h]),
+            ..INDEX
+        };
+        let surface = Surface {
+            gap: 0.,
+            action: 0.,
+            ..LINE
+        };
+        let (span, height) = (0.053, 0.002);
+        let system = grip.mechanics(span, height).unwrap();
+        let command = system.command(surface, 7.);
+        let mut digit = Motion::default();
+        for _ in 0..1600 {
+            let pad = digit.step(system, surface, command, 0.00025);
+            let [a, b, c] = grip.pose(span, height + digit.y).unwrap();
+            let x = grip.length[0] * a.cos() + s * (a + b).cos() - h * (a + b).sin();
+            let y = grip.length[0] * a.sin() + s * (a + b).sin() + h * (a + b).cos();
+            assert!((span - x).hypot(height + pad.depth - y) < 1e-10);
+            let tip = grip.length[0] * a.sin()
+                + grip.length[1] * (a + b).sin()
+                + grip.length[2] * (a + b + c).sin();
+            assert!(tip > y + 0.01);
+        }
+        let pad = digit.step(system, surface, command, 0.00025);
+        assert!((pad.force - 7.).abs() < 1e-4);
+        assert!(grip.pose(0.069, 0.).is_none());
     }
 
     #[test]
