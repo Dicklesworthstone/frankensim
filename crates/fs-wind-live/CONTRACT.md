@@ -263,7 +263,8 @@ for `sample`. The G5 regression compares two voices for 4,800 frames,
 including all 24 outlet fluxes, power and microphone. The first E study
 checks the decimated overlap independently at packaging.
 
-With outlet observation, each sample reports three mean powers in watts.
+Each sample reports three mean powers in watts, even when the individual
+outlet fluxes are not recorded.
 They average the six native products of the blade pressure force and
 velocity, inlet pressure and net inflow, and negative damping force and
 velocity. The signs denote work on cane, work on air, and positive loss
@@ -341,3 +342,29 @@ split the 128-frame packets at 48 kHz frame boundaries. The 5 ms force
 ramp ends at the last estimated contact. Gap and lip travel limits still
 apply. G1 checks the control integrals and G3 checks that additional packet
 splits leave both the waveforms and the probe readings unchanged.
+
+## Duduk
+
+`profile::duduk_player` (fine grid) advances the straight double reed,
+ten vents and the supported grasp together. A command requests muscle
+targets. Open bits and optional partial travel are converted to actual
+clearance by the fingers, sprung key or knee. Every 12 audio frames a
+player step consumes the preceding mean blade opening and vent loads.
+The column receives interpolated lifts. The two lips act on one relative
+blade coordinate. A shunt on the last oral volume exchanges air with a
+finite cheek reservoir. The posterior seal can disconnect the oral duct
+while a separate, estimated nasal inflow replenishes the breath budget.
+
+`Player::observe` exports 128 values in the order and units specified
+on that method. The browser entry points `duduk_open` and `duduk_play`
+use the low E player. A successful block exposes 128 microphone samples
+(2 Pa full scale), 128 inlet pressures in Pa, 128 gaps in µm, then one
+snapshot of 6 reed, 96 duct, 128 player and 41 airway values. The caller
+must copy before the next call. Failure returns zero.
+
+The [performance notes](../../data/instruments/phrases/duduk.md) distinguish
+the published A geometry, authored low E and 14K material experiment.
+The reduced player assumes two degrees of freedom per digit, fixed palms
+and estimated tissue and muscle parameters. No claim of anatomical
+validation, matched concert pitch, similarity to a particular performer,
+or playability of the metal specimen follows from a successful run.

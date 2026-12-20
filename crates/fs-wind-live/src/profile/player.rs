@@ -3,8 +3,9 @@
 //! SI throughout except in the explicitly labelled observer arrays.
 //!
 //! Each digit has three massive links. Synergistic grasp projects three
-//! joint rotations onto a single curl coordinate. Abduction and the palm
-//! base stay fixed for the grip. The thumb uses CMC, MCP and IP instead.
+//! joint rotations onto a single curl coordinate. A second coordinate
+//! spreads the fingers at the metacarpals. Palm bases are held fixed.
+//! The thumb uses CMC, MCP and IP instead of MCP, PIP and DIP.
 //! This is a constrained mechanism, not three independent torque commands.
 //! See data/instruments/phrases/duduk.md for sources and assumptions.
 use crate::{Refusal, Sample, Voice, SAMPLE_RATE};
@@ -14,7 +15,7 @@ const STEP: usize = 12;
 const DT: f64 = STEP as f64 / SAMPLE_RATE as f64;
 const RAYS: usize = 12;
 const N: usize = 10;
-pub const OBSERVATIONS: usize = N*8 + 12;
+pub const OBSERVATIONS: usize = N*11 + 18;
 
 // Compression in series. Stratum corneum, epidermis, dermis, fat pad.
 // Nominal moduli from doi:10.1371/journal.pone.0269722, table 2.
@@ -42,10 +43,11 @@ struct Linkage {
     scale:f64,
     reach:f64,
     lever:f64,
+    lift:f64,
     flex:f64,
     ext:f64,
     // Curvature of finger pulp and cylindrical wall evaluated at the rim.
-    sectors:[[f64;2];RAYS],
+    sectors:[[f64;3];RAYS],
     area:f64,
     width:f64,
     surface:f64,
@@ -56,10 +58,14 @@ struct Linkage {
 struct Curl{
     q:f64, speed:f64, command:f64, flex:f64, ext:f64, passive:f64,
     clearance:f64, force:f64, compression:f64, coverage:f64,
+    spread:f64, lateral_rate:f64, abduction:f64, reaction:f64, seated:u16,
+    extension:f64,flank:f64,
 }
 
 struct Pose{
     reach:f64, depth:f64, arm:f64, inertia:f64, bias:f64,
+    lateral:f64, coupling:f64, reach_rate:f64,
+    joints:[[f64;4];4],
 }
 
 impl Linkage{
@@ -68,6 +74,8 @@ impl Linkage{
         let (mut vx,mut ax,mut az)=(0.,0.,0.);
         // Reflect a small amount of tendon/muscle inertia at the knuckle.
         let (mut inertia,mut bias)=(0.000016,0.);
+        let (mut lateral,mut coupling)=(0.000016,0.);
+        let mut joints=[[0.;4];4];
         for i in 0..3{
             let a=self.axis[i];
             let (sn,cs)=(self.pose[i]+a*q).sin_cos();
@@ -76,12 +84,17 @@ impl Linkage{
             let mass=[0.018,0.008,0.005][i]*self.scale.powi(3);
             let (v,w)=(vx-0.5*z*a,arm+0.5*x*a);
             inertia+=mass*(v*v+w*w+(self.lengths[i]*a).powi(2)/12.);
+            // The transverse radius changes with curl. Half its inertia
+            // derivative enters both rows of the Lagrange equation.
+            lateral+=mass*((reach+0.5*x).powi(2)+x*x/12.);
+            coupling+=mass*((reach+0.5*x)*v-x*z*a/12.);
             // 1/2 dM/dq for the velocity-squared term.
             bias+=mass*(v*(ax-0.5*x*a*a)+w*(az-0.5*z*a*a));
             vx-=z*a; arm+=x*a; ax-=x*a*a; az-=z*a*a;
             reach+=x;depth+=z;
+            joints[i+1]=[reach,depth,vx,arm];
         }
-        Pose{reach,depth,arm,inertia,bias}
+        Pose{reach,depth,arm,inertia,bias,lateral,coupling,reach_rate:vx,joints}
     }
 
     // Pollard & Gilbert 2002, figs 8 and 9. The distal contact point
@@ -96,9 +109,13 @@ impl Linkage{
         let (a,b,c)=if thumb {(0.58,0.68,0.42)}else{(0.72,0.57,0.32)};
         let mut l=Self{origin:[0.;3], plane:[0.;2], side,lengths,pose,
             axis:[a,a+b,a+b+c],scale,reach:0.,lever:0.,
+            // Full excursions beyond the area-saturating stroke.
+            // In the film at 26.5 s the right middle finger is well
+            // clear of its neighbours. Amplitudes estimated in mm.
+            lift:if target[1]<0. && id==2 {0.020}else{[0.,0.007,0.011,0.006,0.004][id]},
             flex:scale*(0.0111*a+0.0079*b+0.0041*c),
             ext:scale*(0.0086*a+0.0026*b+0.0019*c),
-            sectors:[[0.;2];RAYS],area:PI*radius*radius,width:0.,surface:target[2],rise};
+            sectors:[[0.;3];RAYS],area:PI*radius*radius,width:0.,surface:target[2],rise};
         let home=l.pose_at(0.);
         l.reach=home.reach;
         l.lever=home.arm;
@@ -114,7 +131,7 @@ impl Linkage{
             let along=radius*(cs*dx+sn*dy);
             let across=radius*(cs*dy-sn*dx);
             let relief=target[2]-(target[2].powi(2)-(radius*sn).powi(2)).sqrt();
-            *sector=[along,relief+across*across/(2.*0.012*scale)];
+            *sector=[l.reach+along,across,relief];
         }
         l.width=2.*PI*radius*0.002/RAYS as f64;
         l
@@ -129,17 +146,121 @@ impl Linkage{
 
     // Equal-area clearance around the actual hole. Partial cover may
     // contact the rim on one side while the opposite side still vents.
-    fn rim(&self, c:&mut Curl, d:f64, slip:f64, velocity:f64){
+    fn rim(&self, c:&mut Curl, d:f64, pose:&Pose)->f64{
         let mut open=0.;
-        for [offset,sag] in self.sectors{
-            let h=sag+(offset-slip).powi(2)/(2.*0.016*self.scale)-d;
+        let mut correction=0.;
+        let reach=pose.reach;
+        let (sn,cs)=c.spread.sin_cos();
+        let (a,b)=(0.016*self.scale,0.012*self.scale);
+        for (j,[along,across,relief]) in self.sectors.into_iter().enumerate(){
+            let x=along*cs+across*sn-reach;
+            let y=across*cs-along*sn;
+            let h=relief+0.5*(x*x/a+y*y/b)-d;
             if h<0. {
+                let dh=y*(x/a-(reach+x)/b);
+                // Changing curl brings the pad down AND draws it across
+                // the hole. Both derivatives of the gap enter the rate
+                // of compression and the transpose force map.
+                let slip=x/a*pose.reach_rate;
+                let closing=(pose.arm+slip)*c.speed-dh*c.lateral_rate;
+                let force=self.width*pressure(-h,closing);
+                correction-=slip*force;
                 c.compression=c.compression.max(-h);
-                c.force+=self.width*pressure(-h,velocity);
+                c.force+=force;
+                c.reaction+=dh*force;
+                c.seated|=1<<j;
                 c.coverage+=1./RAYS as f64;
             }else{open+=h;}
         }
         c.clearance=(open/(RAYS as f64*self.rise)).min(1.);
+        correction
+    }
+}
+
+#[derive(Default,Clone,Copy)]
+struct Load{normal:f64, curl:f64, splay:f64, web:f64}
+
+type Vector=[f64;3];
+fn difference(a:Vector,b:Vector)->Vector{std::array::from_fn(|i|a[i]-b[i])}
+fn dot(a:Vector,b:Vector)->f64{a[0]*b[0]+a[1]*b[1]+a[2]*b[2]}
+
+#[derive(Clone,Copy)]
+struct AxisPoint{
+    centre:Vector, curl:Vector, splay:Vector, radius:f64,
+}
+
+impl AxisPoint{
+    fn between(self,b:Self,t:f64)->Self{
+        let interp=|a:Vector,b:Vector|std::array::from_fn(|i|a[i]+t*(b[i]-a[i]));
+        Self{centre:interp(self.centre,b.centre),curl:interp(self.curl,b.curl),
+            splay:interp(self.splay,b.splay),radius:self.radius+t*(b.radius-self.radius)}
+    }
+}
+
+struct FingerAxis{
+    points:[AxisPoint;4],
+    lengths:Vector,
+    rates:[f64;2],
+}
+
+impl FingerAxis{
+    fn new(f:&Linkage,p:&Pose,c:&Curl)->Self{
+        let (sn,cs)=c.spread.sin_cos();
+        let [a,b]=f.plane;
+        let (u,v)=(a*cs+b*sn,b*cs-a*sn);
+        let points=std::array::from_fn(|i|{
+            let [r,h,dr,dh]=p.joints[i];
+            let [x,y,z]=f.origin;
+            AxisPoint{centre:[x+u*r,y+v*r,z-h],curl:[u*dr,v*dr,-dh],splay:[v*r,-u*r,0.],
+                radius:[0.0101,0.00892,0.00787,0.00713][i]*f.scale.sqrt()}
+        });
+        Self{points,lengths:f.lengths,rates:[c.speed,c.lateral_rate]}
+    }
+
+    fn nearest(&self,x:Vector)->AxisPoint{
+        let mut nearest=self.points[0];
+        let mut dist=f64::INFINITY;
+        for j in 0..3{
+            let a=self.points[j];
+            let b=self.points[j+1];
+            let line=difference(b.centre,a.centre);
+            let s=(dot(line,difference(x,a.centre))/self.lengths[j].powi(2)).clamp(0.,1.);
+            let p=a.between(b,s);
+            let d=difference(x,p.centre);
+            if dot(d,d)<dist{dist=dot(d,d);nearest=p;}
+        }
+        nearest
+    }
+}
+
+// Integrate along the flank of each adjacent pair once. Use the same
+// skin and pulp on either side, sharing overlap equally. The approximate
+// transverse contact band is the chord on the reduced radius. Projection
+// back through BOTH Jacobians preserves the power of the action/reaction
+// pair. The proximal quarter of the first link lies in the finger web.
+fn neighbours(a:&FingerAxis,b:&FingerAxis,la:&mut Load,lb:&mut Load){
+    for (j,t,portion) in [(0,0.4375,0.375),(0,0.8125,0.375),(1,0.25,0.5),
+                         (1,0.75,0.5),(2,0.25,0.5),(2,0.75,0.5)]{
+        let x=a.points[j].between(a.points[j+1],t);
+        let y=b.nearest(x.centre);
+        let offset=difference(x.centre,y.centre);
+        let dist2=dot(offset,offset);
+        let sum=x.radius+y.radius;
+        if dist2>=sum*sum||dist2==0.{continue}
+        let dist=dist2.sqrt();
+        let normal=offset.map(|v|v/dist);
+        let projection=|p:AxisPoint|[dot(p.curl,normal),dot(p.splay,normal)];
+        let ja=projection(x);
+        let jb=projection(y);
+        let velocity=|j:[f64;2],f:&FingerAxis|j[0]*f.rates[0]+j[1]*f.rates[1];
+        let closing=velocity(jb,b)-velocity(ja,a);
+        let depth=sum-dist;
+        let width=2.*(2.*x.radius*y.radius*depth/sum).sqrt();
+        // Mean indentation of the parabolic strip is 2/3 of its peak.
+        let force=pressure(depth/3.,closing/2.)*width*portion*a.lengths[j];
+        la.normal+=force;lb.normal+=force;
+        la.curl+=force*ja[0];lb.curl-=force*jb[0];
+        la.splay+=force*ja[1];lb.splay-=force*jb[1];
     }
 }
 
@@ -174,19 +295,25 @@ enum Touch<'a>{
 }
 
 impl Curl{
-    fn step(&mut self,f:&Linkage,intent:f64,air:f64,touch:Touch<'_>,web:f64){
-        let p=f.pose_at(self.q);
+    fn step(&mut self,f:&Linkage,p:&Pose,intent:f64,air:f64,touch:Touch<'_>,contact:Load){
+        self.flank=contact.normal;
         let d=p.depth+0.0076-f.side*f.origin[2];
         let rate=p.arm*self.speed;
         let mut lift_force=air*f.area;
-        self.force=0.;self.compression=0.;self.coverage=0.;
+        let mut moment=contact.curl;
+        self.force=0.;self.compression=0.;self.coverage=0.;self.reaction=contact.splay;self.seated=0;
         let wish=match touch{
             Touch::Rim=>{
                 // The local wall radius is measured at the knuckle's
                 // home offset, including the pad thickness.
-                f.rim(self,d+f.surface,p.reach-f.reach,rate);
+                moment+=f.rim(self,d+f.surface,p);
                 lift_force*=1.-self.clearance;
-                0.0056-0.0136*intent
+                // Ease high after the release. A short embellishment
+                // need not extend as far as a sustained opening.
+                let lift=f.lift*intent.powi(8);
+                let time=if lift>self.extension{0.083}else{0.013};
+                self.extension+=DT*(lift-self.extension)/time;
+                0.0056-0.0136*intent-self.extension
             }
             Touch::Lever(key)=>{
                 let depression=Rocker::IN*key.angle.sin();
@@ -219,13 +346,72 @@ impl Curl{
         self.ext=(2.35*f.flex/f.ext-series*f.ext*excursion).max(0.);
         let active=f.flex*self.flex-f.ext*self.ext;
         // Collateral and volar restraints plus the adjoining extensor web.
-        let end_range=self.q-self.q.clamp(-0.12,0.11);
-        self.passive=-0.19*self.q-7.*end_range+0.036*web;
+        let end_range=self.q-self.q.clamp(if f.side<0.{-0.12}else{-0.305},0.11);
+        self.passive=-0.19*self.q-7.*end_range+contact.web;
         let stiffness=series*(f.flex*f.flex+f.ext*f.ext)+0.19;
         let drag=1.77*(p.inertia*stiffness).sqrt();
-        let torque=active+self.passive-p.arm*(self.force+lift_force)-drag*self.speed;
-        self.speed+=DT*(torque-p.bias*self.speed*self.speed)/p.inertia;
+        let torque=moment+active+self.passive-p.arm*(self.force+lift_force)-drag*self.speed;
+        // Opposed interossei at a 6 mm arm. On partial strokes the pulp
+        // rolls to one side. Full stops need no lateral command.
+        let centrifugal=p.coupling*self.lateral_rate*self.lateral_rate;
+        if f.side>0. {
+            let aim=0.050*4.*intent*(1.-intent);
+            self.abduction+=DT*(aim-self.abduction)/0.011;
+            let stiffness=2.*series*0.006f64.powi(2);
+            let drive=stiffness*(self.abduction-self.spread);
+            let restraint=0.14*self.spread+3.*(self.spread-self.spread.clamp(-0.09,0.09));
+            let drag=1.84*(p.lateral*(stiffness+0.14)).sqrt();
+            let cross=2.*p.coupling*self.speed*self.lateral_rate;
+            self.lateral_rate+=DT*(drive+self.reaction-restraint-drag*self.lateral_rate-cross)/p.lateral;
+            self.spread+=DT*self.lateral_rate;
+        }
+        self.speed+=DT*(torque-p.bias*self.speed*self.speed+centrifugal)/p.inertia;
         self.q+=DT*self.speed;
+    }
+}
+
+// Recruitment of a finite population makes a held contraction fluctuate.
+// Each motor unit excites a twitch t exp(-t/tau) with unit DC gain at the
+// mean firing rate. Blair, Exp Neurol (1988), PMID 3338522, reports 16–90
+// ms contraction times and variable interspike intervals. Population,
+// spread and mean interval below are estimates, not measured on a player.
+const UNITS:usize=160;
+struct Recruitment {
+    ticks:[u16;UNITS], count:[u32;UNITS], identity:u64, decay:f64,
+    excited:f64, tension:f64,
+}
+impl Recruitment{
+    const MEAN:u16=180; // 45 ms
+    fn new(identity:u64,peak:f64)->Self{
+        Self{
+            ticks:std::array::from_fn(|i|1+(i*Self::MEAN as usize/UNITS) as u16),
+            count:[0;UNITS], identity, decay:(-DT/peak).exp(), excited:0., tension:0.,
+        }
+    }
+    fn contract(&mut self,effort:f64)->f64{
+        let mut firing=0;
+        for (unit,timer) in self.ticks.iter_mut().enumerate(){
+            *timer-=1;
+            if *timer==0{
+                // Counter keyed by lip, motor unit and that unit's spike.
+                let n=self.count[unit];
+                self.count[unit]=n.wrapping_add(1);
+                let k=(self.identity<<48)|(unit as u64)<<32|n as u64;
+                let mut z=k.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+                z=(z^(z>>30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+                z=(z^(z>>27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+                z^=z>>31;
+                *timer=Self::MEAN-76+(((z>>32)*153)>>32) as u16;
+                firing+=1;
+            }
+        }
+        // Two first-order compartments in series. Preserve the integral
+        // of each twitch independent of the update interval.
+        let activation=effort*firing as f64*(Self::MEAN as f64/UNITS as f64);
+        let alpha=1.-self.decay;
+        self.tension+=alpha*(self.excited-self.tension);
+        self.excited+=alpha*(activation-self.excited);
+        self.tension
     }
 }
 
@@ -250,11 +436,18 @@ impl Lip {
     }
 }
 
-#[derive(Default)]
 struct Mouth{
     upper:Lip, lower:Lip, tonic:f64, roll:f64, roll_rate:f64, gap:f64, mean:f64, tongue:f64,
+    elevators:Recruitment,depressors:Recruitment,
 }
 impl Mouth{
+    fn new(rest:f64)->Self{
+        Self{
+            upper:Lip::default(), lower:Lip::default(),tonic:0.,roll:0.,roll_rate:0.,
+            gap:rest,mean:rest,tongue:0.,elevators:Recruitment::new(1,0.016),
+            depressors:Recruitment::new(2,0.027),
+        }
+    }
     fn step(&mut self,unloaded:f64,k:f64,goal:[f64;3],observed:f64){
         let [gap,roll,tongue]=goal;
         // Relative aperture motion is twice one blade's displacement.
@@ -268,8 +461,10 @@ impl Mouth{
         let displacement=0.5*ARM*(unloaded-self.mean);
         // Upper lip bears the slow part of the squeeze. The mobile
         // lower lip supplies the remainder, including the vibrato.
-        self.upper.step(self.tonic,displacement,0.004);
-        self.lower.step((2.*target-self.tonic).max(0.),displacement,0.005);
+        let upper=self.depressors.contract(self.tonic);
+        let lower=self.elevators.contract((2.*target-self.tonic).max(0.));
+        self.upper.step(upper,displacement,0.004);
+        self.lower.step(lower,displacement,0.005);
         self.roll_rate+=DT*(24_000.*(roll-self.roll)-262.*self.roll_rate);
         self.roll=(self.roll+DT*self.roll_rate).clamp(0.,1.);
         let force=0.5*(self.lower.force+self.upper.force);
@@ -284,6 +479,7 @@ pub struct Player {
     hand:[Linkage;N], digits:[Curl;N], key:Option<Rocker>,
     knee:[f64;2],
     lips:Mouth,
+    breathing:[f64;3],
     goal:[f64;3],
     target:[f64;N],
     from:[f64;N], to:[f64;N],
@@ -321,9 +517,9 @@ impl Player{
         Ok(Self{
             voice,hand,digits:[Curl::default();N],key:lever.map(|density|Rocker{
                 inertia:4.1e-6*density,..Rocker::default()
-            }),knee:[0.;2],lips:Mouth{gap:free,mean:free,..Mouth::default()},
-            goal:[free,0.,0.],target:[0.;N],from:[0.;N],to:[0.;N],load:[0.;N],
-            mean_gap:0.,phase:0,
+            }),knee:[0.;2],lips:Mouth::new(free),
+            goal:[free,0.,0.],breathing:[0.;3],target:[0.;N],from:[0.;N],to:[0.;N],load:[0.;N],
+            mean_gap:free*STEP as f64,phase:0,
         })
     }
 
@@ -344,19 +540,38 @@ impl Player{
         Ok(())
     }
 
+    /// Cheek preparation, posterior tongue elevation, nasal effort.
+    /// Only complete tongue/velum contact isolates the inspiratory path.
+    pub fn breathe(&mut self,controls:[f64;3])->Result<(),Refusal>{
+        if !controls.iter().all(|c|(0.0..=1.).contains(c)){return Err(Refusal::Pressure)}
+        self.breathing=controls;
+        Ok(())
+    }
+
     fn move_player(&mut self){
+        self.voice.tract.breathe(self.voice.pressure,self.breathing,DT);
         self.from=self.to;
-        let q=self.digits.map(|c|c.q);
+        let poses:[Pose;N]=std::array::from_fn(|i|self.hand[i].pose_at(self.digits[i].q));
+        let mut contacts=[Load::default();N];
+        for bank in [0,5]{
+            let mut last:Option<usize>=None;
+            for i in bank..bank+5{
+                if self.hand[i].side<0.{continue}
+                if let Some(j)=last{
+                    let (before,after)=contacts.split_at_mut(i);
+                    let web=0.036*(self.digits[i].q-self.digits[j].q);
+                    before[j].web+=web;
+                    after[0].web-=web;
+                    neighbours(&FingerAxis::new(&self.hand[j],&poses[j],&self.digits[j]),
+                               &FingerAxis::new(&self.hand[i],&poses[i],&self.digits[i]),
+                               &mut before[j],&mut after[0]);
+                }
+                last=Some(i);
+            }
+        }
         for i in 0..N{
             let touch=if i!=9{Touch::Rim}else if let Some(k)=&mut self.key{Touch::Lever(k)}else{Touch::Rest};
-            let member=|j:usize|self.hand[j].side>0. && (j<5)==(i<5);
-            let mut web=0.;
-            if member(i){
-                for j in [i.saturating_sub(1),(i+1).min(N-1)]{
-                    if member(j){web+=q[j]-q[i];}
-                }
-            }
-            self.digits[i].step(&self.hand[i],self.target[i],self.load[i]/STEP as f64,touch,web);
+            self.digits[i].step(&self.hand[i],&poses[i],self.target[i],self.load[i]/STEP as f64,touch,contacts[i]);
             self.to[i]=self.digits[i].clearance;
             self.load[i]=0.;
         }
@@ -371,7 +586,7 @@ impl Player{
             self.to[9]=(self.knee[0]/self.hand[9].rise).clamp(0.,1.);
         }
         let p=&self.voice.geometry;
-        let observed=if self.mean_gap==0.{p.reed[0]}else{self.mean_gap/STEP as f64};
+        let observed=self.mean_gap/STEP as f64;
         self.lips.step(p.reed[0],p.reed[4],self.goal,observed);
         self.mean_gap=0.;
     }
@@ -398,6 +613,11 @@ impl Player{
     /// Curls (rad), maximum compression (mm), seated fraction,
     /// contact force, two tendon tensions (N), passive torque (mN m),
     /// normal velocity (m/s), followed by player and lever details.
+    /// Then cheek volume (mL), discharge (mL/s), seal (0..1),
+    /// posterior flow, nasal intake (mL/s) and unreplaced breath (mL).
+    /// Each digit ends with two further observations, spread (rad)
+    /// and the twelve actual seated sectors, bit 0 toward the foot.
+    /// Last ten values are the compressive loads from adjacent digits in N.
     pub fn observe(&self)->[f32;OBSERVATIONS]{
         let mut row=[0.;OBSERVATIONS];
         for (i,c) in self.digits.iter().enumerate(){
@@ -405,9 +625,109 @@ impl Player{
                 1e3*c.passive,self.hand[i].lever*c.speed].map(|x|x as f32));
         }
         let m=&self.lips;
-        row[80..].copy_from_slice(&[m.lower.inward*1e3,m.lower.compression*1e3,m.lower.force,m.mean*1e6,m.roll,
+        row[80..92].copy_from_slice(&[m.lower.inward*1e3,m.lower.compression*1e3,m.lower.force,m.mean*1e6,m.roll,
             self.key.as_ref().map_or(0.,|k|k.angle),self.key.as_ref().map_or(0.,|k|k.torque*1e3),
             self.knee[0]*1e3,m.upper.inward*1e3,m.upper.compression*1e3,m.upper.force,m.tongue].map(|x|x as f32));
+        row[92..98].copy_from_slice(&self.voice.tract.cheek_state().map(|x|x as f32));
+        for (i,c) in self.digits.iter().enumerate(){
+            row[98+2*i]=c.spread as f32;
+            row[99+2*i]=c.seated as f32;
+            row[118+i]=c.flank as f32;
+        }
         row
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profile::{DUDUK_LOW, duduk_player};
+
+    #[test]
+    fn g0_duduk_rim_and_sprung_key_follow_the_hand() {
+        let mut player = duduk_player(DUDUK_LOW).unwrap();
+        let mut move_hand = |mask, shade| {
+            player.command(mask, 0., 300e-6, 0., 0., shade).unwrap();
+            let initial = *player.voice.lifts();
+            for _ in 0..4800 {
+                player.sample().unwrap();
+            }
+            let state = player.observe();
+            assert!(state.iter().all(|v| v.is_finite()));
+            for i in 0..9 {
+                let seated = state[99 + 2*i] as u16;
+                assert_eq!(seated >> RAYS, 0);
+                let fraction = seated.count_ones() as f32 / RAYS as f32;
+                assert!((state[8*i+2] - fraction).abs() < 1e-6);
+            }
+            (initial, *player.voice.lifts(), state)
+        };
+        let (_, closed, fingers) = move_hand(0, None);
+        assert_eq!(&closed[..N], &[0.; N]);
+        assert!(fingers[6*8+1] > 0. && fingers[6*8+3] > 0.);
+        let (initial, partial, shaded) = move_hand(960, Some((6, 0.301)));
+        assert_eq!(initial, closed);
+        assert!(partial[6] > 0. && partial[6] < 1.);
+        assert!(partial[9] > 0. && shaded[85] > 0. && shaded[9*8+3] > 0.);
+        let (_, open, _) = move_hand(960, None);
+        assert!(open[6] > partial[6]);
+        let (_, back, _) = move_hand(0, None);
+        assert_eq!(&back[..N], &[0.; N]);
+    }
+
+    #[test]
+    fn g3_duduk_isolates_the_inhale_and_spends_stored_air() {
+        let mut p = duduk_player(DUDUK_LOW).unwrap();
+        p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        // Asking for nasal suction before the seal cannot divert the jet.
+        p.breathe([1., 0., 1.]).unwrap();
+        for _ in 0..19200 {
+            p.sample().unwrap();
+        }
+        let filled = p.observe();
+        assert_eq!(filled[96], 0.);
+        assert!(filled[92] > 0. && filled[92] <= 40.8);
+        p.breathe([1., 1., 1.]).unwrap();
+        let mut sum = 0.;
+        let mut squares = 0.;
+        let mut intake = 0.;
+        for i in 0..7200 {
+            let s = p.sample().unwrap();
+            if i >= 2400 {
+                sum += s.inlet;
+                squares += s.inlet * s.inlet;
+                if i % STEP == 0 {
+                    let state = p.observe();
+                    assert_eq!(state[94], 1.);
+                    assert_eq!(state[95], 0.);
+                    intake += state[96];
+                }
+            }
+        }
+        assert!(intake > 0. && p.observe()[92] < filled[92]);
+        let variance = squares / 4800. - (sum / 4800.).powi(2);
+        assert!(variance > 1., "reed lost the note during the seal");
+    }
+
+    #[test]
+    fn g5_duduk_rejected_commands_leave_live_probes_unchanged() {
+        let mut reference = duduk_player(DUDUK_LOW).unwrap();
+        let mut played = duduk_player(DUDUK_LOW).unwrap();
+        reference.voice.observe_outlets();
+        for p in [&mut reference, &mut played] {
+            p.command(896, 1800., 224e-6, 0., 0.051, None).unwrap();
+        }
+        assert!(played.breathe([1., f64::NAN, 0.]).is_err());
+        assert!(played.command(0, 0., 300e-6, 0., 0., Some((6, 0.3))).is_err());
+        let mut work = 0.;
+        for _ in 0..4800 {
+            let a = reference.sample().unwrap();
+            let b = played.advance::<false>().unwrap();
+            assert_eq!(a.microphone, b.microphone);
+            assert_eq!(a.power, b.power);
+            work += b.power[2];
+        }
+        assert!(work > 0.);
+        assert_eq!(reference.observe(), played.observe());
     }
 }

@@ -1,34 +1,104 @@
-// This worker owns one persistent solver. An audio block contains the axial
-// microphone, inlet and tip histories, plus a probe row from the final frame.
+// One player per worker. Credit comes back when an audio packet finishes
+// playing. The worker can keep solving while the UI is busy with WebGL,
+// without building up seconds of queued notes on faster computers.
+import {jointsWidth} from './dudukProbes'
+
 type Solver = {
   memory:WebAssembly.Memory
   duduk_open():number
   duduk_play(mask:number,pressure:number,opening:number,support:number,tongue:number,shade:number):number
 }
-let voice:Solver|undefined
+export type Gesture={key:number,mask:number,pressure:number,lip:number,gap:number,shade:number}
+const samples=128,blocks=6,count=samples*blocks,width=102+jointsWidth+41
 const worker=self as unknown as {postMessage(data:unknown,transfer?:Transferable[]):void}
+const channel=new MessageChannel()
+let voice:Solver|undefined,credit=0,working=false
+let now:Gesture|undefined,hold=0,attack=0,release=0,lastAir=0
+const requests:Gesture[]=[]
+function wake(){
+  if(working||!voice||!credit||(!requests.length&&!hold&&now?.key===-1))return
+  working=true
+  channel.port2.postMessage(null)
+}
+function failed(err:unknown){
+  voice=undefined
+  worker.postMessage({error:String(err)})
+}
+// Give the fingers time to settle before the first breath. Send a real
+// resting pose even when the audio graph is still suspended.
+function prepare(s:Solver){
+  if(s.duduk_open()!==samples)throw Error('Cannot open the reed model')
+  let ptr=0
+  for(let i=0;i<42;i++){
+    ptr=s.duduk_play(0,0,300,0,0,1)
+    if(!ptr)throw Error('Cannot seat the fingers')
+  }
+  const pose=new Float32Array(s.memory.buffer,ptr+12*samples,width).slice()
+  requests.length=0;hold=0;attack=0;release=0;lastAir=0;now=undefined;credit=7
+  worker.postMessage({ready:true,pose},[pose.buffer])
+}
+channel.port1.onmessage=()=>{
+  working=false
+  if(!voice)return
+  try{
+    // Preserve a light tap and leave time for the tongue to intervene
+    // between repeated notes. A held fingering can change legato.
+    const waiting=requests[0]?.key
+    if(waiting!==undefined&&(!hold||now?.key===waiting||now?.key===-1&&hold<=16||
+        now?.key!==-1&&waiting>=0&&hold>3&&hold<=10)){
+      const next=requests.shift()!
+      if(next.key!==now?.key){
+        attack=next.key>=0&&(!now||now.key===-1)?63:0
+        release=next.key<0?32:0
+        hold=next.key<0?20:attack?14:3
+      }
+      now=next
+    }
+    if(!now)return
+    const {mask,pressure,gap,lip,shade}=now
+    const t=performance.now(),out=new Float32Array(count*3+width)
+    for(let j=0;j<blocks;j++){
+      // A short initial push against the closed tongue, followed by
+      // a 104 ms relaxation. The column and blades have to start on
+      // their own. Taper the driving pressure on the last exhalation.
+      const tongue=attack>41?.305:0
+      const u=Math.min(1,attack/39)
+      const air=release?lastAir*release/32:pressure*(1+.24*u*u*(3-2*u))
+      if(attack>0)attack--
+      if(release>0)release--
+      else lastAir=air
+      const ptr=voice.duduk_play(mask,air,gap,lip,tongue,shade)
+      if(!ptr)throw Error('Wind solver refused this gesture')
+      const v=new Float32Array(voice.memory.buffer,ptr,3*samples+width)
+      for(let ch=0;ch<3;ch++)
+        out.set(v.subarray(ch*samples,(ch+1)*samples),count*ch+j*samples)
+      if(j+1===blocks)out.set(v.subarray(3*samples),3*count)
+    }
+    if(hold)hold--
+    credit--
+    worker.postMessage({out,elapsed:performance.now()-t,tail:now.key===-1&&!hold},[out.buffer])
+    wake()
+  }catch(err){failed(err)}
+}
 self.onmessage=async e=>{
   try{
     if(e.data.module){
       const {instance}=await WebAssembly.instantiate(e.data.module as ArrayBuffer)
       voice=instance.exports as unknown as Solver
-      if(voice.duduk_open()!==128)throw Error('Cannot open the reed model')
-      worker.postMessage({ready:true})
+      prepare(voice)
       return
     }
-    if(!voice)return
-    const {mask,pressure,gap,lip,shade}=e.data
-    const t=performance.now(),samples=128,blocks=12,count=blocks*samples
-    const out=new Float32Array(count*3+102)
-    for(let j=0;j<blocks;j++){
-      const ptr=voice.duduk_play(mask,pressure,gap,lip,0,shade)
-      if(!ptr)throw Error('Wind solver refused this gesture')
-      const v=new Float32Array(voice.memory.buffer,ptr,3*samples+102)
-      for(let ch=0;ch<3;ch++)
-        out.set(v.subarray(ch*samples,(ch+1)*samples),count*ch+j*samples)
-      if(j+1===blocks)out.set(v.subarray(3*samples),3*count)
+    if(e.data.credit)credit++
+    if(e.data.reset&&voice){
+      prepare(voice)
+      return
     }
-    worker.postMessage({out,elapsed:performance.now()-t},[out.buffer])
-  }catch(err){worker.postMessage({error:String(err)})}
+    if(e.data.shape){
+      const shape:Gesture=e.data.shape
+      if(requests.at(-1)?.key===shape.key)requests.pop()
+      if(requests.length>=6)requests.splice(0,requests.length-1)
+      requests.push(shape)
+    }
+    wake()
+  }catch(err){failed(err)}
 }
-export {}

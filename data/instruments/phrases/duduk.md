@@ -1,0 +1,106 @@
+# Duduk · Only I Will Remain
+
+## What to listen for
+
+Start on the apricot low E. In the first two seconds you can hear the
+longest air column speak. Watch the right hand as the player opens the
+lower holes for A. Choose **Reed** and **Next contact**. One press of +
+advances the blade by about 21 microseconds. The contact force can be
+positive while part of the slit still passes air. The two edges of this
+reed sit lower than its centre.
+
+Around 4:15, choose **Breath** and **Next inhale**. The player charges
+the cheeks before closing the back of the mouth. Follow the fall in stored
+volume while the nose takes air in. The flow past the seal falls to zero
+even though the flow through the reed continues. Listen again at normal
+speed. During **The long breath** the player rocks between A and B♭ by
+rolling one pad across a rim. The twelve marks in **Hands** show which
+parts of that rim touch the finger.
+
+## The performance
+
+The 31 phrases in `duduk.tsv` are a reading by ear of the solo in
+[Arsen Petrosyan's performance at Royan](https://www.youtube.com/watch?v=2BOvIMEXAYE).
+The orchestral lines are left out. The low part from about 4:08 to 5:23
+is especially hard to separate in the recording. The eight refills,
+fingerings, energy of each attack, lip rolls and release gestures are
+interpretive choices. The score uses the film clock. A pitch name
+requests a fingering and an effort. The oscillator has no pitch input.
+
+Each body gets one continuous 424-second run from rest with the same
+sequence of commands. No recorded sound enters the model. The three
+instruments can play quite different notes under the same hands.
+
+## Two bores and a change of material
+
+The A layout follows the Simon specimen in [Maugeais & Dalmont,
+What makes the duduk special](https://doi.org/10.1051/aacus/2024037).
+The drawing and published dimensions give a 442 mm column and a 12 mm
+bore. The 9 mm hole diameters come from the figure. The 5 mm chimneys
+come from the wall thickness. The cylinder includes the reed region.
+This idealisation omits the undercuts and the detailed internal shape of
+the cane. The model uses the paper's fitted 480 Hz resonance and damping
+for the loaded reed, an 18 mm slit width and a 0.30 mm unloaded gap.
+One moving coordinate measures the relative opening of the two blades.
+
+The low E is a new design for this line. It extends the column to 490 mm.
+The ten holes are 164, 184, 200, 228, 264, 284, 322, 356, 405 and 426 mm
+from the tip. The last has a spring-loaded lever under the right thumb.
+On the A body the thumb supports the barrel and a knee covers the low
+hole. The finger layout, player and room are estimates. The instrument
+in the film was not measured.
+
+The gold experiment exchanges the wall, key inertia and vibrating stock
+for 14K alloy at the same dimensions. It retains the participating lip
+mass and the external damping. The blade stiffness changes with Young's
+modulus, and blade mass changes with density at an assumed 0.15 mm scrape
+thickness. Try the same phrase on both low bodies. A much stiffer blade
+can simply stop oscillating under the available breath. Wall motion here
+is a radial compliance. Shell radiation, bending, yield and manufacture
+are outside this experiment. Grain, binding and the shape of the bridle
+are visual interpretations.
+
+## What the hands and mouth solve
+
+Every 2 ms the score specifies movement goals. At 4 kHz the player
+integrates each digit's curl and spread, tendon tensions, passive joint
+restraints, finger contact, lip motion and the thumb mechanism. The
+three links share a curl coordinate. The palms stay anchored. Finger
+geometry uses an index-finger template after [Pollard &
+Gilbert](https://publications.ri.cmu.edu/tendon-arrangement-and-muscle-force-requirements-for-humanlike-force-capabilities-in-a-robotic-finger),
+scaled for other digits. Each rim samples twelve clearances. Their sum
+sets the effective opening. Air pressure loads the finger in return.
+Adjacent fingers can press on each other.
+
+The fingertip uses four layers in series over rigid bone. Nominal
+moduli follow [the fingertip contact study, table 2](https://doi.org/10.1371/journal.pone.0269722).
+Thickness, rate dependence and stiffening under compression are estimates.
+The skin surface illustrates that compression. The simulation does not
+resolve a three-dimensional strain field.
+
+The lower lip stiffness estimate comes from [facial soft tissue
+measurements](https://pubmed.ncbi.nlm.nih.gov/25186433/). It also serves as
+a proxy for the upper lip. A finite population of motor units supplies
+the slow squeeze, with twitch times informed by [Blair's lower lip
+study](https://pubmed.ncbi.nlm.nih.gov/3338522/). The oral reservoir uses
+a moving wall with a combined area of 24 cm² and 17 mm of travel.
+[Cine MRI of circular breathing](https://pubmed.ncbi.nlm.nih.gov/25234541/)
+informs the sequence. The volume, muscle forces, timing and separate
+quasi-steady nasal intake are estimates.
+
+## From the column to the listener
+
+The fine grid in `fs-wind-live` uses 304 axial cells and six substeps
+per 48 kHz sample. Reed forces, flow through the slit, displaced air,
+the airway and the returning wave share a feedback loop. The tip is
+recorded at 48 kHz, the duct and airway at 1 kHz, and the hands and
+lips at 500 Hz. The power display shows local work rates. It leaves out
+other energy stores and losses.
+
+Each ear receives the delayed contributions of all ten holes and the
+open end. The room is an estimated 14.4 × 22.1 × 8.7 m box with image
+paths through order seven. The direct setting keeps the centre pair
+and removes reflected paths. All tracks use the same scale of 2 Pa at
+full scale. The 350 Hz filter for the moving radiation map applies to
+the display alone. **Play it** runs the low E solver in the browser
+and uses a direct microphone. It has no stored instrument samples.

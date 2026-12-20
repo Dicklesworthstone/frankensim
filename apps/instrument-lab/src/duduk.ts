@@ -1,16 +1,18 @@
 import './duduk.css'
 import {stage,type Probe} from './dudukStage'
-import {el,get,time,label,rate,panel,overlay,strip,Pages,views,type Take} from './dudukProbes'
-import {performer} from './dudukLive'
+import {el,get,time,label,rate,panel,overlay,strip,Pages,views,jointsWidth,breathPanel,type Take} from './dudukProbes'
+import {performer,type Instant} from './dudukLive'
+import {digitName,contactDiagram,jointAngles} from './dudukHands'
 
 const btn=(id:string)=>el<HTMLButtonElement>(id)
 const select=(id:string)=>el<HTMLSelectElement>(id)
 const input=(id:string)=>el<HTMLInputElement>(id)
 const pressed=(button:HTMLElement,on:boolean)=>button.setAttribute('aria-pressed',String(on))
 const say=(message:string)=>{el('notice').textContent=message}
-const fail=(error:unknown)=>{say(String(error));console.error(error)}
+const fail=(error:unknown)=>{say(String(error));console.error(error);btn('retry').hidden=false}
 const play=btn('play'),cue=select('cue'),material=select('material'),seat=select('seat'),seek=input('seek')
 const clock=el('clock'),frame=select('frame'),audio=new Audio()
+const hand=select('hand'),finger=select('finger')
 const idle:Probe={row:new Float32Array(96),tip:new Float32Array([300,0,0,0,0,0])}
 const empty:Float32Array=new Float32Array(2048)
 const presets:Record<string,string>={
@@ -25,6 +27,17 @@ let scene:Awaited<ReturnType<typeof stage>>,pages:Pages,take:Take,low:Take
 let live:ReturnType<typeof performer>|undefined
 let slow=false,loop=false,ready=false,exact=false,focus=0,lead=-1
 let previous=-1,lastTick=0,lastPaint=0,slowFrom=0,slowTime=0,waitPage=-1
+let trackRequest:AbortController|undefined,lastLive:Instant|undefined,lastPage=-1
+let resumeAfterLoad=false
+let divisor=400,slowUntil=Infinity
+function repaint(){previous=-1}
+
+function phraseStart(){
+  // Into the distance follows its neighbour by only 110 ms. A fixed
+  // pre-roll there would select and loop the end of the preceding phrase.
+  const rest=take.score[focus-1]?.end??0
+  return Math.round(rate*Math.max(rest,take.score[focus]!.notes[0]![0]-.15))
+}
 
 function progress(){
   const duration=take.seconds*rate
@@ -43,15 +56,16 @@ function progress(){
   el('return').hidden=t>326
   strip(take,cursor,focus)
 }
-function setSlow(on:boolean){
-  slow=on;pressed(btn('slow'),slow)
+function setSlow(on:boolean,speed=400,end=Infinity){
+  divisor=speed;slowUntil=end
+  slow=on;pressed(btn('slow'),slow&&divisor===400);pressed(btn('squeeze'),slow&&divisor===8)
   if(on){audio.pause();slowTime=performance.now();slowFrom=cursor;lead=-1}
 }
 function seekTo(n:number,stop=false){
   if(stop){setSlow(false);audio.pause()}
   cursor=n;lead=-1;exact=true;previous=-1
   progress()
-  if(slow)setSlow(true)
+  if(slow)setSlow(true,divisor,slowUntil)
   if(ready)audio.currentTime=cursor/rate
 }
 function updatePlay(){
@@ -65,28 +79,41 @@ function start(){
   if(cursor+1>=take.seconds*rate)seekTo(0)
   if(exact)audio.currentTime=cursor/rate
   exact=false
-  void audio.play().catch(fail)
+  void audio.play().catch(e=>{
+    if(e.name!=='AbortError')fail(e)
+  })
 }
 function changeView(next:string){
   view=next;previous=-1
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))pressed(b,b.dataset.view===next)
   const [title,description]=views[next]!
-  el('lens').textContent=next==='portrait'?material.selectedOptions[0]!.text:title
+  el('lens').textContent=next==='portrait'?live?'Apricot · Low E':material.selectedOptions[0]!.text:title
   el('hint').textContent=description
-  const drawing=['air','power','modes','spectrum'].includes(next)
+  const drawing=['air','power','modes','spectrum','breathing'].includes(next)
+  const manual=next==='hands',breathing=next==='breathing'
+  for(const id of ['hand','expose','anatomy'])el(id).hidden=!manual
+  el('standard').hidden=manual||breathing
+  el('mouth').hidden=!breathing
+  el('inhale').hidden=!breathing||!!live
+  for(const id of ['frame','river'])el(id).hidden=manual||drawing
+  el('labels').closest('label')!.hidden=drawing
+  for(const id of ['back','reset'])el(id).hidden=drawing
+  if(divisor===8&&!breathing)setSlow(false)
   el('space').style.visibility=drawing?'hidden':'visible'
   el('renderStatus').hidden=drawing
   for(const id of ['frame','back','reset','flow','labels'])el<HTMLButtonElement>(id).disabled=drawing
   if(!drawing){
     frame.value=next==='reed'?'tip':'whole'
-    scene.reset(frame.value)
+    scene.reset(manual?hand.value:frame.value)
   }
 }
 async function manifest(id:string){
   if(!manifests.has(id)){
     const bytes=await get('./'+id+'/index.json',import.meta.env.DUDUK_SETS?.[id])
     const m:Take=JSON.parse(new TextDecoder().decode(bytes))
-    if(m.geometry.length!==11||m.pages.length*2!==m.seconds||m.seconds!==424||m.score.length!==31)
+    if(m.instrument!==id||m.geometry.length!==11||m.grip.length!==10||m.grip.some(g=>g.length!==15)||
+      m.edge!==75||m.playerWidth!==jointsWidth||m.vocal.length!==43||m.pages.length*2!==m.seconds||
+      m.seconds!==424||m.score.length!==31||!Array.isArray(m.releases))
       throw Error('Incomplete performance')
     manifests.set(id,m)
   }
@@ -94,25 +121,40 @@ async function manifest(id:string){
 }
 async function switchTo(resume=false){
   const stamp=++edition,id=material.value,listener=seat.value
+  trackRequest?.abort()
+  const request=trackRequest=new AbortController()
+  btn('retry').hidden=true
+  audio.onloadedmetadata=null
+  resumeAfterLoad=resumeAfterLoad||resume
   ready=false;play.disabled=true;audio.pause();setSlow(false);lead=-1
   say('Opening the performance…')
+  try{
   const data=await manifest(id)
   if(stamp!==edition)return
   if(data.scoreHash!==low.scoreHash)throw Error('Score differs across instruments')
   if(!pages||model!==id){
+    pages?.focus(-3)
     model=id;take=data;pages=new Pages('./'+id+'/',take);waitPage=-1
-    scene.build(take.geometry,id==='gold')
+    scene.build(take.geometry,id==='gold',take.grip)
+    nameFingers(take)
     el('caption').textContent=presets[id]+' · 20 Dec 2026'
     btn('contact').disabled=btn('before').disabled=!take.contacts.length
+    btn('release').disabled=!take.releases.length
     changeView(view)
   }
   progress()
   const key=id+'/'+listener
   const file=async()=>{
-    if(tracks.has(key))return tracks.get(key)!
-    const bytes=await get('./'+key+'.flac',data.audio[listener])
+    const existing=tracks.get(key)
+    if(existing){tracks.delete(key);tracks.set(key,existing);return existing}
+    const bytes=await get('./'+key+'.flac',data.audio[listener],request.signal)
+    if(stamp!==edition)return ''
     const url=URL.createObjectURL(new Blob([bytes],{type:'audio/flac'}))
     tracks.set(key,url)
+    while(tracks.size>3){
+      const [first,old]=tracks.entries().next().value!
+      tracks.delete(first);URL.revokeObjectURL(old)
+    }
     return url
   }
   const [url]=await Promise.all([file(),pages.load(Math.floor(cursor/96000))])
@@ -122,66 +164,143 @@ async function switchTo(resume=false){
     if(stamp!==edition)return
     if(Math.abs(audio.duration-data.seconds)>.01){fail('Unexpected recording duration');return}
     ready=true;play.disabled=false;audio.currentTime=cursor/rate;exact=true
-    say('');if(resume)start()
+    say('');if(resumeAfterLoad)start()
+    resumeAfterLoad=false
+  }
+  audio.onerror=()=>{
+    if(stamp!==edition)return
+    if(tracks.get(key)===url){tracks.delete(key);URL.revokeObjectURL(url)}
+    fail(audio.error?.message??'Audio could not be decoded')
   }
   audio.src=url
+  }catch(e){if(stamp===edition)fail(e)}
 }
-function atContact(){
-  if(!take.contacts.length)return
-  const page=Math.floor(cursor/96000)
-  let next=take.contacts.find(n=>n>cursor)??take.contacts[0]!
-  const data=pages.cache.get(page)
-  if(data){
-    const tip=new Int16Array(data,768024,96000*6)
-    for(let n=cursor%96000+1;n<96000;n++){
-      if(tip[6*n+4]!>0&&tip[6*(n-1)+4]===0){next=96000*page+n;break}
+async function atEdge(closing:boolean,listen=false){
+  const edges=closing?take.contacts:take.releases
+  if(!ready||live||!edges.length)return
+  setSlow(false);audio.pause()
+  const from=cursor,page=Math.floor(from/96000),source=pages,version=edition
+  await source.load(page)
+  if(cursor!==from||version!==edition||live||!audio.paused||slow)return
+  let next=edges.find(n=>n>from)??edges[0]!
+  const entry=source.cache.get(page)
+  if(!entry)return
+  const tip=new Int16Array(entry,768024,96000*6)
+  for(let n=from%96000+1;n<96000;n++){
+    if((tip[6*n+4]!>0)===closing&&(tip[6*(n-1)+4]!>0)!==closing){
+      next=96000*page+n;break
     }
   }
-  seekTo(next,true);changeView('reed')
+  changeView('reed')
+  if(listen)leadIn(next)
+  else seekTo(next,true)
+}
+function leadIn(at:number){
+  if(live||!ready)return
+  if(loop)pressed(btn('loop'),loop=false)
+  seekTo(Math.max(0,at-1.9*rate),true)
+  lead=at;start()
+}
+function refill(action:'next'|'watch'|'listen'){
+  if(live||!take.refills.length)return
+  if(slow&&divisor===8&&action==='watch'){setSlow(false);return}
+  const t=cursor/rate
+  const time=take.refills.find(s=>s>t+(action==='next'?.05:-.65))??take.refills[0]!
+  pressed(btn('loop'),loop=false)
+  if(action==='listen'){leadIn(time*rate);return}
+  seekTo(rate*(time-(action==='watch'?.61:0)),true)
+  if(action==='watch')setSlow(true,8,Math.round(rate*(time+.58)))
+}
+function nameFingers(t:Take){
+  const current=finger.selectedIndex
+  finger.replaceChildren()
+  for(let i=0;i<10;i++){
+    finger.add(new Option(digitName(i,t.grip)))
+    el('fingers').children[i]!.classList.toggle('rear',!!t.geometry[i]![4])
+  }
+  finger.selectedIndex=current<0?6:current
+}
+function handPanel(probe:Probe,t:Take){
+  const p=probe.player
+  if(!p)return
+  const i=finger.selectedIndex,g=t.grip[i]!,thumb=g[5]!<0
+  const v=(j:number)=>p[8*i+j]!
+  el('force').textContent=v(3).toFixed(2)
+  el('pulp').textContent=v(1).toFixed(2)
+  el('flex').textContent=v(4).toFixed(2)+' N'
+  el('extend').textContent=v(5).toFixed(2)+' N'
+  el('ligament').textContent=v(6).toFixed(2)+' mN·m'
+  el('flank').textContent=p[118+i]!.toFixed(3)+' N'
+  const a=jointAngles(t.grip,i,p)
+  el('joint').textContent=(thumb?['CMC','MCP','IP']:['MCP','PIP','DIP'])
+    .map((name,j)=>name+' '+a[j]+'°').join('  ')
+  el('instruction').textContent=i===9?t.instrument==='a'?'Thumb on wood · knee clearance '+Math.max(0,p[87]!).toFixed(2)+' mm':
+    'Rocker '+(p[85]!*180/Math.PI).toFixed(1)+'° · pad lift '+(probe.row[20]!*4.5).toFixed(2)+' mm':
+    'Hole '+(i+1)+' · '+(7*probe.row[11+i]!).toFixed(2)+' mm effective gap'+
+    (thumb?'':' · '+Number((p[98+2*i]!*180/Math.PI).toFixed(1))+'° spread')
+  contactDiagram(el<HTMLCanvasElement>('touch'),v(1),v(2),v(3),i===9,Math.round(p[99+i*2]!))
 }
 function setLive(on:boolean){
+  if(on&&live?.failed){live.close();live=undefined}
   if(!!live===on)return
+  if(on){
+    say('');btn('retry').hidden=true
+    try{live=performer(low,say)}catch(e){fail(e);return}
+    if(!ready){edition++;trackRequest?.abort()}
+    resumeAfterLoad=false
+  }
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))pressed(b,(b.dataset.mode==='live')===on)
-  for(const name of ['air','power'])document.querySelector<HTMLButtonElement>('[data-view='+name+']')!.disabled=on
+  document.querySelector<HTMLButtonElement>('[data-view=air]')!.disabled=on
   material.disabled=on;el('transport').hidden=on;el('live').hidden=!on
   el('material').closest<HTMLElement>('.material')!.style.visibility=on?'hidden':'visible'
   btn('contact').disabled=btn('before').disabled=on||!take.contacts.length
+  btn('release').disabled=on||!take.releases.length
   if(on){
     audio.pause();setSlow(false);lead=-1
-    if(model!=='low')scene.build(low.geometry,false)
+    if(model!=='low'){
+      scene.build(low.geometry,false,low.grip)
+      nameFingers(low)
+    }
     el('caption').textContent='Live · low E · direct microphone, no room. Press a note and vary the air or lip support.'
-    live=performer(low,say)
   }else{
-    live?.close();live=undefined;say('')
-    if(model!=='low')scene.build(take.geometry,model==='gold')
+    live?.close();live=undefined;lastLive=undefined;say('')
+    if(model!=='low'){
+      scene.build(take.geometry,model==='gold',take.grip)
+      nameFingers(take)
+    }
     el('caption').textContent=presets[model]+' · 20 Dec 2026'
+    if(!ready)void switchTo()
   }
   changeView('portrait')
-  if(on)el('lens').textContent='Apricot · Low E'
 }
 function animate(ms:number){
   requestAnimationFrame(animate)
   if(!pages||ms-lastPaint<1000/60-1)return
   lastPaint=ms
+  const redraw=!el('renderStatus').hidden&&scene.needsDraw()
   let p:Probe|undefined,inlet=empty,gaps=empty,field=empty
   if(live){
     const data=live.read()
+    if(data===lastLive&&previous!==-1&&!redraw)return
+    lastLive=data
     p=data?.probe??idle;inlet=data?.inlet??empty;gaps=data?.gaps??empty
   }else{
     if(slow){
-      cursor=slowFrom+Math.floor((ms-slowTime)*rate/400000)
-      if(cursor>=take.seconds*rate-1)setSlow(false)
+      cursor=Math.min(slowUntil,slowFrom+Math.floor(Math.max(0,ms-slowTime)*rate/(divisor*1000)))
+      if(cursor>=take.seconds*rate-1||cursor>=slowUntil)setSlow(false)
       exact=true
     }else if(ready&&!audio.paused&&!audio.seeking)cursor=Math.round(audio.currentTime*rate)
     if(lead>=0&&cursor>=lead+rate*.28)seekTo(lead,true)
-    if(loop&&cursor>=take.score[focus]!.end*rate&&!audio.paused)seekTo(take.score[focus]!.notes[0]![0]*rate-rate*.15)
+    if(loop&&cursor>=take.score[focus]!.end*rate&&!audio.paused)seekTo(phraseStart())
     cursor=Math.min(take.seconds*rate-1,cursor)
-    if(cursor!==previous||ms-lastTick>550){
+    if(previous===cursor&&!redraw&&lastPage===pages.revision)return
+    if(cursor!==previous){
       progress();lastTick=ms
     }
     const i=Math.floor(cursor/96000)
     if(i!==waitPage){
       waitPage=i
+      pages.focus(i)
       for(const j of [i,i+1,i-1])void pages.load(j).catch(fail)
     }
     p=pages.probe(cursor)
@@ -190,49 +309,71 @@ function animate(ms:number){
       return
     }
     if(el('notice').textContent?.startsWith('Loading the matching'))say('')
+    lastPage=pages.revision
     inlet=pages.history(cursor,2048,2);gaps=pages.history(cursor,768,0)
     if(view==='air')field=pages.field(cursor)
   }
-  if(!el('renderStatus').hidden)scene.draw(p,view==='bore')
-  panel(p,inlet.subarray(-768),gaps)
-  overlay(scene,view,p,live?low.geometry:take.geometry,inlet,field,input('labels').checked,input('flow').checked)
+  if(!el('renderStatus').hidden)scene.draw(p,view==='bore',view==='hands',input('xray').checked)
+  if(view==='breathing')breathPanel(p,live?low:take)
+  else{
+    if(view==='hands')handPanel(p,live?low:take)
+    else panel(p,inlet.subarray(-768),gaps)
+    overlay(scene,view,p,live?low.geometry:take.geometry,inlet,field,input('labels').checked,input('flow').checked)
+  }
   previous=cursor
 }
 async function main(){
   const modal=el<HTMLDialogElement>('method')
-  btn('about').onclick=()=>modal.showModal()
+  btn('about').onclick=()=>{live?.stop();modal.showModal()}
   btn('close').onclick=()=>modal.close()
   for(let i=0;i<10;i++)el('fingers').append(document.createElement('i'))
   ;[scene,low]=await Promise.all([stage(el<HTMLCanvasElement>('space'),el('renderStatus')),manifest('low')])
   for(const line of low.score)cue.add(new Option(time(line.notes[0]![0])+' · '+line.title))
+  const loading=switchTo()
+  btn('retry').onclick=()=>{waitPage=-1;repaint();void switchTo(!audio.paused)}
+  for(const id of ['xray','flow','labels'])input(id).onchange=repaint
+  new ResizeObserver(repaint).observe(el('scene'))
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))b.onclick=()=>changeView(b.dataset.view!)
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))b.onclick=()=>setLive(b.dataset.mode==='live')
   material.onchange=seat.onchange=()=>{void switchTo(!audio.paused).catch(fail)}
   frame.onchange=()=>scene.reset(frame.value)
-  btn('reset').onclick=()=>scene.reset(frame.value)
+  btn('reset').onclick=()=>scene.reset(view==='hands'?hand.value:frame.value)
+  hand.onchange=()=>{
+    if(hand.value==='lever')finger.selectedIndex=9
+    if(hand.value==='left'&&finger.selectedIndex>=5)finger.selectedIndex=2
+    if(hand.value==='right'&&finger.selectedIndex<5)finger.selectedIndex=6
+    scene.reset(hand.value)
+  }
+  finger.onchange=()=>{
+    repaint()
+    if(hand.value==='both')return
+    hand.value=finger.selectedIndex<5?'left':finger.selectedIndex===9?'lever':'right'
+    scene.reset(hand.value)
+  }
   btn('back').onclick=()=>scene.turn()
   btn('expand').onclick=()=>pressed(btn('expand'),document.querySelector('main')!.classList.toggle('large'))
   play.onclick=()=>audio.paused?start():audio.pause()
   audio.onpause=audio.onplay=updatePlay
-  audio.onerror=()=>fail(audio.error?.message??'Audio could not be decoded')
   audio.onended=()=>seekTo(0,true)
   seek.oninput=()=>{pressed(btn('loop'),loop=false);seekTo(seek.valueAsNumber)}
   cue.onchange=()=>{
-    focus=cue.selectedIndex;seekTo(rate*(take.score[focus]!.notes[0]![0]-.15))
+    focus=cue.selectedIndex;seekTo(phraseStart())
   }
   btn('return').onclick=()=>{pressed(btn('loop'),loop=false);seekTo(326*rate)}
   btn('loop').onclick=()=>{
     loop=!loop;pressed(btn('loop'),loop)
-    if(loop&&cursor<take.score[focus]!.notes[0]![0]*rate)seekTo(rate*(take.score[focus]!.notes[0]![0]-.15))
+    if(loop&&cursor<take.score[focus]!.notes[0]![0]*rate)seekTo(phraseStart())
   }
-  btn('slow').onclick=()=>setSlow(!slow)
+  btn('slow').onclick=()=>setSlow(!slow||divisor!==400)
+  btn('nextInhale').onclick=()=>refill('next')
+  btn('squeeze').onclick=()=>refill('watch')
+  btn('refillSound').onclick=()=>refill('listen')
   for(const [i,name] of ['minus','plus'].entries())btn(name).onclick=()=>seekTo(cursor+(i?1:-1),true)
-  btn('contact').onclick=atContact
+  btn('contact').onclick=()=>void atEdge(true).catch(fail)
+  btn('release').onclick=()=>void atEdge(false).catch(fail)
   btn('before').onclick=()=>{
-    if(!pages.probe(cursor)?.tip[4])atContact()
-    const at=cursor
-    seekTo(Math.max(0,at-1.9*rate),true)
-    lead=at;start()
+    if(!pages.probe(cursor)?.tip[4])void atEdge(true,true).catch(fail)
+    else leadIn(cursor)
   }
   window.addEventListener('keydown',e=>{
     if(live||modal.open||e.target instanceof HTMLInputElement||e.target instanceof HTMLSelectElement)return
@@ -242,6 +383,6 @@ async function main(){
     }
   })
   requestAnimationFrame(animate)
-  await switchTo()
+  await loading
 }
 void main().catch(fail)

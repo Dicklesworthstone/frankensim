@@ -1,14 +1,18 @@
 import type {Geometry, Probe, stage} from './dudukStage'
+import {breathView,lipSection} from './dudukBreath'
 export const rate=48000
+// Corresponds to profile::player::OBSERVATIONS in fs-wind-live.
+export const jointsWidth=128
+const playerOffset=2172188
 export type Line={notes:[number,number][],title:string,end:number}
-export type Take={score:Line[],geometry:Geometry,vocal:number[],refills:number[],seconds:number,pages:string[],contacts:number[],audio:Record<string,string>,chart:Record<number,[number,number,number]>,scoreHash:string}
+export type Take={instrument:string,score:Line[],geometry:Geometry,grip:number[][],edge:number,shade:number,shadeC:number,vocal:number[],refills:number[],seconds:number,pages:string[],contacts:number[],releases:number[],playerWidth:number,audio:Record<string,string>,chart:Record<number,[number,number,number]>,scoreHash:string}
 export const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T
 export const time=(t:number)=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
 export const label=(n:number)=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'][n%12]+String(Math.floor(n/12)-1)
 const gold='#ffcd88',mint='#87ddce',thin='#bdd6cf28'
 type C=CanvasRenderingContext2D
-export async function get(url:string,sha?:string){
-  const res=await fetch(url)
+export async function get(url:string,sha?:string,signal?:AbortSignal){
+  const res=await fetch(url,{signal})
   if(!res.ok)throw Error('Missing '+url)
   const bytes=await res.arrayBuffer()
   if(sha){
@@ -21,19 +25,36 @@ export async function get(url:string,sha?:string){
 export class Pages{
   cache=new Map<number,ArrayBuffer>()
   active=new Map<number,Promise<void>>()
+  private requests=new Map<number,AbortController>()
+  private anchor=0
+  revision=0
   constructor(readonly path:string,readonly take:Take){}
+  focus(index:number){
+    this.anchor=index
+    for(const [i,controller] of this.requests){
+      if(Math.abs(i-index)>1){
+        controller.abort();this.requests.delete(i);this.active.delete(i)
+      }
+    }
+  }
   load(i:number):Promise<void>{
     if(i<0||i>=this.take.pages.length||this.cache.has(i))return Promise.resolve()
     const running=this.active.get(i)
     if(running)return running
-    const work=get(this.path+i+'.bin',this.take.pages[i]).then(data=>{
-      if(data.byteLength!==2172188)throw Error('Invalid probe page')
+    const controller=new AbortController()
+    this.requests.set(i,controller)
+    const work=get(this.path+i+'.bin',this.take.pages[i],controller.signal).then(data=>{
+      if(controller.signal.aborted)return
+      if(data.byteLength!==playerOffset+jointsWidth*(4+2*1000))throw Error('Invalid probe page')
       this.cache.set(i,data)
+      this.revision++
       if(this.cache.size>6){
-        const far=[...this.cache.keys()].sort((a,b)=>Math.abs(b-i)-Math.abs(a-i))[0]!
+        const far=[...this.cache.keys()].sort((a,b)=>Math.abs(b-this.anchor)-Math.abs(a-this.anchor))[0]!
         this.cache.delete(far)
       }
-    }).finally(()=>this.active.delete(i))
+    }).catch(error=>{if(!controller.signal.aborted)throw error}).finally(()=>{
+      if(this.requests.get(i)===controller){this.active.delete(i);this.requests.delete(i)}
+    })
     this.active.set(i,work)
     return work
   }
@@ -42,7 +63,13 @@ export class Pages{
     if(!a)return
     const n=t%96000
     const s=new Float32Array(a,0,6),q=new Int16Array(a,768024+n*12,6)
-    return {tip:s.map((k,i)=>k*q[i]!),row:new Float32Array(a,24+384*Math.floor(n/48),96)}
+    // Each multi-rate channel carries its own full scale. A player tick
+    // spans 96 samples, while the airway spans 48 and the tip just one.
+    const lips=new Int16Array(a,playerOffset+jointsWidth*(4+2*Math.floor(n/96)),jointsWidth)
+    const throat=new Int16Array(a,2008188+82*Math.floor(n/48),41)
+    return {tip:s.map((k,i)=>k*q[i]!),row:new Float32Array(a,24+384*Math.floor(n/48),96),
+      player:new Float32Array(a,playerOffset,jointsWidth).map((k,i)=>k*lips[i]!),
+      oral:new Float32Array(a,2008024,41).map((k,i)=>k*throat[i]!)}
   }
   history(t:number,count:number,channel:number){
     const data=new Float32Array(count)
@@ -75,7 +102,7 @@ function pen(id:string):[C,number,number]{
   }
   const c=canvas.getContext('2d')!
   c.setTransform(k,0,0,k,0,0);c.clearRect(0,0,w,h)
-  c.lineWidth=1;c.font='11px "JetBrains Mono", monospace';c.textBaseline='middle'
+  c.lineWidth=1;c.font='11px "JetBrains Mono", monospace';c.textBaseline='middle';c.textAlign='left'
   return [c,w,h]
 }
 function line(c:C,x:number,y:number,u:number,v:number,color:string){
@@ -156,8 +183,30 @@ export function panel(probe:Probe,history:Float32Array,gaps:Float32Array){
 }
 
 type Studio=Awaited<ReturnType<typeof stage>>
+export function breathPanel(probe:Probe,take:Take){
+  const p=probe.player
+  const [c,w,h]=pen('ink')
+  const [s,u,v]=pen('seal')
+  if(!p)return
+  breathView(c,w,h,probe,take.vocal)
+  lipSection(s,u,v,probe)
+  el('upper').textContent=p[90]!.toFixed(2)
+  el('lower').textContent=p[82]!.toFixed(2)
+  el('pocket').textContent=p[92]!.toFixed(1)+' mL'
+  el('volume').style.width=100*p[92]!/40.8+'%'
+  el('activity').textContent=p[93]!<0?'Into cheeks':'From cheeks'
+  el('discharge').textContent=Math.abs(p[93]!).toFixed(0)+' mL/s'
+  el('palate').textContent=p[95]!.toFixed(0)+' mL/s'
+  el('nostrils').textContent=p[96]!.toFixed(0)+' mL/s'
+  el('opening').textContent=probe.tip[0]!.toFixed(0)+' µm'
+  el('airway').textContent=p[94]!>.9999?'The tongue seals the mouth. The cheeks take over the air supply.':
+    p[96]!>0?'The player takes a breath between phrases.':p[94]!>0?'The tongue narrows the passage to the mouth.':
+    probe.row[0]!>0?'Breath crosses the glottis and passes between the blades.':'At rest. The two blades part as lip pressure eases.'
+}
 export const views:Record<string,[string,string]>={
  portrait:['The low E body','Drag to rotate · scroll to zoom · shift-drag to pan'],
+ hands:['Touch and release','Choose a finger · switch on Anatomy to follow its tendons'],
+ breathing:['A continuous breath','Schematic · amber above blowing pressure, teal below · lip motion enlarged'],
  reed:['Ghamish','12× tip motion · orange marks contact · turquoise marks the jet'],
  bore:['The standing wave','Amber compresses · turquoise rarefies · 32 bore stations'],
  air:['Sound leaving the vents','Direct pressure in the bore plane · 350 Hz low-pass · 2.4 m across'],
@@ -185,6 +234,21 @@ function field(c:C,w:number,h:number,data:Float32Array,shape:Geometry){
 export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,history:Float32Array,
   radiation:Float32Array,labels:boolean,flow:boolean){
   const [c,w,h]=pen('ink'),r=probe.row
+  if(mode==='hands'){
+    if(!labels||!probe.player)return
+    const i=el<HTMLSelectElement>('finger').selectedIndex
+    const p=scene.fingertip(i)
+    if(p?.front){
+      c.strokeStyle=gold;c.lineWidth=1.7
+      c.beginPath();c.arc(p.x,p.y,10,0,2*Math.PI);c.stroke()
+      const x=Math.max(53,Math.min(w-53,p.x+(p.x<w*.5?60:-60)))
+      const y=Math.min(h-37,Math.max(77,p.y+(i<5?48:-48)))
+      line(c,p.x,p.y,x,y,gold)
+      c.fillStyle='#10191cef';c.beginPath();c.roundRect(x-46,y-11,92,22,6);c.fill()
+      c.fillStyle=gold;c.textAlign='center';c.fillText(el<HTMLSelectElement>('finger').value,x,y)
+    }
+    return
+  }
   if(mode==='air'){field(c,w,h,radiation,shape);return}
   if(['power','modes','spectrum'].includes(mode)){
     const bars=mode==='power'?3:mode==='modes'?8:85
@@ -238,17 +302,17 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
     }
   }
   if(mode==='reed'&&labels){
-    // Mean height + linear edge mismatch (±30 μm). A touching patch
-    // doesn't seal the slit as long as the other end has positive gap.
-    const gap=probe.tip[0]!,a=-9*Math.min(1,Math.max(-1,gap/30))
-    const l=scene.project(0,-9),contact=scene.project(0,a)
-    if(probe.tip[4]!>0){
+    // A cambered slit closes from both ends. Even during contact a
+    // central opening can pass a jet.
+    const gap=probe.tip[0]!,a=9*Math.min(1,Math.max(0,(1+gap/75)*.5))
+    if(probe.tip[4]!>0)for(const side of [-1,1]){
+      const l=scene.project(0,side*9),contact=scene.project(0,side*a)
       c.lineWidth=3
       line(c,l.x,l.y,contact.x,contact.y,'#ff8047')
       dot(c,contact.x,contact.y,3,'#ff9557')
     }
     for(let i=0;i<=8;i++){
-      const y=-8+2*i,local=gap+y*30/9
+      const y=-8+2*i,local=gap+75*(1-2*Math.abs(y)/9)
       if(local<=0||Math.abs(probe.tip[3]!)<.5)continue
       const p=scene.project(-4,y),q=scene.project(1,y),jet=probe.tip[3]!
       c.lineWidth=1.4
@@ -258,7 +322,7 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
     }
     c.globalAlpha=1;c.lineWidth=1
     c.fillStyle=probe.tip[4]!>0?'#ff996b':mint
-    c.fillText('Edge contact · '+(a+9).toFixed(2)+' / 18 mm',w>500?24:12,h-32)
+    c.fillText('Edge contact · '+(18-2*a).toFixed(2)+' / 18 mm',w>500?24:12,h-32)
   }
   for(let j=0;j<10;j++){
     const [x,,wall,rad,az]=shape[j]!,p=scene.project(1000*x,0,1000*(wall+rad)*Math.cos(az))
@@ -271,11 +335,13 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
   }
   if(labels){
     const parts:[number,string,number][]=mode==='reed'?[[1,'Slit',-1],[46,'Bridle',1]]:
-      [[21,'Cane',-1],[88,'Socket',1],[length-14,'Foot',1]]
+      [[21,'Cane',-1],[88,'Socket',-1],[length-14,'Foot',1]]
     for(const [x,title,s] of parts){
       const p=scene.project(x),q=p.y+s*(w>550?65:43)
-      if(!p.front||q<66||q>h-21||p.x<22||p.x>w-19)continue
+      const half=c.measureText(title).width/2+5
+      if(!p.front||q<66||q>h-21||p.x<half||p.x>w-half)continue
       line(c,p.x,p.y+s*12,p.x,q,'#ffcd8860');dot(c,p.x,q,2,gold)
+      c.fillStyle='#10191ced';c.beginPath();c.roundRect(p.x-half,q+s*12-9,2*half,18,4);c.fill()
       c.fillStyle=gold;c.textAlign='center';c.fillText(title,p.x,q+s*12)
     }
   }

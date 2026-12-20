@@ -68,7 +68,7 @@ pub(super) fn lower(card: Description) -> Profile {
     // quarter-wave lengths and playing trials on the simulated bore.
     // Same diameters, chimneys and reed, different length and drillings.
     let low = card.lattice.is_some();
-    let axes = [164.,195.,228.,264.,280.,299.,323.,356.,405.,426.];
+    let axes = [164.,184.,200.,228.,264.,284.,322.,356.,405.,426.];
     let length = if low {0.490} else {dim("bore","station-001","axial-position")};
     let bore = dim("bore", "station-001", "diameter") / 2.;
     let holes: [Hole; HOLES] = std::array::from_fn(|i| {

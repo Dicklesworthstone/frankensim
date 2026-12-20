@@ -3,9 +3,18 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="theme-color" content="#0c1316">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 36 36' fill='%230c1316' stroke='%23faca87' stroke-width='2'%3E%3Ccircle cx='18' cy='18' r='17'/%3E%3Cpath fill='none' d='M6 18h3l2-5 3 12 4-19 3 23 3-16 2 5h4'/%3E%3C/svg%3E">
 <title>Duduk · Only I Will Remain — FrankenSim</title>
 <meta name="description" content="Explore a double reed in slow motion. Follow the solo from breath to bore to room, or play the physical model yourself.">
-<meta property="og:image" content="./duduk.jpg">
+<link rel="canonical" href="https://frankensim.org/duduk/">
+<meta property="og:url" content="https://frankensim.org/duduk/">
+<meta property="og:title" content="Duduk · Only I Will Remain — FrankenSim">
+<meta property="og:description" content="Listen to the Armenian double reed, follow a circular breath in slow motion, or play the simulated instrument.">
+<meta property="og:image" content="https://frankensim.org/duduk/duduk.jpg">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="An apricot-wood duduk and its broad cane reed above the score of Only I Will Remain">
+<meta name="twitter:card" content="summary_large_image">
 </head>
 <body>
 <main>
@@ -19,23 +28,26 @@
 <div class="shell">
 <div class="stage">
 <nav aria-label="Explore the physics" id="views">
-<button data-view="portrait" aria-pressed="true">Instrument</button><button data-view="reed">Reed</button>
-<button data-view="bore">Cutaway</button><button data-view="air">Radiation</button><button data-view="power">Power</button><button data-view="modes">Modes</button><button data-view="spectrum">Spectrum</button></nav>
+<button data-view="portrait" aria-pressed="true">Instrument</button><button data-view="hands">Hands</button><button data-view="reed">Reed</button>
+<button data-view="breathing">Breath</button><button data-view="bore">Cutaway</button><button data-view="air">Radiation</button><button data-view="power">Power</button><button data-view="modes">Modes</button><button data-view="spectrum">Spectrum</button></nav>
 <div id="scene">
 <canvas id="space" aria-label="Rotatable three dimensional duduk"></canvas>
 <canvas id="ink" aria-hidden="true"></canvas>
 <div id="headline"><strong id="lens">The low E body</strong><div id="hint"></div></div>
 <div id="renderStatus" role="status">Preparing 3D…</div>
-<div id="notice" role="status"></div>
+<div id="notice" role="status"></div><button id="retry" hidden>Retry</button>
 </div>
 <div class="rail">
+<div id="inhale" hidden><button id="nextInhale">Next inhale ↗</button><button id="squeeze">Watch ⅛×</button><button id="refillSound">Listen</button></div>
 <select id="frame" aria-label="Frame the instrument"><option value="whole">Full length</option><option value="tip">Reed tip</option><option value="collar">Bridle</option><option value="holes">Finger holes</option><option value="foot">Foot</option></select>
+<select hidden id="hand" aria-label="Frame the player"><option value="both">Both hands</option><option value="left">Left hand</option><option value="right">Right hand</option><option value="lever">Low vent</option></select>
 <button id="reset">Reset</button><button id="back">Turn over</button>
-<label><input type="checkbox" id="labels" checked>Labels</label><label><input type="checkbox" id="flow">Flow</label>
+<label><input type="checkbox" id="labels" checked>Labels</label><label id="river"><input type="checkbox" id="flow">Flow</label>
+<label hidden id="expose"><input type="checkbox" id="xray">Anatomy</label>
 <button id="expand" aria-label="Expand view">⤢</button>
 </div>
 </div>
-<aside>
+<aside id="standard">
 <div class="tag"><span class="led"></span> Inside the reed <span id="beat">Rest</span></div>
 <canvas id="detail" aria-label="Opening and contact of the paired cane blades"></canvas>
 <div class="readings"><div>Gap <b id="gap">—</b> µm</div><div>Jet <b id="jet">—</b> ml/s</div></div>
@@ -45,7 +57,31 @@
 <div class="meter"><i id="meter"></i></div>
 <div id="fingers" aria-label="Finger closure from tip to bell"></div>
 <div class="tiny">Tip &nbsp;→&nbsp; foot <span>Filled = closed</span></div>
-<div class="jump"><button id="contact">Next contact ↗</button><button id="before">Hear lead-in</button></div>
+<div class="jump" aria-label="Slow motion"><button id="contact">Next contact ↗</button><button id="release">Release ↗</button><button id="before">Hear lead-in</button></div>
+</aside>
+<aside id="anatomy" hidden>
+<label for="finger" class="tag"><span class="led"></span> Finger mechanics</label>
+<select id="finger" aria-label="Inspect a finger"></select>
+<canvas id="touch" aria-label="Magnified section of compressed pulp and skin and the fraction of rim covered"></canvas>
+<div class="readings"><div>Force <b id="force">—</b> N</div><div>Depth <b id="pulp">—</b> mm</div></div>
+<div class="traceLabel"><span class="flex">Flexor</span><b id="flex">—</b></div>
+<div class="traceLabel"><span class="ext">Extensor</span><b id="extend">—</b></div>
+<div class="traceLabel"><span class="tether">Joint restraint</span><b id="ligament">—</b></div>
+<div class="traceLabel"><span>Neighbor contact</span><b id="flank">—</b></div>
+<div class="tiny" id="joint"></div>
+<div id="instruction"></div>
+</aside>
+<aside id="mouth" hidden>
+<div class="tag"><span class="led"></span> Lip contact</div>
+<canvas id="seal" aria-label="Section through both lips and the paired blades, motion exaggerated"></canvas>
+<div class="readings"><div>Upper <b id="upper">—</b> N</div><div>Lower <b id="lower">—</b> N</div></div>
+<div class="traceLabel"><span>Cheek volume</span><b id="pocket">—</b></div>
+<div class="meter"><i id="volume"></i></div>
+<div class="traceLabel"><span id="activity">From cheeks</span><b id="discharge">—</b></div>
+<div class="traceLabel"><span>Past tongue</span><b id="palate">—</b></div>
+<div class="traceLabel"><span>Through nose</span><b id="nostrils">—</b></div>
+<div class="traceLabel"><span>Reed opening</span><b id="opening">—</b></div>
+<div id="airway"></div>
 </aside>
 </div>
 <section id="transport">
@@ -60,13 +96,14 @@
 <div class="tiny"><span id="sample">48,000 samples / s</span><span id="note">Solo part · 31 phrases</span><button class="text" id="return">Jump to the return · 5:26 →</button></div>
 </section>
 <section id="live" hidden>
-<div class="liveLine"><b>Hold a key to blow</b><label>Air <input id="air" type="range" min=".39" max=".69" value=".55" step=".005"></label><label>Lip <input id="lip" type="range" min="-.07" max=".18" step=".01" value="0"></label><span id="speed">48 kHz · axial microphone</span></div>
+<div class="liveLine"><b>Hold a key to blow</b><label>Air <input id="air" type="range" min=".39" max=".69" value=".50" step=".005"></label><label>Lip <input id="lip" type="range" min="-.07" max=".18" step=".01" value="0"></label><span id="speed">48 kHz · axial microphone</span></div>
 <div id="keys"></div>
 </section>
 <footer><span id="caption">Loading the performance…</span><a href="https://www.youtube.com/watch?v=2BOvIMEXAYE" target="_blank" rel="noopener">Reference recording ↗</a></footer>
 <dialog id="method"><button id="close" aria-label="Close">×</button><div class="eyebrow">Studio notes</div><h2>From breath to sound</h2>
 <p>The broad cane mouthpiece is called a <em>ghamish</em>. Breath pushes its two faces together. As the gap narrows, the jet changes and sends a pressure wave down the bore. A returning wave changes the force on the blades. This feedback supplies every pitched sound you hear.</p>
 <h3>Try a single vibration</h3><p>Choose Next contact and step with + or −. Amber shows compression, turquoise shows suction. A negative gap is compliant penetration in the contact model. The diagram magnifies travel. Hear lead-in returns to normal speed. The whole bore is sampled every millisecond. The tip is sampled at 48 kHz.</p>
+<h3>What seals a hole?</h3><p>Choose Hands, then Anatomy. Each finger has three linked segments. The red flexor pulls against the green extensor. Amber bands mark ligament restraints. A single curl couples the three joints of a digit. Each moving pad loads the skin and underlying fat, while air pushes back. The solver tests twelve places around a rim. Four places can touch while the rest still vent. The right thumb works a sprung lever on the long body. On the plain A a knee covers the lowest hole.</p>
 <h3>A reading of the solo</h3><p>These 31 phrases follow Arsen Petrosyan’s solo in Hans Zimmer’s <em>Only I Will Remain</em>, performed at Royan. I read the low line under the orchestra at 4:08–5:23 as a circular breath rocking between A and B♭. The accompaniment masks several notes here. The breath refills, lip motion and finger timing are playing choices. Every sound comes from the simulation.</p>
 <h3>Two bodies and a metal experiment</h3><p>The low E design changes the length and drillings to reach the score. Compare the original A dimensions under the same gestures. The first two openings use one vent pattern for two high notes, changing lip support. Gold exchanges both the vibrating cane and the body for a 14K alloy. Listen for the loss of sustained vibration as the reed stiffens.</p>
 <p>The model uses the <a href="https://acta-acustica.edpsciences.org/articles/aacus/pdf/2024/01/aacus240044.pdf">Maugeais and Dalmont study</a>, including the authors’ fitted reed resonance and damping. The plain cylinder includes the reed region. The model approximates the two blades by one relative coordinate and the wall by radial compliance. Reed contour, bridle, binding and finish are illustrative. The player’s anatomy and the instrument in the video have not been measured.</p>

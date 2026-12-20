@@ -189,7 +189,7 @@ pub struct Sample {
     pub fluctuation: f64,
     /// Mean W over this output frame from products at the integration
     /// clock. Pressure work on the blades, pressure work entering the
-    /// column, and blade damping dissipation. Only with outlet observation.
+    /// column, and blade damping dissipation.
     pub power: [f64; 3],
     pub reed: Reading,
     pub bell_flow: f64,
@@ -592,10 +592,10 @@ impl Voice {
             self.receiver.step(&self.column);
             if let Some(sources) = &mut self.sources {
                 sources.step(&self.column);
-                power[0] += reed.pressure_force * reed.velocity;
-                power[1] += inlet * flow;
-                power[2] -= reed.damping * reed.velocity;
             }
+            power[0] += reed.pressure_force * reed.velocity;
+            power[1] += inlet * flow;
+            power[2] -= reed.damping * reed.velocity;
             if EXTRA_MICS {
                 self.broadside.step(&self.column);
                 self.spot.step(&self.column);

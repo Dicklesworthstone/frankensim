@@ -1,12 +1,14 @@
 //! Stream a player score at the control clock. Each row gives the number
 //! of frames, open mask, pressure (Pa), rest gap (µm), tongue (N), lip
 //! support, hole to shade (zero based) and its fractional travel.
+//! Optional final three controls request cheek inflation, posterior
+//! tongue closure and nasal inspiration.
 use fs_wind_live::{profile::*,room::*,CELLS,SAMPLE_RATE};
 use std::{fs::File,path::Path};
 use std::io::{self,Write,BufWriter};
 
 fn file(dir:&Path,name:&str)->BufWriter<File>{
-    BufWriter::new(File::create_new(dir.join(name)).unwrap())
+    BufWriter::with_capacity(1024*1024,File::create_new(dir.join(name)).unwrap())
 }
 
 fn room(dir:&Path,p:&Profile,space:&str){
@@ -54,20 +56,22 @@ fn room(dir:&Path,p:&Profile,space:&str){
 
 fn main() {
     let mut args=std::env::args().skip(1);
-    let card=match args.next().as_deref() {
-        Some("low")=>DUDUK_LOW, Some("gold")=>DUDUK_GOLD,Some("a")=>DUDUK,
+    let version=args.next().expect("expected an instrument");
+    let card=match version.as_str() {
+        "low"=>DUDUK_LOW, "gold"=>DUDUK_GOLD,"a"=>DUDUK,
         _=>panic!("expected low, a or gold")
     };
     let mut player=duduk_player(card).unwrap();
     let mut capture=args.next().map(|s|{
         let dir=Path::new(&s);
+        writeln!(file(dir,"instrument.txt"),"{version}").unwrap();
         let mut anatomy=file(dir,"grip.tsv");
         for joint in player.skeleton(){
             for value in joint{write!(anatomy,"{value}\t").unwrap();}
             writeln!(anatomy).unwrap();
         }
         let v=&mut player.voice;
-        room(dir,&v.geometry,args.next().as_deref().unwrap_or("recital"));
+        room(dir,&v.geometry,args.next().as_deref().unwrap_or("hall"));
         v.observe_outlets();
         let load=v.airway();
         let mut profile=file(dir,"vocal.tsv");
@@ -80,12 +84,13 @@ fn main() {
     for row in io::stdin().lines() {
         let p:Vec<f64>=row.unwrap().split_whitespace().map(|s|s.parse().unwrap()).collect();
         if p.is_empty(){assert!(capture.is_none());player=duduk_player(card).unwrap();continue}
-        assert_eq!(p.len(),8);
+        assert!(matches!(p.len(),8|11));
         assert!(p.iter().all(|x|x.is_finite())&&p[0].fract()==0.&&(1.0..=48000.).contains(&p[0]));
         assert!(p[1].fract()==0.&&(0.0..=1023.).contains(&p[1]));
         assert!(p[6].fract()==0.&&(-1.0..=9.).contains(&p[6]));
         player.command(p[1] as u32,p[2],p[3]*1e-6,p[4],p[5],
             (p[6]>=0.).then_some((p[6] as usize,p[7]))).unwrap();
+        player.breathe(if p.len()==11 {[p[8],p[9],p[10]]}else{[0.;3]}).unwrap();
         for _ in 0..p[0] as usize {
             let s=player.sample().unwrap_or_else(|e|panic!("frame {frame}: {e:?}"));
             if let Some((flux,tip,bore,oral,grip))=&mut capture{
@@ -121,4 +126,8 @@ fn main() {
             frame+=1;
         }
     }
+    if let Some((flux,tip,bore,oral,grip))=&mut capture{
+        for f in [flux,tip,bore,oral,grip]{f.flush().expect("could not finish the capture")}
+    }
+    out.flush().expect("could not finish the microphone stream");
 }

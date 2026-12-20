@@ -1,0 +1,17 @@
+// Run tools/duduk-build.mjs with dist/duduk-site/duduk as its first
+// argument. The assets root includes the /duduk/ path component.
+{
+  "name": "frankensim-duduk",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "assets": {
+    "directory": "../dist/duduk-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/duduk", "zone_name": "frankensim.org" },
+    { "pattern": "frankensim.org/duduk/*", "zone_name": "frankensim.org" }
+  ]
+}

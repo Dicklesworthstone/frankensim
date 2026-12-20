@@ -44,14 +44,22 @@ nav button:hover,.switch button:hover,.inspect button:hover{color:var(--gold)}
 #space,#ink{width:100%;height:100%;position:absolute;inset:0;display:block}
 #space{touch-action:none;cursor:grab}
 #ink,#headline,#renderStatus{pointer-events:none}
-#headline{position:absolute;left:24px;top:19px;font-size:16px;font-weight:440}
+#headline{position:absolute;left:24px;top:19px;font-size:16px;font-weight:440;background:#101a1de0;border-radius:9px;padding:7px 11px;margin:-7px -11px;max-width:100%}
 #headline strong{font:420 21px var(--book)}
 #hint{font-size:12px;color:#b6c6c8;line-height:1.5;max-width:405px;margin-top:4px}
 #renderStatus{position:absolute;right:14px;bottom:11px;font-size:10px}
 #notice{position:absolute;inset:auto 14px 12px auto;background:#1e1810ee;color:var(--gold);border-radius:6px;padding:6px 11px;font-size:12px;max-width:80%}
 #notice:empty{display:none}
+#retry{position:absolute;bottom:51px;right:12px;background:#2c393b}
+#seal{width:100%;height:113px}
+#mouth .traceLabel{justify-content:space-between}
+#volume{background:var(--blue)}
+#airway{font-size:12px;color:var(--blue);line-height:1.4;min-height:34px}
+#inhale{display:flex;align-items:center;gap:6px}
+#squeeze[aria-pressed=true]{color:var(--blue);border-color:#87ddce88;background:#87ddce15}
 .rail{border-top:1px solid var(--line);gap:10px;padding:10px 16px;color:var(--dim);font-size:12px;flex-wrap:wrap}
 .rail button,.rail select{padding:5px 10px;font-size:12px}
+.rail:has(#inhale:not([hidden])){min-height:55px}
 label{cursor:pointer}
 input{accent-color:var(--gold);vertical-align:middle}
 #expand{margin-left:auto;font-size:18px;line-height:1}
@@ -68,9 +76,10 @@ aside{width:302px;flex-shrink:0;border-left:1px solid var(--line);padding:22px;d
 .meter i{background:var(--gold);display:block;height:100%;width:0}
 #fingers{display:flex;justify-content:space-between;padding:10px 0 1px}
 #fingers i{display:block;width:17px;aspect-ratio:1;border-radius:50%;border:1px solid var(--blue)}
-#fingers i:nth-child(2),#fingers i:last-child{border-style:dashed;transform:translateY(4px)}
-.jump{gap:8px;margin-top:7px}
-.jump button{font-size:12px;flex:1;padding:8px 4px}
+#fingers i.rear{border-style:dashed;transform:translateY(4px)}
+.jump{gap:5px;margin-top:7px;flex-wrap:wrap}
+.jump button{font-size:11px;flex:auto;padding:7px 4px}
+.jump button:last-child{flex-basis:100%}
 .jump button:first-child{color:var(--gold)}
 #transport,#live{margin-top:14px;padding:15px 22px}
 .controls{gap:12px;flex-wrap:wrap}
@@ -121,7 +130,7 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
   #renderStatus{right:auto;left:13px;bottom:9px;font-size:9px}
 }
 @media(max-width:630px){
-  #views{display:grid;grid-template-columns:repeat(4,1fr)}
+  #views{display:grid;grid-template-columns:repeat(3,1fr)}
   #views button{padding:4px 0}
   .rail{justify-content:space-between;gap:2px}
   .rail select,.rail button{padding-inline:4px}
@@ -129,4 +138,41 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
   .rail input{margin-inline:1px}
   #transport,#live{margin-top:10px}
   #score{height:48px}
+}
+
+[hidden]{display:none!important}
+#touch{display:block;width:100%;height:132px}
+#instruction{font-size:12px;color:var(--dim)}
+.flex{color:#ff967a}.ext{color:var(--blue)}.tether{color:var(--gold)}
+#joint{line-height:1.55;white-space:pre-wrap}
+@media(max-width:880px){
+  #anatomy>*{grid-column:2;grid-row:auto}
+  #anatomy>*:nth-child(-n+3){grid-column:1}
+  #anatomy .readings{grid-column:2;grid-row:1}
+  #anatomy .flex{grid-row:2}
+  #anatomy #touch{grid-column:1;grid-row:3/7}
+  #anatomy .traceLabel{grid-row:auto}
+  #anatomy #instruction{grid-column:2}
+  #finger{font-size:12px}
+}
+@media(max-width:630px){
+  #touch{height:98px}
+  #instruction{font-size:10px}
+  #hand{max-width:98px}
+}
+@media(max-width:880px){
+  #mouth>*{grid-column:2;grid-row:auto}
+  #mouth>*:nth-child(-n+3){grid-column:1}
+  #mouth .traceLabel{grid-row:auto}
+  #mouth .traceLabel:nth-child(4){grid-row:1}
+  #mouth .meter{grid-column:2;grid-row:2}
+  #seal{height:99px;grid-row:2 / 6}
+  #mouth .readings{grid-row:6}
+  #airway{grid-column:1 / -1}
+}
+@media(max-width:630px){
+  #mouth .traceLabel{font-size:10px}
+  #mouth .traceLabel b{font-size:10px}
+  #mouth .readings b{font-size:10px}
+  #inhale button{font-size:11px;padding:5px 8px}
 }

@@ -1,8 +1,9 @@
 import * as T from 'three'
+import {hands} from './dudukHands'
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
 export type Geometry = [number,number,number,number,number][]
-export type Probe = {row:Float32Array,tip:Float32Array}
+export type Probe = {row:Float32Array,tip:Float32Array,player?:Float32Array,oral?:Float32Array}
 type GPURenderer = T.WebGLRenderer & {init():Promise<void>,renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>}
 type Factory = {createWebGPURendererClass(lib:typeof import('three/webgpu'),options:object):new(o:T.WebGLRendererParameters)=>GPURenderer}
 const [load] = Object.values(import.meta.glob<Factory>('../../../../franken_threed/tools/ingest/three_renderer.mjs'))
@@ -166,7 +167,7 @@ function body(shape:Geometry,cut:boolean){
   return g
 }
 
-// The two skins share a mean separation and a 60 µm skew across
+// The two blades share a mean separation and a 150 µm camber across
 // the 18 mm working slit. Wings outside the slit are bound together.
 // Section between the tip and regulator is illustrative. Nothing in
 // this geometric interpolation is fed into the acoustic solve.
@@ -189,7 +190,7 @@ function blade(side:number,material:T.Material){
     const shade=skin?.22:(.54+.46*Math.sqrt(Math.max(0,bow)))*(1-.21*f)
     tint.push(shade,shade,shade)
     weight.push((1-T.MathUtils.smoothstep(x,0,41))*(1-T.MathUtils.smoothstep(Math.abs(v),9,13.4)))
-    edge.push(.03*T.MathUtils.clamp(v/9,-1,1))
+    edge.push(.075*(1-2*Math.min(1,Math.abs(v)/9)))
     const k=skin*per+j*(nx+1)+i,l=k+nx+1
     if(i<nx&&j<ny){
       if((side>0)!==!!skin)ids.push(k,k+1,l,l,k+1,l+1)
@@ -284,16 +285,19 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   const engine=renderer
   let skin:T.Mesh,section:T.Mesh,bindings:T.Group,blades:ReturnType<typeof blade>[]=[]
   let key:ReturnType<typeof extension>|undefined
+  let player:ReturnType<typeof hands>|undefined
+  let grip:number[][],geometry:Geometry
   let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0,drag=false
   let dx=0,dy=0,w=0,h=0,pending=false,dirty=true
   let stopper:T.Group
-  function build(shape:Geometry,gold:boolean){
+  function build(shape:Geometry,gold:boolean,joints:number[][]){
     const materials=new Set<T.Material>()
     instrument.traverse(obj=>{
       if(obj instanceof T.Mesh){obj.geometry.dispose();materials.add(obj.material)}
     })
     materials.forEach(m=>m.dispose());instrument.clear()
     length=shape[10]![0]*1000
+    geometry=shape;grip=joints;player=undefined
     const mat=(color:number,metalness=0,roughness=.44,map:T.Texture|null=null,vertexColors=false)=>
       new T.MeshStandardMaterial({color:gold?0xf0bb58:color,metalness:gold?.94:metalness,
         roughness:gold?.235:roughness,map:gold?null:map,vertexColors,side:T.DoubleSide})
@@ -384,7 +388,9 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   }
   function reset(next=focus){
     focus=next;roll=next==='tip'?Math.PI/2:next==='foot'?-2.54:next==='holes'?-.22:-.77
-    yaw=next==='tip'?.91:next==='foot'?-.41:next==='holes'?-.26:.43
+    yaw=next==='tip'?1.33:next==='foot'?-.41:next==='holes'?-.26:.43
+    if(next==='both'||next==='left'||next==='right'){roll=next==='left'?.32:-.32;yaw=.12}
+    if(next==='lever'){roll=2.57;yaw=-.29}
     zoom=1;slope=pan=0;dirty=true
   }
   canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=true;dx=e.clientX;dy=e.clientY}
@@ -402,19 +408,30 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   // Fit the two ends and rims in camera space. A fixed camera distance
   // would clip the nearer end of a long tube on a wide screen.
   const fit=(cut:boolean)=>{
-    const [center,span]=focus==='tip'?[19,44]:focus==='holes'?[length*.59,length*.57]:
+    const gripView=['both','left','right'].includes(focus)
+    const [center,span]=focus==='both'?[length*.58,length*.69]:
+      focus==='left'?[grip[2]![0]!*1000-4,151]:focus==='right'?[grip[6]![0]!*1000+11,176]:
+      focus==='lever'?[length>450?389:365,115]:
+      focus==='tip'?[14,38]:focus==='holes'?[length*.59,length*.57]:
       focus==='collar'?[55,107]:focus==='foot'?[length-58,135]:[length/2,length]
-    instrument.position.x=-center-pan
-    const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(.62*h/w)):focus==='tip'?-.083:.135)
+    instrument.position.set(-center-pan,focus==='left'?-63:focus==='right'?63:0,0)
+    const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(.62*h/w)):focus==='tip'?-.083:gripView?.34:.135)
     pivot.rotation.set(cut?0:roll,yaw,tilt,'ZYX')
     pivot.updateMatrixWorld(true)
-    const reach=focus==='tip'?11:focus==='foot'?19:14
+    const reach=focus==='tip'?11:focus==='foot'?19:focus==='lever'?30:14
     camera.fov=focus==='tip'?19:32
     const points:T.Vector3[]=[]
     for(const side of [-1,1])for(let i=0;i<16;i++){
       const u=i*Math.PI/8
       const slim=focus==='tip'
       points.push(new V(side*span/2,(slim?15:reach)*Math.sin(u),(slim?6:reach)*Math.cos(u)).applyQuaternion(pivot.quaternion))
+    }
+    if(gripView)for(const i of [0,5]){
+      if(focus==='left'&&i||focus==='right'&&!i)continue
+      const x=grip[i+2]![0]!*1000-center
+      for(const [y,z] of [[0,40],[0,-34],[80,42],[73,-34],[147,-48],[120,-71]] as [number,number][])for(const dx of [-48,58]){
+        points.push(new V(x+dx,(i?-y:y)+instrument.position.y,z).applyQuaternion(pivot.quaternion))
+      }
     }
     const tan=Math.tan(camera.fov*Math.PI/360)
     const bounds=(distance:number)=>{
@@ -436,13 +453,24 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     camera.setViewOffset(w,h,dx*w*.5,-(dy+.059)*h*.5,w,h)
     camera.updateMatrixWorld()
   }
-  function draw(probe:Probe,cut:boolean){
-    if(!skin||pending)return
+  function draw(probe:Probe,cut:boolean,showHands:boolean,anatomy:boolean){
+    if(!skin)return
+    if(pending){dirty=true;return}
+    const show=showHands&&!!probe.player
+    if(show&&!player){
+      player=hands(grip,geometry);instrument.add(player.group)
+    }
+    let motion=false
+    if(player){
+      if(player.group.visible!==show)dirty=true
+      player.group.visible=show
+      if(show)motion=player.pose(probe.player!,anatomy)
+    }
     const gap=probe.tip[0]!*.001,lift=probe.row[20]!
     const close=focus==='tip'
     const resize=canvas.clientWidth!==w||canvas.clientHeight!==h
     const pose=dirty||resize||wasCut!==cut
-    if(!pose&&Math.abs(gap-lastGap)<(close?.0007:.09)&&lift===lastLift)return
+    if(!pose&&!motion&&Math.abs(gap-lastGap)<(close?.0007:.09)&&lift===lastLift)return
     dirty=false;wasCut=cut;lastGap=gap;lastLift=lift
     if(resize){
       w=Math.max(1,canvas.clientWidth);h=Math.max(1,canvas.clientHeight)
@@ -454,7 +482,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     stopper.visible=focus!=='tip'
     if(key){
       key.frame.visible=!cut
-      key.lever.rotation.y=Math.asin(4.5*lift/38)
+      key.lever.rotation.y=probe.player?.[85]??Math.asin(4.5*lift/38)
     }
     for(const b of blades)b.bend(gap,close?12:1)
     if(gpu){
@@ -468,5 +496,10 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     const p=new V(x,y,z).applyMatrix4(instrument.matrixWorld).project(camera)
     return {x:(1+p.x)*w/2,y:(1-p.y)*h/2,front:p.z<=1&&p.z>=-1}
   }
-  return {build,draw,project,reset,turn(){roll+=Math.PI;dirty=true}}
+  function fingertip(i:number){
+    const p=player?.tip(i)
+    return p&&project(p.x,p.y,p.z)
+  }
+  return {build,draw,project,fingertip,reset,turn(){roll+=Math.PI;dirty=true},
+    needsDraw(){return !pending&&(dirty||canvas.clientWidth!==w||canvas.clientHeight!==h)}}
 }
