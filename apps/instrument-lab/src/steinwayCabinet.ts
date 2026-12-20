@@ -1,5 +1,5 @@
 import * as T from "three";
-import {assemble, bar, bead, box, drawing, grain, group, line, material, mesh, moulding,
+import {assemble, bar, box, drawing, grain, group, line, loft, material, mesh, moulding,
         peg, rim, section, tau, v, type Finishes} from "./steinwayCraft";
 
 export const BOARD_Y=.035, FALL=.58, HINGE=-.746, LEVEL=.177, LID=34*Math.PI/180;
@@ -28,7 +28,7 @@ export function casePath(offset=0) {
 function band(g:T.Object3D,m:T.Material,y:number,h:number,outer:number,inner:number) {
   return section(g,m,[...casePath(outer),...casePath(inner).reverse()],y,h,Math.min(.001,h*.14,Math.abs(inner-outer)*.18));
 }
-function plaque(g:T.Group,m:Finishes) {
+function plaque(g:T.Group) {
   const name=drawing(1536,256,p=>{
     p.fillStyle="#0f1012";p.fillRect(0,0,1536,256);
     const gold=p.createLinearGradient(0,0,0,256);
@@ -85,6 +85,18 @@ export const PEDAL_X=.078;
 // the 18 mm throw and the projecting arm under the front of the box.
 export const PEDAL_AXIS=v(0,-.688,-.417);
 export const LEVER=.201;
+// One forged lever, from the rod to the lip. Forward reach from
+// pivot, underside, crown and half-width, in mm. The crown rolls
+// against the sole as the angle between foot and pedal changes.
+export const pedalProfile=[
+  [-49,-1,1,.1],[-47,-7,7,8],[-43,-8,8,10],[90,-8,8,10],[104,-8,8,9],[119,-8,8,9],
+  [133,-8,7.5,10],[144,-8,7.5,12],[153,-8,8,15],[162,-8.5,9.5,18],
+  [174,-9,11,20],[182,-10,11.9,21.5],[189,-10.5,12.25,22],[193,-11,12.07,22],
+  [197,-11.5,11.69,21.5],[201,-12,11,21],[205,-12,10,20],[209,-12,8.65,19],
+  [213,-11.7,6.9,17],[217,-11,4.75,14.5],[220,-10,2.85,11.5],
+  [222,-9,1.2,9],[224,-7,-.6,6],[225,-4,-3,.1]
+] as const;
+export const pedalAngle=(dip:number)=>Math.asin(T.MathUtils.clamp(dip/LEVER,-1,1));
 
 function lyre(g:T.Group,m:Finishes) {
   box(g,m.lacquer,0,-.192,-.408,.26,.062,.147,.008);
@@ -106,7 +118,7 @@ function lyre(g:T.Group,m:Finishes) {
   box(g,m.lacquer,0,-.718,-.401,.292,.015,.165,.003);
   box(g,m.ebony,0,-.725,-.401,.298,.007,.168,.002);
   box(g,m.brass,0,-.666,-.326,.27,.015,.009,.002);
-  box(g,m.brass,0,-.711,-.326,.27,.011,.009,.002);
+  box(g,m.brass,0,-.7125,-.326,.27,.009,.009,.002);
   for(const x of [-.117,-.039,.039,.117]){
     box(g,m.brass,x,-.689,-.326,.045,.035,.009,.0012);
     box(g,m.dark,x,-.689,-.334,.055,.036,.007,.002);
@@ -181,7 +193,7 @@ export function cabinet(parent:T.Group,m:Finishes){
       peg(g,m.brass,v(s*.278,.188,-.42),v(s*.278,.33,-.357),.004,.004,16);
       box(g,m.brass,s*.278,.191,-.313,.046,.006,.043,.001);
     }
-    plaque(g,m);
+    plaque(g);
   });
   // The interior of the lid has a satin finish. At grazing angles the
   // polished rim would otherwise mirror individual strings into the shot.
@@ -220,14 +232,22 @@ export function cabinet(parent:T.Group,m:Finishes){
   const pedals=[-PEDAL_X,0,PEDAL_X].map(x=>{
     const pivot=group(trapwork);
     pivot.position.copy(PEDAL_AXIS);pivot.position.x=x;
-    const foot=assemble(pivot,g=>{
-      bar(g,m.brass,v(0,0,-.048),v(0,0,.171),.019,.016,.004);
-      bead(g,m.brass,v(0,0,.178),.022,.01,.055,24);
-      bead(g,m.brass,v(0,.003,LEVER),.019,.008,.032,32);
+    assemble(pivot,g=>{
+      const lever=loft(g,m.brass,pedalProfile.length,48);
+      pedalProfile.forEach(([z,b,t,w],i)=>lever.ring(i,v(0,.0005*(b+t),.001*z),
+        v(1),v(0,1),.001*w,.0005*(t-b)));
+      lever.finish();
       peg(g,m.brass,v(-.019,0,0),v(.019,0,0),.014);
     });
-    const rod=peg(trapwork,m.brass,v(x*.78,-.686,-.461),v(x*.78,-.132,-.461),.0043,.0043,14);
-    return (dip:number)=>{pivot.rotation.x=Math.asin(Math.min(1,dip/LEVER));rod.position.y=-.409+dip*.22;};
+    // Seat the pushrod over the rear arm. Its stroke is fixed by
+    // the arm lengths on either side of the pivot.
+    const arm=.043;
+    const rod=peg(trapwork,m.brass,v(x,-.682,PEDAL_AXIS.z-arm),v(x,-.132,PEDAL_AXIS.z-arm),.0043,.0043,20);
+    return (dip:number)=>{
+      pivot.rotation.x=pedalAngle(dip);
+      rod.position.y=-.407+arm*Math.sin(pivot.rotation.x);
+      rod.position.z=PEDAL_AXIS.z-arm*Math.cos(pivot.rotation.x);
+    };
   });
   return {shell,desk,lid,prop,pedals,trapwork};
 }

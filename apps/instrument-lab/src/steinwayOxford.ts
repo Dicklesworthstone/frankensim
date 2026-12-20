@@ -64,7 +64,10 @@ export function oxford(parent:T.Group,m:Finishes,side:number){
   }
   function skin(q:number,t:number){
     const {mouth}=station(q);
-    return upper(q,mouth+(tau-2*mouth)*t);
+    // Open only the upper quarter panels. Sliding the whole ring
+    // through the break between upper and sole left a kink in the side.
+    const quarter=Math.max(0,1-4*Math.min(t,1-t));
+    return upper(q,tau*t+(t<.5?mouth:-mouth)*quarter**1.24);
   }
   const lastMesh=assemble(parent,g=>{
     surface(g,leather,(q,t)=>skin(-40+319*q,t),144,64);
@@ -124,7 +127,7 @@ export function oxford(parent:T.Group,m:Finishes,side:number){
     const moving=[];
     for(let i=0;i<attr.count;i++){
       const y=attr.getY(i),z=-attr.getZ(i);
-      const weight=T.MathUtils.smoothstep(-y,.009,.027)*(1-T.MathUtils.smoothstep(Math.abs(z-.198),.014,.057));
+      const weight=T.MathUtils.smoothstep(-y,.009,.027)*(1-T.MathUtils.smoothstep(Math.abs(z-.183),.017,.054));
       if(weight>0)moving.push({i,y,weight});
     }
     return {attr,moving};
