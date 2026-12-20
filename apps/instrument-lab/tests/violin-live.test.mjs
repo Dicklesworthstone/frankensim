@@ -128,6 +128,18 @@ test('G3 pad pressure changes both tissue layers, joint torque and the returned 
   assert.notDeepEqual(light.force,firm.force)
 })
 
+test('G3 changing only bow load changes arm speed through the string reaction',()=>{
+  function stroke(pressure){
+    const {v,block,play}=violin()
+    v.musician(1)
+    v.controls(.58,0,pressure)
+    v.note(0,0,1,0)
+    play(960)
+    return block[129]
+  }
+  assert(stroke(.55)>stroke(1.4))
+})
+
 test('G0 one arm rolls four strings, splits a wide stretch and can stop a fifth',()=>{
   function chord(stops){
     const {v,block}=violin()
@@ -158,8 +170,9 @@ test('G0 one arm rolls four strings, splits a wide stretch and can stop a fifth'
 })
 
 test('G5 same gestures, including stops and vibrato, across block boundaries',()=>{
-  function phrase(n){
+  function phrase(n,firmness){
     const {v,play}=violin()
+    v.musician(firmness)
     v.controls(.6,.4,1)
     v.note(2,0,1,0)
     const attack=play(13001,n)
@@ -167,7 +180,7 @@ test('G5 same gestures, including stops and vibrato, across block boundaries',()
     v.note(1,4,1,0)
     return [attack,play(21000,n)]
   }
-  assert.deepEqual(phrase(128),phrase(83))
+  for(const firmness of [0,1])assert.deepEqual(phrase(128,firmness),phrase(83,firmness))
 })
 
 test('G0 vibrato on a fractional stop stays on the fingerboard',()=>{

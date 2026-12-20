@@ -167,6 +167,7 @@ pub struct Gesture {
 }
 
 struct Arm {
+    reaction_impulse: f64,
     position: f64,
     speed: f64,
     direction: f64,
@@ -182,6 +183,7 @@ struct Arm {
 impl Arm {
     fn new() -> Self {
         let mut arm = Self {
+            reaction_impulse: 0.,
             position: 0.122,
             speed: 0.,
             direction: -1.,
@@ -249,7 +251,8 @@ impl Arm {
             0.
         };
         let force = (inertia * (target - self.speed) / 0.011).clamp(-42., 42.);
-        self.speed += DT * force / inertia;
+        self.speed += (DT * force + self.reaction_impulse) / inertia;
+        self.reaction_impulse = 0.;
         self.position += DT * self.speed;
         self.station += DT
             * ((0.026 + 0.020 * (1. - pressure) + 0.013 * (self.position - 0.325)
@@ -284,6 +287,13 @@ pub struct Player {
 }
 
 impl Player {
+    // Opposite impulse at the grip, summed over strings and the eight
+    // string substeps since the last arm update. The arm's effective mass
+    // includes the moving bow. Neglect internal hair momentum here.
+    pub fn react(&mut self, traction: f64) {
+        self.arm.reaction_impulse -= traction / RATE;
+    }
+
     pub fn sounding(&self) -> u8 {
         self.gesture
             .iter()

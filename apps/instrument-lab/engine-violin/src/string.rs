@@ -348,6 +348,7 @@ impl Follower {
 
 pub struct StringState {
     pub z: f64,
+    pub traction: f64,
     length: f64,
     period: f64,
     bend: f64,
@@ -401,6 +402,7 @@ impl StringState {
             0.055
         };
         let mut string = Self {
+            traction: 0.,
             z: (row[1] * row[2]).sqrt(),
             length,
             period,
@@ -717,6 +719,7 @@ impl StringState {
         ) else {
             return false;
         };
+        self.traction = force[0] + force[1];
         for i in 0..2 {
             self.hair[i].advance(lag[i], force[i]);
         }

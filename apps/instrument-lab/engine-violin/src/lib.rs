@@ -103,6 +103,9 @@ impl Violin {
             ) {
                 return false;
             }
+            if self.player.enabled {
+                self.player.react(s.traction);
+            }
         }
         self.step = step.wrapping_add(1);
         true

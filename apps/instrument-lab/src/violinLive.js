@@ -515,6 +515,21 @@ rest.set(JSON.parse($('anatomy').dataset.rest),28)
 rest[3]=.122
 const bones=JSON.parse($('anatomy').dataset.bones)
 const fingerNames=['Index','Middle','Ring','Little']
+let watching=-1
+const seenPose=new Float32Array(76)
+const selectors=['Auto',...fingerNames].map((name,i)=>{
+  const button=document.createElement('button')
+  button.textContent=name
+  button.setAttribute('aria-pressed',String(i===0))
+  button.onclick=()=>{
+    selectors[watching+1].setAttribute('aria-pressed','false')
+    watching=i-1
+    button.setAttribute('aria-pressed','true')
+    study(seenPose)
+  }
+  $('watch').append(button)
+  return button
+})
 const guide=$('teach').innerHTML
 const ink='#ffeacc',mint='#86e0cd',gold='#ffc17b',coral='#ff8a77',quiet='#a9bec2'
 const reach=([x,y],r,t)=>[x+r*Math.cos(t),y+r*Math.sin(t)]
@@ -609,7 +624,7 @@ function armView(p){
   label('Grip',x-45,y-11,gold)
   label('Elbow',elbow[0]-67,elbow[1]-14)
   label('Shoulder',240,196)
-  label('Bow travel',16,182)
+  label('Travel',16,182)
   label(Math.round(p[3]*1000)+' mm',16,205,ink)
   // Transverse projection of the shared ribbon over the curved bridge.
   const u=365+43*p[33],v=116+5.6*(p[33]-1.5)**2
@@ -624,16 +639,21 @@ function armView(p){
 }
 const lanes=mask=>[...'GDAE'].filter((_,i)=>mask&(1<<i)).join(' + ')
 function study(p){
+  // The original packet returns to the worklet after this call.
+  if(p!==seenPose)seenPose.set(p)
   const mask=p[34]
   let id=fingerNames.findIndex((_,i)=>p[36+10*i]&(1<<latest))
   if(id<0)id=fingerNames.findIndex((_,i)=>p[36+10*i])
+  if(watching>=0)id=watching
   if(id<0)id=0
+  for(let i=0;i<4;i++)selectors[i+1].classList.toggle('contact',p[42+10*i]>.001)
   const k=36+10*id
   $('digits').textContent=fingerNames[id]+(p[k]?' · '+lanes(p[k]):' · lifted')
   $('onHair').textContent=mask?lanes(mask):!p[35]?'At rest':Math.abs(p[28]-p[29])>.0005?'Shifting':'Approach'
   $('pad').textContent=p[k+6].toFixed(2)+' N'
   $('tension').textContent=p[k+7].toFixed(2)+' N'
   $('indent').textContent=((p[k+8]+p[k+9])*1000).toFixed(2)+' mm'
+  $('layers').textContent='Skin '+(1000*p[k+8]).toFixed(2)+' mm · Fat '+(1000*p[k+9]).toFixed(2)+' mm'
   for(const [j,id] of ['shoulder','elbow','wrist'].entries())$(id).textContent=Math.round(p[30+j]*180/Math.PI)+'°'
   fingerView(p,id,k)
   armView(p)

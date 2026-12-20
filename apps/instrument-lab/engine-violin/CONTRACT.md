@@ -7,13 +7,23 @@ at once. Press Escape or All off to lift every bow. The release rings out.
 Hold Shift while pressing a note to prefer the lower of two available
 strings. Try B for open D, then Shift+B for D seven semitones up G.
 
+The page starts in **One bow**. Under the skin, hold X and K together to
+compare the index and middle fingers. Pin either finger and change Finger
+pressure. The orange mark follows pad contact. The tendon reading is total
+flexor tension. The pad reading is per contact. Hold Z B W Y for a roll
+from G and D to A and E. The keys show requests, the numbered dots show
+stops and the bridge inset shows the current bow command. Switch to
+**Independent** for the earlier separate draws. Switching lifts all notes.
+
 On the fingerboard, drag along a row to change the stop. Slide gives continuous
 pitch control. Near the nut, vibrato narrows to fit the remaining travel.
 A held piano key keeps its string when another string becomes free.
 With a keyboard, hold one key while pressing another on the same
 string to connect the notes in Slide mode. The last key on a string wins.
 Releasing it restores a key still held underneath. A tap asks for at least
-60 ms of bow travel before release or return to a held key. A new press
+60 ms of bow travel before release or return to a held key. In One bow
+the clock starts at the first audio block that reaches that string.
+A superseded request can wait up to 400 ms for contact. A new press
 or All off takes priority. While sound starts, each string remembers its
 latest tap and the held key underneath. Cancelling a touch or crossing
 to another row releases that finger without extending the stroke.
@@ -45,14 +55,55 @@ The page can also be served over HTTPS or localhost. Set `VIOLIN_STUDIO`
 at build time to point all three return links to a companion Chaconne studio.
 The page embeds its audio worklet, Wasm, model coefficients and drawing.
 
+## The player
+
+The hand and arm step every eight string samples (12 kHz). Four fingers
+share a longitudinal hand position. A search assigns ordered fingers,
+rejects excessive spread and allows a single pad across a fifth. Positions
+use the common 328 mm board projection. Compliance and vibration use the
+individual 3D wire lengths. A detached move unloads the pad before travel.
+During a connected slide the pad can bear on the moving stop. A common
+bow can load at most two adjacent strings. A wider chord advances after
+82 ms of draw per group. The final group sustains. A pair beyond reach
+splits into successive stops. These are fingering and articulation choices.
+
+The three bone lengths per finger come from the
+[radiographic study, tables 1–3](https://journalmsr.com/radiological-analysis-of-finger-length-ratio-and-dimensional-profile-of-finger-anatomy-morphology/).
+The deep flexor moment arms use [Franko et al., table 1](https://orrinfrankomd.com/wp-content/uploads/2016/02/Flexor-Moment-Arm-J-Biomechanics-11.pdf).
+Inverse kinematics sets the lifted posture. A single flexion coordinate
+then drives the three joints in the ratio 1, 0.42, 0.21. The projected
+inertia and moment arms couple the bones, tension-only series tendon,
+antagonist return, passive joint resistance and soft limits. The skin
+and compressible pulp act in series. At force F in newtons per contact,
+the indentation in metres is F/6100 + 0.004 F/(5.8 + F). String deflection
+adds compliance up to the board. Two wires under a pad act in parallel.
+The tangent pad stiffness times 25 ms sets the loaded stop impedance.
+The pressure slider controls extra finger effort above the seating load.
+Pitch, damping and the start of the draw depend on contact.
+
+The arm uses 302 and 255 mm links and an 85 mm hand with a fixed grip
+orientation in the stroke plane. The joint Jacobians limit draw speed
+and determine the effective moving mass. The drive is limited to 42 N.
+Opposite tangential impulses from both hair strips on all four strings
+enter the next arm step. Internal hair momentum is neglected in this
+feedback. Bridge crossing is a separate rate-limited rotation.
+
+All remaining masses, stiffnesses, limits, posture, spacing and control
+parameters in `src/player.rs` are modeling assumptions. The diagrams
+enlarge soft tissue and joint features. This is a planar reduction.
+It omits the thumb, 3D collisions, individual muscle recruitment,
+distributed tissue stresses and fatigue. It cannot certify a player's
+reach or reproduce a particular performer's technique.
+
 ## What is computed
 
 One AudioWorklet owns the Wasm instance for the entire instrument. Each
 48 kHz output frame costs two 96 kHz steps. A note sets a stop in semitones
 and starts the player's travel. A finger changes the propagation length.
 The bow hand reverses at the ends. Light pressure takes the bow towards
-the fingerboard. A heavier hand and a shorter speaking length bring it
-closer to the bridge. The centre stays between 18 and 42 mm out, with a
+the fingerboard. A heavier hand brings it closer to the bridge.
+Independent also scales the contact distance with speaking length.
+The centre stays between 18 and 42 mm out, with a
 further lower bound of one twist round trip per sample at the near edge.
 These are performance choices. The frequency, force and
 phase of the vibration emerge from the coupled delay lines and bridge.
@@ -62,9 +113,9 @@ middle of the hair. On a held note the arm settles over the next second
 to save hair for a longer stroke. The contact load anticipates the speed
 by 32 ms.
 As in the Concert hand plan, the strings share up to 2.3 N of hand load.
-The nominal speed scales with the inverse square root of the number of
+In Independent the nominal speed scales with the inverse square root of the number of
 active draws to share the hand's kinetic energy. On two strings the player
-then favours the upper voice. One moving wrist drives vibrato. The finger
+then favours the upper voice. One moving wrist drives vibrato. In Independent the finger
 approaches a fresh stop from below over 45 ms. A connected slide follows
 the finger directly. These gestures are choices for the interactive player.
 
@@ -115,10 +166,20 @@ carry normal forces and leave the probe slots unused. After two seconds of
 unbowed decay the solver clears its histories and sleeps. The convolvers
 finish their remaining tails. The display can drop packets independently.
 
+Standalone hosts start in Independent. Call `musician(1)` before the
+first note to enable the player. Change effort while playing or pass
+zero with all notes lifted to disable it. `pose()` exposes 48 floats.
+The first eight give hand position and target in metres, shoulder,
+elbow and wrist angles in radians, roll in string spacings, bow command
+and requested string masks (G is bit 0). Each ten-float finger record
+contains its assigned mask, position in metres, three joint angles in
+radians, seating fraction, pad and tendon forces in newtons and skin and
+pulp compression in metres. The worklet appends these to 28 string probes.
+
 ## Limits and checks
 
 This is a separate live model for the wood violin with the solid steel E.
-Independent contacts permit combinations one ribbon cannot reach. The
+Independent mode permits combinations one ribbon cannot reach. The
 live reduction replaces distributed hair flexure with a single moving
 mass per string and approximates broadband dispersion. A high pressure or
 rapid shift can excite a different register. The outline and sound holes
@@ -128,7 +189,8 @@ probes schematically. It does not reconstruct plate deformation.
 The Rust tests check wave energy in the changing allpass sections (G0)
 and phase against the stiff-string root (G1). Browser tests exercise the
 shipped Wasm for finite output, bow load, sympathetic
-reactions, tail and restart (G0), spectral response to finger changes
+reactions, arm geometry, chord reach, tap timing, tail and restart (G0),
+pressure effects on the pad, arm and waves and spectral response to finger changes
 (G3) and exact repeatability under different block sizes in one runtime
 (G5). The timing diagnostic covers the solver and excludes Web Audio
 convolution, output buffering, hardware and display. It cannot certify
