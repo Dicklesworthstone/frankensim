@@ -70,8 +70,10 @@ fn decision_revision(study: &AdmittedStudy) -> &'static str {
     // A formerly refused gradient can change an automatic solver choice.
     let terminal_adjoint = match spec.kind {
         StudyKind::Design => {
-            spec.optimizer.method != spec::OptimizerMethod::Dfo
-                && spec.discrete_vars.is_empty()
+            !matches!(
+                spec.optimizer.method,
+                spec::OptimizerMethod::Dfo | spec::OptimizerMethod::Doe
+            ) && spec.discrete_vars.is_empty()
                 && spec.objective.as_ref().is_some_and(|o| o.stat == Final)
                 && spec.constraints.iter().all(|c| c.stat == Final)
         }
@@ -1257,8 +1259,9 @@ fn persist_design_study(
 
     let budget_json = serialize_budget_summary(&out.budget);
     let goodhart_json = goodhart::serialize_goodhart_assessment(&out.goodhart);
+    let doe_ranking_json = serialize_doe_ranking(ckpt);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},{question},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"goodhart_guard\":{goodhart_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},{question},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"goodhart_guard\":{goodhart_json},\"doe_ranking\":{doe_ranking_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
@@ -1334,7 +1337,7 @@ fn persist_design_study(
         ("package", "study-package", package_json.as_bytes()),
     ];
     let receipt_extra = format!(
-        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"goodhart_guard\":{goodhart_json},\"trace_hash\":{}",
+        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"goodhart_guard\":{goodhart_json},\"doe_ranking\":{doe_ranking_json},\"trace_hash\":{}",
         quoted(&ckpt.solver_used),
         quoted(&out.stop_reason),
         ckpt.adjoint_refusal_reason
@@ -1967,8 +1970,9 @@ fn build_design_html(
             .join(", ")
     };
     let goodhart_html = goodhart::render_goodhart_html(&out.goodhart);
+    let doe_html = render_doe_ranking_html(ckpt);
     format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Selected inputs: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><h2>Requirement checks ({})</h2>{checks}{goodhart_html}<p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Selected inputs: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><h2>Requirement checks ({})</h2>{checks}{goodhart_html}{doe_html}<p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         escape_html(out.status),
@@ -1984,6 +1988,79 @@ fn build_design_html(
         escape_html(NO_CLAIM),
         escape_html(trace_hash),
     )
+}
+
+fn sorted_doe_iterates(ckpt: &DesignCheckpoint) -> Vec<&engine::DesignIterate> {
+    let mut ranked: Vec<&engine::DesignIterate> = ckpt.iterates.iter().collect();
+    ranked.sort_by(|a, b| {
+        (!a.feasible)
+            .cmp(&(!b.feasible))
+            .then_with(|| a.max_violation.total_cmp(&b.max_violation))
+            .then_with(|| a.scalar_objective.total_cmp(&b.scalar_objective))
+            .then_with(|| a.iter.cmp(&b.iter))
+    });
+    ranked
+}
+
+fn serialize_doe_ranking(ckpt: &DesignCheckpoint) -> String {
+    if ckpt.solver_used != "fs-uq-lhs-doe" {
+        return "null".to_owned();
+    }
+    let ranked = sorted_doe_iterates(ckpt);
+    let mut out = String::from("[");
+    for (idx, r) in ranked.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        let xs = r
+            .x
+            .iter()
+            .map(|&v| fmt_f64_json(v))
+            .collect::<Vec<_>>()
+            .join(",");
+        let ds = r
+            .discrete
+            .iter()
+            .map(usize::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
+        let _ = write!(
+            out,
+            "{{\"rank\":{},\"iter\":{},\"feasible\":{},\"max_violation\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"x\":[{xs}],\"discrete\":[{ds}]}}",
+            idx + 1,
+            r.iter,
+            r.feasible,
+            fmt_f64_json(r.max_violation),
+            fmt_f64_json(r.raw_objective_qoi),
+            fmt_f64_json(r.scalar_objective),
+        );
+    }
+    out.push(']');
+    out
+}
+
+fn render_doe_ranking_html(ckpt: &DesignCheckpoint) -> String {
+    if ckpt.solver_used != "fs-uq-lhs-doe" {
+        return String::new();
+    }
+    let ranked = sorted_doe_iterates(ckpt);
+    let mut out = String::from(
+        "<h2>DOE Ranking (Feasible First)</h2><table><tr><th>Rank</th><th>Iter</th><th>Feasible</th><th>Max Viol</th><th>Raw QoI</th><th>Scalar J</th></tr>",
+    );
+    for (idx, r) in ranked.iter().enumerate() {
+        let _ = write!(
+            out,
+            "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+            idx + 1,
+            r.iter,
+            r.feasible,
+            r.max_violation,
+            r.raw_objective_qoi,
+            r.scalar_objective,
+        );
+    }
+    out.push_str("</table>");
+    out
 }
 
 fn escape_html(s: &str) -> String {

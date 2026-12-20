@@ -739,6 +739,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             solver_used: match study.spec.optimizer.method {
                 OptimizerMethod::Adjoint => "adjoint-projected-al".to_owned(),
                 OptimizerMethod::Dfo => "fs-dfo-nelder-mead".to_owned(),
+                OptimizerMethod::Doe => "fs-uq-lhs-doe".to_owned(),
                 OptimizerMethod::Auto => {
                     if study.adjoint_granted {
                         "adjoint-projected-al".to_owned()
@@ -913,6 +914,16 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             &mut guard,
             &mut best_artifacts,
         )?
+    } else if ckpt.solver_used == "fs-uq-lhs-doe" {
+        run_doe_sweep(
+            study,
+            &lo,
+            &hi,
+            &mut ckpt,
+            step_limit_this_invocation,
+            &mut guard,
+            &mut best_artifacts,
+        )?
     } else if n == 0 {
         guard.call_eval_limit = step_limit_this_invocation;
         run_discrete_only_sweep(
@@ -1052,7 +1063,16 @@ pub(super) fn validate_design_checkpoint(
             "resumed DFO checkpoint lacks required `fs-dfo` capability",
         ));
     }
-    if ckpt.solver_used != "adjoint-projected-al" && ckpt.solver_used != "fs-dfo-nelder-mead" {
+    if ckpt.solver_used == "fs-uq-lhs-doe" && !study.uq_granted {
+        return Err(Failure::refused(
+            "cli-assembly-study-capability",
+            "resumed DOE checkpoint lacks required `fs-uq` capability",
+        ));
+    }
+    if ckpt.solver_used != "adjoint-projected-al"
+        && ckpt.solver_used != "fs-dfo-nelder-mead"
+        && ckpt.solver_used != "fs-uq-lhs-doe"
+    {
         return Err(Failure::refused(
             "cli-assembly-study-resume",
             format!("unrecognized checkpoint solver `{}`", ckpt.solver_used),
@@ -1368,6 +1388,40 @@ pub(super) fn validate_design_checkpoint(
                 "adjoint checkpoint with progress is missing `cur_pt` or positive penalty `rho`",
             ));
         }
+    } else if ckpt.solver_used == "fs-uq-lhs-doe" {
+        if let Some(first) = ckpt.iterates.first()
+            && first.discrete != discrete_combo(study, 0)
+        {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume-version",
+                "DOE checkpoint did not start with the declared card choices. Run the study afresh.",
+            ));
+        }
+        if ckpt.completed_iters != ckpt.iterates.len() {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!(
+                    "DOE checkpoint completed_iters ({}) disagrees with retained iterates ({})",
+                    ckpt.completed_iters,
+                    ckpt.iterates.len()
+                ),
+            ));
+        }
+        if ckpt.dfo_combo_idx != 0 || !ckpt.dfo_combo_entries.is_empty() {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                "DOE checkpoint carries unexpected DFO simplex state",
+            ));
+        }
+        if ckpt.evals_used < ckpt.verification_evals.saturating_add(ckpt.completed_iters) {
+            return Err(Failure::refused(
+                "cli-assembly-study-resume",
+                format!(
+                    "DOE checkpoint evals_used ({}) < verification ({}) + completed_iters ({})",
+                    ckpt.evals_used, ckpt.verification_evals, ckpt.completed_iters
+                ),
+            ));
+        }
     } else {
         let combo_count = study.discrete_combos;
         if let Some(first) = ckpt.iterates.first()
@@ -1492,6 +1546,17 @@ fn select_design_solver<E: StudyEvaluator>(
             solver_used: "fs-dfo-nelder-mead".to_owned(),
             adjoint_refusal_reason: Some(
                 "derivative-free optimizer explicitly requested via `:method dfo`".to_owned(),
+            ),
+            gradient_verification: None,
+            probe_gradient_verifications: Vec::new(),
+        });
+    }
+    if study.spec.optimizer.method == OptimizerMethod::Doe {
+        return Ok(SolverSelection::Selected {
+            solver_used: "fs-uq-lhs-doe".to_owned(),
+            adjoint_refusal_reason: Some(
+                "space-filling Latin Hypercube DOE sweep explicitly requested via `:method doe`"
+                    .to_owned(),
             ),
             gradient_verification: None,
             probe_gradient_verifications: Vec::new(),
@@ -2705,6 +2770,176 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
         ckpt.discrete_cur.clone_from(&best.discrete);
     }
     Ok(("completed", "discrete-enumeration-complete".to_owned()))
+}
+
+/// Deterministic stratified Latin Hypercube design points via Layer-L4
+/// [`fs_uq::LhsPlan`] + [`fs_uq::LhsExecution`], pinning any fixed (`lo == hi`)
+/// dimensions and handling `samples_per_combo == 1` (box midpoint) or `n == 0`
+/// (discrete-only sweep) cleanly.
+fn generate_doe_lhs_points(
+    study: &AdmittedStudy,
+    lo: &[f64],
+    hi: &[f64],
+    samples_per_combo: usize,
+) -> Result<Vec<Vec<f64>>> {
+    let n = lo.len();
+    if n == 0 {
+        return Ok(vec![Vec::new(); samples_per_combo.max(1)]);
+    }
+    let count = samples_per_combo.max(1);
+    let active_dims: Vec<usize> = (0..n).filter(|&j| hi[j] > lo[j]).collect();
+    if active_dims.is_empty() {
+        return Ok(vec![lo.to_vec(); count]);
+    }
+    if count == 1 {
+        let mid: Vec<f64> = (0..n).map(|j| 0.5 * (lo[j] + hi[j])).collect();
+        return Ok(vec![mid]);
+    }
+
+    let params: Vec<ParameterUncertainty> = active_dims
+        .iter()
+        .map(|&j| {
+            let v = &study.spec.continuous_vars[j];
+            ParameterUncertainty::uniform(v.name.clone(), lo[j], hi[j], "SI")
+        })
+        .collect();
+    let plan = LhsPlan {
+        target_qoi: study
+            .spec
+            .objective
+            .as_ref()
+            .map_or_else(|| "objective".to_owned(), |o| o.probe.clone()),
+        compliance_threshold: None,
+        parameters: params,
+        correlation: CorrelationModel::Independent,
+        replicates: 2,
+        samples_per_replicate: count,
+        seed: study.spec.seed,
+    };
+    let mut exec = LhsExecution::new(&plan)
+        .map_err(|e| Failure::refused("cli-assembly-study-doe", e))?;
+    let mut drawn: Vec<Vec<f64>> = Vec::with_capacity(count);
+    let _ = exec.advance_interruptible(
+        count,
+        || false,
+        |coords| -> std::result::Result<Option<f64>, String> {
+            let mut full = lo.to_vec();
+            for (&dim, &val) in active_dims.iter().zip(coords.iter()) {
+                full[dim] = val.clamp(lo[dim], hi[dim]);
+            }
+            drawn.push(full);
+            Ok(Some(0.0))
+        },
+    );
+    if drawn.len() != count {
+        return Err(Failure::refused(
+            "cli-assembly-study-doe",
+            format!(
+                "LHS DOE generator returned {} points for requested count {count}",
+                drawn.len()
+            ),
+        ));
+    }
+    Ok(drawn)
+}
+
+/// Deterministic space-filling Latin Hypercube DOE sweep across continuous and
+/// discrete design variables, ranking feasible candidates ahead of infeasible
+/// ones with exact `--budget` / `--resume` split parity (`f85xj.6.14.2`).
+fn run_doe_sweep<E: StudyEvaluator>(
+    study: &AdmittedStudy,
+    lo: &[f64],
+    hi: &[f64],
+    ckpt: &mut DesignCheckpoint,
+    limit_this_invocation: Option<usize>,
+    guard: &mut BudgetGuard<'_, E>,
+    best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
+) -> Result<(&'static str, String)> {
+    let combo_count = study.discrete_combos.max(1);
+    let total_planned = if lo.is_empty() {
+        combo_count.min(study.spec.max_evals)
+    } else {
+        study.spec.optimizer.max_iters.min(study.spec.max_evals)
+    };
+    let samples_per_combo = total_planned.div_ceil(combo_count).max(1);
+    let lhs_points = generate_doe_lhs_points(study, lo, hi, samples_per_combo)?;
+
+    let mut ran_now = 0usize;
+    while ckpt.completed_iters < total_planned {
+        if guard.wall_exhausted() {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.x_cur.clone_from(&best.x);
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
+            return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
+        }
+        if guard.evals_used >= guard.max_evals {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.x_cur.clone_from(&best.x);
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
+            return Ok(("completed", "max-evals".to_owned()));
+        }
+        if let Some(lim) = limit_this_invocation
+            && ran_now >= lim
+        {
+            if let Some(best) = &ckpt.best_point {
+                ckpt.x_cur.clone_from(&best.x);
+                ckpt.discrete_cur.clone_from(&best.discrete);
+            }
+            return Ok(("paused", "iteration-limit-this-invocation".to_owned()));
+        }
+
+        let cursor = ckpt.completed_iters;
+        let combo_idx = cursor % combo_count;
+        let sample_idx = cursor / combo_count;
+        let disc = discrete_combo(study, combo_idx);
+        let x = &lhs_points[sample_idx];
+
+        let (pt, mut art) = match guard.spend_design(study, x, &disc, false) {
+            Guarded::Ok(pair) => pair,
+            Guarded::Stopped(stop) => {
+                if let Some(best) = &ckpt.best_point {
+                    ckpt.x_cur.clone_from(&best.x);
+                    ckpt.discrete_cur.clone_from(&best.discrete);
+                }
+                let (status, reason) = stop.status_and_reason();
+                return Ok((status, reason.to_owned()));
+            }
+            Guarded::Err(e) => return Err(e),
+        };
+        ckpt.completed_iters += 1;
+        ran_now += 1;
+        ckpt.x_cur.clone_from(&pt.x);
+        ckpt.discrete_cur.clone_from(&disc);
+        let _ = update_best(
+            &mut ckpt.best_point,
+            best_artifacts,
+            &pt,
+            &mut art,
+            &mut ckpt.incumbent_kkt,
+        );
+        ckpt.iterates.push(DesignIterate {
+            iter: ckpt.completed_iters,
+            evals_used: guard.evals_used,
+            x: pt.x.clone(),
+            discrete: disc,
+            raw_objective_qoi: pt.raw_objective_qoi,
+            scalar_objective: pt.scalar_objective,
+            max_violation: pt.max_violation,
+            feasible: pt.feasible,
+            kkt_residual: None,
+            kkt_state: None,
+            step_norm: 0.0,
+            energy_residual_j: pt.energy_residual_j,
+        });
+    }
+
+    if let Some(best) = &ckpt.best_point {
+        ckpt.x_cur.clone_from(&best.x);
+        ckpt.discrete_cur.clone_from(&best.discrete);
+    }
+    Ok(("completed", "doe-sweep-complete".to_owned()))
 }
 
 #[allow(clippy::too_many_lines)]
@@ -7432,5 +7667,128 @@ mod budget_and_limits_tests {
         .err()
         .expect("tangent UQ resume must refuse");
         assert_eq!(err_tan.code, "cli-assembly-study-resume-unsupported");
+    }
+
+    #[test]
+    fn doe_sweep_is_deterministic_seed_sensitive_constraint_ranked_and_split_resume_exact() {
+        let zero_clk = || 0.0_f64;
+        let base_src = include_str!("../../../../examples/studies/srm1453_slab_adjoint.fsim");
+
+        // 1. Capability refusal without (allow "fs-uq").
+        let no_uq_src = base_src
+            .replace("(allow \"fs-adjoint\")", "(allow \"fs-dfo\")")
+            .replace(":method adjoint", ":method doe")
+            .replace(":max-iters 15", ":max-iters 6");
+        let err_cap = admit_slab_study(&no_uq_src, None)
+            .err()
+            .expect("DOE without fs-uq must refuse");
+        assert_eq!(err_cap.code, "cli-assembly-study-capability");
+
+        // 2. Deterministic DOE sweep with constraint filtering + exact split-vs-uninterrupted parity.
+        let make_doe_src = |seed: &str, max_iters: usize| {
+            base_src
+                .replace("0x111202", seed)
+                .replace("(allow \"fs-adjoint\")", "(allow \"fs-uq\")")
+                .replace(
+                    "(objective :probe \"slab_heat_rate\" :stat final :sense target :target 3.16W)",
+                    "(objective :probe \"slab_heat_rate\" :stat final :sense minimize)\n  (constraint \"min_heat\" :probe \"slab_heat_rate\" :stat final :relation at-least :limit 0.000268W)",
+                )
+                .replace(":method adjoint", ":method doe")
+                .replace(":max-iters 15", &format!(":max-iters {max_iters}"))
+        };
+        let study = admit_slab_study(&make_doe_src("0xA11CE", 6), None).unwrap();
+        let mut ev_full = CountedEvaluator::new(64);
+        let full =
+            run_design_study_with_evaluator(&study, None, None, 0.0, &zero_clk, &mut ev_full)
+                .unwrap();
+        assert_eq!(full.status, "completed");
+        assert_eq!(full.stop_reason, "doe-sweep-complete");
+        assert_eq!(full.checkpoint.solver_used, "fs-uq-lhs-doe");
+        assert_eq!(full.checkpoint.completed_iters, 6);
+        assert_eq!(full.checkpoint.iterates.len(), 6);
+        let best = full.checkpoint.best_point.as_ref().expect("best DOE point");
+        assert!(best.feasible, "DOE must rank feasible design ahead of infeasible");
+        let min_infeasible = full
+            .checkpoint
+            .iterates
+            .iter()
+            .filter(|it| !it.feasible)
+            .map(|it| it.scalar_objective)
+            .reduce(f64::min)
+            .expect("LHS sweep must visit at least one infeasible point to prove constraint filtering");
+        assert!(
+            best.scalar_objective > min_infeasible,
+            "feasible incumbent ({}) must beat lower-objective infeasible point ({min_infeasible}) on feasibility",
+            best.scalar_objective
+        );
+        for it in &full.checkpoint.iterates {
+            if it.feasible {
+                assert!(best.scalar_objective <= it.scalar_objective + 1e-12);
+            }
+        }
+
+        // Split 2 + 2 + remaining must match uninterrupted bit-for-bit!
+        let mut ev_split = CountedEvaluator::new(64);
+        let p1 =
+            run_design_study_with_evaluator(&study, None, Some(2), 0.0, &zero_clk, &mut ev_split)
+                .unwrap();
+        assert_eq!(p1.status, "paused");
+        assert_eq!(p1.checkpoint.completed_iters, 2);
+        let p2 = run_design_study_with_evaluator(
+            &study,
+            Some(p1.checkpoint),
+            Some(2),
+            0.0,
+            &zero_clk,
+            &mut ev_split,
+        )
+        .unwrap();
+        assert_eq!(p2.status, "paused");
+        assert_eq!(p2.checkpoint.completed_iters, 4);
+        let p3 = run_design_study_with_evaluator(
+            &study,
+            Some(p2.checkpoint),
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_split,
+        )
+        .unwrap();
+        assert_eq!(p3.status, "completed");
+        assert_eq!(p3.checkpoint.evals_used, full.checkpoint.evals_used);
+        assert_eq!(p3.checkpoint.iterates.len(), full.checkpoint.iterates.len());
+        for (a, b) in p3.checkpoint.iterates.iter().zip(&full.checkpoint.iterates) {
+            assert_eq!(a.x[0].to_bits(), b.x[0].to_bits());
+            assert_eq!(a.raw_objective_qoi.to_bits(), b.raw_objective_qoi.to_bits());
+        }
+
+        // Distinct seed produces a distinct LHS sample sequence.
+        let study_other = admit_slab_study(&make_doe_src("0xB0B0", 6), None).unwrap();
+        let mut ev_other = CountedEvaluator::new(64);
+        let other = run_design_study_with_evaluator(
+            &study_other,
+            None,
+            None,
+            0.0,
+            &zero_clk,
+            &mut ev_other,
+        )
+        .unwrap();
+        assert_ne!(
+            other.checkpoint.iterates[0].x[0].to_bits(),
+            full.checkpoint.iterates[0].x[0].to_bits(),
+            "different seeds must generate distinct DOE schedules"
+        );
+
+        // Boundary case: max-iters = 1 evaluates the exact box midpoint.
+        let study_one = admit_slab_study(&make_doe_src("0xA11CE", 1), None).unwrap();
+        let mut ev_one = CountedEvaluator::new(16);
+        let one =
+            run_design_study_with_evaluator(&study_one, None, None, 0.0, &zero_clk, &mut ev_one)
+                .unwrap();
+        assert_eq!(one.status, "completed");
+        assert_eq!(one.checkpoint.completed_iters, 1);
+        let expected_mid = 0.5 * (0.01286 + 0.01388);
+        assert!((one.checkpoint.iterates[0].x[0] - expected_mid).abs() < 1e-12);
     }
 }

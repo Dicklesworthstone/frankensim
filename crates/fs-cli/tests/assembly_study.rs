@@ -1318,6 +1318,124 @@ fn srm1453_slab_uq_propagates_card_uncertainty_with_anytime_lhs_qmc_and_tangent(
 }
 
 #[test]
+fn heatsink_fin_spacing_doe_sweep_ranks_feasible_designs_and_resumes_bit_identically() {
+    use json_read::JsonValue as J;
+    let root = repo_root();
+    let dir = scratch_dir("cht-fin-doe");
+    let src = std::fs::read_to_string(root.join("examples/studies/heatsink_fin_spacing_study.fsim"))
+        .unwrap()
+        .replace(
+            "../assemblies/",
+            &format!("{}/examples/assemblies/", root.display()),
+        )
+        .replace("(allow \"fs-dfo\")", "(allow \"fs-uq\")")
+        .replace(":method auto", ":method doe")
+        .replace(":max-iters 6", ":max-iters 4");
+    let study_path = dir.join("heatsink_doe.fsim");
+    std::fs::write(&study_path, &src).unwrap();
+
+    // 1. Uninterrupted live DOE run.
+    let db_full = dir.join("full.db");
+    let out_full = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        study_path.to_str().unwrap(),
+        db_full.to_str().unwrap(),
+    ]);
+    assert_eq!(out_full.exit_code, exit::SUCCESS, "{}", out_full.stderr);
+    let env_full = J::parse(&out_full.stdout).unwrap();
+    let rec_full = env_full.get("receipt").unwrap();
+    assert_eq!(rec_full.str_field("solver_used"), Some("fs-uq-lhs-doe"));
+    assert_eq!(rec_full.str_field("stop_reason"), Some("doe-sweep-complete"));
+    assert_eq!(rec_full.f64_field("iterations_completed"), Some(4.0));
+    let ranking = rec_full
+        .get("doe_ranking")
+        .and_then(J::as_array)
+        .expect("DOE must emit doe_ranking array");
+    assert_eq!(ranking.len(), 4);
+    assert_eq!(ranking[0].f64_field("rank"), Some(1.0));
+    assert!(rec_full.get("goodhart_guard").is_some());
+    assert!(
+        rec_full
+            .str_field("optimum_verdicts")
+            .is_some_and(|v| v.contains("fin_temp_cap:")),
+        "DOE must emit 8-term optimum verdict table: {}",
+        out_full.stdout
+    );
+
+    // Report HTML & checked EvidencePackage projection.
+    let run_id = env_full.str_field("run").unwrap().to_owned();
+    let rep = run_cli(&[
+        "frankensim",
+        "--json",
+        "report",
+        &run_id,
+        db_full.to_str().unwrap(),
+    ]);
+    assert_eq!(rep.exit_code, exit::SUCCESS, "{}", rep.stderr);
+    let rep_html = std::fs::read_to_string(
+        J::parse(&rep.stdout)
+            .unwrap()
+            .str_field("report_html")
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(rep_html.contains("DOE Ranking (Feasible First)"));
+    assert!(rep_html.contains("Goodhart Guard"));
+    let pkg = run_cli(&[
+        "frankensim",
+        "--json",
+        "package",
+        &run_id,
+        db_full.to_str().unwrap(),
+    ]);
+    assert_eq!(pkg.exit_code, exit::SUCCESS, "{}", pkg.stderr);
+    assert_eq!(
+        J::parse(&pkg.stdout).unwrap().str_field("checker"),
+        Some("pass")
+    );
+
+    // 2. Split --budget 2 + --resume produces bit-identical best_design & trace_hash!
+    let db_split = dir.join("split.db");
+    let p1 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        study_path.to_str().unwrap(),
+        db_split.to_str().unwrap(),
+        "--budget",
+        "2",
+    ]);
+    assert_eq!(p1.exit_code, exit::SUCCESS, "{}", p1.stderr);
+    let env_p1 = J::parse(&p1.stdout).unwrap();
+    assert_eq!(env_p1.str_field("study_status"), Some("paused"));
+    let run_p1 = env_p1.str_field("run").unwrap().to_owned();
+
+    let p2 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &run_p1,
+        db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(p2.exit_code, exit::SUCCESS, "{}", p2.stderr);
+    let env_p2 = J::parse(&p2.stdout).unwrap();
+    assert_eq!(env_p2.str_field("study_status"), Some("completed"));
+    let rec_p2 = env_p2.get("receipt").unwrap();
+    assert_eq!(
+        rec_p2.str_field("trace_hash"),
+        rec_full.str_field("trace_hash"),
+        "split DOE --resume must produce bit-identical trace_hash to uninterrupted DOE"
+    );
+    assert_eq!(
+        rec_p2.f64_field("evaluations_used"),
+        rec_full.f64_field("evaluations_used")
+    );
+}
+
+#[test]
 fn heatsink_fin_spacing_cht_study_optimizes_channel_width_with_verdict_table() {
     let root = repo_root();
     let study = root.join("examples/studies/heatsink_fin_spacing_study.fsim");

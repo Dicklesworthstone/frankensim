@@ -126,6 +126,7 @@ pub(super) enum OptimizerMethod {
     Auto,
     Adjoint,
     Dfo,
+    Doe,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -787,6 +788,17 @@ fn intersect_limits_and_grants(
                     ));
                 }
             }
+            OptimizerMethod::Doe => {
+                if !uq_granted {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-capability",
+                        format!(
+                            "design `:method doe` refused: study `{}` omits required capability `fs-uq` (granted: {:?})",
+                            spec.name, spec.granted_ops
+                        ),
+                    ));
+                }
+            }
             OptimizerMethod::Auto => {
                 if !adjoint_granted && !dfo_granted {
                     return Err(Failure::refused(
@@ -1141,7 +1153,10 @@ fn estimate_and_check_memory_budget(
                 .ok_or_else(overflow)?;
             let per_step_bytes = per_step_floats.checked_mul(8).ok_or_else(overflow)?;
             let multiplier = if spec.kind == StudyKind::Design
-                && spec.optimizer.method != OptimizerMethod::Dfo
+                && !matches!(
+                    spec.optimizer.method,
+                    OptimizerMethod::Dfo | OptimizerMethod::Doe
+                )
             {
                 2u64
             } else {
@@ -1860,11 +1875,12 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                         "auto" => OptimizerMethod::Auto,
                         "adjoint" => OptimizerMethod::Adjoint,
                         "dfo" => OptimizerMethod::Dfo,
+                        "doe" => OptimizerMethod::Doe,
                         other => {
                             return Err(Failure::refused(
                                 "cli-assembly-study-admit",
                                 format!(
-                                    "unsupported optimizer :method `{other}`; expected auto, adjoint, or dfo"
+                                    "unsupported optimizer :method `{other}`; expected auto, adjoint, dfo, or doe"
                                 ),
                             ));
                         }

@@ -8741,3 +8741,17 @@ refinement of a nonuniform grid.
   exact empirical limit; negative or non-finite values fail closed at admission).
 - Single-point `tangent` linearization and runs outside `2..=256` finite samples
   emit `"dro_cvar": null` honestly without synthesizing samples.
+
+## Host Preflight CLI Subcommand & Latin Hypercube DOE Design Sweeps (`f85xj.6.14.2`)
+
+- `frankensim [--json] preflight [--memory-bytes <N> | --memory-mib <N>] [--threads <N>] [--wall-s <N>]`
+  wires `preflight_cli::run_preflight_check` onto live `HostPreflight::from_host()`,
+  returning `exit::SUCCESS` with an admission receipt or `exit::BUDGET` with an
+  actionable refusal when OS limits or RULE 1.1 caps (16 GiB RAM, 8 threads,
+  3600 s wall) are exceeded.
+- Assembly design studies admit `(optimizer :method doe :max-iters <N>)` (requiring
+  `(allow "fs-uq")`), executing a deterministic space-filling Latin Hypercube sweep
+  via `fs_uq::LhsPlan` (`solver_used = "fs-uq-lhs-doe"`) across continuous and
+  discrete design variables with exact `--budget` / `--resume` split parity,
+  feasible-first `"doe_ranking"` in JSON/receipt/HTML, 8-term `optimum_qoi_budget`,
+  and `fs_opt::GoodhartGuard` escalation on the winning DOE candidate.
