@@ -82,10 +82,12 @@ function options(){
   $('vval').textContent=v+'%'
   if(ready)post({type:'controls',level:d/100,pressure:p/100,vibrato:v/100})
 }
-let pressed
+let pressed,litStrings
 function showNotes(){
   const notes=[], next=new Set()
+  let mask=0
   for(const [string,{midi}] of playing){
+    mask|=1<<string
     notes.push(label(midi))
     const stop=stringKeys[string][midi]
     if(stop!==undefined)next.add(stop)
@@ -107,10 +109,14 @@ function showNotes(){
   }
   pressed=next
   $('where').textContent=notes.length?label(roots[latest])+' string · '+(playing.get(latest).stop.toFixed(1))+' st':'Four strings · G D A E'
+  const changedStrings=litStrings===undefined?0b1111:litStrings^mask
   for(let i=0;i<4;i++){
-    strings[i].setAttribute('stroke',playing.has(i)?'#97fff3':'#ffe1ad')
-    dots[i].setAttribute('opacity',playing.has(i)?'1':'0')
+    const bit=1<<i
+    if(!(changedStrings&bit))continue
+    strings[i].setAttribute('stroke',mask&bit?'#97fff3':'#ffe1ad')
+    dots[i].setAttribute('opacity',mask&bit?'1':'0')
   }
+  litStrings=mask
 }
 function sync(){
   const next=new Map()
