@@ -8,7 +8,18 @@ toward zero and watch the thumb lift. The aperture and the tone can change
 even while you hold the same note. **Player** hides or reveals the hands
 without changing the solve. **Anatomy** shows the flexor in red, the
 extensor in teal, collateral ligaments in brown and the fingertip cushion
-in gold.
+in gold. In **Full instrument**, choose **Left hand** or **Right hand**
+to watch a single hand and its index contact force. Drag to see the
+opposed thumb. Switch to **Anatomy** in the same pose.
+
+**Play Tosca live** performs the complete solo on that same instrument.
+Grip and Rest gap remain live. Press a key to take over, or press Escape
+to release. The browser sends gestures to the voice at audio-frame
+boundaries, including changes inside a 128-frame block. The original
+concert and its material comparisons keep their own player and recordings.
+The live edition feathers the opening leap and repeated notes, articulates
+the turn and lifts the fingers after the final decay. The displayed key
+is the intended concert note. A leaking seal can change what you hear.
 
 In **Reed**, hold A4 and vary **Rest gap**. This offsets the player's
 existing fitted lip gesture by up to 30 µm in either direction. The
@@ -30,30 +41,92 @@ travel sixfold. The lip surface illustrates the support patch.
   informed by [Franko et al.](https://pmc.ncbi.nlm.nih.gov/articles/PMC3124620/).
   Thumb and roll geometry, segment lengths, reflected masses, activation,
   tendon limits, damping, ligament stiffness, web coupling, spring loads
-  and duplicate paddle positions are engineering estimates. Mesh poses
-  reconstruct the measured state of the solver. Palm, wrist and support
-  posture are illustrative.
-- A linear skin layer and a nonlinear 2.8 mm pulp layer compress in
-  series. For elastic force F in N, indentation in metres is
-  `F/3400 + 0.0028 F/(F + 0.462)`. Damping opposes relative motion.
-  Contact cannot pull. A 2.2 mm touch stroke acts on spring-loaded keys
-  with inelastic stops. Lift is converted to each chimney's own travel.
-  A gap admits flow through the ordinary bore solve. Once a bare hole
-  is completely covered its seal is ideal.
+  and duplicate paddle positions are engineering estimates. The display
+  fixes four knuckles and a thumb base to each palm. It solves for three
+  rigid links from each base to the moving fingertip cushion, using the
+  distal excursion to couple the bends. The thumb chain includes its
+  metacarpal. Skin and cutaway share the same joint centres. Subdivision
+  joins the webs and palm, and the nails follow the distal skin. The
+  right thumb rests under the instrument with an assumed 1 mm compression.
+  These reconstructed poses, tendon routes and skin folds illustrate the
+  reduced model. They lack measured hand scans and whole-hand collision
+  dynamics. The rendering has no feedback path into the voice.
+- The six principal fingers use a brief flexor burst followed by a
+  sustained hold. Rapid changes recruit more extension in free fingers.
+  The strength and duration of this gesture are assumed. There is no
+  random timing offset or frequency correction.
+- Each contact uses 48 tetrahedra on 27 nodes, with a 4.5 mm pulp
+  layer bonded to 1.5 mm of skin. The compressible neo-Hookean model
+  uses estimated shear and volumetric coefficients of 7.4 and 18 kPa
+  in pulp, 29 and 55 kPa in skin, density 1000 kg/m³ and mass damping
+  1650/s. Four substeps per hand update give 24 kHz. The bone fixes one
+  face. The other meets an effective octagonal rim of radius 5 mm with
+  0.18 mm tilt amplitude. This common patch approximates a range of
+  hole sizes. The sum of unilateral impulses per unit time loads the
+  finger or lever. Amber sectors show the eight rim loads. Solid
+  paddles can also load the centre. Spread is mean radial displacement.
+  Mean remaining rim gap drives the open fraction of a direct hole.
+  A 2.2 mm touch stroke acts on spring-loaded keys with inelastic stops.
+  Lift is converted to each chimney's own travel.
 - For scale, [Hofmann and Goebl](https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2016.01140/full)
   reported mean forces of 0.64 N for exercises and 1.21 N for expressive
   playing on a different instrument. These are contextual comparisons.
   Grip sets tendon demand, with no force target taken from those means.
 - A 3.5 g effective jaw mass, 950 N/m spring and 3.6 N·s/m damper
-  respond to the rest command. In equivalent tip-gap coordinates the
-  reaction is 0.035 times the reed's lip load above a 12 ms moving
-  baseline. These are assumed parameters. The existing distributed
-  reed support carries static preload. Lip load is the integrated
-  reaction of that support, not pressure on an individual tooth.
-- These reductions omit individual muscle recruitment, volumetric soft
-  tissue, whole-hand collision and subject-specific reach limits. They
-  cannot certify that a particular performer could execute every passage.
-  The concert takes retain their own original player and probe data.
+  respond to the rest command. The distributed reed support carries
+  static preload. A separate deep lip volume uses the same mesh and
+  materials as a proxy about that loaded state. Its uniform dynamic
+  traction integrates to 0.035 times the lip load above a 12 ms moving
+  baseline in equivalent tip-gap coordinates. The basal reaction and
+  damping act on the jaw. Tissue Δ shows the change in thickness.
+  These are assumed parameters. Lip load is the integrated reaction
+  at the reed.
+- The model omits individual muscle recruitment, whole-hand collision
+  and subject-specific reach limits. It cannot certify that a particular
+  performer could execute every passage.
+
+## Hand surface and rig
+
+The playing view uses a cropped, reoriented hand and forearm from the
+[MakeHuman core assets (CC0)](https://static.makehumancommunity.org/about/license.html).
+The [hm08 mesh and default rig](https://github.com/makehumancommunity/makehuman/tree/a8bc2d54ff0ac92e78ff71431b1023eda42bf482/makehuman/data)
+come from `3dobjs/base.obj`, `rigs/default.mhskel` and
+`rigs/default_weights.mhw`. The vertex colours sample the hand region of
+`middleage_lightskinned_male_diffuse.png` from the
+[core skin material](https://github.com/s20220526/makehuman-assets/blob/8cf9645b975a98eea056b140df11a1d278da0d10/base/skins/middleage_caucasian_male/middleage_caucasian_male.mhmat).
+The cloth, folds and microrelief are procedural.
+
+`toscaPalm.json` stores 21 rest segments as endpoint pairs in millimetres.
+The axes point toward the little finger, along the hand and toward the
+back of the hand. Each vertex contains xyz, packed sRGB and pairs of
+bone index and weight. Faces index the vertices from zero. Nail entries
+select faces in that same mesh. The runtime reflects the rig to make
+the second hand, reverses winding, blends the bone transforms and
+subdivides both hands. It then fits the distal skin to the local key
+plane using the solved compression and lateral bulge. This final step
+constrains the displayed pad at its own seat. It does not solve contact
+against every rod or neighbouring finger.
+
+## Checks against playing
+
+With 75% grip, no lip offset and the live score, sampling once per
+128 frames gave 61 contact intervals over the six main fingers. Taking
+the mean and peak within each positive-force interval, then averaging
+intervals, gave 0.76 N and 1.32 N. The peaks are low compared with the
+3.05 N mean maximum reported by Hofmann and Goebl for Weber excerpts.
+The pieces, instruments, sampling and aggregation differ. Several
+simultaneous landings fall in one 2.67 ms block, which cannot resolve
+the order of those fingers.
+
+In [Palmer et al.](https://www.mcgill.ca/spl/files/spl/PalmerKoopmansMP09.pdf)
+the maximum height of fingertip markers increased with tempo. In a
+legato C4–B♭3–A3–G3–F3 descent at 2400 Pa the three arriving right
+fingers averaged 5.7, 7.8 and 9.2 mm maximum clearance during the
+preceding note for 441, 250 and 150 ms between commands. This tests
+the direction of the tempo effect. The model measures from the contact
+surface, whereas the study tracked attached markers on a different
+clarinet. Extension was informed by this study. Independent motion
+capture of a player performing this solo remains unavailable.
 
 ## Browser interface and checks
 
@@ -67,15 +140,32 @@ in the instrument lab. Keep the concert Wasm and its hash unchanged.
 After `wind_init`, call `wind_player(effort)` with a finite value in
 [0, 1] to opt into articulated playback. This fifteenth default-grid
 export returns null on refusal. Later calls retain the hand and return
-a read-only offset to 12 rows of 12 f32 values. Copy before another
-export call. Row order matches the finger selector. Each row contains
+a read-only offset to 267 f32 values. Copy before another
+export call. Row order matches the finger selector. Each of the first 12 rows contains
 inward displacement (m), contact and flexor forces (N), three angular
 excursions (rad), skin and pulp compression (m), current and previous
-one-based lever IDs, slide fraction and extensor force (N). The worklet
-appends them to the ordinary 495 probes. The input masks are the supported
+one-based lever IDs, slide fraction and extensor force (N). At offset 144
+come 12 rows of spread and mean rim gap (m), then eight sector forces (N).
+Offset 264 holds basal lip reaction (N), compression and spread (m).
+The worklet appends these to the ordinary 495 probes followed by the
+score frame (−1 outside the solo) and run number. The input masks are the supported
 live fingerings. Arbitrary independent pad combinations are outside this
 player's contract.
 
 The live G2 tests check the sounding register and all 24 final apertures.
 G3 covers thumb roll, pressure loss, lip response, a short tap and
 sample equality across the two audio delivery paths.
+
+In buffered mode the standalone player shares a bank of 512-frame pages
+between the worker and audio thread when the document is cross-origin
+isolated. The worker publishes a page only after both microphone channels
+and the accompanying observations are ready. The reader returns the slot
+after its last frame. Manual notes still start with eight pages and hold
+at most twelve. The score adds fourteen pages. Embedded or non-isolated
+players transfer the pages over a message port, which can stall during
+a long draw. Direct mode runs the same voice on the audio thread.
+
+The G4 browser check holds a key across 240 ms of main-thread work in
+isolated playback. This tests delivery under a rendering stall. Neither
+queue can compensate for a solver that consistently runs slower than
+the device clock.

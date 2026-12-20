@@ -4,6 +4,19 @@ import { ambient, controls, frames, hash, solid, thin, gold, rate, score, signat
 import { bounds, packets, sharePage, verify } from "../tools/tosca-build.mjs";
 import clarinet from "../cloudflare/clarinet.mjs";
 
+test("Only standalone live play opts into shared audio memory",async()=>{
+  const url="https://frankensim.org/clarinet/";
+  const env={ASSETS:{fetch:async()=>new Response("player",{headers:{"etag":"v1"}})}};
+  for(const query of ["","?play&embed","?play&audio=buffered","?play"]){
+    const response=await clarinet.fetch(new Request(url+query),env);
+    const isolated=query.includes("play")&&!query.includes("embed");
+    assert.equal(response.headers.get("Cross-Origin-Opener-Policy"),isolated?"same-origin":null);
+    assert.equal(response.headers.get("Cross-Origin-Embedder-Policy"),isolated?"require-corp":null);
+    assert.equal(response.headers.get("etag"),"v1");
+    assert.equal(await response.text(),"player");
+  }
+});
+
 test("Explorer opens the current Tosca player and keeps old asset URLs working",()=>{
   const studio="https://frankensim.org/instrument-tests/clarinet/";
   for(const page of ["?embed","index.html?play&embed",""]){

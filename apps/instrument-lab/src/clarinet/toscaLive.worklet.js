@@ -1,13 +1,48 @@
 // One continuous warm clarinet, either on the audio clock or a short
 // buffered worker queue. Neither path depends on the animation clock.
-// The worker bridge can stall across a view change in WebKit. Start
-// after eight pages as before, then allow four more in flight. Direct
-// synthesis always runs on the current quantum with no page queue.
-const block=128, width=495, frames=4*block, startPages=8, bank=startPages+4;
-export const probes=width+12*12;
-const allocate=()=>new ArrayBuffer(4*(2*frames+probes));
+// Leave more headroom for score playback across a WebKit view change.
+// Manual playing keeps the shorter queue. Direct synthesis always runs
+// on the current quantum with no page queue.
+const block=128, width=495, frames=4*block, startPages=8, bank=startPages+4, extra=14;
+const handWidth=12*(12+10)+3;
+export const probes=width+handWidth+2; // score frame and performance number
+const words=2*frames+probes, capacity=bank+extra;
+// WebKit can defer MessagePort transfers during a long main-thread draw.
+// On isolated pages the producer and the audio callback share the same
+// bounded bank. Only the producer advances its write position and only the
+// consumer advances its read position. A slot stays occupied until the
+// callback has copied its final sample and probes.
+function pages(memory){
+  const state=new Int32Array(memory,0,2); // occupied slots, playing the score
+  const slots=Array.from({length:capacity},(_,i)=>{
+    const start=4*(2+i*(words+2));
+    return {data:new Float32Array(memory,start,words),
+      flags:new Int32Array(memory,start+4*words,2)};
+  });
+  let index=0;
+  return {
+    size:()=>Atomics.load(state,0),
+    scoring:()=>Atomics.load(state,1)!==0,
+    score:on=>Atomics.store(state,1,Number(on)),
+    next:()=>slots[index],
+    publish(){
+      index=(index+1)%capacity;
+      Atomics.add(state,0,1);
+    },
+    collect(queue){
+      const count=Atomics.load(state,0);
+      while(queue.length<count){
+        const slot=slots[index];
+        slot.last=slot.flags[0];slot.report=slot.flags[1];
+        queue.push(slot);
+        index=(index+1)%capacity;
+      }
+    },
+    release:()=>Atomics.sub(state,0,1)
+  };
+}
 const spot=block+16*width+29*block;
-export function instrument({wasm,flags,support,seats,notes}){
+export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
   const api=new WebAssembly.Instance(wasm,{}).exports;
   if(!api.wind_init(flags,.5)||!api.wind_spot(-.30,Math.hypot(.29,.09)))
     throw Error("Cannot set up wind instrument");
@@ -21,7 +56,9 @@ export function instrument({wasm,flags,support,seats,notes}){
   let key=keys[0],blowing=false,tract=1024,prepare=false;
   let rest=.0004,pressure=0,target=0,opening=rest,ramp=0,tongue=0,tail=0,age=0,releasing=false;
   let vibrato=false,depth=0,phase=0,bias=0;
-  function play({note,breath,touch,waver,grip,lipTrim}){
+  const minimum=api.wind_minimum_rest();
+  let cursor=-1,event=0,run=0,lastPads=relaxed;
+  function play({note,breath,touch,waver,grip,lipTrim,perform}){
     if(lipTrim!==undefined){
       if(Number.isFinite(lipTrim))bias=Math.min(30,Math.max(-30,lipTrim))*1e-6;
       return;
@@ -31,6 +68,16 @@ export function instrument({wasm,flags,support,seats,notes}){
       return;
     }
     if(waver!==undefined){vibrato=waver;return;}
+    if(perform && events.length && total){
+      cursor=event=0;run=perform;blowing=true;releasing=false;
+      prepare=false;tongue=ramp=tail=age=depth=0;
+      return;
+    }
+    if(cursor>=0){
+      cursor=-1;age=21;
+      if(!keys[note])releasing=true;
+      else {blowing=false;touch=true;}
+    }
     const next=keys[note];
     if(next){
       // The top fingering can fall into the first register under load.
@@ -56,10 +103,31 @@ export function instrument({wasm,flags,support,seats,notes}){
       blowing=true;releasing=false;
     }else if(blowing)releasing=true;
   }
-  let row;
-  function render(buffer,size=frames,stereo=false,report=true){
-    const out=buffer instanceof Float32Array?buffer:new Float32Array(buffer);
-    for(let j=0;j<size;j+=block){
+  // Split at every command, including ones inside an audio quantum.
+  // Pressure and lip ramps retain their absolute 40 Hz gesture clock.
+  function aria(){
+    let start=0,ptr=0;
+    while(start<block){
+      const frame=cursor+start;
+      while(events[event+1]?.at<=frame)event++;
+      const {index,close,tongue,tract:code,p,q,a,b}=events[event];
+      if(code!==tract && !api.wind_voice(code))throw Error("Unknown vocal tract");
+      tract=code;
+      const end=Math.min(block,(events[event+1]?.at??total)-cursor);
+      const lo=Math.max(minimum,Math.min(.00065,a+bias));
+      const hi=Math.max(minimum,Math.min(.00065,b+bias));
+      lastPads=api.wind_fingering(index)&~close;
+      ptr=api.wind_span(start,end,lastPads,tongue,frame%1200,1200,p,q,lo,hi);
+      if(!ptr)throw Error("Wind solver refused the score at "+frame);
+      const u=((frame%1200)+end-start)/1200;
+      rest=lo+(hi-lo)*u;pressure=p+(q-p)*u;
+      start=end;
+    }
+    cursor+=block;
+    if(cursor===total){blowing=false;cursor=-1;}
+    return ptr;
+  }
+  function manual(){
       // A tap may end before the tongue clears. Let the attack speak,
       // without postponing a new fingering or holding a queue of notes.
       if(releasing && age>=21){
@@ -82,13 +150,21 @@ export function instrument({wasm,flags,support,seats,notes}){
       const lip=Math.min(.00065,Math.max(.0004,opening+(blowing?bias:0)+18e-6*pulse));
       const gap=ramp?rest+(lip-rest)/ramp:lip;
       // Let the column ring down before lifting off the last fingering.
-      const pads=!blowing && tail<100 ? relaxed : key.pads;
+      const pads=blowing ? key.pads : tail<100 ? relaxed : lastPads;
+      lastPads=pads;
       const ptr=api.wind_span(0,block,pads,tongue ? .2 : 0,0,block,pressure,p,rest,gap);
       if(!ptr)throw Error("Wind solver refused a gesture");
       pressure=p;rest=gap;
       if(tongue)tongue--;
       if(ramp)ramp--;
       age++;
+      return ptr;
+  }
+  let row;
+  function render(buffer,size=frames,stereo=false,report=true){
+    const out=buffer instanceof Float32Array?buffer:new Float32Array(buffer);
+    for(let j=0;j<size;j+=block){
+      const ptr=cursor>=0?aria():manual();
       if(!row||ptr!==row.byteOffset||row.buffer!==api.memory.buffer)
         row=new Float32Array(api.memory.buffer,ptr,spot+block);
       for(let i=0;i<block;i++){
@@ -105,8 +181,10 @@ export function instrument({wasm,flags,support,seats,notes}){
       // the effort only returns the current probes, never resets a hand.
       const hand=api.wind_player(effortSetting);
       if(!muscles||muscles.buffer!==api.memory.buffer||muscles.byteOffset!==hand)
-        muscles=new Float32Array(api.memory.buffer,hand,probes-width);
+        muscles=new Float32Array(api.memory.buffer,hand,handWidth);
       out.set(muscles,offset+width);
+      out[offset+probes-2]=cursor;
+      out[offset+probes-1]=run;
     }
     return last;
   }
@@ -118,7 +196,7 @@ export function instrument({wasm,flags,support,seats,notes}){
     const n=new Float32Array(api.memory.buffer,p,1)[0];
     return new Float32Array(api.memory.buffer,p+8,2*n).slice();
   }
-  return {play,render,room,active:()=>blowing||tail>0};
+  return {play,render,room,active:()=>blowing||tail>0,performing:()=>cursor>=0};
 }
 
 if(typeof registerProcessor==="function"){
@@ -149,21 +227,35 @@ if(typeof registerProcessor==="function"){
   });
 
   registerProcessor("tosca-air",class extends AudioWorkletProcessor {
-    constructor(){
+    constructor({processorOptions}){
       super();
       this.queue=[];
       this.index=0;
       this.started=false;
+      if(processorOptions?.shared){
+        this.shared=pages(processorOptions.shared);
+        return;
+      }
       this.port.onmessage=({data})=>{
         this.input=data;
-        this.input.onmessage=({data})=>this.queue.push(data);
+        this.input.onmessage=({data})=>{
+          // During a takeover the worker switches to a smaller bank.
+          // Don't wait for more score pages than it can now supply.
+          if(data==="manual"){
+            for(const page of this.queue)page.aria=false;
+          }else this.queue.push(data);
+        };
       };
     }
     process(_,outputs){
+      this.shared?.collect(this.queue);
       if(!this.queue.length&&!this.started)return true;
       const audio=outputs[0][0],axis=outputs[1][0];
       for(let pos=0;pos<audio.length;){
-        if(!this.started && this.queue.length<startPages && !this.queue.some(p=>p.last))return true;
+        if(!this.started){
+          const aria=this.shared?this.shared.scoring():this.queue[0]?.aria;
+          if(this.queue.length<startPages+(aria?extra:0) && !this.queue.some(p=>p.last))return true;
+        }
         const page=this.queue[0];
         if(!page){
           this.started=false;
@@ -184,7 +276,8 @@ if(typeof registerProcessor==="function"){
             this.port.postMessage(row,[row.buffer]);
           }
           if(page.last)this.started=false;
-          this.input.postMessage(page.data.buffer,[page.data.buffer]);
+          if(this.shared)this.shared.release();
+          else this.input.postMessage(page.data.buffer,[page.data.buffer]);
         }
       }
       return true;
@@ -208,19 +301,53 @@ if(typeof registerProcessor==="function"){
       }
       direct=performance.now()-start<.80*n*block/48;
     }
-    self.postMessage({direct,impulse},impulse?[impulse.buffer]:[]);
+    const shared=!direct && self.crossOriginIsolated && typeof SharedArrayBuffer==="function"
+      ?new SharedArrayBuffer(4*(2+capacity*(words+2))):undefined;
+    self.postMessage({direct,impulse,shared},impulse?[impulse.buffer]:[]);
     if(direct)return;
     const engine=instrument(config),output=config.port;
-    const pool=Array.from({length:bank},allocate);
     let serial=0;
+    if(shared){
+      output.close();
+      const ring=pages(shared);
+      let timer;
+      function fill(){
+        // Limit each batch to the vacancies observed on entry. If the
+        // reader catches up mid-batch, still yield to note-off and stop.
+        const limit=engine.performing()?capacity:bank;
+        for(let i=ring.size();i<limit && engine.active();i++){
+          const slot=ring.next(),report=++serial%6===0;
+          slot.flags[0]=engine.render(slot.data,frames,true,report);
+          slot.flags[1]=report;
+          ring.publish();
+        }
+        // Never wait on the audio thread. Sleep on the worker for less
+        // than one page, yielding to gestures, and stop polling at rest.
+        if(engine.active() && timer===undefined)
+          timer=setTimeout(()=>{timer=undefined;fill();},4);
+      }
+      self.onmessage=({data})=>{
+        engine.play(data);
+        ring.score(engine.performing());
+        fill();
+      };
+      return;
+    }
+    const pool=Array.from({length:capacity},()=>new ArrayBuffer(4*words));
     function pump(){
-      while(pool.length && engine.active()){
+      while(pool.length>(engine.performing()?0:extra) && engine.active()){
+        const aria=engine.performing();
         const buffer=pool.pop(),report=++serial%6===0;
         const last=engine.render(buffer,frames,true,report);
-        output.postMessage({data:new Float32Array(buffer),last,report},[buffer]);
+        output.postMessage({data:new Float32Array(buffer),last,report,aria},[buffer]);
       }
     }
     output.onmessage=({data})=>{pool.push(data);pump();};
-    self.onmessage=({data})=>{engine.play(data);pump();};
+    self.onmessage=({data})=>{
+      const scoring=engine.performing();
+      engine.play(data);
+      if(scoring && !engine.performing())output.postMessage("manual");
+      pump();
+    };
   };
 }

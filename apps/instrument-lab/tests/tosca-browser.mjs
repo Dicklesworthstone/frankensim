@@ -311,9 +311,20 @@ try {
   }
   // Live Outlets shares the same stage, but must never load concert pages.
   const live=await browser.newPage({userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  // Supply MIDI events without requesting access to the host's devices.
+  await live.addInitScript(()=>{
+    const input={id:"test/port",type:"input"};
+    const access={inputs:new Map([[input.id,input]])};
+    navigator.requestMIDIAccess=async()=>access;
+    window.playA=(velocity=90)=>input.onmidimessage?.({target:input,data:[144,69,velocity]});
+    window.disconnectPort=type=>{
+      if(type==="input")access.inputs.clear();
+      access.onstatechange({port:{id:input.id,type,state:"disconnected"}});
+    };
+  });
   const downloads=[];
   live.on("request",r=>{if(new URL(r.url()).pathname.endsWith(".f32"))downloads.push(r.url());});
-  await live.goto(new URL("?play",url).href);
+  await live.goto(new URL("?play&audio=buffered",url).href);
   await live.waitForSelector(".stage.lit #viewport canvas");
   await live.click('[data-view="flow"]');
   await live.selectOption("#tools select","3");
@@ -323,6 +334,35 @@ try {
   await live.click('[data-view="section"]');
   assert.equal(await tools.locator("select").count(),0);
   await tools.getByLabel("Pressure tap").fill("87");
+  // Unplugging an unrelated output or switching off MIDI must not
+  // silence the underlying keyboard note or let the old device re-enter.
+  await live.click("#midi");
+  await live.keyboard.down("a");
+  await live.waitForFunction(()=>/Buffered|ran dry/.test(document.querySelector("#liveStatus").textContent));
+  if(await live.evaluate(()=>crossOriginIsolated)){
+    // G4. The main thread can be busy longer than all 12 manual pages
+    // combined. Hold an actual note across that paint, on the audio clock.
+    await live.waitForTimeout(130);
+    await live.evaluate(()=>{
+      const start=performance.now();
+      while(performance.now()-start<240){ /* deliberate main-thread stall */ }
+    });
+    await live.waitForTimeout(250);
+    assert.match(await live.textContent("#liveStatus"),/Buffered/);
+  }
+  await live.evaluate(()=>window.playA());
+  assert.equal(await live.textContent("#fingering"),"A4");
+  await live.evaluate(()=>window.playA(127));
+  assert.equal(await live.textContent("#breathValue"),"3.00 kPa");
+  await live.evaluate(()=>window.disconnectPort("output"));
+  assert.equal(await live.textContent("#fingering"),"A4");
+  await live.click("#midi");
+  assert.equal(await live.textContent("#fingering"),"F♯4");
+  await live.click("#midi");
+  await live.evaluate(()=>{window.playA();window.disconnectPort("input");window.playA();});
+  assert.equal(await live.textContent("#fingering"),"F♯4");
+  await live.keyboard.up("a");
+  assert.equal(await live.textContent("#fingering"),"—");
   assert.deepEqual(downloads,[]);
   console.log(engine,"live outlet and bore controls, no concert downloads");
   await live.close();

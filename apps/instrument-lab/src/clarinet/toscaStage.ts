@@ -224,9 +224,15 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   const clamp=T.MathUtils.clamp;
   let focusKey=23, station=50, detail="full", overlays=true;
   let slant=0,source=true,arrows=true;
+  const handSide=()=>view!=="body"?0:detail==="left"?1:detail==="right"?-1:0;
+  let handMode=0,player:ReturnType<typeof performer>|undefined;
   const reset=()=>{
     yaw=view==="body"?(detail==="bell"?-.91:detail==="head"?-.24:-.53):view==="keys"?-.32:0;
     roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-.78:0;
+    if(handMode && view==="body" && detail==="full"){roll=-.23;yaw=-.45;}
+    if(handSide()){yaw=handSide()>0?-.24:.32;roll=handSide()>0?-1.08:-.07;}
+    if(handMode && view==="keys" && [4,5,7].includes(focusKey))roll=.68;
+    if(handMode && view==="keys" && focusKey===17){yaw=.55;roll=3.64;}
     if(isSurface()){yaw=view==="wave"?slant:-.21;roll=view==="wave"?-.89:-.38;}
     if(view==="flow"){yaw=-.33;roll=1.12;}
     if(view==="tip"){yaw=-.19;roll=-.34;}
@@ -242,10 +248,10 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     tip:"Reed travel ×6 · tap for the last contact",
     section:"Bore colour ±1.8 kPa · tap to measure",
   };
-  let handMode=0,player:ReturnType<typeof performer>|undefined;
   function select(next:string,index:number,tap:number,position:string,labels:boolean,angle:number,showSource:boolean,showArrows:boolean,mode:number){
+    const enter=!!mode!==!!handMode;
     handMode=mode;
-    const changed=view!==next || focusKey!==index || detail!==position;
+    const changed=view!==next || focusKey!==index || detail!==position || enter;
     if(changed){
       revision++;
       surface=undefined;pendingPin=undefined;
@@ -480,7 +486,11 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       if(w>540)tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
     }else if(view==="body" && detail!=="full"){
       if(detail==="bell")tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
-      else tag(new T.Vector3(model.tip+47,11,0),"Ligature",true);
+      else if(handSide()){
+        const id=handSide()>0?1:4;
+        const contact=row[WIDTH+12*id+1]!;
+        tag(points[id===1?15:7]!,"Index · "+contact.toFixed(2)+" N",handSide()<0);
+      }else tag(new T.Vector3(model.tip+47,11,0),"Ligature",true);
     }
   }
   function flows(row:Float32Array) {
@@ -526,13 +536,13 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       // The lip and fingers settle while the bore is still oscillating.
       // Compare to the last submitted pose, so small motions accumulate.
       if(rendered.length!==row.length)return true;
-      for(let k=WIDTH;k<row.length;k+=12)
+      for(let k=WIDTH;k<WIDTH+144;k+=12)
         if(Math.abs(row[k]!-rendered[k]!) * 1000*pixels>.25 ||
           row[k+8]!==rendered[k+8] || row[k+10]!==rendered[k+10])return true;
     }
     for(let j=0;j<24;j++)if(row[KEYS+j]!==rendered[KEYS+j])return true;
     // Panning or looking down the bore can bring the reed into a close-up.
-    if(view==="keys" || detail==="bell"){
+    if(view==="keys" || detail==="bell" || handSide()){
       projection.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse);
       frustum.setFromProjectionMatrix(projection,camera.coordinateSystem,camera.reversedDepth);
       if(!frustum.intersectsObject(model.blade))return false;
@@ -620,13 +630,14 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const tilt=whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
       const diagonal=w<610 && whole ? Math.hypot(w-66,h-160) : w;
       const extent=view==="wave"?Math.max(2310,1110*w/(h-135)):Math.max(824,441*w/(h-134));
-      const span=(isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
+      const span=(handSide()?Math.max(180,167*w/h):isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
         view==="body"?(detail==="bell"?Math.max(167,115*w/h):Math.max(154,66*w/h)):view==="keys"?Math.max(94,56*w/h):Math.max(72,52*w/h))/zoom;
       const focus=whole?(model.tip+model.bell)*.5:view==="body"?(detail==="bell"?model.bell-42:model.tip+63):view==="keys"?points[focusKey]!.x:model.tip+22;
       // Keep detailed views close to the physical lens's plane of focus.
       const distance=isSurface()?(view==="wave"?4550:1500):Math.max(1050,span*1.9);
       const shift=whole?-Math.sin(yaw)*((model.bell-model.tip)*.5)**2/distance:0;
       model.group.position.set(-focus-shift,0,0);
+      if(handSide())model.group.position.set(-points[handSide()>0?13:5]!.x,-handSide()*56,-8);
       if(view==="keys")model.group.position.copy(points[focusKey]!).negate();
       model.group.rotation.x=0;
       model.group.visible=!isSurface();

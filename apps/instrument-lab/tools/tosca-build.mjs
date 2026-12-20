@@ -4,11 +4,34 @@ import { build } from "vite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { score, support, seats, warm, ambient, frames, rate, interval, starts, burst, width,
+import { score, controls, support, seats, warm, ambient, frames, rate, interval, starts, burst, width,
   parentFor, engineHash, alloyHash, gold, solid, thin, hash, captures, exposure, strip } from "./tosca.mjs";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const read=(folder,file)=>readFileSync(resolve(folder,file));
+
+// Carry air through the reprise of B, the quiet E and the final D.
+// Feather their repeated notes. The original gestures strike a newly
+// seated reed hard enough to split those long lines in the live player.
+// Use a light tenuto on the opening leap and its return.
+export function liveScore(release){
+  const brushes=[3320,4250,32010,32580,40720,55575,56090,69905];
+  const portato=[25465,33425,35435,35960];
+  const line=score.map(n=>portato.includes(n.frame/48)?{...n,attack:"portato"}:n);
+  const events=controls(line,release);
+  const lastAir=events.findLast(e=>e.p>0||e.q>0).at;
+  for(const e of events){
+    if(e.at>lastAir+rate/4)e.index=9; // let the last note decay before lifting
+    if(!e.tongue)continue;
+    const ms=e.at/48;
+    const end=brushes.find(t=>ms>=t-40 && ms<t);
+    if(end)e.tongue*=end<40000?.65:.38;
+    // Separate the turn with the tongue, keeping the air moving.
+    if(portato.some(t=>ms>=t-17&&ms<t))e.tongue*=3.5;
+    if(ms>=63940-33 && ms<63940)e.tongue*=1.4;
+  }
+  return events;
+}
 
 // Share crawlers read the initial HTML. Keep the canonical link stable and
 // give each illustration a fresh URL only when its bytes change.
@@ -213,7 +236,11 @@ async function publishLocal(warmDir,dryDir,outDir) {
       if(trace.readFloatLE(k*5*4)<1000){end=k*8;break;}
     return {...n,end};
   });
-  const config={rehearsal:{support,seats:Object.fromEntries(seats)},engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes,captures,exposure,strip};
+  const player=new WebAssembly.Instance(new WebAssembly.Module(read(root,"src/clarinet/wind-grip.wasm")),{}).exports;
+  if(!player.wind_init(warm,.5))throw Error("Cannot prepare live performance");
+  const events=liveScore(player.wind_release_frames());
+  const rehearsal={support,seats:Object.fromEntries(seats),events,total:frames};
+  const config={rehearsal,engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes,captures,exposure,strip};
   const result=await build({
     root,configFile:false,publicDir:false,base:"./",logLevel:"error",
     define:{__TOSCA__:JSON.stringify(config)},

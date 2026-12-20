@@ -2,14 +2,14 @@ import source from "./toscaLive.worklet.js?raw";
 import extra from "./toscaKeys.json";
 
 type Note={index:number;concert:string};
-export type Rehearsal={support:number[];seats:Record<string,number[]>};
+export type Rehearsal={support:number[];seats:Record<string,number[]>;total:number;events:Record<string,number>[]};
 const letters="ASDFGHQWERTY";
 const pitches="C C# D D# E F F# G G# A A# B".split(" ");
 const midiNumber=({concert}:Note)=>12*(Number(concert.at(-1))+1)+pitches.indexOf(concert.slice(0,-1));
 
 // Live player build of the solo's wind solver. Only gestures
-// cross from the page to the voice. No score clock or sound buffers.
-export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],settings:Rehearsal,
+// cross from the page to the voice. The solver owns the score clock.
+export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {frame:number;end:number})[],settings:Rehearsal,
     context:()=>AudioContext,probe:(row:Float32Array,playing:boolean)=>void){
   // Keep the solo's twelve shortcuts. The additional fingerings use the
   // same 7 breath knots. Lip gaps (µm) and extra open keys (one-based)
@@ -21,6 +21,9 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
   const label=document.getElementById("fingering")!,attack=document.getElementById("retouch")!;
   const room=document.getElementById("room") as HTMLInputElement;
   const held=new Map<string,{i:number;pressure?:number}>();
+  const perform=document.getElementById("performScore") as HTMLButtonElement;
+  const vibrato=document.getElementById("vibrato") as HTMLButtonElement;
+  let performing=false,run=0;
   let selected=-1,node:AudioWorkletNode|undefined,late=0;
   let starting=false,failed=false,wet:GainNode|undefined,dry:GainNode|undefined;
   const url=URL.createObjectURL(new Blob([source],{type:"text/javascript"}));
@@ -29,7 +32,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
   const switcher=document.getElementById("latency") as HTMLAnchorElement;
   const route=new URL(location.href);
   const mode=route.searchParams.get("audio");
-  type Gesture={note:number;breath:number;touch:boolean}|{waver:boolean}|{grip:number}|{lipTrim:number};
+  type Gesture={note:number;breath:number;touch:boolean}|{waver:boolean}|{grip:number}|{lipTrim:number}|{perform:number};
   const pending:Gesture[]=[];
   let send=(gesture:Gesture)=>{pending.push(gesture);};
   const name=(i:number)=>notes[i]!.concert.replace("A#","B♭").replace("#","♯");
@@ -41,7 +44,19 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
       if(b.getAttribute("aria-pressed")!==pressed)b.setAttribute("aria-pressed",pressed);
     }
   }
+  function scoreMode(on:boolean){
+    performing=on;
+    perform.textContent=on?"Stop solo":"Play Tosca live";
+    perform.setAttribute("aria-pressed",String(on));
+    breath.disabled=vibrato.disabled=on;
+    attack.toggleAttribute("disabled",on);
+    selected=-1;label.textContent="—";highlight();
+  }
   function update(touch=false){
+    if(performing){
+      if(!held.size)return;
+      scoreMode(false);
+    }
     const current=Array.from(held.values()).at(-1);
     selected=current?.i??-1;
     label.textContent=selected<0?"—":name(selected);
@@ -51,17 +66,19 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     if(!failed)send({note:selected,breath:pressure,touch});
   }
   function release(){
-    if(!held.size)return;
+    if(!held.size && !performing)return;
+    if(performing)scoreMode(false);
     held.clear();update();
   }
   function fail(){
     failed=true;release();
+    perform.disabled=true;
     node?.disconnect();worker.terminate();
     status.textContent="Live audio stopped. Reload in a browser with AudioWorklet and WebAssembly.";
   }
   // Prepare the instrument and compute the room impulse before the first
   // gesture. The browser audio device itself opens on a user action.
-  const prepared=new Promise<{impulse?:Float32Array;direct:boolean}>(resolve=>{
+  const prepared=new Promise<{impulse?:Float32Array;direct:boolean;shared?:ArrayBufferLike}>(resolve=>{
     worker.onerror=()=>{fail();resolve({direct:false});};
     worker.onmessage=({data})=>resolve(data);
     worker.postMessage({...config,mode:mode==="direct"||mode==="buffered"?mode:"auto",port:bridge.port2},[bridge.port2]);
@@ -95,7 +112,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     status.textContent="Preparing the reed…";
     try{
       if(ctx.sampleRate!==48000)throw Error("Expected a 48 kHz context");
-      const [{direct,impulse}]=await Promise.all([prepared,ctx.audioWorklet.addModule(url)]);
+      const [{direct,impulse,shared}]=await Promise.all([prepared,ctx.audioWorklet.addModule(url)]);
       if(failed)return;
       URL.revokeObjectURL(url);
       route.searchParams.set("audio",direct?"buffered":"direct");
@@ -104,12 +121,25 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
       switcher.title=direct?"Reload with extra buffering if the sound breaks up":"Reload with synthesis on the audio thread for lower latency";
       switcher.hidden=false;
       const voice=node=new AudioWorkletNode(ctx,direct?"tosca-reed":"tosca-air",{
-        processorOptions:direct?config:undefined,numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[1,1]
+        processorOptions:direct?config:{shared},numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[1,1]
       });
       node.port.onmessage=({data})=>{
         if(data==="late"){
           status.textContent="Audio buffer ran dry "+(++late)+"×. Try a lighter view or close other tabs.";
-        }else probe(data,selected>=0);
+        }else{
+          if(performing && data.at(-1)===run){
+            const frame=data.at(-2);
+            if(frame<0)scoreMode(false);
+            else{
+              const sounding=chart.find(n=>frame>=n.frame && frame<n.end);
+              selected=sounding?byMidi.get(midiNumber(sounding))!:-1;
+              label.textContent=selected<0?"—":name(selected);
+              highlight();
+              perform.textContent="Stop · "+(frame/48000).toFixed(1)+" s";
+            }
+          }
+          probe(data,performing||selected>=0);
+        }
       };
       node.onprocessorerror=fail;
       if(direct){
@@ -117,7 +147,8 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
         bridge.port1.close();
         send=gesture=>voice.port.postMessage(gesture);
       }else{
-        node.port.postMessage(bridge.port1,[bridge.port1]);
+        if(shared)bridge.port1.close();
+        else node.port.postMessage(bridge.port1,[bridge.port1]);
         send=gesture=>worker.postMessage(gesture);
       }
       for(const gesture of pending)send(gesture);
@@ -138,12 +169,15 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     }catch{fail();}
   }
   function press(id:string,i:number,pressure?:number){
-    if(failed||i<0||held.get(id)?.i===i)return;
+    // A repeated MIDI note-on carries a new attack and velocity. Pointer
+    // motion within the same key does not.
+    const repeat=held.get(id)?.i===i;
+    if(failed||i<0||(repeat && pressure===undefined))return;
     if(!held.size)void start().catch(fail);
-    held.delete(id);held.set(id,{i,pressure});update();
+    held.delete(id);held.set(id,{i,pressure});update(repeat);
   }
   function lift(id:string){
-    const active=held.get(id)?.i===selected;
+    const active=Array.from(held.keys()).at(-1)===id;
     if(held.delete(id)&&active)update();
   }
   function add(i:number,letter:string){
@@ -152,13 +186,23 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     key.dataset.note=String(i);
     key.setAttribute("aria-keyshortcuts",letter);
     key.innerHTML="<kbd>"+letter+"</kbd><b>"+name(i)+"</b>";
-    key.onpointerdown=e=>{
+    function pressPointer(e:PointerEvent){
       if(e.button!==0)return;
       e.preventDefault();key.setPointerCapture(e.pointerId);
       press(String(e.pointerId),i);
-    };
+    }
+    key.onpointerdown=pressPointer;
     key.onpointermove=e=>{
       const id=String(e.pointerId);
+      // With another button held, the primary button changes on pointermove.
+      if(e.pointerType!=="touch"){
+        if(!(e.buttons&1)){
+          // A new primary press must target the key under the pointer.
+          if(key.hasPointerCapture(e.pointerId))key.releasePointerCapture(e.pointerId);
+          return lift(id);
+        }
+        if(e.button===0&&e.buttons>1)return pressPointer(e);
+      }
       if(!held.has(id))return;
       const target=document.elementFromPoint(e.clientX,e.clientY)?.closest<HTMLButtonElement>("[data-note]");
       if(target)press(id,Number(target.dataset.note));
@@ -174,7 +218,14 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     return key;
   }
   const ranges=Array.from(document.querySelectorAll<HTMLButtonElement>("#ranges button"));
-  const vibrato=document.getElementById("vibrato")!;
+  perform.disabled=false;
+  perform.onclick=()=>{
+    if(performing){release();return;}
+    layout(0);
+    void start().catch(fail);
+    scoreMode(true);
+    send({perform:++run});
+  };
   vibrato.onclick=()=>{
     const waver=vibrato.getAttribute("aria-pressed")!=="true";
     vibrato.setAttribute("aria-pressed",String(waver));
@@ -210,7 +261,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     if(e.altKey||e.ctrlKey||e.metaKey||e.isComposing)return;
     if(e.code==="Escape"){release();return;}
     if(e.key.toUpperCase()==="V"){if(!e.repeat)vibrato.click();return;}
-    if(selected>=0 && (e.key==="ArrowUp"||e.key==="ArrowDown") &&
+    if(!performing && selected>=0 && (e.key==="ArrowUp"||e.key==="ArrowDown") &&
         !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement ||
           e.target===document.getElementById("viewport"))){
       e.preventDefault();
@@ -218,7 +269,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
       breath.dispatchEvent(new Event("input"));
       return;
     }
-    if(e.code==="Space" && selected>=0){
+    if(e.code==="Space" && !performing && selected>=0){
       e.preventDefault();if(!e.repeat)update(true);return;
     }
     if(/^[0-3]$/.test(e.key)){if(!e.repeat)layout(Number(e.key));return;}
@@ -239,22 +290,30 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
   const info=document.getElementById("midiStatus")!;
   midi.hidden=!navigator.requestMIDIAccess;
   let access:MIDIAccess|undefined;
+  const midiPort=(id:string)=>"midi/"+encodeURIComponent(id)+"/";
+  function releaseMidi(prefix:string){
+    // Drop a channel or input in one gesture. Let the most recent
+    // remaining finger keep playing, including a held computer key.
+    const current=Array.from(held.keys()).at(-1);
+    for(const id of held.keys())if(id.startsWith(prefix))held.delete(id);
+    if(current?.startsWith(prefix))update();
+  }
   function message(e:MIDIMessageEvent){
-    if(!e.data||document.hidden)return;
+    const input=e.target as MIDIInput;
+    if(!e.data||document.hidden||!access||access.inputs.get(input.id)!==input)return;
     const [command=0,key=0,value=0]=e.data,type=command&240;
-    const channel="midi/"+(e.target as MIDIInput).id+"/"+(command&15)+"/";
+    const channel=midiPort(input.id)+(command&15)+"/";
     const id=channel+key,pressure=2100+Math.round(value*900/127);
     if(type===144&&value){
       const i=byMidi.get(key);
       if(i!==undefined)press(id,i,pressure);
     }else if(type===128||type===144)lift(id);
     else if(type===176){
-      for(const [k,n] of held){
-        if(!k.startsWith(channel))continue;
-        if(key===2||key===11)n.pressure=pressure;
-        if(key===120||key===123)held.delete(k);
+      if(key===120||key===123)return releaseMidi(channel);
+      if(key===2||key===11){
+        for(const [k,n] of held)if(k.startsWith(channel))n.pressure=pressure;
+        if(Array.from(held.keys()).at(-1)?.startsWith(channel))update();
       }
-      if(key===2||key===11||key===120||key===123)update();
     }
   }
   function inputs(){
@@ -266,7 +325,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
     if(access){
       access.onstatechange=null;
       access.inputs.forEach(i=>{i.onmidimessage=null;});
-      access=undefined;release();info.hidden=true;
+      access=undefined;releaseMidi("midi/");info.hidden=true;
       midi.setAttribute("aria-pressed","false");return;
     }
     midi.disabled=true;info.hidden=false;
@@ -275,9 +334,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:Note[],setti
       access=await navigator.requestMIDIAccess();
       access.onstatechange=e=>{
         const port=e.port;
-        if(port?.state==="disconnected"){
-          for(const id of held.keys())if(id.startsWith("midi/"+port.id+"/"))lift(id);
-        }
+        if(port?.type==="input"&&port.state==="disconnected")releaseMidi(midiPort(port.id));
         inputs();
       };
       midi.setAttribute("aria-pressed","true");inputs();

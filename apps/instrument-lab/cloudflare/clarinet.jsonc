@@ -14,7 +14,7 @@
   "assets": {
     "binding": "ASSETS",
     "directory": "../dist/clarinet-site",
-    "run_worker_first": ["/clarinet"],
+    "run_worker_first": ["/clarinet", "/clarinet/"],
     "html_handling": "auto-trailing-slash",
     "not_found_handling": "none"
   },

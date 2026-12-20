@@ -12,6 +12,16 @@ export default {
       return Response.redirect(url,307);
     }
     if(url.pathname.startsWith(studio))return env.EXPLORER.fetch(request);
+    // Let the standalone audio worker and worklet share a queue. The
+    // Explorer's iframe inherits the isolation policy of its parent.
+    if(url.pathname===path+"/" && url.searchParams.has("play") && !url.searchParams.has("embed")){
+      return env.ASSETS.fetch(request).then(asset=>{
+        const response=new Response(asset.body,asset);
+        response.headers.set("Cross-Origin-Opener-Policy","same-origin");
+        response.headers.set("Cross-Origin-Embedder-Policy","require-corp");
+        return response;
+      });
+    }
     if(url.pathname.startsWith(path+"/"))return env.ASSETS.fetch(request);
     return env.SITE.fetch(request);
   }

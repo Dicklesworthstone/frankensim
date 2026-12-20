@@ -368,6 +368,12 @@ h3{color:#f8eddc;font-weight:500}
 #studio p{margin-top:12px}
 #handStudy{display:flex;flex-wrap:wrap;gap:5px 12px;align-items:center;border-top:1px solid var(--line);margin-top:12px;padding-top:9px;color:var(--mint);font:12px/1.5 Jet,monospace}
 #handStudy select{color:var(--honey);font-size:12px}
+.ariaLive,#rimStudy{display:flex;align-items:center;gap:12px;color:#d5c8c4}
+.ariaLive{margin-top:12px;font-size:12px}
+#performScore{min-width:130px;white-space:nowrap;border-color:#9a7950;color:var(--honey);font-variant-numeric:tabular-nums}
+#performScore[aria-pressed=true]{color:#241d17;background:var(--honey)}
+#rimChart{width:52px;height:52px;flex:none}
+#rimStudy{flex-basis:100%}
 #pulpNow{color:#e7d6c8}
 #studio strong{color:var(--honey);font-family:Jet,monospace;white-space:nowrap}
 .breathPanel,.breathPanel>div{display:flex;align-items:center;gap:10px}

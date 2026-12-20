@@ -729,7 +729,14 @@ function updateTools(){
   // in Outlets. The live worklet supplies only the close and room signals.
   if(playingLive){
     if(scene && ["body","keys","tip"].includes(view)){
-      option("Player",hands,()=>hands=!hands);
+      option("Player",hands,()=>{
+        hands=!hands;
+        if(!hands && (detail==="left"||detail==="right"))detail="full";
+      });
+      if(hands && view==="body"){
+        option("Left hand",detail==="left",()=>detail="left");
+        option("Right hand",detail==="right",()=>detail="right");
+      }
       if(hands && view!=="tip")option("Anatomy",anatomy,()=>anatomy=!anatomy);
     }
     option("Annotations",labels,()=>labels=!labels);
@@ -1128,21 +1135,35 @@ async function open(){
     if(!api.wind_player(.75))throw Error("Cannot initialise the player");
     const block=api.wind_block(api.wind_fingering(9),0,.0004,0);
     if(!block)throw Error("Cannot sound the instrument");
-    liveRow=new Float32Array(WIDTH+144);
+    liveRow=new Float32Array(WIDTH+267);
     liveRow.set(new Float32Array(api.memory.buffer,block+4*(128+15*WIDTH),WIDTH));
-    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),144),WIDTH);
+    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),267),WIDTH);
     const digit=get<HTMLSelectElement>("digit");
     for(const name of ["Left thumb","Left index","Left middle","Left ring","Right index",
       "Right middle","Right ring","Left little","Right little","Register roll","Throat keys","Side keys"])
       digit.add(new Option(name));
     digit.selectedIndex=1;
+    const rim=get<HTMLCanvasElement>("rimChart").getContext("2d")!;
     function inspect(row:Float32Array){
       const k=WIDTH+12*digit.selectedIndex;
       const mm=(i:number)=>(1000*row[k+i]!).toFixed(2);
       get("loadNow").textContent="Contact "+row[k+1]!.toFixed(2)+" N · Flexor "+row[k+2]!.toFixed(2)+" N";
       get("pulpNow").textContent="Compression · Skin "+mm(6)+" mm · Fat pad "+mm(7)+" mm";
+      const edge=WIDTH+144+10*digit.selectedIndex;
+      let peak=0;
+      rim.clearRect(0,0,104,104);
+      for(let i=0;i<8;i++){
+        const angle=i*Math.PI/4,f=row[edge+2+i]!;
+        peak=Math.max(peak,f);
+        rim.beginPath();rim.arc(52,52,34,angle-.35,angle+.35);
+        rim.lineWidth=9+Math.min(19,100*f);
+        rim.strokeStyle=f>0?"#ffbd6e":"#564e53";rim.stroke();
+      }
+      get("rimNow").textContent="Rim · "+Math.round(1e6*row[edge+1]!)+" µm mean gap · "+
+        (1000*row[edge]!).toFixed(2)+" mm spread · "+Math.round(peak*1000)+" mN strongest sector";
       get("reedNow").textContent="Gap "+Math.round(row[2]!*1e6)+" µm · Rest "+
-        Math.round(row[LIP+1]!*1e6)+" µm · Lip "+row[LIP]!.toFixed(2)+" N";
+        Math.round(row[LIP+1]!*1e6)+" µm · Lip "+row[LIP]!.toFixed(2)+" N · Tissue Δ "+
+        Math.round(-row[WIDTH+265]!*1e6)+" µm";
     }
     digit.onchange=()=>inspect(liveRow!);
     inspect(liveRow);

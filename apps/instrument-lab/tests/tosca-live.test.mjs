@@ -2,7 +2,53 @@ import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import {instrument,probes} from "../src/clarinet/toscaLive.worklet.js";
-import {warm, seats, support, score, width, rate} from "../tools/tosca.mjs";
+import {warm, seats, support, score, width, rate, frames} from "../tools/tosca.mjs";
+import {liveScore} from "../tools/tosca-build.mjs";
+import {Group,Vector3} from "three";
+import {grasp,tissue} from "../src/clarinet/toscaHand.ts";
+
+for(const fine of [false,true])test("G3 · bends preserve knuckles, bone lengths and joined skin · "+(fine?"desktop":"touch"),()=>{
+  const group=new Group(),skin=tissue(group,fine),player=new Float32Array(267);
+  // Millimetres in the specimen frame, including the side and low keys.
+  const sets=[
+    [[162,5,24],[195,5,25],[218,4,21],[247,32,17],[149,-2,-28]],
+    [[273,5,25],[300,5,25],[322,5,25],[342,-24,24],[258,-3,-31]]
+  ];
+  const pose=move=>sets.map((set,i)=>grasp(i===0,0,set.map(([x,y,z],j)=>{
+    const center=new Vector3(x,y,z);
+    if(move&&j===0)center.set(...(i===0?[145,30,17]:[269,-30,17]));
+    if(move&&j===1)center.z+=11;
+    return {id:j,center,normal:new Vector3(0,center.y,center.z).normalize(),depth:7,bulge:.1};
+  }),player));
+  const old=pose(false),next=pose(true);
+  for(const [i,palm] of next.entries())for(const [j,d] of palm.digits.entries()){
+    const prev=old[i].digits[j].bones;
+    assert.ok(prev[0].equals(d.bones[0]));
+    assert.ok(d.bones[3].distanceTo(d.touch.center)<.001);
+    for(let k=1;k<4;k++)assert.ok(Math.abs(d.bones[k].distanceTo(d.bones[k-1])-prev[k].distanceTo(prev[k-1]))<1e-6);
+  }
+  old.forEach(skin.hand);skin.update(true);
+  const [body,nails]=group.children.map(m=>m.geometry);
+  const before=nails.attributes.position.array.slice();
+  skin.update(false);
+  next.forEach(skin.hand);skin.update(true);
+  assert.notDeepEqual(before,nails.attributes.position.array);
+  for(const g of [body,nails])for(const attr of ["position","normal"])
+    assert.ok(g.attributes[attr].array.every(Number.isFinite));
+  // A chain that reaches the key can still leave its skin suspended
+  // after subdivision. Test the final vertex stream inside each seat.
+  const point=new Vector3(),pos=body.attributes.position;
+  for(const {digits} of next)for(const {touch} of digits){
+    let gap=Infinity;
+    for(let i=0;i<pos.count;i++){
+      point.fromBufferAttribute(pos,i).sub(touch.center);
+      const height=point.dot(touch.normal);
+      if(Math.abs(height)<12 && point.lengthSq()-height*height<16)
+        gap=Math.min(gap,height+touch.depth);
+    }
+    assert.ok(Math.abs(gap)<.05,`pad ${touch.id} gap ${gap} mm`);
+  }
+});
 
 const wasm=new WebAssembly.Module(readFileSync(process.env.TOSCA_PLAYER_WASM??new URL("../src/clarinet/wind-grip.wasm",import.meta.url)));
 const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
@@ -89,20 +135,25 @@ test("G3 · thumb rolls, compression and loss of seal under reduced effort",()=>
   play(1);
   assert.equal(hand[1],0);
   assert.equal(row[183],1);
-  play(2);
+  play(1);
   assert.ok(row[183]>0 && row[183]<1 && row[189]>0 && row[189]<1);
   assert.notEqual(row[183],row[166]);
-  play(25);
+  play(26);
   assert.equal(row[183],0);
   assert.equal(row[189],1);
   assert.ok(hand[9*12+1]>0 && hand[1]>.3 && hand[1]<2);
   assert.ok(hand[2]>hand[1] && hand[6]>0 && hand[7]>hand[6]);
   assert.ok(Math.abs(hand[0]-hand[6]-hand[7])<1e-6);
+  const rim=hand.subarray(146,154);
+  assert.ok(hand[144]>0 && hand[145]===0);
+  assert.ok(Math.abs(rim.reduce((s,x)=>s+x,0)-hand[1])<1e-6);
+  assert.ok(rim[4]>rim[0] && rim[0]>0);
   assert.ok(row[422]>0 && row[423]>.0004 && row[423]<.00065);
   voice.play({grip:0});
   play(30);
   assert.equal(hand[1],0);
   assert.equal(hand[7],0);
+  assert.ok(hand[144]===0 && hand[145]>0 && rim.every(f=>f===0));
   assert.ok(row[183]>0 && row[166]===1 && row[189]===0);
   voice.play({grip:.75});
   play(30);
@@ -137,6 +188,70 @@ test("G3 · one little finger must unload and cross before pressing its next pad
     assert.ok(little[8]===id && little[10]===1 && little[1]>0);
     previous=id;
   }
+});
+
+test("G3 · live score crosses a block boundary, lands, yields and hands back to the player",()=>{
+  const api=new WebAssembly.Instance(wasm,{}).exports;
+  assert.ok(api.wind_init(warm,.5));
+  const events=liveScore(api.wind_release_frames());
+  // Begin at a control knot just before the first entrance.
+  const start=rate*2;
+  const phrase=events.filter(e=>e.at>=start).map(e=>({...e,at:e.at-start}));
+  const voice=instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support,
+    events:phrase,total:frames-start});
+  const chunk=new Float32Array(128+probes),hand=chunk.subarray(128+width);
+  voice.play({perform:1});
+  let peak=0,motion=0;
+  for(let i=0;i<540;i++){
+    assert.equal(voice.render(chunk,128),false);
+    assert.equal(chunk.at(-2),128*(i+1));
+    assert.equal(chunk.at(-1),1);
+    peak=Math.max(peak,hand[13]);
+    motion=Math.max(motion,Math.abs(hand[265]));
+    assert.ok(chunk.every(Number.isFinite));
+  }
+  assert.ok(peak>hand[13] && hand[13]>0 && motion>1e-6);
+  assert.ok(chunk.subarray(0,128).some(x=>Math.abs(x)>.001));
+  voice.play({note:2,breath:2400});
+  for(let i=0;i<40;i++)voice.render(chunk,128);
+  assert.equal(chunk.at(-2),-1);
+  assert.equal(chunk[128+189],1);
+  voice.play({perform:2});
+  voice.render(chunk,128);
+  assert.equal(chunk.at(-2),128);
+  assert.equal(chunk.at(-1),2);
+  voice.play({note:-1});
+  for(let i=0;i<200 && voice.active();i++)voice.render(chunk,128);
+  assert.ok(!voice.active() && hand[13]===0);
+});
+
+test("G3 · quicker alternation raises the free right fingers before the next landing",()=>{
+  // Same held notes, pressure and grip. Compare the clearance of each
+  // arriving fingertip over the previous inter-onset interval.
+  const frame=new Float32Array(128+probes),hand=frame.subarray(128+width);
+  function scale(ms){
+    const v=make(),landings=[],loaded=[false,false,false];
+    let previous=[0,0,0],tick=0;
+    for(const [i,concert] of ["C4","A#3","A3","G3","F3"].entries()){
+      v.play({note:notes.findIndex(n=>n.concert===concert),breath:2400});
+      const heights=[0,0,0];
+      const end=Math.round((i+1)*ms*rate/128000);
+      for(;tick<end;tick++){
+        v.render(frame,128);
+        for(let j=0;j<3;j++){
+          const k=(4+j)*12;
+          heights[j]=Math.max(heights[j],-hand[k]);
+          if(hand[k+1]>0 && !loaded[j] && i>0)landings.push(previous[j]);
+          loaded[j]=hand[k+1]>0;
+        }
+      }
+      previous=heights;
+    }
+    assert.equal(landings.length,3);
+    return landings;
+  }
+  const slow=scale(441),mid=scale(250),quick=scale(150);
+  for(let i=0;i<3;i++)assert.ok(slow[i]<mid[i] && mid[i]<quick[i]);
 });
 
 test("G3 · a quick tap speaks and buffered and direct synthesis are sample-identical",()=>{
