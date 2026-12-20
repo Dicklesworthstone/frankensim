@@ -716,3 +716,69 @@ fn d3q19_sparse_candidate_hash_is_replay_stable() {
          with four-quadrant evidence"
     );
 }
+
+#[test]
+#[ignore = "bounded throughput profile (<= 8 workers): run explicitly in release with --ignored --nocapture"]
+fn sparse_sweep_throughput_profile_bounded() {
+    use std::time::Instant;
+
+    let tile_coords_dense: Vec<(u32, u32, u32)> = (0..32u32)
+        .flat_map(|tz| (0..32u32).flat_map(move |ty| (0..32u32).map(move |tx| (tx, ty, tz))))
+        .collect();
+    let mut tile_coords_sparse = tile_coords_dense.clone();
+    tile_coords_sparse.sort_unstable_by_key(|&(tx, ty, tz)| morton3(tx, ty, tz));
+    let sparse_count = tile_coords_sparse.len() / 10;
+    tile_coords_sparse.truncate(sparse_count);
+
+    let max_cpus = std::thread::available_parallelism()
+        .map(usize::from)
+        .unwrap_or(1)
+        .min(8);
+    let worker_counts: Vec<usize> = [1usize, 4, 8]
+        .into_iter()
+        .filter(|&w| w <= max_cpus)
+        .collect();
+
+    for (label, coords) in [
+        ("dense_128", tile_coords_dense.as_slice()),
+        ("sparse_10pct_128", tile_coords_sparse.as_slice()),
+    ] {
+        let active_cells = coords.len() * 64;
+        for &workers in &worker_counts {
+            let mut grid = SparseGrid3::new(128, 128, 128, 0.8, [0.0; 3]).expect("dims");
+            grid.activate_tiles(coords).expect("activate");
+            let pool = TilePool::for_host(workers, 0x7127);
+            let gate = CancelGate::new();
+
+            for _ in 0..2 {
+                grid.step_pooled(&pool, &gate).expect("warmup");
+            }
+            let reps = 5usize;
+            let t0 = Instant::now();
+            for _ in 0..reps {
+                grid.step_pooled(&pool, &gate).expect("timed step");
+            }
+            let elapsed_s = t0.elapsed().as_secs_f64();
+            let glups = (active_cells as f64 * reps as f64) / (elapsed_s * 1.0e9);
+
+            let obs = grid.step_pooled_observed(&pool, &gate).expect("observed");
+            let local_sum_ns: u64 = obs
+                .stream_groups
+                .iter()
+                .map(|g| g.local_stream_wall_ns)
+                .sum();
+            let halo_sum_ns: u64 = obs.stream_groups.iter().map(|g| g.halo_wall_ns).sum();
+            println!(
+                "sparse_profile label={label} workers={workers} cells={active_cells} reps={reps} \
+                 glups={glups:.6} step_ms={:.3} collide_ms={:.3} stream_ms={:.3} \
+                 local_group_sum_ms={:.3} halo_group_sum_ms={:.3} pub_us={:.1}",
+                (elapsed_s / reps as f64) * 1.0e3,
+                obs.collide.wall_ns as f64 * 1.0e-6,
+                obs.stream.wall_ns as f64 * 1.0e-6,
+                local_sum_ns as f64 * 1.0e-6,
+                halo_sum_ns as f64 * 1.0e-6,
+                obs.publication_wall_ns as f64 * 1.0e-3,
+            );
+        }
+    }
+}

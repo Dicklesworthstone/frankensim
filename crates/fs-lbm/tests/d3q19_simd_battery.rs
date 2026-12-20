@@ -342,6 +342,101 @@ fn g2_sparse_grid3_simd_serial_vs_pooled_bitwise_and_mass_conserved() {
 }
 
 #[test]
+fn g2_unforced_bgk_fast_path_matches_scalar_oracle_including_negative_zero() {
+    let (nx, ny, nz) = (8, 8, 8);
+    let model = CollisionModel3::Bgk { tau: 0.72 };
+    let pool = TilePool::for_host(4, 0x4BE9);
+    let gate = CancelGate::new();
+
+    for zero_force in [[0.0, 0.0, 0.0], [-0.0, 0.0, -0.0], [-0.0, -0.0, -0.0]] {
+        let mut grid_serial =
+            BoundaryGrid3::with_collision_model(nx, ny, nz, model, zero_force, periodic_box_spec());
+        grid_serial.perturb(0x4BE2_A001, 5.0e-3);
+
+        let mut grid_pooled =
+            BoundaryGrid3::with_collision_model(nx, ny, nz, model, zero_force, periodic_box_spec());
+        let mut oracle = vec![[0.0; Q3]; nx * ny * nz];
+        for z in 0..nz {
+            for y in 0..ny {
+                for x in 0..nx {
+                    let pop = grid_serial.populations(x, y, z);
+                    grid_pooled.set_populations(x, y, z, &pop);
+                    oracle[(z * ny + y) * nx + x] = pop;
+                }
+            }
+        }
+
+        for step in 0..5 {
+            grid_serial.step();
+            grid_pooled
+                .step_pooled(&pool, &gate)
+                .expect("unforced pooled step must succeed");
+            periodic_scalar_step(&mut oracle, nx, ny, nz, model, |_, _, _| zero_force);
+
+            for z in 0..nz {
+                for y in 0..ny {
+                    for x in 0..nx {
+                        let expected = oracle[(z * ny + y) * nx + x];
+                        let serial_pop = grid_serial.populations(x, y, z);
+                        let pooled_pop = grid_pooled.populations(x, y, z);
+                        for q in 0..Q3 {
+                            assert_eq!(
+                                serial_pop[q].to_bits(),
+                                expected[q].to_bits(),
+                                "unforced serial BGK divergence force={zero_force:?} step={step} cell=({x},{y},{z}) q={q}"
+                            );
+                            assert_eq!(
+                                pooled_pop[q].to_bits(),
+                                expected[q].to_bits(),
+                                "unforced pooled BGK divergence force={zero_force:?} step={step} cell=({x},{y},{z}) q={q}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn g2_unforced_bgk_refuses_nonfinite_output_in_canonical_lane_order() {
+    let mut grid = BoundaryGrid3::with_collision_model(
+        4,
+        4,
+        4,
+        CollisionModel3::Bgk { tau: 0.8 },
+        [0.0; 3],
+        periodic_box_spec(),
+    );
+    // Finite populations summing to rho = 1.0 > 0 with finite ux = 2e200,
+    // so prepare_masked_tile admits the tile while usq = ux^2 overflows inside
+    // the unforced SIMD kernel. Poison two cells to confirm canonical first-cell
+    // error ordering through the inline non-finite fallback path.
+    let mut overflowing = [0.0; Q3];
+    overflowing[1] = 1.0e200;
+    overflowing[2] = -1.0e200;
+    overflowing[3] = 1.0;
+    grid.set_populations(2, 1, 0, &overflowing);
+    grid.set_populations(1, 1, 0, &overflowing);
+
+    let pool = TilePool::for_host(1, 0x4BEA);
+    let gate = CancelGate::new();
+    let err = grid
+        .step_pooled(&pool, &gate)
+        .expect_err("overflowing unforced BGK step must refuse");
+    assert!(
+        matches!(
+            err,
+            BoundaryStepError3::Collision {
+                cell: [1, 1, 0],
+                source: fs_lbm::d3q19::CollisionError3::NonFiniteOutput { direction: 0, .. }
+            }
+        ),
+        "expected canonical [1,1,0] NonFiniteOutput at direction 0, got {err:?}"
+    );
+}
+
+#[test]
 fn g4_cancelled_pooled_step_preserves_state_bitwise() {
     let (nx, ny, nz) = (8, 4, 4);
     let model = CollisionModel3::ReducedCumulant {

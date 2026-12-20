@@ -35,7 +35,7 @@ use std::sync::Mutex;
 
 use fs_exec::{CancelGate, Cancelled, Cx, KernelRunner, Reduce, RunReport, TileKernel, TilePlan};
 
-use super::{CollisionError3, CollisionModel3, E3, OPP3, Q3, TILE, Tile, equilibrium3};
+use super::{CollisionError3, CollisionModel3, E3, Q3, TILE, Tile, equilibrium3};
 
 /// Full-gradient subgrid transport on the native sparse active tiles.
 pub mod sgs;
@@ -263,6 +263,10 @@ impl Reduce for FirstRefusal {
     }
 }
 
+/// Sentinel stored in [`SparseGrid3::neighbors`] for inactive or out-of-domain
+/// neighbor tiles (halfway bounce-back wall semantics).
+const NO_NEIGHBOR: u32 = u32::MAX;
+
 /// Morton-ordered sparse active-tile D3Q19 grid.
 ///
 /// State exists only for active tiles; memory is proportional to the active
@@ -283,6 +287,11 @@ pub struct SparseGrid3 {
     keys: Vec<u64>,
     /// Morton key → slot index into `keys`/`pre`/`post`/`next`.
     index: BTreeMap<u64, usize>,
+    /// Precomputed D3Q19 pull-neighbor active slots per tile (`neighbors[slot][q]`
+    /// is the active slot of tile `(tx - E3[q].0, ty - E3[q].1, tz - E3[q].2)`,
+    /// or [`NO_NEIGHBOR`] when inactive or out-of-domain). Rebuilt only when
+    /// active topology changes so streaming performs zero map lookups.
+    neighbors: Vec<[u32; Q3]>,
     pre: Vec<TileBlock>,
     post: Vec<TileBlock>,
     /// Stream destination kept private until a complete pass commits.
@@ -327,6 +336,7 @@ impl SparseGrid3 {
             force,
             keys: Vec::new(),
             index: BTreeMap::new(),
+            neighbors: Vec::new(),
             pre: Vec::new(),
             post: Vec::new(),
             next: Vec::new(),
@@ -382,6 +392,7 @@ impl SparseGrid3 {
         self.post = post;
         self.next = next;
         self.index = index;
+        self.neighbors = build_neighbors(&self.keys, &self.index, (self.ntx, self.nty, self.ntz));
         Ok(())
     }
 
@@ -437,6 +448,7 @@ impl SparseGrid3 {
         self.post = post;
         self.next = next;
         self.index = index;
+        self.neighbors = build_neighbors(&self.keys, &self.index, (self.ntx, self.nty, self.ntz));
         Ok(removed_mass)
     }
 
@@ -630,14 +642,11 @@ impl SparseGrid3 {
             if gate.is_some_and(CancelGate::is_requested) {
                 return Err(SparseError3::Cancelled);
             }
-            stream_local_block(&mut self.next[slot], slot, &self.post);
-            stream_halo_block(
+            stream_block_fused(
                 &mut self.next[slot],
                 slot,
                 &self.post,
-                &self.keys,
-                &self.index,
-                (self.ntx, self.nty, self.ntz),
+                &self.neighbors[slot],
             );
         }
         if gate.is_some_and(CancelGate::is_requested) {
@@ -738,9 +747,7 @@ impl SparseGrid3 {
                     .chunks_mut(SPARSE_SWEEP_GROUP_TILES)
                     .map(Mutex::new)
                     .collect(),
-                keys: &self.keys,
-                index: &self.index,
-                tile_dims: (self.ntx, self.nty, self.ntz),
+                neighbors: &self.neighbors,
                 groups,
                 timings: stream_timing.as_deref(),
             };
@@ -869,71 +876,1015 @@ fn collide_block_models(
     Ok(())
 }
 
-/// Same-tile half of one pull-stream group. This loop has no sparse-map
-/// lookup: every selected source lane is known to live in `slot`.
-fn stream_local_block(dst: &mut TileBlock, slot: usize, src: &[TileBlock]) {
-    for lz in 0..TILE {
-        for ly in 0..TILE {
-            for lx in 0..TILE {
-                let lane = (lz * TILE + ly) * TILE + lx;
-                for q in 0..Q3 {
-                    if let Some(src_lane) = local_source_lane(lx, ly, lz, q) {
-                        dst.f[q].0[lane] = src[slot].f[q].0[src_lane];
-                    }
-                }
-            }
-        }
-    }
-}
+const _: () = assert!(
+    TILE == 4,
+    "fast sparse D3Q19 tile stream requires TILE == 4"
+);
 
-/// Cross-tile/domain half of one pull-stream group. A link whose source cell
-/// lies in an inactive tile (or outside the domain) bounces back: the cell
-/// keeps its own post-collision opposite population — inactive space is solid
-/// wall in this increment. These writes are disjoint from
-/// [`stream_local_block`].
-fn stream_halo_block(
-    dst: &mut TileBlock,
-    slot: usize,
-    src: &[TileBlock],
+/// Precompute the 19 D3Q19 pull-neighbor active slots for every active tile.
+///
+/// Entry `q` holds the active slot of tile `(tx - E3[q].0, ty - E3[q].1, tz - E3[q].2)`,
+/// or [`NO_NEIGHBOR`] when that neighbor lies outside the domain or is inactive.
+/// Because every D3Q19 velocity satisfies `|ex| + |ey| + |ez| <= 2`, every
+/// cross-tile pull from any cell in a 4x4x4 tile resolves to one of these
+/// precomputed slots with zero map lookups in the hot sweep.
+fn build_neighbors(
     keys: &[u64],
     index: &BTreeMap<u64, usize>,
-    tile_dims: (usize, usize, usize),
-) {
-    let (tx, ty, tz) = demorton3(keys[slot]);
-    for lz in 0..TILE {
-        for ly in 0..TILE {
-            for lx in 0..TILE {
-                let lane = (lz * TILE + ly) * TILE + lx;
-                let gx = tx as i64 * TILE as i64 + lx as i64;
-                let gy = ty as i64 * TILE as i64 + ly as i64;
-                let gz = tz as i64 * TILE as i64 + lz as i64;
-                for q in 0..Q3 {
-                    if local_source_lane(lx, ly, lz, q).is_some() {
-                        continue;
+    (ntx, nty, ntz): (usize, usize, usize),
+) -> Vec<[u32; Q3]> {
+    assert!(
+        keys.len() < NO_NEIGHBOR as usize,
+        "active tile count exceeds u32 neighbor table capacity"
+    );
+    let (ntx, nty, ntz) = (ntx as i64, nty as i64, ntz as i64);
+    let mut neighbors = Vec::with_capacity(keys.len());
+    for (slot, &key) in keys.iter().enumerate() {
+        let (tx, ty, tz) = demorton3(key);
+        let (tx, ty, tz) = (i64::from(tx), i64::from(ty), i64::from(tz));
+        let mut entry = [NO_NEIGHBOR; Q3];
+        #[allow(clippy::cast_possible_truncation)]
+        {
+            entry[0] = slot as u32;
+        }
+        for q in 1..Q3 {
+            let nx = tx - i64::from(E3[q].0);
+            let ny = ty - i64::from(E3[q].1);
+            let nz = tz - i64::from(E3[q].2);
+            if (0..ntx).contains(&nx) && (0..nty).contains(&ny) && (0..ntz).contains(&nz) {
+                #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+                let nkey = morton3(nx as u32, ny as u32, nz as u32);
+                if let Some(&nslot) = index.get(&nkey) {
+                    #[allow(clippy::cast_possible_truncation)]
+                    {
+                        entry[q] = nslot as u32;
                     }
-                    let sx = gx - i64::from(E3[q].0);
-                    let sy = gy - i64::from(E3[q].1);
-                    let sz = gz - i64::from(E3[q].2);
-                    dst.f[q].0[lane] = match source_slot(sx, sy, sz, index, tile_dims) {
-                        Some((src_slot, src_lane)) => src[src_slot].f[q].0[src_lane],
-                        None => src[slot].f[OPP3[q]].0[lane],
-                    };
+                }
+            }
+        }
+        neighbors.push(entry);
+    }
+    neighbors
+}
+
+#[inline(always)]
+fn copy_row_x_plus(dst: &mut [f64; TILE_CELLS], src: &[f64; TILE_CELLS], drow: usize, srow: usize) {
+    dst[drow + 1] = src[srow];
+    dst[drow + 2] = src[srow + 1];
+    dst[drow + 3] = src[srow + 2];
+}
+
+#[inline(always)]
+fn copy_row_x_minus(
+    dst: &mut [f64; TILE_CELLS],
+    src: &[f64; TILE_CELLS],
+    drow: usize,
+    srow: usize,
+) {
+    dst[drow] = src[srow + 1];
+    dst[drow + 1] = src[srow + 2];
+    dst[drow + 2] = src[srow + 3];
+}
+
+/// Same-tile half of one pull-stream group. This loop has no sparse-map
+/// lookup: every selected source lane is known to live in `slot`, specialized
+/// by compile-time D3Q19 direction offsets for contiguous slice/row moves.
+fn stream_local_block(dst: &mut TileBlock, slot: usize, src: &[TileBlock]) {
+    let s = &src[slot].f;
+    let d = &mut dst.f;
+
+    // q = 0: (0, 0, 0)
+    d[0].0 = s[0].0;
+
+    // q = 1: (+1, 0, 0) and q = 2: (-1, 0, 0)
+    for row in 0..16 {
+        let base = row * 4;
+        copy_row_x_plus(&mut d[1].0, &s[1].0, base, base);
+        copy_row_x_minus(&mut d[2].0, &s[2].0, base, base);
+    }
+
+    // q = 3: (0, +1, 0) and q = 4: (0, -1, 0)
+    for z in 0..4 {
+        let zb = z * 16;
+        d[3].0[zb + 4..zb + 16].copy_from_slice(&s[3].0[zb..zb + 12]);
+        d[4].0[zb..zb + 12].copy_from_slice(&s[4].0[zb + 4..zb + 16]);
+    }
+
+    // q = 5: (0, 0, +1) and q = 6: (0, 0, -1)
+    d[5].0[16..64].copy_from_slice(&s[5].0[0..48]);
+    d[6].0[0..48].copy_from_slice(&s[6].0[16..64]);
+
+    // q = 7..=10: (±1, ±1, 0)
+    for z in 0..4 {
+        let zb = z * 16;
+        for y in 1..4 {
+            copy_row_x_plus(&mut d[7].0, &s[7].0, zb + y * 4, zb + (y - 1) * 4);
+            copy_row_x_minus(&mut d[10].0, &s[10].0, zb + y * 4, zb + (y - 1) * 4);
+        }
+        for y in 0..3 {
+            copy_row_x_minus(&mut d[8].0, &s[8].0, zb + y * 4, zb + (y + 1) * 4);
+            copy_row_x_plus(&mut d[9].0, &s[9].0, zb + y * 4, zb + (y + 1) * 4);
+        }
+    }
+
+    // q = 11..=14: (±1, 0, ±1)
+    for z in 1..4 {
+        let dz = z * 16;
+        let sz = (z - 1) * 16;
+        for y in 0..4 {
+            let yb = y * 4;
+            copy_row_x_plus(&mut d[11].0, &s[11].0, dz + yb, sz + yb);
+            copy_row_x_minus(&mut d[14].0, &s[14].0, dz + yb, sz + yb);
+        }
+    }
+    for z in 0..3 {
+        let dz = z * 16;
+        let sz = (z + 1) * 16;
+        for y in 0..4 {
+            let yb = y * 4;
+            copy_row_x_minus(&mut d[12].0, &s[12].0, dz + yb, sz + yb);
+            copy_row_x_plus(&mut d[13].0, &s[13].0, dz + yb, sz + yb);
+        }
+    }
+
+    // q = 15..=18: (0, ±1, ±1)
+    for z in 1..4 {
+        let dz = z * 16;
+        let sz = (z - 1) * 16;
+        d[15].0[dz + 4..dz + 16].copy_from_slice(&s[15].0[sz..sz + 12]);
+        d[18].0[dz..dz + 12].copy_from_slice(&s[18].0[sz + 4..sz + 16]);
+    }
+    for z in 0..3 {
+        let dz = z * 16;
+        let sz = (z + 1) * 16;
+        d[16].0[dz..dz + 12].copy_from_slice(&s[16].0[sz + 4..sz + 16]);
+        d[17].0[dz + 4..dz + 16].copy_from_slice(&s[17].0[sz..sz + 12]);
+    }
+}
+
+/// Cross-tile/domain half of one pull-stream group using precomputed neighbor
+/// slot indices. A link whose source cell lies in an inactive tile (or outside
+/// the domain) bounces back: the cell keeps its own post-collision opposite
+/// population — inactive space is solid wall in this increment. These writes
+/// are strictly disjoint from [`stream_local_block`].
+#[allow(clippy::too_many_lines)]
+fn stream_halo_block(dst: &mut TileBlock, slot: usize, src: &[TileBlock], nbrs: &[u32; Q3]) {
+    let own = &src[slot].f;
+    let d = &mut dst.f;
+
+    // --- Face directions (6 x 16 = 96 halo links) ---
+
+    // q = 1 (+x, opp = 2): lx = 0 pulls slx = 3 from nbrs[1]
+    if nbrs[1] != NO_NEIGHBOR {
+        let s = &src[nbrs[1] as usize].f[1].0;
+        for r in 0..16 {
+            d[1].0[r * 4] = s[r * 4 + 3];
+        }
+    } else {
+        let b = &own[2].0;
+        for r in 0..16 {
+            d[1].0[r * 4] = b[r * 4];
+        }
+    }
+
+    // q = 2 (-x, opp = 1): lx = 3 pulls slx = 0 from nbrs[2]
+    if nbrs[2] != NO_NEIGHBOR {
+        let s = &src[nbrs[2] as usize].f[2].0;
+        for r in 0..16 {
+            d[2].0[r * 4 + 3] = s[r * 4];
+        }
+    } else {
+        let b = &own[1].0;
+        for r in 0..16 {
+            d[2].0[r * 4 + 3] = b[r * 4 + 3];
+        }
+    }
+
+    // q = 3 (+y, opp = 4): ly = 0 pulls sly = 3 from nbrs[3]
+    if nbrs[3] != NO_NEIGHBOR {
+        let s = &src[nbrs[3] as usize].f[3].0;
+        for z in 0..4 {
+            let zb = z * 16;
+            d[3].0[zb..zb + 4].copy_from_slice(&s[zb + 12..zb + 16]);
+        }
+    } else {
+        let b = &own[4].0;
+        for z in 0..4 {
+            let zb = z * 16;
+            d[3].0[zb..zb + 4].copy_from_slice(&b[zb..zb + 4]);
+        }
+    }
+
+    // q = 4 (-y, opp = 3): ly = 3 pulls sly = 0 from nbrs[4]
+    if nbrs[4] != NO_NEIGHBOR {
+        let s = &src[nbrs[4] as usize].f[4].0;
+        for z in 0..4 {
+            let zb = z * 16;
+            d[4].0[zb + 12..zb + 16].copy_from_slice(&s[zb..zb + 4]);
+        }
+    } else {
+        let b = &own[3].0;
+        for z in 0..4 {
+            let zb = z * 16;
+            d[4].0[zb + 12..zb + 16].copy_from_slice(&b[zb + 12..zb + 16]);
+        }
+    }
+
+    // q = 5 (+z, opp = 6): lz = 0 pulls slz = 3 from nbrs[5]
+    if nbrs[5] != NO_NEIGHBOR {
+        let s = &src[nbrs[5] as usize].f[5].0;
+        d[5].0[0..16].copy_from_slice(&s[48..64]);
+    } else {
+        d[5].0[0..16].copy_from_slice(&own[6].0[0..16]);
+    }
+
+    // q = 6 (-z, opp = 5): lz = 3 pulls slz = 0 from nbrs[6]
+    if nbrs[6] != NO_NEIGHBOR {
+        let s = &src[nbrs[6] as usize].f[6].0;
+        d[6].0[48..64].copy_from_slice(&s[0..16]);
+    } else {
+        d[6].0[48..64].copy_from_slice(&own[5].0[48..64]);
+    }
+
+    // --- XY edge directions (4 x 28 = 112 halo links) ---
+
+    // q = 7 (+1, +1, 0), opp = 8
+    {
+        let b = &own[8].0;
+        if nbrs[1] != NO_NEIGHBOR {
+            let s = &src[nbrs[1] as usize].f[7].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                for y in 1..4 {
+                    d[7].0[zb + y * 4] = s[zb + (y - 1) * 4 + 3];
+                }
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                for y in 1..4 {
+                    d[7].0[zb + y * 4] = b[zb + y * 4];
+                }
+            }
+        }
+        if nbrs[3] != NO_NEIGHBOR {
+            let s = &src[nbrs[3] as usize].f[7].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                copy_row_x_plus(&mut d[7].0, s, zb, zb + 12);
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                d[7].0[zb + 1..zb + 4].copy_from_slice(&b[zb + 1..zb + 4]);
+            }
+        }
+        if nbrs[7] != NO_NEIGHBOR {
+            let s = &src[nbrs[7] as usize].f[7].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                d[7].0[zb] = s[zb + 15];
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                d[7].0[zb] = b[zb];
+            }
+        }
+    }
+
+    // q = 8 (-1, -1, 0), opp = 7
+    {
+        let b = &own[7].0;
+        if nbrs[2] != NO_NEIGHBOR {
+            let s = &src[nbrs[2] as usize].f[8].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                for y in 0..3 {
+                    d[8].0[zb + y * 4 + 3] = s[zb + (y + 1) * 4];
+                }
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                for y in 0..3 {
+                    d[8].0[zb + y * 4 + 3] = b[zb + y * 4 + 3];
+                }
+            }
+        }
+        if nbrs[4] != NO_NEIGHBOR {
+            let s = &src[nbrs[4] as usize].f[8].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                copy_row_x_minus(&mut d[8].0, s, zb + 12, zb);
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                d[8].0[zb + 12..zb + 15].copy_from_slice(&b[zb + 12..zb + 15]);
+            }
+        }
+        if nbrs[8] != NO_NEIGHBOR {
+            let s = &src[nbrs[8] as usize].f[8].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                d[8].0[zb + 15] = s[zb];
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                d[8].0[zb + 15] = b[zb + 15];
+            }
+        }
+    }
+
+    // q = 9 (+1, -1, 0), opp = 10
+    {
+        let b = &own[10].0;
+        if nbrs[1] != NO_NEIGHBOR {
+            let s = &src[nbrs[1] as usize].f[9].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                for y in 0..3 {
+                    d[9].0[zb + y * 4] = s[zb + (y + 1) * 4 + 3];
+                }
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                for y in 0..3 {
+                    d[9].0[zb + y * 4] = b[zb + y * 4];
+                }
+            }
+        }
+        if nbrs[4] != NO_NEIGHBOR {
+            let s = &src[nbrs[4] as usize].f[9].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                copy_row_x_plus(&mut d[9].0, s, zb + 12, zb);
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                d[9].0[zb + 13..zb + 16].copy_from_slice(&b[zb + 13..zb + 16]);
+            }
+        }
+        if nbrs[9] != NO_NEIGHBOR {
+            let s = &src[nbrs[9] as usize].f[9].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                d[9].0[zb + 12] = s[zb + 3];
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                d[9].0[zb + 12] = b[zb + 12];
+            }
+        }
+    }
+
+    // q = 10 (-1, +1, 0), opp = 9
+    {
+        let b = &own[9].0;
+        if nbrs[2] != NO_NEIGHBOR {
+            let s = &src[nbrs[2] as usize].f[10].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                for y in 1..4 {
+                    d[10].0[zb + y * 4 + 3] = s[zb + (y - 1) * 4];
+                }
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                for y in 1..4 {
+                    d[10].0[zb + y * 4 + 3] = b[zb + y * 4 + 3];
+                }
+            }
+        }
+        if nbrs[3] != NO_NEIGHBOR {
+            let s = &src[nbrs[3] as usize].f[10].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                copy_row_x_minus(&mut d[10].0, s, zb, zb + 12);
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                d[10].0[zb..zb + 3].copy_from_slice(&b[zb..zb + 3]);
+            }
+        }
+        if nbrs[10] != NO_NEIGHBOR {
+            let s = &src[nbrs[10] as usize].f[10].0;
+            for z in 0..4 {
+                let zb = z * 16;
+                d[10].0[zb + 3] = s[zb + 12];
+            }
+        } else {
+            for z in 0..4 {
+                let zb = z * 16;
+                d[10].0[zb + 3] = b[zb + 3];
+            }
+        }
+    }
+
+    // --- XZ edge directions (4 x 28 = 112 halo links) ---
+
+    // q = 11 (+1, 0, +1), opp = 12
+    {
+        let b = &own[12].0;
+        if nbrs[1] != NO_NEIGHBOR {
+            let s = &src[nbrs[1] as usize].f[11].0;
+            for z in 1..4 {
+                for y in 0..4 {
+                    d[11].0[z * 16 + y * 4] = s[(z - 1) * 16 + y * 4 + 3];
+                }
+            }
+        } else {
+            for z in 1..4 {
+                for y in 0..4 {
+                    d[11].0[z * 16 + y * 4] = b[z * 16 + y * 4];
+                }
+            }
+        }
+        if nbrs[5] != NO_NEIGHBOR {
+            let s = &src[nbrs[5] as usize].f[11].0;
+            for y in 0..4 {
+                copy_row_x_plus(&mut d[11].0, s, y * 4, 48 + y * 4);
+            }
+        } else {
+            for y in 0..4 {
+                d[11].0[y * 4 + 1..y * 4 + 4].copy_from_slice(&b[y * 4 + 1..y * 4 + 4]);
+            }
+        }
+        if nbrs[11] != NO_NEIGHBOR {
+            let s = &src[nbrs[11] as usize].f[11].0;
+            for y in 0..4 {
+                d[11].0[y * 4] = s[48 + y * 4 + 3];
+            }
+        } else {
+            for y in 0..4 {
+                d[11].0[y * 4] = b[y * 4];
+            }
+        }
+    }
+
+    // q = 12 (-1, 0, -1), opp = 11
+    {
+        let b = &own[11].0;
+        if nbrs[2] != NO_NEIGHBOR {
+            let s = &src[nbrs[2] as usize].f[12].0;
+            for z in 0..3 {
+                for y in 0..4 {
+                    d[12].0[z * 16 + y * 4 + 3] = s[(z + 1) * 16 + y * 4];
+                }
+            }
+        } else {
+            for z in 0..3 {
+                for y in 0..4 {
+                    d[12].0[z * 16 + y * 4 + 3] = b[z * 16 + y * 4 + 3];
+                }
+            }
+        }
+        if nbrs[6] != NO_NEIGHBOR {
+            let s = &src[nbrs[6] as usize].f[12].0;
+            for y in 0..4 {
+                copy_row_x_minus(&mut d[12].0, s, 48 + y * 4, y * 4);
+            }
+        } else {
+            for y in 0..4 {
+                d[12].0[48 + y * 4..48 + y * 4 + 3].copy_from_slice(&b[48 + y * 4..48 + y * 4 + 3]);
+            }
+        }
+        if nbrs[12] != NO_NEIGHBOR {
+            let s = &src[nbrs[12] as usize].f[12].0;
+            for y in 0..4 {
+                d[12].0[48 + y * 4 + 3] = s[y * 4];
+            }
+        } else {
+            for y in 0..4 {
+                d[12].0[48 + y * 4 + 3] = b[48 + y * 4 + 3];
+            }
+        }
+    }
+
+    // q = 13 (+1, 0, -1), opp = 14
+    {
+        let b = &own[14].0;
+        if nbrs[1] != NO_NEIGHBOR {
+            let s = &src[nbrs[1] as usize].f[13].0;
+            for z in 0..3 {
+                for y in 0..4 {
+                    d[13].0[z * 16 + y * 4] = s[(z + 1) * 16 + y * 4 + 3];
+                }
+            }
+        } else {
+            for z in 0..3 {
+                for y in 0..4 {
+                    d[13].0[z * 16 + y * 4] = b[z * 16 + y * 4];
+                }
+            }
+        }
+        if nbrs[6] != NO_NEIGHBOR {
+            let s = &src[nbrs[6] as usize].f[13].0;
+            for y in 0..4 {
+                copy_row_x_plus(&mut d[13].0, s, 48 + y * 4, y * 4);
+            }
+        } else {
+            for y in 0..4 {
+                d[13].0[48 + y * 4 + 1..48 + y * 4 + 4]
+                    .copy_from_slice(&b[48 + y * 4 + 1..48 + y * 4 + 4]);
+            }
+        }
+        if nbrs[13] != NO_NEIGHBOR {
+            let s = &src[nbrs[13] as usize].f[13].0;
+            for y in 0..4 {
+                d[13].0[48 + y * 4] = s[y * 4 + 3];
+            }
+        } else {
+            for y in 0..4 {
+                d[13].0[48 + y * 4] = b[48 + y * 4];
+            }
+        }
+    }
+
+    // q = 14 (-1, 0, +1), opp = 13
+    {
+        let b = &own[13].0;
+        if nbrs[2] != NO_NEIGHBOR {
+            let s = &src[nbrs[2] as usize].f[14].0;
+            for z in 1..4 {
+                for y in 0..4 {
+                    d[14].0[z * 16 + y * 4 + 3] = s[(z - 1) * 16 + y * 4];
+                }
+            }
+        } else {
+            for z in 1..4 {
+                for y in 0..4 {
+                    d[14].0[z * 16 + y * 4 + 3] = b[z * 16 + y * 4 + 3];
+                }
+            }
+        }
+        if nbrs[5] != NO_NEIGHBOR {
+            let s = &src[nbrs[5] as usize].f[14].0;
+            for y in 0..4 {
+                copy_row_x_minus(&mut d[14].0, s, y * 4, 48 + y * 4);
+            }
+        } else {
+            for y in 0..4 {
+                d[14].0[y * 4..y * 4 + 3].copy_from_slice(&b[y * 4..y * 4 + 3]);
+            }
+        }
+        if nbrs[14] != NO_NEIGHBOR {
+            let s = &src[nbrs[14] as usize].f[14].0;
+            for y in 0..4 {
+                d[14].0[y * 4 + 3] = s[48 + y * 4];
+            }
+        } else {
+            for y in 0..4 {
+                d[14].0[y * 4 + 3] = b[y * 4 + 3];
+            }
+        }
+    }
+
+    // --- YZ edge directions (4 x 28 = 112 halo links; contiguous row/slab slices) ---
+
+    // q = 15 (0, +1, +1), opp = 16
+    {
+        let b = &own[16].0;
+        if nbrs[3] != NO_NEIGHBOR {
+            let s = &src[nbrs[3] as usize].f[15].0;
+            for z in 1..4 {
+                d[15].0[z * 16..z * 16 + 4]
+                    .copy_from_slice(&s[(z - 1) * 16 + 12..(z - 1) * 16 + 16]);
+            }
+        } else {
+            for z in 1..4 {
+                d[15].0[z * 16..z * 16 + 4].copy_from_slice(&b[z * 16..z * 16 + 4]);
+            }
+        }
+        if nbrs[5] != NO_NEIGHBOR {
+            let s = &src[nbrs[5] as usize].f[15].0;
+            d[15].0[4..16].copy_from_slice(&s[48..60]);
+        } else {
+            d[15].0[4..16].copy_from_slice(&b[4..16]);
+        }
+        if nbrs[15] != NO_NEIGHBOR {
+            let s = &src[nbrs[15] as usize].f[15].0;
+            d[15].0[0..4].copy_from_slice(&s[60..64]);
+        } else {
+            d[15].0[0..4].copy_from_slice(&b[0..4]);
+        }
+    }
+
+    // q = 16 (0, -1, -1), opp = 15
+    {
+        let b = &own[15].0;
+        if nbrs[4] != NO_NEIGHBOR {
+            let s = &src[nbrs[4] as usize].f[16].0;
+            for z in 0..3 {
+                d[16].0[z * 16 + 12..z * 16 + 16]
+                    .copy_from_slice(&s[(z + 1) * 16..(z + 1) * 16 + 4]);
+            }
+        } else {
+            for z in 0..3 {
+                d[16].0[z * 16 + 12..z * 16 + 16].copy_from_slice(&b[z * 16 + 12..z * 16 + 16]);
+            }
+        }
+        if nbrs[6] != NO_NEIGHBOR {
+            let s = &src[nbrs[6] as usize].f[16].0;
+            d[16].0[48..60].copy_from_slice(&s[4..16]);
+        } else {
+            d[16].0[48..60].copy_from_slice(&b[48..60]);
+        }
+        if nbrs[16] != NO_NEIGHBOR {
+            let s = &src[nbrs[16] as usize].f[16].0;
+            d[16].0[60..64].copy_from_slice(&s[0..4]);
+        } else {
+            d[16].0[60..64].copy_from_slice(&b[60..64]);
+        }
+    }
+
+    // q = 17 (0, +1, -1), opp = 18
+    {
+        let b = &own[18].0;
+        if nbrs[3] != NO_NEIGHBOR {
+            let s = &src[nbrs[3] as usize].f[17].0;
+            for z in 0..3 {
+                d[17].0[z * 16..z * 16 + 4]
+                    .copy_from_slice(&s[(z + 1) * 16 + 12..(z + 1) * 16 + 16]);
+            }
+        } else {
+            for z in 0..3 {
+                d[17].0[z * 16..z * 16 + 4].copy_from_slice(&b[z * 16..z * 16 + 4]);
+            }
+        }
+        if nbrs[6] != NO_NEIGHBOR {
+            let s = &src[nbrs[6] as usize].f[17].0;
+            d[17].0[52..64].copy_from_slice(&s[0..12]);
+        } else {
+            d[17].0[52..64].copy_from_slice(&b[52..64]);
+        }
+        if nbrs[17] != NO_NEIGHBOR {
+            let s = &src[nbrs[17] as usize].f[17].0;
+            d[17].0[48..52].copy_from_slice(&s[12..16]);
+        } else {
+            d[17].0[48..52].copy_from_slice(&b[48..52]);
+        }
+    }
+
+    // q = 18 (0, -1, +1), opp = 17
+    {
+        let b = &own[17].0;
+        if nbrs[4] != NO_NEIGHBOR {
+            let s = &src[nbrs[4] as usize].f[18].0;
+            for z in 1..4 {
+                d[18].0[z * 16 + 12..z * 16 + 16]
+                    .copy_from_slice(&s[(z - 1) * 16..(z - 1) * 16 + 4]);
+            }
+        } else {
+            for z in 1..4 {
+                d[18].0[z * 16 + 12..z * 16 + 16].copy_from_slice(&b[z * 16 + 12..z * 16 + 16]);
+            }
+        }
+        if nbrs[5] != NO_NEIGHBOR {
+            let s = &src[nbrs[5] as usize].f[18].0;
+            d[18].0[0..12].copy_from_slice(&s[52..64]);
+        } else {
+            d[18].0[0..12].copy_from_slice(&b[0..12]);
+        }
+        if nbrs[18] != NO_NEIGHBOR {
+            let s = &src[nbrs[18] as usize].f[18].0;
+            d[18].0[12..16].copy_from_slice(&s[48..52]);
+        } else {
+            d[18].0[12..16].copy_from_slice(&b[12..16]);
+        }
+    }
+}
+
+#[inline(always)]
+fn write_row_x_plus(
+    dst: &mut [f64; TILE_CELLS],
+    drow: usize,
+    edge: f64,
+    src: &[f64; TILE_CELLS],
+    srow: usize,
+) {
+    dst[drow..drow + 4].copy_from_slice(&[edge, src[srow], src[srow + 1], src[srow + 2]]);
+}
+
+#[inline(always)]
+fn write_row_x_minus(
+    dst: &mut [f64; TILE_CELLS],
+    drow: usize,
+    src: &[f64; TILE_CELLS],
+    srow: usize,
+    edge: f64,
+) {
+    dst[drow..drow + 4].copy_from_slice(&[src[srow + 1], src[srow + 2], src[srow + 3], edge]);
+}
+
+#[inline(always)]
+fn stream_fused_xy<
+    const Q: usize,
+    const OPP: usize,
+    const FX: usize,
+    const FY: usize,
+    const EX_POS: bool,
+    const EY_POS: bool,
+>(
+    dst: &mut [f64; TILE_CELLS],
+    own: &[Tile; Q3],
+    src: &[TileBlock],
+    nbrs: &[u32; Q3],
+) {
+    let s_self = &own[Q].0;
+    let b = &own[OPP].0;
+    let s_x = (nbrs[FX] != NO_NEIGHBOR).then(|| &src[nbrs[FX] as usize].f[Q].0);
+    let s_y = (nbrs[FY] != NO_NEIGHBOR).then(|| &src[nbrs[FY] as usize].f[Q].0);
+    let s_xy = (nbrs[Q] != NO_NEIGHBOR).then(|| &src[nbrs[Q] as usize].f[Q].0);
+
+    let y_halo: usize = if EY_POS { 0 } else { 3 };
+    let y_halo_src: usize = if EY_POS { 12 } else { 0 };
+    let x_edge_dst: usize = if EX_POS { 0 } else { 3 };
+    let x_edge_src: usize = if EX_POS { 3 } else { 0 };
+
+    for z in 0..4 {
+        let zb = z * 16;
+        for y in 0..4 {
+            let drow = zb + y * 4;
+            if y == y_halo {
+                let corner = match s_xy {
+                    Some(s) => s[zb + y_halo_src + x_edge_src],
+                    None => b[drow + x_edge_dst],
+                };
+                match (s_y, EX_POS) {
+                    (Some(s), true) => write_row_x_plus(dst, drow, corner, s, zb + y_halo_src),
+                    (Some(s), false) => write_row_x_minus(dst, drow, s, zb + y_halo_src, corner),
+                    (None, true) => dst[drow..drow + 4].copy_from_slice(&[
+                        corner,
+                        b[drow + 1],
+                        b[drow + 2],
+                        b[drow + 3],
+                    ]),
+                    (None, false) => dst[drow..drow + 4].copy_from_slice(&[
+                        b[drow],
+                        b[drow + 1],
+                        b[drow + 2],
+                        corner,
+                    ]),
+                }
+            } else {
+                let sy_row = zb + (if EY_POS { y - 1 } else { y + 1 }) * 4;
+                let edge = match s_x {
+                    Some(s) => s[sy_row + x_edge_src],
+                    None => b[drow + x_edge_dst],
+                };
+                if EX_POS {
+                    write_row_x_plus(dst, drow, edge, s_self, sy_row);
+                } else {
+                    write_row_x_minus(dst, drow, s_self, sy_row, edge);
                 }
             }
         }
     }
 }
 
-/// Source lane when a pull remains inside the destination tile.
-fn local_source_lane(lx: usize, ly: usize, lz: usize, q: usize) -> Option<usize> {
-    let sx = lx as i64 - i64::from(E3[q].0);
-    let sy = ly as i64 - i64::from(E3[q].1);
-    let sz = lz as i64 - i64::from(E3[q].2);
-    let tile = TILE as i64;
-    if !(0..tile).contains(&sx) || !(0..tile).contains(&sy) || !(0..tile).contains(&sz) {
-        return None;
+#[inline(always)]
+fn stream_fused_xz<
+    const Q: usize,
+    const OPP: usize,
+    const FX: usize,
+    const FZ: usize,
+    const EX_POS: bool,
+    const EZ_POS: bool,
+>(
+    dst: &mut [f64; TILE_CELLS],
+    own: &[Tile; Q3],
+    src: &[TileBlock],
+    nbrs: &[u32; Q3],
+) {
+    let s_self = &own[Q].0;
+    let b = &own[OPP].0;
+    let s_x = (nbrs[FX] != NO_NEIGHBOR).then(|| &src[nbrs[FX] as usize].f[Q].0);
+    let s_z = (nbrs[FZ] != NO_NEIGHBOR).then(|| &src[nbrs[FZ] as usize].f[Q].0);
+    let s_xz = (nbrs[Q] != NO_NEIGHBOR).then(|| &src[nbrs[Q] as usize].f[Q].0);
+
+    let z_halo: usize = if EZ_POS { 0 } else { 3 };
+    let z_halo_src: usize = if EZ_POS { 48 } else { 0 };
+    let x_edge_dst: usize = if EX_POS { 0 } else { 3 };
+    let x_edge_src: usize = if EX_POS { 3 } else { 0 };
+
+    for z in 0..4 {
+        let zb = z * 16;
+        if z == z_halo {
+            for y in 0..4 {
+                let drow = zb + y * 4;
+                let srow = z_halo_src + y * 4;
+                let corner = match s_xz {
+                    Some(s) => s[srow + x_edge_src],
+                    None => b[drow + x_edge_dst],
+                };
+                match (s_z, EX_POS) {
+                    (Some(s), true) => write_row_x_plus(dst, drow, corner, s, srow),
+                    (Some(s), false) => write_row_x_minus(dst, drow, s, srow, corner),
+                    (None, true) => dst[drow..drow + 4].copy_from_slice(&[
+                        corner,
+                        b[drow + 1],
+                        b[drow + 2],
+                        b[drow + 3],
+                    ]),
+                    (None, false) => dst[drow..drow + 4].copy_from_slice(&[
+                        b[drow],
+                        b[drow + 1],
+                        b[drow + 2],
+                        corner,
+                    ]),
+                }
+            }
+        } else {
+            let szb = (if EZ_POS { z - 1 } else { z + 1 }) * 16;
+            for y in 0..4 {
+                let drow = zb + y * 4;
+                let srow = szb + y * 4;
+                let edge = match s_x {
+                    Some(s) => s[srow + x_edge_src],
+                    None => b[drow + x_edge_dst],
+                };
+                if EX_POS {
+                    write_row_x_plus(dst, drow, edge, s_self, srow);
+                } else {
+                    write_row_x_minus(dst, drow, s_self, srow, edge);
+                }
+            }
+        }
     }
-    Some(((sz as usize * TILE + sy as usize) * TILE) + sx as usize)
+}
+
+#[inline(always)]
+fn stream_fused_yz<
+    const Q: usize,
+    const OPP: usize,
+    const FY: usize,
+    const FZ: usize,
+    const EY_POS: bool,
+    const EZ_POS: bool,
+>(
+    dst: &mut [f64; TILE_CELLS],
+    own: &[Tile; Q3],
+    src: &[TileBlock],
+    nbrs: &[u32; Q3],
+) {
+    let s_self = &own[Q].0;
+    let b = &own[OPP].0;
+    let s_y = (nbrs[FY] != NO_NEIGHBOR).then(|| &src[nbrs[FY] as usize].f[Q].0);
+    let s_z = (nbrs[FZ] != NO_NEIGHBOR).then(|| &src[nbrs[FZ] as usize].f[Q].0);
+    let s_yz = (nbrs[Q] != NO_NEIGHBOR).then(|| &src[nbrs[Q] as usize].f[Q].0);
+
+    let z_halo: usize = if EZ_POS { 0 } else { 3 };
+    let z_halo_src: usize = if EZ_POS { 48 } else { 0 };
+    let y_halo_off: usize = if EY_POS { 0 } else { 12 };
+    let y_halo_src: usize = if EY_POS { 12 } else { 0 };
+    let y_int_dst: usize = if EY_POS { 4 } else { 0 };
+    let y_int_src: usize = if EY_POS { 0 } else { 4 };
+
+    for z in 0..4 {
+        let zb = z * 16;
+        if z == z_halo {
+            if let Some(s) = s_yz {
+                dst[zb + y_halo_off..zb + y_halo_off + 4]
+                    .copy_from_slice(&s[z_halo_src + y_halo_src..z_halo_src + y_halo_src + 4]);
+            } else {
+                dst[zb + y_halo_off..zb + y_halo_off + 4]
+                    .copy_from_slice(&b[zb + y_halo_off..zb + y_halo_off + 4]);
+            }
+            if let Some(s) = s_z {
+                dst[zb + y_int_dst..zb + y_int_dst + 12]
+                    .copy_from_slice(&s[z_halo_src + y_int_src..z_halo_src + y_int_src + 12]);
+            } else {
+                dst[zb + y_int_dst..zb + y_int_dst + 12]
+                    .copy_from_slice(&b[zb + y_int_dst..zb + y_int_dst + 12]);
+            }
+        } else {
+            let szb = (if EZ_POS { z - 1 } else { z + 1 }) * 16;
+            if let Some(s) = s_y {
+                dst[zb + y_halo_off..zb + y_halo_off + 4]
+                    .copy_from_slice(&s[szb + y_halo_src..szb + y_halo_src + 4]);
+            } else {
+                dst[zb + y_halo_off..zb + y_halo_off + 4]
+                    .copy_from_slice(&b[zb + y_halo_off..zb + y_halo_off + 4]);
+            }
+            dst[zb + y_int_dst..zb + y_int_dst + 12]
+                .copy_from_slice(&s_self[szb + y_int_src..szb + y_int_src + 12]);
+        }
+    }
+}
+
+/// Fused single-pass local+halo pull-stream for the unobserved hot path.
+///
+/// Writes every 512-byte direction slice `dst.f[q].0` linearly once, eliminating
+/// partial cache-line rewrites between [`stream_local_block`] and
+/// [`stream_halo_block`] while remaining bit-identical to running them in sequence.
+fn stream_block_fused(dst: &mut TileBlock, slot: usize, src: &[TileBlock], nbrs: &[u32; Q3]) {
+    let own = &src[slot].f;
+    let d = &mut dst.f;
+
+    // q = 0: (0, 0, 0)
+    d[0].0 = own[0].0;
+
+    // q = 1: (+1, 0, 0), opp = 2
+    if nbrs[1] != NO_NEIGHBOR {
+        let s = &src[nbrs[1] as usize].f[1].0;
+        for r in 0..16 {
+            let b = r * 4;
+            write_row_x_plus(&mut d[1].0, b, s[b + 3], &own[1].0, b);
+        }
+    } else {
+        for r in 0..16 {
+            let b = r * 4;
+            write_row_x_plus(&mut d[1].0, b, own[2].0[b], &own[1].0, b);
+        }
+    }
+
+    // q = 2: (-1, 0, 0), opp = 1
+    if nbrs[2] != NO_NEIGHBOR {
+        let s = &src[nbrs[2] as usize].f[2].0;
+        for r in 0..16 {
+            let b = r * 4;
+            write_row_x_minus(&mut d[2].0, b, &own[2].0, b, s[b]);
+        }
+    } else {
+        for r in 0..16 {
+            let b = r * 4;
+            write_row_x_minus(&mut d[2].0, b, &own[2].0, b, own[1].0[b + 3]);
+        }
+    }
+
+    // q = 3: (0, +1, 0), opp = 4
+    if nbrs[3] != NO_NEIGHBOR {
+        let s = &src[nbrs[3] as usize].f[3].0;
+        for z in 0..4 {
+            let zb = z * 16;
+            d[3].0[zb..zb + 4].copy_from_slice(&s[zb + 12..zb + 16]);
+            d[3].0[zb + 4..zb + 16].copy_from_slice(&own[3].0[zb..zb + 12]);
+        }
+    } else {
+        for z in 0..4 {
+            let zb = z * 16;
+            d[3].0[zb..zb + 4].copy_from_slice(&own[4].0[zb..zb + 4]);
+            d[3].0[zb + 4..zb + 16].copy_from_slice(&own[3].0[zb..zb + 12]);
+        }
+    }
+
+    // q = 4: (0, -1, 0), opp = 3
+    if nbrs[4] != NO_NEIGHBOR {
+        let s = &src[nbrs[4] as usize].f[4].0;
+        for z in 0..4 {
+            let zb = z * 16;
+            d[4].0[zb..zb + 12].copy_from_slice(&own[4].0[zb + 4..zb + 16]);
+            d[4].0[zb + 12..zb + 16].copy_from_slice(&s[zb..zb + 4]);
+        }
+    } else {
+        for z in 0..4 {
+            let zb = z * 16;
+            d[4].0[zb..zb + 12].copy_from_slice(&own[4].0[zb + 4..zb + 16]);
+            d[4].0[zb + 12..zb + 16].copy_from_slice(&own[3].0[zb + 12..zb + 16]);
+        }
+    }
+
+    // q = 5: (0, 0, +1), opp = 6
+    if nbrs[5] != NO_NEIGHBOR {
+        d[5].0[0..16].copy_from_slice(&src[nbrs[5] as usize].f[5].0[48..64]);
+    } else {
+        d[5].0[0..16].copy_from_slice(&own[6].0[0..16]);
+    }
+    d[5].0[16..64].copy_from_slice(&own[5].0[0..48]);
+
+    // q = 6: (0, 0, -1), opp = 5
+    d[6].0[0..48].copy_from_slice(&own[6].0[16..64]);
+    if nbrs[6] != NO_NEIGHBOR {
+        d[6].0[48..64].copy_from_slice(&src[nbrs[6] as usize].f[6].0[0..16]);
+    } else {
+        d[6].0[48..64].copy_from_slice(&own[5].0[48..64]);
+    }
+
+    // q = 7..=10: (±1, ±1, 0)
+    stream_fused_xy::<7, 8, 1, 3, true, true>(&mut d[7].0, own, src, nbrs);
+    stream_fused_xy::<8, 7, 2, 4, false, false>(&mut d[8].0, own, src, nbrs);
+    stream_fused_xy::<9, 10, 1, 4, true, false>(&mut d[9].0, own, src, nbrs);
+    stream_fused_xy::<10, 9, 2, 3, false, true>(&mut d[10].0, own, src, nbrs);
+
+    // q = 11..=14: (±1, 0, ±1)
+    stream_fused_xz::<11, 12, 1, 5, true, true>(&mut d[11].0, own, src, nbrs);
+    stream_fused_xz::<12, 11, 2, 6, false, false>(&mut d[12].0, own, src, nbrs);
+    stream_fused_xz::<13, 14, 1, 6, true, false>(&mut d[13].0, own, src, nbrs);
+    stream_fused_xz::<14, 13, 2, 5, false, true>(&mut d[14].0, own, src, nbrs);
+
+    // q = 15..=18: (0, ±1, ±1)
+    stream_fused_yz::<15, 16, 3, 5, true, true>(&mut d[15].0, own, src, nbrs);
+    stream_fused_yz::<16, 15, 4, 6, false, false>(&mut d[16].0, own, src, nbrs);
+    stream_fused_yz::<17, 18, 3, 6, true, false>(&mut d[17].0, own, src, nbrs);
+    stream_fused_yz::<18, 17, 4, 5, false, true>(&mut d[18].0, own, src, nbrs);
 }
 
 /// Resolve a global cell coordinate to `(active slot, lane)`, or `None` if
@@ -1011,9 +1962,7 @@ impl TileKernel for CollideKernel<'_> {
 struct StreamKernel<'a> {
     src: &'a [TileBlock],
     chunks: Vec<Mutex<&'a mut [TileBlock]>>,
-    keys: &'a [u64],
-    index: &'a BTreeMap<u64, usize>,
-    tile_dims: (usize, usize, usize),
+    neighbors: &'a [[u32; Q3]],
     groups: u64,
     timings: Option<&'a [Mutex<Option<SparseStreamGroupObservation>>]>,
 }
@@ -1041,14 +1990,8 @@ impl TileKernel for StreamKernel<'_> {
 
             let halo_started = std::time::Instant::now();
             for (offset, dst) in chunk.iter_mut().enumerate() {
-                stream_halo_block(
-                    dst,
-                    base + offset,
-                    self.src,
-                    self.keys,
-                    self.index,
-                    self.tile_dims,
-                );
+                let slot = base + offset;
+                stream_halo_block(dst, slot, self.src, &self.neighbors[slot]);
             }
             let halo_wall_ns = nonzero_wall_ns(halo_started.elapsed());
             *timings[group].lock().expect("stream timing slot poisoned") =
@@ -1061,17 +2004,8 @@ impl TileKernel for StreamKernel<'_> {
                 });
         } else {
             for (offset, dst) in chunk.iter_mut().enumerate() {
-                stream_local_block(dst, base + offset, self.src);
-            }
-            for (offset, dst) in chunk.iter_mut().enumerate() {
-                stream_halo_block(
-                    dst,
-                    base + offset,
-                    self.src,
-                    self.keys,
-                    self.index,
-                    self.tile_dims,
-                );
+                let slot = base + offset;
+                stream_block_fused(dst, slot, self.src, &self.neighbors[slot]);
             }
         }
         ControlFlow::Continue(FirstRefusal(None))
@@ -1082,4 +2016,156 @@ impl TileKernel for StreamKernel<'_> {
 /// to one nanosecond when the host clock's resolution reports zero.
 fn nonzero_wall_ns(elapsed: std::time::Duration) -> u64 {
     u64::try_from(elapsed.as_nanos()).unwrap_or(u64::MAX).max(1)
+}
+
+#[cfg(test)]
+mod stream_parity_tests {
+    use super::super::OPP3;
+    use super::*;
+
+    fn local_source_lane_ref(lx: usize, ly: usize, lz: usize, q: usize) -> Option<usize> {
+        let sx = lx as i64 - i64::from(E3[q].0);
+        let sy = ly as i64 - i64::from(E3[q].1);
+        let sz = lz as i64 - i64::from(E3[q].2);
+        let tile = TILE as i64;
+        if !(0..tile).contains(&sx) || !(0..tile).contains(&sy) || !(0..tile).contains(&sz) {
+            return None;
+        }
+        Some(((sz as usize * TILE + sy as usize) * TILE) + sx as usize)
+    }
+
+    fn reference_stream_block(
+        dst: &mut TileBlock,
+        slot: usize,
+        src: &[TileBlock],
+        keys: &[u64],
+        index: &BTreeMap<u64, usize>,
+        tile_dims: (usize, usize, usize),
+    ) {
+        let (tx, ty, tz) = demorton3(keys[slot]);
+        for lz in 0..TILE {
+            for ly in 0..TILE {
+                for lx in 0..TILE {
+                    let lane = (lz * TILE + ly) * TILE + lx;
+                    let gx = i64::from(tx) * TILE as i64 + lx as i64;
+                    let gy = i64::from(ty) * TILE as i64 + ly as i64;
+                    let gz = i64::from(tz) * TILE as i64 + lz as i64;
+                    for q in 0..Q3 {
+                        if let Some(src_lane) = local_source_lane_ref(lx, ly, lz, q) {
+                            dst.f[q].0[lane] = src[slot].f[q].0[src_lane];
+                        } else {
+                            let sx = gx - i64::from(E3[q].0);
+                            let sy = gy - i64::from(E3[q].1);
+                            let sz = gz - i64::from(E3[q].2);
+                            dst.f[q].0[lane] = match source_slot(sx, sy, sz, index, tile_dims) {
+                                Some((src_slot, src_lane)) => src[src_slot].f[q].0[src_lane],
+                                None => src[slot].f[OPP3[q]].0[lane],
+                            };
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn assert_stream_matches_reference(active: &[(u32, u32, u32)]) {
+        let mut grid = SparseGrid3::new(12, 12, 12, 0.8, [0.0; 3]).expect("dims admissible");
+        grid.activate_tiles(active).expect("tiles in domain");
+        // Stamp every (slot, q, lane) with a unique finite double bit pattern so
+        // any swapped lane, wrong neighbor slot, or wrong bounce-back opposite
+        // diverges immediately.
+        for slot in 0..grid.post.len() {
+            for q in 0..Q3 {
+                for lane in 0..TILE_CELLS {
+                    let payload = ((slot as u64) << 12) | ((q as u64) << 6) | (lane as u64);
+                    grid.post[slot].f[q].0[lane] = f64::from_bits(0x3ff0_0000_0000_0000 | payload);
+                }
+            }
+        }
+        let poison = f64::from_bits(0x7ff8_dead_beef_cafe);
+        for slot in 0..grid.keys.len() {
+            let mut fast_split = TileBlock {
+                f: core::array::from_fn(|_| Tile([poison; TILE_CELLS])),
+            };
+            stream_local_block(&mut fast_split, slot, &grid.post);
+            stream_halo_block(&mut fast_split, slot, &grid.post, &grid.neighbors[slot]);
+
+            let mut fast_fused = TileBlock {
+                f: core::array::from_fn(|_| Tile([poison; TILE_CELLS])),
+            };
+            stream_block_fused(&mut fast_fused, slot, &grid.post, &grid.neighbors[slot]);
+
+            let mut expected = TileBlock {
+                f: core::array::from_fn(|_| Tile([poison; TILE_CELLS])),
+            };
+            reference_stream_block(
+                &mut expected,
+                slot,
+                &grid.post,
+                &grid.keys,
+                &grid.index,
+                (grid.ntx, grid.nty, grid.ntz),
+            );
+            for q in 0..Q3 {
+                for lane in 0..TILE_CELLS {
+                    assert_eq!(
+                        fast_split.f[q].0[lane].to_bits(),
+                        expected.f[q].0[lane].to_bits(),
+                        "split stream mismatch slot={slot} q={q} lane={lane} (tx,ty,tz)={:?}",
+                        demorton3(grid.keys[slot])
+                    );
+                    assert_eq!(
+                        fast_fused.f[q].0[lane].to_bits(),
+                        expected.f[q].0[lane].to_bits(),
+                        "fused stream mismatch slot={slot} q={q} lane={lane} (tx,ty,tz)={:?}",
+                        demorton3(grid.keys[slot])
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn fast_local_and_halo_stream_match_reference_bitwise_across_all_neighbor_cases() {
+        // 1. Full 3x3x3 dense cube: center has all 18 neighbors; boundary tiles
+        //    exercise every domain face, edge, and corner bounce-back.
+        let full: Vec<(u32, u32, u32)> = (0..3)
+            .flat_map(|z| (0..3).flat_map(move |y| (0..3).map(move |x| (x, y, z))))
+            .collect();
+        assert_stream_matches_reference(&full);
+
+        // 2. Single isolated center tile: all 18 neighbors inactive.
+        assert_stream_matches_reference(&[(1, 1, 1)]);
+
+        // 3. Checkerboard / partial-face / partial-edge masks covering every
+        //    combination of active face + inactive edge and vice versa.
+        let even_parity: Vec<(u32, u32, u32)> = full
+            .iter()
+            .copied()
+            .filter(|&(x, y, z)| (x + y + z) % 2 == 0)
+            .collect();
+        assert_stream_matches_reference(&even_parity);
+
+        let odd_parity: Vec<(u32, u32, u32)> = full
+            .iter()
+            .copied()
+            .filter(|&(x, y, z)| (x + y + z) % 2 == 1)
+            .collect();
+        assert_stream_matches_reference(&odd_parity);
+
+        // 4. Center + each single neighbor direction individually (18 topologies)
+        //    and center + all-except-one neighbor (18 topologies).
+        for q in 1..Q3 {
+            let nx = (1 - E3[q].0) as u32;
+            let ny = (1 - E3[q].1) as u32;
+            let nz = (1 - E3[q].2) as u32;
+            assert_stream_matches_reference(&[(1, 1, 1), (nx, ny, nz)]);
+            let minus_one: Vec<_> = full
+                .iter()
+                .copied()
+                .filter(|&p| p != (nx, ny, nz))
+                .collect();
+            assert_stream_matches_reference(&minus_one);
+        }
+    }
 }
