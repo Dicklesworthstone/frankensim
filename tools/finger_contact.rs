@@ -1,0 +1,295 @@
+//! Small excursions of an articulated digit about a prepared grasp.
+//! All quantities in SI, positive normal into the touched surface. Planar
+//! flexion, no adhesion. The operator chooses a reach and muscle drives.
+//! No music, pitch or duration of a touch is known to this module.
+
+use std::f64::consts::PI;
+
+const LIGAMENT: [f64; 3] = [0.047, 0.029, 0.017]; // N m/rad
+const VISCOUS: [f64; 3] = [0.0028, 0.0014, 0.0006]; // N m s/rad
+const SERIES: [f64; 4] = [24000., 20000., 18000., 15000.]; // N/m
+const RELAX: f64 = 0.012; // s
+const COUPLING: f64 = 0.64; // DIP/PIP flexion synergy
+
+#[derive(Clone, Copy)]
+pub struct Finger {
+    pub length: [f64; 3],
+    pub radius: f64,
+    pub deep: [f64; 3],
+    pub superficial: [f64; 2],
+}
+
+impl Finger {
+    /// Relative joint angles at a specified normal distance below the
+    /// knuckle. Flexion of the middle joint shortens the knuckle-tip
+    /// chord monotonically in the permitted range. Solve for it before
+    /// rotating the whole chain towards the contact.
+    pub fn pose(&self, across: f64, down: f64) -> Option<[f64; 3]> {
+        let [a, b, c] = self.length;
+        let chord2 = across * across + down * down;
+        if !(across > 0. && down > 0. && chord2 < (a + b + c).powi(2)) {
+            return None;
+        }
+        let end = |q: f64| {
+            let (s, t) = q.sin_cos();
+            let (u, v) = ((1. + COUPLING) * q).sin_cos();
+            (a + b * t + c * v, b * s + c * u)
+        };
+        let (mut lo, mut hi) = (0., 110_f64.to_radians());
+        let (x, y) = end(hi);
+        if x * x + y * y > chord2 {
+            return None;
+        }
+        for _ in 0..26 {
+            let q = (lo + hi) / 2.;
+            let (x, y) = end(q);
+            if x * x + y * y > chord2 {
+                lo = q;
+            } else {
+                hi = q;
+            }
+        }
+        let pip = (lo + hi) / 2.;
+        let (x, y) = end(pip);
+        let base = down.atan2(across) - y.atan2(x);
+        Some([base, pip, COUPLING * pip])
+    }
+
+    /// Linearise the linkage in the direction of travel, with the
+    /// transverse position set by the arm. Joint rates follow from the
+    /// inverse 2×2 fingertip Jacobian. Project segment inertia, ligament
+    /// stiffness and tendon excursions onto the same coordinate.
+    pub fn mechanics(&self, across: f64, down: f64) -> Option<Mechanics> {
+        let q = self.pose(across, down)?;
+        let mut angle = 0.;
+        let links = std::array::from_fn::<_, 3, _>(|j| {
+            angle += q[j];
+            (self.length[j] * angle.cos(), self.length[j] * angle.sin())
+        });
+        let dx = -links[1].1 - (1. + COUPLING) * links[2].1;
+        let dy = links[1].0 + (1. + COUPLING) * links[2].0;
+        let det = -down * dy - across * dx;
+        if det < 1e-6 {
+            return None;
+        }
+        let derivative = [-dx / det, -down / det, -COUPLING * down / det];
+        let (mut mass, mut dissipation, mut elastic, mut collagen) = (0., 0., 0., 0.);
+        let (mut u, mut v, mut rate) = (0., 0., 0.);
+        for j in 0..3 {
+            let r = derivative[j];
+            dissipation += VISCOUS[j] * r * r;
+            elastic += LIGAMENT[j] * r * r;
+            // Nonlinear end restraint by the joint capsule.
+            collagen += 5. * LIGAMENT[j] * r.powi(4);
+            rate += r;
+            let (a, b) = (-rate * links[j].1, rate * links[j].0);
+            let radius = self.radius * [1., 0.92, 0.8][j];
+            let m = 1080. * PI * radius * radius * self.length[j];
+            mass += m
+                * ((u + a / 2.).powi(2)
+                    + (v + b / 2.).powi(2)
+                    + rate * rate * (self.length[j].powi(2) / 12. + radius * radius / 4.));
+            u += a;
+            v += b;
+        }
+        debug_assert!(u.abs() < 1e-6 && (v - 1.).abs() < 1e-6);
+        let moment = [
+            self.deep,
+            [self.superficial[0], self.superficial[1], 0.],
+            [-0.0086, -0.0026, -0.0019], // extensor
+            [0.010, -0.004, -0.002],     // lumbrical via extensor hood
+        ];
+        let excursion = moment.map(|r| (0..3).map(|j| r[j] * derivative[j]).sum::<f64>());
+        let pad = Pad::new(self.radius);
+        Some(Mechanics {
+            mass,
+            dissipation,
+            elastic,
+            collagen,
+            excursion,
+            pad,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Pad {
+    height: f64,
+    fat: f64,
+    skin: f64,
+}
+
+impl Pad {
+    // Assumed lumped parameters, not a subject-specific indentation fit.
+    // Progressive skin recruitment encloses a relaxing fat compartment.
+    fn new(radius: f64) -> Self {
+        let scale = radius / 0.0085;
+        Self {
+            height: 0.006 * scale,
+            fat: 260. * scale,
+            skin: 7.2e7 / scale,
+        }
+    }
+    fn force(self, depth: f64, memory: f64) -> f64 {
+        if depth <= 0. {
+            return 0.;
+        }
+        let fat = self.fat * (depth + 1.8 * (depth - memory));
+        let skin = self.skin * depth.powi(3) / (1. - depth / self.height).max(0.04);
+        (fat + skin).max(0.)
+    }
+    fn settled_depth(self, force: f64) -> f64 {
+        let (mut lo, mut hi) = (0., self.height);
+        for _ in 0..22 {
+            let x = (lo + hi) / 2.;
+            if self.force(x, x) < force {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        (lo + hi) / 2.
+    }
+}
+
+/// A taut line on a rigid backing. Setting the action to zero gives
+/// a rigid grip. At contact the surface and pad act in series.
+#[derive(Clone, Copy, Debug)]
+pub struct Surface {
+    pub gap: f64,
+    pub action: f64,
+    pub tension: f64,
+    pub left: f64,
+    pub right: f64,
+}
+
+impl Surface {
+    pub fn reaction(self, displacement: f64) -> f64 {
+        self.tension
+            * displacement
+            * (1. / self.left.hypot(displacement) + 1. / self.right.hypot(displacement))
+    }
+
+    fn touch(self, pad: Pad, movement: f64, memory: f64) -> Touch {
+        let travel = movement - self.gap;
+        if travel <= 0. {
+            return Touch::default();
+        }
+        let force = pad.force(travel - self.action, memory);
+        if force >= self.reaction(self.action) {
+            return Touch {
+                force,
+                displacement: self.action,
+                depth: travel - self.action,
+            };
+        }
+        // Unseated equilibrium, monotone even on a rapid withdrawal.
+        let (mut lo, mut hi) = (0., travel.min(self.action));
+        for _ in 0..24 {
+            let x = (lo + hi) / 2.;
+            if pad.force(travel - x, memory) > self.reaction(x) {
+                lo = x;
+            } else {
+                hi = x;
+            }
+        }
+        let displacement = (lo + hi) / 2.;
+        Touch {
+            force: self.reaction(displacement),
+            displacement,
+            depth: travel - displacement,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Touch {
+    pub displacement: f64,
+    pub depth: f64,
+    pub force: f64,
+}
+
+#[derive(Clone, Copy)]
+pub struct Mechanics {
+    mass: f64,
+    dissipation: f64,
+    elastic: f64,
+    collagen: f64,
+    excursion: [f64; 4],
+    pad: Pad,
+}
+
+impl Mechanics {
+    fn restraint(&self, y: f64) -> f64 {
+        (self.elastic + self.collagen * y * y) * y
+    }
+
+    /// Inverse statics for the muscle command, before activation delay.
+    /// The positive part gives tensile tendons only. The force actually
+    /// transmitted must still emerge from the inertia and contact solve.
+    pub fn command(self, surface: Surface, goal: f64) -> [f64; 4] {
+        if goal <= 0. {
+            return [0.; 4];
+        }
+        let position = surface.gap + surface.action + self.pad.settled_depth(goal);
+        let needed = self.restraint(position) + goal;
+        let norm: f64 = self.excursion.map(|r| r.max(0.).powi(2)).iter().sum();
+        assert!(norm > 0.);
+        std::array::from_fn(|j| {
+            let r = self.excursion[j];
+            let pull = r.max(0.) * needed / norm;
+            // Take up slack in the antagonists as the active side
+            // shortens. Negative commands lengthen the resting path.
+            r * position + pull / SERIES[j]
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct Motion {
+    pub y: f64,
+    pub speed: f64,
+    memory: f64,
+    drive: [f64; 4],
+    pub tension: [f64; 4],
+}
+
+impl Motion {
+    fn push(&mut self, system: Mechanics, touch: Touch, half: f64) {
+        let mut force = -system.restraint(self.y) - touch.force;
+        for (j,r) in system.excursion.into_iter().enumerate() {
+            self.tension[j] = SERIES[j]*(self.drive[j]-r*self.y).max(0.);
+            force += r*self.tension[j];
+        }
+        let drag = half*system.dissipation/2.;
+        self.speed = ((system.mass-drag)*self.speed+half*force)/(system.mass+drag);
+    }
+
+    /// Centred kick-drift-kick, with trapezoidal viscous damping in
+    /// both half-kicks. Do not add dt*K as numerical damping: it can
+    /// swallow the first impact entirely on a short touch.
+    pub fn step(
+        &mut self,
+        system: Mechanics,
+        surface: Surface,
+        command: [f64; 4],
+        dt: f64,
+    ) -> Touch {
+        let before=surface.touch(system.pad,self.y,self.memory);
+        self.push(system,before,dt/2.);
+        self.y+=self.speed*dt;
+        for j in 0..4 {
+            let tau = if command[j].abs() > self.drive[j].abs() {
+                0.009
+            } else {
+                0.014
+            };
+            self.drive[j] += (command[j] - self.drive[j]) * dt / (tau + dt/2.);
+        }
+        let touch = surface.touch(system.pad, self.y, self.memory);
+        self.memory += (0.5*(before.depth+touch.depth)-self.memory)*dt/(RELAX+dt/2.);
+        let after=surface.touch(system.pad,self.y,self.memory);
+        self.push(system,after,dt/2.);
+        after
+    }
+}

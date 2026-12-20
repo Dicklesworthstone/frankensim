@@ -1,0 +1,187 @@
+---
+[package]
+edition = "2024"
+---
+#![forbid(unsafe_code)]
+//! Offline joint and touch solver. Run from cello_player.py. Input consists
+//! only of link cards, prepared postures, contact geometry and recruitment
+//! targets. No note name, string frequency or audio ever enters this solve.
+
+mod finger_contact;
+use finger_contact::{Finger, Motion, Surface};
+use std::fs::File;
+use std::io::{self, BufReader, BufWriter, Read, Write};
+
+fn row<const N: usize>(input: &mut impl Read) -> io::Result<[f64; N]> {
+    let mut r = [0.; N];
+    for x in &mut r {
+        let mut bytes = [0; 8];
+        input.read_exact(&mut bytes)?;
+        *x = f64::from_le_bytes(bytes);
+        if !x.is_finite() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "non-finite player input",
+            ));
+        }
+    }
+    Ok(r)
+}
+
+fn main() -> io::Result<()> {
+    let mut names = std::env::args_os().skip(1);
+    let mut input = BufReader::new(File::open(names.next().expect("input"))?);
+    let path = names.next().expect("output");
+    assert!(names.next().is_none());
+    let mut signature = [0; 4];
+    input.read_exact(&mut signature)?;
+    assert_eq!(&signature, b"FGR1");
+    let [frames, channels] = row(&mut input)?;
+    assert!(frames.fract() == 0. && (1.0..=600001.).contains(&frames));
+    assert!(channels.fract() == 0. && (1.0..=10.).contains(&channels));
+    let mut digits = Vec::new();
+    for _ in 0..channels as usize {
+        let [a, b, c, r, s, t, u, v, radius] = row(&mut input)?;
+        assert!(
+            [a, b, c, r, s, t, u, v, radius]
+                .iter()
+                .all(|x| (0.001..0.1).contains(x))
+        );
+        digits.push((
+            Finger {
+                length: [a, b, c],
+                radius,
+                deep: [r, s, t],
+                superficial: [u, v],
+            },
+            Motion::default(),
+        ));
+    }
+    let mut output = BufWriter::new(File::create_new(path)?);
+    for frame in 0..frames as usize {
+        for (i, (digit, state)) in digits.iter_mut().enumerate() {
+            let [across, down, gap, action, tension, left, right, goal] = row(&mut input)?;
+            assert!(
+                gap >= 0. && action >= 0. && tension >= 0. && left > 0. && right > 0. && goal >= 0.
+            );
+            let surface = Surface {
+                gap,
+                action,
+                tension,
+                left,
+                right,
+            };
+            let rest = down - gap;
+            let system=digit.mechanics(across,down+0.5*action).unwrap_or_else(||
+                panic!("unreachable digit {i} at {frame} ms, span {across}, height {down}, action {action}"));
+            let command = system.command(surface, goal);
+            let mut touch = Default::default();
+            for _ in 0..4 {
+                touch = state.step(system, surface, command, 0.00025);
+            }
+            let [base,pip,dip] = digit.pose(across,rest+state.y).unwrap_or_else(||
+                panic!("joint limit at digit {i}, {frame} ms, span {across}, height {rest}, displacement {}",state.y));
+            let [deep, superficial, extensor, lumbrical] = state.tension;
+            for value in [
+                state.y,
+                state.speed,
+                touch.depth,
+                touch.displacement,
+                touch.force,
+                deep,
+                superficial,
+                extensor,
+                lumbrical,
+                base,
+                pip,
+                dip,
+            ] {
+                assert!(value.is_finite());
+                output.write_all(&value.to_le_bytes())?;
+            }
+        }
+    }
+    assert_eq!(input.read(&mut [0])?, 0);
+    output.flush()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Franko et al., Table 1. Tests use an index finger and a generic
+    // fixed wire, independent of any note or desired timing.
+    const INDEX: Finger = Finger {
+        length: [0.0463, 0.027, 0.0183],
+        radius: 0.0085,
+        deep: [0.01548, 0.01071, 0.00771],
+        superficial: [0.01678, 0.00907],
+    };
+    const LINE: Surface = Surface {
+        gap: 0.003,
+        action: 0.002,
+        tension: 120.,
+        left: 0.1,
+        right: 0.6,
+    };
+
+    #[test]
+    fn g0_reach_closes_the_three_bone_loop_or_refuses() {
+        assert!(INDEX.pose(0.09, 0.06).is_none());
+        assert!(INDEX.pose(0.001, 0.001).is_none());
+        for z in [0.039, 0.05, 0.059] {
+            let q = INDEX.pose(0.052, z).unwrap();
+            let (mut x, mut y, mut a) = (0., 0., 0.);
+            for (&length, angle) in INDEX.length.iter().zip(q) {
+                a += angle;
+                x += length * a.cos();
+                y += length * a.sin();
+            }
+            assert!((x - 0.052).hypot(y - z) < 2e-9);
+        }
+    }
+
+    #[test]
+    fn g1_static_equilibrium_and_g3_tension_changes_seating() {
+        let m = INDEX.mechanics(0.046, 0.051).unwrap();
+        for tension in [120., 240.] {
+            let s = Surface { tension, ..LINE };
+            let mut digit = Motion::default();
+            let command = m.command(s, 4.);
+            let mut sample = finger_contact::Touch::default();
+            for _ in 0..1600 {
+                sample = digit.step(m, s, command, 0.00025);
+                assert!(digit.tension.into_iter().all(|f| f >= 0.));
+                assert!(sample.force >= 0. && sample.displacement <= s.action);
+            }
+            if tension < 200. {
+                assert_eq!(sample.displacement, s.action);
+                assert!((sample.force - 4.).abs() < 1e-4);
+            } else {
+                assert!(sample.displacement < s.action);
+                assert!((sample.force - s.reaction(sample.displacement)).abs() < 1e-6);
+            }
+            for _ in 0..2000 {
+                sample = digit.step(m, s, [0.; 4], 0.00025);
+            }
+            assert_eq!(sample.force, 0.);
+            assert!(digit.y.abs() < 1e-7);
+        }
+    }
+
+    #[test]
+    fn g3_landing_needs_time_and_converges_on_step_refinement() {
+        let m = INDEX.mechanics(0.046, 0.051).unwrap();
+        let mut land = Vec::new();
+        for hz in [4000, 8000, 16000] {
+            let mut digit = Motion::default();
+            let command = m.command(LINE, 5.);
+            let first = (1..hz)
+                .find(|_| digit.step(m, LINE, command, 1. / hz as f64).displacement == LINE.action)
+                .unwrap();
+            land.push(first as f64 / hz as f64);
+        }
+        assert!(land[0] > 0.002 && land[0] < 0.06, "{land:?}");
+        assert!((land[0] - land[2]).abs() < 0.001, "{land:?}");
+    }
+}
