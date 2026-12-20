@@ -537,7 +537,7 @@ impl Description {
     }
     /// `with_reduction` of a given board, e.g. `steinway_d::build_resolved_with_total_loss(16, 0.03, ...)`.
     pub fn with_reduction_on(preset: &steinway_d::Preset, courses: Vec<Course>, source_band_hz: f64, spec: &str) -> Result<Self, String> {
-        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, false).map(|(desc, _)| desc)
+        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, false, 0).map(|(desc, _)| desc)
     }
     /// Prepare the same reduced board with geometric axial termination rows.
     /// The attachment's complete force frame participates in the source-mode
@@ -545,7 +545,7 @@ impl Description {
     /// Unlike the linear constructor, this requires every requested key to
     /// have a resolvable bridge attachment in the supplied geometry.
     pub fn with_axial_reduction_on(preset: &steinway_d::Preset, courses: Vec<Course>, source_band_hz: f64, spec: &str) -> Result<Self, String> {
-        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, true).map(|(desc, _)| desc)
+        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, true, 0).map(|(desc, _)| desc)
     }
     /// `with_axial_reduction_on`, also returning the loss receipt of a
     /// `damping,material` or `damping,total` board from the same single solve.
@@ -555,13 +555,16 @@ impl Description {
         source_band_hz: f64,
         spec: &str,
     ) -> Result<(Self, Option<board_geometry::loss::MaterialLossReceipt>), String> {
-        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, true)
+        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, true, 0)
     }
-    fn prepare_reduction_on(preset: &steinway_d::Preset, courses: Vec<Course>, source_band_hz: f64,
-        spec: &str, retain_axial: bool) -> Result<(Self, Option<board_geometry::loss::MaterialLossReceipt>), String> {
+    /// Select acoustic subdivision for both the radiation resistance and
+    /// the receiver on the same mesh. The mechanical FE slice is unchanged.
+    pub fn prepare_reduction_on(preset: &steinway_d::Preset, courses: Vec<Course>, source_band_hz: f64,
+        spec: &str, retain_axial: bool, acoustic_levels: usize) -> Result<(Self, Option<board_geometry::loss::MaterialLossReceipt>), String> {
         let options = board_geometry::ritz::RitzOptions::parse(spec)?;
         let keys: Vec<u8> = courses.iter().map(|c| c.midi).collect();
-        let geometry = board_geometry::BoardGeometry::read(&preset.geometry)?;
+        let geometry = board_geometry::BoardGeometry::read(&preset.geometry)?
+            .with_acoustic_refinement(acoustic_levels)?;
         let frames = if retain_axial {
             use crate::refmods::board_geometry::motion::{SourceBridgeFrame, SourceBridgePort};
             Some(geometry.bridge_attachments(&keys)?.into_iter().map(|attachment| {
@@ -1612,6 +1615,28 @@ struct Key {
     /// Bank string indices of this course: (speaking, duplex) per member.
     segs: Vec<usize>,
     last_force: f64,
+}
+
+/// One post-step read of the moving hammer and the speaking strings it
+/// meets. The three member arrays are in physical string order. Only the
+/// first `members` entries are present. The crown and wire ordinates share
+/// the undeflected string plane as zero.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct StrikeProbe {
+    pub members: usize,
+    pub flying: bool,
+    pub crown_m: f64,
+    pub speed_m_s: f64,
+    pub jack_m: f64,
+    pub force_n: [f64; 3],
+    pub wire_m: [f64; 3],
+    pub elastic_m: [f64; 3],
+    pub bridge_m: f64,
+    pub bridge_m_s: f64,
+    /// Negative gradient of the active segments' transverse elastic
+    /// potential with respect to bridge displacement, at fixed completed
+    /// coordinates. Excludes inertia, drag, pads and axial coupling.
+    pub spring_n: f64,
 }
 
 /// Energy ledger [J]. `residual` is what the books do not explain.
@@ -4429,6 +4454,51 @@ impl LivePiano {
         let mut st = vec![0.0; self.r];
         matvec(&self.phi, &self.bq, &mut st);
         matvec(&self.phi_s, &st, out);
+    }
+    /// The last velocity sent to the receiver, expressed in the original
+    /// board basis. This is the time derivative of `board_coordinates`
+    /// before time sampling. No finite differences of the display trace.
+    pub fn board_velocities(&self, out: &mut [f64]) -> Result<(), &'static str> {
+        if out.len() != self.r {
+            return Err("supply one velocity per soundboard coordinate");
+        }
+        matvec(&self.phi_s, &self.st_v, out);
+        Ok(())
+    }
+    /// Strike and elastic bridge load of a dynamically admitted course.
+    /// Observing never commits, replays or relaxes a contact.
+    pub fn strike_probe(&self, midi: u8) -> Option<StrikeProbe> {
+        let ci = self.key_index(midi)?;
+        let key = &self.keys[ci];
+        let ac = &self.active[key.slot?];
+        let b = dot(&ac.gl, &self.bq);
+        let mut probe = StrikeProbe {
+            members: key.contacts.len(),
+            flying: key.active,
+            crown_m: key.model.position(&key.motion),
+            speed_m_s: key.model.velocity(&key.motion),
+            jack_m: key.model.jack_position(&key.motion),
+            bridge_m: b,
+            bridge_m_s: self.bridge_velocity(midi)?,
+            ..StrikeProbe::default()
+        };
+        for s in &ac.segs {
+            // V = (T/L)b²/2 + sum w²(z - beta b)²/2
+            probe.spring_n -= self.segs[s.seg].t_over_l * b;
+            for k in s.off..s.off + s.n {
+                probe.spring_n += self.m.w2[k] * self.m.beta[k] * (self.q[k] - self.m.beta[k] * b);
+            }
+            if !s.duplex {
+                let i = s.member;
+                probe.wire_m[i] = self.contact_position_at(s, b);
+                let face = &key.contacts[i];
+                if key.active && face.enabled {
+                    probe.force_n[i] = face.force;
+                    probe.elastic_m[i] = (face.overlap - key.creep.deformation(&face.memory)).max(0.0);
+                }
+            }
+        }
+        Some(probe)
     }
     /// Physical bridge velocity under a key [m/s] (sounding or not).
     pub fn bridge_velocity(&self, midi: u8) -> Option<f64> {

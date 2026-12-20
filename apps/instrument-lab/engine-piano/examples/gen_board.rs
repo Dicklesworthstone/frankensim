@@ -7,7 +7,8 @@
 //! by the library with `include_bytes!`. Re-run it whenever the reference board
 //! modules change; the output path must not exist.
 //!
-//! usage: gen_board OUT.bin [source_band_hz=2400] [spec=pod,32,16,16,8000] [mesh=16,0.03] [damping=total] [gas_record=reference]
+//! usage: gen_board OUT.bin [source_band_hz=2400] [spec=pod,32,16,16,8000] [mesh=16,0.03] [damping=total] [gas_record=reference] [acoustic_levels=0]
+//! Each level quarters the cells used for radiation loss and microphone integration.
 //! `spec` is the reference's --board-reduction. The live boards take N/2 exact low modes and the
 //! POD of every key's static and 16 harmonic bridge responses from the first unprotected mode to
 //! 8 kHz (`pod,N,N/2,16,8000`). Above 2 kHz they follow the complete slice about 3x more closely
@@ -38,7 +39,7 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let Some(out) = args.get(1) else {
         eprintln!(
-            "usage: gen_board OUT.bin [source_band_hz=2400] [spec=pod,32,16,16,8000] [mesh=16,0.03] [damping=total|material|authored] [gas_record]"
+            "usage: gen_board OUT.bin [source_band_hz=2400] [spec=pod,32,16,16,8000] [mesh=16,0.03] [damping=total|material|authored] [gas_record] [acoustic_levels=0]"
         );
         std::process::exit(2);
     };
@@ -59,8 +60,10 @@ fn main() {
     };
     let gas_record = args
         .get(6)
+        .filter(|s| s.as_str() != "reference")
         .cloned()
         .unwrap_or_else(|| steinway_d::ENVIRONMENT_RECORD.trim().to_owned());
+    let levels = args.get(7).map_or(0, |s| s.parse().expect("acoustic_levels must be an integer"));
     let material_policy = steinway_d::LossPolicy {
         extrapolate_frequency: true,
         sugar_pine_loss_unknown: true,
@@ -111,7 +114,7 @@ fn main() {
     let courses = geometry::read_scale(fs_live_piano::kernel::SCALE_CSV).expect("embedded scale");
     let start = std::time::Instant::now();
     let (desc, receipt) =
-        Description::with_axial_reduction_on_and_receipt(&preset, courses.clone(), band, &spec)
+        Description::prepare_reduction_on(&preset, courses.clone(), band, &spec, true, levels)
             .expect("reduced board with axial bridge rows");
     println!(
         "prepared in {:.3} s: {} coordinates ({} exact low modes), {} surface points, {:.6} kg, {:.6} m^2",
