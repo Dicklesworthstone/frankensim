@@ -146,12 +146,13 @@ try{
   await shot("chord");
   // Inspect C2 outside the playable compass. Releasing either an unrelated
   // key or the one under the probe must leave the picked mouth in view.
+  let picked;
   if(!phone){
     const box=await page.locator("#organ").boundingBox();
     await page.mouse.click(box.x+box.width*.5,box.y+box.height*.34);
     await page.waitForSelector('#organ[data-framing^="-"]');
     await page.waitForFunction(()=>window.pipeLabel==="Pedal 8′ · C2");
-    const picked=await page.getAttribute("#organ","data-framing");
+    picked=await page.getAttribute("#organ","data-framing");
     assert.equal(await page.innerText("#probe"),"G4");
     await up("a");
     assert.equal(await page.getAttribute("#organ","data-framing"),picked);
@@ -234,8 +235,22 @@ try{
   await page.mouse.up();assert.equal(await held(),0);
   // Releasing the playing button while another stays down can arrive as
   // pointermove. A secondary-only drag must neither sustain nor play notes.
+  const canvas=await page.locator("#organ").boundingBox();
   for(const button of ["right","middle"]){
+    // WebKit keeps the camera's pointer capture through a partial release.
+    // A fresh primary press over the manual must reach the key below it.
+    await page.mouse.move(canvas.x+canvas.width/2,canvas.y+canvas.height/2);
+    await page.mouse.down();
+    await page.mouse.move(canvas.x+canvas.width/2+12,canvas.y+canvas.height/2);
+    await page.mouse.down({button});
+    await page.mouse.up();
     await page.mouse.move(x(0),y);
+    assert.equal(await held(),0);
+    await page.mouse.down();
+    assert.equal(await page.innerText("#notes"),"C4",`camera kept capture with ${button} held`);
+    await page.mouse.up({button});
+    await page.mouse.up();
+    assert.equal(await held(),0);
     await page.mouse.down();
     await page.mouse.down({button});
     assert.equal(await held(),1);
@@ -318,6 +333,19 @@ try{
     assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
     assert.equal(await page.innerText("#notes"),"E4 · G4");
     await tap(stop);
+    // Two mouse buttons share one pointer. Neither release order should
+    // count as a tap on the stop, even if the mouse never moves.
+    await page.mouse.move(knob.x,knob.y);
+    for(const button of ["right","middle"]){
+      for(const last of [button,"left"]){
+        await page.mouse.down();
+        await page.mouse.down({button});
+        await page.mouse.up({button:last==="left"?button:"left"});
+        await page.mouse.up({button:last});
+        assert.equal(await page.getAttribute("#treble","aria-pressed"),"true",
+          `stop changed on ${last} release`);
+      }
+    }
     // Keep simultaneous mouse and touch input separate. Neither release
     // order may throw or turn the overlap into a stop change.
     await page.mouse.move(other.x,other.y);
@@ -344,6 +372,24 @@ try{
     assert.equal(await page.getAttribute("#treble","aria-pressed"),"false");
     assert.equal(await page.innerText("#notes"),"E4 · G4");
     await tap(stop);
+    // A contact that began on the console cannot select a pipe in the
+    // pressure view opened by a different finger.
+    const field=await control("#field");
+    const pipe={id:4,x:box.x+box.width*.5+4,y:box.y+box.height*.34};
+    await touch("touchStart",...chord,pipe);
+    await touch("touchStart",...chord,pipe,field);
+    await touch("touchEnd",field);
+    await page.waitForSelector('#organ[data-ready="organ"][data-framing="2"]');
+    await touch("touchEnd",pipe);
+    assert.equal(await page.getAttribute("#organ","data-framing"),"2");
+    await tap(field);
+    // The first contact is on C2. Four pixels of jitter end on its neighbour.
+    const shifted={...pipe,x:pipe.x+4};
+    await touch("touchStart",...chord,pipe);
+    await touch("touchMove",...chord,shifted);
+    await touch("touchEnd",shifted);
+    assert.equal(await page.getAttribute("#organ","data-framing"),picked);
+    assert.equal(await page.innerText("#notes"),"E4 · G4");
     await tap(await control("#whole"));
     await tap(release);
     assert.equal(await held(),0);

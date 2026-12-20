@@ -157,21 +157,22 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   const ray=new T.Raycaster();
   const mount=canvas.parentElement!;
   const contacts=new Set<number>();
-  let touchOrbit=false;
+  const tapRadius=5;
+  let dragButtons:number|undefined; // Touch gestures can span two pointers.
   let down: {x:number;y:number;id:number}|undefined;
   mount.addEventListener("pointerdown",e=>{
     if(e.target!==canvas){down=undefined;return;}
     // OrbitControls keeps pinch positions only for touch pointers. Admit
     // one mouse/pen or up to two fingers before it sees the event. The
     // page's primary touch may already be playing the keyboard.
-    if(!contacts.size)touchOrbit=e.pointerType==="touch";
-    else if(!touchOrbit||e.pointerType!=="touch"||contacts.size===2){
+    if(!contacts.size)dragButtons=e.pointerType==="touch"?undefined:e.buttons;
+    else if(dragButtons!==undefined||e.pointerType!=="touch"||contacts.size===2){
       down=undefined;
       e.stopPropagation();
       return;
     }
     contacts.add(e.pointerId);
-    down=contacts.size===1 && e.button===0?
+    down=bank.visible && contacts.size===1 && e.button===0?
       {x:e.clientX,y:e.clientY,id:e.pointerId}:undefined;
   },true);
   mount.addEventListener("pointercancel",e=>{
@@ -193,23 +194,41 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   page.addEventListener("pointermove",e=>{
     if(!contacts.size)return;
     if(!contacts.has(e.pointerId)){e.stopPropagation();return;}
-    if(down&&Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)down=undefined;
+    // With another button held, lifting the one that started the drag
+    // is a move. Give the next press back to the keyboard even on WebKit.
+    // lostpointercapture disconnects the old drag before the next event.
+    if(dragButtons!==undefined&&!(e.buttons&dragButtons)){
+      down=undefined;
+      canvas.releasePointerCapture(e.pointerId);
+      e.stopPropagation();
+      return;
+    }
+    if(!down)return;
+    // A second mouse button arrives as a move on the original pointer.
+    // Keep tap jitter out of OrbitControls until a drag actually starts.
+    if((dragButtons!==undefined&&e.buttons!==1)||Math.hypot(e.clientX-down.x,e.clientY-down.y)>tapRadius)
+      down=undefined;
+    else e.stopPropagation();
   });
   page.addEventListener("pointerup",e=>{
     if(!contacts.size)return;
     if(!contacts.delete(e.pointerId)){e.stopPropagation();return;}
     const tap=down;
     down=undefined;
-    if(!bank.visible||!tap||tap.id!==e.pointerId||Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>5)return;
+    if(!bank.visible||!tap||tap.id!==e.pointerId||e.button!==0||
+        Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>tapRadius)return;
+    // A pipe can be narrower than the tap tolerance. Aim at the initial
+    // contact for both the ray and the enlarged stops.
     const rect=canvas.getBoundingClientRect();
-    ray.setFromCamera(new T.Vector2((e.clientX-rect.left)/rect.width*2-1,
-      1-2*(e.clientY-rect.top)/rect.height),camera);
+    const x=tap.x-rect.left,y=tap.y-rect.top;
+    camera.updateMatrixWorld();
+    ray.setFromCamera(new T.Vector2(x/rect.width*2-1,1-2*y/rect.height),camera);
     if(view===6){
       // Widen a small porcelain face to a finger-sized target on phones.
       let nearest=-1,distance=20;
       knobs.forEach((knob,i)=>{
         const p=knob.position.clone();p.z+=.049;p.project(camera);
-        const r=Math.hypot(rect.width*(1+p.x)/2-e.clientX+rect.x,rect.height*(1-p.y)/2-e.clientY+rect.y);
+        const r=Math.hypot(rect.width*(1+p.x)/2-x,rect.height*(1-p.y)/2-y);
         if(Math.abs(p.z)<1&&r<distance){nearest=i;distance=r;}
       });
       const hit=ray.intersectObjects(knobs,true)[0];
@@ -270,7 +289,8 @@ export async function stage(canvas:HTMLCanvasElement, take:Assembly, label:HTMLE
   }
   const controlsFor=()=>{
     const control=new OrbitControls(camera,canvas);
-    control.addEventListener("change",()=>{dirty=true;wake();});
+    // Another finger can switch views while the first is still down.
+    control.addEventListener("change",()=>{down=undefined;dirty=true;wake();});
     return control;
   };
   let orbit=controlsFor();
