@@ -8,8 +8,10 @@ double-rate = []
 //! Offline force probes for the travelling-wave bow junction. No audio input.
 //! Cargo script, std only. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
+mod causal_transit;
 mod guide_span;
 mod moving_span;
+use causal_transit::{Fluid, HISTORY, Medium};
 use guide_span::GuideSpan;
 use moving_span::{Contact, MovingSpan, SharedFollower};
 use std::{
@@ -169,97 +171,7 @@ fn contact(delta: f64, load: f64, z: f64, sliding: &mut bool) -> (f64, f64) {
     (2. * z * (delta - slip), slip)
 }
 
-const HISTORY: usize = 1024;
 const GRID: f64 = 8.;
-type Fluid = [(f64, f64); HISTORY / 2];
-
-#[derive(Clone, Copy)]
-struct Medium {
-    bend: f64,
-    tension_loss: f64,
-    bending_loss: f64,
-}
-
-impl Medium {
-    // Exact travelling roots of μω² = Tk² + EI k⁴. Store EIμ/T² in bend.
-    // Mansour, Woodhouse & Scavone (2016) Part 1, Eqs. 2, 6 and 7.
-    fn propagation(self, seconds: f64, w: f64) -> (f64, f64) {
-        let ratio = 2. / (1. + (1. + 4. * self.bend * w * w).sqrt());
-        let inv_q = ratio * self.tension_loss + (1. - ratio) * self.bending_loss;
-        let gain = (-0.5 * seconds * w * inv_q).exp();
-        let (s, c) = (-w * seconds * ratio.sqrt()).sin_cos();
-        (gain * c, gain * s)
-    }
-
-    fn transit(self, samples: f64, fluid: &Fluid) -> Vec<f64> {
-        // Inverse transform once per length. A smooth sampling guard
-        // above 9.6 kHz avoids wrapping grid-scale precursors across t=0.
-        let mut spectrum = [(0., 0.); HISTORY];
-        for j in 0..HISTORY / 2 {
-            let u = 2. * j as f64 / HISTORY as f64;
-            let w = u * PI * RATE;
-            let (x, y) = self.propagation(samples / RATE, w);
-            // Perturb the propagating root by the fluid's distributed
-            // mechanical impedance Zf. With exp(iwt-ikx), delta k is
-            // -i Zf/(2 mu c_group). The imaginary load delays the wave.
-            let factor = (1. + 4. * self.bend * w * w).sqrt();
-            let time = samples / RATE * ((1. + factor) / 2.).sqrt() / factor;
-            let (drag, inertia) = fluid[j];
-            let (s, c) = (-inertia * time).sin_cos();
-            let attenuation = (-drag * time).exp();
-            let (x, y) = (attenuation * (x * c - y * s), attenuation * (x * s + y * c));
-            let window = (PI * (u - 0.4).max(0.) / 1.2).cos().powi(4);
-            spectrum[j] = (x * window, y * window);
-            if j > 0 {
-                spectrum[HISTORY - j] = (x * window, -y * window);
-            }
-        }
-        Self::transform(&mut spectrum);
-        // The bridge cannot see this step's outgoing wave. Retain the
-        // physical precursor and a tail past the slow transverse arrival.
-        let n = samples.ceil() as usize + 96;
-        let h = &spectrum[1..=n];
-        let dc: f64 = h.iter().map(|z| z.0).sum();
-        assert!(
-            (dc / HISTORY as f64 - 1.).abs() < 0.01,
-            "unresolved path: {samples} steps"
-        );
-        // Truncation can give very short spans a small active reflection.
-        // Check the resulting mechanical transmission on a 4x finer grid.
-        let mut check = [(0., 0.); 4 * HISTORY];
-        for (a, b) in check.iter_mut().zip(h) {
-            a.0 = b.0;
-        }
-        Self::transform(&mut check);
-        let peak = check
-            .iter()
-            .fold(dc * dc, |m, (x, y)| m.max(x * x + y * y))
-            .sqrt();
-        h.iter().map(|z| z.0 / peak).collect()
-    }
-
-    fn transform<const N: usize>(spectrum: &mut [(f64, f64); N]) {
-        for i in 0..N {
-            let j = i.reverse_bits() >> (usize::BITS - N.ilog2());
-            if j > i {
-                spectrum.swap(i, j);
-            }
-        }
-        for level in 1..=N.ilog2() {
-            let size = 1 << level;
-            for j in 0..size / 2 {
-                let (s, c) = (2. * PI * j as f64 / size as f64).sin_cos();
-                for chunk in spectrum.chunks_exact_mut(size) {
-                    let (a, b) = chunk[j];
-                    let (x, y) = chunk[j + size / 2];
-                    let (re, im) = (x * c - y * s, x * s + y * c);
-                    chunk[j] = (a + re, b + im);
-                    chunk[j + size / 2] = (a - re, b - im);
-                }
-            }
-        }
-    }
-}
 
 #[derive(Clone)]
 struct Path {
@@ -328,13 +240,13 @@ impl Path {
         if samples == self.nominal {
             return convolve(
                 self.fixed
-                    .get_or_init(|| self.medium.transit(samples, &self.fluid)),
+                    .get_or_init(|| self.medium.transit(samples, &self.fluid, RATE)),
             );
         }
         let value = |index: usize| {
             convolve(
                 self.arrivals[index]
-                    .get_or_init(|| self.medium.transit(index as f64 / GRID, &self.fluid)),
+                    .get_or_init(|| self.medium.transit(index as f64 / GRID, &self.fluid, RATE)),
             )
         };
         let u = samples * GRID;
@@ -2634,7 +2546,7 @@ mod tests {
             bending_loss: 0.047,
         };
         for samples in [39.89, 654.14] {
-            let h = c.transit(samples, &[(0., 0.); HISTORY / 2]);
+            let h = c.transit(samples, &[(0., 0.); HISTORY / 2], RATE);
             for hz in [65., 1000., 3000., 5000.] {
                 let w = 2. * PI * hz;
                 let (mut re, mut im) = c.propagation(samples / RATE, w);
