@@ -210,6 +210,13 @@ def ease(t):
     return t**3*(10.+t*(-15.+6.*t))
 
 
+def opening_leap(notes,j):
+    """The four broad bass strokes before the faster arpeggios."""
+    _,end,wire,_,bar=notes[j]
+    return (1<=bar<=4 and wire==0 and j+1<len(notes)
+            and notes[j+1][0]==end and notes[j+1][2]==3)
+
+
 def glide(points, duration, width):
     """Finite acceleration preparation about each upcoming change."""
     track = np.empty(duration+1)
@@ -529,7 +536,12 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None):
             else:
                 # Additional squeeze after seating, independent of pitch.
                 command[:]=load+1.15
-                if notes[event.last][1]<end<count:
+                if opening_leap(notes,event.last):
+                    # Relax to a light touch before shifting. Lifting
+                    # straight off the board lets the open C ring out.
+                    width=min(85,end-begin)
+                    command[-width:]+=(.42*load-command[-1])*ease(2*np.arange(width)/width)
+                elif notes[event.last][1]<end<count:
                     taper=min(130,end-notes[event.last][1])
                     command[-taper:]*=1.-ease(np.arange(taper)/taper)
     aim[:,:,0]+=across[:,None]
@@ -707,10 +719,13 @@ def distribute_bow(strokes,control,bow):
 def coordinate(notes,control,bow,left):
     """Make room to change string and finger in both hands."""
     elapsed=np.arange(len(bow))
+    leaps=[]
     for seq in left.presses:
         for event in seq:
             if event.last is None:
                 continue
+            if opening_leap(notes,event.last):
+                leaps.append(event)
             for j in set([*event.indexes,event.last]):
                 a,b,k,_,_=notes[j]
                 if event.end < b-9:
@@ -759,6 +774,29 @@ def coordinate(notes,control,bow,left):
                 off=a-min(int(.65*(a-t)),gap)
                 control[t:a,k,3]*=ease((off-elapsed[t:a])/45)
     bow[:]=soften(bow,13)
+    for event in leaps:
+        j=event.last
+        a,b,k,_,_=notes[j]
+        _,end,treble,_,_=notes[j+1]
+        # Take the weight off just before the bass finger clears.
+        load=control[a:b,k,3]
+        load*=ease((event.end-20-elapsed[a:b])/52)
+        bearing=np.flatnonzero(load)
+        if not len(bearing) or bow[b]==bow[a]:
+            continue
+        off=a+bearing[-1]+1
+        # Spend more of this stroke early, easing off into the leap.
+        # Keep both ends of the distributed bow travel fixed.
+        width=min(.55*(off-a),288)
+        coast=.21
+        slow=1.+(coast-1.)*ease((elapsed[a:b]-off+width)/width)
+        travel=np.diff(bow[a:b+1])*slow
+        scale=(bow[b]-bow[a])/travel.sum()
+        bow[a+1:b]=bow[a]+scale*np.cumsum(travel[:-1])
+        load*=scale*slow**1.2
+        # Let the higher string take the hair before leaning into it.
+        entry=.8
+        control[b:end,treble,3]*=1.+(entry-1.)*ease((b+200-elapsed[b:end])/110)
     control[:,:,2]=np.gradient(bow,.001)[:,None]
 
 

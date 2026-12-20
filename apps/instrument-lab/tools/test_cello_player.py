@@ -157,7 +157,19 @@ class Cellist(unittest.TestCase):
                 both = (left.assigned[:, i] >= 0) & (left.assigned[:, j] >= 0)
                 self.assertTrue(np.all(left.aim[both, i, 1] > left.aim[both, j, 1]))
         hand.distribute_bow(strokes, c, x)
+        travel = hand.soften(x, 13)
         hand.coordinate(notes, c, x, left)
+        # Slow into each wide opening leap without borrowing bow from
+        # the reply. Leave time to relax the stop after the hair clears.
+        leaps = [e for e in left.presses[0] if e.last in (0, 8, 16, 24)]
+        self.assertEqual(len(leaps), 4)
+        for e in leaps:
+            a, b = notes[e.last][:2]
+            np.testing.assert_array_equal(x[[a, b]], travel[[a, b]])
+            off = a + np.flatnonzero(c[a:b, 0, 3])[-1] + 1
+            self.assertLess(off, e.end)
+            self.assertLess(abs(c[off-20, 0, 2]), abs(c[(off+a)//2, 0, 2]))
+            self.assertTrue(0. < left.rows[e.end-1, 0, 7] < left.rows[e.begin, 0, 7])
         frog, angle, lift, distances = hand.right_arm(c, x, w, radii)
         self.assertLess(np.linalg.norm(np.diff(frog, axis=0), axis=1).max(), .002)
         self.assertLess(abs(np.diff(angle)).max(), .01)
@@ -211,6 +223,14 @@ class Cellist(unittest.TestCase):
             grips = samples("grip-motion.f64", 4, 12)
             thumbs = samples("thumbs-motion.f64", 2, 12)
             force = np.memmap(folder/"contacts.f32", mode="r", dtype="<f4").reshape(-1, 4)
+            # The bass pad should still be touching lightly after the
+            # bow lifts, with paths to both the fingertip and the nut.
+            for a, b, _, pitch, bar in card["notes"]:
+                if bar <= 4 and pitch == 39:
+                    front, rear = paths[a:b, 0, 1], paths[a:b, 0, 3]
+                    touch = (front > .15) & (front < .65) & (rear > 0.)
+                    released = force[3*a:3*b:3, 0] < .01
+                    self.assertGreater(np.count_nonzero(touch & released), 15, (name, bar))
             # During the rest only C sharp is seated. The other strings
             # have a partial return from the pad and a path to the nut.
             if card["notes"][-1][4] >= 49:
