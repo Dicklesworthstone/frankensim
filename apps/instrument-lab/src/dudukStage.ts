@@ -56,7 +56,10 @@ function reflection(){
 // Coordinates in mm along the instrument and radians around it. The
 // angular subdivisions agree along every patch boundary, including the
 // edges of each pierced patch. Normals follow the continuous turned stock.
-function body(shape:Geometry,cut:boolean){
+// The cut normal points toward the viewer. Turning the section over
+// exposes the other set of drillings without closing the bore.
+function body(shape:Geometry,cut:0|1|-1){
+  const halves=cut?[cut===1?Math.PI:0]:[0,Math.PI]
   const L=shape[10]![0]*1000
   const R=1000*(shape[0]![2]+shape[0]![3]),r=shape[0]![3]*1000
   const xyz:number[]=[],uv:number[]=[],colors:number[]=[],ids:number[]=[],normals:number[]=[]
@@ -91,7 +94,7 @@ function body(shape:Geometry,cut:boolean){
   for(let k=1;k<stops.length;k++){
     const start=stops[k-1]!,end=stops[k]!
     const h=k%2===0?shape[(k-2)/2]:undefined
-    for(const centre of (cut?[Math.PI]:[0,Math.PI])){
+    for(const centre of halves){
       const hole=h&&h[4]===centre
       const sign=centre===0?1:-1
       const radial=(a:number)=>new V(0,Math.sin(a),Math.cos(a))
@@ -136,11 +139,11 @@ function body(shape:Geometry,cut:boolean){
         })
       }
     }
-    if(cut)for(const s of [-1,1])grid(1,1,(u,v)=>point(start+(end-start)*u,s*Math.PI/2,r+(R-r)*v,.9,new V(0,0,1)),s===-1)
+    if(cut)for(const s of [-1,1])grid(1,1,(u,v)=>point(start+(end-start)*u,s*Math.PI/2,r+(R-r)*v,.9,new V(0,0,cut)),s!==cut)
   }
   // Round over both exposed ends. Preserve the circumferential divisions
   // of the adjoining chart on both sides of the wall.
-  for(const centre of (cut?[Math.PI]:[0,Math.PI]))for(const s of [-1,1]){
+  for(const centre of halves)for(const s of [-1,1]){
     const anchor=s>0?far:near
     for(const band of [-1,0,1]){
       const az=(u:number,rad:number)=>{
@@ -277,17 +280,26 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     }
   }catch(e){console.warn('FrankenThreeD initialization',e);gpu=undefined}
   if(!renderer){
+    // A failed WebGPU initialization can already own the canvas context.
+    // Try WebGL on a fresh canvas before falling back to the 2D probes.
+    if(!canvas.getContext('webgl2',{alpha:true,antialias:true})){
+      const fresh=canvas.cloneNode(false) as HTMLCanvasElement
+      if(!fresh.getContext('webgl2',{alpha:true,antialias:true}))return
+      canvas.replaceWith(fresh);canvas=fresh
+    }
     renderer=new T.WebGLRenderer({canvas,alpha:true,antialias:true})
     renderer.toneMapping=T.AgXToneMapping;renderer.toneMappingExposure=1.12
   }
   status.textContent=gpu?'FrankenThreeD · WebGPU':'WebGL 2 · fallback'
   canvas.dataset.renderer=status.textContent
   const engine=renderer
-  let skin:T.Mesh,section:T.Mesh,bindings:T.Group,blades:ReturnType<typeof blade>[]=[]
+  let skin:T.Mesh,bindings:T.Group,blades:ReturnType<typeof blade>[]=[]
+  const sections=new Map<1|-1,T.Mesh>()
   let key:ReturnType<typeof extension>|undefined
   let player:ReturnType<typeof hands>|undefined
   let grip:number[][],geometry:Geometry
-  let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0,drag=false
+  let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0
+  let drag:number|undefined,cutRoll=0,face:1|-1=1
   let dx=0,dy=0,w=0,h=0,pending=false,dirty=true
   let stopper:T.Group
   function build(shape:Geometry,gold:boolean,joints:number[][]){
@@ -302,9 +314,9 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       new T.MeshStandardMaterial({color:gold?0xf0bb58:color,metalness:gold?.94:metalness,
         roughness:gold?.235:roughness,map:gold?null:map,vertexColors,side:T.DoubleSide})
     const shaft=mat(0xfff4eb,.035,.425,wood,true)
-    skin=new T.Mesh(body(shape,false),shaft)
-    section=new T.Mesh(body(shape,true),shaft)
-    instrument.add(skin,section)
+    skin=new T.Mesh(body(shape,0),shaft)
+    sections.clear()
+    instrument.add(skin)
     const reed=mat(0xfff5e1,0,.57,cane,true)
     blades=[-1,1].map(sign=>blade(sign,reed))
     instrument.add(...blades.map(b=>b.mesh))
@@ -399,23 +411,28 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       roll=front?side*1.09:Math.PI-side*1.09
       yaw=side*.17
     }
-    zoom=1;slope=pan=0;dirty=true
+    zoom=1;face=1;cutRoll=slope=pan=0;dirty=true
   }
   let tap:{x:number,y:number}|undefined
   canvas.onpointerdown=e=>{
-    canvas.setPointerCapture(e.pointerId);drag=true;dx=e.clientX;dy=e.clientY
+    if(drag!==undefined)return
+    canvas.setPointerCapture(e.pointerId);drag=e.pointerId;dx=e.clientX;dy=e.clientY
     tap=player?.group.visible&&e.isPrimary&&e.button===0&&!e.shiftKey?{x:dx,y:dy}:undefined
   }
   canvas.onpointermove=e=>{
-    if(!drag)return
+    if(drag!==e.pointerId)return
     if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)<5)return
     tap=undefined
     if(e.shiftKey){pan+=(dx-e.clientX)*.45;slope+=(dy-e.clientY)*.003}
-    else{roll+=(dy-e.clientY)*.012;yaw=T.MathUtils.clamp(yaw+(dx-e.clientX)*.008,-1.5,1.5)}
+    else{
+      if(wasCut)cutRoll=T.MathUtils.clamp(cutRoll+(dy-e.clientY)*.012,-1,1)
+      else roll+=(dy-e.clientY)*.012
+      yaw=T.MathUtils.clamp(yaw+(dx-e.clientX)*.008,-1.5,1.5)
+    }
     dx=e.clientX;dy=e.clientY;dirty=true
   }
   canvas.onpointerup=e=>{
-    if(!tap||!player?.group.visible||Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>=5)return
+    if(drag!==e.pointerId||!tap||!player?.group.visible||Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>=5)return
     const box=canvas.getBoundingClientRect()
     const ray=new T.Raycaster()
     ray.setFromCamera(new T.Vector2(2*(e.clientX-box.left)/box.width-1,
@@ -427,7 +444,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     const i=ray.intersectObjects(visible,false)[0]?.object.userData.digit
     if(typeof i==='number')selectDigit(i)
   }
-  canvas.onlostpointercapture=()=>{drag=false;tap=undefined}
+  canvas.onlostpointercapture=e=>{if(drag===e.pointerId){drag=undefined;tap=undefined}}
   canvas.onwheel=e=>{
     e.preventDefault();zoom=T.MathUtils.clamp(zoom*Math.exp(-e.deltaY*.001),.58,6);dirty=true
   }
@@ -444,7 +461,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       focus==='collar'?[55,107]:focus==='foot'?[length-58,135]:[length/2,length]
     instrument.position.set(-center-pan,focus==='left'?-63:focus==='right'?63:0,pad?-pad.z:0)
     const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(.62*h/w)):focus==='tip'?-.083:gripView?.34:.135)
-    pivot.rotation.set(cut?0:roll,yaw,tilt,'ZYX')
+    pivot.rotation.set(cut?cutRoll+(face<0?Math.PI:0):roll,yaw,tilt,'ZYX')
     pivot.updateMatrixWorld(true)
     const reach=pad?23:focus==='tip'?11:focus==='foot'?19:focus==='lever'?30:14
     camera.fov=focus==='tip'?19:32
@@ -481,10 +498,10 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     camera.setViewOffset(w,h,dx*w*.5,-(dy+.059)*h*.5,w,h)
     camera.updateMatrixWorld()
   }
-  function draw(probe:Probe,cut:boolean,showHands:boolean,anatomy:boolean){
+  function draw(probe:Probe,view:string,anatomy:boolean){
     if(!skin)return
     if(pending){dirty=true;return}
-    const show=showHands&&!!probe.player
+    const cut=view==='bore',show=view==='hands'&&!!probe.player
     if(show&&!player){
       player=hands(grip,geometry);instrument.add(player.group)
     }
@@ -495,7 +512,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       if(show)motion=player.pose(probe.player!,anatomy)
     }
     const gap=probe.tip[0]!*.001,lift=probe.row[20]!
-    const close=focus==='tip'
+    const close=focus==='tip'||view==='reed'
     const resize=canvas.clientWidth!==w||canvas.clientHeight!==h
     const pose=dirty||resize||wasCut!==cut
     if(!pose&&!motion&&Math.abs(gap-lastGap)<(close?.0007:.09)&&lift===lastLift)return
@@ -506,13 +523,18 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       engine.setSize(w,h,false);camera.aspect=w/h
     }
     if(pose)fit(cut)
-    skin.visible=!cut;section.visible=cut;bindings.visible=!cut
+    skin.visible=!cut;bindings.visible=!cut
+    if(cut&&!sections.has(face)){
+      const section=new T.Mesh(body(geometry,face),skin.material)
+      sections.set(face,section);instrument.add(section)
+    }
+    sections.forEach((mesh,side)=>{mesh.visible=cut&&side===face})
     stopper.visible=focus!=='tip'
     if(key){
       key.frame.visible=!cut
       key.lever.rotation.y=probe.player?.[85]??Math.asin(4.5*lift/38)
     }
-    for(const b of blades)b.bend(gap,close?12:1)
+    for(const b of blades)b.bend(gap,view==='reed'?12:1)
     if(gpu){
       pending=true
       gpu.renderAsync(scene,camera).then(()=>{canvas.dataset.ready='1'}).catch(e=>{
@@ -528,6 +550,10 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     const p=player?.tip(i)
     return p&&project(p.x,p.y,p.z)
   }
-  return {build,draw,project,fingertip,reset,turn(){roll+=Math.PI;dirty=true},
+  return {build,draw,project,fingertip,reset,turn(cut:boolean){
+      if(cut)face=face===1?-1:1
+      else roll+=Math.PI
+      dirty=true
+    },
     needsDraw(){return !pending&&(dirty||canvas.clientWidth!==w||canvas.clientHeight!==h)}}
 }

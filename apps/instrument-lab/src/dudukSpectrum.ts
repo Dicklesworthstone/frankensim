@@ -59,15 +59,19 @@ function transform(samples:Float32Array,weights:Float64Array,count:number){
 }
 
 export function strongestBand(a:Float32Array){
-  let k=9
-  for(let j=k+1;j<=512;j++)if(a[j]!>a[k]!)k=j
-  if(a[k]!<.1)return
-  // Estimate the displacement of a resolved line from the three Hann
-  // magnitudes. The peak bin alone understates pressure between bins.
-  const mid=a[k]!,lo=a[k-1]!,hi=a[k+1]!
-  const d=Math.max(100/bin-k,Math.min(512-k,2*(hi-lo)/(2*mid+lo+hi)))
-  const u=Math.PI*d
-  return {hz:(k+d)*bin,pa:u===0?mid:mid*u*(1-d*d)/Math.sin(u)}
+  let best:{hz:number,pa:number}|undefined
+  for(let k=9;k<=512;k++){
+    const mid=a[k]!,lo=a[k-1]!,hi=a[k+1]!
+    // A loud neighbour outside the plot can spill into the edge bin.
+    // Require a local peak and resolve its centre before testing range.
+    if(mid<.08||mid<lo||mid<=hi)continue
+    const d=2*(hi-lo)/(2*mid+lo+hi),hz=(k+d)*bin
+    if(hz<99.99||hz>6000.01)continue
+    // Compare peak pressures after correcting for Hann scalloping.
+    const u=Math.PI*d,pa=u===0?mid:mid*u*(1-d*d)/Math.sin(u)
+    if(pa>=.1&&(!best||pa>best.pa))best={hz,pa}
+  }
+  return best
 }
 
 // A fixed colour scale across seats, instruments, time and live play.

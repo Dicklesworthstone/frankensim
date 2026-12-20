@@ -15,6 +15,7 @@ const play=btn('play'),cue=select('cue'),material=select('material'),seat=select
 const clock=el('clock'),frame=select('frame'),audio=new Audio()
 const hand=select('hand'),finger=select('finger')
 const idle:Probe={row:new Float32Array(96),tip:new Float32Array([300,0,0,0,0,0])}
+const shell=document.querySelector<HTMLElement>('.shell')!
 const empty:Float32Array=new Float32Array(windowSize),idleScope=new Spectrum()
 let historyMode=true
 const presets:Record<string,string>={
@@ -28,7 +29,7 @@ let view='portrait',model='low',cursor=0,edition=0
 let scene:Awaited<ReturnType<typeof stage>>,pages:Pages,take:Take,low:Take
 let live:ReturnType<typeof performer>|undefined
 let slow=false,loop=false,ready=false,exact=false,focus=0,lead=-1
-let previous=-1,lastTick=0,lastPaint=0,slowFrom=0,slowTime=0,waitPage=-1
+let previous=-1,lastPaint=0,slowFrom=0,slowTime=0,waitPage=-1
 let trackRequest:AbortController|undefined,lastLive:Instant|undefined,lastPage=-1
 let resumeAfterLoad=false
 let divisor=400,slowUntil=Infinity
@@ -47,7 +48,10 @@ function progress(){
   seek.valueAsNumber=cursor
   const t=cursor/rate
   const i=take.score.findIndex(p=>t<p.end)
-  if(!loop)focus=i===-1?take.score.length-1:i
+  // A manual step or a contact jump can cross the loop boundary.
+  const here=i===-1?take.score.length-1:i
+  if(loop&&here!==focus)pressed(btn('loop'),loop=false)
+  focus=here
   cue.selectedIndex=focus
   const line=take.score[focus]!
   const note=t<line.end?line.notes.filter(([start])=>t>=start).at(-1):undefined
@@ -65,7 +69,9 @@ function setSlow(on:boolean,speed=400,end=Infinity){
   if(on){audio.pause();slowTime=performance.now();slowFrom=cursor;lead=-1}
 }
 function seekTo(n:number,stop=false){
-  if(stop){setSlow(false);audio.pause()}
+  // A new destination cancels a bounded finger or breath replay. The
+  // old end time must never pull the cursor back from a later phrase.
+  if(stop||slowUntil!==Infinity){setSlow(false);audio.pause();resumeAfterLoad=false}
   cursor=n;lead=-1;exact=true;previous=-1
   progress()
   if(slow)setSlow(true,divisor,slowUntil)
@@ -87,6 +93,7 @@ function start(){
   })
 }
 function changeView(next:string){
+  if(!scene&&(next==='portrait'||next==='reed'))next='spectrum'
   view=next;previous=-1
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))pressed(b,b.dataset.view===next)
   const [title,description]=views[next]!
@@ -97,9 +104,11 @@ function changeView(next:string){
   el('peak').hidden=!history
   el('projection').hidden=next!=='modes'
   el('ink').classList.toggle('inspectTime',next==='modes'||history&&!live)
-  const drawing=['air','power','modes','spectrum','breathing'].includes(next)
+  const drawing=!scene||['air','power','modes','spectrum','breathing'].includes(next)
   const manual=next==='hands',breathing=next==='breathing'
-  for(const id of ['hand','expose','anatomy'])el(id).hidden=!manual
+  if(manual&&!scene)el('hint').textContent='Choose a finger to see its pad and contact around the rim.'
+  for(const id of ['hand','expose'])el(id).hidden=!manual||!scene
+  el('anatomy').hidden=!manual
   el('standard').hidden=manual||breathing
   el('mouth').hidden=!breathing
   el('inhale').hidden=!breathing||!!live
@@ -110,7 +119,7 @@ function changeView(next:string){
   el('space').style.visibility=drawing?'hidden':'visible'
   el('renderStatus').hidden=drawing
   for(const id of ['frame','back','reset','flow','labels'])el<HTMLButtonElement>(id).disabled=drawing
-  if(!drawing){
+  if(scene&&!drawing){
     frame.value=next==='reed'?'tip':'whole'
     scene.reset(manual?hand.value:frame.value,finger.selectedIndex)
   }
@@ -144,7 +153,7 @@ async function switchTo(resume=false){
   if(!pages||model!==id){
     pages?.focus(-3)
     model=id;take=data;pages=new Pages('./'+id+'/',take);waitPage=-1
-    scene.build(take.geometry,id==='gold',take.grip)
+    scene?.build(take.geometry,id==='gold',take.grip)
     nameFingers(take)
     el('caption').textContent=presets[id]+' · 20 Dec 2026'
     btn('contact').disabled=btn('before').disabled=!take.contacts.length
@@ -230,7 +239,7 @@ function nameFingers(t:Take){
     el('fingers').children[i]!.classList.toggle('rear',!!t.geometry[i]![4])
   }
   finger.value=current||digitName(6,t.grip)
-  if(view==='hands'&&hand.value==='digit')scene.reset('digit',finger.selectedIndex)
+  if(view==='hands'&&hand.value==='digit')scene?.reset('digit',finger.selectedIndex)
 }
 function showTouches(){
   el('landings').hidden=!!live||!ready||!take.fingerContacts[finger.selectedIndex]?.length
@@ -238,7 +247,7 @@ function showTouches(){
 function chooseDigit(i:number){
   if(divisor===16)setSlow(false)
   finger.selectedIndex=i
-  if(hand.value==='digit')scene.reset('digit',i)
+  if(hand.value==='digit')scene?.reset('digit',i)
   showTouches()
   repaint()
 }
@@ -274,7 +283,7 @@ function handPanel(probe:Probe,t:Take){
     'Rocker '+(p[85]!*180/Math.PI).toFixed(1)+'° · pad lift '+(probe.row[20]!*4.5).toFixed(2)+' mm':
     'Hole '+(i+1)+' · '+(7*probe.row[11+i]!).toFixed(2)+' mm effective gap'+
     (thumb?'':' · '+Number((p[98+2*i]!*180/Math.PI).toFixed(1))+'° spread')
-  contactDiagram(el<HTMLCanvasElement>('touch'),v(1),v(2),v(3),i===9,Math.round(p[99+i*2]!))
+  contactDiagram(el<HTMLCanvasElement>(scene?'touch':'ink'),v(1),v(2),v(3),i===9,Math.round(p[99+i*2]!))
 }
 function setLive(on:boolean){
   if(on&&live?.failed){live.close();live=undefined}
@@ -295,14 +304,14 @@ function setLive(on:boolean){
   if(on){
     audio.pause();setSlow(false);lead=-1
     if(model!=='low'){
-      scene.build(low.geometry,false,low.grip)
+      scene?.build(low.geometry,false,low.grip)
       nameFingers(low)
     }
     el('caption').textContent='Live · low E · direct mic. The bridle sets the resting gap. Try narrowing it on A3 (F), then G4 (C).'
   }else{
     live?.close();live=undefined;lastLive=undefined;say('')
     if(model!=='low'){
-      scene.build(take.geometry,model==='gold',take.grip)
+      scene?.build(take.geometry,model==='gold',take.grip)
       nameFingers(take)
     }
     el('caption').textContent=presets[model]+' · 20 Dec 2026'
@@ -315,8 +324,8 @@ function animate(ms:number){
   requestAnimationFrame(animate)
   if(!pages||ms-lastPaint<1000/60-1)return
   lastPaint=ms
-  const redraw=!el('renderStatus').hidden&&scene.needsDraw()
-  let p:Probe|undefined,inlet=empty,gaps=empty,field=empty
+  const redraw=scene&&!el('renderStatus').hidden&&scene.needsDraw()
+  let p:Probe|undefined,inlet=empty,gaps=empty,field=empty.subarray(0,0)
   if(live){
     const data=live.read()
     if(data===lastLive&&previous!==-1&&!redraw)return
@@ -329,12 +338,10 @@ function animate(ms:number){
       exact=true
     }else if(ready&&!audio.paused&&!audio.seeking)cursor=Math.round(audio.currentTime*rate)
     if(lead>=0&&cursor>=lead+rate*.28)seekTo(lead,true)
-    if(loop&&cursor>=take.score[focus]!.end*rate&&!audio.paused)seekTo(phraseStart())
+    if(loop&&cursor>=take.score[focus]!.end*rate&&(slow||!audio.paused))seekTo(phraseStart())
     cursor=Math.min(take.seconds*rate-1,cursor)
     if(previous===cursor&&!redraw&&lastPage===pages.revision)return
-    if(cursor!==previous){
-      progress();lastTick=ms
-    }
+    if(cursor!==previous)progress()
     const i=Math.floor(cursor/96000)
     if(i!==waitPage){
       waitPage=i
@@ -345,35 +352,50 @@ function animate(ms:number){
     if(!p){
       // Do not skip the landing while fetching a distant hand pose.
       if(slow){slowFrom=cursor;slowTime=ms}
-      if(ready)say('Loading the matching pressure samples…')
+      if(shell.ariaBusy!=='true')shell.ariaBusy='true'
+      if(ready&&btn('retry').hidden)say('Loading the matching pressure samples…')
       return
     }
     if(el('notice').textContent?.startsWith('Loading the matching'))say('')
     lastPage=pages.revision
-    inlet=pages.history(cursor,view==='spectrum'&&historyMode?windowSize:2048,2);gaps=pages.history(cursor,768,0)
+    inlet=pages.history(cursor,view==='spectrum'&&historyMode?windowSize:2048,2)
+    if(pages.hasWindow(cursor,768))gaps=pages.history(cursor,768,0)
+    else gaps=empty.subarray(0,0)
     if(view==='air')field=pages.field(cursor)
   }
-  if(!el('renderStatus').hidden)scene.draw(p,view==='bore',view==='hands',input('xray').checked)
+  if(shell.ariaBusy==='true')shell.ariaBusy='false'
+  if(!el('renderStatus').hidden)scene?.draw(p,view,input('xray').checked)
   if(view==='breathing')breathPanel(p,live?low:take)
   else{
     if(view==='hands')handPanel(p,live?low:take)
     else panel(p,inlet.subarray(-768),gaps)
     if(view==='spectrum'&&historyMode){
       const scope=live?lastLive?.spectrum??idleScope:pages.spectrum
-      spectrumView(scope,live?scope.end:cursor,live||pages.hasWindow(cursor)?inlet:undefined)
-    }else{
-      const bars=view==='spectrum'&&(live||pages.hasWindow(cursor,2048))?inlet.subarray(-2048):inlet.subarray(0,0)
+      const loaded=live?!!lastLive:pages.hasWindow(cursor)
+      spectrumView(scope,live?scope.end:cursor,loaded?inlet:undefined)
+    }else if(view!=='hands'||scene){
+      const bars=view==='spectrum'&&(live?lastLive:pages.hasWindow(cursor,2048))?inlet.subarray(-2048):inlet.subarray(0,0)
       overlay(scene,view,p,live?low.geometry:take.geometry,bars,field,input('labels').checked,input('flow').checked)
     }
   }
   previous=cursor
 }
 async function main(){
+  // The low-body manifest or renderer can fail before the track
+  // controls exist. Once initialised we can retry just the track.
+  btn('retry').onclick=()=>location.reload()
   const modal=el<HTMLDialogElement>('method')
   btn('about').onclick=()=>{live?.stop();modal.showModal()}
   btn('close').onclick=()=>modal.close()
   for(let i=0;i<10;i++)el('fingers').append(document.createElement('i'))
   ;[scene,low]=await Promise.all([stage(el<HTMLCanvasElement>('space'),el('renderStatus'),chooseDigit),manifest('low')])
+  if(!scene){
+    el('flat').hidden=false;el('touch').hidden=true
+    for(const name of ['portrait','reed','bore']){
+      const tab=document.querySelector<HTMLButtonElement>(`[data-view=${name}]`)!
+      tab.disabled=true;tab.title='Requires WebGL 2 or WebGPU'
+    }
+  }
   for(const line of low.score)cue.add(new Option(time(line.notes[0]![0])+' · '+line.title))
   const loading=switchTo()
   btn('retry').onclick=()=>{waitPage=-1;repaint();void switchTo(!audio.paused)}
@@ -402,24 +424,27 @@ async function main(){
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-view]'))b.onclick=()=>changeView(b.dataset.view!)
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))b.onclick=()=>setLive(b.dataset.mode==='live')
   material.onchange=seat.onchange=()=>{void switchTo(!audio.paused).catch(fail)}
-  frame.onchange=()=>scene.reset(frame.value)
-  btn('reset').onclick=()=>scene.reset(view==='hands'?hand.value:frame.value,finger.selectedIndex)
+  frame.onchange=()=>scene?.reset(frame.value)
+  btn('reset').onclick=()=>scene?.reset(view==='hands'?hand.value:frame.value,finger.selectedIndex)
   hand.onchange=()=>{
     if(hand.value==='lever')finger.selectedIndex=9
     if(hand.value==='left'&&finger.selectedIndex>=5)finger.selectedIndex=2
     if(hand.value==='right'&&finger.selectedIndex<5)finger.selectedIndex=6
     chooseDigit(finger.selectedIndex)
-    if(hand.value!=='digit')scene.reset(hand.value)
+    if(hand.value!=='digit')scene?.reset(hand.value)
   }
   finger.onchange=()=>{
     chooseDigit(finger.selectedIndex)
     if(hand.value==='both'||hand.value==='digit')return
     hand.value=finger.selectedIndex<5?'left':finger.selectedIndex===9?'lever':'right'
-    scene.reset(hand.value)
+    scene?.reset(hand.value)
   }
-  btn('back').onclick=()=>scene.turn()
+  btn('back').onclick=()=>scene?.turn(view==='bore')
   btn('expand').onclick=()=>pressed(btn('expand'),document.querySelector('main')!.classList.toggle('large'))
-  play.onclick=()=>audio.paused?start():audio.pause()
+  play.onclick=()=>{
+    if(audio.paused)start()
+    else{lead=-1;audio.pause()}
+  }
   audio.onpause=audio.onplay=updatePlay
   audio.onended=()=>seekTo(0,true)
   seek.oninput=()=>{pressed(btn('loop'),loop=false);seekTo(seek.valueAsNumber)}

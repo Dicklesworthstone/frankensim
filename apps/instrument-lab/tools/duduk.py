@@ -577,7 +577,9 @@ def listen(raw, out, seconds, sample=False):
         write(raw/'sample.wav',RATE,audio[0])
         return
     assets={}
-    for pos,name in enumerate(['foot','centre','reed','direct']):
+    # room() in examples/duduk.rs writes pairs in increasing x, from
+    # the reed toward the open end. The direct centre pair comes last.
+    for pos,name in enumerate(['reed','centre','foot','direct']):
         target=out/(name+'.flac')
         subprocess.run(['ffmpeg','-v','error','-n','-f','s16le','-ar','48000','-ac','2',
             '-i','pipe:0','-threads','1','-compression_level','9',str(target)],

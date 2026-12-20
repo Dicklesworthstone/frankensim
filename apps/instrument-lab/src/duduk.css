@@ -53,6 +53,8 @@ nav button:hover,.switch button:hover,.inspect button:hover{color:var(--gold)}
 #renderStatus{position:absolute;right:14px;bottom:11px;font-size:10px}
 #notice{position:absolute;inset:auto 14px 12px auto;background:#1e1810ee;color:var(--gold);border-radius:6px;padding:6px 11px;font-size:12px;max-width:80%}
 #notice:empty{display:none}
+.shell[aria-busy=true] :is(#ink,#coefficient,#beat,#peak,aside>*:not(.jump,select,.tag,#landings)){visibility:hidden}
+.shell[aria-busy=true] #space{visibility:hidden!important}
 #retry{position:absolute;bottom:51px;right:12px;background:#2c393b}
 #seal{width:100%;height:113px}
 #mouth .traceLabel{justify-content:space-between}

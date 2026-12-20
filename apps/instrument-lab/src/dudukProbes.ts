@@ -94,8 +94,14 @@ export class Pages{
     return data
   }
   field(t:number){
-    const data=new Float32Array(11*8)
-    for(let j=0;j<8;j++){
+    // The map stays 2.4 m wide in portrait, so its corners can be
+    // further than seven milliseconds from a vent in expanded view.
+    const canvas=el('ink')
+    const reach=Math.hypot(1.2+this.take.geometry[10]![0]/2,1.272*canvas.clientHeight/Math.max(1,canvas.clientWidth)+.011)
+    const frames=2+Math.floor(reach/.3432)
+    if(!this.hasWindow(t,frames*48))return new Float32Array(0)
+    const data=new Float32Array(11*frames)
+    for(let j=0;j<frames;j++){
       const ms=Math.floor(t/48)-j,b=this.cache.get(Math.floor(ms/2000))
       if(b)data.set(new Float32Array(b,1920024+(ms%2000)*44,11),11*j)
     }
@@ -186,6 +192,10 @@ export function panel(probe:Probe,history:Float32Array,gaps:Float32Array){
   }
   drawGap(tip[0]!,tip[3]!,tip[4]!)
   const [c,w,h]=pen('trace')
+  if(!gaps.length){
+    c.fillStyle=gold;c.fillText('Loading…',0,h/2)
+    return
+  }
   for(let i=0;i<=8;i++)line(c,i*w/8,0,i*w/8,h,thin)
   line(c,0,h/2,w,h/2,thin)
   const plot=(v:Float32Array,color:string,scale:number,center:number)=>{
@@ -286,7 +296,7 @@ function field(c:C,w:number,h:number,data:Float32Array,shape:Geometry){
       const dy=(y-h*.53)/w*2.4+(height+bore)*Math.cos(az)
       const r=Math.sqrt(dx*dx+dy*dy)
       const delay=r/.3432,j=Math.floor(delay),f=delay-j
-      if(j<7)sum+=((1-f)*data[11*j+p]!+f*data[11*(j+1)+p]!)/Math.max(.02,r)
+      sum+=((1-f)*data[11*j+p]!+f*data[11*(j+1)+p]!)/Math.max(.02,r)
     }
     c.fillStyle=sum<0?mint:gold;c.globalAlpha=.025+.88*Math.tanh(Math.abs(sum)*14)
     c.fillRect(x,y,step-.4,step-.4)
@@ -296,8 +306,12 @@ function field(c:C,w:number,h:number,data:Float32Array,shape:Geometry){
 export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,history:Float32Array,
   radiation:Float32Array,labels:boolean,flow:boolean){
   const [c,w,h]=pen('ink'),r=probe.row
+  if((mode==='air'&&!radiation.length)||(mode==='spectrum'&&!history.length)){
+    c.fillStyle=gold;c.textAlign='center';c.fillText('Loading…',w/2,h/2)
+    return
+  }
   if(mode==='hands'){
-    if(!labels||!probe.player)return
+    if(!scene||!labels||!probe.player)return
     const i=el<HTMLSelectElement>('finger').selectedIndex
     const p=scene.fingertip(i)
     if(p?.front){
@@ -314,10 +328,6 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
   if(mode==='air'){field(c,w,h,radiation,shape);return}
   if(mode==='modes'){column(c,w,h,r.subarray(32,64));return}
   if(mode==='power'||mode==='spectrum'){
-    if(mode==='spectrum'&&!history.length){
-      c.fillStyle=gold;c.textAlign='center';c.fillText('Loading…',w/2,h/2)
-      return
-    }
     const amplitudes=mode==='spectrum'?pressureBars(history):undefined
     const bars=amplitudes?amplitudes.length-1:3
     const stride=(w-48)/bars,base=h*.59,max=h*.31
@@ -341,17 +351,22 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
     }
     return
   }
+  if(!scene)return
   const length=shape[10]![0]*1000
   const a=scene.project(0),b=scene.project(length)
   const angle=Math.atan2(b.y-a.y,b.x-a.x)
   if(mode==='bore'||flow){
     for(let i=0;i<32;i++){
-      const x=i*length/31,p=scene.project(x),q=scene.project(x,5.6)
+      const x=i*length/31,p=scene.project(x),q=scene.project(x,shape[0]![3]*1000)
       c.save();c.translate(p.x,p.y);c.rotate(angle)
       if(mode==='bore'){
-        const width=Math.hypot(q.x-p.x,q.y-p.y),dx=Math.hypot(a.x-b.x,a.y-b.y)/31
+        // Neighbouring stations do not have equal spacing in perspective.
+        const start=scene.project(Math.max(0,i-.5)*length/31)
+        const end=scene.project(Math.min(31,i+.5)*length/31)
+        const width=Math.abs((q.x-p.x)*Math.sin(angle)-(q.y-p.y)*Math.cos(angle))
+        const left=Math.hypot(start.x-p.x,start.y-p.y),right=Math.hypot(end.x-p.x,end.y-p.y)
         c.fillStyle=r[i+32]!<0?mint:gold;c.globalAlpha=.13+.86*Math.tanh(Math.abs(r[i+32]!)/1350)
-        c.fillRect(-dx/2,-width,dx+.5,2*width)
+        c.fillRect(-left,-width,left+right+.5,2*width)
       }
       if(flow&&i%2===0){
         const dx=22*Math.tanh(r[i+64]!/180)
@@ -399,7 +414,7 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
     for(const [x,title,s] of parts){
       const p=scene.project(x),q=p.y+s*(w>550?65:43)
       const half=c.measureText(title).width/2+5
-      if(!p.front||q<66||q>h-21||p.x<half||p.x>w-half)continue
+      if(!p.front||q<66||q>(mode==='reed'?h-66:h-21)||p.x<half||p.x>w-half)continue
       line(c,p.x,p.y+s*12,p.x,q,'#ffcd8860');dot(c,p.x,q,2,gold)
       c.fillStyle='#10191ced';c.beginPath();c.roundRect(p.x-half,q+s*12-9,2*half,18,4);c.fill()
       c.fillStyle=gold;c.textAlign='center';c.fillText(title,p.x,q+s*12)

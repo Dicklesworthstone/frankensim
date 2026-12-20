@@ -44,6 +44,16 @@ test("G2 · an off-bin inlet tone reports peak pascals and its frequency", () =>
   }
 });
 
+test("G3 · energy outside the plot does not pin the dot to a boundary", () => {
+  for (const hz of [80, 99, 6001, 6012]) {
+    const samples = Float32Array.from({ length: windowSize }, (_, i) =>
+      100 * Math.sin(2 * Math.PI * hz * i / 48000));
+    assert.equal(strongestBand(pressureBands(samples)), undefined);
+    for (let i = 0; i < samples.length; i++) samples[i] += 4 * Math.sin(2 * Math.PI * 440 * i / 48000);
+    assert.ok(Math.abs(strongestBand(pressureBands(samples)).hz - 440) < 0.1);
+  }
+});
+
 test("G3 · an overtone can dominate, then a silent window clears the readout", () => {
   const samples = Float32Array.from({ length: windowSize }, (_, i) => {
     const t = 2 * Math.PI * 220 * i / 48000;
