@@ -3,6 +3,9 @@
 const ease = x => x <= 0 ? 0 : x >= 1 ? 1 : x*x*(3-2*x);
 const mix = (a,b,t) => a+(b-a)*t;
 const tapMs = 96;
+// In Legato, keep blowing briefly while the hand moves between keys.
+// Count on the 1 ms player clock, including in the buffered transport.
+const joinMs = 60;
 
 export class Flutist {
   constructor(module, card) {
@@ -16,7 +19,7 @@ export class Flutist {
     this.positions=card.positions;
     this.key=69;
     this.down=false;
-    this.releasePending=false;
+    this.releaseAt=Infinity;
     this.time=0;
     this.age=1000;
     this.airAge=0;
@@ -33,35 +36,39 @@ export class Flutist {
     this.from=this.next.slice();
   }
 
-  gesture(key,breath,vibrato,overlap=false) {
+  gesture(key,breath,vibrato,overlap=false,articulation='auto') {
     this.breath=breath;
     this.depth=vibrato;
     // A tap can begin and end inside one audio quantum. Let the tube
     // speak before closing the tongue, unless another key takes over.
     if(!key){
-      this.releasePending=this.down;
+      // A slider update while lifting the finger cannot extend the hold.
+      if(this.down)this.releaseAt=Math.min(this.releaseAt,this.age+(articulation==='legato'?joinMs:0));
       return;
     }
     if(this.down&&key===this.key){
-      if(!this.releasePending)return;
+      if(this.releaseAt===Infinity)return;
       // A second press before the tongue opens belongs to the same
       // attack. Any pressure still falling here is from the previous note.
       if(!this.slur&&this.age<=this.lead){
-        this.releasePending=false;
+        this.releaseAt=Infinity;
         return;
       }
     }
-    // Overlapping fingers share a breath. Give wide leaps and the
-    // lowest D a fresh launch to keep the previous mode from ringing on.
-    this.slur=overlap&&this.down&&!this.releasePending&&this.next[0]>0&&
-      key!==62&&Math.abs(this.key-key)<=5;
+    // Leave the diaphragm clock running on a slur. A new attack on
+    // the same key still needs a consonant, even inside the join time.
+    const legato=articulation==='legato';
+    const connect=legato ? this.age<=this.releaseAt :
+      articulation==='auto'&&overlap&&this.releaseAt===Infinity;
+    this.slur=connect&&this.down&&this.next[0]>0&&key!==this.key&&
+      (key!==62||(legato&&this.time>=this.upperUntil))&&Math.abs(this.key-key)<=(legato?7:5);
     if(key!==this.key)this.moving=true;
     // The tongue can interrupt a sustained air supply without resetting
     // the embouchure or the phase of the player's diaphragm.
     this.repeat=key===this.key&&this.next[0]>0;
     if(!this.slur&&!this.repeat)this.airAge=0;
     const prepared=this.down&&this.land ? this.age : 0;
-    this.releasePending=false;
+    this.releaseAt=Infinity;
     this.from.set(this.next);
     this.age=0;
     this.down=true;
@@ -86,14 +93,15 @@ export class Flutist {
       // upper mode. Still allow a full key stroke on the way to D4.
       this.lead=bottom&&this.octave ? 50 : dropping ? Math.max(22,40-prepared) : 22;
     }
+    this.departing=this.key;
     this.key=key;
   }
 
   knot(){
     // On a low D landing the tongue may still be closed for the
     // first 50 ms. Count the minimum tap from when it opens.
-    if(this.releasePending&&this.age>=tapMs+(this.land?this.lead:0)){
-      this.releasePending=false;
+    if(this.age>=this.releaseAt&&this.age>=tapMs+(this.land?this.lead:0)){
+      this.releaseAt=Infinity;
       this.down=false;
       this.from.set(this.next);
       this.age=0;
@@ -158,6 +166,23 @@ export class Flutist {
     }
     if(this.slur){
       u[0]=mix(this.from[0],pressure,ease(t/16));
+      // Without the tongue the old oscillation is still strong. Roll
+      // toward the edge on the climb. Coming off high D, draw back
+      // to give the longer air column time to capture the jet.
+      const drop=this.departing-this.key;
+      const focus=ease((t-2)/18)*ease((130-t)/67);
+      if(this.key===75&&drop>=4){
+        // Spread the slot over vented E flat as the fingers exchange.
+        u[1]=Math.min(.009874,u[1]*(1+.06*focus));
+        u[2]*=1-.35*focus;
+        u[3]*=1+.35*focus;
+        u[4]*=1-.75*focus;
+      }else if(this.departing===86&&drop>=6){
+        u[1]=Math.min(.009874,u[1]*(1+.12*focus));
+        u[4]*=1-.85*focus;
+      }else if((this.rise&&this.key===77)||(this.key===86&&drop<=-6)){
+        u[4]*=1-.85*focus;
+      }
       return;
     }
     // Across the break, leave the low-speed regime promptly and
@@ -203,8 +228,8 @@ export class LiveVoice extends Flutist {
     this.remaining=0;
     this.block=0;
   }
-  play({key,breath,vibrato,overlap}){
-    this.gesture(key,breath,vibrato,overlap);
+  play({key,breath,vibrato,overlap,articulation}){
+    this.gesture(key,breath,vibrato,overlap,articulation);
     if(key){
       this.resting=false;
       this.remaining=128*94;

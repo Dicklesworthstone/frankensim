@@ -97,10 +97,19 @@ try{
     await page.waitForFunction(n=>samples.length>n+12000&&parseInt(document.querySelector('#pressure').textContent)>0,n);
     assert.equal(await page.textContent('#note'),'A4');
   }
-  await page.keyboard.down('s');
-  assert.equal(await page.textContent('#note'),'E4');
-  await page.keyboard.up('s');
-  assert.equal(await page.textContent('#note'),'A4');
+  // Changing the next stroke leaves the held key sounding. Both
+  // overlapping and released keys still follow last-finger priority.
+  const style=page.locator('#articulation [aria-pressed=true]');
+  assert.equal(await style.textContent(),'Auto');
+  for(const name of ['Legato','Tongued','Auto']){
+    await page.getByRole('button',{name,exact:true}).click();
+    assert.equal(await style.textContent(),name);
+    assert.equal(await page.textContent('#note'),'A4');
+    await page.keyboard.down('s');
+    assert.equal(await page.textContent('#note'),'E4');
+    await page.keyboard.up('s');
+    assert.equal(await page.textContent('#note'),'A4');
+  }
   await page.keyboard.down('Shift');
   assert.equal(await page.textContent('#note'),'A5');
   await page.keyboard.up('Shift');
@@ -151,8 +160,10 @@ try{
   assert.equal(await page.textContent('#note'),'A4');
   await page.mouse.up();
   assert.equal(await page.textContent('#note'),'D4');
+  await page.mouse.move(x+key.width,y);
+  assert.equal(await page.textContent('#note'),'D4');
   await page.mouse.down();
-  assert.equal(await page.textContent('#note'),'A4');
+  assert.equal(await page.textContent('#note'),'B4');
   await page.mouse.up();
   await page.mouse.up({button:'middle'});
   assert.equal(await page.textContent('#note'),'D4');

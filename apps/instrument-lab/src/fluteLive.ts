@@ -109,25 +109,34 @@ bench.addEventListener('inspect',event=>{
 });
 el('home').onclick=()=>repaint(true);
 
-function send(pitch=key,overlap=false){
+let articulation='auto';
+const touches=Array.from(document.querySelectorAll<HTMLButtonElement>('#articulation button'));
+for(const touch of touches)touch.onclick=()=>{
+  articulation=touch.value;
+  for(const button of touches)set(button,button===touch);
+  el('technique').textContent=articulation==='legato'?'Quick taps share one breath.':
+    articulation==='tongued'?'Each change gets a fresh attack.':'Overlap notes to slur.';
+  if(!key)send(); // End a pending legato hold when leaving that mode.
+};
+function send(pitch=key,overlap=false,style=articulation){
   const level=active?.breath??breath.valueAsNumber;
   if(ready&&!failed){
     if(pending)Atomics.add(pending,1,1);
-    input.postMessage({key:pitch,breath:level/100,vibrato:vibrato.valueAsNumber/100,overlap});
+    input.postMessage({key:pitch,breath:level/100,vibrato:vibrato.valueAsNumber/100,overlap,articulation:style});
   }
   el('breath-value').textContent=level+'%';
 }
-function display(){
+function display(forceRelease=false){
   const previous=active;
   active=undefined;
   for(const finger of held.values())active=finger;
   const next=active?(active.pitch??base()+active.index):0;
   const index=next?next-base():-1;
-  if(next!==key||active!==previous){
+  if(next!==key||active!==previous||forceRelease){
     const overlap=!!key&&!!next;
     key=next;
     if(!ready&&next)firstTap=next;
-    send(key,overlap);
+    send(key,overlap,forceRelease?'auto':articulation);
     el('note').textContent=index===-1?'—':note(index);
     document.body.classList.toggle('sounding',!!next);
   }
@@ -228,7 +237,7 @@ function releaseAll(){
   firstTap=0;
   held.clear();
   shift=false;
-  display();
+  display(true);
 }
 room.onclick=()=>{
   const on=room.getAttribute('aria-pressed')!=='true';
@@ -249,14 +258,16 @@ el('upper').onclick=()=>{high=true;display();};
 const midi=el<HTMLButtonElement>('midi'),midiStatus=el('midi-status');
 midi.hidden=!navigator.requestMIDIAccess;
 let access:MIDIAccess|undefined;
+const midiPort=(id:string)=>'m/'+encodeURIComponent(id)+'/';
 function liftChannel(prefix:string){
   for(const id of held.keys())if(id.startsWith(prefix))held.delete(id);
-  display();
+  display(!held.size);
 }
 function message(e:MIDIMessageEvent){
-  if(!e.data||document.hidden||!access)return;
+  const input=e.target as MIDIInput;
+  if(!e.data||document.hidden||!access||access.inputs.get(input.id)!==input)return;
   const [command=0,pitch=0,value=0]=e.data,type=command&240;
-  const channel='m/'+(e.target as MIDIInput).id+'/'+(command&15)+'/';
+  const channel=midiPort(input.id)+(command&15)+'/';
   const id=channel+pitch;
   const level=86+Math.round(24*value/127);
   if(type===144&&value){
@@ -293,7 +304,7 @@ midi.onclick=async()=>{
   try{
     access=await navigator.requestMIDIAccess();
     access.onstatechange=({port})=>{
-      if(port?.type==='input'&&port.state==='disconnected')liftChannel('m/'+port.id+'/');
+      if(port?.type==='input'&&port.state==='disconnected')liftChannel(midiPort(port.id));
       inputs();
     };
     set(midi,true);

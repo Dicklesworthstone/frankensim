@@ -10,9 +10,20 @@ The native script and this binding include the same jet, moving duct and
 wall code. Each frame advances the 128-cell bore four times. The live
 player chooses two lip positions per fingering from the offline player.
 It interpolates at 1 ms knots, opens the tongue, centres the jet during
-the attack and moves the fingers. Overlapping notes up to a fourth
-apart carry the air through the fingering change, except on landing
-at low D. On wide leaps outside the prepared bass attacks below,
+the attack and moves the fingers. The articulation selector controls
+the next change of pitch.
+
+- **Auto** carries the air through overlapping notes up to a perfect
+  fourth apart, except on landing at low D.
+- **Legato** holds the supply for up to 60 ms after a release. A new
+  pitch within a perfect fifth can share that breath. The tongue
+  stays clear and the vibrato phase continues while the lips and keys
+  move. A recent high note still requires preparation for low D.
+- **Tongued** puts a consonant between different pitches even when
+  fingers overlap. In all three modes a repeated tap can articulate
+  again on unchanged keys.
+
+On wide leaps outside the prepared bass attacks below,
 the player eases the breath to at most 90% while changing fingering,
 returning to the selected level by 125 ms. A faster tongue release
 supports the upper register on upward crossings.

@@ -16,7 +16,7 @@
   </header>
   <section class="intro">
     <div><h1>Play the flute<span>.</span></h1>
-      <p>Hold a letter or touch a key. Overlap notes to slur. Slide up for more breath, down for less.</p>
+      <p>Hold a letter or touch a key. <span id="technique">Overlap notes to slur.</span> Slide up for more breath, down for less.</p>
     </div>
     <span id="state" role="status" data-underruns="0">Warming up…</span>
   </section>
@@ -40,6 +40,11 @@
     <div class="controls">
       <div class="register" role="group" aria-label="Register">
         <button id="low" aria-pressed="true">Low</button><button id="upper" aria-pressed="false">High</button>
+      </div>
+      <div id="articulation" role="group" aria-label="Articulation" aria-describedby="technique">
+        <button value="auto" aria-pressed="true" title="Slur overlapping notes">Auto</button>
+        <button value="legato" aria-pressed="false" title="Carry the breath between quick taps">Legato</button>
+        <button value="tongued" aria-pressed="false" title="Separate notes even when keys overlap">Tongued</button>
       </div>
       <label for="breath">Breath <input type="range" min="86" max="110" value="100" id="breath"><output id="breath-value">100%</output></label>
       <label for="vibrato">Vibrato <input type="range" min="0" max="100" value="50" id="vibrato"><output id="vibrato-value">50%</output></label>
@@ -80,6 +85,7 @@
   </details>
   <details>
     <summary>How does it make sound?</summary>
+    <p>In High, play G T G for A–G♯–A. In Auto, keep G down as you tap T to slur the turn. Legato also joins notes up to a fifth apart with gaps of up to 60 ms between fingers. Tongued gives each change a new attack. Repeated notes, wide leaps and some low D landings still call for the tongue.</p>
     <p>The browser tests how quickly it can play a short phrase. Direct mode computes each block on the audio thread. Buffered mode works a little ahead to prevent crackling on busy devices. <a id="audio-mode"></a> (reloads the instrument).</p>
     <p>Each key moves the pads and shapes a breath. The air jet drives a column of warm air inside a silver tube. The pressure returning to the lip changes where the jet splits. That feedback produces the note, including the occasional register jump. A flute plays one note at a time. Hold one key, tap another and release it to return.</p>
     <p>Rust runs in WebAssembly at 192,000 steps per second. Web Audio carries the result in stereo at 48 kHz. No sound files are loaded. The 3D view reads the same simulation, including the instantaneous jet and bore pressure.</p>

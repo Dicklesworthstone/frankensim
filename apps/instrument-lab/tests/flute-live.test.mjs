@@ -125,6 +125,50 @@ test('G2/G3. Overlapping steps keep the jet flowing and capture both registers',
   assert.equal(p.next[0],0,'repeated E should re-tongue');
 });
 
+test('G2/G3. Legato carries a turn between taps, Tongued separates overlapping fingers',()=>{
+  for(const articulation of ['legato','tongued']){
+    const p=new LiveVoice(module,card);
+    const press=key=>p.play({key,breath:1,vibrato:.5,overlap:articulation==='tongued',articulation});
+    const packet=new Float32Array(packetSize),left=new Float32Array(72*128);
+    for(const key of [81,80,81,84,81,76]){
+      const entering=p.down;
+      if(entering&&articulation==='legato'){
+        press(0);
+        for(let i=0;i<12;i++)p.fill(packet); // 32 ms with no finger held
+      }
+      press(key);
+      let minimum=Infinity;
+      for(let i=0;i<72;i++){
+        p.fill(packet);
+        for(let j=0;j<128;j++){
+          minimum=Math.min(minimum,p.input[21*j]);
+          left[128*i+j]=packet[2*j];
+        }
+      }
+      if(entering)assert.equal(minimum>0,articulation==='legato',articulation+' into '+key);
+      const hz=frequency(left.subarray(4080));
+      assert.ok(Math.abs(1200*Math.log2(hz/440)-100*(key-69))<50,key+' at '+hz+' Hz');
+    }
+    press(0);
+    for(let i=0;i<150;i++)p.fill(packet);
+    assert.ok(p.resting);
+    assert.equal(p.next[0],0);
+  }
+});
+
+test('G3. The legato window neither swallows repetitions nor turns rests into slurs',()=>{
+  for(const [key,gap,connected] of [[71,60,true],[71,61,false],[69,25,false],[81,20,false]]){
+    const p=voice();
+    const play=k=>p.gesture(k,1,.5,false,'legato');
+    const hold=ms=>{for(let i=0;i<ms;i++)p.render(48,false);};
+    play(69);hold(155);play(0);hold(15);
+    p.gesture(0,.95,.3,false,'legato'); // slider move, not another release
+    hold(gap-15);play(key);hold(8);
+    assert.equal(p.next[0]>0,connected,'A4 to '+key+' after '+gap+' ms');
+    if(connected)assert.equal(p.airAge,155+gap+8);
+  }
+});
+
 test('G3. Re-tonguing during a key exchange keeps the fingers moving',()=>{
   const a=voice(), b=voice();
   for(const p of [a,b]){
