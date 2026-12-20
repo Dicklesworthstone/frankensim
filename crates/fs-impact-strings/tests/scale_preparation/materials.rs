@@ -45,7 +45,9 @@ fn point() -> fs_matdb::QueryPoint {
     // Use the actual browser/native helper with source-defined axis names.
     operating_point("bath_kelvin", 293.15, "oscillation_hz", 1000.0).unwrap()
 }
-fn validity(lo: f64, hi: f64) -> ValidityDomain {
+// Tensile capacity and the mass of a helical wrap are static properties
+// at the specified bath temperature. Vibratory coefficients carry a band.
+fn fixed_bath() -> ValidityDomain {
     ValidityDomain::unconstrained()
         .with_quantity(
             "bath_kelvin",
@@ -53,6 +55,9 @@ fn validity(lo: f64, hi: f64) -> ValidityDomain {
             280.0,
             320.0,
         )
+}
+fn validity(lo: f64, hi: f64) -> ValidityDomain {
+    fixed_bath()
         .with_quantity(
             "oscillation_hz",
             typed(QuantityKind::Frequency(FrequencyConvention::Cyclic)),
@@ -105,8 +110,10 @@ fn pack_with_extra(
             key: PropertyKey::new(name, dims),
             value: PropertyValue::Scalar { value, dims },
             validity: if name == LIMIT {
-                validity(0.0, MAX_HZ).with_quantity(WIRE_DIAMETER_AXIS, QuantitySpec::dimensional(Length::DIMS),
+                fixed_bath().with_quantity(WIRE_DIAMETER_AXIS, QuantitySpec::dimensional(Length::DIMS),
                     LIMIT_DIAMETERS.0, LIMIT_DIAMETERS.1)
+            } else if name == DENSITY_PROPERTY {
+                fixed_bath()
             } else {
                 validity(0.0, MAX_HZ)
             },
@@ -703,11 +710,8 @@ fn unsupported_source_geometry_framing_and_actual_mode_band_refuse() {
     // A valid sampled state is insufficient: actual constructed modes must fit
     // every source coefficient's frequency band, including cyclic-Hz conversion.
     let narrow = pack_with(CORE, |claim| {
-        claim.validity = validity(999.0, 1001.0);
-        // The limit keeps the wire diameters every limit claim states.
-        if claim.key.name() == LIMIT {
-            claim.validity = claim.validity.clone().with_quantity(WIRE_DIAMETER_AXIS,
-                QuantitySpec::dimensional(Length::DIMS), LIMIT_DIAMETERS.0, LIMIT_DIAMETERS.1);
+        if !matches!(claim.key.name(), LIMIT | DENSITY_PROPERTY) {
+            claim.validity = validity(999.0, 1001.0);
         }
     });
     let source = load(&desc.courses, &narrow, &pack(COATING));
@@ -792,6 +796,14 @@ fn g0_v1_constructions_and_unrated_core_packs_refuse_as_missing_data() {
     let wound = construction("target-pitch", LIMIT, &courses.iter()
         .map(|c| format!("{},core,0.0004,,,0\n{},wrap,,0.0003,close,1\n", c.midi, c.midi)).collect::<String>());
     assert!(StringMaterials::from_packs(&[&core, &unrated], &wound, &point(), ETA).is_ok());
+    let dispersive_wrap = pack_with(CORE, |claim| {
+        if claim.key.name() == DENSITY_PROPERTY {
+            claim.validity = validity(0.0, MAX_HZ);
+        }
+    });
+    let error = StringMaterials::from_packs(&[&core, &dispersive_wrap.to_bytes()],
+        &wound, &point(), ETA).unwrap_err();
+    assert!(error.contains("wrap density") && error.contains("frequency"), "{error}");
     for bad in ["tension,target-pitch\nstrength,", "tension,yield-fraction,0\nstrength,x",
         "tension,yield-fraction,1.5\nstrength,x", "tension,somehow\nstrength,x"] {
         let text = format!("frankensim-piano-materials-v2\n{bad}\n{COLUMNS}\n{}", single_cores(&courses));
@@ -1090,6 +1102,22 @@ fn g0_overstress_refuses_before_missing_loss_data() {
 
 // ---- pexfp.369: a tensile limit holds at the wire diameters its claim states ----
 
+#[test]
+fn g0_a_frequency_bounded_limit_cannot_set_static_wire_capacity() {
+    let invalid = pack_with(CORE, |claim| {
+        if claim.key.name() == LIMIT {
+            claim.validity = validity(0.0, MAX_HZ).with_quantity(
+                WIRE_DIAMETER_AXIS, QuantitySpec::dimensional(Length::DIMS),
+                LIMIT_DIAMETERS.0, LIMIT_DIAMETERS.1,
+            );
+        }
+    });
+    let rows = single_cores(&small_description().courses);
+    let error = StringMaterials::from_packs(&[&invalid.to_bytes()],
+        &construction("installed-tension", LIMIT, &rows), &point(), ETA).unwrap_err();
+    assert!(error.contains("tensile limit") && error.contains("frequency"), "{error}");
+}
+
 /// A strength-only manufactured pack: the limit falls linearly from 4 GPa at 0.8 mm to 3 GPa at
 /// 1.2 mm drawn diameter, as drawing work-hardens thinner wire. No alloy is implied.
 fn strength_by_diameter() -> NormalizedMaterialCardPack {
@@ -1104,7 +1132,7 @@ fn strength_by_diameter() -> NormalizedMaterialCardPack {
         key: PropertyKey::new(LIMIT, Pressure::DIMS),
         value: PropertyValue::Curve { abscissa: WIRE_DIAMETER_AXIS.into(), abscissa_dims: Length::DIMS,
             knots: vec![(0.8e-3, 4e9), (1.2e-3, 3e9)], dims: Pressure::DIMS },
-        validity: validity(0.0, MAX_HZ).with_quantity(WIRE_DIAMETER_AXIS, QuantitySpec::dimensional(Length::DIMS),
+        validity: fixed_bath().with_quantity(WIRE_DIAMETER_AXIS, QuantitySpec::dimensional(Length::DIMS),
             0.8e-3, 1.2e-3),
         uncertainty: UncertaintyModel::Unstated,
         interpolation: InterpolationPolicy::LinearInside,
@@ -1215,7 +1243,7 @@ fn g0_core_outside_its_strength_claim_refuses_with_numbers_unless_extrapolation_
 fn g0_a_strength_claim_without_a_diameter_applies_only_under_diameter_free() {
     let courses = small_description().courses;
     let undated = pack_with(CORE, |claim| {
-        if claim.key.name() == LIMIT { claim.validity = validity(0.0, MAX_HZ); }
+        if claim.key.name() == LIMIT { claim.validity = fixed_bath(); }
     }).to_bytes();
     let rows = single_cores(&courses);
     let error = StringMaterials::from_packs(&[&undated], &construction("target-pitch", LIMIT, &rows), &point(), ETA)
