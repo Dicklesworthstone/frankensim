@@ -163,10 +163,12 @@ impl Wire {
     // After escape, modes evolve independently until the next
     // gesture. Keep one mode in registers across a quantum. Contributions
     // still reach each sample in vertical, lateral, ascending mode order.
-    fn ring(&mut self, out: &mut [[f64; 2]], pull: &mut [[f64; 2]]) {
+    fn ring<const DAMPED: bool>(&mut self, out: &mut [[f64; 2]], pull: &mut [[f64; 2]]) {
         self.force = 0.;
-        for _ in 0..out.len() {
-            self.travel = (self.travel + self.rise).min(1.);
+        if !DAMPED {
+            for _ in 0..out.len() {
+                self.travel = (self.travel + self.rise).min(1.);
+            }
         }
         self.age += out.len();
         #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
@@ -184,10 +186,14 @@ impl Wire {
             let y0 = f64x2(y.l[0], y.r[0]);
             let y1 = f64x2(y.l[1], y.r[1]);
             let r = f64x2_splat(m.reaction);
+            let pad = f64x2_splat(1. - (1. - m.pad));
             let mut u = f64x2(x.u, y.u);
             let mut v = f64x2(x.v, y.v);
             let pair = |z| [f64x2_extract_lane::<0>(z), f64x2_extract_lane::<1>(z)];
             for (p, f) in out.iter_mut().zip(pull.iter_mut()) {
+                if DAMPED {
+                    v = f64x2_mul(v, pad);
+                }
                 let q = f64x2_add(f64x2_mul(a, u), f64x2_mul(b, v));
                 v = f64x2_sub(f64x2_mul(decay, v), f64x2_mul(b, u));
                 u = q;
@@ -208,8 +214,9 @@ impl Wire {
         #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
         for m in &mut self.modes {
             for (p, f) in out.iter_mut().zip(pull.iter_mut()) {
-                m.vertical.step(0., 1., p);
-                m.lateral.step(0., 1., p);
+                let pad = if DAMPED { 1. - (1. - m.pad) } else { 1. };
+                m.vertical.step(0., pad, p);
+                m.lateral.step(0., pad, p);
                 f[0] += m.reaction * m.vertical.u;
                 f[1] += m.reaction * m.lateral.u;
             }
@@ -258,6 +265,11 @@ impl Wire {
             pull[0] += m.reaction * m.vertical.u;
             pull[1] += m.reaction * m.lateral.u;
         }
+        self.retire();
+        pull
+    }
+
+    fn retire(&mut self) {
         // Fixed sample boundaries keep retirement independent of render size.
         if !self.held && self.travel == 0. && self.age % 256 == 0 && self.energy() < 1e-14 {
             self.active = false;
@@ -268,7 +280,6 @@ impl Wire {
                 m.lateral.v = 0.;
             }
         }
-        pull
     }
 }
 
@@ -439,7 +450,17 @@ impl Bank {
                 let mut pull = [[0.; 2]; BLOCK];
                 // Even a tap completes its initial 40 ms of travel before damping.
                 if !w.loaded && (w.held || w.age + frames < STROKE) {
-                    w.ring(&mut pressure[..frames], &mut pull[..frames]);
+                    w.ring::<false>(&mut pressure[..frames], &mut pull[..frames]);
+                } else if !w.held && !w.loaded && w.travel == 0. && w.age >= STROKE {
+                    // A fully seated damper has constant drag. Never step past
+                    // the exact sample at which a quiet wire can retire.
+                    let mut i = 0;
+                    while i < frames && w.active {
+                        let end = frames.min(i + 256 - w.age % 256);
+                        w.ring::<true>(&mut pressure[i..end], &mut pull[i..end]);
+                        w.retire();
+                        i = end;
+                    }
                 } else {
                     for (p, f) in pressure[..frames].iter_mut().zip(&mut pull) {
                         if !w.active {
