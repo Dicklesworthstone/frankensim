@@ -73,9 +73,13 @@ async function gallery(){
     if(lens!=="organ")view("organ");
     framed=undefined;scene!.maker(lens);
   };
+  el("camera").hidden=false;
   wake();
 }
-void gallery().catch(()=>{el("renderer").textContent="3D unavailable";});
+void gallery().catch(()=>{
+  el("organ").style.display="none";
+  el("renderer").textContent="3D unavailable";
+});
 
 function pressure(){
   const p=18*selected;
@@ -131,13 +135,19 @@ function failed(error:unknown){
   el("draw").textContent="— L/s";
   el("chest").textContent="— Pa";
   el("notes").textContent="No audio";
-  status.textContent="Audio unavailable. Reload in a browser with AudioWorklet and WebAssembly.";
+  status.textContent="Audio unavailable";
+  el("playHelp").textContent="Check your connection and reload the console. Playback requires a browser with WebAssembly, AudioWorklet and 48 kHz audio support.";
+  el("release").textContent="Reload console";
+  el("release").onclick=()=>location.reload();
 }
 async function prepare(){
   context=new AudioContext({sampleRate:48000,latencyHint:"interactive"});
   if(context.sampleRate!==48000)throw Error("Requires a 48 kHz audio context");
   const [module]=await Promise.all([
-    fetch(__LIVE_WASM__).then(r=>r.arrayBuffer()).then(bytes=>WebAssembly.compile(bytes)),
+    fetch(__LIVE_WASM__).then(async r=>{
+      if(!r.ok)throw Error("Pipe solver download failed (HTTP "+r.status+")");
+      return WebAssembly.compile(await r.arrayBuffer());
+    }),
     context.audioWorklet.addModule(processor),
   ]);
   const engine=new WebAssembly.Instance(module).exports as {

@@ -17,6 +17,7 @@ try{
   const errors=[],downloads=[];
   page.on("pageerror",e=>errors.push(e.message));
   page.on("request",req=>downloads.push(req.url()));
+  page.on("response",r=>{if(r.status()>=400)console.log(r.status(),new URL(r.url()).pathname);});
   page.on("console",m=>{if(["error","warning"].includes(m.type()))console.log(m.text().slice(0,190));});
   // Record the real post-room left channel. Silence only the test sink.
   // Collect on the audio thread so screenshots cannot interrupt the capture.
@@ -332,7 +333,7 @@ try{
   assert.equal(coupled[2],-1,"2′ supply must be isolated");
   assert.ok(coupled[3]>=150 && coupled[3]<155,"4′ flute must draw from the chest");
   if(!url){
-    console.log("Testing intentional audio shutdown and blocked local WASM download");
+    console.log("Testing intentional audio shutdown and local asset failures");
     await down("ag");
     await page.waitForFunction(()=>parseFloat(document.querySelector("#draw").textContent)>0.1);
     await page.evaluate(()=>window.rec.context.close());
@@ -341,12 +342,30 @@ try{
     assert.equal(await page.innerText("#draw"),"— L/s");
     assert.equal(await page.innerText("#chest"),"— Pa");
     await up("ag");
-    await page.route("**/*.wasm",route=>route.abort());
-    await page.reload();
-    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("unavailable"));
-    await page.keyboard.press("2");
-    assert.match(await page.innerText("#status"),/Audio unavailable/);
-    assert.equal(await page.locator("#board button:enabled").count(),0);
+    const missing=route=>route.fulfill({status:404,body:"Missing asset"});
+    const retry=page.getByRole("button",{name:"Reload console"});
+    for(const fail of [route=>route.abort(),missing]){
+      await page.route("**/*.wasm",fail,{times:1});
+      await retry.click();
+      await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("unavailable"));
+      await page.keyboard.press("2");
+      assert.match(await page.innerText("#status"),/Audio unavailable/);
+      assert.match(await page.innerText("#playHelp"),/WebAssembly/);
+      assert.equal(await page.locator("#board button:enabled").count(),0);
+    }
+    await page.route("**/organ-play-*.js",missing,{times:1});
+    await retry.click();
+    await page.waitForSelector("#load-error");
+    assert.equal(await page.locator("button:enabled").count(),0);
+    await page.route("**/stage-*.js",missing,{times:1});
+    await page.getByRole("link",{name:"Reload console"}).click();
+    await page.waitForSelector("#board button:enabled");
+    await page.waitForFunction(()=>document.querySelector("#renderer").textContent==="3D unavailable");
+    assert.equal(await page.isVisible("nav"),false);
+    assert.equal(await page.isDisabled("#field"),true);
+    await down("a");
+    await page.waitForFunction(()=>samples.some(x=>Math.abs(x)>.001));
+    await up("a");
   }
   assert.deepEqual(errors,[]);
   console.log("Keyboard, shared contact, slide, touch and release passed");

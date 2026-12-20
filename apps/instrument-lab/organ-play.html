@@ -23,10 +23,11 @@
       <h1>Play the <i>pipe organ</i></h1></div>
     <a href="../">Hear Bach’s recital ↗</a>
   </header>
+  <p id="load-error" role="alert" hidden>The organ console couldn’t load. <a href="">Reload console</a></p>
   <section class="hall" aria-label="Instrument">
     <article>
       <canvas id="organ" data-take="live" data-lens="organ" aria-label="Drag to orbit. Tap a pipe to frame its mouth."></canvas>
-      <nav aria-label="Camera">
+      <nav id="camera" aria-label="Camera" hidden>
         <button id="whole">Organ</button><button id="keys">Keys</button>
         <button id="lip">Mouth</button><button id="maker">Maker</button>
       </nav>
@@ -71,7 +72,7 @@
     </div>
     <div id="board" class="keyboard" role="group" aria-label="Manual from C4 to D5"></div>
     <div id="pedals" class="keyboard" role="group" aria-label="Pedalboard from C3 to D4"></div>
-    <p>Play up to five notes together. Hold <kbd>Z</kbd> for bass and play <kbd>A D G</kbd> above it. Slide across either row with a finger or mouse. Swap the letter rows with <kbd>1</kbd> and <kbd>2</kbd>.</p>
+    <p id="playHelp">Play up to five notes together. Hold <kbd>Z</kbd> for bass and play <kbd>A D G</kbd> above it. Slide across either row with a finger or mouse. Swap the letter rows with <kbd>1</kbd> and <kbd>2</kbd>.</p>
   </section>
   <details>
     <summary>How these pipes sound</summary>
@@ -84,5 +85,15 @@
   </details>
 </main>
 <script type="module" src="./src/organ/live.ts"></script>
+<script>
+  // The entry module builds the keyboard synchronously, before audio and 3D
+  // finish loading. Keep recovery independent of that module's download.
+  document.addEventListener("DOMContentLoaded", () => {
+    if (document.querySelector("#board button")) return;
+    const error = document.getElementById("load-error");
+    document.querySelector("main").replaceChildren(document.querySelector("header"), error);
+    error.hidden = false;
+  });
+</script>
 </body>
 </html>
