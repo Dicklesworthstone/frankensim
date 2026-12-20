@@ -24,7 +24,8 @@ const codes='AWSDRFTGYHJIK';
 const keys=Array.from(keyboard.querySelectorAll('button'));
 type Finger={index:number; pitch?:number; breath?:number; x?:number; y?:number};
 const held=new Map<string,Finger>();
-let high=false,shift=false,key=0,firstTap=0,shown=0,selected=-1;
+let high=false,shift=false,key=0,shown=0,selected=-1;
+let lastLift='';
 let active:Finger|undefined;
 const base=()=>active?.pitch!==undefined?(active.pitch>74?74:62):high!==shift?74:62;
 function note(index:number){
@@ -118,25 +119,25 @@ for(const touch of touches)touch.onclick=()=>{
     articulation==='tongued'?'Each change gets a fresh attack.':'Overlap notes to slur.';
   if(!key)send(); // End a pending legato hold when leaving that mode.
 };
-function send(pitch=key,overlap=false,style=articulation){
+function send(overlap=false,style=articulation,restrike=false){
   const level=active?.breath??breath.valueAsNumber;
   if(ready&&!failed){
     if(pending)Atomics.add(pending,1,1);
-    input.postMessage({key:pitch,breath:level/100,vibrato:vibrato.valueAsNumber/100,overlap,articulation:style});
+    input.postMessage({key,breath:level/100,vibrato:vibrato.valueAsNumber/100,overlap,articulation:style,restrike});
   }
   el('breath-value').textContent=level+'%';
 }
-function display(forceRelease=false){
+function display(action:'change'|'press'|'stop'='change'){
   const previous=active;
   active=undefined;
   for(const finger of held.values())active=finger;
   const next=active?(active.pitch??base()+active.index):0;
   const index=next?next-base():-1;
-  if(next!==key||active!==previous||forceRelease){
+  if(next!==key||active!==previous||action==='stop'){
     const overlap=!!key&&!!next;
+    const restrike=action==='press'&&next===key;
     key=next;
-    if(!ready&&next)firstTap=next;
-    send(key,overlap,forceRelease?'auto':articulation);
+    send(overlap,action==='stop'?'auto':articulation,restrike);
     el('note').textContent=index===-1?'—':note(index);
     document.body.classList.toggle('sounding',!!next);
   }
@@ -217,7 +218,7 @@ async function connect(){
   ready=true;
   status.textContent=direct?'Live · Direct':'Live · Buffered';
   status.dataset.ready='true';
-  if(firstTap&&!key)send(firstTap);
+  // Only a finger still down can start a note after Wasm loads.
   send();
 }
 function wake(){
@@ -226,22 +227,24 @@ function wake(){
 function press(id:string,index:number,finger:Finger={index}){
   if(failed)return;
   wake();
-  // Another MIDI note-on or assistive tap can arrive before release.
-  // Re-tongue that pitch without briefly restoring a different held key.
-  // A slide reuses the same finger and keeps the air moving.
-  if(active&&held.get(id)===active&&finger!==active&&key===(finger.pitch??base()+index))send(0);
+  // Send one command on a repeated pitch. A separate release would
+  // let the buffered worker play ahead before seeing the second tap.
+  const slide=held.get(id)===finger;
+  lastLift='';
   held.delete(id);
   held.set(id,finger);
-  display();
+  display(slide?'change':'press');
 }
 function release(id:string){
-  if(held.delete(id))display();
+  if(!held.delete(id))return;
+  if(!held.size)lastLift=id;
+  display();
 }
 function releaseAll(){
-  firstTap=0;
+  lastLift='';
   held.clear();
   shift=false;
-  display(true);
+  display('stop');
 }
 room.onclick=()=>{
   const on=room.getAttribute('aria-pressed')!=='true';
@@ -264,8 +267,13 @@ midi.hidden=!navigator.requestMIDIAccess;
 let access:MIDIAccess|undefined;
 const midiPort=(id:string)=>'m/'+encodeURIComponent(id)+'/';
 function liftChannel(prefix:string){
+  const wasHeld=held.size>0;
   for(const id of held.keys())if(id.startsWith(prefix))held.delete(id);
-  display(!held.size);
+  // A different channel's all-notes-off cannot cut a pending slur.
+  if(!held.size&&(wasHeld||lastLift.startsWith(prefix))){
+    lastLift='';
+    display('stop');
+  }else display();
 }
 function message(e:MIDIMessageEvent){
   const input=e.target as MIDIInput;

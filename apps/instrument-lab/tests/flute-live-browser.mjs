@@ -48,9 +48,21 @@ try{
       return connect.call(this,dest,...args);
     };
   });
-  const wasm=page.waitForResponse(r=>r.url().endsWith('.wasm'));
+  // A tap that ended before the column loaded must not play over
+  // the first live note. Hold the actual Wasm response for this tap.
+  let load;
+  const gate=new Promise(resolve=>{load=resolve;});
+  await page.route('**/flute-*.wasm',async route=>{await gate;await route.continue();});
+  const wasm=page.waitForResponse(r=>/\/flute-[a-f0-9]+\.wasm$/.test(r.url()));
   await page.goto(process.argv[2],{waitUntil:'domcontentloaded'});
+  await page.keyboard.down('s');
+  assert.equal(await page.textContent('#note'),'E4');
+  await page.keyboard.up('s');
+  assert.equal(await page.textContent('#note'),'—');
+  load();
   await page.waitForSelector('#state[data-ready]');
+  await page.waitForFunction(()=>playback.currentTime>.25);
+  assert.equal(await page.evaluate(()=>samples.length),0,'replayed a released key on startup');
   await page.keyboard.down('g');
   const transport=await page.getAttribute('#state','data-transport');
   console.log('transport',transport);

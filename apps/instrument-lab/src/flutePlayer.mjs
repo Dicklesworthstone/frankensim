@@ -36,7 +36,7 @@ export class Flutist {
     this.from=this.next.slice();
   }
 
-  gesture(key,breath,vibrato,overlap=false,articulation='auto') {
+  gesture(key,breath,vibrato,overlap=false,articulation='auto',restrike=false) {
     this.breath=breath;
     this.depth=vibrato;
     // A tap can begin and end inside one audio quantum. Let the tube
@@ -47,7 +47,7 @@ export class Flutist {
       return;
     }
     if(this.down&&key===this.key){
-      if(this.releaseAt===Infinity)return;
+      if(this.releaseAt===Infinity&&!restrike)return;
       // A second press before the tongue opens belongs to the same
       // attack. Any pressure still falling here is from the previous note.
       if(!this.slur&&this.age<=this.lead){
@@ -82,12 +82,16 @@ export class Flutist {
     // before the next note, even when the bass is only a passing tone.
     const bottom=key===62, drop=this.key-key;
     this.land=bottom ? !this.repeat&&(!blowing||dropping) :
-      blowing&&key<=66&&drop>=9;
+      blowing ? key<=66&&drop>=9 : key<=64;
     this.octave=this.land&&blowing&&(drop===12||(bottom&&drop===13));
     // Include vented E♭5. A slow release from low D can spend most
     // of a short note on the intervening resonance.
     this.rise=blowing&&this.key<74&&key>=75;
     this.lead=this.repeat?7:blowing?13:0;
+    // The index finger vents E flat. Allow the pad to lift before
+    // sounding a tongued ascent, especially out of the bottom octave.
+    if(this.rise&&!this.slur&&key===75)this.lead=26;
+    this.vent=this.rise&&(key===76||key===77);
     if(this.land){
       // A slide through a low fingering already started clearing the
       // upper mode. Still allow a full key stroke on the way to D4.
@@ -124,7 +128,8 @@ export class Flutist {
     // bass notes meet their ordinary fingering at the end of the attack.
     const bottom=this.key===62;
     if(this.land&&(bottom||a<100)){
-      // Close the long tube under the tongue. Clear it with the lips
+      // Close the long tube under the tongue, including a first attack
+      // on E flat or E from silence. Clear it with the lips
       // still forward, then increase the supply and reach together.
       // Coming off the octave, allow the ringing second mode to decay
       // and retard the jet a little more before drawing the lips back.
@@ -143,9 +148,11 @@ export class Flutist {
     // Support a wide leap gently while the previous mode decays.
     // Scale lip reach and speed together so the flight phase is retained.
     const body=this.repeat?1:ease((a-15)/78);
-    const support=this.leap
+    let support=this.leap
       ? mix(this.level,Math.min(this.level,.9),ease(t/8)*ease((125-t)/90))
       : this.level;
+    const risingG=this.from[0]>0&&this.key===79&&(this.departing===74||this.departing===72);
+    if(risingG)support=mix(support,Math.max(support,1),ease(t/13)*ease((125-t)/72));
     const reach=support*(1-.009*pulse);
     const pressure=mix(p.attack[0],p.sustain[0],body)*support**2*(1+.058*pulse);
     const move=ease(t/(this.lead+6));
@@ -155,22 +162,20 @@ export class Flutist {
       if(j===4)d+=.000055*pulse;
       u[j]=mix(this.from[j],d,move);
     }
-    // On the climb into E5 or F5 the lower mode of the same fingering
-    // can take the attack. Bring the lips forward as the keys seat,
-    // then relax the reach once the upper register has caught.
-    if(this.rise&&(this.key===76||this.key===77)){
-      // Soft E needs the extra travel. At full pressure this would
-      // push the jet past the useful phase of the upper mode.
-      const advance=.15+(this.key===76 ? .05*ease((1-this.level)/.14) : 0);
-      u[1]*=1-advance*ease((a+11)/12)*ease((135-a)/80);
+    const drop=this.departing-this.key;
+    const focus=ease((t-2)/18)*ease((130-t)/67);
+    if(risingG&&this.departing===74){
+      // As the right hand opens, aim forward to keep G in the
+      // upper register. Let the index close without a second lift.
+      const lift=ease(t/10)*ease((90-t)/54);
+      u[1]*=1-.05*lift;
+      u[4]*=1-.8*lift;
     }
     if(this.slur){
       u[0]=mix(this.from[0],pressure,ease(t/16));
       // Without the tongue the old oscillation is still strong. Roll
       // toward the edge on the climb. Coming off high D, draw back
       // to give the longer air column time to capture the jet.
-      const drop=this.departing-this.key;
-      const focus=ease((t-2)/18)*ease((130-t)/67);
       if(this.key===75&&drop>=4){
         // Spread the slot over vented E flat as the fingers exchange.
         u[1]=Math.min(.009874,u[1]*(1+.06*focus));
@@ -207,6 +212,11 @@ export class Flutist {
         // The fingering is a command. A new note never resets the
         // tendon, fingertip, key or lip velocities in the Wasm player.
         this.next.set(this.positions[this.key-62].pads,5);
+        // E and F share the lower octave's fingering. Briefly release
+        // the left index near the second mode's pressure node to bleed
+        // off the first mode. The spring and finger solve the actual
+        // opening. Start closing ten ms after the tongue lifts.
+        if(this.down&&this.vent&&this.age<=this.lead+10)this.next[7]=1;
         this.moving=this.x.touch();
       }
       for(let j=0;j<21;j++)this.input[i*21+j]=mix(this.prev[j],this.next[j],sub/48);
@@ -228,8 +238,8 @@ export class LiveVoice extends Flutist {
     this.remaining=0;
     this.block=0;
   }
-  play({key,breath,vibrato,overlap,articulation}){
-    this.gesture(key,breath,vibrato,overlap,articulation);
+  play({key,breath,vibrato,overlap,articulation,restrike}){
+    this.gesture(key,breath,vibrato,overlap,articulation,restrike);
     if(key){
       this.resting=false;
       this.remaining=128*94;

@@ -210,6 +210,24 @@ test('G3. The legato window neither swallows repetitions nor turns rests into sl
   }
 });
 
+test('G3. A second note-on tongues the held pitch, a breath update does not',()=>{
+  const voice=new LiveVoice(module,card);
+  const stroke={key:69,breath:1,vibrato:.3,articulation:'legato'};
+  voice.play(stroke);
+  for(let i=0;i<150;i++)voice.render(48,false);
+  voice.play({...stroke,breath:.9});
+  for(let i=0;i<10;i++){
+    voice.render(48,false);
+    assert.ok(voice.next[0]>0);
+  }
+  voice.play({...stroke,restrike:true});
+  for(let i=0;i<8;i++)voice.render(48,false);
+  assert.equal(voice.next[0],0);
+  for(let i=0;i<20;i++)voice.render(48,false);
+  assert.ok(voice.next[0]>0);
+  assert.equal(voice.airAge,188);
+});
+
 test('G3. Re-tonguing during a key exchange keeps the fingers moving',()=>{
   const a=voice(), b=voice();
   for(const p of [a,b]){
@@ -278,20 +296,34 @@ test('G2. Low D survives a second tap under the tongue and interrupted slides',(
 
 test('G2. Soft climbs clear the lower resonance while the keys change',()=>{
   for(const [from,to,start] of [[62,75,80],[66,76,150],[69,76,150],[64,77,150]]){
-    const p=voice(),left=new Float32Array(4800),air=left.slice();
+    const p=voice(),left=new Float32Array(4800),air=left.slice(),attack=left.slice();
     p.gesture(from,.86,.5);
     for(let i=0;i<78;i++)p.render(128,false);
     p.gesture(to,.86,.5,true);
     for(let i=0;i<start+100;i++){
       p.render(48,false);
+      if(i>=65&&i<165)attack.set(p.inlet.subarray(0,48),(i-65)*48);
       if(i<start)continue;
       const offset=(i-start)*48;
       air.set(p.inlet.subarray(0,48),offset);
       for(let j=0;j<48;j++)left[offset+j]=p.audio[2*j];
     }
     const hz=440*2**((to-69)/12);
-    for(const signal of [left,air])assert.ok(Math.abs(frequency(signal)-hz)<15,
+    for(const signal of [left,air,attack])assert.ok(Math.abs(frequency(signal)-hz)<15,
       `soft climb from ${from} to ${to}`);
+  }
+});
+
+test('G2. The long tube is seated on an isolated low E flat or E',()=>{
+  for(const key of [63,64])for(const level of [.86,1,1.1]){
+    const p=voice(),air=new Float32Array(4800);
+    p.gesture(key,level,.5);
+    for(let ms=0;ms<170;ms++){
+      p.render(48,false);
+      if(ms>=70)air.set(p.inlet.subarray(0,48),(ms-70)*48);
+    }
+    const target=440*2**((key-69)/12);
+    assert.ok(Math.abs(frequency(air)-target)<10,`${key} at ${level}`);
   }
 });
 
