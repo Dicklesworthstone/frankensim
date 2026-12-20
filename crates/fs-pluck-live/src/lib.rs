@@ -175,21 +175,24 @@ impl Wire {
         }
     }
 
-    // Several blocks of return travel can pass before the pad touches.
-    // Only commit the travel if the damper stays clear for every sample.
+    // Before the quill arrives and again before the pad returns, the
+    // wire rings freely. Commit travel only for a wholly free interval.
     fn free_block(&mut self, frames: usize) -> bool {
-        if self.loaded || self.travel == 0. {
+        if !self.loaded && self.travel == 0. {
             return false;
         }
         // A held key at the stop cannot move until a key event.
-        if self.held && self.travel == 1. {
+        if !self.loaded && self.held && self.travel == 1. {
             return true;
         }
         let mut travel = self.travel;
         for i in 1..=frames {
             let age = self.age + i;
             travel = self.advance_key(travel, age);
-            if !self.held && age >= STROKE && Self::curve(travel) * self.lift < DAMPER_LIFT {
+            let h = Self::curve(travel) * self.lift;
+            if (self.loaded && h > self.clearance)
+                || (!self.held && age >= STROKE && h < DAMPER_LIFT)
+            {
                 return false;
             }
         }
