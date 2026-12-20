@@ -19,6 +19,13 @@ const OBSERVE: f64 = 2_000.;
 const ESCAPE: f64 = 0.0088;
 const RATIO: f64 = (0.047 - 0.002) / ESCAPE;
 const WHITE_DIP: f64 = 0.010;
+// Fletcher & Rossing, §12.2, fig. 12.8. Key referred to the touch
+// point, plus the parts of the action other than the hammer.
+const KEY: f64 = 1.7e-3 / (0.226 * 0.226) + 0.0166;
+// Askenfelt & Jansson, Timing in the Action. On a grand the roller
+// can re-engage after the front has risen about a third of its dip.
+const REPEAT: f64 = WHITE_DIP * 2. / 3.;
+const LIFT: f64 = 0.0045;
 const PEDAL_DIP: f64 = 0.018;
 type Failure = Box<dyn std::error::Error>;
 
@@ -27,8 +34,7 @@ type Failure = Box<dyn std::error::Error>;
 /// Values here describe Geometry::published, including head eccentricity.
 fn reflected_head(head: f64) -> f64 {
     let l = 0.086;
-    head * (1. + (0.040_f64 / l).powi(2))
-        + 560. * (32.38e-6 * l / 3. + 83.44e-12 / l)
+    head * (1. + (0.040_f64 / l).powi(2)) + 560. * (32.38e-6 * l / 3. + 83.44e-12 / l)
 }
 
 // Steinway Spirio's one-third actuator Contact Point is the beginning
@@ -53,6 +59,8 @@ struct Intent {
     depth: f64,
     /// Absolute sagittal inclinations from the shared palm solve.
     pitches: Option<[f64; 3]>,
+    /// Rotation about the saddle-to-pad line at thumb opposition.
+    opposition: f64,
 }
 
 // Measured linear flexor moment arms in mm, Franko et al., 2011,
@@ -97,6 +105,12 @@ impl Intent {
             ]
         };
         let angle = self.pitches.unwrap_or(angle);
+        let (mut length, mut rise) = (0., 0.);
+        for j in 0..3 {
+            length += LINKS[i][j] * angle[j].cos();
+            rise += LINKS[i][j] * angle[j].sin();
+        }
+        let tilt = rise.atan2(length);
         let (mut angle_rate, mut normal, mut inward, mut inertia, mut excursion) =
             (0., 0., 0., 0., 0.);
         for j in 0..3 {
@@ -115,6 +129,11 @@ impl Intent {
             inward += dx;
             excursion += synergy[j] * FDP[i][j] * 0.001;
         }
+        // Rodrigues rotation of the endpoint velocity around the
+        // saddle-to-pad line. Rigid rotation preserves the link's
+        // kinetic form. Only the projection onto the key normal changes.
+        let c = self.opposition.cos();
+        normal = c * normal + (1. - c) * tilt.sin() * (normal * tilt.sin() - inward * tilt.cos());
         let scale = [1.20, 1., 1.04, 0.99, 0.90][i];
         Mechanism {
             limb: Limb {
@@ -139,13 +158,14 @@ impl Intent {
             },
             lever: Lever {
                 arm,
-                mass_kg: 0.074 + reflected_head(self.hammer) * RATIO * RATIO,
+                mass_kg: KEY + reflected_head(self.hammer) * RATIO * RATIO,
                 travel_m: WHITE_DIP,
                 return_n: 0.365,
                 spring_n_m: 8.,
                 resistance_n: 0.115,
                 bearing_ns_m: 0.22,
                 cushion_n_m: 148_000.,
+                rail_ns_m: 2. * (148_000. * KEY).sqrt(),
             },
         }
     }
@@ -161,26 +181,40 @@ fn ease(a: f64, b: f64, t: f64, duration: f64) -> (f64, f64) {
 
 /// A contraction until the jack escapes. The two normal inertias and
 /// finite soft pad decide when that happens and how fast the hammer goes.
-fn attack(m: Mechanism, speed: f64, out: Option<&mut Samples>) -> Result<AdaptiveState, String> {
+fn attack(
+    m: Mechanism,
+    (q, w): (f64, f64),
+    speed: f64,
+    out: Option<&mut Samples>,
+) -> Result<AdaptiveState, String> {
     let impact = 0.62 * (speed - 0.22).max(0.);
-    let mut state = AdaptiveState::new(0., &[0., impact, 0., 0.], 0.00005);
-    if !m.advance(&mut state, 0.30, Some(ESCAPE), |t| (t * speed, speed), out)? {
+    let pad = m.lever.arm * q;
+    // Plastic pickup of the resting roller. Conserve generalised
+    // momentum, leaving a non-negative loss at the repetition lever.
+    let mut state = AdaptiveState::new(0., &[pad, impact, q, w * KEY / m.lever.mass_kg], 0.00005);
+    if !m.advance(
+        &mut state,
+        0.55,
+        Some(ESCAPE),
+        |t| (pad + t * speed, speed),
+        out,
+    )? {
         return Err("finger did not trip the jack".into());
     }
     Ok(state)
 }
 
-fn rehearse(m: Mechanism, aim: f64) -> Result<f64, String> {
-    let (mut lo, mut hi) = (0.065, 2.5);
-    let mut best = (f64::INFINITY, 0.);
-    for _ in 0..16 {
+fn rehearse(m: Mechanism, rest: (f64, f64), aim: f64) -> Result<(f64, f64), String> {
+    let (mut lo, mut hi) = (0.025, 2.5);
+    let mut best = (f64::INFINITY, 0., 0.);
+    for _ in 0..20 {
         let speed = 0.5 * (lo + hi);
-        let s = attack(m, speed, None)?;
+        let s = attack(m, rest, speed, None)?;
         let error = s.u[3] * RATIO - aim;
         if error.abs() < best.0 {
-            best = (error.abs(), speed);
+            best = (error.abs(), speed, s.t);
         }
-        if error.abs() < 0.0005 {
+        if error.abs() < 0.0001 {
             break;
         }
         if error > 0. {
@@ -194,13 +228,84 @@ fn rehearse(m: Mechanism, aim: f64) -> Result<f64, String> {
             "outside rehearsal range for {aim} m/s, closest error {best:?}"
         ));
     }
-    Ok(best.1)
+    Ok((best.1, best.2))
+}
+
+/// Returning key after its last press. The next finger can intercept it
+/// before the damper is down. The old trajectory ends at that instant.
+struct Return {
+    start: f64,
+    samples: Vec<(f64, f64)>,
+    off: usize,
+}
+
+impl Return {
+    fn at(&self, t: f64) -> (f64, f64) {
+        let u = (t - self.start) * OBSERVE;
+        let i = u.floor() as usize;
+        if i + 1 >= self.samples.len() {
+            return (0., 0.);
+        }
+        let (q, w) = self.samples[i];
+        let (p, v) = self.samples[i + 1];
+        let f = u - i as f64;
+        (q + f * (p - q), w + f * (v - w))
+    }
+
+    /// Shoot for the intended instant of let-off as well as its speed.
+    /// Changing the touch time also changes how far the key has risen.
+    fn intercept(
+        &self,
+        m: Mechanism,
+        a: Intent,
+        cold: (f64, f64),
+    ) -> Result<(f64, (f64, f64)), String> {
+        let mut lo = self.start;
+        let mut hi = a.when;
+        if a.when - cold.1 >= self.start + (self.samples.len() - 1) as f64 / OBSERVE {
+            return Ok((cold.0, (0., 0.)));
+        }
+        if hi <= lo {
+            return Err("repeated note before release".into());
+        }
+        let mut best = (f64::INFINITY, 0., (0., 0.));
+        for _ in 0..18 {
+            let t = (lo + hi) * 0.5;
+            let rest = self.at(t);
+            if rest.0 > REPEAT {
+                lo = t;
+                continue;
+            }
+            let (speed, elapsed) = rehearse(m, rest, a.aim)?;
+            let error = t + elapsed - a.when;
+            if error.abs() < best.0 {
+                best = (error.abs(), speed, rest);
+            }
+            if error.abs() < 0.5 / CLOCK {
+                break;
+            }
+            if error > 0. {
+                hi = t;
+            } else {
+                lo = t;
+            }
+        }
+        if best.0 > 0.00020 {
+            return Err(format!(
+                "release too late for jack reset at {}, mismatch {:.3} ms",
+                a.when,
+                1000. * best.0
+            ));
+        }
+        Ok((best.1, best.2))
+    }
 }
 
 struct Performance {
     log: BufWriter<File>,
     motion: BufWriter<File>,
     events: Vec<(u32, &'static str, u8, f64)>,
+    returning: [Option<Return>; 88],
 }
 
 fn sample(s: f64) -> u32 {
@@ -219,21 +324,38 @@ impl Performance {
             log,
             motion: BufWriter::new(File::create_new(out.join("action.f32"))?),
             events: Vec::new(),
+            returning: std::array::from_fn(|_| None),
         })
     }
 
     fn play(&mut self, a: Intent) -> Result<(), Failure> {
         let mut m = a.assembly();
-        let motor = rehearse(m, a.aim)?;
+        let slot = (a.key - 21) as usize;
+        let prior = self.returning[slot].take();
+        let cold = rehearse(m, (0., 0.), a.aim)?;
+        let (motor, rest) = if let Some(last) = &prior {
+            last.intercept(m, a, cold)?
+        } else {
+            (cold.0, (0., 0.))
+        };
         let mut trace = Samples {
             rate: OBSERVE,
             data: Vec::new(),
         };
-        let mut state = attack(m, motor, Some(&mut trace))?;
+        let mut state = attack(m, rest, motor, Some(&mut trace))?;
         let escaped = state.t;
         let start = a.when - escaped;
         let v = state.u[3] * RATIO;
         let launch = sample(start + escaped);
+        let mut raised = false;
+        if let Some(last) = prior {
+            // Remove the superseded release, without disturbing the
+            // indices of any other key. The new solution owns the lever.
+            if self.events[last.off].0 >= sample(start) {
+                self.events[last.off].1 = "superseded";
+                raised = true;
+            }
+        }
         self.events.push((launch, "note_on", a.key, v));
         // The payload leaves with its own velocity. Its kinetic energy
         // is removed from the reflected inertia exactly once.
@@ -249,16 +371,45 @@ impl Performance {
             None,
             |t| {
                 if t < release {
-                    ease(escaped * motor, hold, t - escaped, 0.012)
+                    ease(
+                        m.lever.arm * rest.0 + escaped * motor,
+                        hold,
+                        t - escaped,
+                        0.012,
+                    )
                 } else {
                     ease(hold, -0.004, t - release, 0.024)
                 }
             },
             Some(&mut trace),
         )?;
+        let tail = (release * OBSERVE).ceil() as usize;
         self.save(
-            a.index, a.key, a.digit, start, launch, motor, v, reflected_head(a.hammer), m, &trace,
-        )
+            a.index,
+            a.key,
+            a.digit,
+            start,
+            launch,
+            motor,
+            v,
+            reflected_head(a.hammer),
+            m,
+            raised,
+            &trace,
+        )?;
+        let off = self.events.len() - 1;
+        if self.events[off].1 != "note_off" {
+            return Err("expected key return after escape".into());
+        }
+        self.returning[slot] = Some(Return {
+            start: start + tail as f64 / OBSERVE,
+            samples: trace.data[tail..]
+                .iter()
+                .map(|(u, _)| (u[2], u[3]))
+                .collect(),
+            off,
+        });
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -273,10 +424,10 @@ impl Performance {
         v: f64,
         hammer: f64,
         m: Mechanism,
+        mut raised: bool,
         trace: &Samples,
     ) -> Result<(), Failure> {
         let (mut peak, mut flex, mut ext, mut work) = (0_f64, 0_f64, 0_f64, 0.);
-        let mut raised = false;
         for (n, (u, f)) in trace.data.iter().enumerate() {
             let at = sample(start + n as f64 / trace.rate);
             let p = f.patch;
@@ -291,7 +442,7 @@ impl Performance {
             flex = flex.max(f.flexor);
             ext = ext.max(f.extensor);
             work += p.force * m.lever.arm * u[3] / trace.rate;
-            if key != 0 && (u[2] >= 0.0045) != raised {
+            if key != 0 && (u[2] >= LIFT) != raised {
                 raised = !raised;
                 self.events
                     .push((at, if raised { "lift" } else { "note_off" }, key, 0.));
@@ -360,6 +511,7 @@ impl Performance {
                 resistance_n: 1.5,
                 bearing_ns_m: 5.,
                 cushion_n_m: 225_000.,
+                rail_ns_m: 2. * (225_000_f64 * 0.26).sqrt(),
             },
         };
         let mut moves = Vec::new();
@@ -372,7 +524,13 @@ impl Performance {
             let [a, b, d] = f[..] else {
                 return Err("expected a pedal arc".into());
             };
-            if !a.is_finite() || a < end || b < a + 0.11 || !(0.0..=1.).contains(&d) || !b.is_finite() || b > 610. {
+            if !a.is_finite()
+                || a < end
+                || b < a + 0.11
+                || !(0.0..=1.).contains(&d)
+                || !b.is_finite()
+                || b > 610.
+            {
                 return Err(format!("invalid pedal arc {a}–{b}").into());
             }
             moves.push((a, b, d));
@@ -412,12 +570,13 @@ impl Performance {
                 last = depth;
             }
         }
-        self.save(0, 0, 0, 0., 0, 0., 0., 0., m, &trace)
+        self.save(0, 0, 0, 0., 0, 0., 0., 0., m, false, &trace)
     }
 
     fn finish(mut self, out: &Path) -> Result<(), Failure> {
         self.log.flush()?;
         self.motion.flush()?;
+        self.events.retain(|e| e.1 != "superseded");
         self.events.sort_by_key(|e| e.0);
         let mut file = BufWriter::new(File::create_new(out.join("performance.csv"))?);
         writeln!(file, "sample,event,key,value")?;
@@ -442,8 +601,10 @@ fn main() -> Result<(), Failure> {
         .skip(1)
     {
         let f: Vec<_> = line.split(',').collect();
-        if !matches!(f.len(), 9 | 12) {
-            return Err("expected nine fields plus optional three joint angles".into());
+        if !matches!(f.len(), 9 | 12 | 13) {
+            return Err(
+                "expected nine fields plus optional three inclinations and opposition".into(),
+            );
         }
         let a = Intent {
             index: f[0].parse()?,
@@ -455,11 +616,12 @@ fn main() -> Result<(), Failure> {
             hammer: f[6].parse()?,
             lateral: f[7].parse()?,
             depth: f[8].parse()?,
-            pitches: if f.len() == 12 {
+            pitches: if f.len() >= 12 {
                 Some([f[9].parse()?, f[10].parse()?, f[11].parse()?])
             } else {
                 None
             },
+            opposition: if f.len() == 13 { f[12].parse()? } else { 0. },
         };
         if !(1..=5).contains(&a.digit)
             || !(21..=108).contains(&a.key)
@@ -470,6 +632,8 @@ fn main() -> Result<(), Failure> {
             || !(0.0..=0.15).contains(&a.lateral.abs())
             || !(0.001..=0.05).contains(&a.hammer)
             || a.pitches.is_some_and(|v| v.iter().any(|p| !p.is_finite()))
+            || !(0.0..=1.12).contains(&a.opposition)
+            || (a.digit != 1 && a.opposition != 0.)
             || !(0.008..=0.2).contains(&a.assembly().limb.jacobian)
         {
             return Err(format!("invalid finger {a:?}").into());
@@ -478,4 +642,110 @@ fn main() -> Result<(), Failure> {
     }
     perf.foot(&input.join("foot.csv"))?;
     perf.finish(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn forefinger() -> Intent {
+        Intent {
+            index: 0,
+            key: 60,
+            digit: 2,
+            when: 1.,
+            lift: 1.08,
+            aim: 2.4,
+            hammer: 0.0087,
+            lateral: -0.03,
+            depth: 0.026,
+            pitches: Some([0.06, 0.95, 1.48]),
+            opposition: 0.,
+        }
+    }
+
+    #[test]
+    fn g0_pad_series_pressure_and_contact_work() {
+        let model = forefinger().assembly();
+        let p = model.limb.pad;
+        assert_eq!(p.contact(-0.001, 1.).force, 0.);
+        let mut last = 0.;
+        for i in 1..=60 {
+            let d = i as f64 * 0.0001;
+            let r = p.contact(d, 0.);
+            assert!((r.skin_m + r.pulp_m - d).abs() < 1e-12);
+            let pressure = r.force / r.area_m2;
+            for (s, h, modulus) in [
+                (r.skin_m, p.skin_m, p.skin_pa),
+                (r.pulp_m, p.pulp_m, p.pulp_pa),
+            ] {
+                assert!((pressure - modulus * s / (h - s)).abs() < pressure * 1e-10);
+            }
+            assert!(r.force > last);
+            last = r.force;
+            for v in [-2., -0.1, 0.1, 2.] {
+                let f = p.contact(d, v).force;
+                assert!(f >= 0. && (f - r.force) * v >= 0.);
+            }
+        }
+        let f = model.forces(&[0.003, 0., 0., 0.], (0., 0.));
+        assert!((f.lever_n - f.patch.force * model.lever.arm).abs() < 1e-12);
+        assert!(f.ligament_nm < 0. && f.extensor > f.flexor);
+    }
+
+    #[test]
+    fn g3_same_command_different_tissues_change_the_blow() {
+        let m = forefinger().assembly();
+        let (command, time) = rehearse(m, (0., 0.), 2.4).unwrap();
+        let fire = |mechanism| attack(mechanism, (0., 0.), command, None).unwrap();
+        let a = fire(m);
+        assert!((a.u[3] * RATIO - 2.4).abs() < 0.001);
+        assert!((0.020_f64..0.095).contains(&time));
+        assert!((a.u[2] - ESCAPE).abs() < 1e-8);
+        for i in 0..4 {
+            let mut b = m;
+            match i {
+                0 => b.limb.pad.pulp_pa *= 1.7,
+                1 => b.limb.pad.skin_pa *= 1.7,
+                2 => b.limb.tendon_n_m *= 1.5,
+                _ => b.limb.ligament_nm_rad *= 1.7,
+            }
+            let v = fire(b);
+            assert!((a.t - v.t).abs() > 1e-7);
+            assert!((a.u[3] - v.u[3]).abs() > 1e-6);
+        }
+        let free = 0.5 * (m.lever.mass_kg - KEY) * a.u[3].powi(2);
+        let launch = 0.5 * reflected_head(forefinger().hammer) * (a.u[3] * RATIO).powi(2);
+        assert!((free - launch).abs() < 1e-14);
+    }
+
+    #[test]
+    fn g3_repetition_observes_the_return_and_refuses_an_unreset_jack() {
+        let a = forefinger();
+        let m = a.assembly();
+        let mut bare = m;
+        bare.lever.mass_kg = KEY;
+        let mut u = AdaptiveState::new(0., &[-0.003, 0., WHITE_DIP, 0.], 0.00005);
+        let mut trace = Samples {
+            rate: OBSERVE,
+            data: vec![],
+        };
+        bare.advance(&mut u, 0.125, None, |_| (-0.003, 0.), Some(&mut trace))
+            .unwrap();
+        let last = Return {
+            start: 0.94,
+            samples: trace.data.iter().map(|(v, _)| (v[2], v[3])).collect(),
+            off: 0,
+        };
+        let cold = rehearse(m, (0., 0.), a.aim).unwrap();
+        let (speed, rest) = last.intercept(m, a, cold).unwrap();
+        assert!(rest.0 > 0. && rest.0 <= REPEAT && rest.1 < 0.);
+        let blow = attack(m, rest, speed, None).unwrap();
+        assert!((blow.u[3] * RATIO - a.aim).abs() < 0.001);
+        assert!((rest.0 - last.at(a.when - blow.t).0).abs() < 0.00002);
+        assert!(last.intercept(m, Intent { when: 0.95, ..a }, cold).is_err());
+        assert_eq!(damper_lift(0.002), 0.);
+        assert!((damper_lift(0.006) - 0.5).abs() < 1e-12);
+        assert_eq!(damper_lift(0.014), 1.);
+    }
 }

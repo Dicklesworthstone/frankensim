@@ -92,6 +92,7 @@ pub struct Lever {
     pub resistance_n: f64,
     pub bearing_ns_m: f64,
     pub cushion_n_m: f64,
+    pub rail_ns_m: f64,
 }
 
 #[derive(Default, Clone, Copy)]
@@ -142,7 +143,14 @@ impl Mechanism {
         let drive = a.flexion * flexor - a.extension * extensor + ligament_nm / a.jacobian;
         // Preloaded upper rest and a compressible, dissipative punching
         // at the lower stop. The regularized bearing drag always opposes w.
-        let top = (l.return_n - l.cushion_n_m * q).max(0.) * (1. - 3. * w).max(0.);
+        // The back rail cloth arrests the returning key. A unilateral
+        // critically damped support, with a fixed lining coefficient
+        // irrespective of the hammer reflected through the jack.
+        let top = if l.cushion_n_m * q <= l.return_n {
+            (l.return_n - l.cushion_n_m * q - l.rail_ns_m * w).max(0.)
+        } else {
+            0.
+        };
         let bottom = l.cushion_n_m * (q - l.travel_m).max(0.) * (1. + 4. * w).max(0.);
         let return_force = l.return_n
             + l.spring_n_m * q
