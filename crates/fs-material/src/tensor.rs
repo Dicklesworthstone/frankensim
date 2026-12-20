@@ -193,6 +193,13 @@ pub fn rotate_mandel(principal: [[f64; 6]; 6], rotation: [[f64; 3]; 3]) -> [[f64
 /// `[xx, yy, zz, √2 xy, √2 yz, √2 zx]` induced by a 3×3 rotation `rotation`.
 #[must_use]
 pub fn mandel_rotation(rotation: [[f64; 3]; 3]) -> [[f64; 6]; 6] {
+    if rotation == [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]] {
+        let mut identity = [[0.0; 6]; 6];
+        for i in 0..6 {
+            identity[i][i] = 1.0;
+        }
+        return identity;
+    }
     let basis = mandel_basis();
     let mut transform = [[0.0; 6]; 6];
     for principal in 0..6 {

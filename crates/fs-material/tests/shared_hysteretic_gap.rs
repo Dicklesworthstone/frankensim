@@ -43,7 +43,12 @@ fn medium(mu: f64, gap: f64, turns: u32, varying: bool) -> ResolvedInductor {
                     dims: MAGNETIC_PERMEABILITY_DIMS,
                 }
             },
-            validity: ValidityDomain::unconstrained(),
+            validity: ValidityDomain::unconstrained().with_quantity(
+                "T",
+                QuantitySpec::dimensional(Temperature::DIMS),
+                290.0,
+                310.0,
+            ),
             interpolation: if varying {
                 InterpolationPolicy::LinearInside
             } else {
