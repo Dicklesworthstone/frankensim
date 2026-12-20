@@ -19,7 +19,7 @@ const code=(c:string)=>c===","?"Comma":c==="."?"Period":"Key"+c;
 const bindings=new Map<string,number>();
 const held=new Map<string,number>(),pressed=new Set<string>();
 const index=organ.keys.map(k=>ids.indexOf(k));
-let offset=0,selected=0,lens:"organ"|"keys"="organ";
+let selected=0,played=false,lens:"organ"|"keys"="organ";
 // A picked pipe can belong to a rank outside the playable compass. Its
 // camera label follows the case index, while the graph follows the last key.
 let framed:number|undefined;
@@ -75,12 +75,12 @@ async function gallery(){
   };
   wake();
 }
-void gallery().catch(()=>{el("renderer").textContent="3D unavailable · keyboard still active";});
+void gallery().catch(()=>{el("renderer").textContent="3D unavailable";});
 
 function pressure(){
   const p=18*selected;
   el("probe").textContent=name(selected);
-  el("rms").textContent=probes[p]!.toFixed(1)+" Pa RMS";
+  el("rms").textContent=keys[0]!.disabled?"— Pa RMS":probes[p]!.toFixed(1)+" Pa RMS";
   el("end").textContent=selected<compass?"Open top":"Stopper";
   let path="";
   for(let j=0;j<=16;j++){
@@ -118,10 +118,20 @@ function drawHistory(){
 let context:AudioContext,voice:AudioWorkletNode;
 function failed(error:unknown){
   console.error(error);
-  status.textContent="Audio unavailable. Reload in a browser with AudioWorklet and WebAssembly.";
+  if(voice)voice.port.onmessage=null;
+  releaseAll();
+  if(context)context.onstatechange=null;
+  if(context&&context.state!=="closed")void context.close().catch(console.error);
   for(const key of keys)key.disabled=true;
   for(const button of stopButtons)button.setAttribute("disabled","");
   shared.setAttribute("disabled","");
+  probes.fill(0);
+  pressure();
+  el("swing").removeAttribute("d");
+  el("draw").textContent="— L/s";
+  el("chest").textContent="— Pa";
+  el("notes").textContent="No audio";
+  status.textContent="Audio unavailable. Reload in a browser with AudioWorklet and WebAssembly.";
 }
 async function prepare(){
   context=new AudioContext({sampleRate:48000,latencyHint:"interactive"});
@@ -170,7 +180,12 @@ async function prepare(){
     button.removeAttribute("disabled");
   });
   voice.connect(receiver).connect(context.destination);
+  context.onstatechange=()=>{
+    if(context.state==="closed")failed(Error("Audio context closed"));
+  };
   keys.forEach(k=>k.disabled=false);
+  pressure();
+  el("notes").textContent="Ready";
   status.textContent="Try Z + A D G";
 }
 
@@ -180,10 +195,9 @@ function display(){
   pressure();
 }
 function range(base:number){
-  offset=base;
   bindings.clear();
   keys.forEach((key,i)=>{
-    const c=(Math.floor(i/compass)*compass===offset?upper:lower)[i%compass]!;
+    const c=(Math.floor(i/compass)*compass===base?upper:lower)[i%compass]!;
     if(c!==" "){
       bindings.set(code(c),i);
       key.setAttribute("aria-keyshortcuts",c);
@@ -191,10 +205,11 @@ function range(base:number){
     key.setAttribute("aria-label",name(i)+(c===" "?"":" · "+c));
     key.lastChild!.textContent=c;
   });
-  if(!pressed.size)selected=offset;
+  // Only preview the assignment before the first note. Remapping keys
+  // must preserve the last pipe's decay and any audio startup error.
+  if(!played){selected=base;pressure();}
   el("manual").setAttribute("aria-pressed",String(!base));
   el("pedal").setAttribute("aria-pressed",String(!!base));
-  display();
 }
 function release(source:string){
   const i=held.get(source);
@@ -204,8 +219,11 @@ function release(source:string){
     pressed.delete(ids[i]!);
     voice.port.postMessage([i,false]);
     keys[i]!.setAttribute("aria-pressed","false");
-    if(i===selected&&held.size)selected=Array.from(held.values()).at(-1)!;
-    if(framed!==undefined&&held.size)frame(organ.keys.indexOf(ids[selected]!));
+    if(i===selected&&held.size){
+      selected=Array.from(held.values()).at(-1)!;
+      // Follow a released mouth only if it was the one in view.
+      if(framed===organ.keys.indexOf(ids[i]!))frame(organ.keys.indexOf(ids[selected]!));
+    }
     display();
   }
 }
@@ -222,6 +240,7 @@ function press(source:string,i:number){
     keys[i]!.setAttribute("aria-pressed","true");
   }
   held.set(source,i);
+  played=true;
   selected=i;
   if(framed!==undefined)frame(organ.keys.indexOf(key));
   display();
@@ -263,8 +282,13 @@ const keys=ids.slice(0,2*compass).map((_,j)=>{
     }
   };
   key.onblur=()=>{release("Space");release("Enter");release("NumpadEnter");};
+  let tapTimer:number|undefined;
   key.onclick=e=>{
-    if(e.detail===0){const source="tap"+j;press(source,j);setTimeout(()=>release(source),450);}
+    if(e.detail!==0)return;
+    const source="tap"+j;
+    window.clearTimeout(tapTimer);
+    press(source,j);
+    tapTimer=window.setTimeout(()=>release(source),450);
   };
   key.onpointerdown=e=>{
     if(e.button!==0)return;

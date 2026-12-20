@@ -93,16 +93,6 @@ try{
     assert.ok(targets.includes("rgba16float×4"));
     assert.ok(targets.includes("depth32float×4"));
   }
-  // Picking the central C2 outside the playable compass must not label
-  // its mouth with the C4 that is selected on the keyboard.
-  if(!phone){
-    const box=await page.locator("#organ").boundingBox();
-    await page.mouse.click(box.x+box.width*.5,box.y+box.height*.34);
-    await page.waitForSelector('#organ[data-framing^="-"]');
-    await page.waitForFunction(()=>window.pipeLabel==="Pedal 8′ · C2");
-    assert.equal(await page.innerText("#probe"),"C4");
-    await page.click("#whole");
-  }
   // G5. The first key opens two real pipes. Keep the browser tap live
   // through a stop change to detect restarts of the foundation pipe.
   await down("a");
@@ -144,6 +134,23 @@ try{
   await page.waitForFunction(()=>parseFloat(document.querySelector("#rms").textContent)>10);
   assert.equal(await held(),3);
   await shot("chord");
+  // Inspect C2 outside the playable compass. Releasing either an unrelated
+  // key or the one under the probe must leave the picked mouth in view.
+  if(!phone){
+    const box=await page.locator("#organ").boundingBox();
+    await page.mouse.click(box.x+box.width*.5,box.y+box.height*.34);
+    await page.waitForSelector('#organ[data-framing^="-"]');
+    await page.waitForFunction(()=>window.pipeLabel==="Pedal 8′ · C2");
+    const picked=await page.getAttribute("#organ","data-framing");
+    assert.equal(await page.innerText("#probe"),"G4");
+    await up("a");
+    assert.equal(await page.getAttribute("#organ","data-framing"),picked);
+    await up("g");
+    assert.equal(await page.innerText("#probe"),"E4");
+    assert.equal(await page.getAttribute("#organ","data-framing"),picked);
+    await page.click("#whole");
+    await down("ag");
+  }
   await page.click("#keys");
   await page.waitForSelector('#organ[data-ready="keys"]');
   await shot("keys");
@@ -155,6 +162,9 @@ try{
   await page.click("#field");
   await page.waitForFunction(()=>samples.length>48000);
   await up("adg");
+  await page.keyboard.press("2");
+  assert.equal(await page.innerText("#probe"),"G4","remapping lost the last release");
+  await page.keyboard.press("1");
   for(const c of "asdfghjk"){await down(c);await page.waitForTimeout(155);await up(c);}
   await page.click("#shared");
   assert.equal(await page.getAttribute("#shared","aria-pressed"),"true");
@@ -235,6 +245,15 @@ try{
   await page.mouse.move(x(1),foot.y+.8*foot.height);
   assert.equal(await held(),0);assert.equal(await bass(),1);
   await page.mouse.up();assert.equal(await bass(),0);
+  // A second accessible activation owns its full tap after Release all.
+  assert.equal(await page.locator("#board button").first().evaluate(async key=>{
+    const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+    key.click();await wait(250);
+    document.querySelector("#release").click();
+    key.click();await wait(300);
+    return key.getAttribute("aria-pressed");
+  }),"true");
+  await page.waitForSelector('#board [aria-pressed="true"]',{state:"detached"});
   // G2. The highest manual key also speaks D7. Exercise the shipped
   // card and the WASM admission checks before measuring the frequency.
   const trebleHz=await page.evaluate(()=>{
@@ -293,6 +312,23 @@ try{
   assert.ok(coupled[1]>=150 && coupled[1]<155);
   assert.equal(coupled[2],-1,"2′ supply must be isolated");
   assert.ok(coupled[3]>=150 && coupled[3]<155,"4′ flute must draw from the chest");
+  if(!url){
+    console.log("Testing intentional audio shutdown and blocked local WASM download");
+    await down("ag");
+    await page.waitForFunction(()=>parseFloat(document.querySelector("#draw").textContent)>0.1);
+    await page.evaluate(()=>window.rec.context.close());
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("unavailable"));
+    assert.equal(await held(),0);
+    assert.equal(await page.innerText("#draw"),"— L/s");
+    assert.equal(await page.innerText("#chest"),"— Pa");
+    await up("ag");
+    await page.route("**/*.wasm",route=>route.abort());
+    await page.reload();
+    await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("unavailable"));
+    await page.keyboard.press("2");
+    assert.match(await page.innerText("#status"),/Audio unavailable/);
+    assert.equal(await page.locator("#board button:enabled").count(),0);
+  }
   assert.deepEqual(errors,[]);
   console.log("Keyboard, shared contact, slide, touch and release passed");
 }finally{await browser?.close();await server?.close();}
