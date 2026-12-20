@@ -1,0 +1,13 @@
+[package]
+name = "aeroacoustic"
+edition = "2024"
+version = "0.1.0"
+publish = false
+description = "Raw WebAssembly ABI for declarative geometry and pressure-driven ducts"
+
+[workspace]
+
+[dependencies]
+fs-geom = { path = "../../crates/fs-geom" }
+fs-math = { path = "../../crates/fs-math" }
+fs-rep-frep = { path = "../../crates/fs-rep-frep" }

@@ -9,7 +9,8 @@
 #![forbid(unsafe_code)]
 
 use fs_couple::aeroacoustic_device::{
-    AeroacousticDevice, DEVICE_JET_NODES, DEVICE_SAMPLE_RATE, MAX_SIDE_PORTS,
+    AeroacousticDevice, AeroacousticDeviceSpec, DEVICE_JET_NODES, DEVICE_SAMPLE_RATE,
+    MAX_SIDE_PORTS,
 };
 use std::cell::RefCell;
 
@@ -19,6 +20,8 @@ pub const BLOCK_FRAMES: usize = 128;
 pub const TELEMETRY_STRIDE: usize = 8;
 const SCALARS: usize = 16;
 const JET_POINTS: usize = DEVICE_JET_NODES + 1;
+// The live editor keeps 4096 probe rows, with a 64 MiB history budget.
+const MAX_PROBES: usize = 4096;
 
 struct ActiveDevice {
     device: AeroacousticDevice,
@@ -39,10 +42,16 @@ thread_local! {
 /// # Errors
 /// Returns a refusal string if `.fsim` syntax or physical parameters are invalid.
 pub fn load_fsim(src: &str, flags: u32) -> Result<Vec<f32>, String> {
-    let device = AeroacousticDevice::from_fsim(src, flags)?;
+    let spec = AeroacousticDeviceSpec::parse_fsim(src)?;
+    let port_count = spec.side_ports.len().min(MAX_SIDE_PORTS);
+    // Bound the mesh before allocating any arrays. A maximal u32 cell
+    // count would wrap cells + 1 on wasm32.
+    if spec.duct_cells > MAX_PROBES - (SCALARS + 1 + JET_POINTS + 2 * port_count + 2) {
+        return Err("Duct mesh exceeds the 4096-column telemetry budget".into());
+    }
+    let device = AeroacousticDevice::from_spec(spec, flags)?;
     let s = &device.spec;
     let bore_nodes = device.duct_node_count();
-    let port_count = s.side_ports.len().min(MAX_SIDE_PORTS);
     let probes = SCALARS + bore_nodes + JET_POINTS + 2 * port_count + 2;
 
     let mut header = vec![
@@ -139,12 +148,16 @@ pub fn preset_drive(index: u32) -> f64 {
 /// Rasterize the active device's compiled 3D `Frep` CSG regions over a sagittal `(x, y, z=0)` grid.
 #[must_use]
 pub fn csg_slice(x0: f64, x1: f64, y0: f64, y1: f64, nx: usize, ny: usize) -> Vec<u8> {
-    if nx == 0 || ny == 0 || nx * ny > 131_072 {
+    if nx == 0 || ny == 0 || nx > 131_072 / ny || ![x0, x1, y0, y1].into_iter().all(f64::is_finite)
+    {
         return Vec::new();
     }
     ACTIVE.with(|slot| {
         slot.borrow().as_ref().map_or_else(Vec::new, |e| {
-            e.device.spec.csg.sample_slice_xy(x0, x1, y0, y1, 0.0, nx, ny)
+            e.device
+                .spec
+                .csg
+                .sample_slice_xy(x0, x1, y0, y1, 0.0, nx, ny)
         })
     })
 }
