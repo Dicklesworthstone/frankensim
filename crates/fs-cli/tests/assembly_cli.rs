@@ -291,9 +291,33 @@ fn binary_runs_three_assemblies_explains_and_resumes_interrupted_run() {
     assert!(reopened.status.success(), "{}", s(&reopened.stderr));
     let resumed = parse_canonical_json(&s(&reopened.stdout)).unwrap();
     let direct = parse_canonical_json(&ej1).unwrap();
-    for key in ["probe_series", "qoi_budget"] {
-        assert_eq!(field(&resumed, key), field(&direct, key), "retained {key}");
-    }
+    assert_eq!(
+        field(&resumed, "probe_series"),
+        field(&direct, "probe_series"),
+        "retained probe_series"
+    );
+    let strip_wall_s = |v: &JsonValue| -> JsonValue {
+        fn walk(node: &JsonValue) -> JsonValue {
+            match node {
+                JsonValue::Object(map) => JsonValue::Object(
+                    map.iter()
+                        .filter(|(k, _)| k.as_str() != "wall_s")
+                        .map(|(k, val)| (k.clone(), walk(val)))
+                        .collect(),
+                ),
+                JsonValue::Array(items) => {
+                    JsonValue::Array(items.iter().map(walk).collect())
+                }
+                other => other.clone(),
+            }
+        }
+        walk(v)
+    };
+    assert_eq!(
+        strip_wall_s(field(&resumed, "qoi_budget")),
+        strip_wall_s(field(&direct, "qoi_budget")),
+        "retained qoi_budget (excluding measured wall_s)"
+    );
 
     // 3. Assembly 2 (two-body conduction with tracked NBS C447 Al + Atkins 1964 joint)
     let out2 = bin_run(&[
@@ -475,7 +499,7 @@ fn binary_legacy_run_project_and_run_program_fs_paths_remain_unchanged() {
     std::fs::write(
         &prog,
         format!(
-            "(study \"legacy_cooling_program\" (seed 0x7) (versions (constellation :lock \"2026-07-06\")) (budget (wall 60s) (mem 64MiB)) (capability :cores 1 :mem 64MiB :wall 60s :ops (cooling.*)) (let p (cooling.project \"{}\")) (cooling.import p :sources (\"{}\") :unit \"m\" :max-hole-edges 0) (cooling.run p :materials (\"{}\")))\n",
+            "(study \"legacy_cooling_program\" (seed 0x7) (versions (constellation :lock \"2026-07-06\")) (budget (wall 60s) (mem 128MiB)) (capability :cores 1 :mem 128MiB :wall 60s :ops (cooling.*)) (let p (cooling.project \"{}\")) (cooling.import p :sources (\"{}\") :unit \"m\" :max-hole-edges 0) (cooling.run p :materials (\"{}\")))\n",
             fsim.display(), stl.display(), pack.display(),
         ),
     )
@@ -494,11 +518,33 @@ fn binary_legacy_run_project_and_run_program_fs_paths_remain_unchanged() {
     );
     let j2 = s(&out2.stdout);
     assert!(j2.contains("\"verb\":\"cooling.run\"") && j2.contains("\"status\":\"completed\""));
-    for key in ["run", "report_content_hash", "package_root", "verdict"] {
+    // Durable FrankenScript program stage claims add a ledger op ahead of
+    // `cooling.import`, shifting the ledger-local `import_op` id recorded in
+    // Stage 0's `import-verify` receipt (and thus its hash inside the report).
+    // Run identity, package root, verdict, and every report byte outside that
+    // single Stage-0 receipt hash must match identically.
+    for key in ["run", "package_root", "verdict"] {
         assert_eq!(jstr(&j2, key), jstr(&j1, key), "FrankenScript {key}");
     }
 
-    // G3: the saved program must leave a usable report after the process exits.
+    // G3: both routes must leave a usable report after the process exits, and
+    // their exported HTML/JSON must match byte-for-byte once the single
+    // Stage-0 `import-verify` receipt hash is normalized.
+    let export1 = bin_run(&[
+        "--json",
+        "report",
+        heatsink_golden::RUN_ID,
+        l1.to_str().unwrap(),
+    ]);
+    assert!(export1.status.success(), "{}", s(&export1.stderr));
+    let receipt1 = s(&export1.stdout);
+    let html1 = std::fs::read(jstr(&receipt1, "report_html")).unwrap();
+    assert_eq!(
+        hash_domain("org.frankensim.report.engineering.v1", &html1).to_hex(),
+        heatsink_golden::REPORT_HASH
+    );
+    let twin1 = std::fs::read_to_string(jstr(&receipt1, "report_json")).unwrap();
+
     let export = bin_run(&[
         "--json",
         "report",
@@ -510,10 +556,43 @@ fn binary_legacy_run_project_and_run_program_fs_paths_remain_unchanged() {
     let html = std::fs::read(jstr(&receipt, "report_html")).unwrap();
     assert_eq!(
         hash_domain("org.frankensim.report.engineering.v1", &html).to_hex(),
-        heatsink_golden::REPORT_HASH
+        jstr(&j2, "report_content_hash")
     );
     let twin = std::fs::read_to_string(jstr(&receipt, "report_json")).unwrap();
+    let report1 = parse_canonical_json(&twin1).expect("exported direct engineering report");
     let report = parse_canonical_json(&twin).expect("exported engineering report");
+    let stage0_receipt = |rep: &JsonValue| -> String {
+        let JsonValue::Array(stages) = field(rep, "stages") else {
+            panic!("missing stages in report");
+        };
+        let stage0 = stages
+            .iter()
+            .find(|st| field(st, "stage") == &JsonValue::String("import-verify".into()))
+            .expect("missing import-verify stage");
+        let JsonValue::String(h) = field(stage0, "receipt_hash") else {
+            panic!("missing import-verify receipt hash");
+        };
+        h.clone()
+    };
+    let h1 = stage0_receipt(&report1);
+    let h2 = stage0_receipt(&report);
+    assert_eq!(twin1.matches(&h1).count(), 1);
+    assert_eq!(twin.matches(&h2).count(), 1);
+    let zero_hash = "0".repeat(64);
+    assert_eq!(
+        twin1.replacen(&h1, &zero_hash, 1),
+        twin.replacen(&h2, &zero_hash, 1),
+        "FrankenScript report JSON differs beyond Stage-0 import-verify provenance"
+    );
+    let html1_str = String::from_utf8(html1).expect("utf-8 direct html");
+    let html2_str = String::from_utf8(html).expect("utf-8 program html");
+    assert_eq!(html1_str.matches(&h1).count(), 1);
+    assert_eq!(html2_str.matches(&h2).count(), 1);
+    assert_eq!(
+        html1_str.replacen(&h1, &zero_hash, 1),
+        html2_str.replacen(&h2, &zero_hash, 1),
+        "FrankenScript report HTML differs beyond Stage-0 import-verify provenance"
+    );
     let JsonValue::Array(requirements) = field(&report, "requirements") else {
         panic!("missing report requirements");
     };

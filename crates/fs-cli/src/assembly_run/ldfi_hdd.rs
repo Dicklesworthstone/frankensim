@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::path::Path;
 
 use fs_bisect::hdd::{
     HddBudget, HddNode, HddOracle, HddOutcome, HddReceipt, OracleVerdict, hdd_minimize,
@@ -268,6 +269,69 @@ where
         receipt,
         ledger_why_provenance_terms: why_provenance.map_or(0, |w| w.minimal_input_sets.len()),
     })
+}
+
+/// Analyze a completed assembly run retained in `ledger_path` using real
+/// requirement margins, measured 8-term uncertainty half-widths, and
+/// `fs-ledger::explain_why_provenance` via [`find_minimal_failure_cutsets`].
+///
+/// Returns `None` when the ledger/run cannot be loaded or the assembly declared
+/// no requirements with a retained QoI uncertainty budget.
+pub(crate) fn analyze_assembly_run_ldfi_cutsets(
+    ledger_path: &Path,
+    run_id: &str,
+) -> Option<LdfiCutsetReport> {
+    let parsed_id = crate::SolveRunId::parse_hex(run_id)?;
+    let ledger = fs_ledger::Ledger::open(ledger_path.to_str()?).ok()?;
+    let exp = super::explain_assembly_run(&ledger, parsed_id).ok()?;
+    let budget_json = exp.qoi_budget_json.as_deref()?;
+    let budget = super::budget::EvaluatedQoiBudget::from_json(budget_json).ok()?;
+
+    // Pick the tightest finite declared requirement margin as the LDFI target.
+    let tightest = budget
+        .requirements
+        .iter()
+        .filter(|r| r.nominal_margin.is_finite())
+        .min_by(|a, b| a.nominal_margin.total_cmp(&b.nominal_margin))?;
+    let baseline_margin = tightest.nominal_margin;
+
+    // Collect every measured positive uncertainty half-width on this QoI as an
+    // explicit adversarial physical factor.
+    let mut factors: Vec<PhysicalFactor> = Vec::new();
+    for term in &budget.terms {
+        if term.qoi != tightest.qoi {
+            continue;
+        }
+        let Some(hw) = term.value.filter(|v| v.is_finite() && *v > 0.0) else {
+            continue;
+        };
+        let fid = FaultId(factors.len() as u32);
+        factors.push(PhysicalFactor {
+            fault_id: fid,
+            name: format!("{}:{}", term.qoi, term.kind),
+            nominal: 0.0,
+            adversarial_interval: Interval::new(-hw, hw),
+            sensitivity: -1.0,
+            provenance_tag: Some(term.owner.clone()),
+        });
+    }
+
+    // Query real fs-ledger why-provenance on the final durable stage receipt artifact.
+    let why = exp
+        .stages
+        .last()
+        .and_then(|(_, _, receipt_hex)| fs_blake3::ContentHash::from_hex(receipt_hex))
+        .and_then(|h| ledger.explain_why_provenance(&h, 8).ok().flatten());
+
+    find_minimal_failure_cutsets(&factors, why.as_ref(), LdfiCutsetConfig::default(), |faults| {
+        let reduction: f64 = faults
+            .iter()
+            .filter_map(|fid| factors.get(fid.0 as usize))
+            .map(|f| f.adversarial_interval.hi())
+            .sum();
+        baseline_margin - reduction
+    })
+    .ok()
 }
 
 /// Payload stored inside each [`HddNode`] when shrinking a `.fsim` AST.
@@ -749,5 +813,125 @@ mod tests {
         let json = report.to_json();
         assert!(json.contains("\"final_parts\":2"));
         assert!(json.contains("\"confirmed_one_minimal\":true"));
+    }
+
+    #[test]
+    fn cli_ldfi_cutsets_shrink_and_multifidelity_prune_wire_live_outputs_in_json_and_text() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .to_path_buf();
+        let dir = std::env::temp_dir().join(format!(
+            "fs-cli-ldfi-galois-live-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let run_cli = |args: &[&str]| crate::run(args.iter().map(|s| (*s).to_owned()));
+
+        // 1. Live `run --ldfi-cutsets` in JSON mode emits real ldfi_cutsets report over slab requirement.
+        let asm = root.join("examples/assemblies/srm1453_slab.fsim");
+        let pack = root.join("examples/assemblies/packs/eps-nist-srm1453-2013.fsmcdpk");
+        let db = dir.join("ldfi.db");
+        let out_json = run_cli(&[
+            "--json",
+            "run",
+            asm.to_str().unwrap(),
+            db.to_str().unwrap(),
+            "--materials",
+            pack.to_str().unwrap(),
+            "--analysis",
+            "stationary",
+            "--ldfi-cutsets",
+        ]);
+        assert_eq!(out_json.exit_code, crate::exit::SUCCESS, "{}", out_json.stderr);
+        let parsed = crate::json_read::JsonValue::parse(&out_json.stdout).unwrap();
+        let ldfi = parsed.get("ldfi_cutsets").expect("JSON must carry ldfi_cutsets");
+        assert_eq!(ldfi.str_field("schema"), Some("frankensim.ldfi.cutset.v1"));
+        assert!(ldfi.f64_field("scenarios_tested").unwrap() >= 1.0);
+        assert!(ldfi.f64_field("ledger_why_provenance_terms").unwrap() >= 1.0);
+
+        // Text mode preserves `ldfi_cutsets_status=ready_max_k_3` AND emits `ldfi_cutsets=`.
+        let db_txt = dir.join("ldfi_txt.db");
+        let out_txt = run_cli(&[
+            "run",
+            asm.to_str().unwrap(),
+            db_txt.to_str().unwrap(),
+            "--materials",
+            pack.to_str().unwrap(),
+            "--analysis",
+            "stationary",
+            "--ldfi-cutsets",
+        ]);
+        assert_eq!(out_txt.exit_code, crate::exit::SUCCESS, "{}", out_txt.stderr);
+        assert!(
+            out_txt.stdout.contains("ldfi_cutsets_status=ready_max_k_3"),
+            "stdout={}",
+            out_txt.stdout
+        );
+        assert!(
+            out_txt.stdout.contains("ldfi_cutsets={\"schema\":\"frankensim.ldfi.cutset.v1\""),
+            "stdout={}",
+            out_txt.stdout
+        );
+
+        // 2. Live `run --shrink-counterexample` emits `hdd_shrink` in JSON stderr on broken assembly.
+        let bad_asm = dir.join("bad_shrink.fsim");
+        std::fs::write(
+            &bad_asm,
+            "(assembly \"bad-shrink\"\n  (units si)\n  (seed 0x1)\n  (bogus-clause 1 2 3)\n  (part \"p\" :kind thermal-mass :material \"missing-mat\"))\n",
+        )
+        .unwrap();
+        let out_shrink = run_cli(&[
+            "--json",
+            "run",
+            bad_asm.to_str().unwrap(),
+            dir.join("shrink.db").to_str().unwrap(),
+            "--shrink-counterexample",
+        ]);
+        assert_ne!(out_shrink.exit_code, crate::exit::SUCCESS);
+        let shrink_err = crate::json_read::JsonValue::parse(&out_shrink.stderr).unwrap();
+        assert!(
+            shrink_err.get("hdd_shrink").is_some(),
+            "JSON stderr must include hdd_shrink: {}",
+            out_shrink.stderr
+        );
+
+        // 3. Live `study --multifidelity-prune` feeds REAL evaluated iterates (total_designs > 0!).
+        let study_src = std::fs::read_to_string(root.join("examples/studies/srm1453_slab_adjoint.fsim"))
+            .unwrap()
+            .replace(
+                "../assemblies/",
+                &format!("{}/examples/assemblies/", root.display()),
+            )
+            .replace("(allow \"fs-adjoint\")", "(allow \"fs-uq\")")
+            .replace(":method adjoint", ":method doe")
+            .replace(":max-iters 15", ":max-iters 4");
+        let study_path = dir.join("doe_prune.fsim");
+        std::fs::write(&study_path, study_src).unwrap();
+        let study_db = dir.join("doe_prune.db");
+        let out_study = run_cli(&[
+            "--json",
+            "study",
+            study_path.to_str().unwrap(),
+            study_db.to_str().unwrap(),
+            "--multifidelity-prune",
+        ]);
+        assert_eq!(out_study.exit_code, crate::exit::SUCCESS, "{}", out_study.stderr);
+        let study_env = crate::json_read::JsonValue::parse(&out_study.stdout).unwrap();
+        let prune = study_env
+            .get("galois_multifidelity_prune")
+            .expect("JSON must include galois_multifidelity_prune");
+        assert_eq!(
+            prune.str_field("schema"),
+            Some("frankensim.galois.multifidelity-prune.v1")
+        );
+        assert_eq!(prune.f64_field("total_designs"), Some(4.0));
+        assert_eq!(prune.f64_field("evaluated_at_fine"), Some(4.0));
+        assert_eq!(
+            prune.get("pruning_enabled"),
+            Some(&crate::json_read::JsonValue::Bool(false))
+        );
     }
 }

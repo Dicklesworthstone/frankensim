@@ -557,27 +557,14 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
         } => {
             let mut out = study::study_path(&study, &ledger, budget.as_deref(), mode);
             if multifidelity_prune && out.exit_code == exit::SUCCESS {
-                let auth = fs_plan::fidelity_campaign::CampaignAuthority {
-                    corpus: fs_blake3::hash_bytes(study.to_string_lossy().as_bytes()),
-                    corpus_version: 0,
-                    machine_fingerprint: b"live-cli-study".to_vec(),
-                    model_builds: std::collections::BTreeMap::new(),
-                };
-                let (_, receipt) = study::assembly::galois_symmetry::run_galois_multifidelity_prune(
-                    &[],
-                    0.0,
-                    None,
-                    &auth,
-                    None,
-                    |_| 0.0,
-                    |_| 0.0,
-                );
-                if mode == OutputMode::Text {
-                    let _ = writeln!(
-                        out.stdout,
-                        "galois_multifidelity_prune={}",
-                        receipt.to_json()
-                    );
+                let receipt_json = run_live_galois_prune_on_study(&study, &ledger, &out.stdout, mode);
+                match mode {
+                    OutputMode::Text => {
+                        let _ = writeln!(out.stdout, "galois_multifidelity_prune={receipt_json}");
+                    }
+                    OutputMode::Json => {
+                        inject_json_field(&mut out.stdout, "galois_multifidelity_prune", &receipt_json);
+                    }
                 }
             }
             out
@@ -624,28 +611,55 @@ fn dispatch_run(
             && out.exit_code != exit::SUCCESS
             && let Ok(src) = std::str::from_utf8(&bytes)
         {
-            let empty_catalog = fs_fsim::PackCatalog::from_parts(Vec::new(), Vec::new());
+            let loaded_packs: Vec<Vec<u8>> = cards
+                .iter()
+                .filter_map(|(_, p)| std::fs::read(p).ok())
+                .collect();
+            let slices: Vec<&[u8]> = loaded_packs.iter().map(Vec::as_slice).collect();
+            let catalog = fs_fsim::PackCatalog::from_raw_bytes(&slices)
+                .unwrap_or_else(|_| fs_fsim::PackCatalog::from_parts(Vec::new(), Vec::new()));
             let shrink = assembly_run::ldfi_hdd::shrink_fsim_counterexample(
                 src,
                 assembly_run::ldfi_hdd::MAX_HDD_REDUCTIONS,
                 |cand| {
-                    fs_fsim::admit_assembly_source(cand.as_bytes(), &empty_catalog)
+                    fs_fsim::admit_assembly_source(cand.as_bytes(), &catalog)
                         .err()
                         .map(|r| r.code.to_string())
                 },
             );
-            if let Ok(rep) = shrink
-                && mode == OutputMode::Text
-            {
-                let _ = writeln!(out.stderr, "hdd_shrink={}", rep.to_json());
+            if let Ok(rep) = shrink {
+                let rep_json = rep.to_json();
+                match mode {
+                    OutputMode::Text => {
+                        let _ = writeln!(out.stderr, "hdd_shrink={rep_json}");
+                    }
+                    OutputMode::Json => {
+                        inject_json_field(&mut out.stderr, "hdd_shrink", &rep_json);
+                    }
+                }
             }
         }
-        if ldfi_cutsets && out.exit_code == exit::SUCCESS && mode == OutputMode::Text {
-            let _ = writeln!(
-                out.stdout,
-                "ldfi_cutsets_status=ready_max_k_{}",
-                assembly_run::ldfi_hdd::MAX_LDFI_CARDINALITY
-            );
+        if ldfi_cutsets && out.exit_code == exit::SUCCESS {
+            let run_id = extract_run_id_from_output(&out.stdout, mode);
+            let ldfi_json = run_id
+                .as_deref()
+                .and_then(|rid| {
+                    assembly_run::ldfi_hdd::analyze_assembly_run_ldfi_cutsets(ledger, rid)
+                })
+                .map_or_else(|| "null".to_owned(), |rep| rep.to_json());
+            match mode {
+                OutputMode::Text => {
+                    let _ = writeln!(
+                        out.stdout,
+                        "ldfi_cutsets_status=ready_max_k_{}",
+                        assembly_run::ldfi_hdd::MAX_LDFI_CARDINALITY
+                    );
+                    let _ = writeln!(out.stdout, "ldfi_cutsets={ldfi_json}");
+                }
+                OutputMode::Json => {
+                    inject_json_field(&mut out.stdout, "ldfi_cutsets", &ldfi_json);
+                }
+            }
         }
         return out;
     }
@@ -680,6 +694,129 @@ fn dispatch_run(
         return refusal(mode, exit::USAGE, &diagnostic, None);
     }
     run_workflow_path(project, ledger, cards, mode)
+}
+
+/// Splice a single key/raw-JSON-value pair into the top-level JSON object in `doc`.
+fn inject_json_field(doc: &mut String, key: &str, raw_json_value: &str) {
+    let trimmed_end = doc.trim_end();
+    if let Some(close_idx) = trimmed_end.rfind('}') {
+        let mut insertion = String::with_capacity(key.len() + raw_json_value.len() + 6);
+        insertion.push(',');
+        push_json_string(&mut insertion, key);
+        insertion.push(':');
+        insertion.push_str(raw_json_value);
+        doc.insert_str(close_idx, &insertion);
+    }
+}
+
+fn extract_run_id_from_output(stdout: &str, mode: OutputMode) -> Option<String> {
+    match mode {
+        OutputMode::Json => json_read::JsonValue::parse(stdout)
+            .ok()
+            .and_then(|v| v.str_field("run").map(str::to_owned)),
+        OutputMode::Text => stdout
+            .lines()
+            .find_map(|line| line.strip_prefix("run=").map(str::to_owned)),
+    }
+}
+
+/// Run `study::assembly::galois_symmetry::run_galois_multifidelity_prune` over
+/// the REAL evaluated iterates retained in `ledger` for the just-completed
+/// study (fail-closed when no fitted multi-rung fidelity campaign is attached).
+fn run_live_galois_prune_on_study(
+    study: &Path,
+    ledger_path: &Path,
+    stdout: &str,
+    mode: OutputMode,
+) -> String {
+    use study::assembly::galois_symmetry::{DesignCandidate, run_galois_multifidelity_prune};
+
+    let mut candidates: Vec<DesignCandidate> = Vec::new();
+    let mut values_by_id: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
+    let mut corpus_hash = fs_blake3::hash_bytes(study.to_string_lossy().as_bytes());
+    let mut limit = 0.0_f64;
+
+    if let Some(run_ptr) = extract_run_id_from_output(stdout, mode)
+        && let Some(rec_hex) = run_ptr.strip_prefix("study-")
+        && let Some(rec_hash) = fs_blake3::ContentHash::from_hex(rec_hex)
+        && let Some(lp) = ledger_path.to_str()
+        && let Ok(ledger) = fs_ledger::Ledger::open(lp)
+        && let Ok(Some(rec_bytes)) = ledger.get_artifact_bounded(&rec_hash, 16 * 1024 * 1024)
+        && let Ok(rec_str) = std::str::from_utf8(&rec_bytes)
+        && let Ok(rec_val) = json_read::JsonValue::parse(rec_str)
+    {
+        if let Some(sid) = rec_val
+            .str_field("study_id")
+            .and_then(fs_blake3::ContentHash::from_hex)
+        {
+            corpus_hash = sid;
+        }
+        if let Some(iter_hash) = rec_val
+            .str_field("iterations")
+            .and_then(fs_blake3::ContentHash::from_hex)
+            && let Ok(Some(iter_bytes)) =
+                ledger.get_artifact_bounded(&iter_hash, 16 * 1024 * 1024)
+            && let Ok(iter_str) = std::str::from_utf8(&iter_bytes)
+            && let Ok(iter_val) = json_read::JsonValue::parse(iter_str)
+            && let Some(rows) = iter_val.get("iterations").and_then(json_read::JsonValue::as_array)
+        {
+            for (idx, row) in rows.iter().enumerate() {
+                let id = row
+                    .f64_field("iter")
+                    .map(|v| v as usize)
+                    .unwrap_or(idx + 1);
+                let xs = row
+                    .get("x")
+                    .and_then(json_read::JsonValue::as_array)
+                    .map(|a| {
+                        let x0 = a.first().and_then(json_read::JsonValue::as_f64).unwrap_or(0.0);
+                        let x1 = a.get(1).and_then(json_read::JsonValue::as_f64).unwrap_or(0.0);
+                        [x0, x1]
+                    })
+                    .unwrap_or([0.0, 0.0]);
+                let obj = row
+                    .f64_field("scalar_objective")
+                    .or_else(|| row.f64_field("raw_objective_qoi"))
+                    .unwrap_or(0.0);
+                if obj.is_finite() {
+                    candidates.push(DesignCandidate {
+                        id,
+                        params: xs,
+                        coarse_cost: 1.0,
+                        fine_cost: 20.0,
+                    });
+                    values_by_id.insert(id, obj);
+                }
+            }
+            if let Some(max_obj) = values_by_id.values().copied().reduce(f64::max) {
+                limit = max_obj;
+            }
+        }
+    }
+
+    let auth = fs_plan::fidelity_campaign::CampaignAuthority {
+        corpus: corpus_hash,
+        corpus_version: 1,
+        machine_fingerprint: b"live-cli-study".to_vec(),
+        model_builds: std::collections::BTreeMap::new(),
+    };
+    let lookup_val = |params: [f64; 2]| -> f64 {
+        candidates
+            .iter()
+            .find(|c| c.params[0].to_bits() == params[0].to_bits() && c.params[1].to_bits() == params[1].to_bits())
+            .and_then(|c| values_by_id.get(&c.id).copied())
+            .unwrap_or(0.0)
+    };
+    let (_, receipt) = run_galois_multifidelity_prune(
+        &candidates,
+        limit,
+        None,
+        &auth,
+        None,
+        lookup_val,
+        lookup_val,
+    );
+    receipt.to_json()
 }
 
 /// Run the CLI from platform arguments excluding the executable name.

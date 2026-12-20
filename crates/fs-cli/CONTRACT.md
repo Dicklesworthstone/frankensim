@@ -8755,3 +8755,16 @@ refinement of a nonuniform grid.
   discrete design variables with exact `--budget` / `--resume` split parity,
   feasible-first `"doe_ranking"` in JSON/receipt/HTML, 8-term `optimum_qoi_budget`,
   and `fs_opt::GoodhartGuard` escalation on the winning DOE candidate.
+
+## Live LDFI Cut-Sets, Card-Aware HDD Shrinking, and Study Galois Prune Telemetry
+
+- `frankensim [--json] run --ldfi-cutsets` executes `assembly_run::ldfi_hdd::analyze_assembly_run_ldfi_cutsets`
+  over the retained QoI uncertainty budget, tightest requirement margin, and
+  `fs-ledger::explain_why_provenance`, emitting `"ldfi_cutsets"` in JSON mode and
+  both `ldfi_cutsets_status=ready_max_k_3` and `ldfi_cutsets=<json>` in text mode.
+- `frankensim [--json] run --shrink-counterexample` builds `PackCatalog` from the
+  caller's declared `--materials`/`--interfaces` packs and emits `hdd_shrink` in
+  both text and JSON stderr diagnostics.
+- `frankensim [--json] study --multifidelity-prune` loads the retained `study-iterations`
+  candidates from `fs-ledger` (fail-closed when no fitted multi-rung campaign is
+  attached) and emits `"galois_multifidelity_prune"` in both text and JSON output.

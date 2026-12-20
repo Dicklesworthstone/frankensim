@@ -43,10 +43,10 @@ run_with_timeout() {
     fi
 }
 
-# 1. Verify G4 LDFI + HDD unit tests in fs-cli (2/2 must run and pass).
+# 1. Verify G4 LDFI + HDD unit tests in fs-cli (3/3 must run and pass).
 LDFI_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-cli --lib assembly_run::ldfi_hdd -- --nocapture)"
 printf '%s\n' "$LDFI_OUT"
-printf '%s\n' "$LDFI_OUT" | grep -q "2 passed; 0 failed"
+printf '%s\n' "$LDFI_OUT" | grep -q "3 passed; 0 failed"
 
 # 2. Verify G8 Galois Multi-Fidelity Pruning + Equivariant Symmetry Quotienting (3/3 must run and pass).
 GALOIS_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-cli --lib study::assembly::galois_symmetry -- --nocapture)"
