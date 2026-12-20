@@ -1047,7 +1047,7 @@ def package(directory, target):
     ids = trace[:,0].astype(int)
     ticks = trace[:,1].astype(int)
     off = np.repeat([round(e['off']*RATE)-round(e['on']*RATE) for e in info['events']],ranks)
-    # The last sample on the way back is within six ticks of rest.
+    # Capture 48 ms from key up. A jack may still be rebounding at the end.
     strip = np.zeros((count,321+384,5),dtype='<i2')
     units = np.rint(trace[:,[2,3,4,5,7]]*[2e6,2e6,2e6,2e6,20000])
     assert np.abs(units).max()<32768

@@ -33,7 +33,7 @@ const DT: f64 = 1. / RATE as f64;
 
 // A gravity follower between a prescribed cam and a padded stop. Both
 // contacts are unilateral. A falling follower can lose its lower support.
-#[derive(Default)]
+#[derive(Clone, Copy, Default)]
 struct Follower {
     height: f64,
     speed: f64,
@@ -63,6 +63,29 @@ impl Follower {
         self.speed += DT * ((push - stop - reaction) / mass - 9.80665);
         self.height += DT * self.speed;
         stop
+    }
+
+    // The recording window can end during a rebound. With no commanded
+    // stroke the cam stays at zero, but gravity and both stops still act.
+    fn follow(
+        &mut self,
+        drive: Option<[f64; 2]>,
+        top: f64,
+        rail: Option<&mut Rail>,
+        index: usize,
+        reaction: f64,
+        mass: f64,
+    ) {
+        let [cam, next] = drive.unwrap_or([0.; 2]);
+        let (cap, speed) = rail
+            .as_ref()
+            .map_or((0., 0.), |s| (s.height(index), s.speed(index)));
+        let pressure = self.advance(cam, (next - cam) / DT, top + cap, speed, reaction, mass);
+        if pressure > 0.
+            && let Some(s) = rail
+        {
+            s.apply(index, pressure);
+        }
     }
 }
 
@@ -140,6 +163,7 @@ struct Span {
     q: [Vec<f64>; 2],
     v: [Vec<f64>; 2],
     pad: PadPoint,
+    pad_fraction: f64,
     k_static: f64,
     foot: usize,
     stroke: Option<Stroke>,
@@ -229,6 +253,7 @@ impl Span {
             v: [vec![0.; n], vec![0.; n]],
             near_lift: 1. - at - shapes_at_nut(&pad, &beta),
             pad,
+            pad_fraction: 1.,
             k_static: t / l,
             foot,
             stroke: None,
@@ -239,6 +264,18 @@ impl Span {
             work: 0.,
             clearance,
         }
+    }
+
+    fn engage_pad(&mut self, height: f64, gap: f64, drag: f64, soft: bool) -> bool {
+        // Reuse the map at full contact and while the pad is clear.
+        if soft {
+            let fraction = (1. - height / gap).clamp(0., 1.);
+            if fraction != self.pad_fraction {
+                self.pad.prepare(drag * fraction.powf(1.5), 0., DT);
+                self.pad_fraction = fraction;
+            }
+        }
+        height < gap
     }
 
     fn position(&self, axis: usize, b: f64) -> f64 {
@@ -1305,11 +1342,9 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
             let mut load = [0.; 2];
             if let Some(e) = span.stroke {
                 let leaf = picks[idx];
-                height = if fall {
-                    followers[idx].height
-                } else {
-                    e.motion(t) * travel[idx]
-                };
+                let cam = e.motion(t) * travel[idx];
+                let next_cam = e.motion(t + 1) * travel[idx];
+                height = if fall { followers[idx].height } else { cam };
                 let pos = [span.position(0, ends[0]), span.position(1, ends[1])];
                 let contact = if span.passed {
                     Default::default()
@@ -1346,23 +1381,15 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                         ],
                     );
                 }
-                let cam = e.motion(t) * travel[idx];
-                let next_cam = e.motion(t + 1) * travel[idx];
                 let end_height = if fall {
-                    let (cap, speed) = stop
-                        .as_ref()
-                        .map_or((0., 0.), |s| (s.height(idx), s.speed(idx)));
-                    let pressure = followers[idx].advance(
-                        cam,
-                        (next_cam - cam) / DT,
-                        p[18] + cap,
-                        speed,
+                    followers[idx].follow(
+                        Some([cam, next_cam]),
+                        p[18],
+                        stop.as_mut(),
+                        idx,
                         load[0],
                         follower_mass,
                     );
-                    if let Some(s) = &mut stop {
-                        s.apply(idx, pressure);
-                    }
                     followers[idx].height
                 } else {
                     next_cam
@@ -1408,6 +1435,9 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                     assert!(span.passed, "stroke {} failed to escape", e.index);
                     span.stroke = None;
                 }
+            } else if fall {
+                height = followers[idx].height;
+                followers[idx].follow(None, p[18], stop.as_mut(), idx, 0., follower_mass);
             }
             if probes && let Some((index, start)) = launch[idx] {
                 let tick = t - start;
@@ -1430,11 +1460,7 @@ fn solve(cx: &Cx<'_>, dir: &str, limit: usize) {
                     launch[idx] = None;
                 }
             }
-            let damped = height < 0.5 * p[19];
-            if soft && span.stroke.is_some() {
-                let fraction = (1. - height / (0.5 * p[19])).clamp(0., 1.);
-                span.pad.prepare(p[20] * fraction.powf(1.5), 0., DT);
-            }
+            let damped = span.engage_pad(height, 0.5 * p[19], p[20], soft);
             let mut normal = span.step(0, ends[0], load[0], damped);
             if let Some(r) = &mut rail {
                 r.apply(idx, span.near_force);
@@ -1678,6 +1704,35 @@ mod battery {
             jack.advance(0., 0., 0.007, 0., 0., 0.004);
         }
         assert!(jack.height.abs() < 1e-7);
+    }
+    #[test]
+    fn g3_ending_the_trace_keeps_the_rebound_and_restores_pad_drag() {
+        let (mut wire, _, _) = fixture();
+        let full = wire.pad.coef;
+        let mut jack = Follower {
+            height: 0.007,
+            speed: 0.,
+        };
+        let stroke = Stroke {
+            off: 0,
+            ..Stroke::default()
+        };
+        for t in 0..=2304 {
+            let drive = [stroke.motion(t) * 0.007, stroke.motion(t + 1) * 0.007];
+            jack.follow(Some(drive), 0.007, None, 0, 0., 0.004);
+        }
+        let mut uninterrupted = jack;
+        assert!(jack.height > 0.);
+        assert!(wire.engage_pad(jack.height, 0.00075, 0.25, true));
+        assert!(wire.pad.coef.abs() < full.abs());
+        for _ in 0..4800 {
+            jack.follow(None, 0.007, None, 0, 0., 0.004);
+            uninterrupted.advance(0., 0., 0.007, 0., 0., 0.004);
+            assert_eq!(jack.height.to_bits(), uninterrupted.height.to_bits());
+        }
+        assert!(jack.height.abs() < 1e-12 && jack.speed.abs() < 1e-12);
+        assert!(wire.engage_pad(jack.height, 0.00075, 0.25, true));
+        assert!((wire.pad.coef - full).abs() < 1e-12);
     }
     #[test]
     fn g1_affine_translation_roll_and_g3_reciprocity() {
