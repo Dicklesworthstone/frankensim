@@ -141,7 +141,9 @@ function dermis(){
 }
 
 type Flanks={shift:number;minus:number;plus:number};
-export type Contact={center:V;normal:V;depth:number;bulge:number;id:number;flanks?:Flanks};
+type RingFace={center:V;axis:V};
+type ThumbSeat={ring:V;button:V;out:V;along:V;span:number;rise:number;rim:number;face:RingFace};
+export type Contact={center:V;normal:V;depth:number;bulge:number;id:number;flanks?:Flanks;thumb?:ThumbSeat};
 export type Chain={bones:V[];width:V;radius:number;touch:Contact};
 export const radii=[8.1,8.45,7.95,6.7,9.6] as const;
 // The two index rolls are projections along the instrument axis.
@@ -160,6 +162,73 @@ export function indexRoll(bank:Bank,player:Float32Array,lifts:Float32Array):Flan
   const direction=T.MathUtils.lerp(sign(player[k+9]!),sign(player[k+8]!),player[k+10]!);
   const shift=direction*(hover+1000*player[k]!);
   return {shift,minus:sideFace(lifts[bank.minus-1]!)+shift,plus:sideFace(lifts[bank.plus-1]!)-shift};
+}
+
+// Closed ring centre line and wire thickness in instrument.mechanism.
+const wireRadius=1.04;
+export function ringFace({arm,point}:{arm:T.Group;point:V}):RingFace{
+  return {center:point.clone().applyQuaternion(arm.quaternion).add(arm.position),
+    axis:v(0,0,1).applyQuaternion(arm.quaternion)};
+}
+export function registerTouch(offset:number,lift:number){
+  const tip=v(140+offset,3,-20.6);
+  return shift(tip,v(0,tip.y,tip.z).normalize(),-2.2*lift);
+}
+
+// A single thumb bridges two independently loaded surfaces. Reconstruct
+// the roll from their relative heights, including compression of each
+// cushion. Use the free gaps at the contact sites, not acoustic lift.
+export function thumbRoll(hole:V,button:V,rim:number,player:Float32Array,face:RingFace):Contact{
+  const out=v(0,hole.y,hole.z).normalize();
+  const ring=shift(hole,out,1.5+wireRadius+1000*player[145]!);
+  const gap=1000*player[235]!;
+  const top=shift(button,out,2.2+gap);
+  const along=top.clone().sub(ring),rise=along.dot(out);
+  along.addScaledVector(out,-rise);
+  const span=along.length();
+  along.normalize();
+  const thickness=(k:number)=>radii[4]-1000*(player[k+6]!+player[k+7]!);
+  const a=thickness(0),b=thickness(9*12),depth=(a+b)*.5;
+  const normal=shift(out,along,-(rise+b-a)/span).normalize();
+  const center=ring.clone().lerp(top,.5).addScaledVector(normal,depth);
+  return {center,normal,depth,bulge:500*(player[144]!+player[234]!),id:0,
+    thumb:{ring,button,out,along,span,rise,rim,face}};
+}
+
+// Project the palmar surface only. Hold the ring patch flat and round
+// towards the lever. Apply the same boundary to skin and exposed pulp.
+export function seatThumb(xyz:Float32Array,indices:number[],contact:Contact){
+  const {ring,out,along,span,rise,rim,button,face}=contact.thumb!;
+  const side=cross(out,along),q=v(),wire=rim+1.35;
+  for(const k of indices){
+    q.fromArray(xyz,k).sub(ring);
+    const u=q.dot(along),w=q.dot(side),h=q.dot(out);
+    const d=Math.hypot(w,u-clamp(u,0,span));
+    if(d>radii[4])continue;
+    const blend=T.MathUtils.smoothstep(u,wire,span);
+    // A tangent to the 5 by 4.1 mm elliptical button at half height
+    // bounds its curved shoulders even when the thumb rolls away.
+    q.fromArray(xyz,k).sub(button);
+    const rho2=(q.x/5)**2+((q.y*out.z-q.z*out.y)/4.1)**2;
+    const key=rise+Math.min(0,.55-2.2*rho2);
+    const target=Math.max(rise*blend,key);
+    // Fade out through the side walls in the rolling thumb's own frame.
+    const palmar=-q.fromArray(xyz,k).sub(contact.center).dot(contact.normal);
+    const weight=(1-T.MathUtils.smoothstep(d,wire,radii[4]))*
+      T.MathUtils.smoothstep(palmar,0,.5*contact.depth)*
+      (1-T.MathUtils.smoothstep(h-target,rim,contact.depth));
+    const move=(target-h)*weight;
+    // The hinge lifts one side of the ring above the mean clearance.
+    // Stay outside its tilted crest, feathering beyond the outer edge.
+    q.fromArray(xyz,k).addScaledVector(out,move).sub(face.center);
+    const z=q.dot(face.axis);
+    const radial=Math.sqrt(Math.max(0,q.lengthSq()-z*z));
+    const edge=1-T.MathUtils.smoothstep(radial,wire+wireRadius,wire+2*wireRadius);
+    const correction=edge*Math.max(0,wireRadius-z);
+    xyz[k]=xyz[k]!+out.x*move+face.axis.x*correction;
+    xyz[k+1]=xyz[k+1]!+out.y*move+face.axis.y*correction;
+    xyz[k+2]=xyz[k+2]!+out.z*move+face.axis.z*correction;
+  }
 }
 export type Palm={side:number;wrist:V;across:V;back:V;long:V;digits:Chain[]};
 
@@ -312,6 +381,7 @@ function tailoring(){
 // only to the coarse cage leaves a visible gap after smoothing. Work
 // in normal and tangent coordinates so a roll can change the plane.
 function cushion(xyz:Float32Array,indices:number[],digit:Chain){
+  if(digit.touch.thumb)return seatThumb(xyz,indices,digit.touch);
   const {center:c,normal:n,depth,bulge,flanks}=digit.touch;
   const radius=digit.radius;
   let low=Infinity;
@@ -424,6 +494,9 @@ export function tissue(group:T.Group,fine=true){
       }
     }
   }
+  // The free edge can come close to the raised ring as the thumb
+  // turns. Keep the plate and the shared cuticle on the distal bone.
+  distal[4]=distal[4]!.filter(k=>!mapping.has(k/3));
   const geom=mesh.geometry;
   const position=new T.BufferAttribute(xyz,3).setUsage(T.DynamicDrawUsage);
   geom.setAttribute("position",position);

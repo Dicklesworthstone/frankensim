@@ -5,7 +5,7 @@ import {gestures,instrument,probes} from "../src/clarinet/toscaLive.worklet.js";
 import {warm, seats, support, score, width, rate, frames, controls} from "../tools/tosca.mjs";
 import {liveScore} from "../tools/tosca-build.mjs";
 import {Group,Vector3} from "three";
-import {grasp,indexBanks,indexRoll,radii,tissue} from "../src/clarinet/toscaHand.ts";
+import {grasp,indexBanks,indexRoll,radii,registerTouch,ringFace,thumbRoll,tissue} from "../src/clarinet/toscaHand.ts";
 import {MotionCapture} from "../src/clarinet/motionCapture.ts";
 
 test("G3 · the live player carries D into E without changing the concert reading",()=>{
@@ -27,20 +27,26 @@ test("G3 · the live player carries D into E without changing the concert readin
   assert.deepEqual(controls(score,240),concert);
 });
 
-for(const fine of [false,true])test("G3 · bends preserve knuckles, bone lengths and joined skin · "+(fine?"desktop":"touch"),()=>{
+function handFixture(fine){
   const group=new Group(),skin=tissue(group,fine),player=new Float32Array(267);
   // Millimetres in the specimen frame, including the side and low keys.
   const sets=[
     [[162,5,24],[195,5,25],[218,4,21],[247,32,17],[149,-2,-28]],
     [[273,5,25],[300,5,25],[322,5,25],[342,-24,24],[258,-3,-31]]
   ];
-  const pose=(move,flanks)=>sets.map((set,i)=>grasp(i===0,0,set.map(([x,y,z],j)=>{
+  const pose=(move,flanks,thumb)=>sets.map((set,i)=>grasp(i===0,0,set.map(([x,y,z],j)=>{
+    if(thumb && i===0 && j===4)return thumb;
     const center=new Vector3(x,y,z);
     if(move&&j===0)center.set(...(i===0?[145,30,17]:[269,-30,17]));
     if(move&&j===1)center.z+=11;
     return {id:j,center,normal:new Vector3(0,center.y,center.z).normalize(),depth:7,bulge:.1,
       flanks:j===0?flanks?.[i]:undefined};
   }),player));
+  return {group,skin,pose};
+}
+
+for(const fine of [false,true])test("G3 · bends preserve knuckles, bone lengths and joined skin · "+(fine?"desktop":"touch"),()=>{
+  const {group,skin,pose}=handFixture(fine);
   const old=pose(false),next=pose(true);
   for(const [i,palm] of next.entries())for(const [j,d] of palm.digits.entries()){
     const prev=old[i].digits[j].bones;
@@ -92,6 +98,59 @@ const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
   JSON.parse(readFileSync(new URL("../src/clarinet/toscaKeys.json",import.meta.url),"utf8")));
 const make=()=>instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support});
 const page=new Float32Array(512+probes);
+
+for(const fine of [false,true])test("G3 · thumb seats independently on hole 18 and the register key · "+(fine?"desktop":"touch"),()=>{
+  const {group,skin,pose}=handFixture(fine);
+  const voice=make(),block=new Float32Array(128+probes);
+  const row=block.subarray(128),player=row.subarray(width);
+  const hole=new Vector3(149.3,-1.27131,-18.18061),out=hole.clone().setX(0).normalize();
+  const q=new Vector3(),pos=group.children[0].geometry.attributes.position;
+  const arm=new Group(),x=new Vector3(1,0,0),angle=3.21140575;
+  arm.position.set(hole.x,20*Math.sin(2.55),20*Math.cos(2.55));
+  const point=hole.clone().addScaledVector(out,1.5).sub(arm.position).applyAxisAngle(x,angle);
+  const turn=z=>Math.asin(z/point.length());
+  let previous;
+  for(const [note,seal,vent] of [["D3",true,false],["G#4",false,true],["A4",true,true],["E4",false,false]]){
+    voice.play({note:notes.findIndex(n=>n.concert===note),breath:2400});
+    let touch,button;
+    for(let i=0;i<40;i++){
+      voice.render(block,128);
+      button=registerTouch(0,row[189]);
+      arm.rotation.x=-angle+turn(point.z+3.9*row[183])-turn(point.z);
+      const face=ringFace({arm,point});
+      touch=thumbRoll(hole,button,3.9,player,face);
+      if(previous)assert.ok(previous.distanceTo(touch.center)<2,"thumb jumped in a single 128-frame block");
+      previous=touch.center;
+      if(i<16){
+        pose(false,undefined,touch).forEach(skin.hand);skin.update(true);
+        // The high edge moves farther than the centre as the ring opens.
+        for(let j=0;j<pos.count;j++){
+          q.fromBufferAttribute(pos,j).sub(face.center);
+          const z=q.dot(face.axis),r=Math.sqrt(Math.max(0,q.lengthSq()-z*z));
+          assert.ok((r-5.25)**2+z*z>1.039**2,"thumb crossed the moving wire");
+        }
+      }
+    }
+    assert.equal(player[1]>.5,seal);
+    assert.equal(player[109]>.5,vent);
+    const palms=pose(false,undefined,touch);
+    assert.ok(palms[0].digits[4].bones[3].distanceTo(touch.center)<.001);
+    palms.forEach(skin.hand);skin.update(true);
+    // Inspect final subdivided skin against the closed crest plane and
+    // elliptical key. An unloaded surface must retain its free gap.
+    let ring=Infinity,key=Infinity;
+    for(let j=0;j<pos.count;j++){
+      q.fromBufferAttribute(pos,j).sub(hole);
+      const h=q.dot(out);
+      if(h>0 && q.lengthSq()-h*h<3.9**2)ring=Math.min(ring,h-2.54);
+      q.fromBufferAttribute(pos,j).sub(button);
+      const r2=(q.x/5)**2+((q.y*out.z-q.z*out.y)/4.1)**2;
+      if(r2<=1)key=Math.min(key,q.dot(out)-2.2*Math.sqrt(1-r2));
+    }
+    assert.ok(Math.abs(ring-player[145]*1000)<.1,`${note} hole gap ${ring} mm`);
+    assert.ok(Math.abs(key-player[235]*1000)<.2,`${note} button gap ${key} mm`);
+  }
+});
 
 test("G3 · index rolls reach both flanks without jumping across the linkage",()=>{
   const voice=make(),block=new Float32Array(128+probes);

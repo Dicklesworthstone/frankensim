@@ -1,12 +1,12 @@
 import * as T from "three";
 import { KEYS, WIDTH, gapAt, type Geometry } from "./engine";
 import type { instrument } from "./instrument";
-import { carpus, forearm, grasp, indexBanks, indexRoll, radii, sideFace, tissue, type Contact } from "./toscaHand";
+import { carpus, forearm, grasp, indexBanks, indexRoll, radii, registerTouch, ringFace, seatThumb,
+  sideFace, thumbRoll, tissue, type Contact } from "./toscaHand";
 import { airwayAnatomy } from "./airwayAnatomy";
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const up=v(0,1,0);
-const clamp=T.MathUtils.clamp;
 const bone=0xffe6bb,cartilage=0xa1ccc2,ligament=0xa4784e;
 const pulp=0xf2b54f;
 const flexor=0xe25639,extensor=0x4bb7bc,silver=0xe6e3d6;
@@ -71,7 +71,6 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   const paddles=new Map<number,T.Vector3>([
     [3,v(247,23,12)],[10,v(234,22,15)],[7,v(332,-20,16)],
     [1,v(342,-18,18)],[2,v(345,-22,10)],[4,v(354,-19,15)],
-    [24,v(140,3,-20.6)],
     [12,v(281,-23,13)],[17,v(269,-23,13)],
     [20,v(145,23,13)],[21,v(146,16,21)]
   ]);
@@ -99,24 +98,36 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   const plate=new T.ExtrudeGeometry(outline,{depth:1,bevelThickness:.3,bevelSize:.3,bevelSegments:3});
   plate.translate(0,0,-.5);plate.rotateY(Math.PI/2);
   const sides=batch(plate,4);
+  // A rigid ellipsoid cannot seat against both the ring and the button.
+  const thumbPulp=new T.Mesh(new T.SphereGeometry(1,32,24),
+    new T.MeshStandardMaterial({color:pulp,roughness:.57}));
+  thumbPulp.layers.set(1);thumbPulp.frustumCulled=false;
+  thumbPulp.castShadow=thumbPulp.receiveShadow=true;
+  group.add(thumbPulp);
+  const points=thumbPulp.geometry.getAttribute("position") as T.BufferAttribute;
+  const reference=points.clone(),offsets=Array.from({length:points.count},(_,i)=>3*i);
   function keywork(row:Float32Array){
     for(const [id,{arm,point}] of model.touches){
       const touch=point.clone().applyQuaternion(arm.quaternion).add(arm.position);
       const home=paddles.get(id);
-      if(!home){landings.set(id,touch);continue;}
       const lift=row[KEYS+id-1]!;
+      if(id===24){
+        const tip=registerTouch(offset,lift);
+        link(touch,tip,silver,1.2);
+        oval(tip,silver,5,2.2,4.1,normal[17]!);
+        landings.set(id,tip);
+        continue;
+      }
+      if(!home){landings.set(id,touch);continue;}
       const tip=home.clone();
       tip.x+=offset;
       tip.addScaledVector(v(0,tip.y,tip.z).normalize(),-2.2*(id===1||id===3?1-lift:lift));
       // Offset the shaft so it stays outside the body across the joint.
-      if(id===24)link(touch,tip,silver,1.2);
-      else{
-        const shaft=v(touch.x,tip.y,tip.z);
-        link(shaft,tip,silver,.93);
-        const corner=v(touch.x,tip.y,touch.z);
-        link(shaft,corner,silver,.93);
-        link(corner,touch,silver,.93);
-      }
+      const shaft=v(touch.x,tip.y,tip.z);
+      link(shaft,tip,silver,.93);
+      const corner=v(touch.x,tip.y,touch.z);
+      link(shaft,corner,silver,.93);
+      link(corner,touch,silver,.93);
       const bank=indexBanks.find(b=>b.minus===id||b.plus===id);
       if(bank){
         const n=normal[bank.hole-1]!;
@@ -135,6 +146,11 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   function hand(row:Float32Array,left:boolean,cut:boolean){
     const contacts:Contact[]=[];
     for(const i of left?[1,2,3,7,0]:[4,5,6,8,-1]){
+      if(i===0){
+        contacts.push(thumbRoll(model.centers[17]!,landings.get(24)!,1000*p.holes[17]!.radius,
+          row.subarray(WIDTH),ringFace(model.touches.get(18)!)));
+        continue;
+      }
       const little=i===7||i===8;
       const k=WIDTH+12*i;
       const probe=(j:number)=>i<0?0:row[k+j]!;
@@ -160,20 +176,6 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       const bank=indexBanks.find(b=>b.digit===i);
       const flanks=bank?indexRoll(bank,row.subarray(WIDTH),row.subarray(KEYS)):undefined;
       if(flanks)point.x+=flanks.shift;
-      if(i===0){
-        const j=WIDTH+12*9;
-        const u=clamp((row[j]!+.0014)/.0036,0,1);
-        if(u>.001){
-          const key=transfer(row[j+9]!,row[j+8]!,row[j+10]!);
-          const n=v(0,key.y,key.z).normalize();
-          const seat=key.clone().addScaledVector(n,2.2+Math.max(0,-1000*row[j]!));
-          // A thumb rocks between adjacent seats. Keep the ulnar
-          // edge on the thumb hole when opening the register vent.
-          const weight=.25*u;
-          point.lerp(seat,weight);axis.lerp(n,weight).normalize();
-          compression=T.MathUtils.lerp(compression,1000*(row[j+6]!+row[j+7]!),weight);
-        }
-      }
       const depth=radius-compression;
       const bulge=i<0?0:1000*row[WIDTH+144+i*10]!;
       contacts.push({center:point.addScaledVector(axis,depth),normal:axis,depth,bulge,id:i,flanks});
@@ -198,7 +200,17 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       if(j<4)path.unshift(carpus(palm,j));
       const end=path.at(-1)!;
       const lateral=touch.flanks?Math.min(radius,touch.flanks.minus,touch.flanks.plus):radius*.85+touch.bulge;
-      oval(end,pulp,lateral,touch.depth,radius*.86+touch.bulge,touch.normal);
+      if(touch.thumb){
+        pose.position.copy(end);
+        pose.quaternion.setFromUnitVectors(up,touch.normal);
+        pose.scale.set(radius+touch.bulge,touch.depth,radius+touch.bulge);
+        pose.updateMatrix();
+        points.copyArray(reference.array);
+        points.applyMatrix4(pose.matrix);
+        seatThumb(points.array as Float32Array,offsets,touch);
+        points.needsUpdate=true;
+        thumbPulp.geometry.computeVertexNormals();
+      }else oval(end,pulp,lateral,touch.depth,radius*.86+touch.bulge,touch.normal);
       // The opposed thumb takes the radial side of the wrist. Keep the
       // two runs on opposite faces as they round the carpal arch.
       const laneX=j===4?-14:(j-1.5)*5;
@@ -286,6 +298,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         hand(row,true,mode===2);hand(row,false,mode===2);
       }
       surface.update(current===1);
+      thumbPulp.visible=current===2;
       saved.set(row.subarray(WIDTH,WIDTH+264));saved.set(row.subarray(KEYS,KEYS+24),264);
       lastMode=current;
       for(const m of [joints,shafts,sides]){

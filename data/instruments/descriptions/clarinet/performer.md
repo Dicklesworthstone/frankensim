@@ -12,6 +12,12 @@ in gold. In **Full instrument**, choose **Left hand** or **Right hand**
 to watch a single hand and its index contact force. Drag to see the
 opposed thumb. Switch to **Anatomy** in the same pose.
 
+In **Keywork**, hole 18 shows the thumb-hole lift and force in gold and
+the force on the register key in teal. Compare concert D3 (hole only),
+F♯4 (both free), G♯4 (register key only) and A4 (both loaded). The
+thumb rocks across the two surfaces while the nail follows the last
+bone. **Last touch ×⅛** lets you inspect the change frame by frame.
+
 In **Left hand**, alternate A and S on the Tosca keyboard to see
 F♯4 and G4. The index rolls between two throat keys. In **Right hand**,
 press 1 for the low range and hold K for D4. The teal marker shows
@@ -100,6 +106,14 @@ travel sixfold. The lip surface illustrates the support patch.
   metacarpal. Skin and cutaway share the same joint centres. Subdivision
   joins the webs and palm, and the nails follow the distal skin. The
   right thumb rests under the instrument with an assumed 1 mm compression.
+  The left thumb bridges the hole ring and a moving register button.
+  The difference in height between those two sites, including the free
+  gaps and compressed pad thicknesses, sets the thumb's tilt. The skin
+  and gold cutaway cushion use the same contact planes and rounded key
+  profile. The hole's lift stops at 3.9 mm even when the thumb rises
+  farther. The display measures clearance from the closed ring crest,
+  follows the high edge as the ring tilts, and approximates the button
+  as an ellipsoid.
   For the two index fingers the rendering places extended paddle faces
   on opposite flanks of the cushion. The projection along the bore uses
   the roll displacement, 1.4 mm rest clearance and 2.2 mm lever travel.

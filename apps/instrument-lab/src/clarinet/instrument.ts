@@ -590,6 +590,7 @@ function mechanism(profile:Geometry,hardware:Parts,extension:number) {
     g.userData.rest=-angle;
     g.userData.index=(coupled.get(id)??id)-1;
     if(touchPoint)touches.set(id,{arm:g,point:touchPoint});
+    else if(!disk)touches.set(id,{arm:g,point:home});
     // Axial hinge. Invert y sin(t) + z (cos(t)-1) to match the solver
     // clearance at the centre of the cup throughout the stroke.
     const pivotPoint=disk?base:home;

@@ -1,7 +1,7 @@
 import * as T from "three";
 import { instrument, MOVING_SLICES } from "./instrument";
 import { performer } from "./toscaGrip";
-import { indexBanks, radii, sideFace } from "./toscaHand";
+import { indexBanks, radii, registerTouch, ringFace, sideFace } from "./toscaHand";
 import { lungPose } from "./airwayAnatomy";
 import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
@@ -240,7 +240,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     if(oral()){yaw=-.09;roll=-.08;}
     if(chest()){yaw=-1.24;roll=0;}
     if(handMode && view==="keys" && [4,5,7].includes(focusKey))roll=.68;
-    if(handMode && view==="keys" && focusKey===17){yaw=.55;roll=3.64;}
+    if(handMode && view==="keys" && focusKey===17){yaw=.22;roll=4.56;}
     if(isSurface()){yaw=view==="wave"?slant:-.21;roll=view==="wave"?-.89:-.38;}
     if(view==="flow"){yaw=-.33;roll=1.12;}
     if(view==="tip"){yaw=-.19;roll=-.34;}
@@ -459,7 +459,15 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     }
     if(view==="keys"){
       const lift=profile.holes[focusKey]!.rise*row[KEYS+focusKey]!*1e3;
-      tag(points[focusKey]!, (focusKey===23?"Register":"Hole "+(focusKey+1))+" · "+lift.toFixed(2)+" mm",true);
+      const point=points[focusKey]!;
+      if(handMode && focusKey===17){
+        const out=new T.Vector3(0,point.y,point.z).normalize();
+        const key=registerTouch(1000*profile.barrelSpan-28.9,row[KEYS+23]!);
+        const face=ringFace(model.touches.get(18)!);
+        tag(face.center.addScaledVector(face.axis,1.04),
+          "Hole 18 · "+lift.toFixed(2)+" mm · "+row[WIDTH+1]!.toFixed(2)+" N",true);
+        tag(key.addScaledVector(out,2.2),"Register key · "+row[WIDTH+9*12+1]!.toFixed(2)+" N",false,"#98eee3");
+      }else tag(point,(focusKey===23?"Register":"Hole "+(focusKey+1))+" · "+lift.toFixed(2)+" mm",true);
     }else if(view==="tip"){
       // A short stack of previous centre lines from this sweep only.
       // Never join the end of one capture to the beginning of another.
