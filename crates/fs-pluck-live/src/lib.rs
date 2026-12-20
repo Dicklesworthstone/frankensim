@@ -349,23 +349,39 @@ impl Salon {
         }
         Self {
             paths,
-            outgoing: vec![0.; longest + 1],
+            outgoing: vec![0.; longest + BLOCK],
             at: 0,
             remaining: 0,
         }
     }
-    fn receive(&mut self, p: &mut [f64; 2]) {
+    fn receive(&mut self, pressure: &mut [[f64; 2]]) {
         let len = self.outgoing.len();
-        self.outgoing[self.at] = 0.5 * (p[0] * 0.13_f64.hypot(0.46) + p[1] * 0.31_f64.hypot(0.46));
-        for &(ch, d, gain) in &self.paths {
-            p[ch] += gain
-                * self.outgoing[if self.at >= d {
-                    self.at - d
-                } else {
-                    self.at + len - d
-                }];
+        let start = self.at;
+        for p in pressure.iter() {
+            self.outgoing[self.at] =
+                0.5 * (p[0] * 0.13_f64.hypot(0.46) + p[1] * 0.31_f64.hypot(0.46));
+            self.at += 1;
+            if self.at == len {
+                self.at = 0;
+            }
         }
-        self.at = (self.at + 1) % len;
+        // The delay line has room for both the longest flight and the
+        // new block. Add each path to consecutive frames in image order.
+        for &(ch, d, gain) in &self.paths {
+            let read = if start >= d {
+                start - d
+            } else {
+                start + len - d
+            };
+            let first = (len - read).min(pressure.len());
+            let (a, b) = pressure.split_at_mut(first);
+            for (p, &sample) in a.iter_mut().zip(&self.outgoing[read..]) {
+                p[ch] += gain * sample;
+            }
+            for (p, &sample) in b.iter_mut().zip(&self.outgoing) {
+                p[ch] += gain * sample;
+            }
+        }
     }
 }
 
@@ -484,7 +500,9 @@ impl Bank {
             for (m, &force) in self.board.iter_mut().zip(&loads[i]) {
                 m.step(force, pair);
             }
-            self.salon.receive(pair);
+        }
+        self.salon.receive(&mut pressure[..frames]);
+        for (i, pair) in pressure[..frames].iter().enumerate() {
             // One fixed calibration for every construction, with chord headroom.
             data[i] = (pair[0] / 3.) as f32;
             data[BLOCK + i] = (pair[1] / 3.) as f32;
@@ -495,7 +513,7 @@ impl Bank {
                 .iter()
                 .any(|m| m.motion.u * m.motion.u + m.motion.v * m.motion.v > 1e-17)
         {
-            self.salon.remaining = self.salon.outgoing.len();
+            self.salon.remaining = self.salon.outgoing.len() - (BLOCK - 1);
         } else {
             self.salon.remaining = self.salon.remaining.saturating_sub(frames);
         }
