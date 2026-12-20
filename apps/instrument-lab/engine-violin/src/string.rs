@@ -600,7 +600,12 @@ impl StringState {
             } else {
                 0.
             };
-            ((1. - g.stop + rolling).min(1.), 0.0009)
+            // A newly seated stop switches the reflecting boundary.
+            // Gliding between the two would sweep through unplayed pitches.
+            (
+                (1. - g.stop + rolling).min(1.),
+                if g.melody { dt } else { 0.0009 },
+            )
         } else {
             (position, if self.active { self.glide } else { 0.04 })
         };
@@ -625,6 +630,11 @@ impl StringState {
                 return 0.;
             }
             let drive = self.z * self.ratio / self.beta;
+            // The soloist lightens at each turn and gathers load as the
+            // arm accelerates. A full attack pinch can choke short strokes.
+            if g.melody {
+                return pressure * g.load * (0.15 + drive * 1.04 * self.speed.abs());
+            }
             let grip = 0.17
                 + drive * (0.66 * motion(age + 0.032) + 0.43 * self.speed.abs())
                 + 0.66 * ease(1. - age / 0.09);

@@ -6,7 +6,9 @@ const roots=[55,62,69,76]
 const codes=['Z','S','X','D','C','V','G','B','H','N','M','K',',','Q','2','W','3','E','R','5','T','6','Y','U','8','I']
 const map=new Map(codes.map((key,index)=>[key===','?'Comma':(/^\d$/.test(key)?'Digit':'Key')+key,55+index-(index>12?1:0)]))
 const held=new Map(), buttons=[], strings=[], dots=[], numbers=[]
-const stringKeys=roots.map(()=>[]), pianoKeys=[]
+const stringKeys=roots.map(()=>[]), pianoKeys=[], pads=[]
+const swipes=new Map()
+let melody=true, phraseId=0, demonstrating=false
 let expression
 const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
 const ns='http://www.w3.org/2000/svg'
@@ -47,8 +49,8 @@ function makeKey(parent,midi,string){
     release('activation')
   }
   $(parent).append(b)
-  const row=string===undefined?pianoKeys:stringKeys[string]
-  row[midi]=buttons.length
+  if(parent==='melody')(pads[midi]??=[]).push(buttons.length)
+  else (string===undefined?pianoKeys:stringKeys[string])[midi]=buttons.length
   buttons.push(b)
   return b
 }
@@ -68,6 +70,17 @@ for(let i=0;i<=24;i++){
   k.textContent=i===12?', Q':codes[i+(i>12?1:0)]
   b.append(k)
 }
+for(const octave of [1,0]){
+  for(const offset of [0,2,4,5,7,9,11,12]){
+    const midi=55+octave*12+offset
+    const b=makeKey('melody',midi)
+    b.firstChild.textContent=label(midi)
+    b.classList.toggle('tonic',offset%12===0)
+    const key=document.createElement('kbd')
+    key.textContent=codes[octave*13+offset]
+    b.append(key)
+  }
+}
 
 let context,node,opening,analyser,samples,roomTimer,ready=false,sliding=false,latest=0
 const playing=new Map()
@@ -85,7 +98,11 @@ const post=m=>node.port.postMessage(m)
 let shownDynamics,shownPressure,shownVibrato
 function options(){
   const [d,p,v]=sliders.map(s=>Number(s.value))
-  if(d!==shownDynamics){$('dval').textContent=d+'%';shownDynamics=d}
+  if(d!==shownDynamics){
+    $('dval').textContent=d+'%'
+    $('melody').style.setProperty('--draw',d+'%')
+    shownDynamics=d
+  }
   if(p!==shownPressure){$('pval').textContent=p+'%';shownPressure=p}
   if(v!==shownVibrato){$('vval').textContent=v+'%';shownVibrato=v}
   if(ready)post({type:'controls',level:d/100,pressure:p/100,vibrato:v/100})
@@ -101,6 +118,7 @@ function showNotes(){
     if(stop!==undefined)next.add(stop)
     // Two strings can sound the same key, and the board extends above the keyboard.
     if(pianoKeys[midi]!==undefined)next.add(pianoKeys[midi])
+    if(pads[midi])for(const id of pads[midi])next.add(id)
   }
   $('heard').textContent=notes.length?notes.join(' · '):'—'
   // Initialize aria-pressed on first display, then paint only changes in DOM order.
@@ -127,9 +145,10 @@ function showNotes(){
   }
   litStrings=mask
 }
-function sync(interruptedString){
+function sync(interruptedString,returning=false){
   const next=new Map()
   for(const h of held.values()){
+    if(melody)next.clear()
     next.set(h.string,h)
     latest=h.string
   }
@@ -138,8 +157,12 @@ function sync(interruptedString){
     if(h===old)continue
     if(h)playing.set(i,h)
     else playing.delete(i)
-    const m={type:'note',string:i,stop:h?.stop||0,effort:h?.weight||0,slide:!!old&&sliding}
-    if(i===interruptedString)m.interrupted=true
+    // The worklet changes strings atomically in Melody. Sending the
+    // release separately could insert an unwanted attack between keys.
+    if(melody&&!h&&next.size)continue
+    const m={type:'note',string:i,stop:h?.stop||0,effort:h?.weight||0,slide:!!old&&sliding,solo:melody}
+    if(melody&&returning&&h)m.restore=true
+    if(i===interruptedString||(melody&&returning&&interruptedString!==undefined))m.interrupted=true
     if(old&&h&&old.id!==h.id){
       // A different key is taking over the same string. Distinguish a new
       // press from returning to a key underneath the one just released.
@@ -151,6 +174,7 @@ function sync(interruptedString){
   showNotes()
 }
 function release(id,cancelled=false){
+  swipes.delete(id)
   const h=held.get(id)
   if(!h)return
   held.delete(id)
@@ -159,9 +183,11 @@ function release(id,cancelled=false){
   if(!ready&&!cancelled&&playing.get(h.string)===h&&!startupTaps.has(h.string)){
     startupTaps.set(h.string,h)
   }
-  sync(cancelled?h.string:undefined)
+  sync(cancelled?h.string:undefined,true)
 }
 function stop(){
+  finishPhrase()
+  swipes.clear()
   startupTaps.clear()
   held.clear()
   expression=undefined
@@ -174,14 +200,59 @@ function checkClosed(){
   // A new gesture can arrive before the old context's statechange event.
   if(context?.state==='closed')fail(Error('Audio closed. Play a note to restart.'))
 }
+// A short bowing exercise. Pitches and durations in milliseconds only.
+// Each rest lifts the hair. The listener still controls the bow and hand.
+const exercise=[
+  [59,363],[62,363],[67,697],[0,76],
+  [69,338],[71,358],[69,672],[0,60],
+  [67,526],[66,185],[64,410],[62,490],[59,357],[57,362],[55,1075]
+].map(([midi,ms])=>{
+  const string=roots.findLastIndex(root=>root<=midi)
+  return {midi,string,stop:midi?midi-roots[string]:0,frames:ms*48,
+    effort:1,solo:true,attack:true,slide:false}
+})
+function finishPhrase(){
+  if(!demonstrating)return
+  demonstrating=false
+  $('example').textContent='Play a phrase'
+  $('example').setAttribute('aria-pressed','false')
+}
+function stopPhrase(){
+  finishPhrase()
+  if(ready)post({type:'stop'})
+  playing.clear()
+  showNotes()
+}
+function showStep(index){
+  const note=exercise[index]
+  playing.clear()
+  if(!note)finishPhrase()
+  else if(note.midi){
+    latest=note.string
+    playing.set(latest,note)
+  }
+  showNotes()
+}
+$('example').onclick=async()=>{
+  if(demonstrating){stop();return}
+  stop()
+  const serial=++phraseId
+  demonstrating=true
+  $('example').textContent='Stop phrase'
+  $('example').setAttribute('aria-pressed','true')
+  await enable()
+  if(serial===phraseId&&demonstrating&&ready)post({type:'phrase',serial,notes:exercise})
+}
 function fingering(id,midi,lower=false){
   const allowed=[3,2,1,0].filter(i=>midi>=roots[i]&&midi<=roots[i]+12)
   if(lower)allowed.reverse()
+  if(melody)return allowed[0]
   const busy=new Set(Array.from(held).filter(([k])=>id!==k).map(([,h])=>h.string))
   return allowed.find(i=>!busy.has(i))??allowed[0]
 }
 function down(id,midi,explicit,stop,weight=1,lower=false){
   checkClosed()
+  if(demonstrating)stopPhrase()
   let string=explicit
   const last=held.get(id)
   if(string===undefined){
@@ -192,7 +263,10 @@ function down(id,midi,explicit,stop,weight=1,lower=false){
   }
   stop=stop??midi-roots[string]
   if(last?.string===string&&last.stop===stop&&last.weight===weight)return
-  if(!ready)startupTaps.delete(string)
+  if(!ready){
+    if(melody)startupTaps.clear()
+    else startupTaps.delete(string)
+  }
   held.delete(id)
   held.set(id,{id,string,stop,midi,weight})
   // The same finger crossed strings. Lift the old bow at once, so a
@@ -258,6 +332,10 @@ async function boot(ctx){
   unit.port.onmessage=({data})=>{
     if(node!==unit)return
     if(data==='fault'){fail(Error('The bow went out of range.'));return}
+    if(data.type==='phraseStep'){
+      if(demonstrating&&data.serial===phraseId)showStep(data.index)
+      return
+    }
     if(data==='sleep'){
       resetMeters()
       // The bridge is asleep. Only the one-second room response is left.
@@ -313,16 +391,17 @@ function enable(){
         // release or restores the key still underneath on the audio clock.
         playing.clear()
         for(const [i,h] of startupTaps){
-          post({type:'note',string:i,stop:h.stop,effort:h.weight,slide:false})
+          post({type:'note',string:i,stop:h.stop,effort:h.weight,slide:false,solo:melody})
           playing.set(i,h)
         }
+        const replayed=startupTaps.size>0
         startupTaps.clear()
-        sync()
+        sync(undefined,replayed)
       }
       $('start').textContent='Sound on'
       $('start').disabled=true
       $('start').classList.add('on')
-      message('Ready · Play Z X C V B N K , for G major. Try Z and B together.')
+      readyMessage()
       opening=undefined
     }).catch(error=>{if(ctx===context)fail(error)})
     return opening
@@ -406,8 +485,23 @@ function trace(sample=true){
   g.stroke()
 }
 
-for(const area of [$('board'),$('keys')]){
+for(const area of [$('board'),$('keys'),$('melody')]){
   function touch(e){
+    const gesture=swipes.get(e.pointerId)
+    if(gesture){
+      // Lock the octave on first contact. Moving vertically controls
+      // the draw, so a swell cannot unintentionally jump an octave.
+      const r=area.getBoundingClientRect()
+      const column=Math.min(7,Math.max(0,Math.floor(8*(e.clientX-r.left)/r.width)))
+      const b=area.children[gesture.row*8+column]
+      down(e.pointerId,+b.dataset.midi)
+      const value=Math.round(gesture.d+100*(gesture.y-e.clientY)/r.height)
+      if(+sliders[0].value!==value){
+        sliders[0].value=value
+        options()
+      }
+      return
+    }
     const b=document.elementFromPoint(e.clientX,e.clientY)?.closest('button')
     if(!b||b.parentElement!==area)return
     const midi=Number(b.dataset.midi),s=b.dataset.string
@@ -420,9 +514,14 @@ for(const area of [$('board'),$('keys')]){
   }
   area.onpointerdown=e=>{
     if(e.button!==0)return
-    if(!document.elementFromPoint(e.clientX,e.clientY)?.closest('button'))return
+    const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('button')
+    if(target?.parentElement!==area)return
     e.preventDefault()
     area.setPointerCapture(e.pointerId)
+    if(area===$('melody')){
+      const row=Math.floor(Array.prototype.indexOf.call(area.children,target)/8)
+      swipes.set(e.pointerId,{row,y:e.clientY,d:+sliders[0].value})
+    }
     touch(e)
   }
   area.onpointermove=e=>{if(held.has(e.pointerId)&&area.hasPointerCapture(e.pointerId))touch(e)}
@@ -440,17 +539,27 @@ for(const area of [$('board'),$('keys')]){
     if(!e.repeat)down(e.code,Number(b.dataset.midi),s===undefined?undefined:Number(s))
   }
 }
-function toggle(keyboard){
-  stop()
-  $('showStrings').setAttribute('aria-pressed',String(!keyboard))
-  $('showKeys').setAttribute('aria-pressed',String(keyboard))
-  $('board').hidden=keyboard
-  $('keys').hidden=!keyboard
-  $('instrument').textContent=keyboard?'Keyboard':'Fingerboard'
-  $('tip').textContent=keyboard?'Play with both hands. White keys follow the letter rows, black keys the rows above.':'Hold a note, then drag along its string. Touch two strings together to play a pair.'
+function readyMessage(){
+  message(melody?'Ready · Play Z X C V B N K then comma. Overlap keys for one stroke.':'Ready · Try Z and B together for an open fifth.')
 }
-$('showStrings').onclick=()=>toggle(false)
-$('showKeys').onclick=()=>toggle(true)
+function toggle(view){
+  stop()
+  const keyboard=view==='keys'
+  melody=view==='melody'
+  $('showStrings').setAttribute('aria-pressed',String(view==='board'))
+  $('showKeys').setAttribute('aria-pressed',String(keyboard))
+  $('showMelody').setAttribute('aria-pressed',String(melody))
+  $('board').hidden=view!=='board'
+  $('keys').hidden=!keyboard
+  $('melody').hidden=$('lesson').hidden=!melody
+  $('instrument').textContent=melody?'G major':keyboard?'Keyboard':'Fingerboard'
+  $('tip').textContent=melody?'Slide across a row to play. Drag up for a faster bow, down for a slower one.':keyboard?'Play with both hands. White keys follow the letter rows, black keys the rows above.':'Hold a note, then drag along its string. Touch two strings together to play a pair.'
+  $('teach').innerHTML=physical?(melody?soloGuide:guide):independentGuide
+  if(ready)readyMessage()
+}
+$('showStrings').onclick=()=>toggle('board')
+$('showKeys').onclick=()=>toggle('keys')
+$('showMelody').onclick=()=>toggle('melody')
 function slide(on){
   sliding=on
   $('glide').setAttribute('aria-pressed',String(on))
@@ -531,6 +640,8 @@ const selectors=['Auto',...fingerNames].map((name,i)=>{
   return button
 })
 const guide=$('teach').innerHTML
+const soloGuide='Hold <kbd>X</kbd> for A on G. Change finger pressure and watch the pad compress. Keep holding and press <kbd>C</kbd> to change fingers.'
+const independentGuide='Each string has its own draw. Switch back to One bow to play with the hand and arm.'
 const ink='#ffeacc',mint='#86e0cd',gold='#ffc17b',coral='#ff8a77',quiet='#a9bec2'
 const reach=([x,y],r,t)=>[x+r*Math.cos(t),y+r*Math.sin(t)]
 function section(id){
@@ -668,11 +779,12 @@ $('physical').onclick=()=>{
   $('physical').textContent=physical?'One bow':'Independent'
   $('physical').setAttribute('aria-pressed',String(physical))
   $('anatomy').hidden=!physical
-  $('teach').innerHTML=physical?guide:'Each string has its own draw. Switch back to One bow to play with the hand and arm.'
+  $('teach').innerHTML=physical?(melody?soloGuide:guide):independentGuide
   playerOptions()
   resetMeters()
 }
 $('firm').oninput=playerOptions
+toggle(location.hash==='#strings'?'board':location.hash==='#piano'?'keys':'melody')
 playerOptions()
 study(rest)
 options()

@@ -74,13 +74,15 @@
 </div>
 </section>
 <section id="play" aria-label="Play notes">
-<div class="row"><h2 id="instrument">Fingerboard</h2>
-<div id="toggle"><button aria-pressed="true" id="showStrings">Strings</button><button aria-pressed="false" id="showKeys">Piano keys</button></div></div>
-<p id="tip">Hold a note, then drag along its string. Try two neighboring strings or roll a chord.</p>
-<div id="board" aria-label="Four violin strings"></div>
+<div class="row"><h2 id="instrument">G major</h2>
+<div id="toggle" role="group" aria-label="Playing surface"><button aria-pressed="true" id="showMelody">Melody</button><button aria-pressed="false" id="showStrings">Strings</button><button aria-pressed="false" id="showKeys">Piano keys</button></div></div>
+<p id="tip"></p>
+<div id="melody" aria-label="G major in two octaves"></div>
+<div id="lesson" class="row"><button id="example" aria-pressed="false">Play a phrase</button><span>Follow the lit notes. Play any note to take over.</span></div>
+<div id="board" hidden aria-label="Four violin strings"></div>
 <div id="keys" hidden aria-label="Keyboard"></div>
 <div class="hints"><span><kbd>Z</kbd> to <kbd>,</kbd> G3 – G4 &nbsp; <kbd>Q</kbd> to <kbd>I</kbd> G4 – G5</span><span><kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd> <kbd>6</kbd> <kbd>8</kbd> and <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> for sharps</span></div>
-<p id="colour">Try <kbd>B</kbd> for open D, then <kbd>Shift</kbd> + <kbd>B</kbd> for the same pitch on G. On the fingerboard, play D on each of the bottom two rows.</p>
+<p id="colour">Try <kbd>B</kbd> for open D, then <kbd>Shift</kbd> + <kbd>B</kbd> for the same pitch on G. Use Strings or Piano keys for chords.</p>
 </section>
 <section id="player" aria-label="Player mechanics">
 <div class="row"><h2>Under the skin</h2>
@@ -100,12 +102,13 @@
 <div class="row"><small>Bow arm</small><output id="onHair"></output></div>
 <canvas id="armStudy" width="1080" height="448" aria-label="Arm and bow in the plane of the stroke with a separate view of contact across the strings"></canvas>
 <div class="row readings"><span>Shoulder <output id="shoulder"></output></span><span>Elbow <output id="elbow"></output></span><span>Wrist <output id="wrist"></output></span></div>
-<p>Hold <kbd>Z</kbd> <kbd>B</kbd> <kbd>W</kbd> <kbd>Y</kbd> together. Follow the bow from G across the bridge to the upper pair.</p>
-<p>For two stopped strings, hold <kbd>X</kbd> and <kbd>K</kbd>. Select Index or Middle to compare the two loads. Auto follows the last active finger.</p>
+<p>Choose Strings and hold <kbd>Z</kbd> <kbd>B</kbd> <kbd>W</kbd> <kbd>Y</kbd> together. Follow the bow from G across the bridge to the upper pair.</p>
+<p>In Strings, hold <kbd>X</kbd> and <kbd>K</kbd>. Select Index or Middle to compare the two loads. Auto follows the last active finger.</p>
 </div>
 </div>
 </section>
 <details><summary>Inside the live violin</summary>
+<p>Melody plays the last note you hold. Overlap two keys to change fingers in a single bow. Release between notes for a fresh stroke. With Slide on, one finger travels between stops. The phrase button sends a sequence of finger and bow commands to the same live instrument you play. Try changing the pressure or vibrato during the phrase.</p>
 <p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A tap gives a short stroke of at least 60 ms.</p>
 <p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
 <p>The plate outline and sound holes come from the Il Cannone scan. Numbered dots identify the stopping fingers from index to little finger. In One bow the meters follow the bowed string, preferring the last key in a pair. The side views are schematic. The trace shows the left microphone.</p>

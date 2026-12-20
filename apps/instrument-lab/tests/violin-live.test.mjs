@@ -79,6 +79,69 @@ test('G3 a tap over a held key reaches the string before it returns',()=>{
   }
 })
 
+test('G0 a tap on another string finishes before the held melody key returns',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const g={type:'note',string:0,stop:2,effort:1,solo:true}
+  const d={...g,string:1,stop:0}
+  send(g)
+  advance(48)
+  send(d)
+  send({...g,restore:true})
+  advance(16)
+  assert.equal(p.v.bowed(),2)
+  advance(38)
+  assert.equal(p.v.bowed(),1)
+  assert(Math.abs(p.output[128]-2**(-2/12))<.001)
+  send(d)
+  send({...g,restore:true})
+  send({...g,effort:0})
+  advance(70)
+  assert.equal(p.v.bowed(),0)
+  assert.equal(p.running,0)
+})
+
+test('G3 a slurred finger substitution keeps the string stopped in either direction',()=>{
+  const {v,play,block}=violin()
+  v.musician(1)
+  v.melody(0,2,false,false)
+  play(4608)
+  for(const next of [4,2,1,2,3,4]){
+    v.melody(0,next,false,true)
+    for(let j=0;j<32;j++){
+      assert(v.render(64))
+      assert(block[128]<.95,'briefly opened the string')
+      assert(block[129]>0 && block[130]>.1,'lifted or reversed the bow')
+    }
+    assert(Math.abs(block[128]-2**(-next/12))<.001)
+  }
+})
+
+test('G0 exercise runs on the audio clock and stop cancels future notes',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const note={string:0,stop:2,midi:57,frames:3920,effort:1,solo:true}
+  const notes=[note,{...note,midi:0,frames:1800},{...note,string:2,midi:71}]
+  send({type:'phrase',serial:1,notes})
+  advance(31)
+  assert.equal(p.v.bowed(),1)
+  advance(1)
+  assert.equal(p.v.bowed(),0)
+  send({type:'stop'})
+  advance(23)
+  assert.equal(p.v.bowed(),0)
+  assert.equal(p.running,0)
+})
+
+test('G5 reinitializing the bank preserves already mapped worklet views',()=>{
+  const {v,block}=violin()
+  for(let k=0;k<5;k++){
+    v.init()
+    assert.equal(block.buffer,v.memory.buffer)
+    assert.equal(block.length,1080)
+  }
+})
+
 test('G0 a quick high stop waits for the shift and gets a full stroke, unless cancelled',()=>{
   const {p,send,advance}=processor()
   send({type:'player',firmness:1})

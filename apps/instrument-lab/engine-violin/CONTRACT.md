@@ -2,12 +2,17 @@
 
 Open the built `Play-Violin.html` in a current browser. Sound starts on the
 first gesture. Hold Z for the low open G. Z X C V B N K comma plays G major.
-Q starts the second octave. Piano keys show the shortcuts. Try two strings
-at once. Press Escape or All off to lift every bow. The release rings out.
+Q starts the second octave. **Melody** plays one line. Drag across a row
+for pitch and up or down for bow speed. Overlap keys to play under one bow,
+then release the top key to return to the last one still held. **Play a phrase**
+sends timed gestures to the same instrument on the audio clock. Play a note
+to take over. Choose **Strings** or **Piano keys** for chords, or open
+the page with `#strings` or `#piano`. Press Escape or All off to lift
+every bow. The release rings out.
 Hold Shift while pressing a note to prefer the lower of two available
 strings. Try B for open D, then Shift+B for D seven semitones up G.
 
-The page starts in **One bow**. Under the skin, hold X and K together to
+The page starts in **One bow**. In Strings, hold X and K together to
 compare the index and middle fingers. Pin either finger and change Finger
 pressure. The orange mark follows pad contact. The tendon reading is total
 flexor tension. The pad reading is per contact. Hold Z B W Y for a roll
@@ -43,7 +48,7 @@ recording is an input.
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 export BEAM_ELEMENTS=/path/to/beam_elements
 export CARGO_TARGET_DIR=/path/to/build
-cargo build --manifest-path engine-violin/Cargo.toml --release --locked -j 2 --target wasm32-unknown-unknown
+RUSTFLAGS="-C target-feature=+simd128" cargo build --manifest-path engine-violin/Cargo.toml --release --locked -j 2 --target wasm32-unknown-unknown
 python3 -B tools/violin_live.py /path/to/cannone.bin "$CARGO_TARGET_DIR/coefficients.bin"
 node tools/build-violin-live.mjs "$CARGO_TARGET_DIR/Play-Violin.html" \
     "$CARGO_TARGET_DIR/wasm32-unknown-unknown/release/violin_live.wasm" \
@@ -54,6 +59,10 @@ VIOLIN_LIVE_PAGE="$CARGO_TARGET_DIR/Play-Violin.html" node --test tests/violin-l
 The page can also be served over HTTPS or localhost. Set `VIOLIN_STUDIO`
 at build time to point all three return links to a companion Chaconne studio.
 The page embeds its audio worklet, Wasm, model coefficients and drawing.
+The SIMD build advances pairs of shell modes in double precision and sums
+their bridge contributions in the original order. Omit `RUSTFLAGS` for
+the scalar build. The bank is released before reinitialization so memory
+growth during a restart cannot detach the worklet's mapped buffers.
 
 ## The player
 
@@ -62,7 +71,13 @@ share a longitudinal hand position. A search assigns ordered fingers,
 rejects excessive spread and allows a single pad across a fifth. Positions
 use the common 328 mm board projection. Compliance and vibration use the
 individual 3D wire lengths. A detached move unloads the pad before travel.
-During a connected slide the pad can bear on the moving stop. A common
+During a connected slide the pad can bear on the moving stop. For a
+slurred change of fingers on the same string, the first pad holds its
+stop while the next finger seats. The stop changes within one hand step
+and the arm continues the stroke. For a slur within the hand position,
+the search gives a 20 mm cost advantage to an ordered substitution.
+If the same finger must move it travels under load. Slide explicitly
+favours keeping that finger. A common
 bow can load at most two adjacent strings. A wider chord advances after
 82 ms of draw per group. The final group sustains. A pair beyond reach
 splits into successive stops. These are fingering and articulation choices.
@@ -108,7 +123,11 @@ further lower bound of one twist round trip per sample at the near edge.
 These are performance choices. The frequency, force and
 phase of the vibration emerge from the coupled delay lines and bridge.
 
-The hand catches the string, eases off and draws faster through the
+In Melody the player lightens the contact at each turn and increases
+load in proportion to bow speed, scaled by the string impedance and
+the ratio of speaking length to bow distance. A fresh stroke resets
+the arm's attack, a slur keeps the draw. In Strings and Piano keys,
+the hand catches the string, eases off and draws faster through the
 middle of the hair. On a held note the arm settles over the next second
 to save hair for a longer stroke. The contact load anticipates the speed
 by 32 ms.

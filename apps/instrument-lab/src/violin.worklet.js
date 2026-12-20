@@ -1,4 +1,4 @@
-// A single persistent 96 kHz instrument, no fetching or allocation per note.
+// A single persistent 96 kHz instrument. No fetching or per-note audio buffers.
 // Post the solved state at 30 Hz. Keep one packet in flight at a time.
 class ViolinProcessor extends AudioWorkletProcessor {
   constructor({processorOptions: {module,card}}){
@@ -16,6 +16,7 @@ class ViolinProcessor extends AudioWorkletProcessor {
     this.running=0
     this.clock=0
     this.release=0
+    this.phrase=null
     this.earliest=new Float64Array(4)
     this.returnTo=[null,null,null,null]
     this.port.onmessage=({data:m})=>{
@@ -25,11 +26,18 @@ class ViolinProcessor extends AudioWorkletProcessor {
         v.musician(m.firmness)
       }
       if(m.type==='controls')v.controls(m.level,m.vibrato,m.pressure)
-      if(m.type==='stop'){
+      if(m.type==='stop'||m.type==='phrase'){
         for(let i=0;i<4;i++)if(this.running&(1<<i))this.lift(i)
+        this.phrase=m.type==='phrase'?m:null
+        this.step=0
+        this.next=this.clock
       }
       if(m.type==='note'){
-        const i=m.string,bit=1<<i
+        // In Melody the key underneath can be on another string. The
+        // pending release belongs to the sounding tap, even if its
+        // eventual destination is released again before that tap ends.
+        const i=m.solo&&this.running&&(m.restore||!m.effort)?31-Math.clz32(this.running):m.string
+        const bit=1<<i
         // Release and return-to-held-key can both arrive before a tap's
         // first sample. A fresh attack still takes the string immediately.
         if(!m.interrupted&&(this.running&bit)&&(!m.effort||m.restore)&&this.clock<this.earliest[i]){
@@ -45,7 +53,12 @@ class ViolinProcessor extends AudioWorkletProcessor {
   }
   play(m){
     const i=m.string,bit=1<<i
-    this.v.note(i,m.stop,m.effort,m.slide)
+    const join=this.running&&(m.restore||!this.release)
+    // Do the handover on one audio tick. A release from a short tap
+    // must never turn the next melody note into a double stop.
+    if(m.solo)for(let j=0;j<4;j++)if(j!==i&&(this.running&(1<<j)))this.lift(j)
+    if(m.solo&&this.human)this.v.melody(i,m.stop,m.slide,join)
+    else this.v.note(i,m.stop,m.effort,m.slide)
     if(m.interrupted)this.earliest[i]=this.clock
     else if(!(this.running&bit)||m.attack||(!m.slide&&!m.restore)){
       // Time a short tap from contact. Bound the wait if an incoming
@@ -66,9 +79,20 @@ class ViolinProcessor extends AudioWorkletProcessor {
     this.until=this.clock+96000
   }
   process(_,outputs){
-    if(!this.running && this.clock>=this.until)return true
+    if(!this.phrase&&!this.running && this.clock>=this.until)return true
     const n=outputs[0][0].length
     for(let offset=0;offset<n;offset+=128){
+      // Absolute audio-frame deadlines bound each onset error to one
+      // quantum. Drawing a busy page cannot change the tempo.
+      if(this.phrase&&this.clock>=this.next){
+        const index=this.step++,event=this.phrase.notes[index]
+        this.port.postMessage({type:'phraseStep',serial:this.phrase.serial,index})
+        if(event?.midi)this.play(event)
+        else for(let i=0;i<4;i++)if(this.running&(1<<i))this.lift(i)
+        if(event)this.next+=event.frames
+        else this.phrase=null
+        this.countdown=0
+      }
       if(this.release)for(let i=0;i<4;i++){
         if((this.release&(1<<i))&&this.clock>=this.earliest[i]){
           if(this.returnTo[i])this.play(this.returnTo[i])

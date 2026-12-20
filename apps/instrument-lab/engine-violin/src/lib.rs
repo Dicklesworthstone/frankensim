@@ -3,6 +3,7 @@ mod player;
 mod rosin;
 mod shell;
 mod string;
+use player::Stroke;
 use rosin::Law;
 use shell::{Ports, Shell};
 use std::cell::RefCell;
@@ -228,7 +229,12 @@ pub extern "C" fn buffer() -> *mut f32 {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn init() {
-    ENGINE.with_borrow_mut(|v| *v = Some(CARD.with_borrow(Violin::new)));
+    ENGINE.with_borrow_mut(|v| {
+        // Free the old bank before packing the next one. Memory growth
+        // would detach a host's already-mapped audio and pose buffers.
+        *v = None;
+        *v = Some(CARD.with_borrow(Violin::new));
+    });
 }
 // Legacy standalone hosts use independent bows until they opt in.
 #[unsafe(no_mangle)]
@@ -262,6 +268,15 @@ pub extern "C" fn controls(dynamic: f64, vibrato: f64, pressure: f64) {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn note(i: usize, stop: f64, weight: f64, slide: bool) {
+    change(i, stop, weight, slide, Stroke::Standard);
+}
+// A slur keeps the draw. An explicit slide also favours the same finger.
+#[unsafe(no_mangle)]
+pub extern "C" fn melody(i: usize, stop: f64, slide: bool, join: bool) {
+    let stroke = if join { Stroke::Slur } else { Stroke::Separate };
+    change(i, stop, 1., slide, stroke);
+}
+fn change(i: usize, stop: f64, weight: f64, slide: bool, stroke: Stroke) {
     if i >= 4 || !stop.is_finite() || !weight.is_finite() {
         return;
     }
@@ -269,9 +284,11 @@ pub extern "C" fn note(i: usize, stop: f64, weight: f64, slide: bool) {
         if let Some(v) = v {
             let w = weight.clamp(0., 1.);
             if v.player.enabled {
-                v.player.request(i, stop.clamp(0., 12.), w > 0., slide);
+                v.player
+                    .request(i, stop.clamp(0., 12.), w > 0., slide, stroke);
             }
-            v.strings[i].stop(stop.clamp(0., 12.), w, slide);
+            let joined = stroke == Stroke::Slur && v.player.enabled;
+            v.strings[i].stop(stop.clamp(0., 12.), w, slide || joined);
             if w > 0. {
                 v.active = true;
                 v.pending |= 1 << i;

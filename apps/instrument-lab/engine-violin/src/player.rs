@@ -155,6 +155,13 @@ impl Digit {
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Stroke {
+    Standard,
+    Separate,
+    Slur,
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Gesture {
     pub position: f64,
@@ -164,6 +171,7 @@ pub struct Gesture {
     pub seating: f64,
     pub stop: f64,
     pub pad_force: f64,
+    pub melody: bool,
 }
 
 struct Arm {
@@ -283,6 +291,10 @@ pub struct Player {
     pub firmness: f64,
     pub enabled: bool,
     connected: [bool; 4],
+    stroke: Stroke,
+    // The other finger can land before the previous stop releases.
+    carry: Option<(usize, usize, f64)>,
+    boundary: [usize; 4],
     pub gesture: [Gesture; 4],
 }
 
@@ -314,7 +326,7 @@ impl Player {
         ]);
         for (i, d) in self.digits.iter().enumerate() {
             let mask = self
-                .touch
+                .boundary
                 .iter()
                 .enumerate()
                 .fold(0u8, |m, (k, &j)| m | (((i == j) as u8) << k));
@@ -358,17 +370,23 @@ impl Player {
             firmness: 1.,
             enabled: false,
             connected: [false; 4],
+            stroke: Stroke::Standard,
+            carry: None,
+            boundary: [UP; 4],
             gesture: [Gesture::default(); 4],
         }
     }
 
-    pub fn request(&mut self, i: usize, stop: f64, pressed: bool, slide: bool) {
+    pub fn request(&mut self, i: usize, stop: f64, pressed: bool, slide: bool, stroke: Stroke) {
+        let slur = stroke == Stroke::Slur;
+        self.carry = None;
         let before = self.down;
         if pressed {
             self.down |= 1 << i;
             self.target[i] = BOARD * (1. - (-stop / 12.).exp2());
             self.connected[i] = slide && before & (1 << i) != 0;
-            if !self.connected[i] && (before == 0 || before & (1 << i) != 0) {
+            self.stroke = stroke;
+            if !slur && !self.connected[i] && (before == 0 || before & (1 << i) != 0) {
                 self.arm.reverse = true;
                 self.arm.age = 0.;
             }
@@ -377,6 +395,7 @@ impl Player {
             self.connected[i] = false;
         }
         if self.down == 0 {
+            self.stroke = Stroke::Standard;
             self.focus = 0;
             self.fingers = [UP; 4];
             self.goal = self.anchor;
@@ -388,6 +407,22 @@ impl Player {
             self.focus.trailing_zeros() as usize
         };
         self.plan(start);
+        let old = self.boundary[i];
+        if slur
+            && before == 1 << i
+            && old != UP
+            && self.fingers[i] != UP
+            && self.digits[old].seated > 0.96
+        {
+            if old == self.fingers[i] {
+                // When only one finger reaches both notes it must move
+                // under load, otherwise an open note leaks into the slur.
+                self.connected[i] = true;
+            } else if self.anchor == self.goal {
+                self.carry = Some((i, old, self.gesture[i].stop * BOARD));
+                self.touch[i] = self.fingers[i];
+            }
+        }
     }
 
     // Search ordered fingerings for the current bow contact. Adjacent
@@ -440,6 +475,20 @@ impl Player {
                         continue;
                     }
                     let pos = self.anchor.clamp(lo, hi);
+                    // Prefer an ordered substitution in the current hand
+                    // position. Slide explicitly asks to retain the pad.
+                    let old = self.boundary[first];
+                    if self.stroke == Stroke::Slur
+                        && !self.connected[first]
+                        && old != UP
+                        && j != UP
+                        && pos == self.anchor
+                    {
+                        let dx = self.target[first] - self.gesture[first].stop * BOARD;
+                        if (dx > 0.007 && j > old) || (dx < -0.007 && j < old) {
+                            cost -= 0.020;
+                        }
+                    }
                     cost += (pos - self.anchor).abs();
                     if cost < best {
                         best = cost;
@@ -553,19 +602,48 @@ impl Player {
             };
             ready &= d.seated > 0.96;
         }
+        // Keep the existing stop under load until the new finger seats.
+        // On a descending change it still defines the speaking length
+        // until it lifts. On ascent the new (nearer) finger takes over.
+        let mut boundary = self.touch;
+        // The lift check compares the arriving finger's position to its
+        // target. The other finger can still set the vibrating length.
+        let mut sounding = self.stops;
+        if let Some((i, id, stop)) = self.carry {
+            let d = &mut self.digits[id];
+            used |= 1 << id;
+            d.step(
+                d.wire,
+                d.gap,
+                if ready { 0. } else { self.firmness },
+                d.pads,
+            );
+            if d.force == 0. {
+                self.carry = None;
+            } else if !ready || self.target[i] < stop {
+                boundary[i] = id;
+                sounding[i] = stop;
+            }
+        }
         for (i, d) in self.digits.iter_mut().enumerate() {
             if used & (1 << i) == 0 {
                 d.step(1., 0., 0., 1.);
             }
         }
-        ready &= (lane - self.arm.roll).abs() < 0.04;
-        self.arm.advance(draw, pressure, ready);
+        self.boundary = boundary;
+        let slur = self.stroke == Stroke::Slur;
+        ready = (ready || slur && self.anchor == self.goal) && (lane - self.arm.roll).abs() < 0.04;
+        // Continue the arm through a slur. On a fresh stroke let the
+        // finger seat before accelerating the bow.
+        self.arm.advance(draw, pressure, ready || slur);
         for (i, g) in self.gesture.iter_mut().enumerate() {
-            let id = self.touch[i];
+            let id = boundary[i];
             if id == UP {
                 self.stops[i] = 0.;
+                sounding[i] = 0.;
             }
             *g = Gesture {
+                melody: self.stroke != Stroke::Standard,
                 position: self.arm.position,
                 speed: self.arm.speed,
                 station: self.arm.station,
@@ -574,7 +652,7 @@ impl Player {
                 } else {
                     0.
                 },
-                stop: self.stops[i] / BOARD,
+                stop: sounding[i] / BOARD,
                 seating: if id == UP { 1. } else { self.digits[id].seated },
                 pad_force: if id == UP { 0. } else { self.digits[id].force },
             };

@@ -66,7 +66,28 @@ input{width:100%;accent-color:var(--sun);display:block;cursor:pointer;margin:4px
 #toggle{gap:3px;font-size:14px}
 #toggle button{padding:6px 14px;min-height:36px}
 #tip{margin:6px 0 12px}
-#board,#keys{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;position:relative}
+#board,#keys,#melody{touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;position:relative}
+#melody{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:7px;--draw:58%}
+#melody button{position:relative;display:grid;place-content:center;justify-items:center;gap:9px;min-height:94px;padding:6px 0;touch-action:none;background:linear-gradient(#243339,#152228);border-color:#3b5054;overflow:hidden}
+#melody button:hover,#melody button:focus-visible{border-color:var(--sea)}
+#melody button span{font:24px/1.1 Georgia,serif}
+#melody button.tonic{background:linear-gradient(#483522,#27231f);border-color:#76573a;color:#ffd39e}
+#melody button.down{background:#8fe4d0;color:#0c2725;border-color:#aeffee}
+#melody .down kbd{background:#21524c;border-color:#316b63}
+#melody .down:before{content:'';position:absolute;left:6%;bottom:8%;height:calc(var(--draw) * .84);width:3px;border-radius:4px;background:#1e574c}
+#lesson{justify-content:start;margin-top:12px;color:var(--mute);font-size:14px}
+#example{white-space:nowrap;color:var(--sea);min-width:132px;border-color:#50877d}
+#example[aria-pressed=true]{color:#122527}
+@media(max-width:620px){
+ #play>.row:first-child{flex-wrap:wrap;gap:7px}
+ #play #toggle button{padding:6px 8px;font-size:13px}
+ #play h2{font-size:22px}
+ #melody{gap:4px}
+ #melody button{min-height:65px;gap:5px}
+ #melody button span{font-size:18px}
+ #melody button kbd{font-size:10px;padding:1px 4px}
+ #lesson{font-size:12px;gap:9px}#example{min-width:106px}
+}
 #board{display:grid;grid-template-columns:repeat(13,minmax(0,1fr));background:linear-gradient(90deg,#4a3426,#261f1e 9%,#1b1c1b);border-radius:10px;overflow:hidden;border:1px solid #79593b}
 #board button{touch-action:none;position:relative;border:0;border-radius:0;border-right:1px solid #c0a87c26;background:linear-gradient(#0002,#ffffff0a 35%,#0003);min-height:51px;padding:0}
 #board button:before{content:'';position:absolute;top:50%;left:-1px;right:-1px;height:var(--gauge);background:linear-gradient(#f3d298,#94714d);box-shadow:0 2px 4px #000b}
