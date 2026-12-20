@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import {existsSync,mkdtempSync} from "node:fs";
+import {createHash} from "node:crypto";
+import {existsSync,mkdtempSync,readFileSync} from "node:fs";
 import {tmpdir} from "node:os";
 import {join} from "node:path";
 import worker,{shareTags} from "../cloudflare/studios.mjs";
@@ -57,6 +58,17 @@ test("the violin, oboe and cello each have both cards at their exact sizes",()=>
       assert.match(card[kind],new RegExp(`^${kind}-image-[0-9a-f]{12}\\.png$`));
       assert.ok(existsSync(join(out,name,card[kind])));
     }
+});
+
+test("a fresh build keeps the first oboe images reachable without advertising them",()=>{
+  const out=mkdtempSync(join(tmpdir(),"studios-"));
+  const {oboe}=build(out,["oboe"]);
+  for(const [kind,hash] of [["opengraph","b0953e37e40c"],["twitter","f0cefcca26c2"]]){
+    const previous=`${kind}-image-${hash}.png`;
+    const png=readFileSync(join(out,"oboe",previous));
+    assert.equal(createHash("sha256").update(png).digest("hex").slice(0,12),hash);
+    assert.notEqual(oboe[kind],previous);
+  }
 });
 
 test("share tags name the dedicated address and escape the card's text",()=>{

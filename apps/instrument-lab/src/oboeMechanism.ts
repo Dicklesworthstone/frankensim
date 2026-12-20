@@ -326,18 +326,20 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
       for(const sign of [-1,1])seatPiece(black,sphere(sign*2.23,-.68,0,.235,.09,.235));
     } else {
       seatPiece(black,turn([[-2.6,r],[-2.6,r+1.23],[-.67,r+.92],[-.27,r+.85],[-.07,r+.71],
-        [0,r+.51],[0,r],[-2.6,r]],48));
+        [0,r+.36],[-.06,r],[-2.6,r]],48));
       seatPiece(steel,turn([[-.49,r+.83],[-.24,r+.88],[-.17,r+.81]]));
     }
-    // Hide the leather backing inside a deep spun bezel. The flat lower
-    // annulus is tangent to its seat at zero lift.
+    // The pad touches the rolled seat along a ring at zero lift.
     carried(octave ? velvet : leather,turn([[0,0],[0,size-.81],[.17,size-.45],[.98,size-.39],[.99,0]]));
+    // Roll the edge, recess the shoulder and crown the back in the same
+    // turning. A second disk on top would fight the cup when viewed edge-on.
     carried(silver,turn([[.66,0],[.66,size-.42],[.78,size-.04],[1,size],[1.61,size],
-      [1.8,size-.12],[1.94,size-.39],[2.13,size*.77],[2.27,size*.44],[2.32,0]],44));
+      [1.8,size-.12],[1.94,size-.39],[1.99,size-.6],[1.93,size-.76],
+      [2.02,size-.94],[2.23,size*.46],[2.31,size*.21],[2.32,0]],64));
     if(finger) {
       const well=i===5 ? 1.6 : i===18 ? 2.6 : i===14 ? .87 : 1.21;
       carried(silver,turn([[1.99,well],[1.99,size-.76],[2.32,size-.23],[2.65,size-.36],
-        [2.95,size-.76],[3.08,size-1.28],[3.09,size-2.25],[2.81,well+.41],[2.74,well],[2,well]],48));
+        [2.95,size-.76],[3.08,size-1.28],[3.09,size-2.25],[2.81,well+.41],[2.74,well],[2,well]],64));
       carried(black,turn([[2.28,0],[2.28,well+.15],[2.56,well],[2.54,0]]));
       carried(silver,new T.TorusGeometry(well+.24,.157,8,36).rotateX(PI/2).translate(0,2.75,0));
     }

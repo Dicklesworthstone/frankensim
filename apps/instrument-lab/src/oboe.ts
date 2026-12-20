@@ -40,6 +40,16 @@ type Index = {
 const host = window.frameElement as HTMLIFrameElement | null;
 if (host && new URLSearchParams(location.search).has("embed")) {
   const main = document.querySelector("main")!;
+  // The frame fits the whole recital. Measuring the stage in frame vh
+  // would feed each height increase back into the next layout.
+  const outer = window.parent;
+  const sizeStage = () => main.style.setProperty("--oboe-viewport", outer.innerHeight + "px");
+  sizeStage();
+  window.addEventListener("pageshow", () => {
+    sizeStage();
+    outer.addEventListener("resize", sizeStage);
+  });
+  window.addEventListener("pagehide", () => outer.removeEventListener("resize", sizeStage));
   new ResizeObserver(() => {
     host.style.height = Math.ceil(main.getBoundingClientRect().height) + "px";
   }).observe(main);
@@ -516,8 +526,10 @@ function choose(name: string) {
   el("boreTools").hidden = view !== "bore";
   if (view === "bore") station.valueAsNumber = tap;
   el("field").hidden = el("partials").hidden = el("probe").hidden = !field;
-  canvas.tabIndex = flat ? -1 : 0;
-  canvas.parentElement!.classList.toggle("radiating", field);
+  // WebGL recovery can replace the original WebGPU canvas.
+  const surface = el("oboe");
+  surface.tabIndex = flat ? -1 : 0;
+  surface.parentElement!.classList.toggle("radiating", field);
   paint();
 }
 function scope(next: string) {
@@ -893,7 +905,7 @@ function playPassage(at: number, camera: string, scopeName: string, player = gas
     const own = token, from = document.activeElement;
     void ready.then(() => {
       if (own === token && document.activeElement === from && display && view === camera)
-        (camera === "player" ? el("player") : canvas).focus({ preventScroll: true });
+        el(camera === "player" ? "player" : "oboe").focus({ preventScroll: true });
     });
   }
   el("choices").scrollIntoView({ block: "start" });

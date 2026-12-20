@@ -853,13 +853,24 @@ pub(crate) struct Airways {
 }
 
 impl Airways {
-    pub fn new(gas: Gas, dt: f64, current: Voicing, mri_airway: bool) -> Self {
+    pub fn new<const SWITCHABLE: bool>(
+        gas: Gas,
+        dt: f64,
+        current: Voicing,
+        mri_airway: bool,
+    ) -> Self {
         use Voicing::*;
         let models = [
             Reservoir, Open, Mid, High, Aw, Ee, AShortLow, AShortMid, AShortHigh, BShortLow,
             BShortMid, BShortHigh, BLongLow, BLongMid, BLongHigh,
         ]
-        .map(|v| Tract::new(gas, dt, v, mri_airway));
+        .map(|v| {
+            if SWITCHABLE || v == current {
+                Tract::new(gas, dt, v, mri_airway)
+            } else {
+                None
+            }
+        });
         Self {
             models,
             current,
@@ -871,6 +882,7 @@ impl Airways {
     }
 
     pub fn change(&mut self, target: Voicing) {
+        debug_assert!(target == Voicing::Reservoir || self.models[target as usize].is_some());
         self.request = target;
     }
 
@@ -935,7 +947,117 @@ impl Airways {
     }
 }
 
+// Adjacent cells have independent wall memories during each staggered
+// half-step. Vectorise across cells, never across poles. This keeps the
+// order of the dot product and the full eight relaxation times per cell.
+#[cfg(all(
+    target_arch = "wasm32",
+    target_feature = "simd128",
+    feature = "fine-grid"
+))]
+mod lanes {
+    use super::{POLES, Storage};
+    use std::arch::wasm32::*;
+
+    pub(super) struct Pair {
+        gain: v128,
+        drag: v128,
+        weights: [v128; POLES],
+        memory: [v128; POLES],
+        rate: [v128; POLES],
+    }
+
+    impl Pair {
+        pub(super) fn pack(cells: &[Storage]) -> Vec<Self> {
+            cells
+                .chunks_exact(2)
+                .map(|c| Self {
+                    gain: f64x2(c[0].gain, c[1].gain),
+                    drag: f64x2(c[0].drag, c[1].drag),
+                    weights: std::array::from_fn(|j| f64x2(c[0].weights[j], c[1].weights[j])),
+                    memory: [f64x2_splat(0.); POLES],
+                    rate: std::array::from_fn(|j| f64x2(c[0].rate[j], c[1].rate[j])),
+                })
+                .collect()
+        }
+
+        #[inline(always)]
+        pub(super) fn sweep<const SERIES: bool>(
+            pairs: &mut [Self],
+            cells: &mut [f64],
+            other: &[f64],
+            load: &[f64],
+        ) {
+            // Each staggered difference spans two overlapping pairs.
+            // The packed length excludes any scalar tail and the bell.
+            let left = other.as_chunks::<2>().0;
+            let right = other[1..].as_chunks::<2>().0;
+            for ((((pair, cell), l), r), h) in pairs
+                .iter_mut()
+                .zip(cells.as_chunks_mut::<2>().0)
+                .zip(left)
+                .zip(right)
+                .zip(load.as_chunks::<2>().0)
+            {
+                pair.step::<SERIES>(cell, l, r, h);
+            }
+        }
+
+        #[inline(always)]
+        fn step<const SERIES: bool>(
+            &mut self,
+            cells: &mut [f64; 2],
+            left: &[f64; 2],
+            right: &[f64; 2],
+            load: &[f64; 2],
+        ) {
+            let y = f64x2(cells[0], cells[1]);
+            let d = f64x2_sub(f64x2(left[0], left[1]), f64x2(right[0], right[1]));
+            let h = f64x2(load[0], load[1]);
+            let mut loss = f64x2_splat(0.);
+            for j in 0..POLES {
+                loss = f64x2_add(loss, f64x2_mul(self.weights[j], self.memory[j]));
+            }
+            loss = f64x2_sub(loss, f64x2_mul(self.drag, y));
+            let force = f64x2_sub(d, if SERIES { f64x2_mul(h, y) } else { h });
+            let mut dy = f64x2_add(f64x2_mul(self.gain, force), loss);
+            let half = f64x2_splat(0.5);
+            // Away from open holes both loads are +0, so both divisors are exactly 1.
+            if SERIES && v128_any_true(h) {
+                let drag = f64x2_mul(f64x2_mul(half, self.gain), h);
+                dy = f64x2_div(dy, f64x2_add(f64x2_splat(1.), drag));
+            }
+            let mid = f64x2_add(y, f64x2_mul(half, dy));
+            for j in 0..POLES {
+                let m = self.memory[j];
+                self.memory[j] = f64x2_add(m, f64x2_mul(self.rate[j], f64x2_sub(mid, m)));
+            }
+            let next = f64x2_add(y, dy);
+            cells[0] = f64x2_extract_lane::<0>(next);
+            cells[1] = f64x2_extract_lane::<1>(next);
+        }
+    }
+}
+
 pub(crate) struct Column {
+    #[cfg(all(
+        target_arch = "wasm32",
+        target_feature = "simd128",
+        feature = "fine-grid"
+    ))]
+    paired: [Vec<lanes::Pair>; 2],
+    #[cfg(all(
+        target_arch = "wasm32",
+        target_feature = "simd128",
+        feature = "fine-grid"
+    ))]
+    p: Vec<f64>,
+    #[cfg(all(
+        target_arch = "wasm32",
+        target_feature = "simd128",
+        feature = "fine-grid"
+    ))]
+    q: Vec<f64>,
     nodes: Vec<Storage>,
     edges: Vec<Storage>,
     drive: Vec<f64>,
@@ -1020,6 +1142,27 @@ impl Column {
             vec![1.]
         };
         Self {
+            #[cfg(all(
+                target_arch = "wasm32",
+                target_feature = "simd128",
+                feature = "fine-grid"
+            ))]
+            paired: [
+                lanes::Pair::pack(&edges),
+                lanes::Pair::pack(&nodes[drive.len()..cells]),
+            ],
+            #[cfg(all(
+                target_arch = "wasm32",
+                target_feature = "simd128",
+                feature = "fine-grid"
+            ))]
+            p: vec![0.; cells + 1],
+            #[cfg(all(
+                target_arch = "wasm32",
+                target_feature = "simd128",
+                feature = "fine-grid"
+            ))]
+            q: vec![0.; cells],
             nodes,
             edges,
             drive,
@@ -1035,10 +1178,36 @@ impl Column {
     }
 
     pub fn pressure(&self, index: usize) -> f64 {
+        #[cfg(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        ))]
+        {
+            self.p[index]
+        }
+        #[cfg(not(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        )))]
         self.nodes[index].y
     }
 
     pub fn axial_flow(&self, edge: usize) -> f64 {
+        #[cfg(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        ))]
+        {
+            self.q[edge]
+        }
+        #[cfg(not(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        )))]
         self.edges[edge].y
     }
 
@@ -1071,6 +1240,22 @@ impl Column {
             self.shunt[i] += half;
             self.shunt[i + 1] += half * t;
         }
+        #[cfg(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        ))]
+        {
+            // Fine-grid voice has an even edge count, a single driven
+            // node and two scalar boundaries.
+            debug_assert_eq!(self.q.len(), 2 * self.paired[0].len());
+            lanes::Pair::sweep::<true>(&mut self.paired[0], &mut self.q, &self.p, &self.shunt);
+        }
+        #[cfg(not(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        )))]
         for ((edge, pair), &load) in self
             .edges
             .iter_mut()
@@ -1089,6 +1274,17 @@ impl Column {
         let mut flows = [0.; HOLES];
         for (j, (hole, &lift)) in self.branches.iter_mut().zip(lifts).enumerate() {
             let (i, t) = (hole.node, hole.fraction);
+            #[cfg(all(
+                target_arch = "wasm32",
+                target_feature = "simd128",
+                feature = "fine-grid"
+            ))]
+            let p = (1.0 - t) * self.p[i] + t * self.p[i + 1];
+            #[cfg(not(all(
+                target_arch = "wasm32",
+                target_feature = "simd128",
+                feature = "fine-grid"
+            )))]
             let p = (1.0 - t) * self.nodes[i].y + t * self.nodes[i + 1].y;
             let (mut incoming, mut emitted) = (0., 0.);
             for _ in 0..hole.substeps {
@@ -1113,8 +1309,8 @@ impl Column {
         let mut prev = 0.;
         for (i, &a) in self.drive.iter().enumerate() {
             let node = &self.nodes[i];
-            let free = node.loss() + node.gain * (prev - self.edges[i].y - self.shunt[i]);
-            prev = self.edges[i].y;
+            let free = node.loss() + node.gain * (prev - self.axial_flow(i) - self.shunt[i]);
+            prev = self.axial_flow(i);
             self.shunt[i] = free;
             pressure += a * (node.y + 0.5 * free);
             impedance += 0.5 * node.gain * a * a;
@@ -1126,8 +1322,40 @@ impl Column {
             let dp = self.shunt[i] + node.gain * a * q;
             source += a * (node.y + 0.5 * dp);
             node.advance(dp);
+            #[cfg(all(
+                target_arch = "wasm32",
+                target_feature = "simd128",
+                feature = "fine-grid"
+            ))]
+            {
+                self.p[i] = node.y;
+            }
         }
         let n = self.drive.len();
+        #[cfg(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        ))]
+        {
+            lanes::Pair::sweep::<false>(
+                &mut self.paired[1],
+                &mut self.p[n..],
+                &self.q[n - 1..],
+                &self.shunt[n..],
+            );
+            let i = n + 2 * self.paired[1].len();
+            if i < self.q.len() {
+                let c = &mut self.nodes[i];
+                c.advance(c.gain * (self.q[i - 1] - self.q[i] - self.shunt[i]) + c.loss());
+                self.p[i] = c.y;
+            }
+        }
+        #[cfg(not(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        )))]
         for ((cell, edges), hole) in self.nodes[n..]
             .iter_mut()
             .zip(self.edges[n - 1..].windows(2))
@@ -1136,8 +1364,8 @@ impl Column {
             let dp = cell.gain * (edges[0].y - edges[1].y - hole) + cell.loss();
             cell.advance(dp);
         }
+        let incoming = self.axial_flow(self.edges.len() - 1);
         let end = self.nodes.last_mut().unwrap();
-        let incoming = self.edges.last().unwrap().y;
         let dp;
         if let Some(rim) = &mut self.low_ka {
             rim.flow += rim.mass_step * end.y;
@@ -1153,6 +1381,14 @@ impl Column {
         // Twice the incident plane wave expressed as volume flow.
         self.bell_incident = self.bell_flow + self.bell.characteristic * (end.y + 0.5 * dp);
         end.advance(dp);
+        #[cfg(all(
+            target_arch = "wasm32",
+            target_feature = "simd128",
+            feature = "fine-grid"
+        ))]
+        {
+            *self.p.last_mut().unwrap() = end.y;
+        }
         Some(source)
     }
 }

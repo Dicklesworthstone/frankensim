@@ -1,19 +1,17 @@
-# SAFETY: fs-wind-live/src/wasm.rs
+# SAFETY: fs-wind-live Wasm exports
 
-This module exists only on `wasm32`. It allows `unsafe_code` for one reason:
-the 14 `#[unsafe(no_mangle)]` attributes that keep the exported `wind_*` names.
-It contains no `unsafe` block, no `unsafe fn`, no raw pointer read or write in
-Rust, and no imported host function. Each export forwards to the safe function
-of the same name in `instance.rs`, which owns the engine and its buffers. The
-rest of the crate, `instance.rs` included, denies unsafe code.
+The two entry modules exist only on `wasm32`. Only the exported names use
+`#[unsafe(no_mangle)]`. Neither module contains an `unsafe` block, an
+`unsafe fn`, a raw pointer read or write in Rust, or an imported host
+function. The rest of the crate denies unsafe code.
 
 ## Invariants
 
-- The 14 exported names are unique in the linked module. They all start with
-  `wind_`.
+- The default module has 14 unique `wind_*` exports. The fine-grid module
+  has three unique names, `oboe_init`, `oboe_block` and `oboe_stereo`.
 - No export takes a pointer. Every returned pointer comes from a `Vec` or array
-  owned by the thread-local `INSTANCE` or `AUDITION` in `instance.rs`, or is
-  null.
+  owned by the thread-local `INSTANCE` in `instance.rs`, `PLAYER` in
+  `oboe.rs` or `AUDITION` in `audition.rs`, or is null.
 
 ## Aliasing assumptions
 
@@ -28,8 +26,8 @@ All shared buffers are `f32`, allocated by Rust with the alignment of `f32`.
 
 ## Lifetime assumptions
 
-A returned pointer is valid until the next `wind_*` call. `wind_init` replaces
-the engine, so every older pointer from `INSTANCE` is stale after it. Growing
+A returned pointer is valid until the next export call. Either initializer replaces
+the engine, so older voice pointers are stale after it. Growing
 the wasm memory detaches JavaScript views, so the host must rebuild its view.
 
 ## Panic behavior
@@ -57,7 +55,8 @@ N/A: no state is shared between threads.
 ## Fuzz/property coverage
 
 No fuzzing. `apps/instrument-lab/tests/clarinet-live.test.mjs` calls the exports
-of the distributed wasm file.
+of the distributed default wasm file. `apps/instrument-lab/tests/oboe-live.mjs`
+exercises the fine-grid module and compares its output with the audio graph.
 
 ## Proof obligations discharged by callers
 

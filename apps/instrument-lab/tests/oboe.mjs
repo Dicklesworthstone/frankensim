@@ -83,8 +83,19 @@ try {
   });
   await page.goto(publicSite || local, { waitUntil: "domcontentloaded" });
   await page.waitForSelector('#oboe[data-ready="instrument"]');
+  // An environment map used to leave the Cinematic badge intact but
+  // route the entire instrument through unjittered native node draws.
+  const cinematic = (await page.getAttribute("#oboe", "data-preset")) === "cinematic";
+  if (cinematic) {
+    await page.waitForFunction(() => {
+      const { samples, idle } = document.querySelector("#oboe").dataset;
+      return Number(samples) === 8 || idle === "converged-reuse";
+    });
+    assert.notEqual(await page.getAttribute("#oboe", "data-idle"), "node-frame");
+  }
   const snap = async (name) => {
     assert(await page.evaluate(() => document.body.scrollWidth <= innerWidth));
+    if (cinematic) assert.equal(await page.getAttribute("#oboe", "data-preset"), "cinematic", name);
     if (prefix) await page.screenshot({ path: prefix + "-" + name + ".png" });
   };
   await snap("initial");
@@ -555,6 +566,14 @@ try {
         };
         if (trial.reading === "phrased") {
           assert.equal(trial.notes[writtenIndex(2, 17, 7)][5], true);
+          // Check the first 35 ms after the register change, before the
+          // pitch estimate in the body of the note can hide an upper start.
+          for (const bar of [2, 3]) {
+            const i = writtenIndex(1, bar, 5);
+            assert.deepEqual(trial.notes.slice(i - 1, i + 1).map(n => n[2]), [77, 68]);
+            const onset = windowAt(i, 10, 1680);
+            assert(power(390, 480, onset) > power(770, 840, onset), "High G sharp attack in Allemande bar " + bar);
+          }
           // In all three statements E gives time to the answering A.
           // Check the sounding transition too. The E can ring over the
           // new fingering even with correct dates in the written score.
@@ -591,6 +610,10 @@ try {
           // In the opening slur the reed used to lose its oscillation
           // just as the pad moved. Check the onset against the new E.
           const connected = writtenIndex(3, 2, 2);
+          const heldF = connected - 1;
+          assert.deepEqual(trial.notes[heldF].slice(2), [65, 2, 3, true]);
+          const energy30 = ms => windowAt(heldF, ms, 1440, false).reduce((sum, x) => sum + x * x, 0);
+          assert(energy30(-15) > energy30(120) / 5, "Tongue cut the A–F slur in Sarabande bar 2");
           assert.equal(trial.notes[connected][2], 64);
           assert.equal(trial.notes[connected][5], true);
           assert(power60(connected, 0) > 0.10 * power60(connected, 120),
@@ -691,7 +714,20 @@ try {
             assert.deepEqual(trial.notes.slice(i - 1, i + 1).map(n => n[2]), [76, 64]);
             const hz = frequency(windowAt(i, 30, 2400, false));
             assert(hz > 315 && hz < 345, "Bourrée bar " + bar + " low E began at " + hz + " Hz");
+            assert.deepEqual(trial.notes.slice(i + 1, i + 3).map(n => [n[2], n[5]]), [[65, true], [64, true]]);
+            assert(power60(i + 2, -35) > power60(i + 2, 20) / 2, "Tongue cut the return from F to E");
           }
+          // Bar 60 has two high As. The audible lift belongs between
+          // them. A breath after the second A used to cut it short.
+          const secondA = writtenIndex(4, 60, 4);
+          const [lighter, longer, pickup] = trial.notes.slice(secondA - 1, secondA + 2);
+          assert.deepEqual([lighter[2], longer[2], pickup[2]], [81, 81, 76]);
+          assert.equal(longer[0] + longer[1], pickup[0]);
+          assert(longer[1] > lighter[1]);
+          const firstPower = power60(secondA - 1, 80);
+          assert(power60(secondA, -70) < firstPower / 4, "High As ran together");
+          assert(power60(secondA, 80) > firstPower, "Second high A lost its accent");
+          assert(power60(secondA + 1, -100) > firstPower / 4, "Breath before the E pickup");
         }
         for (const [dance, bar, ordinal, midi, tolerance = 75] of [
           [1, 15, 5, 66], [1, 22, 5, 63], [1, 47, 9, 93], [2, 17, 1, 87, 50],
@@ -1044,6 +1080,51 @@ try {
     }
     console.log("PASS single native steps and the loading peak before minimum aperture");
     console.log("PASS matching score time, 3 reed measurements, contact, gold and foil stereo samples");
+  }
+  // Explorer fits the iframe to the entire page. Expanding the stage must
+  // still use the visible window, even after a height-only resize.
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.route(local + "studio-host", route => route.fulfill({
+    contentType: "text/html",
+    body: '<body style="margin:0"><iframe src="/?embed" style="display:block;width:100%;border:0;height:930px"></iframe>',
+  }));
+  await page.goto(local + "studio-host");
+  const studio = page.frameLocator("iframe");
+  await studio.locator("#oboe[data-ready]").waitFor();
+  const fitted = (height) => page.waitForFunction(expected => {
+    const frame = document.querySelector("iframe");
+    const doc = frame.contentDocument;
+    return frame.clientHeight === Math.ceil(doc.querySelector("main").getBoundingClientRect().height)
+      && doc.querySelector("#oboe").clientHeight === expected;
+  }, height);
+  await fitted(400);
+  await studio.locator("#expand").click();
+  await fitted(560);
+  await page.setViewportSize({ width: 1280, height: 960 });
+  await fitted(672);
+  await studio.locator("#expand").click();
+  await fitted(480);
+  console.log("PASS embedded stage follows the outer viewport through expansion, resize and collapse");
+  // Returning from the keyboard must not leave the standalone Partita
+  // inside Explorer's full-document iframe without its embed query.
+  await studio.getByRole("link", { name: /Play live/ }).click();
+  await page.waitForURL(local + "oboe-live.html");
+  await page.getByRole("link", { name: /Bach’s Partita/ }).click();
+  await page.waitForURL(local);
+  await page.waitForSelector("#oboe[data-ready]");
+  await page.click("#expand");
+  await page.waitForFunction(() => document.querySelector("#oboe").clientHeight === 672);
+  console.log("PASS live keyboard round trip keeps the expanded stage at 70% of the window");
+  // A high-DPI plot can feed its old bitmap height back into the grid.
+  // Shrink through a fractional height and check again after canvas redraws.
+  await page.click("#expand");
+  for (const height of [1050, 861, 800]) {
+    await page.setViewportSize({ width: 1440, height });
+    const stageHeight = await page.evaluate(async () => {
+      for (let i = 0; i < 6; i++) await new Promise(requestAnimationFrame);
+      return document.querySelector("#oboe").clientHeight;
+    });
+    assert.equal(stageHeight, Math.round(height / 2), "Plot stretched the stage at " + height);
   }
   swap = true;
   // Keep the corrupted-page challenge local even after exercising production.

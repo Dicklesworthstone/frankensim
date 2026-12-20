@@ -95,7 +95,7 @@ h3{font-size:23px}
 #bars button{font:20px var(--mono);padding:0;width:34px}
 #bar{max-width:106px}
 #slow{margin-left:auto;color:var(--aqua);border-color:#44766a}
-.desk{display:grid;grid-template-columns:minmax(0,64fr) minmax(344px,36fr);--height:clamp(387px,50vh,570px)}
+.desk{display:grid;grid-template-columns:minmax(0,64fr) minmax(344px,36fr);--height:clamp(387px,calc(var(--oboe-viewport,100vh) * .5),570px)}
 .studio,aside{display:flex;flex-direction:column;min-width:0}
 aside{border-left:1px solid var(--rule);background:#141c1e}
 .tabs{padding:6px 9px;gap:2px;min-height:49px;border-bottom:1px solid var(--rule);flex-wrap:wrap}
@@ -165,7 +165,9 @@ aside .tabs button{padding-inline:4px;font-size:12px}
 .caption{padding:13px 17px;min-height:67px}
 #topic{color:var(--gold);margin-right:7px}
 #readout{flex:1;padding:13px 19px;display:flex;flex-direction:column;gap:5px}
-#plot{width:100%;height:0;flex:1;min-height:315px;cursor:crosshair;touch-action:pan-y}
+/* The scope bitmap follows its flex slot. Feeding its intrinsic aspect
+   ratio back into the grid repeatedly resizes the neighbouring HDR target. */
+#plot{width:100%;height:0;flex:1 1 0px;contain:size;min-height:315px;cursor:crosshair;touch-action:pan-y}
 #reading{min-height:60px;border-top:1px solid var(--rule);padding-top:10px}
 #micro{gap:7px;padding:8px 14px;background:#18302e;flex-wrap:wrap}
 #native{border:1px solid #43615f;background:linear-gradient(130deg,#192f31,#141e23);border-radius:12px;padding:0 clamp(10px,2vw,26px);margin:-24px 0 37px}
@@ -226,7 +228,7 @@ aside .tabs button{padding-inline:4px;font-size:12px}
 details{border-bottom:1px solid var(--rule);padding-block:15px}
 summary{font-size:16px;cursor:pointer;font-weight:550}
 #credit{display:block;white-space:normal;color:var(--sub);margin-top:20px}
-.desk.large{grid-template-columns:minmax(0,1fr);--height:70vh}
+.desk.large{grid-template-columns:minmax(0,1fr);--height:calc(var(--oboe-viewport,100vh) * .7)}
 .large aside{display:none}
 @media(max-width:1140px){
   .heading h2 i{display:none}

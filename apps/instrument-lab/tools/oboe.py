@@ -344,6 +344,8 @@ PULSE = {
     (3, 44): (62, 24, 22, 22, 22, 18, 28, 36, 22, 20, 26),
     (4, 16): (12, 14, 26, 12, 50),
     (4, 53): (44, 14, 16, 14, 16, 12, 44),
+    (4, 55): (16, 14, 32, 12, 16, 28),
+    (4, 60): (16, 14, 34, 46, 14),
     (4, 62): (16, 12, 28, 14, 12, 40),
     (4, 63): (44, 32, 30, 26),
     (4, 65): (40, 16, 12, 14, 14, 14, 14),
@@ -392,7 +394,7 @@ DWELL = {
         (39, 1): (32, 0), (40, 1): (26, 0), (41, 1): (30, 0),
         (42, 1): (26, 0), (46, 3): (94, 55), (48, 4): (50, 18),
         (50, 4): (50, 13), (54, 4): (246, 119), (56, 3): (74, 26),
-        (57, 1): (30, 0), (60, 4): (48, 17),
+        (57, 1): (30, 0),
         (69, 1): (34, 0), (69, 2): (17, 0), (69, 3): (14, 0), (69, 4): (15, 0),
         (69, 5): (13, 0), (69, 6): (25, 0), (69, 7): (76, 0),
     },
@@ -468,6 +470,9 @@ def phrase(notes, rows, dance):
         for i, (note, _) in enumerate(group, 1):
             if air or (dance == 1 and ((bar == 3 and i in (3, 7, 10)) or (bar == 17 and i == 13))):
                 note[5] = False
+            elif dance == 3 and bar == 2 and i == 1:
+                # Carry A down to the held F without damping the blades.
+                note[5] = True
             elif dance == 4 and 39 <= bar <= 42 and note[2] == 78:
                 # Park carries G through F sharp across the beat in
                 # both descents and their lighter answers.
@@ -475,6 +480,13 @@ def phrase(notes, rows, dance):
             elif dance == 4 and bar in (39, 40) and note[2] in (76, 75):
                 # Carry the first pair through E, D sharp and E.
                 # The echo separates those last three notes.
+                note[5] = True
+            elif dance == 4 and bar in (3, 57) and i == 7:
+                # The second low E–F–E turns back without a tongue stop.
+                note[5] = True
+            elif dance == 4 and (bar, i) in ((1, 5), (55, 5), (55, 6), (59, 2)):
+                # Carry B into A in both statements. On the return,
+                # continue down to G sharp and later connect C to A.
                 note[5] = True
             elif dance == 4 and bar == 69 and i >= 4:
                 note[5] = True
@@ -674,6 +686,8 @@ def soaked_stiffness_ratio():
 
 
 def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False, phrased=False):
+    # Keep the lower-register attacks when reading the revised score clock.
+    bass_reply = bass_reply or phrased
     if bass_reply and not soaked:
         raise ValueError("The bass reply uses the soaked reed and its opening fingerings")
     result = []
@@ -1021,6 +1035,12 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 # Carry C sharp to the upward leap without pinching.
                 pressure *= 1.03
             if phrased and (j, b, m) == (3, 2, 65):
+                # Lean into beat two, then ease off before preparing E.
+                age = max(0, clock - t) / RATE
+                if age < 2:
+                    swell = 1 + 0.14 * math.sin(math.pi * age / 2) ** 2
+                    pressure *= swell
+                    height *= swell
                 # Start the next breath gesture under the sustained F.
                 # Waiting for the fingers leaves the reed open while
                 # the mouth pressure is still catching up on low E.
@@ -1057,6 +1077,15 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 # on for most of the short low E. The longer entry
                 # after the breath uses its own attack.
                 pressure *= 1 + 0.095 * max(0, 1 - max(0, clock - t) / (0.060 * RATE))
+            if phrased and (j, b, m) == (4, 60, 81):
+                # Separate the two As with the tongue, keeping the air
+                # moving into E. Save the stronger wind for the second A.
+                first_a = track[i + 1][2] == 81
+                if first_a and 0 < end - clock <= 0.088 * RATE:
+                    tongue = 0.44
+                level = 0.75 if first_a else 0.865
+                pressure *= level
+                height *= level
             if phrased and (j, b, m) == (2, 14, 64):
                 # Roll in on the short E after high C. The usual gap
                 # leaves only the tail of this bass note audible.

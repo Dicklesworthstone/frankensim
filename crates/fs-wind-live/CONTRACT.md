@@ -130,8 +130,10 @@ lateral motion, room reflections or the microphone polar response.
 - `Sample`, `Reading` and `Airway` are observations. Reading them does not
   change the solution.
 - `profile` embeds the geometry cards and the fingering chart from `data/`.
-- On `wasm32` only, `src/wasm.rs` exports 14 `wind_*` functions for one voice
-  per instance (each forwards to `src/instance.rs`, which holds the engine), and `room` supplies the stereo listening response.
+- The default Wasm build exports 14 `wind_*` functions for one voice per
+  instance through `src/wasm.rs`. The fine-grid build exports `oboe_init`,
+  `oboe_block` and `oboe_stereo` through `src/oboe.rs`. Both use the room
+  observer in `src/audition.rs`.
 
 ## Invariants
 
@@ -163,17 +165,27 @@ audio callback, so the host can stop between calls.
 
 ## Unsafe boundary
 
-The crate denies unsafe code. `src/wasm.rs` allows it only for the attributes
-that keep the exported names, and has no unsafe block. The engine behind the
-exports, `src/instance.rs`, is safe code. See `src/SAFETY.md`.
+The crate denies unsafe code. The two Wasm entry modules allow the attributes
+that keep the exported names. Neither contains an unsafe block. See `src/SAFETY.md`.
 
 ## Feature flags
 
-`fine-grid` doubles the native spatial and temporal resolution. The Wasm
-grid stays unchanged. This flag enables the native Conservatoire double
+`fine-grid` doubles the spatial and temporal resolution on both targets.
+This flag enables the Conservatoire double
 reed (`profile::CONSERVATOIRE`, untapered lumped reed setting) at 304 cells,
 288 kHz and six substeps per 48 kHz frame. The coarser grid is refused for
 this body. The first open-vent resonance missed its target by 58 Hz on it.
+
+The live oboe uses the soaked cane, side losses and separated jet. The
+player supplies open-pad bits, breath in Pa, unloaded opening in m, lip
+support, tongue force in N and an optional shaded key. Pressure and opening
+are interpolated across 128 frames. Key and lip travel remain rate limited.
+The SIMD build advances adjacent cells together without reducing the pole
+count or changing the summation order. Only the axial receiver is needed.
+The first 128 floats of each packet give that microphone at 20 Pa full
+scale, followed by 119 final-frame readings for the scene. The room is
+computed once outside the audio callback. Device throughput, musical
+intonation and freedom from audio dropouts are not guaranteed.
 
 The relative opening of the two blades is one coordinate. The effective
 mass and stiffness on the card already include both blades. The same area
@@ -292,6 +304,19 @@ BINARYEN_CORES=1 wasm-opt --all-features --strip-debug --strip-producers \
   "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/fs_wind_live.wasm" \
   -o ../../apps/instrument-lab/src/clarinet/wind.wasm
 node --test ../../apps/instrument-lab/tests/clarinet-live.test.mjs
+```
+
+Build the live oboe separately. The site builder bundles the module from
+`apps/instrument-lab/src/oboeLive.wasm`. Test each audio path on the built
+site with `node tests/oboe-live.mjs SITE_DIR chromium direct` from the app
+directory, substituting `webkit` and `buffered` for the other combinations.
+
+```sh
+RUSTFLAGS="-C target-feature=+simd128 -C debug-assertions=off -C overflow-checks=off" \
+  CARGO_BUILD_JOBS=1 cargo build --lib --features fine-grid --target wasm32-unknown-unknown
+BINARYEN_CORES=1 wasm-opt --all-features -O3 --strip-debug --strip-producers \
+  "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/debug/fs_wind_live.wasm" \
+  -o ../../apps/instrument-lab/src/oboeLive.wasm
 ```
 
 ## No-claim boundaries

@@ -273,7 +273,9 @@ const bundle = await build({
   base: "./",
   logLevel: "warn",
   define: { __OBOE__: JSON.stringify(data) },
-  build: { outDir, emptyOutDir: false, write: false, rollupOptions: { input: resolve(root, "oboe.html") } },
+  build: { outDir, emptyOutDir: false, write: false, rollupOptions: {
+    input: [resolve(root, "oboe.html"), resolve(root, "oboe-live.html")],
+  } },
 });
 const rendered = bundle.output.some(
   (o) =>

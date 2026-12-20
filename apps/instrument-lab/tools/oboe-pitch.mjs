@@ -1,15 +1,33 @@
 // Post-solve display only. No expected pitch enters the lag search.
 // A 48 kHz window is centred three fifths of the way through each attack.
 export function frequency(samples){
+  const n=samples.length;
   let mean=0;
-  for(const x of samples) mean+=x;
-  mean/=samples.length;
-  const signal=Float64Array.from(samples,v=>v-mean);
+  for(let i=0;i<n;i++)mean+=samples[i];
+  mean/=n;
+  const signal=new Float64Array(n);
+  for(let i=0;i<n;i++)signal[i]=samples[i]-mean;
   const r=new Float64Array(210);
-  for(let lag=0;lag<r.length;lag++){
-    let sum=0;
-    for(let i=lag;i<signal.length;i++)sum+=signal[i]*signal[i-lag];
-    r[lag]=sum;
+  // Share each reference sample across three lags. Keep the additions for
+  // each lag in ascending sample order, including the shorter lags' tails.
+  for(let lag=0;lag<r.length;lag+=3){
+    let a=0,b=0,c=0,i=0;
+    const count=n-lag;
+    for(;i<count-2;i++){
+      const x=signal[i];
+      a+=signal[i+lag]*x;
+      b+=signal[i+lag+1]*x;
+      c+=signal[i+lag+2]*x;
+    }
+    if(i<count-1){
+      a+=signal[i+lag]*signal[i];
+      b+=signal[i+lag+1]*signal[i];
+      i++;
+    }
+    if(i<count)a+=signal[i+lag]*signal[i];
+    r[lag]=a;
+    r[lag+1]=b;
+    r[lag+2]=c;
   }
   if(r[0]<1e-12*signal.length)return null;
   const peaks=[];

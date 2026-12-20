@@ -1,0 +1,70 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101617">
+  <title>Play the oboe · FrankenSim</title>
+  <link rel="icon" href="./favicon.svg">
+</head>
+<body>
+<main>
+  <header>
+    <div><strong>FrankenSim</strong> <span class="label">Instrument lab</span></div>
+    <a href="./">← Bach’s Partita</a>
+  </header>
+  <section class="heading">
+    <h1>Oboe<span>.</span> <em>Live</em></h1>
+    <div id="status" role="status">Preparing the reed…</div>
+  </section>
+  <div class="desk">
+    <section class="stage" aria-label="Live instrument">
+      <canvas id="oboe" aria-label="3D oboe. Drag to turn and pinch to zoom."></canvas>
+      <nav aria-label="Camera">
+        <button data-view="instrument" aria-pressed="true">Full</button>
+        <button data-view="keys">Keys</button>
+        <button data-view="reed">Reed</button>
+        <button data-view="bore">Bore</button>
+        <button data-view="vents">Bell</button>
+      </nav>
+      <button id="reset" aria-label="Reset camera" title="Reset camera">↺</button>
+      <div class="caption" id="caption">Drag to turn · Scroll to zoom</div>
+    </section>
+    <section class="panel" aria-label="Player and microphone">
+      <div class="read"><b id="note">—</b><div><span class="label">Measured</span><strong id="hz">— Hz</strong></div>
+        <div><span class="label">Aperture</span><strong id="gap">— μm</strong></div></div>
+      <canvas id="trace" aria-label="Last 21 milliseconds of dry microphone pressure"></canvas>
+      <div class="ends"><span id="pa">0.00 kPa</span><span>21 ms · ±1 Pa</span></div>
+      <label for="breath">Breath <output id="pressure"></output></label>
+      <input type="range" id="breath" min="92" max="108" value="100">
+      <label for="vibrato">Vibrato <output id="depth"></output></label>
+      <input type="range" id="vibrato" value="45">
+      <label for="room">Room <output id="mix"></output></label>
+      <input type="range" id="room" value="64">
+    </section>
+  </div>
+  <section class="manual" aria-label="Live keyboard">
+    <div class="bar">
+      <div class="tip">Hold a key or slide across the keyboard. <span>Overlap to slur.</span></div>
+      <div class="actions">
+        <button id="demo">▶ Hear a phrase</button>
+        <button id="tongue">Tongue <kbd>Space</kbd></button>
+        <button id="stop" aria-label="Stop all notes">■ Stop</button>
+      </div>
+    </div>
+    <div id="keys" role="group" aria-label="Two octaves from middle C"></div>
+    <div class="guide"><span>Lower octave · Z to M</span><label for="level">Volume <input id="level" type="range" min="0" max="6" step="0.1" value="4"></label><span>Upper octave · Q to I</span></div>
+  </section>
+  <details>
+    <summary>Inside the instrument <span id="engine">Live physics · 48 kHz</span></summary>
+    <p>One wet double reed, one air column. Try holding <kbd>N</kbd> and pressing <kbd>Q</kbd>, then lift <kbd>Q</kbd> to return. Tap Space to interrupt the air with the tongue. The lower row starts at C4, the upper at C5. Use the row above each for sharps. Escape stops the sound.</p>
+    <p>The keys choose fingerings and a player’s breath and lip settings. Six pressure solves per sample move the cane and the air in 304 cells, with 23 moving vents. The microphone hears the resulting vibration. Its measured pitch can drift, split or jump a register. The pitch display never corrects it.</p>
+    <p>Breath also changes lip opening. Vibrato grows on sustained notes. Room blends a microphone 50 cm beyond the bell with a spaced pair in a small club, computed from the same signal and a simulated room response. The dry signal uses 20 Pa full scale. The live player and room differ from the Partita. No recorded notes are loaded.</p>
+    <p>Aperture is the area-equivalent height of the slit. Volume sets one monitor gain for every key, initially 4×. Set it to 1 for the original microphone level.</p>
+    <p><span id="timing"></span> Direct audio follows the keyboard on the audio thread. Buffered audio lets the solver work up to 96 ms ahead to absorb short delays. <a id="latency"></a></p>
+    <p id="renderer"></p>
+  </details>
+</main>
+<script type="module" src="./src/oboeLive.ts"></script>
+</body>
+</html>

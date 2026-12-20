@@ -2,19 +2,23 @@
 //! The normal chart is a set of open branches. No oscillator follows a score.
 #![deny(unsafe_code)]
 mod air;
+#[cfg(target_arch = "wasm32")]
+mod audition;
 mod bell;
 mod bending;
 mod blade;
-#[cfg(any(target_arch = "wasm32", test))]
+#[cfg(any(all(target_arch = "wasm32", not(feature = "fine-grid")), test))]
 mod field;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
 mod instance;
 mod jet;
 mod mutual;
+#[cfg(all(target_arch = "wasm32", feature = "fine-grid"))]
+mod oboe;
 pub mod profile;
 mod receiver;
 mod reed;
-#[cfg(target_arch = "wasm32")]
+#[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
 mod wasm;
 // Share the audition observer without linking the native instrument engine.
 #[cfg(any(target_arch = "wasm32", feature = "fine-grid"))]
@@ -32,12 +36,8 @@ use reed::Reed;
 pub const SAMPLE_RATE: usize = 48_000;
 pub const BLOCK: usize = 128;
 // Keep the spatial Courant number, observation bandwidth and delay
-// capacity unchanged when resolving narrow passages on the native grid.
-const RESOLUTION: usize = if cfg!(all(feature = "fine-grid", not(target_arch = "wasm32"))) {
-    2
-} else {
-    1
-};
+// capacity unchanged when resolving narrow passages on either target.
+const RESOLUTION: usize = if cfg!(feature = "fine-grid") { 2 } else { 1 };
 pub const CELLS: usize = 152 * RESOLUTION;
 const STEPS: usize = 3 * RESOLUTION;
 const DT: f64 = 1.0 / (SAMPLE_RATE * STEPS) as f64;
@@ -240,6 +240,10 @@ impl Voice {
     }
 
     pub fn new(setup: Setup) -> Result<Self, Refusal> {
+        Self::build::<true>(setup)
+    }
+
+    fn build<const FULL: bool>(setup: Setup) -> Result<Self, Refusal> {
         // These options describe a facing, a pullable barrel, or an
         // exterior kernel whose time grid cannot admit sub-mm outlets.
         if setup.description.paired()
@@ -280,15 +284,15 @@ impl Voice {
             geometry.medium(0.0)
         };
         let reed = Reed::new(&geometry, gas, DT, setup).ok_or(Refusal::Reed)?;
-        let tract = Airways::new(gas, DT, setup.voicing, setup.mri_airway);
+        let tract = Airways::new::<FULL>(gas, DT, setup.voicing, setup.mri_airway);
         let jet = setup
             .turbulence
             .then(|| jet::Jet::new(&geometry, gas.density));
         let receiver = Receiver::new(&geometry, setup.microphone_m, 0., setup.directional);
         // MIPCAT reports a stand 45 cm away at bell height. A perpendicular
         // axis is an approximation because the instrument's inclination varies.
-        let broadside = Receiver::new(&geometry, 0., 0.45, setup.directional);
-        let spot = receiver::Spot::new(&geometry, setup.directional);
+        let broadside = Receiver::new(&geometry, 0., 0.45, FULL && setup.directional);
+        let spot = receiver::Spot::new(&geometry, FULL && setup.directional);
         Ok(Self {
             geometry,
             column,
@@ -487,7 +491,7 @@ impl Voice {
     }
 
     fn advance(&mut self, line: Option<(Drive, u32)>) -> Result<Sample, Refusal> {
-        self.integrate(line, |_, _, _| {})
+        self.integrate::<true>(line, |_, _, _| {})
     }
 
     /// Advance one audio frame, observing the reed at each native substep
@@ -498,10 +502,12 @@ impl Voice {
         &mut self,
         observe: impl FnMut(&Self, Reading, f64),
     ) -> Result<Sample, Refusal> {
-        self.integrate(None, observe)
+        self.integrate::<true>(None, observe)
     }
 
-    fn integrate(
+    // The live oboe listens on axis. Avoid updating unused microphones
+    // at 288 kHz. These are passive receivers, outside the pressure solve.
+    fn integrate<const EXTRA_MICS: bool>(
         &mut self,
         line: Option<(Drive, u32)>,
         mut observe: impl FnMut(&Self, Reading, f64),
@@ -580,19 +586,29 @@ impl Voice {
                 power[1] += inlet * flow;
                 power[2] -= reed.damping * reed.velocity;
             }
-            self.broadside.step(&self.column);
-            self.spot.step(&self.column);
+            if EXTRA_MICS {
+                self.broadside.step(&self.column);
+                self.spot.step(&self.column);
+            }
             if let Some(stand) = &mut self.stand {
                 stand.step(&self.column);
             }
             observe(self, reed, inlet);
         }
         let (microphone, axial_bell) = self.receiver.pressure();
-        let (broadside, lateral_bell) = self.broadside.pressure();
+        let (broadside, lateral_bell) = if EXTRA_MICS {
+            self.broadside.pressure()
+        } else {
+            (0., 0.)
+        };
         Ok(Sample {
             microphone,
             broadside,
-            spot: self.spot.pressure(),
+            spot: if EXTRA_MICS {
+                self.spot.pressure()
+            } else {
+                (0., 0.)
+            },
             stand: self
                 .stand
                 .as_mut()

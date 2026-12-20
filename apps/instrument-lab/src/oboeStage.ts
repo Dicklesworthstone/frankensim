@@ -5,6 +5,7 @@ import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { drilled, keywork, portLayout } from "./oboeMechanism";
+import { film } from "./clarinet/toscaOptics";
 
 type Geometry = { bore: number[][]; holes: number[][]; soaked?: number[][]; foil?: { thickness: number; radius: number } };
 type Point = [number, number];
@@ -99,11 +100,13 @@ function grenadilla() {
       color[k+1]=(11+4*amber)*streak;
       color[k+2]=(10+3*amber)*streak;
       color[k+3]=255;
-      normal[k]=128+8*line+1.2*wave+10*pore+1.3*random();
-      normal[k+1]=128+1.65*random();
+      // Encode the final slope here. Unit normal scale lets FrankenThreeD
+      // fold unresolved normal variance into the roughness mip chain.
+      normal[k]=128+.42*(8*line+1.2*wave+10*pore+1.3*random());
+      normal[k+1]=128+.69*random();
       normal[k+2]=normal[k+3]=255;
       gloss[k]=gloss[k+3]=255;
-      gloss[k+1]=138+7*wave+24*line+10*depth+32*pore;
+      gloss[k+1]=166+6*wave+18*line+8*depth+26*pore;
     }
   }
   function map(bytes:Uint8Array) {
@@ -118,7 +121,7 @@ function grenadilla() {
   const dye=map(color);
   dye.colorSpace=T.SRGBColorSpace;
   return new T.MeshPhysicalMaterial({map:dye,normalMap:map(normal),roughnessMap:map(gloss),
-    normalScale:new T.Vector2(.42,.42),roughness:.63,specularIntensity:.20,clearcoat:.045,clearcoatRoughness:.26});
+    roughness:.72,specularIntensity:.23,clearcoat:.085,clearcoatRoughness:.29});
 }
 
 // The tip is scraped nearly clear. Small dark vascular bundles appear
@@ -198,8 +201,15 @@ function cane(parent: T.Group, foil?: Geometry["foil"]) {
       bend.push(.5 * (1 - t) ** 2 * arc * (1 + shoulder*u*u));
       uv.push(.5 * (u + 1), i / nx);
       if (i === nx) continue;
+      // Behind the binding the two halves meet along the entire rail.
+      // This is an internal joint, not two coincident exterior faces.
+      if (x>=19 && (k===nz || k===ring-1)) continue;
       const a = i * ring + k, b = i * ring + (k + 1) % ring;
-      indexes.push(a, b, a + ring, b, b + ring, a + ring);
+      // Fan the inner lip towards the open channel. Even in complete
+      // contact no triangle may have all three corners on the midplane.
+      if (k===nz && x<19 && 25*(i+1)/nx>=19) indexes.push(a,b,a+ring);
+      else if (i===0 && k===nz+1) indexes.push(a,b,b+ring,a,b+ring,a+ring);
+      else indexes.push(a, b, a + ring, b, b + ring, a + ring);
     }
   }
   for (let k = 0; k < nz; k++) indexes.push(k, k + 1, ring - k - 1, k + 1, ring - k - 2, ring - k - 1);
@@ -216,6 +226,28 @@ function cane(parent: T.Group, foil?: Geometry["foil"]) {
   g.setAttribute("position", positions);
   g.setAttribute("uv", new T.Float32BufferAttribute(uv, 2));
   g.computeVertexNormals();
+  const normals = g.getAttribute("normal"), triangles = g.getIndex()!.array;
+  function updateNormals() {
+    // Fixed, packed blade buffers. Match Three's (C-B) × (A-B) in index
+    // order, rounding each face contribution into the Float32 accumulator.
+    const p = positions.array, n = normals.array;
+    n.fill(0);
+    for (let i = 0; i < triangles.length; i += 3) {
+      const a = 3*triangles[i]!, b = 3*triangles[i+1]!, c = 3*triangles[i+2]!;
+      const cx = p[c]!-p[b]!, cy = p[c+1]!-p[b+1]!, cz = p[c+2]!-p[b+2]!;
+      const ax = p[a]!-p[b]!, ay = p[a+1]!-p[b+1]!, az = p[a+2]!-p[b+2]!;
+      const x = cy*az-cz*ay, y = cz*ax-cx*az, z = cx*ay-cy*ax;
+      n[a]! += x; n[a+1]! += y; n[a+2]! += z;
+      n[b]! += x; n[b+1]! += y; n[b+2]! += z;
+      n[c]! += x; n[c+1]! += y; n[c+2]! += z;
+    }
+    for (let i = 0; i < n.length; i += 3) {
+      const x = n[i]!, y = n[i+1]!, z = n[i+2]!;
+      const scale = 1 / (Math.sqrt(x*x+y*y+z*z) || 1);
+      n[i] = x*scale; n[i+1] = y*scale; n[i+2] = z*scale;
+    }
+    normals.needsUpdate = true;
+  }
   mesh(parent, g, material);
   mesh(parent, g, material).scale.y = -1;
   const local = new Float64Array(nz+1), shift=local.slice();
@@ -257,7 +289,7 @@ function cane(parent: T.Group, foil?: Geometry["foil"]) {
       }
     }
     positions.needsUpdate = true;
-    g.computeVertexNormals();
+    updateNormals();
   };
 }
 
@@ -307,6 +339,11 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
   const channels=series.map(([at,d,l],i)=>({
     x:at!*1000,half:d!*500,h:l!*1000,side:i===9 ? 1 : -1,
   }));
+  // The lathed half already owns each rim, including its end walls.
+  // Give the sawn inlays just their exposed face instead of overlapping
+  // the rim with the side walls and end caps of a second solid.
+  const inlay=(w:number,h:number,x:number,y:number,z:number)=>
+    new T.PlaneGeometry(w,h).translate(x,y,z);
 
   // Saw through the instrument along x. Leave a window in each cut face
   // for every chimney. Fold the ports into the drawing plane, putting
@@ -344,7 +381,14 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
         let a:number=lo;
         for (const b of [...profile.map(([x])=>x).filter(x=>x>lo+.0001 && x<hi-.0001),hi]) {
           const slope=side*(radius(b)-radius(a))/(b-a);
-          add(parts,m,new T.BoxGeometry(b-a,d,.61)
+          // Keep the back and edges visible on orbit. Omit the two
+          // internal x caps at each joint between adjacent segments.
+          const strip=new T.BoxGeometry(b-a,d,.61);
+          const indices=Array.from(strip.index!.array);
+          if (a!==0) indices.splice(6,6);
+          if (b!==joint) indices.splice(0,6);
+          strip.setIndex(indices);
+          add(parts,m,strip
             .applyMatrix4(new T.Matrix4().makeShear(slope,0,0,0,0,0))
             .translate((a+b)/2,side*(radius(a)+radius(b)+d)/2,0));
           a=b;
@@ -363,7 +407,7 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
     }
     section(fixed,a,length,side);
     add(fixed,inside,new T.BoxGeometry(29,2,.67).translate(54.5,side*3.3,0));
-    add(fixed,leather,new T.BoxGeometry(29,1.31,.78).translate(54.5,side*3.45,0));
+    add(fixed,leather,inlay(28,1.31,54.5,side*3.45,.39));
     for(const x of [292,553]){
       const mid=(wall(x)+radius(x))/2;
       add(fixed,inside,new T.BoxGeometry(18,1.28,.29).translate(x,side*mid,.02));
@@ -379,8 +423,7 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
   for(const [x,d] of bands) {
     const r=wall(x);
     add(fixed,silver,lathe([[x-d/2,r-.53],[x-d/2,r+.48],[x+d/2,r+.48],[x+d/2,r-.53]],48,true));
-    for(const side of [-1,1])add(fixed,silver,new T.BoxGeometry(d,2.22,.66)
-      .translate(x,side*(r-.63),.03));
+    for(const side of [-1,1])add(fixed,silver,inlay(d,2.22,x,side*(r-.63),.36));
   }
 
   // The gold sleeve spans the shortest length given in the card.
@@ -390,14 +433,14 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
     const r=radius(x), surface=Math.max(r+h,wall(x)+.48);
     const size=half+(i<3 ? 3.4 : 1.61);
     const tube=(profile:Point[])=>new T.LatheGeometry(profile.map(([y,r])=>new T.Vector2(r,y)),36,pi/2,pi);
-    const channel=tube([[r,half],[r+h,half],[surface,half],[surface,half+.78],
+    // A rolled seat meets the pad on a ring, never across a duplicate
+    // flat annulus. The inner wall runs uninterrupted to the seat.
+    const channel=tube([[r,half],[surface-.06,half],[surface,half+.34],[surface-.06,half+.78],
       [surface-.23,half+.96],[surface-.73,half+.98],[r,half+.56]]);
     add(fixed,inside,channel.scale(1,side,1).translate(x,0,0));
     for(const sign of [-1,1]){
-      add(fixed,gold,new T.BoxGeometry(.58,h,.36)
-        .translate(x+sign*(half+.29),side*(r+h/2),.035));
-      add(fixed,silver,new T.BoxGeometry(.93,.55,.53)
-        .translate(x+sign*(half+.465),side*(surface-.275),.08));
+      add(fixed,gold,inlay(.58,h,x+sign*(half+.29),side*(r+h/2),.215));
+      add(fixed,silver,inlay(.93,.49,x+sign*(half+.465),side*(surface-.305),.345));
     }
     const seat=(g:T.BufferGeometry)=>g.rotateZ(side>0 ? 0 : pi).translate(x,side*surface,0);
     add(caps,leather,seat(new T.CylinderGeometry(size-.36,size-.5,.87,36).translate(0,.435,0)));
@@ -480,9 +523,12 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
         low=Math.min(low,window[k]!);
         high=Math.max(high,window[k]!);
       }
-      for (let n=0;n<4;n++) {
-        edges.setXYZ(4*j+n,probes[j]!,edgeY(n<2?low:high)+(n%2-.5)*1.18,-.6);
-      }
+      // Share the inner edge where the two strokes meet at silence.
+      const lo=edgeY(low), hi=edgeY(high), inset=Math.min(.59,(hi-lo)/2);
+      edges.setXYZ(4*j,probes[j]!,lo-.59,-.6);
+      edges.setXYZ(4*j+1,probes[j]!,lo+inset,-.6);
+      edges.setXYZ(4*j+2,probes[j]!,hi-inset,-.6);
+      edges.setXYZ(4*j+3,probes[j]!,hi+.59,-.6);
     }
     edges.needsUpdate=true;
   }
@@ -566,8 +612,9 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
   };
 }
 
-const bands = [[64,.8],[282,1],[290,3.4],[294,.9],[301,.7],
-  [545,1],[551,3.5],[556,.8],[636,1.1],[639,2.7]] as const;
+// Fit the decorative ferrules clear of the 304 and 539 mm chimneys.
+const bands = [[64,.8],[282,1],[290,3.4],[294,.9],[298,.7],
+  [547,1],[551,3.5],[556,.8],[636,1.1],[639,2.7]] as const;
 
 function instrument(scene: T.Group, geometry: Geometry) {
   const body = new T.Group(), keyGroup = new T.Group(), field = new T.Group();
@@ -578,8 +625,8 @@ function instrument(scene: T.Group, geometry: Geometry) {
   model.add(body,keyGroup,field,reed,ports,flow);
   const bore: Point[] = geometry.bore.map(row => [row[0]!*1000, row[1]!*500]);
   const end = bore[bore.length-1]![0], rim = bore[bore.length-1]![1];
-  const silver = new T.MeshStandardMaterial({color:0xe8ebef,metalness:1,roughness:.14});
-  const bronze = new T.MeshStandardMaterial({color:0xd8a365,metalness:.96,roughness:.21});
+  const silver = new T.MeshStandardMaterial({color:0xe2eaf4,metalness:.98,roughness:.195});
+  const bronze = new T.MeshStandardMaterial({color:0xc7ac82,metalness:.96,roughness:.26});
   const gold = new T.MeshStandardMaterial({color:0xd6a251,metalness:.91,roughness:.25});
   const wood = grenadilla();
   const lining = new T.MeshPhysicalMaterial({color:0x170d0b,roughness:.58,specularIntensity:.14});
@@ -594,8 +641,10 @@ function instrument(scene: T.Group, geometry: Geometry) {
   add(parts,gold,lathe([[24.7,1.45],[25,1.87],[42,2.63],[48,2.82],
     [48.35,3],[48.48,2.93],[48.48,interpolate(bore,48.48)],[25,interpolate(bore,25)],[24.7,1.45]]));
   const winding:Point[] = [[21,1.78],[21.66,1.94],[24,1.93],[31,2.21],[39.5,2.73],[40,2.64]];
-  add(parts,thread,lathe([[21,1.59],...winding,[40,2.31]]));
-  add(parts,cork,lathe([[40,2.53],[40,3.07],[40.16,3.23],[48,3.23],[48.4,2.88]]));
+  // The cork owns the exposed shoulder. Meet the winding on one ring
+  // without two opposed annuli at the same depth.
+  add(parts,thread,lathe([[21,1.59],...winding]));
+  add(parts,cork,lathe([winding.at(-1)!,[40,3.07],[40.16,3.23],[48,3.23],[48.4,2.88]]));
   class Winding extends T.Curve<T.Vector3> {
     constructor() {super()}
     override getPoint(t:number,to=new T.Vector3()) {
@@ -664,7 +713,12 @@ function instrument(scene: T.Group, geometry: Geometry) {
   add(parts,lining,walls);
   for (const [x,d] of bands) {
     const r=interpolate(outside,x)+.43;
-    add(parts,silver,lathe([[x-d/2,r-1],[x-d/2,r-.16],[x-d*.36,r],[x+d*.36,r],[x+d/2,r-.16],[x+d/2,r-1]]));
+    const beads: Point[] = d<2 ? [] : [
+      [x-d*.28,r+.055],[x-d*.21,r-.06],[x-d*.14,r],[x+d*.14,r],
+      [x+d*.21,r-.06],[x+d*.28,r+.055],
+    ];
+    add(parts,silver,lathe([[x-d/2,r-1],[x-d/2,r-.16],[x-d*.36,r],...beads,
+      [x+d*.36,r],[x+d/2,r-.16],[x+d/2,r-1]],112));
   }
   assemble(body,parts);
   const keys = keywork(keyGroup,layout,silver,bronze);
@@ -684,7 +738,12 @@ function instrument(scene: T.Group, geometry: Geometry) {
     geometry.soaked?.map(row=>[row[0]!*1000,row[1]!*500]));
   // Use the same geometry and kinematic nodes. Only the foil needs
   // another surface. Leave pressure colours, annotations and arrows alone.
-  const finish = new T.MeshStandardMaterial({color:0xffc767,metalness:.96,roughness:.19,side:T.DoubleSide});
+  // One alloy, with different tooling on polished cups, the turned
+  // barrel and freshly cut edges. Preserve the shadow inside the reed.
+  const finish = new T.MeshStandardMaterial({color:0xffd67e,metalness:.98,roughness:.265,side:T.DoubleSide});
+  const polished=finish.clone(), satin=finish.clone();
+  polished.roughness=.185;
+  satin.roughness=.42;
   const leaf = finish.clone();
   leaf.vertexColors=true;
   leaf.roughness=.32;
@@ -699,8 +758,11 @@ function instrument(scene: T.Group, geometry: Geometry) {
     cut=next;
     foil.visible=next===3;
     classic.visible=!foil.visible;
-    for (const [m,original] of fittings)
-      m.material = next===0 ? original : original.vertexColors ? leaf : finish;
+    for (const [m,original] of fittings) {
+      const metal = original===silver ? polished : original.vertexColors ? leaf :
+        original===wood || original===gold || original===bronze ? finish : satin;
+      m.material = next===0 ? original : metal;
+    }
   }
   function update(view: string, sample: Float32Array, last: Float32Array, change: boolean, tip=false,
     tap=0, window?:Float32Array, soaked=false) {
@@ -730,12 +792,12 @@ function instrument(scene: T.Group, geometry: Geometry) {
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))
       paint(sample,tap,window,soaked);
   }
-  return {model,keys,update,exchange,finish,leaf,blankVolume,rings};
+  return {model,keys,update,exchange,alloy:[finish,polished,satin,leaf],blankVolume,rings};
 }
 
-/** Long photographic strip lights in a dark studio keep the contours of
- * the nickel hardware readable through an orbit, including on WebGL. */
-function softboxes(ambient=.003) {
+/** Reflection cards for the WebGL fallback. On WebGPU a panorama here
+ * would force native node draws and disable the cinematic jitter. */
+function softboxes() {
   const w = 768, h = 384, data = new Uint16Array(4*w*h);
   for (let y=0; y<h; y++) for (let x=0; x<w; x++) {
     const u = x/w, v = y/h;
@@ -748,7 +810,7 @@ function softboxes(ambient=.003) {
       1.3*stripe(.78,.306,.14,.018)+4.1*stripe(.823,.57,.009,.19);
     const cool=5.6*stripe(.611,.595,.038,.183)+4.7*stripe(.673,.595,.007,.183)+
       2.5*stripe(.36,.31,.041,.12)+5*stripe(.958,.538,.004,.21);
-    const fill=ambient+.017*(1-v)**2;
+    const fill=.069+.017*(1-v)**2;
     const k=4*(y*w+x);
     data[k]=T.DataUtils.toHalfFloat(fill+top+warm+.72*cool);
     data[k+1]=T.DataUtils.toHalfFloat(fill+top+.82*warm+.89*cool);
@@ -805,11 +867,9 @@ function auditorium() {
 
 function studio(scene: T.Scene) {
   scene.background = new T.Color(0x091319);
-  scene.environment = softboxes();
-  scene.environmentIntensity=.49;
   const stage = new T.Group();
   scene.add(stage);
-  const key = new T.DirectionalLight(0xffdfbc,1.77);
+  const key = new T.DirectionalLight(0xffead1,1.32);
   key.position.set(-.6,1.3,.62);
   key.target.position.x = .32;
   key.castShadow = true;
@@ -818,11 +878,12 @@ function studio(scene: T.Scene) {
   key.shadow.camera.updateProjectionMatrix();
   key.shadow.bias = -.00008;
   key.shadow.normalBias = .00025;
-  const rim = new T.DirectionalLight(0xb6dfff,1.54);
+  key.shadow.radius = 4;
+  const rim = new T.DirectionalLight(0x99ceff,1.82);
   rim.position.set(.42,.06,-.9);
-  const kicker = new T.DirectionalLight(0xffc286,.79);
+  const kicker = new T.DirectionalLight(0xffbd80,.49);
   kicker.position.set(.18,-.28,.74);
-  const bounce = new T.HemisphereLight(0xe4efff,0x805a3c,.19);
+  const bounce = new T.HemisphereLight(0xe4efff,0x805a3c,.14);
   stage.add(key,key.target,rim,kicker,bounce);
   const fabric = new T.PlaneGeometry(4,4,96,96);
   const dye = new T.BufferAttribute(new Float32Array(fabric.attributes.position!.count*3),3);
@@ -880,11 +941,11 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
   camera.fov=Math.min(detail ? 52 : 35,T.MathUtils.radToDeg(2*Math.atan((detail ? .46 : .57)/aspect)));
   const oct = view==="octave", joint = view==="keys", close = !!focus || oct || joint;
   const angle = close ? (oct ? -.18 : -.36) :
-    whole ? -.85*Math.atan(1/aspect) : detail ? -.24-.25*clamp((1.65-aspect)/.65,0,1) : -.48*Math.atan(1/aspect);
+    whole ? -.89*Math.atan(1/aspect) : detail ? -.24-.25*clamp((1.65-aspect)/.65,0,1) : -.48*Math.atan(1/aspect);
   const look = (focus?.angle??0)+(oct ? .81 : .61);
   const eye = (focus ? vector(-.36,Math.cos(look),Math.sin(look)) :
     oct ? vector(.142,.69,1) : joint ? vector(.53,1,.21) :
-    whole ? vector(.71,.87,-.24) : detail ? vector(-.86,.124,.42) :
+    whole ? vector(.64,.87,-.415) : detail ? vector(-.86,.16,.42) :
       view === "bore" ? vector(.18,.35,1) : vector(.21,.32,1)).normalize();
   const floor = stage.getObjectByName("backdrop")!;
   const normal = detail ? eye : vector(0,eye.y,eye.z).normalize();
@@ -945,6 +1006,7 @@ function followCamera(stage:T.Group, camera:T.PerspectiveCamera, target:T.Vector
 }
 
 type WebGPU = Pick<T.WebGLRenderer, "setDrawingBufferSize" | "shadowMap" | "dispose"> & {
+  backend: {device: GPUDevice};
   init(): Promise<void>;
   renderAsync(scene:T.Scene,camera:T.Camera):Promise<void>;
   info: { f3d: { visualPreset: {name:string}; idle: {reason:string} } };
@@ -964,13 +1026,14 @@ async function webgpu(canvas: HTMLCanvasElement) {
   const firstAdapter = await probeWebGLHost();
   if (!firstAdapter) throw new Error("WebGPU adapter unavailable");
   const Renderer = createWebGPURendererClass(await import("three/webgpu"),{
-    firstAdapter, maxDraws:256, visualPreset:"cinematic", visualStaging:"none", autoIbl:"none",
+    firstAdapter, maxDraws:256, visualPreset:"cinematic", visualStaging:"none", autoIbl:"studio-softbox",
     agxLook:"punchy", idleRefine:true, idleMaxSamples:16,
   });
-  const renderer = new Renderer({canvas,antialias:true});
+  const source=document.createElement("canvas");
+  const renderer = new Renderer({canvas:source,antialias:true});
   try {
     await renderer.init();
-    return renderer;
+    return {renderer, resolve:film(renderer.backend.device,source,canvas)};
   } catch (error) {
     renderer.dispose();
     throw error;
@@ -988,10 +1051,11 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     throw new Error("Invalid oboe geometry");
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
-  const stage = studio(scene), {model,keys,update,exchange,finish,leaf,blankVolume,rings} = instrument(stage,geometry);
+  const stage = studio(scene), {model,keys,update,exchange,alloy,blankVolume,rings} = instrument(stage,geometry);
   const sample = new Float32Array(spread+1), last = sample.slice().fill(NaN);
   let view = "instrument", drawn = "", backend = "", width = 0, height = 0;
   let renderer: T.WebGLRenderer | WebGPU, controls: OrbitControls;
+  let resolve: ReturnType<typeof film> | undefined, density=0;
   let busy = false, pending = false, disposed = false, restoring = false, settle = 0;
   let framing = false, bound = false;
   let framingId = 0, tip=false;
@@ -1059,10 +1123,20 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   }
   function resize() {
     const w = canvas.clientWidth || 640, h = canvas.clientHeight || 400;
-    if (w===width && h===height) return;
+    const dpr=clamp(window.devicePixelRatio,1,4);
+    if (w===width && h===height && dpr===density) return;
+    density=dpr;
     width=w;
     height=h;
-    const scale = Math.min(clamp(window.devicePixelRatio,2,3),Math.sqrt(2_850_000/(w*h)));
+    // Resolve the entire footprint of each display pixel on the same GPU,
+    // including during playback. Keep the HDR targets within their budget.
+    const scale = Math.min(resolve ? Math.max(2.25,1.5*dpr) : Math.max(2,dpr),
+      Math.sqrt((w<600 ? 1_850_000 : 2_850_000)/(w*h)),4096/Math.max(w,h));
+    if (resolve) {
+      const output=Math.min(dpr,scale);
+      canvas.width=Math.round(w*output);
+      canvas.height=Math.round(h*output);
+    }
     renderer.setDrawingBufferSize(w,h,scale);
     camera.aspect=w/h;
     reframe();
@@ -1092,24 +1166,37 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     width=height=0;
     resize();
   }
-  async function present(active:typeof renderer) {
+  let exposures=0;
+  async function present(active:typeof renderer, refine=false) {
     followCamera(stage,camera,controls.target);
     if ("renderAsync" in active) {
       await active.renderAsync(scene,camera);
       if (disposed || renderer!==active) return;
-      canvas.dataset.preset=active.info.f3d.visualPreset.name;
-      canvas.dataset.idle=active.info.f3d.idle.reason;
+      const {visualPreset,idle}=active.info.f3d;
+      // Keep the film history independent of the renderer's GI sweep.
+      // It can take hundreds of frames to relight every probe. Average
+      // only the last eight jittered exposures of an unchanged pose.
+      if (idle.reason!=="converged-reuse") {
+        resolve?.(refine ? "refine" : "fresh");
+        exposures=refine ? exposures+1 : 1;
+      }
+      canvas.dataset.preset=visualPreset.name;
+      canvas.dataset.idle=idle.reason;
+      canvas.dataset.samples=String(exposures);
       if (canvas.dataset.preset!=="cinematic") throw new Error("Cinematic preset unavailable");
     } else active.render(scene,camera);
   }
+  let resizePending=false;
   const observer = new ResizeObserver(()=>{
-    if (!restoring && !disposed) {resize();request()}
+    if (!restoring && !disposed) {resizePending=true;request()}
   });
-  function request(tail=18) {
+  const stillPasses=12;
+  function request(tail=stillPasses) {
     if (!bound || disposed || restoring) return;
     window.clearTimeout(settle);
     if (busy) {pending=true;return}
     busy=true;
+    if (resizePending) {resizePending=false;resize()}
     const target=view, active=renderer, shot=framingId;
     exchange(cut());
     update(target,sample,last,drawn!==target || presented!==variant || probeChanged,tip,station,aperture,variant==="soaked");
@@ -1117,7 +1204,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     presented=variant;
     last.set(sample);
     drawn=target;
-    present(active).then(()=>{
+    present(active,tail<7).then(()=>{
       if (disposed || restoring || renderer!==active) return;
       if (view===target && shot===framingId) {
         canvas.dataset.view=canvas.dataset.ready=target;
@@ -1130,7 +1217,9 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       // Bound any still-frame work even if the renderer has more GI
       // probes to light. New audio or camera input cancels this tail.
       else if (tail && "renderAsync" in active && canvas.dataset.idle!=="converged-reuse") {
-        settle=window.setTimeout(()=>request(tail-1),tail===18?100:16);
+        settle=window.setTimeout(()=>{
+          if (!document.hidden && canvas.clientWidth) request(tail-1);
+        },tail===stillPasses?100:16);
       }
     }).catch(error=>{
       if (!disposed && !restoring && renderer===active) recover(error);
@@ -1141,6 +1230,8 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     observer.disconnect();
     controls?.dispose();
     renderer?.dispose();
+    resolve=undefined;
+    delete canvas.dataset.samples;
     canvas.dataset.reason=String(error);
     canvas.dataset.preset=canvas.dataset.idle="none";
     // A canvas which has actually hosted WebGPU cannot change context
@@ -1160,7 +1251,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     // WebGL lacks the cinematic renderer's bounce light. A diffuse
     // white card in the reflection rig keeps dark silver faces legible.
     scene.environment?.dispose();
-    scene.environment=softboxes(.069);
+    scene.environment=softboxes();
     scene.environmentIntensity=.67;
     const floor=stage.getObjectByName("backdrop") as T.Mesh<T.PlaneGeometry,T.MeshLambertMaterial>;
     floor.material.emissive.set(0x141d22);
@@ -1189,9 +1280,10 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     try {
       if (lost) {
         renderer.dispose();
-        const next=await webgpu(canvas);
+        const {renderer:next,resolve:presentFrame}=await webgpu(canvas);
         if (disposed) {next.dispose();return}
         renderer=next;
+        resolve=presentFrame;
         watch(next);
         next.shadowMap.enabled=true;
         next.shadowMap.type=T.PCFShadowMap;
@@ -1217,10 +1309,11 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     observer.disconnect();
     listeners.abort();
     controls?.dispose();
+    resolve=undefined;
     renderer?.dispose();
     if (renderer instanceof T.WebGLRenderer) renderer.forceContextLoss();
     exchange(0);
-    const materials=new Set<T.Material>([finish,leaf]);
+    const materials=new Set<T.Material>(alloy);
     scene.traverse(obj=>{
       if (obj instanceof T.Mesh) {obj.geometry.dispose();materials.add(obj.material)}
       if (obj instanceof T.DirectionalLight) obj.shadow.dispose();
@@ -1240,7 +1333,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   canvas.setAttribute("aria-busy","true");
   restoring=true;
   try {
-    renderer=await webgpu(canvas);
+    ({renderer,resolve}=await webgpu(canvas));
     connect();
     update(view,sample,last,true);
     await present(renderer);

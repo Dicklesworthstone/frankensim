@@ -27,6 +27,7 @@ mkdirSync(out);
 // Cantabile, first E of the Allemande. The same probe data is served by
 // the player in 325a2fea8a958eb39c4dc84a41a2cf85ce9ce8cbda653076d90865df98223735.bin.
 const index = JSON.parse(readFileSync(resolve(take, "pages/index.json")));
+assert.equal(index.format, 2);
 const hash = index.takes[0].pages[0];
 assert.equal(hash, "0061ec209707e7ea6509227ca959981350bb6735192725c5d11d148baf804c0f");
 const compressed = readFileSync(resolve(take, "pages", hash + ".bin"));
@@ -39,7 +40,11 @@ const rows = Array.from({length:240}, (_, i) => {
   return Array.from({length:132}, (_, j) => bytes.readFloatLE(4*(offset+j)));
 });
 const sample = rows.reduce((best, row) => row[2] > best[2] ? row : best);
-assert.equal(rows.indexOf(sample),225); // maximum centre gap at 0.61875 s
+const pose = rows.indexOf(sample);
+assert.equal(pose,225); // maximum centre gap at 0.61875 s
+const frame = 28800 + 4*pose; // the 12 kHz probes start at 600 ms on the 48 kHz clock
+const [start,length,midi] = index.notes[0];
+assert(midi===76 && start<=frame && frame<start+length,"The reed pose must fall on the opening E5");
 
 // Expose the scene and score only to the in-memory Vite bundle. No changes to
 // the player and no dev server, cache, or generated JS in the checkout.
@@ -55,26 +60,43 @@ async function bundle() {
     }}],
     build:{write:false, minify:false, rollupOptions:{input:stage}}
   });
-  return new Map(output.map(item => ["/"+item.fileName, item.code || item.source]));
+  // The score's stylesheet also has an oboeStage-* filename.
+  const entry = output.find(item => item.type==="chunk" && item.isEntry);
+  assert(entry,"Missing oboe stage entry module");
+  const files = new Map();
+  for(const item of output){
+    const path = "/"+item.fileName;
+    if(item.type==="chunk") files.set(path,{contentType:"text/javascript",body:item.code});
+    else if(path.endsWith(".css")) files.set(path,{contentType:"text/css",body:item.source});
+  }
+  return {src:"/"+entry.fileName,files};
 }
 
-const files = await bundle();
+// The textured background alone can pass the final image size check.
+async function readLayer(url,width,name) {
+  const png=await sharp(Buffer.from(url.split(",")[1],"base64")).resize(width).png().toBuffer();
+  const {channels}=await sharp(png).stats();
+  assert(channels[3]?.min===0 && channels[3].max===255,`Missing or opaque ${name} layer`);
+  return png;
+}
+
+const {src,files} = await bundle();
 async function photograph(shot) {
-  const src = [...files.keys()].find(p => p.includes("/oboeStage-"));
-  assert.ok(src);
   const browser = await chromium.launch({headless:true, executablePath:process.env.CHROME_BIN,
     args:["--mute-audio","--enable-unsafe-webgpu","--renderer-process-limit=1","--num-raster-threads=2",
       ...(process.platform==="darwin"?["--use-angle=metal"]:[])]});
   try {
     const page = await browser.newPage();
-    page.on("pageerror",err => console.error(String(err)));
+    let pageError;
+    page.on("pageerror",err => {pageError ??= err;});
     await page.route("**/*", route => {
       const path = new URL(route.request().url()).pathname;
       if(path==="/") return route.fulfill({contentType:"text/html",body:'<script type="module" src="'+src+'"></script>'});
-      if(files.has(path)) return route.fulfill({contentType:"text/javascript",body:files.get(path)});
+      if(files.has(path)) return route.fulfill(files.get(path));
       return route.abort();
     });
     await page.goto("http://localhost/");
+    if(pageError) throw pageError;
     // Use the player's engraving, with the opening E lit at the reed pose.
     const music = await page.evaluate(notes => {
       const {engrave,staff}=window.still;
@@ -192,10 +214,10 @@ async function photograph(shot) {
         return canvas.toDataURL();
       };
     },{geometry:index.geometry,sample});
-    const score=await sharp(Buffer.from(music.split(",")[1],"base64")).resize(400).png().toBuffer();
+    const score=await readLayer(music,400,"score");
     const url = await page.evaluate(s=>window.expose(s),shot);
-    const png = Buffer.from(url.split(",")[1],"base64");
-    const plate=await sharp(png).resize(1200).png().toBuffer();
+    if(pageError) throw pageError;
+    const plate=await readLayer(url,1200,"oboe");
     const shadow=await sharp(plate).linear([0,0,0,.77],[0,4,12,0]).blur(16).png().toBuffer();
     return {plate,shadow,score};
   }finally{await browser.close();}
@@ -211,7 +233,7 @@ const solid=(d,fill)=>h("path",{d,fill});
 function field(height){
   const lines=[];
   for(let j=0;j<64;j++){
-    const samples=rows.slice(173,226).map(r=>r[51+j]);
+    const samples=rows.slice(173,pose+1).map(r=>r[51+j]);
     const peak=Math.max(...samples.map(Math.abs));
     const pts=samples.map((p,i)=>{
       const t=i/(samples.length-1), s=j/63;
