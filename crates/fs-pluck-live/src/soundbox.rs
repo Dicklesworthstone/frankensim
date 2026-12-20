@@ -9,11 +9,13 @@ mod span;
 const N: usize = 6;
 const M: usize = 96;
 const H: usize = 48;
-const CHANNELS: usize = 22 + N * 10 + 2;
+const DETAIL: usize = 22 + N * 10 + 2;
+const CHANNELS: usize = DETAIL + 10 * finger::PROBES + 2 * N;
 const END: usize = 8 * N + 22 * M;
-const CARD: usize = END + 96;
+const HAND: usize = END + 96;
+const CARD: usize = HAND + 5 * digit::DIM;
 const DELAY: usize = 2816;
-const STATE: usize = N * (6 + H * 4) + 2 * M + DELAY + 1;
+const STATE: usize = N * port::STATE + 2 * M + DELAY + 1;
 const DT: f64 = 1. / RATE;
 
 #[derive(Default, Clone, Copy)]
@@ -36,147 +38,9 @@ impl Pole {
         (*x, *v) = (self.a * *x + self.b * *v, self.d * *v - self.b * *x);
     }
 }
-#[derive(Default, Clone, Copy)]
-struct Harmonic {
-    pole: Pole,
-    beta: f64,
-    at: f64,
-    observe: f64,
-    pad_shape: f64,
-    motion: [[f64; 2]; 2],
-}
-struct StringPort {
-    terms: [Harmonic; H],
-    count: usize,
-    // fret, point from bridge, stroke depth, age, damping time left, finger
-    hand: [f64; 6],
-}
-impl StringPort {
-    fn set(&mut self, card: &[f64], hand: [f64; 6]) -> bool {
-        let [fret, point, depth, age, mute, finger] = hand;
-        if !(0.0..=19.).contains(&fret)
-            || !(0.020..=0.19).contains(&point)
-            || !(0.0..=0.0025).contains(&depth)
-            || !(0.0..=750.).contains(&age)
-            || !(0.0..=1024.).contains(&mute)
-            || !(0.0..=3.).contains(&finger)
-        {
-            return false;
-        }
-        let [scale, t, mu, ei, b, f, drag, diameter] = card[..8].try_into().unwrap();
-        let l = scale * 2f64.powf(-fret / 12.);
-        if l <= point {
-            return false;
-        }
-        self.hand = hand;
-        self.count = 0;
-        for (i, h) in self.terms.iter_mut().enumerate() {
-            let k = (i + 1) as f64 * PI / l;
-            let flex = ei * k * k;
-            let w = k * ((t + flex) / mu).sqrt();
-            if w > 2. * PI * 16500. {
-                *h = Harmonic::default();
-                continue;
-            }
-            let air = if drag > 0. {
-                drag
-            } else {
-                PI * diameter * (2. * 1.81e-5 * 1.204 * w).sqrt() / mu
-            };
-            let loss = air + w * (f + b * flex / (t + flex));
-            if !w.is_finite() || !(0.0..2. * w).contains(&loss) {
-                return false;
-            }
-            h.pole = Pole::new(w, loss);
-            // ∫ mu phi_n (1-x/L) dx, multiplied by omega_n.
-            h.beta = w * (2. * mu / l).sqrt() / k;
-            let patch = k * 0.0015;
-            h.at = (2. / (mu * l)).sqrt() * (k * point).sin() * patch.sin() / patch;
-            h.observe = h.at / w;
-            // A left-hand stroke about one semitone from the stop.
-            h.pad_shape = (2. / (mu * l)).sqrt() * (k * l * 2f64.powf(-1. / 12.)).sin();
-            self.count += 1;
-        }
-        self.count > 0
-    }
-    fn load(&mut self, trace: &mut [f32]) -> Option<[f64; 2]> {
-        let mut pos = [0., 0.];
-        let mut reaction = [0., 0.];
-        let mut energy = 0.;
-        for h in &self.terms[..self.count] {
-            for a in 0..2 {
-                let [u, v] = h.motion[a];
-                pos[a] += h.observe * u;
-                reaction[a] += h.beta * u;
-                energy += 0.5 * (u * u + v * v);
-            }
-        }
-        let [_, _, depth, age, mute, finger] = self.hand;
-        let mut force = [0., 0.];
-        let mut edge = 0.;
-        let mut bend = 0.;
-        if age < 750. && depth > 0. {
-            // Approach then sweep the edge across the string. A thumb
-            // drives towards the trebles, the other fingers towards bass.
-            let a = if finger == 0. { 0.68_f64 } else { -0.90 };
-            let (s, c) = a.sin_cos();
-            let leaf = Leaf::rectangular(0.009, 0.001, 0.005, 0.00055, 3.0e9);
-            let t = age / 600.;
-            let travel = depth * (1. - (PI * t.min(1.)).cos()) * 0.5;
-            let x = c * pos[0] + s * pos[1];
-            let y = c * pos[1] - s * pos[0] + 0.003 * (t - 0.64).max(0.);
-            if (travel - x).max(0.) >= 0.55 * (leaf.length - leaf.overlap + y) {
-                return None;
-            }
-            let contact = leaf.touch(travel, [x, y]);
-            edge = contact.station - leaf.length;
-            bend = contact.bend;
-            let [u, v] = contact.force;
-            force = [c * u - s * v, s * u + c * v];
-            if contact.released {
-                self.hand[3] = 750.;
-                trace[9] = 1.;
-            } else {
-                self.hand[3] += 1.;
-            }
-        }
-        // A slur changes the active length without a new right-hand
-        // attack. Prescribe a brief fingertip force at the neck. Motion
-        // at corresponding mode numbers survives the idealised restop.
-        let tap = if depth == 0. && age < 64. {
-            self.hand[3] += 1.;
-            0.28 * (PI * age / 64.).sin()
-        } else {
-            0.
-        };
-        let pad = if mute > 0. {
-            self.hand[4] -= 1.;
-            (-DT * 600.).exp()
-        } else {
-            1.
-        };
-        for h in &mut self.terms[..self.count] {
-            h.motion[0][1] -= DT * h.pad_shape * tap;
-            for (motion, f) in h.motion.iter_mut().zip(force) {
-                motion[1] = motion[1] * pad + DT * h.at * f;
-            }
-        }
-        for (slot, x) in trace.iter_mut().zip([
-            pos[0],
-            pos[1],
-            force[0].hypot(force[1]),
-            edge,
-            bend,
-            reaction[0],
-            reaction[1],
-            energy,
-        ]) {
-            *slot = x as f32;
-        }
-        Some(reaction)
-    }
-}
-
+mod finger;
+mod port;
+use port::StringPort;
 struct BoxBank {
     card: Vec<f64>,
     state: Vec<f64>,
@@ -193,13 +57,7 @@ impl BoxBank {
             card: vec![0.; CARD],
             state: vec![0.; STATE],
             output: vec![0.; CHANNELS * BLOCK],
-            strings: (0..N)
-                .map(|_| StringPort {
-                    hand: [0.; 6],
-                    count: 0,
-                    terms: [Harmonic::default(); H],
-                })
-                .collect(),
+            strings: (0..N).map(|_| StringPort::new()).collect(),
             body: [(Pole::default(), [0.; 2]); M],
             emission: vec![0.; DELAY],
             now: 0,
@@ -213,15 +71,20 @@ impl BoxBank {
         }
         self.now = 0;
         self.emission.fill(0.);
-        if self.card[END..]
+        if self.card[HAND..]
+            .chunks_exact(digit::DIM)
+            .any(|c| !digit::Digit::admit(c))
+        {
+            return false;
+        }
+        if self.card[END..HAND]
             .chunks_exact(2)
             .any(|p| !(1.0..(DELAY - 1) as f64).contains(&p[0]))
         {
             return false;
         }
         for (s, r) in self.strings.iter_mut().zip(self.card.chunks_exact(8)) {
-            s.terms.fill(Harmonic::default());
-            if r.iter().any(|v| *v < 0.) || !s.set(r, [0., 0.12, 0., 750., 0., 0.]) {
+            if !s.prepare(r) {
                 return false;
             }
         }
@@ -245,7 +108,16 @@ impl BoxBank {
             return false;
         }
         self.ready = false;
-        let mut i = 0;
+        for (s, page) in self
+            .strings
+            .iter_mut()
+            .zip(self.state.chunks_exact_mut(port::STATE))
+        {
+            if !s.checkpoint(&self.card[HAND..], page, restore) {
+                return false;
+            }
+        }
+        let mut i = N * port::STATE;
         let mut transfer = |x: &mut [f64]| {
             let r = &mut self.state[i..i + x.len()];
             if restore {
@@ -255,17 +127,6 @@ impl BoxBank {
             }
             i += x.len();
         };
-        for (s, r) in self.strings.iter_mut().zip(self.card.chunks_exact(8)) {
-            transfer(&mut s.hand);
-            if restore && !s.set(r, s.hand) {
-                return false;
-            }
-            for h in &mut s.terms {
-                for p in &mut h.motion {
-                    transfer(p);
-                }
-            }
-        }
         for (_, p) in &mut self.body {
             transfer(p);
         }
@@ -288,12 +149,15 @@ impl BoxBank {
             let mut force = [0.; 2 * N];
             let mut velocity = [0.; 2 * N];
             for (i, s) in self.strings.iter_mut().enumerate() {
-                let Some([x, y]) = s.load(&mut row[22 + i * 10..]) else {
+                let (audio, hand) = row.split_at_mut(DETAIL);
+                let Some([x, y]) = s.load(&mut audio[22 + i * 10..], hand) else {
                     self.ready = false;
                     return false;
                 };
                 force[i] = x;
                 force[N + i] = y;
+                hand[10 * finger::PROBES + i] = s.span.fret as f32;
+                hand[10 * finger::PROBES + N + i] = s.span.fret_load() as f32;
             }
             // Kick, drift, kick for the skew-symmetric interconnection.
             // Evaluate the common bridge speed at the half step.
@@ -325,7 +189,7 @@ impl BoxBank {
                 row[22 + i * 10 + 8] = (force[i] * normal + force[N + i] * lateral) as f32;
                 force[i] = 0.;
                 force[N + i] = 0.;
-                for h in &mut s.terms[..s.count] {
+                for h in &mut s.span.terms[..s.span.count] {
                     h.motion[0][0] -= DT * h.beta * normal;
                     h.motion[1][0] -= DT * h.beta * lateral;
                     force[i] += h.beta * h.motion[0][0];
@@ -361,7 +225,10 @@ impl BoxBank {
             // Compact outgoing volume acceleration times the cavity
             // stiffness. Image paths include its reciprocal and rho/4pi.
             self.emission[self.now] = monopole;
-            for (out, room) in row[82..].iter_mut().zip(self.card[END..].chunks_exact(48)) {
+            for (out, room) in row[DETAIL - 2..DETAIL]
+                .iter_mut()
+                .zip(self.card[END..HAND].chunks_exact(48))
+            {
                 let mut pressure = pa[1];
                 for p in room.chunks_exact(2) {
                     let n = p[0] as usize;
@@ -435,17 +302,41 @@ mod abi {
     pub extern "C" fn box_stop(i: usize) {
         BOX.with_borrow_mut(|b| {
             if let Some(s) = b.strings.get_mut(i) {
-                s.hand[4] = 1024.;
-                s.hand[3] = 750.;
+                s.mute();
             }
         });
     }
+
     #[unsafe(no_mangle)]
-    pub extern "C" fn box_play(i: usize, fret: f64, point: f64, depth: f64, finger: f64) -> bool {
-        BOX.with_borrow_mut(|b| {
-            b.ready
-                && i < N
-                && b.strings[i].set(&b.card[8 * i..], [fret, point, depth, 0., 0., finger])
+    pub extern "C" fn box_touch(
+        i: usize,
+        kind: usize,
+        d: f64,
+        a: f64,
+        b: f64,
+        c: f64,
+        y: f64,
+        tone: f64,
+        depth: f64,
+        angle: f64,
+        point: f64,
+        fret: f64,
+    ) -> bool {
+        BOX.with_borrow_mut(|bank| {
+            if !bank.ready || i >= N {
+                return false;
+            }
+            let port = &mut bank.strings[i];
+            let hand = &bank.card[HAND..];
+            let pose = [d, a, b, c, y, tone, depth, angle, point, fret];
+            match kind {
+                0 => port.attack(hand, pose, false),
+                1 | 2 => port.place(hand, pose, kind == 2),
+                3 => port.draw(d as usize, depth),
+                4 => port.lift(d as usize),
+                5 => port.attack(hand, pose, true),
+                _ => false,
+            }
         })
     }
 }

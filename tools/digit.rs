@@ -36,6 +36,25 @@ fn cross([x, y, z]: Vec3, [u, v, w]: Vec3) -> Vec3 {
 }
 
 impl Digit {
+    fn stiffness(&self) -> f64 {
+        let area = (self.width + 2. * self.callus) * (0.004 + 3. * self.callus);
+        let flesh = 100_000. * area / self.pad_depth;
+        let skin = 1.5e6 * area / self.callus.max(1e-6);
+        1. / (1. / flesh + 1. / skin)
+    }
+
+    pub fn shear(&self) -> f64 {
+        0.65 * self.stiffness()
+    }
+    pub fn grip(&self, pressure: f64) -> f64 {
+        self.friction * pressure
+    }
+    pub fn edge(&self, x: f64) -> f64 {
+        // Half chord on a round finger, string initially under its rim.
+        let r = 1.7 * self.pad_depth;
+        0.46 * (x.max(0.) * (2. * r - x.min(r))).sqrt()
+    }
+
     pub fn admit(card: &[f64]) -> bool {
         card.len() == DIM
             && card.iter().all(|v| v.is_finite())
@@ -169,10 +188,7 @@ impl Digit {
     pub fn pad(&self, dt: f64, state: &mut [f64], depth: f64, slip: f64) -> [f64; 2] {
         let x = depth.max(0.);
         let strain = x / self.pad_depth;
-        let area = (self.width + 2. * self.callus) * (0.004 + 3. * self.callus);
-        let flesh = 100_000. * area / self.pad_depth;
-        let skin = 1.5e6 * area / self.callus.max(1e-6);
-        let k = 1. / (1. / flesh + 1. / skin);
+        let k = self.stiffness();
         let compression = k * (x * (1. + 10. * strain.powi(2)) + 0.85 * (x - state[6]));
         let normal = compression.max(0.);
         state[6] += dt / (0.009 + dt) * (x - state[6]);

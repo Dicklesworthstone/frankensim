@@ -1,0 +1,347 @@
+//! A player supplies free motion, posture and grip. A finite nail may
+//! lose its edge, a moving pad may slip, a fret can receive or lose a
+//! string. There are no input forces or impulse templates.
+use super::{
+    DT, Leaf, PI,
+    digit::{self, Digit},
+    span::{Patch, Span},
+};
+
+pub const PROBES: usize = 12;
+pub const WIDTH: usize = 10;
+pub const STATE: usize = WIDTH + digit::DOF + 7;
+
+#[derive(Clone, Copy, PartialEq, Default)]
+pub enum Action {
+    #[default]
+    Clear,
+    Stroke,
+    Seat,
+    Hammer,
+    Pressed,
+    Draw,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Finger {
+    // index, three link angles, flexion plane cosine, tone, excursion,
+    // direction, point (inset on left), target fret.
+    pub pose: [f64; WIDTH],
+    pub action: Action,
+    model: Digit,
+    nail: Option<Leaf>,
+    joints: [f64; digit::DOF],
+    age: f64,
+    start: f64,
+    last: f64,
+    side: f64,
+    pressure: f64,
+    work: f64,
+}
+
+fn ease(f: f64) -> f64 {
+    if f <= 0. {
+        0.
+    } else if f >= 1. {
+        1.
+    } else {
+        0.5 - 0.5 * (PI * f).cos()
+    }
+}
+
+fn dot(a: [f64; 2], b: [f64; 2]) -> f64 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+impl Finger {
+    pub fn id(&self) -> usize {
+        self.pose[0] as usize
+    }
+    pub fn fret(&self) -> f64 {
+        self.pose[9]
+    }
+    pub fn setup(&mut self, hand: &[f64], action: Action, pose: [f64; WIDTH], span: &Span) -> bool {
+        if pose.iter().any(|x| !x.is_finite())
+            || !(0.0..=4.).contains(&pose[0])
+            || pose[0].fract() != 0.
+            || !(0.0..=0.009).contains(&pose[6])
+            || pose[7].abs() > PI
+            || !(0.0..=19.).contains(&pose[9])
+            || pose[9].fract() != 0.
+        {
+            return false;
+        }
+        let left = action != Action::Stroke;
+        let point = pose[8];
+        if left {
+            if !(0.001..=0.018).contains(&point) || pose[9] == 0. {
+                return false;
+            }
+        } else if !(0.010..=0.20).contains(&point) || point >= span.length_at(pose[9]) {
+            return false;
+        }
+        let d = pose[0] as usize;
+        let at = d * digit::DIM;
+        let card = &hand[at..at + digit::DIM];
+        let Some(model) = Digit::new(card, pose[1..6].try_into().unwrap(), d == 0, left) else {
+            return false;
+        };
+        let nail =
+            (!left).then(|| Leaf::rectangular(card[12], card[13], card[14], card[15], card[16]));
+        let x = span.length_at(pose[9]);
+        let start = if left {
+            span.clearance(span.fret, x).max(0.)
+        } else {
+            0.
+        };
+        *self = Self {
+            model,
+            pose,
+            action,
+            nail,
+            start,
+            ..Self::default()
+        };
+        true
+    }
+
+    pub fn checkpoint(
+        &mut self,
+        hand: &[f64],
+        span: &Span,
+        buffer: &mut [f64],
+        restore: bool,
+    ) -> bool {
+        let (p, tail) = buffer.split_at_mut(WIDTH);
+        let (q, h) = tail.split_at_mut(digit::DOF);
+        if restore {
+            let a = match h[0] {
+                0. => {
+                    *self = Self::default();
+                    return true;
+                }
+                1. => Action::Stroke,
+                2. => Action::Seat,
+                3. => Action::Hammer,
+                4. => Action::Pressed,
+                5. => Action::Draw,
+                _ => return false,
+            };
+            if !self.setup(hand, a, (&*p).try_into().unwrap(), span) {
+                return false;
+            }
+            self.joints.copy_from_slice(q);
+            self.age = h[1];
+            self.start = h[2];
+            self.last = h[3];
+            self.side = h[4];
+            self.pressure = h[5];
+            self.work = h[6];
+        } else if self.action == Action::Clear {
+            buffer.fill(0.);
+        } else {
+            p.copy_from_slice(&self.pose);
+            q.copy_from_slice(&self.joints);
+            h.copy_from_slice(&[
+                self.action as u8 as f64,
+                self.age,
+                self.start,
+                self.last,
+                self.side,
+                self.pressure,
+                self.work,
+            ]);
+        }
+        true
+    }
+
+    fn respond(&mut self, force: [f64; 2], compression: f64, probe: &mut [f32]) {
+        let loads = self.model.advance(DT, &mut self.joints, force);
+        let delta = self.model.offset(&self.joints);
+        for (r, f) in probe.iter_mut().zip([
+            self.joints[0],
+            self.joints[1],
+            self.joints[2],
+            loads[0],
+            loads[1],
+            loads[2],
+            compression.max(0.),
+            self.pressure,
+            delta[0],
+            delta[1],
+            self.side,
+            self.action as u8 as f64,
+        ]) {
+            *r = f as f32;
+        }
+        self.age += DT;
+    }
+
+    /// Slide from the round pulp onto a free nail edge. An extended thumb
+    /// sweeps in the opposite direction from a flexing finger. The rotations
+    /// below transform positions and forces by mutually transposed maps.
+    pub fn strike(
+        &mut self,
+        pos: [f64; 2],
+        trace: &mut [f32],
+        probe: &mut [f32],
+    ) -> Option<[f64; 2]> {
+        let leaf = self.nail?;
+        let offset = self.model.offset(&self.joints);
+        let dz = [pos[0] - offset[0], pos[1] - offset[1]];
+        let (s, c) = self.pose[7].sin_cos();
+        let sign = s.signum();
+        let normal = [-c, s];
+        let along = [-s.abs(), -sign * c];
+        let u = self.age / (0.0135 + 0.65 * self.pose[6]);
+        let advance = self.pose[6] * ease(u);
+        // The wrist starts to lift as the leading edge clears the pulp.
+        let sweep = leaf.overlap * 6. * (u - 0.62).max(0.);
+        let x = dot(normal, dz);
+        let y = dot(along, dz) + sweep;
+        let h = leaf.length - leaf.overlap + y;
+        let distance = leaf.overlap - y;
+        let pad = advance - x - 0.0018 * ease(1. - distance / (1.15 * leaf.overlap));
+        let [pulp, friction] = self.model.pad(DT, &mut self.joints, pad, self.last - y);
+        self.last = y;
+        let shank = advance - 0.00045;
+        if h <= 0. || (shank - x).max(0.) >= 0.55 * h {
+            return None;
+        }
+        let tip = leaf.touch(shank, [x, y]);
+        let escaped = tip.released || y >= leaf.overlap;
+        let n = if escaped { 0. } else { tip.force[0] + pulp };
+        let tangential = if escaped { 0. } else { tip.force[1] + friction };
+        let force = [
+            n * normal[0] + tangential * along[0],
+            n * normal[1] + tangential * along[1],
+        ];
+        self.side = y;
+        self.pressure = pulp;
+        self.respond(force.map(|x| -x), pad, probe);
+        trace[2] = n.hypot(tangential) as f32;
+        trace[3] = (tip.station - leaf.length) as f32;
+        trace[4] = tip.bend as f32;
+        if escaped {
+            trace[9] = 1.;
+            self.action = Action::Clear;
+        } else if u > 1.55 {
+            return None;
+        }
+        Some(force)
+    }
+
+    pub fn prepare(&self, span: &Span) -> Patch {
+        let x = span.length_at(self.fret());
+        let inset = self.pose[8].min((span.length - x) * 0.68);
+        span.patch(x + inset, 0.0024)
+    }
+
+    /// An incoming fingertip stops the speaking span only when it reaches
+    /// the crown. A lower finger can be planted on the afterlength before
+    /// the higher one departs.
+    pub fn land(&mut self, span: &mut Span, pad: &Patch, crown: &Patch, probe: &mut [f32]) -> bool {
+        let pressing = self.fret() > span.fret;
+        let delta = self.model.offset(&self.joints);
+        let u = self.age
+            / if self.action == Action::Hammer {
+                0.004
+            } else {
+                0.019
+            };
+        let down = if self.action == Action::Hammer {
+            1. - (1. - u.min(1.)).powi(2)
+        } else {
+            ease(u)
+        };
+        let stroke = down * (self.start + self.pose[6]);
+        let v = if pressing {
+            span.observe(pad)
+        } else {
+            [-self.start, 0.]
+        };
+        let compression = stroke + v[0] - delta[0];
+        let y = delta[1] - v[1];
+        let [n, t] = self
+            .model
+            .pad(DT, &mut self.joints, compression, y - self.last);
+        self.pressure = n;
+        self.last = y;
+        self.respond([n, -t], compression, probe);
+        if !pressing {
+            if u >= 1. {
+                self.action = Action::Pressed;
+            }
+            return true;
+        }
+        span.push(pad, [-n, t]);
+        if n > 0. && span.observe(crown)[0] <= -self.start {
+            if !span.restop(self.fret(), [0.; 2]) {
+                return false;
+            }
+            self.action = Action::Pressed;
+            self.age = 0.;
+            self.last = 0.;
+            self.joints[7] = 0.;
+        }
+        true
+    }
+
+    pub fn draw(&mut self, distance: f64) -> bool {
+        if self.action != Action::Pressed || !(0.001..=0.008).contains(&distance) {
+            return false;
+        }
+        self.age = 0.;
+        self.action = Action::Draw;
+        self.pose[7] = distance;
+        self.side = 0.;
+        self.last = self.model.offset(&self.joints)[1];
+        self.joints[7] = 0.;
+        true
+    }
+
+    /// The rigid crown carries the normal reaction while the pad grips
+    /// the round string. In a pull-off the two lengths resist the sliding
+    /// pin in parallel. After sticking or sliding, the edge rolls off.
+    /// Neither the side displacement nor the time of escape is an input.
+    pub fn bear(&mut self, span: &mut Span, next_fret: f64, probe: &mut [f32]) -> bool {
+        let drawing = self.action == Action::Draw;
+        let offset = self.model.offset(&self.joints);
+        let travel = if drawing {
+            self.pose[7] * ease(self.age / 0.012)
+        } else {
+            0.
+        };
+        let compression = self.pose[6] - offset[0];
+        let y = travel + offset[1];
+        let [n, _] = self.model.pad(DT, &mut self.joints, compression, 0.);
+        self.pressure = n;
+        let mut shear = 0.;
+        if drawing {
+            let l = span.length;
+            let other = span.length_at(next_fret);
+            if other <= l {
+                return false;
+            }
+            let k = span.card[1] * (1. / l + 1. / (other - l));
+            let skin = self.model.shear();
+            let demand = skin * (self.joints[7] + y - self.last + self.side);
+            let bound = self.model.grip(n);
+            shear = (demand / (1. + skin / k)).clamp(-bound, bound);
+            self.side = shear / k;
+            self.joints[7] = shear / skin;
+            self.last = y;
+            // The obstacle clips the pad footprint. Roll the outside
+            // of the callus over the string, then lift the digit clear.
+            if y - self.side >= self.model.edge(compression) {
+                let dz = -span.clearance(next_fret, l);
+                if !span.restop(next_fret, [dz, self.side]) {
+                    return false;
+                }
+                self.action = Action::Clear;
+            }
+        }
+        self.respond([n, -shear], compression, probe);
+        true
+    }
+}
