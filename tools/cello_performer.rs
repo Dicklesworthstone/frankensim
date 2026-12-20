@@ -273,6 +273,36 @@ mod tests {
     }
 
     #[test]
+    fn g1_slack_line_moves_freely_until_the_backing_takes_load() {
+        // Push a loose cord into a groove, then let the finger lift.
+        let line = Surface {
+            tension: 0.,
+            action: 0.005,
+            ..LINE
+        };
+        let system = INDEX.mechanics(0.046, 0.051).unwrap();
+        let mut digit = Motion::default();
+        let mut free = false;
+        let mut loaded = false;
+        for force in [2., 0.] {
+            let drive = system.command(line, force);
+            for _ in 0..1600 {
+                let touch = digit.step(system, line, drive, 0.00025);
+                let travel = (digit.y - line.gap).max(0.);
+                assert_eq!(touch.displacement, travel.min(line.action));
+                assert_eq!(touch.depth, (travel - line.action).max(0.));
+                if travel <= line.action {
+                    assert_eq!(touch.force, 0.);
+                    free |= travel > 0.;
+                } else {
+                    loaded |= touch.force > 0.;
+                }
+            }
+        }
+        assert!(free && loaded && digit.y < line.gap);
+    }
+
+    #[test]
     fn g1_light_touch_balances_both_spans_before_reaching_the_board() {
         // At the midpoint F = 2 T sin(theta). Invert that triangle
         // independently of the general, asymmetric contact solver.

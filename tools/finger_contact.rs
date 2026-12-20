@@ -196,8 +196,9 @@ impl Pad {
     }
 }
 
-/// A taut line on a rigid backing. Setting the action to zero gives
-/// a rigid grip. At contact the surface and pad act in series.
+/// A line over a rigid backing. Zero tension lets a slack cord travel
+/// freely down to the backing. Zero action gives a rigid grip. The pad
+/// acts in series with the surface, as on a cable, belt or taut net.
 #[derive(Clone, Copy, Debug)]
 pub struct Surface {
     pub gap: f64,
@@ -240,10 +241,13 @@ impl Surface {
         }
         let force = pad.force(travel - self.action, memory);
         if force >= self.reaction(self.action) {
+            // On a slack line both forces can be zero before seating.
+            // Only travel beyond the backing compresses the pad.
+            let displacement = travel.min(self.action);
             return Touch {
                 force,
-                displacement: self.action,
-                depth: travel - self.action,
+                displacement,
+                depth: travel - displacement,
             };
         }
         // Unseated equilibrium, monotone even on a rapid withdrawal.
