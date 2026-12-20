@@ -254,3 +254,193 @@ fn g0_uq_report_preserves_refusals_and_empirical_authority() {
     assert!(!json.contains("Some(") && !json.contains("None"));
     println!("uq-report-json-begin\n{json}\nuq-report-json-end");
 }
+
+#[test]
+fn g0_evidence_scalar_no_naked_scalars_and_no_plus_minus_no_data() {
+    use fs_report::{
+        BudgetTermItem, DominantBudgetTerm, EvidenceScalar, LabNotebook, NakedScalarError,
+        RequirementReportItem, ScalarVerdict,
+    };
+
+    // 1. Compact inline rendering across Verified, Validated, and Estimated + Measured/Unmeasured/ExactZero.
+    let measured = EvidenceScalar::try_new(
+        "T_max",
+        356.2,
+        "K",
+        Color::Estimated {
+            estimator: "conduction".into(),
+            dispersion: 4.1,
+        },
+        DominantBudgetTerm::Measured {
+            kind: "discretization".into(),
+            half_width: 4.1,
+        },
+        ScalarVerdict::Indeterminate,
+        "run:abc123",
+    )
+    .expect("valid measured scalar");
+    let inline_m = measured.render_compact_inline();
+    assert!(inline_m.contains("356.2000 ± 4.1000 K (discretization) [Estimated] verdict=INDETERMINATE budget=run:abc123"), "{inline_m}");
+
+    let unmeasured = EvidenceScalar::try_new(
+        "T_junction",
+        345.0,
+        "K",
+        Color::Estimated {
+            estimator: "conduction".into(),
+            dispersion: f64::NAN,
+        },
+        DominantBudgetTerm::Unmeasured {
+            missing_terms: vec!["model-form".into(), "interface".into()],
+            known_half_width: Some(0.5),
+        },
+        ScalarVerdict::Indeterminate,
+        "run:def456",
+    )
+    .expect("valid unmeasured scalar");
+    let inline_u = unmeasured.render_compact_inline();
+    assert!(inline_u.contains("NO-DATA: model-form, interface") && inline_u.contains("±0.5000"), "{inline_u}");
+    assert!(!inline_u.contains("±NO-DATA"));
+
+    let exact_v = EvidenceScalar::try_new(
+        "mass_defect",
+        0.0,
+        "kg",
+        Color::Verified { lo: 0.0, hi: 0.0 },
+        DominantBudgetTerm::ExactZero,
+        ScalarVerdict::Pass,
+        "proof:conservation",
+    )
+    .expect("verified exact zero");
+    assert!(exact_v.render_compact_inline().contains("[Verified] verdict=PASS"));
+
+    // 2. Hostile EvidenceScalar refusals (blank unit/ref, NaN nominal, unverified ExactZero).
+    assert!(matches!(
+        EvidenceScalar::try_new(
+            "x",
+            1.0,
+            "  ",
+            Color::Verified { lo: 1.0, hi: 1.0 },
+            DominantBudgetTerm::ExactZero,
+            ScalarVerdict::Pass,
+            "ref"
+        ),
+        Err(NakedScalarError::BlankField { field: "unit" })
+    ));
+    assert!(matches!(
+        EvidenceScalar::try_new(
+            "x",
+            f64::NAN,
+            "K",
+            Color::Verified { lo: 0.0, hi: 0.0 },
+            DominantBudgetTerm::ExactZero,
+            ScalarVerdict::Pass,
+            "ref"
+        ),
+        Err(NakedScalarError::InvalidNumeric { field: "nominal" })
+    ));
+    assert!(matches!(
+        EvidenceScalar::try_new(
+            "x",
+            1.0,
+            "K",
+            Color::Estimated {
+                estimator: "e".into(),
+                dispersion: 0.0
+            },
+            DominantBudgetTerm::ExactZero,
+            ScalarVerdict::Pass,
+            "ref"
+        ),
+        Err(NakedScalarError::UnverifiedExactZero)
+    ));
+
+    // 3. LabNotebook::evidenced_metric passes audit; legacy naked metric fails audit.
+    let mut clean_nb = LabNotebook::new("Clean Study", 7, "0.1.0");
+    clean_nb.evidenced_metric(measured.clone());
+    assert!(clean_nb.audit_no_naked_scalars().is_ok());
+    assert!(clean_nb.render_markdown().contains("[Estimated] verdict=INDETERMINATE"));
+
+    let mut naked_nb = LabNotebook::new("Naked Study", 7, "0.1.0");
+    naked_nb.metric("T_max", 356.2, "K");
+    let violations = naked_nb
+        .audit_no_naked_scalars()
+        .expect_err("legacy naked metric must fail audit");
+    assert_eq!(violations.len(), 1);
+    assert_eq!(violations[0].code, "naked-lab-metric");
+
+    // 4. EngineeringReport eliminates `±NO-DATA`, shows Verdict + NO-DATA count, and audits cleanly.
+    let report = EngineeringReport::new("run_honest", "Cooling")
+        .with_qoi(QoiReportItem {
+            name: "T_max".into(),
+            description: "peak temp".into(),
+            nominal_value: 350.0,
+            unit: "K".into(),
+            color: Color::Estimated {
+                estimator: "solve".into(),
+                dispersion: f64::NAN,
+            },
+            discretization_error: 0.25,
+            parameter_uncertainty: f64::NAN,
+            surrogate_error: f64::NAN,
+            total_uncertainty_budget: f64::NAN,
+            source_root: "sha:qoi-1".into(),
+        })
+        .with_requirement(RequirementReportItem {
+            id: "req-1".into(),
+            qoi: "T_max".into(),
+            region: "die".into(),
+            effective_limit: 373.15,
+            required_margin: 10.0,
+            nominal_margin: 23.15,
+            unit: "K".into(),
+            outcome: "indeterminate".into(),
+            unmeasured_terms: vec!["model-form".into()],
+            decision_headroom: Some(12.9),
+        })
+        .with_budget_term(BudgetTermItem {
+            qoi: "T_max".into(),
+            kind: "model-form".into(),
+            state: "no-data".into(),
+            value: None,
+            reason: "radiation unmodeled".into(),
+            owner: "fs-conduction".into(),
+        });
+    assert!(report.audit_no_naked_scalars().is_ok());
+    let html = report.render_html();
+    assert!(!html.contains("±NO-DATA"), "HTML must never render ±NO-DATA: {html}");
+    assert!(html.contains("<code>INDETERMINATE</code>"), "HTML QoI table must include verdict");
+    assert!(html.contains("NO-DATA (1 unmeasured)"), "HTML total budget must surface unmeasured count");
+
+    let json = report.render_json();
+    assert!(json.contains("\"verdict\": \"INDETERMINATE\""), "{json}");
+    assert!(json.contains("\"compact_summary\":"), "{json}");
+    assert!(json.contains("NO-DATA: model-form"), "{json}");
+
+    // 5. Hostile EngineeringReport mutants fail no-naked-scalar audit.
+    let mut bad_zero = EngineeringReport::new("run_hostile", "Hostile").with_qoi(QoiReportItem {
+        name: "T_max".into(),
+        description: "fake zero budget".into(),
+        nominal_value: 350.0,
+        unit: "K".into(),
+        color: Color::Estimated {
+            estimator: "solve".into(),
+            dispersion: 0.0,
+        },
+        discretization_error: 0.0,
+        parameter_uncertainty: 0.0,
+        surrogate_error: 0.0,
+        total_uncertainty_budget: 0.0,
+        source_root: "sha:qoi-bad".into(),
+    });
+    let errs = bad_zero
+        .audit_no_naked_scalars()
+        .expect_err("Estimated zero budget without NO-DATA must fail");
+    assert!(errs.iter().any(|v| v.code == "estimated-zero-budget"));
+
+    bad_zero.qois[0].unit = " ".into();
+    bad_zero.qois[0].source_root = String::new();
+    let errs2 = bad_zero.audit_no_naked_scalars().unwrap_err();
+    assert!(errs2.iter().any(|v| v.code == "blank-unit"));
+    assert!(errs2.iter().any(|v| v.code == "blank-source-root"));
+}

@@ -1084,6 +1084,17 @@ pub(super) fn report_receipt(
             "frankensim solve <project.fsim> <ledger> --materials <pack>   # project canonical hash {}; run {run_hex}",
             project_hash.to_hex()
         ));
+    if let Err(violations) = report.audit_no_naked_scalars() {
+        let detail = violations
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(shape_error(
+            SolveStage::Report,
+            format!("report failed no-naked-scalar audit before sealing: {detail}"),
+        ));
+    }
     let html = report.render_html();
     let json = report.render_json();
     let content_hash = report.content_hash();

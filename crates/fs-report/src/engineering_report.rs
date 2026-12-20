@@ -14,6 +14,9 @@
 //! 8. Replay Instructions
 
 use fs_blake3::{ContentHash, hash_domain};
+use crate::evidence_scalar::{
+    DominantBudgetTerm, EvidenceScalar, NakedScalarError, NakedScalarViolation, ScalarVerdict,
+};
 use fs_evidence::Color;
 use fs_ladder::ConvergenceResult;
 use fs_uq::{UqResult, UqStatus};
@@ -250,6 +253,15 @@ fn html_num(value: f64) -> String {
     }
 }
 
+/// Format an uncertainty half-width for HTML without producing `±NO-DATA`.
+fn html_plus_minus(value: f64) -> String {
+    if !value.is_finite() {
+        "NO-DATA".to_string()
+    } else {
+        format!("±{}", html_num(value))
+    }
+}
+
 /// Render a possibly-unavailable magnitude for JSON: finite values print
 /// with six decimals (the shortest round-trip exponent form below 1e-3, never
 /// a false zero), anything else prints `null` (JSON has no NaN).
@@ -461,25 +473,41 @@ impl EngineeringReport {
 
         // 2. Quantities of Interest & Error Budget
         html.push_str("<h2>2. Quantities of Interest &amp; Error Budget</h2>\n");
-        html.push_str("<table>\n<tr><th>QoI Name</th><th>Nominal Value</th><th>Unit</th><th>Evidence Color</th><th>Discretization</th><th>Uncertainty</th><th>Surrogate</th><th>Total Budget</th></tr>\n");
+        html.push_str("<table>\n<tr><th>QoI Name</th><th>Nominal Value</th><th>Unit</th><th>Evidence Color</th><th>Verdict</th><th>Discretization</th><th>Uncertainty</th><th>Surrogate</th><th>Total Budget</th></tr>\n");
         for q in &self.qois {
             let color_badge = match &q.color {
                 Color::Verified { .. } => "<span class=\"badge badge-verified\">Verified</span>",
                 Color::Validated { .. } => "<span class=\"badge badge-validated\">Validated</span>",
                 Color::Estimated { .. } => "<span class=\"badge badge-estimated\">Estimated</span>",
             };
+            let verdict = self.qoi_verdict(&q.name);
+            let unmeasured = self.qoi_unmeasured_terms(&q.name);
+            let total_cell = if !unmeasured.is_empty() {
+                if q.total_uncertainty_budget.is_finite() && q.total_uncertainty_budget > 0.0 {
+                    format!(
+                        "{} + NO-DATA ({})",
+                        html_plus_minus(q.total_uncertainty_budget),
+                        unmeasured.len()
+                    )
+                } else {
+                    format!("NO-DATA ({} unmeasured)", unmeasured.len())
+                }
+            } else {
+                html_plus_minus(q.total_uncertainty_budget)
+            };
             let _ = write!(
                 html,
-                "<tr><td><strong>{}</strong><br><small>{}</small></td><td>{}</td><td>{}</td><td>{}</td><td>±{}</td><td>±{}</td><td>±{}</td><td><strong>±{}</strong></td></tr>\n",
+                "<tr><td><strong>{}</strong><br><small>{}</small></td><td>{}</td><td>{}</td><td>{}</td><td><code>{}</code></td><td>{}</td><td>{}</td><td>{}</td><td><strong>{}</strong></td></tr>\n",
                 escape_html(&q.name),
                 escape_html(&q.description),
                 html_num(q.nominal_value),
                 escape_html(&q.unit),
                 color_badge,
-                html_num(q.discretization_error),
-                html_num(q.parameter_uncertainty),
-                html_num(q.surrogate_error),
-                html_num(q.total_uncertainty_budget)
+                verdict.as_str(),
+                html_plus_minus(q.discretization_error),
+                html_plus_minus(q.parameter_uncertainty),
+                html_plus_minus(q.surrogate_error),
+                total_cell
             );
         }
         html.push_str("</table>\n");
@@ -827,18 +855,25 @@ impl EngineeringReport {
                 Color::Validated { .. } => "Validated",
                 Color::Estimated { .. } => "Estimated",
             };
+            let verdict = self.qoi_verdict(&q.name);
+            let compact = self
+                .qoi_to_evidence_scalar(q)
+                .map(|s| s.render_compact_inline())
+                .unwrap_or_else(|_| "INVALID-SCALAR".to_string());
             let _ = write!(
                 json,
-                "    {{\"name\": \"{}\", \"value\": {}, \"unit\": \"{}\", \"color\": \"{}\", \"discretization_error\": {}, \"parameter_uncertainty\": {}, \"surrogate_error\": {}, \"total_budget\": {}, \"source_root\": \"{}\"}}",
+                "    {{\"name\": \"{}\", \"value\": {}, \"unit\": \"{}\", \"color\": \"{}\", \"verdict\": \"{}\", \"discretization_error\": {}, \"parameter_uncertainty\": {}, \"surrogate_error\": {}, \"total_budget\": {}, \"source_root\": \"{}\", \"compact_summary\": \"{}\"}}",
                 escape_json(&q.name),
                 json_num(q.nominal_value),
                 escape_json(&q.unit),
                 color_str,
+                verdict.as_str(),
                 json_num(q.discretization_error),
                 json_num(q.parameter_uncertainty),
                 json_num(q.surrogate_error),
                 json_num(q.total_uncertainty_budget),
-                escape_json(&q.source_root)
+                escape_json(&q.source_root),
+                escape_json(&compact)
             );
         }
         json.push_str("\n  ],\n");
@@ -1153,6 +1188,185 @@ impl EngineeringReport {
     pub fn content_hash(&self) -> ContentHash {
         let html = self.render_html();
         hash_domain("org.frankensim.report.engineering.v1", html.as_bytes())
+    }
+
+    fn qoi_verdict(&self, qoi_name: &str) -> ScalarVerdict {
+        let mut verdicts = self
+            .requirements
+            .iter()
+            .filter(|r| r.qoi == qoi_name)
+            .map(|r| ScalarVerdict::from_outcome(&r.outcome));
+        let Some(first) = verdicts.next() else {
+            return ScalarVerdict::Unassessed;
+        };
+        // Worst-case composition across requirements targeting the same QoI:
+        // Refused > Fail > Indeterminate > Pass > Unassessed.
+        verdicts.fold(first, |acc, next| match (acc, next) {
+            (ScalarVerdict::Refused, _) | (_, ScalarVerdict::Refused) => ScalarVerdict::Refused,
+            (ScalarVerdict::Fail, _) | (_, ScalarVerdict::Fail) => ScalarVerdict::Fail,
+            (ScalarVerdict::Indeterminate, _) | (_, ScalarVerdict::Indeterminate) => {
+                ScalarVerdict::Indeterminate
+            }
+            (ScalarVerdict::Pass, _) | (_, ScalarVerdict::Pass) => ScalarVerdict::Pass,
+            (ScalarVerdict::Unassessed, ScalarVerdict::Unassessed) => ScalarVerdict::Unassessed,
+        })
+    }
+
+    fn qoi_unmeasured_terms(&self, qoi_name: &str) -> Vec<String> {
+        let mut missing: Vec<String> = self
+            .budget_terms
+            .iter()
+            .filter(|t| t.qoi == qoi_name && (t.state == "no-data" || t.value.is_none()))
+            .map(|t| t.kind.clone())
+            .collect();
+        if missing.is_empty() {
+            for r in self.requirements.iter().filter(|r| r.qoi == qoi_name) {
+                for term in &r.unmeasured_terms {
+                    if !missing.contains(term) {
+                        missing.push(term.clone());
+                    }
+                }
+            }
+        }
+        missing
+    }
+
+    fn qoi_to_evidence_scalar(&self, q: &QoiReportItem) -> Result<EvidenceScalar, NakedScalarError> {
+        let verdict = self.qoi_verdict(&q.name);
+        let unmeasured = self.qoi_unmeasured_terms(&q.name);
+        let dominant = if !unmeasured.is_empty() {
+            let known_sum = [
+                q.discretization_error,
+                q.parameter_uncertainty,
+                q.surrogate_error,
+            ]
+            .into_iter()
+            .filter(|v| v.is_finite() && *v > 0.0)
+            .sum::<f64>();
+            let known = if q.total_uncertainty_budget.is_finite() && q.total_uncertainty_budget > 0.0
+            {
+                Some(q.total_uncertainty_budget)
+            } else if known_sum > 0.0 {
+                Some(known_sum)
+            } else {
+                None
+            };
+            DominantBudgetTerm::Unmeasured {
+                missing_terms: unmeasured,
+                known_half_width: known,
+            }
+        } else if q.total_uncertainty_budget.is_finite() && q.total_uncertainty_budget > 0.0 {
+            let mut best_kind = "total";
+            let mut best_val = 0.0_f64;
+            for (kind, v) in [
+                ("discretization", q.discretization_error),
+                ("parameters", q.parameter_uncertainty),
+                ("surrogate", q.surrogate_error),
+            ] {
+                if v.is_finite() && v > best_val {
+                    best_val = v;
+                    best_kind = kind;
+                }
+            }
+            DominantBudgetTerm::Measured {
+                kind: best_kind.to_string(),
+                half_width: q.total_uncertainty_budget,
+            }
+        } else if let Color::Verified { lo, hi } = q.color
+            && lo.is_finite()
+            && hi.is_finite()
+            && hi >= lo
+        {
+            let half = 0.5 * (hi - lo);
+            if half == 0.0 {
+                DominantBudgetTerm::ExactZero
+            } else {
+                DominantBudgetTerm::Measured {
+                    kind: "verified-enclosure".to_string(),
+                    half_width: half,
+                }
+            }
+        } else {
+            DominantBudgetTerm::Unmeasured {
+                missing_terms: vec!["unquantified-budget".to_string()],
+                known_half_width: None,
+            }
+        };
+        EvidenceScalar::try_new(
+            q.name.clone(),
+            q.nominal_value,
+            q.unit.clone(),
+            q.color.clone(),
+            dominant,
+            verdict,
+            q.source_root.clone(),
+        )
+    }
+
+    /// Project every QoI row into a validated compact [`EvidenceScalar`].
+    pub fn evidence_scalars(&self) -> Result<Vec<EvidenceScalar>, NakedScalarError> {
+        self.qois
+            .iter()
+            .map(|q| self.qoi_to_evidence_scalar(q))
+            .collect()
+    }
+
+    /// Fail-closed audit proving that no QoI in this engineering report leaks
+    /// as a naked scalar lacking unit, provenance, uncertainty/NO-DATA status,
+    /// or non-finite values (bead `frankensim-extreal-program-f85xj.8.7`).
+    ///
+    /// # Errors
+    /// Returns every naked-scalar violation found across QoI items.
+    pub fn audit_no_naked_scalars(&self) -> Result<(), Vec<NakedScalarViolation>> {
+        let mut violations = Vec::new();
+        for (idx, q) in self.qois.iter().enumerate() {
+            let surface = format!("engineering_report.qois[{idx}] ({})", q.name);
+            if !q.nominal_value.is_finite() {
+                violations.push(NakedScalarViolation {
+                    surface: surface.clone(),
+                    code: "non-finite-nominal",
+                    detail: "QoI nominal value must be finite".into(),
+                });
+            }
+            if q.unit.trim().is_empty() {
+                violations.push(NakedScalarViolation {
+                    surface: surface.clone(),
+                    code: "blank-unit",
+                    detail: "QoI must declare a physical unit".into(),
+                });
+            }
+            if q.source_root.trim().is_empty() {
+                violations.push(NakedScalarViolation {
+                    surface: surface.clone(),
+                    code: "blank-source-root",
+                    detail: "QoI must carry a non-blank provenance/budget source_root".into(),
+                });
+            }
+            // Reject a zero total budget claimed on an Estimated QoI without unmeasured NO-DATA terms.
+            if matches!(q.color, Color::Estimated { .. })
+                && q.total_uncertainty_budget.is_finite()
+                && q.total_uncertainty_budget == 0.0
+                && self.qoi_unmeasured_terms(&q.name).is_empty()
+            {
+                violations.push(NakedScalarViolation {
+                    surface: surface.clone(),
+                    code: "estimated-zero-budget",
+                    detail: "Estimated QoI claims zero total budget without Verified proof or NO-DATA terms".into(),
+                });
+            }
+            if let Err(err) = self.qoi_to_evidence_scalar(q) {
+                violations.push(NakedScalarViolation {
+                    surface,
+                    code: "invalid-evidence-scalar",
+                    detail: err.to_string(),
+                });
+            }
+        }
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(violations)
+        }
     }
 }
 

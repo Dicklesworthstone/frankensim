@@ -49,6 +49,7 @@ use fs_session::DecisionAssessment;
 
 pub mod decision_card;
 pub mod engineering_report;
+pub mod evidence_scalar;
 /// The convergence-study types the engineering report renders (owned by
 /// `fs-ladder`); re-exported so a producer can attach a study without
 /// depending on that crate directly.
@@ -57,6 +58,9 @@ pub use fs_ladder::{ConvergenceResult, ConvergenceStatus, MeshRung};
 pub use decision_card::{
     DecisionCard, DecisionCardWitness, ExplainLevel, MAX_LEVEL0_BYTES, MAX_LEVEL3_BYTES,
     ProjectedVerdict,
+};
+pub use evidence_scalar::{
+    DominantBudgetTerm, EvidenceScalar, NakedScalarError, NakedScalarViolation, ScalarVerdict,
 };
 
 pub use engineering_report::{
@@ -586,13 +590,17 @@ pub struct ReproStep {
 pub enum Block {
     /// Free prose.
     Prose(String),
-    /// A named, dimensioned metric.
+    /// A named, dimensioned metric (legacy naked scalar; rejected by
+    /// [`LabNotebook::audit_no_naked_scalars`]).
     Metric {
         /// The metric name.
         name: String,
         /// The value + unit.
         quantity: Quantity,
     },
+    /// An evidence-bearing metric carrying unit, epistemic color, dominant
+    /// uncertainty budget / NO-DATA gap, decision verdict, and budget link.
+    EvidencedMetric(EvidenceScalar),
     /// A reproducibility step (part of the replay IR).
     Step(ReproStep),
 }
@@ -628,7 +636,8 @@ impl LabNotebook {
         self
     }
 
-    /// Append a dimensioned metric.
+    /// Append a dimensioned metric (legacy naked scalar; prefer
+    /// [`LabNotebook::evidenced_metric`]).
     pub fn metric(
         &mut self,
         name: impl Into<String>,
@@ -640,6 +649,39 @@ impl LabNotebook {
             quantity: Quantity::new(value, unit),
         });
         self
+    }
+
+    /// Append an evidence-bearing metric carrying color, dominant uncertainty
+    /// budget / NO-DATA gap, decision verdict, and budget reference.
+    pub fn evidenced_metric(&mut self, scalar: EvidenceScalar) -> &mut LabNotebook {
+        self.blocks.push(Block::EvidencedMetric(scalar));
+        self
+    }
+
+    /// Audit this notebook for naked scalar metrics (legacy [`Block::Metric`]
+    /// entries lacking color, uncertainty budget, and decision verdict).
+    ///
+    /// # Errors
+    /// Returns every naked-scalar violation found in deterministic block order.
+    pub fn audit_no_naked_scalars(&self) -> Result<(), Vec<NakedScalarViolation>> {
+        let mut violations = Vec::new();
+        for (idx, block) in self.blocks.iter().enumerate() {
+            if let Block::Metric { name, quantity } = block {
+                violations.push(NakedScalarViolation {
+                    surface: format!("lab_notebook.blocks[{idx}]"),
+                    code: "naked-lab-metric",
+                    detail: format!(
+                        "metric `{name}` ({} {}) omits evidence color, uncertainty budget, and decision verdict",
+                        quantity.value, quantity.unit
+                    ),
+                });
+            }
+        }
+        if violations.is_empty() {
+            Ok(())
+        } else {
+            Err(violations)
+        }
     }
 
     /// Append a reproducibility step.
@@ -692,6 +734,14 @@ impl LabNotebook {
                 Block::Metric { name, quantity } => {
                     let _ = writeln!(s, "- **{}**: {} {}", name, quantity.value, quantity.unit);
                 }
+                Block::EvidencedMetric(scalar) => {
+                    let _ = writeln!(
+                        s,
+                        "- **{}**: {}",
+                        scalar.name(),
+                        scalar.render_compact_inline()
+                    );
+                }
                 Block::Step(step) => {
                     let _ = writeln!(s, "- repro: `{}({})`", step.op, step.args.join(", "));
                 }
@@ -721,6 +771,14 @@ impl LabNotebook {
                     .str("metric", name)
                     .f64_bits("value", quantity.value)
                     .str("unit", &quantity.unit),
+                Block::EvidencedMetric(scalar) => b
+                    .str("evidenced_metric", scalar.name())
+                    .f64_bits("value", scalar.nominal())
+                    .str("unit", scalar.unit())
+                    .str("color", scalar.color_label())
+                    .str("verdict", scalar.verdict().as_str())
+                    .str("budget_ref", scalar.budget_ref())
+                    .str("compact", &scalar.render_compact_inline()),
                 Block::Step(step) => {
                     let mut sb = b.str("step_op", &step.op);
                     for arg in &step.args {

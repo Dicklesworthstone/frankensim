@@ -135,8 +135,14 @@ assert len(doc.get("next_actions", [])) >= 1, doc.get("next_actions")
 assert "<!DOCTYPE html>" in html
 assert "2c. Uncertainty Attribution &amp; Recommended Next Actions (VOI)" in html
 assert "temperature-max" in html
+assert "±NO-DATA" not in html, "HTML report must never render ±NO-DATA for unmeasured terms"
+assert "INDETERMINATE" in html, "HTML report must render explicit verdict column"
+for q in doc["qois"]:
+    assert isinstance(q.get("verdict"), str) and q["verdict"], q
+    assert isinstance(q.get("compact_summary"), str) and q["compact_summary"], q
+    assert "±NO-DATA" not in q["compact_summary"], q["compact_summary"]
 PY
-    log_json "run_terminal" "pass" "report refused missing ledger and exported deterministic traceable HTML/JSON twin with VOI attribution"
+    log_json "run_terminal" "pass" "report refused missing ledger and exported deterministic traceable HTML/JSON twin with VOI attribution and no naked scalars"
     exit 0
     ;;
   *)
