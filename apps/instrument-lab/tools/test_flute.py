@@ -9,6 +9,7 @@ import numpy as np
 from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, intake_pressure, device, metal_card, pads, player,
                              perform, register_study, score, sheet_text, syllables)
 from flute_room import kernel
+from wind_phrase import slot_flow, velocity_head
 
 
 def pitch(signal):
@@ -208,6 +209,22 @@ class Performance(unittest.TestCase):
         self.assertTrue(all(a[1]<=b[0] for a,b in zip(events,events[1:])))
         self.assertEqual(pads(88)[6:9], [1,0,0])
         self.assertEqual(pads(69), pads(81))
+
+    def test_g1_slot_nozzle(self):
+        # A 50 mm wide air curtain at 10 m/s. Integrate its outlet
+        # profile directly, independently of the supply reduction.
+        z = np.linspace(-.02, .02, 2001)
+        profile = 10./np.cosh(z/.0008)**2
+        self.assertAlmostEqual(velocity_head(10., 1.2), 60.)
+        self.assertAlmostEqual(slot_flow(60., .002, .05, 1.2),
+                               .05*profile.sum()*(z[1]-z[0]), places=13)
+
+    def test_g0_chromatic_survey_has_no_score_slurs(self):
+        scale = [[100+i*400,500+i*400,k,0] for i,k in enumerate(range(62,87))]
+        self.assertEqual(''.join(s for _,_,s in syllables(scale)), 't'*25)
+        controls = player(scale)
+        for a,_,k,_ in scale:
+            np.testing.assert_array_equal(controls[a+160,5:], pads(k))
 
     def test_g2_keywork(self):
         # Same 30–70% optical statistic as Almeida Table I. These are

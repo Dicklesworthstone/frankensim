@@ -10,6 +10,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
+from wind_phrase import slot_flow, velocity_head
 
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "data/instruments"
@@ -314,6 +315,11 @@ def syllables(notes):
     repeat = False
     departure = 't'
     for i,(a,_,key,bar) in enumerate(notes):
+        # A fingering survey has no place in the Allemande. In particular
+        # it can have many more notes than the opening bar's fifteen.
+        if bar==0:
+            yield i, False, 't'
+            continue
         if not i or bar!=notes[i-1][3]:
             j = 0
             repeat |= bool(i and bar==1)
@@ -1124,7 +1130,7 @@ def intake_pressure(notes, controls):
     """
     result = np.zeros(len(controls), "<f4")
     rho = 1.20410543
-    supply = .8*controls[:,2]*controls[:,3]*np.sqrt(2*controls[:,0]/1.18)
+    supply = slot_flow(controls[:,0], controls[:,2], controls[:,3], 1.18)
     last = 0
     debt = 0.
     for (_,end,_,_), (begin,_,_,_) in zip(notes,notes[1:]):
@@ -1144,7 +1150,7 @@ def intake_pressure(notes, controls):
         # Carry the rest to the next opening instead of gasping.
         speed = min(19.,debt/volume)
         debt = max(0.,debt-speed*volume)
-        result[start:start+span] = .5*rho*(speed*curve)**2
+        result[start:start+span] = velocity_head(speed*curve, rho)
     return result
 
 
@@ -1236,8 +1242,8 @@ if __name__ == "__main__":
     parser.add_argument("--study", action="store_true")
     parser.add_argument("--metal", choices=("silver","gold"), help="Elastic sheet instead of the rigid reference")
     parser.add_argument("--limit", type=int)
-    parser.add_argument("--scale", type=int, nargs="+")
+    parser.add_argument("--scale", type=int, nargs="+", choices=[*range(62,87),88,93])
     args = parser.parse_args()
-    events = ([[100+i*400,500+i*400,m,1] for i,m in enumerate(args.scale)]
+    events = ([[100+i*400,500+i*400,m,0] for i,m in enumerate(args.scale)]
               if args.scale else score()[:args.limit])
     solve(args.out,args.binary,[] if args.study else events,args.cells,args.sub,args.cold,args.study,args.metal)

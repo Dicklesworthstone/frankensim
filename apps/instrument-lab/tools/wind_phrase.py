@@ -8,6 +8,21 @@ from statistics import median
 from render_material_strings import row, rust_e
 
 
+def slot_flow(pressure_pa, height_m, span_m, density_kg_m3):
+    """Volume rate in m³/s of a Bickley sheet jet at Bernoulli speed.
+
+    Integrating sech² across the jet gives twice its half-width (2h/5).
+    Use the supply density, independent of the gas in the receiving duct.
+    """
+    import numpy as np
+    return .8*height_m*span_m*np.sqrt(2*pressure_pa/density_kg_m3)
+
+
+def velocity_head(speed_m_s, density_kg_m3):
+    """Pressure drop in Pa across an ideal restriction at the given speed."""
+    return .5*density_kg_m3*speed_m_s**2
+
+
 def _pressure_track(text):
     header, marker, schedule = text.partition("frankensim-gesture-schedule-v1\n")
     lines = schedule.splitlines()
