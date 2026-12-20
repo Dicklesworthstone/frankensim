@@ -11,7 +11,7 @@ from numpy.polynomial.legendre import legvander, legder
 from scipy.linalg import eigh, block_diag
 from cello_receiver import C, RHO, RATE, LAB
 from cello_alloy import yellow_gold
-from guitar_player import OPEN, performance
+from guitar_player import OPEN, EXTRA, performance
 
 DATA = LAB.parents[1]/"data"
 PLAN = DATA/"instruments/geometry/guitar-esteso-1964-zimmer2024"
@@ -22,6 +22,7 @@ AREA = np.pi*R**2
 VOLUME = .013035685
 SADDLE = .33734-.014+.0035+.0012
 STATIONS = np.linspace(-.02925,.02925,6)
+WIDE = .0117*(np.r_[0:6,-1:-5:-1]-.5)
 METAL = yellow_gold()
 
 def scalars(path):
@@ -45,14 +46,29 @@ def instrument():
             faces.append(list(map(int,row[1:4])))
     return {k:(m,h,np.array(x),np.array(t)) for k,(m,h,x,t) in parts.items()}
 
-def wires(gold):
+# La Bella 10MT, published gauges (mm) and loads (kgf) for the
+# four re-entrant basses. Borrow wound-core bending and loss from the
+# nearest documented construction. Scale EI as d^4 at fixed core ratio.
+BASSES = [(1.32,6.12,'e2'),(.89,7.82,'a2'),(1.02,7.90,'a2'),(1.07,7.52,'e2')]
+
+def wires(gold,extended=False):
     result=[]
     wound=scalars(CARDS/"wound-basses.tsv")
-    for i,tag in enumerate(["e2","a2","d3","g3","b3","e4"]):
-        if i<3:
+    tags=["e2","a2","d3","g3","b3","e4"]
+    if extended:
+        tags.extend(b[2] for b in BASSES)
+    length=.65
+    for i,tag in enumerate(tags):
+        note=(OPEN+EXTRA)[i]-12*gold
+        if i<3 or i>=6:
             mu,ei,eta,loss,drag=[wound[k+'-'+tag] for k in
                                 ['linear-density','bending-stiffness','eta-b','eta-f','eta-a']]
             diameter=wound['diameter-ej46-'+tag]
+            if i>=6:
+                mm,kg,_=BASSES[i-6]
+                ei*=(mm*.001/diameter)**4
+                diameter=mm*.001
+                mu=(kg*9.80665+ei*(np.pi/length)**2)/(2*length*440*2**((note-69)/12))**2
         else:
             card=scalars(CARDS/f'nylon-{tag}.tsv')
             row=next(l.split() for l in (CARDS/f'esteso-{tag}.material-strings').read_text().splitlines() if l.startswith('string '))
@@ -61,8 +77,6 @@ def wires(gold):
             ei=card['young_modulus']*np.pi*diameter**4/64
             eta=.25e9/card['young_modulus']
             drag=loss=0.
-        length=.65
-        note=OPEN[i]-12*gold
         if gold:
             _,tension,mu,ei,*_=METAL.wire(length,diameter,note,0)
             eta,loss,drag=METAL.loss,0,0
@@ -70,7 +84,7 @@ def wires(gold):
             tension=mu*(2*length*440*2**((note-69)/12))**2-ei*(np.pi/length)**2
         # Setup, not a measurement of this surviving instrument. Specify
         # the underside of each string at frets 1 and 12, in metres.
-        low=1-i/5
+        low=1-i/5 if i<6 else 1.
         first=.0006+.0002*low
         octave=.0031+.0009*low
         nut=octave-(octave-first)/((2**(-1/12)-.5)*2)
@@ -92,7 +106,7 @@ def functions(xy,degree):
 def gram(x,w,y=None):
     return x.T@(w[:,None]*(x if y is None else y))
 
-def plate(parts,front,gold,degree):
+def plate(parts,front,gold,degree,stations=STATIONS):
     tags=woods()
     tag,h,xyz,faces=parts['top' if front else 'back']
     # Lump quadrature weights on the actual printed outline.
@@ -161,12 +175,13 @@ def plate(parts,front,gold,degree):
     w2,modes=eigh(basis.T@stiff@basis)
     assert w2[0]>0
     shape=basis@modes[:,:155]
-    ports=functions(np.c_[np.full(6,SADDLE),STATIONS],degree)
+    ports=functions(np.c_[np.full(len(stations),SADDLE),stations],degree)
     foot=np.vstack([ports[0],-.011*ports[5]])@shape
     return (xyz,faces,weights,phi@shape,shape.T@visc@shape,w2[:shape.shape[1]],foot,bars)
 
-def assemble(parts,gold,degree):
-    top,back=(plate(parts,face,gold,degree) for face in [True,False])
+def assemble(parts,gold,degree,extended=False):
+    stations=WIDE if extended else STATIONS
+    top,back=(plate(parts,face,gold,degree,stations) for face in [True,False])
     # The exterior normal is positive on each plate and at the aperture.
     # One air spring couples all three. Include both flanged end corrections.
     mass=RHO*AREA*(parts['top'][1]+16*R/(3*np.pi))
@@ -220,7 +235,7 @@ def assemble(parts,gold,degree):
         channels.extend([q.real,q.imag])
     coeff=np.stack([w,damping,*(top[6]@turn[:len(top[5])]),*channels,spring*(v@turn)/w,turn[-1]/np.sqrt(mass)])
     print('gold' if gold else 'wood', 'first poles Hz',np.round(w[:10]/(2*np.pi),1),'upper Hz',round(w[-1]/(2*np.pi)))
-    return dict(wires=wires(gold),modes=coeff.T.tolist(),
+    return dict(wires=wires(gold,extended),modes=coeff.T.tolist(),
                 shapes=np.round((top[3]@turn[:len(top[5]),:16]).T,5).tolist(),
                 bars=top[7]+back[7])
 
@@ -250,6 +265,8 @@ def build(degree=25):
     _,_,x,t=parts['top']
     # The first perimeter is the outer boundary, in order in this source.
     return dict(player=performance(),wood=assemble(parts,False,degree),gold=assemble(parts,True,degree),
+                ten=dict(player=performance(True),stations=WIDE.tolist(),
+                         wood=assemble(parts,False,degree,True),gold=assemble(parts,True,degree,True)),
                 vertices=x[:,:2].tolist(),faces=t.tolist(),outline=x[:133,:2].tolist(),
                 saddle=SADDLE,stations=STATIONS.tolist(),mouth=[*MOUTH[:2],R],rate=RATE,
                 rooms=[images([4.8,5.6,3.1],[2.1,1.9,1.12],[(.55,.52),(.48,.7),(.12,.65)]),

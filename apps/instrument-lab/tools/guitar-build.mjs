@@ -5,7 +5,7 @@ import {createHash} from "node:crypto";
 import {mkdirSync,readFileSync,writeFileSync,copyFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {resolve} from "node:path";
-import {Guitar,variants,INTERVAL} from "../src/guitar-engine.js";
+import {Guitar,variants,INTERVAL,instrument,baseName} from "../src/guitar-engine.js";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const [json,wasm,takes,site]=process.argv.slice(2);
@@ -16,7 +16,7 @@ const hash=createHash("sha256");
 for(const name of variants) {
   const file=files[name+".bin"]=resolve(takes,name+".bin");
   const bytes=readFileSync(file);
-  const bank=new Guitar(mod,a,name);
+  const bank=new Guitar(mod,instrument(a,name),baseName(name));
   if(bytes.length!==bank.state.byteLength*Math.ceil(a.player.samples/INTERVAL))
     throw Error("Incomplete "+name+" solve");
   // Verify state identity on both sides of the first attack.

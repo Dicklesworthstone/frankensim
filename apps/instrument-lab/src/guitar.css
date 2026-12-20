@@ -80,6 +80,10 @@ h2{font-size:clamp(23px,1.95vw,30px);letter-spacing:-.025em}
 #strings button,#keys button{position:relative;overflow:hidden;isolation:isolate;text-align:center;font:14px var(--mono);padding:9px 0}
 #strings span,#keys span{display:block;font-size:10px;color:var(--quiet);margin-top:5px}
 #strings button::before,#keys button::before{content:"";position:absolute;inset:auto 0 0;height:var(--activity,0%);background:#ebb57225;z-index:-1;transition:height .08s ease-out}
+#keys.ten{grid-template-columns:repeat(10,minmax(0,1fr))}
+#strings.ten{grid-template-columns:repeat(5,minmax(0,1fr));gap:4px}
+#strings.ten button{font-size:11px;min-height:26px;padding:3px 0}
+#strings.ten span{display:inline;font-size:9px;margin:0 0 0 4px}
 #inspection{margin-top:auto;gap:5px}
 #inspection>*{min-width:36px;padding:6px 8px;font-size:12px}
 #inspection #follow{margin-left:auto}
@@ -197,6 +201,8 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #settings label:nth-last-child(2){width:calc(54% - 3px)}
  #settings label:last-child{width:calc(46% - 3px)}
  #settings label select{min-width:0}
+ #keys.ten{grid-template-columns:repeat(5,minmax(0,1fr))}
+ #settings label:nth-last-child(3){width:100%}
  footer span:last-child{display:none}
  .touch label{width:100%}
  .strumming label{width:100%}

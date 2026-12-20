@@ -5,7 +5,7 @@
 <title>Classical guitar · Scarlatti K. 146 · FrankenSim</title>
 <meta name="theme-color" content="#111617">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 40'%3E%3Crect width='40' height='40' rx='8' fill='%23111716'/%3E%3Cpath d='M1 20 20 1l19 19-19 19zM12 21l4-5 4 11 4-15 3 8h4' fill='none' stroke='%23ffcb87' stroke-width='2'/%3E%3C/svg%3E">
-<meta name="description" content="Play six coupled strings, catch a nail release and see a braced guitar breathe. A performance of Domenico Scarlatti’s Sonata K. 146 computed at 48 kHz.">
+<meta name="description" content="Play a ten-string classical guitar, catch a nail release and see a braced top breathe. A performance of Domenico Scarlatti’s Sonata K. 146 computed at 48 kHz.">
 </head>
 <body>
 <main>
@@ -14,7 +14,7 @@
   <div class="actions"><button id="about">Field notes</button><button id="manual">Play by hand</button></div>
 </header>
 <section class="title">
-  <div><p class="eyebrow">Classical guitar &nbsp; / &nbsp; Esteso · 1964</p>
+  <div><p class="eyebrow">Classical guitar &nbsp; / &nbsp; Esteso study</p>
   <h1>Sonata in G major <i>K. 146</i></h1></div>
   <p class="credit">Domenico Scarlatti<br><span>After the <a href="https://www.youtube.com/watch?v=vHQbhvevnm0" target="_blank" rel="noreferrer">Narciso Yepes performance ↗</a></span></p>
 </section>
@@ -54,7 +54,7 @@
  </div>
  <aside>
   <small id="tag">01 &nbsp; / &nbsp; The instrument</small>
-  <h2 id="lens">Six strings, one body</h2><p id="lead"></p>
+  <h2 id="lens">Ten strings, one body</h2><p id="lead"></p>
   <div class="meter"><span id="quantity">String energy</span><span id="value"></span></div>
   <canvas id="trace" aria-label="Measured trace"></canvas>
   <div class="meter"><span id="axis"></span><span id="end"></span></div>
@@ -77,6 +77,7 @@
   <button id="loop" aria-pressed="false">Loop bar</button>
   <select id="rate" aria-label="Playback speed"><option value="1">1×</option><option value=".75">¾×</option><option value=".5">½×</option><option value=".25">¼×</option><option value=".05">¹⁄₂₀×</option></select>
   <span class="spacer"></span>
+  <label>Strings <select id="courses"><option value="ten-">10 · Yepes</option><option value="">6 · Classic</option></select></label>
   <label>Build <select id="build"><option value="wood">Spruce & nylon</option><option value="bridge">Near the bridge</option><option value="gold">14K gold · −8va</option></select></label>
   <label>Listen <select id="ear"><option value="3">Studio</option><option value="4">Recital hall</option><option value="1">Direct · face</option><option value="0">Direct · bass</option><option value="2">Direct · treble</option></select></label>
  </div>
@@ -96,19 +97,21 @@
   <label>Stroke <input type="range" id="depth" min="0.4" max="2.1" step=".1" value="1.4"><output id="stroke">1.4 mm</output></label>
  </div>
 </section>
-<footer><span id="status" role="status">Loading the score and the 48 kHz solver…</span><span>FS &nbsp; / &nbsp; Strings · 06</span></footer>
+<footer><span id="status" role="status">Loading the score and the 48 kHz solver…</span><span id="count">FS &nbsp; / &nbsp; Strings · 10</span></footer>
 </main>
 <dialog id="notes">
  <form method="dialog"><button>Close ×</button></form>
  <p class="eyebrow">Field notes</p><h2>From fingertip to air</h2>
- <p>This is a new six-string reading in drop D. The clock follows Yepes through both repeats. The recording supplies phrasing and notes. Every sound you hear here starts with a moving string.</p>
+ <p>A new reading in drop D follows Narciso Yepes through both repeats. The recording guides the notes and phrasing. Every sound you hear here starts with a moving string.</p>
+ <h3>What do four more strings do?</h3>
+ <p>The extra basses run C₂, B♭₂, A♭₂, G♭₂ from the sixth out. The seventh is the lowest. Try A1 bar 31. On ten strings the thumb plays the tenth while the low D rings. On six, the left hand has to stop that D to play F♯. In B1 bar 16 the seventh lets the falling bass reach low C. Even when untouched, the outer strings vibrate through the saddle. The ten-string build adapts the Esteso body with a wider neck and bridge fittings. The choice of strings and fingering here is an interpretation.</p>
  <h3>Catch the instant of release</h3>
  <p>Try “Catch a release” during a run. Step back one sample. The nail is bent and the string still pushes against it. Step forward. The force vanishes as the string clears the edge. Follow the energy into the top, then look at the other strings.</p>
  <h3>Follow a finger</h3>
  <p>In Hands, choose Fretting or Plucking. Select Anatomy. The red tendon draws the last bone in towards the palm. The teal pair pulls on the middle bone. Cream bands mark the extensor path, ochre bands the collateral ligaments, and amber pads the soft pulp beneath the callus. Try the first run in bar 17 at one twentieth speed. Watch how a fingertip plants before the higher one lifts.</p>
  <p>Fingering is reconstructed. A planner chooses grips and sets the unloaded paths. Contact deflects the three-link fingers against elastic tendons and joint limits, compresses the layered pad and bends the nail. Only the digits touching a string carry measured loads here. The visible skin, tendon routes, thumb support behind the neck and sleeves illustrate the posture. This is a model of a player, without tracking of the performer’s actual hands.</p>
  <h3>Listen to the geometry</h3>
- <p>“Near the bridge” brings the right wrist to 51% of its original distance. Each finger has its own reach. Compare a repeated bar. The shorter leverage changes both the load and which partials respond. In gold, plates, bars, bridge, rib supports and wires take the properties of 14-karat alloy. Solid gold at high E would exceed the strength limit, so all six are tuned down an octave. This is a thought experiment without a structural safety claim.</p>
+ <p>“Near the bridge” brings the right wrist to 51% of its original distance. Each finger has its own reach. Compare a repeated bar. The shorter leverage changes both the load and which partials respond. In gold, plates, bars, bridge, rib supports and wires take the properties of 14-karat alloy. Solid gold at high E would exceed the strength limit, so every string is tuned down an octave. This is a thought experiment without a structural safety claim.</p>
  <h3>What the model can show</h3>
  <p>Plan geometry comes from the 1964 Esteso documented by Zimmer. It is a proxy for the guitar in the recording. Two transverse polarisations per string drive a shared 96-mode reduction of the braced plates and cavity. The neck and tuners are visual. Fretting preserves energy in retained modes and uses a brief fingertip force for slurs. The nail is a flexible leaf. These are idealisations of hands.</p>
  <p>The top map sums the first sixteen modes at the selected sample. Colours encode opposite signs. The single-mode view magnifies a basis shape, independent of the sound. String lines illustrate deflection at the hand. The air model resolves bulk compression and flow through the hole. Wood properties above 2 kHz are extrapolated. Studio and hall add first and second specular reflections to the direct sound, without a diffuse tail.</p>

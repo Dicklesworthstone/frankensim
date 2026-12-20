@@ -245,7 +245,7 @@ def arrange(events, width=56):
     return seats
 
 
-def wrist_path(seats, events, samples):
+def wrist_path(seats, events, samples, extended=False):
     """Find a smooth common palm path for each hand.
 
     Penalise squared acceleration and excess stretch. Contact positions
@@ -257,6 +257,11 @@ def wrist_path(seats, events, samples):
 
     step = 960
     n = samples//step+2
+    # Relative to the center of the original six lanes. Extra courses
+    # extend the bass side. The board tapers toward the nut.
+    mid = .5 if extended else 2.5
+    def offset(x):
+        return (2.5-mid)*(11.7+2.9*x/650)
 
     def fit(aim, weights, lo, hi, penalty):
         # (W + lambda * D2' D2) x = W x_aim, plus unilateral springs at
@@ -294,7 +299,7 @@ def wrist_path(seats, events, samples):
         w[hit] += 1
         x[hit] += px-HOME[d-1]
         desired = 54. + py - (5. if d == 4 else 0.)
-        y[hit] += desired
+        y[hit] += desired+offset(px)
         # Roll toward a low string instead of straightening one digit
         # to the limit. Knuckles at the outside have the longer lever.
         turn[hit] += MCP[d-1]*(desired-54.)
@@ -307,17 +312,17 @@ def wrist_path(seats, events, samples):
     turn = fit(turn/900,leverage/900+.22,-.55,.55,48.)
     # Keep the distal tip over the crown and the heel clear of the edge.
     # Upper and lower bounds constrain the curl at the two IP joints.
-    low_y = np.maximum(38+29*np.sin(turn),41-28*np.sin(turn))
-    high_y = np.full(n,73.)
+    low_y = np.maximum(38+29*np.sin(turn),41-28*np.sin(turn))+offset(left)
+    high_y = 73.+offset(left)
     for start,end,s,f,d,inset in seats:
         hit = slice(start//step,1+(end+step-1)//step)
         px,py = position(s,f,inset)
         dx = px-left[hit]-MCP[d-1]*np.cos(turn[hit])
         z2 = dx**2 + ((24,29,26,22)[d-1]-7.5)**2
-        mid = py-MCP[d-1]*np.sin(turn[hit])-(0,2,1,-3)[d-1]
+        line = py+offset(px)-MCP[d-1]*np.sin(turn[hit])-(0,2,1,-3)[d-1]
         r = (87.,94.,89.,73.)[d-1]
-        lower = mid + np.sqrt(np.maximum(0,(44.,48.,45.,37.)[d-1]**2-z2))
-        upper = mid + np.sqrt(np.maximum(0,r**2-z2))
+        lower = line + np.sqrt(np.maximum(0,(44.,48.,45.,37.)[d-1]**2-z2))
+        upper = line + np.sqrt(np.maximum(0,r**2-z2))
         low_y[hit] = np.maximum(low_y[hit],lower)
         high_y[hit] = np.minimum(high_y[hit],upper)
     across = fit(y,w,np.minimum(low_y,high_y),high_y,52.)
@@ -328,13 +333,13 @@ def wrist_path(seats, events, samples):
         if slur:
             continue
         px = point - (8,1,-2,-5)[d]
-        side = (s-2.5)*(11.7-px*2.9/650)
+        side = ((s if s<6 else 5-s)-mid)*(11.7-px*2.9/650)
         hit = slice((t-1250)//step,1+(t+1100)//step)
         x[hit] += px
         y[hit] += side - (12.,26.,37.,43.)[d]
         w[hit] += 1
     right = fit(x,w,48.,160.,175.)
-    roll = fit(y,w,-51.,-18.,140.)
+    roll = fit(y,w,-51.,-18.+offset(-95),140.)
     return dict(step=step,knots=np.round(np.stack([left,across,right,roll,turn],axis=1),4).tolist())
 
 

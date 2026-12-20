@@ -19,8 +19,8 @@ export function stationAt(point,d,near){
   return (point-slide[d])*(near?.51:1)+station[d];
 }
 
-export function wireY(s,x){
-  return ((s<6?s:5-s)-2.5)*(11.7+2.9*x/650);
+export function wireY(s,x,count=6){
+  return ((s<6?s:5-s)-2.5+(count-6)/2)*(11.7+2.9*x/650);
 }
 
 // Heights in the same frame as the player's bones. Extend the line
@@ -35,12 +35,12 @@ export function wireZ(card,x,f){
 
 export function boardPoint([,,s,f,,behind],wires){
   const x=-650*2**(-f/12)-behind;
-  return [x,wireY(s,x),crownZ(x)+(wires?1000*wires[s][7]:.9)];
+  return [x,wireY(s,x,wires?.length),crownZ(x)+(wires?1000*wires[s][7]:.9)];
 }
 
 export function nailPoint([,s,f,,,point,d],near,wires){
   const x=-stationAt(point,d,near);
-  return [x,wireY(s,x),wires?wireZ(wires[s],x,f):11];
+  return [x,wireY(s,x,wires?.length),wires?wireZ(wires[s],x,f):11];
 }
 
 export function knuckle([x,y,r,v,slope],left,d,near){

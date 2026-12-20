@@ -18,20 +18,24 @@ export const grips={
 // approach from the treble side while every occupied digit can reach.
 export function grasp(digits,name,fret=0,string=5,wires){
   const shape=grips[name].slice();
+  const count=wires?.length??shape.length;
+  while(shape.length<count)shape.push(name==="Open"?0:-1);
+  if(string<0||string>=count)throw Error("String outside fingerboard");
   if(name==="Open"&&fret)shape[string]=[fret,2,6];
   const frets=shape.map(f=>typeof f==="number"?f:f[0]);
   const seats=[];
   shape.forEach((stop,s)=>{
     if(frets[s]>0)seats.push([0,Infinity,s,...stop]);
   });
-  let wrist=[-585,55,110,-34,0],best=Infinity;
+  const middle=wireY(2.5,-585,count);
+  let wrist=[-585,55+middle,110,-34,0],best=Infinity;
   if(seats.length){
     const targets=seats.map(e=>boardPoint(e,wires));
     const center=targets.reduce((sum,p,i)=>sum+p[0]-[0,-29,-9,10,28][seats[i][4]],0)/seats.length;
     // Only evaluate the full IK at the winning palm.
-    for(let u=-3;u<=3;u++)for(let j=-6;j<=6;j++)for(let v=40;v<=77;v+=3){
+    for(let u=-3;u<=3;u++)for(let j=-6;j<=6;j++)for(let v=40;v<=77+middle;v+=3){
       const path=[center+j*3,v,110,-34,u*.165];
-      let cost=j*j+u*u;
+      let cost=j*j+u*u+Math.max(0,40+middle-v)**2*4;
       for(let i=0;i<targets.length;i++){
         const d=seats[i][4],base=knuckle(path,true,d);
         const [x,y,z]=base.map((t,k)=>t-targets[i][k]);
@@ -49,15 +53,16 @@ export function grasp(digits,name,fret=0,string=5,wires){
     if(pose.error>.02)throw Error("Hand span exceeded");
     return [s,d,...pose.angles,pose.yaw,1.68,.0025,0,inset/1000,f,pose.roll];
   });
-  return {id:[name,...frets].join("/"),name,frets,first:frets[0]<0?1:0,seats,stops,wrist};
+  const first=name==="Open"&&count>6?count-1:frets[0]<0?1:0;
+  return {id:[name,...frets].join("/"),name,frets,first,seats,stops,wrist};
 }
 
 // A manual pluck specifies its actual contact point (mm), independent
 // of digit. In a sweep the palm and nail travel together across the wires.
 export function motion(digits,grip,s,x,depth,direction=0,speed=1,wires){
   const brush=direction!==0;
-  const d=brush?(direction===1?0:1):Math.max(0,s-2);
-  const y=brush?0:wireY(s,-x);
+  const d=brush?(direction===1?0:1):s>=6?0:Math.max(0,s-2);
+  const y=brush?0:wireY(s,-x,wires?.length);
   const wrist=grip.wrist.slice();
   wrist[2]=x-(d===0?26:d===1?14:d===2?0:-13);
   wrist[3]=y-[14,28,37,43][d];

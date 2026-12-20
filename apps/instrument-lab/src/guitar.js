@@ -1,5 +1,5 @@
 import "./guitar.css";
-import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP} from "./guitar-engine.js";
+import {RATE,STRIDE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,instrument,stringName,order} from "./guitar-engine.js";
 import {grips,grasp,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
@@ -31,7 +31,7 @@ function locate(list,t,lead=0){
   return lo-1;
 }
 const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
-let transport,stage,assembly,player,voices,ordered;
+let transport,stage,collection,assembly,player,voices,ordered;
 let chord="Open",shape,move;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0;
 let closeUp="left",playerOn=true,cut=false;
@@ -53,7 +53,7 @@ function identify(section,row,event){
   return digit;
 }
 let bar=0,scheduled=false,loading=true,preview=null;
-const hand=Array.from({length:6},(_,s)=>empty(s)),strings=[],keys=[],codes=["KeyA","KeyS","KeyD","KeyF","KeyG","KeyH"];
+const hand=[],strings=[],keys=[],codes=Array.from("ASDFGHTREW",letter=>"Key"+letter);
 const active=new Map();
 function fail(e){
   transport?.stop();
@@ -106,7 +106,7 @@ function render(){
       (motion?(showHands?"  /  plate relief":"  /  strings ×6"):""),
     hands:(digit>=5?"Right":"Left")+"  /  "+fingers[digit]+"  /  "+
       ["Free","Stroke","Seating","Hammer-on","Holding","Pull-off"][row[FINGERS+digit*TIP+11]],
-    release:"Nail section  ·  string "+(6-selected)+"  /  sample "+t.toLocaleString("en-US"),
+    release:"Nail section  ·  string "+stringName(selected)+"  /  sample "+t.toLocaleString("en-US"),
     inside:"Top braces  ·  11     /     Back bars  ·  4",
     air:"Hole  ·  Ø 87 mm     /     Air  ·  13.04 L",
     modes:"Mode "+(mode+1)+"  ·  "+(card.modes[mode][0]/(2*Math.PI)).toFixed(1)+" Hz  /  basis",
@@ -114,14 +114,14 @@ function render(){
     spectrum:"Pressure · dB re 1 Pa  /  11.72 Hz bins"
   };
   title("caption",captions[view]);
-  for(let s=0;s<6;s++){
+  for(let s=0;s<strings.length;s++){
     const n=player.tuning[s]-(gold?12:0);
     const f=row[STOP+s],sounding=f>0||hands[s][3]>t;
     const button=strings[s];
     button.setAttribute("aria-pressed",String(selected===s));
     button.style.setProperty("--activity",Math.min(100,14*Math.log1p(1e6*row[22+s*10+7]))+"%");
     button.firstChild.textContent=pitch(n+f);
-    button.lastChild.textContent=sounding?"f"+f:"S"+(6-s);
+    button.lastChild.textContent=sounding?"f"+f:"S"+stringName(s);
     if(manual){
       const note=shape?.frets[s]??0;
       keys[s].disabled=note<0;
@@ -136,7 +136,7 @@ function render(){
     tr.name==="bridge"?"Right wrist at 51% of the original distance":"Nylon trebles · wound basses · drop D";
   const x=manual?event[5]:stationAt(event[5],event[6],tr.name==="bridge");
   const gesture=event[7]?(event[10]>0?"Hammer-on":"Pull-off"):event[0]<0?"":("pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle");
-  title("status",message+"   /   String "+(6-selected)+(gesture?" · "+gesture:""));
+  title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
   if(preview!==null&&tr.playing&&t>=preview){
     const target=preview;preview=null;
     tr.move(target,false).catch(fail);
@@ -146,7 +146,7 @@ function render(){
 function show(name){
   view=name;
   for(const b of document.querySelectorAll("[data-view]"))b.setAttribute("aria-pressed",String(b.dataset.view===view));
-  const [sub,lens,lead]=views[view];
+  const [sub,lens,lead]=description(view);
   const index=Object.keys(views).indexOf(view)+1;
   title("tag","0"+index+"   /   "+sub);
   title("lens",lens);title("lead",lead);
@@ -161,8 +161,13 @@ function show(name){
   if(stage&&!graph)stage.frame(view==="whole"?"full":view==="hands"?closeUp:view);
   redraw();
 }
+function description(view){
+  if(view==="whole"&&player.tuning.length===10)return [views.whole[0],"Ten strings, one body",
+    "Follow the four outer basses. Even a string the player misses picks up energy through the bridge. In A1 bar 31 the thumb reaches out to the tenth."];
+  return views[view];
+}
 function lock(disabled){
-  for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","manual","build"])
+  for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","manual","build","courses"])
     $(id).disabled=disabled;
 }
 function select(s,auto){
@@ -190,18 +195,25 @@ async function change(){
   loading=true;lock(true);
   title("status","Loading physical checkpoints…");
   try{
-    await transport.load($("build").value);
+    const version=$("courses").value+$("build").value;
+    assembly=instrument(collection,version);
+    if(player!==assembly.player)stringControls(assembly.player);
+    await transport.load(version,assembly);
     const card=transport.name==="gold"?assembly.gold:assembly.wood;
     $("mode").replaceChildren(...card.modes.slice(0,16).map(([w],i)=>new Option((i+1)+" · "+(w/(2*Math.PI)).toFixed(1)+" Hz",String(i))));
     $("mode").value=String(mode);
     loading=false;lock(false);redraw();
-  } catch(e){fail(e);$("build").disabled=false;}
+  } catch(e){fail(e);$("build").disabled=$("courses").disabled=false;}
 }
 async function catchRelease(){
   const tr=transport,now=tr.current();
   tr.stop();tr.loop=null;press("loop",false);
   const token=tr.revision;
   const list=player.events.filter(e=>!e[7]&&(follow||e[1]===selected));
+  if(!list.length){
+    title("status","String "+stringName(selected)+" resonates sympathetically. Turn on Follow to catch a plucked string.");
+    redraw();return;
+  }
   const event=list.find(e=>e[0]>now+80)??list[0];
   const [t,s]=event;
   title("status","Finding the next free edge…");
@@ -236,7 +248,7 @@ function choose(name){
   if(chord!=="Open"){$("fret").value="0";title("fretNumber","0");}
   for(const b of $("chords").children)b.setAttribute("aria-pressed",String(b.textContent===name));
   title("hints",chord==="Open"?
-    "A S D F G H pluck individual strings. ← and → set one fret. ↓ and ↑ strum. Space mutes all.":
+    (strings.length===10?"W E R T · ":"")+"A S D F G H pluck strings. ← and → set one fret. ↓ and ↑ strum. Space mutes all.":
     "Pick a chord tone with A S D F G H. Sweep down with ↓ or back with ↑. Space mutes all.");
   prepare();redraw();
 }
@@ -246,14 +258,14 @@ function playHand(s,dir=0){
   const depth=Number($("depth").value);
   move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),assembly.wood.wires);
   tr.send({move});
-  for(let i=0;i<6;i++){
-    if(dir?i<shape.first:i!==s)continue;
+  for(let i=0;i<strings.length;i++){
+    if(dir?shape.frets[i]<0:i!==s)continue;
     hand[i]=[tr.liveTime+LEAD,i,shape.frets[i],Infinity,depth,x,move.d,0,0];
   }
   if(follow&&!dir)selected=s;
 }
 function pluck(id,s){
-  if(!transport.live||active.has(id)||s<shape?.first)return;
+  if(!transport.live||!shape||active.has(id)||s>=strings.length||shape.frets[s]<0)return;
   prepare(s);
   if(activeHas(s)){active.set(id,s);return;}
   active.set(id,s);playHand(s);
@@ -282,7 +294,7 @@ async function manual(){
   $("manual").disabled=true;lock(true);
   allUp();
   shape=move=null;
-  for(let i=0;i<6;i++)hand[i]=empty(i);
+  for(let i=0;i<strings.length;i++)hand[i]=empty(i);
   try{
     await transport.hand(on);
     if(on)choose(chord);
@@ -292,7 +304,7 @@ async function manual(){
     title("manual",on?"Back to score":"Play by hand");press("manual",on);
     show(view);
   }catch(e){await transport.hand(false);fail(e);}
-  finally{lock(false);$("build").disabled=!!transport.manual;}
+  finally{lock(false);$("build").disabled=$("courses").disabled=!!transport.manual;}
 }
 function setup(){
   const tr=transport;
@@ -324,7 +336,7 @@ function setup(){
     if(tr.manual)tr.live?.port.postMessage({listener:tr.ear});
     else go(tr.current());
   };
-  $("build").onchange=()=>change();
+  $("build").onchange=$("courses").onchange=()=>change();
   $("before").onclick=()=>go(tr.current()-Number($("step").value),false);
   $("after").onclick=()=>go(tr.current()+Number($("step").value),false);
   $("catch").onclick=()=>catchRelease().catch(fail);
@@ -351,17 +363,6 @@ function setup(){
   };
   for(const id of ["full","body","neck"])$(id).onclick=()=>stage?.frame(id);
   for(const b of document.querySelectorAll("[data-view]"))b.onclick=()=>show(b.dataset.view);
-  for(let i=0;i<6;i++){
-    const s=document.createElement("button"),k=document.createElement("button");
-    s.append("–",document.createElement("span"));s.title="Inspect string "+(6-i);
-    s.onclick=()=>select(i,false);
-    k.append(codes[i].slice(3),document.createElement("span"));
-    k.setAttribute("aria-label","Pluck string "+(6-i));
-    k.onpointerdown=e=>{e.preventDefault();k.setPointerCapture(e.pointerId);pluck(e.pointerId,i);};
-    k.onlostpointercapture=k.onpointercancel=k.onpointerup=e=>release(e.pointerId);
-    k.onkeydown=e=>{if(["Space","Enter"].includes(e.code)){e.preventDefault();pluck(e.code,i);}};
-    $("strings").append(s);$("keys").append(k);strings.push(s);keys.push(k);
-  }
   $("manual").onclick=manual;
   for(const name of Object.keys(grips)){
     const b=document.createElement("button");
@@ -404,19 +405,45 @@ function setup(){
   show("whole");
 }
 
+function stringControls(source){
+  player=source;
+  const n=player.tuning.length;
+  if(selected>=n)selected=0;
+  const start=e=>e[0]-(e[7]?0:LEAD);
+  ordered=player.events.slice().sort((a,b)=>start(a)-start(b));
+  voices=player.tuning.map((_,i)=>ordered.filter(e=>e[1]===i));
+  hand.length=strings.length=keys.length=n;
+  for(const id of ["strings","keys"]){
+    $(id).replaceChildren();$(id).classList.toggle("ten",n===10);
+  }
+  for(const i of order(n)){
+    hand[i]=empty(i);
+    const s=strings[i]=document.createElement("button"),k=keys[i]=document.createElement("button");
+    s.append("–",document.createElement("span"));s.title="Inspect string "+stringName(i);
+    s.onclick=()=>select(i,false);
+    k.append(codes[i].slice(3),document.createElement("span"));
+    k.setAttribute("aria-label","Pluck string "+stringName(i));
+    k.onpointerdown=e=>{e.preventDefault();k.setPointerCapture(e.pointerId);pluck(e.pointerId,i);};
+    k.onlostpointercapture=k.onpointercancel=k.onpointerup=e=>release(e.pointerId);
+    k.onkeydown=e=>{if(["Space","Enter"].includes(e.code)){e.preventDefault();pluck(e.code,i);}};
+    $("strings").append(s);$("keys").append(k);
+  }
+  const [,lens,lead]=description(view);
+  title("lens",lens);title("lead",lead);title("count","FS  /  Strings · "+String(n).padStart(2,"0"));
+  score($("roll"),player);
+}
+
 async function start(){
   lock(true);
   $("about").onclick=()=>$("notes").showModal();
   const [bytes,module]=await Promise.all([read("assembly.json"),read("guitar.wasm").then(b=>WebAssembly.compile(b))]);
-  assembly=JSON.parse(new TextDecoder().decode(bytes));
-  player=assembly.player;
-  const start=e=>e[0]-(e[7]?0:LEAD);
-  ordered=player.events.slice().sort((a,b)=>start(a)-start(b));
-  voices=player.tuning.map((_,i)=>ordered.filter(e=>e[1]===i));
+  collection=JSON.parse(new TextDecoder().decode(bytes));
+  assembly=instrument(collection,$("courses").value+$("build").value);
+  stringControls(assembly.player);
   transport=new Transport(module,assembly,redraw,fail);
   setup();
   const loadingSound=change();
-  makeStage($("model"),assembly,fail).then(s=>{
+  makeStage($("model"),collection,fail).then(s=>{
     stage=s;
     if(view!=="whole"&&!$("model").hidden&&!(view==="spectrum"||view==="release"))stage.frame(view==="hands"?closeUp:view);
     redraw();

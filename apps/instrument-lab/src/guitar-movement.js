@@ -76,7 +76,7 @@ function playingTip(frame,s,left,p){
   const {section:b,row:r,card}=frame;
   const wire=card.wires[s], f=b[p+2];
   const x=-1000*b[p+1]-(left?650*2**(-f/12):0);
-  let y=wireY(s,x),z;
+  let y=wireY(s,x,card.wires.length),z;
   const u=b[p+4]*1000,v=b[p+5]*1000;
   if(left){
     z=crownZ(x)+wire[7]*1000+u;
@@ -89,11 +89,11 @@ function playingTip(frame,s,left,p){
   return [x,y,z];
 }
 
-function thumbBehind(w){
+function thumbBehind(w,count){
   const x=clamp(w[0]-13,-635,-388);
-  const y=clamp(.12*(w[1]-57)-3,-8,7);
+  const y=clamp(.12*(w[1]-57)-3,-8,7)+wireY(2.5,x,count)*.65;
   const depth=17+3*clamp((x+650)/250);
-  return [x,y,.3-depth*Math.sqrt(1-(y/28)**2)];
+  return [x,y,.3-depth*Math.sqrt(1-(y/(28+4.4*(count-6)))**2)];
 }
 
 function relaxed(b,d,left){
@@ -169,7 +169,7 @@ export function movements(assembly){
       const p=SURFACE+i*TIP,k=FINGERS+i*TIP,s=section[p]-1;
       const active=s>=0;
       let target,free=0;
-      if(left&&!d)target=thumbBehind(wrist);
+      if(left&&!d)target=thumbBehind(wrist,assembly.wood.wires.length);
       else if(active)target=playingTip(frame,s,left,p);
       else{
         const rest=relaxed(base,d,left);

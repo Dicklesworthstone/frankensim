@@ -1,15 +1,33 @@
 // One sample clock and event dispatch for the offline and browser solves.
 import {contact,stationAt} from "./guitar-posture.js";
-export const RATE = 48000, STRIDE = 216, INTERVAL = RATE;
+export const RATE = 48000, CAPACITY=10, INTERVAL = RATE;
 // Both audio routes have the same fixed scale. Probe rows stay in Pa.
 export const PA_FULL_SCALE = 2;
 export const LEAD = 685;
-export const FINGERS = 84, TIP = 12, STOP = FINGERS + 10 * TIP;
-export const HARMONICS=48, SURFACE=6*2*HARMONICS, SECTION=SURFACE+10*TIP;
-export const variants = ["wood", "bridge", "gold"];
+export const STUDIO=22+10*CAPACITY, HALL=STUDIO+1;
+export const FINGERS = HALL+1, TIP = 12, STOP = FINGERS + 10 * TIP;
+export const STRIDE=STOP+2*CAPACITY;
+export const HARMONICS=48, SURFACE=CAPACITY*2*HARMONICS, SECTION=SURFACE+10*TIP;
+const builds=["wood","bridge","gold"];
+export const variants = [...builds,...builds.map(s=>"ten-"+s)];
+export const baseName=name=>name.startsWith("ten-")?name.slice(4):name;
+export const stringName=s=>s<6?6-s:s+1;
+export const order=count=>Array.from({length:count},(_,j)=>j<count-6?count-1-j:j+6-count);
+export function instrument(a,version){
+  const {ten,...six}=a;
+  if(!version.startsWith("ten-"))return six;
+  if(!ten)throw Error("Missing ten-string instrument");
+  return {...six,...ten};
+}
 export function cards(a, name) {
   const b = name === "gold" ? a.gold : a.wood;
-  return new Float64Array([...b.wires.flat(), ...b.modes.flat(), ...a.rooms.flat(2), ...a.player.digits.flat()]);
+  const n=b.wires.length;
+  if(n<6||n>CAPACITY||b.wires.some(w=>w.length!==10)||b.modes.length!==96||
+     b.modes.some(m=>m.length!==10+2*n))throw Error("Wrong bridge layout");
+  const pad=Array(CAPACITY-n).fill(0);
+  const modes=b.modes.flatMap(m=>[...m.slice(0,2+n),...pad,...m.slice(2+n,2+2*n),...pad,...m.slice(2+2*n)]);
+  return new Float64Array([...b.wires.flat(),...Array(10*pad.length).fill(0),
+    ...modes,...a.rooms.flat(2),...a.player.digits.flat()]);
 }
 
 // A stroke describes motor motion. Contact loads, endpoint transfers
@@ -60,10 +78,11 @@ export class Guitar {
   constructor(module, assembly, name, live=false) {
     const b = this.b = new WebAssembly.Instance(module).exports;
     const card = cards(assembly, name);
-    if (card.length !== 2373 || b.box_channels() !== STRIDE) throw Error("Wrong soundbox ABI");
+    this.count=assembly.wood.wires.length;
+    if (card.length !== 3181 || b.box_channels() !== STRIDE) throw Error("Wrong soundbox ABI");
     const pointer = b.box_card();
     new Float64Array(b.memory.buffer, pointer, card.length).set(card);
-    if (!b.box_prepare()) throw Error("Invalid soundbox");
+    if (!b.box_prepare(this.count)) throw Error("Invalid soundbox");
     this.state = new Float64Array(b.memory.buffer, b.box_state(), b.box_count());
     this.row = new Float32Array(b.memory.buffer, b.box_output(), 128 * STRIDE);
     if(b.box_section_size()!==SECTION)throw Error("Wrong wire section size");
@@ -90,7 +109,7 @@ export class Guitar {
         const [,cmd,s,args] = this.events[this.cursor++];
         if(!cmd)this.b.box_stop(s);
         else if(!cue(this.b,s,[0,4,1,3,2,0][cmd],args)){
-          throw Error("Unplayable at "+this.sample/RATE+" s on string "+(6-s)+" gesture "+cmd+" "+args);
+          throw Error("Unplayable at "+this.sample/RATE+" s on string "+stringName(s)+" gesture "+cmd+" "+args);
         }
       }
       const n = Math.min(128, end-this.sample, (this.events[this.cursor]?.[0] ?? end)-this.sample);

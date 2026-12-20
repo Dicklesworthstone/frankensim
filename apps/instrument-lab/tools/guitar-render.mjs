@@ -1,18 +1,19 @@
 // Build seekable states, never prerecorded sound, for the site. Also write
 // local three-receiver WAV files to audition the very same solve.
 import {readFileSync,writeFileSync,mkdirSync} from "node:fs";
-import {Guitar, RATE, INTERVAL, STRIDE, FINGERS, TIP, STOP, variants} from "../src/guitar-engine.js";
+import {Guitar, RATE, INTERVAL, STRIDE, FINGERS, TIP, STOP, STUDIO, HALL, variants, instrument, baseName} from "../src/guitar-engine.js";
 import {strict as assert} from "node:assert";
 
 const [json, wasm, dir, version, seconds] = process.argv.slice(2);
-const assembly = JSON.parse(readFileSync(json));
+const collection = JSON.parse(readFileSync(json));
 const mod = new WebAssembly.Module(readFileSync(wasm));
 mkdirSync(dir,{recursive:true});
 for (const name of version ? [version] : variants) {
   assert(variants.includes(name));
-  const bank = new Guitar(mod, assembly, name);
+  const assembly=instrument(collection,name);
+  const bank = new Guitar(mod, assembly, baseName(name));
   const count = Math.min(assembly.player.samples, Math.round((seconds || 200)*RATE));
-  const listeners=[0,1,2,82,83];
+  const listeners=[0,1,2,STUDIO,HALL];
   const pcm = new Float32Array(listeners.length*count);
   const states = new Float64Array(Math.ceil(count/INTERVAL)*bank.state.length);
   const start = performance.now();
@@ -35,7 +36,7 @@ for (const name of version ? [version] : variants) {
           tendon=Math.max(tendon,row[p+3],row[p+4]);
           excursion=Math.max(excursion,Math.abs(row[p]),Math.abs(row[p+1]),Math.abs(row[p+2]));
         }
-        for (let s=0; s<6; s++) {
+        for (let s=0; s<bank.count; s++) {
           const base=k+22+10*s;
           if(row[base+9]) {
             releases++;
@@ -57,7 +58,7 @@ for (const name of version ? [version] : variants) {
                      seconds:(performance.now()-start)/1000});
   // Seek into a ringing note. Check all three channels and final state.
   const i=Math.floor(0.52*count/INTERVAL)*INTERVAL;
-  const verify = new Guitar(mod,assembly,name);
+  const verify = new Guitar(mod,assembly,baseName(name));
   const offset = i/INTERVAL*bank.state.length;
   verify.seek(i,states.subarray(offset,offset+bank.state.length));
   verify.solve(Math.min(INTERVAL,count-i),(t,row,n)=>{

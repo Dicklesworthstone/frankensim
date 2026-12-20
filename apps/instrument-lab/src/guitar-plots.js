@@ -1,6 +1,6 @@
 // Read-only instruments. A trace and its cursor use the same sample clock
 // as the sound. A missing page is a gap, never a zero in a measured line.
-import {RATE,FINGERS,TIP,SURFACE,LEAD,STOP,HARMONICS} from "./guitar-engine.js";
+import {RATE,FINGERS,TIP,SURFACE,LEAD,STOP,HARMONICS,stringName,order} from "./guitar-engine.js";
 const amber="#ffca80",teal="#8ddccc",ink="#111917",paper="#efe6d1",faint="#92a39a";
 const {PI,cos,sin,abs,min,max,log10}=Math;
 const mono='"JetBrains Mono",monospace';
@@ -44,8 +44,8 @@ export function score(canvas,{events,samples,bars,tuning}){
     c.font="10px "+mono;print(c,part,x+4,6,teal);
   }
   for(const [t,s,f,e,,,,slur] of events){
-    const y=h-5-(tuning[s]+f-38)*(h-18)/39;
-    line(c,X(t),y,max(X(t)+.5,X(e)),y,s<3?"#98d9cc88":slur?"#e9b67570":"#f9cc8fb5",1.5);
+    const y=h-5-(tuning[s]+f-36)*(h-18)/41;
+    line(c,X(t),y,max(X(t)+.5,X(e)),y,s>=6?teal:s<3?"#98d9cc88":slur?"#e9b67570":"#f9cc8fb5",1.5);
   }
 }
 
@@ -248,17 +248,19 @@ export function probes(d){
       print(c,active&&(i!==1||d.digit!==5)?value.toFixed(2)+unit:"–",w,y,hue,"right");
     }
     label("Pulp force",active?d.row[j+7].toFixed(3)+" N":"No contact","Sample "+d.t.toLocaleString("en-US"),
-      active?"String "+(7-d.section[SURFACE+TIP*d.digit]):"Free flight");
+      active?"String "+stringName(d.section[SURFACE+TIP*d.digit]-1):"Free flight");
     return;
   }
   if(d.view==="whole"){
-    for(let i=0;i<6;i++){
+    const strings=order(d.card.wires.length);
+    const width=w/strings.length;
+    for(const [column,i] of strings.entries()){
       const energy=d.row[22+i*10+7]*1e6;
-      const x=(i+.5)*w/6;
+      const x=(column+.5)*width;
       c.fillStyle=i===d.s?amber:teal;
       const height=min(h-20,Math.log1p(energy)/Math.log(1001)*(h-20));
-      c.fillRect(x-w/18,h-height-19,w/9,height);
-      print(c,String(6-i),x,h-9,i===d.s?amber:faint,"center");
+      c.fillRect(x-width/3,h-height-19,2*width/3,height);
+      print(c,String(stringName(i)),x,h-9,i===d.s?amber:faint,"center");
     }
     label("String energy",(d.row[k+7]*1e6).toFixed(2)+" µJ","Bass · log(1 + µJ)","Treble");
     return;

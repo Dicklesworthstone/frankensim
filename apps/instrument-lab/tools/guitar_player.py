@@ -8,6 +8,9 @@ from csv import DictReader
 from guitar_hands import arrange, anatomy, wrist_path
 
 OPEN = (38,45,50,55,59,64)
+# Retain the dropped sixth for this particular score. Additional basses
+# in the re-entrant Yepes tuning, numbered 7, 8, 9, 10 from the sixth out.
+EXTRA = (36,46,44,42)
 DURATION = 195.96
 SCORE = Path(__file__).resolve().parents[3] / "data/instruments/phrases/guitar-k146.tsv"
 
@@ -251,7 +254,8 @@ def settle(events):
     return events
 
 
-def performance():
+def performance(extended=False):
+    tuning = OPEN + EXTRA if extended else OPEN
     events, bars = [], []
     last = [-1.] * 4
     for take, strain in enumerate(readings()):
@@ -271,15 +275,27 @@ def performance():
                 if len(strings)!=len(pitches) or sorted(set(strings))!=strings:
                     raise ValueError((when,token,strings))
                 fingers = grip(strings,when,last)
+                # Free the dropped D to ring under the arpeggio. The
+                # index takes the sixth, leaving p poised over string 10.
+                fan = extended and take<2 and 30<=j<=32
+                if fan and i<4:
+                    if i==1:
+                        strings[0] = 9
+                    fingers = ([1,2],[0],[1],[2])[i]
+                if extended and take>=2 and j==15 and i==4:
+                    # Keep the bass descent in its octave on the seventh.
+                    strings[0], pitches[0], fingers[0] = 6, 36, 0
                 slur = token.startswith("~")
                 if slur and (len(strings)!=1 or events[-1][1]!=strings[0]):
                     raise ValueError(f"Broken slur at {when}")
                 for k,(s,n,finger) in enumerate(zip(strings,pitches,fingers)):
-                    f = n-OPEN[s]
+                    f = n-tuning[s]
                     if not 0<=f<=18:
                         raise ValueError((when,n,s,f))
                     low = k<len(strings)-1
                     weight, hold, spread = articulation(take,j+1,kind,i,low,gap,length)
+                    if fan and i==0 and low:
+                        hold = .90*length
                     t = when - (len(strings)-1-k)*spread*.001
                     if slur:
                         finger = events[-1][6]
@@ -294,5 +310,5 @@ def performance():
     if not all(t<end for t,_,_,end,*_ in events):
         raise ValueError("A finger would have to lift before the attack")
     samples = round(48000*DURATION)
-    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=OPEN,digits=anatomy(),
-                wrist=wrist_path(seats,events,samples))
+    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(),
+                wrist=wrist_path(seats,events,samples,extended))

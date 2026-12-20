@@ -6,12 +6,16 @@ use super::{Axis, BLOCK, Leaf, PI, RATE};
 mod digit;
 mod span;
 
-const N: usize = 6;
+// Reserve a fixed, seekable ABI. Inactive columns have no dynamics,
+// energy, or saddle load. The six primary ports keep the same IDs.
+const N: usize = 10;
 const M: usize = 96;
 const H: usize = 48;
+const RADIATOR: usize = 2 + 2 * N;
+const MODE: usize = RADIATOR + 8;
 const DETAIL: usize = 22 + N * 10 + 2;
 const CHANNELS: usize = DETAIL + 10 * finger::PROBES + 2 * N;
-const END: usize = 10 * N + 22 * M;
+const END: usize = 10 * N + MODE * M;
 const HAND: usize = END + 96;
 const CARD: usize = HAND + 5 * digit::DIM;
 const DELAY: usize = 2816;
@@ -48,6 +52,7 @@ use port::StringPort;
 struct Sweep {
     digit: finger::Finger,
     spacing: f64,
+    mid: f64,
     speed: f64,
     y: f64,
     string: usize,
@@ -55,12 +60,21 @@ struct Sweep {
 }
 
 impl Sweep {
-    fn center(spacing: f64, i: usize) -> f64 {
-        (i as f64 - 2.5) * spacing
+    // Physical order across the bridge is ... 9,8,7,6,0,1,2,3,4,5.
+    fn lane(i: usize) -> i32 {
+        if i < 6 { i as i32 } else { 5 - i as i32 }
+    }
+    fn index(lane: i32) -> usize {
+        if lane < 0 {
+            (5 - lane) as usize
+        } else {
+            lane as usize
+        }
     }
     fn step(&mut self, ports: &mut [StringPort], row: &mut [f32]) -> Option<bool> {
         let s = self.string;
-        let across = (self.y - Self::center(self.spacing, s)) * self.speed.signum();
+        let lane = Self::lane(s);
+        let across = (self.y - (f64::from(lane) - self.mid) * self.spacing) * self.speed.signum();
         let (audio, hand) = row.split_at_mut(DETAIL);
         hand[0] = self.y as f32;
         hand[1] = self.speed as f32;
@@ -80,7 +94,7 @@ impl Sweep {
             if s == self.last {
                 return Some(true);
             }
-            self.string = if self.speed > 0. { s + 1 } else { s - 1 };
+            self.string = Self::index(lane + self.speed.signum() as i32);
             self.digit.action = finger::Action::Stroke;
         }
         Some(false)
@@ -116,15 +130,17 @@ impl BoxBank {
             ready: false,
         }
     }
-    fn prepare(&mut self) -> bool {
+    fn prepare(&mut self, count: usize) -> bool {
         self.ready = false;
-        if self.card.iter().any(|x| !x.is_finite()) {
+        if !(6..=N).contains(&count) || self.card.iter().any(|x| !x.is_finite()) {
             return false;
         }
         self.now = 0;
         self.watch = BLOCK;
         self.sweep = None;
         self.emission.fill(0.);
+        self.state.fill(0.);
+        self.strings.resize_with(count, StringPort::new);
         if self.card[HAND..]
             .chunks_exact(digit::DIM)
             .any(|c| !digit::Digit::admit(c))
@@ -145,7 +161,7 @@ impl BoxBank {
         for (m, r) in self
             .body
             .iter_mut()
-            .zip(self.card[N * 10..END].chunks_exact(22))
+            .zip(self.card[N * 10..END].chunks_exact(MODE))
         {
             if !(1.0..PI * RATE).contains(&r[0]) || !(0.0..2. * r[0]).contains(&r[1]) {
                 return false;
@@ -157,15 +173,17 @@ impl BoxBank {
     }
     fn sweep(&mut self, first: usize, last: usize, speed: f64, pose: [f64; finger::WIDTH]) -> bool {
         if !self.ready
-            || first >= N
-            || last >= N
+            || first >= self.strings.len()
+            || last >= self.strings.len()
             || first == last
             || !(0.18..=2.1).contains(&speed)
             || !(0.0002..=0.0022).contains(&pose[6])
         {
             return false;
         }
-        let sign = if first < last { 1. } else { -1. };
+        let a = Sweep::lane(first);
+        let b = Sweep::lane(last);
+        let sign = if a < b { 1. } else { -1. };
         let mut digit = finger::Finger::default();
         if !(0.3..=1.).contains(&(pose[7] * sign))
             || !digit.setup(
@@ -178,14 +196,17 @@ impl BoxBank {
             return false;
         }
         let spacing = 0.0117 - 0.0029 * pose[8] / self.strings[first].span.card[0];
-        for port in &mut self.strings[first.min(last)..=first.max(last)] {
+        for lane in a.min(b)..=a.max(b) {
+            let port = &mut self.strings[Sweep::index(lane)];
             port.right.action = finger::Action::Clear;
             port.arm(pose[8]);
         }
-        let y = Sweep::center(spacing, first) - sign * 0.004;
+        let mid = 2.5 - 0.5 * (self.strings.len() - 6) as f64;
+        let y = (f64::from(a) - mid) * spacing - sign * 0.004;
         self.sweep = Some(Sweep {
             digit,
             spacing,
+            mid,
             speed: sign * speed,
             y,
             string: first,
@@ -300,13 +321,13 @@ impl BoxBank {
             for (i, ((_, p), r)) in self
                 .body
                 .iter_mut()
-                .zip(self.card[N * 10..END].chunks_exact(22))
+                .zip(self.card[N * 10..END].chunks_exact(MODE))
                 .enumerate()
             {
                 before[i] = p[1];
-                let kick = DT * 0.5 * dot(&force, &r[2..14]);
+                let kick = DT * 0.5 * dot(&force, &r[2..RADIATOR]);
                 let half = p[1] + kick;
-                for (v, b) in velocity.iter_mut().zip(&r[2..14]) {
+                for (v, b) in velocity.iter_mut().zip(&r[2..RADIATOR]) {
                     *v += half * b;
                 }
                 p[1] = half;
@@ -332,21 +353,22 @@ impl BoxBank {
             for (i, ((pole, p), r)) in self
                 .body
                 .iter_mut()
-                .zip(self.card[N * 10..END].chunks_exact(22))
+                .zip(self.card[N * 10..END].chunks_exact(MODE))
                 .enumerate()
             {
                 let previous = before[i];
-                p[1] += DT * 0.5 * dot(&force, &r[2..14]);
+                p[1] += DT * 0.5 * dot(&force, &r[2..RADIATOR]);
                 pole.advance(p);
                 let [u, v] = *p;
-                for (a, f) in pa.iter_mut().zip(r[14..20].chunks_exact(2)) {
+                let output = &r[RADIATOR..];
+                for (a, f) in pa.iter_mut().zip(output[..6].chunks_exact(2)) {
                     // The radiator sees acceleration, including the force
                     // term. A static bridge load cannot radiate pressure.
                     *a += f[0] * (v - previous) * RATE - f[1] * r[0] * (previous + v) * 0.5;
                 }
-                cavity += r[20] * u;
-                monopole += r[20] * r[0] * (v - previous) * RATE;
-                flow += r[21] * v;
+                cavity += output[6] * u;
+                monopole += output[6] * r[0] * (v - previous) * RATE;
+                flow += output[7] * v;
                 energy += 0.5 * (u * u + v * v);
                 if i < 16 {
                     row[6 + i] = (u / r[0]) as f32;
@@ -432,8 +454,8 @@ mod abi {
         SECTION
     }
     #[unsafe(no_mangle)]
-    pub extern "C" fn box_prepare() -> bool {
-        BOX.with_borrow_mut(|b| b.prepare())
+    pub extern "C" fn box_prepare(count: usize) -> bool {
+        BOX.with_borrow_mut(|b| b.prepare(count))
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn box_render(n: usize) -> bool {
@@ -496,7 +518,7 @@ mod abi {
         roll: f64,
     ) -> bool {
         BOX.with_borrow_mut(|bank| {
-            if !bank.ready || i >= N {
+            if !bank.ready || i >= bank.strings.len() {
                 return false;
             }
             let port = &mut bank.strings[i];

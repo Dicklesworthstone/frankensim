@@ -1,8 +1,8 @@
-import {Guitar,RATE,STRIDE,INTERVAL,PA_FULL_SCALE} from "./guitar-engine.js";
+import {Guitar,RATE,STRIDE,INTERVAL,PA_FULL_SCALE,STUDIO,HALL,baseName} from "./guitar-engine.js";
 import {at,moment} from "./guitar-pages.js";
 import liveURL from "./guitar-live.js?worker&url";
 
-export const channels=[0,1,2,82,83];
+export const channels=[0,1,2,STUDIO,HALL];
 export const dataURL=typeof __GUITAR_BASE__==="string"?__GUITAR_BASE__:"./data/guitar/";
 export async function read(name){
   const res=await fetch(dataURL+name);
@@ -21,13 +21,14 @@ class Pages {
     this.version=0;
     this.notify=notify;this.fail=fail;
   }
-  async open(name){
+  async open(version){
+    const name=baseName(version);
     const generation=++this.version;
     this.worker?.terminate();
     this.worker=null;
     for(const callback of this.pending.values())callback(null);
     this.pages.clear();this.pending.clear();
-    const states=await read(name+".bin");
+    const states=await read(version+".bin");
     if(this.version!==generation)return false;
     this.replay=new Guitar(this.module,this.a,name);
     const worker=this.worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
@@ -81,7 +82,7 @@ export class Transport {
   constructor(module,a,redraw,fail){
     this.a=a;this.module=module;this.limit=a.player.samples;
     this.t=Math.max(0,a.player.bars[0][0]-Math.round(.24*RATE));
-    this.rate=1;this.ear=82;this.loop=null;
+    this.rate=1;this.ear=STUDIO;this.loop=null;
     this.playing=false;this.segments=[];this.revision=0;
     this.redraw=redraw;this.fail=fail;
     this.pages=new Pages(module,a,i=>{
@@ -228,10 +229,12 @@ export class Transport {
     };
     live.connect(ctx.destination);
   }
-  async load(name){
+  async load(version,a){
     const replay=this.playing;
-    this.stop();this.name=name;
-    if(!await this.pages.open(name))return;
+    this.stop();this.name=baseName(version);
+    this.a=this.pages.a=a;
+    this.limit=a.player.samples;
+    if(!await this.pages.open(version))return;
     if(this.manual)await this.hand(true);
     else await this.move(this.t,replay);
   }

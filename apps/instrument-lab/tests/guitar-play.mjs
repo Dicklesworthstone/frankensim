@@ -2,11 +2,11 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {readFileSync} from "node:fs";
-import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP} from "../src/guitar-engine.js";
+import {Guitar,STRIDE,FINGERS,HARMONICS,STOP,RATE,SURFACE,TIP,STUDIO,instrument,order} from "../src/guitar-engine.js";
 import {at,moment,solvePage} from "../src/guitar-pages.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
-import {articulate,contact} from "../src/guitar-posture.js";
+import {articulate,contact,wireY} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
 
 const a=JSON.parse(readFileSync(process.argv[2]));
@@ -90,7 +90,7 @@ test("G5. Seek during contact, including a random single sample and the first re
   for(const t of [base+3,base+12561,release-1,release,release+1,base+RATE-1]){
     const k=(t-base)*STRIDE;
     assert.deepEqual(moment(b,page,t,false).row,samples.subarray(k,k+STRIDE));
-    assert.equal(at(page,t,82),samples[k+82]);
+    assert.equal(at(page,t,STUDIO),samples[k+STUDIO]);
   }
 });
 
@@ -106,7 +106,7 @@ function strum(name,chunk){
     while(b.now<end)b.render(Math.min(chunk,end-b.now),(t,row,n)=>{
       for(let j=0;j<n;j++){
         const k=j*STRIDE;
-        heard.push(row[k+82]);
+        heard.push(row[k+STUDIO]);
         if(!row[k+FINGERS+1])continue;
         const s=row[k+FINGERS+2],wire=k+22+10*s;
         if(row[wire+2]>0)active++;
@@ -128,4 +128,38 @@ test("G3/G5. One loaded digit crosses a moving chord in either direction at any 
   const take=strum("wood",128);
   assert.deepEqual(take,strum("wood",53));
   assert.notDeepEqual(take,strum("gold",128));
+});
+
+test("G0/G3. The extended register is reachable, re-entrant and coupled even when unplayed",()=>{
+  const ten=instrument(a,"ten-wood"),w=ten.wood.wires;
+  const lanes=order(w.length);
+  assert.deepEqual(lanes.map(i=>ten.player.tuning[i]),[42,44,46,36,38,45,50,55,59,64]);
+  for(const s of lanes){
+    assert.ok(Math.abs(ten.stations[s]*1000-wireY(s,0,10))<1e-9);
+    for(const f of [1,5,12]){
+      const shape=grasp(digits,"Open",f,s,w);
+      assert.equal(shape.frets[s],f);
+      motion(digits,shape,s,55,1.4,0,1,w);
+    }
+  }
+  for(const e of ten.player.events){
+    if(e[7])continue;
+    for(const near of [false,true])
+      assert.ok(contact(ten.player,e[0],e,false,near,w).error<.01,"missed stroke at "+e[0]/RATE);
+  }
+  const b=new Session(module,ten,"wood");
+  const shape=grasp(digits,"Open",0,5,w);
+  b.command({shape,move:motion(digits,shape,0,120,1.4,0,1,w)});
+  b.render(8720,()=>{});
+  b.render(1,(_t,row)=>{
+    for(const s of [6,7,8,9])assert.ok(row[29+10*s]>0);
+  });
+  for(const direction of [1,-1]){
+    b.command({move:motion(digits,shape,0,90,1.4,direction,1,w)});
+    const edges=[];
+    b.render(8531,(_t,row,n)=>{
+      for(let j=0;j<n;j++)for(const s of lanes)if(row[j*STRIDE+31+10*s])edges.push(s);
+    });
+    assert.deepEqual(edges,direction===1?lanes:lanes.slice().reverse());
+  }
 });

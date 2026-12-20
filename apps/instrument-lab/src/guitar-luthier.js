@@ -5,7 +5,7 @@ import * as T from "three";
 import {RoundedBoxGeometry} from "three/examples/jsm/geometries/RoundedBoxGeometry.js";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {crownZ,wireY,wireZ} from "./guitar-posture.js";
-import {HARMONICS,SURFACE,TIP,FINGERS,STOP} from "./guitar-engine.js";
+import {HARMONICS,SURFACE,TIP,FINGERS,STOP,order} from "./guitar-engine.js";
 
 const {PI,cos,sin,pow}=Math;
 export const v=(...p)=>new T.Vector3(...p);
@@ -119,14 +119,21 @@ function rosette(){
 function fingerboard(parent,wood,plan){
   const {ebony,bone,steel,cedar,brass,rose,string}=wood;
   const nut=plan.saddle-.65;
+  const count=plan.stations.length,side=count/2;
+  const outer=order(count),extra=count-6;
+  const broad=extra*.0044,half=.0255+broad;
   const zAt=x=>crownZ((x-plan.saddle)*1000)/1000;
-  const width=x=>.051+(x-nut)*(.009/-nut);
+  const width=x=>.051+(x-nut)*(.009/-nut)+extra*(.0088+.0029*(x-nut)/.65);
   const board=new T.Shape();
-  board.moveTo(nut,.0255);
+  board.moveTo(nut,half);
   board.lineTo(.115,width(.115)/2);
-  // The last fret has to clear the soundhole.
-  board.quadraticCurveTo(.097,0,.115,-width(.115)/2);
-  board.lineTo(nut,-.0255);board.closePath();
+  // Scallop the end to clear the hole, leaving both pieces of fret 19.
+  const [mouth,y0,r]=plan.mouth;
+  for(let j=0;j<=64;j++){
+    const y=(.5-j/64)*width(.115);
+    board.lineTo(Math.min(.115,mouth-Math.sqrt(Math.max(0,(r+.00075)**2-(y-y0)**2))),y);
+  }
+  board.lineTo(nut,-half);board.closePath();
   const slab=plank(parent,board,.0004,.0056,ebony);
   const pos=slab.geometry.attributes.position;
   for(let j=0;j<pos.count;j++){
@@ -137,11 +144,11 @@ function fingerboard(parent,wood,plan){
   for(let f=1;f<=19;f++){
     const x=nut+.65*(1-pow(2,-f/12));
     const w=width(x)/2-.00044;
-    const gap=f===19?.015:0;
+    const gap=f===19?.024:0;
     const z=zAt(x)-.00086;
     for(const sign of [-1,1])rod(parent,[x,gap*sign,z],[x,w*sign,z],.00086,steel);
   }
-  carved(parent,[.004,.051,.0081],bone,[nut-.002,0,.004],.00038);
+  carved(parent,[.004,half*2,.0081],bone,[nut-.002,0,.004],.00038);
   // Half-ellipses sweep into the wide heel. Its taper is visible through
   // the open sides and when the visitor turns the guitar around.
   const profile=[],faces=[],uv=[];
@@ -153,7 +160,7 @@ function fingerboard(parent,wood,plan){
     for(let j=0;j<=36;j++){
       const a=PI*j/36;
       const r=h<.025?1:1-.65*sin(a)*Math.min(1,(h-.021)/.073);
-      profile.push(x,w*r*cos(a),.0003-h*sin(a));uv.push(i/9,j/36);
+      profile.push(x,(w+broad+extra*.00145*(x-nut)/.65)*r*cos(a),.0003-h*sin(a));uv.push(i/9,j/36);
       const k=37*i+j;
       if(i&&j)faces.push(k-38,k-37,k,k-38,k,k-1);
     }
@@ -163,42 +170,45 @@ function fingerboard(parent,wood,plan){
   g.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
   g.setIndex(faces);g.computeVertexNormals();
   mesh(parent,g,cedar);
-  // Slotted pegbox, measured rake, envelope, roller pitch and slot size.
+  // Extend both rows by two roller pitches for the wider board.
   const head=group(parent);
   head.position.set(nut-.004,0,0);head.rotation.y=-.31416;
   const block=new T.Shape();
-  block.moveTo(0,.0255);block.lineTo(-.014,.032);block.lineTo(-.119,.037);
-  block.bezierCurveTo(-.126,.036,-.115,.022,-.127,.019);
-  block.quadraticCurveTo(-.122,.009,-.13,0);
-  block.quadraticCurveTo(-.122,-.009,-.127,-.019);
-  block.bezierCurveTo(-.115,-.022,-.126,-.036,-.119,-.037);
-  block.lineTo(-.014,-.032);block.lineTo(0,-.0255);block.closePath();
+  const run=.035*(side-3),flare=.0039*extra,slotY=.017+flare*.55;
+  block.moveTo(0,half);block.lineTo(-.014,.032+flare);block.lineTo(-.119-run,.037+flare);
+  block.bezierCurveTo(-.126-run,.036+flare,-.115-run,.022+flare,-.127-run,.019+flare*.4);
+  block.quadraticCurveTo(-.122-run,.009,-.13-run,0);
+  block.quadraticCurveTo(-.122-run,-.009,-.127-run,-.019-flare*.4);
+  block.bezierCurveTo(-.115-run,-.022-flare,-.126-run,-.036-flare,-.119-run,-.037-flare);
+  block.lineTo(-.014,-.032-flare);block.lineTo(0,-half);block.closePath();
   for(const sign of [-1,1]){
-    const slot=new T.Path(),y=sign*.017;
-    slot.absarc(-.017,y,.007,-PI/2,PI/2,false);
-    slot.absarc(-.111,y,.007,PI/2,3*PI/2,false);
+    const slot=new T.Path(),y=sign*slotY,radius=.007+.001*extra;
+    slot.absarc(-.017,y,radius,-PI/2,PI/2,false);
+    slot.absarc(-.111-run,y,radius,PI/2,3*PI/2,false);
     slot.closePath();block.holes.push(slot);
   }
   plank(head,block,-.017,.0164,cedar,.0005);
   plank(head,block,.00008,.0015,rose,.00014);
   for(const sign of [-1,1]){
-    carved(head,[.096,.0016,.012],brass,[-.068,sign*.035,-.008]);
-    for(let i=0;i<3;i++){
+    carved(head,[.096+run,.0016,.012],brass,[-.068-run/2,sign*(.035+flare),-.008]);
+    for(let i=0;i<side;i++){
       const x=-.029-.035*i;
-      rod(head,[x,sign*.008,-.007],[x,sign*.026,-.007],.0046,bone);
-      rod(head,[x,sign*.032,-.007],[x,sign*.039,-.007],.006,brass);
-      rod(head,[x,sign*.039,-.007],[x,sign*.040,-.007],.0027,steel);
-      rod(head,[x,sign*.038,-.007],[x,sign*.045,-.007],.0018,brass);
-      bead(head,[x,sign*.048,-.007],[.0085,.004,.0055],bone);
-      const s=sign===-1?i:5-i;
-      const y=wireY(s,-650)/1000;
-      const target=head.localToWorld(v(x,sign*(.019-.002*i),-.0024));
+      const axle=t=>[x,sign*(flare+t),-.007];
+      rod(head,[x,sign*(slotY-.009-extra*.001),-.007],axle(.026),.0046,bone);
+      rod(head,axle(.032),axle(.039),.006,brass);
+      rod(head,axle(.039),axle(.040),.0027,steel);
+      rod(head,axle(.038),axle(.045),.0018,brass);
+      bead(head,axle(.048),[.0085,.004,.0055],bone);
+      const s=outer[sign===-1?i:count-1-i];
+      const y=wireY(s,-650,count)/1000;
+      const tie=slotY+.001*(side-1-2*i);
+      const target=head.localToWorld(v(x,sign*tie,-.0024));
       const wire=plan.wood.wires[s];
       rod(parent,[nut,y,wireZ(wire,-650,0)/1000],target.toArray(),wire[7]/2,string[s]);
       const coil=[];
       for(let k=0;k<=72;k++){
         const a=k*PI/12;
-        coil.push([x-.00495*sin(a),sign*(.019-.002*i-.000036*k),-.007+.00495*cos(a)]);
+        coil.push([x-.00495*sin(a),sign*(tie-.000036*k),-.007+.00495*cos(a)]);
       }
       piping(head,coil,.00045,string[s],94);
     }
@@ -219,13 +229,20 @@ function bridge(parent,wood,a){
   outline.closePath();
   const foot=plank(parent,outline,.00035,.0039,rose);
   foot.position.x=center;
-  carved(parent,[.009,.0808,.0044],ebony,[a.saddle,0,.0064]);
-  const bass=a.wood.wires[0][9],treble=a.wood.wires[5][9];
-  const saddle=carved(parent,[.0024,.079,.004],bone,[a.saddle,0,.00235+(bass+treble)/2],.00037);
-  saddle.rotation.x=Math.atan2(treble-bass,a.stations[5]-a.stations[0]);
-  carved(parent,[.013,.0808,.00435],rose,[center+.007,0,.00655]);
-  for(const dx of [.001,.013])carved(parent,[.001,.0805,.0007],bone,[center+dx,0,.00865],.00014);
-  for(let i=0;i<6;i++){
+  const span=Math.max(...a.stations)-Math.min(...a.stations)+.0223;
+  carved(parent,[.009,span,.0044],ebony,[a.saddle,0,.0064]);
+  // Crown passes through every wire's underside at the saddle.
+  const saddle=carved(parent,[.0024,span-.0018,.004],bone,[a.saddle,0,.00635],.00037);
+  const p=saddle.geometry.attributes.position;
+  for(let i=0;i<p.count;i++){
+    const u=Math.min(1,Math.max(0,(p.getY(i)-a.stations[0])/(a.stations[5]-a.stations[0])));
+    const height=a.wood.wires[0][9]*(1-u)+a.wood.wires[5][9]*u;
+    p.setZ(i,p.getZ(i)+(height-.004)*(.5+p.getZ(i)/.004));
+  }
+  saddle.geometry.computeVertexNormals();
+  carved(parent,[.013,span,.00435],rose,[center+.007,0,.00655]);
+  for(const dx of [.001,.013])carved(parent,[.001,span-.0003,.0007],bone,[center+dx,0,.00865],.00014);
+  for(let i=0;i<a.stations.length;i++){
     const y=a.stations[i];
     const x=center+.007;
     const row=[[a.saddle,y,wireZ(a.wood.wires[i],0,0)/1000],[x-.007,y,.00446],[x+.006,y,.0044],
@@ -375,14 +392,14 @@ function vibratingWire(root,card,index,material){
         }
       }
       const z=back?(crownZ(-1000*x)*.001+radius+wire[8]*(1-f)):wireZ(wire,-1000*x,fret)*.001;
-      const y=wireY(index,-1000*x)*.001;
+      const y=wireY(index,-1000*x,d.card.wires.length)*.001;
       for(let j=0;j<sides;j++){
         const s=i*sides+j;
         coords.setXYZ(s,card.saddle-x,y+scale*dy+normals.getY(s)*radius,z+scale*dz+normals.getZ(s)*radius);
       }
     }
     coords.needsUpdate=true;
-    dot.position.set(card.saddle-length-inset,wireY(index,-1000*length)*.001,crownZ(-1000*length)*.001+.0015);
+    dot.position.set(card.saddle-length-inset,wireY(index,-1000*(length+inset),d.card.wires.length)*.001,crownZ(-1000*length)*.001+.0015);
     dot.visible=fret>0&&!d.showHands;
   };
 }
@@ -392,7 +409,7 @@ export function makeGuitar(scene,a){
   const steel=enamel(0xd2c4ab,.29,.78), brass=enamel(0xc39147,.26,.87);
   const wood={spruce,rose,cedar:enamel(0x642d12,.38),bone:enamel(0xf3dfb2,.33),
     ebony:enamel(0x110d0a,.69),brass,steel,
-    string:Array.from({length:6},(_,i)=>i<3?enamel(0xe0d6c9,.34,.67):enamel(0xd2c5a4,.28,.22))};
+    string:a.stations.map((_,i)=>i<3||i>=6?enamel(0xe0d6c9,.34,.67):enamel(0xd2c5a4,.28,.22))};
   wood.cedar.side=T.DoubleSide;
   const top=group(instrument),back=group(instrument),sides=group(instrument),bars=group(instrument);
   const surface=group(instrument),foot=group(instrument),neck=group(instrument),wires=group(instrument);

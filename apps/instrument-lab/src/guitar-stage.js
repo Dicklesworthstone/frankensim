@@ -1,6 +1,7 @@
 import * as T from "three";
 import {makeGuitar,v} from "./guitar-luthier.js";
 import {makeHands} from "./guitar-hands.js";
+import {HALL,instrument} from "./guitar-engine.js";
 
 const [loadRenderer]=Object.values(import.meta.glob("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
 const {PI,cos,sin,exp,min,max}=Math;
@@ -50,8 +51,17 @@ export async function makeStage(canvas,a,report) {
   lamp(0xffd59d,.54,-.33,-.73,-.55);
   const stand=new T.Group();
   scene.add(stand);
-  const instrument=makeGuitar(stand,a);
-  const player=makeHands(stand,a);
+  const models=new Map();
+  function setup(n){
+    if(!models.has(n)){
+      const plan=instrument(a,n===10?"ten-wood":"wood"),group=new T.Group();
+      const guitar=makeGuitar(group,plan),player=makeHands(group,plan);
+      models.set(n,{group,guitar,player});
+      stand.add(group);
+    }
+    for(const [count,model] of models)model.group.visible=count===n;
+    return models.get(n);
+  }
   const backdrop=salon(scene);
   const camera=new T.PerspectiveCamera(27,1,.007,8);
   const target=v(0,0,0);
@@ -59,15 +69,20 @@ export async function makeStage(canvas,a,report) {
   // and heel, so varying the tilt on a phone never crops a bout.
   const envelope=[];
   for(const [x,y] of a.outline)for(const z of [-.103,.013])envelope.push(v(x,y,z));
-  for(const x of [-.461,-.34])for(const y of [-.055,.055]){
-    envelope.push(v(x,y,-.047),v(x,y,.003));
+  const ends=new Map();
+  for(const n of [6,10]){
+    const end=envelope.slice(),reach=n===10?.528:.461,w=n===10?.07:.055;
+    for(const x of [-reach,-.34])for(const y of [-w,w]){
+      end.push(v(x,y,n===10?-.081:-.06),v(x,y,.003));
+    }
+    ends.set(n,end);
   }
   const corner=v();
   function fit(aim,distance){
     let projected=0;
     for(let pass=0;pass<3;pass++){
       let x0=8,x1=-8,y0=8,y1=-8;
-      for(const point of envelope){
+      for(const point of ends.get(latest.card.wires.length)){
         corner.copy(point).applyQuaternion(stand.quaternion).sub(aim);
         const ratio=distance/(distance-corner.z),x=corner.x*ratio,y=corner.y*ratio;
         x0=min(x0,x);x1=max(x1,x);y0=min(y0,y);y1=max(y1,y);
@@ -110,7 +125,10 @@ export async function makeStage(canvas,a,report) {
     }
     camera.aspect=w/h;
     const compact=framing==="full"?T.MathUtils.smoothstep(1.9-camera.aspect,0,.72):0;
-    if(grip&&framing==="left")target.x=a.saddle+grip.wrist[0]*.001;
+    if(grip&&framing==="left"){
+      target.x=a.saddle+grip.wrist[0]*.001;
+      target.y=grip.wrist[1]*.001-.024;
+    }
     if(grip&&framing==="right"){
       target.x=a.saddle-grip.wrist[2]*(latest.build==="bridge"&&!latest.manual?.00051:.001);
       target.y=grip.wrist[3]*.0005;
@@ -181,8 +199,9 @@ export async function makeStage(canvas,a,report) {
     running=true;
     const d=latest;
     try {
-      if(!layout(player(d)))return;
-      instrument(d);
+      const model=setup(d.card.wires.length);
+      if(!layout(model.player(d)))return;
+      model.guitar(d);
       backdrop(d);
       if(device)await renderer.renderAsync(scene,camera);
       else renderer.render(scene,camera);
@@ -317,7 +336,7 @@ function salon(scene){
     room.visible=["whole","hands","inside","air"].includes(d.view);
     if(last===d.ear)return;
     last=d.ear;
-    const [width,length,height,x,z,y]=d.ear===83?[7.5,9.2,4.8,3.55,3.1,1.12]:[4.8,5.6,3.1,2.1,1.9,1.12];
+    const [width,length,height,x,z,y]=d.ear===HALL?[7.5,9.2,4.8,3.55,3.1,1.12]:[4.8,5.6,3.1,2.1,1.9,1.12];
     const cx=width/2-x,cz=length/2-z;
     for(let j=0;j<4;j++){
       const piece=room.children[j],a=j*PI/2;

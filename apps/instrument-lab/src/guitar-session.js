@@ -1,16 +1,16 @@
 // Same sample clock for the two hands. Notes start only after the
 // fretting hand seats. Between strokes the instrument keeps evolving.
-import {Guitar} from "./guitar-engine.js";
+import {Guitar,stringName} from "./guitar-engine.js";
 
 export class Session {
   constructor(module,assembly,build){
     this.guitar=new Guitar(module,assembly,build,true);
     this.now=0;
     this.queue=[];
-    this.release=new Float64Array(6);
+    this.release=new Float64Array(this.guitar.count);
     this.ready=0;
     this.openAt=0;
-    this.digits=new Int8Array(6);
+    this.digits=new Int8Array(this.guitar.count);
     this.busy=new Float64Array(4);
   }
   add(time,op,s,params){
@@ -26,7 +26,7 @@ export class Session {
       case "damp": b.box_stop(s);return true;
       case "silence":
         b.box_lift_wrist();
-        for(let i=0;i<6;i++)b.box_stop(i);
+        for(let i=0;i<this.guitar.count;i++)b.box_stop(i);
         return true;
       case "lift":
         if(!this.digits[s])return true;
@@ -62,7 +62,7 @@ export class Session {
       this.busy.fill(0);this.release.fill(0);
       this.add(t,"silence");
       let planting=Math.max(t,this.openAt);
-      for(let i=0;i<6;i++){
+      for(let i=0;i<this.guitar.count;i++){
         if(this.digits[i]){
           this.add(t,"lift",i);
           planting=t+480;
@@ -99,7 +99,7 @@ export class Session {
     while(this.now<end){
       let event=this.queue[0];
       while(event&&event.time<=this.now){
-        if(!this.dispatch(event))throw Error(event.op+" failed on string "+(6-event.s));
+        if(!this.dispatch(event))throw Error(event.op+" failed on string "+stringName(event.s));
         this.queue.shift();
         event=this.queue[0];
       }

@@ -1,11 +1,11 @@
 // Keep the pressure, plotted loads and edge crossings at 48 kHz.
 // Under way, draw at the last 1/240 s boundary. At rest, reconstruct
 // even the 1-sample steps from short, exact physical checkpoints.
-import {INTERVAL,STRIDE,SECTION} from "./guitar-engine.js";
+import {INTERVAL,STRIDE,SECTION,STUDIO,HALL,CAPACITY} from "./guitar-engine.js";
 export const PERIOD=200;
 const SHORT=1600;
-const channels=[0,1,2,3,4,82,83];
-for(let s=0;s<6;s++)for(const j of [2,5,6,8,9])channels.push(22+s*10+j);
+const channels=[0,1,2,3,4,STUDIO,HALL];
+for(let s=0;s<CAPACITY;s++)for(const j of [2,5,6,8,9])channels.push(22+s*10+j);
 const pack=Int16Array.from({length:STRIDE},(_,i)=>channels.indexOf(i));
 const width=channels.length;
 const capture=t=>(PERIOD-t%PERIOD)%PERIOD;
