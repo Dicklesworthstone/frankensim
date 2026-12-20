@@ -37,6 +37,7 @@ main {
 
 header {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
@@ -167,7 +168,7 @@ button[aria-pressed="true"] {
   align-items: stretch;
 }
 @media (max-width: 980px) {
-  .workspace { grid-template-columns: 1fr; }
+  .workspace { grid-template-columns: minmax(0, 1fr); }
 }
 
 .card, .stage, .forces, .playbox {
@@ -184,6 +185,7 @@ button[aria-pressed="true"] {
 }
 .tools {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
@@ -548,13 +550,19 @@ dialog p { margin: 0 0 8px; font-size: 13px; line-height: 1.55; color: #c7d9d3; 
 
 .header-actions {
   display: flex;
+  max-width: 100%;
   align-items: center;
   gap: 8px;
   flex-wrap: wrap;
 }
+.header-actions a {
+  color: var(--mint);
+  font-size: 13px;
+  text-underline-offset: 3px;
+}
 #device-select {
   font-size: 13px;
-  max-width: 300px;
+  max-width: min(100%, 300px);
 }
 #fsim-editor {
   max-width: 780px;
@@ -574,12 +582,27 @@ dialog p { margin: 0 0 8px; font-size: 13px; line-height: 1.55; color: #c7d9d3; 
 }
 .editor-footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   margin-top: 10px;
 }
 .error-msg {
+  overflow-wrap: anywhere;
   font-size: 12px;
   color: #ff8e8e;
+}
+
+@media (max-width: 980px) {
+  /* Keep the aperture indicators together inside each playable key. */
+  .keys { grid-template-columns: repeat(auto-fit, minmax(74px, 1fr)); }
+}
+@media (max-width: 540px) {
+  main { padding: 12px 10px 20px; }
+  .header-actions { width: 100%; }
+  #device-select { flex: 1 0 100%; max-width: 100%; }
+  .switch, .row:not(.direction) { flex-wrap: wrap; }
+  .camera { margin-left: auto; }
+  dialog { padding: 14px; }
 }

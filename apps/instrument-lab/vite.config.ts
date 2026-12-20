@@ -10,6 +10,10 @@ process.env.VITE_SITE_URL ??= "https://frankensim-struck.vercel.app/";
 
 const here = fileURLToPath(new URL(".", import.meta.url));
 const hasHarpsichord = existsSync(resolve(here, "public/data/k208-cantabile/catalog.json"));
+// Build the editor against a newly linked pressure/flow module beside the
+// reviewed one. Keep Vite's ?url handling, including content hashing and base.
+const ductModule = process.env.AEROACOUSTIC_WASM && resolve(process.env.AEROACOUSTIC_WASM);
+if (ductModule && !statSync(ductModule).isFile()) throw new Error("AEROACOUSTIC_WASM must be a file");
 
 /** SHA-256 over every file under `dir` (relative path and bytes, in path order), first 12 hex digits. */
 function treeHash(dir: string): string {
@@ -100,6 +104,9 @@ function versionedLive(): Plugin {
 // are plain static files under public/live and never pass through the bundler.
 export default defineConfig({
   plugins: [versionedLive(), assetHashes()],
+  resolve: {
+    alias: ductModule ? [{ find: /^\.\/aeroacoustic\.wasm(?=\?url$|$)/, replacement: ductModule }] : [],
+  },
   define: { "import.meta.env.VITE_HAS_HARPSICHORD": JSON.stringify(hasHarpsichord) },
   build: {
     target: "es2022",
@@ -121,7 +128,7 @@ export default defineConfig({
   server: {
     port: 5199,
     strictPort: false,
-    fs: { allow: ["../..", "../../../franken_threed/tools/ingest"] },
+    fs: { allow: ["../..", "../../../franken_threed/tools/ingest", ...(ductModule ? [ductModule] : [])] },
     watch: { ignored: ["**/target/**", "**/dist/**", "**/dist-cf/**", "**/.wrangler/**", "**/.vercel/**"] },
   },
 });

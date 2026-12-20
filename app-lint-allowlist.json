@@ -2,9 +2,6 @@
   "schema": "frankensim-app-lint-allowlist-v1",
   "bead": "frankensim-rc-1109-root-3gc12.13.5",
   "entries": [
-    {"crate_path": "apps/instrument-lab/engine-drum", "app": "apps/instrument-lab", "bead": "frankensim-rc-1109-root-3gc12.12.5", "origin": "core solve", "reason": "legacy prepared modal drum engine awaiting convergence onto fs-runtime"},
-    {"crate_path": "apps/instrument-lab/engine-kit", "app": "apps/instrument-lab", "bead": "frankensim-rc-1109-root-3gc12.12.5", "origin": "core solve", "reason": "wraps fs-vkplate live drum kit directly before fs-runtime migration"},
-    {"crate_path": "apps/instrument-lab/engine-piano", "app": "apps/instrument-lab", "bead": "frankensim-rc-1109-root-3gc12.12.5", "origin": "in-app model", "reason": "reduced live grand piano kernel awaiting composition migration"},
     {"crate_path": "apps/kitchen-lab/engine-carrier", "app": "apps/kitchen-lab", "bead": "frankensim-2scha", "origin": "in-app model", "reason": "kitchen-lab insulated carrier parity kernel and 4D fast-estimate mirror awaiting fs-runtime assembly migration"},
     {"crate_path": "apps/kitchen-lab/engine-kitchen", "app": "apps/kitchen-lab", "bead": "frankensim-2scha", "origin": "core solve", "reason": "21-crate live WASM kitchen physics workbench awaiting generic fs-runtime assembly lowering"},
     {"crate_path": "apps/kitchen-lab/engine-oven", "app": "apps/kitchen-lab", "bead": "frankensim-2scha", "origin": "in-app model", "reason": "kitchen-lab oven parity kernel awaiting fs-runtime assembly migration"},

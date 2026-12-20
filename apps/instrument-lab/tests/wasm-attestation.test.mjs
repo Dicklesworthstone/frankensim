@@ -60,6 +60,12 @@ test('apps/wasm-manifest.json governs every primary browser WASM artifact and ex
   assert.ok(Array.isArray(manifest.entries) && manifest.entries.length >= 10);
 
   for (const entry of manifest.entries) {
+    if (entry.output_wasm.startsWith('apps/instrument-lab/')) {
+      const cargo = readFileSync(resolve(repoRoot, entry.crate_dir, 'Cargo.toml'), 'utf8');
+      assert.equal(cargo.match(/^name\s*=\s*"([^"]+)"/m)?.[1], entry.id);
+      assert.ok(existsSync(resolve(repoRoot, entry.lockfile)), entry.id);
+      if (entry.attestation_source) assert.ok(existsSync(resolve(repoRoot, entry.attestation_source)), entry.id);
+    }
     const wasmPath = resolve(repoRoot, entry.output_wasm);
     const jsPath = resolve(repoRoot, entry.output_js);
     assert.ok(existsSync(wasmPath), `missing WASM for ${entry.id}: ${entry.output_wasm}`);
@@ -72,7 +78,7 @@ test('apps/wasm-manifest.json governs every primary browser WASM artifact and ex
 test('build_attestation validator accepts canonical payload and refuses schema/lock/git mismatches', () => {
   const valid = JSON.stringify({
     schema: 'frankensim.wasm-build-attestation.v1',
-    crate_name: 'fs-live-piano',
+    crate_name: 'fs-impact-strings',
     feature_set: 'default',
     git_head: '9e3ff602ed000000000000000000000000000000',
     cargo_lock_blake3: 'a'.repeat(64),
@@ -80,11 +86,11 @@ test('build_attestation validator accepts canonical payload and refuses schema/l
     built_at_utc: '2026-12-18T05:00:00Z',
   });
   const ok = verifyBuildAttestation(valid, {
-    crate_name: 'fs-live-piano',
+    crate_name: 'fs-impact-strings',
     git_head: '9e3ff602ed000000000000000000000000000000',
     cargo_lock_blake3: 'a'.repeat(64),
   });
-  assert.equal(ok.crate_name, 'fs-live-piano');
+  assert.equal(ok.crate_name, 'fs-impact-strings');
 
   // Planted negative controls: schema mismatch, lock mismatch, git mismatch, missing field.
   assert.throws(

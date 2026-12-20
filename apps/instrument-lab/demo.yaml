@@ -1,15 +1,19 @@
 schema: frankensim.demo-manifest.v1
 demo_id: instrument-lab
-title: "Physical-Modeling Musical Instrument Lab & Piano Live Engine"
+title: "Instrument Lab · Live physical models and recorded solves"
 physics_kind: live-wasm-physics
 owner_crates:
   - fs-instruments
   - fs-couple
   - fs-psycho
-wasm_module_id: engine-piano
+  - fs-vkplate
+  - fs-modal
+  - fs-impact-strings
+  - fs-surface-live
+wasm_module_id: fs-impact-strings
 claim_id: claim:demo:instrument-lab-v1
 evidence_id: evidence:instrgrade-31-targets-bark-w1
 policy_id: policy:fs-app-lint-v1:Estimated
 trace_id: trace:apps-instrument-lab-piano-wasm
 verify_cmd: "bash scripts/e2e/verify_piano_docs_and_mechanisms.sh && bash scripts/e2e/verify_wasm_matrix_and_shipped_m6.sh"
-no_claim: "Estimated acoustic synthesis and Bark-W1 perceptual grading; not recording-studio measurement"
+no_claim: "Acoustic estimates from reduced models. Bark-W1 compares spectra and cannot establish perceptual equivalence."

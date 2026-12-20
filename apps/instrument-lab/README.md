@@ -9,14 +9,15 @@ Two tracks, always labelled:
   examples in `crates/fs-couple/examples`, with every clip's command, render time and energy
   closure parsed from its own log. One fixed playback gain per comparison; nothing is
   normalized, equalized or reverberated.
-- **Live** — WebAssembly engines that compute sound in the browser: `engine-kit` (the
-  `fs-vkplate` drum-kit solver itself on a coarser grid, one Worker per piece) and
-  `engine-piano` (a lean kernel that steps the grand piano's own equations for the sounding
-  keys only, validated against the reference `Instrument`). `engine-drum` is the earlier modal
-  drum (FE heads, eigen-solver, prepared linear impact engine), no longer on the page. A
+- **Live** runs the physical models in WebAssembly. `fs-surface-live` uses
+  `fs-vkplate` on a coarser grid with one Worker per piece.
+  `fs-impact-strings` steps the interacting impactors, strings, pads and board
+  for the active keys, validated against the reference `Instrument`.
+  `fs-diaphragm-live` models gas-coupled diaphragms using finite-element modes
+  and a prepared linear impact engine. A
   native build with the cargo feature `kernel` and `"mechanics":"kernel"` steps the same
   description as a graph on the composition kernel (fs-couple's `ImpactGraph` on fs-system;
-  no contact loss), held to the prepared engine's pressure by `engine-drum/tests/kernel_engine.rs`.
+  no contact loss), held to the prepared engine's pressure by `../../crates/fs-diaphragm-live/tests/kernel_engine.rs`.
 
 ## Where each part's behaviour comes from
 
@@ -32,12 +33,12 @@ The classes match the other demos:
 | Offline kit renders (five drums, hi-hats, crash, ride, splash) | core solve. The drums are built from sourced material cards by default. `--preset-heads` gives the recording-fitted heads | `crates/fs-vkplate`, `kit` example | fs-vkplate |
 | Offline grand piano | core solve: a composition of FrankenSim owners. Its geometry is derived from sources and approximate, not a measured specimen | `crates/fs-couple/examples/grand_piano` | fs-couple and the owners it calls |
 | Native wind, resolved-flow, string, lip, voice and mesh-plate renders | core solve | fs-couple binaries `music_render`, `material_strings`, `finite_gas_string` | fs-couple |
-| Live kit | core solve on a grid 2.5 to 8 times coarser than the offline renders. Without imported material packs, the drums are the recording-fitted presets of 96ccf8f1b, and the engine reports "head loss: FITTED" for them. The presets fix the head tensions, the strike point, the stick loss (0.05 s/m) and the kick's felt crown and pillow; the snare wires are plain fitted strings | `engine-kit/src/lib.rs`, wrapping `fs_vkplate::live` | fs-vkplate |
-| Live piano | in-app model: a reduced re-implementation of the grand piano's equations. Only the sounding keys' strings move, unless the silent bank is enabled. Partials are capped per key. There is one mechanical step per sample, where the reference default is four, and the dampers are a K-point pad | `engine-piano/src/kernel.rs` | fs-couple (exact zero-order-hold modal maps, baffled radiation, air path), fs-material (`WoolFelt`, gas), fs-modal, fs-nlmodal, fs-matdb |
-| Modal drum (`engine-drum`, not on the page) | core solve: fs-couple's prepared linear impact engine on finite-element heads; the native `kernel` feature steps it as a graph on the composition kernel | `engine-drum/src/engine.rs`, `instrument.rs` | fs-couple, fs-plate, fs-modal, fs-dcontact, fs-la, fs-exec |
+| Live kit | Core solve on a grid 2.5 to 8 times coarser than the offline renders. Without imported material packs, the drums use the recording-fitted presets of 96ccf8f1b, and the engine reports "head loss: FITTED" for them. The presets fix head tensions, strike point, stick loss (0.05 s/m) and the kick's felt crown and pillow. The snare wires are plain fitted strings. | `../../crates/fs-surface-live/src/lib.rs`, wrapping `fs_vkplate::live` | fs-vkplate |
+| Live piano | Reduced model. Only the sounding keys' strings move unless the silent bank is enabled. Partials are capped per key. The default is one mechanical step per sample. The reference defaults to four. A K-point pad models the damper. | `../../crates/fs-impact-strings/src/kernel.rs` | fs-couple (exact zero-order-hold modal maps, baffled radiation, air path), fs-material (`WoolFelt`, gas), fs-modal, fs-nlmodal, fs-matdb |
+| Modal drum (earlier model) | The prepared linear impact engine on finite-element heads. The native `kernel` feature steps it as a graph on the composition kernel. | `../../crates/fs-diaphragm-live/src/engine.rs`, `instrument.rs` | fs-couple, fs-plate, fs-modal, fs-dcontact, fs-la, fs-exec |
 | Live drum via generic assembly binding (`?engine=assembly`) | core solve: loads `examples/assemblies/drum_strike.fsim` and its three material packs directly through the generic `fs-runtime-wasm` binding with dynamic `SnapshotDescriptor` offsets and no app engine crate | `src/live/assemblyRuntime.mjs`, `src/live/assemblyDrumClient.ts`, `public/live/assembly/worker.js` | fs-runtime-wasm, fs-runtime, fs-fsim, fs-system |
 | Assembly explorer (`assemblies.html`) | core solve: interactive scalar inputs, deterministic stepping and native probe/ledger readouts for admitted assemblies | `src/assemblyExplorer.ts`, `public/live/assembly/explorer-worker.js` | fs-runtime-wasm, fs-runtime, fs-system |
-| GPU kit renders | the fs-vkplate step ported to CUDA; the CPU solver stays the reference. The equations changed after the last CPU/GPU comparison (see its README) | `render-gpu/src/kernel.cu` | fs-vkplate (`Instrument::image`) |
+| GPU kit renders | the fs-vkplate grid update ported to CUDA. The CPU solver remains the reference. The equations changed after the last CPU/GPU comparison (see its README) | [accelerator kernel](../../crates/fs-surface-accelerator/src/kernel.cu) | fs-vkplate (`Instrument::image`) |
 | Piece levels and the Strandbar mix | scripted. Each live piece has one gain, matched on the 5x grid to the Salamander overheads' loudness. Strandbar's three parts are balanced against the recording's band energies | `public/live/kit/levels.js`, `engine_levels.json`, `tools/strandbar.py` | — |
 | Hi-hat pedal, MIDI articulations, player-piano arrangement | scripted performer input. The pedal is 0 to 80 N with a 120 ms ramp. The General MIDI interpretation is not a measured foot trajectory | `src/player/`, `src/midi/` | — |
 | Grades | measured against recordings, beside a real-vs-real ruler | `tools/kitgrade.py`, `tools/verisim.py` | — |
@@ -49,8 +50,9 @@ The classes match the other demos:
 | `index.html`, `src/` | the page (Vite, TypeScript, three.js; no framework) |
 | `src/live/` | live section UIs and typed clients for the engine workers |
 | `public/live/` | engine wasm + module workers + the AudioWorklet sink (static, unbundled; a build serves them under `live/<hash>/`, see Rebuilding) |
-| `engine-kit/`, `engine-piano/`, `engine-drum/` | the live engines (standalone cargo workspaces) |
-| `render-gpu/` | offline kit renders on an NVIDIA GPU when one is present (one persistent CUDA kernel stepping the exported fs-vkplate instrument; batches, chunks, both GPUs), on the CPU otherwise; see its README for the measured agreement and speed |
+| `../../crates/fs-surface-live/`, `../../crates/fs-impact-strings/`, `../../crates/fs-diaphragm-live/` | Standalone Cargo workspaces for live impact simulations |
+| [Moving friction contacts](../../crates/fs-sliding-spans/CONTRACT.md) | Live violin build, control descriptions, physical units and model limits |
+| [Surface accelerator](../../crates/fs-surface-accelerator/) | Offline grid renders use the exported fs-vkplate state on CUDA or the CPU. Its README covers batches, chunks and CPU comparisons. |
 | `public/live/mix-worklet.js`, `lane.js` | `fs-live-mix`: sums frame-stamped lanes from several engine Workers in lock-step with the AudioContext clock |
 | `tools/strandbar.py` | builds the Strandbar studio loop and the live engines' score and levels (`data/strandbar.json`) |
 | `tools/build_data.py` | turns a render campaign into `public/{audio,img,data,viz}` |
@@ -158,7 +160,7 @@ General MIDI articulations, not a measured foot trajectory. Fast gestures may
 not reach their requested gap before the next event. Seeking restores the
 appropriate pedal target without replaying earlier strikes.
 
-Rebuild `engine-kit` together with the frontend for the `prepareHiHatPedal`
+Rebuild `fs-surface-live` together with the frontend for the `prepareHiHatPedal`
 export. An older engine is refused rather than silently replacing the shared
 pair with independent open/closed presets. The shared pair currently has no
 grid-specific loudness table; its declared gain is left unscaled.
@@ -233,7 +235,7 @@ batter and resonant head source bands, temperature, and the native statement
 that edge, hoop, shell and mount losses remain unknown. Cymbals and the hi-hat
 retain their existing loss laws under this drum-head selection.
 
-Rebuild `engine-kit` with the frontend for `withMaterialFilmLossCurve` and
+Rebuild `fs-surface-live` with the frontend for `withMaterialFilmLossCurve` and
 `withMaterialFilmLossCurveAndGasSources`. An older engine refuses the requested
 curve explicitly. This exposes the existing native model; it does not establish
 new acoustic-fidelity or real-time performance measurements.
@@ -258,6 +260,18 @@ closure on sleep and wake. Even with that gate, measured V8 WASM cost on the
 (`+27.6 us/step`). The browser page therefore leaves longitudinal waves off by
 default so they do not displace soundboard coordinates on slower hosts.
 
+## Declarative duct editor
+
+`tin-whistle.html` loads a .fsim description into a pressure-driven jet and
+duct model. The same editor accepts the two whistle descriptions and a flue
+pipe. To compare a new solver against the bundled module, build
+[`tools/aeroacoustic`](../../tools/aeroacoustic/) for
+`wasm32-unknown-unknown` and set `AEROACOUSTIC_WASM` to the absolute path of
+the resulting `aeroacoustic.wasm` when building the page. Vite bundles that
+module under its content hash. Leave the variable unset to build the control.
+The output comes from the pressure probe. The WAV download uses the captured
+frames from the live solve.
+
 ## Rebuilding
 
 The workspace needs its sibling repos at the `constellation.lock` pins. If the shared sibling
@@ -267,9 +281,9 @@ checkouts have drifted, build from an export with pinned siblings beside it
 1. Build the examples (release) with the viz patch applied in the export, then render the
    campaign; the exact command of every clip is in its "Run evidence" drawer on the page.
 2. `npm run data -- <campaign-dir> public`
-3. `engine-kit/build-wasm.sh` (it also writes `engine_levels.json`), `engine-piano/build-wasm.sh`
+3. `../../crates/fs-surface-live/build-wasm.sh` (it also writes `engine_levels.json`), `engine-piano/build-wasm.sh`
    (run it in the export: it links fs-couple by path) and, for the older drum section,
-   `engine-drum/build-wasm.sh`; they install into `public/live/`.
+   `../../crates/fs-diaphragm-live/build-wasm.sh`. They install into `public/live/`.
 4. `npm run build`, then `vercel deploy --prod --yes` (prebuilt `dist/`; see `vercel.json`).
 
 The live files are never bundled, and each Worker loads its glue, wasm and data relative to its own
@@ -1414,7 +1428,7 @@ older WASM refuse instead of substituting air.
 
 ## The live kit
 
-`engine-kit/build-wasm.sh` compiles `fs_vkplate::live` (wasm-bindgen) into `public/live/kit/`. Each
+`../../crates/fs-surface-live/build-wasm.sh` compiles `fs_vkplate::live` (wasm-bindgen) into `public/live/kit/`. Each
 piece gets its own Worker (`public/live/kit/worker.js`), which times a stroke at grid scales 2.5-8
 (the snare's 6-8: its 5x and 4x sound no closer to the 1x grid than 6x; the hats' also 4.5x: on 5x
 they ring a tonal line near 558 Hz, which 4.5x weakens or drops; the kick's 6-8, the rack tom's 5-6
@@ -1501,7 +1515,7 @@ adiabatic cavities and its existing loading/radiation approximations. This adds
 neither chemical reactions nor evolving gas temperature. Imported solid sources
 and gas sources compose, including sourced bending viscosity. Source-dependent
 playback keeps the declared pressure gain; the standard-material grid level
-table is not applied. Rebuild through `engine-kit/build-wasm.sh` to expose the
+table is not applied. Rebuild through `../../crates/fs-surface-live/build-wasm.sh` to expose the
 new source constructors; an older bundle or refused source cannot fall back to
 ordinary air or discard a selected solid-material model.
 
