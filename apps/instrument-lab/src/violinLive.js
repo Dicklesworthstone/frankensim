@@ -5,7 +5,7 @@ const label=midi=>names[midi%12]+(Math.floor(midi/12)-1)
 const roots=[55,62,69,76]
 const codes=['Z','S','X','D','C','V','G','B','H','N','M','K',',','Q','2','W','3','E','R','5','T','6','Y','U','8','I']
 const map=new Map(codes.map((key,index)=>[key===','?'Comma':(/^\d$/.test(key)?'Digit':'Key')+key,55+index-(index>12?1:0)]))
-const held=new Map(), buttons=[], strings=[], dots=[]
+const held=new Map(), buttons=[], strings=[], dots=[], numbers=[]
 const stringKeys=roots.map(()=>[]), pianoKeys=[]
 let expression
 const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
@@ -27,6 +27,7 @@ for(let i=0;i<4;i++){
   strings.push(shape('strings','path',{d:'M-170 '+(1.5-i)*8+' L-106 '+yString(i,-106)+' L222 '+yString(i,222)+' L'+x+' 0',
     fill:'none','stroke-width':1.4-.19*i,stroke:'#ffe1ad'}))
   dots.push(shape('fingers','circle',{r:5.7,fill:'#82e1cd',stroke:'#0f2225','stroke-width':1.5,opacity:0}))
+  numbers.push(shape('fingers','text',{fill:'#0f2225','font-size':8,'font-weight':700,'text-anchor':'middle'}))
 }
 function makeKey(parent,midi,string){
   const b=document.createElement('button')
@@ -121,7 +122,8 @@ function showNotes(){
     const bit=1<<i
     if(!(changedStrings&bit))continue
     strings[i].setAttribute('stroke',mask&bit?'#97fff3':'#ffe1ad')
-    dots[i].setAttribute('opacity',mask&bit?'1':'0')
+    dots[i].setAttribute('opacity',!physical&&mask&bit?'1':'0')
+    numbers[i].textContent=''
   }
   litStrings=mask
 }
@@ -305,6 +307,7 @@ function enable(){
       }
       if(!ready){
         ready=true
+        playerOptions()
         options()
         // Replay the last completed tap per string. Then sync sends its
         // release or restores the key still underneath on the audio clock.
@@ -326,6 +329,7 @@ function enable(){
   }catch(e){fail(e)}
 }
 function resetMeters(){
+  if(physical)study(rest)
   clearTimeout(roomTimer)
   roomTimer=undefined
   $('speed').textContent='0.00 m/s'
@@ -336,19 +340,31 @@ function resetMeters(){
   trace(false)
 }
 function probes(p){
-  const k=7*latest
+  if(physical)study(p)
+  const bowed=physical?p[34]:0
+  const lane=bowed&&!(bowed&(1<<latest))?31-Math.clz32(bowed):latest
+  const k=7*lane
   const active=p[k+2]>.001
   $('speed').textContent=(active?Math.abs(p[k+1]):0).toFixed(2)+' m/s'
   $('load').textContent=p[k+2].toFixed(2)+' N'
   $('heat').textContent=p[k+5].toFixed(1)+' K'
-  for(const i of playing.keys()){
+  for(let i=0;i<4;i++){
+    if(physical){
+      const finger=fingerNames.findIndex((_,f)=>p[36+10*f]&(1<<i))
+      const down=finger>=0&&p[42+10*finger]>0
+      dots[i].setAttribute('opacity',down?'1':'0')
+      numbers[i].textContent=down?String(finger+1):''
+      if(!down)continue
+    }else if(!playing.has(i))continue
     const x=-106+p[7*i]*328
     dots[i].setAttribute('cx',x)
     dots[i].setAttribute('cy',yString(i,x))
+    numbers[i].setAttribute('x',x)
+    numbers[i].setAttribute('y',yString(i,x)+2.7)
   }
   const offset=(p[k+3]-.325)*1000
   const station=p[k+4]*1000-106
-  $('bow').setAttribute('transform','rotate(-.573 '+station+' '+yString(latest,station)+') translate('+(station+83)+' '+offset+')')
+  $('bow').setAttribute('transform','rotate(-.573 '+station+' '+yString(lane,station)+') translate('+(station+83)+' '+offset+')')
   $('bow').setAttribute('opacity',active?1:.66)
   trace()
 }
@@ -463,7 +479,7 @@ surface.onpointerup=surface.onlostpointercapture=surface.onpointercancel=e=>{
   expression=undefined
   $('gesture').hidden=true
 }
-$('reset').onclick=()=>{sliders.forEach(s=>s.value=s.defaultValue);slide(false);options()}
+$('reset').onclick=()=>{sliders.forEach(s=>s.value=s.defaultValue);$('firm').value=$('firm').defaultValue;playerOptions();slide(false);options()}
 sliders.forEach(s=>s.oninput=options)
 $('start').onclick=enable
 $('stop').onclick=stop
@@ -487,6 +503,142 @@ window.addEventListener('blur',stop)
 window.addEventListener('pagehide',stop)
 document.addEventListener('visibilitychange',()=>{if(document.hidden)stop()})
 window.addEventListener('resize',()=>{measureTrace();trace()})
+// The worklet provides all joint angles, forces and contact states. Draw
+// planar sections, with enlarged tendon and ligament widths for legibility.
+let physical=true
+const rest=new Float32Array(76)
+rest.set(JSON.parse($('anatomy').dataset.rest),28)
+rest[3]=.122
+const bones=JSON.parse($('anatomy').dataset.bones)
+const fingerNames=['Index','Middle','Ring','Little']
+const guide=$('teach').innerHTML
+const ink='#ffeacc',mint='#86e0cd',gold='#ffc17b',coral='#ff8a77',quiet='#a9bec2'
+const reach=([x,y],r,t)=>[x+r*Math.cos(t),y+r*Math.sin(t)]
+function section(id){
+  const g=$(id).getContext('2d')
+  g.setTransform(2,0,0,2,0,0)
+  g.clearRect(0,0,540,224)
+  g.lineCap=g.lineJoin='round'
+  const path=(points,colour,width)=>{
+    g.beginPath()
+    for(const [x,y] of points)g.lineTo(x,y)
+    g.strokeStyle=colour;g.lineWidth=width;g.stroke()
+  }
+  const spot=([x,y],r,c,ry=r)=>{
+    g.fillStyle=c;g.beginPath();g.ellipse(x,y,r,ry,0,0,2*Math.PI);g.fill()
+  }
+  const label=(s,x,y,c=quiet)=>{
+    g.font='16px ui-monospace, monospace'
+    g.fillStyle=c;g.fillText(s,x,y)
+  }
+  return {g,path,spot,label}
+}
+function fingerView(p,id,k){
+  const {path,spot,label}=section('fingerStudy')
+  const joints=[[57,104]],tendon=[]
+  let a=0
+  for(let j=0;j<3;j++){
+    a+=p[k+2+j]
+    const l=bones[3*id+j]*3.25
+    joints.push(reach(joints[j],l,a))
+    const normal=a+Math.PI/2
+    tendon.push(reach(joints[j],21-j*3,normal),reach(joints[j+1],18-j*3,normal))
+  }
+  const [x,y]=joints[3]
+  const deform=(p[k+8]+p[k+9])*3250
+  const board=104+3.25*(31+14*p[k+1])
+  const touch=board-(1-p[k+5])*3.25*14*p[k+1]
+  path([[0,board+5],[338,board+5]],'#6b5142',8)
+  path([[0,205],[x,touch],[338,205]],p[k+6]?gold:quiet,2.5)
+  const skin=[[-27,123],...joints]
+  path(skin,'#d19470',55)
+  path(skin,'#523835',51)
+  // Flatten the volar pad against the string as compression increases.
+  const bottom=p[k+6]?touch-1:y+16
+  spot([x,bottom-15+deform/2],25+deform*.7,'#dfa47f',16-deform/2)
+  spot([x,bottom-15+deform/2],22+deform*.7,'#d58b40',13-deform/2)
+  path(skin,ink,13)
+  for(let j=0;j<3;j++){
+    const pos=joints[j]
+    spot(pos,13-j,'#dcbf98')
+    spot(pos,9-j,'#654d42')
+    const [u,v]=pos
+    path([[u-12,v-6],[u,v+4],[u+12,v+7]],mint,4)
+    path([[u-10,v+8],[u,v+3],[u+11,v-7]],mint,3)
+  }
+  spot(joints[3],7,ink)
+  path([[-6,143],...tendon],coral,5)
+  for(const [j,[s,c]] of [['Skin','#dfa47f'],['Fat','#d58b40'],['Bone',ink],['Ligament',mint],['Flexor',coral]].entries()){
+    spot([365,31+j*27],5,c);label(s,381,37+j*27,c)
+  }
+  label('Nut to pad',360,179)
+  label((1000*p[k+1]).toFixed(1)+' mm',360,202,ink)
+}
+function armView(p){
+  const {path,spot,label}=section('armStudy')
+  const shoulder=[220,190], elbow=reach(shoulder,-302*.395,p[30])
+  const wrist=reach(elbow,-255*.395,p[30]+p[31])
+  const hand=reach(wrist,-85*.395,p[30]+p[31]+p[32])
+  const [x,y]=hand
+  path([shoulder,elbow,wrist,hand],'#67443b',32)
+  path([shoulder,elbow,wrist,hand],ink,10)
+  for(const joint of [shoulder,elbow,wrist]){
+    spot(joint,12,mint);spot(joint,8,'#1b3436')
+  }
+  const at=x+395*p[3]
+  path([[x-20,y-7],[x+130,y-3],[x+248,y-8]],'#cd8052',4)
+  path([[x,y+4],[x+247,y+4]],ink,3)
+  spot(hand,11,gold)
+  spot([at,y+4],6,p[34]?mint:quiet)
+  label('Grip',x-45,y-11,gold)
+  label('Elbow',elbow[0]-70,elbow[1]+5)
+  label('Shoulder',240,196)
+  label('Bow travel',16,176)
+  label(Math.round(p[3]*1000)+' mm',16,199,ink)
+  // Transverse projection of the shared ribbon over the curved bridge.
+  const u=365+43*p[33],v=116+5.6*(p[33]-1.5)**2
+  const slope=11.2*(p[33]-1.5)/43
+  path([[343,v+(343-u)*slope-8],[516,v+(516-u)*slope-8]],gold,4)
+  for(let i=0;i<4;i++){
+    const x=365+i*43,c=p[34]&(1<<i)?mint:quiet
+    spot([x,116+5.6*(i-1.5)**2],8-i,c)
+    label('GDAE'[i],x-5,164,c)
+  }
+  label('Across bridge',365,196)
+}
+const lanes=mask=>[...'GDAE'].filter((_,i)=>mask&(1<<i)).join(' + ')
+function study(p){
+  const mask=p[34]
+  let id=fingerNames.findIndex((_,i)=>p[36+10*i]&(1<<latest))
+  if(id<0)id=fingerNames.findIndex((_,i)=>p[36+10*i])
+  if(id<0)id=0
+  const k=36+10*id
+  $('digits').textContent=fingerNames[id]+(p[k]?' · '+lanes(p[k]):' · lifted')
+  $('onHair').textContent=mask?lanes(mask):!p[35]?'At rest':Math.abs(p[28]-p[29])>.0005?'Shifting':'Approach'
+  $('pad').textContent=p[k+6].toFixed(2)+' N'
+  $('tension').textContent=p[k+7].toFixed(2)+' N'
+  $('indent').textContent=((p[k+8]+p[k+9])*1000).toFixed(2)+' mm'
+  for(const [j,id] of ['shoulder','elbow','wrist'].entries())$(id).textContent=Math.round(p[30+j]*180/Math.PI)+'°'
+  fingerView(p,id,k)
+  armView(p)
+}
+function playerOptions(){
+  $('firmValue').textContent=$('firm').value+'%'
+  if(ready)post({type:'player',firmness:physical?Number($('firm').value)/100:0})
+}
+$('physical').onclick=()=>{
+  stop()
+  physical=!physical
+  $('physical').textContent=physical?'One bow':'Independent'
+  $('physical').setAttribute('aria-pressed',String(physical))
+  $('anatomy').hidden=!physical
+  $('teach').innerHTML=physical?guide:'Each string has its own draw. Switch back to One bow to play with the hand and arm.'
+  playerOptions()
+  resetMeters()
+}
+$('firm').oninput=playerOptions
+playerOptions()
+study(rest)
 options()
 trace()
 scopeObserver?.observe(scope)

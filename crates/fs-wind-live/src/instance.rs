@@ -4,6 +4,8 @@
 use super::*;
 use std::cell::RefCell;
 
+mod grip;
+
 const FRAMES: usize = BLOCK;
 const STRIDE: usize = 8;
 const LIFT: usize = 14 + CELLS;
@@ -23,6 +25,7 @@ const PROBES: usize = STAND + 2;
 
 struct Engine {
     voice: Voice,
+    player: Option<Box<grip::Player>>,
     setup: Setup,
     test: Option<Pulse>,
     map: Option<field::Field>,
@@ -212,6 +215,7 @@ pub(crate) fn wind_init(flags: u32, distance: f64) -> *const f32 {
     INSTANCE.with(|slot| {
         *slot.borrow_mut() = Some(Engine {
             voice,
+            player: None,
             setup,
             test: None,
             map: None,
@@ -220,6 +224,23 @@ pub(crate) fn wind_init(flags: u32, distance: f64) -> *const f32 {
         })
     });
     ptr
+}
+
+pub(crate) fn wind_player(effort: f64) -> *const f32 {
+    INSTANCE.with(|slot| {
+        let mut binding = slot.borrow_mut();
+        let Some(engine) = binding.as_mut() else {
+            return std::ptr::null();
+        };
+        if !(0.0..=1.0).contains(&effort) {
+            return std::ptr::null();
+        }
+        let player = engine
+            .player
+            .get_or_insert_with(|| Box::new(grip::Player::new(&engine.voice)));
+        player.effort = effort;
+        player.report.as_ptr()
+    })
 }
 
 pub(crate) fn wind_sources() -> *mut f32 {
@@ -383,6 +404,7 @@ fn render(
         let mut binding = slot.borrow_mut();
         let Some(Engine {
             voice,
+            player,
             block,
             setup,
             ..
@@ -423,7 +445,11 @@ fn render(
         let first = range.start;
         for (i, sample) in audio.iter_mut().enumerate().take(range.end).skip(first) {
             let control = line.map(|(drive, offset)| (drive, offset + (i - first) as u32));
-            let Ok(s) = voice.advance(control) else {
+            let result = match player {
+                Some(p) => p.step(voice, control, opening),
+                None => voice.advance(control),
+            };
+            let Ok(s) = result else {
                 return std::ptr::null();
             };
             *sample = s.microphone as f32;

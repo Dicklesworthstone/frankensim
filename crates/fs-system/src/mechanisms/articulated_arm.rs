@@ -1560,7 +1560,11 @@ fn swivel_configuration(q: [f64; ARM_JOINT_COUNT], swivel: f64) -> [f64; ARM_JOI
     ]
 }
 
-pub(super) fn planar_curriculum_mean(task: ManipulationTask) -> [f64; ARM_POLICY_DIMENSION] {
+/// The curriculum mean before the base swivel: the arm stays in one vertical plane.
+/// For `BackyardTrowel` it places the tool but fails clearance, which is why
+/// [`manipulation_curriculum_mean`] swivels it. Kept as the known-bad case.
+#[must_use]
+pub fn planar_curriculum_mean(task: ManipulationTask) -> [f64; ARM_POLICY_DIMENSION] {
     let definition = TaskDefinition::for_task(task);
     let mut mean = [0.0; ARM_POLICY_DIMENSION];
     for knot in 0..ARM_POLICY_KNOTS {

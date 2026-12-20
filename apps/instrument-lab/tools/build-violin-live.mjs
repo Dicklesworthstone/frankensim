@@ -53,6 +53,7 @@ const html=read('violin-live.html')
 new Uint8Array(v.memory.buffer,v.card(),header).set(data.subarray(0,header))
 v.init()
 const vars={
+  BONES:JSON.stringify([...new Float64Array(v.memory.buffer,v.bones(),12)]),
   REST:JSON.stringify([...new Float32Array(v.memory.buffer,v.pose(),48)]),
   STYLE:read('src/violinLive.css'), PLAYER:read('src/violinLive.js'),
   WORKLET:read('src/violin.worklet.js'), RIM:'M'+path.join('L')+'Z',HOLES:holes,

@@ -189,6 +189,10 @@ thread_local! {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn bones() -> *const f64 {
+    player::BONES.as_ptr().cast()
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn pose()->*const f32{
     POSE.with_borrow_mut(|out| {
         ENGINE.with_borrow(|v|if let Some(v)=v { v.player.read(out); });

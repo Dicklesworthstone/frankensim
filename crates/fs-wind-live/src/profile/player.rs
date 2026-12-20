@@ -14,7 +14,7 @@ const STEP: usize = 12;
 const DT: f64 = STEP as f64 / SAMPLE_RATE as f64;
 const RAYS: usize = 12;
 const N: usize = 10;
-pub const OBSERVATIONS: usize = N*8 + 8;
+pub const OBSERVATIONS: usize = N*8 + 12;
 
 // Compression in series. Stratum corneum, epidermis, dermis, fat pad.
 // Nominal moduli from doi:10.1371/journal.pone.0269722, table 2.
@@ -233,32 +233,50 @@ impl Curl{
 // acoustic frequencies. Resolve *slow* lip preload separately. Each lip is
 // pushed against its blade by muscle, with a mobile normal mass and a soft
 // contact. Insertion changes the vibrating length. No pitch feedback.
-struct Mouth{
-    jaw:f64, speed:f64, roll:f64, roll_rate:f64, force:f64,
-    tissue:f64, gap:f64, mean:f64, tongue:f64,
+#[derive(Default)]
+struct Lip {
+    inward:f64, speed:f64, compression:f64, force:f64,
 }
-impl Mouth{
-    fn step(&mut self,unloaded:f64,k:f64,gap:f64,roll:f64,tongue:f64,observed:f64){
-        // Relative aperture motion is twice one blade's displacement.
-        // 60% mode participation at the centre of the lip contact.
-        const ARM:f64=0.60;
-        const AREA:f64=0.018*0.005;
-        const LIP:f64=33_700.*AREA/0.006;
-        self.mean+=(observed-self.mean)*(DT/0.009);
-        // Same muscle effort on a stiffer blade. The score is in
-        // cane-equivalent opening, calibrated on the unloaded cane card.
-        let target=(unloaded-gap).max(0.)*1620.*(1.+1.915*roll)/ARM;
-        self.tissue=(self.jaw-0.5*ARM*(unloaded-self.mean)).max(0.);
-        self.force=LIP*self.tissue;
-        self.speed+=DT*(target-self.force-2.9*self.speed)/0.005;
-        self.jaw+=DT*self.speed;
-        self.roll_rate+=DT*(24_000.*(roll-self.roll)-262.*self.roll_rate);
-        self.roll=(self.roll+DT*self.roll_rate).clamp(0.,1.);
-        self.gap=(unloaded-ARM*self.force/(k*(1.+1.915*self.roll))).max(0.);
-        self.tongue+=(tongue-self.tongue)*(DT/0.004);
+
+impl Lip {
+    fn step(&mut self,muscle:f64,blade:f64,mass:f64){
+        // Initial tissue modulus, 16-subject aspiration study (PMID
+        // 25186433). The upper lip uses the lower lip as a proxy.
+        const K:f64=33_700.*(0.018*0.005)/0.006;
+        self.compression=(self.inward-blade).max(0.);
+        self.force=K*self.compression;
+        self.speed+=DT*(muscle-self.force-2.9*self.speed)/mass;
+        self.inward+=DT*self.speed;
     }
 }
 
+#[derive(Default)]
+struct Mouth{
+    upper:Lip, lower:Lip, tonic:f64, roll:f64, roll_rate:f64, gap:f64, mean:f64, tongue:f64,
+}
+impl Mouth{
+    fn step(&mut self,unloaded:f64,k:f64,goal:[f64;3],observed:f64){
+        let [gap,roll,tongue]=goal;
+        // Relative aperture motion is twice one blade's displacement.
+        // 60% mode participation at the centre of the lip contact.
+        const ARM:f64=0.60;
+        self.mean+=(observed-self.mean)*(DT/0.009);
+        // Same muscle effort on a stiffer blade. The score is in
+        // cane-equivalent opening, referenced to the unloaded cane card.
+        let target=(unloaded-gap).max(0.)*1620.*(1.+1.915*roll)/ARM;
+        self.tonic+=(target-self.tonic)*(DT/0.042);
+        let displacement=0.5*ARM*(unloaded-self.mean);
+        // Upper lip bears the slow part of the squeeze. The mobile
+        // lower lip supplies the remainder, including the vibrato.
+        self.upper.step(self.tonic,displacement,0.004);
+        self.lower.step((2.*target-self.tonic).max(0.),displacement,0.005);
+        self.roll_rate+=DT*(24_000.*(roll-self.roll)-262.*self.roll_rate);
+        self.roll=(self.roll+DT*self.roll_rate).clamp(0.,1.);
+        let force=0.5*(self.lower.force+self.upper.force);
+        self.gap=(unloaded-ARM*force/(k*(1.+1.915*self.roll))).max(0.);
+        self.tongue+=(tongue-self.tongue)*(DT/0.004);
+    }
+}
 /// A player for two banks of four vents, an opposed upper thumb
 /// and a lower thumb rest or key. The unkeyed bottom vent is a knee hole.
 pub struct Player {
@@ -275,7 +293,7 @@ pub struct Player {
 impl Player{
     /// Set up a fixed, supported grasp using the actual hole positions.
     /// A lever is optional. Its relative stock density scales its inertia.
-    pub fn new(voice:Voice,lever:Option<f64>)->Result<Self,Refusal>{
+    pub(super) fn new(voice:Voice,lever:Option<f64>)->Result<Self,Refusal>{
         let p=&voice.geometry;
         if p.ports!=N || p.pinched.is_none() || lever.is_some_and(|x|!(0.3..=3.).contains(&x)){
             return Err(Refusal::Pads);
@@ -303,8 +321,7 @@ impl Player{
         Ok(Self{
             voice,hand,digits:[Curl::default();N],key:lever.map(|density|Rocker{
                 inertia:4.1e-6*density,..Rocker::default()
-            }),knee:[0.;2],lips:Mouth{jaw:0.,speed:0.,roll:0.,roll_rate:0.,force:0.,
-                tissue:0.,gap:free,mean:free,tongue:0.},
+            }),knee:[0.;2],lips:Mouth{gap:free,mean:free,..Mouth::default()},
             goal:[free,0.,0.],target:[0.;N],from:[0.;N],to:[0.;N],load:[0.;N],
             mean_gap:0.,phase:0,
         })
@@ -353,10 +370,9 @@ impl Player{
             self.knee[1]+=a*DT;self.knee[0]+=self.knee[1]*DT;
             self.to[9]=(self.knee[0]/self.hand[9].rise).clamp(0.,1.);
         }
-        let [gap,roll,tongue]=self.goal;
         let p=&self.voice.geometry;
         let observed=if self.mean_gap==0.{p.reed[0]}else{self.mean_gap/STEP as f64};
-        self.lips.step(p.reed[0],p.reed[4],gap,roll,tongue,observed);
+        self.lips.step(p.reed[0],p.reed[4],self.goal,observed);
         self.mean_gap=0.;
     }
 
@@ -389,9 +405,9 @@ impl Player{
                 1e3*c.passive,self.hand[i].lever*c.speed].map(|x|x as f32));
         }
         let m=&self.lips;
-        row[80..].copy_from_slice(&[m.jaw*1e3,m.tissue*1e3,m.force,m.mean*1e6,m.roll,
+        row[80..].copy_from_slice(&[m.lower.inward*1e3,m.lower.compression*1e3,m.lower.force,m.mean*1e6,m.roll,
             self.key.as_ref().map_or(0.,|k|k.angle),self.key.as_ref().map_or(0.,|k|k.torque*1e3),
-            self.knee[0]*1e3].map(|x|x as f32));
+            self.knee[0]*1e3,m.upper.inward*1e3,m.upper.compression*1e3,m.upper.force,m.tongue].map(|x|x as f32));
         row
     }
 }

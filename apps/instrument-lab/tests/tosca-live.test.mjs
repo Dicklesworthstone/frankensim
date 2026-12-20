@@ -1,14 +1,14 @@
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {instrument} from "../src/clarinet/toscaLive.worklet.js";
+import {instrument,probes} from "../src/clarinet/toscaLive.worklet.js";
 import {warm, seats, support, score, width, rate} from "../tools/tosca.mjs";
 
-const wasm=new WebAssembly.Module(readFileSync(new URL("../src/clarinet/wind.wasm",import.meta.url)));
+const wasm=new WebAssembly.Module(readFileSync(process.env.TOSCA_PLAYER_WASM??new URL("../src/clarinet/wind-grip.wasm",import.meta.url)));
 const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
   JSON.parse(readFileSync(new URL("../src/clarinet/toscaKeys.json",import.meta.url),"utf8")));
 const make=()=>instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support});
-const page=new Float32Array(512+width);
+const page=new Float32Array(512+probes);
 const hz=[370,392,440,466,494,554,587,659,698,740,784,880];
 
 // G2. Search across registers, including the very first part of the sound.
@@ -56,7 +56,7 @@ test("G2 · D3 to B♭5 and register jumps through the live two-mic path",()=>{
   const voice=make(),room=voice.room();
   assert.ok(room.length>2*rate/10 && room.every(Number.isFinite));
   assert.notDeepEqual(room.subarray(0,room.length/2),room.subarray(room.length/2));
-  const block=new Float32Array(2*256+width),audio=new Float32Array(256*36);
+  const block=new Float32Array(2*256+probes),audio=new Float32Array(256*36);
   const pitches="C C# D D# E F F# G G# A A# B".split(" ");
   for(const midi of [...Array.from({length:33},(_,i)=>50+i),57,79,59,73,62,73,69,81,50]){
     const concert=pitches[midi%12]+(Math.floor(midi/12)-1);
@@ -75,7 +75,7 @@ test("G2 · D3 to B♭5 and register jumps through the live two-mic path",()=>{
 });
 
 test("G3 · a quick tap speaks and buffered and direct synthesis are sample-identical",()=>{
-  const a=make(),b=make(),chunk=new Float32Array(256+width),stereo=new Float32Array(1024+width);
+  const a=make(),b=make(),chunk=new Float32Array(256+probes),stereo=new Float32Array(1024+probes);
   for(const voice of [a,b]){
     voice.play({note:0,breath:2400});
     voice.play({note:-1});

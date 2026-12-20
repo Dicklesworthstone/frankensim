@@ -141,6 +141,10 @@ test('G3. Sliding on to A leaves the F sharp to G clutch in flight',()=>{
     assert.equal(b.next[13],a.next[13]);
     assert.equal(b.next[16],a.next[16]);
   }
+  // The left ring spring needs 22.2 ms for its effective travel.
+  // It is still returning after 32 ms including the unloading delay.
+  assert.ok(b.next[11]>.9&&b.next[11]<1);
+  b.render(96,false);
   assert.deepEqual([...b.next.subarray(5)],card.positions[69-62].pads);
 });
 

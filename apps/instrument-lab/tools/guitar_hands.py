@@ -248,20 +248,41 @@ def wrist_path(seats, events, samples):
         return x
 
     w = np.zeros(n)
-    x,y = np.zeros((2,n))
+    x,y,turn,leverage = np.zeros((4,n))
     lo,hi = np.full(n,-700.),np.full(n,-200.)
     for start,end,s,f,d,inset in seats:
         hit = slice(start//step,1+(end+step-1)//step)
         px,py = position(s,f,inset)
         w[hit] += 1
         x[hit] += px-HOME[d-1]
-        y[hit] += 55 + py*.64
+        desired = 54. + py - (5. if d == 4 else 0.)
+        y[hit] += desired
+        # Roll toward a low string instead of straightening one digit
+        # to the limit. Knuckles at the outside have the longer lever.
+        turn[hit] += MCP[d-1]*(desired-54.)
+        leverage[hit] += MCP[d-1]**2
         low = px-MCP[d-1]-SPREAD[d-1]
         high = px-MCP[d-1]+SPREAD[d-1]
         lo[hit] = np.maximum(lo[hit],low)
         hi[hit] = np.minimum(hi[hit],high)
     left = fit(x,w,lo,hi,58.)
-    across = fit(y,w,42.,70.,98.)
+    turn = fit(turn/900,leverage/900+.22,-.55,.55,48.)
+    # Keep the distal tip over the crown and the heel clear of the edge.
+    # Upper and lower bounds constrain the curl at the two IP joints.
+    low_y = np.maximum(38+29*np.sin(turn),41-28*np.sin(turn))
+    high_y = np.full(n,73.)
+    for start,end,s,f,d,inset in seats:
+        hit = slice(start//step,1+(end+step-1)//step)
+        px,py = position(s,f,inset)
+        dx = px-left[hit]-MCP[d-1]*np.cos(turn[hit])
+        z2 = dx**2 + 14.5**2
+        mid = py-MCP[d-1]*np.sin(turn[hit])-(0,2,1,-3)[d-1]
+        r = (87.,94.,89.,73.)[d-1]
+        lower = mid + np.sqrt(np.maximum(0,(44.,48.,45.,37.)[d-1]**2-z2))
+        upper = mid + np.sqrt(np.maximum(0,r**2-z2))
+        low_y[hit] = np.maximum(low_y[hit],lower)
+        high_y[hit] = np.minimum(high_y[hit],upper)
+    across = fit(y,w,np.minimum(low_y,high_y),high_y,52.)
     w.fill(0)
     x.fill(0)
     y.fill(0)
@@ -269,11 +290,36 @@ def wrist_path(seats, events, samples):
         if slur:
             continue
         px = point - (8,1,-2,-5)[d]
-        side = position(s,0,0)[1] * (11.7+(.0-px)*2.9/650)/8.8
+        side = (s-2.5)*(11.7-px*2.9/650)
         hit = slice((t-1250)//step,1+(t+1100)//step)
         x[hit] += px
         y[hit] += side - (12.,26.,37.,43.)[d]
         w[hit] += 1
     right = fit(x,w,48.,160.,175.)
     roll = fit(y,w,-51.,-18.,140.)
-    return dict(step=step,knots=np.round(np.stack([left,across,right,roll],axis=1),3).tolist())
+    return dict(step=step,knots=np.round(np.stack([left,across,right,roll,turn],axis=1),4).tolist())
+
+
+def anatomy():
+    """One adult study hand. Identical bones on left and right.
+    Layout per digit, SI: link lengths to the loaded part of the distal
+    pad, link masses, deep and superficial flexor moment arms. FPL on
+    the thumb. See guitar-k146.md for data and assumptions.
+    """
+    dimensions = [
+        [48,33,25, 32,14,8,  0,16.6,11.7,0,0,0],
+        [45,25,20, 19.27,6.03,6.13, 15.4,10.7,7.6,16.7,9.,0],
+        [49,28,21, 17.69,7.27,6.2, 13.,11.8,7.7,13.2,8.6,0],
+        [46,26,20, 14.99,5.8,5.58, 15.1,9.4,7.,16.5,8.4,0],
+        [38,20,18, 9.13,3.34,4.23, 12.8,8.6,8.6,12.4,6.7,0],
+    ]
+    # Nail free span including bed compliance, overlap, engaged width,
+    # thickness, Young modulus, pad depth, left/right callus, skin drag.
+    surface = []
+    for i,(span,bite,width,thick,depth) in enumerate([
+            (8.3,1.24,6.5,.56,5.1), (7.4,1.11,4.6,.52,4.2),
+            (7.6,1.16,5.0,.54,4.4), (7.8,1.23,4.7,.51,4.1),
+            (7.1,1.,4.0,.45,3.9)]):
+        surface.append([span/1000,bite/1000,width/1000,thick/1000,3.e9,
+                        depth/1000,.00063 if i else .00032,.00024,.69])
+    return [[v/1000 for v in dim]+pad for dim,pad in zip(dimensions,surface)]

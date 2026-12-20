@@ -7,7 +7,7 @@ from pathlib import Path
 
 import numpy as np
 from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, intake_pressure, device, metal_card, pads, player,
-                             key_travel, key_drives,
+                             perform,
                              register_study, score, sheet_text)
 from flute_room import kernel
 
@@ -204,28 +204,30 @@ class Performance(unittest.TestCase):
         self.assertEqual(pads(88)[6:9], [1,0,0])
         self.assertEqual(pads(69), pads(81))
 
-    def test_g1_keywork(self):
-        strokes = key_travel()
-        np.testing.assert_equal(strokes[:,0], 0)
-        np.testing.assert_equal(strokes[:,-1], 1)
-        self.assertTrue((np.diff(strokes,axis=1)>=0).all())
+    def test_g2_keywork(self):
+        # Same 30–70% optical statistic as Almeida Table I. These are
+        # calibration targets for each drive, not independent validation.
         def movement(old, new):
-            return strokes[key_drives(pads(old),pads(new))]
+            u = np.array([[0,.006,.001,.005,0,*pads(m)] for m in [old]+[new]*60])
+            v = perform(u)[:,5:]
+            np.testing.assert_array_equal(v[0], pads(old))
+            np.testing.assert_array_equal(v[-1], pads(new))
+            self.assertTrue(np.all((v>=0)&(v<=1)))
+            return np.abs(v-v[0]).T
         def duration(x):
             a,b = np.interp([.3,.7],x,np.arange(len(x)))
             return 2.5*(b-a)
-        # F sharp to G releases the right ring finger and its clutch.
-        up, down = movement(66,67), movement(67,66)
-        for pair in [up,down]:
+        for old,new,cup,press,lift in [
+            (73,72,2,11.3,15.9),(72,71,3,8.7,9.2),(70,69,5,15.2,16.9),
+            (69,67,6,17.,22.2),(67,68,7,12.1,12.9),(67,65,9,11.2,15.6),
+            (65,64,10,8.9,15.3),(67,66,11,8.3,16.7),(62,63,12,12.1,12.9)]:
+            self.assertAlmostEqual(duration(movement(old,new)[cup]),press,delta=.05)
+            self.assertAlmostEqual(duration(movement(new,old)[cup]),lift,delta=.05)
+        for pair in [movement(66,67),movement(67,66)]:
             np.testing.assert_equal(pair[8],pair[11])
-        self.assertAlmostEqual(duration(up[8]),16.7,delta=.05)
-        self.assertAlmostEqual(duration(down[8]),8.3,delta=.05)
-        # Opening D sharp is a press, closing it is a spring return.
-        self.assertAlmostEqual(duration(movement(62,63)[12]),12.1,delta=.05)
-        self.assertAlmostEqual(duration(movement(63,62)[12]),12.9,delta=.05)
-        # Exchange F and F sharp without releasing both fingers first.
         swap = movement(65,66)
         self.assertLess(np.argmax(swap[11]>.5), np.argmax(swap[9]>.5))
+
 
     def test_g3_clock_and_ornaments(self):
         notes=score()

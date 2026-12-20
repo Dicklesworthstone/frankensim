@@ -509,7 +509,7 @@ def player(notes, *, positions_only=False):
                 # Release and re-press the right ring finger. The spring
                 # and shared F sharp bar carry their own state through the turn.
                 first = max(0,a+delay_ms-20)
-                last = a+delay_ms+dwell-18
+                last = a+delay_ms+dwell-23
                 controls[first:last,5+8] = 1
                 controls[first:last,5+11] = 1
         if b-a>500:
@@ -650,6 +650,19 @@ def player(notes, *, positions_only=False):
             controls[sl,2] *= 1+.18*push
     if len(notes)>1:
         phrase(notes, t, controls)
+        # The timing edits above move the whole gesture. Finish preparing
+        # the slower finger attacks relative to that final tongue clock.
+        for i in range(1,len(notes)):
+            a, key, old = start[i], pitches[i], pitches[i-1]
+            if a>stop[i-1]:
+                # Set the new keys during the intake.
+                controls[max(stop[i-1],a-60):a,5:] = target[i,5:]
+            elif key==64 and old-key>=9:
+                # On the wide descent the left ring is last to land.
+                controls[a-86:a,5:] = controls[a-79:a+7,5:]
+            elif key in (76,79) and old<74:
+                # Start closing before the jet crosses the break.
+                controls[a-66:a,5:] = controls[a-61:a+5,5:]
     return controls.astype("<f4") if positions_only else perform(controls, score_timing=True)
 
 

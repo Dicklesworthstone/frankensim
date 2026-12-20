@@ -86,7 +86,7 @@
 <div class="row"><h2>Under the skin</h2>
 <button id="physical" aria-pressed="true" class="switch">One bow</button></div>
 <p id="teach">Hold <kbd>X</kbd> for A on G. Change finger pressure and watch the pad compress. Add <kbd>B</kbd> for open D.</p>
-<div id="anatomy" data-rest='@@REST@@'>
+<div id="anatomy" data-rest='@@REST@@' data-bones='@@BONES@@'>
 <div class="study">
 <div class="row"><small>Stopping hand</small><output id="digits"></output></div>
 <canvas id="fingerStudy" width="1080" height="448" aria-label="Selected finger, side view with skin, cushion, bones, tendon and joint ligaments"></canvas>
@@ -105,7 +105,7 @@
 <details><summary>Inside the live violin</summary>
 <p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A tap gives a short stroke of at least 60 ms.</p>
 <p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
-<p>The plate outline and sound holes come from the Il Cannone scan. Dots mark the stops. The bow and meters follow the most recent string. The drawing is schematic. The trace shows the left microphone.</p>
+<p>The plate outline and sound holes come from the Il Cannone scan. Numbered dots identify the stopping fingers from index to little finger. In One bow the meters follow the bowed string, preferring the last key in a pair. The side views are schematic. The trace shows the left microphone.</p>
 <p>In One bow the finger joints bend against passive resistance. The tendon pulls three linked bones. The skin and fatty pad deform in series. The string must reach the fingerboard before the bow can bear down. Increase finger pressure to shorten the attack. The readings show modeled forces and angles. They describe a simplified player, not a particular violinist.</p>
 <p>One bow shares up to 2.3 N between adjacent strings. It rolls wider chords and shifts when a pair exceeds the hand’s reach. The keys show requests. The arm view shows which strings the bow has reached. Switch to Independent for the previous four separate draws. Switching releases the notes.</p>
 <p>Try increasing pressure on a sustained note. The player moves closer to the bridge and lays the hair flatter. Two points across the ribbon can grip or slip separately. Rosin rise shows their average warming weighted by the share of the load. When the string springs away from the hair, the force on it can drop to zero even while the hand is pressing.</p>

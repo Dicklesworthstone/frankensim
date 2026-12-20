@@ -4,6 +4,7 @@
 use super::{Axis, BLOCK, Leaf, PI, RATE};
 #[path = "../../../tools/digit.rs"]
 mod digit;
+mod span;
 
 const N: usize = 6;
 const M: usize = 96;

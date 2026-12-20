@@ -9,6 +9,7 @@ const organ=__LIVE_BANK__,ids=organ.playable;
 const pipes=ids.map(k=>[+k,organ.bank[k]![0]]);
 const el=(id:string)=>document.getElementById(id)!;
 const status=el("status"),board=el("board"),pedals=el("pedals");
+const bassKey=el("bassKey"),chordKeys=el("chordKeys");
 const limit=5,compass=ids.length/4;
 const stops=[true,true],stopButtons=[el("treble"),el("flute")];
 let ranks=[1,2,4,5];
@@ -211,7 +212,7 @@ async function prepare(){
   keys.forEach(k=>k.disabled=false);
   pressure();
   el("notes").textContent="Ready";
-  playingHints();
+  suggestChord();
 }
 
 function display(){
@@ -220,19 +221,14 @@ function display(){
   status.textContent=paused?"Audio paused":pressed.size?pressed.size+" of "+limit+" held":"Ready to play";
   pressure();
 }
-function playingHints(){
-  // Keep the bass on pedal C3 and the triad on manual C4, E4 and G4.
-  const shortcut=(i:number)=>keys[i]!.getAttribute("aria-keyshortcuts")!;
-  const bass=shortcut(compass),chord=[0,4,7].map(shortcut).join(" ");
-  el("manualRoot").textContent=shortcut(0);
-  el("pedalRoot").textContent=el("bassKey").textContent=bass;
-  el("chordKeys").textContent=chord;
-  if(!played)status.textContent="Try "+bass+" + "+chord;
+function suggestChord(){
+  status.textContent="Try "+bassKey.textContent+" + "+chordKeys.textContent;
 }
 function range(base:number){
+  const manual=base===0?upper:lower,pedal=base===0?lower:upper;
   bindings.clear();
   keys.forEach((key,i)=>{
-    const c=(Math.floor(i/compass)*compass===base?upper:lower)[i%compass]!;
+    const c=(i<compass?manual:pedal)[i%compass]!;
     if(c!==" "){
       bindings.set(code(c),i);
       key.setAttribute("aria-keyshortcuts",c);
@@ -240,11 +236,17 @@ function range(base:number){
     key.setAttribute("aria-label",name(i)+(c===" "?"":" · "+c));
     key.lastChild!.textContent=c;
   });
-  // Only preview the assignment before the first note. Remapping keys
-  // must preserve the last pipe's decay and any audio startup error.
-  if(!played){selected=base;pressure();}
-  // During audio failure the recovery message replaces the playing hints.
-  if(!keys[0]!.disabled)playingHints();
+  // Keep the bass on pedal C3 and the triad on manual C4, E4 and G4.
+  el("manualRoot").textContent=manual.charAt(0);
+  el("pedalRoot").textContent=pedal.charAt(0);
+  bassKey.textContent=pedal.charAt(0);
+  chordKeys.textContent=[0,4,7].map(i=>manual.charAt(i)).join(" ");
+  // Remapping must preserve the last pipe's decay and any startup error.
+  if(!played){
+    selected=base;
+    pressure();
+    if(!keys[0]?.disabled)suggestChord();
+  }
   el("manual").setAttribute("aria-pressed",String(!base));
   el("pedal").setAttribute("aria-pressed",String(!!base));
 }

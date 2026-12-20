@@ -6,13 +6,14 @@ import numpy as np
 RATE = 48000
 SCORE = Path(__file__).resolve().parents[3] / "data/instruments/phrases/duduk.tsv"
 # Score intentions -> open-hole mask (LSB nearest the tip), support, gap
-# in micrometres. B flat uses a fork with a partly lifted middle finger.
+# in micrometres. B flat half-holes with the right middle finger.
+# Keep the right hand on the tube in the upper register.
 CHART = {
     52: (0, .034, 218), 54: (512, .037, 223), 55: (768, .050, 218),
-    57: (896, .051, 224), 58: (64, .008, 261), 59: (960, .283, 207),
-    60: (992, .051, 221), 61: (1008, .040, 219), 62: (1016, .095, 220),
-    64: (1020, .067, 189), 66: (1022, .022, 197),
-    67: (1022, .318, 168), 69: (1023, .175, 216)
+    57: (896, .051, 224), 58: (960, .008, 261), 59: (960, .283, 207),
+    60: (992, .051, 221), 61: (560, .040, 219), 62: (536, .095, 220),
+    64: (540, .067, 189), 66: (542, .022, 197),
+    67: (542, .318, 168), 69: (543, .175, 216)
 }
 # Proportions of the reed's static closure pressure, first at rest then
 # the extra effort at a crest. Rehearsed on this model without a receiver.
@@ -50,24 +51,24 @@ def transition(notes, t, j):
     # Changes in the hand and the embouchure need not be simultaneous.
     idx = j if j and t - notes[j][0] < .083 else j + 1
     if idx >= len(notes) or notes[idx][0] - t > .086:
-        return mask, 6 if key == 58 else -1, .26
+        return mask, 6 if key == 58 else -1, .40
     when, dest = notes[idx]
     src = notes[idx - 1][1]
     before, after = CHART[src][0], CHART[dest][0]
     if before == after:
         return mask, -1, 0.
     if 58 in (src,dest):
-        # Release one finger while closing the lower vents.
+        # Roll the middle finger off one edge, keep ring and little raised.
         u = ramp((t - when + .074) / .152)
         lift = u if dest == 58 else 1 - u
-        return (0 if lift > .53 else 896) | 64, 6, .26 * lift
+        return 960, 6, .40 * lift
     # The uppermost changed finger is rolled off over the interval. The
     # lower fingers follow it with a few ms' spread, even in a quick flick.
     first = ((before ^ after) & -(before ^ after)).bit_length() - 1
     turn = when - notes[idx-1][0] < .28
     travel = .019 if turn else .035 + .010 * math.sin(when)
     phase = (t - when) / travel
-    up = before < after
+    up = bool(after & (1 << first))
     lift = ramp(phase+.36) if up else ramp(.64-phase)
     for h in range(first+1,10):
         delay = .18*travel + .0023*(h-first) if up else -.0017*(h-first)

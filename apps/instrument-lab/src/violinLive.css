@@ -23,6 +23,19 @@ button:hover{border-color:var(--sun)}
 #start.on{color:var(--sea);background:#15322e;border-color:#30675c;opacity:1;cursor:default}
 #start.on:before{content:'● ';font-size:13px}
 #message,#tip,.hints,footer,details{color:var(--mute);font-size:14px}
+#player{margin:25px 0;border-top:1px solid var(--line);padding-top:20px}
+#teach,.study p{font-size:14px;color:var(--mute);margin:9px 0 0}
+#anatomy{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
+.study{background:#111e23;border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
+.study canvas{display:block;width:100%;height:auto;margin:9px 0;background:radial-gradient(ellipse at center,#152b30,#0d181e);border-radius:8px}
+.study output{color:var(--sea);font:14px var(--mono)}
+.study label{display:block;font-size:14px;margin-top:11px}
+.study label output{float:right;color:var(--sun)}
+.study input{width:100%;accent-color:var(--sun);margin:8px 0 0}
+.readings{font-size:13px;gap:4px;padding-bottom:11px;border-bottom:1px solid var(--line)}
+.readings output{display:block;font-size:15px;margin-top:3px}
+@media(max-width:820px){#anatomy{grid-template-columns:minmax(0,1fr)}}
+@media(max-width:460px){.study{padding:12px}.study output{font-size:13px}}
 #message{margin-bottom:15px}#message.error{color:#ffbf9a}
 #stage{display:grid;grid-template-columns:minmax(0,1fr) 300px;overflow:hidden;border-radius:14px;border:1px solid var(--line);background:#101c21}
 #picture{position:relative;height:clamp(200px,29vh,316px);background:radial-gradient(ellipse at 40% 45%,#58342370,transparent 62%),linear-gradient(116deg,#151919,#0a1418 78%)}

@@ -1,0 +1,10 @@
+# digit   proximal middle distal     FDP(MCP,PIP,DIP) FDS(MCP,PIP)   [mm]
+# Link dimensions (including pad), table of finger dimensions, p. 41
+# https://dergipark.org.tr/tr/download/article-file/5883851#page=5
+# Flexor moment arms, Franko et al. J Biomech 44 (2011) table 1
+# https://doi.org/10.1016/j.jbiomech.2011.04.025
+# Last column is the modelled mean radius of each digit (mm), assumed.
+index	46.3	27.0	18.3	15.48	10.71	7.71	16.78	9.07	8.5
+middle	50.3	32.1	20.4	13.06	11.81	7.77	13.28	8.69	8.8
+ring	46.1	31.2	20.2	15.13	9.49	7.00	16.52	8.48	8.0
+little	38.6	22.1	17.6	12.91	8.61	8.69	12.45	6.77	7.1

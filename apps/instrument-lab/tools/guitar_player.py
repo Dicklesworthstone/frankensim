@@ -5,7 +5,7 @@ The clock is written separately for the two statements of each strain.
 """
 from pathlib import Path
 from csv import DictReader
-from guitar_hands import arrange, wrist_path
+from guitar_hands import arrange, anatomy, wrist_path
 
 OPEN = (38,45,50,55,59,64)
 DURATION = 195.96
@@ -290,5 +290,5 @@ def performance():
     if not all(t<end for t,_,_,end,*_ in events):
         raise ValueError("A finger would have to lift before the attack")
     samples = round(48000*DURATION)
-    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=OPEN,
+    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=OPEN,digits=anatomy(),
                 wrist=wrist_path(seats,events,samples))
