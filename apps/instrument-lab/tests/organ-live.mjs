@@ -379,6 +379,8 @@ try{
     const before=await top();
     await page.click("#shared");
     await page.waitForFunction(()=>document.querySelector("#chest").textContent.startsWith("Min "));
+    assert.equal(await held(),5,`lost chord at ${width}px`);
+    assert.ok(await page.isVisible('header a[href="../"]'),`missing recital link at ${width}px`);
     assert.equal(await top(),before,`keyboard moved at ${width}px`);
     assert.ok(await page.evaluate(()=>{
       const right=s=>document.querySelector(s).getBoundingClientRect().right;
@@ -424,21 +426,27 @@ try{
     await up("ag");
     const missing=route=>route.fulfill({status:404,body:"Missing asset"});
     const retry=page.getByRole("button",{name:"Reload console"});
+    // Each failed load has the same status. Wait for a new document
+    // before checking it or installing the next one-shot route.
+    const reload=control=>Promise.all([page.waitForEvent("domcontentloaded"),control.click()]);
+    // Hidden help can still return its full text via innerText.
+    await page.setViewportSize({width:740,height:360});
     for(const fail of [route=>route.abort(),missing]){
       await page.route("**/*.wasm",fail,{times:1});
-      await retry.click();
+      await reload(retry);
       await page.waitForFunction(()=>document.querySelector("#status").textContent.includes("unavailable"));
       await page.keyboard.press("2");
       assert.match(await page.innerText("#status"),/Audio unavailable/);
+      assert.ok(await page.isVisible("#playHelp"));
       assert.match(await page.innerText("#playHelp"),/WebAssembly/);
       assert.equal(await page.locator("#board button:enabled").count(),0);
     }
     await page.route("**/organ-play-*.js",missing,{times:1});
-    await retry.click();
+    await reload(retry);
     await page.waitForSelector("#load-error");
     assert.equal(await page.locator("button:enabled").count(),0);
     await page.route("**/stage-*.js",missing,{times:1});
-    await page.getByRole("link",{name:"Reload console"}).click();
+    await reload(page.getByRole("link",{name:"Reload console"}));
     await page.waitForSelector("#board button:enabled");
     await page.waitForFunction(()=>document.querySelector("#renderer").textContent==="3D unavailable");
     assert.equal(await page.isVisible("nav"),false);
