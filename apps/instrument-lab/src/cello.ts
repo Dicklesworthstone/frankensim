@@ -1,6 +1,8 @@
 import "./cello.css";
 import { decodeStroke, listeningPositions, peak, scope, visibleRange } from "./celloTrace";
 import { celloStage } from "./celloStage";
+import { readPlayer, type Gesture } from "./celloPlayer";
+import type { Layer } from "./celloHands";
 import { hairScope } from "./celloHair";
 import { assets } from "./celloAssets";
 import { decodePrelude, readContacts, scoreStrip, verifyRecording } from "./celloPrelude";
@@ -56,7 +58,8 @@ const takePath=(key:Edition)=>"./cello-performance/"+(key==="wood" ? "" : key+"/
 const bridgePath=(metal:boolean)=>metal ? takePath("gold")+"cello-bridge.bin" : "./cello-bridge.bin";
 // The standalone Explorer build publishes time-local sections. Development
 // and older Lab builds can still open the original single-file exports.
-declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];compressed:string;byteLength:number;edges?:string}>;
+declare const __CELLO_PAGES__: Record<Edition,{step:number;urls:string[];compressed:string;byteLength:number;edges?:string;
+  player?:{compressed:string;byteLength:number}}>;
 const pages=typeof __CELLO_PAGES__==="undefined" ? undefined : __CELLO_PAGES__;
 const hint = music
   ? "Jump to a bar or drag through the Prelude. Auto follows the bow. Pick a string to keep watching it ring."
@@ -130,7 +133,14 @@ async function start() {
           Boolean(next.sharedBowOffsetsM)!==(key==="shared"))
         throw new Error("Mismatched material");
     }
-    return [bytes,next,loads && await readContacts(loads,bytes,next)] as const;
+    const packet=pages?.[key].player;
+    const [contacts,player]=await Promise.all([
+      loads && readContacts(loads,bytes,next),
+      next.player && (packet && typeof DecompressionStream!=="undefined" ?
+        inflate(packet.compressed,packet.byteLength,key) : load(takePath(key)+"cello-player.bin"))
+        .then(data=>readPlayer(data,next)) || undefined
+    ]);
+    return [bytes,next,contacts,player] as const;
   }
   // Share one in-flight request per instrument. Retain compressed media
   // and compact probes only. Failed or interrupted fetches remain retryable.
@@ -174,8 +184,8 @@ async function start() {
     }
     return task;
   }
-  let [raw,prelude,contacts] = await (music ? loadPerformance(edition) :
-    [await load("./cello-stroke.bin"),undefined,undefined] as const);
+  let [raw,prelude,contacts,performer] = await (music ? loadPerformance(edition) :
+    [await load("./cello-stroke.bin"),undefined,undefined,undefined] as const);
   let take = prelude ?? decodeStroke(raw);
   let positions = "at" in take ? take.positions :
     await listeningPositions(raw,take,await load("./cello-rocking.bin"));
@@ -253,8 +263,67 @@ async function start() {
   let dry:GainNode|undefined, wet:GainNode|undefined, filter:BiquadFilterNode|undefined;
   let stage: Awaited<ReturnType<typeof celloStage>> | undefined;
   const scene = bridgeFor(edition).then(bytes=>celloStage(el("instrument"),take,bytes));
+  const digit=el<HTMLSelectElement>("digit");
+  el("player-view").hidden=el("anatomy-notes").hidden=!performer;
+  el("bow-path").hidden=!!performer;
+  let playerView="both", tissue:Layer="skin";
+  const fingers=["index","middle","ring","little","thumb"];
+  const tendons=["#ff8767","#ffbd72","#6ddac1","#edafc2"].map(ink=>{
+    const row=document.createElement("span"),label=document.createTextNode(""),value=document.createElement("b");
+    row.style.setProperty("--ink",ink);
+    row.append(label,value);
+    document.querySelector(".finger-loads")!.append(row);
+    return {row,label,value};
+  });
+  function showDigit(g:Gesture){
+    const right=digit.value ? digit.value[0]==="r" : playerView==="grip";
+    const hand=right ? g.right : g.left;
+    const id=digit.value ? Number(digit.value[1]) :
+      hand.slice(0,4).reduce((max,f,i)=>f.force>hand[max]!.force ? i : max,0);
+    const f=hand[id]!;
+    el("digit-name").textContent=(right ? "Right " : "Left ")+fingers[id];
+    el("bearing-site").textContent=!f.force ? "Lifted" : right ? "Bow" :
+      id===4 ? "Neck" : prelude!.padStrings(f.mask);
+    el("pad-force").textContent=f.force.toFixed(2)+" N";
+    el("indent").textContent=(f.depth*1000).toFixed(2)+" mm";
+    const label=id===4 ? ["FPL","FPB","EPL","OP"] : ["FDP","FDS","ED","Lumbrical"];
+    el("touch-context").textContent=f.angles.map(a=>Math.round(a*180/Math.PI)+"°").join(" · ");
+    el("touch-context").title=id===4 ? "Thumb flexion · CMC, MCP, IP" : "Finger flexion · MCP, PIP, DIP";
+    const titles=id===4 ? ["Flexor pollicis longus","Flexor pollicis brevis","Extensor pollicis longus","Opponens pollicis"] :
+      ["Flexor digitorum profundus","Flexor digitorum superficialis","Extensor digitorum","Lumbrical"];
+    tendons.forEach(({row,label:name,value},i)=>{
+      const load=f.pulls[i]!;
+      row.style.setProperty("--pull",Math.min(100,100*load/30)+"%");
+      row.title=titles[i]+" · 0–30 N";
+      name.data=label[i]!;
+      value.textContent=load.toFixed(1)+" N";
+    });
+    return digit.value || f.force ? f : undefined;
+  }
+  function focusHand(){
+    stage?.focusPlayer(playerView,tissue,digit.value.endsWith("4"));
+  }
+  function chooseHand(view:string){
+    playerView=view;
+    for(const b of document.querySelectorAll<HTMLButtonElement>("[data-hand]"))
+      pressed(b,b.dataset.hand===view);
+    focusHand();
+    paint();
+  }
+  for(const b of document.querySelectorAll<HTMLButtonElement>("[data-hand]"))b.onclick=()=>{
+    digit.value="";
+    chooseHand(b.dataset.hand!);
+  };
+  for(const b of document.querySelectorAll<HTMLButtonElement>("[data-tissue]"))b.onclick=()=>{
+    tissue=b.dataset.tissue as Layer;
+    for(const other of document.querySelectorAll<HTMLButtonElement>("[data-tissue]"))pressed(other,b===other);
+    focusHand();
+    explain();
+  };
+  digit.onchange=()=>chooseHand(!digit.value ? playerView : digit.value[0]==="l" ? "fingers" : "grip");
   scene.then(ready => {
     stage = ready;
+    focusHand();
     stage.view(lens,stress);
     if (air) stage.attach(air);
     el("scene-error").textContent = "";
@@ -491,6 +560,13 @@ async function start() {
     };
   }
   function explain() {
+    if(lens==="player"){
+      el("explain").textContent=tissue==="tendons" ?
+        "Red and gold trace the flexors. Mint marks the extensor. Watch the four bars brighten under load. Each spans 0–30 N." :
+        tissue==="bones" ? "The angles follow the three joints from the base to the tip. The ivory bones keep their lengths as the ligaments wrap around each joint." :
+        "Watch a fingertip flatten as the string meets the board. Pick a finger to follow its force, pad compression and three joint angles.";
+      return;
+    }
     const stringsVisible=lens!=="air" && lens!=="spectrum" && lens!=="modes" && lens!=="power";
     el("explain").textContent=prelude && stringsVisible && thermalView()
       ? "Orange shows warm rosin. Partial means one side grips while the other slips. One edge means only one side touches the string."
@@ -515,6 +591,8 @@ async function start() {
   }
   function paint() {
     hair.draw(sample);
+    const gesture=performer?.at(1000*sample/take.rate);
+    const tracked=gesture && lens==="player" ? showDigit(gesture) : undefined;
     const note = prelude?.at(sample);
     if (note) {
       score!(note,sample);
@@ -615,7 +693,7 @@ async function start() {
       el("bridge-work").textContent=flow ? flow.work.toFixed(2)+" / "+flow.total.toFixed(1)+" mJ" : "—";
     }
     if(!airView() || currentSection===requested)stage?.update(take.position(sample),!take.load[at],
-      {links:reactions.map(row=>row[at]!),index,time:sample/take.rate,live:Boolean(source),pair:rocking,shares,
+      {links:reactions.map(row=>row[at]!),index,time:sample/take.rate,live:Boolean(source),pair:rocking,shares,gesture,tracked,
        edge:hair.tag(),modes:lens==="modes" ? modes : undefined,solo:Number(mode.value),glyphs:glyphs.getAttribute("aria-pressed")==="true",
        signal:{at,string,stringName:(prelude?.stringNames ?? strokeStringNames)[string]!,
          power:flow && { ...flow, names:prelude!.stringNames },
@@ -829,13 +907,13 @@ async function start() {
     el("comparison").textContent="Loading "+(key==="shared" ? "the shared bow" : "the "+key+" cello")+" at "+clock(sample/take.rate)+"…";
     try {
       // Keep the current take intact until all requested views can switch together.
-      const [[bytes,next,probe],bridge]=await Promise.all([
+      const [[bytes,next,probe,actor],bridge]=await Promise.all([
         loadPerformance(key),bridgeFor(key),scene.catch(()=>undefined),
         playing ? loadRecordings(key) : undefined]);
       // The score strip and 3D geometry survive a switch. Refuse a take
       // that would put their stops or probe positions on the wrong wire.
       if (!next.material || next.count!==take.count || next.bowDistance!==prelude.bowDistance ||
-          next.weight.distance!==prelude.weight.distance ||
+          next.weight.distance!==prelude.weight.distance || !!actor!==!!performer ||
           JSON.stringify(next.spans)!==JSON.stringify(prelude.spans) ||
           JSON.stringify(next.nut)!==JSON.stringify(prelude.nut) ||
           JSON.stringify(next.notes)!==JSON.stringify(prelude.notes))
@@ -844,6 +922,7 @@ async function start() {
       const probes=part ? await probesFor(bytes,part) : undefined;
       if((edition==="gold")!==(key==="gold"))stage?.material(key==="gold",bridge);
       edition=key;
+      performer=actor;
       contacts=probe;
       raw=bytes;
       take=prelude=ribbon=next;

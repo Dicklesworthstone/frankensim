@@ -4,11 +4,16 @@ import shell from "../../../data/instruments/geometry/cello-castelbarco-1697-she
 import assembly from "../../../data/instruments/geometry/cello-castelbarco-1697-shell/cello-quartet.assembly?raw";
 import type { Stroke } from "./celloTrace";
 import type { PerformanceFrame } from "./celloPrelude";
+import type { Digit, Gesture } from "./celloPlayer";
+import { anatomy, type Posture } from "./celloAnatomy";
+import { hands, type Layer } from "./celloHands";
 import { alongGrain, plateVelocity, type PlateModes, type Air } from "./celloAcoustics";
 import { radiation, fieldMap, modalSkin, bridgePixels, bridgeVectors } from "./celloRadiation";
 import { bowModel, carvedBridge, plate, recitalStage, varnish } from "./luthier";
 import { forcePlate, forceRibbon, type ForceSample } from "./forcePlate";
 export type Inspection = {
+  gesture?:Gesture;
+  tracked?:Digit;
   signal:ForceSample;
   edge?:number;
   shares?:number[];
@@ -526,7 +531,9 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       outline.lineTo(width/2,edge(arc.at(-1)!));
       outline.lineTo(width/2,sign*(end-.03));
       outline.closePath();
-      mesh(parent,new T.ExtrudeGeometry(outline,{depth:.122,bevelEnabled:false}),maple,v(0,0,-.123));
+      // A rectangular approximation to the block must stay inside
+      // the back arch, including its shallowest point at the lining.
+      mesh(parent,new T.ExtrudeGeometry(outline,{depth:.117,bevelEnabled:false}),maple,v(0,0,-.118));
     }
   }
   // The Prelude exports the four slots in shell coordinates. The
@@ -548,6 +555,15 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     metal.emissive.set(0x72ffe1);
     metal.emissiveIntensity=0;
     const span=rod(parent,nut,b,r,r,metal);
+    // Up to four fingers may bear on one string. Each additional
+    // bearing divides the speaking line without moving either end.
+    const pieces=[span];
+    for(let j=0;j<4;j++){
+      const part=span.clone();
+      part.visible=false;
+      parent.add(part);
+      pieces.push(part);
+    }
     const after=rod(tailAssembly,b,tail,r,r,metal);
     const silk=finish([0x973416,0x214260,0x803427,0x344542][i]!);
     rod(tailAssembly,tail,tail.clone().lerp(b,.145),r*1.5,r*1.3,silk);
@@ -581,7 +597,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     knob.computeVertexNormals();
     mesh(tailAssembly,knob,ebony,hub(.0098)).rotation.x=Math.PI/2;
     rod(tailAssembly,hub(.0116),hub(.012),.0021,.0018,brass);
-    return {span,after,metal,r};
+    return {pieces,after,metal,r};
   });
   const station=nuts[0]!.y;
   fingerboard(parent,station,ebony,figured);
@@ -858,7 +874,32 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       }
     }
   }
-  function perform(frame:PerformanceFrame,shares?:number[]) {
+  const yAxis=v(0,1,0);
+  function stopStrings(p?:Posture){
+    wires.forEach(({pieces},i)=>{
+      const nut=nuts[i]!, bridge=notches[i]!, length=nut.distanceTo(bridge);
+      const path=[nut];
+      if(p){
+        const along=bridge.clone().sub(nut).dot(p.along);
+        const digits=p.left.digits.filter(c=>(c.probe.mask & (1<<wireOrder[i]!)) && c.probe.travel>0.);
+        digits.sort((a,b)=>a.contact.dot(p.along)-b.contact.dot(p.along));
+        for(const {probe,contact} of digits){
+          const t=(contact.dot(p.along)-nut.dot(p.along))/along;
+          path.push(nut.clone().lerp(bridge,t).addScaledVector(p.up,-probe.travel));
+        }
+      }
+      path.push(bridge);
+      pieces.forEach((span,j)=>{
+        span.visible=j+1<path.length;
+        if(!span.visible)return;
+        const a=path[j]!, b=path[j+1]!;
+        span.position.lerpVectors(a,b,.5);
+        span.scale.y=a.distanceTo(b)/length;
+        span.quaternion.setFromUnitVectors(yAxis,b.clone().sub(a).normalize());
+      });
+    });
+  }
+  function perform(frame:PerformanceFrame,shares?:number[],p?:Posture) {
     contactDots.forEach((dot,i)=>{
       const share=shares?.[wireOrder[i]!] ?? 0;
       dot.visible=share>0;
@@ -869,6 +910,16 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     bow.position.copy(contact);
     bow.rotation.y = T.MathUtils.lerp(angles[j]!,angles[j+1]!,2*frame.crossing-j);
     for (const tip of tips) tip.visible=false;
+    stopStrings(p);
+    if(stroke.bowDistance)stick.scale.x=(p ? -1 : 1)*.61/.65;
+    if(p){
+      // Audience left is the seated player's right. CEL1 follows
+      // the frog, while the wave solver measures from the bow tip.
+      bow.position.copy(p.frog).addScaledVector(p.out,-.00054);
+      bow.rotation.y=Math.atan2(-p.stick.z,p.stick.x);
+      stick.position.set(0,0,0);
+      return;
+    }
     for (const {string,ratio} of frame.stops) {
       const tip=tips[string]!;
       tip.visible = ratio < 1;
@@ -876,11 +927,12 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     }
   }
   function strings(pixel:number,levels?:number[]) {
-    wires.forEach(({span,after,metal,r},i)=>{
+    wires.forEach(({pieces,after,metal,r},i)=>{
       // Keep a subpixel string from breaking up, then return to the
       // physical radius as the camera approaches the bridge.
       const scale=Math.max(1,.62*pixel/r);
-      span.scale.x=span.scale.z=after.scale.x=after.scale.z=scale;
+      after.scale.x=after.scale.z=scale;
+      for(const span of pieces)span.scale.x=span.scale.z=scale;
       metal.emissiveIntensity=levels ? 1.6*Math.min(1,levels[i]!/1.5) : 0;
       const alloy=finishes.get(metal);
       if(alloy) alloy.emissiveIntensity=metal.emissiveIntensity;
@@ -970,6 +1022,23 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   light(v(-.84,-.28,-.67),0x8dcaff,1.8);
   const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
+  const musician=hands(cello);
+  let playerLayer:Layer="skin", playerView="both", followThumb=false;
+  let player:Posture|undefined;
+  const focusHand=new T.Vector3();
+  function landmark(p:Posture) {
+    if(followThumb){
+      const thumb=(playerView==="grip" ? p.right : p.left).digits[4]!;
+      return thumb.contact.clone().lerp(thumb.pip,.5);
+    }
+    if(playerView==="fingers"){
+      const digits=p.left.digits;
+      return digits[1]!.origin.clone().lerp(digits[2]!.origin,.5)
+        .addScaledVector(p.up,-.019).add(v(-.016,0,0));
+    }
+    if(playerView==="grip")return p.frog.clone().addScaledVector(p.out,.031).add(v(0,.031,0));
+    return v(-.082,.069,0.);
+  }
   const separation=feet[1]!.x-feet[0]!.x;
   const lever=axes.map((a,i)=>{
     const pt=notches[i%4]!;
@@ -980,6 +1049,7 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   scene.add(map.root);
   let mapped=false, lens="whole", zoom=1, heat=false;
   const relief=document.getElementById("relief")!;
+  const padLocation=document.getElementById("pad-location")!;
   const labels = [bar,post].map((point,i) => ({
     point, label: document.getElementById(i ? "post" : "bar")!,
   }));
@@ -1148,13 +1218,14 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
         settle=window.setTimeout(()=>draw(remaining-1),remaining===stillSamples ? 120 : 16);
     };
     pose();
-    if(room)room.visible=lens==="whole" && camera.position.y>-(stroke.room!.source[2])+.02;
+    if(room)room.visible=(lens==="whole" || lens==="player") && camera.position.y>-(stroke.room!.source[2])+.02;
+    musician(lens==="whole" || lens==="player" ? player : undefined,lens==="player" ? playerLayer : "skin");
     // Commit the readout and mesh from one probe, even when the audio
     // clock has delivered several samples during the last GPU frame.
     if(inspection)stressMap(heat,inspection,lens==="whole");
     if(inspection)plateField(inspection);
     if(heat)mark(lensCamera,canvas);
-    const show=!layer.hidden && lens!=="air" && lens!=="modes" && !detail;
+    const show=!layer.hidden && lens!=="air" && lens!=="player" && lens!=="modes" && !detail;
     const pixel=height/Math.max(canvas.clientHeight,1);
     const signal=show ? inspection?.signal : undefined;
     temperature(camera,pixel,show && lens!=="power" ? inspection?.rise : undefined,inspection?.bridgeSide);
@@ -1188,6 +1259,21 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
       });
     } else { renderer.render(scene,camera); done(); }
     if (lens==="air") map.project(camera,canvas);
+    // Follow the same solved pad as the load panel, including a
+    // middle-phalanx bearing on the stick rather than the fingertip.
+    const tracked=inspection?.tracked;
+    padLocation.hidden=true;
+    if(lens==="player" && player && tracked){
+      const digit=player.left.digits.find(d=>d.probe===tracked) ??
+                  player.right.digits.find(d=>d.probe===tracked);
+      if(digit){
+        const p=digit.contact.clone().project(camera);
+        padLocation.hidden=Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z))>1;
+        padLocation.classList.toggle("lifted",!tracked.force);
+        padLocation.style.left=(1+p.x)*50+"%";
+        padLocation.style.top=(canvas.offsetTop+(1-p.y)*canvas.clientHeight/2)+"px";
+      }
+    }
     for (const {point,label} of labels) {
       label.hidden = lens!=="inside";
       if (label.hidden) continue;
@@ -1332,6 +1418,17 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   function reset(redraw=true) {
     detail=false;
     if (heat) { target.set(0,-.214,.064); span=.164; elevation=-1.14; azimuth=-.12; }
+    else if(lens==="player"){
+      focusHand.copy(player ? landmark(player) : v(0,0,0));
+      target.copy(focusHand);
+      // Look past the heel of the bow or round the back of the neck.
+      // The usual knuckle views hide both opposing pads.
+      if(followThumb && playerView==="grip"){span=.165; elevation=-.99; azimuth=-2.17;}
+      else if(followThumb){span=.156; elevation=.1; azimuth=-3.24;}
+      else if(playerView==="fingers"){span=.205; elevation=.18; azimuth=-1.28;}
+      else if(playerView==="grip"){span=.226; elevation=.35; azimuth=1.18;}
+      else {span=.926; elevation=.065; azimuth=.13;}
+    }
     else if (lens==="power") { target.set(0,-.206,.095); span=.223; elevation=-.88; azimuth=.19; }
     else if (lens==="bridge") { target.set(0,-.19,.070); span=.29; elevation=-.86; azimuth=-.34; }
     else if (lens==="inside") { target.set(0,-.18,-.04); span=.77; elevation=-.72; azimuth=-.56; }
@@ -1351,6 +1448,15 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     distance(1);
   };
   return {
+    focusPlayer(view:string,layer:Layer,thumb:boolean){
+      playerLayer=layer;
+      if(view!==playerView || thumb!==followThumb){
+        playerView=view;
+        followThumb=thumb;
+        if(lens==="player")reset(false);
+      }
+      if(lens==="player")draw();
+    },
     async prepareComparison() {
       if(contextLost || !("renderAsync" in renderer) || lens!=="whole" || inspection?.live)return;
       const gpu=renderer as Cinematic;
@@ -1414,9 +1520,15 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
     update(position:number,released:boolean,probe:Inspection,frame?:PerformanceFrame) {
       if (lens==="spectrum") return;
       stick.visible=lens!=="modes" && lens!=="power";
-      if (frame) perform(frame,stick.visible ? probe.shares : undefined);
       stick.position.x = position+(frame?.bowOffset ?? 0);
       stick.position.z = released ? (frame ? .004 : .025) : 0;
+      player=probe.gesture && anatomy(probe.gesture);
+      if(player && lens==="player"){
+        const next=landmark(player);
+        target.sub(focusHand).add(next);
+        focusHand.copy(next);
+      }
+      if (frame) perform(frame,stick.visible && lens!=="player" ? probe.shares : undefined,player);
       const outside=lens==="air";
       if (outside && mapped) map.update(probe.index,probe.live,probe.pair,relief.getAttribute("aria-pressed")==="true");
       inspection=probe;

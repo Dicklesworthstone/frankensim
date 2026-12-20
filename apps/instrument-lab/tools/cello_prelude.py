@@ -332,6 +332,10 @@ def score(bars=91, *, recital=False):
                 roll = 210 if bar == 91 else 320 if len(chord) == 4 else 125 if len(chord) == 3 else 0
                 if recital and bar == 91:
                     roll = 350
+                elif recital and len(chord) == 3:
+                    # Sustain the lower pair while the middle voice
+                    # holds and the outer finger changes strings.
+                    roll = 185
                 start = grid[pos] + (0 if bass else roll)
                 if bar == 91:
                     # Fermata. Sustain the upper pair through the third beat.
@@ -362,7 +366,7 @@ def transfers(notes, strokes):
         if start != b or b in strokes or abs(k-i) != 1 or min(b-a,end-b) < 80:
             continue
         # Exclude chords, their rolls and the fermata.
-        if (bar in (49,91) or (j and notes[j-1][0] == a)
+        if (bar in (49,91) or (j and notes[j-1][1] > a)
                 or (j+2 < len(notes) and notes[j+2][0] == start)):
             continue
         result.append((b,i,k))
@@ -463,6 +467,12 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False):
         ramp = min(.4*(end-start-settle), max(72., 11*period))
         closing = start == strokes[-1] and notes[-1][4] == 91
         fall = min(.29*(end-start), 320. if end-start > 1500 and not closing else 86.)
+        if recital:
+            # A long slur may end on a very short note. Keep the
+            # weight on until that note speaks, leaving at least
+            # a small reversal window through a fast trill.
+            last_entry = max(a for a, *_ in notes if start <= a < end)
+            fall = min(fall, max(52., .52*(end-last_entry)))
         rise = np.clip((u-settle)/ramp, 0, 1)
         retreat = np.clip((end-start-u)/fall, 0, 1)
         arc = (np.sin(np.pi/2*rise)*np.sin(np.pi/2*retreat))**1.35
@@ -471,6 +481,11 @@ def gestures(notes, strokes, duration, wires, tuning=OPEN, *, recital=False):
         emphasis = (.83, 1.15, 1., .87, 1.06, .93, .77, .79)[slot]
         phase = (u/(end-start))**(1.28 if slot < 2 else .67)
         pulse = bow_speed[start:end]*(.85+.48*np.sin(np.pi*phase))
+        if recital and 90 < len(bars) and start == bars[89]:
+            # Carry the accelerating turn into the new bow on the
+            # principal. The arpeggio accent would ease off just as
+            # the last neighbour needs the moving hair.
+            pulse = bow_speed[start:end]*(.96+.4*ease(u/(end-start)))
         if closing:
             # Spend some hair seating the bass pair. Save enough for the
             # arm to accelerate through the upper pair before lifting.
@@ -765,7 +780,7 @@ def bearing_changes(edges):
     return np.column_stack((changes, tags[changes])).tolist()
 
 
-def export(args, notes, strokes, bow, wires, weight, model):
+def export(args, notes, strokes, bow, wires, weight, model, *, written=None, fingering=None):
     width = 28 if args.split_ribbon else 27
     raw = np.memmap(args.output/"probes.f32", "<f4", mode="r").reshape(-1, width+1)
     if len(raw) != (len(bow)-1)*(RATE//1000):
@@ -836,6 +851,13 @@ def export(args, notes, strokes, bow, wires, weight, model):
     if args.shared_bow:
         header["sharedBowOffsetsM"] = bow_stations(wires).tolist()
         header["sharedBowRollM"] = bow_roll(wires).tolist()
+    if fingering is not None:
+        # Keep the written score identical across editions. The same
+        # pitches may require entirely different strings and positions.
+        header["notes"]=written
+        header["playedStrings"]=[e.wire for e in fingering]
+        header["fingering"]=[e.finger for e in fingering]
+        header["player"]=hashlib.sha256((args.output/"cello-player.bin").read_bytes()).hexdigest()
     if args.recital:
         # One exact regime byte per native audio frame, before the
         # display decimator or float32 conversion in bowed_strings.
@@ -865,14 +887,22 @@ def apply_hand(control, factors):
 
 
 def run(args):
+    performer=getattr(args,"performer",None)
+    if performer and not args.recital:
+        raise ValueError("The articulated player requires the recital score")
     metal = yellow_gold() if args.gold else None
     wires = strings(metal)
     model = shell.modes(args.basis, wires, args.elements, metal,
                         lined=args.experimental_physics, matched=args.experimental_physics)
     bridge = model[0]
     notes, strokes, duration = score(args.bars, recital=args.recital)
-    control, bow = gestures(notes, strokes, duration, wires, GOLD_OPEN if metal else OPEN,
-                            recital=args.recital)
+    tuning=GOLD_OPEN if metal else OPEN
+    written=notes
+    fingering=None
+    if performer:
+        import cello_player
+        notes,strokes,fingering=cello_player.reaches(written,strokes,wires,tuning)
+    control, bow = gestures(notes, strokes, duration, wires, tuning, recital=args.recital)
     args.output.mkdir()
     def write_inputs(path):
         with path.open("xb") as f:
@@ -894,6 +924,12 @@ def run(args):
     draft = args.output / "gestures.f64"
     pressure = args.hand or args.output / "hand.f64"
     settings = list(map(str, weight))
+    if performer:
+        radii=np.array([card["diameter_"+tag]/2 for _,tag,card in string_cards()])
+        performance=cello_player.play(performer,args.output,notes,strokes,fingering,
+                                      wires,radii,transfers(notes,strokes),control,bow)
+        settings.extend(["--fingers",args.output/"returns.f64"])
+        print("Prepared both hands,",len(strokes),"bows")
     if args.shared_bow:
         settings.extend(["--shared-bow", *map(str, bow_stations(wires)),
                          "--roll", *map(str, bow_roll(wires))])
@@ -901,7 +937,12 @@ def run(args):
     if args.hand is None:
         subprocess.run([args.solver, draft, pressure, *settings, "--rehearse"],
                        check=True, timeout=1100)
-    apply_hand(control, np.frombuffer(pressure.read_bytes(), "<f8"))
+    factors=np.frombuffer(pressure.read_bytes(), "<f8")
+    apply_hand(control,factors)
+    if performer:
+        performance.finish(performer,args.output,control,factors)
+        del performance
+        print("Replayed the grip and packed joint histories")
     path = args.output / "controls.f64"
     write_inputs(path)
     probes = args.output / "probes.f32"
@@ -911,7 +952,7 @@ def run(args):
         settings.extend(["--edge-states", args.output/"cello-edges.bin"])
     subprocess.run([args.solver, path, probes, *settings], check=True, timeout=900)
     print(len(bridge), "modes,", len(notes), "events,", duration, "ms")
-    export(args, notes, strokes, bow, wires, weight, model)
+    export(args, notes, strokes, bow, wires, weight, model, written=written, fingering=fingering)
 
 
 if __name__ == "__main__":
@@ -925,6 +966,8 @@ if __name__ == "__main__":
                         help="Play the three accelerating turns and cadential breaths")
     parser.add_argument("--hand", type=Path,
                         help="Reuse hand.f64 from the same score instead of rehearsing again")
+    parser.add_argument("--performer", type=Path,
+                        help="Path to a compiled tools/cello_performer.rs for --recital")
     physics = parser.add_mutually_exclusive_group()
     physics.add_argument("--experimental-physics", action="store_true",
                          help="Test independent ribbon loads, linings and shared fluid inertia")

@@ -1,0 +1,173 @@
+"""Kinematics and actual digit histories. CELLO_TAKES may name the
+--recital --performer output with wood at the root or in wood/, gold
+in gold/ and, if available, the shared bow experiment in shared/.
+"""
+import os
+from pathlib import Path
+import unittest
+
+import numpy as np
+import cello_player as hand
+import cello_prelude as p
+
+
+class Cellist(unittest.TestCase):
+    def test_positions(self):
+        """G0. Neither a third simultaneous contact nor an out-of-range
+        stop can be rescued by increasing the bow pressure."""
+        with self.assertRaisesRegex(ValueError, "No finger position"):
+            hand.fingering([[50, 100, 0, 27, 1]], [50], p.strings(), p.OPEN)
+        for strings in ([0, 1, 2], [0, 2], [0, 3]):
+            control = np.zeros((25, 4, 4))
+            control[12, strings, 3] = 1.
+            with self.assertRaisesRegex(ValueError, "reach"):
+                hand.right_arm(control, np.full(25, .3), p.strings(), np.zeros(4))
+
+    def test_trill_then_fifth(self):
+        """G3. Do not flatten a finger early, masking a lower neighbour."""
+        same = hand.Fingering(1, 2, .14, .15)
+        higher = hand.Fingering(1, 3, .17, .15)
+        lower = hand.Fingering(2, 1, .08, .15)
+        other = hand.Fingering(2, 2, .14, .15)
+        notes = [[100, 300, 1, 47, 1], [300, 500, 1, 48, 1],
+                 [300, 500, 2, 52, 1], [500, 700, 1, 47, 1],
+                 [600, 900, 2, 54, 1]]
+        stops = [same, higher, lower, same, other]
+        held = hand.contacts(notes, stops, [], {})[1]
+        self.assertEqual([e.indexes for e in held], [[0], [3, 4]])
+        self.assertEqual(held[-1].end, 892)
+        # Absent the fifth the lower pad can stay through the turn.
+        turn, = hand.contacts(notes[:-1], stops[:-1], [], {})[1]
+        self.assertEqual((turn.begin, turn.end), (62, 692))
+        with self.assertRaisesRegex(ValueError, "Simultaneous"):
+            hand.contacts(notes, stops[:-1]+[same], [], {})
+
+    def test_two_independent_returns(self):
+        """G1. Half load transmits a quarter on the way out and back.
+        Releasing the front pad immediately restores the lower stop."""
+        notes = [[20, 110, 0, 38, 1], [110, 230, 0, 39, 1], [230, 300, 0, 38, 1]]
+        w = p.strings()
+        stops = [hand.Fingering(0, i, w[0, 0]*(1-2**(-n/12)), .12)
+                 for i, n in ((1, 2), (2, 3), (1, 2))]
+        left = hand.prepare(notes, stops, 350, w, np.full(4, .0006), [])
+        c = np.zeros((351, 4, 4))
+        y = np.zeros((351, 4, 12))
+        y[80:260, 0, 4] = 20.
+        action, tension, l, r = left.rows[151, 1, 3:7]
+        y[150:190, 1, 4] = hand.seat_force(tension, action, l, l+r)/2
+        y[190:210, 1, 4] = 20.
+        owner, _, ratio, front, behind, past = hand.string_ends(
+            c, notes, stops, left, y, w, np.zeros(4))
+        self.assertEqual((owner[160, 0], owner[215, 0], owner[300, 0]), (1, 0, -1))
+        self.assertAlmostEqual(ratio[160, 0], 2**(-3/12))
+        self.assertAlmostEqual(behind[160, 0], 2**(-2/12))
+        self.assertAlmostEqual(front[160, 0], .5)
+        self.assertAlmostEqual(past[160, 0], .25)
+        self.assertEqual(past[200, 0], 0.)
+        self.assertTrue((front+past <= 1.).all())
+
+    def test_trill_lifts_the_finger_without_lifting_the_bow(self):
+        """G3. A fast return to the same stop needs no lateral travel."""
+        notes = [[100, 175, 3, 63, 90], [175, 250, 3, 62, 90],
+                 [250, 325, 3, 63, 90]]
+        upper = hand.Fingering(3, 4, .19, .15)
+        lower = hand.Fingering(3, 3, .16, .15)
+        left = hand.prepare(notes, [upper, lower, upper], 400, p.strings(),
+                            np.full(4, .0006), [])
+        first, second = left.presses[3]
+        self.assertLessEqual(first.end+24, second.begin-4)
+        self.assertEqual(left.assigned[200, 3], -1)
+        c = np.zeros((401, 4, 4))
+        c[100:325, 3, 3] = .6
+        hand.coordinate(notes, c, np.linspace(.35, .26, len(c)), left)
+        self.assertTrue((c[100:325, 3, 3] == .6).all())
+
+    def test_recital(self):
+        """G3. Every shift, chord and skip, under both tunings."""
+        for metal in (None, p.yellow_gold()):
+            with self.subTest(material="gold" if metal else "wood"):
+                self.check_recital(metal)
+
+    def check_recital(self, metal):
+        w = p.strings(metal)
+        tuning = p.GOLD_OPEN if metal else p.OPEN
+        radii = np.array([c["diameter_"+k]/2 for _, k, c in p.string_cards()])
+        score, strokes, duration = p.score(recital=True)
+        notes, strokes, stops = hand.reaches(score, strokes, w, tuning)
+        self.assertEqual(len(stops), len(score))
+        for (_, _, _, pitch, _), s in zip(score, stops):
+            self.assertAlmostEqual(tuning[s.wire]-12*np.log2(1-s.stop/w[s.wire, 0]), pitch)
+            self.assertEqual(s.finger == 0, s.stop == 0.)
+        c, x = p.gestures(notes, strokes, duration, w, tuning, recital=True)
+        left = hand.prepare(notes, stops, duration, w, radii, p.transfers(notes, strokes))
+        # Neither knuckle separation nor the order of the loaded pads
+        # may change as a result of taking a different string.
+        np.testing.assert_allclose(np.diff(left.knuckles, axis=1),
+                                    np.broadcast_to(np.diff(hand.MCP, axis=0),
+                                                    (duration+1, 3, 3)), atol=1e-12)
+        self.assertLessEqual(abs(np.diff(left.knuckles[:, 0, 1])).max(), .0022)
+        for i, seq in enumerate(left.presses):
+            for e in seq:
+                self.assertGreater(e.end, e.begin)
+                self.assertTrue((left.assigned[e.begin:e.end, i] == e.indexes[0]).all())
+                pad = left.points[e.indexes, :3].mean(axis=0)
+                self.assertLess(abs(left.aim[e.begin:e.end, i]-pad).max(), 1e-10)
+            for j in range(i):
+                both = (left.assigned[:, i] >= 0) & (left.assigned[:, j] >= 0)
+                self.assertTrue(np.all(left.aim[both, i, 1] > left.aim[both, j, 1]))
+        hand.distribute_bow(strokes, c, x)
+        hand.coordinate(notes, c, x, left)
+        frog, angle, lift, distances = hand.right_arm(c, x, w, radii)
+        self.assertLess(np.linalg.norm(np.diff(frog, axis=0), axis=1).max(), .002)
+        self.assertLess(abs(np.diff(angle)).max(), .01)
+        np.testing.assert_array_equal(c[:, 0, 2], np.gradient(x, .001))
+        # Measure the actual hair line against the four string crowns.
+        normal = np.column_stack((np.sin(angle), np.zeros(len(angle)), np.cos(angle)))
+        seats = hand.BRIDGE+(hand.NUT-hand.BRIDGE)*(w[:, 6]/w[:, 0])[:, None]
+        gap = (frog*normal).sum(axis=1)[:, None] - normal@seats.T - radii
+        bearing = c[:, :, 3] > 0.
+        self.assertGreaterEqual((gap-lift[:, None]).min(), -1e-10)
+        self.assertLess(abs(gap[bearing]).max(), 1e-10)
+        self.assertGreater(distances[bearing].min(), .055)
+        self.assertLess(distances[bearing].max(), .61)
+        for a, b, k, _, _ in notes:
+            self.assertTrue(bearing[a:b, k].any(), (a, b, k))
+
+    @unittest.skipUnless(os.getenv("CELLO_TAKES"), "requires native player renders")
+    def test_native_performances(self):
+        """G3. Real Rust pad trajectories, pressure, returns and score agree."""
+        takes = Path(os.environ["CELLO_TAKES"])
+        tunings = {"wood": p.OPEN, "gold": p.GOLD_OPEN}
+        if (takes/"shared").exists():
+            tunings["shared"] = p.OPEN
+        for name, tuning in tunings.items():
+            folder = takes/name
+            if name == "wood" and not folder.is_dir():
+                folder = takes
+            with (folder/"cello-prelude.bin").open("rb") as f:
+                import json
+                f.read(4)
+                card = json.loads(f.read(int.from_bytes(f.read(4), "little")))
+            def samples(key, *shape):
+                return np.memmap(folder/key, mode="r", dtype="<f8").reshape(-1, *shape)
+            paths = samples("returns.f64", 4, 4)
+            motion = samples("stopping-motion.f64", 4, 12)
+            grips = samples("grip-motion.f64", 4, 12)
+            thumbs = samples("thumbs-motion.f64", 2, 12)
+            force = np.memmap(folder/"contacts.f32", mode="r", dtype="<f4").reshape(-1, 4)
+            for m in (motion, grips, thumbs):
+                self.assertEqual(len(m), len(paths))
+                self.assertTrue(np.isfinite(m).all())
+                self.assertGreaterEqual(m[:, :, 2:9].min(), 0.)
+            self.assertGreater(thumbs[:, :, 4].min(), 0.)
+            for j, (a, b, _, pitch, bar) in enumerate(card["notes"]):
+                k = card["playedStrings"][j]
+                ratio = 2**((tuning[k]-pitch)/12)
+                rays = paths[a:b, k].reshape(b-a, 2, 2)
+                seated = ((abs(rays[:, :, 0]-ratio)<.009) & (rays[:, :, 1]>.6)).any(axis=1)
+                self.assertTrue((seated & (force[a*3:b*3:3, k]>.1)).any(),
+                                (name, j, bar, a, pitch))
+
+
+if __name__ == "__main__":
+    unittest.main()

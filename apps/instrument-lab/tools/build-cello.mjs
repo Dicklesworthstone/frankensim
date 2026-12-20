@@ -41,10 +41,19 @@ for(const folder of ["","gold","shared"]){
   const step=4*meta.rate, pad=13200, urls=[];
   const take=readFileSync(resolve(dir,"cello-prelude.bin"));
   const header=JSON.parse(take.toString("utf8",8,8+take.readUInt32LE(4)));
-  const timeline=JSON.stringify([header.count,header.notes]);
+  // Fingerings can differ, but a switch must keep the playhead and
+  // every available camera, including the two hands.
+  const timeline=JSON.stringify([header.count,header.notes,!!header.player]);
   score??=timeline;
-  if(score!==timeline)throw new Error("Cannot switch bodies across different Prelude readings");
-  let edges;
+  if(score!==timeline)throw new Error("Incompatible Prelude scores or missing player on one take");
+  let edges,player;
+  if(header.player){
+    const data=readFileSync(resolve(dir,"cello-player.bin"));
+    if(data.toString("ascii",0,4)!=="CEL1" || createHash("sha256").update(data).digest("hex")!==header.player)
+      throw new Error("Hands do not match the performance");
+    player={compressed:emit("hands",gzipSync(data)),byteLength:data.length};
+    assets["./"+prefix+"cello-player.bin"]=emit("cello-player",data);
+  }
   if(header.edges){
     const bytes=readFileSync(resolve(dir,"cello-edges.bin"));
     if(bytes.length!==header.count*16 || createHash("sha256").update(bytes).digest("hex")!==header.edges)
@@ -68,7 +77,7 @@ for(const folder of ["","gold","shared"]){
     bytes.writeUInt32LE(header.length,4);
     urls.push(emit("pressure",bytes));
   }
-  pageIndex[folder || "wood"]={step,urls,compressed,byteLength:take.byteLength,edges};
+  pageIndex[folder || "wood"]={step,urls,compressed,byteLength:take.byteLength,edges,player};
 }
 const bundle = await build({
   root, configFile: false, publicDir: false, base: "./", logLevel: "warn",

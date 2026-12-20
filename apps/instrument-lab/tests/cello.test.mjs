@@ -7,6 +7,8 @@ import { fileURLToPath } from "node:url";
 import { execFileSync } from "node:child_process";
 import { decodeStroke, listeningPositions, peak } from "../src/celloTrace.ts";
 import { decodePrelude, readContacts, readEdges, verifyRecording } from "../src/celloPrelude.ts";
+import { readPlayer } from "../src/celloPlayer.ts";
+import { anatomy } from "../src/celloAnatomy.ts";
 import { forceRibbon, phaseWindow } from "../src/forcePlate.ts";
 import { carvedBridge } from "../src/luthier.ts";
 import { Group, Vector3, Float32BufferAttribute } from "three";
@@ -306,6 +308,47 @@ function checkRibbon(music) {
     assert.ok(Math.abs(mid.crossing-(a.crossing+b.crossing)/2)<1e-8);
   }
 }
+
+test("G3. The solved fingers follow their own take through seeks, shifts and double stops",async t=>{
+  for(const folder of ["","gold","shared"]){
+    const read=name=>{
+      const b=readFileSync(join(performanceDir,folder,name));
+      return b.buffer.slice(b.byteOffset,b.byteOffset+b.byteLength);
+    };
+    const piece=decodePrelude(read("cello-prelude.bin"),true);
+    if(!piece.player && !folder)return t.skip("Archived performance without a player");
+    const data=read("cello-player.bin");
+    const player=await readPlayer(data,piece);
+    await assert.rejects(readPlayer(data,{...piece,player:"0".repeat(64)}),/another performance/);
+    await assert.rejects(readPlayer(data,{...piece,count:piece.count-3}),/clock/);
+    const end=player.card.duration;
+    assert.deepEqual(player.at(end),player.at(end+10));
+    assert.throws(()=>player.at(NaN),/time/);
+    for(const [i,[start,stop,wire]] of piece.played.entries()){
+      const digit=piece.fingering[i];
+      if(!digit)continue;
+      let pressed=false;
+      for(let ms=start;ms<stop && !pressed;ms+=player.card.step){
+        const finger=player.at(ms).left[digit-1];
+        pressed=finger.force>0 && !!(finger.mask & (1<<wire));
+      }
+      assert.ok(pressed,`${folder||"wood"} stopped note ${i} at ${start} ms`);
+    }
+    // Seek backwards and between 200 Hz frames. The display must never
+    // stretch a bone to make the hand reach the string or the cane.
+    for(const ms of [end,54000.5,200,end/2,0]){
+      const gesture=player.at(ms), pose=anatomy(gesture);
+      for(const hand of [pose.left,pose.right]){
+        assert.equal(hand.digits.length,5);
+        for(const [i,{origin,pip,dip,tip}] of hand.digits.entries()){
+          const joints=[origin,pip,dip,tip];
+          for(let j=0;j<3;j++)
+            assert.ok(Math.abs(joints[j].distanceTo(joints[j+1])-gesture.card.bones[i][j])<1e-9);
+        }
+      }
+    }
+  }
+});
 
 test("G3. Hair grip, slip and lift agree on the two probe clocks",async()=>{
   for(const folder of ["","gold","shared"]){

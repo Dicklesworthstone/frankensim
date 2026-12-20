@@ -104,6 +104,7 @@
     <section class="visual" aria-label="Explore the cello" data-lens="whole">
       <nav aria-label="Explore the physics">
         <button data-view="whole" aria-pressed="true">Cello</button>
+        <button data-view="player" id="player-view" aria-pressed="false" hidden>Player</button>
         <button data-view="modes" id="modes-view" aria-pressed="false">Modes</button>
         <button data-view="bridge" aria-pressed="false">Bridge</button>
         <button data-view="power" id="power-view" aria-pressed="false" hidden>Power</button>
@@ -122,6 +123,7 @@
       <div class="falloff" aria-hidden="true"></div>
       <canvas id="forces" aria-hidden="true"></canvas>
       <svg class="element-marker" aria-hidden="true"><polygon id="triangle"/></svg>
+      <span id="pad-location" aria-hidden="true" hidden></span>
       <div id="scene-note">Drag to rotate</div>
       <span class="part left" id="bar" hidden>Bass bar</span>
       <span class="part right" id="post" hidden>Soundpost</span>
@@ -142,6 +144,11 @@
         <button id="closer" aria-label="Zoom in">+</button>
         <button id="farther" aria-label="Zoom out">−</button>
         <button id="reset-view" aria-label="Reset camera" title="Reset camera (Home)">⟲</button>
+      </div>
+      <div class="hands-camera" role="group" aria-label="Follow the player">
+        <button data-hand="both" aria-pressed="true">Both arms</button>
+        <button data-hand="fingers" aria-pressed="false">Fingerboard</button>
+        <button data-hand="grip" aria-pressed="false">Bow hand</button>
       </div>
       <div class="bridge-tools" role="group" aria-label="Bridge inspection">
         <button id="stress" aria-pressed="true">Stress map</button>
@@ -189,6 +196,35 @@
       <div id="field-status" role="status" hidden></div>
       <div id="scene-error" role="status">Building the 3D cello…</div>
       </div>
+      <section class="hands-panel" aria-label="Player mechanics">
+        <div class="hands-controls">
+          <div role="group" aria-label="Anatomy">
+            <button data-tissue="skin" aria-pressed="true">Skin</button>
+            <button data-tissue="tendons" aria-pressed="false">Tendons</button>
+            <button data-tissue="bones" aria-pressed="false">Bones</button>
+          </div>
+          <select id="digit" aria-label="Track a finger">
+            <option value="">Follow contact</option>
+            <optgroup label="Fingerboard">
+              <option value="l0">Left index</option><option value="l1">Left middle</option>
+              <option value="l2">Left ring</option><option value="l3">Left little</option>
+              <option value="l4">Left thumb</option>
+            </optgroup>
+            <optgroup label="Bow">
+              <option value="r0">Right index</option><option value="r1">Right middle</option>
+              <option value="r2">Right ring</option><option value="r3">Right little</option>
+              <option value="r4">Right thumb</option>
+            </optgroup>
+          </select>
+        </div>
+        <div class="touch">
+          <strong><span id="digit-name"></span> <small id="bearing-site"></small></strong>
+          <span>Pad force <output id="pad-force"></output></span>
+          <span>Compression <output id="indent"></output></span>
+          <span id="touch-context"></span>
+        </div>
+        <div class="finger-loads" aria-label="Individual tendon tensions"></div>
+      </section>
       <div class="lesson">
         <div id="experiment">
           <button id="show-forces" aria-pressed="true" aria-controls="forces">Forces</button>
@@ -305,6 +341,12 @@
       <section><h3>Reading the score</h3>
         <p>The player follows <a href="https://www.mutopiaproject.org/cgibin/piece-info.cgi?id=518">Andreas Scherer’s Mutopia edition</a>. <span data-ribbon>Bars 29, 32 and 35 use alternate notes as heard in <a href="https://www.youtube.com/watch?v=rnjvtSShi4c">Yo-Yo Ma’s performance</a>. The recording supplies no sound to the simulation.</span> The pitch display uses flats for accidentals.</p>
         <p>During rehearsal the player tries different bow pressures when the hair repeatedly slips out of step with waves returning along the string. The final performance runs continuously from rest.</p>
+      <div id="anatomy-notes" hidden>
+        <h3>From tendon to string</h3>
+        <p>Open Player and follow the left hand. When a finger comes down, the skin tightens over a soft pad that keeps yielding under load. The string moves until it meets the ebony. A wave can pass under a light touch and return from a lower finger. In a trill you can see that finger stay in place.</p>
+        <p>The ring follows the pad, even when the hand hides it. Mint means pressure and a dashed ring means lift. On the right, the stick rests across the middle segments of the curled fingers. Compare the pad force with the load measured at the hair as the index and little fingers turn the bow in opposite directions around the thumb.</p>
+        <p>The solver advances each finger at 4 kHz using three linked bones, muscle activation, elastic tendons, joint restraint and a relaxing fat pad. The thumbs use force balance. The display interpolates 200 poses per second. The shoulder and elbow paths are kinematic, and the skin, bones and tendon paths are anatomical illustrations. The dimensions and playing choices describe a model player.</p>
+      </div>
         <p>The dot marks a stop on the fingerboard. The amber arrow shows the pull of the bow. The green arrow shows the bridge’s reaction on the selected string. Each uses its own peak scale.</p>
       </section>
       <section><h3>Inside the instrument</h3>
@@ -326,7 +368,7 @@
         <p>Choose Neck detail and rotate the instrument. The curved heel meets the top block under the fingerboard. The four strings share one nut. Follow a string to see how its length depends on where it crosses the bridge.</p>
         <p data-ribbon>The neck and fingerboard bend. End blocks transfer force and torque between the plates. Three soft supports approximate contact with the player. As the plates vibrate, standing waves inside the body push back on the plates and the air in the f-holes. The model retains structural modes up to 5 kHz. The mechanical traces show 3,000 readings per second.</p>
         <p data-ribbon>Read the hair from left to right. On the string carrying the greatest load, one edge can grip while the other slips. With independent edge loads it can even lift free. Select a stripe to pause there. When available, 48 kHz lets you step between two mechanical probes. Choose Bow to see the two colored rings at the contact points. Only the rings and the hair chart advance between probes.</p>
-        <p>The simulation runs offline at 48 kHz. Playback drives the 3D scene and the reduced traces in real time. The strip shows the written notes in each bar. The bow path between strings is illustrative. Slow playback also lowers pitch. The separate open D₃ study exposes every solver sample.</p>
+        <p>The simulation runs offline at 48 kHz. Playback drives the 3D scene and the reduced traces in real time. The strip shows the written notes in each bar. <span id="bow-path">The bow path between strings is illustrative.</span> Slow playback also lowers pitch. The separate open D₃ study exposes every solver sample.</p>
       </section>
     </div>
   </details>

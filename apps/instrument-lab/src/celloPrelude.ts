@@ -3,6 +3,7 @@
 type Note = [startMs:number, endMs:number, string:number, pitch:number, bar:number];
 type Recording = "cello-prelude.mp3" | "cello-centre.flac";
 type Header = {
+  player?:string; playedStrings?:number[]; fingering?:number[];
   edges?:string; reading?:"recital"; bearing?:[number,number][];
   room?:{size:[number,number,number];source:[number,number,number]};
   material?:"wood"|"gold-14k-px0314"; tuning?:number[]; modes?:number; scalePa:number;
@@ -180,8 +181,22 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
   }
   const load = fields[1]!, slip = fields[2]!;
   const transfers = new Set(ribbon ? h.transfers : []);
+  // Written pitches and bar times are common to all editions. Decode
+  // stops on the strings this particular hand actually chose.
+  if (h.player!==undefined || h.playedStrings || h.fingering) {
+    if (!h.player || !/^[a-f0-9]{64}$/.test(h.player) ||
+        !Array.isArray(h.playedStrings) || h.playedStrings.length!==h.notes.length ||
+        !Array.isArray(h.fingering) || h.fingering.length!==h.notes.length ||
+        !h.playedStrings.every((wire,i)=>{
+          const f=h.fingering![i]!, steps=h.notes[i]![3]-tuning[wire]!;
+          return Number.isInteger(wire) && wire>=0 && wire<4 &&
+            Number.isInteger(f) && f>=0 && f<=4 && steps>=0 && steps<=15 && (f===0)===(steps===0);
+        }))throw new Error("Inconsistent cello fingering");
+  }
+  const played=h.playedStrings ? h.notes.map(([a,b,,pitch,bar],i):Note=>
+    [a,b,h.playedStrings![i]!,pitch,bar]) : h.notes;
   const groups:Note[][] = [];
-  for (const note of h.notes) {
+  for (const note of played) {
     const last = groups.at(-1);
     if (last && last[0]![0] === note[0]) last.push(note);
     else groups.push([note,...(last?.filter(n=>n[1]>note[0]) ?? [])]);
@@ -228,8 +243,10 @@ export function decodePrelude(bytes:ArrayBuffer, windowed=false) {
     };
   }
   return {
-    ...h, ribbon, nut:ribbon ? h.nut : undefined,
+    ...h, played, ribbon, nut:ribbon ? h.nut : undefined,
     stringNames:order.map(i=>name(tuning[i]!)),
+    // A stopping pad can span a fifth. CEL1 masks use native order.
+    padStrings:(mask:number)=>tuning.filter((_,i)=>mask & (1<<i)).map(name).join(" + "),
     // Undo the independent file scales and use a single 4 Pa full-scale
     // microphone for the material experiment. Preserve legacy playback.
     micGain:h.material ? h.scalePa/4 : 1,
