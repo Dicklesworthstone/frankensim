@@ -1150,6 +1150,7 @@ fn nonsmooth_slider_records_missing_tier_and_falls_back_to_fs_dfo_and_discrete_c
 
 #[test]
 fn srm1453_slab_uq_propagates_card_uncertainty_with_anytime_lhs_qmc_and_tangent() {
+    use json_read::JsonValue as J;
     let root = repo_root();
     let dir = scratch_dir("srm-uq");
 
@@ -1226,7 +1227,94 @@ fn srm1453_slab_uq_propagates_card_uncertainty_with_anytime_lhs_qmc_and_tangent(
             "missing {extra_needle} in {}",
             r.stdout
         );
+        let env = J::parse(&r.stdout).unwrap();
+        let rec = env.get("receipt").unwrap();
+        if method == "tangent" {
+            assert!(
+                matches!(rec.get("dro_cvar"), Some(J::Null)),
+                "single-point tangent UQ must report dro_cvar=null: {}",
+                r.stdout
+            );
+        } else {
+            let dro = rec.get("dro_cvar").expect("empirical UQ must emit dro_cvar");
+            assert_eq!(dro.str_field("schema"), Some("frankensim.study.dro-cvar.v1"));
+            assert_eq!(dro.str_field("headline_color"), Some("estimated"));
+            assert_eq!(dro.str_field("policy_verdict"), Some("admissible"));
+            assert!(dro.f64_field("duality_gap").unwrap() < 1e-9);
+            assert!(dro.f64_field("cvar_cross_crate_diff").unwrap() < 1e-12);
+            assert_eq!(dro.get("shift_alarm"), Some(&J::Bool(false)));
+        }
     }
+
+    // 3. Explicit :dro-radius widens the 1-Wasserstein DRO-CVaR upper bound over empirical CVaR,
+    //    projects cleanly into HTML/JSON report + checked EvidencePackage, and negative radius refuses.
+    let dro_src = base_src
+        .replace(":method anytime-pass-prob", ":method lhs :dro-radius 0.01")
+        .replace(":samples 128", ":samples 8");
+    let dro_path = dir.join("uq_lhs_dro.fsim");
+    let dro_db = dir.join("uq_lhs_dro.db");
+    std::fs::write(&dro_path, &dro_src).unwrap();
+    let dro_run = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        dro_path.to_str().unwrap(),
+        dro_db.to_str().unwrap(),
+    ]);
+    assert_eq!(dro_run.exit_code, exit::SUCCESS, "{}", dro_run.stderr);
+    let dro_env = J::parse(&dro_run.stdout).unwrap();
+    let dro_obj = dro_env.get("receipt").unwrap().get("dro_cvar").unwrap();
+    assert!(dro_obj.f64_field("dro_radius").unwrap() > 0.0);
+    assert!(
+        dro_obj.f64_field("dro_cvar_upper_bound").unwrap()
+            > dro_obj.f64_field("cvar").unwrap(),
+        "nonzero :dro-radius must conservatively expand dro_cvar_upper_bound over empirical cvar"
+    );
+    let dro_run_id = dro_env.str_field("run").unwrap().to_owned();
+    let dro_rep = run_cli(&[
+        "frankensim",
+        "--json",
+        "report",
+        &dro_run_id,
+        dro_db.to_str().unwrap(),
+    ]);
+    assert_eq!(dro_rep.exit_code, exit::SUCCESS, "{}", dro_rep.stderr);
+    let dro_rep_env = J::parse(&dro_rep.stdout).unwrap();
+    let dro_html = std::fs::read_to_string(dro_rep_env.str_field("report_html").unwrap()).unwrap();
+    assert!(dro_html.contains("DRO-CVaR: verdict=admissible"));
+    let dro_pkg = run_cli(&[
+        "frankensim",
+        "--json",
+        "package",
+        &dro_run_id,
+        dro_db.to_str().unwrap(),
+    ]);
+    assert_eq!(dro_pkg.exit_code, exit::SUCCESS, "{}", dro_pkg.stderr);
+    assert_eq!(
+        J::parse(&dro_pkg.stdout).unwrap().str_field("checker"),
+        Some("pass")
+    );
+
+    let bad_dro_path = dir.join("uq_bad_dro.fsim");
+    std::fs::write(
+        &bad_dro_path,
+        base_src.replace(":method anytime-pass-prob", ":method lhs :dro-radius -0.1"),
+    )
+    .unwrap();
+    let bad_dro = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        bad_dro_path.to_str().unwrap(),
+        dir.join("uq_bad_dro.db").to_str().unwrap(),
+    ]);
+    assert_eq!(bad_dro.exit_code, exit::REFUSED);
+    assert!(
+        bad_dro.stderr.contains("dro-radius") || bad_dro.stdout.contains("dro-radius"),
+        "expected dro-radius refusal: stdout={} stderr={}",
+        bad_dro.stdout,
+        bad_dro.stderr
+    );
 }
 
 #[test]

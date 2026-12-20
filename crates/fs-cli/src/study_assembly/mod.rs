@@ -1387,6 +1387,38 @@ fn persist_uq_study(
         .tangent_verification
         .as_ref()
         .map_or_else(|| "null".to_owned(), serialize_gradient_verification);
+    let uq_for_dro = a.spec.uncertainty.as_ref().expect("admitted UQ study");
+    let dro_cvar_report = dro_cvar::assess_uq_samples(
+        &out.sample_values,
+        uq_for_dro.alpha,
+        uq_for_dro.dro_radius,
+        uq_for_dro
+            .requirement
+            .as_ref()
+            .map(|r| (r.relation, r.limit.value)),
+    );
+    let dro_cvar_json = dro_cvar_report
+        .as_ref()
+        .map_or_else(|| "null".to_owned(), dro_cvar::StudyDroCvarReport::to_json);
+    let dro_cvar_summary = dro_cvar_report.as_ref().map_or_else(
+        || "not-applicable (<2 empirical samples or >256 sample matrix cap)".to_owned(),
+        |rep| {
+            format!(
+                "verdict={}, alpha={:.4}, radius={:.6e}, empirical_cvar={:.6e}, dro_cvar_upper_bound={:.6e}, duality_gap={:.3e}, shift_alarm={} (color={})",
+                rep.policy_verdict,
+                rep.dro_cvar.alpha,
+                rep.radius_report.effective_radius,
+                rep.dro_cvar.empirical_cvar,
+                rep.dro_cvar.dro_cvar_upper_bound,
+                rep.duality_gap,
+                rep.radius_report.shift_alarm,
+                rep.dro_cvar.headline_color.name(),
+            )
+        },
+    );
+    let dro_cvar_verdict_tag = dro_cvar_report
+        .as_ref()
+        .map_or("none", |rep| rep.policy_verdict);
     let mut params_json = String::from("[");
     for (i, (nm, lo, hi, u)) in out.parameters.iter().enumerate() {
         if i > 0 {
@@ -1434,7 +1466,7 @@ fn persist_uq_study(
 
     let budget_json = serialize_budget_summary(&out.budget);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-uq-report.v2\",\"uq_semantics_version\":{},\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},{question},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-uq-report.v2\",\"uq_semantics_version\":{},\"driver\":{DRIVER:?},\"kind\":\"uncertainty\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},{question},\"parameters\":{params_json},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"min\":{},\"max\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"dro_cvar\":{dro_cvar_json},\"max_energy_residual_j\":{},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         out.uq_semantics_version,
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
@@ -1503,7 +1535,7 @@ fn persist_uq_study(
     };
 
     let report_html = format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly UQ study: {}</title><body><h1>Assembly uncertainty study: {}</h1><p>Semantics: v{}. Authority: Estimated. Status: {} ({}). Method: {}. Probe: {}.{} [{}]. Requirement: {}. Samples: {}/{} (evals {}/{}).</p><p>Nominal: {} ({}). Distribution mean: {}, Variance: {}, Model spread (SD): {}, Estimator SE: {} ({}).</p><p>Range: [{}, {}], Quantiles (q05/q50/q95): [{}, {}, {}] ({}). Pass probability: {} ({}).</p><p>Anytime CS: {}</p><p>{}</p><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly UQ study: {}</title><body><h1>Assembly uncertainty study: {}</h1><p>Semantics: v{}. Authority: Estimated. Status: {} ({}). Method: {}. Probe: {}.{} [{}]. Requirement: {}. Samples: {}/{} (evals {}/{}).</p><p>Nominal: {} ({}). Distribution mean: {}, Variance: {}, Model spread (SD): {}, Estimator SE: {} ({}).</p><p>Range: [{}, {}], Quantiles (q05/q50/q95): [{}, {}, {}] ({}). Pass probability: {} ({}).</p><p>Anytime CS: {}</p><p>DRO-CVaR: {}</p><p>{}</p><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         out.uq_semantics_version,
@@ -1535,6 +1567,7 @@ fn persist_uq_study(
             .map_or_else(|| "n/a".to_owned(), |p| p.to_string()),
         escape_html(out.compliance_prob_model.as_deref().unwrap_or("none")),
         escape_html(&cs_json),
+        escape_html(&dro_cvar_summary),
         escape_html(NO_CLAIM),
         escape_html(&trace_hash),
     );
@@ -1551,7 +1584,7 @@ fn persist_uq_study(
     package = package.with_claim(Claim::estimated(
         "assembly.uncertainty-study",
         format!(
-            "Assembly UQ study `{}` uq_v={} status={} stop={} method={} probe={}.{} unit={} requirement={req_label} samples={}/{} evals={}/{} nominal={}({}) mean={} var={} sd={} se={} prob={}({}) cs={cs_json} trace={trace_hash}. {NO_CLAIM}\n{report_json}",
+            "Assembly UQ study `{}` uq_v={} status={} stop={} method={} probe={}.{} unit={} requirement={req_label} samples={}/{} evals={}/{} nominal={}({}) mean={} var={} sd={} se={} prob={}({}) cs={cs_json} dro_cvar={dro_cvar_verdict_tag} trace={trace_hash}. {NO_CLAIM}\n{report_json}",
             a.spec.name,
             out.uq_semantics_version,
             out.status,
@@ -1598,7 +1631,7 @@ fn persist_uq_study(
         extra_artifacts.push(("uq_checkpoint", "study-uq-checkpoint", ckpt_s.as_bytes()));
     }
     let receipt_extra = format!(
-        ",\"kind\":\"uncertainty\",\"authority\":\"Estimated\",\"uq_semantics_version\":{},\"stop_reason\":{},{question},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"trace_hash\":{}",
+        ",\"kind\":\"uncertainty\",\"authority\":\"Estimated\",\"uq_semantics_version\":{},\"stop_reason\":{},{question},\"method\":{},\"probe\":{},\"stat\":{},\"unit\":{},\"samples_completed\":{},\"samples_planned\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"budget_summary\":{budget_json},\"nominal_value\":{},\"nominal_compliant\":{},\"mean\":{},\"variance\":{},\"std_dev\":{},\"estimator_se\":{},\"standard_error\":{},\"standard_error_reason\":{},\"q05\":{},\"q50\":{},\"q95\":{},\"tail_quantiles_reason\":{},\"compliance_prob\":{},\"compliance_prob_model\":{},\"anytime_cs\":{cs_json},\"tangent_verification\":{tv_json},\"dro_cvar\":{dro_cvar_json},\"trace_hash\":{}",
         out.uq_semantics_version,
         quoted(&out.stop_reason),
         quoted(&out.method),

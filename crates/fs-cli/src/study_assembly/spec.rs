@@ -240,6 +240,7 @@ pub(super) struct UncertaintySpec {
     pub(super) replicates: usize,
     pub(super) alpha: f64,
     pub(super) half_width: f64,
+    pub(super) dro_radius: f64,
     pub(super) propagate_cards: bool,
     pub(super) requirement: Option<UqRequirementSpec>,
 }
@@ -1910,6 +1911,7 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                         "replicates",
                         "alpha",
                         "half-width",
+                        "dro-radius",
                         "propagate-cards",
                         "requirement",
                     ],
@@ -1966,6 +1968,16 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                         "uncertainty :half-width must lie in (0, 0.5)",
                     ));
                 }
+                let dro_radius = match kw.get("dro-radius") {
+                    Some(n) => as_f64(n, "uncertainty :dro-radius")?,
+                    None => 0.0,
+                };
+                if !(dro_radius.is_finite() && dro_radius >= 0.0) {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-admit",
+                        "uncertainty :dro-radius must be finite and >= 0",
+                    ));
+                }
                 let propagate_cards = match kw.get("propagate-cards") {
                     Some(n) => as_bool(n, "uncertainty :propagate-cards")?,
                     None => true,
@@ -2005,6 +2017,7 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                     replicates,
                     alpha,
                     half_width,
+                    dro_radius,
                     propagate_cards,
                     requirement,
                 });

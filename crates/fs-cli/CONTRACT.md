@@ -8726,3 +8726,18 @@ refinement of a nonuniform grid.
   BLAKE3 payload digest verification (`lifting-digest-mismatch`).
 - `--emit-fsim` writes canonical lowered `.fsim` S-expression IR via
   `report::write_retained` (idempotent on identical bytes, refuses differing conflicts).
+
+## Wasserstein DRO-CVaR Risk Aggregation on Assembly Uncertainty Studies
+
+- `study_assembly::dro_cvar` (`#![deny(unsafe_code)]`) is wired directly into
+  `persist_uq_study` for empirical assembly uncertainty campaigns (`lhs`, `qmc`,
+  `anytime-pass-prob`) with `2 <= samples_completed <= MAX_DRO_CVAR_SAMPLES` (256),
+  computing Rockafellar–Uryasev empirical CVaR (`fs-robust::empirical_cvar`),
+  Mohajerin Esfahani–Kuhn 1-Wasserstein DRO worst-case CVaR (`fs-uq::tail_risk`),
+  discrete Wasserstein primal-dual expectation (`fs-dfo::dro`), and anytime-valid
+  `fs-eproc::BettingEProcess` requirement-failure shift monitoring with zero extra
+  physics evaluations and zero authority laundering (`headline_color = Estimated`).
+- `(uncertainty ...)` accepts an optional `:dro-radius <r>` (`r >= 0`, default `0.0`
+  exact empirical limit; negative or non-finite values fail closed at admission).
+- Single-point `tangent` linearization and runs outside `2..=256` finite samples
+  emit `"dro_cvar": null` honestly without synthesizing samples.

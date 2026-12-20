@@ -23,8 +23,13 @@
 use fs_dfo::dro::{DroReport, wasserstein_worst_case};
 use fs_eproc::BettingEProcess;
 use fs_evidence::Color;
+use fs_evidence::uncertainty::RequirementRelation;
 use fs_robust::empirical_cvar;
 use fs_uq::tail_risk::{WassersteinDroCertificate, WeightedCvarReport, wasserstein_dro_cvar};
+
+/// Maximum empirical sample count admitted for `O(N^2)` discrete Wasserstein
+/// LP transport cost construction (bounds matrix memory to `<= 512 KiB`).
+pub(crate) const MAX_DRO_CVAR_SAMPLES: usize = 256;
 
 /// Configuration for posterior-centered Wasserstein DRO + CVaR evaluation.
 #[derive(Debug, Clone)]
@@ -251,6 +256,69 @@ pub(crate) fn l1_transport_costs_1d(samples: &[f64]) -> Vec<f64> {
     costs
 }
 
+/// Evaluate live assembly UQ realizations (`lhs`, `qmc`, `anytime-pass-prob`)
+/// through [`evaluate_study_dro_cvar`] using zero extra physics evaluations.
+///
+/// Returns `None` when fewer than 2 finite samples are available (e.g.,
+/// single-point `tangent` linearization or budget-exhausted runs) or when
+/// `sample_values.len() > MAX_DRO_CVAR_SAMPLES`.
+pub(super) fn assess_uq_samples(
+    sample_values: &[f64],
+    alpha_sig: f64,
+    base_radius: f64,
+    requirement: Option<(RequirementRelation, f64)>,
+) -> Option<StudyDroCvarReport> {
+    if sample_values.len() < 2
+        || sample_values.len() > MAX_DRO_CVAR_SAMPLES
+        || sample_values.iter().any(|v| !v.is_finite())
+        || !(alpha_sig.is_finite() && alpha_sig > 0.0 && alpha_sig < 1.0)
+        || !(base_radius.is_finite() && base_radius >= 0.0)
+    {
+        return None;
+    }
+
+    let cvar_alpha = 1.0 - alpha_sig;
+    let (losses, risk_limit, shift_indicators): (Vec<f64>, Option<f64>, Vec<f64>) =
+        match requirement {
+            Some((RequirementRelation::AtMost, limit)) => {
+                let obs = sample_values
+                    .iter()
+                    .map(|&v| if v > limit { 1.0 } else { 0.0 })
+                    .collect();
+                (sample_values.to_vec(), Some(limit), obs)
+            }
+            Some((RequirementRelation::AtLeast, limit)) => {
+                let losses = sample_values.iter().map(|&v| -v).collect();
+                let obs = sample_values
+                    .iter()
+                    .map(|&v| if v < limit { 1.0 } else { 0.0 })
+                    .collect();
+                (losses, Some(-limit), obs)
+            }
+            None => (sample_values.to_vec(), None, Vec::new()),
+        };
+
+    let n = losses.len() as f64;
+    let mean = losses.iter().sum::<f64>() / n;
+    let var = losses.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
+    let dispersion = var.max(0.0).sqrt();
+
+    let costs = l1_transport_costs_1d(&losses);
+    let config = PosteriorDroConfig {
+        alpha: cvar_alpha,
+        base_radius,
+        lipschitz_bound: 1.0,
+        shift_null_mean: alpha_sig,
+        shift_alarm_alpha: alpha_sig,
+        input_colors: vec![Color::Estimated {
+            estimator: "fs-cli:assembly-uq:v2".into(),
+            dispersion,
+        }],
+        risk_limit,
+    };
+    evaluate_study_dro_cvar(&losses, &costs, &config, &shift_indicators).ok()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -385,5 +453,52 @@ mod tests {
             ..cfg_shift
         };
         assert!(evaluate_study_dro_cvar(&losses, &costs, &cfg_uncolored, &[]).is_err());
+    }
+
+    #[test]
+    fn assess_uq_samples_covers_bounds_relations_constant_samples_and_shift_alarm() {
+        let req_at_most = (RequirementRelation::AtMost, 350.0);
+        let req_at_least = (RequirementRelation::AtLeast, 2.0);
+
+        // < 2 samples or > MAX_DRO_CVAR_SAMPLES returns None honestly.
+        assert!(assess_uq_samples(&[], 0.05, 0.0, None).is_none());
+        assert!(assess_uq_samples(&[310.0], 0.05, 0.0, Some(req_at_most)).is_none());
+        let too_many = vec![310.0; MAX_DRO_CVAR_SAMPLES + 1];
+        assert!(assess_uq_samples(&too_many, 0.05, 0.0, Some(req_at_most)).is_none());
+
+        // Constant samples: zero spread, exact CVaR == constant, zero duality gap.
+        let flat = assess_uq_samples(&[320.0; 8], 0.05, 0.0, Some(req_at_most)).unwrap();
+        assert!((flat.dro_cvar.empirical_cvar - 320.0).abs() < 1e-12);
+        assert!((flat.dro_cvar.dro_cvar_upper_bound - 320.0).abs() < 1e-12);
+        assert!(flat.duality_gap < 1e-12);
+        assert_eq!(flat.policy_verdict, "admissible");
+        assert!(matches!(flat.dro_cvar.headline_color, Color::Estimated { .. }));
+
+        // AtMost with base_radius > 0 strictly widens DRO upper bound over empirical CVaR.
+        let temps: Vec<f64> = (0..16).map(|i| 310.0 + i as f64 * 1.5).collect();
+        let exact = assess_uq_samples(&temps, 0.05, 0.0, Some(req_at_most)).unwrap();
+        let robust = assess_uq_samples(&temps, 0.05, 0.5, Some(req_at_most)).unwrap();
+        assert!((exact.dro_cvar.dro_cvar_upper_bound - exact.dro_cvar.empirical_cvar).abs() < 1e-12);
+        assert!(robust.dro_cvar.dro_cvar_upper_bound > exact.dro_cvar.empirical_cvar);
+        assert!(robust.cvar_cross_crate_diff < 1e-12);
+        assert!(robust.duality_gap < 1e-9);
+        assert!(!robust.radius_report.shift_alarm);
+
+        // AtLeast negates loss cleanly: all samples >= 2.5 pass >= 2.0 (margin 0.5).
+        // Small radius (0.02 -> 20 * 0.02 / sqrt(12) = 0.115 < 0.5) stays admissible;
+        // large radius (0.2 -> 1.155 > 0.5) trips risk_exceeded honestly.
+        let flows: Vec<f64> = (0..12).map(|i| 2.5 + i as f64 * 0.1).collect();
+        let flow_ok = assess_uq_samples(&flows, 0.05, 0.02, Some(req_at_least)).unwrap();
+        assert_eq!(flow_ok.policy_verdict, "admissible");
+        assert!(flow_ok.dro_cvar.empirical_cvar <= -2.5 + 1e-12);
+        let flow_risky = assess_uq_samples(&flows, 0.05, 0.2, Some(req_at_least)).unwrap();
+        assert_eq!(flow_risky.policy_verdict, "risk_exceeded");
+
+        // Persistent requirement failures trip the BettingEProcess Ville shift alarm.
+        let failing_temps = vec![360.0; 24];
+        let alarmed = assess_uq_samples(&failing_temps, 0.05, 0.5, Some(req_at_most)).unwrap();
+        assert!(alarmed.radius_report.shift_alarm);
+        assert_eq!(alarmed.policy_verdict, "shift_alarm_hold");
+        assert!(alarmed.radius_report.effective_radius >= 0.5);
     }
 }
