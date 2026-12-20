@@ -44,6 +44,38 @@ export class MotionCapture {
     }
     return undefined;
   }
+  // A display interval can span an entire lift or landing. Pick the
+  // recorded pose nearest half travel along the largest missed stroke.
+  // Never blend two sets of contact forces or invent a lever identity.
+  crossing(from:Float32Array|undefined,to:Float32Array){
+    const end=to.at(-4)!;
+    const a=from??this.at(-Infinity);
+    if(!a || a.at(-1)!==to.at(-1) || end<=a.at(-4)! || end-a.at(-4)!>.1)return to;
+    let span=.6,axis=-1,mid=0,lever=-1;
+    // The pad may be unloading against the spring while the finger
+    // remains seated. Measure the free gap, not actuator displacement.
+    for(let k=this.base+145;k<this.base+215;k+=10){
+      const d=Math.abs(to[k]!-a[k]!)/.0058;
+      if(d>span){span=d;axis=k;mid=(to[k]!+a[k]!)/2;}
+    }
+    if(axis<0)for(let k=this.base+84;k<this.base+144;k+=12){
+      const d=Math.abs(to[k]!-a[k]!)/.005;
+      if(d>span){span=d;axis=k;mid=(to[k]!+a[k]!)/2;lever=-1;}
+      const start=a[k+8]===to[k+8]?a[k+10]!:0;
+      const reach=to[k+10]!-start;
+      if(reach>span){span=reach;axis=k+10;mid=(start+to[axis]!)/2;lever=k+8;}
+    }
+    if(axis<0)return to;
+    let best=to,error=Math.abs(to[axis]!-mid)*.5;
+    for(const row of this.ring){
+      const t=row.at(-4)!;
+      if(t<=a.at(-4)! || t>=end || row.at(-1)!==to.at(-1))continue;
+      if(lever>=0 && row[lever]!==to[lever])continue;
+      const delta=Math.abs(row[axis]!-mid);
+      if(delta<error){best=row;error=delta;}
+    }
+    return best;
+  }
   snapshot(){return this.stroke.slice();}
   get ready(){return this.stroke.length>1;}
 }

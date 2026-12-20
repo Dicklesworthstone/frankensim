@@ -25,7 +25,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const scrub=document.getElementById("strokeSample") as HTMLInputElement;
   const stamp=document.getElementById("strokeClock")!;
   let clip:Float32Array[]=[],startReplay=0,pinned=false;
-  let lastPose:Float32Array|undefined,requested=false;
+  let lastPose:Float32Array|undefined,lastAudio:Float32Array|undefined,requested=false;
   function present(){
     if(!requested){requested=true;requestAnimationFrame(display);}
   }
@@ -74,7 +74,13 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       }
       pose=clip[scrub.valueAsNumber]!;
       stamp.textContent="Replay · "+(scrub.valueAsNumber*128/48).toFixed(1)+" ms";
+    }else{
+      // Search only the interval since the previous audio timestamp,
+      // never the previous display selection. No accumulated delay.
+      pose=poses.crossing(lastAudio,data);
+      if(pose!==data)present();
     }
+    lastAudio=data;
     if(lastPose!==pose){lastPose=pose;probe(pose,performing||selected>=0||!!clip.length);}
   }
   const breath=document.getElementById("breath") as HTMLInputElement;

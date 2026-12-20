@@ -14,8 +14,12 @@ opposed thumb. Switch to **Anatomy** in the same pose.
 
 **Last touch ×⅛** replays the most recent landing or release. Drag to
 inspect the original poses in 2.67 ms steps. **Back to live** rejoins
-the sound. The audio keeps running during inspection. A slow display can
-skip poses in real time. The replay keeps all 128-frame observations for
+the sound. The audio keeps running during inspection. If a large stroke
+falls between display refreshes, the live view picks an actual sample
+near the middle of the travel within that interval. It uses free clearance
+at a hole so compressing or unloading tissue does not count as a lift.
+This can put the picture up to one refresh behind the sound. A pause
+over 100 ms goes straight back to live. The replay keeps all 128-frame observations for
 up to 120 ms before a crossing of 30 mN at a finger or 1 mN at the
 tongue and 141 ms from the crossing. These thresholds locate the clip
 and have no part in sealing a hole or exciting the reed.

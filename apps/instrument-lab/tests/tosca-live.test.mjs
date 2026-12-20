@@ -94,7 +94,7 @@ test("G5 · ordered gestures cross the shared bank without dropping a release",(
 test("G3/G5 · buffered playback retains the actual approach, compression and release at 375 Hz",()=>{
   const a=make(),b=make(),history=new MotionCapture(width);
   const block=new Float32Array(256+probes),batch=new Float32Array(1024+4*probes);
-  let first=0,peak=0,moving=0,contact=0,previous,air;
+  let first=0,peak=0,moving=0,contact=0,previous,air,start;
   for(let i=0;i<36;i++){
     if(i===0||i===16)for(const voice of [a,b])voice.play({note:i?0:2,breath:2400});
     a.render(batch,512,true);
@@ -105,6 +105,16 @@ test("G3/G5 · buffered playback retains the actual approach, compression and re
       const t=(4*i+j+1)*128/rate;
       pose[probes-4]=t;
       history.push(pose);
+      if(i===0 && j===0)start=pose;
+      if((i===4 || i===20) && j===0){
+        const before=i===4?start:history.at(t-.05);
+        const travel=history.crossing(before,pose);
+        const gap=width+155; // left index free clearance, after tissue unloading
+        assert.ok(Math.abs(before[gap]-pose[gap])>.005);
+        assert.ok(travel[gap]>.001 && travel[gap]<.005);
+        assert.equal(history.at(travel.at(-4)),travel,"show a real intermediate pose");
+        assert.equal(history.crossing(previous,pose),pose,"keep small movements on time");
+      }
       if(previous)assert.equal(history.at(t-.0001),previous);
       const x=pose[width+12];
       if(i<10 && previous){
@@ -123,6 +133,7 @@ test("G3/G5 · buffered playback retains the actual approach, compression and re
     }
   }
   assert.ok(first>.020 && first<.05 && moving>=10 && peak>.5);
+  assert.equal(history.crossing(start,previous),previous,"no backlog after a stalled display");
   assert.ok(contact>0 && previous[width+274]===0 && previous[width+267]<air);
   const spent=previous[width+267];
   assert.ok(previous[width+271]<.1 && previous[width+268]>0);
