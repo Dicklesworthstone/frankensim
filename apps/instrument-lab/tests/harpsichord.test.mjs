@@ -289,7 +289,10 @@ for (const engine of ["chromium", "webkit"]) {
         }
         // Observe the actual player source before any device resampling.
         const start = AudioBufferSourceNode.prototype.start;
+        window.playerStarts = 0;
         AudioBufferSourceNode.prototype.start = function (...args) {
+          window.playerStarts++;
+          window.lastSource = this;
           window.lastBuffer = this.buffer;
           return start.apply(this, args);
         };
@@ -415,15 +418,24 @@ for (const engine of ["chromium", "webkit"]) {
         });
       assert.equal(await pcm(), a.assets[await page.locator("#mic").inputValue()].pcm);
       const click = (s) => page.locator(s).click();
+      const heldEnter = async (selector) => {
+        await page.focus(selector);
+        await page.keyboard.down("Enter");
+        await page.keyboard.down("Enter");
+        await page.keyboard.up("Enter");
+      };
       const choose = (v) => click('button[data-view="' + v + '"]');
       const waitChart = async (t) =>
         page.waitForFunction((id) => document.querySelector("#chart").dataset.take === id, t.id);
+      // Space on a disclosure belongs to the study notes.
+      const study = page.locator("#lessons details").first();
+      await study.locator("summary").press("Space");
+      assert.ok(await study.evaluate((d) => d.open));
+      assert.equal(await player.getAttribute("aria-label"), "Play");
+      await study.locator("summary").press("Space");
       // Switch views and step before the next animation frame. The first
       // step from last contact must land on this jack's first free sample.
-      await player.focus();
-      await page.keyboard.down("Enter");
-      await page.keyboard.down("Enter");
-      await page.keyboard.up("Enter");
+      await heldEnter("#play");
       assert.equal(await player.getAttribute("aria-label"), "Pause");
       await page.evaluate(() => {
         document.querySelector('button[data-view="release"]').click();
@@ -432,6 +444,15 @@ for (const engine of ["chromium", "webkit"]) {
       await page.waitForSelector("#detail[data-clock]");
       const stepped = await page.locator("#detail").evaluate((c) => [+c.dataset.event, +c.dataset.clock]);
       assert.equal(stepped[1], a.escapes[stepped[0]][0]);
+      assert.equal(await page.getAttribute("#forward", "aria-label"), "Step forward one sample");
+      // An immediate Next follows the new playhead, even before its page arrives.
+      await page.evaluate(() => {
+        const seek = document.getElementById("seek");
+        seek.value = "75";
+        seek.dispatchEvent(new Event("input", { bubbles: true }));
+        document.getElementById("next").click();
+      });
+      await page.waitForSelector('#detail[data-event="' + 2 * a.events.findIndex((e) => e.on > 75) + '"]');
       // Pin a late ornament, crossing both the stroke and time page rings.
       const turn = a.events.findIndex((e) => e.playBar === 29 && e.key === 70);
       assert.ok(turn > 96);
@@ -458,9 +479,17 @@ for (const engine of ["chromium", "webkit"]) {
       assert.ok((await load()) > 0);
       await click("#pathNext");
       await page.waitForSelector('[data-view="wire"][aria-pressed="true"]');
+      assert.equal(await page.getAttribute("#forward", "aria-label"), "Step forward one probe frame");
+      // Leave the later register selected. Neither navigation nor audition
+      // should shift the listener's clock to that register.
+      await page.locator("#rank").selectOption(back > front ? "0" : "1");
       await choose("sound");
       await click("#reflection");
       await page.waitForSelector("#stage:not([aria-busy]) #detail[data-sample]");
+      await click("#next");
+      await clock(Math.min(a.escapes[turn * 2 + 2][0], a.escapes[turn * 2 + 3][0]));
+      await click("#previous");
+      await clock(Math.min(back, front));
       await page.locator("#micro").evaluate((e) => {
         e.value = "400";
         e.dispatchEvent(new Event("input"));
@@ -468,7 +497,19 @@ for (const engine of ["chromium", "webkit"]) {
       await clock(Math.min(back, front) + 400);
       await click("#audition");
       await page.waitForSelector('#play[aria-label="Pause"]');
+      // Exercise a change at the actual audio boundary, before WebKit
+      // calls onended. An expired preview must never restart the sonata.
+      await page.evaluate(() => {
+        window.lastSource.addEventListener("ended", () => {
+          const speed = document.getElementById("speed");
+          speed.value = ".5";
+          speed.dispatchEvent(new Event("change"));
+        }, { capture: true, once: true });
+      });
       await page.waitForSelector('#play[aria-label="Play"]');
+      await clock(Math.min(back, front));
+      assert.equal(await page.inputValue("#speed"), ".5");
+      await page.selectOption("#speed", "1");
       assert.equal(await page.locator("#holdKey").getAttribute("aria-pressed"), "true");
       await click("#resumeScore");
       await choose("release");
@@ -476,7 +517,9 @@ for (const engine of ["chromium", "webkit"]) {
       await click("#experiment");
       await waitChart(a);
       assert.match(await page.locator("#pairName").innerText(), /^A3 /);
-      await click("#pairPlay");
+      const startsBefore = await page.evaluate(() => window.playerStarts);
+      await heldEnter("#pairPlay");
+      assert.equal(await page.evaluate(() => window.playerStarts), startsBefore + 1);
       await click("#pairSwap");
       await waitChart(c);
       assert.equal(await player.getAttribute("aria-label"), "Pause");
@@ -496,6 +539,8 @@ for (const engine of ["chromium", "webkit"]) {
       await sample(25);
       await click("#tickBack");
       await sample(24);
+      await heldEnter("#tickAhead");
+      await sample(26);
       await choose("modes");
       await page.locator("#mode").selectOption("5");
       await page.waitForFunction(() => document.querySelector("#chart").dataset.mode === "5");
@@ -619,7 +664,8 @@ for (const engine of ["chromium", "webkit"]) {
         document.querySelector("#model").dataset.action.endsWith("/false/320"),
       );
       await click("#space");
-      await page.locator("#return").click();
+      await heldEnter("#return");
+      assert.equal(await page.getAttribute("#return", "aria-pressed"), "true");
       await page.locator("#rank").selectOption("1");
       await page.waitForFunction(() => +document.querySelector("#detail").dataset.event % 2 === 1);
       assert.equal(await page.locator("#detail").getAttribute("data-take"), b.id);

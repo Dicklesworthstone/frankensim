@@ -570,6 +570,9 @@ const microscope = (v: View) => ["jack", "release", "sound", "wire", "cycle"].in
 const sampleView = () => view === "release" || view === "cycle" || (view === "sound" && paths);
 const active = (id: string) => el(id).getAttribute("aria-pressed") === "true";
 const earlierSlip = (i: number) => Math.min(take.escapes[2 * i]![0], take.escapes[2 * i + 1]![0]);
+// The listener hears both registers. Its clock never depends on a hidden rank selector.
+const strokeOrigin = (i: number, v: View) =>
+  v === "sound" ? earlierSlip(i) : take.escapes[2 * i + Number(rank.value)]![0];
 const slipMark = (i: number) => 192 + take.escapes[2 * i + Number(rank.value)]![0] - earlierSlip(i);
 let codes = new Int16Array(),
   envelope = new Float32Array();
@@ -578,7 +581,7 @@ const now = () => {
   const raw = (context.currentTime - origin) * rate;
   const a = starts[loopBar]!,
     b = starts[loopBar + 1]!;
-  return source.loop && raw >= b ? a + ((raw - a) % (b - a)) : clamp(raw, take.seconds);
+  return source.loop && raw >= b ? a + ((raw - a) % (b - a)) : clamp(raw, previewUntil || take.seconds);
 };
 const barAt = (s: number) => {
   const i = starts.findIndex((b) => b > s);
@@ -604,6 +607,9 @@ function stop() {
 }
 function start() {
   if (!ready || !buffer) return;
+  // A speed or microphone change can restart the source after the preview
+  // ran out of samples but before the browser delivered its ended event.
+  if (previewUntil && position >= previewUntil) return playbackEnded();
   if (!recording) {
     waitingForSound = true;
     playState(true);
@@ -626,26 +632,27 @@ function start() {
     source.loopEnd = starts[loopBar + 1]!;
   }
   origin = context.currentTime - position / rate;
-  source.onended = () => {
-    stop();
-    if (previewUntil) {
-      previewUntil = 0;
-      focus(inspectIndex);
-      if (
-        view === "bridge" ||
-        view === "air" ||
-        view === "field" ||
-        view === "spectrum" ||
-        (view === "sound" && !paths)
-      )
-        position += 0.08;
-    } else position = take.seconds;
-    wake();
-  };
-  if (previewUntil > position) source.start(0, position, previewUntil - position);
+  source.onended = playbackEnded;
+  if (previewUntil) source.start(0, position, previewUntil - position);
   else source.start(0, position);
   wake();
   playState(true);
+}
+function playbackEnded() {
+  stop();
+  if (previewUntil) {
+    previewUntil = 0;
+    focus(inspectIndex);
+    if (
+      view === "bridge" ||
+      view === "air" ||
+      view === "field" ||
+      view === "spectrum" ||
+      (view === "sound" && !paths)
+    )
+      position += 0.08;
+  } else position = take.seconds;
+  wake();
 }
 function move(t: number) {
   if (!ready) return;
@@ -781,6 +788,9 @@ function pick(v: View, saved?: ReturnType<typeof inspection>) {
   watch.value = String(selected);
   el("modeTools").hidden = v !== "modes";
   el("tickAhead").hidden = el("tickBack").hidden = !sampleView();
+  const stepUnit = sampleView() ? "sample" : "probe frame";
+  el("back").setAttribute("aria-label", "Step back one " + stepUnit);
+  el("forward").setAttribute("aria-label", "Step forward one " + stepUnit);
   el("snap").hidden = v !== "release";
   el("listener").hidden = v !== "sound";
   rank.hidden = v === "sound";
@@ -952,6 +962,11 @@ function eventAt(t: number) {
   }
   return Math.max(0, lo - 1);
 }
+// A seek can precede the next painted frame. Only a pinned note or a
+// manual inspection should keep following the previous stroke.
+function currentStroke() {
+  return pinned || manual ? inspectIndex : eventAt(now());
+}
 const overview = document.createElement("canvas");
 let overviewKey: Float32Array | undefined;
 function drawOverview(c: CanvasRenderingContext2D, w: number, h: number, cursor: number) {
@@ -1065,7 +1080,7 @@ function trackSample(index: number, s: number) {
     micro.value = String(slipMark(index) - 1);
     return;
   }
-  const slip = view === "sound" ? earlierSlip(index) : take.escapes[2 * index + Number(rank.value)]![0];
+  const slip = strokeOrigin(index, view);
   micro.value = String(clamp(Math.floor(s * take.rate + 1e-6) - slip, 768));
 }
 function stepSample(delta: number) {
@@ -1621,10 +1636,10 @@ function frame() {
   }
   if (slow > 0) wake();
 }
-function focus(i: number) {
+function focus(i: number, destination = view) {
   if (!ready || i < 0) return;
   stop();
-  move(take.escapes[2 * i + Number(rank.value)]![0] / take.rate);
+  move(strokeOrigin(i, destination) / take.rate);
   inspectIndex = i;
   pinned = true;
   if (view === "bridge") {
@@ -1656,7 +1671,7 @@ function updateTrail(i: number) {
   if (pinned) write("pathNext", "Next · " + pathNames[(pos + 1) % path.length] + " ›");
 }
 function follow(i: number, v: View) {
-  focus(i);
+  focus(i, v);
   if (v === "sound") paths = false;
   pick(v);
   if (v === "bridge" || v === "air" || v === "field" || v === "sound" || v === "spectrum") {
@@ -1701,19 +1716,18 @@ function installTrail(t: Take) {
     moments.set(String(j), [j, v]);
     passage.add(new Option(title, String(j)));
   }
-  const current = () => (pinned || manual ? inspectIndex : eventAt(now()));
   passage.onchange = () => {
     const s = moments.get(passage.value);
     if (s && ready) follow(...s);
     passage.value = "";
   };
   el("holdKey").onclick = () => {
-    if (ready) follow(current(), "release");
+    if (ready) follow(currentStroke(), "release");
   };
   const advance = (n: number) => {
     if (!ready) return;
     const j = path.indexOf(view);
-    follow(current(), path[j < 0 ? (n < 0 ? path.length - 1 : 0) : (j + n + path.length) % path.length]!);
+    follow(currentStroke(), path[j < 0 ? (n < 0 ? path.length - 1 : 0) : (j + n + path.length) % path.length]!);
   };
   el("pathBack").onclick = () => advance(-1);
   el("pathNext").onclick = () => advance(1);
@@ -1739,7 +1753,7 @@ function installTrail(t: Take) {
       focus(inspectIndex);
       return;
     }
-    const i = current(),
+    const i = currentStroke(),
       e = take.events[i]!;
     focus(i);
     position = Math.max(0, e.on - 0.095);
@@ -1869,16 +1883,15 @@ function connect(t: Take) {
         " mJ net bridge work with level quills",
     )
     .join("   /   ");
-  const currentKey = () => (pinned ? inspectIndex : eventAt(now()));
   el("pairPrev").onclick = () => {
-    if (ready) focus(Math.max(0, currentKey() - 1));
+    if (ready) focus(Math.max(0, currentStroke() - 1));
   };
   el("pairNext").onclick = () => {
-    if (ready) focus(Math.min(take.events.length - 1, currentKey() + 1));
+    if (ready) focus(Math.min(take.events.length - 1, currentStroke() + 1));
   };
   el("pairPlay").onclick = () => {
     if (!ready) return;
-    const e = take.events[currentKey()]!;
+    const e = take.events[currentStroke()]!;
     stop();
     move(Math.max(0, e.on - 0.035));
     void context.resume();
@@ -2114,22 +2127,19 @@ async function init() {
     void change();
   };
   document.addEventListener("keydown", (e) => {
-    // Enter clicks a focused button on every repeat, including after
-    // the live switch has changed which mode the next click opens.
+    // Let Enter repeat on steppers. A toggle or playback start happens once.
     if (
       e.repeat &&
       (e.code === "Enter" || e.code === "NumpadEnter") &&
       e.target instanceof HTMLButtonElement &&
-      e.target.matches("#liveSwitch, #play, #audition, #loop")
+      e.target.matches("[aria-pressed], #play, #audition, #pairSwap, #pairPlay, #replay")
     ) {
       e.preventDefault();
       return;
     }
     if (live) return;
     if (
-      e.target instanceof HTMLButtonElement ||
-      e.target instanceof HTMLInputElement ||
-      e.target instanceof HTMLSelectElement ||
+      (e.target instanceof Element && e.target.closest("button, input, select, summary, a[href]")) ||
       el<HTMLDialogElement>("notes").open
     )
       return;
@@ -2176,7 +2186,7 @@ async function init() {
   ] as const)
     el(button).onclick = () => {
       if (!ready) return;
-      focus(clamp(inspectIndex + direction, take.events.length - 1));
+      focus(clamp(currentStroke() + direction, take.events.length - 1));
     };
   for (const [item, step] of [
     ["tickAhead", 1],
@@ -2214,8 +2224,7 @@ async function init() {
 }
 function freezeSample() {
   stop();
-  // Use the stopped audio clock even if the new view hasn't painted yet.
-  if (!manual && !pinned) inspectIndex = eventAt(position);
+  inspectIndex = currentStroke();
   previewUntil = 0;
   manual = true;
   slow = 0;
