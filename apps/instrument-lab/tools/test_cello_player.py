@@ -158,6 +158,14 @@ class Cellist(unittest.TestCase):
             self.assertEqual({s.finger for s in turn}, {1, 3, 4})
             self.assertEqual(len({s.position for s in turn}), 1)
             self.assertEqual(left.assigned[notes[lead][1]+500, 1], len(notes)+3)
+        high = next(j for j, n in enumerate(notes) if n[4] == 74 and n[3] == 59)
+        self.assertEqual(stops[high].wire, 2)
+        if not metal:
+            fifth = stops[high-1:high+3]
+            self.assertEqual([(s.wire, s.finger) for s in fifth],
+                             [(2, 1), (2, 3), (2, 1), (3, 1)])
+            self.assertEqual(len({s.position for s in fifth}), 1)
+            self.assertIn([high+1, high+2], [e.indexes for e in left.presses[0]])
         # The standard tuning can hold the low fifth under the final
         # pair. The alloy fingering must leave it to reach the top.
         sustained = [k for seq in left.presses for e in seq if e.end == duration+1

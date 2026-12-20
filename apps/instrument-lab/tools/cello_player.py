@@ -664,6 +664,12 @@ def reaches(notes,strokes,wires,tuning):
     # through the quiet turn. Play the approach on D instead.
     on_string={i:2 for i,(_,_,_,pitch,bar) in enumerate(notes)
                if bar==61 and pitch==52 and tuning[3]==pitch}
+    # Take the first high B in bar 74 on D. In standard tuning this
+    # leaves the index free to hold A flat and E flat as a fifth.
+    for i,(_,_,_,pitch,bar) in enumerate(notes):
+        if bar==74 and pitch==59:
+            on_string[i]=2
+            break
     stops=fingering(notes,strokes,wires,tuning,on_string=on_string)
     played=[[a,b,s.wire,m,bar] for (a,b,_,m,bar),s in zip(notes,stops)]
     # A single bow cannot jump the intermediate string while loaded.
