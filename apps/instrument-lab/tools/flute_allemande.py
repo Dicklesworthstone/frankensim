@@ -261,10 +261,11 @@ def touch_binary():
                 if r.get("executable") and r["target"]["name"] == "key_touch")
 
 
-def perform(intent):
+def perform(intent, *, score_timing=False):
     """Resolve key contacts and lip motion on the player's 1 ms clock."""
     rows = np.ascontiguousarray(intent, dtype="<f4")
-    result = subprocess.run([touch_binary()], input=rows.tobytes(), stdout=subprocess.PIPE,
+    cmd = [touch_binary()] + (["score"] if score_timing else [])
+    result = subprocess.run(cmd, input=rows.tobytes(), stdout=subprocess.PIPE,
                             check=True, timeout=45)
     return np.frombuffer(result.stdout, "<f4").reshape(rows.shape).copy()
 
@@ -507,7 +508,7 @@ def player(notes, *, positions_only=False):
             for delay_ms, dwell in turns:
                 # Release and re-press the right ring finger. The spring
                 # and shared F sharp bar carry their own state through the turn.
-                first = max(0,a+delay_ms-14)
+                first = max(0,a+delay_ms-20)
                 last = a+delay_ms+dwell-18
                 controls[first:last,5+8] = 1
                 controls[first:last,5+11] = 1
@@ -649,7 +650,7 @@ def player(notes, *, positions_only=False):
             controls[sl,2] *= 1+.18*push
     if len(notes)>1:
         phrase(notes, t, controls)
-    return controls.astype("<f4") if positions_only else perform(controls)
+    return controls.astype("<f4") if positions_only else perform(controls, score_timing=True)
 
 
 def phrase(notes, t, controls):

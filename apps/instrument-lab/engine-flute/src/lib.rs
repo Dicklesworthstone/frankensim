@@ -236,7 +236,8 @@ pub extern "C" fn setup() -> bool {
 pub extern "C" fn touch() -> bool {
     PLAYER.with_borrow_mut(|state| {
         BUFFERS.with_borrow_mut(|b| {
-            state.get_or_insert_with(|| touch::Player::new(&b.pose)).step(&mut b.pose)
+            let commands = touch::commands(&b.pose);
+            state.get_or_insert_with(|| touch::Player::new(&b.pose)).step(&mut b.pose, commands)
         })
     })
 }

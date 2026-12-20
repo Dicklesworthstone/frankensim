@@ -120,7 +120,7 @@ impl Lips {
     fn track(&mut self, u: &mut [f64;21]) {
         for j in 0..4 {
             let scale = [1.,0.5,0.5,1.][j];
-            let speed = [0.32,0.065,0.20,0.075][j];
+            let speed:f64 = [0.32,0.065,0.20,0.075][j];
             let dv = [0.060,0.012,0.038,0.015][j];
             let x = &mut self.position[j];
             let v = &mut self.velocity[j];
@@ -128,8 +128,16 @@ impl Lips {
             // The remaining distance must accommodate the sequence
             // v, v-dv, ... down to zero. Invert the triangular sum.
             let steps = ((0.25+2.*d.abs()/dv).sqrt()+0.5).floor().max(1.);
-            let goal = (d.abs()/steps+0.5*(steps-1.)*dv).min(speed).copysign(d);
-            *v = goal.clamp(*v-dv,*v+dv);
+            let correction = (d.abs()/steps+0.5*(steps-1.)*dv).copysign(d);
+            // Follow an attainable moving target without braking to
+            // rest at each sample. Reserve room at the physical limits.
+            let lo = [0.001,0.0001,0.0005,-0.0008][j];
+            let hi = [0.009874,0.0018,0.008,0.001][j];
+            let goal = if (d-*v).abs() <= dv { d } else { correction };
+            let limit = if goal>0. { hi-*x } else { *x-lo };
+            let stop = (0.25+2000.*limit.max(0.)/dv).sqrt()-0.5;
+            let safe = speed.min(dv*stop);
+            *v = goal.clamp(-safe,safe).clamp(*v-dv,*v+dv);
             *x += *v*0.001;
             u[j+1] = *x/scale;
         }
@@ -141,7 +149,7 @@ pub struct Player {
     lips: Lips,
 }
 
-fn commands(u: &[f64;21]) -> [bool;10] {
+pub fn commands(u: &[f64;21]) -> [bool;10] {
     let p = &u[5..];
     let held = |i:usize| p[i]<0.5;
     [held(2),held(3),held(5),held(6),held(6)&&!held(7),
@@ -161,9 +169,8 @@ impl Player {
         Self {digits,lips:Lips{position:[u[1],0.5*u[2],0.5*u[3],u[4]],velocity:[0.;4]}}
     }
 
-    pub fn step(&mut self, u:&mut [f64;21]) -> bool {
+    pub fn step(&mut self, u:&mut [f64;21], down:[bool;10]) -> bool {
         self.lips.track(u);
-        let down=commands(u);
         let mut motion=false;
         let mut keys=[0.;10];
         for (i,d) in self.digits.iter_mut().enumerate(){

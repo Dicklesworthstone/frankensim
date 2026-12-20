@@ -17,6 +17,9 @@ fn main() -> io::Result<()> {
         return Err(io::Error::other("expected 21 f32 values per millisecond"));
     }
     let mut player = None;
+    let score = std::env::args().nth(1).as_deref()==Some("score");
+    let mut previous = None;
+    let mut delay = [0;10];
     for frame in input.chunks_exact_mut(84) {
         let mut u = std::array::from_fn(|i| {
             let k=4*i;
@@ -25,7 +28,24 @@ fn main() -> io::Result<()> {
         if !u.iter().all(|v| v.is_finite()) {
             return Err(io::Error::other("nonfinite player input"));
         }
-        player.get_or_insert_with(||touch::Player::new(&u)).step(&mut u);
+        let request=touch::commands(&u);
+        let down=previous.get_or_insert(request);
+        // In the recital prepare slow fingers first. When exchanging
+        // fingers, land the new one before lifting its neighbour.
+        for i in 0..10 {
+            if request[i]==down[i] {
+                delay[i]=0;
+                continue;
+            }
+            let lag=if request[i]{[2,4,0,0,2,2,1,0,3,4]}else{[6,9,5,4,7,6,6,6,7,9]};
+            if !score || delay[i]>=lag[i] {
+                down[i]=request[i];
+                delay[i]=0;
+            } else {
+                delay[i]+=1;
+            }
+        }
+        player.get_or_insert_with(||touch::Player::new(&u)).step(&mut u,*down);
         for (dst,x) in frame.chunks_exact_mut(4).zip(u){
             dst.copy_from_slice(&(x as f32).to_le_bytes());
         }
