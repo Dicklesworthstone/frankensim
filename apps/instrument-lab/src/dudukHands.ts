@@ -59,6 +59,8 @@ class Loft {
       this.ids=[];this.points=[];this.colors=[];this.built=true
     }
     g.attributes.position!.needsUpdate=g.attributes.color!.needsUpdate=true
+    // Ray picks must use the current finger, even after a long extension.
+    g.boundingSphere=null
     g.computeVertexNormals()
     this.cursor=0
   }
@@ -132,6 +134,11 @@ function articulate(g:number[],q:number,splay=0){
 }
 type Rig=ReturnType<typeof articulate>
 
+// Keep the inspection camera still as the finger rolls off the rim.
+export function restingTip(g:number[]){
+  return articulate(g,0).joints[3]!
+}
+
 // Digit profile in link coordinates. Denser around the distal fold and
 // free edge of the nail. The pulp flattens onto the cylinder or rocker.
 const flesh:Section[]=[
@@ -140,22 +147,29 @@ const flesh:Section[]=[
   [.976,8.94,8.65,.87],[1,8.92,8.87],[1.055,8.79,8.73,.9],[1.13,8.65,8.8],
   [1.35,8.35,8.43],[1.65,7.96,8.02],[1.86,7.65,7.65],[1.965,7.79,7.45,.84],
   [2,7.87,7.64],[2.06,7.82,7.52,.88],[2.16,7.73,7.63],
-  [2.38,7.6,7.54],[2.58,7.48,7.43],[2.76,7.34,7.3],[2.9,7.26,7.14],
-  [3,7.13,6.97],[3.14,6.89,6.72],[3.27,6.54,6.25],[3.38,5.96,5.63],
+  [2.38,7.6,7.54],[2.50,7.55,7.49],[2.58,7.48,7.43],[2.65,7.44,7.38],[2.76,7.34,7.3],[2.9,7.26,7.14],
+  [3,7.13,6.97],[3.14,6.89,6.72],[3.27,6.54,6.25],[3.33,6.28,5.94],[3.38,5.96,5.63],
   [3.46,5.12,4.72],[3.54,3.63,3.15],[3.58,2.36,2.14],[3.61,.02,.02]
 ]
 function contour(shell:Loft,r:Rig,scale:number,plate:number,compression:number){
   const thumb=r.side<0
   const breadth=thumb?1.16:Math.sqrt(scale),tip=r.joints[3]!
-  for(const [t,width,h,value=1] of flesh){
-    shell.ring(40,t===flesh[0]![0],u=>{
+  for(const [station,width,h,value=1] of flesh){
+    shell.ring(40,station===flesh[0]![0],u=>{
       const co=cos(2*pi*u),sn=sin(2*pi*u)
+      // Bend the actual rows of vertices around the nail. A threshold
+      // across the triangles would leave a serrated free edge.
+      const plateCurve=T.MathUtils.smoothstep(station,2.24,2.58)*
+        (1-T.MathUtils.smoothstep(station,3.33,3.61))*
+        (.14-.28*T.MathUtils.smoothstep(station,2.58,3.33))
+      const t=station+plateCurve*sn*sn*edge(2*co)
       const a=r.angles[2]!*(1-.83*T.MathUtils.smoothstep(t,2.22,3.09))
-      const nail=T.MathUtils.smoothstep(t,2.43,2.64)*(1-T.MathUtils.smoothstep(t,3.35,3.48))
-      const top=co>.59&&nail>0
-      const keratin=nail*edge((co-.59)*14)
+      // The nail curves back into its lateral folds. Keep the edge and
+      // lunula tied to the distal link when the tip flattens on the bore.
+      const nail=edge((station-2.50)*11)*edge((3.46-station)*12)
+      const keratin=nail*edge((co-.54)*8)
       const x=width*breadth*sn*(1+.016*compression*edge(t-2))
-      const y=h*co*breadth*(1-.075*keratin)+.3*keratin
+      const y=h*co*breadth+keratin*(.21+2.65*sn*sn)-.2*(1-value)
       const p=r.at(t,x,y,t>2.22?a:undefined)
       if(t>2.15&&co<0){
         const along=(p.x-tip.x)*r.dx+(p.y-tip.y)*r.dy
@@ -166,8 +180,24 @@ function contour(shell:Loft,r:Rig,scale:number,plate:number,compression:number){
         const wall=plate?plate-Math.min(1.65,(p.y*p.y/31+x*x/74)):Math.sqrt(Math.max(0,121-p.y*p.y))
         p.z=r.side*Math.max(wall,soft)
       }
-      const tint=top&&keratin>.32?(t>3.31?0xf8cfb6:0xe8a695):t>2.35&&co<-.4?pad:skin
-      shell.point(p,tint,value*(.88+.12*co)*(.8+.2*T.MathUtils.smoothstep(t,-.1,.52)))
+      const keratinColor=station>=3.33?0xf8dbc1:station<2.64?0xeab29e:0xde958a
+      const tint=keratin>.4?keratinColor:t>2.35&&co<-.4?pad:skin
+      const folds=value*(1-.39*keratin*(1-keratin))*(1-.10*sn*sn)
+      shell.point(p,tint,folds*(.88+.12*co)*(.8+.2*T.MathUtils.smoothstep(t,-.1,.52)))
+    })
+  }
+}
+
+// A thin fold runs between each pair of proximal phalanges. The web
+// shortens toward its centre and follows both fingers as they spread.
+function webbing(shell:Loft,a:Rig,b:Rig){
+  for(let j=0;j<=10;j++){
+    const t=j/10,sag=sin(pi*t)
+    shell.ring(24,j===0,u=>{
+      const travel=-.19+(.58-.17*sag)*(.5+.5*sin(2*pi*u))
+      const h=(8.1-1.6*sag)*cos(2*pi*u)-1.2
+      const p=mix(a.at(travel,0,h),b.at(travel,0,h),t)
+      shell.point(p,h<0?pad:skin,.89-.16*sag+.09*cos(2*pi*u))
     })
   }
 }
@@ -302,16 +332,20 @@ export function hands(grip:number[][],shape:Geometry){
   }
   palms.finish();wrist.finish();bones.finish()
   outside.add(palms.mesh);group.add(wrist.mesh);inside.add(bones.mesh)
+  const webs=new Loft(fleshMat)
+  outside.add(webs.mesh)
   // The unkeyed A has a knee hole. Show a patch of the supporting cloth
   // at its solved normal displacement, leaving the right thumb at rest.
   const knee=new T.Mesh(new T.SphereGeometry(1,44,32),new T.MeshStandardMaterial({color:0x395666,roughness:.96}))
   knee.scale.set(23,45,20);knee.visible=!long;group.add(knee)
   const digits=grip.map((g,i)=>{
     const bank=new Loft(anatomy),cover=new Loft(fleshMat)
+    bank.mesh.userData.digit=cover.mesh.userData.digit=i
     outside.add(cover.mesh);inside.add(bank.mesh)
     const scale=g[5]!<0?1:g[6]!/.047
     let last=Infinity,exposed=false,load=-10,spread=Infinity
     const target=new V()
+    let rig:Rig
     function set(p:Float32Array,cut:boolean){
       const q=p[8*i]!,flex=p[8*i+4]!,ext=p[8*i+5]!
       const d=p[8*i+1]!,level=cut?flex-ext:d
@@ -319,6 +353,7 @@ export function hands(grip:number[][],shape:Geometry){
       if(Math.abs(last-q)<.00007&&exposed===cut&&Math.abs(level-load)<.03&&Math.abs(side-spread)<.00007)return false
       last=q;exposed=cut;load=level;spread=side
       const r=articulate(g,q,side)
+      rig=r
       const plate=long&&i===9?18.35-27*sin(p[85]!):0
       target.copy(r.joints[3]!)
       if(cut){
@@ -328,14 +363,21 @@ export function hands(grip:number[][],shape:Geometry){
       }
       return true
     }
-    return {set,target}
+    return {set,target,get rig(){return rig}}
   })
+  const fingers=[0,5].map(i=>digits.slice(i,i+5).filter((_,k)=>grip[i+k]![5]!>0))
   group.visible=false
   return {group,tip:(i:number)=>digits[i]!.target,
     pose(p:Float32Array,cut:boolean){
       let changed=inside.visible!==cut
       inside.visible=cut;outside.visible=!cut
       for(const d of digits)if(d.set(p,cut))changed=true
+      if(changed&&!cut){
+        for(const row of fingers){
+          for(let j=1;j<row.length;j++)webbing(webs,row[j-1]!.rig,row[j]!.rig)
+        }
+        webs.finish()
+      }
       if(!long){
         const z=-31-Math.max(0,p[87]!)
         if(Math.abs(knee.position.z-z)>.005)changed=true

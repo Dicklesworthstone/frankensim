@@ -32,12 +32,22 @@ C_SHADE = .307
 # The other ascents have a separate, articulated F sharp in the score.
 RISES = {'High cry': (.056,.174,.030,.008), 'The return': (.074,.303,.018,0.),
          'One breath': (.042,.186,.013,0.)}
+# Breath and lip gestures on the five calls. Fraction withdrawn on the
+# ascent, relaxation into the held G, then jaw, breath and roll excursions.
+# The two calls through F sharp use an opposing lip and breath pulse.
+CALLS = {
+    'High cry':     (.19, .145,  .047, .084, 0.),
+    'Late lift':    (.24, .109, -.054, .041, .035),
+    'Third ascent': (.21, .117, -.039, .038, .027),
+    'The return':   (.25, .182,  .084, .079,-.021),
+    'One breath':   (.23, 0.,    .040, .035, .012),
+}
 # A can be reached by releasing the left thumb alone. Leave the lower
 # fingers where they are until the D. Each answer has its own lip roll,
-# relaxation, thumb opening time and delay of the last finger on the way down.
-CROWNS = {'Crown': (.058,.189,.074,.014), 'Short crown': (.045,.136,.061,.016),
-          'Fleeting summit': (.051,.154,.063,.011), 'Open sky': (.060,.182,.080,.012),
-          'One breath': (.036,.145,.070,.016)}
+# relaxation, thumb opening time and middle finger lead on the way down.
+CROWNS = {'Crown': (.058,.189,.074,.017), 'Short crown': (.045,.136,.061,.016),
+          'Fleeting summit': (.051,.154,.063,.019), 'Open sky': (.060,.182,.080,.018),
+          'One breath': (.036,.145,.070,.017)}
 # Quick pairs before the next change of fingering. Keep the main note
 # under both turns. These are separate excursions of the lower lip.
 TURNS = {
@@ -122,30 +132,47 @@ def transition(notes, t, j, crown=None):
     if crown and dest==69:
         return after,0,ramp((t-when+.036)/crown[2])
     if crown and src==69:
-        # The right index opens before the left little finger. Wait for
-        # the thumb to begin closing before the middle pad seats.
+        # Prepare D under the open thumb. Move the middle finger early
+        # enough for its pad to seat as the thumb seals. Otherwise the
+        # still open middle hole briefly speaks an unintended F sharp.
         dt=t-when+.009
         mask=before
-        for h,lag in ((6,-.031),(5,-.004),(4,.006),(2,crown[3])):
-            if dt>=lag:
+        for h,lead in ((6,.035),(5,.017),(4,.009),(2,0.)):
+            if dt+crown[3]+lead>=0:
                 mask=(mask&~(1<<h)) | (after&(1<<h))
-        return mask,0,ramp(.306-dt/.162)
+        return mask,0,ramp(.305-dt/.152)
+    if src==57 and dest==59 and idx+1<len(notes) and notes[idx+1][1]==60:
+        # Roll through B on the way to C. The index still seals its hole.
+        return after,6,ramp((t-when+.090)/.117)
     if {src,dest}=={59,60}:
-        u=ramp((t-when+.068)/.093)
+        u=ramp((t-when+.067)/.087)
         return 992,5,C_SHADE*(u if dest==60 else 1-u)
-    if src==60 and t<when-.042:
-        return before,5,C_SHADE
+    if src==60 and dest==62:
+        # Seat the three lower fingers while the right index still
+        # shades C. Uncover it before lifting the left little finger.
+        dt=t-when
+        mask=before
+        for h,lead in ((8,.076),(7,.054),(6,.024)):
+            if dt>=-lead:
+                mask &= ~(1<<h)
+        if dt<-.018:
+            return mask,5,C_SHADE
+        return after,4,ramp((dt+.042)/.14)
     if before == after:
         return mask, -1, 0.
     if 58 in (src,dest):
         # Roll the middle finger off one edge, keep ring and little raised.
         return 960, 6, HALF_HOLE * shade_stroke(t,when,dest == 58)
-    if src==52 and dest==57:
-        # Roll the ring pad off the rim. Let the little finger and thumb
-        # follow during the stroke, instead of snapping three vents open.
-        stroke = t - when + .076
-        mask = 128 | (256 if stroke >= .021 else 0) | (512 if stroke >= .042 else 0)
-        return mask, 7, ramp(stroke / .102)
+    if src==52 and dest in (57,59):
+        # Roll the leading pad off the rim. Uncurl the remaining digits
+        # one by one, with the thumb lever last.
+        first = 7 if dest==57 else 6
+        stroke = t - when + (.075 if dest==57 else .089)
+        mask = 1 << first
+        for h in range(first+1,10):
+            if stroke >= .038*(h-first):
+                mask |= 1 << h
+        return mask, first, ramp(stroke / .152)
     # The uppermost changed finger is rolled off over the interval. The
     # lower fingers follow it with a few ms' spread, even in a quick flick.
     first = ((before ^ after) & -(before ^ after)).bit_length() - 1
@@ -189,6 +216,82 @@ def lips(notes, t, j):
 def loading(s):
     return (1+1.915*s)/(1-.30*s)
 
+def minor_turn(line,j,t,support,opening,pressure):
+    # The C vent stays partly covered. Take a smaller B, then let the
+    # lower lip out as the index rolls. On the 110 ms turn there is
+    # time for one roll in each direction, with no new tongue stroke.
+    notes=line['notes']
+    dt=t-notes[-2][0]
+    weight=ramp((t-notes[1][0]+.074)/.13)*ramp(-dt/.187)
+    # Allow the D to bloom under the two lip turns.
+    gather=ramp((dt+.115)/.147)*ramp((.45-dt)/.32)
+    if not (weight or gather):
+        return support,opening,pressure
+    idx=neighbour(notes,t,j)
+    when,dest=notes[idx]
+    c=float(notes[j][1]==60)
+    ease=0.
+    if {dest,notes[idx-1][1]}=={59,60}:
+        u=ramp((t-when+.048)/.096)
+        c=u if dest==60 else 1-u
+        ease=ramp((.09-abs(t-when-.026))/.076)
+    roll=max(0,support-.017*c*weight)
+    change=loading(support)/loading(roll)
+    opening*=change**.55
+    scale=min(1+(.154*c-.123*(1-c))*weight,298/opening)
+    opening*=scale
+    pressure*=scale*(1-.077*ease)/change**.45
+    gap,push,lean=(.22,.028,.021) if line['title']=='Farewell' else (.13,-.044,-.021)
+    support=max(0,roll-lean*gather)
+    change=loading(roll)/loading(support)
+    opening*=change**.72*(1-gap*gather)
+    pressure*=(1-gap*gather)*(1+push*gather)/change**.28
+    return support,opening,pressure
+
+def lift(line,j,t,level,phase,support,opening,pressure):
+    notes=line['notes']
+    call=CALLS.get(line['title'])
+    if call:
+        # Gather on A, before any finger opens. Keep that smaller breath
+        # through the passing F sharp. Relax once the G has taken over.
+        high=1 if notes[1][1]==67 else 2
+        age=t-notes[high][0]
+        left=(notes[high+1][0] if high+1<len(notes) else line['end'])-t
+        gather,relax,jaw,air,lean=call
+        close=ramp((t-notes[1][0]+.158)/.17)*ramp((.415-age)/.33)
+        swell=ramp((age-.05)/.43)*ramp(left/1.4)*(1-ramp((level-.36)/.5))
+        scale=1-gather*close+relax*swell
+        # The breath follows the jaw. Vary the depth across the phrase,
+        # leaving the attack and the release free of the periodic motion.
+        strength=ramp((age-.05)/.94)*ramp(left/.91)*(.44+.63*level)
+        strength*=.71+.21*math.sin(3.21*t)+.08*math.cos(.9*t)
+        pulse=strength*(math.sin(phase)-.2*math.sin(2*phase+.9))
+        opening*=scale*(1+jaw*pulse)
+        pressure*=scale*(1+air*strength*(math.sin(phase-.47)-.14*math.sin(2*phase+.6)))
+        roll=support+.016*close+lean*pulse
+        follow=.8
+    else:
+        # The low E needs a fuller breath. Make space before the lift,
+        # then take a smaller opening into B, where the lip rolls in.
+        idx=j+1 if notes[j][1]==52 else j
+        if not 0<idx<len(notes) or notes[idx-1][1]!=52 or notes[idx][1] not in (57,59):
+            return support,opening,pressure
+        dt=t-notes[idx][0]
+        lead=.13 if idx==1 else 0.
+        before=ramp((t-notes[idx-1][0]+lead)/.46)*ramp((.075-dt)/.24)
+        after=ramp((dt+.09)/.16)*ramp((1.22-dt)/.89)
+        if idx+1<len(notes):
+            after*=ramp((notes[idx+1][0]-t)/.20)
+        a=notes[idx][1]==57
+        scale=(1+(.32 if a else .185)*before)*(1-(.038 if a else .123)*after)
+        opening*=scale
+        pressure*=scale*(1+(.053 if a else -.036)*ramp((dt+.28)/.22)*ramp((.27-dt)/.31))
+        roll=support+(.029*before if a else -.014*before-.033*after)
+        follow=.92
+    roll=max(0,roll)
+    change=loading(support)/loading(roll)
+    return roll,opening*change**follow,pressure*change**(follow-1)
+
 def taper(note,left,span,last):
     # Start to gather the lips while air still flows. Unlike the
     # articulations within a slur, this takes much of the final note.
@@ -220,8 +323,12 @@ def play(score, seconds):
         delay=rise[3] if rise and abs(t-notes[1][0])<.14 else 0
         crown=CROWNS.get(line['title'])
         mask, finger, shade = transition(notes,t-delay,j,crown)
-        if note==60 and finger==5:
-            shade*=1+.101*ramp((level-.5)/.48)*ramp(age/.2)
+        if finger==5 and (note==60 or (j+1<len(notes) and notes[j+1][1]==60)):
+            shade*=1+.019*shade/C_SHADE
+            if note==60:
+                shade*=1+.101*ramp((level-.5)/.48)*ramp((age-.18)/.2)
+                if j+1<len(notes) and notes[j+1][1]==62:
+                    shade+=(1-shade)*ramp((t-notes[j+1][0]+.055)/.037)
 
         # The jaw gathers speed and excursion under the long arch. Keep
         # phase across slurs but let short turns pass under the fingers.
@@ -341,6 +448,9 @@ def play(score, seconds):
             opening*=scale*change**.83
             pressure*=scale*change**(-.17)*(1+air*phrase*(.93-level))
             support=roll
+        support,opening,pressure=lift(line,j,t,level,phase,support,opening,pressure)
+        if line['title'] in ('Minor inflection','Farewell'):
+            support,opening,pressure=minor_turn(line,j,t,support,opening,pressure)
         if line['title']=='The long breath':
             air,shift=drone(notes,t,j)
             opening*=air
@@ -406,6 +516,17 @@ def listen(raw, out, seconds, sample=False):
         assets[name]=digest(target.read_bytes())
     return assets
 
+def finger_contacts(hand,score):
+    # Start of contact on any rim sector (or the thumb lever), at the
+    # 500 Hz observation cadence. Keep the change across page boundaries.
+    # Skip initial settling and silent preparations between breaths.
+    during=np.zeros(len(hand),dtype=bool)
+    for line in score:
+        during[round(500*line['notes'][0][0]):round(500*line['end'])]=True
+    touching=hand[:,2:80:8]>0
+    landing=touching[1:] & ~touching[:-1] & during[1:,None]
+    return [((np.flatnonzero(x)+1)*(RATE//500)).tolist() for x in landing.T]
+
 def publish(raw):
     from scipy.signal import firwin, upfirdn
     seconds,extra=divmod((raw/'flow.f32').stat().st_size,44*RATE)
@@ -468,8 +589,9 @@ def publish(raw):
             (out/f'{i}.bin').write_bytes(data)
         if fields.read(1) or probes.read(1):
             raise ValueError('Extra bore or blade frames')
+    score=list(read())
     manifest=dict(instrument=(raw/'instrument.txt').read_text().strip(),
-        seconds=seconds,score=list(read()),chart=CHART,
+        seconds=seconds,score=score,chart=CHART,fingerContacts=finger_contacts(hand,score),
         vocal=list(map(float,vocal)), refills=FILL,
         grip=np.loadtxt(raw/'grip.tsv').tolist(),edge=75,shade=HALF_HOLE,shadeC=C_SHADE,
         geometry=np.loadtxt(raw/'shape.tsv').tolist(),pages=pages,contacts=contact,releases=release,

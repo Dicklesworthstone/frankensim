@@ -17,7 +17,7 @@ for(const [i,id] of ["low","a","gold"].entries()){
   const path=join(sets[i],"index.json")
   const take=JSON.parse(readFileSync(path))
   if(take.instrument!==id||take.scoreHash!==score||take.seconds!==424||take.pages.length!==212||
-    take.score.length!==31||take.playerWidth!==128)
+    take.score.length!==31||take.playerWidth!==128||take.fingerContacts?.length!==10)
     throw Error("Stale score or incomplete export "+id)
   bundles[id]=hash(path)
 }

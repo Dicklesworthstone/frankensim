@@ -160,6 +160,9 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
 [hidden]{display:none!important}
 #touch{display:block;width:100%;height:132px}
 #instruction{font-size:12px;color:var(--dim)}
+#landings{display:flex;gap:5px}
+#landings button{flex:auto;font-size:11px;padding:6px 3px}
+#nextTouch{color:var(--gold)}
 .flex{color:#ff967a}.ext{color:var(--blue)}.tether{color:var(--gold)}
 #joint{line-height:1.55;white-space:pre-wrap}
 @media(max-width:880px){
@@ -170,6 +173,7 @@ nav{gap:3px;padding:6px}nav button{flex:auto;font-size:12px;min-height:29px;padd
   #anatomy #touch{grid-column:1;grid-row:3/7}
   #anatomy .traceLabel{grid-row:auto}
   #anatomy #instruction{grid-column:2}
+  #anatomy #landings{grid-column:1 / -1}
   #finger{font-size:12px}
 }
 @media(max-width:630px){

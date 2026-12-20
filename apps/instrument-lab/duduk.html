@@ -40,7 +40,7 @@
 <div class="rail">
 <div id="inhale" hidden><button id="nextInhale">Next inhale ↗</button><button id="squeeze">Watch ⅛×</button><button id="refillSound">Listen</button></div>
 <select id="frame" aria-label="Frame the instrument"><option value="whole">Full length</option><option value="tip">Reed tip</option><option value="collar">Bridle</option><option value="holes">Finger holes</option><option value="foot">Foot</option></select>
-<select hidden id="hand" aria-label="Frame the player"><option value="both">Both hands</option><option value="left">Left hand</option><option value="right">Right hand</option><option value="lever">Low vent</option></select>
+<select hidden id="hand" aria-label="Frame the player"><option value="both">Both hands</option><option value="digit">Close-up</option><option value="left">Left hand</option><option value="right">Right hand</option><option value="lever">Low vent</option></select>
 <button id="reset">Reset</button><button id="back">Turn over</button>
 <label><input type="checkbox" id="labels" checked>Labels</label><label id="river"><input type="checkbox" id="flow">Flow</label>
 <label hidden id="expose"><input type="checkbox" id="xray">Anatomy</label>
@@ -70,6 +70,9 @@
 <div class="traceLabel"><span>Neighbor contact</span><b id="flank">—</b></div>
 <div class="tiny" id="joint"></div>
 <div id="instruction"></div>
+<div id="landings" hidden aria-label="Finger motion">
+<button id="nextTouch">Next touch ↗</button><button id="watchTouch" aria-pressed="false">Watch 1/16×</button><button id="hearTouch">Listen</button>
+</div>
 </aside>
 <aside id="mouth" hidden>
 <div class="tag"><span class="led"></span> Lip contact</div>
@@ -113,7 +116,8 @@
 <dialog id="method"><button id="close" aria-label="Close">×</button><div class="eyebrow">Studio notes</div><h2>From breath to sound</h2>
 <p>The broad cane mouthpiece is called a <em>ghamish</em>. Breath pushes its two faces together. As the gap narrows, the jet changes and sends a pressure wave down the bore. A returning wave changes the force on the blades. This feedback supplies every pitched sound you hear.</p>
 <h3>Try a single vibration</h3><p>Choose Next contact and step with + or −. Amber shows compression, turquoise shows suction. A negative gap is compliant penetration in the contact model. The diagram magnifies travel. Hear lead-in returns to normal speed. The whole bore is sampled every millisecond. The tip is sampled at 48 kHz.</p>
-<h3>What seals a hole?</h3><p>Choose Hands, then Anatomy. Each finger has three linked segments. The red flexor pulls against the green extensor. Amber bands mark ligament restraints. A single curl couples the three joints of a digit. Each moving pad loads the skin and underlying fat, while air pushes back. The solver tests twelve places around a rim. Four places can touch while the rest still vent. The right thumb works a sprung lever on the long body. On the plain A a knee covers the lowest hole.</p>
+<h3>What seals a hole?</h3><p>Choose Hands and tap a finger or pick one from the list. Choose Close-up to see the pad meet the wood, even for the thumb behind the tube. Next touch finds the first 2 ms frame of a new contact during a phrase. Watch slows that landing down. Listen plays the lead-in at full speed. Look for the first lit sectors around the rim. Four of the twelve can touch while the rest still vent.</p>
+<p>Switch on Anatomy. The red flexor pulls against the green extensor. Amber bands mark ligament restraints. A single curl couples the three joints of a digit. Each moving pad loads the skin and underlying fat, while air pushes back. The right thumb works a sprung lever on the long body. On the plain A a knee covers the lowest hole.</p>
 <h3>A reading of the solo</h3><p>These 31 phrases follow Arsen Petrosyan’s solo in Hans Zimmer’s <em>Only I Will Remain</em>, performed at Royan. I read the low line under the orchestra at 4:08–5:23 as a circular breath rocking between A and B♭. The accompaniment masks several notes here. The breath refills, lip motion and finger timing are playing choices. Every sound comes from the simulation.</p>
 <h3>Two bodies and a metal experiment</h3><p>The low E design changes the length and drillings to reach the score. Compare the original A dimensions under the same gestures. The first two openings use one vent pattern for two high notes, changing lip support. Gold exchanges both the vibrating cane and the body for a 14K alloy. Listen for the loss of sustained vibration as the reed stiffens.</p>
 <p>The model uses the <a href="https://acta-acustica.edpsciences.org/articles/aacus/pdf/2024/01/aacus240044.pdf">Maugeais and Dalmont study</a>, including the authors’ fitted reed resonance and damping. The plain cylinder includes the reed region. The model approximates the two blades by one relative coordinate and the wall by radial compliance. Reed contour, bridle, binding and finish are illustrative. The player’s anatomy and the instrument in the video have not been measured.</p>

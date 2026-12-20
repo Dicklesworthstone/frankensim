@@ -59,6 +59,7 @@ function progress(){
 function setSlow(on:boolean,speed=400,end=Infinity){
   divisor=speed;slowUntil=end
   slow=on;pressed(btn('slow'),slow&&divisor===400);pressed(btn('squeeze'),slow&&divisor===8)
+  pressed(btn('watchTouch'),slow&&divisor===16)
   if(on){audio.pause();slowTime=performance.now();slowFrom=cursor;lead=-1}
 }
 function seekTo(n:number,stop=false){
@@ -98,13 +99,13 @@ function changeView(next:string){
   for(const id of ['frame','river'])el(id).hidden=manual||drawing
   el('labels').closest('label')!.hidden=drawing
   for(const id of ['back','reset'])el(id).hidden=drawing
-  if(divisor===8&&!breathing)setSlow(false)
+  if((divisor===8&&!breathing)||(divisor===16&&!manual))setSlow(false)
   el('space').style.visibility=drawing?'hidden':'visible'
   el('renderStatus').hidden=drawing
   for(const id of ['frame','back','reset','flow','labels'])el<HTMLButtonElement>(id).disabled=drawing
   if(!drawing){
     frame.value=next==='reed'?'tip':'whole'
-    scene.reset(manual?hand.value:frame.value)
+    scene.reset(manual?hand.value:frame.value,finger.selectedIndex)
   }
 }
 async function manifest(id:string){
@@ -113,7 +114,7 @@ async function manifest(id:string){
     const m:Take=JSON.parse(new TextDecoder().decode(bytes))
     if(m.instrument!==id||m.geometry.length!==11||m.grip.length!==10||m.grip.some(g=>g.length!==15)||
       m.edge!==75||m.playerWidth!==jointsWidth||m.vocal.length!==43||m.pages.length*2!==m.seconds||
-      m.seconds!==424||m.score.length!==31||!Array.isArray(m.releases))
+      m.seconds!==424||m.score.length!==31||!Array.isArray(m.releases)||m.fingerContacts?.length!==10)
       throw Error('Incomplete performance')
     manifests.set(id,m)
   }
@@ -127,6 +128,7 @@ async function switchTo(resume=false){
   audio.onloadedmetadata=null
   resumeAfterLoad=resumeAfterLoad||resume
   ready=false;play.disabled=true;audio.pause();setSlow(false);lead=-1
+  el('landings').hidden=true
   say('Opening the performance…')
   try{
   const data=await manifest(id)
@@ -164,6 +166,7 @@ async function switchTo(resume=false){
     if(stamp!==edition)return
     if(Math.abs(audio.duration-data.seconds)>.01){fail('Unexpected recording duration');return}
     ready=true;play.disabled=false;audio.currentTime=cursor/rate;exact=true
+    showTouches()
     say('');if(resumeAfterLoad)start()
     resumeAfterLoad=false
   }
@@ -212,20 +215,46 @@ function refill(action:'next'|'watch'|'listen'){
   if(action==='watch')setSlow(true,8,Math.round(rate*(time+.58)))
 }
 function nameFingers(t:Take){
-  const current=finger.selectedIndex
+  // The thumb and index trade hole numbers on the shorter instrument.
+  const current=finger.value
   finger.replaceChildren()
   for(let i=0;i<10;i++){
     finger.add(new Option(digitName(i,t.grip)))
     el('fingers').children[i]!.classList.toggle('rear',!!t.geometry[i]![4])
   }
-  finger.selectedIndex=current<0?6:current
+  finger.value=current||digitName(6,t.grip)
+  if(view==='hands'&&hand.value==='digit')scene.reset('digit',finger.selectedIndex)
+}
+function showTouches(){
+  el('landings').hidden=!!live||!ready||!take.fingerContacts[finger.selectedIndex]?.length
+}
+function chooseDigit(i:number){
+  if(divisor===16)setSlow(false)
+  finger.selectedIndex=i
+  if(hand.value==='digit')scene.reset('digit',i)
+  showTouches()
+  repaint()
+}
+function touch(action:'next'|'watch'|'listen'){
+  if(live||!ready)return
+  if(slow&&divisor===16&&action==='watch'){setSlow(false);return}
+  const points=take.fingerContacts[finger.selectedIndex]!
+  if(!points.length)return
+  // Keep the same landing available after slow motion stops.
+  const after=action==='next'?cursor:cursor-rate*.13
+  const at=points.find(n=>n>after)??points[0]!
+  if(action==='listen'){leadIn(at);return}
+  pressed(btn('loop'),loop=false)
+  seekTo(action==='watch'?at-.16*rate:at,true)
+  if(action==='watch')setSlow(true,16,at+.12*rate)
 }
 function handPanel(probe:Probe,t:Take){
   const p=probe.player
   if(!p)return
   const i=finger.selectedIndex,g=t.grip[i]!,thumb=g[5]!<0
   const v=(j:number)=>p[8*i+j]!
-  el('force').textContent=v(3).toFixed(2)
+  const force=v(3)
+  el('force').textContent=force>0&&force<.001?'<0.001':force.toFixed(force>0&&force<.1?3:2)
   el('pulp').textContent=v(1).toFixed(2)
   el('flex').textContent=v(4).toFixed(2)+' N'
   el('extend').textContent=v(5).toFixed(2)+' N'
@@ -272,6 +301,7 @@ function setLive(on:boolean){
     el('caption').textContent=presets[model]+' · 20 Dec 2026'
     if(!ready)void switchTo()
   }
+  showTouches()
   changeView('portrait')
 }
 function animate(ms:number){
@@ -306,6 +336,8 @@ function animate(ms:number){
     }
     p=pages.probe(cursor)
     if(!p){
+      // Do not skip the landing while fetching a distant hand pose.
+      if(slow){slowFrom=cursor;slowTime=ms}
       if(ready)say('Loading the matching pressure samples…')
       return
     }
@@ -328,7 +360,7 @@ async function main(){
   btn('about').onclick=()=>{live?.stop();modal.showModal()}
   btn('close').onclick=()=>modal.close()
   for(let i=0;i<10;i++)el('fingers').append(document.createElement('i'))
-  ;[scene,low]=await Promise.all([stage(el<HTMLCanvasElement>('space'),el('renderStatus')),manifest('low')])
+  ;[scene,low]=await Promise.all([stage(el<HTMLCanvasElement>('space'),el('renderStatus'),chooseDigit),manifest('low')])
   for(const line of low.score)cue.add(new Option(time(line.notes[0]![0])+' · '+line.title))
   const loading=switchTo()
   btn('retry').onclick=()=>{waitPage=-1;repaint();void switchTo(!audio.paused)}
@@ -338,16 +370,17 @@ async function main(){
   for(const b of document.querySelectorAll<HTMLButtonElement>('[data-mode]'))b.onclick=()=>setLive(b.dataset.mode==='live')
   material.onchange=seat.onchange=()=>{void switchTo(!audio.paused).catch(fail)}
   frame.onchange=()=>scene.reset(frame.value)
-  btn('reset').onclick=()=>scene.reset(view==='hands'?hand.value:frame.value)
+  btn('reset').onclick=()=>scene.reset(view==='hands'?hand.value:frame.value,finger.selectedIndex)
   hand.onchange=()=>{
     if(hand.value==='lever')finger.selectedIndex=9
     if(hand.value==='left'&&finger.selectedIndex>=5)finger.selectedIndex=2
     if(hand.value==='right'&&finger.selectedIndex<5)finger.selectedIndex=6
-    scene.reset(hand.value)
+    chooseDigit(finger.selectedIndex)
+    if(hand.value!=='digit')scene.reset(hand.value)
   }
   finger.onchange=()=>{
-    repaint()
-    if(hand.value==='both')return
+    chooseDigit(finger.selectedIndex)
+    if(hand.value==='both'||hand.value==='digit')return
     hand.value=finger.selectedIndex<5?'left':finger.selectedIndex===9?'lever':'right'
     scene.reset(hand.value)
   }
@@ -369,6 +402,9 @@ async function main(){
   btn('nextInhale').onclick=()=>refill('next')
   btn('squeeze').onclick=()=>refill('watch')
   btn('refillSound').onclick=()=>refill('listen')
+  btn('nextTouch').onclick=()=>touch('next')
+  btn('watchTouch').onclick=()=>touch('watch')
+  btn('hearTouch').onclick=()=>touch('listen')
   for(const [i,name] of ['minus','plus'].entries())btn(name).onclick=()=>seekTo(cursor+(i?1:-1),true)
   btn('contact').onclick=()=>void atEdge(true).catch(fail)
   btn('release').onclick=()=>void atEdge(false).catch(fail)

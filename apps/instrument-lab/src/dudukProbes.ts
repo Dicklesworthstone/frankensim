@@ -5,7 +5,7 @@ export const rate=48000
 export const jointsWidth=128
 const playerOffset=2172188
 export type Line={notes:[number,number][],title:string,end:number}
-export type Take={instrument:string,score:Line[],geometry:Geometry,grip:number[][],edge:number,shade:number,shadeC:number,vocal:number[],refills:number[],seconds:number,pages:string[],contacts:number[],releases:number[],playerWidth:number,audio:Record<string,string>,chart:Record<number,[number,number,number]>,scoreHash:string}
+export type Take={instrument:string,score:Line[],geometry:Geometry,grip:number[][],edge:number,shade:number,shadeC:number,vocal:number[],refills:number[],seconds:number,pages:string[],contacts:number[],releases:number[],fingerContacts:number[][],playerWidth:number,audio:Record<string,string>,chart:Record<number,[number,number,number]>,scoreHash:string}
 export const el=<T extends HTMLElement=HTMLElement>(id:string)=>document.getElementById(id) as T
 export const time=(t:number)=>Math.floor(t/60)+':'+String(Math.floor(t%60)).padStart(2,'0')
 export const label=(n:number)=>['C','C♯','D','D♯','E','F','F♯','G','G♯','A','B♭','B'][n%12]+String(Math.floor(n/12)-1)
@@ -205,7 +205,7 @@ export function breathPanel(probe:Probe,take:Take){
 }
 export const views:Record<string,[string,string]>={
  portrait:['The low E body','Drag to rotate · scroll to zoom · shift-drag to pan'],
- hands:['Touch and release','Choose a finger · switch on Anatomy to follow its tendons'],
+ hands:['Touch and release','Tap a finger to inspect it · drag to rotate'],
  breathing:['A continuous breath','Schematic · amber above blowing pressure, teal below · lip motion enlarged'],
  reed:['Ghamish','12× tip motion · orange marks contact · turquoise marks the jet'],
  bore:['The standing wave','Amber compresses · turquoise rarefies · 32 bore stations'],
@@ -329,7 +329,7 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
     if(!p.front||!labels||mode==='reed')continue
     const lift=r[j+11]!,dir=az?-1:1,center=scene.project(1000*x),edge=scene.project(1000*x,11)
     const y=center.y+dir*(24+Math.hypot(center.y-edge.y,center.x-edge.x))
-    line(c,p.x,p.y,p.x,y,thin);dot(c,p.x,y,4,'#102225')
+    line(c,p.x,p.y,p.x,y,'#bde2d992');dot(c,p.x,y,4,'#102225')
     c.strokeStyle=mint;c.stroke()
     if(lift<1)dot(c,p.x,y,3.4*(1-lift),mint)
   }

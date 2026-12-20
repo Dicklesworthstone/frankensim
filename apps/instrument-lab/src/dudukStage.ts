@@ -1,5 +1,5 @@
 import * as T from 'three'
-import {hands} from './dudukHands'
+import {hands,restingTip} from './dudukHands'
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
 export type Geometry = [number,number,number,number,number][]
@@ -253,7 +253,7 @@ function extension(at:number,r:number,silver:T.Material,pad:T.Material){
   return {frame,lever}
 }
 
-export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
+export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDigit:(i:number)=>void){
   const scene=new T.Scene(),pivot=new T.Group(),instrument=new T.Group()
   scene.add(pivot);pivot.add(instrument)
   const camera=new T.PerspectiveCamera(32,1,.5,2800)
@@ -386,21 +386,48 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
     stopper.add(cover)
     dirty=true
   }
-  function reset(next=focus){
+  let digit=6
+  function reset(next=focus,index=digit){
     focus=next;roll=next==='tip'?Math.PI/2:next==='foot'?-2.54:next==='holes'?-.22:-.77
     yaw=next==='tip'?1.33:next==='foot'?-.41:next==='holes'?-.26:.43
     if(next==='both'||next==='left'||next==='right'){roll=next==='left'?.32:-.32;yaw=.12}
     if(next==='lever'){roll=2.57;yaw=-.29}
+    if(next==='digit'){
+      digit=index
+      const front=grip[digit]![5]!>0
+      const side=digit<5?-1:1
+      roll=front?side*1.09:Math.PI-side*1.09
+      yaw=side*.17
+    }
     zoom=1;slope=pan=0;dirty=true
   }
-  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=true;dx=e.clientX;dy=e.clientY}
+  let tap:{x:number,y:number}|undefined
+  canvas.onpointerdown=e=>{
+    canvas.setPointerCapture(e.pointerId);drag=true;dx=e.clientX;dy=e.clientY
+    tap=player?.group.visible&&e.isPrimary&&e.button===0&&!e.shiftKey?{x:dx,y:dy}:undefined
+  }
   canvas.onpointermove=e=>{
     if(!drag)return
+    if(tap&&Math.hypot(e.clientX-tap.x,e.clientY-tap.y)<5)return
+    tap=undefined
     if(e.shiftKey){pan+=(dx-e.clientX)*.45;slope+=(dy-e.clientY)*.003}
     else{roll+=(dy-e.clientY)*.012;yaw=T.MathUtils.clamp(yaw+(dx-e.clientX)*.008,-1.5,1.5)}
     dx=e.clientX;dy=e.clientY;dirty=true
   }
-  canvas.onlostpointercapture=()=>{drag=false}
+  canvas.onpointerup=e=>{
+    if(!tap||!player?.group.visible||Math.hypot(e.clientX-tap.x,e.clientY-tap.y)>=5)return
+    const box=canvas.getBoundingClientRect()
+    const ray=new T.Raycaster()
+    ray.setFromCamera(new T.Vector2(2*(e.clientX-box.left)/box.width-1,
+      1-2*(e.clientY-box.top)/box.height),camera)
+    // The tube, palms and other fingers can hide the selected digit.
+    // Test only the visible surfaces, including in the anatomy view.
+    const visible:T.Mesh[]=[]
+    instrument.traverseVisible(o=>{if(o instanceof T.Mesh)visible.push(o)})
+    const i=ray.intersectObjects(visible,false)[0]?.object.userData.digit
+    if(typeof i==='number')selectDigit(i)
+  }
+  canvas.onlostpointercapture=()=>{drag=false;tap=undefined}
   canvas.onwheel=e=>{
     e.preventDefault();zoom=T.MathUtils.clamp(zoom*Math.exp(-e.deltaY*.001),.58,6);dirty=true
   }
@@ -409,16 +436,17 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
   // would clip the nearer end of a long tube on a wide screen.
   const fit=(cut:boolean)=>{
     const gripView=['both','left','right'].includes(focus)
-    const [center,span]=focus==='both'?[length*.58,length*.69]:
+    const pad=focus==='digit'?restingTip(grip[digit]!):undefined
+    const [center,span]=pad?[pad.x,68]:focus==='both'?[length*.58,length*.69]:
       focus==='left'?[grip[2]![0]!*1000-4,151]:focus==='right'?[grip[6]![0]!*1000+11,176]:
       focus==='lever'?[length>450?389:365,115]:
       focus==='tip'?[14,38]:focus==='holes'?[length*.59,length*.57]:
       focus==='collar'?[55,107]:focus==='foot'?[length-58,135]:[length/2,length]
-    instrument.position.set(-center-pan,focus==='left'?-63:focus==='right'?63:0,0)
+    instrument.position.set(-center-pan,focus==='left'?-63:focus==='right'?63:0,pad?-pad.z:0)
     const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(.62*h/w)):focus==='tip'?-.083:gripView?.34:.135)
     pivot.rotation.set(cut?0:roll,yaw,tilt,'ZYX')
     pivot.updateMatrixWorld(true)
-    const reach=focus==='tip'?11:focus==='foot'?19:focus==='lever'?30:14
+    const reach=pad?23:focus==='tip'?11:focus==='foot'?19:focus==='lever'?30:14
     camera.fov=focus==='tip'?19:32
     const points:T.Vector3[]=[]
     for(const side of [-1,1])for(let i=0;i<16;i++){
@@ -441,7 +469,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement){
         const u=p.x/(z*camera.aspect),v=p.y/z
         x1=Math.min(x1,u);x2=Math.max(x2,u);y1=Math.min(y1,v);y2=Math.max(y2,v)
       }
-      return {dx:(x1+x2)*.5,dy:(y1+y2)*.5,fits:x2-x1<1.85&&y2-y1<1.47}
+      return {dx:(x1+x2)*.5,dy:(y1+y2)*.5,fits:x2-x1<1.85&&y2-y1<(gripView?1.60:1.47)}
     }
     let lo=Math.max(...points.map(p=>p.z))+2,hi=2100
     for(let i=0;i<16;i++){
