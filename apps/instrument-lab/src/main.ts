@@ -308,6 +308,27 @@ function initLive(): void {
   // The sections only build DOM here; no wasm is fetched until a Start button is pressed.
   const kit = $("#live-kit-root");
   const piano = $("#live-piano-root");
+  const panel = $<HTMLDetailsElement>("#live-drum");
+  const drum = $("#live-drum-root");
+  if (panel && drum) {
+    // The 3D stage only needs a WebGL context when someone opens it.
+    const mount = async (): Promise<void> => {
+      if (!panel.open || drum.dataset.liveDrum) return;
+      try {
+        const section = await import("./live/drumSection");
+        if (panel.open) section.mountLiveDrum(drum);
+      } catch {
+        drum.textContent = "The drum controls could not load. Close and reopen the panel to retry.";
+      }
+    };
+    panel.addEventListener("toggle", () => void mount());
+    const openLinkedPanel = (): void => {
+      if (location.hash === "#live-drum") panel.open = true;
+    };
+    window.addEventListener("hashchange", openLinkedPanel);
+    openLinkedPanel();
+    if (panel.open) void mount();
+  }
   const opened = (root: HTMLElement): void => {
     const d = root.querySelector<HTMLDetailsElement>("details.evidence");
     if (d) d.open = true;

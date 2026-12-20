@@ -6,7 +6,7 @@
 // "Start the live drum".
 
 import './live-drum.css';
-import { getContext, resumeContext } from '../audio';
+import { claimPlayback, getContext, registerPlayer, resumeContext } from '../audio';
 import {
   DRUM_PRESETS,
   LiveDrumClient,
@@ -153,6 +153,7 @@ class LiveDrumSection {
   private assemblyClient: AssemblyDrumClient | null = null;
   private assemblyInputs: AssemblyInputControls | null = null;
   private starting = false;
+  private session = 0;
   private info: DrumInfo | null = null;
   private calibration: DrumCalibration | null = null;
   private speed = SPEED.initial;
@@ -255,8 +256,8 @@ class LiveDrumSection {
         <div class="ld-note-body">
           <span class="tag live">Live engine</span>
           <p class="ld-note-title">A drum solved in your browser, while you play it.</p>
-          <p class="small ld-note-text">Starting downloads FrankenSim's drum engine as WebAssembly (about 180&nbsp;kB),
-            meshes and eigen-solves both heads, and measures this device to choose the fastest mechanical rate it can
+          <p class="small ld-note-text">Starting loads the diaphragm solver, meshes both heads,
+            calculates their vibration modes and measures the fastest mechanical rate this device can
             sustain. The drum starts silent and at rest.</p>
           <button type="button" class="btn live ld-start">Start the live drum</button>
           <p class="small ld-note-status" role="status"></p>
@@ -386,6 +387,12 @@ class LiveDrumSection {
       const input = el('input');
       input.type = 'range';
       input.id = inputId;
+      // A cached worker may predate the configurable impactor. Wait for
+      // its own parameter record before accepting these fields.
+      if (spec.key === 'striker_density_kg_m3' || spec.key === 'tip_radius_m') {
+        input.disabled = true;
+        input.title = 'Available after the diaphragm solver reports its contact inputs';
+      }
       input.min = String(spec.log ? Math.log10(spec.min) : spec.min);
       input.max = String(spec.log ? Math.log10(spec.max) : spec.max);
       input.step = String(spec.step);
@@ -672,6 +679,11 @@ class LiveDrumSection {
     });
 
     // Audio interruptions and page lifecycle.
+    registerPlayer(this.releasePlayback);
+    const panel = this.root.closest('details');
+    panel?.addEventListener('toggle', () => {
+      if (!panel.open) this.stop('The panel was closed. Start again to play.');
+    });
     const context = (): AudioContext | null => (this.client || this.assemblyClient ? getContext() : null);
     document.addEventListener('visibilitychange', () => {
       const ctx = context();
@@ -685,8 +697,12 @@ class LiveDrumSection {
   }
 
   // ------------------------------------------------------------ engine
+  private readonly releasePlayback = (): void => this.stop('Another player started. Start again to play.');
+
   private async start(): Promise<void> {
     if (this.client || this.assemblyClient || this.starting) return;
+    claimPlayback(this.releasePlayback);
+    const session = ++this.session;
     this.starting = true;
     const useAssembly = resolveDrumEngineMode() === 'assembly';
     const button = q<HTMLButtonElement>(this.root, '.ld-start');
@@ -700,12 +716,14 @@ class LiveDrumSection {
     const resumed = resumeContext();
     try {
       const context = await resumed;
+      if (session !== this.session) return;
       if (useAssembly) {
         const assembly = await AssemblyDrumClient.create(context, {
           monitor: this.monitor,
           snapshotHz: 60,
           autoStrike: false,
         });
+        if (session !== this.session) { assembly.dispose(); return; }
         this.assemblyClient = assembly;
         assembly.onSnapshot((snapshot) => this.onAssemblySnapshot(snapshot));
         assembly.onStats((stats) => this.onAssemblyStats(stats));
@@ -731,12 +749,13 @@ class LiveDrumSection {
         return;
       }
       const client = await LiveDrumClient.create(context, {
-        params: { ...this.pending },
+        params: { ...this.info?.params, ...this.pending },
         autoCalibrate: true,
         snapshotHz: 60,
         monitor: this.monitor,
         syncSnapshotsToAudio: true,
       });
+      if (session !== this.session) { client.dispose(); return; }
       this.pending = {};
       this.client = client;
       this.calibration = client.ready.calibration ?? null;
@@ -760,18 +779,23 @@ class LiveDrumSection {
       this.status(`Built in ${client.ready.buildMs.toFixed(0)} ms: both heads meshed and eigen-solved; running at ${this.rateText()}.`);
       this.announce(`Live drum ready at ${this.rateText()}. Press the head, or Space, to strike.`, true);
     } catch (error) {
+      if (session !== this.session) return;
       const refusal = error instanceof LiveRefusal ? error : null;
       note.textContent = refusal ? `Refused (${refusal.code}): ${refusal.message}` : `Could not start: ${String((error as Error)?.message ?? error)}`;
       button.disabled = false;
       button.textContent = 'Try again';
     } finally {
-      this.starting = false;
+      if (session === this.session) this.starting = false;
     }
   }
 
   private stop(message: string): void {
-    if (!this.client && !this.assemblyClient) return;
-    getContext().removeEventListener('statechange', this.onContextState);
+    if (!this.client && !this.assemblyClient && !this.starting) return;
+    ++this.session;
+    this.starting = false;
+    window.clearTimeout(this.debounce);
+    this.hideResume();
+    if (this.client || this.assemblyClient) getContext().removeEventListener('statechange', this.onContextState);
     if (this.client) {
       this.client.dispose();
       this.client = null;
@@ -826,15 +850,16 @@ class LiveDrumSection {
   }
 
   private enqueue(message: string, task: (client: LiveDrumClient) => Promise<void>): void {
+    const client = this.client;
+    if (!client) return;
     this.queue = this.queue.then(async () => {
-      const client = this.client;
-      if (!client) return;
+      if (client !== this.client) return;
       this.status(message);
       this.hideRefusal();
       try {
         await task(client);
       } catch (error) {
-        this.refuse(error);
+        if (client === this.client) this.refuse(error);
       }
     });
   }
@@ -892,9 +917,10 @@ class LiveDrumSection {
     // Controls show the instrument that actually exists.
     for (const spec of DRUM_SLIDERS) {
       const value = paramValue(params, spec.key);
-      // Older cached builds cannot configure a tip. Show only supported inputs.
-      if (!Number.isFinite(value)) this.sliders.get(spec.key)!.input.disabled = true;
-      else if (!(spec.key in this.pending)) this.setSlider(spec.key, value);
+      const input = this.sliders.get(spec.key)!.input;
+      input.disabled = !Number.isFinite(value);
+      input.title = input.disabled ? 'This solver version does not expose this input' : '';
+      if (!input.disabled && !(spec.key in this.pending)) this.setSlider(spec.key, value);
     }
     if (info.atmosphere) {
       const gas = info.atmosphere;
@@ -1221,6 +1247,6 @@ class LiveDrumSection {
  */
 export function mountLiveDrum(root: HTMLElement): void {
   if (root.dataset.liveDrum === 'mounted') return;
-  root.dataset.liveDrum = 'mounted';
   new LiveDrumSection(root);
+  root.dataset.liveDrum = 'mounted';
 }
