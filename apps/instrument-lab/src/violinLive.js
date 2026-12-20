@@ -75,11 +75,12 @@ function bytes(id){
 const model=bytes('model'),binary=bytes('wasm')
 const firstTouches=new Map()
 const post=m=>node.port.postMessage(m)
+let shownDynamics,shownPressure,shownVibrato
 function options(){
   const [d,p,v]=sliders.map(s=>Number(s.value))
-  $('dval').textContent=d+'%'
-  $('pval').textContent=p+'%'
-  $('vval').textContent=v+'%'
+  if(d!==shownDynamics){$('dval').textContent=d+'%';shownDynamics=d}
+  if(p!==shownPressure){$('pval').textContent=p+'%';shownPressure=p}
+  if(v!==shownVibrato){$('vval').textContent=v+'%';shownVibrato=v}
   if(ready)post({type:'controls',level:d/100,pressure:p/100,vibrato:v/100})
 }
 let pressed,litStrings
