@@ -2286,19 +2286,17 @@ pub(crate) fn evaluate_admitted_assembly(
     analysis: AssemblyAnalysisMode,
     gate: &std::sync::Arc<CancelGate>,
 ) -> Result<StudyEvalOutcome, SolveRefusal> {
-    let mut lowered = lowering_registry_for(
-        admitted.precision,
-        FidelitySelectionPolicy::FirstRegistered,
-    )
-    .lower_scoped(&admitted.draft, &admitted.card_store, gate)
-    .map_err(|e| {
-        staged_refusal(
-            "cli-assembly-lower",
-            "lower",
-            format!("lowering failed: {e}"),
-            "check assembly cards and domains",
-        )
-    })?;
+    let mut lowered =
+        lowering_registry_for(admitted.precision, FidelitySelectionPolicy::FirstRegistered)
+            .lower_scoped(&admitted.draft, &admitted.card_store, gate)
+            .map_err(|e| {
+                staged_refusal(
+                    "cli-assembly-lower",
+                    "lower",
+                    format!("lowering failed: {e}"),
+                    "check assembly cards and domains",
+                )
+            })?;
     lowered.receipt.verify_completeness().map_err(|e| {
         staged_refusal(
             "cli-assembly-lower",

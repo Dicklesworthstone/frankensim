@@ -739,12 +739,7 @@ where
                 acc.mono,
                 BudgetRun::Nominal,
             );
-            let vs = run_extra(
-                acc,
-                meta,
-                || build(AxisPerturb::CornerMask(mask)),
-                run_case,
-            )?;
+            let vs = run_extra(acc, meta, || build(AxisPerturb::CornerMask(mask)), run_case)?;
             for (slot, (&(_, _, nom), v)) in md.iter_mut().zip(noms.iter().zip(vs)) {
                 *slot = slot.max((v - nom).abs());
             }
@@ -764,10 +759,7 @@ where
     let mut minus_by_qoi = vec![vec![0.0f64; d]; noms.len()];
     let mut plus_by_qoi = vec![vec![0.0f64; d]; noms.len()];
     for axis in 0..d {
-        for (tag, sign, target) in [
-            ("m", -1.0, &mut minus_by_qoi),
-            ("p", 1.0, &mut plus_by_qoi),
-        ] {
+        for (tag, sign, target) in [("m", -1.0, &mut minus_by_qoi), ("p", 1.0, &mut plus_by_qoi)] {
             let lbl = format!("{kind}_ax{axis}_{tag}");
             let meta = (
                 kind,
