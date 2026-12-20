@@ -4,12 +4,16 @@
 // after eight pages as before, then allow four more in flight. Direct
 // synthesis always runs on the current quantum with no page queue.
 const block=128, width=495, frames=4*block, startPages=8, bank=startPages+4;
-const allocate=()=>new ArrayBuffer(4*(2*frames+width));
+export const probes=width+12*12;
+const allocate=()=>new ArrayBuffer(4*(2*frames+probes));
 const spot=block+16*width+29*block;
 export function instrument({wasm,flags,support,seats,notes}){
   const api=new WebAssembly.Instance(wasm,{}).exports;
   if(!api.wind_init(flags,.5)||!api.wind_spot(-.30,Math.hypot(.29,.09)))
     throw Error("Cannot set up wind instrument");
+  let hand=api.wind_player(.75),muscles;
+  if(!hand)throw Error("Cannot initialise the player's hands");
+  const relaxed=notes.findIndex(n=>n.concert==="F4");
   const keys=notes.map(({index,concert,vent=0,lip})=>({
     pads:api.wind_fingering(index)|(vent?1<<(vent-1):0),lip:lip??seats[concert],concert,
     lower:concert.endsWith("3") || /^(C|D|E|F|G)#?4$/.test(concert)
@@ -17,7 +21,12 @@ export function instrument({wasm,flags,support,seats,notes}){
   let key=keys[0],blowing=false,tract=1024,prepare=false;
   let rest=.0004,pressure=0,target=0,opening=rest,ramp=0,tongue=0,tail=0,age=0,releasing=false;
   let vibrato=false,depth=0,phase=0;
-  function play({note,breath,touch,waver}){
+  function play({note,breath,touch,waver,grip}){
+    if(grip!==undefined){
+      const ptr=api.wind_player(grip);
+      if(ptr)hand=ptr;
+      return;
+    }
     if(waver!==undefined){vibrato=waver;return;}
     const next=keys[note];
     if(next){
@@ -69,7 +78,9 @@ export function instrument({wasm,flags,support,seats,notes}){
       const p=tongue>6?pressure-pressure/(tongue-6):ramp?pressure+(effort-pressure)/ramp:effort;
       const lip=Math.min(.00065,Math.max(.0004,opening+18e-6*pulse));
       const gap=ramp?rest+(lip-rest)/ramp:lip;
-      const ptr=api.wind_span(0,block,key.pads,tongue ? .2 : 0,0,block,pressure,p,rest,gap);
+      // Let the column ring down before lifting off the last fingering.
+      const pads=!blowing && tail<100 ? keys[relaxed].pads : key.pads;
+      const ptr=api.wind_span(0,block,pads,tongue ? .2 : 0,0,block,pressure,p,rest,gap);
       if(!ptr)throw Error("Wind solver refused a gesture");
       pressure=p;rest=gap;
       if(tongue)tongue--;
@@ -84,7 +95,13 @@ export function instrument({wasm,flags,support,seats,notes}){
       if(!blowing&&tail)tail--;
     }
     const last=!blowing && tail===0;
-    if(report||last)out.set(row.subarray(block+15*width,block+16*width),stereo?2*size:size);
+    if(report||last){
+      const offset=stereo?2*size:size;
+      out.set(row.subarray(block+15*width,block+16*width),offset);
+      if(!muscles||muscles.buffer!==api.memory.buffer||muscles.byteOffset!==hand)
+        muscles=new Float32Array(api.memory.buffer,hand,probes-width);
+      out.set(muscles,offset+width);
+    }
     return last;
   }
   function room(){
@@ -104,7 +121,7 @@ if(typeof registerProcessor==="function"){
       super();
       this.engine=instrument(processorOptions);
       this.port.onmessage=({data})=>this.engine.play(data);
-      this.samples=new Float32Array(2*block+width);
+      this.samples=new Float32Array(2*block+probes);
       this.index=block;
       this.count=0;
     }
@@ -175,7 +192,7 @@ if(typeof registerProcessor==="function"){
     const trial=instrument(config),impulse=trial.room();
     let direct=config.mode==="direct";
     if(config.mode==="auto"){
-      const scratch=new Float32Array(2*block+width);
+      const scratch=new Float32Array(2*block+probes);
       trial.play({note:0,breath:2400});
       for(let i=0;i<12;i++)trial.render(scratch,block,true,false);
       const start=performance.now(),n=64;

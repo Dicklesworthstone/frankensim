@@ -6,6 +6,13 @@
 #![allow(unsafe_code)]
 use super::instance;
 
+/// Opt into the articulated Boehm player after init. Subsequent calls set
+/// effort without resetting the hand. Returns 12 rows of 12 probes.
+#[unsafe(no_mangle)]
+pub extern "C" fn wind_player(effort: f64) -> *const f32 {
+    instance::wind_player(effort)
+}
+
 /// Spaced omnidirectional pair in the existing 9 × 6.5 × 3.2 m small club.
 /// Requested only on a separate preview instance. Never allocate an image
 /// lattice or evaluate a room response on the audio thread.
