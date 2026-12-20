@@ -8768,3 +8768,16 @@ refinement of a nonuniform grid.
 - `frankensim [--json] study --multifidelity-prune` loads the retained `study-iterations`
   candidates from `fs-ledger` (fail-closed when no fitted multi-rung campaign is
   attached) and emits `"galois_multifidelity_prune"` in both text and JSON output.
+
+## Operating-Envelope Multi-Scenario Robustness on Assembly Design Studies (`f85xj.6.14.2`, `f85xj.6.14.3`)
+
+- Design studies (`(kind design)`) accept one or more `(scenario "<name>" (set :target (...) :value <qty>) ...)`
+  clauses defining operating-envelope cases over targets disjoint from declared design
+  variables (validated for target existence and SI dimensions at admission before any
+  solve executes; incompatible with `:method adjoint` and `(kind uncertainty)`).
+- Every candidate design is evaluated across all declared scenarios (charging
+  `scenarios.len()` solves against `max-evals` with exact `--budget` / `--resume` split
+  parity); objective and constraints aggregate by worst-case minimax across scenarios,
+  recording `"worst_scenario"` and `"scenario_results"` on `best_design` / `doe_ranking`,
+  routing `:method auto` to authorized `fs-dfo`, and auditing `optimum_qoi_budget` and
+  `GoodhartGuard` at the binding worst-case scenario.

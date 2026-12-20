@@ -332,19 +332,23 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         }
     }
 
-    fn check_eval_budget(&self) -> std::result::Result<(), BudgetStop> {
+    fn check_eval_budget_for(&self, cost: usize) -> std::result::Result<(), BudgetStop> {
         if self.wall_exhausted() {
             return Err(BudgetStop::WallExhausted);
         }
-        if self.evals_used >= self.max_evals {
+        if self.evals_used.saturating_add(cost) > self.max_evals {
             return Err(BudgetStop::MaxEvalsReached);
         }
         if let Some(lim) = self.call_eval_limit
-            && self.evals_used_this_call >= lim
+            && self.evals_used_this_call.saturating_add(cost) > lim
         {
             return Err(BudgetStop::CallLimitReached);
         }
         Ok(())
+    }
+
+    fn check_eval_budget(&self) -> std::result::Result<(), BudgetStop> {
+        self.check_eval_budget_for(1)
     }
 
     fn summary(&self) -> BudgetSummary {
@@ -393,13 +397,14 @@ impl<'a, E: StudyEvaluator> BudgetGuard<'a, E> {
         ),
         Failure,
     > {
-        if let Err(stop) = self.check_eval_budget() {
+        let cost = study.spec.scenarios.len().max(1);
+        if let Err(stop) = self.check_eval_budget_for(cost) {
             return Guarded::Stopped(stop);
         }
-        self.evals_used += 1;
-        self.evals_used_this_call += 1;
+        self.evals_used += cost;
+        self.evals_used_this_call += cost;
         if is_verification {
-            self.verification_evals += 1;
+            self.verification_evals += cost;
         }
         let result = self.eval.evaluate_design(study, x, discrete);
         self.finish_eval(result)
@@ -520,6 +525,7 @@ pub(super) struct DesignIterate {
     pub(super) kkt_state: Option<KktState>,
     pub(super) step_norm: f64,
     pub(super) energy_residual_j: Option<f64>,
+    pub(super) worst_scenario: Option<String>,
 }
 
 /// One paid-for DFO Nelder-Mead evaluation retained for exact zero-re-evaluation
@@ -741,10 +747,10 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                 OptimizerMethod::Dfo => "fs-dfo-nelder-mead".to_owned(),
                 OptimizerMethod::Doe => "fs-uq-lhs-doe".to_owned(),
                 OptimizerMethod::Auto => {
-                    if study.adjoint_granted {
-                        "adjoint-projected-al".to_owned()
-                    } else {
+                    if !study.spec.scenarios.is_empty() || !study.adjoint_granted {
                         "fs-dfo-nelder-mead".to_owned()
+                    } else {
+                        "adjoint-projected-al".to_owned()
                     }
                 }
             },
@@ -1486,7 +1492,9 @@ pub(super) fn validate_design_checkpoint(
                     ));
                 }
             } else {
-                let dfo_total = study.spec.max_evals.saturating_sub(ckpt.verification_evals);
+                let scenario_cost = study.spec.scenarios.len().max(1);
+                let dfo_total =
+                    study.spec.max_evals.saturating_sub(ckpt.verification_evals) / scenario_cost;
                 let combo_budget = dfo_combo_budget(dfo_total, combo_count, ckpt.dfo_combo_idx);
                 if ckpt.dfo_combo_entries.len() > combo_budget
                     || ckpt.dfo_combo_entries.len() > ckpt.completed_iters
@@ -1556,6 +1564,17 @@ fn select_design_solver<E: StudyEvaluator>(
             solver_used: "fs-uq-lhs-doe".to_owned(),
             adjoint_refusal_reason: Some(
                 "space-filling Latin Hypercube DOE sweep explicitly requested via `:method doe`"
+                    .to_owned(),
+            ),
+            gradient_verification: None,
+            probe_gradient_verifications: Vec::new(),
+        });
+    }
+    if !study.spec.scenarios.is_empty() {
+        return Ok(SolverSelection::Selected {
+            solver_used: "fs-dfo-nelder-mead".to_owned(),
+            adjoint_refusal_reason: Some(
+                "multi-scenario minimax operating-envelope objective is nonsmooth across declared scenarios; using authorized `fs-dfo` fallback"
                     .to_owned(),
             ),
             gradient_verification: None,
@@ -2154,6 +2173,7 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                 kkt_state: Some(kkt_state.clone()),
                 step_norm: 0.0,
                 energy_residual_j: cur_pt.energy_residual_j,
+                worst_scenario: cur_pt.worst_scenario.clone(),
             });
         } else if let Some(last) = ckpt.iterates.last_mut()
             && last.discrete == discrete
@@ -2523,6 +2543,7 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
                         kkt_state: None,
                         step_norm: step_n,
                         energy_residual_j: cur_pt.energy_residual_j,
+                        worst_scenario: cur_pt.worst_scenario.clone(),
                     });
                     sync_adjoint_ckpt(
                         ckpt,
@@ -2567,6 +2588,7 @@ fn run_adjoint_projected_al<E: StudyEvaluator>(
             kkt_state: next_kkt_state.clone(),
             step_norm: step_n,
             energy_residual_j: cur_pt.energy_residual_j,
+            worst_scenario: cur_pt.worst_scenario.clone(),
         });
 
         if next_kkt_state.is_none() && guard.evals_used >= guard.max_evals {
@@ -2764,6 +2786,7 @@ fn run_discrete_only_sweep<E: StudyEvaluator>(
             kkt_state: None,
             step_norm: 0.0,
             energy_residual_j: pt.energy_residual_j,
+            worst_scenario: pt.worst_scenario.clone(),
         });
     }
     if let Some(best) = &ckpt.best_point {
@@ -2856,10 +2879,12 @@ fn run_doe_sweep<E: StudyEvaluator>(
     best_artifacts: &mut Option<(AdmittedAssembly, StudyEvalOutcome)>,
 ) -> Result<(&'static str, String)> {
     let combo_count = study.discrete_combos.max(1);
+    let scenario_cost = study.spec.scenarios.len().max(1);
+    let max_design_points = study.spec.max_evals / scenario_cost;
     let total_planned = if lo.is_empty() {
-        combo_count.min(study.spec.max_evals)
+        combo_count.min(max_design_points)
     } else {
-        study.spec.optimizer.max_iters.min(study.spec.max_evals)
+        study.spec.optimizer.max_iters.min(max_design_points)
     };
     let samples_per_combo = total_planned.div_ceil(combo_count).max(1);
     let lhs_points = generate_doe_lhs_points(study, lo, hi, samples_per_combo)?;
@@ -2873,7 +2898,7 @@ fn run_doe_sweep<E: StudyEvaluator>(
             }
             return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
         }
-        if guard.evals_used >= guard.max_evals {
+        if guard.evals_used.saturating_add(scenario_cost) > guard.max_evals {
             if let Some(best) = &ckpt.best_point {
                 ckpt.x_cur.clone_from(&best.x);
                 ckpt.discrete_cur.clone_from(&best.discrete);
@@ -2932,6 +2957,7 @@ fn run_doe_sweep<E: StudyEvaluator>(
             kkt_state: None,
             step_norm: 0.0,
             energy_residual_j: pt.energy_residual_j,
+            worst_scenario: pt.worst_scenario.clone(),
         });
     }
 
@@ -2959,11 +2985,12 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
         }
         return Ok(("completed", "dfo-complete".to_owned()));
     }
-    let remaining_total = guard.evals_remaining();
+    let scenario_cost = study.spec.scenarios.len().max(1);
+    let remaining_total = guard.evals_remaining() / scenario_cost;
     if remaining_total == 0 {
         return Ok(("completed", "max-evals".to_owned()));
     }
-    if guard.remaining_for_this_call() == 0 {
+    if guard.remaining_for_this_call() / scenario_cost == 0 {
         return Ok(("paused", "evaluation-limit-this-invocation".to_owned()));
     }
 
@@ -2989,7 +3016,8 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
             h
         })
         .collect();
-    let dfo_total_budget = study.spec.max_evals.saturating_sub(ckpt.verification_evals);
+    let dfo_total_budget =
+        study.spec.max_evals.saturating_sub(ckpt.verification_evals) / scenario_cost;
     let bounds: Vec<[f64; 2]> = lo.iter().zip(hi).map(|(&a, &b)| [a, b]).collect();
     let x_tol = study.spec.optimizer.kkt_tol.max(1.0e-9);
     let mut last_stop = "dfo-complete";
@@ -3002,14 +3030,14 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
             }
             return Ok(("budget-exhausted", "wall-time budget exhausted".to_owned()));
         }
-        if guard.evals_used >= guard.max_evals {
+        if guard.evals_used.saturating_add(scenario_cost) > guard.max_evals {
             if let Some(best) = &ckpt.best_point {
                 ckpt.x_cur.clone_from(&best.x);
                 ckpt.discrete_cur.clone_from(&best.discrete);
             }
             return Ok(("completed", "max-evals".to_owned()));
         }
-        let call_rem = guard.remaining_for_this_call();
+        let call_rem = guard.remaining_for_this_call() / scenario_cost;
         if call_rem == 0 {
             if let Some(best) = &ckpt.best_point {
                 ckpt.x_cur.clone_from(&best.x);
@@ -3169,6 +3197,7 @@ fn run_dfo_nelder_mead<E: StudyEvaluator>(
                             kkt_state: None,
                             step_norm: step_n,
                             energy_residual_j: pt.energy_residual_j,
+                            worst_scenario: pt.worst_scenario.clone(),
                         });
                         ckpt.dfo_combo_entries.push(DfoReplayEntry {
                             coords: cand.to_vec(),
@@ -5196,6 +5225,8 @@ mod budget_and_limits_tests {
                     energy_residual_j: Some(0.0),
                     steps: 1,
                     plan_hash: "0".repeat(64),
+                    worst_scenario: None,
+                    scenario_results: Vec::new(),
                 },
                 None,
             ))
@@ -6602,6 +6633,8 @@ mod budget_and_limits_tests {
                     energy_residual_j: Some(0.0),
                     steps: 1,
                     plan_hash: "0".repeat(64),
+                    worst_scenario: None,
+                    scenario_results: Vec::new(),
                 },
                 None,
             ))
@@ -6864,6 +6897,8 @@ mod budget_and_limits_tests {
             energy_residual_j: Some(0.0),
             steps: 1,
             plan_hash: "0".repeat(64),
+            worst_scenario: None,
+            scenario_results: Vec::new(),
         };
         let ks_slack = evaluate_kkt_state(
             &[2.0],
@@ -6922,6 +6957,8 @@ mod budget_and_limits_tests {
             energy_residual_j: Some(0.0),
             steps: 1,
             plan_hash: "0".repeat(64),
+            worst_scenario: None,
+            scenario_results: Vec::new(),
         };
         let ckpt_slack = DesignCheckpoint {
             study_id: s_slack.study_id.to_hex(),
@@ -7020,6 +7057,8 @@ mod budget_and_limits_tests {
             energy_residual_j: Some(0.0),
             steps: 1,
             plan_hash: "0".repeat(64),
+            worst_scenario: None,
+            scenario_results: Vec::new(),
         };
         assert!(same_design_point(&earlier_best, &[0.0], &[]));
         assert!(!same_design_point(&earlier_best, &[5.0e-13], &[]));
@@ -7050,6 +7089,8 @@ mod budget_and_limits_tests {
             energy_residual_j: Some(0.0),
             steps: 1,
             plan_hash: "0".repeat(64),
+            worst_scenario: None,
+            scenario_results: Vec::new(),
         };
         let ckpt_diff_inc = DesignCheckpoint {
             study_id: s_ub.study_id.to_hex(),

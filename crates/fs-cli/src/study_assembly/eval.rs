@@ -16,8 +16,8 @@ use fs_scenario::assembly::draft::{
 };
 
 use super::spec::{
-    AdmittedStudy, ConstraintSpec, Failure, ObjectiveSense, ObjectiveSpec, ProbeStatistic, Result,
-    VarTarget, verify_runtime_unit_matches,
+    AdmittedStudy, ConstraintSpec, Failure, ObjectiveSense, ObjectiveSpec, OperatingScenarioSpec,
+    ProbeStatistic, Result, VarTarget, verify_runtime_unit_matches,
 };
 use crate::assembly_run::budget::BudgetEvalOut;
 use crate::assembly_run::report::{at_declared_rate, plan_step_s};
@@ -34,6 +34,17 @@ pub(super) struct CardUncertaintyParam {
     pub(super) nominal: f64,
     pub(super) half_width: f64,
     pub(super) unit: String,
+}
+
+/// Per-scenario evaluation summary recorded for multi-scenario operating-envelope
+/// robust design sweeps / optimization (`f85xj.6.14.2`).
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct ScenarioEvalSummary {
+    pub(super) name: String,
+    pub(super) raw_objective_qoi: f64,
+    pub(super) scalar_objective: f64,
+    pub(super) max_violation: f64,
+    pub(super) feasible: bool,
 }
 
 /// Complete single-point design evaluation output.
@@ -53,17 +64,199 @@ pub(super) struct DesignEvalPoint {
     pub(super) energy_residual_j: Option<f64>,
     pub(super) steps: usize,
     pub(super) plan_hash: String,
+    /// Binding worst-case operating scenario name when `(scenario ...)` clauses are declared.
+    pub(super) worst_scenario: Option<String>,
+    /// Per-scenario evaluation breakdown in declared scenario order (empty when nominal-only).
+    pub(super) scenario_results: Vec<ScenarioEvalSummary>,
+}
+
+/// Validate that every declared operating scenario override addresses an existing
+/// base-assembly target with matching SI dimensions before any solve runs.
+pub(super) fn validate_scenario_overrides(
+    base: &AdmittedAssembly,
+    scenarios: &[OperatingScenarioSpec],
+) -> Result<()> {
+    for sc in scenarios {
+        let mut inp = base.draft.input().clone();
+        for ov in &sc.overrides {
+            apply_var_target_mutation(
+                &mut inp,
+                &ov.target,
+                ov.value,
+                &format!("scenario `{}`", sc.name),
+            )?;
+        }
+        let scen = Scenario::new(&base.name, base.seed, inp.environment.base.clone());
+        DraftAssembly::admit(inp, &scen).map_err(|e| {
+            Failure::refused(
+                "cli-assembly-study-admit",
+                format!(
+                    "operating scenario `{}` fails assembly admission: {e}",
+                    sc.name
+                ),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Apply one typed continuous parameter mutation to a cloned `DraftAssemblyInput`.
+fn apply_var_target_mutation(
+    inp: &mut fs_scenario::assembly::draft::DraftAssemblyInput,
+    target: &VarTarget,
+    qty: QtyAny,
+    label: &str,
+) -> Result<()> {
+    let val = qty.value;
+    if !val.is_finite() {
+        return Err(Failure::refused(
+            "cli-assembly-study-eval",
+            format!("{label} received non-finite value {val}"),
+        ));
+    }
+    match target {
+        VarTarget::Source { name } => {
+            let src = inp
+                .sources
+                .iter_mut()
+                .find(|s| s.name == *name)
+                .ok_or_else(|| {
+                    Failure::refused(
+                        "cli-assembly-study-eval",
+                        format!("{label} references unknown source `{name}`"),
+                    )
+                })?;
+            match &mut src.history {
+                TimeHistory::Constant(q) => {
+                    if q.dims != qty.dims {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-eval",
+                            format!("{label} dimensions do not match source `{name}`"),
+                        ));
+                    }
+                    *q = qty;
+                }
+                _ => {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-eval",
+                        format!("source `{name}` must have constant history to vary as scalar"),
+                    ));
+                }
+            }
+        }
+        VarTarget::Geometry { part, field } => {
+            let p = inp
+                .parts
+                .iter_mut()
+                .find(|p| p.name == *part)
+                .ok_or_else(|| {
+                    Failure::refused(
+                        "cli-assembly-study-eval",
+                        format!("{label} references unknown part `{part}`"),
+                    )
+                })?;
+            if !(val > 0.0) {
+                return Err(Failure::refused(
+                    "cli-assembly-study-eval",
+                    format!("geometry target on {label} must be positive (got {val})"),
+                ));
+            }
+            apply_geometry_field(&mut p.geometry, field, qty, label)?;
+        }
+        VarTarget::Joint { name, field } => {
+            let j = inp
+                .joints
+                .iter_mut()
+                .find(|j| j.name == *name)
+                .ok_or_else(|| {
+                    Failure::refused(
+                        "cli-assembly-study-eval",
+                        format!("{label} references unknown joint `{name}`"),
+                    )
+                })?;
+            match field.as_str() {
+                "stiffness" => {
+                    let slot = j.stiffness.as_mut().ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-eval",
+                            format!("joint `{name}` has no declared stiffness"),
+                        )
+                    })?;
+                    if slot.dims != qty.dims {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-eval",
+                            format!("{label} dimensions do not match joint `{name}` stiffness"),
+                        ));
+                    }
+                    *slot = qty;
+                }
+                "damping" => {
+                    let slot = j.damping.as_mut().ok_or_else(|| {
+                        Failure::refused(
+                            "cli-assembly-study-eval",
+                            format!("joint `{name}` has no declared damping"),
+                        )
+                    })?;
+                    if slot.dims != qty.dims {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-eval",
+                            format!("{label} dimensions do not match joint `{name}` damping"),
+                        ));
+                    }
+                    *slot = qty;
+                }
+                other => {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-eval",
+                        format!("unknown joint field `{other}` on `{name}`"),
+                    ));
+                }
+            }
+        }
+        VarTarget::Initial { part, field } => {
+            let p = inp
+                .parts
+                .iter_mut()
+                .find(|p| p.name == *part)
+                .ok_or_else(|| {
+                    Failure::refused(
+                        "cli-assembly-study-eval",
+                        format!("{label} references unknown part `{part}`"),
+                    )
+                })?;
+            let init = p.initial.get_or_insert_with(default_initial_state);
+            apply_initial_field(init, field, qty, label)?;
+        }
+        VarTarget::Card { .. } => {
+            return Err(Failure::refused(
+                "cli-assembly-study-eval",
+                format!("card target cannot be mutated continuously on {label}"),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// Build a mutated `AdmittedAssembly` at continuous coordinates `x`, discrete
-/// card indices `discrete`, and optional card-claim standardized shifts `card_shifts`
-/// (`shift` in `[-1, +1]` multiplies each claim's declared `half_width`).
-#[allow(clippy::too_many_lines)]
+/// card indices `discrete`, and optional card-claim standardized shifts.
 pub(super) fn materialize_assembly(
     study: &AdmittedStudy,
     x: &[f64],
     discrete: &[usize],
     card_edits: &BTreeMap<(ContentHash, ClaimId), f64>,
+) -> Result<AdmittedAssembly> {
+    materialize_assembly_for_scenario(study, x, discrete, card_edits, None)
+}
+
+/// Build a mutated `AdmittedAssembly` at `(x, discrete)` with optional operating
+/// scenario overrides applied on top of the candidate design.
+#[allow(clippy::too_many_lines)]
+fn materialize_assembly_for_scenario(
+    study: &AdmittedStudy,
+    x: &[f64],
+    discrete: &[usize],
+    card_edits: &BTreeMap<(ContentHash, ClaimId), f64>,
+    scenario: Option<&OperatingScenarioSpec>,
 ) -> Result<AdmittedAssembly> {
     if x.len() != study.spec.continuous_vars.len() {
         return Err(Failure::refused(
@@ -128,139 +321,19 @@ pub(super) fn materialize_assembly(
 
     // 2. Apply continuous parameter mutations.
     for (var, &val) in study.spec.continuous_vars.iter().zip(x) {
-        if !val.is_finite() {
-            return Err(Failure::refused(
-                "cli-assembly-study-eval",
-                format!("variable `{}` received non-finite value {val}", var.name),
-            ));
-        }
         let qty = QtyAny::new(val, var.initial.dims);
-        match &var.target {
-            VarTarget::Source { name } => {
-                let src = inp
-                    .sources
-                    .iter_mut()
-                    .find(|s| s.name == *name)
-                    .ok_or_else(|| {
-                        Failure::refused(
-                            "cli-assembly-study-eval",
-                            format!("variable `{}` references unknown source `{name}`", var.name),
-                        )
-                    })?;
-                match &mut src.history {
-                    TimeHistory::Constant(q) => {
-                        if q.dims != qty.dims {
-                            return Err(Failure::refused(
-                                "cli-assembly-study-eval",
-                                format!(
-                                    "variable `{}` dimensions do not match source `{name}`",
-                                    var.name
-                                ),
-                            ));
-                        }
-                        *q = qty;
-                    }
-                    _ => {
-                        return Err(Failure::refused(
-                            "cli-assembly-study-eval",
-                            format!("source `{name}` must have constant history to vary as scalar"),
-                        ));
-                    }
-                }
-            }
-            VarTarget::Geometry { part, field } => {
-                let p = inp
-                    .parts
-                    .iter_mut()
-                    .find(|p| p.name == *part)
-                    .ok_or_else(|| {
-                        Failure::refused(
-                            "cli-assembly-study-eval",
-                            format!("variable `{}` references unknown part `{part}`", var.name),
-                        )
-                    })?;
-                if !(val > 0.0) {
-                    return Err(Failure::refused(
-                        "cli-assembly-study-eval",
-                        format!(
-                            "geometry variable `{}` must be positive (got {val})",
-                            var.name
-                        ),
-                    ));
-                }
-                apply_geometry_field(&mut p.geometry, field, qty, &var.name)?;
-            }
-            VarTarget::Joint { name, field } => {
-                let j = inp
-                    .joints
-                    .iter_mut()
-                    .find(|j| j.name == *name)
-                    .ok_or_else(|| {
-                        Failure::refused(
-                            "cli-assembly-study-eval",
-                            format!("variable `{}` references unknown joint `{name}`", var.name),
-                        )
-                    })?;
-                match field.as_str() {
-                    "stiffness" => {
-                        let slot = j.stiffness.as_mut().ok_or_else(|| {
-                            Failure::refused(
-                                "cli-assembly-study-eval",
-                                format!("joint `{name}` has no declared stiffness"),
-                            )
-                        })?;
-                        if slot.dims != qty.dims {
-                            return Err(Failure::refused(
-                                "cli-assembly-study-eval",
-                                format!(
-                                    "variable `{}` dimensions do not match joint `{name}` stiffness",
-                                    var.name
-                                ),
-                            ));
-                        }
-                        *slot = qty;
-                    }
-                    "damping" => {
-                        let slot = j.damping.as_mut().ok_or_else(|| {
-                            Failure::refused(
-                                "cli-assembly-study-eval",
-                                format!("joint `{name}` has no declared damping"),
-                            )
-                        })?;
-                        if slot.dims != qty.dims {
-                            return Err(Failure::refused(
-                                "cli-assembly-study-eval",
-                                format!(
-                                    "variable `{}` dimensions do not match joint `{name}` damping",
-                                    var.name
-                                ),
-                            ));
-                        }
-                        *slot = qty;
-                    }
-                    other => {
-                        return Err(Failure::refused(
-                            "cli-assembly-study-eval",
-                            format!("unknown joint field `{other}` on `{name}`"),
-                        ));
-                    }
-                }
-            }
-            VarTarget::Initial { part, field } => {
-                let p = inp
-                    .parts
-                    .iter_mut()
-                    .find(|p| p.name == *part)
-                    .ok_or_else(|| {
-                        Failure::refused(
-                            "cli-assembly-study-eval",
-                            format!("variable `{}` references unknown part `{part}`", var.name),
-                        )
-                    })?;
-                let init = p.initial.get_or_insert_with(default_initial_state);
-                apply_initial_field(init, field, qty, &var.name)?;
-            }
-            VarTarget::Card { .. } => unreachable!("card targets live in discrete_vars"),
+        apply_var_target_mutation(&mut inp, &var.target, qty, &format!("variable `{}`", var.name))?;
+    }
+
+    // 2b. Apply operating-envelope scenario overrides (if evaluating a declared scenario).
+    if let Some(sc) = scenario {
+        for ov in &sc.overrides {
+            apply_var_target_mutation(
+                &mut inp,
+                &ov.target,
+                ov.value,
+                &format!("scenario `{}`", sc.name),
+            )?;
         }
     }
 
@@ -808,14 +881,16 @@ pub(super) fn constraint_id(study: &AdmittedStudy, i: usize) -> String {
     id
 }
 
-/// Run the full assembly at `(x, discrete)` and evaluate objective + constraints.
-pub(super) fn evaluate_design_point(
+/// Evaluate one realized assembly (nominal or one operating scenario) and
+/// extract objective + constraint values/residuals.
+fn evaluate_single_design_realization(
     study: &AdmittedStudy,
     x: &[f64],
     discrete: &[usize],
+    scenario: Option<&OperatingScenarioSpec>,
     gate: &std::sync::Arc<fs_exec::CancelGate>,
 ) -> Result<(DesignEvalPoint, AdmittedAssembly, StudyEvalOutcome)> {
-    let mut asm = materialize_assembly(study, x, discrete, &BTreeMap::new())?;
+    let mut asm = materialize_assembly_for_scenario(study, x, discrete, &BTreeMap::new(), scenario)?;
     let outcome = evaluate_admitted_assembly(&asm, study.spec.analysis, gate)
         .map_err(|e| Failure::refused(e.code, e.what))?;
     let obj = study.spec.objective.as_ref().ok_or_else(|| {
@@ -883,6 +958,8 @@ pub(super) fn evaluate_design_point(
         energy_residual_j: outcome.energy_residual_j,
         steps: outcome.steps,
         plan_hash: outcome.plan_hash.clone(),
+        worst_scenario: scenario.map(|s| s.name.clone()),
+        scenario_results: Vec::new(),
     };
     // The winner's artifacts feed the same eight-term evaluator as "run".
     // Attach the questions after the solve, so no new physical trials are
@@ -904,6 +981,107 @@ pub(super) fn evaluate_design_point(
         });
     }
     Ok((pt, asm, outcome))
+}
+
+/// Run the full assembly at `(x, discrete)` across either the single nominal
+/// operating point or all declared operating-envelope `(scenario ...)` points,
+/// aggregating worst-case robust objective and constraint margins and returning
+/// the binding worst-case scenario's assembly + outcome for downstream 8-term
+/// `DecisionAssessment` and `GoodhartGuard` auditing (`f85xj.6.14.2`).
+pub(super) fn evaluate_design_point(
+    study: &AdmittedStudy,
+    x: &[f64],
+    discrete: &[usize],
+    gate: &std::sync::Arc<fs_exec::CancelGate>,
+) -> Result<(DesignEvalPoint, AdmittedAssembly, StudyEvalOutcome)> {
+    if study.spec.scenarios.is_empty() {
+        return evaluate_single_design_realization(study, x, discrete, None, gate);
+    }
+
+    let m = study.spec.constraints.len();
+    let mut worst_c_vals = vec![0.0_f64; m];
+    let mut worst_c_units = Vec::with_capacity(m);
+    let mut worst_c_viols = vec![f64::NEG_INFINITY; m];
+    let mut worst_scalar_obj = f64::NEG_INFINITY;
+    let mut worst_raw_qoi = 0.0_f64;
+    let mut worst_max_viol = 0.0_f64;
+    let mut worst_energy: Option<f64> = None;
+    let mut total_steps = 0usize;
+    let mut summaries = Vec::with_capacity(study.spec.scenarios.len());
+    let mut binding: Option<(String, f64, f64, AdmittedAssembly, StudyEvalOutcome, String)> = None;
+    let mut obj_unit = String::new();
+
+    for sc in &study.spec.scenarios {
+        let (pt, asm, outcome) =
+            evaluate_single_design_realization(study, x, discrete, Some(sc), gate)?;
+        if obj_unit.is_empty() {
+            obj_unit.clone_from(&pt.objective_unit);
+        }
+        if worst_c_units.is_empty() {
+            worst_c_units.clone_from(&pt.constraint_units);
+        }
+        for k in 0..m {
+            if pt.constraint_violations[k] > worst_c_viols[k] {
+                worst_c_viols[k] = pt.constraint_violations[k];
+                worst_c_vals[k] = pt.constraint_values[k];
+            }
+        }
+        if pt.scalar_objective > worst_scalar_obj {
+            worst_scalar_obj = pt.scalar_objective;
+            worst_raw_qoi = pt.raw_objective_qoi;
+        }
+        worst_max_viol = worst_max_viol.max(pt.max_violation);
+        if let Some(e) = pt.energy_residual_j {
+            worst_energy = Some(worst_energy.map_or(e, |prev| prev.max(e)));
+        }
+        total_steps = total_steps.saturating_add(pt.steps);
+        summaries.push(ScenarioEvalSummary {
+            name: sc.name.clone(),
+            raw_objective_qoi: pt.raw_objective_qoi,
+            scalar_objective: pt.scalar_objective,
+            max_violation: pt.max_violation,
+            feasible: pt.feasible,
+        });
+
+        let replace_binding = match &binding {
+            None => true,
+            Some((_, prev_viol, prev_obj, _, _, _)) => {
+                pt.max_violation > *prev_viol
+                    || (pt.max_violation == *prev_viol && pt.scalar_objective > *prev_obj)
+            }
+        };
+        if replace_binding {
+            binding = Some((
+                sc.name.clone(),
+                pt.max_violation,
+                pt.scalar_objective,
+                asm,
+                outcome,
+                pt.plan_hash,
+            ));
+        }
+    }
+
+    let (worst_name, _, _, binding_asm, binding_outcome, binding_plan_hash) =
+        binding.expect("non-empty scenarios produced at least one realization");
+    let agg = DesignEvalPoint {
+        x: x.to_vec(),
+        discrete: discrete.to_vec(),
+        raw_objective_qoi: worst_raw_qoi,
+        objective_unit: obj_unit,
+        scalar_objective: worst_scalar_obj,
+        constraint_values: worst_c_vals,
+        constraint_units: worst_c_units,
+        constraint_violations: worst_c_viols,
+        max_violation: worst_max_viol,
+        feasible: worst_max_viol == 0.0,
+        energy_residual_j: worst_energy,
+        steps: total_steps,
+        plan_hash: binding_plan_hash,
+        worst_scenario: Some(worst_name),
+        scenario_results: summaries,
+    };
+    Ok((agg, binding_asm, binding_outcome))
 }
 
 /// Evaluate the full eight-term QoI uncertainty budget at an optimum assembly.

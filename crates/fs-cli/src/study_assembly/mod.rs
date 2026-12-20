@@ -2024,9 +2024,14 @@ fn serialize_doe_ranking(ckpt: &DesignCheckpoint) -> String {
             .map(usize::to_string)
             .collect::<Vec<_>>()
             .join(",");
+        let ws_suffix = r
+            .worst_scenario
+            .as_deref()
+            .map(|w| format!(",\"worst_scenario\":{}", quoted(w)))
+            .unwrap_or_default();
         let _ = write!(
             out,
-            "{{\"rank\":{},\"iter\":{},\"feasible\":{},\"max_violation\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"x\":[{xs}],\"discrete\":[{ds}]}}",
+            "{{\"rank\":{},\"iter\":{},\"feasible\":{},\"max_violation\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"x\":[{xs}],\"discrete\":[{ds}]{ws_suffix}}}",
             idx + 1,
             r.iter,
             r.feasible,
@@ -2452,8 +2457,13 @@ fn serialize_design_iterate(r: &DesignIterate) -> String {
         .kkt_state
         .as_ref()
         .map_or_else(|| "null".to_owned(), serialize_kkt_state);
+    let ws = r
+        .worst_scenario
+        .as_deref()
+        .map(|w| format!(",\"worst_scenario\":{}", quoted(w)))
+        .unwrap_or_default();
     format!(
-        "{{\"iter\":{},\"evals_used\":{},\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{},\"kkt_residual\":{},\"kkt_state\":{ks},\"step_norm\":{},\"energy_residual_j\":{}}}",
+        "{{\"iter\":{},\"evals_used\":{},\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{},\"kkt_residual\":{},\"kkt_state\":{ks},\"step_norm\":{},\"energy_residual_j\":{}{ws}}}",
         r.iter,
         r.evals_used,
         fmt_f64_vec(&r.x),
@@ -2481,8 +2491,30 @@ fn fmt_str_vec(xs: &[String]) -> String {
 }
 
 fn serialize_design_point(p: &DesignEvalPoint) -> String {
+    let mut scenario_suffix = String::new();
+    if let Some(ws) = p.worst_scenario.as_deref() {
+        let _ = write!(scenario_suffix, ",\"worst_scenario\":{}", quoted(ws));
+    }
+    if !p.scenario_results.is_empty() {
+        scenario_suffix.push_str(",\"scenario_results\":[");
+        for (idx, s) in p.scenario_results.iter().enumerate() {
+            if idx > 0 {
+                scenario_suffix.push(',');
+            }
+            let _ = write!(
+                scenario_suffix,
+                "{{\"name\":{},\"raw_objective_qoi\":{},\"scalar_objective\":{},\"max_violation\":{},\"feasible\":{}}}",
+                quoted(&s.name),
+                fmt_f64_json(s.raw_objective_qoi),
+                fmt_f64_json(s.scalar_objective),
+                fmt_f64_json(s.max_violation),
+                s.feasible,
+            );
+        }
+        scenario_suffix.push(']');
+    }
     format!(
-        "{{\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"objective_unit\":{},\"scalar_objective\":{},\"constraint_values\":{},\"constraint_units\":{},\"constraint_violations\":{},\"max_violation\":{},\"feasible\":{},\"energy_residual_j\":{},\"steps\":{},\"plan_hash\":{}}}",
+        "{{\"x\":{},\"discrete\":{},\"raw_objective_qoi\":{},\"objective_unit\":{},\"scalar_objective\":{},\"constraint_values\":{},\"constraint_units\":{},\"constraint_violations\":{},\"max_violation\":{},\"feasible\":{},\"energy_residual_j\":{},\"steps\":{},\"plan_hash\":{}{scenario_suffix}}}",
         fmt_f64_vec(&p.x),
         fmt_usize_vec(&p.discrete),
         fmt_f64_json(p.raw_objective_qoi),
@@ -2725,6 +2757,19 @@ fn serialize_uq_checkpoint(c: &UqCheckpoint) -> String {
 }
 
 fn parse_design_point(bp: &JsonValue) -> Result<DesignEvalPoint> {
+    let worst_scenario = bp.str_field("worst_scenario").map(str::to_owned);
+    let mut scenario_results = Vec::new();
+    if let Some(arr) = bp.get("scenario_results").and_then(JsonValue::as_array) {
+        for item in arr {
+            scenario_results.push(eval::ScenarioEvalSummary {
+                name: item.str_field("name").unwrap_or("").to_owned(),
+                raw_objective_qoi: parse_f64_field(item, "raw_objective_qoi")?,
+                scalar_objective: parse_f64_field(item, "scalar_objective")?,
+                max_violation: parse_f64_field(item, "max_violation")?,
+                feasible: parse_bool_field(item, "feasible"),
+            });
+        }
+    }
     Ok(DesignEvalPoint {
         x: parse_f64_arr(bp, "x")?,
         discrete: parse_usize_arr(bp, "discrete")?,
@@ -2748,6 +2793,8 @@ fn parse_design_point(bp: &JsonValue) -> Result<DesignEvalPoint> {
         energy_residual_j: bp.get("energy_residual_j").and_then(JsonValue::as_f64),
         steps: parse_usize_field(bp, "steps")?,
         plan_hash: bp.str_field("plan_hash").unwrap_or("").to_owned(),
+        worst_scenario,
+        scenario_results,
     })
 }
 
@@ -2877,6 +2924,7 @@ fn parse_design_checkpoint(raw: &str, receipt: &JsonValue) -> Result<DesignCheck
             kkt_state,
             step_norm: parse_f64_field(item, "step_norm")?,
             energy_residual_j: item.get("energy_residual_j").and_then(JsonValue::as_f64),
+            worst_scenario: item.str_field("worst_scenario").map(str::to_owned),
         });
     }
     if v.get("best_point") != receipt.get("best_design") {

@@ -396,6 +396,8 @@ where
         energy_residual_j: None,
         steps: 0,
         plan_hash: String::new(),
+        worst_scenario: None,
+        scenario_results: Vec::new(),
     };
     let best_ref = best_point.unwrap_or(&dummy_best);
     let probe_evals_cell = RefCell::new(0usize);
@@ -595,6 +597,8 @@ mod tests {
             energy_residual_j: None,
             steps: 1,
             plan_hash: String::new(),
+            worst_scenario: None,
+            scenario_results: Vec::new(),
         }
     }
 

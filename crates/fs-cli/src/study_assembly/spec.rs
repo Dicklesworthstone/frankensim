@@ -199,6 +199,21 @@ pub(super) struct ConstraintSpec {
     pub(super) resolved_dims: Option<Dims>,
 }
 
+/// One parameter override applied inside an operating-envelope scenario.
+#[derive(Debug, Clone)]
+pub(super) struct ScenarioOverrideSpec {
+    pub(super) target: VarTarget,
+    pub(super) value: QtyAny,
+}
+
+/// One declared operating-envelope scenario evaluated for every candidate
+/// design in a robust design sweep / optimization (`f85xj.6.14.2`).
+#[derive(Debug, Clone)]
+pub(super) struct OperatingScenarioSpec {
+    pub(super) name: String,
+    pub(super) overrides: Vec<ScenarioOverrideSpec>,
+}
+
 #[derive(Debug, Clone)]
 pub(super) struct OptimizerSpec {
     pub(super) method: OptimizerMethod,
@@ -261,6 +276,7 @@ pub(super) struct StudySpec {
     pub(super) analysis: AssemblyAnalysisMode,
     pub(super) continuous_vars: Vec<ContinuousVarSpec>,
     pub(super) discrete_vars: Vec<DiscreteCardVarSpec>,
+    pub(super) scenarios: Vec<OperatingScenarioSpec>,
     pub(super) objective: Option<ObjectiveSpec>,
     pub(super) constraints: Vec<ConstraintSpec>,
     pub(super) optimizer: OptimizerSpec,
@@ -567,6 +583,7 @@ fn finish_admitted_study(
         ));
     }
     let receipt = validate_and_resolve_study_probe_units(&mut spec, &base_assembly)?;
+    super::eval::validate_scenario_overrides(&base_assembly, &spec.scenarios)?;
     let components = match receipt {
         Some(r) => r.components,
         None if discover || voxel => inspect_parts(&base_assembly)?,
@@ -767,6 +784,12 @@ fn intersect_limits_and_grants(
     match spec.kind {
         StudyKind::Design => match spec.optimizer.method {
             OptimizerMethod::Adjoint => {
+                if !spec.scenarios.is_empty() {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-admit",
+                        "design `:method adjoint` cannot optimize multi-scenario minimax operating envelopes; use `:method doe`, `:method dfo`, or `:method auto`",
+                    ));
+                }
                 if !adjoint_granted {
                     return Err(Failure::refused(
                         "cli-assembly-study-capability",
@@ -800,6 +823,15 @@ fn intersect_limits_and_grants(
                 }
             }
             OptimizerMethod::Auto => {
+                if !spec.scenarios.is_empty() && !dfo_granted {
+                    return Err(Failure::refused(
+                        "cli-assembly-study-capability",
+                        format!(
+                            "multi-scenario design `:method auto` requires `fs-dfo` because minimax operating-envelope objectives are nonsmooth (granted: {:?})",
+                            spec.granted_ops
+                        ),
+                    ));
+                }
                 if !adjoint_granted && !dfo_granted {
                     return Err(Failure::refused(
                         "cli-assembly-study-capability",
@@ -1624,6 +1656,8 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
     let mut model_tuple: Option<(String, Vec<String>, Vec<String>, AssemblyAnalysisMode)> = None;
     let mut continuous_vars: Vec<ContinuousVarSpec> = Vec::new();
     let mut discrete_vars: Vec<DiscreteCardVarSpec> = Vec::new();
+    let mut scenarios: Vec<OperatingScenarioSpec> = Vec::new();
+    let mut seen_scenario_names: BTreeSet<String> = BTreeSet::new();
     let mut seen_var_names: BTreeSet<String> = BTreeSet::new();
     let mut writers = BTreeMap::new();
     let mut objective: Option<ObjectiveSpec> = None;
@@ -1828,6 +1862,9 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                     resolved_unit: String::new(),
                     resolved_dims: None,
                 });
+            }
+            "scenario" => {
+                scenarios.push(parse_operating_scenario(list, &mut seen_scenario_names)?);
             }
             "constraint" => {
                 if list.len() < 2 {
@@ -2110,6 +2147,19 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                     "design study requires at least one variable in `(variables ...)`",
                 ));
             }
+            for sc in &scenarios {
+                for ov in &sc.overrides {
+                    if let Some(var_name) = writers.get(&ov.target) {
+                        return Err(Failure::refused(
+                            "cli-assembly-study-admit",
+                            format!(
+                                "operating scenario `{}` overrides target already controlled by design variable `{var_name}`; design variables and operating scenarios must target disjoint parameters",
+                                sc.name
+                            ),
+                        ));
+                    }
+                }
+            }
         }
         StudyKind::Uncertainty => {
             if uncertainty.is_none() {
@@ -2122,6 +2172,12 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
                 return Err(Failure::refused(
                     "cli-assembly-study-admit",
                     "uncertainty studies support continuous variables and card uncertainties, not discrete card swaps",
+                ));
+            }
+            if !scenarios.is_empty() {
+                return Err(Failure::refused(
+                    "cli-assembly-study-admit",
+                    "operating `(scenario ...)` clauses are supported on `(kind design)` studies only",
                 ));
             }
         }
@@ -2141,6 +2197,7 @@ fn parse_study_spec_only(source: &str) -> Result<StudySpec> {
         analysis,
         continuous_vars,
         discrete_vars,
+        scenarios,
         objective,
         constraints,
         optimizer,
@@ -2311,6 +2368,87 @@ fn parse_var(
         }
     }
     Ok(())
+}
+
+fn normalize_var_target_aliases(target: &mut VarTarget) {
+    match target {
+        VarTarget::Geometry { field, .. }
+            if matches!(
+                field.as_str(),
+                "inner_radius" | "outer_radius" | "blade_thickness" | "blade_height"
+            ) =>
+        {
+            *field = field.replace('_', "-");
+        }
+        VarTarget::Initial { field, .. }
+            if matches!(
+                field.as_str(),
+                "position_x" | "velocity_x" | "angular_velocity_z"
+            ) =>
+        {
+            *field = field.replace('_', "-");
+        }
+        _ => {}
+    }
+}
+
+fn parse_operating_scenario(
+    list: &[Node],
+    seen_names: &mut BTreeSet<String>,
+) -> Result<OperatingScenarioSpec> {
+    if list.len() < 3 {
+        return Err(Failure::refused(
+            "cli-assembly-study-admit",
+            "scenario requires a name and at least one `(set :target (...) :value <qty>)` override",
+        ));
+    }
+    let name = as_str(&list[1], "scenario name")?.to_owned();
+    if name.trim().is_empty() || !seen_names.insert(name.clone()) {
+        return Err(Failure::refused(
+            "cli-assembly-study-admit",
+            format!("duplicate or empty operating scenario name `{name}`"),
+        ));
+    }
+    let mut overrides = Vec::with_capacity(list.len() - 2);
+    let mut seen_targets = BTreeSet::new();
+    for entry in &list[2..] {
+        let NodeKind::List(sub) = &entry.kind else {
+            return Err(Failure::refused(
+                "cli-assembly-study-admit",
+                format!("scenario `{name}` entries must be `(set :target (...) :value <qty>)`"),
+            ));
+        };
+        if sub.len() < 2 || sym_opt(&sub[0]) != Some("set") {
+            return Err(Failure::refused(
+                "cli-assembly-study-admit",
+                format!("scenario `{name}` entries must start with `set`"),
+            ));
+        }
+        let kw = kwargs(&sub[1..], &["target", "value"], &format!("scenario:{name}"))?;
+        let mut target = parse_var_target(req(&kw, "target", &name)?, &name)?;
+        if matches!(target, VarTarget::Card { .. }) {
+            return Err(Failure::refused(
+                "cli-assembly-study-admit",
+                format!("scenario `{name}` cannot override discrete `(card ...)` target"),
+            ));
+        }
+        normalize_var_target_aliases(&mut target);
+        if !seen_targets.insert(target.clone()) {
+            return Err(Failure::refused(
+                "cli-assembly-study-admit",
+                format!("scenario `{name}` sets the same target more than once"),
+            ));
+        }
+        let value = as_qty_or_dimless(req(&kw, "value", &name)?, &format!("scenario:{name} :value"))?;
+        if !value.value.is_finite() {
+            return Err(Failure::refused(
+                "cli-assembly-study-admit",
+                format!("scenario `{name}` override value must be finite"),
+            ));
+        }
+        overrides.push(ScenarioOverrideSpec { target, value });
+    }
+    Ok(OperatingScenarioSpec { name, overrides })
 }
 
 fn parse_var_target(node: &Node, var_name: &str) -> Result<VarTarget> {

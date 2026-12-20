@@ -5197,3 +5197,181 @@ fn all_six_tracked_resumable_studies_plus_discrete_and_forced_stop_match_unbroke
         forced_again.stderr
     );
 }
+
+#[test]
+fn assembly_study_multi_scenario_operating_envelope_robustness_for_doe_and_dfo() {
+    let root = repo_root();
+    let dir = scratch_dir("multi-scenario-robust");
+    let asm = root
+        .join("examples/assemblies/forced_oscillator.fsim")
+        .to_str()
+        .unwrap()
+        .to_owned();
+    let pack = root
+        .join("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    // 1. Multi-scenario DOE sweep: 4 design points x 2 operating scenarios = 8 real solves.
+    //    `surge_load` (25 N) dominates `nominal_load` (10 N); split `--budget 2` + `--resume`
+    //    must match unbroken bit-identically.
+    let doe_src = format!(
+        r#"(assembly-study "forced_osc_multi_scenario_doe"
+  (units si)
+  (seed 0x614202)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 12))
+  (capability (allow "fs-system") (allow "fs-uq"))
+  (model
+    :assembly "{asm}"
+    :materials ("{pack}")
+    :interfaces ()
+    :analysis transient)
+  (kind design)
+  (variables
+    (var "stiffness" :target (joint "spring_damper" "stiffness")
+      :initial 200N/m :bounds (100N/m 500N/m)))
+  (scenario "nominal_load"
+    (set :target (source "load") :value 10N))
+  (scenario "surge_load"
+    (set :target (source "load") :value 25N))
+  (objective :probe "mass_pos" :stat max :sense minimize)
+  (constraint "surge_vel_cap" :probe "mass_vel" :stat max :relation at-most :limit 0.55m/s)
+  (optimizer :method doe :max-iters 4)
+)"#
+    );
+    let doe_path = dir.join("doe_multi_scen.fsim");
+    std::fs::write(&doe_path, &doe_src).unwrap();
+
+    let db_full = dir.join("doe_full.db");
+    let full = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        doe_path.to_str().unwrap(),
+        db_full.to_str().unwrap(),
+    ]);
+    assert_eq!(full.exit_code, exit::SUCCESS, "stderr={}", full.stderr);
+    assert!(full.stdout.contains("\"solver_used\":\"fs-uq-lhs-doe\""), "{}", full.stdout);
+    assert!(full.stdout.contains("\"iterations_completed\":4"), "{}", full.stdout);
+    assert!(full.stdout.contains("\"evaluations_used\":8"), "{}", full.stdout);
+    assert!(full.stdout.contains("\"worst_scenario\":\"surge_load\""), "{}", full.stdout);
+    assert!(full.stdout.contains("\"name\":\"nominal_load\""), "{}", full.stdout);
+    assert!(full.stdout.contains("\"name\":\"surge_load\""), "{}", full.stdout);
+    assert!(full.stdout.contains("\"goodhart_guard\":{"), "{}", full.stdout);
+    let full_trace = extract_str(&full.stdout, "trace_hash");
+
+    // Split 2 design points (4 solves) + resume 2 design points (4 solves) -> bit-identical trace_hash!
+    let db_split = dir.join("doe_split.db");
+    let part1 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        doe_path.to_str().unwrap(),
+        db_split.to_str().unwrap(),
+        "--budget",
+        "2",
+    ]);
+    assert_eq!(part1.exit_code, exit::SUCCESS, "stderr={}", part1.stderr);
+    assert!(part1.stdout.contains("\"status\":\"paused\""), "{}", part1.stdout);
+    assert!(part1.stdout.contains("\"iterations_completed\":2"), "{}", part1.stdout);
+    assert!(part1.stdout.contains("\"evaluations_used\":4"), "{}", part1.stdout);
+    let run_ptr = extract_str(&part1.stdout, "run");
+    let part2 = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        "--resume",
+        &run_ptr,
+        db_split.to_str().unwrap(),
+    ]);
+    assert_eq!(part2.exit_code, exit::SUCCESS, "stderr={}", part2.stderr);
+    assert!(part2.stdout.contains("\"status\":\"completed\""), "{}", part2.stdout);
+    assert!(part2.stdout.contains("\"evaluations_used\":8"), "{}", part2.stdout);
+    assert_eq!(
+        extract_str(&part2.stdout, "trace_hash"),
+        full_trace,
+        "split multi-scenario DOE resume must match unbroken trace_hash bit-for-bit"
+    );
+
+    // 2. Multi-scenario `:method auto` automatically selects authorized DFO fallback
+    //    because minimax across operating scenarios is nonsmooth.
+    let auto_src = doe_src
+        .replace("forced_osc_multi_scenario_doe", "forced_osc_multi_scenario_auto")
+        .replace("(allow \"fs-uq\")", "(allow \"fs-adjoint\") (allow \"fs-dfo\")")
+        .replace(":method doe :max-iters 4", ":method auto :max-iters 4")
+        .replace("(max-evals 12)", "(max-evals 10)");
+    let auto_path = dir.join("auto_multi_scen.fsim");
+    std::fs::write(&auto_path, &auto_src).unwrap();
+    let auto_db = dir.join("auto_multi_scen.db");
+    let auto_out = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        auto_path.to_str().unwrap(),
+        auto_db.to_str().unwrap(),
+    ]);
+    assert_eq!(auto_out.exit_code, exit::SUCCESS, "stderr={}", auto_out.stderr);
+    assert!(
+        auto_out.stdout.contains("\"solver_used\":\"fs-dfo-nelder-mead\""),
+        "{}",
+        auto_out.stdout
+    );
+    assert!(
+        auto_out.stdout.contains("nonsmooth across declared scenarios"),
+        "{}",
+        auto_out.stdout
+    );
+    assert!(
+        auto_out.stdout.contains("\"worst_scenario\":\"surge_load\""),
+        "{}",
+        auto_out.stdout
+    );
+
+    // 3. Hostile admission refusals (zero solves charged):
+    // 3a. Explicit `:method adjoint` refuses multi-scenario minimax studies.
+    let bad_adj = auto_src.replace(":method auto", ":method adjoint");
+    let bad_adj_path = dir.join("bad_adj.fsim");
+    std::fs::write(&bad_adj_path, &bad_adj).unwrap();
+    let r_adj = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        bad_adj_path.to_str().unwrap(),
+        dir.join("bad_adj.db").to_str().unwrap(),
+    ]);
+    assert_eq!(r_adj.exit_code, exit::REFUSED, "{}", r_adj.stderr);
+    assert!(r_adj.stderr.contains("cli-assembly-study-admit"), "{}", r_adj.stderr);
+
+    // 3b. Scenario colliding with a design variable target refuses at admission.
+    let bad_collide = doe_src.replace(
+        "(set :target (source \"load\") :value 25N)",
+        "(set :target (joint \"spring_damper\" \"stiffness\") :value 250N/m)",
+    );
+    let bad_collide_path = dir.join("bad_collide.fsim");
+    std::fs::write(&bad_collide_path, &bad_collide).unwrap();
+    let r_col = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        bad_collide_path.to_str().unwrap(),
+        dir.join("bad_collide.db").to_str().unwrap(),
+    ]);
+    assert_eq!(r_col.exit_code, exit::REFUSED, "{}", r_col.stderr);
+    assert!(r_col.stderr.contains("disjoint parameters"), "{}", r_col.stderr);
+
+    // 3c. Scenario override with incompatible SI unit refuses at admission before any solve.
+    let bad_unit = doe_src.replace(":value 25N", ":value 25K");
+    let bad_unit_path = dir.join("bad_unit.fsim");
+    std::fs::write(&bad_unit_path, &bad_unit).unwrap();
+    let r_unit = run_cli(&[
+        "frankensim",
+        "--json",
+        "study",
+        bad_unit_path.to_str().unwrap(),
+        dir.join("bad_unit.db").to_str().unwrap(),
+    ]);
+    assert_eq!(r_unit.exit_code, exit::REFUSED, "{}", r_unit.stderr);
+    assert!(r_unit.stderr.contains("dimensions do not match"), "{}", r_unit.stderr);
+}
