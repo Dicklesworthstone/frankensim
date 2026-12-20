@@ -258,6 +258,24 @@ impl MovingSpan {
         }
     }
 
+    /// Return to rest without reallocating modes or contact storage.
+    pub fn clear(&mut self) {
+        self.seats.fill(Seat::default());
+        for m in &mut self.modes {
+            m.q = 0.;
+            m.v = 0.;
+            m.free = 0.;
+            m.shape = 0.;
+            m.other = 0.;
+        }
+        if let Some(c) = &mut self.carrier {
+            c.y = 0.;
+            c.v = 0.;
+            c.theta = 0.;
+            c.omega = 0.;
+        }
+    }
+
     pub fn lever_arm(&self, fraction: f64) -> f64 {
         (fraction - 0.5) * self.length
     }
@@ -435,15 +453,19 @@ impl MovingSpan {
             return self.press_balanced_subset(ports, departing, 0., 0., &[]);
         }
         let mut reactions = [0.; N];
-        let mut active: Vec<usize> = Vec::with_capacity(N);
+        // The one- and two-contact paths also run in audio callbacks.
+        let mut slots = [0; N];
+        let mut count = 0;
         for (i, p) in ports.iter().enumerate() {
             assert!(p.drive >= 0. && p.mobility > 0.);
             if p.drive == 0. && departing != Some(i) {
                 self.seats[i] = Seat::default();
             } else {
-                active.push(i);
+                slots[count] = i;
+                count += 1;
             }
         }
+        let active = &slots[..count];
         if active.is_empty() {
             for m in &mut self.modes {
                 let mid = m.mobility * (2. * self.rate * m.v - m.omega2 * m.q);
@@ -805,8 +827,8 @@ impl<const N: usize> SharedFollower<N> {
         mobilities: [f64; N],
     ) -> [f64; N] {
         let mut active: Vec<usize> = Vec::with_capacity(N);
-        for i in 0..N {
-            if drives[i] > 0. {
+        for (i, &drive) in drives.iter().enumerate() {
+            if drive > 0. {
                 active.push(i);
             } else {
                 self.gaps[i] = 0.;

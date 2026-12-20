@@ -9,7 +9,7 @@ class ViolinProcessor extends AudioWorkletProcessor {
     v.init()
     this.output=new Float32Array(v.memory.buffer,v.buffer(),1080)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
-    this.packet=new Float32Array(76)
+    this.packet=new Float32Array(79)
     this.human=false
     this.waiting=0
     this.countdown=0
@@ -59,8 +59,10 @@ class ViolinProcessor extends AudioWorkletProcessor {
     if(m.solo)for(let j=0;j<4;j++)if(j!==i&&(this.running&(1<<j)))this.lift(j)
     if(m.solo&&this.human)this.v.melody(i,m.stop,m.slide,join)
     else this.v.note(i,m.stop,m.effort,m.slide)
-    if(m.interrupted)this.earliest[i]=this.clock
-    else if(!(this.running&bit)||m.attack||(!m.slide&&!m.restore)){
+    if(m.interrupted){
+      this.waiting&=~bit
+      this.earliest[i]=this.clock
+    }else if(!(this.running&bit)||m.attack||(!m.slide&&!m.restore)){
       // Time a short tap from contact. Bound the wait if an incoming
       // chord supersedes the note while the hand is still shifting.
       if(this.human)this.waiting|=bit
@@ -81,10 +83,11 @@ class ViolinProcessor extends AudioWorkletProcessor {
   process(_,outputs){
     if(!this.phrase&&!this.running && this.clock>=this.until)return true
     const n=outputs[0][0].length
-    for(let offset=0;offset<n;offset+=128){
-      // Absolute audio-frame deadlines bound each onset error to one
-      // quantum. Drawing a busy page cannot change the tempo.
-      if(this.phrase&&this.clock>=this.next){
+    let near=0,far=0,touched=0
+    for(let offset=0;offset<n;){
+      // Split at score events, including both edges of a short rest
+      // inside the same host quantum. Pose comes from the last segment.
+      while(this.phrase&&this.clock>=this.next){
         const index=this.step++,event=this.phrase.notes[index]
         this.port.postMessage({type:'phraseStep',serial:this.phrase.serial,index})
         if(event?.midi)this.play(event)
@@ -99,14 +102,26 @@ class ViolinProcessor extends AudioWorkletProcessor {
           else this.lift(i)
         }
       }
-      const block=Math.min(n-offset,128)
+      let block=Math.min(n-offset,128)
+      if(this.phrase)block=Math.min(block,this.next-this.clock)
+      if(this.release)for(let i=0;i<4;i++){
+        if(this.release&(1<<i))block=Math.min(block,this.earliest[i]-this.clock)
+      }
       this.clock+=block
       if(!this.v.render(block)){
         this.port.postMessage('fault')
         return false
       }
+      // The solver reports segment means. Integrate them over the
+      // whole host block so even a final lift keeps its preceding load.
+      if(this.packet)for(let i=0;i<4;i++){
+        const j=135*(4+i)+128,a=this.output[j],b=this.output[j+1]
+        near+=a*block
+        far+=b*block
+        if(a>0||b>0)touched|=1<<i
+      }
       if(this.waiting){
-        const landed=this.waiting&this.v.bowed()
+        const landed=this.waiting&this.v.landed()
         for(let i=0;i<4;i++)if(landed&(1<<i))this.earliest[i]=this.clock+2880
         this.waiting&=~landed
       }
@@ -114,6 +129,7 @@ class ViolinProcessor extends AudioWorkletProcessor {
         const dst=outputs[i][0]
         for(let j=0;j<block;j++)dst[offset+j]=this.output[135*i+j]
       }
+      offset+=block
     }
     this.countdown-=n
     if(this.packet && this.countdown<=0){
@@ -122,6 +138,9 @@ class ViolinProcessor extends AudioWorkletProcessor {
       }
       this.v.pose()
       this.packet.set(this.pose,28)
+      this.packet[76]=near/n
+      this.packet[77]=far/n
+      this.packet[78]=touched
       this.port.postMessage(this.packet,[this.packet.buffer])
       this.packet=null
       this.countdown=1600

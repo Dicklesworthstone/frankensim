@@ -27,10 +27,13 @@ With a keyboard, hold one key while pressing another on the same
 string to connect the notes in Slide mode. The last key on a string wins.
 Releasing it restores a key still held underneath. A tap asks for at least
 60 ms of bow travel before release or return to a held key. In One bow
-the clock starts at the first audio block that reaches that string.
+the clock starts at the first audio block with the bow engaged and the
+requested stop within 0.5 mm of its target at over 96% seating. An open
+string needs no finger. A previous stop under the same bow does not count.
 A superseded request can wait up to 400 ms for contact. A new press
-or All off takes priority. While sound starts, each string remembers its
-latest tap and the held key underneath. Cancelling a touch or crossing
+or All off takes priority. While sound starts, Melody remembers the latest
+tap across all strings. The other layouts remember one per string. A key
+still held underneath returns after the tap. Cancelling a touch or crossing
 to another row releases that finger without extending the stroke.
 Pressure, dynamics and vibrato change during a note.
 Drag right on the violin for speed and up for pressure. Arrow keys do the
@@ -72,14 +75,21 @@ rejects excessive spread and allows a single pad across a fifth. Positions
 use the common 328 mm board projection. Compliance and vibration use the
 individual 3D wire lengths. A detached move unloads the pad before travel.
 During a connected slide the pad can bear on the moving stop. For a
-slurred change of fingers on the same string, the first pad holds its
-stop while the next finger seats. The stop changes within one hand step
-and the arm continues the stroke. For a slur within the hand position,
+slurred change on the same string, the first pad holds until the next
+finger seats. The pad nearest the bridge reflects a fraction s according
+to its seating. A second return from the lower stop or nut has weight
+(1 − s)² for two passages under that pad. Both transverse planes and
+twist use these paths. They approximate the handoff without sweeping
+through the pitches between fingers. When crossing onto a stopped string,
+the arm keeps moving but the bow waits for the incoming finger to seat.
+For a slur within the hand position,
 the search gives a 20 mm cost advantage to an ordered substitution.
 If the same finger must move it travels under load. Slide explicitly
 favours keeping that finger. A common
 bow can load at most two adjacent strings. A wider chord advances after
-82 ms of draw per group. The final group sustains. A pair beyond reach
+82 ms of draw per group. While rolling from one pair to the next,
+the bow pivots on the common string if the stop stays seated or the
+string remains open. The final group sustains. A pair beyond reach
 splits into successive stops. These are fingering and articulation choices.
 
 The three bone lengths per finger come from the
@@ -123,18 +133,23 @@ further lower bound of one twist round trip per sample at the near edge.
 These are performance choices. The frequency, force and
 phase of the vibration emerge from the coupled delay lines and bridge.
 
-In Melody the player lightens the contact at each turn and increases
-load in proportion to bow speed, scaled by the string impedance and
-the ratio of speaking length to bow distance. A fresh stroke resets
-the arm's attack, a slur keeps the draw. In Strings and Piano keys,
-the hand catches the string, eases off and draws faster through the
-middle of the hair. On a held note the arm settles over the next second
-to save hair for a longer stroke. The contact load anticipates the speed
-by 32 ms.
+In One bow the command speed rises over 56 ms, then increases through
+the middle of the hair. On a long note the arm settles over the next
+second to save hair. At either end the hand reserves the braking
+distance for a 54 ms deceleration from the nominal draw speed.
+In Melody a fresh stroke starts against the
+current speed. The player leans into a held note between 180 and 600 ms.
+A slur keeps the moving arm and anticipates the next speed by 32 ms.
+Strings and Piano keys use the same anticipation with a short initial
+squeeze. The load depends on string impedance and the ratio of speaking
+length to bow distance. The arm slows through a crossing.
 As in the Concert hand plan, the strings share up to 2.3 N of hand load.
 In Independent the nominal speed scales with the inverse square root of the number of
 active draws to share the hand's kinetic energy. On two strings the player
-then favours the upper voice. One moving wrist drives vibrato. In Independent the finger
+then favours the upper voice. One moving wrist drives vibrato. In One bow
+each pad begins rocking after 24 ms of contact and builds to full width
+over the next 144 ms, centred slightly below pitch as in the Concert
+player. In Independent the finger
 approaches a fresh stop from below over 45 ms. A connected slide follows
 the finger directly. These gestures are choices for the interactive player.
 
@@ -148,10 +163,22 @@ The 55 mm G afterlength includes the Concert brass sleeve. Its 34 mm
 position and fixed-end C♯5 tuning are fitted setup choices from
 `violin.py::wolf_weight`. The mass scatters waves on both sides.
 Those settings have no claim to be measurements of Il Cannone.
+All four afterlengths carry waves to and from one swinging tailpiece.
+The rigid bar pivots at the tailgut. Its two transverse motions share
+the velocity of each slot, with no roll or flexure. The 105 mm length
+and 13,706.5 mm³ volume come from the drawing. Assuming uniform ebony
+at 1,210 kg/m³ gives an effective head mass of one third of the total.
+The restoring stiffness is the sum of tensions divided by length.
 
-Two strips each carry half the ribbon mass and two viscoelastic elements
-between frog, contact and tip. Hair properties come from the studio's
-Pitteroff–Woodhouse card. Two Gauss points span the 10 mm ribbon.
+Two strips each carry half the ribbon mass. Hair properties come from
+the studio's Pitteroff–Woodhouse card. Two Gauss points span the 10 mm
+ribbon. In One bow each strip has 64 transverse modes shared by the
+strings in contact. The loads act at their separate positions along
+the bow, measured from the frog through the centre of the four strings.
+The normal plane has a rigid return at the nut or seated board.
+Independent uses a separate moving follower per string. In both models
+the axial response uses one node per contact between two viscoelastic
+elements running to frog and tip.
 The player varies the pressure distribution from a linear ramp towards
 the fingerboard to an even split. The normal reaction of the moving hair
 can vanish during separation. The hand load in the display is the applied
@@ -160,7 +187,7 @@ force. The friction solve uses the actual normal reactions.
 Each point has its own slip branch and 36 thermal states per medium.
 Twist crosses the ribbon within one solver step. A coupled solve keeps
 that immediate response, rejecting the block if the two tractions fail
-to agree within 64 iterations. Rosin rise is the load-weighted mean.
+to agree within 64 iterations. Rosin rise uses the commanded load split.
 A symmetric three-tap filter and end reflection factors approximate string
 losses. Tangential and normal bridge loads and velocities are simultaneous
 at all four notches, using an 8 by 8 inverse and 178 modal histories.
@@ -181,7 +208,10 @@ rows have 128 force samples (N) and seven probe slots each. The first
 four carry sideways forces and length fraction, draw speed (m/s), hand
 load (N), hair position (m), contact distance from the bridge (m),
 rosin temperature rise (K) and final sideways force (N). The last four
-carry normal forces and leave the probe slots unused. After two seconds of
+carry normal forces. Their first two probe slots give the mean normal
+reactions (N) on the bridge and fingerboard sides of the ribbon for
+that string over the rendered frames, counting lift-off as zero.
+After two seconds of
 unbowed decay the solver clears its histories and sleeps. The convolvers
 finish their remaining tails. The display can drop packets independently.
 
@@ -190,23 +220,37 @@ first note to enable the player. Change effort while playing or pass
 zero with all notes lifted to disable it. `pose()` exposes 48 floats.
 The first eight give hand position and target in metres, shoulder,
 elbow and wrist angles in radians, roll in string spacings, bow command
-and requested string masks (G is bit 0). Each ten-float finger record
-contains its assigned mask, position in metres, three joint angles in
+and requested string masks (G is bit 0). The export `bowed()` returns
+the bow command mask. `landed()` gives the subset at the requested stops.
+Each ten-float finger record contains the mask of strings whose vibrating
+length this finger determines, position in metres, three joint angles in
 radians, seating fraction, pad and tendon forces in newtons and skin and
-pulp compression in metres. The worklet appends these to 28 string probes.
+pulp compression in metres. A second finger can exert force before taking
+over the stop. The worklet appends the pose to 28 string probes. The
+last three floats of the 79-float packet give the two edge forces
+summed over the strings and averaged over the audio block, then the
+mask of strings that made contact at any time during that block.
 
 ## Limits and checks
 
 This is a separate live model for the wood violin with the solid steel E.
 Independent mode permits combinations one ribbon cannot reach. The
-live reduction replaces distributed hair flexure with a single moving
-mass per string and approximates broadband dispersion. A high pressure or
+live reduction omits distributed axial motion along the hair and
+approximates broadband dispersion. A high pressure or
 rapid shift can excite a different register. The outline and sound holes
-come from the Il Cannone scan. The live drawing shows controls and solved
-probes schematically. It does not reconstruct plate deformation.
+come from the Il Cannone scan. The fixed body in `src/violinBody.webp`
+is a franken_threed view of the Concert assembly with the G sleeve.
+The stage is rotated −90° about Z and viewed from +Z, orthographic
+at 4 pixels/mm over [−293, 338] × [−125, 125] mm. The wood, fittings
+and afterlengths are in the image. The live drawing projects the four
+speaking lengths, the bow and the fingers over it from the probes.
+The three interactive franken_threed views use the same probes to
+place the ribbon, string contacts and stops on the assembly. Neither
+display reconstructs plate deformation.
 
-The Rust tests check wave energy in the changing allpass sections (G0)
-and phase against the stiff-string root (G1). Browser tests exercise the
+The Rust tests check wave energy in the changing allpass sections and
+the work balance at the tailpiece (G0), phase against the stiff-string
+root (G1) and a ribbon with one lifted edge (G3). Browser tests exercise the
 shipped Wasm for finite output, bow load, sympathetic
 reactions, arm geometry, chord reach, tap timing, tail and restart (G0),
 pressure effects on the pad, arm and waves and spectral response to finger changes

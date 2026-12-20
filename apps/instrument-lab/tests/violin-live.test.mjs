@@ -117,20 +117,137 @@ test('G3 a slurred finger substitution keeps the string stopped in either direct
   }
 })
 
+test('G3 a new fingertip settles before joining the wrist vibrato',()=>{
+  const {v,play,block}=violin()
+  v.musician(1)
+  v.controls(.58,1,1)
+  v.melody(0,2,false,false)
+  play(14400)
+  v.melody(0,4,false,true)
+  let landed=0,range=0
+  for(let i=0;i<320;i++){
+    assert(v.render(48))
+    if(!v.landed())continue
+    landed++
+    const displacement=Math.abs(block[128]-2**(-4/12))
+    if(landed<=12)assert(displacement<.0001,'inherited the previous pad’s roll')
+    range=Math.max(range,displacement)
+  }
+  assert(landed>260&&range>.004)
+})
+
+test('G3 a slur across strings waits for the new finger in both directions',()=>{
+  for(const [a,b,stop] of [[0,1,2],[2,1,4],[1,2,5]]){
+    const {v,play,block}=violin()
+    v.musician(1)
+    v.melody(a,stop,false,false)
+    play(4800)
+    v.note(a,0,0,false)
+    v.melody(b,stop,false,true)
+    const k=135*b+128
+    let sounding=false
+    for(let j=0;j<60;j++){
+      assert(v.render(48))
+      if(v.bowed()&(1<<b)){
+        assert(Math.abs(block[k]-2**(-stop/12))<.001,'bowed before the stop arrived')
+        sounding=true
+      }
+    }
+    assert(sounding && block[k+2]>.1)
+  }
+})
+
+test('G3 reversing a substitution or a shift must not bow an open string',()=>{
+  for(const [start,turn,ms] of [[4,2,20],[2,4,16],[1,11,24]]){
+    const {v,play,block}=violin()
+    v.musician(1)
+    v.melody(0,start,false,false)
+    play(4800)
+    v.melody(0,turn,false,true)
+    play(48*ms)
+    v.melody(0,start,false,true)
+    for(let j=0;j<100;j++){
+      assert(v.render(48))
+      if(v.bowed())assert(block[128]<.95)
+      else assert.equal(turn,11,'lifted during a substitution')
+    }
+    assert.equal(v.bowed(),1)
+    assert(Math.abs(block[128]-2**(-start/12))<.001)
+  }
+})
+
+test('G0 a tapped slide gets 60 ms at the new stop before returning',()=>{
+  const {p,send,advance}=processor()
+  const key={type:'note',string:0,stop:1,effort:1,solo:true,slide:true}
+  send({type:'player',firmness:1})
+  send(key)
+  advance(80)
+  send({...key,stop:6,attack:true})
+  send({...key,restore:true})
+  let samples=0
+  for(let j=0;j<60;j++){
+    advance(1)
+    if(p.v.bowed() && Math.abs(p.output[128]-2**(-6/12))<.001)samples+=128
+  }
+  assert(samples>=2880)
+  assert(Math.abs(p.output[128]-2**(-1/12))<.001)
+})
+
 test('G0 exercise runs on the audio clock and stop cancels future notes',()=>{
   const {p,send,advance}=processor()
   send({type:'player',firmness:1})
   const note={string:0,stop:2,midi:57,frames:3920,effort:1,solo:true}
   const notes=[note,{...note,midi:0,frames:1800},{...note,string:2,midi:71}]
+  const events=[]
+  p.port.postMessage=m=>{if(m.type==='phraseStep')events.push([m.index,p.clock])}
   send({type:'phrase',serial:1,notes})
-  advance(31)
+  advance(30)
   assert.equal(p.v.bowed(),1)
   advance(1)
+  assert.deepEqual(events,[[0,0],[1,3920]])
   assert.equal(p.v.bowed(),0)
   send({type:'stop'})
   advance(23)
   assert.equal(p.v.bowed(),0)
   assert.equal(p.running,0)
+  assert.equal(events.length,2)
+})
+
+test('G0 the edge meters include contact before a mid-block lift',()=>{
+  const {p,send,advance}=processor(),{v,block,play}=violin()
+  const note={string:0,stop:2,midi:57,frames:3920,effort:1,solo:true}
+  let reading
+  p.port.postMessage=m=>{if(m.length)reading=m}
+  send({type:'player',firmness:1})
+  send({type:'phrase',serial:3,notes:[note]})
+  advance(30)
+  send(reading)
+  advance(1)
+  assert.equal(reading[34],0,'the hand lifted after 80 frames')
+  v.musician(1)
+  v.melody(0,2,false,false)
+  play(3920)
+  for(let k=0;k<2;k++){
+    const expected=block[135*4+128+k]*80/128
+    assert(expected>0 && Math.abs(reading[76+k]-expected)<1e-6)
+  }
+  assert.equal(reading[78],1,'G had contact during this block')
+})
+
+test('G5 phrase forces agree through a short rest inside one host quantum',()=>{
+  const {p,send}=processor(),{v,play}=violin()
+  const next={string:0,stop:2,midi:57,frames:3007,effort:1,solo:true}
+  send({type:'phrase',serial:2,notes:[next,{...next,midi:0,frames:18},next]})
+  const outputs=Array.from({length:8},()=>[new Float32Array(4096)])
+  assert(p.process([],outputs))
+  v.note(0,2,1,false)
+  const a=play(3007)
+  v.note(0,0,0,false)
+  const rest=play(18)
+  v.note(0,2,1,false)
+  const b=play(4096-3025)
+  for(let i=0;i<8;i++)
+    assert.deepEqual(outputs[i][0],Float32Array.from([...a[i],...rest[i],...b[i]]))
 })
 
 test('G5 reinitializing the bank preserves already mapped worklet views',()=>{
@@ -203,6 +320,27 @@ test('G3 changing only bow load changes arm speed through the string reaction',(
   assert(stroke(.55)>stroke(1.4))
 })
 
+test('G3 the middle string carries a roll across the two neighbouring pairs',()=>{
+  const {v,block}=violin()
+  v.musician(1)
+  for(let i=0;i<3;i++)v.note(i,i===1?3:0,1,0)
+  let started=false,alone=0
+  for(let j=0;j<100;j++){
+    assert(v.render(128))
+    const mask=v.bowed()
+    if(mask===3)started=true
+    if(!started)continue
+    assert(mask&2,'lost the common D string')
+    assert(block[135+128]<.9,'lifted the F stop')
+    if(mask===2){
+      const at=5*135+128
+      if(block[at]+block[at+1]>0)alone++
+    }
+  }
+  assert.equal(v.bowed(),6)
+  assert(alone>0,'no measured D contact between the pairs')
+})
+
 test('G0 one arm rolls four strings, splits a wide stretch and can stop a fifth',()=>{
   function chord(stops){
     const {v,block}=violin()
@@ -223,13 +361,13 @@ test('G0 one arm rolls four strings, splits a wide stretch and can stop a fifth'
     }
     return {sequence:[...sequence],pose:new Float32Array(v.memory.buffer,v.pose(),48)}
   }
-  assert.deepEqual(chord([0,0,0,0]).sequence,[3,6,12])
+  assert.deepEqual(chord([0,0,0,0]).sequence,[3,2,6,4,12])
   assert.deepEqual(chord([1,12]).sequence,[1,2])
   const fifth=chord([2,2])
   assert.deepEqual(fifth.sequence,[3])
   assert.equal(fifth.pose[8],3)
   // The little finger must clear the outer lane even at the lightest setting.
-  assert.deepEqual(chord([0,0,0,7]).sequence,[3,6,12])
+  assert.deepEqual(chord([0,0,0,7]).sequence,[3,2,6,4,12])
 })
 
 test('G5 same gestures, including stops and vibrato, across block boundaries',()=>{
@@ -294,8 +432,9 @@ test('G3 a short lift reseats the bow before the next stop on G',()=>{
 })
 
 test('G5 sleep and reattack do not depend on the last block size',()=>{
-  const phrase=n=>{
+  const phrase=(n,firmness)=>{
     const {v,play}=violin()
+    v.musician(firmness)
     v.note(0,0,1,0)
     const first=play(15001,n)[0]
     v.note(0,0,0,0)
@@ -306,28 +445,65 @@ test('G5 sleep and reattack do not depend on the last block size',()=>{
     assert(next.every((x,i)=>x===first[i]),'hand clock did not restart')
     return release
   }
-  assert.deepEqual(phrase(83),phrase(128))
+  for(const firmness of [0,1])assert.deepEqual(phrase(83,firmness),phrase(128,firmness))
 })
+
+test('G0 only the loaded string reports contact at the two edges',()=>{
+  const {v,block}=violin()
+  v.musician(1)
+  v.melody(1,2,false,false)
+  let near=0,far=0
+  for(let j=0;j<220;j++){
+    assert(v.render(128))
+    for(let i=0;i<4;i++){
+      const start=135*(4+i)+128
+      const [a,b]=block.subarray(start,start+2)
+      assert(a>=0&&b>=0)
+      if(i===1){near+=a;far+=b}
+      else assert.equal(a+b,0)
+    }
+  }
+  assert(far>near&&near>0,'tilted hair should load the fingerboard side more')
+})
+
+function checkFundamental(a,midi){
+  const f=440*2**((midi-69)/12)
+  // Scan the neighborhood to allow pitch flattening under the bow.
+  const amp=hz=>{
+    let x=0,y=0
+    for(let j=0;j<a.length;j++){
+      const w=2*Math.PI*j*hz/48000
+      x+=a[j]*Math.sin(w)
+      y+=a[j]*Math.cos(w)
+    }
+    return 2*Math.hypot(x,y)/a.length
+  }
+  let peak=0
+  for(let h=Math.floor(.97*f);h<=1.03*f;h++)peak=Math.max(peak,amp(h))
+  assert(peak>.18*rms(a),'MIDI '+midi+' fundamental ratio '+peak/rms(a))
+}
 
 test('G3 fundamental in each open and stopped bridge reaction',()=>{
   for(const [i,midi] of [55,62,69,76].entries())for(const s of [0,3,7,12]){
     const {v,play}=violin()
     v.note(i,s,1,0)
-    const a=play(31200)[i].subarray(7200)
-    const f=440*2**((midi+s-69)/12)
-    // Scan the neighborhood to allow pitch flattening under the bow.
-    const amp=hz=>{
-      let x=0,y=0
-      for(let j=0;j<a.length;j++){
-        const w=2*Math.PI*j*hz/48000
-        x+=a[j]*Math.sin(w)
-        y+=a[j]*Math.cos(w)
-      }
-      return 2*Math.hypot(x,y)/a.length
-    }
-    let peak=0
-    for(let h=Math.floor(.97*f);h<=1.03*f;h++)peak=Math.max(peak,amp(h))
-    assert(peak>.18*rms(a),'string '+i+' stop '+s+' fundamental ratio '+peak/rms(a))
+    checkFundamental(play(31200)[i].subarray(7200),midi+s)
+  }
+})
+
+test('G3 crossing back onto G at speed keeps the lower register',()=>{
+  const {v,play}=violin()
+  v.musician(1)
+  v.controls(.58,.64,1)
+  const roots=[55,62,69,76]
+  const up=[55,57,59,60,62,64,66,67,69,71,72,74,76,78,79]
+  let prev=-1
+  for(const midi of [...up,...up.slice(0,-1).reverse()]){
+    const i=roots.findLastIndex(n=>n<=midi)
+    if(prev>=0&&i!==prev)v.note(prev,0,0,false)
+    v.melody(i,midi-roots[i],false,prev>=0)
+    checkFundamental(play(6480)[i].subarray(2000),midi)
+    prev=i
   }
 })
 

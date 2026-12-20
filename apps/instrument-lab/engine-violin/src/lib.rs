@@ -1,4 +1,7 @@
 //! Live bow and passive eight-port instrument. Build as a standalone cdylib.
+#[path = "../../../../tools/moving_span.rs"]
+#[allow(dead_code)]
+mod moving_span;
 mod player;
 mod rosin;
 mod shell;
@@ -7,7 +10,7 @@ use player::Stroke;
 use rosin::Law;
 use shell::{Ports, Shell};
 use std::cell::RefCell;
-use string::{StringState, Wrist};
+use string::{StringState, Tailpiece, Wrist};
 
 const RATE: f64 = 96000.;
 const FRAMES: usize = 128;
@@ -17,6 +20,8 @@ const CHANNEL: usize = FRAMES + PROBES;
 struct Violin {
     player: player::Player,
     shell: Shell,
+    tailpiece: Tailpiece,
+    ribbon: [moving_span::MovingSpan; 2],
     strings: [StringState; 4],
     law: Law,
     step: usize,
@@ -31,12 +36,14 @@ struct Violin {
 }
 impl Violin {
     fn new(card: &[f64; COUNT]) -> Self {
-        let strings = std::array::from_fn(|i| StringState::new(&card[i * 10..][..10], i == 0));
+        let strings = std::array::from_fn(|i| StringState::new(&card[i * 10..][..10], i));
         let shell = Shell::new(&card[40..], std::array::from_fn(|i| strings[i % 4].z));
         Self {
             player: player::Player::new(card),
             strings,
             shell,
+            tailpiece: Tailpiece::new(card),
+            ribbon: std::array::from_fn(|_| string::ribbon_strip()),
             law: Law::new(),
             step: 0,
             elapsed: 0.,
@@ -64,9 +71,8 @@ impl Violin {
             if self.player.enabled {
                 self.player.step(stroke, self.pressure);
             }
-            // On a double stop give the top voice the longer draw and
-            // let the lower voice recede after the initial roll.
-            let duet = count == 2;
+            // Independent draws can give the top voice more speed.
+            let duet = count == 2 && !self.player.enabled;
             let grips = std::array::from_fn::<_, 4, _>(|i| {
                 let balance = if !duet || self.pending & (1 << i) == 0 {
                     0.
@@ -91,16 +97,30 @@ impl Violin {
                 s.load(grip / effort, dt);
             }
         }
+        self.tailpiece.step(&mut self.strings, head);
         let incoming =
             std::array::from_fn::<_, 8, _>(|i| self.strings[i % 4].incident(i / 4, head));
         let (loads, v) = self.shell.step(incoming.map(|(a, b)| a + b));
         self.filter[step & 15] = loads;
+        // Solve each strip across the whole bow before any traction
+        // advances. One bow has at most two loaded strings per strip.
+        let ports: [_; 4] = std::array::from_fn(|i| {
+            self.strings[i].contact_ports(head, self.player.gesture[i].load)
+        });
+        let reactions: [_; 2] = if self.player.enabled {
+            std::array::from_fn(|k| self.ribbon[k].press_contacts(ports.map(|p| p[k])))
+        } else {
+            let independent: [_; 4] =
+                std::array::from_fn(|i| self.strings[i].press_independent(ports[i]));
+            std::array::from_fn(|k| independent.map(|p| p[k]))
+        };
         for (i, s) in self.strings.iter_mut().enumerate() {
             if !s.advance(
                 head,
                 &self.law,
                 [v[i], v[i + 4]],
                 [incoming[i], incoming[i + 4]],
+                [reactions[0][i], reactions[1][i]],
             ) {
                 return false;
             }
@@ -123,6 +143,9 @@ impl Violin {
         } else {
             n
         };
+        for s in &mut self.strings {
+            s.reactions = [0.; 2];
+        }
         for i in 0..frames {
             if !self.sample() || !self.sample() {
                 out.fill(0.);
@@ -152,6 +175,13 @@ impl Violin {
                 continue;
             }
             if i >= 4 {
+                // Two 96 kHz solves per audio frame. Measure contact,
+                // including lift-off, independently of the hand command.
+                let mean = self.strings[i - 4]
+                    .reactions
+                    .map(|f| (f / (2 * n) as f64) as f32);
+                let start = i * CHANNEL + FRAMES;
+                out[start..start + 2].copy_from_slice(&mean);
                 continue;
             }
             let s = &self.strings[i];
@@ -174,14 +204,18 @@ impl Violin {
                 self.step = 0;
                 self.elapsed = 0.;
                 self.shell.clear();
+                for strip in &mut self.ribbon {
+                    strip.clear();
+                }
                 self.filter.fill([0.; 8]);
                 CARD.with_borrow(|card| {
+                    self.tailpiece = Tailpiece::new(card);
                     let mut fresh = player::Player::new(card);
                     fresh.enabled = self.player.enabled;
                     fresh.firmness = self.player.firmness;
                     self.player = fresh;
                     for (i, s) in self.strings.iter_mut().enumerate() {
-                        *s = StringState::new(&card[i * 10..][..10], i == 0);
+                        *s = StringState::new(&card[i * 10..][..10], i);
                     }
                 });
             }
@@ -220,6 +254,10 @@ pub extern "C" fn bowed() -> u8 {
     ENGINE.with_borrow(|v| v.as_ref().map_or(0, |v| v.player.sounding()))
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn landed() -> u8 {
+    ENGINE.with_borrow(|v| v.as_ref().map_or(0, |v| v.player.landed()))
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn card() -> *mut f64 {
     CARD.with_borrow_mut(|x| x.as_mut_ptr())
 }
@@ -244,6 +282,11 @@ pub extern "C" fn musician(firmness: f64) {
             && firmness.is_finite()
         {
             if v.pending == 0 {
+                if v.player.enabled != (firmness > 0.) {
+                    for strip in &mut v.ribbon {
+                        strip.clear();
+                    }
+                }
                 v.player.enabled = firmness > 0.;
             }
             if firmness > 0. {

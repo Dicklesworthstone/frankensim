@@ -27,7 +27,7 @@ button:hover{border-color:var(--sun)}
 #teach,.study p{font-size:14px;color:var(--mute);margin:9px 0 0}
 #anatomy{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:16px}
 .study{background:#111e23;border:1px solid var(--line);border-radius:12px;padding:14px 16px;min-width:0}
-.study canvas{display:block;width:100%;height:auto;margin:9px 0;background:radial-gradient(ellipse at center,#152b30,#0d181e);border-radius:8px}
+.study canvas{display:block;width:100%;height:auto;aspect-ratio:540/224;margin:9px 0;background:radial-gradient(ellipse at center,#152b30,#0d181e);border-radius:8px}
 .study output{color:var(--sea);font:14px var(--mono)}
 .study label{display:block;font-size:14px;margin-top:11px}
 .study label output{float:right;color:var(--sun)}
@@ -42,6 +42,19 @@ button:hover{border-color:var(--sun)}
 @media(max-width:460px){.study{padding:12px}.study output{font-size:13px}}
 #message{margin-bottom:15px}#message.error{color:#ffbf9a}
 #stage{display:grid;grid-template-columns:minmax(0,1fr) 300px;overflow:hidden;border-radius:14px;border:1px solid var(--line);background:#101c21}
+#angles{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:6px 9px;border-bottom:1px solid var(--line)}
+#angles button{font-size:13px;padding:4px 10px;min-height:34px}
+#renderState{margin-left:auto;color:var(--mute);font:11px var(--mono)}
+#instrument{position:absolute;inset:0;width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+#instrument:active{cursor:grabbing}
+#picture:has(#instrument:not([hidden])){height:clamp(260px,39vh,488px);padding:0}
+#picture:has(#instrument:not([hidden])) #heard{text-shadow:0 1px 7px #081520}
+@media(max-width:620px){
+ #angles{gap:3px;padding:5px}
+ #angles button{font-size:12px;padding:4px 7px}
+ #renderState:not(:empty){width:100%;font-size:10px;text-align:center}
+ #picture:has(#instrument:not([hidden])){height:clamp(218px,67vw,340px)}
+}
 #picture{position:relative;height:clamp(200px,29vh,316px);background:radial-gradient(ellipse at 40% 45%,#58342370,transparent 62%),linear-gradient(116deg,#151919,#0a1418 78%)}
 #picture{touch-action:none;user-select:none;-webkit-user-select:none;cursor:crosshair;overflow:hidden}
 #picture svg{width:100%;height:100%;pointer-events:none;filter:drop-shadow(0 9px 9px #0008)}
@@ -127,6 +140,7 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #message,#tip,.back,footer{font-size:12px}
  #message{margin-bottom:9px}#heard{font-size:19px;top:6px;right:9px}
  #guide{font-size:10px;left:8px;top:6px}
+ #picture{height:clamp(160px,39.6vw,225px);padding-top:14px}
  #meter{grid-template-columns:1fr repeat(3,auto);padding:6px 9px;gap:6px}
  #meter output{font-size:11px}#meter small{font-size:9px;letter-spacing:0}#meter div{padding-left:6px}
  #trace{height:30px}

@@ -182,11 +182,21 @@ impl Rosin {
         mobility: f64,
         cross: f64,
     ) -> Option<[f64; 2]> {
-        if loads[1] < 1e-7 {
-            for r in film {
-                r.heat(law, 0., 0., 0.);
+        // Either edge can lift independently. With just one in contact
+        // there is no opposing force to eliminate from its mobility.
+        if loads[0] == 0. || loads[1] == 0. {
+            let mut force = [0.; 2];
+            for i in 0..2 {
+                if loads[i] == 0. {
+                    film[i].heat(law, 0., 0., 0.);
+                } else {
+                    let bound = 0.5 * loads[i] * mobility * film[i].strength(law);
+                    let slip = film[i].slip(law, free[i], bound);
+                    force[i] = (free[i] - slip) / mobility;
+                    film[i].heat(law, loads[i], force[i], slip);
+                }
             }
-            return Some([0.; 2]);
+            return Some(force);
         }
         let coupling = cross / mobility;
         let effective = mobility - coupling * cross;
@@ -276,6 +286,21 @@ mod tests {
         for i in 0..=9216 {
             let x = 0.25 * (i as f64 / 1024.).exp2();
             assert!((law.drag(x) / x.powf(-0.4) - 1.).abs() < 1e-15);
+        }
+    }
+
+    #[test]
+    fn g3_either_edge_can_keep_gripping_when_its_neighbour_lifts() {
+        let law = Law::new();
+        for i in 0..2 {
+            let mut film = [Rosin::new(), Rosin::new()];
+            let mut load = [0.; 2];
+            load[i] = 0.8;
+            let mut free = [2.; 2];
+            free[i] = 0.1;
+            let f = Rosin::pair(&mut film, &law, load, free, 2., 0.4).unwrap();
+            assert_eq!(f[i], 0.05);
+            assert_eq!(f[1 - i], 0.);
         }
     }
 

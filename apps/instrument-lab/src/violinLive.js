@@ -18,16 +18,22 @@ function shape(group,tag,attrs){
   $(group).append(el)
   return el
 }
+// Orthographic Il Cannone plate, 4 px/mm, viewed from stage +Z.
+// The projected endpoints are (z,x) in mm from violin_fields' BRIDGE and
+// NUT. Each string's actual length in the acoustic card includes depth.
+const lengths=JSON.parse($('strings').dataset.lengths)
+const setup=JSON.parse($('strings').dataset.setup)
+const bridgeX=setup.bridge[0][2]*1000,bridgeY=setup.bridge.map(p=>p[0]*1000)
+const nutX=setup.nut.map(p=>p[2]*1000),nutY=setup.nut.map(p=>p[0]*1000)
+function xString(i,fraction){
+  return bridgeX+(nutX[i]-bridgeX)*fraction
+}
 function yString(i,x){
-  const w=(x+106)/328
-  return (1.5-i)*(11.6*(1-w)+5.7*w)
+  return bridgeY[i]+(nutY[i]-bridgeY[i])*(x-bridgeX)/(nutX[i]-bridgeX)
 }
 for(let i=0;i<4;i++){
-  const x=235+i*14,sgn=i%2?1:-1
-  shape('pegs','path',{d:'M'+(x-2)+' 0v'+(sgn*25)+'h4V0Z'})
-  shape('pegs','ellipse',{cx:x,cy:sgn*26,rx:6,ry:9})
-  strings.push(shape('strings','path',{d:'M-170 '+(1.5-i)*8+' L-106 '+yString(i,-106)+' L222 '+yString(i,222)+' L'+x+' 0',
-    fill:'none','stroke-width':1.4-.19*i,stroke:'#ffe1ad'}))
+  strings.push(shape('strings','line',{x1:bridgeX,y1:bridgeY[i],x2:nutX[i],y2:nutY[i],
+    'vector-effect':'non-scaling-stroke','stroke-width':1.18-.14*i,stroke:'#ffe1ad'}))
   dots.push(shape('fingers','circle',{r:5.7,fill:'#82e1cd',stroke:'#0f2225','stroke-width':1.5,opacity:0}))
   numbers.push(shape('fingers','text',{fill:'#0f2225','font-size':8,'font-weight':700,'text-anchor':'middle'}))
 }
@@ -140,7 +146,7 @@ function showNotes(){
     const bit=1<<i
     if(!(changedStrings&bit))continue
     strings[i].setAttribute('stroke',mask&bit?'#97fff3':'#ffe1ad')
-    dots[i].setAttribute('opacity',!physical&&mask&bit?'1':'0')
+    if(!(mask&bit))dots[i].setAttribute('opacity','0')
     numbers[i].textContent=''
   }
   litStrings=mask
@@ -180,7 +186,9 @@ function release(id,cancelled=false){
   held.delete(id)
   // Only a completed tap needs replay. Moving across a row or cancelling
   // a touch during startup must not add a second bow to the first chord.
-  if(!ready&&!cancelled&&playing.get(h.string)===h&&!startupTaps.has(h.string)){
+  // Melody has one voice. Releasing an underlying key on a different
+  // string must not replace the most recent completed tap.
+  if(!ready&&!cancelled&&playing.get(h.string)===h&&!(melody?startupTaps.size:startupTaps.has(h.string))){
     startupTaps.set(h.string,h)
   }
   sync(cancelled?h.string:undefined,true)
@@ -200,14 +208,15 @@ function checkClosed(){
   // A new gesture can arrive before the old context's statechange event.
   if(context?.state==='closed')fail(Error('Audio closed. Play a note to restart.'))
 }
-// A short bowing exercise. Pitches and durations in milliseconds only.
-// Each rest lifts the hair. The listener still controls the bow and hand.
+// MIDI pitch, milliseconds, optional string index. Take D on G and
+// A on D so the player can rock a fingertip on both sustained notes.
+// Give the arm a lift before each new draw, preserving the beat.
 const exercise=[
-  [59,363],[62,363],[67,697],[0,76],
-  [69,338],[71,358],[69,672],[0,60],
-  [67,526],[66,185],[64,410],[62,490],[59,357],[57,362],[55,1075]
-].map(([midi,ms])=>{
-  const string=roots.findLastIndex(root=>root<=midi)
+  [59,363],[62,327,0],[0,36],[67,697],[0,76],
+  [69,338,1],[71,316,1],[0,42],[69,672,1],[0,60],
+  [67,526],[66,185],[64,372],[0,38],
+  [62,490,0],[59,357],[57,311],[0,51],[55,1075]
+].map(([midi,ms,string=roots.findLastIndex(root=>root<=midi)])=>{
   return {midi,string,stop:midi?midi-roots[string]:0,frames:ms*48,
     effort:1,solo:true,attack:true,slide:false}
 })
@@ -234,6 +243,7 @@ function showStep(index){
   showNotes()
 }
 $('example').onclick=async()=>{
+  checkClosed()
   if(demonstrating){stop();return}
   stop()
   const serial=++phraseId
@@ -295,11 +305,6 @@ async function boot(ctx){
   const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
   if(ctx!==context)return
   const unit=new AudioWorkletNode(ctx,'cannone',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card}})
-  const started=new Promise((resolve,reject)=>{
-    const timer=setTimeout(()=>reject(Error('Timed out starting the bow.')),8000)
-    unit.onprocessorerror=()=>{clearTimeout(timer);reject(Error('The bow processor failed to start.'))}
-    unit.port.onmessage=({data})=>{if(data==='ready'){clearTimeout(timer);resolve()}}
-  })
   const mix=ctx.createGain()
   mix.gain.value=.5
   const kernels=new Float32Array(model.buffer,14560)
@@ -325,7 +330,13 @@ async function boot(ctx){
   analyser.connect(stereo,0,0)
   tap.connect(stereo,1,1)
   stereo.connect(ctx.destination)
-  await started
+  // Start the timeout only once the graph exists. A failed connection
+  // must not leave a second, unobserved rejection behind.
+  await new Promise((resolve,reject)=>{
+    const timer=setTimeout(()=>reject(Error('Timed out starting the bow.')),8000)
+    unit.onprocessorerror=()=>{clearTimeout(timer);reject(Error('The bow processor failed to start.'))}
+    unit.port.onmessage=({data})=>{if(data==='ready'){clearTimeout(timer);resolve()}}
+  })
   if(ctx!==context)return
   node=unit
   unit.onprocessorerror=()=>{if(node===unit)fail(Error('The audio processor stopped.'))}
@@ -351,8 +362,8 @@ async function boot(ctx){
     }
     if(!(data instanceof Float32Array))return
     if(roomTimer!==undefined){clearTimeout(roomTimer);roomTimer=undefined}
-    if(ctx.state==='running')probes(data)
-    unit.port.postMessage(data,[data.buffer])
+    try{if(ctx.state==='running')probes(data)}
+    finally{unit.port.postMessage(data,[data.buffer])}
   }
 }
 function enable(){
@@ -387,7 +398,7 @@ function enable(){
         ready=true
         playerOptions()
         options()
-        // Replay the last completed tap per string. Then sync sends its
+        // Replay one tap in Melody, or one per string. Then sync sends its
         // release or restores the key still underneath on the audio clock.
         playing.clear()
         for(const [i,h] of startupTaps){
@@ -418,9 +429,24 @@ function resetMeters(){
   $('speed').textContent='0.00 m/s'
   $('load').textContent='0.00 N'
   $('heat').textContent='0.0 K'
+  placeBow(rest,0)
+  updateStage(rest,0,0)
   $('bow').setAttribute('opacity',.66)
   traceSamples=undefined
   trace(false)
+}
+function placeBow(p,lane){
+  // Travel measures the distance from the frog to the string. As it
+  // increases, the frog moves away from the fixed contact point.
+  const k=7*lane,station=xString(lane,p[k+4]/lengths[lane])
+  const index=physical?p[33]:lane,lo=Math.min(2,Math.floor(index))
+  const y0=yString(lo,station)
+  const y=y0+(index-lo)*(yString(lo+1,station)-y0)
+  // A roll pivots the shared ribbon around the centre of the four
+  // strings. Only the independent draws travel relative to one wire.
+  const centre=physical?(yString(0,station)+yString(3,station))*.5:y
+  const offset=centre+(p[k+3]-.325)*1000
+  $('bow').setAttribute('transform','rotate(.573 '+station+' '+y+') translate('+(station+83)+' '+offset+')')
 }
 function probes(p){
   if(physical)study(p)
@@ -431,6 +457,7 @@ function probes(p){
   $('speed').textContent=(active?Math.abs(p[k+1]):0).toFixed(2)+' m/s'
   $('load').textContent=p[k+2].toFixed(2)+' N'
   $('heat').textContent=p[k+5].toFixed(1)+' K'
+  let stops=0
   for(let i=0;i<4;i++){
     if(physical){
       const finger=fingerNames.findIndex((_,f)=>p[36+10*f]&(1<<i))
@@ -438,16 +465,21 @@ function probes(p){
       dots[i].setAttribute('opacity',down?'1':'0')
       numbers[i].textContent=down?String(finger+1):''
       if(!down)continue
-    }else if(!playing.has(i))continue
-    const x=-106+p[7*i]*328
+    }else{
+      if(!playing.has(i))continue
+      const down=p[7*i]<.9999
+      dots[i].setAttribute('opacity',down?'1':'0')
+      if(!down)continue
+    }
+    stops|=1<<i
+    const x=xString(i,p[7*i])
     dots[i].setAttribute('cx',x)
     dots[i].setAttribute('cy',yString(i,x))
     numbers[i].setAttribute('x',x)
     numbers[i].setAttribute('y',yString(i,x)+2.7)
   }
-  const offset=(p[k+3]-.325)*1000
-  const station=p[k+4]*1000-106
-  $('bow').setAttribute('transform','rotate(-.573 '+station+' '+yString(lane,station)+') translate('+(station+83)+' '+offset+')')
+  placeBow(p,lane)
+  updateStage(p,lane,stops)
   $('bow').setAttribute('opacity',active?1:.66)
   trace()
 }
@@ -465,7 +497,7 @@ const scopeObserver=typeof ResizeObserver==='function'?new ResizeObserver(()=>{
   if(w!==scopeWidth||h!==scopeHeight)trace(false)
 }):null
 function trace(sample=true){
-  const c=scope,g=c.getContext('2d'),scale=Math.min(devicePixelRatio,2)
+  const c=scope,g=c.getContext('2d'),scale=Math.min(2*devicePixelRatio,3)
   if(!scopeObserver||!scopeWidth||!scopeHeight)measureTrace()
   const w=Math.round(scopeWidth*scale),h=Math.round(scopeHeight*scale)
   if(!w||!h)return
@@ -475,6 +507,7 @@ function trace(sample=true){
   g.moveTo(0,h/2)
   g.strokeStyle='#8fe8d6'
   g.lineWidth=1.2*scale
+  g.lineJoin='round'
   if(sample){
     traceSamples=analyser&&(!context||context.state==='running')?samples:undefined
     if(traceSamples)analyser.getFloatTimeDomainData(traceSamples)
@@ -495,7 +528,7 @@ for(const area of [$('board'),$('keys'),$('melody')]){
       const column=Math.min(7,Math.max(0,Math.floor(8*(e.clientX-r.left)/r.width)))
       const b=area.children[gesture.row*8+column]
       down(e.pointerId,+b.dataset.midi)
-      const value=Math.round(gesture.d+100*(gesture.y-e.clientY)/r.height)
+      const value=Math.min(100,Math.max(0,Math.round(gesture.d+100*(gesture.y-e.clientY)/r.height)))
       if(+sliders[0].value!==value){
         sliders[0].value=value
         options()
@@ -540,7 +573,15 @@ for(const area of [$('board'),$('keys'),$('melody')]){
   }
 }
 function readyMessage(){
-  message(melody?'Ready · Play Z X C V B N K then comma. Overlap keys for one stroke.':'Ready · Try Z and B together for an open fifth.')
+  const join=physical?' Overlap keys for one stroke.':''
+  message(melody?'Ready · Play Z X C V B N K then comma.'+join:'Ready · Try Z and B together for an open fifth.')
+}
+function instructions(){
+  $('handGuide').hidden=!physical
+  $('soloGuide').hidden=!melody
+  $('pairGuide').hidden=melody
+  $('independentGuide').hidden=physical
+  if(ready)readyMessage()
 }
 function toggle(view){
   stop()
@@ -552,10 +593,9 @@ function toggle(view){
   $('board').hidden=view!=='board'
   $('keys').hidden=!keyboard
   $('melody').hidden=$('lesson').hidden=!melody
-  $('instrument').textContent=melody?'G major':keyboard?'Keyboard':'Fingerboard'
+  $('layoutName').textContent=melody?'G major':keyboard?'Keyboard':'Fingerboard'
   $('tip').textContent=melody?'Slide across a row to play. Drag up for a faster bow, down for a slower one.':keyboard?'Play with both hands. White keys follow the letter rows, black keys the rows above.':'Hold a note, then drag along its string. Touch two strings together to play a pair.'
-  $('teach').innerHTML=physical?(melody?soloGuide:guide):independentGuide
-  if(ready)readyMessage()
+  instructions()
 }
 $('showStrings').onclick=()=>toggle('board')
 $('showKeys').onclick=()=>toggle('keys')
@@ -570,7 +610,7 @@ $('glide').onclick=()=>slide(!sliding)
 // Relative travel preserves the current effort at the start of each drag.
 const surface=$('picture')
 surface.onpointerdown=e=>{
-  if(e.button!==0||expression)return
+  if(e.button!==0||expression||!instrument.hidden)return
   e.preventDefault()
   surface.setPointerCapture(e.pointerId)
   expression={id:e.pointerId,x:e.clientX,y:e.clientY,d:+sliders[0].value,p:+sliders[1].value}
@@ -619,13 +659,72 @@ window.addEventListener('resize',()=>{measureTrace();trace()})
 // The worklet provides all joint angles, forces and contact states. Draw
 // planar sections, with enlarged tendon and ligament widths for legibility.
 let physical=true
-const rest=new Float32Array(76)
+const rest=new Float32Array(79)
 rest.set(JSON.parse($('anatomy').dataset.rest),28)
 rest[3]=.122
+rest[4]=.026
+// The worklet reuses its one transferable buffer. Copy the tiny pose and
+// draw only the newest one, never blocking a packet on the renderer.
+const instrument=$('instrument'),state3d=$('renderState'),pose3d=rest.slice()
+const angles=document.querySelectorAll('#angles button')
+const guide=$('guide').textContent,tooltip=surface.title
+let view=-1,renderer,preparing,drawFrame=0,lane3d=0,stops3d=0
+function requestStage(){
+  if(drawFrame||!renderer||view<0||document.hidden)return
+  drawFrame=requestAnimationFrame(()=>{
+    drawFrame=0
+    if(view>=0)renderer.play(pose3d,lane3d,stops3d,physical,view)
+  })
+}
+function updateStage(p,lane,stops){
+  pose3d.set(p)
+  lane3d=lane
+  stops3d=stops
+  requestStage()
+}
+async function openStage(){
+  const bytes=Uint8Array.from(atob($('stageCode').textContent),c=>c.charCodeAt(0))
+  const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'))
+  const url=URL.createObjectURL(new Blob([await new Response(stream).arrayBuffer()],{type:'text/javascript'}))
+  try{
+    const module=await import(url)
+    return await module.start(instrument,setup,state3d,requestStage)
+  }finally{URL.revokeObjectURL(url)}
+}
+function showStage(){
+  const visible=view>=0&&!!renderer
+  instrument.hidden=!visible
+  surface.querySelector('svg').style.display=visible?'none':''
+  $('guide').textContent=visible?'Drag to orbit · pinch or scroll to zoom':guide
+  surface.title=visible?'Select the view again to reset the camera':tooltip
+  state3d.hidden=view<0
+  for(const button of angles)button.setAttribute('aria-pressed',String(+button.dataset.view===view))
+  requestStage()
+}
+for(const button of angles)button.onclick=()=>{
+  const next=+button.dataset.view
+  if(next===view&&renderer&&next>=0)renderer.reset(next)
+  view=next
+  showStage()
+  if(view<0||preparing||renderer)return
+  state3d.textContent='Preparing 3D…'
+  preparing=openStage().then(stage=>{
+    renderer=stage
+    showStage()
+  }).catch(error=>{
+    console.error(error)
+    view=-1
+    showStage()
+    state3d.hidden=false
+    state3d.textContent='3D unavailable · Play still works'
+  }).finally(()=>{preparing=undefined})
+}
+document.addEventListener('visibilitychange',requestStage)
+window.addEventListener('pagehide',e=>{if(!e.persisted)renderer?.dispose()})
 const bones=JSON.parse($('anatomy').dataset.bones)
 const fingerNames=['Index','Middle','Ring','Little']
 let watching=-1
-const seenPose=new Float32Array(76)
+const seenPose=new Float32Array(rest.length)
 const selectors=['Auto',...fingerNames].map((name,i)=>{
   const button=document.createElement('button')
   button.textContent=name
@@ -639,14 +738,11 @@ const selectors=['Auto',...fingerNames].map((name,i)=>{
   $('watch').append(button)
   return button
 })
-const guide=$('teach').innerHTML
-const soloGuide='Hold <kbd>X</kbd> for A on G. Change finger pressure and watch the pad compress. Keep holding and press <kbd>C</kbd> to change fingers.'
-const independentGuide='Each string has its own draw. Switch back to One bow to play with the hand and arm.'
 const ink='#ffeacc',mint='#86e0cd',gold='#ffc17b',coral='#ff8a77',quiet='#a9bec2'
 const reach=([x,y],r,t)=>[x+r*Math.cos(t),y+r*Math.sin(t)]
 function section(id){
   const g=$(id).getContext('2d')
-  g.setTransform(2,0,0,2,0,0)
+  g.setTransform(g.canvas.width/540,0,0,g.canvas.height/224,0,0)
   g.clearRect(0,0,540,224)
   g.lineCap=g.lineJoin='round'
   const path=(points,colour,width)=>{
@@ -759,8 +855,12 @@ function study(p){
   if(id<0)id=0
   for(let i=0;i<4;i++)selectors[i+1].classList.toggle('contact',p[42+10*i]>.001)
   const k=36+10*id
-  $('digits').textContent=fingerNames[id]+(p[k]?' · '+lanes(p[k]):' · lifted')
+  // During substitution two pads can touch, but only one sets the stop.
+  const state=p[k+6]>0?(p[k]?lanes(p[k]):'in contact'):(p[k]?'approaching '+lanes(p[k]):'lifted')
+  $('digits').textContent=fingerNames[id]+' · '+state
   $('onHair').textContent=mask?lanes(mask):!p[35]?'At rest':Math.abs(p[28]-p[29])>.0005?'Shifting':'Approach'
+  $('nearHair').textContent=p[76].toFixed(2)+' N'
+  $('farHair').textContent=p[77].toFixed(2)+' N'
   $('pad').textContent=p[k+6].toFixed(2)+' N'
   $('tension').textContent=p[k+7].toFixed(2)+' N'
   $('indent').textContent=((p[k+8]+p[k+9])*1000).toFixed(2)+' mm'
@@ -779,7 +879,7 @@ $('physical').onclick=()=>{
   $('physical').textContent=physical?'One bow':'Independent'
   $('physical').setAttribute('aria-pressed',String(physical))
   $('anatomy').hidden=!physical
-  $('teach').innerHTML=physical?(melody?soloGuide:guide):independentGuide
+  instructions()
   playerOptions()
   resetMeters()
 }
@@ -787,6 +887,22 @@ $('firm').oninput=playerOptions
 toggle(location.hash==='#strings'?'board':location.hash==='#piano'?'keys':'melody')
 playerOptions()
 study(rest)
+// Match both diagrams to the actual display. Shrinking the desktop buffer
+// threefold on a phone drops thin details on the ligaments and lettering.
+if(typeof ResizeObserver==='function'){
+  const diagrams=new ResizeObserver(entries=>{
+    for(const {target,contentRect} of entries){
+      if(!contentRect.width)continue
+      const scale=Math.min(2*devicePixelRatio,3)
+      target.width=Math.round(contentRect.width*scale)
+      target.height=Math.round(contentRect.height*scale)
+    }
+    if(physical)study(seenPose)
+  })
+  diagrams.observe($('fingerStudy'))
+  diagrams.observe($('armStudy'))
+}
+placeBow(rest,0)
 options()
 trace()
 scopeObserver?.observe(scope)

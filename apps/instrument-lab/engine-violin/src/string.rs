@@ -1,5 +1,6 @@
 use super::{
     RATE,
+    moving_span::{Contact, MovingSpan},
     rosin::{Law, Rosin},
 };
 
@@ -95,45 +96,136 @@ impl<const N: usize> Line<N> {
 // Its location and tuning were fitted in the studio, not measured on Il Cannone.
 struct Sleeve {
     outward: Line<64>,
-    far: Line<64>,
+    inward: Line<64>,
     speed: f64,
     out_bend: Bend<4>,
-    far_bend: Bend<4>,
-    far_tap: Tap,
+    in_bend: Bend<4>,
+    tap: Tap,
     inertia: f64,
 }
 
 impl Sleeve {
     const DISTANCE: f64 = 0.034;
     fn new(row: &[f64], period: f64, bend: f64) -> Self {
-        let far = 0.055 - Self::DISTANCE;
+        let far = AFTER - Self::DISTANCE;
         let mut out_bend = Bend::new();
-        out_bend.tune(Self::DISTANCE * period / (2. * row[0]), bend);
-        let mut far_bend = Bend::new();
-        let far_tap = Tap::new(far_bend.tune(far * period / row[0], bend));
+        let mut in_bend = Bend::new();
+        let time = Self::DISTANCE * period / (2. * row[0]);
+        let tap = Tap::new(out_bend.tune(time, bend));
+        in_bend.tune(time, bend);
         let omega = std::f64::consts::TAU * 440. * 2.0_f64.powf(4. / 12.);
         let k = omega * (row[2] / row[1]).sqrt();
         let stiffness = row[1] * k * (1. / (k * Self::DISTANCE).tan() + 1. / (k * far).tan());
         Self {
             outward: Line([0.; 64]),
-            far: Line([0.; 64]),
+            inward: Line([0.; 64]),
             speed: 0.,
             out_bend,
-            far_bend,
-            far_tap,
+            in_bend,
+            tap,
             inertia: RATE * stiffness / (omega * omega),
         }
     }
 
-    fn scatter(&mut self, head: usize, tap: Tap, wave: f64, z: f64) -> f64 {
-        let a = self.out_bend.pass(self.outward.read_tap(head, tap));
-        let b = -0.998 * self.far_bend.pass(self.far.read_tap(head, self.far_tap));
+    fn scatter(&mut self, head: usize, wave: f64, b: f64, z: f64) -> f64 {
+        let a = self.out_bend.pass(self.outward.read_tap(head, self.tap));
         // Midpoint work at the two ports changes the sleeve's kinetic energy.
         let v = (self.inertia * self.speed + z * (a + b)) / (self.inertia + z);
         self.speed = 2. * v - self.speed;
         self.outward.0[head & 63] = wave;
-        self.far.0[head & 63] = v - b;
-        v - a
+        self.inward.0[head & 63] = v - a;
+        v - b
+    }
+}
+
+const AFTER: f64 = 0.055;
+
+// A moving termination needs two one-way paths. G's last leg starts at
+// the sleeve. The other three start at their respective bridge notches.
+struct Leg {
+    tap: Tap,
+    outward: Line<64>,
+    inward: Line<64>,
+    out_bend: Bend<2>,
+    in_bend: Bend<2>,
+}
+
+impl Leg {
+    fn new(time: f64, bend: f64) -> Self {
+        let mut out_bend = Bend::new();
+        let mut in_bend = Bend::new();
+        let tap = Tap::new(out_bend.tune(time, bend));
+        in_bend.tune(time, bend);
+        Self {
+            tap,
+            outward: Line([0.; 64]),
+            inward: Line([0.; 64]),
+            out_bend,
+            in_bend,
+        }
+    }
+
+    fn returning(&mut self, head: usize) -> f64 {
+        self.in_bend.pass(self.inward.read_tap(head, self.tap))
+    }
+}
+
+// Reduction of fs_couple::floating_termination to the two transverse
+// swings of a rigid bar pivoted at the tailgut. For a uniform bar, the
+// head sees I/L² = m/3 and the axial preload gives stiffness sum(T)/L.
+// The four slots have the same velocity in each plane. No roll or flex.
+pub struct Tailpiece {
+    inertia: f64,
+    stiffness: f64,
+    mobility: f64,
+    position: [f64; 2],
+    speed: [f64; 2],
+}
+impl Tailpiece {
+    pub fn new(card: &[f64]) -> Self {
+        // Il Cannone part-volumes.tsv (mm³), assumed ebony as on the
+        // fingerboard. Pivot and string row at the drawing's two ends.
+        let inertia = 2. * RATE * 13706.5e-9 * 1210. / 3.;
+        let mut stiffness = 0.;
+        let mut impedance = 0.;
+        for row in card[..40].as_chunks::<10>().0 {
+            stiffness += row[1] / 0.105;
+            impedance += (row[1] * row[2]).sqrt();
+        }
+        Self {
+            inertia,
+            stiffness,
+            mobility: 1. / (inertia + stiffness / (2. * RATE) + impedance),
+            position: [0.; 2],
+            speed: [0.; 2],
+        }
+    }
+
+    fn midpoint(&mut self, plane: usize, drive: f64) -> f64 {
+        // Each incident velocity wave a contributes Z(2a - v) to the
+        // head. The four -Zv terms are on the left, in mobility.
+        let v = self.mobility
+            * (self.inertia * self.speed[plane] - self.stiffness * self.position[plane] + drive);
+        self.position[plane] += v / RATE;
+        self.speed[plane] = 2. * v - self.speed[plane];
+        v
+    }
+
+    pub fn step(&mut self, strings: &mut [StringState; 4], head: usize) {
+        for j in 0..2 {
+            let mut drive = 0.;
+            let incoming = strings.each_mut().map(|s| {
+                let leg = &mut s.planes[j].leg;
+                let a = leg.out_bend.pass(leg.outward.read_tap(head, leg.tap));
+                drive += 2. * s.z * a;
+                a
+            });
+            let v = self.midpoint(j, drive);
+            for (s, a) in strings.iter_mut().zip(incoming) {
+                // Retain the round-trip attenuation of the fixed support.
+                s.planes[j].leg.inward.0[head & 63] = 0.998 * (v - a);
+            }
+        }
     }
 }
 
@@ -255,49 +347,58 @@ struct Plane {
     to_bridge: Bend<1>,
     from_bridge: Bend<1>,
     finger: Bend<24>,
-    tail: Bend<4>,
-    after: Tap,
+    leg: Leg,
     sleeve: Option<Sleeve>,
-    lines: [Line; 4],
+    lines: [Line; 3],
     span: Span,
 }
 impl Plane {
     fn new(row: &[f64], period: f64, bend: f64, g_string: bool, distance: f64) -> Self {
-        let mut tail = Bend::new();
-        let after = Tap::new(tail.tune(distance / row[0] * period, bend));
+        let leg = Leg::new(distance * period / (2. * row[0]), bend);
         let sleeve = g_string.then(|| Sleeve::new(row, period, bend));
         Self {
             to_bridge: Bend::new(),
             from_bridge: Bend::new(),
             finger: Bend::new(),
-            tail,
-            after,
+            leg,
             sleeve,
             lines: std::array::from_fn(|_| Line([0.; 512])),
             span: Span::new(0.005 * GAUSS * period / row[0]),
         }
     }
     fn incident(&mut self, head: usize, near: Tap) -> (f64, f64) {
-        let tail = self.tail.pass(self.lines[3].read_tap(head, self.after));
+        let tail = if let Some(s) = &mut self.sleeve {
+            s.in_bend.pass(s.inward.read_tap(head, s.tap))
+        } else {
+            self.leg.returning(head)
+        };
         (
             self.to_bridge.pass(self.lines[0].read_tap(head, near)),
-            if self.sleeve.is_some() {
-                tail
-            } else {
-                -0.998 * tail
-            },
+            tail,
         )
     }
 
-    fn outside(&mut self, head: usize, near: Tap, delay: f64, reflection: f64) -> [f64; 2] {
+    fn outside(
+        &mut self,
+        head: usize,
+        near: Tap,
+        delay: f64,
+        reflection: f64,
+        rear: Option<(f64, f64)>,
+    ) -> [f64; 2] {
         let near = self.from_bridge.pass(self.lines[1].read_tap(head, near));
         let line = &self.lines[2];
-        let middle = line.read(head, delay);
         // The two taps flank the desired arrival to avoid extra delay.
-        let far = -reflection
-            * self.finger.pass(
-                0.74 * middle + 0.13 * (line.read(head, delay - 1.) + line.read(head, delay + 1.)),
-            );
+        let read = |d| {
+            0.74 * line.read(head, d) + 0.13 * (line.read(head, d - 1.) + line.read(head, d + 1.))
+        };
+        let far = if let Some((time, gain)) = rear {
+            -self
+                .finger
+                .pass(reflection * read(delay) + gain * read(time))
+        } else {
+            -reflection * self.finger.pass(read(delay))
+        };
         [near, far]
     }
     fn scatter(
@@ -312,16 +413,24 @@ impl Plane {
         let [left, right] = self.span.scatter(waves, jump);
         let mut tail = bridge - incident.1;
         if let Some(sleeve) = &mut self.sleeve {
-            tail = sleeve.scatter(head, self.after, tail, z);
+            tail = sleeve.scatter(head, tail, self.leg.returning(head), z);
         }
+        self.leg.outward.0[head & 63] = tail;
         for (line, y) in self
             .lines
             .iter_mut()
-            .zip([left, bridge - incident.0, right, tail])
+            .zip([left, bridge - incident.0, right])
         {
             line.0[head] = y;
         }
     }
+}
+
+// Same split as violin.py::bow and bowed_strings::SharedBow. The
+// unbonded hairs share tension and mass, not a solid rectangular EI.
+pub fn ribbon_strip() -> MovingSpan {
+    let ei = 9e9 * Hair::AREA.powi(2) / (4. * std::f64::consts::PI * 100.);
+    MovingSpan::new(RATE, Hair::LENGTH, Hair::MASS, 30., ei, 20., 64)
 }
 
 // Midpoint contact of the moving hair with the normal string port,
@@ -346,14 +455,26 @@ impl Follower {
     }
 }
 
+// cello_player::string_ends. The portion reaching the next stop crosses
+// the partly seated pad twice. Omit later bounces between the two pads.
+struct Rear {
+    time: f64,
+    twist: f64,
+    weight: f64,
+    reflection: f64,
+    twist_return: f64,
+}
+
 pub struct StringState {
     pub z: f64,
     pub traction: f64,
+    pub reactions: [f64; 2],
     length: f64,
     period: f64,
     bend: f64,
     planes: [Plane; 2],
     follower: Follower,
+    vertical: [f64; 2],
     hair: [Hair; 2],
     twist_span: Span,
     offset: f64,
@@ -369,10 +490,13 @@ pub struct StringState {
     pub speed: f64,
     pub pressure: f64,
     pub position: f64,
+    hair_offset: f64,
     station: f64,
     pub contact: f64,
     destination: f64,
     pad_open: Option<bool>,
+    bearing: f64,
+    rear: Option<Rear>,
     age: f64,
     reach_scale: f64,
     direction: f64,
@@ -389,7 +513,8 @@ pub struct StringState {
 }
 
 impl StringState {
-    pub fn new(row: &[f64], g_string: bool) -> Self {
+    pub fn new(row: &[f64], i: usize) -> Self {
+        let g_string = i == 0;
         let length = row[0];
         let beta = row[6] / length;
         let period = 2. * length * RATE * (row[2] / row[1]).sqrt();
@@ -397,18 +522,23 @@ impl StringState {
         let q = row[9];
         let bend = row[3] * row[2] * (RATE / row[1]).powi(2);
         let distance = if g_string {
-            Sleeve::DISTANCE * 0.5
+            AFTER - Sleeve::DISTANCE
         } else {
-            0.055
+            AFTER
         };
         let mut string = Self {
+            // Signed distances along the bridge arc at the card's
+            // nominal 26 mm bow station, from violin.py::bow.
+            hair_offset: [0.01690406, 0.00529954, -0.00557650, -0.01690406][i],
             traction: 0.,
+            reactions: [0.; 2],
             z: (row[1] * row[2]).sqrt(),
             length,
             period,
             bend,
             planes: std::array::from_fn(|_| Plane::new(row, period, bend, g_string, distance)),
             follower: Follower::default(),
+            vertical: [0.; 2],
             hair: [Hair::default(), Hair::default()],
             twist_span: Span::new(0.005 * GAUSS * twist_period / length),
             offset: 0.005 * GAUSS / length,
@@ -423,6 +553,8 @@ impl StringState {
             ratio: 1.,
             destination: 1.,
             pad_open: None,
+            bearing: 1.,
+            rear: None,
             age: 0.,
             reach_scale: 1.,
             active: false,
@@ -544,8 +676,14 @@ impl StringState {
             self.position = (self.position + dt * self.speed).clamp(0.055, 0.595);
             dv
         };
+        let at = self.position
+            + if player.is_some() {
+                self.hair_offset
+            } else {
+                0.
+            };
         for hair in &mut self.hair {
-            hair.position(self.position, change / dt);
+            hair.position(at, change / dt);
         }
         // Work nearer the bridge on a loaded stroke, retreat to the
         // fingerboard when playing lightly. Keep the E twist return causal.
@@ -595,8 +733,13 @@ impl StringState {
         let position =
             self.destination + (excursion * wrist.sine + scoop).min(1. - self.destination);
         let (position, glide) = if let Some(g) = player {
-            let rolling = if g.pad_force > 0. {
-                g.seating * excursion * wrist.sine
+            // The wrist keeps its phase, but each new fingertip must
+            // settle before it can rock. Use the Concert player's slow
+            // onset and slightly low centre (violin_player.py).
+            let rolling = if self.active && g.pad_force > 0. {
+                let depth = wrist.reach * self.reach_scale * ease((g.contact_time - 0.024) / 0.144);
+                let width = (depth / self.length).min(g.stop / 1.19);
+                g.seating * width * (wrist.sine + 0.19)
             } else {
                 0.
             };
@@ -615,16 +758,30 @@ impl StringState {
         self.shift = (self.shift - dt).max(0.);
         self.damping = (self.shift * 220.).min(0.85);
         self.pad_open = player.map(|g| g.pad_force == 0.);
+        self.bearing = 1.;
+        self.rear = None;
         if let Some(g) = player {
             // A soft stop absorbs the incoming wave while the finger
             // is coming down. At the board the pad presents its loaded
             // tangent stiffness times a relaxation time as an impedance.
             let p = g.pad_force;
             if p > 0. {
-                let impedance = super::player::pad_impedance(p);
-                self.damping = self
-                    .damping
-                    .max((1. - g.seating) * 0.8 + g.seating * 2. * self.z / (self.z + impedance));
+                let loss = |f| 2. * self.z / (self.z + super::player::pad_impedance(f));
+                self.damping = self.damping.max(loss(p));
+                self.bearing = g.seating;
+                if g.seating < 1. {
+                    let (ratio, reflection) = g
+                        .behind
+                        .map_or((1., 0.997), |(stop, f)| (1. - stop, 0.989 - loss(f)));
+                    let segment = ratio - self.beta - self.offset;
+                    self.rear = Some(Rear {
+                        time: segment * self.period - self.planes[0].finger.delay,
+                        twist: segment * self.twist_period,
+                        weight: (1. - g.seating).powi(2),
+                        reflection,
+                        twist_return: (-self.twist_loss * segment).exp(),
+                    });
+                }
             }
             if !self.active || g.load == 0. {
                 return 0.;
@@ -633,12 +790,25 @@ impl StringState {
             // The soloist lightens at each turn and gathers load as the
             // arm accelerates. A full attack pinch can choke short strokes.
             if g.melody {
-                return pressure * g.load * (0.15 + drive * 1.04 * self.speed.abs());
+                let speed = self.speed.abs();
+                // Start from rest against the current speed. Across a
+                // slur the moving arm can prepare the next contact.
+                let grip = if g.slur {
+                    0.17 + drive * (0.66 * g.ahead + 0.43 * speed)
+                } else {
+                    0.15 + drive * 1.04 * speed
+                };
+                // The duration of a live note isn't known in advance.
+                // Lean only once the player has held it, as in Concert.
+                let lean = ease((age - 0.18) / 0.42) * ease(1. - speed / 0.55);
+                return pressure * g.load * (grip + (0.42 * drive * speed).min(0.52) * lean);
             }
+            // Look ahead on the arm's actual draw, including on chords.
+            // The separate bows have a different speed and momentum.
             let grip = 0.17
-                + drive * (0.66 * motion(age + 0.032) + 0.43 * self.speed.abs())
-                + 0.66 * ease(1. - age / 0.09);
-            return pressure * grip * ease(age / 0.008) * g.load;
+                + drive * (0.66 * g.ahead + 0.43 * self.speed.abs())
+                + 0.46 * ease(1. - age / 0.09);
+            return pressure * grip * ease(age / 0.014) * g.load;
         }
         if moving {
             let drive = self.z * self.ratio / self.beta;
@@ -674,45 +844,86 @@ impl StringState {
         self.planes[plane].incident(head, self.near_tap)
     }
 
-    pub fn advance(
-        &mut self,
-        head: usize,
-        law: &Law,
-        bridge: [f64; 2],
-        incident: [(f64, f64); 2],
-    ) -> bool {
-        self.ratio += self.sweep;
-        let segment = self.ratio - self.beta - self.offset;
-        let delay = segment * self.period - self.planes[0].finger.delay;
+    fn reflection(&self) -> f64 {
         // In Independent a stop can arrive between two hand steps.
         let reflection = if self.pad_open.unwrap_or(self.destination == 1.) {
             0.997
         } else {
             0.989
         };
+        self.bearing * (reflection - self.damping)
+    }
+
+    pub fn contact_ports(&mut self, head: usize, engaged: f64) -> [Contact; 2] {
+        self.ratio += self.sweep;
+        let segment = self.ratio - self.beta - self.offset;
+        let delay = segment * self.period - self.planes[0].finger.delay;
+        // A steady load on the real ribbon must come to rest against
+        // the nut or fingerboard. As in Concert, only the sliding plane
+        // sees pad loss. Independent retains the free follower model.
+        let support = if self.pad_open.is_some() {
+            self.bearing
+        } else {
+            self.reflection()
+        };
+        let normal = &mut self.planes[1];
+        let rear = self.rear.as_ref().map(|r| (r.time, r.weight));
+        self.vertical = normal.outside(head, self.near_tap, delay, support, rear);
+        let arriving = normal.span.incoming(self.vertical);
+        let near = self.near_weight();
+        std::array::from_fn(|k| Contact {
+            fraction: (self.position + self.hair_offset) / Hair::LENGTH,
+            drive: engaged * self.pressure * [near, 1. - near][k],
+            mobility: 0.5 / self.z,
+            free: self.vertical[k] + arriving[k],
+        })
+    }
+
+    pub fn press_independent(&mut self, ports: [Contact; 2]) -> [f64; 2] {
         let a = self.near_weight();
         let b = 1. - a;
-        let [lateral, normal] = &mut self.planes;
-        let mobility = 0.5 / self.z;
-        let vertical = normal.outside(head, self.near_tap, delay, reflection - self.damping);
-        let arriving = normal.span.incoming(vertical);
-        let free = a * (vertical[0] + arriving[0]) + b * (vertical[1] + arriving[1]);
+        let free = a * ports[0].free + b * ports[1].free;
         let load = self
             .follower
-            .press(self.pressure, free, mobility * (a * a + b * b));
-        let loads = [a * load, b * load];
+            .press(self.pressure, free, ports[0].mobility * (a * a + b * b));
+        [a * load, b * load]
+    }
+
+    pub fn advance(
+        &mut self,
+        head: usize,
+        law: &Law,
+        bridge: [f64; 2],
+        incident: [(f64, f64); 2],
+        loads: [f64; 2],
+    ) -> bool {
+        let segment = self.ratio - self.beta - self.offset;
+        let delay = segment * self.period - self.planes[0].finger.delay;
+        let side = self.reflection();
+        let mobility = 0.5 / self.z;
+        let [lateral, normal] = &mut self.planes;
         normal.scatter(
             head,
             bridge[1],
             incident[1],
-            vertical,
+            self.vertical,
             loads.map(|f| f * mobility),
             self.z,
         );
-        let waves = lateral.outside(head, self.near_tap, delay, reflection - self.damping);
+        let rear = self
+            .rear
+            .as_ref()
+            .map(|r| (r.time, r.weight * r.reflection));
+        let waves = lateral.outside(head, self.near_tap, delay, side, rear);
+        let mut returned = self.bearing
+            * self.torsion_loss
+            * self.twist[1].read(head, segment * self.twist_period);
+        if let Some(r) = &self.rear {
+            returned += r.weight * r.twist_return * self.twist[1].read(head, r.twist);
+        }
         let spin = [
             -self.twist_return * self.twist[0].read_tap(head, self.twist_near_tap),
-            -self.torsion_loss * self.twist[1].read(head, segment * self.twist_period),
+            -returned,
         ];
         let back = lateral.span.incoming(waves);
         let twist = self.twist_span.incoming(spin);
@@ -731,6 +942,7 @@ impl StringState {
         };
         self.traction = force[0] + force[1];
         for i in 0..2 {
+            self.reactions[i] += loads[i];
             self.hair[i].advance(lag[i], force[i]);
         }
         lateral.scatter(
@@ -754,6 +966,35 @@ impl StringState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g0_tailpiece_stores_the_net_work_of_all_four_slots() {
+        let mut card = [0.; 40];
+        for (i, row) in card.as_chunks_mut::<10>().0.iter_mut().enumerate() {
+            row[1] = 45. + i as f64;
+            row[2] = 0.002 / (i + 1) as f64;
+        }
+        let z: [f64; 4] = std::array::from_fn(|i| (card[10 * i + 1] * card[10 * i + 2]).sqrt());
+        let mut bar = Tailpiece::new(&card);
+        let mut work = 0.;
+        for n in 0..2048 {
+            let mut incident = [0.; 4];
+            if n < 512 {
+                incident[n / 128] = (n as f64 * 0.023).sin();
+            }
+            let drive = (0..4).map(|i| 2. * z[i] * incident[i]).sum();
+            let v = bar.midpoint(0, drive);
+            for (a, impedance) in incident.into_iter().zip(z) {
+                work += impedance * (a * a - (v - a).powi(2)) / RATE;
+            }
+            let mass = bar.inertia / (2. * RATE);
+            let energy =
+                0.5 * (mass * bar.speed[0].powi(2) + bar.stiffness * bar.position[0].powi(2));
+            assert!((energy - work).abs() < 1e-15);
+        }
+        assert!(work > 0.);
+        assert_eq!(bar.midpoint(1, 0.), 0.);
+    }
 
     #[test]
     fn g1_bent_g_matches_the_travelling_root_at_one_khz() {
