@@ -469,7 +469,7 @@ function playbackClock(){
   const {player}=take;
   // After the last frame WebKit can replace duration with the next
   // seek target and stick there. Reopen the already verified blob
-  // before rewinding, including a direct replay or the last bar's loop.
+  // for an explicit seek. Native play() rewinds safely on its own.
   if(player.ended&&navigator.vendor.startsWith("Apple")){
     player.load();
     player.playbackRate=Number(speed.value);
@@ -500,7 +500,7 @@ function seekTo(t:number,restart=true){
   paint(true);
 }
 function failed(e:unknown){status.textContent=String(e);console.error(e)}
-function playTake(){leaveCycle();stopSlow();initial=false;stoppedProbe=-1;playbackClock().play().catch(failed)}
+function playTake(){leaveCycle();stopSlow();initial=false;stoppedProbe=-1;take.player.play().catch(failed)}
 function modes(menu:HTMLSelectElement,frequencies:number[]){
   const previous=menu.selectedIndex;
   menu.length=1;
