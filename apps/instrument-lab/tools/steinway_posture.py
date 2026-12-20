@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""Continuous two-hand posture rehearsal for Op 58. Offline authoring only.
+
+Constrained cubic trajectories of the two palms. A finger has a single
+landing point for its entire stroke, including a raised or moving key. Fit
+the landing points and both moving palms together. These are player choices,
+not mocap. Lengths in mm, angles in radians, time in seconds.
+"""
+import argparse
+import csv
+import json
+from pathlib import Path
+
+import numpy as np
+from scipy import sparse as sp
+from scipy.interpolate import BSpline
+from scipy.sparse.linalg import spsolve
+from steinway_fingering import BLACK, SIGN, key_x
+
+# In each hand's local frame x points to the little finger, y up and z
+# away from the bench. Digit 1 starts at the saddle joint, the others
+# at the four metacarpophalangeal joints. See concert_action.rs.
+ROOT = np.array([[-34., -14., -44.], [-32., 1., 3.], [-10., 4., 8.],
+                 [12., 1., 4.], [32., -5., -6.]])
+LENGTH = np.array([[48., 36., 25.], [47., 26., 21.], [50., 31., 22.],
+                   [46., 30., 21.], [38., 22., 18.]])
+PULP = 6.5*np.array([1.2, 1., 1.04, .99, .9])
+LOW = np.deg2rad([-98, -43, -28, -19, -14])
+HIGH = np.deg2rad([16, 18, 23, 32, 54])
+YAW = np.deg2rad([-48, -10, -1, 5, 16])
+BEND = np.deg2rad([72, 105, 105, 105, 105])
+COUPLE = np.array([.69, .6, .6, .6, .6])
+KNOT = .05
+ANGLE = 65.
+
+
+def arc(digit, flex):
+    # Complex endpoint relative to the first link. DIP follows PIP
+    # flexion (IP follows MCP in the thumb).
+    l1, l2, l3 = LENGTH[digit].T
+    theta = flex * (1 + COUPLE[digit])
+    return (l1 + l2*np.cos(flex) + l3*np.cos(theta),
+            l2*np.sin(flex) + l3*np.sin(theta))
+
+
+def solve_angles(digit, dx, down, dz):
+    """Invert the closing synergy, leaving all three lengths unchanged."""
+    target = np.sqrt(dx*dx + dz*dz + down*down)
+    lo = np.zeros_like(target)
+    hi = BEND[digit].copy()
+    for _ in range(20):
+        mid = (lo+hi)*.5
+        bigger = np.hypot(*arc(digit, mid)) > target
+        lo = np.where(bigger, mid, lo)
+        hi = np.where(bigger, hi, mid)
+    ux, uy = arc(digit, mid)
+    first = np.arctan2(down, np.hypot(dx, dz)) - np.arctan2(uy, ux)
+    return np.column_stack((np.arctan2(dx, dz), first, mid, mid*COUPLE[digit]))
+
+
+def contact_local(palms, d, x, y, z):
+    a, height, b, theta = palms.T
+    c, s = np.cos(theta/ANGLE), np.sin(theta/ANGLE)
+    return ((x-a)*c - (z-b)*s - ROOT[d, 0], height+ROOT[d, 1]-y,
+            (x-a)*s + (z-b)*c - ROOT[d, 2])
+
+
+def coords(seq):
+    return np.array([a["x"] for a in seq]), np.array([a["z"] for a in seq])
+
+
+def spline(times, knots):
+    return sp.csr_matrix(BSpline.design_matrix(times, knots, 3))
+
+
+def rowmap(matrix, weight):
+    return matrix.multiply(np.broadcast_to(weight, matrix.shape[0])[:, None]).tocsr()
+
+
+def fit(seq, begin, launch, end, *, rounds=13):
+    # Sample both ends and several points of every hold. A fast change
+    # in the middle of a sustaining chord must not break contact.
+    n = len(seq)
+    d = np.array([f["digit"]-1 for f in seq])
+    side = np.array([SIGN[f["hand"]] for f in seq])
+    black = np.array([f["key"] % 12 in BLACK for f in seq])
+    centre = np.array([f["centre"] for f in seq]) * side
+    key = np.array([key_x(f["key"]) for f in seq]) * side
+    x, z = coords(seq)
+    x *= side
+    top = black*12 + PULP[d]
+    times, ids, phase = [], [], []
+    for i in range(n):
+        h = np.linspace(launch[i], end[i], max(2, 1+int(np.ceil((end[i]-launch[i])/.042))))
+        times.extend((begin[i], (begin[i]+launch[i])*.5, *h))
+        ids.extend([i]*(2+len(h)))
+        phase.extend((0., .45, *([1.]*len(h))))
+    times, ids, phase = map(np.asarray, (times, ids, phase))
+    digit = d[ids]
+    timespan = (max(end)-min(begin))
+    knots = np.arange(-3, 5+int(np.ceil(timespan/KNOT)))*KNOT + min(begin)-1e-6
+    p = len(knots)-4
+    k = p*2
+    right = side[ids] > 0
+    palm = sp.vstack([sp.hstack([spline(times[~right], knots), sp.csr_matrix(((~right).sum(),p))]),
+                      sp.hstack([sp.csr_matrix((right.sum(),p)), spline(times[right], knots)])],
+                     format="csr")[np.argsort(right, kind="stable").argsort()]
+    pick = sp.csr_matrix((np.ones(len(ids)), (np.arange(len(ids)), ids)), shape=(len(ids), n))
+    init = []
+    for r in (-1, 1):
+        take = np.flatnonzero(side == r)
+        t = launch[take]
+        order = np.argsort(t)
+        init.extend(np.interp(knots[2:-2], t[order], centre[take][order]))
+    # Unknowns are spline control points, then individual fingertip
+    # placement on the top of each key. Scale twist to rim travel.
+    baseline = np.r_[init, np.full(k, 50.), np.full(k, -18.), np.zeros(k), x, z]
+    u = baseline.copy()
+
+    # Smoothing penalties on wrist speed and acceleration. The free
+    # resting position is a preference. Bone and key limits are hard.
+    def diff(order):
+        eye = sp.eye(p, format="csr")
+        for _ in range(order):
+            eye = eye[1:]-eye[:-1]
+        return sp.block_diag([eye, eye], format="csr")
+
+    amplitudes = np.repeat([40., 12., 26., 16.], k)
+    regular = sp.diags(1./np.r_[amplitudes, np.full(n, 3.), np.full(n, 18.)])
+    deltas = []
+    for r, scales in ((1, [24., 9., 13., 10.]), (2, [10., 5., 5., 5.])):
+        base = diff(r)
+        mat = sp.block_diag([base/s for s in scales], format="csr")
+        deltas.append(sp.hstack([mat, sp.csr_matrix((mat.shape[0], n*2))]))
+    smooth = sp.vstack(deltas, format="csr")
+    # Protect the two palm envelopes when the hands interleave. The left
+    # lane has been reflected, so the signed separation is their sum.
+    sep = sp.hstack([sp.eye(p), sp.eye(p), sp.csr_matrix((p, 3*k+2*n))], format="csr")
+    bound = sp.eye(len(u), format="csr")
+    lower = np.r_[np.full(k, -680.),np.full(k,33.),np.full(k,-68.),np.full(k,-33.),
+                  key-np.where(black,2.4,5.),np.where(black,55.,13.)]
+    upper = np.r_[np.full(k, 680.),np.full(k,78.),np.full(k,42.),np.full(k,33.),
+                  key+np.where(black,2.4,5.),np.where(black,105.,41.)]
+    shortest = np.hypot(*arc(digit,BEND[digit]))
+    longest = LENGTH[digit].sum(axis=1)
+    for iteration in range(rounds):
+        ctrl = u[:4*k].reshape(4,k).T
+        tx, tz = u[4*k:].reshape(2,n)[:,ids]
+        wrist = palm@ctrl
+        c, s = np.cos(wrist[:,3]/ANGLE), np.sin(wrist[:,3]/ANGLE)
+        downstroke = (10*(246-tz)/226 + 2.4)*phase
+        dx, dy, dz = contact_local(wrist, digit, tx, top[ids]-downstroke, tz)
+        X, Z = dx + ROOT[digit,0], dz + ROOT[digit,2]
+        length = np.sqrt(dx*dx + dy*dy + dz*dz)
+        J = [regular,smooth]
+        values = [regular@(u-baseline),smooth@u]
+        weight = min(10., .25*1.6**iteration)
+
+        def penalty(m, residual, scale):
+            mask = residual != 0.
+            if mask.any():
+                J.append(m[mask]*scale)
+                values.append(residual[mask]*scale)
+
+        penalty(bound, u-np.clip(u,lower,upper),weight*2)
+        penalty(sep, np.minimum(sep@u-95,0),weight)
+        # Chain rule from local distance and abduction constraints to
+        # the four palm coordinates and two fixed fingertip coordinates.
+        def local(error, gx, gy, gz, scale):
+            mask = np.flatnonzero(error)
+            if not len(mask):
+                return
+            a = (gx*c+gz*s)
+            b = (gz*c-gx*s)
+            jac = [-a,np.broadcast_to(gy,dx.shape),-b,(gz*X-gx*Z)/ANGLE,
+                   a,b-gy*phase*(10/226)]
+            J.append(sp.hstack([rowmap(m[mask], col[mask]) for col,m in
+                                zip(jac,[palm]*4+[pick]*2)],format="csr")*scale)
+            values.append(error[mask]*scale)
+
+        local(length-np.clip(length,shortest+1.,longest-1.7),
+              dx/length,dy/length,dz/length,weight)
+        local(length-.85*longest,dx/length,dy/length,dz/length,.028)
+        for angles, direction in ((LOW+.033,-1),(HIGH-.033,1),(YAW,0)):
+            gx, gz = np.cos(angles[digit]), -np.sin(angles[digit])
+            r = gx*dx + gz*dz
+            local(np.where(direction*r<0,0.,r),gx,0.,gz,weight if direction else .016)
+        J = sp.vstack(J,format="csr")
+        # Damp changes of active set when a fingertip is just inside
+        # either its curl or its extension limit.
+        step = spsolve((J.T@J+bound*(.002+.012*weight**2)).tocsc(),
+                       J.T@np.concatenate(values))
+        u -= np.clip(step,-30.,30.) * (.85 if iteration<rounds-2 else 1.)
+    ctrl = u[:4*k].reshape(4,k).T
+    x,z = u[4*k:].reshape(2,n)
+    return knots, ctrl, x*side, z
+
+
+def palms_at(knots, ctrl, t, side):
+    half = len(ctrl)//2
+    left = BSpline(knots,ctrl[:half],3)(t)
+    right = BSpline(knots,ctrl[half:],3)(t)
+    return np.where((side>0)[:,None],right,left)
+
+
+def rehearse(plan, dest, stop):
+    choices = json.loads((plan/"fingers.json").read_text())[:stop]
+    a = np.loadtxt(plan/"intent.csv", delimiter=",", skiprows=1, ndmin=2)[:stop]
+    launch = a[:,3]
+    begin = launch - .082/a[:,5]
+    end = a[:,4]+.012
+    knots, ctrl, x, z = fit(choices,begin,launch,end)
+    d = np.array([f["digit"]-1 for f in choices])
+    side = np.array([SIGN[f["hand"]] for f in choices])
+    black = np.array([f["key"]%12 in BLACK for f in choices])
+    top = black*12+PULP[d]
+    max_error = np.zeros(len(d))
+    for t, y in ((begin,top), (launch,top-10*(246-z)/226-2.4),(end,top-10*(246-z)/226-2.4)):
+        palms = palms_at(knots,ctrl,t,side)
+        dx,dy,dz = contact_local(palms,d,x*side,y,z)
+        length = np.sqrt(dx*dx+dy*dy+dz*dz)
+        angles = solve_angles(d,dx,dy,dz)
+        err = abs(length-np.hypot(*arc(d,angles[:,2])))
+        aerr = np.rad2deg(abs(angles[:,0]-np.clip(angles[:,0],LOW[d],HIGH[d])))
+        max_error = np.maximum(max_error,err)
+        if t is launch:
+            pitch = np.cumsum(angles[:,1:],axis=1)
+            a[:,7] = (x*side-palms[:,0])*.001
+        print("length error mm",np.round(err.max(),3),sum(err>.1),
+              "abduction excess °",np.round(aerr.max(),2),sum(aerr>1.),
+              "MCP range °",np.round(np.rad2deg([min(angles[:,1]),max(angles[:,1])]),1))
+    print("worst length", [(choices[i]["id"],round(float(max_error[i]),2))
+                           for i in np.argsort(max_error)[-5:]])
+    dest.mkdir(exist_ok=False,parents=True)
+    for f,tx,tz in zip(choices,x,z):
+        f.update(x=tx,z=tz)
+    a[:,8] = z*.001
+    with (dest/"intent.csv").open("x") as file:
+        writer = csv.writer(file,lineterminator="\n")
+        writer.writerow(["index","key","digit","launch_s","release_s","goal_m_s",
+                         "hammer_kg","offset_m","depth_m","pitch1","pitch2","pitch3"])
+        for row,angles in zip(a,pitch):
+            writer.writerow([*map(int,row[:3]),*row[3:],*angles])
+    with (dest/"fingers.json").open("x") as file:
+        json.dump(choices,file,separators=(",",":"))
+    with (dest/"posture.npz").open("xb") as file:
+        np.savez(file,ctrl=ctrl,knots=knots)
+    with (dest/"foot.csv").open("x") as file:
+        file.write((plan/"foot.csv").read_text())
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    cli.add_argument("plan",type=Path)
+    cli.add_argument("out",type=Path)
+    cli.add_argument("--limit",type=int)
+    args = cli.parse_args()
+    rehearse(args.plan,args.out,args.limit)

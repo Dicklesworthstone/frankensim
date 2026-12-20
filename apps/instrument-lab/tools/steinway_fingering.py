@@ -29,11 +29,13 @@ SIGN = {"L": -1, "R": 1}
 TRANSFER = {
     "L": {246, 336, 865, 876, 887, 898, 909, 1472, 1557, 1956, 2630,
           3534, 3545, 3556, 4089, 4174},
-    "R": {247, 337, 1473, 1558, 1958, 2625, 2689, 4090, 4175},
+    "R": {247, 337, 1473, 1558, 1958, 2625, 2673, 2674, 2689, 4090, 4175},
 }
 # Chosen fingerings, numbered from each thumb. Pivot over 1 on the B,
 # then land on 4 on the held F# to leave two fingers for the answer.
-FINGER = {"0": 5, "1": 4, "2": 3, "3": 1, "4": 4}
+FINGER = {"0": 5, "1": 4, "2": 3, "3": 1, "4": 4, "301": 2,
+          "2671": 3, "2672": 5, "2673": 1, "2674": 2,
+          "4108": 1, "4109": 5, "4110": 2, "4111": 4, "4112": 1, "4113": 5}
 
 # Approximate relaxed lateral projections, outer bounds about the knuckle
 # arch and interdigital reach of a large, trained adult hand. The articulated
@@ -137,6 +139,7 @@ def transition(prior, new, at):
     # Anticipate a quiet press earlier than a thrown chord. Keep the old
     # position until its sound can be handed to the damper mechanism.
     continuing, lifts = [], []
+    approach = min(a.note.launch - 82/a.note.velocity for a in new)
     cost = prior.cost if prior else 0.
     if prior:
         for old in prior.placed:
@@ -164,7 +167,7 @@ def transition(prior, new, at):
                     if old.digit == a.digit:
                         lead += dx / 2.8
                     limit = min(limit, a.note.launch - lead)
-            if limit >= at - 5:
+            if limit >= approach - 22 and limit == old.note.up:
                 continuing.append(old)
             elif limit < old.note.up:
                 lifts.append((old.index, limit))
@@ -176,7 +179,7 @@ def transition(prior, new, at):
         if pose_cost(trial, prior, at) is not None:
             shape = trial
         else:
-            lifts.append((old.index, at - 55))
+            lifts.append((old.index, approach - 30))
     solved = pose_cost(shape, prior, at)
     if solved is None:
         return None
@@ -254,6 +257,21 @@ def plan(events):
                 lead = min(132, 78 / s.velocity) + rest + transfer
                 b["up"] = min(b["up"], s.launch - lead)
             previous[identity] = a
+    # Leave a position as a hand. A bass currently held by 4 can also
+    # prevent the wrist moving to the next triad on 1, 2 and 3.
+    for side in "LR":
+        active = []
+        for group in grips(events, side):
+            centre = out[group[0][0]]["centre"]
+            arrive = min(s.launch - 82/s.velocity for _, s in group)
+            for i in active:
+                b = out[i]
+                dx = abs(centre-b["centre"])
+                if dx > 39:
+                    transport = 22 + (dx-39)/1.38
+                    b["up"] = min(b["up"], max(events[i].launch+24, arrive-transport))
+            active = [i for i in active if out[i]["up"] > arrive-210]
+            active.extend(i for i, _ in group)
     for a, s in zip(out, events):
         if a["up"] - s.launch < 18:
             raise ValueError(f"no dwell at {s.source}, {a['up']-s.launch:.1f} ms")
