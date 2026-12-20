@@ -375,6 +375,7 @@ mod owner {
         SpatialNonlinearWindingCircuit, SpatialNonlinearWindingError, SpatialNonlinearWindingStep,
         SpatialWindingConductor, fmt, magnitude, shared,
     };
+    use crate::winding::nonlinear::NonlinearWindingPort;
     #[cfg(feature = "magnetic-hysteresis")]
     use crate::spatial::vector_potential::induction::hysteretic::{
         SpatialHystereticInductionControls, SpatialHystereticInductionStep,
@@ -457,6 +458,7 @@ mod owner {
         fn same_problem(&self, other: &Self) -> bool;
 
         fn graph(&self) -> &CircuitGraph;
+        fn terminal_ports(&self) -> &[NonlinearWindingPort];
         fn time_s(&self) -> f64;
         fn state(&self) -> &[f64];
         fn currents_a(&self) -> &[f64];
@@ -569,6 +571,10 @@ mod owner {
 
         fn graph(&self) -> &CircuitGraph {
             Self::graph(self)
+        }
+
+        fn terminal_ports(&self) -> &[NonlinearWindingPort] {
+            Self::terminal_ports(self)
         }
 
         fn time_s(&self) -> f64 {
@@ -719,6 +725,10 @@ mod owner {
 
         fn graph(&self) -> &CircuitGraph {
             Self::graph(self)
+        }
+
+        fn terminal_ports(&self) -> &[NonlinearWindingPort] {
+            Self::terminal_ports(self)
         }
 
         fn time_s(&self) -> f64 {
@@ -1771,6 +1781,8 @@ where
             &closed,
             &step.report,
             &self.controls.newton,
+            circuit.terminal_ports(),
+            self.controls.terminal_voltage_tolerance_v,
             &step.native.y,
             sources,
             dt_s,

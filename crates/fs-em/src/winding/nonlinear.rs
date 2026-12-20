@@ -64,7 +64,8 @@ use fs_phs::{
     circuit::{Branch, CircuitDae, CircuitError, CircuitGraph, assemble_circuit},
 };
 use fs_solver::{
-    NewtonError, NewtonKrylovConfig, NewtonKrylovState, NewtonReport, SolverRunProgress,
+    GlobalizationDecision, NewtonError, NewtonKrylovConfig, NewtonKrylovState, NewtonReport,
+    NewtonStallDiagnosis, SolverRunProgress,
     finite_difference::{FallibleFiniteDifference, FiniteDifferenceError},
 };
 use std::{
@@ -319,6 +320,59 @@ pub(super) fn finite(v: f64) -> Result<f64> {
 }
 pub(super) fn positive(v: f64) -> bool {
     v.is_finite() && v > 0.0
+}
+
+/// True when Newton's line search rejected a step whose full linear correction
+/// is already at the IEEE-754 coordinate quantization floor of `x`.
+///
+/// On small-`dt` inductive steps, dividing a finite-precision flux increment
+/// `(psi(I) - psi(I_0)) / dt` amplifies 1-ULP quantization of `I` (and `A`) by
+/// `L / dt`, so the voltage residual lattice spacing `(L / dt) * ulp(I)` can
+/// exceed `controls.newton.absolute_tolerance` while staying within the
+/// physical terminal voltage, current and energy tolerances. In the Newton step
+/// `dx = -J^{-1} F`, the `1 / dt` factor cancels (`|dx| ~ |d_psi| / L`),
+/// exposing that `x` is already at the nearest representable `f64` root.
+pub(crate) fn newton_at_coordinate_floor(report: &NewtonReport, x: &[f64]) -> bool {
+    if report.diagnosis != Some(NewtonStallDiagnosis::LineSearchRejected) {
+        return false;
+    }
+    let Some(last) = report.history.last() else {
+        return false;
+    };
+    if last.decision != GlobalizationDecision::LineSearchRejected
+        || !last.linear_relative_residual.is_finite()
+        || last.linear_relative_residual > last.forcing
+        || !last.newton_step_norm.is_finite()
+    {
+        return false;
+    }
+    let x_norm = x.iter().map(|v| v * v).sum::<f64>().sqrt();
+    x_norm.is_finite() && x_norm > 0.0 && last.newton_step_norm <= 8.0 * f64::EPSILON * x_norm
+}
+
+/// Euclidean bound on the winding Newton residual vector implied by the
+/// physical terminal tolerances (`terminal_voltage_tolerance_v` on
+/// `CurrentInput` ports and `residual_scale_ohm * current_tolerance_a` on
+/// `VoltageInput` ports).
+pub(crate) fn terminal_residual_bound(
+    ports: &[NonlinearWindingPort],
+    terminal_voltage_tolerance_v: f64,
+) -> f64 {
+    ports
+        .iter()
+        .map(|port| {
+            let tol = match *port {
+                NonlinearWindingPort::CurrentInput => terminal_voltage_tolerance_v,
+                NonlinearWindingPort::VoltageInput {
+                    residual_scale_ohm,
+                    current_tolerance_a,
+                    ..
+                } => residual_scale_ohm * current_tolerance_a,
+            };
+            tol * tol
+        })
+        .sum::<f64>()
+        .sqrt()
 }
 pub(super) fn poll(cancelled: &mut impl FnMut() -> bool) -> Result<()> {
     if cancelled() {
@@ -1432,7 +1486,14 @@ impl<S: PlanarInductionHistory> TerminalContext<'_, S> {
         if result.progress != SolverRunProgress::Complete {
             return Err(NonlinearWindingError::Interrupted(result.progress));
         }
-        if !result.report.converged {
+        let quantization_floor = !result.report.converged
+            && newton_at_coordinate_floor(&result.report, &solver.x)
+            && result.report.residual_norm
+                <= terminal_residual_bound(
+                    self.terminal_ports(),
+                    controls.terminal_voltage_tolerance_v,
+                );
+        if !result.report.converged && !quantization_floor {
             return Err(NonlinearWindingError::NotConverged(result.report));
         }
         let trial = evaluate(&solver.x)?;
@@ -1669,5 +1730,97 @@ impl<'m> FieldTrial<PlanarNonlinearEddy<'m>, NonlinearEddyStep> {
             account,
             motional_voltage_v: None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fs_solver::NewtonIteration;
+
+    fn stalled_report(
+        diagnosis: Option<NewtonStallDiagnosis>,
+        decision: GlobalizationDecision,
+        linear_relative_residual: f64,
+        forcing: f64,
+        newton_step_norm: f64,
+        residual_norm: f64,
+    ) -> NewtonReport {
+        NewtonReport {
+            iterations: 1,
+            residual_norm,
+            converged: false,
+            history: vec![NewtonIteration {
+                iteration: 0,
+                residual_before: residual_norm,
+                residual_after: residual_norm,
+                forcing,
+                linear_relative_residual,
+                linear_iterations: 1,
+                newton_step_norm,
+                step_length: 0.000_976_562_5,
+                reduction_ratio: None,
+                decision,
+            }],
+            diagnosis,
+        }
+    }
+
+    #[test]
+    fn coordinate_floor_requires_sub_ulp_line_search_stall_with_solved_linear_step() {
+        let sub_ulp = stalled_report(
+            Some(NewtonStallDiagnosis::LineSearchRejected),
+            GlobalizationDecision::LineSearchRejected,
+            0.0,
+            0.5,
+            9.09e-17,
+            2.67e-10,
+        );
+        assert!(newton_at_coordinate_floor(&sub_ulp, &[1.0]));
+        assert!(!newton_at_coordinate_floor(&sub_ulp, &[0.0]));
+
+        let big_step = stalled_report(
+            Some(NewtonStallDiagnosis::LineSearchRejected),
+            GlobalizationDecision::LineSearchRejected,
+            0.0,
+            0.5,
+            1e-10,
+            2.67e-10,
+        );
+        assert!(!newton_at_coordinate_floor(&big_step, &[1.0]));
+
+        let bad_linear = stalled_report(
+            Some(NewtonStallDiagnosis::LineSearchRejected),
+            GlobalizationDecision::LineSearchRejected,
+            0.75,
+            0.5,
+            9.09e-17,
+            2.67e-10,
+        );
+        assert!(!newton_at_coordinate_floor(&bad_linear, &[1.0]));
+
+        let budget = stalled_report(
+            Some(NewtonStallDiagnosis::BudgetExhausted),
+            GlobalizationDecision::LineSearchAccepted,
+            0.0,
+            0.5,
+            9.09e-17,
+            2.67e-10,
+        );
+        assert!(!newton_at_coordinate_floor(&budget, &[1.0]));
+    }
+
+    #[test]
+    fn terminal_residual_bound_combines_current_and_voltage_input_ports() {
+        let ports = [
+            NonlinearWindingPort::CurrentInput,
+            NonlinearWindingPort::VoltageInput {
+                initial_voltage_v: 0.0,
+                residual_scale_ohm: 4.0,
+                current_tolerance_a: 1e-8,
+            },
+        ];
+        let bound = terminal_residual_bound(&ports, 3e-8);
+        assert!((bound - 5e-8).abs() <= 1e-22, "{bound:e}");
     }
 }

@@ -18,7 +18,7 @@ use crate::{
         end::{EndWindingInductance, EndWindingMode, EndWindingStep},
         nonlinear::{
             NonlinearWindingControls, NonlinearWindingInitial, NonlinearWindingPort, native_seed,
-            resistors::GraphResistorMaterial,
+            newton_at_coordinate_floor, resistors::GraphResistorMaterial, terminal_residual_bound,
         },
         ohmic,
     },
@@ -797,7 +797,11 @@ impl Terminal {
         if result.progress != SolverRunProgress::Complete {
             return Err(SpatialNonlinearWindingError::Interrupted(result.progress));
         }
-        if !result.report.converged {
+        let quantization_floor = !result.report.converged
+            && newton_at_coordinate_floor(&result.report, &solver.x)
+            && result.report.residual_norm
+                <= terminal_residual_bound(&self.layout.ports, controls.terminal_voltage_tolerance_v);
+        if !result.report.converged && !quantization_floor {
             return Err(SpatialNonlinearWindingError::NotConverged(result.report));
         }
         let trial = evaluate(&solver.x)?;

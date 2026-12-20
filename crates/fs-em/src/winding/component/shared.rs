@@ -827,13 +827,17 @@ pub(crate) fn close(
 
 /// Writes a closed step's ports: the native step-average conjugates `y` of
 /// the `sources` source ports, then minus each heat port's mean heat rate
-/// over `dt_s`; and its receipt, with the owner's residual and the Newton
-/// tolerance it met (the absolute one, or the relative one times the first
-/// residual).
+/// over `dt_s`; and its receipt, with the owner's residual and the tolerance
+/// it met (the Newton target when Newton converged directly, or at least the
+/// physical terminal balance bound when Newton stopped at the `f64` coordinate
+/// quantization floor).
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn publish(
     closed: &Closed,
     report: &NewtonReport,
     newton: &NewtonKrylovConfig,
+    terminal_ports: &[crate::winding::nonlinear::NonlinearWindingPort],
+    terminal_voltage_tolerance_v: f64,
     y: &[f64],
     sources: usize,
     dt_s: f64,
@@ -843,9 +847,17 @@ pub(crate) fn publish(
         .history
         .first()
         .map_or(report.residual_norm, |iteration| iteration.residual_before);
-    let tolerance = newton
+    let newton_tol = newton
         .absolute_tolerance
         .max(newton.relative_tolerance * initial);
+    let tolerance = if report.converged {
+        newton_tol
+    } else {
+        newton_tol.max(crate::winding::nonlinear::terminal_residual_bound(
+            terminal_ports,
+            terminal_voltage_tolerance_v,
+        ))
+    };
     outputs[..sources].copy_from_slice(&y[..sources]);
     for (rate, q) in outputs[sources..].iter_mut().zip(&closed.out) {
         *rate = -q / dt_s;

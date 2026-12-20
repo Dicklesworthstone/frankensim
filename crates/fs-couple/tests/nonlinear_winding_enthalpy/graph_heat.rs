@@ -360,6 +360,13 @@ fn the_declared_graph_and_the_heat_assembly_differ_by_the_booked_term() {
 /// whole interval. The kernel shortens it instead: each step ends with both
 /// cells inside the claim, and the circuit, the field and the cells all at
 /// the step's end time.
+///
+/// Continuing past the first four intervals approaches 300.01 K monotonically
+/// (`dt` shrinks down to ~6e-8 s as the remaining temperature margin shrinks
+/// toward zero) without spurious winding-Newton refusal at the `f64`
+/// coordinate-quantization floor, until the remaining margin falls below the
+/// thermal timeline's halving floor and `"cells"` refuses cleanly without
+/// advancing any state.
 #[test]
 fn the_declared_graph_shortens_the_interval_at_the_end_of_the_emissivity_claim() {
     let parts = parts(0.2, 0.2, 300.01, SLOPE);
@@ -367,25 +374,75 @@ fn the_declared_graph_shortens_the_interval_at_the_end_of_the_emissivity_claim()
     let (law, resistor) = port_laws(&parts, &start);
     let (mut system, electrical, cells) = heat_graph(&parts, &start, &law, &resistor);
     with_cx(|cx| {
-        for _ in 0..4 {
-            let report = system.step(DT, cx).unwrap();
-            let timeline = system.state::<TimelineState<'static>>(cells).unwrap();
-            let kelvin = [CELL, SINK].map(|id| timeline.simulation().temperature_k(id).unwrap());
-            println!("graph H3: {report:?}; cells {kelvin:?} K");
-            assert!(report.shortenings > 0 && report.dt_s < DT, "{report:?}");
-            assert!(kelvin.iter().all(|t| *t <= 300.01), "{kelvin:?}");
-            let circuit = system
-                .state::<PlanarWindingState<'static>>(electrical)
-                .unwrap()
-                .circuit();
-            let times = [
-                circuit.time_s(),
-                circuit.field().time_s(),
-                timeline.simulation().time_s(),
-            ];
-            for time in times {
-                assert_eq!(time.to_bits(), report.time_s.to_bits(), "{times:?}");
+        let mut accepted = 0usize;
+        let mut last_time_s = 0.0_f64;
+        let mut last_kelvin = [0.0_f64; 2];
+        let mut last_current_a = 0.0_f64;
+        let mut refused_node = None;
+        for step in 0..16 {
+            match system.step(DT, cx) {
+                Ok(report) => {
+                    accepted += 1;
+                    let timeline = system.state::<TimelineState<'static>>(cells).unwrap();
+                    let kelvin =
+                        [CELL, SINK].map(|id| timeline.simulation().temperature_k(id).unwrap());
+                    println!("graph H3 step {step}: {report:?}; cells {kelvin:?} K");
+                    assert!(report.shortenings > 0 && report.dt_s < DT, "{report:?}");
+                    assert!(kelvin.iter().all(|t| *t <= 300.01), "{kelvin:?}");
+                    let circuit = system
+                        .state::<PlanarWindingState<'static>>(electrical)
+                        .unwrap()
+                        .circuit();
+                    let times = [
+                        circuit.time_s(),
+                        circuit.field().time_s(),
+                        timeline.simulation().time_s(),
+                    ];
+                    for time in times {
+                        assert_eq!(time.to_bits(), report.time_s.to_bits(), "{times:?}");
+                    }
+                    assert!(
+                        system.ledger().energy_residual_j().abs() <= 1e-8,
+                        "step {step} energy residual {:e}",
+                        system.ledger().energy_residual_j()
+                    );
+                    last_time_s = report.time_s;
+                    last_kelvin = kelvin;
+                    last_current_a = circuit.currents_a()[0];
+                }
+                Err(fs_system::SystemError::Component { node, .. }) => {
+                    refused_node = Some(node);
+                    break;
+                }
+                Err(other) => panic!("unexpected refusal at step {step}: {other:?}"),
             }
+        }
+        // Must advance well past the old step-9 winding-Newton stall (dt ~ 1e-7 s)
+        // right up to the emissivity claim's 300.01 K ceiling, then refuse at
+        // `"cells"` rather than spuriously at `"winding"`.
+        assert!(accepted >= 11, "expected >= 11 shortened steps, got {accepted}");
+        assert!(
+            300.01 - last_kelvin[1] < 1e-8,
+            "sink should approach 300.01 K before thermal refusal: {last_kelvin:?}"
+        );
+        assert_eq!(refused_node.as_deref(), Some("cells"));
+
+        // Refusal at the thermal claim floor must leave every owner's state
+        // bit-for-bit at the last accepted step.
+        let timeline = system.state::<TimelineState<'static>>(cells).unwrap();
+        let circuit = system
+            .state::<PlanarWindingState<'static>>(electrical)
+            .unwrap()
+            .circuit();
+        assert_eq!(circuit.time_s().to_bits(), last_time_s.to_bits());
+        assert_eq!(circuit.field().time_s().to_bits(), last_time_s.to_bits());
+        assert_eq!(timeline.simulation().time_s().to_bits(), last_time_s.to_bits());
+        assert_eq!(circuit.currents_a()[0].to_bits(), last_current_a.to_bits());
+        for (cell, expected_k) in [CELL, SINK].into_iter().zip(last_kelvin) {
+            assert_eq!(
+                timeline.simulation().temperature_k(cell).unwrap().to_bits(),
+                expected_k.to_bits()
+            );
         }
     });
 }

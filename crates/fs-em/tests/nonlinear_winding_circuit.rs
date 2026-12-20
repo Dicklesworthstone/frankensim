@@ -493,3 +493,84 @@ fn source_refresh_refusals_work_budget_and_late_cancellation_preserve_both_histo
     );
     assert_eq!(retry.circuit().currents_a(), success.circuit().currents_a());
 }
+
+#[test]
+fn small_dt_accepts_coordinate_quantization_floor_within_terminal_tolerance_and_refuses_beyond_it()
+{
+    // First advance to a nonzero operating current so subsequent small-dt steps
+    // form `(psi(I) - psi(I_0)) / dt` with nonzero `I_0`.
+    let card = common::source(true, 1.0);
+    let p = common::problem(&card, 0.25);
+    let start = common::single(&p, &card, 1.0, 0.0, 12.0);
+    let biased = start
+        .step_to_candidate(
+            0.25,
+            vec![],
+            conductors(&card, 300.0),
+            &[12.0],
+            controls(),
+            &mut || false,
+        )
+        .unwrap()
+        .into_parts()
+        .0;
+    assert!(biased.currents_a()[0] > 0.5, "{:?}", biased.currents_a());
+
+    // At small `dt`, `(L / dt) * ulp(I)` exceeds `newton.absolute_tolerance`
+    // (1e-10 V) while staying well inside `terminal_voltage_tolerance_v` (1e-8 V).
+    let mut saw_floor = false;
+    let mut cur = biased.clone();
+    for tiny_dt in [2e-7, 1e-7, 5e-8, 2.5e-8] {
+        let small = cur
+            .step_to_candidate(
+                cur.time_s() + tiny_dt,
+                vec![],
+                conductors(&card, 300.0),
+                &[12.0],
+                controls(),
+                &mut || false,
+            )
+            .unwrap();
+        let step = small.step();
+        if !step.report.converged {
+            saw_floor = true;
+        }
+        assert!(
+            step.terminal_residual_v[0].abs() <= controls().terminal_voltage_tolerance_v,
+            "dt={tiny_dt:e} residual={:?}",
+            step.terminal_residual_v
+        );
+        assert!(
+            step.energy_residual_j.abs() <= controls().energy_tolerance_j,
+            "dt={tiny_dt:e} energy={:e}",
+            step.energy_residual_j
+        );
+        assert!(small.circuit().currents_a()[0] > cur.currents_a()[0]);
+        cur = small.into_parts().0;
+    }
+    assert!(
+        saw_floor,
+        "at least one small-dt step should exercise the coordinate-quantization floor path"
+    );
+
+    // When `dt` shrinks so far that even the nearest `f64` current cannot close
+    // `terminal_voltage_tolerance_v`, the solver must still refuse honestly
+    // rather than relaxing the caller's physical voltage tolerance.
+    let too_small_dt = 1e-11;
+    let refused = biased.step_to_candidate(
+        biased.time_s() + too_small_dt,
+        vec![],
+        conductors(&card, 300.0),
+        &[12.0],
+        controls(),
+        &mut || false,
+    );
+    assert!(
+        matches!(
+            refused,
+            Err(NonlinearWindingError::NotConverged(_) | NonlinearWindingError::Balance(_))
+        ),
+        "expected honest refusal at dt={too_small_dt:e}, got {:?}",
+        refused.err()
+    );
+}
