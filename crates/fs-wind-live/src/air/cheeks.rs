@@ -62,7 +62,8 @@ impl Pocket{
     /// cheeks and removes air from the duct. During the squeeze the
     /// buccinators take up the falling elastic load as the wall recedes.
     /// The pressure and flux follow from the wall and air dynamics.
-    pub fn step(&mut self,p:f64,glottal:f64,dt:f64)->f64{
+    /// Return displaced flow (m³/s) and the extra mid-step gas volume (m³).
+    pub fn step(&mut self,p:f64,glottal:f64,dt:f64)->(f64, f64){
         let preload=self.reference*Self::AREA;
         let ready=Self::K*0.0145;
         // The buccinators normally oppose most of the static load. Ease
@@ -87,12 +88,39 @@ impl Pocket{
             else if self.reference==0.{0.5}else{0.};
         self.intake=(0.00134*inspiration).min(self.used/dt);
         self.used=(self.used+dt*(glottal-self.intake)).max(0.);
-        Self::AREA*self.speed
+        (Self::AREA*self.speed, Self::AREA*(self.position - 0.5*dx))
     }
 
     #[cfg(feature="fine-grid")]
     pub fn probe(&self,through:f64)->[f64;6]{
         [Self::AREA*self.position*1e6,-Self::AREA*self.speed*1e6,self.closure,
          through*1e6,self.intake*1e6,self.used*1e6]
+    }
+}
+
+#[test]
+fn g3_inflated_cheeks_add_air_compliance_at_the_reed_port() {
+    use super::{Gas, Tract, Voicing};
+    let gas = Gas::room();
+    let dt = crate::DT;
+    // Start at force balance, then drive the wall both ways. The reed
+    // draw and the change in volume share one pressure increment.
+    for (position, force) in [(0., 0.), (0.010, 0.), (0.014, 0.), (0.010, 1.), (0.010, -1.)] {
+        let mut tract = Tract::new(gas, dt, Voicing::Open, true).unwrap();
+        let cell = tract.cells[tract.outlet].gain;
+        tract.pocket = Some(Pocket {
+            position,
+            reference: (Pocket::K * position + force) / Pocket::AREA,
+            inflation: 1.,
+            ..Pocket::default()
+        });
+        let (free, z) = tract.prepare(dt);
+        let dx = dt * dt * force / Pocket::MASS;
+        let compliance = dt / cell + (position + 0.5 * dx) * Pocket::AREA / gas.bulk;
+        let draw = 40e-6;
+        let dp = -(dt * draw + dx * Pocket::AREA) / compliance;
+        assert!((free - z * draw - 0.5 * dp).abs() < 1e-10);
+        tract.accept(draw);
+        assert!((tract.cells[tract.outlet].y - dp).abs() < 1e-10);
     }
 }

@@ -503,6 +503,8 @@ impl Branch {
 pub(crate) struct Tract {
     pocket: Option<cheeks::Pocket>,
     half_density: f64,
+    bulk: f64,
+    outlet_gain: f64,
     #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
     pairs: Option<lanes::AirwayPairs>,
     cells: Vec<Storage>,
@@ -699,6 +701,8 @@ impl Tract {
         let r = 0.0039;
         Some(Self {
             pocket:None,half_density:air.density*0.5,
+            bulk: air.bulk,
+            outlet_gain: 0.,
             #[cfg(all(target_arch = "wasm32", target_feature = "simd128", feature = "fine-grid"))]
             pairs: tree.then(|| lanes::AirwayPairs::pack(&paths, &cells, &skins, dt)),
             cells,
@@ -805,18 +809,26 @@ impl Tract {
             }
         }
         let p = &self.cells[self.outlet];
-        if let Some(c)=&mut self.pocket {
-            self.free-=p.gain*c.step(p.y,self.glottis_flow,dt);
+        self.outlet_gain = p.gain;
+        if let Some(c) = &mut self.pocket {
+            let (wall_flow, volume) = c.step(p.y, self.glottis_flow, dt);
+            // A compact pocket shares the oral pressure. In addition to
+            // moving the wall, its air takes V/K * dp/dt of the net flow.
+            // Eliminate that term before coupling the reed. The original
+            // cell and its thermal memories keep their own dimensions.
+            let fraction = 1. / (1. + p.gain * volume / (self.bulk * dt));
+            self.free = (self.free - p.gain * wall_flow) * fraction;
+            self.outlet_gain *= fraction;
         }
         (
             p.y + 0.5 * self.free + self.end_z * self.end_flow,
-            0.5 * p.gain + self.end_z,
+            0.5 * self.outlet_gain + self.end_z,
         )
     }
 
     pub fn accept(&mut self, flow: f64) {
         let p = &mut self.cells[self.outlet];
-        p.advance(self.free - p.gain * flow);
+        p.advance(self.free - self.outlet_gain * flow);
         if self.end_z > 0.0 {
             self.end_flow = 2.0 * flow - self.end_flow;
         }

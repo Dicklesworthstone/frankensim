@@ -83,16 +83,17 @@ def neighbour(notes,t,j):
         return j
     return j+1
 
-def circular(t):
+def circular(t,charge):
     """Pre-charge the cheeks, raise the tongue, then inhale nasally."""
     for fill,duration in zip(FILL,HOLD):
         dt=t-fill
-        if -1.<dt<1.2:
+        if -1.<dt<1.4:
             half=duration*.5
-            return (ramp((dt+.93)/.56)*ramp((1.18-dt)/1.02),
-                    ramp((dt+half+.055)/.055)*ramp((half+.055-dt)/.055),
+            fill_more=ramp((dt+.93)/.56)*ramp((1.36-dt)/1.20)
+            return (charge+(1-charge)*fill_more,
+                    ramp((dt+half+.065)/.065)*ramp((half+.12-dt)/.12),
                     ramp((dt+half)/.048)*ramp((half-dt)/.048))
-    return (0.,0.,0.)
+    return (charge,0.,0.)
 
 def shade_stroke(t,when,up):
     return (ramp((t-when+.214)/.317) if up else 1-ramp((t-when+.177)/.270))**.66
@@ -238,11 +239,13 @@ def minor_turn(line,j,t,support,opening,pressure):
     idx=neighbour(notes,t,j)
     when,dest=notes[idx]
     c=float(notes[j][1]==60)
-    ease=0.
+    # Successive turns can overlap. Use both withdrawals at the crossing
+    # so pressure does not jump as the nearest note changes.
+    ease=max((ramp((.09-abs(t-change-.026))/.076)
+              for (_,a),(change,b) in zip(notes,notes[1:]) if {a,b}=={59,60}),default=0.)
     if {dest,notes[idx-1][1]}=={59,60}:
         u=ramp((t-when+.048)/.096)
         c=u if dest==60 else 1-u
-        ease=ramp((.09-abs(t-when-.026))/.076)
     roll=max(0,support-.017*c*weight)
     change=loading(support)/loading(roll)
     opening*=change**.55
@@ -287,7 +290,7 @@ def lift(line,j,t,level,phase,support,opening,pressure):
         # Vary the speed of the lip roll independently of the jaw. Give
         # the first call a single accent at the break in the crescendo.
         hold=ramp((age-.126)/.84)*ramp((left-.132)/.64)
-        power=.82 if hold else .8
+        power=.8+.02*hold
         if hold:
             accent=0.
             if line['title']=='High cry':
@@ -352,9 +355,11 @@ def taper(note,left,span,last):
 def play(score, seconds):
     # 2 ms commands. The wind owner limits finger speed, breath and lip travel.
     which = 0
+    old_load,old_gap=0.,300.
     for i in range(seconds*500):
         t = i/500
         if which+1<len(score) and t>=score[which]['end']:
+            old_load,old_gap=support,opening
             which += 1
         line = score[which]
         notes = line['notes']
@@ -442,20 +447,6 @@ def play(score, seconds):
         restraint = (.14 if low else .085)*attack
         opening *= 1-restraint
         ratio *= (1-restraint)*(1-.03*attack)
-        if t-rest < .15:
-            # Change the embouchure during the rest without flicking the
-            # blades. Prepare the first pickup from an unloaded instrument.
-            u = ramp((t-rest)/min(.15,(start-rest)*.48))
-            old_load,old_gap = 0,300
-            if which:
-                previous=score[which-1]
-                _,old_load,old_gap = CHART[previous['notes'][-1][1]]
-                last_level = previous['effort'][-1][1]
-                old_load = max(0,old_load+.025*(last_level-.45))
-                prior_note=previous['notes'][-1][1]
-                old_gap *= (.715+.625*last_level)*taper(prior_note,0,1,1)[1]
-            opening = old_gap+u*(opening-old_gap)
-            support = old_load+u*(support-old_load)
         pressure = tonic*15*loading(base)*ratio
         for peak,amount in TURNS.get(line['title'],()):
             curl=amount*ramp(1-abs(t-peak+.029)/.097)
@@ -505,14 +496,14 @@ def play(score, seconds):
             # little ahead of the breath, easing off between the swells.
             # On the return leave less room between the blades.
             if line['title']=='First light':
-                rest,lean,drive,width,ease,gather=.022,.061,.042,.036,.021,.022
+                bias,lean,drive,width,ease,gather=.022,.061,.042,.036,.021,.022
             else:
-                rest,lean,drive,width,ease,gather=.010,.041,.046,.042,.038,.061
+                bias,lean,drive,width,ease,gather=.010,.041,.046,.042,.038,.061
             u=ramp((age-.09)/1.24)*ramp((left-.5)/1.84)
             phi=phase+.82*math.sin(age*1.45-.32)+.27*math.sin(age*3.6+.3)
             strength=u*(.55+.36*math.sin(age*1.51-.71)+.09*math.cos(age*2.03))*(.3+.94*level)
             pulse=strength*(math.sin(phi)+.17*math.sin(2*phi-.28))
-            roll=max(0,support+rest*u+lean*pulse)
+            roll=max(0,support+bias*u+lean*pulse)
             change=loading(support)/loading(roll)
             drift=ramp(age/2.3)*ramp((left-.5)/2.43)
             opening*=change**.82*(1+width*pulse)*(1-gather*drift)
@@ -524,12 +515,55 @@ def play(score, seconds):
             air,shift=drone(notes,t,j)
             opening*=air
             pressure*=air*shift
+        # On a long note bring the nearest raised pad back towards the
+        # rim. For low F sharp it is the thumb on the extension lever.
+        # Keep the pad clear during the slurs on either side. The player
+        # asks for a fraction of finger travel, never a vent area or pitch.
+        remaining=notes[j+1][0]-t if j+1<len(notes) else left
+        if length>1.4 and note in (54,59,61,62) and min(age,remaining)>.22:
+            u=ramp((age-.22)/.39)*ramp((remaining-.22)/.44)
+            phi=math.tau*line['rate']*age+.65*math.cos(2.1*t)
+            pulse=(.63+.28*math.cos(3.7*t)-.09*math.sin(1.48*t))*math.sin(phi)
+            if note==54:
+                height,sway,relax,turn,air,lag,width=.415,.021,.05,.027,.04,.015,-.013
+            elif note==62:
+                height,sway,relax,turn,air,lag,width=.53,.033,.038,.03,.026,-.01,.031
+            else:
+                height,sway,relax,turn,air,lag,width=.443,.038,.057,.030,.029,-.006,.027
+            roll=max(0,support+u*(turn*pulse-relax))
+            change=loading(support)/loading(roll)
+            opening*=change**.79*(1+u*width)
+            pressure*=change**(-.21)*(1+u*(air+lag*pulse))
+            support=roll
+            finger=(mask&-mask).bit_length()-1
+            shade=1+u*(height+sway*math.sin(phi-.43)-1)
+        if note==57 and line['title'] in ('First light','Remain'):
+            u=ramp((age-.18)/1.28)*ramp((left-.36)/1.43)
+            if line['title']=='Remain':
+                u*=.64*ramp(left/6.)
+            else:
+                u*=.46+.42*level
+            roll=max(0,support-.039*u)
+            change=loading(support)/loading(roll)
+            opening*=change**.6*(1+.022*u)
+            pressure*=change**(-.4)*(1+.229*u)
+            support=roll
         last=end-notes[-1][0]
         ease,gather=taper(note,left,line['release'],last)
         opening*=gather
         pressure *= ease*ramp(elapsed/(.58*lead))*ramp(left/(.53*line['release']))
+        if t-rest < .15:
+            # Interpolate from the actual last command, including the
+            # smaller jaw opening on both sides of the long drone.
+            u=ramp((t-rest)/min(.15,(start-rest)*.48))
+            opening=old_gap+u*(opening-old_gap)
+            support=old_load+u*(support-old_load)
         tongue = (.095 if low else .062)*ramp(elapsed/.03)*ramp((.61*lead+.009-elapsed)/.049)
-        inflate,seal,nose=circular(t)
+        # The cheeks round on the pickup, well before a nasal refill.
+        # Release the brace gradually, leaving the pressure to do the work.
+        charge=(.69 if line['title']=='The long breath' else .76)
+        charge*=ramp((elapsed-.07)/.67)*ramp(left/.56)
+        inflate,seal,nose=circular(t,charge)
         yield (f'96 {mask} {pressure:.5f} {opening:.5f} {tongue:.6f} {support:.7f} '
                f'{finger} {shade:.7f} {inflate:.7f} {seal:.7f} {nose:.7f}\n')
 

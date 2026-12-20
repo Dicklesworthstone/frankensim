@@ -9,7 +9,7 @@ type Solver = {
   duduk_bridle(freeGap:number):number
   duduk_play(mask:number,pressure:number,opening:number,support:number,tongue:number,shade:number):number
 }
-export type Gesture={key:number,mask:number,pressure:number,lip:number,gap:number,shade:number,bridle:number}
+export type Gesture={key:number,mask:number,pressure:number,push:number,lip:number,gap:number,shade:number,bridle:number}
 const samples=128,blocks=6,count=samples*blocks,width=102+jointsWidth+41
 const worker=self as unknown as {postMessage(data:unknown,transfer?:Transferable[]):void}
 const channel=new MessageChannel()
@@ -68,16 +68,16 @@ channel.port1.onmessage=()=>{
       now=next
     }
     if(!now)return
-    const {mask,pressure,gap,lip,shade}=now
+    const {mask,pressure,push,gap,lip,shade}=now
     const slot=slots[back]
     const t=performance.now(),out=slot?slot.subarray(3):new Float32Array(count*3+width)
     for(let j=0;j<blocks;j++){
-      // A short initial push against the closed tongue, followed by
-      // a 104 ms relaxation. The column and blades have to start on
-      // their own. Taper the driving pressure on the last exhalation.
-      const tongue=attack>41?.305:0
+      // Hold the tongue for 26 blocks (69 ms), just into the 104 ms
+      // relaxation of the initial push. Lifting earlier lets the air
+      // escape before a short low E can speak. No new stroke within a slur.
+      const tongue=attack>37?.305:0
       const u=Math.min(1,attack/39)
-      const air=release?lastAir*release/32:pressure*(1+.24*u*u*(3-2*u))
+      const air=release?lastAir*release/32:pressure*(1+push*u*u*(3-2*u))
       if(attack>0)attack--
       if(release>0)release--
       else lastAir=air

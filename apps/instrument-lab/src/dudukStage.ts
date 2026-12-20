@@ -460,7 +460,11 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       focus==='tip'?[14,38]:focus==='holes'?[length*.59,length*.57]:
       focus==='collar'?[55,107]:focus==='foot'?[length-58,135]:[length/2,length]
     instrument.position.set(-center-pan,focus==='left'?-63:focus==='right'?63:0,pad?-pad.z:0)
-    const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(.62*h/w)):focus==='tip'?-.083:gripView?.34:.135)
+    // Leave room above the rear vent for its lift marker, including
+    // the extra line of caption on the narrowest screens.
+    const compact=focus==='whole'&&h<335
+    const rise=compact?(w<340?.45:.56):.62
+    const tilt=slope+(focus==='whole'?Math.min(.72,Math.atan(rise*h/w)):focus==='tip'?-.083:gripView?.34:.135)
     pivot.rotation.set(cut?cutRoll+(face<0?Math.PI:0):roll,yaw,tilt,'ZYX')
     pivot.updateMatrixWorld(true)
     const reach=pad?23:focus==='tip'?11:focus==='foot'?19:focus==='lever'?30:14
@@ -495,7 +499,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     }
     const {dx,dy}=bounds(hi)
     camera.position.set(0,0,hi/zoom)
-    camera.setViewOffset(w,h,dx*w*.5,-(dy+.059)*h*.5,w,h)
+    camera.setViewOffset(w,h,dx*w*.5,-(dy+(compact?.145:.059))*h*.5,w,h)
     camera.updateMatrixWorld()
   }
   function draw(probe:Probe,view:string,anatomy:boolean){

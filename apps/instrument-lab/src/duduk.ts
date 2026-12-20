@@ -10,7 +10,11 @@ const select=(id:string)=>el<HTMLSelectElement>(id)
 const input=(id:string)=>el<HTMLInputElement>(id)
 const pressed=(button:HTMLElement,on:boolean)=>button.setAttribute('aria-pressed',String(on))
 const say=(message:string)=>{el('notice').textContent=message}
-const fail=(error:unknown)=>{say(String(error));console.error(error);btn('retry').hidden=false}
+const fail=(error:unknown)=>{
+  say(error instanceof Error?error.message:String(error))
+  console.error(error)
+  btn('retry').hidden=false
+}
 const play=btn('play'),cue=select('cue'),material=select('material'),seat=select('seat'),seek=input('seek')
 const clock=el('clock'),frame=select('frame'),audio=new Audio()
 const hand=select('hand'),finger=select('finger')
@@ -291,6 +295,9 @@ function setLive(on:boolean){
   if(on){
     say('');btn('retry').hidden=true
     try{live=performer(low,say)}catch(e){fail(e);return}
+    // No performance request should report into the keyboard. Revisit
+    // this page on return, even if a failed request left the cursor here.
+    pages.focus(-3);waitPage=-1
     if(!ready){edition++;trackRequest?.abort()}
     resumeAfterLoad=false
   }

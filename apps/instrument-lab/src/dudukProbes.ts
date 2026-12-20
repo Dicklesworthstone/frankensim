@@ -60,7 +60,9 @@ export class Pages{
         const far=[...this.cache.keys()].sort((a,b)=>Math.abs(b-this.anchor)-Math.abs(a-this.anchor))[0]!
         this.cache.delete(far)
       }
-    }).catch(error=>{if(!controller.signal.aborted)throw error}).finally(()=>{
+    }).catch(error=>{
+      if(!controller.signal.aborted)throw Error('Couldn’t load pressure samples at '+time(i*2),{cause:error})
+    }).finally(()=>{
       if(this.requests.get(i)===controller){this.active.delete(i);this.requests.delete(i)}
     })
     this.active.set(i,work)

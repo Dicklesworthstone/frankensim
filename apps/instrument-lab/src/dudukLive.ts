@@ -12,7 +12,8 @@ export function performer(take:Take,report:(message:string)=>void){
   const notes=Object.keys(take.chart).map(Number)
   const list=el('keys')
   const held=new Map<string,number>()
-  const shape:Gesture={key:-1,mask:0,pressure:0,lip:0,gap:300,shade:1,bridle:300}
+  let pending:{key:number,until:number}|undefined
+  const shape:Gesture={key:-1,mask:0,pressure:0,push:0,lip:0,gap:300,shade:1,bridle:300}
   const frames=768
   let output:AudioWorkletNode|undefined
   let current:Instant|undefined,ready=false,resetting=false,done=false,failed=false
@@ -30,16 +31,12 @@ export function performer(take:Take,report:(message:string)=>void){
   }
   function fail(error:unknown){
     if(done||failed)return
-    failed=true;disconnect();highlight(-1)
+    failed=true;current=undefined;disconnect();highlight(-1)
     for(const b of list.querySelectorAll('button'))b.disabled=true
     speed.textContent='Sound unavailable'
     report(String(error)+' · Select Play it to retry')
   }
-  function gesture(force=false){
-    if(done||failed)return
-    const key=Array.from(held.values()).at(-1)??-1
-    highlight(key)
-    if(!ready||resetting||context.state!=='running')return
+  function send(key:number,force=false){
     if(key===shape.key&&!force&&shape.bridle===bridle.valueAsNumber)return
     shape.bridle=bridle.valueAsNumber
     shape.key=key
@@ -52,8 +49,25 @@ export function performer(take:Take,report:(message:string)=>void){
       shape.gap=gap
       shape.lip=Math.max(0,load+lip.valueAsNumber)
       shape.pressure=gap*15*(1+1.915*shape.lip)/(1-.3*shape.lip)*air.valueAsNumber
+      // Leave the player's strongest breath at the end of the slider.
+      // An extra push there keeps the blades shut after the tongue lifts.
+      shape.push=Math.min(.24,Number(air.max)/air.valueAsNumber-1)
     }
     worker.postMessage({shape})
+  }
+  function gesture(force=false){
+    if(done||failed)return
+    const key=Array.from(held.values()).at(-1)??-1
+    highlight(key)
+    if(!ready||resetting||context.state!=='running'){
+      // A tap can end while the module loads or Web Audio resumes.
+      // Keep just the last attack. Never play a stale sequence on load.
+      if(key>=0)pending={key,until:performance.now()+500}
+      return
+    }
+    if(key<0&&pending&&performance.now()<pending.until)send(pending.key)
+    pending=undefined
+    send(key,force)
   }
   function press(id:string,key:number){
     if(key<0||key>=notes.length||done||failed||held.get(id)===key)return
@@ -65,10 +79,10 @@ export function performer(take:Take,report:(message:string)=>void){
     if(held.delete(id))gesture()
   }
   function stop(){
-    held.clear();highlight(-1)
+    pending=undefined;held.clear();highlight(-1)
     if(done||failed||resetting||!ready)return
     current=undefined;resetting=true
-    Object.assign(shape,{key:-1,mask:0,pressure:0,lip:0,gap:300,shade:1})
+    Object.assign(shape,{key:-1,mask:0,pressure:0,push:0,lip:0,gap:300,shade:1})
     worker.postMessage({reset:true,bridle:bridle.valueAsNumber})
   }
   function heard(e:MessageEvent){
@@ -147,7 +161,11 @@ export function performer(take:Take,report:(message:string)=>void){
       const target=document.elementFromPoint(e.clientX,e.clientY)?.closest('button')
       if(target?.parentElement===list)press(id,Array.from(list.children).indexOf(target))
     }
-    button.onpointerup=button.onpointercancel=button.onlostpointercapture=e=>release('p'+e.pointerId)
+    button.onpointerup=e=>release('p'+e.pointerId)
+    button.onpointercancel=button.onlostpointercapture=e=>{
+      const id='p'+e.pointerId
+      if(held.has(id)){pending=undefined;release(id)}
+    }
     button.onclick=e=>{
       if(e.detail===0){press('access',i);release('access')}
     }

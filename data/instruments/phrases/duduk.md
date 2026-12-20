@@ -71,6 +71,16 @@ Each body gets one continuous 424-second run from rest with the same
 sequence of commands. No recorded sound enters the model. The three
 instruments can play quite different notes under the same hands.
 
+### Bending a held note
+
+Choose **The catch**, then **Hands** and **Right index**. At 0:16.34
+the player lifts that pad for C♯. Watch it drift back towards the rim,
+then lift again before the release. Compare the effective gap with the
+curve in **Spectrum**. The score asks for a fraction of finger travel.
+The twelve clearances around the rim determine how much air gets out.
+The player also shades long B and D notes and uses the thumb lever
+on low F♯. Lip roll and breath continue to change during these gestures.
+
 ### How to get across a leap
 
 At 2:01.7 the player has to open the left index hole for G while
@@ -133,6 +143,15 @@ along this cane to its tip opening. For a hand adjustment we assume
 at least 150 ms to cross the full range. The three performances use
 the nominal setting throughout.
 
+For a fresh key press the player holds the tongue against the reed
+for about 69 ms while building pressure, then lifts it as the initial
+push eases. The push adds up to 24% to the sustained breath pressure,
+staying within the Air slider’s range for that fingering and lip setting.
+Sliding between held keys keeps the tongue off the reed.
+Even a brief tap gets 224 ms of breath before release. At the low end
+of Air there may be too little pressure to start the blades. Try raising
+Air gradually with a key down, then dipping it back to the same setting.
+
 ## What the hands and mouth solve
 
 Every 2 ms the score specifies movement goals. At 4 kHz the player
@@ -157,6 +176,10 @@ a proxy for the upper lip. A finite population of motor units supplies
 the slow squeeze, with twitch times informed by [Blair's lower lip
 study](https://pubmed.ncbi.nlm.nih.gov/3338522/). The oral reservoir uses
 a moving wall with a combined area of 24 cm² and 17 mm of travel.
+The cheeks round as the pressure rises, even between refills.
+Air in that extra space compresses at the pressure of the last oral
+cell. Both the wall motion and the changing pressure take up some of
+the flow that would otherwise reach the reed.
 [Cine MRI of circular breathing](https://pubmed.ncbi.nlm.nih.gov/25234541/)
 informs the sequence. The volume, muscle forces, timing and separate
 quasi-steady nasal intake are estimates.
