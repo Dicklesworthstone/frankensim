@@ -264,6 +264,94 @@ impl MultiratePlan {
     pub fn node_group(&self, node: NodeId) -> Option<usize> {
         self.node_group.get(node.0).copied()
     }
+
+    /// Exact rational substep duration `macro_dt / substeps` for `group_index`.
+    ///
+    /// # Errors
+    /// Returns [`fs_time::RationalClockError`] if `group_index` is out of
+    /// bounds, `macro_dt` is non-positive, or exact rational division overflows.
+    #[cfg(any(feature = "rational-clock", feature = "locomotion-systems"))]
+    pub fn rational_group_step_dt(
+        &self,
+        group_index: usize,
+        macro_dt: fs_time::RationalTime,
+    ) -> Result<fs_time::RationalTime, fs_time::RationalClockError> {
+        let Some(group) = self.groups.get(group_index) else {
+            return Err(fs_time::RationalClockError::ZeroSubdivisions);
+        };
+        if !macro_dt.is_positive() {
+            return Err(fs_time::RationalClockError::NonPositiveStep);
+        }
+        let substeps = u32::try_from(group.substeps)
+            .map_err(|_| fs_time::RationalClockError::Overflow)?;
+        macro_dt.divided_by(substeps)
+    }
+
+    /// Build a drift-free 128-bit rational macro clock spanning `macro_steps`
+    /// windows of exact duration `macro_dt` starting at `t0`.
+    ///
+    /// # Errors
+    /// Propagates [`fs_time::RationalClockError`] on non-positive `macro_dt`,
+    /// zero ticks, or endpoint/interior 128-bit overflow at admission.
+    #[cfg(any(feature = "rational-clock", feature = "locomotion-systems"))]
+    pub fn rational_macro_clock(
+        &self,
+        t0: fs_time::RationalTime,
+        macro_dt: fs_time::RationalTime,
+        macro_steps: u64,
+    ) -> Result<fs_time::RationalClock, fs_time::RationalClockError> {
+        if !macro_dt.is_positive() {
+            return Err(fs_time::RationalClockError::NonPositiveStep);
+        }
+        fs_time::RationalClock::uniform(t0, macro_dt, macro_steps)
+    }
+
+    /// Build a drift-free 128-bit rational substep clock for `group_index`
+    /// covering `macro_steps` macro windows of exact duration `macro_dt`.
+    ///
+    /// Every group clock shares exact rational endpoints `t0 + k * macro_dt`
+    /// with the macro clock at every integer macro step `k`.
+    ///
+    /// # Errors
+    /// Propagates [`fs_time::RationalClockError`] on invalid group index,
+    /// non-positive `macro_dt`, tick count overflow, or interior overflow.
+    #[cfg(any(feature = "rational-clock", feature = "locomotion-systems"))]
+    pub fn rational_group_clock(
+        &self,
+        group_index: usize,
+        t0: fs_time::RationalTime,
+        macro_dt: fs_time::RationalTime,
+        macro_steps: u64,
+    ) -> Result<fs_time::RationalClock, fs_time::RationalClockError> {
+        let step_dt = self.rational_group_step_dt(group_index, macro_dt)?;
+        let substeps = u64::try_from(self.groups[group_index].substeps)
+            .map_err(|_| fs_time::RationalClockError::TickCountOverflow)?;
+        let total_ticks = macro_steps
+            .checked_mul(substeps)
+            .ok_or(fs_time::RationalClockError::TickCountOverflow)?;
+        fs_time::RationalClock::uniform(t0, step_dt, total_ticks)
+    }
+
+    /// Exact rational LCM/GCD rendezvous alignment across every rate group in
+    /// this plan for macro step `macro_dt`.
+    ///
+    /// # Errors
+    /// Returns [`fs_time::RationalClockError`] if the plan has no rate groups,
+    /// `macro_dt` is non-positive, or any rate step overflows 128-bit bounds.
+    #[cfg(any(feature = "rational-clock", feature = "locomotion-systems"))]
+    pub fn rational_alignment(
+        &self,
+        macro_dt: fs_time::RationalTime,
+    ) -> Result<fs_time::MultirateAlignment, fs_time::RationalClockError> {
+        if self.groups.is_empty() {
+            return Err(fs_time::RationalClockError::EmptyRates);
+        }
+        let mut steps = Vec::with_capacity(self.groups.len());
+        for group_index in 0..self.groups.len() {
+            steps.push(self.rational_group_step_dt(group_index, macro_dt)?);
+        }
+        fs_time::MultirateAlignment::from_steps(&steps)
+    }
 }
 
 /// Summary of one accepted multirate macro step.
@@ -1024,6 +1112,45 @@ impl System {
             input_has_slower_remote,
             output_feeds_temperature,
         )
+    }
+
+    /// Advance one multirate macro step over `[t_k, t_{k+1}]` defined by
+    /// `macro_clock.at(macro_tick)`, converting the exact 128-bit rational step
+    /// via IEEE-754 round-to-nearest-even (`to_f64_subdivided(1)`).
+    ///
+    /// # Errors
+    /// Returns [`MultirateError::InvalidConfig`] if `macro_tick` is out of
+    /// range (`macro_tick >= macro_clock.total_ticks()`) or yields a
+    /// non-positive/non-finite step, or any [`MultirateError`] from
+    /// [`Self::step_multirate`].
+    #[cfg(any(feature = "rational-clock", feature = "locomotion-systems"))]
+    pub fn step_multirate_rational(
+        &mut self,
+        macro_clock: &fs_time::RationalClock,
+        macro_tick: u64,
+        plan: &MultiratePlan,
+        cx: &Cx<'_>,
+    ) -> Result<MultirateStepReport, MultirateError> {
+        if macro_tick >= macro_clock.total_ticks() {
+            return Err(MultirateError::InvalidConfig {
+                field: "rational_clock_tick_out_of_range",
+            });
+        }
+        let tick = macro_clock.at(macro_tick).map_err(|_| MultirateError::InvalidConfig {
+            field: "rational_clock_tick_out_of_range",
+        })?;
+        let dt_s = tick
+            .dt
+            .to_f64_subdivided(1)
+            .map_err(|_| MultirateError::InvalidConfig {
+                field: "rational_clock_non_positive_dt",
+            })?;
+        if !dt_s.is_finite() || dt_s <= 0.0 {
+            return Err(MultirateError::InvalidConfig {
+                field: "rational_clock_non_positive_dt",
+            });
+        }
+        self.step_multirate(dt_s, plan, cx)
     }
 
     /// Advance the system by at most `macro_dt_s` using the multirate schedule

@@ -1237,9 +1237,10 @@ fn g4_admission_parse_and_overflow_refusals() {
         Err(RationalClockError::InteriorOverflow)
     );
 
-    // 5. Atomic push_span refusal leaves existing clock completely unchanged.
+    // 5. Atomic push_span refusal leaves existing clock completely unchanged
+    //    for both endpoint Overflow and InteriorOverflow rejections.
     let mut atomic_clock =
-        RationalClock::uniform(RationalTime::ZERO, RationalTime::from_hz(60).unwrap(), 10).unwrap();
+        RationalClock::uniform(RationalTime::ZERO, RationalTime::from_hz(60).unwrap(), 60).unwrap();
     let snapshot = atomic_clock.clone();
     assert_eq!(
         atomic_clock.push_span(ClockSpan {
@@ -1249,6 +1250,18 @@ fn g4_admission_parse_and_overflow_refusals() {
         Err(RationalClockError::InteriorOverflow)
     );
     assert_eq!(atomic_clock, snapshot);
+
+    let mut atomic_clock_frac =
+        RationalClock::uniform(RationalTime::ZERO, RationalTime::from_hz(60).unwrap(), 10).unwrap();
+    let frac_snapshot = atomic_clock_frac.clone();
+    assert_eq!(
+        atomic_clock_frac.push_span(ClockSpan {
+            ticks: 3,
+            dt: dt_b
+        }),
+        Err(RationalClockError::Overflow)
+    );
+    assert_eq!(atomic_clock_frac, frac_snapshot);
 }
 
 // ---------------------------------------------------------------------------

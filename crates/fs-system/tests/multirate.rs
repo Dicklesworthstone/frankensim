@@ -784,3 +784,127 @@ fn multirate_cancellation_rolls_back_atomically() {
     assert_eq!(cancel_sys.steps(), 0);
     assert_eq!(cancel_sys.time_s().to_bits(), 0.0_f64.to_bits());
 }
+
+#[cfg(feature = "rational-clock")]
+#[test]
+fn rational_clock_multirate_alignment_and_zero_drift_stepping() {
+    use fs_time::{RationalClockError, RationalTime};
+
+    let build_pair = || {
+        let mut b = SystemBuilder::new();
+        let m = b
+            .add_with_tangent(
+                "mass",
+                Mass::new(0.02).unwrap(),
+                Motion {
+                    position_m: 0.04,
+                    velocity_m_s: 0.0,
+                },
+            )
+            .unwrap();
+        let s = b
+            .add_with_tangent("spring", Spring::new(1.5e3, 0.0).unwrap(), 0.04)
+            .unwrap();
+        let d = b
+            .add_with_tangent("damper", Damper::new(0.3).unwrap(), ())
+            .unwrap();
+        let body = b
+            .add_with_tangent("body", HeatCapacity::new(40.0).unwrap(), 300.0)
+            .unwrap();
+        b.common_flow(
+            b.port(m, "p").unwrap(),
+            &[b.port(s, "a").unwrap(), b.port(d, "a").unwrap()],
+        )
+        .unwrap();
+        b.boundary(b.port(s, "b").unwrap(), Box::new(|_, _, out| out[0] = 0.0))
+            .unwrap();
+        b.boundary(b.port(d, "b").unwrap(), Box::new(|_, _, out| out[0] = 0.0))
+            .unwrap();
+        b.heat_route(
+            b.port(d, "heat").unwrap(),
+            &[(b.port(body, "heat").unwrap(), 1.0)],
+            None,
+            RouteTemperature::Fixed(300.0),
+        )
+        .unwrap();
+        let sys = b.seal().unwrap();
+        let macro_dt = RationalTime::from_hz(60).unwrap();
+        let plan = sys
+            .plan_multirate(
+                macro_dt.to_f64_subdivided(1).unwrap(),
+                MultirateConfig {
+                    node_substeps: vec![(m, 8), (s, 8), (d, 8), (body, 1)],
+                    ..MultirateConfig::default()
+                },
+            )
+            .unwrap();
+        (sys, plan, m, body, macro_dt)
+    };
+
+    let (mut sys_rat, plan_rat, m_rat, body_rat, macro_dt) = build_pair();
+    let (mut sys_f64, plan_f64, m_f64, body_f64, _) = build_pair();
+
+    // 1. Exact rational LCM/GCD alignment across the 480 Hz fast group and 60 Hz slow group.
+    let align = plan_rat.rational_alignment(macro_dt).unwrap();
+    assert_eq!(align.rendezvous_period, macro_dt);
+    assert_eq!(align.base_step, Some(RationalTime::from_hz(480).unwrap()));
+    assert_eq!(align.ticks_per_rendezvous, vec![8, 1]);
+
+    // 2. Zero-drift 60,000-step (1,000 s) macro and 480,000-substep group clocks land at exact 1000 s.
+    let macro_clock = plan_rat
+        .rational_macro_clock(RationalTime::ZERO, macro_dt, 60_000)
+        .unwrap();
+    let fast_clock = plan_rat
+        .rational_group_clock(0, RationalTime::ZERO, macro_dt, 60_000)
+        .unwrap();
+    let slow_clock = plan_rat
+        .rational_group_clock(1, RationalTime::ZERO, macro_dt, 60_000)
+        .unwrap();
+    assert_eq!(macro_clock.end_time(), RationalTime::from_int(1000));
+    assert_eq!(fast_clock.end_time(), RationalTime::from_int(1000));
+    assert_eq!(slow_clock.end_time(), RationalTime::from_int(1000));
+    assert_eq!(
+        fast_clock.at(480_000).unwrap().time,
+        RationalTime::from_int(1000)
+    );
+    assert_eq!(
+        plan_rat.rational_group_step_dt(99, macro_dt),
+        Err(RationalClockError::ZeroSubdivisions)
+    );
+
+    // 3. Stepping via `step_multirate_rational` matches IEEE-754 rounded `step_multirate` bit-for-bit.
+    let gate = CancelGate::new_clock_free();
+    let dt_exact_f64 = macro_dt.to_f64_subdivided(1).unwrap();
+    with_cx(&gate, |cx| {
+        for tick in 0..10u64 {
+            let r_rat = sys_rat
+                .step_multirate_rational(&macro_clock, tick, &plan_rat, cx)
+                .unwrap();
+            let r_f64 = sys_f64
+                .step_multirate(dt_exact_f64, &plan_f64, cx)
+                .unwrap();
+            assert_eq!(r_rat.dt_s.to_bits(), r_f64.dt_s.to_bits());
+            assert_eq!(r_rat.time_s.to_bits(), r_f64.time_s.to_bits());
+        }
+        // Out-of-range macro tick refuses cleanly without mutating state.
+        let steps_before = sys_rat.steps();
+        let err = sys_rat
+            .step_multirate_rational(&macro_clock, 60_000, &plan_rat, cx)
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            MultirateError::InvalidConfig {
+                field: "rational_clock_tick_out_of_range"
+            }
+        ));
+        assert_eq!(sys_rat.steps(), steps_before);
+    });
+    assert_eq!(
+        sys_rat.state::<Motion>(m_rat).unwrap().position_m.to_bits(),
+        sys_f64.state::<Motion>(m_f64).unwrap().position_m.to_bits()
+    );
+    assert_eq!(
+        sys_rat.state::<f64>(body_rat).unwrap().to_bits(),
+        sys_f64.state::<f64>(body_f64).unwrap().to_bits()
+    );
+}
