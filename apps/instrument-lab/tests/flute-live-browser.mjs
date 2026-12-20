@@ -91,13 +91,22 @@ try{
   // Holding a note while moving focus must not activate the gallery
   // on Enter repeat or Space release. A fresh press still works.
   const room=page.locator('#room');
-  for(const code of ['Enter','NumpadEnter','Space']){
+  // Focusing another browsing context also blurs the window and
+  // releases the sounding note while the physical key is still down.
+  const focusFrame=await page.evaluateHandle(()=>{
+    const frame=document.createElement('iframe');
+    frame.style.cssText='position:fixed;width:1px;height:1px;pointer-events:none';
+    return document.body.appendChild(frame);
+  });
+  for(const blur of [false,true])for(const code of ['Enter','NumpadEnter','Space']){
     const before=await room.getAttribute('aria-pressed');
     await page.locator('#keyboard button').nth(7).focus();
     await page.keyboard.down(code);
+    assert.equal(await page.textContent('#note'),'A4');
+    if(blur)await focusFrame.evaluate(frame=>frame.contentWindow.focus());
     await room.focus();
     await page.keyboard.down(code);
-    assert.equal(await page.textContent('#note'),'A4');
+    assert.equal(await page.textContent('#note'),blur?'—':'A4');
     await page.keyboard.up(code);
     assert.equal(await page.textContent('#note'),'—');
     assert.equal(await room.getAttribute('aria-pressed'),before);

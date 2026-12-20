@@ -75,6 +75,7 @@ export class Flutist {
     // the embouchure or the phase of the player's diaphragm.
     this.repeat=key===this.key&&this.next[0]>0;
     if(!this.slur&&!this.repeat)this.airAge=0;
+    const prepared=this.down&&this.land ? this.age : 0;
     this.releasePending=false;
     this.from.set(this.next);
     this.age=0;
@@ -85,11 +86,19 @@ export class Flutist {
     // the high mode. Allow one minimum tap for the lower note to settle.
     if(blowing&&this.key>=71)this.upperUntil=this.time+tapMs*48;
     const dropping=this.time<this.upperUntil;
-    this.land=key===62&&!this.repeat&&(!blowing||dropping);
-    this.octave=this.land&&blowing&&(this.key===74||this.key===75);
+    // A wide drop into the bottom five notes can trap a higher mode
+    // before the next note, even when the bass is only a passing tone.
+    const bottom=key===62, drop=this.key-key;
+    this.land=bottom ? !this.repeat&&(!blowing||dropping) :
+      blowing&&key<=66&&drop>=9;
+    this.octave=this.land&&blowing&&(drop===12||(bottom&&drop===13));
     this.rise=blowing&&this.key<74&&key>=76;
     this.lead=this.repeat?7:blowing?13:0;
-    if(this.land)this.lead=this.octave?50:dropping?40:22;
+    if(this.land){
+      // A slide through a low fingering already started clearing the
+      // upper mode. Still allow a full key stroke on the way to D4.
+      this.lead=bottom&&this.octave ? 50 : dropping ? Math.max(22,40-prepared) : 22;
+    }
     this.key=key;
   }
 
@@ -128,21 +137,24 @@ export class Flutist {
         if(u[5+j]!==p.pads[j])this.moving=true;
       }
     }
-    if(this.land){
+    // Only bottom D needs the gentler sustained setting. The other
+    // bass notes meet their ordinary fingering at the end of the attack.
+    const bottom=this.key===62;
+    if(this.land&&(bottom||a<100)){
       // Close the long tube under the tongue. Clear it with the lips
       // still forward, then increase the supply and reach together.
       // Coming off the octave, allow the ringing second mode to decay
       // and retard the jet a little more before drawing the lips back.
       const set=ease(t/this.lead), settle=ease((a-15)/85);
-      const level=this.level, relax=ease((a-18)/68);
+      const level=this.level, relax=bottom?ease((a-18)/68):0;
       u[0]=a<0?this.from[0]*(1-ease(t/7)):
-        mix(p.attack[0]*.64**2,p.sustain[0]*.95**2,settle)*
+        mix(p.attack[0]*.64**2,p.sustain[0]*(bottom ? .95**2 : 1),settle)*
           (level*(1-.04*relax))**2*ease(a)*(1+.058*pulse);
       const distance=mix(p.attack[1]*(this.octave ? .72 : .64),p.sustain[1],settle);
       u[1]=mix(this.from[1],Math.min(.009874,level*distance*(1+.015*relax)*(1-.009*pulse)),set);
-      u[2]=mix(this.from[2],level*mix(p.attack[2]*1.1,p.sustain[2]*.86,settle),set);
+      u[2]=mix(this.from[2],level*mix(p.attack[2]*1.1,p.sustain[2]*(bottom ? .86 : 1),settle),set);
       u[3]=mix(this.from[3],level*mix(p.attack[3]*1.25,p.sustain[3],settle),set);
-      u[4]=mix(this.from[4],level*p.sustain[4]*.7*settle,set);
+      u[4]=mix(this.from[4],level*p.sustain[4]*(bottom ? .7 : 1)*settle,set);
       return;
     }
     // Support a wide leap gently while the previous mode decays.

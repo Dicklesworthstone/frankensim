@@ -310,23 +310,29 @@ keyboard.onpointerup=keyboard.onpointercancel=keyboard.onlostpointercapture=e=>r
 keyboard.oncontextmenu=e=>e.preventDefault();
 // The two Enter keys activate the same button but have independent keyups.
 const activationCodes=['Space','Enter','NumpadEnter'];
+// Blurring the window silences every note, but a physical key can
+// still be repeating when focus comes back on a different button.
+const playingKeys=new Set<string>();
 function targetKey(e:KeyboardEvent){
   if(activationCodes.includes(e.code))return indexAt(e.target as Element);
   return e.code.startsWith('Key')?codes.indexOf(e.code.slice(3)):-1;
 }
 window.addEventListener('keydown',e=>{
-  // A held note still owns its repeats if focus moves to a control.
-  if(e.repeat&&held.has(e.code)){e.preventDefault();return;}
+  if(e.repeat&&playingKeys.has(e.code)){e.preventDefault();return;}
+  if(!e.repeat)playingKeys.delete(e.code); // Key-up may have gone to another window.
   if(e.ctrlKey||e.altKey||e.metaKey)return;
   if(e.key==='Shift'){shift=true;display();return;}
   const i=targetKey(e);
   if(i<0)return;
   e.preventDefault();
-  if(!e.repeat)press(e.code,i);
+  if(!e.repeat){
+    playingKeys.add(e.code);
+    press(e.code,i);
+  }
 });
 window.addEventListener('keyup',e=>{
   if(e.key==='Shift'){shift=e.shiftKey;display();}
-  if(held.has(e.code))e.preventDefault();
+  if(playingKeys.delete(e.code))e.preventDefault();
   release(e.code);
 });
 window.addEventListener('blur',releaseAll);

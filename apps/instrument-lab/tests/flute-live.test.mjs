@@ -144,8 +144,8 @@ test('G3. Sliding on to A leaves the F sharp to G clutch in flight',()=>{
   assert.deepEqual([...b.next.subarray(5)],card.positions[69-62].pads);
 });
 
-test('G2. Low D survives a second tap under the tongue and an interrupted slide',()=>{
-  for(const [upper,via,ms] of [[74,62,2],[86,64,35]]){
+test('G2. Low D survives a second tap under the tongue and interrupted slides',()=>{
+  for(const [upper,via,ms] of [[74,62,2],[86,64,35],[81,65,75],[75,63,75]]){
     const p=voice();
     p.gesture(upper,1,.5);
     for(let i=0;i<202;i++)p.render(48,false);
@@ -161,7 +161,27 @@ test('G2. Low D survives a second tap under the tongue and an interrupted slide'
       air.set(p.inlet.subarray(0,48),offset);
       for(let j=0;j<48;j++)left[offset+j]=p.audio[2*j];
     }
-    for(const signal of [left,air])assert.ok(Math.abs(frequency(signal)-293.66)<10);
+    for(const signal of [left,air])assert.ok(Math.abs(frequency(signal)-293.66)<10,
+      `D4 after ${upper} via ${via} for ${ms} ms`);
+  }
+});
+
+test('G2. Wide descents settle in the bass register at the mouth and receiver',()=>{
+  for(const [top,bass] of [[74,64],[86,63]]){
+    const p=voice();
+    p.gesture(top,1,.5);
+    for(let i=0;i<202;i++)p.render(48,false);
+    p.gesture(bass,1,.5,true);
+    for(let i=0;i<150;i++)p.render(48,false);
+    const left=new Float32Array(48*100), air=left.slice();
+    for(let i=0;i<100;i++){
+      p.render(48,false);
+      air.set(p.inlet.subarray(0,48),48*i);
+      for(let j=0;j<48;j++)left[48*i+j]=p.audio[2*j];
+    }
+    const hz=440*2**((bass-69)/12);
+    for(const signal of [left,air])assert.ok(Math.abs(frequency(signal)-hz)<10,
+      `descent from ${top} to ${bass}`);
   }
 });
 

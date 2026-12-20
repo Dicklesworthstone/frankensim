@@ -12,10 +12,10 @@ player chooses two lip positions per fingering from the offline player.
 It interpolates at 1 ms knots, opens the tongue, centres the jet during
 the attack and moves the fingers. Overlapping notes up to a fourth
 apart carry the air through the fingering change, except on landing
-at low D. On wider leaps to other notes the player eases the breath to at most
-90% while changing fingering, returning to the selected level by
-125 ms. A faster
-tongue release supports the upper register on upward crossings.
+at low D. On wide leaps outside the prepared bass attacks below,
+the player eases the breath to at most 90% while changing fingering,
+returning to the selected level by 125 ms. A faster tongue release
+supports the upper register on upward crossings.
 The recital and live player share damped finger and spring strokes
 scaled to measured key transit times. A fingering change starts from
 the current openings. A cup already moving to its target keeps its
@@ -25,15 +25,21 @@ The model prescribes travel and assumes an inelastic stop.
 
 Low D gets 22 ms of preparation from rest, 40 ms on a drop from B4
 or higher, or 50 ms directly from a sounding D5 or E♭5. The player
-remembers the drop for 96 ms through intervening keys. A second tap
-before the tongue opens continues the same attack. The lips stay
-forward while the new mode builds. These are playing choices.
+remembers the drop for 96 ms through intervening keys. A descent of
+at least nine semitones into E♭4 through F♯4 also gets 40 ms of
+preparation, then returns to normal sustain over 100 ms. Sliding
+on to D4 counts preparation already spent, leaving at least 22 ms
+for the final key stroke. A second tap before the tongue opens
+continues the same attack. The lips stay forward while the new mode
+builds. These are playing choices.
 Vertical drags move the breath relative to the slider.
 An optional MIDI input uses absolute pitches 62–86, with velocity,
 CC2 or CC11 scaling breath across the same range as the slider.
 Release waits at least 96 ms on very short taps, counted after
-the preparation on low D. A new note can interrupt immediately. A
-quarter second of free decay precedes idle. The visual probes are
+the preparation on these bass attacks. A new note can interrupt
+immediately. Losing window focus releases held notes. Repeats of
+a still-held note key cannot activate another control on return.
+A quarter second of free decay precedes idle. The visual probes are
 instantaneous snapshots, sampled every second block during a key
 exchange, every sixth otherwise and once on the last decay block.
 
