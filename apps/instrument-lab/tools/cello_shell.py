@@ -4,12 +4,13 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy import signal, sparse
+from scipy import sparse
 from scipy.interpolate import LinearNDInterpolator
 from scipy.linalg import eigh
 from scipy.spatial import cKDTree
 
 from cello_receiver import SHELL, C, RHO, RATE
+from modal_response import kernels, microphone, propagation, receiver, response
 from elastic_attachment import Frame, arm, half_space, patch_frame, rectangle
 from radiating_surface import (Exterior, delays, geometry, half_space_inertance,
                                patches, radiation_loss)
@@ -565,71 +566,6 @@ def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False,
     if not np.all(np.isfinite(body)) or not np.all(damping > 0) or np.linalg.matrix_rank(ports) != 8:
         raise ValueError("Expected four independent notches in two planes")
     return body, xyz, flux, neck, surface
-
-
-def kernels(body, observation, acceleration=True, *, rate=RATE):
-    """Discrete unit-force Green functions from the Rust modal recurrence.
-
-    Propagation commutes with each linear modal equation. Apply delays to
-    its unit impulse before integrating to avoid a full score × modes array.
-    """
-    omega, loss = body[:, :2].T
-    w = omega/rate
-    alpha = np.sin(w)*loss/(2*omega)
-    b = alpha/(loss*(1+alpha))
-    a1, a2 = -2*np.cos(w)/(1+alpha), (1-alpha)/(1+alpha)
-    # Each pole envelope falls to 1e-9. Bound memory even if a future
-    # reduction contains very weakly damped or overdamped modes.
-    if np.any((a2 <= 0) | (a2 >= 1) | (a1*a1 >= 4*a2)):
-        raise ValueError("Expected underdamped shell modes")
-    count = np.ceil(2*np.log(1e-9)/np.log(a2)).astype(int)+len(observation)+3
-    # Metal frame modes can store energy for minutes. Keep their full
-    # decay. Eight float64 port kernels at the limit occupy 528 MiB.
-    if count.max() > 180*rate:
-        raise ValueError("Receiver impulse exceeds 180 seconds")
-    result = np.zeros((body.shape[1]-2, count.max()))
-    for i, n in enumerate(count):
-        src = np.zeros(n)
-        src[:len(observation)] = observation[:, i]
-        velocity = signal.lfilter([b[i], 0., -b[i]], [1., a1[i], a2[i]], src)
-        value = rate*np.diff(velocity, prepend=0.) if acceleration else velocity
-        result[:, :n] += body[i, 2:, None]*value
-    return result
-
-
-def response(forces, kernel):
-    result = np.zeros(len(forces))
-    for force, impulse in zip(forces.T, kernel, strict=True):
-        result += signal.oaconvolve(force, impulse)[:len(force)]
-    return result
-
-
-def propagation(model, point, far=False, *, rate=RATE):
-    """Retarded surface and aperture terms, one column per shell mode."""
-    _, xyz, flux, _, *surface = model
-    # A distant ray is referenced to a one-metre plane perpendicular
-    # to the direction. The image carries its own 1/R factor.
-    distance = 1-xyz @ point if far else np.linalg.norm(xyz-point, axis=1)
-    radius = np.ones(len(xyz)) if far else distance
-    # The adjacent velocity difference observes acceleration half a sample
-    # behind the clock, so subtract that half-step from the travel time.
-    samples, gain = distance*rate/C-.5, RHO/(4*np.pi*radius)
-    h = delays(samples, gain, flux)
-    if surface:
-        direction = point if far else (point-xyz)/distance[:, None]
-        combined = surface[0].impulse(samples, gain, direction, 0. if far else 1/distance,
-                                      flux, delays, rate)
-        combined[:len(h)] += h
-        h = combined
-    return h
-
-
-def receiver(model, point, far=False):
-    return kernels(model[0], propagation(model, point, far))
-
-
-def microphone(model, forces, angle):
-    return response(forces, receiver(model, [np.sin(angle), -np.cos(angle), 0.]))
 
 
 if __name__ == "__main__":

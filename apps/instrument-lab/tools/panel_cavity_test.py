@@ -7,12 +7,34 @@ from baffled_radiation import BaffledSurface, Screen, observe
 from duct_observation import volume_paths, receive_flows
 from elastic_alloy import axial_load, distributed_mass, yellow_gold
 from enclosed_fluid import Fluid, compression_form, wall_loss
+from modal_response import ReceiverPlan, record_loads
 from orthotropic_panel import Collar, Sheet, reduce_panel
 from panel_cavity import disk_quadrature
 from room_boundary import compression_paths, pressure_trains, receiver_images
 
 
 class PanelCavity(unittest.TestCase):
+    def test_g1_rig_force_measurement_across_partitions(self):
+        # A three-axis shaker applies timed impulses. The last response
+        # arrives after three block boundaries, even on the partial block.
+        frames, step = 41, 8
+        force = np.zeros((frames, 3))
+        force[3, 0], force[5, 1], force[8, 2] = 2., -3., .5
+        h = np.zeros((3, 33))
+        h[0, 3], h[1, 10], h[2, 32] = .5, 1., 4.
+        expected = np.zeros(frames)
+        expected[[6, 15, 40]] = 1., -3., 2.
+        blocks = [force[j:j+step] for j in range(0, frames, step)]
+        pressure, work = record_loads(((x, x*.01) for x in blocks), frames, h, 8000, step)
+        self.assertAlmostEqual(work, (4+9+.25)*.01/8000)
+        np.testing.assert_allclose(pressure[:frames], expected, atol=1.e-14)
+        recorder = ReceiverPlan(step, 2.)(frames, [h, -h])
+        for block in blocks:
+            recorder.observe(block)
+        np.testing.assert_allclose(recorder.finish(), [expected/2, -expected/2], atol=1.e-12)
+        with self.assertRaises(ValueError):
+            recorder.observe(force[:1])
+
     def test_g1_shaker_in_a_baffle(self):
         # One area element on the centreline, exactly 100 samples from
         # each pressure probe. Opposite faces have opposite normal velocity.

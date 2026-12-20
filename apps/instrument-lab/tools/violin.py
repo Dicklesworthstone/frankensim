@@ -7,12 +7,13 @@ from pathlib import Path
 import subprocess
 
 import numpy as np
-from scipy import fft, signal
 from scipy.io import wavfile
 
 import cello_shell as shell
 from cello_prelude import DATA, cylinder_impedance, hair_card
-from room_boundary import air_propagation, cavity_paths, diffuse_wall, paths
+from modal_response import (ReceiverPlan, cardioid, crossed_pair, cube_directions,
+                            record_loads, room_response)
+from room_boundary import air_propagation, diffuse_wall
 from violin_player import OPEN, GOLD_OPEN, perform
 from cello_alloy import yellow_gold, shielded_effusivity
 from violin_frame import Fittings
@@ -168,86 +169,22 @@ SOURCE = [4.3, 4.7, 1.48]
 SEATS = [[3.7, 6.6, 2.24], [6.75, 10.2, 1.28], [7.28, 6.38, 3.1]]
 
 
-def cardioid(cells, delta, axis):
-    """Unit on axis. Undo the mirror reflections at the receiving end."""
-    incoming = delta*np.where(cells % 2 == 0, 1., -1.)
-    cosine = (incoming @ axis)/(np.linalg.norm(axis)*np.linalg.norm(delta, axis=1))
-    return .5*(1+np.clip(cosine, -1., 1.))
+# Body orientation relative to the listening space.
+_C = np.cos(np.pi/6)
+FRAME = [[1., 0., 0.], [0., -.5, _C], [0., -_C, -.5]]
 
 
 def front_pair(distance=1.85):
-    """ORTF. Axes point along direct sound travel for cardioid()."""
-    # Fitted listening position. The default preserves the bass attacks
-    # in bar 99 of the simulated hall. It does not locate Perlman's mics.
-    # A stand straight ahead, just above the height of the bridge.
-    axis = np.array([0., 1., .12])
-    axis /= np.linalg.norm(axis)
-    right = np.cross([0., 0., 1.], axis)
-    right /= np.linalg.norm(right)
-    angle = np.deg2rad(55.)
-    centre = np.array(SOURCE)+distance*axis
-    return [(centre+side*.085*right, np.cos(angle)*axis-side*np.sin(angle)*right)
-            for side in (-1, 1)]
+    # Fitted listening position to preserve bass attacks in bar 99.
+    return crossed_pair(SOURCE, [0., 1., .12], distance, spacing=.17, opening=np.deg2rad(110.))
 
 
 def hall(model, order, seat=0, *, capsule=None):
-    """Long paths with molecular relaxation and individual wall histories."""
-    size = np.array(ROOM)
-    origin, mic = np.array(SOURCE), np.array(SEATS[seat])
-    if capsule is not None:
-        mic, axis = capsule
-    index = np.arange(-order, order+1)
-    cells = np.stack(np.meshgrid(index, index, index), axis=-1).reshape(-1, 3)
-    cells = cells[np.abs(cells).sum(axis=1) <= order]
-    delta = cells*size+np.where(cells % 2 == 0, mic, size-mic)-origin
-    c = np.cos(np.pi/6)
-    points = delta @ [[1., 0., 0.], [0., -.5, c], [0., -c, -.5]]
-    distance = np.linalg.norm(delta, axis=1)
-    pickup = cardioid(cells, delta, axis) if capsule is not None else None
+    mic, axis = capsule if capsule is not None else (SEATS[seat], None)
     floor, wall = diffuse_wall(.10), diffuse_wall(.16)
     walls = [(wall, wall), (wall, wall), (floor, wall)]
-    memory = 1024
-    # Exact directions through first reflections. Group only the departure
-    # direction of distant rays. Every image has its own flight and loss.
-    rays = np.stack(np.mgrid[-1:2, -1:2, -1:2], axis=-1).reshape(-1, 3)
-    rays = rays[np.any(rays, axis=1)]
-    rays = rays/np.linalg.norm(rays, axis=1)[:, None]
-    near = np.abs(cells).sum(axis=1) < 2
-    bins = np.argmax(points @ rays.T, axis=1)
-    bins[near] = len(rays)+np.arange(near.sum())
-    air = air_propagation(RATE, memory, .5)
-    paths = []
-    for i, point in enumerate(np.vstack((rays, points[near]))):
-        ids = np.flatnonzero(bins == i)
-        far = i < len(rays)
-        if not len(ids):
-            continue
-        kernel = shell.propagation(model, point, far=far, rate=RATE)
-        delays = (distance[ids]-1)*RATE/shell.C if far else np.zeros(1)
-        train = np.zeros(int(delays.max())+memory+1)
-        for j in range(0, len(ids), 512):
-            take = ids[j:j+512]
-            impulse = cavity_paths(cells[take], delta[take], walls, air)
-            if pickup is not None:
-                impulse *= pickup[take, None]
-            if abs(impulse[:, -16:]).max() > 1e-8:
-                raise ValueError("Unresolved acoustic memory")
-            if far:
-                impulse /= distance[take, None]
-            t = delays[j:j+512, None]
-            ix = t.astype(int)
-            k = ix+np.arange(memory)
-            np.add.at(train, k, impulse*(1-(t-ix)))
-            np.add.at(train, k+1, impulse*(t-ix))
-        paths.append((kernel, train))
-    length = max(len(h)+len(t)-1 for h, t in paths)
-    n = fft.next_fast_len(length, real=True)
-    projected = np.zeros((length, len(model[0])))
-    for first in range(0, len(model[0]), 16):
-        cols = slice(first, first+16)
-        spectrum = sum(fft.rfft(h[:, cols].T, n)*fft.rfft(t, n) for h, t in paths)
-        projected[:, cols] = fft.irfft(spectrum, n)[:, :length].T
-    return shell.kernels(model[0], projected, rate=RATE)
+    return room_response(model, ROOM, SOURCE, mic, order, FRAME, walls, RATE,
+                         air=air_propagation(RATE, 1024, .5), axis=axis, rays=cube_directions(1))
 
 
 def receiver(model, order, seat=0):
@@ -255,24 +192,9 @@ def receiver(model, order, seat=0):
         return hall(model, order, seat)
     if seat:
         raise ValueError("Second seat belongs to the recital hall")
-    # Source at shoulder height, belly tilted 30 degrees towards the listener.
-    # The room is an assumed chamber, unrelated to the recording venue.
-    side, source, mic = np.array([7., 11., 5.]), np.array([3.4, 3., 1.48]), np.array([3., 4., 1.88])
-    axis = np.arange(-order, order+1)
-    cells = np.stack(np.meshgrid(axis, axis, axis), axis=-1).reshape(-1, 3)
-    cells = cells[np.abs(cells).sum(axis=1) <= order]
-    delta = cells*side+np.where(cells % 2 == 0, mic, side-mic)-source
     wall, floor = diffuse_wall(.24), diffuse_wall(.10)
-    amplitude = paths(cells, delta, [(wall, wall), (wall, wall), (floor, wall)])
-    c = np.cos(np.pi/6)
-    points = delta @ [[1., 0., 0.], [0., -.5, c], [0., -c, -.5]]
-    observation = np.zeros((1, len(model[0])))
-    for point, gain in zip(points, amplitude, strict=True):
-        p = shell.propagation(model, point, rate=RATE)
-        if len(observation) < len(p):
-            observation = np.pad(observation, ((0, len(p)-len(observation)), (0, 0)))
-        observation[:len(p)] += gain*p
-    return shell.kernels(model[0], observation, rate=RATE)
+    return room_response(model, [7., 11., 5.], [3.4, 3., 1.48], [3., 4., 1.88],
+                         order, FRAME, [(wall, wall), (wall, wall), (floor, wall)], RATE)
 
 
 def replay_count(out, model):
@@ -288,35 +210,7 @@ def replay_count(out, model):
     return count
 
 
-class PressureBank:
-    """Causal pressure at all capsules, sharing each block of eight reactions."""
-    block = 4*RATE
-
-    def __init__(self, count, kernels):
-        self.tail = max(h.shape[1] for h in kernels)-1
-        self.n = fft.next_fast_len(self.block+self.tail, real=True)
-        self.responses = [fft.rfft(h, self.n) for h in kernels]
-        self.pending = np.zeros((len(kernels), self.tail))
-        self.channels = np.empty((len(kernels), count), dtype="<f4")
-        self.cursor = 0
-
-    def observe(self, force):
-        size = len(force)
-        if not 0 < size <= self.block:
-            raise ValueError("invalid pressure block length")
-        drive = fft.rfft(force.T, self.n)
-        for i, response in enumerate(self.responses):
-            p = fft.irfft(np.sum(drive*response, axis=0), self.n)
-            p[:self.tail] += self.pending[i]
-            self.pending[i] = p[size:size+self.tail]
-            self.channels[i, self.cursor:self.cursor+size] = p[:size]/FULL_SCALE
-        self.cursor += size
-
-    def finish(self):
-        if self.cursor != self.channels.shape[1] or not np.isfinite(self.channels).all():
-            raise ValueError("incomplete or invalid microphone pressure")
-        print("peak Pa", abs(self.channels).max(axis=1)*FULL_SCALE)
-        return self.channels
+PressureBank = ReceiverPlan(block=4*RATE, full_scale=FULL_SCALE)
 
 
 def pressure_bank(out, count, kernels):
@@ -349,50 +243,16 @@ def listen(out, model, order, seat=0, concert=False):
         return channels[:2].T if seat == 0 else channels[seat+1]
     count = replay_count(out, model)
     green = receiver(model, order, seat)
-    # The alloy's longest impulse spans over a minute. Partition it
-    # exactly at tile boundaries so each transform is used once per
-    # input block. Accumulate in the frequency domain across all eight
-    # ports and perform a single inverse FFT per output block.
-    block_size = 4*RATE
-    long = green.shape[1] > 2*block_size
-    if long:
-        parts = (min(count, green.shape[1])+block_size-1)//block_size
-        kernels = np.empty((8, parts, block_size+1), np.complex128)
-        for i, h in enumerate(green):
-            for k in range(parts):
-                kernels[i, k] = fft.rfft(h[k*block_size:(k+1)*block_size], 2*block_size)
-        del green
-        pending = np.zeros((parts, block_size+1), np.complex128)
-        scratch = np.empty(block_size+1, np.complex128)
-        pressure = np.zeros(count+2*block_size)
-    else:
-        pressure = np.zeros(count+green.shape[1]-1)
-    work = 0.
-    for j in range(0, count, block_size):
-        block = np.fromfile(out/"ports.bin", "<f4", block_size*29, offset=j*29*4).reshape(-1, 29)
-        forces = -block[:, 3:11].astype(float)
-        work += np.sum(forces*block[:, 11:19])/RATE
-        if long:
-            index = j//block_size
-            for force, kernel in zip(forces.T, kernels, strict=True):
-                incoming = fft.rfft(force, 2*block_size)
-                for k, part in enumerate(kernel):
-                    if j+k*block_size >= count:
-                        break
-                    np.multiply(part, incoming, out=scratch)
-                    pending[(index+k) % parts] += scratch
-            current = pending[index % parts]
-            pressure[j:j+2*block_size] += fft.irfft(current)
-            current.fill(0)
-        else:
-            for force, h in zip(forces.T, green, strict=True):
-                wave = signal.oaconvolve(force, h)
-                pressure[j:j+len(wave)] += wave
+    def reactions():
+        with (out/"ports.bin").open("rb") as f:
+            for start in range(0, count, PressureBank.block):
+                n = min(count-start, PressureBank.block)
+                rows = np.fromfile(f, "<f4", 29*n).reshape(n, 29)
+                yield -rows[:, 3:11].astype(float), rows[:, 11:19]
+    pressure, work = record_loads(reactions(), count, green, RATE, PressureBank.block)
     print("work J", work, "peak Pa", np.max(abs(pressure)))
-    if not np.isfinite(pressure).all() or work <= 0:
-        raise ValueError("invalid shell work or microphone range")
-    # Preserve pressure in floating-point Pa/2 even for an over-range
-    # observation. Encoding is forbidden until both seats fit one scale.
+    if work <= 0:
+        raise ValueError("Invalid bridge work")
     return (pressure[:count]/FULL_SCALE).astype("<f4")
 
 
