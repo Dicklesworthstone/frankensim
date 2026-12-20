@@ -4,6 +4,8 @@
 //! For transverse motion the two restoring coefficients are prestress `T` and
 //! flexural rigidity `EI` (`fs_nlmodal::prestressed_beam_omega`). For extension
 //! use `EA` and zero.
+//! The same representation serves cableways, belt conveyors and
+//! tensioned webs carried by translating or pivoting roller supports.
 //!
 //! When a `BalancedCarrier` is attached, all contacts across `k >= 1` supports
 //! draw linear and angular momentum from ONE shared moving body:
@@ -873,7 +875,7 @@ impl<const N: usize> SharedFollower<N> {
             return [0.; N];
         }
         // Center lever arms around the single active contact when non-overlapping
-        // so single-string bowing does not inject artificial torque from arc offset.
+        // so a single loaded support imparts no artificial offset torque.
         let pivot = if active.len() == 1 {
             self.arms[active[0]]
         } else {

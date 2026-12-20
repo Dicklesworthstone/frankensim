@@ -5,7 +5,7 @@ use super::{
     impedance::TranslatingMount,
     moving_span::Contact,
     rosin::{Law, Rosin},
-    section::AllpassSection,
+    short_span::ShortSpan,
 };
 
 #[derive(Clone, Copy)]
@@ -189,71 +189,7 @@ impl AxialNode {
     }
 }
 
-// Waves between two quadrature points on the 10 mm Pitteroff ribbon.
-// The transverse crossing takes 1.26 to 4.38 steps on these wires,
-// the torsional crossing less than one. As in bowed_strings::Span,
-// scatter the fractional delay orthogonally in both directions.
-struct Span {
-    queue: [[f64; 2]; 8],
-    n: usize,
-    slot: usize,
-    section: Option<AllpassSection>,
-    state: [f64; 2],
-}
-
-impl Span {
-    fn new(time: f64) -> Result<Self, Invalid> {
-        if !(0. ..9.).contains(&time) {
-            return Err(Invalid::Singular);
-        }
-        Ok(Self {
-            queue: [[0.; 2]; 8],
-            n: time as usize,
-            slot: 0,
-            section: (time.fract() != 0.)
-                .then(|| AllpassSection::from_delay(time.fract()))
-                .transpose()
-                .map_err(|_| Invalid::Singular)?,
-            state: [0.; 2],
-        })
-    }
-
-    fn direct(&self) -> f64 {
-        if self.n == 0 {
-            self.section.map_or(1., |s| s.coefficient())
-        } else {
-            0.
-        }
-    }
-
-    fn incoming(&self, outside: [f64; 2]) -> [f64; 2] {
-        let x = if self.n == 0 {
-            outside
-        } else {
-            self.queue[self.slot]
-        };
-        std::array::from_fn(|i| {
-            self.section
-                .map_or(x[1 - i], |s| s.scatter(x[1 - i], self.state[1 - i]).0)
-        })
-    }
-
-    fn scatter(&mut self, outside: [f64; 2], jump: [f64; 2]) -> [f64; 2] {
-        let mut x = [outside[0] + jump[0], outside[1] + jump[1]];
-        let back = self.incoming(x);
-        if self.n > 0 {
-            std::mem::swap(&mut x, &mut self.queue[self.slot]);
-            self.slot += 1;
-            if self.slot == self.n {
-                self.slot = 0;
-            }
-        }
-        if let Some(section) = self.section {
-            self.state = std::array::from_fn(|i| section.scatter(x[i], self.state[i]).1);
-        }
-        [back[0] + jump[0], back[1] + jump[1]]
-    }
-}
+type Span = ShortSpan<8>;
 
 // Half-width times the two-point Gauss coordinate gives the offset.
 pub(super) const GAUSS: f64 = 0.5773502691896258;
@@ -348,7 +284,7 @@ impl Plane {
             leg,
             sleeve,
             lines: std::array::from_fn(|_| Line([0.; 512])),
-            span: Span::new(edge * period / row[0])?,
+            span: Span::new(edge * period / row[0]).map_err(|_| Invalid::Singular)?,
         })
     }
     fn incident(&mut self, head: usize, near: Tap) -> (f64, f64) {
@@ -525,7 +461,8 @@ impl StringState {
             follower: Follower::default(),
             vertical: [0.; 2],
             axial: [AxialNode::default(), AxialNode::default()],
-            twist_span: Span::new(strip.edge() * twist_period / length)?,
+            twist_span: Span::new(strip.edge() * twist_period / length)
+                .map_err(|_| Invalid::Singular)?,
             offset: strip.edge() / length,
             beta,
             twist_period,

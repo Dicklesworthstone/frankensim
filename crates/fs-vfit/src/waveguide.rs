@@ -17,6 +17,9 @@ use fractional::FractionalPair;
 /// Authored lossless dispersion with retained bidirectional allpass storage.
 pub mod dispersion;
 pub mod flexural;
+pub mod causal_transit;
+pub mod guide_span;
+pub mod short_span;
 use dispersion::DispersionStage;
 
 /// Parameters of an initially quiescent bidirectional characteristic line.

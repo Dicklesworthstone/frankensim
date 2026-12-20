@@ -44,6 +44,8 @@ use fs_sparse::{Coo, Csr, DirectOrdering, LdltError, LdltFactor, LdltOptions, Sy
 
 /// Exact zero-order-hold realization of mass-normalized damped modes (moved from fs-couple, M1.1-W1a).
 pub mod time;
+/// Modal response of a prestressed span under travelling supports.
+pub mod moving_span;
 /// Reciprocal wave-port closure for mass-normalized modes.
 pub mod wave_ports;
 

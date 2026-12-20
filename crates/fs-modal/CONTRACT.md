@@ -1807,6 +1807,14 @@ loss in joules. All modes share a clock. With no modes the support is
 clamped. G1 compares both solvers on a two-foot foundation and checks
 that accumulated port work equals dissipation after free decay.
 
+`moving_span` resolves a sine basis under travelling point forces. It
+accepts span mass, prestress, bending rigidity and a finite modal count.
+The support solve can include the rigid translation and rotation of a
+common carrier. G1 checks the pinned beam and taut cable compliance.
+G0 checks work and unilateral release across three sheaves. It assumes
+small transverse displacements and omits convective inertia. A change
+of loading position does not move the stored modal coordinates.
+
 ## No-claim boundaries
 - Certified damping covers lightly damped (underdamped) modes only. A real
   pole refuses, and so does a non-PSD diagonal. The radii are floating-point

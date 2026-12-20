@@ -3,19 +3,30 @@
 edition = "2024"
 [features]
 double-rate = []
+[dependencies]
+fs-math = { path = "../crates/fs-math" }
 ---
 #![forbid(unsafe_code)]
 //! Offline force probes for the travelling-wave bow junction. No audio input.
-//! Cargo script, std only. Input is SI material rows, passive bridge modes,
+//! Cargo script. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
 //! Optional `--short-spans` follows the sleeve and `--bend-guide`, before
 //! the termination or bow. Resolve short dispersive paths from the contact
 //! to the bridge and back. Leave moving paths and the afterlength unchanged.
 //! Use `--pivot-clear SECONDS` instead of `--roll` with the same three geometric
 //! offsets to hold each loaded pair in plane, then pivot off the trailing side.
-mod causal_transit;
-mod guide_span;
-mod moving_span;
+#[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
+pub mod causal_transit;
+#[path = "../crates/fs-vfit/src/waveguide/guide_span.rs"]
+pub mod guide_span;
+#[path = "../crates/fs-modal/src/moving_span.rs"]
+pub mod moving_span;
+#[path = "../crates/fs-vfit/src/waveguide/error.rs"]
+pub mod waveguide;
+#[path = "../crates/fs-vfit/src/waveguide/section.rs"]
+pub mod section;
+#[path = "../crates/fs-vfit/src/waveguide/short_span.rs"]
+pub mod short_span;
 #[path = "../crates/fs-tribo/src/rosin_thermal/finite_memory.rs"]
 pub mod finite_memory;
 #[path = "../crates/fs-modal/src/wave_ports.rs"]
@@ -192,56 +203,7 @@ impl Twist {
     }
 }
 
-// A lossless short span between two work ports. Each direction has
-// integer travel followed by a scattering junction for the remaining
-// fraction of a step. The 2x2 scattering matrix is orthogonal. Keep
-// the direct term explicit for a transit shorter than one time step.
-#[derive(Clone)]
-struct Span {
-    delay: f64,
-    fifo: Vec<[f64; 2]>,
-    index: usize,
-    a: f64,
-    b: f64,
-    state: [f64; 2],
-}
-
-impl Span {
-    fn new(delay: f64) -> Self {
-        assert!((0.0..64.).contains(&delay));
-        let a = (1. - delay.fract()) / (1. + delay.fract());
-        Self {
-            delay,
-            fifo: vec![[0.; 2]; delay as usize],
-            index: 0,
-            a,
-            b: (1. - a * a).sqrt(),
-            state: [0.; 2],
-        }
-    }
-
-    fn direct(&self) -> f64 {
-        if self.fifo.is_empty() { self.a } else { 0. }
-    }
-
-    fn incoming(&self, outside: [f64; 2]) -> [f64; 2] {
-        let x = self.fifo.get(self.index).unwrap_or(&outside);
-        std::array::from_fn(|i| self.a * x[1 - i] + self.b * self.state[1 - i])
-    }
-
-    // Outside waves enter at opposite ends. Each applied force adds
-    // F/(2Z) to both the outgoing interior and exterior characteristics.
-    fn scatter(&mut self, outside: [f64; 2], launch: [f64; 2]) -> [f64; 2] {
-        let mut x = std::array::from_fn(|i| outside[i] + launch[i]);
-        let incoming = self.incoming(x);
-        if !self.fifo.is_empty() {
-            std::mem::swap(&mut x, &mut self.fifo[self.index]);
-            self.index = (self.index + 1) % self.fifo.len();
-        }
-        self.state = std::array::from_fn(|i| self.b * x[i] - self.a * self.state[i]);
-        std::array::from_fn(|i| incoming[i] + launch[i])
-    }
-}
+type Span = short_span::ShortSpan<63>;
 
 fn ribbon_load(normal: f64) -> [f64; 2] {
     // A tilted ribbon bearing just up to its bridge edge. Linear
@@ -521,7 +483,7 @@ impl Wire {
                 short,
                 bridge: round_trip(short),
                 finger: round_trip(full * (1. - far / length)),
-                inner: Span::new(full * separation / (2. * length)),
+                inner: Span::new(full * separation / (2. * length)).expect("torsional transit"),
             }
         });
         Self {
@@ -549,7 +511,7 @@ impl Wire {
             weight: None,
             twist,
             rosin: patches(Layer::reference()),
-            inner: Span::new(separation * RATE / speed),
+            inner: Span::new(separation * RATE / speed).expect("transverse transit"),
             guide: None,
         }
     }
@@ -668,7 +630,7 @@ impl Wire {
     }
 
     fn outside(&self, ratio: f64, reflection: f64) -> [f64; 2] {
-        let flight = self.guide.as_ref().map_or(self.inner.delay, |(_, t)| *t);
+        let flight = self.guide.as_ref().map_or(self.inner.delay(), |(_, t)| *t);
         let wave = |r| self.stop.read(2. * (self.full * r - self.short - flight));
         let back = match self.returns {
             Some(paths) => paths.reflect(wave),
@@ -736,7 +698,7 @@ impl Wire {
         };
         let mut twist = [0.; 2];
         if let Some(t) = &self.twist {
-            let wave = |r| t.finger.read(t.full * r - t.short - 2. * t.inner.delay);
+            let wave = |r| t.finger.read(t.full * r - t.short - 2. * t.inner.delay());
             twist = t.incident(match self.returns {
                 Some(paths) => paths.reflect(wave),
                 None => -reflection * wave(ratio),
@@ -1937,9 +1899,9 @@ mod tests {
             short: 0.63,
             bridge: Path::new(0.63, 1., 0., 0., 0., 0.),
             finger: Path::new(8., 1., 0., 0., 0., 0.),
-            inner: Span::new(0.15),
+            inner: Span::new(0.15).unwrap(),
         };
-        t.inner.state = [-0.21, 0.39];
+        t.inner.scatter([-0.21, 0.39], [0.; 2]);
         t.bridge.push(0.37);
         for force in [[0.3, -0.2], [-0.8, 0.], [0., 0.51]] {
             let history = t.bridge.read(1.);
@@ -2006,25 +1968,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn g0_fractional_span_balances_both_wave_ports_and_storage() {
-        for duration in [0.13, 0.341, 1., 2.5, 4.68] {
-            let mut span = Span::new(duration);
-            let norm = |v: [f64; 2]| v[0] * v[0] + v[1] * v[1];
-            let storage = |s: &Span| norm(s.state) + s.fifo.iter().copied().map(norm).sum::<f64>();
-            let z = 1.42;
-            for i in 0..2000 {
-                let t = i as f64;
-                let wave = [t.sin(), (2.7 * t).cos()];
-                let f = [(0.2 * t).cos(), (0.3 * t).sin()];
-                let prev = storage(&span);
-                let out = span.scatter(wave, f.map(|x| x / (2. * z)));
-                let power = f[0] * (wave[0] + out[0]) + f[1] * (wave[1] + out[1]);
-                let balance = z * (storage(&span) - prev + norm(out) - norm(wave));
-                assert!((power - balance).abs() < 1e-13);
-            }
-        }
-    }
 
     #[test]
     fn g0_bar_midpoint_work_goes_into_strain_and_inertia() {

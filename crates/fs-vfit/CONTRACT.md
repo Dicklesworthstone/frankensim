@@ -758,6 +758,18 @@ storage and refusal of unresolved transit. Low-frequency phase agrees
 through the cubic term. The caller owns the residual propagation delay,
 losses, moving-boundary work and high-frequency convergence.
 
+`waveguide::causal_transit` also represents the dispersive root directly
+on a sampled grid. Its finite impulse includes distributed drag and added
+mass. The short-path projection enforces a causal support and DC value.
+The sampled passivity check provides no continuous-band certificate.
+`waveguide::guide_span` resolves two force taps by even and odd modes
+when near-field bending is important. G1 uses the pinned beam Green
+function. `waveguide::short_span` is the lossless, long-wave reduction
+between two force ports. It stores the two directions and a first-order
+allpass per direction. G0 balances incident energy, work and storage
+even for travel shorter than a step. The allpass realizes the requested
+group delay at zero frequency only.
+
 ## No-claim boundaries
 
 - MIMO covers vector fitting, realization, passivity and the causality test

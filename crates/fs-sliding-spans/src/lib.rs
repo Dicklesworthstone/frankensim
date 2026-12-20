@@ -9,7 +9,7 @@ pub use assembly::{Band, Cable, Invalid, Pivot};
 pub mod flexural;
 #[path = "../../fs-vfit/src/impedance.rs"]
 pub mod impedance;
-#[path = "../../../tools/moving_span.rs"]
+#[path = "../../fs-modal/src/moving_span.rs"]
 pub mod moving_span;
 mod player;
 #[path = "../../fs-vfit/src/quadratic_loss.rs"]
@@ -18,6 +18,8 @@ pub mod quadratic_loss;
 pub mod rosin;
 #[path = "../../fs-vfit/src/waveguide/section.rs"]
 pub mod section;
+#[path = "../../fs-vfit/src/waveguide/short_span.rs"]
+pub mod short_span;
 mod string;
 #[path = "../../fs-modal/src/wave_ports.rs"]
 pub mod wave_ports;

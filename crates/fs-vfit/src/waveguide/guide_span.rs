@@ -2,6 +2,8 @@
 //! The ends translate and transmit shear, with zero moment. Use this local
 //! model where a flexible delay would miss the near field of a point load.
 //! The adjoining guides still use their long-wave characteristic impedance.
+//! Examples include a local belt guide, a cable clamp and a pair of
+//! inspection rollers on a tensioned web.
 
 use std::f64::consts::{FRAC_1_SQRT_2, PI, SQRT_2};
 
