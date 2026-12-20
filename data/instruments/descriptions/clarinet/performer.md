@@ -18,16 +18,19 @@ the sound. The audio keeps running during inspection. If a large stroke
 falls between display refreshes, the live view picks an actual sample
 near the middle of the travel within that interval. It uses free clearance
 at a hole so compressing or unloading tissue does not count as a lift.
-This can put the picture up to one refresh behind the sound. A pause
-over 100 ms goes straight back to live. The replay keeps all 128-frame observations for
-up to 120 ms before a crossing of 30 mN at a finger or 1 mN at the
-tongue and 141 ms from the crossing. These thresholds locate the clip
-and have no part in sealing a hole or exciting the reed.
+This can put the picture up to one refresh behind the sound. If live
+frames are over 100 ms apart, the next shows the current pose. Replay
+keeps the 128-frame observations from up to 120 ms before a crossing
+of 30 mN at a finger or 1 mN at the tongue through 141 ms from the
+crossing. Opening replay during contact lets that window finish even
+if another finger lands. These thresholds only locate the clip.
 
-Use **Embouchure** to follow tongue, jaw and lower lip while pressing
-Space. **Breathing** shows the change in lung volume during the phrase
-and at each intake. The sections show estimated anatomy. They do not
-reconstruct the soloist's body.
+In **Embouchure**, hold D and press Space to follow the tongue, jaw and
+lower lip through another attack. When a note button has keyboard focus,
+Enter and Space instead play that button until release. Hold the first
+note through startup. **Breathing** shows changes in lung volume during
+play, scored intakes and quiet recovery after release. The sections
+show estimated anatomy. They do not reconstruct the soloist's body.
 
 **Play Tosca live** performs the complete solo on that same instrument.
 Grip and Rest gap remain live. Press a key to take over, or press Escape
@@ -137,11 +140,15 @@ travel sixfold. The lip surface illustrates the support patch.
   actuator. An additional 800 N/m compressive contact and critical damping
   determine the force transmitted to the reed. These are estimates for a
   lumped tip. The rendered tongue body illustrates a cross-section of
-  the acoustic tract. Teeth and palate are landmarks. There is no
+  the acoustic tract. The tongue surface follows the moving underside
+  of the reed at the midline, with the free gap from the tip model.
+  Teeth and palate are landmarks. There is no
   separate bite solve or three-dimensional tongue contact field.
 - The player starts with 5 L above an assumed 1.2 L residual. The volume
   budget follows reed flow, scored inhalation and quiet recovery after
-  150 ms at rest. Recoil is linear about 1.4 L of reserve, using
+  150 ms at rest. After the acoustic tail, the voice continues stepping
+  until it is within 1 mL of full or a new gesture takes over.
+  Recoil is linear about 1.4 L of reserve, using
   [respiratory system compliance](https://www.openanesthesia.org/keywords/lung-mechanics/)
   of 100 mL per cm H₂O. Respiration estimates the muscle pressure
   required to sustain the requested pressure against recoil and airway

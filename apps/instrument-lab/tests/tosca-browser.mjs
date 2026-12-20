@@ -334,11 +334,25 @@ try {
   await live.click('[data-view="section"]');
   assert.equal(await tools.locator("select").count(),0);
   await tools.getByLabel("Pressure tap").fill("87");
+  // More gestures than fit in the worker queue before the first key.
+  // The current setting and the first held note must both survive.
+  await live.evaluate(()=>{
+    const grip=document.querySelector("#grip");
+    for(let i=0;i<176;i++){
+      grip.value=String(i%100);
+      grip.dispatchEvent(new Event("input"));
+    }
+  });
+  await live.locator('#keybed [data-note="2"]').focus();
+  await live.keyboard.down("Enter");
+  await live.waitForFunction(()=>/Buffered|ran dry/.test(document.querySelector("#liveStatus").textContent));
+  assert.equal(await live.textContent("#fingering"),"A4");
+  await live.keyboard.up("Enter");
+  assert.equal(await live.textContent("#fingering"),"—");
   // Unplugging an unrelated output or switching off MIDI must not
   // silence the underlying keyboard note or let the old device re-enter.
   await live.click("#midi");
   await live.keyboard.down("a");
-  await live.waitForFunction(()=>/Buffered|ran dry/.test(document.querySelector("#liveStatus").textContent));
   if(await live.evaluate(()=>crossOriginIsolated)){
     // G4. The main thread can be busy longer than all 12 manual pages
     // combined. Hold an actual note across that paint, on the audio clock.
@@ -363,6 +377,7 @@ try {
   assert.equal(await live.textContent("#fingering"),"F♯4");
   await live.keyboard.up("a");
   assert.equal(await live.textContent("#fingering"),"—");
+  await live.waitForFunction(()=>/5\.00 L · At rest/.test(document.querySelector("#airNow").textContent));
   assert.deepEqual(downloads,[]);
   console.log(engine,"live outlet and bore controls, no concert downloads");
   await live.close();

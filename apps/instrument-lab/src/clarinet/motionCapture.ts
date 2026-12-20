@@ -7,13 +7,15 @@ export class MotionCapture {
   private time=-Infinity;
   private stroke:Float32Array[]=[];
   private follow=0;
+  private replay:Float32Array[]=[];
+  private remaining=0;
   private last?:Float32Array;
   private base:number;
   constructor(base:number){this.base=base;}
   push(row:Float32Array){
     const t=row.at(-4)!;
     if(t-this.time>.020 || t<=this.time){
-      this.next=this.follow=0;
+      this.next=this.follow=this.remaining=0;
       this.ring.length=0;
       this.last=undefined;
     }
@@ -33,6 +35,12 @@ export class MotionCapture {
       this.follow=53;
     }
     if(this.follow>0){this.stroke.push(row);this.follow--;}
+    // An inspection can start on the first frame of contact. Finish
+    // its window even if another finger lands before the end.
+    if(this.remaining>0){
+      if(this.stroke!==this.replay)this.replay.push(row);
+      this.remaining--;
+    }
     this.ring[this.next]=row;
     this.next=(this.next+1)%45;
     this.last=row;
@@ -76,6 +84,10 @@ export class MotionCapture {
     }
     return best;
   }
-  snapshot(){return this.stroke.slice();}
+  snapshot():readonly Float32Array[]{
+    this.remaining=this.follow;
+    return this.replay=this.stroke;
+  }
+  get recording(){return this.remaining>0;}
   get ready(){return this.stroke.length>1;}
 }

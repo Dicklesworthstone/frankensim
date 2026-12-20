@@ -24,7 +24,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const review=document.getElementById("strokeReplay") as HTMLButtonElement;
   const scrub=document.getElementById("strokeSample") as HTMLInputElement;
   const stamp=document.getElementById("strokeClock")!;
-  let clip:Float32Array[]=[],startReplay=0,pinned=false;
+  let clip:readonly Float32Array[]=[],startReplay=0,pinned=false;
   let lastPose:Float32Array|undefined,lastAudio:Float32Array|undefined,requested=false;
   function present(){
     if(!requested){requested=true;requestAnimationFrame(display);}
@@ -32,7 +32,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   function live(){
     clip=[];pinned=false;review.textContent="Last touch ×⅛";
     review.setAttribute("aria-pressed","false");
-    scrub.hidden=stamp.hidden=true;present();
+    scrub.hidden=stamp.hidden=true;lastPose=undefined;present();
   }
   review.onclick=()=>{
     if(clip.length){live();return;}
@@ -67,9 +67,10 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     }
     let pose=data;
     if(clip.length){
+      if(scrub.max!==String(clip.length-1))scrub.max=String(clip.length-1);
       if(!pinned){
         scrub.valueAsNumber=Math.min(clip.length-1,Math.floor((performance.now()-startReplay)*48/(128*8)));
-        if(scrub.valueAsNumber===clip.length-1)pinned=true;
+        if(scrub.valueAsNumber===clip.length-1 && !poses.recording)pinned=true;
         else present();
       }
       pose=clip[scrub.valueAsNumber]!;
@@ -99,8 +100,15 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const route=new URL(location.href);
   const mode=route.searchParams.get("audio");
   type Gesture={note:number;breath:number;touch:boolean}|{waver:boolean}|{grip:number}|{lipTrim:number}|{perform:number};
-  const pending:Gesture[]=[];
-  let send=(gesture:Gesture)=>{pending.push(gesture);};
+  // Before the audio clock starts there is no time axis to replay.
+  // Keep current controls, then start only the still-held key or score.
+  // Use the same bounded representation if the worker falls behind.
+  const pending=new Map<string,Gesture>();
+  function remember(g:Gesture){
+    const id="grip" in g?"grip":"lipTrim" in g?"lipTrim":"waver" in g?"waver":"playing";
+    pending.delete(id);pending.set(id,g);
+  }
+  let send=remember;
   const name=(i:number)=>notes[i]!.concert.replace("A#","B♭").replace("#","♯");
   const shortcuts=new Map<string,number>();
   const keys=new Map<number,HTMLButtonElement>();
@@ -119,6 +127,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     selected=-1;label.textContent="—";highlight();
   }
   function update(touch=false){
+    if(touch && clip.length)live();
     if(performing){
       if(!held.size)return;
       scoreMode(false);
@@ -137,8 +146,12 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     held.clear();update();
   }
   function fail(){
-    failed=true;release();
+    if(failed)return;
+    failed=true;release();pending.clear();
+    send=()=>{};
     perform.disabled=true;
+    for(const key of keys.values())key.disabled=true;
+    if(node)node.port.onmessage=null;
     node?.disconnect();worker.terminate();
     status.textContent="Live audio stopped. Reload in a browser with AudioWorklet and WebAssembly.";
   }
@@ -205,15 +218,27 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       }else{
         if(shared)bridge.port1.close();
         else node.port.postMessage(bridge.port1,[bridge.port1]);
-        send=gesture=>{
-          if(commands){
-            if(!commands.send(gesture)){fail();return;}
-            worker.postMessage(null); // wake an idle producer
-          }else worker.postMessage(gesture);
-        };
+        if(commands){
+          // Never wait on the UI or audio thread. During saturation,
+          // retain the latest intent (especially note-off) for each
+          // control, in order. New events cannot pass an older retry.
+          let retry=false;
+          const flush=()=>{
+            retry=false;
+            for(const [id,g] of pending){
+              if(!commands.send(g)){
+                retry=true;setTimeout(flush,5);break;
+              }
+              pending.delete(id);
+            }
+            if(!failed)worker.postMessage(null);
+          };
+          send=g=>{remember(g);if(!retry)flush();};
+        }else send=g=>worker.postMessage(g);
       }
-      for(const gesture of pending)send(gesture);
-      pending.length=0;
+      const initial=Array.from(pending.values());
+      pending.clear();
+      for(const gesture of initial)if(!("note" in gesture && gesture.note<0))send(gesture);
       dry=ctx.createGain();
       node.connect(dry,0).connect(ctx.destination);
       if(impulse){
@@ -244,6 +269,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   }
   function add(i:number,letter:string){
     const key=document.createElement("button");
+    key.disabled=failed;
     shortcuts.set(letter,i);keys.set(i,key);
     key.dataset.note=String(i);
     key.setAttribute("aria-keyshortcuts",letter);
@@ -323,6 +349,15 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   document.addEventListener("keydown",e=>{
     if(e.altKey||e.ctrlKey||e.metaKey||e.isComposing)return;
     if(e.code==="Escape"){release();return;}
+    if(e.repeat && held.has(e.code)){e.preventDefault();return;}
+    // Focused note buttons are momentary keys. Reserve synthetic click
+    // toggles for assistive activation, not Enter's native auto-repeat.
+    if(e.target instanceof HTMLButtonElement && bed.contains(e.target) &&
+        (e.key==="Enter" || e.code==="Space")){
+      e.preventDefault();
+      if(!e.repeat)press(e.code||e.key.toUpperCase(),Number(e.target.dataset.note));
+      return;
+    }
     if(e.key.toUpperCase()==="V"){if(!e.repeat)vibrato.click();return;}
     if(!performing && selected>=0 && (e.key==="ArrowUp"||e.key==="ArrowDown") &&
         !(e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement ||

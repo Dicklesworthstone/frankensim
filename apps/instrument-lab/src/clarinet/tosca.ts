@@ -1162,8 +1162,10 @@ async function open(){
       const k=WIDTH+12*digit.selectedIndex;
       const mm=(i:number)=>(1000*row[k+i]!).toFixed(2);
       const intake=row[WIDTH+276]!*1000;
+      const recovery=-row[WIDTH+268]!*1000;
       get("airNow").textContent="Lung reserve "+(row[WIDTH+267]!*1000).toFixed(2)+" L · "+
-        (intake>0?"In "+intake.toFixed(2)+" L/s":"Blowing "+(row[0]!/1000).toFixed(2)+" kPa")+
+        (intake>0?"In "+intake.toFixed(2)+" L/s":row[0]!>0?"Blowing "+(row[0]!/1000).toFixed(2)+" kPa":
+          recovery>=.005?"Recovering "+recovery.toFixed(2)+" L/s":"At rest")+
         " · Tongue "+Math.round(row[WIDTH+274]!*1000)+" mN";
       get("loadNow").textContent=intake>0
         ?"Inhaling beside the reed · "+intake.toFixed(2)+" L/s"

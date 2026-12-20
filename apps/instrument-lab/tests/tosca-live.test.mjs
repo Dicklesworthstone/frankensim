@@ -94,7 +94,7 @@ test("G5 · ordered gestures cross the shared bank without dropping a release",(
 test("G3/G5 · buffered playback retains the actual approach, compression and release at 375 Hz",()=>{
   const a=make(),b=make(),history=new MotionCapture(width);
   const block=new Float32Array(256+probes),batch=new Float32Array(1024+4*probes);
-  let first=0,peak=0,moving=0,contact=0,previous,air,start;
+  let first=0,peak=0,moving=0,contact=0,previous,air,start,early;
   for(let i=0;i<36;i++){
     if(i===0||i===16)for(const voice of [a,b])voice.play({note:i?0:2,breath:2400});
     a.render(batch,512,true);
@@ -105,6 +105,7 @@ test("G3/G5 · buffered playback retains the actual approach, compression and re
       const t=(4*i+j+1)*128/rate;
       pose[probes-4]=t;
       history.push(pose);
+      if(!early && history.ready)early=history.snapshot();
       if(i===0 && j===0)start=pose;
       if((i===4 || i===20) && j===0){
         const before=i===4?start:history.at(t-.05);
@@ -141,6 +142,11 @@ test("G3/G5 · buffered playback retains the actual approach, compression and re
   for(let i=0;i<180;i++)b.render(block,128,true);
   assert.ok(block[256+width+267]>spent && block[256+width+267]<=air);
   assert.ok(block[256+width+271]>previous[width+271]);
+  assert.ok(!b.active() && b.needsRender(),"quiet recovery outlasts the audible release");
+  for(let i=0;i<750 && b.needsRender();i++)b.render(block,128,true);
+  assert.ok(!b.needsRender() && block[256+width+267]>=.004999 && block[256+width+267]<=air);
+  assert.ok(early.length>=54 && !history.recording,"first touch keeps its follow-through");
+  assert.ok(early.at(-1).at(-4)<.2,"later strokes do not move the replay window");
   const clip=history.snapshot();
   assert.ok(clip.length>60);
   for(let i=1;i<clip.length;i++)assert.ok(Math.abs(clip[i].at(-4)-clip[i-1].at(-4)-128/rate)<1e-6);
@@ -213,6 +219,23 @@ function strongest(x){
   }
   return best;
 }
+test("G3/G5 · breath messages preserve the voicing of a sustained register leap",()=>{
+  const a=make(),b=make(),x=new Float32Array(128+probes),y=x.slice();
+  const note=concert=>notes.findIndex(n=>n.concert===concert);
+  const advance=n=>{for(let i=0;i<n;i++){a.render(x,128);b.render(y,128);}};
+  for(const pitch of ["D3","D5"]){
+    for(const v of [a,b])v.play({note:note(pitch),breath:2400});
+    advance(110);
+  }
+  b.play({note:note("D5"),breath:2400});
+  advance(62);
+  assert.deepEqual(y,x,"same effort must be inaudible");
+  b.play({note:note("D5"),breath:2500});
+  advance(62);
+  assert.ok(y[128]>x[128]);
+  assert.equal(y[128+240],x[128+240],"tract shape");
+});
+
 test("G2 · each live fingering speaks from rest and through a connected scale",()=>{
   for(const slur of [false,true]){
     let voice=make();

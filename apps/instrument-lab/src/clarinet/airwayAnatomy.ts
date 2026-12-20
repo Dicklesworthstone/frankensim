@@ -93,6 +93,10 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
     [-10,-6],[.6,-10],[2,-12],[-4,-16],[-19,-19],[-33,-31],[-52,-45],[-57,-63]],15,1,muscle);
   const pos=tongue.geometry.getAttribute("position");
   const rest=pos.clone();
+  tongue.geometry.computeBoundingBox();
+  // The section's bevel extends past its landmarks. Sample the same
+  // half-millimetre midline as the underside of the rendered reed.
+  const underside=new Float64Array(2+Math.floor(2*tongue.geometry.boundingBox!.max.x));
   const arcs=Array.from({length:7},(_,j)=>{
     const t=j/6;
     const arc=tube(head,[[-56,-37,1.7],[-53+t*11,-25,1.7],[-62+36*t,-14,1.7],
@@ -187,15 +191,26 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
     const n=row[AIRWAY+2]!;
     const area=(u:number)=>n?row[AIRWAY+3+Math.round((n-1)*u)]!*1e6:200;
     const height=T.MathUtils.clamp((200-area(.74))/25,-9,7);
-    const blade=profile.blade[0]!;
-    const y=-8.3+1000*(blade.lay-blade.thickness[0]!-gapAt(row,profile,0));
-    const contact=row[WIDTH+272]!*1000;
-    const reach=y-2+Math.min(2,contact);
-    if(seen===height && open===reach)return;
-    seen=height;open=reach;
+    const clearance=Math.max(0,2-row[WIDTH+272]!*1000);
+    let changed=seen!==height || open!==clearance;
+    for(let i=0;i<underside.length;i++){
+      const blade=profile.blade[i]!;
+      const y=-8.3+1000*(blade.lay-blade.thickness[0]!-gapAt(row,profile,i));
+      changed ||= underside[i]!==y;
+      underside[i]=y;
+    }
+    if(!changed)return;
+    seen=height;open=clearance;
     const deform=(x:number,y:number)=>{
       const tip=T.MathUtils.smoothstep(x,-18,.2)*T.MathUtils.smoothstep(y,-20,-10);
-      return y+height*Math.exp(-((x+37)**2)/370)*T.MathUtils.smoothstep(y,-27,4)+tip*(reach+10);
+      const free=y+height*Math.exp(-((x+37)**2)/370)*T.MathUtils.smoothstep(y,-27,4)
+        +tip*(underside[0]!-clearance+10);
+      if(x < -2)return free;
+      const u=Math.max(0,2*x),i=Math.floor(u);
+      const face=T.MathUtils.lerp(underside[i]!,underside[i+1]!,u-i);
+      // Round away ahead of the tip, keeping the compressed surface
+      // tangent to the cane while the contact coordinate is loaded.
+      return Math.min(free,face-clearance+Math.min(0,x)**2);
     };
     for(let i=0;i<pos.count;i++)pos.setY(i,deform(rest.getX(i),rest.getY(i)));
     pos.needsUpdate=true;tongue.geometry.computeVertexNormals();

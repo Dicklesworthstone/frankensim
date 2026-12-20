@@ -125,9 +125,18 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     if(next){
       // The top fingering can fall into the first register under load.
       if(next.concert==="A#5")breath=Math.min(breath,2350);
+      // A slider or breath-controller message is not a new fingering.
+      // In particular, preserve the voicing set up by a register leap.
+      const shaping=next===key && blowing && !releasing && !touch;
+      if(shaping && breath===target)return;
       const i=support.findIndex(level=>level>=breath),lip=next.lip;
       const u=i>0?(breath-support[i-1])/(support[i]-support[i-1]):0;
       opening=(i<0?lip.at(-1):i?lip[i-1]+(lip[i]-lip[i-1])*u:lip[0])/1e6;
+      if(shaping){
+        target=breath;
+        ramp=Math.max(ramp,6);
+        return;
+      }
       // Damping the reed through a large register crossing keeps the old
       // bore mode from sustaining a twelfth above the new fingering.
       const throatLeap=(key.concert==="A4"&&next.concert.endsWith("5"))||
@@ -227,6 +236,11 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       return ptr;
   }
   let row;
+  const active=()=>blowing||tail>0;
+  // The acoustic tail can finish during a quiet inspiration. Keep
+  // stepping the same pump until its reserve is within 1 mL of full.
+  // A new gesture takes over immediately, without resetting the lungs.
+  const needsRender=()=>active() || (muscles!==undefined && muscles[267]<.004999);
   function render(buffer,size=frames,stereo=false,report=true){
     const out=buffer instanceof Float32Array?buffer:new Float32Array(buffer);
     for(let j=0;j<size;j+=block){
@@ -255,7 +269,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       out[offset+probes-2]=cursor;
       out[offset+probes-1]=run;
     }
-    return !blowing && tail===0;
+    return !needsRender();
   }
   function room(){
     // Computed image sources at a pair of omni receivers. This impulse
@@ -265,7 +279,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     const n=new Float32Array(api.memory.buffer,p,1)[0];
     return new Float32Array(api.memory.buffer,p+8,2*n).slice();
   }
-  return {play,render,room,active:()=>blowing||tail>0,performing:()=>cursor>=0};
+  return {play,render,room,active,needsRender,performing:()=>cursor>=0};
 }
 
 if(typeof registerProcessor==="function"){
@@ -281,14 +295,16 @@ if(typeof registerProcessor==="function"){
       const close=outputs[0][0],axis=outputs[1][0];
       for(let i=0;i<close.length;i++){
         if(this.index===block){
-          if(!this.engine.active())return true;
+          if(!this.engine.needsRender())return true;
           this.engine.render(this.samples,block,true);
-          this.samples[this.samples.length-4]=currentTime+(i+block)/48000;
-          this.port.postMessage(this.samples.subarray(2*block));
           this.index=0;
         }
         close[i]=this.samples[this.index];
         axis[i]=this.samples[block+this.index++];
+        if(this.index===block){
+          this.samples[this.samples.length-4]=currentTime+(i+1)/48000;
+          this.port.postMessage(this.samples.subarray(2*block));
+        }
       }
       return true;
     }
@@ -388,7 +404,7 @@ if(typeof registerProcessor==="function"){
         for(;;){
           commands.drain(engine);
           ring.score(engine.performing());
-          if(!engine.active())return;
+          if(!engine.needsRender())return;
           const limit=engine.performing()?capacity:bank;
           const count=ring.size();
           if(count>=limit){
@@ -413,7 +429,7 @@ if(typeof registerProcessor==="function"){
     }
     const pool=Array.from({length:capacity},()=>new ArrayBuffer(4*words));
     function pump(){
-      while(pool.length>(engine.performing()?0:extra) && engine.active()){
+      while(pool.length>(engine.performing()?0:extra) && engine.needsRender()){
         const aria=engine.performing();
         const buffer=pool.pop();
         const last=engine.render(buffer,frames,true);
