@@ -1,5 +1,8 @@
 import source from "./toscaLive.worklet.js?raw";
+import { gestures } from "./toscaLive.worklet.js";
 import extra from "./toscaKeys.json";
+import { MotionCapture } from "./motionCapture";
+import { WIDTH } from "./engine";
 
 type Note={index:number;concert:string};
 export type Rehearsal={support:number[];seats:Record<string,number[]>;total:number;events:Record<string,number>[]};
@@ -17,6 +20,63 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const notes:Note[]=[...Object.keys(settings.seats).map(concert=>chart.find(n=>n.concert===concert)!),...extra];
   const byMidi=new Map(notes.map((n,i)=>[midiNumber(n),i]));
   const bed=document.getElementById("keybed")!,status=document.getElementById("liveStatus")!;
+  const poses=new MotionCapture(WIDTH);
+  const review=document.getElementById("strokeReplay") as HTMLButtonElement;
+  const scrub=document.getElementById("strokeSample") as HTMLInputElement;
+  const stamp=document.getElementById("strokeClock")!;
+  let clip:Float32Array[]=[],startReplay=0,pinned=false;
+  let lastPose:Float32Array|undefined,requested=false;
+  function present(){
+    if(!requested){requested=true;requestAnimationFrame(display);}
+  }
+  function live(){
+    clip=[];pinned=false;review.textContent="Last touch ×⅛";
+    review.setAttribute("aria-pressed","false");
+    scrub.hidden=stamp.hidden=true;present();
+  }
+  review.onclick=()=>{
+    if(clip.length){live();return;}
+    clip=poses.snapshot();
+    if(clip.length<2){live();return;}
+    review.textContent="Back to live";review.setAttribute("aria-pressed","true");
+    scrub.hidden=stamp.hidden=false;scrub.max=String(clip.length-1);
+    startReplay=performance.now();pinned=false;present();
+  };
+  scrub.oninput=()=>{pinned=true;present();};
+  function display(){
+    requested=false;
+    if(!node)return;
+    const ctx=node.context as AudioContext;
+    const end=ctx.currentTime;
+    const time=ctx.getOutputTimestamp?.().contextTime;
+    const t=time && time<=end && end-time<.1 ? time : end;
+    const data=poses.at(t);
+    if(!data)return;
+    if(data.at(-4)!<end && t<end && ctx.state==="running" && end-data.at(-4)!<.1)present();
+    if(review.disabled && poses.ready)review.disabled=false;
+    if(performing && data.at(-1)===run){
+      const frame=data.at(-2)!;
+      if(frame<0)scoreMode(false);
+      else{
+        const sounding=chart.find(n=>frame>=n.frame && frame<n.end);
+        const key=sounding?byMidi.get(midiNumber(sounding))!:-1;
+        if(key!==selected){selected=key;label.textContent=key<0?"—":name(key);highlight();}
+        const text="Stop · "+(frame/48000).toFixed(1)+" s";
+        if(perform.textContent!==text)perform.textContent=text;
+      }
+    }
+    let pose=data;
+    if(clip.length){
+      if(!pinned){
+        scrub.valueAsNumber=Math.min(clip.length-1,Math.floor((performance.now()-startReplay)*48/(128*8)));
+        if(scrub.valueAsNumber===clip.length-1)pinned=true;
+        else present();
+      }
+      pose=clip[scrub.valueAsNumber]!;
+      stamp.textContent="Replay · "+(scrub.valueAsNumber*128/48).toFixed(1)+" ms";
+    }
+    if(lastPose!==pose){lastPose=pose;probe(pose,performing||selected>=0||!!clip.length);}
+  }
   const breath=document.getElementById("breath") as HTMLInputElement;
   const label=document.getElementById("fingering")!,attack=document.getElementById("retouch")!;
   const room=document.getElementById("room") as HTMLInputElement;
@@ -123,22 +183,12 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       const voice=node=new AudioWorkletNode(ctx,direct?"tosca-reed":"tosca-air",{
         processorOptions:direct?config:{shared},numberOfInputs:0,numberOfOutputs:2,outputChannelCount:[1,1]
       });
+      const commands=shared?gestures(shared):undefined;
       node.port.onmessage=({data})=>{
         if(data==="late"){
           status.textContent="Audio buffer ran dry "+(++late)+"×. Try a lighter view or close other tabs.";
         }else{
-          if(performing && data.at(-1)===run){
-            const frame=data.at(-2);
-            if(frame<0)scoreMode(false);
-            else{
-              const sounding=chart.find(n=>frame>=n.frame && frame<n.end);
-              selected=sounding?byMidi.get(midiNumber(sounding))!:-1;
-              label.textContent=selected<0?"—":name(selected);
-              highlight();
-              perform.textContent="Stop · "+(frame/48000).toFixed(1)+" s";
-            }
-          }
-          probe(data,performing||selected>=0);
+          poses.push(data);present();
         }
       };
       node.onprocessorerror=fail;
@@ -149,7 +199,12 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       }else{
         if(shared)bridge.port1.close();
         else node.port.postMessage(bridge.port1,[bridge.port1]);
-        send=gesture=>worker.postMessage(gesture);
+        send=gesture=>{
+          if(commands){
+            if(!commands.send(gesture)){fail();return;}
+            worker.postMessage(null); // wake an idle producer
+          }else worker.postMessage(gesture);
+        };
       }
       for(const gesture of pending)send(gesture);
       pending.length=0;
@@ -173,6 +228,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     // motion within the same key does not.
     const repeat=held.get(id)?.i===i;
     if(failed||i<0||(repeat && pressure===undefined))return;
+    if(clip.length)live();
     if(!held.size)void start().catch(fail);
     held.delete(id);held.set(id,{i,pressure});update(repeat);
   }
@@ -220,6 +276,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const ranges=Array.from(document.querySelectorAll<HTMLButtonElement>("#ranges button"));
   perform.disabled=false;
   perform.onclick=()=>{
+    if(clip.length)live();
     if(performing){release();return;}
     layout(0);
     void start().catch(fail);

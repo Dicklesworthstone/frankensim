@@ -731,13 +731,16 @@ function updateTools(){
     if(scene && ["body","keys","tip"].includes(view)){
       option("Player",hands,()=>{
         hands=!hands;
-        if(!hands && (detail==="left"||detail==="right"))detail="full";
+        if(!hands && ["left","right","mouth","chest"].includes(detail))detail="full";
       });
       if(hands && view==="body"){
         option("Left hand",detail==="left",()=>detail="left");
         option("Right hand",detail==="right",()=>detail="right");
+        option("Embouchure",detail==="mouth",()=>detail="mouth");
+        option("Breathing",detail==="chest",()=>detail="chest");
       }
-      if(hands && view!=="tip")option("Anatomy",anatomy,()=>anatomy=!anatomy);
+      if(hands && view!=="tip" && (view!=="body" || (detail!=="mouth" && detail!=="chest")))
+        option("Anatomy",anatomy,()=>anatomy=!anatomy);
     }
     option("Annotations",labels,()=>labels=!labels);
     configure();return;
@@ -824,6 +827,16 @@ function configure(){
   scene?.select(roll?"history":view,selectedHole,station,detail,labels,tilt*.03,source,arrows,
     !playingLive||!hands?0:anatomy?2:1);
   if(playingLive && view==="tip")get("guide").textContent="Reed travel ×6 · hold a note, vary breath";
+  if(playingLive){
+    const guide=get("touchGuide");
+    guide.dataset.hand??=guide.textContent!;
+    const section=view==="body" && hands?detail:"";
+    guide.textContent=section==="mouth"
+      ?"Hold a note and tap Space. Replay the touch to see the tongue meet the reed. Adjust Rest gap to change the lower lip load. The teeth and palate are fixed landmarks."
+      :section==="chest"
+      ?"Play Tosca live. Watch the diaphragm rise as the reserve falls, then descend as the player takes air. The first intake comes between two Gs around 17.5 s."
+      :guide.dataset.hand;
+  }
 }
 function select(id:string){
   if(!profile)return;
@@ -1135,9 +1148,10 @@ async function open(){
     if(!api.wind_player(.75))throw Error("Cannot initialise the player");
     const block=api.wind_block(api.wind_fingering(9),0,.0004,0);
     if(!block)throw Error("Cannot sound the instrument");
-    liveRow=new Float32Array(WIDTH+268);
+    get("movement").hidden=false;
+    liveRow=new Float32Array(WIDTH+279);
     liveRow.set(new Float32Array(api.memory.buffer,block+4*(128+15*WIDTH),WIDTH));
-    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),267),WIDTH);
+    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),275),WIDTH);
     const digit=get<HTMLSelectElement>("digit");
     for(const name of ["Left thumb","Left index","Left middle","Left ring","Right index",
       "Right middle","Right ring","Left little","Right little","Register roll","Throat keys","Side keys"])
@@ -1147,7 +1161,10 @@ async function open(){
     function inspect(row:Float32Array){
       const k=WIDTH+12*digit.selectedIndex;
       const mm=(i:number)=>(1000*row[k+i]!).toFixed(2);
-      const intake=row[WIDTH+267]!*1000;
+      const intake=row[WIDTH+276]!*1000;
+      get("airNow").textContent="Lung reserve "+(row[WIDTH+267]!*1000).toFixed(2)+" L · "+
+        (intake>0?"In "+intake.toFixed(2)+" L/s":"Blowing "+(row[0]!/1000).toFixed(2)+" kPa")+
+        " · Tongue "+Math.round(row[WIDTH+274]!*1000)+" mN";
       get("loadNow").textContent=intake>0
         ?"Inhaling beside the reed · "+intake.toFixed(2)+" L/s"
         :"Contact "+row[k+1]!.toFixed(2)+" N · Flexor "+row[k+2]!.toFixed(2)+" N";
@@ -1177,7 +1194,8 @@ async function open(){
     },(row,on)=>{
       blowing=on;liveRow=row;
       inspect(row);
-      wake();
+      // The live transport already selects its sample on animation frames.
+      paint();
     });
     return;
   }

@@ -1,6 +1,7 @@
 import * as T from "three";
 import { instrument, MOVING_SLICES } from "./instrument";
 import { performer } from "./toscaGrip";
+import { lungPose } from "./airwayAnatomy";
 import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
@@ -225,12 +226,16 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   let focusKey=23, station=50, detail="full", overlays=true;
   let slant=0,source=true,arrows=true;
   const handSide=()=>view!=="body"?0:detail==="left"?1:detail==="right"?-1:0;
+  const oral=()=>view==="body" && detail==="mouth";
+  const chest=()=>view==="body" && detail==="chest";
   let handMode=0,player:ReturnType<typeof performer>|undefined;
   const reset=()=>{
     yaw=view==="body"?(detail==="bell"?-.91:detail==="head"?-.24:-.53):view==="keys"?-.32:0;
     roll=view==="body"?.63:view==="keys"?profile.holes[focusKey]!.azimuth-.78:0;
     if(handMode && view==="body" && detail==="full"){roll=-.23;yaw=-.45;}
     if(handSide()){yaw=handSide()>0?-.24:.32;roll=handSide()>0?-1.08:-.07;}
+    if(oral()){yaw=-.09;roll=-.08;}
+    if(chest()){yaw=-1.24;roll=0;}
     if(handMode && view==="keys" && [4,5,7].includes(focusKey))roll=.68;
     if(handMode && view==="keys" && focusKey===17){yaw=.55;roll=3.64;}
     if(isSurface()){yaw=view==="wave"?slant:-.21;roll=view==="wave"?-.89:-.38;}
@@ -262,7 +267,9 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     slant=angle;source=showSource;arrows=showArrows;
     view=next; focusKey=index; station=tap;detail=position;overlays=labels;
     document.getElementById("guide")!.textContent=guides[view]??"";
-    if(handMode===2 && (view==="body"||view==="keys"))
+    if(oral())document.getElementById("guide")!.textContent="Estimated section · tongue, palate, teeth and rolled lip";
+    else if(chest())document.getElementById("guide")!.textContent="Estimated anatomy · bronchi in teal · diaphragm below";
+    else if(handMode===2 && (view==="body"||view==="keys"))
       document.getElementById("guide")!.textContent="Flexor in red · extensor in teal · fat pad in gold";
     container.dataset.lens=view;
     if(!isSurface())viewport.removeAttribute("aria-description");
@@ -484,6 +491,13 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const vent=profile.holes[23]!;
       tag(points[23]!,"Vent · "+(row[KEYS+23]!*vent.rise*1000).toFixed(2)+" mm",true,"#8ce6da");
       if(w>540)tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
+    }else if(oral()){
+      tag(new T.Vector3(model.tip,-9,0),"Tongue · "+Math.round(1000*row[WIDTH+274]!)+" mN",true,"#ffbd9e");
+      if(w>530)tag(new T.Vector3(model.tip+14,-12,2),"Lip · "+row[LIP]!.toFixed(2)+" N",false,"#8ce6da");
+    }else if(chest()){
+      const {reserve,length,radial,carina}=lungPose(row);
+      tag(new T.Vector3(model.tip-69+7*radial,carina-26*length,50*radial),reserve.toFixed(2)+" L reserve",false,"#8ce6da");
+      if(w>530)tag(new T.Vector3(model.tip-69-4*radial,carina-136*length,-57*radial),"Diaphragm",true);
     }else if(view==="body" && detail!=="full"){
       if(detail==="bell")tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
       else if(handSide()){
@@ -530,6 +544,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
   let pixels=0,pose:{yaw:number;roll:number;span:number;pan:number;rise:number;generation:number}|undefined;
   const frustum=new T.Frustum(),projection=new T.Matrix4();
   function motion(row:Float32Array){
+    if(oral()||chest())return true;
     if(isSurface() || view==="flow" || !rendered || view==="tip" || view==="section")return true;
     if(row===rendered)return false;
     if(handMode && row.length>WIDTH && (view==="body" || view==="keys")){
@@ -611,8 +626,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         // Coverage stays the same throughout playback. Bound the complete
         // Cinematic HDR stack by area and by its longest texture dimension.
         const screen=clamp(density,1,4);
-        const budget=w<610?3200000:5200000;
-        const ratio=Math.min(present?Math.max(3,2.25*screen):2*screen,
+        const budget=handMode?850000:w<610?3200000:5200000;
+        const ratio=Math.min(handMode?screen:present?Math.max(3,2.25*screen):2*screen,
           Math.sqrt(budget/(w*h)),4096/Math.max(w,h));
         const output=Math.min(screen,ratio);
         if(present){
@@ -627,10 +642,10 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         g.setTransform(map.width/w,0,0,map.height/h,0,0);
       }
       const whole=view==="section" || (view==="body" && detail==="full") || view==="flow";
-      const tilt=whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
+      const tilt=oral()||chest()?0:whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
       const diagonal=w<610 && whole ? Math.hypot(w-66,h-160) : w;
       const extent=view==="wave"?Math.max(2310,1110*w/(h-135)):Math.max(824,441*w/(h-134));
-      const span=(handSide()?Math.max(180,167*w/h):isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
+      const span=(oral()?Math.max(174,135*w/h):chest()?Math.max(340,366*w/h):handSide()?Math.max(180,167*w/h):isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
         view==="body"?(detail==="bell"?Math.max(167,115*w/h):Math.max(154,66*w/h)):view==="keys"?Math.max(94,56*w/h):Math.max(72,52*w/h))/zoom;
       const focus=whole?(model.tip+model.bell)*.5:view==="body"?(detail==="bell"?model.bell-42:model.tip+63):view==="keys"?points[focusKey]!.x:model.tip+22;
       // Keep detailed views close to the physical lens's plane of focus.
@@ -638,6 +653,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const shift=whole?-Math.sin(yaw)*((model.bell-model.tip)*.5)**2/distance:0;
       model.group.position.set(-focus-shift,0,0);
       if(handSide())model.group.position.set(-points[handSide()>0?13:5]!.x,-handSide()*56,-8);
+      if(oral())model.group.position.set(34-model.tip,14,0);
+      if(chest())model.group.position.set(69-model.tip,258,0);
       if(view==="keys")model.group.position.copy(points[focusKey]!).negate();
       model.group.rotation.x=0;
       model.group.visible=!isSurface();
@@ -676,7 +693,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
         model.apply(row,view,pixels);
         if(row.length>WIDTH){
           player??=performer(model,profile);
-          player(row,view,handMode);
+          player(row,view,handMode,detail);
         }
       }
       drawVectors(view,row,station,whole?Math.min(1,span*h/w/340):1,arrows);

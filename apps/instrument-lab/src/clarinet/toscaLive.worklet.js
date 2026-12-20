@@ -4,20 +4,58 @@
 // Manual playing keeps the shorter queue. Direct synthesis always runs
 // on the current quantum with no page queue.
 const block=128, width=495, frames=4*block, startPages=8, bank=startPages+4, extra=14;
-const handWidth=12*(12+10)+3;
-export const probes=width+handWidth+3; // intake flow, score frame and performance number
-const words=2*frames+probes, capacity=bank+extra;
+const handWidth=12*(12+10)+3+8;
+export const probes=width+handWidth+4; // audio clock, intake, score frame and run
+// Keep every 128-frame pose, even in buffered mode. Never present the
+// last pose of a 512-frame page while playing its first quantum.
+const words=2*frames+4*probes, capacity=bank+extra;
+// One writer (keyboard), one reader (producer). Keep a complete ordered
+// gesture, including the note-off, even while the worker is filling audio.
+const depth=128, header=16+depth*4*8;
+export function gestures(memory){
+  const state=new Int32Array(memory,0,4),slots=new Float64Array(memory,16,4*depth);
+  let next=0;
+  return {
+    send(g){
+      if(Atomics.load(state,2)===depth)return false;
+      const i=next*4;
+      if("note" in g){
+        slots[i]=0;slots[i+1]=g.note;slots[i+2]=g.breath;slots[i+3]=+g.touch;
+      }else{
+        slots[i]="grip" in g?1:"lipTrim" in g?2:"perform" in g?3:4;
+        slots[i+1]=g.grip??g.lipTrim??g.perform??+g.waver;
+      }
+      next=(next+1)%depth;
+      Atomics.add(state,2,1);Atomics.notify(state,0,1);
+      return true;
+    },
+    drain(engine){
+      for(let count=Atomics.load(state,2);count>0;count--){
+        const i=next*4,value=slots[i+1];
+        switch(slots[i]){
+          case 0:engine.play({note:value,breath:slots[i+2],touch:!!slots[i+3]});break;
+          case 1:engine.play({grip:value});break;
+          case 2:engine.play({lipTrim:value});break;
+          case 3:engine.play({perform:value});break;
+          case 4:engine.play({waver:!!value});break;
+        }
+        next=(next+1)%depth;
+        Atomics.sub(state,2,1);
+      }
+    }
+  };
+}
 // WebKit can defer MessagePort transfers during a long main-thread draw.
 // On isolated pages the producer and the audio callback share the same
 // bounded bank. Only the producer advances its write position and only the
 // consumer advances its read position. A slot stays occupied until the
 // callback has copied its final sample and probes.
 function pages(memory){
-  const state=new Int32Array(memory,0,2); // occupied slots, playing the score
+  const state=new Int32Array(memory,0,3); // occupied, playing the score, gestures in transit
   const slots=Array.from({length:capacity},(_,i)=>{
-    const start=4*(2+i*(words+2));
+    const start=header+4*i*(words+1);
     return {data:new Float32Array(memory,start,words),
-      flags:new Int32Array(memory,start+4*words,2)};
+      flags:new Int32Array(memory,start+4*words,1)};
   });
   let index=0;
   return {
@@ -33,12 +71,15 @@ function pages(memory){
       const count=Atomics.load(state,0);
       while(queue.length<count){
         const slot=slots[index];
-        slot.last=slot.flags[0];slot.report=slot.flags[1];
+        slot.last=slot.flags[0];
         queue.push(slot);
         index=(index+1)%capacity;
       }
     },
-    release:()=>Atomics.sub(state,0,1)
+    release(){Atomics.sub(state,0,1);Atomics.notify(state,0,1);},
+    // Dedicated worker only. A concurrent release makes the comparison
+    // fail immediately. Never block the audio callback or main thread.
+    wait:count=>Atomics.wait(state,0,count,5)
   };
 }
 const spot=block+16*width+29*block;
@@ -87,9 +128,6 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       const i=support.findIndex(level=>level>=breath),lip=next.lip;
       const u=i>0?(breath-support[i-1])/(support[i]-support[i-1]):0;
       opening=(i<0?lip.at(-1):i?lip[i-1]+(lip[i]-lip[i-1])*u:lip[0])/1e6;
-      const code=next.concert==="A4"?2064:1024;
-      if(code!==tract && !api.wind_voice(code))throw Error("Unknown vocal tract");
-      tract=code;
       // Damping the reed through a large register crossing keeps the old
       // bore mode from sustaining a twelfth above the new fingering.
       const throatLeap=(key.concert==="A4"&&next.concert.endsWith("5"))||
@@ -97,7 +135,31 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       const nearBreak=key.concert==="F#4"||key.concert==="G4"||key.concert==="G#4";
       const smooth=nearBreak && (next.concert==="C#5"||next.concert==="D5");
       const crossing=blowing && !smooth && (key.lower!==next.lower||throatLeap);
-      if(!blowing||releasing||touch||crossing){tongue=crossing?10:6;age=0;}
+      // Raise the tongue (Ee) for a leap from the long tube in the
+      // first register. Keep the short throat-note transitions legato.
+      const high=crossing && key.lower && !nearBreak && !next.lower;
+      const code=next.concert==="A4"?2064:high?2048:1024;
+      if(code!==tract && !api.wind_voice(code))throw Error("Unknown vocal tract");
+      tract=code;
+      // A transfer between two loaded paddles needs unloading and a
+      // lateral stroke before the next attack. Bridge with the tongue
+      // so the uncovered intermediate fingering cannot speak.
+      const lever=(mask,bank)=>bank.find(id=>(mask>>>(id-1))&1);
+      const transfer=blowing && [[1,2,4,7],[3,10],[21,20],[17,12]].some(bank=>{
+        // Levers 1 and 3 close their holes under load. The others open.
+        const from=lever(key.pads^5,bank),to=lever(next.pads^5,bank);
+        return from && to && from!==to;
+      });
+      // Seat the hand before the tongue releases, including the extra
+      // travel across the register break. Rearticulation in place has
+      // no hand preparation. One quantum is 2.67 ms.
+      const change=next!==key;
+      if(!blowing||releasing||touch||crossing||transfer){
+        // Allow about 69 ms for unloading, 24 ms lateral travel and
+        // seating. The pressure ramp overlaps the final flexion.
+        tongue=crossing?16:transfer?26:blowing&&!change?6:12;
+        age=0;
+      }
       if(next!==key||!blowing||touch)prepare=crossing;
       key=next;
       target=breath;
@@ -112,7 +174,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     while(start<block){
       const frame=cursor+start;
       while(events[event+1]?.at<=frame)event++;
-      const {at,inhale,index,close,tongue,tract:code,p,q,a,b}=events[event];
+      const {at,inhale,index,close,open=0,tongue,tract:code,p,q,a,b}=events[event];
       if(inhale && frame===at && !api.wind_inhale(inhale))
         throw Error("Wind solver refused the intake at "+frame);
       if(code!==tract && !api.wind_voice(code))throw Error("Unknown vocal tract");
@@ -120,7 +182,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       const end=Math.min(block,(events[event+1]?.at??total)-cursor);
       const lo=Math.max(minimum,Math.min(.00065,a+bias));
       const hi=Math.max(minimum,Math.min(.00065,b+bias));
-      lastPads=api.wind_fingering(index)&~close;
+      lastPads=(api.wind_fingering(index)|open)&~close;
       ptr=api.wind_span(start,end,lastPads,tongue,frame%1200,1200,p,q,lo,hi);
       if(!ptr)throw Error("Wind solver refused the score at "+frame);
       const u=((frame%1200)+end-start)/1200;
@@ -134,7 +196,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
   function manual(){
       // A tap may end before the tongue clears. Let the attack speak,
       // without postponing a new fingering or holding a queue of notes.
-      if(releasing && age>=21){
+      if(releasing && age>=21 && !tongue){
         target=0;opening=.0004;ramp=26;tongue=0;
         blowing=releasing=false;tail=176;
       }
@@ -159,8 +221,8 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       const ptr=api.wind_span(0,block,pads,tongue ? .2 : 0,0,block,pressure,p,rest,gap);
       if(!ptr)throw Error("Wind solver refused a gesture");
       pressure=p;rest=gap;
+      if(ramp && tongue<=6)ramp--;
       if(tongue)tongue--;
-      if(ramp)ramp--;
       age++;
       return ptr;
   }
@@ -176,10 +238,11 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
         if(stereo)out[size+j+i]=row[i]/20;
       }
       if(!blowing&&tail)tail--;
-    }
-    const last=!blowing && tail===0;
-    if(report||last){
-      const offset=stereo?2*size:size;
+      const base=stereo?2*size:size;
+      const history=out.length>=base+size/block*probes;
+      if(!history && j+block<size)continue;
+      if(!report && (blowing||tail))continue;
+      const offset=base+(history?j/block*probes:0);
       out.set(row.subarray(block+15*width,block+16*width),offset);
       // Consume each pointer before calling another export. Reapplying
       // the effort only returns the current probes, never resets a hand.
@@ -187,11 +250,12 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       if(!muscles||muscles.buffer!==api.memory.buffer||muscles.byteOffset!==hand)
         muscles=new Float32Array(api.memory.buffer,hand,handWidth);
       out.set(muscles,offset+width);
+      out[offset+probes-4]=0; // stamped by the consumer
       out[offset+probes-3]=api.wind_inflow();
       out[offset+probes-2]=cursor;
       out[offset+probes-1]=run;
     }
-    return last;
+    return !blowing && tail===0;
   }
   function room(){
     // Computed image sources at a pair of omni receivers. This impulse
@@ -212,16 +276,15 @@ if(typeof registerProcessor==="function"){
       this.port.onmessage=({data})=>this.engine.play(data);
       this.samples=new Float32Array(2*block+probes);
       this.index=block;
-      this.count=0;
     }
     process(_,outputs){
       const close=outputs[0][0],axis=outputs[1][0];
       for(let i=0;i<close.length;i++){
         if(this.index===block){
           if(!this.engine.active())return true;
-          const report=++this.count%12===0;
-          const last=this.engine.render(this.samples,block,true,report);
-          if(last||report)this.port.postMessage(this.samples.subarray(2*block));
+          this.engine.render(this.samples,block,true);
+          this.samples[this.samples.length-4]=currentTime+(i+block)/48000;
+          this.port.postMessage(this.samples.subarray(2*block));
           this.index=0;
         }
         close[i]=this.samples[this.index];
@@ -268,18 +331,20 @@ if(typeof registerProcessor==="function"){
           return true;
         }
         this.started=true;
-        const n=Math.min(audio.length-pos,frames-this.index);
+        const n=Math.min(audio.length-pos,block-this.index%block);
         for(let i=0;i<n;i++){
           audio[pos]=page.data[this.index];
           axis[pos++]=page.data[frames+this.index++];
         }
+        if(this.index%block===0){
+          const end=2*frames+this.index/block*probes;
+          const row=page.data.slice(end-probes,end);
+          row[probes-4]=currentTime+pos/48000;
+          this.port.postMessage(row,[row.buffer]);
+        }
         if(this.index===frames){
           this.index=0;
           this.queue.shift();
-          if(page.last||page.report){
-            const row=page.data.slice(2*frames);
-            this.port.postMessage(row,[row.buffer]);
-          }
           if(page.last)this.started=false;
           if(this.shared)this.shared.release();
           else this.input.postMessage(page.data.buffer,[page.data.buffer]);
@@ -288,7 +353,7 @@ if(typeof registerProcessor==="function"){
       return true;
     }
   });
-}else if(typeof self!=="undefined"){
+}else if(typeof self!=="undefined" && typeof document==="undefined"){
   self.onmessage=({data:config})=>{
     // Time a disposable voice outside the audio thread. Leave headroom
     // for the stereo convolver and host mixer. This measures throughput,
@@ -302,38 +367,46 @@ if(typeof registerProcessor==="function"){
       const start=performance.now(),n=64;
       for(let i=0;i<n;i++){
         if(i===n/2)trial.play({note:6,breath:2400});
-        trial.render(scratch,block,true,false);
+        trial.render(scratch,block,true);
       }
       direct=performance.now()-start<.80*n*block/48;
     }
     const shared=!direct && self.crossOriginIsolated && typeof SharedArrayBuffer==="function"
-      ?new SharedArrayBuffer(4*(2+capacity*(words+2))):undefined;
+      ?new SharedArrayBuffer(header+4*capacity*(words+1)):undefined;
     self.postMessage({direct,impulse,shared},impulse?[impulse.buffer]:[]);
     if(direct)return;
     const engine=instrument(config),output=config.port;
-    let serial=0;
     if(shared){
       output.close();
-      const ring=pages(shared);
+      const ring=pages(shared),commands=gestures(shared);
       let timer;
       function fill(){
-        // Limit each batch to the vacancies observed on entry. If the
-        // reader catches up mid-batch, still yield to note-off and stop.
-        const limit=engine.performing()?capacity:bank;
-        for(let i=ring.size();i<limit && engine.active();i++){
-          const slot=ring.next(),report=++serial%6===0;
-          slot.flags[0]=engine.render(slot.data,frames,true,report);
-          slot.flags[1]=report;
+        // WebKit can defer background timers for longer than an entire
+        // bank after a camera change. Pace this worker from the reader.
+        // Read gestures at each page and back off on suspension.
+        let idle=0;
+        for(;;){
+          commands.drain(engine);
+          ring.score(engine.performing());
+          if(!engine.active())return;
+          const limit=engine.performing()?capacity:bank;
+          const count=ring.size();
+          if(count>=limit){
+            if(++idle>40){
+              timer=setTimeout(()=>{timer=undefined;fill();},25);
+              return;
+            }
+            ring.wait(count);
+            continue;
+          }
+          idle=0;
+          const slot=ring.next();
+          slot.flags[0]=engine.render(slot.data,frames,true);
           ring.publish();
         }
-        // Never wait on the audio thread. Sleep on the worker for less
-        // than one page, yielding to gestures, and stop polling at rest.
-        if(engine.active() && timer===undefined)
-          timer=setTimeout(()=>{timer=undefined;fill();},4);
       }
-      self.onmessage=({data})=>{
-        engine.play(data);
-        ring.score(engine.performing());
+      self.onmessage=()=>{
+        if(timer!==undefined){clearTimeout(timer);timer=undefined;}
         fill();
       };
       return;
@@ -342,9 +415,9 @@ if(typeof registerProcessor==="function"){
     function pump(){
       while(pool.length>(engine.performing()?0:extra) && engine.active()){
         const aria=engine.performing();
-        const buffer=pool.pop(),report=++serial%6===0;
-        const last=engine.render(buffer,frames,true,report);
-        output.postMessage({data:new Float32Array(buffer),last,report,aria},[buffer]);
+        const buffer=pool.pop();
+        const last=engine.render(buffer,frames,true);
+        output.postMessage({data:new Float32Array(buffer),last,aria},[buffer]);
       }
     }
     output.onmessage=({data})=>{pool.push(data);pump();};

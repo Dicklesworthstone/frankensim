@@ -3,6 +3,7 @@
 use super::{
     Drive, HOLES, Refusal, SAMPLE_RATE, Sample, Voice,
     pad::{Contact, Mesh, Pad},
+    respiration::{Articulator, Pump},
 };
 
 const DIV: usize = 8;
@@ -36,6 +37,9 @@ struct Digit {
     tip: Motion,
     command: f64,
     held: f64,
+    recruitment: f64,
+    start: f64,
+    closing: bool,
     key: usize,
     old: usize,
     slide: f64,
@@ -61,15 +65,15 @@ impl Digit {
             self.key = request;
             self.slide = 0.;
         }
-        self.slide = (self.slide + DT / 0.010).min(1.);
-        let down = request == self.key && self.slide == 1.;
+        // Short reach between neighbouring paddles. Begin recruiting
+        // the flexor in the decelerating half of the reach, while still
+        // in the air. The pad has to close the remaining clearance
+        // under its own inertia before it can transmit force.
+        self.slide = (self.slide + DT / 0.024).min(1.);
+        let down = request == self.key && self.slide >= 0.5;
         // A phasic flexor burst lands a free finger, then gives way to
         // tonic support. A held note does not trigger a second landing.
-        self.held = if down {
-            (self.held + DT).min(0.060)
-        } else {
-            0.
-        };
+        self.held = (self.held + DT).min(0.060);
         let effort = if i > 0 && i < 7 {
             let u = ((self.held - 0.011) / 0.049).clamp(0., 1.);
             effort * (1.22 - 0.37 * u * u * (3. - 2. * u))
@@ -82,12 +86,26 @@ impl Digit {
             _ => -0.0014,
         };
         let stop = if i < 7 { 0. } else { STROKE };
-        let target = if down {
-            stop * (effort / 0.4).min(1.) - 0.0005 + effort * 0.0046
-        } else {
-            hover
+        let target = stop * (effort / 0.4).min(1.) - 0.0005 + effort * 0.0046;
+        // Finite motor-unit recruitment. A minimum-jerk change of the
+        // muscle rest length, not a prescribed endpoint trajectory. The
+        // joint still responds to tension, damping, the web and rim load.
+        // Reversals start at the current recruitment, even mid-stroke.
+        if down != self.closing {
+            self.start = self.recruitment;
+            self.held = 0.;
+            self.closing = down;
+        }
+        let duration = match i {
+            0 | 9.. => 0.032,
+            1 | 4 => 0.038,
+            2 | 5 => 0.040,
+            _ => 0.042,
         };
-        self.command += DT / 0.0025 * (target - self.command);
+        let u = (self.held / duration).min(1.);
+        self.recruitment = self.start + (if down { 1. } else { 0. } - self.start) * minimum_jerk(u);
+        let drive = hover + self.recruitment * (target - hover);
+        self.command += DT / 0.0025 * (drive - self.command);
 
         // Project the three segment lengths and tendon moment arms onto
         // one flexion synergy. MCP, PIP, DIP (CMC, MCP, IP for the thumb).
@@ -130,7 +148,7 @@ impl Digit {
             pad.fat as f32,
             self.key as f32,
             self.old as f32,
-            self.slide as f32,
+            minimum_jerk(self.slide) as f32,
             ext as f32,
         ]);
         let limit = if (1..=6).contains(&i) {
@@ -141,6 +159,10 @@ impl Digit {
         self.tip.advance(force, mass, limit, stop + 0.0036);
         Ok(pad)
     }
+}
+
+fn minimum_jerk(t: f64) -> f64 {
+    t * t * t * (10. + t * (-15. + 6. * t))
 }
 
 pub(super) struct Player {
@@ -157,7 +179,9 @@ pub(super) struct Player {
     mean_load: f64,
     load: f64,
     pub(super) effort: f64,
-    pub(super) report: [f32; 267],
+    pump: Pump,
+    tongue: Articulator,
+    pub(super) report: [f32; 275],
 }
 
 impl Player {
@@ -171,6 +195,9 @@ impl Player {
                     tip: Motion { x, v: 0. },
                     command: x,
                     held: 0.,
+                    closing: false,
+                    recruitment: 0.,
+                    start: 0.,
                     key: HOME[i],
                     old: HOME[i],
                     slide: 1.,
@@ -191,8 +218,15 @@ impl Player {
             mean_load: 0.,
             load: 0.,
             effort: 0.75,
-            report: [0.; 267],
+            pump: Pump::full(),
+            tongue: Articulator::default(),
+            report: [0.; 275],
         }
+    }
+
+    pub(super) fn breathe(&mut self, jet: f64, intake: f64, pressure: f64, rest: bool) {
+        self.pump
+            .advance(jet, intake, pressure, rest, &mut self.report[267..272]);
     }
 
     fn hand(&mut self, voice: &Voice) -> Result<(), Refusal> {
@@ -339,11 +373,20 @@ impl Player {
         for (x, d) in voice.lifts.iter_mut().zip(&self.delta) {
             *x = (*x + d).clamp(0., 1.);
         }
+        let limit = self.pump.ceiling();
         if let Some((drive, _)) = &mut line {
             drive.opening = [self.jaw.x; 2];
+            drive.pressure = drive.pressure.map(|p| p.min(limit));
         }
+        voice.target = voice.target.min(limit);
         voice.target_opening = self.jaw.x;
-        let sample = voice.propagate::<true>(line, |_, _, _| {})?;
+        let demand = voice.tongue_target;
+        voice.tongue_target =
+            self.tongue
+                .advance(demand, voice.geometry.tongue_force, &mut self.report[272..]);
+        let result = voice.propagate::<true>(line, |_, _, _| {});
+        voice.tongue_target = demand;
+        let sample = result?;
         self.load += sample.reed.lip_force;
         Ok(sample)
     }

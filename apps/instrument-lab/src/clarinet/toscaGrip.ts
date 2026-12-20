@@ -2,6 +2,7 @@ import * as T from "three";
 import { KEYS, WIDTH, gapAt, type Geometry } from "./engine";
 import type { instrument } from "./instrument";
 import { carpus, forearm, grasp, radii, tissue, type Contact } from "./toscaHand";
+import { airwayAnatomy } from "./airwayAnatomy";
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const up=v(0,1,0);
@@ -15,11 +16,14 @@ const flexor=0xe25639,extensor=0x4bb7bc,silver=0xe6e3d6;
 export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   const group=new T.Group();
   model.group.add(group);
+  const section=new T.Group();
+  group.add(section);
+  let airway:ReturnType<typeof airwayAnatomy>|undefined;
   const pose=new T.Object3D(),direction=v(),tint=new T.Color();
   const material=new T.MeshStandardMaterial({roughness:.57,metalness:.03});
   // A second subdivision quadruples the changing vertex stream. Choose
   // the topology once at mount to keep camera changes allocation-free.
-  const surface=tissue(group,!matchMedia("(pointer: coarse)").matches);
+  const surface=tissue(group,devicePixelRatio>1.5 && !matchMedia("(pointer: coarse)").matches);
   const lip=new T.Mesh(new T.SphereGeometry(1,32,24),
     new T.MeshStandardMaterial({color:0xb85a59,roughness:.46}));
   lip.layers.set(1);lip.frustumCulled=false;
@@ -35,12 +39,12 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
     return mesh;
   }
   const joints=batch(new T.SphereGeometry(1,20,14),170);
-  // Per hand, 32 links for each long digit, 25 for the thumb and two
-  // forearm bones. The register lever and ten bent shafts add 31.
+  // Per long digit, 32 main links, five for the digital slips and
+  // eight for A2/A4. The register lever and ten bent shafts add 31.
   const shafts=batch(new T.LatheGeometry([
     new T.Vector2(0,-.5),new T.Vector2(.74,-.46),new T.Vector2(.92,-.36),
     new T.Vector2(1,.12),new T.Vector2(.97,.39),new T.Vector2(.78,.46),new T.Vector2(0,.5)
-  ],18),2*(4*32+25+2)+31);
+  ],18),2*(4*45+25+2)+31);
   function place(mesh:T.InstancedMesh,c:number,x:number,y:number,z:number){
     pose.scale.set(x,y,z);
     pose.updateMatrix();
@@ -72,6 +76,18 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
     [20,v(145,23,13)],[21,v(146,16,21)]
   ]);
   const landings=new Map<number,T.Vector3>();
+  // Crossing a curved bank along its chord would push the fingertip
+  // through the key tops. Keep the interpolated radial clearance.
+  function transfer(from:number,to:number,t:number){
+    const a=landings.get(from)!,b=landings.get(to)!;
+    const point=a.clone().lerp(b,t);
+    if(t>0 && t<1 && from!==to){
+      const radius=T.MathUtils.lerp(Math.hypot(a.y,a.z),Math.hypot(b.y,b.z),t);
+      const scale=radius/Math.hypot(point.y,point.z);
+      point.y*=scale;point.z*=scale;
+    }
+    return point;
+  }
   const normal=p.holes.map(h=>v(0,Math.sin(h.azimuth),Math.cos(h.azimuth)));
   function keywork(row:Float32Array){
     for(const [id,{arm,point}] of model.touches){
@@ -81,7 +97,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       const lift=row[KEYS+id-1]!;
       const tip=home.clone();
       tip.x+=offset;
-      tip.addScaledVector(v(0,tip.y,tip.z).normalize(),-2.2*(id===3?1-lift:lift));
+      tip.addScaledVector(v(0,tip.y,tip.z).normalize(),-2.2*(id===1||id===3?1-lift:lift));
       // Offset the shaft so it stays outside the body across the joint.
       if(id===24)link(touch,tip,silver,1.2);
       else{
@@ -110,7 +126,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         // with one millimetre of squash, independent of key effort.
         point=v(258+offset,-3,-22);axis=v(0,0,-1);compression=1;
       }else if(little){
-        point=landings.get(probe(9))!.clone().lerp(landings.get(id)!,probe(10));
+        point=transfer(probe(9),id,probe(10));
         axis=v(0,point.y,point.z).normalize();
         point.addScaledVector(axis,(paddles.has(id)?2.2:1.4)+Math.max(0,-1000*probe(0)));
       }else{
@@ -122,11 +138,13 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       const roll=i===0?9:i===1?10:i===4?11:-1;
       if(roll>=0){
         const j=WIDTH+12*roll;
-        const u=clamp((row[j]!+.0014)/.0036,0,1);
+        // Index cushion reaches the side touch before it starts
+        // depressing the spring. The thumb rocks through the stroke.
+        const u=clamp((row[j]!+.0014)/(thumb?.0036:.0014),0,1);
         if(u>.001){
-          const key=landings.get(row[j+8]!)!;
+          const key=transfer(row[j+9]!,row[j+8]!,row[j+10]!);
           const n=v(0,key.y,key.z).normalize();
-          const seat=key.clone().addScaledVector(n,2);
+          const seat=key.clone().addScaledVector(n,2.2+Math.max(0,-1000*row[j]!));
           // A thumb rocks between adjacent seats. Keep the ulnar
           // edge on the thumb hole when opening the register vent.
           const weight=thumb?.25*u:u;
@@ -185,12 +203,39 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         }
         for(const [lane,sign] of [-1,1].entries()){
           const load=touch.id<0?0:row[WIDTH+12*touch.id+(sign<0?2:11)]!;
-          const next=shift(a,normal,sign*(r*1.48+1));
+          // Deep flexor and terminal extensor anchor on opposite sides
+          // of the base of the distal phalanx, short of the cushion.
+          const next=b?shift(a,normal,sign*(r*1.48+1)):
+            shift(prev!.clone().lerp(a,.21),normal,sign*r*.91);
           const start=route[lane]!;
           const mid=start.clone().lerp(next,.5);
           if(prev)mid.addScaledVector(lastNormal,sign*.58);
           const color=sign<0?flexor:extensor,size=.74+.095*Math.min(6,load);
           link(start,mid,color,size,1.4);link(mid,next,color,size,1.4);
+          if(j<4 && k===2){
+            // At the PIP the superficial flexor divides around the
+            // deep tendon, attaching to the middle phalanx on both
+            // sides. The central slip ends dorsally at its base.
+            const dorsal=v().crossVectors(b!.clone().sub(a),width).normalize().multiplyScalar(side);
+            if(sign<0){
+              for(const s of [-1,1]){
+                const branch=shift(next,width,s*1.1*r);
+                const sideSeat=shift(a.clone().lerp(b!,.38),width,s*.87*r);
+                link(mid,branch,flexor,.68,1);
+                link(branch,sideSeat,flexor,.68,1);
+              }
+            }else link(next,shift(a.clone().lerp(b!,.19),dorsal,.88*r),extensor,.84,1);
+          }
+          if(j<4 && sign<0 && (k===2 || k===3)){
+            // A2 and A4 wrap from the phalanx over the flexor bundle.
+            const center=prev!.clone().lerp(a,.5);
+            const apex=shift(mid,lastNormal,-size);
+            for(const s of [-1,1]){
+              const shoulder=shift(apex,width,s*1.12*r);
+              link(shift(center,width,s*r*.83),shoulder,ligament,.91,1);
+              link(shoulder,apex,ligament,.91,1);
+            }
+          }
           route[lane]=next;
         }
         lastNormal=normal;
@@ -201,11 +246,16 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   // pose. Retain a copy because a worklet may reuse the probe buffer.
   const saved=new Float32Array(264+24);
   let lastMode=-1;
-  return (row:Float32Array,view:string,mode:number)=>{
+  return (row:Float32Array,view:string,mode:number,detail:string)=>{
     group.visible=mode!==0 && (view==="body"||view==="keys"||view==="tip");
     if(!group.visible)return;
     for(const seal of model.seals)seal.visible=false;
-    const current=view==="tip"?0:mode;
+    section.visible=view==="body" && (detail==="mouth" || detail==="chest");
+    if(section.visible){
+      airway??=airwayAnatomy(section,model.tip,p);
+      airway(row,detail==="chest");
+    }
+    const current=view==="tip"||section.visible?0:mode;
     if(current!==lastMode || !saved.every((x,i)=>x===row[i<264?WIDTH+i:KEYS+i-264])){
       joints.count=shafts.count=0;
       if(current){

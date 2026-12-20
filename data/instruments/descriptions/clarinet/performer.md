@@ -12,6 +12,19 @@ in gold. In **Full instrument**, choose **Left hand** or **Right hand**
 to watch a single hand and its index contact force. Drag to see the
 opposed thumb. Switch to **Anatomy** in the same pose.
 
+**Last touch ×⅛** replays the most recent landing or release. Drag to
+inspect the original poses in 2.67 ms steps. **Back to live** rejoins
+the sound. The audio keeps running during inspection. A slow display can
+skip poses in real time. The replay keeps all 128-frame observations for
+up to 120 ms before a crossing of 30 mN at a finger or 1 mN at the
+tongue and 141 ms from the crossing. These thresholds locate the clip
+and have no part in sealing a hole or exciting the reed.
+
+Use **Embouchure** to follow tongue, jaw and lower lip while pressing
+Space. **Breathing** shows the change in lung volume during the phrase
+and at each intake. The sections show estimated anatomy. They do not
+reconstruct the soloist's body.
+
 **Play Tosca live** performs the complete solo on that same instrument.
 Grip and Rest gap remain live. Press a key to take over, or press Escape
 to release. The browser sends gestures to the voice at audio-frame
@@ -77,8 +90,17 @@ travel sixfold. The lip surface illustrates the support patch.
   These reconstructed poses, tendon routes and skin folds illustrate the
   reduced model. They lack measured hand scans and whole-hand collision
   dynamics. The rendering has no feedback path into the voice.
+  The [digital flexor sheath](https://pmc.ncbi.nlm.nih.gov/articles/PMC3478697/)
+  and [extensor apparatus](https://pmc.ncbi.nlm.nih.gov/articles/PMC11558498/)
+  inform the cutaway. A2 and A4, the paired superficial flexor slips
+  and the central slip follow the articulated bones. The solver uses
+  one resultant pull in each direction per coordinate.
 - The six principal fingers use a brief flexor burst followed by a
   sustained hold. Rapid changes recruit more extension in free fingers.
+  Antagonistic tendons pull against passive joint and web resistance.
+  Recruitment changes over 32–42 ms with a minimum-jerk profile, starting
+  at its current value on reversal. The live solo anticipates a change
+  by an additional 20 ms. Contact time emerges from the dynamics.
   The strength and duration of this gesture are assumed. There is no
   random timing offset or frequency correction.
 - Each contact uses 48 tetrahedra on 27 nodes, with a 4.5 mm pulp
@@ -107,6 +129,23 @@ travel sixfold. The lip surface illustrates the support patch.
   damping act on the jaw. Tissue Δ shows the change in thickness.
   These are assumed parameters. Lip load is the integrated reaction
   at the reed.
+- A 1.5 g tongue tip moves through 2 mm of clearance under a 450 N/m
+  actuator. An additional 800 N/m compressive contact and critical damping
+  determine the force transmitted to the reed. These are estimates for a
+  lumped tip. The rendered tongue body illustrates a cross-section of
+  the acoustic tract. Teeth and palate are landmarks. There is no
+  separate bite solve or three-dimensional tongue contact field.
+- The player starts with 5 L above an assumed 1.2 L residual. The volume
+  budget follows reed flow, scored inhalation and quiet recovery after
+  150 ms at rest. Recoil is linear about 1.4 L of reserve, using
+  [respiratory system compliance](https://www.openanesthesia.org/keywords/lung-mechanics/)
+  of 100 mL per cm H₂O. Respiration estimates the muscle pressure
+  required to sustain the requested pressure against recoil and airway
+  resistance (150 Pa per L/s). An 8 kPa effort ceiling falls over the last
+  litre and limits available pressure. The diaphragm accounts for 60%
+  of the change over 300 cm². These are assumed adult parameters. The
+  lobe and airway shapes illustrate volume change without resolving
+  regional ventilation, rib joints or gas exchange.
 - The model omits individual muscle recruitment, whole-hand collision
   and subject-specific reach limits. It cannot certify that a particular
   performer could execute every passage.
@@ -166,15 +205,19 @@ in the instrument lab. Keep the concert Wasm and its hash unchanged.
 After `wind_init`, call `wind_player(effort)` with a finite value in
 [0, 1] to opt into articulated playback. This fifteenth default-grid
 export returns null on refusal. Later calls retain the hand and return
-a read-only offset to 267 f32 values. Copy before another
+a read-only offset to 275 f32 values. Copy before another
 export call. Row order matches the finger selector. Each of the first 12 rows contains
 inward displacement (m), contact and flexor forces (N), three angular
 excursions (rad), skin and pulp compression (m), current and previous
 one-based lever IDs, slide fraction and extensor force (N). At offset 144
 come 12 rows of spread and mean rim gap (m), then eight sector forces (N).
 Offset 264 holds basal lip reaction (N), compression and spread (m).
+Offset 267 holds reserve (m³), mean outward flow (m³/s), elastic recoil
+and signed muscle pressure (Pa), and diaphragm excursion (m). Offset 272
+holds tongue displacement (m), speed with sign (m/s) and contact (N).
 The worklet appends these to the ordinary 495 probes followed by the
-inward flow (m³/s), score frame (−1 outside the solo) and run number.
+audio timestamp (s), inward flow (m³/s), score frame (−1 outside the
+solo) and run number.
 The input masks are the supported
 live fingerings. Arbitrary independent pad combinations are outside this
 player's contract.
@@ -187,7 +230,11 @@ In buffered mode the standalone player shares a bank of 512-frame pages
 between the worker and audio thread when the document is cross-origin
 isolated. The worker publishes a page only after both microphone channels
 and the accompanying observations are ready. The reader returns the slot
-after its last frame. Manual notes still start with eight pages and hold
+after its last frame. Both slot release and incoming gestures wake
+the producer. Only the dedicated worker waits, in steps of at most
+5 ms. It checks a 128-entry gesture queue at each page boundary
+and after waking, even while browser events are delayed.
+Manual notes still start with eight pages and hold
 at most twelve. The score adds fourteen pages. Embedded or non-isolated
 players transfer the pages over a message port, which can stall during
 a long draw. Direct mode runs the same voice on the audio thread.

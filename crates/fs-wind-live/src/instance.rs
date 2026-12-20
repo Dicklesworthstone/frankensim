@@ -6,6 +6,8 @@ use std::cell::RefCell;
 
 mod grip;
 mod pad;
+#[path = "respiration.rs"]
+mod respiration;
 
 const FRAMES: usize = BLOCK;
 const STRIDE: usize = 8;
@@ -477,6 +479,9 @@ fn render(
             let u = x * CELLS as f64 / p.length;
             (u as usize, u.fract())
         });
+        // A pressure-limited player can run out of air mid-note. Wait
+        // for an actual rest command before allowing quiet recovery.
+        let rest = pressure == 0. && line.is_none_or(|(d, _)| d.pressure[1] == 0.);
         let first = range.start;
         for (i, sample) in audio.iter_mut().enumerate().take(range.end).skip(first) {
             let control = line.map(|(drive, offset)| (drive, offset + (i - first) as u32));
@@ -488,6 +493,9 @@ fn render(
                 return std::ptr::null();
             };
             let [axis, close] = intake.as_mut().map_or([0.; 2], |b| b.step(s.reed.jet));
+            if let (Some(player), Some(draw)) = (player.as_mut(), intake.as_ref()) {
+                player.breathe(s.reed.jet, draw.flow, s.breath, rest);
+            }
             *sample = (s.microphone + axis) as f32;
             side[i] = s.broadside as f32;
             side[FRAMES + i] = s.bell_pressure[0] as f32;

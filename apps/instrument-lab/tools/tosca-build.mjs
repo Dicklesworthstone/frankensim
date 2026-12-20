@@ -21,7 +21,7 @@ const liveBreath=[
   // same 25 ms control clock before the pickup in the final phrase.
   [17600,17600,[17750,0]],
   // Carry D into E, then lean into the ornament at the end of high A.
-  [19420,19810,[19420,1930],[19690,1860],[19810,2200]],
+  [19420,20320,[19420,1930],[19690,1860],[19810,2160],[20130,2400],[20320,2900]],
   [21960,23250,[21960,2600],[22210,2750],[22630,3040],[23070,3620],[23250,2840]],
   // Answer the opening with a later accent on each C sharp and the repeated B.
   [31980,32500,[31980,1990],[32190,2150],[32420,2700],[32525,2250]],
@@ -48,7 +48,21 @@ export function liveScore(release){
   const portato=[25465,33425,35435,35960];
   // Use a light brush into E, without the heavier accents on the later turn.
   const line=score.map(n=>n.frame===19810*48 || portato.includes(n.frame/48)?{...n,attack:"portato"}:n);
-  const events=controls(line,release,liveBreath);
+  // Start flexion ahead of the note by half a typical recruitment
+  // interval. Pressure, tract and tongue keep their own score clocks.
+  const events=controls(line,release,liveBreath,20);
+  // On the two slurs from the throat keys back to a long tube, start
+  // the little fingers reaching across their banks half a lateral
+  // stroke before the other fingers close. Preserve all other controls.
+  for(const [at,close,open] of [[18380,1,0],[74965,4,2]]){
+    const end=(at-25)*48,begin=end-12*48;
+    const i=events.findIndex(e=>e.at>=begin);
+    if(events[i].at>begin)events.splice(i,0,{...events[i-1],at:begin});
+    for(let j=i;events[j].at<end;j++){
+      events[j].close|=close;
+      events[j].open=open;
+    }
+  }
   const lastAir=events.findLast(e=>e.p>0||e.q>0).at;
   // Breathe beside the beak only in complete, unpressurised intervals
   // between phrases. A tongue stroke alone is not an opportunity for air.

@@ -253,7 +253,7 @@ const touches=new Map([
   [55575,[32,11]], [56090,[29,9]], [60000,[32,11]],
   [63940,[33,15]], [64940,[31,13]], [65655,[28,12]], [69905,[32,12]],
 ]);
-export function controls(notes, release, phrases=[]) {
+export function controls(notes, release, phrases=[], motorLead=0) {
   // Substitute whole breath gestures before sampling, so the lip yields
   // to the same pressure the reed sees. Keep the concert reading intact.
   const air=breath.slice();
@@ -291,7 +291,12 @@ export function controls(notes, release, phrases=[]) {
         events.push({at:frame-duration*48,tongue:force},
           {at:frame-(breathStart?90*48:release),tongue:0});
       }else{
-        for(let step=0;step<=duration;step++){
+        // Bring the free blade up to the reed before a light brush.
+        // This is the live player's approach, not extra contact time
+        // prescribed to the concert renderer.
+        const approach=motorLead>0 && attack==="portato" && !touch;
+        if(approach)events.push({at:frame-(duration+12)*48,tongue:.0001});
+        for(let step=approach?1:0;step<=duration;step++){
           const fraction=Math.sin(Math.PI*step/duration);
           events.push({at:frame+(step-duration)*48, tongue:step===duration?0:
             force*fraction*fraction});
@@ -299,7 +304,7 @@ export function controls(notes, release, phrases=[]) {
       }
     }
     const lead=onset?100:attack==="tenuto" || attack==="tongue"?12:5;
-    events.push({at:frame-lead*48, index});
+    events.push({at:frame-(lead+motorLead)*48, index});
     previous=index;
   }
   for(const [start,end,tract] of lift){
@@ -313,7 +318,7 @@ export function controls(notes, release, phrases=[]) {
   }
   // On the descent let the right fingers lead the little finger
   // by 11 ms. Split the span at both key commands.
-  events.push({at:68744*48});
+  events.push({at:(68744-motorLead)*48});
   const period = rate/40;
   for (let at = 0; at < frames; at += period) events.push({at});
   const keys = events.sort((a,b) => a.at-b.at);
@@ -324,7 +329,8 @@ export function controls(notes, release, phrases=[]) {
     tongue = e.tongue ?? tongue;
     const ms = Math.floor(e.at/period)*25;
     const p=pressure(ms,air), q=pressure(ms+25,air);
-    return { at:e.at, index, close:e.at>=68744*48 && e.at<68755*48 ? 0b10010100 : 0, tongue, tract, p, q, a:opening(ms,notes,p), b:opening(ms+25,notes,q) };
+    const command=e.at+motorLead*48;
+    return { at:e.at, index, close:command>=68744*48 && command<68755*48 ? 0b10010100 : 0, tongue, tract, p, q, a:opening(ms,notes,p), b:opening(ms+25,notes,q) };
   });
 }
 

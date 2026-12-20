@@ -40,7 +40,7 @@
    <span id="rimStudy"><canvas width="104" height="104" id="rimChart" aria-hidden="true"></canvas>
     <span id="rimNow"></span></span>
   </div>
-  <p>Hold a low note and ease off the grip. A light touch can leave a key open. Switch to Anatomy to see the bones and tendons.</p>
+  <p id="touchGuide">Hold a low note and ease off the grip. A light touch can leave a key open. Choose Anatomy to see the tendons or replay a touch while the music continues.</p>
  </div>
  <div class="breathPanel">
   <div><b id="fingering">—</b><span id="liveStatus" role="status">Opening the instrument…</span><a id="latency" hidden></a></div>
@@ -101,6 +101,12 @@
     <div class="caption"><small id="renderer" role="status">Opening instrument…</small><span id="guide">Drag to turn · scroll to zoom</span></div>
   </div>
   <div id="tools"></div>
+  <div id="movement" hidden>
+    <button id="strokeReplay" aria-pressed="false" disabled>Last touch ×⅛</button>
+    <input hidden id="strokeSample" type="range" min="0" step="1" aria-label="Inspect a captured finger or tongue movement">
+    <span id="strokeClock" hidden></span>
+    <span id="airNow"></span>
+  </div>
   <p id="hint"></p>
 <section id="alloy" hidden aria-label="14K gold experiment">
  <div class="choices">

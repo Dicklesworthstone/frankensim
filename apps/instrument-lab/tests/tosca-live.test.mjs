@@ -1,11 +1,12 @@
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {instrument,probes} from "../src/clarinet/toscaLive.worklet.js";
+import {gestures,instrument,probes} from "../src/clarinet/toscaLive.worklet.js";
 import {warm, seats, support, score, width, rate, frames, controls} from "../tools/tosca.mjs";
 import {liveScore} from "../tools/tosca-build.mjs";
 import {Group,Vector3} from "three";
 import {grasp,tissue} from "../src/clarinet/toscaHand.ts";
+import {MotionCapture} from "../src/clarinet/motionCapture.ts";
 
 test("G3 · the live player carries D into E without changing the concert reading",()=>{
   const concert=controls(score,240),live=liveScore(240);
@@ -75,6 +76,65 @@ const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
 const make=()=>instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support});
 const page=new Float32Array(512+probes);
 
+test("G5 · ordered gestures cross the shared bank without dropping a release",()=>{
+  const memory=new SharedArrayBuffer(8192),producer=gestures(memory),consumer=gestures(memory);
+  const live=make(),direct=make(),a=page.slice(),b=page.slice();
+  for(let i=0;i<24;i++){
+    const moves=[{grip:.75},{lipTrim:-1.5},{waver:true},{note:2,breath:2400,touch:true},
+      {waver:false},{note:-1,breath:2400,touch:false}];
+    for(const move of moves){assert.ok(producer.send(move));direct.play(move);}
+    consumer.drain(live);
+    live.render(a.buffer);direct.render(b.buffer);
+    assert.deepEqual(a,b);
+  }
+  for(let i=0;i<65;i++)live.render(a.buffer);
+  assert.ok(!live.active());
+});
+
+test("G3/G5 · buffered playback retains the actual approach, compression and release at 375 Hz",()=>{
+  const a=make(),b=make(),history=new MotionCapture(width);
+  const block=new Float32Array(256+probes),batch=new Float32Array(1024+4*probes);
+  let first=0,peak=0,moving=0,contact=0,previous,air;
+  for(let i=0;i<36;i++){
+    if(i===0||i===16)for(const voice of [a,b])voice.play({note:i?0:2,breath:2400});
+    a.render(batch,512,true);
+    for(let j=0;j<4;j++){
+      b.render(block,128,true);
+      const pose=batch.slice(1024+j*probes,1024+(j+1)*probes);
+      assert.deepEqual(pose,block.subarray(256));
+      const t=(4*i+j+1)*128/rate;
+      pose[probes-4]=t;
+      history.push(pose);
+      if(previous)assert.equal(history.at(t-.0001),previous);
+      const x=pose[width+12];
+      if(i<10 && previous){
+        const d=Math.abs(x-previous[width+12]);
+        assert.ok(d<.0016,"index jumped over an intermediate position");
+        if(d>.0001)moving++;
+      }
+      if(!air)air=pose[width+267];
+      if(pose[width+13]>0 && !first)first=t;
+      if(pose[width+274]>0){
+        assert.ok(pose[width+272]>=.002);
+        contact++;
+      }
+      peak=Math.max(peak,pose[width+13]);
+      previous=pose;
+    }
+  }
+  assert.ok(first>.020 && first<.05 && moving>=10 && peak>.5);
+  assert.ok(contact>0 && previous[width+274]===0 && previous[width+267]<air);
+  const spent=previous[width+267];
+  assert.ok(previous[width+271]<.1 && previous[width+268]>0);
+  b.play({note:-1,breath:2400,touch:false});
+  for(let i=0;i<180;i++)b.render(block,128,true);
+  assert.ok(block[256+width+267]>spent && block[256+width+267]<=air);
+  assert.ok(block[256+width+271]>previous[width+271]);
+  const clip=history.snapshot();
+  assert.ok(clip.length>60);
+  for(let i=1;i<clip.length;i++)assert.ok(Math.abs(clip[i].at(-4)-clip[i-1].at(-4)-128/rate)<1e-6);
+});
+
 test("G3/G5 · only the two microphones hear the intake between Gs",()=>{
   const full=liveScore(240),breaths=full.filter(e=>e.inhale);
   assert.equal(breaths.length,5);
@@ -108,10 +168,14 @@ test("G3/G5 · only the two microphones hear the intake between Gs",()=>{
         }
       }
     }
-    assert.deepEqual(block.subarray(256,-3),batch.subarray(1024,-3));
+    // The lungs recover, but every original acoustic, hand and jaw
+    // coordinate, and the tongue kinematics, must agree exactly.
+    assert.deepEqual(block.subarray(256,256+width+267),batch.subarray(1024,1024+width+267));
+    assert.deepEqual(block.subarray(256+width+272,-3),batch.subarray(1024+width+272,-3));
   }
   assert.deepEqual(heard,[true,true]);
   assert.ok(drawn>0 && drawn<0.001);
+  assert.ok(block[256+width+267]>batch[1024+width+267]);
   a.play({perform:2});
   for(let j=0;j<intake.at+intake.inhale/2;j+=128)a.render(block,128,true);
   assert.ok(block.at(-3)>0);
@@ -171,6 +235,7 @@ test("G2 · D3 to B♭5 and register jumps through the live two-mic path",()=>{
   assert.notDeepEqual(room.subarray(0,room.length/2),room.subarray(room.length/2));
   const block=new Float32Array(2*256+probes),audio=new Float32Array(256*36);
   const pitches="C C# D D# E F F# G G# A A# B".split(" ");
+  let previous="rest";
   for(const midi of [...Array.from({length:33},(_,i)=>50+i),57,79,59,73,62,73,69,81,50]){
     const concert=pitches[midi%12]+(Math.floor(midi/12)-1);
     const note=notes.findIndex(n=>n.concert===concert);
@@ -188,7 +253,8 @@ test("G2 · D3 to B♭5 and register jumps through the live two-mic path",()=>{
     for(let i=0;i<24;i++)assert.ok(Math.abs(block[512+166+i]-((mask>>i)&1))<1e-5,
       concert+" did not seat or lift hole "+(i+1));
     const hz=strongest(audio.subarray(4800));
-    assert.ok(Math.abs(hz-440*2**((midi-69)/12))<12,concert+" sounded at "+hz);
+    assert.ok(Math.abs(hz-440*2**((midi-69)/12))<12,previous+" → "+concert+" sounded at "+hz);
+    previous=concert;
   }
 });
 
@@ -201,9 +267,13 @@ test("G3 · thumb rolls, compression and loss of seal under reduced effort",()=>
   assert.equal(hand[1],0);
   assert.equal(row[183],1);
   play(1);
+  // The old thumb was already half way through a stroke in 5.3 ms.
+  // Recruitment now precedes the crossing, followed by actual loading.
+  assert.ok(row[183]===1 && row[189]===0 && hand[1]===0);
+  play(6);
   assert.ok(row[183]>0 && row[183]<1 && row[189]>0 && row[189]<1);
   assert.notEqual(row[183],row[166]);
-  play(26);
+  play(20);
   assert.equal(row[183],0);
   assert.equal(row[189],1);
   assert.ok(hand[9*12+1]>0 && hand[1]>.3 && hand[1]<2);
@@ -240,7 +310,8 @@ test("G3 · one little finger must unload and cross before pressing its next pad
   for(const [concert,id] of [["D3",1],["E3",2],["F#3",4],["D3",1]]){
     voice.play({note:notes.findIndex(n=>n.concert===concert),breath:2400});
     let crossed=false;
-    for(let i=0;i<16;i++){
+    // Allow an unload, a 24 ms lateral stroke and a fresh press.
+    for(let i=0;i<45;i++){
       voice.render(frame,128);
       if(little[10]>0 && little[10]<1){
         assert.equal(little[9],previous);
@@ -248,6 +319,7 @@ test("G3 · one little finger must unload and cross before pressing its next pad
         assert.equal(little[1],0);
         crossed=true;
       }
+      if(previous!==id && i<10)assert.equal(little[8],previous);
     }
     assert.equal(crossed,previous!==id);
     assert.ok(little[8]===id && little[10]===1 && little[1]>0);
