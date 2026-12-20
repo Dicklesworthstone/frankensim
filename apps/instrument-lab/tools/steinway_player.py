@@ -160,6 +160,20 @@ class Reading:
         # Individual intentions at the two openings, the bass return,
         # exposed ornaments and very last chords, in post-escapement m/s.
         v = INDIVIDUAL.get(event, v)
+        # Voice the weight of a chord into its singing line. The bass
+        # replies marked as a separate solo keep their full weight. The
+        # two hands share this balance when the written staves cross.
+        # The very short repeated figures need their full attack. Leave
+        # enough time to set the jack and get the finger off the key.
+        weight = min(1., max(0., (n.length-PPQ/4)/(PPQ/4)))
+        if voice == "bass":
+            v *= 1 - .35*weight
+        elif voice == "inner":
+            v *= 1 - (.23 if key < 60 else .11)*weight
+        elif voice == "octave":
+            v *= 1 - (.28 if key < 60 else .18)*weight
+        elif voice == "song" and key >= 70:
+            v = min(4.98, 1.09*v)
         held = (self.time(q + n.length / PPQ) - self.time(q)) * touch
         if n.length <= 48:
             held = 63
@@ -207,6 +221,9 @@ INDIVIDUAL = {
     "84": 2.43, "85": 2.65, "86": 4.11,
     "87": 2.52, "88": 3.71, "89": 3.12, "90": 3.05, "91": 2.89, "92": 3.36,
     "1225": 3.15, "1303": 2.34, "1304": 2.09, "1305": 1.98,
+    # Carry the chromatic ascent of the left hand into the long C sharp.
+    # A decisive attack lets the index land after the middle finger lifts.
+    "614": 2.36,
     "1995": 1.52, "1996": 1.35, "1997": 1.29, "1998": 1.56, "1999": 1.95,
     "4621": 1.73, "4622": 1.52, "4623": 1.45, "4624": 1.61, "4625": 1.97,
     # Without the right hand, the left becomes the singer. The repeated
@@ -275,6 +292,14 @@ def pedal_arcs(reading):
         if intervals and start < intervals[-1][1] - 1e-8:
             raise ValueError(f"overlapping pedal gestures at bar {bar}")
         intervals.append((start, start + length, depth))
+    # Delayed changes carry across the next bass attack. Short gaps in
+    # the notation here ask for a change of harmony. Longer gaps, and
+    # the breaks at the ends of phrases, are genuine lifts.
+    for i in range(len(intervals)-1):
+        start,end,depth = intervals[i]
+        following = intervals[i+1][0]
+        if 0 < following-end <= .25 or (start < reading.starts[5] and following-end <= .51):
+            intervals[i] = start,following,depth
     for i, (start, end, depth) in enumerate(intervals):
         # Change while the new harmony is held with the fingers. The
         # dampers reach the strings between lifts, even on a quick change.
@@ -283,8 +308,8 @@ def pedal_arcs(reading):
         # have struck the new one. Time includes the return of the lever.
         follow = i+1 < len(intervals) and intervals[i+1][0] == end
         change = i and intervals[i-1][1] == start
-        down = onset + (76 if change and start < reading.starts[7] else 43 if change else -22)
-        stop = reading.time(end) + (62 if follow and end < reading.starts[7] else 0)
+        down = onset + (76 if change else -22)
+        stop = reading.time(end) + (62 if follow else 0)
         yield down, stop, depth
 
 
@@ -303,7 +328,7 @@ def compile_score(out, dry=False):
         raise ValueError("unordered pedal")
     events = [(frames(t), "sustain", 0, round(v, 7)) for t, v in pedal]
     for s in reading.strokes:
-        if not (0 < s.velocity <= 4.5 and 0 < s.launch < s.up <= FINAL_LIFT_MS):
+        if not (.1 <= s.velocity <= 5. and 0 < s.launch < s.up <= FINAL_LIFT_MS):
             raise ValueError(f"invalid stroke {s}")
         events.extend([(frames(s.launch), "note_on", s.key, round(s.velocity, 6)),
                        (frames(s.up), "note_off", s.key, 0)])

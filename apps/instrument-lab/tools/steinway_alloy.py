@@ -16,6 +16,18 @@ from cello_alloy import yellow_gold
 from steinway_fingering import SCALE
 
 
+def duplex_length(key, length):
+    """A short, undamped afterlength in the treble.
+
+    Estimated aliquot positions. Select a harmonic subdivision that
+    fits between the bridge pins and the hitch rail. The wrapped and
+    tenor afterlengths are assumed muted. Their hitch wires remain.
+    """
+    if key<67:
+        return 0
+    return length/next(partial for partial in (2,3,4,6,8) if length/partial<=.1)
+
+
 def concert_scale(destination):
     """Pin C4–B4 to equal temperament and tune outward in 4:2 octaves.
 
@@ -48,7 +60,9 @@ def concert_scale(destination):
         writer = csv.DictWriter(file,rows[0].keys(),lineterminator="\n")
         writer.writeheader()
         for row in rows:
-            row["tension_n"] = tension[int(row["midi"])]
+            key = int(row["midi"])
+            row["tension_n"] = tension[key]
+            row["duplex_length_m"] = duplex_length(key,float(row["length_m"]))
             writer.writerow(row)
 
 
@@ -159,7 +173,8 @@ def build(mesh,out):
             m = float(row["hammer_mass_kg"])-trim
             if not (t>0 and peak<min(gold.proof,gold.ultimate) and m>0):
                 raise ValueError(f"unbuildable course at {key}")
-            row.update(tension_n=t,linear_density_kg_m=mu,flexural_rigidity_nm2=ei,hammer_mass_kg=m)
+            row.update(tension_n=t,linear_density_kg_m=mu,flexural_rigidity_nm2=ei,hammer_mass_kg=m,
+                       duplex_length_m=duplex_length(key,length))
             extremes.append(peak)
             stress.append([key,hot,peak,t])
             writer.writerow(row)

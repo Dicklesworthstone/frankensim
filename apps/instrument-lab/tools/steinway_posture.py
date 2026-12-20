@@ -101,8 +101,9 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
     # When the thumb has to play a black key, play the inner naturals
     # between the sharps. Respect their narrower and asymmetric slot.
     rear = np.zeros(n,dtype=bool)
-    # Set the E between the sharps under the held B flat.
-    rear |= np.array([f["id"]=="4119" for f in seq])
+    # Keep the held A between its sharps as the thumb and little finger
+    # move up to the two C sharps. Likewise the E beneath the B flat.
+    rear |= np.array([f["id"] in ("1418","4119") for f in seq])
     for i in np.flatnonzero(black & (d==0)):
         rear |= (abs(launch-launch[i])<.046)&(side==side[i])&~black&(d>0)&(d<4)
     z[rear] = 68.
@@ -116,7 +117,10 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
             # the release. An intercepted key need not start at the top.
             u = measured[i]
             t = measured.times(i)
-            instants = np.r_[instants, t[u[:,0].argmax()]]
+            # The wrist may already be moving towards the next chord
+            # while the pad is still at the bottom of the key.
+            instants = np.r_[instants,t[u[:,0].argmax()],max(launch[i],end[i]-.009),
+                             max(launch[i],end[i]-.004)]
             travel = np.interp(instants,t,u[:,0])*1000
             phase.extend(travel / (10*(246-z[i])/226+2.4))
         else:
@@ -125,13 +129,17 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
         ids.extend([i]*len(instants))
     times, ids, phase = map(np.asarray, (times, ids, phase))
     digit = d[ids]
-    # The black keys on either side of each white key. The rear part
-    # of the natural has room for a fingertip, but a curled DIP above
-    # it can still touch a sharp. Work in reflected palm coordinates.
-    ebony = np.array([key_x(i) for i in range(21,109) if i%12 in BLACK])
+    # The nearest keys on either side of the playing key, in the
+    # reflected palm frame. Even at the front edge of a white key the
+    # thumb IP joint can foul the next natural during a wide stretch.
     position = key[ids]*side[ids]
-    sharp = np.searchsorted(ebony,position)
-    neighbors = [ebony[np.clip(sharp+i,0,len(ebony)-1)]*side[ids] for i in (-1,0)]
+    neighbors = []
+    for raised,width,height,front in ((True,5.2,12.,48.7),(False,11.35,0.,0.)):
+        row = np.array([key_x(i) for i in range(21,109) if (i%12 in BLACK)==raised])
+        for i in (np.searchsorted(row,position,"left")-1,np.searchsorted(row,position,"right")):
+            valid = (i>=0) & (i<len(row))
+            edge = row[np.clip(i,0,len(row)-1)]*side[ids]
+            neighbors.append((valid,edge,width,height,front))
     radius = np.array([9.,7.,7.2,7.,6.2])[digit]
     timespan = (max(end)-min(begin))
     knots = np.arange(-3, 5+int(np.ceil(timespan/KNOT)))*KNOT + min(begin)-1e-6
@@ -196,19 +204,17 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
             else:
                 left[i] = max(left[i],edge)
     lower = np.r_[np.full(k, -680.),np.full(k,33.),np.full(k,-68.),np.full(k,-33.),
-                  left,np.where(black,53.,np.where(rear,53.,12.))]
+                  left,np.where(black,np.where(d==0,56.,53.),np.where(rear,53.,12.))]
     upper = np.r_[np.full(k, 680.),np.full(k,78.),np.full(k,42.),np.full(k,33.),
                   right_edge,np.where(black,105.,np.where(rear,90.,40.))]
-    # Play the high E of the wide left-hand tenth on the front lip.
-    # In the three curled inner voices, avoid catching a sharp against
-    # the back of the nail as the wrist starts its next turn.
+    # Avoid catching a sharp against the back of the nail as the wrist
+    # starts its next turn in these curled inner voices.
     for i, choice in enumerate(seq):
         note = choice["id"]
-        if note=="3300":
-            lower[4*k+n+i] = PULP[0]+.3
-            upper[4*k+n+i] = PULP[0]+1.
-        elif note in ("619","4110"):
-            upper[4*k+n+i] = 31.
+        if note in ("619","4110"):
+            upper[4*k+n+i] = 28.
+        if note in ("1180","2977","4619"):
+            upper[4*k+n+i] = 36.
     shortest = np.hypot(*arc(digit,BEND[digit]))
     longest = LENGTH[digit].sum(axis=1)
     for iteration in range(rounds):
@@ -217,7 +223,9 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
         wrist = palm@ctrl
         c, s = np.cos(wrist[:,3]/ANGLE), np.sin(wrist[:,3]/ANGLE)
         downstroke = (10*(246-tz)/226 + 2.4)*phase
-        dx, dy, dz = contact_local(wrist, digit, tx, top[ids]-downstroke, tz)
+        sin_q = phase*(10/226)
+        contact_z = tz + (246-tz)*(1-np.sqrt(1-sin_q**2)) - 12*black[ids]*sin_q
+        dx, dy, dz = contact_local(wrist, digit, tx, top[ids]-downstroke, contact_z)
         X, Z = dx + ROOT[digit,0], dz + ROOT[digit,2]
         length = np.sqrt(dx*dx + dy*dy + dz*dz)
         J = [regular,smooth]
@@ -256,7 +264,7 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
         # endpoint clear of the zero moment arm under the knuckles.
         reach = np.hypot(dx,dz)
         local(np.minimum(reach-.36*longest,0.),dx/reach,0.,dz/reach,weight*.85)
-        # Clear the front of the raised keys with the distal joint
+        # Clear the front of the neighbouring keys with the distal joint
         # as well as the pad. Differentiate the three-link closure.
         # The distal inclination is atan2(down,reach) - arg(arc) + g*curl.
         if iteration >= 2:
@@ -272,11 +280,11 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
             db = reach/length**2 + turn*dy
             az = np.arctan2(dx,dz)+wrist[:,3]/ANGLE
             lateral, back = np.sin(az), np.cos(az)
-            tip_z = tz-l3*np.cos(last)*back
+            tip_z = contact_z-l3*np.cos(last)*back
             tip_x = tx-l3*np.cos(last)*lateral
             tip_y = top[ids]-downstroke+l3*np.sin(last)
-            for edge in neighbors:
-                faces = np.column_stack((np.abs(tip_x-edge)-5.2,tip_y-12.,48.7-tip_z))
+            for valid,edge,width,height,front in neighbors:
+                faces = np.column_stack((np.abs(tip_x-edge)-width,tip_y-height,front-tip_z))
                 normal = np.maximum(0.,faces)
                 dist = np.linalg.norm(normal,axis=1)
                 inner = np.flatnonzero(dist<1.e-8)
@@ -289,7 +297,7 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
                 nz = -nz
                 tang = l3*np.cos(last)*(nz*lateral-nx*back)
                 radial = l3*(np.sin(last)*(nx*lateral+nz*back)+ny*np.cos(last))
-                collision = np.where(black[ids],0.,np.minimum(dist-radius-.55,0.))
+                collision = np.where(valid,np.minimum(dist-radius-.9,0.),0.)
                 local(collision,(radial*da*dx+tang*dz/reach)/reach,
                       radial*db,(radial*da*dz-tang*dx/reach)/reach,
                       min(weight*.4,1.65),twist=tang,lateral=nx,depth=nz+ny*phase*(10/226))

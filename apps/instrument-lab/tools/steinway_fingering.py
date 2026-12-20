@@ -29,12 +29,14 @@ SIGN = {"L": -1, "R": 1}
 TRANSFER = {
     "L": {246, 336, 865, 876, 887, 898, 909, 1472, 1557, 1956, 2630,
           3534, 3545, 3556, 4089, 4174},
-    "R": {247, 337, 1473, 1558, 1958, 2625, 2673, 2674, 2689, 3070, 4090, 4175, 4180},
+    # At bar 139 take E4 with the right thumb under the rising octave.
+    # The pedal carries it while the hand moves towards the upper E.
+    "R": {247, 337, 1473, 1558, 1958, 2625, 2673, 2674, 2689, 3070, 3300, 4090, 4175, 4180},
 }
 # Chosen fingerings, numbered from each thumb. Pivot over 1 on the B,
 # then land on 4 on the held F# to leave two fingers for the answer.
 FINGER = {"0": 5, "1": 4, "2": 3, "3": 1, "4": 4,
-          "301": 2, "314": 2, "316": 1, "327": 2, "341": 2,
+          "301": 1, "303": 3, "314": 2, "316": 1, "327": 2, "341": 2,
           "456": 1, "459": 2, "462": 3, "465": 4,
           "550": 5, "554": 4, "602": 5, "605": 2, "606": 4,
           "707": 2, "708": 5, "710": 1, "711": 4,
@@ -46,7 +48,7 @@ FINGER = {"0": 5, "1": 4, "2": 3, "3": 1, "4": 4,
           "3361": 3, "3362": 5, "3364": 2, "3365": 4,
           "3422": 1, "3427": 5, "3471": 5, "3472": 2, "3473": 4, "3895": 2,
           "4108": 1, "4109": 5, "4110": 2, "4111": 4, "4112": 1, "4113": 5,
-          "4471": 5, "4473": 2, "4474": 5}
+          "4118": 2, "4471": 5, "4473": 2, "4474": 5}
 # Keep the lower mordent in the thumb and middle finger. A continuous
 # 3-2 here puts the second joint against the neighbouring raised key.
 for turn in range(1,12):

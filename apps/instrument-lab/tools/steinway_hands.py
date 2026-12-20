@@ -18,17 +18,42 @@ from scipy.sparse.linalg import spsolve
 
 from steinway_fingering import BLACK, SIGN, key_x
 from steinway_posture import (ANGLE, BEND, COUPLE, HIGH, LENGTH, LOW, PULP, ROOT,
-                              YAW, arc, contact_local, opposition, palms_at, solve_angles)
+                              arc, contact_local, opposition, palms_at, solve_angles)
 from steinway_trace import Action, HZ, LIMB
 
 # Web of the thumb, proximal, middle and distal soft envelopes (mm).
 RADIUS = np.array([[12., 10.4, 9., 7.8], [9., 8.5, 7., 6.5],
                    [9.4, 8.6, 7.2, 6.76], [8.7, 8.2, 7., 6.435],
                    [7.5, 7., 6.2, 5.85]])
-NEUTRAL = np.deg2rad([27., 47., 53., 55., 53.])
+# Rest over five neighbouring notes. The wider stance used to seed chord
+# selection is too extended for a hand with no load or impending reach.
+SPREAD = np.deg2rad([-26., -5., -1., 2., 7.])
+NEUTRAL = np.deg2rad([32., 51., 57., 56., 51.])
 UP = np.deg2rad([-48., -43., -43., -43., -43.])
 DOWN = np.deg2rad([60., 83., 83., 83., 83.])
-BLACK_X = np.array([key_x(i) for i in range(21, 109) if i % 12 in BLACK])
+
+
+def key_profiles():
+    # Same shoulders as keytops in steinwayAction.ts, in millimetres.
+    for black in (False, True):
+        notes = np.array([i for i in range(21,109) if (i%12 in BLACK)==black])
+        keys = np.array([key_x(i) for i in notes])
+        if black:
+            yield notes,keys,[(keys-5.225,keys+5.225,50.,162.,12.,1.45)]
+        else:
+            left, right = keys-11.31, keys+11.31
+            a, b = left.copy(), right.copy()
+            for j, i in enumerate(notes):
+                if (i-1)%12 in BLACK:
+                    a[j] = key_x(i-1)+6.
+                if (i+1)%12 in BLACK:
+                    b[j] = key_x(i+1)-6.
+            # Overlap the two rectangles to avoid an artificial lip
+            # where a white key narrows to pass between the sharps.
+            yield notes,keys,[(left,right,.5,48.,0.,.36),(a,b,1.,163.,0.,.36)]
+
+
+PROFILES = tuple(key_profiles())
 
 
 def ease(t):
@@ -40,7 +65,7 @@ def neutral(palm, d):
     dx, dy = arc(d, NEUTRAL[d])
     height = palm[:, 1] + ROOT[d, 1] - PULP[d] - 19
     pitch = np.arcsin(np.clip(height/np.hypot(dx, dy), -.99, .99)) - np.arctan2(dy, dx)
-    return np.column_stack((np.full(len(palm), YAW[d]), pitch, np.full(len(palm), NEUTRAL[d])))
+    return np.column_stack((np.full(len(palm), SPREAD[d]), pitch, np.full(len(palm), NEUTRAL[d])))
 
 
 def forward(palm, d, angles, side):
@@ -128,7 +153,8 @@ class Player:
         x = np.array([self.choice[i]["x"] for i in group])
         z = np.array([self.choice[i]["z"] for i in group])
         # The contact point travels in an arc about the balance pin.
-        z += (246-z)*(1-np.sqrt(1-(u[:,2]/.226)**2))
+        sin_q = u[:,2]/.226
+        z += (246-z)*(1-np.sqrt(1-sin_q**2)) - top*sin_q
         y = top+PULP[d]-1000*u[:,0]
         p = self.palms_at(at, side)
         v = np.full(len(p), d, dtype=int)
@@ -240,35 +266,42 @@ class Player:
         t = np.arange(len(x))
         src = self.source[:,k]
         active = self.action.notes["key"][np.maximum(0,src)]
-        for black in (False, True):
-            note = np.array([i for i in range(21,109) if (i%12 in BLACK)==black])
-            keys = BLACK_X if black else np.array([key_x(i) for i in note])
+        for note,keys,parts in PROFILES:
             ix = np.searchsorted(keys, x)
             for offset in (-1,0):
                 nearest = np.clip(ix+offset,0,len(note)-1)
                 key = note[nearest]
-                side = x-keys[nearest]
-                front = (49. if black else 0.)-z
-                gap = np.abs(side) - (5.2 if black else 11.35)
-                height = (12. if black else 0.) - self.keys[t,key-21]*(246-z)/226
-                # Signed distance to the three possible faces. At the
-                # front side of a raised key the way out is often towards
-                # the pianist, even with the pad below the key top.
-                faces = np.column_stack((gap,y-height,front))
-                gradient = np.maximum(faces,0.)
-                distance = np.linalg.norm(gradient,axis=1)
-                inside = distance < 1.e-9
-                hit = np.flatnonzero(inside)
-                nearest_face = faces[hit].argmax(axis=1)
-                gradient[hit,nearest_face] = 1.
-                distance[hit] = faces[hit,nearest_face]
-                gradient *= np.column_stack((np.sign(side),np.ones(len(x)),-np.ones(len(x))))
-                gradient /= np.where(inside,1.,distance)[:,None]
-                update = r-distance > penetration
-                if j == 3:
-                    update &= (src < 0) | (key != active)
-                normal[update] = gradient[update]
-                penetration[update] = r-distance[update]
+                # Rotate back about the balance pin. This includes the
+                # fore-aft movement of the high lip of a descending sharp.
+                s = self.keys[t,key-21].astype(float)/226.
+                c = np.sqrt(1.-s*s)
+                h = c*y-s*(z-246.)
+                depth = 246.+s*y+c*(z-246.)
+                for left,right,front,back,top,rounding in parts:
+                    a,b = left[nearest],right[nearest]
+                    side = np.maximum(a-x,x-b) + rounding
+                    end = np.maximum(front-depth,depth-back) + rounding
+                    above = h-top + rounding
+                    # SDF of the rounded upper edges and vertical faces.
+                    u,w,v = np.maximum(side,0.),np.maximum(above,0.),np.maximum(end,0.)
+                    distance = np.sqrt(u*u+w*w+v*v)
+                    inside = distance < 1.e-9
+                    distance[inside] = np.maximum(np.maximum(side,above),end)[inside]
+                    gap = r+rounding-distance
+                    update = gap > penetration
+                    if j == 3:
+                        update &= (src < 0) | (key != active)
+                    f = np.flatnonzero(update)
+                    if not len(f):
+                        continue
+                    u[inside] = side[inside]==distance[inside]
+                    w[inside] = (u[inside]==0.) & (above[inside]==distance[inside])
+                    v[inside] = 1.-u[inside]-w[inside]
+                    u[f] *= np.where(x[f] < .5*(a[f]+b[f]),-1.,1.)
+                    v[f] *= np.where(depth[f] < .5*(front+back),-1.,1.)
+                    normal[f] = np.column_stack((u[f],c[f]*w[f]+s[f]*v[f],c[f]*v[f]-s[f]*w[f]))
+                    normal[f] /= np.where(inside[f],1.,distance[f])[:,None]
+                    penetration[f] = gap[f]
         return penetration,normal
 
     def clearance(self,k,j):
@@ -576,17 +609,17 @@ class Player:
         """
         bad = np.zeros_like(self.source,dtype=bool)
         for f,k,h,*_,gap in self.between():
-            bad[f[gap>1.42],k] = True
-            bad[f[gap>1.42],h] = True
+            bad[f[gap>.9],k] = True
+            bad[f[gap>.9],h] = True
         for k in range(10):
-            bad[:,k] |= np.maximum(self.clearance(k,2),self.clearance(k,3))>1.
+            bad[:,k] |= np.maximum(self.clearance(k,2),self.clearance(k,3))>.85
         bad &= self.source<0
         # Keep both ends of the candidate flight attached.
-        bad = maximum_filter1d(bad,3,axis=0) & (self.source<0)
+        bad = maximum_filter1d(bad,7,axis=0) & (self.source<0)
         bad[[0,-1]] = False
         span = np.array([0.,-1.,1.,-2.,2.,-4.,4.])
         grid = np.stack(np.meshgrid(span,span,span),axis=-1).reshape(-1,3)
-        for run,step in enumerate((.067,.086,.04,.019)):
+        for run,step in enumerate((.067,.086,.04,.019,.022,.011,.006)):
             for k in (range(10) if run%2==0 else reversed(range(10))):
                 d = k%5
                 for parity in (0,1):
@@ -609,7 +642,7 @@ class Player:
                     a = self.joint[f-1,k,1:]-x[:,1:]
                     b = self.joint[f+1,k,1:]-x[:,1:]
                     speed = np.maximum(np.linalg.norm(a,axis=2),np.linalg.norm(b,axis=2)).max(axis=1)
-                    cost = (collision**2 + .35*np.maximum(0.,speed-2550/self.rate)**2
+                    cost = ((1.+.48*run)*collision**2 + .35*np.maximum(0.,speed-2550/self.rate)**2
                             + .00034*np.sum((a+b)**2,axis=(1,2)))
                     pick = cost.reshape(-1,len(grid)).argmin(axis=1)+np.arange(len(ix))*len(grid)
                     self.joint[ix,k] = x[pick]
