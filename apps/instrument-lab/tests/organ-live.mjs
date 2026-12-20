@@ -55,7 +55,10 @@ try{
         super(...args);
         if(args[1]==="organ-bank"){
           window.bank=args[2].processorOptions;
-          this.port.addEventListener("message",e=>{window.report=e.data;});
+          this.port.addEventListener("message",e=>{
+            window.report=e.data;
+            window.tapFlow?.push(e.data.flow);
+          });
         }
       }
     };
@@ -246,13 +249,29 @@ try{
   assert.equal(await held(),0);assert.equal(await bass(),1);
   await page.mouse.up();assert.equal(await bass(),0);
   // A second accessible activation owns its full tap after Release all.
-  assert.equal(await page.locator("#board button").first().evaluate(async key=>{
+  const c4=page.locator("#board button").first();
+  assert.equal(await c4.evaluate(async key=>{
     const wait=ms=>new Promise(resolve=>setTimeout(resolve,ms));
     key.click();await wait(250);
     document.querySelector("#release").click();
     key.click();await wait(300);
     return key.getAttribute("aria-pressed");
   }),"true");
+  // G3. Repeat before the tap expires. The air supply must fall and
+  // recover, unless a separate physical contact still holds this note.
+  const repeat=async()=>{
+    await c4.evaluate(key=>{window.tapFlow=[];key.click();});
+    await page.waitForFunction(()=>tapFlow.length>=6);
+    return page.evaluate(()=>{
+      const flow=window.tapFlow;
+      delete window.tapFlow;
+      return Math.min(...flow)/flow.at(-1);
+    });
+  };
+  assert.ok(await repeat()<.90,"two taps merged into one continuous note");
+  await down("a");
+  assert.ok(await repeat()>.99,"button repeat interrupted the physical key");
+  await up("a");
   await page.waitForSelector('#board [aria-pressed="true"]',{state:"detached"});
   // G2. The highest manual key also speaks D7. Exercise the shipped
   // card and the WASM admission checks before measuring the frequency.

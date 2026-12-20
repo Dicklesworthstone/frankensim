@@ -287,6 +287,9 @@ const keys=ids.slice(0,2*compass).map((_,j)=>{
     if(e.detail!==0)return;
     const source="tap"+j;
     window.clearTimeout(tapTimer);
+    // A second activation is a new stroke. Only lift this contact, so a
+    // physical finger on the same note can keep its valve open.
+    release(source);
     press(source,j);
     tapTimer=window.setTimeout(()=>release(source),450);
   };

@@ -25,6 +25,8 @@ class OrganBank extends AudioWorkletProcessor {
     // valve time to open. A held finger takes priority over a short tap.
     this.strokes=new Map();
     this.releasing=new Set();
+    this.openAfter=new Float64Array(this.layer);
+    this.waiting=new Set();
     this.next=0;
     this.port.onmessage=({data:[i,down,option]})=>{
       if(i===-3){
@@ -33,7 +35,7 @@ class OrganBank extends AudioWorkletProcessor {
         // Move only this stop's pallets, including on held keys. Never
         // reset the wind, the underlying pipes or their release tails.
         for(const k of this.strokes.keys()){
-          if(this.division(k)===division)e.press(k+this.layer,down);
+          if(this.division(k)===division&&!this.waiting.has(k))e.press(k+this.layer,down);
         }
       }else if(i===-2){
         this.shared=down;
@@ -47,10 +49,13 @@ class OrganBank extends AudioWorkletProcessor {
           if(!this.releasing.size)return;
           this.release(this.releasing.values().next().value);
         }
-        this.releasing.delete(i);
-        this.strokes.set(i,currentFrame+3456); // 72 ms at 48 kHz
-        e.press(i,true);
-        if(this.stops[this.division(i)])e.press(i+this.layer,true);
+        if(this.releasing.has(i))this.release(i);
+        if(currentFrame<this.openAfter[i]){
+          // Reserve the key until the valve closes, even if both edges
+          // arrived between quanta. Release all can still cancel it.
+          this.strokes.set(i,Infinity);
+          this.waiting.add(i);
+        }else this.open(i);
       }else if(currentFrame<this.strokes.get(i))this.releasing.add(i);
       else this.release(i);
       this.sleeping=false;
@@ -58,7 +63,15 @@ class OrganBank extends AudioWorkletProcessor {
     };
   }
   division(i){return i<this.compass?0:1;}
+  open(i){
+    this.strokes.set(i,currentFrame+3456); // 72 ms at 48 kHz
+    this.engine.press(i,true);
+    if(this.stops[this.division(i)])this.engine.press(i+this.layer,true);
+  }
   release(i){
+    // Pipe::advance closes the pallet over 10.5 ms at 48 kHz. Without
+    // a rendered release the next lift starts from full pressure.
+    if(!this.waiting.delete(i))this.openAfter[i]=currentFrame+504;
     this.engine.press(i,false);
     this.engine.press(i+this.layer,false);
     this.releasing.delete(i);
@@ -66,6 +79,12 @@ class OrganBank extends AudioWorkletProcessor {
   }
   process(_,outputs){
     if(this.sleeping)return true;
+    if(this.waiting.size){
+      for(const i of this.waiting)if(currentFrame>=this.openAfter[i]){
+        this.waiting.delete(i);
+        this.open(i);
+      }
+    }
     if(this.releasing.size){
       for(const i of this.releasing)if(currentFrame>=this.strokes.get(i))this.release(i);
     }
