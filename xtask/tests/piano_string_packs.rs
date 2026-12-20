@@ -4,8 +4,8 @@
 //! exactly, a diameter between rows by the declared linear rule, and a diameter outside the transcribed
 //! rows not at all. This establishes source transport, not experimental validation.
 //!
-//! The engine-piano string tests load compiled packs committed under
-//! `apps/instrument-lab/engine-piano/tests/fixtures/packs` (that crate has its own workspace and cannot
+//! The impact assembly tests load compiled packs committed under
+//! `crates/fs-impact-strings/tests/fixtures/packs` (that crate has its own workspace and cannot
 //! run this compiler). Each fixture must be byte-for-byte this compiler's output for its committed seed,
 //! so a seed edit without a refreshed fixture fails here. The grand piano board's loss packs
 //! (`crates/fs-couple/examples/grand_piano/packs`, pexfp.373) are guarded the same way; they are plain
@@ -38,7 +38,7 @@ fn workspace() -> PathBuf {
         .to_path_buf()
 }
 
-/// Compiled packs the engine-piano string tests load, by seed directory and material state.
+/// Compiled packs the impact assembly tests load, by seed directory and material state.
 const PIANO_FIXTURES: [(&str, [&str; 4]); 6] = [
     ("gold-pure-nbs-c447", ["gold", "solid", "nbs-c447", "0"]),
     (
@@ -132,7 +132,7 @@ fn compile_bytes(manifest: &str, state: Option<[&str; 4]>, name: &str) -> (PathB
 
 #[test]
 fn engine_piano_pack_fixtures_are_the_compiled_committed_seeds() {
-    let fixtures = workspace().join("apps/instrument-lab/engine-piano/tests/fixtures/packs");
+    let fixtures = workspace().join("crates/fs-impact-strings/tests/fixtures/packs");
     let mut stale = Vec::new();
     for (seed, state) in PIANO_FIXTURES {
         let manifest = format!("data/matdb/seed-v1/{seed}/manifest.tsv");
@@ -148,7 +148,7 @@ fn engine_piano_pack_fixtures_are_the_compiled_committed_seeds() {
     }
     assert!(
         stale.is_empty(),
-        "stale or missing engine-piano pack fixtures; commit the fresh compiler output:\n{}",
+        "stale or missing fs-impact-strings pack fixtures; commit the fresh compiler output:\n{}",
         stale.join("\n")
     );
 }

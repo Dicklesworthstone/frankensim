@@ -295,7 +295,11 @@ pub mod nsf_dg;
 #[path = "legacy/nsf_thermal/mod.rs"]
 pub mod nsf_thermal;
 pub mod pcm_wav;
-pub mod piano_vertical;
+pub mod axial_impact;
+/// Discrete work, compaction and viscoelastic creep at compliant contacts.
+pub mod fiber_pad;
+/// A driven, hinged elastic link with rotary inertia and an offset end load.
+pub mod flexure_link;
 #[cfg(all(feature = "resolved-spatial", feature = "frozen-audio-unreached"))]
 pub mod pickup;
 /// Source-bound reciprocal longitudinal piezoelectric sensors and actuators.

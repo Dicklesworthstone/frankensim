@@ -17,7 +17,7 @@ const air = { name: 'The air is a material, too', property: 'Temperature · humi
 const port = { name: 'fs-ports · fs-phs · fs-couple', role: 'fs-ports supplies typed effort/flow schemas; fs-phs supplies energy-system primitives; fs-couple owns the planned generic graph solver. Existing instrument paths still need consolidation into that graph.', path: 'crates/fs-ports/CONTRACT.md', status: 'Schema and energy core exist · generic graph planned' };
 const radiation = { name: 'fs-bem', role: 'Exterior radiation loads the vibrating system and predicts pressure at a declared receiver.', path: 'crates/fs-bem/src/near_field.rs' };
 const shells = { name: 'fs-plate + fs-solid', role: 'Orthotropic plates, shell fixtures and solid mechanics are the starting point for bodies, bridges and supports.', path: 'crates/fs-plate/CONTRACT.md' };
-const strings = { name: 'grand_piano → fs-string', role: 'Lift the piano’s reciprocal, polarized stiff-string mechanics into an exciter-independent owner.', path: 'crates/fs-couple/examples/grand_piano/linear.rs', status: 'Piano implementation exists · fs-string is planned' };
+const strings = { name: 'fs-couple · fs-impact-strings', role: 'Connect tensioned spans to moving supports through reciprocal force and velocity ports.', path: 'crates/fs-couple/blocks/impact_strings/linear.rs', status: 'Shared impact and support mechanics' };
 const ducts = { name: 'fs-duct', role: 'Transfer matrices and viscothermal losses provide existing bore operators; moving DG ducts and nonlinear propagation extend them.', path: 'crates/fs-duct/CONTRACT.md', status: 'Existing TMM · planned DG extensions' };
 const flow = { name: 'fs-lbm', role: 'The flow foundation for resolved jets and thin gaps; compressible playing-regime flow and acoustic coupling still need qualification.', path: 'crates/fs-lbm/CONTRACT.md', status: 'Existing foundation · resolved instrument flow planned' };
 
@@ -39,7 +39,7 @@ export const studies: Record<Family, Study> = {
     physics: 'A hammer transfers energy into several stiff strings. Both transverse polarizations and longitudinal motion feed the bridge. The soundboard pushes back, so the strings and board must advance together.',
     coupling: 'Hammer force ↔ string velocity ↔ bridge force ↔ board velocity ↔ air pressure. Each return arrow matters: the load changes the motion that produced it.',
     geometry: 'The board outline and bridge curves reproduce the existing source-derived Model D fixture. The flat crown and parallel ribs remain that fixture’s stated reductions. Sections and string guides are enlarged for display; this is not a complete measured piano or a solver mesh.',
-    source: ['Model D source geometry', 'crates/fs-couple/examples/grand_piano/steinway_d.rs'],
+    source: ['Model D source geometry', 'crates/fs-couple/blocks/impact_strings/ribbed_panel.rs'],
     modules: [strings, { name: 'fs-material::WoolFelt', role: 'The shared hysteretic felt law supplies contact forces; measured coupon data and rate dependence must replace authored settings.', path: 'crates/fs-material/CONTRACT.md' }, shells, port, radiation],
     materials: [spruce, wire, { name: 'Hammer felt', property: 'Compression · hysteresis · relaxation', why: 'The force history creates the attack. The plan unifies felt adapters around one law and adds measured rate-dependent material data.' }],
     build: [

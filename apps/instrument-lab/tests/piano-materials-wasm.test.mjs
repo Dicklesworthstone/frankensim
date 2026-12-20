@@ -1,5 +1,5 @@
 // The production constructor selector driving the REAL piano WASM with the committed string constructions
-// and the compiled seed packs the engine-piano tests use (bead pexfp.369, gap 5). public/live/piano/engine.js
+// and the compiled seed packs the fs-impact-strings tests use (bead pexfp.369, gap 5). public/live/piano/engine.js
 // and engine_bg.wasm are build products of engine-piano/build-wasm.sh (not source), so these tests run only
 // where that build exists and report a skip, not a pass, elsewhere. piano-preparation.test.mjs covers the
 // selector everywhere with a recording engine.
@@ -14,7 +14,7 @@ const wasm = new URL('engine_bg.wasm', pianoBinding);
 const js = new URL('engine.js', pianoBinding);
 const skip = process.env.FRANKENSIM_PIANO_BINDING_DIR || (existsSync(wasm) && existsSync(js)) ? false
   : 'the piano WASM is not built here (engine-piano/build-wasm.sh installs it)';
-const pack = (name) => new Uint8Array(readFileSync(at(`../engine-piano/tests/fixtures/packs/${name}.fsmatpk`)));
+const pack = (name) => new Uint8Array(readFileSync(at(`../../../crates/fs-impact-strings/tests/fixtures/packs/${name}.fsmatpk`)));
 const construction = (name) => readFileSync(at(`../engine-piano/data/constructions/${name}.csv`), 'utf8');
 // The operating point the native tests use: room temperature, the steel pack's in-band excess property.
 const point = { temperatureAxis: 'T', temperatureK: 293.15, viscosityProperty: 'bending_loss_tangent',

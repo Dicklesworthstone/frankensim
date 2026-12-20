@@ -300,11 +300,11 @@ fn engine_sources_contain_no_hardcoded_piano_voice_or_kit_preset_tables() {
 
     let audits: [(&str, &[&str]); 6] = [
         (
-            "crates/fs-couple/examples/grand_piano/steinway_scale.rs",
+            "crates/fs-couple/blocks/impact_strings/course_cards.rs",
             &["const WRAPPED:", "const E: f64", "2.02e11", "0.015"],
         ),
         (
-            "crates/fs-couple/examples/grand_piano/steinway_d.rs",
+            "crates/fs-couple/blocks/impact_strings/ribbed_panel.rs",
             &["\"damping,0.015\\n\""],
         ),
         (

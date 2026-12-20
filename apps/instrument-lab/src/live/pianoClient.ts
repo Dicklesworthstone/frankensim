@@ -15,7 +15,7 @@
 
 import { LIVE_BASE_URL, LiveRefusal, createLiveSink, type LiveSink } from './liveAudio';
 
-/** MIDI velocity 127 maps to this hammer speed; linear and UNCALIBRATED (grand_piano/midi.rs). */
+/** MIDI velocity 127 maps to this hammer speed. Linear and uncalibrated (blocks/impact_strings/midi.rs). */
 export const MIDI_MAX_VELOCITY_M_S = 4.5;
 
 /** The reference's uncalibrated linear MIDI-velocity -> hammer-speed map. */
@@ -424,7 +424,7 @@ export class LivePianoClient {
   static async create(audioContext: AudioContext, options: LivePianoOptions = {}): Promise<LivePianoClient> {
     const baseUrl = options.baseUrl ?? LIVE_BASE_URL;
     const sink = await createLiveSink(audioContext, options.destination ? { baseUrl, destination: options.destination } : { baseUrl });
-    const worker = new Worker(`${baseUrl}/piano/worker.js`, { type: 'module', name: 'fs-live-piano' });
+    const worker = new Worker(`${baseUrl}/piano/worker.js`, { type: 'module', name: 'fs-impact-strings' });
     const port = sink.createProducerPort();
     let rejectStartup!: (error: LiveRefusal) => void;
     const failed = new Promise<never>((_resolve, reject) => { rejectStartup = reject; });

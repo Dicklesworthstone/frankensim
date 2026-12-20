@@ -224,8 +224,8 @@ check() {
   grep -Fq "fn ${MODAL_TIME_TEST}(" "${REPO_ROOT}/crates/fs-modal/src/time.rs" || { printf 'missing test: %s\n' "$MODAL_TIME_TEST" >&2; return 1; }
   grep -Fq 'fn string_bakeoff_receipt_is_reproduced_and_golden_pinned(' "${REPO_ROOT}/crates/fs-couple/tests/bakeoff_string.rs" || return 1
   grep -Fq 'fn committed_dispersion_receipt_decides_and_modal_rows_are_untouched(' "${REPO_ROOT}/crates/fs-couple/tests/bakeoff_dispersion.rs" || return 1
-  grep -Fq 'fn a_copy_renders_what_the_original_would(' "${REPO_ROOT}/apps/instrument-lab/engine-piano/tests/clone.rs" || return 1
-  grep -Fq 'fn factor_one_retains_the_original_pressure_and_float_bits(' "${REPO_ROOT}/apps/instrument-lab/engine-piano/tests/audio_rate.rs" || return 1
+  grep -Fq 'fn a_copy_renders_what_the_original_would(' "${REPO_ROOT}/crates/fs-impact-strings/tests/clone.rs" || return 1
+  grep -Fq 'fn factor_one_retains_the_original_pressure_and_float_bits(' "${REPO_ROOT}/crates/fs-impact-strings/tests/audio_rate.rs" || return 1
   printf 'IRP S1: solid, shell, outline, arching and solid-part cases present\n'
 }
 
@@ -367,7 +367,7 @@ PY
 # M1.1-W1a lift-parity stage. Runs each declared render command from binaries built at ONE commit and prints one JSON line per
 # fixture. Run it at the parent export and at the change commit on the same host, then compare with --compare.
 #   IRP_S1_MUSIC_RENDER_BIN  music_render        IRP_S1_GRAND_PIANO_BIN  grand_piano example
-#   IRP_S1_PIANO_RENDER_BIN  engine-piano render example
+#   IRP_S1_PIANO_RENDER_BIN  fs-impact-strings render example
 renders() {
   local out="${1:?usage: $0 --renders OUT.jsonl}"
   [[ "$(uname -s)" != Darwin ]] || { echo 'IRP S1 --renders belongs to the central Linux verification host' >&2; return 2; }

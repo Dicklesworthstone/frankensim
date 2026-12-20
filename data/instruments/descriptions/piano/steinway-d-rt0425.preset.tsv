@@ -2,6 +2,22 @@ frankensim.instrument-preset.v1
 section	key	value	unit	provenance_class	source	notes
 meta	instrument	grand-piano-steinway-d	-	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425; Boutillon, Ege & Paulello (2012) arXiv:1210.3948	Modelled specimen is a reconstructed Steinway Model D; University of Iowa MIS graded reference recordings are a Steinway Model B (specimen mismatch recorded in data/instruments/descriptions/piano/unknowns.tsv u-reference-specimen).
 scalar	wire_young_modulus_pa	2.02e11	Pa	measured-with-source	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3	Steel music-wire Young modulus printed in RT-0425.
+scalar	link_length_m	0.086	m	measured-with-source	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	Hinged beam length.
+scalar	link_area_m2	32.38e-6	m^2	measured-with-source	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	Cross-sectional area.
+scalar	link_inertia_m4	83.44e-12	m^4	measured-with-source	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	Second moment of area.
+scalar	link_density_kg_m3	560.0	kg/m^3	measured-with-source	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	Beam density.
+scalar	link_young_pa	10.18e9	Pa	measured-with-source	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	Longitudinal modulus.
+scalar	link_shear_pa	0.64e9	Pa	measured-with-source	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	Shear modulus.
+scalar	link_shear_factor	0.85	1	empirical-whole-instrument-law	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	Shear correction factor.
+scalar	link_head_offset_m	0.04	m	measured-with-source	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	End load offset.
+scalar	link_drive_station_m	0.0155	m	measured-with-source	Chabassier & Durufle JSV 333 (2014) Tables 1-3 and Fig. 2	Jack station from hinge.
+scalar	link_damping_ratio	0.01	1	hand-set	Legacy flexure estimate	Bending damping ratio absent from the source table.
+scalar	fallback_bending_equilibrium_pa	200e9	Pa	hand-set	Legacy demonstration Maxwell spectrum	Unbound wire only. No source attribution to RT-0425.
+scalar	fallback_bending_fast_pa	8e9	Pa	hand-set	Legacy demonstration Maxwell spectrum	Short-time branch modulus.
+scalar	fallback_bending_fast_s	0.0004	s	hand-set	Legacy demonstration Maxwell spectrum	Short-time branch relaxation time.
+scalar	fallback_bending_slow_pa	2e9	Pa	hand-set	Legacy demonstration Maxwell spectrum	Long-time branch modulus.
+scalar	fallback_bending_slow_s	0.02	s	hand-set	Legacy demonstration Maxwell spectrum	Long-time branch relaxation time.
+scalar	fallback_velocity_drag_per_s	0.60	1/s	hand-set	Legacy demonstration drag estimate	Unbound wire only. No additional drag on source-bound material.
 scalar	hammer_mass_intercept_kg	0.0112	kg	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (2)	Hammer effective mass m_H(i) = c0 + c1 * i, i = MIDI - 20.
 scalar	hammer_mass_slope_kg	-6.2348e-5	kg/key	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (2)	Linear key-index slope of hammer effective mass.
 scalar	hammer_exponent_c2	2.4295e-4	1/key^2	empirical-whole-instrument-law	Chabassier & Durufle (2012) INRIA RT-0425 sec. 3.1 eq. (3)	Quadratic coefficient of hammer felt power-law exponent p_H(i).

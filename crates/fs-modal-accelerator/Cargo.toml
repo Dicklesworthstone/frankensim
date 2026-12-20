@@ -1,0 +1,58 @@
+[package]
+name = "fs-modal-accelerator"
+version = "0.0.1"
+edition = "2024"
+publish = false
+description = "Accelerated reciprocal modal stepping on Metal, CUDA or CPU cores, with rollback at unilateral contact."
+
+# Its own workspace: nothing in the main workspace builds or links
+# this tool or its GPU bindings.
+[workspace]
+
+[package.metadata.frankensim]
+layer = "TOOL"
+
+[[bin]]
+name = "fs-modal-accelerator"
+path = "src/main.rs"
+
+[features]
+default = ["gpu"]
+# Metal on macOS; on other systems cudarc loads the CUDA driver and NVRTC at run time (no CUDA toolkit
+# needed to build, none needed to run on the CPU).
+gpu = ["dep:metal", "dep:cudarc"]
+
+# The crates the grand_piano sources name.
+[dependencies]
+fs-bem = { path = "../fs-bem" }
+fs-blake3 = { path = "../fs-blake3" }
+fs-couple = { path = "../fs-couple" }
+fs-evidence = { path = "../fs-evidence" }
+fs-io = { path = "../fs-io" }
+fs-la = { path = "../fs-la" }
+fs-matdb = { path = "../fs-matdb" }
+fs-material = { path = "../fs-material" }
+fs-math = { path = "../fs-math" }
+fs-modal = { path = "../fs-modal" }
+fs-nlmodal = { path = "../fs-nlmodal" }
+fs-phs = { path = "../fs-phs" }
+fs-plate = { path = "../fs-plate" }
+fs-qty = { path = "../fs-qty" }
+fs-solver = { path = "../fs-solver" }
+fs-vfit = { path = "../fs-vfit" }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+metal = { version = "=0.33.0", optional = true }
+
+[target.'cfg(not(target_os = "macos"))'.dependencies]
+cudarc = { version = "=0.19.9", default-features = false, features = ["std", "driver", "nvrtc", "dynamic-loading", "cuda-13020"], optional = true }
+
+[dev-dependencies]
+# The imported grand_piano tests validate real thermochemical source packets.
+fs-thermochem = { path = "../fs-thermochem" }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+debug = false

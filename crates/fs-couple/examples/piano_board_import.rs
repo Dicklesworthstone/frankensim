@@ -6,22 +6,9 @@
 //!
 //! Offline utility: no new physical solver and no triangle mesh in audio.
 #![allow(dead_code)] // Shared piano modules also expose runtime-only operations.
-#[path = "grand_piano/geometry.rs"] mod geometry;
-#[path = "grand_piano/linear.rs"] mod linear;
-#[path = "grand_piano/board.rs"] mod board;
-#[path = "grand_piano/board_geometry.rs"] mod board_geometry;
-#[path = "grand_piano/crowned_board.rs"] mod crowned_board;
-#[path = "grand_piano/steinway_d.rs"] mod steinway_d;
-#[path = "grand_piano/steinway_scale.rs"] mod steinway_scale;
-#[path = "grand_piano/performance.rs"] mod performance;
-#[path = "grand_piano/felt.rs"] mod felt;
-#[path = "grand_piano/engine.rs"] mod engine;
-#[path = "grand_piano/microphone.rs"] mod microphone;
-#[path = "grand_piano/audio.rs"] mod audio;
-#[path = "grand_piano/hammer_materials.rs"] mod hammer_materials;
-#[path = "grand_piano/mesh_import.rs"] mod mesh_import;
-#[path = "grand_piano/mesh_render.rs"] mod mesh_render;
-#[path = "grand_piano/ambient.rs"] mod ambient;
+include!("../blocks/impact_strings/assembly.rs");
+#[path = "../blocks/impact_strings/mesh_import.rs"] mod mesh_import;
+#[path = "../blocks/impact_strings/mesh_render.rs"] mod mesh_render;
 use std::io::{Read, Write};
 
 const USAGE: &str = "piano_board_import inspect INPUT.obj

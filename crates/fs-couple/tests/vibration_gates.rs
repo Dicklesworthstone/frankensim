@@ -7,10 +7,10 @@
 //! errors, so nonlinear evidence cites FD-gradient/trajectory oracles,
 //! never energy conservation.
 
-use fs_couple::piano_vertical::{HammerLaw, PedalState, PianoStringSpec, PianoVertical};
+use fs_couple::axial_impact::{HammerLaw, ImpactBank, PedalState, SpanModes};
 
-fn spec_with_modes(n_modes: usize) -> PianoStringSpec {
-    PianoStringSpec {
+fn spec_with_modes(n_modes: usize) -> SpanModes {
+    SpanModes {
         f0_hz: 220.0,
         b_inharmonicity: 3.5e-4,
         detune_cents: 0.0,
@@ -20,7 +20,7 @@ fn spec_with_modes(n_modes: usize) -> PianoStringSpec {
 }
 
 fn top_mode_energy_share(n_modes: usize) -> f64 {
-    let mut pv = PianoVertical::new(
+    let mut pv = ImpactBank::new(
         spec_with_modes(n_modes),
         0.0,
         HammerLaw::Felt,

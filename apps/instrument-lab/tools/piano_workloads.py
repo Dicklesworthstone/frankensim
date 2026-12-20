@@ -44,7 +44,7 @@ def _finite(value):
 
 def score_events(data, frames):
     """Iterate in source order. Exhaust before use to validate the entire score."""
-    # Match grand_piano/performance.rs::Performance::read, not generic quoted CSV.
+    # Match blocks/impact_strings/performance.rs::Performance::read.
     # Jack controls are peak force (N); note_on is hammer speed (m/s).
     header, previous, count, strikes = False, 0, 0, 0
     for line, raw in enumerate(data.decode("utf-8").split("\n"), 1):

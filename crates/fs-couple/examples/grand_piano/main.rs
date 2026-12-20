@@ -1,29 +1,17 @@
 //! Geometry-first grand-piano composition of existing FrankenSim owners.
 //! `cargo run --release -p fs-couple --example grand_piano -- --preset steinway-d --render piano.wav`
 //! Source-derived geometry is approximate, not a measured specimen digital twin.
-mod geometry;
-pub(crate) mod linear;
-mod board;
-mod board_geometry;
-mod crowned_board;
-mod steinway_d;
-mod steinway_scale;
+include!("../../blocks/impact_strings/assembly.rs");
 // --felt-pack-hammers. The default felt cards remain the steinway_scale ones.
 #[allow(dead_code)]
-mod hammer_felt;
-mod stretch_tuning;
-mod performance;
+#[path = "../../blocks/impact_strings/hammer_felt.rs"] mod hammer_felt;
+#[path = "../../blocks/impact_strings/stretch_tuning.rs"] mod stretch_tuning;
 use performance::midi;
-mod felt;
-pub(crate) mod engine;
-mod microphone;
-mod pressure_basis;
-pub(crate) mod audio;
-mod wav_output;
-mod hammer_materials;
-mod string_sections;
-mod string_polarization;
-mod cavity;
+#[path = "../../blocks/impact_strings/pressure_basis.rs"] mod pressure_basis;
+#[path = "../../blocks/impact_strings/wav_output.rs"] mod wav_output;
+#[path = "../../blocks/impact_strings/string_sections.rs"] mod string_sections;
+#[path = "../../blocks/impact_strings/string_polarization.rs"] mod string_polarization;
+#[path = "../../blocks/impact_strings/cavity.rs"] mod cavity;
 #[path = "../../src/bin/music_render/json.rs"]
 mod json;
 use json::json_string;
@@ -35,8 +23,7 @@ mod thermochemical;
 #[allow(dead_code)]
 #[path = "../../src/render/schedule/reed/field_input/tests/support.rs"]
 mod thermochemical_support;
-mod rayleigh_loading;
-mod ambient;
+#[path = "../../blocks/impact_strings/rayleigh_loading.rs"] mod rayleigh_loading;
 
 const USAGE: &str = "grand_piano [--render piano.wav] [--scale strings.csv]
     [--preset steinway-d] [--board board.csv | --board-geometry panel.fsb|panel.fss]
@@ -856,7 +843,7 @@ fn prepare_instrument_with_admitted_materials(scale: Vec<geometry::Course>, mode
             },
         };
         engine::Instrument::new_with_string_damping(scale, modes, options.sample_rate,
-            options.substeps, options.modes, true, materials, Some(engine::ShankGeometry::published()),
+            options.substeps, options.modes, true, materials, Some(steinway_scale::link_geometry()),
             footprints.as_ref(), secondary, options.rt0425_string_damping)
     } else if let Some(materials) = imported {
         engine::Instrument::new_with_transverse_contact_geometry(scale, modes, options.sample_rate,
@@ -1493,56 +1480,56 @@ fn main() {
 }
 
 /// The command line, for a host that compiles these sources as a module and installs an accelerator
-/// first (apps/instrument-lab/render-gpu-piano).
+/// first (crates/fs-modal-accelerator).
 #[allow(dead_code)]
 pub(crate) fn cli_main(args: &[String]) -> Result<(), String> { run_with(args) }
 
 #[cfg(test)]
-#[path = "rayleigh_loading_render_tests.rs"]
+#[path = "../../blocks/impact_strings/rayleigh_loading_render_tests.rs"]
 mod rayleigh_loading_render_tests;
 
 #[cfg(test)]
-#[path = "wav_output_render_tests.rs"]
+#[path = "../../blocks/impact_strings/wav_output_render_tests.rs"]
 mod wav_output_render_tests;
 
 #[cfg(test)]
-#[path = "ambient_render_tests.rs"]
+#[path = "../../blocks/impact_strings/ambient_render_tests.rs"]
 mod ambient_render_tests;
 
 #[cfg(test)]
-#[path = "cavity_render_tests.rs"]
+#[path = "../../blocks/impact_strings/cavity_render_tests.rs"]
 mod cavity_render_tests;
 
 #[cfg(test)]
-#[path = "board_reduction_render_tests.rs"]
+#[path = "../../blocks/impact_strings/board_reduction_render_tests.rs"]
 mod board_reduction_render_tests;
 
 #[cfg(test)]
-#[path = "string_polarization_render_tests.rs"]
+#[path = "../../blocks/impact_strings/string_polarization_render_tests.rs"]
 mod string_polarization_render_tests;
 
 #[cfg(test)]
-#[path = "string_stretching_render_tests.rs"]
+#[path = "../../blocks/impact_strings/string_stretching_render_tests.rs"]
 mod string_stretching_render_tests;
 
 #[cfg(test)]
-#[path = "longitudinal_render_tests.rs"]
+#[path = "../../blocks/impact_strings/longitudinal_render_tests.rs"]
 mod longitudinal_render_tests;
 
 #[cfg(test)]
-#[path = "felt_damper_render_tests.rs"]
+#[path = "../../blocks/impact_strings/felt_damper_render_tests.rs"]
 mod felt_damper_render_tests;
 
 #[cfg(test)]
-#[path = "hammer_footprint_render_tests.rs"]
+#[path = "../../blocks/impact_strings/hammer_footprint_render_tests.rs"]
 mod footprint_render_tests;
 
 #[cfg(test)]
-#[path = "hammer_profile_render_tests.rs"]
+#[path = "../../blocks/impact_strings/hammer_profile_render_tests.rs"]
 mod hammer_profile_render_tests;
 
 #[cfg(test)]
-#[path = "crowned_render_tests.rs"]
+#[path = "../../blocks/impact_strings/crowned_render_tests.rs"]
 mod crowned_render_tests;
 
 #[cfg(test)]
@@ -2388,5 +2375,5 @@ mod render_tests {
 }
 
 #[cfg(test)]
-#[path = "string_render_tests.rs"]
+#[path = "../../blocks/impact_strings/string_render_tests.rs"]
 mod string_render_tests;

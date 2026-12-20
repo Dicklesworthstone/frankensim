@@ -7,12 +7,12 @@
 //! the tilt-vs-velocity MECHANISM gates live in the felt island and
 //! pv-001.
 
-use fs_couple::piano_vertical::{HammerLaw, PedalState, PianoStringSpec, PianoVertical};
+use fs_couple::axial_impact::{HammerLaw, ImpactBank, PedalState, SpanModes};
 use fs_modal::SliceOptions;
 use fs_plate::{AssemblyOptions, EdgeSupport, PlateMesh, PlateSection, assemble, modes};
 
-fn base_spec() -> PianoStringSpec {
-    PianoStringSpec {
+fn base_spec() -> SpanModes {
+    SpanModes {
         f0_hz: 220.0,
         b_inharmonicity: 3.5e-4,
         detune_cents: 0.0,
@@ -63,7 +63,7 @@ fn pg_001_board_from_the_fs_plate_authority() {
         })
         .collect();
     let f_first = board[0].0;
-    let mut pv = PianoVertical::new_with_board(
+    let mut pv = ImpactBank::new_with_board(
         base_spec(),
         1.2,
         HammerLaw::Felt,

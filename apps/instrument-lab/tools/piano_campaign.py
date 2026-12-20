@@ -132,7 +132,7 @@ def prepare(args):
                     analysis_duration_seconds=duration, analysis_band_hz=[0.0, ceiling],
                     host={"node": platform.node(), "platform": platform.platform(), "machine": platform.machine()},
                     measurement_code_sha256={name: bench.digest(Path(__file__).with_name(name)) for name in
-                                             ("piano_bench.py", "piano_radiation.py", "verisim.py")}, cases=[])
+                                             ("piano_bench.py", "piano_radiation.py", "pressure_analysis.py", "verisim.py")}, cases=[])
     if policy is not None:
         identity["acceptance_policy"] = policy
         identity["measurement_code_sha256"]["piano_acceptance.py"] = bench.digest(Path(acceptance.__file__))

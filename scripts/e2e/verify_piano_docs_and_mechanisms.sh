@@ -140,11 +140,11 @@ if printf '%s\n' "$DOCS_OUT" | grep -v 'cannot derive generated documentation fa
     exit 1
 fi
 
-# check-standalone-locks: assert apps/instrument-lab/engine-piano/Cargo.lock is clean.
+# check-standalone-locks: assert crates/fs-impact-strings/Cargo.lock is clean.
 LOCKS_OUT="$("$XTASK_BIN" check-standalone-locks 2>&1 || true)"
 printf '%s\n' "$LOCKS_OUT"
-if printf '%s\n' "$LOCKS_OUT" | grep -q 'engine-piano/Cargo.lock'; then
-    printf 'FAIL: apps/instrument-lab/engine-piano/Cargo.lock is still reported stale!\n' >&2
+if printf '%s\n' "$LOCKS_OUT" | grep -q 'fs-impact-strings/Cargo.lock'; then
+    printf 'FAIL: crates/fs-impact-strings/Cargo.lock is still reported stale!\n' >&2
     exit 1
 fi
 

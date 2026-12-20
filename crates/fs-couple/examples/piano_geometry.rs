@@ -2,7 +2,7 @@
 //! The production binary is std-only; no eigensolve or alternate physics model.
 //! Full builder regressions live in grand_piano, alongside its actual reader.
 #[cfg(not(test))]
-#[path = "grand_piano/steinway_d.rs"]
+#[path = "../blocks/impact_strings/ribbed_panel.rs"]
 mod steinway_d;
 
 use std::collections::BTreeSet;

@@ -1,33 +1,20 @@
 //! Actual geometric piano motion -> supplied finite acoustic body -> receiver Pa.
 //! No sampled piano, infinite baffle, synthesized cabinet, or second mechanics.
 #![allow(dead_code)] // Shared piano modules expose additional front doors.
-#[path="grand_piano/geometry.rs"] mod geometry;
-#[path="grand_piano/linear.rs"] mod linear;
-#[path="grand_piano/board.rs"] mod board;
-#[path="grand_piano/board_geometry.rs"] mod board_geometry;
-#[path="grand_piano/crowned_board.rs"] mod crowned_board;
-#[path="grand_piano/steinway_d.rs"] mod steinway_d;
-#[path="grand_piano/steinway_scale.rs"] mod steinway_scale;
-#[path="grand_piano/stretch_tuning.rs"] mod stretch_tuning;
-#[path="grand_piano/performance.rs"] mod performance;
-#[path="grand_piano/felt.rs"] mod felt;
-#[path="grand_piano/engine.rs"] mod engine;
-#[path="grand_piano/microphone.rs"] mod microphone;
-#[path="grand_piano/audio.rs"] mod audio;
-#[path="grand_piano/wav_output.rs"] mod wav_output;
-#[path="grand_piano/hammer_materials.rs"] mod hammer_materials;
-#[path="grand_piano/string_polarization.rs"] mod string_polarization;
-#[path="grand_piano/cavity.rs"] mod cavity;
-#[path="grand_piano/mesh_import.rs"] mod mesh_import;
-#[path="grand_piano/mesh_render.rs"] mod mesh_render;
-#[path="grand_piano/ambient.rs"] mod ambient;
-#[path="grand_piano/exterior_geometry.rs"] mod exterior_geometry;
-#[path="grand_piano/exterior_audio.rs"] mod exterior_audio;
-#[path="grand_piano/bridge_response.rs"] mod bridge_response;
-#[path="grand_piano/exterior_loading.rs"] mod exterior_loading;
-#[path="grand_piano/radiation_fit.rs"] mod radiation_fit;
-#[path="grand_piano/exterior_playback.rs"] mod playback;
-#[path="grand_piano/section_skin_cli.rs"] mod section_skin;
+include!("../blocks/impact_strings/assembly.rs");
+#[path="../blocks/impact_strings/stretch_tuning.rs"] mod stretch_tuning;
+#[path="../blocks/impact_strings/wav_output.rs"] mod wav_output;
+#[path="../blocks/impact_strings/string_polarization.rs"] mod string_polarization;
+#[path="../blocks/impact_strings/cavity.rs"] mod cavity;
+#[path="../blocks/impact_strings/mesh_import.rs"] mod mesh_import;
+#[path="../blocks/impact_strings/mesh_render.rs"] mod mesh_render;
+#[path="../blocks/impact_strings/exterior_geometry.rs"] mod exterior_geometry;
+#[path="../blocks/impact_strings/exterior_audio.rs"] mod exterior_audio;
+#[path="../blocks/impact_strings/bridge_response.rs"] mod bridge_response;
+#[path="../blocks/impact_strings/exterior_loading.rs"] mod exterior_loading;
+#[path="../blocks/impact_strings/radiation_fit.rs"] mod radiation_fit;
+#[path="../blocks/impact_strings/exterior_playback.rs"] mod playback;
+#[path="../blocks/impact_strings/section_skin_cli.rs"] mod section_skin;
 use exterior_geometry::{Boundary,Specification,RATE,rigid::Assembly};
 use std::{fmt::Write as _,io::{Read,Write}};
 
@@ -783,33 +770,33 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path="grand_piano/radiation_port_render_tests.rs"]
+#[path="../blocks/impact_strings/radiation_port_render_tests.rs"]
 mod radiation_port_render_tests;
 
 #[cfg(test)]
-#[path="grand_piano/cavity_admittance_tests.rs"]
+#[path="../blocks/impact_strings/cavity_admittance_tests.rs"]
 mod cavity_admittance_tests;
 
 #[cfg(test)]
-#[path="grand_piano/cavity_exterior_tests.rs"]
+#[path="../blocks/impact_strings/cavity_exterior_tests.rs"]
 mod cavity_exterior_tests;
 
 #[cfg(test)]
-#[path="grand_piano/radiation_render_tests.rs"]
+#[path="../blocks/impact_strings/radiation_render_tests.rs"]
 mod radiation_render_tests;
 
 #[cfg(test)]
-#[path="grand_piano/lossless_admittance_tests.rs"]
+#[path="../blocks/impact_strings/lossless_admittance_tests.rs"]
 mod lossless_admittance_tests;
 
 #[cfg(test)]
-#[path="grand_piano/rigid_assembly_render_tests.rs"]
+#[path="../blocks/impact_strings/rigid_assembly_render_tests.rs"]
 mod rigid_assembly_render_tests;
 
 #[cfg(test)]
-#[path="grand_piano/harmonic_controls_render_tests.rs"]
+#[path="../blocks/impact_strings/harmonic_controls_render_tests.rs"]
 mod harmonic_controls_render_tests;
 
 #[cfg(test)]
-#[path="grand_piano/board_reduction_exterior_tests.rs"]
+#[path="../blocks/impact_strings/board_reduction_exterior_tests.rs"]
 mod board_reduction_exterior_tests;

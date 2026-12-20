@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Render the issue #15 control and 8 kHz candidate with one binary and score.
 
-Development-only Python tool; see render-gpu-piano/README.md. A completed pair
+Development-only Python tool. See crates/fs-modal-accelerator/README.md. A completed pair
 is a measurement, not acoustic acceptance. Only --check-range grades the
 candidate against supplied, independently recorded, matched held-note takes.
 """
@@ -539,7 +539,7 @@ def run_benchmark(args, *, references=None, expected_renderer_sha=None, expected
 
 def add_render_arguments(parser):
     """The same bounded renderer controls for one case or a campaign."""
-    parser.add_argument("--renderer", type=Path, required=True, help="one already-built render-gpu-piano or grand_piano binary")
+    parser.add_argument("--renderer", type=Path, required=True, help="one built fs-modal-accelerator or grand_piano binary")
     parser.add_argument("--out", type=Path, required=True, help="output directory")
     parser.add_argument("--backend", choices=("cuda", "metal", "cores", "cpu", "off"), required=True)
     parser.add_argument("--duration", type=float, default=6.0, help="render duration in seconds, including onset headroom")

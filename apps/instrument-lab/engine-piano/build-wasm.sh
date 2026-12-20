@@ -6,20 +6,20 @@
 # work in progress, and the wasm is that commit's.
 set -eu
 HERE=${0:A:h}
-TARGET=${FSIM_LIVE_PIANO_TARGET:-/var/folders/vt/n2xyn_s51b97_j3yh2qbqcnc0000gn/T/rch_target_frankensim_live_piano_wasm}
+TARGET=${FSIM_LIVE_PIANO_TARGET:-${RCH_TARGET_BASE:-${TMPDIR:-/tmp}}/rch_target_frankensim_impact_wasm}
 OUT=$HERE/../public/live/piano
-cd $HERE
+cd "$HERE/../../../crates/fs-impact-strings"
 # simd128 (wasm SIMD: Chrome 91, Firefox 89, Safari 16.4): the kernel's mode loops are written as f64x2.
 # Panic messages embed source paths: map the checkout's parent (the repository and its path siblings) and
 # Cargo's home to fixed prefixes, so the published wasm names no local directory. Two exports of one commit
 # in different directories still differ in data layout (Cargo hashes path dependencies' locations into
 # symbol names), so compare rendered samples across exports, not bytes.
 SIMD="-C target-feature=+simd128 --remap-path-prefix=${HERE:h:h:h:h}=/src --remap-path-prefix=${CARGO_HOME:-$HOME/.cargo}=/cargo"
-run() { env RCH_SHIM_LOCAL_IDE=1 CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-8} CARGO_TARGET_DIR=$TARGET CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$SIMD cargo "$@"; }
+run() { env CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2} CARGO_TARGET_DIR=$TARGET CARGO_TARGET_WASM32_UNKNOWN_UNKNOWN_RUSTFLAGS=$SIMD cargo "$@"; }
 STAGE=$TARGET/bindgen-stage
 mkdir -p $STAGE $OUT
 run build --locked --release --lib --target wasm32-unknown-unknown
-wasm-bindgen --target web --out-dir $STAGE --out-name engine $TARGET/wasm32-unknown-unknown/release/fs_live_piano.wasm
+wasm-bindgen --target web --out-dir $STAGE --out-name engine $TARGET/wasm32-unknown-unknown/release/fs_impact_strings.wasm
 wasm-opt -O3 --enable-simd --enable-bulk-memory --enable-nontrapping-float-to-int --enable-sign-ext --enable-mutable-globals \
   $STAGE/engine_bg.wasm -o $STAGE/engine_bg.opt.wasm
 # RUSTFLAGS in the environment replaces the target flags above and would drop simd128 without a word

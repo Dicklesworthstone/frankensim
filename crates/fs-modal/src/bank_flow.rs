@@ -6,6 +6,65 @@
 //! absolute mass/gas drag and material strain drag retain their distinct terms.
 //! This adapter allocates nothing and introduces no additional retained-state model.
 
+#[path = "bank_flow/image.rs"]
+pub mod image;
+
+/// Condensation of one mass-normalized degree of freedom onto a moving
+/// support. The dissipated power is `a*v² + d*(v - β*w)²`, with `v` the
+/// modal velocity, `w` the support velocity, and signed participation β.
+/// Examples include a mass on a moving base with both air drag and a
+/// dashpot, and a tensioned span with an elastic endpoint.
+#[derive(Clone, Copy, Debug)]
+pub struct MovingSupportDrag {
+    /// Midpoint inverse 1 / (1 + h(a + d)/2).
+    pub inverse: f64,
+    /// Midpoint response to the support velocity.
+    pub cross: f64,
+    /// End velocity = free_velocity * v + driven_velocity * w_mid.
+    pub free_velocity: f64,
+    pub driven_velocity: f64,
+    /// Support reaction = reaction_velocity * v + reaction_support * w_mid.
+    pub reaction_velocity: f64,
+    pub reaction_support: f64,
+    /// Nonnegative contribution to the condensed support inertia.
+    pub schur_weight: f64,
+}
+
+impl MovingSupportDrag {
+    /// Exact algebraic elimination of a midpoint drag step of duration h.
+    /// No assumption about support mass, stiffness, topology or excitation.
+    ///
+    /// # Errors
+    /// Negative rates or nonpositive duration, nonfinite inputs or overflow.
+    pub fn prepare(absolute_per_s: f64, relative_per_s: f64, beta: f64, duration_s: f64)
+        -> Result<Self, &'static str>
+    {
+        let (a, d, h) = (absolute_per_s, relative_per_s, duration_s);
+        if !a.is_finite() || a < 0.0 || !d.is_finite() || d < 0.0
+            || !beta.is_finite() || !h.is_finite() || h <= 0.0
+        {
+            return Err("moving support needs nonnegative drag, finite participation and positive duration");
+        }
+        let half = 0.5 * h;
+        let inverse = 1.0 / (1.0 + half * (a + d));
+        let cross = half * d * beta * inverse;
+        let free_velocity = 1.0 - h * (a + d) * inverse;
+        let driven_velocity = -h * ((a + d) * cross - d * beta);
+        let reaction_velocity = d * beta * inverse;
+        let reaction_support = d * beta * (cross - beta);
+        // Keep the product form to avoid subtracting two large nearly equal
+        // terms in the stiff relative-drag limit.
+        let schur_weight = half * d * beta * beta * (1.0 + half * a) * inverse;
+        if inverse <= 0.0 || [inverse, cross, free_velocity, driven_velocity,
+            reaction_velocity, reaction_support, schur_weight].iter().any(|x| !x.is_finite())
+        {
+            return Err("unrepresentable midpoint drag coefficients");
+        }
+        Ok(Self { inverse, cross, free_velocity, driven_velocity, reaction_velocity,
+            reaction_support, schur_weight })
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct ModalFlow {
     pub c1: f64,
@@ -54,7 +113,7 @@ impl ModalFlow {
 
 #[cfg(test)]
 mod tests {
-    use super::ModalFlow;
+    use super::{ModalFlow, MovingSupportDrag};
     use std::f64::consts::TAU;
 
     fn conservative(omega: f64, beta: f64, dt: f64) -> (ModalFlow, f64, f64) {
@@ -140,7 +199,7 @@ mod tests {
     }
 
     #[test]
-    fn source_loss_matches_the_full_physical_resistance_and_its_positive_work() {
+    fn g0_base_isolator_matches_the_full_physical_resistance_and_its_positive_work() {
         // R = [[mass+strain, -strain*beta],
         //      [-strain*beta, endpoint+strain*beta^2]].
         // Compare the bank's actual scalar flow and bridge condensation with
@@ -155,16 +214,16 @@ mod tests {
             (0.0, 0.0, 5.0, [0.0, 0.5]),  // residual chord alone
         ] {
             let half = 0.5 * h;
-            let inv = 1.0 / (1.0 + half * (mass + strain));
-            let cross = half * strain * beta * inv;
+            let resistance = MovingSupportDrag::prepare(mass, strain, beta, h).unwrap();
+            let cross = resistance.cross;
             let flow = ModalFlow {
-                c1: 1.0 - h * (mass + strain) * inv,
-                c2: -h * ((mass + strain) * cross - strain * beta),
-                c3: strain * beta * inv, cross,
+                c1: resistance.free_velocity,
+                c2: resistance.driven_velocity,
+                c3: resistance.reaction_velocity, cross,
                 qq: 1.0, qv: 0.0, vq: 0.0, vv: 1.0, ha: 0.0, bqa: 0.0, bva: 0.0,
             };
-            let c4 = strain * beta * (cross - beta);
-            let loss_weight = half * strain * beta * beta * (1.0 + half * mass) * inv;
+            let c4 = resistance.reaction_support;
+            let loss_weight = resistance.schur_weight;
             let bm = (initial[1] + cross * initial[0]) / (1.0 + half * endpoint + loss_weight);
             let [v, twice_modal_loss, drag] = flow.loss(initial[0], bm);
             let w = initial[1] - h * (endpoint * bm - drag - bm * c4);
@@ -189,5 +248,18 @@ mod tests {
             assert!((heat - physical_heat).abs() < 2e-14);
             if mass > 0.0 { assert!(heat > 0.0); }
         }
+    }
+
+    #[test]
+    fn g3_reversing_a_link_reverses_only_cross_port_reactions() {
+        let coupled = MovingSupportDrag::prepare(0.5, 6000.0, 1.8, 0.01).unwrap();
+        let reversed = MovingSupportDrag::prepare(0.5, 6000.0, -1.8, 0.01).unwrap();
+        assert_eq!(coupled.schur_weight, reversed.schur_weight);
+        assert_eq!(coupled.reaction_support, reversed.reaction_support);
+        assert_eq!(coupled.cross, -reversed.cross);
+        assert_eq!(coupled.reaction_velocity, -reversed.reaction_velocity);
+        assert_eq!(coupled.driven_velocity, -reversed.driven_velocity);
+        assert!(MovingSupportDrag::prepare(0.5, -1.0, 1.0, 0.01).is_err());
+        assert!(MovingSupportDrag::prepare(0.0, 1.0, f64::NAN, 0.01).is_err());
     }
 }

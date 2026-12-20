@@ -1,12 +1,12 @@
 //! Prepare physical octave-stretched string tensions for the existing renderer.
 //! No sound generation or mechanical model is duplicated here.
 #[allow(dead_code)]
-#[path = "grand_piano/geometry.rs"]
+#[path = "../blocks/impact_strings/geometry.rs"]
 mod geometry;
 #[allow(dead_code)]
-#[path = "grand_piano/steinway_scale.rs"]
+#[path = "../blocks/impact_strings/course_cards.rs"]
 mod steinway_scale;
-#[path = "grand_piano/stretch_tuning.rs"]
+#[path = "../blocks/impact_strings/stretch_tuning.rs"]
 mod stretch_tuning;
 
 use std::io::Write;
@@ -168,5 +168,5 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "grand_piano/partial_tuning_cli_tests.rs"]
+#[path = "../blocks/impact_strings/partial_tuning_cli_tests.rs"]
 mod partial_tuning_cli_tests;

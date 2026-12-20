@@ -335,8 +335,8 @@ fn committed_brass_receipt_matches_the_committed_artifact() {
 #[test]
 #[ignore = "minting run: renders data/listening/piano-ladder.{wav,provenance.json} + receipt bytes"]
 fn mint_piano_ladder_artifact() {
-    use fs_couple::piano_vertical::{HammerLaw, PedalState, PianoStringSpec, PianoVertical};
-    let spec = PianoStringSpec {
+    use fs_couple::axial_impact::{HammerLaw, ImpactBank, PedalState, SpanModes};
+    let spec = SpanModes {
         f0_hz: 220.0,
         b_inharmonicity: 3.5e-4,
         detune_cents: 0.0,
@@ -345,7 +345,7 @@ fn mint_piano_ladder_artifact() {
     };
     let mut signal = Vec::new();
     for &v0 in &[0.6f64, 2.0, 4.5] {
-        let mut pv = PianoVertical::new(
+        let mut pv = ImpactBank::new(
             spec,
             1.2,
             HammerLaw::Felt,

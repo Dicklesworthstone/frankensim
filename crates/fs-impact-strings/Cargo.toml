@@ -1,0 +1,70 @@
+[package]
+name = "fs-impact-strings"
+version = "0.0.1"
+edition = "2024"
+publish = false
+description = "Reciprocal impact, tensioned spans and modal supports with an optional live WASM pressure receiver."
+
+# Its own workspace (the fs-wasm / fs-flyer-wasm pattern): the browser binding
+# is decoupled from the native workspace so a wasm build never depends on the
+# state of unrelated in-progress crates.
+[workspace]
+
+[features]
+# Explicit comparison build until the restored paths pass browser qualification.
+# Native callers select the two paths independently through Config.
+cpu-backports = []
+
+[lib]
+name = "fs_impact_strings"
+crate-type = ["cdylib", "rlib"]
+# The library includes the reference example's source files; their own unit
+# tests need the complete example tree, so this crate's tests live in tests/.
+# `bench = false` too: a bench target would compile the library with cfg(test)
+# (it did under `cargo check --all-targets`) and so pull those tests in.
+test = false
+doctest = false
+bench = false
+
+[package.metadata.frankensim]
+layer = "L6"
+
+[dependencies]
+fs-material = { path = "../fs-material" }
+fs-matdb = { path = "../fs-matdb" }
+fs-qty = { path = "../fs-qty" }
+fs-math = { path = "../fs-math" }
+fs-modal = { path = "../fs-modal" }
+fs-plate = { path = "../fs-plate" }
+fs-la = { path = "../fs-la" }
+fs-nlmodal = { path = "../fs-nlmodal" }
+fs-phs = { path = "../fs-phs" }
+
+[dev-dependencies]
+fs-blake3 = { path = "../fs-blake3" }
+fs-evidence = { path = "../fs-evidence" }
+fs-thermochem = { path = "../fs-thermochem" }
+
+# Native only: the complete reference engine (validation oracle) names fs-bem.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+fs-couple = { path = "../fs-couple" }
+fs-bem = { path = "../fs-bem" }
+
+# wasm-bindgen only enters the wasm32 build - native builds stay dependency-clean.
+# The version is pinned to the installed wasm-bindgen CLI (0.2.128).
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+fs-couple = { path = "../fs-couple", default-features = false }
+wasm-bindgen = "=0.2.128"
+# asupersync in browser mode + JS-backed entropy for wasm32 (the fs-exec cone).
+asupersync = { path = "../../../asupersync", default-features = false, features = ["wasm-browser-prod"] }
+getrandom = { version = "0.4", features = ["wasm_js"] }
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+debug = false
+
+[lints.rust]
+unsafe_code = "forbid"
