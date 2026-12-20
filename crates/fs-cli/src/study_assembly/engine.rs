@@ -34,6 +34,7 @@ use super::eval::{
     CardUncertaintyParam, DesignEvalPoint, evaluate_design_point, evaluate_optimum_verdict_table,
     evaluate_uq_sample, scalarize_objective,
 };
+use super::goodhart::{GoodhartAssessment, evaluate_design_goodhart};
 use super::spec::{AdmittedStudy, Failure, OptimizerMethod, ProbeStatistic, Result, UqMethod};
 use crate::assembly_run::StudyEvalOutcome;
 use crate::assembly_run::budget::BudgetEvalOut;
@@ -130,6 +131,18 @@ pub(super) trait StudyEvaluator {
     ) -> Result<Option<BudgetEvalOut>> {
         Ok(None)
     }
+
+    /// Bounded post-optimum `±delta` perturbation probe for the anti-Goodhart guard
+    /// (`f85xj.6.14.3`). Returns `Ok(None)` when unavailable (keeping optimizer
+    /// evaluation counts and mock test ceilings exact).
+    fn probe_goodhart_perturbation(
+        &mut self,
+        _study: &AdmittedStudy,
+        _x: &[f64],
+        _discrete: &[usize],
+    ) -> Result<Option<DesignEvalPoint>> {
+        Ok(None)
+    }
 }
 
 /// Production evaluator backed directly by `assembly_run` and `fs-system` adjoints.
@@ -180,6 +193,16 @@ impl StudyEvaluator for LiveStudyEvaluator {
             ));
         }
         evaluate_optimum_verdict_table(&opt_asm, study.spec.analysis, &opt_eval, spent)
+    }
+
+    fn probe_goodhart_perturbation(
+        &mut self,
+        study: &AdmittedStudy,
+        x: &[f64],
+        discrete: &[usize],
+    ) -> Result<Option<DesignEvalPoint>> {
+        let (pt, _, _) = evaluate_design_point(study, x, discrete, &self.0)?;
+        Ok(Some(pt))
     }
 
     fn evaluate_probe_adjoint(
@@ -585,6 +608,8 @@ pub(super) struct DesignRunOutcome {
     /// Extra forward solve for a retained winner, separate from optimizer trials.
     pub(super) incumbent_rebuilt: bool,
     pub(super) budget: BudgetSummary,
+    /// Four-step [`fs_opt::GoodhartGuard`] anti-Goodhart assessment on the candidate optimum.
+    pub(super) goodhart: GoodhartAssessment,
 }
 
 /// Complete output of one uncertainty study invocation.
@@ -749,6 +774,19 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             incumbent_kkt: None,
         });
         let budget = guard.summary();
+        let goodhart = evaluate_design_goodhart(
+            &study.spec.name,
+            "budget-exhausted",
+            "wall-time budget exhausted",
+            &lo,
+            &hi,
+            ckpt.iterates.first().map(|r| r.scalar_objective),
+            ckpt.best_point.as_ref(),
+            None,
+            0,
+            true,
+            |_| Ok(None),
+        );
         return Ok(DesignRunOutcome {
             status: "budget-exhausted",
             stop_reason: "wall-time budget exhausted".to_owned(),
@@ -757,6 +795,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
             optimum_budget_target: None,
             incumbent_rebuilt: false,
             budget,
+            goodhart,
         });
     }
 
@@ -835,6 +874,19 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                     incumbent_kkt: None,
                 };
                 let budget = guard.summary();
+                let goodhart = evaluate_design_goodhart(
+                    &study.spec.name,
+                    status,
+                    &stop_reason,
+                    &lo,
+                    &hi,
+                    ckpt.iterates.first().map(|r| r.scalar_objective),
+                    ckpt.best_point.as_ref(),
+                    None,
+                    0,
+                    guard.wall_exhausted(),
+                    |_| Ok(None),
+                );
                 return Ok(DesignRunOutcome {
                     status,
                     stop_reason,
@@ -843,6 +895,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
                     optimum_budget_target: None,
                     incumbent_rebuilt: false,
                     budget,
+                    goodhart,
                 });
             }
         }
@@ -919,6 +972,33 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
     } else {
         (status, stop_reason)
     };
+    let initial_scalar = ckpt.iterates.first().map(|r| r.scalar_objective);
+    let best_discrete = ckpt
+        .best_point
+        .as_ref()
+        .map_or_else(Vec::new, |b| b.discrete.clone());
+    let wall_exhausted_now = guard.wall_exhausted() || budget.wall_remaining_s <= 0.0;
+    let goodhart = evaluate_design_goodhart(
+        &study.spec.name,
+        status,
+        &stop_reason,
+        &lo,
+        &hi,
+        initial_scalar,
+        ckpt.best_point.as_ref(),
+        optimum_budget.as_ref().map(|(qb, _, _)| qb),
+        budget.evals_remaining,
+        wall_exhausted_now,
+        |probe_x| {
+            if guard.wall_exhausted() {
+                return Ok(None);
+            }
+            guard
+                .eval
+                .probe_goodhart_perturbation(study, probe_x, &best_discrete)
+                .map_err(|e| format!("{}: {}", e.code, e.message))
+        },
+    );
 
     Ok(DesignRunOutcome {
         status,
@@ -928,6 +1008,7 @@ pub(super) fn run_design_study_with_evaluator<E: StudyEvaluator>(
         optimum_budget_target,
         incumbent_rebuilt,
         budget,
+        goodhart,
     })
 }
 

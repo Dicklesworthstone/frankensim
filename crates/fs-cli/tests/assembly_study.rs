@@ -171,9 +171,16 @@ fn forced_oscillator_adjoint_verifies_gradient_converges_kkt_resumes_and_package
         rep.stderr
     );
     let rep_json_path = extract_str(&rep.stdout, "report_json");
+    let rep_html_path = extract_str(&rep.stdout, "report_html");
     let rep_json = std::fs::read_to_string(&rep_json_path).unwrap();
+    let rep_html = std::fs::read_to_string(&rep_html_path).unwrap();
     assert!(rep_json.contains("\"gradient_verification\":{\"pass\":true"));
     assert!(rep_json.contains("\"optimum_qoi_budget\":{"));
+    assert!(rep_json.contains("\"goodhart_guard\":{"));
+    assert!(rep_json.contains("\"honored\":false"));
+    assert!(rep_json.contains("\"kind\":\"rung-k+1\""));
+    assert!(rep_json.contains("\"kind\":\"delta-perturbation\""));
+    assert!(rep_html.contains("Goodhart Guard (Anti-Goodhart Escalation)"));
     assert!(rep_json.contains("\"stop_reason\":\"kkt-converged\""));
     assert!(rep_json.contains("\"wall_s_metric\":\"driver.budget.step_halving.wall_s\""));
     assert!(

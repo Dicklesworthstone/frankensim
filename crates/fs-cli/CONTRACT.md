@@ -8697,3 +8697,21 @@ refinement of a nonuniform grid.
 - No claim: `--help-schema` and `run_preflight_check` surface code-owned
   parameter metadata and host admission estimates; they do not enforce OS
   kernel cgroups or establish physical validity.
+
+## GoodhartGuard Anti-Goodhart Escalation on Assembly Design Studies (bead frankensim-extreal-program-f85xj.6.14.3)
+
+- `study_assembly::goodhart` (`#![forbid(unsafe_code)]`) wires `fs_opt::GoodhartGuard`
+  onto every assembly design study outcome (`DesignRunOutcome::goodhart`), emitting
+  a deterministic `"goodhart_guard"` object in both the study receipt and JSON
+  report, an escaped `Goodhart Guard (Anti-Goodhart Escalation)` section in the
+  HTML report, and `goodhart=<status>` in the format-9 `EvidencePackage` claim.
+- `rung-k+1` checks constraint feasibility, conservative 8-term requirement
+  verdicts, and the anti-Goodhart dominance rule (`discretization + model-form`
+  half-width exceeding claimed objective improvement vetoes and demotes evidence
+  with `escalation_required = true`).
+- `delta-perturbation` executes bounded deterministic box-clamped `±delta`
+  (`1e-3` span) robustness probes via `LiveStudyEvaluator` without inflating
+  optimizer `evals_used` or exceeding declared evaluation/wall budgets.
+- Unregistered `cross-representation` and `estimator-independence` steps remain
+  honestly `not-performed`, keeping single-representation design optima at most
+  `provisional` (never falsely `cleared`).

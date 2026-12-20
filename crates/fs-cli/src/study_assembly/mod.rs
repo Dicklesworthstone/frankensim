@@ -13,6 +13,7 @@ pub(crate) mod dro_cvar;
 mod engine;
 mod eval;
 pub(crate) mod galois_symmetry;
+mod goodhart;
 mod spec;
 
 use std::fmt::Write as _;
@@ -1255,8 +1256,9 @@ fn persist_design_study(
     );
 
     let budget_json = serialize_budget_summary(&out.budget);
+    let goodhart_json = goodhart::serialize_goodhart_assessment(&out.goodhart);
     let report_json = format!(
-        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},{question},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
+        "{{\"schema\":\"frankensim.cli.assembly-study-report.v1\",\"driver\":{DRIVER:?},\"kind\":\"design\",\"name\":{},\"study_id\":{},\"status\":{},\"stop_reason\":{},\"solver_used\":{},\"adjoint_refusal_reason\":{},\"objective_probe\":{},\"objective_stat\":{},\"objective_unit\":{},{question},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_qoi_budget\":{optimum_budget_json},\"goodhart_guard\":{goodhart_json},\"trace_hash\":{},\"authority\":\"Estimated\",\"no_claim\":{}}}",
         quoted(&a.spec.name),
         quoted(&a.study_id.to_hex()),
         quoted(out.status),
@@ -1288,7 +1290,7 @@ fn persist_design_study(
         constraints_claim_summary.join(", ")
     };
     let claim_stmt = format!(
-        "Assembly design study `{}` status={} solver={} stop={} objective={obj_probe}.{obj_stat}[{obj_unit}] constraints=[{constraints_claim}] iters={} evals={} kkt={} verdict=[{}] trace={}. {NO_CLAIM}\n{report_json}",
+        "Assembly design study `{}` status={} solver={} stop={} objective={obj_probe}.{obj_stat}[{obj_unit}] constraints=[{constraints_claim}] iters={} evals={} kkt={} verdict=[{}] goodhart={} trace={}. {NO_CLAIM}\n{report_json}",
         a.spec.name,
         out.status,
         ckpt.solver_used,
@@ -1297,6 +1299,7 @@ fn persist_design_study(
         ckpt.evals_used,
         final_kkt.map_or_else(|| "n/a".to_owned(), |v| format!("{v:.3e}")),
         verdict_summary.as_deref().unwrap_or("none"),
+        out.goodhart.status_label(),
         trace_hash,
     );
     package = package.with_claim(Claim::estimated(
@@ -1331,7 +1334,7 @@ fn persist_design_study(
         ("package", "study-package", package_json.as_bytes()),
     ];
     let receipt_extra = format!(
-        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"trace_hash\":{}",
+        ",\"kind\":\"design\",\"authority\":\"Estimated\",{question},\"solver_used\":{},\"stop_reason\":{},\"adjoint_refusal_reason\":{},\"iterations_completed\":{},\"evaluations_used\":{},\"evaluations_remaining\":{},\"rejected_trials_count\":{},\"last_rejected_trial\":{last_rejected_json},\"budget_summary\":{budget_json},\"final_kkt_residual\":{},\"incumbent_kkt\":{incumbent_kkt_json},\"terminal_kkt\":{terminal_kkt_json},\"gradient_verification\":{gv_json},\"probe_gradient_verifications\":{probe_gvs_json},\"best_design\":{best_json},\"terminal_iterate\":{terminal_iter_json},\"optimum_budget_target\":{optimum_budget_target_json},\"optimum_budget_design_x\":{optimum_budget_x_json},\"optimum_verdicts\":{},\"goodhart_guard\":{goodhart_json},\"trace_hash\":{}",
         quoted(&ckpt.solver_used),
         quoted(&out.stop_reason),
         ckpt.adjoint_refusal_reason
@@ -1930,8 +1933,9 @@ fn build_design_html(
             .collect::<Vec<_>>()
             .join(", ")
     };
+    let goodhart_html = goodhart::render_goodhart_html(&out.goodhart);
     format!(
-        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Selected inputs: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><h2>Requirement checks ({})</h2>{checks}<p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\"><title>Assembly design study: {}</title><body><h1>Assembly design study: {}</h1><p>Authority: Estimated. Status: {}. Solver: {}. Stop: {}. Objective: {}. Selected inputs: {}. Constraints: {}. Iterations: {}. Evaluations: {}. Rejected trials: {}.</p><h2>Requirement checks ({})</h2>{checks}{goodhart_html}<p>{}</p><table><tr><th>Iter</th><th>Evals</th><th>Raw QoI</th><th>Scalar J</th><th>Max Viol</th><th>Feasible</th><th>KKT</th></tr>{rows}</table><p>Trace: {}</p></body></html>",
         escape_html(&a.spec.name),
         escape_html(&a.spec.name),
         escape_html(out.status),

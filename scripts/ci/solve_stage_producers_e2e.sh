@@ -290,9 +290,15 @@ if [[ "${#RUN_MAIN}" == "64" ]]; then
   check "JSON twin written next to the ledger"    test -s "${LEDGER_DIR}/${RUN_MAIN}.report.json"
   check "HTML report prints NO-DATA, not numbers, for unmeasured terms" \
     grep -qF 'NO-DATA' "${LEDGER_DIR}/${RUN_MAIN}.report.html"
+  check "HTML report never renders ±NO-DATA" \
+    not_contains "${LEDGER_DIR}/${RUN_MAIN}.report.html" '±NO-DATA'
+  check "HTML report renders Defaults Applied section" \
+    grep -qF '2d. Defaults Applied' "${LEDGER_DIR}/${RUN_MAIN}.report.html"
   check "HTML report carries no fabricated 342.15 literal" \
     not_contains "${LEDGER_DIR}/${RUN_MAIN}.report.html" '342.15'
   check "JSON twin never emits NaN"           not_contains "${LEDGER_DIR}/${RUN_MAIN}.report.json" 'NaN'
+  check "JSON twin carries compact_summary and defaults_applied" \
+    python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); assert d.get("defaults_applied")==[] and all(q.get("compact_summary") and q.get("verdict") for q in d.get("qois",[]))' "${LEDGER_DIR}/${RUN_MAIN}.report.json"
   run_cli package_export 0 -- --json package "${RUN_MAIN}" "${LEDGER}"
   check "package export succeeded"           contains "${ARTIFACT_DIR}/package_export.stdout" '"status":"ok"'
   check "package re-checked by the solver-free checker" contains "${ARTIFACT_DIR}/package_export.stdout" '"checker":"pass"'
