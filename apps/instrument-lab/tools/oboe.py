@@ -282,7 +282,7 @@ BAR_TIME = {
 }
 
 # Uninterrupted bars where Park's complete pitch sequence matches the
-# reading. Time to the next attack, in centiseconds (20 ms resolution).
+# reading. Time to the next attack, in centiseconds (usually 20 ms steps).
 # These are subdivisions of BAR_TIME, not extra weight on an accent.
 PULSE = {
     (1, 4): (42, 20, 18, 18, 38, 14, 20, 18, 24, 18, 18, 18, 36, 22, 16, 24),
@@ -310,6 +310,9 @@ PULSE = {
     (1, 41): (28, 18, 18, 22, 18, 18, 22, 18, 26, 18, 22, 30, 26, 22, 24, 36),
     (1, 43): (20, 18, 20, 18, 20, 18, 20, 18, 26, 20, 16, 20, 20, 20, 22, 20),
     (1, 45): (36, 20, 20, 20, 30, 18, 24, 20, 36, 28, 28, 32, 52, 26, 30, 20),
+    # Authored subdivision to fit the fixed span. Give the second
+    # C and E room to broaden before the last leap.
+    (1, 47): (20, 26, 23, 24, 25, 30, 44, 84),
     (2, 2): (26, 26, 68, 60),
     (2, 6): (14, 14, 12, 14, 36, 12, 16, 12, 16, 12, 16),
     (2, 30): (24, 14, 14, 16, 14, 16, 12, 16, 18, 16, 16, 22),
@@ -363,7 +366,7 @@ DWELL = {
         (20, 7): (44, 0), (20, 8): (46, 0), (20, 15): (44, 0),
         (21, 1): (270, 150), (26, 1): (112, 55), (29, 1): (92, 49),
         (32, 1): (96, 53), (36, 1): (82, 40), (42, 1): (110, 52),
-        (44, 9): (90, 50), (46, 9): (84, 44), (47, 8): (76, 0),
+        (44, 9): (90, 50), (46, 9): (84, 44),
     },
     2: {
         (3, 1): (60, 0), (4, 1): (182, 57), (10, 1): (110, 0),
@@ -470,7 +473,11 @@ def phrase(notes, rows, dance):
         unit = free / sum(weights.values()) if weights else 0
         elapsed = 0
         for i, (note, _) in enumerate(group, 1):
-            if air or (dance == 1 and ((bar == 3 and i in (3, 7, 10)) or (bar == 17 and i == 13))):
+            if air or (dance == 1 and (
+                (bar == 3 and i in (3, 7, 10))
+                or (bar == 17 and i == 13)
+                or (bar == 47 and i in (4, 7))
+            )):
                 note[5] = False
             elif dance == 2 and (bar, i) in (
                 (10, 2), (16, 1), (17, 6), (28, 4),
@@ -716,6 +723,23 @@ def ease(u):
     return u * u * (3 - 2 * u)
 
 
+def high_a_breath(elapsed, span):
+    """Soaked player's wind in Pa, opening in µm and support after the leap."""
+    v = max(0, (elapsed - 0.16) / (span - 0.16))
+    dip = ease((v - 0.24) / 0.34) * (1 - ease((v - 0.58) / 0.16))
+    # The lip follows the breath pulse. Narrow the slit through the
+    # dip, then lean into one last swell before letting the air go.
+    phase = math.tau * (4.7 * elapsed + 0.20 * elapsed**2 + 0.095 * math.sin(math.tau * v))
+    depth = ease(v / 0.31) * (1 - ease((v - 0.70) / 0.25))
+    jaw = math.sin(phase - 1) * depth
+    wind = 11400 - 725 * dip + 620 * math.sin(phase) * depth + 275 * ease((v - 0.56) / 0.24)
+    wind = min(12000, wind) * (1 - ease((elapsed - span + 0.32) / 0.32))
+    height = 171 - 3 * dip + 9 * jaw
+    clamp = 2.23 + 0.135 * math.cos(math.pi * v) + 0.05 * jaw + 0.06 * depth
+    clamp += 0.16 * ease((elapsed - span + 0.61) / 0.50)
+    return wind, height, clamp
+
+
 def opening_breath(seconds):
     for (t, p), (end, q) in pairwise(OPENING):
         if seconds <= end:
@@ -884,7 +908,8 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         single_pulse = phrased and j == 3 and m in (71, 72, 74, 76) and span > 0.4
         fermata = cantabile and m == 93
         if fermata:
-            touch, z = 0.34, 2.23 if soaked else 2.10
+            touch = 0.22 if phrased else 0.34
+            z = 2.23 if soaked else 2.10
 
         attack_pressure = 0
 
@@ -1037,6 +1062,12 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                         support = 0.5 * (support + 0.08)
                         pressure += 1200 * advance
             pads = k
+            if fermata and phrased:
+                # Vent the B fork through both B-flat holes. Keep the third
+                # octave key open until 70 ms after the tongue lets go.
+                pads |= 3 << 8
+                if clock - t < round(0.230 * RATE):
+                    pads |= 1 << 1
             if echo is not None and echo <= i < echo + 15:
                 v = max(0, min(1, (clock - track[echo][0]) / (2.8 * RATE)))
                 # Keep a little more support on D and the low G sharp.
@@ -1273,6 +1304,21 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 pressure += blend * (7000 * breath - pressure)
                 height += blend * (378 * breath - height)
                 support += blend * (0.03 - support)
+            if phrased and (j, b) == (1, 47) and ordinal in (7, 8):
+                # Broaden the second C. Release some wind as the lips
+                # prepare the narrower opening for the held E.
+                progress = max(0, clock - t) / d
+                if m == 84:
+                    light = 1 - ease(progress / 0.42)
+                    back = ease(progress / 0.82)
+                    pressure *= 1 - 0.095 * back - 0.08 * light
+                    height *= 1 - 0.075 * back - 0.06 * light
+                    support += 0.015 * back
+                elif m == 88:
+                    front = 1 - ease(progress)
+                    height -= 12 * front
+                    support += 0.10 * front
+                    pressure *= 1 - 0.03 * (1 - front)
             if rising_sharp and clock < t:
                 # Break the upper resonance with a 5 ms touch during
                 # the 20 ms key lead. Close holes 9–11 on the beat.
@@ -1403,6 +1449,13 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                 opening = (g if soaked else FINGER[m][2]) * (1 + 0.09 * lip_roll)
                 target = min(12000, target * (0.96 + 0.08 * roll))
                 target *= 1 - 0.25 * max(0, min(1, (elapsed - 1.675) / 0.5))
+                if phrased:
+                    # Cross into the sustained breath over 300 ms.
+                    mix = ease((elapsed - 0.12) / 0.30)
+                    wind, height, clamp = high_a_breath(elapsed, span)
+                    target += mix * (wind - target)
+                    opening += mix * (height - opening)
+                    z += mix * (clamp - z)
             # Sound the low notes with the key clear, then shade the open
             # hole. Limit the actuator stroke, leaving travel to the solver.
             shade = ""

@@ -174,6 +174,9 @@ const schedules = takes.map(({ timing, substitutions }) => {
   return adjusted;
 });
 let notes = schedules[gas]!;
+const ventSteps = el("ventSteps");
+const ventButtons = buttons("vent-frame");
+let ventFrames: number[] = [];
 const barSchedules = schedules.map((notes) => notes
   .filter((n, i) => !i || n[3] !== notes[i - 1]![3] || n[4] !== notes[i - 1]![4])
   .map((n, i, starts) => {
@@ -789,6 +792,13 @@ function paint() {
   const { p } = frame,
     t = second + frame.time;
   cursorTime = inspecting ? t : time;
+  const atVent = !running() && !inspecting && view === "octave" && pin === 1 && !study && gas === 5
+    ? ventFrames.indexOf(Math.round(t * rate)) : -1;
+  if (atVent >= 0 || !ventSteps.hidden) {
+    ventSteps.hidden = atVent < 0;
+    el("viewHint").hidden = atVent >= 0;
+    ventButtons.forEach((button, i) => pressed(button, i === atVent));
+  }
   if (view === "player") chart.render(commands.get(take().commands), p, cursorTime, t, seconds, span);
   else if (view === "bore") {
     stage?.draw(view, p, variant(), tap, inspecting && peaks ? frame.window : undefined);
@@ -950,6 +960,26 @@ function init() {
         el("breathe").onclick = listen(schedules[4]![entrance]!, 4);
         el("carry").onclick = listen(schedules[5]![entrance]!);
         if (takes[5].player === "phrased") {
+          const ascent = schedules[5]!.filter(n => n[4] === 1 && n[3] === 47);
+          const highA = ascent.find(n => n[2] === 93);
+          if (highA) {
+            // Bracket the key command on the native 60 Hz field clock.
+            // The 12 kHz microscope windows miss this particular closure.
+            const step = rate / 60;
+            const before = Math.floor((highA[0] + 0.230 * rate) / step);
+            ventFrames = ventButtons.map(b => (before + Number(b.dataset.ventFrame)) * step);
+            el("lastLeap").onclick = listen(ascent[0]!);
+            el("followVent").onclick = () => {
+              comparing = false;
+              playPassage(ventFrames[0]! / rate, "octave", "tone", 5, false);
+              pin = 1;
+              stage?.focusPort(pin);
+            };
+            ventButtons.forEach((button, i) => {
+              button.onclick = () => void start(ventFrames[i]! / rate, false);
+            });
+            el("highAGuide").hidden = false;
+          }
           const sarabande = schedules[5]!.filter(n => n[4] === 3 && n[3] === 1);
           const sharp = sarabande.find(n => n[2] === 68);
           if (sharp) {
@@ -1239,9 +1269,9 @@ function init() {
       185,
       "player",
       "force",
-      "Follow the climb to bar 47. The lips take in more reed, shortening its vibrating span.",
+      "Follow the climb to bar 47. The lips take in more reed, shortening its vibrating span. On Soaked reed, listen for one last swell.",
       {
-        at: 175.6, view: "player", mode: "wave",
+        at: 175.85, view: "player", mode: "wave",
         title: "High A",
         prompt: "Find the peak in lip support. Count complete cycles in 20 ms of inlet pressure and multiply by 50 to estimate the pitch in Hz.",
       },

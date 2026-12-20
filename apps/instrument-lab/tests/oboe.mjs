@@ -384,7 +384,7 @@ try {
   assert.equal(await cues.count(), 6);
   const bookmarks = page.locator("#passages .landmark");
   assert.equal(await bookmarks.count(), 6);
-  for (const [i, time] of [0.6, 175.6, 183.1, 313.35, 469.85, 553.6].entries()) {
+  for (const [i, time] of [0.6, 175.85, 183.1, 313.35, 469.85, 553.6].entries()) {
     await bookmarks.nth(i).click();
     await page.waitForSelector("#questionBar");
     const t = parseFloat(await page.textContent("#stamp"));
@@ -568,10 +568,17 @@ try {
           assert.equal(trial.notes[writtenIndex(2, 17, 7)][5], true);
           // G3. The last high A can pass a pitch check with a second,
           // unrelated tone as the lip rolls back. Look during the decay.
-          const highATail = windowAt(writtenIndex(1, 47, 9), 2020, 9600);
+          const highA = writtenIndex(1, 47, 9);
+          const highATail = windowAt(highA, 2020, 9600);
           const leak = power(1160, 1240, highATail) / power(1660, 1860, highATail);
           assert(leak < 0.003, "Lower tone in the high A release, power ratio " + leak);
-          console.log("PASS high A release, lower tone", (10 * Math.log10(leak)).toFixed(1), "dB");
+          // Listen from tongue release through the first 130 ms.
+          // The old attack gave more energy to the lower mode than to A.
+          const attackA = windowAt(highA, 160, 6240);
+          const splitA = power(1150, 1300, attackA) / power(1660, 1860, attackA);
+          assert(splitA < 1, "Lower mode dominates the high A attack, power ratio " + splitA);
+          console.log("PASS high A, lower tone in dB at attack and release",
+            [splitA, leak].map(x => (10 * Math.log10(x)).toFixed(1)));
           // G3. A reliable pitch in the middle of D used to hide an
           // octave at the start. Check the first 20–85 ms at the mic.
           for (const [bar, ordinal] of [[4, 13], [26, 9], [27, 1], [27, 9], [28, 1]]) {
@@ -628,6 +635,7 @@ try {
           assert(held[1] > 0.75 * 48000 && flick[1] < 0.15 * 48000);
           assert(next[0] - flick[0] - flick[1] > 0.55 * 48000);
           const power60 = (i, ms) => windowAt(i, ms, 2880, false).reduce((sum, x) => sum + x * x, 0);
+          assert(power60(highA, 2040) > 2 * power60(highA, 1350), "Missing last swell on high A");
           // Compare every 10 ms across the key change with the mean
           // power 60–120 ms into the new note, at the same microphone.
           const checkSlur = (i, leadMs, minFraction, message) => {
@@ -1034,7 +1042,7 @@ try {
             assert(trial.notes[i + 1][0] - trial.notes[i][0] - trial.notes[i][1] > 0.4 * 48000);
             assert.equal(trial.notes[i + 1][5], false);
           }
-          for (const [id, dance, bar] of [["answerSharp",3,1],["cadence",1,20],["turn",3,33],["octaves",2,14],
+          for (const [id, dance, bar] of [["lastLeap",1,47],["answerSharp",3,1],["cadence",1,20],["turn",3,33],["octaves",2,14],
             ["fallRest",2,34],["fallLeap",2,40],["bassLine",4,48],["brokenChords",4,7]]) {
             const n = await page.evaluate(() => buffers.length);
             await page.click("#" + id);
@@ -1064,11 +1072,28 @@ try {
           assert(Math.abs(Number(await page.inputValue("#seek")) - (gSharp / 48000 - 0.0175)) <= 0.0005);
           assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
           await snap("sharp-touch");
+          await page.click("#followVent");
+          const vent = page.locator("#ventSteps button");
+          const levels = [];
+          for (const [i, time] of ["175.55000", "175.56667", "175.66667"].entries()) {
+            if (i) await vent.nth(i).click();
+            await page.waitForFunction(t => document.querySelector("#stamp").textContent === t + " s", time);
+            await page.waitForSelector('#oboe[data-ready="octave"]');
+            assert.equal(await vent.nth(i).getAttribute("aria-pressed"), "true");
+            assert.equal(await page.textContent("#portLabel"), "Hole 2 · " + (i ? 0 : 100) + "% lift");
+            assert.equal(await page.textContent("#score .written"), "A6");
+            assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
+            levels.push(Number((await page.textContent("#reading")).match(/([\d.]+) mPa RMS/)[1]));
+            if (i !== 1) await snap("high-a-" + i);
+          }
+          assert(levels[2] > 2 * Math.max(levels[0], levels[1]), "High A did not grow after vent closure");
+          console.log("PASS high A vent, microphone in mPa RMS", levels);
           for (const [id, name, lift] of [["upperSharp", "G♯5", 100], ["lowerSharp", "G♯4", 0]]) {
             await page.click("#" + id);
             await page.waitForSelector('#oboe[data-variant="soaked"][data-ready="octave"]');
             await page.waitForFunction(name => document.querySelector("#score .written").textContent === name, name);
             assert.equal(await page.textContent("#portLabel"), "Hole 3 · " + lift + "% lift");
+            assert.equal(await page.isVisible("#ventSteps"), false);
             assert.equal(await page.getAttribute("#play", "aria-label"), "Play");
             assert((await page.textContent("#note")).startsWith(name + " · Mic "));
             await snap(id);
