@@ -2,20 +2,60 @@
 [package]
 edition = "2024"
 [dependencies]
+fs-biomech = { path = "../crates/fs-biomech" }
 fs-jet-column-live = { path = "../crates/fs-jet-column-live" }
 ---
 #![forbid(unsafe_code)]
 //! Offline moving-port experiment using the shared column and observer.
 //! The input is geometry and pressure/slot/pad trajectories, never pitches.
+use fs_biomech::{
+    airway::{Chest, OralSeal, Thorax},
+    respiration::OpenBreath,
+};
 use fs_jet_column_live::{JetColumn, SlotDrive, SuctionBoundary, duct::*};
 use std::{
     env,
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufWriter, Read, Write},
     path::Path,
 };
 
 const RATE: usize = 48_000;
+
+// Binary f64 LE. Body parameters followed by pairs of signed pressure
+// (Pa) and expired flow (m³/s) on the millisecond clock. Return one
+// inspired flow (m³/s) per pair. No pitch or articulation enters here.
+fn breathe() -> Result<(), Box<dyn std::error::Error>> {
+    let mut input = std::io::stdin().lock();
+    let mut read = || -> std::io::Result<f64> {
+        let mut bytes = [0; 8];
+        input.read_exact(&mut bytes)?;
+        Ok(f64::from_le_bytes(bytes))
+    };
+    let lungs = Thorax::new(Chest {
+        capacity: read()?,
+        initial: read()?,
+        resting: read()?,
+        compliance: read()?,
+        left_fraction: read()?,
+        resistance: [read()?, read()?],
+        diaphragm_fraction: read()?,
+        diaphragm_area: read()?,
+    })
+    .ok_or("invalid respiratory mechanics")?;
+    let mouth = OralSeal::new(read()?, read()?, read()?, read()?).ok_or("invalid mouth geometry")?;
+    let mut body = OpenBreath::new(lungs, mouth, read()?).ok_or("invalid throat area")?;
+    let mut output = BufWriter::new(std::io::stdout().lock());
+    let mut pair = [0; 16];
+    while input.read(&mut pair[..1])? != 0 {
+        input.read_exact(&mut pair[1..])?;
+        let pressure = f64::from_le_bytes(pair[..8].try_into()?);
+        let flow = f64::from_le_bytes(pair[8..].try_into()?);
+        output.write_all(&body.advance_ms(pressure, flow)?.to_le_bytes())?;
+    }
+    output.flush()?;
+    Ok(())
+}
 
 fn write(out: &mut impl Write, x: f64) -> std::io::Result<()> {
     if !(x as f32).is_finite() {
@@ -86,6 +126,9 @@ fn intake(dir: &Path, air: GasMedium) -> Result<(), Box<dyn std::error::Error>> 
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arg = env::args().nth(1).ok_or("give a fresh run directory")?;
+    if arg == "--breathe" {
+        return breathe();
+    }
     let dir = Path::new(&arg);
     let mode = env::args().nth(2).unwrap_or_else(|| "angle".into());
     if mode == "intake" {

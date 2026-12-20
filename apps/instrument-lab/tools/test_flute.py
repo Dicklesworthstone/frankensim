@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 
 import numpy as np
-from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, intake_pressure, device, metal_card, pads, player,
+from flute_allemande import (RATE, PORTS, ROOT, AIRWAY, BODY, intake_pressure, device, metal_card, pads, player,
                              perform, register_study, score, sheet_text, syllables)
 from flute_room import kernel
 from wind_phrase import slot_flow, velocity_head
@@ -311,7 +311,7 @@ class Performance(unittest.TestCase):
     def test_g3_double_breath(self):
         notes = score()
         u = player(notes)
-        suction = intake_pressure(notes, u)
+        suction = intake_pressure(notes, u, self.binary)
         gaps = [(end, start) for (_,end,_,_), (start,_,_,bar) in zip(notes,notes[1:])
                 if bar == 39 and start > end]
         self.assertEqual([b-a for a,b in gaps], [240, 90])
@@ -325,13 +325,22 @@ class Performance(unittest.TestCase):
             self.assertGreater(suction[a:b].max(), 0)
             self.assertFalse(u[a:b,0].any())
         self.assertFalse(suction[u[:,0] > 0].any())
+        # Independently integrate the prescribed outflow and the mean
+        # flow recovered from the head at the acoustic restriction.
+        card = json.loads(BODY.read_text())
+        incoming = AIRWAY[1]*np.sqrt(2*suction/1.20410543)
+        outgoing = slot_flow(u[:,0], u[:,2], u[:,3], 1.18)
+        volume = card["initial_m3"]+.001*np.cumsum(incoming-outgoing, dtype=float)
+        self.assertGreater(volume.min(), 0.)
+        self.assertLess(volume.max(), card["vital_capacity_m3"])
+        self.assertGreater(outgoing.sum()*.001, card["vital_capacity_m3"])
 
     def test_g2_sounding_rhythm(self):
         # A correct pitch in the middle can hide a missing lift or a
         # pickup played during the inhalation. Check both repetitions.
         notes = score()
         u = player(notes)
-        air = intake_pressure(notes, u)
+        air = intake_pressure(notes, u, self.binary)
         for i, key, gap in [(199,75,110), (255,75,170), (283,71,120),
                             (550,75,180), (578,71,140)]:
             start, stop, midi, _ = notes[i]
@@ -499,7 +508,7 @@ class Performance(unittest.TestCase):
         # A free inward breath draws approximately the Bernoulli volume.
         notes=[[100,1800,69,1],[2050,2300,69,1]]
         u=player(notes)
-        suction=intake_pressure(notes,u)
+        suction=intake_pressure(notes,u,self.binary)
         self.assertFalse(np.any(suction[u[:,0]>0]))
         out=self.lab/"intake"
         out.mkdir()

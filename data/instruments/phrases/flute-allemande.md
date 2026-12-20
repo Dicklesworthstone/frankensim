@@ -193,16 +193,23 @@ the saved instants only. It cannot assess fabrication or loads from fingers.
   Acceleration limits are 60, 12, 38 and 15 m/s². Each coordinate reserves
   room to brake before its travel limit. This is a kinematic constraint.
   We have no measurement of Pahud’s individual finger forces or lip paths.
-- At each caesura the player estimates air spent by integrating the
-  Bickley profile. The next intake can carry a deficit. Its suction is a
-  chosen gesture with a 19 m/s speed ceiling. A separate 44-cell, 170.72 mm
-  airway has an assumed 3.5 cm² narrowing and 4.7 cm² open section.
-  Story's 2008 vowel tract supplies only the length. A continuing airway
-  impedance and Bernoulli loss load the upstream end. Omitting this
-  impedance let the flow coast on after the player resumed blowing.
-  The lip opening radiates through a flanged termination 8 mm upstream
-  of the embouchure. It interacts with the flute through the exterior
-  alone. This is a breathing gesture and acoustic duct, with no lung model.
+- In the recital, the integral of the Bickley jet at an assumed supply
+  density of 1.18 kg/m³ draws from the two lung compartments of
+  `fs-biomech`. The player starts 4 L above residual with a 5 L capacity.
+  A breath is an effort of up to 1.5 kPa for up to 520 ms. The jaw opens
+  and the tongue lowers. Flow depends on the losses at the corners of
+  the mouth, tongue and glottis and in the two bronchial paths. The
+  player can carry a deficit across pauses. Insufficient reserve stops
+  the run. Effort and timing are playing choices.
+- The fixed glottal area of 221 mm² comes from rapid inhalation in
+  [Scheinherr et al., Table 3, M-all](https://orbi.uliege.be/bitstream/2268/312778/1/Scheinherr2015.pdf#page=7).
+  The discharge coefficient of 0.65 is assumed. The velocity head of
+  that flow drives a separate 44-cell acoustic tract. Story's 2008 vowel
+  tract supplies only the length of 170.72 mm. The open area is an
+  estimated 4.7 cm². A continuing impedance and Bernoulli loss load
+  the upstream end. The flanged mouth radiates 8 mm upstream of the
+  embouchure. It interacts with the flute through the exterior alone.
+  Acoustic fluctuations do not feed back into the chest.
 - The offline Rust tool composes the existing `fs-duct` moving-branch
   viscothermal solver, `fs-couple` Auvray jet law and turbulence source.
   One 128-cell bore, four substeps per sample, 48 kHz, seed 14. The jet
@@ -1041,3 +1048,26 @@ Controls SHA-256 for all four runs is
 | Warm 14K | `160f6d88245f37dd06cc398568a862490504b72c2dd8064e05daf7df130c51a7` |
 | Cold silver | `e1d5a83827cd6035b9fbd807fa03cb70990270e0eb22a8853db8b4d0c3698276` |
 | Cold 14K | `cab51dd7e9e5d525317fce197c2c21c3f1b29ecb4ca91b5ac909f5406f0739a2` |
+
+## Drawing air between phrases
+
+The same control stream spends 22.07 L over the recital. The 29 breaths
+restore 20.42 L. The minimum reserve is 1.57 L above residual. The
+90 ms catch in bar 39 replaces 54 mL while the breath before the repeat
+replaces 1.45 L. Integrating the radiated lip flow over each rest gives
+the corresponding chest intake to within 0.13%. The first statement
+ends with a clear intake before E comes back. Both the low notes and
+the quiet entrance after bar 29 remain audible.
+
+The four sets of playing controls, aperture and vent signals and
+moving walls agree with the preceding performance. The intake and its
+radiation change. The independently sampled diagnostic microphone in
+the native tool differs by at most 4.66 × 10⁻¹⁰ Pa after the separation
+of the solver and receiver in `61380c1a1c`. It does not feed the gallery.
+
+| Stereo PCM, 48 kHz | SHA-256 |
+| --- | --- |
+| Warm silver | `2624ab4e25381b9950152890428101a846ce0c66b0dfe133eeee6fe3cf6c6c56` |
+| Warm 14K | `29344087b5bbfaed3e9b6cbeac835f52c34e6298731b0016c3a04d4d1315da67` |
+| Cold silver | `5270dcb64fc11f3f36332c93828233c8c46d07d095d246b4035e53f703426106` |
+| Cold 14K | `597f55823eb2c98307e4c32deca3bb3ff26f4edc3df0d21d800c959db7704057` |

@@ -23,6 +23,27 @@ def velocity_head(speed_m_s, density_kg_m3):
     return .5*density_kg_m3*speed_m_s**2
 
 
+def inspired_flow(binary, card, throat_m2, pressure_pa, out_m3_s):
+    """Drive the open mouth and chest on the 1 ms clock. Return m³/s."""
+    import subprocess
+    import numpy as np
+    body = np.array([
+        card["vital_capacity_m3"], card["initial_m3"], card["resting_m3"],
+        card["compliance_m3_per_cmH2O"]/98.0665, card["left_fraction"],
+        card["left_resistance_Pa_s_m3"], card["right_resistance_Pa_s_m3"],
+        card["diaphragm_fraction"], card["diaphragm_area_m2"],
+        card["mandible_lever_m"], card["tongue_rest_gap_m"],
+        card["tongue_width_m"], card["corner_width_m"], throat_m2,
+    ], dtype="<f8")
+    drive = np.column_stack((pressure_pa, out_m3_s)).astype("<f8")
+    result = subprocess.run([binary, "--breathe"], check=True, timeout=45,
+                            input=body.tobytes()+drive.tobytes(), stdout=subprocess.PIPE)
+    flow = np.frombuffer(result.stdout, dtype="<f8")
+    if flow.shape != (len(drive),):
+        raise ValueError("Missing or extra respiratory flow samples")
+    return flow
+
+
 def _pressure_track(text):
     header, marker, schedule = text.partition("frankensim-gesture-schedule-v1\n")
     lines = schedule.splitlines()

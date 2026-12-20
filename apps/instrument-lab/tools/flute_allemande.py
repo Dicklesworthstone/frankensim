@@ -10,7 +10,7 @@ import subprocess
 from pathlib import Path
 
 import numpy as np
-from wind_phrase import slot_flow, velocity_head
+from wind_phrase import inspired_flow, slot_flow, velocity_head
 
 ROOT = Path(__file__).resolve().parents[3]
 DATA = ROOT / "data/instruments"
@@ -1116,42 +1116,31 @@ def digest(path):
         return hashlib.file_digest(f, "sha256").hexdigest()
 
 
-# Supine vowels constrict the pharynx. Use only the length of the Story
-# 2008 [ɑ] tract, with an assumed open passage for rapid mouth breathing.
-# Effective constriction (vena contracta) and tube sections in m².
-AIRWAY = (.00388*44, .00035, .00047)
+# Story 2008 [ɑ] length only. Rapid inspiration, Scheinherr et al.
+# (2015) mean male glottal area, assumed discharge coefficient and
+# open tract. Length in m, effective throat and tube areas in m².
+AIRWAY = (.00388*44, .65*221e-6, .00047)
+BODY = ROOT / "data/anatomy/human/airway.json"
 
 
-def intake_pressure(notes, controls):
-    """Plan each catch breath from the preceding expelled volume.
-
-    One ms knots. Integral of the jet's sech² profile = 2 b U per
-    unit span. The player can carry a deficit across a short caesura.
-    """
-    result = np.zeros(len(controls), "<f4")
-    rho = 1.20410543
+def intake_pressure(notes, controls, binary):
+    """Plan the effort. Use the resulting flow to drive the acoustic tract."""
+    pressure = controls[:,0].astype(float)
     supply = slot_flow(controls[:,0], controls[:,2], controls[:,3], 1.18)
-    last = 0
-    debt = 0.
     for (_,end,_,_), (begin,_,_,_) in zip(notes,notes[1:]):
-        if end == begin:
-            continue
-        debt += supply[last:end].sum(dtype=float)*.001
-        last = begin
-        # Relax before the slow return at the double bar.
-        span = min(720,begin-end-28)
+        # Leave time to release the jet and re-form the embouchure.
+        # Rest before a long intake. Let short catches turn around
+        # before reaching the full effort of the longer ones.
+        span = min(520,begin-end-28)
         if span < 32:
             continue
-        start = begin-span-16
-        u = (np.arange(span)+.5)/span
-        curve = np.sin(.5*np.pi*np.minimum(1,np.minimum(u/.23,(1-u)/.32)))**2
-        volume = curve.sum()*.001*AIRWAY[1]
-        # A quick catch only replenishes part of the previous phrase.
-        # Carry the rest to the next opening instead of gasping.
-        speed = min(19.,debt/volume)
-        debt = max(0.,debt-speed*volume)
-        result[start:start+span] = velocity_head(speed*curve, rho)
-    return result
+        t = np.arange(span)+.5
+        rise = t/max(40., .23*span)
+        fall = (span-t)/max(50., .32*span)
+        pressure[begin-span-16:begin-16] = -1500.*np.sin(
+            .5*np.pi*np.minimum(1., np.minimum(rise, fall)))**2
+    flow = inspired_flow(binary, json.loads(BODY.read_text()), AIRWAY[1], pressure, supply)
+    return velocity_head(flow/AIRWAY[1], 1.20410543).astype("<f4")
 
 
 def register_study():
@@ -1215,8 +1204,9 @@ def solve(out, binary, notes, cells=128, sub=4, cold=False, study=False, metal=N
         windows = [ms for a,b,_,_ in notes for ms in (a, (a+b)//2-12)]
     if not study:
         geo["tract"] = AIRWAY
+        geo["airwayCard"] = digest(BODY)
         (out/"tract.txt").write_text(" ".join(map(str,AIRWAY)))
-        intake_pressure(notes,controls).tofile(out/"suction.f32")
+        intake_pressure(notes,controls,binary).tofile(out/"suction.f32")
         subprocess.run([binary, out, "intake"], check=True, timeout=180)
     geo["jetLaw"] = "transport"
     geo["substeps"] = sub
