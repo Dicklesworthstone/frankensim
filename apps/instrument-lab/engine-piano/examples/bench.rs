@@ -1,5 +1,5 @@
 //! Native speed of the live kernel: real-time factor versus sounding keys.
-//! usage: bench [board_band_hz] [course_mode_budget] [seconds] [--string-waves]
+//! usage: bench [board_band_hz] [course_mode_budget] [seconds] [--string-waves] [--dormancy=1e-6] [--silent-bank=600]
 //! `--string-waves` stretches the plain steel strings with longitudinal waves
 //! (`stretch::plain_steel_waves_spec`, 10 kHz axial band).
 use fs_live_piano::{Config, Description, LivePiano};
@@ -10,9 +10,17 @@ const KEYS: [u8; 16] = [36, 43, 48, 52, 55, 60, 64, 67, 72, 76, 79, 84, 31, 40, 
 fn main() {
     let all: Vec<String> = std::env::args().collect();
     let waves = all.iter().any(|a| a == "--string-waves");
-    if let Some(bad) = all.iter().skip(1).find(|a| a.starts_with("--") && *a != "--string-waves") {
-        eprintln!("unknown option {bad}");
-        std::process::exit(2);
+    let mut dormancy = 0.0_f64;
+    let mut silent_bank_hz = 0.0_f64;
+    for arg in all.iter().skip(1) {
+        if let Some(val) = arg.strip_prefix("--dormancy=") {
+            dormancy = val.parse().expect("finite --dormancy ratio");
+        } else if let Some(val) = arg.strip_prefix("--silent-bank=") {
+            silent_bank_hz = val.parse().expect("finite --silent-bank Hz");
+        } else if arg.starts_with("--") && arg != "--string-waves" {
+            eprintln!("unknown option {arg}");
+            std::process::exit(2);
+        }
     }
     let args: Vec<String> = all.into_iter().filter(|a| !a.starts_with("--")).collect();
     let band: f64 = args.get(1).and_then(|s| s.parse().ok()).unwrap_or(0.0);
@@ -28,6 +36,8 @@ fn main() {
     cfg.course_mode_budget = budget;
     cfg.max_courses = 88;
     cfg.max_dynamic_modes = usize::MAX / 4;
+    cfg.silent_bank_hz = silent_bank_hz;
+    cfg.stretch_dormancy_ratio = dormancy;
     if waves {
         cfg.string_stretching = Some(fs_live_piano::stretch::plain_steel_waves_spec(&desc.courses, 10_000.0, 0.01, 0.05));
     }

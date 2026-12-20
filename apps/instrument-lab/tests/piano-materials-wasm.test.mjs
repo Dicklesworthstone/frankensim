@@ -189,3 +189,65 @@ test('real WASM: source-resolved nitrogen drives the material strings and receiv
       piano.free();
     }
   });
+
+test('real WASM: plainSteelWaves runs on embedded r32 and all four FSLPBRD2 external boards closing the ledger',
+  { skip }, async () => {
+    const PianoEngine = await engine();
+    assert.equal(PianoEngine.supportsStringStretching(), true);
+    const spec = PianoEngine.plainSteelWavesSpec();
+    const rows = spec.trim().split('\n');
+    assert.equal(rows[0], 'frankensim-piano-string-stretching-v1');
+    assert.equal(rows.length, 89); // header + 88 keys
+    assert.equal(rows.filter((r) => r.startsWith('waves,')).length, 68);
+    assert.equal(rows.filter((r) => r.startsWith('linear,')).length, 20);
+
+    // Embedded FSLPBRD2 r32: waves alter A3 4.5 m/s attack measurably and close the ledger.
+    const linear = createPianoEngine(PianoEngine, 48000, { fullScalePa: 10 });
+    const waves = createPianoEngine(PianoEngine, 48000, { fullScalePa: 10, plainSteelWaves: true });
+    try {
+      const info = JSON.parse(waves.info());
+      assert.equal(info.stringStretchingSelected, true);
+      assert.equal(info.stretchWavesKeys, 68);
+      assert.equal(info.stretchLinearKeys, 20);
+      assert.equal(info.stretchDormancyRatio, 1e-6);
+      assert.equal(info.atmosphericPropagation, null);
+      assert.equal(linear.noteOn(57, 4.5), true);
+      assert.equal(waves.noteOn(57, 4.5), true);
+      const pcmLin = linear.render(4800);
+      const pcmWav = waves.render(4800);
+      assert.ok(pcmWav.every(Number.isFinite));
+      let maxDiff = 0;
+      let peak = 0;
+      for (let i = 0; i < pcmWav.length; i++) {
+        peak = Math.max(peak, Math.abs(pcmWav[i]));
+        maxDiff = Math.max(maxDiff, Math.abs(pcmWav[i] - pcmLin[i]));
+      }
+      assert.ok(peak > 1e-3 && maxDiff > 1e-3 * peak, `waves must alter A3 output: maxDiff=${maxDiff}, peak=${peak}`);
+      const energy = pianoEnergy(waves);
+      assert.ok(energy.inputJ > 0);
+      assert.ok(Math.abs(energy.residualJ) < 1e-11 * energy.inputJ, `ledger residual ${energy.residualJ}`);
+      assert.equal(waves.isPoisoned(), false);
+    } finally {
+      linear.free();
+      waves.free();
+    }
+
+    // All four external browser boards (r48, r64, r96, r128) carry FSLPBRD2 axial rows
+    // and accept plainSteelWaves directly without refusal.
+    for (const size of [48, 64, 96, 128]) {
+      const boardBytes = new Uint8Array(readFileSync(at(`../public/live/piano/boards/model-d-board-2400-r${size}.bin`)));
+      assert.equal(Buffer.from(boardBytes.subarray(0, 8)).toString('ascii'), 'FSLPBRD2');
+      const piano = createPianoEngine(PianoEngine, 48000, { boardBytes, plainSteelWaves: true });
+      try {
+        const info = JSON.parse(piano.info());
+        assert.equal(info.boardCoordinates, size);
+        assert.equal(info.stretchWavesKeys, 68);
+        assert.equal(piano.noteOn(57, 4.5), true);
+        const pcm = piano.render(512);
+        assert.ok(pcm.every(Number.isFinite) && pcm.some((x) => x !== 0));
+        assert.equal(piano.isPoisoned(), false);
+      } finally {
+        piano.free();
+      }
+    }
+  });

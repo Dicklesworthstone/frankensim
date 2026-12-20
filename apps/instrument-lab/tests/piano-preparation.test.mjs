@@ -10,6 +10,7 @@ function recording() {
     constructor(...args) { calls.push(['legacy', ...args]); }
     static supportsStringStretching() { return true; }
     static supportsDamperSpecification() { return true; }
+    static plainSteelWavesSpec() { return 'frankensim-piano-string-stretching-v1\nlinear,21\nwaves,57,166505,0.2,10000,8,0.01,0.01\n'; }
     static withBoard(...args) { calls.push(['board', ...args]); return { kind: 'board' }; }
     static withOversampling(...args) { calls.push(['rate', ...args]); return { kind: 'rate' }; }
     static withBoardOversampling(...args) { calls.push(['board-rate', ...args]); return { kind: 'board-rate' }; }
@@ -155,6 +156,24 @@ test('nonlinear strings refuse invalid input, old bindings and owner failures wi
   Engine.withPreparation = () => { throw refusal; };
   assert.throws(() => createPianoEngine(Engine, 48000, { stringStretching }), error => error === refusal);
   assert.equal(calls.length, 0);
+});
+
+test('plainSteelWaves resolves the built-in Rust waves spec and refuses stale bindings or conflicts', () => {
+  const { Engine, calls } = recording();
+  const expected = Engine.plainSteelWavesSpec();
+  assert.equal(createPianoEngine(Engine, 48000, { plainSteelWaves: true }).kind, 'prepared');
+  assert.equal(calls.at(-1).at(-1), expected);
+  createPianoEngine(Engine, 48000, { plainSteelWaves: false });
+  assert.equal(calls.at(-1)[0], 'legacy');
+  for (const bad of [1, 'yes', null, {}]) {
+    assert.throws(() => createPianoEngine(Engine, 48000, { plainSteelWaves: bad }), /plainSteelWaves/);
+  }
+  assert.throws(() => createPianoEngine(Engine, 48000, {
+    plainSteelWaves: true,
+    stringStretching: 'frankensim-piano-string-stretching-v1\nlinear,57\n',
+  }), /cannot both be supplied/);
+  Engine.plainSteelWavesSpec = undefined;
+  assert.throws(() => createPianoEngine(Engine, 48000, { plainSteelWaves: true }), /rebuilding.*WASM/);
 });
 
 test('source gas and solid data reach the same physical constructor at every board and clock', () => {

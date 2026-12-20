@@ -276,6 +276,17 @@ export class LivePianoSection {
             </fieldset>
           </div>
         </details>
+        <details class="evidence lp-waves" style="width:100%;text-align:left">
+          <summary>Longitudinal string waves (plain-steel keys)</summary>
+          <div class="evidence-body">
+            <label class="small"><input type="checkbox" class="lp-waves-enabled"> Enable longitudinal string waves on the 68 plain-steel keys (MIDI 41–108, 10&nbsp;kHz axial band)</label>
+            <p class="small muted">Uses the reference's geometric extension and axial sine modes (<code>EA = E·A</code> from the scale's <code>EI</code>)
+              coupled to the <code>FSLPBRD2</code> soundboard's geometry-derived axial bridge rows, with a <code>dT/T = 10⁻⁶</code> dormancy gate
+              that sleeps quiet and silent-bank strings while booking transition energy in the ledger. The 20 wound bass keys (MIDI 21–40)
+              stay linear because wound axial rigidity <code>EA</code> is not in the scale. Off by default because waves add ~42–46&nbsp;µs/step
+              in V8 (1.85–2.63× linear on the sustained comping probe), which costs more than stepping from 32 to 128 board coordinates (+27.6&nbsp;µs/step).</p>
+          </div>
+        </details>
         <button type="button" class="btn live lp-start">Start the live piano</button>
         <p class="small lp-note-status" role="status"></p>
       </div>
@@ -473,6 +484,10 @@ export class LivePianoSection {
     const bank = info?.silentBankHz ?? 0;
     const bankModes = info?.silentBankModes ?? 0;
     const materials = info?.stringMaterials;
+    const wavesOn = Boolean(info?.stringStretchingSelected && (info?.stretchWavesKeys ?? 0) > 0);
+    const wavesKeys = info?.stretchWavesKeys ?? 0;
+    const linearKeys = info?.stretchLinearKeys ?? 0;
+    const dormancy = info?.stretchDormancyRatio ?? 0;
     const details = el('details', 'evidence');
     details.append(el('summary', undefined, 'What this live model is — and is not'));
     const body = el('div', 'evidence-body lp-evidence');
@@ -499,6 +514,9 @@ export class LivePianoSection {
           ? `One shared soundboard: ${board} coordinates of the Model D board, on the 16-division mesh of the graded offline renders, with its full damping matrix: ${exact} exact modes, plus the ${board - exact} shapes that best reproduce every key's bridge response from there up to 8 kHz (a proper orthogonal decomposition of the 0–2400 Hz slice). This is the largest board this device computed fast enough when you pressed Start (32 to 128).`
           : 'One shared soundboard: a reduction of the Model D board on the 16-division mesh of the graded offline renders, with its full damping matrix: exact low modes, plus the shapes that best reproduce every key\'s bridge response up to 8 kHz (a proper orthogonal decomposition of the 0–2400 Hz slice). It has 32 to 128 coordinates, the largest this device computes fast enough, chosen when you press Start.',
         'The published hammer shank (rigid rotation plus bending) and RT-0425\'s published felt law: its stiffness on each string of the unison and its rate loss R_H, contact solved implicitly every step.',
+        ...(wavesOn ? [
+          `Longitudinal string waves on all ${wavesKeys} plain-steel keys (MIDI 41–108, 10 kHz axial band, EA = E·A from scale EI) through symmetric exact half-flows coupled to the soundboard's geometry-derived FSLPBRD2 axial bridge rows${dormancy > 0 ? `, gated dormant below dT/T = ${dormancy.toExponential(0)} with sleep/wake energy booked in the ledger` : ''}.`,
+        ] : []),
         'The estimated damper pad on every string up to E6 (four quadrature points), continuous sustain, sostenuto (latching the dampers of held keys), and una corda (the hammer misses the last string of each course). Press silently lifts a key\'s dampers without a hammer strike.',
         'Pressure from the time-domain Rayleigh integral at a microphone 1 m above the board, at a fixed 10 Pa full scale. No samples, no normalisation, no EQ, no reverb.',
       ], 'in'),
@@ -513,6 +531,9 @@ export class LivePianoSection {
           ? `Strings of silent keys, in part: above ${bank} Hz they stay rigid, each partial feels its damper alone (a pad also couples the partials of its string), and they trade work with the board in one explicit step per sample, whose numerical work the ledger shows. Against the same partials attached as full strings an A3 strike differs by −48 dB with the dampers down and −54 dB under the pedal. With them an A3 mf strike decays early at −14.9 dB/s (offline −14.8, on the same board) and has 0.6 dB more energy above 2 kHz than offline; held as rigid chords it decayed at −7.1 dB/s with 2.4 dB less. Higher notes lean on the silent partials above the band: C6 has 1.8 dB less energy above 2 kHz, and decays early 1.4 dB/s more slowly, than with every silent partial to 2.4 kHz moving (a 1200 Hz band leaves 1.0 dB and matches the decay, for about a fifth more computation). A key you hold down silently (Press silently) joins with all its partials.`
           : 'Strings of silent keys stay on the bridge as rigid chords: their mass and tension load it, but they do not move. Offline, on the same board, they move: their partials near the struck note\'s partials take about 13 % of an A3 mf strike into their dampers, and above each of their partials that partial\'s share of their mass no longer loads the bridge. So the live A3 decays more slowly early on (−7.1 against −14.8 dB/s) and has 2.4 dB less energy above 2 kHz. A key you hold down silently (Press silently) is not reduced: its strings join from rest and ring along with what you play.',
         `A polyphony budget of ${info ? info.maxDynamicModes.toLocaleString('en-US') : '2,400'} string modes and ${info ? info.maxSoundingKeys : 24} keys. Beyond it the quietest key is returned to rest early; this is counted ("Forced out") and its energy appears as retired in the ledger. A load governor may lower the budget for new keys on a slow device, and says so.`,
+        wavesOn
+          ? `Longitudinal string waves cover the ${wavesKeys} plain-steel keys (MIDI 41–108) only; the ${linearKeys} wound bass keys (MIDI 21–40) remain linear until wound axial rigidity EA is measured. Measured V8 cost on the sustained comping probe is +42 to +46 µs/step (1.85–2.63× linear across 128–32 board coordinates, with the dT/T = 10⁻⁶ dormancy gate), exceeding the +27.6 µs/step cost of stepping from 32 to 128 board coordinates.`
+          : 'Strings stay linear by default; opt-in longitudinal string waves cover the 68 plain-steel keys (MIDI 41–108, 10 kHz axial band, dT/T = 10⁻⁶ dormancy gate) while the 20 wound bass keys (MIDI 21–40) stay linear until wound axial rigidity EA is measured. Measured V8 cost is +42 to +46 µs/step on the sustained comping probe (1.85–2.63× linear across 128–32 board coordinates), exceeding the +27.6 µs/step cost of stepping from 32 to 128 board coordinates.',
         'No key or action beyond the shank, no room, lid or case, no air loading of the board. Una corda shifts no felt: the hammer meets the same felt card on fewer strings.',
       ], 'out'),
     );
@@ -531,7 +552,7 @@ export class LivePianoSection {
     body.append(
       chips('Published', 'pub', ['RT-0425 string scale, 84 keys', 'RT-0425 hammer mass, exponent, stiffness, dissipation', ...(materials ? [] : ['RT-0425 string losses']), 'RT-0425 bridge coupling points', 'Model D dimensions', 'Model D board drawing (Boutillon et al.)', 'Hammer shank geometry (Chabassier & Durufle)']),
       chips('Estimated', 'est', ['4 end keys of the scale', 'Unison detune 0.8 cents', 'Damper pads, 0.4 N s/m', ...(!supplied ? ['Board damping 1.5 %'] : []), 'Rib and bridge widths']),
-      chips('Not modelled live', 'not', [...(!info ? [] : bank > 0 ? [`Silent strings above ${bank} Hz`] : ['Silent-string resonance', 'Silent-string damper loss']), ...(!board ? ['Board beyond what the device affords'] : board < 128 ? [`Board above ${board} coordinates`] : []), 'Action beyond the shank', 'Room, lid, case']),
+      chips('Not modelled live', 'not', [...(!info ? [] : bank > 0 ? [`Silent strings above ${bank} Hz`] : ['Silent-string resonance', 'Silent-string damper loss']), ...(wavesOn ? ['Wound-string longitudinal waves (MIDI 21–40)'] : ['Wound-string longitudinal waves (MIDI 21–40)', 'Plain-steel longitudinal waves (opt-in)']), ...(!board ? ['Board beyond what the device affords'] : board < 128 ? [`Board above ${board} coordinates`] : []), 'Action beyond the shank', 'Room, lid, case']),
     );
     if (info) {
       const prov = el('p', 'small muted');
@@ -553,6 +574,7 @@ export class LivePianoSection {
   private wire(): void {
     q<HTMLButtonElement>(this.root, '.lp-start').addEventListener('click', () => void this.start());
     q<HTMLInputElement>(this.root, '.lp-material-enabled').addEventListener('change', () => this.syncMaterialControls());
+    q<HTMLInputElement>(this.root, '.lp-board-file').addEventListener('change', () => this.syncMaterialControls());
     q<HTMLInputElement>(this.root, '.lp-material-packs').addEventListener('change', (event) => {
       const files = Array.from((event.target as HTMLInputElement).files ?? []);
       q<HTMLElement>(this.root, '.lp-material-index').textContent = files.length
@@ -702,9 +724,14 @@ export class LivePianoSection {
   // ------------------------------------------------------------------ start
   private syncMaterialControls(): void {
     const enabled = q<HTMLInputElement>(this.root, '.lp-material-enabled');
+    const boardInput = q<HTMLInputElement>(this.root, '.lp-board-file');
+    const waves = q<HTMLInputElement>(this.root, '.lp-waves-enabled');
     enabled.disabled = this.starting || this.client !== null;
-    q<HTMLInputElement>(this.root, '.lp-board-file').disabled = enabled.disabled;
+    boardInput.disabled = enabled.disabled;
     q<HTMLFieldSetElement>(this.root, '.lp-material-fields').disabled = enabled.disabled || !enabled.checked;
+    const customOverride = enabled.checked || Boolean(boardInput.files?.length);
+    if (customOverride) waves.checked = false;
+    waves.disabled = enabled.disabled || customOverride;
   }
 
   private async readStringMaterials(): Promise<PianoStringMaterials | undefined> {
@@ -758,10 +785,12 @@ export class LivePianoSection {
       if (this.disposed) return;
       status.textContent = boardBytes ? 'Loading the selected soundboard and assembling 88 keys…'
         : 'Loading the engine, assembling 88 keys and timing the soundboards this device can afford…';
+      const plainSteelWaves = !boardBytes && !stringMaterials && q<HTMLInputElement>(this.root, '.lp-waves-enabled').checked;
       // the largest soundboard this device computes 1.4x faster than real time (public/live/piano/boards.js);
       // the load governor lowers the string-mode budget if playing gets heavier than the probe
       const client = await LivePianoClient.create(ctx, { ...(boardBytes ? { boardBytes } : { boardCoordinates: 'auto' as const }),
-        ...(stringMaterials ? { stringMaterials } : {}) });
+        ...(stringMaterials ? { stringMaterials } : {}),
+        ...(plainSteelWaves ? { plainSteelWaves: true } : {}) });
       if (this.disposed) {
         client.dispose();
         return;
@@ -1196,8 +1225,9 @@ export class LivePianoSection {
     set('dissipated', millijoules(l.dissipatedJ));
     set('retired', millijoules(l.retiredJ));
     set('residual', scientific(l.residualJ));
+    const wavesSelected = Boolean(this.client?.info.stringStretchingSelected);
     set('breakdown', `of which strings ${millijoules(l.stringLossJ)} · board ${millijoules(l.boardLossJ)} · dampers ${millijoules(l.damperLossJ)} · felt and shank ${millijoules(l.hammerLossJ)} · hammer caught ${millijoules(l.catchLossJ)}`
-      + (l.couplingJ !== 0 ? ` · the silent strings' explicit exchange added ${scientific(l.couplingJ)} (numerical)` : ''));
+      + (l.couplingJ !== 0 ? ` · ${wavesSelected ? 'silent-string and string-wave' : 'the silent strings\''} explicit exchange added ${scientific(l.couplingJ)} (numerical)` : ''));
     set('balance', l.couplingJ !== 0 ? 'supplied + numerical exchange − stored − dissipated − retired' : 'supplied − stored − dissipated − retired');
   }
 

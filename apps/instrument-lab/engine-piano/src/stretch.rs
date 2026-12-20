@@ -82,10 +82,21 @@ pub(crate) struct Stretch {
     length: f64,
     ea: f64,
     rest_tension: f64,
+    ea_over_t: f64,
+    inv_length: f64,
     material: Material,
     maximum_strain: f64,
     /// Only the `waves` model has an axial bridge port.
     axial_port: bool,
+    /// Amplitude-gated dormancy (`Config::stretch_dormancy_ratio`). When true,
+    /// nonlinear forces and stored extension energy are zero until strain rises
+    /// back to the wake threshold; sleep and wake transitions book exact energy.
+    dormant: bool,
+    /// Cached `(slopes, cached_mean, harmonics)` from the preceding half-step
+    /// at identical transverse and bridge coordinates (0-ULP reuse across
+    /// adjacent post/pre half-flows when no linear step or rebuild intervened).
+    geometry_valid: bool,
+    cached_mean: f64,
     /// Slope coefficient per unit relative coordinate of each retained mode.
     scales: Vec<f64>,
     /// Axial coordinate per unit axial bridge displacement (static correction).
@@ -123,6 +134,9 @@ pub(crate) struct Kick {
     pub work: f64,
     /// Axial modal loss of the subflow [J].
     pub loss: f64,
+    /// Extension + axial energy retired when amplitude-gating puts this segment
+    /// to sleep at the end of the subflow [J]; zero while active.
+    pub retired: f64,
     /// The strain left the supplied slope or strain domain, or tension went nonpositive.
     pub out_of_domain: bool,
 }
@@ -189,9 +203,56 @@ impl Stretch {
             relative: vec![0.0; axial], harmonics: vec![0.0; axial], strain: vec![0.0; axial], weights: vec![0.0; axial],
             u: vec![0.0; axial], w: vec![0.0; axial],
             next_u: vec![0.0; axial], next_w: vec![0.0; axial],
-            model, length, ea: material.axial_rigidity_n, rest_tension: tension, material, maximum_strain,
-            axial_port, scales, betas, omega2, flow, mean_flow, step_s: dt, potential: 0.0,
+            model, length, ea: material.axial_rigidity_n, rest_tension: tension,
+            ea_over_t: material.axial_rigidity_n / tension, inv_length: 1.0 / length,
+            material, maximum_strain, axial_port, dormant: false, geometry_valid: false,
+            cached_mean: 0.0, scales, betas, omega2, flow, mean_flow, step_s: dt, potential: 0.0,
         })
+    }
+
+    /// True when the amplitude gate holds this segment dormant (zero nonlinear
+    /// subflow work and zero retained extension energy).
+    #[inline]
+    pub fn is_dormant(&self) -> bool {
+        self.dormant
+    }
+
+    /// Put a freshly constructed zero-energy segment into dormancy before its
+    /// first subflow.
+    pub fn set_dormant_from_rest(&mut self) {
+        self.u.fill(0.0);
+        self.w.fill(0.0);
+        self.potential = 0.0;
+        self.dormant = true;
+        self.geometry_valid = false;
+    }
+
+    /// Dimensionless geometric tension-shift ratio `EA * mean_geom / T_0`
+    /// without computing axial harmonics or advancing oscillators. Driven by
+    /// transverse string slope energy so nanometers of soundboard motion under
+    /// another key do not wake silent-bank strings into nonlinear subflows.
+    #[inline]
+    pub fn strain_ratio(&self, q: &[f64], beta: &[f64], b: f64) -> f64 {
+        let s0 = b * self.inv_length;
+        let mut sum_sq = 0.0;
+        for ((&scale, &z), &bk) in self.scales.iter().zip(q).zip(beta) {
+            let s = scale * (z - bk * b);
+            sum_sq += s * s;
+        }
+        let mean_geom = 0.5 * s0 * s0 + 0.25 * sum_sq;
+        self.ea_over_t * mean_geom
+    }
+
+    /// Wake a dormant segment at the current coordinates, initializing its
+    /// extension potential baseline and returning that exact stored energy [J]
+    /// for the caller to book into `Ledger::coupling_j`.
+    pub fn wake(&mut self, q: &[f64], beta: &[f64], b: f64, axial_bridge: f64) -> Result<f64, String> {
+        self.dormant = false;
+        self.geometry_valid = false;
+        self.u.fill(0.0);
+        self.w.fill(0.0);
+        self.reproject_from(None, q, beta, b, axial_bridge)?;
+        Ok(self.potential)
     }
 
     /// Retained axial coordinates.
@@ -221,6 +282,7 @@ impl Stretch {
             || q.iter().chain(beta).any(|x| !x.is_finite()) {
             return Err("string extension projection needs its complete finite transverse prefix".into());
         }
+        self.geometry_valid = false;
         if let Some(old) = previous {
             if self.length != old.length || self.ea != old.ea
                 || self.rest_tension != old.rest_tension || self.step_s != old.step_s
@@ -228,9 +290,14 @@ impl Stretch {
                 || self.betas != old.betas || self.model.axial_modes() != old.model.axial_modes() {
                 return Err("string extension projection cannot change its physical axial coordinates".into());
             }
+            if old.dormant {
+                self.set_dormant_from_rest();
+                return Ok(());
+            }
             self.u.copy_from_slice(&old.u);
             self.w.copy_from_slice(&old.w);
         }
+        self.dormant = false;
         let axial_bridge = if self.axial_port { axial_bridge } else { 0.0 };
         self.fill_slopes(q, beta, b);
         let mean = self.model.geometric_strain(&self.slopes, &mut self.harmonics)
@@ -274,6 +341,9 @@ impl Stretch {
     /// modes), mode constants `beta`, transverse bridge displacement `b` and
     /// axial termination displacement `axial_bridge` [J]. Cold path.
     pub fn stored(&self, q: &[f64], beta: &[f64], b: f64, axial_bridge: f64) -> f64 {
+        if self.dormant {
+            return 0.0;
+        }
         let axial_bridge = if self.axial_port { axial_bridge } else { 0.0 };
         let mut copy = self.clone();
         copy.fill_slopes(q, beta, b);
@@ -292,7 +362,16 @@ impl Stretch {
     /// potential baseline also captures its change during that middle step, so
     /// the full splitting work stays visible. A refusal publishes no axial
     /// coordinate, potential or supplied transverse velocity.
+    #[allow(dead_code)]
     pub fn step(&mut self, q: &[f64], beta: &[f64], b: f64, axial_bridge: f64, dt: f64, v: &mut [f64]) -> Result<Kick, String> {
+        self.step_gated(q, beta, b, axial_bridge, dt, v, false, 0.0)
+    }
+
+    /// Exact extension subflow with optional 0-ULP geometry reuse across adjacent
+    /// identical-coordinate half-steps and optional amplitude-gated sleep (`sleep_ratio > 0`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn step_gated(&mut self, q: &[f64], beta: &[f64], b: f64, axial_bridge: f64, dt: f64,
+        v: &mut [f64], reuse_geometry: bool, sleep_ratio: f64) -> Result<Kick, String> {
         if dt != self.step_s {
             return Err("longitudinal subflow must use half its prepared mechanics clock".into());
         }
@@ -302,9 +381,16 @@ impl Stretch {
             return Err("string extension subflow needs its complete finite transverse state".into());
         }
         let axial_bridge = if self.axial_port { axial_bridge } else { 0.0 };
-        self.fill_slopes(q, beta, b);
-        let mean = self.model.geometric_strain(&self.slopes, &mut self.harmonics)
-            .map_err(|e| e.to_string())?;
+        let mean = if reuse_geometry && self.geometry_valid {
+            self.cached_mean
+        } else {
+            self.fill_slopes(q, beta, b);
+            let m = self.model.geometric_strain(&self.slopes, &mut self.harmonics)
+                .map_err(|e| e.to_string())?;
+            self.cached_mean = m;
+            self.geometry_valid = true;
+            m
+        };
         let c = self.model.strain_energy_coefficient();
         let (mut loss, mut axial_change) = (0.0, 0.0);
         for j in 0..self.u.len() {
@@ -379,7 +465,21 @@ impl Stretch {
         std::mem::swap(&mut self.u, &mut self.next_u);
         std::mem::swap(&mut self.w, &mut self.next_w);
         self.potential = potential;
-        Ok(Kick { reaction, axial_reaction: if self.axial_port { axial_reaction } else { 0.0 }, work, loss, out_of_domain })
+        let mut retired = 0.0;
+        if sleep_ratio > 0.0 && !out_of_domain {
+            let ratio = self.ea_over_t * mean;
+            if ratio < sleep_ratio {
+                let axial_kin: f64 = 0.5 * self.w.iter().map(|x| x * x).sum::<f64>();
+                let axial_energy = axial_kin + axial_own;
+                let sleep_energy = 0.5 * (self.rest_tension * self.rest_tension * self.length / self.ea)
+                    * sleep_ratio * sleep_ratio;
+                if axial_energy <= sleep_energy {
+                    retired = total + axial_kin;
+                    self.set_dormant_from_rest();
+                }
+            }
+        }
+        Ok(Kick { reaction, axial_reaction: if self.axial_port { axial_reaction } else { 0.0 }, work, loss, retired, out_of_domain })
     }
 }
 

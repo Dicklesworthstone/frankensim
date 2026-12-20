@@ -114,6 +114,12 @@ export interface PianoInfo {
   silentBankModes?: number;
   /** True when the complete reference string-stretching file was explicitly selected. */
   stringStretchingSelected?: boolean;
+  /** Amplitude dormancy gate (dT/T tension-shift ratio; 0 disables dormancy). */
+  stretchDormancyRatio?: number;
+  /** Count of keys running longitudinal string waves (68 plain-steel MIDI 41-108 on built-in Model D). */
+  stretchWavesKeys?: number;
+  /** Count of keys kept linear (20 wound bass MIDI 21-40 on built-in Model D when plain-steel waves are on). */
+  stretchLinearKeys?: number;
   /** True when complete per-key damper geometry/drag was supplied. */
   damperSpecificationSelected?: boolean;
 }
@@ -290,6 +296,8 @@ export interface PianoEngineOptions {
   stretchTuning?: PianoStretchTuning;
   /** Complete reference linear/stretch/waves specification; waves require geometry-derived axial board rows. */
   stringStretching?: string;
+  /** Enable reference longitudinal string waves (10 kHz axial band) on built-in Model D plain-steel keys (MIDI 41-108; wound bass MIDI 21-40 stay linear). */
+  plainSteelWaves?: boolean;
   /** Complete reference pad/free specification in SI units; controls active and sympathetic strings. */
   damperSpecification?: string;
   /** T[K] P[Pa] RH, mixture T P mole|mass N SPECIES FRACTION…, or thermochemical with gasSources; resolved in Rust. */

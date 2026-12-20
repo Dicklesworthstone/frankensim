@@ -105,6 +105,9 @@ fn config(sample_rate: u32, course_mode_budget: usize, max_dynamic_modes: usize,
     // The silent strings move: every partial to 600 Hz of every string not sounding
     // (671 partials; frankensim-ie2zx). The board and mode cap are timed with them.
     cfg.silent_bank_hz = 600.0;
+    // Dormancy amplitude gate for plain-steel longitudinal string waves (frankensim-9117h):
+    // quiet/sympathetic/decaying segments below dT/T = 1e-6 sleep with exact energy booking.
+    cfg.stretch_dormancy_ratio = 1.0e-6;
     // Keep the shipping build unchanged while comparing the restored receiver
     // and coefficient cache against the same current physical model.
     cfg.partitioned_receiver = cfg!(feature = "cpu-backports");
@@ -121,8 +124,8 @@ fn config(sample_rate: u32, course_mode_budget: usize, max_dynamic_modes: usize,
 fn prepared_engine(sample_rate: u32, board: &[u8], board_coordinates: usize,
     course_mode_budget: usize, max_dynamic_modes: usize, full_scale_pa: f64,
     substeps: usize, scale_csv: &str, tuning: &[f64], atmosphere: GasRecord,
-    materials: Option<Arc<StringMaterials>>, string_stretching: Option<String>,
-    damper_specification: Option<String>)
+    explicit_atmosphere: bool, materials: Option<Arc<StringMaterials>>,
+    string_stretching: Option<String>, damper_specification: Option<String>)
     -> Result<PianoEngine, JsError> {
     if let Some(text) = &string_stretching {
         if text.trim().is_empty() || text.len() > 64 * 1024 {
@@ -155,11 +158,15 @@ fn prepared_engine(sample_rate: u32, board: &[u8], board_coordinates: usize,
     // The shared damper owner admits every final course and supplies both the
     // active and sympathetic banks before any runtime pedal action.
     cfg.damper_specification = damper_specification;
-    // This exact atmosphere also supplies each surface-to-microphone path's
-    // viscothermal propagation. Molecular coefficients are never guessed from
-    // an arbitrary species name; the receipt explicitly names that omission.
-    cfg.atmospheric_propagation = Some(fs_couple::pcm_wav::baffled::gas::GasPropagation::classical(
-        fs_couple::pcm_wav::baffled::gas::GasPropagationLimits::surface_reference()));
+    // Only bind per-surface-point viscothermal propagation when the caller
+    // explicitly selected an atmosphere or source-backed string/gas setup.
+    // `withPreparation` (scale, tuning, string stretching, dampers on standard
+    // room air) keeps the same direct Rayleigh receiver and sub-second startup
+    // as the default constructors.
+    if explicit_atmosphere {
+        cfg.atmospheric_propagation = Some(fs_couple::pcm_wav::baffled::gas::GasPropagation::classical(
+            fs_couple::pcm_wav::baffled::gas::GasPropagationLimits::surface_reference()));
+    }
     // Published per-key string losses describe the original Model D strings.
     // Imported sections supply their own physical loss; an authored CSV keeps
     // the original reference reader's authored law. Tension-only tuning of the
@@ -182,6 +189,18 @@ impl PianoEngine {
     /// older binary cannot silently play linear strings for that request.
     #[wasm_bindgen(js_name = supportsStringStretching)]
     pub fn supports_string_stretching() -> bool { true }
+
+    /// Complete reference `--string-stretching` specification for the built-in
+    /// Model D scale: longitudinal waves (10 kHz axial band, zeta 0.01) for all
+    /// 68 plain-steel keys (MIDI 41-108, EA = E*A from scale EI) and linear rows
+    /// for the 20 wound bass keys (MIDI 21-40) whose wound axial rigidity is not
+    /// in the scale.
+    #[wasm_bindgen(js_name = plainSteelWavesSpec)]
+    pub fn plain_steel_waves_spec() -> Result<String, JsError> {
+        let courses = crate::refmods::geometry::read_scale(crate::kernel::SCALE_CSV)
+            .map_err(|e| JsError::new(&e))?;
+        Ok(crate::stretch::plain_steel_waves_spec(&courses, 10_000.0, 0.01, 0.05))
+    }
 
     /// Require an explicit capability before a caller supplies per-key pads;
     /// older bindings otherwise ignore the extra argument silently.
@@ -244,9 +263,11 @@ impl PianoEngine {
         substeps: usize, scale_csv: &str, tuning: &[f64], string_stretching: Option<String>,
         damper_specification: Option<String>)
         -> Result<PianoEngine, JsError> {
-        Self::with_atmosphere(sample_rate, board, board_coordinates, course_mode_budget,
-            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning,
-            crate::refmods::steinway_d::ENVIRONMENT_RECORD.trim(), string_stretching, damper_specification)
+        let gas = preparation::resolve_atmosphere_record(crate::refmods::steinway_d::ENVIRONMENT_RECORD.trim())
+            .map_err(|e| JsError::new(&e))?;
+        prepared_engine(sample_rate, board, board_coordinates, course_mode_budget,
+            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas, false, None,
+            string_stretching, damper_specification)
     }
 
     /// The same physical preparation in an explicit material atmosphere.
@@ -260,8 +281,8 @@ impl PianoEngine {
         string_stretching: Option<String>, damper_specification: Option<String>) -> Result<PianoEngine, JsError> {
         let gas = preparation::resolve_atmosphere_record(gas_record).map_err(|e| JsError::new(&e))?;
         prepared_engine(sample_rate, board, board_coordinates, course_mode_budget,
-            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas, None, string_stretching,
-            damper_specification)
+            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas, true, None,
+            string_stretching, damper_specification)
     }
 
     /// Source-backed thermochemical atmosphere for the same preparation and
@@ -280,8 +301,8 @@ impl PianoEngine {
         let gas = preparation::resolve_atmosphere_sources(gas_record, gas_bytes, gas_lengths,
             water_species, phase).map_err(|e| JsError::new(&e))?;
         prepared_engine(sample_rate, board, board_coordinates, course_mode_budget,
-            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas, None, string_stretching,
-            damper_specification)
+            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas, true, None,
+            string_stretching, damper_specification)
     }
 
     /// Canonical material packs and explicit concentric geometry determine the
@@ -306,7 +327,7 @@ impl PianoEngine {
             geometry, &point, viscosity_property).map_err(|e| JsError::new(&e))?;
         let gas = preparation::resolve_atmosphere_record(gas_record).map_err(|e| JsError::new(&e))?;
         prepared_engine(sample_rate, board, board_coordinates, course_mode_budget,
-            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas,
+            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas, true,
             Some(Arc::new(materials)), string_stretching, damper_specification)
     }
 
@@ -332,7 +353,7 @@ impl PianoEngine {
         let materials = StringMaterials::from_packed_bytes(pack_bytes, pack_lengths,
             geometry, &point, viscosity_property).map_err(|e| JsError::new(&e))?;
         prepared_engine(sample_rate, board, board_coordinates, course_mode_budget,
-            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas,
+            max_dynamic_modes, full_scale_pa, substeps, scale_csv, tuning, gas, true,
             Some(Arc::new(materials)), string_stretching, damper_specification)
     }
 

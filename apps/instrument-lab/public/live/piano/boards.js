@@ -8,8 +8,14 @@
 // 128 -> 0.20 / -0.1. Holding the silent strings as rigid chords it was 2.51 / -0.8, 1.92 / +1.7,
 // 2.06 / +2.5, 1.80 / +0.0, 1.74 / -1.0: on every board 125-250 Hz sat 2.5-2.8 dB high.
 // The 32-coordinate board is embedded in the wasm; larger bridge-informed POD reductions of the same
-// (0, 2400] Hz FE slice (examples/gen_board.rs, spec pod,N,N/2,16,8000) are fetched from ./boards/
-// only when this device can compute them fast enough.
+// (0, 2400] Hz FE slice (examples/gen_board.rs, spec pod,N,N/2,16,8000, damping=total, FSLPBRD2 with
+// 88-key geometry-derived axial bridge rows) are fetched from ./boards/ only when this device can
+// compute them fast enough. Measured in V8 on the sustained comping probe (2026-12-20, 600 Hz silent
+// bank, FSLPBRD2 total-loss POD boards): linear 26.2 / 28.8 / 34.5 / 39.2 / 53.8 us/step on
+// 32 / 48 / 64 / 96 / 128 coordinates; opt-in plain-steel longitudinal waves (MIDI 41-108, 10 kHz
+// axial band, dT/T = 1e-6 dormancy gate) add 42.1-45.8 us/step (69.0 / 72.2 / 76.6 / 85.0 / 99.3
+// us/step = 2.63x / 2.51x / 2.22x / 2.17x / 1.85x linear), exceeding the 27.6 us/step step from 32
+// to 128 board coordinates.
 export const BOARD_SIZES = [128, 96, 64, 48];
 export const boardUrl = (n) => new URL(`./boards/model-d-board-2400-r${n}.bin`, import.meta.url);
 

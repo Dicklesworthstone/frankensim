@@ -470,3 +470,201 @@ fn a_refused_prefix_expansion_preserves_the_ringing_nonlinear_bank() {
         assert_eq!(piano.step().to_bits(), reference.step().to_bits());
     }
 }
+
+/// G0/G3/G5: amplitude-gated dormancy (`stretch_dormancy_ratio = 1e-6`) holds
+/// quiet silent-bank segments dormant at rest, wakes struck plain-steel strings
+/// cleanly, sleeps decaying strings back into dormancy, stays bit-identical
+/// across `clone()`, and closes the energy ledger to roundoff.
+#[test]
+fn amplitude_gate_sleeps_silent_bank_and_decaying_strings_closing_ledger() {
+    let desc = Description::embedded().unwrap();
+    let waves = plain_steel_waves_spec(&desc.courses, 10_000.0, 0.01, 0.05);
+    // Negative or non-finite dormancy ratios must refuse cleanly.
+    for bad in [-1e-6, f64::NAN, f64::INFINITY] {
+        let mut bad_cfg = Config::live(RATE);
+        bad_cfg.string_stretching = Some(waves.clone());
+        bad_cfg.stretch_dormancy_ratio = bad;
+        assert!(LivePiano::new(&desc, bad_cfg).is_err(), "ratio {bad:?} must refuse");
+    }
+
+    let mut cfg = Config::live(RATE);
+    cfg.silent_bank_hz = 600.0;
+    cfg.string_stretching = Some(waves);
+    cfg.stretch_dormancy_ratio = 1e-6;
+    let mut piano = LivePiano::new(&desc, cfg).unwrap();
+    assert_eq!(piano.stretch_waves_keys(), 68);
+    assert_eq!(piano.stretch_active_segments(), 0);
+    assert!(
+        piano.stretch_dormant_segments() >= 90,
+        "silent-bank plain-steel segments must start dormant, got {}",
+        piano.stretch_dormant_segments()
+    );
+    let info = fs_live_piano::describe(&piano);
+    assert!(info.contains("\"stringStretchingSelected\":true"), "{info}");
+    assert!(info.contains("\"stretchWavesKeys\":68"), "{info}");
+    assert!(info.contains("\"stretchLinearKeys\":20"), "{info}");
+    assert!(info.contains("\"stretchDormancyRatio\":1e-6"), "{info}");
+
+    // Strike A3 at 4.5 m/s: its speaking strings wake promptly while the
+    // quiet silent-bank keys stay dormant.
+    piano.note_on(57, 4.5).unwrap();
+    let mut copy = piano.clone();
+    let mut peak_active = 0usize;
+    for i in 0..4800 {
+        if i == 1200 {
+            piano.note_off(57);
+            copy.note_off(57);
+        }
+        let a = piano.step();
+        let b = copy.step();
+        assert_eq!(a.to_bits(), b.to_bits(), "clone diverged at sample {i}");
+        peak_active = peak_active.max(piano.stretch_active_segments());
+    }
+    assert!(peak_active >= 3, "A3 speaking strings must wake on strike, peak_active={peak_active}");
+    assert!(
+        piano.stretch_dormant_segments() >= 80,
+        "most silent-bank segments should remain dormant during isolated A3"
+    );
+    assert!(piano.take_error().is_none());
+    let loud_ledger = piano.close_ledger();
+    assert!(
+        loud_ledger.residual_j.abs() < 1e-12 * loud_ledger.input_j,
+        "loud gated ledger must close to roundoff: {loud_ledger:?}"
+    );
+
+    // A softer strike (0.5 m/s, dT/T ~ 2.5e-5 > 1e-6) wakes A3's speaking
+    // strings and then sleeps them back to dormancy once damped below 2.5e-7.
+    let mut soft_cfg = Config::live(RATE);
+    soft_cfg.silent_bank_hz = 600.0;
+    soft_cfg.string_stretching = Some(plain_steel_waves_spec(&desc.courses, 10_000.0, 0.01, 0.05));
+    soft_cfg.stretch_dormancy_ratio = 1e-6;
+    let mut soft = LivePiano::new(&desc, soft_cfg).unwrap();
+    soft.note_on(57, 0.5).unwrap();
+    let mut soft_peak = 0usize;
+    for i in 0..48_000 {
+        if i == 1200 {
+            soft.note_off(57);
+        }
+        soft.step();
+        soft_peak = soft_peak.max(soft.stretch_active_segments());
+        if i > 1200 && soft_peak >= 3 && soft.stretch_active_segments() == 0 {
+            break;
+        }
+    }
+    assert!(soft_peak >= 3, "0.5 m/s A3 must wake speaking strings, got {soft_peak}");
+    assert_eq!(
+        soft.stretch_active_segments(),
+        0,
+        "damped A3 segments should return to dormancy after decay"
+    );
+    assert!(soft.take_error().is_none());
+    let ledger = soft.close_ledger();
+    assert!(
+        ledger.residual_j.abs() < 1e-12 * ledger.input_j,
+        "gated sleep ledger must close to roundoff: {ledger:?}"
+    );
+}
+
+/// Band share `2-4 kHz` relative to `50 Hz-16 kHz` [dB] via real DFT on a
+/// uniform time series sampled at `RATE` (exact Parseval band energies).
+fn band_share_2_4khz_db(samples: &[f64]) -> f64 {
+    use std::f64::consts::TAU;
+    let n = samples.len();
+    let df = f64::from(RATE) / n as f64;
+    let k_lo = (50.0 / df).ceil() as usize;
+    let k_hi = (16_000.0 / df).floor() as usize;
+    let k_2k = (2_000.0 / df).ceil() as usize;
+    let k_4k = (4_000.0 / df).floor() as usize;
+    // Hann window removes step-edge leakage identically on reference and live.
+    let inv_n = 1.0 / (n.saturating_sub(1).max(1) as f64);
+    let windowed: Vec<f64> = samples
+        .iter()
+        .enumerate()
+        .map(|(i, &x)| x * 0.5 * (1.0 - (TAU * i as f64 * inv_n).cos()))
+        .collect();
+    // Evaluate bin energies via Goertzel recursion (O(N) per bin, exact).
+    let bin_power = |k: usize| -> f64 {
+        let w = TAU * k as f64 / n as f64;
+        let coeff = 2.0 * w.cos();
+        let (mut s1, mut s2) = (0.0_f64, 0.0_f64);
+        for &x in &windowed {
+            let s0 = x + coeff * s1 - s2;
+            s2 = s1;
+            s1 = s0;
+        }
+        (s1 * s1 + s2 * s2 - coeff * s1 * s2).max(0.0)
+    };
+    let (mut total, mut band) = (0.0_f64, 0.0_f64);
+    for k in k_lo..=k_hi {
+        let p = bin_power(k);
+        total += p;
+        if (k_2k..=k_4k).contains(&k) {
+            band += p;
+        }
+    }
+    10.0 * (band / total.max(1e-300)).log10()
+}
+
+/// G1/G3 (frankensim-9117h): live A3 with longitudinal waves at 4.5 and 8.0 m/s
+/// matches the offline reference engine's 2-4 kHz energy share within 0.5 dB,
+/// both ungated and with the browser's `1e-6` dormancy gate.
+#[test]
+fn a3_waves_2_to_4khz_share_matches_reference_at_4p5_and_8_m_s() {
+    let (course, desc) = single(57);
+    let text = plain_steel_waves_spec(&[course], 10_000.0, 0.01, 0.05);
+    let samples = 4800; // 0.1 s (df = 10 Hz, clean 2-4 kHz / 50 Hz-16 kHz resolution)
+    for velocity in [4.5, 8.0] {
+        let material = steinway_scale::hammer_material(&course).unwrap();
+        let mut reference = engine::Instrument::new_with_string_damping(
+            vec![course],
+            &desc.board,
+            RATE,
+            1,
+            256,
+            true,
+            vec![material],
+            Some(engine::ShankGeometry::published()),
+            None,
+            None,
+            false,
+        )
+        .unwrap();
+        if let Some(c) = &desc.damping {
+            reference.configure_bare_board_damping(c).unwrap();
+        }
+        let mut material_spec = Specification::read(&text, &[course]).unwrap();
+        let rows = material_spec
+            .waves
+            .keys()
+            .map(|&key| (key, desc.bridge_axial_rows[&key].clone()))
+            .collect();
+        material_spec.set_bridge_axial_rows(rows).unwrap();
+        reference.configure_string_stretching(&material_spec).unwrap();
+        reference.note_on(57, velocity).unwrap();
+        let row = reference.bank.strings[0].bridge.clone();
+        let n = reference.bank.modes.len();
+        let ref_v: Vec<f64> = (0..samples)
+            .map(|_| {
+                reference.step().unwrap();
+                row.iter().zip(&reference.bank.v[n..]).map(|(g, v)| g * v).sum()
+            })
+            .collect();
+        let ref_db = band_share_2_4khz_db(&ref_v);
+
+        for dormancy in [0.0, 1e-6] {
+            let mut cfg = config(Some(text.clone()));
+            cfg.stretch_dormancy_ratio = dormancy;
+            let mut live = LivePiano::new(&desc, cfg).unwrap();
+            live.note_on(57, velocity).unwrap();
+            live.apply_pending_notes();
+            let live_v = bridge_velocities(&mut live, 57, samples);
+            let live_db = band_share_2_4khz_db(&live_v);
+            assert!(
+                (live_db - ref_db).abs() < 0.5,
+                "A3 v={velocity} m/s dormancy={dormancy:e}: live {live_db:.3} dB vs ref {ref_db:.3} dB"
+            );
+            let ledger = live.close_ledger();
+            assert!(ledger.residual_j.abs() < 1e-12 * ledger.input_j, "{ledger:?}");
+        }
+    }
+}

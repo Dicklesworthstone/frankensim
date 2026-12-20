@@ -152,6 +152,14 @@ pub struct Config {
     /// motion survives ownership changes.
     /// `None` keeps the linear strings bit for bit.
     pub string_stretching: Option<String>,
+    /// Amplitude gate (`dT / T` tension-shift ratio) for `string_stretching`
+    /// segments. When positive (e.g. `1e-6` in the browser engine), quiet and
+    /// sympathetic segments below this ratio stay dormant (zero nonlinear
+    /// subflow work), waking when `dT / T >= gate` and sleeping again below
+    /// `0.25 * gate` once axial modal energy decays below the matching floor.
+    /// Sleep and wake energies are booked in `Ledger::retired_j` / `coupling_j`.
+    /// `0.0` (default) disables dormancy.
+    pub stretch_dormancy_ratio: f64,
 }
 
 /// Constants of a retained bank partial. Its completed-square displacement and
@@ -224,6 +232,7 @@ impl Config {
             felt_pack_hammers: false,
             silent_bank_hz: 0.0,
             string_stretching: None,
+            stretch_dormancy_ratio: 0.0,
         }
     }
 }
@@ -1758,6 +1767,8 @@ pub struct LivePiano {
     stretch_gl: Vec<f64>,
     stretch_al: Vec<f64>,
     stretching: bool,
+    stretch_waves_keys: usize,
+    stretch_geometry_valid: bool,
 }
 
 /// A copy steps bit for bit as the original would from the same point: every
@@ -1858,6 +1869,8 @@ impl Clone for LivePiano {
             stretch_gl: self.stretch_gl.clone(),
             stretch_al: self.stretch_al.clone(),
             stretching: self.stretching,
+            stretch_waves_keys: self.stretch_waves_keys,
+            stretch_geometry_valid: self.stretch_geometry_valid,
         }
     }
 }
@@ -2057,10 +2070,14 @@ impl LivePiano {
             });
             key_segs[s.course].push(si);
         }
+        if !cfg.stretch_dormancy_ratio.is_finite() || cfg.stretch_dormancy_ratio < 0.0 {
+            return Err("string stretching dormancy ratio must be finite and nonnegative".into());
+        }
         // Geometric string extension: the reference's own file format and admission, then every
         // stretching segment prepared once at its full partial count (a grant retains fewer), so
         // a later strike cannot be refused for it.
         let mut stretch_spec: Vec<Option<(Material, Option<WaveMaterial>)>> = vec![None; courses.len()];
+        let mut stretch_waves_keys = 0usize;
         if let Some(text) = &cfg.string_stretching {
             let spec = Specification::read(text, &courses)?;
             for key in spec.waves.keys() {
@@ -2068,6 +2085,7 @@ impl LivePiano {
                     return Err(format!("key {key}: longitudinal waves require a geometry-derived axial bridge row; regenerate the board with gen_board"));
                 }
             }
+            stretch_waves_keys = spec.waves.len();
             for (slot, c) in stretch_spec.iter_mut().zip(&courses) {
                 if let Some(Some(material)) = spec.courses.get(&c.midi) {
                     *slot = Some((*material, spec.waves.get(&c.midi).copied()));
@@ -2383,6 +2401,8 @@ impl LivePiano {
             bank: bank_modes,
             bank_courses,
             stretching: stretch_spec.iter().any(Option::is_some),
+            stretch_waves_keys,
+            stretch_geometry_valid: false,
             stretch_spec,
             stretches: vec![None; n_segments],
             stretch_courses: Vec::new(),
@@ -2590,7 +2610,7 @@ impl LivePiano {
             wmk: Vec<f64>, wu: Vec<f64>, contact_gl_resp: Vec<f64>, ledger: Ledger, counters: Counters,
             bank: Vec<BankMode>, bank_courses: Vec<BankCourse>, bank_gl: Vec<f64>,
             stretches: Vec<Option<Box<Stretch>>>, stretch_courses: Vec<usize>,
-            stretch_gl: Vec<f64>, stretch_al: Vec<f64>,
+            stretch_gl: Vec<f64>, stretch_al: Vec<f64>, stretch_geometry_valid: bool,
         }
         let saved = Saved {
             active: self.active.clone(), slots: self.keys.iter().map(|key| key.slot).collect(),
@@ -2601,12 +2621,13 @@ impl LivePiano {
             bank: self.bank.clone(), bank_courses: self.bank_courses.clone(), bank_gl: self.bank_gl.clone(),
             stretches: self.stretches.clone(), stretch_courses: self.stretch_courses.clone(),
             stretch_gl: self.stretch_gl.clone(), stretch_al: self.stretch_al.clone(),
+            stretch_geometry_valid: self.stretch_geometry_valid,
         };
         let result = self.rebuild_in_place(activate, retire);
         if result.is_err() {
             let Saved {
                 active, slots, q, v, bq, bvel, phi, k_phys, flow, bz, s_inv, sd_inv, wmk, wu, contact_gl_resp, ledger, counters,
-                bank, bank_courses, bank_gl, stretches, stretch_courses, stretch_gl, stretch_al,
+                bank, bank_courses, bank_gl, stretches, stretch_courses, stretch_gl, stretch_al, stretch_geometry_valid,
             } = saved;
             self.bank = bank;
             self.bank_courses = bank_courses;
@@ -2615,6 +2636,7 @@ impl LivePiano {
             self.stretch_courses = stretch_courses;
             self.stretch_gl = stretch_gl;
             self.stretch_al = stretch_al;
+            self.stretch_geometry_valid = stretch_geometry_valid;
             for (key, slot) in self.keys.iter_mut().zip(slots) {
                 key.slot = slot;
             }
@@ -2793,8 +2815,16 @@ impl LivePiano {
                     let mut st = Stretch::new(material, waves, seg.length_m, density,
                         seg.tension_n, n, self.cfg.sample_rate)?;
                     let range = seg.off..seg.off + n;
-                    st.reproject_from(old, &self.q[range.clone()], &self.m.beta[range.clone()], b, axial)?;
-                    after = st.stored(&self.q[range.clone()], &self.m.beta[range], b, axial);
+                    let start_dormant = old.is_none()
+                        && self.cfg.stretch_dormancy_ratio > 0.0
+                        && st.strain_ratio(&self.q[range.clone()], &self.m.beta[range.clone()], b)
+                            < self.cfg.stretch_dormancy_ratio;
+                    if start_dormant {
+                        st.set_dormant_from_rest();
+                    } else {
+                        st.reproject_from(old, &self.q[range.clone()], &self.m.beta[range.clone()], b, axial)?;
+                        after = st.stored(&self.q[range.clone()], &self.m.beta[range], b, axial);
+                    }
                     replacement = Some(Box::new(st));
                 }
                 if !before.is_finite() || !after.is_finite() {
@@ -2824,6 +2854,7 @@ impl LivePiano {
             }
             self.stretch_courses = self.keys.iter().enumerate().filter_map(|(ci, key)|
                 key.segs.iter().any(|&si| self.stretches[si].is_some()).then_some(ci)).collect();
+            self.stretch_geometry_valid = false;
         }
         // Per-key bookkeeping (display shape table is populated lazily in snapshot()).
         for slot in 0..self.active.len() {
@@ -3509,7 +3540,13 @@ impl LivePiano {
         let dur = 0.5 * self.dt;
         // Exact frozen-geometry extension flows surround the existing coupled
         // linear/contact step. Both reciprocal bridge impulses use this half-clock.
-        let mut string_loss = if self.stretching { self.step_stretch() } else { 0.0 };
+        let mut string_loss = if self.stretching {
+            let reuse = self.stretch_geometry_valid;
+            self.stretch_geometry_valid = false;
+            self.step_stretch(reuse, false)
+        } else {
+            0.0
+        };
         self.refresh_pads();
         for slot in 0..self.active.len() {
             let damped = self.is_damped(&self.active[slot]);
@@ -3786,7 +3823,8 @@ impl LivePiano {
         damper_loss += self.damp_bank(true);
         damper_loss += self.damp(true);
         if self.stretching {
-            string_loss += self.step_stretch();
+            string_loss += self.step_stretch(false, true);
+            self.stretch_geometry_valid = true;
         }
 
         self.ledger.string_loss_j += string_loss;
@@ -4150,61 +4188,134 @@ impl LivePiano {
     /// before reading those velocities. The returned mean forces apply their
     /// integrated impulses through both conjugate board participation rows.
     /// Physical axial loss is separate from the split's numerical work.
-    fn step_stretch(&mut self) -> f64 {
+    fn step_stretch(&mut self, reuse_geometry: bool, allow_sleep: bool) -> f64 {
         if self.stretch_courses.is_empty() { return 0.0; }
         let dt = 0.5 * self.dt;
-        for ac in &mut self.active {
-            for s in &mut ac.segs {
-                if self.stretches[s.seg].is_some() && s.owed {
-                    settle_owed(s, &mut self.v[s.off..s.off + s.n]);
-                    s.owed = false;
-                }
-            }
-        }
-        let mut work = -0.5 * self.bvel.iter().map(|x| x * x).sum::<f64>();
+        let gate = self.cfg.stretch_dormancy_ratio;
+        let sleep_ratio = if allow_sleep && gate > 0.0 { 0.25 * gate } else { 0.0 };
+        let mut work = 0.0;
+        let mut board_kin_before: Option<f64> = None;
         let mut loss = 0.0;
         for &ci in &self.stretch_courses {
             let gl = &self.stretch_gl[ci * self.r..(ci + 1) * self.r];
             let al = &self.stretch_al[ci * self.r..(ci + 1) * self.r];
-            let b = dot(gl, &self.bq);
-            let axial_bridge = dot(al, &self.bq);
+            let mut b = 0.0;
+            let mut axial_bridge = 0.0;
+            let mut have_bridge = false;
             let mut reaction = 0.0;
             let mut axial_reaction = 0.0;
+            let active_slot = self.keys[ci].slot;
             for &si in &self.keys[ci].segs {
-                if let Some(st) = self.stretches[si].as_deref_mut() {
+                let Some(st) = self.stretches[si].as_deref_mut() else { continue; };
+                if st.is_dormant() {
+                    if reuse_geometry {
+                        continue;
+                    }
+                    if !have_bridge {
+                        b = dot(gl, &self.bq);
+                        axial_bridge = dot(al, &self.bq);
+                        have_bridge = true;
+                    }
                     let off = self.segs[si].off;
                     let range = off..off + st.transverse_modes();
-                    let kick = match st.step(&self.q[range.clone()], &self.m.beta[range.clone()], b, axial_bridge, dt, &mut self.v[range]) {
-                        Ok(kick) => kick,
+                    if st.strain_ratio(&self.q[range.clone()], &self.m.beta[range.clone()], b) < gate {
+                        continue;
+                    }
+                    match st.wake(&self.q[range.clone()], &self.m.beta[range.clone()], b, axial_bridge) {
+                        Ok(wake_energy) => {
+                            self.ledger.coupling_j += wake_energy;
+                        }
                         Err(error) => {
                             self.last_error = Some(format!("key {}: {error}", self.keys[ci].midi));
                             continue;
                         }
-                    };
-                    reaction += kick.reaction;
-                    axial_reaction += kick.axial_reaction;
-                    work += kick.work;
-                    loss += kick.loss;
-                    if kick.out_of_domain {
-                        self.counters.stretch_out_of_domain += 1;
+                    }
+                } else if !have_bridge {
+                    b = dot(gl, &self.bq);
+                    axial_bridge = dot(al, &self.bq);
+                    have_bridge = true;
+                }
+                if let Some(slot) = active_slot {
+                    if let Some(s) = self.active[slot].segs.iter_mut().find(|s| s.seg == si)
+                        && s.owed
+                    {
+                        settle_owed(s, &mut self.v[s.off..s.off + s.n]);
+                        s.owed = false;
+                    }
+                }
+                let off = self.segs[si].off;
+                let range = off..off + st.transverse_modes();
+                let kick = match st.step_gated(
+                    &self.q[range.clone()],
+                    &self.m.beta[range.clone()],
+                    b,
+                    axial_bridge,
+                    dt,
+                    &mut self.v[range],
+                    reuse_geometry,
+                    sleep_ratio,
+                ) {
+                    Ok(kick) => kick,
+                    Err(error) => {
+                        self.last_error = Some(format!("key {}: {error}", self.keys[ci].midi));
+                        continue;
+                    }
+                };
+                reaction += kick.reaction;
+                axial_reaction += kick.axial_reaction;
+                work += kick.work;
+                loss += kick.loss;
+                if kick.retired != 0.0 {
+                    if kick.retired >= 0.0 {
+                        self.ledger.retired_j += kick.retired;
+                    } else {
+                        self.ledger.coupling_j -= kick.retired;
+                    }
+                }
+                if kick.out_of_domain {
+                    self.counters.stretch_out_of_domain += 1;
+                }
+            }
+            if reaction != 0.0 || axial_reaction != 0.0 {
+                if board_kin_before.is_none() {
+                    board_kin_before = Some(0.5 * self.bvel.iter().map(|x| x * x).sum::<f64>());
+                }
+                if reaction != 0.0 {
+                    let push = -dt * reaction;
+                    for (x, g) in self.bvel.iter_mut().zip(gl) {
+                        *x += push * g;
+                    }
+                }
+                if axial_reaction != 0.0 {
+                    let push = -dt * axial_reaction;
+                    for (x, a) in self.bvel.iter_mut().zip(al) {
+                        *x += push * a;
                     }
                 }
             }
-            if reaction != 0.0 {
-                let push = -dt * reaction;
-                for (x, g) in self.bvel.iter_mut().zip(gl) {
-                    *x += push * g;
-                }
-            }
-            if axial_reaction != 0.0 {
-                let push = -dt * axial_reaction;
-                for (x, a) in self.bvel.iter_mut().zip(al) {
-                    *x += push * a;
-                }
-            }
         }
-        self.ledger.coupling_j += work + 0.5 * self.bvel.iter().map(|x| x * x).sum::<f64>();
+        if let Some(before) = board_kin_before {
+            let after = 0.5 * self.bvel.iter().map(|x| x * x).sum::<f64>();
+            self.ledger.coupling_j += work + (after - before);
+        } else if work != 0.0 {
+            self.ledger.coupling_j += work;
+        }
         loss
+    }
+
+    /// Number of keys configured with longitudinal string waves (`waves` rows).
+    pub fn stretch_waves_keys(&self) -> usize {
+        self.stretch_waves_keys
+    }
+
+    /// Number of currently dormant stretching segments under `stretch_dormancy_ratio`.
+    pub fn stretch_dormant_segments(&self) -> usize {
+        self.stretches.iter().flatten().filter(|st| st.is_dormant()).count()
+    }
+
+    /// Number of currently active (non-dormant) stretching segments.
+    pub fn stretch_active_segments(&self) -> usize {
+        self.stretches.iter().flatten().filter(|st| !st.is_dormant()).count()
     }
 
     /// Nonlinear extension storage and axial kinetic energy of one course [J],

@@ -238,6 +238,26 @@ Rebuild `engine-kit` with the frontend for `withMaterialFilmLossCurve` and
 curve explicitly. This exposes the existing native model; it does not establish
 new acoustic-fidelity or real-time performance measurements.
 
+## Live piano longitudinal string waves
+
+The live piano offers an opt-in **Longitudinal string waves (plain-steel keys)**
+toggle (`plainSteelWaves: true`). When enabled, `Engine.plainSteelWavesSpec()`
+runs the reference `waves` longitudinal-stretching law (10 kHz axial band,
+0.01 axial damping, 0.05 coupling scale) on the 68 plain-steel keys
+(MIDI 41–108, F2–C8) whose axial stiffness $EA$ comes directly from the scale's
+own steel modulus and wire area; the 20 wound bass keys (MIDI 21–40, A0–E2)
+remain linear until wound-string axial stiffness $EA$ is measured.
+
+The browser engine sets an amplitude dormancy gate (`stretchDormancyRatio = 1e-6`
+on the geometric transverse tension shift $EA\,\overline{u_x^2}/(2T_0)$) so
+silent-bank and decayed plain-steel strings sleep while preserving energy-ledger
+closure on sleep and wake. Even with that gate, measured V8 WASM cost on the
+`FSLPBRD2` total-loss POD boards (`probeSustained`, 600 Hz silent bank) adds
+`+42.1` to `+45.8 us/step` (`r32`: `69.0` vs `26.2 us/step`; `r128`: `99.3` vs
+`53.8 us/step`), which is more than stepping the soundboard from `r32` to `r128`
+(`+27.6 us/step`). The browser page therefore leaves longitudinal waves off by
+default so they do not displace soundboard coordinates on slower hosts.
+
 ## Rebuilding
 
 The workspace needs its sibling repos at the `constellation.lock` pins. If the shared sibling

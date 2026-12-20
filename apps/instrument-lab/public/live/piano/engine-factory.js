@@ -36,15 +36,31 @@ export function createPianoEngine(Engine, sampleRate, options = {}, bytes = null
     budget(options.maxDynamicModes, 'maxDynamicModes'), Number(options.fullScalePa) || 0];
   const coords = Number(options.boardCoordinates) || 0;
   const specifications = [];
-  if (options.stringStretching !== undefined) {
-    if (typeof options.stringStretching !== 'string' || !options.stringStretching.trim()
-        || new TextEncoder().encode(options.stringStretching).length > 64 * 1024) {
+  let stringStretching = options.stringStretching;
+  if (options.plainSteelWaves !== undefined) {
+    if (typeof options.plainSteelWaves !== 'boolean') {
+      throw new TypeError('plainSteelWaves must be a boolean');
+    }
+    if (options.plainSteelWaves && stringStretching !== undefined) {
+      throw new RangeError('plainSteelWaves and stringStretching cannot both be supplied');
+    }
+    if (options.plainSteelWaves) {
+      if (typeof Engine.supportsStringStretching !== 'function' || Engine.supportsStringStretching() !== true
+          || typeof Engine.plainSteelWavesSpec !== 'function') {
+        throw new Error('selected plain-steel longitudinal waves require rebuilding the piano WASM with plainSteelWavesSpec support');
+      }
+      stringStretching = Engine.plainSteelWavesSpec();
+    }
+  }
+  if (stringStretching !== undefined) {
+    if (typeof stringStretching !== 'string' || !stringStretching.trim()
+        || new TextEncoder().encode(stringStretching).length > 64 * 1024) {
       throw new RangeError('stringStretching must be nonempty reference specification text of at most 64 KiB');
     }
     if (typeof Engine.supportsStringStretching !== 'function' || Engine.supportsStringStretching() !== true) {
       throw new Error('selected nonlinear strings require rebuilding the piano WASM with stringStretching support');
     }
-    specifications.push(options.stringStretching);
+    specifications.push(stringStretching);
   }
   if (options.damperSpecification !== undefined) {
     if (typeof options.damperSpecification !== 'string' || !options.damperSpecification.trim()
