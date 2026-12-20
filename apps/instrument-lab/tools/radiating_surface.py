@@ -12,7 +12,8 @@ potential flow and normal plane-wave impedance. It does not solve diffraction
 at every frequency. Each impedance rho s / (lambda + s/c) is positive real.
 """
 import numpy as np
-from scipy import linalg, signal, special
+from scipy import linalg, signal, sparse, special
+from enclosed_fluid import AIR
 from scipy.spatial.distance import cdist
 
 
@@ -35,6 +36,83 @@ def half_space_inertance(points, shares, density, wavenumber):
     integral = np.divide(special.sici(r*wavenumber)[0], r,
                          out=np.full_like(r, wavenumber), where=r > 0)
     return density/np.pi**2 * shares @ integral @ shares
+
+
+def components(source):
+    """Material, gauge, coordinates, directors and boundary flags in shell-assembly.v1."""
+    rows = iter(source.decode().splitlines())
+    for line in rows:
+        row = line.split()
+        if row and row[0] == "component":
+            regions, count, faces = map(int, row[4:7])
+            for _ in range(regions):
+                next(rows)
+            nodes = np.array([next(rows).split()[1:] for _ in range(count)], float)
+            tri = np.array([next(rows).split()[1:4] for _ in range(faces)], int)
+            yield row[1], row[2], float(row[3]), nodes, tri, row[7] == "1"
+
+
+def geometry(source):
+    for name, _, _, nodes, tri, outside in components(source):
+        yield name, nodes, tri, outside
+
+
+def patches(nodes, tri):
+    """Nodal quadrature of the outward area vector on each linear triangle."""
+    a, b, c = nodes[tri, :3].transpose(1, 0, 2)
+    share = np.cross(b-a, c-a)/6
+    sign = np.sign(np.sum(share*nodes[tri[:, 0], 3:], axis=1))
+    normal = np.zeros_like(nodes[:, :3])
+    for indices in tri.T:
+        np.add.at(normal, indices, sign[:, None]*share)
+    return normal
+
+
+def delays(samples, gain, flux):
+    """Sum signed source areas into fractional travel-time bins per mode."""
+    i = np.floor(samples).astype(int)
+    t = samples-i
+    matrix = sparse.coo_matrix((np.r_[gain*(1-t), gain*t],
+                                (np.r_[i, i+1], np.tile(np.arange(len(i)), 2))))
+    return matrix.tocsr() @ flux
+
+
+def radiation_loss(omega, xyz, flux, rays=128, surface=None, observation=None, *,
+                   fluid=AIR, rate=48_000):
+    """Outgoing power over a Fibonacci sphere, per unit modal velocity squared.
+
+    The far field of each unit-mass mode is the spatial Fourier transform
+    of its signed normal volume shape. Diagonal radiation resistance is
+    included in the mechanical solve. Sum the single and double layers
+    coherently before measuring power. Cross damping is omitted.
+    """
+    if rays < 1 or rate <= 0 or (surface is not None and surface.speed != fluid.speed):
+        raise ValueError("Invalid radiation sampling or mismatched exterior wave speed")
+    C, RHO = fluid.speed, fluid.density
+    total = np.zeros(len(omega))
+    if observation is not None:
+        directions = observation["directions"] = np.empty((rays, 3))
+        power = observation["resistance"] = np.empty((rays, len(omega)))
+    offset = np.linalg.norm(xyz, axis=1).max()
+    if surface is not None:
+        coupling = surface.trace.T @ flux
+    for i in range(rays):
+        z = (2*i+1)/rays-1
+        t = np.pi*(3-np.sqrt(5))*i
+        r = np.sqrt(1-z*z)
+        direction = np.array([r*np.sin(t), r*np.cos(t), z])
+        projection = xyz @ direction
+        # A common time shift rotates every phasor by the same angle.
+        dt = 1/(2*rate)
+        h = delays((offset-projection)/(C*dt), np.ones(len(xyz)), flux)
+        far = (h*np.exp(-1j*dt*np.outer(np.arange(len(h)), omega))).sum(axis=0)
+        if surface is not None:
+            far += surface.far_field(omega, (offset-projection)/(C*dt), direction, coupling, delays, dt)
+        total += abs(far)**2
+        if observation is not None:
+            directions[i] = direction
+            power[i] = RHO*omega**2*abs(far)**2/(4*np.pi*C)
+    return RHO*omega**2*total/(4*np.pi*C*rays)
 
 
 class Exterior:
@@ -81,6 +159,24 @@ class Exterior:
         phase = np.exp(-1j*step*np.outer(np.arange(len(source)), omega))
         ik = 1j*omega/self.speed
         return np.sum((source.T @ phase)*coupling * (ik/(self.values[:, None]+ik)), axis=0)
+
+    def pressure_per_acceleration(self, omega, flux, xyz, receivers, density):
+        """Complex one-way pressure at each receiver, in Pa per unit modal acceleration.
+
+        Single and double layers share their spatial trace across receivers.
+        The flight time from the coordinate origin to each probe is excluded.
+        """
+        boundary=self.trace.T@flux/(self.values[:,None]+1j*omega/self.speed)
+        for ray in receivers:
+            delta=ray-xyz
+            dist=np.linalg.norm(delta,axis=1)
+            if not np.all(dist>0):
+                raise ValueError("A pressure probe lies on the radiating boundary")
+            cosine=np.sum(delta*self.normals,axis=1)/dist
+            phase=np.exp(-1j*(dist[:,None]-np.linalg.norm(ray))*omega/self.speed)/dist[:,None]
+            layer=cosine[:,None]*(1/dist[:,None]+1j*omega/self.speed)*phase
+            field=np.sum(phase*flux,axis=0)+np.sum((self.trace.T@layer)*boundary,axis=0)
+            yield field*density/(4*np.pi)
 
     def impulse(self, samples, gain, direction, inverse_radius, flux, delays, rate):
         """Retarded pressure double layer, before the modal acceleration solve.

@@ -11,12 +11,13 @@ from pathlib import Path
 import struct
 
 import numpy as np
+from enclosed_fluid import AIR
 
 LAB = Path(__file__).resolve().parents[1]
 SHELL = LAB.parents[1] / "data/instruments/geometry/cello-castelbarco-1697-shell"
 RATE = 48_000
 # Gas state from the native render, 293.15 K at 101325 Pa.
-RHO, C = 1.2041474027085484, 343.2239003386122
+RHO, C = AIR.density, AIR.speed
 IMPACTS = "20b53a08adc2063e0f78ce06331d9782c7f2eb7145154e346ace296a0bc055ac"
 
 

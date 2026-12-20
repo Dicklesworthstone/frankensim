@@ -11,13 +11,15 @@ from scipy.spatial import cKDTree
 
 from cello_receiver import SHELL, C, RHO, RATE
 from elastic_attachment import Frame, arm, half_space, patch_frame, rectangle
-from radiating_surface import Exterior, half_space_inertance
-from cello_alloy import substitute
+from radiating_surface import (Exterior, delays, geometry, half_space_inertance,
+                               patches, radiation_loss)
+from enclosed_fluid import (AIR, CAVITY_LIMIT, bore_loss, couple_air, standing_waves,
+                            uniform_compression, wall_forms, wall_loss)
+from elastic_alloy import substitute
 
 TABLE = SHELL / "shell-assembly-h12.5-outline-r24-bem.tsv"
 BLOCKS = ((1,.185,.090),(-1,.551,.085))
-AIR_VISCOSITY = 1.813e-5
-CAVITY_LIMIT = 2*np.pi*2000/C  # rad/m, shared by pressure and aperture projections
+AIR_VISCOSITY = AIR.viscosity
 
 
 @dataclass(frozen=True)
@@ -35,30 +37,6 @@ class ShellMesh:
 
 DEFAULT = ShellMesh(TABLE, SHELL/"top-plate-fhole-conductance-outline-r24.tsv",
                     25, (.10, .16), .007, .04, .036)
-
-
-def geometry(source):
-    rows = iter(source.decode().splitlines())
-    for line in rows:
-        row = line.split()
-        if row[0] == "component":
-            regions, count, faces = map(int, row[4:7])
-            for _ in range(regions):
-                next(rows)
-            nodes = np.array([next(rows).split()[1:] for _ in range(count)], float)
-            tri = np.array([next(rows).split()[1:4] for _ in range(faces)], int)
-            yield row[1], nodes, tri, row[7] == "1"
-
-
-def patches(nodes, tri):
-    """Nodal quadrature of the outward area vector on each linear triangle."""
-    a, b, c = nodes[tri, :3].transpose(1, 0, 2)
-    share = np.cross(b-a, c-a)/6
-    sign = np.sign(np.sum(share*nodes[tri[:, 0], 3:], axis=1))
-    normal = np.zeros_like(nodes[:, :3])
-    for indices in tri.T:
-        np.add.at(normal, indices, sign[:, None]*share)
-    return normal
 
 
 def apertures(top, throats=None, mesh=DEFAULT):
@@ -278,124 +256,6 @@ def cavity_points(source, step=.007, blocks=(), rib_nodes=25):
     y = (top+back)[:, None]/2 + np.outer(back-top, t)/2
     points = np.column_stack((xz[:, 0].repeat(len(t)), y.ravel(), xz[:, 1].repeat(len(t))))
     return points, np.outer((back-top)*weights, w/2).ravel()
-
-
-def standing_waves(points, weights, boundary, *, matched=False, limit=CAVITY_LIMIT):
-    """Rigid Neumann pressure modes by Rayleigh-Ritz on the irregular air domain."""
-    lo, hi = points.min(0), points.max(0)
-    degree, height, limit = (20,5,limit) if matched else (10,4,2*np.pi*1250/C)
-    orders = [(i,j,k) for i in range(degree+1) for j in range(height)
-              for k in range(degree+1) if 1.5*i+2*j+k <= degree]
-    def basis_at(xyz, derivative=-1):
-        scaled = (2*xyz-lo-hi)/(hi-lo)
-        products = np.ones((len(orders), len(xyz)))
-        for axis, indices in enumerate(zip(*orders)):
-            n = max(indices)
-            values = np.polynomial.legendre.legvander(scaled[:, axis], n)
-            if axis == derivative:
-                diff = np.polynomial.legendre.legder(np.eye(n+1))
-                values = values[:, :-1] @ diff * (2/(hi-lo)[axis])
-            products *= values[:, indices].T
-        return products
-    def gram(axis):
-        f = basis_at(points, axis)*np.sqrt(weights/weights.sum())
-        return f @ f.T
-    values, vectors = eigh(sum(gram(i) for i in range(3)), gram(-1))
-    # The constant mode is already represented by the shell's air
-    # spring. Keep only spatial waves resolved by the basis.
-    select = (values > 1e-5) & (values <= limit**2)
-    return C*np.sqrt(values[select]), vectors[:, select].T @ basis_at(boundary)
-
-
-def wall_forms(xyz, faces, shapes):
-    """Boundary mass and tangential gradient forms of the pressure basis.
-
-    Linear shape functions on each shell triangle. A constant field stores
-    heat at the wall but has identically zero tangential shear.
-    """
-    a,b,c = faces.T
-    e,f = xyz[b]-xyz[a], xyz[c]-xyz[a]
-    area = np.linalg.norm(np.cross(e,f),axis=1)/2
-    if not np.all(area>0):
-        raise ValueError("Degenerate wall face")
-    u,v,z = shapes[:,a],shapes[:,b],shapes[:,c]
-    mass = sum((p*(area/12)) @ p.T for p in (u,v,z,u+v+z))
-    dv,dz = v-u,z-u
-    shear = np.zeros_like(mass)
-    for es,fs in zip(e.T,f.T):
-        gradient = (dv*fs-dz*es)/(2*np.sqrt(area))
-        shear += gradient @ gradient.T
-    return mass,shear
-
-
-def wall_loss(omega, pressure, mass, shear, volume):
-    """First-order diagonal perturbation from fs-feec's Wentzell wall form.
-
-    pressure maps mass-normalized coordinates to the compression modes
-    in sqrt(J). Stationary smooth walls, isothermal thin-layer limit.
-    """
-    viscous = np.sqrt(2*AIR_VISCOSITY/(RHO*omega))
-    thermal = np.sqrt(2*.0257/(RHO*1005.*omega))
-    square = lambda form: np.sum(pressure*(form @ pressure),axis=0)
-    return (.4*thermal*square(mass) + viscous*(C/omega)**2*square(shear))/(2*omega*volume)
-
-
-def uniform_compression(w, neck):
-    # In the original wet basis the plug has zero structural stiffness.
-    # K e = g (g.T e) for plug direction e, hence g including its sign.
-    return w*w*neck/np.linalg.norm(w*neck)
-
-
-def bore_loss(omega, neck, depth, throats):
-    """Oscillating Stokes layer on each bore. The sidewall speed jump
-    is the local plug speed, flow share times volume velocity over area.
-    """
-    drag = np.sqrt(RHO*AIR_VISCOSITY*omega/2)
-    return drag*neck**2*depth*sum(p*(share/area)**2 for p,area,share in throats)
-
-
-def couple_air(w, solid, ports, flux, neck, acoustic, shapes, volume, supports=(), cavity=None,
-               resolved_end=0.):
-    # Potential energy of each nonuniform compression is half the square
-    # of (rho*c²/V)^.5 * wall displacement integral + omega_air*q_air.
-    # The transpose applies the very same pressure to the shell and plug.
-    links = C*np.sqrt(RHO/volume)*(shapes @ flux)
-    g = np.column_stack((links, np.diag(acoustic)))
-    k = np.diag(np.r_[w**2, np.zeros(len(acoustic))])+g.T @ g
-    if cavity is not None:
-        uniform,ratio,mass,shear,depth,throats = cavity
-        k[:len(w),:len(w)] += (ratio-1)*np.outer(uniform,uniform)
-    for trace, stiffness, _ in supports:
-        k[:len(w),:len(w)] += stiffness*np.outer(trace,trace)
-    # The aperture solve included two infinite half-spaces. Replace
-    # just the resolved part of its INNER end by the actual cavity
-    # waves. Unresolved flow, bore and outer end stay in the plug.
-    if not 0 <= resolved_end*(neck @ neck) < 1:
-        raise ValueError("Resolved air exhausts the available plug inertia")
-    if resolved_end:
-        inertia = np.eye(len(k))
-        inertia[:len(w),:len(w)] -= resolved_end*np.outer(neck,neck)
-        values, vectors = eigh(k,inertia,driver="gvd")
-    else:
-        values, vectors = np.linalg.eigh(k)
-    if not np.all(values > 0):
-        raise ValueError("Nonpositive coupled stiffness")
-    omega = np.sqrt(values)
-    rotation = vectors[:len(w)]
-    loss = (w*solid) @ (rotation**2) / omega
-    for trace, _, damping in supports:
-        loss += damping*(trace @ rotation)**2
-    if cavity is not None:
-        pressure = np.vstack((np.sqrt(ratio)*(uniform @ rotation), g @ vectors))
-        rate = wall_loss(omega, pressure, mass, shear, volume)
-        rate += bore_loss(omega, neck @ rotation, depth, throats)
-        if np.any((rate < 0) | (rate > .05*omega)):
-            raise ValueError("Wall load outside weak perturbation range")
-        # Equal resistive and reactive parts. Retain the first-order
-        # negative frequency shift as well as the added loss rate.
-        omega = omega-rate/2
-        loss += rate
-    return omega, loss, rotation.T @ ports, flux @ rotation, neck @ rotation
 
 
 def timber(tag):
@@ -622,7 +482,8 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
         frame, displaced, blocked = fixtures.assemble(rotation[keep], points)
         volume -= displaced
         points, weights = points[~blocked], weights[~blocked]
-    acoustic, shapes = standing_waves(points, weights, xyz, matched=matched, limit=mesh.cavity_limit)
+    acoustic, shapes = standing_waves(points, weights, xyz, matched=matched,
+                                     limit=mesh.cavity_limit if matched else None)
     omega,solid,ports,flux,neck = omega[keep],solid[keep],ports[keep],np.vstack(flux)[:,keep],neck[keep]
     if elements:
         uniform = uniform_compression(omega,neck)
@@ -649,15 +510,6 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
     return omega, solid, ports, xyz-origin, flux, neck
 
 
-def delays(samples, gain, flux):
-    """Sum signed source areas into fractional travel-time bins per mode."""
-    i = np.floor(samples).astype(int)
-    t = samples-i
-    matrix = sparse.coo_matrix((np.r_[gain*(1-t), gain*t],
-                                (np.r_[i, i+1], np.tile(np.arange(len(i)), 2))))
-    return matrix.tocsr() @ flux
-
-
 def exterior(xyz, mesh=DEFAULT):
     """Close the shell with the two projected aperture patches for Green's identity."""
     source = mesh.table.read_bytes()
@@ -678,40 +530,6 @@ def exterior(xyz, mesh=DEFAULT):
     points -= origin
     poles = points[cKDTree(xyz).query(points)[0] > mesh.clearance]
     return Exterior(xyz, np.vstack(area), poles, C), skin
-
-
-def radiation_loss(omega, xyz, flux, rays=128, surface=None, observation=None):
-    """Outgoing power over a Fibonacci sphere, per unit modal velocity squared.
-
-    The far field of each unit-mass mode is the spatial Fourier transform
-    of its signed normal volume shape. Diagonal radiation resistance is
-    included in the mechanical solve. Sum the single and double layers
-    coherently before measuring power. Cross damping is omitted.
-    """
-    total = np.zeros(len(omega))
-    if observation is not None:
-        directions = observation["directions"] = np.empty((rays, 3))
-        power = observation["resistance"] = np.empty((rays, len(omega)))
-    offset = np.linalg.norm(xyz, axis=1).max()
-    if surface is not None:
-        coupling = surface.trace.T @ flux
-    for i in range(rays):
-        z = (2*i+1)/rays-1
-        t = np.pi*(3-np.sqrt(5))*i
-        r = np.sqrt(1-z*z)
-        direction = np.array([r*np.sin(t), r*np.cos(t), z])
-        projection = xyz @ direction
-        # A common time shift rotates every phasor by the same angle.
-        dt = 1/(2*RATE)
-        h = delays((offset-projection)/(C*dt), np.ones(len(xyz)), flux)
-        far = (h*np.exp(-1j*dt*np.outer(np.arange(len(h)), omega))).sum(axis=0)
-        if surface is not None:
-            far += surface.far_field(omega, (offset-projection)/(C*dt), direction, coupling, delays, dt)
-        total += abs(far)**2
-        if observation is not None:
-            directions[i] = direction
-            power[i] = RHO*omega**2*abs(far)**2/(4*np.pi*C)
-    return RHO*omega**2*total/(4*np.pi*C*rays)
 
 
 def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT,

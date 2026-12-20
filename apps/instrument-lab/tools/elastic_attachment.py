@@ -38,16 +38,30 @@ def half_space(radius, shear, density, poisson):
             3.4*radius**2*np.sqrt(density*shear)/(1-poisson))
 
 
+def rectangular_torsion(width, depth, *, series=True):
+    """Saint-Venant torsion constant in m^4 for scalar or array geometry.
+
+    The section series is the default. The short engineering approximation
+    retains the original reduction of legacy bonded panels.
+    """
+    a, b = np.minimum(width, depth), np.maximum(width, depth)
+    if not (np.all(a > 0) and np.all(np.isfinite(b))):
+        raise ValueError("Invalid rectangular section")
+    ratio = a/b
+    if not series:
+        return b*a**3/3*(1-.63*ratio*(1-ratio**4/12))
+    odd = np.arange(1, 64, 2)
+    terms = (np.tanh(odd*np.pi*np.asarray(b)[...,None]/(2*np.asarray(a)[...,None]))/odd**5).sum(axis=-1)
+    return b*a**3/3*(1-192*a/(np.pi**5*b)*terms)
+
+
 def rectangle(width, depth):
     """Section perpendicular to local x. Width along y, depth along z.
 
     Saint-Venant series for an isotropic rectangle. Shear correction 5/6.
     """
-    a, b = sorted((width, depth))
-    odd = np.arange(1, 64, 2)
-    series = (np.tanh(odd*np.pi*b/(2*a))/odd**5).sum()
-    twist = b*a**3/3*(1-192*a/(np.pi**5*b)*series)
-    area = a*b
+    twist = rectangular_torsion(width, depth)
+    area = width*depth
     return area, area*depth**2/12, area*width**2/12, twist, 5*area/6, 5*area/6
 
 

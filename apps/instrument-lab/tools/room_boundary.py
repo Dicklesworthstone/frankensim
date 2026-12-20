@@ -5,6 +5,58 @@ import numpy as np
 from scipy.optimize import brentq
 
 
+def image_sites(size, site, order, *, origin=0, lexicographic=False):
+    """Unfold one point in a shoebox. Index parity sets the mirror axes.
+
+    All lengths are in metres. Source and receiver unfolding are reciprocal.
+    Keep the requested accumulation order for deterministic delay lines.
+    """
+    size = np.asarray(size)
+    point = np.asarray(site) + origin
+    if (order < 0 or point.shape != (3,) or size.shape != (3,)
+            or not np.all(np.isfinite(size)) or not np.all((0 <= point) & (point <= size))):
+        raise ValueError("Invalid rectangular cavity or image source")
+    axis = np.arange(-order, order+1)
+    indexing = "ij" if lexicographic else "xy"
+    cells = np.stack(np.meshgrid(axis, axis, axis, indexing=indexing), -1).reshape(-1, 3)
+    cells = cells[abs(cells).sum(axis=1) <= order]
+    if lexicographic:
+        positions = (cells+cells%2)*size + np.where(cells%2, -point, point)
+    else:
+        positions = cells*size + np.where(cells%2, size-point, point)
+    return cells, positions-origin
+
+
+def compression_paths(size, source, receiver_offset, absorption, order, volume, speed, rate):
+    """Delayed pressure response to d²p/dt² of a compact, compressing volume.
+
+    Angle-independent energy absorption at each wall. Excludes direct sound,
+    which is observed separately at the same probe. The receiver offset in
+    metres also sets the reference flight distance for delays in samples.
+    """
+    if (not (volume > 0 and speed > 0 and rate > 0) or np.shape(absorption)!=(3,2)
+            or not np.all((0<=np.asarray(absorption)) & (np.asarray(absorption)<=1))):
+        raise ValueError("Invalid compact source, rate or absorption")
+    cells,images = image_sites(size,source,order,lexicographic=True)
+    receiver=np.asarray(source)+receiver_offset
+    if not np.all((0<=receiver) & (receiver<=size)):
+        raise ValueError("Probe outside the cavity")
+    direct=np.linalg.norm(receiver_offset)
+    if not direct > 0:
+        raise ValueError("Coincident compact source and probe")
+    paths=[]
+    for cell, image in zip(cells,images):
+        if not cell.any():
+            continue
+        gain=1.
+        for k,(a,b) in zip(cell,absorption):
+            for i in range(abs(k)):
+                gain*=np.sqrt(1-(b if (k>0) != (i%2==1) else a))
+        d=np.linalg.norm(receiver-image)
+        paths.append([(d-direct)*rate/speed,gain*volume/(4*np.pi*speed*speed*d)])
+    return paths
+
+
 def reflection(cosine, admittance):
     """Pressure ratio for outward normal velocity = admittance * p / (rho*c)."""
     return (cosine-admittance)/(cosine+admittance)
