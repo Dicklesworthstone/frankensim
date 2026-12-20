@@ -249,15 +249,17 @@ pub struct Description {
 }
 
 /// The soundboard shipped with the live engine, generated NATIVELY by
-/// `examples/gen_board.rs` with the reference's own `steinway_d` +
-/// `board_geometry::prepare_reduced` (the offline binary's `--board-geometry
-/// board-rt16.fsb --board-band-hz 2400 --board-reduction pod,32,16,16,8000`):
-/// the certified FE slice of the 16-division Model D board below 2400 Hz projected onto
-/// 32 coordinates, 16 exact low modes plus the 16 leading POD directions of every
-/// key's transverse and longitudinal bridge responses up to 8 kHz, with its full damping
-/// matrix and per-key geometry-derived axial termination rows (`FSLPBRD2`). Surface mode
-/// shapes are stored in single precision. Solving that 2400 Hz slice inside the browser
-/// would take far too long at start-up; nothing else about the board is precomputed.
+/// `examples/gen_board.rs` with `steinway_d::build_resolved_with_total_loss(16, 0.03, ...)`
+/// and `board_geometry::prepare_reduced_with_ports` (`pod,32,16,16,8000` on the
+/// certified (0, 2400] Hz FE slice): 16 exact low modes plus the 16 leading POD
+/// directions of every key's transverse and longitudinal bridge responses up to
+/// 8 kHz, per-key geometry-derived axial termination rows (`FSLPBRD2`), and the
+/// full projected total-damping matrix `C = V^T diag(c_mat + c_rad + c_support) V`
+/// (wood-loss packs + two-sided baffled Rayleigh radiation in the humid air record +
+/// stated-unknown rim/support lower bound, `frankensim-gi0p1`, zero authored `0.015`).
+/// Surface mode shapes are stored in single precision. Solving that 2400 Hz slice
+/// inside the browser would take far too long at start-up; nothing else about the
+/// board is precomputed.
 pub const BOARD_BIN: &[u8] = include_bytes!("../data/model-d-board-2400-r32.bin");
 const BOARD_MAGIC: &[u8; 8] = b"FSLPBRD1";
 const BOARD_AXIAL_MAGIC: &[u8; 8] = b"FSLPBRD2";
@@ -462,9 +464,9 @@ impl Description {
         Ok(self)
     }
 
-    /// The reference's `--preset steinway-d`: its dumped 88-key scale and the
-    /// Model D soundboard assembled and eigen-solved by the reference's own
-    /// `steinway_d` + `board_geometry` modules (default mesh divisions 8).
+    /// The default Model D soundboard for the live engine: its dumped 88-key
+    /// scale and the Model D board assembled with data-derived total loss
+    /// (`material + radiation + support`, `frankensim-gi0p1`, no authored 0.015).
     pub fn model_d(board_band_hz: f64) -> Result<Self, String> {
         let courses = geometry::read_scale(SCALE_CSV)?;
         if courses.len() != 88 {
@@ -472,9 +474,17 @@ impl Description {
         }
         Self::with_courses(courses, board_band_hz)
     }
-    /// The same board with an explicit (possibly sparse) scale.
+    /// The default total-loss Model D board with an explicit (possibly sparse) scale.
     pub fn with_courses(courses: Vec<Course>, board_band_hz: f64) -> Result<Self, String> {
-        let preset = steinway_d::build(8)?;
+        let preset = Self::default_total_loss_preset(8)?;
+        Self::with_courses_on(&preset, courses, board_band_hz)
+    }
+    /// Any supplied board preset with an explicit (possibly sparse) scale.
+    pub fn with_courses_on(
+        preset: &steinway_d::Preset,
+        courses: Vec<Course>,
+        board_band_hz: f64,
+    ) -> Result<Self, String> {
         let keys: Vec<u8> = courses.iter().map(|c| c.midi).collect();
         let geometry = board_geometry::BoardGeometry::read(&preset.geometry)?;
         let prepared = geometry.prepare_with_motion(&keys, board_band_hz)?;
@@ -491,6 +501,11 @@ impl Description {
             exact_low_modes: usize::MAX,
         }.with_exact_count())
     }
+    fn default_total_loss_preset(divisions: usize) -> Result<steinway_d::Preset, String> {
+        let materials = steinway_d::reference_materials()?;
+        let policy = steinway_d::TotalLossPolicy::model_d_reference();
+        steinway_d::build_with_total_loss(divisions, true, &materials, &policy)
+    }
     fn with_exact_count(mut self) -> Self {
         self.exact_low_modes = self.exact_low_modes.min(self.board.len());
         self
@@ -502,20 +517,18 @@ impl Description {
         geometry.bridge_attachments(keys)?.into_iter()
             .map(|attachment| Ok((attachment.midi, attachment.axial_row(motion)?))).collect()
     }
-    /// The same board through the reference's explicit bridge-informed
-    /// reduction (`--board-reduction max,keep_low,Hz,...` or
-    /// `pod,max,keep_low,count,top_hz` of the offline binary): a certified FE
-    /// slice below `source_band_hz` is projected onto `max` coordinates,
-    /// `keep_low` exact low modes plus static and harmonic bridge responses
-    /// (pivoted at the listed frequencies, or the POD of `count` log-spaced
-    /// ones up to `top_hz`), with its full damping matrix.
+    /// The same total-loss Model D board through the reference's explicit
+    /// bridge-informed reduction (`--board-reduction max,keep_low,Hz,...` or
+    /// `pod,max,keep_low,count,top_hz`): a certified FE slice below
+    /// `source_band_hz` is projected onto `max` coordinates with its full
+    /// total-damping matrix (material + radiation + support).
     pub fn with_reduction(courses: Vec<Course>, source_band_hz: f64, spec: &str) -> Result<Self, String> {
-        Self::with_axial_reduction_on(&steinway_d::build(8)?, courses, source_band_hz, spec)
+        let preset = Self::default_total_loss_preset(8)?;
+        Self::with_axial_reduction_on(&preset, courses, source_band_hz, spec)
     }
-    /// `with_reduction` of a given board, e.g. `steinway_d::build_resolved(16, 0.03, true)`:
-    /// the mesh the graded offline renders take as `--board-geometry`.
+    /// `with_reduction` of a given board, e.g. `steinway_d::build_resolved_with_total_loss(16, 0.03, ...)`.
     pub fn with_reduction_on(preset: &steinway_d::Preset, courses: Vec<Course>, source_band_hz: f64, spec: &str) -> Result<Self, String> {
-        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, false)
+        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, false).map(|(desc, _)| desc)
     }
     /// Prepare the same reduced board with geometric axial termination rows.
     /// The attachment's complete force frame participates in the source-mode
@@ -523,10 +536,20 @@ impl Description {
     /// Unlike the linear constructor, this requires every requested key to
     /// have a resolvable bridge attachment in the supplied geometry.
     pub fn with_axial_reduction_on(preset: &steinway_d::Preset, courses: Vec<Course>, source_band_hz: f64, spec: &str) -> Result<Self, String> {
+        Self::prepare_reduction_on(preset, courses, source_band_hz, spec, true).map(|(desc, _)| desc)
+    }
+    /// `with_axial_reduction_on`, also returning the loss receipt of a
+    /// `damping,material` or `damping,total` board from the same single solve.
+    pub fn with_axial_reduction_on_and_receipt(
+        preset: &steinway_d::Preset,
+        courses: Vec<Course>,
+        source_band_hz: f64,
+        spec: &str,
+    ) -> Result<(Self, Option<board_geometry::loss::MaterialLossReceipt>), String> {
         Self::prepare_reduction_on(preset, courses, source_band_hz, spec, true)
     }
     fn prepare_reduction_on(preset: &steinway_d::Preset, courses: Vec<Course>, source_band_hz: f64,
-        spec: &str, retain_axial: bool) -> Result<Self, String> {
+        spec: &str, retain_axial: bool) -> Result<(Self, Option<board_geometry::loss::MaterialLossReceipt>), String> {
         let options = board_geometry::ritz::RitzOptions::parse(spec)?;
         let keys: Vec<u8> = courses.iter().map(|c| c.midi).collect();
         let geometry = board_geometry::BoardGeometry::read(&preset.geometry)?;
@@ -545,28 +568,39 @@ impl Description {
                     axial: Some(SourceBridgePort { direction: attachment.axis_out, ..primary }) }
             }).collect::<Vec<_>>())
         } else { None };
-        let prepared = geometry.prepare_reduced_with_ports(&keys, source_band_hz, retain_axial,
-            false, false, false, &options, frames.as_deref())?;
+        let (prepared, receipt) = geometry.prepare_reduced_with_ports_and_loss_receipt(
+            &keys,
+            source_band_hz,
+            retain_axial,
+            false,
+            false,
+            false,
+            &options,
+            frames.as_deref(),
+        )?;
         let bridge_axial_rows = if retain_axial { Self::axial_rows(&geometry, &prepared, &keys)? }
             else { Default::default() };
         if prepared.physical_damping.is_none() {
-            return Err("reduced soundboard requires its full projected material damping".into());
+            return Err("reduced soundboard requires its full projected damping".into());
         }
         let exact = prepared.reduction.as_ref().map_or(0, |report| report.protected_low_modes);
         // build_resolved states its mesh in a leading comment; the unrefined preset has none.
         let mesh = preset.geometry.lines().find_map(|l| l.strip_prefix("# mechanical mesh: "))
             .and_then(|m| m.split(';').next()).map_or(String::new(), |m| format!("; {m}"));
-        Ok(Self {
-            exact_low_modes: exact,
-            courses,
-            board: prepared.modes,
-            bridge_axial_rows,
-            damping: prepared.physical_damping,
-            surface: prepared.surface,
-            board_provenance: format!("{}{mesh}; bridge-informed reduction {spec} of the (0,{source_band_hz}] Hz FE slice", prepared.provenance),
-            board_mass_kg: prepared.mass_kg,
-            board_area_m2: prepared.area_m2,
-        })
+        Ok((
+            Self {
+                exact_low_modes: exact,
+                courses,
+                board: prepared.modes,
+                bridge_axial_rows,
+                damping: prepared.physical_damping,
+                surface: prepared.surface,
+                board_provenance: format!("{}{mesh}; bridge-informed reduction {spec} of the (0,{source_band_hz}] Hz FE slice", prepared.provenance),
+                board_mass_kg: prepared.mass_kg,
+                board_area_m2: prepared.area_m2,
+            },
+            receipt,
+        ))
     }
 }
 

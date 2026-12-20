@@ -461,3 +461,307 @@ pub(super) fn coherent_power(
         angular_directions: directions,
     })
 }
+
+fn diagonal_orders(kd: f64) -> Result<(usize, usize, f64), HelmholtzError> {
+    let half_kd = 0.5 * kd;
+    let ln_half_kd = det::ln(half_kd);
+    let target = det::ln(1.0e-16);
+
+    // Polar Gauss-Legendre order n_polar integrates J_0(r sqrt(1 - mu^2))
+    // terms p < n_polar exactly; tail is bounded by sum_{p >= n_polar} (kd/2)^{2p}/(p!)^2.
+    let mut ln_fac = 0.0;
+    let mut polar = None;
+    for p in 1..=MAX_DIAGONAL_RADIATION_ORDER {
+        ln_fac += det::ln(p as f64);
+        if p >= ORDERS && (p as f64) > half_kd {
+            let log_term = 2.0 * (p as f64 * ln_half_kd - ln_fac);
+            if log_term <= target {
+                let ratio = (half_kd / (p as f64 + 1.0)).powi(2);
+                let bound = det::exp(log_term) / (1.0 - ratio);
+                polar = Some((p, bound));
+                break;
+            }
+        }
+    }
+    let Some((n_polar, polar_bound)) = polar else {
+        return Err(invalid(
+            "Rayleigh diagonal radiation requires a higher polar order",
+        ));
+    };
+
+    // Azimuthal periodic trapezoidal rule with n_az points on [0, pi)
+    // (equivalent to 2*n_az on [0, 2*pi) by Hermitian symmetry of real sources):
+    // aliasing error is bounded by 2 * sum_{q >= 1} |J_{2 q n_az}(kd)|
+    // <= 2 * sum_{q >= 1} (kd/2)^{2 q n_az} / (2 q n_az)!.
+    let mut ln_fac2 = 0.0;
+    let mut azimuth = None;
+    let ln_two = det::ln(2.0);
+    for m in 1..=MAX_DIAGONAL_RADIATION_ORDER {
+        ln_fac2 += det::ln((2 * m - 1) as f64) + det::ln((2 * m) as f64);
+        if m >= ORDERS && (2 * m) as f64 > half_kd {
+            let log_term = ln_two + (2 * m) as f64 * ln_half_kd - ln_fac2;
+            if log_term <= target {
+                let ratio = (half_kd / ((2 * m) as f64 + 1.0)).powi(2);
+                let bound = det::exp(log_term) / (1.0 - ratio);
+                azimuth = Some((m, bound));
+                break;
+            }
+        }
+    }
+    let Some((n_az, az_bound)) = azimuth else {
+        return Err(invalid(
+            "Rayleigh diagonal radiation requires a higher azimuthal order",
+        ));
+    };
+
+    Ok((n_polar, n_az, polar_bound + az_bound))
+}
+
+fn compact_diagonal_integral(
+    positions_m: &[[f64; 2]],
+    areas_m2: &[f64],
+    mode_shape: &[f64],
+    origin: [f64; 2],
+    d_bound: f64,
+    kd: f64,
+) -> Result<Dd, HelmholtzError> {
+    let mut sum = [Dd::ZERO; MOMENTS];
+    let diameter = Dd::from_f64(d_bound);
+    let ox = Dd::from_f64(origin[0]);
+    let oy = Dd::from_f64(origin[1]);
+    for ((point, &area), &shape) in positions_m.iter().zip(areas_m2).zip(mode_shape) {
+        let w = Dd::from_f64(area) * Dd::from_f64(shape);
+        let x = (Dd::from_f64(point[0]) - ox) / diameter;
+        let y = (Dd::from_f64(point[1]) - oy) / diameter;
+        let mut xp = [Dd::ONE; DEGREE + 1];
+        let mut yp = [Dd::ONE; DEGREE + 1];
+        for order in 1..=DEGREE {
+            xp[order] = xp[order - 1] * x;
+            yp[order] = yp[order - 1] * y;
+        }
+        for order in 0..=DEGREE {
+            let base = order * (order + 1) / 2;
+            for q in 0..=order {
+                sum[base + q] = sum[base + q] + xp[order - q] * yp[q] * w;
+            }
+        }
+    }
+    for value in &sum {
+        if !value.hi.is_finite() || !value.lo.is_finite() {
+            return Err(invalid(
+                "Rayleigh diagonal source moment exceeds finite numerical range",
+            ));
+        }
+    }
+    let mut powers = [Dd::ONE; ORDERS];
+    for order in 1..ORDERS {
+        powers[order] = powers[order - 1] * Dd::from_f64(kd);
+    }
+    let mut result = Dd::ZERO;
+    for direction in directions() {
+        let mut xp = [Dd::ONE; ORDERS];
+        let mut yp = [Dd::ONE; ORDERS];
+        for order in 1..ORDERS {
+            xp[order] = xp[order - 1] * Dd::from_f64(direction.x) / Dd::from_f64(order as f64);
+            yp[order] = yp[order - 1] * Dd::from_f64(direction.y) / Dd::from_f64(order as f64);
+        }
+        let (mut even, mut odd) = (Dd::ZERO, Dd::ZERO);
+        for order in 0..ORDERS {
+            let sign = if matches!(order % 4, 0 | 3) { 1.0 } else { -1.0 };
+            let base = order * (order + 1) / 2;
+            let mut coeff = Dd::ZERO;
+            for q in 0..=order {
+                coeff = coeff + Dd::from_f64(sign) * xp[order - q] * yp[q] * sum[base + q];
+            }
+            let term = coeff * powers[order];
+            if order % 2 == 0 {
+                even = even + term;
+            } else {
+                odd = odd + term;
+            }
+        }
+        result = result + (even * even + odd * odd) * Dd::from_f64(direction.weight);
+    }
+    Ok(result)
+}
+
+pub(super) fn diagonal_resistance(
+    positions_m: &[[f64; 2]],
+    areas_m2: &[f64],
+    mode_shape: &[f64],
+    omega: f64,
+    medium: Medium,
+    sides: u8,
+) -> Result<DiagonalRadiationResistance, HelmholtzError> {
+    if !matches!(sides, 1 | 2) {
+        return Err(invalid(
+            "Rayleigh diagonal radiation requires 1 or 2 radiating half-spaces",
+        ));
+    }
+    if !omega.is_finite()
+        || omega <= 0.0
+        || !medium.density.is_finite()
+        || medium.density <= 0.0
+        || !medium.sound_speed.is_finite()
+        || medium.sound_speed <= 0.0
+    {
+        return Err(invalid(
+            "Rayleigh frequency, density and sound speed must be positive and finite",
+        ));
+    }
+    let count = positions_m.len();
+    if count == 0 || count > MAX_MODAL_RAYLEIGH_CELLS {
+        return Err(HelmholtzError::WorkCap { panels: count });
+    }
+    if areas_m2.len() != count || mode_shape.len() != count {
+        return Err(invalid(
+            "Rayleigh cells need matching position, area and mode-shape slices",
+        ));
+    }
+    let k = omega / medium.sound_speed;
+    if !k.is_finite() || k <= 0.0 {
+        return Err(invalid("Rayleigh wavenumber exceeds finite numerical range"));
+    }
+    let mut lo = positions_m[0];
+    let mut hi = lo;
+    let mut max_radius_m = 0.0_f64;
+    let mut abs_amplitude = 0.0_f64;
+    let mut abs_corr = 0.0_f64;
+    for ((point, &area), &shape) in positions_m.iter().zip(areas_m2).zip(mode_shape) {
+        if point.iter().any(|v| !v.is_finite())
+            || !area.is_finite()
+            || area <= 0.0
+            || !shape.is_finite()
+        {
+            return Err(invalid(
+                "Rayleigh cells need finite coordinates, positive areas and finite mode shapes",
+            ));
+        }
+        let radius = det::sqrt(area / PI);
+        if !radius.is_finite() || radius <= 0.0 {
+            return Err(invalid("Rayleigh cell radius exceeds finite numerical range"));
+        }
+        max_radius_m = max_radius_m.max(radius);
+        for axis in 0..2 {
+            lo[axis] = lo[axis].min(point[axis]);
+            hi[axis] = hi[axis].max(point[axis]);
+        }
+        let w = (area * shape).abs();
+        if !w.is_finite() {
+            return Err(invalid("Rayleigh weighted shape exceeds finite numerical range"));
+        }
+        add(&mut abs_amplitude, &mut abs_corr, w);
+    }
+    abs_amplitude += abs_corr;
+    let diameter_in_wavelengths = k * max_radius_m / PI;
+    let ppw = 1.0 / diameter_in_wavelengths;
+    if !ppw.is_finite() || ppw <= 0.0 {
+        return Err(invalid("Rayleigh wavelength exceeds finite numerical range"));
+    }
+    if ppw < MIN_PANELS_PER_WAVELENGTH {
+        return Err(HelmholtzError::TooCoarse {
+            panels_per_wavelength: ppw,
+        });
+    }
+    let origin = [lo[0].midpoint(hi[0]), lo[1].midpoint(hi[1])];
+    let mut max_origin_dist = 0.0_f64;
+    for point in positions_m {
+        let d = det::hypot(point[0] - origin[0], point[1] - origin[1]);
+        if !d.is_finite() {
+            return Err(invalid("Rayleigh cell distance exceeds finite numerical range"));
+        }
+        max_origin_dist = max_origin_dist.max(d);
+    }
+    let d_bound = 2.0 * max_origin_dist;
+    let kd = k * d_bound;
+    let scale = f64::from(sides) * (medium.density * omega / (2.0 * PI)) * k;
+    if !scale.is_finite() || scale <= 0.0 || !kd.is_finite() {
+        return Err(invalid(
+            "Rayleigh diagonal resistance scale exceeds finite numerical range",
+        ));
+    }
+
+    let (integral, err_factor, n_dirs) = if count == 1 || d_bound == 0.0 {
+        let mut total = Dd::ZERO;
+        for (&area, &shape) in areas_m2.iter().zip(mode_shape) {
+            total = total + Dd::from_f64(area) * Dd::from_f64(shape);
+        }
+        ((total * total).to_f64(), 0.0, 1)
+    } else if kd <= 0.5 {
+        let mut remainder = 1.0;
+        for order in 1..=ORDERS {
+            remainder *= kd / order as f64;
+        }
+        let val = compact_diagonal_integral(positions_m, areas_m2, mode_shape, origin, d_bound, kd)?;
+        (val.to_f64(), remainder * (2.0 + remainder), DIRECTIONS)
+    } else {
+        let (n_polar, n_az, bound_factor) = diagonal_orders(kd)?;
+        let polar_half = n_polar.div_ceil(2);
+        let n_dirs = polar_half * n_az;
+        let (nodes, weights) = super::super::gauss_legendre(n_polar);
+        let mut dx = Vec::with_capacity(count);
+        let mut dy = Vec::with_capacity(count);
+        let mut w = Vec::with_capacity(count);
+        for ((point, &area), &shape) in positions_m.iter().zip(areas_m2).zip(mode_shape) {
+            let weight = area * shape;
+            if weight != 0.0 {
+                dx.push(point[0] - origin[0]);
+                dy.push(point[1] - origin[1]);
+                w.push(weight);
+            }
+        }
+        let mut cos_az = Vec::with_capacity(n_az);
+        let mut sin_az = Vec::with_capacity(n_az);
+        for az in 0..n_az {
+            let angle = PI * az as f64 / n_az as f64;
+            cos_az.push(det::cos(angle));
+            sin_az.push(det::sin(angle));
+        }
+        let mut total = 0.0_f64;
+        let mut total_corr = 0.0_f64;
+        for polar in 0..polar_half {
+            let transverse = det::sqrt(1.0 - nodes[polar] * nodes[polar]);
+            let weight = if n_polar % 2 == 1 && polar == n_polar / 2 {
+                0.5 * weights[polar]
+            } else {
+                weights[polar]
+            } / n_az as f64;
+            let kt = -k * transverse;
+            for az in 0..n_az {
+                let kx = kt * cos_az[az];
+                let ky = kt * sin_az[az];
+                let (mut re, mut cr, mut im, mut ci) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+                for ((&x, &y), &wi) in dx.iter().zip(&dy).zip(&w) {
+                    let (s, c) = det::sin_cos(kx * x + ky * y);
+                    add(&mut re, &mut cr, wi * c);
+                    add(&mut im, &mut ci, wi * s);
+                }
+                re += cr;
+                im += ci;
+                add(&mut total, &mut total_corr, (re * re + im * im) * weight);
+            }
+        }
+        (total + total_corr, bound_factor, n_dirs)
+    };
+
+    let resistance_per_s = scale * integral;
+    let loss_factor = resistance_per_s / omega;
+    let angular_truncation_bound_per_s = scale * abs_amplitude * abs_amplitude * err_factor;
+    if !resistance_per_s.is_finite()
+        || resistance_per_s < 0.0
+        || !loss_factor.is_finite()
+        || !angular_truncation_bound_per_s.is_finite()
+    {
+        return Err(invalid(
+            "Rayleigh diagonal resistance exceeds finite numerical range",
+        ));
+    }
+    Ok(DiagonalRadiationResistance {
+        resistance_per_s,
+        loss_factor,
+        angular_truncation_bound_per_s,
+        minimum_equivalent_disc_ppw: ppw,
+        angular_directions: n_dirs,
+        acoustic_size_kd: kd,
+    })
+}

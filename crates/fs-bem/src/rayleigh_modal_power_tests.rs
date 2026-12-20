@@ -599,3 +599,95 @@ fn g0_direct_power_single_point_nulls_cancellation_and_refusals() {
     assert!(matches!(wide.coherent_radiated_power(unresolved_omega, air(), &[C64::ONE], || false),
         Err(HelmholtzError::BadParameter { what: "Rayleigh outgoing power requires a higher angular order" })));
 }
+
+#[test]
+fn g1_diagonal_radiation_resistance_matches_power_consistent_impedance_and_high_kd_sinc() {
+    // 1. Low- and mid-kd comparison against PreparedSurface::power_consistent_impedance
+    // on both monopole and cancelling quadrupole fields across the kd = 0.5 boundary.
+    let area = 1.0e-4;
+    let d = 0.02;
+    let positions = [[-d, 0.0], [0.0, 0.0], [d, 0.0]];
+    let areas = [area; 3];
+    for shape in [[1.0, 1.0, 1.0], [1.0, -2.0, 1.0], [1.0, 0.0, -1.0]] {
+        let cells: Vec<_> = positions
+            .iter()
+            .zip(shape)
+            .map(|(&p, s)| AreaSample {
+                position_m: p,
+                area_m2: area,
+                mode_shape: vec![s],
+            })
+            .collect();
+        let surface = PreparedSurface::new(&cells).unwrap();
+        for hz in [50.0, 400.0, 2000.0, 4000.0] {
+            let omega = TAU * hz;
+            let z = surface.power_consistent_impedance(omega, air()).unwrap();
+            let one = diagonal_radiation_resistance(&positions, &areas, &shape, omega, air(), 1)
+                .unwrap();
+            let two = diagonal_radiation_resistance(&positions, &areas, &shape, omega, air(), 2)
+                .unwrap();
+            assert!(
+                (one.resistance_per_s / z[0].re - 1.0).abs() < 1.0e-12,
+                "shape={shape:?} hz={hz}: {} vs {}",
+                one.resistance_per_s,
+                z[0].re
+            );
+            assert!((one.loss_factor - one.resistance_per_s / omega).abs() < 1.0e-15);
+            assert_eq!(two.resistance_per_s, 2.0 * one.resistance_per_s);
+            assert_eq!(two.loss_factor, 2.0 * one.loss_factor);
+        }
+    }
+
+    // 2. High-kd (kd ~ 88, matching a 2.0 m piano soundboard at 2400 Hz)
+    // verified directly against exact pairwise sinc(k |x_i - x_j|).
+    let mut high_pos = Vec::new();
+    let mut high_area = Vec::new();
+    let mut high_shape = Vec::new();
+    for ix in 0..5 {
+        for iy in 0..5 {
+            let x = 0.35 * ix as f64;
+            let y = 0.35 * iy as f64;
+            high_pos.push([x, y]);
+            high_area.push(1.0e-4);
+            high_shape.push(((ix as f64 + 1.0) * 1.1).sin() * ((iy as f64 + 1.0) * 0.7).cos());
+        }
+    }
+    let omega = TAU * 2400.0;
+    let medium = air();
+    let k = omega / medium.sound_speed;
+    let res = diagonal_radiation_resistance(&high_pos, &high_area, &high_shape, omega, medium, 2)
+        .unwrap();
+    assert!(res.acoustic_size_kd > 80.0, "kd={}", res.acoustic_size_kd);
+    let mut sinc_sum = 0.0;
+    for i in 0..high_pos.len() {
+        let wi = high_area[i] * high_shape[i];
+        sinc_sum += wi * wi;
+        for j in (i + 1)..high_pos.len() {
+            let wj = high_area[j] * high_shape[j];
+            let r = (high_pos[i][0] - high_pos[j][0]).hypot(high_pos[i][1] - high_pos[j][1]);
+            let kr = k * r;
+            let sinc = if kr == 0.0 { 1.0 } else { kr.sin() / kr };
+            sinc_sum += 2.0 * wi * wj * sinc;
+        }
+    }
+    let exact = 2.0 * (medium.density * omega / (2.0 * PI)) * k * sinc_sum;
+    assert!(
+        (res.resistance_per_s / exact - 1.0).abs() < 1.0e-12,
+        "high-kd mismatch: {} vs {exact} (rel {:.3e})",
+        res.resistance_per_s,
+        (res.resistance_per_s / exact - 1.0).abs()
+    );
+
+    // 3. Medium scaling and strict refusals.
+    let double_rho = Medium { density: 2.0 * medium.density, ..medium };
+    let res_2x =
+        diagonal_radiation_resistance(&high_pos, &high_area, &high_shape, omega, double_rho, 2)
+            .unwrap();
+    assert!((res_2x.resistance_per_s / res.resistance_per_s - 2.0).abs() < 1.0e-14);
+    assert!(diagonal_radiation_resistance(&positions, &areas, &[1.0; 3], TAU * 500.0, air(), 0).is_err());
+    assert!(diagonal_radiation_resistance(&positions, &areas, &[1.0; 3], TAU * 500.0, air(), 3).is_err());
+    assert!(matches!(
+        diagonal_radiation_resistance(&positions, &areas, &[1.0; 3], TAU * 100_000.0, air(), 2),
+        Err(HelmholtzError::TooCoarse { .. })
+    ));
+}

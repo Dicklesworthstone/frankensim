@@ -34,6 +34,8 @@
 use fs_couple::plate_viscosity::hysteretic::{
     self, NeighbourCoupling, OrthotropicBendingParts, StiffnessShare,
 };
+use fs_material::gas::GasState;
+use fs_material::gas_species::input::read_gas_record;
 use fs_plate::{PlateMesh, PlateModel, Stiffener};
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -46,6 +48,8 @@ pub const MAX_GROUPS: usize = 16;
 pub const MAX_SENSITIVITY: usize = 4;
 /// Upper bound on composition-proxy brackets.
 pub const MAX_PROXIES: usize = 8;
+/// Upper bound on alternative-source brackets (e.g. Qiu vs Ono panel-L).
+pub const MAX_SOURCE_BRACKETS: usize = 8;
 /// Two modes whose `|H_ab| / |omega_a^2 - omega_b^2|` reaches this join one
 /// cluster for the exact check of the diagonal (ruling 6431).
 pub const CLUSTER_PAIR_RATIO: f64 = 0.03;
@@ -105,13 +109,59 @@ pub struct ProxyBracket {
     pub receipt: String,
 }
 
-/// Every loss row of one `damping,material` board.
+/// An alternative measured source for an already-claimed `loss-share` (for
+/// example Ono 1996 beside Qiu 2026 on `panel-l`): printed as a bracket beside
+/// the primary damping, never altering the board's damping.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceBracket {
+    pub share: String,
+    pub eta: f64,
+    pub domain_hz: (f64, f64),
+    pub receipt: String,
+}
+
+/// Acoustic radiation declaration for a `damping,total` board: baffled Rayleigh
+/// area-point resistance into `sides` (1 or 2) equal half-spaces of the
+/// declared gas record.
+#[derive(Clone, Debug, PartialEq)]
+pub struct RadiationDeclaration {
+    pub sides: u8,
+    pub gas_record: String,
+    pub gas: GasState,
+}
+
+/// Rim and case support dissipation declaration for a `damping,total` board.
+/// Nothing falls back to an authored literal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SupportLoss {
+    /// A cited rim/support loss factor applied over `domain_hz` (strict unless
+    /// `extrapolate` is declared).
+    Claim {
+        eta: f64,
+        domain_hz: (f64, f64),
+        extrapolate: bool,
+        receipt: String,
+    },
+    /// No separate measured rim/case loss source exists: support loss is
+    /// omitted (`eta_support = 0`, strict lower bound) and every receipt prints
+    /// the residual upper bound against the cited total-board reference band
+    /// `reference_total_eta`.
+    Unknown {
+        reference_total_eta: (f64, f64),
+        reason: String,
+    },
+}
+
+/// Every loss row of one `damping,material` or `damping,total` board.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LossDeclaration {
     shares: Vec<(String, ShareLoss)>,
     groups: Vec<(String, Vec<usize>)>,
     sensitivity: Vec<RiseLaw>,
     proxies: Vec<ProxyBracket>,
+    source_brackets: Vec<SourceBracket>,
+    radiation: Option<RadiationDeclaration>,
+    support: Option<SupportLoss>,
 }
 
 fn number(fields: &[&str], i: usize, what: &str) -> Result<f64, String> {
@@ -280,6 +330,121 @@ impl LossDeclaration {
                     receipt: text(f, 7, "loss-proxy")?,
                 });
             }
+            "loss-source-bracket" => {
+                let share = f.get(1).copied().unwrap_or("");
+                let eta = number(f, 2, "source-bracket loss factor")?;
+                let domain_hz = (
+                    number(f, 3, "source-bracket frequency lower edge")?,
+                    number(f, 4, "source-bracket frequency upper edge")?,
+                );
+                if !(eta >= 0.0 && eta < 1.0)
+                    || !(domain_hz.0 > 0.0 && domain_hz.0 <= domain_hz.1)
+                {
+                    return Err(format!(
+                        "loss-source-bracket {share}: loss factor in [0,1) and positive frequency domain lo <= hi"
+                    ));
+                }
+                if !slug(share) || self.source_brackets.len() >= MAX_SOURCE_BRACKETS {
+                    return Err(format!(
+                        "loss-source-bracket '{share}' needs a lowercase share name, at most {MAX_SOURCE_BRACKETS} brackets"
+                    ));
+                }
+                self.source_brackets.push(SourceBracket {
+                    share: share.to_string(),
+                    eta,
+                    domain_hz,
+                    receipt: text(f, 5, "loss-source-bracket")?,
+                });
+            }
+            "radiation-loss" => {
+                if self.radiation.is_some() {
+                    return Err("duplicate radiation-loss row".into());
+                }
+                if f.len() != 3 {
+                    return Err(
+                        "radiation-loss expects radiation-loss,sides,gas_record".into(),
+                    );
+                }
+                let sides: u8 = f[1]
+                    .parse()
+                    .map_err(|_| "radiation-loss sides must be 1 or 2".to_string())?;
+                if !matches!(sides, 1 | 2) {
+                    return Err("radiation-loss sides must be 1 or 2".into());
+                }
+                let gas_record = f[2].trim();
+                if gas_record.is_empty() {
+                    return Err("radiation-loss requires an explicit gas record".into());
+                }
+                let mut words = gas_record.split_ascii_whitespace();
+                let record = read_gas_record(&mut words, None, None)
+                    .map_err(|e| format!("radiation-loss gas record '{gas_record}': {e}"))?;
+                if words.next().is_some() {
+                    return Err(format!(
+                        "radiation-loss gas record '{gas_record}' has trailing fields"
+                    ));
+                }
+                self.radiation = Some(RadiationDeclaration {
+                    sides,
+                    gas_record: gas_record.to_string(),
+                    gas: *record.state(),
+                });
+            }
+            "support-loss" => {
+                if self.support.is_some() {
+                    return Err("duplicate support-loss row".into());
+                }
+                match f.get(1).copied() {
+                    Some("claim") => {
+                        let eta = number(f, 2, "support-loss factor")?;
+                        let (lo, hi) = (
+                            number(f, 3, "support-loss frequency lower edge")?,
+                            number(f, 4, "support-loss frequency upper edge")?,
+                        );
+                        let extrapolate = match f.get(5).copied() {
+                            Some("strict") => false,
+                            Some("extrapolate-frequency") => true,
+                            _ => {
+                                return Err(
+                                    "support-loss,claim flag must be strict or extrapolate-frequency"
+                                        .into(),
+                                );
+                            }
+                        };
+                        if !(eta >= 0.0 && eta < 1.0) || !(lo > 0.0 && lo <= hi) {
+                            return Err(
+                                "support-loss,claim requires eta in [0,1) and positive domain lo <= hi"
+                                    .into(),
+                            );
+                        }
+                        self.support = Some(SupportLoss::Claim {
+                            eta,
+                            domain_hz: (lo, hi),
+                            extrapolate,
+                            receipt: text(f, 6, "support-loss,claim")?,
+                        });
+                    }
+                    Some("unknown") => {
+                        let lo = number(f, 2, "support-loss reference total lower edge")?;
+                        let hi = number(f, 3, "support-loss reference total upper edge")?;
+                        if !(lo >= 0.0 && lo <= hi && hi < 1.0) {
+                            return Err(
+                                "support-loss,unknown requires reference total eta bracket 0 <= lo <= hi < 1"
+                                    .into(),
+                            );
+                        }
+                        self.support = Some(SupportLoss::Unknown {
+                            reference_total_eta: (lo, hi),
+                            reason: text(f, 4, "support-loss,unknown")?,
+                        });
+                    }
+                    _ => {
+                        return Err(
+                            "support-loss must be support-loss,claim,... or support-loss,unknown,..."
+                                .into(),
+                        );
+                    }
+                }
+            }
             _ => return Ok(false),
         }
         Ok(true)
@@ -302,6 +467,15 @@ impl LossDeclaration {
             && self.groups.is_empty()
             && self.sensitivity.is_empty()
             && self.proxies.is_empty()
+            && self.source_brackets.is_empty()
+            && self.radiation.is_none()
+            && self.support.is_none()
+    }
+
+    /// True when radiation or support rows were declared (only valid on `damping,total`).
+    #[must_use]
+    pub fn has_total_only_rows(&self) -> bool {
+        self.radiation.is_some() || self.support.is_some()
     }
 
     /// The shares in projection order: the four panel parts, then each group's
@@ -366,6 +540,36 @@ impl LossDeclaration {
                 ));
             }
         }
+        for bracket in &self.source_brackets {
+            if !matches!(
+                self.shares.iter().find(|(n, _)| *n == bracket.share),
+                Some((_, ShareLoss::Claim { .. }))
+            ) {
+                return Err(format!(
+                    "loss-source-bracket '{}' brackets only a claimed loss-share; an unknown or undeclared share refuses",
+                    bracket.share
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Validate a `damping,total` board: every material share plus explicit
+    /// `radiation-loss` and `support-loss` declarations. Nothing defaults.
+    pub fn validate_total(&self, stiffeners: usize) -> Result<(), String> {
+        self.validate(stiffeners)?;
+        if self.radiation.is_none() {
+            return Err(
+                "radiation-loss is undeclared on a damping,total board: give a radiation-loss,sides,gas_record row; no authored damping replaces it"
+                    .into(),
+            );
+        }
+        if self.support.is_none() {
+            return Err(
+                "support-loss is undeclared on a damping,total board: give a support-loss,claim or support-loss,unknown row; no authored damping replaces it"
+                    .into(),
+            );
+        }
         Ok(())
     }
 
@@ -379,14 +583,26 @@ impl LossDeclaration {
     }
 }
 
-/// One source mode's material loss and its receipt.
+/// One source mode's material (and, on `damping,total`, radiation + support)
+/// loss and its receipt.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ModeLoss {
     pub frequency_hz: f64,
-    /// `eta_a = H_aa / omega_a^2`.
+    /// Total applied loss factor: `eta_mat` on `damping,material`, or
+    /// `eta_mat + eta_rad + eta_support` on `damping,total`.
     pub loss_factor: f64,
-    /// `eta_a / 2`, the ratio the authored board stated as one number.
+    /// `loss_factor / 2`, the ratio the authored board stated as one number.
     pub damping_ratio: f64,
+    /// Material hysteric share `eta_mat,a = H_aa / omega_a^2`.
+    pub material_loss_factor: f64,
+    /// Acoustic radiation share `eta_rad,a = c_rad,a / omega_a` (`0` on `damping,material`).
+    pub radiation_loss_factor: f64,
+    /// Rim/case support share `eta_support,a` (`0` on `damping,material` or `SupportLoss::Unknown`).
+    pub support_loss_factor: f64,
+    /// Minimum equivalent-disc cells per wavelength at this mode (`Some` on `damping,total`).
+    pub radiation_ppw: Option<f64>,
+    /// Analytic angular truncation bound on `radiation_loss_factor` (`Some` on `damping,total`).
+    pub radiation_bound_eta: Option<f64>,
     /// Each share's fraction of the mode's strain energy, in share order.
     pub fractions: Vec<f64>,
     /// The sum of the fractions of shares whose loss is unknown: the missing
@@ -396,27 +612,34 @@ pub struct ModeLoss {
     pub extrapolated: Vec<usize>,
     pub max_coupling: f64,
     pub neighbours: [Option<NeighbourCoupling>; 2],
-    /// The loss factor if the extrapolated shares rose as each sensitivity law.
+    /// The material loss factor if the extrapolated shares rose as each sensitivity law.
     pub sensitivity: Vec<f64>,
-    /// The exact loss factor of the coupled cluster's eigenvalue matched to
-    /// this mode (`loss_factor` itself for a mode in no cluster).
+    /// The exact material loss factor of the coupled cluster's eigenvalue matched to
+    /// this mode (`material_loss_factor` itself for a mode in no cluster).
     pub exact_loss_factor: f64,
     /// The mode's coupled cluster, if any, and its eigenvector overlap.
     pub cluster: Option<usize>,
     pub overlap: f64,
     /// Second-order estimate of the relative change the pairs left between
-    /// clusters would make to the exact loss factor.
+    /// clusters would make to the exact material loss factor.
     pub neglected: f64,
-    /// The loss factor if every composition-proxy share took the lower, then
+    /// The total loss factor if every composition-proxy share took the lower, then
     /// the upper edge of its bracket (printed only; `None` without brackets).
     pub proxy_bracket: Option<(f64, f64)>,
+    /// The total loss factor across alternative measured sources (e.g. Qiu vs
+    /// Ono on `panel-l`), ordered `(lo, hi)` (printed only; `None` without brackets).
+    pub source_bracket: Option<(f64, f64)>,
+    /// Implied upper bound on omitted rim/support loss factor
+    /// `max(0, ref_total_hi - loss_factor)` when `SupportLoss::Unknown` is declared
+    /// (printed only; `None` otherwise).
+    pub support_residual_bound_eta: Option<f64>,
 }
 
 impl ModeLoss {
-    /// `eta_exact / eta_diagonal - 1`: how far the reduction's diagonal is off.
+    /// `eta_exact / eta_diagonal - 1`: how far the material diagonal is off.
     #[must_use]
     pub fn diagonal_error(&self) -> f64 {
-        self.exact_loss_factor / self.loss_factor - 1.0
+        self.exact_loss_factor / self.material_loss_factor - 1.0
     }
 }
 
@@ -426,6 +649,9 @@ pub struct MaterialLossReceipt {
     pub shares: Vec<(String, ShareLoss)>,
     pub sensitivity: Vec<RiseLaw>,
     pub proxies: Vec<ProxyBracket>,
+    pub source_brackets: Vec<SourceBracket>,
+    pub radiation: Option<RadiationDeclaration>,
+    pub support: Option<SupportLoss>,
     pub modes: Vec<ModeLoss>,
     /// The coupled clusters of the exact check, and the largest pair ratio left
     /// between them.
@@ -442,9 +668,16 @@ pub struct BandSummary {
     pub mean_ratio: f64,
     pub min_ratio: f64,
     pub max_ratio: f64,
-    /// The mean damping ratio with every composition-proxy share at the lower,
+    pub mean_material_ratio: f64,
+    pub mean_radiation_ratio: f64,
+    pub mean_support_ratio: f64,
+    /// The mean total damping ratio with every composition-proxy share at the lower,
     /// then the upper edge of its bracket.
     pub proxy_mean_ratio: Option<(f64, f64)>,
+    /// The mean total damping ratio across alternative measured sources (e.g. Qiu vs Ono).
+    pub source_bracket_mean_ratio: Option<(f64, f64)>,
+    /// Mean implied upper bound on omitted rim/support damping ratio (`Some` on `SupportLoss::Unknown`).
+    pub mean_support_residual_bound_ratio: Option<f64>,
 }
 
 impl MaterialLossReceipt {
@@ -463,8 +696,21 @@ impl MaterialLossReceipt {
                 let ratios: Vec<f64> = band.iter().map(|m| m.damping_ratio).collect();
                 let n = ratios.len();
                 let proxy: Vec<(f64, f64)> = band.iter().filter_map(|m| m.proxy_bracket).collect();
-                let mean = |edge: fn(&(f64, f64)) -> f64| {
-                    proxy.iter().map(edge).sum::<f64>() / (2.0 * n as f64)
+                let source: Vec<(f64, f64)> =
+                    band.iter().filter_map(|m| m.source_bracket).collect();
+                let support_bounds: Vec<f64> = band
+                    .iter()
+                    .filter_map(|m| m.support_residual_bound_eta)
+                    .collect();
+                let mean_pair = |items: &[(f64, f64)], edge: fn(&(f64, f64)) -> f64| {
+                    items.iter().map(edge).sum::<f64>() / (2.0 * n as f64)
+                };
+                let mean_eta = |pick: fn(&ModeLoss) -> f64| {
+                    if n == 0 {
+                        f64::NAN
+                    } else {
+                        band.iter().map(|m| pick(m)).sum::<f64>() / (2.0 * n as f64)
+                    }
                 };
                 BandSummary {
                     band_hz: (w[0], w[1]),
@@ -476,8 +722,15 @@ impl MaterialLossReceipt {
                     },
                     min_ratio: ratios.iter().copied().fold(f64::NAN, f64::min),
                     max_ratio: ratios.iter().copied().fold(f64::NAN, f64::max),
+                    mean_material_ratio: mean_eta(|m| m.material_loss_factor),
+                    mean_radiation_ratio: mean_eta(|m| m.radiation_loss_factor),
+                    mean_support_ratio: mean_eta(|m| m.support_loss_factor),
                     proxy_mean_ratio: (n > 0 && proxy.len() == n)
-                        .then(|| (mean(|b| b.0), mean(|b| b.1))),
+                        .then(|| (mean_pair(&proxy, |b| b.0), mean_pair(&proxy, |b| b.1))),
+                    source_bracket_mean_ratio: (n > 0 && source.len() == n)
+                        .then(|| (mean_pair(&source, |b| b.0), mean_pair(&source, |b| b.1))),
+                    mean_support_residual_bound_ratio: (n > 0 && support_bounds.len() == n)
+                        .then(|| support_bounds.iter().sum::<f64>() / (2.0 * n as f64)),
                 }
             })
             .collect()
@@ -510,7 +763,7 @@ impl MaterialLossReceipt {
         for law in &self.sensitivity {
             let _ = write!(out, "\tloss_factor_if_{}", law.label);
         }
-        out.push_str("\texact_loss_factor\tdiagonal_error\tcluster\toverlap\tneglected\tproxy_loss_factor_lo\tproxy_loss_factor_hi\n");
+        out.push_str("\texact_loss_factor\tdiagonal_error\tcluster\toverlap\tneglected\tproxy_loss_factor_lo\tproxy_loss_factor_hi\tmaterial_loss_factor\tradiation_loss_factor\tsupport_loss_factor\tsource_bracket_lo\tsource_bracket_hi\tsupport_residual_bound_eta\n");
         for (a, m) in self.modes.iter().enumerate() {
             let _ = write!(
                 out,
@@ -553,9 +806,26 @@ impl MaterialLossReceipt {
                 m.overlap,
                 m.neglected
             );
-            let _ = match m.proxy_bracket {
-                Some((lo, hi)) => writeln!(out, "\t{lo:.6e}\t{hi:.6e}"),
-                None => writeln!(out, "\t-\t-"),
+            match m.proxy_bracket {
+                Some((lo, hi)) => {
+                    let _ = write!(out, "\t{lo:.6e}\t{hi:.6e}");
+                }
+                None => out.push_str("\t-\t-"),
+            }
+            let _ = write!(
+                out,
+                "\t{:.6e}\t{:.6e}\t{:.6e}",
+                m.material_loss_factor, m.radiation_loss_factor, m.support_loss_factor
+            );
+            match m.source_bracket {
+                Some((lo, hi)) => {
+                    let _ = write!(out, "\t{lo:.6e}\t{hi:.6e}");
+                }
+                None => out.push_str("\t-\t-"),
+            }
+            let _ = match m.support_residual_bound_eta {
+                Some(bound) => writeln!(out, "\t{bound:.6e}"),
+                None => writeln!(out, "\t-"),
             };
         }
         out
@@ -683,6 +953,19 @@ pub(super) fn resolve(
             )
         })
         .collect();
+    let bracketed: Vec<(usize, &SourceBracket)> = declaration
+        .source_brackets
+        .iter()
+        .map(|b| {
+            (
+                names
+                    .iter()
+                    .position(|n| *n == b.share)
+                    .expect("validated source-bracket share"),
+                b,
+            )
+        })
+        .collect();
     let modes = (0..n)
         .map(|a| {
             let hz = omega[a] / std::f64::consts::TAU;
@@ -716,10 +999,25 @@ pub(super) fn resolve(
                     loss.loss_factor[a] + add(|p| p.eta.1),
                 )
             });
+            let source_bracket = (!bracketed.is_empty()).then(|| {
+                let mut lo_shift = 0.0;
+                let mut hi_shift = 0.0;
+                for (c, b) in &bracketed {
+                    let primary = eta[*c][a];
+                    lo_shift += (b.eta.min(primary) - primary) * fractions[*c];
+                    hi_shift += (b.eta.max(primary) - primary) * fractions[*c];
+                }
+                (loss.loss_factor[a] + lo_shift, loss.loss_factor[a] + hi_shift)
+            });
             ModeLoss {
                 frequency_hz: hz,
                 loss_factor: loss.loss_factor[a],
                 damping_ratio: loss.loss_factor[a] / 2.0,
+                material_loss_factor: loss.loss_factor[a],
+                radiation_loss_factor: 0.0,
+                support_loss_factor: 0.0,
+                radiation_ppw: None,
+                radiation_bound_eta: None,
                 unknown_fraction: unknown.iter().map(|&c| fractions[c]).sum(),
                 fractions,
                 extrapolated: extrapolated[a].clone(),
@@ -731,6 +1029,8 @@ pub(super) fn resolve(
                 overlap: exact.overlap[a],
                 neglected: exact.neglected[a],
                 proxy_bracket,
+                source_bracket,
+                support_residual_bound_eta: None,
             }
         })
         .collect::<Vec<ModeLoss>>();
@@ -775,6 +1075,21 @@ pub(super) fn resolve(
             board's damping keeps it at the lower bound", p.share, p.eta.0, p.eta.1, p.receipt, p.domain_hz.0, p.domain_hz.1,
             modes.len(), p.share));
     }
+    for (c, b) in &bracketed {
+        let primary = match declaration.loss(&names[*c]) {
+            ShareLoss::Claim { eta, .. } => *eta,
+            ShareLoss::Unknown { .. } => unreachable!("validated source bracket"),
+        };
+        let ratio = if primary.min(b.eta) > 0.0 {
+            primary.max(b.eta) / primary.min(b.eta)
+        } else {
+            f64::INFINITY
+        };
+        caveats.push(format!(
+            "source-disagreement bracket, printed only: '{}' primary {:.5} vs alternative {:.5} ({:.2}x spread; {}, measured at {:.1}-{:.1} Hz); primary claim sets board damping",
+            b.share, primary, b.eta, ratio, b.receipt, b.domain_hz.0, b.domain_hz.1
+        ));
+    }
     // Off-diagonal loss: sqrt(eta_c,a eta_c,b) is exact only where a share's loss is the same at both modes.
     let varying = (0..names.len())
         .filter(|&c| eta[c].iter().any(|v| *v != eta[c][0]))
@@ -795,6 +1110,9 @@ pub(super) fn resolve(
         shares,
         sensitivity: declaration.sensitivity.clone(),
         proxies: declaration.proxies.clone(),
+        source_brackets: declaration.source_brackets.clone(),
+        radiation: None,
+        support: None,
         modes,
         clusters: exact.clusters,
         max_outside_ratio: exact.max_outside_ratio,
@@ -839,4 +1157,206 @@ pub(super) fn resolve(
     }
     receipt.caveats.push(check);
     Ok((loss.source_damping, receipt))
+}
+
+/// Resolve total per-mode board loss (`material + radiation + support`) on the
+/// complete certified source slice (bead `frankensim-gi0p1`).
+///
+/// Material loss comes verbatim from [`resolve`] (`.373`), acoustic radiation
+/// loss `eta_rad,a = sides * Re(Z_1side,aa(omega_a)) / omega_a` comes from
+/// `fs-bem`'s power-consistent baffled Rayleigh kernel on the board's exact
+/// surface quadrature cells in the declared gas, and support loss comes from
+/// the explicit `support-loss` declaration (cited claim or stated-unknown
+/// lower bound). Nothing falls back to an authored damping ratio.
+#[cfg(not(target_arch = "wasm32"))]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_total(
+    declaration: &LossDeclaration,
+    parts: &BoardParts<'_>,
+    model: &PlateModel,
+    phi: &[Vec<f64>],
+    omega: &[f64],
+    assemble: &dyn Fn(&[Stiffener]) -> Result<PlateModel, String>,
+    surface_positions_m: &[[f64; 2]],
+    surface_areas_m2: &[f64],
+    surface_shapes: &[Vec<f64>],
+) -> Result<(Vec<f64>, MaterialLossReceipt), String> {
+    use fs_bem::helmholtz::{Medium, rayleigh_modal::diagonal_radiation_resistance};
+
+    declaration.validate_total(parts.stiffeners.len())?;
+    let radiation = declaration
+        .radiation
+        .as_ref()
+        .expect("validated radiation-loss");
+    let support = declaration
+        .support
+        .as_ref()
+        .expect("validated support-loss");
+    let n = omega.len();
+    if surface_shapes.len() != n {
+        return Err("board radiation loss requires one surface mode shape per source mode".into());
+    }
+    let (mut source_damping, mut receipt) = resolve(declaration, parts, model, phi, omega, assemble)?;
+    let medium = Medium {
+        density: radiation.gas.density,
+        sound_speed: radiation.gas.sound_speed,
+    };
+    let sides = radiation.sides;
+
+    // Each source mode's Rayleigh resistance is independent; evaluate in
+    // deterministic mode-index order with at most 6 threads (RULE 1.1).
+    let threads = std::thread::available_parallelism()
+        .map_or(1, |k| k.get())
+        .clamp(1, 6)
+        .min(n.max(1));
+    let chunk = n.div_ceil(threads).max(1);
+    let rad_results: Vec<Result<Vec<_>, String>> = std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for start in (0..n).step_by(chunk) {
+            let end = (start + chunk).min(n);
+            handles.push(scope.spawn(move || {
+                let mut local = Vec::with_capacity(end - start);
+                for a in start..end {
+                    let res = diagonal_radiation_resistance(
+                        surface_positions_m,
+                        surface_areas_m2,
+                        &surface_shapes[a],
+                        omega[a],
+                        medium,
+                        sides,
+                    )
+                    .map_err(|e| {
+                        format!(
+                            "board mode {a} ({:.2} Hz) radiation loss in gas '{}': {e}",
+                            omega[a] / std::f64::consts::TAU,
+                            radiation.gas_record
+                        )
+                    })?;
+                    local.push(res);
+                }
+                Ok(local)
+            }));
+        }
+        handles
+            .into_iter()
+            .map(|h| {
+                h.join()
+                    .unwrap_or_else(|_| Err("board radiation loss thread panicked".into()))
+            })
+            .collect()
+    });
+    let mut rad = Vec::with_capacity(n);
+    for part in rad_results {
+        rad.extend(part?);
+    }
+
+    let mut min_ppw = f64::INFINITY;
+    let mut max_rad_bound = 0.0_f64;
+    let mut support_extrapolated_count = 0usize;
+    for a in 0..n {
+        let hz = omega[a] / std::f64::consts::TAU;
+        let eta_rad = rad[a].loss_factor;
+        let bound_eta = rad[a].angular_truncation_bound_per_s / omega[a];
+        min_ppw = min_ppw.min(rad[a].minimum_equivalent_disc_ppw);
+        max_rad_bound = max_rad_bound.max(bound_eta);
+        let (eta_sup, sup_bound_hi) = match support {
+            SupportLoss::Claim {
+                eta,
+                domain_hz: (lo, hi),
+                extrapolate,
+                receipt: src,
+            } => {
+                if hz < *lo || hz > *hi {
+                    if !extrapolate {
+                        return Err(format!(
+                            "board mode {a} ({hz:.2} Hz) lies outside the {lo:.2}-{hi:.2} Hz the support-loss claim was measured over ({src}); declare extrapolate-frequency or the board refuses; no authored damping replaces it"
+                        ));
+                    }
+                    support_extrapolated_count += 1;
+                }
+                (*eta, None)
+            }
+            SupportLoss::Unknown {
+                reference_total_eta: (_, ref_hi),
+                ..
+            } => (0.0, Some(*ref_hi)),
+        };
+        let added = eta_rad + eta_sup;
+        let m = &mut receipt.modes[a];
+        m.radiation_loss_factor = eta_rad;
+        m.support_loss_factor = eta_sup;
+        m.radiation_ppw = Some(rad[a].minimum_equivalent_disc_ppw);
+        m.radiation_bound_eta = Some(bound_eta);
+        m.loss_factor = m.material_loss_factor + added;
+        m.damping_ratio = 0.5 * m.loss_factor;
+        if let Some((lo, hi)) = m.proxy_bracket {
+            m.proxy_bracket = Some((lo + added, hi + added));
+        }
+        if let Some((lo, hi)) = m.source_bracket {
+            m.source_bracket = Some((lo + added, hi + added));
+        }
+        m.support_residual_bound_eta = sup_bound_hi.map(|ref_hi| (ref_hi - m.loss_factor).max(0.0));
+        source_damping[a] = m.loss_factor * omega[a];
+        if !source_damping[a].is_finite() || source_damping[a] < 0.0 {
+            return Err(format!(
+                "board mode {a} ({hz:.2} Hz): nonfinite or negative total damping"
+            ));
+        }
+    }
+
+    receipt.radiation = Some(radiation.clone());
+    receipt.support = Some(support.clone());
+    receipt.caveats.push(format!(
+        "acoustic radiation loss: {}-sided infinite-baffle Rayleigh area-point resistance (diagonal Re(Z_aa)/omega_a, no cross-mode radiation coupling or finite-case diffraction) on {} cells in gas '{}' (rho={:.6} kg/m^3, c={:.3} m/s); min equivalent-disc ppw {:.2}; max angular truncation bound {:.2e}",
+        sides,
+        surface_areas_m2.len(),
+        radiation.gas_record,
+        radiation.gas.density,
+        radiation.gas.sound_speed,
+        min_ppw,
+        max_rad_bound
+    ));
+    match support {
+        SupportLoss::Claim {
+            eta,
+            domain_hz,
+            receipt: src,
+            ..
+        } => {
+            receipt.caveats.push(format!(
+                "rim/support loss: cited eta={eta:.5} over {:.2}-{:.2} Hz ({src}); {support_extrapolated_count} of {n} modes extrapolated",
+                domain_hz.0, domain_hz.1
+            ));
+        }
+        SupportLoss::Unknown {
+            reference_total_eta: (ref_lo, ref_hi),
+            reason,
+        } => {
+            let max_rem = receipt
+                .modes
+                .iter()
+                .filter_map(|m| m.support_residual_bound_eta)
+                .fold(0.0_f64, f64::max);
+            receipt.caveats.push(format!(
+                "rim/support loss unknown (omitted, eta_support = 0, strict lower bound): {reason}; against cited total-board reference eta {ref_lo:.4}-{ref_hi:.4}, implied residual upper bound max(0, {ref_hi:.4} - eta_mat - eta_rad) is at most {max_rem:.5}"
+            ));
+        }
+    }
+    Ok((source_damping, receipt))
+}
+
+#[cfg(target_arch = "wasm32")]
+#[allow(clippy::too_many_arguments)]
+pub(super) fn resolve_total(
+    _declaration: &LossDeclaration,
+    _parts: &BoardParts<'_>,
+    _model: &PlateModel,
+    _phi: &[Vec<f64>],
+    _omega: &[f64],
+    _assemble: &dyn Fn(&[Stiffener]) -> Result<PlateModel, String>,
+    _surface_positions_m: &[[f64; 2]],
+    _surface_areas_m2: &[f64],
+    _surface_shapes: &[Vec<f64>],
+) -> Result<(Vec<f64>, MaterialLossReceipt), String> {
+    Err("damping,total board preparation with Rayleigh radiation requires native fs-bem; load a pre-baked FSLPBRD2 board file on wasm32".into())
 }

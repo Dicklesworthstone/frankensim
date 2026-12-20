@@ -48,6 +48,60 @@ pub const MAX_MODAL_RAYLEIGH_WORK: u64 = 20_000_000_000;
 /// it is never replaced by a negative or clipped matrix quadratic form.
 pub const MAX_RAYLEIGH_POWER_POLAR_ORDER: usize = 128;
 
+/// Highest polar and half-azimuth order admitted by single-mode diagonal
+/// radiation resistance evaluation (`diagonal_radiation_resistance`). Covers
+/// planar radiators up to `k * D ~ 340` without allocating a pair-distance
+/// triangle or capping the parent modal slice at `MAX_MODAL_RAYLEIGH_FIELDS`.
+pub const MAX_DIAGONAL_RADIATION_ORDER: usize = 512;
+
+/// Single-mode baffled Rayleigh radiation resistance at one modal frequency.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DiagonalRadiationResistance {
+    /// Generalized modal radiation damping `c_rad = sides * Re(Z_1side,aa(omega))` [1/s].
+    /// For a mass-normalized mode at `omega`, `eta_rad = c_rad / omega` and `zeta_rad = eta_rad / 2`.
+    pub resistance_per_s: f64,
+    /// Per-mode radiation loss factor `eta_rad = c_rad / omega` (dimensionless).
+    pub loss_factor: f64,
+    /// Analytic angular truncation bound on `resistance_per_s` [1/s] (exact arithmetic).
+    pub angular_truncation_bound_per_s: f64,
+    /// Minimum equivalent-disc cells per acoustic wavelength at `omega`.
+    pub minimum_equivalent_disc_ppw: f64,
+    /// Number of distinct hemisphere directions evaluated after symmetries.
+    pub angular_directions: usize,
+    /// Upper bound on acoustic size `k * D` used to choose the angular rule.
+    pub acoustic_size_kd: f64,
+}
+
+/// Evaluate one planar mode's baffled Rayleigh radiation resistance
+/// `c_rad = sides * Re(Z_1side,aa(omega))` [1/s] and loss factor `eta_rad = c_rad / omega`
+/// directly from its area quadrature cells, without allocating an `O(cells^2)`
+/// pair-distance table or restricting the caller's slice to `MAX_MODAL_RAYLEIGH_FIELDS`.
+///
+/// Uses the same power-consistent area-point resistance kernel as
+/// [`PreparedSurface::power_consistent_impedance`] and
+/// [`PreparedSurface::coherent_radiated_power`]: exact degree-16 compact
+/// source moments in double-double arithmetic for `k * D <= 0.5`, and positive
+/// hemisphere Gauss-Legendre / periodic-azimuth quadrature for `k * D > 0.5`
+/// with orders chosen from rigorous Bessel/Taylor truncation bounds.
+///
+/// `sides` must be `1` (one radiating half-space) or `2` (two independent equal
+/// half-spaces of an infinite rigid baffle).
+///
+/// # Errors
+/// Invalid medium, frequency, sides, non-matching/empty/nonfinite cell data,
+/// cells coarser than [`MIN_PANELS_PER_WAVELENGTH`], unresolved angular size,
+/// or nonfinite arithmetic.
+pub fn diagonal_radiation_resistance(
+    positions_m: &[[f64; 2]],
+    areas_m2: &[f64],
+    mode_shape: &[f64],
+    omega: f64,
+    medium: Medium,
+    sides: u8,
+) -> Result<DiagonalRadiationResistance, HelmholtzError> {
+    resistance::diagonal_resistance(positions_m, areas_m2, mode_shape, omega, medium, sides)
+}
+
 /// Mean power of the coherent point-area field into one radiating half-space.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CoherentRadiatedPower {

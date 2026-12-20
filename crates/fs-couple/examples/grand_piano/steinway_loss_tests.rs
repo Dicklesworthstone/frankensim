@@ -287,3 +287,127 @@ fn the_shipped_slice_reports_material_damping_against_the_authored_ratio() {
     assert_eq!(receipt.modes.len(), board.reduction.as_ref().unwrap().source_modes);
     assert!(receipt.modes.iter().all(|m| m.loss_factor > 0.0 && m.loss_factor.is_finite()));
 }
+
+// G0/DONE-WHEN (frankensim-gi0p1): missing radiation gas, missing support
+// declaration, invalid gas, or radiation/support rows on a material-only board
+// refuse by name; nothing falls back to 0.015.
+#[test]
+fn total_loss_refuses_missing_radiation_gas_or_support_declaration_by_name() {
+    let materials = reference_materials().unwrap();
+    let mut no_gas = TotalLossPolicy::model_d_reference();
+    no_gas.radiation_gas_record = None;
+    let err = build_with_total_loss(8, true, &materials, &no_gas).err().expect("missing gas must refuse");
+    assert!(err.contains("radiation gas record is missing") && err.contains("no default gas"), "{err}");
+
+    let mut bad_gas = TotalLossPolicy::model_d_reference();
+    bad_gas.radiation_gas_record = Some("mixture 293.15 101325 mole 1 unobtanium 1".into());
+    let err = build_with_total_loss(8, true, &materials, &bad_gas).err().expect("bad gas must refuse");
+    assert!(err.contains("radiation gas record"), "{err}");
+
+    let mut no_support = TotalLossPolicy::model_d_reference();
+    no_support.support = SupportLossPolicy::Refuse;
+    let err = build_with_total_loss(8, true, &materials, &no_support).err().expect("missing support must refuse");
+    assert!(err.contains("rim/support loss is undeclared") && err.contains("no authored damping replaces it"), "{err}");
+
+    let preset = build_with_total_loss(8, true, &materials, &TotalLossPolicy::model_d_reference()).unwrap();
+    assert!(preset.geometry.contains("\ndamping,total\n") && !preset.geometry.contains("damping,0.015"));
+
+    let without_rad: String = preset.geometry.lines().filter(|l| !l.starts_with("radiation-loss,")).collect::<Vec<_>>().join("\n");
+    assert!(BoardGeometry::read(&without_rad).unwrap_err().contains("radiation-loss is undeclared"));
+
+    let without_sup: String = preset.geometry.lines().filter(|l| !l.starts_with("support-loss,")).collect::<Vec<_>>().join("\n");
+    assert!(BoardGeometry::read(&without_sup).unwrap_err().contains("support-loss is undeclared"));
+
+    let on_material = preset.geometry.replacen("\ndamping,total\n", "\ndamping,material\n", 1);
+    assert!(BoardGeometry::read(&on_material).unwrap_err().contains("belong to a damping,total board"));
+}
+
+// G1/DONE-WHEN (frankensim-gi0p1): total per-mode loss equals material +
+// two-sided baffled Rayleigh radiation + support; radiation matches fs-bem's
+// PreparedSurface::power_consistent_impedance diagonal to < 1e-12; swapping
+// the declared gas record moves EVERY mode's radiation share in the exact
+// predicted direction (2x pressure doubles eta_rad; helium drops eta_rad);
+// and the Qiu-vs-Ono source bracket + rim/support bound are printed honestly.
+#[test]
+fn total_loss_adds_rayleigh_radiation_and_gas_swap_moves_radiation_share_as_predicted() {
+    use fs_bem::helmholtz::{Medium, rayleigh_modal::{AreaSample, PreparedSurface}};
+
+    let materials = reference_materials().unwrap();
+    let ref_policy = TotalLossPolicy::model_d_reference();
+    let air_preset = build_with_total_loss(8, true, &materials, &ref_policy).unwrap();
+    let (air_board, air_receipt) = prepared(&air_preset.geometry, 450.0);
+    assert!(air_board.provenance.contains("total damping"));
+    assert!(air_receipt.radiation.is_some() && air_receipt.support.is_some());
+    assert!(air_receipt.modes.len() >= 8);
+
+    // Independent check: compare every mode's eta_rad against PreparedSurface::power_consistent_impedance.
+    let rad_gas = air_receipt.radiation.as_ref().unwrap().gas;
+    let medium = Medium { density: rad_gas.density, sound_speed: rad_gas.sound_speed };
+    let cells: Vec<AreaSample> = air_board.surface.iter().map(|s| AreaSample {
+        position_m: [s.position_m[0], s.position_m[1]],
+        area_m2: s.area_m2,
+        mode_shape: s.mode_shape.clone(),
+    }).collect();
+    let bem_surface = PreparedSurface::new(&cells).unwrap();
+    let n = air_board.modes.len();
+    for (a, (mode, m)) in air_board.modes.iter().zip(&air_receipt.modes).enumerate() {
+        let omega = std::f64::consts::TAU * mode.frequency_hz;
+        let z = bem_surface.power_consistent_impedance(omega, medium).unwrap();
+        let expected_eta_rad = 2.0 * z[a * n + a].re / omega;
+        assert!(
+            (m.radiation_loss_factor / expected_eta_rad - 1.0).abs() < 1.0e-11,
+            "mode {a} ({:.2} Hz): eta_rad {} vs BEM {}",
+            mode.frequency_hz, m.radiation_loss_factor, expected_eta_rad
+        );
+        assert!(
+            ((m.material_loss_factor + m.radiation_loss_factor + m.support_loss_factor) - m.loss_factor).abs() < 1.0e-15,
+            "mode {a}: total != mat + rad + sup"
+        );
+        assert_eq!(m.support_loss_factor, 0.0);
+        assert!(m.radiation_loss_factor > 0.0);
+        let (s_lo, s_hi) = m.source_bracket.expect("Qiu vs Ono source bracket");
+        assert!(s_lo < m.loss_factor && (s_hi - m.loss_factor).abs() < 1.0e-15,
+            "mode {a}: Qiu-vs-Ono bracket ({s_lo}, {s_hi}) vs primary {}", m.loss_factor);
+    }
+
+    // Gas-record swap 1: dry air at 2x pressure (same T and c -> exact 2.0x rho -> exact 2.0x eta_rad).
+    let mut p1_policy = ref_policy.clone();
+    p1_policy.radiation_gas_record = Some("293.15 101325 0".into());
+    let mut p2_policy = ref_policy.clone();
+    p2_policy.radiation_gas_record = Some("293.15 202650 0".into());
+    let (_, r1) = prepared(&build_with_total_loss(8, true, &materials, &p1_policy).unwrap().geometry, 450.0);
+    let (_, r2) = prepared(&build_with_total_loss(8, true, &materials, &p2_policy).unwrap().geometry, 450.0);
+    for (a, (m1, m2)) in r1.modes.iter().zip(&r2.modes).enumerate() {
+        assert_eq!(m1.material_loss_factor, m2.material_loss_factor);
+        assert!((m2.radiation_loss_factor / m1.radiation_loss_factor - 2.0).abs() < 1.0e-12,
+            "mode {a}: 2x pressure must double eta_rad: {} -> {}", m1.radiation_loss_factor, m2.radiation_loss_factor);
+        assert!(m2.loss_factor > m1.loss_factor);
+    }
+
+    // Gas-record swap 2: helium (much lower rho and higher c -> much lower eta_rad) vs CO2 (higher rho, lower c).
+    let mut he_policy = ref_policy.clone();
+    he_policy.radiation_gas_record = Some("mixture 293.15 101325 mole 1 He 1".into());
+    let (_, r_he) = prepared(&build_with_total_loss(8, true, &materials, &he_policy).unwrap().geometry, 450.0);
+    for (a, (m_air, m_he)) in air_receipt.modes.iter().zip(&r_he.modes).enumerate() {
+        assert_eq!(m_air.material_loss_factor, m_he.material_loss_factor);
+        assert!(m_he.radiation_loss_factor < 0.2 * m_air.radiation_loss_factor,
+            "mode {a}: helium eta_rad {} should drop sharply below air {}", m_he.radiation_loss_factor, m_air.radiation_loss_factor);
+        assert!(m_he.loss_factor < m_air.loss_factor);
+    }
+
+    // Cited rim/support claim enters eta_support additively without altering material or radiation shares.
+    let mut cited_policy = ref_policy.clone();
+    cited_policy.support = SupportLossPolicy::Cited {
+        eta: 0.004,
+        domain_hz: (50.0, 5000.0),
+        extrapolate_frequency: false,
+        receipt: "synthetic cited support test fixture".into(),
+    };
+    let (_, r_cited) = prepared(&build_with_total_loss(8, true, &materials, &cited_policy).unwrap().geometry, 450.0);
+    for (a, (m_base, m_sup)) in air_receipt.modes.iter().zip(&r_cited.modes).enumerate() {
+        assert_eq!(m_base.material_loss_factor, m_sup.material_loss_factor);
+        assert_eq!(m_base.radiation_loss_factor, m_sup.radiation_loss_factor);
+        assert!((m_sup.support_loss_factor - 0.004).abs() < 1.0e-15);
+        assert!((m_sup.loss_factor - (m_base.loss_factor + 0.004)).abs() < 1.0e-14, "mode {a}");
+    }
+}

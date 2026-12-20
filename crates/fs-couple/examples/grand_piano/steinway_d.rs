@@ -322,6 +322,64 @@ pub struct LossPolicy {
     pub sugar_pine_loss_unknown: bool,
 }
 
+/// How rim and case support dissipation is declared for a `damping,total` board
+/// (`frankensim-gi0p1`). Nothing falls back to an authored literal.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SupportLossPolicy {
+    /// Refuse: rim/support loss was not declared.
+    Refuse,
+    /// Acknowledge that no measured Steinway Model D rim/case dissipation pack
+    /// exists: omit rim loss (`eta_support = 0`, strict lower bound) and print
+    /// the implied residual upper bound against Boutillon & Ege (2013)'s
+    /// playing-condition total soundboard loss band (0.02 +/- 0.01, i.e. 0.01..0.03).
+    StatedUnknownLowerBound,
+    /// Supply an explicit cited rim/case loss factor claim.
+    Cited {
+        eta: f64,
+        domain_hz: (f64, f64),
+        extrapolate_frequency: bool,
+        receipt: String,
+    },
+}
+
+/// Complete declaration policy for a `damping,total` Model D soundboard
+/// (material + baffled Rayleigh radiation + rim/support, `frankensim-gi0p1`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct TotalLossPolicy {
+    pub material: LossPolicy,
+    /// Number of radiating half-spaces (2 for both faces of the flat baffled board).
+    pub radiation_sides: u8,
+    /// Declared acoustic gas record (`T P RH`, `mixture ...`, etc.); `None` refuses by name.
+    pub radiation_gas_record: Option<String>,
+    pub support: SupportLossPolicy,
+}
+
+impl TotalLossPolicy {
+    /// Reference live-piano total-loss policy: cited wood-loss packs with
+    /// declared frequency extrapolation and stated-unknown sugar pine ribs,
+    /// two-sided baffled Rayleigh radiation in the committed humid air record
+    /// (`ENVIRONMENT_RECORD`), and stated-unknown rim/support lower bound.
+    #[must_use]
+    pub fn model_d_reference() -> Self {
+        Self {
+            material: LossPolicy {
+                extrapolate_frequency: true,
+                sugar_pine_loss_unknown: true,
+            },
+            radiation_sides: 2,
+            radiation_gas_record: Some(ENVIRONMENT_RECORD.trim().to_owned()),
+            support: SupportLossPolicy::StatedUnknownLowerBound,
+        }
+    }
+}
+
+/// What the rim/support hunt established (`unknowns.tsv` u-board-damping).
+const RIM_SUPPORT_UNKNOWN: &str = "no separate Steinway Model D rim/case dissipation pack exists \
+    (crown, rim/plate flexibility and glue slip remain outside this flat-plate image); support loss \
+    is omitted (eta_support = 0, strict lower bound); Boutillon & Ege 2013 (J. Sound Vib. 332:4261, \
+    arXiv:1305.3057 p. 5) report 0.02 +/- 0.01 (0.01..0.03) total playing-condition soundboard loss \
+    factor over several kHz (upright reference, not a Model D measurement)";
+
 /// What the sugar pine hunt tried (pexfp.373); printed in every refusal and receipt.
 const SUGAR_PINE_SEARCHED: &str = "no sugar pine loss source: Bremaud et al. 2012's 98 woods and Bremaud's 2006 \
     thesis (five Pinus species, not lambertiana: a printed composition-proxy bracket only), the FPL Wood Handbook and \
@@ -395,6 +453,27 @@ pub fn model_d_loss_rows(environment: &BoardEnvironment, policy: LossPolicy) -> 
     // Panel R and LR: Ono 1996, board 1; bridges: Ono 1996 hard maple.
     let ono = load_pack(SITKA_LOSS)?;
     let held = "held at its measured state (moisture content not printed; 20-25 C, 50-60 percent RH)";
+    // Source-disagreement bracket (gi0p1): Ono 1996 board 1 along-grain Sitka spruce
+    // beside Qiu 2026 (printed only, never altering the primary damping).
+    let (ono_l_id, _) = claim_at(&ono, "loss_factor_longitudinal", 1049.4)?;
+    let ono_l_point = QueryPoint::new()
+        .with("frequency", 1049.4)
+        .and_then(|p| p.with("source_moisture_condition_known", 0.0))
+        .map_err(|e| e.to_string())?;
+    let ono_l_eta = ono
+        .claims()
+        .query_pinned("loss_factor_longitudinal", &ono_l_point, ono_l_id)
+        .map_err(|e| format!("loss pack {}: {e}", ono.pack_id()))?
+        .evidence
+        .value
+        .value;
+    writeln!(
+        rows,
+        "loss-source-bracket,panel-l,{ono_l_eta:.17e},1.0494e3,1.0494e3,{} {} loss_factor_longitudinal board 1 of two (Qiu 2026 vs Ono 1996 source bracket); {held}",
+        ono.pack_id(),
+        ono.content_hash().to_hex()
+    )
+    .unwrap();
     rows.push_str(&pinned_share("panel-r", &ono, "loss_factor_radial", 231.7, flag, &format!("board 1 of two; {held}"))?);
     rows.push_str(&pinned_share("panel-lr", &ono, "loss_factor_shear_lr", 241.0, flag,
         &format!("board 1 of two, first torsional mode; {held}"))?);
@@ -472,13 +551,78 @@ pub fn model_d_loss_rows(environment: &BoardEnvironment, policy: LossPolicy) -> 
     Ok(rows)
 }
 
+/// The loss rows of a `damping,total` board (`material + radiation + support`,
+/// `frankensim-gi0p1`) at `environment`.
+///
+/// # Errors
+/// Missing or malformed material claims, missing or malformed radiation gas
+/// record, invalid radiating sides, or undeclared rim/support policy refuse by
+/// name; nothing falls back to an authored damping ratio.
+pub fn model_d_total_loss_rows(
+    environment: &BoardEnvironment,
+    policy: &TotalLossPolicy,
+) -> Result<String, String> {
+    let mut rows = model_d_loss_rows(environment, policy.material)?;
+    if !matches!(policy.radiation_sides, 1 | 2) {
+        return Err("radiation_sides must be 1 or 2 for baffled board radiation loss".into());
+    }
+    let Some(gas_record) = policy
+        .radiation_gas_record
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return Err(
+            "radiation gas record is missing: declare a gas record for board radiation loss; no default gas or authored damping replaces it"
+                .into(),
+        );
+    };
+    let mut words = gas_record.split_ascii_whitespace();
+    read_gas_record(&mut words, None, None)
+        .map_err(|e| format!("radiation gas record '{gas_record}': {e}"))?;
+    if words.next().is_some() {
+        return Err(format!(
+            "radiation gas record '{gas_record}' has trailing fields"
+        ));
+    }
+    writeln!(rows, "radiation-loss,{},{gas_record}", policy.radiation_sides).unwrap();
+    match &policy.support {
+        SupportLossPolicy::Refuse => {
+            return Err(format!(
+                "rim/support loss is undeclared: {RIM_SUPPORT_UNKNOWN}; supply SupportLossPolicy::Cited or SupportLossPolicy::StatedUnknownLowerBound; no authored damping replaces it"
+            ));
+        }
+        SupportLossPolicy::StatedUnknownLowerBound => {
+            writeln!(rows, "support-loss,unknown,1.0e-2,3.0e-2,{RIM_SUPPORT_UNKNOWN}").unwrap();
+        }
+        SupportLossPolicy::Cited {
+            eta,
+            domain_hz: (lo, hi),
+            extrapolate_frequency,
+            receipt,
+        } => {
+            let flag = if *extrapolate_frequency {
+                "extrapolate-frequency"
+            } else {
+                "strict"
+            };
+            writeln!(
+                rows,
+                "support-loss,claim,{eta:.17e},{lo:.17e},{hi:.17e},{flag},{receipt}"
+            )
+            .unwrap();
+        }
+    }
+    Ok(rows)
+}
+
 /// `build_with_materials` with the material-loss declaration instead of the
 /// authored damping ratio.
 pub fn build_with_material_loss(divisions: usize, published_contacts: bool, materials: &BoardMaterials,
     policy: LossPolicy) -> Result<Preset, String> {
     if !(4..=32).contains(&divisions) { return Err("Model D mesh divisions must be 4..32".into()); }
     let rows = model_d_loss_rows(&materials.environment, policy)?;
-    build_inner_with_loss(divisions, published_contacts, None, materials, Some(&rows))
+    build_inner_with_loss(divisions, published_contacts, None, materials, Some(("material", &rows)))
 }
 
 /// `build_resolved_with_materials` with the material-loss declaration instead
@@ -490,10 +634,50 @@ pub fn build_resolved_with_material_loss(divisions: usize, maximum_rib_normal_st
     }
     let rows = model_d_loss_rows(&materials.environment, policy)?;
     let gap=resolution::drawing_gap(maximum_rib_normal_step_m,scale(),SLOPE)?;
-    let mut preset=build_inner_with_loss(divisions,published_contacts,Some(gap),materials,Some(&rows))?;
+    let mut preset=build_inner_with_loss(divisions,published_contacts,Some(gap),materials,Some(("material", &rows)))?;
     let note=format!("# mechanical mesh: {divisions} transverse divisions; maximum rib-normal row spacing {maximum_rib_normal_step_m:.17e} m; same source fields resampled, no convergence certificate\n");
     preset.geometry.insert_str(0,&note);
     preset.obj.insert_str(0,&note);
+    Ok(preset)
+}
+
+/// `build_with_materials` with total data-derived loss (`material + radiation + support`,
+/// `frankensim-gi0p1`) instead of the authored damping ratio.
+pub fn build_with_total_loss(
+    divisions: usize,
+    published_contacts: bool,
+    materials: &BoardMaterials,
+    policy: &TotalLossPolicy,
+) -> Result<Preset, String> {
+    if !(4..=32).contains(&divisions) {
+        return Err("Model D mesh divisions must be 4..32".into());
+    }
+    let rows = model_d_total_loss_rows(&materials.environment, policy)?;
+    build_inner_with_loss(divisions, published_contacts, None, materials, Some(("total", &rows)))
+}
+
+/// `build_resolved_with_materials` with total data-derived loss
+/// (`material + radiation + support`, `frankensim-gi0p1`) instead of the
+/// authored damping ratio.
+pub fn build_resolved_with_total_loss(
+    divisions: usize,
+    maximum_rib_normal_step_m: f64,
+    published_contacts: bool,
+    materials: &BoardMaterials,
+    policy: &TotalLossPolicy,
+) -> Result<Preset, String> {
+    if !(4..=64).contains(&divisions) {
+        return Err("resolved Model D mesh divisions must be 4..64".into());
+    }
+    let rows = model_d_total_loss_rows(&materials.environment, policy)?;
+    let gap = resolution::drawing_gap(maximum_rib_normal_step_m, scale(), SLOPE)?;
+    let mut preset =
+        build_inner_with_loss(divisions, published_contacts, Some(gap), materials, Some(("total", &rows)))?;
+    let note = format!(
+        "# mechanical mesh: {divisions} transverse divisions; maximum rib-normal row spacing {maximum_rib_normal_step_m:.17e} m; same source fields resampled, no convergence certificate\n"
+    );
+    preset.geometry.insert_str(0, &note);
+    preset.obj.insert_str(0, &note);
     Ok(preset)
 }
 
@@ -693,9 +877,9 @@ fn build_inner(divisions: usize, published_contacts: bool, maximum_station_gap: 
 }
 
 /// The board source; `loss` rows replace the authored damping with
-/// `damping,material` and its stiffener groups (pexfp.373).
+/// `damping,material` (pexfp.373) or `damping,total` (gi0p1) and its stiffener groups.
 fn build_inner_with_loss(divisions: usize, published_contacts: bool, maximum_station_gap: Option<f64>,
-    materials: &BoardMaterials, loss: Option<&str>) -> Result<Preset,String> {
+    materials: &BoardMaterials, loss: Option<(&str, &str)>) -> Result<Preset,String> {
     let curves=[LONG_BRIDGE,BASS_BRIDGE,CUTOFF];
     let mut levels:Vec<f64>=OUTLINE.iter().copied().map(station).collect();
     levels.extend(RIBS.iter().map(|r|r.0));
@@ -845,7 +1029,10 @@ fn build_inner_with_loss(divisions: usize, published_contacts: bool, maximum_sta
             .expect("board_modal_damping_ratio row in steinway-d-rt0425.preset.tsv");
             writeln!(geometry, "damping,{damping}").unwrap();
         }
-        Some(rows) => { geometry.push_str("damping,material\n"); geometry.push_str(rows); }
+        Some((kind, rows)) => {
+            writeln!(geometry, "damping,{kind}").unwrap();
+            geometry.push_str(rows);
+        }
     }
     let mut obj=String::from("# Source-derived Model D SOUND BOARD assembly, SI metres, z up; not full piano CAD\n# Same flat structural image as the FSB. No invented crown or measured-data claim.\no sitka_spruce_panel\n");
     for (i,p) in xy.iter().enumerate() {

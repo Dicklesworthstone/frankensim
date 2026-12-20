@@ -87,11 +87,13 @@ pub struct BoardGeometry {
     supports: AssemblyOptions,
     bridge_sites: Vec<BridgeSite>,
     /// Authored or measured modal damping ratio, not a fitted geometry result.
-    /// NaN on a `damping,material` board, whose loss is `material_loss`, so a
-    /// stray use of a ratio refuses instead of passing silently.
+    /// NaN on a `damping,material` or `damping,total` board, whose loss is
+    /// `material_loss`, so a stray use of a ratio refuses instead of passing silently.
     damping_ratio: f64,
-    /// The sourced loss shares of a `damping,material` board (pexfp.373).
+    /// The sourced loss shares of a `damping,material` or `damping,total` board.
     material_loss: Option<loss::LossDeclaration>,
+    /// True when the board declares `damping,total` (material + Rayleigh radiation + support).
+    total_loss: bool,
     /// Per triangle: E_L, E_R, nu_LR, G_LR [Pa], thickness [m], grain [rad].
     panel_laws: Vec<[f64; 6]>,
     /// Acoustic integration only; the structural mesh and eigensolve stay fixed.
@@ -195,6 +197,7 @@ impl BoardGeometry {
         let mut support = None;
         let mut damping = None;
         let mut material = false;
+        let mut total = false;
         let mut losses = loss::LossDeclaration::default();
         let mut panel_laws = Vec::new();
         let mut pretension = None;
@@ -291,6 +294,11 @@ impl BoardGeometry {
                         once(&mut damping, f64::NAN, "damping")?;
                         material = true;
                     }
+                    ("damping", 2) if f[1] == "total" => {
+                        once(&mut damping, f64::NAN, "damping")?;
+                        material = true;
+                        total = true;
+                    }
                     ("damping", 2) => {
                         let ratio = scalar(&f, 1)?;
                         if !(0.0..1.0).contains(&ratio) { return Err("damping ratio must be in [0,1)".into()); }
@@ -331,13 +339,18 @@ impl BoardGeometry {
                 if !beams.insert(edge) { return Err("duplicate stiffener segment would double mass and stiffness".into()); }
             }
         }
-        if material {
+        if total {
+            losses.validate_total(stiffeners.len())?;
+        } else if material {
+            if losses.has_total_only_rows() {
+                return Err("radiation-loss and support-loss rows belong to a damping,total board".into());
+            }
             losses.validate(stiffeners.len())?;
         } else if !losses.is_empty() {
-            return Err("loss rows belong to a damping,material board".into());
+            return Err("loss rows belong to a damping,material board (or damping,total)".into());
         }
         Ok(Self {
-            material_loss: material.then_some(losses), panel_laws,
+            material_loss: material.then_some(losses), total_loss: total, panel_laws,
             axial_reduction_ports: Vec::new(),
             provenance: source.ok_or("missing source authority/attribution")?, chart, stiffeners,
             stiffener_mass: stiffener_mass.unwrap_or_default(),
@@ -563,13 +576,38 @@ impl BoardGeometry {
         -> Result<(PreparedBoard, Option<loss::MaterialLossReceipt>), String> {
         self.prepare_core(keys, upper_hz, false, false, false, false, None, None, false)
     }
-    /// `prepare_reduced`, also returning a `damping,material` board's loss receipt.
+    /// `prepare_reduced`, also returning a `damping,material` or `damping,total` board's loss receipt.
     #[allow(dead_code, clippy::too_many_arguments)]
     pub fn prepare_reduced_with_loss_receipt(&self, keys: &[u8], upper_hz: f64, retain_motion: bool,
         mass_equilibrated: bool, consistent_mass: bool, edge_cubic_mass: bool, options: &ritz::RitzOptions)
         -> Result<(PreparedBoard, Option<loss::MaterialLossReceipt>), String> {
         self.prepare_core(keys, upper_hz, retain_motion, mass_equilibrated, consistent_mass, edge_cubic_mass,
             Some(options), None, false)
+    }
+    /// `prepare_reduced_with_ports`, also returning a `damping,material` or `damping,total` board's loss receipt.
+    #[allow(dead_code, clippy::too_many_arguments)]
+    pub fn prepare_reduced_with_ports_and_loss_receipt(
+        &self,
+        keys: &[u8],
+        upper_hz: f64,
+        retain_motion: bool,
+        mass_equilibrated: bool,
+        consistent_mass: bool,
+        edge_cubic_mass: bool,
+        options: &ritz::RitzOptions,
+        frames: Option<&[motion::SourceBridgeFrame]>,
+    ) -> Result<(PreparedBoard, Option<loss::MaterialLossReceipt>), String> {
+        self.prepare_core(
+            keys,
+            upper_hz,
+            retain_motion,
+            mass_equilibrated,
+            consistent_mass,
+            edge_cubic_mass,
+            Some(options),
+            frames,
+            false,
+        )
     }
     fn prepare_inner(
         &self,
@@ -677,8 +715,9 @@ impl BoardGeometry {
         } else if report.modes.is_empty() || report.modes.len() > MAX_BOARD_MODES {
             return Err(format!("certified band contains {} modes; runtime admits 1..={MAX_BOARD_MODES}; choose a narrower explicit band", report.modes.len()));
         }
-        // A damping,material board resolves its loss once, on the complete
-        // source slice; an authored board keeps its one ratio on every mode.
+        // A damping,material or damping,total board resolves its loss once, on
+        // the complete source slice; an authored board keeps its one ratio on every mode.
+        let quadrature = acoustic_triangle_weights(self.acoustic_refinement_levels);
         let material = match &self.material_loss {
             None => None,
             Some(declaration) => {
@@ -686,7 +725,52 @@ impl BoardGeometry {
                 let omega: Vec<f64> = report.modes.iter().map(|pair| det::sqrt(pair.lambda)).collect();
                 let parts = loss::BoardParts { mesh: &self.chart.mesh, panel: &self.panel_laws,
                     stiffeners: &self.stiffeners };
-                Some(loss::resolve(declaration, &parts, &model, &phi, &omega, &assemble)?)
+                if self.total_loss {
+                    let mesh = &self.chart.mesh;
+                    let cell_count = quadrature.len() * mesh.tris.len();
+                    let mut positions_m = Vec::with_capacity(cell_count);
+                    let mut areas_m2 = Vec::with_capacity(cell_count);
+                    let mut shapes: Vec<Vec<f64>> = (0..report.modes.len())
+                        .map(|_| Vec::with_capacity(cell_count))
+                        .collect();
+                    for tri in &mesh.tris {
+                        let area = triangle_area(mesh, *tri) / quadrature.len() as f64;
+                        for &weights in &quadrature {
+                            let mut pos = [0.0; 2];
+                            for i in 0..3 {
+                                pos[0] += weights[i] * mesh.nodes[tri[i]].0;
+                                pos[1] += weights[i] * mesh.nodes[tri[i]].1;
+                            }
+                            positions_m.push(pos);
+                            areas_m2.push(area);
+                            let cubic_shape = edge_cubic_transverse_mass
+                                .then(|| cubic_triangle_shape(mesh, *tri, weights));
+                            for (a, pair) in report.modes.iter().enumerate() {
+                                let w = if let Some(coefficients) = &cubic_shape {
+                                    local_shape_displacement(&model, &pair.phi, *tri, coefficients)
+                                } else {
+                                    (0..3)
+                                        .map(|i| weights[i] * nodal_displacement(&model, &pair.phi, tri[i]))
+                                        .sum()
+                                };
+                                shapes[a].push(w);
+                            }
+                        }
+                    }
+                    Some(loss::resolve_total(
+                        declaration,
+                        &parts,
+                        &model,
+                        &phi,
+                        &omega,
+                        &assemble,
+                        &positions_m,
+                        &areas_m2,
+                        &shapes,
+                    )?)
+                } else {
+                    Some(loss::resolve(declaration, &parts, &model, &phi, &omega, &assemble)?)
+                }
             }
         };
         let source_damping: Vec<f64> = match &material {
@@ -773,7 +857,6 @@ impl BoardGeometry {
         // The chosen symmetric cubic interior rule makes this positive
         // three-point rule reproduce its exact area mean; fs-plate proves
         // that identity for every local displacement DOF.
-        let quadrature = acoustic_triangle_weights(self.acoustic_refinement_levels);
         let mut surface = Vec::with_capacity(quadrature.len() * mesh.tris.len());
         for tri in &mesh.tris {
             let area = triangle_area(mesh, *tri) / quadrature.len() as f64;
@@ -851,12 +934,25 @@ impl BoardGeometry {
                 self.acoustic_refinement_levels, surface.len()));
         }
         if let Some((_, receipt)) = &material {
-            provenance.push_str(&format!("; damping from material loss shares on {} source modes (pexfp.373): {}; {} caveats",
-                receipt.modes.len(), receipt.shares.iter().map(|(name, share)| match share {
-                    loss::ShareLoss::Claim { eta, extrapolate, .. } =>
-                        format!("{name} {eta:.5}{}", if *extrapolate { " extrapolate-frequency" } else { "" }),
-                    loss::ShareLoss::Unknown { .. } => format!("{name} unknown"),
-                }).collect::<Vec<_>>().join(", "), receipt.caveats.len()));
+            let shares_summary = receipt.shares.iter().map(|(name, share)| match share {
+                loss::ShareLoss::Claim { eta, extrapolate, .. } =>
+                    format!("{name} {eta:.5}{}", if *extrapolate { " extrapolate-frequency" } else { "" }),
+                loss::ShareLoss::Unknown { .. } => format!("{name} unknown"),
+            }).collect::<Vec<_>>().join(", ");
+            if let (Some(rad), Some(sup)) = (&receipt.radiation, &receipt.support) {
+                let sup_desc = match sup {
+                    loss::SupportLoss::Claim { eta, .. } => format!("support cited eta={eta:.5}"),
+                    loss::SupportLoss::Unknown { reference_total_eta: (lo, hi), .. } =>
+                        format!("support unknown lower bound (0; ref total eta {lo:.4}-{hi:.4})"),
+                };
+                provenance.push_str(&format!(
+                    "; total damping (material + {}-sided baffled Rayleigh radiation in '{}' [rho={:.5} kg/m^3, c={:.2} m/s] + {sup_desc}) on {} source modes (gi0p1/pexfp.373): {shares_summary}; {} caveats",
+                    rad.sides, rad.gas_record, rad.gas.density, rad.gas.sound_speed, receipt.modes.len(), receipt.caveats.len()
+                ));
+            } else {
+                provenance.push_str(&format!("; damping from material loss shares on {} source modes (pexfp.373): {shares_summary}; {} caveats",
+                    receipt.modes.len(), receipt.caveats.len()));
+            }
         }
         let (physical_damping, reduction) = if let Some(value) = reduced {
             provenance.push_str(&format!("; explicit bridge-driven Ritz projection: {} source modes, {} retained, {} unchanged low modes; mixed tail intervals certify the projected pencil only",
