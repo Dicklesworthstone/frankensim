@@ -22,6 +22,24 @@ const WHITE_DIP: f64 = 0.010;
 const PEDAL_DIP: f64 = 0.018;
 type Failure = Box<dyn std::error::Error>;
 
+/// m00 of hammer_shank::Prepared, in crown translation. The launch
+/// projects onto the rigid mode of that same beam, with zero bend speed.
+/// Values here describe Geometry::published, including head eccentricity.
+fn reflected_head(head: f64) -> f64 {
+    let l = 0.086;
+    head * (1. + (0.040_f64 / l).powi(2))
+        + 560. * (32.38e-6 * l / 3. + 83.44e-12 / l)
+}
+
+// Steinway Spirio's one-third actuator Contact Point is the beginning
+// of felt separation. Assume proportional trapwork, a sixth of a throw of
+// free play and another sixth to clear the thickest wedges. LivePiano's
+// control is normalized *pad unloading*, not normalized pedal displacement.
+fn damper_lift(travel: f64) -> f64 {
+    let x = (3. * travel / PEDAL_DIP - 0.5).clamp(0., 1.);
+    x * x * (3. - 2. * x)
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Intent {
     index: usize,
@@ -33,6 +51,8 @@ struct Intent {
     hammer: f64,
     lateral: f64,
     depth: f64,
+    /// Absolute sagittal inclinations from the shared palm solve.
+    pitches: Option<[f64; 3]>,
 }
 
 // Measured linear flexor moment arms in mm, Franko et al., 2011,
@@ -76,6 +96,7 @@ impl Intent {
                 1.29 - 0.28 * spread,
             ]
         };
+        let angle = self.pitches.unwrap_or(angle);
         let (mut angle_rate, mut normal, mut inward, mut inertia, mut excursion) =
             (0., 0., 0., 0., 0.);
         for j in 0..3 {
@@ -118,7 +139,7 @@ impl Intent {
             },
             lever: Lever {
                 arm,
-                mass_kg: 0.074 + self.hammer * RATIO * RATIO,
+                mass_kg: 0.074 + reflected_head(self.hammer) * RATIO * RATIO,
                 travel_m: WHITE_DIP,
                 return_n: 0.365,
                 spring_n_m: 8.,
@@ -216,7 +237,7 @@ impl Performance {
         self.events.push((launch, "note_on", a.key, v));
         // The payload leaves with its own velocity. Its kinetic energy
         // is removed from the reflected inertia exactly once.
-        m.lever.mass_kg -= a.hammer * RATIO * RATIO;
+        m.lever.mass_kg -= reflected_head(a.hammer) * RATIO * RATIO;
         let hold = WHITE_DIP * m.lever.arm + 0.0021;
         let release = a.lift - start;
         if release < escaped + 0.012 || start < 0. {
@@ -236,7 +257,7 @@ impl Performance {
             Some(&mut trace),
         )?;
         self.save(
-            a.index, a.key, a.digit, start, launch, motor, v, a.hammer, m, &trace,
+            a.index, a.key, a.digit, start, launch, motor, v, reflected_head(a.hammer), m, &trace,
         )
     }
 
@@ -351,7 +372,7 @@ impl Performance {
             let [a, b, d] = f[..] else {
                 return Err("expected a pedal arc".into());
             };
-            if a < end || b < a + 0.11 || !(0.0..=1.).contains(&d) || !b.is_finite() || b > 610. {
+            if !a.is_finite() || a < end || b < a + 0.11 || !(0.0..=1.).contains(&d) || !b.is_finite() || b > 610. {
                 return Err(format!("invalid pedal arc {a}–{b}").into());
             }
             moves.push((a, b, d));
@@ -384,7 +405,7 @@ impl Performance {
         // The damper system reads travel, including partial returns.
         let mut last = 0.;
         for (i, (u, _)) in trace.data.iter().enumerate() {
-            let depth = (u[2] / PEDAL_DIP).clamp(0., 1.);
+            let depth = damper_lift(u[2]);
             if (depth - last).abs() > 0.0001 || (depth == 0. && last != 0.) {
                 self.events
                     .push((sample(i as f64 / OBSERVE), "sustain", 0, depth));
@@ -421,8 +442,8 @@ fn main() -> Result<(), Failure> {
         .skip(1)
     {
         let f: Vec<_> = line.split(',').collect();
-        if f.len() != 9 {
-            return Err("expected 9 fields per finger".into());
+        if !matches!(f.len(), 9 | 12) {
+            return Err("expected nine fields plus optional three joint angles".into());
         }
         let a = Intent {
             index: f[0].parse()?,
@@ -434,10 +455,22 @@ fn main() -> Result<(), Failure> {
             hammer: f[6].parse()?,
             lateral: f[7].parse()?,
             depth: f[8].parse()?,
+            pitches: if f.len() == 12 {
+                Some([f[9].parse()?, f[10].parse()?, f[11].parse()?])
+            } else {
+                None
+            },
         };
         if !(1..=5).contains(&a.digit)
             || !(21..=108).contains(&a.key)
             || !(0.1..=5.).contains(&a.aim)
+            || !(0.0..=610.).contains(&a.when)
+            || !(a.when..=610.).contains(&a.lift)
+            || !(0.0..=0.145).contains(&a.depth)
+            || !(0.0..=0.15).contains(&a.lateral.abs())
+            || !(0.001..=0.05).contains(&a.hammer)
+            || a.pitches.is_some_and(|v| v.iter().any(|p| !p.is_finite()))
+            || !(0.008..=0.2).contains(&a.assembly().limb.jacobian)
         {
             return Err(format!("invalid finger {a:?}").into());
         }
