@@ -685,6 +685,30 @@ def soaked_stiffness_ratio():
     return (bend * float(wet[4]) / float(values["E_L_wet"]["value"]) + arch) / (bend + arch)
 
 
+# One breath through the opening E, the upper turn and the quieter reply.
+# Seconds from the first attack, fractions of the player's wind and unloaded
+# opening. Leave room to swell *after* releasing the tongue. The low As have
+# their own change of register and don't follow this upper line.
+OPENING = (
+    (0.05, 0.60), (0.17, 0.61), (0.32, 1.03), (0.62, 0.97),
+    (0.81, 0.86), (0.97, 1.00), (1.17, 0.92), (1.37, 0.95),
+    (1.57, 1.07), (2.04, 1.09), (2.13, 1.06), (2.30, 0.68),
+    (2.52, 0.80), (2.72, 0.73), (2.92, 0.82), (3.13, 0.79), (3.33, 0.85),
+)
+
+
+def ease(u):
+    u = min(1, max(0, u))
+    return u * u * (3 - 2 * u)
+
+
+def opening_breath(seconds):
+    for (t, p), (end, q) in pairwise(OPENING):
+        if seconds <= end:
+            return p + (q - p) * ease((seconds - t) / (end - t))
+    return OPENING[-1][1]
+
+
 def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False, phrased=False):
     # Keep the lower-register attacks when reading the revised score clock.
     bass_reply = bass_reply or phrased
@@ -814,6 +838,9 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
         return round(RATE * (0.005 if joined else 0.012 if m > 73 else 0.030 if m <= 65 else 0.020))
 
     for i, (t, d, m, b, j, join) in enumerate(track):
+        if not i or track[i - 1][3:5] != (b, j):
+            bar_start = i
+        ordinal = i - bar_start + 1
         k, p, g, z = position(i)
         span = d / RATE
         # On A, B-flat and sustained C the old lip motion excited competing
@@ -1010,15 +1037,15 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
                     # The keys take another 10 ms to travel to their seats.
                     if age < 0.015:
                         pads |= (1 << 8) | (1 << 9)
-                    ease = 0.85 if age < 0.015 else 1
+                    release = 0.85 if age < 0.015 else 1
                     if bass_reply and b in (1, 2):
                         # Let the wind return over 75 ms as the jaw opens.
                         # The second A answers more quietly.
                         u = min(1, max(0, (age - 0.015) / 0.075))
                         level = 0.90 if b == 1 else 0.865
-                        ease = 0.833 + (level - 0.833) * u * u * (3 - 2 * u)
-                    pressure *= ease
-                    height *= ease
+                        release = 0.833 + (level - 0.833) * u * u * (3 - 2 * u)
+                    pressure *= release
+                    height *= release
                 if bass_reply and b in (2, 3) and m == 68 and previous == 77:
                     # On the descent from F5, briefly leave holes 9–11
                     # open above the G-sharp key to break the upper mode.
@@ -1127,6 +1154,50 @@ def gestures(notes, seconds, cantabile=False, soaked=False, *, bass_reply=False,
             if phrased and j == 3 and b in (1, 3, 5) and m == 68:
                 # Lean away from the attack, easing into the G sharp.
                 level = 1 - 0.22 * (1 - max(0, clock - t) / d) ** 2
+                pressure *= level
+                height *= level
+            if phrased:
+                age = max(0, clock - t) / RATE
+                progress = age / span
+                level = 1
+                if j == 1 and b == 1 and m > 69:
+                    level = opening_breath((clock - track[0][0]) / RATE)
+                elif j == 1 and b in (1, 2) and m == 69 and track[i - 1][2] == 76:
+                    # Leave hole 17 open on the two bass replies. Bring
+                    # the air back after venting the upper resonance.
+                    pads |= 1 << 16
+                    level += (0.08 if b == 1 else 0.04) * ease(age / 0.10)
+                elif j == 1 and b in (9, 10, 21, 26, 27, 29, 30) and ordinal > 9 and 71 <= m <= 84:
+                    # Echo the treble over the new bass. Keep the breath
+                    # behind the high E and recover into the next bar.
+                    depth = 0.24 if b in (9, 10, 29, 30) else 0.16
+                    level -= depth * (1 - ease((ordinal - 14 + progress) / 3))
+                elif j == 2 and b in (51, 52) and m == 76:
+                    # The repeated E is an accompaniment to a moving line.
+                    level = 0.83 + 0.15 * ease((ordinal - 5 + progress) / 7)
+                elif j == 3:
+                    if b in (1, 5, 35) and m == 69:
+                        level = 0.90 + 0.13 * ease(progress)
+                        height *= 0.977 + 0.023 * ease(progress)
+                    elif b in (1, 3, 5, 35) and m in (71, 72, 74, 76):
+                        level = 0.91 + 0.09 * ease(progress)
+                    elif b in (11, 13, 41, 43) and m >= 72:
+                        # Start the cascading thirds under the sustained
+                        # voice, growing into the descending answer.
+                        level = 0.74 + 0.28 * ease((ordinal - 2 + progress) / 5)
+                elif j == 4 and b in (3, 4, 57, 58) and m in (72, 74, 76):
+                    # Let the upper answer lift clear of the low E–F turn.
+                    level = 1 - 0.15 * ease(progress)
+                # A tongued low G sharp or A can start with an upper
+                # resonance beating against the new note. Clear holes
+                # 9–11 briefly, then relax the jaw. Keep the two opening
+                # bass releases above, and don't interrupt slurs.
+                opening_bass = j == 1 and b in (1, 2) and m == 69 and track[i - 1][2] == 76
+                if not join and not opening_bass and (m == 68 or (m == 69 and span < 0.5)):
+                    if age < 0.015:
+                        pads |= 7 << 8
+                    hold, relax = (0.04, 0.15) if j == 3 else (0.025, 0.10)
+                    height *= 1 - 0.04 * (1 - ease((age - hold) / relax))
                 pressure *= level
                 height *= level
             if phrased and (j, b, m) == (3, 7, 67) and span > 0.5:

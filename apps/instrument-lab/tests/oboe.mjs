@@ -586,6 +586,11 @@ try {
             const after = frequency(windowAt(i, 60, 1920, false));
             assert(before > 640 && before < 680 && after > 400 && after < 430,
               "Sarabande bar " + bar + " E–G sharp at " + before + " and " + after + " Hz");
+            // A pitch estimate near 425 Hz can hide a second line near
+            // 805 Hz. Keep the real second harmonic outside this band.
+            const onset = windowAt(i, 40, 4560);
+            const split = power(770, 822, onset) / power(390, 456, onset);
+            assert(split < 0.1, "Competing G sharp in Sarabande bar " + bar + ", power ratio " + split);
           }
           // Compare the returning C–E–F across unequal bar clocks.
           // The soft answer must still speak at the over-keys seat.
@@ -605,8 +610,13 @@ try {
           assert.deepEqual([held[2], flick[2], next[2]], [80, 81, 68]);
           assert(held[1] > 0.75 * 48000 && flick[1] < 0.15 * 48000);
           assert(next[0] - flick[0] - flick[1] > 0.55 * 48000);
-          // The fingering alone leaves a loud second accent on A.
           const power60 = (i, ms) => windowAt(i, ms, 2880, false).reduce((sum, x) => sum + x * x, 0);
+          // G3. The first E should speak softly and grow before the leap.
+          // Compare the two slurred As at the same age, well before G sharp.
+          const swell = 10 * Math.log10(power60(0, 280) / power60(0, 90));
+          const response = 10 * Math.log10(power60(9, 90) / power60(1, 90));
+          assert(swell > 5 && swell < 15, "First E growth was " + swell + " dB");
+          assert(response < -3 && response > -10, "Opening A response was " + response + " dB");
           // In the opening slur the reed used to lose its oscillation
           // just as the pad moved. Check the onset against the new E.
           const connected = writtenIndex(3, 2, 2);
