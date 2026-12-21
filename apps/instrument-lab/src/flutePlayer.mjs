@@ -26,6 +26,9 @@ export class Flutist {
     this.upperUntil=0;
     this.level=this.breath=1;
     this.vibrato=this.depth=.5;
+    this.air=this.airGoal=1;
+    this.bend=this.bendGoal=this.roll=this.rollGoal=0;
+    this.releaseMs=44;
     const p=this.positions[this.key-62];
     this.next=new Float64Array(x.memory.buffer,x.buffer(6),21);
     this.next.set(p.attack);
@@ -119,7 +122,7 @@ export class Flutist {
     this.level+=.055*(this.breath-this.level);
     this.vibrato+=.04*(this.depth-this.vibrato);
     if(!this.down){
-      u[0]=this.from[0]*(1-ease(t/44));
+      u[0]=this.from[0]*(1-ease(t/this.releaseMs));
       return;
     }
     const p=this.positions[this.key-62], a=t-this.lead;
@@ -221,6 +224,22 @@ export class Flutist {
       const sub=this.time++%48;
       if(!sub){
         this.knot();
+        if(this.down){
+          // Slew expression on the same millisecond clock as the
+          // tongue. Aim relative to the moving slot, then let the lip
+          // mechanics resolve the motion. Never retune the resonator.
+          const u=this.next;
+          this.air+=.09*(this.airGoal-this.air);
+          this.bend+=.04*(this.bendGoal-this.bend);
+          this.roll+=.04*(this.rollGoal-this.roll);
+          if(this.airGoal===0&&this.air<.001)this.air=0;
+          u[0]*=this.air**2;
+          if(this.bend||this.roll){
+            const body=ease((this.age-this.lead-30)/75);
+            u[1]=Math.min(.009874,u[1]*(1-.065*this.bend*body));
+            u[4]=Math.max(-.01*u[2],Math.min(.49*u[2],u[4]+.14*this.roll*body*u[2]));
+          }
+        }
         // The fingering is a command. A new note never resets the
         // tendon, fingertip, key or lip velocities in the Wasm player.
         const closeIndex=this.down&&this.risingG&&this.departing===74&&this.slur&&this.age<=7;
@@ -253,7 +272,13 @@ export class LiveVoice extends Flutist {
     this.remaining=0;
     this.block=0;
   }
-  play({key,breath,vibrato,overlap,articulation,restrike}){
+  play({key,breath,vibrato,overlap,articulation,restrike,bend=0,roll=0,air=1,releaseMs=44}){
+    if(key){
+      if(!this.down)this.air=air;
+      this.bendGoal=bend;
+      this.rollGoal=roll;
+      this.airGoal=air;
+    }else if(this.down&&this.releaseAt===Infinity)this.releaseMs=releaseMs;
     this.gesture(key,breath,vibrato,overlap,articulation,restrike);
     if(key){
       this.resting=false;

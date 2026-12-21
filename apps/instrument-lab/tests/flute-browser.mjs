@@ -1,6 +1,7 @@
 // G3. Run against the built studio with node tests/flute-browser.mjs <studio URL>
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { silenceSpeakers } from './silent-speakers.mjs';
 
 const {chromium}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||'playwright');
 const browser=await chromium.launch({executablePath:process.env.CHROME,
@@ -11,6 +12,7 @@ try{
   const errors=[],captures=[];
   page.on('pageerror',err=>errors.push(err.message));
   page.on('request',r=>{if(/\/lens-\d+\.bin/.test(r.url()))captures.push(r.url());});
+  await page.addInitScript(silenceSpeakers);
   await page.addInitScript(()=>{
     // Observe the real source. Even an immediate stop/start at the same
     // cursor must fail, as must disconnecting it without stopping it.

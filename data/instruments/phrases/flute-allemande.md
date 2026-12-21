@@ -52,6 +52,38 @@ solutions. The browser plays the original lossless tracks at unity.
    in [the playable flute](https://frankensim.org/flute/play/). In **High**,
    tap **G T G** close together in **Legato**, then try **Tongued**.
 
+## Playing from a controller
+
+Open [Play the flute](https://frankensim.org/flute/play/). Allow access
+with **MIDI**. If already allowed, click **Enable MIDI sound** or play
+a key to start audio. A prior grant opens all connected inputs without
+a prompt. You can play with keys or touch even if MIDI is unavailable.
+Hold A5 on a controller, press G sharp and lift that finger. In Auto the
+player connects the three notes on one breath. In Tongued you hear the
+two new attacks. Escape releases every key.
+
+These live mappings are **uncalibrated** playing choices. The MIDI 1.0
+and MPE messages describe gestures. They never set a frequency or scale
+the sound leaving the instrument.
+
+| Input | Movement of the player |
+| --- | --- |
+| Note on, 62–86 (D4–D6) | Choose the fingering and lip targets. The last press wins, including touch and typing. Return to the most recent held finger on release. Repeat the same note to tongue it. |
+| Velocity, CC 2/34 breath | Velocity asks for 86–110% support. A breath controller takes over that range and tapers the pressure to zero in the lowest eighth of its travel. |
+| Channel or key pressure, CC 11/43 expression, CC 67 soft | Pressure adds up to eight percentage points to support. Expression can take off 16 points and the soft pedal 12. Keep the resulting support between 86% and 110% before the breath taper. Pressure in pascals scales with the square of the speed request. |
+| CC 1/33 modulation | Depth of the player’s pulse in pressure, lip reach and jet aim. |
+| Pitch bend, RPN 0 | Shorten the lip-to-edge distance for upward travel, lengthen it for downward travel. Ease in after the attack. Limit the change to 6.5% using tanh of half the bend in semitones. The resulting bend can be just a few cents. |
+| CC 74, MPE slide | Shift the aim by up to 14% of slot height to change how much of the jet falls on each side of the edge. |
+| Note off, CC 64 sustain, CC 66 sostenuto | A fast release closes the tongue in 24 ms, a slow one in 44 ms. Half-pedal travel progressively slows that gesture. From 64 upwards sustain holds the fingering. Sostenuto catches just the keys held as the pedal goes down. |
+| CC 120, 123, 121 | The first two clear the channel’s keys, even under the pedal. The third releases the pedals and returns controls to rest. |
+
+CC pairs use 14 bits when the fine value arrives. RPN 6 configures the
+MPE zones. The default lower zone uses channel 1 for common gestures
+and channels 2–16 for individual notes, with bend ranges of 2 and 48
+semitones respectively. A separate pedalboard or breath box can supply
+controls until it starts sending notes of its own. On disconnect the
+player lets go of that input’s keys and pedals.
+
 ## From a material card to the air column
 
 The silver reference uses `silver-pure-smith-fickett-nist1995`. The other

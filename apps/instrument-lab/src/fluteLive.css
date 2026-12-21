@@ -30,7 +30,11 @@ header a:hover{text-decoration:underline}
 .options{display:flex;justify-content:flex-end;gap:5px}
 #midi[hidden]{display:none}
 #midi[aria-pressed=true]{color:var(--mint);border-color:#79dcc24a}
-#midi-status:not(:empty){margin-top:10px;color:var(--mint);font-size:13px}
+.midi-line{display:flex;align-items:center;flex-wrap:wrap;gap:0 12px;font-size:13px;overflow-wrap:anywhere}
+.midi-line>:not(:empty){margin-top:10px}
+#midi-status{color:var(--mint)}
+#midi-playing{color:var(--gold)}
+#midi-enable[hidden]{display:none}
 #room[aria-pressed=true]{background:#62cebe17;border-color:#79dcc24a;color:var(--mint)}
 #keyboard{position:relative;display:flex;gap:2px;margin:0 16px 16px;height:clamp(137px,18vh,201px);background:#091017;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none}
 #keyboard button{flex:1;min-width:0;display:flex;justify-content:flex-end;align-items:center;flex-direction:column;font:600 13px Inter;gap:5px;touch-action:none;padding:0 0 13px;color:#3a484b;background:linear-gradient(#c5c6bd,#edeae0 22%,#fffdf5 86%,#f2ecdf);border:none;border-radius:4px 4px 8px 8px;box-shadow:inset 0 -6px #bcb8b0,inset 0 0 0 1px #0002;transition:background-color 80ms}

@@ -6,6 +6,9 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
 import { Flutist, LiveVoice, packetSize } from '../src/flutePlayer.mjs';
+import { fluteExpression, tongueRelease } from '../src/fluteMidi.ts';
+import { decodeMidiExpression } from '../src/live/midiInput.ts';
+import { monophonicMidi } from '../src/live/monophonicMidi.ts';
 
 const card=JSON.parse(execFileSync('python3',[fileURLToPath(new URL('../tools/flute_live.py',import.meta.url))]));
 const module=new WebAssembly.Module(readFileSync(process.env.FLUTE_WASM||
@@ -226,6 +229,48 @@ test('G3. A second note-on tongues the held pitch, a breath update does not',()=
   for(let i=0;i<20;i++)voice.render(48,false);
   assert.ok(voice.next[0]>0);
   assert.equal(voice.airAge,188);
+});
+
+test('G3. MPE shapes a held jet, including a breath cut and a half-pedal release',()=>{
+  const held=new Map(),v=new LiveVoice(module,card);
+  let lift;
+  const attach=monophonicMidi(held,{
+    available:()=>true,supports:n=>n>=62&&n<=86,outside:assert.fail,
+    changed:(_,velocity)=>{lift=velocity;},
+  });
+  const send=port=>(...data)=>port.accept(decodeMidiExpression(data),0);
+  const key=send(attach('a','Keys')),pedal=send(attach('b','Breath'));
+  const controls=()=>fluteExpression([...held.values()].at(-1).read());
+  function blow(){
+    const {level,...expression}=controls();
+    v.play({key:69,breath:level/100,...expression});
+    for(let i=0;i<90;i++)v.render(128,false);
+    assert.ok(v.audio.every(Number.isFinite));
+    return [...v.next];
+  }
+  key(0x91,69,64);
+  const start=blow(),neutral=controls();
+  key(0xd2,127);key(0xb2,74,127);key(0xe2,127,127);
+  assert.deepEqual(controls(),neutral,'another member cannot move these lips');
+  key(0xe1,0,96);key(0xb1,74,127);
+  const bent=blow();
+  assert.ok(bent[1]<start[1]&&bent[4]>start[4]);
+  assert.deepEqual(bent.slice(5),start.slice(5),'fingering stays put');
+  key(0xa1,69,127);
+  assert.ok(blow()[0]>bent[0]);
+  key(0xb1,121,0);
+  assert.deepEqual(controls(),neutral);
+  pedal(0xb0,2,0);
+  assert.equal(blow()[0],0);
+  pedal(0xb0,2,64);pedal(0xb0,34,96);
+  assert.equal(controls().level,86+24*(64*128+96)/16383);
+  assert.ok(blow()[0]>0&&v.audio.some(x=>Math.abs(x)>.001));
+  assert.equal(v.airAge,5*240,'expression did not re-tongue the note');
+  pedal(0xb0,64,127);key(0x81,69,127);
+  assert.equal(held.size,1);
+  pedal(0xb0,64,32);
+  assert.equal(held.size,0);
+  assert.equal(tongueRelease(lift),24+20*64/127);
 });
 
 test('G3. Re-tonguing during a key exchange keeps the fingers moving',()=>{

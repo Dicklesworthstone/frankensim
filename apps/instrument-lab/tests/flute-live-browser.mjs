@@ -1,7 +1,8 @@
 // G3/G5. node tests/flute-live-browser.mjs <play URL>. Tap the actual
-// worklet's dry stereo output, maintaining its normal path to the speakers.
+// worklet's dry stereo output upstream of the silent speaker gate.
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
+import { silenceSpeakers } from './silent-speakers.mjs';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { Flutist, packetSize } from '../src/flutePlayer.mjs';
@@ -15,7 +16,14 @@ try{
   const errors=[],files=[];
   page.on('pageerror',e=>errors.push(e.message));
   page.on('request',r=>{if(/\.(flac|mp3|wav|bin)(\?|$)/.test(r.url()))files.push(r.url());});
+  await page.addInitScript(silenceSpeakers);
   await page.addInitScript(()=>{
+    const input=Object.assign(new EventTarget(),{id:'a',name:'Keys',state:'connected',
+      connection:'closed',async open(){this.connection='open';return this;}});
+    const access=Object.assign(new EventTarget(),{inputs:new Map([[input.id,input]])});
+    Object.defineProperty(navigator,'permissions',{value:{query:async()=>({state:'prompt'})}});
+    Object.defineProperty(navigator,'requestMIDIAccess',{value:async()=>access});
+    window.midi=(...bytes)=>input.dispatchEvent(Object.assign(new Event('midimessage'),{data:new Uint8Array(bytes)}));
     // A main-thread ScriptProcessor can drop a whole callback while
     // shaders compile. Observe the exact frames on the audio clock.
     const add=Worklet.prototype.addModule,connect=AudioNode.prototype.connect;
@@ -204,6 +212,25 @@ try{
     if(code)await page.keyboard.up(code);
     assert.equal(await page.textContent('#note'),'—');
   }
+  // The port can be ready before the audio clock. A stale D must
+  // not sound when the visitor is already holding A on channel 2.
+  await page.evaluate(async()=>{
+    await playback.suspend();
+    playback.resume=()=>new Promise(resolve=>{window.resume=()=>resolve(AudioContext.prototype.resume.call(playback));});
+  });
+  await page.click('#midi');
+  await page.waitForFunction(()=>document.querySelector('#midi-status').textContent==='Keys');
+  await page.evaluate(()=>{midi(0x90,62,127);midi(0x80,62,80);midi(0x91,81,127);});
+  assert.equal(await page.textContent('#note'),'A5');
+  assert.match(await page.textContent('#midi-playing'),/Keys · Ch 2/);
+  await page.evaluate(()=>resume());
+  await page.waitForFunction(()=>parseInt(document.querySelector('#pressure').textContent)>0);
+  await page.evaluate(()=>{midi(0xb0,66,127);midi(0x81,81,127);midi(0x92,79,60);midi(0x92,79,0);});
+  assert.equal(await page.textContent('#note'),'A5');
+  await page.evaluate(()=>midi(0xb0,66,0));
+  assert.equal(await page.textContent('#note'),'—');
+  await page.waitForFunction(()=>document.querySelector('#pressure').textContent==='0 Pa');
+  await page.click('#midi');
   assert.equal(await page.getAttribute('#state','data-underruns'),'0');
   // A short tail after a stall cannot reach the usual six-block prefill.
   // Run the actual worklet with one published terminal block.

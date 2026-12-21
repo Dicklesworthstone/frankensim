@@ -3,6 +3,10 @@ import './fluteLive.css';
 import type { Exposure, FluteGeometry } from './fluteTrace';
 import { stage } from './fluteStage';
 import { gallery } from './fluteRoom';
+import { fluteExpression, tongueRelease } from './fluteMidi';
+import { monophonicMidi, type Held } from './live/monophonicMidi';
+import { listenToMidi } from './live/midiPorts';
+import { midiPermission } from './live/midiInput';
 import worklet from './fluteAudio.worklet.js?worker&url';
 
 declare const __FLUTE_INSTRUMENT__:{
@@ -22,22 +26,25 @@ const set=(button:HTMLElement,on:boolean)=>button.setAttribute('aria-pressed',St
 const noteNames=['D','D♯','E','F','F♯','G','G♯','A','A♯','B','C','C♯','D'];
 const codes='AWSDRFTGYHJIK';
 const keys=Array.from(keyboard.querySelectorAll('button'));
-type Finger={index:number; pitch?:number; breath?:number; x?:number; y?:number};
+// Local fingers hold a slot in the switchable row. MIDI is absolute.
+type Finger=Held & {breath?:number; vibrato?:number; x?:number; y?:number};
 const held=new Map<string,Finger>();
 let high=false,shift=false,key=0,shown=0,selected=-1;
-let lastLift='';
+let lastLift='',activeId='';
 let active:Finger|undefined;
-const base=()=>active?.pitch!==undefined?(active.pitch>74?74:62):high!==shift?74:62;
+const base=()=>active?.read?(active.note>74?74:62):high!==shift?74:62;
 function note(index:number){
   return noteNames[index]!+Math.floor((base()+index)/12-1);
 }
 
 let worker:Worker|undefined, context:AudioContext|undefined, wet:GainNode|undefined;
-let ready=false,failed=false;
+let ready=false,failed=false,unlocking=false,deferred=false;
 let input:Worker|MessagePort;
 let pending:Int32Array|undefined;
 function problem(message:string){
   failed=true;
+  silenceMidi(true);
+  midi.disabled=true;
   worker?.terminate();
   if(context?.state!=='closed')void context?.close();
   status.textContent=message;
@@ -119,25 +126,36 @@ for(const touch of touches)touch.onclick=()=>{
     articulation==='tongued'?'Each change gets a fresh attack.':'Overlap notes to slur.';
   if(!key)send(); // End a pending legato hold when leaving that mode.
 };
-function send(overlap=false,style=articulation,restrike=false){
-  const level=active?.breath??breath.valueAsNumber;
-  if(ready&&!failed){
+let expression:ReturnType<typeof fluteExpression>|undefined;
+function send(overlap=false,style=articulation,restrike=false,releaseMs=44){
+  expression=active?.read?fluteExpression(active.read()):undefined;
+  const level=active?.breath??expression?.level??breath.valueAsNumber;
+  const depth=active?.vibrato??expression?.vibrato??vibrato.valueAsNumber/100;
+  // resume() can lose the race with a newly opened controller. Keep
+  // only the current fingering, never a queue of taps to play later.
+  deferred=!!active&&context?.state!=='running';
+  if(ready&&!failed&&!deferred){
     if(pending)Atomics.add(pending,1,1);
-    input.postMessage({key,breath:level/100,vibrato:vibrato.valueAsNumber/100,overlap,articulation:style,restrike});
+    input.postMessage({key,breath:level/100,vibrato:depth,overlap,articulation:style,restrike,
+      bend:expression?.bend,roll:expression?.roll,air:expression?.air,releaseMs});
   }
-  el('breath-value').textContent=level+'%';
+  el('breath-value').textContent=Math.round(level*(expression?.air??1))+'%';
+  el('vibrato-value').textContent=Math.round(depth*100)+'%';
 }
-function display(action:'change'|'press'|'stop'='change'){
+function display(action:'change'|'press'|'stop'='change',release?:number){
   const previous=active;
   active=undefined;
-  for(const finger of held.values())active=finger;
-  const next=active?(active.pitch??base()+active.index):0;
+  for(const [id,finger] of held){active=finger;activeId=id;}
+  if(active)lastLift='';
+  else if(previous&&action!=='stop')lastLift=activeId;
+  const next=active?(active.read?active.note:base()+active.note):0;
   const index=next?next-base():-1;
   if(next!==key||active!==previous||action==='stop'){
     const overlap=!!key&&!!next;
     const restrike=action==='press'&&next===key;
     key=next;
-    send(overlap,action==='stop'?'auto':articulation,restrike);
+    send(overlap,action==='stop'?'auto':articulation,restrike,tongueRelease(release));
+    el('midi-playing').textContent=active?.device?'Playing · '+active.device:'';
     el('note').textContent=index===-1?'—':note(index);
     document.body.classList.toggle('sounding',!!next);
   }
@@ -160,6 +178,10 @@ async function connect(){
   if(!isSecureContext||!window.AudioWorkletNode||!window.WebAssembly)
     throw Error('Open over HTTPS in a browser with Web Audio and Wasm.');
   const ctx=context=new AudioContext({sampleRate:48000,latencyHint:'interactive'});
+  ctx.onstatechange=()=>{
+    enable.hidden=!subscription||ctx.state==='running'||failed;
+    if(ctx.state==='running'&&deferred)send();
+  };
   if(ctx.sampleRate!==48000)throw Error('This flute needs a 48 kHz audio context.');
   const [module]=await Promise.all([
     fetch(__FLUTE_WASM__).then(async response=>{
@@ -222,25 +244,29 @@ async function connect(){
   send();
 }
 function wake(){
-  if(!failed&&context?.state!=='running')void context?.resume().catch(()=>problem('Enable audio and reload to play.'));
+  if(failed||!context||context.state==='running')return;
+  unlocking=true;
+  void context.resume().then(()=>{
+    unlocking=false;
+    if(deferred&&context?.state==='running')send();
+  },()=>problem('Enable audio and reload to play.'));
 }
-function press(id:string,index:number,finger:Finger={index}){
+function press(id:string,index:number,finger:Finger={note:index}){
   if(failed)return;
   wake();
   // Send one command on a repeated pitch. A separate release would
   // let the buffered worker play ahead before seeing the second tap.
   const slide=held.get(id)===finger;
-  lastLift='';
   held.delete(id);
   held.set(id,finger);
   display(slide?'change':'press');
 }
 function release(id:string){
   if(!held.delete(id))return;
-  if(!held.size)lastLift=id;
   display();
 }
 function releaseAll(){
+  silenceMidi(false);
   lastLift='';
   held.clear();
   shift=false;
@@ -253,85 +279,99 @@ room.onclick=()=>{
 };
 for(const slider of [breath,vibrato]){
   slider.oninput=()=>{
-    if(slider===breath&&active)active.breath=undefined;
+    if(slider===breath&&active)active.breath=active.read?breath.valueAsNumber:undefined;
+    if(slider===vibrato&&active?.read)active.vibrato=vibrato.valueAsNumber/100;
     el(slider.id+'-value').textContent=slider.value+'%';
     send();
   };
 }
 el('low').onclick=()=>{high=false;display();};
 el('upper').onclick=()=>{high=true;display();};
-// MIDI notes are absolute. Return to the selected computer register
-// when the last MIDI key is released. Never prompt on page load.
+// Ask only on the MIDI button. A returning player can have permission
+// before the browser allows sound. Never replay notes from that interval.
 const midi=el<HTMLButtonElement>('midi'),midiStatus=el('midi-status');
-midi.hidden=!navigator.requestMIDIAccess;
-let access:MIDIAccess|undefined;
-const midiPort=(id:string)=>'m/'+encodeURIComponent(id)+'/';
-function liftChannel(prefix:string){
-  const wasHeld=held.size>0;
-  for(const id of held.keys())if(id.startsWith(prefix))held.delete(id);
-  // A different channel's all-notes-off cannot cut a pending slur.
-  if(!held.size&&(wasHeld||lastLift.startsWith(prefix))){
+const enable=el<HTMLButtonElement>('midi-enable');
+let subscription:ReturnType<typeof listenToMidi>|undefined;
+let manual=false,resetting=false;
+let inputs='';
+const attach=monophonicMidi(held,{
+  available(){
+    if(failed||document.hidden)return false;
+    if(!ready){midiStatus.textContent='Flute loading. Play again when ready.';return false;}
+    if(context?.state!=='running'&&!unlocking){enable.hidden=false;return false;}
+    midiStatus.textContent=inputs;
+    return true;
+  },
+  supports:note=>note>=62&&note<=86,
+  outside:name=>{midiStatus.textContent=name+' · This flute plays D4 to D6.';},
+  changed(restrike,release,stop){
+    if(resetting)return;
+    const previous=active;
+    if(stop&&!held.size&&(previous?activeId:lastLift).startsWith(stop)){
+      lastLift='';
+      display('stop');
+      return;
+    }
+    // The last press wins, even if two devices play the same note.
+    // Returning to a held finger is not a new press.
+    const press=previous&&held.has(activeId)&&Array.from(held.values()).at(-1)!==previous;
+    display(restrike||press?'press':'change',release);
+    if(previous!==active||!active?.read||!expression)return;
+    const u=fluteExpression(active.read());
+    if(u.level!==expression.level)active.breath=undefined;
+    if(u.vibrato!==expression.vibrato)active.vibrato=undefined;
+    if(u.level!==expression.level||u.vibrato!==expression.vibrato||
+       u.bend!==expression.bend||u.roll!==expression.roll||u.air!==expression.air)send();
+  },
+});
+function silenceMidi(disconnect:boolean){
+  resetting=true;
+  if(disconnect){
+    subscription?.dispose();
+    subscription=undefined;
+    set(midi,false);
+    midiStatus.textContent='';
+    enable.hidden=true;
+  }else subscription?.reset();
+  resetting=false;
+}
+function startMidi(){
+  set(midi,true);
+  subscription=listenToMidi(attach,(text,denied)=>{
+    inputs=midiStatus.textContent=text;
+    enable.hidden=!!denied||context?.state==='running';
+    if(denied){
+      subscription=undefined;
+      set(midi,false);
+    }
+  });
+}
+enable.onclick=wake;
+midi.onclick=()=>{
+  manual=true;
+  if(!subscription){
+    wake();
+    startMidi();
+    return;
+  }
+  silenceMidi(true);
+  if(!held.size&&(active?.read||lastLift.startsWith('m/'))){
     lastLift='';
     display('stop');
   }else display();
-}
-function message(e:MIDIMessageEvent){
-  const input=e.target as MIDIInput;
-  if(!e.data||document.hidden||!access||access.inputs.get(input.id)!==input)return;
-  const [command=0,pitch=0,value=0]=e.data,type=command&240;
-  const channel=midiPort(input.id)+(command&15)+'/';
-  const id=channel+pitch;
-  const level=86+Math.round(24*value/127);
-  if(type===144&&value){
-    if(pitch>=62&&pitch<=86)press(id,0,{index:0,pitch,breath:level});
-  }else if(type===128||type===144)release(id);
-  else if(type===176){
-    if(pitch===120||pitch===123)liftChannel(channel);
-    if(pitch===2||pitch===11){
-      for(const [name,finger] of held){
-        if(!name.startsWith(channel))continue;
-        finger.breath=level;
-        if(active===finger)send();
-      }
-    }
-  }
-}
-function inputs(){
-  if(!access)return;
-  access.inputs.forEach(input=>{input.onmidimessage=message;});
-  midiStatus.textContent=access.inputs.size?'D4 – D6 · Velocity or breath (CC2 / CC11)':'Waiting for a MIDI keyboard…';
-}
-midi.onclick=async()=>{
-  if(access){
-    access.onstatechange=null;
-    access.inputs.forEach(input=>{input.onmidimessage=null;});
-    access=undefined;
-    liftChannel('m/');
-    set(midi,false);
-    midiStatus.textContent='';
-    return;
-  }
-  midi.disabled=true;
-  wake();
-  try{
-    access=await navigator.requestMIDIAccess();
-    access.onstatechange=({port})=>{
-      if(port?.type==='input'&&port.state==='disconnected')liftChannel(midiPort(port.id));
-      inputs();
-    };
-    set(midi,true);
-    inputs();
-  }catch{
-    midiStatus.textContent='MIDI unavailable. You can still play the on-screen keys.';
-  }finally{midi.disabled=false;}
 };
+midi.hidden=typeof navigator.requestMIDIAccess!=='function';
+if(midi.hidden)midiStatus.textContent='Web MIDI is unavailable here. Play with keys or touch.';
+else void midiPermission().then(state=>{
+  if(state==='granted'&&!manual&&!failed)startMidi();
+});
 const indexAt=(target:Element|null)=>keys.indexOf(target?.closest('button') as HTMLButtonElement);
 function pressPointer(e:PointerEvent){
   const i=indexAt(e.target as Element);
   if(i<0||e.button!==0||failed)return;
   e.preventDefault();
   keyboard.setPointerCapture(e.pointerId);
-  press('p'+e.pointerId,i,{index:i,x:e.clientX,y:e.clientY});
+  press('p'+e.pointerId,i,{note:i,x:e.clientX,y:e.clientY});
 }
 keyboard.onpointerdown=pressPointer;
 keyboard.onpointermove=e=>{
@@ -357,8 +397,8 @@ keyboard.onpointermove=e=>{
   finger.breath=level;
   if(Math.abs(e.clientX-finger.x!)>4){
     const i=indexAt(document.elementFromPoint(e.clientX,e.clientY));
-    if(i>=0&&i!==finger.index){
-      finger.index=i;
+    if(i>=0&&i!==finger.note){
+      finger.note=i;
       finger.x=e.clientX;
       press(id,i,finger);
       return;
@@ -380,6 +420,7 @@ function targetKey(e:KeyboardEvent){
 window.addEventListener('keydown',e=>{
   if(e.repeat&&playingKeys.has(e.code)){e.preventDefault();return;}
   if(!e.repeat)playingKeys.delete(e.code); // Key-up may have gone to another window.
+  if(e.code==='Escape'){releaseAll();return;}
   if(e.ctrlKey||e.altKey||e.metaKey)return;
   if(e.key==='Shift'){shift=true;display();return;}
   const i=targetKey(e);
@@ -403,8 +444,8 @@ keys.forEach((k,i)=>{
   // Assistive technology can activate a button without a keydown.
   k.onclick=e=>{
     // Ignore a duplicate activation only on the button already held.
-    if(e.detail!==0||activationCodes.some(code=>held.get(code)?.index===i))return;
-    const id='tap'+i,finger={index:i};
+    if(e.detail!==0||activationCodes.some(code=>held.get(code)?.note===i))return;
+    const id='tap'+i,finger={note:i};
     press(id,i,finger);
     setTimeout(()=>{if(held.get(id)===finger)release(id);},280);
   };
