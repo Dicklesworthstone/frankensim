@@ -135,10 +135,12 @@ function tongue(root:T.Group){
     [-78,-26],[-70,-37],[-55,-35],[-32,-25],[-18,-19],[-22,-9],[-20,-5]],0xa74148,-.7,16,.27);
   f.section([[-20,-22],[-30,-10],[-47,-3],[-63,-5],[-73,-16],[-68,-29],[-50,-31]],
     0xd0655b,-.22,4,.16);
-  for(let j=0;j<19;j++){
-    const a=PI*(.13+.44*j/18);
-    f.cord([[-21,-22,.12],[-36-4*sin(a),-19+8*cos(a),.11],
-      [-45-25*sin(a),-18+13*cos(1.4*a),.07]],.105,0xf39475,9);
+  // Spread the fan over its mandibular attachment. A single shared
+  // vertex makes the fibres overlap throughout their anterior third.
+  for(let j=0;j<9;j++){
+    const t=j/8,a=PI*(.10+.49*t);
+    f.cord([[-22-t,-20-4*t,.12],[-35-6*sin(a),-18+9*cos(1.4*a),.11],
+      [-42-25*sin(a),-18+13*cos(1.5*a),.07]],.24,0xe78469,12);
   }
   f.cord([[-14.4,1,-.69],[-19,4.93,-.69],[-31,4.55,-.65],[-47,4.7,-.65],[-62,2,-.7],
     [-75,-7.1,-.7],[-78,-22,-.8]],.56,0xf49b87,42);
@@ -631,7 +633,11 @@ function support(base:T.Vector3,rig:number[][]){
 }
 
 export function anatomy(g:Float32Array,rig:number[][]){
-  const root=new T.Group(),grip=hands(rig,undefined,1000*g[10]!);
+  const vents=new Map(digitAt.map((digit,i)=>{
+    const at=28+4*(5-i);
+    return [digit,{x:1000*g[at]!,radius:1000*g[at+1]!}];
+  }));
+  const root=new T.Group(),grip=hands(rig,undefined,1000*g[10]!,vents);
   grip.group.rotation.x=-PI/2;
   root.add(grip.group);
   let face:ReturnType<typeof oralSection>|undefined,thorax:ReturnType<typeof chest>|undefined;
@@ -676,7 +682,14 @@ export function anatomy(g:Float32Array,rig:number[][]){
       case "grip":return [new V(middle,1,0),258,226,.97,-.53,-.19] as const;
     }
   }
-  return {root,pose,framing,head,base,grip};
+  // Coordinates of the contact sectors in Linkage::rim. The grip's
+  // local +Y points toward world -Z after the quarter turn above.
+  function rim(digit:number,phi:number){
+    const {x,radius}=vents.get(digit)!;
+    const z=-radius*sin(phi),tube=1000*g[10]!;
+    return new V(x+radius*cos(phi),sqrt(tube*tube-z*z),z);
+  }
+  return {root,pose,framing,head,base,grip,rim};
 }
 
 type Project=(x:number,y:number,z:number)=>readonly [number,number];
@@ -744,7 +757,20 @@ export function anatomyLabels(ink:CanvasRenderingContext2D,p:Project,w:number,h:
       mark(tip,"Distal phalanx",.1,false,gold);
       mark(tip.clone().add(new V(0,-3.7+.35*b[8*i+1]!,0)),"Fat lobules",.74,false,gold);
       mark(tip.clone().add(new V(0,-6.9+b[8*i+1]!,0)),"Dermis",.29,true,pink);
-      mark(tip.clone().add(new V(0,-7.6+b[8*i+1]!,0)),(100*b[8*i+2]!).toFixed(0)+"% seated",.76,true);
+      // Show which parts of the rim touch even when the pad hides the
+      // metal. A seated fraction and an effective vent area are different.
+      const mask=b[99+2*i]!;
+      let right=-Infinity,anchor=tip;
+      ink.lineCap="round";
+      for(let j=0;j<12;j++){
+        const u=display.rim(i,j*PI/6),[x,y]=p(u.x,u.y,u.z);
+        if(x>right&&(!mask||(mask&(1<<j)))){right=x;anchor=u;}
+        ink.beginPath();ink.arc(x,y,small?1.5:2,0,2*PI);
+        ink.strokeStyle="#08171edb";ink.lineWidth=1.3;ink.stroke();
+        ink.fillStyle=mask&(1<<j)?mint:"#836c51";ink.fill();
+      }
+      ink.lineWidth=1;
+      mark(anchor,Math.round(12*b[8*i+2]!)+"/12 seated",.80,true,mask?mint:gold);
     }else{
       mark(digit(1),"Left index",.09);
       // From the upper side only the left thumb clears the projected

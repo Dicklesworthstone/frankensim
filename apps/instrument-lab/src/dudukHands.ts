@@ -151,12 +151,25 @@ const flesh:Section[]=[
   [3,7.13,6.97],[3.14,6.89,6.72],[3.27,6.54,6.25],[3.33,6.28,5.94],[3.38,5.96,5.63],
   [3.46,5.12,4.72],[3.54,3.63,3.15],[3.58,2.36,2.14],[3.61,.02,.02]
 ]
-function contour(shell:Loft,r:Rig,scale:number,plate:number,compression:number,radius:number){
+type Vent={x:number;radius:number}
+
+// There is no wall across an open drill. Continue the soft surface from
+// the compressed rim to the free paraboloid on axis. This interpolates
+// the section inside the hole, where the solver has no contact samples.
+function indentation(p:Point,free:number,radius:number,vent?:Vent){
+  const depth=Math.max(0,Math.sqrt(Math.max(0,radius*radius-p.y*p.y))-free)
+  return !vent||!depth?depth:depth*edge(((p.x-vent.x)**2+p.y*p.y)/vent.radius**2)
+}
+
+function contour(shell:Loft,r:Rig,scale:number,plate:number,compression:number,radius:number,vent?:Vent,cut=false){
   const thumb=r.side<0
   const breadth=thumb?1.16:Math.sqrt(scale),tip=r.joints[3]!
   for(const [station,width,h,value=1] of flesh){
     shell.ring(40,station===flesh[0]![0],u=>{
-      const co=cos(2*pi*u),sn=sin(2*pi*u)
+      const co=cos(2*pi*u),s=sin(2*pi*u)
+      // Keep the far half of the nail and its folds behind the exposed
+      // tuft. Leave the centre plane to the four layers of the pulp.
+      const sn=cut?Math.min(-.08,s):s
       // Bend the actual rows of vertices around the nail. A threshold
       // across the triangles would leave a serrated free edge.
       const plateCurve=T.MathUtils.smoothstep(station,2.24,2.58)*
@@ -177,11 +190,11 @@ function contour(shell:Loft,r:Rig,scale:number,plate:number,compression:number,r
         const influence=T.MathUtils.smoothstep(-co,.25,.69)*T.MathUtils.smoothstep(t,2.15,2.7)
           *(1-T.MathUtils.smoothstep(t,3.16,3.57))
         const soft=(1-influence)*r.side*p.z+influence*(r.side*tip.z-contour)
-        const wall=plate?plate-Math.min(1.65,(p.y*p.y/31+x*x/74)):Math.sqrt(Math.max(0,radius*radius-p.y*p.y))
-        p.z=r.side*Math.max(wall,soft)
+        p.z=r.side*(plate?Math.max(plate-Math.min(1.65,p.y*p.y/31+x*x/74),soft):
+          soft+indentation(p,soft,radius,vent))
       }
       const keratinColor=station>=3.33?0xf8dbc1:station<2.64?0xeab29e:0xde958a
-      const tint=keratin>.4?keratinColor:t>2.35&&co<-.4?pad:skin
+      const tint=keratin>.4?keratinColor:cut&&s>.2?0xae5441:t>2.35&&co<-.4?pad:skin
       const folds=value*(1-.39*keratin*(1-keratin))*(1-.10*sn*sn)
       shell.point(p,tint,folds*(.88+.12*co)*(.8+.2*T.MathUtils.smoothstep(t,-.1,.52)))
     })
@@ -202,49 +215,60 @@ function webbing(shell:Loft,a:Rig,b:Rig){
   }
 }
 
+// fs_biomech::pulp::FINGERTIP in mm and kPa, from the surface inward.
+// Share the shortening in proportion to the series compliances, as in
+// the wind player's reduced pressure law.
+const thickness=[.2,.32,.85,5.1]
+const compliance=thickness.map((t,i)=>t/[1000,140,80,34][i]!)
+const series=compliance.reduce((a,b)=>a+b,0)
+function layer(i:number,depth:number){
+  return thickness[i]!-depth*compliance[i]!/series
+}
+
 // Section through the volar pulp. Keep the far half in the dissection so
 // the four exposed bands meet the same cylinder as the uncut surface.
 // The 16 and 12 mm curvature radii and the compliance fractions come from
 // Linkage::rim and pressure(). Lobules and septa are illustrative.
-function pulp(x:Loft,r:Rig,scale:number,radius:number){
+function pulp(x:Loft,r:Rig,scale:number,radius:number,vent?:Vent){
   const tip=r.joints[3]!,axis=new V(r.dx,r.dy,0)
   function section(u:number,v:number){
     const p=tip.clone().addScaledVector(axis,u).addScaledVector(r.across,v)
     const free=tip.z*r.side-7.6+(u*u/32+v*v/24)/scale
-    const contact=Math.sqrt(Math.max(0,radius*radius-p.y*p.y))
-    const depth=Math.max(0,contact-free)
+    const depth=indentation(p,free,radius,vent)
     const dist=Math.min(1,((u/scale+2)/10)**2+(v/(6.7*scale))**2)
     const taper=Math.sqrt(1-dist)
-    const under=Math.max(contact,free)
+    const under=free+depth
     const upper=tip.z*r.side-1.13-.32*u+.042*u*u/scale
     const height=Math.max(.08,upper-under)*taper
-    const skin=Math.min(height*.8,(1.37-depth*.0795)*taper)
-    return (h:number)=>p.clone().setZ(r.side*(under+(h<1?h*skin:skin+(h-1)*(height-skin))))
+    const outer=layer(0,depth),epidermis=outer+layer(1,depth),total=epidermis+layer(2,depth)
+    const skin=Math.min(height*.8,total*taper)
+    const point=(h:number)=>p.clone().setZ(r.side*(under+(h<1?h*skin:skin+(h-1)*(height-skin))))
+    return {point,outer:outer/total,epidermis:epidermis/total}
   }
   // Sweep a closed D-shaped section over the half ellipse. Duplicate
   // vertices at the cut so the internal and external normals stay sharp.
   for(let i=0;i<=40;i++){
     const t=-cos(pi*i/40),u=scale*(10*t-2),w=6.7*scale*sin(pi*i/40)
-    const edge=section(u,0)
-    const band=[0,0,.146,.146,.38,.38,1,1,1.3,1.62,2,2]
+    const {point,outer,epidermis}=section(u,0)
+    const band=[0,0,outer,outer,epidermis,epidermis,1,1,1.3,1.62,2,2]
     const colours=[0xffdda9,0xffdda9,0xf4be93,0xc35e42,0xb44936,0xfb9869,
       0xe57f58,0xe2a243,0xffc967,0xf7bd53,0xc77a35,0xc77a35]
     x.ring(44,i===0,q=>{
       const k=Math.round(44*q)
       if(k<12){
         const septum=k>6&&k<11?.95+.12*cos(1.92*u-.64*k):1
-        x.point(edge(band[k]!),colours[k]!,septum)
-      }else if(k<29)x.point(section(u,-w*sin(pi*(k-12)/32))(2),0xd59747)
-      else x.point(section(u,-w*cos(pi*(k-28)/32))(0),pad,.88+.12*cos(.82*u))
+        x.point(point(band[k]!),colours[k]!,septum)
+      }else if(k<29)x.point(section(u,-w*sin(pi*(k-12)/32)).point(2),0xd59747)
+      else x.point(section(u,-w*cos(pi*(k-28)/32)).point(0),pad,.88+.12*cos(.82*u))
     })
   }
   for(let j=-3;j<3;j++){
     const u=j*2.65+.3
-    x.cord([section(u-.27,.07)(1),section(u+.38,.07)(1.35),section(u+.72,.07)(2)],.13,0xf9dfaa)
+    x.cord([section(u-.27,.07).point(1),section(u+.38,.07).point(1.35),section(u+.72,.07).point(2)],.13,0xf9dfaa)
   }
 }
 
-function skeleton(x:Loft,r:Rig,scale:number,palm:Point,flex:number,ext:number,radius?:number){
+function skeleton(x:Loft,r:Rig,scale:number,palm:Point,flex:number,ext:number,radius?:number,vent?:Vent){
   const width=[5.9,5.15,4.4]
   for(let i=0;i<3;i++)x.shaft(r.joints[i]!,r.joints[i+1]!,width[i]!*scale)
   if(r.side===1)x.shaft(palm,r.joints[0]!,6.25*scale)
@@ -272,7 +296,7 @@ function skeleton(x:Loft,r:Rig,scale:number,palm:Point,flex:number,ext:number,ra
       x.cord([r.at(.14,0,-7.5*scale),r.at(.56,k*2.6,-6.1*scale),
         r.at(1,k*3.5,-5*scale),r.at(1.29,k*3.45,-3*scale),r.at(1.46,k*1.5,-1.3*scale)],
         .9,0xf4aa79,.58+.6*edge(flex/6))
-    pulp(x,r,scale,radius)
+    pulp(x,r,scale,radius,vent)
     return
   }
   // A section of the distal pulp under the tuft, amber adipose tissue
@@ -365,7 +389,7 @@ export function digitName(i:number,grip:number[][]){
 }
 
 // A plain cylindrical grip has neither a lever nor a knee stop.
-export function hands(grip:number[][],shape:Geometry|undefined,radius=11){
+export function hands(grip:number[][],shape:Geometry|undefined,radius=11,vents:Map<number,Vent>=new Map()){
   const group=new T.Group(),outside=new T.Group(),inside=new T.Group()
   const fleshMat=new T.MeshStandardMaterial({vertexColors:true,roughness:.61,side:T.DoubleSide})
   const anatomy=new T.MeshStandardMaterial({vertexColors:true,roughness:.41,side:T.DoubleSide})
@@ -389,32 +413,37 @@ export function hands(grip:number[][],shape:Geometry|undefined,radius=11){
   outside.add(palms.mesh);group.add(wrist.mesh);inside.add(bones.mesh)
   const webs=new Loft(fleshMat)
   outside.add(webs.mesh)
+  const section=new Loft(fleshMat)
+  inside.add(section.mesh)
+  let previous=-1
   // The unkeyed A has a knee hole. Show a patch of the supporting cloth
   // at its solved normal displacement, leaving the right thumb at rest.
   const knee=new T.Mesh(new T.SphereGeometry(1,44,32),new T.MeshStandardMaterial({color:0x395666,roughness:.96}))
   knee.scale.set(23,45,20);knee.visible=!!shape&&!long;group.add(knee)
   const digits=grip.map((g,i)=>{
+    const vent=vents.get(i)
     const bank=new Loft(anatomy),cover=new Loft(fleshMat)
     bank.mesh.userData.digit=cover.mesh.userData.digit=i
     outside.add(cover.mesh);inside.add(bank.mesh)
     const scale=g[5]!<0?1:g[6]!/.047
-    let last=Infinity,exposed=false,load=-10,spread=Infinity
+    let last=Infinity,exposed=false,load=-10,spread=Infinity,other=-10
     const target=new V()
     let rig:Rig
     function set(p:Float32Array,cut:boolean){
       const q=p[8*i]!,flex=p[8*i+4]!,ext=p[8*i+5]!
-      const d=p[8*i+1]!,level=cut?flex-ext:d
+      const d=p[8*i+1]!,level=cut?flex:d
       const side=p[98+i*2]!
-      if(Math.abs(last-q)<.00007&&exposed===cut&&Math.abs(level-load)<.03&&Math.abs(side-spread)<.00007)return false
-      last=q;exposed=cut;load=level;spread=side
+      if(Math.abs(last-q)<.00007&&exposed===cut&&Math.abs(level-load)<.03&&
+        (!cut||Math.abs(ext-other)<.03)&&Math.abs(side-spread)<.00007)return false
+      last=q;exposed=cut;load=level;other=ext;spread=side
       const r=articulate(g,q,side)
       rig=r
       const plate=long&&i===9?18.35-27*sin(p[85]!):0
       target.copy(r.joints[3]!)
       if(cut){
-        skeleton(bank,r,scale,anchors[i]!,flex,ext,shape?undefined:radius);bank.finish()
+        skeleton(bank,r,scale,anchors[i]!,flex,ext,shape?undefined:radius,vent);bank.finish()
       }else{
-        contour(cover,r,scale,plate,d,radius);cover.finish()
+        contour(cover,r,scale,plate,d,radius,vent);cover.finish()
       }
       return true
     }
@@ -424,10 +453,16 @@ export function hands(grip:number[][],shape:Geometry|undefined,radius=11){
   group.visible=false
   return {group,tip:(i:number)=>digits[i]!.target,
     pose(p:Float32Array,cut:boolean,focus=-1){
-      let changed=inside.visible!==cut
+      let changed=inside.visible!==cut||focus!==previous
+      previous=focus
       bones.mesh.visible=wrist.mesh.visible=focus<0
       inside.visible=cut;outside.visible=!cut
       for(const [i,d] of digits.entries())if((focus<0||focus===i)&&d.set(p,cut))changed=true
+      section.mesh.visible=cut&&focus>=0&&vents.has(focus)
+      if(changed&&section.mesh.visible){
+        contour(section,digits[focus]!.rig,grip[focus]![6]!/.047,0,p[8*focus+1]!,radius,vents.get(focus),true)
+        section.finish()
+      }
       if(changed&&!cut){
         for(const row of fingers){
           for(let j=1;j<row.length;j++)webbing(webs,row[j-1]!.rig,row[j]!.rig)
@@ -455,17 +490,15 @@ export function contactDiagram(canvas:HTMLCanvasElement,depth:number,coverage:nu
   c.setTransform(k,0,0,k,0,0);c.clearRect(0,0,w,h)
   const a=w*.305,r=Math.min(w*.285,h*.58)
   c.font='10px "JetBrains Mono", monospace';c.textAlign='center'
-  const compliance=[.2/1000,.32/140,.85/80,5.1/34]
-  const total=compliance.reduce((s,x)=>s+x,0)
-  let z=6.47
-  for(const [i,t] of [.2,.32,.85,5.1].entries()){
-    const y=h*.27+(z-depth*compliance.slice(i).reduce((s,x)=>s+x,0)/total)*h*.085
+  let z=6.47-depth
+  for(let i=0;i<thickness.length;i++){
+    const y=h*.27+z*h*.085
     const bulge=Math.min(1,depth*.5)
     c.fillStyle=['#fed5ab','#c36b51','#eea77f','#e2a542'][i]!
     c.beginPath()
     c.moveTo(a-r,h*.24);c.bezierCurveTo(a-r,h*.51,a-r*(.61+bulge*.28),y,a-r*bulge*.35,y)
     c.lineTo(a+r*bulge*.35,y);c.bezierCurveTo(a+r*(.61+bulge*.28),y,a+r,h*.51,a+r,h*.24)
-    c.closePath();c.fill();z-=t
+    c.closePath();c.fill();z-=layer(i,depth)
     if(!i){
       c.fillStyle=force>0?'#ff9355':'#78c9be'
       c.fillRect(a-r*.52,y+(force>0?0:4),r*1.04,2.3)
