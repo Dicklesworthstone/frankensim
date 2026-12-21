@@ -100,7 +100,17 @@ class Chaconne(unittest.TestCase):
         np.testing.assert_array_equal(wires[:, 6], .020)
         x, c, bars, notes = plan(wires, 257, 1., None, concert=True)
         _, _, study, matched = plan(instrument(True)[0], 257, 1., None)
-        self.assertEqual([OPEN[k]+s for _, _, k, s in notes], [OPEN[k]+s for _, _, k, s in matched])
+        expected = [OPEN[k]+s for _, _, k, s in matched]
+        # Only rotate the unwritten middle-bass-middle-top figures.
+        # Keep the written-out model, unisons and four-string sweeps.
+        start = next(j for j, r in enumerate(matched) if r[0] >= study[88])
+        end = next(j for j, r in enumerate(matched) if r[0] >= study[120])
+        self.assertEqual(end-start, 32*24)
+        for j in range(start, end, 4):
+            m, lo, repeat, hi = expected[j:j+4]
+            if lo < m == repeat < hi:
+                expected[j:j+4] = lo, m, hi, m
+        self.assertEqual([OPEN[k]+s for _, _, k, s in notes], expected)
         self.assertGreater(bars[1], study[1])
         self.assertEqual(len(x), bars[-1]+RING_MS+1)
         self.assertEqual([b for b, _ in cycle_starts(study)], [b for b, _ in cycle_starts(bars)])
@@ -172,6 +182,18 @@ class Chaconne(unittest.TestCase):
 
         def at(bar, tick):
             return clock[2*(72*(bar-1)+tick-24)]
+
+        # A continuously rocked C sharp on A. In the free interval
+        # before the second stroke, the hair and the finger move
+        # independently. Do not reset the finger at the crossing.
+        a, t, z = (at(99, u) for u in (27, 33, 45))
+        self.assertTrue(np.all(c[a:z, 2, 1] == .989))
+        self.assertFalse(c[t-60:t-24, 2, 3].any())
+        self.assertGreater(np.ptp(c[t-17:t, 2, 0]), .0001)
+        self.assertGreater(np.ptp(c[a:z, 2, 0]), .01)
+        # E is absent in 104 beat two and 105 beat one. Release F
+        # between its returns despite the identical fingering.
+        self.assertEqual(c[at(105, 0), 3, 0], 1.)
 
         # Leave the strings after the octave and separate bass notes.
         # Keep moving through the adjacent slur and across the bar line.

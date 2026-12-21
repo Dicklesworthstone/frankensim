@@ -41,13 +41,13 @@ def score():
         yield int(bar), [tuple(map(int, token.split(","))) for token in notes]
 
 
-def arpeggio(chord):
+def arpeggio(chord, *, bass_first=False):
     # Campanella. Keep the open D pedal on the middle string with
     # stopped F4 on G and A5 on A in Bach's written-out model.
     if len(chord) == 3 and chord[0] == 62 and 62 < chord[1] <= 67 and chord[2] >= 76:
         return [(chord[1], 0), (62, 1), (chord[2], 2), (62, 1)]
     first, _ = fingering(chord, 1)
-    pattern = {1: [0], 2: [0, 1], 3: [1, 0, 1, 2],
+    pattern = {1: [0], 2: [0, 1], 3: [0, 1, 2, 1] if bass_first else [1, 0, 1, 2],
                4: [0, 1, 2, 3, 2, 1, 2, 1]}[len(chord)]
     return [(chord[i], first+i) for i in pattern]
 
@@ -96,7 +96,7 @@ for first, last, arcs in [
 THEME_ECHO = {1: 2, 2: 3, 5: 2, 6: 3, 126: 3, 249: 2, 250: 3}
 
 
-def events():
+def events(*, concert=False):
     """Expand both arpeggio signs, preserving moving voices over tied notes."""
     for bar, notes in score():
         groups = [(t, sorted((k, n) for _, k, n in g))
@@ -109,7 +109,9 @@ def events():
                 continue
             if (89, 24) <= (bar, t) < (121, 0) or (201, 0) <= (bar, t) < (208, 24):
                 chord = sorted(set(k for u, k, n in notes if u <= t < u+n))
-                pattern = arpeggio(chord)
+                # Continue the written bass, middle, top, middle figure
+                # even after moving off the open D pedal in Concert.
+                pattern = arpeggio(chord, bass_first=concert and bar <= 120)
                 if (bar, t) == (91, 0):
                     # The edition has d,2 in the middle part and d2 in
                     # the bass. MIDI merges their unison. Keep the F-E-D
@@ -354,9 +356,11 @@ CONCERT_DRAW = np.array([
     (25, 1.), (29, 1.24), (33, .75), (37, 1.23), (44, 1.26), (48, 1.23),
     (49, .72), (52, .86), (56, 1.42), (62, 1.24), (65, .87), (69, 1.16),
     (72, 1.43), (74, 1.29), (77, .91), (81, .78), (82, .98), (86, 1.59),
-    (88, 1.42), (89, .95), (94, 1.03), (98, 1.22), (102, .96),
-    (105, 1.13), (108, 1.44), (111, 1.86), (113, 1.76), (116, 1.43),
-    (119, 1.36), (121, 1.09), (122, 1.24), (124, 1.09), (129, 1.02),
+    (88, 1.42), (89, .78), (91, .87), (93, 1.03), (94, .90), (96, .54),
+    (97, .71), (98, .82), (99, 1.03), (100, 1.45), (101, .96), (103, 1.29),
+    (105, 1.03), (108, 1.62), (110, 1.76), (112, 2.67), (114, 2.31), (116, 1.85),
+    (117, 2.02), (119, 1.64), (120, 1.98), (121, 1.09),
+    (122, 1.24), (124, 1.09), (129, 1.02),
     (132, .9), (133.33, .57), (134, .74), (137, .68), (143, 1.19),
     (147, 1.35), (149, 1.02), (155, 1.31), (157, .85), (160, 1.09),
     (165, .85), (170, 1.), (172, 1.25), (176, 1.4), (178, 1.),
@@ -425,11 +429,14 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                 if SUSTAIN.get((b, t)) == k:
                     holds[b, t, k] = d
     previous = 1
-    for b, t, n, keys, change, plane in events():
+    rolls = {}
+    for b, t, n, keys, change, plane in events(concert=concert):
         if b > last_bar:
             break
         tick = 72*(b-1)+t-24
         a, z = clock[int(2*tick)], clock[int(2*(tick+n))]
+        if concert and 89 <= b <= 120:
+            rolls[a] = tick
         if concert and t == 60 and b in THEME_ECHO:
             plane = THEME_ECHO[b]
         if concert and t in CHORALE.get(b, {}):
@@ -558,9 +565,8 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                 lifts[a:z] = ease((n-180-u)/90)
                 shape *= lifts[a:z]
             elif 89 <= b <= 120:
-                # One outward throw and its rebound. Give the long
-                # middle string less bow on the way to the next plane.
-                throw = .44+.17*np.sin(2*np.pi*(b+t/72)/2)
+                # Carry the middle voice back from each outer note.
+                throw = .25+.14*np.sin(2*np.pi*(b+t/72)/2)
                 shape = ease(u/24)*ease((n-u)/28)
                 shape *= 1+throw*(1-2*ease((w-.29)/.34))
                 if b <= 96:
@@ -615,36 +621,51 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
     position = turns[0]+np.cumsum(velocity)*.001
     control[:, :, 2] = velocity[:, None]
     starts = {r[0] for r in strokes}
+    seated = set()
     for i in range(4):
         string = [r for r in notes if r[2] == i]
         length, tension, mu = wires[i, :3]
         for j, (a, z, _, stop) in enumerate(string):
             row = control[:, i]
             ratio = 2**(-stop/12)
-            following = string[j+1] if j+1 < len(string) else None
-            until = following[0] if following else duration
             legato = j and string[j-1][1] == a and a not in starts
             if j and string[j-1][3] != stop:
                 width = 8 if legato else 19
                 row[a-width:a, 1] *= 1-(.42 if legato else .96)*ease(np.arange(width)/(.72*width))
-            if stop:
+            if stop and (a, i) not in seated:
+                # One left-hand gesture across repeated strokes of a
+                # broken chord. The bass of a four-string figure comes
+                # back after eight attacks. Don't span an absent beat.
+                end = z
+                k = j+1
+                previous_tick = rolls.get(a)
+                while k < len(string) and previous_tick is not None:
+                    t, finish, _, next_stop = string[k]
+                    if next_stop != stop or t not in rolls or rolls[t]-previous_tick > 24:
+                        break
+                    previous_tick = rolls[t]
+                    seated.add((t, i))
+                    end = finish
+                    k += 1
+                until = string[k][0] if k < len(string) else duration
                 # Keep the final D stopped during free decay. Returning
                 # abruptly to the open G here sounds a third note.
-                release = min(until, z+260)
-                if concert and last_bar == 257 and z == bars[-1]:
+                release = min(until, end+260)
+                if concert and last_bar == 257 and end == bars[-1]:
                     release = duration+1
                 row[a:release, 0] = ratio
                 row[a:release, 1] *= .989
                 if release < until and until-release > 10:
                     row[release-55:release, 1] *= 1-.98*ease(np.arange(55)/36)
                 running = bars[min(84, last_bar)] <= a < bars[min(96, last_bar)]
-                if z-a > (120 if running else 225):
-                    u = np.arange(z-a)
+                span = end-a
+                if span > (120 if running else 225):
+                    u = np.arange(span)
                     # A single rocking wrist. Fixed physical excursion
                     # shrinks in high positions. Let the vibrato bloom
                     # behind the attack and narrow on the release.
-                    envelope = (ease((u-16)/min(144, .38*(z-a)))*ease((z-a-u)/min(102, .34*(z-a)))
-                                if running else ease((u-24)/144)*ease((z-a-u)/102))
+                    envelope = (ease((u-16)/min(144, .38*span))*ease((span-u)/min(102, .34*span))
+                                if running else ease((u-24)/144)*ease((span-u)/102))
                     rock = .0044*ratio**.6*envelope
                     phase = 5.7*(u+a)/1000-.29*np.cos((u+a)/740)
                     if concert:
@@ -654,9 +675,9 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                         s = (u+a)/1000
                         phase = (5.95*s-.27*np.cos(2.4*s)-.048*np.sin(6.1*s))
                         rock *= .83+.21*np.sin(3.3*s)-.10*np.cos(8.4*s)
-                        scoop = 0 if legato or z-a < 420 else .0021*ratio*(1-ease(u/87))
-                        row[a:z, 0] += (.19*rock+scoop)/length
-                    row[a:z, 0] += rock*np.sin(2*np.pi*phase)/length
+                        scoop = 0 if legato or span < 420 else .0021*ratio*(1-ease(u/87))
+                        row[a:end, 0] += (.19*rock+scoop)/length
+                    row[a:end, 0] += rock*np.sin(2*np.pi*phase)/length
             u = np.arange(z-a)
             touch = ease(u/min(14, .14*(z-a)))*ease((z-a-u-2)/min(39, .16*(z-a)))
             # Available string force scales with characteristic impedance,
@@ -692,8 +713,8 @@ def perform(wires, last_bar=257, pressure=1., tuning=OPEN, *, concert=False):
                 or (j and notes[j-1][1] > t-24)
                 or (j+2 < len(notes) and notes[j+2][0] < t+24)):
             continue
-        before = control[t-18:t, k]
-        before[:, :2] = control[t, k, :2]
+        if (t, k) not in seated:
+            control[t-18:t, k, :2] = control[t, k, :2]
         region = control[t-18:t-18+HANDOVER_MS, :, 3]
         w = ease(np.arange(HANDOVER_MS)/(HANDOVER_MS-1))
         force = (1-w)*region[0, i]+w*region[-1, k]
