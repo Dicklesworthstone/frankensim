@@ -77,10 +77,13 @@ function fail(e,retry=()=>location.reload()){
     title("status","Could not load this instrument.");
     retry=change;
   }
+  title("play","Play");
+  reportError(e,retry);
+}
+function reportError(e,retry){
   $("error").hidden=false;
   title("reason",e.message||String(e));
   $("retry").onclick=()=>{$("error").hidden=true;retry();};
-  title("play","Play");
   console.error(e);
 }
 function redraw(){
@@ -260,7 +263,8 @@ function toBar(i){
 }
 async function change(){
   // An instrument that is playing carries on, and is drawn, until the next one opens.
-  loading=!transport.pages.worker;opening=true;lock(true);
+  const previous=transport.pages.worker;
+  loading=!previous;opening=true;lock(true);
   $("play").disabled=!transport.playing;
   $("error").hidden=true;
   title("status","Loading physical checkpoints…");
@@ -278,14 +282,17 @@ async function change(){
     $("mode").value=String(mode);
     loading=false;lock(false);redraw();
   }catch(e){
-    fail(e,()=>{
+    const retry=()=>{
       $("courses").value=prefix;$("build").value=build;change();
-    });
-    if(transport.pages.worker&&transport.a===assembly){
+    };
+    // A failed download leaves the previous bank and its audio clock
+    // intact, including any pause the listener made during the request.
+    if(previous&&transport.pages.worker===previous){
       $("courses").value=player.tuning.length===10?"ten-":"";
       $("build").value=transport.name;
+      reportError(e,retry);
       loading=false;lock(false);redraw();
-    }
+    }else fail(e,retry);
   }finally{opening=false;}
 }
 async function catchRelease(){
