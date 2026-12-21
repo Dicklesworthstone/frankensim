@@ -1,6 +1,6 @@
 import "./guitar.css";
-import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,instrument,stringName,order} from "./guitar-engine.js";
-import {grips,grasp,motion as command} from "./guitar-technique.js";
+import {RATE,INTERVAL,LEAD,FINGERS,STOP,SURFACE,TIP,SWEEP,COVER,instrument,stringName,order,onset} from "./guitar-engine.js";
+import {grips,grasp,link,motion as command} from "./guitar-technique.js";
 import {stationAt} from "./guitar-posture.js";
 import {read,Transport,channels} from "./guitar-transport.js";
 import {makeStage} from "./guitar-stage.js";
@@ -17,7 +17,7 @@ const pitch=n=>["C","C♯","D","E♭","E","F","F♯","G","G♯","A","B♭","B"][
 const elapsed=t=>Math.floor(t/(60*RATE))+":"+String(Math.floor(t/RATE)%60).padStart(2,"0");
 const views={
   whole:["The instrument","Six strings, one body","Watch the quiet strings. A pluck moves the bridge beneath all six, so even a string the player missed can pick up energy."],
-  hands:["The player","Under the fingertip","Choose Anatomy. Red and teal flexors pull across more than one joint. The gold pad flattens against the string. In a pull-off, the callus rolls away until the string slips free."],
+  hands:["The player","Under the fingertip","Try Next pull, then play at 1/400×. The callus rolls away until the string slips free. Anatomy reveals the flexors under the skin and the pad flattening against the wire."],
   release:["The attack","Over the edge","The nail bends as it pushes. Its curve shortens the reach of the tip. Catch a release, then step back one sample to see the last load on the string."],
   plate:["The soundboard","The bridge gives back","Gold and teal mark opposite motions of the top. Below zero, power flows back from the saddle into the selected string. Turn on Motion to lift the surface."],
   inside:["The cutaway","A diagonal in the fan","Eleven supports stiffen the top. Look across the hole at the long diagonal. It ties the two sides together at different distances from the bridge. The deeper bars support the back."],
@@ -25,18 +25,18 @@ const views={
   air:["The cavity","A breath of air","When the plates squeeze the air, the plug in the soundhole accelerates. The trace pairs pressure vertically with outward air speed horizontally. A loop means they peak at different times."],
   spectrum:["The listener","The spectrum","The spectrum spans 85 ms. Ticks show travel times from the saddle. In the trace below, compare your seat in gold with the direct sound in teal. Try the hall, then the bass side."]
 };
-function locate(list,t,lead=0){
+function locate(list,t,byTouch=false){
   let lo=0,hi=list.length;
   while(lo<hi){
     const mid=(lo+hi)>>>1,e=list[mid];
-    if(e[0]-(e[7]?0:lead)<=t)lo=mid+1;
+    if((byTouch?onset(e):e[0])<=t)lo=mid+1;
     else hi=mid;
   }
   return lo-1;
 }
 const empty=(i)=>[-1,i,0,-1,0,120,0,0,0];
 let transport,stage,collection,assembly,player,voices,ordered;
-let chord="Open",shape;
+let chord="Open",shape,legato=false;
 let view="whole",selected=4,follow=true,motion=false,mesh=false,mode=0,pressure=true;
 let closeUp="left",playerOn=true,cut=false;
 let instrumentFrame="full",detailPlayer=false;
@@ -60,6 +60,7 @@ function identify(section,row,event){
 }
 let bar=0,scheduled=false,loading=true,opening=false;
 const hand=[],strings=[],keys=[],codes=Array.from("ASDFGHTREW",letter=>"Key"+letter);
+let linkId=0;
 const active=new Map();
 function fail(e,retry=()=>location.reload()){
   transport?.stop();
@@ -93,13 +94,25 @@ function render(){
   if(!tr||loading)return;
   const manual=tr.manual;
   const tick=manual?{sample:tr.liveTime,row:tr.liveRow,section:tr.section}:
-    tr.pages.moment(tr.current(),tr.playing);
+    tr.pages.moment(tr.current(),tr.playing&&!tr.slow);
   if(tr.playing)redraw();
   if(!tick?.section)return;
   const {sample:t,row,section}=tick;
-  const hands=manual?hand:voices.map((list,i)=>list[locate(list,t,LEAD)]||empty(i));
+  const hands=manual?hand:voices.map((list,i)=>list[locate(list,t,true)]||empty(i));
+  // A requested slur may have arrived in the middle of another
+  // reach. Show the gesture actually taken on the 48 kHz clock.
+  if(manual&&tr.plan?.lastLink){
+    const {slur,lastLink}=tr.plan;
+    for(const e of hands)if(e.pending&&e.pending<=lastLink){
+      if(slur?.id===e.pending){
+        if(t<slur.onset)continue;
+        e[0]=slur.onset;e[7]=1;e[10]=slur.rising?1:-1;
+      }
+      delete e.pending;
+    }
+  }
   if(!manual&&follow){
-    const k=locate(ordered,t,LEAD);
+    const k=locate(ordered,t,true);
     selected=ordered[Math.max(0,k)]?.[1]??4;
   }else if(manual&&row[SWEEP+1]){
     const s=row[SWEEP+2];
@@ -165,7 +178,7 @@ function render(){
     tr.name==="bridge"?"Right wrist at 51% of the original distance":"Nylon trebles · wound basses · drop D";
   const x=manual?event[5]:stationAt(event[5],event[6],tr.name==="bridge");
   const gesture=resting?"Palm · "+row[COVER+selected].toFixed(3)+" N":
-    event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
+    event.pending||event[0]<0||t>=event[3]?"":event[7]?(event[10]>0?"Hammer-on":"Pull-off"):
       "pima"[event[6]]+" · "+x.toFixed(1)+" mm from saddle";
   if(!opening)title("status",message+"   /   String "+stringName(selected)+(gesture?" · "+gesture:""));
 }
@@ -185,7 +198,7 @@ function show(name){
   $("field").hidden=!["whole","plate"].includes(view);
   for(const id of ["full","body","neck","detail","player"])$(id).hidden=view!=="whole";
   for(const id of ["left","right","hands","cut","digit"])$(id).hidden=view!=="hands";
-  $("rest").hidden=view!=="hands"||transport.manual;
+  for(const id of ["rest","hammer","pull"])$(id).hidden=view!=="hands"||transport.manual;
   $("layers").hidden=transport?.manual&&graph;
   if(stage&&!graph)stage.frame(cameraView());
   redraw();
@@ -208,6 +221,8 @@ function description(view){
     "Gold marks compression under the top. Teal marks expansion. Pause and step 1 ms to watch the pattern change. The loop traces mean pressure against air speed at the hole."];
   if(view==="hands"&&$("digit").value==="0")return ["The player","Across the neck",
     "The four fingertips press down. The thumb braces the neck from behind. Compare one held note to a chord and watch the amber pad compress as the load rises."];
+  if(view==="hands"&&transport?.manual)return ["The player","Under the fingertip",
+    "With Legato on, hold one string and move Solo fret. A second finger strikes the vibrating string or rolls off to uncover a lower note. Try it with Anatomy on."];
   if(view==="whole"&&player.tuning.length===10)return [views.whole[0],"Ten strings, one body",
     "Follow the four outer basses. Even a string the player misses picks up energy through the bridge. In A1 bar 31 the thumb reaches out to the tenth."];
   return views[view];
@@ -218,7 +233,7 @@ function cameraView(){
   return view==="whole"?instrumentFrame:view==="hands"?gripView():view;
 }
 function lock(disabled){
-  for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","manual","build","courses"])
+  for(const id of ["play","prev","next","rate","loop","seek","bars","ear","before","after","catch","rest","hammer","pull","manual","build","courses"])
     $(id).disabled=disabled;
 }
 function select(s,auto){
@@ -357,13 +372,13 @@ function startMidi(){
       active.delete("midi"+e.up);hand[e.up][3]=tr.liveTime;
     }
     if(e.move){
-      const {s,depth,x,d}=e.move;
+      const {s}=e.move;
       active.set("midi"+s,s);
-      hand[s]=[tr.liveTime+LEAD,s,shape.frets[s],Infinity,depth,x,d,0,0];
+      mark(s,e.move,e.join);
       if(follow)selected=s;
     }
     tr.send(e);
-  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value)}));
+  },msg=>title("midiVoice",msg),()=>({depth:Number($("depth").value),point:Number($("point").value),legato}));
   midiPermission().then(state=>{
     if(source===midi&&state==="granted"&&!disconnected)connectMidi();
   });
@@ -395,17 +410,33 @@ function choose(name){
     "Pick a chord tone with A S D F G H. Sweep down with ↓ or back with ↑. Space mutes all.");
   prepare();redraw();
 }
-function playHand(s,dir=0){
+function mark(s,move,join){
+  const event=hand[s]=[transport.liveTime+LEAD,s,shape.frets[s],Infinity,move.depth,move.x,move.d,0,0];
+  if(join)event.pending=move.id=++linkId;
+}
+function playHand(s,dir=0,step){
   const tr=transport;
   const x=Number($("point").value)*(tr.name==="bridge"?.51:1);
   const depth=Number($("depth").value);
   const move=command(player.digits,shape,s,x,depth,dir,Number($("speed").value),liveWires());
-  tr.send({move});
   for(let i=0;i<strings.length;i++){
     if(dir?shape.frets[i]<0:i!==s)continue;
-    hand[i]=[tr.liveTime+LEAD,i,shape.frets[i],Infinity,depth,move.x,move.d,0,0];
+    mark(i,move,step?.join);
   }
+  tr.send(step?{...step,keep:[],move}:{move});
   if(follow&&!dir)selected=s;
+}
+function solo(){
+  if(!legato||shape?.name!=="Open"||!transport.live)return false;
+  const held=new Set(active.values());
+  if(held.size!==1)return false;
+  const [s]=held,f=Number($("fret").value);
+  if(shape.frets[s]===f)return true;
+  const wires=liveWires();
+  const step=link(player.digits,shape,s,f,wires)??{shape:grasp(player.digits,"Open",f,s,wires)};
+  shape=step.shape;
+  playHand(s,0,step);
+  return true;
 }
 function pluck(id,s){
   if(!transport.live||!shape||active.has(id)||s>=strings.length)return;
@@ -523,6 +554,19 @@ function setup(){
   for(const id of frames)$(id).onclick=()=>{
     $("digit").value="-1";frame(id);
   };
+  function nextSlur(direction){
+    const now=tr.current();
+    const matches=e=>e[10]===direction;
+    const e=ordered.find(q=>matches(q)&&onset(q)>now)??ordered.find(matches);
+    if(!e)return;
+    const s=e[1];
+    const stop=direction>0?e:voices[s].findLast(q=>q[0]<e[0]);
+    $("digit").value=player.seats[stop[9]][4];
+    select(s,false);frame("left");
+    go(onset(e)+1,false);
+  }
+  $("hammer").onclick=()=>nextSlur(1);
+  $("pull").onclick=()=>nextSlur(-1);
   $("rest").onclick=()=>{
     const now=tr.current();
     const [on]=player.covers.find(([t])=>t>now)??player.covers[0];
@@ -559,10 +603,14 @@ function setup(){
   $("down").onclick=()=>sweep(1);
   $("up").onclick=()=>sweep(-1);
   $("hush").onclick=allUp;
+  $("legato").onclick=()=>{
+    legato=!legato;press("legato",legato);
+    $("legatoHint").hidden=!legato;
+  };
   for(const [id,out,unit] of [["fret","fretNumber",""],["depth","stroke"," mm"],["point","mm"," mm"],["speed","velocity"," m/s"]]){
     $(id).oninput=()=>{
       title(out,$(id).value+unit);
-      if(id==="fret")choose("Open");
+      if(id==="fret"&&!solo())choose("Open");
       redraw();
     };
   }
@@ -595,8 +643,7 @@ function stringControls(source){
   player=source;
   const n=player.tuning.length;
   if(selected>=n)selected=0;
-  const start=e=>e[0]-(e[7]?0:LEAD);
-  ordered=player.events.slice().sort((a,b)=>start(a)-start(b));
+  ordered=player.events.slice().sort((a,b)=>onset(a)-onset(b));
   voices=player.tuning.map((_,i)=>ordered.filter(e=>e[1]===i));
   hand.length=strings.length=keys.length=n;
   for(const id of ["strings","keys"]){

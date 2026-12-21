@@ -1,6 +1,6 @@
 // Same sample clock for the two hands. Notes start only after the
 // fretting hand seats. Between strokes the instrument keeps evolving.
-import {Guitar,RATE,STRIDE,stringName} from "./guitar-engine.js";
+import {Guitar,RATE,STRIDE,stringName,hammer,draw} from "./guitar-engine.js";
 import {shift,reach,release} from "./guitar-gesture.js";
 
 const SEAT=739;
@@ -16,6 +16,7 @@ export class Session {
     this.release=new Float64Array(this.guitar.count);
     this.ready=0;
     this.depart=0;
+    this.rollUntil=0;
     this.openAt=0;
     this.digits=new Int8Array(this.guitar.count);
     this.busy=new Float64Array(4);
@@ -35,6 +36,13 @@ export class Session {
     const {b}=this.guitar;
     const {s,params}=e;
     switch(e.op){
+      case "finger": return b.box_touch(s,...params);
+      case "relax":
+        if(this.grip===params.id){
+          shift(this.plan,params,this.wires,this.now,this.now);
+          this.changed=true;
+        }
+        return true;
       case "brace": return b.box_brace(...params);
       case "raise":
         b.box_lift_wrist();
@@ -95,12 +103,72 @@ export class Session {
       if(!vibrato&&p.tension===this.wires[s][1]&&!p.pad)this.pulls.delete(s);
     }
   }
+  // A lower finger can stay planted through successive hammer-ons
+  // and pull-offs. Free it before taking another position.
+  unpin(t){
+    if(!this.anchor)return;
+    const [s,d]=this.anchor;
+    this.add(t,"finger",s,[4,d]);
+    this.anchor=null;
+  }
+  connect({shape,join,move},t){
+    const {s,from,origin,rising}=join;
+    const old=origin?.[4]??0;
+    if(this.grip!==from||this.digits[s]!==old||!this.release[s]||
+       this.now<this.ready||this.queue.some(c=>c.s===s&&c.op==="pluck"))return false;
+    const next=shape.stops.find(p=>p[0]===s)?.slice(1);
+    const start=Math.max(t,...this.busy);
+    const anchored=next&&this.anchor?.[0]===s&&this.anchor[1]===next[0]&&this.anchor[2]===next[9];
+    if(anchored)this.anchor=null;
+    else this.unpin(start);
+    // Hold the outgoing fingertip on the string while the new finger
+    // arrives below it. Its free flight only starts after the roll.
+    const target=origin?{...shape,seats:[...shape.seats,origin]}:shape;
+    const at=anchored||!next?start:shift(this.plan,target,this.wires,start,start);
+    this.queue=this.queue.filter(c=>!(c.s===s&&c.op==="damp"));
+    this.add(at,"brace",0,shape.support);
+    let end=at;
+    if(next&&!anchored){
+      if(rising)[next[6],next[7]]=hammer(move.depth);
+      this.add(at,"finger",s,[rising?2:1,...next]);
+      end+=rising?624:SEAT;
+    }
+    if(rising&&old)this.anchor=[s,old,shape.anchor[3]];
+    const onset=rising?at:end;
+    if(!rising){
+      this.add(end,"finger",s,[3,old,0,0,0,0,0,draw(old,move.depth)]);
+      end+=480;
+      this.add(end,"finger",s,[4,old]);
+      this.add(end,"relax",s,shape);
+    }
+    this.grip=shape.id;
+    this.digits[s]=next?.[0]??0;
+    this.plan.slur={s,rising,onset,end,d:rising?next[0]:old,id:move.id};
+    this.rollUntil=this.depart=this.ready=end;
+    this.release[s]=end+1152;
+    return true;
+  }
+  quiet(s){
+    // A panic can fall between the two fingers. Let the grip finish
+    // quietly without a fresh hammer or a pending lateral draw.
+    if(s==null||this.plan.slur?.s===s)this.plan.slur=null;
+    this.queue=this.queue.filter(c=>{
+      if(c.op!=="finger"||s!=null&&c.s!==s)return true;
+      if(c.params[0]===2)c.params[0]=1;
+      return c.params[0]!==3;
+    });
+  }
   command(e,stamp=this.now){
     let t=Math.max(this.now,Math.floor(stamp));
     this.changed=true;
+    if(e.hush||e.hard)this.quiet(e.up);
+    if(e.join){
+      this.plan.lastLink=e.move.id;
+      if(this.connect(e,Math.max(t,this.depart)))return;
+    }
     if(e.hush){
-      this.depart=0;
-      this.queue=this.queue.filter(c=>c.op==="seat"||c.op==="lift"||c.op==="brace");
+      this.depart=this.rollUntil;
+      this.queue=this.queue.filter(c=>["seat","lift","brace","finger","relax"].includes(c.op));
       this.add(t,"silence");
       release(this.plan,t,this.now);
       this.busy.fill(t);
@@ -136,6 +204,8 @@ export class Session {
     }
     const shape=e.shape;
     if(shape&&shape.id!==this.grip){
+      this.unpin(t);
+      this.plan.slur=null;
       // Abandon any preparations that haven't actually happened.
       // Keep the old termination long enough for the pad to mute it.
       const keep=e.keep??[];
@@ -143,7 +213,8 @@ export class Session {
         // A held chord tone keeps its string, digit and contact. A
         // previous note may still be on the way down. Preserve the
         // corresponding preparation as well as the scheduled stroke.
-        this.queue=this.queue.filter(c=>c===seated||c.op==="silence"||keep.includes(c.s)&&c.op!=="brace");
+        this.queue=this.queue.filter(c=>c===seated||c.op==="silence"||c.op==="finger"||
+          keep.includes(c.s)&&c.op!=="brace"&&c.op!=="relax");
         for(let i=0;i<this.guitar.count;i++)if(!keep.includes(i)){
           // The upcoming pluck may cancel a pending key-up, never
           // this stop. Otherwise a nail can let go on a lifted fret.
@@ -151,8 +222,9 @@ export class Session {
           this.release[i]=0;
         }
       }else{
-        this.queue.length=0;
-        if(seated)this.queue.push(seated);
+        // A committed finger transfer owns the string until the pad
+        // rolls clear. Keep its commands in their original time order.
+        this.queue=this.queue.filter(c=>c.op==="finger"||c===seated);
         this.busy.fill(0);this.release.fill(0);
         this.add(t,"silence");
         release(this.plan,t,this.now);
@@ -175,6 +247,7 @@ export class Session {
     }
     const m=e.move;
     if(m){
+      this.plan.slur=null;
       const {d,s,params}=m;
       if(this.plan.arm?.speed){
         this.queue=this.queue.filter(c=>c.op!=="sweep");

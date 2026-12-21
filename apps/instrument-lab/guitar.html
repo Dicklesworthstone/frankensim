@@ -76,6 +76,8 @@
    <button id="field" aria-pressed="false">Motion</button><button id="mesh" aria-pressed="false">Mesh</button>
    <button id="pressure" aria-pressed="true" hidden>Pressure map</button>
    <select id="mode" aria-label="Normal mode" hidden></select>
+   <button id="hammer" hidden title="Pause at the next hammer-on">Next hammer</button>
+   <button id="pull" hidden title="Pause at the next pull-off">Next pull</button>
    <button id="rest" hidden>Next rest</button>
    <button id="catch">Catch a release</button>
   </div>
@@ -103,7 +105,7 @@
  <div id="settings">
   <div class="bar"><button id="prev" aria-label="Previous bar">‹</button><select id="bars" aria-label="Phrase"></select><button id="next" aria-label="Next bar">›</button></div>
   <button id="loop" aria-pressed="false">Loop bar</button>
-  <select id="rate" aria-label="Playback speed"><option value="1">1×</option><option value=".75">¾×</option><option value=".5">½×</option><option value=".25">¼×</option><option value=".05">¹⁄₂₀×</option></select>
+  <select id="rate" aria-label="Playback speed"><option value="1">1×</option><option value=".75">¾×</option><option value=".5">½×</option><option value=".25">¼×</option><option value=".05">¹⁄₂₀×</option><option value=".0025">1/400× silent</option></select>
   <span class="spacer"></span>
   <label>Strings <select id="courses"><option value="ten-">10 · Yepes</option><option value="">6 · Classic</option></select></label>
   <label>Build <select id="build"><option value="wood">Spruce & nylon</option><option value="bridge">Near the bridge</option><option value="gold">14K gold · −8va</option></select></label>
@@ -112,10 +114,12 @@
 </section>
 <section id="pad" aria-label="Play by hand" tabindex="-1" hidden>
  <div id="midiLine">
+  <button id="legato" aria-pressed="false" aria-describedby="legatoHint">Legato</button>
   <button id="midi" aria-describedby="midiPorts">Connect MIDI</button>
   <span id="midiPorts" role="status"></span>
   <span id="midiVoice"></span>
  </div>
+ <p id="legatoHint" hidden>Hold one string in Open and move Solo fret or press ← →. On MIDI, overlap two keys on the same channel.</p>
  <div id="chords" aria-label="Chord shape"></div>
  <p id="hints">Hold A–H to pluck. Release to damp. Strum with ↓ or ↑. Space mutes all.</p>
  <div id="keys"></div>
@@ -141,6 +145,7 @@
  <h3>Catch the instant of release</h3>
  <p>Try “Catch a release” during a run. Step back one sample. The nail is bent and the string still pushes against it. Step forward. The force vanishes as the string clears the edge. Follow the energy into the top, then look at the other strings.</p>
  <h3>Follow a finger</h3>
+ <p>In Hands, try “Next hammer” and “Next pull”. Watch the fretting hand change the pitch without another pluck. Turn on Anatomy, choose 1/400× and press Play. At this silent speed a millisecond of contact lasts four tenths of a second. The graph follows the load on the moving finger.</p>
  <p>In Hands, choose “Next rest” to see the little-finger side of the hand silence the strings. Step back in 10 ms intervals to watch the hand arrive. Each string pushes back separately. Anatomy shows the two soft contact patches on each wire. Select a string below the chart to read its force.</p>
  <p>In Hands, choose Fretting or Plucking. Select Anatomy. The red tendon draws the last bone towards the palm. It passes between the two teal slips that pull on the middle bone. Cream bands trace the extensors. Ochre bands flank the joints and form pulleys around the flexors. Amber shows the soft fingertip beneath the callus. Try the first run in bar 17 at one twentieth speed. Watch how a fingertip plants before the higher one lifts.</p>
  <p>Choose “Opposing thumb” to see the other side of the grip. The thumb supports the sum of the fretting forces along the local slope of the neck. The wrist takes the remaining side load and torque. This estimate assumes a rigid neck.</p>
@@ -148,6 +153,7 @@
  <h3>Listen to the geometry</h3>
  <p>The performance uses A = 444 Hz to follow the pitch heard in the recording. Play by hand uses A = 440 Hz. The model changes the tension of each string and keeps the same 48 kHz clock.</p>
  <h3>Bring a keyboard</h3>
+ <p>For a trill, turn on Legato or send MIDI CC 68. Hold middle C and tap the D above it. The lower finger stays on the string while the other strikes and rolls off. To move on to D, release C first. A chord played together still uses separate strings. If the new stop is beyond reach or the hand is still arriving, the player can pluck again.</p>
  <p>Choose Play by hand, then Connect MIDI. All connected inputs share one guitar. A pedal on a second device can hold a note. The player looks for a free string within the first twelve frets. On ten strings the lowest key is C₂, on six it is D₂. Both reach E₅. The gold wires sound an octave lower.</p>
  <p>Hold keys together to form a grip. If it is out of reach the player can let an older note go or leave a key unplayed. Velocity changes how far the finger travels into the string. Try the soft pedal or send CC 74 before striking to move the hand. A bend pulls an ideal string tensioner up to a whole tone each way. Pressure adds force under a fretting finger. These controller ranges are estimates. Plucking by hand resumes the selected chord.</p>
  <p>“Near the bridge” brings the right wrist to 51% of its original distance. Each finger has its own reach. Compare a repeated bar. The shorter leverage changes both the load and which partials respond. In gold, plates, bars, bridge, rib supports and wires take the properties of 14-karat alloy. Solid gold at high E would exceed the strength limit, so every string is tuned down an octave. This is a thought experiment without a structural safety claim.</p>

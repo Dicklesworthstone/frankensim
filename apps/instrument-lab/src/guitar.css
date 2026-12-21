@@ -71,8 +71,9 @@ nav button{background:transparent;border-color:transparent;color:var(--muted)}
 #stageTools button:hover{background:#161917}
 #layers{border-top:1px solid #ffffff0d;min-height:54px;padding:9px 14px;gap:6px;overflow-x:auto;scrollbar-width:thin}
 #layers>*{font-size:12px}
-#catch,#rest{color:var(--aqua);background:#8cd8c70c;border-color:#8cd8c733}
-#rest,#rest[hidden]+#catch{margin-left:auto}
+#catch,#rest,#hammer,#pull{color:var(--aqua);background:#8cd8c70c;border-color:#8cd8c733}
+#hammer,#rest[hidden]+#catch{margin-left:auto}
+#layers:has(#hammer:not([hidden])){flex-wrap:wrap}
 aside{display:flex;flex-direction:column;border-left:1px solid var(--border);background:linear-gradient(155deg,#222a27,var(--panel) 50%,#141d1b);padding:clamp(18px,1.65vw,28px)}
 #tag{color:var(--aqua);margin:0 0 9px}
 h2{font-size:clamp(23px,1.95vw,30px);letter-spacing:-.025em}
@@ -121,6 +122,7 @@ footer span:last-child{white-space:nowrap}
 #midiVoice:empty{display:none}
 #midi[aria-pressed=true]{color:var(--amber);border-color:#b89567}
 #pad p{font-size:13px;color:var(--muted);margin:5px 0 12px}
+#pad #legatoHint{color:var(--aqua)}
 #keys button{touch-action:none;user-select:none;-webkit-user-select:none}
 #keys button.held{background:var(--amber);color:var(--ink)}
 #keys button.held span{color:var(--ink)}
@@ -173,7 +175,7 @@ dialog p:not(.eyebrow){line-height:1.63;color:#d8d6c9;margin:8px 0}
  #stageTools{bottom:7px;right:8px}
  #layers,nav{padding:6px;gap:3px;justify-content:center}
  #layers>*{padding:5px 8px;min-height:32px}
- #catch{margin-left:0}
+ #catch,#hammer{margin-left:0}
  #transport,#pad{padding:12px;border-radius:0}
  #piece{gap:10px}
  #play{min-width:66px;padding:12px 9px;font-size:14px}

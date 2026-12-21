@@ -29,13 +29,102 @@ function keyboard(variant){
     const device=player.attach(id,id);
     return {send:(...bytes)=>device.accept(decodeMidiExpression(Uint8Array.from(bytes)),0),reset:device.reset};
   };
-  const advance=n=>live.render(n,(_,r,count)=>{
+  const advance=(n,inspect)=>live.render(n,(t,r,count)=>{
+    if(inspect)inspect(t,r,count);
     for(let i=0;i<count;i++)for(let s=0;s<model.player.tuning.length;s++){
       if(r[i*STRIDE+31+10*s])attacks.push(model.player.tuning[s]+r[i*STRIDE+STOP+s]);
     }
   });
   return {live,commands,player,port,reports,attacks,advance};
 }
+
+test("G3. CC 68 returns a trill to the loaded finger, with just one nail release",()=>{
+  for(const variant of ["wood","bridge","gold","ten-wood","ten-bridge","ten-gold"]){
+    const {live,player,port,advance,attacks}=keyboard(variant);
+    const {send}=port("keys");
+    send(176,68,127);
+    send(144,60,75);player.flush();advance(10000);
+    const s=player.voices[0].s,lower=live.digits[s];
+    assert.equal(s,4);
+    const frets=[],touches=new Set();
+    let together=0;
+    function inspect(t,r,count){
+      for(let j=0;j<count;j++){
+        const k=j*STRIDE,h=r[k+STOP+s];
+        if(h!==frets.at(-1))frets.push(h);
+        let load=0;
+        for(let d=1;d<=4;d++){
+          const p=k+FINGERS+d*TIP;
+          if(d!==lower&&r[p+7]>0)load+=r[p+7];
+          if(d!==lower)touches.add(r[p+11]);
+        }
+        if(load>0&&r[k+FINGERS+lower*TIP+7]>0)together++;
+      }
+    }
+    for(const velocity of [32,115]){
+      send(144,62,velocity);player.flush();advance(7500,inspect);
+      send(128,62,75);advance(7500,inspect);
+      assert.equal(live.digits[s],lower);
+    }
+    send(128,60,90);advance(5000);
+    assert.deepEqual(frets,[1,3,1,3,1],variant);
+    assert.deepEqual(attacks,[60],variant);
+    assert.ok(touches.has(3)&&touches.has(5)&&together>0,variant);
+    assert.equal(player.voices.length,0);
+  }
+});
+
+test("G3. Legato respects key-up order, controller isolation and a panic between fingers",()=>{
+  const {live,player,port,advance,attacks,commands}=keyboard("ten-wood");
+  const key=port("keys"),pedal=port("floor");
+  key.send(176,68,127);
+  key.send(144,60,84);player.flush();advance(11000);
+  key.send(144,62,86);key.send(128,60,38); // overlap inside the chord window
+  advance(8000);
+  assert.equal(live.guitar.row[STOP+4],3);
+  pedal.send(176,64,127);key.send(128,62,24);
+  assert.equal(player.voices.length,1);
+  pedal.reset();advance(5000);
+  assert.equal(player.voices.length,0);
+  assert.deepEqual(attacks,[60]);
+  key.send(144,60,77);player.flush();advance(9000);
+  key.send(144,62,90);player.flush();
+  const change=live.plan.slur;
+  assert.ok(change.rising&&change.onset>live.now);
+  key.send(176,120,0);advance(9000);
+  assert.equal(live.plan.slur,null);
+  assert.equal(live.queue.length,0);
+  assert.equal(player.voices.length,0);
+  key.send(176,121,0);
+  const mark=commands.length;
+  key.send(144,60,76);player.flush();advance(9000);
+  key.send(144,62,55);player.flush();advance(9000);
+  assert.ok(!commands.slice(mark).some(e=>e.join));
+  assert.deepEqual(attacks.slice(-2),[60,62]);
+});
+
+test("G3. A second key before the hand arrives gets a nail instead of a phantom slur",()=>{
+  const {live,player,port,advance,attacks}=keyboard("ten-wood");
+  const {send}=port("keys");
+  send(176,68,127);
+  send(144,60,98);player.flush();advance(128);
+  send(144,62,95);player.flush();advance(9000);
+  assert.equal(live.plan.slur,null);
+  assert.deepEqual(attacks,[62]);
+  // Returning to C this time needs a fresh lower stop. The D finger
+  // waits for it at the third fret, then rolls off the string.
+  const old=live.digits[4];
+  send(128,62,43);
+  const {onset,rising}=live.plan.slur;
+  assert.equal(rising,false);
+  const after=live.plan.change.to.targets;
+  assert.ok(after[old]&&after[live.digits[4]]);
+  advance(onset-live.now);
+  assert.equal(live.guitar.row[STOP+4],3);
+  advance(4500);
+  assert.equal(live.guitar.row[STOP+4],1);
+  assert.deepEqual(attacks,[62]);
+});
 
 test("G3. MIDI grips sound their intended frets even at the top of a bent gold string",()=>{
   for(const variant of ["wood","bridge","gold","ten-wood","ten-bridge","ten-gold"]){

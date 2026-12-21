@@ -18,7 +18,7 @@ use the same line mass, bending stiffness, scale and sample clock.
 Read each token as pairs of decimal digits in sounding MIDI pitch. For
 example, `555962` asks for G3, B3 and D4 together. A leading `~` asks the
 fretting hand to change pitch on the same wire. The 1,476 pitches include
-324 such slurs. The clock locates a gesture. Individual notes can fall to
+186 hammer-ons and 144 pull-offs. The clock locates a gesture. Individual notes can fall to
 either side of it, and the nail can only leave when the string slips free.
 
 ## Player
@@ -30,6 +30,13 @@ and the thumb and three nails approach at different angles. Eight pauses
 and endings bring the little-finger side of the hand across the strings.
 These are playable interpretations. The recording does not identify every
 finger, contact point or force.
+
+In the opening turn, C sounds under the passing D and returns with E.
+In B7, keep the turn on the first string and let the fretting hand
+strike F♯, release it to E and come back to F♯. In the descents to
+open D on the wider instrument the thumb reaches across to the
+re-entrant tenth string while the index and middle fingers carry the
+bass. This leaves the low D free to ring.
 
 [The hand](../../../apps/instrument-lab/tools/guitar_hands.py) assigns
 overlapping stops to distinct fingers, with time for preparation. In a
@@ -57,6 +64,17 @@ allows 2.7 m/s at the wrist and 2.98 m/s at a fretting fingertip,
 including its arc above the wire. The 24 ms minimum change of finger
 position and the speed limits are player assumptions.
 
+A hammer uses the same pad and crown as an ordinary stop. For an
+accent of 0.4 to 2.1 on the stroke control, the player aims for
+2.24 to 3.26 mm of travel beyond the string clearance in 5.76 to
+3.04 ms. The hand can ask for more travel to support a high fret.
+On a pull-off, the finger rolls over its rounded edge as it lifts.
+Travel depends on stroke depth and digit. Normal load, friction and
+the two vibrating lengths determine when the wire leaves the fret.
+These are player assumptions. In Hands, Next hammer and Next pull
+pause one sample into the gesture. At 1/400 speed the page advances
+120 samples a second in silence.
+
 ## Instrument
 
 The [1964 Esteso geometry](../geometry/guitar-esteso-1964-zimmer2024/specimen.tsv)
@@ -76,6 +94,14 @@ uses the coloured stops seen in the bridge photograph. The ten-string
 adds two rollers per side and uses looped ties. For the close-up winding,
 the line mass is apportioned between a cylindrical core and a single
 close helix, assuming 1,150 and 8,900 kg/m³ respectively.
+
+The bridge section excludes the saddle. Its 2.4 mm slot holds a
+removable insert, rounded along the top and notched at each string.
+The surface used to draw it also determines the distributed mass on
+the soundboard. The model assumes that the insert moves with the foot
+without adding glued bending stiffness. For the ordinary saddle we
+use 1,900 kg/m³ as an approximate [cortical bone density](https://bone.wiki/images/c/c7/Thephysicalmeasurementofbone.pdf#page=198).
+The gold study uses the density of the same alloy as the body.
 
 The sixth is tuned to D. The [wound bass data](../descriptions/guitar/wound-basses.tsv)
 include Woodhouse’s effective bending stiffness and fitted losses for EJ46C
@@ -125,12 +151,13 @@ channel state. Pedals can also come from a separate controller.
 | CC 64 sustain | At half travel and above, keep the note. Below half travel, allow up to 90 ms of additional ringing before damping. |
 | CC 66 sostenuto | Catch only the keys down at the instant the pedal goes down. |
 | CC 67 soft | Reduce depth by up to 42% and move the next stroke up to 18 mm toward the neck. |
+| CC 68 legato or the Legato button | Overlap single notes on one device and channel to hammer or pull on the same string. Hold the first key and release the second to return. A released lower key leaves the sequence. |
 | Pitch wheel, RPN 0 | Pull an ideal tensioner on the selected string. Use the configured bend range, starting at 2 semitones on the main channel and 48 on an MPE member. Limit total travel to ±2 semitones. For a bend of b semitones multiply axial load by 2^(b/6). Bending stiffness remains in the string equation. |
 | CC 1 and 33 modulation | Oscillate the tensioner at 5.5 Hz up to ±1.3% of the original load. |
 | Channel and per-key pressure | Add up to 0.65 mm of travel as the fretting finger descends and holds. Pressure at attack also increases stroke depth. |
 | CC 74 timbre | Shift the next point of attack by up to 47.5 mm either side of the chosen hand position. The near-bridge setting scales the whole position by 0.51. Moving the hand after the nail leaves the string has no effect on that stroke. |
 
-Notes within 8 ms form one grip. Its search keeps at most four stops
+Notes within 8 ms form one grip. The ordinary chord search keeps at most four stops
 within four consecutive frets, checks the thumb and finger spans and
 staggers pads sharing a fret. A string can carry only one note. The hand
 gives up pedal-held notes first, then older keys. If the full grip is
@@ -140,3 +167,11 @@ When changing the whole grip, the first stroke of a planted hand
 gets time to clear the string. The hand can miss notes in a run that
 exceeds its reach or speed. CC 120 and 123 stop the affected notes. CC 121
 returns continuous controls and pedals to rest. Mute clears all inputs.
+
+For a slur, both fingertips must be able to reach their stops from
+one wrist position. The hand can stretch past four consecutive frets
+if the distances permit. When a reach fails or the first finger is
+still on its way, the player can take another nail stroke instead.
+In Open, hold a string and use the arrow keys or Solo fret for the
+same change. Separate MIDI devices can share a grip but cannot take
+over each other’s held notes for a slur.

@@ -25,13 +25,15 @@ export function grasp(digits,name,fret=0,string=5,wires){
   return fingering(digits,name,shape,wires);
 }
 
-export function fingering(digits,name,shape,wires,previous){
+export function fingering(digits,name,shape,wires,previous,origin){
   const count=shape.length;
   const frets=shape.map(f=>typeof f==="number"?f:f[0]);
   const seats=[];
   shape.forEach((stop,s)=>{
     if(frets[s]>0)seats.push([0,Infinity,s,...stop]);
   });
+  // During a transfer the palm must reach both stops at once.
+  if(origin)seats.push(origin);
   const middle=wireY(2.5,-585,count);
   // An open note does not require the palm to travel back to the nut.
   let wrist=previous??[-585,55+middle,104,middle-25,0],best=Infinity;
@@ -62,6 +64,7 @@ export function fingering(digits,name,shape,wires,previous){
     }
     if(!Number.isFinite(best))throw Error("Unsupported chord shape");
   }
+  if(origin)seats.pop();
   const stops=seats.map(seat=>{
     const [,,s,f,d,inset]=seat;
     const pose=articulate(knuckle(wrist,true,d),boardPoint(seat,wires),d,true,digits[d]);
@@ -70,6 +73,46 @@ export function fingering(digits,name,shape,wires,previous){
   });
   const first=name==="Open"&&count>6?count-1:frets[0]<0?1:0;
   return {id:[name,...shape].join("/"),name,frets,first,seats,stops,wrist,support:brace(digits,wrist,count)};
+}
+
+// A left-hand change has to be reachable while the former stop is
+// still bearing on the same string. Leave all other fingers in place.
+export function link(digits,grip,s,f,wires){
+  const before=grip.frets[s];
+  if(before<0||f<0||f>12||f===before)return null;
+  const shape=grip.frets.slice(),origin=grip.seats.find(q=>q[2]===s);
+  for(const [,,wire,fret,d,inset] of grip.seats)shape[wire]=[fret,d,inset];
+  const under=grip.anchor?.[2]===s&&grip.anchor[3]===f?grip.anchor:null;
+  const places=[];
+  if(under)places.push(under[4]);
+  else if(f===0)places.push(0);
+  else{
+    // Nearer the nut the same interval will need a larger spread.
+    const [x,y]=boardPoint([0,0,s,f,0,5],wires);
+    for(let d=1;d<=4;d++){
+      if(grip.seats.every(seat=>{
+        const [u,v]=boardPoint(seat,wires),dx=x-u,k=d-seat[4];
+        return k&&Math.hypot(dx,y-v)>=13.4&&dx*Math.sign(k)>=-5&&Math.abs(dx)<=[0,53,83,115][Math.abs(k)];
+      }))places.push(d);
+    }
+    const pivot=origin?.[4]??Math.min(2,f);
+    places.sort((a,b)=>Math.abs(a-pivot)-Math.abs(b-pivot));
+  }
+  for(const d of places){
+    shape[s]=d?[f,d,under?.[5]??5]:0;
+    try{
+      const next=fingering(digits,grip.name,shape,wires,grip.wrist,origin);
+      if(origin){
+        const digit=origin[4],base=knuckle(next.wrist,true,digit);
+        if(articulate(base,boardPoint(origin,wires),digit,true,digits[digit]).error>.02)continue;
+      }
+      if(origin&&f>before)next.anchor=origin;
+      return {shape:next,join:{s,from:grip.id,origin,rising:f>before}};
+    }catch(e){
+      if(!/span exceeded|Unsupported chord shape|thumb out of reach/.test(e.message))throw e;
+    }
+  }
+  return null;
 }
 
 // A single palm carries p-i-m-a. The slider places the hand, leaving

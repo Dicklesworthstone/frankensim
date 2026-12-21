@@ -130,6 +130,21 @@ export class Transport {
   }
   current(){
     if(!this.playing)return this.t;
+    if(this.slow){
+      const {from,start}=this.slow;
+      const tick=from+Math.floor((performance.now()-start)*this.rate*RATE/1000);
+      const [lo,hi]=this.loop??[0,this.limit];
+      this.t=tick<hi?tick:this.loop?lo+(tick-hi)%(hi-lo):hi-1;
+      if(!this.loop&&tick>=hi){
+        this.playing=false;
+        this.slow=null;
+      }
+      const index=Math.floor(this.t/INTERVAL);
+      this.pages.request(index);
+      if(this.loop&&hi-this.t<=4096)this.pages.request(Math.floor(lo/INTERVAL));
+      else if(this.t%INTERVAL>INTERVAL-4096)this.pages.request(index+1);
+      return this.t;
+    }
     const time=this.ctx.currentTime;
     for(const part of this.segments){
       if(time<part.start)break;
@@ -141,6 +156,7 @@ export class Transport {
     this.revision++;
     this.current();
     this.playing=false;
+    this.slow=null;
     for(const s of this.segments){
       s.node.onended=null;s.node.stop();s.node.disconnect();
     }
@@ -159,6 +175,16 @@ export class Transport {
     this.t=Math.max(0,Math.min(this.limit-1,Math.floor(t)));
     if(!play){await this.warm(this.t);this.redraw();return;}
     const token=this.revision;
+    // At 1/400 speed advance the inspection cursor by 120 original
+    // samples per second. There is no resampled audio at this speed.
+    if(this.rate===.0025){
+      await this.warm(this.t);
+      if(token!==this.revision)return;
+      this.slow={from:this.t,start:performance.now()};
+      this.playing=true;
+      this.redraw();
+      return;
+    }
     const ctx=await this.context();
     if(token!==this.revision)return;
     this.playing=true;

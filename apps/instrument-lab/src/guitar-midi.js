@@ -1,7 +1,7 @@
 // One fretting hand and one shared bridge, even with several controllers.
 // The controls below are player assumptions. See guitar-k146.md.
 import {MidiGestures} from "./live/midiGestures.ts";
-import {fingering,motion} from "./guitar-technique.js";
+import {fingering,link,motion} from "./guitar-technique.js";
 import {knuckle} from "./guitar-posture.js";
 import {RATE,stringName} from "./guitar-engine.js";
 
@@ -134,7 +134,7 @@ export class MidiPlayer {
         }
         if(m.kind==="cc"&&m.controller===121){
           Object.assign(device.channels[c],defaults());
-          for(const v of [...this.voices,...this.pending])if(v.device===device&&v.channel===c){
+          for(const v of this.keys())if(v.device===device&&v.channel===c){
             delete v.pressure;delete v.timbre;
           }
         }
@@ -175,17 +175,56 @@ export class MidiPlayer {
     }
   }
   end(v,hard=false){
+    const back=v.under?.at(-1);
+    if(!hard&&back&&this.connect(v,back,true))return;
     this.voices.splice(this.voices.indexOf(v),1);
     const dwell=hard?0:Math.round(RATE*(.042*(1-v.off)+.18*this.sustain(v)));
     this.send({up:v.s,dwell,hard});
   }
 
+  *keys(){
+    for(const v of this.voices){
+      yield v;
+      if(v.under)yield* v.under;
+    }
+    yield* this.pending;
+  }
+  stroke(v,grip){
+    const {point,depth}=this.settings(),c=controls(v);
+    const mm=clamp(point+95*(.5-c.timbre)+18*c.soft,55,175);
+    const weight=clamp(depth*(.38+1.03*Math.sqrt(c.strength)+.1*c.pressure)*(1-.42*c.soft),.4,2.1);
+    return motion(this.player.digits,grip,v.s,mm*(this.build==="bridge"?.51:1),weight,0,1,this.wires);
+  }
+  // A pressed key can give the string back to one underneath it.
+  // The stack belongs to a single source, channel and course.
+  connect(old,v,back=false){
+    const s=old.s,f=v.note-this.player.tuning[s];
+    const step=link(this.player.digits,this.grip,s,f,this.wires);
+    if(!step)return false;
+    const {shape}=step;
+    const seat=shape.seats.find(q=>q[2]===s);
+    Object.assign(v,{s,f,stop:seat?seat.slice(3):0});
+    const down=old.under??[];
+    v.under=back?down.slice(0,-1):[...down.filter(q=>q.note!==v.note),old];
+    delete old.under;
+    const held=this.voices.filter(q=>q!==old);
+    this.voices=held.concat(v);
+    this.grip=shape;
+    this.send({...step,keep:held.map(q=>q.s),move:this.stroke(v,shape)});
+    this.send({pull:pull(v)});
+    // The worklet decides whether this overlap can be played as a slur.
+    this.report(v.device.name+" · S"+stringName(s)+" f"+f);
+    return true;
+  }
+
   gesture(device,g){
     const {channel,note,kind}=g;
     const local=device.channels[channel];
-    const matches=v=>v.channel===channel&&v.device===device&&v.note===note;
+    const same=v=>v.channel===channel&&v.device===device;
+    const matches=v=>same(v)&&v.note===note;
     if(kind==="press"){
-      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set()};
+      const legato=this.settings().legato||device.gestures.legato(channel);
+      const v={device,channel,note,velocity:g.velocity,off:0,caught:new Set(),legato};
       if(!this.player.tuning.some(open=>note>=open&&note<=open+12)){
         this.report(device.name+" · Note "+note+" is outside the first twelve frets.");
         return;
@@ -197,7 +236,12 @@ export class MidiPlayer {
       return;
     }
     if(kind==="release"){
-      if(this.pending.some(matches))this.flush();
+      // A player can release the first key during the chord window.
+      // Account for the overlap before giving up the sounding string.
+      if(this.pending.some(v=>matches(v)||v.legato&&same(v)))this.flush();
+      for(const v of this.voices)if(v.under&&same(v)){
+        v.under=v.under.filter(q=>q.note!==note);
+      }
       const v=this.voices.find(matches);
       if(v){v.released=true;v.off=g.velocity;this.liftPedals();}
       return;
@@ -219,13 +263,13 @@ export class MidiPlayer {
     const key=g.control??g.pedal??kind;
     const value=g.semitones??g.value;
     if(note==null||kind==="bend")local[key]=value;
-    for(const v of [...this.voices,...this.pending]){
+    for(const v of this.keys()){
       if(v.device!==device)continue;
       if(note!=null){
         if(!matches(v))continue;
         if(kind!=="bend")v[key]=value;
       }else if(!this.applies(v,g))continue;
-      if(v.s!=null&&["bend","pressure","modulation"].includes(key))this.send({pull:pull(v)});
+      if(this.voices.includes(v)&&["bend","pressure","modulation"].includes(key))this.send({pull:pull(v)});
     }
   }
 
@@ -233,6 +277,11 @@ export class MidiPlayer {
     clearTimeout(this.timer);this.timer=null;
     if(!this.pending.length)return;
     const count=this.pending.length,next=this.pending.splice(0).slice(0,this.wires.length);
+    if(count===1&&next[0].legato){
+      const v=next[0];
+      const old=this.voices.findLast(o=>!o.released&&o.channel===v.channel&&o.device===v.device);
+      if(old&&this.connect(old,v))return;
+    }
     let grip,held;
     // Keep notes held by a finger ahead of those held by a pedal. If a
     // grip is impossible, free the oldest course before refusing a key.
@@ -255,14 +304,9 @@ export class MidiPlayer {
     this.send({shape:grip,keep:held.map(v=>v.s)});
     this.grip=grip;
     this.voices=held.concat(next);
-    const {point,depth}=this.settings();
     for(const v of next){
-      const c=controls(v);
-      const mm=clamp(point+95*(.5-c.timbre)+18*c.soft,55,175);
-      const weight=clamp(depth*(.38+1.03*Math.sqrt(c.strength)+.1*c.pressure)*(1-.42*c.soft),.4,2.1);
-      const move=motion(this.player.digits,grip,v.s,mm*(this.build==="bridge"?.51:1),weight,0,1,this.wires);
       this.send({pull:pull(v)});
-      this.send({move});
+      this.send({move:this.stroke(v,grip)});
     }
     const sources=[...new Set(next.map(v=>v.device.name))];
     const missed=count-next.length;
