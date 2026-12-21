@@ -293,7 +293,7 @@ fn gb_003_bent_tube_oracle() {
         // least two tube radii from a face are tight; face-adjacent
         // stations sit against the end medial sheet, their tangents tilt,
         // and a tilt inflates the section by 1/cos(tilt) — an authored,
-        // disclosed 6% envelope there (measured 3.3% worst).
+        // disclosed 6% envelope there.
         let near_face = |s: &fs_query::BoreStation| {
             s.arc_length_m < 2.0 * minor || s.arc_length_m > bore.total_length_m - 2.0 * minor
         };
@@ -382,6 +382,24 @@ fn gb_004_cone_frustum_taper_oracle() {
             ),
             BORE_KERNEL_ID,
         );
+    });
+}
+
+#[test]
+fn g0_sub_ulp_ray_tolerance_refuses_when_bisection_cannot_advance() {
+    with_cx(|cx| {
+        let tube = cylinder_tube(0.5, 1.5);
+        let (soup, _) = dual_contour(&tube, DcOptions::sharp(0.1), cx).expect("dc");
+        let config = BoreConfig {
+            root_tolerance_m: f64::MIN_POSITIVE,
+            ..BoreConfig::default()
+        };
+        assert!(matches!(
+            extract_bore(&tube, &soup, &config, "test/tiny-tolerance/v1", cx),
+            Err(BoreError::InvalidConfig {
+                what: "root tolerance below the representable ray spacing"
+            })
+        ));
     });
 }
 

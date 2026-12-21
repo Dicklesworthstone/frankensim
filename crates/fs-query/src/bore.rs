@@ -890,9 +890,8 @@ fn polyline_length(poles: &[(Point3, f64)], spine: &[usize]) -> f64 {
 ///   is at most `r_max`, so a node that deep is past this side's sheet —
 ///   and reading it per-side keeps a cone's narrow end from inheriting the
 ///   wide end's radius.
-/// - The depth is the DEEPEST sub-level node, not the first. A noisy tip
-///   above the level cannot shorten the trim, because deeper contaminated
-///   nodes still set it.
+/// - Use the deepest sub-level node within the cap's possible reach. This
+///   tolerates a noisy tip while preserving interior constrictions.
 ///
 /// A sustained taper sits above its own side's level almost everywhere, so
 /// it keeps its body; the cap and the short-body fallback bound the rest.
@@ -901,6 +900,12 @@ fn terminal_sheet_depths(skeleton: &[(Point3, f64)], cum: &[f64], total: f64) ->
     // counts as sheet. Loose enough that a sustained taper's own falloff
     // stays above it, tight enough to catch a collapsing cap ramp.
     const LEVEL_FRAC: f64 = 0.85;
+    // Deep collapse threshold: when the terminal drops below 75% of the
+    // side's interior reference on a uniform or wide end, a 3-D flat-cap
+    // medial funnel is present and stays off-axis at 45 degrees right up to
+    // the bifurcation shoulder (96% of reference).
+    const DEEP_SHEET_FRAC: f64 = 0.75;
+    const SHOULDER_FRAC: f64 = 0.96;
     // Never surrender more than a third of the centerline to either cap.
     let cap = total / 3.0;
     let n = skeleton.len();
@@ -912,26 +917,70 @@ fn terminal_sheet_depths(skeleton: &[(Point3, f64)], cum: &[f64], total: f64) ->
         return (0.0, 0.0);
     }
     let probe = r_max.min(cap);
+    // In 3-D a flat-cap funnel from the rim (r_cyl = R, z = 0) to the axial
+    // bifurcation point (r_cyl = 0, z = R) has arc length sqrt(2)*R (~1.41*R).
+    let probe_3d = (1.5 * r_max).min(cap);
     let depth_of =
         |i: usize, from_end: bool| -> f64 { if from_end { total - cum[i] } else { cum[i] } };
-    let side = |from_end: bool| -> f64 {
-        // Walk this side's nodes in order of increasing depth.
+    let scan_side = |from_end: bool| -> (f64, f64, f64, f64) {
         let node_at = |pos: usize| -> usize { if from_end { n - 1 - pos } else { pos } };
-        // Interior reference: first node at least `probe` deep on this side.
         let mut reference = r_max;
+        let mut found_probe = false;
+        let mut peak_r = skeleton[node_at(0)].1;
+        let mut min_before_peak = peak_r;
+        let mut min_seen = peak_r;
         for pos in 0..n {
             let i = node_at(pos);
-            if depth_of(i, from_end) >= probe {
-                reference = skeleton[i].1;
+            let d = depth_of(i, from_end);
+            let r = skeleton[i].1;
+            if !found_probe && d >= probe {
+                reference = r;
+                found_probe = true;
+            }
+            if d <= probe_3d {
+                if r > peak_r {
+                    peak_r = r;
+                    min_before_peak = min_seen;
+                }
+                min_seen = min_seen.min(r);
+            } else if found_probe {
                 break;
             }
         }
-        let level = LEVEL_FRAC * reference;
-        // Deepest sub-level node within the cap; trim through it.
+        (reference, peak_r, min_before_peak, min_seen)
+    };
+    let head_scan = scan_side(false);
+    let tail_scan = scan_side(true);
+    let max_peak = head_scan.1.max(tail_scan.1);
+    let side = |from_end: bool,
+                (mut reference, peak_r, min_before_peak, min_seen): (f64, f64, f64, f64)|
+     -> f64 {
+        let node_at = |pos: usize| -> usize { if from_end { n - 1 - pos } else { pos } };
+        // On a narrow tapered end (`peak_r < 0.92 * max_peak`), `reference`
+        // at `probe` is already lifted by the inward taper rate, so
+        // `LEVEL_FRAC * reference` sits at the narrow bifurcation shoulder.
+        // On a uniform or wide end (`peak_r >= 0.92 * max_peak`), a deep
+        // cap-sheet collapse (`min_seen < DEEP_SHEET_FRAC * reference`) trims
+        // to the bifurcation shoulder `SHOULDER_FRAC * reference`.
+        let is_narrow_taper_end = peak_r < 0.92 * max_peak;
+        let level = if !is_narrow_taper_end {
+            if min_before_peak < DEEP_SHEET_FRAC * peak_r && peak_r > reference {
+                reference = peak_r;
+            }
+            if min_seen < DEEP_SHEET_FRAC * reference {
+                SHOULDER_FRAC * reference
+            } else {
+                LEVEL_FRAC * reference
+            }
+        } else {
+            LEVEL_FRAC * reference
+        };
+        // Keep the search local to the funnel. On a long, narrow tube an
+        // ordinary variation many radii away can dip below the shoulder.
         let mut last: Option<usize> = None;
         for pos in 0..n {
             let i = node_at(pos);
-            if depth_of(i, from_end) > cap {
+            if depth_of(i, from_end) > probe_3d {
                 break;
             }
             if skeleton[i].1 < level {
@@ -942,11 +991,11 @@ fn terminal_sheet_depths(skeleton: &[(Point3, f64)], cum: &[f64], total: f64) ->
             None => 0.0,
             Some(pos) => {
                 let next = (pos + 1).min(n - 1);
-                depth_of(node_at(next), from_end).min(cap)
+                depth_of(node_at(next), from_end).min(probe_3d)
             }
         }
     };
-    let (head, tail) = (side(false), side(true));
+    let (head, tail) = (side(false, head_scan), side(true, tail_scan));
     // Keep a substantial interior; a trim that would consume most of the
     // centerline cannot separate sheet from lumen, and the untrimmed chain
     // is then the honest one.
@@ -955,6 +1004,23 @@ fn terminal_sheet_depths(skeleton: &[(Point3, f64)], cum: &[f64], total: f64) ->
     } else {
         (0.0, 0.0)
     }
+}
+
+fn skeleton_point_at(skeleton: &[(Point3, f64)], cum: &[f64], s: f64) -> Point3 {
+    let m = skeleton.len();
+    let s = s.clamp(0.0, cum[m - 1]);
+    let mut seg = 0;
+    while seg + 1 < m && cum[seg + 1] < s {
+        seg += 1;
+    }
+    if seg + 1 >= m {
+        return skeleton[m - 1].0;
+    }
+    let span = (cum[seg + 1] - cum[seg]).max(f64::MIN_POSITIVE);
+    let t = ((s - cum[seg]) / span).clamp(0.0, 1.0);
+    let a = skeleton[seg].0;
+    let b = skeleton[seg + 1].0;
+    a.offset(b.delta_from(a).scale(t))
 }
 
 /// Radius^2-weighted pole centroids binned by arc length along the
@@ -1015,6 +1081,20 @@ fn bin_centroids(
             reason: "zero-length spine",
         });
     }
+    let head_plane = if trim_head > 0.0 {
+        let p_lo = skeleton_point_at(&skeleton, &cum, span_lo);
+        let p_in = skeleton_point_at(&skeleton, &cum, (span_lo + 0.15 * span).min(span_hi));
+        Some((p_lo, p_in.delta_from(p_lo)))
+    } else {
+        None
+    };
+    let tail_plane = if trim_tail > 0.0 {
+        let p_hi = skeleton_point_at(&skeleton, &cum, span_hi);
+        let p_in = skeleton_point_at(&skeleton, &cum, (span_hi - 0.15 * span).max(span_lo));
+        Some((p_hi, p_in.delta_from(p_hi)))
+    } else {
+        None
+    };
     // Pass 1: arc-length parameter of every pole (segment projection) and
     // the per-bin maximum radius.
     let mut params = Vec::with_capacity(poles.len());
@@ -1042,8 +1122,24 @@ fn bin_centroids(
                 best_s = cum[i] + t * (cum[i + 1] - cum[i]);
             }
         }
-        // Poles inside either end's medial sheet are discarded outright.
+        // Poles inside either end's medial sheet are discarded outright,
+        // including umbrella sheet poles on the opposite side of the axis
+        // that project onto the elbow at span_lo / span_hi.
         if best_s < span_lo || best_s > span_hi {
+            params.push(None);
+            continue;
+        }
+        if let Some((p_lo, t_lo)) = head_plane
+            && best_s <= span_lo + 0.25 * span
+            && p.delta_from(p_lo).dot(t_lo) < 0.0
+        {
+            params.push(None);
+            continue;
+        }
+        if let Some((p_hi, t_hi)) = tail_plane
+            && best_s >= span_hi - 0.25 * span
+            && p.delta_from(p_hi).dot(t_hi) < 0.0
+        {
             params.push(None);
             continue;
         }
@@ -1072,11 +1168,39 @@ fn bin_centroids(
         slot.3 += w * r;
         slot.4 += w;
     }
-    let chain: Vec<(Point3, f64)> = acc
+    let mut chain: Vec<(Point3, f64)> = acc
         .into_iter()
         .filter(|slot| slot.4 > 0.0)
         .map(|(x, y, z, r, w)| (Point3::new(x / w, y / w, z / w), r / w))
         .collect();
+    // When a flat-cap medial funnel (45-degree cone around the axial
+    // bifurcation point) straddles `span_lo` or `span_hi`, the outermost bin
+    // can still capture off-axis funnel poles whose radius is smaller than
+    // the adjacent on-axis bifurcation bin (`r0 < 0.96 * r1`) and whose step
+    // kinks off-axis relative to the interior (`cos_kink < 0.90`). Dropping
+    // that residual funnel bin starts the chain cleanly on-axis.
+    for (tail, depth) in [(false, trim_head), (true, trim_tail)] {
+        if depth == 0.0 {
+            continue;
+        }
+        for _ in 0..2 {
+            let n = chain.len();
+            if n <= 4 {
+                break;
+            }
+            let index = |k| if tail { n - 1 - k } else { k };
+            let (p0, r0) = chain[index(0)];
+            let (p1, r1) = chain[index(1)];
+            let (p2, _) = chain[index(2)];
+            let v0 = p1.delta_from(p0);
+            let v1 = p2.delta_from(p1);
+            let cos_kink = v0.dot(v1) / (v0.norm() * v1.norm()).max(f64::MIN_POSITIVE);
+            if r0 >= 0.96 * r1 || cos_kink >= 0.90 {
+                break;
+            }
+            chain.remove(index(0));
+        }
+    }
     if chain.len() < 3 {
         return Err(BoreError::DegeneratePoleChain {
             reason: "fewer than three populated centerline bins",
@@ -1123,6 +1247,133 @@ fn smooth_chain(chain: &[(Point3, f64)], half_width: usize, closed: bool) -> Vec
         .collect()
 }
 
+/// A deterministic frame for both the centroid and the reported section.
+fn section_frame(tangent: Vec3) -> (Vec3, Vec3) {
+    let seed = if tangent.x.abs() < 0.9 {
+        Vec3::new(1.0, 0.0, 0.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let proj = tangent.scale(seed.dot(tangent));
+    let raw = Vec3::new(seed.x - proj.x, seed.y - proj.y, seed.z - proj.z);
+    let u = raw.scale(1.0 / raw.norm().max(f64::MIN_POSITIVE));
+    (u, cross(tangent, u))
+}
+
+/// End marches and section rays use the same inside/outside convention.
+/// Preserve the bracket so thickness probes can refine its inside endpoint.
+fn refine_exit(
+    chart: &dyn Chart,
+    origin: Point3,
+    direction: Vec3,
+    (mut lo, mut hi): (f64, f64),
+    tolerance: f64,
+    cx: &Cx<'_>,
+) -> Result<(f64, f64), BoreError> {
+    while hi - lo > tolerance {
+        crate::query_checkpoint(cx)?;
+        let mid = lo.midpoint(hi);
+        if mid <= lo || mid >= hi {
+            return Err(BoreError::InvalidConfig {
+                what: "root tolerance below the representable ray spacing",
+            });
+        }
+        if checked_bore_signed_distance(chart, origin.offset(direction.scale(mid)), cx)? < 0.0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok((lo, hi))
+}
+
+fn bracket_exit(
+    chart: &dyn Chart,
+    origin: Point3,
+    direction: Vec3,
+    mut distance: f64,
+    cap: f64,
+    tolerance: f64,
+    cx: &Cx<'_>,
+) -> Result<Option<(f64, f64)>, BoreError> {
+    if !(distance > 0.0 && distance.is_finite() && cap.is_finite()) {
+        return Err(BoreError::InvalidConfig {
+            what: "ray extent cannot be represented",
+        });
+    }
+    while distance <= cap {
+        crate::query_checkpoint(cx)?;
+        if checked_bore_signed_distance(chart, origin.offset(direction.scale(distance)), cx)? >= 0.0
+        {
+            return refine_exit(chart, origin, direction, (0.0, distance), tolerance, cx).map(Some);
+        }
+        distance *= 2.0;
+    }
+    Ok(None)
+}
+
+/// Recenter `center` to the 2-D area centroid of the polar cross-section
+/// normal to `tangent` when the section is cleanly inside the lumen (no
+/// cut-face clipping). Returns `None` if any ray fails to exit or clips a
+/// nearby face.
+fn recenter_in_section(
+    chart: &dyn Chart,
+    center: Point3,
+    tangent: Vec3,
+    pole_radius: f64,
+    config: &BoreConfig,
+    cx: &Cx<'_>,
+) -> Result<Option<(Point3, f64)>, BoreError> {
+    if checked_bore_signed_distance(chart, center, cx)? >= 0.0 {
+        return Ok(None);
+    }
+    let (u, v) = section_frame(tangent);
+    let rays = 16usize;
+    let dtheta = core::f64::consts::TAU / rays as f64;
+    let cap = config.ray_cap_factor * pole_radius.max(config.root_tolerance_m);
+    let mut area = 0.0f64;
+    let mut cx_off = 0.0f64;
+    let mut cy_off = 0.0f64;
+    let mut cz_off = 0.0f64;
+    let mut min_ray = f64::INFINITY;
+    for k in 0..rays {
+        crate::query_checkpoint(cx)?;
+        let theta = dtheta * k as f64;
+        let (s, c) = theta.sin_cos();
+        let dir = Vec3::new(c * u.x + s * v.x, c * u.y + s * v.y, c * u.z + s * v.z);
+        let tolerance = config.root_tolerance_m;
+        let Some((lo, hi)) = bracket_exit(
+            chart,
+            center,
+            dir,
+            0.5 * pole_radius.max(tolerance),
+            cap,
+            tolerance,
+            cx,
+        )?
+        else {
+            return Ok(None);
+        };
+        let r = lo.midpoint(hi);
+        min_ray = min_ray.min(r);
+        let da = 0.5 * r * r * dtheta;
+        let c_r = (2.0 / 3.0) * r;
+        area += da;
+        cx_off += da * c_r * dir.x;
+        cy_off += da * c_r * dir.y;
+        cz_off += da * c_r * dir.z;
+    }
+    if !(area > 0.0 && min_ray >= 0.7 * pole_radius) {
+        return Ok(None);
+    }
+    let next = center.offset(Vec3::new(cx_off / area, cy_off / area, cz_off / area));
+    let signed = checked_bore_signed_distance(chart, next, cx)?;
+    if signed >= 0.0 {
+        return Ok(None);
+    }
+    Ok(Some((next, (-signed).min(pole_radius))))
+}
+
 /// March each open end along the averaged interior end tangent to the
 /// region boundary, then place the end station INSET one tenth of the
 /// local radius inside the face (a station sitting on the face clips its
@@ -1138,7 +1389,7 @@ fn extend_to_boundary(
     let mut slabs = [0.0f64; 2];
     for (slot, end) in [(0usize, false), (1usize, true)] {
         let n = chain.len();
-        let (tip, r) = if end {
+        let (mut tip, r) = if end {
             (chain[n - 1].0, chain[n - 1].1)
         } else {
             (chain[0].0, chain[0].1)
@@ -1164,33 +1415,112 @@ fn extend_to_boundary(
         if !(len > 0.0) {
             continue;
         }
-        let dir = dir.scale(1.0 / len);
+        let mut dir = dir.scale(1.0 / len);
         if checked_bore_signed_distance(chart, tip, cx)? >= 0.0 {
             continue; // tip already at/outside the boundary; nothing to add
         }
-        // Expand to an outside bracket.
-        let cap = 4.0 * r.max(config.root_tolerance_m);
-        let mut hi = 0.25 * r.max(config.root_tolerance_m);
-        let mut found = false;
-        while hi <= cap {
-            crate::query_checkpoint(cx)?;
-            if checked_bore_signed_distance(chart, tip.offset(dir.scale(hi)), cx)? >= 0.0 {
-                found = true;
-                break;
-            }
-            hi *= 2.0;
-        }
-        if !found {
+        let end_exit = |origin, march, radius: f64| {
+            let scale = radius.max(config.root_tolerance_m);
+            bracket_exit(
+                chart,
+                origin,
+                march,
+                0.25 * scale,
+                4.0 * scale,
+                config.root_tolerance_m,
+                cx,
+            )
+        };
+        let Some((mut lo, _)) = end_exit(tip, dir, r)? else {
             continue; // no nearby end face; leave the chain as chained
-        }
-        let mut lo = 0.0f64;
-        while hi - lo > config.root_tolerance_m {
-            crate::query_checkpoint(cx)?;
-            let mid = 0.5 * (lo + hi);
-            if checked_bore_signed_distance(chart, tip.offset(dir.scale(mid)), cx)? < 0.0 {
-                lo = mid;
-            } else {
-                hi = mid;
+        };
+        // Probe the outward normal `g` of the boundary face reached at `hit`.
+        // On a straight or tapered bore whose interior axis aligns with `g`
+        // (`g.dot(dir_interior) > 0.96`), recentering the terminal chain nodes
+        // in the cap-parallel plane normal to `g` removes residual cap-sheet
+        // lateral drift without tilting the section into the cap or taper.
+        let hit = tip.offset(dir.scale(lo));
+        let g_raw = if let Some(gradient) = crate::checked_point_sample(chart, hit, cx)?.gradient {
+            gradient
+        } else {
+            // A chart may have no gradient at a seam. Keep the difference
+            // stencil local to the bore instead of assuming a unit scale.
+            let eps = config.root_tolerance_m.max(r * f64::EPSILON.cbrt());
+            let difference = |step: Vec3| -> Result<f64, QueryError> {
+                Ok(checked_bore_signed_distance(chart, hit.offset(step), cx)?
+                    - checked_bore_signed_distance(chart, hit.offset(step.scale(-1.0)), cx)?)
+            };
+            Vec3::new(
+                difference(Vec3::new(eps, 0.0, 0.0))?,
+                difference(Vec3::new(0.0, eps, 0.0))?,
+                difference(Vec3::new(0.0, 0.0, eps))?,
+            )
+        };
+        let deep_idx = 4.min(n - 1);
+        let near_idx = 1.min(n - 1);
+        let interior_vec = if end {
+            chain[n - 1 - near_idx]
+                .0
+                .delta_from(chain[n - 1 - deep_idx].0)
+        } else {
+            chain[near_idx].0.delta_from(chain[deep_idx].0)
+        };
+        let interior_dir = crate::normalized_direction(interior_vec).unwrap_or(dir);
+        let cap_aligned = crate::normalized_direction(g_raw).filter(|g| g.dot(interior_dir) > 0.96);
+        if let Some(g) = cap_aligned {
+            // Commit the corrected points only if the corrected tip still
+            // brackets the cap. Retain the measured medial radii.
+            let at = |k| if end { n - 1 - k } else { k };
+            let candidate =
+                recenter_in_section(chart, tip, g, r, config, cx)?.map_or(tip, |(point, _)| point);
+            if let Some((distance, _)) = end_exit(candidate, g, r)? {
+                for k in 1..3.min(n) {
+                    let (point, radius) = &mut chain[at(k)];
+                    if let Some((corrected, _)) =
+                        recenter_in_section(chart, *point, g, *radius, config, cx)?
+                    {
+                        *point = corrected;
+                    }
+                }
+                chain[at(0)].0 = candidate;
+                tip = candidate;
+                dir = g;
+                lo = distance;
+            }
+        } else if lo > 0.4 * r {
+            // On a curved bore, marching a full local radius along the interior
+            // tangent drifts toward the outer wall and keeps the stale interior
+            // tangent angle at the cut face. Take a half-step, recenter in the
+            // cross-section, and update the tangent along the curve.
+            let trial = tip.offset(dir.scale(0.45 * lo));
+            if let Some((mid_pt, mid_r)) = recenter_in_section(chart, trial, dir, r, config, cx)? {
+                let step_vec = mid_pt.delta_from(tip);
+                let step_len = step_vec.norm();
+                if step_len > config.root_tolerance_m {
+                    let chord_dir = step_vec.scale(1.0 / step_len);
+                    // Extrapolate the turning from `dir` (at tip) through
+                    // `chord_dir` (midpoint chord) to the tangent at `mid_pt`.
+                    let raw_tan = Vec3::new(
+                        2.0 * chord_dir.x - dir.x,
+                        2.0 * chord_dir.y - dir.y,
+                        2.0 * chord_dir.z - dir.z,
+                    );
+                    let next_dir = if raw_tan.norm() > 0.1 {
+                        raw_tan.scale(1.0 / raw_tan.norm())
+                    } else {
+                        chord_dir
+                    };
+                    if let Some((lo2, _)) = end_exit(mid_pt, next_dir, mid_r)? {
+                        if end {
+                            chain.push((mid_pt, r));
+                        } else {
+                            chain.insert(0, (mid_pt, r));
+                        }
+                        tip = mid_pt;
+                        dir = next_dir;
+                        lo = lo2;
+                    }
+                }
             }
         }
         // Station inset from the face; the face-to-station slab length is
@@ -1281,18 +1611,7 @@ fn plane_section(
     config: &BoreConfig,
     cx: &Cx<'_>,
 ) -> Result<(f64, f64, f64, Vec<Point3>), BoreError> {
-    // Orthonormal in-plane frame.
-    let seed = if tangent.x.abs() < 0.9 {
-        Vec3::new(1.0, 0.0, 0.0)
-    } else {
-        Vec3::new(0.0, 1.0, 0.0)
-    };
-    let u = {
-        let proj = tangent.scale(seed.dot(tangent));
-        let raw = Vec3::new(seed.x - proj.x, seed.y - proj.y, seed.z - proj.z);
-        raw.scale(1.0 / raw.norm().max(f64::MIN_POSITIVE))
-    };
-    let v = cross(tangent, u);
+    let (u, v) = section_frame(tangent);
     let rays = config.rays_per_station;
     let cap = config.ray_cap_factor * pole_radius.max(config.root_tolerance_m);
     let mut area = 0.0f64;
@@ -1306,18 +1625,17 @@ fn plane_section(
             let (s, c) = theta.sin_cos();
             Vec3::new(c * u.x + s * v.x, c * u.y + s * v.y, c * u.z + s * v.z)
         };
-        // Expand to an outside bracket.
-        let mut hi = 0.5 * pole_radius.max(config.root_tolerance_m);
-        let mut found = false;
-        while hi <= cap {
-            crate::query_checkpoint(cx)?;
-            if checked_bore_signed_distance(chart, center.offset(dir.scale(hi)), cx)? >= 0.0 {
-                found = true;
-                break;
-            }
-            hi *= 2.0;
-        }
-        if !found {
+        let tolerance = config.root_tolerance_m;
+        let Some((lo, hi)) = bracket_exit(
+            chart,
+            center,
+            dir,
+            0.5 * pole_radius.max(tolerance),
+            cap,
+            tolerance,
+            cx,
+        )?
+        else {
             return Err(BoreError::RayNoExit {
                 station,
                 ray: k,
@@ -1326,17 +1644,8 @@ fn plane_section(
                 cap_m: cap,
                 pole_radius_m: pole_radius,
             });
-        }
-        let mut lo = 0.0f64;
-        while hi - lo > config.root_tolerance_m {
-            let mid = 0.5 * (lo + hi);
-            if checked_bore_signed_distance(chart, center.offset(dir.scale(mid)), cx)? < 0.0 {
-                lo = mid;
-            } else {
-                hi = mid;
-            }
-        }
-        let r = 0.5 * (lo + hi);
+        };
+        let r = lo.midpoint(hi);
         if k % (rays / 8).max(1) == 0 && boundary_points.len() < 4 {
             // The thickness cross-check needs points within the boundary
             // tolerance of downstream queries: refine a few rays much
@@ -1345,14 +1654,7 @@ fn plane_section(
             // support box is tight ends ON the sampling-domain boundary,
             // where `thickness_at` correctly refuses (NoOppositeWall);
             // an oblique chord exits in the domain interior.
-            while hi - lo > config.root_tolerance_m / 64.0 {
-                let mid = 0.5 * (lo + hi);
-                if checked_bore_signed_distance(chart, center.offset(dir.scale(mid)), cx)? < 0.0 {
-                    lo = mid;
-                } else {
-                    hi = mid;
-                }
-            }
+            let (lo, _) = refine_exit(chart, center, dir, (lo, hi), tolerance / 64.0, cx)?;
             boundary_points.push(center.offset(dir.scale(lo)));
         }
         min_ray = min_ray.min(r);
@@ -1621,7 +1923,7 @@ mod tests {
         let clean: Vec<f64> = (0..=30).map(|k| (k as f64 * 0.1).min(0.5)).collect();
         let (sk, cum, total) = axial_chain(&clean);
         let (head, tail) = terminal_sheet_depths(&sk, &cum, total);
-        // Reference at probe depth 0.5 is 0.5, level 0.425; the deepest
+        // Reference at probe depth 0.5 is 0.5, level 0.48. The deepest
         // sub-level node is k=4 (0.4), so the trim runs through k=5.
         assert!(
             (head - 0.5).abs() < 1.0e-9,
@@ -1640,6 +1942,20 @@ mod tests {
             "a noisy tip must not disable trimming; head {head_n}"
         );
         assert!(tail_n == 0.0, "far end still clean; tail {tail_n}");
+    }
+
+    #[test]
+    fn an_interior_constriction_cannot_lengthen_the_end_sheet() {
+        // G3: the two ends of the same pipe have identical cap ramps.
+        // A shallow dip six radii down the bore belongs to its interior.
+        let mut radii: Vec<_> = (0..=120)
+            .map(|k| (k.min(120 - k) as f64 * 0.1).min(0.5))
+            .collect();
+        radii[30] = 0.46;
+        let (skeleton, cum, total) = axial_chain(&radii);
+        let (head, tail) = terminal_sheet_depths(&skeleton, &cum, total);
+        assert!((head - 0.5).abs() < 1.0e-9);
+        assert!((tail - 0.5).abs() < 1.0e-9);
     }
 
     /// Regression (bead frankensim-b2can): neither a sustained taper nor a

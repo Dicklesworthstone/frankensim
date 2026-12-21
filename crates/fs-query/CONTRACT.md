@@ -258,19 +258,21 @@ answers to the MULTI-CHART AGREEMENT discipline (same abstract region
 - `extract_bore` -> `BoreExtraction`: the mesh->A(x) tube extractor
   (music ingest lane). Pipeline: `medial_poles` cloud -> deterministic
   thinning -> SPINAL filter (a pole survives only when its radius is
-  near-maximal within its own-radius neighborhood, which deletes the
-  disc-shaped medial sheets at flat tube ends) -> Euclidean MST ->
+  near-maximal within its own-radius neighborhood, which suppresses
+  off-axis poles at flat tube ends) -> Euclidean MST ->
   diameter-path spine with a reach-based BRANCH refusal -> radius^2-weighted
   pole centroids binned by segment-projection arc length along the
   smoothed, end-trimmed spine -> per-station polar plane-sections
   (bisected boundary rays; area is the exact polygonal polar quadrature)
   -> cross-checks against `pi*(pole radius)^2` and `thickness_at` -> axial
   `integral A ds` vs the certified `geometric_moments` volume enclosure.
-  Open tubes are extended to their physical end faces along averaged
-  interior tangents, with end stations INSET a tenth of the local radius
-  (a station on the face clips its own section plane) and face-slab
-  volumes added back; closed loops (a full torus) are detected by
-  spine-endpoint proximity and integrated around the wrap. `BoreStation`
+  At an open end, discard residual cap-sheet poles only within the
+  estimated funnel reach (at most 1.5 maximum pole radii and a third of
+  the spine). Extend along the local tangent, using section centroids
+  parallel to an aligned cap or a partial step around a bend. End stations
+  are inset a tenth of the local radius to avoid clipping the section
+  plane. Add the face-slab volumes back. Detect closed loops by
+  spine-endpoint proximity and integrate around the wrap. `BoreStation`
   carries per-station diagnostics (s, area, equivalent radius, pole
   radius, deviations, min/max ray); `BoreExtraction::debug_lines` renders
   them as JSON lines; `VolumeClosure` is `Certified` only for
@@ -638,9 +640,10 @@ at rel 0.016 (band 0.05).
   marcher has no no-tunneling theorem). v1 topology is single unbranched
   tubes (open or closed-loop); branched lumens refuse rather than guess,
   and the segment-wise-between-cut-planes workflow belongs to the caller.
-  Station sections within about two local radii of a cut face carry a
-  disclosed tangent-tilt inflation (measured 3.3% on the bend oracle);
-  the thickness cross-check can skip stations whose diametral chords end
+  Tilt and clipping can affect sections within two local radii of a cut
+  face. The 90-degree bend oracle checks a 6% area band there and 1%
+  in the interior. These are fixture tolerances. The thickness
+  cross-check can skip stations whose diametral chords end
   on a tight support box (`thickness_at` correctly refuses there), which
   is counted, not hidden. The certified volume closure exists only for
   exact-distance charts; imported meshes (`MeshChart`, `NoClaim`) record
