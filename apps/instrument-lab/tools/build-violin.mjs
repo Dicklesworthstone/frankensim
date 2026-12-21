@@ -38,7 +38,7 @@ function chunks(data, size, zip=false){
   const blocks=[];
   for(let start=0;start<data.length;start+=size){
     const part=data.subarray(start,start+size);
-    blocks.push(zip?{...asset(gzipSync(part,{level:3})),length:part.length}:asset(part));
+    blocks.push(zip?{...asset(gzipSync(part,{level:3})),length:part.length}:{...asset(part),size:part.length});
   }
   return blocks;
 }
@@ -62,7 +62,7 @@ function seekIndex(folder,name,flac){
      movie.readUInt32BE(offset-8)!==movie.length-offset+8||
      !movie.subarray(offset).equals(flac.subarray(skip)))
     throw Error("Mismatched violin seek index for "+name);
-  return {skip,header:asset(movie.subarray(0,offset))};
+  return {skip,header:{...asset(movie.subarray(0,offset)),size:offset}};
 }
 // Keep only static shapes, a load envelope and the score in the initial
 // download. Group the time-major arrays in pairs of bars. A 10 ms window

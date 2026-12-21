@@ -80,6 +80,69 @@ async function studio(name,request,env,path=""){
   return changed;
 }
 
+// The static host caps a file at 25 MiB and ignores Range, so a long recording is stored in
+// parts. Present the parts as one seekable file: a browser starts it at once and fetches
+// around each seek. /<name>/assets/joined/<sha>-<from>-<to>,... names the bytes to take from
+// each part. The names are digests, so an answer never changes.
+const joinable=/^\/assets\/joined\/((?:[0-9a-f]{64}-\d{1,9}-\d{1,9}(?:,(?=[0-9a-f])|(?=\.))){1,16})\.(flac|mp4)$/;
+function cut(from,to){
+  let at=0;
+  return new TransformStream({transform(chunk,out){
+    const a=Math.max(0,from-at),b=Math.min(chunk.length,to-at);
+    if(a<b)out.enqueue(chunk.subarray(a,b));
+    at+=chunk.length;
+    if(at>=to)out.terminate();
+  }});
+}
+async function joined(name,list,type,request,env){
+  const parts=list.split(",").map(item=>{
+    const [sha,from,to]=item.split("-");
+    return {sha,from:Number(from),to:Number(to)};
+  });
+  if(parts.some(p=>p.from>=p.to))return new Response(null,{status:400});
+  const size=parts.reduce((n,p)=>n+p.to-p.from,0);
+  const headers=new Headers({"content-type":"audio/"+type,"accept-ranges":"bytes","cache-control":"public, max-age=31536000, immutable"});
+  let start=0,end=size,status=200;
+  const [,first,last]=/^bytes=(\d*)-(\d*)$/.exec(request.headers.get("range")||"")||[];
+  if(first || last){
+    if(first){start=Number(first);if(last)end=Math.min(size,Number(last)+1);}
+    else start=Math.max(0,size-Number(last));
+    if(start>=end){
+      headers.set("content-range",`bytes */${size}`);
+      return new Response(null,{status:416,headers});
+    }
+    status=206;
+    headers.set("content-range",`bytes ${start}-${end-1}/${size}`);
+  }
+  const wanted=[];
+  let at=0;
+  for(const {sha,from,to} of parts){
+    const a=Math.max(start-at,0),b=Math.min(end-at,to-from);
+    if(a<b)wanted.push({sha,from:from+a,to:from+b});
+    at+=to-from;
+  }
+  const open=async({sha})=>{
+    const part=await env.EXPLORER.fetch(new Request(`https://frankensim.org${explorer}/${name}/assets/${sha}.bin`));
+    if(!part.ok)throw new Error("Missing part "+sha);
+    return part.body;
+  };
+  // Open the first part before answering, so a missing recording is a 404.
+  let body;
+  try{body=await open(wanted[0]);}catch{return new Response(null,{status:404});}
+  if(request.method==="HEAD"){
+    await body.cancel();
+    headers.set("content-length",String(end-start));
+    return new Response(null,{status,headers});
+  }
+  const {readable,writable}=new FixedLengthStream(end-start);
+  void (async()=>{
+    for(const [i,part] of wanted.entries())
+      await (i?await open(part):body).pipeThrough(cut(part.from,part.to)).pipeTo(writable,{preventClose:true});
+    await writable.close();
+  })().catch(e=>writable.abort(e).catch(()=>{}));
+  return new Response(readable,{status,headers});
+}
+
 export default {
   async fetch(request,env){
     const url=new URL(request.url);
@@ -106,6 +169,9 @@ export default {
       return Response.redirect(url,307);
     }
     if(rest==="/" || (live[name] && rest==="/"+live[name]))return studio(name,request,env,rest.slice(1));
+    const recording=joinable.exec(rest);
+    if(recording && (request.method==="GET" || request.method==="HEAD"))
+      return joined(name,recording[1],recording[2],request,env);
     if(/^\/(opengraph|twitter)-image-[0-9a-f]{12}\.png$/.test(rest))return env.ASSETS.fetch(request);
     url.pathname=explorer+url.pathname;
     const file=await env.EXPLORER.fetch(new Request(url,request),{redirect:"manual"});

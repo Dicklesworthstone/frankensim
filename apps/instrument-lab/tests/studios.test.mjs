@@ -79,6 +79,47 @@ test("share tags name the dedicated address and escape the card's text",()=>{
   assert.ok(tags.includes("A &quot;reed&quot; &amp; bore"));
 });
 
+test("a recording stored in parts reads as one seekable file",async()=>{
+  // Cloudflare's stream of a declared length. The count is checked below instead.
+  globalThis.FixedLengthStream??=class{constructor(){return new TransformStream();}};
+  const bytes=Uint8Array.from({length:5000},(_,i)=>(i*i+7*i)%251);
+  const files=new Map(),names=[];
+  for(const [from,to] of [[0,2048],[2048,4096],[4096,5000]]){
+    const part=bytes.subarray(from,to),sha=createHash("sha256").update(part).digest("hex");
+    files.set(`/instrument-tests/violin/assets/${sha}.bin`,part);names.push([sha,part.length]);
+  }
+  const store={...env,EXPLORER:{fetch:async request=>{
+    const part=files.get(new URL(request.url).pathname);
+    // Uneven chunks, so a cut can fall inside one or between two.
+    return part?new Response(new ReadableStream({start(out){
+      for(let i=0;i<part.length;i+=300)out.enqueue(part.slice(i,i+300));
+      out.close();
+    }})):new Response(null,{status:404});
+  }}};
+  const ask=(list,range,method="GET")=>worker.fetch(new Request(`${site}/violin/assets/joined/${list}`,
+    {method,headers:range?{range}:{}}),store);
+  const whole=names.map(([sha,n])=>`${sha}-0-${n}`).join()+".flac";
+  for(const [range,from,to] of [[undefined,0,5000],["bytes=0-",0,5000],["bytes=0-41",0,42],["bytes=2047-2048",2047,2049],
+    ["bytes=300-599",300,600],["bytes=1000-4500",1000,4501],["bytes=4999-9999",4999,5000],["bytes=-10",4990,5000]]){
+    const response=await ask(whole,range);
+    assert.equal(response.status,range?206:200,range);
+    assert.equal(response.headers.get("content-type"),"audio/flac");
+    if(range)assert.equal(response.headers.get("content-range"),`bytes ${from}-${to-1}/5000`);
+    assert.deepEqual(new Uint8Array(await response.arrayBuffer()),bytes.slice(from,to),range);
+  }
+  // The container for WebKit leaves the head of the first part out.
+  const [[a,n],...rest]=names;
+  const tail=await ask([`${a}-90-${n}`,...rest.map(([sha,m])=>`${sha}-0-${m}`)].join()+".mp4","bytes=1950-2000");
+  assert.equal(tail.headers.get("content-range"),"bytes 1950-2000/4910");
+  assert.deepEqual(new Uint8Array(await tail.arrayBuffer()),bytes.slice(2040,2091));
+  const past=await ask(whole,"bytes=5000-");
+  assert.equal(past.status,416);
+  assert.equal(past.headers.get("content-range"),"bytes */5000");
+  assert.equal((await ask(whole,undefined,"HEAD")).headers.get("content-length"),"5000");
+  assert.equal((await ask("0".repeat(64)+"-0-9.flac")).status,404);
+  assert.equal((await ask(`${a}-9-9.flac`)).status,400);
+});
+
 test("the playable oboe is read from its own page and shares the recital's images",async()=>{
   await get("/oboe/oboe-live");
   assert.ok(seen.some(([from,path])=>from==="explorer" && path==="/instrument-tests/oboe/oboe-live"));

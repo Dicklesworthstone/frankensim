@@ -1,5 +1,6 @@
 // Read-only views of a paired mechanical and acoustic solve.
-type Asset={url:string;sha:string;length?:number};
+// length: bytes after decompression. size: bytes of an uncompressed part.
+type Asset={url:string;sha:string;length?:number;size?:number};
 type Source={field:Asset;detail:Asset[];blocks:Asset[][];audio:string;gallery:string;box:string;cycles:Asset[];pages:Asset[];
   seek:{skip:number;header:Asset}[];lowest:number;joules:number;peaks:number[];energy:number[]};
 declare const __VIOLIN__:Source[];
@@ -326,33 +327,52 @@ export function checkRecording(header:DataView,m:Meta,seat:number){
     Number((info>>41n)&7n)!==Number(stereo)||Number((info>>36n)&31n)!==15)
     throw Error("FLAC sample clock or channel mismatch");
 }
+// The 71 MB recording is stored in parts. Where the server joins them into
+// one seekable file (cloudflare/studios.mjs), the browser can start at once.
+// The names are digests, so the address says which recording it is.
+async function streamed(blocks:Asset[],m:Meta,seat:number,signal:AbortSignal){
+  if(!location.protocol.startsWith("http")||!blocks.every(b=>b.size&&b.url.endsWith(".bin")))return;
+  const url=joined(blocks,"flac");
+  const start=await fetch(url,{headers:{Range:"bytes=0-41"},signal});
+  if(start.status!==206){await start.body?.cancel();return}
+  checkRecording(new DataView(await start.arrayBuffer()),m,seat);
+  return url;
+}
+const joined=(blocks:Asset[],type:string,header?:Asset,skip=0)=>"./assets/joined/"+
+  [...(header?[header.sha+"-0-"+header.size]:[]),
+    ...blocks.map((b,i)=>b.sha+"-"+(i?0:skip)+"-"+b.size)].join()+"."+type;
+// Load the recording into the player and return an address to save it from.
 export async function recording(index:number,seat:number,m:Meta,player:HTMLAudioElement,signal:AbortSignal){
-  const chunks:Blob[]=[];
-  for(const block of catalog[index]!.blocks[seat]!){
-    signal.throwIfAborted();
-    const data=await bytes(block,true,signal);
-    if(!chunks.length)checkRecording(new DataView(data),m,seat);
-    chunks.push(new Blob([data]));
-  }
-  signal.throwIfAborted();
-  const flac=new Blob(chunks,{type:"audio/flac"});
-  let playback=flac;
+  const blocks=catalog[index]!.blocks[seat]!,{header,skip}=catalog[index]!.seek[seat]!;
   // AVFoundation can report the seek target itself as the new duration
   // in the last bars of a long raw FLAC. Keep one shared copy of the frames.
-  if(navigator.vendor.startsWith("Apple")&&player.canPlayType('audio/mp4; codecs="flac"')){
-    const {header,skip}=catalog[index]!.seek[seat]!;
-    const prefix=await bytes(header,true,signal);
+  const timed=navigator.vendor.startsWith("Apple")&&player.canPlayType('audio/mp4; codecs="flac"');
+  let file=await streamed(blocks,m,seat,signal),source=file&&timed?joined(blocks,"mp4",header,skip):file;
+  if(!file){
+    const chunks:Blob[]=[];
+    for(const block of blocks){
+      signal.throwIfAborted();
+      const data=await bytes(block,true,signal);
+      if(!chunks.length)checkRecording(new DataView(data),m,seat);
+      chunks.push(new Blob([data]));
+    }
+    const prefix=timed?await bytes(header,true,signal):undefined;
     signal.throwIfAborted();
-    playback=new Blob([prefix,flac.slice(skip)],{type:"audio/mp4"});
+    const flac=new Blob(chunks,{type:"audio/flac"});
+    source=URL.createObjectURL(prefix?new Blob([prefix,flac.slice(skip)],{type:"audio/mp4"}):flac);
+    file=URL.createObjectURL(flac);
   }
+  signal.throwIfAborted();
   player.preload="auto";
   await new Promise<void>((resolve,reject)=>{
     signal.addEventListener("abort",()=>reject(signal.reason),{once:true});
     player.onloadedmetadata=()=>Number.isFinite(player.duration)&&player.duration>0?
       resolve():reject(Error("Unavailable audio clock"));
     player.onerror=()=>reject(Error("FLAC playback unavailable"));
-    player.src=URL.createObjectURL(playback);
+    const at=player.currentTime;
+    player.src=source!;
+    if(at)player.currentTime=at;
   });
   player.onerror=player.onloadedmetadata=null;
-  return flac;
+  return file;
 }

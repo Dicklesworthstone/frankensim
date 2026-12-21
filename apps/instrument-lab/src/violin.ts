@@ -164,14 +164,18 @@ function prepare({variant,mic,meta,player}:Take){
   const pending=reading.get(player);
   if(pending)return pending.done;
   const stop=new AbortController();
-  const done=recording(variant,mic,meta,player,stop.signal).then(flac=>{
+  const done=recording(variant,mic,meta,player,stop.signal).then(file=>{
     stop.signal.throwIfAborted();
-    prepared.set(player,URL.createObjectURL(flac));
+    prepared.set(player,file);
+    // A streamed recording can lose its connection long after it started.
+    // Reopen it at the same place and offer Play again.
+    player.onerror=()=>{prepared.delete(player);if(player===take.player)arm()};
   }).catch(e=>{
     if(!stop.signal.aborted){
-      const url=player.src;
+      const url=player.src,at=player.currentTime;
       player.onerror=player.onloadedmetadata=null;
       player.removeAttribute("src");player.load();if(url)URL.revokeObjectURL(url);
+      if(at)player.currentTime=at;
     }
     throw e;
   }).finally(()=>reading.delete(player));
