@@ -1,0 +1,34 @@
+{
+  "source": "Castelbarco BWV 1010. Use the same nut, bridge, string and horsehair cards, sleeve and exterior radiation as the recital. These extra values are uncalibrated live reductions.",
+  "tailpiece": {
+    "assumption": "Uniform pivoting bar, 220 mm long with a mean section of 45 by 7 mm. Replace ebony by PX0314 in the metal assembly.",
+    "length_m": 0.22, "volume_m3": 0.0000693, "density_kg_m3": 1210
+  },
+  "hand": {
+    "assumption": "Linear string height over the board and one force budget shared by all sounding strings. Tangent pad stiffness times the 25 ms relaxation estimate resists both sideways and twisting motion at a seated stop.",
+    "clearance_slope": 0.014, "max_normal_load_n": 6.0
+  },
+  "midi": {
+    "calibration": "All mappings below are uncalibrated player requests. No controller modifies receiver samples.",
+    "note": "Choose an open string or a stop up to 13 semitones from the nut. The highest available open string is preferred.",
+    "velocity": "Scale the requested draw by 0.4 to 1.2, saturating at 0.60 m/s. The initial request is 0.40 m/s.",
+    "release_velocity": "Delay finger lift from 24 to 0 ms after key release.",
+    "pitch_bend": "Move the stop continuously. Follow RPN 0 and MPE zones (RPN 6). Change strings beyond reach.",
+    "pressure": "Polyphonic or channel pressure adds up to 50 percent bearing effort on the selected string.",
+    "CC74": "Move the bow up to 22 mm toward or away from the bridge, centred on 64.",
+    "CC1_33": "Add vibrato travel to the stopped finger.",
+    "CC2_34_and_11_43": "Breath and expression each scale the requested draw from zero to full.",
+    "CC64": "Delay lift by up to 50 ms below half travel. Hold the note at half travel or above.",
+    "CC66": "Hold only keys down on the rising edge.",
+    "CC67": "Reduce bearing effort by up to 35 percent.",
+    "combination": "One bow averages simultaneous draw, station and vibrato requests. Each string retains its own relative load, bounded between 0.5 and 1.5."
+  },
+  "return": {
+    "assumption": "One cycle of tension loss per return plus the recital finger loss at a stop. The three-point smoothing weight is borrowed from the live violin in place of distributed air and bending losses.",
+    "spreading": 0.13
+  },
+  "receiver": {
+    "assumption": "Two of the recital cardioids, one metre away at -45 and +45 degrees. Fixed conversion to digital amplitude for both materials.",
+    "pascal_per_full_scale": 4.0, "wood_seconds": 1.5, "gold_seconds": 6.0
+  }
+}

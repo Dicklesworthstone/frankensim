@@ -102,7 +102,7 @@ function flat(g: T.BufferGeometry) {
 // Linear radiance seen by the varnish and metal. Construct the two
 // banks of clerestory windows on planes so the bars remain straight
 // in reflection. Bake the low-frequency floor bounce into the probe.
-function studioLights(metal:boolean) {
+export function studioLights(metal:boolean) {
   const width=1024, height=512;
   const data=new Uint16Array(width*height*4);
   function panes(u:number,v:number) {
@@ -299,7 +299,7 @@ function fittings(parent:T.Group,materials:T.Material[]) {
   }
 }
 
-function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
+export function makeCello(parent: T.Group, stroke: Instrument, stress?:ArrayBuffer) {
   const wood = varnish();
   const figured = varnish(true);
   const finish = (color: number, metalness = .06) => new T.MeshStandardMaterial({
@@ -333,10 +333,10 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   const elementView=document.getElementById("elements")!;
   const signed=fieldMap(false,true,true), power=fieldMap(true,true,true);
   const rawSigned=fieldMap(false,false,true), rawPower=fieldMap(true,false,true);
-  const thumbnail=document.querySelector<HTMLCanvasElement>("#bridge-preview canvas")!;
-  const ctx=thumbnail.getContext("2d")!;
-  const section=ctx.createImageData(thumbnail.width,thumbnail.height);
-  const sampleSection=bridgePixels(bridge.vertices,bridge.faces,thumbnail.width,thumbnail.height);
+  const thumbnail=document.querySelector<HTMLCanvasElement>("#bridge-preview canvas");
+  const ctx=thumbnail?.getContext("2d");
+  const section=thumbnail && ctx?.createImageData(thumbnail.width,thumbnail.height);
+  const sampleSection=thumbnail && bridgePixels(bridge.vertices,bridge.faces,thumbnail.width,thumbnail.height);
   const miniature=document.getElementById("bridge-reading")!;
   const heat=new T.MeshBasicMaterial({side:T.DoubleSide,map:signed,toneMapped:false});
   const uv=bridgeMesh.geometry.getAttribute("uv") as T.BufferAttribute;
@@ -432,7 +432,7 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     for(let i=6*count;i<uv.count;i++)uv.setXY(i,rms?0:.5,.5);
     uv.needsUpdate=true;
     value.textContent="Peak "+(peak/1000).toFixed(1)+" kPa";
-    if(preview){
+    if(preview && ctx && section && sampleSection){
       sampleSection(uv,palette,section.data);
       ctx.putImageData(section,0,0);
       miniature.textContent=(peak/1000).toFixed(1)+(rms?" kPa RMS":" kPa");
@@ -781,13 +781,18 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
   });
   // Use the slope of the actual bridge arc at each notch. At the
   // half-way positions the ribbon touches both adjacent strings.
-  const slopes = points.slice(0,3).map((p,i)=>{
-    const q=points[i+1]!;
-    return Math.atan2(p.z-q.z,q.x-p.x);
-  });
-  const angles = [slopes[0]!-(slopes[1]!-slopes[0]!)/2, slopes[0]!,
-    (slopes[0]!+slopes[1]!)/2, slopes[1]!, (slopes[1]!+slopes[2]!)/2,
-    slopes[2]!, slopes[2]!+(slopes[2]!-slopes[1]!)/2];
+  const angles = new Float64Array(7);
+  function bowAngles(){
+    for(let i=0;i<3;i++){
+      const p=points[i]!, q=points[i+1]!;
+      angles[2*i+1]=Math.atan2(p.z-q.z,q.x-p.x);
+    }
+    angles[0]=angles[1]!-(angles[3]!-angles[1]!)/2;
+    angles[2]=(angles[1]!+angles[3]!)/2;
+    angles[4]=(angles[3]!+angles[5]!)/2;
+    angles[6]=angles[5]!+(angles[5]!-angles[3]!)/2;
+  }
+  bowAngles();
   // The shell and the stress solves use D G C A here. For the Prelude
   // each string also vibrates perpendicular to the hair. The separate
   // open D experiment drives the assembly's horizontal direction.
@@ -815,7 +820,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
     project(motion,split+4);
     applyFinish(isGold);
   }
-  material(stroke.material==="gold-14k-px0314",stress);
+  if(stress)material(stroke.material==="gold-14k-px0314",stress);
+  else applyFinish(stroke.material==="gold-14k-px0314");
   // These indicators stay on the string when the hair lifts.
   const spots=points.map(point=>{
     const bead=new T.Mesh(new T.RingGeometry(.75,1,48),
@@ -899,7 +905,17 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
       });
     });
   }
-  function perform(frame:PerformanceFrame,shares?:number[],p?:Posture) {
+  let distance=stroke.bowDistance;
+  function perform(frame:Pick<PerformanceFrame,"crossing"|"stops">,shares?:number[],p?:Posture,station?:number) {
+    if(station!==undefined && distance!==station){
+      distance=station;
+      wireOrder.forEach((j,i)=>{
+        const [length,,fraction]=stroke.spans[j]!;
+        points[i]!.lerpVectors(notches[j]!,nuts[j]!,station/(length*fraction));
+        contactDots[i]!.position.copy(points[i]!);
+      });
+      bowAngles();
+    }
     contactDots.forEach((dot,i)=>{
       const share=shares?.[wireOrder[i]!] ?? 0;
       dot.visible=share>0;
@@ -974,8 +990,8 @@ function makeCello(parent: T.Group, stroke: Instrument, stress:ArrayBuffer) {
 
 // The Explorer build requires the sibling renderer. An isolated Lab checkout
 // and devices without WebGPU can still use the same scene through WebGL2.
-type Renderer = Pick<T.WebGLRenderer, "render" | "setDrawingBufferSize" | "shadowMap" | "dispose">;
-type Cinematic = Renderer & {
+export type Renderer = Pick<T.WebGLRenderer, "render" | "setDrawingBufferSize" | "shadowMap" | "dispose">;
+export type Cinematic = Renderer & {
   onDeviceLost:(info:{message:string})=>void;
   init():Promise<void>; renderAsync(s:T.Scene,c:T.Camera):Promise<void>;
   compileAsync(s:T.Scene,c:T.Camera):Promise<void>;
@@ -990,18 +1006,13 @@ type F3D = {
   }): new (opts: T.WebGLRendererParameters) => Cinematic;
 };
 const [loadRenderer] = Object.values(import.meta.glob<F3D>("../../../../franken_threed/tools/ingest/three_renderer.mjs"));
+export { loadRenderer };
 
-export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, stress:ArrayBuffer) {
-  // WebKit can expose navigator.gpu without a usable adapter. Ask while
-  // constructing the model and pass that very adapter to FrankenThreeD.
-  const webGPU=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
-  const adapter=loadRenderer && webGPU?.requestAdapter?.().catch(()=>null);
+export function celloStudio(gold:boolean) {
   const scene = new T.Scene(), cello = new T.Group();
   const studio=studioLights(false),polished=studioLights(true);
-  scene.environment=stroke.material==="gold-14k-px0314" ? polished : studio;
+  scene.environment=gold ? polished : studio;
   scene.environmentIntensity=.41;
-  const room=stroke.room ? recitalStage(stroke.room) : undefined;
-  if(room)scene.add(room);
   scene.add(cello, new T.HemisphereLight(0xe0edff, 0xb26135, .18));
   const light = (pos: T.Vector3, color: number, intensity: number) => {
     const l = new T.DirectionalLight(color, intensity);
@@ -1020,6 +1031,17 @@ export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, 
   light(v(.34,.47,-.8),0xffb66b,3.1);
   light(v(.65,-.38,.52),0xc0dfff,.72);
   light(v(-.84,-.28,-.67),0x8dcaff,1.8);
+  return {scene,cello,studio,polished,key};
+}
+
+export async function celloStage(canvas: HTMLCanvasElement, stroke: Instrument, stress:ArrayBuffer) {
+  // WebKit can expose navigator.gpu without a usable adapter. Ask while
+  // constructing the model and pass that very adapter to FrankenThreeD.
+  const webGPU=(navigator as Navigator & {gpu?:{requestAdapter():Promise<unknown>}}).gpu;
+  const adapter=loadRenderer && webGPU?.requestAdapter?.().catch(()=>null);
+  const {scene,cello,studio,polished,key}=celloStudio(stroke.material==="gold-14k-px0314");
+  const room=stroke.room ? recitalStage(stroke.room) : undefined;
+  if(room)scene.add(room);
   const {material,finish,openBody,stick,contact,notches,bar,post,perform,feet,stressMap,pick,mark,plateField,axes,temperature,edgeMarkers,strings,history,bowPlane,bowCentre}=makeCello(cello,stroke,stress);
   const axis=feet[0]!.clone().lerp(feet[1]!,.5);
   const musician=hands(cello);

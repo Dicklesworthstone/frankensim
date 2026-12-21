@@ -1,0 +1,211 @@
+// A shared physical ribbon and one hand. There is one persistent
+// instrument per AudioContext. The eight outputs are forces in newtons.
+class CelloProcessor extends AudioWorkletProcessor {
+  constructor({processorOptions:{module,card,effusivity}}) {
+    super()
+    if (sampleRate!==48000) throw Error("The receiver needs a 48 kHz clock")
+    const v=this.v=new WebAssembly.Instance(module).exports
+    if (card.byteLength>v.capacity()) throw Error("Mechanical assembly too large")
+    new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(new Uint8Array(card))
+    const ok=effusivity===undefined?v.init(card.byteLength):v.init_coated(card.byteLength,effusivity)
+    if (!ok) throw Error("Unresolved mechanical assembly")
+    v.musician(1)
+    v.pad_twist(true)
+    this.output=new Float32Array(v.memory.buffer,v.buffer(),8*135)
+    this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
+    this.packet=new Float32Array(84)
+    this.loads=new Float64Array(8)
+    this.active=[null,null,null,null]
+    this.desired=[null,null,null,null]
+    this.earliest=new Float64Array(4)
+    this.release=new Float64Array(4).fill(-1)
+    this.waiting=this.running=this.until=this.meter=this.phase=0
+    this.due=Infinity
+    this.queue=[]
+    this.playing=false
+    this.port.postMessage({bones:new Float64Array(v.memory.buffer,v.bones(),12).slice()})
+    this.port.onmessage=({data:m})=>{
+      if (m instanceof Float32Array) { this.packet=m; return }
+      if (m.type==="close") { this.closed=true; return }
+      if (m.type==="adjust") {
+        if (this.playing) {
+          const edit=v=>{
+            v.speed=m.bow.speed
+            v.load=m.bow.force
+            v.station=m.bow.station
+            v.vibrato=m.bow.vibrato
+          }
+          for (const e of this.queue) if (e.request) {
+            e.request.finger=m.bow.finger
+            e.request.voices.forEach(edit)
+          }
+          for (const v of this.desired) if (v) edit(v)
+          this.v.musician(m.bow.finger)
+          this.sync(currentFrame)
+        }
+        return
+      }
+      if (m.type==="stop" || m.type==="phrase" || this.playing) {
+        this.queue.length=0
+        this.playing=false
+        this.queue.push({frame:currentFrame,reset:true})
+      }
+      if (m.type==="phrase") {
+        this.playing=true
+        const begin=Math.max(currentFrame,m.frame)
+        for (const e of m.events) this.queue.push({...e,frame:begin+e.frame})
+      } else if (m.type==="gesture") {
+        // Preserve device order when the host delivers several gestures
+        // in the same quantum. Only a global stop clears queued taps.
+        m.frame=Math.max(currentFrame,m.frame,this.queue.at(-1)?.frame??0)
+        this.queue.push(m)
+      }
+    }
+    this.port.postMessage("ready")
+  }
+
+  lift(i,now) {
+    this.v.note(i,0,0,false)
+    this.running&=~(1<<i)
+    this.waiting&=~(1<<i)
+    this.active[i]=null
+    this.release[i]=-1
+    this.until=now+96000
+  }
+
+  event(m,now) {
+    this.meter=0
+    this.desired.fill(null)
+    if (m.reset) {
+      for (let i=0;i<4;i++) if (this.active[i]) this.lift(i,now)
+      this.due=Infinity
+      return
+    }
+    if (m.step!==undefined) {
+      if (m.step<0) this.playing=false
+      this.port.postMessage({step:m.step})
+    }
+    const r=m.request
+    const modeChanged=this.solo!==r.solo
+    this.solo=r.solo
+    this.v.musician(r.finger)
+    for (const voice of r.voices) this.desired[voice.wire]=voice
+    for (let i=0;i<4;i++) {
+      const previous=this.active[i]
+      if (!previous) continue
+      const next=this.solo?r.voices[0]:this.desired[i]
+      // A fresh strike interrupts immediately. A tap returning to an
+      // older held note must first have time to move and seat the pad.
+      if (r.cancel?.includes(previous.source) || r.detached || modeChanged ||
+          (next && next.id>=previous.id) || r.voices.some(v=>v.id===previous.id)) {
+        this.release[i]=-1
+      } else if (this.release[i]<0) {
+        this.release[i]=now+r.release[i]
+      }
+    }
+    this.sync(now,!!r.detached,modeChanged)
+  }
+
+  sync(now,detached=false,modeChanged=false) {
+    this.due=Infinity
+    const joined=!detached && this.running!==0
+    for (let i=0;i<4;i++) {
+      const a=this.active[i]
+      if (!a) continue
+      if (this.release[i]>=0) {
+        const t=Math.max(this.release[i],this.earliest[i])
+        if (t>now) {
+          this.due=Math.min(this.due,t)
+          if (this.solo) return
+          continue
+        }
+        this.release[i]=-1
+      }
+      if (!this.desired[i]) this.lift(i,now)
+    }
+    let speed=0, vibrato=0, station=0, n=0
+    for (let i=0;i<4;i++) {
+      const a=this.active[i]
+      const v=this.release[i]>=0?a:this.desired[i]
+      if (!v) continue
+      const slide=a?.id===v.id
+      if (!slide || v.stop!==a.stop || modeChanged) {
+        if (this.solo) this.v.melody(i,v.stop,slide,slide || (joined && a?.stop!==v.stop))
+        else this.v.note(i,v.stop,1,slide)
+        if (!slide) {
+          this.waiting|=1<<i
+          this.earliest[i]=now+19200
+        }
+        this.running|=1<<i
+        this.meter=0
+      }
+      this.active[i]=v
+      this.v.bearing(i,v.load)
+      speed+=v.speed
+      vibrato+=v.vibrato
+      station+=v.station
+      n++
+    }
+    if (n) {
+      this.v.station(station/(1000*n))
+      this.v.draw(Math.min(.6,speed/n),vibrato/n,1)
+    }
+  }
+
+  process(_,outputs) {
+    if (this.closed) return false
+    const frames=outputs[0][0].length
+    if (!frames) return true
+    this.loads.fill(0)
+    let moved=false
+    for (let offset=0;offset<frames;) {
+      const now=currentFrame+offset
+      while (this.queue.length && this.queue[0].frame<=now) this.event(this.queue.shift(),now)
+      if (this.due<=now) this.sync(now)
+      const next=this.queue[0]?.frame??Infinity
+      let size=Math.min(128,frames-offset,next-now,this.due-now)
+      if (!this.running && now>=this.until) { offset+=size; continue }
+      if (!this.running) size=Math.min(size,this.until-now)
+      // The hand takes a step every four output samples. Start the tap
+      // timer on actual contact even when the host quantum is irregular.
+      // A host block or an event can split this interval anywhere. End
+      // the slice just after the sample that actually advanced the hand.
+      if (this.waiting) size=Math.min(size,1+((4-this.phase)&3))
+      if (!this.v.render(size)) { this.port.postMessage("fault"); return false }
+      this.phase=(!this.running && now+size===this.until) ? 0 : (this.phase+size)&3
+      moved=true
+      for (let i=0;i<8;i++) {
+        const out=outputs[i][0]
+        for (let j=0;j<size;j++) out[offset+j]=this.output[i*135+j]
+        this.loads[i]+=size*this.output[(4+(i>>1))*135+128+(i&1)]
+      }
+      offset+=size
+      if (this.waiting && this.phase===1) {
+        const seated=this.waiting&this.v.landed()
+        for (let i=0;i<4;i++) if (this.waiting&(1<<i)) {
+          if (seated&(1<<i)) {
+            this.earliest[i]=now+size+2880
+            if (this.release[i]>=0) this.due=Math.min(this.due,this.earliest[i])
+          } else if (now+size>=this.earliest[i]) {
+            // An unplayable stretch must not force four-frame blocks forever.
+            this.waiting&=~(1<<i)
+          }
+        }
+        this.waiting&=~seated
+      }
+    }
+    if (moved && this.packet && (this.meter-=frames)<=0) {
+      const p=this.packet
+      for (let i=0;i<4;i++) for (let j=0;j<7;j++) p[7*i+j]=this.output[i*135+128+j]
+      this.v.pose()
+      p.set(this.pose,28)
+      for (let i=0;i<8;i++) p[76+i]=this.loads[i]/frames
+      this.port.postMessage(p,[p.buffer])
+      this.packet=null
+      this.meter=1600
+    }
+    if (moved && !this.running && currentFrame+frames>=this.until) this.port.postMessage("sleep")
+    return true
+  }
+}
+registerProcessor("castelbarco",CelloProcessor)

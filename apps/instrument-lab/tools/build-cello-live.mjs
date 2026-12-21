@@ -1,0 +1,83 @@
+// node tools/build-cello-live.mjs <new directory> <fs_sliding_spans.wasm> <cards>
+// The page accepts mechanical coefficients and unit force responses only.
+import { build } from "vite";
+import { fileURLToPath } from "node:url";
+import { dirname, resolve } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { shareTags } from "../cloudflare/studios.mjs";
+
+const root = fileURLToPath(new URL("../", import.meta.url));
+const [out, binary, cards] = process.argv.slice(2);
+if (!out || !binary || !cards) throw Error("Expected output directory, WASM module and coefficient directory");
+const files = new Map();
+function asset(name, bytes) {
+  const hash = createHash("sha256").update(bytes).digest("hex").slice(0,16);
+  const path = "assets/"+hash+"-"+name;
+  files.set(path,bytes);
+  return "./"+path;
+}
+const bytes = readFileSync(binary);
+const module = new WebAssembly.Module(bytes);
+function instrument(kind) {
+  const read = ext => readFileSync(resolve(cards,kind+"."+ext));
+  const card = read("card"), room = read("room"), data = JSON.parse(read("json"));
+  const v = new WebAssembly.Instance(module).exports;
+  if (card.length>v.capacity()) throw Error("Card exceeds WASM capacity");
+  new Uint8Array(v.memory.buffer,v.card(),card.length).set(card);
+  const admitted=kind==="gold" ? data.effusivity>0 && v.init_coated(card.length,data.effusivity)
+                              : data.effusivity===undefined && v.init(card.length);
+  if (!admitted || data.rate!==48000 || room.length!==2*8*data.samples*4 ||
+      card.length!==(90+10*data.modes)*8 || !(data.scalePa>0))
+    throw Error("Incompatible "+kind+" mechanical card or receiver");
+  v.musician(1);
+  v.pad_twist(true);
+  if (!v.station(.043) || !v.station(.088) || !v.bearing(3,1) || !v.draw?.(0,0,1))
+    throw Error("Build the shared solver with long-span support");
+  const wires=Array.from({length:4},(_,i)=>{
+    const value = column => card.readDoubleLE(8*(18+18*i+column));
+    return {length:value(0),offset:value(10),tail:value(11),sleeve:value(12),mass:value(13)};
+  });
+  return {...data,wires,hair:card.readDoubleLE(8*8),card:asset(kind+".card",card),room:asset(kind+".room",room)};
+}
+const wood=instrument("wood"), gold=instrument("gold");
+for(const key of ["nut","bridge","radii","hair"])
+  if(JSON.stringify(wood[key])!==JSON.stringify(gold[key]))throw Error("Need a separate mesh for "+key);
+// A heavier sleeve of the same volume fits the same mesh.
+for(const [i,{mass,...span}] of wood.wires.entries()){
+  const {mass:other,...matching}=gold.wires[i];
+  if(JSON.stringify(span)!==JSON.stringify(matching) || Math.abs(mass/8500-other/13600)>1e-14)
+    throw Error("Wire geometry differs");
+}
+const live={wood,gold,wasm:asset("spans.wasm",bytes)};
+const share = file => readFileSync(resolve(root,"share/cello",file));
+const card = JSON.parse(share("meta.json"));
+for (const kind of ["opengraph","twitter"]) {
+  const file=kind+"-image.png";
+  card[kind]=asset(file,share(file)).slice(2);
+}
+const bundle=await build({
+  root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
+  define:{__CELLO_LIVE__:JSON.stringify(live)},
+  build:{outDir:resolve(out),emptyOutDir:false,write:false,
+    rollupOptions:{input:resolve(root,"cello-live.html")}},
+});
+if(!bundle.output.some(o=>o.type==="chunk" && Object.keys(o.modules)
+    .some(path=>path.endsWith("/franken_threed/tools/ingest/three_renderer.mjs"))))
+  throw Error("Missing franken_threed sibling renderer");
+for(const item of bundle.output){
+  if(item.fileName==="cello-live.html"){
+    const html=String(item.source);
+    card.title=html.match(/<title>([^<]+)<\/title>/)[1];
+    card.description=html.match(/<meta name="description" content="([^"]+)"/)[1];
+    files.set("index.html",html.replace(/<meta name="description"[^>]*>/,shareTags("cello/play",card)));
+  }else files.set(item.fileName,item.type==="chunk" ? item.code : item.source);
+}
+files.set("franken_threed-LICENSE.txt",readFileSync(resolve(root,"../../../franken_threed/LICENSE")));
+files.set("favicon.svg",readFileSync(resolve(root,"public/favicon.svg")));
+for(const [path,contents] of files){
+  const file=resolve(out,path);
+  mkdirSync(dirname(file),{recursive:true});
+  writeFileSync(file,contents,{flag:"wx"});
+}
+console.log(JSON.stringify([...files.keys()]));

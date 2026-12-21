@@ -1,0 +1,131 @@
+@import "@fontsource-variable/fraunces";
+@import "@fontsource-variable/inter";
+@import "@fontsource/jetbrains-mono/latin-400.css";
+
+:root {
+  color-scheme: dark;
+  --text:#f2eee5; --hint:#afbfbb; --gold:#ffbf72; --mint:#79e3ca;
+  --line:#344140; --panel:#161e1e;
+  --mono:"JetBrains Mono", monospace; --serif:"Fraunces Variable",Georgia,serif;
+  font:14px/1.5 "Inter Variable",system-ui,sans-serif;
+  background:#101617; color:var(--text);
+}
+* { box-sizing:border-box }
+[hidden] { display:none !important }
+body,h1,h2,h3,p,dl,dd { margin:0 }
+body { background:radial-gradient(ellipse 75% 60% at 14% 0%,#2424217a,transparent) }
+main { margin:auto; width:min(1180px,94%); padding:19px 0 46px }
+nav,header,.split,.actions,.tabs,#midi,.bench,.guide { display:flex; align-items:center; gap:10px }
+nav,header,.split { justify-content:space-between }
+nav { font-size:12px; border-bottom:1px solid var(--line); padding-bottom:14px; color:var(--hint) }
+nav a { text-decoration:none; color:var(--text) }
+nav a:hover { color:var(--gold) }
+header { padding:23px 0 }
+h1,h2,h3 { font-family:var(--serif); font-weight:470; line-height:1.15 }
+h1 { font-size:clamp(31px,4vw,49px); letter-spacing:-.042em }
+em { font-variation-settings:"SOFT" 30; color:var(--gold) }
+h2 { font-size:21px; letter-spacing:-.023em }
+h3 { font-size:18px }
+.kicker { font:11px var(--mono); letter-spacing:.13em; color:var(--hint); text-transform:uppercase; margin-bottom:7px }
+button,input,summary { cursor:pointer; font:inherit; color:inherit; touch-action:manipulation }
+button {
+  background:#222d2d; border:1px solid #40504e; font-size:13px; font-weight:550;
+  padding:0 13px; min-height:37px; border-radius:7px; white-space:nowrap;
+}
+button:hover { border-color:var(--hint); background:#2b3938 }
+button:focus-visible,summary:focus-visible,input:focus-visible,canvas:focus-visible { outline:2px solid var(--gold); outline-offset:2px }
+.actions button { min-height:43px }
+.primary,.primary:hover { background:var(--gold); color:#251c15; border-color:transparent }
+.primary:hover { background:#ffd29f }
+#play[aria-pressed=true],#connect[aria-pressed=true],#enable.ready { background:#173631; color:var(--mint); border-color:#365c54 }
+.workspace { display:grid; grid-template-columns:1.1fr 1fr; gap:14px }
+.stage,.controls,.keyboard,.bench { border:1px solid var(--line); border-radius:14px; background:var(--panel); min-width:0 }
+.stage {
+  position:relative; overflow:hidden; min-height:380px; isolation:isolate;
+  background:radial-gradient(ellipse at 51% 39%,#474036 0%,#292925 45%,#161a1b 82%);
+}
+#model { position:absolute; inset:0; height:100%; width:100%; touch-action:none; cursor:grab }
+#model:active { cursor:grabbing }
+.tabs { gap:2px; padding:3px; background:#0d1415d9; border-radius:9px; border:1px solid #35413f }
+.tabs button { min-height:29px; font-size:12px; padding:0 11px; border:0; border-radius:5px; color:var(--hint); background:transparent }
+.tabs button:hover { color:white }
+.tabs [aria-pressed=true] { color:var(--text); background:#36403e }
+.tabs [data-kind=gold][aria-pressed=true] { color:#ffe8a4; background:#53432a }
+.views { position:absolute; top:13px; left:13px }
+#picture,#renderer,.plaque { position:absolute; bottom:16px; pointer-events:none }
+#picture { left:50%; transform:translateX(-50%); text-align:center; color:var(--hint); background:#0d1415dc; padding:5px 12px; border-radius:6px }
+#renderer { right:14px; font:10px var(--mono); color:#c5cec7 }
+.plaque { left:15px; border:1px solid #d3b382; font:500 15px var(--serif); letter-spacing:.01em; color:#ebc792; padding:3px 9px; box-shadow:inset 0 0 0 2px #362b1c }
+.controls,.keyboard,.bench,details { padding:20px 23px }
+.controls { display:flex; flex-direction:column; justify-content:space-between; gap:16px }
+.readout { border-block:1px solid var(--line); padding:12px 0; min-height:83px }
+#notes { color:var(--gold); font-size:27px }
+#tuning,.hint,#status,#devices,.bench p,.guide p { font-size:12px; color:var(--hint) }
+#tuning { margin-top:5px; font:11px var(--mono) }
+#trace { width:39%; min-width:0; height:58px }
+#sliders { display:grid; gap:8px }
+label { display:grid; gap:9px; grid-template-columns:7.8em minmax(50px,1fr) 5.8em; align-items:center; font-size:13px }
+label output,dd { text-align:right; color:var(--gold); font:12px var(--mono) }
+input[type=range] { accent-color:var(--gold); width:100%; margin:0; height:25px; touch-action:pan-y }
+#midi { padding-top:12px; border-top:1px solid var(--line) }
+#devices { overflow-wrap:anywhere }
+.keyboard { grid-column:1 / -1 }
+#status.error { color:#ffb9a7 }
+#board { margin:16px 0 10px; display:grid; gap:6px; touch-action:none; user-select:none; -webkit-user-select:none }
+.wire { display:grid; grid-template-columns:repeat(14,minmax(0,1fr)); gap:4px; position:relative }
+.wire::before { content:""; position:absolute; top:50%; width:100%; height:var(--gauge); background:#d5c0a0; opacity:.6 }
+.wire button { position:relative; display:flex; align-items:center; justify-content:space-evenly; gap:1px; padding:0 3px; min-height:39px; border-radius:5px; background:#e6ded0; color:#27241f; border:1px solid transparent; box-shadow:inset 0 -3px #ac9d8b; touch-action:none; -webkit-touch-callout:none }
+.wire button.flat { background:#293230; border-color:#44524e; color:var(--text); box-shadow:inset 0 -3px #111717 }
+.wire button:first-child { background:#55412c; color:#ffdbaf; border-color:#846442; box-shadow:inset 0 -3px #35281c }
+.wire kbd { font:11px var(--mono); opacity:.69 }
+.wire button:hover { border-color:#ffbb72 }
+.wire button.down { color:#142422; background:var(--mint); border-color:#a3f9e1; box-shadow:inset 0 -1px #339382 }
+.wire button.sounding::after { content:""; position:absolute; height:3px; background:var(--mint); bottom:-4px; width:84%; border-radius:4px }
+.bench,.guide { align-items:stretch; gap:0; margin:14px 0 }
+.bench>div,.guide>div { flex:1; min-width:0; padding:0 24px }
+.bench>div+div,.guide>div+div { border-left:1px solid var(--line) }
+.bench>div:first-child,.guide>div:first-child { padding-left:0 }
+.bench>div:last-child,.guide>div:last-child { padding-right:0 }
+#loads,dl,#joints { height:103px; width:100%; margin:14px 0 9px; display:grid; align-items:center; gap:6px; font:12px var(--mono) }
+#loads { grid-template-columns:24px 1fr 1fr 48px; color:var(--mint) }
+#loads i { height:6px; border-radius:4px; background:#304340; overflow:hidden }
+#loads b { display:block; height:100%; width:100%; background:var(--mint); transform-origin:left; transform:scaleX(0) }
+#loads i:nth-of-type(odd) b { transform-origin:right }
+dl { grid-template-columns:1fr auto }
+dd { color:var(--mint) }
+details { border-top:1px solid var(--line) }
+summary { color:var(--gold) }
+.guide { margin-top:22px }
+.guide p { margin-top:10px; line-height:1.65 }
+@media(max-width:900px){
+  .controls,.keyboard,.bench,details { padding:16px }
+  .tabs button { padding:0 8px }
+  .workspace { grid-template-columns:1fr 1.15fr }
+  .views { top:8px; left:8px }
+  .wire button { font-size:12px; flex-direction:column; min-height:44px }
+  .bench>div,.guide>div { padding:0 12px }
+  #renderer { max-width:110px; text-align:right }
+}
+@media(max-width:730px){
+  header,.bench,.guide { flex-direction:column; align-items:stretch; gap:15px }
+  header { padding:16px 0 }
+  .actions button { flex:1; padding:0 7px }
+  .workspace { display:flex; flex-direction:column; gap:11px }
+  .stage { min-height:0; height:clamp(250px,38svh,345px) }
+  .keyboard { order:1; padding:13px 10px }
+  .keyboard .split { align-items:flex-start; flex-direction:column; gap:5px }
+  .controls { order:2 }
+  #board { margin-top:10px }
+  .wire { gap:2px }
+  .wire button { min-height:45px; padding:0; font-size:clamp(10px,2.9vw,13px) }
+  .wire kbd { font-size:10px }
+  .views { flex-direction:column; align-items:stretch }
+  .bench>div,.guide>div { padding:0 }
+  .bench>div+div,.guide>div+div { border-left:none; border-top:1px solid var(--line); padding-top:14px }
+  .hint { display:none }
+  nav,.kicker { font-size:10px }
+}
+@media(max-width:395px){
+  .tabs button { padding:0 6px; font-size:11px }
+  .controls { padding:12px }
+}

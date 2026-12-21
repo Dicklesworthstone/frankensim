@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#101617">
+  <title>Play the Castelbarco cello · FrankenSim</title>
+  <meta name="description" content="Draw a bow across four simulated strings with your keys, touch or MIDI. Explore the Castelbarco in wood and 14K gold.">
+  <link rel="icon" href="./favicon.svg" type="image/svg+xml">
+</head>
+<body>
+<main>
+  <nav>
+    <a href="../">← &nbsp; Bach recital</a>
+    <span>FrankenSim &nbsp; / &nbsp; Instrument Lab</span>
+  </nav>
+  <header>
+    <div>
+      <p class="kicker">Live instrument &nbsp; · &nbsp; Cremona, 1697</p>
+      <h1>Play the <em>Castelbarco</em></h1>
+    </div>
+    <div class="actions">
+      <button id="play" aria-pressed="false">▶ &nbsp; Play Bach</button>
+      <button id="enable" class="primary">Enable sound</button>
+      <button id="stop" title="Release every note (Escape)">Stop</button>
+    </div>
+  </header>
+  <div class="workspace">
+    <section class="stage" aria-label="Interactive cello">
+      <canvas id="model" tabindex="0" aria-label="Drag to turn the cello, scroll to zoom and press Home to reset"></canvas>
+      <div class="tabs views" aria-label="View">
+        <button data-view="body" aria-pressed="true">Cello</button>
+        <button data-view="bridge" aria-pressed="false">Contact</button>
+        <button data-view="open" aria-pressed="false">Cutaway</button>
+      </div>
+      <span id="picture">Building the cello…</span>
+      <div class="plaque">FrankenSim</div>
+      <span id="renderer"></span>
+    </section>
+    <section class="controls" aria-label="Player controls">
+      <div class="split">
+        <div class="tabs" aria-label="Material">
+          <button data-kind="wood" aria-pressed="true">Wood</button>
+          <button data-kind="gold" aria-pressed="false">14K gold</button>
+        </div>
+        <div class="tabs" aria-label="Fingering">
+          <button data-solo="yes" aria-pressed="true">Solo</button>
+          <button data-solo="no" aria-pressed="false">Chords</button>
+        </div>
+      </div>
+      <div class="split readout">
+        <div><h2 id="notes">Ready</h2><p id="tuning"></p></div>
+        <canvas id="trace" aria-label="Live spectrum at the listening position from 0 to 4 kHz"></canvas>
+      </div>
+      <div id="sliders"></div>
+      <div id="midi">
+        <button id="connect" aria-pressed="false">Connect MIDI</button>
+        <span id="devices" role="status">MIDI 1.0 and MPE</span>
+      </div>
+    </section>
+    <section class="keyboard" aria-label="Play the strings">
+      <div class="split">
+        <h2>Fingerboard</h2>
+        <p id="status" role="status">Hold a note or press a letter to play. Slide along a string to bend.</p>
+      </div>
+      <div id="board"></div>
+      <p class="hint">The left column plays open strings. Letters mark computer keys. Hold Shift to choose a lower string.</p>
+    </section>
+  </div>
+  <section class="bench" aria-label="Live physical measurements">
+    <div>
+      <h2>Under the bow</h2>
+      <div id="loads"></div>
+      <p>Each pair shows force at the bridge and fingerboard edges of the hair. A single bow rolls across wider chords.</p>
+    </div>
+    <div>
+      <h2>Left hand</h2>
+      <canvas id="joints" aria-label="Four fingers in their flexion planes with live pad force in newtons"></canvas>
+      <p>A tendon curls three bones. Finger effort adds to the force needed to seat the string. If a high stop stays silent, try more effort.</p>
+    </div>
+    <div>
+      <h2>At the string</h2>
+      <dl>
+        <dt>Draw speed</dt><dd id="draw">—</dd>
+        <dt>From bridge</dt><dd id="station">—</dd>
+        <dt>Ribbon load</dt><dd id="bearing">—</dd>
+        <dt>Peak rosin rise</dt><dd id="heat">—</dd>
+      </dl>
+      <p>Hold a long note and follow the change in force as the bow slows, turns and catches again.</p>
+    </div>
+  </section>
+  <details>
+    <summary>Playing tips, MIDI controls and model limits</summary>
+    <div class="guide">
+      <div>
+        <h3>Try a slur</h3>
+        <p>Hold Z and press V. Release V while keeping Z down. In Solo the last key leads and the hand returns to the held note. Chords lets two neighbouring strings share the hair. A wider chord rolls from low to high. A stretch can exceed the hand’s reach.</p>
+        <p>Play Bach sends the opening two bars of BWV 1010 through the same live player. Start a note to take over. Stop or Escape lifts the bow and fingers. The body keeps ringing.</p>
+      </div>
+      <div>
+        <h3>Play a controller</h3>
+        <p>Enable sound, then connect MIDI once. All connected inputs and channels are active. Velocity, breath and expression shape the draw. Bend moves the finger. Pressure adds weight, CC 74 shifts the contact and the wheel adds vibrato.</p>
+        <p>Sustain holds keys, half pedal delays the lift, sostenuto captures held notes and soft pedal lightens the bow. Release velocity changes lift timing. MPE zones and bend ranges follow RPN 6 and 0. These player mappings are uncalibrated.</p>
+      </div>
+      <div>
+        <h3>What you hear</h3>
+        <p>Four vibrating strings drive a shared bridge and body. Two virtual microphones listen one metre away. The spectrum spans 0–4 kHz. Gold replaces the solid parts and lowers the top string from A to E.</p>
+        <p>This real-time study uses a reduced hand and arm, approximate string losses and finite room responses. The recital uses a separate full performance solve. Note labels show requested fingerings. The amber rings track the stops and green marks show actual hair contact.</p>
+      </div>
+    </div>
+  </details>
+</main>
+<script type="module" src="./src/celloLive.ts"></script>
+</body>
+</html>
