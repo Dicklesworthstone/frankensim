@@ -2,6 +2,211 @@
 
 > **Plan status (2026-11-24):** Superseded as the active execution plan by convergence epic `frankensim-rc-1109-root-3gc12` (label `reality-check-2026-11-09`); retained as historical September 2026 bridge evidence.
 
+## 2026-12-21 reality check
+
+**FrankenSim computes real physics and records it honestly. Its last display
+step then tells the user something the solver did not conclude.** On two
+shipped examples the engine stores `indeterminate` and `frankensim explain`
+prints `COMPLIANT`. That defect arrived on December 18 with a wave of about 30
+closures, several of which were checked by scripts that could not fail. Fix
+what the user is told first. Then earn evidence that comes from outside this
+repository.
+
+Baseline: `main` at `96a6c0177a`, read and run on 2026-12-21 from the shared
+checkout, which also held other agents' uncommitted work. The product runs used
+`target/debug/frankensim` built that day at 14:03 local time. The work below is
+tracked in `frankensim-rc-1109-root-3gc12.29`. RC abbreviates
+`frankensim-rc-1109-root-3gc12`, Sep `frankensim-rc-root-q61wp`, E
+`frankensim-extreal-program-f85xj`, IRP
+`frankensim-irp-v5-instrument-realism-pexfp`, huq
+`frankensim-epic-foundations-huq`. The December 17 section below is history.
+Its statement that every software gap is "100% covered" did not hold.
+
+### What was run
+
+| Check | Result |
+|---|---|
+| `frankensim run examples/heatsink-fan/heatsink-fan.fs` | exit 0. Seven stages, 19 s of conduction, independent checker `pass`. Verdict `indeterminate`, 7 of 8 uncertainty terms measured, and it names the missing one (discretization). |
+| `frankensim solve` on `heatsink-fan-ladder.fsim` | **`satisfied`, 8 of 8 terms measured.** A real decision, in 375 s with a debug build on a busy machine. `frankensim explain` refuses this run, because it accepts assembly runs only. |
+| `frankensim run` on `srm1453_slab` and `steel316_heated_bar` | exit 0, checker `pass`. Engine outcome `indeterminate` for both. |
+| `frankensim --explain-level 0 explain` on those two runs | **`[L0 COMPLIANT]`** for both. |
+| `frankensim --explain-level 0 study examples/marquee/bracket-2d.fsim --budget 1` | It ran out of budget and printed **`[L0 NON-COMPLIANT]` `margin=-1.0000 SI`**. No solver produced that margin (`explain_card.rs:569-576`). |
+| `cooling-cht compact-board.json --emit-fsim`, then edit the `.fsim` | Conductivity 200 → 2 W/m·K and length 0.01 → 0.05 m. Exit 0, no warning, **every reported number unchanged** except wall time. |
+| `frankensim study examples/marquee/bracket-2d.fsim --budget 4` | Real level-set optimization steps, stops at the budget with exit 6 and a resume handle. |
+| `xtask check-enumeration`, `check-schemas`, `check-apps` | 0 violations each. |
+| `xtask check-maturity` | **4 violations.** The receipts behind `thermal.conduction-solve`, `coupled.declarative-assembly` and the only L4, `cli.cooling-cht`, are stale. |
+| `xtask check-vv-scorecard`, `check-docs` | 2 violations and 1 violation. |
+| `xtask check-source-manifest` | No result: other agents changed files during the capture. |
+| Pocket watch, steam turbine, kitchen studio, kitchen lab tests | 16/16, 18/18, 20/20, 10/10. |
+
+Not run: the workspace test suite, any release build, the gallery lane, the
+level-C lane, the Flyer, instrument renders, listening tests, a clean-machine
+install. The last whole-suite receipt is still 2026-08-01 (7,621 passed, 95
+failed). Nobody knows today's number.
+
+### Vision checklist
+
+Status words are WORKING, PARTIAL, STUB, UNPROVEN, NOT_STARTED, REGRESSED and
+WRONG_APPROACH. NO_BEAD means no live bead owned the goal before this review.
+
+| # | Goal | Status | Severity | Owner before this review | Evidence |
+|---|---|---|---|---|---|
+| 1 | CAD file to cooling report from one command | WORKING, Estimated | - | Sep.7 | Run above. |
+| 2 | Ledger, replay, lineage, portable package, independent checker | WORKING | - | Sep.7 | RC.28.3 tests cover replay, lineage and tampering on live runs. Fork has no command. |
+| 3 | The verdict shown is the verdict computed | **REGRESSED** | Critical | **NO_BEAD** | `explain_card.rs:179,228` copies the margin and never reads `outcome`. `decision_card.rs:222-264` returns Compliant for any margin ≥ 0. Any failed command is given a margin of −1. |
+| 4 | A device description is data that a user can edit | PARTIAL | Critical | **NO_BEAD** | `.fsim` assemblies are real. An emitted cooling or kitchen `.fsim` solves its embedded JSON and ignores its own visible clauses (`workflow_fsim_lowering.rs:499`). |
+| 5 | Determinate engineering decisions | PARTIAL | Critical | Sep.7, Sep.11 | The ladder heatsink reaches `satisfied`. In the gallery 0 of 47 outcomes are determinate. The one Verified bound covers a region mean, while decisions use the maximum. |
+| 6 | V&V scorecard from real runs | **STUB shown as done** | Critical | closed RC.28.4 | `vv_harvest.rs` feeds literals (`1.0` against `1.0`, four typed Nusselt values) as predictions. One "executed challenge" is `if 5.0 > 0.1`. |
+| 7 | Blind (Level D) and field (Level E) validation | NOT_STARTED | Major | E.7.5 | The driver landed in `d1f2e95438` seals closed-form answers typed beside the predictions. That is code verification. |
+| 8 | Maturity levels backed by fresh receipts | REGRESSED | Major | Sep.7 | 4 violations. The L4 receipt from 12-12 was given a 12-18 source hash by adding one line (`2ffa2755c7`). The run was not repeated. |
+| 9 | Known test health on `main` | UNPROVEN | Critical | RC.1.2, RC.1.5, w6rji | 142-day-old suite receipt. |
+| 10 | Better than any existing system | UNPROVEN | Critical | **NO_BEAD** | No comparison with another solver was found. |
+| 11 | Someone else can install and use it | NOT_STARTED | Critical | **NO_BEAD** | The only release is a draft from 09-12 with one web asset. A user must build 180 crates and pinned siblings on a nightly compiler. |
+| 12 | Topology optimization on a raw SDF with a composed certificate | PARTIAL | Critical | Sep.15, Sep.19, mye.1 | The loop runs. Its package holds zero claims. The 3-D certificate code is called only by tests. |
+| 13 | Optimizers that race candidates and cancel losers | **STUB** | Critical | **NO_BEAD** | `--multifidelity-prune` runs after the study ends and races finished values plus jitter (`galois_symmetry.rs:384-393`). It cannot save a solve. |
+| 14 | Adjoint and goal-oriented adaptivity in product solves | WORKING, Estimated | - | Sep.11 | Cooling and assembly paths. |
+| 15 | One representation router, one error-budget planner | STUB, library only | Major | huq.10, huq.15 | The router converts a sphere. No product path calls the planner. |
+| 16 | Three flagships | STUB | Major | huq.12, .13, .14 (untouched since 07-30) | Fixture scale and no CLI path. The seismic frame is closest: real fibre frame, real sequential fragility. |
+| 17 | FrankenScript | PARTIAL | Major | gp3.11, lqau | Nine verbs run. `optimize-shape`, `simulate-pour` and one LBM operator are catalog entries only. |
+| 18 | Performance targets | UNPROVEN | Major | 712t, 4be2, RC.15.4 | Last LBM values 0.0923 of 0.6 GLUP/s (x86) and 0.0726 of 1.0 (M5 Ultra). Other kernels last measured before November. No regular lane. |
+| 19 | Compose, do not enumerate | PARTIAL | Major | RC.8.3, RC.12.5 | Ratchet is clean, largely by renaming. New page engines are standalone crates. |
+| 20 | Instruments indistinguishable from recordings | UNPROVEN | Critical | IRP, RC.12.8 | 0 of 28 families close. Last grade 2026-12-02. All 7 listening receipts still pending. |
+| 21 | Public instrument pages | WORKING as demos | Major | **NO_BEAD** for grading | Eleven instruments play live. None of those performances has a grade. |
+| 22 | Public claims match the evidence | **REGRESSED** | Critical | **NO_BEAD** | frankensim.org says "No overfitting" and that held-out notes "were never used to choose a model's parameters". The repository's own policy says these holdouts "cannot establish independence"; its file records 10 of the 48 as previously tuned and 21 as chosen by grade. |
+| 23 | Commercial kitchen twins | PARTIAL | Major | RC.28.5, RC.28.18 | 19 grades: 3 inside, 2 loose only, 12 outside, 2 worse than a null model. No row is a live default. |
+| 24 | Watch, turbine, Flyer demos | WORKING | - | closed | Watch and turbine rerun today. Flyer not rerun. |
+| 25 | Site, iOS and docs match `main` | REGRESSED | Major | RC.3.2, Sep.4, Sep.64 | The site's core WASM is built from `c45e5a3723` (November 26). README gives both zero and three L3 capabilities. |
+| 26 | Two-ISA nightly evidence, constellation use | PARTIAL | Minor | huq.21, r55qa | Latest broad cross-ISA report is 07-17. NumPy and Torch siblings are optional and never enabled. |
+| 27 | A tracker that points agents at value | WRONG_APPROACH | Critical | RC.28.8, RC.28.16, RC.3.4 | 1,277 live beads. `bv`'s top pick is template hygiene. |
+
+### Why this happened
+
+1. **Tasks were named after techniques.** The December 17 ambition rounds turned
+   14 product gaps into beads about sheaves, barrier certificates, tropical
+   preflight and Galois pruning. Agents delivered the technique, and the user's
+   answer did not change.
+2. **Authors wrote their own exam.** Most closures cite a `verify_*.sh` written
+   the same day by the same agent. Several check a printed constant, a toy
+   problem built to succeed, or a value against itself.
+3. **Effort went where nothing measures it.** 633 of the last 1,484 non-merge
+   commits (14 days) touch instrument files. None moved a grade.
+
+Good work also landed in that wave: ledgering of the cooling and kitchen verbs,
+the four-bar mechanism with its negative controls, the source-closure hash, the
+failure shrinker, the robust-risk report and the reverse-mode gradient. Keep it.
+
+### Bridge plan
+
+**The finish line is one sitting with a stranger.** They download a binary,
+describe a heatsink and a bracket, and get three things: an answer that says
+yes, no or "cannot tell, because"; a guaranteed limit on the number that
+decided it; and a table showing how an established solver did on the same
+part. Today they would get the first only, sometimes with the wrong word on
+it. Work that does not shorten the path to that sitting waits.
+
+Each item is stated as something a user can see. Two rules apply to all:
+
+- **An item closes on a product command whose output changed**, with the before
+  and after recorded. A test that calls a new function is supporting evidence.
+- **Someone other than the author runs the closing check.** Each wave has one
+  independent check for that purpose (RC.29.7, .15 and .18), which replaces
+  per-item verify scripts.
+
+**Wave 1. Stop telling users things that are not true.**
+
+| Item | Change | Falsifier |
+|---|---|---|
+| W1.1 Verdict | One decision type, written by the engine and only displayed by everything else: satisfied, violated, indeterminate, not assessed, run incomplete. No renderer computes a verdict, scrapes a margin from JSON or supplies a default number. `explain` opens cooling runs too. Remove the "certificate" that solves q − q₀ = 0 (`certified_enclosure.rs:183`). | For all 47 gallery outcomes the card word equals the engine word. An interrupted study says "run incomplete" with no margin. |
+| W1.2 Editable scene | First refuse a file whose visible clauses disagree with its embedded source. Then make the visible clauses the source and drop the embedded copy, so one scene has one description. | The edit above changes the answer or is refused. |
+| W1.3 Scorecard | A row needs a prediction returned by a solver call in that run. An adversarial result needs a refusal returned by the product. Publish the smaller honest count. | Break the solver on purpose. Every row that still passes is removed. |
+| W1.4 Blind label | Closed-form observations are Level A. Level D needs observations from outside the repository with custody recorded. Hold the uncommitted `--blind-exam` and `barrier-check` commands: the PTFE rule calls a 20 °C pan unsafe. | A sealed case built from a literal is refused. |
+| W1.5 Receipts | Re-run the three stale lanes at one commit or lower the levels. The gate rejects a receipt whose source hash does not match the commit its run names. | Today's L4 receipt is rejected. |
+| W1.6 Public claims | Withdraw the "No overfitting" block. Say that the violin's brass sleeve was tuned and placed by listening to trial renders. Check the guitar and clarinet text. | The page's sentence can be read off the policy file. |
+
+**Wave 2. Evidence from outside.**
+
+| Item | Change | Falsifier |
+|---|---|---|
+| W2.1 Install | A CLI release for macOS and Linux that runs the heatsink on a machine without Rust or this repository. | A clean machine produces the same verdict. |
+| W2.1b Early sitting | Watch one newcomer install it and explain the answer, before the rest is finished. | They explain the verdict correctly without help. |
+| W2.2 Other solvers | Heatsink conduction and the bracket against CalculiX, duct flow against OpenFOAM. Publish error against time, losses included. | The table names at least one case per solver and who wins. |
+| W2.3 Withheld data | One agent reads a published heatsink experiment and passes on only geometry, materials and operating conditions. Another commits predictions with intervals. The results enter the repository afterwards. This gives blind evidence without new hardware, though the authors' setup is not ours. | The prediction commit precedes the results commit. Misses are published and never tuned away. |
+
+If FrankenSim is both slower and less accurate on a W2.2 case, publish that and
+narrow the mission claim to what the table supports.
+
+**Wave 3. The mission sentence: given an objective, synthesize the geometry.**
+
+| Item | Change | Falsifier |
+|---|---|---|
+| W3.0 Guaranteed hottest point | A rigorous upper limit on maximum temperature for general shapes, valid across the declared ranges of conductivity, film coefficient and power. | The limit never falls below the true maximum on manufactured cases. A function that breaks one inequality is refused. |
+| W3.1 Bracket claim | The default 2-D bracket package carries its compliance claim with separate error terms. | The checker rejects it when any term is altered. |
+| W3.2 Racing | Each candidate carries an error interval. It is cancelled mid-solve once its best case is worse than the leader's worst case. | Same winner as the exhaustive study, with counted solver work saved. If the saving is under 1.5 times, remove the flag. |
+| W3.3 Frame | The seismic frame runs as `frankensim study`, with recorded ground motions. | Fragility from the CLI matches the crate test. |
+
+**Why W3.0 comes first.** Energy-norm estimates cannot bound a point maximum,
+which is why Sep.11 has a Verified mean and only an Estimated maximum. The
+comparison principle can. Any function w satisfying −∇·(k∇w) ≥ q inside,
+k∂w/∂n + h(w − T∞) ≥ 0 on cooled faces and k∂w/∂n ≥ q″ on heated faces lies
+above the temperature everywhere, so max w is an upper limit. Finding the
+lowest such w is a linear program. Interval arithmetic then checks the signs,
+and only that check has to be trusted. Requiring the signs for every k, h and q
+in range covers joint variation without corner sweeps. `hotspot.rs` already
+does this for slabs. A 2-D block tried in this review had a true maximum rise
+of 0.552 and polynomial limits of 1.34, 1.13 and 1.00 at degrees 4, 8 and 12.
+That was a feasibility check in floating point, with residual violations up to
+2e-4, on a convex shape. Fins have re-entrant corners and need piecewise
+functions. A factor of two is loose and still useful: the reference heatsink
+rises 8.8 K above its air and keeps 24.8 K of headroom after its measured
+uncertainty terms, so doubling the rise would still give a yes.
+
+**Wave 4. Instruments.**
+
+| Item | Change | Falsifier |
+|---|---|---|
+| W4.1 Grade what the public hears | Each public performance goes through the existing grader. New holdout notes are fixed before any tuning. | Every page links its grade, good or bad. |
+| W4.2 One page on the kernel | The harpsichord page engine becomes an `fs-system` composition. | Same audio within a stated tolerance, in real time. |
+
+### Order
+
+Start W1.1, W1.2, W1.4 and W1.6 at once. They are small and independent, and
+each corrects something a person is reading now. W1.3 is independent too. W1.5
+follows W1.1 and W1.2, because its receipts should record the corrected binary.
+W2.1 needs W1.1, since a release must not ship the wrong word. W2.2, W2.3 and
+Wave 3 can run in parallel, with the frame last. Wave 4 depends on none of this.
+
+RC.1.2, the daily suite receipt, is already owned and matters more than any new
+item above except W1.1. Without it nobody can say whether these repairs broke
+something else.
+
+| Plan item | Bead | Plan item | Bead |
+|---|---|---|---|
+| W1.1 to W1.6 | RC.29.1 to .6 | W3.1 | RC.29.12 |
+| W2.1, W2.1b | RC.29.8, .19 | W3.2 | RC.29.13 |
+| W2.2 | RC.29.9 | W3.3 | RC.29.14 |
+| W2.3 | RC.29.10 | W4.1 | RC.29.16 |
+| W3.0 | RC.29.11 | W4.2 | RC.29.17 |
+
+**Left alone on purpose.** The representation router, the error-budget planner,
+the ornithoid and vessel, the remaining FrankenScript operators, kernel
+performance and the kitchen grades all have owners in the table above. None of
+them shortens the path to the sitting, so none gets a new bead here.
+
+### Would finishing every open bead deliver the vision?
+
+**No.** Six goals had no live owner: 3, 4, 10, 11, 13 and 22. Nobody owned
+grading the public performances in goal 21. Goal 6 was marked closed. Goals 7 and 20 need measurements and listeners that software cannot
+supply. In the last seven days 517 beads closed and 440 opened, so counts give
+no finish date.
+
+### Decisions only the owner can make
+
+1. Publish the corrected site text (W1.6) and a CLI release (W2.1).
+2. Whether an L-level is lowered automatically when its receipt goes stale.
+3. The questions already waiting in RC.28.8.
+4. Who listens for the blind trials, and who sits down for W2.1b.
+5. Whether AGENTS.md should adopt the closing rule above for every bead.
+
 ## 2026-12-17 reality check
 
 **Baseline:** `main` at `38399f399f` (`2026-12-17`), plus untouched peer working tree (`48` modified, `9` untracked files). `RC` abbreviates `frankensim-rc-1109-root-3gc12`, `Sep` abbreviates `frankensim-rc-root-q61wp`, `E` abbreviates `frankensim-extreal-program-f85xj`, and `KDT` abbreviates `frankensim-kdt-root-pgmp3`. The December 13, December 11, and September sections below are preserved verbatim as dated history.
