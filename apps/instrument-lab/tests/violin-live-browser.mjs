@@ -1,0 +1,173 @@
+// node tests/violin-live-browser.mjs SITE_ROOT|URL chromium|webkit OUTPUT_PREFIX
+// SITE_ROOT holds violin/live/index.html. Two MIDI keyboards play the real page and solver.
+import assert from 'node:assert/strict'
+import {createRequire} from 'node:module'
+import {preview} from 'vite'
+import {silenceSpeakers} from './silent-speakers.mjs'
+const [site,engine,prefix]=process.argv.slice(2)
+const url=/^https?:/.test(site)?site:null
+const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||'playwright')
+const phone=engine==='webkit'
+const server=url?null:await preview({configFile:false,publicDir:false,logLevel:'error',
+  build:{outDir:site},preview:{host:'127.0.0.1',port:0,open:false}})
+let browser
+try{
+  browser=await pw[engine].launch({headless:true,executablePath:phone?process.env.WEBKIT_BIN:process.env.CHROME_BIN,
+    args:phone?[]:['--mute-audio']})
+  const page=await browser.newPage({viewport:phone?{width:390,height:844}:{width:1320,height:910},hasTouch:true,
+    userAgent:'frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)'})
+  const errors=[]
+  page.on('pageerror',e=>errors.push(e.message))
+  await page.addInitScript(silenceSpeakers)
+  await page.addInitScript(fake=>{
+    // Read the stereo mix ahead of the silenced speaker.
+    window.contexts=0
+    window.AudioContext=class extends AudioContext{constructor(...a){super(...a);window.contexts++}}
+    const connect=AudioNode.prototype.connect
+    AudioNode.prototype.connect=function(target,...rest){
+      if(this instanceof ChannelMergerNode&&target===this.context.destination){
+        window.mix=new AnalyserNode(this.context,{fftSize:16384})
+        connect.call(this,window.mix)
+      }
+      return connect.call(this,target,...rest)
+    }
+    window.level=()=>{
+      const x=new Float32Array(16384);mix.getFloatTimeDomainData(x)
+      return Math.sqrt(x.reduce((s,v)=>s+v*v,0)/x.length)
+    }
+    // The strongest period near a pitch, by normalised autocorrelation.
+    window.pitchNear=hz=>{
+      const x=new Float32Array(16384);mix.getFloatTimeDomainData(x)
+      let best=0,at=0
+      for(let lag=Math.floor(48000/hz/1.09);lag<=48000/hz*1.09;lag+=1/8){
+        const k=Math.floor(lag),f=lag-k
+        let xy=0,yy=0,xx=0
+        for(let i=0;i<14000;i++){
+          const y=x[i+k]*(1-f)+x[i+k+1]*f
+          xy+=x[i]*y;yy+=y*y;xx+=x[i]*x[i]
+        }
+        const r=xy/Math.sqrt(xx*yy)
+        if(r>best){best=r;at=lag}
+      }
+      return {hz:48000/at,r:best}
+    }
+    if(!fake)return
+    const inputs=new Map(['Keys','Pads'].map(name=>[name,Object.assign(new EventTarget(),{id:name,name,
+      state:'connected',connection:'closed',async open(){this.connection='open';return this}})]))
+    const access=Object.assign(new EventTarget(),{inputs,outputs:new Map()})
+    navigator.requestMIDIAccess=async()=>access
+    Object.defineProperty(navigator,'permissions',{configurable:true,value:{query:async()=>({state:'granted'})}})
+    window.midi=(name,...bytes)=>inputs.get(name).dispatchEvent(
+      Object.assign(new Event('midimessage'),{data:Uint8Array.from(bytes)}))
+    window.pullCable=name=>{inputs.get(name).state='disconnected';access.dispatchEvent(new Event('statechange'))}
+    // Playwright's evaluate counts as a click. Send the first note from the page itself.
+    const early=setInterval(()=>{
+      const ports=document.querySelector('#ports')?.textContent
+      if(ports!=='MIDI · Keys · Pads')return
+      clearInterval(early)
+      const touched=navigator.userActivation.hasBeenActive
+      window.midi('Keys',0x90,69,90)
+      window.first={ports,touched,contexts:window.contexts,button:document.querySelector('#midi').textContent,
+        message:document.querySelector('#message').textContent,heard:document.querySelector('#heard').textContent}
+      window.midi('Keys',0x80,69,0)
+    },20)
+  },!phone)
+  page.setDefaultTimeout(20000)
+  await page.goto(url||'http://127.0.0.1:'+server.httpServer.address().port+'/violin/live/')
+  const text=id=>page.innerText(id)
+  const settle=ms=>page.waitForTimeout(ms)
+  const wide=()=>page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)
+  if(phone){
+    // This engine has no Web MIDI. The page must not offer it, and must still play.
+    assert.equal(await page.isHidden('#midi'),true)
+    assert.equal(await page.isHidden('#midiHelp'),true)
+    await page.click('#start')
+    await page.waitForFunction(()=>document.querySelector('#start').textContent==='Sound on')
+    await page.keyboard.down('KeyB')
+    await settle(900)
+    assert(await page.evaluate(()=>level())>1e-4)
+    await page.keyboard.up('KeyB')
+  }else{
+    const midi=(...a)=>page.evaluate(a=>window.midi(...a),a)
+    const pitch=async hz=>{
+      await settle(850)
+      const heard=await page.evaluate(hz=>pitchNear(hz),hz)
+      console.log('expected',hz.toFixed(1),'heard',heard.hz.toFixed(1),'r',heard.r.toFixed(3),await text('#where'))
+      assert(heard.r>.9&&Math.abs(1200*Math.log2(heard.hz/hz))<25,JSON.stringify(heard))
+    }
+    const equal=n=>440*2**((n-69)/12)
+    // Connected at load without a click. No sound can start until the visitor touches the page.
+    await settle(1000)
+    assert.deepEqual(await page.evaluate(()=>window.first),{ports:'MIDI · Keys · Pads',touched:false,contexts:0,
+      button:'Disconnect MIDI',message:'Click or tap the page once so the browser allows sound, then play.',heard:'—'})
+    await page.click('h1')
+    await page.waitForFunction(()=>document.querySelector('#start').textContent==='Sound on')
+    await page.screenshot({path:prefix+'-ready.png'})
+    // Hold the wrist still to read pitch.
+    await page.evaluate(()=>{const v=document.querySelector('#vibrato');v.value=0;v.oninput()})
+    await midi('Keys',0x90,69,90)
+    assert.equal(await text('#heard'),'A4')
+    await pitch(equal(69))
+    await page.screenshot({path:prefix+'-playing.png'})
+    // The wheel slides the finger, and below the open string takes the next string down.
+    await midi('Keys',0xe0,127,127)
+    await pitch(equal(71))
+    assert.match(await text('#where'),/A4 STRING · 2\.0 ST/i)
+    await midi('Keys',0xe0,0,0)
+    await pitch(equal(67))
+    assert.match(await text('#where'),/D4 STRING · 5\.0 ST/i)
+    await midi('Keys',0xe0,0,64)
+    await midi('Keys',0x80,69,0)
+    assert.equal(await text('#heard'),'—')
+    // Pedal and velocity. Let the last loud note die away in the strings and room.
+    await settle(2500)
+    await midi('Keys',0xb0,64,127)
+    await midi('Keys',0x90,64,12)
+    await midi('Keys',0x80,64,0)
+    await settle(1200)
+    assert.equal(await text('#heard'),'E4')
+    const soft=await page.evaluate(()=>level())
+    await midi('Keys',0x90,64,127)
+    await settle(1200)
+    const loud=await page.evaluate(()=>level())
+    console.log('velocity 12 to 127:',(20*Math.log10(loud/soft)).toFixed(1),'dB')
+    assert(loud>3*soft)
+    await midi('Keys',0x80,64,0)
+    assert.equal(await text('#heard'),'E4')
+    await midi('Keys',0xb0,64,0)
+    assert.equal(await text('#heard'),'—')
+    // An MPE member bends forty-eight semitones at full travel.
+    await midi('Pads',0x91,69,90)
+    await midi('Pads',0xe1,8192/48&127,64+(8192/48>>7))
+    await pitch(equal(70))
+    await midi('Pads',0x81,69,0)
+    await midi('Pads',0xe1,0,64)
+    // Two controllers share the hand. Unplugging one leaves the other playing.
+    await page.click('#showKeys')
+    await midi('Keys',0x90,62,80)
+    await midi('Pads',0x91,69,80)
+    assert.equal(await text('#heard'),'D4 · A4')
+    await settle(500)
+    await page.evaluate(()=>pullCable('Pads'))
+    assert.equal(await text('#heard'),'D4')
+    assert.equal(await text('#ports'),'MIDI · Keys')
+    await midi('Keys',0x90,40,80)
+    assert.match(await text('#message'),/E2 is outside/)
+    await page.click('#stop')
+    assert.equal(await text('#heard'),'—')
+    // Touch returns to the sliders. Then disconnect.
+    await page.click('#midi')
+    assert.equal(await text('#midi'),'Connect MIDI')
+    await midi('Keys',0x90,62,80)
+    assert.equal(await text('#heard'),'—')
+    await page.setViewportSize({width:390,height:844})
+    await page.screenshot({path:prefix+'-narrow.png'})
+  }
+  assert.equal(await wide(),false,'the page scrolls sideways')
+  await page.screenshot({path:prefix+'-end.png'})
+  assert.deepEqual(errors,[])
+  console.log(engine,browser.version(),'ok')
+}finally{
+  await browser?.close()
+  await server?.close()
+}

@@ -50,6 +50,18 @@ Pressure, dynamics and vibrato change during a note.
 Drag right on the violin for speed and up for pressure. Arrow keys do the
 same while playing. Sliders keep their normal keyboard behavior.
 
+MIDI 1.0 and MPE inputs play the same held keys, all at once, on the surface
+in view. They connect at load once the site holds the permission. The browser
+still needs one click or tap before it allows sound. A key sets a finger and a
+draw, never a sound. Velocity, or a breath controller in its place, runs from
+a slow, light bow to a fast, heavy one around the slider settings. Expression
+scales it. Aftertouch adds load, CC 67 removes some, CC 1 adds vibrato. Pitch
+bend moves the fingertip along its string and takes the string below when it
+passes an open one. CC 74 sets the contact point between 20 and 42 mm from the
+bridge through `station`. Sustain and sostenuto hold keys. The newest key's
+controllers set the one shared bow. `src/violinMidi.ts` holds these choices,
+which are estimates about playing and are not fitted to a recording.
+
 ## Build in apps/instrument-lab
 
 Use a fresh output directory, the existing Chaconne shell basis and the

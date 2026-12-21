@@ -1,0 +1,78 @@
+import {midiPermission} from './live/midiInput.ts'
+import {listenToMidi} from './live/midiPorts.ts'
+import {monophonicMidi, type Expression, type Held} from './live/monophonicMidi.ts'
+
+export {midiPermission}
+
+/** Dynamics and vibrato 0..1, pressure as a share of the player's usual load. */
+export type Bow = {level: number, pressure: number, vibrato: number}
+const limit = (x: number, lo = 0, hi = 1) => Math.max(lo, Math.min(hi, x))
+
+/** What a MIDI player asks of the bow arm and the left wrist. The sliders give
+ * the resting hand, reached at velocity 64. The string decides the sound.
+ *
+ * Velocity runs from a slow, light draw to a fast, heavy one. In this violin
+ * speed alone spans about 8 dB, speed and weight together about 16. A breath
+ * controller takes over from velocity and expression scales either. Aftertouch
+ * adds weight, the soft pedal takes some off. The wheel (CC 1) adds vibrato.
+ * CC 74 moves the contact point from 42 mm off the bridge to 20 mm. At its
+ * centre the arm finds its own place.
+ * These are choices about playing, not measurements of a player. */
+export function bowGesture(rest: Bow, m: Expression) {
+  const effort = limit((m.breath ?? m.velocity * 127 / 128) * m.expression)
+  const soft = effort < .5
+  const weight = soft ? .6 + .8 * effort : .7 + .6 * effort
+  const reach = limit(m.timbre, -1, 1)
+  return {
+    level: soft ? 2 * effort * rest.level : rest.level + (2 * effort - 1) * (1 - rest.level),
+    pressure: limit(rest.pressure * weight * (1 + .5 * limit(m.pressure)) * (1 - .35 * limit(m.soft)), .5, 1.5),
+    vibrato: limit(rest.vibrato + m.modulation),
+    // The solver refuses a contact outside its range, by however little.
+    station: reach === 0 ? 0 : limit(.026 - (reach > 0 ? .006 : .016) * reach, .02, .042)
+  }
+}
+
+type Player = {
+  available: () => boolean
+  outside: (device: string, note: number) => void
+  /** The newest key's controllers, ahead of any change of note. */
+  bow: (expression: Expression) => void
+  /** `again` names the finger this strike replaces on the same key. */
+  press: (id: string, note: number, bend: number, again?: string) => void
+  bend: (id: string, semitones: number) => void
+  lift: (id: string, cancelled: boolean) => void
+}
+
+/** Turn the shared MIDI key state into fingers. Each strike is a new finger,
+ * so a key repeated under the sustain pedal gets a new stroke. */
+export function violinHands(player: Player) {
+  const held = new Map<string, Held>()
+  const fingers = new Map<string, {key: Held, id: string}>()
+  let serial = 0
+  return monophonicMidi(held, {
+    available: player.available,
+    supports: note => note >= 55 && note <= 88,
+    outside: player.outside,
+    changed(_attack, _release, cancel) {
+      const newest = Array.from(held.values()).at(-1)
+      if (newest) player.bow(newest.read!())
+      for (const [token, {id}] of fingers) if (!held.has(token)) {
+        fingers.delete(token)
+        player.lift(id, cancel !== undefined && token.startsWith(cancel))
+      }
+      for (const [token, key] of held) {
+        const {bend} = key.read!()
+        const finger = fingers.get(token)
+        if (finger?.key === key) player.bend(finger.id, bend)
+        else {
+          const id = 'midi/' + token + '#' + ++serial
+          fingers.set(token, {key, id})
+          player.press(id, key.note, bend, finger?.id)
+        }
+      }
+    }
+  })
+}
+
+export const connect = (player: Player, report: Parameters<typeof listenToMidi>[1]) =>
+  listenToMidi(violinHands(player), report)

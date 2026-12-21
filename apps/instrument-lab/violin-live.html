@@ -13,10 +13,11 @@
 <div><div class="eyebrow">Live violin · Guarneri del Gesù, 1743</div>
 <h1>Play <em>Il Cannone</em></h1></div>
 <div id="transport">
-<button id="start">Enable sound</button><button id="stop" title="Release all notes (Escape)">All off <kbd>Esc</kbd></button>
+<button id="midi" hidden>Connect MIDI</button><button id="start">Enable sound</button><button id="stop" title="Release all notes (Escape)">All off <kbd>Esc</kbd></button>
 </div>
 </div>
 <div id="message" role="status">Hold a key or touch a string to begin. Start with a comfortable volume.</div>
+<div id="ports" role="status" hidden></div>
 <section id="stage" aria-label="Bowed violin and live controls">
 <div id="stageLeft">
 <div id="angles" role="group" aria-label="Violin view">
@@ -75,6 +76,7 @@
 <div id="board" hidden aria-label="Four violin strings"></div>
 <div id="keys" hidden aria-label="Keyboard"></div>
 <div class="hints"><span><kbd>Z</kbd> to <kbd>,</kbd> G3 – G4 &nbsp; <kbd>Q</kbd> to <kbd>I</kbd> G4 – G5</span><span><kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd> <kbd>6</kbd> <kbd>8</kbd> and <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> for sharps</span></div>
+<p id="midiHelp" hidden>A MIDI keyboard plays the surface you choose: one line in Melody, up to four strings in Strings or Piano keys. Play harder for a faster, heavier bow. Aftertouch adds weight, the pitch wheel slides the finger and the mod wheel adds vibrato. MPE and breath controllers need no setup.</p>
 <p id="colour">Try <kbd>B</kbd> for open D, then <kbd>Shift</kbd> + <kbd>B</kbd> for the same pitch on G. Use Strings or Piano keys for chords.</p>
 </section>
 <section id="player" aria-label="Player mechanics">
@@ -122,5 +124,6 @@
 <script id="wasm" type="application/octet-stream">@@WASM@@</script>
 <script id="worklet" type="text/plain">@@WORKLET@@</script>
 <script id="stageCode" type="application/octet-stream">@@STAGE@@</script>
+<script>@@MIDI@@</script>
 <script>@@PLAYER@@</script>
 </body></html>

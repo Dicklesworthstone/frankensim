@@ -9,6 +9,8 @@ const held=new Map(), buttons=[], strings=[], dots=[], numbers=[]
 const stringKeys=roots.map(()=>[]), pianoKeys=[], pads=[]
 const swipes=new Map()
 let melody=true, phraseId=0, demonstrating=false
+// The newest MIDI key's controllers. They bend the slider settings, never move them.
+let player, ports
 let expression
 const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
 const ns='http://www.w3.org/2000/svg'
@@ -111,7 +113,9 @@ function options(){
   }
   if(p!==shownPressure){$('pval').textContent=p+'%';shownPressure=p}
   if(v!==shownVibrato){$('vval').textContent=v+'%';shownVibrato=v}
-  if(ready)post({type:'controls',level:d/100,pressure:p/100,vibrato:v/100})
+  if(!ready)return
+  const bow={level:d/100,pressure:p/100,vibrato:v/100}
+  post({type:'controls',station:0,...player?violinMidi.bowGesture(bow,player):bow})
 }
 let pressed,litStrings
 function showNotes(){
@@ -166,7 +170,9 @@ function sync(interruptedString,returning=false){
     // The worklet changes strings atomically in Melody. Sending the
     // release separately could insert an unwanted attack between keys.
     if(melody&&!h&&next.size)continue
-    const m={type:'note',string:i,stop:h?.stop||0,effort:h?.weight||0,slide:!!old&&sliding,solo:melody}
+    const m={type:'note',string:i,stop:h?.stop||0,effort:h?.weight||0,solo:melody,
+      // Within one key, a new stop is the same fingertip on the move.
+      slide:!!old&&(sliding||(!!h&&old.id===h.id&&old.midi===h.midi))}
     if(melody&&returning&&h)m.restore=true
     if(i===interruptedString||(melody&&returning&&interruptedString!==undefined))m.interrupted=true
     if(old&&h&&old.id!==h.id){
@@ -195,6 +201,8 @@ function release(id,cancelled=false){
 }
 function stop(){
   finishPhrase()
+  ports?.reset()
+  byHand()
   swipes.clear()
   startupTaps.clear()
   held.clear()
@@ -262,6 +270,7 @@ function fingering(id,midi,lower=false){
 }
 function down(id,midi,explicit,stop,weight=1,lower=false){
   checkClosed()
+  if(!String(id).startsWith('midi/'))byHand()
   if(demonstrating)stopPhrase()
   let string=explicit
   const last=held.get(id)
@@ -283,6 +292,59 @@ function down(id,midi,explicit,stop,weight=1,lower=false){
   // sweep cannot turn into a chord of minimum-duration taps.
   sync(last?.string!==string?last?.string:undefined)
   if(!ready||context.state!=='running')enable()
+}
+// Touch and typing play with the sliders alone.
+function byHand(){
+  if(!player)return
+  player=undefined
+  options()
+}
+// A bent key keeps its string while the pitch stays on it. Bending below
+// an open string takes the string underneath, as a player must.
+function place(midi,bend,string,id){
+  const pitch=Math.max(roots[0],Math.min(roots[3]+12,midi+bend))
+  if(string===undefined||pitch<roots[string]-.2||pitch>roots[string]+12)string=fingering(id,pitch)
+  return {string,stop:Math.max(0,Math.min(12,pitch-roots[string]))}
+}
+function awake(){
+  if(document.hidden)return false
+  if(context?.state==='running'||navigator.userActivation?.hasBeenActive!==false)return true
+  message('Click or tap the page once so the browser allows sound, then play.')
+  return false
+}
+function listen(){
+  if(ports)return
+  $('midi').textContent='Disconnect MIDI'
+  $('ports').hidden=false
+  ports=violinMidi.connect({
+    available:awake,
+    outside(device,midi){message(label(midi)+' is outside this violin’s G3 to E6 · '+device)},
+    bow(expression){player=expression;options()},
+    press(id,midi,bend,again){
+      const {string,stop}=place(midi,bend,held.get(again)?.string,id)
+      down(id,midi,string,stop)
+      if(again)release(again)
+    },
+    bend(id,semitones){
+      const h=held.get(id)
+      if(!h)return
+      const {string,stop}=place(h.midi,semitones,h.string,id)
+      if(string===h.string&&stop===h.stop)return
+      // Keep its age. Bending an older key must not take the bow from the newest.
+      held.set(id,{...h,string,stop})
+      sync(string===h.string?undefined:h.string)
+    },
+    lift:release
+  },(text,denied)=>{
+    $('ports').textContent='MIDI · '+text
+    if(denied)unplug(text)
+  })
+}
+function unplug(text){
+  ports?.dispose()
+  ports=undefined
+  $('midi').textContent='Connect MIDI'
+  $('ports').textContent='MIDI · '+text
 }
 function fail(error){
   ready=false
@@ -635,6 +697,19 @@ surface.onpointerup=surface.onlostpointercapture=surface.onpointercancel=e=>{
 $('reset').onclick=()=>{sliders.forEach(s=>s.value=s.defaultValue);$('firm').value=$('firm').defaultValue;playerOptions();slide(false);options()}
 sliders.forEach(s=>s.oninput=options)
 $('start').onclick=enable
+if(typeof navigator.requestMIDIAccess==='function'){
+  $('midi').hidden=$('midiHelp').hidden=false
+  let chosen=false
+  $('midi').onclick=()=>{
+    chosen=true
+    if(ports){unplug('Disconnected');return}
+    listen()
+    enable()
+  }
+  // A returning player needs no click to connect, only one to allow sound.
+  violinMidi.midiPermission().then(state=>{if(!chosen&&state==='granted')listen()})
+  window.addEventListener('click',()=>{if(ports&&!ready)enable()})
+}
 $('stop').onclick=stop
 window.addEventListener('keydown',e=>{
   if(e.code==='Escape')stop()

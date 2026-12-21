@@ -26,7 +26,11 @@ class MovingContactProcessor extends AudioWorkletProcessor {
         this.human=m.firmness>0
         v.musician(m.firmness)
       }
-      if(m.type==='controls')v.controls(m.level,m.vibrato,m.pressure)
+      if(m.type==='controls'){
+        v.controls(m.level,m.vibrato,m.pressure)
+        // Metres from the bridge. Zero lets the arm choose from the load.
+        if(m.station!==undefined)v.station(m.station)
+      }
       if(m.type==='stop'||m.type==='phrase'){
         for(let i=0;i<4;i++)if(this.running&(1<<i))this.lift(i)
         this.phrase=m.type==='phrase'?m:null

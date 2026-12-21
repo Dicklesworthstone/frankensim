@@ -4,6 +4,8 @@ import {readFileSync} from 'node:fs'
 import {test as run} from 'node:test'
 import {runInNewContext} from 'node:vm'
 import assert from 'node:assert/strict'
+import {decodeMidiExpression} from '../src/live/midiInput.ts'
+import {bowGesture,violinHands} from '../src/violinMidi.ts'
 
 const path=process.env.VIOLIN_LIVE_PAGE
 const test=(name,body)=>run(name,{skip:path?false:'Set VIOLIN_LIVE_PAGE to a built Play-Violin.html'},body)
@@ -611,4 +613,108 @@ test('G0 four active strings, repeated turns, pressure and travel',t=>{
   times.sort((a,b)=>a-b)
   t.diagnostic(JSON.stringify({blocks:times.length,p99_ms:times[Math.floor(times.length*.99)],
     max_ms:times.at(-1),over_budget:times.filter(ms=>ms>128/48).length}))
+})
+
+test('G3 a bend carries one seated fingertip to the new pitch, and CC 74 moves the contact point',()=>{
+  const {p,send,advance,outputs}=processor()
+  send({type:'player',firmness:1})
+  const note={type:'note',string:1,effort:1,solo:true}
+  send({...note,stop:2,slide:false})
+  advance(150)
+  assert.equal(p.v.landed(),2)
+  for(let k=1;k<=40;k++){
+    send({...note,stop:2+k/20,slide:true})
+    advance(3)
+    assert.equal(p.v.landed(),2,'the finger left the string at '+k)
+  }
+  advance(80)
+  const heard=new Float32Array(200*128)
+  for(let j=0;j<200;j++){advance(1);heard.set(outputs[1][0],j*128)}
+  checkFundamental(heard,66)
+  const contact=()=>p.output[135+132]
+  for(const [station,lo,hi] of [[.02,.0199,.0205],[.042,.0415,.0421],[0,.022,.031]]){
+    send({type:'controls',level:.58,vibrato:0,pressure:1,station})
+    advance(160)
+    assert(contact()>lo&&contact()<hi,station+' gave '+contact())
+  }
+})
+
+test('G3 the hardest key is at least 12 dB above the softest, and both keep the note',()=>{
+  const rest={level:.58,pressure:1,vibrato:0}
+  const keys={pressure:0,bend:0,timbre:0,expression:1,modulation:0,soft:0}
+  for(const [string,root] of [55,62,69,76].entries())for(const stop of [2,9]){
+    const power=[1,127].map(velocity=>{
+      const {send,advance,outputs}=processor()
+      send({type:'player',firmness:1})
+      send({type:'controls',...bowGesture(rest,{...keys,velocity:velocity/127})})
+      send({type:'note',string,stop,effort:1,solo:true,slide:false})
+      advance(260)
+      const side=new Float32Array(300*128)
+      let total=0
+      for(let j=0;j<300;j++){
+        advance(1)
+        side.set(outputs[string][0],j*128)
+        for(const [port] of outputs)total+=rms(port)**2
+      }
+      checkFundamental(side,root+stop)
+      return total
+    })
+    const range=10*Math.log10(power[1]/power[0])
+    assert(range>12,'GDAE'[string]+' stop '+stop+' gave '+range+' dB')
+  }
+})
+
+run('G0 MIDI packets become ordered fingers, bends and bow gestures',()=>{
+  const log=[],bows=[],outside=[]
+  const attach=violinHands({
+    available:()=>true,outside:(device,note)=>outside.push(device+' '+note),
+    bow:m=>bows.push(m),
+    press:(id,note,bend,again)=>log.push(['press',id.split('#')[1],note,bend,again?.split('#')[1]]),
+    bend:(id,semitones)=>log.push(['bend',id.split('#')[1],semitones]),
+    lift:(id,cancelled)=>log.push(['lift',id.split('#')[1],cancelled])
+  })
+  const port=name=>{
+    const input=attach(name,name)
+    return Object.assign((...bytes)=>{
+      log.length=0
+      const message=decodeMidiExpression(bytes)
+      if(message)input.accept(message,0)
+      return log.filter(x=>x[0]!=='bend'||x[2]!==0)
+    },{reset(){log.length=0;input.reset();return log.slice()}})
+  }
+  const a=port('A'),b=port('B')
+  assert.deepEqual(a(0x90,62,64),[['press','1',62,0,undefined]])
+  assert.deepEqual(b(0x91,69,64),[['press','2',69,0,undefined]])
+  // Two semitones on an ordinary channel, forty-eight on an MPE member.
+  assert.deepEqual(a(0xe0,0,96),[['bend','1',1]])
+  assert.deepEqual(b(0xe1,0,65),[['bend','1',1],['bend','2',.75]])
+  assert.deepEqual(a(0x90,54,90),[])
+  assert.deepEqual(a(0x90,89,90),[])
+  assert.deepEqual(outside,['A 54','A 89'])
+  // A repeated key under the pedal is a new stroke with the same string.
+  a(0xe0,0,64);b(0xe1,0,64);a(0xb0,64,127)
+  assert.deepEqual(a(0x80,62,64),[])
+  assert.deepEqual(a(0x90,62,64),[['press','3',62,0,'1']])
+  assert.deepEqual(a(0x80,62,64),[])
+  assert.deepEqual(a(0xb0,64,0),[['lift','3',false]])
+  assert.deepEqual(b.reset(),[['lift','2',true]])
+
+  const rest={level:.58,pressure:1,vibrato:.64}
+  const m={velocity:64/127,pressure:0,bend:0,timbre:0,expression:1,modulation:0,soft:0}
+  assert.deepEqual(bowGesture(rest,m),{...rest,station:0})
+  const speed=x=>bowGesture(rest,{...m,...x}).level
+  assert(speed({velocity:1/127})<.02&&speed({velocity:1})>.99)
+  assert.equal(speed({breath:0}),0)
+  assert.equal(speed({breath:1,velocity:.1}),1)
+  assert.equal(speed({expression:.5}),.29)
+  assert.equal(bowGesture(rest,{...m,pressure:1}).pressure,1.5)
+  assert.equal(bowGesture(rest,{...m,soft:1}).pressure,.65)
+  assert.equal(bowGesture(rest,{...m,modulation:1}).vibrato,1)
+  assert.equal(bowGesture(rest,{...m,velocity:1}).pressure>1.29,true)
+  assert.equal(bowGesture(rest,{...m,breath:0}).pressure,.6)
+  // Rounding must not carry either end outside the solver's own range.
+  for(const [timbre,mm] of [[1,20],[-1,42]]){
+    const {station}=bowGesture(rest,{...m,timbre})
+    assert(station>=.02&&station<=.042&&Math.abs(1000*station-mm)<1e-9,timbre+' gave '+station)
+  }
 })

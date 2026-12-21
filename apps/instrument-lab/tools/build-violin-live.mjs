@@ -11,7 +11,7 @@ const bytes=fs.readFileSync(wasmPath)
 const mod=new WebAssembly.Module(bytes)
 if(WebAssembly.Module.imports(mod).length)throw Error('Expected a self-contained WASM module')
 const v=new WebAssembly.Instance(mod).exports
-for(const name of ['note','melody','controls','capacity','card','buffer','render','init','musician','bowed','landed','pose','bones'])if(!v[name])throw Error('Missing '+name)
+for(const name of ['note','melody','controls','capacity','card','buffer','render','init','musician','station','bowed','landed','pose','bones'])if(!v[name])throw Error('Missing '+name)
 const desc=JSON.parse(read('../../data/instruments/descriptions/violin/cannone-live.json'))
 const data=fs.readFileSync(dataPath)
 const header=8*(40+desc.body_modes*10)
@@ -61,6 +61,11 @@ const [chunk]=output
 if(output.length!==1||chunk.type!=='chunk'||!chunk.exports.includes('start')||
   !Object.keys(chunk.modules).some(k=>k.endsWith('/franken_threed/tools/ingest/three_renderer.mjs')))
   throw Error('Expected the self-contained FrankenThreeD stage')
+// The page is one classic script. Carry the shared MIDI modules beside it.
+const midi=await build({root,configFile:false,publicDir:false,logLevel:'warn',
+  build:{write:false,lib:{entry:resolve(root,'src/violinMidi.ts'),formats:['iife'],name:'violinMidi'}}})
+const midiCode=(Array.isArray(midi)?midi[0]:midi).output[0].code
+if(midiCode.includes('</script'))throw Error('MIDI code would close its own script tag')
 // Concert geometry in metres from cello_shell.setup and violin_fields.
 // The acoustic card supplies the four bow stations and speaking lengths.
 const setup={
@@ -80,7 +85,7 @@ const vars={
   BONES:JSON.stringify([...new Float64Array(v.memory.buffer,v.bones(),12)]),
   REST:JSON.stringify([...new Float32Array(v.memory.buffer,v.pose(),48)]),
   STYLE:read('src/violinLive.css'), PLAYER:read('src/violinLive.js'),
-  WORKLET:read('src/violin.worklet.js'),
+  WORKLET:read('src/violin.worklet.js'), MIDI:midiCode,
   BODY:fs.readFileSync(resolve(root,'src/violinBody.webp')).toString('base64'),
   WASM:bytes.toString('base64'), MODEL:Buffer.concat([Buffer.from(assembly.buffer),...kernels]).toString('base64'),
   STUDIO:(process.env.VIOLIN_STUDIO||'https://frankensim.org/violin/')
