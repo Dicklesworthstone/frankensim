@@ -24,12 +24,24 @@
       <nav aria-label="Camera">
         <button data-view="instrument" aria-pressed="true">Full</button>
         <button data-view="keys">Keys</button>
+        <button data-view="hands">Hands</button>
+        <button data-view="mouth">Mouth</button>
+        <button data-view="chest">Breath</button>
         <button data-view="reed">Reed</button>
         <button data-view="bore">Bore</button>
         <button data-view="vents">Bell</button>
       </nav>
       <button id="reset" aria-label="Reset camera" title="Reset camera">↺</button>
       <div class="caption" id="caption">Drag to turn · Scroll to zoom</div>
+      <div id="grip" hidden>
+        <select id="digit" aria-label="Inspect a finger and its key" hidden>
+          <option value="-1">Both hands</option>
+        </select>
+        <span id="contact"></span>
+        <input id="position" type="range" min="0" max="47" step="1" value="0" disabled aria-label="Inspect captured motion">
+        <button id="inside" aria-pressed="false" title="See bones and tendons">Anatomy</button>
+        <button id="replay" aria-pressed="false" title="See the last change of fingering at 1/18 speed" disabled>Replay</button>
+      </div>
     </section>
     <section class="panel" aria-label="Player and microphone">
       <div class="read"><b id="note">—</b><div><span class="label">Measured</span><strong id="hz">— Hz</strong></div>
@@ -46,13 +58,19 @@
   </div>
   <section class="manual" aria-label="Live keyboard">
     <div class="bar">
-      <div class="tip">Hold a key or slide across the keyboard. <span>Overlap to slur.</span></div>
+      <div id="articulation" role="group" aria-label="Articulation" aria-describedby="stroke">
+        <button data-stroke="natural" aria-pressed="true">Natural</button>
+        <button data-stroke="slur" aria-pressed="false">Slur</button>
+        <button data-stroke="portato" aria-pressed="false">Portato</button>
+        <button data-stroke="detached" aria-pressed="false">Detached</button>
+      </div>
       <div class="actions">
         <button id="demo">▶ Hear a phrase</button>
         <button id="tongue">Tongue <kbd>Space</kbd></button>
         <button id="stop" aria-label="Stop all notes">■ Stop</button>
       </div>
     </div>
+    <p id="stroke">Overlap keys to slur. The tongue helps with register changes.</p>
     <div id="keys" role="group" aria-label="Two octaves from middle C"></div>
     <div class="guide"><span>Lower octave · Z to M</span><label for="level">Volume <input id="level" type="range" min="0" max="6" step="0.1" value="4"></label><span>Upper octave · Q to I</span></div>
   </section>
@@ -75,21 +93,27 @@
       <button id="neutral">Reset player</button>
     </div>
     <p>Hold a note and try a slow bend. A small motion works the lips. A wider one changes fingering. The wheel marks your gesture in semitones. Watch the measured pitch to see how the air responds. At low breath the reed may fall silent.</p>
+    <p>Try the same phrase with each articulation. Natural helps the harder leaps, Slur carries the air across overlaps, Portato brushes the tip of the reed and Detached separates notes with a firmer stroke. Repeating a key or tapping Space asks for a new attack under the same breath.</p>
     <p>MIDI 1.0 and MPE · These player settings are uncalibrated. The last key takes the air. Release it to return to the previous fingering.</p>
     <dl>
-      <dt>Notes 60–84</dt><dd>Choose a fingering. Strike speed sets the tongue lift and breath. Release speed sets the breath taper.</dd>
+      <dt>Notes 60–84</dt><dd>Choose a fingering. Strike speed sets finger effort, tongue lift and breath. Release speed sets the breath taper.</dd>
       <dt>Breath &amp; expression</dt><dd>CC2 and CC11 shape blowing pressure. Either can cut the air. Aftertouch adds pressure. CC1 adds vibrato. Fine controls use CC34, 43 and 33.</dd>
       <dt>Bend &amp; colour</dt><dd>The wheel follows the controller’s bend range. CC74 moves the lip. MPE adds each note’s bend, pressure and colour to its zone’s controls.</dd>
-      <dt>Pedals</dt><dd>CC64 slows release, then holds a fingering at half travel. CC66 catches only keys already down. CC67 eases the breath.</dd>
+      <dt>Pedals</dt><dd>CC64 slows release, then holds a fingering at half travel. CC66 catches only keys already down. CC67 eases the breath. CC68 slurs overlapping notes across registers, even in Detached.</dd>
     </dl>
   </details>
   <details>
     <summary>Inside the instrument <span id="engine">Live physics · 48 kHz</span></summary>
     <p>One wet double reed, one air column. Try holding <kbd>N</kbd> and pressing <kbd>Q</kbd>, then lift <kbd>Q</kbd> to return. Tap Space to interrupt the air with the tongue. The lower row starts at C4, the upper at C5. Use the row above each for sharps. Escape stops the sound.</p>
-    <p>The keys choose fingerings and a player’s breath and lip settings. Six pressure solves per sample move the cane and the air in 304 cells, with 23 moving vents. The microphone hears the resulting vibration. Its measured pitch can drift, split or jump a register. The pitch display never corrects it.</p>
+    <p>The keys choose fingerings and a player’s breath and lip settings. Five pressure solves per sample move the cane and the air in 304 cells, with 23 moving vents. The microphone hears the resulting vibration. Its measured pitch can drift, split or jump a register. The pitch display never corrects it.</p>
+    <p>In Hands, play A4 then C5 and choose Replay. The last change of fingering runs 18 times slower while the audio stays live. Watch a finger lift, then see the spring open the key. Choose a finger to see its contact force and key travel. Anatomy exposes the bones and tendons.</p>
+    <p>In Mouth, tap Space while holding a key. Choose Zoom to see the tongue meet the lower blade. When the tip drops away, the air sets the blades moving again. Replay or drag through the last attack in steps of 2.67 ms. The readout shows tongue force during contact, then clearance in millimetres. The two lip forces are upper and lower. The waveform, measured pitch and aperture stay live.</p>
+    <p>Each lip presses a blade, supported by the teeth. The lower teeth follow the jaw. The tongue meets a moving surface. Only the slower lip load changes the working opening. The reed model includes fast tissue inertia and damping. The shapes illustrate a section through those contacts. They are estimates for an adult player.</p>
+    <p>In Breath, sustain a note and watch the two lungs empty. Their volume above residual limits how much pressure you can produce. The diaphragm rises. Rest between phrases to draw more air. The solver accounts for that rest when the next phrase begins.</p>
+    <p>Press <kbd>Z</kbd> for C4, then <kbd>E</kbd> for E5. On low C, both little fingers move the long levers and the right one shades the opening. On high E, the left thumb opens a register vent. Nine digits act on springs through soft pads. The right thumb rests under the lower joint. The grip and lever geometry are estimates. The springs use flute measurements. The other 14 vents take 10 ms for a full stroke.</p>
     <p>Breath also changes lip opening. Vibrato grows on sustained notes. Room blends a microphone 50 cm beyond the bell with a spaced pair in a small club, computed from the same signal and a simulated room response. The dry signal uses 20 Pa full scale. The live player and room differ from the Partita. No recorded notes are loaded.</p>
     <p>Aperture is the area-equivalent height of the slit. Volume sets one monitor gain for every key, initially 4×. Set it to 1 for the original microphone level.</p>
-    <p>For live play the mouth shape is fixed. The room uses one source at the bell. The Partita also follows the separate outlets along the bore. The player times gestures in samples. A late command waits for the next available point in the same 128-frame cycle. It cannot change sound already in the queue.</p>
+    <p>The acoustic shape behind the lips stays fixed. The room uses one source at the bell. The Partita also follows the separate outlets along the bore. The player times gestures in samples. A late command waits for the next available point in the same 128-frame cycle. It cannot change sound already in the queue.</p>
     <p><span id="timing"></span> Direct audio follows the keyboard on the audio thread. Buffered audio lets the solver work up to 96 ms ahead to absorb short delays. <a id="latency"></a></p>
     <p id="renderer"></p>
   </details>

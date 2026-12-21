@@ -48,6 +48,14 @@ try {
   // Capture on the audio thread. A delayed paint must not drop samples.
   await page.addInitScript(() => {
     window.capture = [];
+    // Observe the actual messages on their way to either audio route.
+    for (const port of [Worker.prototype, MessagePort.prototype]) {
+      const post = port.postMessage;
+      port.postMessage = function (data, ...args) {
+        if (Number.isInteger(data?.key) && Number.isFinite(data.stamp)) window.lastStrike = data;
+        return post.call(this, data, ...args);
+      };
+    }
     const source = new Blob([`registerProcessor("capture", class extends AudioWorkletProcessor {
       constructor() {
         super();
@@ -174,11 +182,45 @@ try {
   });
   assert.equal(mismatch, -1, "Rendered dry microphone mismatch at " + mismatch + " of " + wanted.length);
   console.log("Matched", wanted.length, "consecutive frames including releases, subnormals flushed", flushed);
+  await page.click('[data-view="mouth"]');
+  await page.click("#inside");
+  assert.equal(await page.getAttribute("#inside", "aria-pressed"), "true");
+  assert(await page.isEnabled("#replay"));
+  const inspection = await page.locator("#position").evaluate((range) => {
+    const steps = [];
+    for (let i = 0; i <= +range.max; i++) {
+      range.value = String(i);
+      range.dispatchEvent(new Event("input"));
+      steps.push(document.querySelector("#contact").textContent);
+    }
+    return steps;
+  });
+  const contact = inspection.findIndex((s) => /^Tip .* N · .* ms/.test(s));
+  assert(contact >= 0 && inspection.slice(contact).some((s) => /^Tip .* mm · .* ms/.test(s)),
+    "The mouth replay must include both touch and lift");
+  await page.click("#replay");
+  assert.match(await page.textContent("#contact"), /Live/);
+  await page.click('[data-view="chest"]');
+  assert.match(await page.textContent("#contact"), /Right .* mL\nDiaphragm/);
+  await page.click('[data-view="hands"]');
+  for (const [key, digit, port] of [["z", "6", 22], ["z", "7", 21], ["e", "8", 3]]) {
+    await page.selectOption("#digit", digit);
+    await page.keyboard.down(key);
+    await page.waitForFunction((hole) => {
+      const [label, load] = document.querySelector("#contact").textContent.split("\n");
+      return label === "Hole " + hole + " · Live" && parseFloat(load) > 0 &&
+        parseFloat(load.split(" · ")[1]) > 0;
+    }, port);
+    await page.keyboard.up(key);
+  }
+  await page.selectOption("#digit", "-1");
+  await page.click('[data-view="instrument"]');
   assert.equal(api.oboe_block(1 << 23, 5000, 0.0003, 0, 0, 23, 0), 0);
   assert.equal(api.oboe_block(0, 5000, 0.0003, 0, 0, 1, 0.5), 0);
   // G3/G5. Split a tongue, lip bend, pad change and release across
   // unrelated render boundaries. Compare the entire microphone and
   // final probes. Removing a late contact must preserve the prefix.
+  const oral = 119 + 9 * 5;
   function render(size, contact) {
     const p = instrument(api);
     p.play({ key: 9, stamp: 73000 });
@@ -186,7 +228,7 @@ try {
     p.play({ key: 11, stamp: 75113 });
     if (contact) p.play({ key: 11, tongue: true, stamp: 76591 });
     p.play({ key: null }, 6809);
-    const samples = new Float32Array(9977 + 119);
+    const samples = new Float32Array(9977 + oral + 16);
     for (let i = 0; i < 9977; i += size) {
       const n = Math.min(size, 9977 - i);
       const packet = p.next(n);
@@ -202,6 +244,61 @@ try {
   assert(timed.some((x, i) => i >= 3591 && i < 6809 && x !== plain[i]));
   assert.equal(api.oboe_span(128, 129), 0);
   assert.equal(api.oboe_begin(0, 0, 0.0003, 0, 0, 23, 0, 0), 0);
+  // A real key cancels the worker's unsent part of the demo. The
+  // moving tongue, breath, future events and microphone must agree
+  // with a player that never ran past the interruption.
+  function interrupt(ahead) {
+    const p = instrument(api);
+    p.play({ demo: true, stamp: 31844 });
+    for (let i = 0; i < 48; i++) p.next();
+    p.play({ key: 7, stamp: 31844 + 48 * 128 + 51 });
+    if (ahead) {
+      const resume = p.checkpoint();
+      for (let i = 0; i < 64; i++) p.next();
+      resume();
+    }
+    p.play({ key: 4, stamp: 31844 + 48 * 128 + 91 });
+    return Array.from({ length: 48 }, () => p.next().slice());
+  }
+  assert.deepEqual(interrupt(true), interrupt(false));
+  // Keep the air during a slur. A light stroke, a detached attack and
+  // the legato pedal must differ at the tongue itself. Listen for the
+  // new note using the actual microphone below.
+  const lung = (p) => p[128 + oral + 10] + p[128 + oral + 11];
+  for (const articulation of ["natural", "slur", "portato", "detached"]) {
+    const p = instrument(api);
+    p.play({ key: 9, articulation, stamp: 24000 });
+    function contact(count) {
+      let highest = 0;
+      for (let j = 0; j < count; j++) {
+        const frame = p.next();
+        const load = frame[128 + oral], gap = frame[128 + oral + 1];
+        assert(load >= 0 && gap >= 0 && load * gap === 0);
+        assert(frame[128 + oral + 4] > 0 && frame[128 + oral + 5] > 0);
+        highest = Math.max(highest, load);
+      }
+      return highest;
+    }
+    assert(contact(55) > 0);
+    assert.equal(api.oboe_breath(48000), 0, "Cannot inhale under pressure");
+    p.play({ key: 12 });
+    const brush = contact(32);
+    if (articulation === "natural" || articulation === "slur") assert.equal(brush, 0);
+    else assert(brush > 0);
+    p.play({ key: 16, legato: true });
+    assert.equal(contact(35), 0, "CC68 across registers");
+    p.play({ key: 16, tongue: true });
+    assert(contact(32) > 0, "A repeated fingering should sound again");
+    p.play({ key: null, release: 22 });
+    let reserve, n = 0;
+    while (p.active && ++n <= 90) reserve = lung(p.next());
+    assert(!p.active && reserve < 0.004);
+    // Spend a real second at rest on the event clock. The midpoint of
+    // the last substep need not be exactly zero in double precision.
+    p.play({ key: 7, stamp: 24000 + (154 + n) * 128 + 48000 });
+    const back = lung(p.next());
+    assert(back > reserve && back <= 0.004001, "Restore only the air spent");
+  }
   // Check the measured register for each key on a fresh attack.
   for (let key = 0; key < 25; key++) {
     const player = instrument(api),
@@ -210,6 +307,17 @@ try {
     for (let j = 0; j < 110; j++) {
       const row = player.next();
       if (j >= 78) sustain.set(row.subarray(0, 128), 128 * (j - 78));
+      if (j === 109 && (key === 0 || key === 16)) {
+        const r = row.subarray(128);
+        const force = (i) => r[119 + 5 * i + 2];
+        if (key === 0) {
+          assert(force(6) > 0 && force(7) > 0 && force(8) === 0);
+          assert(r[5+21] === 0 && r[5+20] > 0 && r[5+20] < 1 && r[5+2] === 0);
+        } else {
+          assert(force(6) === 0 && force(7) === 0 && force(8) > 0);
+          assert(r[5+21] === 1 && r[5+20] === 1 && r[5+2] === 1);
+        }
+      }
     }
     const hz = frequency(sustain),
       cents = 1200 * Math.log2(hz / 440) - 100 * (key - 9);
@@ -218,7 +326,7 @@ try {
   // G3. A hard strike plus pressure used to launch low C and E-flat
   // into other bore modes. Check the quiet end on the same fingerings.
   const controls = { breath: 1, vibrato: 0, attack: 64 / 127, bend: 0, lip: 0 };
-  for (const key of [0, 3, 9]) for (const hard of [true, false]) {
+  for (const key of [0, 3, 4, 5, 7, 9]) for (const hard of [true, false]) {
     const player = instrument(api);
     player.play(oboeGesture(key, controls, {
       velocity: hard ? 1 : 1 / 127, pressure: Number(hard), bend: 0, timbre: 0,
@@ -232,6 +340,21 @@ try {
     const hz = frequency(sustain);
     assert(Math.abs(1200 * Math.log2(hz / 440) - 100 * (key - 9)) < 60,
       "MIDI " + (key + 60) + (hard ? " under pressure" : " with soft pedal") + " sounded at " + hz + " Hz");
+    if (key === 0) {
+      // A faint fundamental below a whistling third harmonic can
+      // still give the pitch tracker the correct repetition period.
+      const amplitude = (f) => {
+        let re = 0, im = 0;
+        for (let i = 0; i < sustain.length; i++) {
+          const a = 2 * Math.PI * f * i / 48000;
+          const x = sustain[i] * (1 - Math.cos(2 * Math.PI * i / sustain.length));
+          re += x * Math.cos(a);
+          im += x * Math.sin(a);
+        }
+        return Math.hypot(re, im);
+      };
+      assert(4 * amplitude(hz) > amplitude(3 * hz), "Low C buried under the third harmonic");
+    }
   }
   const note = () => page.textContent("#note");
   await page.keyboard.down("n");
@@ -287,6 +410,18 @@ try {
   assert.equal(await note(), "D4");
   await send([0xb0, 66, 0]);
   assert.equal(await note(), "—");
+  await page.click('[data-stroke="detached"]');
+  await send([0x90, 69, 64], [0xb0, 68, 127], [0x90, 76, 80]);
+  assert.equal(await note(), "E5");
+  assert(await page.evaluate(() => lastStrike.key === 16 && lastStrike.legato === true));
+  await page.click("#tongue");
+  assert(await page.evaluate(() => lastStrike.tongue === true));
+  await send([0xb0, 68, 0], [0x80, 76, 50]);
+  assert(await page.evaluate(() => lastStrike.key === 9 && !lastStrike.legato));
+  await send([0x80, 69, 50]);
+  await page.click('[data-stroke="portato"]');
+  assert.equal(await page.getAttribute('[data-stroke="portato"]', "aria-pressed"), "true");
+  await page.click('[data-stroke="natural"]');
   await page.evaluate(() => plug("b", "Breath box"));
   await ready("Breath box");
   await send([0x90, 69, 64]);

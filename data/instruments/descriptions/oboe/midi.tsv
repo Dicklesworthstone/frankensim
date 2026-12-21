@@ -1,7 +1,9 @@
 MIDI 1.0 input	Wet double reed player action	Calibration
 Note on 60–84 (C4–C6)	The latest press selects the fingering, pressure, lip support and resting slit in apps/instrument-lab/src/oboeLive.worklet.js. Releasing returns to the last held note. Ignore notes outside the range.	UNCALIBRATED
-Velocity v (1–127)	Lift the tongue after round(7 − 4v/127) blocks of 128 samples at 48 kHz on an attack. Adjust blowing effort by 0.06(v − 64)/127. Single-register overlaps slur.	UNCALIBRATED
-Release velocity v (0–127)	Tongue the release and let the pressure fall by block round(22 − 10v/127). Note on at zero means release. Very short taps have a minimum blowing time of 34 blocks.	UNCALIBRATED
+Velocity v (1–127)	Recruit nine flexors. On a full press use max(0.30, static seating effort) + 0.10v/127, limited to 1. Partial strokes use static load balance. The thumb press opens hole 3. For x = (v − 64)/63, add 0.075x to effort above neutral. Below neutral add 0.095x for C4 and C♯4 or 0.16x elsewhere. The jaw follows the breath.	UNCALIBRATED
+Attack	Lift after a = round(7 − 4v/127) blocks of 128 frames at 48 kHz on a fresh attack (a + 5 on F♯4). Request 0.64 + 0.08v/127 N. Overlapping unisons rearticulate. A moving tip determines contact force and clearance.	UNCALIBRATED
+Overlaps	Natural slurs except at the register break and selected descents. Slur keeps the tongue clear between different keys. Portato brushes with 0.38 + 0.14v/127 N. Detached holds the tip down for a + 12 blocks.	UNCALIBRATED
+Release velocity v (0–127)	Start release at note off or zero-velocity note on, even during attack. Allow round(22 − 10v/127) blocks for the breath to fall. Detached stops with the tongue before pressure drops. Slur eases off with air alone.	UNCALIBRATED
 CC1 and CC33	Increase vibrato depth from the slider setting to full travel. Pulse breath at 5.3 Hz by up to 3.8 percentage points and lip support by up to 0.028 except on A4.	UNCALIBRATED
 CC2 and CC34	Breath input x from 0 to 1 multiplies the pressure setting by min(1, 4x) × (0.87 + 0.13x). Zero cuts the air.	UNCALIBRATED
 CC11 and CC43	Expression applies a second factor using the same curve as breath. With no controller both factors are 1.	UNCALIBRATED
@@ -11,6 +13,7 @@ CC74	Move the lips about neutral 64. Vary the opening by up to 0.9%, 0.6% on C4 
 MPE and RPN 6	Combine member and zone gestures using src/live/monophonicMidi.ts. Initially channel 1 manages channels 2–16. The initial bend ranges are 2 and 48 semitones respectively. A separate controller can supply breath or pedals.	UNCALIBRATED
 CC64	At positions 64–127 hold released notes. Below 64 multiply release speed by 1 − 2 × position/127.	UNCALIBRATED
 CC66	Hold only fingerings physically down when the pedal crosses 64.	UNCALIBRATED
-CC67	Ease blowing effort by up to 0.07.	UNCALIBRATED
+CC67	Ease effort by up to 0.07, tapering to 0.03 on the lowest two keys or 0.04 elsewhere at velocity 1.	UNCALIBRATED
+CC68	Values 64–127 slur overlapping different keys in all four articulations. Same-note and explicit tongue strokes still rearticulate.	UNCALIBRATED
 CC120 and CC123	Drop the sending channel’s notes including pedal holds. Return to a remaining held note or cut the breath.	UNCALIBRATED
 CC121	Reset controls and release pedals on this channel. Retain keys still physically held.	UNCALIBRATED

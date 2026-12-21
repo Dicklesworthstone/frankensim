@@ -5,6 +5,7 @@ import * as T from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { mergeGeometries } from "three/addons/utils/BufferGeometryUtils.js";
 import { drilled, keywork, portLayout } from "./oboeMechanism";
+import { drawButtons, type ButtonContact, type HandPlacement } from "./anatomy/buttonGrip.js";
 import { film } from "./clarinet/toscaOptics";
 
 type Geometry = { bore: number[][]; holes: number[][]; soaked?: number[][]; foil?: { thickness: number; radius: number } };
@@ -251,7 +252,7 @@ function cane(parent: T.Group, foil?: Geometry["foil"]) {
   mesh(parent, g, material);
   mesh(parent, g, material).scale.y = -1;
   const local = new Float64Array(nz+1), shift=local.slice();
-  return (sample: Float32Array) => {
+  function open(sample: Float32Array) {
     const gap=1000*sample[2]!, a=1000*sample[spread]!;
     if (a>0) {
       // Finite contact: a 5.6 mm effective slit across a 7.1 mm blade.
@@ -290,7 +291,14 @@ function cane(parent: T.Group, foil?: Geometry["foil"]) {
     }
     positions.needsUpdate = true;
     updateNormals();
-  };
+  }
+  // Sample the actual outside of the moving blade along the cut plane.
+  // The aperture and the thickness of the scraped wall both matter.
+  function surface(x:number) {
+    const u=clamp(x/25*nx,0,nx),i=Math.min(nx-1,Math.floor(u)),j=i*ring+nz/2;
+    return mix(positions.getY(j),positions.getY(j+ring),u-i);
+  }
+  return Object.assign(open,{surface});
 }
 
 function interpolate(profile: Point[], x: number) {
@@ -616,7 +624,46 @@ function cutaway(parent: T.Group, original: Point[], outside: Point[], series: n
 const bands = [[64,.8],[282,1],[290,3.4],[294,.9],[298,.7],
   [547,1],[551,3.5],[556,.8],[636,1.1],[639,2.7]] as const;
 
-function instrument(scene: T.Group, geometry: Geometry) {
+// Assumed supported grip in the shared hand frame, mm. X follows
+// the tube, Z points through the crowns. The right thumb locates the
+// lower hand on its rest. All nine other digits meet moving keys.
+const palms: HandPlacement[] = [
+  {wrist:[213,122,-22],shoulder:[-74,182,-218],elbow:[128,249,-164],
+    origins:[[-36,-38,-9],[-31,-63,51],[-9,-62,54],[13,-61,51],[34,-58,43]],
+    twists:[-2.5,-.1,-.04,.1,.21]},
+  {wrist:[347,-122,-30],shoulder:[-69,-182,-218],elbow:[249,-267,-149],
+    origins:[[-21,35,-7],[-34,65,59],[-12,63,60],[10,62,57],[31,60,52]],
+    twists:[2.5,-.12,-.12,-.02,.09]},
+];
+
+export const fingerPorts=[5,7,10,12,14,16,21,20,2] as const;
+function keyHands(model:T.Group, keys:ReturnType<typeof keywork>) {
+  const player=new T.Group();
+  player.rotation.x=-pi/2;
+  model.add(player);
+  let paint:ReturnType<typeof drawButtons> | undefined;
+  const rest=(at:XYZ):ButtonContact=>({at,advance:0,stroke:0,force:0,tension:0,resistance:0});
+  return (row:Float32Array|undefined, cut:boolean)=>{
+    player.visible=!!row;
+    if(!row) return;
+    paint??=drawButtons(player,palms);
+    const contacts=fingerPorts.map((hole,i):ButtonContact=>{
+      const {button:pin}=keys[hole]!, pivot=pin.parent!;
+      // Include the actual lateral arc of the rotating cup as well as
+      // its radial travel. A fingertip can leave the crown completely.
+      const p=pin.position.clone().applyQuaternion(pivot.quaternion).add(pivot.position);
+      const j=5*i;
+      return {at:[p.x,-p.z,p.y],advance:row[j]!,stroke:row[j+1]!,force:row[j+2]!,
+        tension:row[j+3]!,resistance:row[j+4]!};
+    });
+    paint([contacts[8]!,...contacts.slice(0,3),contacts[6]!,
+      rest([362,0,-21]),...contacts.slice(3,6),contacts[7]!],cut);
+  };
+}
+
+type PlayerSection = (model:T.Group, surface:(x:number)=>number) =>
+  (view:string, sensors?:Float32Array)=>void;
+function instrument(scene: T.Group, geometry: Geometry, player?:PlayerSection) {
   const body = new T.Group(), keyGroup = new T.Group(), field = new T.Group();
   const reed = new T.Group(), ports = new T.Group(), flow = new T.Group();
   const model = new T.Group();
@@ -637,6 +684,7 @@ function instrument(scene: T.Group, geometry: Geometry) {
   const classic = new T.Group(), foil = new T.Group();
   reed.add(classic, foil);
   const open = cane(classic), openFoil = geometry.foil ? cane(foil,geometry.foil) : undefined;
+  const showPlayer=player?.(model,open.surface);
   foil.visible = false;
   add(parts,gold,lathe([[24.7,1.45],[25,1.87],[42,2.63],[48,2.82],
     [48.35,3],[48.48,2.93],[48.48,interpolate(bore,48.48)],[25,interpolate(bore,25)],[24.7,1.45]]));
@@ -722,6 +770,7 @@ function instrument(scene: T.Group, geometry: Geometry) {
   }
   assemble(body,parts);
   const keys = keywork(keyGroup,layout,silver,bronze);
+  const playKeys=keyHands(model,keys);
   const plumes = keys.map(({x,seat,angle}) =>
     arrow(ports,[x,(seat+6)*Math.cos(angle),(seat+6)*Math.sin(angle)],angle,73));
   const register=new T.Group();
@@ -765,12 +814,13 @@ function instrument(scene: T.Group, geometry: Geometry) {
     }
   }
   function update(view: string, sample: Float32Array, last: Float32Array, change: boolean, tip=false,
-    tap=0, window?:Float32Array, soaked=false) {
-    body.visible = keyGroup.visible = view !== "bore" && view !== "reed";
+    tap=0, window?:Float32Array, soaked=false, contacts?:Float32Array, anatomy=false) {
+    const mouth = view==="mouth", chest = view==="chest";
+    body.visible = keyGroup.visible = view !== "bore" && view !== "reed" && !mouth && !chest;
     field.visible = view === "bore";
     ports.visible = view === "vents";
     register.visible = view === "octave";
-    reed.visible = view !== "bore";
+    reed.visible = view !== "bore" && !chest;
     flow.visible = view === "reed";
     if (reed.visible && (change || sample[2] !== last[2] || sample[hydraulic]!==last[hydraulic] ||
       sample[openWidth]!==last[openWidth] || sample[spread]!==last[spread]))
@@ -789,6 +839,8 @@ function instrument(scene: T.Group, geometry: Geometry) {
       if (ports.visible) plumes[i]!(sample[flows+i]!);
       if (register.visible && i<3) octaveFlow[i]!(sample[flows+i]!);
     });
+    playKeys(view==="hands" ? contacts : undefined,anatomy);
+    showPlayer?.(view,contacts);
     if (field.visible && (change || sample.some((v,i)=>i>=pads && v!==last[i])))
       paint(sample,tap,window,soaked);
   }
@@ -934,17 +986,42 @@ function fit(stage:T.Group, camera:T.PerspectiveCamera, detail:boolean) {
 // the same screen axes even in the diagonal full-length composition.
 type FocusPort = ReturnType<typeof keywork>[number];
 function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitControls, view: string,
-  focus?: FocusPort, tip=false) {
+  focus?: FocusPort, tip=false, inside=false) {
   const aspect = camera.aspect;
-  const detail = view === "reed", whole = view === "instrument";
+  if (view==="mouth" || view==="chest") {
+    const lungs=view==="chest";
+    const centre=lungs ? vector(-.01,-.170,0) : inside ? vector(.0003,-.0015,0) : vector(-.001,-.001,0);
+    const span=lungs ? .366 : inside ? .018 : .055;
+    const height=lungs ? .410 : inside ? .010 : .032;
+    stage.getObjectByName("concert")!.visible=true;
+    stage.getObjectByName("backdrop")!.visible=false;
+    stage.rotation.set(lungs ? .065 : .04,lungs ? -1.32 : inside ? -.13 : -.09,0);
+    stage.position.copy(centre).negate().applyQuaternion(stage.quaternion);
+    camera.fov=30;
+    const reach=Math.max(height,span/aspect)/2;
+    controls.target.set(0,0,0);
+    camera.position.set(0,0,reach/Math.tan(T.MathUtils.degToRad(15))+(lungs ? .070 : .001));
+    camera.zoom=1;
+    camera.updateProjectionMatrix();
+    controls.update();
+    return;
+  }
+  const detail = view === "reed", whole = view === "instrument", hands = view === "hands";
+  // The touch of a long lever can be 27 cm from its cup. Frame the
+  // player's end at rest so the whole stroke stays visible on replay.
+  const button = hands && focus
+    ? focus.button.position.clone().add(focus.button.parent!.position).multiplyScalar(.001)
+    : undefined;
   // Retain a natural perspective through very wide desktop windows.
   camera.fov=Math.min(detail ? 52 : 35,T.MathUtils.radToDeg(2*Math.atan((detail ? .46 : .57)/aspect)));
   const oct = view==="octave", joint = view==="keys", close = !!focus || oct || joint;
-  const angle = close ? (oct ? -.18 : -.36) :
+  const angle = hands ? -.14 : close ? (oct ? -.18 : -.36) :
     whole ? -.89*Math.atan(1/aspect) : detail ? -.24-.25*clamp((1.65-aspect)/.65,0,1) : -.48*Math.atan(1/aspect);
   const look = (focus?.angle??0)+(oct ? .81 : .61);
-  const eye = (focus ? vector(-.36,Math.cos(look),Math.sin(look)) :
-    oct ? vector(.142,.69,1) : joint ? vector(.53,1,.21) :
+  const eye = (button ? (button.y<0 ? vector(-.4,-.87,.48) :
+      vector(-.22,.48,button.x<.29 ? .93 : -.93)) :
+    focus ? vector(-.36,Math.cos(look),Math.sin(look)) :
+    hands ? vector(.18,1,.29) : oct ? vector(.142,.69,1) : joint ? vector(.53,1,.21) :
     whole ? vector(.64,.87,-.415) : detail ? vector(-.86,.16,.42) :
       view === "bore" ? vector(.18,.35,1) : vector(.21,.32,1)).normalize();
   const floor = stage.getObjectByName("backdrop")!;
@@ -956,18 +1033,18 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
   const up = eye.clone().cross(across);
   stage.quaternion.setFromRotationMatrix(new T.Matrix4().makeBasis(across,up,eye)).invert();
   stage.quaternion.premultiply(new T.Quaternion().setFromAxisAngle(vector(0,0,1),angle));
-  const span = focus ? .036 : oct ? .08 : joint ? .162 :
+  const span = button ? .086 : hands ? .335 : focus ? .036 : oct ? .08 : joint ? .162 :
     detail ? .0188 : whole ? .648 : view === "bore" ? .66 : .72;
-  const mid = focus ? focus.x/1000 : oct ? .101 : joint ? .327 :
+  const mid = hands ? .28 : focus ? focus.x/1000 : oct ? .101 : joint ? .327 :
     detail ? .006 : view === "vents" ? .354 : .324;
-  const halfHeight = close ? (focus ? .01 : oct ? .022 : .025) : detail ? .0036 : whole ? .036 : .075;
+  const halfHeight = button ? .026 : hands ? .077 : close ? (focus ? .01 : oct ? .022 : .025) : detail ? .0036 : whole ? .036 : .075;
   const projected = span*Math.sqrt(1-eye.x**2)/2;
   const reach = Math.max((projected*Math.cos(angle)+ (close ? .003 : detail ? .001 : .019))/aspect,
     projected*Math.abs(Math.sin(angle))+halfHeight);
   let dist = Math.hypot(reach/Math.tan(T.MathUtils.degToRad(camera.fov/2)),span*eye.x/2);
   const offset = eye.x*(span/2)**2 / (dist/2 + Math.hypot(dist/2,eye.x*span/2));
-  const centre=focus ? vector(mid,focus.seat*.001*Math.cos(focus.angle),focus.seat*.001*Math.sin(focus.angle)) :
-    vector(mid+offset,oct ? .011 : close ? .009 : view === "bore" ? .061 : view==="vents" ? .024 : 0,0);
+  const centre=button ?? (focus ? vector(mid,focus.seat*.001*Math.cos(focus.angle),focus.seat*.001*Math.sin(focus.angle)) :
+    vector(mid+offset,oct ? .011 : close ? .009 : view === "bore" ? .061 : view==="vents" ? .024 : 0,0));
   stage.position.copy(centre).negate().applyQuaternion(stage.quaternion);
   if((whole && !close) || detail)dist=fit(stage,camera,detail);
   if(detail && tip) {
@@ -981,7 +1058,7 @@ function frame(stage: T.Group, camera: T.PerspectiveCamera, controls: OrbitContr
     dist=Math.max(.0091,dist);
   }
   const concert=stage.getObjectByName("concert")!;
-  concert.visible=whole && !close;
+  concert.visible=(whole || hands) && !close;
   floor.visible=!concert.visible;
   controls.target.set(0,0,0);
   camera.position.set(0,0,dist);
@@ -1040,7 +1117,7 @@ async function webgpu(canvas: HTMLCanvasElement) {
   }
 }
 
-export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geometry) {
+export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geometry, player?:PlayerSection) {
   const invalid = (bore:number[][]) => bore.length<2 ||
     bore[0]![0]!==0 || Math.abs(bore.at(-1)![0]!-.648)>1e-6 ||
     bore.some((row,i)=>!row.every(Number.isFinite) || !(row[1]!>0) ||
@@ -1051,7 +1128,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     throw new Error("Invalid oboe geometry");
   }
   const scene = new T.Scene(), camera = new T.PerspectiveCamera(35,1,.0005,6);
-  const stage = studio(scene), {model,keys,update,exchange,alloy,blankVolume,rings} = instrument(stage,geometry);
+  const stage = studio(scene), {model,keys,update,exchange,alloy,blankVolume,rings} = instrument(stage,geometry,player);
   const sample = new Float32Array(spread+1), last = sample.slice().fill(NaN);
   let view = "instrument", drawn = "", backend = "", width = 0, height = 0;
   let renderer: T.WebGLRenderer | WebGPU, controls: OrbitControls;
@@ -1060,6 +1137,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
   let framing = false, bound = false;
   let framingId = 0, tip=false;
   let station=0, aperture:Float32Array|undefined, probeChanged=false;
+  let contacts:Float32Array|undefined, anatomy=false;
   let variant = "", presented = "";
   const cut = () => variant === "foil" ? 3 : variant === "gold" ? 2 : 0;
   let focus: FocusPort | undefined;
@@ -1077,7 +1155,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     canvas.setAttribute("aria-busy","true");
     canvas.removeAttribute("data-ready");
     framing=true;
-    frame(stage,camera,controls,view,focus,tip);
+    frame(stage,camera,controls,view,focus,tip,anatomy);
     framing=false;
   }
   function reset() {
@@ -1195,7 +1273,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     if (resizePending) {resizePending=false;resize()}
     const target=view, active=renderer, shot=framingId;
     exchange(cut());
-    update(target,sample,last,drawn!==target || presented!==variant || probeChanged,tip,station,aperture,variant==="soaked");
+    update(target,sample,last,drawn!==target || presented!==variant || probeChanged,tip,station,aperture,variant==="soaked",contacts,anatomy);
     probeChanged=false;
     presented=variant;
     last.set(sample);
@@ -1344,11 +1422,22 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
     get backend(){return backend},
     blankVolume, rings,
     draw(name:string, probe:Float32Array, next:string,
-      {tap=0, window, port=-1}: {tap?:number; window?:Float32Array; port?:number} = {}) {
+      {tap=0, window, port=-1, inside=false}: {tap?:number; window?:Float32Array; port?:number; inside?:boolean} = {}) {
       if (disposed) return;
       const count=probe.length>=sample.length ? sample.length : hydraulic;
       const row=probe.length===count ? probe : probe.subarray(0,count);
       if (row.length!==count || !row.every(Number.isFinite)) throw new Error("Invalid oboe probe row");
+      const pinch=name==="mouth", zoom=pinch && inside!==anatomy;
+      if(name==="hands" || pinch || name==="chest") {
+        const hand=name==="hands";
+        const grip=hand ? probe.subarray(119,164) : probe.subarray(164,180);
+        if(grip.length!==(hand?45:16) || !grip.every(Number.isFinite)) throw new Error("Missing contact readings");
+        if(inside!==anatomy || !contacts || contacts.length!==grip.length || grip.some((x,i)=>x!==contacts![i])) {
+          contacts=grip.slice();
+          anatomy=inside;
+          probeChanged=true;
+        }
+      }
       const switched=variant!==next;
       if (station!==tap || aperture?.buffer!==window?.buffer || aperture?.byteOffset!==window?.byteOffset) {
         station=tap;
@@ -1366,7 +1455,7 @@ export async function createOboeStage(canvas: HTMLCanvasElement, geometry: Geome
       // The previous pose may still be a reed close-up while a new
       // page loads. Frame the requested key together with the new view.
       const key = name==="reed" || name==="bore" ? undefined : keys[port];
-      if (view!==name || focus!==key) {
+      if (view!==name || focus!==key || zoom) {
         focus=key;
         view=name;
         reframe();

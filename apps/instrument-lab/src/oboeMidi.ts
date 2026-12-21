@@ -17,13 +17,22 @@ export function oboeGesture(
   const travel = Math.max(-1, Math.min(1, 2 * (key + wheel - finger)));
   const lip = Math.max(-1, Math.min(1, controls.lip + (midi?.timbre ?? 0)));
   const airSupply = air(midi?.breath ?? 1) * air(midi?.expression ?? 1);
+  // The low extension needs more support at the quiet end. The modest
+  // pressure range there and wider one above follow the direction of
+  // Ob2's ascending arpeggios (Fuks & Sundberg, table A6). These are
+  // player trials, not measured MIDI velocities or a dynamic envelope.
+  const touch = (127 * velocity - 64) / 63;
+  const quiet = finger < 2 ? 0.095 : 0.16;
+  const lean = touch * (touch < 0 ? quiet : 0.075);
+  const soften = 0.07 + Math.min(touch, 0) * (finger < 2 ? 0.04 : 0.03);
   const effort = controls.breath * airSupply *
-    (1 + 0.06 * (velocity - 64 / 127) + 0.045 * pressure - 0.07 * (midi?.soft ?? 0));
+    (1 + lean + 0.045 * pressure - soften * (midi?.soft ?? 0));
   return {
     key: finger,
     breath: Math.min(1.08, effort),
     vibrato: controls.vibrato + (1 - controls.vibrato) * (midi?.modulation ?? 0),
     attack: Math.round(7 - 4 * velocity),
+    strike: velocity,
     travel,
     lip,
   };

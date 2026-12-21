@@ -292,10 +292,10 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
   // Each tuple denotes the end of a spatula carried by that key's
   // rotating sleeve. Some of the low keys travel on long coupler rods.
   const touches=new Map<number,XYZ>([
-    [0,[158,9,-20]],[1,[165,-9,15]],[2,[168,-11,-13]],[3,[195,14,21]],
+    [0,[158,9,-20]],[1,[165,-9,15]],[2,[171,-17,-1]],[3,[195,14,21]],
     [6,[223,13,-21]],[9,[247,14,-23]],[11,[256,17,-19]],[13,[326,16,21]],
-    [15,[300,16,21]],[17,[421,15,-21]],[19,[417,14,25]],[20,[409,16,-20]],
-    [21,[308,17,25]],[22,[317,19,28]],
+    [15,[300,16,21]],[17,[421,15,-21]],[19,[417,14,25]],[20,[399,18,21]],
+    [21,[273,18,-21]],[22,[317,19,28]],
   ]);
   const keys=ports.map(({x,r,angle,seat,body,chimney},i)=>{
     const axle=axles.find(a=>a.start<=x && x<=a.end)!;
@@ -357,9 +357,14 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
     if(!finger) add(moving,silver,chase([0,dy*.78,dz*.76,1.37,.73],
       [0,dy+.59*c,dz+.59*s,1.08,.52],[0,dy+.68*c,dz+center*.54,.27,.12]));
     const touch=touches.get(i);
+    const button = new T.Object3D();
     if(touch) {
       const [tx,ty,tz]=touch;
       const u=tx-x,v=ty-y,w=tz-z,lead=Math.sign(u), hand=Math.sign(tz);
+      // Follow the face of the spatula through the actual sleeve arc.
+      // The thumb meets the underside, the little fingers the top face.
+      button.position.set(u-lead,v+(ty<0 ? -1.25 : 1.25),w);
+      pivot.add(button);
       // Thin relay past neighbouring cups. The remote levers are an
       // illustration of the connection, not a measured linkage ratio.
       const start=Math.abs(u)>24 ? u-lead*15 : lead*3;
@@ -380,7 +385,7 @@ export function keywork(parent:T.Group,ports:Port[],silver:T.Material,bronze:T.M
     pin.position.set(0,cy+c*(finger ? 3.1 : 2.4),cz+s*(finger ? 3.1 : 2.4));
     pivot.add(pin);
     const arm=hypot(radial,tangent), rest=asin(radial/arm);
-    return {x,seat,angle,body,pin,lift:(fraction:number)=>{
+    return {x,seat,angle,body,pin,button:touch ? button : pin,lift:(fraction:number)=>{
       pivot.rotation.x=-Math.sign(tangent)*(asin((radial+travel*fraction)/arm)-rest);
     }};
   });
