@@ -154,6 +154,14 @@ class PanelCavity(unittest.TestCase):
         self.assertEqual(np.argmax(h), 150)
         self.assertAlmostEqual(h.sum(), .25)
 
+    def test_g1_coating_at_relaxation(self):
+        # A standard linear solid at omega*tau = 1 has equal parts
+        # storage increment and loss modulus, each half the step.
+        card=dict(e0=2.e9,einf=6.e9,alpha=1.,beta=1.,tau=.001,density=1100)
+        coat=Sheet.zener(card,.25,500/np.pi,1000.)
+        np.testing.assert_allclose(coat.elastic(),(1100,4.e9,4.e9,.25,1.6e9))
+        np.testing.assert_allclose(coat.viscosity,2.e6/(1-.25**2)*np.array([1,1,.25,.375]))
+
     def test_g1_hatch_on_soft_seal(self):
         # A metre-square cover tends to a rigid piston. Its side wall moves
         # linearly from the cover to the fixed frame, adding 1/3 of its mass.
@@ -175,6 +183,15 @@ class PanelCavity(unittest.TestCase):
                                    port_xy=np.array([[0.,0.]]),lever_y=.1,payload=load)
                 errors.append(1-model.squared[0]/limit)
             self.assertTrue(0<errors[1]<errors[0]/9 and errors[1]<1.e-4,errors)
+
+        # Move the reference plane 1 mm off centre. A bonded layer of
+        # the same steel restores the mass and neutral-axis stiffness
+        # of the original plate, up to the weak in-plane edge support.
+        def hatch(thickness,film=None):
+            return reduce_panel(p,faces,np.c_[p[:,:2],np.full(25,thickness)],face,collar,[],
+                                centre=(0,0),radii=(.5,.5),degree=4,membrane=3,retained=9,
+                                port_xy=np.array([[0.,0.]]),lever_y=.1,film=film)
+        np.testing.assert_allclose(hatch(.018,(face,.002)).squared,hatch(.020).squared,rtol=1.e-7)
 
     def test_g0_pressure_returns_the_same_work(self):
         # A compression probe in a liquid-filled tank loads two face nodes.

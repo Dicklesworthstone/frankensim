@@ -35,6 +35,24 @@ class Sheet:
             if not np.all(np.isfinite(self.viscosity)) or min(a,b,d) < 0 or a*b < c*c:
                 raise ValueError("Dissipation form is not positive semidefinite")
 
+    @classmethod
+    def zener(cls, card, poisson, frequency, reference):
+        """Freeze the two-exponent modulus at frequency (Hz). Store
+        loss stiffness divided by the panel reference frequency (rad/s)
+        for constant structural loss. See fs-material/visco/modified_zener.
+        """
+        e0, scale, a, b, tau = (card[k] for k in ('e0','einf','alpha','beta','tau'))
+        if not (np.isfinite([scale,tau,frequency,reference]).all()
+                and 0 < e0 < scale and 0 < b <= a <= 1 and tau > 0
+                and -1 < poisson < .5 and frequency > 0 and reference > 0):
+            raise ValueError("Invalid fractional coating")
+        z = 2j*np.pi*frequency*tau
+        modulus = e0+(scale-e0)*z**a/(1+z**b)
+        shear = modulus.real/(2*(1+poisson))
+        q = modulus.imag/((1-poisson**2)*reference)
+        return cls(card['density'],modulus.real,modulus.real,poisson,shear,
+                   (q,q,poisson*q,(1-poisson)*q/2))
+
     def elastic(self):
         return self.density, self.longitudinal, self.transverse, self.poisson, self.shear
 
@@ -109,12 +127,15 @@ def gram(x,w,y=None):
 
 def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
                  centre, radii, degree, membrane, retained,
-                 port_xy, lever_y, curvature_y=0., slope_x=None, payload=None):
+                 port_xy, lever_y, curvature_y=0., slope_x=None, payload=None, film=None):
     """Eliminate membrane coordinates at zero in-plane acceleration.
 
     samples contains (x, y, thickness) in metres. The local section is
     interpolated in the sample hull and continued by the nearest point.
     curvature_y is the coefficient of y² relative to the supplied mesh.
+    film is an optional (Sheet, thickness in m) bonded to the outside,
+    as on painted cladding, an enamelled lid or a laminated hatch.
+    A zero thickness at a node leaves that patch bare.
     Optional payload rows (x, y, kg) follow the local transverse motion
     without stiffening the skin. Examples include rivet heads, a sensor
     on a hatch or a loose insert held against a cover under preload.
@@ -153,8 +174,7 @@ def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
         # Project the inertia before solving the eigenproblem. These
         # attachments contribute neither panel area nor displaced air.
         mass+=gram(functions(load[:,:2],degree)[0],load[:,2])
-    def bending(ex,ey,coupling,shear):
-        moment=weights*thickness**3/12
+    def bending(ex,ey,coupling,shear,moment=weights*thickness**3/12):
         cross=gram(xx,moment,yy)
         return ex*gram(xx,moment)+ey*gram(yy,moment)+coupling*(cross+cross.T)+4*shear*gram(xy,moment)
     stiff=bending(E/den,F/den,nu*F/den,G)
@@ -170,14 +190,35 @@ def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
                 np.hstack([zero,uy,sy*wy]),
                 np.hstack([uy,ux,sx*wy+sy*wx]))
     ex,ey,exy=strains(xyz,dx,dy)
-    def stretch(q11,q22,q12,q66):
-        volume=weights*thickness
+    def stretch(q11,q22,q12,q66,volume=weights*thickness,axes=(ex,ey,exy)):
+        ex,ey,exy=axes
         cross=gram(ex,volume,ey)
         return (q11*gram(ex,volume)+q22*gram(ey,volume)
                 +q12*(cross+cross.T)+q66*gram(exy,volume))
     elastic_sheet=stretch(E/den,F/den,nu*F/den,G)
     cut=elastic_sheet.shape[0]-phi.shape[1]
     viscous_sheet=np.zeros_like(elastic_sheet) if sheet.viscosity is None else stretch(*sheet.viscosity)
+    if film is not None:
+        # Bonded finish on the outer face. Integrate the offset strain
+        # through the coat *before* eliminating in-plane motion. Its own
+        # centroidal moment is additional to the parallel-axis term.
+        coat,height=film
+        h=np.broadcast_to(height,thickness.shape)
+        if not np.isfinite(h).all() or np.any(h<0):
+            raise ValueError("Invalid film thickness")
+        density,young,transverse,poisson,shear=coat.elastic()
+        mass+=gram(phi,weights*h*density)
+        offset=(thickness+h)*.5
+        layer=[field.copy() for field in (ex,ey,exy)]
+        for strain,curve in zip(layer,(xx,yy,2*xy)):
+            strain[:,cut:]-=offset[:,None]*curve
+        def bond(form, tensor):
+            form+=stretch(*tensor,volume=weights*h,axes=layer)
+            form[cut:,cut:]+=bending(*tensor,moment=weights*h**3/12)
+        den=1-poisson**2*transverse/young
+        bond(elastic_sheet,(young/den,transverse/den,poisson*transverse/den,shear))
+        if coat.viscosity is not None:
+            bond(viscous_sheet,coat.viscosity)
     # The flexible side wall ends at a fixed hoop.
     edges=np.sort(np.concatenate([faces[:,[i,(i+1)%3]] for i in range(3)]),axis=1)
     e,n=np.unique(edges,axis=0,return_counts=True)
