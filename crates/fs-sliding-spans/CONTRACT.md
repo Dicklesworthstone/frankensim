@@ -136,7 +136,8 @@ The tangent pad stiffness times 25 ms sets the loaded stop impedance.
 The pressure slider controls extra finger effort above the seating load.
 Pitch, damping and the start of the draw depend on contact.
 
-The arm uses 302 and 255 mm links and an 85 mm hand with a fixed grip
+The arm uses `fs_biomech::limb::STUDY_ARM` with 302 and 255 mm links
+and an assumed 85 mm hand with a fixed grip
 orientation in the stroke plane. The joint Jacobians limit draw speed
 and determine the effective moving mass. The drive is limited to 42 N.
 Opposite tangential impulses from both hair strips on all four strings
@@ -182,6 +183,24 @@ over the next 144 ms, centred slightly below pitch as in the Concert
 player. In Independent the finger
 approaches a fresh stop from below over 45 ms. A connected slide follows
 the finger directly. These gestures are choices for the interactive player.
+
+`articulation(kind)` selects the next fresh bow. The return is preparation
+time in 48 kHz output frames after reaching contact, or −1 for an unknown
+kind or uninitialized engine. Slides and slurs retain the active draw.
+The four plans are uncalibrated playing choices.
+
+| kind | draw | preparation | hand action |
+| --- | --- | --- | --- |
+| 0 | Ordinary | 0 | Existing player. Use `melody` with join for a slur. |
+| 1 | Détaché | 0 | Reverse if braking room permits, accelerate over 56 ms and sustain. |
+| 2 | Martelé | 1152 | Set the hair for 24 ms, relax up to 0.94 N of extra grip while accelerating and stop within 155 mm. |
+| 3 | Staccato | 432 | Gather up to 0.36 N extra for a 9 ms preparation, stop after 52 mm and keep the direction while hair remains. |
+
+The two stopped strokes ease the grip over the last 15 mm and lift
+the hair. The finger stays in place. Duration depends on actual travel
+under the arm and frictional reaction. The preparatory squeeze is shared
+across the engaged wires and the assembly's load limit still applies.
+G3 checks slower travel, release and retained finger contact.
 
 Each string carries two transverse polarizations on both sides of the
 contact and through the bridge to the tailpiece. Another pair of waves

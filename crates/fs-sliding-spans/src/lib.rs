@@ -25,7 +25,7 @@ mod string;
 pub mod wave_ports;
 #[path = "../../fs-vfit/src/waveguide/error.rs"]
 pub mod waveguide;
-use player::Stroke;
+use player::{Attack, Stroke};
 use rosin::Law;
 use std::cell::RefCell;
 use string::{PivotBar, StringState, Wrist};
@@ -210,8 +210,8 @@ impl LiveControl {
             let count = self.pending.count_ones();
             let stroke = self.draw_speed;
             let draw = stroke / (count.max(1) as f64).sqrt();
-            if self.player.enabled {
-                self.player.step(stroke, self.pressure);
+            if self.player.enabled && self.player.step(stroke, self.pressure).is_none() {
+                return false;
             }
             // Independent draws can give the top voice more speed.
             let duet = count == 2 && !self.player.enabled;
@@ -234,7 +234,12 @@ impl LiveControl {
                 ) else {
                     return false;
                 };
-                grips[i] = grip * self.bearing[i];
+                let effort = if self.player.enabled {
+                    self.player.grip(i, grip)
+                } else {
+                    grip
+                };
+                grips[i] = effort * self.bearing[i];
             }
             // Keep the requested balance as more fingers join a chord.
             let effort = (grips.iter().sum::<f64>() / self.system.assembly.supports.load).max(1.);
@@ -392,6 +397,7 @@ impl LiveControl {
                 fresh.pad_twist = self.player.pad_twist;
                 fresh.firmness = self.player.firmness;
                 fresh.station_m = self.player.station_m;
+                fresh.attack = self.player.attack;
                 self.player = fresh;
             }
         }
@@ -499,6 +505,23 @@ pub extern "C" fn musician(firmness: f64) {
             }
         }
     });
+}
+/// Select the next fresh draw. An overlapping slur or pitch slide
+/// continues the current stroke without reloading the hair.
+/// Returns extra preparation in 48 kHz output frames or -1 on error.
+#[unsafe(no_mangle)]
+pub extern "C" fn articulation(kind: u32) -> i32 {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine else { return -1 };
+        v.player.attack = match kind {
+            0 => Attack::Ordinary,
+            1 => Attack::Detache,
+            2 => Attack::Martele,
+            3 => Attack::Staccato,
+            _ => return -1,
+        };
+        v.player.attack.preparation()
+    })
 }
 /// Apply the pad's tangential impedance also to torsional surface motion.
 #[unsafe(no_mangle)]
@@ -629,6 +652,14 @@ mod tests {
         assert!(init_coated(bytes, 1700.));
         assert!(!station(0.059));
         musician(1.);
+        assert_eq!(articulation(2), 1152);
+        assert_eq!(articulation(3), 432);
+        assert_eq!(articulation(4), -1);
+        ENGINE.with_borrow(|slot| {
+            assert!(slot.as_ref().unwrap().player.attack == Attack::Staccato);
+        });
+        assert_eq!(articulation(1), 0);
+        assert_eq!(articulation(0), 0);
         assert!(station(0.043) && !station(0.042));
         assert!(bearing(0, 1.25) && !bearing(1, 1.) && !bearing(0, f64::NAN));
         assert!(draw(0., 0., 1.));
@@ -662,6 +693,34 @@ mod tests {
         assert!(render(83));
         BLOCK.with_borrow(|out| assert!(out.iter().all(|x| *x == 0.)));
         ENGINE.with_borrow(|slot| assert_eq!(slot.as_ref().unwrap().player.station_m, Some(0.043)));
+        // G3. A stopped stroke releases the hair at the end of a
+        // measured draw. Reducing speed prolongs contact. The finger
+        // remains down until the separate release command.
+        let short = |speed| {
+            assert!(init_coated(bytes, 1700.));
+            musician(1.);
+            assert_eq!(articulation(3), 432);
+            assert!(draw(speed, 0., 1.));
+            melody(0, 3., false, false);
+            let mut contact = false;
+            for ms in 1..=1000 {
+                assert!(render(48));
+                if landed() == 1 {
+                    contact = true;
+                } else if contact && bowed() == 0 {
+                    let pose = ENGINE.with_borrow(|slot| {
+                        let mut pose = [0.; 48];
+                        slot.as_ref().unwrap().player.read(&mut pose);
+                        pose
+                    });
+                    assert_eq!(pose[7], 1.);
+                    assert!((0..4).any(|i| pose[8 + 10 * i + 6] > 0.));
+                    return ms;
+                }
+            }
+            panic!("a short stroke must speak and lift")
+        };
+        assert!(short(0.20) > short(0.40) + 90);
         card[25] = 758.;
         let admit = |row: &[f64]| LiveControl::new(row, rosin::Layer::reference());
         assert!(matches!(admit(&card), Err(Invalid::Wire(0))));

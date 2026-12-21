@@ -5,6 +5,7 @@ use super::{
     RATE,
     assembly::{Assembly, Supports},
 };
+use fs_biomech::limb::STUDY_ARM;
 pub use fs_biomech::press::BONES_MM as BONES;
 use fs_biomech::press::{Flexor, PAD};
 
@@ -55,6 +56,35 @@ pub enum Stroke {
     Slur,
 }
 
+/// Motor plans for a fresh draw. Slurs and finger slides retain the
+/// running plan. Short strokes are measured along the hair, in metres.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Attack {
+    #[default]
+    Ordinary,
+    Detache,
+    Martele,
+    Staccato,
+}
+
+impl Attack {
+    pub fn preparation(self) -> i32 {
+        match self {
+            Self::Martele => 1152,
+            Self::Staccato => 432,
+            _ => 0,
+        }
+    }
+
+    fn length(self) -> f64 {
+        match self {
+            Self::Martele => 0.155,
+            Self::Staccato => 0.052,
+            _ => f64::INFINITY,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Default)]
 pub struct Gesture {
     pub position: f64,
@@ -88,6 +118,9 @@ struct Arm {
     station: f64,
     age: f64,
     reverse: bool,
+    attack: Attack,
+    drawn: f64,
+    length: f64,
 }
 
 fn ease(a: f64) -> f64 {
@@ -115,33 +148,75 @@ impl Arm {
             station: neutral,
             age: 0.,
             reverse: false,
+            attack: Attack::Ordinary,
+            drawn: 0.,
+            length: f64::INFINITY,
         };
-        arm.advance(0., 1., false, None);
+        arm.advance(0., 1., false, None)
+            .expect("the fixed opening posture is within reach");
         arm
     }
-    fn advance(&mut self, draw: f64, pressure: f64, playing: bool, station: Option<f64>) -> f64 {
-        const HUMERUS: f64 = 0.302;
-        const FOREARM: f64 = 0.255;
+
+    fn start(&mut self, attack: Attack) {
+        self.attack = attack;
+        self.reverse = true;
+        self.age = 0.;
+        self.drawn = 0.;
+        self.length = attack.length();
+    }
+
+    fn lifted(&self) -> bool {
+        self.drawn >= self.length - 0.0002
+    }
+
+    // A stopped stroke takes pressure off before lifting. An accented
+    // stroke starts with an index squeeze, released as the hand moves.
+    fn effort(&self, load: f64, share: f64) -> f64 {
+        let remaining = self.length - self.drawn;
+        let pinch = match self.attack {
+            Attack::Martele => 0.94 * (1. - ease((self.age - 0.024) / 0.029)),
+            Attack::Staccato => 0.36 * (1. - ease(self.age / 0.038)),
+            _ => return load,
+        };
+        (load + share * pinch) * ease(remaining / 0.015)
+    }
+
+    fn advance(
+        &mut self,
+        draw: f64,
+        pressure: f64,
+        playing: bool,
+        station: Option<f64>,
+    ) -> Option<f64> {
         // Planar shoulder to wrist, with the grip 85 mm beyond the wrist.
-        // Restrict hand speed by both angular Jacobians and joint torques.
-        let x = self.position - 0.195;
-        let y = 0.287;
-        let r2 = x * x + y * y;
-        let h = HUMERUS;
-        let f = FOREARM;
-        self.elbow = ((r2 - h * h - f * f) / (2. * h * f)).clamp(-1., 1.).acos();
-        let (s, c) = self.elbow.sin_cos();
-        self.shoulder = y.atan2(x) - (f * s).atan2(h + f * c);
-        self.wrist = 1.90 - self.shoulder - self.elbow;
-        let de = -x / (h * f * s);
-        let ds = (-y - f * (f + h * c) * de) / r2;
-        let dw = -ds - de;
-        let max_speed = (5. / ds.abs())
-            .min(8. / de.abs())
-            .min(9. / dw.abs())
-            .min(0.8);
-        let inertia = 0.42 + 0.037 * ds * ds + 0.015 * (ds + de).powi(2);
-        if self.reverse || self.direction * (self.position - self.centre) >= self.travel {
+        let reach = STUDY_ARM.reach(self.position - 0.195, 0.287, 1.90, 0.42)?;
+        [self.shoulder, self.elbow, self.wrist] = reach.angles;
+        let max_speed = reach.speed_limit.min(0.8);
+        if self.reverse && self.attack != Attack::Ordinary {
+            // Alternate full strokes. A sequence of short stops shares
+            // one direction until there is too little hair for the next.
+            if self.attack != Attack::Staccato {
+                self.direction = -self.direction;
+            }
+            let room = self.travel - self.direction * (self.position - self.centre);
+            // A sustained draw only needs braking room. Asking for
+            // another full stroke here would merge fast repeated notes.
+            let reserve = if self.attack == Attack::Staccato {
+                self.attack.length()
+            } else {
+                0.5 * draw * 0.054
+            };
+            if room < reserve + 0.008 {
+                self.direction = if self.position < self.centre { 1. } else { -1. };
+            }
+            if self.length.is_finite() {
+                // Shorten a bite near the end instead of turning in
+                // the middle of it. Leave space for the hand to coast.
+                let room = self.travel - self.direction * (self.position - self.centre);
+                self.length = self.length.min((room - 0.008).max(0.));
+            }
+            self.reverse = false;
+        } else if self.reverse || self.direction * (self.position - self.centre) >= self.travel {
             self.direction = if self.position < 0.22 {
                 1.
             } else if self.position > 0.43 {
@@ -157,9 +232,26 @@ impl Arm {
         let distance = (self.travel - self.direction * (self.position - self.centre)).max(0.);
         let max_speed = max_speed.min((2. * draw * distance / 0.054).sqrt());
         let span = 1. - ((self.position - self.centre) / self.travel).powi(2);
+        let remaining = (self.length - self.drawn).max(0.);
+        let attack = self.attack;
         // Build the first draw as in the Concert player. Catch the
         // string before asking the arm to reach its cruising speed.
         let motion = |age: f64| {
+            if attack != Attack::Ordinary {
+                let age = age - f64::from(attack.preparation()) / 48000.;
+                let run = match attack {
+                    Attack::Martele => 1.26 * ease(age / 0.032),
+                    Attack::Staccato => ease(age / 0.028),
+                    _ => (0.80 + 0.18 * span) * ease(age / 0.056),
+                };
+                // Leave room to arrest the grip at the end of the stroke.
+                let speed = (draw * run).min(max_speed);
+                return if remaining.is_finite() {
+                    speed.min((2. * draw * remaining / 0.024).sqrt())
+                } else {
+                    speed
+                };
+            }
             let start = ease(age / 0.056) * (0.73 + 0.12 * span + 0.43 * span * ease(age / 0.48));
             let sustain = 0.52 + 0.19 * span;
             (draw * (start + (sustain - start) * ease((age - 0.74) / 0.94))).min(max_speed)
@@ -169,8 +261,7 @@ impl Arm {
         } else {
             0.
         };
-        let force = (inertia * (target - self.speed) / 0.011).clamp(-42., 42.);
-        self.speed += (DT * force + self.reaction_impulse) / inertia;
+        self.speed = reach.drive(self.speed, target, self.reaction_impulse, DT);
         self.reaction_impulse = 0.;
         self.position += DT * self.speed;
         let target = station.unwrap_or_else(|| {
@@ -182,8 +273,9 @@ impl Arm {
         let ahead = motion(self.age + 0.032);
         if playing {
             self.age += DT;
+            self.drawn += DT * (self.direction * self.speed).max(0.);
         }
-        ahead
+        Some(ahead)
     }
 }
 
@@ -208,6 +300,7 @@ pub struct Player {
     pub station_m: Option<f64>,
     connected: [bool; 4],
     stroke: Stroke,
+    pub attack: Attack,
     // The other finger can land before the previous stop releases.
     carry: Option<(usize, usize, f64)>,
     boundary: [usize; 4],
@@ -318,6 +411,7 @@ impl Player {
             station_m: None,
             connected: [false; 4],
             stroke: Stroke::Standard,
+            attack: Attack::Ordinary,
             carry: None,
             boundary: [UP; 4],
             gesture: [Gesture::default(); 4],
@@ -333,9 +427,11 @@ impl Player {
             self.target[i] = self.supports.board * (1. - (-stop / 12.).exp2());
             self.connected[i] = slide && before & (1 << i) != 0;
             self.stroke = stroke;
-            if !slur && !self.connected[i] && (before == 0 || before & (1 << i) != 0) {
-                self.arm.reverse = true;
-                self.arm.age = 0.;
+            if !slur
+                && !self.connected[i]
+                && (before == 0 || before & (1 << i) != 0 || self.arm.lifted())
+            {
+                self.arm.start(self.attack);
             }
         } else {
             self.down &= !(1 << i);
@@ -477,7 +573,15 @@ impl Player {
         }
     }
 
-    pub fn step(&mut self, draw: f64, pressure: f64) {
+    pub fn grip(&self, i: usize, load: f64) -> f64 {
+        if self.gesture[i].load == 0. || self.arm.attack == Attack::Ordinary {
+            return load;
+        }
+        self.arm
+            .effort(load, 1. / self.sounding().count_ones() as f64)
+    }
+
+    pub fn step(&mut self, draw: f64, pressure: f64) -> Option<()> {
         let reach = self.reach();
         let mut lane = self.arm.roll;
         if self.focus != 0 {
@@ -644,9 +748,12 @@ impl Player {
             }
         }
         // Only count dwell on the arriving pair once both wires load.
+        if self.arm.lifted() {
+            engaged = 0;
+        }
         let ahead = self
             .arm
-            .advance(draw, pressure, engaged != 0, self.station_m);
+            .advance(draw, pressure, engaged != 0, self.station_m)?;
         for (i, g) in self.gesture.iter_mut().enumerate() {
             let id = boundary[i];
             if id == UP {
@@ -686,6 +793,9 @@ impl Player {
             let high = 7 - self.focus.leading_zeros();
             if self.dwell >= 0.082 && (self.down >> (high + 1)) != 0 {
                 let next = (self.down >> (high + 1)).trailing_zeros() + high + 1;
+                if self.arm.attack.length().is_finite() {
+                    self.arm.start(self.attack);
+                }
                 self.plan(if next == high + 1 && self.focus.count_ones() == 2 {
                     high as usize
                 } else {
@@ -693,5 +803,6 @@ impl Player {
                 });
             }
         }
+        Some(())
     }
 }
