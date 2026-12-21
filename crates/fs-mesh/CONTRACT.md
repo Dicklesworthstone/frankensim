@@ -261,19 +261,24 @@ half-edge round-trips, closed-manifold audits).
     paired with both edge endpoints. Boundary faces, region labels and the
     union are unchanged by construction; the audit re-checks orientation,
     volume and winding, and the census after the pass is what consumers
-    read. MEASURED on the comb: 3/220 and 9/722 flat tets, all removed;
-    smallest dihedral 6.4° / 6.1° afterwards (`tests/comb_quality.rs`). Corpus: `tests/comb_prism.rs` — a finned
+    read. The one-fin comb needs no repairs and retains 221 tets. The
+    four-fin comb repairs all 9 flat tets and retains 713 tets. Their
+    smallest dihedrals are 6.4° and 6.1° (`tests/comb_quality.rs`).
+    Corpus: `tests/comb_prism.rs` — a finned
     heatsink comb prism (one, two and four fins; 36/60/108 facets)
     volumetricizes under the default policy with the analytic volume,
     where every earlier build refused with unrecovered facets at any
-    budget. CONSEQUENCE, stated plainly: which coplanar tiling a facet
-    ends up with follows the kernel's index-ordered tie-break, so the
-    tet complex (and every downstream face numbering) depends on the
-    input vertex ORDER as well as the point set; identical bytes still
-    replay bit-for-bit, but a permutation of the input is a different
-    mesh, not a relabelling of the same one. Consumers that need a
-    permutation-invariant statement must state it on geometry (region
-    identity, coordinates), never on face or slot indices.
+    budget. CONSEQUENCE, stated plainly: coplanar simulation-of-simplicity
+    tie-breaking (`facet_sees_sos`), within-round BRIO Morton tie-breaking,
+    constraint-segment/facet admission and recovery ordering, and retained
+    tetrahedron canonicalisation (`canonical_positive_tet`, `tet_coord_keys`)
+    key on lexicographic IEEE-754 coordinate keys (`coord_key`) with vertex
+    index only as a duplicate-point fallback. On the single-round, distinct
+    vertex fixtures in `tests/volumetric.rs`, the tested vertex, triangle
+    and region permutations preserve the ordered geometric tetrahedra.
+    Above 32 input points the BRIO shuffle can assign a vertex to a different
+    round after renumbering. Consumers that duplicate interface vertices by
+    `(vertex_idx, region_id)` can also renumber boundary slots.
     Simple polygonal facets also accept the mesh's existing coplanar tiling.
     Exact `orient2d` half-open ray crossings in the dominant-axis projection
     classify the polygon, and each candidate face must keep its edges inside:
@@ -290,9 +295,14 @@ half-edge round-trips, closed-manifold audits).
     tiled quadrilateral with zero refinement budget on three supporting planes;
     internal recovery tests cover a U-shaped notch, general-position rotation,
     both diagonal sheets, boundary subdivision, incomplete cover, more than
-    eight edges, and cancellation. Facets with inner hole loops still require
-    a future multi-loop input/triangulation route; a repeated-vertex bridge is
-    not an admitted substitute.
+    eight edges, and cancellation. Facets with inner hole loops are admitted and
+    recovered via `PolygonalFacet::with_holes` and `recover_polygonal_facets`
+    (`tmesh-022`): hole loops must be coplanar, simple, strictly inside the
+    outer loop, and pairwise disjoint/non-nested under exact `orient2d`
+    predicates; both shortest-first visibility triangulation and existing
+    annular coplanar-tiling recognition exclude hole-interior triangles while
+    matching outer + hole boundary chains (`repeated-vertex` single-loop bridges
+    remain refused).
 15. Every public remesh call validates its two floating-point policy controls
     before geometry-dependent work. Exact endpoints admit; the adjacent
     representable value outside either interval refuses with stable field,
@@ -320,6 +330,14 @@ half-edge round-trips, closed-manifold audits).
     CONSEQUENCE for consumers: a dihedral floor applied to refined rungs
     must allow the first-generation class drop (here ×0.69); a 5° floor on
     the base would pass and then refuse rung 1 of this very comb.
+    `refine_uniform_with_policy` preserves the same split while checking
+    units, cell count and the exact number of distinct edge midpoints.
+    `project_boundary` exposes the incident source facets for each boundary
+    vertex. It preserves connectivity and interior vertices. A fresh volume
+    and winding audit follows the orientation and dihedral checks. The audit
+    covers the projected polyhedron, without an error bound to a smooth CAD
+    surface. The G1 cube regression in `tests/volumetric.rs` checks the
+    resulting volume against an independent affine stretch.
 17. Constrained refinement (`VolumetricPolicy::refinement`, off when `None`)
     runs between recovery and carving: rounds of worst-first circumcenter
     insertion restricted to the seeded chambers, every recovered wall
@@ -475,13 +493,15 @@ half-edge round-trips, closed-manifold audits).
     seeds each segment's chain with every mesh vertex already on its chord
     (a fresh PLC has none, so its chains are unchanged): bisection beside a
     moved chord vertex would otherwise mint midpoints until the depth cap
-    (measured: 6 segments unrecovered). MEASURED 2026-09-03: rotated four-fin
-    shell at f64 379 tets, smallest dihedral 1.64°, no flat tet, exact volume
-    (survivors 2 → 1 → 0); the same shell at f32 (the CLI's PLC) 704 tets,
+    (measured: 6 segments unrecovered). The rotated four-fin shell at
+    f64 now has 377 tets, smallest dihedral 2.74°, no flat tet and exact
+    volume after two perturbation rounds (`tests/body_corpus.rs`).
+    The 2026-09-03 measurement at f32 (the CLI's PLC) was 704 tets,
     smallest dihedral 1.09°, no flat tet, exact volume (2 → 0 in one round).
-    `FS_MESH_TRACE_REPAIR` prints each round. Evidence fields for the rounds
-    are deferred to the next conduction-receipt schema bump; the census
-    (`flat_tets`, `min_dihedral_deg`) already discloses the outcome.
+    `FS_MESH_TRACE_REPAIR` prints each round, and
+    `FlatTetRepair::perturbation_rounds` records the accepted round count while
+    keeping `FlatTetRepair::to_json()` byte-compatible with the existing
+    `solve-conduction-receipt.v7` schema.
 24. What the repair is, and is not, budgeted for. `repair_flat_tets` sweeps
     candidates with one face map per sweep and rebuilds it only after a
     commit, because a refused attempt changes nothing: the previous fixed
@@ -503,7 +523,7 @@ half-edge round-trips, closed-manifold audits).
     (`VolumetricPolicy::refinement`, item 17), not repair. Corpus: a vented
     enclosure — a box shell whose interior void reaches the outside through a
     slot, so no part of the void is a sealed cavity and every wall is a thin
-    feature — recovers all 188 facets with one Steiner point, 1137 tets,
+    feature — recovers all 188 facets with one Steiner point, 1136 tets,
     exact volume, smallest dihedral 2.0°.
 
 ## Error model
@@ -530,8 +550,8 @@ allocation refusal, and cancellation. A refusal owns no partial target vector.
 ## Determinism class
 
 Fully deterministic and sequential in v1: fixed-seed BRIO shuffle,
-exact predicate signs, canonical conflict rules, index-ordered
-tie-breaks, `BTreeMap`/`BTreeSet` only. Identical input bytes →
+exact predicate signs, canonical conflict rules, coordinate ordering for
+coplanar ties with an index fallback, `BTreeMap`/`BTreeSet` only. Identical input bytes →
 identical output bytes (tmesh-003 is the trip-wire). The bead's
 "same mesh at any thread count" criterion is met NON-trivially by
 `delaunay_colored` (uee3 item 4): read-parallel conflict regions

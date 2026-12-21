@@ -20,10 +20,10 @@
 //!   twin found three more defects — facet tilings that did not meet along a
 //!   shared segment (a hole the seed flood walked through), a segment
 //!   midpoint the mesh kept beside its own edge, and coplanar face sets that
-//!   were double covers (CONTRACT items 20 and 21). 379 tets, 154 vertices,
+//!   were double covers (CONTRACT items 20 and 21). 377 tets, 154 vertices,
 //!   108/108 facets, exact volume, no flat tet after items 22-23;
 //! * a vented enclosure (box shell, interior void reaching the outside
-//!   through a slot, thin walls): 188 facets, 1137 tets, 368 vertices,
+//!   through a slot, thin walls): 188 facets, 1136 tets, 368 vertices,
 //!   exact volume, smallest dihedral 2.0°.
 
 use asupersync::types::Budget;
@@ -587,7 +587,7 @@ fn read_ascii_stl(path: &std::path::Path) -> (Vec<[f64; 3]>, Vec<[u32; 3]>) {
 /// through a slot, so the flood must keep the void OUTSIDE the solid without
 /// any of it being a sealed cavity, and every wall is a thin feature between
 /// two constraint surfaces. MEASURED 2026-09-03: 188 facets recovered with a
-/// single Steiner point, 1137 tets, 368 vertices, EXACT volume, no flat tet,
+/// single Steiner point, 1136 tets, 368 vertices, EXACT volume, no flat tet,
 /// smallest dihedral 2.0°.
 #[test]
 fn a_vented_enclosure_volumetricizes_with_the_exact_volume() {
@@ -604,7 +604,7 @@ fn a_vented_enclosure_volumetricizes_with_the_exact_volume() {
     let census = audited.labeled().quality();
     assert_eq!(
         (census.tets, census.vertices, census.flat_tets),
-        (1137, 368, 0),
+        (1136, 368, 0),
         "{}",
         census.to_json()
     );
@@ -655,10 +655,10 @@ fn the_tracked_heatsink_shell_volumetricizes_with_the_exact_volume() {
 /// --rotate 35 21 --shift 0.1 0.2 0.05`, tracked as `heatsink-rotated.stl`):
 /// four fins, every facet oblique, round-trip-exact coordinates, the seed the
 /// tracked `heatsink-fan-rotated.fsim` declares. MEASURED 2026-09-03 after the
-/// fixes it forced (CONTRACT items 20–23): 379 tets, 154 vertices (98 Steiner
+/// fixes it forced (CONTRACT items 20–23): 377 tets, 154 vertices (98 Steiner
 /// points), 108/108 facets, exact volume, no zero-volume tet left — the two
 /// coplanar-cluster flats the flip repair could not clear go in two rounds
-/// of Steiner perturbation, and the smallest dihedral is 1.64°. The counts
+/// of Steiner perturbation, and the smallest dihedral is 2.74°. The counts
 /// are pinned so a change in recovery is a visible event, not a silent drift.
 #[test]
 fn the_rotated_heatsink_shell_volumetricizes_with_the_exact_volume() {
@@ -678,7 +678,7 @@ fn the_rotated_heatsink_shell_volumetricizes_with_the_exact_volume() {
     let census = audited.labeled().quality();
     assert_eq!(
         (census.tets, census.vertices, census.flat_tets),
-        (379, 154, 0),
+        (377, 154, 0),
         "{}",
         census.to_json()
     );
@@ -686,6 +686,11 @@ fn the_rotated_heatsink_shell_volumetricizes_with_the_exact_volume() {
         census.min_dihedral_deg > 1.0,
         "above the conduction floor: {}",
         census.to_json()
+    );
+    assert_eq!(
+        audited.labeled().flat_repair().perturbation_rounds,
+        2,
+        "two rounds of Steiner perturbation clear the remaining coplanar-cluster flats"
     );
     eprintln!(
         "heatsink-rotated.stl: tets {} vertices {} min_dihedral {:.3} max_radius_edge {:.3}; recovery {}; repair {}",
@@ -696,4 +701,78 @@ fn the_rotated_heatsink_shell_volumetricizes_with_the_exact_volume() {
         facets.to_json(),
         audited.labeled().flat_repair().to_json()
     );
+}
+
+#[test]
+fn plate_with_through_hole_top_and_bottom_recover_as_holed_polygonal_facets() {
+    use fs_geom::Point3;
+    let (verts, _, _, _) = plate_with_hole();
+    let pts: Vec<Point3> = verts
+        .iter()
+        .map(|p| Point3::new(p[0], p[1], p[2]))
+        .collect();
+    let (x, y, z) = (0.080, 0.060, 0.005);
+    let (hx0, hx1, hy0, hy1) = (0.030, 0.050, 0.020, 0.040);
+    let vid = |q: [f64; 3]| -> u32 {
+        u32::try_from(
+            verts
+                .iter()
+                .position(|v| v == &q)
+                .expect("plate vertex exists"),
+        )
+        .expect("u32")
+    };
+    let bot = fs_mesh::PolygonalFacet::with_holes(
+        vec![
+            vid([0.0, 0.0, 0.0]),
+            vid([x, 0.0, 0.0]),
+            vid([x, y, 0.0]),
+            vid([0.0, y, 0.0]),
+        ],
+        vec![vec![
+            vid([hx0, hy0, 0.0]),
+            vid([hx1, hy0, 0.0]),
+            vid([hx1, hy1, 0.0]),
+            vid([hx0, hy1, 0.0]),
+        ]],
+    );
+    let top = fs_mesh::PolygonalFacet::with_holes(
+        vec![
+            vid([0.0, 0.0, z]),
+            vid([x, 0.0, z]),
+            vid([x, y, z]),
+            vid([0.0, y, z]),
+        ],
+        vec![vec![
+            vid([hx0, hy0, z]),
+            vid([hx1, hy0, z]),
+            vid([hx1, hy1, z]),
+            vid([hx0, hy1, z]),
+        ]],
+    );
+    let mut segs = Vec::new();
+    for f in [&bot, &top] {
+        for i in 0..4 {
+            segs.push([f.outer[i], f.outer[(i + 1) % 4]]);
+            segs.push([f.holes[0][i], f.holes[0][(i + 1) % 4]]);
+        }
+    }
+    with_cx(|cx| {
+        let mut t = fs_mesh::delaunay(&pts, cx).expect("delaunay");
+        let (sstats, _) =
+            fs_mesh::recover_segments(&mut t, &segs, fs_mesh::RecoveryOptions::default(), cx)
+                .expect("segments");
+        assert_eq!(sstats.unrecovered, 0);
+        let (fstats, fcorr) = fs_mesh::recover_polygonal_facets(
+            &mut t,
+            &[bot, top],
+            fs_mesh::RecoveryOptions::default(),
+            cx,
+        )
+        .expect("holed facets");
+        assert_eq!(fstats.recovered, 2);
+        assert_eq!(fstats.unrecovered, 0);
+        assert!(!fcorr.rows.is_empty());
+        assert!(t.audit(true).clean());
+    });
 }

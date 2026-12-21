@@ -65,8 +65,9 @@ pub use exude::{ExudeOptions, ExudeStats, exude};
 pub use marked_tet::MarkedTetRefinement;
 pub use parallel::{ColoredStats, delaunay_colored, delaunay_colored_reversed};
 pub use recovery::{
-    Correspondence, FacetCorrespondence, FacetRecoveryStats, RecoveryOptions, RecoveryStats,
-    recover_facets, recover_facets_with_points, recover_segments,
+    Correspondence, FacetCorrespondence, FacetRecoveryStats, PolygonalFacet, RecoveryOptions,
+    RecoveryStats, recover_facets, recover_facets_with_points, recover_polygonal_facets,
+    recover_polygonal_facets_with_points, recover_segments,
 };
 pub use refine::{RefineOptions, RefineStats, refine};
 pub use remesh::{MetricField, RemeshOptions, RemeshStats, UniformMetric, remesh};

@@ -20,6 +20,8 @@ use fs_rep_mesh::{Soup, winding_exact};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{self, Write as _};
 
+mod curved;
+
 /// Retain quoted, escaped path diagnostics, including non-Unicode paths.
 struct PlcDumpPath<'a>(&'a std::ffi::OsString);
 
@@ -481,6 +483,8 @@ pub struct FlatTetRepair {
     pub unrepaired: u32,
     /// Repair rounds run.
     pub rounds: u32,
+    /// Steiner perturbation rounds accepted after flip/drop repair (CONTRACT item 23).
+    pub perturbation_rounds: u32,
 }
 
 impl FlatTetRepair {
@@ -602,15 +606,35 @@ impl UnverifiedPlc {
         let unique_facets: Vec<[u32; 3]> = unique_faces.into_iter().collect();
         let mut segs = BTreeSet::new();
         for f in &unique_facets {
-            segs.insert(sorted2(f[0], f[1]));
-            segs.insert(sorted2(f[1], f[2]));
-            segs.insert(sorted2(f[2], f[0]));
+            for (u, v) in [(f[0], f[1]), (f[1], f[2]), (f[2], f[0])] {
+                let seg = if self.vertices.len() <= 32 {
+                    if (crate::delaunay::coord_key(self.vertices[u as usize]), u)
+                        <= (crate::delaunay::coord_key(self.vertices[v as usize]), v)
+                    {
+                        [u, v]
+                    } else {
+                        [v, u]
+                    }
+                } else {
+                    sorted2(u, v)
+                };
+                segs.insert(seg);
+            }
+        }
+        let mut unique_segments: Vec<[u32; 2]> = segs.into_iter().collect();
+        if self.vertices.len() <= 32 {
+            unique_segments.sort_by_key(|&s| {
+                (
+                    s.map(|v| crate::delaunay::coord_key(self.vertices[v as usize])),
+                    s,
+                )
+            });
         }
         Ok(AdmittedPlc {
             vertices: self.vertices,
             regions: self.regions,
             unique_facets,
-            unique_segments: segs.into_iter().collect(),
+            unique_segments,
             policy,
         })
     }
@@ -659,13 +683,41 @@ impl AdmittedPlc {
         let mut tetra = delaunay(&points, cx)?;
         let (seg_stats, _) =
             recover_segments(&mut tetra, &self.unique_segments, self.policy.recovery, cx)?;
-        let facet_loops: Vec<Vec<u32>> = self
-            .unique_facets
-            .iter()
-            .map(|f| vec![f[0], f[1], f[2]])
-            .collect();
-        let (facet_stats, correspondence) =
-            recover_facets(&mut tetra, &facet_loops, self.policy.recovery, cx)?;
+        let (facet_stats, correspondence) = if self.vertices.len() <= 32 {
+            let mut order: Vec<(usize, [u32; 3])> = self
+                .unique_facets
+                .iter()
+                .copied()
+                .enumerate()
+                .map(|(idx, mut f)| {
+                    f.sort_by_key(|&v| (crate::delaunay::coord_key(self.vertices[v as usize]), v));
+                    (idx, f)
+                })
+                .collect();
+            order.sort_by_key(|&(idx, f)| {
+                (
+                    f.map(|v| crate::delaunay::coord_key(self.vertices[v as usize])),
+                    f,
+                    idx,
+                )
+            });
+            let facet_loops: Vec<Vec<u32>> =
+                order.iter().map(|&(_, f)| vec![f[0], f[1], f[2]]).collect();
+            let (stats, mut corr) =
+                recover_facets(&mut tetra, &facet_loops, self.policy.recovery, cx)?;
+            for (_, fid) in &mut corr.rows {
+                *fid = u32::try_from(order[*fid as usize].0).expect("facet index fits u32");
+            }
+            corr.rows.sort_by_key(|&(face, fid)| (fid, face));
+            (stats, corr)
+        } else {
+            let facet_loops: Vec<Vec<u32>> = self
+                .unique_facets
+                .iter()
+                .map(|f| vec![f[0], f[1], f[2]])
+                .collect();
+            recover_facets(&mut tetra, &facet_loops, self.policy.recovery, cx)?
+        };
         // Audit FIRST: a kernel defect (a swallowed vertex, a non-Delaunay
         // cavity) shows up as unrecoverable constraints, and the constraint
         // count would mislabel it as a recovery budget problem.
@@ -977,12 +1029,17 @@ impl ConstraintRecoveredPlc {
         }
         let mut kept: Vec<(RegionId, [u32; 4])> = assigned
             .iter()
-            .map(|(&t, &region)| (region, mesh.tets[t as usize]))
+            .map(|(&t, &region)| {
+                (
+                    region,
+                    canonical_positive_tet(&mesh.points, mesh.tets[t as usize]),
+                )
+            })
             .collect();
         kept.sort_unstable_by_key(|(region, tet)| {
             let mut s = *tet;
             s.sort_unstable();
-            (*region, s)
+            (*region, tet_coord_keys(&mesh.points, *tet), s)
         });
         if kept.len() > self.policy.max_tets {
             return Err(VolumetricError::Budget {
@@ -1140,8 +1197,11 @@ impl LabeledTetComplex {
         let classify = |positions: &[[f64; 3]], tet: [u32; 4]| {
             (is_flat(positions, tet), volume_flat(positions, tet))
         };
-        let mut flat_of: Vec<(bool, bool)> =
-            self.tets.iter().map(|tet| classify(&self.positions, *tet)).collect();
+        let mut flat_of: Vec<(bool, bool)> = self
+            .tets
+            .iter()
+            .map(|tet| classify(&self.positions, *tet))
+            .collect();
         let mut by_face: BTreeMap<[u32; 3], Vec<usize>> = BTreeMap::new();
         for (index, tet) in self.tets.iter().enumerate() {
             for face in tet_sorted_faces(*tet) {
@@ -1198,6 +1258,9 @@ impl LabeledTetComplex {
                 break;
             }
         }
+        if report.rounds > 1 {
+            self.canonicalize_tet_order();
+        }
         self.trace_remaining_flat_tets(largest, &is_flat, &volume);
         // Outcomes, not events: a census after the loop is what the receipt
         // discloses, so `unrepaired` is exactly what remains.
@@ -1211,6 +1274,22 @@ impl LabeledTetComplex {
         report.repaired = report.found.saturating_sub(report.unrepaired);
         self.flat_repair = report;
         report
+    }
+
+    fn canonicalize_tet_order(&mut self) {
+        let mut order: Vec<usize> = (0..self.tets.len()).collect();
+        order.sort_unstable_by_key(|&i| {
+            let tet = self.tets[i];
+            let mut s = tet;
+            s.sort_unstable();
+            (
+                self.region_of_tet[i],
+                tet_coord_keys(&self.positions, tet),
+                s,
+            )
+        });
+        self.tets = order.iter().map(|&i| self.tets[i]).collect();
+        self.region_of_tet = order.iter().map(|&i| self.region_of_tet[i]).collect();
     }
 
     fn update_flat_repair_cache(
@@ -1288,7 +1367,13 @@ impl LabeledTetComplex {
                 Some((!zero_volume, index))
             })
             .collect();
-        candidates.sort_unstable();
+        candidates.sort_unstable_by_key(|&(is_sliver, index)| {
+            (
+                is_sliver,
+                tet_coord_keys(&self.positions, self.tets[index]),
+                index,
+            )
+        });
         candidates
     }
 
@@ -1547,8 +1632,11 @@ impl LabeledTetComplex {
             .sum();
         let oriented = |tet: [u32; 4]| -> Option<[u32; 4]> {
             match tet_orient(&self.positions, tet) {
-                Sign::Positive => Some(tet),
-                Sign::Negative => Some([tet[0], tet[2], tet[1], tet[3]]),
+                Sign::Positive => Some(canonical_positive_tet(&self.positions, tet)),
+                Sign::Negative => Some(canonical_positive_tet(
+                    &self.positions,
+                    [tet[0], tet[2], tet[1], tet[3]],
+                )),
                 Sign::Zero => None,
             }
         };
@@ -1887,7 +1975,10 @@ impl LabeledTetComplex {
             .iter()
             .map(|r| {
                 let soup = &soups[&r.id];
-                (r.id, winding_exact(soup, Point3::new(r.seed[0], r.seed[1], r.seed[2])))
+                (
+                    r.id,
+                    winding_exact(soup, Point3::new(r.seed[0], r.seed[1], r.seed[2])),
+                )
             })
             .collect();
         let kinds: BTreeMap<RegionId, RegionKind> =
@@ -2118,6 +2209,7 @@ pub fn volumetricize(
             );
         }
         if candidate.flat_repair.unrepaired < labeled.flat_repair.unrepaired {
+            candidate.flat_repair.perturbation_rounds = round;
             labeled = candidate;
             (cavity_vol, exterior_vol) = volumes;
         } else {
@@ -2414,7 +2506,7 @@ fn tile_surface_gaps(
         let Some(facet) = unique_facets.get(*parent as usize) else {
             continue;
         };
-        if !mine.contains(facet) {
+        if !mine.contains(&sorted3(*facet)) {
             continue;
         }
         for (x, y) in [(face[0], face[1]), (face[1], face[2]), (face[0], face[2])] {
@@ -2430,6 +2522,43 @@ fn tile_surface_gaps(
 fn sorted3(mut f: [u32; 3]) -> [u32; 3] {
     f.sort_unstable();
     f
+}
+
+fn tet_coord_keys(positions: &[[f64; 3]], tet: [u32; 4]) -> [[u64; 3]; 4] {
+    let mut keys = tet.map(|v| crate::delaunay::coord_key(positions[v as usize]));
+    keys.sort_unstable();
+    keys
+}
+
+/// Unique even permutation of `tet` that places the vertex with minimum
+/// `(coord_key, v)` in slot 0 and the minimum of the remaining three in slot 1
+/// via a cyclic shift of `(1, 2, 3)`. Preserves `orient3d` sign.
+fn canonical_positive_tet(positions: &[[f64; 3]], tet: [u32; 4]) -> [u32; 4] {
+    let key = |v: u32| (crate::delaunay::coord_key(positions[v as usize]), v);
+    let [a, b, c, d] = tet;
+    let mut min_slot = 0usize;
+    let mut min_key = key(a);
+    for (idx, v) in [(1usize, b), (2, c), (3, d)] {
+        let kv = key(v);
+        if kv < min_key {
+            min_key = kv;
+            min_slot = idx;
+        }
+    }
+    let [v0, r0, r1, r2] = match min_slot {
+        0 => [a, b, c, d],
+        1 => [b, a, d, c],
+        2 => [c, d, a, b],
+        _ => [d, c, b, a],
+    };
+    let (k0, k1, k2) = (key(r0), key(r1), key(r2));
+    if k0 <= k1 && k0 <= k2 {
+        [v0, r0, r1, r2]
+    } else if k1 <= k0 && k1 <= k2 {
+        [v0, r1, r2, r0]
+    } else {
+        [v0, r2, r0, r1]
+    }
 }
 
 fn live_real_tets(mesh: &crate::delaunay::Mesh) -> Vec<u32> {

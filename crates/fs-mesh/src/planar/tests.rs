@@ -33,6 +33,39 @@ fn options() -> PlanarOptions<'static> {
 const SQUARE: [[f64; 2]; 4] = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
 
 #[test]
+fn g0_invalid_size_field_refuses_before_global_clamp() {
+    with_cx(|cx| {
+        let outline = PlanarOutline {
+            outer: Loop::Polyline(&SQUARE),
+            holes: vec![],
+        };
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, 0.0, -1.0] {
+            let field = |_: [f64; 2]| value;
+            let opts = PlanarOptions {
+                size_field: Some(&field),
+                ..options()
+            };
+            assert!(matches!(
+                mesh_outline(&outline, &opts, cx),
+                Err(PlanarError::InvalidInput(
+                    "size field must be positive finite"
+                ))
+            ));
+        }
+        // Finite values above the global ceiling still use that ceiling.
+        let field = |_: [f64; 2]| 10.0;
+        let opts = PlanarOptions {
+            size_field: Some(&field),
+            ..options()
+        };
+        let capped = mesh_outline(&outline, &opts, cx).unwrap();
+        let baseline = mesh_outline(&outline, &options(), cx).unwrap();
+        assert_eq!(capped.vertices, baseline.vertices);
+        assert_eq!(capped.triangles, baseline.triangles);
+    });
+}
+
+#[test]
 fn g4_cancelled_outline_refuses_before_work() {
     let gate = fs_exec::CancelGate::new_clock_free();
     gate.request();

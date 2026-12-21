@@ -249,7 +249,14 @@ fn initial_segment_chain(points: &[[f64; 3]], a: u32, b: u32) -> Vec<(f64, u32)>
             chain.push((t, v));
         }
     }
-    chain.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    chain.sort_by(|x, y| {
+        x.0.total_cmp(&y.0)
+            .then_with(|| {
+                crate::delaunay::coord_key(points[x.1 as usize])
+                    .cmp(&crate::delaunay::coord_key(points[y.1 as usize]))
+            })
+            .then_with(|| x.1.cmp(&y.1))
+    });
     chain
 }
 
@@ -478,6 +485,7 @@ pub fn recover_segments(
             }
         }
     }
+    table.rows.sort_by_key(|&(edge, sid)| (sid, edge));
     Ok((stats, table))
 }
 
@@ -521,6 +529,37 @@ impl FacetRecoveryStats {
 pub struct FacetCorrespondence {
     /// (sub-face, parent facet) rows, deterministic order.
     pub rows: Vec<([u32; 3], u32)>,
+}
+
+/// A planar PLC facet defined by an outer simple boundary loop and zero or
+/// more disjoint inner simple hole loops in the same supporting plane.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolygonalFacet {
+    /// Outer boundary loop vertex indices (into the original mesh points).
+    pub outer: Vec<u32>,
+    /// Inner hole boundary loops (each simple, disjoint, and strictly inside `outer`).
+    pub holes: Vec<Vec<u32>>,
+}
+
+impl PolygonalFacet {
+    /// A simple single-loop facet without holes.
+    #[must_use]
+    pub const fn simple(outer: Vec<u32>) -> Self {
+        Self {
+            outer,
+            holes: Vec::new(),
+        }
+    }
+
+    /// A planar facet with an outer boundary loop and inner hole loops.
+    #[must_use]
+    pub const fn with_holes(outer: Vec<u32>, holes: Vec<Vec<u32>>) -> Self {
+        Self { outer, holes }
+    }
+
+    fn boundary_loops(&self) -> impl Iterator<Item = &[u32]> {
+        std::iter::once(self.outer.as_slice()).chain(self.holes.iter().map(Vec::as_slice))
+    }
 }
 
 /// Live mesh face set (sorted vertex triples of live real tets).
@@ -846,21 +885,33 @@ fn sorted2(a: u32, b: u32) -> [u32; 2] {
 /// order so that the two facets sharing a segment — which walk it in
 /// opposite directions — reach the same verdict on every vertex near it.
 fn on_chord(points: &[[f64; 3]], i: u32, a: u32, b: u32) -> bool {
-    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+    let (lo, hi) = if (crate::delaunay::coord_key(points[a as usize]), a)
+        <= (crate::delaunay::coord_key(points[b as usize]), b)
+    {
+        (a, b)
+    } else {
+        (b, a)
+    };
     parameter_on_segment(points[i as usize], points[lo as usize], points[hi as usize]).is_some()
 }
 
 /// Every mesh vertex on the chord `(a, b)` — its endpoints and each vertex
 /// within the segment tolerance of it — in parameter order from the lower
-/// index to the higher. Consecutive pairs are the sub-edges any tiling that
-/// touches this segment must use as its free edges: a chain that skipped a
-/// vertex would pass a rounding hair from it, and the facet across the
-/// segment, tiled through that vertex, would then not meet this one.
+/// coordinate endpoint to the higher. Consecutive pairs are the sub-edges any
+/// tiling that touches this segment must use as its free edges: a chain that
+/// skipped a vertex would pass a rounding hair from it, and the facet across
+/// the segment, tiled through that vertex, would then not meet this one.
 /// `index` restricts the search to the chord's x slab; `None` scans every
 /// point, which is what segment recovery does because it mutates the mesh
 /// between chords and has nothing to index.
 fn chain_on_chord(points: &[[f64; 3]], index: Option<&MeshIndex>, a: u32, b: u32) -> Vec<u32> {
-    let (lo, hi) = if a < b { (a, b) } else { (b, a) };
+    let (lo, hi) = if (crate::delaunay::coord_key(points[a as usize]), a)
+        <= (crate::delaunay::coord_key(points[b as usize]), b)
+    {
+        (a, b)
+    } else {
+        (b, a)
+    };
     let (pa, pb) = (points[lo as usize], points[hi as usize]);
     let d = [pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]];
     let pad = 1e-12 * d[0].mul_add(d[0], d[1].mul_add(d[1], d[2] * d[2])).sqrt();
@@ -904,7 +955,14 @@ fn chain_on_chord(points: &[[f64; 3]], index: Option<&MeshIndex>, a: u32, b: u32
             }
         }
     }
-    on.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+    on.sort_by(|x, y| {
+        x.0.total_cmp(&y.0)
+            .then_with(|| {
+                crate::delaunay::coord_key(points[x.1 as usize])
+                    .cmp(&crate::delaunay::coord_key(points[y.1 as usize]))
+            })
+            .then_with(|| x.1.cmp(&y.1))
+    });
     on.into_iter().map(|(_, v)| v).collect()
 }
 
@@ -1614,7 +1672,10 @@ fn simple_polygon(proj: &[[f64; 2]], cx: &Cx<'_>) -> Result<bool, MeshError> {
     for i in 0..n {
         cx.checkpoint()?;
         let (a, b, c) = (proj[i], proj[(i + 1) % n], proj[(i + 2) % n]);
-        if a == b {
+        if a.into_iter()
+            .zip(b)
+            .all(|(x, y)| x.partial_cmp(&y) == Some(std::cmp::Ordering::Equal))
+        {
             return Ok(false);
         }
         if orient2d(a, b, c) == Sign::Zero {
@@ -1664,14 +1725,310 @@ fn in_polygon(proj: &[[f64; 2]], p: [f64; 2], cx: &Cx<'_>) -> Result<bool, MeshE
     Ok(inside)
 }
 
+fn on_polygon_boundary(proj: &[[f64; 2]], p: [f64; 2]) -> bool {
+    (0..proj.len()).any(|i| on_segment_2d(p, proj[i], proj[(i + 1) % proj.len()]))
+}
+
+fn required_facet_boundary(
+    points: &[[f64; 3]],
+    index: Option<&MeshIndex>,
+    facet: &PolygonalFacet,
+) -> BTreeSet<[u32; 2]> {
+    let mut required = required_boundary(points, index, &facet.outer);
+    for hole in &facet.holes {
+        required.extend(required_boundary(points, index, hole));
+    }
+    required
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn admit_holes(
+    points: &[[f64; 3]],
+    outer: &[u32],
+    outer_proj: &[[f64; 2]],
+    holes: &[Vec<u32>],
+    holes_proj: &[Vec<[f64; 2]>],
+    origin: [f64; 3],
+    normal: [f64; 3],
+    tolerance2: f64,
+    cx: &Cx<'_>,
+) -> Result<bool, MeshError> {
+    if holes.is_empty() {
+        return Ok(true);
+    }
+    if !simple_polygon(outer_proj, cx)? {
+        return Ok(false);
+    }
+    let mut seen = BTreeSet::new();
+    for boundary in std::iter::once(outer).chain(holes.iter().map(Vec::as_slice)) {
+        cx.checkpoint()?;
+        if boundary.len() < 3 {
+            return Ok(false);
+        }
+        for &id in boundary {
+            if (id as usize) >= points.len() || !seen.insert(id) {
+                return Ok(false);
+            }
+            let p = points[id as usize];
+            let dist: f64 = (0..3).map(|k| normal[k] * (p[k] - origin[k])).sum();
+            if !dist.is_finite() || dist * dist > tolerance2 {
+                return Ok(false);
+            }
+        }
+    }
+    for h_proj in holes_proj {
+        if !simple_polygon(h_proj, cx)? {
+            return Ok(false);
+        }
+        for &q in h_proj {
+            if on_polygon_boundary(outer_proj, q) || !in_polygon(outer_proj, q, cx)? {
+                return Ok(false);
+            }
+        }
+        for i in 0..h_proj.len() {
+            cx.checkpoint()?;
+            let (ha, hb) = (h_proj[i], h_proj[(i + 1) % h_proj.len()]);
+            for j in 0..outer_proj.len() {
+                if segments_intersect_2d(
+                    ha,
+                    hb,
+                    outer_proj[j],
+                    outer_proj[(j + 1) % outer_proj.len()],
+                ) {
+                    return Ok(false);
+                }
+            }
+        }
+        for &p in outer_proj {
+            if in_polygon(h_proj, p, cx)? {
+                return Ok(false);
+            }
+        }
+    }
+    for j1 in 0..holes_proj.len() {
+        for j2 in (j1 + 1)..holes_proj.len() {
+            cx.checkpoint()?;
+            let (h1, h2) = (&holes_proj[j1], &holes_proj[j2]);
+            for a in 0..h1.len() {
+                cx.checkpoint()?;
+                let (p1, q1) = (h1[a], h1[(a + 1) % h1.len()]);
+                for b in 0..h2.len() {
+                    if segments_intersect_2d(p1, q1, h2[b], h2[(b + 1) % h2.len()]) {
+                        return Ok(false);
+                    }
+                }
+            }
+            if in_polygon(h1, h2[0], cx)? || in_polygon(h2, h1[0], cx)? {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+#[allow(clippy::too_many_lines)]
+fn admit_and_triangulate_holed_polygon(
+    points: &[[f64; 3]],
+    outer: &[u32],
+    holes: &[Vec<u32>],
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<[u32; 3]>>, MeshError> {
+    type DiagonalCandidate = (f64, [u32; 2], [f64; 2], [f64; 2]);
+    if outer.len() < 3 || outer.iter().any(|&v| (v as usize) >= points.len()) {
+        return Ok(None);
+    }
+    let normal = newell_normal(points, outer);
+    let (u, v) = plane_axes(normal);
+    let project = |i: u32| [points[i as usize][u], points[i as usize][v]];
+    let outer_proj: Vec<[f64; 2]> = outer.iter().map(|&i| project(i)).collect();
+    let holes_proj: Vec<Vec<[f64; 2]>> = holes
+        .iter()
+        .map(|h| {
+            if h.iter().any(|&i| (i as usize) >= points.len()) {
+                Vec::new()
+            } else {
+                h.iter().map(|&i| project(i)).collect()
+            }
+        })
+        .collect();
+    let origin = points[outer[0] as usize];
+    let mut lo = origin;
+    let mut hi = origin;
+    for &i in outer {
+        for k in 0..3 {
+            lo[k] = lo[k].min(points[i as usize][k]);
+            hi[k] = hi[k].max(points[i as usize][k]);
+        }
+    }
+    let scale = (0..3).map(|k| hi[k] - lo[k]).fold(0.0f64, f64::max);
+    let norm2: f64 = normal.iter().map(|x| x * x).sum();
+    let tolerance2 = 1e-24 * norm2 * scale * scale;
+    if norm2 == 0.0 || !norm2.is_finite() || !tolerance2.is_finite() {
+        return Ok(None);
+    }
+    if !admit_holes(
+        points,
+        outer,
+        &outer_proj,
+        holes,
+        &holes_proj,
+        origin,
+        normal,
+        tolerance2,
+        cx,
+    )? {
+        return Ok(None);
+    }
+
+    // Collect all vertices and boundary edges of the holed polygon.
+    let mut verts: Vec<(u32, [f64; 2])> = outer
+        .iter()
+        .copied()
+        .zip(outer_proj.iter().copied())
+        .collect();
+    for (h, h_proj) in holes.iter().zip(&holes_proj) {
+        verts.extend(h.iter().copied().zip(h_proj.iter().copied()));
+    }
+    let pos_of: BTreeMap<u32, [f64; 2]> = verts.iter().copied().collect();
+    let mut boundary_edges: Vec<([u32; 2], [f64; 2], [f64; 2])> = Vec::new();
+    let mut boundary_set: BTreeSet<[u32; 2]> = BTreeSet::new();
+    for (loop_verts, loop_proj) in std::iter::once((outer, outer_proj.as_slice())).chain(
+        holes
+            .iter()
+            .map(Vec::as_slice)
+            .zip(holes_proj.iter().map(Vec::as_slice)),
+    ) {
+        for i in 0..loop_verts.len() {
+            let a = loop_verts[i];
+            let b = loop_verts[(i + 1) % loop_verts.len()];
+            let key = sorted2(a, b);
+            boundary_set.insert(key);
+            boundary_edges.push((key, loop_proj[i], loop_proj[(i + 1) % loop_verts.len()]));
+        }
+    }
+
+    // Enumerate candidate interior visibility diagonals, sorted shortest-first.
+    let mut candidates: Vec<DiagonalCandidate> = Vec::new();
+    for i in 0..verts.len() {
+        cx.checkpoint()?;
+        let (va, pa) = verts[i];
+        for &(vb, pb) in &verts[(i + 1)..] {
+            let key = sorted2(va, vb);
+            if boundary_set.contains(&key) {
+                continue;
+            }
+            let mid = [f64::midpoint(pa[0], pb[0]), f64::midpoint(pa[1], pb[1])];
+            if on_polygon_boundary(&outer_proj, mid) || !in_polygon(&outer_proj, mid, cx)? {
+                continue;
+            }
+            let mut inside_hole = false;
+            for h_proj in &holes_proj {
+                if in_polygon(h_proj, mid, cx)? {
+                    inside_hole = true;
+                    break;
+                }
+            }
+            if inside_hole {
+                continue;
+            }
+            if verts
+                .iter()
+                .any(|&(vw, pw)| vw != va && vw != vb && on_segment_2d(pw, pa, pb))
+            {
+                continue;
+            }
+            if boundary_edges.iter().any(|&([ba, bb], pba, pbb)| {
+                ba != va
+                    && ba != vb
+                    && bb != va
+                    && bb != vb
+                    && segments_intersect_2d(pa, pb, pba, pbb)
+            }) {
+                continue;
+            }
+            let d2 = (pa[0] - pb[0]).mul_add(pa[0] - pb[0], (pa[1] - pb[1]) * (pa[1] - pb[1]));
+            candidates.push((d2, key, pa, pb));
+        }
+    }
+    candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+
+    let mut active_edges = boundary_edges;
+    let mut adj: BTreeMap<u32, BTreeSet<u32>> = BTreeMap::new();
+    for &([a, b], _, _) in &active_edges {
+        adj.entry(a).or_default().insert(b);
+        adj.entry(b).or_default().insert(a);
+    }
+    for (_, key, pa, pb) in candidates {
+        cx.checkpoint()?;
+        let [va, vb] = key;
+        if active_edges.iter().any(|&([ea, eb], pea, peb)| {
+            ea != va && ea != vb && eb != va && eb != vb && segments_intersect_2d(pa, pb, pea, peb)
+        }) {
+            continue;
+        }
+        active_edges.push((key, pa, pb));
+        adj.entry(va).or_default().insert(vb);
+        adj.entry(vb).or_default().insert(va);
+    }
+
+    let mut tris: Vec<[u32; 3]> = Vec::new();
+    for (&a, nb_a) in &adj {
+        let pa = pos_of[&a];
+        for &b in nb_a.range((a + 1)..) {
+            let pb = pos_of[&b];
+            let Some(nb_b) = adj.get(&b) else { continue };
+            for &c in nb_a.intersection(nb_b) {
+                if c <= b {
+                    continue;
+                }
+                let pc = pos_of[&c];
+                let orient = orient2d(pa, pb, pc);
+                if orient == Sign::Zero {
+                    continue;
+                }
+                let ccw = orient == Sign::Positive;
+                if verts
+                    .iter()
+                    .any(|&(w, pw)| w != a && w != b && w != c && in_triangle(pw, pa, pb, pc, ccw))
+                {
+                    continue;
+                }
+                let centroid = [(pa[0] + pb[0] + pc[0]) / 3.0, (pa[1] + pb[1] + pc[1]) / 3.0];
+                if on_polygon_boundary(&outer_proj, centroid)
+                    || !in_polygon(&outer_proj, centroid, cx)?
+                {
+                    continue;
+                }
+                let mut in_hole = false;
+                for h_proj in &holes_proj {
+                    if in_polygon(h_proj, centroid, cx)? {
+                        in_hole = true;
+                        break;
+                    }
+                }
+                if in_hole {
+                    continue;
+                }
+                tris.push([a, b, c]);
+            }
+        }
+    }
+    if tris.is_empty() || free_edges(&tris).as_ref() != Some(&boundary_set) {
+        return Ok(None);
+    }
+    Ok(Some(tris))
+}
+
 /// The general-loop path keeps the same measured plane/chord tolerance as
 /// triangular recovery. Projected membership and boundary intersections use
-/// exact predicates, without adding a looser tolerance for non-convex notches.
+/// exact predicates, without adding a looser tolerance for non-convex notches
+/// or inner hole loops.
 #[allow(clippy::too_many_lines)] // one polygon's plane, edge and sheet coverage checks
-fn polygon_coplanar_tiling(
+fn polygon_coplanar_tiling_with_holes(
     points: &[[f64; 3]],
     index: &MeshIndex,
     loop_verts: &[u32],
+    holes: &[Vec<u32>],
     required: &BTreeSet<[u32; 2]>,
     trace: bool,
     cx: &Cx<'_>,
@@ -1681,6 +2038,10 @@ fn polygon_coplanar_tiling(
     let (u, v) = plane_axes(normal);
     let project = |i: u32| [points[i as usize][u], points[i as usize][v]];
     let proj: Vec<_> = loop_verts.iter().map(|&i| project(i)).collect();
+    let holes_proj: Vec<Vec<[f64; 2]>> = holes
+        .iter()
+        .map(|h| h.iter().map(|&i| project(i)).collect())
+        .collect();
     let origin = points[loop_verts[0] as usize];
     let mut lo = origin;
     let mut hi = origin;
@@ -1696,6 +2057,19 @@ fn polygon_coplanar_tiling(
     if norm2 == 0.0 || !norm2.is_finite() || !tolerance2.is_finite() {
         return Ok(None);
     }
+    if !admit_holes(
+        points,
+        loop_verts,
+        &proj,
+        holes,
+        &holes_proj,
+        origin,
+        normal,
+        tolerance2,
+        cx,
+    )? {
+        return Ok(None);
+    }
     let Some(i) =
         (1..loop_verts.len() - 1).find(|&i| orient2d(proj[0], proj[i], proj[i + 1]) != Sign::Zero)
     else {
@@ -1706,6 +2080,20 @@ fn polygon_coplanar_tiling(
         points[loop_verts[i] as usize],
         points[loop_verts[i + 1] as usize],
     ];
+
+    let mut boundary_edges: Vec<(u32, u32, [f64; 2], [f64; 2])> =
+        Vec::with_capacity(loop_verts.len() + holes.iter().map(Vec::len).sum::<usize>());
+    for (lv, lp) in std::iter::once((loop_verts, proj.as_slice())).chain(
+        holes
+            .iter()
+            .map(Vec::as_slice)
+            .zip(holes_proj.iter().map(Vec::as_slice)),
+    ) {
+        for k in 0..lv.len() {
+            let next = (k + 1) % lv.len();
+            boundary_edges.push((lv[k], lv[next], lp[k], lp[next]));
+        }
+    }
 
     // Retain the boundary-edge memberships themselves, rather than a bit
     // mask: a polygon is not limited to eight edges, and a loop corner belongs
@@ -1720,18 +2108,30 @@ fn polygon_coplanar_tiling(
             continue;
         }
         let mut boundary = Vec::new();
-        for k in 0..loop_verts.len() {
+        for (k, &(a, b, _, _)) in boundary_edges.iter().enumerate() {
             if k % 64 == 0 {
                 cx.checkpoint()?;
             }
-            let (a, b) = (loop_verts[k], loop_verts[(k + 1) % loop_verts.len()]);
             if id == a || id == b || on_chord(points, id, a, b) {
                 boundary.push(k);
             }
         }
         let h: f64 = (0..3).map(|k| normal[k] * (p[k] - origin[k])).sum();
+        let proj_p = project(id);
+        let mut strictly_outside_holes = true;
+        if boundary.is_empty() && !holes_proj.is_empty() {
+            for h_proj in &holes_proj {
+                if in_polygon(h_proj, proj_p, cx)? {
+                    strictly_outside_holes = false;
+                    break;
+                }
+            }
+        }
         if !boundary.is_empty()
-            || (h.is_finite() && h * h <= tolerance2 && in_polygon(&proj, project(id), cx)?)
+            || (h.is_finite()
+                && h * h <= tolerance2
+                && strictly_outside_holes
+                && in_polygon(&proj, proj_p, cx)?)
         {
             members.insert(id, boundary);
         }
@@ -1768,35 +2168,52 @@ fn polygon_coplanar_tiling(
             }
             let (px, py) = (project(x), project(y));
             let midpoint = [f64::midpoint(px[0], py[0]), f64::midpoint(px[1], py[1])];
-            if !in_polygon(&proj, midpoint, cx)? {
+            if (!holes_proj.is_empty() && on_polygon_boundary(&proj, midpoint))
+                || !in_polygon(&proj, midpoint, cx)?
+            {
                 continue 'faces;
             }
-            for k in 0..loop_verts.len() {
+            for h_proj in &holes_proj {
+                if in_polygon(h_proj, midpoint, cx)? {
+                    continue 'faces;
+                }
+            }
+            for (k, &(a, _, pa, pb)) in boundary_edges.iter().enumerate() {
                 if k % 64 == 0 {
                     cx.checkpoint()?;
                 }
-                let a = loop_verts[k];
                 // A boundary vertex inside a face edge is an unclosed
-                // T-junction, even when a notch tip merely touches the edge.
+                // T-junction, even when a notch or hole tip merely touches the edge.
                 if a != x && a != y && on_chord(points, a, x, y) {
                     continue 'faces;
                 }
                 if !members[&x].contains(&k)
                     && !members[&y].contains(&k)
-                    && segments_intersect_2d(px, py, proj[k], proj[(k + 1) % proj.len()])
+                    && segments_intersect_2d(px, py, pa, pb)
                 {
                     continue 'faces;
                 }
             }
         }
-        // A triangle cannot contain a reflex boundary vertex in its strict
-        // interior: that would cover part of the complement of the polygon.
-        for (k, &p) in proj.iter().enumerate() {
+        // A triangle cannot contain a reflex or hole boundary vertex in its
+        // strict interior: that would cover part of the complement of the polygon.
+        for (k, &(_, _, p, _)) in boundary_edges.iter().enumerate() {
             if k % 64 == 0 {
                 cx.checkpoint()?;
             }
             if (0..3).all(|j| orient2d(xy[j], xy[(j + 1) % 3], p) == orientation) {
                 continue 'faces;
+            }
+        }
+        if !holes_proj.is_empty() {
+            let centroid = [
+                (xy[0][0] + xy[1][0] + xy[2][0]) / 3.0,
+                (xy[0][1] + xy[1][1] + xy[2][1]) / 3.0,
+            ];
+            for h_proj in &holes_proj {
+                if in_polygon(h_proj, centroid, cx)? {
+                    continue 'faces;
+                }
             }
         }
         tiles.push((face, index.faces[&face]));
@@ -1824,7 +2241,32 @@ fn coplanar_tiling(
             points, index, loop_verts, interior, required, trace,
         ))
     } else {
-        polygon_coplanar_tiling(points, index, loop_verts, required, trace, cx)
+        polygon_coplanar_tiling_with_holes(points, index, loop_verts, &[], required, trace, cx)
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn facet_coplanar_tiling(
+    points: &[[f64; 3]],
+    index: &MeshIndex,
+    facet: &PolygonalFacet,
+    interior: &BTreeSet<u32>,
+    required: &BTreeSet<[u32; 2]>,
+    trace: bool,
+    cx: &Cx<'_>,
+) -> Result<Option<Vec<[u32; 3]>>, MeshError> {
+    if facet.holes.is_empty() {
+        coplanar_tiling(points, index, &facet.outer, interior, required, trace, cx)
+    } else {
+        polygon_coplanar_tiling_with_holes(
+            points,
+            index,
+            &facet.outer,
+            &facet.holes,
+            required,
+            trace,
+            cx,
+        )
     }
 }
 
@@ -1845,6 +2287,23 @@ pub fn recover_facets(
     cx: &Cx<'_>,
 ) -> Result<(FacetRecoveryStats, FacetCorrespondence), MeshError> {
     recover_facets_with_points(tetra, facets, &[], &[], opts, cx)
+}
+
+/// Recover every planar [`PolygonalFacet`] (outer boundary loop plus zero or
+/// more inner hole loops) as a union of mesh faces.
+///
+/// # Errors
+/// [`MeshError::Cancelled`] between insertions.
+///
+/// # Panics
+/// Only on kernel programmer contracts (and outer loops with < 3 vertices).
+pub fn recover_polygonal_facets(
+    tetra: &mut Tetrahedralization,
+    facets: &[PolygonalFacet],
+    opts: RecoveryOptions,
+    cx: &Cx<'_>,
+) -> Result<(FacetRecoveryStats, FacetCorrespondence), MeshError> {
+    recover_polygonal_facets_with_points(tetra, facets, &[], &[], opts, cx)
 }
 
 /// Split `tris` (a facet's own triangulation) at mesh vertex `v`, which
@@ -1970,10 +2429,34 @@ fn split_tris_at_vertex(points: &[[f64; 3]], tris: &mut Vec<[u32; 3]>, v: u32) -
 ///
 /// # Errors
 /// [`MeshError::Cancelled`] between insertions.
-#[allow(clippy::too_many_lines)] // one facet-recovery narrative: rounds loop + verification
 pub fn recover_facets_with_points(
     tetra: &mut Tetrahedralization,
     facets: &[Vec<u32>],
+    points_on_facets: &[(u32, u32)],
+    seed_tiles: &[([u32; 3], u32)],
+    opts: RecoveryOptions,
+    cx: &Cx<'_>,
+) -> Result<(FacetRecoveryStats, FacetCorrespondence), MeshError> {
+    let poly_facets: Vec<PolygonalFacet> =
+        facets.iter().cloned().map(PolygonalFacet::simple).collect();
+    recover_polygonal_facets_with_points(
+        tetra,
+        &poly_facets,
+        points_on_facets,
+        seed_tiles,
+        opts,
+        cx,
+    )
+}
+
+/// Incremental [`recover_polygonal_facets`] with seeded tiles and wall split points.
+///
+/// # Errors
+/// [`MeshError::Cancelled`] between insertions.
+#[allow(clippy::too_many_lines)] // one facet-recovery narrative: rounds loop + verification
+pub fn recover_polygonal_facets_with_points(
+    tetra: &mut Tetrahedralization,
+    facets: &[PolygonalFacet],
     points_on_facets: &[(u32, u32)],
     seed_tiles: &[([u32; 3], u32)],
     opts: RecoveryOptions,
@@ -2000,11 +2483,11 @@ pub fn recover_facets_with_points(
     fn satisfied(
         points: &[[f64; 3]],
         index: &MeshIndex,
-        loop_verts: &[u32],
+        facet: &PolygonalFacet,
         work: &FacetWork,
         cx: &Cx<'_>,
     ) -> Result<Option<Vec<[u32; 3]>>, MeshError> {
-        let required = required_boundary(points, Some(index), loop_verts);
+        let required = required_facet_boundary(points, Some(index), facet);
         let own: Vec<[u32; 3]> = work
             .tris
             .iter()
@@ -2024,15 +2507,7 @@ pub fn recover_facets_with_points(
         {
             return Ok(Some(own));
         }
-        coplanar_tiling(
-            points,
-            index,
-            loop_verts,
-            &work.interior,
-            &required,
-            false,
-            cx,
-        )
+        facet_coplanar_tiling(points, index, facet, &work.interior, &required, false, cx)
     }
 
     let mut stats = FacetRecoveryStats {
@@ -2054,24 +2529,34 @@ pub fn recover_facets_with_points(
         .collect();
 
     let mut work: Vec<Option<FacetWork>> = Vec::with_capacity(facets.len());
-    for (fid, loop_verts) in facets.iter().enumerate() {
+    for (fid, facet) in facets.iter().enumerate() {
         cx.checkpoint()?;
+        let loop_verts = &facet.outer;
         assert!(loop_verts.len() >= 3, "facet needs at least 3 vertices");
-        // Triangulate the facet: CONVEX → the exact fan (unchanged — cheapest,
-        // and keeps the axis-aligned convex path bit-for-bit); NON-CONVEX →
-        // exact-predicate ear-clipping in the facet plane (bead iw3l item (a)).
-        // A loop that is not a simple non-degenerate polygon is counted
-        // `unrecovered`, never faked.
-        let proj = project_facet(&tetra.mesh.points, loop_verts);
-        if loop_verts.len() > 3 && !simple_polygon(&proj, cx)? {
-            work.push(None);
-            continue;
-        }
-        let tris: Vec<[u32; 3]> = if is_convex(&proj) {
-            (1..loop_verts.len() - 1)
-                .map(|i| [loop_verts[0], loop_verts[i], loop_verts[i + 1]])
-                .collect()
-        } else if let Some(t) = ear_clip(&proj, loop_verts) {
+        let tris: Vec<[u32; 3]> = if facet.holes.is_empty() {
+            // Triangulate the facet: CONVEX → the exact fan (unchanged — cheapest,
+            // and keeps the axis-aligned convex path bit-for-bit); NON-CONVEX →
+            // exact-predicate ear-clipping in the facet plane (bead iw3l item (a)).
+            // A loop that is not a simple non-degenerate polygon is counted
+            // `unrecovered`, never faked.
+            let proj = project_facet(&tetra.mesh.points, loop_verts);
+            if loop_verts.len() > 3 && !simple_polygon(&proj, cx)? {
+                work.push(None);
+                continue;
+            }
+            if is_convex(&proj) {
+                (1..loop_verts.len() - 1)
+                    .map(|i| [loop_verts[0], loop_verts[i], loop_verts[i + 1]])
+                    .collect()
+            } else if let Some(t) = ear_clip(&proj, loop_verts) {
+                t
+            } else {
+                work.push(None);
+                continue;
+            }
+        } else if let Some(t) =
+            admit_and_triangulate_holed_polygon(&tetra.mesh.points, loop_verts, &facet.holes, cx)?
+        {
             t
         } else {
             work.push(None);
@@ -2080,11 +2565,13 @@ pub fn recover_facets_with_points(
         let origin = tetra.mesh.points[loop_verts[0] as usize];
         let normal = newell_normal(&tetra.mesh.points, loop_verts);
         let mut constraint_edges: BTreeSet<[u32; 2]> = BTreeSet::new();
-        let nloop = loop_verts.len();
-        for i in 0..nloop {
-            let a = loop_verts[i];
-            let b = loop_verts[(i + 1) % nloop];
-            constraint_edges.insert(if a < b { [a, b] } else { [b, a] });
+        for lv in facet.boundary_loops() {
+            let nloop = lv.len();
+            for i in 0..nloop {
+                let a = lv[i];
+                let b = lv[(i + 1) % nloop];
+                constraint_edges.insert(if a < b { [a, b] } else { [b, a] });
+            }
         }
         let mut interior = BTreeSet::new();
         let mut tris = tris;
@@ -2112,15 +2599,18 @@ pub fn recover_facets_with_points(
                 .map(|(edge, _)| edge)
                 .collect();
             let on_loop = |v: u32| {
-                loop_verts.contains(&v)
-                    || (0..nloop).any(|i| {
-                        parameter_on_segment(
-                            tetra.mesh.points[v as usize],
-                            tetra.mesh.points[loop_verts[i] as usize],
-                            tetra.mesh.points[loop_verts[(i + 1) % nloop] as usize],
-                        )
-                        .is_some()
-                    })
+                facet.boundary_loops().any(|lv| {
+                    let nloop = lv.len();
+                    lv.contains(&v)
+                        || (0..nloop).any(|i| {
+                            parameter_on_segment(
+                                tetra.mesh.points[v as usize],
+                                tetra.mesh.points[lv[i] as usize],
+                                tetra.mesh.points[lv[(i + 1) % nloop] as usize],
+                            )
+                            .is_some()
+                        })
+                })
             };
             for t in &seeded {
                 for &v in t {
@@ -2198,12 +2688,16 @@ pub fn recover_facets_with_points(
                             .iter()
                             .filter(|(f, _)| *f as usize == fid)
                             .count(),
-                        coplanar_tiling(
+                        facet_coplanar_tiling(
                             &tetra.mesh.points,
                             &index,
                             &facets[fid],
                             &w.interior,
-                            &required_boundary(&tetra.mesh.points, Some(&index), &facets[fid]),
+                            &required_facet_boundary(
+                                &tetra.mesh.points,
+                                Some(&index),
+                                &facets[fid]
+                            ),
                             false,
                             cx,
                         )?
@@ -2226,7 +2720,12 @@ pub fn recover_facets_with_points(
                 let w = work[fid].as_ref().expect("pending facet has work");
                 eprintln!(
                     "TRACE recovery explain f{fid}: {}",
-                    explain_tiling(&tetra.mesh.points, &index.faces, &facets[fid], &w.interior)
+                    explain_tiling(
+                        &tetra.mesh.points,
+                        &index.faces,
+                        &facets[fid].outer,
+                        &w.interior,
+                    )
                 );
             }
         }
@@ -2243,7 +2742,7 @@ pub fn recover_facets_with_points(
         let mut mesh_dirty = false;
         let mut deltas: Vec<InsertionDelta> = Vec::new();
         for fid in pending {
-            let loop_verts = &facets[fid];
+            let facet = &facets[fid];
             let Some(w) = work[fid].as_mut() else {
                 continue;
             };
@@ -2251,7 +2750,7 @@ pub fn recover_facets_with_points(
                 index.apply(tetra, &mut deltas);
                 mesh_dirty = false;
             }
-            if satisfied(&tetra.mesh.points, &index, loop_verts, w, cx)?.is_some() {
+            if satisfied(&tetra.mesh.points, &index, facet, w, cx)?.is_some() {
                 continue; // a neighbour's round conformed it meanwhile
             }
             if w.rounds >= opts.max_depth {
@@ -2276,12 +2775,12 @@ pub fn recover_facets_with_points(
                             .iter()
                             .filter(|(f, _)| *f as usize == fid)
                             .count(),
-                        coplanar_tiling(
+                        facet_coplanar_tiling(
                             &tetra.mesh.points,
                             &index,
-                            loop_verts,
+                            facet,
                             &w.interior,
-                            &required_boundary(&tetra.mesh.points, Some(&index), loop_verts),
+                            &required_facet_boundary(&tetra.mesh.points, Some(&index), facet),
                             false,
                             cx,
                         )?
@@ -2308,18 +2807,15 @@ pub fn recover_facets_with_points(
             // balanced (MEASURED 2026-09-02: fanning a triangle over a long
             // chain instead made interior splits run away, 3393 of 3703
             // Steiner points on the four-fin comb that needs 136).
-            let chains: Vec<std::collections::BTreeMap<u32, usize>> = (0..loop_verts.len())
-                .map(|k| {
-                    chain_on_chord(
-                        &tetra.mesh.points,
-                        Some(&index),
-                        loop_verts[k],
-                        loop_verts[(k + 1) % loop_verts.len()],
-                    )
-                    .into_iter()
-                    .enumerate()
-                    .map(|(i, v)| (v, i))
-                    .collect()
+            let chains: Vec<std::collections::BTreeMap<u32, usize>> = facet
+                .boundary_loops()
+                .flat_map(|lv| (0..lv.len()).map(move |k| (lv[k], lv[(k + 1) % lv.len()])))
+                .map(|(a, b)| {
+                    chain_on_chord(&tetra.mesh.points, Some(&index), a, b)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, v)| (v, i))
+                        .collect()
                 })
                 .collect();
             let skips_chain = |t: &[u32; 3]| -> bool {
@@ -2490,8 +2986,8 @@ pub fn recover_facets_with_points(
                         .expect("String formatting is infallible");
                 }
             }
-            for loop_verts in facets {
-                let ids: Vec<String> = loop_verts.iter().map(u32::to_string).collect();
+            for facet in facets {
+                let ids: Vec<String> = facet.outer.iter().map(u32::to_string).collect();
                 writeln!(out, "f {}", ids.join(" ")).expect("String formatting is infallible");
             }
             if let Err(err) = std::fs::write(&path, out) {
@@ -2502,11 +2998,11 @@ pub fn recover_facets_with_points(
             }
         }
     }
-    for (fid, loop_verts) in facets.iter().enumerate() {
+    for (fid, facet) in facets.iter().enumerate() {
         let fid32 = u32::try_from(fid).expect("facet count fits u32");
         let rows = work[fid]
             .as_ref()
-            .map(|w| satisfied(&tetra.mesh.points, &index, loop_verts, w, cx))
+            .map(|w| satisfied(&tetra.mesh.points, &index, facet, w, cx))
             .transpose()?
             .flatten();
         if let Some(rows) = rows {
@@ -2518,6 +3014,7 @@ pub fn recover_facets_with_points(
         } else {
             stats.unrecovered += 1;
             if std::env::var_os("FS_MESH_TRACE_RECOVERY").is_some() {
+                let loop_verts = &facet.outer;
                 let corners: Vec<[f64; 3]> = loop_verts
                     .iter()
                     .map(|&v| tetra.mesh.points[v as usize])
@@ -2544,12 +3041,12 @@ pub fn recover_facets_with_points(
                 );
                 if let Some(w) = work[fid].as_ref() {
                     // The sheet extraction's own account of the failure.
-                    let _ = coplanar_tiling(
+                    let _ = facet_coplanar_tiling(
                         &tetra.mesh.points,
                         &index,
-                        loop_verts,
+                        facet,
                         &w.interior,
-                        &required_boundary(&tetra.mesh.points, Some(&index), loop_verts),
+                        &required_facet_boundary(&tetra.mesh.points, Some(&index), facet),
                         true,
                         cx,
                     )?;
@@ -2563,8 +3060,9 @@ pub fn recover_facets_with_points(
 #[cfg(test)]
 mod tests {
     use super::{
-        MeshIndex, coplanar_tiling, ear_clip, in_polygon, is_convex, project_facet,
-        required_boundary, sheet_on_side, simple_polygon,
+        MeshIndex, PolygonalFacet, admit_and_triangulate_holed_polygon, coplanar_tiling, ear_clip,
+        in_polygon, is_convex, polygon_coplanar_tiling_with_holes, project_facet,
+        required_boundary, required_facet_boundary, sheet_on_side, simple_polygon,
     };
     use crate::delaunay::{GHOST, MeshError};
     use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
@@ -2906,5 +3404,107 @@ mod tests {
         ];
         let projx = project_facet(&yz, &[0, 1, 2, 3]);
         assert_eq!(projx, vec![[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.0, 2.0]]);
+    }
+
+    #[test]
+    fn holed_polygon_triangulation_and_coplanar_tiling_exclude_hole_interior() {
+        with_cx(|cx, _gate| {
+            let points = [
+                [0.0, 0.0, 0.0],  // 0
+                [4.0, 0.0, 0.0],  // 1
+                [4.0, 4.0, 0.0],  // 2
+                [0.0, 4.0, 0.0],  // 3
+                [1.0, 1.0, 0.0],  // 4 hole
+                [3.0, 1.0, 0.0],  // 5 hole
+                [3.0, 3.0, 0.0],  // 6 hole
+                [1.0, 3.0, 0.0],  // 7 hole
+                [2.0, 2.0, 1.0],  // 8 above
+                [2.0, 2.0, -1.0], // 9 below
+            ];
+            let outer = vec![0, 1, 2, 3];
+            let hole = vec![4, 5, 6, 7];
+            let tris = admit_and_triangulate_holed_polygon(&points, &outer, &[hole.clone()], cx)
+                .unwrap()
+                .expect("valid holed square triangulates");
+            assert_eq!(
+                tris.len(),
+                8,
+                "4 outer + 2*(4 hole) - 2 = 8 annular triangles"
+            );
+            let area: f64 = tris
+                .iter()
+                .map(|t| {
+                    let a = points[t[0] as usize];
+                    let b = points[t[1] as usize];
+                    let c = points[t[2] as usize];
+                    tri_area([a[0], a[1]], [b[0], b[1]], [c[0], c[1]])
+                })
+                .sum();
+            assert!((area - 12.0).abs() < 1e-12, "annular area {area} != 12.0");
+
+            // Even if the mesh also contains the two triangles filling the hole ([4,5,6] and [4,6,7]),
+            // polygon_coplanar_tiling_with_holes must exclude them and return only the 8 annular tiles.
+            let mut face_entries: Vec<([u32; 3], [u32; 2])> =
+                tris.iter().map(|&f| (f, [8, 9])).collect();
+            face_entries.push(([4, 5, 6], [8, 9]));
+            face_entries.push(([4, 6, 7], [8, 9]));
+            let index = face_index(&points, &face_entries);
+            let facet = PolygonalFacet::with_holes(outer.clone(), vec![hole]);
+            let req = required_facet_boundary(&points, Some(&index), &facet);
+            let recovered = polygon_coplanar_tiling_with_holes(
+                &points,
+                &index,
+                &facet.outer,
+                &facet.holes,
+                &req,
+                false,
+                cx,
+            )
+            .unwrap()
+            .expect("annular coplanar tiling recognized");
+            assert_eq!(recovered.len(), 8);
+            assert!(!recovered.contains(&[4, 5, 6]));
+            assert!(!recovered.contains(&[4, 6, 7]));
+
+            // Alternating displacements keep the Newell normal along z.
+            // Projecting without checking the outer loop would admit this saddle.
+            let mut warped = points.to_vec();
+            warped[1][2] = 0.1;
+            warped[3][2] = 0.1;
+            assert!(
+                admit_and_triangulate_holed_polygon(&warped, &outer, &facet.holes, cx)
+                    .unwrap()
+                    .is_none()
+            );
+            // Invalid holes: touching boundary, crossing boundary, outside, nested holes.
+            let touching = vec![vec![0, 5, 6, 7]];
+            assert!(
+                admit_and_triangulate_holed_polygon(&points, &outer, &touching, cx)
+                    .unwrap()
+                    .is_none(),
+                "hole sharing an outer vertex must refuse"
+            );
+            let mut outside_pts = points.to_vec();
+            outside_pts.extend([[5.0, 1.0, 0.0], [6.0, 1.0, 0.0], [5.5, 2.0, 0.0]]);
+            assert!(
+                admit_and_triangulate_holed_polygon(&outside_pts, &outer, &[vec![10, 11, 12]], cx)
+                    .unwrap()
+                    .is_none(),
+                "hole outside outer loop must refuse"
+            );
+            let mut nested_pts = points.to_vec();
+            nested_pts.extend([[1.5, 1.5, 0.0], [2.5, 1.5, 0.0], [2.0, 2.5, 0.0]]);
+            assert!(
+                admit_and_triangulate_holed_polygon(
+                    &nested_pts,
+                    &outer,
+                    &[vec![4, 5, 6, 7], vec![10, 11, 12]],
+                    cx
+                )
+                .unwrap()
+                .is_none(),
+                "nested holes must refuse"
+            );
+        });
     }
 }

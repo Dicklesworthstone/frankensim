@@ -2,13 +2,10 @@
 //! computation (bridge plan B3/A12): `LabeledTetComplex::quality` is what
 //! the conduction receipt discloses, so it is checked here against a
 //! second implementation of dihedral, radius-edge and volume on the
-//! four-fin comb prism. It also pins the flat-tet repair (bridge plan B2a):
-//! before it, the comb carried coplanar quadruples at the fin roots (3 of
-//! 220 tets on one fin, 9 of 722 on four, dihedral 0.000°) that a P1 solve
-//! would turn into equal-temperature constraints; after edge removal there
-//! are none and the smallest dihedral is 6.4° / 6.1° (MEASURED 2026-09-02;
-//! the assertion keeps 2x headroom). Radius-edge is still disclosed, not
-//! enforced — refinement is B2c.
+//! one- and four-fin comb prisms. The coordinate tie-break avoids flat
+//! tetrahedra on the one-fin mesh. Four fins still exercise the repair at
+//! the fin roots (bridge plan B2a). Both must reach the P1 solver without
+//! coplanar cells. The radius-edge ratio remains a diagnostic.
 
 use asupersync::types::Budget;
 use fs_exec::{CancelGate, Cx, ExecMode, StreamKey};
@@ -310,10 +307,14 @@ fn quality_census_matches_an_independent_computation_on_the_comb() {
             labeled.flat_repair().found,
             labeled.flat_repair().repaired + labeled.flat_repair().unrepaired
         );
-        assert!(
-            labeled.flat_repair().found > 0,
-            "the comb is the flat-tet fixture; if the kernel stops producing them, retire this pin"
-        );
+        if fins == 1 {
+            assert_eq!(labeled.flat_repair().found, 0, "one fin needs no repair");
+        } else {
+            assert!(
+                labeled.flat_repair().repaired > 0,
+                "the four-fin fixture must exercise flat-tet repair"
+            );
+        }
         assert_eq!(
             census.flat_tets,
             0,

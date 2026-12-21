@@ -1898,6 +1898,106 @@ fn tmesh_021_polygon_tiling_uses_existing_diagonals_without_refinement() {
     });
 }
 
+/// G0/G3/G5 (q61wp.46): a polygonal facet with one or more inner hole loops
+/// (`PolygonalFacet::with_holes`) recovers both when the annular region is
+/// already tiled in the Delaunay mesh (zero Steiner spend, hole interior
+/// triangles excluded) and when an encroaching point forces bisection in
+/// general position.
+#[test]
+#[allow(clippy::too_many_lines)]
+fn tmesh_022_holed_polygon_facet_recovery() {
+    with_cx(|cx| {
+        // (i) Zero-refinement existing annular tiling across both windings.
+        let mut pts = vec![
+            Point3::new(0.0, 0.0, 0.0),  // 0 outer
+            Point3::new(4.0, 0.0, 0.0),  // 1
+            Point3::new(4.0, 4.0, 0.0),  // 2
+            Point3::new(0.0, 4.0, 0.0),  // 3
+            Point3::new(1.0, 1.0, 0.0),  // 4 hole
+            Point3::new(3.0, 1.0, 0.0),  // 5
+            Point3::new(3.0, 3.0, 0.0),  // 6
+            Point3::new(1.0, 3.0, 0.0),  // 7
+            Point3::new(2.0, 2.0, 2.0),  // 8 apex above
+            Point3::new(2.0, 2.0, -2.0), // 9 apex below
+        ];
+        let segs = vec![
+            [0, 1],
+            [1, 2],
+            [2, 3],
+            [3, 0],
+            [4, 5],
+            [5, 6],
+            [6, 7],
+            [7, 4],
+        ];
+        for rev_hole in [false, true] {
+            let mut m = delaunay(&pts, cx).expect("holed square bipyramid builds");
+            let (sstats, _) =
+                recover_segments(&mut m, &segs, RecoveryOptions::default(), cx).expect("segs");
+            assert_eq!(sstats.unrecovered, 0);
+            let mut hole = vec![4, 5, 6, 7];
+            if rev_hole {
+                hole.reverse();
+            }
+            let facet = fs_mesh::PolygonalFacet::with_holes(vec![0, 1, 2, 3], vec![hole]);
+            let (fstats, fcorr) =
+                fs_mesh::recover_polygonal_facets(&mut m, &[facet], RecoveryOptions::default(), cx)
+                    .expect("holed facet recovery");
+            assert_eq!(fstats.recovered, 1);
+            assert_eq!(fstats.unrecovered, 0);
+            let ptsv = m.points();
+            let area: f64 = fcorr
+                .rows
+                .iter()
+                .map(|(f, _)| {
+                    let a = ptsv[f[0] as usize];
+                    let b = ptsv[f[1] as usize];
+                    let c = ptsv[f[2] as usize];
+                    0.5 * (b.x - a.x)
+                        .mul_add(c.y - a.y, -((c.x - a.x) * (b.y - a.y)))
+                        .abs()
+                })
+                .sum();
+            assert!(
+                (area - 12.0).abs() < 1e-9,
+                "recovered annular area {area} != 12.0 (rev_hole={rev_hole})"
+            );
+            assert!(m.audit(true).clean());
+        }
+
+        // (ii) Rotated general-position holed diaphragm with off-plane encroachers.
+        pts.push(Point3::new(0.5, 2.0, 0.25));
+        pts.push(Point3::new(3.5, 2.0, -0.25));
+        let rot_pts: Vec<Point3> = pts.into_iter().map(rotate_general_position).collect();
+        let run = |cx: &Cx<'_>| {
+            let mut m = delaunay(&rot_pts, cx).expect("rotated holed mesh");
+            let (_, _) =
+                recover_segments(&mut m, &segs, RecoveryOptions::default(), cx).expect("segs");
+            let facet =
+                fs_mesh::PolygonalFacet::with_holes(vec![0, 1, 2, 3], vec![vec![4, 5, 6, 7]]);
+            let (fstats, fcorr) =
+                fs_mesh::recover_polygonal_facets(&mut m, &[facet], RecoveryOptions::default(), cx)
+                    .expect("rotated holed facet recovery");
+            (m, fstats, fcorr.rows)
+        };
+        let (m1, st1, rows1) = run(cx);
+        let (m2, st2, rows2) = run(cx);
+        assert_eq!(st1.recovered, 1);
+        assert_eq!(st1.unrecovered, 0);
+        assert!(m1.audit(true).clean());
+        assert_eq!(m1.tets(), m2.tets());
+        assert_eq!(rows1, rows2);
+        assert_eq!(st1.to_json(), st2.to_json());
+
+        verdict(
+            "tmesh-022-holed-polygon-recovery",
+            true,
+            "PolygonalFacet with inner hole loops recovers exact annular area across hole windings and replays bitwise under general-position rotation",
+            FIXED_INPUT_SEED,
+        );
+    });
+}
+
 /// 3-4-5 rotation so an axis-aligned diaphragm becomes a general-position
 /// plane. Coordinates stay dyadic enough that Delaunay still builds.
 fn rotate_general_position(p: Point3) -> Point3 {

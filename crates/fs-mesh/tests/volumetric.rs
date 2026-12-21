@@ -124,6 +124,62 @@ fn unit_cube_is_one_solid_of_volume_one() {
     });
 }
 
+#[test]
+fn g1_bounded_split_projects_the_cube_and_reaudits_its_volume() {
+    with_cx(|cx| {
+        let seed = [0.5; 3];
+        let (vertices, region) = solid_box(1, seed, 0., 1., 0., 1., 0., 1.);
+        let original = volumetricize(UnverifiedPlc::new(vertices, vec![region]), policy(), cx)
+            .expect("unit cube");
+        let base = original.labeled();
+        let split = base
+            .refine_uniform_with_policy(&policy(), cx)
+            .expect("bounded split");
+        let plain = base.refine_uniform();
+        assert_eq!(split.positions(), plain.positions());
+        assert_eq!(split.tets(), plain.tets());
+        assert_eq!(split.source_faces(), plain.source_faces());
+        let seeds = [(RegionId(1), seed)];
+        let stretched = split
+            .project_boundary(
+                &|mut p, facets| {
+                    assert!(!facets.is_empty());
+                    p[0] *= 1.01;
+                    Ok(p)
+                },
+                &seeds,
+                0.1,
+                &policy(),
+                cx,
+            )
+            .expect("projected box");
+        assert!((stretched.witness().per_region_producer[0].1 - 1.01).abs() < 1e-12);
+        assert_eq!(stretched.labeled().tets(), split.tets());
+        assert!(
+            split
+                .project_boundary(&|_, _| Ok([0.; 3]), &seeds, 0.1, &policy(), cx)
+                .is_err()
+        );
+        assert!(
+            split
+                .project_boundary(&|p, _| Ok(p), &[], 0.1, &policy(), cx)
+                .is_err()
+        );
+        let mut cap = policy();
+        cap.max_vertices = split.positions().len() - 1;
+        assert!(matches!(
+            base.refine_uniform_with_policy(&cap, cx),
+            Err(VolumetricError::Budget { .. })
+        ));
+        cap = policy();
+        cap.max_tets = split.tets().len() - 1;
+        assert!(matches!(
+            base.refine_uniform_with_policy(&cap, cx),
+            Err(VolumetricError::Budget { .. })
+        ));
+    });
+}
+
 fn l_vertices() -> Vec<[f64; 3]> {
     // 8 bottom + 8 top of the [0,2]×[0,1]×[0,1] ∪ [0,1]×[1,2]×[0,1] solid.
     vec![
@@ -493,6 +549,71 @@ fn permutation_of_region_triangles_is_deterministic() {
         assert_eq!(a.labeled().tets(), b.labeled().tets());
         let _ = verts;
         let _ = spec;
+    });
+}
+
+#[test]
+fn permutation_of_vertices_and_regions_yields_identical_geometric_tets() {
+    with_cx(|cx| {
+        let a = box_vertices(0.0, 1.0, 0.0, 1.0, 0.0, 1.0);
+        let b = box_vertices(1.0, 2.0, 0.0, 1.0, 0.0, 1.0);
+        let (verts_ab, remaps_ab) = weld(&[a.clone(), b.clone()]);
+        let regions_ab = vec![
+            RegionSpec {
+                id: RegionId(1),
+                kind: RegionKind::Solid,
+                seed: [0.5, 0.5, 0.5],
+                triangles: remap_tris(&box_triangles(0), &remaps_ab[0]),
+            },
+            RegionSpec {
+                id: RegionId(2),
+                kind: RegionKind::Solid,
+                seed: [1.5, 0.5, 0.5],
+                triangles: remap_tris(&box_triangles(0), &remaps_ab[1]),
+            },
+        ];
+        let direct = volumetricize(UnverifiedPlc::new(verts_ab, regions_ab), policy(), cx)
+            .expect("direct two-region volumetricize");
+
+        // Weld in reverse region order (`b` before `a`) and declare RegionId(2)
+        // before RegionId(1), with triangle lists reversed inside each region.
+        let (verts_ba, remaps_ba) = weld(&[b, a]);
+        let mut tris_b = remap_tris(&box_triangles(0), &remaps_ba[0]);
+        tris_b.reverse();
+        let mut tris_a = remap_tris(&box_triangles(0), &remaps_ba[1]);
+        tris_a.reverse();
+        let regions_ba = vec![
+            RegionSpec {
+                id: RegionId(2),
+                kind: RegionKind::Solid,
+                seed: [1.5, 0.5, 0.5],
+                triangles: tris_b,
+            },
+            RegionSpec {
+                id: RegionId(1),
+                kind: RegionKind::Solid,
+                seed: [0.5, 0.5, 0.5],
+                triangles: tris_a,
+            },
+        ];
+        let permuted = volumetricize(UnverifiedPlc::new(verts_ba, regions_ba), policy(), cx)
+            .expect("permuted two-region volumetricize");
+
+        let geom_tets = |complex: &fs_mesh::AuditedLabeledTetComplex| {
+            let pos = complex.labeled().positions();
+            complex
+                .labeled()
+                .tets()
+                .iter()
+                .zip(complex.labeled().region_of_tet())
+                .map(|(tet, region)| (*region, tet.map(|v| pos[v as usize].map(f64::to_bits))))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            geom_tets(&direct),
+            geom_tets(&permuted),
+            "permuting vertex and region declaration order must yield identical canonical geometric tets"
+        );
     });
 }
 

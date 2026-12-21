@@ -389,13 +389,14 @@ pub fn mesh_outline(
             let size = options
                 .size_field
                 .map(|f| f(centre))
-                .unwrap_or(options.maximum_edge_m)
-                .min(options.maximum_edge_m);
+                .unwrap_or(options.maximum_edge_m);
             if !size.is_finite() || size <= 0.0 {
                 return Err(PlanarError::InvalidInput(
                     "size field must be positive finite",
                 ));
             }
+            // Validate the sample first: f64::min would hide NaN and +infinity.
+            let size = size.min(options.maximum_edge_m);
             let longest = (0..3)
                 .map(|i| distance(p[i], p[(i + 1) % 3]))
                 .fold(0.0_f64, f64::max);

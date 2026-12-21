@@ -214,19 +214,34 @@ impl Mesh {
 
     /// SoS orientation of the plane through the facet's three REAL
     /// vertices against query `p` (facet order as given).
+    ///
+    /// When the four points are not strictly coplanar, `orient3d` decides
+    /// directly. On exact coplanarity (`Sign::Zero`), tie-breaking ranks the
+    /// four vertices by lexicographic coordinate key (`coord_key`) with vertex
+    /// index only as a duplicate-point fallback, making the symbolic
+    /// perturbation invariant to input vertex numbering.
     pub(crate) fn facet_sees_sos(&self, f: [u32; 3], p: [f64; 3], p_idx: u32) -> Sign {
-        orient3d_sos(
-            self.coords(f[0]),
-            self.coords(f[1]),
-            self.coords(f[2]),
-            p,
-            [
-                u64::from(f[0]),
-                u64::from(f[1]),
-                u64::from(f[2]),
-                u64::from(p_idx),
-            ],
-        )
+        let (a, b, c) = (self.coords(f[0]), self.coords(f[1]), self.coords(f[2]));
+        let s = orient3d(a, b, c, p);
+        if s != Sign::Zero {
+            return s;
+        }
+        let keys = [
+            (coord_key(a), f[0]),
+            (coord_key(b), f[1]),
+            (coord_key(c), f[2]),
+            (coord_key(p), p_idx),
+        ];
+        let ranks: [u64; 4] = core::array::from_fn(|i| {
+            let mut r = 0u64;
+            for j in 0..4 {
+                if keys[j] < keys[i] {
+                    r += 1;
+                }
+            }
+            r
+        });
+        orient3d_sos(a, b, c, p, ranks)
     }
 
     pub(crate) fn facet_verts(&self, t: u32, i: usize) -> [u32; 3] {
@@ -336,11 +351,31 @@ impl Mesh {
         }
         let budget = 4 * self.tets.len() as u64 + 64;
         let mut steps = 0u64;
+        let coords_eq = |a: [f64; 3], b: [f64; 3]| {
+            a.into_iter()
+                .zip(b)
+                .all(|(x, y)| x.partial_cmp(&y) == Some(std::cmp::Ordering::Equal))
+        };
         'walk: loop {
+            if self.tets[t as usize]
+                .iter()
+                .any(|&v| v != GHOST && coords_eq(self.coords(v), p))
+            {
+                self.stats.walk_steps += steps;
+                return t;
+            }
             steps += 1;
             if steps > budget {
                 self.stats.exhaustive_locates += 1;
                 self.stats.walk_steps += steps;
+                if let Some(dup_tet) = (0..self.tets.len() as u32).find(|&c| {
+                    self.alive[c as usize]
+                        && self.tets[c as usize]
+                            .iter()
+                            .any(|&v| v != GHOST && coords_eq(self.coords(v), p))
+                }) {
+                    return dup_tet;
+                }
                 return (0..self.tets.len() as u32)
                     .find(|&c| self.alive[c as usize] && self.in_conflict(c, p, p_idx))
                     .expect("a distinct point conflicts with some tet");
@@ -480,7 +515,8 @@ impl Mesh {
             }
         }
         self.last_killed.clear();
-        self.last_killed.extend(cavity.iter().map(|&t| self.tets[t as usize]));
+        self.last_killed
+            .extend(cavity.iter().map(|&t| self.tets[t as usize]));
         for &t in &cavity {
             self.kill(t);
         }
@@ -559,11 +595,33 @@ fn morton(q: [u32; 3]) -> u64 {
     spread(q[0]) | (spread(q[1]) << 1) | (spread(q[2]) << 2)
 }
 
-/// BRIO insertion order: deterministic LCG shuffle, then doubling
-/// rounds, each round Morton-sorted (spatial locality for the walk
-/// without the pathological structure of a single global sweep).
+#[inline]
+fn ordered_f64_key(c: f64) -> u64 {
+    let bits = (if c == 0.0 { 0.0 } else { c }).to_bits();
+    if bits & (1_u64 << 63) != 0 {
+        !bits
+    } else {
+        bits ^ (1_u64 << 63)
+    }
+}
+
+/// Order-preserving IEEE-754 coordinate key (`-0.0` canonicalized to `+0.0`).
+#[inline]
+pub(crate) fn coord_key(p: [f64; 3]) -> [u64; 3] {
+    [
+        ordered_f64_key(p[0]),
+        ordered_f64_key(p[1]),
+        ordered_f64_key(p[2]),
+    ]
+}
+
+/// BRIO insertion order: deterministic LCG shuffle, then doubling rounds,
+/// each round Morton-sorted with coordinate tie-break.
 pub(crate) fn brio_order(points: &[[f64; 3]]) -> Vec<u32> {
     let n = points.len();
+    if n == 0 {
+        return Vec::new();
+    }
     let mut order: Vec<u32> = (0..n as u32).collect();
     let mut state = 0x1001_2026_0706_00AAu64;
     let mut next = || {
@@ -608,7 +666,7 @@ pub(crate) fn brio_order(points: &[[f64; 3]]) -> Vec<u32> {
     bounds.reverse(); // e.g. [32, 64, ..., n]
     let mut start = 0;
     for &b in &bounds {
-        order[start..b].sort_by_key(|&i| (code(i), i));
+        order[start..b].sort_by_key(|&i| (code(i), coord_key(points[i as usize]), i));
         start = b;
     }
     order

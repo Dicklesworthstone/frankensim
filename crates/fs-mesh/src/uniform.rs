@@ -81,12 +81,25 @@ pub(crate) fn split_uniform(
     tets: &[[u32; 4]],
     source_faces: &[([u32; 3], u32)],
 ) -> UniformSplit {
+    split_uniform_cancellable(positions, tets, source_faces, || Ok(()))
+        .expect("infallible checkpoint")
+}
+
+/// Same deterministic split, with a caller checkpoint at each cell and face.
+pub(crate) fn split_uniform_cancellable(
+    positions: &[[f64; 3]],
+    tets: &[[u32; 4]],
+    source_faces: &[([u32; 3], u32)],
+    mut checkpoint: impl FnMut() -> Result<(), crate::MeshError>,
+) -> Result<UniformSplit, crate::MeshError> {
+    checkpoint()?;
     let mut mids = Midpoints {
         by_edge: BTreeMap::new(),
         positions: positions.to_vec(),
     };
     let mut out: Vec<[u32; 4]> = Vec::with_capacity(tets.len().saturating_mul(8));
     for &[x0, x1, x2, x3] in tets {
+        checkpoint()?;
         let want = {
             let p = |v: u32| mids.positions[v as usize];
             orient3d(p(x0), p(x1), p(x2), p(x3))
@@ -129,6 +142,7 @@ pub(crate) fn split_uniform(
     }
     let mut faces = Vec::with_capacity(source_faces.len().saturating_mul(4));
     for &([a, b, c], parent) in source_faces {
+        checkpoint()?;
         let ab = mids.of(a, b);
         let bc = mids.of(b, c);
         let ca = mids.of(c, a);
@@ -137,11 +151,11 @@ pub(crate) fn split_uniform(
         faces.push(([ca, bc, c], parent));
         faces.push(([ab, bc, ca], parent));
     }
-    UniformSplit {
+    Ok(UniformSplit {
         positions: mids.positions,
         tets: out,
         source_faces: faces,
-    }
+    })
 }
 
 #[cfg(test)]
