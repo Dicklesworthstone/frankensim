@@ -19,6 +19,7 @@ import hashlib, json, math, re, struct, subprocess, sys
 from pathlib import Path
 import numpy as np
 from PIL import Image
+from lab_spectrum import log_spectrum_db
 
 CAMPAIGN = REFS = OUT = Path(".")  # set by configure(); tools/diagnose.py imports this module
 SR = 48000
@@ -281,19 +282,7 @@ F_LO, F_HI, ROWS = 40.0, 16000.0, 260
 
 
 def spec_db(x, cols=700):
-    n = 4096
-    hop = max(1, (len(x) - n) // (cols - 1))
-    win = np.hanning(n)
-    pad = np.concatenate([np.zeros(n // 2), x, np.zeros(n)])
-    frames = np.stack([pad[i * hop:i * hop + n] * win for i in range(cols)])
-    mag = np.abs(np.fft.rfft(frames, axis=1))
-    f = np.fft.rfftfreq(n, 1 / SR)
-    edges = np.geomspace(F_LO, F_HI, ROWS + 1)
-    out = np.empty((ROWS, cols))
-    for i in range(ROWS):
-        sel = (f >= edges[i]) & (f < edges[i + 1])
-        out[i] = mag[:, sel].max(axis=1) if sel.any() else np.array([np.interp(math.sqrt(edges[i] * edges[i + 1]), f, m) for m in mag])
-    return 20 * np.log10(out + 1e-12)
+    return log_spectrum_db(x, SR, cols, F_LO, F_HI, ROWS)
 
 
 def save(img, name):

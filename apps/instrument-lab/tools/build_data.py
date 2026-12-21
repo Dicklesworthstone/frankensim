@@ -16,6 +16,7 @@ import json, math, os, re, struct, subprocess, sys
 from pathlib import Path
 import numpy as np
 from PIL import Image
+from lab_spectrum import F_HI, F_LO, ROWS, spectrogram
 
 CAMPAIGN = Path(sys.argv[1])
 OUT = Path(sys.argv[2])
@@ -67,30 +68,6 @@ for k in range(256):
             u = (t - t0) / (t1 - t0)
             LUT[k] = [round(a + (b - a) * u) for a, b in zip(c0, c1)]
             break
-
-F_LO, F_HI, ROWS = 25.0, 16000.0, 300
-
-
-def spectrogram(x: np.ndarray, sr: int, cols: int):
-    """Log-frequency magnitude (dB re 1 Pa) on a fixed grid; returns (rows x cols)."""
-    n = 4096 if sr >= 44100 else 2048
-    hop = max(1, (len(x) - n) // max(1, cols - 1))
-    win = np.hanning(n)
-    pad = np.concatenate([np.zeros(n // 2), x, np.zeros(n)])
-    frames = np.stack([pad[i * hop:i * hop + n] * win for i in range(cols)])
-    mag = np.abs(np.fft.rfft(frames, axis=1)) * 2 / win.sum()
-    f = np.fft.rfftfreq(n, 1 / sr)
-    edges = np.geomspace(F_LO, min(F_HI, sr / 2 * 0.98), ROWS + 1)
-    out = np.zeros((ROWS, cols))
-    for r in range(ROWS):
-        lo, hi = edges[r], edges[r + 1]
-        sel = (f >= lo) & (f < hi)
-        if sel.any():
-            out[r] = mag[:, sel].max(axis=1)
-        else:
-            out[r] = np.array([np.interp(math.sqrt(lo * hi), f, m) for m in mag])
-    return 20 * np.log10(out + 1e-12)
-
 
 def save_spectrogram(db: np.ndarray, ref_db: float, name: str, span_db: float = 90.0):
     t = np.clip((db - (ref_db - span_db)) / span_db, 0, 1)
