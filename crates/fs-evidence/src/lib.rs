@@ -49,7 +49,11 @@ pub mod cinematic_sound;
 pub mod checkpoint;
 pub mod claim_class;
 pub mod color;
+/// Product-level stratified empirical coverage verification (`f85xj.7.4`).
+pub mod coverage;
 mod discrepancy;
+/// Multi-family auditable model-discrepancy estimation & identifiability (`f85xj.7.2`).
+pub mod discrepancy_models;
 pub mod falsify;
 pub mod identity;
 pub mod prediction_bundle;
@@ -77,8 +81,20 @@ pub use color::{
     color_of, compose, demotion_estimator_identity, intersect_domains, regime_demotion,
     validate_color_payload, verified_from,
 };
+pub use coverage::{
+    CoverageConfig, CoverageError, CoverageObservation, CoveragePartition, CoverageReport,
+    CoverageVerdict, MAX_COVERAGE_OBS, StratumCoverageSummary, clopper_pearson_interval,
+    verify_empirical_coverage, wilson_interval,
+};
 pub use discrepancy::{
     DiscrepancyBand, DiscrepancyModel, FidelityPair, FitError, ModelBracket, OutOfDomain,
+};
+pub use discrepancy_models::{
+    AuditedDiscrepancyFit, DEFAULT_CONFOUNDED_COLLINEARITY_COS, DEFAULT_WEAK_COLLINEARITY_COS,
+    DiscrepancyFamily, DiscrepancyFitConfig, DiscrepancyModelError, DiscrepancyObservation,
+    DiscrepancyPartition, DiscrepancyPrediction, FittedDiscrepancy, HeldOutValidationReport,
+    IdentifiabilityOutcome, LinearTrendModel, MAX_DISCREPANCY_OBS, MAX_PI_FEATURES,
+    MIN_OBS_PER_REGIME, RegimeBandStats, fit_and_validate_discrepancy,
 };
 pub use falsify::{
     AttemptRecord, ClaimContext, EstimatorBugCandidate, FalsifierAttempt, FalsifierHistory,

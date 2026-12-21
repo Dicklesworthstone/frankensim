@@ -1688,3 +1688,33 @@ All four serialized v1 schemas (`RUN_IDENTITY_BASIS_SCHEMA_VERSION_V1`,
   sandbox (E0.9c), or authenticate publisher signatures (TUF/verifier scope).
 - The legacy unreferenced `crates/fs-flyer/src/replay_identity.rs` copy is
   retained untouched pending explicit owner deletion approval (AGENTS.md RULE 1).
+
+## Multi-Family Discrepancy & Identifiability (`discrepancy_models`, `f85xj.7.2`)
+
+- **Claim**: `fit_and_validate_discrepancy` fits multiple auditable discrepancy
+  model families (`RegimeBinnedBand` enforcing `MIN_OBS_PER_REGIME`, and
+  `LinearPiTrend` ridge/OLS with coefficient standard errors and exact
+  linear-model predictive intervals), checks calibration-parameter vs
+  discrepancy-basis collinearity (`Identified`, `WeaklyIdentified`,
+  `Confounded`), demotes confounded fits unconditionally (`admitted = false`,
+  `authority_ceiling = None`), and evaluates the frozen model on strictly
+  disjoint `HeldOutValidation` rows (refusing calibration/held-out leakage or
+  partition violations). Deterministic canonical JSON and permutation-invariant
+  `fit_digest`.
+- **No-claim**: Even an admitted, identified discrepancy fit caps at
+  `Some(ColorRank::Estimated)` and refuses out-of-domain queries; good residual
+  fit never overrides parameter/discrepancy confounding.
+
+## Product-Level Stratified Empirical Coverage (`coverage`, `f85xj.7.4`)
+
+- **Claim**: `verify_empirical_coverage` evaluates advertised prediction
+  intervals on locked held-out populations (`Validation` / `BlindHoldout`),
+  unconditionally refusing `Calibration` leakage and duplicate observation IDs.
+  Every stratum reports `n`, `covered`, unweighted and weighted empirical rates,
+  exact finite-sample Clopper–Pearson and Wilson CIs (with optional Bonferroni
+  multiplicity adjustment across strata), and explicit `ThinMassInsufficient`
+  for thin strata (`n < min_stratum_samples`). Nominal aggregate coverage never
+  masks subgroup miscalibration (`demotion_triggered = true` whenever any
+  stratum fails). Permutation-invariant canonical JSON and `report_digest`.
+- **No-claim**: Aggregate passing coverage never validates unmeasured or thin
+  strata or authorizes retrospective interval tuning.
