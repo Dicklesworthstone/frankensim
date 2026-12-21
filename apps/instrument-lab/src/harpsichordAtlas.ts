@@ -1,6 +1,7 @@
 /** Projection and measurement tools. All indices address the selected
  * solve. The audio buffer is read-only, including in the spectrum view. */
 import type { Take, Probes } from "./harpsichord";
+import { hann, realSpectrum } from "./pressureSpectrum.ts";
 import { boardY, cavityY, type CrossSection, type View, type Layer } from "./harpsichordStage";
 
 const gold = "#ffc475",
@@ -1271,60 +1272,14 @@ export function wave(canvas: HTMLCanvasElement, d: Readout) {
 // Numerical FFT of the microphone, Hann weighted and calibrated to Pa
 // for a sinusoid centred on a bin. No audio node is connected to it.
 const N = 4096;
-const windowing = Float32Array.from({ length: N }, (_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / N));
-const reverse = Uint16Array.from({ length: N }, (_, i) => {
-  let j = 0;
-  for (let l = 1; l < N; l *= 2) {
-    j = (j << 1) | (i & 1);
-    i >>= 1;
-  }
-  return j;
-});
-// Each synchronous FFT returns a slice, so cached columns never share scratch.
-const fftReal = new Float32Array(N),
-  fftImaginary = new Float32Array(N);
+const microphone = realSpectrum(new Float32Array(hann(N)), { single: true, recurrence: true });
 function transform(data: Float32Array, sample: number, bins: number) {
-  const re = fftReal,
-    im = fftImaginary;
-  im.fill(0); // Bit reversal overwrites every real slot below.
-  for (let i = 0; i < N; i++) re[reverse[i]!] = (data[sample + i - N / 2] ?? 0) * windowing[i]!;
-  for (let stride = 1; stride < N / 2; stride *= 2) {
-    const a = -Math.PI / stride,
-      cs = Math.cos(a),
-      sn = Math.sin(a);
-    let x = 1,
-      y = 0;
-    for (let k = 0; k < stride; k++) {
-      for (let u = k; u < N; u += stride * 2) {
-        const v = u + stride,
-          b = re[v]! * x - im[v]! * y,
-          q = re[v]! * y + im[v]! * x;
-        re[v] = re[u]! - b;
-        im[v] = im[u]! - q;
-        re[u] = re[u]! + b;
-        im[u] = im[u]! + q;
-      }
-      [x, y] = [x * cs - y * sn, x * sn + y * cs];
-    }
-  }
-  // The last stage has one pair per k. Only its lower output feeds the
-  // requested bins, even for the full positive spectrum (bins = N / 2).
-  const a = -Math.PI / (N / 2),
-    cs = Math.cos(a),
-    sn = Math.sin(a);
-  let x = 1,
-    y = 0;
-  for (let k = 0; k < bins; k++) {
-    const v = k + N / 2,
-      b = re[v]! * x - im[v]! * y,
-      q = re[v]! * y + im[v]! * x;
-    re[k] = re[k]! + b;
-    im[k] = im[k]! + q;
-    [x, y] = [x * cs - y * sn, x * sn + y * cs];
-  }
+  const { re, im } = microphone(data, sample - N / 2, bins);
+  // Cache a separate column. The transform reuses scratch at the next sample.
+  const result = new Float32Array(bins);
   // 2 Pa FS, positive side ×2, Hann coherent gain 1/2.
-  for (let j = 0; j < bins; j++) re[j] = (Math.hypot(re[j]!, im[j]!) * 8) / N;
-  return re.slice(0, bins);
+  for (let j = 0; j < bins; j++) result[j] = (Math.hypot(re[j]!, im[j]!) * 8) / N;
+  return result;
 }
 const colours = [
   [9, 17, 27],

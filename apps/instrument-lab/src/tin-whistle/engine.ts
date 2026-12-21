@@ -1,4 +1,5 @@
 import wasmUrl from "./aeroacoustic.wasm?url";
+import { hann, realSpectrum } from "../pressureSpectrum.ts";
 import workletSource from "./whistle.worklet.js?raw";
 import clareDFsim from "../../../../data/instruments/descriptions/tin-whistle/clare-d-davies2006.fsim?raw";
 import lowGFsim from "../../../../data/instruments/descriptions/tin-whistle/low-g-whistle.fsim?raw";
@@ -280,8 +281,7 @@ export class DeviceHistory {
 
   analyzeAudio(): SpectrumReadout {
     const n = 2048;
-    const re = new Float64Array(n);
-    const im = new Float64Array(n);
+    const input = new Float64Array(n);
     let mean = 0;
     for (let i = 0; i < n; i++) mean += this.recentAudio[(this.recentPos + i) & 2047]!;
     mean /= n;
@@ -289,13 +289,12 @@ export class DeviceHistory {
     for (let i = 0; i < n; i++) {
       const v = this.recentAudio[(this.recentPos + i) & 2047]! - mean;
       rmsSq += v * v;
-      const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (n - 1)));
-      re[i] = v * w;
+      input[i] = v;
     }
     const rms = Math.sqrt(rmsSq / n);
     const splDb = rms > 1e-6 ? 20 * Math.log10(rms / 20e-6) : 0;
 
-    fftRadix2(re, im);
+    const { re, im } = receiverSpectrum(input);
 
     const binHz = RATE / n;
     const maxHz = 6000;
@@ -391,41 +390,7 @@ export class DeviceHistory {
   }
 }
 
-function fftRadix2(re: Float64Array, im: Float64Array): void {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      [re[i], re[j]] = [re[j]!, re[i]!];
-      [im[i], im[j]] = [im[j]!, im[i]!];
-    }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = (-2 * Math.PI) / len;
-    const wCos = Math.cos(ang);
-    const wSin = Math.sin(ang);
-    for (let i = 0; i < n; i += len) {
-      let wr = 1;
-      let wi = 0;
-      const half = len >> 1;
-      for (let k = 0; k < half; k++) {
-        const uR = re[i + k]!;
-        const uI = im[i + k]!;
-        const vR = re[i + k + half]! * wr - im[i + k + half]! * wi;
-        const vI = re[i + k + half]! * wi + im[i + k + half]! * wr;
-        re[i + k] = uR + vR;
-        im[i + k] = uI + vI;
-        re[i + k + half] = uR - vR;
-        im[i + k + half] = uI - vI;
-        const nextWr = wr * wCos - wi * wSin;
-        wi = wr * wSin + wi * wCos;
-        wr = nextWr;
-      }
-    }
-  }
-}
+const receiverSpectrum = realSpectrum(hann(2048, true), { recurrence: true });
 
 export class AeroacousticEngine {
   private preview: GenericWasmExports;

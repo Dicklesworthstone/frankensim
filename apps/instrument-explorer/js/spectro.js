@@ -3,6 +3,7 @@
 // work-in-progress renders) get the same kind of map computed here: Hann STFT, log-frequency rows, 80 dB under the clip's
 // own peak, magma colours.
 import { h } from './app.js';
+import { hann, realSpectrum } from './real-spectrum.js';
 
 const TICKS_HZ = [50, 100, 200, 500, 1000, 2000, 5000, 10000, 20000];
 
@@ -168,42 +169,6 @@ function magma(v) {
   return [a[0] + f * (b[0] - a[0]), a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2])];
 }
 
-/** In-place radix-2 FFT of (re, im), length a power of two. */
-function fft(re, im) {
-  const n = re.length;
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
-    }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const ang = (-2 * Math.PI) / len;
-    const wr = Math.cos(ang);
-    const wi = Math.sin(ang);
-    for (let i = 0; i < n; i += len) {
-      let cr = 1;
-      let ci = 0;
-      for (let k = 0; k < len / 2; k++) {
-        const a = i + k;
-        const b = a + len / 2;
-        const tr = re[b] * cr - im[b] * ci;
-        const ti = re[b] * ci + im[b] * cr;
-        re[b] = re[a] - tr;
-        im[b] = im[a] - ti;
-        re[a] += tr;
-        im[a] += ti;
-        const nr = cr * wr - ci * wi;
-        ci = cr * wi + ci * wr;
-        cr = nr;
-      }
-    }
-  }
-}
-
 /** A log-frequency magma spectrogram of an AudioBuffer on a canvas; returns {canvas, fLo, fHi, duration}. */
 export function computeMap(buffer, { width = 1000, rows = 300, fLo = 40, fHi = 16000, spanDb = 80 } = {}) {
   const sr = buffer.sampleRate;
@@ -217,22 +182,14 @@ export function computeMap(buffer, { width = 1000, rows = 300, fLo = 40, fHi = 1
   const size = sr > 60000 ? 8192 : 4096;
   const cols = Math.max(1, Math.min(width, Math.floor(n / 64)));
   const hop = n / cols;
-  const win = new Float32Array(size).map((_, i) => 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (size - 1)));
+  const transform = realSpectrum(new Float32Array(hann(size, true)), { recurrence: true });
   // Each output row reads the bin at its log-spaced frequency, interpolated between neighbouring bins.
   const rowBin = new Float32Array(rows).map((_, r) => (fLo * (fHi / fLo) ** (1 - r / (rows - 1)) * size) / sr);
   const db = new Float32Array(cols * rows);
-  const re = new Float64Array(size);
-  const im = new Float64Array(size);
   let peak = -Infinity;
   for (let c = 0; c < cols; c++) {
     const centre = Math.round((c + 0.5) * hop);
-    re.fill(0);
-    im.fill(0);
-    for (let i = 0; i < size; i++) {
-      const k = centre - size / 2 + i;
-      if (k >= 0 && k < n) re[i] = mono[k] * win[i];
-    }
-    fft(re, im);
+    const { re, im } = transform(mono, centre - size / 2);
     for (let r = 0; r < rows; r++) {
       const b = rowBin[r];
       const i = Math.floor(b);

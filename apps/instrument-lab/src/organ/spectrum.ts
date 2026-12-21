@@ -1,35 +1,14 @@
 import {note} from "./study";
+import {pressureLines} from "../pressureSpectrum.ts";
 
 // Same 85.33 ms centred Hann analysis as the cello, here on the actual
 // 48 kHz microphone channels. One-sided peak Pa for a bin-centred sinusoid.
 // No processing node or live audio clock is involved in a measurement.
 const N=4096, hop=1440, rows=100, bins=384, hz=48000/N;
-const cosine=Float64Array.from({length:N},(_,i)=>Math.cos(2*Math.PI*i/N));
-const sine=cosine.map((_,i)=>-Math.sin(2*Math.PI*i/N));
-const windowPa=cosine.map(x=>(1-x)*4/N); // .5 Hann · 2 Pa full scale · 4/N
-const reverse=new Uint16Array(N);
-for(let i=1;i<N;i++)reverse[i]=(reverse[i>>1]!>>1)|((i&1)*N/2);
 const db=(x:number)=>20*Math.log10(Math.max(1.e-6,x));
-// Only the result escapes this synchronous transform. Bit reversal writes
-// every real slot, so only the imaginary part needs clearing between calls.
-const re=new Float64Array(N),im=new Float64Array(N);
+const measure=pressureLines(N,bins+1,2); // PCM full scale is 2 Pa.
 export function pressureBands(input:Float32Array,frame:number) {
-  im.fill(0);
-  for(let i=0;i<N;i++)re[reverse[i]!]=(input[frame+i-N/2]??0)*windowPa[i]!;
-  // Each doubling of the butterfly width halves the exact phase step N/n.
-  for(let n=2,stride=N>>1;n<=N;n*=2,stride>>=1){
-    const half=n>>1;
-    for(let a=0;a<N;a+=n)for(let j=a,phase=0;j<a+half;j++,phase+=stride){
-      const k=j+half;
-      const real=re[k]!*cosine[phase]!-im[k]!*sine[phase]!;
-      const imag=re[k]!*sine[phase]!+im[k]!*cosine[phase]!;
-      re[k]=re[j]!-real;im[k]=im[j]!-imag;
-      re[j]=re[j]!+real;im[j]=im[j]!+imag;
-    }
-  }
-  const result=new Float32Array(bins+1);
-  for(let i=1;i<=bins;i++)result[i]=Math.sqrt(re[i]!**2+im[i]!**2);
-  return result;
+  return measure(input,frame-N/2);
 }
 
 export function waterfall(canvas:HTMLCanvasElement,seek:(sec:number)=>void){

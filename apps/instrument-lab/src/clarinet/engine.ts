@@ -1,4 +1,5 @@
 import url from "./wind.wasm?url";
+import { hann, realSpectrum } from "../pressureSpectrum.ts";
 import source from "./voice.worklet.js?raw";
 import chartText from "../../../../data/instruments/geometry/clarinet-buffet-prestige-1981-taillard2016/fingerings.tsv?raw";
 import extraText from "../../../../data/instruments/descriptions/clarinet/performances/chromatic-fingerings.tsv?raw";
@@ -83,36 +84,18 @@ export const WINDOW = 768; // 16 ms of the unscaled 48 kHz receiver
 export const SPECTRUM = 4096;
 export type Spectrum = { sound: Float64Array; bore?: Float64Array };
 
-function hann(i:number,n:number) {
-  return 2*(1-Math.cos(2*Math.PI*i/(n-1)))/(n-1);
+// An unwindowed impulse has unit spectrum. The symmetric Hann has sum
+// (n-1)/2, so the one-sided peak amplitude uses 4/(n-1) and half that at DC.
+function measurement(n:number, window:boolean) {
+  const weights=window ? hann(n,true).map(w=>w*4/(n-1)) : new Float64Array(n).fill(1);
+  return realSpectrum(weights,{recurrence:true});
 }
-const receiverWindow=Float64Array.from({length:SPECTRUM},(_,i)=>hann(i,SPECTRUM));
-
-// Radix-2 transform for the two display traces. A pulse has unit spectrum.
-// For the receiver use the one-sided peak amplitude of a Hann-windowed tone.
+const receiver=measurement(SPECTRUM,true);
 export function magnitude(samples:Float32Array,window:boolean) {
-  const n=samples.length, re=new Float64Array(n), im=new Float64Array(n);
-  const weights=window && n===SPECTRUM ? receiverWindow : undefined;
-  for(let i=0,j=0;i<n;i++) {
-    const h=weights?.[i] ?? (window ? hann(i,n) : 1);
-    re[j]=h*samples[i]!;
-    let bit=n>>1;
-    while(j&bit){j^=bit;bit>>=1;}
-    j^=bit;
-  }
-  for(let m=1;m<n;m*=2) {
-    const step=-Math.PI/m, c=Math.cos(step), s=Math.sin(step);
-    for(let base=0;base<n;base+=2*m) {
-      let a=1,b=0;
-      for(let k=base;k<base+m;k++) {
-        const l=k+m,x=a*re[l]!-b*im[l]!,y=b*re[l]!+a*im[l]!;
-        re[l]=re[k]!-x; im[l]=im[k]!-y;
-        re[k]=re[k]!+x; im[k]=im[k]!+y;
-        const next=a*c-b*s; b=b*c+a*s; a=next;
-      }
-    }
-  }
+  const n=samples.length;
+  const transform=window && n===SPECTRUM ? receiver : measurement(n,window);
   const result=new Float64Array(Math.ceil(4000*n/(window?RATE:3*RATE))+1);
+  const {re,im}=transform(samples,0,result.length);
   for(let i=0;i<result.length;i++)result[i]=Math.hypot(re[i]!,im[i]!);
   if(window)result[0]=result[0]!/2;
   return result;

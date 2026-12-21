@@ -1,17 +1,8 @@
 // A trailing inlet-pressure window for both the recorded and live instrument.
 // 768 samples per column matches the packet returned by the audio worklet.
+import {closedOpenModes,pressureLines} from "./pressureSpectrum.ts"
 export const windowSize=4096
-// Trapezoidal projection on the first eight pressure shapes of a tube
-// closed at one end. Each basis vector has squared norm 31/2 on this grid.
-export const shapes=Array.from({length:8},(_,i)=>
-  Float64Array.from({length:32},(_,j)=>Math.cos((2*i+1)*Math.PI*j/62)))
-export function projectColumn(p:Float32Array){
-  return shapes.map(shape=>{
-    let sum=0
-    for(let j=0;j<32;j++)sum+=p[j]!*shape[j]!*(j===0||j===31?.5:1)
-    return sum/15.5
-  })
-}
+export const {shapes,project:projectColumn}=closedOpenModes(32,8)
 export function orderAt(x:number,y:number,w:number,h:number){
   if(x<12||x>=w-12||y<h*.70||y>h-6)return
   return Math.floor(8*(x-12)/(w-24))
@@ -25,37 +16,15 @@ export function timeOffset(x:number,y:number,w:number,h:number){
   return Math.round(span*((x-left)/(w-left-inset)-.5))
 }
 const bin=rate/windowSize
-const phase=Float64Array.from({length:windowSize},(_,i)=>2*Math.PI*i/windowSize)
-const cos=phase.map(a=>Math.cos(a)),sin=phase.map(a=>Math.sin(a))
-const order=new Uint16Array(windowSize)
-for(let i=1;i<windowSize;i++)order[i]=(order[i>>1]!>>1)+(i&1)*windowSize/2
-const re=new Float64Array(windowSize),im=new Float64Array(windowSize)
-
-const periodic=cos.map(x=>.5-.5*x)
-// Retain the symmetric window of the shorter, instantaneous bar display.
-const symmetric=Float64Array.from({length:windowSize/2},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/(windowSize/2-1)))
-export function pressureBands(samples:Float32Array){return transform(samples,periodic,515)}
-export function pressureBars(samples:Float32Array){return transform(samples,symmetric,86)}
-
-// Radix-2 FFT. Reverse 11 bits for the short window by indexing the
-// 12-bit table at even positions. The two views share roots and scratch.
-function transform(samples:Float32Array,weights:Float64Array,count:number){
-  const n=weights.length,stride=windowSize/n
-  if(samples.length!==n)throw Error('Incomplete inlet pressure window')
-  im.fill(0,0,n)
-  for(let i=0;i<n;i++)re[order[i*stride]!]=samples[i]!*weights[i]!
-  for(let half=1;half<n;half*=2){
-    const inc=windowSize/(2*half)
-    for(let i=0;i<n;i+=2*half)for(let j=i,k=0;j<i+half;j++,k+=inc){
-      const l=j+half,x=re[l]!*cos[k]!+im[l]!*sin[k]!,y=im[l]!*cos[k]!-re[l]!*sin[k]!
-      re[l]=re[j]!-x;im[l]=im[j]!-y
-      re[j]=re[j]!+x;im[j]=im[j]!+y
-    }
-  }
-  // A periodic Hann gives P*N/4 for a bin-centred sinusoid of peak P.
-  const a=new Float32Array(count)
-  for(let i=1;i<count;i++)a[i]=Math.sqrt(re[i]!**2+im[i]!**2)*4/n
-  return a
+const periodic=pressureLines(windowSize,515)
+const symmetric=pressureLines(windowSize/2,86,1,true)
+export function pressureBands(samples:Float32Array){
+  if(samples.length!==windowSize)throw Error('Incomplete inlet pressure window')
+  return periodic(samples)
+}
+export function pressureBars(samples:Float32Array){
+  if(samples.length!==windowSize/2)throw Error('Incomplete inlet pressure window')
+  return symmetric(samples)
 }
 
 export function strongestBand(a:Float32Array){
