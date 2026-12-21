@@ -1,12 +1,14 @@
 {
   "description": "Adult study hand. Identical link dimensions on each side. No subject-specific measurements.",
   "sources": {
+    "nail_density_kg_m3": "Nail at 55% RH, 1.33 g/cm3, material data table, https://en.inrs.fr/dam/jcr%3A67f7facc-350e-4875-a4d9-d301ed3a29c2/19-OTTOSSON-LINDELL-FingertipModel_F.pdf#page=9",
     "mass_g": "Non-thumb link masses from Table 1, https://ms.copernicus.org/articles/11/357/2020/ms-11-357-2020.pdf#page=4",
     "deep_mm, superficial_mm": "FDP, FDS and FPL moment arms from Fig. 2, Franko et al., https://orrinfrankomd.com/wp-content/uploads/2016/02/Flexor-Moment-Arm-J-Biomechanics-11.pdf#page=4. A zero denotes an uncrossed joint.",
     "link_mm": "Assumed distances to successive joint centres and loaded distal pad. The thumb starts at CMC, the fingers at MCP.",
     "assumed": "Thumb masses, nail span including bed compliance, overlap, engaged strip width, thickness, modulus, pad depth, calluses, friction, extensor and intrinsic paths, activation and passive restraint parameters are illustrative."
   },
   "nail_modulus_Pa": 3000000000,
+  "nail_density_kg_m3": 1330,
   "friction": 0.69,
   "callus_m": {"left_thumb": 0.00032, "left_finger": 0.00063, "right": 0.00024},
   "digits": [

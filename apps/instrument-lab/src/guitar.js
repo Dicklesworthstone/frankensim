@@ -19,7 +19,7 @@ const elapsed=t=>Math.floor(t/(60*RATE))+":"+String(Math.floor(t/RATE)%60).padSt
 const views={
   whole:["The instrument","Six strings, one body","Watch the quiet strings. A pluck moves the bridge beneath all six, so even a string the player missed can pick up energy."],
   hands:["The player","Under the fingertip","Try Next pull, then play at 1/400×. The callus rolls away until the string slips free. Anatomy reveals the flexors under the skin and the pad flattening against the wire."],
-  release:["The attack","Over the edge","The nail bends as it pushes. Its curve shortens the reach of the tip. Catch a release, then step back one sample to see the last load on the string."],
+  release:["The attack","Over the edge","Catch a release, then step back a few samples. The dark mark tracks twist in the string. Watch the force arrow turn as the string leaves the rounded tip."],
   plate:["The soundboard","The bridge gives back","Gold and teal mark opposite motions of the top. Below zero, power flows back from the saddle into the selected string. Turn on Motion to lift the surface."],
   inside:["The cutaway","A diagonal in the fan","Eleven supports stiffen the top. Look across the hole at the long diagonal. It ties the two sides together at different distances from the bridge. The deeper bars support the back."],
   modes:["Plate and air","Where the top bends","Pick one of the first sixteen shapes. Opposite colours move in opposite directions. The shape is fixed, while the bars show how much energy the player puts into each mode."],

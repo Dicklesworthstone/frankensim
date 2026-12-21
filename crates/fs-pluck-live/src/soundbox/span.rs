@@ -491,6 +491,31 @@ impl Span {
         x
     }
 
+    /// A kick at this same patch changes its next displacement by c F.
+    /// Hold the supports and axial load fixed for this contact prediction.
+    pub fn predict(&self, p: &Patch, point: f64) -> super::rounded::Follower {
+        let mut free = [0.; 2];
+        let mut c = 0.;
+        for (i, h) in self.terms[..self.count].iter().enumerate() {
+            for (v, [x, speed]) in free.iter_mut().zip(h.motion) {
+                *v += p.q[i] * ((h.pole.a - 1.) * x + h.pole.b * speed);
+            }
+            c += DT * p.q[i] * h.pole.b * p.v[i];
+        }
+        let rolling = if self.twist > 0. {
+            point * (self.length - point) / (self.twist * self.length)
+        } else {
+            0.
+        };
+        super::rounded::Follower {
+            increment: free,
+            compliance: c,
+            radius: 0.5 * self.card[7],
+            rolling,
+            ..Default::default()
+        }
+    }
+
     /// Static compliance at one patch to a unit load on another.
     pub fn flexibility(&self, load: &Patch, sense: &Patch) -> f64 {
         (0..self.count).map(|i| load.q[i] * sense.q[i]).sum()

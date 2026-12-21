@@ -56,7 +56,7 @@ export function cards(a, name, live=false) {
     throw Error("Wrong pressure layout");
   const drive=rows=>rows.flatMap(project);
   return new Float64Array([...wires.flat(),...Array(10*pad.length).fill(0),
-    ...modes,...a.player.digits.flat(),...rays.flat(),...drive(basis),...taps.flat(),
+    ...modes,...a.player.digits.flat(),a.player.nailDensity??0,a.player.nailFriction??0,...rays.flat(),...drive(basis),...taps.flat(),
     ...drive(reflected.basis),...reflected.window,...reflected.poles.flat(),...reflected.paths.flat(2),
     ...torsion,...pad,...axial,...pad,...longitudinal,...pad,...winding,...pad,b.running??0]);
 }
@@ -181,7 +181,7 @@ export class Guitar {
     if(b.box_section_size()!==SECTION)throw Error("Wrong wire section size");
     this.section=new Float32Array(b.memory.buffer,b.box_section(128),SECTION);
     this.sample = this.cursor = 0;
-    this.events=live?[]:gestures(assembly.player,name==="bridge",assembly[name==="gold"?"gold":"wood"].wires);
+    this.events=live?[]:assembly.commands??gestures(assembly.player,name==="bridge",assembly[name==="gold"?"gold":"wood"].wires);
   }
   save() {
     if (!this.b.box_checkpoint(false)) throw Error("Cannot save");

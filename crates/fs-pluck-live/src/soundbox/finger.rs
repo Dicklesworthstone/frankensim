@@ -4,12 +4,13 @@
 use super::{
     DT, Leaf, PI, cushion,
     digit::{self, Digit},
+    rounded::Strip,
     span::{Grip, Patch, Span, Traction},
 };
 
 pub const PROBES: usize = 12;
 pub const WIDTH: usize = 11;
-pub const STATE: usize = WIDTH + digit::DOF + 7;
+pub const STATE: usize = WIDTH + digit::DOF + 12;
 
 #[derive(Clone, Copy, PartialEq, Default)]
 pub enum Action {
@@ -35,6 +36,10 @@ pub struct Finger {
     pub action: Action,
     model: Digit,
     nail: Option<Leaf>,
+    strip: Option<Strip>,
+    tip: [f64; 3],
+    motor: [f64; 2],
+    friction: f64,
     joints: [f64; digit::DOF],
     age: f64,
     start: f64,
@@ -132,6 +137,16 @@ impl Finger {
         };
         let nail = (action == Action::Stroke)
             .then(|| Leaf::rectangular(card[12], card[13], card[14], card[15], card[16]));
+        let density = hand[5 * digit::DIM];
+        let mut strip = None;
+        if let Some(leaf) = nail
+            && density > 0.
+        {
+            strip = Strip::new(leaf, card[14], card[15], density);
+            if strip.is_none() {
+                return false;
+            }
+        }
         let x = span.length_at(pose[9]);
         let start = if left {
             span.clearance(span.fret, x).max(0.)
@@ -143,6 +158,8 @@ impl Finger {
             pose,
             action,
             nail,
+            strip,
+            friction: hand[5 * digit::DIM + 1],
             start,
             ..Self::default()
         };
@@ -184,6 +201,8 @@ impl Finger {
             self.side = h[4];
             self.pressure = h[5];
             self.landing = h[6];
+            self.tip = [h[7], h[8], h[9]];
+            self.motor = [h[10], h[11]];
         } else if self.action == Action::Clear {
             buffer.fill(0.);
         } else {
@@ -197,6 +216,11 @@ impl Finger {
                 self.side,
                 self.pressure,
                 self.landing,
+                self.tip[0],
+                self.tip[1],
+                self.tip[2],
+                self.motor[0],
+                self.motor[1],
             ]);
         }
         true
@@ -244,6 +268,7 @@ impl Finger {
         probe: &mut [f32],
         passage: Option<f64>,
         traction: Option<&mut Traction>,
+        mut pin: super::rounded::Follower,
     ) -> Option<[f64; 2]> {
         let leaf = self.nail?;
         let offset = self.model.offset(&self.joints);
@@ -275,7 +300,7 @@ impl Finger {
         };
         let y = dot(along, dz) + sweep;
         if passage.is_some() && y < -self.model.radius() - 2. * leaf.overlap {
-            self.surface = [advance, sweep, 0., 0., x, y, advance - 0.00045, self.age];
+            self.surface = [advance, sweep, 0., 0., x, y, advance - 0.00045, 0.];
             self.last = y;
             self.side = y;
             self.airborne(probe);
@@ -332,12 +357,32 @@ impl Finger {
         {
             return None;
         }
-        let tip = if covered {
+        let tip = if let Some(strip) = self.strip {
+            let motor = [x - shank - dot(normal, pos), h - dot(along, pos)];
+            // During a brush, follow the root even while only the pulp
+            // is exposed. Otherwise the transverse gap to the previous
+            // wire enters the first sticking trial as one step of slip.
+            let previous = std::mem::replace(&mut self.motor, motor);
+            if covered {
+                Default::default()
+            } else {
+                let free = pin.increment;
+                let delta = [
+                    dot(normal, free) + pin.compliance * normal_pad,
+                    dot(along, free) + pin.compliance * friction,
+                ];
+                pin.position = [x - shank + delta[0], h + delta[1]];
+                let last = if self.age == 0. { motor } else { previous };
+                pin.increment = std::array::from_fn(|i| delta[i] + motor[i] - last[i]);
+                pin.friction = self.friction;
+                strip.step(&mut self.tip, DT, pin)?
+            }
+        } else if covered {
             Default::default()
         } else {
             leaf.touch(shank, [x, y])
         };
-        let escaped = tip.released || y >= leaf.overlap;
+        let escaped = tip.released || (self.strip.is_none() && y >= leaf.overlap);
         let n = if escaped {
             0.
         } else {
@@ -349,7 +394,26 @@ impl Finger {
             n * normal[1] + tangential * along[1],
         ];
         self.side = y;
-        self.surface = [advance, sweep, force[0], force[1], x, y, shank, self.age];
+        // Plot the same end-of-step cylinder as the strip solve. The
+        // last ordinate of a stroke is signed surface travel from twist.
+        let [face, station] = if self.strip.is_some() && !covered {
+            [
+                shank + pin.position[0] + pin.compliance * tip.force[0],
+                pin.position[1] + pin.compliance * tip.force[1] - (leaf.length - leaf.overlap),
+            ]
+        } else {
+            [x, y]
+        };
+        self.surface = [
+            advance,
+            sweep,
+            force[0],
+            force[1],
+            face,
+            station,
+            shank,
+            self.tip[2],
+        ];
         self.pressure = if escaped { 0. } else { pulp };
         let axial = if escaped { 0. } else { drag };
         if let Some(p) = traction {
@@ -369,6 +433,7 @@ impl Finger {
         };
         trace[4] = tip.bend as f32;
         if escaped {
+            self.tip = [0.; 3];
             trace[9] = 1.;
             self.action = Action::Clear;
         } else if passage.is_none() && u > 1.55 {

@@ -130,6 +130,22 @@ For a new pluck on a moving string, the pad begins on the near side of
 the wire with zero initial compression. The wire can then move into or
 away from the pad. A brush instead approaches across the string array.
 
+After the five digit cards, supply strip density in kg/m³ and the
+dimensionless coefficient of friction on its hard surface. Zero density
+retains the massless point contact. With positive density the rounded
+strip in `fs-tribo::flexural_detent` bends and recoils under a wire of
+finite radius. The transverse modes supply the free displacement and
+the change per newton at the contact patch, with the end motion and
+axial load held fixed during this prediction. Friction turns the wire
+against the torsional stiffness of the lengths on both sides. The
+inferred twist neglects exchange with rolling at a fret. Checkpoints
+carry strip motion, surface travel and the previous root position.
+For a stroke, entries 8 and 9 of the zero-based digit section report
+the predicted near face and station offset in the digit frame. Entry
+11 gives signed surface travel from twist. All three are in metres.
+The edge trace measures projected clearance of the two outlines.
+The load can vanish before the outlines clear.
+
 `box_touch` kind 6 returns a pad to a vibrating span. Use the stroke
 posture, depth of 0.1 to 2 mm past the equilibrium line and duration
 of 45 to 300 ms in place of the angle. The unloaded pad starts 3.5 mm
@@ -196,8 +212,8 @@ the energy and both directions of slip.
 
 The moving contact uses a fixed reference station for the mode
 shapes. Only the gripping jaw includes the omitted modes as a static
-compliance. A catch uses a single massless edge. We do not resolve
-the sliding skin within a turn, sliding friction on the nail,
+compliance. A catch on a winding uses a single massless edge. We do
+not resolve the sliding skin within a turn, nail material damping,
 spatial variation of the geometric strain drive, or identification
 of the axial damping of a specific cable.
 

@@ -366,10 +366,15 @@ def wrist_path(seats, events, samples, extended=False):
     return dict(step=step,knots=np.round(np.stack([left,across,right,roll,turn],axis=1),4).tolist())
 
 
-def anatomy():
-    """Pack the shared hand in fs_biomech::digit order, SI throughout."""
+def hand_card():
     path = Path(__file__).resolve().parents[3] / "data/anatomy/human/hand.json"
-    hand = json.loads(path.read_text(encoding="utf-8"))
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def anatomy(hand=None):
+    """Pack the shared hand in fs_biomech::digit order, SI throughout."""
+    if hand is None:
+        hand = hand_card()
     callus = hand["callus_m"]
     cards = []
     for digit in hand["digits"]:

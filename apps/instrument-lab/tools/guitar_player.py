@@ -5,7 +5,7 @@ The clock is written separately for the two statements of each strain.
 """
 from pathlib import Path
 from csv import DictReader
-from guitar_hands import arrange, anatomy, occupations, wrist_path
+from guitar_hands import arrange, anatomy, hand_card, occupations, wrist_path
 
 OPEN = (38,45,50,55,59,64)
 # Retain the dropped sixth for this particular score. Additional basses
@@ -162,7 +162,7 @@ def right_hand(take, bar, phase):
 # an interpretation of the eight breaks in this performance. In each
 # return the hand rolls down at a different station along the string.
 # Wait to lift the left hand until the right has made contact.
-STILL = {"pause": (.89,.90,.87,.84), "close": (.2,.225,.34,.18)}
+STILL = {"pause": (.89,.90,.87,.84), "close": (.32,.335,.34,.18)}
 # At both A cadences land between the fifth and sixth partial nodes
 # of open D (130 and 108.3 mm). Directly on a node the palm can leave
 # that partial singing even with the string firmly under the hand.
@@ -186,6 +186,14 @@ def approach(take,bar,kind,i,finger,s):
         if i==6 and take<2 and bar in (1,3):
             # Move toward the sound hole. Middle on II, index on IV.
             return (32,24)[take]+(58 if bar==1 else 49), .46 if finger==2 else .91
+        if take<2 and bar in (1,3):
+            # Start farther up the string. Let the ring finger come
+            # back obliquely on the second E before shifting to VII.
+            shift=((41,10),(13,38))[take][bar//2]
+            angle=(1.,1.,.71,.33)[finger]
+            if finger==3 and i>=4:
+                angle=(.62,.52)[take]
+            return shift,angle
         return ((32,24,20,26)[take] if i==6 else 0), TURN_TOUCH[finger][1]
     if kind=="fall":
         row=bar//2-1
@@ -216,7 +224,7 @@ def approach(take,bar,kind,i,finger,s):
     if kind=="cascade":
         return (11,21,24)[bar-31-home], (.91,.9,.82,.66)[finger]
     if kind=="close":
-        return 18,.85
+        return (0,.74) if not home else (18,.85)
     return 0,1.
 
 
@@ -230,6 +238,17 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
         # Hold the C or G through the passing note, then take it again
         # under the final turn. In B7 the ring finger works on one wire.
         slurred = bar==7 and take>=2
+        if take<2 and bar in (1,3):
+            # D leads. Brush B on the way in. The first C speaks
+            # independently. Its much shorter repeat leaves room for E.
+            if i==0:
+                return (1.40,.62,.67)[voice], (.41 if low else gap), TURN_SPREAD[take][bar]
+            if i<5:
+                return (1.11,1.24,.50,1.23)[i-1], (gap+.015,gap+.011,1.8*gap,gap+.086)[i-1], 5
+            if i==5:
+                if low:
+                    return .37,(.113,.134)[take],2
+                return 1.20,gap*(.72,.79)[take],2
         if i == 0:
             return (.91 if low else 1.22), (.41 if low else .175 if slurred else gap), TURN_SPREAD[take][bar]
         if i < 5:
@@ -372,7 +391,7 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
         spread=((11,5,12),(4,11,7),(5,2,7),(8,4,11))[take][row]
         return depth,hold,spread
     if kind == "close":
-        return (1.03,.94,1.,.82)[take], STILL[kind][take]+.042, 0
+        return (1.46,1.33,1.,.82)[take], STILL[kind][take]+.042, 0
     raise ValueError(kind)
 
 
@@ -595,6 +614,14 @@ def performance(extended=False):
                         weight*=.8
                         angle=.8
                     touch = point + (8,1,-2,-5)[finger] + shift
+                    if take<2 and j==32:
+                        # Draw the last two groups toward the saddle.
+                        tail=strain[j+1][0][0]-when
+                        touch-=87*max(0.,1.-tail/.67)
+                    if take<2 and kind=="close":
+                        # Thumb 81 mm from the saddle, just before the
+                        # first node of the eighth partial on open D.
+                        touch=35.
                     if take>=2 and j in (27,31) and i in (2,3):
                         touch=140+(8,1,-2,-5)[finger]
                     events.append([round(t*48000),s,f,round((t+hold)*48000),
@@ -649,5 +676,8 @@ def performance(extended=False):
     for seat in seats:
         if seat[0] <= covers[-1][0] < seat[1]:
             seat[1] = samples
-    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(),covers=covers,plants=plants,
+    hand=hand_card()
+    # Assumed polished nail on the string. The skin has its own coefficient.
+    return dict(bars=bars,events=events,seats=seats,samples=samples,tuning=tuning,digits=anatomy(hand),
+                nailDensity=hand["nail_density_kg_m3"],nailFriction=.20,covers=covers,plants=plants,
                 wrist=wrist_path(seats,events,samples,extended),rock=rocking(events,seats,bars,tuning))

@@ -1,6 +1,7 @@
 //! Bidirectional finite-leaf and modal soundbox ports. All quantities SI.
 //! The two polarisations see different columns of the *same* power map.
 //! A string coordinate is relative to the affine lift of its moving end.
+use super::flexural_detent::rounded;
 use super::{Axis, BLOCK, Leaf, PI, RATE};
 use fs_biomech::digit;
 mod arrival;
@@ -22,7 +23,9 @@ const PULL: usize = COVER + N;
 const SHIFT: usize = PULL + N;
 const CHANNELS: usize = SHIFT + N;
 const HAND: usize = 10 * N + MODE * M;
-const FRONT: usize = HAND + 5 * digit::DIM;
+const DENSITY: usize = HAND + 5 * digit::DIM;
+const FRICTION: usize = DENSITY + 1;
+const FRONT: usize = FRICTION + 1;
 const TWIST: usize = FRONT + arrival::CARD;
 const AXIAL: usize = TWIST + N;
 const WAVE: usize = AXIAL + N;
@@ -161,9 +164,11 @@ impl BoxBank {
         self.guide = cushion::Guide::default();
         self.state.fill(0.);
         self.strings.resize_with(count, StringPort::new);
-        if self.card[HAND..FRONT]
-            .chunks_exact(digit::DIM)
-            .any(|c| !digit::Digit::admit(c))
+        if !(0.0..=30000.).contains(&self.card[DENSITY])
+            || !(0.0..=1.).contains(&self.card[FRICTION])
+            || self.card[HAND..DENSITY]
+                .chunks_exact(digit::DIM)
+                .any(|c| !digit::Digit::admit(c))
         {
             return false;
         }

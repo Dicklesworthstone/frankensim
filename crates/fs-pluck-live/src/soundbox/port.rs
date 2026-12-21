@@ -241,8 +241,10 @@ impl StringPort {
         probe: &mut [f32],
     ) -> bool {
         let pos = self.at_pluck(self.lateral_end());
+        let prediction = self.span.predict(&self.pluck, self.point);
         let contact = self.span.contact(self.point, approach);
-        let Some(force) = finger.strike(pos, trace, probe, Some(across), contact) else {
+        let Some(force) = finger.strike(pos, trace, probe, Some(across), contact, prediction)
+        else {
             return false;
         };
         self.span.push(&self.pluck, force);
@@ -524,10 +526,16 @@ impl StringPort {
         let pos = self.at_pluck(side);
         if self.right.action == Action::Stroke {
             let at = (5 + self.right.id()) * PROBES;
+            let prediction = self.span.predict(&self.pluck, self.point);
             let contact = self.span.contact(self.point, approach);
-            let force =
-                self.right
-                    .strike(pos, trace, &mut probe[at..at + PROBES], None, contact)?;
+            let force = self.right.strike(
+                pos,
+                trace,
+                &mut probe[at..at + PROBES],
+                None,
+                contact,
+                prediction,
+            )?;
             self.span.push(&self.pluck, force);
         } else if self.right.action == Action::Rest {
             let at = (5 + self.right.id()) * PROBES;

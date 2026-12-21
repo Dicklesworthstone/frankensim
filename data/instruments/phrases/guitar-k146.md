@@ -45,6 +45,13 @@ At the end of bars 1 and 3 in both A sections, shift to VII. Take
 A on IV and F♯ on II. The right index and middle fingers move toward
 the sound hole and let F♯ sing above the shorter A.
 
+Let D lead the opening chord. Brush the inner B more lightly.
+At the repeat of C, lift after 113 ms the first time through A
+and 134 ms the second time. Near the close of A, bring the hand
+toward the bridge. Take the last open D with the thumb 81 mm
+from the saddle on the ordinary setting. Give it about a third
+of a second before turning the hand onto its edge.
+
 On 18 sustained notes the fretting finger rocks along the neck.
 Compare the closing F♯ of A1 bar 1 with A2 bar 1. The first lean starts
 earlier the first time. The player specifies fingertip travel and
@@ -85,6 +92,20 @@ In the anatomical cutaway, the [flexor pulleys](https://pmc.ncbi.nlm.nih.gov/art
 and [extensor bands](https://teachmeanatomy.info/upper-limb/misc/extensor-mechanism/)
 illustrate the paths across the moving joints. Their shapes are inferred.
 The pulleys do not add forces on top of the measured moment arms.
+
+In Release, try stepping back through the opening D. The wire can
+roll and slip against the hard nail. See the contact model of
+[Pavlidou and Richardson](https://www.ioa.org.uk/system/files/proceedings/m_pavlidou_and_be_richardson_the_string-finger_interaction_in_the_classical_guitar_theoretical_model_and_exper.pdf#page=1).
+Here the [strip](../../../crates/fs-tribo/src/flexural_detent/rounded.rs)
+has one bending mode and a rounded tip. As the tip springs back,
+the direction of the force turns around the wire. The dark mark
+shows rotation inferred from the twisting stiffness on either side
+of the finger. This estimate omits travelling torsion waves. The
+arrow includes force from the soft pad while it remains in contact.
+The nail density of 1,330 kg/m³ comes from the material table at
+[55% relative humidity](https://en.inrs.fr/dam/jcr%3A67f7facc-350e-4875-a4d9-d301ed3a29c2/19-OTTOSSON-LINDELL-FingertipModel_F.pdf#page=9).
+The effective span includes some give at the nail bed. We assume
+a polished edge with friction coefficient 0.20 across all six builds.
 
 Play by hand uses the same [anatomy card](../../anatomy/human/hand.json)
 and [loaded digit](../../../crates/fs-biomech/src/digit.rs) as the score.
@@ -235,6 +256,13 @@ on ten-string spruce, RMS pressure error relative to summing the full
 surface paths at 48 kHz was −56.8 dB in Studio and −55.2 dB in Recital
 hall. This compares numerical reductions of the same model. The room
 dimensions, wall absorption and microphone position remain assumptions.
+
+To resume at any second, the recital downloads losslessly compressed
+solver states and the motor commands used to reach them. Saving the
+joint angles once keeps a different browser's trigonometry from
+changing the attack between two checkpoints. The browser computes
+the pressure from the state and those movements. In Play by hand,
+your gestures replace the recital commands.
 
 ## Playing from a MIDI controller
 

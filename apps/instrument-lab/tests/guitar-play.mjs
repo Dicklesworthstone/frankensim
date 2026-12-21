@@ -764,6 +764,41 @@ test("G1. Integrating a wire section over the fingertip recovers the measured de
   }
 });
 
+test("G3/G5. A loaded nail carries twist through a seek and clears the round wire",()=>{
+  const ten=instrument(a,"ten-wood"),{player}=ten;
+  const [t,s,,,,,d]=player.events[0],p=SURFACE+(5+d)*TIP,k=22+10*s;
+  const diameter=ten.wood.wires[s][7];
+  const [length,overlap,,thickness]=player.digits[d].slice(12);
+  const attack=friction=>{
+    const g=new Guitar(module,{...ten,player:{...player,nailFriction:friction}},"wood");
+    g.seek(t-2080,g.save());
+    g.solve(1960,()=>{});
+    const at=g.sample,saved=g.save();
+    function play(){
+      const samples=[];
+      for(let j=0;j<500;j++){
+        g.solve(1,()=>{},()=>0);
+        const r=g.row,b=g.section,bend=r[k+4];
+        const retreat=.6*bend*bend/(length-thickness/2);
+        assert.ok(Math.abs(r[k+3]-(b[p+9]-overlap+retreat-diameter/2))<1e-8);
+        samples.push([r[k+2],bend,b[p+11],r[HALL]]);
+        if(r[k+9])return samples;
+      }
+      assert.fail("Wire never cleared the tip");
+    }
+    const heard=play();
+    g.seek(at,saved);
+    assert.deepEqual(play(),heard);
+    assert.ok(heard[0][0]>0&&heard[0][1]>0);
+    assert.equal(heard.at(-1)[0],0);
+    return heard;
+  };
+  const polished=attack(player.nailFriction),smooth=attack(0);
+  assert.ok(smooth.every(r=>r[2]===0));
+  assert.ok(polished.some(r=>Math.abs(r[2])>1e-6));
+  assert.notEqual(polished.length,smooth.length);
+});
+
 test("G3/G5. A moving string returns to the same span and relief after an open-string seek",()=>{
   const ten=instrument(a,"ten-wood"),root=new Group();
   const [t,s,f]=ten.player.events[0],b=new Guitar(module,ten,"wood");
@@ -868,7 +903,11 @@ test("G5. A page asked for before its checkpoint arrives is solved from it once 
     globalThis.self={};globalThis.postMessage=m=>pages.push(m);
     await import("../src/guitar-worker.js");
     const tell=m=>globalThis.self.onmessage({data:{generation:7,...m}});
-    tell({module,assembly:model,name:"wood"});
+    // Reuse the exact motor angles from the machine that saved the
+    // checkpoint. Even a page without a local score must match.
+    const commands=JSON.parse(JSON.stringify(b.events));
+    const player={...model.player,events:[],seats:[],plants:[]};
+    tell({module,assembly:{...model,player,commands},name:"wood"});
     tell({index:2});tell({index:0});
     assert.equal(pages.length,0);
     // Network pieces end anywhere, also inside a number.
@@ -1030,9 +1069,9 @@ test("G0/G3. Replanting on a returning wire starts unloaded",()=>{
   const s=1;
   const shape=grasp(digits,"Open",7,s,wires);
   let nearest=0;
-  // A hard stroke stretches the gold wire enough to move the return
-  // past the pad before 2100 samples. Exercise both sides of that pass.
-  for(const interval of [2100,1920]){
+  // The finite edge shifts the phase of the return. Keep the original
+  // trials and include the approach halfway between 40 and 43 ms.
+  for(const interval of [2100,1920,1992]){
     const live=new Session(module,model,"gold");
     for(const depth of [2.1,.4,1.4]){
       const move=motion(digits,shape,s,175,depth,0,1,wires);

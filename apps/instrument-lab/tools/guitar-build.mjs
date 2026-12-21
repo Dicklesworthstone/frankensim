@@ -2,6 +2,7 @@
 // or rendered audio enter it. Content key covers model, solver and states.
 import {build} from "vite";
 import {createHash} from "node:crypto";
+import {gzipSync} from "node:zlib";
 import {mkdirSync,readFileSync,writeFileSync,copyFileSync} from "node:fs";
 import {fileURLToPath} from "node:url";
 import {resolve} from "node:path";
@@ -10,12 +11,11 @@ import {Guitar,variants,INTERVAL,instrument,baseName} from "../src/guitar-engine
 const root=fileURLToPath(new URL("../",import.meta.url));
 const [json,wasm,takes,site]=process.argv.slice(2);
 const outDir=resolve(site);
-const files={"assembly.json":json,"guitar.wasm":wasm};
-const a=JSON.parse(readFileSync(json)), mod=new WebAssembly.Module(readFileSync(wasm));
+const files={"assembly.json":readFileSync(json),"guitar.wasm":readFileSync(wasm)};
+const a=JSON.parse(files["assembly.json"]), mod=new WebAssembly.Module(files["guitar.wasm"]);
 const hash=createHash("sha256");
 for(const name of variants) {
-  const file=files[name+".bin"]=resolve(takes,name+".bin");
-  const bytes=readFileSync(file);
+  const bytes=readFileSync(resolve(takes,name+".bin"));
   const bank=new Guitar(mod,instrument(a,name),baseName(name));
   if(bytes.length!==bank.state.byteLength*Math.ceil(a.player.samples/INTERVAL))
     throw Error("Incomplete "+name+" solve");
@@ -23,12 +23,18 @@ for(const name of variants) {
   bank.solve(3*INTERVAL,()=>{});
   if(!Buffer.from(bank.save().buffer).equals(bytes.subarray(3*bank.state.byteLength,4*bank.state.byteLength)))
     throw Error("Solve does not match inputs for "+name);
+  // Keep every double of the seek state. The raw bank exceeds the
+  // asset limit. The browser inflates it as the first pages arrive.
+  files[name+".bin"]=gzipSync(bytes);
+  // Resolve joint angles once. Different JS engines can disagree by
+  // an ulp in trigonometry, enough to change a sample after contact.
+  files[name+".json"]=JSON.stringify(bank.events);
 }
-for(const file of Object.values(files))hash.update(readFileSync(file));
+for(const bytes of Object.values(files))hash.update(bytes);
 const key="solve-"+hash.digest("hex").slice(0,16);
 mkdirSync(outDir);
 mkdirSync(resolve(outDir,key));
-for(const [title,file] of Object.entries(files))copyFileSync(file,resolve(outDir,key,title));
+for(const [title,bytes] of Object.entries(files))writeFileSync(resolve(outDir,key,title),bytes,{flag:"wx"});
 await build({configFile:false,root,base:"./",publicDir:false,
   define:{__GUITAR_BASE__:JSON.stringify("./"+key+"/")},
   build:{outDir,emptyOutDir:false,rolldownOptions:{input:resolve(root,"guitar.html")}}});

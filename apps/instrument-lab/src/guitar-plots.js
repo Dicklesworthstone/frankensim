@@ -92,7 +92,7 @@ function flight(c,w,h,d,pad){
 
 // The sample contains the actual contact coordinates in the frame of
 // the nail. Horizontal distance is projected length. Normal motion is
-// down. Solve for arc length lost to bending before drawing the edge.
+// down. The bending mode ends at the centre of the rounded edge.
 function release(canvas,d){
   const [c,w,h]=panel(canvas);
   const k=22+10*d.s,b=d.section;
@@ -108,22 +108,11 @@ function release(canvas,d){
   const offset=1000*b[p+9],shank=1000*b[p+10];
   const x=L-overlap+offset,v=1000*b[p+8];
   const escaped=d.row[k+9]===1;
-  const under=x>0&&bend>0;
-  const lost=z=>{
-    if(!under)return 0;
-    const u=min(1,z/x);
-    return 1.125*bend*bend/x*(4*u**3/3-u**4+u**5/5+max(0,z/x-1));
-  };
-  let lo=0,hi=L;
-  for(let j=0;j<24;j++){
-    const z=(lo+hi)/2;
-    if(z+lost(z)<L)lo=z;else hi=z;
-  }
-  const end=(lo+hi)*.5;
-  const flex=z=>!under?0:z<x?bend*z*z*(3*x-z)/(2*x*x*x):bend*(1+1.5*(z-x)/x);
+  const half=thick*.5,span=L-half;
   const radius=500*d.card.wires[d.s][7];
-  const left=min(-.7,x-1),right=max(L+1.4,x+1);
-  const high=min(-1.2,shank-thick-bend-1.1,v-.54),low=max(2.25,shank+1,v+2*radius+1.36);
+  const left=min(-.7,x-1),right=max(L+2.25,x+radius+1.3);
+  const high=min(-1.6,shank-thick-max(0,bend)-.48,v-1.1);
+  const low=max(3.5,shank-min(0,bend)+.48,v+2*radius+1.15);
   const scale=min((w-44)/(right-left),(h-152)/(low-high));
   const X=q=>w*.5+(q-(left+right)*.5)*scale,Y=q=>(h+12)*.5+(q-(low+high)*.5)*scale;
   for(let i=Math.ceil(left);i<=Math.floor(right);i++){
@@ -137,35 +126,42 @@ function release(canvas,d){
   const matrix=c.createLinearGradient(X(-.57),0,X(0),0);
   matrix.addColorStop(0,"#9a5043");matrix.addColorStop(1,"#f7b382");
   c.fillStyle=matrix;c.fillRect(X(-.58),Y(shank-thick-.24),.64*scale,scale*(thick+.5));
-  // Bottom and top surfaces follow the same centreline. Their visible
-  // separation is the effective strip thickness of this particular nail.
+  // Offset both surfaces along the local normal. Foreshortening is
+  // the integral of half the squared slope in the strip solve.
+  const fibre=(u,side)=>{
+    const slope=1.5*bend/span*u*(2-u),along=1-.5*slope*slope;
+    const t=side*half/Math.hypot(slope,along);
+    const lost=1.125*bend*bend/span*u**3*(4/3-u+u*u/5);
+    c.lineTo(X(span*u-lost+t*slope),Y(shank-half-.5*bend*u*u*(3-u)+t*along));
+  };
   c.beginPath();
-  for(let j=0;j<=128;j++){
-    const z=end*j/128;
-    c.lineTo(X(z),Y(shank-flex(z)));
-  }
-  for(let j=128;j>=0;j--){
-    const z=end*j/128;
-    c.lineTo(X(z),Y(shank-flex(z)-thick));
-  }
+  for(let j=0;j<=64;j++)fibre(j/64,1);
+  const slope=1.5*bend/span,angle=Math.atan2(1-.5*slope*slope,slope);
+  c.arc(X(span-.6*bend*bend/span),Y(shank-half-bend),half*scale,angle,angle-PI,true);
+  for(let j=64;j>=0;j--)fibre(j/64,-1);
   c.closePath();
   const keratin=c.createLinearGradient(X(0),0,X(L),0);
   keratin.addColorStop(0,"#d59b73");keratin.addColorStop(.7,"#edc49a");keratin.addColorStop(1,"#ffefcb");
   c.fillStyle=keratin;c.fill();
   c.strokeStyle="#f6e6bb";c.lineWidth=1;c.stroke();
-  const endY=shank-flex(end);
-  line(c,X(end),Y(endY-thick-.14),X(end),Y(endY+.14),amber,2);
   const cx=X(x),cy=Y(v+radius),r=radius*scale;
   const metal=c.createRadialGradient(cx-r*.36,cy-r*.48,.05,cx,cy,r);
   metal.addColorStop(0,"#fef7d7");metal.addColorStop(.45,escaped?amber:teal);metal.addColorStop(1,escaped?"#875938":"#2d6a69");
   c.fillStyle=metal;c.beginPath();c.arc(cx,cy,r,0,2*PI);c.fill();
+  const twist=1000*b[p+11]/radius;
+  line(c,cx,cy,cx+.88*r*sin(twist),cy-.88*r*cos(twist),ink,1.8);
   if(force>0){
-    const bottom=cy+r+2,reach=min(.89*scale,scale*force*.84);
-    line(c,cx,bottom,cx,bottom+reach,teal,2);
-    for(const dir of [-1,1])line(c,cx,bottom+reach,cx+dir*4,bottom+reach-5,teal,2);
+    // Rotate the wire load back into the digit frame, including any
+    // force still carried by the soft pad.
+    const a=sin(b[p+3]),g=cos(b[p+3]),z=b[p+6],y=b[p+7];
+    const dx=(-abs(a)*z-Math.sign(a)*g*y)/force,dy=(-g*z+a*y)/force;
+    const reach=r+4+min(.93*scale,scale*force*.84);
+    const tx=cx+dx*reach,ty=cy+dy*reach,head=min(5,(reach-r)*.5);
+    line(c,cx+dx*(r+1),cy+dy*(r+1),tx,ty,teal,2);
+    for(const dir of [-1,1])line(c,tx,ty,tx-head*(dx+dir*.7*dy),ty-head*(dy-dir*.7*dx),teal,2);
   }
-  print(c,escaped?"EDGE CLEARED":force>0?d.row[finger+7]>0?"PULP ENGAGED":"ON THE NAIL":"APPROACH",18,48,escaped?amber:teal);
-  print(c,"pima·"[id-5]+" · "+L.toFixed(2)+" mm",w-18,48,paper,"right");
+  print(c,escaped?"EDGE CLEARED":force>0?d.row[finger+7]>0?"PULP ENGAGED":"ON THE NAIL":"UNLOADED",18,48,escaped?amber:teal);
+  print(c,"pima·"[id-5]+" · Twist "+(twist*180/PI).toFixed(2)+"°",w-18,48,paper,"right");
   print(c,"Bend "+bend.toFixed(3)+" mm",18,h-49,paper);
   print(c,"Edge "+(edge>=0?"+":"")+edge.toFixed(4)+" mm",w-18,h-49,teal,"right");
 }

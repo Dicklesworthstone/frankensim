@@ -4,7 +4,8 @@ import liveURL from "./guitar-live.js?worker&url";
 
 export const channels=[0,1,2,STUDIO,HALL];
 const HISTORY=16*PACKET;
-export const dataURL=typeof __GUITAR_BASE__==="string"?__GUITAR_BASE__:"./data/guitar/";
+const packaged=typeof __GUITAR_BASE__==="string";
+export const dataURL=packaged?__GUITAR_BASE__:"./data/guitar/";
 async function get(name){
   const res=await fetch(dataURL+name);
   if(!res.ok)throw Error(name+" · HTTP "+res.status);
@@ -25,7 +26,13 @@ class Pages {
   }
   async open(version,assembly){
     const name=baseName(version);
-    const body=(await get(version+".bin")).body.getReader();
+    const [res,commands]=await Promise.all([
+      get(version+".bin"),
+      packaged?get(version+".json").then(r=>r.json()):null
+    ]);
+    if(packaged)assembly={...assembly,commands};
+    const stream=packaged?res.body.pipeThrough(new DecompressionStream("gzip")):res.body;
+    const body=stream.getReader();
     const replay=new Guitar(this.module,assembly,name);
     const size=replay.state.byteLength;
     const total=Math.ceil(assembly.player.samples/INTERVAL)*size;
@@ -41,6 +48,10 @@ class Pages {
     // usable until the next download is complete, in case it fails.
     const pieces=[],enough=this.worker?total:size;
     while(have<enough)pieces.push(await piece());
+    const finish=async()=>{
+      if(!(await body.read()).done)throw Error("Excess "+version+" checkpoint data");
+    };
+    if(have===total)await finish();
     const worker=new Worker(new URL("./guitar-worker.js",import.meta.url),{type:"module"});
     const generation=++this.version;
     this.worker?.terminate();
@@ -70,8 +81,10 @@ class Pages {
     const send=piece=>worker.postMessage({generation,piece},[piece.buffer]);
     pieces.forEach(send);
     (async()=>{
+      if(have===total)return;
       while(have<total&&this.version===generation)send(await piece());
       if(have<total)await body.cancel();
+      else await finish();
     })().catch(abort);
   }
   request(index){
