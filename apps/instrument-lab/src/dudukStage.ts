@@ -1,6 +1,8 @@
 import * as T from 'three'
-import {hands,restingTip} from './dudukHands'
-import {chest} from './windAnatomy'
+import {restingTip} from './dudukHands'
+import {ventGrip} from './anatomy/ventGrip'
+import {chest,oralFrame,Part} from './windAnatomy'
+import adult from '../../../data/anatomy/human/airway.json' with {type:'json'}
 import {mergeGeometries} from 'three/examples/jsm/utils/BufferGeometryUtils.js'
 
 export type Geometry = [number,number,number,number,number][]
@@ -37,6 +39,54 @@ function timber(cane:boolean){
   tex.anisotropy=4
   tex.magFilter=T.LinearFilter;tex.minFilter=T.LinearMipmapLinearFilter;tex.generateMipmaps=true;tex.needsUpdate=true
   return tex
+}
+
+// A maker's mark on the front of the unpierced foot. Bend the brass
+// back and enamel face about the axis of the stock. Decorative only.
+function makerMark(){
+  const face=document.createElement('canvas')
+  face.width=1280;face.height=256
+  const c=face.getContext('2d')!
+  c.fillStyle='#103035';c.fillRect(0,0,1280,256)
+  c.strokeStyle='#d8aa60';c.lineWidth=6
+  c.beginPath();c.roundRect(16,16,1248,224,96);c.stroke()
+  c.fillStyle='#fff0bd';c.font='bold 157px Georgia, serif'
+  c.textBaseline='middle';c.textAlign='center'
+  c.fillText('FrankenSim',640,139,796)
+  for(const x of [128,1152]){
+    c.save();c.translate(x,128);c.beginPath()
+    for(let i=0;i<16;i++){
+      const a=i*tau/16,r=i%2?46:78
+      c.lineTo(r*Math.cos(a),r*Math.sin(a))
+    }
+    c.closePath();c.stroke();c.restore()
+  }
+  const map=new T.CanvasTexture(face)
+  map.anisotropy=4;map.colorSpace=T.SRGBColorSpace
+  return map
+}
+function cartouche(x:number,metal:T.Material,map:T.Texture){
+  const badge=new T.Group()
+  badge.position.x=x;badge.rotation.x=.51
+  const wrap=(geometry:T.BufferGeometry,r:number,material:T.Material)=>{
+    const pos=geometry.getAttribute('position')
+    for(let i=0;i<pos.count;i++){
+      const y=pos.getY(i),a=y/11.6,d=r+pos.getZ(i)
+      const taper=1-.069*(y/4.6)**4
+      pos.setXYZ(i,pos.getX(i)*taper,d*Math.sin(a),d*Math.cos(a))
+    }
+    geometry.computeVertexNormals()
+    badge.add(new T.Mesh(geometry,material))
+  }
+  wrap(new T.BoxGeometry(41,9.2,.62,1,28),11.25,metal)
+  wrap(new T.PlaneGeometry(40,8.1,1,28),11.66,new T.MeshStandardMaterial({map,metalness:.24,roughness:.32}))
+  const stone=new T.MeshStandardMaterial({color:0x239e9b,metalness:.4,roughness:.16,flatShading:true})
+  for(const sign of [-1,1]){
+    const jewel=new T.Mesh(new T.IcosahedronGeometry(1.14,0),stone)
+    jewel.scale.z=.54;jewel.position.set(sign*16,0,11.72)
+    badge.add(jewel)
+  }
+  return badge
 }
 
 function reflection(){
@@ -175,12 +225,12 @@ function body(shape:Geometry,cut:0|1|-1){
 // the 18 mm working slit. Wings outside the slit are bound together.
 // Section between the tip and regulator is illustrative. Nothing in
 // this geometric interpolation is fed into the acoustic solve.
-function blade(side:number,material:T.Material){
+function blade(side:number,material:T.Material,half=false){
   const g=new T.BufferGeometry(),base:number[]=[],uv:number[]=[],ids:number[]=[]
   const tint:number[]=[],edge:number[]=[],weight:number[]=[]
   const nx=44,ny=60,per=(nx+1)*(ny+1)
   for(let skin=0;skin<2;skin++)for(let j=0;j<=ny;j++)for(let i=0;i<=nx;i++){
-    const t=i/nx,x=88*t,y=2*j/ny-1
+    const t=i/nx,x=88*t,y=half?j/ny:2*j/ny-1
     const f=T.MathUtils.smoothstep(t,.04,1)
     const w=14.1-6.3*f
     const depth=7.8*Math.pow(t,1.32)
@@ -204,6 +254,7 @@ function blade(side:number,material:T.Material){
       if(side>0)ids.push(k,l,k+per,l,l+per,k+per)
       else ids.push(k,k+per,l,l,k+per,l+per)
     }
+    if(half&&!skin&&!j&&i<nx)ids.push(k,k+per,k+1,k+1,k+per,k+1+per)
   }
   const p=new T.Float32BufferAttribute(base,3)
   g.setIndex(ids);g.setAttribute('position',p)
@@ -222,6 +273,43 @@ function blade(side:number,material:T.Material){
   }
   bend(.30,1)
   return {mesh:new T.Mesh(g,material),bend}
+}
+
+// Median section in the anatomical frame. The two lips bear on the
+// outer skins of the very same blade profile used in the reed view.
+function embouchure(reed:T.Material){
+  const {root,jaw,blade:poseTongue}=oralFrame()
+  const sides=[-1,1].map(sign=>{
+    const b=blade(sign,reed,true)
+    b.mesh.rotation.x=-Math.PI/2;root.add(b.mesh)
+    const lip=new Part()
+    lip.section([[-6,10],[-6,5],[-4,1.2],[1,0],[8,0],[12,1.9],[14,6.3],[10,11],[3,15],[-3,16]],0xb95a48,0,15)
+    lip.section([[-5,4],[-4,1],[3,0],[9,.3],[13,3],[11,7],[3,6]],0xe58166,.3,4,.18)
+    for(let i=0;i<5;i++)lip.cord([[-4,5+i,.21],[3,3+i*1.6,.23],[11,4+i,.2]],.2,0xf7a17c,15)
+    const m=lip.build(root),pos=m.geometry.attributes.position!,rest=pos.array.slice()
+    m.scale.y=sign
+    const index=sign<0?80:88
+    return (p:Float32Array,gap:number,tip:number,material:T.Material)=>{
+      b.mesh.position.x=tip;b.mesh.material=material;b.bend(gap,1)
+      const squeeze=p[index+1]!,move=p[index]!
+      for(let i=0;i<pos.count;i++){
+        const x=rest[3*i]!,y=rest[3*i+1]!,z=rest[3*i+2]!,u=x-tip,t=u/88
+        const f=T.MathUtils.smoothstep(t,.04,1),span=14.1-6.3*f
+        const wall=(.22+.56*f+7.8*t**1.32)*Math.sqrt(Math.max(0,1-(z/span)**2))
+        const open=Math.max(0,gap+.075*(1-2*Math.min(1,Math.abs(z)/9)))
+        const h=wall+.5*open*(1-T.MathUtils.smoothstep(u,0,41))*(1-T.MathUtils.smoothstep(Math.abs(z),9,9.6))
+        pos.setY(i,h+Math.max(0,y-squeeze+(squeeze-move)*T.MathUtils.smoothstep(y,2,13)))
+      }
+      pos.needsUpdate=true;m.geometry.computeVertexNormals()
+    }
+  })
+  return {root,tip:0,pose(p:Float32Array,gap:number,material:T.Material){
+    jaw.rotation.z=p[130]!
+    const drop=-1000*adult.mandible_lever_m*Math.sin(p[130]!)
+    const floor=-.22-.5*Math.max(0,gap+.075)
+    this.tip=poseTongue(p[128]!,drop,floor,p[94]!)!
+    for(const side of sides)side(p,gap,this.tip,material)
+  }}
 }
 
 // The key is a lever on two stationary lugs. The foot cup travels by
@@ -261,7 +349,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   const scene=new T.Scene(),pivot=new T.Group(),instrument=new T.Group()
   scene.add(pivot);pivot.add(instrument)
   const camera=new T.PerspectiveCamera(32,1,.5,2800)
-  const wood=timber(false),cane=timber(true)
+  const wood=timber(false),cane=timber(true),enamel=makerMark()
   scene.environment=reflection();scene.environmentIntensity=.52
   const lamp=(x:number,y:number,z:number,color:number,power:number)=>{
     const light=new T.DirectionalLight(color,power);light.position.set(x,y,z);scene.add(light)
@@ -297,8 +385,9 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   let skin:T.Mesh,bindings:T.Group,blades:ReturnType<typeof blade>[]=[]
   const sections=new Map<1|-1,T.Mesh>()
   let key:ReturnType<typeof extension>|undefined
-  let player:ReturnType<typeof hands>|undefined
+  let player:ReturnType<typeof ventGrip>|undefined
   let thorax:ReturnType<typeof chest>|undefined
+  let mouth:ReturnType<typeof embouchure>|undefined
   let grip:number[][],geometry:Geometry
   let length=490,focus='whole',roll=-.77,yaw=.43,slope=0,zoom=1,pan=0
   let drag:number|undefined,cutRoll=0,face:1|-1=1
@@ -306,6 +395,14 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   let stopper:T.Group
   function build(shape:Geometry,gold:boolean,joints:number[][]){
     const materials=new Set<T.Material>()
+    // The shared player creates its own skin and cloth maps. The wood
+    // and reed textures on the instrument are reused across builds.
+    player?.group.traverse(obj=>{
+      if(obj instanceof T.Mesh&&obj.material instanceof T.MeshStandardMaterial){
+        obj.material.map?.dispose()
+        obj.material.normalMap?.dispose()
+      }
+    })
     instrument.traverse(obj=>{
       if(obj instanceof T.Mesh){obj.geometry.dispose();materials.add(obj.material)}
     })
@@ -324,6 +421,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     instrument.add(...blades.map(b=>b.mesh))
     bindings=new T.Group();instrument.add(bindings)
     const brass=mat(0xdcb170,.88,.29),dark=mat(0x21130f,.05,.59),cord=mat(0x994529,.05,.59)
+    bindings.add(cartouche(length-48,brass,enamel))
     key=length>450?extension(shape[9]![0]*1000,shape[9]![1]*1000,mat(0xdddedd,.93,.185),dark):undefined
     if(key)instrument.add(key.frame)
     const pieces=new Map<T.Material,T.BufferGeometry[]>()
@@ -405,8 +503,15 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     focus=next;roll=next==='tip'?Math.PI/2:next==='foot'?-2.54:next==='holes'?-.22:-.77
     yaw=next==='tip'?1.48:next==='foot'?-.41:next==='holes'?-.26:.43
     if(next==='both'||next==='left'||next==='right'){roll=next==='left'?.32:-.32;yaw=.12}
-    if(next==='lever'){roll=2.57;yaw=-.29}
+    if(next==='lever'){
+      // On the short body the knee sits behind the vent. Look along
+      // the cloth so the opening remains visible through the stroke.
+      roll=key?2.57:1.87
+      yaw=key?-.29:-.08
+    }
+    if(next==='mark'){roll=-.49;yaw=.06}
     if(next==='chest'){roll=.06;yaw=-1.41}
+    if(next==='oral'){roll=.02;yaw=-.06}
     if(next==='digit'){
       digit=index
       const front=grip[digit]![5]!>0
@@ -431,7 +536,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       if(wasCut)cutRoll=T.MathUtils.clamp(cutRoll+(dy-e.clientY)*.012,-1,1)
       else roll+=(dy-e.clientY)*.012
       yaw+=(dx-e.clientX)*.008
-      if(focus!=='chest')yaw=T.MathUtils.clamp(yaw,-1.5,1.5)
+      if(focus!=='chest'&&focus!=='oral')yaw=T.MathUtils.clamp(yaw,-1.5,1.5)
     }
     dx=e.clientX;dy=e.clientY;dirty=true
   }
@@ -445,7 +550,8 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     // Test only the visible surfaces, including in the anatomy view.
     const visible:T.Mesh[]=[]
     instrument.traverseVisible(o=>{if(o instanceof T.Mesh)visible.push(o)})
-    const i=ray.intersectObjects(visible,false)[0]?.object.userData.digit
+    const hit=ray.intersectObjects(visible,false)[0]
+    const i=hit&&player.pick(hit)
     if(typeof i==='number')selectDigit(i)
   }
   canvas.onlostpointercapture=e=>{if(drag===e.pointerId){drag=undefined;tap=undefined}}
@@ -456,13 +562,14 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
   // Fit the two ends and rims in camera space. A fixed camera distance
   // would clip the nearer end of a long tube on a wide screen.
   const fit=(cut:boolean)=>{
-    if(focus==='chest'){
+    if(focus==='chest'||focus==='oral'){
       pivot.rotation.set(roll,yaw,slope,'XYZ')
       pivot.updateMatrixWorld(true)
       camera.fov=32;camera.zoom=zoom
       // Keep the lung bases in view at vital capacity, including on
       // a phone with the title above the rib cage.
-      camera.position.set(pan,0,Math.max(w<550?1010:884,735/camera.aspect))
+      camera.position.set(pan,0,focus==='oral'?Math.max(w<550?338:274,345/camera.aspect):
+        Math.max(w<550?1010:884,735/camera.aspect))
       camera.setViewOffset(w,h,0,-Math.min(16,h*.055),w,h)
       camera.updateMatrixWorld()
       return
@@ -472,9 +579,9 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     const pad=focus==='digit'?restingTip(grip[digit]!):undefined
     const [center,span]=pad?[pad.x,68]:focus==='both'?[length*.58,length*.69]:
       focus==='left'?[grip[2]![0]!*1000-4,151]:focus==='right'?[grip[6]![0]!*1000+11,176]:
-      focus==='lever'?[length>450?389:365,115]:
+      focus==='lever'?(key?[389,115]:[geometry[9]![0]*1000,81]):
       focus==='tip'?[2,12]:focus==='holes'?[length*.59,length*.57]:
-      focus==='collar'?[55,107]:focus==='foot'?[length-58,135]:[length/2,length]
+      focus==='collar'?[55,107]:focus==='foot'?[length-58,135]:focus==='mark'?[length-48,61]:[length/2,length]
     instrument.position.set(-center-pan,focus==='left'?-63:focus==='right'?63:0,pad?-pad.z:0)
     // Leave room above the rear vent for its lift marker, including
     // the extra line of caption on the narrowest screens.
@@ -523,16 +630,28 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     if(pending){dirty=true;return}
     const cut=view==='bore',show=view==='hands'&&!!probe.player
     if(show&&!player){
-      player=hands(grip,geometry);instrument.add(player.group)
+      player=ventGrip(grip,geometry);instrument.add(player.group)
     }
     let motion=false
-    const lungs=focus==='chest'
+    const lungs=focus==='chest',oral=focus==='oral'
     if(lungs&&!thorax){
       thorax=chest()
       thorax.root.rotation.set(0,0,0);thorax.root.position.set(20,163,0)
       pivot.add(thorax.root)
     }
-    instrument.visible=!lungs
+    instrument.visible=!lungs&&!oral
+    const gap=probe.tip[0]!*.001,lift=probe.row[20]!
+    if(oral&&!mouth){
+      mouth=embouchure(blades[0]!.mesh.material)
+      mouth.root.position.set(31,8,0);pivot.add(mouth.root)
+    }
+    if(mouth){
+      mouth.root.visible=oral&&!!probe.player
+      if(oral&&probe.player){
+        mouth.pose(probe.player,gap,blades[0]!.mesh.material)
+        motion=true
+      }
+    }
     if(thorax){
       const p=probe.player
       thorax.root.visible=lungs&&!!p
@@ -543,7 +662,6 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       player.group.visible=show
       if(show)motion=player.pose(probe.player!,anatomy)
     }
-    const gap=probe.tip[0]!*.001,lift=probe.row[20]!
     const close=focus==='tip'||view==='reed'
     const resize=canvas.clientWidth!==w||canvas.clientHeight!==h
     const pose=dirty||resize||wasCut!==cut
@@ -566,7 +684,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
       key.frame.visible=!cut
       key.lever.rotation.y=probe.player?.[85]??Math.asin(4.5*lift/38)
     }
-    for(const b of blades)b.bend(gap,view==='reed'?12:1)
+    if(instrument.visible)for(const b of blades)b.bend(gap,view==='reed'?12:1)
     if(gpu){
       pending=true
       gpu.renderAsync(scene,camera).then(()=>{canvas.dataset.ready='1'}).catch(e=>{
@@ -575,7 +693,7 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     }else{engine.render(scene,camera);canvas.dataset.ready='1'}
   }
   function project(x:number,y=0,z=0){
-    const root=focus==='chest'&&thorax?thorax.root:instrument
+    const root=focus==='chest'&&thorax?thorax.root:focus==='oral'&&mouth?mouth.root:instrument
     const p=new V(x,y,z).applyMatrix4(root.matrixWorld).project(camera)
     return {x:(1+p.x)*w/2,y:(1-p.y)*h/2,front:p.z<=1&&p.z>=-1}
   }
@@ -583,9 +701,9 @@ export async function stage(canvas:HTMLCanvasElement,status:HTMLElement,selectDi
     const p=player?.tip(i)
     return p&&project(p.x,p.y,p.z)
   }
-  return {build,draw,project,fingertip,reset,turn(cut:boolean){
+  return {build,draw,project,fingertip,reset,oralTip:()=>focus==='oral'?mouth?.tip:undefined,turn(cut:boolean){
       if(cut)face=face===1?-1:1
-      else if(focus==='chest')yaw+=Math.PI
+      else if(focus==='chest'||focus==='oral')yaw+=Math.PI
       else roll+=Math.PI
       dirty=true
     },

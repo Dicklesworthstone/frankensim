@@ -9,6 +9,7 @@ type Ray={
   active:boolean; pressure:number; indent:number; nailBend:number;
   deep:number; shallow:number; ligament:number;
   support?:(x:number,y:number)=>number;
+  pulp?:(x:number,y:number,z:number,volar:number)=>number;
 };
 export function makeHandView(group:Group):(grip:{
   poses:Ray[];

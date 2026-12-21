@@ -429,6 +429,9 @@ function flesh(sheet,g){
         }
         px=point.x;py=point.y;z=point.z;
       }
+      // A contact owner can supply its unloaded pad curvature. Use
+      // the same profile on the outer skin and the exposed pulp.
+      if(pad&&y<0&&p.pulp)z=p.pulp(px,py,z,-y);
       if((pad&&p.active)||p.support){
         const limit=p.support?p.support(px,py):d.z+sense*p.indent;
         const gap=(z-limit)*sense;
@@ -588,6 +591,7 @@ function pulpSection(sheet,g,tip){
       const y=w<0?w*pad:bedHeight*smooth((-z-1.26)/1.98);
       const px=a.x+side.x*x+up.x*y,py=a.y+side.y*x+up.y*y;
       let pz=a.z+side.z*x+up.z*y;
+      if(w<0&&p.pulp)pz=p.pulp(px,py,pz,-w);
       if(p.active||p.support){
         const limit=p.support?p.support(px,py):d.z+sense*p.indent;
         pz=limit+sense*max(0,sense*(pz-limit));

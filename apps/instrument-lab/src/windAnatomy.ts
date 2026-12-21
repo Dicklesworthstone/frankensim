@@ -158,7 +158,26 @@ function tongue(root:T.Group){
     weights[2*i]=bell((x+19)/(x< -19?17:6))*T.MathUtils.smoothstep(y,-20,3);
     weights[2*i+1]=T.MathUtils.smoothstep(x,-80,-18)*(1-.72*T.MathUtils.smoothstep(y,-23,3));
   }
-  return (gap:number,drop:number)=>{
+  // When the target is the underside of a valve instead of the ridge,
+  // the blade starts below it. Locate the actual mucosal surface once.
+  let top=-Infinity,front=0;
+  for(let i=0;i<a.count;i++)if(a.getX(i)>-24&&a.getY(i)>top){
+    top=a.getY(i);front=a.getX(i);
+  }
+  return (gap:number,drop:number,underside?:number,seal=0)=>{
+    if(underside!==undefined){
+      const tip=underside-gap;
+      warp((x,y,z,i)=>{
+        const dorsal=bell((x+75)/10)*T.MathUtils.smoothstep(y,-36,-4);
+        const free=y+seal*12*dorsal-drop*T.MathUtils.smoothstep(x,-75,-23);
+        const weight=T.MathUtils.smoothstep(x,-51,front)*T.MathUtils.smoothstep(y,-21,1);
+        // At the apex the support has already moved with the jaw.
+        // A negative drop closes it. Do not apply its motion twice.
+        const height=free+weight*(tip-top+drop);
+        a.setXYZ(i,x,x>=front?Math.min(height,tip-.055*(x-front)**2):height,z);
+      });
+      return front;
+    }
     const rise=1000*adult.tongue_rest_gap_m+.28*drop-gap;
     warp((x,y,z,i)=>{
       // Only the blade is constrained at the alveolar ridge. Clipping

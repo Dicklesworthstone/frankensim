@@ -1,6 +1,7 @@
 // All distances below in mm. Only the solver moves a joint. The contours,
 // web, creases and tendon paths are an anatomical illustration on that rig.
 import * as T from 'three'
+import {jointChain} from './anatomy/ventGrip'
 import type {Geometry} from './dudukStage'
 const V=T.Vector3, pi=Math.PI
 const {cos,sin}=Math
@@ -106,17 +107,7 @@ class Loft {
 }
 
 function articulate(g:number[],q:number,splay=0){
-  const dx=g[3]!*cos(splay)+g[4]!*sin(splay)
-  const dy=g[4]!*cos(splay)-g[3]!*sin(splay)
-  const side=g[5]!,across=new V(side*dy, -side*dx,0)
-  const joints=[new V(g[0]!,g[1]!,g[2]!).multiplyScalar(1000)]
-  const angles:number[]=[]
-  for(let j=0;j<3;j++){
-    const angle=g[9+j]!+g[12+j]!*q
-    const tangent=new V(dx*cos(angle),dy*cos(angle),-side*sin(angle))
-    angles.push(angle)
-    joints.push(joints[j]!.clone().addScaledVector(tangent,1000*g[6+j]!))
-  }
+  const {dx,dy,side,across,joints,angles}=jointChain(g,q,splay)
   // Smooth only the surface frames crossing a hinge. The shaft endpoints
   // and the centres of the contact patches stay on their revolute links.
   function at(t:number,offset=0,height=0,swivel?:number){
@@ -490,24 +481,29 @@ export function contactDiagram(canvas:HTMLCanvasElement,depth:number,coverage:nu
   c.setTransform(k,0,0,k,0,0);c.clearRect(0,0,w,h)
   const a=w*.305,r=Math.min(w*.285,h*.58)
   c.font='10px "JetBrains Mono", monospace';c.textAlign='center'
-  let z=6.47-depth
+  // Hold the rim still. The bone advances as the pad shortens and
+  // widens. All four bands use the same depth scale.
+  const unit=h*.079,rim=h*.779,base=rim-(force>0?0:6)
+  const top=base-unit*(6.47-depth)
+  let y0=base
   for(let i=0;i<thickness.length;i++){
-    const y=h*.27+z*h*.085
+    const y=y0
     const bulge=Math.min(1,depth*.5)
     c.fillStyle=['#fed5ab','#c36b51','#eea77f','#e2a542'][i]!
     c.beginPath()
-    c.moveTo(a-r,h*.24);c.bezierCurveTo(a-r,h*.51,a-r*(.61+bulge*.28),y,a-r*bulge*.35,y)
-    c.lineTo(a+r*bulge*.35,y);c.bezierCurveTo(a+r*(.61+bulge*.28),y,a+r,h*.51,a+r,h*.24)
-    c.closePath();c.fill();z-=layer(i,depth)
+    c.moveTo(a-r,top);c.bezierCurveTo(a-r,(top+y)*.5,a-r*(.61+bulge*.28),y,a-r*bulge*.35,y)
+    c.lineTo(a+r*bulge*.35,y);c.bezierCurveTo(a+r*(.61+bulge*.28),y,a+r,(top+y)*.5,a+r,top)
+    c.closePath();c.fill();y0-=layer(i,depth)*unit
     if(!i){
       c.fillStyle=force>0?'#ff9355':'#78c9be'
-      c.fillRect(a-r*.52,y+(force>0?0:4),r*1.04,2.3)
+      if(solid)c.fillRect(a-r*.61,rim,r*1.22,3)
+      else for(const sign of [-1,1])c.fillRect(a+sign*r*.32,rim,sign*r*.33,3)
     }
   }
-  c.fillStyle='#f7e2bf';c.beginPath();c.ellipse(a,h*.23,r*.62,h*.105,0,0,pi*2);c.fill()
-  c.fillStyle='#5e3a27';c.fillText('Bone',a,h*.26)
-  c.fillText('Fat',a,h*.47)
-  c.fillStyle='#eebda3';c.fillText('Skin',a,h-4)
+  c.fillStyle='#f7e2bf';c.beginPath();c.ellipse(a,top-h*.04,r*.62,h*.101,0,0,pi*2);c.fill()
+  c.fillStyle='#5e3a27';c.fillText('Bone',a,top-h*.04+3.5)
+  if(base-top>h*.105+16)c.fillText('Fat',a,(top+base)*.5+3.5)
+  c.fillStyle='#eebda3';c.fillText('Skin over '+(solid?'support':'rim'),a,h-4)
   const b=w*.806,y=h*.42,rad=Math.min(w*.132,h*.29)
   c.lineWidth=Math.min(6,w*.023)
   const n=solid?1:12

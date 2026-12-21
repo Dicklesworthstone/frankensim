@@ -210,7 +210,7 @@ export function panel(probe:Probe,history:Float32Array,gaps:Float32Array){
 }
 
 type Studio=Awaited<ReturnType<typeof stage>>
-function lungLabels(c:C,w:number,h:number,top:number,p:Float32Array,scene:NonNullable<Studio>){
+function anatomyLabels(c:C,w:number,h:number,top:number,p:Float32Array,scene:NonNullable<Studio>){
   const left=scene.project(10,-156,-69),right=scene.project(10,-156,69)
   const mark=(at:typeof left,text:string,f:number,end:boolean,color=mint)=>{
     if(!at.front||at.x<0||at.x>w||at.y<0||at.y>h)return
@@ -220,6 +220,20 @@ function lungLabels(c:C,w:number,h:number,top:number,p:Float32Array,scene:NonNul
     dot(c,at.x,at.y,2.5,color)
     c.fillStyle='#0e181beb';c.beginPath();c.roundRect(x,y-10,width,20,4);c.fill()
     c.fillStyle=color;c.fillText(text,x+6,y)
+  }
+  const tip=scene.oralTip()
+  if(tip!==undefined){
+    const load=p[91]!
+    mark(scene.project(tip,-.4-p[128]!,0),load>0?'Tip contact':'Tongue tip',.64,true,load>0?gold:mint)
+    mark(scene.project(-73,5,-1),p[94]!>.9999?'Sealed':'Back of tongue',.43,false)
+    mark(scene.project(-28,-38,0),'Jaw',.9,false)
+    if(w>500){
+      mark(scene.project(-9,6,-2),'Upper teeth',.07,false)
+      mark(scene.project(4,5,0),'Upper lip',.03,true)
+      mark(scene.project(4,-4,0),'Lower lip',.9,true)
+      mark(scene.project(27,3,-.5),'Blades',.35,true,gold)
+    }
+    return
   }
   if(w>550){
     mark(scene.project(7,-57,0),'Trachea',.04,false)
@@ -241,7 +255,7 @@ export function breathPanel(probe:Probe,take:Take,scene:Studio,labels:boolean){
   const title=el('headline')
   const top=title.offsetTop+title.offsetHeight
   if(!scene)breathView(c,w,h,top,probe,take.vocal)
-  else if(labels)lungLabels(c,w,h,top,p,scene)
+  else if(labels)anatomyLabels(c,w,h,top,p,scene)
   lipSection(s,u,v,probe)
   el('upper').textContent=p[90]!.toFixed(2)
   el('lower').textContent=p[82]!.toFixed(2)
@@ -351,7 +365,9 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
   if(mode==='hands'){
     if(!scene||!labels||!probe.player)return
     const i=el<HTMLSelectElement>('finger').selectedIndex
-    const p=scene.fingertip(i)
+    const knee=i===9&&shape[10]![0]<.45&&el<HTMLSelectElement>('hand').value==='lever'
+    const [axis,,wall,bore]=shape[9]!
+    const p=knee?scene.project(axis*1000,0,-1000*(wall+bore)):scene.fingertip(i)
     if(p?.front){
       c.strokeStyle=gold;c.lineWidth=1.7
       c.beginPath();c.arc(p.x,p.y,10,0,2*Math.PI);c.stroke()
@@ -359,7 +375,7 @@ export function overlay(scene:Studio,mode:string,probe:Probe,shape:Geometry,hist
       const y=Math.min(h-37,Math.max(77,p.y+(i<5?48:-48)))
       line(c,p.x,p.y,x,y,gold)
       c.fillStyle='#10191cef';c.beginPath();c.roundRect(x-46,y-11,92,22,6);c.fill()
-      c.fillStyle=gold;c.textAlign='center';c.fillText(el<HTMLSelectElement>('finger').value,x,y)
+      c.fillStyle=gold;c.textAlign='center';c.fillText(knee?'Knee vent':el<HTMLSelectElement>('finger').value,x,y)
     }
     return
   }
