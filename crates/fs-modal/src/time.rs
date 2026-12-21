@@ -36,6 +36,10 @@ use fs_math::{c64::C64, det};
 mod heat;
 use heat::ViscousIntegral;
 pub mod linear_step;
+/// Power-conjugate load and motion projections on an arbitrary modal basis.
+pub mod ports;
+/// Axial extension and conjugate reaction of a span between translating supports.
+pub mod supported_span;
 #[path = "time/transverse.rs"]
 pub mod transverse;
 use linear_step::DampedTransition;

@@ -21,6 +21,29 @@ requires representable, positive modal stiffness, frequency and mass.
 Stations and the complete uniform strip must lie on the span. The model
 omits rotary inertia, shear and post-buckling response.
 
+`PinnedSpan::point_row` resolves a load station in the fixed-end basis
+and sets the projections at both supports to exactly zero.
+`time::ports::ModalPorts` takes arbitrary displacement rows, applies their
+transpose to forces held over the sample and returns mean port accelerations.
+It copies the initial modal motion, then runs independently of the pressure
+and energy observers. The caller bounds the load and checks cancellation
+between tiles. Bad inputs or overflow leave the accepted motion intact.
+G1 checks the cross response of a supported beam. G3 checks reciprocity
+and repeated stations with forces split between transducers.
+
+`time::supported_span::SupportedSpan` keeps the two transverse components
+of a tensile cable or beam in a mass-normalized sine basis. Each support
+can move in both directions. The point-load row and both reactions include
+the affine motion left unresolved by the retained modes. G1 checks static
+force and moment balance at five load stations and the additional tension
+and energy of a straight cable with offset anchors. G3 rotates the forcing
+and anchor motion together. The time model supplies the exact damped
+transition for each fixed linear pole. Extra axial tension acts through
+a split velocity kick. The caller bounds this nonlinear step, advances
+the supports and accounts for their work. The reaction uses endpoint
+averaging. No exact discrete work balance or longitudinal-wave dynamics
+are implied.
+
 `time::linear_step::EnergyStep` advances (ωq, q̇) under a held force, using
 the same scaled series as the work integral near and beyond critical
 damping. A passive support mobility sampled at the unloaded pole gives a

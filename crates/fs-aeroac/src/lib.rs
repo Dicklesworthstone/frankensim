@@ -85,6 +85,8 @@ pub mod modal_synthesis;
 pub mod monopole;
 pub mod noisetable;
 pub mod observation;
+/// Pressure and flux through a moving porous surface.
+pub mod panel_load;
 pub mod regime;
 /// Bounded scalar retarded-time emission and reception-window clocks.
 pub mod retarded_clock;

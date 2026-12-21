@@ -31,12 +31,18 @@
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use fs_math::det;
 
+/// Distributed normal acceleration, retarded observation and finite screens.
+#[path = "room/aperture.rs"]
+pub mod aperture;
 /// Allocation-free blocks of compact-source images in a rectangular cavity.
 #[path = "room/compact.rs"]
 pub mod compact;
 /// Shared wall counts and mirror coordinates for image-source paths.
 #[path = "room/lattice.rs"]
 pub mod lattice;
+/// Full-aperture first reflections and directional higher images.
+#[path = "room/sector.rs"]
+pub mod sector;
 
 /// Maximum admitted room impulse response length [s] (guards memory per RULE 1.1).
 pub const MAX_IR_SECONDS: f64 = 6.0;

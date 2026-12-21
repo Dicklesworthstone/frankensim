@@ -115,6 +115,27 @@ pub struct PinnedMode {
 }
 
 impl PinnedSpan {
+    /// Displacement row for a point on a fixed span, in mode order.
+    /// Its transpose applies a concentrated load. Evaluate the phase
+    /// in station coordinates before dividing by length. A support carries
+    /// its load directly, with no residual from sin(nπ) roundoff.
+    #[must_use]
+    pub fn point_row(self, station_m: f64, count: usize) -> Option<Vec<f64>> {
+        if count == 0 || !(0.0..=self.length_m).contains(&station_m) {
+            return None;
+        }
+        (1..=count)
+            .map(|n| {
+                let mode = self.mode(n)?;
+                if station_m == 0. || station_m == self.length_m {
+                    return Some(0.);
+                }
+                let value = mode.scale * (PI * n as f64 * station_m / self.length_m).sin();
+                value.is_finite().then_some(value)
+            })
+            .collect()
+    }
+
     /// Return a stable, nonzero mode. The direct evaluation keeps normal
     /// loads in force units for the loss law. Refuse a mode whose reaction
     /// cannot be represented, even when its frequency alone is resolvable.
@@ -130,7 +151,13 @@ impl PinnedSpan {
         }
         let k = order as f64 * PI / length_m;
         let restoring_n = preload_n + rigidity_n_m2 * k * k;
-        let omega = k * (restoring_n / line_mass_kg_m).sqrt();
+        // For pure bending evaluate the material factor independently
+        // of the order, as in the simply supported beam solution.
+        let omega = if preload_n == 0. {
+            k * k * (rigidity_n_m2 / line_mass_kg_m).sqrt()
+        } else {
+            k * (restoring_n / line_mass_kg_m).sqrt()
+        };
         let mass = line_mass_kg_m * length_m;
         let scale = (2. / mass).sqrt();
         let participation = line_mass_kg_m * scale;
