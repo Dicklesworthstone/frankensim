@@ -27,6 +27,7 @@ const NULL_PARAMETER = 0x3fff;
 interface Channel {
   bendRange: number;
   bend: number;
+  legato: boolean;
   rpn: number;
   /** Most significant byte and least significant byte of controllers 0 to 31. */
   msb: number[];
@@ -36,7 +37,7 @@ interface Channel {
 }
 
 const fresh = (bendRange: number): Channel => ({
-  bendRange, bend: 0, rpn: NULL_PARAMETER,
+  bendRange, bend: 0, legato: false, rpn: NULL_PARAMETER,
   msb: new Array(32).fill(0), lsb: new Array(32).fill(0), wide: new Array(32).fill(false), notes: new Set(),
 });
 
@@ -76,6 +77,12 @@ export class MidiGestures {
 
   bendRange(channel: number): number {
     return this.channels[channel]!.bendRange;
+  }
+
+  /** CC 68 asks the player to connect successive notes. Sample it at
+   * note-on so a later switch change cannot alter a pending attack. */
+  legato(channel: number): boolean {
+    return this.channels[channel]!.legato || this.channels[this.manager(channel)]!.legato;
   }
 
   private scope(channel: number, state: Channel): number | null {
@@ -160,6 +167,7 @@ export class MidiGestures {
       case 64: this.emit({ kind: "pedal", channel, pedal: "sustain", value: value / 127 }, timeStamp); return;
       case 66: this.emit({ kind: "pedal", channel, pedal: "sostenuto", value: value >= 64 ? 1 : 0 }, timeStamp); return;
       case 67: this.emit({ kind: "pedal", channel, pedal: "soft", value: value / 127 }, timeStamp); return;
+      case 68: state.legato = value >= 64; return;
       case 74: this.emit({ kind: "timbre", channel, note, value: value / 127 }, timeStamp); return;
       case 101: state.rpn = (value << 7) | (state.rpn & 0x7f); return;
       case 100: state.rpn = (state.rpn & 0x3f80) | value; return;
@@ -199,6 +207,7 @@ export class MidiGestures {
 
   private rest(channel: number, state: Channel, timeStamp: number): void {
     state.bend = 0;
+    state.legato = false;
     state.msb.fill(0);
     state.lsb.fill(0);
     state.wide.fill(false);

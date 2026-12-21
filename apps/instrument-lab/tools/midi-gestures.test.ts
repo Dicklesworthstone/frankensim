@@ -31,6 +31,27 @@ test("the expression decoder reads bend and both pressures and still refuses the
   for (const data of [[0xe0, 0, 64], [0xa0, 60, 64], [0xd0, 1]]) assert.equal(decodeMidiMessage(data), null);
 });
 
+test("CC 68 connects notes in its current zone without generating a note or a hold pedal", () => {
+  const { send, midi, gestures } = play();
+  send([0xb1, 68, 63]);
+  assert.equal(midi.legato(1), false);
+  send([0xb1, 68, 64]);
+  assert.equal(midi.legato(1), true);
+  assert.equal(midi.legato(2), false);
+  send([0xb0, 68, 127]);
+  assert.equal(midi.legato(2), true);
+  // Reduce the lower zone to one member, then clear the local switch.
+  send([0xb0, 101, 0], [0xb0, 100, 6], [0xb0, 6, 1], [0xb1, 68, 0]);
+  assert.equal(midi.legato(2), false);
+  assert.equal(midi.legato(1), true);
+  assert.deepEqual(gestures, []);
+  send([0xb0, 121, 0]);
+  assert.equal(midi.legato(1), false);
+  send([0xb1, 68, 64]);
+  midi.reset();
+  assert.equal(midi.legato(1), false);
+});
+
 test("an ordinary keyboard on channel 1: notes, release velocity, 2-semitone bend, half pedal", () => {
   const { gestures, send, midi } = play();
   send([0x90, 60, 127], [0x80, 60, 64], [0xe0, 127, 127], [0xb0, 64, 64], [0xb0, 66, 100], [0xb0, 67, 32]);
