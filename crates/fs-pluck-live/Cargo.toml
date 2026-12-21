@@ -12,6 +12,8 @@ layer = "L3"
 
 [dependencies]
 fs-biomech = { path = "../fs-biomech" }
+# The shared fs-modal linear step uses deterministic trigonometry.
+fs-math = { path = "../fs-math" }
 
 [features]
 soundbox = []
