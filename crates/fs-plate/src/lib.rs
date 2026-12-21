@@ -1619,6 +1619,81 @@ pub fn modes(
     Ok(fs_modal::slice_window(&model.k, &model.m, window, opts)?)
 }
 
+/// Fraction of each mode's elastic energy in one additive stiffness component.
+/// For a mass-normalized mode of `total`, the two half factors cancel and the
+/// fraction is φᵀ K_part φ / λ. For example, assemble a skin without ribs or
+/// applied tension to isolate loss in the skin. Only the total inertia enters.
+///
+/// The caller supplies modes of this assembly and a positive semidefinite
+/// part in the same coordinates. The per-mode check cannot certify that
+/// decomposition or resolve cross terms between nearly degenerate modes.
+///
+/// # Errors
+/// Refuses mismatched reductions, nonpositive frequencies, non-unit modal
+/// masses, and nonfinite or out-of-range fractions. No fraction is clipped.
+pub fn modal_stiffness_shares(
+    total: &PlateModel,
+    part: &PlateModel,
+    modes: &[ModePair],
+) -> Result<Vec<f64>, PlateError> {
+    let n = total.free;
+    if n == 0
+        || part.free != n
+        || total.dof_map != part.dof_map
+        || [&total.m, &total.k, &part.k]
+            .iter()
+            .any(|a| a.nrows() != n || a.ncols() != n)
+    {
+        return Err(PlateError::BadConstraint {
+            what: "stiffness component must use the same reduced plate coordinates",
+        });
+    }
+    let mut product = vec![0.0; n];
+    // Identical forms give unity even when the Ritz value differs by
+    // roundoff from a second evaluation of the full quadratic form.
+    let whole = total.k == part.k;
+    modes
+        .iter()
+        .map(|mode| {
+            if mode.phi.len() != n || !mode.lambda.is_finite() || mode.lambda <= 0.0 {
+                return Err(PlateError::BadConstraint {
+                    what: "expected a positive-frequency mode of the full plate",
+                });
+            }
+            let mut quadratic = |operator: &Csr| {
+                operator.spmv(&mode.phi, &mut product);
+                mode.phi
+                    .iter()
+                    .zip(&product)
+                    .map(|(a, b)| a * b)
+                    .sum::<f64>()
+            };
+            let mass = quadratic(&total.m);
+            if !mass.is_finite() || (mass - 1.0).abs() > f64::EPSILON.sqrt() {
+                return Err(PlateError::BadConstraint {
+                    what: "component energy requires modes normalized to the total mass",
+                });
+            }
+            let energy = quadratic(&part.k);
+            if whole {
+                if !energy.is_finite() || energy <= 0.0 {
+                    return Err(PlateError::BadSection {
+                        what: "positive-frequency mode requires positive elastic energy",
+                    });
+                }
+                return Ok(1.0);
+            }
+            let share = energy / mode.lambda;
+            if !(0.0..=1.0).contains(&share) {
+                return Err(PlateError::BadSection {
+                    what: "modal stiffness fraction outside [0, 1]",
+                });
+            }
+            Ok(share)
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

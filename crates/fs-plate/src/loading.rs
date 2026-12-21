@@ -189,6 +189,65 @@ pub struct PlatePatchPoint {
     pub area_m2: f64,
 }
 
+/// Four equal-area sites on a uniform circular footprint, ordered +x, +y,
+/// −x, −y. The disk has mean x² and y² of R²/4 about its centre, so the
+/// sample radius is R/√2. This integrates polynomials through degree three
+/// on the disk, with no exactness claim across element boundaries.
+///
+/// On a conforming planar mesh, an interior centre and clearance to every
+/// boundary segment suffice even at a concave corner or around a hole.
+/// As for [PlateTraceStencil], mesh topology is the caller's responsibility.
+///
+/// # Errors
+/// Refuses invalid or unrepresentable geometry, insufficient location
+/// budget and disks that touch or cross the boundary. No area is clipped.
+pub fn uniform_disk(
+    mesh: &PlateMesh,
+    centre: [f64; 2],
+    radius_m: f64,
+    budget: PlateLoadBudget,
+) -> Result<[PlatePatchPoint; 4], PlateLoadError> {
+    let area = std::f64::consts::PI * radius_m * radius_m;
+    if !(radius_m > 0.0 && area.is_finite() && area / 4.0 > 0.0) {
+        return Err(PlateLoadError::InvalidPatch("invalid disk area"));
+    }
+    PlateTraceStencil::locate(mesh, centre, budget)?;
+    let [x, y] = centre;
+    for (a, b) in mesh.boundary_edges() {
+        let (x0, y0) = mesh.nodes[a];
+        let (x1, y1) = mesh.nodes[b];
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let length = dx.hypot(dy);
+        let (tx, ty) = (dx / length, dy / length);
+        let (rx, ry) = (x - x0, y - y0);
+        let along = rx * tx + ry * ty;
+        let distance = if along <= 0.0 {
+            rx.hypot(ry)
+        } else if along >= length {
+            (x - x1).hypot(y - y1)
+        } else {
+            (rx * ty - ry * tx).abs()
+        };
+        // Do not infer positive clearance from the point locator's
+        // shared-edge tolerance or from roundoff at a tangent.
+        if !distance.is_finite() || distance - radius_m <= GEOMETRY_TOLERANCE * length {
+            return Err(PlateLoadError::InvalidPatch("disk reaches mesh boundary"));
+        }
+    }
+    let r = radius_m / 2.0_f64.sqrt();
+    let points = [[x + r, y], [x, y + r], [x - r, y], [x, y - r]];
+    if points
+        .iter()
+        .any(|p| *p == centre || p.iter().any(|v| !v.is_finite()))
+    {
+        return Err(PlateLoadError::InvalidPatch("unrepresentable disk sites"));
+    }
+    Ok(points.map(|point| PlatePatchPoint {
+        point,
+        area_m2: area / 4.0,
+    }))
+}
+
 /// Bounds on patch storage and each point's geometry/support-map search.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlatePatchBudget {

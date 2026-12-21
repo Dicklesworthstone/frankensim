@@ -27,3 +27,37 @@ fn installed_tension_is_not_guessed_and_membrane_modes_cannot_use_wrong_shapes()
     s=spec();s.radial_intervals=usize::MAX;assert!(TensionedDisk::new(s,budget()).is_err());
     let a=TensionedDisk::new(spec(),budget()).unwrap();assert!(a.modal_area(&[1.0]).is_err());
 }
+
+#[test]
+fn g1_rectangular_cover_participation_uses_the_assembled_mass_and_constraints() {
+    use fs_plate::{AssemblyOptions, EdgeSupport, PlateMesh, PlateSection, SliceOptions, assemble,
+        modal_stiffness_shares, modes};
+    // Two coincident, bonded sheets sharing a neutral plane. Their Young
+    // moduli split 1:3 and their mass densities split 1:1. All their
+    // curvatures agree, so energy splits 1:3 in every mode.
+    let mesh = PlateMesh::rectangle(0.6, 0.4, 5, 4);
+    let edge = PlateMesh::rectangle_boundary(5, 4);
+    let panel = |young, density| {
+        let section = PlateSection::isotropic(young, 0.3, 0.002, density).unwrap();
+        let options = AssemblyOptions { pretension: 0.0, support: EdgeSupport::Clamped };
+        assemble(&mesh, &section, &edge, &[], &options).unwrap()
+    };
+    let total = panel(80e9, 2800.0);
+    let mut skin = panel(20e9, 1400.0);
+    let mut basis = modes(&total, (0.0, 4e6), &SliceOptions::default()).unwrap().modes;
+    assert!(basis.len() >= 2);
+    let shares = modal_stiffness_shares(&total, &skin, &basis).unwrap();
+    assert_eq!(shares.len(), basis.len());
+    assert_eq!(modal_stiffness_shares(&total, &total, &basis).unwrap(), vec![1.0; basis.len()]);
+    for share in shares {
+        assert!((share - 0.25).abs() < 1e-10, "{share}");
+    }
+    assert!(modal_stiffness_shares(&total, &panel(100e9, 1400.0), &basis).is_err());
+    skin.dof_map.reverse();
+    assert!(modal_stiffness_shares(&total, &skin, &basis).is_err());
+    skin.dof_map.reverse();
+    for x in &mut basis.last_mut().unwrap().phi {
+        *x *= 0.5;
+    }
+    assert!(modal_stiffness_shares(&total, &skin, &basis).is_err());
+}

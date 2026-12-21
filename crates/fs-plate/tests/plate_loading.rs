@@ -353,7 +353,90 @@ fn g0_original_trace_preserves_affine_motion_and_transpose_point_work() {
     close(dot(&nodal_force, &velocity), physical_power);
 }
 
-use fs_plate::loading::{PlatePatchBudget, PlatePatchPoint, PlatePatchStencil};
+use fs_plate::loading::{PlatePatchBudget, PlatePatchPoint, PlatePatchStencil, uniform_disk};
+
+#[test]
+fn g1_circular_pressure_pad_transmits_its_area_and_second_moments() {
+    let mesh = mesh();
+    let model = model(&mesh, &[]);
+    let (x, y, r) = (2.0, 0.5, 0.7);
+    let sites = uniform_disk(&mesh, [x, y], r, budget()).unwrap();
+    let patch = PlatePatchStencil::locate(
+        &mesh,
+        &model,
+        &sites,
+        PlatePatchBudget {
+            max_points: 4,
+            location: budget(),
+        },
+    )
+    .unwrap();
+    let area = std::f64::consts::PI * r * r;
+    close(patch.area_m2(), area);
+    // The pressure gradient shifts the centre of pressure on both axes.
+    let p = sites.map(|s| {
+        [
+            8.0 + 2.0 * (s.point[0] - x) - 3.0 * (s.point[1] - y),
+            0.0,
+            0.0,
+        ]
+    });
+    let mut loads = vec![0.0; model.free];
+    let applied = patch.add_tractions(&p, &mut loads).unwrap();
+    let second = area * r * r / 4.0;
+    close(applied.force[2], 8.0 * area);
+    close(applied.moment[0], 8.0 * area * y - 3.0 * second);
+    close(applied.moment[1], -8.0 * area * x - 2.0 * second);
+    assert!(uniform_disk(&mesh, [x, y], 1.0, budget()).is_err());
+    assert!(uniform_disk(&mesh, [x, y], f64::NAN, budget()).is_err());
+}
+
+#[test]
+fn g3_disk_cannot_cross_a_cutout_between_its_four_sites() {
+    // A square cover with a square service opening. The pad is near
+    // the re-entrant corner, clear of every external edge.
+    let mesh = PlateMesh::from_unstructured(
+        vec![
+            (0., 0.),
+            (4., 0.),
+            (4., 4.),
+            (0., 4.),
+            (1.5, 1.5),
+            (2.5, 1.5),
+            (2.5, 2.5),
+            (1.5, 2.5),
+        ],
+        vec![
+            [0, 1, 5],
+            [0, 5, 4],
+            [1, 2, 6],
+            [1, 6, 5],
+            [2, 3, 7],
+            [2, 7, 6],
+            [3, 0, 4],
+            [3, 4, 7],
+        ],
+    )
+    .unwrap();
+    let limit = PlateLoadBudget {
+        max_nodes: 8,
+        max_triangles: 8,
+    };
+    let pad = |radius| uniform_disk(&mesh, [1., 1.], radius, limit);
+    assert!(pad(0.7).is_ok());
+    let offset = 0.8 / 2.0_f64.sqrt();
+    for point in [
+        [1. + offset, 1.],
+        [1., 1. + offset],
+        [1. - offset, 1.],
+        [1., 1. - offset],
+    ] {
+        PlateTraceStencil::locate(&mesh, point, limit).unwrap();
+    }
+    assert!(pad(0.8).is_err());
+    assert!(uniform_disk(&mesh, [2., 2.], 0.1, limit).is_err());
+    assert!(uniform_disk(&mesh, [1., 1.], 0.1, budget()).is_err());
+}
 
 fn patch_points() -> [PlatePatchPoint; 3] {
     [

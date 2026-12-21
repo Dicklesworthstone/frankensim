@@ -404,6 +404,15 @@ Layer: **L3 FLUX** (deps include fs-material L3, fs-modal L1, fs-sparse L1,
 fs-rep-nurbs L2).
 Bead frankensim-fsim-plates-shells-kj3s0 (musical-acoustics program).
 
+`modal_stiffness_shares` evaluates φᵀK_part φ / λ for a specified additive
+stiffness in each positive-frequency mode of the assembled plate. It checks
+the reduced coordinate map, unit modal mass against the **full** inertia
+(absolute tolerance √ε) and the range [0, 1]. Identical stiffness matrices
+give unit participation for positive energy. The caller owns the decomposition
+and the original eigenpairs. These diagonal projections do not establish
+proportional damping. G1 compares the known 1:3 stiffness split of a clamped
+cover whose two contributions have equal mass.
+
 `shell` already owns spatial membrane/bending mechanics (the legacy CST/DKT
 faceted operator), independently specified A/D sections, preload and radiation
 projection. `shell::mitc` adds the separate shear-deformable triangle for IRP
@@ -1477,6 +1486,13 @@ quadrature accuracy; an outside point refuses the patch rather than clipping
 its area. There is no inferred contact law, dynamic support reaction, or path
 derivative. The loading tests cover footprints spanning triangles/supports,
 independent world resultants, work/power, subdivision and late-point rollback.
+
+`loading::uniform_disk` supplies four equal-area sites for a circular load or
+receiver on a conforming planar mesh. It locates the centre and checks clearance
+to each boundary segment, including holes and concave corners. Touching the rim
+within the geometry tolerance refuses the whole footprint. The cardinal sites
+at radius R/√2 integrate cubics on the disk (G1). Interpolation across mesh
+edges and nonuniform pressure still require a quadrature accuracy study.
 
 ## Directional shell viscosity projection
 
