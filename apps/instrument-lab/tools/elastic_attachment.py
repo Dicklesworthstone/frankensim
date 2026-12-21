@@ -7,6 +7,20 @@ import subprocess
 
 import numpy as np
 from scipy.linalg import eigh
+from elastic_alloy import properties
+
+
+def longitudinal_section(tag):
+    """Reduce an orthotropic card to E1, G12, density and loss at its reference rate."""
+    get = properties(tag)
+    young = get("young_modulus_1", "Pa")
+    shear = get("shear_modulus_12", "Pa")
+    density = get("density", "kg/m^3")
+    rate = get("constant_loss_reference_omega", "rad/s")
+    viscous = get("plane_stress_viscosity_11", "Pa*s")
+    if min(young, shear, density, rate) <= 0 or viscous < 0:
+        raise ValueError("Invalid longitudinal section or loss reference")
+    return young, shear, density, viscous*rate/young
 
 
 def arm(offset):
@@ -36,6 +50,66 @@ def half_space(radius, shear, density, poisson):
         raise ValueError("Invalid elastic support")
     return (4*shear*radius/(1-poisson),
             3.4*radius**2*np.sqrt(density*shear)/(1-poisson))
+
+
+def supported_patches(xyz, flux, contacts, shear, density, poisson):
+    """Project circular footing loads onto a host's signed volume modes.
+
+    Each fixed footprint supplies (centre in m, radius in m). Its integrated
+    flux divided by the nominal area is work conjugate to total normal force.
+    This is the locally flat approximation for a machine foot, a bearing
+    seat or a compliant mount. The stiffness and dashpot act in parallel.
+    """
+    if len(flux) != len(xyz):
+        raise ValueError("Each boundary point needs a flux row")
+    for centre, radius in contacts:
+        stiffness, damping = half_space(radius, shear, density, poisson)
+        inside = np.linalg.norm(xyz-centre, axis=1) < radius
+        trace = flux[inside].sum(axis=0)
+        if not np.any(trace) or not np.isfinite(trace).all():
+            raise ValueError("No resolved motion on the support patch")
+        yield trace/(np.pi*radius**2), stiffness, damping
+
+
+def section_directions(start, end, station, spans):
+    """In-plane tangents along a row of guides at physical stations.
+
+    Interpolate each straight span between its anchors. Bisect adjacent
+    directions in the cross-section, extending the last change of angle
+    to the end guides. The row must run in increasing local x.
+    """
+    start, end = np.asarray(start), np.asarray(end)
+    station, spans = np.broadcast_arrays(station, spans)
+    if not (start.shape == end.shape == (station.size, 2) and spans.ndim == 1
+            and np.all(np.isfinite(spans)) and np.all(spans > 0)
+            and np.all(station >= 0) and np.all(station <= spans)):
+        raise ValueError("A station must lie on each nonempty span")
+    points = start+(end-start)*(station/spans)[:, None]
+    dx, dy = np.diff(points, axis=0).T
+    if not len(dx) or not np.all(dx > 0):
+        raise ValueError("Expected distinct ordered guides")
+    a = np.arctan2(dy, dx)
+    angles = (np.r_[3*a[0]-a[1], a[:-1]+a[1:], 3*a[-1]-a[-2]]/2
+              if len(a) > 1 else np.repeat(a, 2))
+    return np.column_stack((np.cos(angles), np.sin(angles)))
+
+
+def transverse_ports(motion, indices, axes, rotation, *, observe=False):
+    """Host motion at each attachment in its local tangent and normal.
+
+    Rows of the returned matrix are modes. Its transpose gives velocities
+    and the matrix itself maps point forces into generalized forces. Optional
+    passive XYZ observations undergo the same later changes of basis.
+    """
+    if len(indices) != len(axes) or not np.allclose(np.linalg.norm(axes, axis=1), 1.):
+        raise ValueError("Expected a unit direction for each attachment")
+    normal = np.column_stack((-axes[:, 1], axes[:, 0]))
+    ports = rotation @ np.column_stack([
+        np.einsum("mij,ij->mi", motion[:, indices, :2], direction)
+        for direction in (axes, normal)])
+    if observe:
+        ports = np.column_stack((ports, rotation @ motion.reshape(len(motion), -1)))
+    return ports
 
 
 def rectangular_torsion(width, depth, *, series=True):
@@ -79,6 +153,13 @@ class Frame:
             self.ties[i] = motion
         return i
 
+    def patch_node(self, pieces, x, z, rotation):
+        """Constrain a frame node to area-weighted host motion at (x, mean y, z)."""
+        points, area, modes = map(np.concatenate, zip(*pieces, strict=True))
+        centre = np.array([x, np.average(points[:, 1], weights=area), z])
+        fit = patch_frame(points, area, centre)
+        return self.node(centre, fit @ modes.reshape(3*len(points), -1) @ rotation.T)
+
     def member(self, i, j, axis_z, section, material, offset=(0.,0.,0.)):
         young, shear, density, eta = material
         if eta < 0:
@@ -102,11 +183,29 @@ class Frame:
             fit = patch_frame(points, area, centre)
             node = self.node(centre, fit @ motion.reshape(3*len(points), -1))
             if previous is not None:
-                tangent = centre - self.nodes[previous]
+                prev, last_normal = previous
+                tangent = centre - self.nodes[prev]
                 axis = np.cross(tangent, normal + last_normal)
-                self.member(previous, node, axis/np.linalg.norm(axis), section, material)
+                self.member(prev, node, axis/np.linalg.norm(axis), section, material)
                 volume += section[0]*np.linalg.norm(tangent)
-            previous, last_normal = node, normal
+            previous = node, normal
+        return volume
+
+    def bonded_edge(self, centres, normals, edge, stations, support, rotation,
+                    width, depth, material):
+        """Attach a stiffener to adjacent rows of a periodic shell grid.
+
+        The chosen columns of edge set the contact depth. Three adjacent
+        stations determine a least-squares rigid patch at each centre.
+        """
+        points, area, motion = support
+        def trace(i):
+            at = edge.take([i-1, i, i+1], axis=0, mode="wrap").ravel()
+            return points[at], area[at], motion[:, at].transpose(1, 2, 0)
+        first = len(self.nodes)
+        volume = self.bonded_strip(centres, normals, map(trace, stations), width, depth, material)
+        for i in range(first, len(self.nodes)):
+            self.ties[i] = self.ties[i] @ rotation.T
         return volume
 
     def matrices(self, executable):

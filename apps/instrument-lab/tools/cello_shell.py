@@ -1,18 +1,16 @@
-"""Offline projection of fs-couple's signed structural and air modes onto receivers."""
-import struct
+"""Specimen geometry, assembly contacts and loading for the bowed shell studies."""
 from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from scipy import sparse
-from scipy.interpolate import LinearNDInterpolator
-from scipy.linalg import eigh
-from scipy.spatial import cKDTree
 
 from cello_receiver import SHELL, C, RHO, RATE
 from modal_response import kernels, microphone, propagation, receiver, response
-from elastic_attachment import Frame, arm, half_space, patch_frame, rectangle
-from radiating_surface import (Exterior, delays, geometry, half_space_inertance,
+from elastic_attachment import (Frame, arm, half_space, longitudinal_section as timber,
+                                rectangle, section_directions, supported_patches,
+                                transverse_ports)
+import perforated_shell as enclosure
+from radiating_surface import (Exterior, components, delays, geometry, half_space_inertance,
                                patches, radiation_loss)
 from enclosed_fluid import (AIR, CAVITY_LIMIT, bore_loss, couple_air, standing_waves,
                             uniform_compression, wall_forms, wall_loss)
@@ -40,134 +38,32 @@ DEFAULT = ShellMesh(TABLE, SHELL/"top-plate-fhole-conductance-outline-r24.tsv",
                     25, (.10, .16), .007, .04, .036)
 
 
+def vent_layout(top, mesh):
+    # Two traced cutouts share the plug in proportion to their isolated
+    # conductances. The z span separates the holes from the outer rim.
+    rows = mesh.conductance.read_text().splitlines()
+    k = [float(r.split()[9]) for r in rows if "-at-pair-bore" in r]
+    if len(k) != 2:
+        raise ValueError("Expected the two f-hole conductances")
+    return enclosure.openings(top, k, mesh.hole_span, .002)
+
+
 def apertures(top, throats=None, mesh=DEFAULT):
-    # Find the two interior boundary loops of the welded top, excluding
-    # the overhanging rim. The one air plug shares flow in proportion to
-    # isolated conductance. Distribute each share across its open area.
-    pos, edges = [], []
-    for nodes, tri in top:
-        edges.append(tri+sum(map(len, pos)))
-        pos.append(nodes[:, :3])
-    xyz, index = np.unique(np.vstack(pos), axis=0, return_inverse=True)
-    tri = index.ravel()[np.vstack(edges)]
-    sides = np.stack((tri, np.roll(tri, 1, axis=1)), axis=2).reshape(-1, 2)
-    unique, count = np.unique(np.sort(sides, axis=1), axis=0, return_counts=True)
-    i, j = unique[count == 1].T
-    graph = sparse.coo_matrix((np.ones(len(i)), (i, j)), shape=(len(xyz),)*2)
-    _, labels = sparse.csgraph.connected_components(graph, directed=False)
-    loops = {k: xyz[labels == k] for k in np.unique(labels[i])}
-    lo, hi = mesh.hole_span
-    holes = sorted((k for k, p in loops.items() if lo < np.ptp(p[:, 2]) < hi),
-                   key=lambda k: loops[k][:, 0].mean())
-    if len(holes) != 2:
-        raise ValueError("Expected two f-holes in the assembled top")
-    data = mesh.conductance
-    k = np.array([float(r.split()[9]) for r in data.read_text().splitlines() if "-at-pair-bore" in r])
-    # Cut the opening into horizontal strips, using boundary crossings to
-    # retain the separate eyes and wings of the traced holes.
-    for label, share in zip(holes, k/k.sum(), strict=True):
-        hole = loops[label]
-        mask = labels[i] == label
-        a, b = xyz[i[mask]], xyz[j[mask]]
+    for points, shares, throat in vent_layout(top, mesh):
         if throats is not None:
-            # Projected opening and developed side length of the traced
-            # bore. Outward edge winding is immaterial for either measure.
-            perimeter = np.linalg.norm(a-b,axis=1).sum()
-        points, widths = [], []
-        for z in np.arange(hole[:, 2].min()+.001, hole[:, 2].max(), .002):
-            hit = (a[:, 2] > z) != (b[:, 2] > z)
-            d = b[hit]-a[hit]
-            cuts = a[hit]+d*((z-a[hit, 2])/d[:, 2])[:, None]
-            for left, right in cuts[cuts[:, 0].argsort()].reshape(-1, 2, 3):
-                points.append((left+right)/2)
-                widths.append(right[0]-left[0])
-        if throats is not None:
-            throats.append((perimeter,.002*sum(widths),share))
-        yield np.array(points), share*np.array(widths)/sum(widths)
+            throats.append(throat)
+        yield points, shares
 
 
 def basis(path, mesh=DEFAULT):
-    with path.open("rb") as f:
-        magic, size, n, vertices = struct.unpack("<8sQQQ", f.read(32))
-        source = mesh.table.read_bytes()
-        if magic != b"FSHELL01" or size != len(source) or f.read(size) != source or not 1 <= n <= 1024:
-            raise ValueError("This basis does not belong to the studio shell")
-        wet = np.fromfile(f, "<f8", (n+1)*(n+3)).reshape(n+1, n+3)
-        if vertices != sum(len(n) for _,n,_,_ in geometry(source)) or not np.all(np.diff(wet[:, 0]) > 0):
-            raise ValueError("Inconsistent mode export")
-        offset = f.tell()
-        if path.stat().st_size != offset+24*n*vertices:
-            raise ValueError("Incorrect shell basis length")
-    return wet, np.memmap(path, "<f8", mode="r", offset=offset)
+    return enclosure.basis(path, mesh.table.read_bytes())
 
 
-def join(bands):
-    """Merge overlapping spectral slices of the same shell around ONE air spring.
-
-    The native rotation U has one row per wet mode and a last column for
-    the unit-mass air plug. Uᵀ diag(ω²) U = diag(dry ω², 0) + g gᵀ.
-    Its plug column determines g including sign, with no modal identification
-    from a frequency response. Keep one dry vector per overlapping mode.
-    """
-    dry = spring = np.empty(0)
-    pieces = []
-    for wet, vectors in bands:
-        w, loss, neck = wet[:, :3].T
-        scale = np.linalg.norm(neck)
-        plug = neck/scale
-        u = np.column_stack((wet[:, 3:], plug))
-        k = (u.T*w**2) @ u
-        g = k[:, -1]/np.sqrt(k[-1, -1])
-        values = np.diag(k)[:-1]-g[:-1]**2
-        if (not np.allclose(u.T @ u, np.eye(len(u)), atol=1e-9)
-                or not np.allclose(k-np.outer(g, g), np.diag(np.r_[values, 0.]), atol=1e-5)
-                or not np.all(np.diff(values) > 0)):
-            raise ValueError("Expected an orthogonal shell basis with one compression spring")
-        skip = 0
-        if pieces:
-            skip = np.searchsorted(values, dry[-1]*(1+1e-8))
-            if (not 0 < skip < min(len(values), len(dry))
-                    or not np.allclose(values[:skip], dry[-skip:], rtol=1e-8)
-                    or not np.allclose([scale, g[-1]], [area, isolated], rtol=1e-9)):
-                raise ValueError("Shell slices need matching overlap and cavity")
-        else:
-            area, isolated = scale, g[-1]
-        pieces.append((len(dry), skip, vectors, u, w*loss))
-        dry = np.r_[dry, values[skip:]]
-        spring = np.r_[spring, g[skip:-1]]
-    if len(dry) > 1024:
-        raise ValueError("Too many shell modes")
-    spring = np.r_[spring, isolated]
-    eigen, rotation = np.linalg.eigh(np.diag(np.r_[dry, 0.])+np.outer(spring, spring))
-    omega = np.sqrt(eigen)
-    # Project the exported diagonal solid losses. Keep the low slice's
-    # coupling to the plug. Higher slices contribute only structural terms.
-    # Cross-slice wood damping is omitted, as in the diagonal time step.
-    loss = np.zeros_like(omega)
-    for start, skip, _, u, stiffness_loss in pieces:
-        stop = start+len(u)-1-skip
-        projection = u[:, skip:-1] @ rotation[start:stop]
-        if start == 0:
-            projection += np.outer(u[:, -1], rotation[-1])
-        loss += stiffness_loss @ (projection**2)
-    modes = np.column_stack((omega, loss/omega, area*rotation[-1], rotation[:-1].T))
-    return modes, pieces
+join = enclosure.join
 
 
 def combine(paths, output):
-    modes, pieces = join([basis(path) for path in paths])
-    source = TABLE.read_bytes()
-    with output.open("xb") as out:
-        out.write(struct.pack("<8sQQQ", b"FSHELL01", len(source), len(modes)-1, 17733))
-        out.write(source)
-        modes.astype("<f8").tofile(out)
-        offset = 0
-        for _, nodes, _, _ in geometry(source):
-            width = len(nodes)*3
-            for _, skip, raw, u, _ in pieces:
-                n = len(u)-1
-                raw[offset*n+skip*width:(offset+width)*n].tofile(out)
-            offset += width
+    enclosure.combine(paths, output, TABLE.read_bytes())
 
 
 def bridge_nodes(nodes, mesh=DEFAULT):
@@ -207,65 +103,24 @@ def bow_axes(notches, distance, lengths, mesh=DEFAULT):
     # Use the displayed nut geometry. Interior tangents bisect adjacent
     # double-stop planes. Extrapolate the turn at each outer string.
     nuts = nut_slots() if mesh.contacts is None else mesh.contacts[:, 1, :2]
-    points = notches+(nuts-notches)*(distance/lengths)[:, None]
-    dx, dy = np.diff(points, axis=0).T
-    a, b, c = np.arctan2(dy, dx)
-    angles = np.array([3*a-b, a+b, b+c, 3*c-b])/2
-    return np.column_stack((np.cos(angles), np.sin(angles)))
+    return section_directions(notches, nuts, distance, lengths)
 
 
 def cavity_points(source, step=.007, blocks=(), rib_nodes=25):
-    """Integrate between the inner faces inside the ribs. Seal the holes
-    for the rigid eigenproblem. Their volume flux enters at the boundary.
-    """
+    """The rib scan runs from top to back along each generator."""
     plates = {"top": [], "back": []}
-    thickness = {s[1]: float(s[3]) for s in map(str.split, source.decode().splitlines())
-                 if s and s[0] == "component"}
-    for name, nodes, _, _ in geometry(source):
-        skin = nodes[:, :3] - .5*thickness[name]*nodes[:, 3:]
+    for name, _, thickness, nodes, _, _ in components(source):
+        skin = nodes[:, :3] - .5*thickness*nodes[:, 3:]
         group = name.split("-")[0]
         if group in plates:
             plates[group].append(skin)
         elif name == "rib":
             ring = skin.reshape(-1, rib_nodes, 3).mean(axis=1)[:, [0, 2]]
-    # Clip each strip to the actual C bouts, including re-entrant corners.
-    xz, weights = [], []
-    a, b = ring, np.roll(ring, 1, axis=0)
-    z0,z1 = ring[:,1].min(),ring[:,1].max()
-    cuts = [sign*(end-.030) for sign,end,_ in blocks]
-    edges = np.unique(np.r_[np.arange(z0,z1,step),cuts,z1])
-    for lower,upper in zip(edges,edges[1:]):
-        z = (lower+upper)/2
-        cross = (a[:, 1] > z) != (b[:, 1] > z)
-        x, y = a[cross].T
-        dx, dy = (b[cross]-a[cross]).T
-        for lo, hi in np.sort(x+(z-y)*dx/dy).reshape(-1, 2):
-            cuts = [p for sign,end,width in blocks if sign*z>end-.030
-                    for p in (-width/2,width/2) if lo<p<hi]
-            for start,stop in zip([lo,*cuts],[*cuts,hi]):
-                n = int(np.ceil((stop-start)/step))
-                xz.extend((start+(i+.5)*(stop-start)/n, z) for i in range(n))
-                weights.extend([(upper-lower)*(stop-start)/n]*n)
-    xz = np.array(xz)
-    def height(parts):
-        p = np.vstack(parts)
-        return LinearNDInterpolator(p[:, [0, 2]], p[:, 1])(xz)
-    top, back = map(height, plates.values())
-    if not np.all(back > top):
-        raise ValueError("Invalid interior section")
-    t, w = np.polynomial.legendre.leggauss(5)
-    y = (top+back)[:, None]/2 + np.outer(back-top, t)/2
-    points = np.column_stack((xz[:, 0].repeat(len(t)), y.ravel(), xz[:, 1].repeat(len(t))))
-    return points, np.outer((back-top)*weights, w/2).ravel()
-
-
-def timber(tag):
-    pack = SHELL.parents[2]/"matdb"/"seed-v1"/tag/"properties.tsv"
-    s = {r[3]:float(r[4]) for r in map(str.split,pack.read_text().splitlines())
-         if r[0] == "scalar"}
-    e = s["young_modulus_1"]
-    eta = s["plane_stress_viscosity_11"]*s["constant_loss_reference_omega"]/e
-    return e, s["shear_modulus_12"], s["density"], eta
+    footprints = [(-width/2, width/2, end-.030, np.inf) if sign > 0
+                  else (-width/2, width/2, -np.inf, .030-end)
+                  for sign, end, width in blocks]
+    return enclosure.interior(ring, np.vstack(plates["top"]), np.vstack(plates["back"]),
+                              step, footprints)
 
 
 def fittings(skins, rotation, spacing=.0125, metal=None):
@@ -285,12 +140,7 @@ def fittings(skins, rotation, spacing=.0125, metal=None):
     for sign, end, width in BLOCKS:
         ends = []
         for plate in ("top","back"):
-            patches_at_end = skins[plate,sign]
-            points, area, modes = [np.concatenate(part) for part in zip(*patches_at_end)]
-            centre = np.array([0.,np.average(points[:,1],weights=area),sign*(end-.015)])
-            fit = patch_frame(points, area, centre)
-            result = fit @ modes.reshape(3*len(points),-1) @ rotation.T
-            ends.append(frame.node(centre,result))
+            ends.append(frame.patch_node(skins[plate, sign], 0., sign*(end-.015), rotation))
         frame.member(*ends,(0,0,1),rectangle(width,.03),spruce)
         if sign == 1:
             root = ends[0]
@@ -352,29 +202,49 @@ def linings(frame, rib, rotation, metal):
                 ids = ids[(abs(centre[ids,0]) >= span/2) | (sign*centre[ids,2] < end-.030)]
             # Start immediately after the wraparound gap in the contour.
             ids = np.roll(ids, -np.argmax((ids-np.roll(ids,1)) % len(edge)))
-            def trace(i):
-                at = edge.take([i-1,i,i+1], axis=0, mode="wrap")[:,:4].ravel()
-                return points[at], area[at], displacement[:,at].transpose(1,2,0)
-            first = len(frame.nodes)
-            volume += frame.bonded_strip(centre[ids], outward[ids], map(trace,ids),
-                                         width, depth, material)
-            for i in range(first,len(frame.nodes)):
-                frame.ties[i] = frame.ties[i] @ rotation.T
+            volume += frame.bonded_edge(centre[ids], outward[ids], edge[:, :4], ids,
+                                        (points, area, displacement), rotation,
+                                        width, depth, material)
     return volume
 
 
 def player_supports(xyz, flux):
-    # Assumed seating and clothing contact. Take a circular patch on
-    # each lower rib and the upper back. Its integrated normal motion
-    # divided by area is the velocity conjugate to total contact force.
-    for centre, radius in [([-.214,.061,-.355],.030),
-                           ([.214,.061,-.355],.030),
-                           ([.0,.135,.105],.035)]:
-        distance = np.linalg.norm(xyz-centre,axis=1)
-        total = flux[distance < radius].sum(axis=0)
-        if not np.any(total):
-            raise ValueError("Missing support patch")
-        yield total/(np.pi*radius**2), *half_space(radius,1000.,1000.,.49)
+    # Assumed seating and clothing at two lower ribs and the upper back.
+    footprints = [([-.214, .061, -.355], .030), ([.214, .061, -.355], .030),
+                  ([.0, .135, .105], .035)]
+    return supported_patches(xyz, flux, footprints, 1000., 1000., .49)
+
+
+class Fittings:
+    """Attachment footprints, inserts and support positions for the r24 shell."""
+    def __init__(self, weights, metal, lined):
+        self.weights, self.metal, self.lined = weights, metal, lined
+        self.skins = {(name, sign): [] for name in ("top", "back") for sign in (1, -1)}
+
+    def collect(self, name, nodes, normals, dry):
+        if self.lined and name == "rib":
+            self.rib = nodes[:, :3], nodes[:, 3:], np.linalg.norm(normals, axis=1), dry
+        plate = name.split("-")[0]
+        if plate in ("top", "back"):
+            for sign, bound, width in BLOCKS:
+                mask = ((abs(nodes[:, 0]) < width/2) & (sign*nodes[:, 2] <= bound)
+                        & (sign*nodes[:, 2] > bound-.03))
+                if mask.any():
+                    area = np.linalg.norm(normals[mask], axis=1)
+                    self.skins[plate, sign].append(
+                        (nodes[mask, :3], area, dry[:, mask].transpose(1, 2, 0)))
+
+    def assemble(self, rotation, points):
+        blocked = np.zeros(len(points), dtype=bool)
+        for sign, end, width in BLOCKS:
+            blocked |= (sign*points[:, 2] > end-.030) & (abs(points[:, 0]) < width/2)
+        frame = fittings(self.skins, rotation, metal=self.metal)
+        displaced = [self.weights[blocked].sum()]
+        if self.lined:
+            displaced.append(linings(frame, self.rib, rotation, self.metal))
+        return frame, displaced, blocked
+
+    supports = staticmethod(player_supports)
 
 
 def project(path, distance, lengths, elements=None, metal=None, *, lined=False, matched=False,
@@ -384,9 +254,8 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
         raise ValueError("The accessory frame requires its own specimen geometry")
     if fixtures is not None and (not elements or getattr(fixtures, "metal", None) != metal or lined):
         raise ValueError("A specimen frame needs its own sections and a beam integrator")
-    wet, vectors = basis(path, mesh)
     source = mesh.table.read_bytes()
-    n = len(wet)-1
+    wet, vectors = enclosure.basis(path, source)
     if section_update is not None:
         if metal is not None:
             raise ValueError("A material replacement must supply its own section properties")
@@ -395,142 +264,40 @@ def project(path, distance, lengths, elements=None, metal=None, *, lined=False, 
         if elements is None:
             raise ValueError("Material substitution requires the full frame")
         wet = substitute(wet, vectors, geometry(source), source, metal)
-    omega, solid, neck = wet[:, :3].T
-    rotation = wet[:, 3:]
-    xyz, flux, top, walls = [], [], [], []
-    translation = np.zeros(n)
-    skins = {(name,sign): [] for name in ("top","back") for sign in (1,-1)}
-    offset = 0
-    for name, nodes, tri, exterior in geometry(source):
-        end = offset+3*n*len(nodes)
-        dry = vectors[offset:end].reshape(n, len(nodes), 3)
-        offset = end
-        translation += np.einsum("mij,mij->m", dry, dry)
-        if name.startswith("top-"):
-            top.append((nodes, tri))
-        if exterior:
-            walls.append(tri+sum(map(len,xyz)))
-            xyz.append(nodes[:, :3])
-            normals = patches(nodes,tri)
-            if fixtures is not None:
-                fixtures.collect(name, nodes, normals, dry)
-            normal = np.einsum("mij,ij->im", dry, normals)
-            flux.append(normal @ rotation.T)
-            plate = name.split("-")[0]
-            if lined and elements and name == "rib":
-                rib = nodes[:,:3], nodes[:,3:], np.linalg.norm(normals,axis=1), dry
-            if elements and fixtures is None and plate in ("top","back"):
-                for sign,bound,width in BLOCKS:
-                    mask = ((abs(nodes[:,0]) < width/2) & (sign*nodes[:,2] <= bound)
-                            & (sign*nodes[:,2] > bound-.03))
-                    if mask.any():
-                        area = np.linalg.norm(normals[mask],axis=1)
-                        skins[plate,sign].append((nodes[mask,:3],area,dry[:,mask].transpose(1,2,0)))
-        if name == "bridge":
-            at = bridge_nodes(nodes, mesh)
-            axes = bow_axes(nodes[at, :2], distance, lengths, mesh)
-            # Shell +y is into the instrument. Use the same local frame
-            # for the loads and the work-conjugate feedback velocities.
-            inward = np.column_stack((-axes[:, 1], axes[:, 0]))
-            ports = rotation @ np.column_stack([
-                np.einsum("mij,ij->mi", dry[:, at, :2], direction)
-                for direction in (axes, inward)])
-            if observation is not None:
-                # Passive observers are rows of the same shape functions.
-                # Carry them through every change of basis, then separate
-                # them from the work ports before constructing the solver.
-                ports = np.column_stack((ports, rotation @ dry.reshape(n, -1)))
-            lines = source.decode().splitlines()
-            feet = [list(map(int, rowsplit.split()[1:])) for r, rowsplit in
-                    zip(lines, lines[2:])
-                    if r.startswith("tie") and r.split()[2] == "bridge"]
-            origin = nodes[np.concatenate(feet), :3].mean(axis=0)
-    if offset != len(vectors):
-        raise ValueError("Unexpected shell vertex count")
-    throats = []
-    openings = []
-    for points, share in apertures(top, throats, mesh):
-        xyz.append(points)
-        flux.append(share[:, None]*neck)
-        openings.append(np.column_stack((points[:, [0, 2]], share)))
-    plane = np.vstack(openings)
-    resolved_end = half_space_inertance(plane[:, :2], plane[:, 2], RHO, mesh.cavity_limit) if matched else 0.
-    # The six-DOF shell also has rotation-only modes. They have no
-    # translational work port, no volume flow and no physical wood loss.
-    # Test squared participation at floating-point precision, including
-    # the air coordinate so that an isolated plug always survives.
-    participation = rotation**2 @ (translation/translation.max()) + neck**2/(neck @ neck)
-    keep = participation > np.finfo(float).eps
-    if not keep.all():
-        print("Discarded rotation-only modes:", (~keep).sum(),
-              "max excluded port displacement:", abs(ports[~keep]).max())
-    xyz = np.vstack(xyz)
-    volume, _, depth = next(map(float,s.split()[1:]) for s in source.decode().splitlines()
+    parts = list(geometry(source))
+    top = [(nodes, tri) for name, nodes, tri, _ in parts if name.startswith("top-")]
+    volume, _, depth = next(map(float, s.split()[1:]) for s in source.decode().splitlines()
                             if s.startswith("cavity\t"))
     blocks = BLOCKS if elements and fixtures is None else ()
-    points, weights = cavity_points(source, mesh.step, blocks, mesh.rib_nodes)
-    if abs(weights.sum()/volume-1) > .02:
-        raise ValueError("Interior quadrature disagrees with shell volume")
-    cavity = None
-    original = volume
+    rule = cavity_points(source, mesh.step, blocks, mesh.rib_nodes)
     if blocks:
-        blocked = np.zeros(len(points),dtype=bool)
-        for sign,end,width in blocks:
-            blocked |= (sign*points[:,2] > end-.030) & (abs(points[:,0]) < width/2)
-        volume -= weights[blocked].sum()
-        points, weights = points[~blocked], weights[~blocked]
-    if fixtures is not None:
-        frame, displaced, blocked = fixtures.assemble(rotation[keep], points)
-        volume -= displaced
-        points, weights = points[~blocked], weights[~blocked]
-    acoustic, shapes = standing_waves(points, weights, xyz, matched=matched,
-                                     limit=mesh.cavity_limit if matched else None)
-    omega,solid,ports,flux,neck = omega[keep],solid[keep],ports[keep],np.vstack(flux)[:,keep],neck[keep]
-    if elements:
-        uniform = uniform_compression(omega,neck)
-        if fixtures is None:
-            frame = fittings(skins,rotation[keep],metal=metal)
-        if lined:
-            volume -= linings(frame,rib,rotation[keep],metal)
-        omega,solid,transform = frame.reduce(elements,omega,solid,5000.)
-        ports,flux,neck = transform.T @ ports, flux @ transform, neck @ transform
-    if elements or matched:
-        if not elements:
-            uniform = uniform_compression(omega, neck)
-            transform = np.eye(len(omega))
-        wall_shape = np.vstack((np.ones(len(xyz)),shapes))
-        mass,shear = wall_forms(xyz,np.vstack(walls),wall_shape)
-        cavity = uniform @ transform, original/volume, mass, shear, depth, throats
-    supports = []
-    if fixtures is not None:
-        supports = list(fixtures.supports(xyz, flux))
-    elif elements:
-        supports = list(player_supports(xyz,flux))
-    omega, solid, ports, flux, neck = couple_air(
-        omega, solid, ports, flux, neck, acoustic, shapes, volume, supports, cavity, resolved_end)
-    return omega, solid, ports, xyz-origin, flux, neck
+        fixtures = Fittings(rule[1], metal, lined)
+
+    def ports_at(name, nodes, dry, rotation):
+        if name != "bridge":
+            return None
+        at = bridge_nodes(nodes, mesh)
+        axes = bow_axes(nodes[at, :2], distance, lengths, mesh)
+        ports = transverse_ports(dry, at, axes, rotation, observe=observation is not None)
+        lines = source.decode().splitlines()
+        feet = [list(map(int, tie.split()[1:])) for r, tie in zip(lines, lines[2:])
+                if r.startswith("tie") and r.split()[2] == name]
+        return ports, nodes[np.concatenate(feet), :3].mean(axis=0)
+
+    return enclosure.project(wet, vectors, parts, vent_layout(top, mesh), rule,
+                             volume=volume, depth=depth, ports_at=ports_at, fixtures=fixtures,
+                             elements=elements, upper_hz=5000., cutoff=mesh.cavity_limit if matched else None)
 
 
 def exterior(xyz, mesh=DEFAULT):
-    """Close the shell with the two projected aperture patches for Green's identity."""
+    """The two aperture normals point out of the belly, towards negative Y."""
     source = mesh.table.read_bytes()
-    top, area, throats = [], [], []
-    for name, nodes, tri, outside in geometry(source):
-        if outside:
-            area.append(patches(nodes, tri))
-            if len(area) == 1:
-                origin = nodes[0, :3]-xyz[0]
-        if name.startswith("top-"):
-            top.append((nodes, tri))
-    skin = sum(map(len, area))
-    for _, share in apertures(top, throats, mesh):
-        _, opening, fraction = throats[-1]
-        area.append(share[:, None]/fraction*opening*[0., -1., 0.])
-    # Keep the singularities several mesh intervals behind the surface.
+    parts = list(geometry(source))
+    outside = [(nodes, tri) for _, nodes, tri, face in parts if face]
+    top = [(nodes, tri) for name, nodes, tri, _ in parts if name.startswith("top-")]
     points, _ = cavity_points(source, step=mesh.pole_step, rib_nodes=mesh.rib_nodes)
-    points -= origin
-    poles = points[cKDTree(xyz).query(points)[0] > mesh.clearance]
-    return Exterior(xyz, np.vstack(area), poles, C), skin
+    return enclosure.exterior(xyz, outside, vent_layout(top, mesh), [0., -1., 0.],
+                              points, mesh.clearance)
 
 
 def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False, mesh=DEFAULT,
@@ -540,25 +307,9 @@ def modes(path, wires, elements=None, metal=None, *, lined=False, matched=False,
                                               fixtures=fixtures, observation=observation,
                                               section_update=section_update)
     surface, skin = exterior(xyz, mesh)
-    if matched:
-        # The plug already pays for its exterior end. Keep the wall and
-        # wall–aperture cross terms only. Require positive total inertia.
-        plug = flux.copy()
-        plug[:skin] = 0
-        extra = surface.mass_form(w, flux, RHO)-surface.mass_form(w, plug, RHO)
-        values, rotation = eigh(np.diag(w*w), np.eye(len(w))+extra, driver="gvd")
-        w, ports = np.sqrt(values), rotation.T @ ports
-        flux, neck = flux @ rotation, neck @ rotation
-        damping = loss @ (rotation**2)
-    else:
-        wall = flux.copy()
-        wall[skin:] = 0
-        mass = 1+surface.added_mass(w, wall, RHO)
-        scale = 1/np.sqrt(mass)
-        w, ports = w*scale, ports*scale[:, None]
-        flux, neck = flux*scale, neck*scale
-        damping = loss/mass
-    damping += radiation_loss(w, xyz, flux, surface=surface, observation=observation)
+    w, damping, ports, flux, neck = enclosure.load_exterior(
+        surface, skin, w, loss, ports, xyz, flux, neck,
+        matched=matched, observation=observation, rate=RATE)
     if observation is not None:
         observation["bridge"] = ports[:, 8:].reshape(len(w), -1, 3).copy()
         ports = ports[:, :8]

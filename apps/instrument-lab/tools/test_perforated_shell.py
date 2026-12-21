@@ -1,0 +1,98 @@
+"""Independent pressure vessel, mounting and guide checks in SI."""
+import unittest
+
+import numpy as np
+
+from elastic_attachment import section_directions, supported_patches, transverse_ports
+from perforated_shell import interior, join, openings, project
+
+
+class VentedCase(unittest.TestCase):
+    def test_g1_tapered_plenum_and_rectangular_ports(self):
+        # Two 20 mm square openings each surrounded by a 10 mm flange.
+        square = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
+        panels = []
+        for x in (-.03, .03):
+            xyz = np.zeros((8, 3))
+            xyz[:, [0, 2]] = np.vstack((.02*square, .01*square)) + [x, 0]
+            i, j = np.arange(4), np.arange(1, 5) % 4
+            tri = np.vstack((np.c_[i, j, j+4], np.c_[i, j+4, i+4]))
+            panels.append((xyz, tri))
+        vents = list(openings(panels, [1, 3], (.015, .025), .002))
+        for (p, w, throat), x, fraction in zip(vents, (-.03, .03), (.25, .75), strict=True):
+            np.testing.assert_allclose(throat, [.08, .0004, fraction], atol=1e-15)
+            np.testing.assert_allclose(p.T @ w, [x*fraction, 0, 0], atol=1e-15)
+            self.assertAlmostEqual(w.sum(), fraction)
+        ring = .05*square
+        floor = np.c_[ring[:, 0], np.zeros(4), ring[:, 1]]
+        roof = floor.copy()
+        roof[:, 1] = .04+.1*roof[:, 0]
+        p, w = interior(ring, floor, roof, .005, [(-.01, .01, -.01, .01)])
+        self.assertAlmostEqual(w.sum(), .01*.04)
+        self.assertAlmostEqual(w[(abs(p[:, 0]) < .01) & (abs(p[:, 2]) < .01)].sum(), .0004*.04)
+        with self.assertRaises(ValueError):
+            list(openings(panels, [1], (.015, .025), .002))
+
+    def test_g1_one_moving_wall_and_a_vent_below_first_spatial_mode(self):
+        # A rigid piston of mass 1 kg closes an 8 cm plenum. Below the
+        # first standing wave, just the uniform gas spring acts on the
+        # piston and the slug in its neck. No auxiliary support or loss.
+        a = .04
+        ring = a*np.array([[-1., -1.], [1., -1.], [1., 1.], [-1., 1.]])
+        floor = np.c_[ring[:, 0], np.zeros(4), ring[:, 1]]
+        rule = interior(ring, floor, floor+[0., 2*a, 0.], .004)
+        nodes = np.c_[floor, np.tile([0., -1., 0.], (4, 1))]
+        wall = ("piston", nodes, np.array([[0, 1, 2], [2, 3, 0]]), True)
+        vent = (np.array([[0., 2*a, 0.]]), np.ones(1), (.08, .0004, 1.))
+        from enclosed_fluid import AIR
+        volume = (2*a)**3
+        strength = AIR.density*AIR.speed**2/volume
+        area = np.array([(2*a)**2, .0004])
+        stiffness = np.diag([40000., 0.])+strength*np.outer(area, area)
+        eig, u = np.linalg.eigh(stiffness)
+        wet = np.c_[np.sqrt(eig), np.zeros(2), area[1]*u[1], u[0]]
+        def ports_at(label, sites, vectors, rotation):
+            return rotation, np.zeros(3)
+        w, _, ports, _, flux, neck = project(
+            wet, nodes[:, 3:].ravel(), [wall], [vent], rule,
+            volume=volume, depth=.01, ports_at=ports_at)
+        joint = np.c_[ports, neck/area[1]]
+        np.testing.assert_allclose(joint.T @ np.diag(w**2) @ joint, stiffness, rtol=1e-12)
+        np.testing.assert_allclose(flux.sum(0) @ joint, area, atol=1e-15)
+
+    def test_g1_overlapping_slices_recover_one_compliance(self):
+        # Independently diagonalize overlapping surveys of the same
+        # vented case. A repeated coordinate must contribute only once.
+        def scan(k, g):
+            eig, rotation = np.linalg.eigh(np.diag([*k, 0.])+np.outer(g, g))
+            wet = np.c_[np.sqrt(eig), np.zeros(len(g)), .2*rotation[-1], rotation[:-1].T]
+            return wet, None
+        a = scan([9, 16], [2., -1., 3.])
+        b = scan([16, 49], [-1., .5, 3.])
+        wet, _ = join([a, b])
+        self.assertEqual(len(wet), 4)
+        u = np.c_[wet[:, 3:], wet[:, 2]/.2]
+        g = np.array([2., -1., .5, 3.])
+        expected = np.diag([9., 16., 49., 0.])+np.outer(g, g)
+        np.testing.assert_allclose(u.T @ np.diag(wet[:, 0]**2) @ u, expected, atol=1e-12)
+        with self.assertRaises(ValueError):
+            join([a, scan([16, 49], [-1., .5, 4.])])
+
+    def test_g0_conveyor_guide_power_and_elastic_footing(self):
+        x = np.arange(6.)*.1
+        guides = np.c_[x, .75*x]
+        axes = section_directions(guides, guides+.01, .4, np.full(6, 2.))
+        dry = np.broadcast_to(np.eye(3)[:, None], (3, 6, 3))
+        ports = transverse_ports(dry, np.arange(6), axes, np.eye(3))
+        force, velocity = np.arange(12.), np.array([2., -3., 1.])
+        expected = np.r_[np.full(6, -.2), np.full(6, -3.6)]
+        np.testing.assert_allclose(ports.T @ velocity, expected)
+        self.assertAlmostEqual(velocity @ (ports @ force), expected @ force)
+        r = .015
+        footprint = [([0., 0., 0.], r)]
+        trace, k, d = next(supported_patches(
+            np.array([[0., 0., 0.], [.1, 0., 0.]]), np.array([[np.pi*r*r], [1.]]),
+            footprint, 2e6, 1100., .4))
+        self.assertAlmostEqual(trace[0], 1.)
+        self.assertAlmostEqual(k, 200000.)
+        self.assertGreater(d, 0.)

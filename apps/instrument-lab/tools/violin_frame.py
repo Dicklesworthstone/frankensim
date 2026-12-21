@@ -1,9 +1,10 @@
 """Il Cannone's fittings and measured bridge sections. SI at the frame boundary."""
 import numpy as np
 
-from cello_shell import geometry, timber
+from radiating_surface import geometry
 from elastic_alloy import properties
-from elastic_attachment import Frame, arm, half_space, patch_frame, rectangle
+from elastic_attachment import (Frame, arm, longitudinal_section as timber, rectangle,
+                                supported_patches)
 from section_variation import vary_thickness
 
 # Two spruce blocks. The scan separates the lower but not the upper
@@ -91,10 +92,7 @@ class Fittings:
         for z, width, depth in BLOCKS:
             ends = []
             for plate in ("top", "back"):
-                p, area, modes = map(np.concatenate, zip(*self.patches[plate, z]))
-                centre = np.array([0., np.average(p[:, 1], weights=area), z])
-                fit = patch_frame(p, area, centre)
-                ends.append(frame.node(centre, fit @ modes.reshape(3*len(p), -1) @ rotation.T))
+                ends.append(frame.patch_node(self.patches[plate, z], 0., z, rotation))
             length = np.linalg.norm(frame.nodes[ends[0]]-frame.nodes[ends[1]])
             volume = self.volumes["tail-block"] if z < 0 else width*depth*length
             frame.member(*ends, (0, 0, 1), rectangle(width, volume/(length*width)), self.spruce)
@@ -174,24 +172,13 @@ class Fittings:
                 np.linalg.norm(np.diff(row, axis=0), axis=1).sum() for row in rows))
         volume = 0.
         for row, (edge, _, outward, ids) in zip(rows, groups, strict=True):
-            def trace(i):
-                at = edge.take([i-1, i, i+1], axis=0, mode="wrap")[:, :3].ravel()
-                return p[at], area[at], dry[:, at].transpose(1, 2, 0)
-            first = len(frame.nodes)
-            volume += frame.bonded_strip(row, outward[ids], map(trace, ids),
-                                         width, depth, self.spruce)
-            for i in range(first, len(frame.nodes)):
-                frame.ties[i] = frame.ties[i] @ rotation.T
+            volume += frame.bonded_edge(row, outward[ids], edge[:, :3], ids,
+                                        (p, area, dry), rotation, width, depth, self.spruce)
         return volume
 
     def supports(self, xyz, flux):
         # Assumed distributed jaw and shoulder contact, fixed footprints.
         # The CT specimen contains neither a player nor a chin rest.
         if self.held:
-            for centre, radius in [([-.040, -.014, -.229], .016),
-                                   ([.022, .030, -.216], .024)]:
-                inside = np.linalg.norm(xyz-centre, axis=1) < radius
-                trace = flux[inside].sum(axis=0)
-                if not np.any(trace):
-                    raise ValueError("Support misses the plate")
-                yield trace/(np.pi*radius**2), *half_space(radius, 1000., 1000., .49)
+            footprints = [([-.040, -.014, -.229], .016), ([.022, .030, -.216], .024)]
+            yield from supported_patches(xyz, flux, footprints, 1000., 1000., .49)
