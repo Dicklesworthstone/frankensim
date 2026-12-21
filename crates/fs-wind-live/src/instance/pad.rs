@@ -10,4 +10,6 @@ pub(super) fn seat() -> Mesh {
 
 pub(super) const BODY: usize = 275;
 pub(super) const COLUMNS: usize = 8 * 3;
-pub(super) const REPORT: usize = BODY + 12 * COLUMNS;
+pub(super) const ORAL: usize = BODY + 12 * COLUMNS;
+pub(super) const PEAK: usize = ORAL + 11;
+pub(super) const REPORT: usize = PEAK + 2;

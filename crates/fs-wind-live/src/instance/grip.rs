@@ -1,18 +1,34 @@
-//! Reduced hand and lower lip for the 24-port B-flat clarinet. SI units.
+//! Compliant hand, bite and airflow at a vented tube. SI units.
 //! See data/instruments/descriptions/clarinet/performer.md for assumptions.
 use super::{
-    Drive, HOLES, Refusal, SAMPLE_RATE, Sample, Voice,
+    Drive, HOLES, Refusal, SAMPLE_RATE, STEPS, Sample, Voice,
     pad::{self, Contact, Mesh, Pad},
     respiration::{Articulator, Pump},
 };
+use fs_biomech::airway::AdultAirway;
+use fs_biomech::flexion::{Axis, FreeTip};
 
 const DIV: usize = 8;
 pub(super) const DT: f64 = DIV as f64 / SAMPLE_RATE as f64;
 const STROKE: f64 = 0.0022; // touch-piece travel, before the lever ratio
 // Thumb / index / middle / ring, then two little fingers and three rolls.
 // One-based port numbers throughout. The right thumb bears on a fixed rest.
-const HOME: [usize; 12] = [18, 16, 14, 11, 8, 6, 5, 3, 1, 24, 20, 12];
+const HOME: [usize; 12] = [18, 16, 14, 11, 8, 6, 5, 2, 1, 24, 20, 12];
 const LEVERS: [usize; 11] = [1, 2, 3, 4, 7, 10, 12, 17, 20, 21, 24];
+const AXES: [Axis; 12] = [
+    Axis::THUMB,
+    Axis::INDEX,
+    Axis::MIDDLE,
+    Axis::RING,
+    Axis::INDEX,
+    Axis::MIDDLE,
+    Axis::RING,
+    Axis::LITTLE,
+    Axis::LITTLE,
+    Axis::THUMB_ROLL,
+    Axis::INDEX_ROLL,
+    Axis::INDEX_ROLL,
+];
 
 #[derive(Clone, Copy, Default)]
 struct Motion {
@@ -23,8 +39,16 @@ struct Motion {
 impl Motion {
     // Semi-implicit Euler, inelastic joint/key stops.
     fn advance(&mut self, force: f64, mass: f64, lo: f64, hi: f64) {
+        self.free(force, mass);
+        self.stop(lo, hi);
+    }
+
+    fn free(&mut self, force: f64, mass: f64) {
         self.v += DT * force / mass;
         self.x += DT * self.v;
+    }
+
+    fn stop(&mut self, lo: f64, hi: f64) {
         if self.x < lo || self.x > hi {
             self.x = self.x.clamp(lo, hi);
             self.v = 0.;
@@ -32,14 +56,30 @@ impl Motion {
     }
 }
 
+// A one-way yoke, as on paired valve handles, dual door latches or
+// interlocked push buttons. A driver can advance the follower but
+// cannot pull it back. Project the free step at inelastic contact.
+// All three sliders have the same reflected mass and travel.
+fn interlock(a: &mut Motion, b: &mut Motion, follower: &mut Motion) {
+    let (first, other) = if a.x >= b.x { (a, b) } else { (b, a) };
+    if first.x <= follower.x {
+        return;
+    }
+    let pair = 0.5 * (first.x + follower.x);
+    if other.x > pair {
+        follower.x = (2. * pair + other.x) / 3.;
+        follower.v = (first.v + other.v + follower.v) / 3.;
+        *other = *follower;
+    } else {
+        follower.x = pair;
+        follower.v = 0.5 * (first.v + follower.v);
+    }
+    *first = *follower;
+}
+
 struct Digit {
     pad: Pad,
-    tip: Motion,
-    command: f64,
-    held: f64,
-    recruitment: f64,
-    start: f64,
-    closing: bool,
+    tip: FreeTip,
     key: usize,
     old: usize,
     slide: f64,
@@ -50,6 +90,7 @@ impl Digit {
         &mut self,
         i: usize,
         request: usize,
+        prepare: usize,
         seat: Motion,
         web: f64,
         effort: f64,
@@ -57,12 +98,12 @@ impl Digit {
         mesh: &Mesh,
         out: &mut [f32],
     ) -> Result<Contact, Refusal> {
-        let thumb = i == 0 || i == 9;
         // A digit must lift clear before traversing the adjacent spatulas.
         // Don't retarget in mid-flight, even on an interrupted trill.
-        if request != 0 && self.key != request && self.tip.x < -0.00035 && self.slide == 1. {
+        let aim = if request != 0 { request } else { prepare };
+        if aim != 0 && self.key != aim && self.tip.x < -0.00035 && self.slide == 1. {
             self.old = self.key;
-            self.key = request;
+            self.key = aim;
             self.slide = 0.;
         }
         // Short reach between neighbouring paddles. Begin recruiting
@@ -73,9 +114,8 @@ impl Digit {
         let down = request == self.key && self.slide >= 0.5;
         // A phasic flexor burst lands a free finger, then gives way to
         // tonic support. A held note does not trigger a second landing.
-        self.held = (self.held + DT).min(0.060);
         let effort = if i > 0 && i < 7 {
-            let u = ((self.held - 0.011) / 0.049).clamp(0., 1.);
+            let u = ((self.tip.elapsed(DT) - 0.011) / 0.049).clamp(0., 1.);
             effort * (1.22 - 0.37 * u * u * (3. - 2. * u))
         } else {
             effort
@@ -87,79 +127,38 @@ impl Digit {
         };
         let stop = if i < 7 { 0. } else { STROKE };
         let target = stop * (effort / 0.4).min(1.) - 0.0005 + effort * 0.0046;
-        // Finite motor-unit recruitment. A minimum-jerk change of the
-        // muscle rest length, not a prescribed endpoint trajectory. The
-        // joint still responds to tension, damping, the web and rim load.
-        // Reversals start at the current recruitment, even mid-stroke.
-        if down != self.closing {
-            self.start = self.recruitment;
-            self.held = 0.;
-            self.closing = down;
-        }
-        let duration = match i {
-            0 | 9.. => 0.032,
-            1 | 4 => 0.038,
-            2 | 5 => 0.040,
-            _ => 0.042,
-        };
-        let u = (self.held / duration).min(1.);
-        self.recruitment = self.start + (if down { 1. } else { 0. } - self.start) * minimum_jerk(u);
-        let drive = hover + self.recruitment * (target - hover);
-        self.command += DT / 0.0025 * (drive - self.command);
-
-        // Project the three segment lengths and tendon moment arms onto
-        // one flexion synergy. MCP, PIP, DIP (CMC, MCP, IP for the thumb).
-        // Linearised about a curved grip, with a shorter throw for rolls.
-        let (length, mass) = match i {
-            0 => (0.062, 0.012),
-            2 | 5 => (0.094, 0.010),
-            3 | 6 => (0.087, 0.009),
-            7 | 8 => (0.068, 0.006),
-            9.. => (0.046, 0.004),
-            _ => (0.09, 0.008),
-        };
-        let q = if thumb {
-            [0.32, 0.47, 0.38]
-        } else {
-            [0.36, 0.56, 0.36]
-        };
-        let jac = length * (0.80 * q[0] + 0.46 * q[1] + 0.19 * q[2]);
-        let arm = 0.014 * q[0] + 0.010 * q[1] + 0.005 * q[2];
-        let angle = self.tip.x / jac;
-        let strain = arm * (self.command / jac - angle);
-        // Antagonistic pull-only tendons. Reflected impedance scales with
-        // digit size. Passive ligament torque and neighbouring web tension
-        // oppose motion even with the flexor slack.
-        let k = 1050. * (jac / arm).powi(2);
-        let flex = (0.35 + k * strain).clamp(0., 38.);
-        let ext = (0.35 - k * strain).clamp(0., 32.);
-        let torque = (flex - ext) * arm - 0.084 * angle;
+        let x = self.tip.x;
         let pad = self
             .pad
-            .press(mesh, self.tip.x - seat.x, i < 7)
+            .press(mesh, x - seat.x, i < 7)
             .ok_or(Refusal::NonConvergent)?;
-        let contact = pad.force;
-        let force = torque / jac + web - 1.68 * (mass * 1050_f64).sqrt() * self.tip.v - contact;
-        out.copy_from_slice(&[
-            self.tip.x as f32,
-            contact as f32,
-            flex as f32,
-            (angle * q[0]) as f32,
-            (angle * q[1]) as f32,
-            (angle * q[2]) as f32,
-            pad.skin as f32,
-            pad.fat as f32,
-            self.key as f32,
-            self.old as f32,
-            minimum_jerk(self.slide) as f32,
-            ext as f32,
-        ]);
         let limit = if (1..=6).contains(&i) {
             -0.012
         } else {
             -0.0075
         };
-        self.tip.advance(force, mass, limit, stop + 0.0036);
+        let pull = self.tip.step(
+            AXES[i],
+            DT,
+            down,
+            [hover, target],
+            [web, pad.force],
+            [limit, stop + 0.0036],
+        );
+        out.copy_from_slice(&[
+            x as f32,
+            pad.force as f32,
+            pull.flexor_n as f32,
+            pull.radians[0] as f32,
+            pull.radians[1] as f32,
+            pull.radians[2] as f32,
+            pad.skin as f32,
+            pad.fat as f32,
+            self.key as f32,
+            self.old as f32,
+            minimum_jerk(self.slide) as f32,
+            pull.extensor_n as f32,
+        ]);
         Ok(pad)
     }
 }
@@ -175,23 +174,30 @@ pub(super) struct Player {
     delta: [f64; HOLES],
     phase: usize,
     command_mask: u32,
+    little: [usize; 2],
+    reach: [usize; 2],
     elapsed: f64,
     interval: f64,
-    jaw: Motion,
+    support: Motion,
     lip: Pad,
     mean_load: f64,
     load: f64,
     pub(super) effort: f64,
-    pump: Pump,
-    tongue: Articulator,
+    pub(super) pump: Pump,
+    bite: Articulator,
     report: [f32; pad::REPORT],
 }
 
 impl Player {
-    pub(super) fn new(voice: &Voice) -> Self {
+    pub(super) fn new(voice: &Voice) -> Option<Self> {
+        let anatomy = AdultAirway::load()?;
         let mesh = pad::seat();
         let mut report = [0.; pad::REPORT];
-        Self {
+        let pump = Pump::full(&anatomy)?;
+        report[267] = anatomy.chest.capacity as f32;
+        report[271] = (anatomy.chest.capacity * anatomy.chest.diaphragm_fraction
+            / anatomy.chest.diaphragm_area) as f32;
+        Some(Self {
             fingers: std::array::from_fn(|i| {
                 let x = if i < 7 { -0.0058 } else { -0.0014 };
                 // A host can read the hand before the first audio block.
@@ -201,12 +207,7 @@ impl Player {
                 report[145 + i * 10] = -x as f32;
                 Digit {
                     pad: Pad::unloaded(&mesh, -x),
-                    tip: Motion { x, v: 0. },
-                    command: x,
-                    held: 0.,
-                    closing: false,
-                    recruitment: 0.,
-                    start: 0.,
+                    tip: FreeTip::at(x),
                     key: HOME[i],
                     old: HOME[i],
                     slide: 1.,
@@ -218,19 +219,21 @@ impl Player {
             delta: [0.; HOLES],
             phase: 0,
             command_mask: voice.pads,
+            little: [0; 2],
+            reach: [0; 2],
             elapsed: 1.,
             interval: 1.,
-            jaw: Motion {
+            support: Motion {
                 x: voice.opening,
                 v: 0.,
             },
             mean_load: 0.,
             load: 0.,
             effort: 0.75,
-            pump: Pump::full(),
-            tongue: Articulator::default(),
+            pump,
+            bite: Articulator::seated(&anatomy, voice.opening)?,
             report,
-        }
+        })
     }
 
     // Sample the sector geometry only when the host reads a pose.
@@ -245,12 +248,49 @@ impl Player {
                 *x = value as f32;
             }
         }
+        let m = &self.bite.mouth;
+        let l = &self.pump.thorax;
+        self.report[272..pad::BODY].copy_from_slice(&[
+            m.tongue.x as f32,
+            m.tongue.v as f32,
+            m.load as f32,
+        ]);
+        self.report[pad::ORAL..pad::PEAK].copy_from_slice(
+            &[
+                m.clearance,
+                m.jaw.x,
+                m.upper.force,
+                m.lower.force,
+                m.upper.compression,
+                m.lower.compression,
+                m.teeth[0],
+                m.teeth[1],
+                l.left,
+                l.right,
+                l.limit(),
+            ]
+            .map(|v| v as f32),
+        );
         &self.report
     }
 
-    pub(super) fn breathe(&mut self, jet: f64, intake: f64, pressure: f64, rest: bool) {
+    pub(super) fn begin_block(&mut self) {
+        self.report[pad::PEAK..].fill(0.);
+    }
+
+    pub(super) fn breathe(&mut self, flow: f64, intake: f64, pressure: f64, rest: bool) {
         self.pump
-            .advance(jet, intake, pressure, rest, &mut self.report[267..272]);
+            .advance(flow, intake, pressure, rest, &mut self.report[267..272]);
+    }
+
+    pub(super) fn prepare(&mut self, left: usize, right: usize) -> bool {
+        if [left, right] != [0, 0]
+            && (left == right || !matches!(left, 1..=4 | 10) || !matches!(right, 1..=4 | 7))
+        {
+            return false;
+        }
+        self.reach = [left, right];
+        true
     }
 
     fn hand(&mut self, voice: &Voice) -> Result<(), Refusal> {
@@ -271,24 +311,43 @@ impl Player {
                 *key = 0;
             }
         }
-        // Low-key duplicates and side banks. One contact per bank.
-        wanted[7] = if !open(3) {
-            3
-        } else if open(10) {
-            10
-        } else {
-            0
-        };
-        wanted[8] = if !open(1) {
+        // Use opposite hands on adjacent spatulas. The three Boehm
+        // duplicates and the auxiliary left Eb lever operate the same
+        // shafts as their right-hand partners. The crow's foot carries
+        // F/C down under either driver. Never reassign a held key.
+        let low = if !open(1) {
             1
         } else if open(2) {
             2
+        } else if !open(3) {
+            3
         } else if open(4) {
             4
-        } else if open(7) {
-            7
         } else {
             0
+        };
+        if low == 0 {
+            self.little = [if open(10) { 10 } else { 0 }, if open(7) { 7 } else { 0 }];
+        } else if !self.little.contains(&low) {
+            let left = if self.reach.contains(&low) {
+                self.reach[0] == low
+            } else {
+                match self.little {
+                    [0, 0] => matches!(low, 2 | 3),
+                    [0, _] => true,
+                    _ => false,
+                }
+            };
+            self.little = if left { [low, 0] } else { [0, low] };
+        }
+        [wanted[7], wanted[8]] = self.little;
+        // With no score to read ahead, recover the resting grip after
+        // a release. Otherwise either little finger can be stranded
+        // over the farthest spatula for the whole next phrase.
+        let reach = if self.reach == [0, 0] && self.little == [0, 0] && self.elapsed >= 0.05 {
+            [HOME[7], HOME[8]]
+        } else {
+            self.reach
         };
         wanted[9] = if open(24) { 24 } else { 0 };
         wanted[10] = if open(21) {
@@ -322,6 +381,11 @@ impl Player {
             let pad = digit.step(
                 i,
                 wanted[i],
+                match i {
+                    7 => reach[0],
+                    8 => reach[1],
+                    _ => 0,
+                },
                 seat,
                 web[i],
                 self.effort,
@@ -337,15 +401,23 @@ impl Player {
             if i < 7 {
                 lift[j] = (pad.gap / voice.geometry.holes[j].rise).clamp(0., 1.);
             } else {
-                load[j] = pad.force;
+                load[j] += pad.force;
             }
         }
         for id in LEVERS {
             let j = id - 1;
             let k = &mut self.keys[j];
             let force = load[j] - 0.085 - 82. * k.x - 0.54 * k.v;
-            k.advance(force, 0.0013, 0., STROKE);
-            let u = k.x / STROKE;
+            k.free(force, 0.0013);
+        }
+        // Resolve the yoke before the end stops. Clipping the driver
+        // first would leave the follower spring holding both cups ajar.
+        let [a, b, c, ..] = &mut self.keys;
+        interlock(a, b, c);
+        for id in LEVERS {
+            let j = id - 1;
+            self.keys[j].stop(0., STROKE);
+            let u = self.keys[j].x / STROKE;
             lift[j] = if id == 1 || id == 3 { 1. - u } else { u };
         }
         // Three lower rings share one bridge. Either upper ring/plate
@@ -365,14 +437,14 @@ impl Player {
         voice: &mut Voice,
         mut line: Option<(Drive, u32)>,
         rest: f64,
-    ) -> Result<Sample, Refusal> {
+    ) -> Result<(Sample, f64), Refusal> {
+        let goal = line.map_or(rest, |(d, t)| d.at(t, 1).1);
         if self.phase == 0 {
             if let Err(e) = self.hand(voice) {
                 voice.failed = true;
                 return Err(e);
             }
-            let goal = line.map_or(rest, |(d, t)| d.at(t, 1).1);
-            // Jaw compliance in equivalent tip-gap coordinates. Tonic
+            // Backing compliance in equivalent tip-gap coordinates. Tonic
             // support carries the mean reed preload. Only the fluctuation
             // pushes the lower lip back, avoiding a second static spring.
             let load = self.load / DIV as f64;
@@ -390,8 +462,8 @@ impl Player {
             self.report[264] = lip.force as f32;
             self.report[265] = (lip.skin + lip.fat) as f32;
             self.report[266] = lip.spread as f32;
-            let force = 950. * (goal - self.jaw.x) - 3.6 * self.jaw.v + lip.force;
-            self.jaw
+            let force = self.bite.support(self.support.x) - 3.6 * self.support.v + lip.force;
+            self.support
                 .advance(force, 0.0035, voice.reed.minimum_rest(), 0.00065);
         }
         self.phase = (self.phase + 1) % DIV;
@@ -400,21 +472,41 @@ impl Player {
         }
         let limit = self.pump.ceiling();
         if let Some((drive, _)) = &mut line {
-            drive.opening = [self.jaw.x; 2];
+            drive.opening = [self.support.x; 2];
             drive.pressure = drive.pressure.map(|p| p.min(limit));
         }
         voice.target = voice.target.min(limit);
-        voice.target_opening = self.jaw.x;
+        voice.target_opening = self.support.x;
         let demand = voice.tongue_target;
-        voice.tongue_target = self.tongue.advance(
-            demand,
-            voice.geometry.tongue_force,
-            &mut self.report[272..pad::BODY],
+        let motion = voice.reed.beam.as_ref().map_or_else(
+            || {
+                [
+                    (voice.reed.rest - voice.reed.gap) * voice.reed.tongue_projection,
+                    0.,
+                ]
+            },
+            |beam| beam.bearing_motion(),
         );
-        let result = voice.propagate::<true>(line, |_, _, _| {});
+        self.bite
+            .step(1. / SAMPLE_RATE as f64, goal, demand, motion);
+        // The tissue has already traversed its own approach and release.
+        // Bypass the force slew used by a prescribed drive.
+        voice.tongue = self.bite.mouth.load;
+        self.report[pad::PEAK] = self.report[pad::PEAK].max(voice.tongue as f32);
+        if voice.tongue > 0. {
+            self.report[pad::PEAK + 1] += 1.;
+        }
+        voice.tongue_target = voice.tongue;
+        // Charge the same volume delivered to the tract at every
+        // substep. A moving boundary contributes even when the jet stops.
+        let mut flow = 0.;
+        let result = voice.propagate::<true>(line, |_, r, _| flow += r.jet + r.swept);
         voice.tongue_target = demand;
         let sample = result?;
+        // Use the solved mouth pressure, including the acoustic
+        // fluctuation, as the traction for the next tissue step.
+        self.bite.gauge_pa = sample.mouth;
         self.load += sample.reed.lip_force;
-        Ok(sample)
+        Ok((sample, flow / STEPS as f64))
     }
 }

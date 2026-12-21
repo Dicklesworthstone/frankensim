@@ -105,6 +105,22 @@ pub(crate) struct Beam {
 }
 
 impl Beam {
+    /// Displacement toward the facing at the two soft contacts, in m.
+    /// Use the same spatial weights that distribute tongue force and
+    /// lip support. These are displacements from the preloaded state.
+    #[cfg(all(target_arch = "wasm32", not(feature = "fine-grid")))]
+    pub(crate) fn bearing_motion(&self) -> [f64; 2] {
+        let mut tip = 0.;
+        let mut lip = 0.;
+        let mut stiffness = 0.;
+        for i in 0..N {
+            tip += self.patch[i] * self.y[i];
+            lip += self.lip[i] * self.y[i];
+            stiffness += self.lip[i];
+        }
+        [tip, lip / stiffness]
+    }
+
     pub fn new(p: &Profile, dt: f64, lip_center_m: Option<f64>) -> Option<Self> {
         let blade = &p.blade;
         let (young, density) = match blade.cut {

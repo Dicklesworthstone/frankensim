@@ -9,7 +9,7 @@ const H: f64 = 1. / SAMPLE_RATE as f64;
 // Player assumptions, not measurements of the soloist. Two 10 × 5 mm
 // openings beside the beak, sharp-edge contraction, 5 mm through the lip.
 #[cfg(any(not(feature = "fine-grid"), test))]
-const AREA: f64 = 2. * 0.010 * 0.005;
+pub(crate) const AREA: f64 = 2. * 0.010 * 0.005;
 #[cfg(any(not(feature = "fine-grid"), test))]
 const JET: f64 = 0.65 * AREA;
 const ORAL: f64 = 0.00035; // m²
@@ -33,7 +33,6 @@ pub(crate) struct Intake {
 #[cfg(any(not(feature = "fine-grid"), test))]
 #[derive(Default)]
 struct Gesture {
-    spent: f64,
     peak: f64,
     duration: usize,
     elapsed: usize,
@@ -62,7 +61,7 @@ impl Intake {
     }
 
     #[cfg(any(not(feature = "fine-grid"), test))]
-    pub fn start(&mut self, frames: usize, distances: [f64; 2]) -> bool {
+    pub fn start(&mut self, frames: usize, missing: f64, distances: [f64; 2]) -> bool {
         if frames == 0 {
             self.gesture = Gesture::default();
             self.flow = 0.;
@@ -72,6 +71,8 @@ impl Intake {
             return true;
         }
         if !(SAMPLE_RATE / 40..=SAMPLE_RATE * 2).contains(&frames)
+            || !missing.is_finite()
+            || missing < 0.
             || self.gesture.elapsed < self.gesture.duration
             || !distances.iter().all(|d| (0.1..=5.).contains(d))
         {
@@ -80,7 +81,7 @@ impl Intake {
         // A smooth opening and closing gesture. The sum of the squared
         // sines at midpoints is N/2. Don't replace more than was spent.
         let capacity = JET * (2. * SUCTION / self.air.density).sqrt();
-        self.gesture.peak = capacity.min(2. * self.gesture.spent / (frames as f64 * H));
+        self.gesture.peak = capacity.min(2. * missing / (frames as f64 * H));
         self.gesture.elapsed = 0;
         self.gesture.duration = frames;
         self.position(distances);
@@ -88,9 +89,8 @@ impl Intake {
     }
 
     #[cfg(any(not(feature = "fine-grid"), test))]
-    pub fn step(&mut self, outgoing: f64) -> [f64; 2] {
+    pub fn step(&mut self) -> [f64; 2] {
         let g = &mut self.gesture;
-        g.spent = (g.spent + H * outgoing).max(0.);
         if g.duration == 0 {
             return [0.; 2];
         }
@@ -100,7 +100,6 @@ impl Intake {
         } else {
             0.
         };
-        g.spent = (g.spent - H * flow).max(0.);
         g.elapsed += 1;
         let done = g.elapsed == g.duration + 2 * HISTORY;
         let samples = self.radiate(flow, AREA, false);
@@ -110,6 +109,12 @@ impl Intake {
             self.pressure = 0.;
         }
         samples
+    }
+
+    /// Oscillating component alone, outward positive (m³/s), for
+    /// listeners that also account for the expanding chest.
+    pub(crate) fn acoustic_flow(&self) -> f64 {
+        -self.perturbation
     }
 
     /// Prescribed mean flow from the respiratory solve (m³/s inward),
@@ -137,8 +142,12 @@ impl Intake {
         // inlet. At wavelengths long compared to the body these monopoles
         // cancel. The fast acoustic motion in the neck does not displace
         // the chest wall. A fixed inlet has no such return displacement.
-        let mean = if expanding_reservoir { 0. } else { old - self.flow };
-        self.history[self.cursor] = (mean - 2. * (u - self.perturbation)) / H;
+        let mean = if expanding_reservoir {
+            0.
+        } else {
+            old - self.flow
+        };
+        self.history[self.cursor] = (mean - 2. * (u + self.acoustic_flow())) / H;
         self.perturbation = 2. * u - self.perturbation;
         self.pressure = 2. * p - self.pressure;
         let samples = self.paths.map(|(delay, factor)| {
@@ -168,6 +177,7 @@ mod tests {
         for i in 0..128 {
             let q = i as f64 * rate * H;
             assert_eq!(moving.radiate(q, 2. * ORAL, true), [0.; 2]);
+            assert_eq!(moving.acoustic_flow(), 0.);
             let p = fixed.radiate(q, 2. * ORAL, false)[0];
             if i > 32 {
                 assert!((p + rate * fixed.air.density / (2. * PI * r)).abs() < 1.0e-13);
@@ -179,48 +189,59 @@ mod tests {
     fn g0_replaces_only_spent_air_and_refuses_overlap() {
         let mut b = Intake::new();
         let mics = [1., 0.5];
-        assert!(!b.start(1, mics));
-        assert!(!b.start(4800, [f64::NAN, 1.]));
+        assert!(!b.start(1, 0., mics));
+        assert!(!b.start(4800, 0., [f64::NAN, 1.]));
+        assert!(!b.start(4800, f64::NAN, mics));
+        assert!(!b.start(4800, -1., mics));
+        let mut missing = 0.;
         for _ in 0..4800 {
-            assert_eq!(b.step(0.0005), [0.; 2]);
+            missing += H * 0.0005;
+            assert_eq!(b.step(), [0.; 2]);
         }
-        assert!(b.start(4800, mics));
+        assert!(b.start(4800, missing, mics));
         let mut volume = 0.;
         for i in 0..4800 {
             if i == 700 {
-                assert!(!b.start(9600, mics));
+                assert!(!b.start(9600, 0., mics));
             }
-            assert!(b.step(0.).iter().all(|x| x.is_finite()));
+            assert!(b.step().iter().all(|x| x.is_finite()));
             volume += b.flow * H;
         }
         assert!((volume - 0.00005).abs() < 1e-16);
-        assert!(b.gesture.spent < 1e-16);
-        assert!(b.start(0, mics));
-        assert!(b.start(4800, mics));
+        assert!((missing - volume).abs() < 1e-16);
+        assert!(b.start(0, 0., mics));
+        assert!(b.start(4800, 0., mics));
         for _ in 0..4800 {
-            assert_eq!(b.step(0.), [0.; 2]);
+            assert_eq!(b.step(), [0.; 2]);
         }
     }
 
     #[test]
     fn g1_flight_time_spreading_and_effort_limit() {
         let mut b = Intake::new();
-        b.gesture.spent = 0.001;
         let near = 64. * H * b.air.c();
-        assert!(b.start(4800, [near, near * 2.]));
+        assert!(b.start(4800, 0.001, [near, near * 2.]));
+        let mut volume = 0.;
         let mut peak = 0.0_f64;
         let mut previous = [0.; 64];
+        let mut flux = [0.; 64];
         for i in 0..7000 {
-            let [close, far] = b.step(0.);
+            let old = b.acoustic_flow() - b.flow;
+            let [close, far] = b.step();
+            volume += H * b.flow;
             if i < 64 {
                 assert!(close.abs() < 1e-14);
             }
             assert!((previous[i % 64] - 2. * far).abs() < 1e-12);
+            // The near receiver is exactly 64 samples away.
+            assert!((flux[i % 64] - close).abs() < 1e-12);
+            flux[i % 64] =
+                (b.acoustic_flow() - b.flow - old) / H * b.air.density / (2. * PI * near);
             previous[i % 64] = close;
             peak = peak.max(close.abs());
             assert!(0.5 * b.air.density * (b.flow / JET).powi(2) <= SUCTION);
         }
-        assert!(peak > 0. && b.gesture.spent > 0. && b.gesture.spent < 0.001);
-        assert_eq!(b.step(0.), [0.; 2]);
+        assert!(peak > 0. && volume > 0. && volume < 0.001);
+        assert_eq!(b.step(), [0.; 2]);
     }
 }

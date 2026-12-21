@@ -11,9 +11,21 @@ use super::instance;
 /// probes, 12 rows of 10 tissue and rim observations, then lip, respiratory
 /// and tongue probes. At float 275 follow 12 × 8 perimeter columns, each
 /// reporting fat depth, skin thickness and remaining gap in metres.
+/// Offsets 563..574 give tongue clearance (m), jaw angle (rad), upper
+/// and lower lip forces (N), compressions (m), incisor forces (N),
+/// left and right reserves (m³), then available pressure (Pa).
+/// 574 and 575 are the peak tip reaction (N) and the number of loaded
+/// samples since the start of the current 128-frame audio block.
 #[unsafe(no_mangle)]
 pub extern "C" fn wind_player(effort: f64) -> *const f32 {
     instance::wind_player(effort)
+}
+
+/// Prepare the two little fingers above distinct paddles, without
+/// pressing them. Both zero returns to spontaneous hand alternation.
+#[unsafe(no_mangle)]
+pub extern "C" fn wind_reach(left: u32, right: u32) -> bool {
+    instance::wind_reach(left, right)
 }
 
 /// Inward breath beside the beak for this many 48 kHz samples.

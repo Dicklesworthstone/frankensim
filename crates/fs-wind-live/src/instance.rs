@@ -240,14 +240,26 @@ pub(crate) fn wind_player(effort: f64) -> *const f32 {
         if !(0.0..=1.0).contains(&effort) {
             return std::ptr::null();
         }
-        let player = engine
-            .player
-            .get_or_insert_with(|| Box::new(grip::Player::new(&engine.voice)));
+        if engine.player.is_none() {
+            engine.player = grip::Player::new(&engine.voice).map(Box::new);
+        }
+        let Some(player) = engine.player.as_mut() else {
+            return std::ptr::null();
+        };
         engine
             .intake
             .get_or_insert_with(|| Box::new(intake::Intake::new()));
         player.effort = effort;
         player.observations().as_ptr()
+    })
+}
+
+pub(crate) fn wind_reach(left: u32, right: u32) -> bool {
+    INSTANCE.with(|slot| {
+        slot.borrow_mut()
+            .as_mut()
+            .and_then(|e| e.player.as_mut())
+            .is_some_and(|player| player.prepare(left as usize, right as usize))
     })
 }
 
@@ -258,9 +270,13 @@ pub(crate) fn wind_inhale(frames: u32) -> bool {
             return false;
         };
         let length = e.voice.geometry.length;
+        let Some(player) = e.player.as_ref() else {
+            return false;
+        };
         e.intake.as_mut().is_some_and(|breath| {
             breath.start(
                 frames as usize,
+                player.pump.missing(),
                 [
                     length + e.setup.microphone_m,
                     e.voice.spot.mouth_distance(length),
@@ -483,18 +499,23 @@ fn render(
         // for an actual rest command before allowing quiet recovery.
         let rest = pressure == 0. && line.is_none_or(|(d, _)| d.pressure[1] == 0.);
         let first = range.start;
+        if first == 0
+            && let Some(p) = player
+        {
+            p.begin_block();
+        }
         for (i, sample) in audio.iter_mut().enumerate().take(range.end).skip(first) {
             let control = line.map(|(drive, offset)| (drive, offset + (i - first) as u32));
             let result = match player {
                 Some(p) => p.step(voice, control, opening),
-                None => voice.advance(control),
+                None => voice.advance(control).map(|s| (s, 0.)),
             };
-            let Ok(s) = result else {
+            let Ok((s, flow)) = result else {
                 return std::ptr::null();
             };
-            let [axis, close] = intake.as_mut().map_or([0.; 2], |b| b.step(s.reed.jet));
+            let [axis, close] = intake.as_mut().map_or([0.; 2], |b| b.step());
             if let (Some(player), Some(draw)) = (player.as_mut(), intake.as_ref()) {
-                player.breathe(s.reed.jet, draw.flow, s.breath, rest);
+                player.breathe(flow, draw.flow, s.breath, rest);
             }
             *sample = (s.microphone + axis) as f32;
             side[i] = s.broadside as f32;
