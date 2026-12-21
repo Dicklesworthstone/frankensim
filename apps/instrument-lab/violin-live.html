@@ -17,7 +17,7 @@
 </div>
 </div>
 <div id="message" role="status">Hold a key or touch a string to begin. Start with a comfortable volume.</div>
-<div id="ports" role="status" hidden></div>
+<div id="devices"><span id="ports" role="status" hidden></span><span id="performer" hidden></span></div>
 <section id="stage" aria-label="Bowed violin and live controls">
 <div id="stageLeft">
 <div id="angles" role="group" aria-label="Violin view">
@@ -56,11 +56,17 @@
 <span id="guide">Drag ↔ dynamics &nbsp; ↕ pressure</span><i id="gesture" hidden></i>
 </div>
 <div id="meter"><canvas id="trace" aria-label="Stereo mix, left pressure waveform"></canvas>
-<div><small>Bow speed</small><output id="speed">0.00 m/s</output></div>
+<div><small id="bowWay">Bow speed</small><output id="speed">0.00 m/s</output></div>
 <div><small>Hand load</small><output id="load">0.00 N</output></div>
 <div><small>Rosin rise</small><output id="heat">0.0 K</output></div>
 </div></div>
 <div id="controls"><div class="row"><h2>Bow hand</h2><button id="reset">Reset</button></div>
+<div id="articulation" role="group" aria-label="Bow stroke" aria-describedby="strokeHint">
+<button data-stroke="legato" aria-pressed="true" title="Overlap notes in a single bow"><svg viewBox="0 0 38 12" aria-hidden="true"><path d="M3 10Q19 -6 35 10"/></svg>Legato</button>
+<button data-stroke="detache" aria-pressed="false" title="Give each new note its own bow"><svg viewBox="0 0 38 12" aria-hidden="true"><path d="M4 10V2H15V10M23 2L28.5 10L34 2"/></svg>Détaché</button>
+<button data-stroke="martele" aria-pressed="false" title="Catch with the hair, release the weight and draw"><svg viewBox="0 0 38 12" aria-hidden="true"><path d="M6 10L10 2L14 10M24 10L28 2L32 10"/></svg>Martelé</button>
+<button data-stroke="staccato" aria-pressed="false" title="Brake the hand and lift the bow after a short draw"><svg viewBox="0 0 38 12" aria-hidden="true"><path stroke-width="4" d="M6 6h.01M19 6h.01M32 6h.01"/></svg>Staccato</button>
+</div>
 <label for="dynamic">Dynamics <output id="dval"></output><input id="dynamic" type="range" value="58"></label>
 <label for="pressure">Pressure <output id="pval"></output><input id="pressure" type="range" min="65" max="130" value="100"></label>
 <label for="vibrato">Vibrato <output id="vval"></output><input id="vibrato" type="range" value="64"></label>
@@ -72,11 +78,12 @@
 <div id="toggle" role="group" aria-label="Playing surface"><button aria-pressed="true" id="showMelody">Melody</button><button aria-pressed="false" id="showStrings">Strings</button><button aria-pressed="false" id="showKeys">Piano keys</button></div></div>
 <p id="tip"></p>
 <div id="melody" aria-label="G major in two octaves"></div>
-<div id="lesson" class="row"><button id="example" aria-pressed="false">Play a phrase</button><span>Follow the lit notes. Play any note to take over.</span></div>
+<div id="lesson" class="row"><button id="example" aria-pressed="false">Play a phrase</button><span id="strokeHint">Overlap notes for one stroke. Play any note to take over.</span></div>
 <div id="board" hidden aria-label="Four violin strings"></div>
 <div id="keys" hidden aria-label="Keyboard"></div>
 <div class="hints"><span><kbd>Z</kbd> to <kbd>,</kbd> G3 – G4 &nbsp; <kbd>Q</kbd> to <kbd>I</kbd> G4 – G5</span><span><kbd>2</kbd> <kbd>3</kbd> <kbd>5</kbd> <kbd>6</kbd> <kbd>8</kbd> and <kbd>S</kbd> <kbd>D</kbd> <kbd>G</kbd> <kbd>H</kbd> <kbd>K</kbd> for sharps</span></div>
-<p id="midiHelp" hidden>A MIDI keyboard plays the surface you choose: one line in Melody, up to four strings in Strings or Piano keys. Play harder for a faster, heavier bow. Aftertouch adds weight, the pitch wheel slides the finger and the mod wheel adds vibrato. MPE and breath controllers need no setup.</p>
+<p id="midiHelp" hidden>MIDI plays one line in Melody and up to four strings in Strings or Piano keys. Play harder for a faster, heavier bow. Release gently to linger. Aftertouch adds weight, the pitch wheel slides the finger and the mod wheel adds vibrato. MPE, breath and pedal controllers need no setup.</p>
+<p id="noMidi" hidden>Web MIDI is unavailable here. Play by touch, mouse or computer keyboard.</p>
 <p id="colour">Try <kbd>B</kbd> for open D, then <kbd>Shift</kbd> + <kbd>B</kbd> for the same pitch on G. Use Strings or Piano keys for chords.</p>
 </section>
 <section id="player" aria-label="Player mechanics">
@@ -107,7 +114,11 @@
 </div>
 </section>
 <details><summary>Inside the live violin</summary>
-<p>Melody plays the last note you hold. In One bow, overlap two keys to change fingers in a single stroke. Release between notes for a fresh stroke. Slide asks the same finger to travel between stops when it can reach. The phrase button sends timed commands to the same live instrument you play. Try changing the pressure or vibrato during the phrase.</p>
+<p>Melody plays the last note you hold. In One bow, choose Legato and overlap keys to change fingers without changing bow. Strike a held pitch again for a new stroke, even with the sustain pedal down. Slide asks the same finger to travel between stops when it can reach.</p>
+<p>Try the same phrase with each stroke. Détaché changes bow on each fresh note. In martelé the hand first stops the hair under extra weight, then releases the weight as it accelerates. Staccato brakes the hand and unloads the hair even if the finger stays down. Watch the bow direction and load.</p>
+<p>Changing stroke takes effect on the next attack. MIDI legato pedal (CC 68) temporarily connects notes. Bending a pitch or returning to a key underneath keeps the stroke.</p>
+<p>The phrase plays the live instrument. Try changing pressure or vibrato while it plays, or press a note to take over. Strings and Piano keys use chord bowing. Switch to Melody and One bow to compare solo strokes.</p>
+<p>After you lift, the strings keep moving. Both directions of motion lose energy at the free stop. The solver allows twelve seconds for the strings to settle, then the room finishes ringing.</p>
 <p>Play a note and drag on the violin. Move right to draw faster and up to press harder. The arrow keys do the same while playing. Try a light, fast stroke, then add weight until the string catches. Reset returns the bow controls to their starting values. A quick tap requests 60 ms at the new note. Another press or All off can interrupt it.</p>
 <p>Each gesture moves a finger and drives the bow. WebAssembly solves travelling waves, twist, heating and stick–slip on four strings at 96 kHz. All four strings can ring through the same bridge. The player reverses at the ends of each stroke. Slide bends the pitch continuously. Vibrato applies to stopped notes.</p>
 <p>Play uses a fixed view of the Il Cannone model. Choose 3D violin, Bow or Fingers to explore the same assembly in franken_threed. Drag to turn, pinch or scroll to zoom, and choose the view again to reset. The light dots on the strings show bow contact. Coloured dots show stops. The numbered dots in Play identify the stopping fingers. Independent mode shows the bow on the most recent string. The side views are schematic. The trace shows the left microphone.</p>

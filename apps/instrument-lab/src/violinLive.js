@@ -10,8 +10,16 @@ const stringKeys=roots.map(()=>[]), pianoKeys=[], pads=[]
 const swipes=new Map()
 let melody=true, phraseId=0, demonstrating=false
 // The newest MIDI key's controllers. They bend the slider settings, never move them.
-let player, ports
+let player, ports, midiPlayer, midiDevice
 let expression
+let stroke='legato'
+const strokes=document.querySelectorAll('#articulation button')
+const hints={
+  legato:'Overlap notes for one stroke.',
+  detache:'Each fresh note has its own bow.',
+  martele:'The hair catches, then the arm accelerates.',
+  staccato:'A short stroke, even when you hold a key.'
+}
 const sliders=[$('dynamic'),$('pressure'),$('vibrato')]
 const ns='http://www.w3.org/2000/svg'
 function shape(group,tag,attrs){
@@ -104,6 +112,12 @@ const model=bytes('model'),binary=bytes('wasm')
 const startupTaps=new Map()
 const post=m=>node.port.postMessage(m)
 let shownDynamics,shownPressure,shownVibrato
+function bowCommand(){
+  const [level,pressure,vibrato]=sliders.map(s=>Number(s.value)/100)
+  const bow={level,pressure,vibrato}
+  return {type:'controls',station:0,stroke:player?.legato?'legato':stroke,
+    ...player?violinMidi.bowGesture(bow,player):bow}
+}
 function options(){
   const [d,p,v]=sliders.map(s=>Number(s.value))
   if(d!==shownDynamics){
@@ -113,9 +127,7 @@ function options(){
   }
   if(p!==shownPressure){$('pval').textContent=p+'%';shownPressure=p}
   if(v!==shownVibrato){$('vval').textContent=v+'%';shownVibrato=v}
-  if(!ready)return
-  const bow={level:d/100,pressure:p/100,vibrato:v/100}
-  post({type:'controls',station:0,...player?violinMidi.bowGesture(bow,player):bow})
+  if(ready)post(bowCommand())
 }
 let pressed,litStrings
 function showNotes(){
@@ -155,13 +167,22 @@ function showNotes(){
   }
   litStrings=mask
 }
-function sync(interruptedString,returning=false){
+function sync(interruptedString,returning=false,restrike,moving,releaseFrames=0){
   const next=new Map()
   for(const h of held.values()){
     if(melody)next.clear()
     next.set(h.string,h)
     latest=h.string
   }
+  // A controller still owns its key while a typing finger borrows the
+  // bow. Restore its expression with the key, including on another wire.
+  const lead=next.get(latest)
+  const conductor=String(lead?.id).startsWith('midi/')?midiPlayer:undefined
+  // On the last lift the half-finished stroke still needs its velocity.
+  // The next key or an explicit stop will supply the next bow command.
+  if(lead&&conductor!==player){player=conductor;if(!melody)options()}
+  $('performer').hidden=!lead||!player||!midiDevice
+  if(lead&&player&&midiDevice)$('performer').textContent=midiDevice+(player.legato?' · Legato':'')
   for(let i=0;i<4;i++){
     const old=playing.get(i),h=next.get(i)
     if(h===old)continue
@@ -178,14 +199,23 @@ function sync(interruptedString,returning=false){
     if(old&&h&&old.id!==h.id){
       // A different key is taking over the same string. Distinguish a new
       // press from returning to a key underneath the one just released.
-      if(held.get(old.id)===old)m.attack=true
+      if(held.get(old.id)===old){
+        m.attack=true
+        if(old.midi===h.midi)m.restrike=true
+      }
       else m.restore=true
     }
+    // The pedal can hold an older pitch under a different sounding note.
+    // Match the new strike once, never a later bend of that finger.
+    if(h&&h.id===restrike)m.restrike=true
+    if(h&&h.id===moving)m.motion=true
+    if(melody&&h)m.bow=bowCommand()
+    if(!h&&releaseFrames)m.releaseFrames=releaseFrames
     if(ready)post(m)
   }
   showNotes()
 }
-function release(id,cancelled=false){
+function release(id,cancelled=false,releaseFrames=0){
   swipes.delete(id)
   const h=held.get(id)
   if(!h)return
@@ -195,20 +225,22 @@ function release(id,cancelled=false){
   // Melody has one voice. Releasing an underlying key on a different
   // string must not replace the most recent completed tap.
   if(!ready&&!cancelled&&playing.get(h.string)===h&&!(melody?startupTaps.size:startupTaps.has(h.string))){
-    startupTaps.set(h.string,h)
+    startupTaps.set(h.string,{...h,bow:melody?bowCommand():undefined})
   }
-  sync(cancelled?h.string:undefined,true)
+  sync(cancelled?h.string:undefined,true,undefined,undefined,releaseFrames)
 }
 function stop(){
   finishPhrase()
   ports?.reset()
-  byHand()
+  player=midiPlayer=midiDevice=undefined
+  $('performer').hidden=true
   swipes.clear()
   startupTaps.clear()
   held.clear()
   expression=undefined
   $('gesture').hidden=true
   if(ready)post({type:'stop'})
+  options()
   playing.clear()
   showNotes()
 }
@@ -268,9 +300,8 @@ function fingering(id,midi,lower=false){
   const busy=new Set(Array.from(held).filter(([k])=>id!==k).map(([,h])=>h.string))
   return allowed.find(i=>!busy.has(i))??allowed[0]
 }
-function down(id,midi,explicit,stop,weight=1,lower=false){
+function down(id,midi,explicit,stop,weight=1,lower=false,again=false){
   checkClosed()
-  if(!String(id).startsWith('midi/'))byHand()
   if(demonstrating)stopPhrase()
   let string=explicit
   const last=held.get(id)
@@ -290,14 +321,9 @@ function down(id,midi,explicit,stop,weight=1,lower=false){
   held.set(id,{id,string,stop,midi,weight})
   // The same finger crossed strings. Lift the old bow at once, so a
   // sweep cannot turn into a chord of minimum-duration taps.
-  sync(last?.string!==string?last?.string:undefined)
+  sync(last?.string!==string?last?.string:undefined,false,again?id:undefined,
+    last&&(sliding||last.midi===midi)?id:undefined)
   if(!ready||context.state!=='running')enable()
-}
-// Touch and typing play with the sliders alone.
-function byHand(){
-  if(!player)return
-  player=undefined
-  options()
 }
 // A bent key keeps its string while the pitch stays on it. Bending below
 // an open string takes the string underneath, as a player must.
@@ -319,10 +345,18 @@ function listen(){
   ports=violinMidi.connect({
     available:awake,
     outside(device,midi){message(label(midi)+' is outside this violin’s G3 to E6 · '+device)},
-    bow(expression){player=expression;options()},
+    bow(expression,device,changingKey){
+      midiPlayer=expression
+      midiDevice=device
+      if(player&&held.size&&!changingKey){
+        player=expression
+        $('performer').textContent=device+(player.legato?' · Legato':'')
+        options()
+      }
+    },
     press(id,midi,bend,again){
       const {string,stop}=place(midi,bend,held.get(again)?.string,id)
-      down(id,midi,string,stop)
+      down(id,midi,string,stop,1,false,!!again)
       if(again)release(again)
     },
     bend(id,semitones){
@@ -332,7 +366,7 @@ function listen(){
       if(string===h.string&&stop===h.stop)return
       // Keep its age. Bending an older key must not take the bow from the newest.
       held.set(id,{...h,string,stop})
-      sync(string===h.string?undefined:h.string)
+      sync(string===h.string?undefined:h.string,false,undefined,id)
     },
     lift:release
   },(text,denied)=>{
@@ -366,7 +400,7 @@ async function boot(ctx){
   if(!ctx.audioWorklet)throw Error('AudioWorklet is unavailable. Try a secure browser window.')
   const [module]=await Promise.all([WebAssembly.compile(binary),ctx.audioWorklet.addModule(url)])
   if(ctx!==context)return
-  const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card}})
+  const unit=new AudioWorkletNode(ctx,'moving-contact',{numberOfInputs:0,numberOfOutputs:8,outputChannelCount:Array(8).fill(1),processorOptions:{module,card,ringFrames:setup.ringFrames}})
   const mix=ctx.createGain()
   mix.gain.value=.5
   const kernels=new Float32Array(model.buffer,setup.cardBytes)
@@ -464,7 +498,7 @@ function enable(){
         // release or restores the key still underneath on the audio clock.
         playing.clear()
         for(const [i,h] of startupTaps){
-          post({type:'note',string:i,stop:h.stop,effort:h.weight,slide:false,solo:melody})
+          post({type:'note',string:i,stop:h.stop,effort:h.weight,slide:false,solo:melody,bow:h.bow})
           playing.set(i,h)
         }
         const replayed=startupTaps.size>0
@@ -488,6 +522,7 @@ function resetMeters(){
   }
   clearTimeout(roomTimer)
   roomTimer=undefined
+  $('bowWay').textContent='Bow speed'
   $('speed').textContent='0.00 m/s'
   $('load').textContent='0.00 N'
   $('heat').textContent='0.0 K'
@@ -516,6 +551,7 @@ function probes(p){
   const lane=bowed&&!(bowed&(1<<latest))?31-Math.clz32(bowed):latest
   const k=7*lane
   const active=p[k+2]>.001
+  $('bowWay').textContent=!active?'Bow speed':Math.abs(p[k+1])<.01?'On string':p[k+1]>0?'To tip':'To frog'
   $('speed').textContent=(active?Math.abs(p[k+1]):0).toFixed(2)+' m/s'
   $('load').textContent=p[k+2].toFixed(2)+' N'
   $('heat').textContent=p[k+5].toFixed(1)+' K'
@@ -635,16 +671,25 @@ for(const area of [$('board'),$('keys'),$('melody')]){
   }
 }
 function readyMessage(){
-  const join=physical?' Overlap keys for one stroke.':''
+  const join=physical?' '+hints[stroke]:''
   message(melody?'Ready · Play Z X C V B N K then comma.'+join:'Ready · Try Z and B together for an open fifth.')
 }
 function instructions(){
+  $('articulation').hidden=!melody||!physical
+  $('strokeHint').textContent=(physical?hints[stroke]:'Independent draws.')+' Play any note to take over.'
   $('handGuide').hidden=!physical
   $('soloGuide').hidden=!melody
   $('pairGuide').hidden=melody
   $('independentGuide').hidden=physical
   if(ready)readyMessage()
 }
+function articulation(name){
+  stroke=name
+  for(const button of strokes)button.setAttribute('aria-pressed',String(button.dataset.stroke===name))
+  instructions()
+  options()
+}
+for(const button of strokes)button.onclick=()=>articulation(button.dataset.stroke)
 function toggle(view){
   stop()
   const keyboard=view==='keys'
@@ -694,7 +739,7 @@ surface.onpointerup=surface.onlostpointercapture=surface.onpointercancel=e=>{
   expression=undefined
   $('gesture').hidden=true
 }
-$('reset').onclick=()=>{sliders.forEach(s=>s.value=s.defaultValue);$('firm').value=$('firm').defaultValue;playerOptions();slide(false);options()}
+$('reset').onclick=()=>{sliders.forEach(s=>s.value=s.defaultValue);$('firm').value=$('firm').defaultValue;playerOptions();slide(false);articulation('legato')}
 sliders.forEach(s=>s.oninput=options)
 $('start').onclick=enable
 if(typeof navigator.requestMIDIAccess==='function'){
@@ -709,7 +754,7 @@ if(typeof navigator.requestMIDIAccess==='function'){
   // A returning player needs no click to connect, only one to allow sound.
   violinMidi.midiPermission().then(state=>{if(!chosen&&state==='granted')listen()})
   window.addEventListener('click',()=>{if(ports&&!ready)enable()})
-}
+}else $('noMidi').hidden=false
 $('stop').onclick=stop
 window.addEventListener('keydown',e=>{
   if(e.code==='Escape')stop()

@@ -91,7 +91,7 @@ test('G0 refuse unresolved or incomplete assemblies without replaying the last b
   assert(block.every(x=>x===0))
 })
 
-function processor(page=html){
+function processor(page=html,ringFrames=0){
   // Run the embedded worklet and solver on a deterministic audio clock.
   const binary=page===html?module:new WebAssembly.Module(bytes('wasm',page))
   const input=page===html?model:bytes('model',page)
@@ -100,7 +100,7 @@ function processor(page=html){
     sampleRate:48000,AudioWorkletProcessor:class {port={postMessage(){}}},
     registerProcessor:(_,type)=>{Processor=type}
   })
-  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4)}})
+  const p=new Processor({processorOptions:{module:binary,card:input.subarray(0,-16*48000*4),ringFrames}})
   const outputs=Array.from({length:8},()=>[new Float32Array(128)])
   const send=data=>p.port.onmessage({data})
   const advance=n=>{for(let i=0;i<n;i++)assert(p.process([],outputs))}
@@ -164,6 +164,89 @@ test('G3 a tap over a held key reaches the string before it returns',()=>{
   }
 })
 
+test('G3 striking the held key again brakes the bow without lifting the stop',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const a={type:'note',string:0,stop:2,effort:1,solo:true}
+  send(a)
+  advance(180)
+  const speed=()=>p.output[129]
+  const before=speed()
+  assert(Math.abs(before)>.2)
+  // The same key can arrive again with the pedal and Slide both on.
+  send({...a,attack:true,restrike:true,slide:true})
+  let minimum=Infinity
+  for(let i=0;i<45;i++){
+    advance(1)
+    minimum=Math.min(minimum,Math.abs(speed()))
+    assert.equal(p.v.landed(),1)
+    assert(Math.abs(p.output[128]-2**(-2/12))<.001)
+  }
+  assert(minimum<.06,'bow did not brake, minimum '+minimum)
+  assert(before*speed()<0,'the new stroke must use the other direction here')
+})
+
+test('G3 the same line can continue, turn, catch or stop under the fingers',()=>{
+  for(const stroke of ['legato','detache','martele','staccato']){
+    const {p,send,advance}=processor()
+    send({type:'player',firmness:1})
+    send({type:'controls',level:.58,vibrato:0,pressure:1,stroke})
+    const key={type:'note',string:1,effort:1,solo:true}
+    const speed=()=>p.output[135+129], load=()=>p.output[135+130]
+    send({...key,stop:2})
+    advance(7)
+    while(!p.v.landed()&&p.clock<4800)advance(1)
+    assert.equal(p.v.landed(),2)
+    advance(6)
+    if(stroke==='martele')assert(Math.abs(speed())<.02&&load()>.75,'preload before drawing')
+    advance(37)
+    const start=speed()
+    assert(Math.abs(start)>.25,stroke+' failed to draw')
+    advance(67)
+    if(stroke==='staccato')assert(load()<.002,'a held finger must let the bow unload')
+    else assert(load()>.2)
+    send({...key,stop:4,attack:true,slide:true})
+    advance(54)
+    assert.equal(p.v.landed(),2)
+    assert(Math.abs(speed())>.25,stroke+' did not speak on the second note')
+    if(stroke==='legato'||stroke==='staccato')assert(speed()*start>0,stroke)
+    else assert(speed()*start<0,stroke)
+    // Keeping a key down while bending its pitch must not fire a second bite.
+    const before=speed()
+    send({...key,stop:4.1,slide:true,motion:true})
+    advance(7)
+    if(stroke!=='staccato')assert(speed()*before>0&&Math.abs(speed())>.2,stroke)
+    advance(190)
+    if(stroke==='martele'||stroke==='staccato')assert(load()<.002)
+    else assert(load()>.2)
+  }
+})
+
+test('G5 a tapped accent gets the same catch and release in 0, 1, 83 or 128 frames',()=>{
+  function tap(sizes){
+    const {p,send}=processor()
+    send({type:'player',firmness:1})
+    send({type:'controls',level:.58,vibrato:0,pressure:1,stroke:'martele'})
+    const key={type:'note',string:3,stop:9,effort:1,solo:true}
+    send(key)
+    send({...key,effort:0})
+    const out=Array.from({length:8},()=>new Float32Array(16384))
+    let release
+    for(let i=0,j=0;i<out[0].length;j++){
+      const end=Math.min(i+sizes[j%sizes.length],out[0].length)
+      const clock=p.clock
+      assert(p.process([],out.map(x=>[x.subarray(i,end)])))
+      assert.equal(p.clock-clock,end-i)
+      if(!p.running)release??=p.until-96000
+      i=end
+    }
+    assert(release>=2880+1152 && release<14000,'release at '+release)
+    assert(rms(out[3])>.01)
+    return {out,release}
+  }
+  assert.deepEqual(tap([0,1,83,128]),tap([128]))
+})
+
 test('G0 a tap on another string finishes before the held melody key returns',()=>{
   const {p,send,advance}=processor()
   send({type:'player',firmness:1})
@@ -184,6 +267,30 @@ test('G0 a tap on another string finishes before the held melody key returns',()
   advance(70)
   assert.equal(p.v.bowed(),0)
   assert.equal(p.running,0)
+})
+
+test('G3 a returning key cannot take the velocity from a short MIDI accent',()=>{
+  const {p,send,advance}=processor()
+  send({type:'player',firmness:1})
+  const bow={level:.98,pressure:1.25,vibrato:0,stroke:'martele'}
+  const key={type:'note',string:1,stop:0,effort:1,solo:true,bow}
+  send(key)
+  const quiet={...key,string:0,restore:true,bow:{...bow,level:0,pressure:.6,stroke:'legato'}}
+  send(quiet)
+  send({...quiet,stop:2,motion:true,restore:false})
+  advance(29)
+  assert.equal(p.stroke,'martele')
+  assert.equal(p.v.bowed(),2)
+  assert(Math.abs(p.output[135+129])>.35,'accent lost the fast draw')
+  advance(40)
+  assert.equal(p.stroke,'legato')
+  assert.equal(p.v.landed(),1)
+  assert(Math.abs(p.output[128]-2**(-2/12))<.001)
+  send({...key,string:0,effort:0,releaseFrames:1440})
+  advance(11)
+  assert.equal(p.v.bowed(),1)
+  advance(1)
+  assert.equal(p.v.bowed(),0)
 })
 
 test('G3 a slurred finger substitution keeps the string stopped in either direction',()=>{
@@ -485,6 +592,28 @@ test('G0 vibrato on a fractional stop stays on the fingerboard',()=>{
   assert(min<center&&max>center,'the finger must still oscillate around the stop')
 })
 
+test('G3 free G loses its residual normal force before the room is left alone',()=>{
+  const {ringFrames}=JSON.parse(html.split("data-setup='")[1].split("'")[0])
+  assert(ringFrames>96000&&ringFrames%128===0)
+  const {p,send,outputs,advance}=processor(html,ringFrames)
+  send({type:'player',firmness:1})
+  const g={type:'note',solo:true,string:0,stop:0,effort:1}
+  send(g)
+  advance(350)
+  send({...g,effort:0})
+  advance(750)
+  const twoSeconds=rms(outputs[4][0])
+  assert(twoSeconds>.001,'the open string still rings at the old cut')
+  advance(ringFrames/128-750-24)
+  let peak=0
+  for(let i=0;i<24;i++){
+    advance(1)
+    for(const [port] of outputs)for(const x of port)peak=Math.max(peak,Math.abs(x))
+  }
+  assert(peak<.002&&peak<twoSeconds/50,'residual '+peak+' N')
+  assert(p.v.ring_down(0),'solver did not sleep')
+})
+
 test('G0 resting, ringing, sleeping and restarting a shared bridge',()=>{
   const {v,play}=violin()
   assert(!v.render(0)&&!v.render(129))
@@ -665,13 +794,13 @@ test('G3 the hardest key is at least 12 dB above the softest, and both keep the 
 })
 
 run('G0 MIDI packets become ordered fingers, bends and bow gestures',()=>{
-  const log=[],bows=[],outside=[]
+  const log=[],bows=[],outside=[],lifts=[]
   const attach=violinHands({
     available:()=>true,outside:(device,note)=>outside.push(device+' '+note),
     bow:m=>bows.push(m),
     press:(id,note,bend,again)=>log.push(['press',id.split('#')[1],note,bend,again?.split('#')[1]]),
     bend:(id,semitones)=>log.push(['bend',id.split('#')[1],semitones]),
-    lift:(id,cancelled)=>log.push(['lift',id.split('#')[1],cancelled])
+    lift:(id,cancelled,frames)=>{lifts.push(frames);log.push(['lift',id.split('#')[1],cancelled])}
   })
   const port=name=>{
     const input=attach(name,name)
@@ -684,6 +813,10 @@ run('G0 MIDI packets become ordered fingers, bends and bow gestures',()=>{
   }
   const a=port('A'),b=port('B')
   assert.deepEqual(a(0x90,62,64),[['press','1',62,0,undefined]])
+  a(0xb0,68,127)
+  assert.equal(bows.at(-1).legato,true)
+  a(0xb0,68,0)
+  assert(!bows.at(-1).legato)
   assert.deepEqual(b(0x91,69,64),[['press','2',69,0,undefined]])
   // Two semitones on an ordinary channel, forty-eight on an MPE member.
   assert.deepEqual(a(0xe0,0,96),[['bend','1',1]])
@@ -698,6 +831,13 @@ run('G0 MIDI packets become ordered fingers, bends and bow gestures',()=>{
   assert.deepEqual(a(0x80,62,64),[])
   assert.deepEqual(a(0xb0,64,0),[['lift','3',false]])
   assert.deepEqual(b.reset(),[['lift','2',true]])
+  assert.equal(lifts.at(-1),0)
+  for(const [pedal,speed,frames] of [[0,127,0],[0,0,1440],[32,127,726]]){
+    a(0xb0,64,pedal)
+    a(0x90,62,70)
+    a(0x80,62,speed)
+    assert.equal(lifts.at(-1),frames)
+  }
 
   const rest={level:.58,pressure:1,vibrato:.64}
   const m={velocity:64/127,pressure:0,bend:0,timbre:0,expression:1,modulation:0,soft:0}

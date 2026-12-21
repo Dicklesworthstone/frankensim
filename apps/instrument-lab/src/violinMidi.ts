@@ -36,11 +36,11 @@ type Player = {
   available: () => boolean
   outside: (device: string, note: number) => void
   /** The newest key's controllers, ahead of any change of note. */
-  bow: (expression: Expression) => void
+  bow: (expression: Expression, device?: string, changingKey?: boolean) => void
   /** `again` names the finger this strike replaces on the same key. */
   press: (id: string, note: number, bend: number, again?: string) => void
   bend: (id: string, semitones: number) => void
-  lift: (id: string, cancelled: boolean) => void
+  lift: (id: string, cancelled: boolean, releaseFrames: number) => void
 }
 
 /** Turn the shared MIDI key state into fingers. Each strike is a new finger,
@@ -49,17 +49,23 @@ export function violinHands(player: Player) {
   const held = new Map<string, Held>()
   const fingers = new Map<string, {key: Held, id: string}>()
   let serial = 0
+  let lead: Held | undefined
   return monophonicMidi(held, {
     available: player.available,
     supports: note => note >= 55 && note <= 88,
     outside: player.outside,
-    changed(_attack, _release, cancel) {
+    changed(_attack, release, cancel) {
       const newest = Array.from(held.values()).at(-1)
-      if (newest) player.bow(newest.read!())
-      for (const [token, {id}] of fingers) if (!held.has(token)) {
+      if (newest) player.bow(newest.read!(), newest.device, newest !== lead)
+      for (const [token, {id,key}] of fingers) if (!held.has(token)) {
         fingers.delete(token)
-        player.lift(id, cancel !== undefined && token.startsWith(cancel))
+        // The shared player reports the leading key's release velocity,
+        // including partial sustain. A slow release takes up to 30 ms to
+        // lift the hair. Cancellation always interrupts contact immediately.
+        const frames = key === lead && release !== undefined ? Math.round(1440 * (1 - limit(release))) : 0
+        player.lift(id, cancel !== undefined && token.startsWith(cancel), frames)
       }
+      lead = newest
       for (const [token, key] of held) {
         const {bend} = key.read!()
         const finger = fingers.get(token)

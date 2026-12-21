@@ -9,6 +9,32 @@
   "clearance_slope": 0.014,
   "tailpiece": {"length_m": 0.105, "volume_m3": 0.0000137065, "density_kg_m3": 1210},
   "max_normal_load_n": 2.3,
+  "ring_seconds": 12,
+  "midi": {
+    "calibration": "UNCALIBRATED. All entries are operating choices for the live player. Times refer to the 48 kHz output clock.",
+    "key": "55–88, G3 to E6. Choose the highest available string that can reach the stop, with held fingers occupying strings in chords.",
+    "velocity": "64 restores the slider settings. Below it reduce both speed and weight, above it approach full draw and 1.3 times the resting load.",
+    "release_velocity": "The leading key takes 0–30 ms longer to lift for a slower release. A replacement note can interrupt it.",
+    "pressure": "Channel and key aftertouch add up to half the bow load. Limit combined pressure to 0.5–1.5 times the study load.",
+    "bend": "Move the stop within one octave, crossing strings as needed. Two semitones on an ordinary channel, MPE members start at 48. RPN 0 changes the range.",
+    "CC1_33": "Add wrist vibrato up to full excursion.",
+    "CC2_34": "Breath takes over the effort commanded by key velocity.",
+    "CC11_43": "Scale effort by expression before deriving draw speed and load.",
+    "CC64": "Hold from half travel. Below halfway, reduce the leading release velocity by twice the pedal fraction.",
+    "CC66": "Hold only keys caught at pedal-down.",
+    "CC67": "Reduce weight continuously by up to 35 percent.",
+    "CC68": "Request a connected bow while the pedal is down.",
+    "CC74": "Choose the ribbon station from 42 to 20 mm from the bridge. The neutral value returns control to the arm.",
+    "MPE": "Shared MIDI zones supply member and manager controls. The latest key directs the single bow. A port that plays no notes can supply pedals or breath."
+  },
+  "player": {
+    "source": "Authored motor commands for a study player, with assumed reach and grip, not measurements of Paganini or Perlman. References describe the gestures. Durations, travel and forces are playing choices in fs-sliding-spans, not fitted audio.",
+    "legato": "Overlap while the arm continues. Re-striking a held pitch requests a fresh draw. CC 68 connects successive keys.",
+    "detache": "Alternate strokes within the available ribbon. Schoonderwaldt, bowing gestures, https://viennatalk.mdw.ac.at/papers/Pap_01_11_Schoonderwaldt.pdf",
+    "martele": "Catch at rest, relax the index as the grip accelerates and brake after the draw. Simon Fischer, Martele, https://www.simonfischeronline.com/uploads/5/7/7/9/57796211/156_martel%C3%A9.pdf",
+    "staccato": "A sequence of short stopped strokes in the same direction until the next one needs more room.",
+    "release": "Budget for unforced vibration after all keys lift. The actual decay follows the support losses of the free spans."
+  },
   "band": {
     "source": "Pitteroff and Woodhouse, Acustica (1998), horsehair card. Each half is a separate unbonded bundle. Viscosity and Q use the Concert reduction.",
     "length_m": 0.65, "width_m": 0.01,

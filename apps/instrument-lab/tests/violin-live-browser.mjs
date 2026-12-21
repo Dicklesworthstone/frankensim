@@ -77,16 +77,50 @@ try{
   const text=id=>page.innerText(id)
   const settle=ms=>page.waitForTimeout(ms)
   const wide=()=>page.evaluate(()=>document.documentElement.scrollWidth>innerWidth)
+  const loadAt=loaded=>page.waitForFunction(loaded=>{
+    const n=parseFloat(document.querySelector('#load').textContent)
+    return loaded?n>.12:n===0
+  },loaded)
+  const heldStrokes=async()=>{
+    for(const kind of ['detache','martele','staccato']){
+      await page.click('[data-stroke='+kind+']')
+      await page.keyboard.down('KeyN')
+      await loadAt(true)
+      const note=await text('#heard')
+      assert.equal(note,'E4')
+      // A new selection is for the next note. It can't interrupt a held draw.
+      await page.click('[data-stroke=legato]')
+      if(kind==='detache'){
+        await settle(690)
+        assert(parseFloat(await text('#load'))>.12)
+      }else await loadAt(false)
+      assert.equal(await text('#heard'),note)
+      await page.keyboard.up('KeyN')
+      await loadAt(false)
+    }
+    await page.click('[data-stroke=staccato]')
+    await page.click('#example')
+    await loadAt(true)
+    await page.screenshot({path:prefix+'-stroke.png'})
+    await page.keyboard.press('Escape')
+    assert.equal(await text('#heard'),'—')
+    await loadAt(false)
+    await page.click('#reset')
+    assert.equal(await page.getAttribute('[data-stroke=legato]','aria-pressed'),'true')
+  }
   if(phone){
     // This engine has no Web MIDI. The page must not offer it, and must still play.
     assert.equal(await page.isHidden('#midi'),true)
     assert.equal(await page.isHidden('#midiHelp'),true)
+    assert.equal(await page.isVisible('#noMidi'),true)
     await page.click('#start')
     await page.waitForFunction(()=>document.querySelector('#start').textContent==='Sound on')
     await page.keyboard.down('KeyB')
     await settle(900)
     assert(await page.evaluate(()=>level())>1e-4)
     await page.keyboard.up('KeyB')
+    await loadAt(false)
+    await heldStrokes()
   }else{
     const midi=(...a)=>page.evaluate(a=>window.midi(...a),a)
     const pitch=async hz=>{
@@ -142,8 +176,30 @@ try{
     await pitch(equal(70))
     await midi('Pads',0x81,69,0)
     await midi('Pads',0xe1,0,64)
+    await loadAt(false)
+    await heldStrokes()
+    // Borrow the bow by typing while a second controller works the pedal.
+    await page.click('[data-stroke=staccato]')
+    await midi('Keys',0xb0,68,127)
+    await midi('Keys',0x90,64,85)
+    await loadAt(true)
+    assert.match(await text('#performer'),/Keys · Ch 1 · Legato/)
+    await settle(680)
+    assert(parseFloat(await text('#load'))>.12,'CC 68 sustains the stroke')
+    await page.keyboard.down('KeyB')
+    assert(await page.isHidden('#performer'))
+    await midi('Keys',0xd0,90)
+    assert(await page.isHidden('#performer'))
+    await page.keyboard.up('KeyB')
+    assert.match(await text('#performer'),/Keys · Ch 1 · Legato/)
+    await midi('Keys',0xb0,121,0)
+    assert.equal(await text('#performer'),'Keys · Ch 1')
+    await midi('Keys',0x80,64,0)
+    assert(await page.isHidden('#performer'))
+    await page.click('#reset')
     // Two controllers share the hand. Unplugging one leaves the other playing.
     await page.click('#showKeys')
+    assert(await page.isHidden('#articulation'))
     await midi('Keys',0x90,62,80)
     await midi('Pads',0x91,69,80)
     assert.equal(await text('#heard'),'D4 · A4')

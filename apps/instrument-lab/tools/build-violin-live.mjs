@@ -1,7 +1,9 @@
 // Produce one self-contained page. No audio samples, CDN or local server needed.
 import fs from 'node:fs'
 import {fileURLToPath} from 'node:url'
-import {resolve} from 'node:path'
+import {basename,dirname,resolve} from 'node:path'
+import {createHash} from 'node:crypto'
+import {shareTags} from '../cloudflare/studios.mjs'
 import {gzipSync} from 'node:zlib'
 import {build} from 'vite'
 const root=fileURLToPath(new URL('../',import.meta.url))
@@ -11,7 +13,7 @@ const bytes=fs.readFileSync(wasmPath)
 const mod=new WebAssembly.Module(bytes)
 if(WebAssembly.Module.imports(mod).length)throw Error('Expected a self-contained WASM module')
 const v=new WebAssembly.Instance(mod).exports
-for(const name of ['note','melody','controls','capacity','card','buffer','render','init','musician','station','bowed','landed','pose','bones'])if(!v[name])throw Error('Missing '+name)
+for(const name of ['note','melody','articulation','ring_down','controls','capacity','card','buffer','render','init','musician','station','bowed','landed','pose','bones'])if(!v[name])throw Error('Missing '+name)
 const desc=JSON.parse(read('../../data/instruments/descriptions/violin/cannone-live.json'))
 const data=fs.readFileSync(dataPath)
 const header=8*(40+desc.body_modes*10)
@@ -37,6 +39,8 @@ const assembly=new Float64Array([...rows,...card.subarray(40)])
 if(assembly.byteLength>v.capacity())throw Error('Assembly exceeds the worklet capacity')
 new Float64Array(v.memory.buffer,v.card(),assembly.length).set(assembly)
 if(!v.init(assembly.byteLength))throw Error('Invalid or unresolved mechanical assembly')
+const ringFrames=desc.ring_seconds*48000
+if(!Number.isInteger(ringFrames)||!v.ring_down(ringFrames))throw Error('Invalid free decay budget')
 const kernels=[]
 for(let k=0;k<16;k++){
   const h=new Float32Array(data.buffer,data.byteOffset+header+4*k*length,length)
@@ -50,7 +54,21 @@ for(let k=0;k<16;k++){
   if(!(omitted/total<0.000003))throw Error('Unresolved acoustic tail')
   kernels.push(Buffer.from(h.buffer,h.byteOffset,keep*4))
 }
-const html=read('violin-live.html')
+// Only the hosted build needs the two social previews. Their URLs always
+// point at the public route, so a portable HTML file still plays on its own.
+const preview=JSON.parse(read('share/violin/live/meta.json'))
+for(const [kind,height] of [['opengraph',630],['twitter',600]]){
+  const png=fs.readFileSync(resolve(root,'share/violin/live',kind+'-image.png'))
+  if(png.readUInt32BE(16)!==1200||png.readUInt32BE(20)!==height)throw Error('Wrong '+kind+' dimensions')
+  const name=kind+'-image-'+createHash('sha256').update(png).digest('hex').slice(0,12)+'.png'
+  preview[kind]=name
+  if(basename(out)==='index.html'){
+    const path=resolve(dirname(out),name)
+    if(!fs.existsSync(path))fs.writeFileSync(path,png,{flag:'wx'})
+    else if(!fs.readFileSync(path).equals(png))throw Error('Mismatched '+name)
+  }
+}
+const html=read('violin-live.html').replace('</title>','</title>\n'+shareTags('violin/live',preview))
 // Keep the player portable. Decode the stage only on demand, outside
 // the audio worklet. All 3D meshes come from the studio assembly.
 const stage=await build({root,configFile:false,publicDir:false,logLevel:'warn',
@@ -69,7 +87,7 @@ if(midiCode.includes('</script'))throw Error('MIDI code would close its own scri
 // Concert geometry in metres from cello_shell.setup and violin_fields.
 // The acoustic card supplies the four bow stations and speaking lengths.
 const setup={
-  bridge:desc.bridge,nut:desc.nut,cardBytes:assembly.byteLength,
+  bridge:desc.bridge,nut:desc.nut,cardBytes:assembly.byteLength,ringFrames,
   station:[card[6],card[16],card[26],card[36]],hair:band.width_m,radii:desc.radii,
   sleeve:desc.sleeve,room:[9.6,14.7,6.2],source:[4.3,4.7,1.48]
 }

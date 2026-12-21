@@ -3,6 +3,7 @@
 // python3 tin-whistle-share/fonts.py "$OUT"  # fonttools + brotli
 // node share/violin/render.mjs ~/frankensim-labs/violin-chaconne/partita-hall "$OUT"
 // The take is the matched wound E input to tools/build-violin.mjs.
+// For the live portrait pass the self-contained /violin/live/index.html instead.
 // OG_PROJECT may point to another Next/React/sharp project. PLAYWRIGHT_PATH
 // may point at an external node_modules/playwright, CHROME_BIN at Chromium.
 import {createRequire} from "node:module";
@@ -12,6 +13,7 @@ import {createHash} from "node:crypto";
 import assert from "node:assert/strict";
 import {build} from "vite";
 import {Cycle} from "../../src/violinReplay.ts";
+import {silenceSpeakers} from "../../tests/silent-speakers.mjs";
 
 const [take,fonts,out=fonts]=process.argv.slice(2);
 if(!fonts)throw Error("Usage: node share/violin/render.mjs TAKE FONT_DIRECTORY [OUTPUT_DIRECTORY]");
@@ -44,7 +46,37 @@ function opening(){
   const bridge=start+120*Math.ceil(meta.samples/960);
   return {cycle,n,pose:{meta,row:[...row],q:[...q],frame,bridge:field.subarray(bridge,bridge+12*meta.modes*meta.nodes)}};
 }
-const {cycle,n,pose}=opening();
+// A stopped E4 on D, drawn by the shared arm. Read the pose and the
+// tangential force at that same bridge notch from the playable Wasm.
+function liveStroke(){
+  const page=readFileSync(take,"utf8");
+  const bytes=id=>Buffer.from(page.split('<script id="'+id+'" type="application/octet-stream">')[1].split("</script>")[0],"base64");
+  const meta=JSON.parse(page.split("data-setup='")[1].split("'")[0]);
+  const v=new WebAssembly.Instance(new WebAssembly.Module(bytes("wasm"))).exports;
+  new Uint8Array(v.memory.buffer,v.card(),meta.cardBytes).set(bytes("model").subarray(0,meta.cardBytes));
+  assert.ok(v.init(meta.cardBytes));
+  v.musician(1);
+  v.controls(.58,0,1);
+  v.articulation(1);
+  v.melody(1,2,false,false);
+  const block=new Float32Array(v.memory.buffer,v.buffer(),1080);
+  const n=72*128-1,force=new Float32Array(n+257);
+  const row=new Float32Array(79);
+  for(let i=0;i<force.length;i+=128){
+    assert.ok(v.render(128));
+    force.set(block.subarray(135,135+128),i);
+    if(i+127!==n)continue;
+    for(let s=0;s<4;s++)row.set(block.subarray(135*s+128,135*s+135),7*s);
+    row.set(new Float32Array(v.memory.buffer,v.pose(),48),28);
+    assert.ok((v.landed()&2)&&(row[34]&2));
+    row[78]=block[135*5+128]+block[135*5+129]>0?2:0;
+  }
+  const scale=Math.max(...force.map(Math.abs));
+  assert.ok(scale>0&&Number.isFinite(scale));
+  return {n,force:force.map(f=>f/scale),pose:{meta,row:[...row]}};
+}
+const interactive=take.endsWith(".html");
+const {cycle,n,pose,force}=interactive?liveStroke():opening();
 
 // Expose the stage's instrument factory only in the in-memory still build.
 // The viewer and this portrait share the geometry, luthier textures and pose.
@@ -63,10 +95,13 @@ async function bundle(){
 
 async function photograph({meta,row,q,frame,shots}){
   const {T,violin,galleryLight,web,createWebGPURendererClass}=window.tools;
-  const {group,pose}=violin(meta);
-  const bridge=new Float32Array(await (await fetch("/bridge")).arrayBuffer());
-  pose({meta,bridge,first:frame,scope:{},carry:[]},new Float32Array(row),0,-1,
-    {arrows:false,gain:1,wire:false,frame:0,coordinates:q});
+  const {group,pose,live}=violin(meta);
+  if(meta.cardBytes)live(new Float32Array(row),1,2,true);
+  else{
+    const bridge=new Float32Array(await (await fetch("/bridge")).arrayBuffer());
+    pose({meta,bridge,first:frame,scope:{},carry:[]},new Float32Array(row),0,-1,
+      {arrows:false,gain:1,wire:false,frame:0,coordinates:q});
+  }
   const scene=new T.Scene();
   scene.add(group);
   scene.environment=galleryLight();
@@ -167,7 +202,9 @@ async function pictures(shots){
     args:["--mute-audio","--enable-unsafe-webgpu","--renderer-process-limit=1","--num-raster-threads=2",
       ...(process.platform==="darwin"?["--use-angle=metal"]:[])]});
   try{
-    const page=await browser.newPage({viewport:{width:1200,height:630}});
+    const page=await browser.newPage({viewport:{width:1200,height:630},
+      userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+    await page.addInitScript(silenceSpeakers);
     page.on("pageerror",e=>console.error(e));
     // Serve the in-memory bundle directly through Playwright. No listening socket.
     await page.route("**/*",route=>{
@@ -188,7 +225,10 @@ async function pictures(shots){
 }
 // Height, sight line (x,y,1), distance and vertical span in metres, roll
 // in degrees, then the projected bridge centre. Reframe for the wider card.
-const shots=[
+const shots=interactive?[
+  [630,-.125,-.802,.79,.39,-43,306,321],
+  [600,-.125,-.802,.79,.39,-43,306,307]
+]:[
   [630,.344,-.873,.77,.367,-49,320,326],
   [600,.35,-.867,.80,.372,-50.5,319,312]
 ];
@@ -204,6 +244,8 @@ const coord=(x,y)=>x.toFixed(2)+" "+y.toFixed(2);
 // A time sequence of the player's 48 far-field rays. Each ring advances
 // ten samples and 4 cm, from 1 to 3.6 m. Exaggerate pressure radially and
 // colour by mean sign. This is a polar plot, independent of camera scale.
+// On the live card the rings instead unwrap consecutive 128-sample blocks
+// of the D-string bridge force, oldest first, normalized to the peak.
 function pressure(x,y){
   const paths=[];
   for(let j=0;j<=65;j++){
@@ -211,9 +253,9 @@ function pressure(x,y){
     let total=0;
     const p=Array.from({length:48},(_,k)=>{
       const a=Math.PI*k/24+.38;
-      const value=cycle.pressure(n+10*j,k,radius);
+      const value=interactive?force[n-128*66+1+128*j+Math.floor(k*128/48)]:cycle.pressure(n+10*j,k,radius);
       total+=value;
-      const length=radius*(129+535*value);
+      const length=radius*129+(interactive?30:radius*535)*value;
       return [x+Math.sin(a)*length,y-Math.cos(a)*length];
     });
     let d="M"+coord(...p[0]);
@@ -230,7 +272,8 @@ function pressure(x,y){
 // Sideways velocity at the D notch (16 + string index). Gold marks
 // the bow pose in this 5 ms window, sampled at the native 96 kHz.
 function signal(){
-  const y=i=>41-568*cycle.read(n+i-240,17);
+  // Live audio blocks deliver the bridge forces at 48 kHz (10 ms).
+  const y=interactive?i=>41-36*force[n+i-240]:i=>41-568*cycle.read(n+i-240,17);
   const d="M"+Array.from({length:481},(_,i)=>coord(28+i*.8,y(i))).join("L");
   return [
     line("M7 41H433",aqua,1,.33),line(d,aqua,2.6),
@@ -275,11 +318,11 @@ function cover([height,,,,,,x,y],plate){
     h("img",{src:holes[0],width:104,height:120,style:box(mid-161,wide?41:46,52,60)}),
     h("img",{src:holes[1],width:104,height:120,style:box(mid+109,wide?41:46,52,60)}),
     text("FRANKENSIM",wide?57:62,sans,25,ivory,4.8),
-    text("J. S. BACH  ·  BWV 1004",wide?148:159,sans,27,aqua,4.4),
-    text("Chaconne",wide?176:189,roman,126,ivory,-5),
-    text("in D minor",wide?290:304,italic,84,gold,-.5),
+    text(interactive?"LIVE VIOLIN":"J. S. BACH  ·  BWV 1004",wide?148:159,sans,27,aqua,4.4),
+    text(interactive?"Play":"Chaconne",(wide?176:189)-(interactive?5:0),roman,126,ivory,-5),
+    text(interactive?"Il Cannone":"in D minor",(wide?290:304)+(interactive?7:0),italic,84,gold,-.5),
     svg(mid-220,wide?398:420,440,82,...signal()),
-    text("Solo violin  ·  Il Cannone",wide?492:520,roman,39,ivory)
+    text(interactive?"MIDI  ·  Keys  ·  Touch":"Solo violin  ·  Il Cannone",wide?492:520,roman,39,ivory)
   );
 }
 

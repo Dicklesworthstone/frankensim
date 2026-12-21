@@ -40,7 +40,7 @@ button:hover{border-color:var(--sun)}
 .readings output{display:block;font-size:15px;margin-top:3px}
 @media(max-width:820px){#anatomy{grid-template-columns:minmax(0,1fr)}}
 @media(max-width:460px){.study{padding:12px}.study output{font-size:13px}}
-#message{margin-bottom:15px}#ports{margin:-9px 0 15px;color:var(--sea);font-size:14px}#midiHelp{margin:14px 0 0;color:var(--mute);font-size:13px;max-width:90ch}#message.error{color:#ffbf9a}
+#message{margin-bottom:15px}#devices:has(#ports:not([hidden])){margin:-9px 0 15px;color:var(--sea);font-size:14px;overflow-wrap:anywhere}#performer{margin-left:1em;color:var(--sun)}#midiHelp,#noMidi{margin:14px 0 0;color:var(--mute);font-size:13px;max-width:90ch}#message.error{color:#ffbf9a}
 #stage{display:grid;grid-template-columns:minmax(0,1fr) 300px;overflow:hidden;border-radius:14px;border:1px solid var(--line);background:#101c21}
 #angles{display:flex;align-items:center;gap:4px;flex-wrap:wrap;padding:6px 9px;border-bottom:1px solid var(--line)}
 #angles button{font-size:13px;padding:4px 10px;min-height:34px}
@@ -69,6 +69,11 @@ button:hover{border-color:var(--sun)}
 #trace{width:100%;height:45px;display:block}
 #meter output{display:block;font:15px/1.5 var(--mono);color:var(--sea)}
 #controls{display:flex;flex-direction:column;justify-content:space-between;gap:12px;border-left:1px solid var(--line);padding:18px 22px}
+#articulation{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px;grid-column:1/-1}
+#articulation button{display:flex;align-items:center;justify-content:center;gap:7px;padding:6px 1px;font-size:13px;min-height:40px}
+#articulation svg{height:11px;width:38px;stroke:currentColor;stroke-width:1.8;fill:none;stroke-linejoin:round;stroke-linecap:round}
+#articulation button[aria-pressed=true]{background:var(--sun);border-color:var(--sun);color:#301d0a}
+#articulation button:focus-visible{outline:2px solid var(--sea);outline-offset:2px}
 #controls label,#controls .row:last-child{font-size:14px}
 #controls output{float:right;color:var(--sun);font:13px/1.5 var(--mono)}
 input{width:100%;accent-color:var(--sun);display:block;cursor:pointer;margin:4px 0 0;height:24px}
@@ -147,6 +152,9 @@ summary{cursor:pointer;color:var(--cream)}details p{margin:12px 0 0;max-width:90
  #controls{gap:6px 11px;padding:6px 10px;grid-template-columns:repeat(3,minmax(0,1fr))}#controls label,#controls .row:last-child,#reset,.switch{font-size:12px}
  #controls .row:last-child{grid-column:2/4;justify-self:end}
  #controls .row:first-child{grid-row:1;z-index:1;justify-self:start}
+ #articulation{grid-template-columns:repeat(4,minmax(0,1fr))}
+ #articulation button{font-size:12px;flex-direction:column;gap:3px;min-height:42px}
+ #articulation svg{width:28px}
  #controls output{font-size:11px}#controls input{margin:0}
  #play{margin-top:12px}h2{font-size:22px}
  #toggle{font-size:12px}#toggle button{padding:6px 10px}

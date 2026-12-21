@@ -1,18 +1,22 @@
 // A single persistent 96 kHz instrument. No fetching or per-note audio buffers.
 // Post the solved state at 30 Hz. Keep one packet in flight at a time.
 class MovingContactProcessor extends AudioWorkletProcessor {
-  constructor({processorOptions: {module,card}}){
+  constructor({processorOptions: {module,card,ringFrames=0}}){
     super()
     if(sampleRate!==48000)throw Error('Use a 48 kHz audio context')
     const v=this.v=new WebAssembly.Instance(module).exports
     if(card.byteLength>v.capacity())throw Error('Mechanical assembly too large')
     new Uint8Array(v.memory.buffer,v.card(),card.byteLength).set(card)
     if(!v.init(card.byteLength))throw Error('Mechanical assembly rejected')
+    if(ringFrames&&!v.ring_down(ringFrames))throw Error('Invalid free decay budget')
+    this.ringFrames=ringFrames||96000
     this.output=new Float32Array(v.memory.buffer,v.buffer(),1080)
     this.pose=new Float32Array(v.memory.buffer,v.pose(),48)
     this.packet=new Float32Array(79)
     this.human=false
+    this.stroke='legato'
     this.waiting=0
+    this.preparation=new Uint32Array(4)
     this.countdown=0
     this.running=0
     this.clock=0
@@ -27,9 +31,9 @@ class MovingContactProcessor extends AudioWorkletProcessor {
         v.musician(m.firmness)
       }
       if(m.type==='controls'){
-        v.controls(m.level,m.vibrato,m.pressure)
-        // Metres from the bridge. Zero lets the arm choose from the load.
-        if(m.station!==undefined)v.station(m.station)
+        const pending=this.release&&this.returnTo[31-Math.clz32(this.release)]
+        if(pending?.solo)pending.bow=m
+        else this.controls(m)
       }
       if(m.type==='stop'||m.type==='phrase'){
         for(let i=0;i<4;i++)if(this.running&(1<<i))this.lift(i)
@@ -41,8 +45,12 @@ class MovingContactProcessor extends AudioWorkletProcessor {
         // In Melody the key underneath can be on another string. The
         // pending release belongs to the sounding tap, even if its
         // eventual destination is released again before that tap ends.
+        // If the returning key bends while the tap is still landing, move
+        // the queued finger. Its bow command belongs to that same instant.
+        if(m.solo&&m.motion&&this.release)m.restore=true
         const i=m.solo&&this.running&&(m.restore||!m.effort)?31-Math.clz32(this.running):m.string
         const bit=1<<i
+        if(!m.effort&&m.releaseFrames)this.earliest[i]=Math.max(this.earliest[i],this.clock+m.releaseFrames)
         // Release and return-to-held-key can both arrive before a tap's
         // first sample. A fresh attack still takes the string immediately.
         if(!m.interrupted&&(this.running&bit)&&(!m.effort||m.restore)&&this.clock<this.earliest[i]){
@@ -56,18 +64,32 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     this.until=0
     this.port.postMessage('ready')
   }
+  controls(m){
+    if(m.stroke)this.stroke=m.stroke
+    this.v.controls(m.level,m.vibrato,m.pressure)
+    // Metres from the bridge. Zero lets the arm choose from the load.
+    if(m.station!==undefined)this.v.station(m.station)
+  }
   play(m){
+    if(m.bow)this.controls(m.bow)
     const i=m.string,bit=1<<i
-    const join=this.running&&(m.restore||!this.release)
+    // The articulation belongs to a strike, not to every pitch-wheel
+    // packet, slide or return to the key below a trill.
+    const fresh=!m.motion&&!m.restore&&(m.restrike||m.attack||!m.slide)
+    const kind=m.solo&&this.human&&fresh?(
+      this.stroke==='martele'?2:this.stroke==='staccato'?3:this.stroke==='detache'||m.restrike?1:0):0
+    const join=this.running&&(m.motion||m.restore||!this.release)
     // Do the handover on one audio tick. A release from a short tap
     // must never turn the next melody note into a double stop.
     if(m.solo)for(let j=0;j<4;j++)if(j!==i&&(this.running&(1<<j)))this.lift(j)
-    if(m.solo&&this.human)this.v.melody(i,m.stop,m.slide,join)
-    else this.v.note(i,m.stop,m.effort,m.slide)
+    const slide=m.slide&&!kind&&!m.restrike
+    if(fresh||!(this.running&bit))this.preparation[i]=this.v.articulation(kind)
+    if(m.solo&&this.human)this.v.melody(i,m.stop,slide,!kind&&join)
+    else this.v.note(i,m.stop,m.effort,slide)
     if(m.interrupted){
       this.waiting&=~bit
       this.earliest[i]=this.clock
-    }else if(!(this.running&bit)||m.attack||(!m.slide&&!m.restore)){
+    }else if(!(this.running&bit)||fresh){
       // Time a short tap from contact. Bound the wait if an incoming
       // chord supersedes the note while the hand is still shifting.
       if(this.human)this.waiting|=bit
@@ -83,11 +105,12 @@ class MovingContactProcessor extends AudioWorkletProcessor {
     this.waiting&=~(1<<i)
     this.release&=~(1<<i)
     this.returnTo[i]=null
-    this.until=this.clock+96000
+    this.until=this.clock+this.ringFrames
   }
   process(_,outputs){
     if(!this.phrase&&!this.running && this.clock>=this.until)return true
     const n=outputs[0][0].length
+    if(!n)return true
     let near=0,far=0,touched=0
     for(let offset=0;offset<n;){
       // Split at score events, including both edges of a short rest
@@ -108,6 +131,9 @@ class MovingContactProcessor extends AudioWorkletProcessor {
         }
       }
       let block=Math.min(n-offset,128)
+      // Inspect contact on the same 128-frame clock, even when the host
+      // cuts a buffer short. A key-up on the first block gets the same dwell.
+      if(this.waiting)block=Math.min(block,128-this.clock%128)
       if(this.phrase)block=Math.min(block,this.next-this.clock)
       if(this.release)for(let i=0;i<4;i++){
         if(this.release&(1<<i))block=Math.min(block,this.earliest[i]-this.clock)
@@ -125,9 +151,9 @@ class MovingContactProcessor extends AudioWorkletProcessor {
         far+=b*block
         if(a>0||b>0)touched|=1<<i
       }
-      if(this.waiting){
+      if(this.waiting&&this.clock%128===0){
         const landed=this.waiting&this.v.landed()
-        for(let i=0;i<4;i++)if(landed&(1<<i))this.earliest[i]=this.clock+2880
+        for(let i=0;i<4;i++)if(landed&(1<<i))this.earliest[i]=this.clock+this.preparation[i]+2880
         this.waiting&=~landed
       }
       for(let i=0;i<8;i++){
