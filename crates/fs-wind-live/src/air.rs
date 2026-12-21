@@ -1081,6 +1081,7 @@ mod lanes {
             self.q.fill(0.);
             for p in self.flux.iter_mut().chain(&mut self.pressure) {
                 p.memory.fill(f64x2_splat(0.));
+                p.midpoint=f64x2_splat(0.);
             }
             for w in &mut self.walls {
                 w.position=f64x2_splat(0.);
@@ -1141,24 +1142,27 @@ mod lanes {
         drag: v128,
         spectrum: Rc<Spectrum>,
         memory: [v128; POLES],
+        midpoint: v128,
     }
 
     impl Pair {
         #[inline(always)]
-        fn loss(&self, y:v128) -> v128 {
+        fn loss(&mut self, y:v128) -> v128 {
+            // Fold the previous midpoint into each history just before
+            // using it. The first update is zero. This keeps one history
+            // live at a time without changing the trapezoidal recurrence
+            // or the order of the dot product.
             let mut v=f64x2_splat(0.);
             for j in 0..POLES {
+                let m=self.memory[j];
+                self.memory[j]=f64x2_add(m,f64x2_mul(self.spectrum.rate[j],f64x2_sub(self.midpoint,m)));
                 v=f64x2_add(v,f64x2_mul(self.spectrum.weights[j],self.memory[j]));
             }
             f64x2_sub(v,f64x2_mul(self.drag,y))
         }
         #[inline(always)]
         fn integrate(&mut self,y:v128,dy:v128) -> v128 {
-            let mid=f64x2_add(y,f64x2_mul(f64x2_splat(0.5),dy));
-            for j in 0..POLES {
-                let m=self.memory[j];
-                self.memory[j]=f64x2_add(m,f64x2_mul(self.spectrum.rate[j],f64x2_sub(mid,m)));
-            }
+            self.midpoint=f64x2_add(y,f64x2_mul(f64x2_splat(0.5),dy));
             f64x2_add(y,dy)
         }
         #[inline(always)]
@@ -1182,6 +1186,7 @@ mod lanes {
                     drag: f64x2(c[0].drag, c[1].drag),
                     spectrum:Rc::clone(spectrum),
                     memory: [f64x2_splat(0.); POLES],
+                    midpoint:f64x2_splat(0.),
                  }
                 })
                 .collect()
