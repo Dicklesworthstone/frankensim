@@ -164,15 +164,17 @@ class PanelCavity(unittest.TestCase):
         wall=Sheet(900,1.e5,1.e5,.3,4.e4)
         collar=Collar(wall,.001,800,0.,0.,lambda x:np.full_like(x,.1),
                       lambda q:np.ones(len(q),bool))
-        limit=(4*wall.transverse*.001/.1)/(7800*.02+4*wall.density*.001*.1/3)
-        errors=[]
-        for modulus in (2.1e10,2.1e11):
-            face=Sheet(7800,modulus,modulus,.3,modulus/2.6)
-            model=reduce_panel(p,faces,np.c_[p[:,:2],np.full(25,.02)],face,collar,[],
-                               centre=(0,0),radii=(.5,.5),degree=4,membrane=3,retained=5,
-                               port_xy=np.array([[0.,0.]]),lever_y=.1)
-            errors.append(1-model.squared[0]/limit)
-        self.assertTrue(0<errors[1]<errors[0]/9 and errors[1]<1.e-4,errors)
+        # Symmetric ballast moves with the piston without adding area.
+        for load,added in [(None,0),([[.2,.17,6],[-.2,-.17,6]],12)]:
+            limit=(4*wall.transverse*.001/.1)/(7800*.02+4*wall.density*.001*.1/3+added)
+            errors=[]
+            for modulus in (2.1e10,2.1e11):
+                face=Sheet(7800,modulus,modulus,.3,modulus/2.6)
+                model=reduce_panel(p,faces,np.c_[p[:,:2],np.full(25,.02)],face,collar,[],
+                                   centre=(0,0),radii=(.5,.5),degree=4,membrane=3,retained=5,
+                                   port_xy=np.array([[0.,0.]]),lever_y=.1,payload=load)
+                errors.append(1-model.squared[0]/limit)
+            self.assertTrue(0<errors[1]<errors[0]/9 and errors[1]<1.e-4,errors)
 
     def test_g0_pressure_returns_the_same_work(self):
         # A compression probe in a liquid-filled tank loads two face nodes.

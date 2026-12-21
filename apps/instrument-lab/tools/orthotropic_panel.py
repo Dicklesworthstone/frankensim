@@ -109,12 +109,15 @@ def gram(x,w,y=None):
 
 def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
                  centre, radii, degree, membrane, retained,
-                 port_xy, lever_y, curvature_y=0., slope_x=None):
+                 port_xy, lever_y, curvature_y=0., slope_x=None, payload=None):
     """Eliminate membrane coordinates at zero in-plane acceleration.
 
     samples contains (x, y, thickness) in metres. The local section is
     interpolated in the sample hull and continued by the nearest point.
     curvature_y is the coefficient of y² relative to the supplied mesh.
+    Optional payload rows (x, y, kg) follow the local transverse motion
+    without stiffening the skin. Examples include rivet heads, a sensor
+    on a hatch or a loose insert held against a cover under preload.
     """
     if retained < 1 or not np.all(samples[:,2] > 0):
         raise ValueError("Invalid retained dimension or thickness")
@@ -142,6 +145,14 @@ def reduce_panel(xyz, faces, samples, sheet, collar, rails, *,
     rho,E,F,nu,G=sheet.elastic()
     den=1-nu**2*F/E
     mass=gram(phi,weights*thickness*rho)
+    if payload is not None:
+        load=np.asarray(payload,dtype=float)
+        if (load.ndim!=2 or load.shape[1]!=3 or not np.isfinite(load).all()
+                or np.any(load[:,2]<=0)):
+            raise ValueError("Expected finite (x, y, kg) with positive mass")
+        # Project the inertia before solving the eigenproblem. These
+        # attachments contribute neither panel area nor displaced air.
+        mass+=gram(functions(load[:,:2],degree)[0],load[:,2])
     def bending(ex,ey,coupling,shear):
         moment=weights*thickness**3/12
         cross=gram(xx,moment,yy)
