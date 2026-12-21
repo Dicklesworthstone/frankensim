@@ -206,6 +206,21 @@ as correlated cross-QoI geometry terms.
 - `field::profile_statistics` returns `Ra`, `Rq`, `Rt`, and segment-averaged
   `Rz` after removing a DECLARED mean-line form. These are UNFILTERED; see the
   no-claim boundaries.
+- `field::areal_roughness_statistics` returns unfiltered 2-D patch `Sa`, `Sq`,
+  and `Sz` after removing a declared low-order polynomial form (`<= MAX_FORM_ORDER`).
+- `field::bondline_resistance_map` and `field::dry_contact_resistance_map`
+  (Cooper–Mikic–Yovanovich plastic-asperity correlation with deterministic
+  `pow_0_95`) convert as-built thickness and roughness fields into spatially
+  varying `InterfaceResistanceMap` records carrying separated metrology and
+  material/correlation model uncertainties (`measurement_term` +
+  `model_form_term`) ready for `fs_conduction::InterfaceResistance::with_measured_value`
+  and `InterfaceSurface::new_mapped`. Declaring zero correlation uncertainty or
+  out-of-domain contact pressure `P / H_micro > 0.5` refuses fail-closed.
+- `field::CtVolumeRetentionSpec` and `field::request_ct_volumetric_field`
+  reserve corpus-retention metadata for future volumetric CT density/porosity
+  scans while mechanically refusing extraction with
+  `FieldError::CtVolumetricStagedNoClaim` until an admitted CT voxel pipeline
+  exists.
 - `dimensioned::FramePoint` / `dimensioned::Displacement` /
   `dimensioned::Tolerance` / `dimensioned::DimensionedFiducial` — the
   dimensionally typed front door (bead sj31i.7.2): affine positions bound to
@@ -576,12 +591,14 @@ eight-term-budget e2e lane logging the correlation structure.
   the ISO sampling length unless the caller made it so.
 - No MATERIAL-STATE field (density, porosity) is extracted. Those require
   CT-class volumetric data, which no admitted representation in this crate
-  carries; the CT lane stays staged scope, and this module reserves no schema
-  for it.
-- The extracted field is NOT bound into physics. A spatially varying interface
-  resistance in `fs-conduction` remains one face-constant `R''` per named
-  surface; consuming a thickness or roughness MAP there is a separate L3
-  change that this L2 module enables but does not perform.
+  carries; `CtVolumeRetentionSpec` reserves metadata for corpus retention, and
+  `request_ct_volumetric_field` unconditionally refuses with
+  `FieldError::CtVolumetricStagedNoClaim` until CT admission exists.
+- The L2 `field` module emits physics-ready `InterfaceResistanceMap` records
+  (`bondline_resistance_map`, `dry_contact_resistance_map`) without depending
+  on L3 `fs-conduction`; callers bind those per-station values into
+  `fs_conduction::InterfaceResistance::with_measured_value` and
+  `InterfaceSurface::new_mapped`.
 - Every field record identity is a domain-separated integrity address over the
   typed content and the refusal set. It is not authentication: it proves
   neither that the scan is genuine nor that the cited registration is the one

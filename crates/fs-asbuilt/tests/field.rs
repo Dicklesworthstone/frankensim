@@ -17,8 +17,10 @@
 //!   content changes move the identity.
 
 use fs_asbuilt::field::{
-    DeviationField, FieldError, ProbeModel, ProfileForm, SurfaceSample, ThicknessField, fit_form,
-    profile_statistics,
+    CtMaterialStateKind, CtVolumeRetentionSpec, DeviationField, DryContactModel, FieldError,
+    ProbeModel, ProfileForm, RoughnessStation, SurfaceSample, ThicknessField,
+    areal_roughness_statistics, bondline_resistance_map, dry_contact_resistance_map, fit_form,
+    profile_statistics, request_ct_volumetric_field,
 };
 use fs_asbuilt::propagate::CoveragePolicy;
 use fs_asbuilt::rigid3::{
@@ -1260,4 +1262,177 @@ fn resolution_screens_compare_the_signal_against_its_own_half_width() {
             "5 m over a 50 mm sigma is resolved"
         );
     });
+}
+
+// ---------------------------------------------------------------------------
+// Areal roughness, interface-resistance maps, and staged CT no-claim (f85xj.12.3).
+// ---------------------------------------------------------------------------
+
+#[test]
+fn areal_roughness_removes_planar_form_and_recovers_checkerboard_sa_sq_sz() {
+    let mut coords = Vec::new();
+    let mut heights = Vec::new();
+    let amp = 2.5e-6;
+    for i in 0..6 {
+        for j in 0..6 {
+            let x = f64::from(i) * 1.0e-3;
+            let y = f64::from(j) * 1.0e-3;
+            let plane = 0.002 * x - 0.0015 * y + 0.0005;
+            let ripple = if (i + j) % 2 == 0 { amp } else { -amp };
+            coords.push([x, y]);
+            heights.push(plane + ripple);
+        }
+    }
+    let stats = areal_roughness_statistics(&coords, &heights, 1).expect("areal stats");
+    assert_eq!(stats.form_order(), 1);
+    assert_eq!(stats.point_count(), 36);
+    assert!((stats.sa() - amp).abs() < 1e-12, "Sa {}", stats.sa());
+    assert!((stats.sq() - amp).abs() < 1e-12, "Sq {}", stats.sq());
+    assert!(
+        (stats.sz() - 2.0 * amp).abs() < 1e-12,
+        "Sz {}",
+        stats.sz()
+    );
+}
+
+#[test]
+fn bondline_resistance_map_propagates_thickness_and_conductivity_uncertainty() {
+    with_default_cx(|cx| {
+        let registration = identity_registration(cx);
+        let probe = down_probe(1.0e-6, 5.0e-6);
+        let side_a = vec![
+            SurfaceSample::new(p3(0.0, 0.0, 0.0005), [0.0, 0.0, 1.0], p3(0.0, 0.0, 0.0006))
+                .expect("a0"),
+            SurfaceSample::new(p3(1.0, 0.0, 0.0005), [0.0, 0.0, 1.0], p3(1.0, 0.0, 0.0009))
+                .expect("a1"),
+        ];
+        let side_b = vec![
+            SurfaceSample::new(p3(0.0, 0.0, 0.0), [0.0, 0.0, -1.0], p3(0.0, 0.0, 0.0))
+                .expect("b0"),
+            SurfaceSample::new(p3(1.0, 0.0, 0.0), [0.0, 0.0, -1.0], p3(1.0, 0.0, 0.0))
+                .expect("b1"),
+        ];
+        let nominal = [0.0005, 0.0005]; // 0.5 mm nominal TIM bondline
+        let thick = ThicknessField::extract(
+            &side_a,
+            &side_b,
+            &nominal,
+            &registration,
+            &probe,
+            coverage(),
+            cx,
+        )
+        .expect("thickness");
+
+        let k_tim = 3.0; // W/(m*K)
+        let k_sigma = 0.15;
+        let map = bondline_resistance_map(&thick, k_tim, k_sigma).expect("bondline map");
+        assert_eq!(map.stations().len(), 2);
+        // Station 0: t = 0.6 mm -> R'' = 0.0006 / 3 = 2e-4 m^2 K/W
+        // Station 1: t = 0.9 mm -> R'' = 0.0009 / 3 = 3e-4 m^2 K/W
+        assert!((map.stations()[0].resistance_m2_k_per_w() - 2.0e-4).abs() < 1e-12);
+        assert!((map.stations()[1].resistance_m2_k_per_w() - 3.0e-4).abs() < 1e-12);
+        assert!(map.stations()[0].metrology_sigma_m2_k_per_w() > 0.0);
+        assert!(map.stations()[0].model_sigma_m2_k_per_w() > 0.0);
+        assert!(
+            map.stations()[1].half_width_m2_k_per_w() > map.stations()[0].half_width_m2_k_per_w()
+        );
+
+        let meas = map.measurement_term("bondline-metrology").expect("meas term");
+        let model = map.model_form_term("bondline-tim-k").expect("model term");
+        assert!(matches!(meas.value(), TermValue::IntervalBound { .. }));
+        assert!(matches!(model.value(), TermValue::IntervalBound { .. }));
+
+        // Mutant / invalid input: non-positive k must refuse.
+        assert!(matches!(
+            bondline_resistance_map(&thick, 0.0, k_sigma),
+            Err(FieldError::InvalidScalar { .. })
+        ));
+    });
+}
+
+#[test]
+fn dry_contact_cmy_map_carries_roughness_and_correlation_uncertainty_and_refuses_zero_model_sigma()
+{
+    // Mutant check: declaring zero empirical correlation uncertainty MUST refuse.
+    assert!(matches!(
+        DryContactModel::new(160.0, 390.0, 1.2e9, 0.0),
+        Err(FieldError::InvalidScalar { .. })
+    ));
+
+    let model = DryContactModel::new(160.0, 390.0, 1.2e9, 0.25).expect("cmy model");
+    let st_smooth = RoughnessStation {
+        rq_a_m: 1.0e-6,
+        rq_a_sigma_m: 0.1e-6,
+        rq_b_m: 1.0e-6,
+        rq_b_sigma_m: 0.1e-6,
+        effective_slope: 0.12,
+        contact_pressure_pa: 5.0e5,
+    };
+    let st_rough = RoughnessStation {
+        rq_a_m: 4.0e-6,
+        rq_a_sigma_m: 0.4e-6,
+        rq_b_m: 3.0e-6,
+        rq_b_sigma_m: 0.3e-6,
+        effective_slope: 0.12,
+        contact_pressure_pa: 5.0e5,
+    };
+    let src_hash = fs_blake3::hash_bytes(b"scan-patch-01");
+    let map = dry_contact_resistance_map(&[st_smooth, st_rough], &model, src_hash, coverage())
+        .expect("cmy map");
+    assert_eq!(map.stations().len(), 2);
+    let r0 = map.stations()[0].resistance_m2_k_per_w();
+    let r1 = map.stations()[1].resistance_m2_k_per_w();
+    // R'' is directly proportional to sigma_eff = sqrt(rq_a^2 + rq_b^2):
+    // smooth = sqrt(2) um, rough = 5 um -> ratio = 5 / sqrt(2).
+    let expected_ratio = 5.0 / 2.0_f64.sqrt();
+    assert!(
+        ((r1 / r0) - expected_ratio).abs() < 1e-12,
+        "ratio {} != {expected_ratio}",
+        r1 / r0
+    );
+    // Both metrology and model-correlation uncertainty terms must be strictly positive.
+    for st in map.stations() {
+        assert!(st.metrology_sigma_m2_k_per_w() > 0.0);
+        assert!(
+            (st.model_sigma_m2_k_per_w() - 0.25 * st.resistance_m2_k_per_w()).abs() < 1e-15
+        );
+        assert!(
+            st.half_width_m2_k_per_w()
+                > coverage().factor() * st.model_sigma_m2_k_per_w(),
+            "combined half-width must strictly exceed correlation-only width when roughness sigma > 0"
+        );
+    }
+
+    // Out-of-domain pressure P / H > 0.5 refuses fail-closed.
+    let mut bad = st_smooth;
+    bad.contact_pressure_pa = 0.8e9;
+    assert!(matches!(
+        dry_contact_resistance_map(&[bad], &model, src_hash, coverage()),
+        Err(FieldError::InvalidScalar { .. })
+    ));
+}
+
+#[test]
+fn ct_volumetric_material_state_is_reserved_and_refuses_without_admission() {
+    let spec = CtVolumeRetentionSpec::new(
+        "ct-enclosure-lot07",
+        2.5e-5,
+        "industrial-micro-ct",
+        "ct-cal-2026-rev1",
+        CtMaterialStateKind::LocalPorosity,
+    )
+    .expect("valid retention spec");
+    assert_eq!(spec.scan_id(), "ct-enclosure-lot07");
+    assert_eq!(spec.requested_kind(), CtMaterialStateKind::LocalPorosity);
+
+    // Every extraction request MUST fail closed with CtVolumetricStagedNoClaim.
+    let err = request_ct_volumetric_field(&spec).expect_err("CT extraction must refuse");
+    assert_eq!(
+        err,
+        FieldError::CtVolumetricStagedNoClaim {
+            kind: CtMaterialStateKind::LocalPorosity,
+            scan_id: "ct-enclosure-lot07".to_string(),
+        }
+    );
 }

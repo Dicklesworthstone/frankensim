@@ -77,6 +77,28 @@ pub const MAX_FORM_ORDER: u8 = 3;
 const FIELD_IDENTITY_DOMAIN: &str = "org.frankensim.fs-asbuilt.field.v1";
 const FIELD_IDENTITY_KIND: &[u8] = b"fs-asbuilt-field-v1";
 const THICKNESS_IDENTITY_KIND: &[u8] = b"fs-asbuilt-thickness-v1";
+const RESISTANCE_MAP_IDENTITY_KIND: &[u8] = b"fs-asbuilt-interface-resistance-map-v1";
+const CT_SPEC_IDENTITY_KIND: &[u8] = b"fs-asbuilt-ct-retention-spec-v1";
+
+/// Physical material-state fields reserved for staged volumetric CT data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CtMaterialStateKind {
+    /// Local bulk mass density field (kg/m^3).
+    LocalDensity,
+    /// Local void/porosity volume fraction field (dimensionless).
+    LocalPorosity,
+}
+
+impl CtMaterialStateKind {
+    /// Stable lowercase identifier.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::LocalDensity => "local-density",
+            Self::LocalPorosity => "local-porosity",
+        }
+    }
+}
 
 /// A structured as-built field-extraction failure.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -160,6 +182,21 @@ pub enum FieldError {
     },
     /// An uncertainty term could not be admitted by `fs-evidence`.
     TermRefused,
+    /// Volumetric CT material-state field extraction is explicit staged scope
+    /// (no-claim until an admitted CT volumetric data source and voxel
+    /// registration chart exist).
+    CtVolumetricStagedNoClaim {
+        /// Requested staged material-state field.
+        kind: CtMaterialStateKind,
+        /// Retained scan identifier.
+        scan_id: String,
+    },
+    /// A station yielded a non-positive bond-line thickness or gap when
+    /// building a physical interface-resistance map.
+    NonPositiveThickness {
+        /// Admitted station index.
+        index: usize,
+    },
 }
 
 impl core::fmt::Display for FieldError {
@@ -208,6 +245,15 @@ impl core::fmt::Display for FieldError {
             Self::AllocationFailed => write!(f, "a field allocation failed"),
             Self::Cancelled { phase } => write!(f, "cancelled during {phase}"),
             Self::TermRefused => write!(f, "the composed uncertainty term was refused"),
+            Self::CtVolumetricStagedNoClaim { kind, scan_id } => write!(
+                f,
+                "CT volumetric {} extraction for scan `{scan_id}` is staged no-claim scope until an admitted CT voxel source exists",
+                kind.label()
+            ),
+            Self::NonPositiveThickness { index } => write!(
+                f,
+                "as-built thickness at station {index} is non-positive; cannot compute finite interface resistance"
+            ),
         }
     }
 }
@@ -1383,6 +1429,795 @@ pub fn profile_statistics(
     })
 }
 
+/// Unfiltered areal height statistics over a 2-D scan patch after declared
+/// low-order polynomial form removal (bead `f85xj.12.3`).
+///
+/// # These are NOT ISO 25178 parameters
+///
+/// ISO 25178 `Sa`/`Sq`/`Sz` separate roughness from waviness through declared
+/// S- and L-nesting Gaussian filters. NO SUCH FILTER IS APPLIED HERE: waviness
+/// remaining after the declared polynomial form removal enters `Sa`/`Sq`/`Sz`.
+/// Report these with the unfiltered qualifier and use them as self-consistent
+/// correlation inputs, never as ISO 25178 conformance claims.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ArealRoughnessStatistics {
+    form_order: u8,
+    sa: f64,
+    sq: f64,
+    sz: f64,
+    point_count: usize,
+}
+
+impl ArealRoughnessStatistics {
+    /// Declared total polynomial form degree removed before computing heights.
+    #[must_use]
+    pub const fn form_order(self) -> u8 {
+        self.form_order
+    }
+
+    /// Unfiltered arithmetic mean height `Sa`.
+    #[must_use]
+    pub const fn sa(self) -> f64 {
+        self.sa
+    }
+
+    /// Unfiltered root-mean-square height `Sq`.
+    #[must_use]
+    pub const fn sq(self) -> f64 {
+        self.sq
+    }
+
+    /// Unfiltered total peak-to-valley height `Sz`.
+    #[must_use]
+    pub const fn sz(self) -> f64 {
+        self.sz
+    }
+
+    /// Patch samples consumed.
+    #[must_use]
+    pub const fn point_count(self) -> usize {
+        self.point_count
+    }
+}
+
+/// Compute unfiltered areal roughness (`Sa`, `Sq`, `Sz`) on a 2-D scan patch
+/// after removing a declared low-order polynomial form (`0..=MAX_FORM_ORDER`).
+///
+/// # Errors
+/// Length mismatch, empty/oversized input, order exceeding [`MAX_FORM_ORDER`],
+/// underdetermined or rank-deficient coordinates, non-finite inputs, or
+/// arithmetic overflow.
+pub fn areal_roughness_statistics(
+    coordinates: &[[f64; 2]],
+    heights: &[f64],
+    form_order: u8,
+) -> Result<ArealRoughnessStatistics, FieldError> {
+    if form_order > MAX_FORM_ORDER {
+        return Err(FieldError::FormOrderTooHigh {
+            order: form_order,
+            max: MAX_FORM_ORDER,
+        });
+    }
+    admit_sample_count(heights.len())?;
+    if coordinates.len() != heights.len() {
+        return Err(FieldError::LengthMismatch {
+            field: "coordinates",
+            expected: heights.len(),
+            found: coordinates.len(),
+        });
+    }
+    let exponents = basis_exponents(form_order);
+    let width = exponents.len();
+    if heights.len() < width {
+        return Err(FieldError::UnderdeterminedFit {
+            points: heights.len(),
+            coefficients: width,
+        });
+    }
+
+    let mut low = [f64::INFINITY; 2];
+    let mut high = [f64::NEG_INFINITY; 2];
+    for coordinate in coordinates {
+        for axis in 0..2 {
+            if !coordinate[axis].is_finite() {
+                return Err(FieldError::InvalidScalar {
+                    field: "areal patch coordinate",
+                    requirement: "finite",
+                });
+            }
+            low[axis] = low[axis].min(coordinate[axis]);
+            high[axis] = high[axis].max(coordinate[axis]);
+        }
+    }
+    for &h in heights {
+        if !h.is_finite() {
+            return Err(FieldError::InvalidScalar {
+                field: "areal patch height",
+                requirement: "finite",
+            });
+        }
+    }
+    let mut center = [0.0f64; 2];
+    let mut half_extent = [0.0f64; 2];
+    for axis in 0..2 {
+        center[axis] = f64::midpoint(low[axis], high[axis]);
+        let extent = 0.5 * (high[axis] - low[axis]);
+        half_extent[axis] = if extent > 0.0 { extent } else { 1.0 };
+    }
+
+    let rows = heights.len();
+    let mut design = Vec::new();
+    design
+        .try_reserve_exact(rows * width)
+        .map_err(|_| FieldError::AllocationFailed)?;
+    for coordinate in coordinates {
+        let u = normalize_axis(coordinate[0], center[0], half_extent[0]);
+        let v = normalize_axis(coordinate[1], center[1], half_extent[1]);
+        for &(i, j) in &exponents {
+            design.push(powi_exact(u, i) * powi_exact(v, j));
+        }
+    }
+
+    let factorization = fs_la::factor::qr(&design, rows, width);
+    let mut smallest = f64::INFINITY;
+    let mut largest = 0.0f64;
+    for k in 0..width {
+        let pivot = factorization.r(k, k).abs();
+        smallest = smallest.min(pivot);
+        largest = largest.max(pivot);
+    }
+    if !(smallest.is_finite() && largest > 0.0) || smallest <= largest * 1e-12 {
+        return Err(FieldError::RankDeficientFit { order: form_order });
+    }
+    let coefficients = factorization.solve_ls(heights);
+    if coefficients.len() != width || !coefficients.iter().all(|v| v.is_finite()) {
+        return Err(FieldError::RankDeficientFit { order: form_order });
+    }
+
+    let mut sum_abs = 0.0f64;
+    let mut sum_sq = 0.0f64;
+    let mut r_low = f64::INFINITY;
+    let mut r_high = f64::NEG_INFINITY;
+    for (row, &h) in heights.iter().enumerate() {
+        let mut fitted = 0.0f64;
+        for col in 0..width {
+            fitted = coefficients[col].mul_add(design[row * width + col], fitted);
+        }
+        let residual = h - fitted;
+        sum_abs += residual.abs();
+        sum_sq = residual.mul_add(residual, sum_sq);
+        r_low = r_low.min(residual);
+        r_high = r_high.max(residual);
+    }
+    let n = rows as f64;
+    let sa = sum_abs / n;
+    let sq = (sum_sq / n).sqrt();
+    let sz = r_high - r_low;
+    for (value, field) in [(sa, "Sa"), (sq, "Sq"), (sz, "Sz")] {
+        if !value.is_finite() {
+            return Err(FieldError::ArithmeticOverflow { field });
+        }
+    }
+    Ok(ArealRoughnessStatistics {
+        form_order,
+        sa: canonical_zero(sa),
+        sq: canonical_zero(sq),
+        sz: canonical_zero(sz),
+        point_count: rows,
+    })
+}
+
+/// One station in a spatially varying thermal interface-resistance map ready
+/// to feed `fs_conduction::InterfaceResistance::with_measured_value` and
+/// `InterfaceSurface::new_mapped` (bead `f85xj.12.3`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InterfaceResistanceStation {
+    resistance_m2_k_per_w: f64,
+    metrology_sigma_m2_k_per_w: f64,
+    model_sigma_m2_k_per_w: f64,
+    half_width_m2_k_per_w: f64,
+}
+
+impl InterfaceResistanceStation {
+    /// Area-specific thermal resistance `R''` in m²·K/W.
+    #[must_use]
+    pub const fn resistance_m2_k_per_w(&self) -> f64 {
+        self.resistance_m2_k_per_w
+    }
+
+    /// One-sigma metrology contribution (thickness/roughness + pose) in m²·K/W.
+    #[must_use]
+    pub const fn metrology_sigma_m2_k_per_w(&self) -> f64 {
+        self.metrology_sigma_m2_k_per_w
+    }
+
+    /// One-sigma material or correlation-model contribution in m²·K/W.
+    #[must_use]
+    pub const fn model_sigma_m2_k_per_w(&self) -> f64 {
+        self.model_sigma_m2_k_per_w
+    }
+
+    /// Coverage-scaled composed half-width in m²·K/W.
+    #[must_use]
+    pub const fn half_width_m2_k_per_w(&self) -> f64 {
+        self.half_width_m2_k_per_w
+    }
+}
+
+/// Spatially varying interface-resistance map derived from as-built metrology
+/// fields with separated metrology and model/material uncertainty terms.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InterfaceResistanceMap {
+    stations: Vec<InterfaceResistanceStation>,
+    source_field_ref: fs_blake3::ContentHash,
+    coverage: CoveragePolicy,
+    rationale: String,
+    identity: fs_blake3::ContentHash,
+}
+
+impl InterfaceResistanceMap {
+    /// Per-station area-specific thermal resistances in input order.
+    #[must_use]
+    pub fn stations(&self) -> &[InterfaceResistanceStation] {
+        &self.stations
+    }
+
+    /// Smallest station resistance (m²·K/W).
+    #[must_use]
+    pub fn min_resistance(&self) -> f64 {
+        self.stations
+            .iter()
+            .fold(f64::INFINITY, |a, s| a.min(s.resistance_m2_k_per_w))
+    }
+
+    /// Largest station resistance (m²·K/W).
+    #[must_use]
+    pub fn max_resistance(&self) -> f64 {
+        self.stations
+            .iter()
+            .fold(f64::NEG_INFINITY, |a, s| a.max(s.resistance_m2_k_per_w))
+    }
+
+    /// Smallest coverage-scaled half-width across stations (m²·K/W).
+    #[must_use]
+    pub fn min_half_width(&self) -> f64 {
+        self.stations
+            .iter()
+            .fold(f64::INFINITY, |a, s| a.min(s.half_width_m2_k_per_w))
+    }
+
+    /// Largest coverage-scaled half-width across stations (m²·K/W).
+    #[must_use]
+    pub fn max_half_width(&self) -> f64 {
+        self.stations
+            .iter()
+            .fold(0.0f64, |a, s| a.max(s.half_width_m2_k_per_w))
+    }
+
+    /// Cited upstream as-built field identity (or zero hash for standalone roughness stations).
+    #[must_use]
+    pub const fn source_field_ref(&self) -> fs_blake3::ContentHash {
+        self.source_field_ref
+    }
+
+    /// Coverage policy applied to station half-widths.
+    #[must_use]
+    pub const fn coverage(&self) -> &CoveragePolicy {
+        &self.coverage
+    }
+
+    /// Human-readable rationale string suitable for `InterfaceResistance::with_measured_value`.
+    #[must_use]
+    pub fn rationale(&self) -> &str {
+        &self.rationale
+    }
+
+    /// Domain-separated content identity of this resistance map.
+    #[must_use]
+    pub const fn identity(&self) -> fs_blake3::ContentHash {
+        self.identity
+    }
+
+    /// Project the map's metrology uncertainty into the eight-term budget's
+    /// `Measurement` slot (`[min, max]` coverage-scaled metrology half-width).
+    ///
+    /// # Errors
+    /// Returns [`FieldError::TermRefused`] if `fs-evidence` refuses the role or bracket.
+    pub fn measurement_term(&self, role: &str) -> Result<EngineeringUncertaintyTerm, FieldError> {
+        let factor = self.coverage.factor();
+        let mut lo = f64::INFINITY;
+        let mut hi = 0.0f64;
+        for s in &self.stations {
+            let hw = factor * s.metrology_sigma_m2_k_per_w;
+            lo = lo.min(hw);
+            hi = hi.max(hw);
+        }
+        let artifact = UncertaintyArtifactRef::new(role, self.identity)
+            .map_err(|_| FieldError::TermRefused)?;
+        let value = TermValue::interval(lo, hi).map_err(|_| FieldError::TermRefused)?;
+        EngineeringUncertaintyTerm::try_new(
+            EngineeringUncertaintyKind::Measurement,
+            value,
+            artifact,
+        )
+        .map_err(|_| FieldError::TermRefused)
+    }
+
+    /// Project the map's correlation/material model uncertainty into the
+    /// eight-term budget's `ModelForm` slot (`[min, max]` coverage-scaled model half-width).
+    ///
+    /// # Errors
+    /// Returns [`FieldError::TermRefused`] if `fs-evidence` refuses the role or bracket.
+    pub fn model_form_term(&self, role: &str) -> Result<EngineeringUncertaintyTerm, FieldError> {
+        let factor = self.coverage.factor();
+        let mut lo = f64::INFINITY;
+        let mut hi = 0.0f64;
+        for s in &self.stations {
+            let hw = factor * s.model_sigma_m2_k_per_w;
+            lo = lo.min(hw);
+            hi = hi.max(hw);
+        }
+        let artifact = UncertaintyArtifactRef::new(role, self.identity)
+            .map_err(|_| FieldError::TermRefused)?;
+        let value = TermValue::interval(lo, hi).map_err(|_| FieldError::TermRefused)?;
+        EngineeringUncertaintyTerm::try_new(
+            EngineeringUncertaintyKind::ModelForm,
+            value,
+            artifact,
+        )
+        .map_err(|_| FieldError::TermRefused)
+    }
+}
+
+/// Convert an extracted as-built bond-line [`ThicknessField`] into a spatially
+/// varying interface resistance map `R''_i = t_i / k_tim`, propagating both
+/// thickness metrology uncertainty (`dR''/dt = 1/k`) and bulk TIM conductivity
+/// uncertainty (`|dR''/dk| = t/k^2`) in quadrature.
+///
+/// # Errors
+/// Non-positive or non-finite conductivity, negative or non-finite conductivity
+/// sigma, non-positive as-built thickness at any station, or overflow.
+pub fn bondline_resistance_map(
+    thickness: &ThicknessField,
+    tim_conductivity_w_per_m_k: f64,
+    tim_conductivity_sigma: f64,
+) -> Result<InterfaceResistanceMap, FieldError> {
+    if !tim_conductivity_w_per_m_k.is_finite() || tim_conductivity_w_per_m_k <= 0.0 {
+        return Err(FieldError::InvalidScalar {
+            field: "tim_conductivity_w_per_m_k",
+            requirement: "finite and strictly positive",
+        });
+    }
+    if !tim_conductivity_sigma.is_finite() || tim_conductivity_sigma < 0.0 {
+        return Err(FieldError::InvalidScalar {
+            field: "tim_conductivity_sigma",
+            requirement: "finite and non-negative",
+        });
+    }
+    let coverage = *thickness.coverage();
+    let factor = coverage.factor();
+    let mut stations = Vec::new();
+    stations
+        .try_reserve_exact(thickness.points().len())
+        .map_err(|_| FieldError::AllocationFailed)?;
+
+    for (index, pt) in thickness.points().iter().enumerate() {
+        let t = pt.thickness();
+        if !t.is_finite() || t <= 0.0 {
+            return Err(FieldError::NonPositiveThickness { index });
+        }
+        let r_pp = t / tim_conductivity_w_per_m_k;
+        let t_sigma = pt.half_width() / factor;
+        let metrology_sigma = t_sigma / tim_conductivity_w_per_m_k;
+        let model_sigma =
+            (t / (tim_conductivity_w_per_m_k * tim_conductivity_w_per_m_k)) * tim_conductivity_sigma;
+        let half_width = factor * quadrature2(metrology_sigma, model_sigma)?;
+        for (value, field) in [
+            (r_pp, "bondline resistance"),
+            (metrology_sigma, "bondline metrology sigma"),
+            (model_sigma, "bondline conductivity sigma"),
+            (half_width, "bondline half width"),
+        ] {
+            if !value.is_finite() {
+                return Err(FieldError::ArithmeticOverflow { field });
+            }
+        }
+        stations.push(InterfaceResistanceStation {
+            resistance_m2_k_per_w: canonical_zero(r_pp),
+            metrology_sigma_m2_k_per_w: canonical_zero(metrology_sigma),
+            model_sigma_m2_k_per_w: canonical_zero(model_sigma),
+            half_width_m2_k_per_w: canonical_zero(half_width),
+        });
+    }
+
+    let rationale = format!(
+        "as-built bond-line thickness field {} / k_tim={tim_conductivity_w_per_m_k:.6e} W/(m*K)",
+        thickness.identity().to_hex()
+    );
+    let identity =
+        resistance_map_identity(thickness.identity(), &coverage, &rationale, &stations);
+    Ok(InterfaceResistanceMap {
+        stations,
+        source_field_ref: thickness.identity(),
+        coverage,
+        rationale,
+        identity,
+    })
+}
+
+/// Cooper–Mikic–Yovanovich (CMY) plastic-asperity dry-contact conductance model
+/// parameters (bead `f85xj.12.3`).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DryContactModel {
+    conductivity_a_w_per_m_k: f64,
+    conductivity_b_w_per_m_k: f64,
+    microhardness_pa: f64,
+    correlation_rel_sigma: f64,
+}
+
+impl DryContactModel {
+    /// Construct a validated CMY dry-contact conductance correlation model.
+    ///
+    /// `correlation_rel_sigma` MUST be strictly positive (typical CMY empirical
+    /// scatter is `0.15..=0.35`): declaring zero correlation-model uncertainty
+    /// on an empirical dry-contact correlation is refused fail-closed.
+    ///
+    /// # Errors
+    /// Non-finite or non-positive conductivities, microhardness, or relative
+    /// correlation uncertainty (`correlation_rel_sigma <= 0.0`).
+    pub fn new(
+        conductivity_a_w_per_m_k: f64,
+        conductivity_b_w_per_m_k: f64,
+        microhardness_pa: f64,
+        correlation_rel_sigma: f64,
+    ) -> Result<Self, FieldError> {
+        for (value, field) in [
+            (conductivity_a_w_per_m_k, "conductivity_a_w_per_m_k"),
+            (conductivity_b_w_per_m_k, "conductivity_b_w_per_m_k"),
+            (microhardness_pa, "microhardness_pa"),
+            (correlation_rel_sigma, "correlation_rel_sigma"),
+        ] {
+            if !value.is_finite() || value <= 0.0 {
+                return Err(FieldError::InvalidScalar {
+                    field,
+                    requirement: "finite and strictly positive",
+                });
+            }
+        }
+        Ok(Self {
+            conductivity_a_w_per_m_k,
+            conductivity_b_w_per_m_k,
+            microhardness_pa,
+            correlation_rel_sigma,
+        })
+    }
+
+    /// Harmonic mean thermal conductivity `k_s = 2 k_a k_b / (k_a + k_b)`.
+    #[must_use]
+    pub fn harmonic_conductivity(&self) -> f64 {
+        2.0 * self.conductivity_a_w_per_m_k * self.conductivity_b_w_per_m_k
+            / (self.conductivity_a_w_per_m_k + self.conductivity_b_w_per_m_k)
+    }
+
+    /// Softer-surface Vickers microhardness `H_micro` (Pa).
+    #[must_use]
+    pub const fn microhardness_pa(&self) -> f64 {
+        self.microhardness_pa
+    }
+
+    /// Declared one-sigma relative uncertainty of the empirical CMY correlation.
+    #[must_use]
+    pub const fn correlation_rel_sigma(&self) -> f64 {
+        self.correlation_rel_sigma
+    }
+}
+
+/// Measured mating-surface roughness and local contact pressure at one station.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RoughnessStation {
+    /// Side-A unfiltered RMS roughness `Rq` or `Sq` (m, `>= 0`).
+    pub rq_a_m: f64,
+    /// Side-A one-sigma roughness measurement uncertainty (m, `>= 0`).
+    pub rq_a_sigma_m: f64,
+    /// Side-B unfiltered RMS roughness `Rq` or `Sq` (m, `>= 0`).
+    pub rq_b_m: f64,
+    /// Side-B one-sigma roughness measurement uncertainty (m, `>= 0`).
+    pub rq_b_sigma_m: f64,
+    /// Effective mean absolute asperity slope `m_eff` (dimensionless, `> 0`).
+    pub effective_slope: f64,
+    /// Local apparent contact pressure `P` (Pa, `> 0` and `<= 0.5 * H_micro`).
+    pub contact_pressure_pa: f64,
+}
+
+/// Compute `x^(19/20) = x^0.95` deterministically using only `sqrt` and basic
+/// arithmetic (no `powf`/`powi`/`ln`/`exp`, exact across optimization levels).
+fn pow_0_95(x: f64) -> Result<f64, FieldError> {
+    if !x.is_finite() || x <= 0.0 {
+        return Err(FieldError::InvalidScalar {
+            field: "pressure_to_hardness_ratio",
+            requirement: "finite and strictly positive",
+        });
+    }
+    // r = x^(1/4), then solve u^5 = r via Newton => u = x^(1/20), x / u = x^(19/20).
+    let r = x.sqrt().sqrt();
+    let mut u = r.sqrt().sqrt();
+    for _ in 0..16 {
+        let u2 = u * u;
+        let u4 = u2 * u2;
+        if !(u4.is_finite() && u4 > 0.0) {
+            return Err(FieldError::ArithmeticOverflow {
+                field: "cmy pressure exponent",
+            });
+        }
+        u = (4.0 * u + r / u4) / 5.0;
+    }
+    let u2 = u * u;
+    let check = u2 * u2 * u;
+    if !check.is_finite() || (check - r).abs() > 1.0e-11 * r.max(1.0e-30) {
+        return Err(FieldError::ArithmeticOverflow {
+            field: "cmy pressure exponent",
+        });
+    }
+    let out = x / u;
+    if !out.is_finite() || out <= 0.0 {
+        return Err(FieldError::ArithmeticOverflow {
+            field: "cmy pressure exponent",
+        });
+    }
+    Ok(out)
+}
+
+/// Evaluate spatially varying dry-contact interface resistance `R'' = 1 / h_c`
+/// from Cooper–Mikic–Yovanovich roughness correlation:
+/// `h_c = 1.25 * k_s * (m_eff / sigma_eff) * (P / H_micro)^0.95`.
+///
+/// Every station carries BOTH:
+/// - `metrology_sigma`: roughness measurement uncertainty propagated via
+///   `|dR'' / d(sigma_eff)| = R'' / sigma_eff`, AND
+/// - `model_sigma`: empirical correlation scatter `correlation_rel_sigma * R''`.
+///
+/// # Errors
+/// Empty/oversized station list, invalid roughness/slope/pressure values,
+/// zero combined roughness, `P / H_micro > 0.5` (out of CMY plastic-asperity
+/// domain), or arithmetic overflow.
+pub fn dry_contact_resistance_map(
+    stations: &[RoughnessStation],
+    model: &DryContactModel,
+    source_field_ref: fs_blake3::ContentHash,
+    coverage: CoveragePolicy,
+) -> Result<InterfaceResistanceMap, FieldError> {
+    admit_sample_count(stations.len())?;
+    let k_s = model.harmonic_conductivity();
+    if !k_s.is_finite() || k_s <= 0.0 {
+        return Err(FieldError::ArithmeticOverflow {
+            field: "harmonic conductivity",
+        });
+    }
+    let factor = coverage.factor();
+    let mut out = Vec::new();
+    out.try_reserve_exact(stations.len())
+        .map_err(|_| FieldError::AllocationFailed)?;
+
+    for st in stations {
+        for (value, field) in [
+            (st.rq_a_m, "roughness.rq_a_m"),
+            (st.rq_a_sigma_m, "roughness.rq_a_sigma_m"),
+            (st.rq_b_m, "roughness.rq_b_m"),
+            (st.rq_b_sigma_m, "roughness.rq_b_sigma_m"),
+        ] {
+            if !value.is_finite() || value < 0.0 {
+                return Err(FieldError::InvalidScalar {
+                    field,
+                    requirement: "finite and non-negative",
+                });
+            }
+        }
+        if !st.effective_slope.is_finite() || st.effective_slope <= 0.0 {
+            return Err(FieldError::InvalidScalar {
+                field: "roughness.effective_slope",
+                requirement: "finite and strictly positive",
+            });
+        }
+        if !st.contact_pressure_pa.is_finite() || st.contact_pressure_pa <= 0.0 {
+            return Err(FieldError::InvalidScalar {
+                field: "roughness.contact_pressure_pa",
+                requirement: "finite and strictly positive",
+            });
+        }
+        let p_ratio = st.contact_pressure_pa / model.microhardness_pa;
+        if !p_ratio.is_finite() || p_ratio <= 0.0 || p_ratio > 0.5 {
+            return Err(FieldError::InvalidScalar {
+                field: "pressure_to_hardness_ratio",
+                requirement: "inside (0, 0.5] for CMY plastic-asperity validity",
+            });
+        }
+        let sigma_eff = quadrature2(st.rq_a_m, st.rq_b_m)?;
+        if sigma_eff <= 0.0 {
+            return Err(FieldError::InvalidScalar {
+                field: "combined_rms_roughness",
+                requirement: "strictly positive",
+            });
+        }
+        let p_term = pow_0_95(p_ratio)?;
+        let h_c = 1.25 * k_s * (st.effective_slope / sigma_eff) * p_term;
+        if !h_c.is_finite() || h_c <= 0.0 {
+            return Err(FieldError::ArithmeticOverflow {
+                field: "cmy conductance",
+            });
+        }
+        let r_pp = 1.0 / h_c;
+        // Propagate side-A and side-B roughness measurement uncertainties into sigma_eff:
+        // d(sigma_eff)/d(rq_a) = rq_a / sigma_eff, d(sigma_eff)/d(rq_b) = rq_b / sigma_eff.
+        let sigma_eff_unc =
+            quadrature2(st.rq_a_m * st.rq_a_sigma_m, st.rq_b_m * st.rq_b_sigma_m)? / sigma_eff;
+        let metrology_sigma = r_pp * (sigma_eff_unc / sigma_eff);
+        let model_sigma = model.correlation_rel_sigma * r_pp;
+        let half_width = factor * quadrature2(metrology_sigma, model_sigma)?;
+        for (value, field) in [
+            (r_pp, "dry contact resistance"),
+            (metrology_sigma, "dry contact roughness sigma"),
+            (model_sigma, "dry contact correlation sigma"),
+            (half_width, "dry contact half width"),
+        ] {
+            if !value.is_finite() {
+                return Err(FieldError::ArithmeticOverflow { field });
+            }
+        }
+        out.push(InterfaceResistanceStation {
+            resistance_m2_k_per_w: canonical_zero(r_pp),
+            metrology_sigma_m2_k_per_w: canonical_zero(metrology_sigma),
+            model_sigma_m2_k_per_w: canonical_zero(model_sigma),
+            half_width_m2_k_per_w: canonical_zero(half_width),
+        });
+    }
+
+    let rationale = format!(
+        "CMY roughness dry-contact correlation (k_s={k_s:.6e} W/(m*K), rel_model_sigma={:.3}, source={})",
+        model.correlation_rel_sigma,
+        source_field_ref.to_hex()
+    );
+    let identity = resistance_map_identity(source_field_ref, &coverage, &rationale, &out);
+    Ok(InterfaceResistanceMap {
+        stations: out,
+        source_field_ref,
+        coverage,
+        rationale,
+        identity,
+    })
+}
+
+/// Reserved corpus-retention descriptor for future volumetric CT material-state
+/// scans (bead `f85xj.12.3` staged scope).
+///
+/// Constructing this metadata allows corpus archives to retain CT provenance
+/// honestly when volumetric data arrives; attempting extraction via
+/// [`request_ct_volumetric_field`] ALWAYS refuses fail-closed with
+/// [`FieldError::CtVolumetricStagedNoClaim`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CtVolumeRetentionSpec {
+    scan_id: String,
+    voxel_pitch_m: f64,
+    modality: String,
+    calibration_identity: String,
+    requested_kind: CtMaterialStateKind,
+    identity: fs_blake3::ContentHash,
+}
+
+impl CtVolumeRetentionSpec {
+    /// Validate and address one reserved volumetric CT scan descriptor.
+    ///
+    /// # Errors
+    /// Blank string fields or non-finite / non-positive `voxel_pitch_m`.
+    pub fn new(
+        scan_id: impl Into<String>,
+        voxel_pitch_m: f64,
+        modality: impl Into<String>,
+        calibration_identity: impl Into<String>,
+        requested_kind: CtMaterialStateKind,
+    ) -> Result<Self, FieldError> {
+        let scan_id = scan_id.into();
+        let modality = modality.into();
+        let calibration_identity = calibration_identity.into();
+        if scan_id.trim().is_empty() {
+            return Err(FieldError::InvalidScalar {
+                field: "ct.scan_id",
+                requirement: "non-blank",
+            });
+        }
+        if modality.trim().is_empty() {
+            return Err(FieldError::InvalidScalar {
+                field: "ct.modality",
+                requirement: "non-blank",
+            });
+        }
+        if calibration_identity.trim().is_empty() {
+            return Err(FieldError::InvalidScalar {
+                field: "ct.calibration_identity",
+                requirement: "non-blank",
+            });
+        }
+        if !voxel_pitch_m.is_finite() || voxel_pitch_m <= 0.0 {
+            return Err(FieldError::InvalidScalar {
+                field: "ct.voxel_pitch_m",
+                requirement: "finite and strictly positive",
+            });
+        }
+        let mut encoder = FieldEncoder::new(CT_SPEC_IDENTITY_KIND);
+        encoder.bytes(scan_id.as_bytes());
+        encoder.f64(voxel_pitch_m);
+        encoder.bytes(modality.as_bytes());
+        encoder.bytes(calibration_identity.as_bytes());
+        encoder.bytes(requested_kind.label().as_bytes());
+        let identity = encoder.finish();
+        Ok(Self {
+            scan_id,
+            voxel_pitch_m: canonical_zero(voxel_pitch_m),
+            modality,
+            calibration_identity,
+            requested_kind,
+            identity,
+        })
+    }
+
+    /// Retained scan identifier.
+    #[must_use]
+    pub fn scan_id(&self) -> &str {
+        &self.scan_id
+    }
+
+    /// Isotropic nominal voxel pitch in metres.
+    #[must_use]
+    pub const fn voxel_pitch_m(&self) -> f64 {
+        self.voxel_pitch_m
+    }
+
+    /// Declared volumetric imaging modality (e.g. `"industrial-micro-ct"`).
+    #[must_use]
+    pub fn modality(&self) -> &str {
+        &self.modality
+    }
+
+    /// Calibration identity retained for future CT admission.
+    #[must_use]
+    pub fn calibration_identity(&self) -> &str {
+        &self.calibration_identity
+    }
+
+    /// Requested volumetric material-state field kind.
+    #[must_use]
+    pub const fn requested_kind(&self) -> CtMaterialStateKind {
+        self.requested_kind
+    }
+
+    /// Domain-separated content identity of this reserved CT descriptor.
+    #[must_use]
+    pub const fn identity(&self) -> fs_blake3::ContentHash {
+        self.identity
+    }
+}
+
+/// Uninhabited witness type for staged CT volumetric material-state extraction:
+/// cannot be constructed until an admitted CT voxel pipeline exists.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CtVolumetricField {}
+
+/// Attempt to extract a volumetric CT density/porosity field.
+///
+/// Unconditionally refuses with [`FieldError::CtVolumetricStagedNoClaim`]: CT
+/// volumetric registration and material-state extraction are explicit staged
+/// no-claim scope and cannot be silently activated without admission.
+///
+/// # Errors
+/// Always returns [`FieldError::CtVolumetricStagedNoClaim`].
+pub fn request_ct_volumetric_field(
+    spec: &CtVolumeRetentionSpec,
+) -> Result<CtVolumetricField, FieldError> {
+    Err(FieldError::CtVolumetricStagedNoClaim {
+        kind: spec.requested_kind,
+        scan_id: spec.scan_id.clone(),
+    })
+}
+
 // ---------------------------------------------------------------------------
 // Internal helpers.
 // ---------------------------------------------------------------------------
@@ -1587,5 +2422,25 @@ fn thickness_identity(
         encoder.f64(point.half_width);
     }
     encoder.refusals(grazing);
+    encoder.finish()
+}
+
+fn resistance_map_identity(
+    source_field_ref: fs_blake3::ContentHash,
+    coverage: &CoveragePolicy,
+    rationale: &str,
+    stations: &[InterfaceResistanceStation],
+) -> fs_blake3::ContentHash {
+    let mut encoder = FieldEncoder::new(RESISTANCE_MAP_IDENTITY_KIND);
+    encoder.bytes(source_field_ref.as_bytes());
+    encoder.coverage(coverage);
+    encoder.bytes(rationale.as_bytes());
+    encoder.u64(stations.len() as u64);
+    for s in stations {
+        encoder.f64(s.resistance_m2_k_per_w);
+        encoder.f64(s.metrology_sigma_m2_k_per_w);
+        encoder.f64(s.model_sigma_m2_k_per_w);
+        encoder.f64(s.half_width_m2_k_per_w);
+    }
     encoder.finish()
 }

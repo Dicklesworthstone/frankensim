@@ -51,7 +51,11 @@
 // every hop — behind a function boundary, so the length is the point.
 #![allow(clippy::too_many_lines)]
 
-use fs_asbuilt::field::{ProbeModel, SurfaceSample, ThicknessField};
+use fs_asbuilt::field::{
+    CtMaterialStateKind, CtVolumeRetentionSpec, DryContactModel, FieldError, ProbeModel,
+    RoughnessStation, SurfaceSample, ThicknessField, areal_roughness_statistics,
+    bondline_resistance_map, dry_contact_resistance_map, request_ct_volumetric_field,
+};
 use fs_asbuilt::propagate::{
     CoveragePolicy, GeometryPropagation, QoiEvaluator, QoiSensitivity, propagate_pose_covariance,
 };
@@ -1184,5 +1188,228 @@ fn e2e_solve_stage_is_deterministic_across_independent_runs() {
         "{{\"suite\":\"fs-diffreal-e2e/as-built-chain\",\"case\":\"solve-determinism\",\
          \"field\":\"{}\",\"t_hot_k\":{:.12},\"conductance_w_per_k\":{:.12}}}",
         first.field_identity, first.max_temperature_k, first.conductance_w_per_k
+    );
+}
+
+#[test]
+fn e2e_roughness_and_bondline_resistance_maps_feed_mapped_conduction_solve_and_budget() {
+    // Bead f85xj.12.3 end-to-end physics binding:
+    // 1. Areal roughness patches (`areal_roughness_statistics`) -> CMY dry-contact
+    //    `dry_contact_resistance_map` carrying BOTH roughness measurement uncertainty
+    //    AND correlation model uncertainty -> `InterfaceSurface::new_mapped` -> real
+    //    3-D FE `fs-conduction` solve + eight-term `EngineeringUncertaintyBudget`.
+    // 2. As-built `ThicknessField` -> `bondline_resistance_map` propagating thickness
+    //    metrology + TIM bulk conductivity uncertainty.
+    // 3. Staged CT volumetric material-state request (`CtVolumeRetentionSpec`)
+    //    unconditionally refuses with `FieldError::CtVolumetricStagedNoClaim`.
+    let mesh = two_slab_mesh();
+    let boundary = thermal_boundary(&mesh);
+    let material = ConductivityModel::isotropic_declared(K_SOLID_W_PER_MK).expect("slab material");
+    let source = ScalarField::Uniform(0.0);
+    let card = bond_card();
+    let pairs = oriented_pairs(&mesh);
+    let base_res = InterfaceResistance::from_card(
+        "bondline",
+        &card,
+        &QueryPoint::new(),
+        SelectionPolicy::SingleClaimOnly,
+    )
+    .expect("base interface card");
+
+    // Extract two distinct 2-D roughness patches (smooth vs rough) via areal_roughness_statistics.
+    let extract_sq = |amp: f64| -> f64 {
+        let mut coords = Vec::new();
+        let mut heights = Vec::new();
+        for i in 0..4 {
+            for j in 0..4 {
+                let x = f64::from(i) * 1.0e-3;
+                let y = f64::from(j) * 1.0e-3;
+                let plane = 1.0e-3 * x - 5.0e-4 * y;
+                let ripple = if (i + j) % 2 == 0 { amp } else { -amp };
+                coords.push([x, y]);
+                heights.push(plane + ripple);
+            }
+        }
+        areal_roughness_statistics(&coords, &heights, 1)
+            .expect("areal roughness")
+            .sq()
+    };
+    let sq_smooth = extract_sq(1.2e-6);
+    let sq_rough = extract_sq(4.8e-6);
+    assert!(sq_rough > 3.5 * sq_smooth);
+
+    let cmy = DryContactModel::new(160.0, 160.0, 1.0e9, 0.25).expect("cmy model");
+    let cov = CoveragePolicy::new(0.95, 2.0).expect("coverage");
+    let src_hash = fs_blake3::hash_bytes(b"e2e-areal-roughness-patch");
+
+    // Build smooth uniform map vs spatially graded rough map over the real coincident face pairs.
+    let smooth_stations: Vec<RoughnessStation> = pairs
+        .iter()
+        .map(|_| RoughnessStation {
+            rq_a_m: sq_smooth,
+            rq_a_sigma_m: 0.1 * sq_smooth,
+            rq_b_m: sq_smooth,
+            rq_b_sigma_m: 0.1 * sq_smooth,
+            effective_slope: 0.12,
+            contact_pressure_pa: 5.0e5,
+        })
+        .collect();
+    let graded_stations: Vec<RoughnessStation> = pairs
+        .iter()
+        .enumerate()
+        .map(|(idx, _)| {
+            let sq = if idx % 2 == 0 { sq_smooth } else { sq_rough };
+            RoughnessStation {
+                rq_a_m: sq,
+                rq_a_sigma_m: 0.1 * sq,
+                rq_b_m: sq,
+                rq_b_sigma_m: 0.1 * sq,
+                effective_slope: 0.12,
+                contact_pressure_pa: 5.0e5,
+            }
+        })
+        .collect();
+
+    let smooth_map =
+        dry_contact_resistance_map(&smooth_stations, &cmy, src_hash, cov).expect("smooth cmy map");
+    let graded_map =
+        dry_contact_resistance_map(&graded_stations, &cmy, src_hash, cov).expect("graded cmy map");
+
+    let solve_with_map = |map: &fs_asbuilt::field::InterfaceResistanceMap| -> f64 {
+        let face_resistances: Vec<InterfaceResistance> = map
+            .stations()
+            .iter()
+            .map(|st| {
+                base_res
+                    .with_measured_value(
+                        st.resistance_m2_k_per_w(),
+                        UncertaintyModel::HalfWidth {
+                            half_width: st.half_width_m2_k_per_w(),
+                            confidence: map.coverage().level(),
+                        },
+                        map.rationale(),
+                    )
+                    .expect("measured face resistance")
+            })
+            .collect();
+        for res in &face_resistances {
+            assert!(matches!(
+                res.value_origin(),
+                ResistanceValueOrigin::CallerSupplied { .. }
+            ));
+        }
+        let surface = InterfaceSurface::new_mapped("dry-contact", pairs.clone(), face_resistances)
+            .expect("mapped surface");
+        let interfaces =
+            ThermalInterfaces::new(&mesh, &boundary, vec![surface]).expect("thermal interfaces");
+        let sol = with_default_cx(|cx| {
+            solve_with_interfaces(
+                cx,
+                ConductionProblem {
+                    element_materials: None,
+                    mesh: &mesh,
+                    boundary: &boundary,
+                    material: &material,
+                    source: &source,
+                },
+                &interfaces,
+                SolveConfig {
+                    nonlinearity: Nonlinearity::FixedPoint {
+                        relaxation: 1.0,
+                        max_backtracks: 4,
+                    },
+                    stop: StopRule {
+                        residual_rtol: 1e-11,
+                        residual_atol: 1e-24,
+                        step_atol: 0.0,
+                        max_iterations: 8,
+                    },
+                    linear: LinearConfig {
+                        tolerance: 1e-11,
+                        max_iterations: 20_000,
+                        restart: 40,
+                    },
+                    initial: InitialGuess::DirichletMean,
+                },
+            )
+            .expect("mapped dry-contact conduction solve")
+        });
+        sol.report.interface_fluxes[0].conductance_w_per_k
+    };
+
+    let g_smooth = solve_with_map(&smooth_map);
+    let g_graded = solve_with_map(&graded_map);
+    assert!(
+        g_graded < g_smooth * 0.75,
+        "rougher alternating dry-contact patches must markedly reduce conductance: {g_graded} vs {g_smooth}"
+    );
+
+    // Feed BOTH measurement and correlation model-form terms into the 8-term budget.
+    let meas_term = graded_map
+        .measurement_term("asbuilt-roughness-metrology")
+        .expect("measurement term");
+    let model_term = graded_map
+        .model_form_term("cmy-correlation-scatter")
+        .expect("model-form term");
+    let terms: Vec<EngineeringUncertaintyTerm> = EngineeringUncertaintyKind::ALL
+        .into_iter()
+        .map(|kind| match kind {
+            EngineeringUncertaintyKind::Measurement => meas_term.clone(),
+            EngineeringUncertaintyKind::ModelForm => model_term.clone(),
+            other => EngineeringUncertaintyTerm::try_new(
+                other,
+                TermValue::unknown("unmeasured in isolated dry-contact roughness fixture")
+                    .expect("unknown"),
+                UncertaintyArtifactRef::new("declared-gap", graded_map.identity())
+                    .expect("artifact"),
+            )
+            .expect("gap term"),
+        })
+        .collect();
+    let budget =
+        EngineeringUncertaintyBudget::try_new("dry-contact.conductance", "m2-k-per-w", terms)
+            .expect("eight-term budget");
+    assert!(matches!(
+        budget.term(EngineeringUncertaintyKind::Measurement).value(),
+        TermValue::IntervalBound { .. }
+    ));
+    assert!(matches!(
+        budget.term(EngineeringUncertaintyKind::ModelForm).value(),
+        TermValue::IntervalBound { .. }
+    ));
+
+    // Also verify bondline_resistance_map on an extracted ThicknessField.
+    let registration = with_default_cx(stage_register);
+    let probe = ProbeModel::new([0.0, 0.0, -1.0], 0.1, 1.0e-5, 2.0e-5).expect("probe");
+    let side_a = vec![
+        SurfaceSample::new(p3(0.0, 0.0, 0.001), [0.0, 0.0, 1.0], p3(0.0, 0.0, 0.0012)).expect("a"),
+    ];
+    let side_b = vec![
+        SurfaceSample::new(p3(0.0, 0.0, 0.0), [0.0, 0.0, -1.0], p3(0.0, 0.0, 0.0)).expect("b"),
+    ];
+    let t_field = with_default_cx(|cx| {
+        ThicknessField::extract(&side_a, &side_b, &[0.001], &registration, &probe, cov, cx)
+            .expect("thickness field")
+    });
+    let bond_map = bondline_resistance_map(&t_field, 2.5, 0.15).expect("bondline map");
+    assert_eq!(bond_map.stations().len(), 1);
+    assert!(bond_map.stations()[0].resistance_m2_k_per_w() > 0.0);
+    assert!(bond_map.stations()[0].half_width_m2_k_per_w() > 0.0);
+
+    // Verify staged CT volumetric material-state request refuses fail-closed.
+    let ct_spec = CtVolumeRetentionSpec::new(
+        "ct-enclosure-lot12",
+        3.0e-5,
+        "industrial-micro-ct",
+        "ct-cal-rev1",
+        CtMaterialStateKind::LocalDensity,
+    )
+    .expect("ct spec");
+    assert_eq!(
+        request_ct_volumetric_field(&ct_spec).expect_err("ct staged refusal"),
+        FieldError::CtVolumetricStagedNoClaim {
+            kind: CtMaterialStateKind::LocalDensity,
+            scan_id: "ct-enclosure-lot12".to_string(),
+        }
     );
 }
