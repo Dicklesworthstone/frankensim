@@ -45,22 +45,16 @@ export function compatible(x:Metadata,y:Metadata){
     throw Error('Unpaired flute data');
 }
 
-function decode(s:string,dest?:Uint8Array<ArrayBuffer>):ArrayBuffer{
-  const into=dest as (Uint8Array & {setFromBase64?:(s:string)=>{read:number;written:number}})|undefined;
-  if(into?.setFromBase64){
-    const {read,written}=into.setFromBase64(s);
-    if(read!==s.length||written!==into.byteLength)throw Error('Incomplete local trace');
-    return dest!.buffer;
-  }
+function decode(s:string):ArrayBuffer{
   const native=(Uint8Array as typeof Uint8Array & {fromBase64?:(s:string)=>Uint8Array<ArrayBuffer>}).fromBase64;
   if(native)return native(s).buffer;
   const raw=atob(s),a=new Uint8Array(raw.length);
   for(let i=0;i<a.length;i++)a[i]=raw.charCodeAt(i);
   return a.buffer;
 }
-async function read(key:string,dest?:Uint8Array<ArrayBuffer>):Promise<ArrayBuffer>{
+async function open(key:string):Promise<Response>{
   const inline=document.getElementById(key);
-  if(inline)return decode(inline.textContent!,dest);
+  if(inline)return new Response(decode(inline.textContent!));
   if(location.protocol==='file:'){
     return new Promise((resolve,reject)=>{
       const script=document.createElement('script');
@@ -68,7 +62,7 @@ async function read(key:string,dest?:Uint8Array<ArrayBuffer>):Promise<ArrayBuffe
       const fail=()=>reject(Error('Missing local data — '+key));
       Object.assign(script,{receive:(encoded:string)=>{
         received=true;
-        try{resolve(decode(encoded,dest));}catch(e){reject(e);}
+        try{resolve(new Response(decode(encoded)));}catch(e){reject(e);}
       }});
       script.src='./local/'+key+'.js';
       script.onerror=()=>{script.remove();fail();};
@@ -78,23 +72,26 @@ async function read(key:string,dest?:Uint8Array<ArrayBuffer>):Promise<ArrayBuffe
   }
   const response=await fetch('./'+key);
   if(!response.ok) throw Error('Missing '+key);
-  if(dest&&response.body){
-    const reader=response.body.getReader();
-    let at=0;
-    for(;;){
-      const part=await reader.read();
-      if(part.done)break;
-      if(at+part.value.length>dest.length){await reader.cancel();throw Error('Oversize trace');}
-      dest.set(part.value,at);at+=part.value.length;
-    }
-    if(at!==dest.length)throw Error('Incomplete trace');
-    return dest.buffer;
+  return response;
+}
+// A hosted part is the gzip of the low byte of every 16-bit code, then every
+// high byte. Neighbouring codes share high bytes, so this is a third smaller
+// than the solver's file. Fill dest in the original order as bytes arrive.
+export async function unpackPart(packed:Response,dest:Uint8Array<ArrayBuffer>){
+  const reader=packed.body!.pipeThrough(new DecompressionStream('gzip')).getReader();
+  const low=(dest.length+1)>>1;
+  let at=0;
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done)break;
+    if(at+value.length>dest.length){await reader.cancel();throw Error('Oversize trace');}
+    for(let i=0;i<value.length;i++,at++)dest[at<low?2*at:2*(at-low)+1]=value[i]!;
   }
-  return response.arrayBuffer();
+  if(at!==dest.length)throw Error('Incomplete trace');
 }
 async function asset(id:Edition, filename:string, expected:string) {
   const key=id+'/'+filename;
-  const bytes=await read(key);
+  const bytes=await (await open(key)).arrayBuffer();
   await verify(bytes,expected,key);
   return bytes;
 }
@@ -109,7 +106,7 @@ export const hasHands=()=>!!__FLUTE__.warm.hand;
 export async function handTrace(samples:number){
   const digest=__FLUTE__.warm.hand!;
   const key='assets/hands-'+digest.slice(0,16)+'.bin';
-  const bytes=await read(key);
+  const bytes=await (await open(key)).arrayBuffer();
   await verify(bytes,digest,key);
   return unpackHands(bytes,samples);
 }
@@ -359,10 +356,7 @@ const prepared=cache(3,async(id:Edition)=>{
   const data=new Uint8Array(binding.parts.reduce((a,b)=>a+b,0));
   await Promise.all(binding.parts.map(async(size,i)=>{
     const at=binding.parts.slice(0,i).reduce((a,b)=>a+b,0);
-    const part=await read(id+'/air-'+i+'.bin',data.subarray(at,at+size));
-    if(part===data.buffer)return;
-    if(part.byteLength!==size)throw Error('Incomplete trace');
-    data.set(new Uint8Array(part),at);
+    await unpackPart(await open(id+'/air-'+i+'.bin'),data.subarray(at,at+size));
   }));
   await verify(data.buffer,binding.data,id);
   const trace=loadTrace(data.buffer,id,binding);

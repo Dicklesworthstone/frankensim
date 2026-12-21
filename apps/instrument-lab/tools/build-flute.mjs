@@ -5,6 +5,7 @@ import { execFileSync } from 'node:child_process';
 import { readFileSync, mkdirSync, writeFileSync } from 'node:fs';
 import { resolve, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { compatible, loadTrace } from '../src/fluteTrace.ts';
 import { buildKeyboard } from './build-flute-live.mjs';
 
@@ -33,7 +34,10 @@ for(const [id,folder] of Object.entries(inputs)){
       binding.parts=[];
       for(let i=0;i<contents.length;i+=16*1024*1024){
         const part=contents.subarray(i,i+16*1024*1024);
-        raw[id+'/air-'+binding.parts.length+'.bin']=part;
+        // Low bytes, then high bytes. unpackPart in fluteTrace.ts restores them.
+        const planes=Buffer.alloc(part.length),low=(part.length+1)>>1;
+        for(let k=0;k<part.length;k++)planes[(k&1)*low+(k>>1)]=part[k];
+        raw[id+'/air-'+binding.parts.length+'.bin']=gzipSync(planes);
         binding.parts.push(part.length);
       }
     }else raw[id+'/'+name]=contents;

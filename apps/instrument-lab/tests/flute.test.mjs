@@ -3,11 +3,11 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { gunzipSync, gzipSync } from 'node:zlib';
 import { Raycaster, Vector3 } from 'three';
 import { fluteModel, placement } from '../src/fluteModel.ts';
 import { buttonGrip } from '../src/anatomy/buttonGrip.js';
-import { unpackHands } from '../src/fluteTrace.ts';
+import { unpackHands, unpackPart } from '../src/fluteTrace.ts';
 import { lipPlate, plateMode, platePair } from '../src/fluteSection.ts';
 import { compatible, exposureAt, loadTrace, splitWave, studySlot, verify, unpack, pageSize, count } from '../src/fluteTrace.ts';
 
@@ -55,20 +55,30 @@ test('G0. Step by one capture, including at floating-point boundaries',()=>{
 });
 
 const folder=process.env.FLUTE_PERFORMANCE_DIR;
-function exportFor(gas){
+async function exportFor(gas){
   const dir=join(folder,gas);
   const read=name=>readFileSync(join(dir,name));
   const bytes=name=>new Uint8Array(read(name)).buffer;
   const binding=JSON.parse(read('take.json'));
-  const data=Buffer.concat(binding.parts.map((size,i)=>{
-    const part=read('air-'+i+'.bin');
-    assert.equal(part.length,size);
-    return part;
-  }));
-  return {binding,data:data.buffer.slice(data.byteOffset,data.byteOffset+data.length),audio:bytes('air.flac'),bytes};
+  const data=new Uint8Array(binding.parts.reduce((a,b)=>a+b,0));
+  let at=0;
+  for(const [i,size] of binding.parts.entries()){
+    await unpackPart(new Response(read('air-'+i+'.bin')),data.subarray(at,at+=size));
+  }
+  return {binding,data:data.buffer,audio:bytes('air.flac'),bytes};
 }
+test('G0. Parts of odd and even length unpack in the original order, and a wrong length fails',async()=>{
+  const packed=bytes=>new Response(gzipSync(Buffer.from(bytes)));
+  for(const [planes,expected] of [[[1,3,5,2,4],[1,2,3,4,5]],[[1,3,2,4],[1,2,3,4]]]){
+    const out=new Uint8Array(expected.length);
+    await unpackPart(packed(planes),out);
+    assert.deepEqual([...out],expected);
+    await assert.rejects(unpackPart(packed(planes),new Uint8Array(expected.length-1)),/Oversize/);
+    await assert.rejects(unpackPart(packed(planes),new Uint8Array(expected.length+1)),/Incomplete/);
+  }
+});
 test('G0/G3. Finger travel agrees with the played cups through the recital and after seeks',{skip:!folder},async()=>{
-  const take=exportFor('warm'),{meta,frame}=loadTrace(take.data,'warm',take.binding);
+  const take=await exportFor('warm'),{meta,frame}=loadTrace(take.data,'warm',take.binding);
   assert.ok(take.binding.hand,'build the recital from the current player');
   const path=join(folder,'assets','hands-'+take.binding.hand.slice(0,16)+'.bin');
   const bytes=new Uint8Array(readFileSync(path)).buffer;
@@ -99,8 +109,8 @@ test('G0/G3. Finger travel agrees with the played cups through the recital and a
   assert.deepEqual(pose(0),initial);
 });
 
-test('G0. Jet has one surface at the plate rim, cut wall and converging air traces',{skip:!folder},()=>{
-  const {data,binding}=exportFor('warm');
+test('G0. Jet has one surface at the plate rim, cut wall and converging air traces',{skip:!folder},async()=>{
+  const {data,binding}=await exportFor('warm');
   const {meta,frame}=loadTrace(data,'warm',binding);
   const model=fluteModel(meta),f=frame(1.36);
   const top=meta.bore[0]+meta.metal.gauge+.0048123;
@@ -139,7 +149,7 @@ test('G0. Jet has one surface at the plate rim, cut wall and converging air trac
 });
 
 test('G5. An Allemande exposure belongs to one performance and room',{skip:!folder},async()=>{
-  const warm=exportFor('warm'),cold=exportFor('cold');
+  const warm=await exportFor('warm'),cold=await exportFor('cold');
   const a=loadTrace(warm.data,'warm',warm.binding);
   const b=loadTrace(cold.data,'cold',cold.binding);
   compatible(a.meta,b.meta);
@@ -193,9 +203,9 @@ test('G5. An Allemande exposure belongs to one performance and room',{skip:!fold
   await assert.rejects(verify(warm.data,warm.binding.data,'probes'),/Wrong performance/);
 });
 
-test('G3. Live probes follow the audio clock through page boundaries, seeks and loops',{skip:!folder},()=>{
+test('G3. Live probes follow the audio clock through page boundaries, seeks and loops',{skip:!folder},async()=>{
   for(const id of ['warm','study']){
-    const {data,binding}=exportFor(id);
+    const {data,binding}=await exportFor(id);
     const take=loadTrace(data,id,binding);
     const {frames,hz,playback}=take.meta;
     const tolerance=playback.slice(0,5).reduce((a,b)=>a+b,0)*.51;
@@ -222,7 +232,7 @@ test('G3. Live probes follow the audio clock through page boundaries, seeks and 
 
 test('G3. Change the stock at fixed geometry, gas and gestures',{skip:!folder},async()=>{
   for(const [left,right] of [['warm','gold'],['cold','ice'],['study','sweep']]){
-    const ag=exportFor(left),au=exportFor(right);
+    const ag=await exportFor(left),au=await exportFor(right);
     const a=loadTrace(ag.data,left,ag.binding),b=loadTrace(au.data,right,au.binding);
     compatible(a.meta,b.meta);
     for(const t of [ag,au]){
@@ -260,7 +270,7 @@ test('G3. Change the stock at fixed geometry, gas and gestures',{skip:!folder},a
 
 test('G3. The same gesture can sustain two modes. Match each capture to its own page',{skip:!folder},async()=>{
   for(const gas of ['study','warm','cold','sweep','gold','ice']){
-    const t=exportFor(gas),{frame,meta}=loadTrace(t.data,gas,t.binding);
+    const t=await exportFor(gas),{frame,meta}=loadTrace(t.data,gas,t.binding);
     const read=async i=>{
       const page=meta.pages[Math.floor(i/pageSize)],encoded=t.bytes(page.name);
       await verify(encoded,page.sha,page.name);
