@@ -23,9 +23,17 @@
 
 /// Likelihood-mixture inference for binary compliance outcomes.
 pub mod bernoulli;
+/// Multi-lot and multi-regime anytime-valid drift detection (`f85xj.12.8`).
+pub mod lot_drift;
 
 #[cfg(feature = "conformal-hardening")]
 pub mod hardening;
+
+pub use lot_drift::{
+    CalibrationStalenessReceipt, DriftChannelKind, DriftStatus, LotDriftCheckpoint, LotDriftConfig,
+    LotDriftError, LotDriftSuite, LotObservation, MAX_DRIFT_SEGMENTS, MAX_REFERENCE_SAMPLES,
+    ResetAuditReceipt, SegmentKey, SegmentVerdict,
+};
 
 use core::fmt;
 

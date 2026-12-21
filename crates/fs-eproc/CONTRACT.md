@@ -232,3 +232,19 @@ five linted, wire-validated `ConformanceCase` verdicts.
   the admission bound is Bonferroni (conservative on purpose).
 - Weighted-conformal handling of optimization-induced shift (beyond
   detect-and-refuse/recalibrate) is the growth path the bead names.
+
+## Multi-Lot / Multi-Regime Anytime-Valid Drift Detection (`lot_drift`, `f85xj.12.8`)
+
+- **Claim**: `LotDriftSuite` monitors `PredictionResidualPit`,
+  `InputPopulationPit`, and `CoverageDecay` channels per isolated
+  `(lot_id, regime_id)` segment using `BettingEProcess` + `combine_average` +
+  `fs_math::det` exclusively (`#![forbid(unsafe_code)]`, cross-ISA bitwise
+  deterministic, zero `.powi`). Enforces monotonic timestamps (`ClockDisorder`
+  refusal without mutating state), typed 5-state responses (`Stable`,
+  `Warning`, `Drift`, `InsufficientData`, `SensorFault`), immediate
+  `CalibrationStalenessReceipt` latching with explicit recalibration demand,
+  bit-identical pause/resume checkpointing, and mandatory explicit operator
+  acknowledgement (`ResetAuditReceipt`) before reset.
+- **No-claim**: An anytime-valid drift alarm is evidence for investigation and
+  calibration staleness only, never automatic proof of physical root cause or
+  permission to auto-update a model.
