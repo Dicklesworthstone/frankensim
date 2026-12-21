@@ -406,3 +406,19 @@ and prediction-versus-actual calibration identity.
   evidence and provenance only; it never mints `ColorRank::Verified` or
   `ColorRank::Validated` authority or substitutes for independent classical
   verification.
+
+## Decisive-Metrics Instrumentation (`metrics`, `f85xj.14.2`)
+
+- **Claim**: `compute_decisive_metrics` joins `DecisionEvent`s to synchronous or
+  late-arriving `TruthOutcome`s per geometry/regime stratum and computes
+  false-safe rate, exact finite-sample Clopper–Pearson band coverage, OOD
+  detection rate, incorrect non-escalation rate, false-unsafe rate, decision
+  flip rate, fallback fraction, cost saved per accepted decision, and explicit
+  censored/unjoined counts (`None` -> `"NO-DATA"`). Escalations and abstentions
+  are never counted as correct surrogate predictions. Any stratum breaching
+  `MetricThresholds` (especially false-safe rate) sets `auto_demoted = true` and
+  causes `LearnedComponentRegistry::check_live_standing` to refuse the
+  component.
+- **No-claim**: Healthy aggregate accuracy or RMSE never masks a failing
+  stratum, and healthy surrogate metrics never promote surrogate output beyond
+  `Estimated` authority.

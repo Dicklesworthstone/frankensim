@@ -341,6 +341,13 @@ pub enum LearnedCardError {
         /// Verifier diagnostic.
         reason: String,
     },
+    /// Live decisive metrics (`f85xj.14.2`) triggered auto-demotion.
+    LiveMetricsDemoted {
+        /// Demoted component identifier.
+        component: String,
+        /// Ordered breach/alarm diagnostics.
+        reasons: Vec<String>,
+    },
 }
 
 impl fmt::Display for LearnedCardError {
@@ -405,6 +412,11 @@ impl fmt::Display for LearnedCardError {
                 verifier_id,
                 reason,
             } => write!(f, "verifier `{verifier_id}` rejected proposal: {reason}"),
+            Self::LiveMetricsDemoted { component, reasons } => write!(
+                f,
+                "learned component `{component}` auto-demoted by live decisive metrics: {}",
+                reasons.join("; ")
+            ),
         }
     }
 }
@@ -1114,6 +1126,42 @@ impl LearnedComponentRegistry {
         let card_id = self.bindings.get(component)?;
         let (card, completeness, _) = self.cards.get(card_id)?;
         Some((card, *completeness))
+    }
+
+    /// Enforce live decisive-metrics standing (`f85xj.14.2`) at the
+    /// registration gate so auto-demoted components cannot stay active on stale
+    /// training-time card metrics alone.
+    ///
+    /// # Errors
+    /// Refuses with [`LearnedCardError::MissingCard`] if unbound or
+    /// [`LearnedCardError::LiveMetricsDemoted`] if `report.auto_demoted` or
+    /// `report.false_safe_alarm` is set.
+    pub fn check_live_standing(
+        &self,
+        component: &str,
+        report: &crate::metrics::DecisiveMetricsReport,
+    ) -> Result<(), LearnedCardError> {
+        if !self.bindings.contains_key(component) {
+            return Err(LearnedCardError::MissingCard {
+                component: component.to_string(),
+                card_id: "<unbound>".to_string(),
+            });
+        }
+        if report.component_id != component {
+            return Err(LearnedCardError::InvalidVerifier {
+                detail: format!(
+                    "metrics report is for `{}` rather than `{component}`",
+                    report.component_id
+                ),
+            });
+        }
+        if report.auto_demoted || report.false_safe_alarm {
+            return Err(LearnedCardError::LiveMetricsDemoted {
+                component: component.to_string(),
+                reasons: report.demotion_reasons.clone(),
+            });
+        }
+        Ok(())
     }
 
     /// Deterministic sorted audit table across all registered learned components.

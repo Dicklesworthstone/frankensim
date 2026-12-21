@@ -34,6 +34,8 @@ pub mod card;
 pub mod deim;
 pub mod koopman;
 mod linalg;
+/// Decisive-metrics instrumentation for learned components (`f85xj.14.2`).
+pub mod metrics;
 pub mod spectral_operator;
 
 pub use adaptive_guard::{
@@ -46,6 +48,11 @@ pub use card::{
     LearnedComponentCard, LearnedComponentKind, LearnedComponentRegistry, MAX_CARD_COLLECTION_ITEMS,
     MetricWithUncertainty, OodAction, PhysicsResidualCheck, Proposal, VerifierReceipt,
     verify_proposal, verify_warm_start_independence,
+};
+pub use metrics::{
+    DecisionEvent, DecisiveMetricsError, DecisiveMetricsReport, DomainPosition,
+    MAX_DECISION_EVENTS, MetricThresholds, StratumDecisiveMetrics, StratumStanding,
+    SurrogateDecisionKind, TruthOutcome, compute_decisive_metrics,
 };
 pub use deim::{Deim, GalerkinDeimRom, deim};
 pub use koopman::{Dmd, DmdRank, Edmd, ForecastBands, Forecaster, dmd, edmd, forecast_bands};
