@@ -115,6 +115,41 @@ def bridge_sections(length, width, stations):
     centre = (block, 185.9e-6, 1032e-12)
     return section_integral((edge,side,centre,side,edge),.003)
 
+def saddle_profile(stations):
+    """Slot floor from the bridge section. Round over the 2.4 mm cap,
+    cutting a shallow seat for each wire at its declared action.
+    """
+    rows=np.array(wires(False,len(stations)>6))[stations.argsort()]
+    centres=np.sort(stations)
+    radii=rows[:,7]/2
+    span=np.ptp(stations)+.0205
+    y=np.r_[-span/2,(centres[:,None]+radii[:,None]*np.arange(-9,10)/7).ravel(),span/2]
+    z=.00435+np.interp(y,centres,rows[:,9])
+    gap=(y[:,None]-centres)/radii
+    groove=radii*(1-np.sqrt(np.maximum(0.,1-gap**2)))
+    crest=z+np.minimum(.00012,groove.min(axis=1))
+    arc=[[0,0],[0,.74],[.03,.83],[.13,.91],[.24,.96],[.38,.991],[.5,1],
+         [.62,.991],[.76,.96],[.87,.91],[.97,.83],[1,.74],[1,0]]
+    return dict(width=.0024,floor=.00341,arc=arc,crest=np.c_[y,crest].tolist())
+
+
+def saddle_payload(stations,gold):
+    """Dry insert follows the foot in translation. No glued composite action.
+    Integrate the drawn section between successive cuts along the crest.
+    """
+    cap=saddle_profile(stations)
+    u,v=np.array(cap['arc']).T
+    y,z=np.array(cap['crest']).T
+    section=cap['width']*np.diff(u)@(v[1:]+v[:-1])/2
+    density=METAL.density if gold else 1900.
+    # Two Gauss points per interval for the linearly varying height.
+    a=(1+np.array([-1.,1.])/np.sqrt(3))/2
+    nodes=y[:-1,None]+a*np.diff(y)[:,None]
+    h=z[:-1,None]-cap['floor']+a*np.diff(z)[:,None]
+    kg=density*section*h*np.diff(y)[:,None]/2
+    return np.c_[np.full(nodes.size,SADDLE),nodes.ravel(),kg.ravel()]
+
+
 def plate(parts,front,gold,degree,stations=STATIONS,membrane=14):
     """Zimmer plan, spruce proxy for both linings, printed thickness in mm."""
     tags=woods()
@@ -145,6 +180,7 @@ def plate(parts,front,gold,degree,stations=STATIONS,membrane=14):
                           (lambda l,b: bridge_sections(l,b,stations)) if pad else None,
                           torsion_series=False))
     return reduce_panel(xyz,faces,samples,stock(tag),collar,rails,
+                        payload=saddle_payload(stations,gold) if front else None,
                         centre=(.245,0.),radii=(.246,.185),degree=degree,membrane=membrane,
                         retained=155,port_xy=np.c_[np.full(len(stations),SADDLE),stations],
                         lever_y=-.011,curvature_y=0. if front else .004/.183**2,
@@ -222,7 +258,8 @@ def build(degree=25):
     _,_,x,t=parts['top']
     # The first perimeter is the outer boundary, in order in this source.
     return dict(player=performance(),wood=assemble(parts,False,degree),gold=assemble(parts,True,degree),
-                ten=dict(player=performance(True),stations=WIDE.tolist(),
+                insert=saddle_profile(STATIONS),
+                ten=dict(player=performance(True),stations=WIDE.tolist(),insert=saddle_profile(WIDE),
                          wood=assemble(parts,False,degree,True),gold=assemble(parts,True,degree,True)),
                 vertices=x[:,:2].tolist(),faces=t.tolist(),outline=x[:133,:2].tolist(),
                 saddle=SADDLE,stations=STATIONS.tolist(),mouth=[*MOUTH[:2],R],rate=RATE)

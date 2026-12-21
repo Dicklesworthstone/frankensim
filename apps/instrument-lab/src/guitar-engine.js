@@ -3,7 +3,8 @@ import {contact,stationAt,brace,crownZ,palmCrossing} from "./guitar-posture.js";
 export const RATE = 48000, CAPACITY=10, INTERVAL = RATE;
 // Both audio routes have the same fixed scale. Probe rows stay in Pa.
 export const PA_FULL_SCALE = 2;
-export const LEAD = 685;
+export const LEAD=685, HAMMER_LEAD=48, PULL_LEAD=425;
+export const onset=e=>e[0]-(e[10]>0?HAMMER_LEAD:e[10]<0?PULL_LEAD:LEAD);
 export const STUDIO=22+10*CAPACITY, HALL=STUDIO+1;
 export const FINGERS = HALL+1, TIP = 12, STOP = FINGERS + 10 * TIP;
 export const SWEEP=STOP+2*CAPACITY, COVER=SWEEP+3, STRIDE=COVER+CAPACITY;
@@ -48,8 +49,21 @@ export function cue(bank,s,kind,params) {
   return bank.box_touch(s,kind,...params);
 }
 
+// A stronger left-hand accent asks for a longer, quicker free stroke.
+// The loaded digit can land on the crown before that stroke finishes.
+export function hammer(depth){
+  const effort=Math.min(2.1,Math.max(.4,depth));
+  return [.002+.0006*effort,.0064-.0016*effort];
+}
+
+// Distance the stopping finger tries to roll, in metres. The pulp
+// and the tension on each side of the fret determine the actual slip.
+export function draw(d,depth){
+  return (1.8+depth*.82)*[0,.89,.96,1,.92][d]/1000;
+}
+
 function gestures(player,near,wires){
-  const list=[],hammers=new Set(),ties=new Set(),last=[];
+  const list=[],hammers=new Map(),ties=new Set(),last=[];
   const {step,knots}=player.wrist;
   for(let i=0;i*step<player.samples;i++){
     list.push([i*step,6,-1,brace(player.digits,knots[i],wires.length)]);
@@ -59,12 +73,10 @@ function gestures(player,near,wires){
     if(change){
       const prev=last[s];
       ties.add(prev);
-      if(change>0)hammers.add(id);
+      if(change>0)hammers.set(id,depth);
       else {
         const finger=player.seats[prev[9]][4];
-        const reach=[0,.89,.96,1,.92][finger];
-        const draw=(1.8+depth*.82)*reach;
-        list.push([t-425,3,s,[finger,0,0,0,0,0,draw/1000]]);
+        list.push([t-PULL_LEAD,3,s,[finger,0,0,0,0,0,draw(finger,depth)]]);
       }
     }else{
       const pose=contact(player,t,e,false,near,wires);
@@ -88,8 +100,9 @@ function gestures(player,near,wires){
     const [on,off,s,f,d,inset]=seat;
     const {angles,yaw,roll}=contact(player,on,seat,true,false,wires);
     const hit=hammers.has(id);
-    const params=[d,...angles,yaw,1.68,hit?.00285:.0025,0,inset/1000,f,roll];
-    list.push([on-(hit?48:0),hit?4:2,s,params]);
+    const travel=hit?hammer(hammers.get(id)):[.0025,0];
+    const params=[d,...angles,yaw,1.68,...travel,inset/1000,f,roll];
+    list.push([on-(hit?HAMMER_LEAD:0),hit?4:2,s,params]);
     list.push([off,1,s,[d]]);
   });
   return list.sort((a,b)=>a[0]-b[0]||a[1]-b[1]);

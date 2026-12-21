@@ -58,8 +58,8 @@ SHADE = [
 # is often crossed with a different string, even when the next note
 # would fit under the same finger. The four-note slurs have a single
 # stopping string. Each reading can choose another position on return.
-G_TURN = "432 1 2 31 2 1 31"
-D_TURN = "543 2 3 42 3 2 42"
+G_TURN = "432 1 2 3 2 31 31"
+D_TURN = "543 2 3 4 3 42 42"
 G_FALL = "4 1 2 2 3 4 4 5 6"
 D_FALL = "5 2 3 4 4 5 5 6 6"
 D_LEAP = "43 1 2 3 4 4 5 6 6"
@@ -86,7 +86,7 @@ POSITIONS = [
         "64 6 5 4 3 2 3 4 5 3 4 5", "6",
     ], [
         D_TURN, D_FALL, D_TURN, "42 1 2 3 4 4 5 6 6", "42 43 42 42 53 53",
-        "5 1 1 2 3 3 4 5 5", "431 2 1 3 1 2 21", "3 1 1 2 3 3 4 5 5",
+        "5 1 1 2 3 3 4 5 5", "321 1 1 2 1 1 21", "3 1 1 2 3 3 4 5 5",
         "51 43 42 53 53 54", "6 1 2 2 3 4 4 5 6",
         "54 63 54 53 54 52", "43 52 43 42 32 43", "42 42 53 42 43 53",
         "42 43 43 43 42 43", "52 54 43 53 53 54", "63 62 62 62 53 63",
@@ -122,6 +122,18 @@ ANSWERS = [
     [(.66,.54,.58), (.74,.59,.51), (.67,.88,.92)],
     [(.58,.68,.72), (.69,.76,.61), (.73,.78,.86)],
     [(.53,.57,.66), (.55,.66,.54), (.72,.82,.90)],
+]
+# Weight of the upper note in each descent, relative to the wrist stroke.
+# Rows are the four readings, columns the descents in each reading.
+LEAPS = [
+    (.82,1.27,1.28,1.08), (1.20,1.14,1.30,1.18),
+    (1.07,1.25,.94,.78,1.09), (.94,1.21,1.12,1.18,1.09),
+]
+# Time between consecutive attacks in a chord, ms. Open out the last
+# reply on the return to the basses. Don't repeat the same roll.
+REPLIES = [
+    [(10,-3,5),(4,1,3),(9,5,1)], [(3,4,1),(7,0,-5),(4,3,2)],
+    [(6,1,-2),(2,4,5),(10,6,4)], [(10,-5,5),(3,0,1),(8,7,6)],
 ]
 # Each pair of motions in the dance has a different weight. These
 # change finger travel only. The string and the nail decide the force.
@@ -159,36 +171,112 @@ STILL = {"pause": (.89,.90,.87,.84), "close": (.2,.225,.34,.18)}
 EDGE = {"pause": (103,111,101,114), "close": (121,122,105,90)}
 
 
-def articulation(take, bar, kind, i, low, gap, span):
-    """Stroke depth multiplier, dwell (s) and spread of the right hand."""
+def pair_row(take,bar):
+    if bar==5:
+        return 0
+    if bar==9 and take>=2:
+        return 3
+    return bar-(9 if take<2 else 11)
+
+
+def approach(take,bar,kind,i,finger,s):
+    """Offset of the wrist in mm and the fraction of the usual nail angle."""
+    home = 0 if take<2 else 2
+    if kind=="turn":
+        return ((32,24,20,26)[take] if i==6 else 0), TURN_TOUCH[finger][1]
+    if kind=="fall":
+        row=bar//2-1
+        shift=(11,19,10,17,4)[row]-max(0,i-1)*3 if i<6 else 0
+        return shift, (.83,.72,.59,.77,.67)[row] if 3<=s<6 else (.9 if s in (1,2) else 1.)
+    if kind in ("pairs","retreat","cadence"):
+        row=pair_row(take,bar)
+        if home:
+            return (-6,-14,-5,-10,-17,-6,-10)[row], (.68,.79,.72,.58)[finger]
+        return (9,18,12,5,13,17,6)[row], (.78,.9,.83,.69)[finger]
+    if kind=="calls":
+        row=(bar-17-home)//2
+        if home:
+            return (-5,-8,-11)[row], (1.,.88,.65,.58)[finger]
+        return (22,17,14)[row], (.93,1.,.83,.71)[finger]
+    if kind=="climb" and bar in (25+home,29+home) and i==8:
+        return 0,.65
+    if kind=="scale" and bar in (26+home,30+home) and i>=4 and s>=4:
+        return 0,.64
+    if kind=="cascade":
+        return (11,21,24)[bar-31-home], (.91,.9,.82,.66)[finger]
+    if kind=="close":
+        return 18,.85
+    return 0,1.
+
+
+def articulation(take, bar, kind, i, voice, gap, span, attacks):
+    """Stroke depth multiplier, dwell (s) and spread of the right hand.
+    Count voices from the top. Only a thumb below two others has voice 2.
+    """
     home = 0 if take < 2 else 2
+    low = voice>0
     if kind == "turn":
+        # Hold the C or G through the passing note, then take it again
+        # under the final turn. In B7 the ring finger works on one wire.
+        slurred = bar==7 and take>=2
         if i == 0:
-            return (.91 if low else 1.22), (.41 if low else .175), TURN_SPREAD[take][bar]
+            return (.91 if low else 1.22), (.41 if low else .175 if slurred else gap), TURN_SPREAD[take][bar]
         if i < 5:
-            if low or i == 3 and bar == 7 and home:
-                return .72, .48, 5
-            return (.86,1.03,.73,.92)[i-1], (.099,.174,.117,.176)[i-1], 5
+            if slurred:
+                if i==3:
+                    return .72,.48,5
+                return (.86,1.03,.73,.92)[i-1], (.099,.174,.117,.176)[i-1], 5
+            return (.96,1.08,1.45,1.07)[i-1], (gap+.015,gap+.011,1.8*gap,gap)[i-1], 5
         if i == 5:
-            return (.84 if low else 1.10), gap * (.87,.94,.78,.89)[take], 2
-        dwell = (.94,.89,.85,.92) if low else (.65,.56,.63,.58)
-        return (.81 if low else 1.14), gap * dwell[take], (-3,3,1,-4)[take]
+            if slurred:
+                return 1.10, gap*(.78,.89)[take-2], 2
+            if low:
+                return 1.23, gap*(.73,.70,.66,.72)[take], 2
+            return .94, gap*(.57,.63,.56,.59)[take], 2
+        spread=(-3,3,1,-4)[take]
+        if low:
+            return (.81,gap*(.85,.92)[take-2],spread) if slurred else (1.19,.71*gap,spread)
+        return (1.14 if slurred else 1.03), gap*(.65,.56,.63,.58)[take], spread
     if kind == "fall":
-        arc = (1.24,1.04,.99,1.03,.93,1.04,.97,1.09,1.21)
+        row=bar//2-1
+        arc = (1.24*(1.05,1.14,1.05,.93,1.05)[row],1.04*LEAPS[take][row],.99,1.03,.93,
+               1.,.87,.99,.98)
         hold = (.35 if i<4 else .41) if i<8 else gap*(.42,.38,.48,.44)[take]
+        if i in (1,2,3):
+            if row==0 or row==3 and take in (1,2):
+                hold=min(hold,attacks[4]-attacks[i]+(.04 if row==0 else .10))
+        if i==6:
+            hold=attacks[8]-attacks[i]+.062
+        elif i==7:
+            hold=min(hold,attacks[8]-attacks[i]+.13)
         return arc[i]*(.84 if low else 1), hold, 2
     if kind in ("pairs","retreat"):
-        row = bar - (9+home)
-        if row < 0:
-            row = 0 if bar == 5 else 3
-        weight = PAIRS[row][i]
-        shape = (.92,.71,.88,.69,.78,.61) if row == 0 else (1.12,1.03,.97,1.05,.95,.91)
-        duty = 1.05 if low and row in [0,1,2] else shape[i]
-        # Voice the descending line out of the sixths.
+        row=pair_row(take,bar)
+        # Give the two lines separate inflections. A tie in one voice
+        # need not cross the next attack in the other.
         if low:
-            weight = (.80,.87,.90,.96,1.00,1.09)[row]
-        spread = ((2,-3,0,4,-1,2),(-1,1,4,-2,0,3))[(take+row)%2][i]
-        return weight, gap*duty, spread
+            weight=((.82,.73,.73,.70,.86,.68),(1.01,.72,.90,.78,.96,.83),
+                    (.99,.86,.89,.93,1.10,1.01),(.96,1.06,.87,.92,1.03,.82),
+                    (.88,1.02,1.14,1.09,1.06,.94),(1.19,1.05,1.14,1.14,1.19,1.02))[row][i]
+            duty=(1.12,.81,1.19,.86,1.2,.75) if row==0 else (1.,.96,1.15,.86,1.04,.95)
+        else:
+            weight=PAIRS[row][i]*(.94 if row>1 else 1)
+            duty=(.88,1.03,.85,1.06,.86,1.09) if row==0 else (1.12,1.03,.97,1.05,.95,.91)
+        spread=((3,12,-3,9,1,10),(8,-5,5,2,3,5),(1,-4,8,-6,5,1),
+                (4,-5,3,-1,5,1),(-7,1,4,3,2,5),(8,-3,3,5,1,6))[row][i]
+        if take%2 and not (take==3 and bar==9):
+            spread*= (.7,-1,.7,1,-.5,1.2)[i]
+        hold=gap*duty[i]
+        if take<2 and bar==9:
+            # Release the lower voice in time to reposition the finger
+            # ahead of the next grip, then bring the voices together.
+            if i==3 and low:
+                hold=.62*gap
+            if i==4 and not low:
+                hold=.68*gap
+            if i==5:
+                spread=2
+        return weight, hold, spread
     if kind == "cadence":
         if i == 0:
             return (.91 if low else 1.09), (.45 if low else gap), 3
@@ -200,14 +288,23 @@ def articulation(take, bar, kind, i, low, gap, span):
         # the stopping finger in advance of each change of position.
         row = bar-(16+home)
         crest = (1.10,.96,1.12) if row in (0,2) else (.99,1.13,1.17)
-        return crest[i//4], (gap*.72 if i%4==3 else gap), 0
+        accent = 1.18 if i==8 and row in (9,13) else 1.
+        return accent*crest[i//4], (gap*.72 if i%4==3 else gap), 0
     if kind == "calls":
         answer = (bar-17-home)//2
-        weight = [(1.21,1.00,.91), (1.12,1.11,.85), (1.17,1.06,1.04)][answer][i]
-        spread = [(5,1,3),(2,-1,1),(7,3,0)][answer][i]
-        if low and i == 0:
-            return 1.11, span*(.66,.77,.84)[answer], spread
-        return weight*(.91 if low else 1), gap*ANSWERS[take][answer][i], spread
+        spread=REPLIES[take][answer][i]
+        if voice==2:
+            return (.79,.75,.84)[answer], gap*(.83,1.04,2.15)[answer], spread
+        if low:
+            weight=((1.04,.86,.78),(.83,.82,.63),(.96,.87,.85))[answer][i]
+        else:
+            weight=((1.42,1.06,.95),(1.13,1.11,.80),(1.30,1.12,1.07))[answer][i]
+        duty=ANSWERS[take][answer][i]
+        if take==0 and answer==0 and low:
+            duty=(.78,.91,.54)[i]
+        if take==2 and answer==1 and i==2:
+            duty=.91
+        return weight, gap*duty, spread
     if kind == "hold":
         if low and i == 1:
             return .99, span-gap, 75 if take == 3 else (24,41,14)[take]
@@ -221,12 +318,30 @@ def articulation(take, bar, kind, i, low, gap, span):
             return 1.21, span*.58, 0
         if low:
             return 1.04, span*(.24 if i==4 else .29), 5
-        return (1.18 if i in [2,4,8] else .99), gap*(1 if i%2==0 else 1.08), 0
+        depth=1.18 if i in [2,4,8] else .99
+        if not leading:
+            if i==0 and home:
+                # C4 supports the falling high line on string one.
+                depth*=.50
+            if i==2:
+                depth*=.81
+        return depth, gap*(1 if i%2==0 else 1.08), 0
     if kind == "cascade":
-        arc = (1.16,.93,.90,.98,1.13,1.05,.94,.92,1.05,.98,.94,.88)
-        return (1.27 if low else arc[i]), min(.44,3.75*gap), (2,5,10)[bar-31-home]
+        row=bar-31-home
+        # Let the bottom note carry the roll. The upper notes come
+        # off in groups of three, each with a shorter initial attack.
+        arc=((1.11,1.07,.94)[row],1.,.86,.93,1.13,1.10,.81,.73,.81,.79,.81,.77)
+        if low:
+            depth,hold=(1.03,.95,.88)[row],span*(.59,.52,.49)[row]
+        else:
+            depth=arc[i]
+            hold=min(.44,(3. if 0<i<4 else 3.75)*gap)
+            if i>=6:
+                hold=min(hold,(.165,.225,.28,.18,.21,.26)[i-6])
+        spread=((11,5,12),(4,11,7),(5,2,7),(8,4,11))[take][row]
+        return depth,hold,spread
     if kind == "close":
-        return 1.29, STILL[kind][take]+.042, 0
+        return (1.03,.94,1.,.82)[take], STILL[kind][take]+.042, 0
     raise ValueError(kind)
 
 
@@ -293,10 +408,6 @@ def performance(extended=False):
                 raise ValueError(f"Wrong number of grips at bar {j+1}")
             for i,(token,when,grip_id) in enumerate(zip(groups,attacks,grips)):
                 depth, point = right_hand(take,j+1,(when-start)/length)
-                if kind=="turn" and i==6:
-                    # Leave the wrist free to swing towards the sound hole
-                    # for the answer. Retain room to return for the descent.
-                    point += (32,24,20,26)[take]
                 gap = (attacks[i+1] if i+1<len(attacks) else start+length)-when
                 raw = token.lstrip("~")
                 pitches = [int(raw[k:k+2]) for k in range(0,len(raw),2)]
@@ -311,6 +422,19 @@ def performance(extended=False):
                     if i==1:
                         strings[0] = 9
                     fingers = ([1,2],[0],[1],[2])[i]
+                # In the descents to open D, m and i take over the bass
+                # line so the thumb can reach the re-entrant F sharp.
+                # This keeps the sixth clear for the index to land on D.
+                cross = extended and kind=="fall" and (
+                    j in (5,7) if take<2 else j in (1,3))
+                if cross and i>=5:
+                    fingers[0]=(2,1,0,1)[i-5]
+                    if i==7:
+                        strings[0]=9
+                if take<2 and j==26 and i==11:
+                    # Finish on open D with the middle finger while
+                    # the thumb travels to the fifth.
+                    fingers[0]=2
                 if extended and take>=2 and j==15 and i==4:
                     # Keep the bass descent in its octave on the seventh.
                     strings[0], pitches[0], fingers[0] = 6, 36, 0
@@ -321,21 +445,37 @@ def performance(extended=False):
                     f = n-tuning[s]
                     if not 0<=f<=18:
                         raise ValueError((when,n,s,f))
-                    low = k<len(strings)-1
-                    weight, hold, spread = articulation(take,j+1,kind,i,low,gap,length)
-                    if kind=="turn" and (low or finger!=1):
+                    voice=len(strings)-1-k
+                    weight, hold, spread = articulation(take,j+1,kind,i,voice,gap,length,attacks)
+                    if kind=="turn" and (voice or finger!=1):
                         weight *= TURN_TOUCH[finger][0]
-                    if fan and i==0 and low:
+                    if cross and i==7:
+                        weight*=.83
+                        hold=.188
+                    if cross and i==8:
+                        weight*=.88
+                    if fan and i==0 and voice:
                         hold = .90*length
-                    t = when - (len(strings)-1-k)*spread*.001
+                    t = when - voice*spread*.001
                     if slur:
                         finger = events[-1][6]
                     else:
                         last[finger] = t
-                    touch = point + (8,1,-2,-5)[finger]
+                    shift,angle=approach(take,j+1,kind,i,finger,s)
+                    if take>=2 and j==6 and i==0 and s==5:
+                        weight*=.77
+                        angle=.68
+                    if s==6:
+                        weight*=1.21
+                        shift-=14
+                        angle=.82
+                    if s==5 and f==12 and not slur:
+                        weight*=.8
+                        angle=.8
+                    touch = point + (8,1,-2,-5)[finger] + shift
                     events.append([round(t*48000),s,f,round((t+hold)*48000),
                                    round(depth*weight,3),round(touch,2),
-                                   finger,int(slur),len(bars)-1])
+                                   finger,int(slur),len(bars)-1,angle])
     events = settle(sorted(events))
     seats = arrange(events)
     # Mark the fingering in both statements. In A15 the index is still
@@ -351,9 +491,6 @@ def performance(extended=False):
             cs[4:], a[4:] = [3,3.8], [2,16.8]
         if section[0]=="B" and bar==29 and e[1:3]==[0,5]:
             seats[e[9]][5] = 13.5
-    for e in events:
-        if bars[e[8]][3]=="turn":
-            e.append(TURN_TOUCH[e[6]][1])
     if not all(t<end for t,_,_,end,*_ in events):
         raise ValueError("A finger would have to lift before the attack")
     samples = round(48000*DURATION)

@@ -57,7 +57,7 @@ def occupations(events):
         change = (1 if f > before else -1) if slur else 0
         if slur and f == before:
             raise ValueError(f"Missing articulation at {t/RATE}")
-        ev.extend([-1, change])  # press id, left-hand action
+        ev[9:9] = [-1, change]  # press id and left-hand action before the nail angle
         if slur and before:
             tail = planted[s,before]
             tail.lock = tail.off = t

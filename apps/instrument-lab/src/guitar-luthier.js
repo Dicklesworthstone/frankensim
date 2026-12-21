@@ -107,35 +107,37 @@ function fret(parent,x,lo,hi,z,steel){
 // The string rests in a shallow U cut into bone at each end. Cap
 // height interpolates between adjacent strings, including the bass
 // extension whose action is constant across all four courses.
-function support(parent,wood,plan,nut,span){
-  const x=nut?plan.saddle-.65:plan.saddle;
-  const width=nut?.0042:.0024,low=nut?.00018:.00765;
+function nutProfile(plan,span){
   const wires=plan.wood.wires,n=wires.length;
   const seats=order(n).map(s=>{
-    const wire=wires[s],y=wireY(s,nut?-650:0,n)*mm,r=wire[7]/2;
-    return [y,wireZ(wire,nut?-650:0,0)*mm-r,r];
+    const wire=wires[s],y=wireY(s,-650,n)*mm,r=wire[7]/2;
+    return [y,wireZ(wire,-650,0)*mm-r,r];
   });
   const points=[-span/2];
   for(const [y,,r] of seats)for(let k=-9;k<=9;k++)points.push(y+r*k/7);
   points.push(span/2);
-  const top=points.map(y=>{
+  const crest=points.map(y=>{
     let j=0;
     while(j+1<n&&seats[j+1][0]<y)j++;
     const [ya,ha]=seats[j],[yb,hb]=seats[Math.min(n-1,j+1)];
     const h=mix(ha,hb,T.MathUtils.clamp((y-ya)/(yb-ya||1),0,1));
-    let lip=nut?.00035:.00012;
+    let lip=.00035;
     for(const [c,,r] of seats)lip=Math.min(lip,r*(1-Math.sqrt(Math.max(0,1-((y-c)/r)**2))));
-    return h+lip;
+    return [y,h+lip];
   });
+  const arc=[[0,0],[0,.84],[.02,.98],[.05,1],[.28,.99],[.64,.954],[.92,.89],[1,.85],[1,0]];
+  return {crest,arc,width:.0042,floor:.00018};
+}
+function support(parent,wood,plan,nut,span){
   // The nut breaks on the fingerboard edge, the saddle in its centre.
-  const arc=nut?[[0,0],[0,.84],[.02,.98],[.05,1],[.28,.99],[.64,.954],[.92,.89],[1,.85],[1,0]]:
-    [[0,0],[0,.74],[.03,.83],[.13,.91],[.24,.96],[.38,.991],[.5,1],[.62,.991],[.76,.96],[.87,.91],[.97,.83],[1,.74],[1,0]];
+  const x=nut?plan.saddle-.65:plan.saddle;
+  const {width,floor:low,arc,crest}=nut?nutProfile(plan,span):plan.insert;
   const at=(i,j)=>{
-    const [p,q]=arc[j],y=points[i];
-    return [x+width*((nut?0:.5)-p),y,mix(low,top[i],q)];
+    const [p,q]=arc[j],[y,z]=crest[i];
+    return [x+width*((nut?0:.5)-p),y,mix(low,z,q)];
   };
-  surface(parent,wood.bone,points.length-1,arc.length-1,at);
-  for(const i of [0,points.length-1])surface(parent,wood.bone,arc.length-1,1,(j,k)=>{
+  surface(parent,wood.bone,crest.length-1,arc.length-1,at);
+  for(const i of [0,crest.length-1])surface(parent,wood.bone,arc.length-1,1,(j,k)=>{
     const [x,y,z]=at(i,j);
     return [x,y,k?z:low];
   },i===0);
@@ -500,7 +502,9 @@ function bridge(parent,wood,a){
     profile.setZ(i,profile.getZ(i)-dz*eased(profile.getZ(i),-.0026,.0022));
   }
   rail.geometry.computeVertexNormals();
-  support(parent,wood,a,false,span-.0018);
+  const {width,floor}=a.insert;
+  at(width+.0003,span-.0001,floor-.002655,0,(floor+.002655)/2,rose,.00006);
+  support(parent,wood,a,false);
   const x0=.0101,x1=.0231;
   const face=new T.Shape();
   face.moveTo(-half,.00247);face.lineTo(half,.00247);

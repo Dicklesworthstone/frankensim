@@ -1,7 +1,7 @@
 // Motor paths between contacts, in the saddle frame (mm). The solver
 // owns every touch. Free fingers anticipate the next one, or come back to
 // a relaxed arch. Time is random access in either direction.
-import {LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,HARMONICS,PIN,stroke} from "./guitar-engine.js";
+import {LEAD,HAMMER_LEAD,TIP,SURFACE,FINGERS,STOP,SWEEP,PALM,COVER,HARMONICS,PIN,stroke,draw} from "./guitar-engine.js";
 import {articulate,contact,wristAt,knuckle,wireY,wireZ,crownZ,boardPoint,nailPoint,thumbBehind,palmEdge,palmCrossing,restingTip} from "./guitar-posture.js";
 import {leftAt,rightAt,fingerAt} from "./guitar-gesture.js";
 
@@ -64,11 +64,11 @@ function flight(t,rest,prev,next,mcp,open,left,d) {
 
 function sequence(player,wires,near){
   const tracks=Array.from({length:10},()=>[]);
-  const hammers=new Set(),drawn=new Set(),last=[];
+  const hammers=new Set(),drawn=new Map(),last=[];
   for(const e of player.events){
     const [t,s,, ,depth,,d,,,,change]=e;
     if(change>0)hammers.add(e[9]);
-    if(change<0)drawn.add(last[s]);
+    if(change<0)drawn.set(last[s],depth);
     last[s]=e[9];
     if(change)continue;
     const start=nailPoint(e,near,wires);
@@ -87,8 +87,8 @@ function sequence(player,wires,near){
     const end=boardPoint(seat,wires),start=end.slice();
     const wire=wires[s];
     start[2]+=Math.max(0,wireZ(wire,-650*2**(-f/12),0)-crownZ(-650*2**(-f/12))-wire[7]*500);
-    if(drawn.has(i))end[1]+=3;
-    tracks[d].push({on:on-(hammers.has(i)?48:0),off,start,end,s});
+    if(drawn.has(i))end[1]+=1000*draw(d,drawn.get(i));
+    tracks[d].push({on:on-(hammers.has(i)?HAMMER_LEAD:0),off,start,end,s});
   });
   for(const list of tracks)list.sort((a,b)=>a.on-b.on);
   return tracks;
