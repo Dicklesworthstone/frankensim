@@ -18,6 +18,13 @@ F♯4 (both free), G♯4 (register key only) and A4 (both loaded). The
 thumb rocks across the two surfaces while the nail follows the last
 bone. **Last touch ×⅛** lets you inspect the change frame by frame.
 
+Select **hole 5** in **Keywork**. On the Tosca keyboard, compare D
+(concert A4), Q (D5) and S (G4). On D the right ring finger presses
+the ring. On Q that finger lifts but the other fingers hold the bridge
+down. On S the bridge rises too. The teal label reports fingertip
+force or height above the closed seat. Gold reports the travel of the
+metal ring from that same position.
+
 In **Left hand**, alternate A and S on the Tosca keyboard to see
 F♯4 and G4. The index rolls between two throat keys. In **Right hand**,
 press 1 for the low range and hold K for D4. The teal marker shows
@@ -122,6 +129,12 @@ travel sixfold. The lip surface illustrates the support patch.
   farther. The display measures clearance from the closed ring crest,
   follows the high edge as the ring tilts, and approximates the button
   as an ellipsoid.
+  On holes 5, 6, 8, 14 and 16 the fingertip follows its own mean free
+  gap above the closed ring crest. The display blends the rounded pad
+  into the contact patch over the last ring radius of approach. Skin and
+  exposed pulp clear the tilted wire using its current hinge pose, even
+  when a different finger operates the bridge. Hole 11 is bare. This
+  geometric fit adds no force or stiffness to the contact solver.
   For the two index fingers the rendering places extended paddle faces
   on opposite flanks of the cushion. The projection along the bore uses
   the roll displacement, 1.4 mm rest clearance and 2.2 mm lever travel.

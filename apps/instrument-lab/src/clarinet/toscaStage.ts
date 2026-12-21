@@ -1,7 +1,8 @@
 import * as T from "three";
 import { instrument, MOVING_SLICES } from "./instrument";
 import { performer } from "./toscaGrip";
-import { indexBanks, radii, registerTouch, ringFace, sideFace } from "./toscaHand";
+import { closedCrest, indexBanks, indexRoll, primaryHoles, radii, registerTouch, ringFace,
+  sideFace, wireOffset, wireRadius } from "./toscaHand";
 import { lungPose, reedBack } from "./airwayAnatomy";
 import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
@@ -460,13 +461,32 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     if(view==="keys"){
       const lift=profile.holes[focusKey]!.rise*row[KEYS+focusKey]!*1e3;
       const point=points[focusKey]!;
-      if(handMode && focusKey===17){
+      const digit=handMode && row.length>WIDTH?primaryHoles.indexOf(focusKey+1):-1;
+      if(digit===0){
         const out=new T.Vector3(0,point.y,point.z).normalize();
         const key=registerTouch(1000*profile.barrelSpan-28.9,row[KEYS+23]!);
         const face=ringFace(model.touches.get(18)!);
-        tag(face.center.addScaledVector(face.axis,1.04),
+        tag(face.center.addScaledVector(face.axis,wireRadius),
           "Hole 18 · "+lift.toFixed(2)+" mm · "+row[WIDTH+1]!.toFixed(2)+" N",true);
         tag(key.addScaledVector(out,2.2),"Register key · "+row[WIDTH+9*12+1]!.toFixed(2)+" N",false,"#98eee3");
+      }else if(digit>0){
+        // One bridge can hold a ring down while this finger is lifted.
+        // Keep the ring's physical travel separate from the free gap.
+        const touch=model.touches.get(focusKey+1);
+        const gap=1000*row[WIDTH+145+10*digit]!,force=row[WIDTH+12*digit+1]!;
+        const name=["Index","Middle","Ring finger"][(digit-1)%3]!;
+        const n=new T.Vector3(0,point.y,point.z).normalize();
+        const pad=point.clone().addScaledVector(n,(touch?closedCrest:0)+gap);
+        const bank=indexBanks.find(b=>b.digit===digit);
+        if(bank)pad.x+=indexRoll(bank,row.subarray(WIDTH),row.subarray(KEYS)).shift;
+        tag(pad,name+" · "+(force>=.005?force.toFixed(2)+" N":gap.toFixed(2)+" mm above seat"),false,"#98eee3");
+        if(touch){
+          const face=ringFace(touch);
+          const rise=face.center.clone().sub(point).dot(n)-(closedCrest-wireRadius);
+          const crest=face.center.addScaledVector(face.axis,wireRadius);
+          crest.x+=1000*profile.holes[focusKey]!.radius+wireOffset;
+          tag(crest,"Ring "+(focusKey+1)+" · "+Math.max(0,rise).toFixed(2)+" mm lift",true);
+        }else tag(point,"Bare hole 11",true);
       }else tag(point,(focusKey===23?"Register":"Hole "+(focusKey+1))+" · "+lift.toFixed(2)+" mm",true);
     }else if(view==="tip"){
       // A short stack of previous centre lines from this sweep only.
@@ -525,7 +545,8 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
           tag(ring,"Index · "+contact.toFixed(2)+" N",handSide()<0);
         if(side>=.005){
           const id=row[j+8]!,n=new T.Vector3(0,ring.y,ring.z).normalize();
-          const flank=ring.clone().addScaledVector(n,2.1+radii[0]-1000*row[k]!);
+          const gap=row[WIDTH+145+bank.digit*10]!;
+          const flank=ring.clone().addScaledVector(n,closedCrest+radii[0]+1000*(gap-row[k+6]!-row[k+7]!));
           flank.x+=(id===bank.minus?-1:1)*sideFace(row[KEYS+id-1]!);
           tag(flank,(bank.roll===10?"Throat key":"Side key")+" · "+side.toFixed(2)+" N",handSide()>0,"#98eee3");
         }

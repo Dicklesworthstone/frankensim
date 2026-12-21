@@ -142,8 +142,9 @@ function dermis(){
 
 type Flanks={shift:number;minus:number;plus:number};
 type RingFace={center:V;axis:V};
+type FrontRing=RingFace & {rim:number;gap:number};
 type ThumbSeat={ring:V;button:V;out:V;along:V;span:number;rise:number;rim:number;face:RingFace};
-export type Contact={center:V;normal:V;depth:number;bulge:number;id:number;flanks?:Flanks;thumb?:ThumbSeat};
+export type Contact={center:V;normal:V;depth:number;bulge:number;id:number;flanks?:Flanks;thumb?:ThumbSeat;ring?:FrontRing};
 export type Chain={bones:V[];width:V;radius:number;touch:Contact};
 export const radii=[8.1,8.45,7.95,6.7,9.6] as const;
 // The two index rolls are projections along the instrument axis.
@@ -165,7 +166,9 @@ export function indexRoll(bank:Bank,player:Float32Array,lifts:Float32Array):Flan
 }
 
 // Closed ring centre line and wire thickness in instrument.mechanism.
-const wireRadius=1.04;
+export const wireRadius=1.04,wireOffset=1.35,closedCrest=1.5+wireRadius;
+// One-based hole for each primary coordinate. Hole 11 has no ring.
+export const primaryHoles=[18,16,14,11,8,6,5];
 export function ringFace({arm,point}:{arm:T.Group;point:V}):RingFace{
   return {center:point.clone().applyQuaternion(arm.quaternion).add(arm.position),
     axis:v(0,0,1).applyQuaternion(arm.quaternion)};
@@ -180,7 +183,7 @@ export function registerTouch(offset:number,lift:number){
 // cushion. Use the free gaps at the contact sites, not acoustic lift.
 export function thumbRoll(hole:V,button:V,rim:number,player:Float32Array,face:RingFace):Contact{
   const out=v(0,hole.y,hole.z).normalize();
-  const ring=shift(hole,out,1.5+wireRadius+1000*player[145]!);
+  const ring=shift(hole,out,closedCrest+1000*player[145]!);
   const gap=1000*player[235]!;
   const top=shift(button,out,2.2+gap);
   const along=top.clone().sub(ring),rise=along.dot(out);
@@ -195,11 +198,24 @@ export function thumbRoll(hole:V,button:V,rim:number,player:Float32Array,face:Ri
     thumb:{ring,button,out,along,span,rise,rim,face}};
 }
 
+// The hinge lifts one side of the ring above the mean clearance.
+// Stay outside its tilted crest, feathering beyond the outer edge.
+function fitCrest(xyz:Float32Array,k:number,q:V,out:V,move:number,face:RingFace,wire:number){
+  q.fromArray(xyz,k).addScaledVector(out,move).sub(face.center);
+  const z=q.dot(face.axis);
+  const radial=Math.sqrt(Math.max(0,q.lengthSq()-z*z));
+  const edge=1-T.MathUtils.smoothstep(radial,wire+wireRadius,wire+2*wireRadius);
+  const correction=edge*Math.max(0,wireRadius-z);
+  xyz[k]=xyz[k]!+out.x*move+face.axis.x*correction;
+  xyz[k+1]=xyz[k+1]!+out.y*move+face.axis.y*correction;
+  xyz[k+2]=xyz[k+2]!+out.z*move+face.axis.z*correction;
+}
+
 // Project the palmar surface only. Hold the ring patch flat and round
 // towards the lever. Apply the same boundary to skin and exposed pulp.
 export function seatThumb(xyz:Float32Array,indices:number[],contact:Contact){
   const {ring,out,along,span,rise,rim,button,face}=contact.thumb!;
-  const side=cross(out,along),q=v(),wire=rim+1.35;
+  const side=cross(out,along),q=v(),wire=rim+wireOffset;
   for(const k of indices){
     q.fromArray(xyz,k).sub(ring);
     const u=q.dot(along),w=q.dot(side),h=q.dot(out);
@@ -217,19 +233,33 @@ export function seatThumb(xyz:Float32Array,indices:number[],contact:Contact){
     const weight=(1-T.MathUtils.smoothstep(d,wire,radii[4]))*
       T.MathUtils.smoothstep(palmar,0,.5*contact.depth)*
       (1-T.MathUtils.smoothstep(h-target,rim,contact.depth));
-    const move=(target-h)*weight;
-    // The hinge lifts one side of the ring above the mean clearance.
-    // Stay outside its tilted crest, feathering beyond the outer edge.
-    q.fromArray(xyz,k).addScaledVector(out,move).sub(face.center);
-    const z=q.dot(face.axis);
-    const radial=Math.sqrt(Math.max(0,q.lengthSq()-z*z));
-    const edge=1-T.MathUtils.smoothstep(radial,wire+wireRadius,wire+2*wireRadius);
-    const correction=edge*Math.max(0,wireRadius-z);
-    xyz[k]=xyz[k]!+out.x*move+face.axis.x*correction;
-    xyz[k+1]=xyz[k+1]!+out.y*move+face.axis.y*correction;
-    xyz[k+2]=xyz[k+2]!+out.z*move+face.axis.z*correction;
+    fitCrest(xyz,k,q,out,(target-h)*weight,face,wire);
   }
 }
+// The fingertip approaches along the chimney axis. The ring pivots on
+// a different axis and several rings can be held down by one bridge.
+// Flatten the loaded pad up to the wire, then keep the high edge of
+// the moving metal outside it. Both corrections leave the index's
+// independent axial stroke intact.
+export function seatRing(xyz:Float32Array,indices:number[],digit:Chain){
+  const {center,depth,normal,ring}=digit.touch;
+  if(!ring)return;
+  const q=v(),wire=ring.rim+wireOffset;
+  // Fit the solver's contact patch progressively over the last ring
+  // radius of approach. A single sector can touch before appreciable
+  // compression of the whole pad. Its mean free gap still sets height.
+  const fit=1-T.MathUtils.smoothstep(ring.gap,0,wire);
+  for(const k of indices){
+    q.fromArray(xyz,k).sub(center);
+    const d=q.dot(normal);
+    if(d>=0)continue;
+    const radius=Math.sqrt(Math.max(0,q.lengthSq()-d*d));
+    const weight=fit*T.MathUtils.smoothstep(-d,0,.55*depth)*
+      (1-T.MathUtils.smoothstep(radius,wire,wire+2*wireRadius));
+    fitCrest(xyz,k,q,normal,(-depth-d)*weight,ring,wire);
+  }
+}
+
 export type Palm={side:number;wrist:V;across:V;back:V;long:V;digits:Chain[]};
 
 // Match the end of a rigid three-link chain to the cushion. For a given
@@ -431,6 +461,7 @@ function cushion(xyz:Float32Array,indices:number[],digit:Chain){
 export function tissue(group:T.Group,fine=true){
   const {material,w,h}=dermis();
   const mesh=new T.Mesh(new T.BufferGeometry(),material);
+  mesh.name="Hand skin";
   const nails=new T.Mesh(new T.BufferGeometry(),new T.MeshStandardMaterial({
     vertexColors:true,roughness:.31
   }));
@@ -592,7 +623,10 @@ export function tissue(group:T.Group,fine=true){
     for(const sleeve of sleeves)sleeve.visible=enabled;
     if(!enabled)return;
     subdivide(points,xyz);
-    for(const [i,d] of fingers.entries())cushion(xyz,distal[i]!,d);
+    for(const [i,d] of fingers.entries()){
+      cushion(xyz,distal[i]!,d);
+      if(d.touch.ring)seatRing(xyz,distal[i]!,d);
+    }
     position.needsUpdate=true;smooth();
     for(const [i,k] of mapping){
       platePos.copyAt(k,position,i);plateNormals.copyAt(k,normal,i);

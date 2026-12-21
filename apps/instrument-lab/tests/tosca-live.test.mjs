@@ -118,18 +118,69 @@ test("G3 · a repeated tongue stroke survives a missed display refresh exactly o
   assert.equal(history.crossing(a,pose(90)),history.at(1),"ignore stale contact after a stall");
 });
 
-test("G3 · the bite stays seated as the jaw pivots and lip corners open",async t=>{
+async function scene(t){
   // Load the real scene through the same raw geometry imports as the page.
   const {createServer}=await import("vite");
   const server=await createServer({root:import.meta.dirname+"/..",configFile:false,appType:"custom",
     server:{middlewareMode:true,hmr:false,ws:false,watch:null},optimizeDeps:{noDiscovery:true}});
   t.after(()=>server.close());
   const {readGeometry}=await server.ssrLoadModule("/src/clarinet/engine.ts");
-  const {airwayAnatomy,reedBack}=await server.ssrLoadModule("/src/clarinet/airwayAnatomy.ts");
-  const {beakHeight}=await server.ssrLoadModule("/src/clarinet/instrument.ts");
   const api=new WebAssembly.Instance(wasm,{}).exports;
   api.wind_init(warm,.5);
-  const p=readGeometry(api,warm),group=new Group(),draw=airwayAnatomy(group,0,p);
+  return {server,p:readGeometry(api,warm)};
+}
+
+test("G3 · fingertips clear the moving front rings and reach the wire under load",async t=>{
+  const {server,p}=await scene(t);
+  const {instrument:body}=await server.ssrLoadModule("/src/clarinet/instrument.ts");
+  const {performer}=await server.ssrLoadModule("/src/clarinet/toscaGrip.ts");
+  const model=body(p),draw=performer(model,p),skin=model.group.getObjectByName("Hand skin");
+  const voice=make(),block=new Float32Array(128+probes),row=block.subarray(128);
+  const player=row.subarray(width),q=new Vector3(),loaded=new Set();
+  let raised=false,shared=false;
+  // G4 releases the entire bridge. D5 lifts only the right ring finger.
+  for(const note of ["D3","G4","A4","D5","D3"]){
+    voice.play({note:notes.findIndex(n=>n.concert===note),breath:2400});
+    for(let i=0;i<36;i++){
+      voice.render(block,128);
+      model.apply(row,"keys",6);
+      for(const mode of [1,2]){
+        draw(row,"keys",mode,"full");
+        for(const [digit,id] of [[1,16],[2,14],[4,8],[5,6],[6,5]]){
+          const pad=model.group.getObjectByName("Ring cushion "+digit);
+          assert.equal(pad.visible,mode===2);
+          const pos=(mode===1?skin:pad).geometry.attributes.position;
+          const {center,axis}=ringFace(model.touches.get(id)),wire=p.holes[id-1].radius*1000+1.35;
+          let gap=Infinity;
+          for(let j=0;j<pos.count;j++){
+            if(Math.abs(pos.getX(j)-center.x)>wire+2)continue;
+            q.fromBufferAttribute(pos,j).sub(center);
+            const h=q.dot(axis),r=Math.sqrt(Math.max(0,q.lengthSq()-h*h));
+            gap=Math.min(gap,Math.hypot(r-wire,h)-1.04);
+          }
+          assert.ok(gap>-.001,`${note} hole ${id} wire crossed by ${-gap} mm`);
+          if(player[12*digit+1]>.03){
+            loaded.add(id);
+            assert.ok(gap<.2,`${note} hole ${id} loaded across ${gap} mm`);
+          }
+          if(id===5 && player[205]>.005){
+            const rise=center.distanceTo(model.centers[4])-1.5;
+            raised ||= rise>1;
+            shared ||= rise<.01 && gap>1;
+          }
+        }
+      }
+    }
+  }
+  assert.equal(loaded.size,5);
+  assert.ok(raised && shared,"finger can lift with the ring or leave it held down by the bridge");
+});
+
+test("G3 · the bite stays seated as the jaw pivots and lip corners open",async t=>{
+  const {server,p}=await scene(t);
+  const {airwayAnatomy,reedBack}=await server.ssrLoadModule("/src/clarinet/airwayAnatomy.ts");
+  const {beakHeight}=await server.ssrLoadModule("/src/clarinet/instrument.ts");
+  const group=new Group(),draw=airwayAnatomy(group,0,p);
   const voice=make(),block=new Float32Array(128+probes),row=block.subarray(128);
   const min=(name,f)=>{
     const mesh=group.getObjectByName(name),pos=mesh.geometry.attributes.position,q=new Vector3();

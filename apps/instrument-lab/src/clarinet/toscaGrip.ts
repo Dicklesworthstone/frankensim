@@ -1,7 +1,7 @@
 import * as T from "three";
 import { KEYS, WIDTH, type Geometry } from "./engine";
 import type { instrument } from "./instrument";
-import { carpus, forearm, grasp, indexBanks, indexRoll, radii, registerTouch, ringFace, seatThumb,
+import { carpus, closedCrest, forearm, grasp, indexBanks, indexRoll, radii, registerTouch, ringFace, seatRing, seatThumb,
   sideFace, thumbRoll, tissue, type Contact } from "./toscaHand";
 import { airwayAnatomy, reedBack } from "./airwayAnatomy";
 
@@ -23,7 +23,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   const material=new T.MeshStandardMaterial({roughness:.57,metalness:.03});
   // A second subdivision quadruples the changing vertex stream. Choose
   // the topology once at mount to keep camera changes allocation-free.
-  const surface=tissue(group,devicePixelRatio>1.5 && !matchMedia("(pointer: coarse)").matches);
+  const surface=tissue(group,globalThis.devicePixelRatio>1.5 && !matchMedia("(pointer: coarse)").matches);
   const lip=new T.Mesh(new T.SphereGeometry(1,32,24),
     new T.MeshStandardMaterial({color:0xb85a59,roughness:.46}));
   lip.layers.set(1);lip.frustumCulled=false;
@@ -98,14 +98,18 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   const plate=new T.ExtrudeGeometry(outline,{depth:1,bevelThickness:.3,bevelSize:.3,bevelSegments:3});
   plate.translate(0,0,-.5);plate.rotateY(Math.PI/2);
   const sides=batch(plate,4);
-  // A rigid ellipsoid cannot seat against both the ring and the button.
-  const thumbPulp=new T.Mesh(new T.SphereGeometry(1,32,24),
-    new T.MeshStandardMaterial({color:pulp,roughness:.57}));
-  thumbPulp.layers.set(1);thumbPulp.frustumCulled=false;
-  thumbPulp.castShadow=thumbPulp.receiveShadow=true;
-  group.add(thumbPulp);
-  const points=thumbPulp.geometry.getAttribute("position") as T.BufferAttribute;
-  const reference=points.clone(),offsets=Array.from({length:points.count},(_,i)=>3*i);
+  // A rigid ellipsoid would hover above the wire on a loaded ring.
+  const gold=new T.MeshStandardMaterial({color:pulp,roughness:.57});
+  const cushions=new Map([0,1,2,4,5,6].map(id=>{
+    const pad=new T.Mesh(new T.SphereGeometry(1,32,24),gold);
+    pad.name="Ring cushion "+id;
+    pad.layers.set(1);pad.frustumCulled=false;
+    pad.castShadow=pad.receiveShadow=true;
+    group.add(pad);
+    return [id,pad] as const;
+  }));
+  const reference=cushions.get(0)!.geometry.getAttribute("position").clone();
+  const offsets=Array.from({length:reference.count},(_,i)=>3*i);
   function keywork(row:Float32Array){
     for(const [id,{arm,point}] of model.touches){
       const touch=point.clone().applyQuaternion(arm.quaternion).add(arm.position);
@@ -131,7 +135,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       const bank=indexBanks.find(b=>b.minus===id||b.plus===id);
       if(bank){
         const n=normal[bank.hole-1]!;
-        const center=model.centers[bank.hole-1]!.clone().addScaledVector(n,2.1+radii[0]+4.5);
+        const center=model.centers[bank.hole-1]!.clone().addScaledVector(n,closedCrest+radii[0]+4.5);
         center.x+=(id===bank.minus?-1:1)*(sideFace(lift)+.8);
         link(tip,center.clone().addScaledVector(n,-6),silver,1.12,1);
         pose.position.copy(center);
@@ -157,7 +161,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       const id=probe(8);
       let compression=1000*(probe(6)+probe(7));
       const radius=radii[contacts.length]!;
-      let axis:T.Vector3,point:T.Vector3;
+      let axis:T.Vector3,point:T.Vector3,ring:Contact["ring"];
       if(i<0){
         // The rod ends 22 mm below the bore. Model the static support
         // with one millimetre of squash, independent of key effort.
@@ -168,7 +172,9 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         point.addScaledVector(axis,(paddles.has(id)?2.2:1.4)+Math.max(0,-1000*probe(0)));
       }else{
         axis=normal[id-1]!.clone();
-        point=model.centers[id-1]!.clone().addScaledVector(axis,(id===11?0:2.1)+Math.max(0,-1000*probe(0)));
+        const gap=1000*row[WIDTH+145+i*10]!;
+        if(id!==11)ring={...ringFace(model.touches.get(id)!),rim:p.holes[id-1]!.radius*1000,gap};
+        point=model.centers[id-1]!.clone().addScaledVector(axis,(ring?closedCrest:0)+gap);
       }
       // Keep the primary stroke while the side of the index works a
       // second lever. The lateral coordinate is a displacement, not a
@@ -178,7 +184,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       if(flanks)point.x+=flanks.shift;
       const depth=radius-compression;
       const bulge=i<0?0:1000*row[WIDTH+144+i*10]!;
-      contacts.push({center:point.addScaledVector(axis,depth),normal:axis,depth,bulge,id:i,flanks});
+      contacts.push({center:point.addScaledVector(axis,depth),normal:axis,depth,bulge,id:i,flanks,ring});
     }
     const palm=grasp(left,offset,contacts,row.subarray(WIDTH));
     if(!cut){surface.hand(palm);return;}
@@ -195,21 +201,26 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
       const at=shift(shift(shift(wrist,across,(i%4-1.5)*11),long,i<4?10:20),back,i<4?-7:-10);
       oval(at,bone,6.3,5.6,7,long);
     }
-    for(const [j,{bones,width,radius,touch}] of palm.digits.entries()){
+    for(const [j,digit] of palm.digits.entries()){
+      const {bones,width,radius,touch}=digit;
       const path=bones.slice();
       if(j<4)path.unshift(carpus(palm,j));
       const end=path.at(-1)!;
       const lateral=touch.flanks?Math.min(radius,touch.flanks.minus,touch.flanks.plus):radius*.85+touch.bulge;
-      if(touch.thumb){
+      const cushion=cushions.get(touch.id);
+      if(cushion){
+        const points=cushion.geometry.getAttribute("position") as T.BufferAttribute;
         pose.position.copy(end);
         pose.quaternion.setFromUnitVectors(up,touch.normal);
-        pose.scale.set(radius+touch.bulge,touch.depth,radius+touch.bulge);
+        pose.scale.set(touch.thumb?radius+touch.bulge:lateral,touch.depth,
+          (touch.thumb?radius:radius*.86)+touch.bulge);
         pose.updateMatrix();
         points.copyArray(reference.array);
         points.applyMatrix4(pose.matrix);
-        seatThumb(points.array as Float32Array,offsets,touch);
+        if(touch.thumb)seatThumb(points.array as Float32Array,offsets,touch);
+        else seatRing(points.array as Float32Array,offsets,digit);
         points.needsUpdate=true;
-        thumbPulp.geometry.computeVertexNormals();
+        cushion.geometry.computeVertexNormals();
       }else oval(end,pulp,lateral,touch.depth,radius*.86+touch.bulge,touch.normal);
       // The opposed thumb takes the radial side of the wrist. Keep the
       // two runs on opposite faces as they round the carpal arch.
@@ -298,7 +309,7 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         hand(row,true,mode===2);hand(row,false,mode===2);
       }
       surface.update(current===1);
-      thumbPulp.visible=current===2;
+      for(const pad of cushions.values())pad.visible=current===2;
       saved.set(row.subarray(WIDTH,WIDTH+264));saved.set(row.subarray(KEYS,KEYS+24),264);
       lastMode=current;
       for(const m of [joints,shafts,sides]){
