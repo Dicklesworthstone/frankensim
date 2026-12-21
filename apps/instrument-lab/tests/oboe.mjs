@@ -1,6 +1,7 @@
 // Usage: node tests/oboe.mjs SITE_DIR TAKE_DIR CHROMIUM_OR_WEBKIT NEW_SCREENSHOT_PREFIX [GOLD_DIR FOIL_DIR [CANTABILE_DIR [SOAKED_DIR]]]
 // Set PLAYWRIGHT_MODULE to the installed Playwright entry point if needed.
 import assert from "node:assert/strict";
+import { silenceSpeakers } from "./silent-speakers.mjs";
 import { readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { resolve, extname } from "node:path";
@@ -63,6 +64,7 @@ try {
     errors.push(e.message);
     console.log(e.message);
   });
+  await page.addInitScript(silenceSpeakers);
   await page.addInitScript(() => {
     // Observe buffers scheduled on the real graph. Keep the speaker silent.
     window.buffers = [];
@@ -256,9 +258,24 @@ try {
   await page.locator("#plot").press("ArrowRight");
   await page.waitForFunction(() => document.querySelector("#reading").textContent.startsWith("At 0.030 s"));
   await page.click('[data-mode="wave"]');
-  const firstClub = await page.evaluate(() => buffers.length);
-  await page.click("#play");
-  await page.waitForFunction((i) => buffers.length > i, firstClub);
+  const playSeat = async () => {
+    const first = await page.evaluate(() => buffers.length);
+    await page.click("#play");
+    try {
+      await page.waitForFunction((i) => buffers.length > i ||
+        document.querySelector("#notice").textContent.includes("Playback stopped"), first);
+      assert(await page.evaluate((i) => buffers.length > i, first), await page.textContent("#notice"));
+      return first;
+    } catch (error) {
+      console.log("Seat switch", await page.evaluate(() =>
+        ["room", "play", "load", "notice"].map((id) => {
+          const e = document.getElementById(id);
+          return e.value || e.textContent.trim();
+        })));
+      throw error;
+    }
+  };
+  const firstClub = await playSeat();
   const club = await page.evaluate((i) => Array.from(buffers[i].samples.slice(52000, 54000)), firstClub);
   assert.deepEqual(
     club,
@@ -266,9 +283,7 @@ try {
   );
   await page.click("#play");
   await page.selectOption("#room", { index: 1 });
-  const firstHall = await page.evaluate(() => buffers.length);
-  await page.click("#play");
-  await page.waitForFunction((i) => buffers.length > i, firstHall);
+  const firstHall = await playSeat();
   const hall = await page.evaluate((i) => Array.from(buffers[i].samples.slice(52000, 54000)), firstHall);
   assert.deepEqual(
     hall,
@@ -277,9 +292,7 @@ try {
   await page.click("#play");
   for (const channel of [3, 0]) {
     await page.selectOption("#room", { index: channel });
-    const n = await page.evaluate(() => buffers.length);
-    await page.click("#play");
-    await page.waitForFunction((i) => buffers.length > i, n);
+    const n = await playSeat();
     const sample = await page.evaluate((i) => Array.from(buffers[i].samples.slice(52000, 54000)), n);
     assert.deepEqual(
       sample,

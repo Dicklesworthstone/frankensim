@@ -1,11 +1,13 @@
 // G3/G5 · run with SITE_DIR chromium|webkit direct|buffered after build-oboe.
 import assert from "node:assert/strict";
+import { silenceSpeakers } from "./silent-speakers.mjs";
 import http from "node:http";
 import { resolve, extname } from "node:path";
 import { readFileSync } from "node:fs";
 import { instrument } from "../src/oboeLive.worklet.js";
+import { oboeGesture } from "../src/oboeMidi.ts";
 import { frequency } from "../tools/oboe-pitch.mjs";
-const [, , dir, engine, mode] = process.argv;
+const [, , dir, engine, mode, url] = process.argv;
 const { chromium, webkit } = await import(process.env.PLAYWRIGHT_MODULE || "playwright");
 const server = http.createServer((req, res) => {
   const file = resolve(dir, "." + new URL(req.url, "http://localhost").pathname);
@@ -35,29 +37,93 @@ const browser =
       });
 try {
   await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, hasTouch: true });
+  const page = await browser.newPage({ viewport: { width: 1280, height: 850 }, hasTouch: true,
+    userAgent: "frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)",
+  });
   const errors = [],
     assets = [];
   page.on("pageerror", (e) => errors.push(e.message));
   page.on("request", (r) => assets.push(r.url()));
-  // Capture the actual graph at unity gain and leave the speakers silent.
+  await page.addInitScript(silenceSpeakers);
+  // Capture on the audio thread. A delayed paint must not drop samples.
   await page.addInitScript(() => {
     window.capture = [];
-    const connect = AudioNode.prototype.connect;
+    const source = new Blob([`registerProcessor("capture", class extends AudioWorkletProcessor {
+      constructor() {
+        super();
+        this.batch = new Float32Array(2048);
+        this.cursor = 0;
+      }
+      process(inputs) {
+        const block = inputs[0][0];
+        if (!block) return true;
+        this.batch.set(block, this.cursor);
+        this.cursor += block.length;
+        if (this.cursor === this.batch.length) {
+          this.port.postMessage(this.batch);
+          this.cursor = 0;
+        }
+        return true;
+      }
+    })`], { type: "text/javascript" });
+    const add = Worklet.prototype.addModule, connect = AudioNode.prototype.connect;
+    Worklet.prototype.addModule = async function (...args) {
+      await add.call(this, URL.createObjectURL(source));
+      return add.apply(this, args);
+    };
     AudioNode.prototype.connect = function (dest, ...args) {
       if (dest !== this.context.destination) return connect.call(this, dest, ...args);
-      const tap = this.context.createScriptProcessor(2048, 2, 2);
-      tap.onaudioprocess = ({ inputBuffer, outputBuffer }) => {
-        for (let i = 0; i < 2; i++) outputBuffer.getChannelData(i).fill(0);
-        if (capture.length < 140) capture.push(inputBuffer.getChannelData(0).slice());
+      const tap = new AudioWorkletNode(this.context, "capture");
+      window.testContext = this.context;
+      tap.port.onmessage = ({ data }) => {
+        if (capture.length < 150 && (capture.length || data.some(Boolean))) capture.push(data);
       };
       connect.call(tap, dest);
       return connect.call(this, tap);
     };
   });
-  await page.goto("http://127.0.0.1:" + server.address().port + "/oboe-live.html?audio=" + mode);
+  // Exercise the real Web MIDI subscription, decoder, gesture map and
+  // audio paths without asking for a device on the machine running CI.
+  await page.addInitScript((granted) => {
+    const access = Object.assign(new EventTarget(), { inputs: new Map() });
+    window.requests = 0;
+    Object.defineProperty(navigator, "permissions", {
+      configurable: true, value: { query: async () => ({ state: granted ? "granted" : "prompt" }) },
+    });
+    navigator.requestMIDIAccess = async ({ sysex }) => {
+      if (sysex !== false) throw Error("Unexpected SysEx request");
+      window.requests++;
+      if (!granted && window.requests === 1) throw new Error("MIDI permission denied");
+      return access;
+    };
+    window.plug = (id, name) => {
+      const input = Object.assign(new EventTarget(), {
+        id, name, state: "connected", connection: "closed",
+        async open() { this.connection = "open"; return this; },
+      });
+      if (name) access.inputs.set(id, input);
+      else access.inputs.delete(id);
+      access.dispatchEvent(new Event("statechange"));
+    };
+    window.send = (id, bytes) => {
+      const event = Object.assign(new Event("midimessage"), { data: Uint8Array.from(bytes) });
+      access.inputs.get(id).dispatchEvent(event);
+    };
+    plug("a", "Reed keys");
+  }, mode === "direct");
+  const address = url || "http://127.0.0.1:" + server.address().port + "/oboe-live.html";
+  await page.goto(address + "?audio=" + mode);
   await page.waitForSelector('#oboe[data-ready="instrument"]');
   console.log(engine, await page.textContent("#engine"), await page.textContent("#timing"));
+  page.on("console", (m) => { if (m.text().startsWith("Audio buffer")) console.log(m.text()); });
+  await page.evaluate(() => {
+    const status = document.querySelector("#status");
+    new MutationObserver(() => {
+      if (status.classList.contains("warn"))
+        console.log(status.textContent, window.testContext?.currentTime, document.querySelector("#note").textContent,
+          document.querySelector("#device").textContent, document.querySelector("#pa").textContent);
+    }).observe(status, { childList: true });
+  });
   assert((await page.textContent("#engine")).toLowerCase().startsWith(mode));
   for (const [id, value] of [
     ["room", "0"],
@@ -65,11 +131,21 @@ try {
     ["vibrato", "0"],
   ])
     await page.locator("#" + id).fill(value);
+  assert(await page.evaluate(() => window.speakersSilenced));
+  const send = (...messages) => page.evaluate((list) => {
+    for (const message of list) send("a", message);
+  }, messages);
+  const ready = (name) => page.waitForFunction((s) => document.querySelector("#ports").textContent.includes(s), name);
+  if (mode === "direct") {
+    await ready("Reed keys");
+    await send([0x90, 69, 80]);
+    assert(await page.isVisible("#enable"));
+    assert.equal(await page.textContent("#note"), "—");
+    await send([0x90, 69, 0]);
+  } else assert.equal(await page.evaluate(() => requests), 0);
   await page.click("#demo");
   await page.waitForFunction(() => document.querySelector("#note").textContent === "A4");
   await page.waitForFunction(() => document.querySelector("#demo").textContent.includes("Hear"));
-  await page.waitForFunction(() => capture.length >= 118);
-  const got = Float32Array.from(await page.evaluate(() => capture.flatMap((x) => Array.from(x))));
   const wasm = readFileSync(new URL("../src/oboeLive.wasm", import.meta.url));
   const api = new WebAssembly.Instance(new WebAssembly.Module(wasm)).exports;
   const voice = instrument(api);
@@ -77,6 +153,8 @@ try {
   const chunks = [];
   while (voice.active) chunks.push(voice.next().slice(0, 128));
   const wanted = Float32Array.from(chunks.flatMap((x) => Array.from(x)));
+  await page.waitForFunction((n) => capture.length >= n, Math.ceil(wanted.length / 2048) + 1);
+  const got = Float32Array.from(await page.evaluate(() => capture.flatMap((x) => Array.from(x))));
   const at = wanted.findIndex((x) => Math.abs(x) > 0.001);
   const offset = got.indexOf(wanted[at]) - at;
   assert(offset >= 0, "Couldn't locate the first note");
@@ -90,10 +168,40 @@ try {
     }
     return true;
   });
+  if (mismatch >= 0) console.error("First mismatch", {
+    offset, observed: got[offset + mismatch], expected: wanted[mismatch],
+    nextMatch: got.indexOf(wanted[mismatch], offset + mismatch), status: await page.textContent("#status"),
+  });
   assert.equal(mismatch, -1, "Rendered dry microphone mismatch at " + mismatch + " of " + wanted.length);
   console.log("Matched", wanted.length, "consecutive frames including releases, subnormals flushed", flushed);
   assert.equal(api.oboe_block(1 << 23, 5000, 0.0003, 0, 0, 23, 0), 0);
   assert.equal(api.oboe_block(0, 5000, 0.0003, 0, 0, 1, 0.5), 0);
+  // G3/G5. Split a tongue, lip bend, pad change and release across
+  // unrelated render boundaries. Compare the entire microphone and
+  // final probes. Removing a late contact must preserve the prefix.
+  function render(size, contact) {
+    const p = instrument(api);
+    p.play({ key: 9, stamp: 73000 });
+    p.play({ lip: -0.6, travel: 0.5, stamp: 73793 });
+    p.play({ key: 11, stamp: 75113 });
+    if (contact) p.play({ key: 11, tongue: true, stamp: 76591 });
+    p.play({ key: null }, 6809);
+    const samples = new Float32Array(9977 + 119);
+    for (let i = 0; i < 9977; i += size) {
+      const n = Math.min(size, 9977 - i);
+      const packet = p.next(n);
+      samples.set(packet.subarray(0, n), i);
+      if (i + n === 9977) samples.set(packet.subarray(128), 9977);
+    }
+    return samples;
+  }
+  const timed = render(128, true);
+  assert.deepEqual(timed, render(53, true));
+  const plain = render(128, false);
+  assert.deepEqual(timed.subarray(0, 3591), plain.subarray(0, 3591));
+  assert(timed.some((x, i) => i >= 3591 && i < 6809 && x !== plain[i]));
+  assert.equal(api.oboe_span(128, 129), 0);
+  assert.equal(api.oboe_begin(0, 0, 0.0003, 0, 0, 23, 0, 0), 0);
   // Check the measured register for each key on a fresh attack.
   for (let key = 0; key < 25; key++) {
     const player = instrument(api),
@@ -107,8 +215,35 @@ try {
       cents = 1200 * Math.log2(hz / 440) - 100 * (key - 9);
     assert(Math.abs(cents) < 60, "Key " + (key + 60) + " sounded at " + hz + " Hz");
   }
+  // G3. A hard strike plus pressure used to launch low C and E-flat
+  // into other bore modes. Check the quiet end on the same fingerings.
+  const controls = { breath: 1, vibrato: 0, attack: 64 / 127, bend: 0, lip: 0 };
+  for (const key of [0, 3, 9]) for (const hard of [true, false]) {
+    const player = instrument(api);
+    player.play(oboeGesture(key, controls, {
+      velocity: hard ? 1 : 1 / 127, pressure: Number(hard), bend: 0, timbre: 0,
+      expression: 1, modulation: 0, soft: Number(!hard),
+    }));
+    const sustain = new Float32Array(4096);
+    for (let j = 0; j < 154; j++) {
+      const row = player.next();
+      if (j >= 122) sustain.set(row.subarray(0, 128), (j - 122) * 128);
+    }
+    const hz = frequency(sustain);
+    assert(Math.abs(1200 * Math.log2(hz / 440) - 100 * (key - 9)) < 60,
+      "MIDI " + (key + 60) + (hard ? " under pressure" : " with soft pedal") + " sounded at " + hz + " Hz");
+  }
   const note = () => page.textContent("#note");
   await page.keyboard.down("n");
+  if (mode === "buffered") {
+    assert.equal(await page.evaluate(() => requests), 0, "An ordinary key asked for MIDI permission");
+    await page.click("#midi");
+    await ready("denied");
+    assert.equal(await note(), "A4");
+    await page.click("#midi");
+  }
+  await ready("Reed keys");
+  assert.equal(await page.evaluate(() => requests), mode === "direct" ? 1 : 2);
   await page.keyboard.down("q");
   assert.equal(await note(), "C5");
   await page.keyboard.up("q");
@@ -116,6 +251,71 @@ try {
   await page.keyboard.press("Space");
   await page.keyboard.up("n");
   assert.equal(await note(), "—");
+  // A single air column follows the newest finger. Real controller
+  // bytes reach the same microphone through both audio routes.
+  await send([0x90, 59, 127]);
+  assert.match(await page.textContent("#device"), /outside/);
+  assert.equal(await note(), "—");
+  const pressure = (s) => page.waitForFunction((s) => document.querySelector("#pa").textContent === s, s);
+  await send([0x90, 69, 64]);
+  assert.equal(await note(), "A4");
+  assert.match(await page.textContent("#device"), /Reed keys · Ch 1/);
+  await pressure("6.25 kPa");
+  await send([0xd0, 127]);
+  await pressure("6.53 kPa");
+  await send([0xa0, 69, 0]);
+  await pressure("6.25 kPa");
+  await send([0xb0, 67, 127]);
+  await pressure("5.81 kPa");
+  await send([0xb0, 67, 0], [0xb0, 11, 16], [0xb0, 43, 127]);
+  await pressure("2.94 kPa");
+  await send([0xb0, 11, 127], [0xb0, 43, 127]);
+  await pressure("6.25 kPa");
+  await send([0xe0, 0, 96]); // Half wheel, +/-2 on the manager.
+  assert.equal(await note(), "A♯4");
+  await send([0xb0, 101, 0], [0xb0, 100, 0], [0xb0, 6, 6]);
+  assert.equal(await note(), "C5");
+  await send([0xb0, 121, 0], [0x91, 72, 64], [0xe1, 0, 80]); // MPE +12
+  assert.equal(await note(), "C6");
+  await send([0xb0, 123, 0]);
+  assert.equal(await note(), "C6", "All Notes Off crossed a channel");
+  await send([0xb1, 64, 127], [0x81, 72, 94]);
+  assert.equal(await note(), "C6");
+  await send([0xb1, 120, 0]);
+  assert.equal(await note(), "—");
+  await send([0x90, 62, 45], [0xb0, 66, 127], [0x90, 64, 72], [0x90, 62, 0], [0x80, 64, 42]);
+  assert.equal(await note(), "D4");
+  await send([0xb0, 66, 0]);
+  assert.equal(await note(), "—");
+  await page.evaluate(() => plug("b", "Breath box"));
+  await ready("Breath box");
+  await send([0x90, 69, 64]);
+  await page.evaluate(() => send("b", [0xb0, 2, 0]));
+  await pressure("0.00 kPa");
+  await page.evaluate(() => send("b", [0xb0, 2, 64]));
+  await pressure("5.85 kPa");
+  await page.evaluate(() => plug("b"));
+  await pressure("6.25 kPa");
+  await page.keyboard.down("q");
+  await send([0x90, 69, 100], [0xb0, 64, 127], [0x80, 69, 90]);
+  assert.equal(await note(), "A4");
+  await page.evaluate(() => plug("a"));
+  assert.equal(await note(), "C5", "Disconnect lost the typed key");
+  await page.keyboard.up("q");
+  await page.evaluate(() => plug("a", "New input"));
+  await ready("New input");
+  await send([0x9f, 84, 80]);
+  assert.equal(await note(), "C6");
+  await page.evaluate(() => plug("a", "Replacement"));
+  await ready("Replacement");
+  assert.equal(await note(), "—", "Reusing a port ID kept an old note");
+  await send([0x9f, 84, 80]);
+  assert.equal(await note(), "C6");
+  await page.keyboard.press("Escape");
+  assert.equal(await note(), "—");
+  await send([0xbf, 1, 90]);
+  assert.equal(await note(), "—");
+  console.log("PASS MIDI connection, MPE, RPN, note ownership, pedals, measured breath and hotplug");
   const key = (i) => page.locator('[data-key="' + i + '"]');
   const a = await key(0).boundingBox(),
     b = await key(4).boundingBox();

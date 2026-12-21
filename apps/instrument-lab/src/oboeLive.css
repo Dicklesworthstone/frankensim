@@ -27,7 +27,8 @@ nav{top:15px;right:64px;gap:4px}
 #reset{right:16px;top:15px;font-size:18px;padding:2px 9px}
 .caption{left:18px;bottom:13px;color:#c6d6d5;pointer-events:none;font-size:12px;text-shadow:0 1px 3px #000}
 button{min-height:34px;padding:6px 12px;border:1px solid #465352;border-radius:8px;background:#202d2ef0;color:inherit;font:550 13px Inter,sans-serif;cursor:pointer;touch-action:manipulation}
-button:not([data-key]):hover{background:#304243}
+button:disabled{opacity:.48;cursor:not-allowed}
+button:not([data-key]):enabled:hover{background:#304243}
 @media(hover:hover){#keys button:hover{filter:brightness(.9)}}
 button[aria-pressed=true]{background:#1c413e;color:var(--mint);border-color:#57998e}
 :focus-visible{outline:2px solid var(--mint);outline-offset:2px}
@@ -83,6 +84,8 @@ p{max-width:82ch}
   .guide label{gap:12px}
   .actions{width:100%}
   .actions button{flex:auto}
+  .stage{min-height:clamp(202px,30svh,286px)}
+  #oboe{top:38px;height:calc(100% - 53px)}
   .caption{font-size:10px;left:10px;bottom:8px}
   nav{left:7px;right:auto;top:8px}
   #reset{top:8px;right:7px}
@@ -100,8 +103,33 @@ p{max-width:82ch}
   summary{font-size:12px}
   #engine{font-size:10px}
 }
+.startup{text-align:right}
+#retry{margin-top:6px;color:var(--gold)}
+.midi{display:flex;align-items:center;gap:12px;margin-top:16px;color:var(--muted);font:12px/1.6 var(--mono);overflow-wrap:anywhere}
+.midi button{flex:none}
+#device,#enable{color:var(--gold)}
+#technique summary span{margin-left:auto;font:11px var(--mono);color:var(--muted);text-align:right}
+.technique{display:grid;grid-template-columns:repeat(4,minmax(0,1fr)) auto;align-items:center;gap:18px;border-radius:10px;padding:16px;background:#1a2728}
+.technique label{margin:0 0 6px}
+#neutral{align-self:center}
+dl{display:grid;grid-template-columns:minmax(136px,auto) 1fr;max-width:82ch;gap:8px 20px}
+dt{color:var(--mint);font-weight:550}
+dd{margin:0}
+@media(max-width:850px){
+  .technique{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 14px}
+  #neutral{grid-column:1/-1}
+  .midi{flex-wrap:wrap;gap:8px}
+  .midi>div{flex:1 1 160px}
+}
+@media(max-width:600px){
+  .midi{font-size:11px;margin-top:12px}
+  #technique summary span{font-size:10px}
+  dl{grid-template-columns:1fr;gap:4px}
+  dd{margin-bottom:8px}
+}
 @media(max-width:360px){
   nav button{padding-inline:6px}
+  #technique summary span{display:none}
   .panel{gap:6px;padding:10px}
   .read .label{letter-spacing:0}
   #note{font-size:22px}

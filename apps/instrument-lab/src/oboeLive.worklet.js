@@ -59,19 +59,55 @@ export function instrument(api) {
     held = false,
     breath = 1,
     vibrato = 0.45,
+    attack = 5,
+    release = 17,
+    travel = 0,
+    colour = 0,
     pressure = 0;
   let age = 0,
     touch = 0,
     tail = 0,
     clock = 0,
-    packet;
+    remaining = 0,
+    nextPressure = 0,
+    dirty = true,
+    packet = new Float32Array(api.memory.buffer, rest, frames);
   const decay = 84;
   let score = -1,
     left = 0;
-  function play(event) {
+  const events = [];
+  let epoch;
+  // Map DOM timestamps to the sample clock of this breath. The worker
+  // may already have computed a block. Preserve the within-block phase
+  // of a late event and move subsequent events by the same delay.
+  function play(event, frame = clock) {
+    if (event.stop) {
+      events.length = 0;
+      epoch = undefined;
+      frame = clock;
+    } else if (event.stamp !== undefined) {
+      if (epoch === undefined || (!tail && score < 0 && !events.length)) epoch = event.stamp - clock;
+      frame = event.stamp - epoch;
+      if (frame < clock) frame += block * Math.ceil((clock - frame) / block);
+      // Do not replay a long pause in the audio context.
+      if (frame > clock + 36 * block) frame = clock;
+      frame = Math.max(frame, events.at(-1)?.frame ?? clock);
+      epoch = event.stamp - frame;
+    }
+    if (frame < clock || !Number.isSafeInteger(frame) || (events.length && frame < events.at(-1).frame))
+      throw Error("Gestures must be in sample order");
+    if (frame === clock && !events.length) apply(event);
+    else events.push({ frame, event });
+  }
+  function apply(event) {
+    dirty = true;
     if ("breath" in event) breath = event.breath;
     if ("vibrato" in event) vibrato = event.vibrato;
+    if ("attack" in event) attack = event.attack;
+    if ("travel" in event) travel = event.travel;
+    if ("lip" in event) colour = event.lip;
     if (event.demo) {
+      remaining = 0;
       score = 0;
       left = 0;
       return;
@@ -81,8 +117,15 @@ export function instrument(api) {
     finger(event);
   }
   function finger(event) {
+    // Reset the articulation clock on contact, even within a packet.
+    // Finish the minimum onset for an ordinary short tap.
+    if (remaining && (event.key !== null || event.stop || age >= 34)) {
+      pressure += (nextPressure - pressure) * ((block - remaining) / block);
+      remaining = 0;
+    }
     if (event.key === null) {
       if (event.stop) age = 40;
+      release = event.stop ? 8 : (event.release ?? 17);
       held = false;
       return;
     }
@@ -90,14 +133,15 @@ export function instrument(api) {
     // Lift the tongue on a fresh breath. Overlapping keys slur within
     // the register. A light touch separates the two registers.
     const crossing = key < 13 !== event.key < 13;
-    touch = !held || event.tongue ? 5 : crossing ? 3 : 0;
+    touch = !held || event.tongue ? attack : crossing ? Math.max(2, attack - 2) : 0;
     key = event.key;
     held = true;
     tail = decay;
     age = 0;
   }
-  function next() {
-    // Count audio blocks, independent of rendering speed and UI timers.
+  function knot() {
+    // The phrase and jaw targets have a 128-sample control interval
+    // independent of the size or phase of an output packet.
     if (score >= 0 && left-- === 0) {
       if (score === phrase.length) {
         score = -1;
@@ -108,39 +152,78 @@ export function instrument(api) {
         score++;
       }
     }
-    const [mask, p, opening, lip, h = 23, lift = 0] = fingers[key];
+    remaining = block;
+    dirty = true;
+  }
+  function command() {
+    let [mask, p, opening, lip, h = 23, lift = 0] = fingers[key];
+    if (key === 9) {
+      // A4 can start on the next bore mode. Leave holes 9 and 10
+      // uncovered for 19 ms, then close 13 and 17 as breath and lip
+      // approach the sustained fork. The pads still travel in the solve.
+      if (age < 7) mask = 7698176;
+      else if (age < 44) mask = 7697408;
+      const t = Math.min(1, Math.max(0, (age - 35) / 60));
+      const u = t * t * (3 - 2 * t);
+      p = 5600 + u * (p - 5600);
+      opening = 312 + u * (opening - 312);
+      lip = 0.02 + u * (lip - 0.02);
+    }
     const blow = held || age < 34;
     // The tongue stops the jet before the player releases the air.
     // A very short tap gets time to speak. A new note always takes over.
     const stopping = decay - tail;
-    const tongue = blow ? (age < touch ? 0.68 : 0) : stopping < 22 ? 0.68 : 0;
+    const tongue = blow ? (age < touch ? 0.68 : 0) : stopping < release + 5 ? 0.68 : 0;
     const depth = vibrato * Math.min(1, Math.max(0, (age - 48) / 100));
-    const pulse = depth * Math.sin((2 * Math.PI * 5.3 * clock * block) / rate);
-    const effort = breath + 0.038 * pulse;
+    const pulse = depth * Math.sin((2 * Math.PI * 5.3 * clock) / rate);
+    const effort = breath + 0.038 * pulse * Math.min(1, 4 * breath);
     const target = p * effort;
-    if (blow) {
-      pressure += (target - pressure) / Math.max(1, 5 - age);
-      age++;
-    } else {
-      if (stopping >= 3) pressure *= Math.max(0, 1 - 1 / Math.max(1, 17 - stopping));
-      tail--;
-    }
-    clock++;
+    nextPressure = pressure;
+    if (blow) nextPressure += (target - pressure) / Math.max(1, 5 - age);
+    else if (stopping >= 3) nextPressure *= Math.max(0, 1 - 1 / Math.max(1, release - stopping));
     // On the forked A a moving lip readily excites the next bore mode.
     // Keep support steady and pulse the breath on that fingering.
-    const support = key === 9 ? lip : Math.max(0, lip + 0.028 * pulse);
-    const at = api.oboe_block(
-      mask,
-      pressure,
-      opening * 1e-6 * (1 + 0.85 * (effort - 1)),
-      support,
-      tongue,
-      h,
-      lift,
-    );
-    if (!at) throw Error("Air column refused this gesture");
-    if (!packet || packet.buffer !== api.memory.buffer || packet.byteOffset !== at)
-      packet = new Float32Array(api.memory.buffer, at, frames);
+    const support = key === 9 ? lip : Math.max(0, lip + 0.028 * pulse + 0.03 * colour);
+    // Limit jaw travel on the bottom C and forked A. Release the air
+    // without closing the rest opening as the breath controller reaches zero.
+    const jaw = key === 0 ? 0.006 * (travel - colour) : key === 9 ? 0.004 * (colour - travel)
+      : -0.018 * travel - 0.009 * colour;
+    // On low C and E-flat, leave the jaw freer as the player leans in.
+    // Reusing this wider stroke on a soft C can cost the low register.
+    const slope = (key === 0 || key === 3) && effort > 1 ? 1 : 0.85;
+    const gap = 1 + slope * (Math.max(0.8, effort) - 1) + jaw;
+    if (!api.oboe_begin(mask, nextPressure, opening * 1e-6 * gap, support, tongue, h, lift, remaining))
+      throw Error("Air column refused this gesture");
+    dirty = false;
+  }
+  function next(size = block) {
+    if (!(size > 0 && size <= block && Number.isInteger(size))) throw Error("Invalid audio span");
+    let start = 0;
+    while (start < size) {
+      while (events.length && events[0].frame === clock) apply(events.shift().event);
+      const until = events.length ? events[0].frame - clock : size;
+      let count = Math.min(size - start, until);
+      if (tail || score >= 0) {
+        if (!remaining) knot();
+        if (dirty) command();
+        count = Math.min(count, remaining);
+        const at = api.oboe_span(start, start + count);
+        if (!at) throw Error("Cannot advance the air column");
+        if (packet.buffer !== api.memory.buffer || packet.byteOffset !== at)
+          packet = new Float32Array(api.memory.buffer, at, frames);
+        remaining -= count;
+        if (!remaining) {
+          pressure = nextPressure;
+          if (held || age < 34) age++;
+          else tail--;
+        }
+      } else {
+        packet.fill(0, start, start + count);
+        packet.set(idle, block);
+      }
+      start += count;
+      clock += count;
+    }
     return packet;
   }
   return {
@@ -149,7 +232,7 @@ export function instrument(api) {
     play,
     next,
     get active() {
-      return tail > 0 || score >= 0;
+      return tail > 0 || score >= 0 || events.length > 0;
     },
     get demoKey() {
       return score >= 0 ? key : -1;

@@ -1,5 +1,5 @@
 //! Axial microphone and final-state projection for a paired blade.
-//! The browser keeps its three original names at the export boundary.
+//! Whole blocks and sample-timed spans use the same control ramps.
 #![allow(unsafe_code)]
 use super::*;
 use std::cell::RefCell;
@@ -13,6 +13,7 @@ pub extern "C" fn stereo() -> *const f32 {
 struct Player {
     voice: Voice,
     packet: [f32; BLOCK + 119],
+    ramp: Option<(Drive, u32)>,
 }
 thread_local! {
     static PLAYER: RefCell<Option<Player>> = const { RefCell::new(None) };
@@ -53,7 +54,15 @@ pub extern "C" fn init() -> *const f32 {
         packet[i..i + 3].copy_from_slice(&[h.x as f32, (2. * h.radius) as f32, h.chimney as f32]);
         i += 3;
     }
-    PLAYER.with_borrow_mut(|slot| slot.insert(Player { voice, packet }).packet.as_ptr())
+    PLAYER.with_borrow_mut(|slot| {
+        slot.insert(Player {
+            voice,
+            packet,
+            ramp: None,
+        })
+        .packet
+        .as_ptr()
+    })
 }
 
 /// One 48 kHz block from the on-axis receiver and a final probe row.
@@ -68,31 +77,76 @@ pub extern "C" fn block(
     hole: usize,
     lift: f64,
 ) -> *const f32 {
-    if hole > 23
+    if !begin(pads, pascals, opening, support, tongue, hole, lift, BLOCK) {
+        return std::ptr::null();
+    }
+    span(0, BLOCK)
+}
+
+/// Start a fresh interval at the *current* air and lip state. A command
+/// can interrupt an unfinished ramp but cannot change any earlier sample.
+#[unsafe(export_name = "oboe_begin")]
+pub extern "C" fn begin(
+    pads: u32,
+    pascals: f64,
+    opening: f64,
+    support: f64,
+    tongue: f64,
+    hole: usize,
+    lift: f64,
+    frames: usize,
+) -> bool {
+    if !(1..=BLOCK).contains(&frames)
+        || hole > 23
         || (hole < 23 && (pads & (1 << hole) == 0 || !(0.0..=1.).contains(&lift)))
         || !(0.0..=2.5).contains(&support)
     {
-        return std::ptr::null();
+        return false;
     }
     PLAYER
         .with_borrow_mut(|slot| {
-            let Player { voice: v, packet } = slot.as_mut()?;
+            let Player { voice: v, ramp, .. } = slot.as_mut()?;
             v.gesture(pads, pascals, opening, tongue).ok()?;
             v.lip_support(support).ok()?;
             if hole < 23 {
                 v.shade(hole, lift).ok()?
             }
             let drive = Drive {
-                period: BLOCK as u32,
+                period: frames as u32,
                 pressure: [v.pressure, pascals],
                 opening: [v.opening, opening],
             };
-            for i in 0..BLOCK {
+            *ramp = Some((drive, 0));
+            Some(())
+        })
+        .is_some()
+}
+
+/// Write [start, end) in the packet, advancing exactly that many frames.
+/// Packet offsets never change the phase of the current control interval.
+#[unsafe(export_name = "oboe_span")]
+pub extern "C" fn span(start: usize, end: usize) -> *const f32 {
+    if start >= end || end > BLOCK {
+        return std::ptr::null();
+    }
+    PLAYER
+        .with_borrow_mut(|slot| {
+            let Player {
+                voice: v,
+                packet,
+                ramp,
+            } = slot.as_mut()?;
+            let (drive, phase) = ramp.as_mut()?;
+            if *phase + (end - start) as u32 > drive.period {
+                return None;
+            }
+            for i in start..end {
                 let s = v
-                    .integrate::<false>(Some((drive, i as u32)), |_, _, _| {})
+                    .integrate::<false>(Some((*drive, *phase)), |_, _, _| {})
                     .ok()?;
+                *phase += 1;
                 packet[i] = (s.microphone / 20.) as f32;
-                if i + 1 == BLOCK {
+                if i + 1 == end {
                     let row = &mut packet[BLOCK..];
                     row[..5].copy_from_slice(
                         &[s.mouth, s.inlet, s.reed.gap, s.reed.jet, s.bell_flow].map(|x| x as f32),

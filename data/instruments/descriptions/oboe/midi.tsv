@@ -1,0 +1,16 @@
+MIDI 1.0 input	Wet double reed player action	Calibration
+Note on 60–84 (C4–C6)	The latest press selects the fingering, pressure, lip support and resting slit in apps/instrument-lab/src/oboeLive.worklet.js. Releasing returns to the last held note. Ignore notes outside the range.	UNCALIBRATED
+Velocity v (1–127)	Lift the tongue after round(7 − 4v/127) blocks of 128 samples at 48 kHz on an attack. Adjust blowing effort by 0.06(v − 64)/127. Single-register overlaps slur.	UNCALIBRATED
+Release velocity v (0–127)	Tongue the release and let the pressure fall by block round(22 − 10v/127). Note on at zero means release. Very short taps have a minimum blowing time of 34 blocks.	UNCALIBRATED
+CC1 and CC33	Increase vibrato depth from the slider setting to full travel. Pulse breath at 5.3 Hz by up to 3.8 percentage points and lip support by up to 0.028 except on A4.	UNCALIBRATED
+CC2 and CC34	Breath input x from 0 to 1 multiplies the pressure setting by min(1, 4x) × (0.87 + 0.13x). Zero cuts the air.	UNCALIBRATED
+CC11 and CC43	Expression applies a second factor using the same curve as breath. With no controller both factors are 1.	UNCALIBRATED
+Channel and key pressure	Increase blowing effort by up to 0.045. Key pressure replaces pressure on that channel for the key. Overall effort is limited to 1.08 before vibrato.	UNCALIBRATED
+Bend and RPN 0	Move through adjacent fingerings within C4–C6. Half a semitone of residual wheel travel moves the jaw by up to 1.8% of the rest opening, 0.6% on C4 and 0.4% on A4. Air column pitch is an output.	UNCALIBRATED
+CC74	Move the lips about neutral 64. Vary the opening by up to 0.9%, 0.6% on C4 and 0.4% on A4. Vary support by up to 0.03 except on A4.	UNCALIBRATED
+MPE and RPN 6	Combine member and zone gestures using src/live/monophonicMidi.ts. Initially channel 1 manages channels 2–16. The initial bend ranges are 2 and 48 semitones respectively. A separate controller can supply breath or pedals.	UNCALIBRATED
+CC64	At positions 64–127 hold released notes. Below 64 multiply release speed by 1 − 2 × position/127.	UNCALIBRATED
+CC66	Hold only fingerings physically down when the pedal crosses 64.	UNCALIBRATED
+CC67	Ease blowing effort by up to 0.07.	UNCALIBRATED
+CC120 and CC123	Drop the sending channel’s notes including pedal holds. Return to a remaining held note or cut the breath.	UNCALIBRATED
+CC121	Reset controls and release pedals on this channel. Retain keys still physically held.	UNCALIBRATED

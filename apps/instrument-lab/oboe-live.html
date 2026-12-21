@@ -15,7 +15,8 @@
   </header>
   <section class="heading">
     <h1>Oboe<span>.</span> <em>Live</em></h1>
-    <div id="status" role="status">Preparing the reed…</div>
+    <div class="startup"><div id="status" role="status">Preparing the reed…</div>
+      <button id="retry" hidden>Reload &amp; retry</button></div>
   </section>
   <div class="desk">
     <section class="stage" aria-label="Live instrument">
@@ -36,7 +37,7 @@
       <canvas id="trace" aria-label="Last 21 milliseconds of dry microphone pressure"></canvas>
       <div class="ends"><span id="pa">0.00 kPa</span><span>21 ms · ±1 Pa</span></div>
       <label for="breath">Breath <output id="pressure"></output></label>
-      <input type="range" id="breath" min="92" max="108" value="100">
+      <input type="range" id="breath" min="0" max="108" value="100">
       <label for="vibrato">Vibrato <output id="depth"></output></label>
       <input type="range" id="vibrato" value="45">
       <label for="room">Room <output id="mix"></output></label>
@@ -55,12 +56,40 @@
     <div id="keys" role="group" aria-label="Two octaves from middle C"></div>
     <div class="guide"><span>Lower octave · Z to M</span><label for="level">Volume <input id="level" type="range" min="0" max="6" step="0.1" value="4"></label><span>Upper octave · Q to I</span></div>
   </section>
+  <section class="midi" aria-label="MIDI controller">
+    <button id="midi" aria-pressed="false">Connect MIDI</button>
+    <div><div id="ports" role="status">MIDI · C4 to C6 · All channels</div><span id="device"></span></div>
+    <button id="enable" hidden>Enable sound</button>
+  </section>
+  <details id="technique">
+    <summary>Playing technique <span>Attack · Release · Bend · Lip</span></summary>
+    <div class="technique">
+      <div><label for="attack">Attack <output id="strike"></output></label>
+        <input type="range" id="attack" min="1" max="127" value="64"></div>
+      <div><label for="release">Release <output id="lift"></output></label>
+        <input type="range" id="release" max="127" value="64"></div>
+      <div><label for="bend">Bend <output id="slide"></output></label>
+        <input type="range" id="bend" min="-2" max="2" step="0.01" value="0"></div>
+      <div><label for="lip">Lip <output id="colour"></output></label>
+        <input type="range" id="lip" min="-100" max="100" value="0"></div>
+      <button id="neutral">Reset player</button>
+    </div>
+    <p>Hold a note and try a slow bend. A small motion works the lips. A wider one changes fingering. The wheel marks your gesture in semitones. Watch the measured pitch to see how the air responds. At low breath the reed may fall silent.</p>
+    <p>MIDI 1.0 and MPE · These player settings are uncalibrated. The last key takes the air. Release it to return to the previous fingering.</p>
+    <dl>
+      <dt>Notes 60–84</dt><dd>Choose a fingering. Strike speed sets the tongue lift and breath. Release speed sets the breath taper.</dd>
+      <dt>Breath &amp; expression</dt><dd>CC2 and CC11 shape blowing pressure. Either can cut the air. Aftertouch adds pressure. CC1 adds vibrato. Fine controls use CC34, 43 and 33.</dd>
+      <dt>Bend &amp; colour</dt><dd>The wheel follows the controller’s bend range. CC74 moves the lip. MPE adds each note’s bend, pressure and colour to its zone’s controls.</dd>
+      <dt>Pedals</dt><dd>CC64 slows release, then holds a fingering at half travel. CC66 catches only keys already down. CC67 eases the breath.</dd>
+    </dl>
+  </details>
   <details>
     <summary>Inside the instrument <span id="engine">Live physics · 48 kHz</span></summary>
     <p>One wet double reed, one air column. Try holding <kbd>N</kbd> and pressing <kbd>Q</kbd>, then lift <kbd>Q</kbd> to return. Tap Space to interrupt the air with the tongue. The lower row starts at C4, the upper at C5. Use the row above each for sharps. Escape stops the sound.</p>
     <p>The keys choose fingerings and a player’s breath and lip settings. Six pressure solves per sample move the cane and the air in 304 cells, with 23 moving vents. The microphone hears the resulting vibration. Its measured pitch can drift, split or jump a register. The pitch display never corrects it.</p>
     <p>Breath also changes lip opening. Vibrato grows on sustained notes. Room blends a microphone 50 cm beyond the bell with a spaced pair in a small club, computed from the same signal and a simulated room response. The dry signal uses 20 Pa full scale. The live player and room differ from the Partita. No recorded notes are loaded.</p>
     <p>Aperture is the area-equivalent height of the slit. Volume sets one monitor gain for every key, initially 4×. Set it to 1 for the original microphone level.</p>
+    <p>For live play the mouth shape is fixed. The room uses one source at the bell. The Partita also follows the separate outlets along the bore. The player times gestures in samples. A late command waits for the next available point in the same 128-frame cycle. It cannot change sound already in the queue.</p>
     <p><span id="timing"></span> Direct audio follows the keyboard on the audio thread. Buffered audio lets the solver work up to 96 ms ahead to absorb short delays. <a id="latency"></a></p>
     <p id="renderer"></p>
   </details>

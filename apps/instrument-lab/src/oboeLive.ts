@@ -2,6 +2,10 @@ import "./oboeLive.css";
 import source from "./oboeLive.worklet.js?raw";
 import wasm from "./oboeLive.wasm?url";
 import { createOboeStage } from "./oboeStage";
+import { midiPermission } from "./live/midiInput";
+import { listenToMidi } from "./live/midiPorts";
+import { monophonicMidi, type Held } from "./live/monophonicMidi";
+import { oboeGesture } from "./oboeMidi";
 // @ts-expect-error Shared post-solve autocorrelation in the Partita packer.
 import { frequency } from "../tools/oboe-pitch.mjs";
 
@@ -26,6 +30,7 @@ let context: AudioContext | undefined,
 let stage: Awaited<ReturnType<typeof createOboeStage>> | undefined;
 let view = "instrument",
   probe: Float32Array,
+  idle: Float32Array,
   playing = false,
   failed = false,
   gaps = 0;
@@ -34,19 +39,31 @@ let frame = 0,
   pitchTime = 0;
 let signal = new Float32Array(1024);
 
+function clearSignal() {
+  playing = false;
+  signal.fill(0);
+  probe = idle;
+  el("hz").textContent = "— Hz";
+  repaint();
+}
 function fail() {
   if (failed) return;
   failed = true;
   worker.terminate();
   void context?.close();
-  pending.length = 0;
   stop();
-  demo.disabled = true;
-  playing = false;
-  repaint();
-  status.textContent = "Audio unavailable · Reload in a current browser over HTTPS or localhost";
+  subscription?.dispose();
+  subscription = undefined;
+  el("ports").textContent = "MIDI off · Audio unavailable";
+  el("enable").hidden = true;
+  for (const button of [...buttons, demo, midi, el("tongue") as HTMLButtonElement]) button.disabled = true;
+  midi.setAttribute("aria-pressed", "false");
+  el("retry").hidden = false;
+  clearSignal();
+  status.textContent = "Audio unavailable · Use HTTPS or localhost";
   status.className = "warn";
 }
+el("retry").onclick = () => location.reload();
 const route = new URL(location.href);
 const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | null }>((resolve, reject) => {
   worker.onerror = () => {
@@ -60,7 +77,7 @@ const ready = new Promise<{ impulse: Float32Array; module: WebAssembly.Module | 
       fail();
       return;
     }
-    probe = data.idle;
+    probe = idle = data.idle;
     repaint();
     resolve(data);
     const direct = !!data.module;
@@ -151,24 +168,42 @@ function mix() {
     dry.gain.setTargetAtTime(1 - value, context.currentTime, 0.012);
   }
 }
+let midiTime: number | undefined;
 function gesture(data: object) {
-  if (failed) return;
-  if (connected) connected.postMessage(data);
-  else pending.push(data);
+  if (!failed && connected) {
+    const stamp = Math.round((midiTime ?? performance.now()) * 48);
+    connected.postMessage({ ...data, stamp });
+  }
 }
 let connected: Worker | MessagePort | undefined;
-const pending: object[] = [];
+const attack = input("attack"), lift = input("release"), bend = input("bend"), lip = input("lip");
+const controls = () => ({
+  breath: breath.valueAsNumber / 100,
+  vibrato: vibrato.valueAsNumber / 100,
+  attack: attack.valueAsNumber / 127,
+  bend: bend.valueAsNumber,
+  lip: lip.valueAsNumber / 100,
+});
 function expression() {
   el("pressure").textContent = breath.value + "%";
   el("depth").textContent = vibrato.value + "%";
-  if (context) gesture({ breath: breath.valueAsNumber / 100, vibrato: vibrato.valueAsNumber / 100 });
+  el("strike").textContent = attack.value;
+  el("lift").textContent = lift.value;
+  el("slide").textContent = bend.value + " st";
+  el("colour").textContent = lip.value + "%";
+  if (connected) update();
 }
 room.oninput = mix;
 const level = input("level");
 level.oninput = () => {
   if (monitor && context) monitor.gain.setTargetAtTime(level.valueAsNumber, context.currentTime, 0.012);
 };
-breath.oninput = vibrato.oninput = expression;
+const playerControls = [breath, vibrato, attack, lift, bend, lip];
+for (const slider of playerControls) slider.oninput = expression;
+el("neutral").onclick = () => {
+  for (const slider of playerControls) slider.value = slider.defaultValue;
+  expression();
+};
 mix();
 expression();
 async function connect(ctx: AudioContext) {
@@ -190,7 +225,7 @@ async function connect(ctx: AudioContext) {
     bridge.port2.close();
   } else node.port.postMessage(bridge.port2, [bridge.port2]);
   node.port.onmessage = ({ data }) => {
-    if (failed) return;
+    if (failed || ctx.state !== "running") return;
     if (data === "underrun") {
       status.textContent = "Audio buffer ran dry × " + ++gaps;
       status.className = "warn";
@@ -226,8 +261,13 @@ async function connect(ctx: AudioContext) {
   connected = module ? node.port : worker;
   status.textContent = "Live · 48 kHz";
   status.className = "live";
-  for (const event of pending) connected.postMessage(event);
-  pending.length = 0;
+  el("enable").hidden = true;
+  device.textContent = "";
+  // A download or a permission dialog can outlast several taps. Start
+  // from the keys still held, without replaying earlier movements.
+  active = undefined;
+  update();
+  if (audition) gesture({ demo: true });
 }
 function start() {
   if (failed) return false;
@@ -238,8 +278,17 @@ function start() {
   try {
     context = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
     status.textContent = "Starting audio…";
+    context.onstatechange = () => {
+      if (!connected || failed) return;
+      const paused = context?.state !== "running";
+      if (paused) {
+        stop();
+        clearSignal();
+      }
+      el("enable").hidden = !paused;
+      status.textContent = paused ? "Audio paused" : "Live · 48 kHz";
+    };
     void connect(context).catch(fail);
-    expression();
     return true;
   } catch {
     fail();
@@ -251,7 +300,10 @@ const names = "C C♯ D D♯ E F F♯ G G♯ A A♯ B".split(" ");
 const letters = "ZSXDCVGBHNJMQ2W3ER5T6Y7UI";
 const buttons: HTMLButtonElement[] = [];
 const mapping = new Map<string, number>();
-const held = new Map<string, number>();
+const held = new Map<string, Held>();
+let active: ReturnType<typeof oboeGesture> | undefined;
+let previousOwner = "";
+let resetting = false;
 const drags = new Set<number>();
 let activation = 0;
 let white = 0;
@@ -277,7 +329,7 @@ for (const [i, letter] of [...letters].entries()) {
   buttons.push(b);
   keyboard.append(b);
 }
-const current = () => Array.from(held.values()).at(-1) ?? null;
+const current = () => Array.from(held.values()).at(-1);
 function highlight(key: number | null) {
   for (const [i, b] of buttons.entries()) {
     b.classList.toggle("down", heldHas(i));
@@ -285,12 +337,8 @@ function highlight(key: number | null) {
   }
   el("note").textContent = key === null ? "—" : buttons[key]!.querySelector("small")!.textContent;
 }
-function show(key: number | null, tongue = false, stop = false) {
-  highlight(key);
-  if (context) gesture({ key, tongue, stop });
-}
 function heldHas(i: number) {
-  for (const k of held.values()) if (k === i) return true;
+  for (const finger of held.values()) if (!finger.read && finger.note === i + 60) return true;
   return false;
 }
 let audition = false,
@@ -301,18 +349,13 @@ function cancelDemo() {
   demo.textContent = "▶ Hear a phrase";
 }
 function press(id: string, key: number) {
-  if (held.get(id) === key || !start()) return;
-  if (audition) cancelDemo();
+  if (held.get(id)?.note === key + 60 || !start()) return;
   held.delete(id);
-  held.set(id, key);
-  show(key);
+  held.set(id, { note: key + 60 });
+  update();
 }
 function release(id: string) {
-  const before = current();
-  if (!held.delete(id)) return;
-  const after = current();
-  if (before !== after) show(after);
-  else highlight(after);
+  if (held.delete(id)) update();
 }
 function stop() {
   cancelDemo();
@@ -320,16 +363,141 @@ function stop() {
   // Pointer capture survives Escape and can outlive focus. Require a
   // new press before a drag can play again, even after leaving the keys.
   drags.clear();
-  if (!connected) {
-    pending.length = 0;
-    expression();
-  }
-  show(null, false, true);
+  resetting = true;
+  subscription?.reset();
+  resetting = false;
+  previousOwner = "";
+  active = undefined;
+  el("device").textContent = "";
+  highlight(null);
+  gesture({ key: null, stop: true });
 }
 function tongue() {
-  const k = current();
-  if (k !== null) show(k, true);
+  if (current()) update(true);
 }
+const midi = el("midi") as HTMLButtonElement;
+const ports = el("ports"), device = el("device"), enable = el("enable");
+let subscription: ReturnType<typeof listenToMidi> | undefined;
+let requested = false;
+let shownCount = 0;
+
+// Both keyboards and the pointers share the same ordered set of fingers.
+// Moving a control on a held note must not start another breath.
+function update(tongue = false, releaseVelocity?: number, cancel?: string) {
+  if (resetting || failed) return;
+  const owner = Array.from(held.keys()).at(-1);
+  const finger = owner === undefined ? undefined : held.get(owner);
+  const cut = cancel !== undefined && previousOwner.startsWith(cancel);
+  if (owner === undefined || !finger) {
+    if (active || cut) {
+      const speed = releaseVelocity ?? lift.valueAsNumber / 127;
+      gesture({ key: null, release: Math.round(22 - 10 * speed), stop: cut });
+      active = undefined;
+      highlight(null);
+      device.textContent = "";
+    } else if (!cancel) {
+      const { key: _, ...rest } = oboeGesture(0, controls());
+      gesture(rest);
+    }
+    return;
+  }
+  if (audition) cancelDemo();
+  const next = oboeGesture(finger.note - 60, controls(), finger.read?.());
+  const { key, ...shape } = next;
+  if (!active || key !== active.key || tongue) gesture({ ...next, tongue });
+  else if (active.breath !== next.breath || active.vibrato !== next.vibrato ||
+           active.travel !== next.travel || active.lip !== next.lip || active.attack !== next.attack) gesture(shape);
+  if (shownCount !== held.size || owner !== previousOwner || key !== active?.key || cancel) highlight(key);
+  shownCount = held.size;
+  previousOwner = owner;
+  active = next;
+  const info = finger.device ? finger.device + " · Breath " + Math.round(100 * next.breath) + "%" : "";
+  if (device.textContent !== info) device.textContent = info;
+}
+const attach = monophonicMidi(held, {
+  available() {
+    if (failed || document.hidden) return false;
+    if (connected && context?.state === "running") return true;
+    enable.hidden = false;
+    device.textContent = context ? "Waiting for sound · Play again when live" : "Enable sound, then play a note";
+    return false;
+  },
+  supports: (note) => note >= 60 && note <= 84,
+  outside(name, note) {
+    device.textContent = name + " · Note " + note + " is outside C4–C6";
+  },
+  changed: update,
+});
+
+function midiButton(on: boolean) {
+  midi.setAttribute("aria-pressed", String(on));
+  midi.textContent = on ? "Disconnect MIDI" : "Connect MIDI";
+}
+function connectMidi() {
+  if (failed || subscription || midi.hidden) return;
+  requested = true;
+  midiButton(true);
+  let refused = false;
+  const input = listenToMidi((id, name) => {
+    const player = attach(id, name);
+    return {
+      reset: player.reset,
+      accept(message, time) {
+        // Several messages can arrive on the same turn of the UI thread.
+        // Keep the interval between their original Web MIDI timestamps.
+        midiTime = time;
+        try {
+          player.accept(message, time);
+        } finally {
+          midiTime = undefined;
+        }
+      },
+    };
+  }, (text, denied) => {
+    ports.textContent = text;
+    if (denied) {
+      refused = true;
+      midiButton(false);
+      subscription?.dispose();
+      subscription = undefined;
+      if (!context) enable.hidden = true;
+    }
+  });
+  if (refused) input.dispose();
+  else subscription = input;
+}
+midi.onclick = () => {
+  if (subscription) {
+    subscription.dispose();
+    subscription = undefined;
+    midiButton(false);
+    ports.textContent = "MIDI disconnected";
+    device.textContent = "";
+    enable.hidden = !connected || context?.state === "running";
+  } else {
+    connectMidi();
+    start();
+  }
+};
+enable.onclick = () => {
+  if (start()) {
+    enable.hidden = true;
+    device.textContent = "";
+  }
+};
+if (typeof navigator.requestMIDIAccess !== "function") {
+  requested = true;
+  midi.hidden = true;
+  ports.textContent = "MIDI unavailable here · Use the keys or touch";
+} else {
+  void midiPermission().then((state) => {
+    if (!requested && state === "granted") {
+      connectMidi();
+      if (subscription && !context) enable.hidden = false;
+    }
+  });
+}
+
 el("tongue").onclick = tongue;
 el("stop").onclick = stop;
 window.addEventListener("blur", stop);
@@ -342,7 +510,15 @@ window.addEventListener("keydown", (e) => {
     stop();
     return;
   }
-  if (e.code === "Space" && current() !== null) {
+  // A focused piano key has a real down/up lifetime. Prevent its
+  // synthetic click from starting a second 350 ms assistive tap.
+  const focusKey = (e.target as HTMLElement)?.dataset?.key;
+  if (focusKey !== undefined && ["Enter", "NumpadEnter", "Space"].includes(e.code)) {
+    e.preventDefault();
+    if (!e.repeat) press(e.code, Number(focusKey));
+    return;
+  }
+  if (e.code === "Space" && current()) {
     e.preventDefault();
     if (!e.repeat) tongue();
     return;
@@ -391,5 +567,6 @@ demo.onclick = () => {
   if (!start()) return;
   audition = true;
   demo.textContent = "■ End phrase";
+  update();
   gesture({ demo: true });
 };
