@@ -446,20 +446,13 @@ pub(super) fn row(omega: f64, impedance: Vec<C64>, n: usize, route: &'static str
 /// Measured reciprocity defect and normalized smallest Hermitian-part
 /// eigenvalue. The Hermitian part is diagonalized through its real symmetric
 /// embedding `[[Re H, -Im H], [Im H, Re H]]`, whose spectrum is that of `H`
-/// with every eigenvalue doubled.
+/// with each eigenvalue appearing twice. Undefined diagnostics are NaN.
 #[must_use]
 pub fn reciprocity_and_passivity(impedance: &[C64], n: usize) -> (f64, f64) {
     let norm = det::sqrt(impedance.iter().map(|z| z.norm_sq()).sum::<f64>());
-    let mut embedding = vec![0.0; 4 * n * n];
-    for a in 0..n {
-        for b in 0..n {
-            let h = (impedance[a * n + b] + impedance[b * n + a].conj()).scale(0.5);
-            embedding[a * 2 * n + b] = h.re;
-            embedding[(a + n) * 2 * n + b + n] = h.re;
-            embedding[a * 2 * n + b + n] = -h.im;
-            embedding[(a + n) * 2 * n + b] = h.im;
-        }
-    }
+    let Ok(embedding) = fs_phs::harmonic::impedance::power_form(impedance, n) else {
+        return (f64::NAN, f64::NAN);
+    };
     let (values, _) = fs_la::eigen::jacobi_eigh(&embedding, 2 * n);
     (reciprocity_defect(impedance, n), values[0] / norm)
 }

@@ -20,6 +20,8 @@ use fs_math::c64::C64;
 
 /// Small-signal analysis at an admitted equilibrium of the original nonlinear storage.
 pub mod equilibrium;
+/// Sampled multiport power and reciprocal projection in conjugate coordinates.
+pub mod impedance;
 mod frequency;
 mod mixed;
 mod parameter;

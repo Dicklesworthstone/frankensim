@@ -1068,6 +1068,10 @@ Each row reports two measured quantities:
 - `passivity_margin`, the smallest eigenvalue of `(Z + Z^H)/2` over
   `||Z||_F`.
 
+The aperture calculation uses `fs_phs::harmonic::impedance::power_form`
+on the original sample, including imaginary cross-port terms. A malformed
+or unrepresentable form returns undefined diagnostics (NaN).
+
 `volume_gains[a] = SUM_i A_i shape_a(i)` [m³ per m/s] converts generalized
 velocity to volume flow. `acoustic(row)` returns the acoustic matrix
 `Z[a][b] / (q_a q_b)` [Pa s/m³] and refuses a zero gain. For indicator shapes

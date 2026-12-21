@@ -1,5 +1,37 @@
 # fs-phs — Contract
 
+## Mechanical reactions and moving pressure faces
+
+`mechanical::MutualLoad` checks the full inertance and resistance matrices
+with the diagonal self loads supplied by each side. It applies the two
+cross reactions using a single matrix and its transpose for each law.
+The owners retain the self terms. G1 checks the relative forces, stored
+energy rate and dissipation of two carriages. G3 checks a collective
+instability that pairwise checks miss. This is an instantaneous law.
+It gives no stability bound for a chosen time step.
+
+`mechanical::PressureQuad` projects the mean motion of four ordered
+vertices onto their signed area vector, scaled by a covered fraction.
+The transpose distributes pressure equally to the four vertices.
+G1 compares mechanical and hydraulic power on an inclined tank wall.
+The fraction weights the whole-face mean and does not resolve gradients
+inside a partly covered face.
+
+## Sampled multiport impedances
+
+`harmonic::impedance` accepts a finite square Z relating peak effort and
+flow phasors by e = Z v. The real embedding of (Z + Zᴴ)/2 uses all real
+parts followed by all imaginary parts. Its quadratic form, divided by two,
+gives cycle-mean power. `require_passive` uses the resistance matrix PSD
+tolerance for this sample. G1 excites a two-port with quadrature currents
+and checks signed power against the original voltage and current at each port.
+
+`reciprocal_part` separately returns (Z + Zᵀ)/2 and reports transpose defect
+and least projected resistance relative to the original Frobenius norm.
+The zero matrix reports two zeros. G3 checks uniform rescaling. The caller
+owns comparable port units and admission of the projection. A reciprocal
+part can still be active. Neither check certifies a fitted model or a band.
+
 ## Sparse quadratic port-Hamiltonian blocks (`sparse::SparsePortHamiltonian`)
 
 `sparse::SparsePortHamiltonian` represents `dx/dt = (J - R) Q x + G u`, `y = G^T Q x`,
