@@ -941,27 +941,9 @@ neither)"),
 }
 
 fn pick_oversample(ins: &mut Instrument, max_ratio: f64) -> Result<usize, String> {
-    let (lam, who) = ins.admission_rate2();
-    let structural = (lam - ins.gas_admission_rate2(ins.rate)
-        - ins.viscosity_admission_rate2(ins.rate) - ins.link_admission_rate2(ins.rate)).max(0.0);
-    // Finer spatial meshes need smaller time steps (plate bending scales as
-    // h^-4). Extend the bounded clock search, retaining the same CFL margin
-    // and every previously admitted rate; never coarsen the physical grid.
-    for os in [1usize, 2, 3, 4, 6, 8, 12, 16, 24, 32] {
-        let rate = OUT_RATE * os as f64;
-        if rate < ins.rate { continue; }
-        let k = 1.0 / rate;
-        // Explicit radiation's contribution is 2 D / dt, so it must use
-        // this candidate's clock rather than the instrument's original rate.
-        let candidate = structural + ins.gas_admission_rate2(rate)
-            + ins.viscosity_admission_rate2(rate) + ins.link_admission_rate2(rate);
-        if k * k * candidate / 4.0 <= max_ratio {
-            ins.rate = rate;
-            ins.validate_bending_loss_clock()?;
-            return Ok(os);
-        }
-    }
-    Err(format!("{who}: leapfrog unstable even at 32x oversampling"))
+    let os = ins.select_substeps(OUT_RATE, &[1, 2, 3, 4, 6, 8, 12, 16, 24, 32], max_ratio)?;
+    ins.rate = OUT_RATE * os as f64;
+    Ok(os)
 }
 
 #[test]

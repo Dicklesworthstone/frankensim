@@ -673,6 +673,22 @@ fn g1_bending_viscosity_has_the_sourced_tensor_power_and_physical_orientation() 
 }
 
 #[test]
+fn g0_substeps_check_the_candidate_band_before_changing_the_clock() {
+    let source = pack_with_viscosity(
+        "band-limited plate", 1390.0, 4e9, Some(0.3),
+        Some(([8e4, 6e4, 3e4, 1e4, 4e3, -3e3], (0.0, 2e5), false)),
+    );
+    let mut ins = Instrument::new(48_000.0);
+    ins.add(viscous_plate(&viscous_binding(&source, 0.23), Edge::Clamped));
+    ins.validate_bending_loss_clock().unwrap();
+    // The source uses cyclic Hz. The 192 kHz Nyquist fits, 384 kHz does not.
+    assert_eq!(ins.select_substeps(48_000.0, &[8, 16], 0.6).unwrap(), 8);
+    let error = ins.select_substeps(48_000.0, &[16], 0.6).unwrap_err();
+    assert!(error.contains("Nyquist 384000 Hz"), "{error}");
+    assert_eq!(ins.rate, 48_000.0);
+}
+
+#[test]
 fn g0_centered_material_dissipation_closes_the_actual_staggered_energy() {
     let source = pack_with_viscosity(
         "passive viscosity",

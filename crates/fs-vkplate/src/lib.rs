@@ -2840,6 +2840,29 @@ mod link_clock_tests {
     use super::*;
 
     #[test]
+    fn g3_substeps_follow_the_mount_not_the_output_clock() {
+        let mut ins = Instrument::new(1_000.0);
+        ins.add(Body::point("slide", 2.0));
+        ins.links.push(Link { a: (0, 0), b: None, k: 12e6, c: 4_000.0 });
+        // K/(4 m f²) + C/(2 m f) = 0.875 at 2 kHz and 0.5 at 3 kHz.
+        for (output, choices, expected) in [
+            (1_000.0, &[1, 2, 3, 5][..], 3),
+            (500.0, &[1, 4, 6][..], 6),
+        ] {
+            assert_eq!(ins.select_substeps(output, choices, 0.6).unwrap(), expected);
+        }
+        assert_eq!(ins.rate, 1_000.0);
+        ins.rate = 4_000.0;
+        assert_eq!(ins.select_substeps(1_000.0, &[3, 5], 0.6).unwrap(), 5);
+        for choices in [&[][..], &[0, 5], &[5, 4], &[1, 3]] {
+            assert!(ins.select_substeps(1_000.0, choices, 0.6).is_err());
+        }
+        assert!(ins.select_substeps(1_000.0, &[5], 1.0).is_err());
+        assert!(ins.select_substeps(f64::MAX, &[5], 0.6).is_err());
+        assert_eq!(ins.rate, 4_000.0);
+    }
+
+    #[test]
     fn assembled_signed_links_retain_the_analytical_relative_mode() {
         let mut ins = Instrument::new(48_000.0);
         ins.add(Body::point("a", 1.0));
@@ -4149,6 +4172,47 @@ impl Instrument {
     /// Rest-state timestep estimate, including shell curvature, without altering live state.
     /// Power iteration is an estimate; large-deflection/contact convergence is separate.
     pub fn admission_rate2(&self) -> (f64, String) {
+        self.admission_at(self.structural_rate2(), self.rate)
+    }
+
+    /// Choose the first admissible number of leapfrog steps per output sample
+    /// from a strictly increasing, positive list. The current rate is a floor.
+    /// Re-evaluate explicit drag and material bandwidth at each proposed rate.
+    /// This cold query leaves the assembly and its clock untouched. Apply the
+    /// selected rate before preparing the assembly, never mid-trajectory.
+    /// The rest-state stability ratio excludes contact and large deflections.
+    pub fn select_substeps(&self, output_hz: f64, choices: &[usize], max_ratio: f64)
+        -> Result<usize, String>
+    {
+        if !output_hz.is_finite() || output_hz <= 0.0 || !self.rate.is_finite() || self.rate <= 0.0
+            || !(0.0 < max_ratio && max_ratio < 1.0)
+            || choices.first().is_none_or(|&n| n == 0) || choices.windows(2).any(|w| w[0] >= w[1])
+        {
+            return Err("need finite positive rates, increasing positive subdivisions and a stability margin in (0, 1)".into());
+        }
+        let structural = self.structural_rate2();
+        let mut last = None;
+        for &n in choices {
+            let rate = output_hz * n as f64;
+            if rate < self.rate { continue; }
+            if !rate.is_finite() { return Err("integration clock overflow".into()); }
+            let (lambda, who) = self.admission_at(structural.clone(), rate);
+            let dt = 1.0 / rate;
+            if lambda.is_finite() && dt * dt * lambda / 4.0 <= max_ratio {
+                // The source must cover DC through Nyquist. No higher
+                // rate can recover a refusal at this first stable clock.
+                self.validate_bending_loss_at(rate)?;
+                return Ok(n);
+            }
+            last = Some((who, n));
+        }
+        Err(match last {
+            Some((who, n)) => format!("{who}: leapfrog unstable even at {n}x oversampling"),
+            None => "all proposed clocks are below the current rate".into(),
+        })
+    }
+
+    fn structural_rate2(&self) -> (f64, String) {
         let mut worst = (0.0, String::new());
         for b in &self.bodies {
             if b.n < 2 { continue; }
@@ -4158,13 +4222,17 @@ impl Instrument {
             let lam = if image.vk.is_some() { linear.max(image.max_rate2_with_shell()) } else { linear };
             if lam > worst.0 { worst = (lam, b.name.clone()); }
         }
-        let gas_rate2 = self.gas_admission_rate2(self.rate);
-        if gas_rate2 > 0.0 {
+        worst
+    }
+
+    fn admission_at(&self, mut worst: (f64, String), rate: f64) -> (f64, String) {
+        let gas_rate2 = self.gas_admission_rate2(rate);
+        if gas_rate2 > 0.0 || !gas_rate2.is_finite() {
             worst.0 += gas_rate2;
             worst.1.push_str(" + gas coupling");
         }
-        let viscous_rate2 = self.viscosity_admission_rate2(self.rate);
-        if viscous_rate2 > 0.0 {
+        let viscous_rate2 = self.viscosity_admission_rate2(rate);
+        if viscous_rate2 > 0.0 || !viscous_rate2.is_finite() {
             worst.0 += viscous_rate2;
             let material_loss = self.bodies.iter()
                 .any(|b| b.viscosity.as_ref().is_some_and(|v| v.rate_bound > 0.0));
@@ -4180,8 +4248,8 @@ impl Instrument {
         }
         // Head radiation's positive resistance is centered in the prepared
         // implicit inertia. It introduces no explicit-drag CFL restriction.
-        let link_rate2 = self.link_admission_rate2(self.rate);
-        if link_rate2 > 0.0 {
+        let link_rate2 = self.link_admission_rate2(rate);
+        if link_rate2 > 0.0 || !link_rate2.is_finite() {
             worst.0 += link_rate2;
             worst.1.push_str(" + spring/dashpot links");
         }
@@ -4265,16 +4333,20 @@ impl Instrument {
     /// A prescribed broadband time-domain law must cover DC through Nyquist;
     /// a source query inside a narrow band is not sufficient.
     pub fn validate_bending_loss_clock(&self) -> Result<(), String> {
-        let omega = PI * self.rate;
+        self.validate_bending_loss_at(self.rate)
+    }
+
+    fn validate_bending_loss_at(&self, rate: f64) -> Result<(), String> {
+        let omega = PI * rate;
         for body in &self.bodies {
             if let Some(viscous) = &body.viscosity {
                 let (lo, hi) = viscous.source.omega_band_rad_s();
-                if !omega.is_finite() || self.rate <= 0.0 || lo > 0.0 || hi < omega {
-                    return Err(format!("{}: bending-viscosity source must cover 0 through internal Nyquist {} Hz; source band [{lo}, {hi}] rad/s", body.name, self.rate / 2.0));
+                if !omega.is_finite() || rate <= 0.0 || lo > 0.0 || hi < omega {
+                    return Err(format!("{}: bending-viscosity source must cover 0 through internal Nyquist {} Hz; source band [{lo}, {hi}] rad/s", body.name, rate / 2.0));
                 }
             }
         }
-        if let Some(materials) = self.materials() { materials.validate_bending_loss_clock(self.rate)?; }
+        if let Some(materials) = self.materials() { materials.validate_bending_loss_clock(rate)?; }
         Ok(())
     }
 

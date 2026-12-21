@@ -53,6 +53,11 @@ remains a separate surface law.
 - Discrete spatial operators derive from discrete quadratic and quartic energies so linear stiffness operators are symmetric and nonlinear von Karman forces equal the exact gradient of the discrete potential.
 - Physical inventory admission (`Body::plate`, `Body::plate_with_reference_density`) requires positive finite thickness, density, and representable positive nodal mass; no silent mass floor is applied.
 - Rest-state explicit stability admission (`stability()`) applies the actual assembled stiffness and damping operators in the retained mass metric; unrepresentable operator images return an infinite refusal-sized rate after restoring state.
+- `Instrument::select_substeps` queries an ordered set of clock subdivisions
+  without changing state. It computes structural stiffness once, evaluates
+  gas, viscosity and links at each candidate rate, and checks source bandwidth
+  through the selected Nyquist frequency. G0 and G3 cover material refusal and
+  equivalent output rates. The estimate excludes contact and large deflections.
 - Contact and friction publication is gated by residual, Coulomb capacity, slip/traction alignment, and signed work checks before publishing forces, crush memory, or displacement corrections; `try_step` exposes bounded refusal.
 - Causal vent radiation, narrowband mutual radiation, and Mindlin shear histories allocate no heap memory during steady stepping after preparation and account nonnegative physical dissipation separately from backward-velocity numerical storage corrections (`-dt/4 * v_half^T C v_half`).
 - External/GPU image exports explicitly refuse features not yet supported by external steppers (nonzero friction, Mindlin attachments, mutual radiation, causal/nonlinear vent radiation, shell radiation).
