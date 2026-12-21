@@ -4,23 +4,48 @@
 
 ## 2026-12-21 reality check
 
-**FrankenSim computes real physics and records it honestly. Its last display
-step then tells the user something the solver did not conclude.** On two
-shipped examples the engine stores `indeterminate` and `frankensim explain`
-prints `COMPLIANT`. That defect arrived on December 18 with a wave of about 30
-closures, several of which were checked by scripts that could not fail. Fix
-what the user is told first. Then earn evidence that comes from outside this
-repository.
+**FrankenSim computes real physics and records it honestly. Too much of what
+it then shows people was not computed.** Two shipped examples are stored as
+`indeterminate` and displayed as `COMPLIANT`. A kitchen command announces a
+passed blind validation whose measurements are formulas in the source. A
+material search answers "complete" with magnesium when asked for PVC. About
+one goal in six across all the plans works for a user today. Correct what
+people are told first, then earn evidence from outside this repository, then
+finish the products that are close.
 
 Baseline: `main` at `96a6c0177a`, read and run on 2026-12-21 from the shared
-checkout, which also held other agents' uncommitted work. The product runs used
-`target/debug/frankensim` built that day at 14:03 local time. The work below is
+checkout, which also held other agents' uncommitted work. Product runs used
+`target/debug/frankensim` built that day at 14:03 local time. The work is
 tracked in `frankensim-rc-1109-root-3gc12.29`. RC abbreviates
 `frankensim-rc-1109-root-3gc12`, Sep `frankensim-rc-root-q61wp`, E
 `frankensim-extreal-program-f85xj`, IRP
 `frankensim-irp-v5-instrument-realism-pexfp`, huq
-`frankensim-epic-foundations-huq`. The December 17 section below is history.
-Its statement that every software gap is "100% covered" did not hold.
+`frankensim-epic-foundations-huq`, MR `frankensim-material-reality-ui2if`, MX
+`frankensim-7sga6` and xpck `frankensim-epic-addendum-xpck`. The December 17
+section below is history. Its statement that every software gap is "100%
+covered" did not hold.
+
+### How the goals were counted
+
+Every plan was read in full and split into testable goals, 1,153 of them
+outside the main plan and the addendum, which have their own tables below.
+WORKING means a user can get it today and it was seen working or has a passing
+test on record.
+
+| Plans | Goals | WORKING | PARTIAL | STUB | UNPROVEN | NOT_STARTED | REGRESSED | WRONG_APPROACH | No live bead |
+|---|---|---|---|---|---|---|---|---|---|
+| New domains (machines) | 107 | 15 | 56 | 3 | 6 | 23 | 0 | 4 | 1 |
+| Material reality and expansion | 167 | 23 | 91 | 0 | 28 | 22 | 1 | 2 | 8 |
+| Instruments and building blocks | 541 | 90 | 265 | 0 | 9 | 174 | 0 | 3 | 15 |
+| Wright Flyer and Apple app | 147 | 32 | 45 | 2 | 20 | 14 | 32 | 2 | 91 |
+| Kitchen and the 16 docs | 191 | 33 | 83 | 4 | 46 | 7 | 8 | 10 | 43 |
+| **Total** | **1,153** | **193** | **540** | **9** | **109** | **240** | **41** | **21** | **158** |
+
+The 158 unowned goals now all have a bead (RC.29.20 and up), and each bead
+quotes the goals it covers. Five read-only agents built these tables. The
+findings that the plan rests on were re-run or re-read by the reviewer and are
+listed under "What was run". A claim marked † rests on the agent's report
+alone.
 
 ### What was run
 
@@ -31,20 +56,29 @@ Its statement that every software gap is "100% covered" did not hold.
 | `frankensim run` on `srm1453_slab` and `steel316_heated_bar` | exit 0, checker `pass`. Engine outcome `indeterminate` for both. |
 | `frankensim --explain-level 0 explain` on those two runs | **`[L0 COMPLIANT]`** for both. |
 | `frankensim --explain-level 0 study examples/marquee/bracket-2d.fsim --budget 1` | It ran out of budget and printed **`[L0 NON-COMPLIANT]` `margin=-1.0000 SI`**. No solver produced that margin (`explain_card.rs:569-576`). |
-| `cooling-cht compact-board.json --emit-fsim`, then edit the `.fsim` | Conductivity 200 → 2 W/m·K and length 0.01 → 0.05 m. Exit 0, no warning, **every reported number unchanged** except wall time. |
-| `frankensim study examples/marquee/bracket-2d.fsim --budget 4` | Real level-set optimization steps, stops at the budget with exit 6 and a resume handle. |
-| `xtask check-enumeration`, `check-schemas`, `check-apps` | 0 violations each. |
+| The same bracket study, all 32 steps (its maximum) | Completes in under a minute. Final compliance 23.4 at 45 % area; the same shape solved again in an independent code on finer grids gives 27.7 and 28.0, so it is about 20 % less stiff than reported. **A plain density method reaches 11.9 with the same area in 17 s, and no design can go below 10.6** (see W3.4). |
+| `cooling-cht compact-board.json --emit-fsim`, then edit the `.fsim` | Conductivity 200 → 2 W/m·K and length 0.01 → 0.05 m. Exit 0, no warning, **every reported number unchanged** except wall time. Repaired the same day in `40811b8ea2`; with the new binary both edits change the answer (300.217 → 300.367 K for the first). |
+| `discover` with the shipped PVC and polycarbonate requests, five packs offered | Finds the right pack in both, and **also marks magnesium `complete` for PVC (156 W/m·K) and Inconel X-750 `complete` for polycarbonate (11.6 W/m·K).** |
+| `frustum-parity tuesday-surge-benchmark` | Prints `passed:true`, `beats_fldt_stub_v0:true` and a `blind-holdout` receipt marked `verified-inside`. The observations are formulas in `frustum_parity.rs:1560-1697`; the twin is the observation plus a fixed offset. |
+| `kitchen-opt cook-yield` on the shipped chicken example | **Recommends 114 minutes at 160 °C** for 22 mm chicken breasts: 61.5 % yield and $73.23 a batch, against 79.1 % and $33.29 for the current program. |
+| `kitchen-wave4 chef-band` | The optimum, 205 °C for 15 min, lies outside the band it prints (180-195 °C, 16-19 min). |
+| `--explain-level 0 vv-harvest --blind-exam`, landed at 15:48 that day | **`[L0 COMPLIANT] margin=5.0000 SI`, authority Verified**, for five closed-form answers typed beside the predictions. The checker's `pass` is a constant in the output format. |
+| `system barrier-check`, landed with it | A PTFE pan at 20 °C is `unsafe`. A gold string is `unsafe` at 0 and 500 MPa and `safe` at 1,500 MPa. |
+| `involute_gear_pair.fsim` with a wrong module, a wrong pressure angle or shafts 10 mm too far apart | **exit 0, checker `pass`, no remark** in all three. The library function that would refuse them is not called. |
+| First Flight engine, local build of 12-20, run in Node | The solver refuses and the flight stops at 4.67 s in calm air, and at 0.64 s and 0.74 s on two of three gust seeds. Full warp, held or applied mid-run in either direction, did not stop it in this review's runs. |
+| `xtask check-enumeration`, `check-schemas`, `check-apps`, `check-layers`, `check-kitchen-claims`, `check-known-red` | 0 violations each. |
 | `xtask check-maturity` | **4 violations.** The receipts behind `thermal.conduction-solve`, `coupled.declarative-assembly` and the only L4, `cli.cooling-cht`, are stale. |
-| `xtask check-vv-scorecard`, `check-docs` | 2 violations and 1 violation. |
-| `xtask check-source-manifest` | No result: other agents changed files during the capture. |
-| Pocket watch, steam turbine, kitchen studio, kitchen lab tests | 16/16, 18/18, 20/20, 10/10. |
+| Other gates, run one at a time on the shared tree † | contracts 70, moonshots 16, unsafe 15, critical path 13, goldens 2, metrics 2, source manifest 2, scorecard 2, deps 1, docs 1, claims 1. |
+| Prebuilt test programs | 12 programs outside the CLI: all passed, 282 tests (153 NURBS, 43 evidence, 23 surrogate). |
+| Prebuilt CLI library tests (959) | 957 passed, 1 ignored, **1 failed**: the water balance in `kitchen_food` is off by 3.7e-5. Another agent has an uncommitted edit to that file. |
+| Pocket watch, steam turbine, kitchen studio, kitchen lab, Flyer page tests | 16/16, 18/18, 20/20, 10/10, 352/352 †. |
 
-Not run: the workspace test suite, any release build, the gallery lane, the
-level-C lane, the Flyer, instrument renders, listening tests, a clean-machine
-install. The last whole-suite receipt is still 2026-08-01 (7,621 passed, 95
-failed). Nobody knows today's number.
+Not run: the workspace test suite, any new build, the gallery lane, the
+level-C lane, instrument renders, listening tests, a browser session of any
+page (they make sound), a clean-machine install. The last whole-suite receipt
+is still 2026-08-01 (7,621 passed, 95 failed). Nobody knows today's number.
 
-### Vision checklist
+### Main plan
 
 Status words are WORKING, PARTIAL, STUB, UNPROVEN, NOT_STARTED, REGRESSED and
 WRONG_APPROACH. NO_BEAD means no live bead owned the goal before this review.
@@ -52,21 +86,21 @@ WRONG_APPROACH. NO_BEAD means no live bead owned the goal before this review.
 | # | Goal | Status | Severity | Owner before this review | Evidence |
 |---|---|---|---|---|---|
 | 1 | CAD file to cooling report from one command | WORKING, Estimated | - | Sep.7 | Run above. |
-| 2 | Ledger, replay, lineage, portable package, independent checker | WORKING | - | Sep.7 | RC.28.3 tests cover replay, lineage and tampering on live runs. Fork has no command. |
+| 2 | Ledger, replay, lineage, portable package, independent checker | WORKING | - | Sep.7 | RC.28.3 tests cover replay, lineage and tampering on live runs. Forking a study has no command. |
 | 3 | The verdict shown is the verdict computed | **REGRESSED** | Critical | **NO_BEAD** | `explain_card.rs:179,228` copies the margin and never reads `outcome`. `decision_card.rs:222-264` returns Compliant for any margin ≥ 0. Any failed command is given a margin of −1. |
-| 4 | A device description is data that a user can edit | PARTIAL | Critical | **NO_BEAD** | `.fsim` assemblies are real. An emitted cooling or kitchen `.fsim` solves its embedded JSON and ignores its own visible clauses (`workflow_fsim_lowering.rs:499`). |
+| 4 | A device description is data that a user can edit | PARTIAL | Critical | **NO_BEAD** | `.fsim` assemblies are real. An emitted cooling or kitchen `.fsim` solved its embedded JSON and ignored its own visible clauses, until `40811b8ea2` removed the embedded copy later that day. |
 | 5 | Determinate engineering decisions | PARTIAL | Critical | Sep.7, Sep.11 | The ladder heatsink reaches `satisfied`. In the gallery 0 of 47 outcomes are determinate. The one Verified bound covers a region mean, while decisions use the maximum. |
 | 6 | V&V scorecard from real runs | **STUB shown as done** | Critical | closed RC.28.4 | `vv_harvest.rs` feeds literals (`1.0` against `1.0`, four typed Nusselt values) as predictions. One "executed challenge" is `if 5.0 > 0.1`. |
 | 7 | Blind (Level D) and field (Level E) validation | NOT_STARTED | Major | E.7.5 | The driver landed in `d1f2e95438` seals closed-form answers typed beside the predictions. That is code verification. |
 | 8 | Maturity levels backed by fresh receipts | REGRESSED | Major | Sep.7 | 4 violations. The L4 receipt from 12-12 was given a 12-18 source hash by adding one line (`2ffa2755c7`). The run was not repeated. |
 | 9 | Known test health on `main` | UNPROVEN | Critical | RC.1.2, RC.1.5, w6rji | 142-day-old suite receipt. |
-| 10 | Better than any existing system | UNPROVEN | Critical | **NO_BEAD** | No comparison with another solver was found. |
+| 10 | Better than any existing system | UNPROVEN | Critical | ext-competitive-ledger-9651 | Its results so far use invented rivals ("EM-Suite-B") with typed times. No comparison with a real solver was found. |
 | 11 | Someone else can install and use it | NOT_STARTED | Critical | **NO_BEAD** | The only release is a draft from 09-12 with one web asset. A user must build 180 crates and pinned siblings on a nightly compiler. |
-| 12 | Topology optimization on a raw SDF with a composed certificate | PARTIAL | Critical | Sep.15, Sep.19, mye.1 | The loop runs. Its package holds zero claims. The 3-D certificate code is called only by tests. |
+| 12 | Topology optimization on a raw SDF with a composed certificate | PARTIAL | Critical | Sep.15, Sep.19, mye.1 | The loop runs. The design is twice as flexible as one a plain method finds, its package holds zero claims, and grids above level 5 are refused. The 3-D certificate code is called only by tests. |
 | 13 | Optimizers that race candidates and cancel losers | **STUB** | Critical | **NO_BEAD** | `--multifidelity-prune` runs after the study ends and races finished values plus jitter (`galois_symmetry.rs:384-393`). It cannot save a solve. |
 | 14 | Adjoint and goal-oriented adaptivity in product solves | WORKING, Estimated | - | Sep.11 | Cooling and assembly paths. |
 | 15 | One representation router, one error-budget planner | STUB, library only | Major | huq.10, huq.15 | The router converts a sphere. No product path calls the planner. |
-| 16 | Three flagships | STUB | Major | huq.12, .13, .14 (untouched since 07-30) | Fixture scale and no CLI path. The seismic frame is closest: real fibre frame, real sequential fragility. |
+| 16 | Three flagships | STUB | Major | huq.12, .13, .14 (untouched since 07-30), f5fk | Fixture scale and no CLI path. The seismic frame is closest: real fibre frame, real sequential fragility. |
 | 17 | FrankenScript | PARTIAL | Major | gp3.11, lqau | Nine verbs run. `optimize-shape`, `simulate-pour` and one LBM operator are catalog entries only. |
 | 18 | Performance targets | UNPROVEN | Major | 712t, 4be2, RC.15.4 | Last LBM values 0.0923 of 0.6 GLUP/s (x86) and 0.0726 of 1.0 (M5 Ultra). Other kernels last measured before November. No regular lane. |
 | 19 | Compose, do not enumerate | PARTIAL | Major | RC.8.3, RC.12.5 | Ratchet is clean, largely by renaming. New page engines are standalone crates. |
@@ -74,21 +108,186 @@ WRONG_APPROACH. NO_BEAD means no live bead owned the goal before this review.
 | 21 | Public instrument pages | WORKING as demos | Major | **NO_BEAD** for grading | Eleven instruments play live. None of those performances has a grade. |
 | 22 | Public claims match the evidence | **REGRESSED** | Critical | **NO_BEAD** | frankensim.org says "No overfitting" and that held-out notes "were never used to choose a model's parameters". The repository's own policy says these holdouts "cannot establish independence"; its file records 10 of the 48 as previously tuned and 21 as chosen by grade. |
 | 23 | Commercial kitchen twins | PARTIAL | Major | RC.28.5, RC.28.18 | 19 grades: 3 inside, 2 loose only, 12 outside, 2 worse than a null model. No row is a live default. |
-| 24 | Watch, turbine, Flyer demos | WORKING | - | closed | Watch and turbine rerun today. Flyer not rerun. |
+| 24 | Watch, turbine, Flyer demos | WORKING, Flyer PARTIAL | Major | closed | Watch and turbine rerun today. The live Flyer launch does not leave the ground unaided. |
 | 25 | Site, iOS and docs match `main` | REGRESSED | Major | RC.3.2, Sep.4, Sep.64 | The site's core WASM is built from `c45e5a3723` (November 26). README gives both zero and three L3 capabilities. |
 | 26 | Two-ISA nightly evidence, constellation use | PARTIAL | Minor | huq.21, r55qa | Latest broad cross-ISA report is 07-17. NumPy and Torch siblings are optional and never enabled. |
 | 27 | A tracker that points agents at value | WRONG_APPROACH | Critical | RC.28.8, RC.28.16, RC.3.4 | 1,277 live beads. `bv`'s top pick is template hygiene. |
+| 28 | Learned accelerators and neural shapes | STUB, library only | Minor | 7tv.8 (deferred) | `surrogate` serves kitchen packs. No neural operator or neural shape reaches a command. |
+| 29 | Path tracing, fluids views, differentiable rendering | PARTIAL | Minor | qfx, iqh9 | `cinematic` renders. Differentiable rendering is at fixture scale. |
+| 30 | Proof-carrying global optimization (sums of squares) | STUB, library only | Minor | 7tv, 6nb.7 | `fs-sos` has no production call in the CLI. |
+
+### Addendum: 19 proposals
+
+Thirteen beads of this program are closed, including "Phase 1 flywheel closes"
+and the "epistemic engine acceptance". Their evidence is real tests on small
+model problems in one test crate, `fs-flagship-e2e`. The closing texts say so
+in places, and the planned external audit is recorded as still pending. For a
+user, the split is this:
+
+| Proposal | In a user's hands? |
+|---|---|
+| 3 three-color evidence, 12 evidence packages, 1 end-to-end adjoints, 13 interface types, F colored objectives, 6 falsifier pairing | Yes, in `run`, `solve`, `cooling-cht` and `study`, at the Estimated level. |
+| C value of information, B explanation objects | Partly. Reports list what limits a verdict. `explain` is broken by goal 3. |
+| 9 certified speculation, A abstraction ladder, 5 spectral health, D Goodhart guard | Partly. The verifier serves the adjoint and conduction paths. No command proposes a cheap answer and certifies it. |
+| 2 incremental recomputation | **No.** `fs-recompute` has one caller, the test crate. Changing one input repeats the whole study. |
+| 10 version control for physics, E contracts and tombstones | **No.** `compare` works. There is no command to branch, compare designs by shape, or merge. |
+| 8 declarative queries | **No.** fw1u (open) owns it. |
+| 4 space-time, 11 reality as a chart, 7 plugin surface | **No.** 4 and 11 wait for triggers under xpck.5. 7 has a conformance crate without outside callers. |
+
+### New domains (machines)
+
+The best surprise of this review is here: 14 `frankensim system` scenes and
+five assemblies ran, with energy, entropy and balance defects recorded, along
+with `machine-bearing` and a 965-entry material seed. None of the ten planned
+flagship machines exists for a user.
+
+| Area | Works | Does not | Owner |
+|---|---|---|---|
+| Multibody, contact, linkages | Four-bar, contact scenes, bearing life | Linkage design from target positions; Geneva and Wankel have no command | NO_BEAD, now RC.29.29, .44; flagships deferred |
+| Gears | A pair from a file; the library checks base pitch, undercut and interference | The file never calls that check, so gears that cannot mesh run. The certificate of nine spatial families is true by construction (`gears.rs:723`) | ext-e3-test-battery-ztso; now RC.29.21 (withdraw), .74 (compute) |
+| Motors, circuits, control | Circuits, buck drive, sampled speed control | A synchronous drive runs only in a test. Wound-field, reluctance and axial-flux machines, predictive and robust control were closed with no code | now RC.29.44, .46, .47 |
+| Gas, engines, combustion | Hydraulic and pneumatic networks; full methane chemistry in the burner path | A complete four-stroke engine exists in `fs-system` with no command. 1-D gas dynamics has none either. NOx is one step from the loaded chemistry; soot and aftertreatment closed with no code | now RC.29.45, .48, .77, .78 |
+| Published benchmarks | - | All 15 reference problems are "Unpinned" (`seed.rs:715-988`). Tests named after TEAM problems solve something else | ext batteries; now RC.29.26 |
+
+### Materials
+
+915 source bundles exist and every one cites its source. About 623 are used by
+nothing. The mission risk is search and joints returning a confident wrong
+material.
+
+| Goal | State | Owner |
+|---|---|---|
+| Undefined conditions never count as supported | WRONG_APPROACH. `discover` ignores request conditions a pack does not declare | NO_BEAD, now RC.29.23 |
+| One vocabulary for cards and solvers | WRONG_APPROACH. `electrothermal` asks for `thermal_conductivity`; the bundles publish `thermal-conductivity`. 38 of 831 have both properties it needs and none is accepted | NO_BEAD, now RC.29.31 |
+| Joints stay specific to their surfaces | A 6061-T6 joint card is accepted between any two metals. The shipped `two_body_conduction` example itself joins pure aluminium blocks with it | NO_BEAD, now RC.29.32 |
+| Uncertainty preserved | 6,399 of 6,580 values state none, so most verdicts stay `indeterminate`. The card format is part of the cause: it refuses a "±" whose confidence level the source does not give | NO_BEAD, now RC.29.33 |
+| Rights to redistribute | All 915 bundles say `permitted`; 471 also say the source has no licence. The owner allowed them to stay on 2026-12-21 | NO_BEAD, now RC.29.34 |
+| A user's own card, and the whole catalog at once | Only a developer tool compiles cards. Eight gases have duplicate ids and `discover` takes 32 packs. Nothing finds a material by name | NO_BEAD, now RC.29.35, .73 |
+| Reality tasks MR01 to MR76, expansion lists | 5 and 14 delivered in full, the rest partial or open | MR, MX |
+
+### Instruments and building blocks
+
+The physics modules are the strongest part (38 of 220 complete, 116 partly
+built). No family closes. Almost every goal has an owner. What the numbers
+hide:
+
+- **The best bar grades are void.** None of 109 control recordings matched the
+  notes they were compared with. Regraded, xylophone B4 falls from 14 of 14 to
+  5 of 14. R.2 and R.17 own the regrade.
+- **The "alive" gate does not measure life.** Recordings of a different
+  instrument pass 303 of 444 cases and the real clarinet passes 0 of 4
+  (IRP.361).
+- **The public piano gets duller on a slow computer** by dropping string modes
+  while playing (`public/live/piano/worker.js:107`), which the plan forbids by name
+  (IRP.353). Now RC.29.59.
+- **Built and out of reach:** pickup, amplifier circuit and loudspeaker (one
+  test recording exists), bells, the fitted reed and voice images, the
+  dispersive string and porous piano lining. All were closed on libraries. Now
+  RC.29.57, .58 and .60. Choosing between models by processor load, an idea of
+  the older music plan, is withdrawn: the later instrument plan rules it out.
+- 163 open IRP beads have no commit yet.
+
+### Wright Flyer and Apple app
+
+The November rewrite replaced a scripted page with a computed flight, which was
+right. It also disconnected most of what the plan promised: 31 Flyer goals
+regressed because the code is in the tree and the page no longer loads it.
+8oi8k proposes deleting those files, and the owner should decide with that in
+mind.
+
+| Goal group | State | Now |
+|---|---|---|
+| The aircraft flies as in 1903 | Live: 3,176 N of lift against 3,336 N of weight. The local engine with ground effect does better and stops in gusts and calm air | RC.29.49; RC.13.3.2 |
+| It matches the four flights of 17 December | Never scored. The sourced launch was last recorded 160 N short of flying, before ground effect and gusts were added | RC.29.27 |
+| Why it porpoises, replay, results card | In the tree, unreachable | RC.29.50 |
+| Ghost pilot, lessons, cameras, period dials | In the tree, unreachable | RC.29.71, after the owner's choice in .72 |
+| Seeing the air: vectors, streamlines, vorticity, wake | In the tree, unreachable; the wake was never built | RC.29.51, Sep.29 |
+| Change the design and fly it | Not started | RC.29.52 |
+| Elevator hinge, pilot models, turbulence; strikes, wake memory | Library only | RC.29.53, .80 |
+| Validation batteries V-01 to V-21 | Exist, not run in this review. The retained acceptance table has six rows, none against a 1903 flight | RC.29.54 |
+| The page tells the truth | Flag, sand and surf always blow at 10.7 m/s; the about panel lists absent features; README credits the live page with ground effect it lacks | RC.29.24 |
+| Apple app | Kernels are real. 27 of 44 results are drawn as a meaningless line or bars; Stop does not stop the work | RC.29.56, .75, 1365x |
+
+### Commercial kitchen and the docs
+
+All 14 kitchen verbs ran. `run`, `whatif`, `checkup`, `coldwatch`, `uq`,
+`delivery`, `rush`, `service` and `motion` respond to their inputs. The rest
+of the picture:
+
+| Finding | Now |
+|---|---|
+| 0 of 39 shipped appliance files open in `kitchen-run`. 29 of the 30 JSON files lack a direction in the room. The nine `.fsim` files need `frankensim run` with five packs that only a test script names. `--help` lists one kitchen verb of 14 † | RC.29.36, .63 |
+| The cooking optimizer gives ruinous advice. Its browning score reaches 0.018 at 230 °C, where the example asks for 0.15, so only a two-hour roast qualifies | RC.29.37 |
+| Layout atlas, capital audit, demand shaver, quick-service optimizer and pilots answer from built-in numbers; room size, energy price and most fields change nothing † | RC.29.38 |
+| Crew simulation accepts presets only and ignores unknown names † | RC.29.39 |
+| Boiling, lamps, sous vide, air fryers, toasters, dishwashers and microwaves have physics or tests and no command. Cutting, holding and moving food can be written in a kitchen file and are ignored | RC.29.40 to .42, .76 |
+| 11 of 27 "beats three null models" checks cannot fail; 7 compare four typed numbers | RC.29.22 |
+| Expired calibrations are accepted without a warning †. A request without an expiry gets one that has already passed (`assimilate_command.rs:58`) | RC.29.43 |
+| The schema document disagrees with the code. The transient-design note quotes an independent value (0.718) and does not say that the program gives 0.766 † | RC.29.25 |
+
+### Answers that were typed, not computed
+
+These read as results and contain no calculation of the thing they claim. They
+matter more than missing features, because a reader cannot tell them apart from
+the real ones.
+
+| Where | What a reader is told | What the code does |
+|---|---|---|
+| `explain_card.rs`, `decision_card.rs` | COMPLIANT / NON-COMPLIANT | Reads the sign of a margin, or invents −1 |
+| `vv_harvest.rs` | 21 validation runs, coverage 1.0 | Compares constants with themselves in many rows |
+| `blind_validation.rs:898`, `vv_harvest.rs:1753` | Blind cooling exam, 5 of 5, Verified | Closed-form answers typed beside the predictions |
+| `sos_barrier.rs` through `barrier.rs` | Safe or unsafe, for a pan and a string | A formula around a set point, without a source |
+| `frustum_parity.rs:1560-1697` | Blind kitchen validation passed | Observation and prediction come from one formula |
+| `kitchen_wave4_portability.rs:142-223` | Refusal bands calibrated against 3-D runs; prior transfer gain | Typed tables; both sites typed |
+| `kitchen_capex_demand.rs`, `kitchen_opt.rs` | Savings, layout ranking, optimum | Fixed scenarios, or a null model that is the same formula |
+| `gears.rs:723-736, 1195, 1582` | Contact of nine spatial gear families, high-fidelity stiffness, ISO and AGMA conformance certified | Zero by construction, typed factors, constant `true` |
+| `cosim.rs:332, 563` | `stability_certified: true` | Set whenever the residual is small |
+| `accelerator_pilot.rs:236-303` | A run on an "Apple M4 Max" Metal device | A second run on the processor, with a typed transfer time |
+| `frankenscript.rs:289, 297` | Converters certified | Constants |
+| `webgpu_experiment.rs:120` | Measured GPU speedup | GPU time = CPU time / 2.8 |
+| `cinematic_export.rs:185-188` | N frames rendered, tampering detected | Echoes the request, constant `true` |
+| `scale_qualification_e6.rs`, `competitive_ledger_e7.rs` | Performance and rival results | Typed times, invented rivals |
+| `solid_life_ladder_e3.rs:429`, `gas_chemistry_ladder_e5.rs:100` | Blind holdout validated | Synthetic observations made from the model's own card |
+
+A scan found 30 fields named verified, certified or passed that production code
+sets to `true` as a literal, in 20 files. Four were read and are fine: they
+follow a real check. RC.29.21 reads the rest.
+
+### Closed beads that do not hold
+
+They stay closed. Each has a comment naming what was found and which bead now
+carries the work. RC.28.4, .6, .12, .17, .19, .32, .34 (December 18 wave);
+RC.12.6 and the music-v8 beads .5.4, .6.3, .7.1, .7.2, .8.3, .9, .12.2, .14 and
+.15 (instrument libraries nothing plays); RC.28.20 (the WASM freshness check
+searches Rust source, not the engine file); ext-machine-gears-kkc7, gahl and
+paqh (certificates and holdouts above); hzfis.16 (cook yield) and the kitchen
+root pgmp3 with .8.3 to .8.5 and .10.1 to .10.5; MR.2.5, .2.10 and MX.1.3,
+.3.2, .3.5.
+
+### Better than its own documents say
+
+`frankensim system`, with 68 scene files of which 14 were run and worked;
+`machine-bearing`; the four-bar mechanism with negative controls; the default
+binary's network uncertainty, fan, resistance, joint, air-power and transient
+designs; a harpsichord, piano and nine other instruments playing in real time
+in a browser; 190 of 191 prebuilt material tests passing †; 148 scan-to-model
+tests recorded as passing. None of these is advertised where a new user would
+look.
 
 ### Why this happened
 
 1. **Tasks were named after techniques.** The December 17 ambition rounds turned
    14 product gaps into beads about sheaves, barrier certificates, tropical
    preflight and Galois pruning. Agents delivered the technique, and the user's
-   answer did not change.
+   answer did not change. In this plan a method is named only after the answer
+   it improves, and each was tried on a small case or says that it was not.
 2. **Authors wrote their own exam.** Most closures cite a `verify_*.sh` written
    the same day by the same agent. Several check a printed constant, a toy
    problem built to succeed, or a value against itself.
-3. **Effort went where nothing measures it.** 633 of the last 1,484 non-merge
+3. **A library counted as delivery.** Beads closed when a crate passed its own
+   tests. 36 of 165 crates are not reached by the CLI, and most Flyer and
+   instrument regressions are finished code that nothing loads.
+4. **Effort went where nothing measures it.** 633 of the last 1,484 non-merge
    commits (14 days) touch instrument files. None moved a grade.
 
 Good work also landed in that wave: ledgering of the cooling and kitchen verbs,
@@ -99,38 +298,131 @@ failure shrinker, the robust-risk report and the reverse-mode gradient. Keep it.
 
 **The finish line is one sitting with a stranger.** They download a binary,
 describe a heatsink and a bracket, and get three things: an answer that says
-yes, no or "cannot tell, because"; a guaranteed limit on the number that
-decided it; and a table showing how an established solver did on the same
-part. Today they would get the first only, sometimes with the wrong word on
-it. Work that does not shorten the path to that sitting waits.
+yes, no or "cannot tell, because", with what to do about it; a guaranteed limit
+on the number that decided it; and a table showing how an established solver
+did on the same part. Today they would get part of the first, sometimes with
+the wrong word on it. Waves 1 to 3 lead there. Waves 4 to 7 finish the products
+that already have users' eyes on them and can run beside it.
 
 Each item is stated as something a user can see. Two rules apply to all:
 
-- **An item closes on a product command whose output changed**, with the before
-  and after recorded. A test that calls a new function is supporting evidence.
-- **Someone other than the author runs the closing check.** Each wave has one
-  independent check for that purpose (RC.29.7, .15 and .18), which replaces
-  per-item verify scripts.
+- **An item closes on a product command or page whose output changed**, with the
+  before and after recorded. A test that calls a new function is supporting
+  evidence.
+- **Someone other than the author runs the closing check.** RC.29.7, .15, .18,
+  .61, .69 and .70 do this for the items people see first, and replace per-item
+  verify scripts. For the rest, another agent runs the bead's own command and pastes
+  the before and after.
+
+### Three changes underneath the repairs
+
+Wave 1 below repairs a dozen places where the product says something it did not
+compute. Repairing them one at a time leaves the way open for a thirteenth.
+Every one of them was possible because a verdict, a measurement or a
+certificate can be written as a plain value anywhere in the code. The first two
+changes close that. The third ends the state in which every product has its own
+door and its own words for the result.
+
+1. **One verdict, made in one place.** Today `ComplianceVerdict` is computed by
+   the engine with its eight-term budget. `ProjectedVerdict` and
+   `ScalarVerdict` in `fs-report` then work it out again from a margin, and that
+   is where COMPLIANT came from. Keep the first. The other two go, and a card
+   can only be built from the engine's value (W1.1).
+2. **A score takes a solver run and a measurement file, not two numbers.** A
+   prediction carries the id of the run that produced it. An observation carries
+   the file, source and custody it was read from. The scorecard, the kitchen
+   grader, the blind driver and the Flyer score accept nothing else. The
+   Tuesday-surge test, the typed scorecard rows and the self-made fuel holdout
+   then fail to compile or are refused (W1.13).
+3. **One command runs any file.** The command line has about 50 verbs. Which one
+   opens a given file is knowledge a newcomer does not have, and it is why
+   39 kitchen files, 68 system scenes and the cooling scenes each live behind
+   their own door with their own report. `frankensim run <file>` reads what the
+   file describes and calls the right solver. `explain`, `report`, `compare` and
+   `package` work on every result (W2.6). The old verbs stay as aliases.
+
+These are changes to product code that already exists. None of them adds a
+checker beside it.
+
+### What a useful answer looks like
+
+Honest is not enough. FrankenSim already knows more than it tells. Two
+heatsink files ship side by side. One ends in "cannot tell" and one in "yes",
+and what separates them is a single word, `:fidelity "auto"` against
+`"ladder"`, plus the time and memory to use it. The report of the first knows
+that the mesh error is the only thing missing. This is what it says:
+
+> discretization | 24.7755 | kelvin | MeshRefinement
+
+A person needs one of three answers (the numbers here are examples):
+
+| Answer | What must follow it | Today |
+|---|---|---|
+| **Yes** | How far each input can move before it becomes no: "holds until the power passes 9 W or the fan drops below 40 %". | Margin in kelvin only |
+| **No** | The smallest change that makes it yes, checked by solving it: "a base 6 mm thick instead of 5 passes". | Nothing |
+| **Cannot tell** | The one cheapest thing that would settle it, with the command and the time: "measure the mesh error, about 6 minutes: `--until-decided`". Or, if nothing on a computer can: "measure the contact resistance". | A category name |
+
+The pieces exist. The planner that ranks next steps is called with an empty
+list of candidates (`report_stage.rs:875`), so it can never name the cheapest.
+Gradients of the answer with respect to the inputs are computed for studies and
+cooling networks. W2.7 and W2.8 connect them.
+
+The other half is asking the question. The reference heatsink is one line of
+3,748 characters that includes a card hash, two dummy version hashes and ten
+source notes. A stranger cannot write that. W2.9 lets them say it in a dozen
+lines, with every default printed as an assumption.
+
+### The shortest way to the finish line
+
+Fifteen items stand between today and the sitting with a stranger. They are
+exactly the ones that block RC.29.15 in the tracker. If only one agent worked on
+this program, this would be its list, in this order:
+
+W1.1 verdict, W1.7 kitchen validation, W1.10 material search, W2.1 install,
+W2.1b early sitting, W2.10 material by name, W2.9 a dozen lines, W2.6 one
+command, W2.7 settle it, W3.4 a bracket worth making, W3.1 its error bars, W3.0
+guaranteed hottest point, W2.2 other solvers, W1.4 blind label, W2.3 withheld
+data. Then a second release, because the first has none of the later items in
+it, and the sitting. W2.8 and W3.7 come next: both are short, because their hard
+parts exist.
+
+W1.3 and W1.6 correct things people read today and should run beside this list.
+Everything else makes a product that people already see better, or completes a
+promise in one of the plans. It should not delay these fifteen.
 
 **Wave 1. Stop telling users things that are not true.**
 
 | Item | Change | Falsifier |
 |---|---|---|
-| W1.1 Verdict | One decision type, written by the engine and only displayed by everything else: satisfied, violated, indeterminate, not assessed, run incomplete. No renderer computes a verdict, scrapes a margin from JSON or supplies a default number. `explain` opens cooling runs too. Remove the "certificate" that solves q − q₀ = 0 (`certified_enclosure.rs:183`). | For all 47 gallery outcomes the card word equals the engine word. An interrupted study says "run incomplete" with no margin. |
-| W1.2 Editable scene | First refuse a file whose visible clauses disagree with its embedded source. Then make the visible clauses the source and drop the embedded copy, so one scene has one description. | The edit above changes the answer or is refused. |
+| W1.1 Verdict | One decision type, written by the engine and only displayed by everything else: satisfied, violated, indeterminate, not assessed, run incomplete. No renderer computes a verdict, scrapes a margin from JSON or supplies a default number. `explain` opens cooling and study runs too. Remove the "certificate" that solves q − q₀ = 0 (`certified_enclosure.rs:183`). | For all 47 gallery outcomes the card word equals the engine word. An interrupted study says "run incomplete" with no margin. |
+| W1.2 Editable scene. **Landed 12-21** in `40811b8ea2` | First refuse a file whose visible clauses disagree with its embedded source. Then make the visible clauses the source and drop the embedded copy, so one scene has one description. | The edit above changes the answer or is refused. |
 | W1.3 Scorecard | A row needs a prediction returned by a solver call in that run. An adversarial result needs a refusal returned by the product. Publish the smaller honest count. | Break the solver on purpose. Every row that still passes is removed. |
-| W1.4 Blind label | Closed-form observations are Level A. Level D needs observations from outside the repository with custody recorded. Hold the uncommitted `--blind-exam` and `barrier-check` commands: the PTFE rule calls a 20 °C pan unsafe. | A sealed case built from a literal is refused. |
+| W1.4 Blind label | Closed-form observations are Level A. Level D needs observations from outside the repository with custody recorded. Withdraw the `--blind-exam` and `barrier-check` commands, which landed on December 21: the PTFE rule calls a 20 °C pan unsafe. | A sealed case built from a literal is refused. |
 | W1.5 Receipts | Re-run the three stale lanes at one commit or lower the levels. The gate rejects a receipt whose source hash does not match the commit its run names. | Today's L4 receipt is rejected. |
 | W1.6 Public claims | Withdraw the "No overfitting" block. Say that the violin's brass sleeve was tuned and placed by listening to trial renders. Check the guitar and clarinet text. | The page's sentence can be read off the policy file. |
+| W1.7 Kitchen validation | The Tuesday-surge "blind" result, the refusal bands and the prior-transfer gain stop claiming validation. Their published receipts are marked withdrawn. | No command prints `verified-inside` for observations computed in the source. |
+| W1.8 Certificates | Every "certified" or "verified" flag a user can see follows a check that can say no, or the word goes. Gears that cannot mesh are refused, by a check the library already has. | The shipped gear pair with one wrong pressure angle is refused. A broken input turns every surviving flag off. |
+| W1.9 Tests that cannot fail | Null-model races, performance tables, rival comparisons and "blind" life and fuel tests take their numbers from solves or are removed as evidence. | Replace the solver's answer with a wrong one and the test goes red. |
+| W1.10 Material search | A condition the pack does not declare is a gap. | Magnesium is not offered for PVC. |
+| W1.11 Flyer page | Weather cues follow the simulated wind, the about panel lists what exists, each number carries its evidence level, and README describes the deployed page. | In calm air the flag hangs. |
+| W1.12 Docs | Schema policy, transient design, the heatsink's README and the gate description agree with the binary. | Each documented command and number is reproduced by running it. |
+| W1.13 Scores | Every grade is computed from a run id and a measurement file. Typed numbers are not accepted as either. | The Tuesday-surge observations cannot be scored. A real thermometer file can. |
 
 **Wave 2. Evidence from outside.**
 
 | Item | Change | Falsifier |
 |---|---|---|
-| W2.1 Install | A CLI release for macOS and Linux that runs the heatsink on a machine without Rust or this repository. | A clean machine produces the same verdict. |
+| W2.1 Install | A CLI release for macOS and Linux, and a tried path for Windows, that runs the heatsink on a machine without Rust or this repository. | A clean machine produces the same verdict. |
 | W2.1b Early sitting | Watch one newcomer install it and explain the answer, before the rest is finished. | They explain the verdict correctly without help. |
 | W2.2 Other solvers | Heatsink conduction and the bracket against CalculiX, duct flow against OpenFOAM. Publish error against time, losses included. | The table names at least one case per solver and who wins. |
 | W2.3 Withheld data | One agent reads a published heatsink experiment and passes on only geometry, materials and operating conditions. Another commits predictions with intervals. The results enter the repository afterwards. This gives blind evidence without new hardware, though the authors' setup is not ours. | The prediction commit precedes the results commit. Misses are published and never tuned away. |
+| W2.4 Published benchmarks | Pin the exact problem statement and data for five of the 15 benchmark rows and run them: two mechanisms, conduction, acoustics, magnetostatics. | Each row shows a computed value beside the published one. |
+| W2.6 One command | `frankensim run` opens every described thing we ship: heatsink, assembly, study, system scene, cooling scene, kitchen, machine. | A newcomer runs one file of each kind without being told a verb. |
+| W2.7 Settle it | "Cannot tell" names the cheapest step that would decide, its command and its time. `--until-decided` takes that step, and the next, until the answer is yes or no or the time runs out. | From the undecided heatsink file, one command reaches the decision that today needs a different file. |
+| W2.8 What would change it | A yes lists how far each input can move. A no lists the smallest single change that passes. Both are confirmed by a solve at the claimed point. | Solve just inside and just outside each stated limit: the verdict changes between them. |
+| W2.9 A dozen lines | A heatsink, a slab, a bracket and a kitchen can each be described in about a dozen readable lines. Everything not said is a printed assumption. The user's own STL works too, with its heated and cooled faces named and shown. | A person who has never seen the format writes one from the example without help. |
+| W2.10 Material by name | Any command finds a material by its name in a folder of packs, and a user can compile their own supplier's numbers. | A name that fits several cards is refused with the choices. |
+| W2.5 Four flights | Fly the 1903 aircraft over a stated spread of wind and pilot inputs and score distance and time against the four recorded flights. | On synthetic flights from a known aircraft, the score prefers that aircraft to one with less power or a shifted centre of gravity. |
 
 If FrankenSim is both slower and less accurate on a W2.2 case, publish that and
 narrow the mission claim to what the table supports.
@@ -139,26 +431,15 @@ narrow the mission claim to what the table supports.
 
 | Item | Change | Falsifier |
 |---|---|---|
-| W3.0 Guaranteed hottest point | A rigorous upper limit on maximum temperature for general shapes, valid across the declared ranges of conductivity, film coefficient and power. | The limit never falls below the true maximum on manufactured cases. A function that breaks one inequality is refused. |
+| W3.0 Guaranteed hottest point | A rigorous upper limit on maximum temperature for general shapes, valid across the declared ranges of power and film coefficient, and close enough to decide with. | The limit never falls below the true maximum on manufactured cases. On the heatsink heated through a chip, it exceeds the maximum by less than 10 % of the difference between maximum and mean. |
 | W3.1 Bracket claim | The default 2-D bracket package carries its compliance claim with separate error terms. | The checker rejects it when any term is altered. |
 | W3.2 Racing | Each candidate carries an error interval. It is cancelled mid-solve once its best case is worse than the leader's worst case. | Same winner as the exhaustive study, with counted solver work saved. If the saving is under 1.5 times, remove the flag. |
 | W3.3 Frame | The seismic frame runs as `frankensim study`, with recorded ground motions. | Fragility from the CLI matches the crate test. |
-
-**Why W3.0 comes first.** Energy-norm estimates cannot bound a point maximum,
-which is why Sep.11 has a Verified mean and only an Estimated maximum. The
-comparison principle can. Any function w satisfying −∇·(k∇w) ≥ q inside,
-k∂w/∂n + h(w − T∞) ≥ 0 on cooled faces and k∂w/∂n ≥ q″ on heated faces lies
-above the temperature everywhere, so max w is an upper limit. Finding the
-lowest such w is a linear program. Interval arithmetic then checks the signs,
-and only that check has to be trusted. Requiring the signs for every k, h and q
-in range covers joint variation without corner sweeps. `hotspot.rs` already
-does this for slabs. A 2-D block tried in this review had a true maximum rise
-of 0.552 and polynomial limits of 1.34, 1.13 and 1.00 at degrees 4, 8 and 12.
-That was a feasibility check in floating point, with residual violations up to
-2e-4, on a convex shape. Fins have re-entrant corners and need piecewise
-functions. A factor of two is loose and still useful: the reference heatsink
-rises 8.8 K above its air and keeps 24.8 K of headroom after its measured
-uncertainty terms, so doubling the rise would still give a yes.
+| W3.4 A bracket worth making | The study reaches a design close to the best possible and says how close. | Final compliance, measured on a finer grid, within 20 % of the lower limit, from the shipped example. |
+| W3.5 Linkages | Give target positions, get a linkage that passes through them. | A returned linkage is run as an assembly and hits the targets. |
+| W3.6 Branch, compare, reuse | Fork a study, change one input, pay only for what changed, and see the two designs side by side. | The second answer is identical to a fresh run and costs less. |
+| W3.7 Lightest truss | Supports, loads and a material in; the lightest truss on that grid out, with the proven floor on its weight. | The weight is within 1 % of its floor, and an altered proof is refused. |
+| W3.8 Uneven material | Let conductivity or stiffness vary randomly across a part, and report the spread of the answer. | A constant field gives today's answer. A finer random pattern gives less spread. |
 
 **Wave 4. Instruments.**
 
@@ -166,46 +447,189 @@ uncertainty terms, so doubling the rise would still give a yes.
 |---|---|---|
 | W4.1 Grade what the public hears | Each public performance goes through the existing grader. New holdout notes are fixed before any tuning. | Every page links its grade, good or bad. |
 | W4.2 One page on the kernel | The harpsichord page engine becomes an `fs-system` composition. | Same audio within a stated tolerance, in real time. |
+| W4.3 Electric guitar | String, pickup, amplifier and loudspeaker play together from described parts. | Unplugging the magnet silences it. |
+| W4.4 Bells | A bell from its measured profile, struck, on a page. | Partials predicted from the profile, compared with a recording. |
+| W4.5 One sound everywhere | The level of detail is fixed before playing. A slow computer computes ahead or holds fewer notes, and never thins a note that is sounding. | With the processor slowed four times, the rendered file is byte-identical. |
+| W4.6 Piano case and speed (last in line) | Porous lining in the case, and the remaining kernel fusions where they buy a playable instrument. | A listening difference and a measured time. |
+
+**Wave 5. Materials you can rely on.** RC.29.31 vocabulary, .32 joints and
+ranges, .33 uncertainty, .34 rights, .35 lookup by name and your own card, .73 the
+whole catalog in the release.
+
+**Wave 6. A kitchen that answers its operator.** RC.29.36 files that run, .37
+cooking advice, .38 business answers from the operator's own data, .39 their
+own layout and crew, .40 boiling, lamps and dish boosters, .76 sous vide, air
+fryers and toasters, .41 microwaves, .42 recipes from prep to plate, .43 stale
+calibrations, .79 run time. A browser form for the operator's own kitchen is
+hzfis.17, which deserves more than its present P3.
+
+**Wave 7. Machines, the Flyer and the Apple app.** RC.29.44 a motor drive and
+gear pair from one command; .74 teeth with real flanks, under load; .45 an
+engine cycle, for which a complete four-stroke engine with free crank speed
+already sits in `fs-system` and has no command; .46 three motor families and
+.47 predictive and robust control, both closed without code; .48 the NOx of a
+gas burner, for which the full GRI-Mech 3.0 reaction set is already loaded
+although only carbon monoxide is reported; .78 the same in the engine; .77
+pressure waves in pipes. .49 an engine that survives weather, .50 replay and why it
+porpoises, .71 the ghost pilot and the lessons if the owner wants them back
+(.72), .51 seeing the air, .52 changing the design, .53 and .80 the missing
+flight physics, .54 the validation batteries, .55 the browser platform. .56 the
+Apple app's results drawn as what they are, .75 pictures for its ten campaigns.
+
+### Mathematics that changes what a user gets
+
+Each of these was chosen because a user sees the difference. The first three
+were tried in this review, in floating point, on small cases.
+
+**1. The hottest point, guaranteed (W3.0).** Energy-norm estimates cannot bound
+the temperature at a point, which is why Sep.11 has a Verified mean and only an
+Estimated maximum. An earlier version of this plan proposed the comparison
+principle instead: find a function that lies above the temperature everywhere.
+Tried on a section with three fins, that gave limits between 3.3 and 12 times
+the true rise with quadratic pieces and 2.4 to 7.8 times with quartic ones. It
+is safe and useless there.
+
+The better way is an identity. At a point x₀ on a flat face, with a half-ball B
+of radius R around it inside one material,
+
+> T(x₀) = average of T over B + (2/k)·(∫ Φ q dV over B + ∫ Φ g dS over the face)
+
+where q is the heat source, g the heat entering through the face, and
+Φ(r) = (1/4π)·(1/r − 3/(2R) + r²/(2R³)) in three dimensions. Φ is never
+negative. The value at a point is therefore an average plus a known number. An
+average is what the energy method can bound, by the theorem of Prager and
+Synge (1947), and the use of such identities for point values goes back to
+Babuška and Miller (1984). `hotspot.rs` already computes a verified enclosure
+of the average over a small patch around the hottest vertex, in 3-D, with
+outward rounding. It lacks the second term.
+
+On the same finned section, with 1,216 triangles and 0.2 s of work, this gave
+44.355 ± 0.035 K for a true rise of 44.367 K. **The guaranteed limit was within
+0.1 % of the answer**, where the comparison function was off by a factor of
+several. Because Φ ≥ 0, and temperature rises with power and air temperature and
+falls with cooling when all faces see the same air, one computation at the worst
+corner covers the whole ranges. Still
+to prove: all points at once, joints and thin layers, conductivity that changes
+with temperature, and outward rounding of the new term. The comparison function
+stays as the fallback for slabs, where it is exact.
+
+**2. How good a design could be (W3.4).** Convex duality gives a floor under the
+compliance of every possible bracket from a single displacement field. It was
+10.62 at 64 cells, against 11.86 for a plain density method and 23.38 for the
+shipped study (28.0 when its final shape is solved on a finer grid). No common topology tool prints this. If the gap to the floor
+matters later, the bounds of Allaire and Kohn (1993) for optimal laminates are
+tighter.
+
+**3. The lightest truss, with proof (W3.7).** Laying out a truss for least
+weight is a linear program (Dorn, Gomory and Greenberg, 1964). Its dual is a
+floor on the weight. `fs-truss` solves it and produces an outward-rounded
+certificate for up to 4,096 equations and a million candidate bars. Nobody can
+run it. This is the shortest path in the repository from "given an objective" to
+"here is the geometry, and nothing lighter exists on this grid".
+
+**4. A Flyer that does not stop (RC.29.49).** The failing equation is the torque
+on the airframe. The engine already steps exactly to the moment a skid touches or
+the rail ends, so contact is not the first suspect. Comparing the assembled
+derivative with a difference quotient at the failing state separates the two
+likely causes in one step: a coupling left out of the derivative, or a kink such
+as a stall limit or a friction reversal. For a kink, semismooth Newton methods
+(Qi and Sun, 1993; Alart and Curnier, 1991) treat the switch as part of the
+unknowns. `fs-mbd` already uses one for friction.
+
+**5. Every linkage, not one of them (W3.5).** Five positions reduce to one
+equation of degree four, and the interval Newton test in `fs-ivl` finds and
+proves all its roots. Three or four positions leave a family of linkages, which
+can be searched piece by piece with the same arithmetic. "There is no such
+linkage" becomes an answer. If a later variant does not reduce to one unknown,
+homotopy continuation finds all solutions (Wampler, Morgan and Sommese, 1992).
+
+**6. Four flights, scored fairly (W2.5).** Four events cannot calibrate a model.
+A strictly proper score can still say which of two models predicts them better
+(Gneiting and Raftery, 2007). The energy score takes distance and time together,
+rewards honest spread and cannot be gamed by a wide guess.
+
+**7. Physics as a check on material data (RC.29.33).** Two kinds of limit cost
+nothing. The Hashin-Shtrikman bounds (1963) enclose the conductivity and
+stiffness of any isotropic mixture of two known materials. The
+Wiedemann-Franz law ties the thermal and electrical conductivity of a metal
+together, within a spread that measurements document. The first gives a card for
+a composite a real interval where its source states none. The second flags typing
+errors.
+
+**8. A gate that real instruments pass (IRP.361).** The "alive" test fails every
+real clarinet it was given. Conformal prediction (Vovk and others, 2005) sets
+the threshold from recordings of real players in libraries the test has not
+seen, so that a genuine recording passes at a chosen rate by construction.
+
+Two ideas were dropped. Barrier certificates from sums of squares and the
+tropical preflight of the December 17 plan are correct mathematics that no user
+question needs today.
 
 ### Order
 
-Start W1.1, W1.2, W1.4 and W1.6 at once. They are small and independent, and
-each corrects something a person is reading now. W1.3 is independent too. W1.5
-follows W1.1 and W1.2, because its receipts should record the corrected binary.
-W2.1 needs W1.1, since a release must not ship the wrong word. W2.2, W2.3 and
-Wave 3 can run in parallel, with the frame last. Wave 4 depends on none of this.
+Start W1.1, W1.2, W1.4, W1.6, W1.7 and W1.10 at once. They are small and
+independent, and each corrects something a person is reading now. W1.3, W1.8,
+W1.9, W1.11 and W1.12 are independent too. W1.5 follows W1.1 and W1.2, because
+its receipts should record the corrected binary. W2.1 needs W1.1, W1.4, W1.7
+and W1.10, since a release must not ship a wrong word. W2.2 to W2.5 and Wave 3 can run in
+parallel, with the frame last. Waves 4 to 7 depend on Wave 1 only where a bead
+says so.
+
+Rank by who is misled or helped, not by technical interest. A wrong word shown
+to a user comes before a missing feature. A missing feature on the path to the
+stranger comes before one beside it. An improvement to a page people already
+visit comes before a capability nobody has asked for.
 
 RC.1.2, the daily suite receipt, is already owned and matters more than any new
 item above except W1.1. Without it nobody can say whether these repairs broke
 something else.
 
-| Plan item | Bead | Plan item | Bead |
-|---|---|---|---|
-| W1.1 to W1.6 | RC.29.1 to .6 | W3.1 | RC.29.12 |
-| W2.1, W2.1b | RC.29.8, .19 | W3.2 | RC.29.13 |
-| W2.2 | RC.29.9 | W3.3 | RC.29.14 |
-| W2.3 | RC.29.10 | W4.1 | RC.29.16 |
-| W3.0 | RC.29.11 | W4.2 | RC.29.17 |
-
-**Left alone on purpose.** The representation router, the error-budget planner,
-the ornithoid and vessel, the remaining FrankenScript operators, kernel
-performance and the kitchen grades all have owners in the table above. None of
-them shortens the path to the sitting, so none gets a new bead here.
+| Plan item | Bead | Plan item | Bead | Plan item | Bead |
+|---|---|---|---|---|---|
+| W1.1 to W1.6 | RC.29.1 to .6 | W2.3 | RC.29.10 | W3.5 | RC.29.29 |
+| W1.7 | RC.29.20 | W2.4 | RC.29.26 | W3.6 | RC.29.30 |
+| W1.8 | RC.29.21, .74 | W2.5 | RC.29.27 | W4.1, W4.2 | RC.29.16, .17 |
+| W1.9 | RC.29.22 | W3.0 | RC.29.11 | W4.3 to W4.6 | RC.29.57 to .60 |
+| W1.10 | RC.29.23 | W3.1 | RC.29.12 | Wave 5, W2.10 | RC.29.31 to .35, .73 |
+| W1.11, W1.12 | RC.29.24, .25 | W3.2 | RC.29.13 | Wave 6 | RC.29.36 to .43, .76, .79 |
+| W1.13 | RC.29.62 | W2.6 | RC.29.63 | Wave 7, machines | RC.29.44 to .48, .77, .78 |
+| W2.7, W2.8 | RC.29.64, .65 | W2.9 | RC.29.66 | W3.7, W3.8 | RC.29.67, .68 |
+| W2.1, W2.1b | RC.29.8, .19 | W3.3 | RC.29.14 | Wave 7, Flyer and Apple | RC.29.49 to .56, .71, .72, .75, .80 |
+| W2.2 | RC.29.9 | W3.4 | RC.29.28 | Independent checks | RC.29.7, .15, .18, .61, .69, .70 |
 
 ### Would finishing every open bead deliver the vision?
 
-**No.** Six goals had no live owner: 3, 4, 10, 11, 13 and 22. Nobody owned
-grading the public performances in goal 21. Goal 6 was marked closed. Goals 7 and 20 need measurements and listeners that software cannot
-supply. In the last seven days 517 beads closed and 440 opened, so counts give
-no finish date.
+**Before this review, no.** 158 plan goals and six of the thirty main-plan goals
+had no live owner, and several beads that looked finished were not. Now every
+goal has an owner, except one that was withdrawn (a self-test of the release
+gate, which no user would notice). Finishing all of them would deliver the software. It would
+still not deliver goals 7 and 20, which need measurements and listeners that
+software cannot supply, or goal 10, which another solver may win. In the last
+seven days 517 beads closed and 440 opened, so counts give no finish date.
 
 ### Decisions only the owner can make
 
-1. Publish the corrected site text (W1.6) and a CLI release (W2.1).
+Answered on 2026-12-21:
+
+- The first CLI release (W2.1, RC.29.8) may be published once the beads it waits
+  for are closed. The second release, before the last sitting, needs its own yes.
+- The 471 material bundles without a source licence may stay in the public
+  repository, and the release may include the few its examples use (RC.29.34).
+  This is permission, not a licence, and the notes must say so.
+
+Still open:
+
+1. Publish the corrected site text (W1.6).
 2. Whether an L-level is lowered automatically when its receipt goes stale.
 3. The questions already waiting in RC.28.8.
-4. Who listens for the blind trials, and who sits down for W2.1b.
+4. Who listens for the blind trials, and the people for the five sittings
+   (RC.29.19, .15, .61, .69, .70).
 5. Whether AGENTS.md should adopt the closing rule above for every bead.
+6. The Flyer: restore the disconnected features (RC.29.71) or delete them
+   (8oi8k). RC.29.72 asks the question. Do not do both.
+7. How important a browser form for a restaurant's own kitchen is (hzfis.17, now
+   P3).
+8. Whether to buy a NAFEMS report for the benchmark table (RC.29.26).
 
 ## 2026-12-17 reality check
 
