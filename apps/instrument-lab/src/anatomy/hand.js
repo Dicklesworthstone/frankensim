@@ -164,6 +164,12 @@ function ellipse(sheet,first,at,side,up,r,h,col,scale=1,n=16){
   }
 }
 
+// Grip conventions, fixed for the lifetime of one indexed hand view.
+// A fretting hand opposes the thumb and keeps its nails short. Other
+// grips can specify each independently of handedness.
+const opposes=p=>p.opposed??(p.id===0);
+const shortNail=p=>p.shortNail??p.left;
+
 function guide(p){
   const side=perp(v(...p.bend),v(...p.along));
   const pts=p.joints.map(pt=>v(...pt));
@@ -171,7 +177,7 @@ function guide(p){
   const axes=[direction(a,b),direction(b,c),direction(c,d)];
   // Opposition pronates the thumb. Its flexion plane can point across
   // the neck while the pad lies on the neck and the nail faces out.
-  if(p.id===0)side.copy(perp(v(-.21,p.slope,-1),axes[2]));
+  if(opposes(p))side.copy(perp(v(-.21,p.slope,-1),axes[2]));
   const back=axes.map(axis=>perp(axis,side));
   const size=[1.24,1,1.035,.974,.865][p.d];
   const load=p.active?min(1,p.pressure*.27):0;
@@ -291,7 +297,7 @@ function tipShape(g){
   // The endpoint is the contact point, on the flat part of the
   // opposed thumb's pad, or near the distal end of a pressing digit.
   let tip=pts[3];
-  if(!p.id){
+  if(opposes(p)){
     for(let j=0;j<4;j++){
       tip=shift(shift(pts[3],axis,5.55*size),up,6.75*size);
       axis=direction(pts[2],tip);
@@ -300,12 +306,12 @@ function tipShape(g){
   }
   const bend=p.nailBend;
   const blade=(z,u)=>{
-    const f=alongBlade(z,p.left);
+    const f=alongBlade(z,shortNail(p));
     return size*arch(f,u)-bend*f**3;
   };
   // An extended nail meets the object at its free margin. The bone
   // ends inside the pad. Tilt its bed up from the point of contact.
-  const offset=p.left?0:3.78;
+  const offset=shortNail(p)?0:3.78;
   const at=(z,u)=>shift(shift(tip,axis,z*size),up,-offset*size*u);
   return {axis,up,side,blade,at,tip,offset};
 }
@@ -344,11 +350,11 @@ function flesh(sheet,g){
   const [u,w,t]=axes;
   const n=SIDES,first=sheet.cursor/3;
   const cr=cos(g.phase),sr=sin(g.phase),alpha=[0,0,0,0];
-  const tip=tipShape(g),sense=p.left&&!p.d?-1:1;
+  const tip=tipShape(g),sense=opposes(p)?-1:1;
   let pad=false;
   function ring(at,axis,up,profile){
     sheet.ring(n,sheet.cursor===first*3);
-    const lat=p.id===0?perp(up,axis):side;
+    const lat=opposes(p)?perp(up,axis):side;
     const line=(sheet.cursor/3-first)/n;
     const angles=circle(n);
     for(let j=0;j<n;j++){
@@ -381,7 +387,7 @@ function flesh(sheet,g){
       colour.copy(skin).lerp(light,.36*soft*soft).lerp(crease,line);
     });
   };
-  if(!p.id)opposed(section,g,tip);
+  if(opposes(p))opposed(section,g,tip);
   else{
     section(lerp(a,b,p.d?.35:.61),u,back[0],p.d?8.83:9.35,p.d?8.66:9.48);
     section(lerp(a,b,p.d?.50:.663),u,back[0],p.d?8.27:8.79,p.d?8.04:8.98);
@@ -418,7 +424,7 @@ function flesh(sheet,g){
     });
   }
   const end=tip.at(0,1);
-  const k=sheet.point(end.x,end.y,p.active&&p.left&&p.d?d.z+p.indent:end.z,light);
+  const k=sheet.point(end.x,end.y,p.active&&shortNail(p)&&p.d?d.z+p.indent:end.z,light);
   sheet.weave(0,n,(k-first)/n*.049+p.d,0);
   if(sheet.faces)for(let i=0;i<n;i++)sheet.faces.push(k-n+i,k-n+(i+1)%n,k);
   sheet.join(g.base,Array.from({length:n},(_,i)=>first+i));
@@ -455,7 +461,7 @@ function nail(sheet,g){
   const thickness=p.bone[15]*1000;
   // The profile moves with the distal joint. Flex still comes from this
   // particular finger's nail force, including at the filed corners.
-  for(const q of nailBeds[p.left?1:0]){
+  for(const q of nailBeds[shortNail(p)?1:0]){
     const z=q.z*size,d=-offset*size*q.progress,lat=q.lat*size;
     const top=size*q.height-p.nailBend*q.flex+.17-q.bevel-q.curve;
     const h=top-(q.row<17?0:q.row===17?.11:q.row===18?thickness*.78:thickness);
@@ -499,7 +505,7 @@ function pulpSection(sheet,g,tip){
   const {at,side,up,blade}=tip;
   const depth=p.bone[17]*1000;
   const outer=p.bone[p.left?18:19]*1000;
-  const sense=p.id?1:-1;
+  const sense=opposes(p)?-1:1;
   for(let i=0;i<=24;i++){
     const f=i/24,z=-12.35*(1-f);
     const a=at(z,smooth(1+z/13));
@@ -545,7 +551,7 @@ function skeleton(layers,g,base){
   const distal=shift(tip.at(-5.76,smooth(1-5.76/13)),tip.up,.68*size);
   const chain=[a,b,c,distal];
   const axes=[g.axes[0],g.axes[1],direction(c,distal)];
-  const back=axes.map(axis=>perp(axis,p.id?g.side:perp(tip.up,axis)));
+  const back=axes.map(axis=>perp(axis,opposes(p)?perp(tip.up,axis):g.side));
   const sides=axes.map((axis,j)=>perp(back[j],axis));
   const distance=[7.5,5.85,4.70];
   const tone=min(1,p.ligament*25);
@@ -690,7 +696,8 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   for(let i=last;i>first;i--)hole.push(at(i,0));
   const [a,b]=thumb.pts,root=lerp(a,b,.38);
   const along=thumb.axes[0];
-  const side=perp(left?tipShape(thumb).up:thumb.back[0],along),up=perp(along,side);
+  const wraps=opposes(thumb.p);
+  const side=perp(wraps?tipShape(thumb).up:thumb.back[0],along),up=perp(along,side);
   let c=0,s=0;
   const outline=hole.filter((_,i)=>i%2===0).map((k,j)=>{
     const q=sheet.at(k),d=q.clone().sub(root);
@@ -702,12 +709,12 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   let prev=hole;
   for(const [f,t,r,h] of [[.15,.12,18,16],[.21,.27,17,16],[.28,.47,16.5,15.7],
       [.34,.66,15.3,15],[.405,.83,14.1,14.4],[.49,.96,12.7,13.1],[.561,1,12,12.25]]){
-    const mid=lerp(a,b,left?.23+.58*f:.561),rim=[];
+    const mid=lerp(a,b,wraps?.23+.58*f:.561),rim=[];
     for(let j=0;j<SIDES;j++){
       const angle=2*PI*j/SIDES+thumb.phase,x=cos(angle),y=sin(angle);
       const pt=shift(shift(mid,side,r*x),up,h*y-1.78*max(0,-y));
       pt.lerp(outline[j],1-t);
-      if(!left){
+      if(!wraps){
         // Arch the web before it meets the index. Lofting it straight
         // through the knuckle makes a fold during a rest stroke.
         const web=4*t*(1-t)*bell((j-20)/5.4);
