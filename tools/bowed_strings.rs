@@ -12,13 +12,18 @@ fs-math = { path = "../crates/fs-math" }
 //! Cargo script. Input is SI material rows, passive bridge modes,
 //! then millisecond controls. See data/instruments/phrases/bwv1010.md.
 //! Optional `--short-spans` follows the sleeve and `--bend-guide`, before
-//! the termination or bow. Resolve reciprocal short dispersive paths from
-//! contact to bridge and, with `--termination`, on both sides of a point
-//! load. Moving paths and unsplit round trips keep their original transfer.
+//! `--twist-cycles`, `--grooves K0 K1 K2 K3` (N/m), the termination or bow.
+//! Resolve reciprocal short dispersive paths from contact to bridge and,
+//! with `--termination`, on both sides of a point load. Moving paths and
+//! unsplit round trips keep their original transfer.
 //! Use `--pivot-clear SECONDS` instead of `--roll` with the same three geometric
 //! offsets to hold each loaded pair in plane, then pivot off the trailing side.
 #[path = "../crates/fs-vfit/src/waveguide/causal_transit.rs"]
 pub mod causal_transit;
+#[path = "../crates/fs-sliding-spans/src/cycle_loss.rs"]
+mod cycle_loss;
+#[path = "../crates/fs-sliding-spans/src/rolling.rs"]
+mod rolling;
 pub use fs_biomech::press as finger_contact;
 use fs_biomech::press::grasp::Handle;
 #[path = "../crates/fs-vfit/src/waveguide/guide_span.rs"]
@@ -80,20 +85,69 @@ fn prepare(port: usize, path: &Path, reverse: &Path) -> io::Result<()> {
         .map_err(|e| io::Error::other(format!("path {port} ({} steps): {e}", path.nominal())))
 }
 
+// The return to the moving contact and the round trip to the anchor
+// both start at the guide. Torsion passes through the sliding sleeve
+// and ends at the anchor. The sleeve carries transverse inertia only.
+#[derive(Clone)]
+struct Groove {
+    contact: rolling::RollingContact,
+    back: Path,
+    tail: Path,
+}
+
+impl Groove {
+    fn incident(&mut self, lateral: f64, path: &Path) -> f64 {
+        let a = path.read(path.nominal());
+        let b = -self.tail.read(self.tail.nominal());
+        self.contact.incident(lateral, [a, b])
+    }
+
+    fn scatter(&mut self, guide: f64, force: f64) -> f64 {
+        let (axis, [back, after]) = self.contact.scatter(guide, force);
+        self.back.push(back);
+        self.tail.push(after);
+        axis
+    }
+}
+
 // Surface velocity from twist. Pinned ends reflect with a sign change.
 // The stop follows the finger, with constant torsional wave speed. Loss
-// matches open-string Q at the fundamental only.
+// matches open-string Q at the fundamental only unless --twist-cycles
+// is set. The short leg retains the reference-frequency approximation.
+const TAPS: usize = BLOCK / 6;
 #[derive(Clone)]
 struct Twist {
     z: f64,
     full: f64,
     short: f64,
     bridge: Path,
+    groove: Option<Box<Groove>>,
     finger: Path,
+    cycles: Option<cycle_loss::CycleLoss<TAPS>>,
     inner: Span,
 }
 
 impl Twist {
+    fn guide(&mut self, k: f64, length: f64, after: f64, q: f64, z: f64) -> io::Result<f64> {
+        let near = self.short / 2.;
+        let far = self.full * after / length;
+        if !(1. ..900.).contains(&near) || !(1. ..900.).contains(&far) {
+            return Err(io::Error::other("unresolved torsional guide path"));
+        }
+        let contact = rolling::RollingContact::new(self.z, k, RATE)
+            .ok_or_else(|| io::Error::other("invalid groove stiffness"))?;
+        let impedance = contact.impedance(z);
+        let speed = 2. * length * RATE / self.full;
+        let leg = |t| path(t, speed, 0., 1. / q, 0., t / self.full);
+        self.bridge = leg(near);
+        self.groove = Some(Box::new(Groove {
+            contact,
+            back: self.bridge.clone(),
+            tail: leg(far),
+        }));
+        Ok(impedance)
+    }
+
     // A fixed end reflects with reversed sign. For returns inside one
     // sample use the same passive linear interpolant as Path::read at
     // 1..2 steps. Its current-sample term must participate in contact.
@@ -102,7 +156,9 @@ impl Twist {
     }
 
     fn incident(&self, far: f64) -> [f64; 2] {
-        let near = if self.short < 1. {
+        let near = if let Some(g) = &self.groove {
+            g.back.read(g.back.nominal())
+        } else if self.short < 1. {
             let history = self.bridge.last_launch();
             let outgoing = self.inner.incoming([0., far])[0];
             self.direct() * outgoing - self.bridge.transmission() * self.short * history
@@ -131,7 +187,8 @@ impl Twist {
         outside[0] += self.direct() * (launch[0] + self.inner.direct() * launch[1]);
         let [r, l] = self.inner.scatter(outside, launch);
         self.bridge.push(r);
-        self.finger.push(l);
+        self.finger
+            .push(self.cycles.as_mut().map_or(l, |c| c.transmit(l)));
     }
 }
 
@@ -404,7 +461,9 @@ impl Wire {
                 full,
                 short,
                 bridge: round_trip(short),
+                groove: None,
                 finger: round_trip(full * (1. - far / length)),
+                cycles: None,
                 inner: Span::new(full * separation / (2. * length)).expect("torsional transit"),
             }
         });
@@ -618,7 +677,11 @@ impl Wire {
         };
         let mut twist = [0.; 2];
         if let Some(t) = &self.twist {
-            let wave = |r| t.finger.read(t.full * r - t.short - 2. * t.inner.delay());
+            let offset = if t.cycles.is_some() { TAPS as f64 } else { 0. };
+            let wave = |r| {
+                t.finger
+                    .read(t.full * r - t.short - 2. * t.inner.delay() - offset)
+            };
             twist = t.incident(match self.returns {
                 Some(paths) => paths.reflect(wave),
                 None => -reflection * wave(ratio),
@@ -1090,7 +1153,6 @@ fn main() -> io::Result<()> {
         })
         .collect::<Result<Vec<_>, _>>()
         .map_err(io::Error::other)?;
-    let bridge = Body::new(modes, strings.each_ref().map(|s| 2. * s.z)).map_err(io::Error::other)?;
     if args.next_if(|s| s == "--bend-guide").is_some() {
         let count = args.next().unwrap().parse().expect("number of guide modes");
         for i in 0..4 {
@@ -1098,6 +1160,22 @@ fn main() -> io::Result<()> {
         }
     }
     let short_spans = args.next_if(|s| s == "--short-spans").is_some();
+    let cyclic = args.next_if(|s| s == "--twist-cycles").is_some();
+    let mut impedance = strings.each_ref().map(|s| 2. * s.z);
+    if args.next_if(|s| s == "--grooves").is_some() {
+        for (i, s) in strings[..4].iter_mut().enumerate() {
+            let k = args
+                .next()
+                .and_then(|v| v.parse().ok())
+                .ok_or_else(|| io::Error::other("supply all four groove stiffnesses in N/m"))?;
+            let t = s
+                .twist
+                .as_mut()
+                .ok_or_else(|| io::Error::other("groove needs torsion"))?;
+            impedance[i] = t.guide(k, rows[i][0], afterlength, rows[i][9], s.z)?;
+        }
+    }
+    let bridge = Body::new(modes, impedance).map_err(io::Error::other)?;
     for i in 0..4 {
         let fluid = std::sync::Arc::new(std::array::from_fn(|_| {
             let (r, x) = (extra.next().unwrap(), extra.next().unwrap());
@@ -1267,6 +1345,33 @@ fn main() -> io::Result<()> {
             )
         })
         .collect();
+    if cyclic {
+        // Interpolation stays between the two endpoint lengths. Check
+        // both possible rays before spending a single sample on a draw.
+        for (i, s) in strings[..4].iter_mut().enumerate() {
+            let Some(t) = &mut s.twist else { continue };
+            let mut ratio = 1.0_f64;
+            for (frame, (_, c)) in controls.iter().enumerate() {
+                if !(0.3..=1.).contains(&c[i][0]) {
+                    return Err(io::Error::other("invalid torsion return distance"));
+                }
+                ratio = ratio.min(c[i][0]);
+                if let Some(paths) = &body.fingers {
+                    let p = paths[frame][i];
+                    for [length, gain] in [p.front, p.rear] {
+                        if gain > 0. {
+                            ratio = ratio.min(length);
+                        }
+                    }
+                }
+            }
+            let shortest = ratio * t.full - t.short - 2. * t.inner.delay();
+            t.cycles = Some(
+                cycle_loss::CycleLoss::new(t.full, rows[i][9], shortest)
+                    .ok_or_else(|| io::Error::other("unresolved cyclic torsion loss"))?,
+            );
+        }
+    }
     let mut contacts = if args.next_if(|a| a == "--contact-loads").is_some() {
         let path = args.next().expect("contact probe file");
         let edges = if args.next_if(|a| a == "--edge-states").is_some() {
@@ -1618,6 +1723,14 @@ fn play(
     let (mut x, mut start) = adjusted.next().unwrap();
     let mut work = 0.;
     for (next, end) in adjusted {
+        for (s, c) in strings.iter_mut().zip(start) {
+            if let Some(t) = &mut s.twist
+                && let Some(cycles) = &mut t.cycles
+            {
+                let samples = t.full * c[0] - t.short - 2. * t.inner.delay();
+                cycles.prepare(samples, t.finger.transmission());
+            }
+        }
         for step in 0..BLOCK {
             let t = step as f64 / BLOCK as f64;
             let mut row = [0.0_f64; 3 + 2 * PORTS + 4 + 4 + 2];
@@ -1633,9 +1746,15 @@ fn play(
                 }
             });
             let reflection = body.terminal.as_mut().map(Terminal::reflect);
-            let (loads, bridge) = body
-                .bridge
-                .step(std::array::from_fn(|i| incoming[i] + tail[i]));
+            let mut free = std::array::from_fn(|i| incoming[i] + tail[i]);
+            for (s, v) in strings[..4].iter_mut().zip(&mut free) {
+                if let Some(t) = &mut s.twist
+                    && let Some(g) = &mut t.groove
+                {
+                    *v = g.incident(*v, &t.bridge);
+                }
+            }
+            let (loads, bridge) = body.bridge.step(free);
             work += dot(loads, bridge) / RATE;
             let mut largest = 0.;
             let mut tag = 0;
@@ -1754,12 +1873,20 @@ fn play(
                 }
                 row[3 + i] = -loads[i];
                 row[3 + PORTS + i] = bridge[i];
-                s.from_bridge.push(bridge[i] - incoming[i]);
+                // Record the velocity that does work on the structure.
+                // Both transverse spans see the velocity of the axis.
+                let mut axis = bridge[i];
+                if let Some(t) = &mut s.twist
+                    && let Some(g) = &mut t.groove
+                {
+                    axis = g.scatter(bridge[i], loads[i]);
+                }
+                s.from_bridge.push(axis - incoming[i]);
                 let terminal = body
                     .terminal
                     .as_mut()
                     .map(|t| (&mut t.outward[i], reflection.as_ref().unwrap().0[i]));
-                s.send(bridge[i] - tail[i], terminal);
+                s.send(axis - tail[i], terminal);
             }
             if let Some(edges) = contacts.as_mut().and_then(|c| c.edges.as_mut()) {
                 edges.write_all(&[tag])?;
@@ -1964,13 +2091,50 @@ mod tests {
     }
 
     #[test]
+    fn g1_towed_cable_impulse_reaches_both_sides_of_guide() {
+        // Matched lateral and surface impedances (1 N s/m). No groove
+        // stiffness, stationary guide. A unit incident spin partitions
+        // equally among four outgoing waves. Only the return toward
+        // the source is inverted. Include attenuation on both trips.
+        let q = 50.;
+        let row = [1., 100., 0.01, 0., 0., 0., 0.125, RATE / 32., 1., q];
+        let mut cable = Wire::new(row, [16000., 1., 0.61], 0.25, [0., 0.003]);
+        let t = cable.twist.as_mut().unwrap();
+        assert!(t.guide(-1., 1., 0.25, q, cable.z).is_err());
+        let z = t.guide(0., 1., 0.25, q, cable.z).unwrap();
+        assert_eq!(z, 1.);
+        let attenuation = (-PI / (16. * q)).exp();
+        for tick in 0..=10 {
+            let back = t.incident(0.)[0];
+            let g = t.groove.as_mut().unwrap();
+            let force = z * g.incident(0., &t.bridge);
+            let axis = g.scatter(0., force);
+            let expected = match tick {
+                2 => 0.5 * attenuation,
+                10 => -0.25 * attenuation.powi(5),
+                _ => 0.,
+            };
+            assert!((axis - expected).abs() < 1e-14, "axis at {tick}");
+            let echo = if tick == 4 {
+                -0.5 * attenuation.powi(2)
+            } else {
+                0.
+            };
+            assert!((back - echo).abs() < 1e-14, "reflection at {tick}");
+            t.bridge.push(if tick == 0 { 1. } else { 0. });
+        }
+    }
+
+    #[test]
     fn g1_same_step_torsion_return_matches_both_scattered_velocities() {
         let mut t = Twist {
             z: 0.41,
             full: 9.,
             short: 0.63,
             bridge: path(0.63, 1., 0., 0., 0., 0.),
+            groove: None,
             finger: path(8., 1., 0., 0., 0., 0.),
+            cycles: None,
             inner: Span::new(0.15).unwrap(),
         };
         t.inner.scatter([-0.21, 0.39], [0.; 2]);

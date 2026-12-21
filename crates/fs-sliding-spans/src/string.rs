@@ -477,65 +477,36 @@ fn termination(line: f64, load: f64) -> f64 {
 const RADIUS: usize = 16;
 type CycleLoss = super::cycle_loss::CycleLoss<RADIUS>;
 
-// A round cable on a narrow guide. Report spin as tangential speed at
-// the top of the section. At the bottom, v_guide = v_axis - spin.
-// Each side is continuous through the support, including in twist.
-// With an offset x in a groove, restoring force k*x acts through the
-// axis. The remaining force F-k*x accelerates spin. Use the midpoint
-// offset x + spin*dt/2 so the port pays for exactly the stored energy.
+#[path = "rolling.rs"]
+mod rolling;
+
 struct RollingGuide {
-    mobility: f64,
-    stiffness: f64,
-    displacement: f64,
-    free_spin: f64,
+    contact: rolling::RollingContact,
     toward_contact: Line,
     toward_anchor: Line,
     after: Tap,
     reflection: f64,
-    incoming: [f64; 2],
 }
 
 impl RollingGuide {
     fn new(z: f64, stiffness: f64, after: f64, reflection: f64) -> Result<Self, Invalid> {
-        let mobility = (2. * z + 0.5 * stiffness / RATE).recip();
-        if !stiffness.is_finite()
-            || stiffness < 0.
-            || !(1. ..510.).contains(&after)
-            || !mobility.is_normal()
-        {
+        if !(1. ..510.).contains(&after) {
             return Err(Invalid::Singular);
         }
         Ok(Self {
-            mobility,
-            stiffness,
-            displacement: 0.,
-            free_spin: 0.,
+            contact: rolling::RollingContact::new(z, stiffness, RATE).ok_or(Invalid::Singular)?,
             toward_contact: Line([0.; 512]),
             toward_anchor: Line([0.; 512]),
             after: Tap::new(after),
             reflection,
-            incoming: [0.; 2],
         })
     }
 
-    fn impedance(&self, z: f64) -> f64 {
-        (0.5 / z + self.mobility).recip()
-    }
-
-    fn free(&mut self, lateral: f64, rotational_z: f64) -> f64 {
-        self.free_spin = self.mobility
-            * (2. * rotational_z * (self.incoming[0] + self.incoming[1])
-                - self.stiffness * self.displacement);
-        lateral - self.free_spin
-    }
-
     fn scatter(&mut self, head: usize, guide: f64, force: f64) -> f64 {
-        let [b, d] = self.incoming;
-        let spin = self.free_spin + self.mobility * force;
-        self.displacement += spin / RATE;
-        self.toward_contact.write(head, spin - b);
-        self.toward_anchor.write(head, spin - d);
-        guide + spin
+        let (axis, [back, tail]) = self.contact.scatter(guide, force);
+        self.toward_contact.write(head, back);
+        self.toward_anchor.write(head, tail);
+        axis
     }
 }
 
@@ -1023,24 +994,24 @@ impl StringState {
     }
 
     pub fn rolling(&self) -> Option<f64> {
-        self.roll.as_ref().map(|r| r.stiffness)
+        self.roll.as_ref().map(|r| r.contact.stiffness)
     }
 
     pub fn lateral_impedance(&self) -> f64 {
         self.roll
             .as_ref()
-            .map_or(2. * self.z, |r| r.impedance(self.z))
+            .map_or(2. * self.z, |r| r.contact.impedance(self.z))
     }
 
     pub fn guide_incident(&mut self, head: usize, lateral: f64) -> f64 {
         let Some(r) = &mut self.roll else {
             return lateral;
         };
-        r.incoming = [
+        let incoming = [
             self.twist_return * self.twist[0].read_tap(head, self.twist_near_tap),
             r.reflection * r.toward_anchor.read_tap(head, r.after),
         ];
-        r.free(lateral, self.wire.propagation[8])
+        r.contact.incident(lateral, incoming)
     }
 
     pub fn axis_velocity(&mut self, head: usize, guide: f64, force: f64) -> f64 {
@@ -1202,16 +1173,15 @@ mod tests {
             for j in 0..256 {
                 let t = j as f64;
                 let [a, b, c, d, v] = [0.1, 0.71, -0.15, -0.27, 0.4].map(|f| (t * f).sin());
-                let x = r.displacement;
-                r.incoming = [b, d];
-                let force = (r.free(a + c, w) - v) * r.impedance(z);
+                let x = r.contact.displacement;
+                let force = (r.contact.incident(a + c, [b, d]) - v) * r.contact.impedance(z);
                 let axis = r.scatter(j, v, force);
                 let [p, q] = [r.toward_contact.0[j], r.toward_anchor.0[j]];
                 assert!((axis - v - b - p).abs() < 1e-14 && (axis - v - d - q).abs() < 1e-14);
                 let flux = |z: f64, a: f64, b: f64| z * (a * a - b * b);
                 let power =
                     flux(z, a, axis - a) + flux(z, c, axis - c) + flux(w, b, p) + flux(w, d, q);
-                let stored = 0.5 * k * (r.displacement.powi(2) - x * x);
+                let stored = 0.5 * k * (r.contact.displacement.powi(2) - x * x);
                 assert!(((power - force * v) / RATE - stored).abs() < 1e-15);
             }
         }
