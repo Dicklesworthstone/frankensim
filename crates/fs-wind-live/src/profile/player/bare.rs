@@ -144,7 +144,7 @@ impl Grasp {
         }
     }
 
-    fn advance(&mut self, mask: u32) {
+    fn advance(&mut self, strokes: [f64; 6]) {
         let poses: [Pose; N] = std::array::from_fn(|i| self.hand[i].pose_at(self.digits[i].q));
         self.balance(&poses);
         let mut loads = [Load::default(); N];
@@ -168,7 +168,7 @@ impl Grasp {
                 4 => (Touch::Rim, 1.),
                 _ => {
                     let bit = if i < 5 { 6 - i } else { 7 - i };
-                    (Touch::Rim, if mask & (1 << bit) == 0 { 0. } else { 0.85 })
+                    (Touch::Rim, 0.85 * strokes[bit])
                 }
             };
             // Open holes vent to atmosphere. Acoustic pressure loading of
@@ -221,7 +221,7 @@ pub struct Body {
     intake: Intake,
     channel: Channel,
     phase: usize,
-    mask: u32,
+    strokes: [f64; 6],
     effort: f64,
     closure: f64,
     pressure: [f64; 2],
@@ -263,7 +263,7 @@ impl Body {
             intake,
             channel,
             phase: 0,
-            mask: 0,
+            strokes: [0.; 6],
             effort: 0.,
             closure: 0.,
             pressure: [0.; 2],
@@ -281,6 +281,20 @@ impl Body {
         if mask >= 64 {
             return Err(Refusal::Pads);
         }
+        self.gesture(
+            std::array::from_fn(|i| f64::from((mask >> i) & 1)),
+            effort,
+            closure,
+        )
+    }
+
+    /// Independent extensor demands from flexed (0) to lifted (1), ordered
+    /// as the vents. A partial stroke rolls the pad under the existing
+    /// tendon and web loads. Its clearance is an output, never the demand.
+    pub fn gesture(&mut self, strokes: [f64; 6], effort: f64, closure: f64) -> Result<(), Refusal> {
+        if strokes.iter().any(|s| !(0.0..=1.).contains(s)) {
+            return Err(Refusal::Pads);
+        }
         if !(-3000.0..=2500.).contains(&effort) {
             return Err(Refusal::Pressure);
         }
@@ -291,13 +305,13 @@ impl Body {
             // Seat the initial grip and lips before the first acoustic
             // sample. No pre-roll of the bore and no starting excitation.
             for _ in 0..800 {
-                self.grasp.advance(mask);
+                self.grasp.advance(strokes);
                 self.mouth.support = self.grasp.lip;
                 self.mouth.step(DT, 0., closure);
             }
             self.ready = true;
         }
-        self.mask = mask;
+        self.strokes = strokes;
         self.effort = effort;
         self.closure = closure;
         Ok(())
@@ -309,7 +323,7 @@ impl Body {
             self.phase = 0;
         }
         if self.phase == 0 {
-            self.grasp.advance(self.mask);
+            self.grasp.advance(self.strokes);
             self.mouth.support = self.grasp.lip;
             // One signed pressure across the respiratory port. The
             // assumed muscle rate permits a 3 kPa reversal in 17 ms.
@@ -553,6 +567,20 @@ mod wasm {
     }
 
     #[unsafe(no_mangle)]
+    pub extern "C" fn body_gesture(
+        a: f64,
+        b: f64,
+        c: f64,
+        d: f64,
+        e: f64,
+        f: f64,
+        effort: f64,
+        closure: f64,
+    ) -> bool {
+        using(|p| p.body.gesture([a, b, c, d, e, f], effort, closure).is_ok())
+    }
+
+    #[unsafe(no_mangle)]
     pub extern "C" fn body_advance() -> f64 {
         using(|p| p.body.advance())
     }
@@ -624,6 +652,36 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn g3_partial_release_and_regrip_of_a_vented_handle() {
+        let mut grip = setup();
+        grip.command(0, 0., 0.).unwrap();
+        let mut strokes = [0.; 6];
+        strokes[5] = 0.4;
+        grip.gesture(strokes, 0., 0.).unwrap();
+        for bad in [f64::NAN, -0.01, 1.01] {
+            let mut rejected = strokes;
+            rejected[4] = bad;
+            assert!(grip.gesture(rejected, 0., 0.).is_err());
+            assert_eq!(grip.strokes, strokes);
+        }
+        assert_eq!(grip.opening(5), 0.);
+        for _ in 0..6000 {
+            grip.advance();
+            grip.exchange(0.);
+        }
+        let gap = grip.opening(5);
+        assert!(gap > 0. && gap < 1., "clearance {gap}");
+        assert!(grip.grasp.digits[1].spread > 0.);
+        assert!((0..5).all(|i| grip.opening(i) == 0.));
+        grip.command(0, 0., 0.).unwrap();
+        for _ in 0..6000 {
+            grip.advance();
+            grip.exchange(0.);
+        }
+        assert_eq!(grip.opening(5), 0.);
     }
 
     #[test]

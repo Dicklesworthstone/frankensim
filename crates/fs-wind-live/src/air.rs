@@ -7,6 +7,10 @@ use crate::profile::{Gas, HOLES, Hole, Profile};
 use crate::reed::quadratic;
 use std::f64::consts::{PI, TAU};
 mod cheeks;
+// Same disk law as the branched duct. Here the full lift is known,
+// including travel beyond the equal-area opening.
+#[path = "../../fs-duct/src/covered_vent.rs"]
+mod covered_vent;
 
 // The same passive spectrum as fs-phs::ZkDiffusive, fitted to the circular
 // Bessel laws. Share just the dimensionless data in this standalone build.
@@ -267,15 +271,10 @@ impl Cover {
         let ratio = h / b;
         // Curtain area 2πbh is in series with the chimney itself.
         self.fraction = (2. * ratio).min(1.);
-        let length = b
-            / (3.5 * ratio.powf(0.8) * (ratio + 3. * crate::profile::RIM_WIDTH / b).powf(-0.4)
-                + 30. * (h / self.hole.pad_radius).powf(2.6));
+        let length =
+            covered_vent::added_length(b, h, self.hole.pad_radius, crate::profile::RIM_WIDTH);
         let next = self.per_metre * length;
-        // Entrain stationary air on closing. Departing air takes its
-        // momentum with it on opening. This split never adds kinetic energy.
-        if next > self.extra {
-            *flow *= (self.fixed + self.extra) / (self.fixed + next);
-        }
+        covered_vent::entrain(flow, self.fixed, self.extra, next);
         self.extra = next;
     }
 }

@@ -400,7 +400,13 @@ constrained. Impulses between equilibria, axial support and wrist torques
 are taken by the constraint. This is not a prediction of slip or fatigue.
 
 In SI, call `Body::command` with signed effort and a tongue target in
-[0,1]. Initial seating runs for 200 ms without exciting the air. Call
+[0,1]. `Body::gesture` accepts the same effort and closure and six
+continuous extension demands [0,1] from foot to head. Zero and one are
+the corresponding bit values of `command`. Demand drives flexion and
+lateral roll. A half stroke need not vent half the area. G3 exercises
+a gradual release and reseal of a vented handle with no air supply,
+including refusal of invalid controls before changing the grip.
+Initial seating runs for 200 ms without exciting the air. Call
 `advance` once per 48 kHz frame, read the six `opening` values, integrate
 the downstream duct, then call `exchange` with its actual windway flux in
 m³/s. The jaw, lip and tongue contacts and grip update at 4 kHz. The duct
@@ -413,7 +419,8 @@ nasal flow, distributed chest radiation and acoustic traction on the pads.
 
 For WebAssembly, `direct-contact` selects the player-only interface and
 omits the other wind devices. Use `fine-grid` alone for their usual
-exports. The player exports `body_init`, `body_command`, `body_advance`,
+exports. The player exports `body_init`, `body_command`,
+`body_gesture` (six extensions, effort, closure), `body_advance`,
 `body_port`, `body_exchange` and `body_pose` from an instance-local heap.
 All exports are safe functions. The unsafe attributes only assign names.
 The host owns cancellation at 128-frame boundaries. It copies 16 rows of
