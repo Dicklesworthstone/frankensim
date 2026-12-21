@@ -244,7 +244,7 @@ pub extern "C" fn breathe(activation: f64) -> bool {
             let Ok(m) = body.advance_ms(b.pose[0], activation, b.pose[2], b.pose[3]) else {
                 return false;
             };
-            let suction = line.port.resistance * m.intake_m3_s.powi(2);
+            let suction = line.port.restriction.pressure_drop_pa(m.intake_m3_s);
             if line.interval([b.suction_pa, suction], &mut b.lips).is_err() {
                 return false;
             }

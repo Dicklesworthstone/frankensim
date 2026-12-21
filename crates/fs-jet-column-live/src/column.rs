@@ -23,8 +23,7 @@ const HISTORY: usize = 4096;
 pub struct SuctionBoundary {
     area_m2: f64,
     throat_m2: f64,
-    resistance: f64,
-    impedance: f64,
+    restriction: MatchedRestriction,
     turbulence: noise::ConstrictionNoise,
 }
 
@@ -46,8 +45,7 @@ impl SuctionBoundary {
         Ok(Self {
             area_m2,
             throat_m2,
-            resistance: 0.5 * gas.density / throat_m2.powi(2),
-            impedance: gas.density * gas.sound_speed() / throat_m2,
+            restriction: MatchedRestriction::new(gas, throat_m2)?,
             turbulence: noise::ConstrictionNoise::new_fricative(
                 noise::ConstrictionNoiseCard {
                     seed,
@@ -56,6 +54,17 @@ impl SuctionBoundary {
                 dt_s,
             )?,
         })
+    }
+
+    fn disturbance_pa(&mut self, mean: f64) -> f64 {
+        let drive = if mean > 0. {
+            self.turbulence
+                .pressure_pa_stevens_scaled(mean, self.throat_m2, self.area_m2)
+        } else {
+            0.
+        };
+        self.turbulence.record(mean);
+        drive
     }
 
     /// Draw from a branched duct. A positive suction is a pressure drop
@@ -67,30 +76,11 @@ impl SuctionBoundary {
         openings: &[f64],
         suction_pa: f64,
     ) -> Result<f64, &'static str> {
-        if !suction_pa.is_finite()
-            || suction_pa < 0.
-            || openings.iter().any(|x| !(0.0..=1.).contains(x))
-        {
-            return Err("invalid suction or opening fraction");
+        if suction_pa < 0. {
+            return Err("invalid suction");
         }
-        let mean = (suction_pa / self.resistance).sqrt();
-        let drive = if suction_pa > 0. {
-            self.turbulence
-                .pressure_pa_stevens_scaled(mean, self.throat_m2, self.area_m2)
-        } else {
-            0.
-        };
-        self.turbulence.record(mean);
-        let pressure = duct.step(openings, |free, z| {
-            solve_quadratic_flow(
-                free + suction_pa + self.impedance * mean + drive,
-                z + self.impedance,
-                self.resistance,
-            )
-        });
-        if !pressure.is_finite() || !duct.end_flow().is_finite() {
-            return Err("invalid suction response");
-        }
+        self.restriction
+            .step(duct, openings, suction_pa, |mean| self.disturbance_pa(mean))?;
         Ok(duct.end_flow())
     }
 }
@@ -112,38 +102,9 @@ impl SuctionLine {
         dt: f64,
         seed: u64,
     ) -> Result<Self, &'static str> {
-        if areas_m2.len() < 3
-            || areas_m2.iter().any(|&a| !a.is_finite() || a <= 0.)
-            || !length_m.is_finite()
-            || !air.kinematic_viscosity.is_finite()
-            || air.kinematic_viscosity <= 0.
-            || !air.prandtl.is_finite()
-            || air.prandtl <= 0.
-            || !air.gamma.is_finite()
-            || air.gamma <= 1.
-        {
-            return Err("invalid suction line profile");
-        }
-        let cells = areas_m2.len() - 1;
+        let duct =
+            BranchedDuct::from_profile(air, length_m, areas_m2, TerminationKind::Flanged, dt)?;
         let port = SuctionBoundary::new(air, areas_m2[0], throat_m2, dt, seed)?;
-        if air.sound_speed() * dt * cells as f64 >= length_m {
-            return Err("unresolved suction line");
-        }
-        let duct = BranchedDuct::new(
-            &BranchedDuctSpec {
-                length_m,
-                cells,
-                node_areas_m2: areas_m2.to_vec(),
-                gas_inlet: air,
-                gas_outlet: air,
-                gas_exterior: air,
-                side_ports: vec![],
-                corrected_branches: false,
-                upstream_stub: None,
-                termination: TerminationKind::Flanged,
-            },
-            dt,
-        );
         Ok(Self {
             duct,
             port,
@@ -165,16 +126,11 @@ impl SuctionLine {
             return Ok(());
         }
         self.undisturbed = false;
-        let steps = 4. * out.len() as f64;
-        for (i, q) in out.iter_mut().enumerate() {
-            let mut flux = 0.;
-            for j in 0..4 {
-                let p = pa[0] + (pa[1] - pa[0]) * (4 * i + j) as f64 / steps;
-                flux += self.port.draw(&mut self.duct, &[], p)?;
-            }
-            *q = flux / 4.;
-        }
-        Ok(())
+        self.port
+            .restriction
+            .interval(&mut self.duct, &[], pa, 4, out, |mean| {
+                self.port.disturbance_pa(mean)
+            })
     }
 }
 

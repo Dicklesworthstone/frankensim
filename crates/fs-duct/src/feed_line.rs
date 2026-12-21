@@ -1,6 +1,162 @@
-//! A reservoir line feeding simultaneous pneumatic consumers.
-//! The staged pressure command can also drive an independent inlet.
-use super::{BranchedDuct, BranchedDuctSpec, GasMedium, StubCavitySpec, TerminationKind};
+//! Pneumatic lines, pressure commands and restrictions.
+use super::{
+    BranchedDuct, BranchedDuctSpec, GasMedium, StubCavitySpec, TerminationKind,
+    solve_quadratic_flow,
+};
+
+impl BranchedDuct {
+    /// Unbranched line in one gas, specified by nodal cross-sections from
+    /// inlet to termination. As in `new`, short profiles extend their last
+    /// area to eight cells. Check the wave speed on that actual grid.
+    pub fn from_profile(
+        gas: GasMedium,
+        length_m: f64,
+        areas_m2: &[f64],
+        termination: TerminationKind,
+        dt_s: f64,
+    ) -> Result<Self, &'static str> {
+        let positive = |a: &f64| a.is_finite() && *a > 0.;
+        if areas_m2.len() < 3
+            || !areas_m2.iter().all(positive)
+            || ![
+                length_m,
+                gas.density,
+                gas.bulk_modulus,
+                gas.kinematic_viscosity,
+                gas.prandtl,
+                gas.gamma,
+                dt_s,
+            ]
+            .iter()
+            .all(positive)
+            || gas.gamma <= 1.
+        {
+            return Err("invalid duct profile, gas or timestep");
+        }
+        let cells = (areas_m2.len() - 1).max(8);
+        if gas.sound_speed() * dt_s * cells as f64 >= length_m {
+            return Err("unresolved duct profile");
+        }
+        Ok(Self::new(
+            &BranchedDuctSpec {
+                length_m,
+                cells,
+                node_areas_m2: areas_m2.to_vec(),
+                gas_inlet: gas,
+                gas_outlet: gas,
+                gas_exterior: gas,
+                side_ports: vec![],
+                corrected_branches: false,
+                upstream_stub: None,
+                termination,
+            },
+            dt_s,
+        ))
+    }
+}
+
+/// A bidirectional Bernoulli restriction followed by a matched continuation
+/// of the throat. Positive flow leaves the duct at its inlet. The imposed
+/// drop sets the mean flow. Departures from it see the line impedance.
+#[derive(Clone, Copy, Debug)]
+pub struct MatchedRestriction {
+    resistance: f64,
+    impedance: f64,
+}
+
+impl MatchedRestriction {
+    /// The effective flow area includes any contraction at the orifice.
+    pub fn new(gas: GasMedium, throat_m2: f64) -> Result<Self, &'static str> {
+        let resistance = 0.5 * gas.density / throat_m2.powi(2);
+        let impedance = gas.density * gas.sound_speed() / throat_m2;
+        if ![
+            gas.density,
+            gas.bulk_modulus,
+            throat_m2,
+            resistance,
+            impedance,
+        ]
+        .iter()
+        .all(|x| x.is_finite() && *x > 0.)
+        {
+            return Err("invalid restriction or gas");
+        }
+        Ok(Self {
+            resistance,
+            impedance,
+        })
+    }
+
+    /// Signed steady loss in Pa, excluding the acoustic perturbation.
+    #[must_use]
+    pub fn pressure_drop_pa(self, flow_m3_s: f64) -> f64 {
+        self.resistance * flow_m3_s.powi(2).copysign(flow_m3_s)
+    }
+
+    /// Resolve the inlet and restriction at the same midpoint. The source
+    /// receives the steady flow in m³/s once per step and returns extra
+    /// pressure in Pa (zero for a quiet load). Return the inlet draw in m³/s.
+    pub fn step(
+        self,
+        duct: &mut BranchedDuct,
+        openings: &[f64],
+        drop_pa: f64,
+        source: impl FnOnce(f64) -> f64,
+    ) -> Result<f64, &'static str> {
+        let mean = (drop_pa.abs() / self.resistance).sqrt().copysign(drop_pa);
+        if !mean.is_finite() || openings.iter().any(|x| !(0.0..=1.).contains(x)) {
+            return Err("invalid pressure drop or opening");
+        }
+        let drive = source(mean);
+        let wave = self.impedance * mean;
+        if !drive.is_finite() || !wave.is_finite() {
+            return Err("invalid restriction drive");
+        }
+        let mut draw = 0.;
+        let pressure = duct.step(openings, |free, z| {
+            draw = solve_quadratic_flow(
+                free + drop_pa + wave + drive,
+                z + self.impedance,
+                self.resistance,
+            );
+            draw
+        });
+        if !pressure.is_finite() || !duct.end_flow().is_finite() || !draw.is_finite() {
+            return Err("nonfinite restriction response");
+        }
+        Ok(draw)
+    }
+
+    /// Linearly interpolate a pressure command on the half-open interval.
+    /// Average outward flow at the far end over each group of substeps.
+    pub fn interval(
+        self,
+        duct: &mut BranchedDuct,
+        openings: &[f64],
+        drop_pa: [f64; 2],
+        substeps: usize,
+        end_flow_m3_s: &mut [f64],
+        mut source: impl FnMut(f64) -> f64,
+    ) -> Result<(), &'static str> {
+        let steps = substeps
+            .checked_mul(end_flow_m3_s.len())
+            .ok_or("pressure interval overflow")?;
+        let delta = drop_pa[1] - drop_pa[0];
+        if steps == 0 || !delta.is_finite() {
+            return Err("invalid pressure interval");
+        }
+        for (i, q) in end_flow_m3_s.iter_mut().enumerate() {
+            let mut flux = 0.;
+            for j in 0..substeps {
+                let p = drop_pa[0] + delta * (substeps * i + j) as f64 / steps as f64;
+                self.step(duct, openings, p, &mut source)?;
+                flux += duct.end_flow();
+            }
+            *q = flux / substeps as f64;
+        }
+        Ok(())
+    }
+}
 
 /// A feed pipe opening into a constant-pressure reservoir. Independent
 /// consumers share one junction. Pressure is relative to the undisturbed
@@ -198,6 +354,52 @@ impl StagedValve {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_g3_reversing_a_pneumatic_pulse_preserves_loss_and_reverses_flow() {
+        let gas = GasMedium {
+            density: 1.25,
+            bulk_modulus: 140000.,
+            kinematic_viscosity: 1.5e-5,
+            prandtl: 0.71,
+            gamma: 1.4,
+        };
+        let tube = |n, length| {
+            BranchedDuct::from_profile(
+                gas,
+                length,
+                &vec![4e-4; n],
+                TerminationKind::Unflanged,
+                1. / 48000.,
+            )
+        };
+        // Two nominal cells would pass. Eight cells violate the CFL limit.
+        assert!(tube(3, 0.03).is_err());
+        let mut extraction = tube(25, 0.21).unwrap();
+        let mut injection = tube(25, 0.21).unwrap();
+        let area = 6e-5;
+        let port = MatchedRestriction::new(gas, area).unwrap();
+        assert!(port.step(&mut extraction, &[], 90., |_| f64::NAN).is_err());
+        assert_eq!(extraction.pressure(0), 0.);
+        let mut volume = 0.;
+        for i in 0..600 {
+            let drop: f64 = if i < 300 { 90. } else { 0. };
+            let mean = area * (2. * drop / gas.density).sqrt();
+            let before = extraction.pressure(0);
+            let draw = port.step(&mut extraction, &[], drop, |_| 0.).unwrap();
+            let mid = 0.5 * (before + extraction.pressure(0));
+            let loss = 0.5 * gas.density * (draw / area).abs() * (draw / area);
+            let wave = gas.density * gas.sound_speed() / area * (draw - mean);
+            assert!((mid + drop - loss - wave).abs() < 1e-10);
+            assert!((port.pressure_drop_pa(draw) - loss).abs() < 1e-11);
+            assert!(loss * draw >= 0.);
+            let reverse = port.step(&mut injection, &[], -drop, |_| 0.).unwrap();
+            assert_eq!(reverse, -draw);
+            assert_eq!(injection.end_flow(), -extraction.end_flow());
+            volume -= extraction.end_flow() / 48000.;
+        }
+        assert!(volume > 0.);
+    }
 
     #[test]
     fn g1_pneumatic_bleed_shares_midpoint_pressure_even_on_flow_reversal() {

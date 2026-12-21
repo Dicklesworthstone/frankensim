@@ -2,6 +2,26 @@
 
 ## Reservoir feed and commanded pressure (`live_duct`)
 
+`MatchedRestriction` connects a duct inlet to a restriction of effective
+area A and a matched continuation. A positive pressure command D draws
+flow Q out of the duct. For density ρ and wave speed c, the steady loss is
+R Q |Q| with R = ρ/(2 A²), the mean flow is U = sign(D) √(|D|/R), and
+Z = ρ c/A. The inlet midpoint pressure p and outward flow satisfy
+p + D + s = R Q |Q| + Z (Q − U). The caller can supply an additional
+pressure s in Pa once per substep from U in m³/s. The restriction
+dissipates R |Q|³ on either flow direction. Commands and external sources
+can supply work. This quasi-steady model assumes a prescribed effective
+area and does not predict choking, discharge coefficients or turbulence.
+
+`BranchedDuct::from_profile` takes nodal areas in m², one gas and a
+termination. It uses the underlying grid's eight-cell minimum, last-area
+extension and 1 mm² area floor. The axial Courant number must be below
+one on the actual grid. `MatchedRestriction::interval` samples a pressure
+ramp on a half-open interval and returns outward *far-end* flow averaged
+over the declared substeps. Discard state after a failed step or partial
+interval. G1/G3 check the implicit equation and dissipation on a pneumatic
+pulse and the reversal of draw and propagated flow under injection.
+
 `SupplyLine` connects a straight viscothermal pipe and optional blind
 pocket to a common junction. Its opposite end uses the unflanged
 radiation impedance. Read the pressure perturbation in Pa, then supply

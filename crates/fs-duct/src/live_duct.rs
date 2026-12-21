@@ -16,7 +16,7 @@ const FIR_TAPS: usize = 65;
 mod covered_vent;
 #[path = "feed_line.rs"]
 mod feed_line;
-pub use feed_line::{StagedValve, SupplyLine, ValveStroke};
+pub use feed_line::{MatchedRestriction, StagedValve, SupplyLine, ValveStroke};
 #[path = "flow_receiver.rs"]
 mod flow_receiver;
 pub use flow_receiver::{Capsule, FlowReceiver, ReflectionBox};

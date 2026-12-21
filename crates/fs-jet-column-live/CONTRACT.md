@@ -9,8 +9,10 @@ clearance and contraction. Each interval receives a supply pressure in
 pascals, slot geometry in metres and a slice of dimensionless openings.
 The caller gets mean outward volume flows in m³/s, in the order returned
 by `outlets_m()`. The observer never enters the momentum solve.
-`SuctionBoundary` instead draws air through an orifice with a continuing
-line impedance and a flow-dependent fluctuating load.
+`SuctionBoundary` uses the nonnegative pressure commands of
+`fs_duct::live_duct::MatchedRestriction` and supplies the flow-dependent
+pressure disturbance. The duct owner solves the inlet pressure and
+draw together. The binding owns the noise stream and its volume record.
 `SuctionLine` carries that load through a flanged duct specified by its
 length, throat and nodal areas. It interpolates two pressure knots at
 four substeps per sample and reports mean outward volume flow. A line
