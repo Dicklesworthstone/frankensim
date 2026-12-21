@@ -44,6 +44,7 @@
 //! everything sequential; repeat runs bitwise (inherited and tested
 //! downstream through fs-modal).
 
+pub mod grid;
 pub mod loading;
 /// Tiled parallel shell assembly over `fs_exec::TilePool`.
 pub mod parallel;

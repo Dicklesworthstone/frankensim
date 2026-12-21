@@ -1,5 +1,31 @@
 # CONTRACT: fs-plate
 
+## Clamped plate on a regular grid
+
+`grid::ClampedGrid` takes a row-major mask with a two-cell fixed halo,
+pitch in metres, time step in seconds, axis-aligned orthotropic section
+and two loss factors. It advances small transverse deflections by a
+velocity-first Kirchhoff step. A column thickness profile varies the
+bending moments, damping and base mass. Additional point masses, discrete
+curvatures and polyline strips model mounted loads and stiffeners. A
+`Footprint` interpolates translation and directional slope times a lever
+arm. Its transpose applies the two conjugate forces at the same nodes.
+
+Each step replaces active forces in N by accelerations in m/s². Motion
+and the caller's buffer commit together after a finite step. The optional
+local resistance uses a relaxing velocity reference. The dry stencil
+time-step check excludes added stiffeners, damping and external couplings.
+It gives no general stability or convergence guarantee. The caller sizes
+the grid, limits strip stations and checks cancellation between step
+blocks. The model omits membrane coupling, material-axis rotation, strip
+twist and axial strain.
+
+G1 checks the centre response against an independent plate section and
+cylindrical bending of a tapered cover. G3 checks the work of an inclined
+mount, the mass of a bonded strip and reciprocal forces on a graded hatch.
+G0 checks rigid motion along a straight strip and refusal without partial
+changes.
+
 ## Pressure and volume transfer on a flat surface
 
 `PlateMesh::nodal_areas_m2` and `PlateMesh::integrate_p1` share the

@@ -5,12 +5,15 @@ edition = "2024"
 [dependencies]
 fs-biomech = { path = "../crates/fs-biomech" }
 fs-modal = { path = "../crates/fs-modal" }
+fs-plate = { path = "../crates/fs-plate" }
 fs-exec = { path = "../crates/fs-exec" }
 fs-alloc = { path = "../crates/fs-alloc" }
 
 [profile.release.package."*"]
 opt-level = 0
 [profile.release.package.fs-modal]
+opt-level = 3
+[profile.release.package.fs-plate]
 opt-level = 3
 [profile.release.package.fs-biomech]
 opt-level = 3
@@ -41,6 +44,7 @@ use fs_modal::shared_pad::PadPoint;
 use fs_modal::time::ports::ModalPorts;
 use fs_modal::time::supported_span::{Ends, SupportedSpan};
 use fs_modal::time::{ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel};
+use fs_plate::grid::{ClampedGrid, Orthotropic};
 use std::{
     env,
     f64::consts::{PI, TAU},
@@ -74,40 +78,6 @@ fn follow(
         s.apply(index, pressure);
     }
     push
-}
-
-// Bilinear translation and the derivative of that same interpolant.
-// The transpose spreads a load plus a couple to the four plate nodes.
-#[derive(Clone, Copy)]
-struct Foot([(usize, [f64; 2]); 4]);
-impl Foot {
-    fn new(g: &Grid, x: f64, y: f64, arm: f64) -> Self {
-        let (u, v) = (x / g.h, y / g.h);
-        let base = (v as usize + 2) * g.nx + u as usize + 2;
-        let (a, b) = (u.fract(), v.fract());
-        let r = arm / g.h;
-        let s = Self([
-            (base, [(1. - a) * (1. - b), -r * (1. - b)]),
-            (base + 1, [a * (1. - b), r * (1. - b)]),
-            (base + g.nx, [(1. - a) * b, -r * b]),
-            (base + g.nx + 1, [a * b, r * b]),
-        ]);
-        assert!(s.0.iter().all(|&(i, _)| g.mass[i] > 0.));
-        s
-    }
-    fn sample(self, x: &[f64]) -> [f64; 2] {
-        let mut out = [0.; 2];
-        for (i, [u, v]) in self.0 {
-            out[0] += u * x[i];
-            out[1] += v * x[i];
-        }
-        out
-    }
-    fn load(self, f: &mut [f64], [a, b]: [f64; 2]) {
-        for (i, [u, v]) in self.0 {
-            f[i] += u * a + v * b;
-        }
-    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -469,7 +439,10 @@ impl Rail {
             ModalAcousticTimeBudget::audible_reference(),
         )
         .unwrap();
-        let rows = wires.iter().map(|w| beam.point_row(w[0], n).unwrap()).collect();
+        let rows = wires
+            .iter()
+            .map(|w| beam.point_row(w[0], n).unwrap())
+            .collect();
         let start = g.f.len();
         g.f.resize(start + wires.len(), 0.);
         Self {
@@ -488,125 +461,36 @@ impl Rail {
         self.loads[i] += force;
     }
     fn advance(&mut self, g: &mut Grid) {
-        let a = self.motion.advance(&self.loads).expect("finite beam motion");
+        let a = self
+            .motion
+            .advance(&self.loads)
+            .expect("finite beam motion");
         g.f[self.start..self.start + a.len()].copy_from_slice(a);
         self.loads.fill(0.);
     }
 }
 
-// A clamped orthotropic Kirchhoff sheet. Two zero ghost layers support
-// the symmetric fourth differences even along the curved edge.
+// Cut the outline, place the bonded strips and collect motion probes.
+// The active-node order also defines the dry matrix and radiation channels.
 struct Grid {
     nx: usize,
     h: f64,
-    cells: Vec<usize>,
-    mass: Vec<f64>,
-    q: Vec<f64>,
-    v: Vec<f64>,
+    sheet: ClampedGrid,
     f: Vec<f64>,
     integrated: Vec<f64>,
-    loss: Vec<f64>,
-    k: [f64; 3],
-    visc: [f64; 2],
-    sections: Vec<Section>,
-    impedance: f64,
-    relax: f64,
-    curvatures: Vec<[(usize, f64); 12]>,
-    beam_k: f64,
-    ribs: Vec<([usize; 3], f64)>,
 }
 
-// A plate planed across the grain. The neighbours share the same
-// twisting and loss coefficients at the half steps. Apply second
-// differences on both sides of D(x) to conserve bending work.
-#[derive(Clone, Copy)]
-struct Section {
-    x: [f64; 3],
-    y: f64,
-    mixed: [f64; 3],
-    drag: [f64; 3],
-}
-
-impl Section {
-    fn new([x, y, xy]: [f64; 3], [vx, vy]: [f64; 2], nu: f64, [a, b, c]: [f64; 3]) -> Self {
-        let (l, r) = (0.5 * (a + b), 0.5 * (b + c));
-        let [aa, bb, cc] = [a, b, c].map(|u| u.powi(3));
-        let cross = x * nu;
-        let shear = xy - 2. * cross;
-        let (s, t) = (shear * l.powi(3), shear * r.powi(3));
-        Self {
-            x: [x * aa, -2. * x * bb, x * cc],
-            y: y * bb,
-            mixed: [
-                cross * (aa + bb) + s,
-                -4. * cross * bb - s - t,
-                cross * (cc + bb) + t,
-            ],
-            drag: [vx * l * l, vy * b * b, vx * r * r],
-        }
-    }
-
-    #[inline]
-    fn load(self, i: usize, n: usize, q: &[f64], v: &[f64]) -> (f64, f64) {
-        let dx = |j: usize| q[j - 1] + q[j + 1] - 2. * q[j];
-        let dy = |j: usize| q[j - n] + q[j + n] - 2. * q[j];
-        let [l, m, r] = self.x;
-        let [a, b, c] = self.mixed;
-        let [u, w, z] = self.drag;
-        (
-            l * dx(i - 1)
-                + m * dx(i)
-                + r * dx(i + 1)
-                + self.y * (dy(i - n) + dy(i + n) - 2. * dy(i))
-                + a * dy(i - 1)
-                + b * dy(i)
-                + c * dy(i + 1),
-            u * (v[i] - v[i - 1]) + w * (2. * v[i] - v[i + n] - v[i - n]) + z * (v[i] - v[i + 1]),
-        )
-    }
-}
 impl Grid {
     fn node(&self, x: f64, y: f64) -> usize {
         ((y / self.h).round() as usize + 2) * self.nx + (x / self.h).round() as usize + 2
     }
+
     fn new(wires: &[[f64; 8]], p: &[f64; 25], ei: f64) -> Self {
+        assert!(wires.windows(2).all(|pair| pair[1][0] > pair[0][0]));
         let h = p[0];
         let nx = ((wires.last().unwrap()[0] + 3. * p[2]) / h).ceil() as usize + 5;
         let ny = ((wires[0][1] + p[4]) / h).ceil() as usize + 5;
-        let n = nx * ny;
-        let mass = p[5] * p[7] * h * h;
-        let dl = p[8] * p[5].powi(3) / (12. * (1. - p[11] * p[11] * p[9]));
-        let dr = dl * p[9];
-        let dlr = dr * p[11] + 2. * p[10] * p[8] * p[5].powi(3) / 12.;
-        let k = [dr / (h * h), dl / (h * h), 2. * dlr / (h * h)];
-        assert!(
-            DT * DT * 16. * k.iter().sum::<f64>() / mass < 3.5,
-            "refine time step"
-        );
-        // eta * sqrt(D * areal mass) times negative velocity Laplacian:
-        // correct loss angle on either principal axis in the continuum.
-        let visc = [dr, dl].map(|d| p[12] * (d * mass).sqrt() / h);
-        // Local outgoing-air impedance, one relaxation matching a baffled
-        // equal-area piston at low ka (R/rho c ~ (ka)^2/2).
-        let mut g = Self {
-            nx,
-            h,
-            cells: vec![],
-            mass: vec![0.; n],
-            q: vec![0.; n],
-            v: vec![0.; n],
-            f: vec![0.; n],
-            integrated: vec![0.; n],
-            loss: vec![0.; n],
-            k,
-            visc,
-            sections: vec![],
-            impedance: p[22] * p[23] * h * h,
-            relax: (-(2. * PI).sqrt() * p[23] * DT / h).exp(),
-            beam_k: 0.,
-            curvatures: vec![],
-            ribs: vec![],
-        };
+        let mut cells = Vec::new();
         for ix in 1..nx - 5 {
             let x = ix as f64 * h;
             let j = wires.partition_point(|w| w[0] < x).saturating_sub(1);
@@ -615,162 +499,100 @@ impl Grid {
                 if iy as f64 * h > tail {
                     break;
                 }
-                let i = nx * (iy + 2) + ix + 2;
-                g.mass[i] = mass;
-                g.cells.push(i);
+                cells.push(nx * (iy + 2) + ix + 2);
             }
         }
-        for (j, w) in wires.iter().enumerate() {
-            let i = g.node(w[0], w[1]);
-            if j > 0 {
-                let last = wires[j - 1];
-                let m = 0.5 * p[6] * (w[1] - last[1]).hypot(w[0] - last[0]);
-                let a = g.node(last[0], last[1]);
-                g.mass[i] += m;
-                g.mass[a] += m;
-            }
-        }
-        // Bending energy of a bonded strip. Sample its centreline on
-        // equally spaced arc stations. Apply the transpose interpolation
-        // to spread the reactions. Linear displacement in arc length
-        // costs no energy. Curved beams neglect twist and axial strain.
-        let step: f64 = 0.044;
-        g.beam_k = ei / step.powi(3);
-        let mut samples = Vec::new();
-        let mut next = 0.;
-        for pair in wires.windows(2) {
-            let a = pair[0];
-            let dx = pair[1][0] - a[0];
-            let dy = pair[1][1] - a[1];
-            let len = dx.hypot(dy);
-            assert!(dx > 0.);
-            while next < len {
-                let x = (a[0] + dx * next / len) / h;
-                let y = (a[1] + dy * next / len) / h;
-                let i = (y as usize + 2) * nx + x as usize + 2;
-                let u = x.fract();
-                let v = y.fract();
-                samples.push([
-                    (i, (1. - u) * (1. - v)),
-                    (i + 1, u * (1. - v)),
-                    (i + nx, (1. - u) * v),
-                    (i + nx + 1, u * v),
-                ]);
-                next += step;
-            }
-            next -= len;
-        }
-        for triple in samples.windows(3) {
-            g.curvatures.push(std::array::from_fn(|j| {
-                let (i, w) = triple[j / 4][j % 4];
-                assert!(g.mass[i] > 0.);
-                (i, w * [1., -2., 1.][j / 4])
-            }));
-        }
-        g
-    }
-    fn plane(&mut self, p: &[f64; 25], [left, right]: [f64; 2]) {
-        let h = self.h;
-        let width = (self.nx - 5) as f64;
-        let ratio = |col: usize| {
-            let x = ((col as f64 - 2.) / width).clamp(0., 1.);
-            (left * (1. - x) + right * x) / p[5]
+        let material = Orthotropic {
+            thickness_m: p[5],
+            density_kg_m3: p[7],
+            e_y_pa: p[8],
+            ex_over_ey: p[9],
+            gxy_over_ey: p[10],
+            nu_yx: p[11],
         };
-        let mass = p[5] * p[7] * h * h;
-        let courant = DT * DT * 16. * self.k.iter().sum::<f64>() / mass;
-        assert!(left.min(right) > 0. && left.is_finite() && right.is_finite());
-        for &i in &self.cells {
-            let j = i % self.nx;
-            let s = [ratio(j - 1), ratio(j), ratio(j + 1)];
-            assert!(courant * s.into_iter().fold(0., f64::max).powi(3) / s[1] < 3.5);
-            self.mass[i] += mass * (s[1] - 1.);
-            self.sections
-                .push(Section::new(self.k, self.visc, p[11], s));
+        let mut sheet = ClampedGrid::new([nx, ny], h, DT, cells, material, [p[12]; 2])
+            .expect("clamped sheet and time step");
+        // One relaxation matching a baffled equal-area piston at low ka.
+        sheet
+            .relaxing_load(
+                p[22] * p[23] * h * h,
+                (-(2. * PI).sqrt() * p[23] * DT / h).exp(),
+            )
+            .unwrap();
+        if wires.len() > 1 {
+            let path: Vec<_> = wires.iter().map(|w| [w[0], w[1]]).collect();
+            sheet
+                .bond_strip(&path, p[6], ei, 0.044, 4096)
+                .expect("bonded bridge");
+        }
+        Self {
+            nx,
+            h,
+            sheet,
+            f: vec![0.; nx * ny],
+            integrated: vec![0.; nx * ny],
         }
     }
-    // Transverse bonded strips, one mass per station. Use wide second
-    // differences for the beam, sampling every station with its tributary
-    // length. Taper the section toward both ends.
+
+    fn plane(&mut self, [left, right]: [f64; 2]) {
+        let width = (self.nx - 5) as f64;
+        let thickness: Vec<_> = (0..self.nx)
+            .map(|col| {
+                let x = ((col as f64 - 2.) / width).clamp(0., 1.);
+                left * (1. - x) + right * x
+            })
+            .collect();
+        self.sheet.grade(&thickness).expect("planed sheet");
+    }
+
+    // Taper the section at both ends. Sample the curvature at a stride
+    // of three pitches, with a single pitch of mass at each station.
     fn reinforce(&mut self, ribs: &[[f64; 5]], rho: f64, e: f64) {
         for &[y, x0, x1, w, d] in ribs {
             let left = self.node(x0, y);
             let right = self.node(x1, y);
             assert!(right > left + 6 && left / self.nx == right / self.nx);
             for i in left..=right {
-                assert!(self.mass[i] > 0.);
                 let t = d * ((i - left).min(right - i) as f64 * self.h / 0.065).min(1.);
-                self.mass[i] += rho * w * t * self.h;
+                self.sheet.add_mass(i, rho * w * t * self.h).unwrap();
                 if i >= left + 3 && i + 3 <= right {
                     let k = e * w * t.powi(3) * self.h / (12. * (3. * self.h).powi(4));
-                    self.ribs.push(([i - 3, i, i + 3], k));
+                    self.sheet.add_curvature([i - 3, i, i + 3], k).unwrap();
                 }
             }
         }
     }
-    // Probe the same dry elastic operator for the visualisation. Each
-    // column starts at rest, before air or string loads are attached.
-    // By construction neither viscosity nor radiation contributes at v=0.
+
+    // Each column starts at rest, so neither viscosity nor the relaxing
+    // load contributes. No cavity, strings or other drives are attached.
     fn dry_columns(&mut self, cx: &Cx<'_>, dir: &str) {
         let mut out = BufWriter::new(fs::File::create_new(format!("{dir}/dry.f64")).unwrap());
-        for &i in &self.cells {
-            out.write_all(&self.mass[i].to_le_bytes()).unwrap();
+        for &i in self.sheet.nodes() {
+            out.write_all(&self.sheet.mass()[i].to_le_bytes()).unwrap();
         }
-        for col in 0..self.cells.len() {
+        for col in 0..self.sheet.nodes().len() {
             if col % 16 == 0 {
                 cx.checkpoint().expect("interrupted dry analysis");
             }
-            self.q.fill(0.);
-            self.v.fill(0.);
+            self.sheet.clear_motion();
             self.f.fill(0.);
-            self.q[self.cells[col]] = 1.;
-            self.step();
-            for &i in &self.cells {
-                let k = -self.mass[i] * self.f[i];
+            self.sheet
+                .set_motion(self.sheet.nodes()[col], 1., 0.)
+                .unwrap();
+            self.sheet.advance(&mut self.f).unwrap();
+            for &i in self.sheet.nodes() {
+                let k = -self.sheet.mass()[i] * self.f[i];
                 out.write_all(&k.to_le_bytes()).unwrap();
             }
         }
         out.flush().unwrap();
     }
+
     fn step(&mut self) {
-        let [kx, ky, kxy] = self.k;
-        let [cx, cy] = self.visc;
-        let n = self.nx;
-        let q = &self.q;
-        let v = &self.v;
-        for &([a, b, c], k) in &self.ribs {
-            let force = k * (q[a] - 2. * q[b] + q[c]);
-            self.f[a] -= force;
-            self.f[b] += 2. * force;
-            self.f[c] -= force;
-        }
-        for stencil in &self.curvatures {
-            let force = self.beam_k * stencil.iter().map(|&(i, w)| q[i] * w).sum::<f64>();
-            for &(i, w) in stencil {
-                self.f[i] -= w * force;
-            }
-        }
-        for (j, &i) in self.cells.iter().enumerate() {
-            let (elastic, drag) = if self.sections.is_empty() {
-                let xx = q[i + 1] + q[i - 1];
-                let yy = q[i + n] + q[i - n];
-                let xy = q[i + n + 1] + q[i + n - 1] + q[i - n + 1] + q[i - n - 1];
-                let elastic = kx * (q[i + 2] + q[i - 2] - 4. * xx + 6. * q[i])
-                    + ky * (q[i + 2 * n] + q[i - 2 * n] - 4. * yy + 6. * q[i])
-                    + kxy * (xy - 2. * (xx + yy) + 4. * q[i]);
-                let drag =
-                    cx * (2. * v[i] - v[i + 1] - v[i - 1]) + cy * (2. * v[i] - v[i + n] - v[i - n]);
-                (elastic, drag)
-            } else {
-                self.sections[j].load(i, n, q, v)
-            };
-            let rel = v[i] - self.loss[i];
-            self.loss[i] += (1. - self.relax) * rel;
-            self.f[i] = (self.f[i] - elastic - drag - self.impedance * rel) / self.mass[i];
-        }
-        for &i in &self.cells {
-            self.v[i] += DT * self.f[i];
-            self.q[i] += DT * self.v[i];
-            self.integrated[i] += self.v[i] * self.v[i];
+        self.sheet.advance(&mut self.f).expect("sheet step");
+        let v = self.sheet.velocity();
+        for &i in self.sheet.nodes() {
+            self.integrated[i] += v[i] * v[i];
         }
     }
 }
@@ -815,7 +637,8 @@ fn medium(p: &[f64; 25]) -> Medium {
 }
 
 fn plate_patches(g: &Grid) -> Vec<Patch> {
-    g.cells
+    g.sheet
+        .nodes()
         .iter()
         .map(|&index| Patch {
             index,
@@ -1076,7 +899,7 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     );
     let mut grid = Grid::new(&wires, &p, ei);
     if let Some(ends) = taper {
-        grid.plane(&p, ends);
+        grid.plane(ends);
     }
     // Ribbed assemblies use the complete solve unless a specific ablation
     // is requested. Older controls had no trailing rows.
@@ -1126,16 +949,14 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     let feet: Vec<_> = wires
         .iter()
         .map(|w| {
-            Foot::new(
-                &grid,
-                w[0],
-                w[1],
-                if front(w) && run("opposed") {
-                    -p[3]
-                } else {
-                    p[3]
-                },
-            )
+            let arm = if front(w) && run("opposed") {
+                -p[3]
+            } else {
+                p[3]
+            };
+            grid.sheet
+                .footprint([w[0], w[1]], [arm, 0.])
+                .expect("supported bridge foot")
         })
         .collect();
     if run("ribs") {
@@ -1159,14 +980,15 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     });
     if run("mutual") {
         assert!(air.is_some());
-        grid.impedance = 0.;
+        grid.sheet.relaxing_load(0., 0.).unwrap();
     }
     let mut air_frames = file(dir, "air.f32");
     let mut bank: Vec<_> = wires
         .iter()
         .map(|&w| {
             let foot = grid.node(w[0], w[1]);
-            assert!(grid.mass[foot] > 0. && grid.mass[foot - 1] > 0.);
+            let mass = grid.sheet.mass();
+            assert!(mass[foot] > 0. && mass[foot - 1] > 0.);
             Span::new(w, &p, foot)
         })
         .collect();
@@ -1290,12 +1112,12 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
     let mut detail = file(dir, "action.f32");
     let mut log = file(dir, "escapes.tsv");
     let mut nodes = file(dir, "nodes.tsv");
-    for &i in &grid.cells {
+    for &i in grid.sheet.nodes() {
         writeln!(nodes, "{}\t{}", i % grid.nx - 2, i / grid.nx - 2).unwrap();
     }
     eprintln!(
         "{} cells; {} modes; {count} strokes",
-        grid.cells.len(),
+        grid.sheet.nodes().len(),
         bank.iter()
             .map(|s| s.motion.shapes().len() * 2)
             .sum::<usize>()
@@ -1326,10 +1148,11 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
                 span.near = r.height(idx);
             }
             let i = span.foot;
+            let q = grid.sheet.displacement();
             let ends = if foot {
-                feet[idx].sample(&grid.q)
+                feet[idx].sample(q)
             } else {
-                [grid.q[i], arm * (grid.q[i] - grid.q[i - 1])]
+                [q[i], arm * (q[i] - q[i - 1])]
             };
             let mut height = 0.;
             if stretch {
@@ -1528,7 +1351,7 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
         if probes {
             assert!(foot);
             for (j, contact) in feet.iter().enumerate() {
-                let u = contact.sample(&grid.v);
+                let u = contact.sample(grid.sheet.velocity());
                 let [a, b] = ports[j];
                 let row = &mut transfer[j];
                 if let Some((event, start)) = launch[j] {
@@ -1551,8 +1374,8 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
                 }
             }
             if t % 800 == 799 {
-                for &i in &grid.cells {
-                    floats(&mut exchange, &[grid.v[i]]);
+                for &i in grid.sheet.nodes() {
+                    floats(&mut exchange, &[grid.sheet.velocity()[i]]);
                 }
             }
         }
@@ -1575,7 +1398,7 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
             floats(sound.as_mut().unwrap(), &[direct, reflected]);
         }
         if t % 800 == 799 {
-            for &i in &grid.cells {
+            for &i in grid.sheet.nodes() {
                 floats(&mut frames, &[(grid.integrated[i] / 800.).sqrt()]);
                 grid.integrated[i] = 0.;
             }
@@ -1612,28 +1435,6 @@ fn solve<'a>(cx: &Cx<'a>, dir: &'a str, limit: usize, scope: &'a std::thread::Sc
         op.trace.flush().unwrap();
     }
     eprintln!("releases={releases}/{count}, peak pair={peak:.5} Pa");
-}
-
-#[test]
-fn g1_planed_panel_in_cylindrical_bending() {
-    // A tapered access cover, shelving panel or clamped partition.
-    // Constant curvature 2 across the grain, no twist. Taking the
-    // second difference of D ∝ (1 + ax)^3 at x=0 gives 6 a².
-    let a = 0.07;
-    let s = Section::new([10., 12., 8.], [2., 3.], 0.3, [1. - a, 1., 1. + a]);
-    let q: [f64; 49] = std::array::from_fn(|j| (j as f64 % 7. - 3.).powi(2));
-    let (elastic, drag) = s.load(24, 7, &q, &[1.; 49]);
-    assert!((elastic - 120. * a * a).abs() < 1e-12 && drag == 0.);
-    let z = [0.; 49];
-    let mut left = z;
-    let mut right = z;
-    left[24] = 1.;
-    right[32] = 1.;
-    let neighbour = Section::new([10., 12., 8.], [2., 3.], 0.3, [1., 1. + a, 1. + 2. * a]);
-    assert_eq!(
-        s.load(24, 7, &right, &z).0,
-        neighbour.load(32, 7, &left, &z).0
-    );
 }
 
 #[test]
@@ -1795,17 +1596,18 @@ mod battery {
     #[test]
     fn g1_affine_translation_roll_and_g3_reciprocity() {
         let (_, mut g, _) = fixture();
-        for &k in &g.cells {
-            g.v[k] = 0.4 + g.h * (2. * (k % g.nx - 2) as f64 - 3. * (k / g.nx - 2) as f64);
+        let mut v = vec![0.; g.f.len()];
+        for &k in g.sheet.nodes() {
+            v[k] = 0.4 + g.h * (2. * (k % g.nx - 2) as f64 - 3. * (k / g.nx - 2) as f64);
         }
         for arm in [-0.012, 0.012] {
-            let pt = Foot::new(&g, 0.128, 0.207, arm);
-            let [translation, roll] = pt.sample(&g.v);
+            let pt = g.sheet.footprint([0.128, 0.207], [arm, 0.]).unwrap();
+            let [translation, roll] = pt.sample(&v);
             assert!((translation - (0.4 + 2. * 0.128 - 3. * 0.207)).abs() < 1e-12);
             assert!((roll - 2. * arm).abs() < 1e-12);
             g.f.fill(0.);
             pt.load(&mut g.f, [0.17, -0.035]);
-            let power: f64 = g.v.iter().zip(&g.f).map(|(v, f)| v * f).sum();
+            let power: f64 = v.iter().zip(&g.f).map(|(v, f)| v * f).sum();
             assert!((power - 0.17 * translation + 0.035 * roll).abs() < 1e-12);
             assert!((power - 0.17 * translation).abs() > 1e-4);
         }
@@ -1853,18 +1655,8 @@ mod battery {
         assert!((energies[2] / energies[0] - 1.).abs() < 0.1);
     }
     #[test]
-    fn g0_bond_and_damper_power_and_g1_ray() {
+    fn g0_damper_power_and_g1_ray() {
         let (mut wire, mut plate, _) = fixture();
-        assert!(!plate.curvatures.is_empty());
-        for row in &plate.curvatures {
-            for f in [0, 1, 2] {
-                let affine: f64 = row
-                    .iter()
-                    .map(|&(i, w)| w * [1, i % plate.nx, i / plate.nx][f] as f64)
-                    .sum();
-                assert!(affine.abs() < 1e-10);
-            }
-        }
         wire.motion.velocities_mut()[0][0] = 0.023;
         let before = wire.energy([0.; 2]);
         let (_, heat) = wire
@@ -1881,7 +1673,7 @@ mod battery {
         let mut sum = 0.;
         let mut moment = 0.;
         for i in 0..250 {
-            plate.f[plate.cells[0]] = if i == 0 { 1. } else { 0. };
+            plate.f[plate.sheet.nodes()[0]] = if i == 0 { 1. } else { 0. };
             let [direct, reflected] = receiver.step(&plate.f).unwrap();
             sum += direct;
             moment += direct * i as f64;

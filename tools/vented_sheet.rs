@@ -14,7 +14,8 @@ impl Air {
         let [depth, x, y, r, porosity] = box_data;
         assert!(r > 0. && porosity > 0. && porosity <= 1.);
         let sites = g
-            .cells
+            .sheet
+            .nodes()
             .iter()
             .map(|&node| {
                 let ix = node % g.nx - 2;
@@ -55,7 +56,9 @@ impl Air {
     }
 
     pub fn couple(&mut self, g: &mut Grid) {
-        self.load.couple(&g.v, &mut g.f).expect("sheet motion");
+        self.load
+            .couple(g.sheet.velocity(), &mut g.f)
+            .expect("sheet motion");
         for (sum, p) in self
             .pressure_squares
             .iter_mut()
@@ -66,7 +69,9 @@ impl Air {
     }
 
     pub fn advance(&mut self, g: &Grid) {
-        self.load.advance(&g.v).expect("advanced sheet motion");
+        self.load
+            .advance(g.sheet.velocity())
+            .expect("advanced sheet motion");
     }
 
     pub fn radiators(&self, g: &mut Grid) {
