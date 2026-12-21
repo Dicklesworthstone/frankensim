@@ -9,8 +9,8 @@
 [![Status](https://img.shields.io/badge/status-active%20Rust%20workspace-2ea44f)](#implemented-workspace)
 [![Rust](https://img.shields.io/badge/rust-nightly%202024-b7410e)](rust-toolchain.toml)
 [![Crates](https://img.shields.io/badge/workspace-165%20native%20fs--%2A%20crates-0969da)](#implemented-workspace)
-[![Contracts](https://img.shields.io/badge/contracts-179%20of%20179%20tracked%20crates-8250df)](#contracts-and-verification)
-[![Tests](https://img.shields.io/badge/tests-6954%20tracked%20integration%20test%20files-1f883d)](#contracts-and-verification)
+[![Contracts](https://img.shields.io/badge/contracts-180%20of%20180%20tracked%20crates-8250df)](#contracts-and-verification)
+[![Tests](https://img.shields.io/badge/tests-6962%20tracked%20integration%20test%20files-1f883d)](#contracts-and-verification)
 [![License](https://img.shields.io/badge/license-MIT%20%2B%20AI%20rider-yellow)](LICENSE)
 
 </div>
@@ -31,8 +31,8 @@ These are demonstrations, not validated predictions. The [capability table](#cap
 
 ## About the source tree
 
-The tree contains 179 `fs-*` crate directories, with 165 in the native Cargo workspace
-and 14 standalone workspaces listed below. They include numerical kernels,
+The tree contains 180 `fs-*` crate directories, with 165 in the native Cargo workspace
+and 15 standalone workspaces listed below. They include numerical kernels,
 geometry representations, meshing, physics, solvers, adjoints, optimization,
 imaging, evidence, packaging and ledger implementations, together with their
 contracts and tests. The browser bindings that used to have one crate each are
@@ -54,11 +54,11 @@ edge is valid.
 | Derived repository fact | Value |
 |-------------------------|-------|
 | Native workspace `fs-*` crates | 165 |
-| Standalone `fs-*` workspaces | 14 (`fs-biomech`, `fs-diaphragm-live`, `fs-flyer-wasm`, `fs-impact-strings`, `fs-jet-bank-live`, `fs-jet-column-live`, `fs-modal-accelerator`, `fs-pluck-live`, `fs-runtime-wasm`, `fs-sliding-spans`, `fs-surface-live`, `fs-vkplate`, `fs-wasm`, `fs-wind-live`) |
-| Tracked `fs-*` crate directories | 179 |
-| Tracked `CONTRACT.md` files | 179 of 179 |
-| Tracked crate integration-test files | 6954 |
-| `fs-*` layer inventory | `UTIL=15`, `L0=7`, `L1=14`, `L2=22`, `L3=63`, `L4=26`, `L5=3`, `L6=27`, `TOOL=2` |
+| Standalone `fs-*` workspaces | 15 (`fs-biomech`, `fs-diaphragm-live`, `fs-flyer-wasm`, `fs-impact-strings`, `fs-jet-bank-live`, `fs-jet-column-live`, `fs-modal-accelerator`, `fs-pluck-live`, `fs-runtime-wasm`, `fs-sliding-spans`, `fs-surface-accelerator`, `fs-surface-live`, `fs-vkplate`, `fs-wasm`, `fs-wind-live`) |
+| Tracked `fs-*` crate directories | 180 |
+| Tracked `CONTRACT.md` files | 180 of 180 |
+| Tracked crate integration-test files | 6962 |
+| `fs-*` layer inventory | `UTIL=15`, `L0=7`, `L1=14`, `L2=22`, `L3=63`, `L4=26`, `L5=3`, `L6=27`, `TOOL=3` |
 <!-- END GENERATED FRANKENSIM DOC FACTS -->
 
 The CLI integrates bounded thermal/airflow solves and a normalized thermal
@@ -93,8 +93,8 @@ Three programs live in this workspace:
 
 | Area | Current implementation |
 |------|------------------------|
-| Workspace | The Rust 2024 nightly workspace includes 165 native `fs-*` crates and `xtask`. The 14 standalone `fs-*` workspaces are listed above. |
-| Contracts | The committed inventory contains 179 contracts for 179 crates. A contract alone does not establish implementation completeness or passing conformance. |
+| Workspace | The Rust 2024 nightly workspace includes 165 native `fs-*` crates and `xtask`. The 15 standalone `fs-*` workspaces are listed above. |
+| Contracts | The committed inventory contains 180 contracts for 180 crates. A contract alone does not establish implementation completeness or passing conformance. |
 | Runtime substrate | Capability probing, SIMD facades, aligned arenas, two-lane execution, cancellation contexts, tile pools, tuner and race scaffolding |
 | Numerics | Deterministic elementary math, dense/sparse linear algebra, FFT/DCT, interval/affine/Taylor arithmetic, Chebyshev collocation, random/QMC streams, AD/adjoint infrastructure, e-process inference |
 | Geometry | Region/chart abstraction, SDF, mesh and F-rep charts, representation conversion hooks, transformations, tet meshing, remeshing, quality audits |
@@ -102,7 +102,7 @@ Three programs live in this workspace:
 | Evidence and ledger | L2 evidence-colour and evidence-packaging capabilities; `fs-vvreg` now has a fail-closed validation-corpus schema with 20 Level-A thermal definitions/targets (including the forced-air heatsink NTU anchor at the retained operating point), four external thermal Level-B cross-code references plus one synthetic Level-B CHT fixture, and six retained Level-C published-experiment records (Martin–Moyce, three published electronics-cooling records, Atkins 1964 contact conductance and Olson–Hazell 1977 panel modes), while the FrankenSQLite-backed design ledger remains registered at L1 with known suite failures open |
 | Euler-disc flagship contract and bounded campaign | `fs-euler-disc-e2e` freezes an exact Context of Use, nine claim kinds, a 15-role owner/schema-routing matrix, evidence minima, binding no-claims, permutation-invariant prerequisite assessment, and a literal-digest structural self-consistency checker. Its deterministic JSONL campaign now adds twelve profile-native reduced closed trajectories, 2/4/8/16/32 s censor-aware continuation, bounded interior contact-event scanning plus bracketed terminal events, five-rung timestep/ranking diagnostics, and a typed physical-calibration NO-DATA record. The ranking refinement compares matched 1 mm outer fillets and derives the ring's equal-mass density from resolved chart volume. Separately, Estimate-only finite-patch normal, partial-slip, rolling, exterior-air, thin-gap gas-film, and reduced-base adapters compose atomically for restartable smooth-contact prefixes. The campaign is still a reduced numerical model, not experimental or video validation, calibrated physics, or a spin-time prediction |
 | Policy tooling | `xtask` checks for layer direction, Franken-only runtime dependencies, contracts, unsafe capsules, and constellation lock verification |
-| Tests | 6954 Rust files under crate `tests/` directories in the committed inventory, in addition to inline unit tests. This count does not imply that every test is green |
+| Tests | 6962 Rust files under crate `tests/` directories in the committed inventory, in addition to inline unit tests. This count does not imply that every test is green |
 
 ### Bounded Euler-disc campaign
 
@@ -1598,7 +1598,7 @@ Different readers should start in different places.
 
 ## Contracts and Verification
 
-The committed inventory contains 179 `CONTRACT.md` files for 179 `fs-*` crate
+The committed inventory contains 180 `CONTRACT.md` files for 180 `fs-*` crate
 directories, including the scene query contract.
 The contract count is meant to be checkable, not aspirational.
 
@@ -1641,7 +1641,7 @@ The current DSR setup is preferred over GitHub Actions for this repository. If a
 |-- Cargo.toml                         # Workspace manifest
 |-- Cargo.lock                         # Committed lockfile
 |-- rust-toolchain.toml                # Nightly toolchain and components
-|-- crates/                            # Selected entries from 179 fs-* crates
+|-- crates/                            # Selected entries from 180 fs-* crates
 |   |-- fs-qty/                        # Dimensional quantities
 |   |-- fs-obs/                        # Structured observability
 |   |-- fs-evidence/                   # Evidence and certification wrappers
