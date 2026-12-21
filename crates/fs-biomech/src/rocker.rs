@@ -20,6 +20,18 @@ pub struct Pivot {
     pub speed: f64,
 }
 
+/// A spring and dashpot under the returning end of the lever. The
+/// resting load includes both the lever and anything it supports.
+/// A telegraph key, a treadle and a spring-return punch can all seat
+/// on a moving frame. Positions are relative to static equilibrium.
+#[derive(Clone, Copy)]
+pub struct Cushion {
+    pub arm_m: f64,
+    pub resting_nm: f64,
+    pub stiffness_n_m: f64,
+    pub drag_n_s_m: f64,
+}
+
 impl Pivot {
     /// Displacement and speed along the contact normal, for a lever arm
     /// in metres. The transpose maps force to moment by the same arm.
@@ -36,6 +48,40 @@ impl Pivot {
             self.angle = self.angle.clamp(0., bar.limit_rad);
             self.speed = 0.;
         }
+    }
+
+    /// Replace the lower travel limit by one-sided compliant contact.
+    /// Frame displacement and velocity are positive upwards, as at the
+    /// load end. Return the *change* in upward force on the frame (N).
+    /// Thus an unloaded frame gets its static preload back, and a
+    /// returning lever can push it down but never pull on it.
+    pub fn seat(
+        &mut self,
+        bar: Rocker,
+        applied_nm: f64,
+        load_nm: f64,
+        pad: Cushion,
+        [height, speed]: [f64; 2],
+        dt: f64,
+    ) -> f64 {
+        let arm = pad.arm_m;
+        let preload = pad.resting_nm / arm;
+        let [y, v] = self.at(arm);
+        let elastic = pad.stiffness_n_m * (height - y);
+        let change = if elastic > -preload {
+            (elastic + pad.drag_n_s_m * (speed - v)).max(-preload)
+        } else {
+            -preload
+        };
+        let torque = applied_nm + (pad.resting_nm - (bar.return_nm + load_nm)) + change * arm
+            - bar.drag_nm_s * self.speed;
+        self.speed += dt * torque / bar.inertia_kg_m2;
+        self.angle += dt * self.speed;
+        if self.angle >= bar.limit_rad {
+            self.angle = bar.limit_rad;
+            self.speed = 0.;
+        }
+        -change
     }
 }
 
@@ -129,6 +175,8 @@ pub struct Reach {
     pub lift_s: f64,
     seat_m: f64,
     hold_m: f64,
+    preload_n: f64,
+    hold_n: f64,
     settle_s: f64,
 }
 
@@ -151,6 +199,8 @@ impl Reach {
             lift_s,
             seat_m,
             hold_m: advance_m,
+            preload_n,
+            hold_n: preload_n,
             settle_s: rise_s,
         }
     }
@@ -159,19 +209,31 @@ impl Reach {
     /// Supply a nonnegative static estimate in N and a positive time in s.
     pub fn settle(&mut self, hold_n: f64, over_s: f64) {
         self.hold_m = self.seat_m + self.digit.travel(hold_n);
+        self.hold_n = hold_n;
         self.settle_s = over_s;
     }
 
     /// Times relative to the onset of flexion and of extension. Lifting
     /// before full flexion withdraws the finger from its current pose.
     pub fn command(&self, since_press: f64, since_lift: f64) -> f64 {
+        self.profile(since_press, since_lift, self.advance_m, self.hold_m)
+    }
+
+    /// Nominal support effort in N for the arm. Coordinate flexion
+    /// and effort on the same clock, without reading the actual pad
+    /// force or relying on when a particular handle meets its stop.
+    pub fn effort(&self, since_press: f64, since_lift: f64) -> f64 {
+        self.profile(since_press, since_lift, self.preload_n, self.hold_n)
+    }
+
+    fn profile(&self, since_press: f64, since_lift: f64, peak: f64, hold: f64) -> f64 {
         let ease = |s: f64| {
             let u = s.clamp(0., 1.);
             u * u * (3. - 2. * u)
         };
         let age = since_press - since_lift.max(0.);
-        let press = self.advance_m * ease(age / self.rise_s);
-        let relax = (self.hold_m - self.advance_m) * ease((age - self.rise_s) / self.settle_s);
+        let press = peak * ease(age / self.rise_s);
+        let relax = (hold - peak) * ease((age - self.rise_s) / self.settle_s);
         (press + relax) * (1. - ease(since_lift / self.lift_s))
     }
 }
@@ -179,6 +241,38 @@ impl Reach {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_treadle_rests_on_a_moving_crosspiece() {
+        let bar = Rocker {
+            inertia_kg_m2: 0.002,
+            return_nm: 0.1,
+            drag_nm_s: 0.,
+            limit_rad: 0.06,
+        };
+        let pad = Cushion {
+            arm_m: 0.2,
+            resting_nm: 0.4,
+            stiffness_n_m: 2000.,
+            drag_n_s_m: 12.,
+        };
+        let dt = 1. / 48000.;
+        let mut p = Pivot::default();
+        // A 2 N resting load compresses the pad by 1 mm. Halve the
+        // load, raise the support 1 mm, let the lever settle.
+        assert_eq!(p.seat(bar, 0., 0.3, pad, [0.; 2], dt), 0.);
+        assert_eq!(p.speed, 0.);
+        let mut force = 0.;
+        for _ in 0..24000 {
+            force = p.seat(bar, 0.2, 0.3, pad, [0.001, 0.], dt);
+        }
+        assert!((p.at(pad.arm_m)[0] - 0.0015).abs() < 1e-10);
+        assert!((force - 1.).abs() < 1e-9);
+        // No viscous traction across a gap, even on a rapid approach.
+        p.angle = 0.02;
+        assert_eq!(p.seat(bar, 0., 0.3, pad, [0., 1.], dt), 2.);
+        assert!((p.speed + 0.4 * dt / bar.inertia_kg_m2).abs() < 1e-10);
+    }
 
     #[test]
     fn g1_balanced_punch_and_g3_removing_one_return_weight() {
@@ -258,6 +352,8 @@ mod tests {
         assert!(heavy.0 < light.0 && heavy.1 > light.1);
         let mut relaxed = reach;
         relaxed.settle(0.35, 0.05);
+        assert!((relaxed.effort(0.1, 0.) - 0.35).abs() < 1e-14);
+        assert_eq!(relaxed.effort(0.1, 0.025), 0.);
         assert_eq!(relaxed.command(0.04, 0.), reach.command(0.04, 0.));
         assert!(relaxed.command(0.1, 0.) < reach.command(0.1, 0.));
         assert_eq!(relaxed.command(0.1, 0.025), 0.);

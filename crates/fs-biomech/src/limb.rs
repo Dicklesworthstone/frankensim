@@ -113,9 +113,17 @@ impl Travel {
     /// feedback gains from the arm's velocity response time tau. Bound
     /// the integral term by the effort the muscles can sustain at rest.
     pub fn track(&mut self, reach: Reach, target: f64, impulse: f64, dt: f64) {
+        self.bear(reach, target, 0., impulse, dt);
+    }
+
+    /// Track while preparing for an opposing load. The feedforward
+    /// effort (N along the guide) biases the motor's speed command,
+    /// subject to the same joint rate and force limits. The signed
+    /// external impulse (N s) still comes from the contacts themselves.
+    pub fn bear(&mut self, reach: Reach, target: f64, effort: f64, impulse: f64, dt: f64) {
         let tau = reach.response;
         let error = target - self.position;
-        let goal = error / (3. * tau) + self.correction;
+        let goal = error / (3. * tau) + self.correction + effort * tau / reach.mass;
         let limit = reach.speed_limit.min(reach.force_limit * tau / reach.mass);
         self.correction = (self.correction + error * dt / (27. * tau * tau)).clamp(-limit, limit);
         self.speed = reach.drive(self.speed, goal, impulse, dt);
@@ -126,6 +134,19 @@ impl Travel {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g1_expected_cable_tension_balances_only_inside_motor_limits() {
+        let r = STUDY_ARM.reach(0.18, 0.287, 1.9, 0.42).unwrap();
+        let dt = 1. / 48000.;
+        let mut hand = Travel::default();
+        hand.bear(r, 0., 2., -2. * dt, dt);
+        assert!(hand.speed.abs() < 1e-15);
+        let excess = 10.;
+        let load = r.force_limit + excess;
+        hand.bear(r, 0., load, -load * dt, dt);
+        assert!((hand.speed * r.mass + excess * dt).abs() < 1e-15);
+    }
 
     #[test]
     fn g1_holding_a_drawer_against_a_step_in_cable_tension() {
