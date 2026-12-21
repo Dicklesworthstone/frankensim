@@ -34,7 +34,11 @@ use fs_math::{c64::C64, det};
 
 #[path = "time/heat.rs"]
 mod heat;
-use heat::{DampedTransition, ViscousIntegral};
+use heat::ViscousIntegral;
+pub mod linear_step;
+#[path = "time/transverse.rs"]
+pub mod transverse;
+use linear_step::DampedTransition;
 #[path = "time/simd_bank.rs"]
 mod simd_bank;
 pub use simd_bank::ModalStepPrecision;
@@ -2128,7 +2132,7 @@ fn exact_zoh_coefficients_with_damping_rate(
     damped_zoh_coefficients(mode.angular_frequency_rad_s * dt, rate_per_s * dt, dt)
 }
 
-fn damped_zoh_coefficients(mut angle: f64, mut drag: f64, dt: f64) -> ExactZohCoefficients {
+fn damped_zoh_coefficients(angle: f64, drag: f64, dt: f64) -> ExactZohCoefficients {
     if !angle.is_finite() || !drag.is_finite() {
         return ExactZohCoefficients::Damped {
             position_retention: f64::NAN,
@@ -2139,17 +2143,7 @@ fn damped_zoh_coefficients(mut angle: f64, mut drag: f64, dt: f64) -> ExactZohCo
             velocity_decrement: f64::NAN,
         };
     }
-    let mut doublings = 0;
-    while angle.abs().max(drag.abs()) > 0.25 {
-        angle *= 0.5;
-        drag *= 0.5;
-        doublings += 1;
-    }
-    let mut transition = DampedTransition::small(angle, drag);
-    for _ in 0..doublings {
-        transition.double();
-    }
-    transition.coefficients(dt)
+    DampedTransition::scaled(angle, drag).coefficients(dt)
 }
 
 // The exact integral of velocity for a held force on a free coordinate.

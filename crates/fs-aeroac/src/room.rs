@@ -31,6 +31,13 @@
 use core::f64::consts::{FRAC_1_SQRT_2, PI, TAU};
 use fs_math::det;
 
+/// Allocation-free blocks of compact-source images in a rectangular cavity.
+#[path = "room/compact.rs"]
+pub mod compact;
+/// Shared wall counts and mirror coordinates for image-source paths.
+#[path = "room/lattice.rs"]
+pub mod lattice;
+
 /// Maximum admitted room impulse response length [s] (guards memory per RULE 1.1).
 pub const MAX_IR_SECONDS: f64 = 6.0;
 /// Maximum admitted sample rate [Hz].
@@ -527,8 +534,7 @@ pub fn compute_room_impulse(
             let flipped = flipped_i == 1;
             let sign = 1.0 - 2.0 * f64::from(flipped_i);
             for n in -reach..=reach {
-                let b_near = (n - flipped_i).unsigned_abs();
-                let b_far = n.unsigned_abs();
+                let [b_near, b_far] = lattice::wall_hits(n, flipped);
                 let gain = det::powi(near, b_near as i32) * det::powi(far, b_far as i32);
                 if gain == 0.0 && (b_near + b_far) > 0 {
                     continue;

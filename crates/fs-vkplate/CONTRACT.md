@@ -13,6 +13,12 @@ It owns:
 
 Dependencies stay strictly Franken-only (`fs-contact`, `fs-la`, `fs-material`, `fs-matdb`, `fs-math`, `fs-qty`, `fs-solver`, `fs-sparse`, `fs-tribo`).
 
+The gas-record adapters in `air_loss` compile the same self-contained
+`fs-aeroac/src/cylinder_flow.rs` used for cylinders in other fluids.
+The exact axial and transverse laws retain the original public units,
+added-mass convention and gas validation. The plate boundary layer
+remains a separate surface law.
+
 ## Public types and semantics
 
 - `live::Live::from_assembly` binds an unstepped structure with one receiver to a surface index, a free point probe, an inactive or newly declared power contact and an optional signed force at an independent node. The solver clock must be an integer multiple of 48 kHz up to 32×. It admits up to 8.5 s of preload and a stability ratio below 0.95. `schedule_force` starts from the current signed force. Nonpositive or nonfinite strike speeds leave the state unchanged. The G3 inspection-cover case checks reversed actuation pressure, arbitrary body ordering, quiescence and an independently launched probe.

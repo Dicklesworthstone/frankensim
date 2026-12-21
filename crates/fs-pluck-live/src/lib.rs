@@ -1,76 +1,55 @@
-//! Live double-course plucked instrument. All times are on the 48 kHz audio clock.
+//! Real-time, two-axis flexural detents coupled to tensioned spans and a
+//! compliant structure. The packet adapter supplies a 48 kHz clock.
+#[path = "../../fs-aeroac/src/room/compact.rs"]
+mod compact;
 #[allow(dead_code)]
-#[path = "../../../tools/finite_pick.rs"]
-mod finite_pick;
+#[path = "../../fs-aeroac/src/cylinder_flow.rs"]
+mod cylinder_flow;
+mod description;
+#[allow(dead_code)]
+#[path = "../../fs-tribo/src/flexural_detent.rs"]
+mod flexural_detent;
+#[path = "../../fs-aeroac/src/room/lattice.rs"]
+mod lattice;
+#[path = "../../fs-modal/src/time/linear_step.rs"]
+mod linear_step;
+#[allow(dead_code)]
+#[path = "../../fs-modal/src/pinned_span.rs"]
+mod pinned_span;
 #[cfg(feature = "soundbox")]
 mod soundbox;
-use finite_pick::Leaf;
-use std::f64::consts::{PI, TAU};
-
-const RATE: f64 = 48_000.;
-const BLOCK: usize = 128;
-const WIRES: usize = 112;
-const WIDTH: usize = 13;
-const LOW: usize = 128;
-const STROKE: usize = 1920;
-const DAMPER_LIFT: f64 = 0.00075;
-
-#[derive(Default, Clone, Copy)]
-struct Axis {
-    // State in energy coordinates (omega*q, velocity).
-    u: f64,
-    v: f64,
-    a: f64,
-    b: f64,
-    d: f64,
-    // Complex pressure per unit modal speed at the two receivers.
-    l: [f64; 2],
-    r: [f64; 2],
-}
+#[path = "../../fs-modal/src/time/transverse.rs"]
+mod transverse;
+use description::{
+    BAND_HZ, BENDING_LOSS, BLOCK, DAMPER_DRAG_N_S_M, DAMPER_LIFT, DAMPER_WIDTH_M, HARMONICS, LOW,
+    RATE, RHO_KG_M3, STROKE, VISCOSITY_PA_S, WIDTH, WIRES,
+};
+use flexural_detent::Leaf;
+use linear_step::EnergyStep;
+use pinned_span::PinnedSpan;
+#[cfg(feature = "soundbox")]
+use std::f64::consts::PI;
+use std::f64::consts::TAU;
+use transverse::{Axis, TransverseMode};
 
 impl Axis {
+    #[cfg(any(test, feature = "soundbox"))]
     fn new(w: f64, loss: f64, reaction: f64, port: &[f32]) -> Self {
-        // Mean power into the board is Re(Y) times mean squared bridge force.
-        let gamma = (loss + reaction * reaction * f64::from(port[0])) * 0.5;
-        let w = w - reaction * reaction * f64::from(port[1]) * 0.5;
-        let wd = (w * w - gamma * gamma).sqrt();
-        let (s, c) = (wd / RATE).sin_cos();
-        let r = (-gamma / RATE).exp();
-        let h = r * s / wd;
-        let p = |i: usize| f64::from(port[i]) * reaction;
-        Self {
-            a: r * c + gamma * h,
-            b: w * h,
-            d: r * c - gamma * h,
-            l: [p(2), p(3)],
-            r: [p(4), p(5)],
-            ..Self::default()
-        }
+        Self::try_new(w, loss, reaction, port).expect("passive loaded mode")
     }
 
-    #[cfg(any(test, not(all(target_arch = "wasm32", target_feature = "simd128"))))]
-    #[inline(always)]
-    fn step(&mut self, equilibrium: f64, pad: f64, out: &mut [f64; 2]) {
-        let q = self.u - equilibrium;
-        let v = self.v * pad;
-        self.u = self.a * q + self.b * v + equilibrium;
-        self.v = self.d * v - self.b * q;
-        out[0] += self.l[0] * self.u + self.l[1] * self.v;
-        out[1] += self.r[0] * self.u + self.r[1] * self.v;
+    fn try_new(w: f64, loss: f64, reaction: f64, port: &[f32]) -> Option<Self> {
+        let &[real, imag, l0, l1, r0, r1] = port.first_chunk::<6>()?;
+        let map =
+            EnergyStep::on_support(w, loss, RATE, reaction, [f64::from(real), f64::from(imag)])?;
+        let p = |x: f32| f64::from(x) * reaction;
+        Self::projected(map, [[p(l0), p(l1)], [p(r0), p(r1)]])
     }
-}
-
-struct Partial {
-    reaction: f64,
-    shape: f64,
-    pad: f64,
-    vertical: Axis,
-    lateral: Axis,
 }
 
 struct Wire {
     leaf: Leaf,
-    modes: Vec<Partial>,
+    modes: Vec<TransverseMode>,
     lift: f64,
     clearance: f64,
     travel: f64,
@@ -83,7 +62,7 @@ struct Wire {
 }
 
 impl Wire {
-    fn new(row: &[f64], table: &mut &[f32]) -> Self {
+    fn new(row: &[f64], table: &mut &[f32]) -> Option<Self> {
         let [
             length,
             mu,
@@ -98,35 +77,49 @@ impl Wire {
             width,
             thickness,
             modulus,
-        ] = <[f64; WIDTH]>::try_from(row).unwrap();
-        let leaf = Leaf::rectangular(leaf_len, overlap, width, thickness, modulus);
-        let scale = (2. / (mu * length)).sqrt();
+        ] = <[f64; WIDTH]>::try_from(row).ok()?;
+        if !row.iter().all(|x| x.is_finite())
+            || !(x > 0. && x < length && tension > 0. && lift > 0. && clearance >= 0.)
+        {
+            return None;
+        }
+        let leaf = Leaf::try_rectangular(leaf_len, overlap, width, thickness, modulus)?;
+        let span = PinnedSpan {
+            length_m: length,
+            line_mass_kg_m: mu,
+            preload_n: tension,
+            rigidity_n_m2: ei,
+        };
         let mut modes = Vec::new();
-        for n in 1..=80 {
-            let k = n as f64 * PI / length;
-            let stiffness = tension + ei * k * k;
-            let w = k * (stiffness / mu).sqrt();
-            if w >= TAU * 16_500. {
+        for n in 1..=HARMONICS {
+            let mode = span.mode(n)?;
+            let (w, k) = (mode.omega, mode.k);
+            if w >= TAU * BAND_HZ {
                 break;
             }
-            let drag = PI * diameter * (2. * 1.204 * 18.1e-6 * w).sqrt() / mu;
-            let loss = drag + 0.001 * w * ei * k * k / stiffness;
-            let reaction = mu * scale * w / k * if n % 2 == 1 { 1. } else { -1. };
-            let shape = scale * (k * x).sin();
+            let drag = cylinder_flow::thin_layer(diameter, w, RHO_KG_M3, VISCOSITY_PA_S)? / mu;
+            let loss = drag + BENDING_LOSS * w * ei * k * k / mode.restoring_n;
+            let reaction = mode.end_reaction();
+            let shape = mode.shape(x);
             // Diagonal projection of drag at the pluck point. A finite 8 mm
             // felt spreads the load about that point, including at nodes.
-            let width = k * 0.008;
-            let weight = (1. - (2. * k * x).cos() * width.sin() / width) / (mu * length);
-            modes.push(Partial {
+            let weight = mode.mean_square(x, DAMPER_WIDTH_M);
+            let (pair, rest) = table.split_first_chunk::<12>()?;
+            modes.push(TransverseMode::new(
+                shape / w,
                 reaction,
-                shape: shape / w,
-                pad: (-0.25 * weight / RATE).exp(),
-                vertical: Axis::new(w, loss, reaction, &table[..6]),
-                lateral: Axis::new(w, loss, reaction, &table[6..12]),
-            });
-            *table = &table[12..];
+                (-DAMPER_DRAG_N_S_M * weight / RATE).exp(),
+                [
+                    Axis::try_new(w, loss, reaction, &pair[..6])?,
+                    Axis::try_new(w, loss, reaction, &pair[6..])?,
+                ],
+            )?);
+            *table = rest;
         }
-        Self {
+        if modes.is_empty() {
+            return None;
+        }
+        Some(Self {
             leaf,
             modes,
             lift,
@@ -138,7 +131,7 @@ impl Wire {
             active: false,
             age: 0,
             force: 0.,
-        }
+        })
     }
 
     fn press(&mut self, velocity: f64) {
@@ -152,12 +145,7 @@ impl Wire {
     }
 
     fn energy(&self) -> f64 {
-        let e = |q: Axis| q.u * q.u + q.v * q.v;
-        self.modes
-            .iter()
-            .map(|m| e(m.vertical) + e(m.lateral))
-            .sum::<f64>()
-            * 0.5
+        transverse::energy(&self.modes)
     }
 
     fn height(&self) -> f64 {
@@ -202,62 +190,11 @@ impl Wire {
         true
     }
 
-    // With zero drive and constant damping, modes evolve independently.
-    // Keep one mode in registers across a quantum. Contributions
-    // still reach each sample in vertical, lateral, ascending mode order.
+    // The contact schedule permits one unforced block.
     fn ring<const DAMPED: bool>(&mut self, out: &mut [[f64; 2]], pull: &mut [[f64; 2]]) {
         self.force = 0.;
         self.age += out.len();
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        for m in &mut self.modes {
-            // Evolve the two polarizations side by side. Project onto stereo
-            // lanes before accumulation to retain scalar summation order.
-            use core::arch::wasm32::*;
-            let x = &mut m.vertical;
-            let y = &mut m.lateral;
-            let a = f64x2(x.a, y.a);
-            let b = f64x2(x.b, y.b);
-            let decay = f64x2(x.d, y.d);
-            let x0 = f64x2(x.l[0], x.r[0]);
-            let x1 = f64x2(x.l[1], x.r[1]);
-            let y0 = f64x2(y.l[0], y.r[0]);
-            let y1 = f64x2(y.l[1], y.r[1]);
-            let r = f64x2_splat(m.reaction);
-            let pad = f64x2_splat(1. - (1. - m.pad));
-            let mut u = f64x2(x.u, y.u);
-            let mut v = f64x2(x.v, y.v);
-            let pair = |z| [f64x2_extract_lane::<0>(z), f64x2_extract_lane::<1>(z)];
-            for (p, f) in out.iter_mut().zip(pull.iter_mut()) {
-                if DAMPED {
-                    v = f64x2_mul(v, pad);
-                }
-                let q = f64x2_add(f64x2_mul(a, u), f64x2_mul(b, v));
-                v = f64x2_sub(f64x2_mul(decay, v), f64x2_mul(b, u));
-                u = q;
-                let xout = f64x2_add(
-                    f64x2_mul(x0, i64x2_shuffle::<0, 0>(u, u)),
-                    f64x2_mul(x1, i64x2_shuffle::<0, 0>(v, v)),
-                );
-                let yout = f64x2_add(
-                    f64x2_mul(y0, i64x2_shuffle::<1, 1>(u, u)),
-                    f64x2_mul(y1, i64x2_shuffle::<1, 1>(v, v)),
-                );
-                *p = pair(f64x2_add(f64x2_add(f64x2(p[0], p[1]), xout), yout));
-                *f = pair(f64x2_add(f64x2(f[0], f[1]), f64x2_mul(r, u)));
-            }
-            [x.u, y.u] = pair(u);
-            [x.v, y.v] = pair(v);
-        }
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        for m in &mut self.modes {
-            for (p, f) in out.iter_mut().zip(pull.iter_mut()) {
-                let pad = if DAMPED { 1. - (1. - m.pad) } else { 1. };
-                m.vertical.step(0., pad, p);
-                m.lateral.step(0., pad, p);
-                f[0] += m.reaction * m.vertical.u;
-                f[1] += m.reaction * m.lateral.u;
-            }
-        }
+        transverse::coast::<DAMPED>(&mut self.modes, out, pull);
     }
 
     #[inline]
@@ -267,20 +204,14 @@ impl Wire {
         let h = self.height() * self.lift;
         let mut force = [0.; 2];
         if self.loaded && h > self.clearance {
-            let mut pos = [0.; 2];
-            for m in &self.modes {
-                pos[0] += m.vertical.u * m.shape;
-                pos[1] += m.lateral.u * m.shape;
-            }
+            let pos = transverse::displacement(&self.modes);
             // A restrike outside the small-slope contact domain bypasses
             // the string, just as a leaf that has already passed does.
-            let span = self.leaf.length - self.leaf.overlap + pos[1];
-            if span <= 0. || h - self.clearance - pos[0] >= 0.55 * span {
-                self.loaded = false;
-            } else {
-                let c = self.leaf.touch(h - self.clearance, pos);
+            if let Some(c) = self.leaf.try_touch(h - self.clearance, pos) {
                 self.loaded = !c.released;
                 force = c.force;
+            } else {
+                self.loaded = false;
             }
         }
         self.force = force[0];
@@ -289,56 +220,7 @@ impl Wire {
         } else {
             0.
         };
-        #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
-        let pull = {
-            use core::arch::wasm32::*;
-            // The drive and reaction lanes are vertical and lateral.
-            // Only the receiver sum uses left and right lanes.
-            let drive = f64x2(force[0], force[1]);
-            let mut reaction = f64x2_splat(0.);
-            let mut p = f64x2(out[0], out[1]);
-            for m in &mut self.modes {
-                let pad = f64x2_splat(1. - shut * (1. - m.pad));
-                let x = &mut m.vertical;
-                let y = &mut m.lateral;
-                let bias = f64x2_mul(f64x2_splat(m.shape), drive);
-                let q = f64x2_sub(f64x2(x.u, y.u), bias);
-                let v = f64x2_mul(f64x2(x.v, y.v), pad);
-                let b = f64x2(x.b, y.b);
-                let u = f64x2_add(
-                    f64x2_add(f64x2_mul(f64x2(x.a, y.a), q), f64x2_mul(b, v)),
-                    bias,
-                );
-                let v = f64x2_sub(f64x2_mul(f64x2(x.d, y.d), v), f64x2_mul(b, q));
-                x.u = f64x2_extract_lane::<0>(u);
-                x.v = f64x2_extract_lane::<0>(v);
-                y.u = f64x2_extract_lane::<1>(u);
-                y.v = f64x2_extract_lane::<1>(v);
-                for axis in [x, y] {
-                    let displacement = f64x2_mul(f64x2(axis.l[0], axis.r[0]), f64x2_splat(axis.u));
-                    let velocity = f64x2_mul(f64x2(axis.l[1], axis.r[1]), f64x2_splat(axis.v));
-                    p = f64x2_add(p, f64x2_add(displacement, velocity));
-                }
-                reaction = f64x2_add(reaction, f64x2_mul(f64x2_splat(m.reaction), u));
-            }
-            *out = [f64x2_extract_lane::<0>(p), f64x2_extract_lane::<1>(p)];
-            [
-                f64x2_extract_lane::<0>(reaction),
-                f64x2_extract_lane::<1>(reaction),
-            ]
-        };
-        #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
-        let pull = {
-            let mut pull = [0.; 2];
-            for m in &mut self.modes {
-                let pad = 1. - shut * (1. - m.pad);
-                m.vertical.step(m.shape * force[0], pad, out);
-                m.lateral.step(m.shape * force[1], pad, out);
-                pull[0] += m.reaction * m.vertical.u;
-                pull[1] += m.reaction * m.lateral.u;
-            }
-            pull
-        };
+        let pull = transverse::advance(&mut self.modes, force, shut, out);
         self.retire();
         pull
     }
@@ -347,12 +229,7 @@ impl Wire {
         // Fixed sample boundaries keep retirement independent of render size.
         if !self.held && self.travel == 0. && self.age % 256 == 0 && self.energy() < 1e-14 {
             self.active = false;
-            for m in &mut self.modes {
-                m.vertical.u = 0.;
-                m.vertical.v = 0.;
-                m.lateral.u = 0.;
-                m.lateral.v = 0.;
-            }
+            transverse::clear(&mut self.modes);
         }
     }
 }
@@ -367,10 +244,13 @@ impl PlateMode {
     fn step(&mut self, force: f64, p: &mut [f64; 2]) {
         let a = &mut self.motion;
         let bias = force / self.w;
-        let q = a.u - bias;
         let v = a.v;
-        a.u = a.a * q + a.b * v + bias;
-        a.v = a.d * v - a.b * q;
+        let step = EnergyStep {
+            a: a.a,
+            b: a.b,
+            d: a.d,
+        };
+        [a.u, a.v] = step.advance(a.u, v, bias);
         let acceleration = (a.v - v) * RATE;
         let quadrature = -0.5 * self.w * (a.v + v);
         p[0] += self.mic[0] * acceleration + self.mic[1] * quadrature;
@@ -378,89 +258,9 @@ impl PlateMode {
     }
 }
 
-// Image sources above the baffle in the 6.8 × 9.4 × 3.65 m salon.
-// Use the two near-field samples as a monopole estimate for remote images.
-// Panel coverage is treated as perfectly absorbing, the exposed wall as
-// diffuse. The direct field retains the separate cell projections.
-struct Salon {
-    paths: Vec<(usize, usize, f64)>,
-    outgoing: Vec<f64>,
-    at: usize,
-    remaining: usize,
-}
-
-impl Salon {
-    fn new() -> Self {
-        let mut paths = Vec::new();
-        let mut longest = 0;
-        for i in -4_i32..=4 {
-            for j in -4_i32..=4 {
-                for k in 0..=4 {
-                    let n = i.abs() + j.abs() + k;
-                    if !(1..=4).contains(&n) {
-                        continue;
-                    }
-                    let image = |id: i32, size: f64, source: f64, offset: f64| {
-                        let p = source + offset;
-                        id as f64 * size + if id % 2 == 0 { p } else { size - p } - source
-                    };
-                    let end = (j.abs() + i32::from(j > 0)) / 2;
-                    let gain = 0.86_f64.sqrt().powi(n - k / 2)
-                        * 0.91_f64.sqrt().powi(k / 2)
-                        * 0.65_f64.powi(i.abs())
-                        * 0.50_f64.powi(end)
-                        * 0.60_f64.powi((k + 1) / 2);
-                    for (ch, x) in [0.13_f64, 0.31].into_iter().enumerate() {
-                        let r = image(i, 6.8, 2.86, x)
-                            .hypot(image(j, 9.4, 3.6, 0.))
-                            .hypot(image(k, 3.65, 0., 0.46));
-                        let delay = ((r - x.hypot(0.46)) * RATE / 343.).round() as usize;
-                        longest = longest.max(delay);
-                        paths.push((ch, delay, gain / r));
-                    }
-                }
-            }
-        }
-        Self {
-            paths,
-            outgoing: vec![0.; longest + BLOCK],
-            at: 0,
-            remaining: 0,
-        }
-    }
-    fn receive(&mut self, pressure: &mut [[f64; 2]]) {
-        let len = self.outgoing.len();
-        let start = self.at;
-        for p in pressure.iter() {
-            self.outgoing[self.at] =
-                0.5 * (p[0] * 0.13_f64.hypot(0.46) + p[1] * 0.31_f64.hypot(0.46));
-            self.at += 1;
-            if self.at == len {
-                self.at = 0;
-            }
-        }
-        // The delay line has room for both the longest flight and the
-        // new block. Add each path to consecutive frames in image order.
-        for &(ch, d, gain) in &self.paths {
-            let read = if start >= d {
-                start - d
-            } else {
-                start + len - d
-            };
-            let first = (len - read).min(pressure.len());
-            let (a, b) = pressure.split_at_mut(first);
-            for (p, &sample) in a.iter_mut().zip(&self.outgoing[read..]) {
-                p[ch] += gain * sample;
-            }
-            for (p, &sample) in b.iter_mut().zip(&self.outgoing) {
-                p[ch] += gain * sample;
-            }
-        }
-    }
-}
-
 struct Bank {
-    salon: Salon,
+    room: compact::Reflections<2>,
+    remaining: usize,
     wires: Vec<Wire>,
     board: Vec<PlateMode>,
     loads: Vec<[f64; LOW]>,
@@ -474,45 +274,65 @@ struct Bank {
 impl Bank {
     fn allocate() -> Self {
         Self {
-            salon: Salon::new(),
-            wires: Vec::with_capacity(WIRES),
-            board: Vec::with_capacity(LOW),
+            room: description::room(),
+            remaining: 0,
+            wires: Vec::new(),
+            board: Vec::new(),
             loads: vec![[0.; LOW]; BLOCK],
             feet: vec![[[0.; LOW]; 2]; WIRES],
             geometry: vec![0.; WIRES * WIDTH],
-            ports: vec![0.; LOW * (6 + 2 * WIRES) + WIRES * 80 * 12],
+            ports: vec![0.; LOW * (6 + 2 * WIRES) + WIRES * HARMONICS * 12],
             output: vec![0.; BLOCK * 2 + WIRES * 3],
         }
     }
     fn prepare(&mut self, count: usize) -> bool {
-        self.wires.clear();
-        self.board.clear();
+        const FIXED: usize = LOW * (6 + 2 * WIRES);
+        if !(FIXED..=self.ports.len()).contains(&count)
+            || !self.ports[..count].iter().all(|x| x.is_finite())
+        {
+            return false;
+        }
+        // A failed hot reload must leave the currently ringing bank intact.
+        let mut board = Vec::with_capacity(LOW);
         for row in self.ports[..LOW * 6].chunks_exact(6) {
             let w = f64::from(row[0]);
-            let motion = Axis::new(w, f64::from(row[1]), 0., &[0.; 6]);
-            self.board.push(PlateMode {
+            let Some(motion) = Axis::try_new(w, f64::from(row[1]), 0., &[0.; 6]) else {
+                return false;
+            };
+            board.push(PlateMode {
                 motion,
                 w,
                 mic: std::array::from_fn(|j| f64::from(row[j + 2])),
             });
         }
+        let mut data = &self.ports[FIXED..count];
+        let mut wires = Vec::with_capacity(WIRES);
+        for row in self.geometry.chunks_exact(WIDTH) {
+            let Some(wire) = Wire::new(row, &mut data) else {
+                return false;
+            };
+            wires.push(wire);
+        }
+        if !data.is_empty() {
+            return false;
+        }
+        self.board = board;
+        self.wires = wires;
+        self.room.clear();
+        self.remaining = 0;
         // The file interleaves normal and rolling coefficients as f32.
         // Deinterleave and widen once, so the audio loop streams both rows.
         for (foot, rows) in self
             .feet
             .iter_mut()
-            .zip(self.ports[LOW * 6..].chunks_exact(2 * LOW))
+            .zip(self.ports[LOW * 6..FIXED].chunks_exact(2 * LOW))
         {
             for (k, pair) in rows.chunks_exact(2).enumerate() {
                 foot[0][k] = f64::from(pair[0]);
                 foot[1][k] = f64::from(pair[1]);
             }
         }
-        let mut data = &self.ports[LOW * (6 + 2 * WIRES)..];
-        for row in self.geometry.chunks_exact(WIDTH) {
-            self.wires.push(Wire::new(row, &mut data));
-        }
-        self.ports.len() - data.len() == count
+        true
     }
     fn key(&mut self, midi: usize, velocity: f64, ranks: u32) {
         for (j, w) in self.wires.iter_mut().enumerate() {
@@ -533,7 +353,7 @@ impl Bank {
         // enter ring() and clear the force of a still-loaded quill.
         if frames == 0 {
             return self.wires.iter().filter(|w| w.active).count()
-                + usize::from(self.salon.remaining > 0);
+                + usize::from(self.remaining > 0);
         }
         let mut pressure = [[0.; 2]; BLOCK];
         let mut active = 0;
@@ -599,7 +419,7 @@ impl Bank {
                 m.step(force, pair);
             }
         }
-        self.salon.receive(&mut pressure[..frames]);
+        assert!(self.room.receive(&mut pressure[..frames]));
         for (i, pair) in pressure[..frames].iter().enumerate() {
             // One fixed calibration for every construction, with chord headroom.
             data[i] = (pair[0] / 3.) as f32;
@@ -611,11 +431,11 @@ impl Bank {
                 .iter()
                 .any(|m| m.motion.u * m.motion.u + m.motion.v * m.motion.v > 1e-17)
         {
-            self.salon.remaining = self.salon.outgoing.len() - (BLOCK - 1);
+            self.remaining = self.room.tail_frames();
         } else {
-            self.salon.remaining = self.salon.remaining.saturating_sub(frames);
+            self.remaining = self.remaining.saturating_sub(frames);
         }
-        active + usize::from(self.salon.remaining > 0)
+        active + usize::from(self.remaining > 0)
     }
 }
 
@@ -671,26 +491,74 @@ mod tests {
         }
     }
 
+    const CONSTRUCTION: [f64; WIDTH] = [
+        0.653,
+        0.000518508,
+        7.18129e-5,
+        60.53274,
+        0.081,
+        0.00029,
+        0.00038,
+        0.007,
+        0.0015,
+        0.006,
+        0.00125,
+        0.00041369,
+        3.6e9,
+    ];
+
     fn pluck() -> Wire {
         let data = [0.; 12 * 80];
-        Wire::new(
-            &[
-                0.653,
-                0.000518508,
-                7.18129e-5,
-                60.53274,
-                0.081,
-                0.00029,
-                0.00038,
-                0.007,
-                0.0015,
-                0.006,
-                0.00125,
-                0.00041369,
-                3.6e9,
-            ],
-            &mut data.as_slice(),
-        )
+        Wire::new(&CONSTRUCTION, &mut data.as_slice()).unwrap()
+    }
+
+    #[test]
+    fn g5_refused_construction_keeps_pressure_and_motion() {
+        let configured = || {
+            let mut bank = Bank::allocate();
+            for row in bank.geometry.chunks_exact_mut(WIDTH) {
+                row.copy_from_slice(&CONSTRUCTION);
+            }
+            for row in bank.ports[..6 * LOW].chunks_exact_mut(6) {
+                row[0] = 2000.;
+            }
+            bank.ports[2] = 1.;
+            bank.ports[6 * LOW] = 1.;
+            let count = LOW * (6 + 2 * WIRES) + WIRES * 12 * pluck().modes.len();
+            assert!(bank.prepare(count));
+            bank.key(36, 0.7, 1);
+            for _ in 0..10 {
+                bank.render(BLOCK);
+            }
+            assert!(bank.output[..BLOCK].iter().any(|&p| p != 0.));
+            (bank, count)
+        };
+        let (mut reference, _) = configured();
+        let (mut live, count) = configured();
+        for size in [0, count - 1, count + 1, usize::MAX] {
+            assert!(!live.prepare(size));
+        }
+        live.ports[6 * LOW] = 0.;
+        live.ports[count - 6] = -1.;
+        assert!(!live.prepare(count));
+        live.ports[count - 6] = 0.;
+        live.ports[count - 1] = f32::NAN;
+        assert!(!live.prepare(count));
+        live.ports[count - 1] = 0.;
+        live.geometry[WIRES * WIDTH - 1] = 0.;
+        assert!(!live.prepare(count));
+        assert_eq!(reference.output, live.output);
+        for _ in 0..16 {
+            assert_eq!(reference.render(BLOCK), live.render(BLOCK));
+            assert_eq!(reference.output, live.output);
+        }
+        // A valid replacement starts a new construction in a quiet room.
+        live.geometry[WIRES * WIDTH - 1] = CONSTRUCTION[WIDTH - 1];
+        assert!(live.prepare(count));
+        for _ in 0..=live.room.tail_frames() / BLOCK {
+            assert_eq!(live.render(BLOCK), 0);
+            assert!(live.output.iter().all(|&v| v == 0.));
+        }
     }
 
     #[test]

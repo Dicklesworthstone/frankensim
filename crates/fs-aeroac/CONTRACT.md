@@ -1,3 +1,27 @@
+## Viscous loading of circular cylinders
+
+`cylinder_flow` takes SI radius, angular frequency, density and dynamic
+viscosity for a long cylinder in an unbounded Newtonian fluid. The axial
+and transverse harmonic laws return resistance per unit length (N s/m²).
+The transverse solution also reports the added-mass coefficient.
+`thin_layer` takes **diameter** and gives only the leading transverse
+resistance at high Stokes number. It is the approximation used by the
+moving wire models. None of these laws resolve ends, confinement, large
+amplitudes or broadband fluid memory. G1 checks a submerged cylinder
+against the flat-layer limit and the axial/transverse resistance ratio.
+
+## Streaming compact-source reflections
+
+`room::compact` shares the rectangular image lattice with `room`. Given
+propagated direct pressures at N receivers, it estimates monopole strength
+from their mean distance-weighted pressure and adds nearest-sample echoes
+at the excess path delays. The caller supplies wall reflection coefficients
+by hit count, the image order and delay and block budgets. A face containing
+the source is already a baffle in the direct field. G1 checks a tank pulse
+against the first reflected arrival, including sign and spreading. Strong
+directivity, large arrival-time differences and feedback into the source
+fall outside this approximation.
+
 ## Joint recorded volume/force sources from resolved flow
 
 `curle3d::array::recorded` binds original source positions, ordering, physical

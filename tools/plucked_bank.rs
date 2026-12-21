@@ -15,10 +15,15 @@ opt-level = 3
 #![forbid(unsafe_code)]
 //! Offline finite-pick performance. Read SI assembly and control tables,
 //! never audio. See data/instruments/phrases/k208.md.
-mod finite_pick;
+#[allow(dead_code)]
+#[path = "../crates/fs-aeroac/src/cylinder_flow.rs"]
+mod cylinder_flow;
+#[path = "../crates/fs-tribo/src/flexural_detent.rs"]
+mod flexural_detent;
 mod vented_sheet;
-use finite_pick::Leaf;
+use flexural_detent::Leaf;
 use fs_exec::{Budget, CancelGate, Cx, ExecMode, StreamKey};
+use fs_modal::pinned_span::PinnedSpan;
 use fs_modal::shared_pad::PadPoint;
 use fs_modal::time::{ModalAcousticMode, ModalAcousticTimeBudget, ModalAcousticTimeModel};
 use std::{
@@ -183,29 +188,30 @@ impl Span {
         let mut shapes = Vec::new();
         let mut lift = at;
         let mut beta = Vec::new();
-        let scale = (2. / (mu * l)).sqrt();
+        let span = PinnedSpan {
+            length_m: l,
+            line_mass_kg_m: mu,
+            preload_n: t,
+            rigidity_n_m2: ei,
+        };
         for i in 1..=512 {
-            let k = PI * i as f64 / l;
-            let w = k * ((t + ei * k * k) / mu).sqrt();
+            let mode = span.mode(i).expect("stable pinned span");
+            let (w, k) = (mode.omega, mode.k);
             if w > TAU * p[1] {
                 break;
             }
             // Oscillating cylinder boundary layer (high Stokes number),
             // plus loss acting on the bending fraction of stored energy.
-            let drag = PI * d * (2. * p[22] * p[24] * w).sqrt() / mu;
-            let zeta = 0.5 * (drag / w + p[21] * ei * k * k / (t + ei * k * k));
+            let drag = cylinder_flow::thin_layer(d, w, p[22], p[24]).unwrap() / mu;
+            let zeta = 0.5 * (drag / w + p[21] * ei * k * k / mode.restoring_n);
             modes.push(ModalAcousticMode {
                 angular_frequency_rad_s: w,
                 damping_ratio: zeta,
                 pressure_per_modal_velocity: Default::default(),
             });
-            let s = scale * (k * pluck).sin();
+            let s = mode.shape(pluck);
             // Project the affine moving end x/L on the pinned basis.
-            let b = if i % 2 == 1 {
-                mu * scale / k
-            } else {
-                -mu * scale / k
-            };
+            let b = mode.support_lifts()[1];
             lift -= b * s;
             shapes.push(s);
             beta.push(b);

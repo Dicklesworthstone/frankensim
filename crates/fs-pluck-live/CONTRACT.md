@@ -3,7 +3,13 @@
 ## Purpose and layer
 
 Layer: `L3` standalone leaf (`[workspace]` root, `cdylib` + `rlib`, pure Rust).
-The default build uses only `std`. The `soundbox` feature also uses `fs-biomech`.
+The default build uses only `std`. It compiles the shared source for
+`fs-modal` pinned spans, transverse mode pairs and mobile supports,
+`fs-tribo` flexural detents and `fs-aeroac` cylinder loading and
+compact-source reflections directly. The `description` module specifies
+the packet dimensions, gas and damper assumptions, receiver coordinates
+and wall reflectances for the K.208 assembly.
+The `soundbox` feature also uses `fs-biomech`.
 
 This standalone L3 leaf is the real-time companion to the K.208 study.
 A wire takes SI construction data, a finite cantilever, a bridge load
@@ -48,9 +54,12 @@ See `apps/instrument-lab/tools/k208_live.py`.
 
 ## Error model
 
-- `pluck_prepare(count)` returns `false` and rejects configuration if `count`
-  exceeds `WIRES` or supplied construction/table data fails admission; it
-  never mutates live audio output on refusal.
+- `pluck_prepare(count)` takes the number of f32 coefficients, excluding
+  the 112 × 13 f64 construction entries. It expects six coefficients per
+  plate mode, two per plate mode per support, and twelve per retained
+  span mode. Short or surplus packets, nonfinite entries, active support
+  mobility and inadmissible constructions return `false`. The old bank
+  continues to sound with the same state, pressures and probe history.
 - Invalid key indices or zero-frame render calls are bounded no-ops that leave
   previously buffered output and probes intact.
 
@@ -135,6 +144,9 @@ with no anatomical or absolute sound-level validation.
   preserves loaded quill state and output buffers.
 - `g5_pressure_independent_of_block_size` (G5): compares different block
   partitions (128 vs 37 frames) on the same target for exact equality.
+- `g5_refused_construction_keeps_pressure_and_motion` follows a ringing
+  bank through a rejected replacement and compares 2,048 more frames
+  and all probes against the uninterrupted reference.
 
 ## No-claim boundaries
 

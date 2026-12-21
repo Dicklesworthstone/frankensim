@@ -233,7 +233,7 @@ solve), fs-ports and fs-exec.
 - `kirchhoff_carrier_moving_end` — the same channel on free-fixed
   cosines `κ = (k−½)π/L`. `φ(0) ≠ 0`, so the attachment is a
   Dirac port. Fixed-fixed sines stay the one-way bridge.
-- `prestressed_beam_omega` — linear angular frequency of sine mode
+- `prestressed_beam_omega` (re-exported from `fs_modal::pinned_span`) — linear angular frequency of sine mode
   `k` on a uniform pinned-pinned Euler–Bernoulli beam,
   `ω² = κ² (T + EI κ²)/μ`, `κ = kπ/L`. `EI = 0` is the flexible
   taut-string limit; zero or vanishing tension retains the pure-bending

@@ -6,6 +6,9 @@
 
 mod contact_response;
 
+/// Frictionless unilateral contact and escape at a finite cantilever edge.
+pub mod flexural_detent;
+
 /// Ordered `fs-matdb` interface/material card bridge and checkpointed dry-tribology sessions.
 pub mod matdb;
 /// Lubrication ladder: Reynolds slider/journal films, Elrod–Adams mass-conserving cavitation,

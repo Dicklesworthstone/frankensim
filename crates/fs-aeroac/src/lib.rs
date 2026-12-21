@@ -77,6 +77,8 @@ pub mod jet_noise;
 pub mod jetcard;
 pub mod jetlab;
 pub mod material;
+/// Transverse and axial loads from linear unsteady viscous flow.
+pub mod cylinder_flow;
 /// Deterministic time-domain modal audio stem synthesizer.
 pub mod modal_synthesis;
 /// Causal three-dimensional radiation from physical compact volume sources.

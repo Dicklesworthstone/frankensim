@@ -1,3 +1,17 @@
+## Finite flexural detent
+
+`flexural_detent::Leaf` accepts a positive rectangular section, length,
+modulus and engagement below one fifth of the length. A positive penetration
+loads a frictionless Euler–Bernoulli cantilever. Its two work-conjugate forces
+follow from the bending energy. The first integral of the squared slope
+locates edge escape. The caller owns travel, inertia and the disposition of
+stored energy after release. The quasi-static law requires a positive contact
+abscissa and deflection below 55% of it. It makes no large-rotation claim.
+`try_rectangular` and `try_touch` return `None` for inadmissible input
+or unrepresentable loads. Separation gives a valid zero force. Escape
+also reports `released` so callers can latch it for the rest of a stroke.
+G1 checks work and integrated shortening. G3 varies rigidity.
+
 ## Analytic affine Hertz stopping, static hold and reversal
 
 The original rate-driven Hertz owner now recognizes invariant pure translation

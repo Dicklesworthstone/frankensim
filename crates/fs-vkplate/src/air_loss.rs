@@ -37,113 +37,12 @@
 //! drag against the paper's own low- and high-frequency limits.
 
 use crate::GasState;
-use std::f64::consts::PI;
-use std::ops::{Add, Div, Mul, Sub};
-
-/// A complex number; this module needs only these operations.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) struct Complex {
-    pub(crate) re: f64,
-    pub(crate) im: f64,
-}
-
-impl Complex {
-    pub(crate) const fn new(re: f64, im: f64) -> Complex {
-        Complex { re, im }
-    }
-    pub(crate) fn abs(self) -> f64 {
-        self.re.hypot(self.im)
-    }
-    fn scale(self, s: f64) -> Complex {
-        Complex::new(self.re * s, self.im * s)
-    }
-    fn exp(self) -> Complex {
-        let m = self.re.exp();
-        Complex::new(m * self.im.cos(), m * self.im.sin())
-    }
-}
-
-impl Add for Complex {
-    type Output = Complex;
-    fn add(self, o: Complex) -> Complex {
-        Complex::new(self.re + o.re, self.im + o.im)
-    }
-}
-
-impl Sub for Complex {
-    type Output = Complex;
-    fn sub(self, o: Complex) -> Complex {
-        Complex::new(self.re - o.re, self.im - o.im)
-    }
-}
-
-impl Mul for Complex {
-    type Output = Complex;
-    fn mul(self, o: Complex) -> Complex {
-        Complex::new(
-            self.re * o.re - self.im * o.im,
-            self.re * o.im + self.im * o.re,
-        )
-    }
-}
-
-impl Div for Complex {
-    type Output = Complex;
-    fn div(self, o: Complex) -> Complex {
-        let d = o.re * o.re + o.im * o.im;
-        Complex::new(
-            (self.re * o.re + self.im * o.im) / d,
-            (self.im * o.re - self.re * o.im) / d,
-        )
-    }
-}
-
-/// exp(z) K0(z) and exp(z) K1(z) for Re z > 0.
-pub(crate) fn scaled_bessel_k01(z: Complex) -> Result<(Complex, Complex), String> {
-    if !(z.re.is_finite() && z.im.is_finite()) || z.re <= 0.0 {
-        return Err(format!(
-            "modified Bessel K needs a finite z with Re z > 0, got {z:?}"
-        ));
-    }
-    let t_max = (1.0 + 46.0 / z.re).acosh();
-    let h = 0.1 / z.abs().max(1.0).sqrt();
-    let steps = (t_max / h).ceil() as usize;
-    let mut k0 = Complex::new(0.5, 0.0);
-    let mut k1 = Complex::new(0.5, 0.0);
-    for j in 1..=steps {
-        let t = j as f64 * h;
-        let e = (z.scale(-(t.cosh() - 1.0))).exp();
-        k0 = k0 + e;
-        k1 = k1 + e.scale(t.cosh());
-    }
-    Ok((k0.scale(h), k1.scale(h)))
-}
-
-/// Added-mass and damping coefficients of an oscillating cylinder, and the
-/// per-unit-length quantities they give in the declared gas.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct CylinderDrag {
-    /// Cylinder radius a [m].
-    pub radius_m: f64,
-    /// Viscous penetration depth delta = sqrt(2 nu / omega) [m].
-    pub penetration_depth_m: f64,
-    /// Added-mass coefficient k (1 for inviscid potential flow).
-    pub added_mass_coefficient: f64,
-    /// Damping coefficient k'.
-    pub damping_coefficient: f64,
-    /// Added mass pi a^2 rho k [kg/m].
-    pub added_mass_kg_per_m: f64,
-    /// Drag resistance omega pi a^2 rho k' [N s/m^2]: force per unit length per unit speed.
-    pub resistance_n_s_per_m2: f64,
-}
-
-impl CylinderDrag {
-    /// a / delta.
-    #[must_use]
-    pub fn radius_over_penetration(&self) -> f64 {
-        self.radius_m / self.penetration_depth_m
-    }
-}
+#[path = "../../fs-aeroac/src/cylinder_flow.rs"]
+#[allow(dead_code)]
+mod cylinder_flow;
+pub use cylinder_flow::CylinderDrag;
+#[cfg(test)]
+pub(crate) use cylinder_flow::{Complex, scaled_bessel_k01};
 
 fn gas_density_viscosity(gas: &GasState) -> Result<(f64, f64), String> {
     let (rho, mu) = (gas.density, gas.dynamic_viscosity);
@@ -163,41 +62,14 @@ pub fn oscillating_cylinder(
     gas: &GasState,
 ) -> Result<CylinderDrag, String> {
     let (rho, mu) = gas_density_viscosity(gas)?;
-    if !(radius_m.is_finite() && radius_m > 0.0 && omega_rad_s.is_finite() && omega_rad_s > 0.0) {
-        return Err(format!(
-            "oscillating-cylinder drag needs a positive radius and angular frequency, got a {radius_m} m, omega {omega_rad_s} rad/s"
-        ));
-    }
-    let delta = (2.0 * mu / (rho * omega_rad_s)).sqrt();
-    let r = radius_m / delta;
-    let alpha = Complex::new(r, r);
-    let (k0, k1) = scaled_bessel_k01(alpha)?;
-    let h = Complex::new(1.0, 0.0) + Complex::new(4.0, 0.0) * k1 / (alpha * k0);
-    let (k, k_prime) = (h.re, -h.im);
-    let displaced = PI * radius_m * radius_m * rho;
-    Ok(CylinderDrag {
-        radius_m,
-        penetration_depth_m: delta,
-        added_mass_coefficient: k,
-        damping_coefficient: k_prime,
-        added_mass_kg_per_m: displaced * k,
-        resistance_n_s_per_m2: omega_rad_s * displaced * k_prime,
-    })
+    cylinder_flow::transverse(radius_m, omega_rad_s, rho, mu)
 }
 
 /// Drag resistance [N s/m^2] (force per unit length per unit speed) on a
 /// cylinder of radius `radius_m` sliding along its axis at `omega_rad_s` in `gas`.
 pub fn sliding_cylinder(radius_m: f64, omega_rad_s: f64, gas: &GasState) -> Result<f64, String> {
     let (rho, mu) = gas_density_viscosity(gas)?;
-    if !(radius_m.is_finite() && radius_m > 0.0 && omega_rad_s.is_finite() && omega_rad_s > 0.0) {
-        return Err(format!(
-            "sliding-cylinder drag needs a positive radius and angular frequency, got a {radius_m} m, omega {omega_rad_s} rad/s"
-        ));
-    }
-    let r = radius_m / (2.0 * mu / (rho * omega_rad_s)).sqrt();
-    let alpha = Complex::new(r, r);
-    let (k0, k1) = scaled_bessel_k01(alpha)?;
-    Ok(2.0 * PI * mu * (alpha * k1 / k0).re)
+    cylinder_flow::axial(radius_m, omega_rad_s, rho, mu)
 }
 
 /// The viscous-layer loss of a plate face pair in a subsonic bending wave.

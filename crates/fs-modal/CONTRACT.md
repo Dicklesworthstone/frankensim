@@ -10,6 +10,36 @@ musical-acoustics program, and any structural-dynamics caller.
 Bead frankensim-fsim-vibration-eig-jw6yq. Since IRP M1.1-W1a the crate also owns the time-domain realization of
 mass-normalized damped modes (`time`, moved from fs-couple under owner decision OD10; it needs only `std` and `fs-math`).
 
+## Pinned beams and mobile supports
+
+`pinned_span` owns the linear Euler–Bernoulli dispersion for axial preload
+and bending rigidity. The scaled frequency functions retain the compression
+boundary and large-frequency limits used by `fs-nlmodal`. For a stable mode
+`PinnedSpan::mode` also returns mass-normalized point and strip projections,
+the two affine support lifts and the far-end reaction per unit ωq. It
+requires representable, positive modal stiffness, frequency and mass.
+Stations and the complete uniform strip must lie on the span. The model
+omits rotary inertia, shear and post-buckling response.
+
+`time::linear_step::EnergyStep` advances (ωq, q̇) under a held force, using
+the same scaled series as the work integral near and beyond critical
+damping. A passive support mobility sampled at the unloaded pole gives a
+first-order frequency and decay correction via `on_support`. Its input uses
+exp(+iωt), as distinct from the pressure transfer convention of `time`.
+This diagonal approximation omits cross-mode feedback and assumes weak
+loading. G1 compares a conveyor belt to integrated contact and support
+projections, an isolator to the critical step response, and a machine mount
+to dashpot power and series-spring compliance.
+
+`time::transverse` advances pairs of independent polarizations. A common
+point projection both applies force and reads displacement. Each axis
+has its own transition and two linear readouts. Support reactions are
+reported separately. Contact can remove a specified fraction of velocity
+before the held-force step. The caller supplies the engagement and bounds
+each tile. G1 checks motion, reaction and energy of a spring mount under
+a two-axis step load. G5 compares batched free and damped motion to
+individual steps, including the order of observation sums.
+
 ## Public types and semantics
 - `slice_window(k, m, (low, high], opts) -> SliceReport` — the certified
   sparse front door. Certifies the exact in-window eigenvalue count as

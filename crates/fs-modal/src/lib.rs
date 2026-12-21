@@ -46,6 +46,8 @@ use fs_sparse::{Coo, Csr, DirectOrdering, LdltError, LdltFactor, LdltOptions, Sy
 pub mod time;
 /// Modal response of a prestressed span under travelling supports.
 pub mod moving_span;
+/// Linear spectrum, support participation and distributed loading of pinned spans.
+pub mod pinned_span;
 /// Reciprocal wave-port closure for mass-normalized modes.
 pub mod wave_ports;
 

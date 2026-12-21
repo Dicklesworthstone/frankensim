@@ -1,5 +1,6 @@
 //! Positive viscous-work integrals for the same exact scalar transition.
 use super::{ExactZohCoefficients, ModalAcousticMode, ModalAcousticState};
+use super::linear_step::DampedTransition;
 use fs_math::det;
 
 const QUADRATURE: [(f64, f64); 8] = [
@@ -13,75 +14,7 @@ const QUADRATURE: [(f64, f64); 8] = [
     (0.9801449282487681, 0.05061426814518813),
 ];
 
-/// The existing entire-series transition, shared with the heat preparation.
-/// All fields are dimensionless on the current preparation interval.
-#[derive(Clone, Copy, Debug)]
-pub(super) struct DampedTransition {
-    pub angle: f64,
-    pub drag: f64,
-    pub b: f64,
-    pub g: f64,
-    pub position_retention: f64,
-    pub velocity_retention: f64,
-    pub position_decrement: f64,
-    pub velocity_decrement: f64,
-}
 impl DampedTransition {
-    pub fn small(angle: f64, drag: f64) -> Self {
-        let stiffness = angle * angle;
-        let mut previous = 0.0;
-        let mut power = 1.0;
-        let mut reciprocal_factorial = 1.0;
-        let mut b = 1.0;
-        let mut g = 0.5;
-        // p_j = -drag*p_{j-1} - angle^2*p_{j-2};
-        // B/h = sum p_j/(j+1)!, G/h^2 = sum p_j/(j+2)!.
-        for j in 1..=18 {
-            let next = -drag * power - stiffness * previous;
-            previous = power;
-            power = next;
-            reciprocal_factorial /= f64::from(j + 1);
-            b += power * reciprocal_factorial;
-            g += power * reciprocal_factorial / f64::from(j + 2);
-        }
-        let position_decrement = stiffness * g;
-        let velocity_decrement = position_decrement + drag * b;
-        Self {
-            angle,
-            drag,
-            b,
-            g,
-            position_decrement,
-            velocity_decrement,
-            position_retention: 1.0 - position_decrement,
-            velocity_retention: 1.0 - velocity_decrement,
-        }
-    }
-
-    pub fn double(&mut self) {
-        let cross = (self.angle * self.b) * (self.angle * self.b);
-        let next_position = self.position_retention * self.position_retention - cross;
-        let next_velocity = self.velocity_retention * self.velocity_retention - cross;
-        self.g = 0.25 * (self.g * (1.0 + self.position_retention) + self.b * self.b);
-        self.b *= 0.5 * (self.position_retention + self.velocity_retention);
-        self.angle *= 2.0;
-        self.drag *= 2.0;
-        self.position_decrement = (self.angle * self.angle) * self.g;
-        self.velocity_decrement = self.position_decrement + self.drag * self.b;
-        // Keep the original separate increments and retentions: subtraction
-        // cannot recover both small attacks and exponentially small tails.
-        self.position_retention = if self.position_decrement.abs() < 0.5 {
-            1.0 - self.position_decrement
-        } else {
-            next_position
-        };
-        self.velocity_retention = if self.velocity_decrement.abs() < 0.5 {
-            1.0 - self.velocity_decrement
-        } else {
-            next_velocity
-        };
-    }
-
     pub fn coefficients(&self, dt: f64) -> ExactZohCoefficients {
         ExactZohCoefficients::Damped {
             position_retention: self.position_retention,
