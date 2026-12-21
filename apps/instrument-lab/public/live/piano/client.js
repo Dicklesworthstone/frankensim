@@ -123,6 +123,9 @@ export class PianoClient {
       case 'snapshot':
         if (this._snapshot.size) {
           const parsed = parseSnapshot(message.data);
+          parsed.guides = message.guides;
+          parsed.dips = message.dips;
+          parsed.touch = message.touch;
           parsed.renderedFrames = message.renderedFrames;
           parsed.aheadMs = message.aheadMs;
           for (const listener of this._snapshot) listener(parsed);
@@ -161,10 +164,11 @@ export class PianoClient {
 
   /** Strike a key (MIDI 21..108) with a post-escapement hammer velocity in m/s, (0, 8]. */
   noteOn(midi, speedMS) { this._send('noteOn', midi, speedMS); }
+  pressKey(midi, digit, effort) { this._send('pressKey', midi, digit, effort); }
   /** Strike with a MIDI velocity through the reference's uncalibrated linear map (127 -> 4.5 m/s). */
   noteOnMidi(midi, velocity) { if (velocity > 0) this._send('noteOn', midi, midiVelocityToMS(velocity)); else this._send('noteOff', midi); }
-  noteOff(midi) { this._send('noteOff', midi); }
-  /** Sustain pedal travel 0..1 (damper drag scales with (1 - travel)^2). */
+  noteOff(midi, releaseVelocity = 0) { this._send('noteOff', midi, releaseVelocity); }
+  /** Sustain pedal travel 0..1 including lost travel on a guided action. */
   sustain(value) { this._send('sustain', Math.max(0, Math.min(1, Number(value)))); }
   allNotesOff() { this._send('allNotesOff'); }
   /** Limits for keys struck afterwards: {courseModeBudget, partialBandHz, maxDynamicModes}. */

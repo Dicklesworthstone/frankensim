@@ -59,14 +59,25 @@ test('drawing yields under audio load, stays bounded, and resumes without changi
     const level = { at: 1, queuedFrames: 2048, receivedFrames: 2048 };
     const performance = { now: () => now }, sinkPort = {};
     const updates = [];
-    const post = message => updates.push(message.type);
-    const engine = { lastError: () => null, snapshot: () => new Float32Array(1) };
+    const info = {}, touch = { midi: 60 };
+    const post = (message, transfer) => {
+      if (message.touch !== touch || transfer[0] !== message.data.buffer ||
+          (info.damperGuide
+            ? transfer.length !== 3 || transfer[1] !== message.guides.buffer || transfer[2] !== message.dips.buffer
+            : transfer.length !== 1 || message.guides || message.dips)) {
+        throw new Error('inconsistent motion snapshot');
+      }
+      updates.push(message.type);
+    };
+    const engine = { lastError: () => null, snapshot: () => new Float32Array(1),
+      damperHeights: () => new Float32Array(88), keyDips: () => new Float32Array(88) };
     const govern = () => {};
     const renderChunk = () => { throw new Error('already full; must not render more audio'); };
     ${body}
     ${pump}
     pump(); const deferred = updates.length;
     now = 250; pump(); const bounded = updates.length;
+    info.damperGuide = { strokeM: 0.01 };
     now = 300; loadAverage = 0.2; pump(); const resumed = updates.length;
     now = 1000; snapshotIntervalMs = 0; pump();
     return { deferred, bounded, resumed, final: updates.length, sentTotal, rendered };

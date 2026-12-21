@@ -18,7 +18,8 @@
 //                The governor never changes this clock; timing probes use the same selection.
 //   {type:'cmd', name, args?, id?}
 //       noteOn(midi, speedMS)   post-escapement hammer velocity in m/s, (0, 8]
-//       noteOff(midi)
+//       pressKey(midi, digit, effort)   independent finger, controller effort (0, 4.5]
+//       noteOff(midi, releaseVelocity?)  optional MIDI 1..127, 0 means unspecified
 //       silentKeyDown(midi)     hold a key down without a strike: its strings ring along
 //       sustain(value)          pedal travel 0..1
 //       sostenuto(on)           latch the dampers of the keys held now (and all, with sustain fully down)
@@ -46,6 +47,7 @@ import { createPianoEngine, suppliedBoard } from './engine-factory.js';
 const CHUNK = 128;
 
 let engine = null;
+let touch;
 let sinkPort = null;
 let sampleRate = 48000;
 let info = null;
@@ -148,7 +150,10 @@ function pump() {
       && (loadAverage < 0.8 || now - lastSnapshotAt >= 250)) {
     lastSnapshotAt = now;
     const data = engine.snapshot();
-    post({ type: 'snapshot', data, renderedFrames: rendered, aheadMs: (estimateQueue(now) * 1000) / sampleRate }, [data.buffer]);
+    const guides = info.damperGuide ? engine.damperHeights() : undefined;
+    const dips = info.damperGuide ? engine.keyDips() : undefined;
+    post({ type: 'snapshot', data, guides, dips, touch, renderedFrames: rendered, aheadMs: (estimateQueue(now) * 1000) / sampleRate },
+      guides ? [data.buffer, guides.buffer, dips.buffer] : [data.buffer]);
   }
   if (now - lastStatsAt >= 250) {
     lastStatsAt = now;
@@ -245,15 +250,60 @@ function command(message) {
   if (!engine) { fail('engine is not initialised', { id, command: name }); return; }
   switch (name) {
     case 'noteOn': {
-      if (!engine.noteOn(Number(args[0]), Number(args[1]))) fail(`noteOn(${args[0]}, ${args[1]}) refused: key must be 21..108 and hammer velocity in (0, 8] m/s`, { id, command: name, code: 'refused' });
+      const key = Number(args[0]);
+      if (!Number.isInteger(key) || key < 21 || key > 108 || !engine.noteOn(key, Number(args[1]))) fail(`noteOn(${args[0]}, ${args[1]}) refused: key must be 21..108 and hammer velocity in (0, 8] m/s`, { id, command: name, code: 'refused' });
       break;
     }
-    case 'noteOff': engine.noteOff(Number(args[0])); break;
+    case 'pressKey': {
+      if (!info.fingerAction) {
+        fail('this engine accepts direct strikes only', { id, command: name, code: 'refused' });
+        break;
+      }
+      const [midi, digit, effort] = args.map(Number);
+      if (!Number.isInteger(midi) || midi < 21 || midi > 108 ||
+          !Number.isInteger(digit) || digit < 1 || digit > 5 || !(effort > 0 && effort <= 4.5)) {
+        fail('pressKey requires key 21..108, finger 1..5 and effort (0, 4.5]', { id, command: name, code: 'refused' });
+        break;
+      }
+      const result = engine.pressKey(midi, digit, effort);
+      if (!result.length) {
+        fail('finger or action could not complete this press', { id, command: name, code: 'refused' });
+        break;
+      }
+      const [hammerMS, elapsedS, motorMS, normalN, flexorN, extensorN, compressionM, depthM] = result;
+      touch = { midi, digit, effort, hammerMS, elapsedS, motorMS, normalN, flexorN, extensorN, compressionM, depthM };
+      break;
+    }
+    case 'noteOff': {
+      const key = Number(args[0]);
+      const velocity = Number(args[1] ?? 0);
+      if (!Number.isInteger(key) || key < 21 || key > 108 || !Number.isFinite(velocity) || velocity < 0 || velocity > 127) {
+        fail('noteOff requires key 21..108 and release velocity 0..127', { id, command: name, code: 'refused' });
+        break;
+      }
+      if (!info.damperGuide) {
+        engine.noteOff(key);
+        break;
+      }
+      // The reference finger/lever solve takes 35.5 ms to return from
+      // bottom to pickup (median of 4,848 strokes). The uncalibrated
+      // controller spans half to twice this speed. Note-on zero and
+      // controllers without release sensing use the central speed.
+      const speed = info.damperGuide.strokeM / .0355 * 2 ** (((velocity || 64) - 64) / 63);
+      if (!engine.releaseKey(key, speed)) fail('key return refused', { id, command: name, code: 'refused' });
+      break;
+    }
     case 'silentKeyDown': if (!engine.silentKeyDown(Number(args[0]))) fail(`silentKeyDown(${args[0]}) refused: key must be 21..108`, { id, command: name, code: 'refused' }); break;
-    case 'sustain': if (!engine.sustain(Number(args[0]))) fail('sustain must lie in [0,1]', { id, command: name, code: 'refused' }); break;
+    case 'sustain': {
+      const depth = Number(args[0]);
+      // The first sixth of physical pedal travel takes up lost motion.
+      if (!(depth >= 0 && depth <= 1) || !engine.sustain(info.damperGuide ? Math.max(0, (6 * depth - 1) / 5) : depth))
+        fail('sustain must lie in [0,1]', { id, command: name, code: 'refused' });
+      break;
+    }
     case 'sostenuto': if (!engine.sostenuto(Boolean(args[0]))) fail('sostenuto refused', { id, command: name, code: 'refused' }); break;
     case 'unaCorda': if (!engine.unaCorda(Boolean(args[0]))) fail('una corda refused', { id, command: name, code: 'refused' }); break;
-    case 'allNotesOff': engine.allNotesOff(); break;
+    case 'allNotesOff': engine.allNotesOff(); touch = undefined; break;
     case 'setQuality': {
       const q = args[0] ?? {};
       if (typeof q !== 'object' || Array.isArray(q)) {
@@ -338,6 +388,9 @@ async function start(message) {
   // the same options and board as the copy (an older wasm without copy() builds it again)
   engine = chosen ?? makeEngine(engineOptions);
   info = JSON.parse(engine.info());
+  // A still-open studio can load a separately cached engine. Offer only
+  // the gestures that this particular binary can solve.
+  info.fingerAction = typeof engine.pressKey === 'function';
   asked = { courseModeBudget: info.courseModeBudget, partialBandHz: info.partialBandHz, maxDynamicModes: info.maxDynamicModes };
   granted = { ...asked };
   const xy = engine.boardSurfaceXY();

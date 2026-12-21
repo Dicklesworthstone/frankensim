@@ -1,6 +1,5 @@
-// A visitor supplies post-escapement velocity. The real-time solver has
-// no finger or key displacement state. Illuminate held keys, never borrow
-// a recital gesture or project the small board onto the recital basis.
+// Each live attack drives one digit through let-off. Never borrow a
+// recital gesture or project the small board onto the recital basis.
 import {LivePianoClient,type PianoSnapshot} from "./live/pianoClient";
 import type {PianoInput} from "./steinwayMidi";
 import {output} from "./steinwayAudio";
@@ -8,11 +7,15 @@ import {black} from "./steinwayAction";
 import {bars,byId,metrics,write} from "./steinwayPlots";
 import {clamp,keyName,type Frame} from "./steinwayTrace";
 
+declare const __STEINWAY_LIVE__:string;
+const liveBase=typeof __STEINWAY_LIVE__==="string"?__STEINWAY_LIVE__:"./live";
+
 export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:Frame)=>void){
   const host=byId("keyboard");
   const events=new AbortController(),{signal}=events;
   host.innerHTML=`<div class="choices">
-    <label>Hammer <input aria-label="Hammer speed" id="hammer" type="range" min="0.3" max="4.5" step="0.1" value="2.6"><output id="speedMS">2.6 m/s</output></label>
+    <label>Touch <input aria-label="Touch strength" id="hammer" type="range" min="0.1" max="4.5" step="0.1" value="2.6"><output id="speedMS">58%</output></label>
+    <label hidden>Finger <select id="digit"><option value="1">Thumb</option><option value="2" selected>Index</option><option value="3">Middle</option><option value="4">Ring</option><option value="5">Little</option></select></label>
     <button id="silent" aria-pressed="false">Silent key</button>
     <div class="damper"><button id="sustain">Sustain</button>
     <input type="range" id="travel" aria-label="Sustain pedal travel" min="0" max="127" value="0"></div>
@@ -21,42 +24,51 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
     </div><div class="keyTray"><div class="pianoScroll"><div class="keys"></div></div>
     <input id="keyRange" type="range" min="0" value="0" aria-label="Scroll the keyboard" hidden></div>
     <p class="controllers"><span id="midiState" role="status"></span> <span id="gesture"></span></p>
+    <p id="touchReadout" hidden>Choose a finger and play to measure its stroke.</p>
     <p>Play A W S E D F T G Y H U J K from middle C. Z and X move an octave. Hold Space for sustain or Shift for a silent key. Drag the pedal slider for half-pedalling. Swipe across the keys to glide.</p>`;
   const keyboard=host.querySelector<HTMLElement>(".keys")!;
   const scroll=keyboard.parentElement!;
   const keys=new Map<number,HTMLButtonElement>();
   const pressed=new Map<string,number>();
-  const waiting=new Map<number,{silent:boolean;speed:number}>();
+  const waiting=new Map<number,{silent:boolean;speed:number;digit:number}>();
   const codes="awsedftgyhujk";
   const pedalMap=new Map<string,[string,number]>();
   let client:LivePianoClient|undefined;
   let octave=60,underruns=0,info:PianoSnapshot|undefined;
   const ctx=output();
+  // The worker fills in 128-frame quanta. Count actual playout, so a
+  // suspended tab cannot appear to have earned a shorter buffer.
+  const quantum=128000/ctx.sampleRate;
+  let ahead=Math.ceil(24/quantum),lost=0,played=0,clean=0;
+  const minimum=Math.ceil(13/quantum),maximum=Math.floor(80/quantum);
   const gain=ctx.createGain();gain.gain.value=.7;gain.connect(ctx.destination);
   const frame:Frame={...base,live:new Map(),key:new Map(),hammer:new Map(),contacting:new Map(),edge:new Map(),
     wire:new Map(),energy:new Float32Array(88),ledger:new Float32Array(19),foot:new Float32Array(11),
-    blow:undefined,press:undefined,sample:0};
+    blow:undefined,press:undefined,guides:undefined,sample:0};
   const show=(s:string)=>{if(!signal.aborted)write("liveState",s);};
   const error=(e:unknown)=>show(e instanceof Error?e.message:String(e));
   const speed=byId<HTMLInputElement>("hammer");
-  speed.oninput=()=>write("speedMS",Number(speed.value).toFixed(1)+" m/s");
+  const digit=byId<HTMLSelectElement>("digit");
+  digit.onchange=()=>digit.blur();
+  speed.oninput=()=>write("speedMS",Math.round(Number(speed.value)*100/4.5)+"%");
   const quiet=byId("silent");
   const silent=()=>quiet.getAttribute("aria-pressed")==="true";
   quiet.onclick=()=>quiet.setAttribute("aria-pressed",String(!silent()));
-  function up(id:string){
+  function up(id:string,release=0){
     const note=pressed.get(id);
     if(note===undefined)return;
     pressed.delete(id);
     if(![...pressed.values()].includes(note)){
       waiting.delete(note);
-      client?.noteOff(note);keys.get(note)!.classList.remove("down");
+      client?.noteOff(note,release);keys.get(note)!.classList.remove("down");
     }
   }
-  function strike(note:number,silent:boolean,v:number){
+  function strike(note:number,silent:boolean,v:number,finger=Number(digit.value)){
     // A key still held when the worklet starts belongs to this chord.
     // Never replay taps released while the engine was loading.
-    if(!client)waiting.set(note,{silent,speed:v});
+    if(!client)waiting.set(note,{silent,speed:v,digit:finger});
     else if(silent)client.silentKeyDown(note);
+    else if(client.info.fingerAction)client.pressKey(note,finger,v);
     else client.noteOn(note,v);
   }
   function down(id:string,note:number,silent=false,v=Number(speed.value),repeat=false){
@@ -145,6 +157,7 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
       return;
     }
     if(e.altKey||e.metaKey||e.ctrlKey||byId<HTMLDialogElement>("method").open)return;
+    if(e.target===digit)return;
     const key=id.startsWith("Key")?codes.indexOf(id.slice(3).toLowerCase()):-1;
     const focused=e.target instanceof HTMLElement?e.target.dataset.key:undefined;
     if(key<0&&!["Space","KeyX","KeyZ"].includes(id)&&!(focused&&(id==="Enter"||id==="NumpadEnter")))return;
@@ -180,6 +193,15 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
   function receive(s:PianoSnapshot){
     info=s;
     frame.sample=s.renderedFrames;
+    frame.guides=s.guides;
+    frame.dips=s.dips;
+    frame.foot[2]=.018*Number(travel.value)/127;
+    const t=s.touch;
+    write("touchReadout",t?
+      keyName(t.midi)+" · "+digit.options[t.digit-1]!.text+" · "+(t.elapsedS*1000).toFixed(1)+" ms to let-off · "+
+      t.hammerMS.toFixed(2)+" m/s hammer · "+(t.compressionM*1000).toFixed(2)+" mm pad compression · "+
+      t.normalN.toFixed(1)+" N on key · "+t.flexorN.toFixed(1)+" N flexor · "+t.extensorN.toFixed(1)+" N extensor":
+      "Choose a finger and play to measure its stroke.");
     frame.ledger=s.raw.subarray(0,19);
     frame.energy.fill(0);frame.live!.clear();frame.wire.clear();
     for(const k of s.keys){
@@ -195,13 +217,37 @@ export function livePiano(base:Frame,stations:number,midi:PianoInput,update:(f:F
   }
   update(frame);
   void ctx.resume().then(()=>LivePianoClient.create(ctx,{
-    destination:gain,baseUrl:new URL("./live",location.href).href,fullScalePa:32,snapshotHz:20,targetMs:70
+    destination:gain,baseUrl:new URL(liveBase,location.href).href,fullScalePa:32,snapshotHz:20,
+    targetMs:ahead*quantum,boardCoordinates:"auto"
   })).then(c=>{
     if(signal.aborted){c.dispose();return;}
     client=c;c.onSnapshot(receive);c.onError(error);
-    c.onStats(s=>{underruns=s.underruns;});
+    // Keep older tabs with cached worker code playable.
+    // Direct strikes have no finger or tendon measurements.
+    for(const el of [digit.parentElement!,byId("touchReadout"),byId("fingerMethod")])
+      el.hidden=!c.info.fingerAction;
+    c.onStats(s=>{
+      underruns=s.underruns;
+      const missing=s.underrunFrames-lost,elapsed=s.playedFrames-played;
+      lost=s.underrunFrames;played=s.playedFrames;
+      let target=ahead;
+      if(missing>0){
+        // Catch the next burst without accumulating seconds of lag on
+        // a slow device. The shared governor handles persistent load.
+        target=Math.min(maximum,ahead+clamp(1+Math.ceil(missing/128),2,5));
+        clean=0;
+      }else if(elapsed<0||missing<0||s.load>=.75)clean=0;
+      else if((clean+=elapsed)>=4*ctx.sampleRate){
+        target=Math.max(minimum,ahead-1);
+        clean=3*ctx.sampleRate;
+      }
+      if(ahead!==target){
+        ahead=target;
+        c.setTargetMs(ahead*quantum);
+      }
+    });
     pedals();
-    for(const [note,held] of waiting)strike(note,held.silent,held.speed);
+    for(const [note,held] of waiting)strike(note,held.silent,held.speed,held.digit);
     waiting.clear();show("Ready · "+c.info.boardCoordinates+" board coordinates");
   }).catch(error);
   function dispose(){

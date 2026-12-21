@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import {createRequire} from "node:module";
 import {silenceSpeakers} from "./silent-speakers.mjs";
 
-const [url,engine="chromium",permission="granted"]=process.argv.slice(2);
+const [url,engine="chromium",permission="granted",action="direct"]=process.argv.slice(2);
+assert.ok(action==="finger"||action==="direct");
+const driven=action==="finger";
 const {chromium,webkit}=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH||"playwright");
 const browser=engine==="webkit"?await webkit.launch({executablePath:process.env.WEBKIT}):
   await chromium.launch({executablePath:process.env.CHROME,args:["--mute-audio","--renderer-process-limit=1"]});
@@ -43,7 +45,7 @@ async function exercise(){
     };
   },permission);
   const send=(id,...packets)=>page.evaluate(([id,p])=>window.send(id,p),[id,packets]);
-  const last=()=>page.evaluate(()=>window.commands.at(-1));
+  const last=()=>page.evaluate(()=>window.commands.findLast(([name])=>name!=="setTargetMs"));
   const down=()=>page.locator(".keys .down").evaluateAll(ks=>ks.map(k=>Number(k.dataset.key)));
   const wait=(id,text)=>page.waitForFunction(([id,s])=>document.getElementById(id)?.textContent.includes(s),[id,text]);
   await page.goto(url);
@@ -55,6 +57,8 @@ async function exercise(){
   }else assert.deepEqual(await page.evaluate(()=>window.requests),[]);
   await page.click("#perform");
   await wait("liveState","Ready");
+  assert.equal(await page.isVisible("#digit"),driven);
+  assert.equal(await page.isVisible("#touchReadout"),driven);
   assert.ok(await page.locator(".keys").evaluate(el=>{
     const rect=el.getBoundingClientRect();
     return rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight;
@@ -63,7 +67,8 @@ async function exercise(){
     await wait("midiState","unavailable");
     assert.ok(await page.isHidden("#midi"));
     await page.keyboard.down("a");
-    assert.deepEqual(await last(),["noteOn",60,2.6]);
+    assert.deepEqual(await last(),driven?["pressKey",60,2,2.6]:["noteOn",60,2.6]);
+    if(driven)await wait("touchReadout","C4 · Index");
     await page.keyboard.up("a");
     for(let i=0;i<5;i++)await page.keyboard.press("z");
     await page.keyboard.down("a");assert.deepEqual(await down(),[]);await page.keyboard.up("a");
@@ -90,7 +95,9 @@ async function exercise(){
   await send("Keys",[0x90,20,127],[0x90,109,127]);
   assert.deepEqual(await down(),[]);
   await send("Keys",[0xb0,11,64],[0xb0,43,17],[0x91,60,127]);
-  assert.deepEqual(await last(),["noteOn",60,4.5*((64*128+17)/16383)]);
+  const effort=4.5*((64*128+17)/16383);
+  assert.deepEqual(await last(),driven?["pressKey",60,2,effort]:["noteOn",60,effort]);
+  if(driven)await wait("touchReadout","C4 · Index");
   await page.waitForFunction(()=>/Moving strings\s*[1-9]/.test(document.querySelector("#metrics").innerText));
   await send("Keys",[0xb1,101,0],[0xb1,100,0],[0xb1,6,12],[0xe1,0,96]);
   await wait("gesture","C4 bend 6.00");
@@ -105,9 +112,15 @@ async function exercise(){
   await send("stale",[0x90,72,90]);
   assert.deepEqual(await down(),[60]);
   assert.equal(await page.inputValue("#travel"),"48");
+  if(driven){
+    await page.selectOption("#digit","5");
+    await page.locator("#digit").blur();
+  }
   await send("Keys",[0x9f,108,100]);await page.keyboard.press("x");await page.keyboard.up("a");
   assert.deepEqual(await down(),[108]);
+  if(driven)await wait("touchReadout","C8 · Little");
   await send("Keys",[0x8f,108,34]);await wait("gesture","release 34");
+  assert.deepEqual(await last(),["noteOff",108,34]);
   await send("Pedals",[0xb0,121,0]);
   assert.equal(await page.inputValue("#travel"),"0");
   assert.equal(await page.getAttribute("#middle","aria-pressed"),"false");

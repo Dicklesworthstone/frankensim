@@ -12,7 +12,7 @@ export interface PianoMidiTarget {
   /** Every note-on is a strike; acquireHold is true only for the first MIDI owner of this key. */
   noteOn: (key: number, velocity: number, acquireHold: boolean) => void;
   /** Called only after the last MIDI channel holding this key has released it. */
-  noteOff: (key: number) => void;
+  noteOff: (key: number, velocity?: number) => void;
   pedals: (pedals: PianoMidiPedals) => void;
 }
 
@@ -58,7 +58,7 @@ export class PianoMidi {
       if (message.key < 21 || message.key > 108) return;
       if (message.kind === 'noteoff' || message.velocity === 0) {
         const state = this.channels.get(message.channel);
-        if (state?.keys.delete(message.key) && !this.held(message.key)) this.target.noteOff(message.key);
+        if (state?.keys.delete(message.key) && !this.held(message.key)) this.target.noteOff(message.key, message.velocity);
       } else {
         const acquireHold = !this.held(message.key);
         this.state(message.channel).keys.add(message.key);

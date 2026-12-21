@@ -194,7 +194,7 @@ export class LivePianoSection {
     this.buildHonesty(null);
     this.midiPerformance = new PianoMidi({
       noteOn: (key, velocity, acquireHold) => this.pressMidi(key, midiVelocityToMS(velocity), acquireHold),
-      noteOff: (key) => this.release(key, 'midi'),
+      noteOff: (key, velocity) => this.release(key, 'midi', velocity),
       pedals: (pedals) => { this.midiPedals = pedals; this.syncPedals(); },
     });
     this.midiInput = new LiveMidiInput({
@@ -870,7 +870,7 @@ export class LivePianoSection {
     this.keyEls.get(midi)?.classList.add('on');
   }
 
-  release(midi: number, source: 'pointer' | 'kbd' | 'midi' | 'demo'): void {
+  release(midi: number, source: 'pointer' | 'kbd' | 'midi' | 'demo', velocity = 0): void {
     const count = this.down.get(midi) ?? 0;
     if (count <= 0) return;
     if (source === 'demo') this.demoKeys.delete(midi);
@@ -879,7 +879,7 @@ export class LivePianoSection {
       return;
     }
     this.down.delete(midi);
-    this.client?.noteOff(midi);
+    this.client?.noteOff(midi, velocity);
     this.keyEls.get(midi)?.classList.remove('on');
   }
 

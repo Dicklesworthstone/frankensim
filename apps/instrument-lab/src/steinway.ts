@@ -18,7 +18,7 @@ const views:Record<Lens,[string,string,string,string]>={
   power:["Energy","Energy balance","Where the work goes","The escaping hammers deliver energy. Some stays in the moving instrument. The rest leaves through losses in the strings, board, felt, dampers and catch. The residual measures the balance."],
   room:["Room","Board to listener","The recital hall","Compare pressures near the piano and in the hall. Reflections travel from the vibrating plate via the lid and walls. The markers show receiver locations. The stage setting is illustrative."],
   spectrum:["Spectrum","At the listener","Inside the sound","Each line measures one frequency in a 171 ms window centred here. The lowest note need not be the strongest. Levels are dB relative to 1 Pa, using the right channel or direct mono."],
-  live:["Keyboard","Play your own notes","Live grand","The smaller WebAssembly model starts at hammer release. Hold a key silently and strike its octave to hear sympathetic vibration."],
+  live:["Keyboard","Play your own notes","Live grand","Hold middle C silently, strike the C below it and release that lower key. Listen for the strings still ringing at middle C."],
 };
 const symbols:Partial<Record<Lens,string>>={
   grand:"M3 4q7 0 10 5t8 2v8H3ZM3 15h18M7 15v4m4-4v4m4-4v4",

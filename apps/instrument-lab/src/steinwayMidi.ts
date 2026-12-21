@@ -8,7 +8,7 @@ import {keyName} from "./steinwayTrace";
 
 type Keys={
   press:(id:string,key:number,silent:boolean,speed:number)=>void;
-  release:(id:string)=>void;
+  release:(id:string,velocity?:number)=>void;
   pedal:(id:string,pedal:"sustain"|"middle"|"soft",value:number)=>void;
   off:(prefix:string)=>void;
   state:(message:string,active:boolean)=>void;
@@ -43,11 +43,11 @@ export function pianoInput(invite:()=>void){
           const strength=(expression.get(g.channel)??1)*(manager===g.channel?1:expression.get(manager)??1);
           const speed=midiVelocityToMS(g.velocity*127)*strength;
           keys.press(ch+g.note,g.note,speed===0,speed);
-          show(note+(speed===0?"silent":speed.toFixed(2)+" m/s"));
+          show(note+(speed===0?"silent":"touch "+percent(speed/4.5)));
           break;
         }
         case "release":
-          keys.release(ch+g.note);
+          keys.release(ch+g.note,Math.round(g.velocity*127));
           show(note+"release "+Math.round(g.velocity*127));
           break;
         case "pedal":

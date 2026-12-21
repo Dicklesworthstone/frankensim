@@ -75,10 +75,20 @@ for(const [i,dir] of sources.entries()){
   editions[kind]=entry;
   console.log(kind,notes,"strikes",entry.pages.length,"pages",tracks.join(", "),clock);
 }
-for(const path of ["sink-worklet.js","gas-sources.js","piano/worker.js","piano/engine.js",
-  "piano/engine_bg.wasm","piano/boards.js","piano/engine-factory.js"]){
-  emit("live/"+path,readFileSync(join(root,"public/live",path)));
-}
+// One immutable address per compatible set. A tab opened before a
+// deployment may first turn on the keyboard hours later. Keep both the
+// worker's relative imports and wasm-bindgen's module URL in that set.
+const engine=process.env.FSIM_LIVE_PIANO_ENGINE;
+const liveFiles=["sink-worklet.js","gas-sources.js","piano/worker.js","piano/engine.js",
+  "piano/engine_bg.wasm","piano/boards.js","piano/engine-factory.js",
+  ...[48,64,96,128].map(n=>"piano/boards/model-d-board-2400-r"+n+".bin")];
+const live=liveFiles.map(path=>{
+  const from=engine&&(path==="piano/engine.js"||path==="piano/engine_bg.wasm")
+    ? join(engine,path.slice(6)):join(root,"public/live",path);
+  return [path,readFileSync(from)];
+});
+const address="assets/live-"+hash(Buffer.from(JSON.stringify(live.map(([path,bytes])=>[path,hash(bytes)]))));
+for(const [path,bytes] of live)emit(address+"/"+path,bytes);
 const share=join(root,"share","piano");
 const card=JSON.parse(readFileSync(join(share,"meta.json"),"utf8"));
 for(const [kind,height] of [["opengraph",630],["twitter",600]]){
@@ -93,7 +103,7 @@ const bundle=await build({
   plugins:[{name:"piano-card",transformIndexHtml(html){
     return html.replace(/<link rel="canonical"[^>]*>\s*<meta name="description"[^>]*>/,shareTags("piano",card));
   }}],
-  define:{__STEINWAY__:JSON.stringify(editions)},
+  define:{__STEINWAY__:JSON.stringify(editions),__STEINWAY_LIVE__:JSON.stringify("./"+address)},
   build:{emptyOutDir:false,write:false,rollupOptions:{input:join(root,"steinway.html")}}
 });
 for(const it of bundle.output){

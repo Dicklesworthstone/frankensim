@@ -26,6 +26,9 @@ export function midiVelocityToMS(velocity: number): number {
 /** Exactly what the live model contains; produced by the engine itself. */
 export interface PianoInfo {
   model: string;
+  /** The loaded worker and binary both support a driven finger. */
+  fingerAction?: boolean;
+  damperGuide?: { strokeM: number; compressionM: number; accelerationMS2: number } | null;
   sampleRate: number;
   /** Mechanical steps per second (one per audio sample; the offline default is four). */
   mechanicalRateHz: number;
@@ -173,8 +176,29 @@ export interface PianoLedger {
   couplingJ: number;
 }
 
+/** The most recent finger stroke. Forces and compression are maxima
+ * sampled on the accepted steps from initial contact to let-off. */
+export interface PianoTouch {
+  midi: number;
+  digit: number;
+  effort: number;
+  hammerMS: number;
+  elapsedS: number;
+  motorMS: number;
+  normalN: number;
+  flexorN: number;
+  extensorN: number;
+  compressionM: number;
+  depthM: number;
+}
+
 export interface PianoSnapshot {
+  touch?: PianoTouch;
   sustain: number;
+  /** Heights above the seated position in metres, indexed from MIDI 21. */
+  guides?: Float32Array;
+  /** Vertical travel at the reference key station [m], from A0. */
+  dips?: Float32Array;
   ledger: PianoLedger;
   dynamicModes: number;
   dynamicStrings: number;
@@ -475,6 +499,9 @@ export class LivePianoClient {
       case 'snapshot':
         if (this.snapshotListeners.size > 0) {
           const snapshot = parsePianoSnapshot(message.data as Float32Array, message.renderedFrames as number, message.aheadMs as number);
+          if (message.guides instanceof Float32Array) snapshot.guides = message.guides;
+          if (message.dips instanceof Float32Array) snapshot.dips = message.dips;
+          if (message.touch) snapshot.touch = message.touch as PianoTouch;
           for (const listener of this.snapshotListeners) listener(snapshot);
         }
         break;
@@ -524,18 +551,24 @@ export class LivePianoClient {
     this.send('noteOn', midi, speedMS);
   }
 
+  /** A live press through the shared finger and key action. Effort uses
+   * the controller scale (0, 4.5], with 1 = thumb and 5 = little finger. */
+  pressKey(midi: number, digit: number, effort: number): void {
+    this.send('pressKey', midi, digit, effort);
+  }
+
   /** Strike with a MIDI velocity through the reference's uncalibrated linear map (127 -> 4.5 m/s). */
   noteOnMidi(midi: number, velocity: number): void {
     if (velocity > 0) this.send('noteOn', midi, midiVelocityToMS(velocity));
     else this.send('noteOff', midi);
   }
 
-  /** Release the key: its dampers fall back unless the pedal holds them. */
-  noteOff(midi: number): void {
-    this.send('noteOff', midi);
+  /** MIDI release velocity 1..127. Zero or omitted selects a normal key return. */
+  noteOff(midi: number, releaseVelocity = 0): void {
+    this.send('noteOff', midi, releaseVelocity);
   }
 
-  /** Sustain pedal travel 0..1; damper drag scales with (1 - travel)^2. */
+  /** Sustain pedal travel 0..1 including lost travel on a guided action. */
   sustain(value: number): void {
     this.send('sustain', Math.max(0, Math.min(1, Number(value))));
   }

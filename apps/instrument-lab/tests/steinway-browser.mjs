@@ -88,13 +88,19 @@ try {
   // worker starts must not be played as part of that chord.
   let release;
   const start=new Promise(resolve=>{release=resolve;});
-  await page.route("**/live/piano/worker.js",async route=>{await start;await route.continue();},{times:1});
+  const worker="**/live-*/piano/worker.js";
+  await page.route(worker,async route=>{await start;await route.continue();},{times:1});
+  const requested=page.waitForRequest(worker);
   await click("perform");
+  const base=new URL(".", (await requested).url());
+  assert.match(base.pathname,/\/assets\/live-[0-9a-f]{20}\/piano\/$/);
+  const binary=page.waitForResponse(new URL("engine_bg.wasm",base).href);
   await page.keyboard.down("a");
   await page.keyboard.press("d");
   assert.deepEqual(await page.locator(".keys .down").evaluateAll(keys=>keys.map(k=>k.dataset.key)),["60"]);
   release();
   await page.waitForFunction(()=>document.querySelector("#liveState")?.textContent.includes("Ready"));
+  assert.ok((await binary).ok());
   await page.waitForFunction(()=>/Moving strings\s*[1-9]/.test(document.querySelector("#metrics").innerText));
   await page.keyboard.up("a");
   await page.setViewportSize({width:390,height:840});
