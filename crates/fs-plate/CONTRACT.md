@@ -1,5 +1,22 @@
 # CONTRACT: fs-plate
 
+## Flat membrane statics
+
+`shell::plane::PreparedMembrane` factors a counterclockwise `PlateMesh`
+in metres, with one `fs_material::sheet::SheetMatrix` (N/m) per triangle
+in global engineering-strain coordinates and independent zero-displacement
+supports on each axis. It uses the shell's constant-strain triangle and
+equilibrated sparse static solve. Each load in N returns nodal motion in m,
+the unsmoothed (xx, yy, xy) force resultants in N/m, and internal minus
+applied forces in N. These give reactions at supports and residuals on
+free axes. Loads on fixed axes contribute directly to reaction.
+
+The factor is immutable across solves and refusals. The relative residual
+limit on the original free system is 1e-8. Cancellation is checked between
+assembly and recovery tiles and between sparse calls. G1 covers an affine
+patch with rigid rotation and an orthotropic tension coupon. This small-strain
+model excludes bending, buckling, inertia and out-of-plane loads.
+
 ## Tiled parallel shell assembly (`parallel`)
 
 `parallel::{SHELL_TILE, assembly_workers, with_assembly_workers}` enables

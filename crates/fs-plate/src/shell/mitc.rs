@@ -23,7 +23,7 @@ mod inertia;
 pub use inertia::{ShearShellInertia, assemble_mitc3p_with_reference_inertia};
 mod body_acceleration;
 use super::body_acceleration::ShellBodyAcceleration;
-mod static_solver;
+pub(super) mod static_solver;
 pub use static_solver::{PreparedMitcStatic, PreparedShellStatic};
 /// Reusable observation of the original condensed MITC strain field.
 pub mod strain;

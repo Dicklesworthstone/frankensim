@@ -124,13 +124,13 @@ pub(super) fn solve_static(
 }
 
 #[derive(Debug)]
-pub(super) struct StaticFactor {
+pub(in crate::shell) struct StaticFactor {
     scale: Vec<f64>,
     factor: LdltFactor,
 }
 
 impl StaticFactor {
-    pub(super) fn try_new(
+    pub(in crate::shell) fn try_new(
         matrix: &Csr,
         cancelled: &mut impl FnMut() -> bool,
     ) -> Result<Self, PlateError> {
@@ -188,7 +188,7 @@ impl StaticFactor {
         Ok(Self { scale, factor })
     }
 
-    pub(super) fn solve_reduced(
+    pub(in crate::shell) fn solve_reduced(
         &self,
         matrix: &Csr,
         rhs: &[f64],

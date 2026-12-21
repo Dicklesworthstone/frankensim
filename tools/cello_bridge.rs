@@ -1,11 +1,17 @@
 ---
 [package]
 edition = "2024"
+
+[dependencies]
+fs-plate = { path = "../crates/fs-plate" }
+fs-material = { path = "../crates/fs-material" }
 ---
 #![forbid(unsafe_code)]
 //! Static diagnostic for the studio cutaway. Solve the planar bridge
 //! for both in-plane unit loads at each projected notch, with tied feet held fixed.
 //! This does not feed back into the shell or string solver.
+use fs_material::sheet::{QuadraticMembrane, SheetMatrix};
+use fs_plate::{PlateMesh, shell::plane::PreparedMembrane};
 use std::{
     env,
     fs::File,
@@ -33,7 +39,7 @@ fn scalar(card: &str, key: &str) -> f64 {
 
 // The shell's first material axis is +Y (along the bridge), second
 // across the grain. Engineering shear, plane stress, SI units.
-fn modulus(gold: bool) -> [[f64; 3]; 3] {
+fn membrane(gold: bool, thickness: f64) -> SheetMatrix {
     let (ey, ex, nu, shear) = if gold {
         let e = scalar(GOLD, "young_modulus");
         let nu = scalar(GOLD, "poisson_ratio");
@@ -46,28 +52,11 @@ fn modulus(gold: bool) -> [[f64; 3]; 3] {
             scalar(MAPLE, "shear_modulus_12"),
         )
     };
-    let d = 1. - nu * nu * ex / ey;
-    [
-        [ex / d, nu * ex / d, 0.],
-        [nu * ex / d, ey / d, 0.],
-        [0., 0., shear],
-    ]
-}
-
-fn triangle([[x, y], [u, v], [s, t]]: [Point; 3]) -> (f64, [[f64; 6]; 3]) {
-    let det = (u - x) * (t - y) - (v - y) * (s - x);
-    assert!(det.abs() > 1e-14);
-    let mut b = [[0.; 6]; 3];
-    for (i, (dx, dy)) in [(v - t, s - u), (t - y, x - s), (y - v, u - x)]
-        .into_iter()
-        .enumerate()
-    {
-        b[0][2 * i] = dx / det;
-        b[1][2 * i + 1] = dy / det;
-        b[2][2 * i] = dy / det;
-        b[2][2 * i + 1] = dx / det;
-    }
-    (det.abs() / 2., b)
+    let sheet = QuadraticMembrane::new(ey * thickness, ex * thickness, nu, shear * thickness)
+        .unwrap();
+    // The grain is exactly parallel to y. Permute the two normal axes.
+    let &[yy, xy, _, _, xx, _, _, _, g] = sheet.matrix().coefficients();
+    SheetMatrix::orthotropic(xx, yy, xy, g).unwrap()
 }
 
 struct Solution {
@@ -125,93 +114,47 @@ fn solve(gold: bool) -> Solution {
         })
         .collect();
     assert_eq!(loads.len(), 4);
-    let n = nodes.len() * 2;
-    let mut k = vec![vec![0.; n]; n];
-    let d = modulus(gold);
-    let mut stresses = vec![];
-    for &face in &faces {
-        let (area, b) = triangle(face.map(|i| nodes[i]));
-        let dof: [usize; 6] = std::array::from_fn(|i| 2 * face[i / 2] + i % 2);
-        let db: [[f64; 6]; 3] =
-            d.map(|row| std::array::from_fn(|j| (0..3).map(|i| row[i] * b[i][j]).sum()));
-        for (i, &a) in dof.iter().enumerate() {
-            for (j, &c) in dof.iter().enumerate() {
-                k[a][c] += area * thickness * (0..3).map(|q| b[q][i] * db[q][j]).sum::<f64>();
-            }
-        }
-        stresses.push((dof, db[1]));
+    let mesh = PlateMesh::from_unstructured(nodes.iter().map(|p| (p[0], p[1])).collect(), faces)
+        .unwrap();
+    let mut fixed_axes = vec![[false; 2]; nodes.len()];
+    for &i in &fixed {
+        fixed_axes[i] = [true; 2];
     }
-    let mut l = k.clone();
-    for node in &fixed {
-        for j in [2 * node, 2 * node + 1] {
-            for row in &mut l {
-                row[j] = 0.;
-            }
-            l[j].fill(0.);
-            l[j][j] = 1.;
-        }
-    }
-    // One 926-DOF Cholesky factorization for all eight right-hand sides.
-    for i in 0..n {
-        for j in 0..=i {
-            let v = l[i][j] - dot(&l[i][..j], &l[j][..j]);
-            l[i][j] = if i == j {
-                assert!(v > 0.);
-                v.sqrt()
-            } else {
-                v / l[j][j]
-            };
-        }
-    }
-    let mut basis = vec![[0.; 8]; faces.len()];
-    let mut displacement = vec![[0.; 8]; n];
+    let sections = vec![membrane(gold, thickness); mesh.tris.len()];
+    let plate = PreparedMembrane::prepare(&mesh, &sections, &fixed_axes, || false).unwrap();
+    let mut basis = vec![[0.; 8]; mesh.tris.len()];
+    let mut displacement = vec![[0.; 8]; nodes.len() * 2];
     for col in 0..8 {
         let node = loads[col / 2];
         let axis = col % 2;
-        let dof_index = 2 * node + axis;
-        let mut u = vec![0.; n];
-        u[dof_index] = 1.;
-        for i in 0..n {
-            u[i] = (u[i] - dot(&l[i][..i], &u[..i])) / l[i][i];
-        }
-        for i in (0..n).rev() {
-            u[i] = (u[i] - ((i + 1)..n).map(|j| l[j][i] * u[j]).sum::<f64>()) / l[i][i];
-        }
-        // G0. Reactions plus applied load must balance in force and moment.
-        let (mut fx, mut fy, mut moment) = if axis == 0 {
-            (1., 0., -nodes[node][1])
-        } else {
-            (0., 1., nodes[node][0])
-        };
-        for (i, row) in k.iter().enumerate() {
-            let f = dot(row, &u);
-            if !fixed.contains(&(i / 2)) {
-                assert!((f - if i == dof_index { 1. } else { 0. }).abs() < 1e-8);
-            } else if i % 2 == 0 {
-                fx += f;
-                moment -= nodes[i / 2][1] * f;
+        let mut forces = vec![[0.; 2]; nodes.len()];
+        forces[node][axis] = 1.;
+        let field = plate.solve(&forces, || false).unwrap();
+        assert!(field.displacement_m[node][axis] > 0.);
+        // G0. The applied load and the reactions at both feet must balance.
+        let [mut fx, mut fy] = forces[node];
+        let mut moment = nodes[node][0] * fy - nodes[node][1] * fx;
+        for (i, &[rx, ry]) in field.balance_n.iter().enumerate() {
+            if fixed_axes[i][0] {
+                fx += rx;
+                fy += ry;
+                moment += nodes[i][0] * ry - nodes[i][1] * rx;
             } else {
-                fy += f;
-                moment += nodes[i / 2][0] * f;
+                assert!(rx.abs().max(ry.abs()) < 1e-8);
+            }
+            for j in 0..2 {
+                displacement[2 * i + j][col] = field.displacement_m[i][j] as f32;
             }
         }
         assert!(fx.abs() + fy.abs() + moment.abs() < 1e-8);
-        assert!(u[dof_index] > 0.);
-        for (i, value) in u.iter().enumerate() {
-            displacement[i][col] = *value as f32;
-        }
-        for (i, (dof, row)) in stresses.iter().enumerate() {
-            basis[i][col] = dot(row, &dof.map(|j| u[j])) as f32;
+        for (row, n) in basis.iter_mut().zip(&field.resultant_n_m) {
+            row[col] = (n[1] / thickness) as f32;
         }
     }
     Solution {
         stress: basis,
         displacement,
     }
-}
-
-fn dot(a: &[f64], b: &[f64]) -> f64 {
-    a.iter().zip(b).map(|(x, y)| x * y).sum()
 }
 
 fn main() -> io::Result<()> {
@@ -230,7 +173,7 @@ fn main() -> io::Result<()> {
         (b"DSP1", basis.displacement),
     ] {
         // Append X,Y compliances (metres per newton) in solver node order.
-        // Keep the original stress block byte-identical.
+        // The first block holds the original yy stress format in pascals.
         out.write_all(tag)?;
         for row in rows {
             for x in row {
@@ -239,18 +182,6 @@ fn main() -> io::Result<()> {
         }
     }
     Ok(())
-}
-
-#[test]
-fn g1_affine_strain_and_rigid_rotation() {
-    let pts = [[0.01, 0.04], [0.06, 0.07], [0.02, 0.09]];
-    let (_, b) = triangle(pts);
-    let u = pts
-        .map(|[x, y]| [0.3 * x - 2. * y, 2. * x - 0.1 * y])
-        .concat();
-    for (row, want) in b.iter().zip([0.3, -0.1, 0.]) {
-        assert!((dot(row, &u) - want).abs() < 1e-12);
-    }
 }
 
 #[test]
@@ -270,7 +201,8 @@ fn g0_balanced_bridge() {
             8
         );
     }
-    assert_eq!(modulus(true)[0][0], modulus(true)[1][1]);
+    let gold_sheet = membrane(true, 1.);
+    assert_eq!(gold_sheet.coefficients()[0], gold_sheet.coefficients()[4]);
     for i in 0..8 {
         assert!(gold.stress.iter().any(|row| row[i] > 0.));
         assert!(gold.stress.iter().any(|row| row[i] < 0.));

@@ -17,6 +17,8 @@ use fs_sparse::{Coo, Csr, TripletBand, assemble_banded_tiles};
 
 /// Independent effective-sheet membrane and bending sections.
 pub mod section;
+/// In-plane static response of an arbitrary triangulated flat sheet.
+pub mod plane;
 pub use section::ShellSection;
 use section::Section;
 /// Consistent midsurface/director inertia and the numerical drilling gauge.
@@ -139,11 +141,7 @@ impl ShellMesh {
         let ey = cross(ez, ex);
         let x = [0.0, length, dot(b, ex)];
         let y = [0.0, 0.0, dot(b, ey)];
-        let gradient = [
-            [(y[1]-y[2])/twice_area, (x[2]-x[1])/twice_area],
-            [(y[2]-y[0])/twice_area, (x[0]-x[2])/twice_area],
-            [(y[0]-y[1])/twice_area, (x[1]-x[0])/twice_area],
-        ];
+        let gradient = p1_gradient(x, y, twice_area);
         Ok(FacetGeometry { frame: [ex, ey, ez], x, y, area_m2: 0.5*twice_area, gradient })
     }
 }
@@ -819,11 +817,23 @@ fn local_stiffness_with_alpha<S: Section>(g:&FacetGeometry, s:&S, element:usize,
 // One CST strain map and one DKT slope-to-physical-rotation convention for
 // elastic work and physical viscosity. Neither contains the drilling gauge.
 fn membrane_strain_rows(g: &FacetGeometry) -> [[f64; 18]; 3] {
-    let mut b=[[0.0;18];3];
+    cst_rows(g.gradient)
+}
+fn p1_gradient(x: [f64; 3], y: [f64; 3], twice_area: f64) -> [[f64; 2]; 3] {
+    [
+        [(y[1]-y[2])/twice_area, (x[2]-x[1])/twice_area],
+        [(y[2]-y[0])/twice_area, (x[0]-x[2])/twice_area],
+        [(y[0]-y[1])/twice_area, (x[1]-x[0])/twice_area],
+    ]
+}
+// Two translations per planar node, or the first two of six shell coordinates.
+fn cst_rows<const N: usize>(gradient: [[f64; 2]; 3]) -> [[f64; N]; 3] {
+    let mut b=[[0.0;N];3];
     for i in 0..3 {
-        let [dx,dy]=g.gradient[i];
-        b[0][6*i]=dx; b[1][6*i+1]=dy;
-        b[2][6*i]=dy; b[2][6*i+1]=dx;
+        let [dx,dy]=gradient[i];
+        let u=i*(N/3);
+        b[0][u]=dx; b[1][u+1]=dy;
+        b[2][u]=dy; b[2][u+1]=dx;
     }
     b
 }
