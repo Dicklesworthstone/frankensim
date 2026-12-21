@@ -9,6 +9,7 @@ const {min,max,sin,cos,abs,hypot}=Math;
 const clamp=(q,l=0,h=1)=>min(h,max(l,q));
 const ease=t=>(t=clamp(t),t*t*t*(10+t*(-15+6*t)));
 const mix=(p,q,u)=>p.map((v,i)=>v+u*(q[i]-v));
+export const pluckingWrist=[7,-82,0]; // relative to the middle/ring MCP pair, mm
 
 function pair(list,t){
   let lo=0,hi=list.length;
@@ -138,7 +139,7 @@ function rollHand(player,{t,section,row,card},near,goals){
     const target=g.base.map((a,j)=>a+reach[g.d][j]);
     g.target=mix(g.target,target,u);
   }
-  const wrist=rotate(mix([-4,-82,18],[-12,-81,-4],u));
+  const wrist=rotate(mix(pluckingWrist,[-12,-81,-4],u));
   const loads=row.subarray(COVER,COVER+count);
   // Upper surface of each displaced wire at its crossing. The tissue
   // follows the wire where loaded, leaving clearances elsewhere.

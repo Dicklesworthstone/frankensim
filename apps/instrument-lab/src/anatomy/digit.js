@@ -50,7 +50,10 @@ export function articulate(base,tip,d,left,model,twist,elastic){
   const angles=[a,a-pip,a-pip-dip];
   const plane=[r?x/r:0,r?y/r:1];
   const yaw=atan2(plane[1],plane[0]);
-  const roll=twist??(d===0?(left?1.66:.38):left?
+  // Oppose from the radial border. With the opposite sign the first
+  // metacarpal crosses the palm towards the little finger on the way
+  // out to the support, even though the endpoint test still passes.
+  const roll=twist??(d===0?(left?-1.21:.38):left?
     -.52*atan2(x,-y)+(d-2.5)*.165:.76*atan2(x,y)-(d-2.5)*.046);
   const [cx,cy]=plane,cl=cos(elevation),sl=sin(elevation),cr=cos(roll),sr=sin(roll);
   const along=[cl*cx,cl*cy,sl];

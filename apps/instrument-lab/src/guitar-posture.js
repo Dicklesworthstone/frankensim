@@ -50,16 +50,23 @@ export const neckSections=[[-650,17,25.5],[-613.04,17.6,26],[-403.04,20,29],[-38
 // Same elliptical sections as the neck mesh, in saddle coordinates.
 // The thumb follows the palm a little towards the treble edge as the
 // wrist turns. Avoid the two ends where the profile becomes the heel.
-export function thumbBehind(w,count){
-  const x=Math.max(-635,Math.min(-388,w[0]-13));
-  const y=.23*(w[1]-57)-3+wireY(2.5,x,count)*.52;
-  const i=neckSections.findIndex(a=>a[0]>=x);
+export function neckBack(x,y,count){
+  // Extend the last section across the narrow shoulder of the heel.
+  // The centre of the pad stays between the first and last stations.
+  x=Math.min(neckSections.at(-1)[0],Math.max(neckSections[0][0],x));
+  const i=neckSections.findIndex((a,j)=>j&&a[0]>=x);
   const [left,d,a]=neckSections[i-1],[right,h,b]=neckSections[i];
   const u=(x-left)/(right-left);
   const depth=d+(h-d)*u;
   const width=a+(b-a)*u+wireY(2.5,x,count);
-  const z=Math.sqrt(1-(y/width)**2);
-  return {tip:[x,y,.3-depth*z],slope:depth*y/(width*width*z)};
+  const z=Math.sqrt(Math.max(0,1-(y/width)**2));
+  return {height:.3-depth*z,slope:z?depth*y/(width*width*z):0};
+}
+export function thumbBehind(w,count){
+  const x=Math.max(-635,Math.min(-388,w[0]-13));
+  const y=.23*(w[1]-57)-3+wireY(2.5,x,count)*.52;
+  const {height,slope}=neckBack(x,y,count);
+  return {tip:[x,y,height],slope};
 }
 
 export function brace(digits,wrist,count){

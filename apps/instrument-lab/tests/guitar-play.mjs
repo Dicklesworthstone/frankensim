@@ -8,8 +8,8 @@ import {at,moment,solvePage} from "../src/guitar-pages.js";
 import {grasp,motion} from "../src/guitar-technique.js";
 import {movements} from "../src/guitar-movement.js";
 import {rightAt} from "../src/guitar-gesture.js";
-import {makeHands} from "../src/guitar-hands.js";
-import {articulate,contact,wireY,wireZ} from "../src/guitar-posture.js";
+import {makeHands,playerArms} from "../src/guitar-hands.js";
+import {articulate,contact,wireY,wireZ,neckBack} from "../src/guitar-posture.js";
 import {Session} from "../src/guitar-session.js";
 
 const a=JSON.parse(readFileSync(process.argv[2]));
@@ -169,6 +169,15 @@ test("G1. Finger deflection under load agrees with kinematics, including thumb o
   assert.ok(used.has(0)&&used.has(5)&&[...used].some(i=>i>0&&i<5)&&[...used].some(i=>i>5));
 });
 
+function checkArms(arms){
+  for(const {wrist,elbow,shoulder} of arms){
+    assert.ok(Math.abs(wrist.distanceTo(elbow)-277.89)<1e-6);
+    assert.ok(Math.abs(shoulder.distanceTo(elbow)-304.44)<1e-6);
+  }
+  assert.ok(arms[0].elbow.z<arms[0].wrist.z);
+  assert.ok(arms[1].elbow.y<arms[1].wrist.y);
+}
+
 test("G0/G5. Each hand has a continuous skin and seeking through the cutaway preserves contact",()=>{
   const ten=instrument(a,"ten-wood"),root=new Group();
   const draw=makeHands(root,ten),b=new Guitar(module,ten,"wood");
@@ -176,7 +185,8 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   b.solve(t,()=>{});
   b.solve(1,()=>{},()=>0);
   const frame={t,card:ten.wood,build:"wood",section:b.section.slice(),row:b.row.slice(0,STRIDE),showHands:true,cut:false};
-  const {poses}=draw(frame);
+  const {poses,arms}=draw(frame);
+  checkArms(arms);
   assert.ok(poses[0].active&&poses[0].pressure>0);
   const skin=root.children[0].children[0].geometry;
   const edges=new Set(),indices=skin.index.array;
@@ -191,6 +201,17 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   // All unmatched edges must form two rings, one inside each cuff.
   const n=skin.attributes.position.count,arcs=new Map();
   const original=skin.attributes.position.array.slice();
+  const [cmc,mcp,,tip]=poses[0].joints;
+  assert.ok(mcp[0]<cmc[0],"thumb metacarpal crossed towards the little finger");
+  // The old pad flattened against a plane only at its end. Check
+  // even the flesh behind the distal joint on this loaded grip.
+  let nearest=Infinity;
+  for(let i=0;i<original.length;i+=3){
+    const x=original[i],y=original[i+1],z=original[i+2];
+    if(z<0&&Math.hypot(x-tip[0],y-tip[1])<24)
+      nearest=Math.min(nearest,neckBack(x,y,10).height-z);
+  }
+  assert.ok(Math.abs(nearest)<.001,"thumb to neck gap (mm) "+nearest);
   for(const e of edges)arcs.set(Math.floor(e/n),e%n);
   assert.equal(arcs.size,edges.size);
   let rings=0;
@@ -209,7 +230,13 @@ test("G0/G5. Each hand has a continuous skin and seeking through the cutaway pre
   b.seek(on,new Guitar(module,ten,"wood").save());
   b.solve(2400,()=>{});b.solve(1,()=>{},()=>0);
   const rest={...frame,t:on+2400,row:b.row,section:b.section,cut:true};
-  assert.equal(draw(rest).palm.u,1);
+  const closing=draw(rest);
+  assert.equal(closing.palm.u,1);
+  checkArms(closing.arms);
+  for(let i=0;i<2;i++){
+    assert.ok(arms[i].shoulder.equals(closing.arms[i].shoulder));
+    assert.ok(arms[i].elbow.distanceTo(closing.arms[i].elbow)>1);
+  }
   for(const obj of root.children[0].children)if(obj.visible)
     assert.ok(obj.geometry.attributes.position.array.every(Number.isFinite));
   draw({...rest,cut:false});
@@ -352,8 +379,10 @@ test("G3. Live reaches keep bone lengths and follow queued releases across the f
             if(r[i*STRIDE+31+10*s])edges.push([s,start+i]);
           if(start+n!==next)return;
           const row=r.subarray((n-1)*STRIDE,n*STRIDE);
-          const {poses}=poseAt({t:next-1,row,section:live.guitar.section,
+          const grip=poseAt({t:next-1,row,section:live.guitar.section,
             manual:true,plan:live.plan,card:model.wood,build:"wood"});
+          const {poses}=grip;
+          checkArms(playerArms(grip));
           for(const {id,d,joints} of poses)for(let i=1;i<=3;i++){
             assert.ok(Math.abs(gap(joints[i-1],joints[i])-1000*digits[d][i-1])<1e-6);
             if(previous)assert.ok(gap(joints[i],previous[id].joints[i])<9,

@@ -1,0 +1,7 @@
+{
+  "description": "Adult study player. Stature is assumed. Both arm lengths scale with stature and represent distances between joint centres.",
+  "source": "Plagenhoef, Evans and Abdelnour (1983), male segment proportions reproduced in Hall, Basic Biomechanics, Appendix D, https://accessphysiotherapy.mhmedical.com/content.aspx?bookid=445&sectionid=41288127",
+  "stature_mm": 1770,
+  "upper_arm_fraction": 0.172,
+  "forearm_fraction": 0.157
+}

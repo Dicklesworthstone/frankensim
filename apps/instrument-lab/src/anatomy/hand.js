@@ -24,6 +24,7 @@ const colour=new T.Color();
 class Surface {
   constructor(parent,roughness,detail){
     this.g=new T.BufferGeometry();
+    this.channels=detail?.transparent?4:3;
     const material=new T.MeshStandardMaterial({vertexColors:true,roughness,side:T.DoubleSide,...detail});
     if(detail)this.uv=[];
     this.mesh=new T.Mesh(this.g,material);
@@ -43,12 +44,14 @@ class Surface {
       this.faces.push(n-count,b-count,b,n-count,b,n);
     }
   }
-  point(x,y,z,col,scale=1){
+  point(x,y,z,col,scale=1,opacity=1){
     const p=this.positions,c=this.colours,k=this.cursor;
     // On the first draw we are still counting vertices. Use the
     // same precision before blending as on subsequent GPU updates.
     p[k]=Math.fround(x);p[k+1]=Math.fround(y);p[k+2]=Math.fround(z);
-    c[k]=col.r*scale;c[k+1]=col.g*scale;c[k+2]=col.b*scale;
+    const j=k/3*this.channels;
+    c[j]=col.r*scale;c[j+1]=col.g*scale;c[j+2]=col.b*scale;
+    if(this.channels===4)c[j+3]=opacity;
     this.cursor+=3;
     return k/3;
   }
@@ -114,7 +117,7 @@ class Surface {
       }
       this.faces=null;
       for(const [attr,key] of [["position","positions"],["color","colours"]]){
-        const a=new T.Float32BufferAttribute(this[key],3).setUsage(T.DynamicDrawUsage);
+        const a=new T.Float32BufferAttribute(this[key],attr==="color"?this.channels:3).setUsage(T.DynamicDrawUsage);
         g.setAttribute(attr,a);
         this[key]=a.array;
       }
@@ -318,10 +321,13 @@ function flesh(sheet,g){
       const px=at.x+lat.x*r+up.x*h+axis.x*l;
       const py=at.y+lat.y*r+up.y*h+axis.y*l;
       let z=at.z+lat.z*r+up.z*h+axis.z*l;
-      if(pad&&(p.active||!p.id)){
-        const limit=d.z+sense*p.indent+(p.id===0?(py-d.y)*p.slope:0);
+      if((pad&&p.active)||p.support){
+        const limit=p.support?p.support(px,py):d.z+sense*p.indent;
         const gap=(z-limit)*sense;
-        z=limit+sense*.5*(gap+sqrt(gap*gap+.054));
+        // Round the shoulder of the contact over 0.4 mm. The loaded
+        // part lies on the surface, with zero slope at the join.
+        const round=gap<=-.2?0:gap>=.2?gap:square(gap+.2)/.8;
+        z=limit+sense*round;
       }
       sheet.point(px,py,z,colour,shade);
       sheet.weave(j++,n,line*.049+p.d,1.76*size);
@@ -456,8 +462,8 @@ function pulpSection(sheet,g,tip){
       const y=w<0?w*pad:bedHeight*smooth((-z-1.26)/1.98);
       const px=a.x+side.x*x+up.x*y,py=a.y+side.y*x+up.y*y;
       let pz=a.z+side.z*x+up.z*y;
-      if(p.active||!p.id){
-        const limit=d.z+sense*p.indent+(p.id?0:(py-d.y)*p.slope);
+      if(p.active||p.support){
+        const limit=p.support?p.support(px,py):d.z+sense*p.indent;
         pz=limit+sense*max(0,sense*(pz-limit));
       }
       const corn=w<-.48&&f>.29||f>.82&&p.left&&p.d;
@@ -563,16 +569,22 @@ function skeleton(layers,g,base){
 const WING=4*HALF-6*WEB, RIM=WING*2;
 const arcEnds=[0,HALF-WEB,2*HALF-3*WEB,3*HALF-5*WEB,WING];
 
-function web(sheet,rays,wrist,centre,axis,span,normal,left,reach){
+function web(sheet,rays,wrist,centre,axis,span,normal,left,reach,carpus){
   const digits=(left?[4,3,2,1]:[1,2,3,4]).map(i=>rays[i]);
   for(const g of digits){g.phase=0;g.base=[];}
   const thumb=rays[0],rings=[];
-  const start=left?WING+10:RIM-8,cols=10;
-  const first=left?6:8,last=first+6;
+  // The opposed first metacarpal leaves through the volar surface.
+  // The leading one departs sideways through the radial border.
+  const start=left?WING:RIM-13,cols=24;
+  const first=left?5:7,last=first+8;
   const frame=(f,r,h)=>{
     const mid=f>0?lerp(wrist,centre,f):shift(wrist,reach,-f*100);
     const tangent=lerp(reach.clone().negate(),axis,smooth((f+.34)/.59)).normalize();
-    const dorsal=perp(tangent,span),across=perp(dorsal,tangent);
+    // The opposing CMC stays near the radius while the four knuckles
+    // fan out. Distribute the twist along the palm instead of swinging
+    // the thumb socket with every change of the fingerboard angle.
+    const side=lerp(carpus,span,smooth((f-.35)/.38));
+    const dorsal=perp(tangent,side),across=perp(dorsal,tangent);
     const rim=[],flat=smooth(f/.75);
     for(let i=0;i<RIM;i++){
       const j=min(i,RIM-i),a=2*PI*i/RIM;
@@ -589,7 +601,8 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach){
       const life=bell((f-.57+.19*radial-.37*radial**2)/.017);
       const fold=inside*(.42*life+.64*bell((f-.075-.025*x)/.018));
       const z=h*y-inside*((left?5.6:11.8)*thenar+4.9*hypothenar)+.49*ridge+fold;
-      const pt=shift(shift(mid,across,r*x),dorsal,z);
+      const tuck=left?0:10*bell((1-x)/.2)*smooth((f-.365)/.3);
+      const pt=shift(shift(mid,across,r*x-tuck),dorsal,z);
       colour.copy(skin).lerp(light,.37*inside).lerp(warm,.2*thenar).lerp(crease,.39*fold);
       rim.push(sheet.point(pt.x,pt.y,pt.z,colour,.99+.06*ridge));
       sheet.weave(i,RIM,f*3.6,5.9);
@@ -616,7 +629,7 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach){
   const along=thumb.axes[0];
   const side=perp(left?tipShape(thumb).up:thumb.back[0],along),up=perp(along,side);
   let c=0,s=0;
-  const outline=hole.map((k,j)=>{
+  const outline=hole.filter((_,i)=>i%2===0).map((k,j)=>{
     const q=sheet.at(k),d=q.clone().sub(root);
     const x=d.dot(side),y=d.dot(up),[u,w]=circle(SIDES)[j];
     c+=x*u+y*w;s+=y*u-x*w;
@@ -626,17 +639,31 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach){
   let prev=hole;
   for(const [f,t,r,h] of [[.15,.12,18,16],[.21,.27,17,16],[.28,.47,16.5,15.7],
       [.34,.66,15.3,15],[.405,.83,14.1,14.4],[.49,.96,12.7,13.1],[.561,1,12,12.25]]){
-    const mid=lerp(a,b,left?.23+.58*f:f),rim=[];
+    const mid=lerp(a,b,left?.23+.58*f:.561),rim=[];
     for(let j=0;j<SIDES;j++){
       const angle=2*PI*j/SIDES+thumb.phase,x=cos(angle),y=sin(angle);
       const pt=shift(shift(mid,side,r*x),up,h*y-1.78*max(0,-y));
       pt.lerp(outline[j],1-t);
+      if(!left){
+        // Arch the web before it meets the index. Lofting it straight
+        // through the knuckle makes a fold during a rest stroke.
+        const web=4*t*(1-t)*bell((j-20)/5.4);
+        pt.addScaledVector(axis,-8*web).addScaledVector(normal,6*web).addScaledVector(span,3*web);
+      }
       const flesh=max(0,-y);
       colour.copy(skin).lerp(light,.24*flesh).lerp(warm,.17*bell((t-.4)/.35));
       rim.push(sheet.point(pt.x,pt.y,pt.z,colour,.96+.05*y));
       sheet.weave(j,SIDES,t*.84,2.9);
     }
-    sheet.join(prev,rim);prev=rim;
+    if(prev===hole){
+      // The palm has two edges per thumb edge. Keep all vertices at
+      // the junction, including those between the registered pairs.
+      if(sheet.faces)for(let j=0;j<SIDES;j++){
+        const n=(j+1)%SIDES,m=hole[2*j+1];
+        sheet.faces.push(hole[2*j],m,rim[j],m,rim[n],rim[j],m,hole[2*n],rim[n]);
+      }
+    }else sheet.join(prev,rim);
+    prev=rim;
   }
   thumb.base=prev;
 
@@ -668,6 +695,10 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach){
       const point=knuckle(g,q);
       const fork=i<3&&h===arcEnds[i+1],t=sign*WEB;
       if(fork)point.lerp(knuckle(digits[i+1],t),.5);
+      if(!left&&l<0&&i===0){
+        const x=circle(SIDES)[cycle(q)][0];
+        point.addScaledVector(span,-5*bell((1-x)/.3)*smooth(-l/20));
+      }
       if(l< -6)point.lerp(shift(sheet.at(prev[j]),axis,6),.74*(l+6)/-16);
       const y=circle(SIDES)[cycle(q)][1];
       colour.copy(skin).lerp(warm,.35*bell(l/7)).lerp(light,.37*max(0,-y));
@@ -695,20 +726,22 @@ function web(sheet,rays,wrist,centre,axis,span,normal,left,reach){
   }
 }
 
-function palm(layers,rays,cut,rest){
+function palm(layers,rays,cut,arm){
   const {skinLayer,cloth}=layers;
   const [thumb,index,middle,ring,little]=rays.map(r=>r.pts[0]);
   const left=rays[0].p.left,centre=lerp(middle,ring,.45);
-  const wrist=centre.clone().add(rest?v(...rest.wrist):left?v(1,thumb.y+14-centre.y,-96):v(-4,-82,18));
+  const {wrist,elbow}=arm;
   const axis=direction(wrist,centre);
   const normal=perp(axis,left?direction(index,little):direction(little,index));
   const span=perp(normal,axis);
-  const reach=(left?v(108,219,-157):v(208,-223,-8)).normalize();
+  const carpus=left?perp(perp(axis,X),axis):span;
+  const reach=direction(wrist,elbow);
   const roots=[shift(thumb,axis,-9)];
   const radial=left?-1:1;
   if(cut){
     const {boneLayer}=layers;
-    const at=(x,y,z)=>shift(shift(shift(wrist,span,x*radial),axis,y),normal,z);
+    const top=perp(axis,carpus);
+    const at=(x,y,z)=>shift(shift(shift(wrist,carpus,x*radial),axis,y),top,z);
     for(let j=0;j<4;j++)roots.push(at([14,3,-7,-16][j],[26,25,24,22][j],1.6-abs(j-1)*.91));
     // Distal and proximal rows of carpal bones. The pisiform lies
     // palmar to the triquetrum. The radius is on the thumb side.
@@ -719,35 +752,70 @@ function palm(layers,rays,cut,rest){
       for(let j=0;j<=10;j++){
         const f=j/10,k=sin(PI*f)**.63;
         const c=shift(jointAt,axis,(2*f-1)*length);
-        ellipse(boneLayer,!j,c,span,normal,k*w,k*h,j<2||j>8?joint:pearl);
+        ellipse(boneLayer,!j,c,carpus,top,k*w,k*h,j<2||j>8?joint:pearl);
       }
     }
     for(const sign of [-1,1]){
       const end=at(10.5*sign,-2,0);
-      bone(boneLayer,shift(end,reach,62),end,span,sign===1?12.2:8.5);
+      bone(boneLayer,shift(end,reach,62),end,carpus,sign===1?12.2:8.5);
     }
-  }else web(skinLayer,rays,wrist,centre,axis,span,normal,left,reach);
+  }else web(skinLayer,rays,wrist,centre,axis,span,normal,left,reach,carpus);
 
+  sleeve(cloth,arm,reach,carpus);
+  return roots;
+}
+
+// Round the sleeve over the outside of the joint. Both straight parts
+// meet the bend tangentially. Transport each cuff meridian continuously
+// around the bend so that pronation never swaps the sleeve's two sides.
+function sleeve(cloth,{wrist,elbow,shoulder},reach,span){
+  const upper=direction(elbow,shoulder),turn=perp(reach,upper);
+  const angle=reach.angleTo(upper);
+  const radius=69,run=radius*Math.tan(angle/2);
+  const start=shift(elbow,reach,-run);
+  const inside=perp(turn,reach),center=shift(start,inside,radius);
   const outer=perp(reach,span),lateral=perp(outer,reach);
+  const fore=wrist.distanceTo(elbow)-run;
+  // The weave follows material coordinates independent of the elbow
+  // angle when the viewer first opens or resumes a take.
+  function section(at,z,r,h,mat,rotation=0,fold=0){
+    const opacity=1-smooth((z-120)/293);
+    const xAxis=lateral.clone().applyAxisAngle(turn,rotation);
+    const yAxis=outer.clone().applyAxisAngle(turn,rotation);
+    const inward=inside.clone().applyAxisAngle(turn,rotation);
+    const dx=xAxis.dot(inward),dy=yAxis.dot(inward);
+    cloth.ring(64,z===28);
+    let j=0;
+    for(const [x,y] of circle(64)){
+      const bend=x*dx+y*dy;
+      const ripple=sin(12*x+z*.04)*sin(9*y-z*.05)+.45*cos(15*x+1.7*y+.097*z);
+      const pinch=fold*(.3+.7*max(0,bend))*sin(rotation*16+4*x+3*y);
+      const amp=mat===coat?.78*ripple+pinch:.18*sin(19*x+12*y);
+      const a=x*(r+1.6*amp),b=y*(h+amp);
+      const l=at.clone().addScaledVector(xAxis,a).addScaledVector(yAxis,b);
+      cloth.point(l.x,l.y,l.z,mat,(.91+.11*amp)*(z===33?.72:1),opacity);
+      cloth.weave(j++,64,z/35,7);
+    }
+  }
   for(const [z,r,h,mat] of [[28,25,17,shirt],[29,31,22,shirt],[30,32,23.5,shirt],
     [31,32.3,24.1,shirt],[32,32.25,24,shirt],[33,32,23.7,shirt],[34,32.4,24,shirt],
     [38,33,24.4,shirt],[42,33.5,25,shirt],[49,34,25.5,shirt],[50,35,27,coat],
     [51,37,28.1,coat],[52,37.7,28.7,coat],[54,38,29,coat],[57,37.6,28.9,coat],
     [63,37,29.3,coat],[73,39,31,coat],[85,41,33,coat],[96,42,35,coat],
-    [113,44,37,coat],[137,45.6,41,coat],[185,47,44,coat],[232,48,46,coat],
-    [284,48,44,coat],[319,51,44,coat],[390,55,49,coat],[570,57,52,coat],[710,56,52,coat],[770,0,0,coat]]){
-    const at=shift(wrist,reach,z);
-    cloth.ring(64,z===28);
-    let j=0;
-    for(const [x,y] of circle(64)){
-      const amp=mat===coat?sin(12*x+z*.04)*sin(9*y-z*.05)+.45*cos(15*x+1.7*y+.097*z):.18*sin(19*x+12*y);
-      const a=x*(r+1.6*amp),b=y*(h+amp);
-      const l=at.clone().addScaledVector(lateral,a).addScaledVector(outer,b);
-      cloth.point(l.x,l.y,l.z,mat,(.91+.12*amp)*(z===33?.72:1));
-      cloth.weave(j++,64,z/35,7);
-    }
+    [113,44,37,coat],[137,45.6,41,coat]]){
+    section(shift(wrist,reach,z),z,r,h,mat);
   }
-  return roots;
+  section(shift(wrist,reach,.5*(fore+137)),170,47,44,coat);
+  for(let j=0;j<=28;j++){
+    const t=j/28,a=t*angle,f=sin(PI*t);
+    const at=shift(center,inside.clone().applyAxisAngle(turn,a),-radius);
+    section(at,205+110*t,48+2*f,45+3*f,coat,a,2.6*f);
+  }
+  const last=shift(elbow,upper,run);
+  // Like the cello study, fade the arm as it leaves the field of interest.
+  for(const [t,r,h] of [[.1,49,47],[.2,52,49],[.31,54,51],[.43,56,52]]){
+    section(lerp(last,shoulder,t),315+t*230,r,h,coat,angle);
+  }
 }
 
 // The lower edge is broad over the heel and narrows into the little
@@ -786,7 +854,10 @@ function pressurePads(sheet,{contacts}){
 // A palm surface and distributed pressure contacts are optional.
 export function makeHandView(group){
   const layer=(r,detail)=>new Surface(group,r,detail);
-  const skinLayer=layer(.485,grain(false)),nails=layer(.31),cloth=layer(.83,grain(true));
+  const skinLayer=layer(.565,grain(false)),nails=layer(.31);
+  // Faded sleeve ends must leave the background depth intact for the
+  // WebGPU renderer's screen-space lighting.
+  const cloth=layer(.83,{...grain(true),transparent:true,depthWrite:false,side:T.FrontSide,alphaTest:.005});
   const boneLayer=layer(.47),fibres=layer(.36),cushion=layer(.52);
   const edgeLayer=layer(.53);
   const layers={skinLayer,nails,cloth,boneLayer,fibres,cushion,edgeLayer};
@@ -799,11 +870,18 @@ export function makeHandView(group){
     for(const start of [0,5]){
       const rays=guides.slice(start,start+5);
       const rest=start?grip.palm:null,first=skinLayer.cursor;
-      const bases=palm(layers,rays,cut,rest);
+      const bases=palm(layers,rays,cut,grip.arms[start/5]);
       if(!cut){
         const end=skinLayer.cursor/3;
-        for(const ray of rays)flesh(skinLayer,ray);
+        const starts=[];
+        for(const ray of rays){
+          starts.push(skinLayer.cursor/3);
+          flesh(skinLayer,ray);
+        }
+        // The first ray is the thumb. The four other webs are disjoint
+        // in the vertex buffer, separated by entire finger surfaces.
         skinLayer.blend(first/3,end+SIDES*5);
+        for(let i=1;i<5;i++)skinLayer.blend(starts[i],starts[i]+2*SIDES);
         if(rest)palmSkin(skinLayer,first,rest);
       }
       for(const ray of rays){
