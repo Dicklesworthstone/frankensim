@@ -414,8 +414,11 @@ the strict TypeScript command above and the production build pass. `smoke.mjs` n
 mutes Chromium and installs `../tests/silent-speakers.mjs` on every page, because it
 presses the listening room's play controls and Playwright's WebKit cannot be muted
 (owner rule of 2026-12-20: no test sound through the speakers). It passes in WebKit
-at 1440/390 px, locally and live. Chromium passed 2 of 5 runs at load average 79-162;
-the other three stopped at the listening-room step that presses the audition button
-a second time and still finds `#listening-play` pressed. The same failure occurs
-without the silencing script, so it is older than this change: bead
-`frankensim-tj0ta`. All 46 live files match the build bytes.
+at 1440/390 px, locally and live. Chromium at first passed 2 of 5 runs at load average
+79-162. The other three failed in the test, not the page (bead `frankensim-tj0ta`):
+the second press on the audition button could arrive after the 2.6 s note had ended,
+and then rightly started it again. The test now presses inside the page while the
+note is seen playing. On macOS it also draws Chromium's WebGL on the GPU
+(`--use-angle=metal`): 27 s a width at load average 163, where software drawing had
+not finished in 280 s. With both changes Chromium passes 4 of 4 and WebKit 2 of 2
+against the live page. All 46 live files match the build bytes.

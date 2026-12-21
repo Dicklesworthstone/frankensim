@@ -29,7 +29,9 @@ const digest = createHash('sha256').update(source).digest('hex');
 for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
   if(process.env.MUSIC_PLAN_BROWSER && process.env.MUSIC_PLAN_BROWSER!==name)continue;
   // The test presses the listening room's play controls: nothing may reach the speakers.
-  const browser = await engine.launch(name === 'chromium' ? { args: ['--mute-audio'] } : {});
+  // Headless Chromium otherwise draws WebGL in software: on this Mac, minutes of every core instead of 27 s.
+  const gpu = process.platform === 'darwin' ? ['--use-angle=metal'] : [];
+  const browser = await engine.launch(name === 'chromium' ? { args: ['--mute-audio', ...gpu] } : {});
   try {
     for (const width of [1440, 390]) {
       if(process.env.MUSIC_PLAN_WIDTH && Number(process.env.MUSIC_PLAN_WIDTH)!==width)continue;
@@ -103,8 +105,11 @@ for (const [name, engine] of [['chromium', chromium], ['webkit', webkit]]) {
       await page.locator('#listening-component').selectOption('0');
       await page.locator('[data-blend="100"]').click();
       await page.locator('#listening-audition').click();
-      await page.waitForFunction(()=>document.querySelector('#listening-audition').getAttribute('aria-pressed')==='true'&&Number(document.querySelector('#listening-room').dataset.time)>.03);
-      await page.locator('#listening-audition').click();
+      // Press again inside the page, at the moment the note is seen playing: on a busy machine a click sent from
+      // here can arrive after the 2.6 s note has ended by itself, and then rightly starts it again.
+      await page.waitForFunction(()=>{const button=document.querySelector('#listening-audition');
+        if(button.getAttribute('aria-pressed')!=='true'||!(Number(document.querySelector('#listening-room').dataset.time)>.03))return false;
+        button.click();return true;});
       assert.equal(await page.locator('#listening-play').getAttribute('aria-pressed'),'false');
       await page.locator('#listening-time').fill('0.15');
       await page.locator('footer a[href="#main"]').click();
