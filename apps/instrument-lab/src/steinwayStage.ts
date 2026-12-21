@@ -36,7 +36,7 @@ function makePiano(parent:T.Group,model:Model) {
   const keys=layout(model);
   const casework=cabinet(g,m);
   const sound=soundbox(g,m,keys,model,model.meta.kind==="gold");
-  const player=pianist(g,model.meta);
+  const player=pianist(g,model.meta,keys);
   const foot=pedalFoot(g,m);
   const act=action(g,m,keys);
   function animate(d:Display,f:Frame,playing:boolean,dry:boolean,eye?:T.Vector3) {
@@ -48,10 +48,13 @@ function makePiano(parent:T.Group,model:Model) {
     casework.lid.visible=casework.prop.visible=lid;
     // Looking down at the ankle passes through the keybed. Keep the
     // complete pedal assembly while sectioning away the upper cabinet.
-    const above=lens==="pedal"&&eye!==undefined&&eye.y>-.245;
+    const above=lens==="pedal"&&eye!==undefined&&eye.y>-.27;
     if(above)casework.lid.visible=casework.prop.visible=false;
     casework.shell.visible=!mechanism&&!above;
     casework.trapwork.visible=!mechanism;
+    // A rear view otherwise looks straight into the solid pedal box or
+    // the top of the lyre. Expose the linkage while the eye is behind it.
+    casework.housing.visible=lens!=="pedal"||!eye||eye.z>-.319;
     const throughDesk=keybed&&eye!==undefined&&eye.z<-.154;
     casework.desk.visible=!mechanism&&!plate&&!above&&!throughDesk&&lens!=="strings"&&lens!=="power";
     casework.pedals[2]!(f.foot[2]!);
@@ -106,6 +109,7 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
     scene.add(light,light.target);return light;
   }
   const keyLight=v(2.58,2.16,.64);
+  const keyboardLight=v(1.04,3.11,.43);
   const sun=spot(keyLight.x,keyLight.y,keyLight.z,0xffe3c9,2.14);
   spot(-2.35,1.57,-.81,0xb3cfff,.94);
   spot(-.84,.72,2.3,0xffdbb8,.53);
@@ -143,17 +147,17 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
         if(d.zoom){focus.set(-.02,.048,-.347);span=.93;width=1.70;yaw=.32;tilt=.494;}
         break;
       case "hands":
-        focus.set(clamp(x*.47,-.21,.21),.019,-.039);
-        span=.453;width=1.108;yaw=-.028;tilt=1.177;angle=38;break;
+        focus.set(clamp(x*.58,-.23,.23),.027,-.031);
+        span=.423;width=1.044;yaw=-.052;tilt=1.393;angle=32;break;
       case "touch":{
         const i=f.note.digit<0?0:4;
         const cx=f.palm[i]!*(i?.001:-.001);
-        const x=d.pin===undefined?.38*cx+.62*current.x:current.x;
-        // Look along the gaps between the sharps. An oblique, low shot
-        // would put a black key in front of the loaded white surface.
-        const depth=d.pin===undefined?f.note.z:(current.ebony?72:30);
-        focus.set(x,.03,-.001*(24+.42*depth));
-        width=.261;span=.162;yaw=2.985;tilt=.936;angle=37;break;
+        // Keep the wrist, thumb web and striking key in one frame.
+        // Look down the key gaps from the front even on a handoff.
+        const x=d.pin===undefined?.69*cx+.31*current.x:current.x;
+        const depth=d.pin===undefined?.62*f.palm[i+2]!+.38*f.note.z:(current.ebony?72:30);
+        focus.set(x,.032,-.001*depth);
+        width=.334;span=.223;yaw=-2.93;tilt=1.143;angle=30;break;
       }
       case "action":
         if(d.jack){
@@ -220,7 +224,13 @@ export async function stage(host:HTMLElement,model:Model,first:Frame,status:(s:s
     if(salon.visible)cutaway(camera.position);
     const r=clamp(height*.89,.3,2.45);
     // Light the foot from below the keybed so the case does not mask it.
-    sun.position.copy(centre).add(d.lens==="pedal"?v(2.6,.64,1.5):keyLight);
+    const hands=d.lens==="hands"||d.lens==="touch";
+    // Light across the keyboard from above. Let the finger, instead
+    // of the music desk, cast the nearest shadow on the playing area.
+    sun.position.copy(centre).add(d.lens==="pedal"?v(2.6,.64,1.5):hands?keyboardLight:keyLight);
+    sun.intensity=hands?2.43:2.14;
+    sun.shadow.radius=hands?5:1;
+    scene.environmentIntensity=hands?.26:.44;
     sun.target.position.copy(centre);
     sun.shadow.normalBias=.00051*r;
     const shadow=sun.shadow.camera;

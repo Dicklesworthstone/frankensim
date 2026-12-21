@@ -3,6 +3,7 @@
 // The leather, leg and internal bone outlines are anatomical context.
 import * as T from "three";
 import {assemble, bead, group, line, loft, material, v, type Finishes} from "./steinwayCraft";
+import {Surface} from "./celloHands";
 import {oxford} from "./steinwayOxford";
 import {baseY,LEVER,PEDAL_AXIS,PEDAL_X,pedalAngle,pedalProfile} from "./steinwayCabinet";
 import {clamp,type Frame} from "./steinwayTrace";
@@ -158,33 +159,54 @@ function footBones(foot:T.Group){
 // medial longitudinal arch lifts the sole locally, the transverse arch
 // raises the instep. Keep the individual nails on the distal phalanges.
 function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toes"]){
-  const flesh=material(0xd59376,.59),nail=material(0xeeb29d,.35),edge=material(0xf7d0b5,.44);
-  const fore=assemble(foot,g=>{
-    for(const [j,{head,points}] of toes.entries()){
-      const end=points[points.length-1]!;
-      const r=[.0125,.0089,.008,.0075,.007][j]!;
-      const run=end.clone().sub(head);
-      const axis=run.clone().normalize(),x=vertical.clone().cross(axis).normalize(),y=axis.clone().cross(x);
-      const q=[[0,.37],[.12,.85],[.34,.97],[.45,.92],[.52,.99],[.57,1],[.61,.94],
-        [.7,.9],[.76,.97],[.8,.94],[.89,1],[.96,.97],[1.04,.84],[1.095,.56],[1.12,.21],[1.124,.01]] as const;
-      const toe=loft(g,flesh,q.length,32);
-      const pad=(s:number)=>{
-        const p=head.clone().addScaledVector(run,s);
-        p.y+=(j?.006:.002)*Math.exp(-(((s-.5)/.25)**2))-.001;
-        return p;
-      };
-      for(const [i,[s,w]] of q.entries()){
-        toe.ring(i,pad(s),x,y,r*w,1.06*r*w);
+  const bare=group(foot),skin=new Surface(bare,.59),tone=0xd59376;
+  const profile=[[.392,1.06],[.443,.993],[.49,1.018],[.518,1.03],[.539,1.018],
+    [.553,.996],[.565,1.016],[.58,1.008],[.598,.975],[.649,.942],[.69,.934],
+    [.748,.966],[.807,.987],[.863,1.006],[.916,1.007],[.961,.991],[1,.94],
+    [1.031,.87],[1.059,.739],[1.081,.577],[1.096,.384],[1.105,.201],[1.108,.001]] as const;
+  const digits=toes.map(({head,points},j)=>{
+    const end=points[points.length-1]!;
+    const r=[.0127,.0089,.0082,.00745,.007][j]!;
+    const run=end.clone().sub(head);
+    const axis=run.clone().normalize(),x=vertical.clone().cross(axis).normalize(),y=axis.clone().cross(x);
+    const pad=(s:number)=>{
+      const p=head.clone().addScaledVector(run,s);
+      p.y+=(j?.006:.002)*Math.exp(-(((s-.5)/.25)**2))-.001;
+      return p;
+    };
+    const rows=profile.map(([s,w])=>{
+      const centre=pad(s);
+      return Array.from({length:32},(_,i)=>{
+        const a=i*Math.PI/16,u=Math.cos(a),d=Math.sin(a);
+        const q=centre.clone().addScaledVector(x,r*w*u)
+          .addScaledVector(y,r*w*(1.08*d-.04*d*d));
+        return {q,shade:1+.032*d-.088*u*u-(s===.553?.17*Math.max(d,0):0)};
+      });
+    });
+    return {rows,r,x,y,pad};
+  });
+  assemble(bare,g=>{
+    const nail=material(0xe0a18e,.36);
+    for(const [j,{r,x,y,pad}] of digits.entries()){
+      const last=[[0,.08],[.047,.39],[.149,.57],[.306,.652],[.506,.691],
+        [.74,.674],[.889,.646],[.956,.566],[.99,.384],[1,.041]] as const;
+      const plate=loft(g,nail,last.length,32);
+      for(const [i,[s,w]] of last.entries()){
+        const t=1.025-(1-s)*(j?.247:.309);
+        // Follow the crown of the same toe, with the nail edges tucked
+        // into the folds. loft's last argument returns the full height.
+        const j1=profile.findIndex(([u])=>u>=t);
+        const [u0,w0]=profile[j1-1]!,[u1,w1]=profile[j1]!;
+        const rw=r*T.MathUtils.lerp(w0,w1,(t-u0)/(u1-u0));
+        const q=pad(t).addScaledVector(y,1.04*rw-.00015);
+        plate.ring(i,q,x,y,r*w,.00071,(px,py)=>py-((px-q.x)**2)*.61/rw);
       }
-      toe.finish();
-      const p=pad(.925).addScaledVector(y,r*.988);
-      const nailPlate=bead(g,nail,p,r*.67,.00175,r*.68,24);
-      nailPlate.rotation.set(-.103,.089,0);
-      const margin=bead(g,edge,p.clone().addScaledVector(axis,r*.59).addScaledVector(y,-.00065),
-        r*.53,.0012,r*.102,24);
-      margin.rotation.y=.089;
+      plate.finish();
     }
   });
+  // The skin cutaway has fill inside the case. Keep the foot's shadow
+  // on the pedal, without projecting the legs and rim onto the ankle.
+  bare.traverse(o=>o.receiveShadow=false);
   // One continuous envelope around shin, heel and instep. A section
   // connects its posterior (plantar) and anterior (dorsal) limits. Sweep
   // it around the ankle instead of joining two intersecting tubes.
@@ -204,20 +226,18 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
     [29,-26,112,34,5,31],[49,-22,118,32,6,32],[72,-19,124,30,7,33],
     [91,-17,130,27,7,34],[109,-18,136,25,7,36],[126,-21,143,23,6,39],
     [143,-25,151,21,5,42],[158,-29,161,19,4,45],[172,-31.6,173,17,3,48],
-    [178,-32,178,16,2,49],[184,-32,184,15,1,49],[190,-32,190,14,0,49],
-    [194,-31.5,194,13,0,49],[202,-29,202,10,-1,47],
-    [209,-25,209,6,-3,42],[214,-21,214,2,-5,35],[218,-18,218,-3,-8,27],
-    [221,-15,221,-6,-10,17],[222,-11,222,-10,-12,.3]
+    [178,-32,178,16,2,49],[184,-32,184,15,1,49],[190,-32,190,14,0,49]
   ] as const;
-  const count=shaft.length+steps.length,n=64;
-  const shell=loft(foot,flesh,count,n);
-  const points=shell.item.geometry.getAttribute("position");
+  // Each of the four webs replaces six sectors on each of the touching
+  // toe rings. All other sectors continue directly from the forefoot.
+  const count=shaft.length+steps.length,n=5*32-4*12;
+  const points=new T.BufferAttribute(new Float32Array(3*count*n),3);
   const stations=Array.from({length:count},()=>({back:v(),front:v(),x:0,w:0}));
   const transform=new T.Matrix4(),up=v(),across=v(),p=v(),down=v(),centre=v();
   const smooth=new Float32Array(3*count*n);
   let lastAngle=NaN,lastDepth=NaN;
   return (show:boolean,depth:number)=>{
-    fore.visible=shell.item.visible=show;
+    bare.visible=show;
     if(!show||(lastAngle===foot.rotation.x&&lastDepth===depth))return;
     lastAngle=foot.rotation.x;lastDepth=depth;
     leg.updateWorldMatrix(true,false);foot.updateWorldMatrix(true,false);
@@ -279,7 +299,68 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
       for(let i=(shaft.length-5)*stride;i<(shaft.length+8)*stride;i++)
         points.array[i]=.25*(smooth[i-stride]!+smooth[i+stride]!)+.5*smooth[i]!;
     }
-    shell.finish();
+    skin.begin();
+    const start=skin.mark();
+    let last:number[]=[];
+    for(let j=0;j<count;j++){
+      const row=[];
+      for(let i=0;i<n;i++){
+        p.fromBufferAttribute(points,j*n+i);
+        const d=Math.sin(2*Math.PI*i/n);
+        row.push(skin.vertex(p,.979+.04*d,Math.max(0,-d)*.48,tone));
+      }
+      if(last.length)skin.join(last,row);
+      last=row;
+    }
+    // The shared row branches at four pairs of interdigital vertices.
+    // Between each pair the two adjacent toes use the same web in
+    // opposite directions. The first free ring lies beyond the web.
+    const roots=toes.map(()=>new Array<number>(32));
+    const ends=[13,23,33,43,56],base=last;
+    const branch={v:base[0]!,k:skin.mark().k};
+    for(const t of [.2,.43,.66,.817,.917,1]){
+      const row=[];
+      for(let i=0;i<n;i++){
+        const upper=i<=n/2,m=upper?i:n-i,j=ends.findIndex(e=>m<=e);
+        const k=j?m-ends[j-1]!+3:m,slot=upper?k:(32-k)%32;
+        const seam=m===ends[j] && j<4;
+        p.copy(digits[j]!.rows[0]![slot]!.q);
+        if(seam)p.lerp(digits[j+1]!.rows[0]![upper?3:29]!.q,.5);
+        const a=skin.at(base[i]!);
+        p.x=T.MathUtils.lerp(a.x,p.x,t);
+        p.y=T.MathUtils.lerp(a.y,p.y,t*t*(2-t));
+        p.z=T.MathUtils.lerp(a.z,p.z+.0045,t);
+        const index=skin.vertex(p,1-.165*t*Number(seam),.25,tone);
+        row.push(index);
+        roots[j]![slot]=index;
+        if(seam)roots[j+1]![upper?3:29]=index;
+      }
+      skin.join(last,row);
+      last=row;
+    }
+    for(let j=0;j<4;j++){
+      const root=roots[j]!,a=skin.at(root[13]!),b=skin.at(root[19]!);
+      for(let k=-2;k<=2;k++){
+        p.lerpVectors(a,b,(k+3)/6);
+        p.z-=.0018-.00026*k*k;
+        const index=skin.vertex(p,.743,.31,tone);
+        root[16+k]=index;
+        roots[j+1]![(32-k)%32]=index;
+      }
+    }
+    const free=skin.mark();
+    for(const [j,{rows}] of digits.entries()){
+      last=roots[j]!;
+      for(const ring of rows){
+        const row=ring.map(({q,shade})=>skin.vertex(q,shade,.47,tone));
+        skin.join(last,row);
+        last=row;
+      }
+    }
+    skin.smooth(branch,free.v);
+    // The shin and arch already have their final loaded positions.
+    skin.smooth(start,start.v);
+    skin.finish();
   };
 }
 

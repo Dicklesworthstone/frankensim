@@ -25,9 +25,9 @@ export function repeat(parent:T.Group,count:number,make:(g:T.Group)=>void){
     return u;
   });
   const transform=new T.Object3D();
-  function put(i:number,p:T.Vector3,rx:number,light?:T.Color,yaw=0,length=1){
+  function put(i:number,p:T.Vector3,rx:number,light?:T.Color,yaw=0,length=1,height=1){
     transform.position.copy(p);transform.rotation.set(rx,yaw,0);
-    transform.scale.z=length;
+    transform.scale.set(1,height,length);
     transform.updateMatrix();
     for(const u of items){
       u.setMatrixAt(i,transform.matrix);
@@ -44,12 +44,59 @@ export function repeat(parent:T.Group,count:number,make:(g:T.Group)=>void){
   return {put,done,items};
 }
 
+function shoulders(keys:Course[],i:number){
+  const a=keys[i-1],b=keys[i+1],c=keys[i]!;
+  const x0=-.01131,x1=.01131;
+  const left=a?.ebony?a.x-c.x+.006:x0, right=b?.ebony?b.x-c.x-.006:x1;
+  return {x0,x1,left,right};
+}
+
+// The skin may spread beyond the played key over a stationary neighbour.
+// In the shared hand's frame (mm, Z up), undo each lever's rotation and
+// flatten only the protruding tissue against the nearest exposed face.
+// Blend the displacement at corners. This is geometric clearance only.
+export function keyClearance(keys:Course[]){
+  const caps=keys.map((key,i)=>{
+    const {x0,x1,left,right}=shoulders(keys,i);
+    return {x:key.x*1000,sharp:key.ebony,key:key.key,
+      x0:x0*1000,x1:x1*1000,left:left*1000,right:right*1000,s:0,c:1};
+  });
+  return (f:Frame)=>{
+    for(const b of caps){
+      b.s=(f.key.get(b.key)?.u[2]??0)/TOUCH;
+      b.c=Math.sqrt(1-b.s*b.s);
+    }
+    return (p:Float32Array|number[])=>{
+      for(let i=0;i<p.length;i+=3){
+        const x=p[i]!,y=p[i+1]!,z=p[i+2]!;
+        if(z>13||y<0||y>165)continue;
+        for(const b of caps){
+          const dx=x-b.x;
+          if(Math.abs(dx)>11.31)continue;
+          const d=246+(y-246)*b.c+z*b.s;
+          const h=(b.sharp?12:0)+(y-246)*b.s-z*b.c;
+          if(h<.0001||d<(b.sharp?50:.5)||d>(b.sharp?162:163))continue;
+          const l=b.sharp?-5.225:d<=48?b.x0:b.left;
+          const r=b.sharp?5.225:d<=48?b.x1:b.right;
+          if(dx<l||dx>r)continue;
+          const side=Math.min(dx-l,r-dx);
+          const front=d-(b.sharp?50:.5);
+          const m=Math.min(side,front,h);
+          const lift=Math.max(0,2*m-h),back=Math.max(0,2*m-front);
+          p[i]=x+(dx-l<r-dx?-1:1)*Math.max(0,2*m-side);
+          p[i+1]=y-back*b.c-lift*b.s;
+          p[i+2]=z-back*b.s+lift*b.c;
+          break;
+        }
+      }
+    };
+  };
+}
+
 function keytops(g:T.Group,m:Finishes,keys:Course[]){
   const batches=new Map<string,ReturnType<typeof repeat>>();
   const location=keys.map((c,i)=>{
-    const a=keys[i-1],b=keys[i+1];
-    const x0=-.01131,x1=.01131;
-    const left=a?.ebony?a.x-c.x+.006:x0, right=b?.ebony?b.x-c.x-.006:x1;
+    const {x0,x1,left,right}=shoulders(keys,i);
     const name=c.ebony?"sharp":[left.toFixed(5),right.toFixed(5)].join(",");
     let batch=batches.get(name);
     if(!batch){
@@ -650,7 +697,7 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
     let n=0,lifted=0;
     for(let i=0;i<88;i++){
       const c=keys[i]!,press=f.key.get(c.key),fly=f.hammer.get(c.key);
-      const q=press?.u[2]??0;
+      const q=f.dips?.[i]??press?.u[2]??0;
       const held=press && f.sample>=press.note.launch;
       dip[i]=q;
       const live=f.live?.get(c.key);
@@ -659,10 +706,14 @@ export function action(parent:T.Group,m:Finishes,keys:Course[]){
       const cut=solo!==undefined && solo!==i;
       if(h&&!cut){
         const keyLift=Math.max(0,tailHeight(c,q)-h.rest)*leverRatio;
-        const travel=live && !live.damped ? .010 : Math.max(.010*f.ledger[3]!,keyLift);
+        const travel=f.guides?.[i]??(live && !live.damped ? .010 : Math.max(.010*f.ledger[3]!,keyLift));
         h.rod.y=h.position.y=c.start.y+2*c.radius+travel;
         caps.put(lifted,h.position,0,undefined,h.yaw,(h.w+.006)/.046);
-        pads.put(lifted,h.position,0,undefined,h.yaw,h.w/.040);
+        // The loaded facing expands until it leaves the string. The
+        // cap travels with the rod, even during this unloading phase.
+        const recovery=f.guides?Math.min(travel,.0008):0;
+        p.copy(h.position);p.y-=recovery;
+        pads.put(lifted,p,0,undefined,h.yaw,h.w/.040,1+recovery/.008);
         p.copy(h.rod);p.y=flangeY+travel;
         toes.put(lifted,p,0);
         p.y+=.003;

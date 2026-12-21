@@ -86,7 +86,7 @@ function unpack(data:Field, magnitudes:ArrayLike<number>) {
   for(let i=0;i<data.length;i++) result[i]=data[i]!*magnitudes[i%magnitudes.length]!/32767;
   return result;
 }
-function at(data:ArrayLike<number>, width:number, ix:number, start:number=0, n=data.length/width) {
+function at(data:ArrayLike<number>, width:number, ix:number, start:number=0, n=data.length/width):Float32Array {
   const t=clamp(ix,0,n-1);
   const k=Math.floor(t), f=t-k, row=(k+start)*width;
   const b=k+1<n?row+width:row;
@@ -94,10 +94,29 @@ function at(data:ArrayLike<number>, width:number, ix:number, start:number=0, n=d
   for(let j=0;j<width;j++) point[j]=(1-f)*data[row+j]!+f*data[b+j]!;
   return point;
 }
+
+// The limbs are sampled at 2 kHz. Between samples interpolate the
+// contact channels only on the compressed part of a crossing. A straight
+// fade through the entire interval leaves a force in the open gap.
+function padAt(data:Float32Array,ix:number,arm:number,start=0,n=data.length/11){
+  const u=at(data,11,ix,start,n);
+  if(ix<=0||ix>=n-1||Number.isInteger(ix)||u[5]!+u[6]! === 0)return u;
+  const k=Math.floor(ix),a=11*(start+k),b=a+11;
+  const attached=(i:number)=>data[i+5]!+data[i+6]!>0;
+  if(attached(a)===attached(b))return u;
+  const on=attached(a)?a:b,off=on===a?b:a;
+  const part=on===a?1-(ix-k):ix-k;
+  const depth=data[on+5]!+data[on+6]!;
+  const gap=Math.max(0,arm*data[off+2]!-data[off]!);
+  const fraction=Math.max(0,part-(1-part)*gap/depth);
+  for(let j=4;j<=7;j++)u[j]=fraction*data[on+j]!;
+  return u;
+}
 type Span = {first:number;end:number;start:number;stop:number};
 export type Page = Awaited<ReturnType<typeof readPage>>;
 export type Frame = ReturnType<Page["at"]>&{
   live?: Map<number,{held:boolean;damped:boolean;hammerPositionM:number}>;
+  dips?: Float32Array;
 };
 export type Blow = {
   note:Note; t:number; hit:number; peak:number; clear:number; caught:number; fullEnd:number;
@@ -123,7 +142,8 @@ export async function readPage(model:Model,index:number) {
     const base=active[j+1]!, len=active[j+2]!;
     if(!note || note.end-note.start!==len*m.limbStep || (base+len)*11>limb.length)
       throw new Error("Unbound finger");
-    press.push({note,point:s=>at(limb,11,(s-note.start)/m.limbStep,base,len)});
+    const arm=(246-note.z)/226;
+    press.push({note,point:s=>padAt(limb,(s-note.start)/m.limbStep,arm,base,len)});
   }
   press.sort((a,b)=>a.note.start-b.note.start);
   const table=field("blows"), strokes=unpack(field("hammer"),field("hammerScale",15));
@@ -160,12 +180,13 @@ export async function readPage(model:Model,index:number) {
       }});
   }
   const ledger=field("ledger",19*n);
+  const heights=span.fields.guides?unpack(field("guides",88*n),[.008]):undefined;
   const qs=unpack(field("q",n*m.rank),field("qMax",m.rank));
   const speeds=field("dq",n*m.rank),rms=field("vRms",n*m.rank);
   const stored=field("energy",88*n);
   const wires=field("strings",24*n),amp=field("amplitude",12*n);
   const y=field("wire",12*n*m.stations);
-  const pedalAt=(s:number)=>at(foot,11,(s-start)/m.limbStep);
+  const pedalAt=(s:number)=>padAt(foot,(s-start)/m.limbStep,1);
   function frame(s:number, prefer?:number) {
     const t=clamp(s/m.step-first,0,n-1), k=Math.round(t);
     const handTime=(s-first*m.step)/step;
@@ -218,7 +239,8 @@ export async function readPage(model:Model,index:number) {
     const dq=speeds.subarray(k*m.rank,(k+1)*m.rank);
     const vrms=rms.subarray(k*m.rank,(k+1)*m.rank);
     return {sample:s,measured:(k+first)*m.step,palm:at(palm,8,handTime),angles:at(joint,30,handTime),key,edge,
-      hammer,contacting,foot,ledger:ledger.subarray(k*19,k*19+19),energy,wire,q,dq,vrms,
+      hammer,contacting,foot,guides:heights&&at(heights,88,t),
+      ledger:ledger.subarray(k*19,k*19+19),energy,wire,q,dq,vrms,
       note:chosen,press:press.find(p=>p.note===chosen),blow:flight.get(chosen.id)};
   }
   return {span,frame,index,flight,press,pedalAt,ledger,at:frame};

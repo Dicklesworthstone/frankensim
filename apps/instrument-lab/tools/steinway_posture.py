@@ -20,17 +20,15 @@ from steinway_trace import Action, HZ, LIMB
 
 # In each hand's local frame x points to the little finger, y up and z
 # away from the bench. Digit 1 starts at the saddle joint, the others
-# at the four metacarpophalangeal joints. See concert_action.rs.
-ROOT = np.array([[-34., -14., -44.], [-32., 1., 3.], [-10., 4., 8.],
-                 [12., 1., 4.], [32., -5., -6.]])
-LENGTH = np.array([[48., 36., 25.], [47., 26., 21.], [50., 31., 22.],
-                   [46., 30., 21.], [38., 22., 18.]])
-PULP = 6.5*np.array([1.2, 1., 1.04, .99, .9])
-LOW = np.deg2rad([-98, -43, -28, -19, -14])
-HIGH = np.deg2rad([16, 18, 23, 32, 54])
-YAW = np.deg2rad([-48, -10, -1, 5, 16])
-BEND = np.deg2rad([72, 105, 105, 105, 105])
-COUPLE = np.array([.69, .6, .6, .6, .6])
+# at the four metacarpophalangeal joints. The moment arms, contact
+# sites and link inertia must see the same reach as the drawn hand.
+CARD = Path(__file__).resolve().parents[3]/"data/anatomy/human/pressing_hand.json"
+SHAPE = np.asarray(json.loads(CARD.read_text()))
+ROOT = SHAPE[:, 5:8].copy()
+LENGTH = SHAPE[:, :3].copy()
+PULP = 6.5*SHAPE[:, 4]
+LOW, HIGH, YAW, BEND = np.deg2rad(SHAPE[:, 8:12].T)
+COUPLE = SHAPE[:, 12].copy()
 KNOT = .05
 ANGLE = 65.
 
@@ -41,7 +39,9 @@ def opposition(abduction):
     This chosen thumb opposition leaves the pad fixed and carries the
     metacarpal radially around the saddle-to-pad line.
     """
-    return np.clip(1.24*(abduction+np.deg2rad(38)),0.,np.deg2rad(62))
+    # With the palm facing the support the first metacarpal is
+    # already rotated. Continue the opposition as the thumb tucks.
+    return np.clip(.60+.54*(abduction+.65),.18,.98)
 
 
 def arc(digit, flex):
@@ -92,7 +92,7 @@ def rowmap(matrix, weight):
     return matrix.multiply(np.broadcast_to(weight, matrix.shape[0])[:, None]).tocsr()
 
 
-def fit(seq, begin, launch, end, *, measured=None, rounds=17):
+def fit(seq, begin, launch, end, *, measured=None, rounds=17, fixed=False):
     # Sample both ends and several points of every hold. A fast change
     # in the middle of a sustaining chord must not break contact.
     n = len(seq)
@@ -108,10 +108,11 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
     rear = np.zeros(n,dtype=bool)
     # Keep the held A between its sharps as the thumb and little finger
     # move up to the two C sharps. Likewise the E beneath the B flat.
-    rear |= np.array([f["id"] in ("1418","4119") for f in seq])
+    rear |= np.array([f["id"] in ("1418","4110","4119") for f in seq])
     for i in np.flatnonzero(black & (d==0)):
         rear |= (abs(launch-launch[i])<.046)&(side==side[i])&~black&(d>0)&(d<4)
-    z[rear] = 68.
+    if not fixed:
+        z[rear] = 68.
     top = black*12 + PULP[d]
     times, ids, tilt, compression = [], [], [], []
     for i in range(n):
@@ -119,7 +120,11 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
         # span. Resolve the interior of that turn during a held chord.
         step = KNOT/4 if measured is not None else .030
         h = np.linspace(launch[i], end[i], max(2, 1+int(np.ceil((end[i]-launch[i])/step))))
-        instants = np.r_[begin[i], (begin[i]+launch[i])*.5, h]
+        # The loading phase can itself span a full knot. In a reversal
+        # at a leap the most abducted pose can precede let-off even on
+        # a short note. Resolve it at least as well as the hold.
+        count = max(2,int(np.ceil((launch[i]-begin[i])/step)))
+        instants = np.r_[np.linspace(begin[i],launch[i],count,endpoint=False),h]
         if measured is not None:
             # Include peak compression near the landing in addition to
             # the release. An intercepted key need not start at the top.
@@ -136,7 +141,10 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
             tilt.extend(dip/226.)
             compression.extend(travel-measured.notes["arm"][i]*dip)
         else:
-            phase = np.r_[0., .45, np.ones(len(h))]
+            # Before the force solve, interpolate the nominal half-stroke
+            # at every approach sample, including slow, soft arrivals.
+            phase = np.r_[np.interp(np.arange(count)/count,
+                                    [0.,.5,1.],[0.,.45,1.]),np.ones(len(h))]
             tilt.extend(phase*(10./226.))
             compression.extend(phase*2.4)
         times.extend(instants)
@@ -182,7 +190,7 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
     # During a rest, lift and open space for the other hand to pass.
     # A fraction of a second away from either contact is a full rest.
     retreat = np.interp(coverage,[0.,.25,1.],[1.,.35,0.])
-    baseline = np.r_[np.asarray(init)+68.*retreat, 50.+19.*retreat,
+    baseline = np.r_[np.asarray(init)+68.*retreat, 58.+12.*retreat,
                      -18.-17.*retreat, np.zeros(k), x, z]
     u = baseline.copy()
 
@@ -226,7 +234,7 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
     # starts its next turn in these curled inner voices.
     for i, choice in enumerate(seq):
         note = choice["id"]
-        if note in ("619","4110"):
+        if note == "619":
             upper[4*k+n+i] = 28.
         if note in ("303","1180","2977","4619"):
             upper[4*k+n+i] = 36.
@@ -279,7 +287,20 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
 
         local(length-np.clip(length,shortest+1.,longest-1.7),
               dx/length,dy/length,dz/length,weight)
-        local(length-.85*longest,dx/length,dy/length,dz/length,.028)
+        if fixed and iteration>=10:
+            # At a locked octave the comfortable margin can be impossible
+            # even when every true limit is feasible. In that last mm
+            # favour a reachable finger over padding either side of it.
+            local(length-np.clip(length,shortest+.12,longest-.12),
+                  dx/length,dy/length,dz/length,weight*16.)
+            for angle, sign in ((LOW+.005,-1), (HIGH-.005,1)):
+                gx,gz = np.cos(angle[digit]),-np.sin(angle[digit])
+                r = gx*dx + gz*dz
+                local(np.where(sign*r<0,0.,r),gx,0.,gz,weight*16.)
+        # A thumb landing on its radial edge has a much shallower bend
+        # than a fingertip striking nearly vertically. Let a wide reach
+        # override either preference without extending a phalanx.
+        local(length-np.where(digit==0,.928,.855)*longest,dx/length,dy/length,dz/length,.028)
         # A curled-under nail cannot transmit a normal blow. Keep the
         # endpoint clear of the zero moment arm under the knuckles.
         reach = np.hypot(dx,dz)
@@ -333,11 +354,19 @@ def fit(seq, begin, launch, end, *, measured=None, rounds=17):
         J = sp.vstack(J,format="csr")
         # Damp changes of active set when a fingertip is just inside
         # either its curl or its extension limit.
-        step = spsolve((J.T@J+bound*(.002+.012*weight**2)).tocsc(),
+        # Rendering a performance already solved at these exact lever arms
+        # locks both landing coordinates. Eliminate them from the normal
+        # equations so a wrist cannot trade error against a different key dip.
+        if fixed:
+            J = J[:, :4*k]
+        size = J.shape[1]
+        step = spsolve((J.T@J+bound[:size,:size]*(.002+.012*weight**2)).tocsc(),
                        J.T@np.concatenate(values))
         limit = 35. if iteration<4 else (12. if iteration<10 else 3.)
-        u -= np.clip(step,-limit,limit)*(.8 if iteration<rounds-2 else .62)
+        u[:size] -= np.clip(step,-limit,limit)*(.8 if iteration<rounds-2 else .62)
     ctrl = u[:4*k].reshape(4,k).T
+    if fixed:
+        return knots, ctrl, *coords(seq)
     x,z = np.clip(u[4*k:],lower[4*k:],upper[4*k:]).reshape(2,n)
     return knots, ctrl, x*side, z
 
@@ -349,9 +378,15 @@ def palms_at(knots, ctrl, t, side):
     return np.where((side>0)[:,None],right,left)
 
 
-def rehearse(plan, dest, stop, measured=None):
+def rehearse(plan, dest, stop, measured=None, fixed=False):
     choices = json.loads((plan/"fingers.json").read_text())[:stop]
-    a = np.loadtxt(plan/"intent.csv", delimiter=",", skiprows=1, ndmin=2)[:stop,:9]
+    raw = np.loadtxt(plan/"intent.csv", delimiter=",", skiprows=1, ndmin=2)[:stop]
+    if raw.shape[1] not in (9, 10, 12, 13, 14):
+        raise ValueError("unknown gesture format")
+    # A plan without an individual withdrawal still round-trips through
+    # the original thirteen-column articulated action reader.
+    timed = raw.shape[1] in (10, 14)
+    a = raw[:, :9].copy()
     launch = a[:,3]
     begin = launch - (.056/a[:,5] + .017 + a[:,8]*.12)
     end = a[:,4]+.012
@@ -364,7 +399,13 @@ def rehearse(plan, dest, stop, measured=None):
         begin = measured.notes["start"]/HZ
         end = begin + np.array([np.flatnonzero(measured[i][:,4]>0.)[-1]+1
                                 for i in range(len(choices))])*LIMB/HZ
-    knots, ctrl, x, z = fit(choices,begin,launch,end,measured=measured)
+    if fixed:
+        if measured is None or raw.shape[1] not in (13,14):
+            raise ValueError("locked landings need an articulated plan and matching action")
+        if np.max(abs(coords(choices)[1] - a[:,8]*1000.)) > 1.e-6:
+            raise ValueError("the lever arms have changed since this plan was solved")
+    knots, ctrl, x, z = fit(choices,begin,launch,end,measured=measured,fixed=fixed,
+                            rounds=23 if fixed else 17)
     d = np.array([f["digit"]-1 for f in choices])
     side = np.array([SIGN[f["hand"]] for f in choices])
     black = np.array([f["key"]%12 in BLACK for f in choices])
@@ -403,9 +444,15 @@ def rehearse(plan, dest, stop, measured=None):
     with (dest/"intent.csv").open("x") as file:
         writer = csv.writer(file,lineterminator="\n")
         writer.writerow(["index","key","digit","launch_s","release_s","goal_m_s",
-                         "hammer_kg","offset_m","depth_m","pitch1","pitch2","pitch3","opposition"])
-        for row,angles,r in zip(a,pitch,roll):
-            writer.writerow([*map(int,row[:3]),*row[3:],*angles,r])
+                         "hammer_kg","offset_m","depth_m","pitch1","pitch2","pitch3","opposition"]
+                        + (["withdraw_s"] if timed else []))
+        for i,(row,angles,r) in enumerate(zip(a,pitch,roll)):
+            tail = [raw[i,-1]] if timed else []
+            # Preserve the original joint command and force calculation.
+            if fixed:
+                writer.writerow([*map(int,row[:3]),*raw[i,3:13],*tail])
+            else:
+                writer.writerow([*map(int,row[:3]),*row[3:],*angles,r,*tail])
     with (dest/"fingers.json").open("x") as file:
         json.dump(choices,file,separators=(",",":"))
     with (dest/"posture.npz").open("xb") as file:
@@ -420,5 +467,7 @@ if __name__ == "__main__":
     cli.add_argument("out",type=Path)
     cli.add_argument("--limit",type=int)
     cli.add_argument("--action",type=Path)
+    cli.add_argument("--fixed-landings",action="store_true",
+                     help="refit wrists to solved contacts, retaining every original stroke")
     args = cli.parse_args()
-    rehearse(args.plan,args.out,args.limit,Action(args.action) if args.action else None)
+    rehearse(args.plan,args.out,args.limit,Action(args.action) if args.action else None,args.fixed_landings)

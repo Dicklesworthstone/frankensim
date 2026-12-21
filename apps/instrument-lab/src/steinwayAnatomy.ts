@@ -3,10 +3,14 @@
 // of the hand are carried in the recital, not inferred from the note name.
 import * as T from "three";
 import {Surface,sleeve,anatomyLayer,type Layer} from "./celloHands";
-import {handTendons,keyHand} from "./steinwaySkin";
+import {armPose} from "./anatomy/arm.js";
+import {makeHandView} from "./anatomy/hand.js";
+import human from "../../../data/anatomy/human/hand.json" with {type:"json"};
+import {handTendons} from "./steinwaySkin";
 import type {Hand, DigitChain} from "./celloAnatomy";
 import {v} from "./steinwayCraft";
-import {angle,black,leverTop} from "./steinwayAction";
+import {angle,black,keyClearance,leverTop} from "./steinwayAction";
+import type {Course} from "./steinwayHarp";
 import {clamp,type Frame,type Model} from "./steinwayTrace";
 
 export type {Layer};
@@ -87,7 +91,7 @@ function palm(meta:Palette,f:Frame,hand:number){
       // Opposition rotates the thumb about the saddle-to-pad line.
       // The z reflection between mm and stage coordinates reverses roll.
       const axis=centre.clone().sub(root).normalize();
-      const roll=-s*clamp(1.24*(yaw+38*rad),0,62*rad);
+      const roll=-s*clamp(.60+.54*(yaw+.65),.18,.98);
       for(const x of [pip,dip])x.sub(root).applyAxisAngle(axis,roll).add(root);
       side.applyAxisAngle(axis,roll);
     }
@@ -113,42 +117,72 @@ function palm(meta:Palette,f:Frame,hand:number){
   return {wrist,axis:v(s*d,0,-c),digits:rays.map(x=>x.chain),centres:rays.map(x=>x.centre),saddle:rays[4]!.chain.origin};
 }
 
-// Project the forearm towards a relaxed, slightly outboard elbow on the
-// intersection circle of the two bone lengths. The two shoulders share
-// the same trunk translation. These proximal joints are kinematic.
+// Kinematic shoulders share a lateral weight shift. The shared adult
+// arm uses millimetres, with the elbow guided down and out to the side.
 function arm(p:ReturnType<typeof palm>,shoulder:T.Vector3,s:number):Hand{
-  const upper=.312,lower=.267;
   const {wrist,digits,saddle}=p;
-  const axis=wrist.clone().sub(shoulder),span=axis.length();
-  axis.normalize();
-  const trace=(upper*upper-lower*lower+span*span)/(2*span);
-  const radius=Math.sqrt(Math.max(0,upper*upper-trace*trace));
-  const centre=shoulder.clone().addScaledVector(axis,trace);
-  const pole=wrist.clone().addScaledVector(p.axis,-lower).sub(centre);
-  pole.x+=.055*s;pole.y-=.18;
-  pole.addScaledVector(axis,-pole.dot(axis)).normalize();
-  const elbow=centre.addScaledVector(pole,radius);
+  const anchor=wrist.clone().multiplyScalar(1000);
+  const guide=anchor.clone().addScaledVector(p.axis,-267).add(v(s*55,-180,0));
+  const {elbow}=armPose(anchor,shoulder.clone().multiplyScalar(1000),guide);
+  elbow.multiplyScalar(.001);
   return {digits,saddle,wrist,elbow,shoulder};
 }
 
 export function playerPose(meta:Palette,f:Frame){
   const a=palm(meta,f,0),b=palm(meta,f,1);
   const shift=(a.wrist.x+b.wrist.x)*.35;
-  let z=.395;
-  for(const [p,x] of [[a,shift-.182],[b,shift+.182]] as const){
-    const depth=Math.sqrt(Math.max(.01,.561**2-(p.wrist.x-x)**2-(.306-p.wrist.y)**2));
-    z=Math.min(z,p.wrist.z+depth);
-  }
+  const z=.395;
   const left=arm(a,v(shift-.182,.306,z),-1),right=arm(b,v(shift+.182,.306,z),1);
   return {left,right,centres:[a.centres,b.centres]};
 }
 
-export function pianist(parent:T.Group,meta:Palette) {
+export function pianist(parent:T.Group,meta:Palette,keys:Course[]) {
   const group=new T.Group();
   group.name="Pianist";
   parent.add(group);
-  const tissue=new Surface(group,.56),nails=new Surface(group,.31);
-  const cloth=new Surface(group,.91,true);
+  const inside=new T.Group();
+  group.add(inside);
+  const tissue=new Surface(inside,.56),nails=new Surface(inside,.31);
+  const cloth=new Surface(inside,.91,true);
+  // Light the dissection from within the action. The hands still shade
+  // the keys and one can see the contact patch under each loaded pad.
+  inside.traverse(o=>o.receiveShadow=false);
+  // The shared skin's frame is millimetres with Z up. It expects the
+  // thumb first. Use the same joint centres as the two cutaway layers.
+  const shared=new T.Group();
+  const draw=makeHandView(shared);
+  const clearance=keyClearance(keys);
+  group.add(shared);
+  shared.scale.setScalar(.001);
+  shared.rotation.x=-Math.PI/2;
+  shared.traverse(o=>{if(o instanceof T.Mesh&&o.material.transparent)o.castShadow=false;});
+  const bones=meta.length.map((links,d)=>{
+    const bone=links.map(mm=>mm*.001);
+    bone[15]=human.digits[d]!.nail_mm.thickness*.001;
+    bone[17]=meta.pulp[d]!*.001;
+    bone[18]=bone[19]=human.callus_m.right;
+    return bone;
+  });
+  function place(pose:ReturnType<typeof playerPose>,f:Frame){
+    const mm=(p:T.Vector3)=>v(1000*p.x,-1000*p.z,1000*p.y);
+    const hands=[pose.left,pose.right];
+    const arms=hands.map(h=>({shoulder:mm(h.shoulder),wrist:mm(h.wrist),elbow:mm(h.elbow)}));
+    const poses=hands.flatMap(({digits},index)=>[4,0,1,2,3].map((k,d)=>{
+      const left=index===0;
+      const c=digits[k]!,n=c.normal;
+      const tip=mm(c.tip);
+      const axis=tip.clone().sub(mm(c.dip)).normalize();
+      const side=mm(c.across).normalize().multiplyScalar(left?1:-1);
+      const depth=1000*c.probe.depth;
+      const active=c.probe.mask!==0;
+      const support=active?(x:number,y:number)=>1000*c.contact.y-((x-1000*c.contact.x)*n.x-(y+1000*c.contact.z)*n.z)/n.y:undefined;
+      return {id:index*5+d,d,bone:bones[d]!,left,shortNail:true,opposed:false,palmDown:true,active,pressure:c.probe.force,
+        nailRoll:d?0:(left?.52:-.52),indent:depth,support,deep:c.probe.pulls[0],shallow:0,ligament:0,nailBend:0,
+        joints:[mm(c.origin),mm(c.pip),mm(c.dip),tip].map(x=>x.toArray()),
+        along:axis.toArray(),bend:axis.clone().cross(side).toArray()};
+    }));
+    draw({poses,arms,conform:clearance(f)},false);
+  }
   let sample=-1,mode:Layer|undefined;
   let pose:ReturnType<typeof playerPose>|undefined;
   function update(f:Frame,layer:Layer,visible:boolean){
@@ -156,14 +190,14 @@ export function pianist(parent:T.Group,meta:Palette) {
     if(!visible||(f.sample===sample && layer===mode))return;
     sample=f.sample;mode=layer;
     pose=playerPose(meta,f);
+    shared.visible=layer==="skin";
+    inside.visible=!shared.visible;
+    if(shared.visible){place(pose,f);return;}
     tissue.begin();nails.begin();cloth.begin();
     for(const [i,hand] of [pose.left,pose.right].entries()){
       const centres=pose.centres[i]!;
-      if(layer==="skin")keyHand(tissue,nails,hand,centres,i?1:-1,meta.radii,meta.pulp);
-      else{
-        anatomyLayer(tissue,hand,false,hand.digits.map((c,j)=>({side:c.across,end:centres[j]!})));
-        if(layer==="tendons")handTendons(nails,hand,centres,i?1:-1,meta.radii,meta.pulp);
-      }
+      anatomyLayer(tissue,hand,false,hand.digits.map((c,j)=>({side:c.across,end:centres[j]!})));
+      if(layer==="tendons")handTendons(nails,hand,centres,i?1:-1,meta.radii,meta.pulp);
       sleeve(cloth,hand);
     }
     tissue.finish();nails.finish();cloth.finish();

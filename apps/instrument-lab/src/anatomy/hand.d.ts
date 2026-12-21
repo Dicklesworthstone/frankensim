@@ -1,0 +1,17 @@
+import type {Group,Vector3} from "three";
+
+// Joint and contact coordinates in millimetres, Z up. Loads in newtons.
+type Ray={
+  id:number; d:number; left:boolean; bone:number[];
+  joints:number[][]; along:number[]; bend:number[];
+  opposed:boolean; shortNail:boolean; nailRoll?:number; slope?:number;
+  palmDown?:boolean;
+  active:boolean; pressure:number; indent:number; nailBend:number;
+  deep:number; shallow:number; ligament:number;
+  support?:(x:number,y:number)=>number;
+};
+export function makeHandView(group:Group):(grip:{
+  poses:Ray[];
+  conform?:(positions:number[]|Float32Array)=>void;
+  arms:{shoulder:Vector3;wrist:Vector3;elbow:Vector3}[];
+},cut:boolean)=>void;

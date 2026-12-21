@@ -228,7 +228,7 @@ export function cabinet(parent:T.Group,m:Finishes){
     }
   });
   const trapwork=group(parent);
-  assemble(trapwork,g=>lyre(g,m));
+  const housing=assemble(trapwork,g=>lyre(g,m));
   const pedals=[-PEDAL_X,0,PEDAL_X].map(x=>{
     const pivot=group(trapwork);
     pivot.position.copy(PEDAL_AXIS);pivot.position.x=x;
@@ -249,7 +249,7 @@ export function cabinet(parent:T.Group,m:Finishes){
       rod.position.z=PEDAL_AXIS.z-arm*Math.cos(pivot.rotation.x);
     };
   });
-  return {shell,desk,lid,prop,pedals,trapwork};
+  return {shell,desk,lid,prop,pedals,trapwork,housing};
 }
 
 export function hall(parent:T.Group) {

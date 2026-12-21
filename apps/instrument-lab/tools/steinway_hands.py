@@ -22,13 +22,13 @@ from steinway_posture import (ANGLE, BEND, COUPLE, HIGH, LENGTH, LOW, PULP, ROOT
 from steinway_trace import Action, HZ, LIMB
 
 # Web of the thumb, proximal, middle and distal soft envelopes (mm).
-RADIUS = np.array([[12., 10.4, 9., 7.8], [9., 8.5, 7., 6.5],
-                   [9.4, 8.6, 7.2, 6.76], [8.7, 8.2, 7., 6.435],
-                   [7.5, 7., 6.2, 5.85]])
+RADIUS = np.array([[12., 11.4, 9.6, 7.8], [9.7, 9.2, 7.5, 6.5],
+                   [10., 9.55, 7.8, 6.76], [9.5, 9., 7.35, 6.435],
+                   [8.4, 8., 6.55, 5.85]])
 # Rest over five neighbouring notes. The wider stance used to seed chord
 # selection is too extended for a hand with no load or impending reach.
-SPREAD = np.deg2rad([-26., -5., -1., 2., 7.])
-NEUTRAL = np.deg2rad([32., 51., 57., 56., 51.])
+SPREAD = np.deg2rad([-22., -4., -1., 1., 4.])
+NEUTRAL = np.deg2rad([19., 41., 46., 46., 38.])
 UP = np.deg2rad([-48., -43., -43., -43., -43.])
 DOWN = np.deg2rad([60., 83., 83., 83., 83.])
 
@@ -61,10 +61,24 @@ def ease(t):
     return t*t*(3.-2.*t)
 
 
+def free_height(depth, d):
+    # Float close to the naturals in front of the sharps. At the rear
+    # the neighbouring raised keys need another 12 mm of clearance.
+    # The outside digits lie lower in the relaxed hand.
+    return PULP[d] + (3., 5., 6., 5., 4.)[d] + 12*ease((depth-32)/20)
+
+
 def neutral(palm, d):
     dx, dy = arc(d, NEUTRAL[d])
-    height = palm[:, 1] + ROOT[d, 1] - PULP[d] - 19
-    pitch = np.arcsin(np.clip(height/np.hypot(dx, dy), -.99, .99)) - np.arctan2(dy, dx)
+    turn = palm[:, 3] / ANGLE
+    z = palm[:, 2] - ROOT[d, 0]*np.sin(turn) + ROOT[d, 2]*np.cos(turn)
+    length = np.hypot(dx, dy)
+    reach = length
+    for _ in range(3):
+        depth = z + reach*np.cos(turn+SPREAD[d])
+        height = palm[:, 1] + ROOT[d, 1] - free_height(depth, d)
+        reach = np.sqrt(np.maximum(1., length**2-height**2))
+    pitch = np.arcsin(np.clip(height/length, -.99, .99)) - np.arctan2(dy, dx)
     return np.column_stack((np.full(len(palm), SPREAD[d]), pitch, np.full(len(palm), NEUTRAL[d])))
 
 
@@ -133,7 +147,34 @@ class Player:
             else:
                 self.angle[:,k] = neutral(self.palm[:,k//5], k%5)
                 self.free[:,k] = 1.
+        self.coarticulate()
+        for k in range(10):
             self.position(k)
+
+    def coarticulate(self):
+        """Relax the free fingers toward a common hand shape.
+
+        Expert players can move adjacent fingers independently, and
+        the motion of the idle fingers varies with the passage. See
+        Furuya et al., doi:10.1152/jn.00378.2011. The amount of shared
+        flexion in mid-flight and its duration are choices for this
+        player. The thumb opposes separately. Endpoints in contact
+        and their approach and release velocities are hard constraints.
+        """
+        # Work on a copy so the result is independent of finger order.
+        posture = gaussian_filter1d(self.angle,.028*self.rate,axis=0,mode="nearest")
+        for a,b,coupling in ((1,2,.13),(2,3,.24),(3,4,.19)):
+            for hand in (0,5):
+                i,j = hand+a,hand+b
+                extension = posture[:,j]-posture[:,i]
+                # Keep the resting fan. Share flexion more than spread.
+                extension[:,0] -= SPREAD[b]-SPREAD[a]
+                extension[:,0] *= .45
+                extension[:,2] -= NEUTRAL[b]-NEUTRAL[a]
+                step = coupling*np.clip(extension,-.52,.52)
+                self.angle[:,i] += self.free[:,i,None]*step
+                self.angle[:,j] -= self.free[:,j,None]*step
+        self.angle -= np.deg2rad(self.limits())*(self.source<0)[:,:,None]
 
     def palms_at(self, t, side):
         # Natural rest at the lead-in and after the final release.
@@ -200,8 +241,10 @@ class Player:
         apex = np.maximum(start_pad[:,1],end_pad[:,1])
         room = np.minimum(1.,gap/.074)
         lift = np.minimum(1., span/27.+.32)
-        peak = apex + (19+PULP[d]-apex)*room*lift
-        peak = np.where(before|after|(gap>.18),19+PULP[d],peak)
+        idle = forward(palm,d,rest,side)[:,3,1]
+        clearance = free_height(np.maximum(start_pad[:,2], end_pad[:,2]), d)
+        peak = apex + np.maximum(3.,clearance-apex)*room*lift
+        peak += (idle-peak)*ease((gap-.115)/.15)
         lift_time = np.minimum(.045,gap*.47)
         approach_time = np.minimum(.071,gap*.53)
         a1 = np.clip((t-a)/lift_time,0.,1.)
