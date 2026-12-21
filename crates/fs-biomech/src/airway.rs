@@ -62,6 +62,7 @@ impl AdultAirway {
 pub struct Thorax {
     card: Chest,
     resistance: f64,
+    expiratory_effort: f64,
     pub left: f64,
     pub right: f64,
     pub recoil: f64,
@@ -87,12 +88,26 @@ impl Thorax {
         Some(Self {
             card,
             resistance: rl * rr / (rl + rr),
+            expiratory_effort: 8000.,
             left: card.left_fraction * card.initial,
             right: (1. - card.left_fraction) * card.initial,
             recoil: (card.initial - card.resting) / card.compliance,
             muscle: 0.,
             net: 0.,
         })
+    }
+
+    /// Initialise from static maximal expiratory mouth pressure (Pa)
+    /// at total lung capacity. Recoil already contributes to this
+    /// measurement. Use only the remaining muscle pressure as effort.
+    pub fn from_mep(card: Chest, pressure: f64) -> Option<Self> {
+        let mut thorax = Self::new(card)?;
+        let effort = pressure - (card.capacity - card.resting) / card.compliance;
+        if !effort.is_finite() || effort <= 0. {
+            return None;
+        }
+        thorax.expiratory_effort = effort;
+        Some(thorax)
     }
 
     pub fn descent(&self) -> f64 {
@@ -103,7 +118,7 @@ impl Thorax {
     /// Approaching residual volume limits available expiratory pressure.
     pub fn limit(&self) -> f64 {
         let support = ((self.left + self.right) / 0.001).clamp(0., 1.);
-        (self.recoil + 8000. * support - self.resistance * self.net).max(0.)
+        (self.recoil + self.expiratory_effort * support - self.resistance * self.net).max(0.)
     }
 
     /// Positive root of s = R Q + rho/2 (Q/CdA)^2 for an inspiratory effort
@@ -531,6 +546,29 @@ mod tests {
         assert!((chest.left + chest.right - 0.003).abs() < 1e-15);
         assert!((chest.descent() - 0.032).abs() < 1e-12);
         assert_eq!(chest.inspiration(500., 0.), 0.);
+    }
+
+    #[test]
+    fn g1_static_mouth_pressure_includes_recoil_once() {
+        let mut card = AdultAirway::load().unwrap().chest;
+        card.initial = card.capacity;
+        let mep = 14_000.;
+        let mut chest = Thorax::from_mep(card, mep).unwrap();
+        assert!((chest.limit() - mep).abs() < 1e-10);
+        // Expel 0.3 L through a resistance trainer, then close the port.
+        for _ in 0..1000 {
+            chest.advance(0.001, 0.0003, 0., 0., 0.);
+        }
+        let sealed = mep - 0.0003 / card.compliance;
+        assert!(chest.limit() < sealed);
+        // Allow the two unequal compartments and mean flow to settle.
+        for _ in 0..4000 {
+            chest.advance(0.001, 0., 0., 0., 0.);
+        }
+        assert!((chest.limit() - sealed).abs() < 1e-7);
+        for bad in [0., 1., f64::INFINITY, f64::NAN] {
+            assert!(Thorax::from_mep(card, bad).is_none());
+        }
     }
 
     #[test]

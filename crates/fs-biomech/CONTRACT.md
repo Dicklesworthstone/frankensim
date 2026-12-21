@@ -145,6 +145,13 @@ the mouthpiece and returns flow. G1 compares redistribution against the
 closed-form exponential and checks conservation. The study card in
 `data/anatomy/human/airway.json` names the estimates and their sources.
 
+`Thorax::new` assumes an active expiratory pressure of 8 kPa.
+`Thorax::from_mep` takes a static mouth pressure measured at total lung
+capacity, subtracts the elastic contribution there and uses the remainder
+as available effort. In both cases recoil and resistive pressure loss
+follow the current volumes and flow. G1 checks the sealed pressure before
+and after a known displacement. This does not predict individual endurance.
+
 `Lip` closes against a moving surface. `OralSeal` couples two such masses
 to the jaw and a tongue blade. G0 checks no tensile contact, occlusion
 and release. Use seconds, metres, m³/s and Pa, finite signed effort from
