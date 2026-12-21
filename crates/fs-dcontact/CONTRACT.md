@@ -13,6 +13,16 @@ LCP, no bespoke scheme).
 
 ## Public types and semantics
 
+- `Trace::relative_row` assembles the difference of two local normal
+  displacement maps in a caller-budgeted generalized basis. Overlapping
+  columns accumulate. The transpose distributes a reaction by virtual work.
+  An empty trace represents a fixed support. `Obstacle::spherical_point`
+  accepts this row or an independently assembled one, a signed clearance in
+  metres, reduced modulus in Pa and effective radius in metres. It uses unit
+  point measure and the existing unilateral power potential with exponent
+  3/2. This is local elastic half-space contact with spherical relative
+  curvature. The G1/G3 press fixture checks clearance, equal and opposite
+  reactions, dissipative work and invariance under carriage motion.
 - `Obstacle` — collocation matrix `Phi[i][k]`, per-point gaps and
   physical quadrature measures, shared `(K, alpha)` power law with a PROVENANCE
   string (logged, never invented; receipted construction via

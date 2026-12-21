@@ -16,10 +16,10 @@ or supply a cell description to `LiveDiaphragms::from_params`.
   surface at the declared receiver. Both clocks are integer multiples of
   48 kHz. The audio boundary only scales the two pressures by a declared
   full scale and counts overs.
-- `surface::sphere_contact` subtracts two arbitrary displacement traces.
-  The transpose maps the contact force back to the coordinates. The contact
-  owner evaluates elastic or dissipative Hertz contact. The negative and
-  positive traces can overlap. The solver accepts 1 to 256 coordinates.
+- `surface::sphere_contact` supplies the impact solver's 256-coordinate
+  budget, zero clearance and optional normal loss to `fs_dcontact`.
+  `Trace::relative_row` subtracts the two displacement traces even when
+  they overlap. `Obstacle::spherical_point` supplies the Hertz potential.
 - The reference assembly uses two circular films, their compression-weighted
   uniform gas spring and a free impactor. A piecewise-linear radius profile,
   density, pivot and contact station set inertia. Radius and reduced modulus

@@ -4,11 +4,8 @@
 
 use crate::params::Refusal;
 use fs_couple::pcm_wav::baffled::SurfaceSample;
-use fs_dcontact::Obstacle;
-
-#[path = "../../fs-dcontact/src/hertz_sphere.rs"]
-mod hertz_sphere;
-pub use hertz_sphere::EXPONENT as HERTZ_ALPHA;
+use fs_dcontact::{Obstacle, hertz_sphere};
+pub use fs_dcontact::{Trace, hertz_sphere::EXPONENT as HERTZ_ALPHA};
 
 /// Barycentric nodal integration of a piecewise-linear field on an oriented
 /// planar triangle mesh. The weights integrate constants and affine fields
@@ -67,15 +64,6 @@ pub fn radiation_samples(
     Ok(surface)
 }
 
-/// A local displacement trace in a larger system of generalized coordinates.
-/// Its transpose maps a normal reaction back into generalized forces by
-/// virtual work. Both sides may be deformable, including on the same body.
-#[derive(Clone, Copy)]
-pub struct Trace<'a> {
-    pub offset: usize,
-    pub coefficients: &'a [f64],
-}
-
 /// Hertz sphere/plane contact at zero reference separation. A positive
 /// relative displacement closes the gap. The obstacle owner supplies both
 /// the potential and the optional Hunt–Crossley dissipation.
@@ -87,56 +75,35 @@ pub fn sphere_contact(
     radius_m: f64,
     loss_s_m: f64,
 ) -> Result<Obstacle, Refusal> {
-    if !(1..=fs_couple::render::plate::impact::MAX_IMPACT_MODES).contains(&dofs) {
-        return Err(Refusal::new(
-            "mechanics_refused",
-            "contact row outside impact solver budget",
-        ));
-    }
-    let mut row = vec![0.0; dofs];
-    for (side, sign) in [(positive, 1.0), (negative, -1.0)] {
-        let end = side.offset.saturating_add(side.coefficients.len());
-        let Some(fields) = row.get_mut(side.offset..end) else {
-            return Err(Refusal::new(
-                "mechanics_refused",
-                "contact trace exceeds the coordinate range",
-            ));
-        };
-        for (value, shape) in fields.iter_mut().zip(side.coefficients) {
-            *value += sign * shape;
-        }
-    }
-    if row.iter().all(|x| *x == 0.0) {
-        return Err(Refusal::new(
-            "mechanics_refused",
-            "contact has no relative motion",
-        ));
-    }
-    let stiffness = sphere_stiffness(effective_modulus_pa, radius_m)?;
-    Obstacle::new(
+    let row = positive
+        .relative_row(
+            negative,
+            dofs,
+            fs_couple::render::plate::impact::MAX_IMPACT_MODES,
+        )
+        .map_err(|e| Refusal::new("mechanics_refused", e.to_string()))?;
+    Obstacle::spherical_point(
         row,
-        1,
-        dofs,
-        vec![0.0],
-        vec![1.0],
-        stiffness,
-        HERTZ_ALPHA,
+        0.0,
+        effective_modulus_pa,
+        radius_m,
         format!("Hertz sphere on plane, E_eff={effective_modulus_pa} Pa, R={radius_m} m"),
     )
-    .and_then(|o| o.with_internal_loss(loss_s_m))
+    // The row is already checked and clearance is fixed. A rejected Hertz
+    // property still belongs to the browser's impactor input, not the loss law.
+    .map_err(|e| Refusal::new("stick_refused", e.to_string()))?
+    .with_internal_loss(loss_s_m)
     .map_err(|e| Refusal::new("mechanics_refused", e.to_string()))
 }
 
 /// The force coefficient in N/m^(3/2), E* is the reduced modulus.
 pub fn sphere_stiffness(effective_modulus_pa: f64, radius_m: f64) -> Result<f64, Refusal> {
-    let stiffness = hertz_sphere::coefficient(effective_modulus_pa, radius_m);
-    if !stiffness.is_finite() || stiffness <= 0.0 {
-        return Err(Refusal::new(
+    hertz_sphere::checked_coefficient(effective_modulus_pa, radius_m).ok_or_else(|| {
+        Refusal::new(
             "stick_refused",
             "need positive representable Hertz stiffness",
-        ));
-    }
-    Ok(stiffness)
+        )
+    })
 }
 
 #[cfg(test)]
@@ -162,6 +129,13 @@ mod tests {
         assert!(sphere_contact(4, a, b, 3.0e9, 0.01, 0.0).is_err());
         assert!(sphere_contact(usize::MAX, a, b, 3.0e9, 0.01, 0.0).is_err());
         assert!(sphere_contact(5, b, b, 3.0e9, 0.01, 0.0).is_err());
+        for (radius, loss, code) in [
+            (0.0, 0.0, "stick_refused"),
+            (0.01, -1.0, "mechanics_refused"),
+        ] {
+            let err = sphere_contact(5, a, b, 3.0e9, radius, loss).unwrap_err();
+            assert_eq!(err.code, code);
+        }
     }
 
     #[test]

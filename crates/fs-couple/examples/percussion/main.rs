@@ -16,9 +16,6 @@ use fs_exec::CancelGate;
 use fs_dcontact::Obstacle;
 use std::io::Write;
 
-#[path="../../../fs-dcontact/src/hertz_sphere.rs"]
-mod hertz_sphere;
-
 mod acoustics;
 mod cavity;
 mod chamber;
@@ -82,11 +79,9 @@ fn stick_with_speed(speed_m_s:f64)->Result<(ImpactBody,f64),Error> {
     Ok(ImpactBody::free_mass(mass.contact_effective_mass_kg,-0.0002,speed_m_s)?)
 }
 fn elastic_contact(weights:Vec<f64>)->Result<Obstacle,Error> {
-    let n=weights.len();
     // Hertz research approximation: wood transverse effective modulus and tip
     // curvature are NOT measured; elastic K=4 E_eff sqrt(R_tip)/3.
-    let stiffness=hertz_sphere::coefficient(0.8e9,0.003);
-    Ok(Obstacle::new(weights,1,n,vec![0.0],vec![1.0],stiffness,hertz_sphere::EXPONENT,
+    Ok(Obstacle::spherical_point(weights,0.0,0.8e9,0.003,
         "estimated isotropic Hertz tip: E_eff=0.8GPa, R=3mm; not identified hickory-shell contact".into())?)
 }
 struct Experiment {flexible_sticks:[Option<fs_couple::render::plate::impact::striker::flexible::StrikerPorts>;2],mute:Option<compliant_mute::Attachment>,system:Mechanics,force:Vec<f64>,stick_weight:f64,second_stick:Option<sticks::Port>,observer_a:Vec<f64>,observer_b:Vec<f64>,pressure:Option<VolumeSpring>,acoustics:Option<acoustics::Boundary>,air:Option<cavity::InteriorPressure>,

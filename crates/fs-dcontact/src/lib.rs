@@ -28,6 +28,7 @@
 //! caller-supplied with a PROVENANCE string — a matdb lookup is
 //! deferred until packs carrying contact-law parameters exist.
 
+pub mod hertz_sphere;
 mod loss;
 mod parameters;
 mod remainder;
@@ -109,7 +110,98 @@ impl core::fmt::Display for DContactError {
 
 impl std::error::Error for DContactError {}
 
+/// Normal displacement at one material point, in a shared coordinate basis.
+/// The transpose of the row distributes a physical force by virtual work.
+#[derive(Clone, Copy, Debug)]
+pub struct Trace<'a> {
+    /// First generalized coordinate touched by the trace.
+    pub offset: usize,
+    /// Displacement in metres per unit of the corresponding coordinate.
+    pub coefficients: &'a [f64],
+}
+
+impl Trace<'_> {
+    /// Assemble the positive side minus the negative side. Shared coordinates
+    /// contribute to both traces. A fixed support has an empty trace.
+    ///
+    /// # Errors
+    /// Refuses an empty or over-budget basis, out-of-range traces, nonfinite
+    /// coefficients and coincident traces that cannot change separation.
+    pub fn relative_row(
+        self,
+        negative: Trace<'_>,
+        n_modes: usize,
+        max_modes: usize,
+    ) -> Result<Vec<f64>, DContactError> {
+        if !(1..=max_modes).contains(&n_modes) {
+            return Err(DContactError::Shape {
+                what: "relative contact row outside coordinate budget",
+            });
+        }
+        let mut row = Vec::new();
+        row.try_reserve_exact(n_modes)
+            .map_err(|_| DContactError::Shape {
+                what: "relative contact row allocation",
+            })?;
+        row.resize(n_modes, 0.0_f64);
+        for (side, sign) in [(self, 1.0), (negative, -1.0)] {
+            let fields = row
+                .get_mut(side.offset..)
+                .and_then(|tail| tail.get_mut(..side.coefficients.len()))
+                .ok_or(DContactError::Shape {
+                    what: "contact trace exceeds the coordinate range",
+                })?;
+            for (value, shape) in fields.iter_mut().zip(side.coefficients) {
+                *value += sign * shape;
+            }
+        }
+        if !row.iter().all(|x| x.is_finite()) || row.iter().all(|x| *x == 0.0) {
+            return Err(DContactError::Parameter {
+                what: "contact needs finite relative motion",
+            });
+        }
+        Ok(row)
+    }
+}
+
 impl Obstacle {
+    /// One isotropic Hertz point of unit quadrature measure. The relative
+    /// row converts motion to approach in metres. A positive gap delays
+    /// loading and a negative gap represents initial interference.
+    ///
+    /// # Errors
+    /// Refuses invalid rows, gaps or reduced properties, including a force
+    /// coefficient that underflows to zero or overflows.
+    pub fn spherical_point(
+        row: Vec<f64>,
+        gap_m: f64,
+        reduced_modulus_pa: f64,
+        effective_radius_m: f64,
+        provenance: String,
+    ) -> Result<Self, DContactError> {
+        let k = hertz_sphere::checked_coefficient(reduced_modulus_pa, effective_radius_m).ok_or(
+            DContactError::Parameter {
+                what: "need positive representable Hertz stiffness",
+            },
+        )?;
+        if row.iter().all(|x| *x == 0.0) {
+            return Err(DContactError::Parameter {
+                what: "contact has no relative motion",
+            });
+        }
+        let n = row.len();
+        Self::new(
+            row,
+            1,
+            n,
+            vec![gap_m],
+            vec![1.0],
+            k,
+            hertz_sphere::EXPONENT,
+            provenance,
+        )
+    }
+
     /// Admit an obstacle: consistent lengths, finite entries,
     /// `K >= 0`, `alpha >= 1`. The load-bearing property is that the
     /// contact POTENTIAL stays C^1 for alpha >= 1 (what the Gonzalez
@@ -710,3 +802,85 @@ pub use opening::{AffineContactResponse, AffineContactStep, OpeningContactStep};
 /// fs-ports (feature `component`).
 #[cfg(feature = "component")]
 pub mod component;
+
+#[cfg(test)]
+mod point_tests {
+    use super::*;
+
+    #[test]
+    fn g1_g3_press_and_platen_share_the_carriage_but_exchange_load() {
+        // Coordinate 0 translates the whole carriage. Two guides support
+        // the press, and the platen moves on the fourth coordinate.
+        let ram = Trace {
+            offset: 0,
+            coefficients: &[1., 0.5, 0.5],
+        };
+        let bed = Trace {
+            offset: 0,
+            coefficients: &[1., 0., 0., 1.],
+        };
+        let gap = 1.0 / 8192.;
+        let row = ram.relative_row(bed, 4, 4).unwrap();
+        assert_eq!(row, [0., 0.5, 0.5, -1.]);
+        let point = Obstacle::spherical_point(row, gap, 3e9, 0.01, "press".into())
+            .unwrap()
+            .with_internal_loss(0.1)
+            .unwrap();
+        let mut x = [0.; 8];
+        let velocity = [19., 3., 3., 1.];
+        assert_eq!(
+            point.dissipative_modal_forces(4, &x, &velocity).unwrap(),
+            [0.; 4]
+        );
+        x[2] = 2. * gap;
+        x[4] = 4. * gap;
+        let loss = 0.1 * 4e8 * (2. * gap).powf(1.5) * 2.;
+        for shift in [0., 7.] {
+            x[0] = shift;
+            let f = point.dissipative_modal_forces(4, &x, &velocity).unwrap();
+            assert_eq!(f[0], 0.);
+            assert_eq!(f[1] + f[2] + f[3], 0.);
+            let power: f64 = f.iter().zip(velocity).map(|(q, v)| q * v).sum();
+            assert!((power / (2. * loss) + 1.).abs() < 1e-14);
+        }
+    }
+
+    #[test]
+    fn g0_contact_refuses_missing_motion_excess_work_and_invalid_curvature() {
+        let a = Trace {
+            offset: 1,
+            coefficients: &[1.],
+        };
+        let fixed = Trace {
+            offset: 0,
+            coefficients: &[],
+        };
+        assert_eq!(a.relative_row(fixed, 2, 2).unwrap(), [0., 1.]);
+        assert!(a.relative_row(a, 2, 2).is_err());
+        assert!(a.relative_row(fixed, 1, 2).is_err());
+        assert!(a.relative_row(fixed, 3, 2).is_err());
+        let bad = Trace {
+            offset: usize::MAX,
+            ..a
+        };
+        assert!(a.relative_row(bad, 2, 2).is_err());
+        let huge = Trace {
+            coefficients: &[f64::MAX],
+            ..a
+        };
+        let opposite = Trace {
+            coefficients: &[-f64::MAX],
+            ..a
+        };
+        assert!(huge.relative_row(opposite, 2, 2).is_err());
+        for (e, r) in [
+            (1., 0.),
+            (0., 1.),
+            (1., f64::NAN),
+            (f64::MAX, 1.),
+            (1e-300, 1e-100),
+        ] {
+            assert!(Obstacle::spherical_point(vec![1.], 0., e, r, "press".into()).is_err());
+        }
+    }
+}

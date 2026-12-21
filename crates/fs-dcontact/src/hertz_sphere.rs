@@ -13,6 +13,16 @@ pub fn coefficient(reduced_modulus_pa: f64, effective_radius_m: f64) -> f64 {
     (4.0 / 3.0) * reduced_modulus_pa * effective_radius_m.sqrt()
 }
 
+/// Admit a compressive contact only if the reduced properties and their
+/// force coefficient are positive and representable in SI units.
+pub fn checked_coefficient(reduced_modulus_pa: f64, effective_radius_m: f64) -> Option<f64> {
+    if !(reduced_modulus_pa > 0.0 && effective_radius_m > 0.0) {
+        return None;
+    }
+    let k = coefficient(reduced_modulus_pa, effective_radius_m);
+    (k.is_finite() && k > 0.0).then_some(k)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
