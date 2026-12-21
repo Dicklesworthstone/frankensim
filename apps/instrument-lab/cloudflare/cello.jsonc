@@ -1,0 +1,21 @@
+// Build the live study in dist/cello-site/cello/play from apps/instrument-lab.
+// The existing recital stays with the studios service until its next release.
+{
+  "name": "frankensim-cello",
+  "compatibility_date": "2026-10-01",
+  "main": "./cello.mjs",
+  "workers_dev": false,
+  "preview_urls": false,
+  "services": [
+    { "binding": "STUDIOS", "service": "frankensim-studios" }
+  ],
+  "assets": {
+    "binding": "ASSETS",
+    "directory": "../dist/cello-site",
+    "html_handling": "auto-trailing-slash",
+    "not_found_handling": "none"
+  },
+  "routes": [
+    { "pattern": "frankensim.org/cello/*", "zone_name": "frankensim.org" }
+  ]
+}

@@ -36,6 +36,7 @@ header, .eyebrow, #scene-note {
 }
 header { border-bottom: 1px solid var(--line); padding: 15px 0; gap: 22px; }
 header a { font: 560 19px var(--serif); text-decoration: none; letter-spacing: -.02em; text-transform: none; color: white; }
+header .live { font-size: 16px; color: var(--gold); margin-left: auto; }
 header :last-child { margin-left: auto; }
 h1 { font: 420 clamp(48px, 5vw, 74px)/1 var(--serif); letter-spacing: -.065em; margin-right: 2vw; }
 h1 span { color: var(--gold); }
