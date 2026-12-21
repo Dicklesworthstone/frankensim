@@ -32,7 +32,11 @@ and endings bring the little-finger side of the hand across the strings.
 These are playable interpretations. The recording does not identify every
 finger, contact point or force.
 
-In the opening turn, C sounds under the passing D and returns with E.
+In the opening turn, leave the index planted on D while the middle
+finger of the other hand comes back twice to the still vibrating string.
+Play the inner C with a light brush, keep it under the passing D and
+take it again under E. Let the outside voice ring longer. This also
+applies to the corresponding turns in D major.
 In B7, keep the turn on the first string and let the fretting hand
 strike F♯, release it to E and come back to F♯. In the descents to
 open D on the wider instrument the thumb reaches across to the
@@ -130,6 +134,14 @@ Their bending stiffness extrapolates the nearest documented wire at a
 fixed core fraction. Neither the winding construction nor the original
 room is known. The listening positions are calculated from the moving
 instrument surfaces and sound hole. Studio and hall add early reflections.
+
+The two directions of vibration need not have quite the same effective
+length. A fretted wire can roll across the crown while the groove at
+the saddle restrains it. See [Woodhouse, §4.3](https://euphonics.org/wp-content/uploads/2022/03/Guitar_II.pdf#page=19).
+The player's distance behind the fret sets the short twisting length.
+We assume an equivalent round rod with Poisson ratio 0.40 for nylon,
+including the wound wires. The gold case uses the alloy card. We have
+no direct measurements of torsional rigidity for this set.
 
 ## From the saddle to the listener
 

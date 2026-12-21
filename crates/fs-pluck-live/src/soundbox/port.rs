@@ -129,6 +129,23 @@ impl StringPort {
         true
     }
 
+    fn lateral_end(&self) -> f64 {
+        self.left
+            .iter()
+            .find(|f| {
+                matches!(f.action, Action::Pressed | Action::Draw) && f.fret() == self.span.fret
+            })
+            .map_or(0., |f| f.side)
+    }
+
+    fn at_pluck(&self, side: f64) -> [f64; 2] {
+        let mut pos = self.span.observe(&self.pluck);
+        // The modal coordinates follow the line between the two ends.
+        // The approaching finger is in the stationary frame.
+        pos[1] += side * (self.point / self.span.length);
+        pos
+    }
+
     pub fn brush(
         &mut self,
         finger: &mut Finger,
@@ -136,7 +153,7 @@ impl StringPort {
         trace: &mut [f32],
         probe: &mut [f32],
     ) -> bool {
-        let pos = self.span.observe(&self.pluck);
+        let pos = self.at_pluck(self.lateral_end());
         let Some(force) = finger.strike(pos, trace, probe, Some(across)) else {
             return false;
         };
@@ -313,7 +330,6 @@ impl StringPort {
         let before = self.span.fret;
         let mut rise = 0.;
         let mut velocity = 0.;
-        let mut side = 0.;
         if self.return_at > 0 {
             self.return_at -= 1;
             let next = self.highest(20.);
@@ -359,9 +375,6 @@ impl StringPort {
                     if !self.left[j].bear(&mut self.span, next, self.squeeze, p) {
                         return None;
                     }
-                    if self.left[j].action == Action::Draw {
-                        side = self.left[j].side;
-                    }
                 }
                 Action::Peel => self.left[j].peel(&mut self.span, &self.pad[j], p),
                 Action::Stroke => return None,
@@ -371,7 +384,8 @@ impl StringPort {
             self.locate();
         }
         self.span.guard(&self.guides, rise, velocity);
-        let pos = self.span.observe(&self.pluck);
+        let side = self.lateral_end();
+        let pos = self.at_pluck(side);
         if self.right.action == Action::Stroke {
             let at = (5 + self.right.id()) * PROBES;
             let force = self

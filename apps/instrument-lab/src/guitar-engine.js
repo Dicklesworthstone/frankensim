@@ -28,13 +28,15 @@ export function cards(a, name, live=false) {
   if(n<6||n>CAPACITY||wires?.length!==n||wires.some(w=>w.length!==10)||b.modes.length!==96||
      b.modes.some(m=>m.length!==4+2*n))throw Error("Wrong bridge layout");
   const pad=Array(CAPACITY-n).fill(0);
+  const torsion=b.torsion??Array(n).fill(0);
+  if(torsion.length!==n)throw Error("Wrong torsion card");
   const modes=b.modes.flatMap(m=>[...m.slice(0,2+n),...pad,...m.slice(2+n,2+2*n),...pad,...m.slice(2+2*n)]);
   const {rays,basis,taps}=b.arrivals;
   if(rays.length!==51||rays.some(r=>r.length!==193)||basis.length!==8||basis.some(w=>w.length!==2*n)||
      taps.length!==6560||taps.some(t=>t.length!==3))throw Error("Wrong pressure layout");
   const drive=basis.flatMap(w=>[...w.slice(0,n),...pad,...w.slice(n),...pad]);
   return new Float64Array([...wires.flat(),...Array(10*pad.length).fill(0),
-    ...modes,...a.player.digits.flat(),...rays.flat(),...drive,...taps.flat()]);
+    ...modes,...a.player.digits.flat(),...rays.flat(),...drive,...taps.flat(),...torsion,...pad]);
 }
 
 // A stroke describes motor motion. Contact loads, endpoint transfers
@@ -79,6 +81,10 @@ function gestures(player,near,wires){
         list.push([t-PULL_LEAD,3,s,[finger,0,0,0,0,0,draw(finger,depth)]]);
       }
     }else{
+      // A repeated pitch can keep its left-hand stop through the
+      // attack. Only the incoming pad damps it in that case.
+      const prev=last[s];
+      if(prev&&prev[2]===f&&prev[3]===t)ties.add(prev);
       const pose=contact(player,t,e,false,near,wires);
       const arm=stroke(pose,near,slant);
       arm[6]*=depth/1000;

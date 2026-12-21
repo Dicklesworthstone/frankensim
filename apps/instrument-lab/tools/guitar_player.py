@@ -234,17 +234,21 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
                 if i==3:
                     return .72,.48,5
                 return (.86,1.03,.73,.92)[i-1], (.099,.174,.117,.176)[i-1], 5
-            return (.96,1.08,1.45,1.07)[i-1], (gap+.015,gap+.011,1.8*gap,gap)[i-1], 5
+            # The index brushes the inner C (G in D major). Carry
+            # the last D under the E instead of clipping it at the turn.
+            return (.96,1.08,.70,1.07)[i-1], (gap+.015,gap+.011,1.8*gap,gap+.086)[i-1], 5
         if i == 5:
             if slurred:
                 return 1.10, gap*(.78,.89)[take-2], 2
             if low:
-                return 1.23, gap*(.73,.70,.66,.72)[take], 2
-            return .94, gap*(.57,.63,.56,.59)[take], 2
+                return .89, gap*(.53,.50,.46,.52)[take], 2
+            return 1.035, gap*(.81,.86,.80,.83)[take], 2
         spread=(-3,3,1,-4)[take]
         if low:
-            return (.81,gap*(.85,.92)[take-2],spread) if slurred else (1.19,.71*gap,spread)
-        return (1.14 if slurred else 1.03), gap*(.65,.56,.63,.58)[take], spread
+            return (.81,gap*(.85,.92)[take-2],spread) if slurred else (.93,.62*gap,spread)
+        if slurred:
+            return 1.14, gap*(.63,.58)[take-2], spread
+        return 1.09, gap*(.76,.67,.74,.69)[take], spread
     if kind == "fall":
         row=bar//2-1
         arc = (1.24*(1.05,1.14,1.05,.93,1.05)[row],1.04*LEAPS[take][row],.99,1.03,.93,
@@ -374,7 +378,7 @@ def grip(strings, when, last):
     return [next((f for f in choices if when-last[f] > .139), choices[0])]
 
 
-def settle(events, sustain=()):
+def settle(events, sustain=(), connected=()):
     """Stop expired voices, fingers that must move and strings reused by
     another stroke. Slurs have an exact handover, never a gap.
     """
@@ -386,7 +390,10 @@ def settle(events, sustain=()):
             prior = previous[s]
             # Allow the former pad to roll clear and the new nail to
             # prepare before this attack on the same string.
-            prior[3] = t if slur else min(prior[3], t - 1330)
+            # In the cross-string turns keep the stop planted. The
+            # returning nail meets the last note while it is vibrating.
+            repeat = ev[8] in connected and prior[8]==ev[8] and prior[2]==f
+            prior[3] = t if slur or repeat else min(prior[3], t - 1330)
         elif slur:
             raise ValueError(f"Orphan slur at {t}")
         previous[s] = ev
@@ -505,7 +512,9 @@ def performance(extended=False):
     # finger can stay at XII if the ring finger takes A on II.
     bass = {i for i,e in enumerate(events) if e[1:3]==[2,12]
             and bars[e[8]][1].startswith("B") and bars[e[8]][2] in (28,32)}
-    settle(events,bass)
+    connected = {i for i,(_,section,bar,kind) in enumerate(bars)
+                 if kind=="turn" and not (bar==7 and section.startswith("B"))}
+    settle(events,bass,connected)
     presses = occupations(events)
     for i in bass:
         # Hold D through the attack of A. Guide the middle finger down

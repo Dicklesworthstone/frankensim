@@ -20,7 +20,8 @@ const COVER: usize = SWEEP + 3;
 const CHANNELS: usize = COVER + N;
 const HAND: usize = 10 * N + MODE * M;
 const FRONT: usize = HAND + 5 * digit::DIM;
-const CARD: usize = FRONT + arrival::CARD;
+const TWIST: usize = FRONT + arrival::CARD;
+const CARD: usize = TWIST + N;
 const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE + cushion::GUIDE;
 const PIN: usize = N * 2 * H + 10 * finger::PROBES;
 const PALM: usize = PIN + N;
@@ -153,11 +154,16 @@ impl BoxBank {
         {
             return false;
         }
-        if self.arrivals.prepare(&self.card[FRONT..]).is_none() {
+        if self.arrivals.prepare(&self.card[FRONT..TWIST]).is_none() {
             return false;
         }
-        for (s, r) in self.strings.iter_mut().zip(self.card.chunks_exact(10)) {
-            if !s.prepare(r) {
+        for ((s, r), &gj) in self
+            .strings
+            .iter_mut()
+            .zip(self.card.chunks_exact(10))
+            .zip(&self.card[TWIST..])
+        {
+            if !s.prepare(r) || !s.span.torsion(gj) {
                 return false;
             }
         }
@@ -382,7 +388,7 @@ impl BoxBank {
             // Both half kicks precede the same free evolution. Their
             // sum is the driving impulse of the wavefront at the shell.
             let drive = std::array::from_fn(|i| 0.5 * (first[i] + force[i]));
-            self.arrivals.drive(j, &self.card[FRONT..], &drive);
+            self.arrivals.drive(j, &self.card[FRONT..TWIST], &drive);
             for (i, ((pole, p), r)) in self
                 .body
                 .iter_mut()

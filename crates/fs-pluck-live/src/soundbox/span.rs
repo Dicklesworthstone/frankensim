@@ -41,6 +41,7 @@ impl Default for Patch {
 pub(super) struct Span {
     pub card: [f64; 10],
     nominal: f64,
+    twist: f64,
     pub fret: f64,
     pub length: f64,
     pub terms: [Harmonic; H],
@@ -56,6 +57,7 @@ impl Span {
         Self {
             card,
             nominal: card[1],
+            twist: 0.,
             fret: 0.,
             length: card[0],
             terms: [Harmonic::default(); H],
@@ -290,6 +292,33 @@ impl Span {
         let limit = friction * load;
         self.push(p, [-load, -resist.clamp(-limit, limit)]);
         load
+    }
+
+    /// A round cable can roll across a narrow support between two
+    /// clamps. A tensioned belt cord, textile filament over a guide
+    /// or wire at a drawing die has the same tangential freedom.
+    /// For rolling without slip, theta = y/r. Each segment stores
+    /// GJ theta²/(2 L) in twist. Zero selects the fixed guide.
+    pub fn torsion(&mut self, gj: f64) -> bool {
+        if gj == 0. {
+            self.twist = 0.;
+            return true;
+        }
+        let factor = gj / (0.5 * self.card[7]).powi(2);
+        if factor <= 0. || !(factor * 1e3).is_finite() {
+            return false;
+        }
+        self.twist = factor;
+        true
+    }
+
+    /// Quasi-static twist. Lateral tension and the arriving wave are
+    /// already in slide(). The spring acts at the *new* end position.
+    pub fn roll(&mut self, gap: f64, side: &mut f64) {
+        if self.twist > 0. {
+            let k = self.twist * (self.length.recip() + gap.recip());
+            self.slide(gap, side, k, -k * *side, f64::INFINITY);
+        }
     }
 
     /// Slide the far support along a fret. Both lengths contribute
@@ -531,6 +560,45 @@ mod tests {
         assert!((v * 2f64.sqrt() - 0.13).abs() < 1e-12);
         assert!((2. * energy(&s) - before).abs() < 1e-12);
     }
+    #[test]
+    fn g1_round_cord_rolling_on_a_guide_balances_torque_and_dissipates_the_projection() {
+        let mut s = line();
+        let gap = 0.012;
+        let mut y = 0.;
+        s.terms[1].motion[1][0] = 0.013;
+        s.terms[0].motion[0][0] = 0.022;
+        let before = energy(&s);
+        s.roll(gap, &mut y);
+        assert_eq!(y, 0.);
+        assert!(!s.torsion(-1.));
+        let r: f64 = 0.0004;
+        let gj = 1.2e9 * PI * r.powi(4) / 2.;
+        assert!(s.torsion(gj));
+        s.roll(gap, &mut y);
+        assert!(y < 0.);
+        let inverse = s.length.recip() + gap.recip();
+        let k = 60. * inverse;
+        let torque = gj * (y / r) * inverse;
+        let wave: f64 = s
+            .terms
+            .iter()
+            .enumerate()
+            .map(|(i, h)| {
+                let sign = if i % 2 == 0 { 1. } else { -1. };
+                sign * h.motion[1][0] * (120. / s.length).sqrt()
+            })
+            .sum();
+        assert!(((wave - k * y) * r - torque).abs() < 1e-16);
+        assert_eq!(s.terms[0].motion[0][0], 0.022);
+        let stored = energy(&s) + 0.5 * (k * y + torque / r) * y;
+        let removed =
+            0.5 * (k + gj * inverse / r.powi(2) + s.count as f64 * 120. / s.length) * y * y;
+        assert!(removed > 0. && (before - stored - removed).abs() < 1e-16);
+        let held = y;
+        s.roll(gap, &mut y);
+        assert!((y - held).abs() < 1e-18);
+    }
+
     #[test]
     fn g1_moving_stop_accounts_for_returning_wave_and_contact_work() {
         let mut s = line();

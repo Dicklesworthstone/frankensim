@@ -378,6 +378,35 @@ test("G1. Expansion lowers the mean pressure and the air field varies across the
   assert.ok(peak>0.1&&spread>0.01);
 });
 
+test("G3. The opening D rings under three attacks on one rolling stop",()=>{
+  const part=instrument(a,"ten-wood");
+  const notes=part.player.events.filter(e=>e[8]===0&&e[1]===4);
+  assert.equal(notes.length,3);
+  const [first,second,third]=notes;
+  const digit=part.player.seats[first[9]][4];
+  for(const [p,q] of [[first,second],[second,third]]){
+    assert.equal(p[9],q[9]);
+    assert.equal(p[3],q[0]);
+  }
+  function play(wood){
+    const g=new Guitar(module,{...part,wood},"wood");
+    let travel=0,attacks=0;
+    g.solve(third[0]+1200,(t,r,n)=>{
+      for(let j=0;j<n;j++){
+        const b=j*STRIDE;
+        if(t+j<first[0]-480)continue;
+        assert.equal(r[b+STOP+4],first[2]);
+        travel=Math.max(travel,Math.abs(r[b+FINGERS+digit*TIP+10]));
+        if(r[b+22+40+9])attacks++;
+      }
+    });
+    assert.equal(attacks,3);
+    return travel;
+  }
+  assert.ok(play(part.wood)>0);
+  assert.equal(play({...part.wood,torsion:Array(10).fill(0)}),0);
+});
+
 test("G3/G5. A receiver delay translates its whole wavefront and leaves the mechanics alone",()=>{
   // Shift both parts of the direct pressure path, including the early
   // onset terms. Leave the other two seats and the walls untouched.
@@ -574,8 +603,14 @@ test("G1. Integrating a wire section over the fingertip recovers the measured de
   const x=b.section[SURFACE+(5+digit)*TIP+1];
   assert.ok(x>.01);
   const length=.65*2**(-b.row[STOP+s]/12);
+  // The section stores the sine series relative to the two supports.
+  // Its mean over the contact also includes the straight line from
+  // the saddle to the displaced wire at the loaded fret.
+  const left=a.player.seats[a.player.events[0][9]][4];
+  const y=b.row[FINGERS+left*TIP+10];
+  assert.ok(Math.abs(y*x/length)>1e-8);
   for(let axis=0;axis<2;axis++){
-    let sum=0;
+    let sum=axis===1?y*x/length:0;
     for(let i=0;i<HARMONICS;i++){
       const k=(i+1)*Math.PI/length;
       const half=.00115*k;

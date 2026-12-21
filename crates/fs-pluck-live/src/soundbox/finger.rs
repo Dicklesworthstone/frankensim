@@ -431,7 +431,6 @@ impl Finger {
         self.age = 0.;
         self.action = Action::Draw;
         self.pose[7] = distance;
-        self.side = 0.;
         self.last = self.model.offset(&self.joints)[1];
         self.joints[7] = 0.;
         true
@@ -521,6 +520,10 @@ impl Finger {
                 self.last = y - self.side;
                 self.action = if clear { Action::Clear } else { Action::Peel };
             }
+        } else if self.fret() == span.fret {
+            span.roll(self.pose[8], &mut self.side);
+        } else {
+            self.side = 0.;
         }
         self.surface = [
             -depth, travel, -n, shear, 0., self.side, self.start, self.age,

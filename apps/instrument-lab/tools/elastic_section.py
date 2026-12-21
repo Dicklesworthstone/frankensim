@@ -40,6 +40,13 @@ def circular_rigidity(radius, young):
     return young*math.pi*radius**4/4
 
 
+def circular_torsion(bending, poisson):
+    """GJ in N m² for an isotropic circular section (J=2I)."""
+    if not (math.isfinite(bending) and bending > 0 and -1 < poisson < .5):
+        raise ValueError("Invalid bending stiffness or Poisson ratio")
+    return bending/(1+poisson)
+
+
 def rectangular_rigidity(width, depth, young):
     """Bending rigidity about the centroidal width axis, in N m²."""
     if not all(math.isfinite(v) and v > 0 for v in (width, depth, young)):

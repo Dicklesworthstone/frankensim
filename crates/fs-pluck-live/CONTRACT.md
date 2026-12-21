@@ -131,6 +131,17 @@ For a new pluck on a moving string, the pad begins on the near side of
 the wire with zero initial compression. The wire can then move into or
 away from the pad. A brush instead approaches across the string array.
 
+The last ten entries of the soundbox card give torsional rigidity GJ
+in N m², one per wire. Zero holds the guide fixed. A pressed round
+wire may roll on its highest occupied crown. The near groove and
+the fingertip block twist at their respective distances. The tangential
+force also includes tension on both sides of the guide and the arriving
+wave. The contact projection can dissipate energy. The G1 round-cord
+test checks moment balance and the energy removed at a fixed stop.
+This approximation neglects torsional inertia, rolling friction and
+twist waves. An intentional draw hands off to the loaded sliding law
+from the displaced position. A quiet lift loses the remaining local twist.
+
 `box_reach` mounts the contact patches on a shared moving support.
 Supply the wrist's axial and transverse distances from the shoulder,
 the two arm lengths in metres, the translating mass in kg and the

@@ -8,6 +8,7 @@ import sys
 import numpy as np
 from scipy.spatial import cKDTree
 from elastic_alloy import axial_load, distributed_mass, yellow_gold
+from elastic_section import circular_torsion
 from enclosed_fluid import CAVITY_LIMIT
 from radiating_surface import components, geometry
 from panel_cavity import boundary, reduce_cavity
@@ -254,7 +255,11 @@ def assemble(parts,gold,degree,extended=False):
     field=arrivals(model,paths,budget,rank=8,rate=RATE,fluid=cavity.fluid)
     w=result.omega
     print('gold' if gold else 'wood', 'first poles Hz',np.round(w[:10]/(2*np.pi),1),'upper Hz',round(w[-1]/(2*np.pi)))
-    return dict(wires=wires(gold,extended,SCORE_A),concert=wires(gold,extended),modes=coeff.T.tolist(),
+    rows=wires(gold,extended,SCORE_A)
+    # Equivalent solid circular rod for the wound lines. Assume nu=.40
+    # for nylon. We have measured EI, no torsion tests of these strings.
+    torsion=[circular_torsion(row[3],METAL.poisson if gold else .40) for row in rows]
+    return dict(wires=rows,concert=wires(gold,extended),torsion=torsion,modes=coeff.T.tolist(),
                 air=np.rint(result.pressure.T).astype(int).tolist(),arrivals=field,
                 shapes=np.round(result.shapes.T,5).tolist(),bars=top.members+back.members)
 
