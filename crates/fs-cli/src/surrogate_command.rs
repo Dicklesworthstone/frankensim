@@ -40,7 +40,8 @@ use crate::{
 
 const DRIVER_ID: &str = "surrogate-compile-v1";
 const ESTIMATOR_ID: &str = "frankensim-surrogate-compiler:v1";
-const SURROGATE_USAGE: &str = "frankensim [--json] surrogate compile <request.json> <ledger.db>";
+const SURROGATE_USAGE: &str =
+    "frankensim [--json] surrogate {compile|govern} <request.json> <ledger.db>";
 
 const DEFAULT_WINDOW_UTC: &str = "2026-11-23T00:00:00Z";
 const DEFAULT_EXPIRY_UTC: &str = "2026-12-23T00:00:00Z";
@@ -116,11 +117,18 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
         [sub, req_path, ledger_path] if sub == "compile" => {
             compile_from_paths(Path::new(req_path), Path::new(ledger_path), mode)
         }
+        [sub, spec_path, ledger_path] if sub == "govern" => {
+            crate::surrogate_govern::run_govern_from_paths(
+                Path::new(spec_path),
+                Path::new(ledger_path),
+                mode,
+            )
+        }
         _ => {
             let diag = Diagnostic::new(
                 "surrogate",
                 "cli-surrogate-usage",
-                "arguments do not match `surrogate compile <request.json> <ledger.db>`",
+                "arguments do not match `surrogate {compile|govern} <request.json> <ledger.db>`",
                 SURROGATE_USAGE,
             );
             refusal(mode, exit::USAGE, &diag, None)

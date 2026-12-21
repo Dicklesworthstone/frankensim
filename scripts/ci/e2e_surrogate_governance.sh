@@ -50,7 +50,12 @@ ALL_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUI
 printf '%s\n' "$ALL_OUT"
 printf '%s\n' "$ALL_OUT" | grep -q "8 passed; 0 failed"
 
-# 3. Repository policy gates via xtask.
+# 3. Live `frankensim surrogate govern` CLI end-to-end test (`surrogate_and_assimilate_cli`).
+CLI_OUT="$(run_with_timeout 600 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" --config profile.test.debug=0 -p fs-cli --test surrogate_and_assimilate_cli -- cli_surrogate_govern_admits_healthy_demotes_false_safe_and_blocks_taint)"
+printf '%s\n' "$CLI_OUT"
+printf '%s\n' "$CLI_OUT" | grep -q "1 passed; 0 failed"
+
+# 4. Repository policy gates via xtask.
 if [ ! -x "$ROOT/target/debug/xtask" ]; then
     run_with_timeout 300 cargo "$CARGO_BUILD_SUB" --offline -j "$CARGO_BUILD_JOBS" --config profile.dev.debug=0 -p xtask
 fi
@@ -59,4 +64,4 @@ run_with_timeout 120 "$ROOT/target/debug/xtask" check-no-promotion
 run_with_timeout 120 "$ROOT/target/debug/xtask" check-enumeration
 run_with_timeout 120 "$ROOT/target/debug/xtask" check-doctrine-guards
 
-printf '{"schema":"frankensim.e2e.surrogate-governance.v1","status":"pass","checks":["fs_surrogate_card_5of5","fs_surrogate_metrics_3of3","fs_surrogate_adaptive_guard","fs_surrogate_all_features_8of8","xtask_check_layers","xtask_check_no_promotion","xtask_check_enumeration","xtask_check_doctrine_guards"]}\n'
+printf '{"schema":"frankensim.e2e.surrogate-governance.v1","status":"pass","checks":["fs_surrogate_card_5of5","fs_surrogate_metrics_3of3","fs_surrogate_adaptive_guard","fs_surrogate_all_features_8of8","fs_cli_surrogate_govern_e2e","xtask_check_layers","xtask_check_no_promotion","xtask_check_enumeration","xtask_check_doctrine_guards"]}\n'

@@ -10,6 +10,7 @@
 mod acnet_command;
 mod assembly_run;
 mod assimilate_command;
+mod assimilate_joint_drift;
 pub mod blind_validation;
 mod cards;
 mod chiller_map;
@@ -68,6 +69,7 @@ mod solve;
 mod stage_driver;
 mod study;
 mod surrogate_command;
+mod surrogate_govern;
 mod system_command;
 mod system_ledger;
 mod uq_command;

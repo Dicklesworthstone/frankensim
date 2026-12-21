@@ -498,9 +498,23 @@ pub(crate) fn wrap_command_output_as_decision_card(
         return render_explain_decision_card(rid, Some(Path::new(lpath)), level, mode);
     }
 
-    let dro_cvar_upper_bound = parsed_json
-        .as_ref()
-        .and_then(|v| json_find_f64(v, "dro_cvar_upper_bound"));
+    let dro_cvar_upper_bound = parsed_json.as_ref().and_then(|v| {
+        json_find_f64(v, "dro_cvar_upper_bound")
+            .or_else(|| json_find_f64(v, "dro_cvar_upper_bound_k"))
+    });
+    let mondrian_coverage = parsed_json.as_ref().and_then(|v| {
+        json_find_f64(v, "empirical_coverage").or_else(|| json_find_f64(v, "band_coverage"))
+    });
+    let ville_e_value = parsed_json.as_ref().and_then(|v| {
+        json_find_f64(v, "ville_e_value")
+            .or_else(|| json_find_f64(v, "max_log_e_value").map(fs_math::det::exp))
+    });
+    let false_acceptance_count = parsed_json.as_ref().and_then(|v| {
+        json_find_f64(v, "false_acceptance_count")
+            .or_else(|| json_find_f64(v, "false_safe_count"))
+            .filter(|x| x.is_finite() && *x >= 0.0)
+            .map(|x| x as u64)
+    });
 
     let package_root = parsed_json
         .as_ref()
@@ -612,9 +626,9 @@ pub(crate) fn wrap_command_output_as_decision_card(
         why_provenance_sets: why_sets,
         ldfi_cutsets: Vec::new(),
         krawczyk_contraction_ratio: None,
-        mondrian_coverage: None,
-        ville_e_value: None,
-        false_acceptance_count: None,
+        mondrian_coverage,
+        ville_e_value,
+        false_acceptance_count,
         dro_cvar_upper_bound,
         sos_barrier_margin: None,
         package_merkle_root: package_root,

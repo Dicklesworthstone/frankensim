@@ -52,7 +52,8 @@ use crate::{
 
 const DRIVER_ID: &str = "kitchen-assimilate-v1";
 const ESTIMATOR_ID: &str = "frankensim-kitchen-assimilate:v1";
-const ASSIMILATE_USAGE: &str = "frankensim [--json] assimilate <obs.json> <ledger.db>";
+const ASSIMILATE_USAGE: &str =
+    "frankensim [--json] assimilate [<obs.json> | joint <spec.json> | drift <spec.json>] <ledger.db>";
 const DEFAULT_WINDOW_UTC: &str = "2026-11-01T00:00:00Z";
 const DEFAULT_EXPIRY_UTC: &str = "2026-12-01T00:00:00Z";
 
@@ -105,6 +106,20 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
     }
 
     match argv.as_slice() {
+        [sub, spec_path, ledger_path] if sub == "joint" => {
+            crate::assimilate_joint_drift::run_joint_from_paths(
+                Path::new(spec_path),
+                Path::new(ledger_path),
+                mode,
+            )
+        }
+        [sub, spec_path, ledger_path] if sub == "drift" => {
+            crate::assimilate_joint_drift::run_drift_from_paths(
+                Path::new(spec_path),
+                Path::new(ledger_path),
+                mode,
+            )
+        }
         [obs_path, ledger_path] => {
             assimilate_from_paths(Path::new(obs_path), Path::new(ledger_path), mode)
         }
@@ -112,7 +127,7 @@ pub fn run(args: &[OsString], json: bool) -> CommandOutput {
             let diag = Diagnostic::new(
                 "assimilate",
                 "cli-assimilate-usage",
-                "arguments do not match `assimilate <obs.json> <ledger.db>`",
+                "arguments do not match `assimilate [<obs.json> | joint <spec.json> | drift <spec.json>] <ledger.db>`",
                 ASSIMILATE_USAGE,
             );
             refusal(mode, exit::USAGE, &diag, None)
