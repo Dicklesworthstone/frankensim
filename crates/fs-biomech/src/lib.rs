@@ -5,6 +5,7 @@ pub mod airway;
 pub mod digit;
 pub mod flexion;
 pub mod limb;
+pub mod pinch;
 pub mod press;
 pub mod pulp;
 pub mod respiration;

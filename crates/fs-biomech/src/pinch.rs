@@ -1,0 +1,134 @@
+//! Soft oral contact on a moving load. A bite valve, a squeeze tube and
+//! a tongue-operated assistive switch all return different displacements
+//! under the same motor request. SI. No flow law or signal processing here.
+use super::airway::{Joint, Lip};
+
+// Backward Euler with an implicit, one-sided stop. First solve for free
+// motion. If it penetrates, include the stop in the *same* solve. The
+// stop never pulls on release, even if the goal reverses within contact.
+fn loaded(
+    j: &mut Joint,
+    dt: f64,
+    goal: f64,
+    mass: f64,
+    spring: f64,
+    end: f64,
+    stiffness: f64,
+) -> f64 {
+    let a = mass + dt * (2. * (mass * spring).sqrt() + dt * spring);
+    let v = (mass * j.v + dt * spring * (goal - j.x)) / a;
+    let force = stiffness * (j.x + dt * v - end).max(0.) / (1. + dt * dt * stiffness / a);
+    j.v = v - dt * force / a;
+    j.x += dt * j.v;
+    force
+}
+
+/// The upper incisors stay fixed. Positive jaw rotation closes the
+/// mandible. The lower dental arch bears on the lower lip through the
+/// same passive attachment stiffness as in the rigid rim reduction.
+#[derive(Default)]
+pub struct Pinch {
+    pub upper: Lip,
+    pub lower: Lip,
+    pub jaw: Joint,
+    pub tongue: Joint,
+    pub teeth: [f64; 2],
+    pub load: f64,
+    pub clearance: f64,
+    lever: f64,
+    reach: f64,
+    backing: f64,
+}
+
+impl Pinch {
+    /// Hinge to incisors, free tip clearance and resting overlap with
+    /// the tissue supported by the teeth, in metres.
+    pub fn new(lever: f64, reach: f64, backing: f64) -> Option<Self> {
+        if !(0.07..=0.125).contains(&lever)
+            || !(0.001..=0.012).contains(&reach)
+            || !(0.0..=0.003).contains(&backing)
+        {
+            return None;
+        }
+        Some(Self {
+            lever,
+            reach,
+            backing,
+            clearance: reach,
+            ..Self::default()
+        })
+    }
+
+    /// Supply the unloaded jaw angle (rad), active lip forces and
+    /// intended tip load (N), and retreats of the three bearing surfaces
+    /// from their unloaded positions (m). A positive retreat increases
+    /// the distance the tissue must travel. Step at 4 kHz or faster.
+    pub fn advance(
+        &mut self,
+        dt: f64,
+        angle: f64,
+        muscle: [f64; 2],
+        touch: f64,
+        retreat: [f64; 3],
+    ) {
+        // Same jaw and anterior blade inertia, stiffness and moving
+        // floor fraction as OralSeal. Small angles about a playing grip.
+        let r = self.lever;
+        let end = (self.lower.inward - self.backing) / r;
+        self.teeth[1] = loaded(&mut self.jaw, dt, angle, 0.00048, 4.8, end, 65. * r * r) / r;
+        self.teeth[0] = 65. * (self.backing - self.upper.inward).max(0.);
+        self.upper
+            .step(dt, muscle[0] + self.teeth[0], retreat[0], 0.002);
+        self.lower
+            .step(dt, muscle[1] + self.teeth[1], retreat[1], 0.0025);
+
+        // Two springs in series at rest. A moving surface or an
+        // interrupted stroke changes the delivered reaction.
+        let goal = if touch > 0. {
+            self.reach + touch * (1. / 540. + 1. / 850.)
+        } else {
+            0.
+        };
+        let edge = self.reach + retreat[2] - 0.28 * r * self.jaw.x;
+        self.load = loaded(&mut self.tongue, dt, goal, 0.0015, 540., edge, 850.);
+        self.clearance = (edge - self.tongue.x).max(0.);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn g1_assistive_switch_reaction_and_release() {
+        let mut p = Pinch::new(0.095, 0.0055, 0.).unwrap();
+        let mut surface = [0.; 3];
+        for &x in &[0., 0.0004, 0.0015] {
+            surface[2] = x;
+            for _ in 0..800 {
+                p.advance(0.00025, 0., [0.1, 0.2], 0.3, surface);
+                assert!(p.load >= 0. && p.clearance >= 0. && p.load * p.clearance == 0.);
+            }
+            let expected = (0.3 - x / (1. / 540. + 1. / 850.)).max(0.);
+            assert!((p.load - expected).abs() < 1e-9);
+            assert!((p.upper.force - 0.1).abs() < 1e-8);
+            assert!((p.lower.force - 0.2).abs() < 1e-8);
+        }
+        for _ in 0..800 {
+            p.advance(0.00025, 0., [0.; 2], 0., [0.; 3]);
+        }
+        assert_eq!(p.load, 0.);
+        assert!((p.clearance - 0.0055).abs() < 1e-9);
+    }
+
+    #[test]
+    fn g3_incisor_support_reacts_on_the_hinge() {
+        let mut p = Pinch::new(0.095, 0.0055, 0.0008).unwrap();
+        for _ in 0..1200 {
+            p.advance(0.00025, 0., [0.1; 2], 0., [0.; 3]);
+        }
+        assert!(p.jaw.x < 0. && p.teeth[0] > p.teeth[1] && p.teeth[1] > 0.);
+        assert!((p.jaw.x * 4.8 + p.teeth[1] * 0.095).abs() < 1e-10);
+        assert!((p.lower.force - p.teeth[1] - 0.1).abs() < 1e-9);
+    }
+}

@@ -134,6 +134,16 @@ study assumes a central seal and inspiration at the corners. It neglects
 nasal flow, lung recruitment, fatigue, local strain fields and acoustic
 propagation in the tissues. Fixed scalar order. No clinical inference.
 
+`pinch::Pinch` puts each lip on a moving face and the tongue tip on a
+third stop. Supply the jaw command in radians, two active loads and a
+tip effort in N, and surface retreat in m. At 4 kHz or faster it returns
+the unilateral reactions, including incisor support, and tip clearance.
+Positive rotation closes the lower arch. G1 compares a tongue switch
+against two springs in series under several offsets. G3 checks the
+reaction on the hinge. This small-angle reduction has no tissue wave
+propagation or person-specific calibration. The caller owns flow,
+acoustic reaction, timestep and cancellation.
+
 `airway::BuccalReservoir` models the two cheeks as one loaded wall.
 At each step (48 kHz or finer), supply the steady effort and acoustic
 pressure in Pa, signed glottal flow in m³/s and three controls in [0, 1].
