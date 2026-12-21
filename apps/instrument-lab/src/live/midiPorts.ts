@@ -7,8 +7,8 @@ type Receiver = {
 
 /** One permission request, a separate gesture history per input. Call from
  * the play gesture. Messages from replaced ports and late grants are ignored. */
-export function listenToMidi(attach: (id: string, name: string) => Receiver, report: (text: string) => void) {
-  const ports = new Map<string, {input: LiveMidiInput; receiver: Receiver; name: string; ready: boolean; failed: boolean}>();
+export function listenToMidi(attach: (id: string, name: string) => Receiver, report: (text: string, denied?: boolean) => void) {
+  const ports = new Map<string, {device:MIDIInput; input: LiveMidiInput; receiver: Receiver; name: string; ready: boolean; failed: boolean}>();
   let access: MIDIAccess | undefined, closed = false;
   function describe() {
     if (closed) return;
@@ -21,7 +21,7 @@ export function listenToMidi(attach: (id: string, name: string) => Receiver, rep
   function reconcile() {
     if (!access || closed) return;
     for (const [id, port] of ports) {
-      if (access.inputs.get(id)?.state === "connected") continue;
+      if (access.inputs.get(id) === port.device && port.device.state === "connected") continue;
       ports.delete(id);
       port.input.dispose();
     }
@@ -42,15 +42,20 @@ export function listenToMidi(attach: (id: string, name: string) => Receiver, rep
           describe();
         }
       });
-      ports.set(id, {input, receiver, name, ready:false, failed:false});
+      ports.set(id, {device, input, receiver, name, ready:false, failed:false});
       input.select(id);
       void input.connect();
     }
     describe();
   }
+  function refuse(text: string) {
+    // The caller needs its subscription back to dispose it, even if
+    // requestMIDIAccess throws before returning a promise.
+    queueMicrotask(() => { if (!closed) report(text, true); });
+  }
   async function start() {
     if (typeof navigator.requestMIDIAccess !== "function") {
-      report("Unavailable here. Use keys or touch.");
+      refuse("Unavailable here. Use keys or touch.");
       return;
     }
     report("Waiting for permission…");
@@ -61,7 +66,7 @@ export function listenToMidi(attach: (id: string, name: string) => Receiver, rep
       access.addEventListener("statechange", reconcile);
       reconcile();
     } catch {
-      if (!closed) report("Access denied. Use keys or touch.");
+      refuse("Access denied. Use keys or touch.");
     }
   }
   void start();

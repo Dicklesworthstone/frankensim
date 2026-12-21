@@ -69,6 +69,17 @@ interface MidiInputOptions {
   queryPermission?: () => Promise<PermissionState>;
 }
 
+/** Probe only. A browser without a MIDI permission query needs the explicit button. */
+export async function midiPermission(): Promise<PermissionState> {
+  if (typeof navigator === "undefined" || typeof navigator.requestMIDIAccess !== "function"
+    || !navigator.permissions) return "prompt";
+  try {
+    return (await navigator.permissions.query({ name: "midi" as PermissionName })).state;
+  } catch {
+    return "prompt";
+  }
+}
+
 /**
  * One selected MIDI input per instrument. Permission is requested only by connect().
  * Listeners belong to this subscription; ports may also serve other instruments.
@@ -147,11 +158,7 @@ export class LiveMidiInput {
     if (this.disposed || this.enabled) return false;
     let state: PermissionState;
     try {
-      state = await (this.options.queryPermission ?? (() => {
-        if (typeof navigator === "undefined" || typeof navigator.requestMIDIAccess !== "function"
-          || !navigator.permissions) return Promise.reject(new Error("unavailable"));
-        return navigator.permissions.query({ name: "midi" as PermissionName }).then((status) => status.state);
-      }))();
+      state = await (this.options.queryPermission ?? midiPermission)();
     } catch {
       return false;
     }
@@ -258,7 +265,8 @@ export class LiveMidiInput {
     const current = (): boolean => !this.disposed && this.enabled && this.input === input
       && generation === this.inputGeneration;
     this.messageListener = (event): void => {
-      if (!current() || input.state !== "connected" || input.connection !== "open") return;
+      if (!current() || input.state !== "connected" || input.connection !== "open"
+        || this.access?.inputs.get(input.id) !== input) return;
       const message = decodeMidiMessage(event.data);
       if (message) this.options.onMessage(message, event.timeStamp, input.id);
       if (this.options.onExpression) {

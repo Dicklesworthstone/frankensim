@@ -260,6 +260,44 @@ surface, whereas the study tracked attached markers on a different
 clarinet. Extension was informed by this study. Independent motion
 capture of a player performing this solo remains unavailable.
 
+## Playing from a MIDI controller
+
+On the live page choose **MIDI** to allow inputs. A returning visitor
+with permission can tap **Start MIDI** or play a screen key to start
+the audio clock. All connected inputs listen on all 16 channels.
+Presses from touch, typing and controllers share a single player. The
+most recent held key leads. Release it to return to the previous one.
+Try holding A4 with a steady CC2 value and varying the force of the
+next strike. In **Keywork** watch the thumb seat on hole 18. Then
+use **Last touch ×⅛** to review its approach and compression.
+
+These are performance choices for the 4C. All continuous controller
+values below use the interval 0–1 unless a raw byte is specified.
+The slider sets a baseline and its readout includes the controller.
+
+| Input | Player command | Calibration |
+|---|---|---|
+| Notes 50–82 | Concert D3–B♭5 selects a fingering and voicing. Overlap to slur, repeat to tongue. | Chart lookup, extra fingerings fitted to this setup |
+| Strike velocity v | Multiply Grip by 0.9 + 0.2 v, limited to 100%. Default breath is 2100 + 900 v Pa. | Uncalibrated |
+| Breath CC2 or expression CC11 | Latest value on the channel replaces v for breath only. Member precedes zone manager, then a separate controller. CC34 and CC43 supply the low bits. | Uncalibrated |
+| Channel or polyphonic pressure | Add up to 300 Pa. A note value takes precedence over channel pressure. Zone pressure adds to the member. | Uncalibrated |
+| Soft pedal CC67 | Reduce breath by up to 450 Pa. Final effort is bounded to 2100–3000 Pa, up to 2350 Pa for B♭5. | Uncalibrated |
+| Pitch bend, range RPN 0 | Close the resting reed gap by 15 µm per requested upward semitone. Downward bends open it. | Uncalibrated |
+| Slide CC74 | Add 15 × (raw byte − 64) / 64 µm. Sum slide and bend across member and manager with the manual trim, within ±30 µm. | Uncalibrated |
+| Modulation CC1 and CC33 | Scale the 4.5 Hz gesture up to 18 µm of gap excursion and 2.7% breath variation. The Vibrato button selects full depth. | Uncalibrated |
+| Release velocity r | Ease off over round(26 × (1.5 − r)) blocks of 128 samples at 48 kHz. A note-on of zero velocity releases at r = 0. | Uncalibrated |
+| Sustain CC64 | Hold from byte 64 upward. Below that, multiply r by 1 − 2 × pedal travel to soften the release. | Uncalibrated |
+| Sostenuto CC66 | Catch only keys already depressed when the pedal passes byte 63 on the way down. | Uncalibrated |
+
+MPE starts with channel 1 managing channels 2–16, with bend ranges of
+2 and 48 semitones respectively. RPN 6 changes the zones. Bend changes
+the lip command, so the reed and bore determine the pitch actually
+reached. A separate input that sends no notes can supply breath and
+pedals. Once it plays a note its controls belong to its own keyboard.
+CC120 and CC123 release the addressed channel. CC121 resets its
+controllers. Esc clears held notes while retaining the zone setup.
+The tests use MIDI 1.0 byte sequences and simulated ports.
+
 ## Browser interface and checks
 
 Build the separate live module in `crates/fs-wind-live` with

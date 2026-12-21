@@ -1,8 +1,11 @@
 import source from "./toscaLive.worklet.js?raw";
-import { gestures } from "./toscaLive.worklet.js";
+import { gestures, type Gesture } from "./toscaLive.worklet.js";
 import extra from "./toscaKeys.json";
 import { MotionCapture } from "./motionCapture";
 import { WIDTH } from "./engine";
+import { midiPermission } from "../live/midiInput";
+import { listenToMidi } from "../live/midiPorts";
+import { toscaMidi, type HeldNote } from "./toscaMidi";
 
 type Note={index:number;concert:string};
 export type Rehearsal={support:number[];seats:Record<string,number[]>;total:number;events:Record<string,number>[]};
@@ -85,9 +88,18 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     if(lastPose!==pose){lastPose=pose;probe(pose,performing||selected>=0||!!clip.length);}
   }
   const breath=document.getElementById("breath") as HTMLInputElement;
+  const grip=document.getElementById("grip") as HTMLInputElement;
+  const trim=document.getElementById("lipTrim") as HTMLInputElement;
+  const gripValue=document.getElementById("gripValue")!;
+  const lipValue=document.getElementById("lipValue")!;
   const label=document.getElementById("fingering")!,attack=document.getElementById("retouch")!;
   const room=document.getElementById("room") as HTMLInputElement;
-  const held=new Map<string,{i:number;pressure?:number}>();
+  const held=new Map<string,HeldNote>();
+  const midi=document.getElementById("midi") as HTMLButtonElement;
+  const arm=document.getElementById("midiArm") as HTMLButtonElement;
+  const info=document.getElementById("midiStatus")!;
+  const help=document.getElementById("midiHelp")!;
+  let bus:ReturnType<typeof listenToMidi>|undefined,devices="",chosen=false;
   const perform=document.getElementById("performScore") as HTMLButtonElement;
   const vibrato=document.getElementById("vibrato") as HTMLButtonElement;
   let performing=false,run=0;
@@ -99,7 +111,6 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const switcher=document.getElementById("latency") as HTMLAnchorElement;
   const route=new URL(location.href);
   const mode=route.searchParams.get("audio");
-  type Gesture={note:number;breath:number;touch:boolean}|{waver:boolean}|{grip:number}|{lipTrim:number}|{perform:number};
   // Before the audio clock starts there is no time axis to replay.
   // Keep current controls, then start only the still-held key or score.
   // Use the same bounded representation if the worker falls behind.
@@ -126,7 +137,44 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     attack.toggleAttribute("disabled",on);
     selected=-1;label.textContent="—";highlight();
   }
-  function update(touch=false){
+  const controller=toscaMidi(held,byMidi,{
+    ready(){
+      if(failed||document.hidden)return false;
+      if(!starting){
+        info.textContent="Tap Start MIDI or play an on-screen key first.";
+        return false;
+      }
+      if(clip.length)live();
+      return true;
+    },
+    outside(name,note){info.textContent=name+" · Note "+note+" outside D3–B♭5 (50–82).";},
+    changed:update
+  });
+  let lastTrim=0,lastWave=0,lastGrip=grip.valueAsNumber/100;
+  function expression(){
+    const key=Array.from(held.values()).at(-1)?.midi;
+    const manual=grip.valueAsNumber/100;
+    const playing=key?controller.shape(key,manual):undefined;
+    const effort=playing?.grip??manual;
+    if(effort!==lastGrip){
+      gripValue.textContent=Math.round(effort*100)+"%";
+      send({grip:effort});lastGrip=effort;
+    }
+    const lipTrim=Math.max(-30,Math.min(30,trim.valueAsNumber+(playing?.trim??0)));
+    const waver=vibrato.getAttribute("aria-pressed")==="true"?1:playing?.waver??0;
+    if(lipTrim!==lastTrim){
+      const display=Math.round(lipTrim);
+      lipValue.textContent=(display>0?"+":"")+display+" µm";
+      send({lipTrim});lastTrim=lipTrim;
+    }
+    if(waver!==lastWave){send({waver});lastWave=waver;}
+    if(bus){
+      const text=playing?playing.source+" · Vibrato "+Math.round(waver*100)+"%":devices;
+      if(info.textContent!==text)info.textContent=text;
+    }
+    return playing;
+  }
+  function update(touch=false,release?:number){
     if(touch && clip.length)live();
     if(performing){
       if(!held.size)return;
@@ -134,20 +182,22 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     }
     const current=Array.from(held.values()).at(-1);
     selected=current?.i??-1;
-    label.textContent=selected<0?"—":name(selected);
-    highlight();
-    const pressure=Math.min(current?.pressure??breath.valueAsNumber,notes[selected]?.concert==="A#5"?2350:3000);
-    document.getElementById("breathValue")!.textContent=(pressure/1000).toFixed(2)+" kPa";
-    if(!failed)send({note:selected,breath:pressure,touch});
+    const text=selected<0?"—":name(selected);
+    if(label.textContent!==text){label.textContent=text;highlight();}
+    const pressure=Math.min(expression()?.breath??breath.valueAsNumber,notes[selected]?.concert==="A#5"?2350:3000);
+    const value=document.getElementById("breathValue")!,reading=(pressure/1000).toFixed(2)+" kPa";
+    if(value.textContent!==reading)value.textContent=reading;
+    if(!failed)send({note:selected,breath:pressure,touch,release});
   }
   function release(){
     if(!held.size && !performing)return;
     if(performing)scoreMode(false);
-    held.clear();update();
+    controller.clear();update();
   }
   function fail(){
     if(failed)return;
     failed=true;release();pending.clear();
+    disconnect();midi.disabled=true;
     send=()=>{};
     perform.disabled=true;
     for(const key of keys.values())key.disabled=true;
@@ -172,22 +222,14 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     dry.gain.setTargetAtTime(1-amount,t,.012);
   }
   room.oninput=mix;
-  const grip=document.getElementById("grip") as HTMLInputElement;
-  grip.oninput=()=>{
-    document.getElementById("gripValue")!.textContent=grip.value+"%";
-    send({grip:grip.valueAsNumber/100});
-  };
-  const trim=document.getElementById("lipTrim") as HTMLInputElement;
-  trim.oninput=()=>{
-    const lipTrim=trim.valueAsNumber;
-    document.getElementById("lipValue")!.textContent=(lipTrim>0?"+":"")+lipTrim+" µm";
-    send({lipTrim});
-  };
+  grip.oninput=()=>{expression();};
+  trim.oninput=()=>{expression();};
   async function start(){
     if(failed)return;
     const ctx=context();
     if(starting)return;
-    starting=true;
+    starting=true;arm.hidden=true;
+    if(bus)info.textContent=devices;
     status.textContent="Preparing the reed…";
     try{
       if(ctx.sampleRate!==48000)throw Error("Expected a 48 kHz context");
@@ -254,14 +296,11 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
       status.textContent=direct?"Live · 48 kHz · Direct":"Live · 48 kHz · Buffered";
     }catch{fail();}
   }
-  function press(id:string,i:number,pressure?:number){
-    // A repeated MIDI note-on carries a new attack and velocity. Pointer
-    // motion within the same key does not.
-    const repeat=held.get(id)?.i===i;
-    if(failed||i<0||(repeat && pressure===undefined))return;
+  function press(id:string,i:number){
+    if(failed||i<0||held.get(id)?.i===i)return;
     if(clip.length)live();
     if(!held.size)void start().catch(fail);
-    held.delete(id);held.set(id,{i,pressure});update(repeat);
+    held.delete(id);held.set(id,{i});update();
   }
   function lift(id:string){
     const active=Array.from(held.keys()).at(-1)===id;
@@ -318,7 +357,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   vibrato.onclick=()=>{
     const waver=vibrato.getAttribute("aria-pressed")!=="true";
     vibrato.setAttribute("aria-pressed",String(waver));
-    send({waver});
+    expression();
   };
   const guide=document.getElementById("keyGuide")!,opening=guide.innerHTML;
   function layout(bank:number){
@@ -379,66 +418,51 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   document.addEventListener("keyup",e=>lift(e.code||e.key.toUpperCase()));
   attack.onclick=()=>{if(selected>=0)update(true);};
   breath.oninput=()=>{
-    for(const input of held.values())input.pressure=undefined;
+    for(const {midi:key} of held.values())if(key)key.manual=breath.valueAsNumber;
     update();
   };
-  // MIDI permission is requested only on an explicit click. Velocity is
-  // breath pressure. CC2 or CC11 can shape the sustained note.
-  const midi=document.getElementById("midi") as HTMLButtonElement;
-  const info=document.getElementById("midiStatus")!;
-  midi.hidden=!navigator.requestMIDIAccess;
-  let access:MIDIAccess|undefined;
-  const midiPort=(id:string)=>"midi/"+encodeURIComponent(id)+"/";
-  function releaseMidi(prefix:string){
-    // Drop a channel or input in one gesture. Let the most recent
-    // remaining finger keep playing, including a held computer key.
-    const current=Array.from(held.keys()).at(-1);
-    for(const id of held.keys())if(id.startsWith(prefix))held.delete(id);
-    if(current?.startsWith(prefix))update();
+  function disconnect(){
+    // Remove all inputs at once so disposing several controllers cannot
+    // briefly sound a note from another one on the way out.
+    const current=Array.from(held.values()).at(-1);
+    for(const [id,note] of held)if(note.midi)held.delete(id);
+    bus?.dispose();bus=undefined;
+    if(current?.midi)update();
+    midi.setAttribute("aria-pressed","false");
+    arm.hidden=info.hidden=help.hidden=true;
   }
-  function message(e:MIDIMessageEvent){
-    const input=e.target as MIDIInput;
-    if(!e.data||document.hidden||!access||access.inputs.get(input.id)!==input)return;
-    const [command=0,key=0,value=0]=e.data,type=command&240;
-    const channel=midiPort(input.id)+(command&15)+"/";
-    const id=channel+key,pressure=2100+Math.round(value*900/127);
-    if(type===144&&value){
-      const i=byMidi.get(key);
-      if(i!==undefined)press(id,i,pressure);
-    }else if(type===128||type===144)lift(id);
-    else if(type===176){
-      if(key===120||key===123)return releaseMidi(channel);
-      if(key===2||key===11){
-        for(const [k,n] of held)if(k.startsWith(channel))n.pressure=pressure;
-        if(Array.from(held.keys()).at(-1)?.startsWith(channel))update();
-      }
-    }
+  function connect(){
+    midi.setAttribute("aria-pressed","true");
+    info.hidden=help.hidden=false;
+    arm.hidden=starting;
+    bus=listenToMidi(controller.attach,(text,denied)=>{
+      devices=text;
+      if(denied){disconnect();info.hidden=false;}
+      info.textContent=text;
+      if(!denied)expression();
+    });
   }
-  function inputs(){
-    if(!access)return;
-    access.inputs.forEach(i=>{i.onmidimessage=message;});
-    info.textContent=access.inputs.size?"MIDI · D3 to B♭5 · velocity or breath (CC2)":"Connect a MIDI input to play.";
+  arm.onclick=()=>{void start().catch(fail);};
+  midi.hidden=typeof navigator.requestMIDIAccess!=="function";
+  if(midi.hidden){
+    info.hidden=false;
+    info.textContent="Web MIDI unavailable here. Play with keys, mouse or touch.";
+  }else{
+    // A MIDI message cannot unlock the browser's audio context. Only a
+    // visitor gesture can start the voice or request a new MIDI grant.
+    void midiPermission().then(state=>{
+      if(state==="granted" && !chosen && !failed)connect();
+    }).catch(()=>{
+      if(chosen||failed)return;
+      disconnect();info.hidden=false;
+      info.textContent="Tap MIDI to connect a controller.";
+    });
+    midi.onclick=()=>{
+      chosen=true;
+      if(bus)disconnect();
+      else{void start().catch(fail);connect();}
+    };
   }
-  midi.onclick=async()=>{
-    if(access){
-      access.onstatechange=null;
-      access.inputs.forEach(i=>{i.onmidimessage=null;});
-      access=undefined;releaseMidi("midi/");info.hidden=true;
-      midi.setAttribute("aria-pressed","false");return;
-    }
-    midi.disabled=true;info.hidden=false;
-    try{
-      void start().catch(fail);
-      access=await navigator.requestMIDIAccess();
-      access.onstatechange=e=>{
-        const port=e.port;
-        if(port?.type==="input"&&port.state==="disconnected")releaseMidi(midiPort(port.id));
-        inputs();
-      };
-      midi.setAttribute("aria-pressed","true");inputs();
-    }catch{info.textContent="MIDI unavailable. The on-screen keys still work.";}
-    finally{midi.disabled=false;}
-  };
   window.addEventListener("blur",release);
   return release;
 }

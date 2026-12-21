@@ -386,7 +386,10 @@ h3{color:#f8eddc;font-weight:500}
 #studio label input{min-width:50px;flex:1;accent-color:var(--mint)}
 #studio output{min-width:66px;text-align:right;color:var(--mint);font:12px Jet,monospace}
 .breathPanel>div{flex-wrap:wrap}
-#midiStatus{color:var(--honey)}
+#midiStatus{color:var(--honey);overflow-wrap:anywhere}
+#midiHelp{font-size:13px;line-height:1.45}
+#midiHelp summary{cursor:pointer;color:var(--mint)}
+#midiHelp p{margin:6px 0 0}
 #latency{color:var(--mint);text-underline-offset:3px;margin-left:auto}
 #fingering{min-width:65px;font:italic 30px Fraunces,serif;color:var(--honey)}
 #reedNow,#breathValue{font:12px Jet,monospace;color:var(--mint)}

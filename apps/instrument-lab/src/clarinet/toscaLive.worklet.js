@@ -20,7 +20,8 @@ export function gestures(memory){
       if(Atomics.load(state,2)===depth)return false;
       const i=next*4;
       if("note" in g){
-        slots[i]=0;slots[i+1]=g.note;slots[i+2]=g.breath;slots[i+3]=+g.touch;
+        // A release has no attack flag. Use that word for its velocity.
+        slots[i]=0;slots[i+1]=g.note;slots[i+2]=g.breath;slots[i+3]=g.note<0?(g.release??-1):+g.touch;
       }else{
         slots[i]="grip" in g?1:"lipTrim" in g?2:"perform" in g?3:4;
         slots[i+1]=g.grip??g.lipTrim??g.perform??+g.waver;
@@ -33,11 +34,12 @@ export function gestures(memory){
       for(let count=Atomics.load(state,2);count>0;count--){
         const i=next*4,value=slots[i+1];
         switch(slots[i]){
-          case 0:engine.play({note:value,breath:slots[i+2],touch:!!slots[i+3]});break;
+          case 0:engine.play({note:value,breath:slots[i+2],touch:value>=0 && !!slots[i+3],
+            release:value<0 && slots[i+3]>=0?slots[i+3]:undefined});break;
           case 1:engine.play({grip:value});break;
           case 2:engine.play({lipTrim:value});break;
           case 3:engine.play({perform:value});break;
-          case 4:engine.play({waver:!!value});break;
+          case 4:engine.play({waver:value});break;
         }
         next=(next+1)%depth;
         Atomics.sub(state,2,1);
@@ -96,10 +98,10 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
   }));
   let key=keys[0],blowing=false,tract=1024,prepare=false;
   let rest=.0004,pressure=0,target=0,opening=rest,ramp=0,tongue=0,tail=0,age=0,releasing=false;
-  let vibrato=false,depth=0,phase=0,bias=0;
+  let vibrato=0,depth=0,phase=0,bias=0,releaseBlocks=26;
   const minimum=api.wind_minimum_rest();
   let cursor=-1,event=0,run=0,lastPads=relaxed;
-  function play({note,breath,touch,waver,grip,lipTrim,perform}){
+  function play({note,breath,touch,waver,grip,lipTrim,perform,release}){
     if(lipTrim!==undefined){
       if(Number.isFinite(lipTrim))bias=Math.min(30,Math.max(-30,lipTrim))*1e-6;
       return;
@@ -108,7 +110,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       if(api.wind_player(grip))effortSetting=grip;
       return;
     }
-    if(waver!==undefined){vibrato=waver;return;}
+    if(waver!==undefined){vibrato=Math.min(1,Math.max(0,+waver||0));return;}
     if(perform && events.length && total){
       api.wind_inhale(0);
       cursor=event=0;run=perform;blowing=true;releasing=false;
@@ -174,7 +176,12 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       target=breath;
       ramp=crossing?14:blowing?6:10;
       blowing=true;releasing=false;
-    }else if(blowing)releasing=true;
+    }else if(blowing){
+      // MIDI key-up speed shapes how quickly the player lets the air
+      // out of the note. Other gestures keep their original release.
+      releaseBlocks=Number.isFinite(release)?Math.round(26*(1.5-Math.max(0,Math.min(1,release)))):26;
+      releasing=true;
+    }
   }
   // Split at every command, including ones inside an audio quantum.
   // Pressure and lip ramps retain their absolute 40 Hz gesture clock.
@@ -206,7 +213,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       // A tap may end before the tongue clears. Let the attack speak,
       // without postponing a new fingering or holding a queue of notes.
       if(releasing && age>=21 && !tongue){
-        target=0;opening=.0004;ramp=26;tongue=0;
+        target=0;opening=.0004;ramp=releaseBlocks;tongue=0;
         blowing=releasing=false;tail=176;
       }
       // A sustained breath leans into the note then eases back. Keep
@@ -217,7 +224,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       // Player gesture in the range of the aria's lip inflections.
       // Ease into the motion after the attack, respecting the measured
       // rest limits. Never shift or modulate the output waveform.
-      depth+=((vibrato && blowing && t>.12?1:0)-depth)*.034;
+      depth+=((blowing && t>.12?vibrato:0)-depth)*.034;
       phase=(phase+4.5*block/48000)%1;
       const pulse=depth*Math.sin(2*Math.PI*phase);
       const effort=blowing?(target-Math.max(0,target-2225)*(1-swell))*(1+.035*Math.sin(Math.PI*lean)**2-.027*pulse):0;

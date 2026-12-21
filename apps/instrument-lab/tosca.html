@@ -48,9 +48,15 @@
   <label>Grip <input type="range" min="0" max="100" value="75" id="grip"><output id="gripValue">75%</output></label>
   <label>Rest gap <input type="range" min="-30" max="30" step="2" value="0" id="lipTrim" aria-label="Lower lip adjustment to the resting reed gap in micrometres"><output id="lipValue">0 µm</output></label>
   <label>Room <input type="range" min="0" max="100" value="45" id="room"><output id="roomValue">45%</output></label>
-  <div><button id="retouch" aria-keyshortcuts="Space">Tongue · Space</button><button id="vibrato" aria-pressed="false" aria-keyshortcuts="V">Vibrato · V</button><button id="midi" hidden aria-pressed="false">MIDI</button></div>
+  <div><button id="retouch" aria-keyshortcuts="Space">Tongue · Space</button><button id="vibrato" aria-pressed="false" aria-keyshortcuts="V">Vibrato · V</button><button id="midi" hidden aria-pressed="false">MIDI</button><button id="midiArm" hidden>Start MIDI</button></div>
   <span id="reedNow">Reed at rest</span>
   <span id="midiStatus" role="status" hidden></span>
+  <details id="midiHelp" hidden>
+   <summary>MIDI &amp; MPE · Concert D3–B♭5</summary>
+   <p>Play notes 50–82. Overlap to slur. Velocity shapes grip and breath. Pressure adds air and release speed shapes the ending. A breath controller (CC2 or 11) takes over the air supply.</p>
+   <p>Sliders set the starting values. The numbers show what reaches the player.</p>
+   <p>Use the wheel (CC1) for vibrato. Bend and slide (CC74) move the lower lip. The reed sets the pitch. Sustain holds the last note, sostenuto catches held keys and soft eases the breath. Esc releases all notes.</p>
+  </details>
  </div>
 </section>
 <section class="player" aria-label="Listen to the performance">

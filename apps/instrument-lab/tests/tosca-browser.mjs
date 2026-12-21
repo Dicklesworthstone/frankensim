@@ -5,12 +5,12 @@ import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { silenceSpeakers } from "./silent-speakers.mjs";
 
-const [url,engine="chromium"]=process.argv.slice(2);
+const [url,engine="chromium",scope]=process.argv.slice(2);
 const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
 const browser=await pw[engine].launch(engine==="chromium"?
-  {channel:"chromium",args:["--mute-audio","--renderer-process-limit=1"]}:{});
+  {channel:"chromium",args:["--mute-audio","--disable-audio-output","--renderer-process-limit=1"]}:{});
 try {
-  for(const seek of [false,true]){
+  for(const seek of scope==="live"?[]:[false,true]){
     const page=await browser.newPage({userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
     await page.addInitScript(silenceSpeakers);
     const errors=[];
@@ -317,13 +317,30 @@ try {
   await live.addInitScript(silenceSpeakers);
   // Supply MIDI events without requesting access to the host's devices.
   await live.addInitScript(()=>{
-    const input={id:"test/port",type:"input"};
-    const access={inputs:new Map([[input.id,input]])};
-    navigator.requestMIDIAccess=async()=>access;
-    window.playA=(velocity=90)=>input.onmidimessage?.({target:input,data:[144,69,velocity]});
+    const port=(id,name)=>Object.assign(new EventTarget(),{id,name,type:"input",
+      state:"connected",connection:"closed",async open(){this.connection="open";return this;}});
+    const input=port("test/port","Piano"),air=port("air","Breath box");
+    const access=Object.assign(new EventTarget(),{inputs:new Map([[input.id,input],[air.id,air]])});
+    const event=(target,type,data)=>target.dispatchEvent(Object.assign(new Event(type),data));
+    const send=(device,bytes)=>event(device,"midimessage",{data:new Uint8Array(bytes)});
+    window.grants=0;
+    Object.defineProperty(navigator,"permissions",{value:{query:async()=>({state:location.hash==="#auto"?"granted":"prompt"})}});
+    Object.defineProperty(navigator,"requestMIDIAccess",{value:()=>{
+      window.grants++;
+      if(window.rejectOnce){window.rejectOnce=false;throw new DOMException("Denied","SecurityError");}
+      return Promise.resolve(access);
+    }});
+    window.playA=(velocity=90)=>send(input,[144,69,velocity]);
+    window.control=(...bytes)=>send(access.inputs.get(input.id),bytes);
+    window.breathe=value=>send(air,[176,2,value]);
+    window.replacePort=()=>{
+      const fresh=port(input.id,"Replacement");
+      access.inputs.set(input.id,fresh);
+      event(access,"statechange",{port:fresh});
+    };
     window.disconnectPort=type=>{
       if(type==="input")access.inputs.clear();
-      access.onstatechange({port:{id:input.id,type,state:"disconnected"}});
+      event(access,"statechange",{port:{id:input.id,type,state:"disconnected"}});
     };
   });
   const downloads=[];
@@ -356,7 +373,9 @@ try {
   assert.equal(await live.textContent("#fingering"),"—");
   // Unplugging an unrelated output or switching off MIDI must not
   // silence the underlying keyboard note or let the old device re-enter.
+  assert.equal(await live.evaluate(()=>window.grants),0);
   await live.click("#midi");
+  await live.getByText("Piano · Breath box",{exact:true}).waitFor();
   await live.keyboard.down("a");
   if(await live.evaluate(()=>crossOriginIsolated)){
     // G4. The main thread can be busy longer than all 12 manual pages
@@ -373,16 +392,49 @@ try {
   assert.equal(await live.textContent("#fingering"),"A4");
   await live.evaluate(()=>window.playA(127));
   assert.equal(await live.textContent("#breathValue"),"3.00 kPa");
+  assert.equal(await live.textContent("#gripValue"),"83%");
   await live.evaluate(()=>window.disconnectPort("output"));
   assert.equal(await live.textContent("#fingering"),"A4");
+  await live.evaluate(()=>{window.breathe(0);window.control(0xd0,127);window.control(0xe0,0,96);});
+  assert.equal(await live.textContent("#breathValue"),"2.40 kPa");
+  assert.equal(await live.textContent("#lipValue"),"-15 µm");
+  await live.evaluate(()=>{window.control(0xb0,64,127);window.playA(0);});
+  assert.equal(await live.textContent("#fingering"),"A4");
+  await live.evaluate(()=>window.replacePort());
+  await live.waitForFunction(()=>document.querySelector("#midiStatus").textContent.includes("Replacement"));
+  await live.evaluate(()=>window.playA(127));
+  assert.equal(await live.textContent("#fingering"),"F♯4");
+  assert.equal(await live.textContent("#lipValue"),"0 µm");
+  assert.equal(await live.textContent("#gripValue"),"75%");
+  await live.evaluate(()=>window.control(0x91,69,65));
+  assert.match(await live.textContent("#midiStatus"),/Replacement · Ch 2/);
+  assert.equal(await live.textContent("#breathValue"),"2.10 kPa");
   await live.click("#midi");
   assert.equal(await live.textContent("#fingering"),"F♯4");
   await live.click("#midi");
-  await live.evaluate(()=>{window.playA();window.disconnectPort("input");window.playA();});
+  await live.evaluate(()=>{window.control(0x90,69,90);window.disconnectPort("input");window.playA();});
   assert.equal(await live.textContent("#fingering"),"F♯4");
   await live.keyboard.up("a");
   assert.equal(await live.textContent("#fingering"),"—");
   await live.waitForFunction(()=>/5\.00 L · At rest/.test(document.querySelector("#airNow").textContent));
+  assert.deepEqual(downloads,[]);
+  await live.goto(new URL("?play&audio=direct&test=grant#auto",url).href);
+  await live.getByText("Piano · Breath box",{exact:true}).waitFor();
+  assert.equal(await live.evaluate(()=>window.grants),1);
+  await live.evaluate(()=>window.playA());
+  assert.match(await live.textContent("#midiStatus"),/Tap Start MIDI/);
+  assert.equal(await live.textContent("#fingering"),"—");
+  await live.click("#midiArm");
+  await live.evaluate(()=>window.playA());
+  assert.equal(await live.textContent("#fingering"),"A4");
+  await live.keyboard.press("Escape");
+  assert.equal(await live.textContent("#fingering"),"—");
+  await live.click("#midi");
+  await live.evaluate(()=>{window.rejectOnce=true;});
+  await live.click("#midi");
+  assert.match(await live.textContent("#midiStatus"),/denied/);
+  await live.click("#midi");
+  assert.equal(await live.evaluate(()=>window.grants),3,"retry immediately after a synchronous refusal");
   assert.deepEqual(downloads,[]);
   console.log(engine,"live outlet and bore controls, no concert downloads");
   await live.close();

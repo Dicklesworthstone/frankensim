@@ -7,6 +7,68 @@ import {liveScore} from "../tools/tosca-build.mjs";
 import {Group,Vector3} from "three";
 import {grasp,indexBanks,indexRoll,radii,registerTouch,ringFace,thumbRoll,tissue} from "../src/clarinet/toscaHand.ts";
 import {MotionCapture} from "../src/clarinet/motionCapture.ts";
+import {toscaMidi} from "../src/clarinet/toscaMidi.ts";
+import {decodeMidiExpression} from "../src/live/midiInput.ts";
+
+function midiPlayer(){
+  const held=new Map(),changes=[],outside=[];
+  const player=toscaMidi(held,new Map([[69,2],[70,3]]),{
+    ready:()=>true,changed:(...args)=>changes.push(args),outside:(...args)=>outside.push(args)
+  });
+  const input=name=>{
+    const port=player.attach(name,name);
+    return Object.assign((...bytes)=>port.accept(decodeMidiExpression(bytes),0),{reset:port.reset});
+  };
+  const current=()=>Array.from(held.values()).at(-1);
+  return {held,changes,outside,input,current,clear:player.clear,shape:()=>player.shape(current().midi,.75)};
+}
+
+test("G3 · MIDI expression before and during a note shapes the player's air and lip",()=>{
+  const {input,changes,shape,outside,clear}=midiPlayer(),keys=input("Keys");
+  keys(0xd1,127);keys(0xe1,0,65); // +1/64 of a 48 semitone member range
+  keys(0x91,69,1);
+  const grip=.75*(.9+.2/127);
+  assert.deepEqual(shape(),{breath:2407,trim:-11.25,waver:0,grip,source:"Keys · Ch 2"});
+  keys(0xa1,69,0);keys(0xb1,74,96);
+  assert.equal(shape().breath,2107);
+  assert.equal(shape().trim,-3.75);
+  keys(0xb1,101,0);keys(0xb1,100,0);keys(0xb1,6,2);keys(0xb1,38,50);
+  assert.equal(shape().trim,7.5-15*2.5/64);
+  keys(0xb0,2,64);keys(0xb0,34,127);keys(0xb0,1,32);keys(0xb0,33,1);
+  assert.equal(shape().breath,2100+Math.round(900*8319/16383));
+  assert.equal(shape().waver,4097/16383);
+  keys(0xb1,11,63);keys(0xb1,43,0);
+  assert.equal(shape().breath,2100+Math.round(900*8064/16383));
+  keys(0xb1,121,0);keys(0xb0,121,0);
+  assert.deepEqual(shape(),{breath:2107,trim:0,waver:0,grip,source:"Keys · Ch 2"});
+  keys(0x91,69,127);
+  assert.ok(changes.at(-1)[0]);assert.equal(shape().breath,3000);
+  keys(0x91,90,127);assert.deepEqual(outside,[["Keys",90]]);
+  keys(0xb0,101,0);keys(0xb0,100,6);keys(0xb0,6,1); // only channel 2 in zone
+  keys(0xb0,2,0);keys(0x92,70,127);
+  assert.equal(shape().breath,3000);
+  keys(0xb2,123,0);assert.equal(shape().breath,2100);
+  clear();keys(0xd1,127);keys(0x91,70,1);
+  assert.equal(shape().breath,2400,"pre-note pressure after Escape reaches the new finger");
+});
+
+test("G3 · a second input supplies air and pedals without stealing the keyboard",()=>{
+  const {input,current,shape,changes,held}=midiPlayer(),keys=input("Keys"),box=input("Pedals");
+  held.set("KeyA",{i:0});
+  box(0xbf,2,127);keys(0x90,69,1);
+  assert.equal(shape().breath,3000);
+  box(0xbf,67,127);assert.equal(shape().breath,2550);
+  box(0xbf,66,127);keys(0x90,70,10);keys(0x90,69,0);keys(0x80,70,99);
+  assert.equal(current().i,2,"only the key down at sostenuto-on was caught");
+  box(0xbf,64,127);box(0xbf,66,0);assert.equal(current().i,2);
+  box.reset();assert.equal(current().i,0);
+  keys(0x90,69,1);assert.equal(shape().breath,2107);
+  keys(0xb0,64,32);keys(0x80,69,127);
+  assert.deepEqual(changes.at(-1),[false,1-64/127]);
+  keys(0x90,69,1);keys(0xb0,64,64);keys(0x90,69,0);
+  assert.equal(current().i,2);keys(0xb0,121,0);assert.equal(current().i,0);
+  keys(0x90,69,1);keys(0xb0,120,0);assert.equal(current().i,0);
+});
 
 test("G3 · the live player carries D into E without changing the concert reading",()=>{
   const concert=controls(score,240),live=liveScore(240);
@@ -98,6 +160,23 @@ const notes=Array.from(seats.keys(),k=>score.find(n=>n.concert===k)).concat(
   JSON.parse(readFileSync(new URL("../src/clarinet/toscaKeys.json",import.meta.url),"utf8")));
 const make=()=>instrument({wasm,flags:warm,notes,seats:Object.fromEntries(seats),support});
 const page=new Float32Array(512+probes);
+
+test("G3 · velocity changes thumb landing even at identical controller breath",()=>{
+  function touch(velocity){
+    const {input,shape,current}=midiPlayer(),keys=input("Keys");
+    keys(0xb0,2,42);keys(0x90,69,velocity);
+    const {grip,breath}=shape(),voice=make(),frame=new Float32Array(128+probes);
+    voice.play({grip});voice.play({note:current().i,breath});
+    for(let i=0;i<10;i++)voice.render(frame,128);
+    const contact=frame[128+width+1];
+    for(let i=10;i<40;i++)voice.render(frame,128);
+    assert.equal(frame[128+183],0,"both presses seat the thumb");
+    return {breath,contact,force:frame[128+width+1]};
+  }
+  const light=touch(1),strong=touch(127);
+  assert.equal(light.breath,strong.breath);
+  assert.ok(light.contact===0 && strong.contact>0 && strong.force>light.force);
+});
 
 test("G3 · a repeated tongue stroke survives a missed display refresh exactly once",()=>{
   const voice=make(),history=new MotionCapture(width),block=new Float32Array(128+probes);
@@ -306,6 +385,27 @@ test("G5 · ordered gestures cross the shared bank without dropping a release",(
   }
   for(let i=0;i<65;i++)live.render(a.buffer);
   assert.ok(!live.active());
+});
+
+test("G3/G5 · graded vibrato and key-up speed reach the same player on both audio paths",()=>{
+  const memory=new SharedArrayBuffer(8192),producer=gestures(memory),consumer=gestures(memory);
+  const direct=make(),buffered=make(),quick=make(),a=page.slice(),b=page.slice(),c=page.slice();
+  for(let i=0;i<35;i++){
+    if(i===0||i===25){
+      const moves=i?[{note:-1,breath:2400,touch:false,release:.25}]
+        :[{waver:.4},{note:2,breath:2400,touch:false}];
+      for(const move of moves){
+        direct.play(move);assert.ok(producer.send(move));
+        quick.play(i?{...move,release:1}:move);
+      }
+      consumer.drain(buffered);
+    }
+    direct.render(a);buffered.render(b);quick.render(c);
+    assert.deepEqual(a,b);
+    if(i<25)assert.deepEqual(a,c);
+    if(i===29)assert.ok(direct.active() && quick.active() && a[512+width+268]>c[512+width+268],
+      "the slower release still supplies more mean flow after twenty quanta");
+  }
 });
 
 test("G3/G5 · buffered playback retains the actual approach, compression and release at 375 Hz",()=>{
