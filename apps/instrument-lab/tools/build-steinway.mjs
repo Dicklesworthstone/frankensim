@@ -6,6 +6,7 @@ import {gzipSync} from "node:zlib";
 import {resolve,dirname,join} from "node:path";
 import {fileURLToPath} from "node:url";
 import {build} from "vite";
+import {shareTags} from "../cloudflare/studios.mjs";
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),"..");
 const [target,...sources]=process.argv.slice(2);
@@ -78,8 +79,20 @@ for(const path of ["sink-worklet.js","gas-sources.js","piano/worker.js","piano/e
   "piano/engine_bg.wasm","piano/boards.js","piano/engine-factory.js"]){
   emit("live/"+path,readFileSync(join(root,"public/live",path)));
 }
+const share=join(root,"share","piano");
+const card=JSON.parse(readFileSync(join(share,"meta.json"),"utf8"));
+for(const [kind,height] of [["opengraph",630],["twitter",600]]){
+  const png=readFileSync(join(share,kind+"-image.png"));
+  if(png.toString("hex",0,8)!=="89504e470d0a1a0a"||png.readUInt32BE(16)!==1200||png.readUInt32BE(20)!==height)
+    throw Error("Incorrect piano share image: "+kind);
+  card[kind]=kind+"-image-"+hash(png).slice(0,12)+".png";
+  emit(card[kind],png);
+}
 const bundle=await build({
   root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
+  plugins:[{name:"piano-card",transformIndexHtml(html){
+    return html.replace(/<link rel="canonical"[^>]*>\s*<meta name="description"[^>]*>/,shareTags("piano",card));
+  }}],
   define:{__STEINWAY__:JSON.stringify(editions)},
   build:{emptyOutDir:false,write:false,rollupOptions:{input:join(root,"steinway.html")}}
 });

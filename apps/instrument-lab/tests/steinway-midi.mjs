@@ -55,6 +55,10 @@ async function exercise(){
   }else assert.deepEqual(await page.evaluate(()=>window.requests),[]);
   await page.click("#perform");
   await wait("liveState","Ready");
+  assert.ok(await page.locator(".keys").evaluate(el=>{
+    const rect=el.getBoundingClientRect();
+    return rect.height>0&&rect.top>=0&&rect.bottom<=innerHeight;
+  }),"playable keys should be visible when entering live mode on a phone");
   if(permission==="unavailable"){
     await wait("midiState","unavailable");
     assert.ok(await page.isHidden("#midi"));

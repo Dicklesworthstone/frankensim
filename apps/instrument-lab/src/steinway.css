@@ -106,7 +106,7 @@ dd{font:clamp(14px,1.1vw,18px)/1.5 var(--mono);white-space:nowrap}
 .readout{gap:6px;min-height:49px;font-size:13px}
 #strike{font:16px var(--mono);min-width:48px;text-align:center}
 #inspect{color:var(--brass)}
-#keyboard{padding:15px 0}
+#keyboard{grid-column:1/-1;grid-row:2;min-width:0;padding:12px;border-top:1px solid var(--rule)}
 .choices{gap:12px;margin-bottom:14px;font-size:13px}
 .choices span{margin-left:auto;color:var(--cool)}
 .choices input{max-width:100px}
@@ -157,6 +157,11 @@ body.wide{overflow:hidden;--tray:70px}
 }
 @media(max-width:940px){
   #workspace{grid-template-columns:minmax(0,1fr)}
+  #keyboard{display:flex;flex-direction:column;padding:9px}
+  .keyTray{order:-1;margin-bottom:10px}
+  .wide .keyTray{margin-bottom:0}
+  .choices{gap:8px;margin-bottom:5px}
+  #recital[hidden]+.instrument .scene:not(.wide .scene){height:clamp(190px,48vw,310px)}
   #panel{border:0;border-top:1px solid var(--rule);display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);column-gap:26px;align-content:start}
   #panel>#section,#panel>h3,#panel>#switches,#panel>#lesson,#panel>#events{grid-column:1}
   #panel>#plotHeader{grid-column:2;grid-row:1;margin:0}
@@ -181,6 +186,7 @@ body.wide{overflow:hidden;--tray:70px}
   .brand{font-size:14px;gap:4px}
   .brand svg{width:27px}
   .mast{display:block;padding:15px 2px}
+  main:has(#recital[hidden]) .work{display:none}
   .work{max-width:none;margin-top:9px}
   .work .small{display:inline;font-size:11px;letter-spacing:.09em;margin:0 7px 0 0}
   .work h2{display:inline;font-size:16px;line-height:1.3}
