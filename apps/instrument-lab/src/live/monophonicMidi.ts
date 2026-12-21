@@ -67,8 +67,10 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
       result.breath ??= c.breath
       result.soft = Math.max(result.soft, c.soft)
       if (c.legato) result.legato = true
-      if (hooks.omniAccessories && !key.port.channels.includes(c)) continue
+      // An expression pedal can have its own transmit channel. With
+      // expressionAsBreath the event already went to c.breath instead.
       result.expression *= c.expression
+      if (hooks.omniAccessories && !key.port.channels.includes(c)) continue
       result.pressure += c === group[0] ? key.pressure ?? c.pressure : c.pressure
       result.bend += c.bend
       result.timbre += (127 * c.timbre - 64) / 64
