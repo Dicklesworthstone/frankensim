@@ -1,4 +1,6 @@
-import type {Group,Vector3} from "three";
+import type {DataTexture,Group,Vector3} from "three";
+
+export function skinMaps():{map:DataTexture;normalMap:DataTexture};
 
 // Joint and contact coordinates in millimetres, Z up. Loads in newtons.
 type Ray={
@@ -6,6 +8,7 @@ type Ray={
   joints:number[][]; along:number[]; bend:number[];
   opposed:boolean; shortNail:boolean; nailRoll?:number; slope?:number;
   palmDown?:boolean;
+  contour?:{radii:number[]; nail:{jointWidth:number; width:number; length:number; radius:number}};
   active:boolean; pressure:number; indent:number; nailBend:number;
   deep:number; shallow:number; ligament:number;
   support?:(x:number,y:number)=>number;

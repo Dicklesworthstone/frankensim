@@ -2,7 +2,7 @@
 // observables. Once the jack leaves the roller the crown follows the free
 // hammer solve, including compression, the rebound and the backcheck.
 import * as T from "three";
-import {assemble, bake, bar, bead, box, group, mesh, peg, section, v, type Finishes} from "./steinwayCraft";
+import {assemble, bake, bar, bead, box, group, mesh, padShade, peg, section, v, type Finishes} from "./steinwayCraft";
 import {clamp, type Frame} from "./steinwayTrace";
 import type {Course} from "./steinwayHarp";
 
@@ -90,6 +90,29 @@ export function keyClearance(keys:Course[]){
         }
       }
     };
+  };
+}
+
+// A pad can shade its neighbours over the shoulder of a natural, or
+// lift out of their field of view as its own lever recedes.
+export function touchShade(parent:T.Group,keys:Course[],radii:number[]){
+  const shade=padShade(parent,20*keys.length);
+  const caps=keys.map((key,i)=>({...shoulders(keys,i),...key}));
+  return (f:Frame,hands:T.Vector3[][])=>{
+    for(const k of caps){
+      const roll=angle(f.key.get(k.key)?.u[2]??0),s=Math.sin(roll),c=Math.cos(roll);
+      for(const hand of hands)for(let j=0;j<hand.length;j++){
+        const p=hand[j]!,r=.001*radii[(j+1)%5]!;
+        if(Math.abs(k.x-p.x)>24*r+.012)continue;
+        if(k.ebony){
+          shade.patch(p,r,.012,-BALANCE,s,c,k.x-.0043,k.x+.0043,.085,.195);
+        }else{
+          shade.patch(p,r,0,-BALANCE,s,c,k.x+k.x0,k.x+k.x1,.198,.2455);
+          shade.patch(p,r,0,-BALANCE,s,c,k.x+k.left,k.x+k.right,.083,.198);
+        }
+      }
+    }
+    shade.finish();
   };
 }
 

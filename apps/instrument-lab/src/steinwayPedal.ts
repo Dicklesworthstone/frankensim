@@ -2,8 +2,10 @@
 // plantar compression use the same anatomical lever as concert_action.
 // The leather, leg and internal bone outlines are anatomical context.
 import * as T from "three";
-import {assemble, bead, group, line, loft, material, v, type Finishes} from "./steinwayCraft";
+import {assemble, bead, group, line, loft, material, padShade, v, type Finishes} from "./steinwayCraft";
 import {Surface} from "./celloHands";
+import {ankleContour,dorsalContours,toeAxis} from "./anatomy/foot.ts";
+import {skinMaps} from "./anatomy/hand.js";
 import {oxford} from "./steinwayOxford";
 import {baseY,LEVER,PEDAL_AXIS,PEDAL_X,pedalAngle,pedalProfile} from "./steinwayCabinet";
 import {clamp,type Frame} from "./steinwayTrace";
@@ -159,7 +161,10 @@ function footBones(foot:T.Group){
 // medial longitudinal arch lifts the sole locally, the transverse arch
 // raises the instep. Keep the individual nails on the distal phalanges.
 function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toes"]){
-  const bare=group(foot),skin=new Surface(bare,.59),tone=0xd59376;
+  const bare=group(foot),skin=new Surface(bare,.59),tone=0xc79078;
+  const envelope=bare.children[0] as T.Mesh<T.BufferGeometry,T.MeshStandardMaterial>;
+  Object.assign(envelope.material,skinMaps());
+  const dorsum=dorsalContours(toes.map(ray=>ray.head));
   const profile=[[.392,1.06],[.443,.993],[.49,1.018],[.518,1.03],[.539,1.018],
     [.553,.996],[.565,1.016],[.58,1.008],[.598,.975],[.649,.942],[.69,.934],
     [.748,.966],[.807,.987],[.863,1.006],[.916,1.007],[.961,.991],[1,.94],
@@ -169,24 +174,27 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
     const r=[.0127,.0089,.0082,.00745,.007][j]!;
     const run=end.clone().sub(head);
     const axis=run.clone().normalize(),x=vertical.clone().cross(axis).normalize(),y=axis.clone().cross(x);
-    const pad=(s:number)=>{
-      const p=head.clone().addScaledVector(run,s);
-      p.y+=(j?.006:.002)*Math.exp(-(((s-.5)/.25)**2))-.001;
-      return p;
-    };
+    const centreline=toeAxis(points);
+    const pad=(s:number)=>centreline(s).addScaledVector(y,-.001);
     const rows=profile.map(([s,w])=>{
       const centre=pad(s);
       return Array.from({length:32},(_,i)=>{
         const a=i*Math.PI/16,u=Math.cos(a),d=Math.sin(a);
         const q=centre.clone().addScaledVector(x,r*w*u)
           .addScaledVector(y,r*w*(1.08*d-.04*d*d));
-        return {q,shade:1+.032*d-.088*u*u-(s===.553?.17*Math.max(d,0):0)};
+        const fold=s-(j?.50:.56)-.035*u*u;
+        const joint=Math.exp(-((fold/.09)**2));
+        const crease=Math.exp(-((fold/.019)**2))+.56*Math.exp(-(((fold-.052)/.014)**2));
+        const top=Math.max(0,d);
+        q.addScaledVector(y,top**2*(.00075*joint-.00053*crease));
+        const shade=1+.045*d-.14*u*u-.055*joint-.10*crease*top;
+        return {q,shade,flush:.24+.23*joint+.15*Math.max(0,-d)};
       });
     });
     return {rows,r,x,y,pad};
   });
   assemble(bare,g=>{
-    const nail=material(0xe0a18e,.36);
+    const nail=material(0xd28f82,.32);
     for(const [j,{r,x,y,pad}] of digits.entries()){
       const last=[[0,.08],[.047,.39],[.149,.57],[.306,.652],[.506,.691],
         [.74,.674],[.889,.646],[.956,.566],[.99,.384],[1,.041]] as const;
@@ -233,15 +241,17 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
   const count=shaft.length+steps.length,n=5*32-4*12;
   const points=new T.BufferAttribute(new Float32Array(3*count*n),3);
   const stations=Array.from({length:count},()=>({back:v(),front:v(),x:0,w:0}));
-  const transform=new T.Matrix4(),up=v(),across=v(),p=v(),down=v(),centre=v();
+  const transform=new T.Matrix4(),toLeg=new T.Matrix4(),up=v(),across=v(),p=v(),down=v(),centre=v();
+  const flush=new Float32Array(count*n);
   const smooth=new Float32Array(3*count*n);
-  let lastAngle=NaN,lastDepth=NaN;
-  return (show:boolean,depth:number)=>{
+  let lastAngle=NaN,lastDepth=NaN,lastPull=NaN;
+  return (show:boolean,depth:number,pull:number)=>{
     bare.visible=show;
-    if(!show||(lastAngle===foot.rotation.x&&lastDepth===depth))return;
-    lastAngle=foot.rotation.x;lastDepth=depth;
+    if(!show||(lastAngle===foot.rotation.x&&lastDepth===depth&&lastPull===pull))return;
+    lastAngle=foot.rotation.x;lastDepth=depth;lastPull=pull;
     leg.updateWorldMatrix(true,false);foot.updateWorldMatrix(true,false);
     transform.copy(foot.matrixWorld).invert().multiply(leg.matrixWorld);
+    toLeg.copy(transform).invert();
     shaft.forEach(([height,width,r,z],i)=>{
       const a=stations[i]!;
       a.back.set(0,height,z+r).multiplyScalar(.001).applyMatrix4(transform);
@@ -271,20 +281,23 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
       const instep=T.MathUtils.smoothstep(-a.front.z,.057,.097);
       for(let i=0;i<n;i++){
         const t=2*Math.PI*i/n,c=Math.cos(t),d=Math.sin(t);
-        const medial=c>0;
-        const malleolus=Math.exp(-(((s-(medial?2:4))/2.15)**2+(d/.42)**2));
         const achilles=Math.exp(-(((s+1)/3.7)**2))*Math.max(0,-d)**3;
-        const shape=1-.19*achilles+.21*malleolus;
+        const shape=1-.19*achilles;
         const widening=1+c*c*.34*forefoot;
         p.copy(centre).addScaledVector(across,a.w*c*shape).addScaledVector(up,d*widening);
         const z=-p.z;
+        flush[j*n+i]=0;
         if(s>0){
           const arch=Math.exp(-(((z-.092)/.044)**2))*instep;
           p.y+=.019*arch*Math.max(c,0)**1.25*(1-d)*.67;
-          const tendon=Math.exp(-(((z-.139)/.058)**2))*Math.max(0,d)**2*instep;
-          p.y+=.0013*tendon*Math.cos(330*p.x+7*z);
+          flush[j*n+i]=.23*dorsum(p,d*instep);
           // The smaller toes leave the forefoot progressively earlier.
-          p.z+=.022*T.MathUtils.smoothstep(z,.152,.21)*T.MathUtils.smoothstep(p.x,.003,.038);
+          p.z+=.022*T.MathUtils.smoothstep(z,.138,.212)*T.MathUtils.smoothstep(p.x,.003,.038);
+          // Round the lateral ball at the fifth metatarsal head, before
+          // the shorter toe. Leave the plantar contact points unchanged.
+          const flank=T.MathUtils.smoothstep(p.x,.025,.043)*(1-d*d)**2;
+          p.x+=flank*(.00085*Math.exp(-(((z-.163)/.014)**2))
+            -.0038*T.MathUtils.smoothstep(z,.156,.191));
           const w=T.MathUtils.smoothstep(-p.y,.012,.029)*(1-T.MathUtils.smoothstep(Math.abs(z-ball),.017,.051));
           p.y+=w*depth;
         }
@@ -298,6 +311,13 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
       smooth.set(points.array);
       for(let i=(shaft.length-5)*stride;i<(shaft.length+8)*stride;i++)
         points.array[i]=.25*(smooth[i-stride]!+smooth[i+stride]!)+.5*smooth[i]!;
+      for(let i=(count-5)*stride;i<(count-1)*stride;i+=3){
+        const weight=.25*T.MathUtils.smoothstep(smooth[i]!,.026,.042);
+        if(!weight)continue;
+        for(let k=i;k<i+3;k++){
+          points.array[k]=smooth[k]!+weight*(smooth[k-stride]!+smooth[k+stride]!-2*smooth[k]!);
+        }
+      }
     }
     skin.begin();
     const start=skin.mark();
@@ -307,7 +327,14 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
       for(let i=0;i<n;i++){
         p.fromBufferAttribute(points,j*n+i);
         const d=Math.sin(2*Math.PI*i/n);
-        row.push(skin.vertex(p,.979+.04*d,Math.max(0,-d)*.48,tone));
+        let tint=flush[j*n+i]!;
+        if(j<shaft.length+18){
+          p.applyMatrix4(toLeg);
+          tint+=ankleContour(p,true,pull);
+          p.applyMatrix4(transform);
+        }
+        const heelPad=T.MathUtils.smoothstep(-p.y,.006,.029);
+        row.push(skin.vertex(p,.98+.047*d-.15*tint,.47*heelPad+tint,tone));
       }
       if(last.length)skin.join(last,row);
       last=row;
@@ -352,7 +379,7 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
     for(const [j,{rows}] of digits.entries()){
       last=roots[j]!;
       for(const ring of rows){
-        const row=ring.map(({q,shade})=>skin.vertex(q,shade,.47,tone));
+        const row=ring.map(({q,shade,flush})=>skin.vertex(q,shade,flush,tone));
         skin.join(last,row);
         last=row;
       }
@@ -361,6 +388,18 @@ function surface(foot:T.Group,leg:T.Group,toes:ReturnType<typeof footBones>["toe
     // The shin and arch already have their final loaded positions.
     skin.smooth(start,start.v);
     skin.finish();
+    // Bind once in the resting surface's own coordinates. The pore
+    // pattern follows the same vertices through the heel rotation.
+    const geometry=envelope.geometry;
+    if(!geometry.hasAttribute("uv")){
+      const xyz=geometry.getAttribute("position");
+      const uv=new T.BufferAttribute(new Float32Array(2*xyz.count),2);
+      for(let i=0;i<skin.mark().v;i++){
+        const x=xyz.getX(i),y=xyz.getY(i),z=xyz.getZ(i);
+        uv.setXY(i,22*x+7*z,22*(y+z));
+      }
+      geometry.setAttribute("uv",uv);
+    }
   };
 }
 
@@ -434,6 +473,15 @@ export function pedalFoot(parent:T.Group,m:Finishes){
   const left=group(leg),rest=group(left);
   rest.position.set(-.157,heel,.084);
   rest.rotation.y=.27;
+  const contact=group(leg);
+  const heels=padShade(contact,1),soles=padShade(left,2);
+  // The heel bearing is stationary, including during plantar flexion.
+  heels.patch(foot.position,.032,baseY,0,0,1,-1,1,-1,1);
+  heels.finish();
+  soles.patch(rest.position,.032,baseY,0,0,1,-1,1,-1,1);
+  soles.patch(v(0,0,-.178).applyQuaternion(rest.quaternion).add(rest.position),
+    .032,baseY,0,0,1,-1,1,-1,1);
+  soles.finish();
   oxford(rest,m,-1);
   lowerLeg(left,-1,v(-.178,-.258,.161)).pose(ankle.clone().applyQuaternion(rest.quaternion).add(rest.position));
   const tendonLayer=group(leg);
@@ -460,13 +508,14 @@ export function pedalFoot(parent:T.Group,m:Finishes){
     if(!show)return;
     const u=f.foot;
     left.visible=shoe.visible=shin.outfit.visible=l==="skin"&&!barefoot;
+    contact.visible=l==="skin";
     skeleton.visible=calf.visible=l!=="skin";
     soft.visible=tendonLayer.visible=l==="tendons";
     foot.rotation.x=raised+plantar(u[0]!);
     shin.pose(toWorld(ankle.clone()));
     const depth=soleDisplacement(foot.rotation.x,u[0]!,u[2]!);
     if(shoe.visible)compress(depth);
-    bare(l==="skin"&&barefoot,depth);
+    bare(l==="skin"&&barefoot,depth,u[8]!/(u[8]!+45));
     if(!tendonLayer.visible)return;
     shin.leg.updateMatrix();
     tendon(achilles,[toWorld(achillesSeat.clone()),toWorld(heelGuide.clone()),

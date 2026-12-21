@@ -183,7 +183,14 @@ function guide(p){
   const back=axes.map(axis=>perp(axis,side));
   const size=[1.24,1,1.035,.974,.865][p.d];
   const load=p.active?min(1,p.pressure*.27):0;
-  return {side,pts,axes,back,size,load,p};
+  const girth=p.contour?.radii.slice();
+  if(girth){
+    // The pulp projects sideways beyond the bony radius. Keep a rim
+    // of soft tissue around the nail and continue it up to the DIP.
+    girth[3]=max(girth[3],p.contour.nail.width*.60);
+    girth[2]=max(girth[2],girth[3]*1.065);
+  }
+  return {side,pts,axes,back,size,load,p,girth};
 }
 
 // Cross sections use a material angle around the bone. +sin is dorsal,
@@ -272,6 +279,9 @@ function grain(fabric){
   return {map:texture(grain),normalMap:texture(normal)};
 }
 
+// Expose the same deterministic skin detail to other articulated surfaces.
+export const skinMaps=()=>grain(false);
+
 function ridges(f,x){
   const t=abs(f);
   const fold=bell((f+.055*x)/.082)+.46*bell((t-.21-.05*x)/.065);
@@ -292,21 +302,29 @@ function knuckleSkin(ring,g,j,radius,run){
   const top=lerp(back[j-1],back[j],.5).normalize();
   const ca=max(.32,mid.dot(prev)),sa=prev.dot(top);
   const r=radius*size;
+  const profile=g.p.contour;
+  const from=profile&&g.girth[j],to=profile&&g.girth[j+1];
   for(let i=-13;i<=13;i++){
     const f=i/13,t=abs(f),one=1-t;
-    const width=r*(1.045-.064*f-.083*t*t+.038*bell((t-.29)/.22))
+    const shaft=profile?between(from,to,smooth(.5+.5*f)):0;
+    // A pair of condyles wider than the shaft, under one continuous
+    // sleeve. Scale the distal joint to the supporting finger.
+    const articular=profile?(j===1?from:sqrt(.5*profile.nail.jointWidth*from)):0;
+    const width=profile?between(shaft,articular,(j===1?.84:.52)*smooth(one))
+      :r*(1.045-.064*f-.083*t*t+.038*bell((t-.29)/.22))
       *(g.p.palmDown?(j===1?1.12:1.075):1);
     const row=creases[i+13],curve=smooth(t);
     ring(pts[j],mid,top,(x,y,a,k)=>{
       const volar=max(0,-y),dorsal=max(0,y);
-      const h=y*r*(1.025-.064*f)-.69*volar;
+      const h=profile?y*shaft*(.923+.04*square(x))-.82*volar*volar
+        :y*r*(1.025-.064*f)-.69*volar;
       const dist=run*ca+h*sa;
       const outer=h*ca-run*sa;
-      const arc=h>=0?h+.96*dorsal:h/ca+1.28*volar;
+      const arc=h>=0?h+(profile?.32:.96)*dorsal:h/ca+1.28*volar;
       const slope=-sa/ca*max(.55,dist);
       // The end derivative follows the straight shaft on either side.
       let z=between(arc,outer,curve)-t*t*one*slope;
-      if(g.p.palmDown)z+=dorsal*(.58+.64*bell((abs(x)-.44)/.24))*bell(f/.58);
+      if(g.p.palmDown)z+=dorsal*((profile?.14:.58)+(profile?.41:.64)*bell((abs(x)-.44)/.24))*bell(f/.58);
       // Flexion flattens and fans the small folds over the condyles.
       // Keep them attached to the meridian, even on a rotating thumb.
       const shift=g.p.palmDown?x*(.044*cos(4*x+g.p.d)+.034*(j-1.5)):0;
@@ -316,7 +334,7 @@ function knuckleSkin(ring,g,j,radius,run){
       const ends=g.p.palmDown?(.72+.21*cos(6*x+2*f+g.p.d))*dorsal:1;
       const line=volar**3*fold+ends*dorsal**2*wrinkle*(1-.49*sa);
       a[0]=width*x*(1-.015*line);
-      a[1]=z+(.58*volar-.31*dorsal)*line;
+      a[1]=z+(.58*volar-(profile?.22:.31)*dorsal)*line;
       a[2]=f*max(.72,dist);
       a[3]=(.95+.08*dorsal)*(1-.28*line);
       colour.copy(skin).lerp(warm,.4*one+.24*line).lerp(light,.32*volar);
@@ -353,15 +371,25 @@ function tipShape(g){
     up=perp(axis,side);
   }
   const bend=p.nailBend;
+  const profile=p.contour,nail=profile?.nail;
+  const half=nail?.width/2||4.98*size;
+  // Map the same material coordinate onto the particular nail. Keep
+  // the cropped free edge inside the pad as the matrix moves proximally.
+  const axial=z=>nail&&z<margin(true)?margin(true)*size+
+    (z-margin(true))*nail.length/(margin(true)-matrix):z*size;
   const blade=(z,u)=>{
     const f=alongBlade(z,shortNail(p));
+    if(nail){
+      const sag=nail.radius-sqrt(max(0,square(nail.radius)-square(min(1.12,abs(u))*half)));
+      return profile.radii[3]*.92-sag-size*(.68*square(f-.52)+1.24*f**4)-bend*f**3;
+    }
     return size*arch(f,u)-bend*f**3;
   };
   // An extended nail meets the object at its free margin. The bone
   // ends inside the pad. Tilt its bed up from the point of contact.
   const offset=shortNail(p)?0:3.78;
-  const at=(z,u)=>shift(shift(tip,axis,z*size),up,-offset*size*u);
-  return {axis,up,side,blade,at,tip,offset};
+  const at=(z,u)=>shift(shift(tip,axis,axial(z)),up,-offset*size*u);
+  return {axis,up,side,blade,at,tip,offset,axial,half};
 }
 
 // The thumb's opposition and the angle at the MCP are independent.
@@ -455,6 +483,29 @@ function flesh(sheet,g){
     });
   };
   if(opposes(p))opposed(section,g,tip);
+  else if(p.contour){
+    const [base,proximal,middle,distal]=g.girth;
+    const span=b.distanceTo(c),run=min(12.06*size,.46*span),run2=min(7.45*size,.32*span);
+    // Taper between the same soft envelopes seen around the tendons.
+    // End each shaft tangent to the adjacent joint, even on the short
+    // fifth finger and across the rotated thumb metacarpal.
+    function shaft(at,dir,up,r){
+      section(at,dir,up,r/(1.075*size),(.923*r-.46)/size);
+    }
+    for(const f of [0,.25,.5,.75]){
+      const distance=between((p.d?.35:.61)*a.distanceTo(b),a.distanceTo(b)-run,f);
+      shaft(shift(a,u,distance),u,back[0],between(base,proximal,smooth(f)));
+    }
+    knuckleSkin(ring,g,1,7.83,run);
+    for(const f of [.25,.5,.75]){
+      shaft(shift(b,w,between(run,span-run2,f)),w,back[1],middle*(1-.018*sin(PI*f)));
+    }
+    knuckleSkin(ring,g,2,6.75,run2);
+    const end=c.distanceTo(d)+tip.axial(matrix)-4.35;
+    for(const f of [.25,.5,.75,1]){
+      shaft(shift(c,t,between(run2,end,f)),t,back[2],distal*(1-.012*smooth(f)));
+    }
+  }
   else{
     section(lerp(a,b,p.d?.35:.61),u,back[0],p.d?8.83:9.35,p.d?8.66:9.48);
     section(lerp(a,b,p.d?.50:.663),u,back[0],p.d?8.27:8.79,p.d?8.04:8.98);
@@ -466,7 +517,9 @@ function flesh(sheet,g){
   }
   g.pad=sheet.cursor/3;
   pad=true;
-  for(const [z,r,h] of [[-11.72,6.28,6.19],[-10.95,6.32,6.15],[-9.9,6.51,6.26],
+  const cuticle=p.contour?[[-14.5,6.46,6.12],[-13.75,6.42,6.12],[-13.1,6.39,6.08],
+    [-12.65,6.34,6.11],[-12.35,6.32,6.13],[-12.1,6.31,6.09]]:[];
+  for(const [z,r,h] of [...cuticle,[-11.72,6.28,6.19],[-10.95,6.32,6.15],[-9.9,6.51,6.26],
     [-8.4,6.59,6.44],[-6.9,6.57,6.52],[-5.36,6.38,6.42],[-4.35,6.15,6.19],
     [-3.43,5.79,5.64],[-2.7,5.37,5.11],[-1.94,4.86,4.41],[-1.29,4.19,3.72],
     [-.82,3.54,3.03],[-.43,2.79,2.16],[-.18,1.92,1.42],[-.055,1.05,.76]]){
@@ -477,19 +530,23 @@ function flesh(sheet,g){
       // Rounded lateral pulp and a shallow pad under the distal tuft.
       // Pin the ends and the nail bed so loading cannot lever the nail off.
       const full=p.palmDown?bell((z+8.2)/3.55):0;
-      const lat=size*r*x*(1+.075*y*y+.061*full)+x*.22*p.indent;
-      const nx=lat/(size*4.98);
-      let high=size*h*y-(.64+.36*full)*soft+.21*y*square(x);
+      const girth=p.contour?between(g.girth[3]/6.5,size,smooth((z+10)/9)):size;
+      const lat=girth*r*x*(1+.075*y*y+(p.contour?.021:.061)*full)+x*.22*p.indent;
+      const nx=lat/tip.half;
+      let high=between(girth,size,.62)*h*y-(.64+.36*full)*soft+.21*y*square(x);
       if(y>0){
         const groove=bell((abs(nx)-1)/.09);
         const fold=.37*bell((abs(nx)-1.12)/.154)-.21*groove;
-        const fraction=smooth((z+12.65)/1.1)*smooth((1.10-abs(nx))/.18)*smooth((-z-1.9)/1.95);
+        const root=p.contour?smooth((z+15-.85*nx*nx)/3.2):smooth((z+12.65)/1.1);
+        const fraction=root*smooth((1.10-abs(nx))/.18)*smooth((-z-1.9)/1.95);
         high=between(high+fold,tip.blade(z,nx)-.14,fraction);
+        if(p.contour)high+=.24*bell((z+12.14-1.1*nx*nx)/.59)*y*y;
       }
       const corn=p.left?smooth((z+6)/5):0;
       a[0]=lat;a[1]=high;a[2]=-.15*x*x*progress;
       a[3]=.988-.06*abs(x);
       colour.copy(skin).lerp(warm,.25+.16*progress).lerp(light,.47*soft);
+      if(p.contour&&y>0)colour.lerp(crease,.11*y*bell((z+12.05-1.15*nx*nx)/.38));
       colour.lerp(pale,(.27+.33*corn+.4*load)*soft);
     });
   }
@@ -527,14 +584,15 @@ const nailBeds=[false,true].map(left=>{
 });
 
 function nail(sheet,g){
-  const {axis,up,side,tip,offset}=tipShape(g);
+  const {axis,up,side,tip,offset,axial,blade,half}=tipShape(g);
   const {p,size}=g;
   const thickness=p.bone[15]*1000;
   // The profile moves with the distal joint. Flex still comes from this
   // particular finger's nail force, including at the filed corners.
   for(const q of nailBeds[shortNail(p)?1:0]){
-    const z=q.z*size,d=-offset*size*q.progress,lat=q.lat*size;
-    const top=size*q.height-p.nailBend*q.flex+.17-q.bevel-q.curve;
+    const z=axial(q.z),d=-offset*size*q.progress,lat=p.contour?half*q.lat/4.98:q.lat*size;
+    const high=p.contour?blade(q.z,q.lat/4.98):size*q.height-p.nailBend*q.flex;
+    const top=high+(p.contour?.12:.17)-q.bevel-q.curve;
     const h=top-(q.row<17?0:q.row===17?.11:q.row===18?thickness*.78:thickness);
     const k=sheet.point(tip.x+axis.x*z+up.x*d+side.x*lat+up.x*h,
       tip.y+axis.y*z+up.y*d+side.y*lat+up.y*h,

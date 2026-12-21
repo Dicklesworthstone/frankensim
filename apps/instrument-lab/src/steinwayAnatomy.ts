@@ -6,10 +6,11 @@ import {Surface,sleeve,anatomyLayer,type Layer} from "./celloHands";
 import {armPose} from "./anatomy/arm.js";
 import {makeHandView} from "./anatomy/hand.js";
 import human from "../../../data/anatomy/human/hand.json" with {type:"json"};
+import fingernails from "../../../data/anatomy/human/fingernails.json" with {type:"json"};
 import {handTendons,type Bearing} from "./steinwaySkin";
 import type {Hand, DigitChain} from "./celloAnatomy";
 import {v} from "./steinwayCraft";
-import {angle,black,keyClearance,leverTop} from "./steinwayAction";
+import {angle,black,keyClearance,leverTop,touchShade} from "./steinwayAction";
 import type {Course} from "./steinwayHarp";
 import {clamp,type Frame,type Model} from "./steinwayTrace";
 
@@ -162,6 +163,8 @@ export function pianist(parent:T.Group,meta:Palette,keys:Course[]) {
   const shared=new T.Group();
   const draw=makeHandView(shared);
   const clearance=keyClearance(keys);
+  const shades=new T.Group();group.add(shades);
+  const shadow=touchShade(shades,keys,meta.pulp);
   group.add(shared);
   shared.scale.setScalar(.001);
   shared.rotation.x=-Math.PI/2;
@@ -173,6 +176,7 @@ export function pianist(parent:T.Group,meta:Palette,keys:Course[]) {
     bone[18]=bone[19]=human.callus_m.right;
     return bone;
   });
+  const contours=meta.radii.map((radii,i)=>({radii,nail:fingernails.digits[i]!}));
   function place(pose:ReturnType<typeof playerPose>,f:Frame){
     const mm=(p:T.Vector3)=>v(1000*p.x,-1000*p.z,1000*p.y);
     const hands=[pose.left,pose.right];
@@ -200,11 +204,13 @@ export function pianist(parent:T.Group,meta:Palette,keys:Course[]) {
         return z+(face-z)*weight*(1-T.MathUtils.smoothstep(z-surface,2,6));
       }:undefined;
       return {id:index*5+d,d,bone:bones[d]!,left,shortNail:true,opposed:false,palmDown:true,active,pressure:c.probe.force,
+        contour:contours[d]!,
         nailRoll:d?0:(left?.52:-.52),indent:depth,support,pulp,deep:c.probe.pulls[0],shallow:0,ligament:0,nailBend:0,
         joints:[mm(c.origin),mm(c.pip),mm(c.dip),tip].map(x=>x.toArray()),
         along:axis.toArray(),bend:axis.clone().cross(side).toArray()};
     }));
     draw({poses,arms,conform:clearance(f)},false);
+    shadow(f,pose.centres);
   }
   let sample=-1,mode:Layer|undefined;
   let pose:ReturnType<typeof playerPose>|undefined;
@@ -213,7 +219,7 @@ export function pianist(parent:T.Group,meta:Palette,keys:Course[]) {
     if(!visible||(f.sample===sample && layer===mode))return;
     sample=f.sample;mode=layer;
     pose=playerPose(meta,f);
-    shared.visible=layer==="skin";
+    shared.visible=shades.visible=layer==="skin";
     inside.visible=!shared.visible;
     if(shared.visible){place(pose,f);return;}
     tissue.begin();nails.begin();cloth.begin();

@@ -19,6 +19,62 @@ export function mesh(g:T.Object3D,shape:T.BufferGeometry,mat:T.Material,shadow=t
   g.add(m);
   return m;
 }
+
+// Fraction of cosine-weighted sky obscured by a spherical pad, in the
+// receiver plane. For pad radius r and centre height h the projected
+// solid angle / pi is (r/h)^2 (1 + (distance/h)^2)^(-3/2). Only the
+// diffuse fill is lost. The directional source has its own shadow map.
+// Clip each footprint against its own moving face before projecting it.
+export function padShade(parent:T.Group,capacity:number){
+  const n=96,pixels=new Uint8Array(4*n*n);
+  for(let i=0;i<n*n;i++){
+    const d=8*Math.hypot((i%n+.5)/n-.5,(Math.floor(i/n)+.5)/n-.5);
+    const edge=1-T.MathUtils.smoothstep(d,3,4);
+    pixels[i*4+3]=Math.round(255*edge/(1+d*d)**1.5);
+  }
+  const map=new T.DataTexture(pixels,n,n);
+  map.magFilter=map.minFilter=T.LinearFilter;map.needsUpdate=true;
+  const attr=(width:number)=>new T.BufferAttribute(new Float32Array(capacity*4*width),width)
+    .setUsage(T.DynamicDrawUsage);
+  const position=attr(3),color=attr(4),uv=attr(2);
+  const g=new T.BufferGeometry();
+  g.setAttribute("position",position);g.setAttribute("color",color);g.setAttribute("uv",uv);
+  const triangles=[];
+  for(let i=0;i<4*capacity;i+=4)triangles.push(i,i+1,i+2,i+2,i+1,i+3);
+  g.setIndex(triangles);
+  const m=mesh(parent,g,new T.MeshBasicMaterial({map,vertexColors:true,transparent:true,
+    depthWrite:false,polygonOffset:true,polygonOffsetFactor:-1,polygonOffsetUnits:-1}),false);
+  m.frustumCulled=false;m.receiveShadow=false;m.raycast=()=>{};
+  let count=0;
+  function patch(p:T.Vector3,r:number,height:number,pivotZ:number,s:number,c:number,
+                 left:number,right:number,back:number,front:number){
+    const dz=p.z-pivotZ;
+    const h=p.y*c+dz*s-height;
+    if(h<=0||h>r*6)return;
+    const z=dz*c-p.y*s,reach=4*Math.max(h,r);
+    const l=Math.max(left,p.x-reach),a=Math.max(back,z-reach);
+    const b=Math.min(right,p.x+reach),t=Math.min(front,z+reach);
+    if(l>=b||a>=t)return;
+    const opacity=.65*Math.min(1,(r/h)**2)*T.MathUtils.smoothstep(h/r,0,.7)
+      *(1-T.MathUtils.smoothstep(h/r,4,6));
+    for(let j=0;j<4;j++){
+      const x=j&1?b:l,d=j&2?a:t;
+      position.setXYZ(count,x,height*c-d*s,pivotZ+d*c+height*s);
+      uv.setXY(count,.5+.5*(x-p.x)/reach,.5+.5*(d-z)/reach);
+      color.setXYZW(count,1,1,1,opacity);
+      count++;
+    }
+  }
+  function finish(){
+    g.setDrawRange(0,6*count/4);
+    for(const a of [position,color,uv]){
+      a.clearUpdateRanges();a.addUpdateRange(0,count*a.itemSize);a.needsUpdate=true;
+    }
+    m.visible=count>0;
+    count=0;
+  }
+  return {patch,finish};
+}
 export function box(g:T.Object3D,m:T.Material,x:number,y:number,z:number,w:number,h:number,d:number,r=0) {
   const item=mesh(g,r?new RoundedBoxGeometry(w,h,d,1,r):new T.BoxGeometry(w,h,d),m);
   item.position.set(x,y,z);
