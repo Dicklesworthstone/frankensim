@@ -5,6 +5,7 @@ import * as T from "three";
 import {mergeGeometries} from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import {hands} from "./dudukHands.ts";
 import adult from "../../../data/anatomy/human/airway.json" with {type:"json"};
+export { Part, chest, dentition };
 
 export type Region="grip"|"joints"|"pad"|"mouth"|"seal"|"chest"|"player"|"balance";
 export type Gesture={rig:number[][];pose:Float32Array;region:Region;hole:number;labels:boolean};
