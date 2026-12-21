@@ -4,6 +4,7 @@ import { performer } from "./toscaGrip";
 import { closedCrest, indexBanks, indexRoll, primaryHoles, radii, registerTouch, ringFace,
   sideFace, wireOffset, wireRadius } from "./toscaHand";
 import { lungPose, reedBack } from "./airwayAnatomy";
+import { oral as bite } from "./toscaLive.worklet.js";
 import { film, polish, engraving, turnedMetal } from "./toscaOptics";
 import { fields } from "./toscaFields";
 import { vectors } from "./toscaVectors";
@@ -272,7 +273,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
     view=next; focusKey=index; station=tap;detail=position;overlays=labels;
     document.getElementById("guide")!.textContent=guides[view]??"";
     if(oral())document.getElementById("guide")!.textContent="Estimated section · reed motion at actual scale";
-    else if(chest())document.getElementById("guide")!.textContent="Estimated anatomy · bronchi in teal · diaphragm below";
+    else if(chest())document.getElementById("guide")!.textContent="Air above residual volume · estimated anatomy";
     else if(handMode===2 && (view==="body"||view==="keys"))
       document.getElementById("guide")!.textContent="Flexor in red · extensor in teal · fat pad in gold";
     container.dataset.lens=view;
@@ -443,13 +444,16 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       g.lineTo(...screen(152));g.lineTo(x0,y0);g.fillStyle=fill;g.fill();
       g.restore();
     }
-    function tag(p:T.Vector3,text:string,below:boolean,colour="#ffdc9e"){
+    function tag(p:T.Vector3,text:string,below:boolean,colour="#ffdc9e",side:-1|0|1=0){
       v.copy(p).applyMatrix4(model.group.matrixWorld).project(camera);
       if(Math.abs(v.x)>.98 || Math.abs(v.y)>.97 || v.z>1)return;
       const x=(1+v.x)*w/2,y=(1-v.y)*h/2;
       g.font="11px Jet, monospace";
       const width=g.measureText(text).width+20;
-      const X=clamp(x+(x<w/2?34:-34),width/2+10,w-width/2-10);
+      // Two closely spaced contacts can project to the same pixel.
+      // Split their captions across the lower margin even when rotated.
+      const anchor=side?w/2+side*Math.min(.23*w,172):x+(x<w/2?34:-34);
+      const X=clamp(anchor,width/2+10,w-width/2-10);
       const Y=below?h-71:Math.min(96,h*.24);
       g.strokeStyle=colour;g.fillStyle=colour;g.lineWidth=1;
       g.beginPath();g.arc(x,y,8,0,Math.PI*2);g.stroke();
@@ -523,16 +527,20 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       tag(points[23]!,"Vent · "+(row[KEYS+23]!*vent.rise*1000).toFixed(2)+" mm",true,"#8ce6da");
       if(w>540)tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
     }else if(oral()){
-      const gap=Math.max(0,2-1000*row[WIDTH+272]!),force=1000*row[WIDTH+274]!;
+      const gap=1000*row[bite]!,force=1000*row[WIDTH+274]!;
       const x=500*(profile.lipStart+profile.lipEnd);
       tag(new T.Vector3(model.tip,reedBack(row,profile,0)-gap,0),
-        "Tongue · "+(force>0?Math.round(force)+" mN":gap.toFixed(2)+" mm clear"),true,"#ffbd9e");
+        "Tongue · "+(force>0?Math.round(force)+" mN":gap.toFixed(2)+" mm clear"),true,"#ffbd9e",w>540?-1:0);
       tag(new T.Vector3(model.tip+x,reedBack(row,profile,x),0),
-        "Lip · "+row[LIP]!.toFixed(2)+" N",false,"#8ce6da");
+        "Lower lip · "+row[bite+3]!.toFixed(2)+" N",false,"#8ce6da");
+      if(w>540)tag(new T.Vector3(model.tip+9,-19,0),
+        "Incisor · "+Math.round(row[bite+7]!*1000)+" mN",true,"#f6e3bc",1);
     }else if(chest()){
-      const {reserve,length,radial,carina}=lungPose(row);
-      tag(new T.Vector3(model.tip-69+7*radial,carina-26*length,50*radial),reserve.toFixed(2)+" L reserve",false,"#8ce6da");
-      if(w>530)tag(new T.Vector3(model.tip-69-4*radial,carina-136*length,-57*radial),"Diaphragm",true);
+      const {left,right,descent}=lungPose(row);
+      tag(new T.Vector3(model.tip-62,-240,57),"R · "+(right/1000).toFixed(2)+" L",false,"#8ce6da");
+      tag(new T.Vector3(model.tip-62,-218,-57),"L · "+(left/1000).toFixed(2)+" L",true,"#8ce6da",w>530?1:0);
+      if(w>530)tag(new T.Vector3(model.tip-92,-356-descent,-63),
+        "Diaphragm · "+descent.toFixed(1)+" mm",true,"#ffdc9e",-1);
     }else if(view==="body" && detail!=="full"){
       if(detail==="bell")tag(points[24]!,"Bell · "+Math.round(row[11]!*1e6)+" mL/s",false);
       else if(handSide()){
@@ -691,7 +699,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       const tilt=oral()||chest()?0:whole && w<610 ? -Math.atan2(h-160,w-66) : view==="tip"||view==="section"?0:whole?-Math.min(.36,(h-190)/w):-.22;
       const diagonal=w<610 && whole ? Math.hypot(w-66,h-160) : w;
       const extent=view==="wave"?Math.max(2310,1110*w/(h-135)):Math.max(824,441*w/(h-134));
-      const span=(oral()?Math.max(174,135*w/h):chest()?Math.max(340,366*w/h):handSide()?Math.max(165,116*w/h):isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
+      const span=(oral()?Math.max(174,135*w/h):chest()?Math.max(386,462*w/h):handSide()?Math.max(165,116*w/h):isSurface()?extent:whole?(view==="section"?760:view==="body"?(handMode?704:636):790)*w/diagonal:
         view==="body"?(detail==="bell"?Math.max(167,115*w/h):Math.max(154,66*w/h)):view==="keys"?Math.max(94,56*w/h):Math.max(72,52*w/h))/zoom;
       const focus=whole?(model.tip+model.bell)*.5:view==="body"?(detail==="bell"?model.bell-42:model.tip+63):view==="keys"?points[focusKey]!.x:model.tip+22;
       // Keep detailed views close to the physical lens's plane of focus.
@@ -700,7 +708,7 @@ export async function stage(profile:Geometry,wake:()=>void,inspect:(kind:"keys"|
       model.group.position.set(-focus-shift,0,0);
       if(handSide())model.group.position.set(-points[handSide()>0?13:5]!.x,-handSide()*56,-8);
       if(oral())model.group.position.set(34-model.tip,14,0);
-      if(chest())model.group.position.set(69-model.tip,258,0);
+      if(chest())model.group.position.set(69-model.tip,277,0);
       if(view==="keys")model.group.position.copy(points[focusKey]!).negate();
       model.group.rotation.x=0;
       model.group.visible=!isSurface();

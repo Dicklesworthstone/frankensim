@@ -5,6 +5,7 @@ import { carpus, closedCrest, forearm, grasp, indexBanks, indexRoll, radii, regi
   sideFace, thumbRoll, tissue, type Contact } from "./toscaHand";
 import { airwayAnatomy, reedBack } from "./airwayAnatomy";
 import { perimeter } from "./toscaLive.worklet.js";
+import banks from "../../../../data/instruments/descriptions/clarinet/paddles.json";
 
 const v=(x=0,y=0,z=0)=>new T.Vector3(x,y,z);
 const up=v(0,1,0);
@@ -39,13 +40,13 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
     group.add(mesh);
     return mesh;
   }
-  const joints=batch(new T.SphereGeometry(1,20,14),170);
+  const joints=batch(new T.SphereGeometry(1,20,14),174);
   // Per long digit, 32 main links, five for the digital slips and
-  // eight for A2/A4. The register lever and ten bent shafts add 31.
+  // eight for A2/A4. The register lever and fourteen bent shafts add 43.
   const shafts=batch(new T.LatheGeometry([
     new T.Vector2(0,-.5),new T.Vector2(.74,-.46),new T.Vector2(.92,-.36),
     new T.Vector2(1,.12),new T.Vector2(.97,.39),new T.Vector2(.78,.46),new T.Vector2(0,.5)
-  ],18),2*(4*45+25+2)+31+4);
+  ],18),2*(4*45+25+2)+43+4);
   function place(mesh:T.InstancedMesh,c:number,x:number,y:number,z:number){
     pose.scale.set(x,y,z);
     pose.updateMatrix();
@@ -69,16 +70,22 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
   // Duplicate or extended paddles put the low levers under the little
   // fingers and the side keys under the index rolls. Route to the moving
   // touch, not to the acoustic hole (up to 15 cm away).
+  const at=(xyz:number[])=>new T.Vector3().fromArray(xyz);
   const paddles=new Map<number,T.Vector3>([
-    [3,v(247,23,12)],[10,v(234,22,15)],[7,v(332,-20,16)],
-    [1,v(342,-18,18)],[2,v(345,-22,10)],[4,v(354,-19,15)],
+    [10,at(banks.left[10])],
+    ...Object.entries(banks.right).map(([id,xyz])=>[+id,at(xyz)] as const),
     [12,v(281,-23,13)],[17,v(269,-23,13)],
     [20,v(145,23,13)],[21,v(146,16,21)]
   ]);
+  // The left duplicate shares a shaft and its entire travel with the
+  // corresponding right paddle. Identify targets by hand as well as key.
+  const leftBank=Object.values(banks.left).map(at);
   const landings=new Map<number,T.Vector3>();
   // Crossing a curved bank along its chord would push the fingertip
   // through the key tops. Keep the interpolated radial clearance.
-  function transfer(from:number,to:number,t:number){
+  function transfer(from:number,to:number,t:number,left:boolean){
+    if(left && from<=4)from+=24;
+    if(left && to<=4)to+=24;
     const a=landings.get(from)!,b=landings.get(to)!;
     const point=a.clone().lerp(b,t);
     if(t>0 && t<1 && from!==to){
@@ -124,15 +131,24 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         continue;
       }
       if(!home){landings.set(id,touch);continue;}
-      const tip=home.clone();
-      tip.x+=offset;
-      tip.addScaledVector(v(0,tip.y,tip.z).normalize(),-2.2*(id===1||id===3?1-lift:lift));
-      // Offset the shaft so it stays outside the body across the joint.
-      const shaft=v(touch.x,tip.y,tip.z);
-      link(shaft,tip,silver,.93);
-      const corner=v(touch.x,tip.y,touch.z);
-      link(shaft,corner,silver,.93);
-      link(corner,touch,silver,.93);
+      function linkage(at:T.Vector3){
+        const tip=at.clone();
+        tip.x+=offset;
+        tip.addScaledVector(v(0,tip.y,tip.z).normalize(),-2.2*(id===1||id===3?1-lift:lift));
+        // Offset the shaft so it stays outside the body across the joint.
+        const shaft=v(touch.x,tip.y,tip.z);
+        link(shaft,tip,silver,.93);
+        const corner=v(touch.x,tip.y,touch.z);
+        link(shaft,corner,silver,.93);
+        link(corner,touch,silver,.93);
+        return tip;
+      }
+      const tip=linkage(home);
+      if(id<=4){
+        const second=linkage(leftBank[id-1]!);
+        oval(second,silver,5,2.2,4.1,v(0,second.y,second.z).normalize());
+        landings.set(24+id,second);
+      }
       const bank=indexBanks.find(b=>b.minus===id||b.plus===id);
       if(bank){
         const n=normal[bank.hole-1]!;
@@ -172,9 +188,11 @@ export function performer(model:ReturnType<typeof instrument>,p:Geometry){
         // with one millimetre of squash, independent of key effort.
         point=v(258+offset,-3,-22);axis=v(0,0,-1);compression=1;
       }else if(little){
-        point=transfer(probe(9),id,probe(10));
+        point=transfer(probe(9),id,probe(10),left);
         axis=v(0,point.y,point.z).normalize();
-        point.addScaledVector(axis,(paddles.has(id)?2.2:1.4)+Math.max(0,-1000*probe(0)));
+        // A neighbouring key can already have lowered the seat.
+        const gap=row[WIDTH+145+10*i]!;
+        point.addScaledVector(axis,(paddles.has(id)?2.2:1.4)+1000*gap);
       }else{
         axis=normal[id-1]!.clone();
         const gap=1000*row[WIDTH+145+i*10]!;

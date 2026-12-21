@@ -1,7 +1,7 @@
 import source from "./toscaLive.worklet.js?raw";
-import { gestures, travel, type Articulation, type Gesture } from "./toscaLive.worklet.js";
+import { gestures, tipPeak, travel, type Articulation, type Gesture } from "./toscaLive.worklet.js";
 import extra from "./toscaKeys.json";
-import { MotionCapture } from "./motionCapture";
+import { brushing, MotionCapture } from "./motionCapture";
 import { WIDTH } from "./engine";
 import { midiPermission } from "../live/midiInput";
 import { listenToMidi } from "../live/midiPorts";
@@ -96,8 +96,8 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     scrub.valueAsNumber=i;
     showMouth();
   };
-  // Measure contiguous contact in the heard poses only, including light
-  // strokes between screen refreshes. Never display the commanded peak.
+  // The trace and peak button retain whole heard poses. The solver also
+  // counts every loaded sample, including contact between those poses.
   function reportTongue(time:number){
     const load=clip.length && clip===lastStroke?.rows?lastStroke:poses.tongue;
     if(!load && !lastStroke)return;
@@ -117,29 +117,35 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     if(count<=onset || load===lastStroke && count===plotted && marker===cursor)return;
     lastStroke=load;plotted=count;marker=cursor;
     plot.classList.remove("idle");
-    let end=onset;
+    let end=onset,frames=0,maximum=0;
     peakIndex=onset;
     const tip=WIDTH+274;
-    while(end<count && rows[end]![tip]!>.001){
+    while(end<count && brushing(rows[end]!,WIDTH)){
+      maximum=Math.max(maximum,rows[end]![tipPeak]!);
+      frames+=rows[end]![tipPeak+1]!;
       if(rows[end]![tip]!>rows[peakIndex]![tip]!)peakIndex=end;
       end++;
     }
-    const ms=Math.round((end-onset)*128/48);
-    const value=(rows[peakIndex]![tip]!*1000).toFixed(1)+" mN · ≈"+ms+" ms";
+    // A brief contact can occur entirely between poses. Keep its
+    // interval visible without claiming a loaded final sample.
+    const value=(1000*maximum).toFixed(1)+" mN · "+(frames/48).toFixed(1)+" ms";
     if(contact.textContent!==value)contact.textContent=value;
-    tongue.disabled=peakButton.disabled=rows.length<2;
+    tongue.disabled=rows.length<2;
+    peakButton.disabled=tongue.disabled || !rows[peakIndex]![tip];
     // Each mint bar covers all 16 openings measured in a 128-frame
     // pose. A common zero and the cursor keep both scales in time.
     let force=0,opening=0;
     for(let i=0;i<count;i++){
-      force=Math.max(force,rows[i]![tip]!);
+      force=Math.max(force,rows[i]![tipPeak]!);
       opening=Math.max(opening,rows[i]![travel+1]!);
     }
     const top=force>.1?Math.ceil(force*10)/10:force>.05?.1:force>.02?.05:.02;
     const span=Math.max(.0004,Math.ceil(opening*5000)/5000);
     forceScale.textContent="Tongue 0–"+top*1000+" mN";
     gapScale.textContent="Reed 0–"+Math.round(span*1e6)+" µm";
-    traceNote.textContent="Touch starts at 0 ms. Tap a bar to inspect 2.67 ms of reed travel.";
+    const measured=(1000*rows[peakIndex]![tip]!).toFixed(1);
+    traceNote.textContent=peakButton.disabled?"Contact fell between poses. Tap a bar to inspect the reed.":
+      "Strongest pose · "+measured+" mN. Tap a bar for 2.67 ms of reed travel.";
     const x=(i:number)=>(i-onset+45.5)*dx;
     trace.clearRect(0,0,800,144);
     trace.fillStyle="#ffffff22";
@@ -150,7 +156,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     for(let i=0;i<count;i++){
       const row=rows[i]!,lo=Math.max(0,row[travel]!),hi=Math.max(0,row[travel+1]!);
       trace.fillRect(x(i)-2,135-130*hi/span,4,Math.max(2,130*(hi-lo)/span));
-      trace.lineTo(x(i),135-130*row[tip]!/top);
+      trace.lineTo(x(i),135-130*row[tipPeak]!/top);
     }
     trace.strokeStyle="#ffbd6e";trace.lineWidth=3;trace.stroke();
     if(marker>=0){trace.fillStyle="#fff5dd";trace.fillRect(x(marker)-1,0,2,144);}

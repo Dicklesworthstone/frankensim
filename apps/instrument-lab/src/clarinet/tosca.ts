@@ -1,6 +1,6 @@
 import "./tosca.css";
 import { keyboard, type Rehearsal } from "./toscaLive";
-import { perimeter, probes } from "./toscaLive.worklet.js";
+import { oral, perimeter, probes, travel } from "./toscaLive.worklet.js";
 import alloyUrl from "./wind-alloy.wasm?url";
 import playerUrl from "./wind-grip.wasm?url&no-inline";
 import { NODES, WIDTH, STRIDE, RATE, LIP, readGeometry, type Geometry } from "./engine";
@@ -833,7 +833,7 @@ function configure(){
     guide.dataset.hand??=guide.textContent!;
     const section=view==="body" && hands?detail:"";
     guide.textContent=section==="mouth"
-      ?"Hold a note and tap Space. Replay the touch to see the tongue meet the reed. Adjust Rest gap to change the lower lip load. The teeth and palate are fixed landmarks."
+      ?"Hold a note and tap Space. Replay the stroke to see the tongue meet the reed. Move Rest gap to watch the jaw carry the lower teeth and change lip pressure."
       :section==="chest"
       ?"Play Tosca live. Watch the diaphragm rise as the reserve falls, then descend as the player takes air. The first intake comes between two Gs around 17.5 s."
       :guide.dataset.hand;
@@ -1152,7 +1152,8 @@ async function open(){
     get("movement").hidden=false;
     liveRow=new Float32Array(probes);
     liveRow.set(new Float32Array(api.memory.buffer,block+4*(128+15*WIDTH),WIDTH));
-    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),probes-WIDTH-4),WIDTH);
+    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),travel-WIDTH),WIDTH);
+    liveRow[travel]=liveRow[travel+1]=liveRow[2]!;
     const digit=get<HTMLSelectElement>("digit");
     for(const name of ["Left thumb","Left index","Left middle","Left ring","Right index",
       "Right middle","Right ring","Left little","Right little","Register roll","Throat keys","Side keys"])
@@ -1208,6 +1209,9 @@ async function open(){
         (intake>0?"In "+intake.toFixed(2)+" L/s":row[0]!>0?"Blowing "+(row[0]!/1000).toFixed(2)+" kPa":
           recovery>=.005?"Recovering "+recovery.toFixed(2)+" L/s":"At rest")+
         " · Tongue "+Math.round(row[WIDTH+274]!*1000)+" mN";
+      get("biteNow").textContent="Jaw "+(row[oral+1]!*180/Math.PI).toFixed(3)+"° · "+
+        "Upper lip "+row[oral+2]!.toFixed(2)+" N · Lower lip "+row[oral+3]!.toFixed(2)+" N · "+
+        "Incisors "+Math.round(row[oral+6]!*1000)+" / "+Math.round(row[oral+7]!*1000)+" mN";
       get("loadNow").textContent=intake>0
         ?"Inhaling beside the reed · "+intake.toFixed(2)+" L/s"
         :"Contact "+row[k+1]!.toFixed(2)+" N · Flexor "+row[k+2]!.toFixed(2)+" N";
@@ -1226,7 +1230,7 @@ async function open(){
       get("rimNow").textContent="Rim · "+Math.round(1e6*row[edge+1]!)+" µm mean gap · "+
         (1000*row[edge]!).toFixed(2)+" mm spread · "+Math.round(peak*1000)+" mN strongest sector";
       get("reedNow").textContent="Gap "+Math.round(row[2]!*1e6)+" µm · Rest "+
-        Math.round(row[LIP+1]!*1e6)+" µm · Lip "+row[LIP]!.toFixed(2)+" N · Tissue Δ "+
+        Math.round(row[LIP+1]!*1e6)+" µm · Reed support "+row[LIP]!.toFixed(2)+" N · Tissue Δ "+
         Math.round(-row[WIDTH+265]!*1e6)+" µm";
     }
     digit.onchange=()=>inspect(liveRow!);

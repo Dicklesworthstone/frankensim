@@ -340,6 +340,8 @@ h3{color:#f8eddc;font-weight:500}
 .playingLive .workbench{display:block}
 #movement:not([hidden]){display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;padding:10px 0;border-top:1px solid var(--line);margin-top:10px;font:12px/1.55 Jet,monospace;color:var(--mint)}
 #movement #airNow{margin-left:auto}
+#movement :is(#airNow,#biteNow){text-wrap:balance}
+#biteNow{flex-basis:100%;text-align:right;color:#e9d6c1}
 #movement #strokeSample{flex:1;min-width:95px}
 #strokeClock{color:var(--honey)}
 .playingLive main{max-width:1210px}

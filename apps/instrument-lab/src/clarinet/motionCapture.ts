@@ -1,3 +1,7 @@
+import {tipPeak} from "./toscaLive.worklet.js";
+
+export const brushing=(row:Float32Array,base:number)=>row[tipPeak]!>.001 || row[base+272]!>.001;
+
 // The consumer stamps poses as it plays them, not when the worker
 // predicts them. Keep original samples together (including discrete lever
 // identities). A replay never writes to the voice or its audio clock.
@@ -12,6 +16,7 @@ export class MotionCapture {
   // One most recent loading per pad, then the tongue. A neighbouring
   // finger can replace Last touch without erasing a light articulation.
   private loads:({rows:Float32Array[];onset:number;complete:boolean}|undefined)[]=[];
+  private touching=false;
   private last?:Float32Array;
   private base:number;
   constructor(base:number){this.base=base;}
@@ -22,16 +27,23 @@ export class MotionCapture {
       this.next=this.follow=this.remaining=0;
       this.ring.length=0;
       this.last=undefined;
+      this.touching=false;
       // Silence can suspend the worklet. Keep the last landing visible
       // across a pause, but never splice a later pose onto its release.
       if(restart)this.loads=[];
       else for(const load of this.loads)if(load)load.complete=true;
     }
     this.time=t;
+    // The vibrating blade can leave and return to a tongue that is
+    // still raised. Count this as the same brush until the tip has
+    // withdrawn through half of its 2 mm approach. Detect it even
+    // when no contact survives to the last sample of the block.
+    const wasTouching=this.touching;
+    this.touching=wasTouching?brushing(row,this.base):row[tipPeak]!>.001;
     for(let i=0;i<=12;i++){
-      const k=this.base+(i===12?274:12*i+1);
+      const k=this.base+12*i+1;
       let load=this.loads[i];
-      if(this.last && this.last[k]!<=.001 && row[k]!>.001){
+      if(this.last && (i===12?!wasTouching && this.touching:this.last[k]!<=.001 && row[k]!>.001)){
         const rows=this.ring.slice(this.next).concat(this.ring.slice(0,this.next));
         this.loads[i]=load={rows,onset:rows.length,complete:false};
       }
@@ -45,8 +57,7 @@ export class MotionCapture {
     if(this.last){
       // A repeated articulation may touch only the reed, with the
       // fingering unchanged. Include even a light tongue brush.
-      const tip=this.base+274;
-      changed=(row[tip]!>.001)!==(this.last[tip]!>.001);
+      changed=wasTouching!==this.touching;
       for(let i=this.base+1;i<this.base+144;i+=12){
         if((row[i]!>.03)!==(this.last[i]!>.03)){changed=true;break;}
       }

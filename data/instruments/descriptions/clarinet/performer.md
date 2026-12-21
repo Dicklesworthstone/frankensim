@@ -81,14 +81,24 @@ and fall in muscle effort sampled every millisecond. The commands are
 estimates for this player. The solver supplies contact, flow and sound.
 
 **Replay tongue ×⅛** opens the mouth section at the most recent
-contact. **Peak** freezes the strongest observed load of that touch.
-The amber trace shows sampled tongue force. Each mint bar spans the
-smallest to largest of 16 gap observations at 6 kHz. Tap a bar or
-scrub to compare the reed, the hand, the breath and the tongue at
-one instant. Time zero is the first sample above 1 mN. This window
-retains up to 120 ms of approach and 240 ms from first contact.
-Force and duration are estimates at 375 Hz. A following finger
-landing does not overwrite the tongue capture.
+contact. The amber trace shows the peak tongue load in each 128-frame
+block. Each mint bar spans the smallest to largest of 16 reed gap
+observations at 6 kHz. Time zero marks the first block above 1 mN.
+The window retains up to 120 ms of approach and 240 ms from that block.
+The headline force and duration use 48 kHz samples. Duration counts
+only the samples under load. If the vibrating cane parts from the
+tongue and touches it again before the tip withdraws halfway, both
+contacts belong to the same stroke.
+
+**Peak pose** freezes the strongest contact visible at the 375 Hz pose
+rate. That force can be smaller than the peak within the block. A touch
+between poses still appears on the graph. Tap a bar or scrub to inspect
+the reed, hand, jaw and tongue at the same instant. A following finger
+landing leaves the tongue capture intact. Compare a light brush to a
+short stop. [Pàmies-Vilà et al.](https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2018.00617/full)
+measured a mean contact of 37 ms in portato and longer contact in
+staccato. The gestures here approximate the distinction. Neither
+duration is imposed on the moving reed.
 
 Hold the first note through startup. **Breathing** shows changes in lung volume during
 play, scored intakes and quiet recovery after release. The sections
@@ -150,12 +160,24 @@ travel sixfold. The lip surface illustrates the support patch.
 - The live build advances 12 coordinates at 6 kHz. Seven fingertips cover
   open holes, two little fingers operate banks of levers, and three rolls
   operate the register, throat and side keys. The right thumb has a fixed
-  rest. A little finger unloads before crossing between paddles. A shared
-  ring can hold a vent closed even if an adjacent finger lifts.
+  rest. A shared ring can hold a vent closed even if an adjacent finger
+  lifts.
+- Either little finger can operate the four lower keys. The two banks
+  in [paddles.json](paddles.json) give the estimated touch locations
+  in mm. The extra left E♭ lever is an option on [Buffet instruments](https://www.reisser-musik.de/media/pdf/a7/85/76/Buffet_Klarinetten_GesamtkatalogFqEVTIPNsKVuG.pdf#page=11).
+  [Lever connections](https://shwoodwind.co.uk/Glossary/leverkeys.htm)
+  and the [crow's foot](https://www.davidbaileymusicstudio.com/pdf/RepairProceduresHandbook.pdf#page=14)
+  inform the shared linkage. Either E/B or F♯/C♯ carries F/C down.
+  In the live score the free hand prepares the next paddle while the
+  first still carries a load. The player chooses [alternate fingerings](https://theinstrumentalist.com/november-2012/alternate-fingerings-for-the-clarinets-chalumeau-register/)
+  to minimise hand travel over the phrase. A transfer on the same
+  finger requires time to unload and cross. When playing from a key
+  or MIDI the player knows only the current and previous gestures.
 - Each digit uses a flexion synergy about a curved grip. Three joint
   excursions project to fingertip motion and tendon excursion. The
-  14, 10 and 5 mm flexor moment arms are representative approximations
-  informed by [Franko et al.](https://pmc.ncbi.nlm.nih.gov/articles/PMC3124620/).
+  shared flexion model projects the three flexor moment arms for each
+  digit in [the hand card](../../../anatomy/human/press.json) onto
+  its curl direction. Finger values follow [Franko et al.](https://doi.org/10.1016/j.jbiomech.2011.04.025).
   Thumb and roll geometry, segment lengths, reflected masses, activation,
   tendon limits, damping, ligament stiffness, web coupling, spring loads
   and duplicate paddle positions are engineering estimates. The display
@@ -230,41 +252,48 @@ travel sixfold. The lip surface illustrates the support patch.
   reported mean forces of 0.64 N for exercises and 1.21 N for expressive
   playing on a different instrument. These are contextual comparisons.
   Grip sets tendon demand, with no force target taken from those means.
-- A 3.5 g effective jaw mass, 950 N/m spring and 3.6 N·s/m damper
-  respond to the rest command. The distributed reed support carries
+- A 3.5 g effective backing mass, 950 N/m spring and 3.6 N·s/m damper
+  respond to the lower lip. The distributed reed support carries
   static preload. A separate deep lip volume uses the same mesh and
   materials as a proxy about that loaded state. Its uniform dynamic
   traction integrates to 0.035 times the lip load above a 12 ms moving
   baseline in equivalent tip-gap coordinates. The basal reaction and
-  damping act on the jaw. Tissue Δ shows the change in thickness.
-  These are assumed parameters. Lip load is the integrated reaction
-  at the reed.
-- The upper incisor seats as a rigid body on the curved beak. The
-  mandible pivots at an estimated joint 85 mm behind the lower incisor.
-  We map the change in jaw opening to incisor travel about a 0.47 mm
-  reference. The lower lip folds over the teeth onto the moving reed.
+  damping act on the backing. Tissue Δ shows the change in thickness.
+  **Reed support** reports the integrated reaction along the blade.
+  The separate **Lower lip** reading is the normal load in the shared
+  bite model. These forces act on different parts of the model.
+- The [adult anatomy card](../../../anatomy/human/airway.json) supplies a
+  95 mm lever from jaw joint to incisor. The hinge, tooth contacts and
+  two deformable lips use `fs_biomech::pinch::Pinch`. Upper and lower
+  lip preloads are 0.24 and 0.36 N at the neutral opening of 0.47 mm.
+  Muscle bracing follows oral pressure over 25 ms. Instantaneous pressure
+  acts over an assumed 18 × 5 mm seal with a linear pressure drop.
+  The upper incisor seats on the curved beak. The lower lip folds over
+  the teeth onto the moving reed. A weighted average of reed motion
+  over its bearing area enters the lower lip contact law.
   The surface follows the reed's longitudinal bend and transverse
   thickness, with compression and spread from the lip probes. The
   corners part with the fraction of peak intake capacity, up to 5 mm
   total separation. This is an illustration of intake flow. The jet
   calculation uses the nominal area throughout the breath.
-- A 1.5 g tongue tip moves through 2 mm of clearance under a 450 N/m
-  actuator. An additional 800 N/m compressive contact and critical damping
-  determine the force transmitted to the reed. These are estimates for a
-  lumped tip. The rendered tongue body illustrates a cross-section of
-  the acoustic tract. The tongue surface follows the moving underside
-  of the reed at the midline, with the free gap from the tip model.
-  Teeth and palate are landmarks. There is no
-  separate bite solve or three-dimensional tongue contact field.
-- The player starts with 5 L above an assumed 1.2 L residual. The volume
-  budget follows reed flow, scored inhalation and quiet recovery after
+- A 1.5 g tongue tip approaches through 2 mm under a critically damped
+  540 N/m actuator. In free motion the landing estimate follows the
+  reed over 12 ms. A stroke holds that aim. Contact depends on the
+  moving blade and the 850 N/m compression law at 48 kHz. These are
+  estimates for a lumped tip. The tongue body illustrates a section of
+  the acoustic tract. Its midline surface follows the measured clearance
+  below the cane. This model does not resolve a 3D tongue contact field.
+- The player starts with 5 L above an assumed 1.2 L residual, divided
+  45% left and 55% right. The budget includes jet flow and volume swept
+  by the blade at each acoustic step, scored inhalation and quiet recovery after
   150 ms at rest. After the acoustic tail, the voice continues stepping
   until it is within 1 mL of full or a new gesture takes over.
   Recoil is linear about 1.4 L of reserve, using
   [respiratory system compliance](https://www.openanesthesia.org/keywords/lung-mechanics/)
   of 100 mL per cm H₂O. Respiration estimates the muscle pressure
   required to sustain the requested pressure against recoil and airway
-  resistance (150 Pa per L/s). An 8 kPa effort ceiling falls over the last
+  resistance (300 and 250 Pa per L/s in parallel, about 136 Pa per L/s
+  together). An 8 kPa effort ceiling falls over the last
   litre and limits available pressure. The diaphragm accounts for 60%
   of the change over 300 cm². These are assumed adult parameters. The
   lobe and airway shapes illustrate volume change without resolving
@@ -300,7 +329,7 @@ against every rod or neighbouring finger.
 With 75% grip, no lip offset and the live score, sampling once per
 128 frames gave 61 contact intervals over the six main fingers. Taking
 the mean and peak within each positive-force interval, then averaging
-intervals, gave 0.76 N and 1.32 N. The peaks are low compared with the
+intervals, gave 0.76 N and 1.13 N. The peaks are low compared with the
 3.05 N mean maximum reported by Hofmann and Goebl for Weber excerpts.
 The pieces, instruments, sampling and aggregation differ. Several
 simultaneous landings fall in one 2.67 ms block, which cannot resolve
@@ -334,7 +363,7 @@ The slider sets a baseline and its readout includes the controller.
 | Input | Player command | Calibration |
 |---|---|---|
 | Notes 50–82 | Concert D3–B♭5 selects a fingering and voicing. Overlap in Legato to slur. Repeat to tongue, even across keyboards. | Chart lookup, extra fingerings fitted to this setup |
-| Strike velocity v | Multiply Grip by 0.9 + 0.2 v, limited to 100%. Default breath is 2100 + 900 v Pa. Portato requests 8 + 16 v mN and Staccato 65 + 95 v mN between notes. | Uncalibrated |
+| Strike velocity v | Multiply Grip by 0.9 + 0.2 v, limited to 100%. Default breath is 2100 + 900 v Pa. Between notes Portato requests 35 + 35 v mN over 48 ms and Staccato 120 + 80 v mN over 64 ms. | Uncalibrated |
 | Legato footswitch CC68 | At byte 64 or above, hold Legato over the selected stroke. Release the switch to return to it. | Player choice |
 | Breath CC2 or expression CC11 | Latest value on the channel replaces v for breath only. Member precedes zone manager, then a separate controller. CC34 and CC43 supply the low bits. | Uncalibrated |
 | Channel or polyphonic pressure | Add up to 300 Pa. A note value takes precedence over channel pressure. Zone pressure adds to the member. | Uncalibrated |
@@ -367,9 +396,9 @@ to test that candidate before packaging as `src/clarinet/wind-grip.wasm`
 in the instrument lab. Keep the concert Wasm and its hash unchanged.
 
 After `wind_init`, call `wind_player(effort)` with a finite value in
-[0, 1] to opt into articulated playback. This fifteenth default-grid
-export returns null on refusal. Later calls retain the hand and return
-a read-only offset to 563 f32 values. Copy before another
+[0, 1] to opt into articulated playback. The export returns null on
+refusal. Later calls retain the hand and return a read-only offset to
+576 f32 values. Copy before another
 export call. Row order matches the finger selector. Each of the first 12 rows contains
 inward displacement (m), contact and flexor forces (N), three angular
 excursions (rad), skin and pulp compression (m), current and previous
@@ -382,9 +411,15 @@ holds tongue displacement (m), speed with sign (m/s) and contact (N).
 At offset 275 come 12 sets of eight triples in sector order. The
 entries are pulp depth, skin thickness and seat clearance, all in m.
 G3 checks that their means recover both compressions and the gap.
-The worklet appends these to the ordinary 495 probes followed by the
+Offset 563 holds tip clearance (m), hinge angle (rad), upper and lower
+lip forces (N), compressions (m), incisor loads (N), left and right
+reserves (m³) and the pressure limit (Pa). Offsets 574 and 575 are
+maximum tongue load (N) and loaded sample count since the start of the
+current 128-frame block. The worklet appends these 576 values to the
+ordinary 495 probes, then minimum and maximum sampled reed gap (m), the
 audio timestamp (s), inward flow (m³/s), score frame (−1 outside the
-solo) and run number.
+solo) and run number. `wind_reach(left,right)` prepares the numbered
+paddles in the two banks. Zero hands that side back to the live player.
 The input masks are the supported
 live fingerings. Arbitrary independent pad combinations are outside this
 player's contract.

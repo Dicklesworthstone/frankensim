@@ -269,11 +269,11 @@ export function controls(notes, release, phrases=[], motorLead=0) {
     if(span)events.push({at:span[0]*48,tract:1072},{at:span[1]*48,tract:aw});
   }
   let previous;
-  for (const {frame, index, attack} of notes) {
+  for (const {frame, index, attack, stroke} of notes) {
     const onset = attack === "breath", same=previous===index;
     const strong=onset || (attack==="tongue" && !same);
     if (onset || attack === "tenuto" || attack === "tongue" || attack === "portato") {
-      const touch=onset ? undefined : touches.get(frame/48);
+      const touch=onset ? undefined : stroke??touches.get(frame/48);
       const duration=onset ? 180 : touch ? touch[0] : attack==="tongue"?35:17;
       // Separate only the accented notes. In portato, feather the blade
       // and keep blowing through the touch. The attacks share a breath.
@@ -294,11 +294,14 @@ export function controls(notes, release, phrases=[], motorLead=0) {
         // Bring the free blade up to the reed before a light brush.
         // This is the live player's approach, not extra contact time
         // prescribed to the concert renderer.
-        const approach=motorLead>0 && attack==="portato" && !touch;
-        if(approach)events.push({at:frame-(duration+12)*48,tongue:.0001});
+        // A rehearsed stroke can finish ahead of the nominal onset so
+        // that the tongue has time to clear and the reed can speak.
+        const end=frame-(stroke?.[2]??0)*48;
+        const approach=stroke?.[3]??(motorLead>0 && attack==="portato" && !touch?12:0);
+        if(approach)events.push({at:end-(duration+approach)*48,tongue:.0001});
         for(let step=approach?1:0;step<=duration;step++){
           const fraction=Math.sin(Math.PI*step/duration);
-          events.push({at:frame+(step-duration)*48, tongue:step===duration?0:
+          events.push({at:end+(step-duration)*48, tongue:step===duration?0:
             force*fraction*fraction});
         }
       }

@@ -1,21 +1,23 @@
 import * as T from "three";
-import { AIRWAY, LIP, WIDTH, gapAt, type Geometry } from "./engine";
+import { AIRWAY, WIDTH, gapAt, type Geometry } from "./engine";
+import adult from "../../../../data/anatomy/human/airway.json" with {type:"json"};
+import { chest as buildChest } from "../windAnatomy";
+import { oral } from "./toscaLive.worklet.js";
 import { beakHeight } from "./instrument";
 
 // Sagittal section at the blade. Millimetres, +x towards the bell, +y
 // towards the palate, +z towards the player's right. Anatomical landmarks
 // are estimates. The inputs to the moving surfaces are live solver probes.
 type Point=[number,number,number];
-// Keep the apex at +56 mm above the full-inspiration carina. The
-// diaphragm apex is at -136 mm at full inflation. Anchor the top and
-// distribute the remaining volume change across the two radial axes.
+const lever=adult.mandible_lever_m*1000;
+const resting=adult.diaphragm_fraction*adult.resting_m3/adult.diaphragm_area_m2;
+
 export function lungPose(row:Float32Array){
-  const reserve=1000*row[WIDTH+267]!;
-  const excursion=1000*row[WIDTH+271]!;
-  const length=(92+excursion)/192;
-  const radial=Math.sqrt((1.2+reserve)/(6.2*length));
-  const carina=-227+56*(1-length);
-  return {reserve,length,radial,carina};
+  // Shared chest uses millilitres above residual and millimetres of
+  // central tendon travel from rest. The player reports SI from residual.
+  const left=1e6*row[oral+8]!,right=1e6*row[oral+9]!;
+  const descent=1000*(row[WIDTH+271]!-resting);
+  return {left,right,descent};
 }
 const v=(x:number,y:number,z=0)=>new T.Vector3(x,y,z);
 const material=(color:number,roughness=.57)=>new T.MeshStandardMaterial({color,roughness,side:T.DoubleSide});
@@ -119,6 +121,7 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
   // function and a flexible blade following the tip contact coordinate.
   const tongue=section(head,[[-71,-61],[-74,-34],[-74,-12],[-62,1],[-43,9],[-27,8],
     [-10,-6],[.6,-10],[2,-12],[-4,-16],[-19,-19],[-33,-31],[-52,-45],[-57,-63]],15,1,muscle);
+  tongue.name="Tongue";
   const pos=tongue.geometry.getAttribute("position");
   const rest=pos.clone();
   tongue.geometry.computeBoundingBox();
@@ -134,74 +137,10 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
   const inlet=section(head,[[-85,-88],[-78,-75],[-69,-76],[-57,-70],[-53,-86],
     [-57,-106],[-70,-113],[-81,-107]],13,-3,cartilage);
   tube(head,[[-85,-60,-5],[-79,-77,-5],[-70,-90,-5],[-69,-110,-5]],5,airway);
-  // Tracheal rings lead down to an asymmetric carina. Cut away the
-  // anterior wall of each lung to expose the lobar bronchial tree.
-  const trachea=new T.Group();
-  thorax.add(trachea);trachea.position.set(-69,-108,0);
-  tube(trachea,[[0,0,0],[-2,-55,0],[0,-119,0]],8.2,airway);
-  for(let j=0;j<18;j++){
-    const ring=part(trachea,new T.TorusGeometry(8.35,.95,8,32,5.21),cartilage);
-    ring.rotation.set(Math.PI/2,0,-2.6);
-    ring.position.set(-2*Math.sin(j*Math.PI/17),-4-6.42*j,0);
-  }
-  const lungs=new T.Group();thorax.add(lungs);
-  const red=material(0xae5353),pink=material(0xc56660),dark=material(0x8c3e41);
-  for(const s of [-1,1]){
-    const right=s>0;
-    // Parametric sections of each lobe. The mediastinal face is concave
-    // and the apex narrower than the costal margin. The oblique fissure
-    // slopes down towards the anterior chest.
-    const lobes=right?3:2;
-    for(let k=0;k<lobes;k++){
-      const xyz:number[]=[],idx:number[]=[];
-      const m=44,n=18;
-      for(let j=0;j<=n;j++)for(let i=0;i<=m;i++){
-        const theta=Math.PI*.5+Math.PI*i/m;
-        const x=Math.cos(theta),z=Math.sin(theta);
-        const seam=.60+.16*x;
-        const edges=right?[.001,.38+.035*x,seam,.999]:[.001,seam,.999];
-        const t=T.MathUtils.lerp(edges[k]!,edges[k+1]!,j/n);
-        const r=Math.pow(Math.max(0,Math.sin(Math.PI*t*.72)),.53);
-        const d=(x+1)*r;
-        const notch=right?0:18*Math.exp(-((t-.68)**2)/.02)*(1-z)*d;
-        xyz.push(4+87*r*x-8*t,56-218*t+32*t**5*(1-z*z)+6*x-k*1.7,
-          s*(59+9*t+49*r*z+notch));
-        if(i&&j){
-          const b=xyz.length/3-1;
-          idx.push(b-m-2,b-1,b,b,b-m-1,b-m-2);
-        }
-        if(i===m && j){
-          // Seal the anterior cut with a section, leaving the
-          // bronchi visible from the same direction as the mouth.
-          const a=j*(m+1)+i,b=j*(m+1)+m-i;
-          idx.push(a,a-m-1,b,b,a-m-1,b-m-1);
-        }
-      }
-      const g=new T.BufferGeometry();
-      g.setAttribute("position",new T.Float32BufferAttribute(xyz,3));g.setIndex(idx);g.computeVertexNormals();
-      part(lungs,g,[pink,red,dark][k]!);
-    }
-    const y=right?-35:-24;
-    tube(lungs,[[0,5,0],[0,-7,s*9],[7,y,s*42],[7,-67,s*62],[7,-113,s*77]],5.5,airway);
-    for(let i=0;i<5;i++){
-      const a:Point=[7,y-12*i,s*(42+6*i)],b:Point=[12,19-33*i,s*(62+i*7)];
-      tube(lungs,[a,[10,(a[1]+b[1])/2,b[2]-8*s],b],3.5,cartilage);
-      for(const dir of [-1,1])tube(lungs,[b,[14,b[1]+7,b[2]+7*s*dir],
-        [16,b[1]+14-i*6,b[2]+14*s*dir]],1.45,cartilage);
-    }
-  }
-  const diaphragm=new T.Group();lungs.add(diaphragm);
-  for(const s of [-1,1]){
-    const dome=part(diaphragm,new T.SphereGeometry(1,48,24,0,Math.PI*2,0,Math.PI/2),muscle);
-    dome.position.set(-4,-176,57*s);dome.scale.set(98,40,66);
-    for(let j=0;j<9;j++){
-      const a=j*Math.PI/9;
-      tube(diaphragm,Array.from({length:11},(_,i)=>{
-        const b=.32+i*.119;
-        return [-4+99*Math.sin(b)*Math.sin(a),-176+41*Math.cos(b),s*(57+67*Math.sin(b)*Math.cos(a))] as Point;
-      }),.74,fibre);
-    }
-  }
+  // Keep the bronchi, five lobes, ribs and diaphragm of the shared
+  // player in the tube's millimetre frame. Build only on first use.
+  const respiration=new Float32Array(134);
+  let lungs:ReturnType<typeof buildChest>|undefined;
   // The beak is fixed. Bake the transverse contour once and let the
   // lip corners separate beside it, leaving the centre seal in place.
   const ease=T.MathUtils.smoothstep;
@@ -210,6 +149,7 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
   const lips=[seal,border].map(mesh=>{
     const p=mesh.geometry.getAttribute("position");
     const closed=new Float32Array(p.count),weight=new Float32Array(p.count);
+    const flesh=new Float32Array(p.count);
     for(let i=0;i<p.count;i++){
       const x=p.getX(i),y=p.getY(i),z=p.getZ(i)+mesh.position.z;
       const top=beakHeight(profile,x,0),side=corner(z);
@@ -217,34 +157,47 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
       const mobile=1-ease(y-top,1,14);
       closed[i]=Math.max(face,y+(face-top)*mobile);
       weight[i]=side*mobile;
+      // Shorten the 6 mm strip over the beak. Keep the seated face
+      // fixed and taper the displacement into the immobile maxilla.
+      const depth=closed[i]!-face;
+      flesh[i]=(1-side)*Math.min(depth/6,1)*(1-ease(depth,6,15));
     }
-    return {mesh,p,closed,weight};
+    return {mesh,p,closed,weight,flesh};
   });
   const pad=fold.geometry.getAttribute("position"),padRest=pad.clone();
   const start=1000*profile.lipStart,end=1000*profile.lipEnd;
-  const hinge=v(-76,-22);
-  let seen=NaN,open=NaN,previousIntake=NaN;
+  const hinge=v(9-lever,-22);
+  let seen=NaN,open=NaN,previousIntake=NaN,previousTop=NaN;
   return (row:Float32Array,chest:boolean)=>{
     thorax.visible=chest;inlet.visible=chest;
-    const {length,radial,carina}=lungPose(row);
-    trachea.scale.y=(-108-carina)/119;
-    lungs.position.set(-69,carina,0);
-    lungs.scale.set(radial,length,radial);
-    // Pivot about the condyle. The 85 mm arm reaches the incisor at
-    // x=9. Applying a second translation would move the hinge too.
-    const lift=.47-row[LIP+1]!*1000;
-    jaw.rotation.z=lift/85;
+    if(chest){
+      if(!lungs){
+        lungs=buildChest();
+        lungs.root.position.set(-69,-108,0);
+        lungs.root.rotation.z=0;
+        lungs.root.traverse(part=>part.layers.set(1));
+        thorax.add(lungs.root);
+      }
+      const {left,right,descent}=lungPose(row);
+      respiration[128]=left;respiration[129]=right;respiration[133]=descent;
+      lungs.pose(respiration);
+    }
+    // Pivot about the condyle. The lower incisors are rigidly
+    // attached to the mandible. The folded lip can deform separately.
+    jaw.rotation.z=row[oral+1]!;
+    const lift=lever*Math.sin(jaw.rotation.z);
     jaw.position.copy(hinge).applyQuaternion(jaw.quaternion).negate().add(hinge);
     // Scale the illustrative corner opening against the solver's intake
     // capacity (two 10 x 5 mm slots, 0.65 contraction, 1500 Pa).
     const capacity=.65*2*.010*.005*Math.sqrt(2*1500/1.204);
     const halfGap=2.5*T.MathUtils.clamp(row.at(-3)!/capacity,0,1);
-    if(halfGap!==previousIntake){
-      for(const {mesh,p,closed,weight} of lips){
-        for(let i=0;i<p.count;i++)p.setY(i,closed[i]!+halfGap*weight[i]!);
+    const top=1000*row[oral+4]!,bottom=1000*row[oral+5]!;
+    if(halfGap!==previousIntake || top!==previousTop){
+      for(const {mesh,p,closed,weight,flesh} of lips){
+        for(let i=0;i<p.count;i++)p.setY(i,closed[i]!+halfGap*weight[i]!-top*flesh[i]!);
         p.needsUpdate=true;mesh.geometry.computeVertexNormals();
       }
-      previousIntake=halfGap;
+      previousIntake=halfGap;previousTop=top;
     }
     // Roll the lower lip over the incisors. The deep face follows the
     // jaw while the shallow face yields against the moving reed.
@@ -256,7 +209,8 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
       const distance=Math.max(0,start-x,x-end);
       const back=reedBack(row,profile,x,z)-.085*distance*distance;
       const face=T.MathUtils.lerp(back,commissure-halfGap,side);
-      const free=y+(1-mobile)*lift+mobile*(face+9.3-depth);
+      const pinch=4*mobile*(1-mobile)*bottom*(1-side);
+      const free=y+(1-mobile)*lift+mobile*(face+9.3-depth)+pinch;
       pad.setY(i,Math.min(face,free));
       pad.setZ(i,z-fold.position.z);
     }
@@ -264,7 +218,7 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
     const n=row[AIRWAY+2]!;
     const area=(u:number)=>n?row[AIRWAY+3+Math.round((n-1)*u)]!*1e6:200;
     const height=T.MathUtils.clamp((200-area(.74))/25,-9,7);
-    const clearance=Math.max(0,2-row[WIDTH+272]!*1000);
+    const clearance=row[oral]!*1000;
     let changed=seen!==height || open!==clearance;
     for(let i=0;i<underside.length;i++){
       const blade=profile.blade[i]!;

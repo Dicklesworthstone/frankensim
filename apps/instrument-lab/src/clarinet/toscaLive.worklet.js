@@ -7,7 +7,9 @@ const block=128, width=495, frames=4*block, startPages=8, bank=startPages+4, ext
 // The original 275 body probes retain their offsets. Each pad adds
 // eight material columns (deep layer, skin, seat clearance) in metres.
 export const perimeter=width+12*(12+10)+3+8;
-const handWidth=perimeter-width+12*8*3;
+export const oral=perimeter+12*8*3;
+export const tipPeak=oral+11; // N, then contact samples out of 128
+const handWidth=tipPeak+2-width;
 export const travel=width+handWidth; // minimum and maximum gap in this quantum
 export const probes=travel+2+4; // audio clock, intake, score frame and run
 // Keep every 128-frame pose, even in buffered mode. Never present the
@@ -129,6 +131,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     if(waver!==undefined){vibrato=Math.min(1,Math.max(0,+waver||0));return;}
     if(perform && events.length && total){
       api.wind_inhale(0);
+      api.wind_reach(0,0);
       cursor=event=0;run=perform;blowing=true;releasing=false;
       prepare=false;remaining=unload=ramp=tail=age=depth=0;
       articulation="legato";
@@ -136,6 +139,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     }
     if(cursor>=0){
       api.wind_inhale(0);
+      api.wind_reach(0,0);
       cursor=-1;age=21;
       if(!keys[note])releasing=true;
       else {blowing=false;touch=true;}
@@ -172,12 +176,13 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       if(code!==tract && !api.wind_voice(code))throw Error("Unknown vocal tract");
       tract=code;
       // A transfer between two loaded paddles needs unloading and a
-      // lateral stroke before the next attack. Bridge with the tongue
-      // so the uncovered intermediate fingering cannot speak.
+      // lateral stroke before the next attack. Keep the breath moving
+      // behind the tongue while the index rolls across.
+      // The little fingers alternate on the low notes. Only the
+      // unduplicated side banks need the same digit on both touches.
       const lever=(mask,bank)=>bank.find(id=>(mask>>>(id-1))&1);
-      const transfer=blowing && [[1,2,4,7],[3,10],[21,20],[17,12]].some(bank=>{
-        // Levers 1 and 3 close their holes under load. The others open.
-        const from=lever(key.pads^5,bank),to=lever(next.pads^5,bank);
+      const transfer=blowing && [[21,20],[17,12]].some(bank=>{
+        const from=lever(key.pads,bank),to=lever(next.pads,bank);
         return from && to && from!==to;
       });
       // Seat the hand before the tongue releases, including the extra
@@ -188,11 +193,11 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
         const strength=Number.isFinite(velocity)?Math.min(1,Math.max(0,velocity)):.5;
         // Seal the reed while seating a new hand or unloading a paddle.
         // Otherwise keep the air moving underneath the tongue.
-        const seat=crossing?16:transfer?26:!blowing||releasing&&change?12:0;
-        unload=Math.max(0,seat-6);
+        const seat=crossing?(next.lower?12:16):transfer?20:!blowing||releasing&&change?12:0;
+        unload=transfer&&!crossing?0:Math.max(0,seat-6);
         if(seat)stroke(seat,.2,true);
-        else if(articulation==="staccato")stroke(12,.065+.095*strength);
-        else if(articulation==="portato")stroke(9,.008+.016*strength);
+        else if(articulation==="staccato")stroke(24,.12+.08*strength);
+        else if(articulation==="portato")stroke(18,.035+.035*strength);
         else stroke(7,.12+.08*strength);
         age=0;
       }
@@ -215,7 +220,9 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
     while(start<block){
       const frame=cursor+start;
       while(events[event+1]?.at<=frame)event++;
-      const {at,inhale,index,close,open=0,tongue,tract:code,p,q,a,b}=events[event];
+      const {at,inhale,reach,index,close,open=0,tongue,tract:code,p,q,a,b}=events[event];
+      if(reach && frame===at && !api.wind_reach(reach&15,reach>>4))
+        throw Error("Wind solver refused the reach at "+frame);
       if(inhale && frame===at && !api.wind_inhale(inhale))
         throw Error("Wind solver refused the intake at "+frame);
       if(code!==tract && !api.wind_voice(code))throw Error("Unknown vocal tract");
@@ -231,7 +238,7 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       start=end;
     }
     cursor+=block;
-    if(cursor===total){blowing=false;cursor=-1;}
+    if(cursor===total){api.wind_reach(0,0);blowing=false;cursor=-1;}
     return ptr;
   }
   function manual(){
@@ -269,7 +276,8 @@ export function instrument({wasm,flags,support,seats,notes,events=[],total=0}){
       for(let start=0;start<block;){
         const elapsed=duration-remaining;
         const step=remaining&&!seal?Math.min(48-elapsed%48,block-start):block;
-        // A held seal already has the player's 5 ms release in the solver.
+        // The blade of the tongue has finite inertia, including when
+        // the request to hold a seal ends.
         const sample=elapsed-elapsed%48;
         const middle=(sample+Math.min(sample+48,duration))*.5;
         const force=!remaining?0:seal?peak:peak*Math.sin(Math.PI*middle/duration)**2;

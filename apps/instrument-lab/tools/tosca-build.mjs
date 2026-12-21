@@ -4,11 +4,59 @@ import { build } from "vite";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { dirname, resolve } from "node:path";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import banks from "../../../data/instruments/descriptions/clarinet/paddles.json" with {type:"json"};
 import { score, controls, support, seats, warm, ambient, frames, rate, interval, starts, burst, width,
   parentFor, engineHash, alloyHash, gold, solid, thin, hash, captures, exposure, strip } from "./tosca.mjs";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const read=(folder,file)=>readFileSync(resolve(folder,file));
+
+// Find a route across the two banks before playing. Each state is a
+// pair of places under the little fingers at the END of a hold. Only
+// the free hand may change place during a hold. Allow 42 ms to lift
+// and 24 ms to travel, just as for a release and slide in the player.
+function prepareHands(events,fingering){
+  const holds=[];
+  for(let i=0;i<events.length;i++){
+    const e=events[i];
+    // The live yoke closes F/C under E/B. The three early closures
+    // in the concert descent now need only the two front rings.
+    e.close&=~4;
+    if(e.at===events[i+1]?.at)continue;
+    // Resting holes 1 and 3 are open. Pressing 1 or 2 also closes 3
+    // mechanically, so choose the driver first.
+    const mask=(fingering(e.index)|(e.open??0))&~e.close;
+    const key=[1,2,3,4,7,10].find(k=>(mask^5)&(1<<(k-1)))??0;
+    if(holds.at(-1)?.key!==key)holds.push({key,e});
+  }
+  const distance=(bank,a,b)=>Math.hypot(...bank[a].map((x,i)=>x-bank[b][i]));
+  const lhs=Object.keys(banks.left).map(Number),rhs=Object.keys(banks.right).map(Number);
+  let paths=[{left:2,right:1,cost:0}];
+  for(const [i,{key,e}] of holds.entries()){
+    const enoughTime=(holds[i+1]?.e.at??frames)-e.at>=66*48;
+    const next=[];
+    for(const left of lhs){
+      for(const right of rhs){
+        if(left===right || (key && key!==left && key!==right))continue;
+        let best;
+        for(const prev of paths){
+          if(left!==prev.left && (!enoughTime || left===key))continue;
+          if(right!==prev.right && (!enoughTime || right===key))continue;
+          const cost=prev.cost+distance(banks.left,prev.left,left)+distance(banks.right,prev.right,right);
+          if(!best || cost<best.cost)best={left,right,cost,prev,e};
+        }
+        if(best)next.push(best);
+      }
+    }
+    if(!next.length)throw Error("Neither little finger can reach key "+key+" at "+e.at);
+    paths=next;
+  }
+  let route=paths.reduce((a,b)=>a.cost<=b.cost?a:b);
+  for(;route.prev;route=route.prev){
+    const {left,right,prev,e}=route;
+    if(!prev.prev || left!==prev.left || right!==prev.right)e.reach=left|(right<<4);
+  }
+}
 
 // An alternate reading for the live player, rehearsed by ear against
 // Kevin Granero's phrasing. Each line replaces a span of concert knots
@@ -23,12 +71,14 @@ const liveBreath=[
   // Enter the long C sharp gently and let the jaw yield as the air builds.
   [8070,10290,[8070,1720],[8510,1950],[9350,2420],[9990,2370],[10290,2070]],
   [10465,11160,[10465,1570],[10580,1680],[10920,1750],[11160,1990]],
+  [13280,13850,[13280,1870],[13550,1770],[13630,1980],[13870,2150]],
   // Release the low G a little sooner to draw air before repeating it.
   [17500,17600,[17450,0],[17750,0]],
   // Carry D into E, then lean into the ornament at the end of high A.
   [19420,20320,[19420,1930],[19690,1860],[19810,2160],[20130,2400],[20320,2900]],
   [20615,21500,[20615,2650],[20990,2290],[21250,2890],[21500,2680]],
   [21960,23250,[21960,2340],[22210,2510],[22630,3040],[23070,3620],[23250,2840]],
+  [26600,30100,[26600,2570],[27290,2130],[27730,1830],[27880,1990],[28100,2370],[28450,2180],[29100,2030],[29700,1930],[30100,1770]],
   // Answer the opening with a later accent on each C sharp and the repeated B.
   [31980,32500,[31980,1990],[32190,2150],[32420,2700],[32525,2250]],
   [32750,35450,[32750,1930],[33020,1660],[33250,1570],[33600,2030],[34020,2320],[34320,2770],[34740,2370],[35100,1930],[35450,1830]],
@@ -55,27 +105,31 @@ const liveBreath=[
 // Feather their repeated notes. The original gestures strike a newly
 // seated reed hard enough to split those long lines in the live player.
 // Use a light tenuto on the opening leap and its return.
-export function liveScore(release){
-  const brushes=[4250,32010,32580,47065,47595];
-  const feather=[40720,55575,56090,69905];
-  const portato=[25465,33425,35435,35960];
-  // Use a light brush into E, without the heavier accents on the later turn.
-  const line=score.map(n=>n.frame===19810*48 || portato.includes(n.frame/48)?{...n,attack:"portato"}:n);
+export function liveScore(release,fingering=new WebAssembly.Instance(
+  new WebAssembly.Module(read(root,"src/clarinet/wind-grip.wasm")),{}).exports.wind_fingering){
+  // [onset in ms, duration in ms, peak demand in mN, optional
+  // head start in ms, optional near-contact preparation in ms].
+  // The tip and reed still have to meet. Each attack has its own
+  // balance of foretongue, hand preparation and breath.
+  const strokes=new Map([
+    [3320,[21,10,16]], [4250,[25,7.15]],
+    [13615,[36,33,14]], [25465,[17,14,0,12]], [27885,[42,25]],
+    [32010,[17,2.6]], [32580,[17,2.6]], [33425,[34,28,12]],
+    [35435,[17,14,0,12]], [35960,[45,49,2]], [40720,[36,3.8]],
+    [47065,[24,3.9]], [47595,[22,3.575]],
+    [55575,[32,4.18]], [56090,[29,3.42]], [63940,[33,21]],
+    [64940,[44,36,1]], [69905,[32,4.56]],
+  ]);
+  const line=score.map(n=>{
+    const ms=n.frame/48,stroke=strokes.get(ms);
+    // Carry the swell on G through the tie. Even a grazing approach
+    // of the tongue can catch the moving tip on that long note.
+    const attack=ms===43775?"tie":[19810,25465,33425,35435,35960].includes(ms)?"portato":n.attack;
+    return {...n,attack,stroke};
+  });
   // Start flexion ahead of the note by half a typical recruitment
   // interval. Pressure, tract and tongue keep their own score clocks.
   const events=controls(line,release,liveBreath,20);
-  // On the two slurs from the throat keys back to a long tube, start
-  // the little fingers reaching across their banks half a lateral
-  // stroke before the other fingers close. Preserve all other controls.
-  for(const [at,close,open] of [[18380,1,0],[74965,4,2]]){
-    const end=(at-25)*48,begin=end-12*48;
-    const i=events.findIndex(e=>e.at>=begin);
-    if(events[i].at>begin)events.splice(i,0,{...events[i-1],at:begin});
-    for(let j=i;events[j].at<end;j++){
-      events[j].close|=close;
-      events[j].open=open;
-    }
-  }
   const lastAir=events.findLast(e=>e.p>0||e.q>0).at;
   // Breathe beside the beak only in complete, unpressurised intervals
   // between phrases. A tongue stroke alone is not an opportunity for air.
@@ -89,18 +143,18 @@ export function liveScore(release){
       blowing=true;
     }else if(blowing && !rest)rest=e;
     if(e.at>lastAir+rate/4)e.index=9; // let the last note decay before lifting
-    if(!e.tongue)continue;
-    const ms=e.at/48;
-    // Keep the first leap clean as the throat hand moves to the long
-    // tube. The passing touch on G is much lighter than either repeat.
-    if(ms>=3320-27 && ms<3320)e.tongue=e.tongue*.65*2.1;
-    if(ms>=43775-22 && ms<43775)e.tongue=e.tongue*.38*.4;
-    if(brushes.some(t=>ms>=t-40 && ms<t))e.tongue*=.65;
-    if(feather.some(t=>ms>=t-40 && ms<t))e.tongue*=.38;
-    // Separate the turn with the tongue, keeping the air moving.
-    if(portato.some(t=>ms>=t-17&&ms<t))e.tongue*=3.5;
-    if(ms>=63940-33 && ms<63940)e.tongue*=1.4;
   }
+  // G into A. Start closing the low key and rings as the thumb
+  // reaches the register vent. The index makes its roll last.
+  const roll=events.find(e=>e.at>=17930*48 && e.index===12).at;
+  const gather=roll-12*48;
+  const first=events.findIndex(e=>e.at>=gather);
+  if(events[first].at>gather)events.splice(first,0,{...events[first-1],at:gather});
+  for(let j=first;events[j].at<roll;j++){
+    events[j].close|=(1<<13)|(1<<10)|(1<<7)|(1<<5)|(1<<4)|1;
+    events[j].open=1<<23;
+  }
+  prepareHands(events,fingering);
   return events;
 }
 
@@ -309,7 +363,7 @@ async function publishLocal(warmDir,dryDir,outDir) {
   });
   const player=new WebAssembly.Instance(new WebAssembly.Module(read(root,"src/clarinet/wind-grip.wasm")),{}).exports;
   if(!player.wind_init(warm,.5))throw Error("Cannot prepare live performance");
-  const events=liveScore(player.wind_release_frames());
+  const events=liveScore(player.wind_release_frames(),player.wind_fingering);
   const rehearsal={support,seats:Object.fromEntries(seats),events,total:frames};
   const config={rehearsal,engineHash,alloyHash,page,openingFrames:opening,score:chart,frames,rate,interval,starts,burst,width,takes,captures,exposure,strip};
   const result=await build({

@@ -73,8 +73,8 @@
   <span id="reedNow">Reed at rest</span>
   <div id="strokeReport">
    <button id="lastTongue" disabled>Replay tongue ×⅛</button>
-   <button id="tonguePeak" title="Freeze the strongest sampled contact" disabled>Peak</button>
-   <span id="tongueContact" title="Last contact above 1 mN, sampled every 2.67 ms. Peak force and approximate duration."></span>
+   <button id="tonguePeak" title="Freeze the strongest complete pose at 375 Hz" disabled>Peak pose</button>
+   <span id="tongueContact" title="Peak force and time in contact, measured at 48 kHz. The reed may lift off and return during a stroke."></span>
   </div>
   <figure id="strokePlot" class="idle">
    <figcaption><span id="forceScale">Tongue force</span><span id="gapScale">Reed gap</span></figcaption>
@@ -144,6 +144,7 @@
     <input hidden id="strokeSample" type="range" min="0" step="1" aria-label="Inspect a captured finger or tongue movement">
     <span id="strokeClock" hidden></span>
     <span id="airNow"></span>
+    <span id="biteNow" title="Angle from the neutral grip. Lip and incisor loads come from the bite model."></span>
   </div>
   <p id="hint"></p>
 <section id="alloy" hidden aria-label="14K gold experiment">

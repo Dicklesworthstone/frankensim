@@ -1,7 +1,8 @@
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {gestures,instrument,perimeter,probes,travel as reedTravel} from "../src/clarinet/toscaLive.worklet.js";
+import {gestures,instrument,oral,perimeter,probes,tipPeak,travel as reedTravel} from "../src/clarinet/toscaLive.worklet.js";
+import adult from "../../../data/anatomy/human/airway.json" with {type:"json"};
 import {warm, seats, support, score, width, rate, frames, controls} from "../tools/tosca.mjs";
 import {liveScore} from "../tools/tosca-build.mjs";
 import {Group,Vector3} from "three";
@@ -111,12 +112,12 @@ test("G3 · the live player carries D into E without changing the concert readin
   assert.ok(at(live,23050).p>at(live,22600).p);
   assert.ok(at(live,23050).a>at(concert,23050).a);
   assert.equal(at(live,23050).b,at(live,23075).a);
-  // The later G has two swells on one breath, with a lighter tongue
-  // than the concert reading. Leave room for the following intake.
+  // The later G has two swells on one breath, without another tonguing
+  // between them. Leave room for the following intake.
   const tied=live.filter(e=>e.at>=42800*48 && e.at<=45800*48);
   assert.ok(tied.every(e=>e.p>0 && e.q>0 && !e.inhale));
   assert.ok(at(live,43450).p>at(live,45750).p && at(live,45750).p>at(live,45000).p);
-  assert.ok(at(live,43764).tongue>0 && at(live,43764).tongue<at(concert,43764).tongue);
+  assert.ok(tied.every(e=>e.tongue===0) && at(concert,43764).tongue>0);
   assert.ok(live.find(e=>e.at>45800*48 && e.inhale).inhale>=rate/4);
   assert.deepEqual(controls(score,240),concert);
 });
@@ -215,7 +216,7 @@ test("G0 · the hand is clear of its seats before the first block",()=>{
   assert.ok(api.wind_init(warm,.5));
   const pointer=api.wind_player(.75);
   assert.ok(pointer);
-  const hand=new Float32Array(api.memory.buffer,pointer,probes-width-4);
+  const hand=new Float32Array(api.memory.buffer,pointer,reedTravel-width);
   for(let i=0;i<12;i++){
     const gap=i<7?.0058:.0014;
     assert.equal(hand[i*12],Math.fround(-gap));
@@ -276,7 +277,7 @@ test("G3 · a repeated tongue stroke survives a missed display refresh exactly o
   const tip=width+274,peak=stroke.reduce((p,q)=>q[tip]>p[tip]?q:p);
   assert.ok(a[tip]===0 && b[tip]===0 && peak[tip]>.1);
   const {rows,onset}=history.tongue;
-  assert.ok(rows[onset-1][tip]<=.001 && rows[onset][tip]>.001);
+  assert.ok(rows[onset-1][tipPeak]<=.001 && rows[onset][tipPeak]>.001);
   assert.ok(rows.includes(peak));
   assert.equal(history.crossing(a,b),peak);
   assert.equal(history.crossing(b,pose(59)),history.at(1));
@@ -295,16 +296,21 @@ test("G3/G5 · articulation changes reed contact on one breath, including a sepa
       voice.play(cue);assert.ok(writer.send(cue));reader.drain(buffered);
     };
     function play(count){
-      let peak=0,pressure=Infinity;
+      let peak=0,pressure=Infinity,contact=0;
       const audio=new Float32Array(count*128);
       for(let i=0;i<count;i++){
         voice.render(a,128);buffered.render(b,128);
         assert.deepEqual(a,b);
-        peak=Math.max(peak,a[128+width+274]);
+        assert.ok(a[128+tipPeak]>=a[128+width+274]);
+        const samples=a[128+tipPeak+1];
+        assert.ok(Number.isInteger(samples) && samples>=0 && samples<=128);
+        assert.equal(samples>0,a[128+tipPeak]>0);
+        contact+=samples;
+        peak=Math.max(peak,a[128+tipPeak]);
         pressure=Math.min(pressure,a[128]);
         audio.set(a.subarray(0,128),128*i);
       }
-      return {peak,pressure,audio};
+      return {peak,pressure,audio,contact};
     }
     move(5);play(65);
     move(6);
@@ -324,11 +330,12 @@ test("G3/G5 · articulation changes reed contact on one breath, including a sepa
     move(-1);
     const stop=play(36);
     assert.ok(stop.pressure<1);
-    return {attack:joined.peak,repeat:repeat.peak,stop:stop.peak};
+    return {attack:joined.peak,repeat:repeat.peak,stop:stop.peak,contact:joined.contact};
   }
   const slur=phrase("legato",.5),soft=phrase("portato",.15),firm=phrase("portato",.85);
   const short=phrase("staccato",.5);
   assert.equal(slur.attack,0);
+  assert.ok(soft.contact>0 && firm.contact>0 && short.contact>Math.max(soft.contact,firm.contact));
   assert.ok(soft.attack>.001 && soft.attack<firm.attack && firm.attack<short.attack);
   assert.ok(soft.repeat<firm.repeat && firm.repeat<short.repeat);
   assert.equal(slur.stop,0);assert.equal(soft.stop,0);assert.equal(firm.stop,0);
@@ -454,8 +461,14 @@ test("G3 · the bite stays seated as the jaw pivots and lip corners open",async 
     for(let i=0;i<40;i++)voice.render(block,128);
     for(const intake of [0,.003,0]){
       row[row.length-3]=intake;draw(row,false);group.updateMatrixWorld(true);
-      const hinge=new Vector3(-76,-22,0);
-      assert.ok(group.getObjectByName("Mandible").localToWorld(hinge.clone()).distanceTo(hinge)<1e-6);
+      const hinge=new Vector3(9-1000*adult.mandible_lever_m,-22,0);
+      const mandible=group.getObjectByName("Mandible");
+      assert.ok(mandible.localToWorld(hinge.clone()).distanceTo(hinge)<1e-6);
+      assert.equal(mandible.rotation.z,row[oral+1]);
+      for(let j=0;j<2;j++){
+        assert.ok(row[oral+6+j]>0,"the lip bears on its incisor");
+        assert.ok(Math.abs(row[oral+2+j]-505.5*row[oral+4+j])<1e-6,"normal lip compliance");
+      }
       // Outside the beak radius the lips meet one another.
       for(const name of ["Upper incisor","Upper lip"]){
         const clearance=min(name,(x,y,z)=>Math.abs(z)<=6.7+6.4*x/43?y-beakHeight(p,x,z):Infinity);
@@ -467,6 +480,18 @@ test("G3 · the bite stays seated as the jaw pivots and lip corners open",async 
       assert.ok(intake?gap>4 && gap<=5:Math.abs(gap)<.001,`corner gap ${gap} mm`);
     }
   }
+  voice.play({note:2,touch:true,velocity:.8,articulation:"staccato",breath:2400});
+  let touching=false,released=false;
+  for(let i=0;i<46;i++){
+    voice.render(block,128);
+    if(touching && row[oral]<.001)continue;
+    draw(row,false);group.updateMatrixWorld(true);
+    const gap=min("Tongue",(x,y,z)=>x>=0 && Math.abs(z)<=1.1?reedBack(row,p,x)-y:Infinity);
+    assert.ok(Math.abs(gap-1000*row[oral])<.001,`tongue gap ${gap} mm vs ${1000*row[oral]}`);
+    if(row[width+274]>0)touching=true;
+    if(touching && row[oral]>.001){released=true;break;}
+  }
+  assert.ok(touching && released,"the tongue meets the blade and withdraws again");
 });
 
 for(const fine of [false,true])test("G3 · thumb seats independently on hole 18 and the register key · "+(fine?"desktop":"touch"),()=>{
@@ -623,8 +648,11 @@ test("G3/G5 · buffered playback retains the actual approach, compression and re
       }
       if(!air)air=pose[width+267];
       if(pose[width+13]>0 && !first)first=t;
+      assert.ok(Math.abs(pose[oral+8]+pose[oral+9]-pose[width+267])<1e-9);
+      assert.ok(pose[oral+8]>0 && pose[oral+9]>0 && pose[oral+10]>pose[0]);
+      assert.ok(pose[oral]>=0 && pose[width+274]>=0);
       if(pose[width+274]>0){
-        assert.ok(pose[width+272]>=.002);
+        assert.equal(pose[oral],0,"the tip has reached the moving reed");
         contact++;
       }
       peak=Math.max(peak,pose[width+13]);
@@ -686,11 +714,13 @@ test("G3/G5 · only the two microphones hear the intake between Gs",()=>{
     // The lungs recover, but every original acoustic, hand and jaw
     // coordinate, and the tongue kinematics, must agree exactly.
     assert.deepEqual(block.subarray(256,256+width+267),batch.subarray(1024,1024+width+267));
-    assert.deepEqual(block.subarray(256+width+272,-3),batch.subarray(1024+width+272,-3));
+    assert.deepEqual(block.subarray(256+width+272,256+oral+8),batch.subarray(1024+width+272,1024+oral+8));
+    assert.deepEqual(block.subarray(256+tipPeak,-3),batch.subarray(1024+tipPeak,-3));
   }
   assert.deepEqual(heard,[true,true]);
   assert.ok(drawn>0 && drawn<0.001);
   assert.ok(block[256+width+267]>batch[1024+width+267]);
+  for(const lung of [oral+8,oral+9])assert.ok(block[256+lung]>batch[1024+lung]);
   a.play({perform:2});
   for(let j=0;j<intake.at+intake.inhale/2;j+=128)a.render(block,128,true);
   assert.ok(block.at(-3)>0);
@@ -835,11 +865,33 @@ test("G3 · thumb rolls, compression and loss of seal under reduced effort",()=>
   assert.ok(row[183]===0 && row[166]===0 && row[189]===1);
 });
 
+test("G3 · the duplicate paddles carry a slur across the low keys on one breath",()=>{
+  for(const run of [["A4","B4","C#5"],["A4","A#4","B4","C#5"]]){
+    const voice=make(),frame=new Float32Array(128+probes),row=frame.subarray(128);
+    for(const [i,pitch] of run.entries()){
+      voice.play({note:notes.findIndex(n=>n.concert===pitch),breath:2400,articulation:"legato"});
+      const id={A4:1,"A#4":3,B4:2,"C#5":4}[pitch];
+      const active=width+12*(i%2?7:8),free=width+12*(i%2?8:7);
+      for(let j=0;j<50;j++){
+        voice.render(frame,128);
+        if(i)assert.ok(row[0]>2300 && row[tipPeak]===0,"the tongue must not patch a hand transfer");
+        // Both arms of the crow's foot drive F/C even in partial travel.
+        assert.ok(row[168]<=row[166]+1e-6 && row[168]<=1-row[167]+1e-6);
+      }
+      assert.equal(row[active+8],id);
+      assert.ok(row[active+1]>.1 && !row[free+1]);
+      if(id<=2)assert.equal(row[168],0,"F/C seats without a second finger");
+    }
+  }
+});
+
 test("G3 · one little finger must unload and cross before pressing its next paddle",()=>{
   const voice=make(),frame=new Float32Array(128+probes);
   const little=frame.subarray(128+width+8*12);
   let previous=1;
-  for(const [concert,id] of [["D3",1],["E3",2],["F#3",4],["D3",1]]){
+  // The two simultaneous touches of B3 occupy both hands. The right
+  // finger really has to travel even with the duplicate low levers.
+  for(const [concert,id] of [["D3",1],["B3",7],["F#3",4],["B3",7],["D3",1]]){
     voice.play({note:notes.findIndex(n=>n.concert===concert),breath:2400});
     let crossed=false;
     // Allow an unload, a 24 ms lateral stroke and a fresh press.
@@ -857,6 +909,39 @@ test("G3 · one little finger must unload and cross before pressing its next pad
     assert.ok(little[8]===id && little[10]===1 && little[1]>0);
     previous=id;
   }
+});
+
+test("G3 · a free finger prepares each low lever before the other hand lets go",()=>{
+  const api=new WebAssembly.Instance(wasm,{}).exports;
+  assert.ok(api.wind_init(warm,.5));
+  assert.equal(api.wind_reach(2,1),0,"no player yet");
+  assert.ok(api.wind_player(.75));
+  for(const [l,r] of [[1,1],[7,4],[4,10],[0,3],[1,0]])assert.equal(api.wind_reach(l,r),0);
+  const events=liveScore(api.wind_release_frames(),api.wind_fingering);
+  let poised=[2,1],ready=[0,0],held=0,changes=0;
+  for(const [i,e] of events.entries()){
+    if(events[i+1]?.at===e.at)continue;
+    const mask=(api.wind_fingering(e.index)|(e.open??0))&~e.close;
+    const next=[1,2,3,4,7,10].find(k=>(mask^5)&(1<<(k-1)))??0;
+    const priorSide=poised.indexOf(held);
+    if(e.reach){
+      const targets=[e.reach&15,e.reach>>4];
+      assert.ok(api.wind_reach(...targets));
+      for(let side=0;side<2;side++)if(poised[side]!==targets[side]){
+        assert.notEqual(targets[side],next,"no instantaneous landing");
+        assert.ok(ready[side]<=e.at,"no redirection mid-flight");
+        ready[side]=e.at+66*48;
+        changes++;
+      }
+      poised=targets;
+    }
+    if(next){
+      assert.ok(poised.includes(next) && ready[poised.indexOf(next)]<=e.at);
+      if(held && held!==next)assert.notEqual(poised.indexOf(next),priorSide,"alternate hands");
+    }
+    held=next;
+  }
+  assert.ok(changes>1 && api.wind_reach(0,0));
 });
 
 test("G3 · live score crosses a block boundary, lands, yields and hands back to the player",()=>{

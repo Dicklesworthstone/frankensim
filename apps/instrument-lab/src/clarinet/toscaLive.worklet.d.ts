@@ -14,4 +14,6 @@ export function gestures(memory: ArrayBufferLike): {
 
 export const probes: number;
 export const perimeter: number;
+export const oral: number;
+export const tipPeak: number;
 export const travel: number;

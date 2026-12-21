@@ -411,8 +411,8 @@ try {
   await live.click("#loadLive");
   await readTime("Live");
   await live.click("#padSection summary");
-  // Brush an already held note. The strongest sample in the trace and
-  // the frozen jaw, tongue and reed must refer to the same audio block.
+  // Brush an already held note. Check the full-rate peak separately
+  // from the strongest complete pose of the jaw, tongue and reed.
   const stroke=async(key,name)=>{
     await live.keyboard.press(key);
     assert.equal(await live.getAttribute("#articulation [aria-pressed=true]","data-stroke"),name);
@@ -420,15 +420,17 @@ try {
   await stroke("5","portato");
   await live.click("#retouch");
   await live.waitForFunction(()=>{
-    const load=parseFloat(document.querySelector("#tongueContact").textContent);
-    return load>1 && load<50;
+    const [load,ms]=document.querySelector("#tongueContact").textContent.split(" · ").map(parseFloat);
+    return load>1 && load<100 && ms>10 && ms<48;
   });
   await live.click("#tonguePeak");
   await live.waitForFunction(()=>{
-    const load=parseFloat(document.querySelector("#tongueContact").textContent);
+    const measured=parseFloat(document.querySelector("#tongueContact").textContent);
+    const load=Number(/Strongest pose · ([\d.]+) mN/.exec(document.querySelector("#traceNote").textContent)?.[1]);
     const visible=Number(/Tongue (\d+) mN/.exec(document.querySelector("#airNow").textContent)?.[1]);
-    return Math.abs(load-visible)<=.55;
+    return measured>=load && load>1 && Math.abs(load-visible)<=.55;
   });
+  assert.match(await live.textContent("#biteNow"),/Upper lip [\d.]+ N · Lower lip [\d.]+ N · Incisors \d+ \/ \d+ mN/);
   assert.match(await live.textContent("#strokeClock"),/From touch/);
   const trace=live.locator("#strokeTrace");
   await trace.click({position:{x:(await trace.boundingBox()).width*.25,y:27}});
