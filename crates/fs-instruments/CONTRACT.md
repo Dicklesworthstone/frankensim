@@ -90,6 +90,36 @@ output changes.
   specimen equivalence or authenticated authorship.
 - `bar_strike::tube` delegates Doutaut-Matignon-Chaigne wall loss and Levine-Schwinger
   open-end impedance directly to `fs_duct::closed_open`.
+- The load card supplies mass in kg, Rayleigh coefficients in 1/s and s,
+  and an optional dimensionless whole-mode loss factor. The reader rejects
+  ambiguous entries and viscosity in Pa s. `fs_material::visco` evaluates
+  the modal damping. A fitted loss retains its stated measurement scope.
+- Each air mode uses `fs_modal::time::linear_step::HeldMode`.
+  `fs_phs::mechanical::MutualLoad` applies reciprocal forces to the retained
+  pairs. Positive mass and resistance forms do not certify the lagged time
+  step or the nearest-mode approximation. The cavity uses `PressureQuad`
+  with the existing covered fraction and whole-face mean displacement.
+- `fs_aeroac::room::aperture::VolumeReceiver` observes volume acceleration
+  at the output rate in free space (tube) or a rigid half-space (cavity).
+  The point source adds no loading, screening or finite-mouth directivity.
+  The history length depends on flight time. Modal windows and radiation
+  solves use at most eight workers per phase while retaining every job.
+- The kettle's flat mallet uses `fs_plate::loading::uniform_disk` on the actual
+  film mesh. Its four felt histories keep the +x, +y, −x, −y order and each
+  site receives one quarter of the face area. Clearance is for the whole face.
+- The optional kettle film loss uses `fs_material::visco::ModalLossFactor`
+  to weight the measured loss tangent by the bending fraction from
+  `fs_plate::modal_stiffness_shares`. The comparison assembly retains the
+  actual supports and removes prestress. The tensioned film requires a share
+  strictly below one.
+- The kettle checks simultaneous port power and the reciprocal projection
+  through `fs_phs::harmonic::impedance`. The 2% asymmetry ceiling and the
+  resistance bound still apply before a sample can replace the original.
+- Both kettle pressure paths call `fs_vfit::observation::fit_interleaved`.
+  Even indices include both band endpoints and supply at least 2n + 1
+  samples for order n. Odd indices measure the frozen filter at 48 kHz.
+  Peak and RMS complex error relative to the training peak must be at
+  most 0.15 and 0.05 respectively. A silent fit requires silent audit rows.
 - A kettle card may repeat `mallet_force,sample,force_n` in strictly increasing
   zero-based mechanical sample order. The hand force starts at zero and holds
   until changed. Positive pushes the mallet toward the head, negative pulls it

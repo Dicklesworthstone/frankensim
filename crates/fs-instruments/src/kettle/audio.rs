@@ -8,9 +8,12 @@ use fs_couple::{pcm_wav::{decimate::Decimator, encode_pcm16_wav_interleaved,
     render::plate::impact::{audio::ImpactSource, radiation::{self, fit}}};
 use fs_exec::CancelGate;
 use fs_math::{c64::C64, det};
+use fs_phs::harmonic::impedance;
 use fs_plate::{ModePair, shell::head::TensionedDisk};
-use fs_vfit::{vf::{FitOptions, WeightPreset, vector_fit_transfer},
-    discretize::{DiscreteStateSpace, DelayedFilter, DigitalFilter, bilinear_state_space}};
+use fs_vfit::{
+    discretize::{DelayedFilter, DigitalFilter, DiscreteStateSpace},
+    observation::fit_interleaved,
+};
 use core::f64::consts::{PI, TAU};
 
 /// Same mechanical source with variational work-conjugate exterior acoustics.
@@ -69,56 +72,32 @@ pub struct Bake { filters:Vec<DiscreteStateSpace>, delay_s:f64 }
 fn phase(value:C64,angle:f64)->C64 { value*C64::new(det::cos(angle),det::sin(angle)) }
 
 /// Fixed declared order: odd samples never choose normalization or poles.
-fn observer(omega:&[f64], values:&[C64], order:usize)->Result<DiscreteStateSpace,Error> {
-    let dt=1.0/f64::from(OUTPUT_RATE);
-    if omega.len()!=values.len() || omega.len()<5 || omega.len()%2!=1
-        || !(2..=32).contains(&order) || (omega.len()+1)/2<2*order+1
-        || omega.iter().enumerate().any(|(i,w)|!w.is_finite() || *w<=0.0 || *w*dt>=PI
-            || i>0 && *w<=omega[i-1])
-        || values.iter().any(|v|!v.re.is_finite() || !v.im.is_finite()) {
+fn observer(omega: &[f64], values: &[C64], order: usize) -> Result<DiscreteStateSpace, Error> {
+    // Keep both band endpoints in training and the specified overdetermination.
+    if omega.len().is_multiple_of(2)
+        || !(2..=32).contains(&order)
+        || omega.len().div_ceil(2) < 2 * order + 1
+    {
         return Err("invalid fixed pressure-fit basis".into());
     }
-    let scale=values.iter().step_by(2).map(|v|v.abs()).fold(0.0_f64,f64::max);
-    if scale==0.0 {
-        if values.iter().any(|v|v.re!=0.0 || v.im!=0.0) { return Err("zero training pressure has nonzero audit pressure".into()); }
-        return Ok(DiscreteStateSpace {n:0,a:vec![],b:vec![],c:vec![],d:0.0,e_leftover:0.0,t_s:dt});
+    let dt = 1.0 / f64::from(OUTPUT_RATE);
+    let fit = fit_interleaved(omega, values, dt, order, 12)
+        .map_err(|e| format!("pressure transfer: {e}"))?;
+    let (peak, rms) = (fit.peak_error, fit.rms_error);
+    if peak > 0.15 || rms > 0.05 {
+        return Err(format!(
+            "independent pressure audit refused: peak={peak}, rms={rms}; fixed order {order}"
+        ).into());
     }
-    if !scale.is_finite() { return Err("nonfinite pressure normalization".into()); }
-    let anchor=values.iter().step_by(2).max_by(|a,b|a.abs().total_cmp(&b.abs())).ok_or("empty pressure training")?;
-    let scale=scale.copysign(if anchor.re.abs()>=anchor.im.abs(){anchor.re}else{anchor.im});
-    // Acoustic owner uses exp(-i*w*t), fit owner evaluates at s=+i*w.
-    // Prewarp TRAINING frequencies for the intended output-clock realization.
-    let frequencies:Vec<_>=omega.iter().step_by(2).map(|w|2.0/dt*det::tan(*w*dt/2.0)).collect();
-    let response:Vec<_>=values.iter().step_by(2).map(|v|C64::new(v.re/scale,-v.im/scale)).collect();
-    let result=vector_fit_transfer(&frequencies,&response,&FitOptions {
-        order,iterations:12,weights:WeightPreset::Uniform,fit_d:true,fit_e:false })?;
-    if !result.model.is_stable() || result.model.e!=0.0 || !result.report.weighted_rms.is_finite() { return Err("pressure fit is not stable and proper".into()); }
-    let mut filter=bilinear_state_space(&result.model,dt,0.0)?;
-    for c in &mut filter.c { *c*=scale; } filter.d*=scale;
-    filter.try_runtime()?;
-    let mut peak=0.0_f64; let mut square=0.0; let mut count=0;
-    for i in (1..omega.len()).step_by(2) {
-        let error=(filter.eval(omega[i])?.conj()-values[i]).abs()/scale.abs();
-        if !error.is_finite() { return Err("nonfinite independent pressure audit".into()); }
-        peak=peak.max(error); square+=error*error; count+=1;
+    if fit.training_peak > 0.0 {
+        eprintln!("pressure transfer: order={order}, independent_audit_peak={peak}, independent_audit_rms={rms}");
     }
-    let rms=(square/count as f64).sqrt();
-    if peak>0.15 || rms>0.05 { return Err(format!("independent pressure audit refused: peak={peak}, rms={rms}; fixed order {order}").into()); }
-    eprintln!("pressure transfer: order={order}, independent_audit_peak={peak}, independent_audit_rms={rms}");
-    Ok(filter)
+    Ok(fit.filter)
 }
 /// Test the whole Hermitian power form, not only each diagonal's power.
 fn admit_power(z:&[C64], n:usize)->Result<(),Error> {
-    if n==0 || n>32 || z.len()!=n*n || z.iter().any(|v|!v.re.is_finite() || !v.im.is_finite()) {
-        return Err("incomplete or nonfinite exterior impedance".into());
-    }
-    let m=2*n; let mut h=vec![0.0;m*m];
-    for i in 0..n { for j in 0..n {
-        let v=(z[i*n+j]+z[j*n+i].conj()).scale(0.5);
-        h[i*m+j]=v.re; h[(i+n)*m+j+n]=v.re;
-        h[i*m+j+n]=-v.im; h[(i+n)*m+j]=v.im;
-    }}
-    fs_phs::QuadraticStorage::new(h,m).map_err(|e|format!("exterior multiport power refused: {e}"))?;
+    if n > 32 { return Err("exterior impedance exceeds 32 modes".into()); }
+    impedance::require_passive(z, n).map_err(|e|format!("exterior multiport power refused: {e}"))?;
     Ok(())
 }
 /// Reciprocity makes the exact modal radiation impedance complex symmetric
@@ -129,26 +108,16 @@ fn admit_power(z:&[C64], n:usize)->Result<(),Error> {
 /// |Z|. That eigenvalue must be indistinguishable from zero at the stated
 /// error, at least -asymmetry*|Z|; nothing is clipped.
 fn reciprocal_part(z:&mut [C64], n:usize)->Result<(f64,f64),String> {
-    if n==0 || n>32 || z.len()!=n*n || z.iter().any(|v|!v.re.is_finite() || !v.im.is_finite()) {
-        return Err("incomplete or nonfinite exterior impedance".into());
-    }
-    let (mut norm,mut skew)=(0.0_f64,0.0_f64);
-    for i in 0..n { for j in 0..n {
-        norm=norm.hypot(z[i*n+j].abs()); skew=skew.hypot((z[i*n+j]-z[j*n+i]).abs());
-    }}
-    if norm==0.0 { return Ok((0.0,0.0)); }
-    let asymmetry=skew/norm;
+    if n > 32 { return Err("exterior impedance exceeds 32 modes".into()); }
+    let part = impedance::reciprocal_part(z, n).map_err(|e| e.to_string())?;
+    let (asymmetry, lowest) = (part.relative_skew, part.relative_minimum);
     if !(asymmetry<=0.02) {
         return Err(format!("exterior impedance is not reciprocal: |Z-Z^T|/|Z|={asymmetry:.3e} exceeds 0.02"));
     }
-    for i in 0..n { for j in 0..i {
-        let v=(z[i*n+j]+z[j*n+i]).scale(0.5); z[i*n+j]=v; z[j*n+i]=v;
-    }}
-    let power:Vec<f64>=z.iter().map(|v|v.re).collect();
-    let lowest=fs_la::eigen::householder_eigh(&power,n).0.into_iter().fold(f64::INFINITY,f64::min)/norm;
     if !lowest.is_finite() || lowest < -asymmetry {
         return Err(format!("exterior multiport power refused: lowest eigenvalue of Re((Z+Z^T)/2) is {lowest:.3e}|Z|, below -{asymmetry:.3e}|Z|"));
     }
+    z.copy_from_slice(&part.impedance);
     Ok((asymmetry,lowest))
 }
 /// One set of BEM source solutions supplies BOTH acoustic work and observation.
@@ -315,7 +284,9 @@ mod tests {
         // A negative eigenvalue within the stated error is admitted and reported, not clipped.
         let (_,lowest)=reciprocal_part(&mut pair(-1e-3,0.1),2).unwrap();
         assert!(lowest<0.0 && (lowest*36.55+1e-3).abs()<1e-5);
-        assert!(reciprocal_part(&mut pair(-1.0,0.1),2).is_err());
+        let mut active = pair(-1.0,0.1);
+        assert!(reciprocal_part(&mut active,2).is_err());
+        assert_eq!(active, pair(-1.0,0.1));
         assert!(reciprocal_part(&mut pair(1e-6,1.0),2).is_err());
     }
     #[test]
@@ -323,6 +294,11 @@ mod tests {
         let omega:Vec<_>=(0..33).map(|i|TAU*(40.0+10.0*i as f64)).collect();
         let mut values=vec![C64::ZERO;33];
         assert!(observer(&omega,&values,2).is_ok());
+        // The shared estimator also supports an end point held out for audit.
+        // This caller needs both endpoints and at least 2 * order + 1 training rows.
+        assert!(observer(&omega[..32], &values[..32], 2).is_err());
+        assert!(observer(&omega, &values, 8).is_ok());
+        assert!(observer(&omega, &values, 10).is_err());
         values[1]=C64::from_re(1.0);
         assert!(observer(&omega,&values,2).is_err());
     }

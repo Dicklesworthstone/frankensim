@@ -99,7 +99,8 @@ impl FilmLoss {
     /// One damping rate per head mode [1/s, the head's `damping_per_s`
     /// convention], with one receipt line per mode.
     /// # Errors
-    /// See [`bending_shares`] and [`Self::tan_delta`].
+    /// See [`bending_shares`] and [`Self::tan_delta`]. The energy-weighted
+    /// loss must also be representable.
     pub fn damping(&self, film: &TensionedDisk, modes: &[ModePair], rim_nodes: &[usize])
         -> Result<(Vec<f64>, Vec<String>), Error> {
         let shares = bending_shares(film, modes, rim_nodes)?;
@@ -109,7 +110,8 @@ impl FilmLoss {
             let omega = mode.lambda.sqrt();
             let frequency_hz = omega / TAU;
             let tan_delta = self.tan_delta(frequency_hz)?;
-            let rate = tan_delta * share * omega;
+            let loss = fs_material::visco::ModalLossFactor::from_energy_share(tan_delta, share)?;
+            let rate = loss.damping_per_s(omega);
             let sigma = rate / 2.0;
             lines.push(format!(
                 "head film loss (opt-in {FLAG} {}): mode {n} in vacuo {frequency_hz:.3} Hz, bending share {share:.6e}, \
@@ -131,19 +133,9 @@ impl FilmLoss {
 pub fn bending_shares(film: &TensionedDisk, modes: &[ModePair], rim_nodes: &[usize]) -> Result<Vec<f64>, Error> {
     let bending = assemble(&film.mesh, &film.section, rim_nodes, &[],
         &AssemblyOptions { pretension: 0.0, support: EdgeSupport::SimplySupported })?;
-    if bending.free != film.model.free || bending.dof_map != film.model.dof_map {
-        return Err("bending-only assembly does not keep the film's reduced coordinates".into());
+    let shares = fs_plate::modal_stiffness_shares(&film.model, &bending, modes)?;
+    if shares.contains(&1.0) {
+        return Err("tensioned head requires a bending share below one".into());
     }
-    let mut product = vec![0.0; bending.free];
-    modes.iter().map(|mode| {
-        if mode.phi.len() != bending.free || !mode.lambda.is_finite() || mode.lambda <= 0.0 {
-            return Err::<f64, Error>("head mode does not match the film's pencil".into());
-        }
-        bending.k.spmv(&mode.phi, &mut product);
-        let share = mode.phi.iter().zip(&product).map(|(a, b)| a * b).sum::<f64>() / mode.lambda;
-        if !share.is_finite() || !(0.0..1.0).contains(&share) {
-            return Err(format!("bending share {share} is outside [0, 1)").into());
-        }
-        Ok(share)
-    }).collect()
+    Ok(shares)
 }

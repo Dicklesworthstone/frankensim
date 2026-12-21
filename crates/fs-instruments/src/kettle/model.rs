@@ -10,9 +10,10 @@ use fs_couple::{modal_acoustic_time::ModalAcousticState,
     vibroacoustic::{AcousticMedium, CavityModes}};
 use fs_exec::CancelGate;
 use fs_material::fiber::WoolFelt;
-use fs_plate::{ModePair, shell::{head::TensionedDisk, profile::ProfileBudget,
+use fs_plate::{ModePair, loading::{PlateLoadBudget, PlatePatchPoint, uniform_disk},
+    shell::{head::TensionedDisk, profile::ProfileBudget,
     head::nonlinear::MembraneReductionBudget}};
-use std::{collections::BTreeMap, f64::consts::{PI, TAU}};
+use std::f64::consts::TAU;
 
 pub struct Model {
     pub mechanics: SubsteppedImpactSystem,
@@ -32,28 +33,22 @@ pub struct Model {
     edge_port: Option<(usize,f64)>,
 }
 pub fn rim(film: &TensionedDisk) -> Vec<(usize, usize)> {
-    let mut edges = BTreeMap::<(usize, usize), Vec<(usize, usize)>>::new();
-    for t in &film.mesh.tris { for k in 0..3 {
-        let (a,b) = (t[k],t[(k+1)%3]);
-        edges.entry((a.min(b),a.max(b))).or_default().push((a,b));
-    }}
-    edges.values().filter(|e| e.len() == 1).map(|e| e[0]).collect()
+    let mut edges = film.mesh.boundary_edges();
+    // Preserve panel summation order and the original triangle winding.
+    edges.sort_unstable_by_key(|&(a, b)| (a.min(b), a.max(b)));
+    edges
 }
-/// Whole-disk containment in the actual convex polygon, not just four samples.
+
+fn face_patch(film: &TensionedDisk, centre: [f64; 2], radius: f64) -> Result<[PlatePatchPoint; 4], Error> {
+    Ok(uniform_disk(&film.mesh, centre, radius, PlateLoadBudget {
+        max_nodes: film.mesh.nodes.len(),
+        max_triangles: film.mesh.tris.len(),
+    })?)
+}
+
+/// Mallet sites in the same order as the contact histories.
 pub fn footprint(film: &TensionedDisk, centre: [f64;2], radius: f64) -> Result<Vec<[f64;2]>, Error> {
-    if centre.iter().any(|v| !v.is_finite()) || !radius.is_finite() || radius <= 0.0 {
-        return Err("invalid mallet footprint".into());
-    }
-    let edges = rim(film);
-    if edges.len() < 3 { return Err("head has no closed rim".into()); }
-    for (a,b) in edges {
-        let (x,y) = film.mesh.nodes[a]; let (u,v) = film.mesh.nodes[b];
-        let distance = ((u-x)*(centre[1]-y) - (v-y)*(centre[0]-x))/(u-x).hypot(v-y);
-        if !distance.is_finite() || distance <= radius { return Err("entire mallet face must lie strictly inside the actual head rim".into()); }
-    }
-    let r = radius / 2.0_f64.sqrt();
-    Ok(vec![[centre[0]+r,centre[1]], [centre[0],centre[1]+r],
-        [centre[0]-r,centre[1]], [centre[0],centre[1]-r]])
+    Ok(face_patch(film, centre, radius)?.map(|site| site.point).to_vec())
 }
 /// Signed OUTWARD head displacement; the mechanical coordinate is downward.
 /// Air shapes, norms and overlaps all come from the SAME meridional basis.
@@ -155,11 +150,12 @@ impl Model {
         };
         let head=ImpactBody {potential,initial:vec![ModalAcousticState::default();n-1],damping_per_s:damping};
         let m = spec.mallet; let f = spec.felt;
-        let points = footprint(&film,[m[5],m[6]],m[1])?;
+        let patch = face_patch(&film, [m[5], m[6]], m[1])?;
+        let points = patch.map(|site| site.point);
         let face = fs_couple::render::plate::impact::linear::wire::film_shapes(&film,&modes,&points)?;
-        let sites:Vec<_>=face.into_iter().map(|shapes| {
+        let sites:Vec<_>=face.into_iter().zip(patch).map(|(shapes, site)| {
             let mut weights:Vec<_>=std::iter::once(0.0).chain(shapes).collect();weights.resize(n,0.0);
-            PadSite {weights,area_m2:PI*m[1]*m[1]/4.0}
+            PadSite {weights,area_m2:site.area_m2}
         }).collect();
         let jaw = CompliantJaw { side: PadSide::Negative, mass_kg: m[0], drag_n_s_m: 0.0,
             initial_gap_m: m[3], initial_velocity_m_s: m[4], thickness_m: m[2],
