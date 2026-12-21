@@ -5,7 +5,7 @@ The clock is written separately for the two statements of each strain.
 """
 from pathlib import Path
 from csv import DictReader
-from guitar_hands import arrange, anatomy, wrist_path
+from guitar_hands import arrange, anatomy, occupations, wrist_path
 
 OPEN = (38,45,50,55,59,64)
 # Retain the dropped sixth for this particular score. Additional basses
@@ -66,10 +66,10 @@ D_LEAP = "43 1 2 3 4 4 5 6 6"
 A_SHAKE = "3 3 3 3 2 2 2 2 2 2 2 2"
 D_SHAKE = "5 5 5 5 4 4 4 4 4 4 4 4"
 A_PASSAGE = "3 2 1 1 42 2 1 2 52 2 3 1"
-B_PASSAGE = "4 3 1 1 31 1 2 2 42 2 3 1"
+B_PASSAGE = "4 3 1 1 41 1 2 2 42 2 3 1"
 LOW_STEP = "5 5 5 5 5 5 5 5 4 4 4 4"
 MIDDLE_STEP = "4 4 4 4 4 4 4 4 3 3 3 3"
-HIGH_STEP = "3 3 3 3 3 3 3 3 2 2 2 2"
+HIGH_STEP = "3 3 3 3 3 3 3 3 3 2 3 2"
 POSITIONS = [
     [
         G_TURN, G_FALL, G_TURN, "31 1 2 3 2 3 4 5 6",
@@ -200,6 +200,14 @@ def approach(take,bar,kind,i,finger,s):
         return (22,17,14)[row], (.93,1.,.83,.71)[finger]
     if kind=="climb" and bar in (25+home,29+home) and i==8:
         return 0,.65
+    # A single 140 mm wrist station for the high E and D, with
+    # progressively shorter approaches either side of the crossing.
+    if home and kind=="scale" and bar in (28,32):
+        if i==3:
+            return 0,.45
+        if i in (0,1,4,6):
+            shift={0:13,1:28,4:25,6:10}[i]
+            return shift,.64 if i>=4 and s>=4 else 1.
     if kind=="scale" and bar in (26+home,30+home) and i>=4 and s>=4:
         return 0,.64
     if kind=="cascade":
@@ -289,6 +297,10 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
         row = bar-(16+home)
         crest = (1.10,.96,1.12) if row in (0,2) else (.99,1.13,1.17)
         accent = 1.18 if i==8 and row in (9,13) else 1.
+        if home and bar in (27,31) and i>=8:
+            # Keep F sharp on the third string as the second answers it.
+            return (accent*crest[2]*(1.,.8,1.,.92)[i-8],
+                    (.172,.13,.268,.19)[i-8],0)
         return accent*crest[i//4], (gap*.72 if i%4==3 else gap), 0
     if kind == "calls":
         answer = (bar-17-home)//2
@@ -325,6 +337,10 @@ def articulation(take, bar, kind, i, voice, gap, span, attacks):
                 depth*=.50
             if i==2:
                 depth*=.81
+            if home and i<2:
+                return depth,(.26,.35)[i],0
+            if home and i==3:
+                depth*=1.32
         return depth, gap*(1 if i%2==0 else 1.08), 0
     if kind == "cascade":
         row=bar-31-home
@@ -358,12 +374,12 @@ def grip(strings, when, last):
     return [next((f for f in choices if when-last[f] > .139), choices[0])]
 
 
-def settle(events):
+def settle(events, sustain=()):
     """Stop expired voices, fingers that must move and strings reused by
     another stroke. Slurs have an exact handover, never a gap.
     """
     ringing, previous = {}, {}
-    for ev in events:
+    for i,ev in enumerate(events):
         t,s,f = ev[:3]
         slur = ev[7]
         if s in previous:
@@ -376,14 +392,16 @@ def settle(events):
         previous[s] = ev
         ringing.pop(s,None)
         reach = lambda n: .65 * 2**(-n/12)
-        for wire, prior in list(ringing.items()):
+        for wire, index in list(ringing.items()):
+            prior = events[index]
             p = prior[2]
-            if f and p and abs(reach(f)-reach(p)) > .105:
+            # Marked stretches go to the joint fingering search below.
+            if f and p and index not in sustain and abs(reach(f)-reach(p)) > .105:
                 prior[3] = min(prior[3], t - 1632)
             if prior[3] <= t:
                 del ringing[wire]
-        ringing[s] = ev
-        if any(q[0] >= q[3] for q in ringing.values()):
+        ringing[s] = i
+        if any(events[k][0] >= events[k][3] for k in ringing.values()):
             raise ValueError(f"Impossible stop at {t}")
     return events
 
@@ -473,17 +491,40 @@ def performance(extended=False):
                         weight*=.8
                         angle=.8
                     touch = point + (8,1,-2,-5)[finger] + shift
+                    if take>=2 and j in (27,31) and i in (2,3):
+                        touch=140+(8,1,-2,-5)[finger]
                     events.append([round(t*48000),s,f,round((t+hold)*48000),
                                    round(depth*weight,3),round(touch,2),
                                    finger,int(slur),len(bars)-1,angle])
-    events = settle(sorted(events))
-    seats = arrange(events)
+    events.sort()
+    # Keep low D on IV under the first descending pair. The little
+    # finger can stay at XII if the ring finger takes A on II.
+    bass = {i for i,e in enumerate(events) if e[1:3]==[2,12]
+            and bars[e[8]][1].startswith("B") and bars[e[8]][2] in (28,32)}
+    settle(events,bass)
+    presses = occupations(events)
+    for i in bass:
+        # Hold D through the attack of A. Guide the middle finger down
+        # string II from G to F sharp, avoiding a crossover with the
+        # index. Keep the usual preparation time for the new stop.
+        line = events[i:i+8]
+        if [line[k][1:3] for k in (3,4,6,7)] != [[4,10],[4,8],[4,7],[4,5]]:
+            raise ValueError("Expected A, G, F sharp and E on string II")
+        low,g,fs,e = (presses[line[k][9]] for k in (0,4,6,7))
+        low.lock = min(low.off,line[3][0])
+        g.digit = fs.digit = 2
+        g.lock = line[4][0]+round(.018*48000)
+        for p,inset in ((low,12.),(g,16.),(fs,8.5),(e,4.5)):
+            p.place(inset)
+    seats = arrange(events,presses=presses)
     # Mark the fingering in both statements. In A15 the index is still
     # holding low E. Bring the ring finger to C sharp, leaving the
     # middle finger room to approach A on the next string. In B29 bring
     # the bass G nearer its wire as the high A is released across it.
     for e in events:
         _,section,bar,_ = bars[e[8]]
+        if section.startswith("B") and bar in (28,32) and e[1]==5 and e[2] in (12,10):
+            seats[e[9]][5]=3.8
         if section[0]=="A" and bar==15 and e[1:3]==[0,2]:
             _,cs,a = seats[e[9]:e[9]+3]
             if cs[2:4]!=[4,2] or a[2:4]!=[3,2]:

@@ -18,8 +18,9 @@ use the same line mass, bending stiffness, scale and sample clock.
 Read each token as pairs of decimal digits in sounding MIDI pitch. For
 example, `555962` asks for G3, B3 and D4 together. A leading `~` asks the
 fretting hand to change pitch on the same wire. The 1,476 pitches include
-186 hammer-ons and 144 pull-offs. The clock locates a gesture. Individual notes can fall to
-either side of it, and the nail can only leave when the string slips free.
+1,162 plucks, 178 hammer-ons and 136 pull-offs. The clock locates a
+gesture. Individual notes can fall to either side of it, and the nail
+can only leave when the string slips free.
 
 ## Player
 
@@ -37,6 +38,12 @@ strike F♯, release it to E and come back to F♯. In the descents to
 open D on the wider instrument the thumb reaches across to the
 re-entrant tenth string while the index and middle fingers carry the
 bass. This leaves the low D free to ring.
+
+Listen to the last four notes of B27 and B31. The fingers alternate
+between the third and second strings so F♯ can sound under G. In the
+next bar the plucking hand moves toward the sound hole. The middle
+and ring fingers take high E and D in turn. As C falls to B, the
+left little finger keeps the lower D sounding at XII on string IV.
 
 [The hand](../../../apps/instrument-lab/tools/guitar_hands.py) assigns
 overlapping stops to distinct fingers, with time for preparation. In a
@@ -103,9 +110,21 @@ without adding glued bending stiffness. For the ordinary saddle we
 use 1,900 kg/m³ as an approximate [cortical bone density](https://bone.wiki/images/c/c7/Thephysicalmeasurementofbone.pdf#page=198).
 The gold study uses the density of the same alloy as the body.
 
+On the outside of the wooden top and back, the model bonds an 84 μm
+finish, leaving the bridge footprint bare. This assumes a sealer and
+coat like those on the [spruce test strips in Stephens, Tables 3–6](https://www.savartjournal.org/articles/25/article.pdf#page=7).
+Both layers use the [spirit varnish A1 fit in Lämmlein et al., Table 2](https://doi.org/10.1016/j.rinma.2020.100137)
+with an assumed Poisson ratio of 0.30. The calculation holds the
+storage and loss moduli at their 1 kHz values. Thickness and recipe
+on the actual instrument are unknown.
+
 The sixth is tuned to D. The [wound bass data](../descriptions/guitar/wound-basses.tsv)
 include Woodhouse’s effective bending stiffness and fitted losses for EJ46C
-strings, with EJ46 diameters as proxies. The extra C2, B♭2, A♭2 and G♭2
+strings, with EJ46 diameters as proxies. The three trebles use the same
+set’s nominal line masses, measured stiffnesses and fitted losses from
+[corrected Table I](https://euphonics.org/wp-content/uploads/2022/03/Guitar_II.pdf#page=2).
+Their diameters for contact and drawing use EJ45 gauges as proxies.
+The extra C2, B♭2, A♭2 and G♭2
 use [La Bella 10MT gauges and loads](https://www.stringsbymail.com/la-bella-10mt-ten-string-yepes-modern-tuning-guitar-strings-full-set-790.html).
 Their bending stiffness extrapolates the nearest documented wire at a
 fixed core fraction. Neither the winding construction nor the original

@@ -162,12 +162,14 @@ function clearNeighbours(goals){
   // other digits. This is a kinematic controller, not a skin force.
   for(let pass=0;pass<6;pass++){
     let changed=false;
-    for(let d=1;d<4;d++){
+    for(const d of [1,2,3,6,7,8]){
       const a=goals[d],b=goals[d+1];
-      if(a.active&&b.active)continue;
+      if(!a.free&&!b.free)continue;
       const x=a.target,y=b.target;
+      // The plucking hand changes station between strokes. Clear the
+      // returning nail with the side of the next finger as it curls.
       const crossing=ease((x[1]-y[1]-20)/18);
-      const width=13.2+4*min(1,a.free+b.free)-.004*min(625,(x[2]-y[2])**2)+10*crossing;
+      const width=a.left?13.2+4*min(1,a.free+b.free)-.004*min(625,(x[2]-y[2])**2)+10*crossing:15.2;
       const delta=width+x[0]-y[0];
       if(delta<.02)continue;
       changed=true;

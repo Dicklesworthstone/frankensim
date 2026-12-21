@@ -34,6 +34,7 @@ class Press:
     inset: float
     attacks: list = field(default_factory=list)
     xy: tuple = ()
+    digit: int | None = None  # a marked fingering, 1 to 4
 
     def __post_init__(self):
         self.place(self.inset)
@@ -134,13 +135,14 @@ def bounds(p,d):
     return center-SPREAD[d], center+SPREAD[d]
 
 
-def arrange(events, width=56):
+def arrange(events, width=56, *, presses=None):
     """Beam search in chronological order. A state contains the latest
     occupation of each digit. Shift cost, sustained notes, hand opening and
     using a guide finger all influence the route between positions. Earlier
     fingerings can be discarded once they have the same future options.
     """
-    presses = occupations(events)
+    if presses is None:
+        presses = occupations(events)
     order = sorted(range(len(presses)),key=lambda i:presses[i].on)
     free = (-1,0)
     queue = [(0., (free,)*4, None)]
@@ -149,6 +151,8 @@ def arrange(events, width=56):
         options = {}
         for cost, held, parent in queue:
             for d in range(4):
+                if p.digit is not None and d+1 != p.digit:
+                    continue
                 lo,hi = bounds(p,d)
                 x = p.xy[0]-HOME[d]
                 assign = list(held)

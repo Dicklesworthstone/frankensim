@@ -7,7 +7,7 @@ import json
 import sys
 import numpy as np
 from scipy.spatial import cKDTree
-from elastic_alloy import axial_load, circular_rigidity, distributed_mass, yellow_gold
+from elastic_alloy import axial_load, distributed_mass, yellow_gold
 from enclosed_fluid import CAVITY_LIMIT
 from radiating_surface import components, geometry
 from panel_cavity import boundary, reduce_cavity
@@ -45,6 +45,16 @@ def instrument():
 # nearest documented construction. Scale EI as d^4 at fixed core ratio.
 BASSES = [(1.32,6.12,'e2'),(.89,7.82,'a2'),(1.02,7.90,'a2'),(1.07,7.52,'e2')]
 
+# The same EJ46C set as wound-basses.tsv. Woodhouse (2004), corrected
+# Table I in https://euphonics.org/wp-content/uploads/2022/03/Guitar_II.pdf
+# Linear mass (kg/m), measured EI (N m²), fitted loss terms eta_B,
+# eta_F and eta_A (/s). Use the existing EJ45 radii as gauge proxies.
+TREBLES = {
+    'g3': (.00090, .000310, .020, .00014, 1.7),
+    'b3': (.00052, .000160, .020, .00040, 1.2),
+    'e4': (.00038, .000130, .024, .00040, 1.5),
+}
+
 # The recording sits about 15 cents above the A440 interpretation in
 # each statement. This is a performance choice, not an attribution to
 # the original tuning fork. The manual instrument stays at concert A.
@@ -72,13 +82,9 @@ def wires(gold,extended=False,reference=CONCERT_A):
                 # pitch. Retuning must preserve the mass of the wire.
                 mu=distributed_mass(length,kg*9.80665,ei,2*length*CONCERT_A*2**((note-69)/12))
         else:
-            card=scalars(CARDS/f'nylon-{tag}.tsv')
+            mu,ei,eta,loss,drag=TREBLES[tag]
             row=next(l.split() for l in (CARDS/f'esteso-{tag}.material-strings').read_text().splitlines() if l.startswith('string '))
             diameter=2*float(row[3])
-            mu=card['density']*np.pi*diameter**2/4
-            ei=circular_rigidity(diameter/2,card['young_modulus'])
-            eta=.25e9/card['young_modulus']
-            drag=loss=0.
         frequency=reference*2**((note-69)/12)
         if gold:
             _,tension,mu,ei,*_=METAL.tensioned_rod(length,diameter,frequency,0)
@@ -179,7 +185,19 @@ def plate(parts,front,gold,degree,stations=STATIONS,membrane=14):
                           1 if pad else -1,6 if pad else 3,pad,
                           (lambda l,b: bridge_sections(l,b,stations)) if pad else None,
                           torsion_series=False))
-    return reduce_panel(xyz,faces,samples,stock(tag),collar,rails,
+    film=None
+    if not gold:
+        # Stephens (2015), Tables 3–6, applied thickness on spruce
+        # strips. Treat sealer and top coat as one spirit varnish.
+        varnish=scalars(DATA/"matdb/seed-v1/varnish-spirit-shellac-lammlein2021-s1/properties.tsv")
+        coat=Sheet.zener(varnish,.30,1000,tags[tag]["constant_loss_reference_omega"])
+        gauge=np.full(len(xyz),84e-6)
+        if front:
+            bridge=parts['bridge'][2]
+            footprint=(abs(xyz[:,0]-bridge[0,0])<=.014)&(abs(xyz[:,1])<=np.ptp(bridge[:,1])/2)
+            gauge[footprint]=0.
+        film=coat,gauge
+    return reduce_panel(xyz,faces,samples,stock(tag),collar,rails,film=film,
                         payload=saddle_payload(stations,gold) if front else None,
                         centre=(.245,0.),radii=(.246,.185),degree=degree,membrane=membrane,
                         retained=155,port_xy=np.c_[np.full(len(stations),SADDLE),stations],
