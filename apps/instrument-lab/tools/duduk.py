@@ -27,6 +27,10 @@ AIR = {
 FILL = (255.8, 264.3, 273.7, 281.9, 290.4, 297.8, 306.7, 315.0)
 # Contact intervals. Shorter refills when nearing the next finger roll.
 HOLD = (.382, .408, .401, .363, .391, .375, .342, .383)
+# Peak inspiratory effort, rise and relaxation in seconds. Carry less
+# air on the short returns. The posterior seal still gates the intake.
+INTAKES = ((.744,.170,.211),(.905,.095,.160),(.792,.128,.210),(.715,.210,.156),
+           (.813,.141,.179),(.884,.113,.168),(.696,.173,.159),(.735,.174,.202))
 HALF_HOLE = .301
 C_SHADE = .307
 # The recital uses thirteen notes. Complete the live E3–A4 compass with
@@ -65,12 +69,24 @@ CRESTS = {
     'The return':   (.55, .010, -.001, .067, 5.28),
     'One breath':   (.54, .025, -.008, .108, 2.70),
 }
-# A can be reached by releasing the left thumb alone. Leave the lower
-# fingers where they are until the D. Each answer has its own lip roll,
-# relaxation and thumb opening time.
-CROWNS = {'Crown': (.058,.189,.074), 'Short crown': (.045,.136,.061),
-          'Fleeting summit': (.051,.154,.063), 'Open sky': (.060,.182,.080),
-          'One breath': (.036,.145,.070)}
+# The left thumb takes F sharp to A. On the way back the ring or middle
+# finger briefly unloads and returns to D, without a new tongue stroke.
+# Roll, relaxation, thumb lift time, finger and (start, end, travel) of
+# each flick relative to D. The return only brushes the rim.
+CROWNS = {
+    'Crown':           (.058,.189,.074,3, ((.015,.078,.87),(.129,.201,.76))),
+    'Short crown':     (.045,.136,.061,2, ((.084,.157,.78),)),
+    'Fleeting summit': (.051,.154,.063,2, ((.026,.092,.80),(.136,.211,.75))),
+    'Open sky':        (.060,.182,.080,2, ((.057,.125,.37),)),
+    'One breath':      (.036,.145,.070,3, ((.016,.080,.77),(.138,.216,.96))),
+}
+# B–A–B to the extension key. Middle finger roll time, extra lung effort,
+# resting jaw, thumb excursion, fraction of closing pressure, lip roll.
+ANSWERS = {
+    'First turn':     (.115,.009,243,.54,.555,-.016),
+    'Falling answer': (.081,.018,237,.61,.541, .011),
+    'A longer turn':  (.096,.014,245,.51,.566, .019),
+}
 # Quick pairs before the next change of fingering. Keep the main note
 # under both turns. These are separate excursions of the lower lip.
 TURNS = {
@@ -108,29 +124,44 @@ def neighbour(notes,t,j):
 
 def circular(t,charge):
     """Pre-charge the cheeks, raise the tongue, then inhale nasally."""
-    for fill,duration in zip(FILL,HOLD):
+    for fill,duration,(effort,rise,fade) in zip(FILL,HOLD,INTAKES,strict=True):
         dt=t-fill
         if -1.<dt<1.4:
             half=duration*.5
             fill_more=ramp((dt+.93)/.56)*ramp((1.36-dt)/1.20)
             return (charge+(1-charge)*fill_more,
                     ramp((dt+half+.065)/.065)*ramp((half+.12-dt)/.12),
-                    ramp((dt+half)/.048)*ramp((half-dt)/.048))
+                    effort*ramp((dt+half)/rise)*ramp((half-dt)/fade))
     return (charge,0.,0.)
 
 def shade_stroke(t,when,up):
     return (ramp((t-when+.214)/.317) if up else 1-ramp((t-when+.177)/.270))**.66
 
-def drone(notes,t,j):
-    # Keep a small embouchure on A. Roll the middle finger *before*
-    # opening the jaw on the ascent. Gather air a little earlier on
-    # the return as the pad rolls back onto the last sector of the rim.
+def drone(line,t,j,level,lip,gap,pressure,shade):
+    # Let the jaw open under the shaded vent. As the pad rolls back
+    # gather the breath before the last part of the rim seals.
+    notes=line['notes']
     when,key = notes[neighbour(notes,t,j)]
     up=key==58
-    time=(t-when) if up else (when-t)
-    shift=ramp((time-.058+.082)/.17)
-    finger=shade_stroke(t,when,up)
-    return 1-.168*(1-shift),1+(.514/.448-1)*(shift-finger)
+    age=t-notes[0][0]
+    dt=t-when
+    c=shade_stroke(t,when,up)
+    shift=ramp((dt+.15)/.22) if up else ramp((.10-dt)/.192)
+    attack=ramp(1-abs(dt-.04)/.164) if up else 0.
+    down=0. if up else ramp(1-abs(dt+.039)/.168)
+    u=ramp((age-.165)/.72)*ramp((line['end']-t-.45)/2.24)
+    phi=math.tau*line['rate']*age+.7*math.cos(2.14*t)
+    beat=(.47+.47*math.sin(1.4*age)**2)*math.sin(phi)*(.34+.67*level)
+    roll=max(0,.041+.034*level-.048*c+.038*beat)
+    jaw=189+54*level+50*c
+    base=.046-.039*c
+    ratio=loading(base)/loading(roll)
+    air=.488+.091*level+.108*c+.008*beat
+    air*=1+.045*(shift-c)+.083*attack-.089*down
+    opening=min(300,jaw*ratio**.81*(1+.04*attack-.03*down))
+    drive=15*jaw*loading(base)*air*ratio**(-.19)
+    shade*=1+u*((.318+.006*beat)/HALF_HOLE-1)
+    return lip+u*(roll-lip),gap+u*(opening-gap),pressure+u*(drive-pressure),shade
 
 def curl_g(notes,j):
     # An upper neighbour in the F sharp turn stays on that fingering.
@@ -164,7 +195,15 @@ def transition(notes, t, j, crown=None):
         for h,lead in ((6,.117),(5,.109),(4,.101),(2,.087)):
             if dt+lead>=0:
                 mask=(mask&~(1<<h)) | (after&(1<<h))
-        return mask,0,ramp(.5-(dt+.066)/.080)
+        # Roll the thumb across its rim. Once it has settled, rock the
+        # next pad, leaving the other fingers in the D position. Finish
+        # before shading the open little-finger hole on the long note.
+        _,_,_,finger,strokes=crown
+        if dt<strokes[0][0]:
+            return mask,0,ramp(.5-(dt+.053)/.174)
+        travel=max(height*ramp((dt-start)/.033)*ramp((end-dt)/.030)
+                   for start,end,height in strokes)
+        return after|(1<<finger),finger,travel
     if src==57 and dest==59 and idx+1<len(notes) and notes[idx+1][1]==60:
         # Roll through B on the way to C. The index still seals its hole.
         return after,6,ramp((t-when+.090)/.117)
@@ -213,8 +252,8 @@ def transition(notes, t, j, crown=None):
         # Into B let the middle finger clear the rim before the ring
         # finger follows. Lifting both together lets A speak first.
         # Crossing the edge too slowly all but stops the low column.
-        # For A start the little finger 39 ms after the ring finger.
-        first,lead,span,stagger=((7,.061,.081,(.039,.053)) if dest==57 else
+        # For A the little finger clears just before the lever moves.
+        first,lead,span,stagger=((7,.0595,.081,(.0375,.0635)) if dest==57 else
                                  (6,.058,.070,(.031,.047,.075)))
         stroke=t-when+lead
         mask=1<<first
@@ -270,11 +309,13 @@ def first_light(line,t,level):
     left=line['end']-t
     # Let the E rise under a widening jaw. Gather before the first pad
     # lifts, carrying air across the change without touching the reed again.
-    across=ramp((dt+.195)/.178)
-    grip=(.019+.052*level)*(1-across)+.017*across
-    gap=(171+98*level)*(1-across)+193*across
-    push=.495+.047*ramp(1-abs(dt+.034)/.202)
-    air=(.514+.075*level)*(1-across)+push*across
+    # Carry the E beyond its crest. Rolling off the breath with the
+    # score accent here used to empty the column before the A spoke.
+    rise=ramp((t-line['effort'][1][0])/.73)
+    across=ramp((dt+.114)/.209)
+    grip=(.013+.029*rise)*(1-across)+.017*across
+    gap=(170+54*rise)*(1-across)+193*across
+    air=.514+.046*rise*(1-across)-.019*across-.018*ramp(1-abs(dt+.022)/.224)
     pressure=gap*15*loading(grip)*air
     if dt<=.19:return grip,gap,pressure,None
 
@@ -287,15 +328,60 @@ def first_light(line,t,level):
     depth=(.19+.57*level+.24*crest+.17*math.sin(2.07*t+.6*math.sin(1.62*t)))*ramp(left/.93)
     pulse=depth*(math.sin(phi)+.11*math.sin(2*phi-.2))
     base=.042+.032*level
-    roll=max(0,base+.212*line['jaw']*pulse)
+    roll=max(0,base+.117*line['jaw']*pulse)
     load=loading(base)/loading(roll)
     jaw=195+66*level+18*crest+16*ramp((t-9.5)/1.65)+9*math.sin(t*2.54)
-    effort=.489+.108*level+.015*crest+.018*depth*math.sin(phi+1.98)
+    effort=.489+.108*level+.015*crest+.007*depth*math.sin(phi+1.98)
     opening=min(300,jaw*load**.79*(1-.026*pulse))
     drive=jaw*loading(base)*15*effort*load**(-.21)
     lift=ramp((dt-.30)/1.37)*ramp(left/1.11)
     shade=1+lift*(-.58+.021*math.sin(2.41*t)+.044*depth*math.sin(phi+.3))
     return grip+u*(roll-grip),gap+u*(opening-gap),pressure+u*(drive-pressure),shade
+
+def answer(line,t,mask,finger,shade,lip,gap,pressure):
+    """Rock the middle finger and carry the exhale down to the long tube."""
+    span,push,rest,held,effort,lean=ANSWERS[line['title']]
+    a,b,low=(when for when,_ in line['notes'][1:])
+    dt,age,left=t-a,t-low,line['end']-t
+    if -.175<dt and age<.18:
+        # Ring and little remain up on A. Seat them in sequence under
+        # the middle finger on the way to F sharp, leaving the thumb on.
+        finger=6
+        if age<-.132:
+            mask=960
+            shade=1-ramp((dt+.71*span)/span)*ramp((b+.34*span-t)/(span+.012))
+        else:
+            mask=576|(128 if age<-.016 else 0)|(256 if age<.011 else 0)
+            shade=1-ramp((age+.072)/.103)
+    # Do not release the lip load in three isolated steps. The jaw
+    # moves through the turn in one swing followed by a longer opening.
+    u=ramp((dt+.64)/.54)*ramp((.95-age)/.59)
+    if u:
+        turn=ramp((dt+.105)/.178)*ramp((b+.064-t)/.143)
+        fall=ramp((age+.12)/.167)
+        roll=.293-.22*turn-.237*fall
+        jaw=211+20*turn+28*fall
+        swell=ramp((dt+.5)/.49)*ramp((-.06-age)/.19)
+        drive=.52+push*(swell+.83*fall)+.019*ramp(1-abs(age+.04)/.175)
+        lip+=u*(roll-lip)
+        gap+=u*(jaw-gap)
+        pressure+=u*(15*jaw*loading(roll)*drive-pressure)
+    u=ramp((age-.07)/.43)*ramp((left-.16)/1.15)
+    if u:
+        swell=ramp((age-.21)/(line['end']-low-2))*ramp((left-.47)/.96)
+        phi=math.tau*(line['rate']-.17)*age+.59*math.sin(1.6*t)
+        pulse=(.58+.4*math.sin(3.7*age))*math.sin(phi-.371)
+        roll=max(0,.042+.046*pulse+lean*swell)
+        jaw=rest+46*swell
+        air=effort+.054*swell+.014*pulse
+        shift=loading(.042)/loading(roll)
+        lip+=u*(roll-lip)
+        gap+=u*(min(300,jaw*shift**.78)-gap)
+        pressure+=u*(air*jaw*loading(.042)*15*shift**(-.22)-pressure)
+        if age>.218:
+            v=ramp((age-.22)/.88)*ramp((left-.22)/.7)
+            finger,shade=9,1+v*(held+.024*pulse-1)
+    return mask,finger,shade,lip,gap,pressure
 
 def minor_turn(line,j,t,support,opening,pressure):
     # The C vent stays partly covered. Take a smaller B, then let the
@@ -606,7 +692,7 @@ def play(score, seconds):
                 pressure/=change**.28
                 support+=curl
         if crown:
-            bend,relax,_=crown
+            bend,relax=crown[:2]
             time=t-notes[-2][0]
             fade=notes[-1][0]-t
             soften=1-relax*ramp((time+.12)/.16)*ramp((fade+.012)/.23)
@@ -689,9 +775,8 @@ def play(score, seconds):
         if line['title'] in ('Minor inflection','Farewell'):
             support,opening,pressure=minor_turn(line,j,t,support,opening,pressure)
         if line['title']=='The long breath':
-            air,shift=drone(notes,t,j)
-            opening*=air
-            pressure*=air*shift
+            support,opening,pressure,shade=drone(
+                line,t,j,level,support,opening,pressure,shade)
         # On a long note bring the nearest raised pad back towards the
         # rim. For low F sharp it is the thumb on the extension lever.
         # Keep the pad clear during the slurs on either side. The player
@@ -776,7 +861,10 @@ def play(score, seconds):
         if line['title'] in CRESTS and t>=start-.38:
             mask,finger,shade,support,opening,pressure=call_gesture(
                 line,t,level,mask,finger,shade,support,opening,pressure)
-        if note==54 and length>2. and age>.074 and remaining>.176:
+        if line['title'] in ANSWERS:
+            mask,finger,shade,support,opening,pressure=answer(
+                line,t,mask,finger,shade,support,opening,pressure)
+        elif note==54 and length>2. and age>.074 and remaining>.176:
             # Return to the low lever with a small jaw opening. Let the
             # lips part as the air builds, then hand the last part of the
             # release back to the phrase taper. The isolated pickup leads

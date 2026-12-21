@@ -102,8 +102,12 @@ Listen to the high A falling to D around 2:12. The thumb starts to
 close while the other fingers move into place. If it seals too soon,
 an open middle hole gives a short F♯ on the way down. The player
 prepares those fingers early, lets out the lower lip and keeps blowing
-through the change. These timings are playing choices for this model.
-The forces and the time at which the pads touch come from the solve.
+through the change. In **Crown** the ring finger brushes the rim twice
+as the thumb seals. In **Short crown** the middle finger lifts just
+once. Loop each passage and follow the marks around the hole. The
+positions, forces and time at which the pads touch come from the solve.
+On the shorter A body these same fingerings can let the upper note
+fall silent before the D.
 
 ## Two bores and a change of material
 
@@ -151,11 +155,14 @@ along this cane to its tip opening. For a hand adjustment we assume
 at least 150 ms to cross the full range. The three performances use
 the nominal setting throughout.
 
-On a fresh key press the player sends the tongue forward for about
-12 ms at medium velocity. The tip has mass and must cross a gap before
-it can press on the reed. A push of up to 35% above sustained pressure
-helps the first oscillations grow. A partly lifted finger gets a gentler
-push of up to 10.5%. Both respect the upper end of the Air control.
+On a fresh key press the player builds pressure over 21 ms. At medium
+velocity the tongue moves forward for 12 ms, or 18 ms on E3, F♯3, G3
+and A3. The tip has mass and must cross a gap before it can press on
+the reed. The player starts a quiet note with the jaw slightly open
+and lets the lips take up their load over the first 154 ms. The player
+can increase the initial blowing fraction by up to 45% on those four
+low notes, 13–35% on shaded notes and 35% elsewhere, up to the limit
+of the Air control.
 
 Hold F and tap T. Listen for a second stroke while the fingers stay
 still. This lighter stroke lasts about 22 ms at medium velocity.
@@ -163,7 +170,14 @@ The player eases the breath as the tongue lands, then gives the air a
 small push as it leaves.
 **Slur** lets you slide between keys in one breath. **Tongue each**
 adds a stroke to the change. The breath, jaw and lip goals move across
-in 43 ms. A short isolated tap gets 186 ms of breath before release.
+in 43 ms. When several holes change, the player cues the lower digits
+from the foot upwards at 2 ms intervals and rolls the highest changing
+pad across the rim. These intervals are between muscle commands.
+The pads have different distances to travel. As a check on the time
+scale, [measurements of flute key motion](https://pubmed.ncbi.nlm.nih.gov/19739765/)
+put individual strokes in the tens of milliseconds. The timing here
+is an estimate for the unkeyed holes. A short isolated tap gets 186 ms
+of breath before release.
 Playing the next note sooner can shorten that hold. At the low end
 of Air there may be too little pressure to start the blades. Try raising
 Air gradually with a key down, then dipping it back to the same setting.
@@ -179,8 +193,9 @@ requests a fresh stroke. With **Tongue each** selected, raise CC68 to
 64 or more to slur a group of overlapping notes. Lower it to resume
 separate attacks. Escape releases the player.
 
-Velocity changes the tongue stroke and breath. A breath controller
-(CC2) takes over the air from velocity. Pressure adds air and lip
+Velocity changes the tongue stroke, jaw opening, pad lift and breath.
+A separate breath controller (CC2) can use any channel. It takes over
+the air from velocity and also works with touch and typing. Pressure adds air and lip
 support. Pitch bend rolls the lips and moves a partly lifted finger.
 The wheel (CC1) varies the jaw opening by up to ±2.5% and pressure by
 ±1.5%. The sounding interval depends on what the reed and air column
@@ -197,7 +212,12 @@ geometry uses an index-finger template after [Pollard &
 Gilbert](https://publications.ri.cmu.edu/tendon-arrangement-and-muscle-force-requirements-for-humanlike-force-capabilities-in-a-robotic-finger),
 scaled for other digits. Each rim samples twelve clearances. Their sum
 sets the effective opening. Air pressure loads the finger in return.
-Adjacent fingers can press on each other.
+Adjacent fingers can press on each other. The skin and the exposed
+pad in **Anatomy** follow the same curved fingertip. The wrists,
+forearms and sleeves show one way to reach this grip. They contribute
+no force to the fingers. The knee view follows the clearance of the
+last hole on the short body. On the long one, compare the moving key
+cup with the right thumb on the opposite end of its lever.
 
 The fingertip uses four layers in series over rigid bone. Nominal
 moduli follow [the fingertip contact study, table 2](https://doi.org/10.1371/journal.pone.0269722).
