@@ -201,7 +201,7 @@ try{
   await seekTo(5800);await waitAt(5800);
   assert.equal(await page.innerText("#context"),"Tongue clear");
   assert.equal(await page.locator("#physiology output").last().textContent(),"<1 mL/s");
-  await click("body-moment");await waitAt(6689);
+  await click("body-moment");await waitAt(6705);
   assert.equal(await page.innerText("#context"),"Drawing breath");
   assert.ok(parseFloat(await page.locator("#physiology output").last().textContent())>100);
   console.log("PASS eight body views and event seeks");
@@ -244,7 +244,7 @@ try{
       // Independently measured in the uninterrupted gold-concert solve.
       // One crossing is the last sample of a packet, the other the first.
       for(const [second,before,hit,after] of [
-        [32,1535966,1535999,1536018],[14,671970,672000,672016]
+        [26,1247984,1247999,1248007],[20,959985,960000,960013]
       ]){
         await page.evaluate(t=>{
           const s=document.getElementById("seek");s.value=String(t*6000-1);
@@ -292,13 +292,15 @@ try{
   await click("crawl");await page.waitForTimeout(500);await click("crawl");
   assert.ok((await at())>f);
   await click("call");
-  for(const [bar,ms] of [[8,85],[9,171],[12,93],[16,85],[19,221],[24,85],[26,192],[32,93],
-    [33,184],[40,93],[41,187],[44,91],[48,93],[51,184],[56,93],[58,176],[8,85]]){
+  for(const [bar,ms] of [[8,51],[9,184],[12,56],[16,51],[17,179],[19,221],[20,109],[24,51],
+    [26,192],[28,109],[32,59],[33,184],[37,184],[40,59],[41,181],[44,59],[45,195],[48,59],
+    [51,184],[52,104],[56,59],[57,181],[58,176],[60,115],[8,51]]){
     await click("rest");
     assert.match(await page.innerText("#hint"),new RegExp("Bar "+bar+" · "+ms+" ms"));
-    if([9,33,41].includes(bar))assert.match(await page.innerText("#hint"),/two high Gs/);
+    if([9,17,33,37,41,45,57].includes(bar))assert.match(await page.innerText("#hint"),/two high Gs/);
+    if([20,28,52,60].includes(bar))assert.match(await page.innerText("#hint"),/separate high A/);
   }
-  for(const [bar,start,end] of [[12,4255,4286],[44,14514,14550]]){
+  for(const [bar,start,end] of [[12,4255,4295],[44,14514,14559]]){
     await page.selectOption("#bar",String(bar));
     await waitAt(start*16);
     assert.equal(await page.innerText("#symbol"),"F♯5");
@@ -441,13 +443,16 @@ try{
     await page.waitForSelector("body[data-solving]");
     assert.equal(await page.innerText("#clock"),"0:41 / 0:58");
     assert.equal(await page.isVisible("#scopes"),false);
-    // The two repeated As in bar 12 have the same pitch but opposite
-    // finger movements. Check inside each note after the valves settle.
+    // The second A in bar 12 uses the tongue. The third lifts the
+    // index. The B in bar 27 strikes from below. A stale reply from
+    // second 41 must not change the readout after a seek.
     await seekTo(4432*16);await waitAt(4432*16);
     await abandoned.release();
-    assert.equal(await page.textContent("#gesture"),"strike");
-    await seekTo(4376*16);await waitAt(4376*16);
     assert.equal(await page.textContent("#gesture"),"cut");
+    await seekTo(4376*16);await waitAt(4376*16);
+    assert.equal(await page.textContent("#gesture"),"tongue");
+    await seekTo(9088*16);await waitAt(9088*16);
+    assert.equal(await page.textContent("#gesture"),"strike");
     assert.equal(await page.isVisible("#scopes"),true);
     assert.equal(await page.getAttribute("body","data-ready"),"yes");
     console.log("PASS delayed receiver, pause in gold switch, stale seek, articulation");
@@ -498,7 +503,7 @@ try{
     assert.equal(Number(await lab.getAttribute("data-sample")),j);
     assert.match(await page.innerText("#at-sample"),/48 kHz/);
     if(bar){
-      for(const [i,delay] of (bar===26?[8,19,40,78]:[4,16,37,76]).entries()){
+      for(const [i,delay] of (bar===26?[8,19,40,78]:[4,16,37,78]).entries()){
         await page.locator("#arrival-buttons button").nth(i).click();
         assert.equal(Number(await lab.getAttribute("data-sample")),j-20*128+delay);
         const delta=Number((await page.innerText("#arrival-info")).match(/is (\S+) Pa/)?.[1]);
@@ -530,13 +535,13 @@ try{
     "f6afd0bf4ba7f4356afd32b2042f89307ce2cc73217c71eb0cb70c11dafff666"]);
   await page.locator("#drive").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/converge/);
-  await compare(26,["cf36730f2f3cd5484a8279e3103d0e93d7ef50036f9d9cac105ad2b6c7e0a1aa",
-    "0c43642af773f0f1fa32c25bc011c64b9fa519139b317efcb7be20eff7b13ab0"]);
+  await compare(26,["0f440478a9bfc9164dfe61c553170e1859a3d4e3b3db85762494f460545d7ad0",
+    "95f7b8a78dff7053acc96dbdd66ce6d083104e02f44a5d63a7cee6fe040a4e96"]);
   await page.locator("#depth").press("Home");await trialReady();
   assert.match(await page.innerText("#verdict"),/Every microphone sample matches/);
   assert.equal(await page.isVisible("#arrivals"),false);
-  await compare(58,["36b87695b4f9c00c9855580372eafb70663d37bff91ed8a5ba6ae99840cd8834",
-    "69d3806617c2c739fa7f5c14360cd1607d7321d9fde257590efbdd2c5cd4fc0d"]);
+  await compare(58,["8a37da0555411ce8f290bf16860a2fb9f91d8baaa2fd1182e16d47eda5e57099",
+    "94e7fbaae09edcf54919253e5df56df2ae09381743cfe9546bef919f739832bf"]);
   await click("leave-lab");assert.equal(await at(),resting);
   assert.equal(await canvas.evaluate(c=>c===document.querySelector(".bench #stage canvas")),true);
   await click("breathe");await page.locator("#hold").press("End");

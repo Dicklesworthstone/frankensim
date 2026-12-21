@@ -140,7 +140,7 @@ def check(solves, library):
             check_turns(key, pressure, b["notes"])
             info, pair, rays = inputs(folder)
             require(info == source, "Wrong source")
-            actual, paths, first = observe("lined", source, pair, rays)
+            actual, paths, first = observe("atrium", source, pair, rays)
             require(actual.tobytes() == packed, "Room replay differs")
             require(paths == 27774 and first > 0, "Bad direct path exclusion")
             require(paths == b["room"]["images"] and first == b["room"]["first"], "Stale room metadata")
@@ -148,7 +148,7 @@ def check(solves, library):
                 # The earlier arrival belongs to the right capsule for this seat.
                 # Reversing both inputs must preserve the delay and swap only L/R.
                 reverse = dict(source, pair=source["pair"][::-1])
-                swapped, count, delay = observe("lined", reverse, pair[::-1], rays)
+                swapped, count, delay = observe("atrium", reverse, pair[::-1], rays)
                 require(count == paths and delay == first, "Order-dependent first reflection")
                 require(np.array_equal(swapped, actual[:, ::-1]), "Reversed capsules disagree")
             require(not np.array_equal(actual[:,0], actual[:,1]), "Mono pair")
@@ -203,7 +203,7 @@ def check(solves, library):
     for side in ("left","right","near"):
         for prefix in ("","gold-"):
             d = errors[prefix+"concert",side]
-            require(len(d)==370 and max(abs(d))<45, "Check every pitch and octave")
+            require(len(d)==367 and max(abs(d))<45, "Check every pitch and octave")
             require(max(abs(errors[prefix+"clare",side]))<45, "D tuning")
             require(abs(np.median(errors[prefix+"clare",side]-d)) < 15, "Expected a semitone")
             require(-55 < np.median(errors[prefix+"cool",side]-d) < -25, "Cooling perturbation")

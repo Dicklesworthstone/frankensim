@@ -23,7 +23,7 @@ import {specimen,ratio,observe,centre} from "../src/tin-whistle/concert.ts";
 
 const root=fileURLToPath(new URL("../",import.meta.url));
 const publish=process.argv[1].endsWith("build-whistle.mjs");
-const reviewed="2139ea18f470ac6f90eae088ba9a0e138794780afd91e2d53bd1433fed9fa58c";
+const reviewed="110842843afb86ceded520fbece66580ccc715ddaeb15eaf2b6d54b7de12c7ef";
 const cache=resolve(process.env.BIG_SCRATCH||tmpdir(),"frankensim-whistle",reviewed);
 const [mode,input,output,transport="local"]=publish?
   ["page",process.env.WHISTLE_LIBRARY||cache,process.argv[2],"web"]:process.argv.slice(2);
@@ -91,9 +91,9 @@ function pack(id) {
   if(near!==observe(card,centre))throw Error("Wrong observer");
   const voice=instrument(new WebAssembly.Module(wasm),near,"breath");
   if(!bytes(voice.geometry).equals(geometry))throw Error("Wrong device geometry");
-  const room=body==="sweep"?null:json(get("lined.json"));
+  const room=body==="sweep"?null:json(get("atrium.json"));
   if(room && room.key!==src.key)throw Error("Mixed listener");
-  const stereo=room?checked("lined",room.pressure):null;
+  const stereo=room?checked("atrium",room.pressure):null;
   if(stereo && (stereo.length!==n*1024||!floats(stereo).every(x=>Math.abs(x)<2.5)))
     throw Error("Bad pair");
   const digest=hash(Buffer.concat([geometry,direct,frames,envelope,...stereo?[stereo]:[]]));
@@ -266,7 +266,11 @@ if(mode==="pack"){
   }
   const result=await build({root,configFile:false,publicDir:false,base:"./",logLevel:"warn",
     define:{__AIR_BOOK__:JSON.stringify(library),__AIR_ROOT__:JSON.stringify(path)},
-    build:{outDir:dest,write:false,emptyOutDir:false,assetsInlineLimit:100000,
+    // A file: preview cannot fetch a sibling Wasm URL. Only inline the
+    // live instrument there. A recital visitor need not download it.
+    build:{outDir:dest,write:false,emptyOutDir:false,
+      assetsInlineLimit:(path,bytes)=>bytes.length<100000||
+        (transport==="local"&&path.endsWith("/coveredDuct.wasm")),
       target:"es2022",modulePreload:false,rolldownOptions:{input:resolve(root,"air-study.html"),
         output:{codeSplitting:false,format:"iife"}}}});
   if(!result.output.some(item=>item.type==="chunk" && Object.keys(item.modules)

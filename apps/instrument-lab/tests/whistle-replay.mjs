@@ -56,13 +56,36 @@ for(const [key,b] of Object.entries(records)){
     // G3 · read the achieved apertures independently of the six command
     // bits. A rapid ornament must still leave room for the written note.
     const apertures=original("frames");
-    assert.equal(b.notes.length,370);
+    assert.equal(b.notes.length,367);
     const draws=b.events[0];
-    assert.equal(draws.length,18,"Two preparatory breaths and sixteen catches");
-    for(const bar of [9,33,41]){
+    assert.equal(draws.length,26,"Two preparatory breaths and twenty-four catches");
+    for(const bar of [9,17,33,37,41,45,57]){
       const [first,answer]=b.notes.filter(n=>n.bar===bar);
       assert.deepEqual([first.name,answer.name],["G6","G6"]);
       assert.ok(draws.some(j=>j>=16*first.end&&j<16*answer.start),key+" draw in bar "+bar);
+    }
+    const at=(bar,beat)=>b.notes.find(n=>n.bar===bar&&n.beat===beat);
+    const sounding=(n,col)=>Array.from({length:22},(_,k)=>apertures.readFloatLE(4*((n.start-8+k)*166+col)));
+    const touched=n=>b.events[1].some(j=>j>=16*(n.start-16)&&j<16*(n.start+3));
+    for(const bar of [1,5,9,13,22,30,33,37,41,45,54,62]){
+      const repeats=[9,33,37,41,45].includes(bar);
+      assert.deepEqual([at(bar,3).name,at(bar,4).name],["E6",repeats?"E6":"G5"]);
+    }
+    for(const bar of [2,6,10,14,23,31,34,38,42,46,55,63]){
+      // The downbeat crosses D to B on one breath. A second D to B
+      // in the same bar closes the tongue and interrupts the inlet.
+      for(const beat of [0,4]){
+        const n=at(bar,beat);
+        assert.equal(n.name,"B5");
+        assert.equal(touched(n),beat===4,key+" tongue in bar "+bar);
+        assert.equal(Math.min(...sounding(n,0))===0,beat===4,key+" jet in bar "+bar);
+      }
+    }
+    for(const bar of [12,44]){
+      const second=at(bar,2),third=at(bar,3);
+      assert.ok(touched(second)&&!touched(third));
+      assert.ok(Math.max(...sounding(second,157))<.1&&Math.max(...sounding(third,157))>.9);
+      assert.ok(Math.max(...sounding(third,156))<.1,"The middle finger must stay down for the cut");
     }
     for(const note of b.notes){
       let hit=false;
@@ -117,7 +140,7 @@ for(const [key,b] of Object.entries(records)){
         assert.notEqual(a.detail[index],c.detail[index]);
       }
       if(b.body==="concert"){
-        const times=bar===26?[8,19,40,78]:key==="concert"?[4,16,37,76]:[4,15,36,78];
+        const times=bar===26?[8,19,40,78]:key==="concert"?[4,16,37,78]:[4,15,36,77];
         assert.deepEqual(marks.map(m=>m.elapsed),times);
       }
       const mid=(a.release-3)*16*poseWidth;
@@ -132,9 +155,9 @@ for(const [key,b] of Object.entries(records)){
       // The extended closure suppresses the A lead-in. At 10.7 ms
       // the local period already differs, then both settle on upper B.
       const early={
-        concert:[[1994,2243],[1993,2254]],
-        clare:[[1888,2134],[1896,2155]],
-        cool:[[1954,2235],[1950,2208]],
+        concert:[[1995,2291],[1989,2259]],
+        clare:[[1904,2165],[1892,2133]],
+        cool:[[1954,2198],[1951,2214]],
       }[b.body][bar===26?0:1];
       for(const [i,t] of [a,c].entries()){
         const hz=t.frequencies[t.release+4];

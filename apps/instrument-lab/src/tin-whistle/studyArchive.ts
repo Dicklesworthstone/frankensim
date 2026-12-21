@@ -16,7 +16,7 @@ type Manifest={
   events:number[][];
   id:string;body:Body;digest:string;n:number;notes:Note[];geometry:number[];peakPa:number;
   source:{key:string;solver:string;commands:string;wall:Wall};
-  room:null|{first:number;images:number;peak:number};
+  room:null|{first:number;images:number;peak:number;room:[number[],number[],number,number]};
   head:FileRef;meshTag:string;wasm:FileRef;observer:FileRef;overview:FileRef;near:string;rays:FileRef[];pages:Chunk[];
 };
 declare const __AIR_BOOK__:Record<string,Manifest>;

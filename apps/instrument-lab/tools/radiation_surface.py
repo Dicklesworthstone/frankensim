@@ -24,6 +24,7 @@ VENUES = {
     "parlour": ([5.3, 6.8, 3.15], [2.12, 2.33, 1.47], .35, 21),
     "timber": ([7.2, 10.8, 4.5], [3.1, 3.4, 1.56], .12, 27),
     "lined": ([7.2, 10.8, 4.5], [3.1, 3.4, 1.56], .68, 27),
+    "atrium": ([14.2, 21.8, 9.2], [5.7, 7.7, 1.56], .05, 27),
     "studio": ([4.5, 5.2, 3.1], [2.3, 1.93, 1.5], .68, 20),
 }
 ANGLE = np.deg2rad(24)
@@ -70,8 +71,10 @@ def incident(venue, point, n):
     samples = (r-1)*FS/C
     length = 1024
     air = air_propagation(FS, length, .5)
-    floor = diffuse_wall(.10)
-    wall = diffuse_wall(.20)
+    # The atrium has a harder floor and more exposed masonry. These
+    # diffuse absorptances are illustrative assumptions for the room.
+    floor = diffuse_wall(.07 if venue == "atrium" else .10)
+    wall = diffuse_wall(.045 if venue == "atrium" else .20)
     def treatment(coverage, gap):
         return panel_coverage(wall, coverage, vented_panel(FS, length, 1.204, C, depth=gap))
     side = treatment(fraction, .014)

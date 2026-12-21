@@ -91,7 +91,7 @@ try{
       const notes=JSON.parse(readFileSync(resolve(solves,key,"notes.json"),"utf8"))
         .filter((n,i,all)=>!i||all[i-1].bar!==n.bar);
       const get=file=>pressure(key,file);
-      const pair=get("lined"),direct=get("direct");
+      const pair=get("atrium"),direct=get("direct");
       for(const ear of [0,1,2,-1,3,4,5]){
         const signal=ear>=3?get("ray"+[4,10,16][ear-3]):ear<0?direct:pair;
         const bar=[19,57,1,53,12,44][seq++%6];

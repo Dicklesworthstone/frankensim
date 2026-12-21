@@ -89,8 +89,8 @@ try{
   await page.waitForSelector("#play[aria-label=Play]",{timeout:42000});
   await page.waitForTimeout(700);
   assert.equal(errors.length,0,errors[0]);
-  const expected=readFileSync(resolve(solves,body,"lined"));
-  assert.equal(expected.length,2763648*8);
+  const expected=readFileSync(resolve(solves,body,"atrium"));
+  assert.equal(expected.length,2792448*8);
   for(let i=0;i<expected.length;i+=4)expected.writeFloatLE(expected.readFloatLE(i)/fullScalePa,i);
   const start=await page.evaluate(()=>window.firstSample);
   const starts=await page.evaluate(()=>window.starts);

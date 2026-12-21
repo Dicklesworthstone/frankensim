@@ -1,6 +1,7 @@
 import {score,ticksPerSecond as hz,type Note} from "./jig.ts";
 import {instrument} from "./take.ts";
 import {conduct,playLine} from "./piper.ts";
+import {perform} from "./phrasing.ts";
 
 export type Voice=ReturnType<typeof instrument>;
 export type Point3=[number,number,number];
@@ -46,7 +47,7 @@ export function plan(keys:Voice["keys"],programme:Programme,scale=1,articulated=
   const passing=keys.find(k=>k.name==="C♯6");
   if(!passing)throw Error("Missing all-open C sharp");
   conduct(notes,passing,articulated);
-  const controls=playLine(notes,scale,articulated);
+  const controls=articulated?perform(notes,scale):playLine(notes,scale);
   return {notes,controls};
 }
 

@@ -260,7 +260,9 @@ function describe(r:Recording){
     mm(19).toFixed(2)+" mm. The exit height is "+mm(17).toFixed(2)+" mm.");
   write("digest",r.digest);
   write("acoustics",r.room?"The stereo pair spans 17 cm on the player’s side, centred 50 cm from the window. Each ear receives a direct field and "+
-    r.room.images.toLocaleString("en-US")+" image paths in a 7.2 × 10.8 × 4.5 m hall. The near mic is at the midpoint in free air. Three more mics lie one metre from the window, at broadside and 48.6° toward each end.":"The breath study uses the near microphone alone.");
+    r.room.images.toLocaleString("en-US")+" image paths in a "+r.room.room[0].join(" × ")+
+    " m hall. The first reflection arrives "+(1000*r.room.first).toFixed(1)+
+    " ms after the wave crosses the one-metre surface. The near mic is at the midpoint in free air. Three more mics lie one metre from the window, at broadside and 48.6° toward each end.":"The breath study uses the near microphone alone.");
 }
 // Keep the last pair hot for immediate A/B comparisons. Shared head
 // geometry and the WebAssembly module are loaded just once per size.
@@ -477,6 +479,7 @@ btn("rest").onclick=()=>{
   if(!rest)return;
   show("whistle");jump(rest.at/375);
   const entry=rest.entry==="A5"?"Listen for three As on one breath.":
+    rest.entry==="A6"?"Listen for the quick intake and the separate high A.":
     rest.entry==="G6"?"Hear the catch between the two high Gs.":
     rest.entry==="G5"?"Hear the quick intake before returning to G.":"Watch the pressure rise just before the high B.";
   hint("Bar "+rest.bar+" · "+rest.ms+" ms rest. "+entry);
