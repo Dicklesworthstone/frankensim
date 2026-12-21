@@ -28,6 +28,9 @@
 /// Adaptive Conformal Inference (ACI) + anytime-valid miscoverage betting
 /// e-process + one-sided CUSUM drift escalation guard.
 pub mod adaptive_guard;
+/// Mandatory learned-component evidence cards, registration gate, taint checks,
+/// and proposer/authority separation (`f85xj.14.1`, `f85xj.14.3`).
+pub mod card;
 pub mod deim;
 pub mod koopman;
 mod linalg;
@@ -36,6 +39,13 @@ pub mod spectral_operator;
 pub use adaptive_guard::{
     AdaptiveGuardConfig, AdaptiveGuardError, AdaptiveSurrogateGuard, EscalationReason,
     GuardDecision, MAX_GUARD_WINDOW, TruthProbeOutcome,
+};
+pub use card::{
+    CalibrationStatus, CardCompleteness, DataPartitionRole, DatasetBinding, EscalationPolicy,
+    GovernedSurrogate, InfluenceChannel, LearnedCardError, LearnedComponentAuditRow,
+    LearnedComponentCard, LearnedComponentKind, LearnedComponentRegistry, MAX_CARD_COLLECTION_ITEMS,
+    MetricWithUncertainty, OodAction, PhysicsResidualCheck, Proposal, VerifierReceipt,
+    verify_proposal, verify_warm_start_independence,
 };
 pub use deim::{Deim, GalerkinDeimRom, deim};
 pub use koopman::{Dmd, DmdRank, Edmd, ForecastBands, Forecaster, dmd, edmd, forecast_bands};

@@ -384,3 +384,25 @@ and prediction-versus-actual calibration identity.
   `BandExceedsDecisionMargin` escalate to truth automatically.
 - **No-claim**: Does not upgrade surrogate `ColorRank` past `Estimated`; truth
   verification probes remain caller-scheduled.
+
+## Learned-Component Evidence Cards & Proposer/Authority Boundary (`card`, `f85xj.14.1` / `.14.3`)
+
+- **Claim**: `LearnedComponentCard` enforces mandatory disclosure (purpose,
+  architecture, seed, preprocessing, typed input/target units, forbidden uses,
+  known failures, consumers, `ValidityDomain`, training/evaluation
+  `DatasetBinding`s with direct + transitive parent taint tracking, held-out
+  metrics with explicit uncertainty or `NO-DATA`, `CalibrationStatus`,
+  `PhysicsResidualCheck`, named `EscalationPolicy` with positive
+  `mandatory_audit_fraction`, and non-zero `artifact_digest`).
+  `LearnedComponentRegistry` refuses cardless bindings, detached artifact
+  digests, conflicting re-registrations, and direct/transitive validation
+  partition taint. `GovernedSurrogate<M>` wraps shipped models (`Pod`, `Dmd`,
+  `Edmd`, `GalerkinDeimRom`, spectral operators) to emit `Proposal<T>` values
+  whose authority ceiling is structurally capped at `Some(ColorRank::Estimated)`
+  (`None` / `NoClaim` when calibration is unstated or physics residual fails). Independent verification flows through `verify_proposal` (blind to
+  `learned_score`) and `verify_warm_start_independence` (refusing warm-start
+  basin drift against cold start).
+- **No-claim**: A complete, validated `LearnedComponentCard` documents
+  evidence and provenance only; it never mints `ColorRank::Verified` or
+  `ColorRank::Validated` authority or substitutes for independent classical
+  verification.
