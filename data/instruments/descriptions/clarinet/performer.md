@@ -72,6 +72,15 @@ are performance choices informed by listening to Kevin Granero. They
 drive the blowing pressure and the jaw together. The displayed key is
 the intended concert note. A leaking seal can change what you hear.
 
+In **Play Tosca live**, follow the air through the long C sharp at
+8 s. The player enters gently, then leans into the note. At 42.5 s
+the high G swells twice. A light tongue brush and sustained pressure
+carry the line through the quieter middle. The release makes room
+for a quarter-second draw before the three short accents. At the
+default grip the intake model draws about 0.41 L there and 0.49 L
+between the two earlier Gs. These volumes come from the simulated
+flow. The score specifies the breathing windows.
+
 Listen between the two Gs at 17.5 s. The player draws air beside the
 mouthpiece, and the hand readout briefly shows the intake in L/s. The
 five breaths use complete intervals of zero blowing pressure between

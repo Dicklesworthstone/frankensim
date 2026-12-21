@@ -86,6 +86,13 @@ test("G3 · the live player carries D into E without changing the concert readin
   assert.ok(at(live,23050).p>at(live,22600).p);
   assert.ok(at(live,23050).a>at(concert,23050).a);
   assert.equal(at(live,23050).b,at(live,23075).a);
+  // The later G has two swells on one breath, with a lighter tongue
+  // than the concert reading. Leave room for the following intake.
+  const tied=live.filter(e=>e.at>=42800*48 && e.at<=45800*48);
+  assert.ok(tied.every(e=>e.p>0 && e.q>0 && !e.inhale));
+  assert.ok(at(live,43450).p>at(live,45750).p && at(live,45750).p>at(live,45000).p);
+  assert.ok(at(live,43764).tongue>0 && at(live,43764).tongue<at(concert,43764).tongue);
+  assert.ok(live.find(e=>e.at>45800*48 && e.inhale).inhale>=rate/4);
   assert.deepEqual(controls(score,240),concert);
 });
 

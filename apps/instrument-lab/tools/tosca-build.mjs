@@ -17,9 +17,10 @@ const liveBreath=[
   // Soften the first leap, then keep blowing through the turn.
   [3380,4230,[3380,2130],[3730,2380],[4080,2940],[4230,2310]],
   [5510,7340,[5510,1790],[5800,2020],[6240,2430],[6380,2140],[6580,2350],[6840,2650],[6910,2430],[7220,2690],[7340,2160]],
-  // Take air up to the tongue's preparation of the repeated G. Use the
-  // same 25 ms control clock before the pickup in the final phrase.
-  [17600,17600,[17750,0]],
+  // Enter the long C sharp gently and let the jaw yield as the air builds.
+  [8070,10290,[8070,2150],[8510,2300],[9380,3190],[9990,3000],[10290,2700]],
+  // Release the low G a little sooner to draw air before repeating it.
+  [17500,17600,[17450,0],[17750,0]],
   // Carry D into E, then lean into the ornament at the end of high A.
   [19420,20320,[19420,1930],[19690,1860],[19810,2160],[20130,2400],[20320,2900]],
   [21960,23250,[21960,2600],[22210,2750],[22630,3040],[23070,3620],[23250,2840]],
@@ -29,7 +30,7 @@ const liveBreath=[
   [38900,40940,[38900,2110],[39600,2440],[40600,2100],[41100,2670]],
   // Grow from D to G. Sustain the tie with a smaller second swell.
   [41450,42430,[41450,2620],[41800,2050],[42310,2620],[42480,2460]],
-  [42800,45990,[42800,3020],[43560,3590],[43900,3140],[44800,2700],[45680,3070],[45880,3160],[45990,2300]],
+  [42800,46120,[42800,3180],[43450,3540],[43900,2690],[44480,2040],[45000,1990],[45760,2790],[45950,2370],[46050,0]],
   // Lean through the final pickups, then let the reed fall quiet on its own.
   [56710,57760,[56710,1940],[57340,2220],[57700,2520],[57870,2100]],
   [62990,62990,[63150,0]],
@@ -44,7 +45,7 @@ const liveBreath=[
 // seated reed hard enough to split those long lines in the live player.
 // Use a light tenuto on the opening leap and its return.
 export function liveScore(release){
-  const brushes=[3320,4250,32010,32580,40720,55575,56090,69905];
+  const brushes=[3320,4250,32010,32580,40720,43775,55575,56090,69905];
   const portato=[25465,33425,35435,35960];
   // Use a light brush into E, without the heavier accents on the later turn.
   const line=score.map(n=>n.frame===19810*48 || portato.includes(n.frame/48)?{...n,attack:"portato"}:n);
