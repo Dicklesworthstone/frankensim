@@ -95,6 +95,89 @@ impl SuctionBoundary {
     }
 }
 
+/// An extraction hose, aspirator or vacuum inlet ending in a flange.
+/// Profile samples are nodal areas from the restriction to the open end.
+pub struct SuctionLine {
+    duct: BranchedDuct,
+    port: SuctionBoundary,
+    undisturbed: bool,
+}
+
+impl SuctionLine {
+    pub fn new(
+        air: GasMedium,
+        length_m: f64,
+        throat_m2: f64,
+        areas_m2: &[f64],
+        dt: f64,
+        seed: u64,
+    ) -> Result<Self, &'static str> {
+        if areas_m2.len() < 3
+            || areas_m2.iter().any(|&a| !a.is_finite() || a <= 0.)
+            || !length_m.is_finite()
+            || !air.kinematic_viscosity.is_finite()
+            || air.kinematic_viscosity <= 0.
+            || !air.prandtl.is_finite()
+            || air.prandtl <= 0.
+            || !air.gamma.is_finite()
+            || air.gamma <= 1.
+        {
+            return Err("invalid suction line profile");
+        }
+        let cells = areas_m2.len() - 1;
+        let port = SuctionBoundary::new(air, areas_m2[0], throat_m2, dt, seed)?;
+        if air.sound_speed() * dt * cells as f64 >= length_m {
+            return Err("unresolved suction line");
+        }
+        let duct = BranchedDuct::new(
+            &BranchedDuctSpec {
+                length_m,
+                cells,
+                node_areas_m2: areas_m2.to_vec(),
+                gas_inlet: air,
+                gas_outlet: air,
+                gas_exterior: air,
+                side_ports: vec![],
+                corrected_branches: false,
+                upstream_stub: None,
+                termination: TerminationKind::Flanged,
+            },
+            dt,
+        );
+        Ok(Self {
+            duct,
+            port,
+            undisturbed: true,
+        })
+    }
+
+    /// Interpolate a pair of suction knots in Pa at four steps per
+    /// sample. Return mean outward flow in m³/s at the open end.
+    pub fn interval(&mut self, pa: [f64; 2], out: &mut [f64]) -> Result<(), &'static str> {
+        if out.is_empty() || pa.iter().any(|&p| !p.is_finite() || p < 0.) {
+            return Err("invalid suction interval");
+        }
+        // Zero is an exact fixed point until first drive. No eddies
+        // are drawn at zero mean flow. Once the pressure has moved,
+        // propagate the outgoing wave even on zero-pressure intervals.
+        if self.undisturbed && pa == [0.; 2] {
+            out.fill(0.);
+            return Ok(());
+        }
+        self.undisturbed = false;
+        let steps = 4. * out.len() as f64;
+        for (i, q) in out.iter_mut().enumerate() {
+            let mut flux = 0.;
+            for j in 0..4 {
+                let p = pa[0] + (pa[1] - pa[0]) * (4 * i + j) as f64 / steps;
+                flux += self.port.draw(&mut self.duct, &[], p)?;
+            }
+            *q = flux / 4.;
+        }
+        Ok(())
+    }
+}
+
 // Characteristics on a moving span. In the coordinate s = x / W assume
 // the mean stretch of the jet follows the lips. Then ds/dt = gamma U/W.
 // Retard by travelled distance, never (current length / current speed)
@@ -151,6 +234,50 @@ impl Flight {
     }
 }
 
+/// Span-averaged transverse velocity at a slot exit, as in a ventilation
+/// grille, an air knife or a narrow leak feeding a cavity. A plane-jet
+/// experiment (Deo, Mi & Nathan, 2008, Fig. 3b) finds about 1% *axial*
+/// intensity on the centreline near the exit. Isotropy and a correlation
+/// length of one slot height are hypotheses. Span averaging reduces
+/// variance by the number of independent patches, not its square.
+pub struct InletEddies {
+    stream: fs_rand::Stream,
+    fluctuation: f64,
+}
+
+impl InletEddies {
+    /// The nozzle and the downstream obstacle have separate streams.
+    pub fn new(seed: u64) -> Self {
+        Self {
+            stream: fs_rand::StreamKey {
+                seed,
+                kernel: 0x73686561,
+                tile: 0,
+            }
+            .stream(),
+            fluctuation: 0.,
+        }
+    }
+
+    /// One substep in seconds. Pass a nonnegative speed (m/s), positive
+    /// height and span (m) and kinematic viscosity (m²/s). Returns m/s.
+    pub fn velocity(&mut self, u: f64, h: f64, span: f64, nu: f64, dt: f64) -> f64 {
+        let draw = self.stream.next_normal();
+        if u == 0. {
+            self.fluctuation = 0.;
+            return 0.;
+        }
+        // Exact OU transition over the distance travelled in slot
+        // heights. A changed speed cannot amplify retained randomness.
+        let memory = (-0.4 * u * dt / h).exp();
+        self.fluctuation = memory * self.fluctuation + (1. - memory * memory).sqrt() * draw;
+        // Assume a linear transition between the low-Re cut-off of the
+        // jet-noise model and the lowest Re in the plane-jet experiment.
+        let fraction = ((u * h / nu - 700.) / 800.).clamp(0., 1.);
+        0.01 * u * fraction * (h / span).min(1.).sqrt() * self.fluctuation
+    }
+}
+
 struct Mouth {
     port: JetAperture,
     flow: f64,
@@ -160,6 +287,7 @@ struct Mouth {
     obstacle: Option<noise::ConstrictionNoise>,
     impact: Option<f64>,
     footprint: bool,
+    inlet_eddies: Option<InletEddies>,
     past: [f64; HISTORY],
     flight: Option<Box<Flight>>,
     pos: usize,
@@ -347,6 +475,9 @@ impl Mouth {
         // Flow at the jet exits through the uncovered part of the window.
         // Approximate that strip by the projected front width times reach.
         self.past[self.pos] = q / if self.strip { strip_area } else { throat };
+        if let Some(eddies) = &mut self.inlet_eddies {
+            self.past[self.pos] += eddies.velocity(speed, h, span, gas.kinematic_viscosity, dt);
+        }
         if let Some(flight) = &mut self.flight {
             flight.advance(self.pos, dt * speed / w);
         }
@@ -634,7 +765,8 @@ fn column(spec: &[f64], sheet: Option<&[f64]>, mode: &str) -> Result<JetColumn, 
 }
 
 fn assemble(spec: ColumnSpec, mode: &str) -> Result<JetColumn, &'static str> {
-    let transport = mode == "transport";
+    let shear = mode == "shear";
+    let transport = mode == "transport" || shear;
     let footprint = mode == "footprint" || transport;
     let impact = mode == "impact" || footprint;
     let obstacle = mode == "obstacle" || impact;
@@ -736,6 +868,7 @@ fn assemble(spec: ColumnSpec, mode: &str) -> Result<JetColumn, &'static str> {
         noise: ButterworthBandGaussian::new(seed, FLUE_JET_NOISE_KERNEL),
         impact: impact.then_some(inlet),
         footprint,
+        inlet_eddies: shear.then(|| InletEddies::new(seed)),
         obstacle: if obstacle {
             Some(noise::ConstrictionNoise::new(
                 noise::ConstrictionNoiseCard {

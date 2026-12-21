@@ -12,7 +12,7 @@ use fs_biomech::{
     airway::{Chest, OralSeal, Thorax},
     respiration::OpenBreath,
 };
-use fs_jet_column_live::{JetColumn, SlotDrive, SuctionBoundary, duct::*};
+use fs_jet_column_live::{JetColumn, SlotDrive, SuctionLine, duct::*};
 use std::{
     env,
     fs::File,
@@ -43,7 +43,8 @@ fn breathe() -> Result<(), Box<dyn std::error::Error>> {
         diaphragm_area: read()?,
     })
     .ok_or("invalid respiratory mechanics")?;
-    let mouth = OralSeal::new(read()?, read()?, read()?, read()?).ok_or("invalid mouth geometry")?;
+    let mouth =
+        OralSeal::new(read()?, read()?, read()?, read()?).ok_or("invalid mouth geometry")?;
     let mut body = OpenBreath::new(lungs, mouth, read()?).ok_or("invalid throat area")?;
     let mut output = BufWriter::new(std::io::stdout().lock());
     let mut pair = [0; 16];
@@ -72,8 +73,12 @@ fn intake(dir: &Path, air: GasMedium) -> Result<(), Box<dyn std::error::Error>> 
         .split_whitespace()
         .map(str::parse)
         .collect::<Result<Vec<f64>, _>>()?;
-    let [length, constriction, area] = spec[..] else {
-        return Err("expected length, constriction and open area".into());
+    let [length, constriction, ref profile @ ..] = spec[..] else {
+        return Err("expected length, constriction and open area or nodal areas".into());
+    };
+    let areas = match profile {
+        [area] => [*area; 45],
+        nodes => nodes.try_into().map_err(|_| "expected 45 nodal areas")?,
     };
     let bytes = std::fs::read(dir.join("suction.f32"))?;
     let load = bytes
@@ -83,41 +88,23 @@ fn intake(dir: &Path, air: GasMedium) -> Result<(), Box<dyn std::error::Error>> 
     if bytes.len() % 4 != 0
         || load.len() < 2
         || !(0.14..=0.25).contains(&length)
-        || !(1e-5..=area).contains(&constriction)
-        || !(1e-5..=1e-3).contains(&area)
+        || !(1e-5..=areas[0]).contains(&constriction)
+        || areas.iter().any(|a| !(1e-5..=1e-3).contains(a))
         || load.iter().any(|p| !(0.0..=3000.0).contains(p))
     {
         return Err("invalid intake dimensions or pressure".into());
     }
     let dt = 1.0 / (4 * RATE) as f64;
-    let mut duct = BranchedDuct::new(
-        &BranchedDuctSpec {
-            length_m: length,
-            cells: 44,
-            node_areas_m2: vec![area; 45],
-            gas_inlet: air,
-            gas_outlet: air,
-            gas_exterior: air,
-            side_ports: vec![],
-            corrected_branches: false,
-            upstream_stub: None,
-            termination: TerminationKind::Flanged,
-        },
-        dt,
-    );
-    let mut load_port = SuctionBoundary::new(air, area, constriction, dt, 14)?;
+    let mut line = SuctionLine::new(air, length, constriction, &areas, dt, 14)?;
+    let mut flow = [0.; RATE / 1000];
     let mut out = BufWriter::new(File::create_new(dir.join("intake.f32"))?);
     for (ms, pair) in load.windows(2).enumerate() {
         if ms % 100 == 0 && dir.join("STOP").exists() {
             return Err("cancelled".into());
         }
-        for i in 0..48 {
-            let mut flux = 0.;
-            for j in 0..4 {
-                let p = pair[0] + (pair[1] - pair[0]) * (4 * i + j) as f64 / 192.;
-                flux += load_port.draw(&mut duct, &[], p)?;
-            }
-            write(&mut out, flux / 4.)?;
+        line.interval([pair[0], pair[1]], &mut flow)?;
+        for q in flow {
+            write(&mut out, q)?;
         }
     }
     out.flush()?;
@@ -161,7 +148,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let count = geometry.side_ports.len();
     let inlet = geometry.node_areas_m2[0];
     let gas = geometry.gas_inlet;
-    let transport = mode == "transport";
+    let transport = matches!(mode.as_str(), "transport" | "shear");
     let mut wall_motion = if sheet.is_some() {
         Some(BufWriter::new(File::create_new(dir.join("motion.f32"))?))
     } else {

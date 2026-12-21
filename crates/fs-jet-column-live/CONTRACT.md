@@ -11,6 +11,14 @@ The caller gets mean outward volume flows in m³/s, in the order returned
 by `outlets_m()`. The observer never enters the momentum solve.
 `SuctionBoundary` instead draws air through an orifice with a continuing
 line impedance and a flow-dependent fluctuating load.
+`SuctionLine` carries that load through a flanged duct specified by its
+length, throat and nodal areas. It interpolates two pressure knots at
+four substeps per sample and reports mean outward volume flow. A line
+at rest gives exact zeros without drawing noise. After first drive,
+zero suction still propagates waves. Applications include an extraction
+hose, an aspirator and a vacuum inlet. G1/G3 check transit, integrated
+volume against the orifice law and an unchanged disturbance clock when
+splitting a constant-pressure interval in two.
 
 The moving jet uses a convective history, a reduced shear-layer closure
 and a lumped aperture plug. The duct resolves axial waves, with no
@@ -19,6 +27,20 @@ The substep clock must resolve both the axial grid and the shear layer.
 G0 closes local aperture work in a blind test cavity. G1 checks transit
 through a suction line. G3 checks probe independence. Replay requires the
 same build, feature set, clock, seed and ordered input samples.
+
+The `shear` closure adds span-averaged transverse velocity at the nozzle
+**before** convection to the edge. The existing `transport` closure
+remains available for paired experiments. The inlet is separate from
+the pressure fluctuations produced by impingement. Its stationary
+Ornstein–Uhlenbeck process has one slot height of correlation along
+the convective path at 0.4 times the jet speed. The 1% intensity is
+the axial centreline value in Deo, Mi and Nathan (2008), Fig. 3b,
+doi:10.1063/1.2959171. Transverse isotropy, independent spanwise
+patches one height wide and a linear onset in Reynolds number from
+700 to 1500 are assumptions. G1/G3 check covariance, the quiet limit
+and span scaling at an air knife. The same inlet applies to a slot
+diffuser or a gasket leak. No individual human turbulence measurement
+or resolved turbulent spectrum is claimed.
 
 ## Play the flute
 
@@ -43,7 +65,9 @@ the next change of pitch.
   move. A recent high note still requires preparation for low D.
 - **Tongued** puts a consonant between different pitches even when
   fingers overlap. In all three modes a repeated tap can articulate
-  again on unchanged keys.
+  again on unchanged keys. Repeats give the tongue 17–20 ms to interrupt
+  the old oscillation. A softer stroke grazes the ridge and opens more
+  slowly. Wide leaps and prepared bass attacks retain a firm closure.
 
 On wide leaps outside the prepared bass attacks below,
 the player eases the breath to at most 90% while changing fingering,
@@ -67,6 +91,16 @@ difference between pad advance and stroke is compression. The last
 axis is the second lever under the left thumb. The right thumb is a
 stationary support in the illustration and has no solved force.
 
+Buffer 9 takes the 16 doubles of a `FreeBreath` card. Buffer 11 takes
+tract length (m), throat (m²) and 45 nodal areas (m²). A pair of zero
+cards permits replay of previously solved inlet motion. With a body,
+`breathe` follows `touch` at 1 kHz. The blade activation, pressure and lip
+geometry determine contact, outlet pressure and gap. Buffer 10 returns
+the 16 SI channels of `touch::airways` as floats. The host queues the
+48 lip flows (m³/s, doubles) from buffer 12 into buffer 13 in step with
+the playing controls for each render. An interrupted intake takes
+22 ms to turn around, then 10 ms to restore the outward drive.
+
 The body mechanics come from `fs_biomech::flexion`. The original
 `actuation` types remain available as re-exports. Muscle activation
 loads opposing elastic tendons. The coupled joint
@@ -77,18 +111,19 @@ The B♭, split E and F♯ linkages combine the resulting strokes. Calibration
 uses key transit times. The anatomy, forces and lip motion limits are
 estimates. See `data/instruments/phrases/flute-allemande.md`.
 
-Low D gets 22 ms of preparation from rest, 40 ms on a drop from B4
-or higher, or 50 ms directly from a sounding D5 or E♭5. The player
-remembers the drop for 96 ms through intervening keys. A descent of
-at least nine semitones into E♭4 through F♯4 also gets 40 ms of
-preparation, then returns to normal sustain over 100 ms. Sliding
-on to D4 counts preparation already spent, leaving at least 22 ms
-for the final key stroke. A second tap before the tongue opens
-continues the same attack. The lips stay forward while the new mode
-builds. These are playing choices.
+From rest D4 through E4 get 22 ms of preparation and a broad sheet
+(1.72 times the attack opening) that settles between 30 and 100 ms.
+A sounding D5 or E♭5 falling directly to D4 gets 50 ms. The player
+remembers a previous B4 or higher for 96 ms through intervening keys.
+Other drops from there to D4, or drops of at least nine semitones
+to E♭4 through F♯4, get 16–18 ms allowing for preparation already
+spent on a slide (22 ms without a recent upper note). A second tap
+before the tongue opens continues the same attack. These are playing
+choices.
 Vertical drags move the breath relative to the slider.
 MIDI inputs select fingerings 62–86. Velocity, breath, expression and
-pressure set the player's support. Breath can taper down to zero.
+pressure set the player's support. CC68 requests legato in Auto.
+Breath can taper down to zero.
 Pitch bend and MPE slide change lip reach and aim. The full uncalibrated
 mapping is in `data/instruments/phrases/flute-allemande.md`.
 Release waits at least 96 ms on very short taps, counted after
@@ -99,10 +134,11 @@ A quarter second of free decay precedes idle. The visual probes are
 instantaneous snapshots, sampled every second block during a key
 exchange, every sixth otherwise and once on the last decay block.
 
-The direct receiver delays each of 18 flows separately for each microphone.
-Web Audio convolves four grouped sources with reflections through order 16.
-Differences from the recital include that grouping, omitted atmospheric
-absorption and inhalation, and the live-noise feature's Ziggurat draws.
+The direct receiver delays 18 pipe flows and the lip flow at −8 mm
+separately for each microphone. Web Audio convolves four grouped sources
+with reflections through order 16. The mouth and lips share a reflection
+group. Differences from the recital include that grouping, omitted
+atmospheric absorption and the live-noise feature's Ziggurat draws.
 The default feature set retains the native Gaussian sequence for comparison.
 The live performance is a separate interpretation. Pitch, register capture
 and real-time headroom depend on the playing history and device.

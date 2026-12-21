@@ -1,6 +1,7 @@
 //! Slot-driven duct and single-instance browser adapter.
 //! The physical interface is JetColumn::advance. Only the host adapter
 //! fixes the vent count, acquisition geometry and digit-to-valve linkage.
+use fs_biomech::respiration::FreeBreath;
 use std::cell::RefCell;
 
 pub mod actuation;
@@ -67,12 +68,14 @@ impl Voice {
         if device.len() != DEVICE || device[..3] != [128., 4., 16.] {
             return Err("geometry does not fit the 128-cell, 16-vent browser packet");
         }
-        let pipe = JetColumn::new(device, Some(sheet))?;
-        let sites = pipe
+        let pipe = JetColumn::experiment(device, Some(sheet), "shear")?;
+        let mut sites = pipe
             .outlets_m()
             .into_iter()
             .map(|p| p[0])
             .collect::<Vec<_>>();
+        // The open lips radiate separately from the embouchure.
+        sites.push(-0.008);
         let gas = pipe.geometry.gas_exterior;
         // Both gallery capsules face the inlet. Reflections are separate.
         let gallery = |degrees: f64| {
@@ -94,6 +97,15 @@ impl Voice {
         u: &Drive,
         observe: bool,
     ) -> Result<([f32; MIC], [f64; N]), &'static str> {
+        self.frame(u, 0., observe)
+    }
+
+    fn frame(
+        &mut self,
+        u: &Drive,
+        lip_flow_m3_s: f64,
+        observe: bool,
+    ) -> Result<([f32; MIC], [f64; N]), &'static str> {
         let inlet = SlotDrive {
             pressure_pa: u[0],
             flight_m: u[1],
@@ -104,7 +116,11 @@ impl Voice {
         let mut flux = [0.; N];
         self.pipe.advance(inlet, &u[5..], &mut flux, observe)?;
         let [left, right] = &mut self.mic;
-        let audio = [left.pressure(&flux)?, right.pressure(&flux)?].map(|pa| (pa / 2.) as f32);
+        let mut radiators = [0.; N + 1];
+        radiators[..N].copy_from_slice(&flux);
+        radiators[N] = lip_flow_m3_s;
+        let audio =
+            [left.pressure(&radiators)?, right.pressure(&radiators)?].map(|pa| (pa / 2.) as f32);
         if !audio[0].is_finite() || !audio[1].is_finite() {
             return Err("nonfinite receiver pressure");
         }
@@ -118,6 +134,12 @@ struct Buffers {
     pose: Drive,
     loads: [f32; 9],
     posture: [f32; 50],
+    body: [f64; 16],
+    breath: [f32; 16],
+    tract: [f64; 47],
+    suction_pa: f64,
+    lips: [f64; RATE / 1000],
+    inspired: [f64; BLOCK],
     control: [Drive; BLOCK],
     audio: [[f32; MIC]; BLOCK],
     probes: [f32; PROBES],
@@ -130,12 +152,15 @@ struct Buffers {
 thread_local! {
     static BUFFERS: RefCell<Buffers> = const { RefCell::new(Buffers {
         config: [0.; DEVICE + 5], pose: [0.; 21], loads: [0.; 9], posture: [0.; 50],
+        body: [0.; 16], breath: [0.; 16],
+        tract: [0.; 47], suction_pa: 0., lips: [0.; RATE / 1000], inspired: [0.; BLOCK],
         control: [[0.; 21]; BLOCK],
         audio: [[0.; MIC]; BLOCK], probes: [0.; PROBES], inlet: [0.; BLOCK],
         reflected_sources: [[0.; BLOCK]; 4], previous: [0.; 4],
     }) };
     static VOICE: RefCell<Option<Voice>> = const { RefCell::new(None) };
     static PLAYER: RefCell<Option<touch::Player>> = const { RefCell::new(None) };
+    static BODY: RefCell<Option<(FreeBreath, SuctionLine)>> = const { RefCell::new(None) };
 }
 
 // Wasm instance-local linear memory. The host writes only config before
@@ -158,6 +183,11 @@ pub extern "C" fn buffer(which: u32) -> usize {
         6 => b.pose.as_mut_ptr() as usize,
         7 => b.loads.as_ptr() as usize,
         8 => b.posture.as_ptr() as usize,
+        9 => b.body.as_mut_ptr() as usize,
+        10 => b.breath.as_ptr() as usize,
+        11 => b.tract.as_mut_ptr() as usize,
+        12 => b.lips.as_ptr() as usize,
+        13 => b.inspired.as_mut_ptr() as usize,
         _ => 0,
     })
 }
@@ -166,10 +196,65 @@ pub extern "C" fn buffer(which: u32) -> usize {
 pub extern "C" fn setup() -> bool {
     PLAYER.set(None);
     let voice = BUFFERS.with_borrow(|b| Voice::new(&b.config[..DEVICE], &b.config[DEVICE..]).ok());
-    let ok = voice.is_some();
-    BUFFERS.with_borrow_mut(|b| b.previous.fill(0.));
-    VOICE.set(voice);
+    let ok = BUFFERS.with_borrow_mut(|b| {
+        BODY.set(None);
+        b.previous.fill(0.);
+        b.suction_pa = 0.;
+        b.lips.fill(0.);
+        b.inspired.fill(0.);
+        b.breath.fill(0.);
+        let Some(v) = &voice else { return false };
+        // Archived inlet trajectories do not require a body.
+        if b.body == [0.; 16] && b.tract == [0.; 47] {
+            return true;
+        }
+        let Some(body) = FreeBreath::new(b.body) else {
+            return false;
+        };
+        if b.body[13] != b.tract[1] {
+            return false;
+        }
+        let Ok(line) = SuctionLine::new(
+            v.pipe.geometry.gas_exterior,
+            b.tract[0],
+            b.tract[1],
+            &b.tract[2..],
+            1. / (4 * RATE) as f64,
+            14,
+        ) else {
+            return false;
+        };
+        BODY.set(Some((body, line)));
+        true
+    });
+    VOICE.set(if ok { voice } else { None });
     ok
+}
+
+/// After the 1 kHz finger and embouchure step, resolve a single breath
+/// knot in place. Archived trajectories already contain the outlet
+/// pressure and gap and can enter render() without this step.
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+pub extern "C" fn breathe(activation: f64) -> bool {
+    BODY.with_borrow_mut(|state| {
+        let Some((body, line)) = state else {
+            return false;
+        };
+        BUFFERS.with_borrow_mut(|b| {
+            let Ok(m) = body.advance_ms(b.pose[0], activation, b.pose[2], b.pose[3]) else {
+                return false;
+            };
+            let suction = line.port.resistance * m.intake_m3_s.powi(2);
+            if line.interval([b.suction_pa, suction], &mut b.lips).is_err() {
+                return false;
+            }
+            b.suction_pa = suction;
+            b.breath = touch::airways(m).map(|x| x as f32);
+            b.pose[0] = m.outlet_pa;
+            b.pose[2] = m.gap_m;
+            true
+        })
+    })
 }
 
 /// Resolve buffer 6 in place at 1 kHz. Return whether a key is moving.
@@ -197,7 +282,7 @@ pub extern "C" fn render(n: usize, observe: bool) -> bool {
         BUFFERS.with_borrow_mut(|b| {
             for i in 0..n {
                 let last = observe && i + 1 == n;
-                let Ok((audio, flow)) = voice.sample(&b.control[i], last) else {
+                let Ok((audio, flow)) = voice.frame(&b.control[i], b.inspired[i], last) else {
                     return false;
                 };
                 b.audio[i] = audio;
@@ -205,7 +290,7 @@ pub extern "C" fn render(n: usize, observe: bool) -> bool {
                 // Group only distant reflected paths. q[0] is the mouth,
                 // q[1] the foot, then 16 vents in increasing axial order.
                 let groups = [
-                    flow[0],
+                    flow[0] + b.inspired[i],
                     flow[2..8].iter().sum(),
                     flow[8..14].iter().sum(),
                     flow[1] + flow[14..].iter().sum::<f64>(),
