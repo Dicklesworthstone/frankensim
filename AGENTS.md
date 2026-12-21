@@ -182,10 +182,12 @@ When this directory is a git repository, the default branch is `main`.
 
 ## RULE 2: NO GIT BRANCHES. NO GIT WORKTREES. EVER.
 
-**Never create or use a linked Git worktree for any reason.** Work only in
-the canonical FrankenSim checkout on `main`. This applies to every agent,
-script, build, test and recovery operation. If a tool creates worktrees
-automatically, choose a mode that runs in this checkout or use another tool.
+**Never create, attach, or use any additional Git worktree for any reason.**
+Use only `/Users/jemanuel/projects/frankensim` on `main`. This permanent rule
+applies to every agent and tool, including detached worktrees, temporary
+builds, tests, reviews, recovery, and automated landing. If a tool creates
+another checkout, disable that behavior or choose a different tool.
+Inspect other revisions with `git show` and `git diff` from this checkout.
 The legacy mirror is read-only except for explicit fast-forwards from `main`.
 
 > **Owner reinforcement (2026-12-07):** All legacy linked worktrees were
@@ -338,12 +340,11 @@ and interface laws acting on a described assembly of parts and cards.
   coordinator as a patch (`git format-patch` output in a mail thread) marked
   UNCOMPILED. The landing lane applies it on the current tip, compiles and
   tests it, and then pushes it or returns it with the compiler output.
-- `scripts/land_main.py --lane DIR --manifest NAME` lands what is already on
-  local `main`. On a clean checkout outside the repository it refreshes the
-  source manifest and the test counts, compiles the touched crates and
-  everything in the workspace that depends on them, runs the tests you name
-  with `--test`, and pushes exactly the commit it compiled. Commits made
-  meanwhile wait for the next run. `--help` has the rest.
+- The separate checkout created by `scripts/land_main.py --lane DIR` violates
+  Rule 2. Verify the exact candidate on `main` from this checkout. For a
+  remote build of a committed revision, use `rch exec --require-remote
+  --base <commit> --clean-overlay --no-overlay` with the pinned dependencies.
+  Push only the verified commit. Check any newer commits before pushing them.
 - A commit made through a private index leaves the shared index holding the old
   versions, and the next plain `git commit` reverts your change. Run
   `git reset -q -- <your paths>` right after it.
@@ -1103,10 +1104,9 @@ As of 2026-12-18 (replace the dated facts when they change):
   receipt describes the current tree. Do not cite it as current evidence.
 - `README.md` was revised through 2026-12-18. Its count badges and capability
   matrix are derived; `cargo run -p xtask -- check-docs` checks them.
-- The shared checkout's index works again: the owner cleared the stale
-  `.git/index.lock` on 2026-12-18, so `git status` there is correct. A landing
-  built in a private index must also update the shared index for the paths it
-  landed; otherwise the next plain `git commit` silently reverts them.
+- Check `git diff --cached --stat` against the current tip before committing.
+  A private-index commit can leave old versions staged in the shared index.
+  Reconcile only the paths you landed and preserve other agents' staged work.
 
 ---
 

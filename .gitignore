@@ -121,6 +121,11 @@ frankensim_illustration.png
 
 # Cloudflare wrangler CLI local state (already skipped by xtask traversal)
 /.wrangler/
+/apps/instrument-lab/cloudflare/.wrangler/tmp/
+
+# Compiler crash reports and the output of the compact-board cooling example.
+/crates/*/rustc-ice-*.txt
+/examples/cooling-cht/board.vtr
 
 # === multi-repo ephemeral cleanup 2026-08-03 ===
 # Beads SQLite repair/backup snapshots (dotted suffix, distinct from
