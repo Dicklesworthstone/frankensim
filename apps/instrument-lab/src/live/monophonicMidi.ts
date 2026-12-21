@@ -15,7 +15,8 @@ type Strike = {
 }
 export type Expression = {
   velocity: number, pressure: number, bend: number, timbre: number,
-  breath?: number, expression: number, modulation: number, soft: number, legato?: boolean
+  breath?: number, expression: number, modulation: number, soft: number, legato?: boolean,
+  tremolo?: number
 }
 export type Held = { note: number, device?: string, read?: () => Expression }
 type Hooks = {
@@ -73,6 +74,15 @@ export function monophonicMidi(held: Map<string, Held>, hooks: Hooks) {
     const result: Expression = {
       velocity: key.velocity, pressure: 0, bend: 0, timbre: 0, soft: 0, expression: 1, modulation: 0
     }
+    // Query the active MPE zone, not the most recent CC on the port.
+    // A pedalboard may send its depth on a different channel.
+    let depth = key.port.gestures.tremolo(key.channel)
+    for (const input of inputs) if (input !== key.port && !input.keyboard) {
+      if (hooks.omniAccessories) {
+        for (const ch of input.channels.keys()) depth = Math.max(depth, input.gestures.tremolo(ch))
+      } else depth = Math.max(depth, input.gestures.tremolo(key.channel))
+    }
+    if (depth) result.tremolo = depth
     for (const c of group) {
       result.breath ??= c.breath
       result.soft = Math.max(result.soft, c.soft)
