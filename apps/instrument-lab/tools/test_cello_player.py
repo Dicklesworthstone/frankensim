@@ -154,13 +154,29 @@ class Cellist(unittest.TestCase):
                             strokes=strokes)
         # The damping touches have contact geometry but no score events.
         self.assertEqual(len(notes), len(score))
-        self.assertEqual([s.wire for s in left.damping], [1, 2, 3] + ([3] if metal else []))
+        damped = [s.wire for s in left.damping]
+        if metal:
+            self.assertEqual(damped[:4], [1, 2, 3, 3])
+            self.assertEqual(set(damped[4:]), {2})
+            # Open D rings over the G near the fermata. A light touch
+            # catches D after the hair leaves, without stopping the G.
+            low = next(a for a, _, _, m, bar in notes if bar == 48 and m == 43)
+            rest = left.assigned[low+125]
+            contact, = [j for j in rest if j >= len(notes)]
+            self.assertEqual(left.damping[contact-len(notes)].wire, 2)
+            self.assertFalse((left.assigned[low] >= len(notes)).any())
+            self.assertFalse((left.assigned[low+270] >= len(notes)).any())
+        else:
+            self.assertEqual(damped, [1, 2, 3])
         bass = next(j for j, n in enumerate(notes) if n[4] == 49 and n[3] == 37)
         rest = notes[bass][1] + 500
         self.assertEqual(left.assigned[rest, 0], bass)
         np.testing.assert_array_equal(left.assigned[rest, 1:], np.arange(3)+len(notes))
         self.assertFalse(c[rest, :, 3].any())
         if metal:
+            open_d = [s for s, (_, _, _, pitch, bar) in zip(stops, score)
+                      if bar == 47 and pitch == tuning[2]]
+            self.assertEqual([(s.wire, s.finger) for s in open_d], [(2, 0), (2, 0)])
             lead = next(j for j, n in enumerate(notes) if n[4] == 61 and n[3] == 52)
             turn = [s for n, s in zip(notes[lead:], stops[lead:]) if n[4] == 61]
             self.assertEqual({s.wire for s in turn}, {2})
@@ -211,12 +227,31 @@ class Cellist(unittest.TestCase):
         # the reply. Leave time to relax the stop after the hair clears.
         leaps = [e for e in left.presses[0] if e.last in (0, 8, 16, 24)]
         self.assertEqual(len(leaps), 4)
+        _, reserved = hand.shifts(notes, stops, duration, crossings, prelude=False)
         for e in leaps:
             a, b = notes[e.last][:2]
+            if e.last in (0, 8) and not metal:
+                # The two octave leaps fit in one extended position.
+                # Keep the bass seated across the change and the high
+                # stop sounding right up to the next slurred landing.
+                low, high = stops[e.last:e.last+2]
+                self.assertEqual(low.position, high.position)
+                self.assertNotEqual(low.finger, high.finger)
+                self.assertGreater(e.end, b)
+                next_end = notes[e.last+1][1]
+                self.assertEqual(left.assigned[next_end-1, high.finger-1], e.last+1)
+                for stop, end in ((low, e.end), (high, next_end)):
+                    i = stop.finger-1
+                    station = left.knuckles[end, i, 1]-hand.MCP[i, 1]
+                    self.assertLessEqual(abs(stop.stop-station-hand.OFFSETS[i]), hand.EXTENSION[i])
+            else:
+                self.assertGreater(e.end, reserved[b])
+                self.assertLess(e.end, b)
             np.testing.assert_array_equal(x[[a, b]], travel[[a, b]])
             off = a + np.flatnonzero(c[a:b, 0, 3])[-1] + 1
             self.assertLess(off, e.end)
             self.assertLess(abs(c[off-20, 0, 2]), abs(c[(off+a)//2, 0, 2]))
+            self.assertGreater(abs(c[off-20, 0, 2]), .5*abs(c[(off+a)//2, 0, 2]))
             self.assertTrue(0. < left.rows[e.end-1, 0, 7] < left.rows[e.begin, 0, 7])
         frog, angle, lift, distances = hand.right_arm(c, x, w, radii)
         self.assertLess(np.linalg.norm(np.diff(frog, axis=0), axis=1).max(), .002)
@@ -287,9 +322,22 @@ class Cellist(unittest.TestCase):
             # bow lifts, with paths to both the fingertip and the nut.
             for a, b, _, pitch, bar in card["notes"]:
                 if bar <= 4 and pitch == 39:
-                    front, rear = paths[a:b, 0, 1], paths[a:b, 0, 3]
+                    # The first two octaves now fit the same hand
+                    # station in standard tuning. The bass stop stays
+                    # closed into the reply and then lifts under it.
+                    lift = a + np.flatnonzero(force[3*a:3*b:3, 0] >= .01)[-1] + 1
+                    carry = bar <= 2 and name != "gold"
+                    end = b+58 if carry else b
+                    if carry:
+                        # Full seating up to the 85 ms unloading gesture.
+                        # Through the crossing, the stopped path must
+                        # still dominate the return from the nut.
+                        self.assertLess(lift, end-85)
+                        self.assertTrue((paths[lift:end-85, 0, 1] > .95).all())
+                        self.assertTrue((paths[end-85:b+1, 0, 1] > paths[end-85:b+1, 0, 3]).all())
+                    front, rear = paths[lift:end, 0, 1], paths[lift:end, 0, 3]
                     touch = (front > .15) & (front < .65) & (rear > 0.)
-                    released = force[3*a:3*b:3, 0] < .01
+                    released = force[3*lift:3*end:3, 0] < .01
                     self.assertGreater(np.count_nonzero(touch & released), 15, (name, bar))
             # During the rest only C sharp is seated. The other strings
             # have a partial return from the pad and a path to the nut.

@@ -3,7 +3,7 @@
 Millisecond score times, SI geometry. Finger numbers 1–4 run from index to
 little finger. Zero is an open string. No recording enters the search.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import lru_cache
 from itertools import groupby, product
 import json
@@ -266,7 +266,7 @@ class Press:
         return ease((t-a+10)/20)*ease((b-t+10)/20)
 
 
-def shifts(notes,stops,duration,crossings):
+def shifts(notes,stops,duration,crossings,*,prelude=True):
     """Rest-to-rest shifts including the first and last finger extensions.
 
     Allow 50 m/s² peak acceleration and 2.2 m/s peak speed on a free
@@ -294,9 +294,13 @@ def shifts(notes,stops,duration,crossings):
         # the bone solve, never a translation of the sounding stop.
         steps=int(np.ceil(dt*1000))
         move=delta*ease(np.arange(steps)/steps)
-        # Leave the dexterity to swing across the board on a jump.
+        # Reserve the fingers' spread for the lateral swing on a jump.
+        # In the four broad opening leaps separate fingers take the
+        # two outer strings. The bass finger can stay planted as the
+        # next one reaches ahead, just as on neighbouring strings.
         skip=min(abs(stops[g[0]-1].wire-stops[j].wire) for j in g)
-        reach=0 if skip>1 else min(steps//2,np.searchsorted(abs(move),.008))
+        carry=prelude and g[0]>0 and opening_leap(notes,g[0]-1)
+        reach=min(steps//2,np.searchsorted(abs(move),.008)) if skip<=1 or carry else 0
         finish=min(a,a-(56 if a in incoming else 38)+reach)
         start=finish-steps
         if start<previous:
@@ -309,6 +313,18 @@ def shifts(notes,stops,duration,crossings):
         palm[start:finish]+=move
         palm[finish:]=target
         previous=finish
+    if prelude:
+        # In the opening arpeggios let the ringing finger extend while
+        # the palm moves to the next stop. Check the whole path through
+        # unloading. contacts() still reserves time to reuse the digit.
+        for (_,b,_,_,bar),s in zip(notes,stops):
+            if bar>4:
+                break
+            if b in release and s.finger:
+                i=s.finger-1
+                stretch=s.stop-palm[release[b]:b+17]-OFFSETS[i]
+                if np.max(abs(stretch))<=EXTENSION[i]:
+                    del release[b]
     return palm,release
 
 
@@ -479,6 +495,33 @@ def damp_strings(notes,stops,presses,wrist,tuning):
             # is played on D. The trill occupies fingers three and four.
             end=max(t for _,t,_,_,m in notes if m==bar)
             touch(a+75,end-140,3,2)
+    if tuning is not None and tuning[3]==52:
+        # On the alloy instrument D's fourth partial carries across
+        # the next bass voice. Catch the vibrating D lightly after an
+        # open D or a G on that string. Keep the real pad in the solve
+        # and let it go before the next crossing or shift.
+        for j,(_,b,wire,pitch,bar) in enumerate(notes):
+            if wire!=2 or pitch not in (50,55) or bar in (49,61,81,90,91):
+                continue
+            begin,end=b+25,b+225
+            if end+48>=len(wrist) or np.any(wrist[begin:end]!=wrist[begin]):
+                continue
+            if any(k==wire and a<end+48 for a,_,k,_,_ in notes[j+1:]):
+                continue
+            held=[(i,stops[e.indexes[0]]) for i,row in enumerate(presses)
+                  for e in row if e.begin-24<end and e.end+24>begin and e.last is not None]
+            if any(pad.wire==wire for _,pad in held):
+                continue
+            # Prefer a free inner digit. Neither cross another finger
+            # nor crowd the pad that's holding the new note.
+            for i in (1,2,0,3):
+                if any(e.end+125>begin and e.begin-125<end for e in presses[i]):
+                    continue
+                pos=wrist[begin]+OFFSETS[i]
+                if any((pos-pad.stop)*np.sign(i-k)<.011 for k,pad in held):
+                    continue
+                touch(begin,end,wire,i+1)
+                break
     return damping
 
 
@@ -543,7 +586,7 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
             reach=STANDARD,placement=contact,final_bar=91,prelude=True):
     """A player positions the whole hand before recruiting each digit."""
     count=duration+1
-    wrist,release=shifts(notes,stops,duration,crossings)
+    wrist,release=shifts(notes,stops,duration,crossings,prelude=prelude)
     presses=contacts(notes,stops,crossings,release,strokes=strokes,reach=reach)
     damping=damp_strings(notes,stops,presses,wrist,tuning) if prelude else []
     targets=[*stops,*damping]
@@ -580,6 +623,14 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
         last=0
         for q,event in enumerate(sequence):
             j=event.indexes[0]
+            if prelude and event.last is not None and opening_leap(notes,event.last):
+                # Let the bass go under the first part of the reply if
+                # the two pads share a position. Leave the same travel
+                # clearance as contacts() before this digit is used again.
+                k=event.last
+                if stops[k].position==stops[k+1].position and stops[k].finger!=stops[k+1].finger:
+                    limit=sequence[q+1].begin-50 if q+1<len(sequence) else count
+                    event.end=max(event.end,min(notes[k][1]+58,limit))
             pad=points[event.indexes,:3].mean(axis=0)
             s=targets[j]
             length=wires[s.wire,0]
@@ -763,6 +814,13 @@ def reaches(notes,strokes,wires,tuning):
     # through the quiet turn. Play the approach on D instead.
     on_string={i:2 for i,(_,_,_,pitch,bar) in enumerate(notes)
                if bar==61 and pitch==52 and tuning[3]==pitch}
+    # On that same setup take both Ds in bar 47 on the open string.
+    # Avoid catching the stopped G string high on its fourth finger
+    # just before lifting back to open G.
+    if tuning[3]==52:
+        for i,(_,_,_,pitch,bar) in enumerate(notes):
+            if bar==47 and pitch==tuning[2]:
+                on_string[i]=2
     # Take the first high B in bar 74 on D. In standard tuning this
     # leaves the index free to hold A flat and E flat as a fifth.
     for i,(_,_,_,pitch,bar) in enumerate(notes):
@@ -771,6 +829,24 @@ def reaches(notes,strokes,wires,tuning):
             break
     stops=fingering(notes,strokes,wires,tuning,on_string=on_string)
     played=[[a,b,s.wire,m,bar] for (a,b,_,m,bar),s in zip(notes,stops)]
+    # Prepare both E flats together when the span permits it. Use
+    # the common position closest to the upper voice, keeping the
+    # preceding fifth seated. The retuned top needs a full shift.
+    for j,(_,_,_,_,bar) in enumerate(played):
+        if bar>4:
+            break
+        if opening_leap(played,j):
+            low,high=stops[j:j+2]
+            if not low.finger or not high.finger or low.finger==high.finger:
+                continue
+            positions=CENTRES
+            for stop in (low,high):
+                i=stop.finger-1
+                positions=positions[abs(stop.stop-positions-OFFSETS[i])<=EXTENSION[i]]
+            if len(positions):
+                centre=positions[np.argmin(abs(positions-high.position))]
+                stops[j]=replace(low,position=centre)
+                stops[j+1]=replace(high,position=centre)
     # A single bow cannot jump the intermediate string while loaded.
     groups=list(phrases(played))
     strokes=set(strokes)
@@ -918,10 +994,11 @@ def coordinate(notes,control,bow,left,*,prelude=True):
         if not len(bearing) or bow[b]==bow[a]:
             continue
         off=a+bearing[-1]+1
-        # Spend more of this stroke early, easing off into the leap.
-        # Keep both ends of the distributed bow travel fixed.
-        width=min(.55*(off-a),288)
-        coast=.21
+        # Carry the draw through the change. The arm is still moving
+        # as the weight comes off. These are phrasing choices for the
+        # four opening strokes. Preserve both ends of the bow travel.
+        width=min(.55*(off-a),146)
+        coast=.74
         slow=1.+(coast-1.)*ease((elapsed[a:b]-off+width)/width)
         travel=np.diff(bow[a:b+1])*slow
         scale=(bow[b]-bow[a])/travel.sum()
@@ -1169,7 +1246,7 @@ class Performance:
         thumbs=simulate(solver,folder,"thumbs",THUMB.repeat(2,axis=0),rows,opposition=True)
         self.save(folder/"cello-player.bin",control,grip,thumbs)
 
-    def save(self,path,control,grip,thumbs,*,origin=ORIGIN,basis=BASIS):
+    def save(self,path,control,grip,thumbs,*,origin=ORIGIN,basis=BASIS,geometry=None):
         """CEL1. Quantised SI probes at 200 Hz, plus the exact last frame.
 
         Kinematics come from joint angles, not score pitch or a note
@@ -1208,7 +1285,9 @@ class Performance:
         codes=np.rint(np.column_stack(data))
         if codes.shape[1]!=112 or not np.all(np.abs(codes)<=32767.):
             raise ValueError("Player trajectory outside CEL1 range")
-        card=dict(duration=duration,step=5,stride=112,**posture(origin,basis))
+        if geometry is None:
+            geometry=posture(origin,basis)
+        card=dict(duration=duration,step=5,stride=112,**geometry)
         meta=json.dumps(card,separators=(",",":")).encode()
         with path.open("xb") as out:
             out.write(b"CEL1"+struct.pack("<I",len(meta))+meta)
