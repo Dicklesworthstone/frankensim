@@ -921,3 +921,138 @@ fn sv_011_cancel_and_nonfinite_ticks_roll_back_bitwise() {
         );
     });
 }
+
+#[test]
+fn sv_013_multiplicity_aware_gap_feeds_health_monitor_and_warm_from_continuation() {
+    with_cx(|cx| {
+        // Spectrum with a doubly-degenerate ground state (1.0, 1.0) well separated
+        // from the excited state (5.0) and upper spectrum up to 11.0.
+        let spec0 = [
+            1.0, 1.0, 5.0, 6.0, 7.0, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0,
+        ];
+        let op0 = seeded_sym(&spec0);
+        let query = EigenQuery {
+            k: 4,
+            largest: false,
+            tol: 1e-10,
+            steps_per_tick: 4,
+        };
+        let mut cold = EigenService::new(EigenBackend::Lobpcg, op0.dim(), query).expect("valid");
+        let prog0 = cold.run_to_tolerance(&op0, cx, 64).expect("converged");
+        let report0 = prog0.gap_report();
+        assert_eq!(
+            report0.leading_multiplicity(),
+            2,
+            "doubly-degenerate ground state must cluster with multiplicity 2"
+        );
+        let gap0 = prog0
+            .spectral_gap()
+            .expect("multiplicity-aware spectral gap must exist");
+        assert!(
+            (gap0.gap - 4.0).abs() < 1e-8,
+            "inter-cluster gap above degenerate ground state must be ~4.0, got {}",
+            gap0.gap
+        );
+        let mut monitor = fs_spectral::GapHealthMonitor::new(0.05, 0.15);
+        let health0 = monitor.update(gap0.ratio);
+        assert_eq!(
+            health0,
+            fs_spectral::Health::Healthy,
+            "degenerate ground state with large inter-cluster gap must remain Healthy"
+        );
+        let verified = fs_evidence::Color::Verified { lo: 0.0, hi: 1e-6 };
+        assert_eq!(
+            fs_spectral::propagate(verified.clone(), health0),
+            verified,
+            "Healthy gap must preserve Verified color"
+        );
+
+        // Warm continuation onto a nearby perturbed spectrum via warm_from.
+        let spec1 = [
+            1.02, 1.02, 4.98, 6.01, 7.0, 8.0, 8.5, 9.0, 9.5, 10.0, 10.5, 11.0,
+        ];
+        let op1 = seeded_sym(&spec1);
+        let mut warm =
+            EigenService::warm_from(EigenBackend::Lobpcg, op1.dim(), query, &prog0).expect("warm");
+        let prog1 = warm.run_to_tolerance(&op1, cx, 64).expect("warm converged");
+        assert_eq!(prog1.gap_report().leading_multiplicity(), 2);
+        assert!((prog1.spectral_gap().expect("separated").gap - 3.96).abs() < 1e-8);
+        // A snapshot for a different operator dimension cannot seed this solve.
+        assert!(matches!(
+            EigenService::warm_from(EigenBackend::Lobpcg, op1.dim() + 1, query, &prog0),
+            Err(ServiceError::InvalidSeed)
+        ));
+        println!(
+            "sv-013: multiplicity={} gap={:.6} ratio={:.6} warm_ticks={}",
+            report0.leading_multiplicity(),
+            gap0.gap,
+            gap0.ratio,
+            prog1.ticks
+        );
+    });
+}
+
+#[test]
+fn sv_014_gap_report_helpers_reject_overflow_nan_and_reversed_hulls() {
+    use fs_spectral::service::{EigenCluster, GapReport};
+
+    let empty = GapReport {
+        clusters: Vec::new(),
+        leading_gap_lower_bound: 0.0,
+    };
+    assert_eq!(empty.leading_multiplicity(), 0);
+    assert_eq!(empty.gap_above(0), None);
+    assert_eq!(empty.gap_above(usize::MAX), None);
+    assert_eq!(empty.spectral_gap(), None);
+
+    // Reordered public clusters: hull(MAX, MAX) followed by hull(-MAX, -MAX)
+    // must report overlap 0.0 rather than underflowing to -inf and mapping to MAX.
+    let reversed = GapReport {
+        clusters: vec![
+            EigenCluster {
+                hull: (f64::MAX, f64::MAX),
+                count: 1,
+            },
+            EigenCluster {
+                hull: (-f64::MAX, -f64::MAX),
+                count: 1,
+            },
+        ],
+        leading_gap_lower_bound: 0.0,
+    };
+    assert_eq!(reversed.gap_above(0), Some(0.0));
+    assert_eq!(reversed.spectral_gap(), None);
+
+    // NaN hull must return None, never f64::MAX.
+    let nan_hull = GapReport {
+        clusters: vec![
+            EigenCluster {
+                hull: (0.0, 1.0),
+                count: 1,
+            },
+            EigenCluster {
+                hull: (f64::NAN, 2.0),
+                count: 1,
+            },
+        ],
+        leading_gap_lower_bound: 0.0,
+    };
+    assert_eq!(nan_hull.gap_above(0), None);
+    assert_eq!(nan_hull.spectral_gap(), None);
+
+    let mut report = reversed;
+    report.clusters.reverse();
+    assert_eq!(report.gap_above(0), Some(f64::MAX));
+    assert_eq!(report.spectral_gap(), None);
+    report.clusters[0].hull = (0.0, 0.0);
+    report.clusters[1].hull = (f64::EPSILON, f64::EPSILON);
+    assert_eq!(report.spectral_gap(), None);
+    report.clusters[1].hull = (2.0, 3.0);
+    report.clusters.push(EigenCluster {
+        hull: (5.0, 8.0),
+        count: 1,
+    });
+    assert_eq!(report.spectral_gap_above(1).expect("valid").ratio, 0.25);
+    report.clusters[1].hull = (4.0, 3.0);
+    assert_eq!(report.spectral_gap(), None);
+}

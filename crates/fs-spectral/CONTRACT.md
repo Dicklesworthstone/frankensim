@@ -584,8 +584,13 @@ here).
   (some eigenvalue lies inside), never distinctness. `gap_report`
   clusters by interval overlap (lower-bound sort, both-endpoint hull
   merge) and reports "multiplicity at the achieved resolution" plus a
-  certified leading-gap lower bound that is 0 when hulls touch.
-- Warm starts (`EigenService::warm`) seed from previous Ritz vectors
+  numerical leading-gap lower bound that is 0 when hulls touch.
+  `EigenProgress::spectral_gap` normalizes the separation above the
+  first cluster by the full reported hull span. `GapReport::spectral_gap_above`
+  selects any adjacent pair. Missing, malformed or unsorted clusters,
+  non-finite spans and spans at or below machine epsilon yield no ratio.
+  These diagnostics carry no admission authority.
+- Warm starts (`EigenService::warm` or `warm_from`) seed from previous Ritz vectors
   for parameter continuation; wrong-size, non-finite, zero,
   rank-deficient, or overflow-sized seeds refuse typed.
 - Typed refusals throughout: `InvalidQuery`, `DimensionMismatch`,

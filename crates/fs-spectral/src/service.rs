@@ -343,6 +343,15 @@ pub struct EigenCluster {
     pub count: usize,
 }
 
+impl EigenCluster {
+    fn valid_hull(&self) -> bool {
+        self.count != 0
+            && self.hull.0.is_finite()
+            && self.hull.1.is_finite()
+            && self.hull.0 <= self.hull.1
+    }
+}
+
 /// Multiplicity-aware gap report over the converged pairs.
 #[derive(Debug, Clone)]
 pub struct GapReport {
@@ -351,6 +360,76 @@ pub struct GapReport {
     /// Numerical lower bound between the first two cluster hulls (0 when they
     /// touch or only one cluster exists). This is not an authority token.
     pub leading_gap_lower_bound: f64,
+}
+
+impl GapReport {
+    /// Multiplicity of the leading (lowest) cluster at the achieved resolution.
+    #[must_use]
+    pub fn leading_multiplicity(&self) -> usize {
+        self.clusters.first().map_or(0, |c| c.count)
+    }
+
+    /// Lower bound on the separation between cluster `cluster_index` and
+    /// `cluster_index + 1`. Returns `None` if either cluster does not exist or
+    /// if a hull is malformed/non-finite.
+    #[must_use]
+    pub fn gap_above(&self, cluster_index: usize) -> Option<f64> {
+        let next = cluster_index.checked_add(1)?;
+        let left = self.clusters.get(cluster_index)?;
+        let right = self.clusters.get(next)?;
+        if !left.valid_hull() || !right.valid_hull() {
+            return None;
+        }
+        if right.hull.0 <= left.hull.1 {
+            return Some(0.0);
+        }
+        // Finite, ordered endpoints can still overflow on subtraction.
+        // MAX remains a conservative finite separation in that case.
+        Some((right.hull.0 - left.hull.1).min(f64::MAX))
+    }
+
+    /// Multiplicity-aware [`crate::SpectralGap`] between cluster
+    /// `cluster_index` and `cluster_index + 1`, normalized by the total cluster
+    /// hull spread. Unlike the unclustered [`crate::spectral_gap`] helper, tiny
+    /// or overflowing spread returns `None` rather than fabricating `ratio = 1`.
+    #[must_use]
+    pub fn spectral_gap_above(&self, cluster_index: usize) -> Option<crate::SpectralGap> {
+        let gap = self.gap_above(cluster_index)?;
+        let next = cluster_index.checked_add(1)?;
+        let left = self.clusters.get(cluster_index)?;
+        let right = self.clusters.get(next)?;
+        let first = self.clusters.first()?;
+        let last = self.clusters.last()?;
+        // A report can be constructed directly by a caller. A malformed or
+        // out-of-order cluster must never yield a reassuring health ratio.
+        if !self.clusters.iter().all(EigenCluster::valid_hull)
+            || self.clusters.windows(2).any(|c| c[1].hull.0 < c[0].hull.1)
+        {
+            return None;
+        }
+        let lambda_min = left.hull.1;
+        let lambda_next = right.hull.0;
+        let spread = last.hull.1 - first.hull.0;
+        if !(spread.is_finite() && spread > f64::EPSILON) {
+            return None;
+        }
+        let ratio = gap / spread;
+        Some(crate::SpectralGap {
+            lambda_min,
+            lambda_next,
+            gap,
+            spread,
+            ratio,
+        })
+    }
+
+    /// Multiplicity-aware [`crate::SpectralGap`] above the leading cluster
+    /// (`cluster_index = 0`), suitable for feeding [`crate::GapHealthMonitor`]
+    /// without false degradation on degenerate ground states.
+    #[must_use]
+    pub fn spectral_gap(&self) -> Option<crate::SpectralGap> {
+        self.spectral_gap_above(0)
+    }
 }
 
 /// Progress after one tick.
@@ -365,6 +444,27 @@ pub struct EigenProgress {
     pub subspace_exhausted: bool,
     /// Ticks consumed so far.
     pub ticks: usize,
+}
+
+impl EigenProgress {
+    /// Cluster `self.pairs` by interval overlap and report the leading gap.
+    #[must_use]
+    pub fn gap_report(&self) -> GapReport {
+        gap_report(&self.pairs)
+    }
+
+    /// Multiplicity-aware [`crate::SpectralGap`] above the leading cluster.
+    #[must_use]
+    pub fn spectral_gap(&self) -> Option<crate::SpectralGap> {
+        self.gap_report().spectral_gap()
+    }
+
+    /// Clone the current Ritz vectors as warm-start seeds for parameter
+    /// continuation.
+    #[must_use]
+    pub fn seed_vectors(&self) -> Vec<Vec<f64>> {
+        self.pairs.iter().map(|p| p.vector.clone()).collect()
+    }
 }
 
 /// The resumable eigensolver service.
@@ -451,14 +551,25 @@ impl EigenService {
         query: EigenQuery,
         seed_vectors: &[Vec<f64>],
     ) -> Result<EigenService, ServiceError> {
+        Self::warm_seeds(backend, n, query, seed_vectors.iter().map(Vec::as_slice))
+    }
+
+    fn warm_seeds<'a>(
+        backend: EigenBackend,
+        n: usize,
+        query: EigenQuery,
+        seed_vectors: impl ExactSizeIterator<Item = &'a [f64]> + Clone,
+    ) -> Result<EigenService, ServiceError> {
         validate_query(n, &query, backend)?;
-        if seed_vectors.is_empty()
-            || seed_vectors.iter().any(|v| {
-                v.len() != n
-                    || v.iter().any(|value| !value.is_finite())
-                    || v.iter().all(|value| *value == 0.0)
-            })
-        {
+        let first = seed_vectors
+            .clone()
+            .next()
+            .ok_or(ServiceError::InvalidSeed)?;
+        if seed_vectors.clone().any(|v| {
+            v.len() != n
+                || v.iter().any(|value| !value.is_finite())
+                || v.iter().all(|value| *value == 0.0)
+        }) {
             return Err(ServiceError::InvalidSeed);
         }
         if backend == EigenBackend::Lanczos
@@ -468,7 +579,7 @@ impl EigenService {
         }
         let state = match backend {
             EigenBackend::Lanczos => BackendState::Lanczos(
-                LanczosState::with_start(&seed_vectors[0]).ok_or(ServiceError::InvalidSeed)?,
+                LanczosState::with_start(first).ok_or(ServiceError::InvalidSeed)?,
             ),
             EigenBackend::Lobpcg => {
                 if seed_vectors.len() < query.k {
@@ -481,7 +592,7 @@ impl EigenService {
                 // never wrap or abort in the allocator.
                 let len = n.checked_mul(query.k).ok_or(ServiceError::InvalidSeed)?;
                 let mut block = vec![0.0f64; len];
-                for (j, v) in seed_vectors.iter().take(query.k).enumerate() {
+                for (j, v) in seed_vectors.take(query.k).enumerate() {
                     for i in 0..n {
                         block[i * query.k + j] = v[i];
                     }
@@ -497,6 +608,21 @@ impl EigenService {
             state,
             ticks: 0,
         })
+    }
+
+    /// Warm start directly from a previous [`EigenProgress`] snapshot.
+    pub fn warm_from(
+        backend: EigenBackend,
+        n: usize,
+        query: EigenQuery,
+        progress: &EigenProgress,
+    ) -> Result<EigenService, ServiceError> {
+        Self::warm_seeds(
+            backend,
+            n,
+            query,
+            progress.pairs.iter().map(|pair| pair.vector.as_slice()),
+        )
     }
 
     /// Ticks consumed.
@@ -781,22 +907,10 @@ pub fn gap_report(pairs: &[CertifiedEigenvalue]) -> GapReport {
             }),
         }
     }
-    let leading_gap_lower_bound = if clusters.len() >= 2 {
-        let raw_gap = clusters[1].hull.0 - clusters[0].hull.1;
-        if raw_gap.is_finite() {
-            raw_gap.max(0.0)
-        } else {
-            // Both hull endpoints are finite and ordered, so positive
-            // overflow means the real gap exceeds f64::MAX. Clamp to the
-            // largest finite conservative lower bound rather than emitting an
-            // infinite numerical artifact.
-            f64::MAX
-        }
-    } else {
-        0.0
-    };
-    GapReport {
+    let mut report = GapReport {
         clusters,
-        leading_gap_lower_bound,
-    }
+        leading_gap_lower_bound: 0.0,
+    };
+    report.leading_gap_lower_bound = report.gap_above(0).unwrap_or(0.0);
+    report
 }

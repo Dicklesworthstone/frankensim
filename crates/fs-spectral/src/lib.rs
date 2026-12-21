@@ -139,13 +139,13 @@ pub fn symmetric_eigenvalues(matrix: &[Vec<f64>]) -> Result<Vec<f64>, SpectralEr
 /// correction while RB.1a keeps the typed truth surface isolated from it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct SpectralGap {
-    /// The smallest eigenvalue.
+    /// The smallest eigenvalue, or the upper endpoint of the selected cluster.
     pub lambda_min: f64,
-    /// The next eigenvalue.
+    /// The next eigenvalue, or the lower endpoint of the next cluster.
     pub lambda_next: f64,
     /// `lambda_next - lambda_min`.
     pub gap: f64,
-    /// The spectral spread `lambda_max - lambda_min`.
+    /// Spread across the full input spectrum or all reported cluster hulls.
     pub spread: f64,
     /// `gap / spread` in `[0, 1]` — the dimensionless health ratio (1.0 if the
     /// spectrum is a single point).
