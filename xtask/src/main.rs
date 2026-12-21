@@ -64,6 +64,7 @@ mod compatibility;
 mod consolidation;
 pub mod constellation_admission;
 mod constellation_assessment;
+mod constellation_bundle;
 mod constellation_cleanliness;
 mod constellation_drift;
 mod contract_layout;
@@ -8688,6 +8689,32 @@ fn main() -> ExitCode {
                 }
             };
         }
+        "bundle-constellation" => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            return match constellation_bundle::run_bundle_cli(&root, &args) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
+        "verify-constellation-bundle" => {
+            let args: Vec<String> = std::env::args().skip(2).collect();
+            return match constellation_bundle::run_verify_cli(&args) {
+                Ok(json) => {
+                    println!("{json}");
+                    ExitCode::SUCCESS
+                }
+                Err(error) => {
+                    eprintln!("error: {error}");
+                    ExitCode::FAILURE
+                }
+            };
+        }
         "generate-vv-scorecard" => {
             return match vv_scorecard::generate(&root) {
                 Ok(()) => {
@@ -9307,7 +9334,7 @@ fn main() -> ExitCode {
                  check-goldens|check-docs|check-claims|check-closures|check-maturity|check-instrument-claims|check-kitchen-claims|check-critical-path|check-moonshots|check-claim-integrity|check-schemas|check-consolidation|check-program-metrics|\
                  check-identities|check-state-charters|check-manifest-fixture|check-constellation-assessment|check-constellation-drift|check-oracle-determinism|check-source-manifest|check-vv-scorecard|check-color-admission|check-no-promotion|check-citable-producers|check-apps|check-wasm-freshness|check-cli-provenance|check-doctrine-guards|check-sheaf-coherence|\
                  check-all|generate-identities|generate-constellation-assessment|generate-source-manifest|generate-vv-scorecard|generate-program-metrics|generate-spine-metrics|generate-tropical-path|generate-suite-receipt|record-program-metrics|compatibility-report|lock-constellation|\
-                 check-constellation|check-spine-metrics|check-tropical-path|check-suite-receipt|check-fmt|producer-merkle|depgraph-receipt|matdb-pack|matdb-catalog|render-app-origins"
+                 check-constellation|bundle-constellation|verify-constellation-bundle|check-spine-metrics|check-tropical-path|check-suite-receipt|check-fmt|producer-merkle|depgraph-receipt|matdb-pack|matdb-catalog|render-app-origins"
             );
             return ExitCode::FAILURE;
         }
