@@ -8792,3 +8792,16 @@ refinement of a nonuniform grid.
   (`verification = "retained-assembly-receipts"`) without replaying physics.
 - Comparing two assemblies with zero common probe QoIs, or mixing an assembly run with
   a non-assembly run, fails closed with `cli-compare-project-mismatch`.
+
+## Live Multi-Rung Galois Campaign Calibration & Equivariant Symmetry Quotienting (`study`)
+
+- `frankensim [--json] study <study.fsim> <ledger.db> --multifidelity-prune [--coarse-study <study-hash>]`
+  pairs retained coarse and fine study iterates when `--coarse-study` provides `>= 6`
+  matching coordinates, fits a live `fs-plan::fidelity_campaign::FittedCampaign` +
+  certified `delta_rung` via `calibrate_rung_discrepancy_campaign`, and executes
+  `run_galois_multifidelity_prune` (failing closed with `pruning_enabled = false` when
+  no paired coarse campaign is available).
+- `frankensim [--json] study <study.fsim> <ledger.db> --symmetry-quotient <k-fold>`
+  (`k >= 2`) runs `solve_symmetric_array_quotient` over the retained iterate response
+  vector and emits structured `"symmetry_quotient"` telemetry (`admitted`,
+  `refused_asymmetric`, or `refused_dimension`).

@@ -140,10 +140,17 @@ impl StudyDroCvarReport {
     #[must_use]
     pub(crate) fn to_json(&self) -> String {
         let color = self.dro_cvar.headline_color.name();
+        let max_adjoint_weight = self
+            .cvar_adjoints
+            .adjoint_weights
+            .iter()
+            .copied()
+            .fold(0.0_f64, f64::max);
         format!(
             concat!(
                 "{{\"schema\":\"frankensim.study.dro-cvar.v1\",",
-                "\"alpha\":{:.6},\"dro_radius\":{:.17e},\"cvar\":{:.17e},",
+                "\"alpha\":{:.6},\"dro_radius\":{:.17e},\"var\":{:.17e},\"cvar\":{:.17e},",
+                "\"active_tail_count\":{},\"max_adjoint_weight\":{:.17e},",
                 "\"dro_cvar_upper_bound\":{:.17e},\"dro_expectation\":{:.17e},",
                 "\"duality_gap\":{:.17e},\"cvar_cross_crate_diff\":{:.17e},",
                 "\"shift_e_value\":{:.17e},\"shift_alarm\":{},",
@@ -151,7 +158,10 @@ impl StudyDroCvarReport {
             ),
             self.dro_cvar.alpha,
             self.radius_report.effective_radius,
+            self.cvar_adjoints.var,
             self.dro_cvar.empirical_cvar,
+            self.cvar_adjoints.active_tail_count,
+            max_adjoint_weight,
             self.dro_cvar.dro_cvar_upper_bound,
             self.dro_expectation.worst_case,
             self.duality_gap,

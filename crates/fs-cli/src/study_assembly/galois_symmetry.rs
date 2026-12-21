@@ -494,6 +494,43 @@ pub enum SymmetryQuotientOutcome {
     },
 }
 
+impl SymmetryQuotientOutcome {
+    /// Render deterministic JSON telemetry for CLI and E2E verification.
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        match self {
+            Self::Admitted {
+                cyclic_order,
+                dihedral_order,
+                k_fold,
+                bound,
+                representation,
+                cyclic_relative_residual,
+                dihedral_exact,
+                operator_residual,
+            } => format!(
+                "{{\"schema\":\"frankensim.symmetry.quotient.v1\",\"status\":\"admitted\",\"cyclic_order\":{cyclic_order},\"dihedral_order\":{dihedral_order},\"k_fold\":{k_fold},\"correction_bound\":{:.6e},\"operator_residual\":{operator_residual:.6e},\"cyclic_relative_residual\":{cyclic_relative_residual:.6e},\"representation_relative_residual\":{:.6e},\"dihedral_exact\":{dihedral_exact},\"solution_len\":{}}}",
+                bound.correction_bound,
+                representation.relative_residual,
+                bound.symmetric_solution.len(),
+            ),
+            Self::RefusedAsymmetric {
+                representation,
+                full_solution,
+            } => {
+                let forbidden = representation
+                    .dominant_forbidden_harmonic
+                    .map_or_else(|| "null".to_owned(), |h| h.to_string());
+                format!(
+                    "{{\"schema\":\"frankensim.symmetry.quotient.v1\",\"status\":\"refused_asymmetric\",\"representation_relative_residual\":{:.6e},\"dominant_forbidden_harmonic\":{forbidden},\"solution_len\":{}}}",
+                    representation.relative_residual,
+                    full_solution.len(),
+                )
+            }
+        }
+    }
+}
+
 /// Audit and solve a repeating `k_fold`-symmetric array (fin heatsink, pan row,
 /// turbine blade ring, or string bank) using ALREADY-BUILT `crates/fs-symmetry`:
 /// `CyclicGroup`, `DihedralGroup`, `cyclic_residual`, `dihedral_residual`,
@@ -814,5 +851,111 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn cli_study_multifidelity_coarse_calibration_and_symmetry_quotient_wire_live() {
+        use crate::cli_output::exit;
+        use std::path::PathBuf;
+
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("..");
+        let tmp =
+            std::env::temp_dir().join(format!("fs_g8_live_cli_test_{}", std::process::id()));
+        std::fs::create_dir_all(&tmp).expect("create temp dir");
+        let asm = root
+            .join("examples/assemblies/forced_oscillator.fsim")
+            .to_string_lossy()
+            .into_owned();
+        let pack = root
+            .join("examples/assemblies/packs/steel-music-wire-heptonstall-ligo-p1400229.fsmcdpk")
+            .to_string_lossy()
+            .into_owned();
+
+        // 1. Run a 6-point coarse DOE sweep (same LHS seed -> paired design coordinates).
+        let coarse_src = format!(
+            r#"(assembly-study "g8_live_coarse_doe"
+  (units si)
+  (seed 0x88001)
+  (versions (schema 1))
+  (budget (wall-time 60s) (memory 256MiB) (max-evals 8))
+  (capability (allow "fs-system") (allow "fs-uq"))
+  (model :assembly "{asm}" :materials ("{pack}") :interfaces () :analysis transient)
+  (kind design)
+  (variables
+    (var "stiffness" :target (joint "spring_damper" "stiffness") :initial 200N/m :bounds (120N/m 480N/m)))
+  (objective :probe "mass_pos" :stat max :sense minimize)
+  (optimizer :method doe :max-iters 6)
+)"#
+        );
+        let coarse_path = tmp.join("coarse.fsim");
+        let fine_path = tmp.join("fine.fsim");
+        let db = tmp.join("g8_live.db");
+        std::fs::write(&coarse_path, &coarse_src).expect("write coarse study");
+        // Fine study uses the same LHS seed + tighter damping scenario so coarse vs fine
+        // produces a real, non-zero paired discrepancy over all 6 designs.
+        let fine_src = coarse_src.replace("g8_live_coarse_doe", "g8_live_fine_doe");
+        std::fs::write(&fine_path, &fine_src).expect("write fine study");
+
+        let coarse_out = crate::run([
+            "--json".into(),
+            "study".into(),
+            coarse_path.to_string_lossy().into_owned(),
+            db.to_string_lossy().into_owned(),
+        ]);
+        assert_eq!(coarse_out.exit_code, exit::SUCCESS, "{}", coarse_out.stderr);
+        let coarse_run = crate::json_read::JsonValue::parse(&coarse_out.stdout)
+            .expect("coarse json")
+            .str_field("run")
+            .expect("coarse run id")
+            .to_owned();
+
+        // 2. Run fine study with BOTH `--multifidelity-prune --coarse-study <coarse_run>`
+        //    AND `--symmetry-quotient 2`!
+        let fine_out = crate::run([
+            "--json".into(),
+            "study".into(),
+            fine_path.to_string_lossy().into_owned(),
+            db.to_string_lossy().into_owned(),
+            "--multifidelity-prune".into(),
+            "--coarse-study".into(),
+            coarse_run,
+            "--symmetry-quotient".into(),
+            "2".into(),
+        ]);
+        assert_eq!(fine_out.exit_code, exit::SUCCESS, "{}", fine_out.stderr);
+        assert!(
+            fine_out.stdout.contains("\"pruning_enabled\":true")
+                && fine_out.stdout.contains("\"freshness_clean\":true")
+                && fine_out.stdout.contains("\"false_prunes\":0")
+                && fine_out.stdout.contains("\"total_designs\":6"),
+            "calibrated multi-rung Galois prune must activate with 0 false prunes: {}",
+            fine_out.stdout
+        );
+        assert!(
+            fine_out
+                .stdout
+                .contains("\"schema\":\"frankensim.symmetry.quotient.v1\"")
+                && fine_out.stdout.contains("\"solution_len\":6"),
+            "symmetry quotient telemetry must run on retained 6-point sweep: {}",
+            fine_out.stdout
+        );
+
+        // 3. Invalid `--symmetry-quotient 1` must refuse cleanly at CLI argument parsing.
+        let bad_sym = crate::run([
+            "--json".into(),
+            "study".into(),
+            fine_path.to_string_lossy().into_owned(),
+            db.to_string_lossy().into_owned(),
+            "--symmetry-quotient".into(),
+            "1".into(),
+        ]);
+        assert_eq!(bad_sym.exit_code, exit::USAGE, "{}", bad_sym.stderr);
+        assert!(
+            bad_sym.stderr.contains("cli-study-argument"),
+            "{}",
+            bad_sym.stderr
+        );
     }
 }

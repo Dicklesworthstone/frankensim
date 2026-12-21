@@ -48,10 +48,10 @@ LDFI_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BU
 printf '%s\n' "$LDFI_OUT"
 printf '%s\n' "$LDFI_OUT" | grep -q "3 passed; 0 failed"
 
-# 2. Verify G8 Galois Multi-Fidelity Pruning + Equivariant Symmetry Quotienting (3/3 must run and pass).
+# 2. Verify G8 Galois Multi-Fidelity Pruning + Equivariant Symmetry Quotienting (4/4 must run and pass).
 GALOIS_OUT="$(run_with_timeout 300 cargo "$CARGO_TEST_SUB" --offline -j "$CARGO_BUILD_JOBS" -p fs-cli --lib study::assembly::galois_symmetry -- --nocapture)"
 printf '%s\n' "$GALOIS_OUT"
-printf '%s\n' "$GALOIS_OUT" | grep -q "3 passed; 0 failed"
+printf '%s\n' "$GALOIS_OUT" | grep -q "4 passed; 0 failed"
 
 # 3. Verify xtask check-layers and xtask check-deps stay 100% green after adding fs-bisect/fs-ladder/fs-plan/fs-race/fs-symmetry to fs-cli.
 run_with_timeout 300 cargo "$CARGO_BUILD_SUB" --offline -j "$CARGO_BUILD_JOBS" -p xtask

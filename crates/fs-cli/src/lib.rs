@@ -254,6 +254,8 @@ enum Command {
         ledger: PathBuf,
         budget: Option<String>,
         multifidelity_prune: bool,
+        coarse_study: Option<String>,
+        symmetry_quotient: Option<usize>,
     },
     StudyResume {
         run: String,
@@ -554,16 +556,42 @@ fn dispatch(command: Command, mode: OutputMode, context: CommandContext<'_>) -> 
             ledger,
             budget,
             multifidelity_prune,
+            coarse_study,
+            symmetry_quotient,
         } => {
             let mut out = study::study_path(&study, &ledger, budget.as_deref(), mode);
             if multifidelity_prune && out.exit_code == exit::SUCCESS {
-                let receipt_json = run_live_galois_prune_on_study(&study, &ledger, &out.stdout, mode);
+                let receipt_json = run_live_galois_prune_on_study(
+                    &study,
+                    &ledger,
+                    &out.stdout,
+                    mode,
+                    coarse_study.as_deref(),
+                );
                 match mode {
                     OutputMode::Text => {
                         let _ = writeln!(out.stdout, "galois_multifidelity_prune={receipt_json}");
                     }
                     OutputMode::Json => {
-                        inject_json_field(&mut out.stdout, "galois_multifidelity_prune", &receipt_json);
+                        inject_json_field(
+                            &mut out.stdout,
+                            "galois_multifidelity_prune",
+                            &receipt_json,
+                        );
+                    }
+                }
+            }
+            if let Some(k_fold) = symmetry_quotient
+                && out.exit_code == exit::SUCCESS
+            {
+                let sym_json =
+                    run_live_symmetry_quotient_on_study(&ledger, &out.stdout, mode, k_fold);
+                match mode {
+                    OutputMode::Text => {
+                        let _ = writeln!(out.stdout, "symmetry_quotient={sym_json}");
+                    }
+                    OutputMode::Json => {
+                        inject_json_field(&mut out.stdout, "symmetry_quotient", &sym_json);
                     }
                 }
             }
@@ -720,103 +748,222 @@ fn extract_run_id_from_output(stdout: &str, mode: OutputMode) -> Option<String> 
     }
 }
 
+/// Load retained `study-iterations` `(candidates, values_by_id, study_id)` for a
+/// ledgered `study-<hash>` receipt pointer.
+fn load_retained_study_iterates(
+    ledger_path: &Path,
+    run_ptr: &str,
+) -> Option<(
+    Vec<study::assembly::galois_symmetry::DesignCandidate>,
+    std::collections::BTreeMap<usize, f64>,
+    Option<fs_blake3::ContentHash>,
+)> {
+    use study::assembly::galois_symmetry::DesignCandidate;
+    let rec_hex = run_ptr.strip_prefix("study-")?;
+    let rec_hash = fs_blake3::ContentHash::from_hex(rec_hex)?;
+    let lp = ledger_path.to_str()?;
+    let ledger = fs_ledger::Ledger::open(lp).ok()?;
+    let rec_bytes = ledger.get_artifact_bounded(&rec_hash, 16 * 1024 * 1024).ok()??;
+    let rec_str = std::str::from_utf8(&rec_bytes).ok()?;
+    let rec_val = json_read::JsonValue::parse(rec_str).ok()?;
+    let sid = rec_val
+        .str_field("study_id")
+        .and_then(fs_blake3::ContentHash::from_hex);
+    let iter_hash = rec_val
+        .str_field("iterations")
+        .and_then(fs_blake3::ContentHash::from_hex)?;
+    let iter_bytes = ledger.get_artifact_bounded(&iter_hash, 16 * 1024 * 1024).ok()??;
+    let iter_str = std::str::from_utf8(&iter_bytes).ok()?;
+    let iter_val = json_read::JsonValue::parse(iter_str).ok()?;
+    let rows = iter_val
+        .get("iterations")
+        .and_then(json_read::JsonValue::as_array)?;
+
+    let mut candidates = Vec::new();
+    let mut values_by_id = std::collections::BTreeMap::new();
+    for (idx, row) in rows.iter().enumerate() {
+        let id = row
+            .f64_field("iter")
+            .map(|v| v as usize)
+            .unwrap_or(idx + 1);
+        let xs = row
+            .get("x")
+            .and_then(json_read::JsonValue::as_array)
+            .map(|a| {
+                let x0 = a.first().and_then(json_read::JsonValue::as_f64).unwrap_or(0.0);
+                let x1 = a.get(1).and_then(json_read::JsonValue::as_f64).unwrap_or(0.0);
+                [x0, x1]
+            })
+            .unwrap_or([0.0, 0.0]);
+        let obj = row
+            .f64_field("scalar_objective")
+            .or_else(|| row.f64_field("raw_objective_qoi"))
+            .unwrap_or(0.0);
+        if obj.is_finite() {
+            candidates.push(DesignCandidate {
+                id,
+                params: xs,
+                coarse_cost: 1.0,
+                fine_cost: 20.0,
+            });
+            values_by_id.insert(id, obj);
+        }
+    }
+    Some((candidates, values_by_id, sid))
+}
+
 /// Run `study::assembly::galois_symmetry::run_galois_multifidelity_prune` over
 /// the REAL evaluated iterates retained in `ledger` for the just-completed
-/// study (fail-closed when no fitted multi-rung fidelity campaign is attached).
+/// study. When `--coarse-study <study-hash>` supplies `>= 6` paired coarse
+/// iterates, calibrates a real `fs_plan::fidelity_campaign::FittedCampaign`
+/// and certified `delta_rung` via `calibrate_rung_discrepancy_campaign`;
+/// otherwise disables Rung-0 pruning fail-closed.
 fn run_live_galois_prune_on_study(
     study: &Path,
     ledger_path: &Path,
     stdout: &str,
     mode: OutputMode,
+    coarse_study_ptr: Option<&str>,
 ) -> String {
-    use study::assembly::galois_symmetry::{DesignCandidate, run_galois_multifidelity_prune};
+    use study::assembly::galois_symmetry::{
+        calibrate_rung_discrepancy_campaign, run_galois_multifidelity_prune,
+    };
 
-    let mut candidates: Vec<DesignCandidate> = Vec::new();
-    let mut values_by_id: std::collections::BTreeMap<usize, f64> = std::collections::BTreeMap::new();
+    let mut candidates = Vec::new();
+    let mut fine_values = std::collections::BTreeMap::new();
     let mut corpus_hash = fs_blake3::hash_bytes(study.to_string_lossy().as_bytes());
     let mut limit = 0.0_f64;
 
     if let Some(run_ptr) = extract_run_id_from_output(stdout, mode)
-        && let Some(rec_hex) = run_ptr.strip_prefix("study-")
-        && let Some(rec_hash) = fs_blake3::ContentHash::from_hex(rec_hex)
-        && let Some(lp) = ledger_path.to_str()
-        && let Ok(ledger) = fs_ledger::Ledger::open(lp)
-        && let Ok(Some(rec_bytes)) = ledger.get_artifact_bounded(&rec_hash, 16 * 1024 * 1024)
-        && let Ok(rec_str) = std::str::from_utf8(&rec_bytes)
-        && let Ok(rec_val) = json_read::JsonValue::parse(rec_str)
+        && let Some((cands, vals, sid)) = load_retained_study_iterates(ledger_path, &run_ptr)
     {
-        if let Some(sid) = rec_val
-            .str_field("study_id")
-            .and_then(fs_blake3::ContentHash::from_hex)
-        {
-            corpus_hash = sid;
+        if let Some(s) = sid {
+            corpus_hash = s;
         }
-        if let Some(iter_hash) = rec_val
-            .str_field("iterations")
-            .and_then(fs_blake3::ContentHash::from_hex)
-            && let Ok(Some(iter_bytes)) =
-                ledger.get_artifact_bounded(&iter_hash, 16 * 1024 * 1024)
-            && let Ok(iter_str) = std::str::from_utf8(&iter_bytes)
-            && let Ok(iter_val) = json_read::JsonValue::parse(iter_str)
-            && let Some(rows) = iter_val.get("iterations").and_then(json_read::JsonValue::as_array)
-        {
-            for (idx, row) in rows.iter().enumerate() {
-                let id = row
-                    .f64_field("iter")
-                    .map(|v| v as usize)
-                    .unwrap_or(idx + 1);
-                let xs = row
-                    .get("x")
-                    .and_then(json_read::JsonValue::as_array)
-                    .map(|a| {
-                        let x0 = a.first().and_then(json_read::JsonValue::as_f64).unwrap_or(0.0);
-                        let x1 = a.get(1).and_then(json_read::JsonValue::as_f64).unwrap_or(0.0);
-                        [x0, x1]
-                    })
-                    .unwrap_or([0.0, 0.0]);
-                let obj = row
-                    .f64_field("scalar_objective")
-                    .or_else(|| row.f64_field("raw_objective_qoi"))
-                    .unwrap_or(0.0);
-                if obj.is_finite() {
-                    candidates.push(DesignCandidate {
-                        id,
-                        params: xs,
-                        coarse_cost: 1.0,
-                        fine_cost: 20.0,
-                    });
-                    values_by_id.insert(id, obj);
-                }
+        if let Some(max_obj) = vals.values().copied().reduce(f64::max) {
+            limit = max_obj;
+        }
+        candidates = cands;
+        fine_values = vals;
+    }
+
+    let lookup_fine = |params: [f64; 2]| -> f64 {
+        candidates
+            .iter()
+            .find(|c| {
+                c.params[0].to_bits() == params[0].to_bits()
+                    && c.params[1].to_bits() == params[1].to_bits()
+            })
+            .and_then(|c| fine_values.get(&c.id).copied())
+            .unwrap_or(0.0)
+    };
+
+    let mut coarse_by_params: std::collections::BTreeMap<(u64, u64), f64> =
+        std::collections::BTreeMap::new();
+    let mut paired_pts: Vec<[f64; 2]> = Vec::new();
+    if let Some(cptr) = coarse_study_ptr
+        && let Some((c_cands, c_vals, _)) = load_retained_study_iterates(ledger_path, cptr)
+    {
+        for cc in &c_cands {
+            if let Some(&v) = c_vals.get(&cc.id) {
+                coarse_by_params.insert((cc.params[0].to_bits(), cc.params[1].to_bits()), v);
             }
-            if let Some(max_obj) = values_by_id.values().copied().reduce(f64::max) {
-                limit = max_obj;
+        }
+        for fc in &candidates {
+            let key = (fc.params[0].to_bits(), fc.params[1].to_bits());
+            if coarse_by_params.contains_key(&key) {
+                paired_pts.push(fc.params);
             }
         }
     }
 
+    let coarse_id = fs_ladder::ModelId::new(fs_blake3::hash_bytes(b"study:coarse-rung0"));
+    let fine_id = fs_ladder::ModelId::new(fs_blake3::hash_bytes(b"study:fine-rung1"));
+    let mut model_builds = std::collections::BTreeMap::new();
+    model_builds.insert(coarse_id, fs_blake3::hash_bytes(b"fs-cli:study-rung0"));
+    model_builds.insert(fine_id, fs_blake3::hash_bytes(b"fs-cli:study-rung1"));
     let auth = fs_plan::fidelity_campaign::CampaignAuthority {
         corpus: corpus_hash,
         corpus_version: 1,
         machine_fingerprint: b"live-cli-study".to_vec(),
-        model_builds: std::collections::BTreeMap::new(),
+        model_builds,
     };
-    let lookup_val = |params: [f64; 2]| -> f64 {
-        candidates
-            .iter()
-            .find(|c| c.params[0].to_bits() == params[0].to_bits() && c.params[1].to_bits() == params[1].to_bits())
-            .and_then(|c| values_by_id.get(&c.id).copied())
-            .unwrap_or(0.0)
+
+    let lookup_coarse = |params: [f64; 2]| -> f64 {
+        coarse_by_params
+            .get(&(params[0].to_bits(), params[1].to_bits()))
+            .copied()
+            .unwrap_or_else(|| lookup_fine(params))
     };
+
+    let calibrated = if paired_pts.len() >= 6 {
+        calibrate_rung_discrepancy_campaign(
+            auth.clone(),
+            coarse_id,
+            fine_id,
+            &paired_pts,
+            lookup_coarse,
+            lookup_fine,
+        )
+        .ok()
+    } else {
+        None
+    };
+
     let (_, receipt) = run_galois_multifidelity_prune(
         &candidates,
         limit,
-        None,
+        calibrated.as_ref().map(|(c, _)| c),
         &auth,
-        None,
-        lookup_val,
-        lookup_val,
+        calibrated.as_ref().map(|(_, d)| *d),
+        lookup_coarse,
+        lookup_fine,
     );
     receipt.to_json()
+}
+
+/// Audit cyclic/dihedral `k_fold` equivariance across a completed study's
+/// retained iterate response vector via `solve_symmetric_array_quotient`.
+fn run_live_symmetry_quotient_on_study(
+    ledger_path: &Path,
+    stdout: &str,
+    mode: OutputMode,
+    k_fold: usize,
+) -> String {
+    use study::assembly::galois_symmetry::solve_symmetric_array_quotient;
+
+    let rhs: Vec<f64> = extract_run_id_from_output(stdout, mode)
+        .and_then(|run_ptr| load_retained_study_iterates(ledger_path, &run_ptr))
+        .map(|(cands, vals, _)| {
+            cands
+                .iter()
+                .filter_map(|c| vals.get(&c.id).copied())
+                .filter(|v| v.is_finite())
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let n = rhs.len();
+    if n < k_fold || k_fold < 2 || !n.is_multiple_of(k_fold) {
+        return format!(
+            "{{\"schema\":\"frankensim.symmetry.quotient.v1\",\"status\":\"refused_dimension\",\"k_fold\":{k_fold},\"solution_len\":{n}}}"
+        );
+    }
+
+    // Canonical diagonally dominant nearest-neighbor periodic circulant coupling operator.
+    let mut first_row = vec![0.0_f64; n];
+    first_row[0] = 5.0;
+    if n >= 2 {
+        first_row[1] = -1.0;
+        first_row[n - 1] = -1.0;
+    }
+    match solve_symmetric_array_quotient(&first_row, &rhs, k_fold, 1.0e-2) {
+        Ok(outcome) => outcome.to_json(),
+        Err(err) => format!(
+            "{{\"schema\":\"frankensim.symmetry.quotient.v1\",\"status\":\"error\",\"detail\":\"{}\"}}",
+            escape_text(&format!("{err:?}")).replace('"', "\\\"")
+        ),
+    }
 }
 
 /// Run the CLI from platform arguments excluding the executable name.
@@ -1260,24 +1407,26 @@ fn parse_args(
         [verb, flag, run, ledger, rest @ ..]
             if verb == "study" && flag == "--resume" && is_operand(run) && is_operand(ledger) =>
         {
-            let (budget, _) =
+            let flags =
                 parse_study_budget_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::StudyResume {
                 run: run.clone(),
                 ledger: PathBuf::from(ledger),
-                budget,
+                budget: flags.budget,
             }
         }
         [verb, study, ledger, rest @ ..]
             if verb == "study" && is_operand(study) && is_operand(ledger) =>
         {
-            let (budget, multifidelity_prune) =
+            let flags =
                 parse_study_budget_args(rest).map_err(|diagnostic| (mode, diagnostic))?;
             Command::Study {
                 study: PathBuf::from(study),
                 ledger: PathBuf::from(ledger),
-                budget,
-                multifidelity_prune,
+                budget: flags.budget,
+                multifidelity_prune: flags.multifidelity_prune,
+                coarse_study: flags.coarse_study,
+                symmetry_quotient: flags.symmetry_quotient,
             }
         }
         _ => {
@@ -1295,9 +1444,18 @@ fn parse_args(
     Ok((mode, command))
 }
 
-fn parse_study_budget_args(args: &[String]) -> Result<(Option<String>, bool), Diagnostic> {
+struct StudyFlags {
+    budget: Option<String>,
+    multifidelity_prune: bool,
+    coarse_study: Option<String>,
+    symmetry_quotient: Option<usize>,
+}
+
+fn parse_study_budget_args(args: &[String]) -> Result<StudyFlags, Diagnostic> {
     let mut budget = None;
     let mut multifidelity_prune = false;
+    let mut coarse_study = None;
+    let mut symmetry_quotient = None;
     let mut idx = 0usize;
     while idx < args.len() {
         match args[idx].as_str() {
@@ -1333,6 +1491,63 @@ fn parse_study_budget_args(args: &[String]) -> Result<(Option<String>, bool), Di
                 multifidelity_prune = true;
                 idx += 1;
             }
+            "--coarse-study" => {
+                if coarse_study.is_some() {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-usage",
+                        "`--coarse-study` may be provided at most once",
+                        USAGE,
+                    ));
+                }
+                let Some(value) = args.get(idx + 1) else {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-usage",
+                        "`--coarse-study` requires a `study-<hash>` run pointer",
+                        USAGE,
+                    ));
+                };
+                if !is_operand(value) {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-argument",
+                        format!("`--coarse-study` requires a `study-<hash>` pointer; got `{value}`"),
+                        USAGE,
+                    ));
+                }
+                coarse_study = Some(value.clone());
+                idx += 2;
+            }
+            "--symmetry-quotient" => {
+                if symmetry_quotient.is_some() {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-usage",
+                        "`--symmetry-quotient` may be provided at most once",
+                        USAGE,
+                    ));
+                }
+                let Some(value) = args.get(idx + 1) else {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-usage",
+                        "`--symmetry-quotient` requires an integer sector fold `k >= 2`",
+                        USAGE,
+                    ));
+                };
+                let parsed = value.parse::<usize>().ok().filter(|&k| k >= 2);
+                let Some(k_fold) = parsed else {
+                    return Err(Diagnostic::new(
+                        "study",
+                        "cli-study-argument",
+                        format!("`--symmetry-quotient` requires an integer `k >= 2`; got `{value}`"),
+                        USAGE,
+                    ));
+                };
+                symmetry_quotient = Some(k_fold);
+                idx += 2;
+            }
             _ => {
                 return Err(Diagnostic::new(
                     "study",
@@ -1343,7 +1558,12 @@ fn parse_study_budget_args(args: &[String]) -> Result<(Option<String>, bool), Di
             }
         }
     }
-    Ok((budget, multifidelity_prune))
+    Ok(StudyFlags {
+        budget,
+        multifidelity_prune,
+        coarse_study,
+        symmetry_quotient,
+    })
 }
 
 /// Parse the solve verb's repeatable card-pack flags.
