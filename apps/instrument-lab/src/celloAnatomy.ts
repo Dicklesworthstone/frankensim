@@ -59,13 +59,15 @@ function smooth(x:number){
 // little protraction before a long reach. Select the outboard branch
 // of the elbow circle continuously, never stretch a forearm to fit.
 function arm(wrist:V,left:boolean,back:V,across:V,mount?:Mount){
-  const upper=mount?.upper??.312, lower=mount?.lower??.267, side=left ? 1 : -1;
+  // Joint centres of STUDY_ARM (data/anatomy/human/upper_limb.rs).
+  // The seated and raised players use the same guide-arm dimensions.
+  const upper=mount?.upper??.302, lower=mount?.lower??.255, side=left ? 1 : -1;
   const seat=mount?.arm(wrist,left);
   const lean=left ? 0 : smooth((-wrist.x-.255)/.26);
   const shoulder=seat?.shoulder??new V(.187*side-.062*lean,.215-.036*lean,-.304+.066*lean);
   const direction=unit(shoulder,wrist);
   const reach=wrist.distanceTo(shoulder);
-  const slack=Math.max(0,reach-(mount?upper+lower-.046:.533));
+  const slack=Math.max(0,reach-(upper+lower-.046));
   const travel=slack*slack/(slack+.021);
   if(travel>.085 || reach<.19)throw new Error("Unreachable wrist");
   shoulder.addScaledVector(direction,travel);

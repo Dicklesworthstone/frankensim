@@ -366,9 +366,15 @@ test("G3. The solved fingers follow their own take through seeks, shifts and dou
     }
     // Seek backwards and between 200 Hz frames. The display must never
     // stretch a bone to make the hand reach the string or the cane.
+    // Compare to the guide-arm solver's joint centres on disk.
+    const arm=readFileSync(new URL("../../../data/anatomy/human/upper_limb.rs",import.meta.url),"utf8");
+    const upper=Number(/\bupper:\s*([\d.]+)/.exec(arm)[1]);
+    const forearm=Number(/\bforearm:\s*([\d.]+)/.exec(arm)[1]);
     for(const ms of [end,54000.5,200,end/2,0]){
       const gesture=player.at(ms), pose=anatomy(gesture);
       for(const hand of [pose.left,pose.right]){
+        assert.ok(Math.abs(hand.shoulder.distanceTo(hand.elbow)-upper)<1e-9);
+        assert.ok(Math.abs(hand.elbow.distanceTo(hand.wrist)-forearm)<1e-9);
         assert.equal(hand.digits.length,5);
         for(const [i,{origin,pip,dip,tip}] of hand.digits.entries()){
           const joints=[origin,pip,dip,tip];
