@@ -58,7 +58,7 @@ class Packet:
 
 def mesh(meta, take, geometry, scale):
     """Recover the exact P1 nodal shapes from the acoustic quadrature."""
-    points,elem,beams,names,seat = board_mesh(geometry)
+    points,elem,beams,names,seat,thickness = board_mesh(geometry)
     tri = points[elem]
     samples = take.surface.reshape(len(tri),-1,4+take.r)
     # Same quadrature pattern in each element. Pick the largest triangle
@@ -76,8 +76,21 @@ def mesh(meta, take, geometry, scale):
     if resid > np.max(abs(shapes))*1.e-5:
         raise ValueError(f"non P1 projection {resid}")
     meta.add("nodes",points)
+    # Display both faces about the FE midplane. Share the area-weighted
+    # thickness at a corner so adjacent panels meet along the full edge.
+    area = np.abs(np.linalg.det(tri[:,1:]-tri[:,:1]))/2
+    if not np.all((thickness>0)&(area>0)):
+        raise ValueError("nonpositive plate cell")
+    weights = np.bincount(elem.ravel(),np.repeat(area,3))
+    meta.add("thickness",np.bincount(elem.ravel(),np.repeat(area*thickness,3))/weights)
     meta.add("triangles",elem,"<u2")
     meta.add("beams",[[*b,names[j]] for j,b in enumerate(beams)])
+    # A stepped cap puts the underside of every string on one of two
+    # planes. Older, tapered equivalent beams lack a physical cap datum.
+    caps = np.unique(np.round([z+h/2 for j,(_,_,_,h,z) in enumerate(beams)
+                               if names[j]==1],9))
+    if len(caps)==2:
+        meta.meta["planes"] = caps.tolist()
     q = np.max(abs(shapes),axis=0)
     meta.add("normal",q)
     meta.add("modes",take.modes[:,:2])

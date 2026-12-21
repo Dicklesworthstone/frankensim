@@ -83,7 +83,7 @@ def concert_scale(destination):
 
 def board_mesh(geometry):
     """Read the same numbered nodes, elements and bearings for both solves and the view."""
-    nodes, cells, beams, names, seat = [],[],[],{},{}
+    nodes, cells, beams, names, seat, thickness = [],[],[],{},{},[]
     with geometry.open() as f:
         for row in csv.reader(f):
             if not row:
@@ -97,6 +97,7 @@ def board_mesh(geometry):
                     if int(row[1])!=len(cells):
                         raise ValueError("unordered triangles")
                     cells.append(list(map(int,row[2:5])))
+                    thickness.append(float(row[5]))
                 case "stiffener":
                     # ribbed_panel writes A, I = A h²/12, Saint-Venant J,
                     # and the signed offset. J is not the other bending I.
@@ -114,7 +115,29 @@ def board_mesh(geometry):
                     seat[key] = (int(row[2]),list(map(float,row[3:6])))
     if set(seat)!=set(range(21,109)):
         raise ValueError("expected 88 bearing positions")
-    return np.array(nodes),np.array(cells),beams,names,seat
+    return np.array(nodes),np.array(cells),beams,names,seat,np.array(thickness)
+
+
+def bridge_section(fields, top):
+    """Seat the string plane on the bridge, keeping the foot on the panel.
+
+    Ege, Boutillon & Rébillat (2013) §1 give 30–40 mm treble heights
+    and a further 20–30 mm at the bass bridge. The two estimated levels
+    include the half panel thickness above the FE reference plane.
+    """
+    area, inertia = map(float,fields[3:5])
+    height = np.sqrt(12*inertia/area)
+    width = area/height
+    foot = float(fields[6])-height/2
+    height = top-foot
+    if not .030 <= height-(top-.038) <= .040:
+        raise ValueError("bridge foot outside the Model D panel")
+    # Same rectangular section and Saint-Venant approximation as ribbed_panel.
+    a,b = sorted((width,height))
+    r = a/b
+    torsion = b*a**3*(1/3-.21*r*(1-r**4/12))
+    fields[3:7] = [width*height,width*height**3/12,torsion,foot+height/2]
+    return ",".join(map(str,fields))
 
 
 def seat_courses(mesh, destination):
@@ -125,7 +148,7 @@ def seat_courses(mesh, destination):
     as soon as the unison and the two rows of pins fit. The same edge
     interpolation sets the load into the board and the sensed motion.
     """
-    nodes,cells,beams,names,seat = board_mesh(mesh)
+    nodes,cells,beams,names,seat,_ = board_mesh(mesh)
     rails = []
     for i,(a,b,*_) in enumerate(beams):
         if names[i]!=1:
@@ -133,7 +156,12 @@ def seat_courses(mesh, destination):
         if not rails or rails[-1][-1]!=a:
             rails.append([a])
         rails[-1].append(b)
+    if len(rails)!=2:
+        raise ValueError("expected separate tenor/treble and bass bridges")
     path = max(rails,key=lambda rail: nodes[rail,0].max())
+    # The rails start at the same node. Classify their edges, since
+    # that node alone cannot identify the first bass segment.
+    high = set(zip(path,path[1:]))
     if nodes[path[0],0]>nodes[path[-1],0]:
         path.reverse()
     rail = nodes[path]
@@ -160,12 +188,21 @@ def seat_courses(mesh, destination):
             changes[key] = f"bridge,{key},{cell},"+",".join(format(x,".17e") for x in w)
         limit = min(u,limit)-spacing
     with destination.open("x") as out:
+        beam = -1
         for line in mesh.read_text().splitlines():
+            if line.startswith("stiffener,"):
+                beam += 1
+                if names[beam]==1:
+                    top = .038 if tuple(beams[beam][:2]) in high else .064
+                    line = bridge_section(line.split(","),top)
             if line.startswith("bridge,"):
                 line = changes.get(int(line.split(",")[1]),line)
             if changes and line.startswith("source,"):
                 line += (f"; treble seats constrained on bridge to {1000*spacing:g} mm minimum"
                          f" spacing and {1000*margin:g} mm end margin (estimated)")
+            if line.startswith("source,"):
+                line += ("; estimated treble and bass bearing heights 38 and 64 mm"
+                         " above panel midplane (Ege et al. 2013)")
             print(line,file=out)
 
 

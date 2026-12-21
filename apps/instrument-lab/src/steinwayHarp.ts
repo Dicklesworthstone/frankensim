@@ -13,15 +13,17 @@ export type Course = {
   mass:number; T:number; EI:number; strike:number; head:number; duplex:number; cents:number;
   core:number; radius:number;
 };
+const reconstructed=[.038,.064] as const;
 
 export function layout(model:Model):Course[] {
+  const [treblePlane,bassPlane]=model.meta.planes??reconstructed;
   return Array.from({length:88},(_,i)=>{
     const data=model.course.subarray(i*course,(i+1)*course);
     const key=i+21,x=data[0]!*.001,ebony=data[1]!==0;
     const [bx,by,count,length,mass,tension,EI,strike,head,duplex,cents]=Array.from(data.subarray(2)) as
       [number,number,number,number,number,number,number,number,number,number,number];
     const bass=i<20;
-    const end=near(bx,by,bass?.064:.038);
+    const end=near(bx,by,bass?bassPlane:treblePlane);
     // Lay out the hammer line in three sections. Leave every bridge
     // termination at the load point used in the finite element solve.
     const axis=bass?-.613+i*.01385:i<51?-.303+(i-20)*.01535:.17285+(i-51)*.01320;
@@ -36,19 +38,117 @@ export function layout(model:Model):Course[] {
   });
 }
 
+// Sweep the ribs, bridges and cut-off bar along their actual FE edges.
+// A shared mitre at a bend keeps the two faces closed. Every corner of
+// a section follows the same displacement as its foot on the panel.
+function bracing(parent:T.Group,m:Finishes,model:Model,gold:boolean,skin:(i:number)=>number){
+  const b=model.beams,points=model.nodes;
+  const [treblePlane,bassPlane]=model.meta.planes??reconstructed;
+  const beams=group(parent),move:((y:Float32Array)=>void)[]=[];
+  const node=(i:number)=>near(points[i*2]!,points[i*2+1]!,0);
+  // Both bridge paths run outwards from a shared foot on this panel.
+  // The mitre must bisect the two outgoing tangents there as well.
+  const forks=new Map<number,number[]>();
+  for(let j=0;j<b.length;j+=6)if(b[j+5]===1){
+    const i=b[j]!,next=forks.get(i)??[];
+    next.push(b[j+1]!);forks.set(i,next);
+  }
+  for(const kind of [0,1,2]){
+    const xyz:number[]=[],owners:number[]=[],cells:number[]=[],uv:number[]=[];
+    function face(i:number,a:T.Vector3,c:T.Vector3,j:number,d:T.Vector3,e:T.Vector3){
+      const n=owners.length;
+      cells.push(n,n+1,n+2,n,n+2,n+3);
+      owners.push(i,i,j,j);
+      for(const p of [a,c,d,e]){xyz.push(p.x,p.y,p.z);uv.push(p.x+p.y,p.z+p.y);}
+    }
+    for(let p=0;p<b.length;){
+      if(b[p+5]!==kind){p+=6;continue;}
+      const first=p;
+      const ids=[b[p]!],axes:T.Vector3[]=[];
+      do{
+        const i=b[p]!,j=b[p+1]!;
+        axes.push(node(j).sub(node(i)).normalize());
+        ids.push(j);p+=6;
+      }while(p<b.length&&b[p+5]===kind&&b[p]===ids.at(-1));
+      // Earlier takes have a tapered equivalent section. Reconstruct
+      // its cap from the register it carries (nearest A0 or C8 seat).
+      function distance(key:number){
+        const j=(key-21)*course;
+        const seat=near(model.course[j+2]!,model.course[j+3]!,0);
+        return Math.min(...ids.map(i=>node(i).distanceToSquared(seat)));
+      }
+      const level=kind!==1?0:model.meta.planes?b[first+4]!+.5*b[first+3]!:
+        distance(21)<distance(108)?bassPlane:treblePlane;
+      const other=kind===1?forks.get(ids[0]!)?.find(i=>i!==ids[1]):undefined;
+      let prev:T.Vector3[]=[];
+      for(let k=0;k<ids.length;k++){
+        const i=ids[k]!,a=node(i);
+        const j=Math.max(0,k-1),l=Math.min(k,axes.length-1);
+        // Earlier meshes stop at the final bearing. Leave maple beyond
+        // the string for the rear bridge pins, carried by that same node.
+        if(kind===1&&k===ids.length-1&&!model.meta.planes)a.addScaledVector(axes[l]!,.010);
+        const incoming=!k&&other!==undefined?a.clone().sub(node(other)).normalize():axes[j]!;
+        const axis=incoming.clone().add(axes[l]!).normalize();
+        const mean=(c:number)=>(b[first+6*j+c]!+b[first+6*l+c]!)*.5;
+        const side=v(axis.z,0,-axis.x).multiplyScalar(.5*mean(2)/axis.dot(axes[l]!));
+        const bottom=BOARD_Y+(kind===1?skin(i):mean(4)-.5*mean(3));
+        const top=BOARD_Y+(kind===1?level:-skin(i));
+        const left=a.clone().sub(side),right=a.add(side);
+        const row=[left.clone().setY(bottom),right.clone().setY(bottom),right.setY(top),left.setY(top)];
+        if(k)for(let h=0;h<4;h++)face(ids[k-1]!,prev[h]!,prev[(h+1)%4]!,i,row[(h+1)%4]!,row[h]!);
+        else if(other===undefined)face(i,row[3]!,row[2]!,i,row[1]!,row[0]!);
+        else if(level>(bassPlane+treblePlane)/2)face(i,row[3]!,row[2]!,i,
+          right.clone().setY(BOARD_Y+treblePlane),left.clone().setY(BOARD_Y+treblePlane));
+        if(k===ids.length-1)face(i,row[0]!,row[1]!,i,row[2]!,row[3]!);
+        prev=row;
+      }
+    }
+    const geo=new T.BufferGeometry();
+    const pos=new T.Float32BufferAttribute(xyz,3);
+    geo.setIndex(cells);geo.setAttribute("position",pos);geo.setAttribute("uv",new T.Float32BufferAttribute(uv,2));
+    geo.computeVertexNormals();
+    mesh(beams,geo,gold?m.plate:kind===1?m.walnut:m.maple).frustumCulled=false;
+    move.push(y=>{
+      for(let i=0;i<owners.length;i++)pos.setY(i,xyz[3*i+1]!+y[owners[i]!]!);
+      pos.needsUpdate=true;geo.computeVertexNormals();
+    });
+  }
+  return {beams,bend:(y:Float32Array)=>move.forEach(f=>f(y))};
+}
+
 function soundboard(parent:T.Group,m:Finishes,model:Model,gold:boolean) {
-  const pos=new T.BufferAttribute(new Float32Array(3*model.nodes.length/2),3);
+  const n=model.nodes.length/2;
+  const skin=(i:number)=>(model.thickness?.[i]??.008)*.5;
+  const cells=Array.from(model.triangles);
+  const edge=new Map<number,[number,number]>();
+  const owner=Array.from({length:n*2},(_,i)=>i%n);
+  // Retain the perimeter edges. The cut edge has its own normals.
+  for(let p=0;p<model.triangles.length;p+=3){
+    const a=cells[p]!,b=cells[p+1]!,c=cells[p+2]!;
+    cells.push(c+n,b+n,a+n);
+    for(const [i,j] of [[a,b],[b,c],[c,a]] as const)
+      if(!edge.delete(j*n+i))edge.set(i*n+j,[i,j]);
+  }
+  for(const [a,b] of edge.values()){
+    const i=owner.length;
+    owner.push(a,b,b,a);
+    cells.push(i,i+3,i+2,i,i+2,i+1);
+  }
+  const pos=new T.BufferAttribute(new Float32Array(3*owner.length),3);
+  const rest=new Float32Array(pos.count);
   const rgb=new T.BufferAttribute(new Float32Array(pos.array.length),3);
-  const uv=new T.BufferAttribute(new Float32Array(model.nodes.length),2);
+  const uv=new T.BufferAttribute(new Float32Array(pos.count*2),2);
   const board=new T.BufferGeometry();
   const grain=2.245537269;
   for(let i=0;i<pos.count;i++) {
-    const x=model.nodes[i*2]!,y=model.nodes[i*2+1]!;
-    pos.setXYZ(i,x-.675,BOARD_Y,-y-FALL);
+    const k=owner[i]!,x=model.nodes[k*2]!,y=model.nodes[k*2+1]!;
+    const top=i<n||i>=2*n&&(i-2*n)%4<2;
+    rest[i]=BOARD_Y+(top?1:-1)*skin(k);
+    pos.setXYZ(i,x-.675,rest[i]!,-y-FALL);
     uv.setXY(i,x*Math.cos(grain)+y*Math.sin(grain),y*Math.cos(grain)-x*Math.sin(grain));
     rgb.setXYZ(i,1,1,1);
   }
-  board.setIndex(new T.BufferAttribute(Uint16Array.from(model.triangles),1));
+  board.setIndex(cells);
   board.setAttribute("position",pos);
   board.setAttribute("color",rgb);
   board.setAttribute("uv",uv);
@@ -68,19 +168,13 @@ function soundboard(parent:T.Group,m:Finishes,model:Model,gold:boolean) {
     new T.LineBasicMaterial({color:0xd1faf5,transparent:true,opacity:.18,depthWrite:false}));
   grid.position.y=.00042;grid.visible=false;
   parent.add(grid);
-  const beams=assemble(parent,g=>{
-    for(let p=0;p<model.beams.length;p+=6){
-      const a=model.beams.subarray(p,p+6);
-      const point=(i:number)=>near(model.nodes[i*2]!,model.nodes[i*2+1]!,a[4]!);
-      const b=point(a[0]!),end=point(a[1]!);
-      bar(g,gold?m.plate:a[5]===1?m.walnut:m.maple,b,end,a[2]!,a[3]!,0);
-    }
-  });
+  const {beams,bend}=bracing(parent,m,model,gold,skin);
   // Adjacent transverse samples retain their sign. Use a square-root
   // colour scale and a separate, linear visual deflection multiplier.
   const neutral=new T.Color(0x202e39),negative=new T.Color(0x39bdf6),positive=new T.Color(0xff994f);
   const tint=new T.Color();
-  const field=new Float32Array(pos.count);
+  const field=new Float32Array(n),offset=new Float32Array(n);
+  let relief=false;
   function map(frame:Frame,mode:number,showMesh:boolean,gain:number,playing:boolean) {
     const r=model.meta.rank;
     const enabled=mode!==-2;
@@ -88,23 +182,29 @@ function soundboard(parent:T.Group,m:Finishes,model:Model,gold:boolean) {
     if(!enabled && panel.material===finish)return;
     panel.material=enabled?falseColor:finish;
     let max=1e-12;
-    for(let i=0;i<pos.count;i++){
+    for(let i=0;i<n;i++){
       let y=0;
       if(mode===-1) {
         for(let j=0;j<r;j++)y+=model.shape[i*r+j]!*frame.q[j]!;
       } else if(mode>=0)y=model.shape[i*r+mode]!;
       field[i]=y;max=Math.max(Math.abs(y),max);
     }
-    for(let i=0;i<pos.count;i++){
+    const moved=enabled&&!showMesh&&!playing;
+    for(let i=0;i<n;i++){
       const y=field[i]!;
       const value=mode===-1?y/Math.max(.000002,max):y/max;
       tint.copy(neutral).lerp(value<0?negative:positive,Math.sqrt(Math.min(1,Math.abs(value))));
       rgb.setXYZ(i,tint.r,tint.g,tint.b);
-      const deflection=mode>=0?.05*value:clamp(gain*y,-.046,.046);
-      pos.setY(i,BOARD_Y+(showMesh||playing?0:deflection));
+      offset[i]=moved?(mode>=0?.05*value:clamp(gain*y,-.046,.046)):0;
     }
-    pos.needsUpdate=true; rgb.needsUpdate=true;
-    board.computeVertexNormals();
+    for(let i=n;i<pos.count;i++)rgb.copyAt(i,rgb,owner[i]!);
+    rgb.needsUpdate=true;
+    if(moved||relief){
+      for(let i=0;i<pos.count;i++)pos.setY(i,rest[i]!+offset[owner[i]!]!);
+      pos.needsUpdate=true;board.computeVertexNormals();
+      bend(offset);
+    }
+    relief=moved;
   }
   return {panel,beams,map,grid,field};
 }
@@ -206,7 +306,8 @@ function casting(parent:T.Group,m:Finishes,keys:Course[]){
       section(g,gild,pinblock,a[0]!.y-.029,.013,.001);
       if(range[0]!.key>40)line(g,m.felt,a.map(x=>x.clone().add(v(0,-.009,.031))),.007,12,1);
     }
-    // Maple caps under the bridge pins and the recessed hitch-pin lands.
+    // The cap belongs to the FE bridge. Only the recessed hitch-pin
+    // lands and the non-speaking lengths belong to this assembly.
     const hitch=(c:Course)=>c.duplex>0?clamp(c.duplex,.024,.1):c.key<=40?.057:.063;
     for(const range of [keys.slice(0,20),keys.slice(20)]){
       const bass=range[0]!.key===21;
@@ -215,10 +316,7 @@ function casting(parent:T.Group,m:Finishes,keys:Course[]){
       for(let j=0;j<range.length;j++){
         const b=seats[j]!,t=land[j]!;
         if(j){
-          const a=seats[j-1]!,s=land[j-1]!;
-          const height=bass?.024:.011;
-          const below=v(0,-height*.5);
-          bar(g,m.maple,a.clone().add(below),b.clone().add(below),.023,height,.0006);
+          const s=land[j-1]!;
           bar(g,m.plate,s.clone().setY(b.y-.021),t.clone().setY(b.y-.021),.036,.02,.001);
         }
         if(j%4===0)peg(g,m.plate,t.clone().setY(.035),t.clone().add(v(0,-.018)),.016,.014,16);

@@ -6,7 +6,7 @@ type Meta = {
   samples: number; hz: number; rank: number; step: number; stations: number; frames: number;
   limbStep: number; handStep?: number; peak: number; pa: number; page: number; kind: Edition;
   padScale: number[]; wristArc: number; length: number[][]; root: number[][];
-  radii: number[][]; pulp: number[]; bend: number[];
+  radii: number[][]; pulp: number[]; bend: number[]; planes?: [number,number];
 };
 export type Edition = "grand" | "dry" | "gold";
 export type Mic = "hall" | "direct" | "bench" | "row";
@@ -77,7 +77,8 @@ export async function readModel(name:Edition) {
   const shape=new Float32Array(board.length);
   for(let i=0;i<shape.length;i++)shape[i]=board[i]!*normal[i%meta.rank]!/32767;
   return {files,meta,notes,ordered,bars,course:field("courses",88*course),sections:field("sections",88*2),nodes,
-    triangles:field("triangles"),beams:field("beams"),modes,shape,envelope:field("envelope")};
+    triangles:field("triangles"),beams:field("beams"),modes,shape,envelope:field("envelope"),
+    thickness:meta.fields.thickness?field("thickness",nodes.length/2):undefined};
 }
 
 function unpack(data:Field, magnitudes:ArrayLike<number>) {
