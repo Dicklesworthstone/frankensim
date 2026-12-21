@@ -6,7 +6,7 @@ use super::{
     assembly::{Assembly, Supports},
 };
 use fs_biomech::limb::STUDY_ARM;
-pub use fs_biomech::press::BONES_MM as BONES;
+pub use fs_biomech::press::{BONES_MM as BONES, pad_impedance};
 use fs_biomech::press::{Flexor, PAD};
 
 const DT: f64 = 8. / RATE;
@@ -14,10 +14,6 @@ const HOME: [f64; 4] = [0.028, 0.059, 0.084, 0.107];
 const SPREAD: [f64; 4] = [0.028, 0.018, 0.018, 0.016];
 const ACROSS: [f64; 4] = [0.048, 0.054, 0.051, 0.039];
 const UP: usize = 4;
-
-pub fn pad_impedance(force: f64) -> f64 {
-    0.025 / PAD.compliance(force)
-}
 
 #[derive(Clone, Copy)]
 struct Digit {
@@ -747,7 +743,7 @@ impl Player {
             .effort(load, 1. / self.sounding().count_ones() as f64)
     }
 
-    pub fn step(&mut self, draw: f64, pressure: f64) -> Option<()> {
+    pub fn step(&mut self, draw: f64, pressure: f64, crossing: f64) -> Option<()> {
         let reach = self.reach();
         // Let the open spans ring, then lay one finger on each. Leave
         // the arm unloaded. The partial stop still transmits to the nut.
@@ -771,7 +767,8 @@ impl Player {
             lane = 0.5 * (self.focus.trailing_zeros() + 7 - self.focus.leading_zeros()) as f64;
         }
         // Cross approximately 15 degrees between adjacent string planes.
-        let roll = (lane - self.arm.roll).clamp(-58. * DT, 58. * DT);
+        let limit = crossing.min(58.) * DT;
+        let roll = (lane - self.arm.roll).clamp(-limit, limit);
         self.arm.roll += roll;
         // Unload the old pad before it can travel to another string or
         // a detached stop. Until then the old string still feels it.

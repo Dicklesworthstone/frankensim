@@ -711,19 +711,28 @@ def prepare(notes,stops,duration,wires,radii,crossings,*,tuning=None,strokes=(),
     return Left(knuckles,aim,rows,assigned,points,presses,damping,crossings)
 
 
-def simulate(solver,folder,name,cards,rows,*,opposition=False):
+def simulate(solver,folder,name,cards,rows,*,opposition=False,line_impedance=None):
     """One continuous integration, including all flight and lift phases."""
     source=folder/(name+"-input.f64")
     output=folder/(name+"-motion.f64")
     if cards.shape[1] not in (9,11) or rows.shape[1:]!=(len(cards),8):
         raise ValueError("Player columns do not match anatomy")
+    header=[rows.shape[:2]]
+    flags=["--opposition"] if opposition else []
+    width=12
+    if line_impedance is not None:
+        z=np.asarray(line_impedance)
+        if opposition or z.shape!=(4,) or not np.all(np.isfinite(z)&(z>0)):
+            raise ValueError("Expected four positive line impedances for stopping fingers")
+        flags.append("--return-loss")
+        header.append(z)
+        width+=len(z)
     with source.open("xb") as stream:
         stream.write(b"FGR2" if cards.shape[1]==11 else b"FGR1")
-        for data in (rows.shape[:2], cards, rows):
+        for data in (*header, cards, rows):
             np.asarray(data,dtype="<f8").tofile(stream)
-    flags=["--opposition"] if opposition else []
     subprocess.run([solver,source,output,*flags],check=True,timeout=240)
-    result=np.memmap(output,dtype="<f8",mode="r").reshape(*rows.shape[:2],12)
+    result=np.memmap(output,dtype="<f8",mode="r").reshape(*rows.shape[:2],width)
     if not np.isfinite(result).all():
         raise ValueError("Non-finite joint history")
     return result
@@ -756,22 +765,26 @@ def vibrato(notes,stops,left,motion):
     return roll
 
 
-def string_ends(control,notes,stops,left,motion,wires,losses,*,roll=None):
+def string_ends(control,notes,stops,left,motion,wires,losses,*,roll=None,
+                pad_loss=None,nut_return=1.):
     """Frontmost stopping pad and the boundary immediately behind it.
 
     In the partial-contact approximation the fraction of the line load
     taken by the pad interpolates between a transparent point and a fixed
     one. A wave reaching the lower stop crosses the new pad twice. Retain
     the two direct returns, neglect higher internal bounces at a light
-    touch. Firm contact retains the card loss, even with a metal string.
+    touch. Optionally subtract the loaded pad loss from the card return.
+    Each pad has one load history, even when a fifth shares that contact.
     """
     count=len(control)
     length=wires[:,0]
     ratio=np.ones((count,4))
-    reflect=np.ones((count,4))
+    if not 0.<=nut_return<=1.:
+        raise ValueError("Passive nut return required")
+    reflect=np.full((count,4),nut_return,dtype=float)
     front=np.zeros((count,4))
     behind=np.ones((count,4))
-    past=np.ones((count,4))
+    past=reflect.copy()
     owner=np.full((count,4),-1,dtype=np.int32)
     if roll is None:
         roll=vibrato(notes,stops,left,motion)
@@ -798,7 +811,12 @@ def string_ends(control,notes,stops,left,motion,wires,losses,*,roll=None):
         behind[times,k]=ratio[times,k]
         past[times,k]=reflect[times,k]*(1.-bearing)**2
         # Both direct returns vanish or grow continuously with seating.
-        front[times,k]=np.exp(-2*np.pi*losses[k])*bearing
+        reflection=np.exp(-2*np.pi*losses[k])
+        if pad_loss is not None:
+            reflection=reflection-pad_loss[times,i,k]
+            if not np.all((reflection>=0.)&(reflection<=1.)):
+                raise ValueError("Loaded return outside the supported fixed-end range")
+        front[times,k]=reflection*bearing
         ratio[times,k]=1.-(pad.stop+roll[times])/length[k]
         owner[times,k]=j
         reflect[times,k]=front[times,k]

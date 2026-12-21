@@ -32,6 +32,21 @@ pub const BONES_MM: [[f64; 3]; 4] = [bones(0), bones(1), bones(2), bones(3)];
 
 include!("../../../data/anatomy/human/pressing_tissue.rs");
 
+/// Small-signal resistance (N s/m) of the supported pulp under a
+/// nonnegative normal force (N). The assumed 25 ms relaxation time
+/// multiplies the local tangent stiffness of the short-contact pad.
+pub fn pad_impedance(force: f64) -> f64 {
+    0.025 / PAD.compliance(force)
+}
+
+/// Reduction in fixed-end velocity reflection for a taut line bearing
+/// on the pad. Supply positive line impedance (N s/m). This applies to
+/// guided thread, a drive belt or a cable held against a support.
+/// The caller supplies the actual share of the wave that hits the pad.
+pub fn pad_return_loss(force: f64, line: f64) -> f64 {
+    2. * line / (line + pad_impedance(force))
+}
+
 /// One flexor and a passive return, for sliding along a surface under
 /// load. The controller supplies the instantaneous contact geometry.
 /// Use one state per digit even when a pad bears on two supports.
@@ -552,5 +567,20 @@ impl Motion {
         let after = surface.touch(system.pad, self.y, self.memory);
         self.push(system, after, dt / 2.);
         after
+    }
+}
+
+#[test]
+fn g1_held_cable_dissipates_the_incident_minus_reflected_power() {
+    for force in [0.05, 0.7, 2.4] {
+        let travel = |p| PAD.layers(p).iter().sum::<f64>();
+        let resistance = 0.025 * 2e-5 / (travel(force + 1e-5) - travel(force - 1e-5));
+        for line in [0.12, 1.7, 45.] {
+            let incident = 0.08;
+            let reflected = incident * (pad_return_loss(force, line) - 1.);
+            let flux = line * (incident * incident - reflected * reflected);
+            let heat = resistance * (incident + reflected).powi(2);
+            assert!(flux > 0. && (heat - flux).abs() < 1e-8 * flux);
+        }
     }
 }

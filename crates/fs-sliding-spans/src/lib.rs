@@ -276,6 +276,7 @@ impl LiveControl {
             // Split the player's kinetic energy between independent draws.
             let count = self.pending.count_ones();
             let mut stroke = self.draw_speed;
+            let mut crossing = f64::INFINITY;
             if let Some(hand) = self.grip.as_ref().filter(|_| self.player.enabled) {
                 let mut drag = [0.; 4];
                 for (i, s) in self.system.strings.iter().enumerate() {
@@ -286,9 +287,11 @@ impl LiveControl {
                     }
                 }
                 stroke = stroke.min(hand.cruise(self.player.gesture[0].position, drag));
+                let ([position, _], _, _) = self.player.contact();
+                crossing = hand.crossing_rate(position);
             }
             let draw = stroke / (count.max(1) as f64).sqrt();
-            if self.player.enabled && self.player.step(stroke, self.pressure).is_none() {
+            if self.player.enabled && self.player.step(stroke, self.pressure, crossing).is_none() {
                 return false;
             }
             // Independent draws can give the top voice more speed.
@@ -579,6 +582,19 @@ pub extern "C" fn anticipate_grip() -> bool {
         };
         hand.anticipate = true;
         true
+    })
+}
+
+/// Optional wrist speed (m/s) and reach beyond the thumb (m). Configure
+/// on a mounted, resting grip. The same limit survives free decay.
+#[unsafe(no_mangle)]
+pub extern "C" fn crossing_speed(speed: f64, reach: f64) -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        engine
+            .as_mut()
+            .filter(|v| !v.active)
+            .and_then(|v| v.grip.as_mut())
+            .is_some_and(|hand| hand.limit_crossing(speed, reach))
     })
 }
 

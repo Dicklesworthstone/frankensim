@@ -142,7 +142,14 @@ orientation in the stroke plane. The joint Jacobians limit draw speed
 and determine the effective moving mass. The drive is limited to 42 N.
 Opposite tangential impulses from both hair strips on all four strings
 enter the next arm step. Internal hair momentum is neglected in this
-feedback. Bridge crossing is a separate rate-limited rotation.
+feedback. Bridge crossing is a separate rate-limited rotation. A mounted
+grip can request `crossing_speed(speed, reach)` at rest. In addition to
+the 58 spacings/s limit, the angular increment times the longest lever
+to the thumb plus the wrist extension (0 to 0.2 m) may cover at most
+`speed * dt` metres. The angle bound is the largest adjacent interval
+in the admitted grip. This limits the sweep component of speed only.
+Travel along the band, vertical clearance and finger motion are separate.
+Without this request the original crossing rate applies.
 
 All remaining masses, stiffnesses, limits, posture, spacing and control
 parameters in `src/player.rs` are modeling assumptions. The diagrams

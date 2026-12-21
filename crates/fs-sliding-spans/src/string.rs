@@ -902,7 +902,7 @@ impl StringState {
             // tangent stiffness times a relaxation time as an impedance.
             let p = g.pad_force;
             if p > 0. {
-                let loss = |f| 2. * self.z / (self.z + super::player::pad_impedance(f));
+                let loss = |f| fs_biomech::press::pad_return_loss(f, self.z);
                 self.damping = self.damping.max(loss(p));
                 self.bearing = g.seating;
                 let twist = |force| {

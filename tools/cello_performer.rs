@@ -9,7 +9,7 @@ fs-biomech = { path = "../crates/fs-biomech" }
 //! only of link cards, prepared postures, contact geometry and recruitment
 //! targets. No note name, string frequency or audio ever enters this solve.
 
-use fs_biomech::press::{Finger, Motion, Surface};
+use fs_biomech::press::{Finger, Motion, Surface, pad_return_loss};
 use std::fs::File;
 use std::io::{self, BufReader, BufWriter, Read, Write};
 
@@ -43,6 +43,7 @@ fn main() -> io::Result<()> {
     let mut input = BufReader::new(File::open(names.next().expect("input"))?);
     let path = names.next().expect("output");
     let opposition = names.next_if(|key| key == "--opposition").is_some();
+    let loaded = names.next_if(|key| key == "--return-loss").is_some();
     assert!(names.next().is_none());
     let mut format = [0; 4];
     input.read_exact(&mut format)?;
@@ -57,6 +58,17 @@ fn main() -> io::Result<()> {
         }
     };
     let [frames, channels] = row(&mut input)?;
+    // Optional four line impedances, N s/m. Keep the original motion
+    // columns and append one reflection loss per line to each press.
+    let lines = loaded.then(|| row::<4>(&mut input)).transpose()?;
+    if let Some(z) = lines
+        && (opposition || z.iter().any(|x| *x <= 0.))
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected positive line impedances on pressing digits",
+        ));
+    }
     // The span solver admits twenty minutes sampled every millisecond.
     // Include the position at the end of the last interval.
     assert!(frames.fract() == 0. && (1.0..=1_200_001.).contains(&frames));
@@ -124,6 +136,12 @@ fn main() -> io::Result<()> {
             ] {
                 assert!(value.is_finite());
                 output.write_all(&value.to_le_bytes())?;
+            }
+            if let Some(z) = lines {
+                for line in z {
+                    let loss = pad_return_loss(touch.force, line);
+                    output.write_all(&loss.to_le_bytes())?;
+                }
             }
         }
     }

@@ -64,6 +64,9 @@ pub struct Grip {
     arm: [f64; 4],
     pub from_handle: bool,
     pub anticipate: bool,
+    // Wrist speed divided by the largest plane interval, and the
+    // additional reach beyond the opposing thumb (m).
+    sweep: Option<(f64, f64)>,
     limit: f64,
     opposition: [f64; 2],
     angle: [f64; 4],
@@ -122,6 +125,7 @@ impl Grip {
             }),
             from_handle,
             anticipate: false,
+            sweep: None,
             limit,
             opposition: [rest, share],
             angle: card[6..10].try_into().ok()?,
@@ -148,6 +152,32 @@ impl Grip {
             -position
         };
         self.arm[i] + travel
+    }
+
+    pub fn limit_crossing(&mut self, speed: f64, reach: f64) -> bool {
+        let step = self
+            .angle
+            .windows(2)
+            .map(|p| (p[1] - p[0]).abs())
+            .fold(0., f64::max);
+        let scaled = speed / step;
+        if !scaled.is_finite() || scaled <= 0. || !(0.0..=0.2).contains(&reach) {
+            return false;
+        }
+        self.sweep = Some((scaled, reach));
+        true
+    }
+
+    /// Limit the tangential component of wrist velocity. Use the
+    /// longest lever during a change, including a reversal of mounting.
+    pub fn crossing_rate(&self, position: f64) -> f64 {
+        let Some((scaled, reach)) = self.sweep else {
+            return f64::INFINITY;
+        };
+        let radius = (0..4)
+            .map(|i| self.bearing(i, position).abs())
+            .fold(0., f64::max);
+        scaled / (radius + reach)
     }
 
     /// Steady draw supported by the available moment. The player plans
