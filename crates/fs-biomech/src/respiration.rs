@@ -24,6 +24,12 @@ pub struct OralMotion {
     pub outflow_m3_s: f64,
     pub reserve_m3: f64,
     pub descent_m: f64,
+    pub left_m3: f64,
+    pub right_m3: f64,
+    pub airway_m2: f64,
+    pub corners_m2: f64,
+    pub upper_inward_m: f64,
+    pub lower_inward_m: f64,
 }
 
 impl FreeBreath {
@@ -128,6 +134,12 @@ impl FreeBreath {
             outflow_m3_s: outflow / 48.,
             reserve_m3: self.body.volume_m3(),
             descent_m: self.body.lungs.descent(),
+            left_m3: self.body.lungs.left,
+            right_m3: self.body.lungs.right,
+            airway_m2: self.body.mouth.airway,
+            corners_m2: self.body.mouth.corners,
+            upper_inward_m: self.body.mouth.upper.inward,
+            lower_inward_m: self.body.mouth.lower.inward,
         })
     }
 }
@@ -227,6 +239,8 @@ mod tests {
             assert_eq!(u.intake_m3_s * u.outflow_m3_s, 0.);
             reserve += 0.001 * (u.intake_m3_s - u.outflow_m3_s);
             assert!((u.reserve_m3 - reserve).abs() < 1e-14);
+            assert_eq!(u.left_m3 + u.right_m3, u.reserve_m3);
+            assert!((u.gap_m + u.upper_inward_m + u.lower_inward_m - 0.001).abs() < 1e-14);
             if i == 130 || i == 450 {
                 let loss = |a: f64| 0.5 * card[15] * (u.outflow_m3_s / a).powi(2);
                 let drops =
@@ -235,9 +249,11 @@ mod tests {
             }
             if i == 210 {
                 assert!(u.contact_n > 0. && u.gap_m < 0.001 && u.outflow_m3_s == 0.);
+                assert_eq!((u.airway_m2, u.corners_m2), (0., 0.));
             }
             if i == 600 {
                 assert!(u.jaw_rad > 0. && u.intake_m3_s > 0. && u.contact_n == 0.);
+                assert!(u.airway_m2 > 0. && u.corners_m2 > 0.);
             }
         }
     }

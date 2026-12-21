@@ -1,11 +1,34 @@
 //! Reduced digit on a spring-loaded touchpiece. SI units. No score,
 //! pitches, microphone, or acoustic feedback enter this controller.
 use fs_biomech::flexion::{Opening, Press, TravelLimits};
+use fs_biomech::respiration::OralMotion;
 use fs_control::actuators::muscle::MuscleDynParams;
 
 const DT: f64 = 0.00025;
 const THROW: f64 = 0.003;
 const GAP: f64 = 0.0003;
+
+/// Identical knot order for the native performance and live keyboard.
+pub fn airways(m: OralMotion) -> [f64; 16] {
+    [
+        m.upstream_pa,
+        m.outlet_pa,
+        m.gap_m,
+        m.blade_m,
+        m.contact_n,
+        m.jaw_rad,
+        m.intake_m3_s,
+        m.outflow_m3_s,
+        m.reserve_m3,
+        m.descent_m,
+        m.left_m3,
+        m.right_m3,
+        m.airway_m2,
+        m.corners_m2,
+        m.upper_inward_m,
+        m.lower_inward_m,
+    ]
+}
 
 fn digit(i: usize) -> Press {
     let (scale, _, preload) = ACTION[i];

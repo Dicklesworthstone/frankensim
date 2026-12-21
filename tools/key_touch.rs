@@ -11,11 +11,42 @@ mod touch;
 
 use std::io::{self, Read, Write};
 
+// FreeBreath card, then one (oral pressure, blade activation, slot
+// height, width) per millisecond. SI, f64 LE. No score data.
+fn blow(bytes: &[u8]) -> io::Result<()> {
+    if bytes.len() <= 128 || !(bytes.len() - 128).is_multiple_of(32) {
+        return Err(io::Error::other("expected body card and drive quadruples"));
+    }
+    let mut values = bytes
+        .chunks_exact(8)
+        .map(|v| f64::from_le_bytes(v.try_into().unwrap()));
+    let card = std::array::from_fn(|_| values.next().unwrap());
+    let mut body = fs_biomech::respiration::FreeBreath::new(card)
+        .ok_or_else(|| io::Error::other("invalid respiratory mechanics"))?;
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    while let Some(head) = values.next() {
+        let [activation, gap, width] = std::array::from_fn(|_| values.next().unwrap());
+        let motion = body
+            .advance_ms(head, activation, gap, width)
+            .map_err(io::Error::other)?;
+        for v in touch::airways(motion) {
+            out.write_all(&v.to_le_bytes())?;
+        }
+    }
+    out.flush()
+}
+
 fn main() -> io::Result<()> {
     let mut input = Vec::new();
     io::stdin()
         .take(128 * 1024 * 1024 + 1)
         .read_to_end(&mut input)?;
+    if input.len() > 128 * 1024 * 1024 {
+        return Err(io::Error::other("player input exceeds 128 MiB"));
+    }
+    if std::env::args().nth(1).as_deref() == Some("--blow") {
+        return blow(&input);
+    }
     if input.is_empty() || !input.len().is_multiple_of(84) {
         return Err(io::Error::other("expected 21 f32 values per millisecond"));
     }
