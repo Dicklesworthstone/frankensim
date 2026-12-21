@@ -44,6 +44,7 @@ mod port_receiver;
 
 /// Rigid cylindrical pressure modes, aperture averages and wall dissipation.
 pub mod cylinder;
+pub mod pressure_basis;
 
 pub use fs_material::gas::GasState;
 pub use fs_material::plane_stress_viscosity::PlaneStressViscosity;

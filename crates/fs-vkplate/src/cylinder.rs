@@ -3,8 +3,10 @@
 //! on the positive end, with the opposite face at z = −depth. The spatially
 //! uniform mode belongs to the lumped [crate::Cavity].
 
+pub use crate::pressure_basis::{MAX_MODES, MAX_PROJECTION_COEFFICIENTS};
+use crate::pressure_basis::{PressureBasis, PressureMode, WallIntegrals};
 use crate::radiation::bessel_j;
-use crate::{AirLayers, AirModes, GasState, Instrument, Port};
+use crate::{GasState, Instrument, Port};
 use std::f64::consts::PI;
 
 /// One acoustic mode of a rigid closed cylinder of radius `a` and depth `L`:
@@ -68,8 +70,6 @@ pub fn bessel_jprime_zeros(m: usize, x_max: f64) -> Vec<f64> {
 
 /// The work limits are independent of the physical geometry or medium.
 pub const MAX_RADIAL_ARGUMENT: f64 = 128.0;
-pub const MAX_MODES: usize = 65_536;
-pub const MAX_PROJECTION_COEFFICIENTS: usize = 16_777_216;
 
 /// Geometry in metres. The gas and truncation frequency are supplied by the caller.
 #[derive(Clone, Copy, Debug)]
@@ -232,56 +232,24 @@ pub fn cylinder_mode_wall_sigma(
     depth: f64,
     gas: &GasState,
 ) -> Result<f64, String> {
-    let (viscous, thermal, scale) = cylinder_mode_wall_terms(md, radius, depth, gas)?;
+    let (viscous, thermal, scale) = wall_integrals(md, radius, depth)?.terms(md.omega, gas)?;
     Ok((viscous + thermal) / scale)
 }
 
 /// Contributions to sigma [1/s] from tangential velocity (kinetic energy) and
-/// pressure (potential energy). [AirLayers] steps each share with its half-order law.
+/// pressure (potential energy). [crate::AirLayers] steps each share with its half-order law.
 pub fn cylinder_mode_wall_sigma_parts(
     md: &CylinderAirMode,
     radius: f64,
     depth: f64,
     gas: &GasState,
 ) -> Result<(f64, f64), String> {
-    let (viscous, thermal, scale) = cylinder_mode_wall_terms(md, radius, depth, gas)?;
+    let (viscous, thermal, scale) = wall_integrals(md, radius, depth)?.terms(md.omega, gas)?;
     Ok((viscous / scale, thermal / scale))
 }
 
-/// The wall-loss integrals of Eq. (10-4.16) and their common divisor `2 rho int psi^2 dV`.
-fn cylinder_mode_wall_terms(
-    md: &CylinderAirMode,
-    radius: f64,
-    depth: f64,
-    gas: &GasState,
-) -> Result<(f64, f64, f64), String> {
-    let (rho, c) = (gas.density, gas.sound_speed);
-    let (mu, kap, cp, gamma) = (
-        gas.dynamic_viscosity,
-        gas.thermal_conductivity,
-        gas.specific_heat_cp,
-        gas.gamma,
-    );
-    for (name, v) in [("dynamic viscosity", mu), ("thermal conductivity", kap)] {
-        if !(v.is_finite() && v >= 0.0) {
-            return Err(format!(
-                "cavity wall loss: the gas record's {name} {v} must be finite and not negative"
-            ));
-        }
-    }
-    if !(rho.is_finite()
-        && rho > 0.0
-        && c.is_finite()
-        && c > 0.0
-        && cp.is_finite()
-        && cp > 0.0
-        && gamma.is_finite()
-        && gamma >= 1.0)
-    {
-        return Err(format!(
-            "cavity wall loss: gas density {rho}, sound speed {c}, c_p {cp}, gamma {gamma} out of range"
-        ));
-    }
+/// Spatial integrals for the wall-loss law of Eq. (10-4.16).
+fn wall_integrals(md: &CylinderAirMode, radius: f64, depth: f64) -> Result<WallIntegrals, String> {
     let m = md.m as f64;
     let axial_only = md.m == 0 && md.n == 0;
     if !(radius > 0.0
@@ -321,14 +289,11 @@ fn cylinder_mode_wall_terms(
     let surface_sq = jm2 * radius * theta * zc + 2.0 * rr * theta;
     let surface_grad = jm2 * radius * theta * ((m / radius).powi(2) * zc + kz * kz * zs)
         + 2.0 * kr * kr * rr * theta;
-    let w = md.omega;
-    let viscous = (c / w).powi(2) * (w * rho * mu / 2.0).sqrt() * surface_grad;
-    let thermal = (gamma - 1.0) * (w * rho * kap / (2.0 * cp)).sqrt() * surface_sq;
-    let scale = 2.0 * rho * volume_sq;
-    if !(scale.is_finite() && scale > 0.0 && ((viscous + thermal) / scale).is_finite()) {
-        return Err("cavity wall loss: nonrepresentable energy or decay rate".into());
-    }
-    Ok((viscous, thermal, scale))
+    Ok(WallIntegrals {
+        volume_sq,
+        surface_sq,
+        surface_grad,
+    })
 }
 
 impl Cylinder {
@@ -336,7 +301,7 @@ impl Cylinder {
     /// planar end patches. Their z coordinates and outward normals determine
     /// the axial phase. A fixed end contributes no moving patches. The optional
     /// vent contributes its area-mean shape to the same reciprocal projection.
-    /// Returns the new [AirModes] index and basis in solver order.
+    /// Returns the new [crate::AirModes] index and basis in solver order.
     ///
     /// This must precede the first step. A failed preparation leaves the
     /// trajectory, vent inertia and all existing pressure bases unchanged.
@@ -347,194 +312,111 @@ impl Cylinder {
         f_max: f64,
         wall_loss: bool,
     ) -> Result<(usize, Vec<CylinderAirMode>), String> {
-        if ins.step_index != 0 || ins.contact_failure.is_some() {
-            return Err(
-                "cavity modes: attach the pressure basis before the first integration step".into(),
-            );
-        }
-        let cavity = ins
-            .cavities
-            .get(index)
-            .ok_or("cavity modes: missing cavity")?;
         let Self {
             radius: a,
             depth: l,
         } = self;
         let volume = PI * a * a * l;
-        if !cavity.volume.is_finite()
-            || (cavity.volume - volume).abs() > 64.0 * f64::EPSILON * volume
-        {
-            return Err("cavity modes: uniform and modal volumes must agree".into());
-        }
+        let cavity = PressureBasis::cavity(ins, index, volume)?;
         if !ins.rate.is_finite() || f_max >= 0.5 * ins.rate {
             return Err("cavity modes: cutoff must be below the solver Nyquist frequency".into());
         }
-        if cavity.heads.is_empty() && cavity.port.is_none() {
-            return Err("cavity modes: no moving boundary or vent".into());
-        }
-        let mut ends = Vec::new();
         for &body in &cavity.heads {
-            let b = ins
-                .bodies
-                .get(body)
-                .ok_or("cavity modes: missing surface")?;
+            let b = &ins.bodies[body];
             let far = b.facing == -1.0;
             let z = if far { -l } else { 0.0 };
             if b.facing.abs() != 1.0
                 || !b.origin.iter().all(|x| x.is_finite())
                 || (b.origin[2] - z).abs() > 64.0 * f64::EPSILON * l
-                || !(b.h.is_finite() && b.h > 0.0 && b.n > 0)
                 || b.xy.len() != b.n
                 || b.xy.iter().any(|xy| {
                     let r = (b.origin[0] + xy[0]).hypot(b.origin[1] + xy[1]);
                     !r.is_finite() || r > a + 0.5 * b.h
                 })
-                || ends.iter().any(|&(id, _)| id == body)
             {
                 return Err(
                     "cavity modes: expected distinct outward surfaces on the cylinder ends".into(),
                 );
             }
-            ends.push((body, far));
         }
-        if ins.air_modes.iter().any(|air| {
-            air.ports.iter().any(|(c, _)| *c == index)
-                || (!ends.is_empty()
-                    && air.heads.len() == ends.len()
-                    && air.heads.iter().all(|(id, _, _)| cavity.heads.contains(id)))
-        }) {
-            return Err("cavity modes: attach the pressure basis only once".into());
-        }
-        let gas = &ins.gas;
-        let (rho, c) = (gas.density, gas.sound_speed);
-        let modes = self.modes(c, f_max)?;
+        let modes = self.modes(ins.gas.sound_speed, f_max)?;
         if modes.is_empty() {
             return Err(format!("cavity modes: none below {f_max} Hz"));
         }
-        let mut ports = vec![];
-        if let Some(port) = &cavity.port {
+        let aperture = if let Some(port) = &cavity.port {
             if !port.area.is_finite()
                 || port.area <= 0.0
-                || !port.length.is_finite()
-                || port.length <= 0.0
-                || !port.interior_end_correction.is_finite()
-                || port.interior_end_correction < 0.0
-                || port.length - port.interior_end_correction <= 0.0
                 || !port.pos.iter().all(|x| x.is_finite())
                 || (port.pos[2] + l).abs() > 64.0 * f64::EPSILON * l
                 || port.pos[0].hypot(port.pos[1]) + (port.area / PI).sqrt() > a
             {
                 return Err("cavity modes: the circular vent must fit the negative end and have positive area and inertance length".into());
             }
-            let shape: Vec<f64> = modes
-                .iter()
-                .map(|mode| cylinder_port_shape(mode, a, port))
-                .collect();
-            if shape.iter().any(|g| !g.is_finite()) {
-                return Err("cavity modes: vent pressure projection is not representable".into());
-            }
-            ports.push((index, shape));
-        }
-        // Axial orders share one transverse shape. Preserve first-occurrence
-        // order in all products and store the parity of each mode separately.
-        let nm = modes.len();
-        let mut keys = vec![];
-        let mut transverse = std::collections::BTreeMap::new();
-        let shape = modes
-            .iter()
-            .map(|md| {
-                *transverse.entry((md.m, md.n, md.sine)).or_insert_with(|| {
-                    keys.push((md.m, md.sine, md.alpha));
-                    keys.len() - 1
-                })
-            })
-            .collect();
-        let ns = keys.len();
-        let mut heads = vec![];
-        let mut budget = MAX_PROJECTION_COEFFICIENTS;
-        for (body, far) in ends {
-            let b = &ins.bodies[body];
-            budget = budget
-                .checked_sub(ns.saturating_mul(b.n).saturating_add(nm))
-                .ok_or("cavity modes: projection exceeds coefficient budget")?;
-            let mut g = vec![0.0; ns * b.n];
-            for (s, &(m, sine, alpha)) in keys.iter().enumerate() {
-                for i in 0..b.n {
-                    let (x, y) = (b.origin[0] + b.xy[i][0], b.origin[1] + b.xy[i][1]);
-                    let r = (x * x + y * y).sqrt().min(a);
-                    let th = y.atan2(x);
-                    let ang = if m == 0 {
-                        1.0
-                    } else if sine {
-                        (m as f64 * th).sin()
-                    } else {
-                        (m as f64 * th).cos()
-                    };
-                    g[s * b.n + i] = b.h * b.h * bessel_j(m, alpha * r / a) * ang;
-                }
-            }
-            if !g.iter().all(|v| v.is_finite()) {
-                return Err("cavity modes: nonrepresentable pressure projection".into());
-            }
-            let sign = modes
-                .iter()
-                .map(|md| if far && md.p % 2 == 1 { -1.0 } else { 1.0 })
-                .collect();
-            heads.push((body, g, sign));
-        }
-        let k = 1.0 / ins.rate;
-        let kappa: Vec<f64> = modes
-            .iter()
-            .map(|md| rho * c * c / (volume * md.lambda))
-            .collect();
-        let wt2: Vec<f64> = modes
-            .iter()
-            .map(|md| (2.0 - 2.0 * (md.omega * k).cos()) / (k * k))
-            .collect();
-        if kappa
-            .iter()
-            .chain(&wt2)
-            .any(|v| !v.is_finite() || *v <= 0.0)
-        {
-            return Err("cavity modes: nonrepresentable stiffness or modal clock".into());
-        }
-        let mut sigma = vec![];
-        let layers = if wall_loss {
-            let (mut sv, mut st) = (Vec::with_capacity(nm), Vec::with_capacity(nm));
-            for md in &modes {
-                let (v, t, scale) = cylinder_mode_wall_terms(md, a, l, gas)?;
-                sigma.push((v + t) / scale);
-                sv.push(v / scale);
-                st.push(t / scale);
-            }
             Some(
-                AirLayers::new(k, &kappa, &wt2, &sv, &st)
-                    .map_err(|e| format!("cavity wall loss: {e}"))?,
+                modes
+                    .iter()
+                    .map(|mode| cylinder_port_shape(mode, a, port))
+                    .collect(),
             )
         } else {
             None
         };
-        // Mode m contributes kappa_m g_m^2 / wt2_m to vent inertia. Remove
-        // the inner correction once, after all fallible admission, to avoid
-        // counting the same air twice as the pressure basis converges.
-        if let Some(port) = &mut ins.cavities[index].port {
-            port.length -= port.interior_end_correction;
-            port.interior_end_correction = 0.0;
-        }
-        let slot = ins.air_modes.len();
-        ins.air_modes.push(AirModes {
-            kappa,
-            wt2,
-            shape,
-            heads,
-            ports,
-            sigma,
-            layers,
-            x: vec![0.0; nm],
-            xp: vec![0.0; nm],
-            y: vec![0.0; nm],
-            q: vec![0.0; ns],
-        });
+        // Axial orders share one transverse shape. Preserve first-occurrence
+        // order in all products and store the parity of each mode separately.
+        let mut keys = vec![];
+        let mut transverse = std::collections::BTreeMap::new();
+        let projected = modes
+            .iter()
+            .map(|md| PressureMode {
+                omega: md.omega,
+                mean_square: md.lambda,
+                shape: *transverse.entry((md.m, md.n, md.sine)).or_insert_with(|| {
+                    keys.push((md.m, md.sine, md.alpha));
+                    keys.len() - 1
+                }),
+            })
+            .collect();
+        let walls = if wall_loss {
+            Some(
+                modes
+                    .iter()
+                    .map(|md| wall_integrals(md, a, l))
+                    .collect::<Result<_, _>>()?,
+            )
+        } else {
+            None
+        };
+        let basis = PressureBasis {
+            volume,
+            modes: projected,
+            aperture,
+            walls,
+        };
+        let slot = basis.attach(
+            ins,
+            index,
+            |b, s, i| {
+                let (m, sine, alpha) = keys[s];
+                let (x, y) = (b.origin[0] + b.xy[i][0], b.origin[1] + b.xy[i][1]);
+                let r = (x * x + y * y).sqrt().min(a);
+                let th = y.atan2(x);
+                let ang = if m == 0 {
+                    1.0
+                } else if sine {
+                    (m as f64 * th).sin()
+                } else {
+                    (m as f64 * th).cos()
+                };
+                b.h * b.h * bessel_j(m, alpha * r / a) * ang
+            },
+            |b, m| {
+                if b.facing == -1.0 && modes[m].p % 2 == 1 {
+                    -1.0
+                } else {
+                    1.0
+                }
+            },
+        )?;
         Ok((slot, modes))
     }
 }

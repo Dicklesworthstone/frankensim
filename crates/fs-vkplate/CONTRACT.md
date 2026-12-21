@@ -62,6 +62,18 @@ remains a separate surface law.
 - The Bessel basis in `fs-math/src/special/disk_modes.rs` is shared by the plate loading and both BEM table producers. Its finite-order Miller recurrence is scoped to the tabulated disk modes. The circular waveguide test checks two cutoff roots and angular parity.
 - `live::Live::launch_probe` accepts a normal traction patch by node and weight. The weights are nonnegative and sum to one. They serve as both a displacement trace and its work-conjugate force map. The interactive `strike` wrapper applies its own pointer bounds before using this same connection.
 - `read_pressure` continues native assemblies through silent free flight. Browser presets opt into suspension after sustained quiet to conserve their worklet budget.
+- `pressure_basis::PressureBasis` accepts nonuniform pressure modes in
+  rad/s, their volume mean squares and boundary integrals in m². One
+  projection maps outward displacements to volume and pressure back to
+  nodal force. Modes can share a boundary shape with different signed
+  multipliers per surface. A vent needs a signed aperture mean for each
+  mode. Optional wall integrals use the same energy normalization. The
+  projection and the stability calculation's Gram matrices each have a
+  16,777,216 coefficient budget. G1/G3 check the two piston reactions
+  and air motion of a rectangular chamber under a change of mode scale.
+  G0 checks that failed preparation preserves vent inertia. The caller
+  supplies orthogonal eigenfunctions, wall geometry and truncation and
+  checks coupled stability before stepping.
 - `cylinder::Cylinder` computes the rigid-wall pressure basis, the Pierce viscous and thermal wall integrals and the area-mean pressure on a circular vent. `attach` takes the index of a lumped cavity, derives axial phase from each moving end surface and replaces the vent's inner end correction exactly once. Dimensions are metres. The frequency cutoff is in Hz and below the time step's Nyquist limit. Preparation admits at most 65,536 modes, radial argument 128 and 16,777,216 projection coefficients. The G1 calibration-tube case checks the first two axial frequencies, pressure parity and reaction on one moving end. These are reduced linear acoustics with rigid isothermal wall layers and staircase area quadrature.
 - Core solver (`src/lib.rs`): `Body`, `Instrument`, `PlateSpec`, `Mic`, `standard_gas()`, stability admission (`stability()`), stepping (`step`, `try_step`), and discrete energy / dissipation accounts (`discrete_energy`, `dissipated_j`, etc.).
 - Kit presets and sourced assemblies (`src/kit.rs`, `src/kit_card.rs`): drum and cymbal builders, printed-weight shell scaling, cavity-mode and causal-vent attachments (`attach_cavity_modes`, `attach_baffled_vent_radiation`, `attach_shell_radiation`). All hardcoded drum, cymbal, snare-wire, alloy, striker/rim interface, and Skrodzka (2006) Table 1 preset tables are loaded bit-for-bit via `OnceLock` / `LazyLock` from `data/instruments/descriptions/kit/salamander-kit.preset.tsv` (`frankensim.instrument-preset.v1`) with per-row canonical provenance classes (`tests/preset_cards.rs`).
