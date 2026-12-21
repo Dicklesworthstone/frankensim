@@ -41,7 +41,7 @@ pub mod loewner;
 /// Multiport impedances with shared poles: fit, realization, passivity.
 pub mod mimo;
 pub mod model;
-/// One-way, data-only acoustic observation FIRs; no passivity constraint.
+/// One-way observations from sampled transfer functions or FIR kernels.
 pub mod observation;
 pub mod passivity;
 /// Passive frequency-dependent boundary loss with retained relaxation histories.

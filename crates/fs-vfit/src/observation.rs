@@ -1,5 +1,7 @@
-//! Causal MIMO observation FIR data and replay. These filters never return a
-//! reaction force or assert positive realness: observation is outside the loop.
+//! One-way measurements. Signed observations can have either polarity and
+//! carry no positive-realness claim. They supply no reaction to the source.
+use crate::discretize::{DiscreteStateSpace, DiscretizeError, bilinear_state_space};
+use crate::vf::{FitOptions, VfError, WeightPreset, vector_fit_transfer};
 use fs_math::{
     c64::C64,
     det,
@@ -35,6 +37,160 @@ pub const MAX_OBSERVATION_ENTRIES: usize = 4_194_304;
 pub const MAX_OBSERVATION_INPUTS: usize = 4096;
 /// Output components cap.
 pub const MAX_OBSERVATION_OUTPUTS: usize = 256;
+
+/// One discrete sensor response and its errors on withheld frequencies.
+#[derive(Debug, Clone)]
+pub struct SampledTransfer {
+    pub filter: DiscreteStateSpace,
+    /// Largest magnitude on the training grid, in the input transfer units.
+    pub training_peak: f64,
+    /// Maximum absolute complex error divided by the training peak.
+    pub peak_error: f64,
+    /// RMS complex error divided by the same peak.
+    pub rms_error: f64,
+}
+
+#[derive(Debug)]
+pub enum ObservationFitError {
+    Invalid(&'static str),
+    Fit(VfError),
+    Realization(DiscretizeError),
+}
+
+impl core::fmt::Display for ObservationFitError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::Invalid(reason) => f.write_str(reason),
+            Self::Fit(e) => e.fmt(f),
+            Self::Realization(e) => e.fmt(f),
+        }
+    }
+}
+
+impl std::error::Error for ObservationFitError {}
+
+/// Identify a stable, proper transfer with signed feedthrough at a given clock.
+/// Input phasors use exp(−iωt), with ω in rad/s. Even indices determine **all**
+/// fit parameters. Odd indices measure the frozen filter on the physical clock.
+/// The caller supplies accuracy limits and any independent order selection.
+///
+/// # Errors
+/// Rejects invalid or over-budget grids, failed fits and nonfinite errors.
+/// A zero training response admits only an identically zero observation.
+pub fn fit_interleaved(
+    omega: &[f64],
+    values: &[C64],
+    dt_s: f64,
+    order: usize,
+    iterations: usize,
+) -> Result<SampledTransfer, ObservationFitError> {
+    use ObservationFitError::{Fit, Invalid, Realization};
+    let training = omega.len().div_ceil(2);
+    // Bound the largest relaxed least-squares system before allocating it.
+    if omega.len() != values.len()
+        || omega.len() < 5
+        || order == 0
+        || order > training
+        || iterations == 0
+        || 2 * training + 1 > MAX_OBSERVATION_ENTRIES / (2 * order + 3)
+        || !dt_s.is_finite()
+        || dt_s <= 0.0
+        || omega.iter().enumerate().any(|(i, &w)| {
+            !w.is_finite()
+                || w <= 0.0
+                || w * dt_s >= core::f64::consts::PI
+                || (i > 0 && w <= omega[i - 1])
+        })
+        || values
+            .iter()
+            .any(|v| !v.re.is_finite() || !v.im.is_finite())
+    {
+        return Err(Invalid("invalid sampled observation grid, order or clock"));
+    }
+    // Oppositely wired sensors must give the same normalized pole problem.
+    let anchor = values
+        .iter()
+        .step_by(2)
+        .max_by(|a, b| a.abs().total_cmp(&b.abs()))
+        .ok_or(Invalid("empty training grid"))?;
+    let peak = anchor.abs();
+    if !peak.is_finite() {
+        return Err(Invalid("observation scale overflow"));
+    }
+    if peak == 0.0 {
+        if values.iter().any(|v| v.re != 0.0 || v.im != 0.0) {
+            return Err(Invalid(
+                "zero training response with nonzero withheld response",
+            ));
+        }
+        return Ok(SampledTransfer {
+            filter: DiscreteStateSpace {
+                n: 0,
+                a: vec![],
+                b: vec![],
+                c: vec![],
+                d: 0.0,
+                e_leftover: 0.0,
+                t_s: dt_s,
+            },
+            training_peak: 0.0,
+            peak_error: 0.0,
+            rms_error: 0.0,
+        });
+    }
+    let sign = if anchor.re.abs() >= anchor.im.abs() {
+        anchor.re
+    } else {
+        anchor.im
+    };
+    let scale = peak.copysign(sign);
+    // Tustin maps each observed frequency to a different analog frequency.
+    // Conjugate for the fitting convention s = +iω.
+    let warped: Vec<_> = omega
+        .iter()
+        .step_by(2)
+        .map(|w| 2.0 / dt_s * det::tan(w * dt_s / 2.0))
+        .collect();
+    let response: Vec<_> = values
+        .iter()
+        .step_by(2)
+        .map(|v| C64::new(v.re / scale, -v.im / scale))
+        .collect();
+    let options = FitOptions {
+        order,
+        iterations,
+        weights: WeightPreset::Uniform,
+        fit_d: true,
+        fit_e: false,
+    };
+    let fit = vector_fit_transfer(&warped, &response, &options).map_err(Fit)?;
+    if !fit.model.is_stable() || fit.model.e != 0.0 || !fit.report.weighted_rms.is_finite() {
+        return Err(Invalid("observation fit must be finite, stable and proper"));
+    }
+    let mut filter = bilinear_state_space(&fit.model, dt_s, 0.0).map_err(Realization)?;
+    for c in &mut filter.c {
+        *c *= scale;
+    }
+    filter.d *= scale;
+    filter.try_runtime().map_err(Realization)?;
+    let mut peak_error = 0.0_f64;
+    let mut square = 0.0;
+    for i in (1..omega.len()).step_by(2) {
+        let actual = filter.eval(omega[i]).map_err(Realization)?.conj();
+        let error = (actual - values[i]).abs() / peak;
+        peak_error = peak_error.max(error);
+        square += error * error;
+    }
+    if !square.is_finite() {
+        return Err(Invalid("nonfinite withheld observation error"));
+    }
+    Ok(SampledTransfer {
+        filter,
+        training_peak: peak,
+        peak_error,
+        rms_error: (square / (omega.len() / 2) as f64).sqrt(),
+    })
+}
 
 /// One source-to-receiver-component kernel. Fractional propagation belongs to
 /// the taps, not to an unaccounted allpass. The integer prefix is exact.

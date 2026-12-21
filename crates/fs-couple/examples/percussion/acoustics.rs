@@ -21,8 +21,8 @@ use fs_exec::CancelGate;
 use fs_math::{c64::C64, det};
 use fs_plate::{ModePair, shell::head::TensionedDisk};
 use fs_plate::shell::reduction::radiation::ShellRadiationSurface;
-use fs_vfit::discretize::{DelayedFilter, DigitalFilter, DiscreteStateSpace, DiscreteStateSpaceRuntime, bilinear_state_space};
-use fs_vfit::vf::{FitOptions, WeightPreset, vector_fit_transfer};
+use fs_vfit::discretize::{DelayedFilter, DigitalFilter, DiscreteStateSpace, DiscreteStateSpaceRuntime};
+use fs_vfit::observation::fit_interleaved;
 use std::collections::BTreeMap;
 
 pub const OUTPUT_RATE: u32 = 48_000;
@@ -235,60 +235,19 @@ fn check_closed(tris:&[[usize;3]])->Result<(),Error> {
 fn acceleration_fields(weights:&[Vec<f64>],omega:f64)->Vec<Vec<C64>> {
     weights.iter().map(|row|row.iter().map(|v|C64::new(0.0,v/omega)).collect()).collect()
 }
+#[cfg(test)]
 fn zero_filter(dt:f64)->DiscreteStateSpace {
     DiscreteStateSpace{n:0,a:vec![],b:vec![],c:vec![],d:0.0,e_leftover:0.0,t_s:dt}
 }
-/// Fit only even-index samples. Odd frequencies are never supplied to fs-vfit.
+/// Only even indices train the filter. The outer order selection holds
+/// back a further independent set of frequencies for its final audit.
 fn fit_observer(omega:&[f64],values:&[C64],dt:f64,order:usize)->Result<(DiscreteStateSpace,f64,f64),Error> {
-    if omega.len()!=values.len() || omega.len()<5 || !dt.is_finite() || dt<=0.0
-        || omega.iter().enumerate().any(|(i,w)| !w.is_finite() || *w<=0.0 || *w*dt>=std::f64::consts::PI
-            || (i>0 && *w<=omega[i-1]))
-        || values.iter().any(|v|!v.re.is_finite() || !v.im.is_finite()) {
-        return Err("observer samples must be finite, ordered and below Nyquist".into());
-    }
-    let training=values.iter().step_by(2);
-    let anchor=training.clone().max_by(|a,b|a.abs().total_cmp(&b.abs())).unwrap();
-    let magnitude=anchor.abs();
-    if magnitude==0.0 {
-        if values.iter().skip(1).step_by(2).any(|v| v.re!=0.0 || v.im!=0.0) {
-            return Err("observer holdout refused: zero training response with nonzero withheld response".into());
-        }
-        return Ok((zero_filter(dt),0.0,0.0));
-    }
-    if !magnitude.is_finite() {return Err("observer response scale overflow".into());}
-    // Canonicalize physical polarity as well as amplitude before pole fitting.
-    // Opposite surface/microphone rows must not choose a different numerical
-    // transfer merely because the normalized least-squares data changed sign.
-    // Restore this SIGNED scale on C and D; error denominators stay positive.
-    let sign=if anchor.re.abs()>=anchor.im.abs(){anchor.re}else{anchor.im};
-    let scale=magnitude.copysign(sign);
-    let frequencies:Vec<_>=omega.iter().step_by(2).map(|w|2.0/dt*det::tan(w*dt/2.0)).collect();
-    // Conjugate for the fit owner's s=+i omega convention. A pressure
-    // observer has signed feedthrough, so one unconstrained fit suffices.
-    let response:Vec<_>=training.map(|v|C64::new(v.re/scale,-v.im/scale)).collect();
-    let fit=vector_fit_transfer(&frequencies,&response,&FitOptions{order,iterations:12,
-        weights:WeightPreset::Uniform,fit_d:true,fit_e:false})?;
-    if !fit.model.is_stable() || fit.model.e!=0.0 || !fit.report.weighted_rms.is_finite() {
-        return Err("observer fit must be stable, finite and proper".into());
-    }
-    let mut filter=bilinear_state_space(&fit.model,dt,0.0)?;
-    for c in &mut filter.c {*c*=scale;} filter.d*=scale;
-    filter.try_runtime()?;
-    // The withheld frequencies audit the frozen filter and use the training
-    // amplitude as their reference, including when a withheld peak is larger.
-    let mut maximum=0.0_f64;
-    let mut square=0.0;
-    for i in (1..omega.len()).step_by(2) {
-        let error=(filter.eval(omega[i])?.conj()-values[i]).abs()/magnitude;
-        if !error.is_finite() {return Err("observer held-out error is nonfinite".into());}
-        maximum=maximum.max(error);
-        square+=error*error;
-    }
-    let rms=(square/(omega.len()/2) as f64).sqrt();
+    let fitted = fit_interleaved(omega, values, dt, order, 12)?;
+    let (maximum, rms) = (fitted.peak_error, fitted.rms_error);
     if maximum>MAX_RELATIVE_ERROR || rms>MAX_RMS_ERROR {
         return Err(format!("observer holdout refused: max={maximum}, rms={rms}; limits={MAX_RELATIVE_ERROR}/{MAX_RMS_ERROR}; refine the declared bake, do not bypass the gate").into());
     }
-    Ok((filter,maximum,rms))
+    Ok((fitted.filter,maximum,rms))
 }
 
 struct Bake {

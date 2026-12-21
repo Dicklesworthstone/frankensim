@@ -448,6 +448,22 @@ reflections). History longer than the new buffer is truncated at the
 OLD end; shorter history zero-pads the old end. IIR-mode lines return
 an empty history (no lift claim).
 
+## One-way sampled transfer functions
+
+`observation::fit_interleaved` accepts signed scalar measurements in the
+exp(−iωt) convention. It conjugates and Tustin-warps only the even-indexed
+training samples, fits the declared order with uniform weighting and signed
+feedthrough, then restores the original polarity and gain. The relaxed
+least-squares matrix must fit the observation entry budget. A zero training
+peak requires all samples to be zero.
+
+Odd indices measure maximum and RMS complex errors on the frozen discrete
+filter, both relative to the training peak. The caller owns acceptance
+and any further independent audit after order selection. These errors
+cover the sampled frequencies only. G1 checks a differential thermometer
+against its two exact thermal lags. Reversing the wires reverses the reading.
+Changing a withheld sample leaves the entire realization unchanged.
+
 ## One-way observation FIRs (IRP M2.5-W6)
 
 `observation::{FirKernel,ObservationFir}` carries the complete source-to-receiver

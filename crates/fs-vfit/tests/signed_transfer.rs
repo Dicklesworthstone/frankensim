@@ -1,5 +1,6 @@
 //! A signed observation is not an impedance: recover its actual direct terms.
 use fs_math::c64::C64;
+use fs_vfit::observation::fit_interleaved;
 use fs_vfit::{FitOptions, PoleTerm, RationalModel, vector_fit, vector_fit_transfer};
 
 fn grid() -> Vec<f64> {
@@ -25,6 +26,51 @@ fn close(a: f64, b: f64) {
         (a - b).abs() < 3e-10 * (1.0 + b.abs()),
         "{a:.17e} versus {b:.17e}"
     );
+}
+
+#[test]
+fn g1_differential_thermometer_recovers_both_lags_and_reverses_polarity() {
+    // Two thermal masses sample the same held temperature once per second.
+    // Each obeys T_next = p T + (1-p) T_ambient. Read their difference.
+    let sensor = |w: f64| {
+        let z = C64::new(w.cos(), -w.sin());
+        let lag = |p| C64::from_re(1.0 - p) / (z - C64::from_re(p));
+        lag(0.92) - lag(0.55)
+    };
+    let omega: Vec<_> = (1..=65).map(|i| 0.032 * f64::from(i)).collect();
+    let mut h: Vec<_> = omega.iter().copied().map(sensor).collect();
+    let fit = fit_interleaved(&omega, &h, 1.0, 2, 12).unwrap();
+    let reversed: Vec<_> = h.iter().map(|v| v.scale(-1.0)).collect();
+    let other = fit_interleaved(&omega, &reversed, 1.0, 2, 12).unwrap();
+    assert!(fit.peak_error < 1e-8 && fit.rms_error < 1e-8);
+    assert_eq!(fit.filter.a, other.filter.a);
+    for w in [0.0, 0.117, 0.991, 1.871] {
+        let predicted = fit.filter.eval(w).unwrap().conj();
+        assert!((predicted - sensor(w)).abs() < 1e-8);
+        assert_eq!(other.filter.eval(w).unwrap().conj(), predicted.scale(-1.0));
+    }
+    // An omitted peak must not change the normalization, poles or residues.
+    h[3] = h[3] + C64::from_re(3.0);
+    let perturbed = fit_interleaved(&omega, &h, 1.0, 2, 12).unwrap();
+    assert_eq!(perturbed.filter, fit.filter);
+    assert_eq!(perturbed.training_peak, fit.training_peak);
+    close(perturbed.peak_error, 3.0 / fit.training_peak);
+    close(perturbed.rms_error, perturbed.peak_error / 32.0_f64.sqrt());
+}
+
+#[test]
+fn silent_sensor_still_checks_clock_and_withheld_samples() {
+    let omega = [0.1, 0.2, 0.3, 0.4, 0.5];
+    let mut h = [C64::ZERO; 5];
+    let zero = fit_interleaved(&omega, &h, 1.0, 2, 12).unwrap();
+    assert_eq!(
+        (zero.filter.n, zero.training_peak, zero.peak_error),
+        (0, 0.0, 0.0)
+    );
+    assert!(fit_interleaved(&omega, &h, 7.0, 2, 12).is_err());
+    assert!(fit_interleaved(&omega, &h, 1.0, usize::MAX, 12).is_err());
+    h[1] = C64::from_re(1e-12);
+    assert!(fit_interleaved(&omega, &h, 1.0, 2, 12).is_err());
 }
 
 #[test]
