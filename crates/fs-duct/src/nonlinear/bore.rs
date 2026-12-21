@@ -1304,10 +1304,10 @@ impl Walls {
 
     fn apply(&mut self, solver: &mut Euler1d, gas: &FrozenGas) -> Result<(), NonlinearDuctError> {
         if solver.workers() > 1 {
-            let pw = Arc::clone(
-                self.parallel
-                    .get_or_insert_with(|| Arc::new(ParallelWalls::from_walls(self, gas))),
-            );
+            if self.parallel.is_none() {
+                self.parallel = Some(Arc::new(ParallelWalls::from_walls(self, gas)));
+            }
+            let pw = Arc::clone(self.parallel.as_ref().expect("initialized above"));
             solver.apply_cell_sources_parallel(
                 Arc::clone(&pw) as Arc<dyn CellSourceBlock>,
                 || false,

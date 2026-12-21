@@ -1783,7 +1783,7 @@ fn nonlinear_bore_workers_1_to_4_are_bit_exact() {
             },
             Segment::Cone {
                 inlet_radius: 6.2e-3,
-                outlet_radius: 2.2e-2,
+                outlet_radius: 1.4e-2,
                 length: 0.14,
             },
         ],
@@ -1794,9 +1794,9 @@ fn nonlinear_bore_workers_1_to_4_are_bit_exact() {
         step_s: STEP_S,
         cfl: 0.45,
         wall: Some(WallMemory {
-            poles: 16,
-            band_hz: [40.0, 6000.0],
-            maximum_relative_error: 2e-2,
+            poles: 48,
+            band_hz: [20.0, 8000.0],
+            maximum_relative_error: 1e-2,
         }),
     };
     let build = |workers: usize| {

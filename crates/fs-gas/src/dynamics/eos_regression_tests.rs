@@ -324,12 +324,37 @@ fn single_region_fast_caloric_and_primitive_cache_are_bit_exact() {
     let mut ref_gas = fast_gas.clone();
     ref_gas.fast = None;
 
+    // Exact endpoint sensible energies and decode branches (energy == 0 and energy == maximum_energy).
+    let t_min = fast_gas.domain().minimum_temperature;
+    let t_max = fast_gas.domain().maximum_temperature;
+    for t_end in [t_min, t_max] {
+        assert_eq!(
+            fast_gas.sensible(t_end).unwrap().to_bits(),
+            ref_gas.sensible(t_end).unwrap().to_bits(),
+            "sensible mismatch at endpoint T={t_end}"
+        );
+    }
+    for q_end in [
+        Conserved {
+            density: 1.25,
+            momentum: 0.0,
+            energy: 0.0,
+        },
+        Conserved {
+            density: 1.0,
+            momentum: 0.0,
+            energy: fast_gas.maximum_energy,
+        },
+    ] {
+        let d_f = fast_gas.decode(q_end, None, &mut || false).unwrap();
+        let d_r = ref_gas.decode(q_end, None, &mut || false).unwrap();
+        assert_eq!(d_f.pressure.to_bits(), d_r.pressure.to_bits());
+        assert_eq!(d_f.temperature.to_bits(), d_r.temperature.to_bits());
+        assert_eq!(d_f.sound_speed.to_bits(), d_r.sound_speed.to_bits());
+    }
+
     for i in 0..=40 {
-        let t = if i == 40 {
-            fast_gas.domain().maximum_temperature
-        } else {
-            200.0 + (799.0 * i as f64) / 40.0
-        };
+        let t = 201.0 + (798.0 * i as f64) / 40.0;
         assert_eq!(
             fast_gas.sensible(t).unwrap().to_bits(),
             ref_gas.sensible(t).unwrap().to_bits(),
@@ -470,8 +495,14 @@ fn euler_team_workers_1_to_4_are_bit_exact() {
         })
         .collect();
     let step_after = areas[40] * 1.15;
+    let volumes: Vec<f64> = (0..n)
+        .map(|i| {
+            let a_left = if i == 40 { step_after } else { areas[i] };
+            0.5 * (a_left + areas[i + 1]) * dx
+        })
+        .collect();
     let build = |workers: usize| {
-        let mesh = Mesh1d::new(positions.clone(), areas.clone()).unwrap();
+        let mesh = Mesh1d::new(positions.clone(), areas.clone(), volumes.clone()).unwrap();
         let states = (0..n)
             .map(|i| {
                 let phase = (i as f64 / n as f64) * core::f64::consts::TAU;
@@ -480,6 +511,13 @@ fn euler_team_workers_1_to_4_are_bit_exact() {
                 gas.conserved(rho, 4.5 * phase.cos(), p).unwrap()
             })
             .collect();
+        let reservoir = gas
+            .conserved(
+                101_325.0 / (gas.gas_constant() * 293.15),
+                0.0,
+                101_325.0,
+            )
+            .unwrap();
         let mut solver = Euler1d::new_on_stepped_mesh(
             gas.clone(),
             mesh,
@@ -487,9 +525,7 @@ fn euler_team_workers_1_to_4_are_bit_exact() {
             states,
             Boundaries::Ends {
                 left: Boundary::Reflecting,
-                right: Boundary::PressureOutlet {
-                    pressure_pa: 101_325.0,
-                },
+                right: Boundary::Reservoir(reservoir),
             },
             || false,
         )

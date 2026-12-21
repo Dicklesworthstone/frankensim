@@ -1201,7 +1201,7 @@ fn operator_stepped(
             if let Some(balance) = hydrostatic.filter(|b| b.cells[i].0 == q) {
                 poll(cancelled)?;
                 primitive[i] = balance.cells[i].1;
-            } else if let Some((cp, cf)) = cached.filter(|(_, cf)| conserved_bits_eq(cf[i], q)) {
+            } else if let Some((cp, _cf)) = cached.filter(|(_, cf)| conserved_bits_eq(cf[i], q)) {
                 poll(cancelled)?;
                 primitive[i] = cp[i];
             } else {
