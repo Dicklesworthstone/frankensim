@@ -31,6 +31,20 @@ test("the expression decoder reads bend and both pressures and still refuses the
   for (const data of [[0xe0, 0, 64], [0xa0, 60, 64], [0xd0, 1]]) assert.equal(decodeMidiMessage(data), null);
 });
 
+test("CC 92 follows the current MPE zone and resets without synthesizing a key", () => {
+  const { send, midi, gestures } = play();
+  send([0xb0, 92, 80], [0xb1, 92, 120], [0xb2, 92, 32]);
+  assert.equal(midi.tremolo(1), 120 / 127);
+  assert.equal(midi.tremolo(2), 80 / 127);
+  send([0xb0, 101, 0], [0xb0, 100, 6], [0xb0, 6, 1]);
+  assert.equal(midi.tremolo(2), 32 / 127);
+  assert.deepEqual(gestures, []);
+  send([0xb1, 121, 0]);
+  assert.equal(midi.tremolo(1), 80 / 127);
+  midi.reset();
+  assert.equal(midi.tremolo(1), 0);
+});
+
 test("CC 68 connects notes in its current zone without generating a note or a hold pedal", () => {
   const { send, midi, gestures } = play();
   send([0xb1, 68, 63]);
