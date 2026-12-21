@@ -65,6 +65,8 @@ pub enum Attack {
     Detache,
     Martele,
     Staccato,
+    Portato,
+    Tremolo,
 }
 
 impl Attack {
@@ -72,6 +74,7 @@ impl Attack {
         match self {
             Self::Martele => 1152,
             Self::Staccato => 432,
+            Self::Portato => 864,
             _ => 0,
         }
     }
@@ -123,6 +126,11 @@ struct Arm {
     age: f64,
     reverse: bool,
     attack: Attack,
+    // Progress through one commanded stroke. The hand itself can lag
+    // this plan, or stall under traction. Rate changes preserve phase.
+    phase: f64,
+    rate: f64,
+    continuing: bool,
     drawn: f64,
     length: f64,
 }
@@ -158,6 +166,9 @@ impl Arm {
             age: 0.,
             reverse: false,
             attack: Attack::Ordinary,
+            phase: 0.,
+            rate: 9.,
+            continuing: false,
             drawn: 0.,
             length: f64::INFINITY,
         };
@@ -167,9 +178,11 @@ impl Arm {
     }
 
     fn start(&mut self, attack: Attack) {
+        self.continuing = self.direction * self.speed > 0.01;
         self.attack = attack;
         self.reverse = true;
         self.age = 0.;
+        self.phase = 0.;
         self.drawn = 0.;
         self.length = attack.length();
     }
@@ -185,6 +198,11 @@ impl Arm {
         let pinch = match self.attack {
             Attack::Martele => 0.94 * (1. - ease((self.age - 0.024) / 0.029)),
             Attack::Staccato => 0.36 * (1. - ease(self.age / 0.038)),
+            // Leave the hair on the string. Relax the index during
+            // the check and lean back into the continuing stroke.
+            Attack::Portato if self.continuing => {
+                return load * (0.55 + 0.45 * ease((self.age - 0.018) / 0.03));
+            }
             _ => return load,
         };
         (load + share * pinch) * ease(remaining / Self::RELEASE_M)
@@ -204,9 +222,11 @@ impl Arm {
         if self.reverse && self.attack != Attack::Ordinary {
             // Alternate full strokes. A sequence of short stops shares
             // one direction until there is too little hair for the next.
-            if self.attack != Attack::Staccato {
+            if !matches!(self.attack, Attack::Staccato | Attack::Portato) {
                 self.direction = -self.direction;
-            } else if self.toward_handle * (self.position - self.centre) < 0. {
+            } else if self.attack == Attack::Staccato
+                && self.toward_handle * (self.position - self.centre) < 0.
+            {
                 // Play short groups on the lower half, where the fingers
                 // can set the next bite without a long moment arm. Turn
                 // only between notes, even when the last crosses halfway.
@@ -215,13 +235,14 @@ impl Arm {
             let room = self.travel - self.direction * (self.position - self.centre);
             // A sustained draw only needs braking room. Asking for
             // another full stroke here would merge fast repeated notes.
-            let reserve = if self.attack == Attack::Staccato {
-                self.attack.length()
-            } else {
-                0.5 * draw * 0.054
+            let reserve = match self.attack {
+                Attack::Staccato => self.attack.length(),
+                Attack::Portato => draw * 0.16,
+                _ => 0.5 * draw * 0.054,
             };
             if room < reserve + 0.008 {
                 self.direction = if self.position < self.centre { 1. } else { -1. };
+                self.continuing = false;
             }
             if self.length.is_finite() {
                 // Shorten a bite near the end instead of turning in
@@ -231,6 +252,7 @@ impl Arm {
             }
             self.reverse = false;
         } else if self.reverse || self.direction * (self.position - self.centre) >= self.travel {
+            self.phase = 0.;
             self.direction = if self.position < 0.22 {
                 1.
             } else if self.position > 0.43 {
@@ -268,10 +290,24 @@ impl Arm {
         // string before asking the arm to reach its cruising speed.
         let motion = |age: f64| {
             if attack != Attack::Ordinary {
+                if attack == Attack::Tremolo {
+                    // Brake before reversing, then accelerate in the
+                    // opposite direction. The forecast can see across
+                    // the turn, so it must include the new sign.
+                    let phase = self.phase + (age - self.age) * self.rate;
+                    let t = phase.fract();
+                    let turn = 3. * STUDY_ARM.response * self.rate;
+                    let run = ease(t.min(1. - t) / turn);
+                    let speed = (draw * run).min(max_speed);
+                    return if phase < 1. { speed } else { -speed };
+                }
                 let age = age - f64::from(attack.preparation()) / 48000.;
                 let run = match attack {
                     Attack::Martele => 1.26 * ease(age / 0.032),
                     Attack::Staccato => ease(age / 0.028),
+                    Attack::Portato if self.continuing => {
+                        0.16 + (0.64 + 0.18 * span) * ease(age / 0.046)
+                    }
                     _ => (0.80 + 0.18 * span) * ease(age / 0.056),
                 };
                 // Leave room to arrest the grip at the end of the stroke.
@@ -316,10 +352,17 @@ impl Arm {
             .clamp(0.020 * self.scale, 0.042 * self.scale)
         });
         self.station += DT * (target - self.station) / 0.062;
-        let ahead = motion(self.age + 0.032);
+        let ahead = motion(self.age + 0.032).abs();
         if playing {
             self.age += DT;
             self.drawn += DT * (self.direction * self.speed).max(0.);
+            if self.attack == Attack::Tremolo {
+                self.phase += DT * self.rate;
+                if self.phase >= 1. {
+                    self.phase -= 1.;
+                    self.direction = -self.direction;
+                }
+            }
         }
         Some(ahead)
     }
@@ -356,6 +399,14 @@ pub struct Player {
 }
 
 impl Player {
+    pub fn rate(&self) -> f64 {
+        self.arm.rate
+    }
+
+    pub fn set_rate(&mut self, strokes_per_s: f64) {
+        self.arm.rate = strokes_per_s;
+    }
+
     // When the octave already requires a shift beyond the 140 mm
     // home range, allow one more semitone in the extended position.
     // The shortest speaking length is then 0.472 before vibrato.
@@ -514,7 +565,16 @@ impl Player {
             self.target[i] = self.supports.board * (1. - (-stop / 12.).exp2());
             self.connected[i] = slide && before & (1 << i) != 0;
             self.stroke = stroke;
-            if !slur
+            if slur && self.attack == Attack::Ordinary {
+                // A connected group after explicit articulation(0)
+                // can carry the current direction out of tremolo, but
+                // must not inherit its next turn or a spent bite.
+                if self.arm.attack == Attack::Tremolo {
+                    self.arm.attack = Attack::Ordinary;
+                } else if self.arm.attack.length().is_finite() {
+                    self.arm.start(Attack::Ordinary);
+                }
+            } else if !slur
                 && !self.connected[i]
                 && (before == 0 || before & (1 << i) != 0 || self.arm.lifted())
             {
@@ -878,9 +938,18 @@ impl Player {
         if self.arm.lifted() {
             engaged = 0;
         }
+        // During a shift the bow can travel unloaded. Pulse a continuing
+        // stroke while the pad changes, and keep the alternating arm in
+        // time. Only a seated arrival can actually load the hair.
+        let moving = self.focus != 0
+            && match self.arm.attack {
+                Attack::Portato => self.arm.continuing,
+                Attack::Tremolo => self.arm.age > 0.,
+                _ => false,
+            };
         let ahead = self
             .arm
-            .advance(draw, pressure, engaged != 0, self.station_m)?;
+            .advance(draw, pressure, engaged != 0 || moving, self.station_m)?;
         for (i, g) in self.gesture.iter_mut().enumerate() {
             let id = boundary[i];
             if id == UP {

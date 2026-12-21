@@ -187,7 +187,9 @@ the finger directly. These gestures are choices for the interactive player.
 `articulation(kind)` selects the next fresh bow. The return is preparation
 time in 48 kHz output frames after reaching contact, or −1 for an unknown
 kind or uninitialized engine. Slides and slurs retain the active draw.
-The four plans are uncalibrated playing choices.
+Explicitly selecting 0 for a new connected group ends the alternation
+of tremolo or starts a new draw after a short stroke. The six plans
+are uncalibrated playing choices.
 
 | kind | draw | preparation | hand action |
 | --- | --- | --- | --- |
@@ -195,6 +197,14 @@ The four plans are uncalibrated playing choices.
 | 1 | Détaché | 0 | Reverse if braking room permits, accelerate over 56 ms and sustain. |
 | 2 | Martelé | 1152 | Set the hair for 24 ms, relax up to 0.94 N of extra grip while accelerating and stop within 155 mm. |
 | 3 | Staccato | 432 | Gather up to 0.36 N extra for a 9 ms preparation and stop within 52 mm. Several bites can share one direction. |
+| 4 | Portato | 864 | Check a continuing stroke, ease the load request to 55% for 18 ms and lean back in. Reverse if there is less than 160 ms of nominal hair travel plus 8 mm. |
+| 5 | Tremolo | 0 | Brake and accelerate through alternating short draws under a held finger. |
+
+`tremolo_rate(strokes_per_s)` accepts 5 to 13 individual strokes/s
+(default 9). Changing it preserves the fraction of the stroke already
+travelled in time. The arm aims to brake over three response times on
+each side of a turn. Reaction, available hair, shifts and grip limit
+the delivered motion. G3 checks actual direction, bearing and lift.
 
 The two stopped strokes ease the grip over the last 15 mm and lift
 the hair. The finger stays in place. Duration depends on actual travel
@@ -342,8 +352,27 @@ motion. Both impedances are referred to surface velocity. The reflected
 velocity fraction is (Z_twist − Z_pad)/(Z_twist + Z_pad). During a
 handoff each path uses its own contact force. No such loss is applied
 at the bare anchor. The standalone default retains rigid twist reflection.
-The Castelbarco enables pad loading in both materials and passes the
-coated alloy effusivity from the offline model to `init_coated`.
+The Castelbarco enables pad loading in both materials.
+
+`SpanNetwork::guided` and `init_rolling` let a round cable roll without
+slip on the support between the active span and the anchor. Spin here
+means tangential surface speed. Axis velocity equals support velocity
+plus spin. Two torsional and two lateral travelling waves exchange
+power with the support and a linear centring spring (N/m, zero for a
+flat support). A midpoint step pays for the spring's stored energy.
+G0 checks the four-wave balance on a hoist rope. The solid gold wires
+use this support and the coated alloy effusivity from the offline model.
+Groove clearance is assumed. Neither notch slip nor plastic contact
+is resolved.
+
+Before stepping, `resolve_twist` or `twist_cycles()` enables frequency
+dependent attenuation on the long torsion return. Both live materials
+use it. A constant Q gives amplitude exp(−d |ω|/(2 Q)) over d samples,
+with ω in radians per sample. The symmetric approximation spends
+16 samples of the flight time at 96 kHz, preserving the open fundamental.
+G1 checks sinusoidal propagation on a rotating shaft. Short spans retain
+scalar loss. No broadband dispersion or moving-end passivity is claimed.
+Default callers retain fixed-end twist and the original scalar loss.
 
 ### Gripping the moving band
 

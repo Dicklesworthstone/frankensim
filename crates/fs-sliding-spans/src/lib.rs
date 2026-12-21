@@ -3,6 +3,7 @@
 //! directly here, as in fs-wind-live, so the worklet needs no JS imports,
 //! native executor or calibration/history allocation.
 mod assembly;
+mod cycle_loss;
 use assembly::{Assembly, CAPACITY};
 pub use assembly::{Band, Cable, Invalid, Pivot};
 #[path = "../../fs-vfit/src/waveguide/flexural.rs"]
@@ -91,19 +92,67 @@ impl SpanNetwork {
         coating: rosin::Layer,
     ) -> Result<Self, Invalid> {
         let assembly = Assembly::mechanical(band, pivot, cables)?;
-        Self::prepare(assembly, modes.as_flattened(), coating)
+        Self::prepare(assembly, modes.as_flattened(), coating, None)
     }
 
-    fn prepare(assembly: Assembly, modes: &[f64], coating: rosin::Layer) -> Result<Self, Invalid> {
+    /// Allow each round cable to roll in a groove. Supply the lateral
+    /// centring stiffness in N/m per occupied slot (zero for a flat
+    /// support). Requires resolved twist travel on both sides.
+    pub fn guided(
+        band: Band,
+        pivot: Pivot,
+        cables: &[Cable],
+        modes: &[[f64; 10]],
+        coating: rosin::Layer,
+        stiffness_n_m: [f64; 4],
+    ) -> Result<Self, Invalid> {
+        let assembly = Assembly::mechanical(band, pivot, cables)?;
+        Self::prepare(assembly, modes.as_flattened(), coating, Some(stiffness_n_m))
+    }
+
+    /// Resolve cyclic loss on the long torsional returns. Preflight
+    /// every active line before changing one. Only valid at rest.
+    pub fn resolve_twist(&mut self) -> Result<(), Invalid> {
+        if self.step != 0 || self.failed {
+            return Err(Invalid::Drive);
+        }
+        let laws = self
+            .strings
+            .iter()
+            .map(|s| s.cycle_loss(self.assembly.supports.board))
+            .collect::<Result<Vec<_>, _>>()?;
+        for (s, law) in self.strings.iter_mut().zip(laws) {
+            s.cycles = law;
+        }
+        Ok(())
+    }
+
+    fn prepare(
+        assembly: Assembly,
+        modes: &[f64],
+        coating: rosin::Layer,
+        rolling: Option<[f64; 4]>,
+    ) -> Result<Self, Invalid> {
         assembly.check_modes(modes)?;
         let support = assembly.supports;
         let strings: Vec<_> = assembly.wires[..support.count]
             .iter()
-            .map(|&wire| StringState::new(wire, assembly.strip, support))
+            .enumerate()
+            .map(|(i, &wire)| {
+                StringState::new(wire, assembly.strip, support, rolling.map(|k| k[i]))
+            })
             .collect::<Result<_, _>>()?;
         // The two spans at each port contribute in parallel. Unused ports
         // have zero participation, zero incident waves and no physical load.
-        let z = std::array::from_fn(|i| strings.get(i % 4).map_or(1., |s| 2. * s.z));
+        let z = std::array::from_fn(|i| {
+            strings.get(i % 4).map_or(1., |s| {
+                if i < 4 {
+                    s.lateral_impedance()
+                } else {
+                    2. * s.z
+                }
+            })
+        });
         let shell = ModalJunction::new(modes, z, RATE).map_err(|_| Invalid::Singular)?;
         Ok(Self {
             strings,
@@ -178,7 +227,16 @@ impl SpanNetwork {
         }
         self.pivot = PivotBar::new(self.assembly.supports, &self.assembly.wires)?;
         for (s, wire) in self.strings.iter_mut().zip(self.assembly.wires) {
-            *s = StringState::new(wire, self.assembly.strip, self.assembly.supports)?;
+            let resolved = s.cycles.is_some();
+            *s = StringState::new(
+                wire,
+                self.assembly.strip,
+                self.assembly.supports,
+                s.rolling(),
+            )?;
+            if resolved {
+                s.cycles = s.cycle_loss(self.assembly.supports.board)?;
+            }
         }
         self.failed = false;
         Ok(())
@@ -186,12 +244,16 @@ impl SpanNetwork {
 }
 
 impl LiveControl {
-    fn new(card: &[f64], coating: rosin::Layer) -> Result<Self, Invalid> {
+    fn new(
+        card: &[f64],
+        coating: rosin::Layer,
+        rolling: Option<[f64; 4]>,
+    ) -> Result<Self, Invalid> {
         let (assembly, modes) = Assembly::read(card, true)?;
         Ok(Self {
             player: player::Player::new(&assembly),
             grip: None,
-            system: SpanNetwork::prepare(assembly, modes, coating)?,
+            system: SpanNetwork::prepare(assembly, modes, coating, rolling)?,
             elapsed: 0.,
             filter: [[0.; 8]; 16],
             draw_speed: 0.13 + 0.47 * 0.58,
@@ -318,7 +380,11 @@ impl SpanNetwork {
                 .get_mut(i % 4)
                 .map_or((0., 0.), |s| s.incident(i / 4, head))
         });
-        let (loads, v) = self.shell.step(incoming.map(|(a, b)| a + b));
+        let mut free_ports = incoming.map(|(a, b)| a + b);
+        for (s, x) in self.strings.iter_mut().zip(&mut free_ports) {
+            *x = s.guide_incident(head, *x);
+        }
+        let (loads, v) = self.shell.step(free_ports);
         // Close all normal gaps on the common band before advancing
         // tangential tractions. Independent followers use local drives.
         let ports: [_; 4] = std::array::from_fn(|i| {
@@ -340,10 +406,11 @@ impl SpanNetwork {
             std::array::from_fn(|k| independent.map(|p| p[k]))
         };
         for (i, s) in self.strings.iter_mut().enumerate() {
+            let axis = s.axis_velocity(head, v[i], loads[i]);
             if !s.advance(
                 head,
                 &self.law,
-                [v[i], v[i + 4]],
+                [axis, v[i + 4]],
                 [incoming[i], incoming[i + 4]],
                 [reactions[0][i], reactions[1][i]],
             ) {
@@ -441,6 +508,7 @@ impl LiveControl {
                 fresh.firmness = self.player.firmness;
                 fresh.station_m = self.player.station_m;
                 fresh.attack = self.player.attack;
+                fresh.set_rate(self.player.rate());
                 fresh.rest = self.player.rest;
                 self.player = fresh;
                 if let Some(hand) = &mut self.grip {
@@ -568,7 +636,7 @@ pub extern "C" fn capacity() -> usize {
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn init(bytes: usize) -> bool {
-    initialize(bytes, rosin::Layer::reference())
+    initialize(bytes, rosin::Layer::reference(), None)
 }
 
 /// Use the effective effusivity of the coated stationary substrate
@@ -577,10 +645,27 @@ pub extern "C" fn init(bytes: usize) -> bool {
 pub extern "C" fn init_coated(bytes: usize, effusivity: f64) -> bool {
     let mut layer = rosin::Layer::reference();
     layer.effusivity[0] = effusivity;
-    initialize(bytes, layer)
+    initialize(bytes, layer, None)
 }
 
-fn initialize(bytes: usize, layer: rosin::Layer) -> bool {
+/// Let round cables roll without slipping at the support, with the
+/// rotation fixed at the far end of the return leg. Supply groove
+/// stiffnesses in N/m, in the order of the mechanical card.
+#[unsafe(no_mangle)]
+pub extern "C" fn init_rolling(
+    bytes: usize,
+    effusivity: f64,
+    k0: f64,
+    k1: f64,
+    k2: f64,
+    k3: f64,
+) -> bool {
+    let mut layer = rosin::Layer::reference();
+    layer.effusivity[0] = effusivity;
+    initialize(bytes, layer, Some([k0, k1, k2, k3]))
+}
+
+fn initialize(bytes: usize, layer: rosin::Layer, rolling: Option<[f64; 4]>) -> bool {
     ENGINE.with_borrow_mut(|v| {
         // Free the old bank before packing the next one. Memory growth
         // would detach a host's already-mapped audio and pose buffers.
@@ -590,7 +675,7 @@ fn initialize(bytes: usize, layer: rosin::Layer) -> bool {
         if bytes > capacity() || !bytes.is_multiple_of(8) {
             return false;
         }
-        *v = CARD.with_borrow(|card| LiveControl::new(&card[..bytes / 8], layer).ok());
+        *v = CARD.with_borrow(|card| LiveControl::new(&card[..bytes / 8], layer, rolling).ok());
         v.is_some()
     })
 }
@@ -615,8 +700,8 @@ pub extern "C" fn musician(firmness: f64) {
         }
     });
 }
-/// Select the next fresh draw. An overlapping slur or pitch slide
-/// continues the current stroke without reloading the hair.
+/// Select the next draw. Slurs carry the current plan unless explicitly
+/// returning to ordinary motion from a short or alternating stroke.
 /// Returns extra preparation in 48 kHz output frames or -1 on error.
 #[unsafe(no_mangle)]
 pub extern "C" fn articulation(kind: u32) -> i32 {
@@ -627,9 +712,31 @@ pub extern "C" fn articulation(kind: u32) -> i32 {
             1 => Attack::Detache,
             2 => Attack::Martele,
             3 => Attack::Staccato,
+            4 => Attack::Portato,
+            5 => Attack::Tremolo,
             _ => return -1,
         };
         v.player.attack.preparation()
+    })
+}
+/// Single strokes per second, not round trips. Keeps the active phase.
+#[unsafe(no_mangle)]
+pub extern "C" fn tremolo_rate(strokes_per_s: f64) -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine else { return false };
+        if !(5.0..=13.0).contains(&strokes_per_s) {
+            return false;
+        }
+        v.player.set_rate(strokes_per_s);
+        true
+    })
+}
+/// Upgrade twist loss before taking the first sample.
+#[unsafe(no_mangle)]
+pub extern "C" fn twist_cycles() -> bool {
+    ENGINE.with_borrow_mut(|engine| {
+        let Some(v) = engine else { return false };
+        v.system.resolve_twist().is_ok()
     })
 }
 /// Apply the pad's tangential impedance also to torsional surface motion.
@@ -800,10 +907,15 @@ mod tests {
         musician(1.);
         assert_eq!(articulation(2), 1152);
         assert_eq!(articulation(3), 432);
-        assert_eq!(articulation(4), -1);
+        assert_eq!(articulation(6), -1);
         ENGINE.with_borrow(|slot| {
             assert!(slot.as_ref().unwrap().player.attack == Attack::Staccato);
         });
+        assert_eq!(articulation(4), 864);
+        assert_eq!(articulation(5), 0);
+        assert!(tremolo_rate(5.) && tremolo_rate(13.));
+        assert!(!tremolo_rate(4.99) && !tremolo_rate(13.01) && !tremolo_rate(f64::NAN));
+        ENGINE.with_borrow(|slot| assert_eq!(slot.as_ref().unwrap().player.rate(), 13.));
         assert_eq!(articulation(1), 0);
         assert_eq!(articulation(0), 0);
         assert!(station(0.043) && !station(0.042));
@@ -903,8 +1015,15 @@ mod tests {
             panic!("a short stroke must speak and lift")
         };
         assert!(short(0.20) > short(0.40) + 90);
+        // Start a connected group explicitly after the spent stroke.
+        assert_eq!(articulation(0), 0);
+        melody(0, 4., false, true);
+        for _ in 0..220 {
+            assert!(render(48));
+        }
+        assert_eq!(landed(), 1);
         card[25] = 758.;
-        let admit = |row: &[f64]| LiveControl::new(row, rosin::Layer::reference());
+        let admit = |row: &[f64]| LiveControl::new(row, rosin::Layer::reference(), None);
         assert!(matches!(admit(&card), Err(Invalid::Wire(0))));
         card[25] = 0.;
         card[20] = 0.04;

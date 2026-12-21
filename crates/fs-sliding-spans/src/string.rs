@@ -474,6 +474,71 @@ fn termination(line: f64, load: f64) -> f64 {
     (load - line) / (load + line)
 }
 
+const RADIUS: usize = 16;
+type CycleLoss = super::cycle_loss::CycleLoss<RADIUS>;
+
+// A round cable on a narrow guide. Report spin as tangential speed at
+// the top of the section. At the bottom, v_guide = v_axis - spin.
+// Each side is continuous through the support, including in twist.
+// With an offset x in a groove, restoring force k*x acts through the
+// axis. The remaining force F-k*x accelerates spin. Use the midpoint
+// offset x + spin*dt/2 so the port pays for exactly the stored energy.
+struct RollingGuide {
+    mobility: f64,
+    stiffness: f64,
+    displacement: f64,
+    free_spin: f64,
+    toward_contact: Line,
+    toward_anchor: Line,
+    after: Tap,
+    reflection: f64,
+    incoming: [f64; 2],
+}
+
+impl RollingGuide {
+    fn new(z: f64, stiffness: f64, after: f64, reflection: f64) -> Result<Self, Invalid> {
+        let mobility = (2. * z + 0.5 * stiffness / RATE).recip();
+        if !stiffness.is_finite()
+            || stiffness < 0.
+            || !(1. ..510.).contains(&after)
+            || !mobility.is_normal()
+        {
+            return Err(Invalid::Singular);
+        }
+        Ok(Self {
+            mobility,
+            stiffness,
+            displacement: 0.,
+            free_spin: 0.,
+            toward_contact: Line([0.; 512]),
+            toward_anchor: Line([0.; 512]),
+            after: Tap::new(after),
+            reflection,
+            incoming: [0.; 2],
+        })
+    }
+
+    fn impedance(&self, z: f64) -> f64 {
+        (0.5 / z + self.mobility).recip()
+    }
+
+    fn free(&mut self, lateral: f64, rotational_z: f64) -> f64 {
+        self.free_spin = self.mobility
+            * (2. * rotational_z * (self.incoming[0] + self.incoming[1])
+                - self.stiffness * self.displacement);
+        lateral - self.free_spin
+    }
+
+    fn scatter(&mut self, head: usize, guide: f64, force: f64) -> f64 {
+        let [b, d] = self.incoming;
+        let spin = self.free_spin + self.mobility * force;
+        self.displacement += spin / RATE;
+        self.toward_contact.write(head, spin - b);
+        self.toward_anchor.write(head, spin - d);
+        guide + spin
+    }
+}
+
 pub struct StringState {
     wire: Wire,
     strip: Strip,
@@ -499,6 +564,8 @@ pub struct StringState {
     twist_loss: f64,
     rosin: [Rosin; 2],
     twist: [Line; 2],
+    roll: Option<Box<RollingGuide>>,
+    pub(super) cycles: Option<CycleLoss>,
     pub ratio: f64,
     pub speed: f64,
     pub pressure: f64,
@@ -526,7 +593,12 @@ pub struct StringState {
 }
 
 impl StringState {
-    pub fn new(wire: Wire, strip: Strip, support: Supports) -> Result<Self, Invalid> {
+    pub fn new(
+        wire: Wire,
+        strip: Strip,
+        support: Supports,
+        rolling: Option<f64>,
+    ) -> Result<Self, Invalid> {
         let row = &wire.propagation;
         let length = row[0];
         let beta = row[6] / length;
@@ -537,6 +609,26 @@ impl StringState {
             (RATE / row[7], 0.5 / row[8], std::f64::consts::PI / row[9])
         };
         let bend = Flexure::new(row[3], row[1], row[2], RATE).map_err(|_| Invalid::Singular)?;
+        let roll = if let Some(k) = rolling {
+            // Two causal one-way trips replace the fixed-end return.
+            let near = if support.board > 0. {
+                0.018 * support.station_scale()
+            } else {
+                row[6]
+            };
+            let after = wire.after / length * twist_period;
+            if (near - strip.edge()) * twist_period < 2. * length {
+                return Err(Invalid::Singular);
+            }
+            Some(Box::new(RollingGuide::new(
+                row[8],
+                k,
+                after,
+                -(-twist_loss * wire.after / length).exp(),
+            )?))
+        } else {
+            None
+        };
         let mut string = Self {
             wire,
             strip,
@@ -566,6 +658,8 @@ impl StringState {
             torsion,
             twist_loss,
             twist: std::array::from_fn(|_| Line([0.; 512])),
+            roll,
+            cycles: None,
             rosin: [Rosin::new(), Rosin::new()],
             ratio: 1.,
             destination: 1.,
@@ -593,6 +687,26 @@ impl StringState {
         };
         string.twist_return = (-string.twist_loss * beta).exp();
         Ok(string)
+    }
+
+    pub fn cycle_loss(&self, board: f64) -> Result<Option<CycleLoss>, Invalid> {
+        if self.twist_period == 0. {
+            return Ok(None);
+        }
+        let shortest = if board > 0. {
+            0.45 - 0.042 * self.station_scale / self.length - self.offset
+        } else {
+            1. - self.beta - self.offset
+        };
+        let mut law = CycleLoss::new(
+            self.twist_period,
+            self.wire.propagation[9],
+            shortest * self.twist_period,
+        )
+        .ok_or(Invalid::Singular)?;
+        let leg = 1. - self.beta - self.offset;
+        law.prepare(leg * self.twist_period, (-self.twist_loss * leg).exp());
+        Ok(Some(law))
     }
 
     /// Prescribed sliding boundary at a fixed cable station. No player,
@@ -626,8 +740,12 @@ impl StringState {
         ] {
             path.follow(&side.to_bridge);
         }
-        self.twist_near_tap = Tap::new((self.beta - self.offset) * self.twist_period);
-        self.twist_return = (-self.twist_loss * (self.beta - self.offset)).exp();
+        let mut leg = self.beta - self.offset;
+        if self.roll.is_some() {
+            leg *= 0.5;
+        }
+        self.twist_near_tap = Tap::new(leg * self.twist_period);
+        self.twist_return = (-self.twist_loss * leg).exp();
         Some(())
     }
 
@@ -795,6 +913,12 @@ impl StringState {
         };
         self.sweep = (position - self.ratio) * (dt / glide.max(dt)).min(1.) / 8.;
         self.torsion_loss = (-self.twist_loss * (self.ratio - self.beta - self.offset)).exp();
+        if let Some(cycles) = &mut self.cycles {
+            cycles.prepare(
+                (self.ratio - self.beta - self.offset) * self.twist_period,
+                self.torsion_loss,
+            );
+        }
         // Loss when a new stop seats, retained while its position is changing.
         self.shift = (self.shift - dt).max(0.);
         self.damping = (self.shift * 220.).min(0.85);
@@ -898,6 +1022,33 @@ impl StringState {
         self.planes[plane].incident(head, self.near_tap)
     }
 
+    pub fn rolling(&self) -> Option<f64> {
+        self.roll.as_ref().map(|r| r.stiffness)
+    }
+
+    pub fn lateral_impedance(&self) -> f64 {
+        self.roll
+            .as_ref()
+            .map_or(2. * self.z, |r| r.impedance(self.z))
+    }
+
+    pub fn guide_incident(&mut self, head: usize, lateral: f64) -> f64 {
+        let Some(r) = &mut self.roll else {
+            return lateral;
+        };
+        r.incoming = [
+            self.twist_return * self.twist[0].read_tap(head, self.twist_near_tap),
+            r.reflection * r.toward_anchor.read_tap(head, r.after),
+        ];
+        r.free(lateral, self.wire.propagation[8])
+    }
+
+    pub fn axis_velocity(&mut self, head: usize, guide: f64, force: f64) -> f64 {
+        self.roll
+            .as_mut()
+            .map_or(guide, |r| r.scatter(head, guide, force))
+    }
+
     fn reflection(&self) -> f64 {
         // In Independent a stop can arrive between two hand steps.
         let reflection = if self.pad_open.unwrap_or(self.destination == 1.) {
@@ -986,7 +1137,11 @@ impl StringState {
             returned += r.weight * r.twist_return * self.twist[1].read(head, r.twist);
         }
         let spin = [
-            -self.twist_return * self.twist[0].read_tap(head, self.twist_near_tap),
+            if let Some(r) = &self.roll {
+                self.twist_return * r.toward_contact.read_tap(head, self.twist_near_tap)
+            } else {
+                -self.twist_return * self.twist[0].read_tap(head, self.twist_near_tap)
+            },
             -returned,
         ];
         let back = lateral.span.incoming(waves);
@@ -1025,8 +1180,11 @@ impl StringState {
         let spin_out = self
             .twist_span
             .scatter(spin, force.map(|f| f * self.torsion));
-        for (line, y) in self.twist.iter_mut().zip(spin_out) {
-            line.write(head, y);
+        self.twist[0].write(head, spin_out[0]);
+        if let Some(cycles) = &mut self.cycles {
+            self.twist[1].write(head + HISTORY - RADIUS, cycles.transmit(spin_out[1]));
+        } else {
+            self.twist[1].write(head, spin_out[1]);
         }
         true
     }
@@ -1035,6 +1193,29 @@ impl StringState {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn g0_hoist_rope_in_a_moving_guide_accounts_for_all_four_waves() {
+        let (z, w) = (8., 21.);
+        for k in [0., 1.6e6] {
+            let mut r = RollingGuide::new(w, k, 13., -1.).unwrap();
+            for j in 0..256 {
+                let t = j as f64;
+                let [a, b, c, d, v] = [0.1, 0.71, -0.15, -0.27, 0.4].map(|f| (t * f).sin());
+                let x = r.displacement;
+                r.incoming = [b, d];
+                let force = (r.free(a + c, w) - v) * r.impedance(z);
+                let axis = r.scatter(j, v, force);
+                let [p, q] = [r.toward_contact.0[j], r.toward_anchor.0[j]];
+                assert!((axis - v - b - p).abs() < 1e-14 && (axis - v - d - q).abs() < 1e-14);
+                let flux = |z: f64, a: f64, b: f64| z * (a * a - b * b);
+                let power =
+                    flux(z, a, axis - a) + flux(z, c, axis - c) + flux(w, b, p) + flux(w, d, q);
+                let stored = 0.5 * k * (r.displacement.powi(2) - x * x);
+                assert!(((power - force * v) / RATE - stored).abs() < 1e-15);
+            }
+        }
+    }
 
     #[test]
     fn g0_cable_end_dissipates_the_unreturned_power() {
