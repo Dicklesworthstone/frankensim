@@ -104,7 +104,15 @@ measured response to a player's lateral bend is claimed. A checkpoint
 includes instantaneous tension and travel. The caller owns any further
 motion of the two controls.
 
-Blocks are bounded by 128 frames at 48 kHz. Check `box_channels`,
+Each pressure receiver samples the same moving surface at retarded times.
+The card stores two real coefficients per damped pole for each of three
+direct rays and 24 image rays per room. A finite wavefront correction uses
+eight projections of changes in bridge force. Truncation of that correction
+can leave small errors at the attack. The image weights assume planar
+boundaries with frequency-independent absorption. Late scattering and
+feedback from the listening room into the shell are omitted.
+
+Blocks are bounded by 128 frames at 48 kHz. Check `box_card_length`, `box_channels`,
 `box_section_size` and `box_count` before reading probes or loading a
 checkpoint. Score checkpoints include contact relaxation, fret transfers
 and room history. Pair them with the same solver and card. Interactive
@@ -114,6 +122,11 @@ with no anatomical or absolute sound-level validation.
 
 ## Conformance tests
 
+- `apps/instrument-lab/tools/test_modal_arrivals.py` (G1) compares a
+  two-patch pressure signal to a damped oscillator with explicit delays.
+  `apps/instrument-lab/tests/guitar-play.mjs` (G3/G5) shifts a receiver,
+  checks isolation from the other receivers and mechanics, and exercises
+  checkpoint replay, including contact and the pending wavefronts.
 - `g1_damped_pole` (G1): checks pole frequency and free decay against the exact
   analytical damped harmonic oscillator.
 - `g3_tap_rings_then_damps_and_can_restrike` (G3): checks pluck, return,

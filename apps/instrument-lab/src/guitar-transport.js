@@ -221,10 +221,10 @@ export class Transport {
     this.section=null;
     this.history.fill(0);
     this.stamps.fill(-1);
-    const {wood,gold,rooms,player}=this.a;
-    const {wires,concert,modes}=this.name==="gold"?gold:wood;
-    const bank={wires,concert,modes};
-    const assembly={wood:bank,gold:bank,rooms,player:{digits:player.digits}};
+    const {wood,gold,player}=this.a;
+    const {wires,concert,modes,arrivals}=this.name==="gold"?gold:wood;
+    const bank={wires,concert,modes,arrivals};
+    const assembly={wood:bank,gold:bank,player:{digits:player.digits}};
     const live=this.live=new AudioWorkletNode(ctx,"nylon",{
       numberOfInputs:0,numberOfOutputs:1,outputChannelCount:[1],
       processorOptions:{module:this.module,assembly,name:this.name,listener:this.ear}

@@ -22,7 +22,7 @@ const views={
   inside:["The cutaway","A diagonal in the fan","Eleven supports stiffen the top. Look across the hole at the long diagonal. It ties the two sides together at different distances from the bridge. The deeper bars support the back."],
   modes:["Plate and air","Where the top bends","Pick one of the first sixteen shapes. Opposite colours move in opposite directions. The shape is fixed, while the bars show how much energy the player puts into each mode."],
   air:["The cavity","A breath of air","When the plates squeeze the air, the plug in the soundhole accelerates. The trace pairs pressure vertically with outward air speed horizontally. A loop means they peak at different times."],
-  spectrum:["The listener","The spectrum","A window on the last 85 ms of pressure. Switch from studio to either side of the guitar. The same moving surfaces reach each ear along different paths."]
+  spectrum:["The listener","The spectrum","The spectrum spans 85 ms. Ticks show travel times from the saddle. In the trace below, compare your seat in gold with the direct sound in teal. Try the hall, then the bass side."]
 };
 function locate(list,t,lead=0){
   let lo=0,hi=list.length;

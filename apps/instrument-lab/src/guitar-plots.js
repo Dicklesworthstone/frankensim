@@ -1,6 +1,6 @@
 // Read-only instruments. A trace and its cursor use the same sample clock
 // as the sound. A missing page is a gap, never a zero in a measured line.
-import {RATE,FINGERS,TIP,SURFACE,PIN,LEAD,STOP,COVER,HARMONICS,stringName,order} from "./guitar-engine.js";
+import {RATE,FINGERS,TIP,SURFACE,PIN,LEAD,STOP,COVER,HARMONICS,STUDIO,HALL,stringName,order} from "./guitar-engine.js";
 const amber="#ffca80",teal="#8ddccc",ink="#111917",paper="#efe6d1",faint="#92a39a";
 const {PI,cos,sin,abs,min,max,log10}=Math;
 const mono='"JetBrains Mono",monospace';
@@ -195,10 +195,35 @@ function transform(at,t,ear){
   }
   return true;
 }
+// Arrival marks are for rays from the saddle. A surface extends either
+// side of that origin, so each wavefront actually spans several samples.
+function arrivals(c,w,h,d){
+  const room=d.ear===STUDIO||d.ear===HALL;
+  const rays=d.card.arrivals.rays;
+  const direct=rays[room?1:d.ear][0],y=h-36;
+  const x=t=>44+(w-65)*t/(.06*RATE);
+  const ms=t=>(1000*t/RATE).toFixed(1);
+  line(c,44,y,w-21,y,"#fffedf44");
+  line(c,x(direct),y-7,x(direct),y+7,teal,3);
+  print(c,"Direct "+ms(direct)+" ms",44,h-14,teal);
+  let end="No reflections";
+  if(room){
+    const start=d.ear===HALL?27:3;
+    let first=Infinity,last=0;
+    for(let j=start;j<start+24;j++){
+      const t=rays[j][0];
+      first=min(first,t);last=max(last,t);
+      line(c,x(t),y-4,x(t),y+4,amber,1.5);
+    }
+    end=(w<315?"Echoes ":"Reflections ")+ms(first)+"–"+ms(last)+" ms";
+  }
+  print(c,end,w-21,h-14,room?amber:faint,"right");
+}
 function spectrum(canvas,d){
   const [c,w,h]=panel(canvas);
+  arrivals(c,w,h,d);
   const x=f=>44+(w-66)*Math.log(f/40)/Math.log(150);
-  const y=db=>h-55-(h-124)*(1+db/100);
+  const y=db=>h-83-(h-152)*(1+db/100);
   const power=i=>20*log10(max(1e-12,Math.hypot(real[i],imag[i])*4/bins));
   for(const f of [50,100,200,500,1000,2000,5000]){
     line(c,x(f),y(0),x(f),y(-100),"#fffedf1c");
@@ -223,9 +248,10 @@ function spectrum(canvas,d){
   }
   const placed=[];
   for(const i of peaks.sort((a,b)=>power(b)-power(a))){
-    if(placed.some(j=>abs(X(j)-X(i))<53))continue;
-    placed.push(i);
-    print(c,Math.round(i*RATE/bins)+" Hz",max(69,min(w-38,X(i))),Y(i)-14,teal,"center");
+    const at=max(69,min(w-38,X(i)));
+    if(placed.some(p=>abs(p-at)<54))continue;
+    placed.push(at);
+    print(c,Math.round(i*RATE/bins)+" Hz",at,Y(i)-14,teal,"center");
     if(placed.length===5)break;
   }
 }
@@ -318,6 +344,8 @@ export function probes(d){
   } else {
     spectrum($("plot"),d);
     first=d.t-720;last=d.t;name="At listener";ch=d.ear;
+    // Compare the same frame at the centre microphone in free space.
+    if(ch!==1)other=1;
     format=p=>p.toFixed(4)+" Pa";axis="−15 ms";
   }
   let maxAbs=.0001;

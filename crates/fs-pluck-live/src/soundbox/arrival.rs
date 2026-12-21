@@ -37,21 +37,43 @@ fn index(value: f64, limit: usize) -> Option<usize> {
 }
 
 impl Field {
+    // All modes on a ray have the same delay. Load the destination
+    // once for four consecutive terms, retaining their summation order.
+    #[inline]
+    fn accumulate(out: &mut [f64], input: &[[f64; BLOCK]], offset: usize, terms: &[Term]) {
+        let (groups, rest) = terms.as_chunks::<4>();
+        let range = offset..offset + out.len();
+        for [a, b, c, d] in groups {
+            let aa = &input[a.column][range.clone()];
+            let bb = &input[b.column][range.clone()];
+            let cc = &input[c.column][range.clone()];
+            let dd = &input[d.column][range.clone()];
+            for (i, y) in out.iter_mut().enumerate() {
+                *y += aa[i] * a.gain;
+                *y += bb[i] * b.gain;
+                *y += cc[i] * c.gain;
+                *y += dd[i] * d.gain;
+            }
+        }
+        for term in rest {
+            for (y, v) in out.iter_mut().zip(&input[term.column][range.clone()]) {
+                *y += v * term.gain;
+            }
+        }
+    }
+
     fn route(&mut self, input: &[[f64; BLOCK]], frames: usize) {
         // Every term fits before the head wraps onto a frame due now.
         // Add in order of emission (longest delay first). This preserves
         // the sum order even when a checkpoint splits the block.
         let len = self.queue.len();
-        for term in &self.terms {
-            let start = (self.head + term.delay) % len;
+        for terms in self.terms.chunk_by(|a, b| a.delay == b.delay) {
+            let start = (self.head + terms[0].delay) % len;
             let n = frames.min(len - start);
-            let x = &input[term.column][..frames];
             let (before, after) = self.queue.split_at_mut(start);
-            for (y, &v) in after[..n].iter_mut().zip(x) {
-                *y += v * term.gain;
-            }
-            for (y, &v) in before.iter_mut().zip(&x[n..]) {
-                *y += v * term.gain;
+            Self::accumulate(&mut after[..n], input, 0, terms);
+            if n < frames {
+                Self::accumulate(&mut before[..frames - n], input, n, terms);
             }
         }
     }
@@ -91,7 +113,11 @@ impl Bank {
             for ray in rays.by_ref().take(nr) {
                 let delay = index(ray[0], limit)?;
                 for (column, &gain) in ray[1..].iter().enumerate() {
-                    field.terms.push(Term { delay, column, gain });
+                    field.terms.push(Term {
+                        delay,
+                        column,
+                        gain,
+                    });
                 }
             }
             for tap in onset.by_ref().take(count) {
@@ -130,7 +156,11 @@ impl Bank {
             row[2] = right as f32;
             row[DETAIL - 2] = (centre + studio) as f32;
             row[DETAIL - 1] = (centre + hall) as f32;
-            if row[..6].iter().chain(&row[DETAIL - 2..DETAIL]).any(|x| !x.is_finite()) {
+            if row[..6]
+                .iter()
+                .chain(&row[DETAIL - 2..DETAIL])
+                .any(|x| !x.is_finite())
+            {
                 return false;
             }
         }

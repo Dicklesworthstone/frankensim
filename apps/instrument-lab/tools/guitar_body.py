@@ -8,10 +8,11 @@ import sys
 import numpy as np
 from scipy.spatial import cKDTree
 from elastic_alloy import axial_load, circular_rigidity, distributed_mass, yellow_gold
-from enclosed_fluid import AIR, CAVITY_LIMIT
+from enclosed_fluid import CAVITY_LIMIT
 from radiating_surface import components, geometry
 from panel_cavity import boundary, reduce_cavity
-from room_boundary import compression_paths
+from room_boundary import receiver_images
+from modal_arrivals import arrivals
 from orthotropic_panel import Sheet, Rail, Collar, reduce_panel, section_integral
 from guitar_player import OPEN, EXTRA, performance
 
@@ -182,23 +183,39 @@ def assemble(parts,gold,degree,extended=False):
         reference=references.pop()
     # The shell cards above 2 kHz are an extrapolation. Retain the lowest
     # 24 poles and 72 further modes visible at the saddle contacts.
-    probes=[[0,np.sin(a),np.cos(a)] for a in np.deg2rad([-45,0,45])]
-    result=reduce_cavity([top,back],enclosure(parts,back),volume=VOLUME,depth=parts['top'][1],
-                         origin=np.array([SADDLE,0.,0.]),receivers=probes,rate=RATE,
+    origin=np.array([SADDLE,0.,0.])
+    cavity=enclosure(parts,back)
+    result=reduce_cavity([top,back],cavity,volume=VOLUME,depth=parts['top'][1],
+                         origin=origin,receivers=[],rate=RATE,
                          low_modes=24,retained=96,upper_hz=5500,visible=16,
                          structural_loss=METAL.loss if gold else None,loss_reference=reference)
-    channels=[x for q in result.probes for x in (q.real,q.imag)]
-    coeff=np.stack([result.omega,result.damping,*result.mobility,*channels,
-                    result.compression,result.piston])
+    coeff=np.stack([result.omega,result.damping,*result.mobility,result.compression,result.piston])
+    model=(coeff[:-2].T,cavity.xyz-origin,result.flux,None,cavity.exterior)
+    paths=[[(np.array([0,np.sin(a),np.cos(a)]),1.)] for a in np.deg2rad([-45,0,45])]
+    paths.extend([images([4.8,5.6,3.1],[2.1,1.9,1.12],[(.55,.52),(.48,.7),(.12,.65)]),
+                  images([7.5,9.2,4.8],[3.55,3.1,1.12],[(.23,.23),(.25,.42),(.12,.24)])])
+    # Limits per field in soundbox/arrival.rs. Each retains every pole
+    # and a reduced set of onset terms for the first wavefront.
+    budget=[(512,480)]*3+[(2048,2304),(3072,2816)]
+    field=arrivals(model,paths,budget,rank=8,rate=RATE,fluid=cavity.fluid)
     w=result.omega
     print('gold' if gold else 'wood', 'first poles Hz',np.round(w[:10]/(2*np.pi),1),'upper Hz',round(w[-1]/(2*np.pi)))
     return dict(wires=wires(gold,extended,SCORE_A),concert=wires(gold,extended),modes=coeff.T.tolist(),
-                air=np.rint(result.pressure.T).astype(int).tolist(),
+                air=np.rint(result.pressure.T).astype(int).tolist(),arrivals=field,
                 shapes=np.round(result.shapes.T,5).tolist(),bars=top.members+back.members)
 
 
 def images(size, source, absorption):
-    return compression_paths(size,source,[0,1,0],absorption,2,VOLUME,AIR.speed,RATE)
+    # Reflect the receiver so every departure direction is in the
+    # original instrument frame. Across the strings points down in
+    # the room. The soundboard normal points toward the centre seat.
+    source=np.asarray(source)
+    cells,rays=receiver_images(size,source,source+[0,1,0],2,direct=False)
+    hits=np.abs(cells)
+    low=(hits+(cells<0))//2
+    a,b=np.sqrt(1-np.asarray(absorption)).T
+    weight=np.prod(a**low*b**(hits-low),axis=1)
+    return list(zip(rays[:,[0,2,1]]*[1,-1,1],weight))
 
 def build(degree=25):
     parts=instrument()
@@ -208,9 +225,7 @@ def build(degree=25):
                 ten=dict(player=performance(True),stations=WIDE.tolist(),
                          wood=assemble(parts,False,degree,True),gold=assemble(parts,True,degree,True)),
                 vertices=x[:,:2].tolist(),faces=t.tolist(),outline=x[:133,:2].tolist(),
-                saddle=SADDLE,stations=STATIONS.tolist(),mouth=[*MOUTH[:2],R],rate=RATE,
-                rooms=[images([4.8,5.6,3.1],[2.1,1.9,1.12],[(.55,.52),(.48,.7),(.12,.65)]),
-                       images([7.5,9.2,4.8],[3.55,3.1,1.12],[(.23,.23),(.25,.42),(.12,.24)])])
+                saddle=SADDLE,stations=STATIONS.tolist(),mouth=[*MOUTH[:2],R],rate=RATE)
 
 if __name__=='__main__':
     assembly=build()

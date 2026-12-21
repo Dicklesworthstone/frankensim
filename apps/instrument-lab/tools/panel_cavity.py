@@ -35,6 +35,7 @@ class Response(NamedTuple):
     piston: np.ndarray
     pressure: np.ndarray
     shapes: np.ndarray
+    flux: np.ndarray  # outward surface flow per unit modal velocity, including the aperture
 
 
 def disk_quadrature(centre, radius, radial, circumferential):
@@ -156,4 +157,4 @@ def reduce_cavity(skins, cavity, *, volume, depth, origin, receivers, rate,
     air=-np.sqrt(spring)*(pressure[0,:visible]+local.T@pressure[1:,:visible])
     return Response(w,damping,face.ports@turn[driven_modes],np.asarray(probes),
                     spring*(v@wall)/w,wall[-1]/np.sqrt(mass),air,
-                    face.shapes@turn[driven_modes,:visible])
+                    face.shapes@turn[driven_modes,:visible],flow)

@@ -83,6 +83,29 @@ fixed core fraction. Neither the winding construction nor the original
 room is known. The listening positions are calculated from the moving
 instrument surfaces and sound hole. Studio and hall add early reflections.
 
+## From the saddle to the listener
+
+Three direct microphones sit one metre from the saddle, one facing
+the top and two turned 45° toward the bass and treble sides. Studio
+and Recital hall put the central microphone in two hypothetical rooms.
+For each room, reflect the microphone in the walls, floor and ceiling,
+once and twice. The resulting 24 images each see a different projection
+of the moving surfaces and the opening. They add at the central microphone
+after the travel time of each path. The ticks in Spectrum give the
+geometric delays from the saddle, rounded to the sample. The actual
+wavefronts span the instrument. The teal pressure trace uses the direct
+central microphone at the same instant as the gold trace.
+
+The reduction in `modal_arrivals.py` retains every damped body pole on
+each path. Eight combinations of the bridge forces represent the short
+transient as the wavefront passes. To check this approximation, convolve
+all 96 modal accelerations with the full surface propagation kernels
+and sum over the same paths. In the opening 2.00–4.25 s of the ten-string
+spruce solve, the RMS error relative to that calculation was below
+−70 dB for each direct microphone and −56 dB for each room. This measures
+the reduction error only. The room dimensions and wall absorption are
+assumptions, and the model omits later reflections.
+
 ## Playing from a MIDI controller
 
 The following map is **uncalibrated**. Each range is a control choice for

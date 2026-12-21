@@ -3,6 +3,7 @@
 //! A string coordinate is relative to the affine lift of its moving end.
 use super::{Axis, BLOCK, Leaf, PI, RATE};
 use fs_biomech::digit;
+mod arrival;
 mod cushion;
 mod span;
 
@@ -12,16 +13,15 @@ const N: usize = 10;
 const M: usize = 96;
 const H: usize = 48;
 const RADIATOR: usize = 2 + 2 * N;
-const MODE: usize = RADIATOR + 8;
+const MODE: usize = RADIATOR + 2;
 const DETAIL: usize = 22 + N * 10 + 2;
 const SWEEP: usize = DETAIL + 10 * finger::PROBES + 2 * N;
 const COVER: usize = SWEEP + 3;
 const CHANNELS: usize = COVER + N;
-const END: usize = 10 * N + MODE * M;
-const HAND: usize = END + 96;
-const CARD: usize = HAND + 5 * digit::DIM;
-const DELAY: usize = 2816;
-const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + DELAY + 1;
+const HAND: usize = 10 * N + MODE * M;
+const FRONT: usize = HAND + 5 * digit::DIM;
+const CARD: usize = FRONT + arrival::CARD;
+const STATE: usize = N * port::STATE + finger::SUPPORT + 2 * M + arrival::STATE;
 const PIN: usize = N * 2 * H + 10 * finger::PROBES;
 const PALM: usize = PIN + N;
 const SECTION: usize = PALM + 1;
@@ -115,8 +115,7 @@ struct BoxBank {
     sweep: Option<Sweep>,
     opposition: finger::Opposition,
     body: [(Pole, [f64; 2]); M],
-    emission: Vec<f64>,
-    now: usize,
+    arrivals: arrival::Bank,
     ready: bool,
 }
 impl BoxBank {
@@ -131,8 +130,7 @@ impl BoxBank {
             sweep: None,
             opposition: finger::Opposition::default(),
             body: [(Pole::default(), [0.; 2]); M],
-            emission: vec![0.; DELAY],
-            now: 0,
+            arrivals: arrival::Bank::new(),
             ready: false,
         }
     }
@@ -141,23 +139,18 @@ impl BoxBank {
         if !(6..=N).contains(&count) || self.card.iter().any(|x| !x.is_finite()) {
             return false;
         }
-        self.now = 0;
         self.watch = BLOCK;
         self.sweep = None;
         self.opposition = finger::Opposition::default();
-        self.emission.fill(0.);
         self.state.fill(0.);
         self.strings.resize_with(count, StringPort::new);
-        if self.card[HAND..]
+        if self.card[HAND..FRONT]
             .chunks_exact(digit::DIM)
             .any(|c| !digit::Digit::admit(c))
         {
             return false;
         }
-        if self.card[END..HAND]
-            .chunks_exact(2)
-            .any(|p| !(1.0..(DELAY - 1) as f64).contains(&p[0]))
-        {
+        if self.arrivals.prepare(&self.card[FRONT..]).is_none() {
             return false;
         }
         for (s, r) in self.strings.iter_mut().zip(self.card.chunks_exact(10)) {
@@ -168,7 +161,7 @@ impl BoxBank {
         for (m, r) in self
             .body
             .iter_mut()
-            .zip(self.card[N * 10..END].chunks_exact(MODE))
+            .zip(self.card[N * 10..HAND].chunks_exact(MODE))
         {
             if !(1.0..PI * RATE).contains(&r[0]) || !(0.0..2. * r[0]).contains(&r[1]) {
                 return false;
@@ -194,7 +187,7 @@ impl BoxBank {
         let mut digit = finger::Finger::default();
         if !(0.3..=1.).contains(&(pose[7] * sign))
             || !digit.setup(
-                &self.card[HAND..],
+                &self.card[HAND..FRONT],
                 finger::Action::Stroke,
                 pose,
                 &self.strings[first].span,
@@ -237,13 +230,13 @@ impl BoxBank {
             .iter_mut()
             .zip(self.state.chunks_exact_mut(port::STATE))
         {
-            if !s.checkpoint(&self.card[HAND..], page, restore) {
+            if !s.checkpoint(&self.card[HAND..FRONT], page, restore) {
                 return false;
             }
         }
         let mut i = N * port::STATE;
         if !self.opposition.checkpoint(
-            &self.card[HAND..],
+            &self.card[HAND..FRONT],
             &mut self.state[i..i + finger::SUPPORT],
             restore,
         ) {
@@ -262,13 +255,10 @@ impl BoxBank {
         for (_, p) in &mut self.body {
             transfer(p);
         }
-        transfer(&mut self.emission);
-        let mut t = [self.now as f64];
-        transfer(&mut t);
-        if !(0.0..DELAY as f64).contains(&t[0]) {
+        if !self.arrivals.checkpoint(transfer) {
             return false;
         }
-        self.now = t[0] as usize;
+        debug_assert_eq!(i, STATE);
         self.ready = true;
         true
     }
@@ -336,16 +326,15 @@ impl BoxBank {
                 .support(pinch, &mut row[DETAIL..DETAIL + finger::PROBES]);
             // Kick, drift, kick for the skew-symmetric interconnection.
             // Evaluate the common bridge speed at the half step.
-            let mut pa = [0.; 3];
+            let first = force;
             let mut cavity = 0.;
-            let mut monopole = 0.;
             let mut flow = 0.;
             let mut energy = 0.;
             let mut before = [0.; M];
             for (i, ((_, p), r)) in self
                 .body
                 .iter_mut()
-                .zip(self.card[N * 10..END].chunks_exact(MODE))
+                .zip(self.card[N * 10..HAND].chunks_exact(MODE))
                 .enumerate()
             {
                 before[i] = p[1];
@@ -376,10 +365,14 @@ impl BoxBank {
                     }
                 }
             }
+            // Both half kicks precede the same free evolution. Their
+            // sum is the driving impulse of the wavefront at the shell.
+            let drive = std::array::from_fn(|i| 0.5 * (first[i] + force[i]));
+            self.arrivals.drive(j, &self.card[FRONT..], &drive);
             for (i, ((pole, p), r)) in self
                 .body
                 .iter_mut()
-                .zip(self.card[N * 10..END].chunks_exact(MODE))
+                .zip(self.card[N * 10..HAND].chunks_exact(MODE))
                 .enumerate()
             {
                 let previous = before[i];
@@ -392,53 +385,22 @@ impl BoxBank {
                 // the quadrature term over this actual displacement.
                 let rate = (u - position) * RATE;
                 let output = &r[RADIATOR..];
-                for (a, f) in pa.iter_mut().zip(output[..6].chunks_exact(2)) {
-                    // The radiator sees acceleration, including the force
-                    // term. A static bridge load cannot radiate pressure.
-                    *a += f[0] * (v - previous) * RATE - f[1] * rate;
-                }
+                self.arrivals.observe(j, i, (v - previous) * RATE, rate);
                 // The card stores outward swept volume times the bulk
-                // stiffness. Expansion lowers the pressure inside but
-                // drives a positive outward volume source outside.
-                cavity -= output[6] * u;
-                monopole += output[6] * r[0] * (v - previous) * RATE;
-                flow += output[7] * rate / r[0];
+                // stiffness. Expansion lowers the pressure inside.
+                cavity -= output[0] * u;
+                flow += output[1] * rate / r[0];
                 energy += 0.5 * (u * u + v * v);
                 if i < 16 {
                     row[6 + i] = (u / r[0]) as f32;
                 }
             }
-            // Compact outgoing volume acceleration times the cavity
-            // stiffness. Image paths include its reciprocal and rho/4pi.
-            self.emission[self.now] = monopole;
-            for (out, room) in row[DETAIL - 2..DETAIL]
-                .iter_mut()
-                .zip(self.card[END..HAND].chunks_exact(48))
-            {
-                let mut pressure = pa[1];
-                for p in room.chunks_exact(2) {
-                    let n = p[0] as usize;
-                    let f = p[0] - n as f64;
-                    let k = self.now + DELAY - n;
-                    pressure += p[1]
-                        * ((1. - f) * self.emission[k % DELAY]
-                            + f * self.emission[(k - 1) % DELAY]);
-                }
-                *out = pressure as f32;
-            }
-            self.now = (self.now + 1) % DELAY;
-            for (a, x) in row
-                .iter_mut()
-                .zip([pa[0], pa[1], pa[2], cavity, flow, energy])
-            {
-                *a = x as f32;
-            }
-            if row[..6].iter().any(|v| !v.is_finite()) {
-                self.ready = false;
-                return false;
-            }
+            row[3] = cavity as f32;
+            row[4] = flow as f32;
+            row[5] = energy as f32;
         }
-        true
+        self.ready = self.arrivals.listen(&mut self.output, frames);
+        self.ready
     }
 }
 #[inline]
@@ -455,6 +417,10 @@ mod abi {
     #[unsafe(no_mangle)]
     pub extern "C" fn box_card() -> *const f64 {
         BOX.with_borrow(|b| b.card.as_ptr())
+    }
+    #[unsafe(no_mangle)]
+    pub extern "C" fn box_card_length() -> usize {
+        CARD
     }
     #[unsafe(no_mangle)]
     pub extern "C" fn box_state() -> *const f64 {
@@ -505,7 +471,7 @@ mod abi {
             bank.ready
                 && bank
                     .opposition
-                    .mount(&bank.card[HAND..], [a, b, c, yaw, tone, roll, slope])
+                    .mount(&bank.card[HAND..FRONT], [a, b, c, yaw, tone, roll, slope])
         })
     }
     #[unsafe(no_mangle)]
@@ -593,7 +559,7 @@ mod abi {
                 return false;
             }
             let port = &mut bank.strings[i];
-            let hand = &bank.card[HAND..];
+            let hand = &bank.card[HAND..FRONT];
             let pose = [d, a, b, c, y, tone, depth, angle, point, fret, roll];
             match kind {
                 0 => port.attack(hand, pose, false),

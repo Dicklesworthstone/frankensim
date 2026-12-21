@@ -194,6 +194,34 @@ test("G1. Expansion lowers the mean pressure and the air field varies across the
   assert.ok(peak>0.1&&spread>0.01);
 });
 
+test("G3/G5. A receiver delay translates its whole wavefront and leaves the mechanics alone",()=>{
+  // Shift both parts of the direct pressure path, including the early
+  // onset terms. Leave the other two seats and the walls untouched.
+  const delta=29,wood=structuredClone(a.wood);
+  const {rays,taps}=wood.arrivals;
+  rays[1][0]+=delta;
+  for(const tap of taps.slice(480,960))tap[0]+=delta;
+  const original=new Guitar(module,a,"wood");
+  const shifted=new Guitar(module,{...a,wood},"wood");
+  const onset=a.player.events[0][0]-RATE/10;
+  const n=RATE/4;
+  const trace=(g,step)=>{
+    const rows=new Float32Array(5*n);
+    g.solve(onset,()=>{});
+    for(let j=0;j<n;j+=step)g.solve(Math.min(step,n-j),(t,r,m)=>{
+      for(let k=0;k<m;k++)for(const [c,ch] of [0,1,2,3,STUDIO].entries())
+        rows[c*n+t+k-onset]=r[k*STRIDE+ch];
+    });
+    return Array.from({length:5},(_,i)=>rows.subarray(i*n,i*n+n));
+  };
+  const x=trace(original,n),y=trace(shifted,83);
+  for(const i of [0,2,3])assert.deepEqual(x[i],y[i]);
+  assert.ok(x[1].some(p=>Math.abs(p)>.001));
+  assert.deepEqual(x[1].subarray(0,n-delta),y[1].subarray(delta));
+  assert.ok(x[4].some((p,i)=>Math.abs(p-x[1][i])>.001));
+  for(let i=0;i<n;i++)assert.ok(Math.abs((x[4][i]-x[1][i])-(y[4][i]-y[1][i]))<2e-7);
+});
+
 test("G2. First three six-string poles lie within 10% of the measured Esteso resonances",()=>{
   const table=new URL("../../../data/instruments/geometry/guitar-esteso-1964-zimmer2024/signature-modes.tsv",import.meta.url);
   const measured=readFileSync(table,"utf8").trim().split("\n").slice(2,5);
