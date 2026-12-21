@@ -45,6 +45,10 @@ pub mod grade_ledger;
 /// Adversarial thermal validation cases and honesty-first assessment.
 pub mod adversarial;
 
+/// Level-D blind held-out protocol with preregistration and typestate one-way
+/// unlock enforcement (bead `frankensim-extreal-program-f85xj.4.9`).
+pub mod blind_protocol;
+
 /// Versioned, evidence-bearing validation datasets with fail-closed partition
 /// and context-of-use queries.
 pub mod corpus;

@@ -965,3 +965,13 @@ overflow/underflow refusals.
   CalculiX/Elmer-class independent-discretization reference; a case solved on
   a DIFFERENT mesh or element family would need new case ids, new envelopes,
   and its own corpus version bump.
+- Level-D blind protocol (`blind_protocol`, `f85xj.4.9`): `SealedBlindCase` ->
+  `CommittedBlindCase` -> `SpentBlindCase` enforces one-way typestate
+  preregistration, calibration-access & pre-unlock read refusals (logged as
+  `AccessDenialReceipt`), cutoff enforcement, non-machine-minted
+  `UnlockAuthorization` checks, BLAKE3 `payload_commitment` integrity, envelope
+  + `fs_evidence::coverage::verify_empirical_coverage` grading, and permanent
+  spent-for-blind-use status. `seeded_cooling_enclosure_blind_case()` provides
+  the canonical synthetic software fixture for the cooling vertical; real
+  external Level-4 validation requires independently acquired physical blind
+  observations and authenticated human unlock custody.
