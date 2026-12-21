@@ -2,6 +2,7 @@
 // Capture actual Chromium Web Audio quanta. Nothing reaches the output
 // except a silent worklet. Exercise all eight views while the score runs.
 import assert from "node:assert/strict";
+import {silenceSpeakers} from "./silent-speakers.mjs";
 import {createHash} from "node:crypto";
 import {readFileSync,writeFileSync} from "node:fs";
 import {createRequire} from "node:module";
@@ -16,6 +17,7 @@ const browser=await chromium.launch({channel:"chromium",headless:true,
 try{
   const page=await browser.newPage({viewport:{width:1270,height:975},
     userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  await page.addInitScript(silenceSpeakers);
   const errors=[];
   page.on("pageerror",e=>{if(!errors.length)console.error(e.message);errors.push(e.message);});
   const target=new URL(url);

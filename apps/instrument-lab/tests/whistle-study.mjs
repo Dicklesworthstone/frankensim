@@ -1,5 +1,6 @@
 // node tests/whistle-study.mjs <site-root or URL> <chromium|webkit|fallback> <fresh screenshot prefix>
 import assert from "node:assert/strict";
+import {silenceSpeakers} from "./silent-speakers.mjs";
 import {createRequire} from "node:module";
 import {createServer} from "node:http";
 import {createReadStream,existsSync} from "node:fs";
@@ -37,6 +38,7 @@ try{
     channel:"chromium",args:["--mute-audio","--enable-unsafe-webgpu","--use-angle=metal","--renderer-process-limit=1"]}});
   const page=await browser.newPage({viewport:phone?{width:390,height:844}:{width:1360,height:965},
     userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  await page.addInitScript(silenceSpeakers);
   const errors=[],transfers=[];
   page.on("request",r=>{if(/\/part\d+-.*\.bin$/.test(r.url()))transfers.push(r.url());});
   page.on("pageerror",e=>{errors.push(e.message);console.error(e.message);});
@@ -48,8 +50,6 @@ try{
     AudioNode.prototype.connect=function(target,...args){
       if(this instanceof AudioBufferSourceNode && target===this.context.destination){
         this.direct=true;
-        const silent=this.context.createGain();silent.gain.value=0;
-        connect.call(silent,target);return connect.call(this,silent);
       }
       return connect.call(this,target,...args);
     };

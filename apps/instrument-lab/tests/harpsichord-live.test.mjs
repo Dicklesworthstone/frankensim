@@ -6,6 +6,7 @@ import { join, dirname, basename } from "node:path";
 import { readFile } from "node:fs/promises";
 import { gunzipSync } from "node:zlib";
 import { preview } from "vite";
+import { silenceSpeakers } from "./silent-speakers.mjs";
 
 const dir = process.env.K208_SITE;
 const liveUrl = process.env.K208_LIVE_URL?.trim();
@@ -39,6 +40,8 @@ for (const engine of ["chromium", "webkit"]) {
           if (m.type() === "error" && m.text().includes("GPU_TARGET_BUDGET")) errors.push(m.text());
         });
         page.on("request", (r) => files.push(new URL(r.url()).pathname));
+        // WebKit has no --mute-audio. The recital is not a worklet, so the tap below misses it.
+        await page.addInitScript(silenceSpeakers);
         await page.addInitScript(() => {
           // Only the ports are virtual. Keep the browser's real worklet and synth.
           const inputs = new Map(["keys", "keys/2"].map((id) => [

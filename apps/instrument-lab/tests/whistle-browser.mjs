@@ -1,5 +1,6 @@
 // node tests/whistle-browser.mjs <site-root or URL> <chromium|webkit> <new shot prefix>
 import assert from "node:assert/strict";
+import {silenceSpeakers} from "./silent-speakers.mjs";
 import {createRequire} from "node:module";
 import {createServer} from "node:http";
 import {createReadStream,existsSync} from "node:fs";
@@ -23,20 +24,17 @@ try {
     args:["--mute-audio","--enable-unsafe-webgpu","--use-angle=metal","--renderer-process-limit=1"]})});
   const page=await browser.newPage({viewport:phone?{width:390,height:844}:{width:1320,height:910},
     userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  await page.addInitScript(silenceSpeakers);
   page.on("console",m=>{if(["error","warning"].includes(m.type()))console.log(m.text().slice(0,380));});
   const errors=[];
   page.on("pageerror",err=>{errors.push(err.message);console.error(err.message);});
   await page.addInitScript(()=>{
-    // Inspect the entire buffer presented to the destination. Route test
-    // playback to a silent sink on the test machine.
+    // Inspect the entire buffer before the shared speaker gate.
     window.starts=[];
     const connect=AudioNode.prototype.connect,start=AudioBufferSourceNode.prototype.start;
     AudioNode.prototype.connect=function(target,...args){
       if(this instanceof AudioBufferSourceNode && target===this.context.destination) {
         this.direct=true;
-        const mute=this.context.createGain(); mute.gain.value=0;
-        connect.call(mute,target);
-        return connect.call(this,mute);
       }
       return connect.call(this,target,...args);
     };

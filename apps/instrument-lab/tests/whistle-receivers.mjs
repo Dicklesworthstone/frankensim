@@ -2,6 +2,7 @@
 // Check the exact buffers submitted to Web Audio. The complementary
 // whistle-sink test checks the actual stereo output for two whole jigs.
 import assert from "node:assert/strict";
+import {silenceSpeakers} from "./silent-speakers.mjs";
 import {createHash} from "node:crypto";
 import {readFileSync} from "node:fs";
 import {createRequire} from "node:module";
@@ -20,17 +21,10 @@ function pressure(key,file){
 try{
   const page=await browser.newPage({viewport:wk?{width:390,height:844}:{width:1360,height:965},
     userAgent:"frankensim-agent (+https://github.com/Dicklesworthstone/frankensim)"});
+  await page.addInitScript(silenceSpeakers);
   const errors=[];
   page.on("pageerror",e=>errors.push(e.message));
   await page.addInitScript(()=>{
-    const connect=AudioNode.prototype.connect;
-    AudioNode.prototype.connect=function(dest,...args){
-      if(this instanceof AudioBufferSourceNode&&dest===this.context.destination){
-        const mute=this.context.createGain(); mute.gain.value=0;connect.call(mute,dest);
-        return connect.call(this,mute);
-      }
-      return connect.call(this,dest,...args);
-    };
     const start=AudioBufferSourceNode.prototype.start;
     window.bufs=[];
     AudioBufferSourceNode.prototype.start=function(at,...args){

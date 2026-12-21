@@ -6,6 +6,7 @@ import {createReadStream,existsSync,readFileSync} from "node:fs";
 import {extname,resolve,sep} from "node:path";
 import {createHash} from "node:crypto";
 import {execFileSync} from "node:child_process";
+import {silenceSpeakers} from "./silent-speakers.mjs";
 
 const [dir,engine,prefix,url]=process.argv.slice(2);
 const pw=createRequire(import.meta.url)(process.env.PLAYWRIGHT_PATH || "playwright");
@@ -28,6 +29,8 @@ try {
   const errors=[];
   page.on("console",m=>{if(["error","warning"].includes(m.type()))console.log(m.text().slice(0,240));});
   page.on("pageerror",err=>{errors.push(err.message);console.error(err.message);});
+  // WebKit has no --mute-audio, and the live console is not a buffer source.
+  await page.addInitScript(silenceSpeakers);
   await page.addInitScript(()=>{
     // Hash every sample sent directly to the destination. Silence only
     // the test sink to leave the host's audio state untouched.
