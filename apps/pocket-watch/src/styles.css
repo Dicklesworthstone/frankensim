@@ -2566,8 +2566,9 @@ html.is-compact #coach {
 .engine-pill {
   display: inline-flex;
   align-items: center;
-  height: 30px;
-  padding: 0 11px;
+  justify-self: start;
+  height: 34px;
+  padding: 0 13px;
   border-radius: 999px;
   border: 1px solid var(--line-strong);
   background: rgba(255, 255, 255, 0.05);

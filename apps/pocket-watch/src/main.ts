@@ -171,14 +171,14 @@ async function boot(): Promise<void> {
     switchUrl.searchParams.delete("engine");
     switchUrl.searchParams.delete("regime");
     engineSwitchLink.href = switchUrl.search || switchUrl.pathname;
-    setText(engineSwitchLink, "Legacy Engine");
-    engineSwitchLink.title = "Switch back to legacy engine-watch interactive bench";
+    setText(engineSwitchLink, "Back to the full bench");
+    engineSwitchLink.title = "The watch with every bench tool";
     setText($(".brand-sub"), "pocket_watch_escapement.fsim · fs-runtime-wasm · 24,325 vph");
   } else {
     switchUrl.searchParams.set("engine", "assembly");
     engineSwitchLink.href = switchUrl.search;
-    setText(engineSwitchLink, "Core .fsim");
-    engineSwitchLink.title = "Run card-backed pocket_watch_escapement.fsim through generic fs-runtime-wasm";
+    setText(engineSwitchLink, "Run the escapement from an assembly file");
+    engineSwitchLink.title = "The same general kernel that runs every FrankenSim assembly file";
   }
 
   const reducedMotionMq = window.matchMedia("(prefers-reduced-motion: reduce)");
@@ -951,7 +951,7 @@ async function boot(): Promise<void> {
 
   const selectToolMode = (mode: ActiveToolMode, autoArm = true): void => {
     if (assemblySim && mode !== "inspect") {
-      announce("Legacy bench tools are inactive in core .fsim mode — switch to Legacy Engine");
+      announce("The bench tools need the full bench. The link back is on the Bench tab");
       return;
     }
     activeToolMode = mode;
@@ -1094,7 +1094,7 @@ async function boot(): Promise<void> {
 
   const windCrown = (): void => {
     if (assemblySim) {
-      announce("Crown winding is inactive in core .fsim mode — switch to Legacy Engine");
+      announce("Winding the crown needs the full bench. The link back is on the Bench tab");
       return;
     }
     sim.wind_crown(1.5);
@@ -1104,7 +1104,7 @@ async function boot(): Promise<void> {
   };
   const shock = (): void => {
     if (assemblySim) {
-      announce("Drop shock is inactive in core .fsim mode — switch to Legacy Engine");
+      announce("The drop shock needs the full bench. The link back is on the Bench tab");
       return;
     }
     sim.trigger_mechanical_shock(500.0);
