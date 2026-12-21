@@ -247,7 +247,7 @@ pub(crate) fn wind_player(effort: f64) -> *const f32 {
             .intake
             .get_or_insert_with(|| Box::new(intake::Intake::new()));
         player.effort = effort;
-        player.report.as_ptr()
+        player.observations().as_ptr()
     })
 }
 

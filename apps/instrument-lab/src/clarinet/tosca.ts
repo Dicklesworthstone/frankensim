@@ -1,5 +1,6 @@
 import "./tosca.css";
 import { keyboard, type Rehearsal } from "./toscaLive";
+import { perimeter, probes } from "./toscaLive.worklet.js";
 import alloyUrl from "./wind-alloy.wasm?url";
 import playerUrl from "./wind-grip.wasm?url&no-inline";
 import { NODES, WIDTH, STRIDE, RATE, LIP, readGeometry, type Geometry } from "./engine";
@@ -1149,19 +1150,59 @@ async function open(){
     const block=api.wind_block(api.wind_fingering(9),0,.0004,0);
     if(!block)throw Error("Cannot sound the instrument");
     get("movement").hidden=false;
-    liveRow=new Float32Array(WIDTH+279);
+    liveRow=new Float32Array(probes);
     liveRow.set(new Float32Array(api.memory.buffer,block+4*(128+15*WIDTH),WIDTH));
-    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),275),WIDTH);
+    liveRow.set(new Float32Array(api.memory.buffer,api.wind_player(.75),probes-WIDTH-4),WIDTH);
     const digit=get<HTMLSelectElement>("digit");
     for(const name of ["Left thumb","Left index","Left middle","Left ring","Right index",
       "Right middle","Right ring","Left little","Right little","Register roll","Throat keys","Side keys"])
       digit.add(new Option(name));
     digit.selectedIndex=1;
     const rim=get<HTMLCanvasElement>("rimChart").getContext("2d")!;
+    const section=get<HTMLDetailsElement>("padSection");
+    const summary=get("closedSectors"),details=get("padDetails");
+    let sector=0;
+    const columns=Array.from({length:8},(_,i)=>{
+      const button=document.createElement("button"),bar=document.createElement("i");
+      button.append(bar,String(i+1));
+      button.onclick=()=>{sector=i;inspect(liveRow!);};
+      get("padColumns").append(button);
+      return {button,bar};
+    });
+    section.ontoggle=()=>inspect(liveRow!);
+    function padView(row:Float32Array,edge:number){
+      const start=perimeter+24*digit.selectedIndex;
+      let closed=0,depth=.007;
+      for(let i=0;i<8;i++){
+        const k=start+3*i;
+        if(row[k+2]!<1e-14)closed++;
+        depth=Math.max(depth,row[k]!+row[k+1]!+row[k+2]!);
+      }
+      const text=closed+" / 8 seated";
+      if(summary.textContent!==text)summary.textContent=text;
+      if(!section.open)return;
+      // Each stack runs from the backing out to the seat. One common
+      // scale per pose keeps the oblique landing and tissue ratios intact.
+      const scale=92/depth;
+      for(const [i,{bar,button}] of columns.entries()){
+        const k=start+3*i,deep=row[k]!,face=deep+row[k+1]!,gap=row[k+2]!;
+        bar.style.setProperty("--bone",(scale*deep).toFixed(2)+"px");
+        bar.style.setProperty("--face",(scale*face).toFixed(2)+"px");
+        bar.style.setProperty("--edge",(scale*(face+gap)).toFixed(2)+"px");
+        const seated=gap<1e-14;
+        button.classList.toggle("seated",seated);
+        button.setAttribute("aria-label","Sector "+(i+1)+(seated?", seated":", open"));
+        button.setAttribute("aria-pressed",String(i===sector));
+      }
+      const k=start+3*sector,force=row[edge+2+sector]!*1000;
+      details.textContent="Sector "+(sector+1)+" · "+Math.round(force)+" mN · "+
+        Math.round(row[k+2]!*1e6)+" µm gap · Fat "+(row[k]!*1000).toFixed(2)+
+        " mm · Skin "+(row[k+1]!*1000).toFixed(2)+" mm";
+    }
     function inspect(row:Float32Array){
       const k=WIDTH+12*digit.selectedIndex;
       const mm=(i:number)=>(1000*row[k+i]!).toFixed(2);
-      const intake=row[WIDTH+276]!*1000;
+      const intake=row.at(-3)!*1000;
       const recovery=-row[WIDTH+268]!*1000;
       get("airNow").textContent="Lung reserve "+(row[WIDTH+267]!*1000).toFixed(2)+" L · "+
         (intake>0?"In "+intake.toFixed(2)+" L/s":row[0]!>0?"Blowing "+(row[0]!/1000).toFixed(2)+" kPa":
@@ -1172,6 +1213,7 @@ async function open(){
         :"Contact "+row[k+1]!.toFixed(2)+" N · Flexor "+row[k+2]!.toFixed(2)+" N";
       get("pulpNow").textContent="Compression · Skin "+mm(6)+" mm · Fat pad "+mm(7)+" mm";
       const edge=WIDTH+144+10*digit.selectedIndex;
+      padView(row,edge);
       let peak=0;
       rim.clearRect(0,0,104,104);
       for(let i=0;i<8;i++){
@@ -1179,7 +1221,7 @@ async function open(){
         peak=Math.max(peak,f);
         rim.beginPath();rim.arc(52,52,34,angle-.35,angle+.35);
         rim.lineWidth=9+Math.min(19,100*f);
-        rim.strokeStyle=f>0?"#ffbd6e":"#564e53";rim.stroke();
+        rim.strokeStyle=section.open && sector===i?"#91e5d5":f>0?"#ffbd6e":"#564e53";rim.stroke();
       }
       get("rimNow").textContent="Rim · "+Math.round(1e6*row[edge+1]!)+" µm mean gap · "+
         (1000*row[edge]!).toFixed(2)+" mm spread · "+Math.round(peak*1000)+" mN strongest sector";

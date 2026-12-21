@@ -12,3 +12,4 @@ export function gestures(memory: ArrayBufferLike): {
 };
 
 export const probes: number;
+export const perimeter: number;

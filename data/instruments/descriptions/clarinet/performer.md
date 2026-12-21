@@ -170,6 +170,18 @@ travel sixfold. The lip surface illustrates the support patch.
   Mean remaining rim gap drives the open fraction of a direct hole.
   A 2.2 mm touch stroke acts on spring-loaded keys with inelastic stops.
   Lift is converted to each chimney's own travel.
+- **Inspect the seal** unwraps the eight edge points clockwise from
+  the right of the load diagram. Each column shows the two current
+  layer depths and the gap to the white seat, on one scale per pose.
+  Select a sector for dimensions and load. **First load** recalls the
+  selected finger's most recent upward crossing of 1 mN between captured
+  poses. Step either way at 128 samples per pose (2.67 ms). This is a
+  display threshold. The solver resolves contact at its own substeps.
+  The other fingers remain synchronized to the same frame. The voice
+  continues to respond to the keyboard or MIDI. Choose **Live** to return.
+  These are local depths along the backing normal on the study mesh
+  in `fs_biomech::pulp::layered`. Material estimates are in
+  `data/anatomy/human/contact_patch.rs`.
 - For scale, [Hofmann and Goebl](https://www.frontiersin.org/journals/psychology/articles/10.3389/fpsyg.2016.01140/full)
   reported mean forces of 0.64 N for exercises and 1.21 N for expressive
   playing on a different instrument. These are contextual comparisons.
@@ -310,7 +322,7 @@ in the instrument lab. Keep the concert Wasm and its hash unchanged.
 After `wind_init`, call `wind_player(effort)` with a finite value in
 [0, 1] to opt into articulated playback. This fifteenth default-grid
 export returns null on refusal. Later calls retain the hand and return
-a read-only offset to 275 f32 values. Copy before another
+a read-only offset to 563 f32 values. Copy before another
 export call. Row order matches the finger selector. Each of the first 12 rows contains
 inward displacement (m), contact and flexor forces (N), three angular
 excursions (rad), skin and pulp compression (m), current and previous
@@ -320,6 +332,9 @@ Offset 264 holds basal lip reaction (N), compression and spread (m).
 Offset 267 holds reserve (m³), mean outward flow (m³/s), elastic recoil
 and signed muscle pressure (Pa), and diaphragm excursion (m). Offset 272
 holds tongue displacement (m), speed with sign (m/s) and contact (N).
+At offset 275 come 12 sets of eight triples in sector order. The
+entries are pulp depth, skin thickness and seat clearance, all in m.
+G3 checks that their means recover both compressions and the gap.
 The worklet appends these to the ordinary 495 probes followed by the
 audio timestamp (s), inward flow (m³/s), score frame (−1 outside the
 solo) and run number.

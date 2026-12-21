@@ -39,6 +39,21 @@
    <span id="pulpNow"></span>
    <span id="rimStudy"><canvas width="104" height="104" id="rimChart" aria-hidden="true"></canvas>
     <span id="rimNow"></span></span>
+   <details id="padSection">
+    <summary>Inspect the seal <span id="closedSectors"></span></summary>
+    <div class="padControls">
+     <button id="firstLoad" disabled>First load</button>
+     <button id="loadBack" aria-label="Previous captured pose" disabled>−</button>
+     <span id="loadTime">Live</span>
+     <button id="loadNext" aria-label="Next captured pose" disabled>+</button>
+     <button id="loadLive" disabled>Live</button>
+    </div>
+    <div id="padLegend"><span>Fat pad</span><span>Skin</span><span>Air gap</span><span>Seat</span></div>
+    <div id="padColumns" role="group" aria-label="Eight points around the pad, clockwise from the right"></div>
+    <div id="padDetails"></div>
+    <p>Filled dots mark contact. The pad lands at an angle, so one edge can carry weight while the opposite edge is still open. Pick a column to inspect the layers, clockwise from the right.</p>
+    <p>Play a note, then press First load to freeze this finger as its force passes 1 mN. Step by 2.67 ms. The sound continues.</p>
+   </details>
   </div>
   <p id="touchGuide">Hold a low note and ease off the grip. A light touch can leave a key open. Choose Anatomy to see the tendons or replay a touch while the music continues.</p>
  </div>

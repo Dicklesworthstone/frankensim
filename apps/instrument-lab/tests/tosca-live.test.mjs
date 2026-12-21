@@ -1,7 +1,7 @@
 import {readFileSync} from "node:fs";
 import test from "node:test";
 import assert from "node:assert/strict";
-import {gestures,instrument,probes} from "../src/clarinet/toscaLive.worklet.js";
+import {gestures,instrument,perimeter,probes} from "../src/clarinet/toscaLive.worklet.js";
 import {warm, seats, support, score, width, rate, frames, controls} from "../tools/tosca.mjs";
 import {liveScore} from "../tools/tosca-build.mjs";
 import {Group,Vector3} from "three";
@@ -178,6 +178,57 @@ test("G3 · velocity changes thumb landing even at identical controller breath",
   assert.ok(light.contact===0 && strong.contact>0 && strong.force>light.force);
 });
 
+test("G0 · the hand is clear of its seats before the first block",()=>{
+  const api=new WebAssembly.Instance(wasm,{}).exports;
+  assert.ok(api.wind_init(warm,.5));
+  const pointer=api.wind_player(.75);
+  assert.ok(pointer);
+  const hand=new Float32Array(api.memory.buffer,pointer,probes-width-4);
+  for(let i=0;i<12;i++){
+    const gap=i<7?.0058:.0014;
+    assert.equal(hand[i*12],Math.fround(-gap));
+    assert.equal(hand[145+i*10],Math.fround(gap));
+    const column=perimeter-width+i*24;
+    assert.equal(hand[column+2],Math.fround(gap+.00018));
+    assert.equal(hand[column+14],Math.fround(gap-.00018));
+  }
+});
+
+test("G3 · the eight measured columns reproduce the live gap and layer compression at first load",()=>{
+  const voice=make(),history=new MotionCapture(width),block=new Float32Array(128+probes);
+  voice.play({note:2,breath:2400});
+  for(let i=1;i<=110;i++){
+    if(i===72)voice.play({note:2,breath:2400,touch:true});
+    voice.render(block,128);
+    const row=block.slice(128);
+    row[probes-4]=i*128/rate;history.push(row);
+    for(let digit=0;digit<12;digit++){
+      const body=width+12*digit,edge=width+144+10*digit;
+      const mean=[0,0,0];
+      for(let j=0;j<24;j++)mean[j%3]+=row[perimeter+24*digit+j]/8;
+      assert.ok(Math.abs(mean[0]+row[body+7]-.0045)<1e-8);
+      assert.ok(Math.abs(mean[1]+row[body+6]-.0015)<1e-8);
+      assert.ok(Math.abs(mean[2]-row[edge+1])<1e-8);
+    }
+  }
+  const {rows,onset}=history.loading(0);
+  assert.equal(rows.length,onset+53);
+  assert.ok(rows[onset-1][width+1]<=.001 && rows[onset][width+1]>.001);
+  const seated=row=>Array.from({length:8},(_,i)=>row[perimeter+3*i+2]).filter(g=>g<1e-14).length;
+  assert.equal(seated(rows[0]),0);
+  assert.ok(seated(rows[onset])>0 && seated(rows[onset])<8);
+  assert.equal(seated(rows.at(-1)),8);
+  assert.ok(history.snapshot().at(-1).at(-4)>rows.at(-1).at(-4));
+  const later=rows.at(-1).slice();
+  later[probes-4]+=1;
+  history.push(later.slice());
+  assert.equal(history.loading(0).rows,rows,"a silent pause retains the last landing");
+  later[probes-4]+=1;
+  later[probes-1]++;
+  history.push(later);
+  assert.equal(history.loading(0),undefined,"a different run starts a new history");
+});
+
 test("G3 · a repeated tongue stroke survives a missed display refresh exactly once",()=>{
   const voice=make(),history=new MotionCapture(width),block=new Float32Array(128+probes);
   const pose=i=>{
@@ -275,7 +326,7 @@ test("G3 · the bite stays seated as the jaw pivots and lip corners open",async 
     voice.play({lipTrim});
     for(let i=0;i<40;i++)voice.render(block,128);
     for(const intake of [0,.003,0]){
-      row[width+276]=intake;draw(row,false);group.updateMatrixWorld(true);
+      row[row.length-3]=intake;draw(row,false);group.updateMatrixWorld(true);
       const hinge=new Vector3(-76,-22,0);
       assert.ok(group.getObjectByName("Mandible").localToWorld(hinge.clone()).distanceTo(hinge)<1e-6);
       // Outside the beak radius the lips meet one another.

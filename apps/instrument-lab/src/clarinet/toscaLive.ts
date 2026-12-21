@@ -27,6 +27,13 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   const review=document.getElementById("strokeReplay") as HTMLButtonElement;
   const scrub=document.getElementById("strokeSample") as HTMLInputElement;
   const stamp=document.getElementById("strokeClock")!;
+  const digit=document.getElementById("digit") as HTMLSelectElement;
+  const first=document.getElementById("firstLoad") as HTMLButtonElement;
+  const back=document.getElementById("loadBack") as HTMLButtonElement;
+  const next=document.getElementById("loadNext") as HTMLButtonElement;
+  const resume=document.getElementById("loadLive") as HTMLButtonElement;
+  const elapsed=document.getElementById("loadTime")!;
+  let onset=0;
   let clip:readonly Float32Array[]=[],startReplay=0,pinned=false;
   let lastPose:Float32Array|undefined,lastAudio:Float32Array|undefined,requested=false;
   function present(){
@@ -34,17 +41,37 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   }
   function live(){
     clip=[];pinned=false;review.textContent="Last touch ×⅛";
+    onset=0;elapsed.textContent="Live";
+    back.disabled=next.disabled=resume.disabled=true;
     review.setAttribute("aria-pressed","false");
     scrub.hidden=stamp.hidden=true;lastPose=undefined;present();
   }
-  review.onclick=()=>{
-    if(clip.length){live();return;}
-    clip=poses.snapshot();
+  function inspect(rows:readonly Float32Array[],index?:number){
+    clip=rows;
     if(clip.length<2){live();return;}
     review.textContent="Back to live";review.setAttribute("aria-pressed","true");
     scrub.hidden=stamp.hidden=false;scrub.max=String(clip.length-1);
-    startReplay=performance.now();pinned=false;present();
+    onset=index??0;pinned=index!==undefined;
+    scrub.valueAsNumber=onset;
+    resume.disabled=false;
+    startReplay=performance.now();present();
+  }
+  review.onclick=()=>{
+    if(clip.length)live();else inspect(poses.snapshot());
   };
+  const refreshLoad=()=>{first.disabled=!poses.loading(digit.selectedIndex);};
+  digit.addEventListener("change",()=>{
+    refreshLoad();
+    // Keep the frame fixed when comparing fingers at the same instant.
+    if(clip.length){pinned=true;present();}
+  });
+  first.onclick=()=>{
+    const load=poses.loading(digit.selectedIndex);
+    if(load)inspect(load.rows,load.onset);
+  };
+  resume.onclick=live;
+  back.onclick=()=>{scrub.stepDown();pinned=true;present();};
+  next.onclick=()=>{scrub.stepUp();pinned=true;present();};
   scrub.oninput=()=>{pinned=true;present();};
   function display(){
     requested=false;
@@ -57,6 +84,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     if(!data)return;
     if(data.at(-4)!<end && t<end && ctx.state==="running" && end-data.at(-4)!<.1)present();
     if(review.disabled && poses.ready)review.disabled=false;
+    refreshLoad();
     if(performing && data.at(-1)===run){
       const frame=data.at(-2)!;
       if(frame<0)scoreMode(false);
@@ -77,7 +105,11 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
         else present();
       }
       pose=clip[scrub.valueAsNumber]!;
-      stamp.textContent="Replay · "+(scrub.valueAsNumber*128/48).toFixed(1)+" ms";
+      back.disabled=scrub.valueAsNumber===0;
+      next.disabled=scrub.valueAsNumber===clip.length-1;
+      const ms=(pose.at(-4)!-clip[onset]!.at(-4)!)*1000;
+      elapsed.textContent=(ms>0?"+":"")+ms.toFixed(1)+" ms";
+      stamp.textContent=(onset?"From load · ":"Replay · ")+elapsed.textContent;
     }else{
       // Search only the interval since the previous audio timestamp,
       // never the previous display selection. No accumulated delay.
@@ -144,7 +176,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
         info.textContent="Tap Start MIDI or play an on-screen key first.";
         return false;
       }
-      if(clip.length)live();
+      if(clip.length && !onset)live();
       return true;
     },
     outside(name,note){info.textContent=name+" · Note "+note+" outside D3–B♭5 (50–82).";},
@@ -175,7 +207,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
     return playing;
   }
   function update(touch=false,release?:number){
-    if(touch && clip.length)live();
+    if(touch && clip.length && !onset)live();
     if(performing){
       if(!held.size)return;
       scoreMode(false);
@@ -298,7 +330,7 @@ export function keyboard(wasm:WebAssembly.Module,flags:number,chart:(Note & {fra
   }
   function press(id:string,i:number){
     if(failed||i<0||held.get(id)?.i===i)return;
-    if(clip.length)live();
+    if(clip.length && !onset)live();
     if(!held.size)void start().catch(fail);
     held.delete(id);held.set(id,{i});update();
   }

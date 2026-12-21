@@ -3,7 +3,8 @@
 //! tissue over bone. All quantities SI; depth is positive into the tissue and
 //! the result is the compressive force. Tissue never pulls on the surface.
 //!
-//! Two forms of the same situation.
+//! The spatially resolved [`layered`] model retains eight independent
+//! perimeter observations. Two reduced laws follow for uniform loads.
 //!
 //! `Layered` stacks finite-strain layers in series on a rigid backing. Each
 //! layer of thickness h and modulus E shortens by h p / (p + E) under the
@@ -20,6 +21,9 @@
 //! fingertip pad of each of four instruments was written as exactly this law
 //! with its own numbers; the tests below reproduce each of them.
 #![deny(unsafe_code)]
+
+#[path = "layered.rs"]
+pub mod layered;
 
 /// One tissue layer, from the surface inwards.
 #[derive(Clone, Copy, Debug, PartialEq)]

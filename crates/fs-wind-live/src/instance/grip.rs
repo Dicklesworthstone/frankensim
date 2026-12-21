@@ -2,7 +2,7 @@
 //! See data/instruments/descriptions/clarinet/performer.md for assumptions.
 use super::{
     Drive, HOLES, Refusal, SAMPLE_RATE, Sample, Voice,
-    pad::{Contact, Mesh, Pad},
+    pad::{self, Contact, Mesh, Pad},
     respiration::{Articulator, Pump},
 };
 
@@ -134,7 +134,10 @@ impl Digit {
         let flex = (0.35 + k * strain).clamp(0., 38.);
         let ext = (0.35 - k * strain).clamp(0., 32.);
         let torque = (flex - ext) * arm - 0.084 * angle;
-        let pad = self.pad.press(mesh, self.tip.x - seat.x, i < 7)?;
+        let pad = self
+            .pad
+            .press(mesh, self.tip.x - seat.x, i < 7)
+            .ok_or(Refusal::NonConvergent)?;
         let contact = pad.force;
         let force = torque / jac + web - 1.68 * (mass * 1050_f64).sqrt() * self.tip.v - contact;
         out.copy_from_slice(&[
@@ -181,17 +184,23 @@ pub(super) struct Player {
     pub(super) effort: f64,
     pump: Pump,
     tongue: Articulator,
-    pub(super) report: [f32; 275],
+    report: [f32; pad::REPORT],
 }
 
 impl Player {
     pub(super) fn new(voice: &Voice) -> Self {
-        let mesh = Mesh::new();
+        let mesh = pad::seat();
+        let mut report = [0.; pad::REPORT];
         Self {
             fingers: std::array::from_fn(|i| {
                 let x = if i < 7 { -0.0058 } else { -0.0014 };
+                // A host can read the hand before the first audio block.
+                report[i * 12] = x as f32;
+                report[i * 12 + 8..i * 12 + 10].fill(HOME[i] as f32);
+                report[i * 12 + 10] = 1.;
+                report[145 + i * 10] = -x as f32;
                 Digit {
-                    pad: Pad::new(&mesh),
+                    pad: Pad::unloaded(&mesh, -x),
                     tip: Motion { x, v: 0. },
                     command: x,
                     held: 0.,
@@ -220,8 +229,23 @@ impl Player {
             effort: 0.75,
             pump: Pump::full(),
             tongue: Articulator::default(),
-            report: [0.; 275],
+            report,
         }
+    }
+
+    // Sample the sector geometry only when the host reads a pose.
+    pub(super) fn observations(&mut self) -> &[f32; pad::REPORT] {
+        for (digit, out) in self
+            .fingers
+            .iter()
+            .zip(self.report[pad::BODY..].chunks_exact_mut(pad::COLUMNS))
+        {
+            let columns = digit.pad.perimeter(&self.mesh);
+            for (x, value) in out.iter_mut().zip(columns.into_iter().flatten()) {
+                *x = value as f32;
+            }
+        }
+        &self.report
     }
 
     pub(super) fn breathe(&mut self, jet: f64, intake: f64, pressure: f64, rest: bool) {
@@ -361,6 +385,7 @@ impl Player {
             let lip = self
                 .lip
                 .support(&self.mesh, 0.035 * (load - self.mean_load))
+                .ok_or(Refusal::NonConvergent)
                 .inspect_err(|_| voice.failed = true)?;
             self.report[264] = lip.force as f32;
             self.report[265] = (lip.skin + lip.fat) as f32;
@@ -381,9 +406,11 @@ impl Player {
         voice.target = voice.target.min(limit);
         voice.target_opening = self.jaw.x;
         let demand = voice.tongue_target;
-        voice.tongue_target =
-            self.tongue
-                .advance(demand, voice.geometry.tongue_force, &mut self.report[272..]);
+        voice.tongue_target = self.tongue.advance(
+            demand,
+            voice.geometry.tongue_force,
+            &mut self.report[272..pad::BODY],
+        );
         let result = voice.propagate::<true>(line, |_, _, _| {});
         voice.tongue_target = demand;
         let sample = result?;

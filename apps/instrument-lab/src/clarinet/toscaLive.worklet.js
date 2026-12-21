@@ -4,7 +4,10 @@
 // Manual playing keeps the shorter queue. Direct synthesis always runs
 // on the current quantum with no page queue.
 const block=128, width=495, frames=4*block, startPages=8, bank=startPages+4, extra=14;
-const handWidth=12*(12+10)+3+8;
+// The original 275 body probes retain their offsets. Each pad adds
+// eight material columns (deep layer, skin, seat clearance) in metres.
+export const perimeter=width+12*(12+10)+3+8;
+const handWidth=perimeter-width+12*8*3;
 export const probes=width+handWidth+4; // audio clock, intake, score frame and run
 // Keep every 128-frame pose, even in buffered mode. Never present the
 // last pose of a 512-frame page while playing its first quantum.

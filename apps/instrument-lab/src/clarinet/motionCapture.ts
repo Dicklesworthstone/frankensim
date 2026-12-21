@@ -9,17 +9,37 @@ export class MotionCapture {
   private follow=0;
   private replay:Float32Array[]=[];
   private remaining=0;
+  // One most recent loading per pad. The tongue or a neighbouring
+  // landing can replace Last touch without erasing a particular finger.
+  private loads:({rows:Float32Array[];onset:number;complete:boolean}|undefined)[]=[];
   private last?:Float32Array;
   private base:number;
   constructor(base:number){this.base=base;}
   push(row:Float32Array){
     const t=row.at(-4)!;
-    if(t-this.time>.020 || t<=this.time){
+    const restart=t<=this.time || row.at(-1)!==this.last?.at(-1);
+    if(t-this.time>.020 || restart){
       this.next=this.follow=this.remaining=0;
       this.ring.length=0;
       this.last=undefined;
+      // Silence can suspend the worklet. Keep the last landing visible
+      // across a pause, but never splice a later pose onto its release.
+      if(restart)this.loads=[];
+      else for(const load of this.loads)if(load)load.complete=true;
     }
     this.time=t;
+    for(let i=0;i<12;i++){
+      const k=this.base+12*i+1;
+      let load=this.loads[i];
+      if(this.last && this.last[k]!<=.001 && row[k]!>.001){
+        const rows=this.ring.slice(this.next).concat(this.ring.slice(0,this.next));
+        this.loads[i]=load={rows,onset:rows.length,complete:false};
+      }
+      if(load && !load.complete){
+        load.rows.push(row);
+        load.complete=load.rows.length===load.onset+53;
+      }
+    }
     let changed=false;
     if(this.last){
       // A repeated articulation may touch only the reed, with the
@@ -102,5 +122,6 @@ export class MotionCapture {
     return this.replay=this.stroke;
   }
   get recording(){return this.remaining>0;}
+  loading(digit:number){return this.loads[digit];}
   get ready(){return this.stroke.length>1;}
 }

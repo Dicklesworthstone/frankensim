@@ -379,6 +379,35 @@ h3{color:#f8eddc;font-weight:500}
 #rimChart{width:52px;height:52px;flex:none}
 #rimStudy{flex-basis:100%}
 #pulpNow{color:#e7d6c8}
+#padSection{flex-basis:100%;min-width:0;--fat:#edb775;--skin:#cf7766;--seat:#ebe4db}
+#padSection summary{cursor:pointer;color:var(--honey);padding:4px 0;font-size:14px}
+#closedSectors{color:var(--mint);margin-left:6px;white-space:nowrap;font-size:12px}
+#padSection[open]{padding:8px 12px 12px;background:#17171ec9;border:1px solid var(--line);border-radius:9px}
+.padControls,#padLegend{display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0}
+.padControls button{font:inherit;padding:4px 7px;min-width:34px;border-color:var(--line)}
+.padControls button:disabled{cursor:default;opacity:.45}
+#loadTime{min-width:67px;text-align:center;font-variant-numeric:tabular-nums}
+#loadLive{margin-left:auto}
+#padLegend{color:#dfd4cf;gap:7px 14px;font:12px/1.5 system-ui,sans-serif}
+#padLegend span:before{content:"";display:inline-block;width:10px;height:10px;margin-right:6px;border-radius:2px;background:var(--fat)}
+#padLegend span:nth-child(2):before{background:var(--skin)}
+#padLegend span:nth-child(3):before{background:var(--mint);opacity:.6}
+#padLegend span:last-child:before{background:var(--seat);height:3px;vertical-align:middle}
+#padColumns{display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:3px}
+#padColumns button{min-width:0;font:12px Jet,monospace;padding:3px 3px 5px;color:#dfd4cf}
+#padColumns button[aria-pressed=true]{border-color:var(--honey);color:var(--honey)}
+#padColumns button:after{display:block;content:"";width:7px;height:7px;margin:5px auto 1px;border-radius:50%;border:1px solid var(--mint)}
+#padColumns button.seated:after{background:var(--mint)}
+#padColumns i{display:block;margin:0 0 5px;height:95px;border-radius:3px 3px 0 0;
+ background:linear-gradient(to bottom,var(--fat) var(--bone),var(--skin) var(--bone) var(--face),
+ #497971 var(--face) var(--edge),var(--seat) var(--edge) calc(var(--edge) + 3px),transparent calc(var(--edge) + 3px))}
+#padDetails{margin-top:7px;line-height:1.65;color:var(--mint);font-variant-numeric:tabular-nums}
+#studio #padSection p{font:13px/1.45 system-ui,sans-serif;margin:6px 0 0}
+@media(max-width:450px){
+ #padSection[open]{padding:6px 8px 9px}
+ .padControls{gap:4px}
+ #padSection summary{font-size:13px}
+}
 #studio strong{color:var(--honey);font-family:Jet,monospace;white-space:nowrap}
 .breathPanel,.breathPanel>div{display:flex;align-items:center;gap:10px}
 .breathPanel{align-items:stretch;flex-direction:column;justify-content:center}

@@ -238,7 +238,7 @@ export function airwayAnatomy(parent:T.Group,tip:number,profile:Geometry){
     // Scale the illustrative corner opening against the solver's intake
     // capacity (two 10 x 5 mm slots, 0.65 contraction, 1500 Pa).
     const capacity=.65*2*.010*.005*Math.sqrt(2*1500/1.204);
-    const halfGap=2.5*T.MathUtils.clamp(row[WIDTH+276]!/capacity,0,1);
+    const halfGap=2.5*T.MathUtils.clamp(row.at(-3)!/capacity,0,1);
     if(halfGap!==previousIntake){
       for(const {mesh,p,closed,weight} of lips){
         for(let i=0;i<p.count;i++)p.setY(i,closed[i]!+halfGap*weight[i]!);
